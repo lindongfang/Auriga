@@ -9,9 +9,11 @@ use std::time::{Duration, Instant};
 
 use auriga_contract::{
     ApprovalCardPayload, ApprovalCardStatus, ClientKind, CommandPayload, CommandResponse,
-    ContractErrorCategory, CursorStreamFrame, DriverTrackWire, EmptyCommandParams,
-    ExternalSessionPromptParams, FileDiffChangeKind, HelloFrame, PermissionDecisionInput,
-    ReviewTargetWire, ServerFrame, SessionCancelParams, SessionCreateParams, SessionForkParams,
+    ContractErrorCategory, CursorStreamFrame, DriverTrackWire, ElicitationDecisionInput,
+    ElicitationQuestionAnswerWire, ElicitationRespondParams, EmptyCommandParams,
+    ExternalSessionPromptParams, FileDiffChangeKind, HarnessConfigUpdateParams, HelloFrame,
+    PermissionDecisionInput, ReviewTargetWire, ServerFrame, SessionArchiveParams,
+    SessionCancelParams, SessionCreateParams, SessionDeleteHardParams, SessionForkParams,
     SessionHistoryPageParams, SessionPromptParams, SessionRevertParams, SessionReviewParams,
     SessionSteerParams, SubagentStatus, TimelineDelta, TimelineItemKind, TurnPageDirectionWire,
 };
@@ -25,8 +27,8 @@ use auriga_harness_driver::{
 };
 use auriga_host::harness_adapter::blob_bridge::{AttachmentAccessGuard, TranscriptAttachmentGuard};
 use auriga_host::harness_adapter::drivers::codex_app_server_backend::{
-    CODEX_NATIVE_SESSION_PREFIX, decode_codex_native_id, encode_codex_native_id,
-    resolve_codex_native_command,
+    CODEX_NATIVE_SESSION_PREFIX, DEFAULT_CODEX_READ_WARMER_TTL, decode_codex_native_id,
+    encode_codex_native_id, resolve_codex_native_command,
 };
 use auriga_host::harness_adapter::spi::DriverTrack;
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter};
@@ -164,9 +166,10 @@ async fn create_codex_session(client: &mut InProcessProtocolClient, workspace: &
     else {
         panic!("expected SessionCreate");
     };
+    let sub_id = format!("{SUBSCRIPTION}-{}", created.session_id);
     assert!(
         client
-            .subscribe_cursor(SUBSCRIPTION, &created.session_id, None)
+            .subscribe_cursor(&sub_id, &created.session_id, None)
             .await
             .is_none()
     );
@@ -435,6 +438,11 @@ async fn verify_acp035_read_pool_sync_preview_and_delete() {
         Duration::from_secs(3),
     )
     .with_external_read_warmer_ttl(Duration::from_millis(600));
+    assert_eq!(
+        adapter.external_read_warmer_ttl(),
+        Duration::from_millis(600)
+    );
+    assert_eq!(DEFAULT_CODEX_READ_WARMER_TTL, Duration::from_secs(45));
 
     let spec = HarnessLaunchSpec {
         harness_id: "codex".to_owned(),
@@ -470,23 +478,42 @@ async fn verify_acp035_read_pool_sync_preview_and_delete() {
     assert_eq!(preview.items[1].kind, TimelineItemKind::AssistantMessage);
     assert_eq!(preview.items[1].text, "历史回答");
 
+    // 同一共享守护直接复用 fork_thread / revert_thread 与兼容 evict_read_cache。
+    let forked_id = adapter
+        .fork_thread(spec.clone(), "codex-thread:ext-thr-1".to_owned())
+        .await
+        .expect("fork on shared daemon");
+    assert_eq!(forked_id, "codex-thread:codex-raw-fork-1");
+    adapter
+        .revert_thread(spec.clone(), forked_id, "turn-1".to_owned())
+        .await
+        .expect("revert on shared daemon");
+    adapter
+        .evict_read_warmers_for_workspace(&spec.workspace_path)
+        .await;
+
     let recorded = std::fs::read_to_string(&wire_log).expect("wire log");
     let init_count = recorded
         .lines()
         .filter(|l| l.contains("\"method\":\"initialize\""))
         .count();
-    assert_eq!(init_count, 1, "只读池应复用同一条热连接：{recorded}");
+    assert_eq!(
+        init_count, 1,
+        "共享守护下连续一元 RPC 仅执行唯一 1 次 initialize 握手：{recorded}"
+    );
+    assert_eq!(managed_pids_in(&reg).len(), 1, "仅允许存在唯一共享守护 PID");
 
-    verify_acp035_direct_delete_and_resume(&adapter, &spec, &tmp).await;
+    verify_acp035_direct_delete_and_resume(&adapter, &spec, &reg, &tmp).await;
     verify_acp035_delete_fallback_matrix(&adapter, &spec, &wire_log, &tmp).await;
 }
 
 async fn verify_acp035_direct_delete_and_resume(
     adapter: &HostHarnessAdapter,
     spec: &HarnessLaunchSpec,
+    reg: &Arc<ManagedProcessRegistry>,
     tmp: &TempTestDir,
 ) {
-    // 0) 验证原生 thread/delete 直接成功（零 thread/archive 调用）及 thread/resume 恢复会话可用性。
+    // 0) 验证原生 thread/delete 直接成功（零 thread/archive 调用）、thread/resume 复用同 PID 及 shutdown() thread/unsubscribe 保活。
     let wire_del_ok = tmp.sub("del-ok-wire.jsonl");
     adapter.set_native_command(
         "codex",
@@ -509,9 +536,9 @@ async fn verify_acp035_direct_delete_and_resume(
             .await
             .expect("thread/delete direct success")
     );
-    let del_ok_log = std::fs::read_to_string(&wire_del_ok).expect("del ok wire log");
-    assert!(del_ok_log.contains("\"thread/delete\""));
-    assert!(!del_ok_log.contains("\"thread/archive\""));
+    let pids_before_resume = managed_pids_in(reg);
+    assert_eq!(pids_before_resume.len(), 1);
+    let shared_pid = pids_before_resume[0];
 
     let mut resumed = adapter
         .resume_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
@@ -550,6 +577,29 @@ async fn verify_acp035_direct_delete_and_resume(
         .shutdown()
         .await
         .expect("shutdown resumed handle");
+    assert_eq!(
+        managed_pids_in(reg),
+        vec![shared_pid],
+        "会话句柄 shutdown() 绝不可关闭共享守护进程"
+    );
+    assert!(
+        live_os_process_ids()
+            .expect("live pids")
+            .contains(&shared_pid),
+        "句柄卸载后共享守护 OS PID={shared_pid} 必须持续存活"
+    );
+    let del_ok_log = std::fs::read_to_string(&wire_del_ok).expect("del ok wire log");
+    assert!(del_ok_log.contains("\"thread/delete\""));
+    assert!(!del_ok_log.contains("\"thread/archive\""));
+    assert!(
+        del_ok_log.contains("UNSUBSCRIBED=ext-thr-1"),
+        "句柄停机必须向共享守护发送 thread/unsubscribe：{del_ok_log}"
+    );
+    let del_init_count = del_ok_log
+        .lines()
+        .filter(|l| l.contains("\"method\":\"initialize\""))
+        .count();
+    assert_eq!(del_init_count, 1, "delete 与 resume 必须复用同代单次握手");
 }
 
 async fn verify_acp035_delete_fallback_matrix(
@@ -713,6 +763,7 @@ async fn verify_acp035_adjacent_approval_isolation() {
 async fn acp_036_turn_watchdog_interrupt_keepalive_approvals_and_collab_tree() {
     verify_acp036_interrupt_reuse().await;
     verify_acp036_grace_kill().await;
+    verify_acp036_soft_cancel_isolation_preserves_healthy_session().await;
     verify_acp036_noise_rejection().await;
     verify_acp036_approval_matrix().await;
     verify_acp036_collab_suspend().await;
@@ -861,6 +912,146 @@ async fn verify_acp036_grace_kill() {
     host_kill.shutdown().await;
 
     // 3) 未绑定外部噪声绝不重置看门狗。
+}
+
+async fn wait_pid_file_value(pid_file: &std::path::Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(raw) = std::fs::read_to_string(pid_file)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "grandchild pid missing");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn wait_pids_reaped(registry: &ManagedProcessRegistry, pids: &[u32]) {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let live = live_os_process_ids().expect("pids");
+        if pids
+            .iter()
+            .all(|pid| !registry.is_pid_managed(*pid) && !live.contains(pid))
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "健康会话归零后 Draining 旧代主/孙进程 {pids:?} 必须自动强杀回收"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn send_text_prompt(client: &mut InProcessProtocolClient, session_id: &str, text: &str) {
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: session_id.to_owned(),
+            text: text.to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("send text prompt");
+}
+
+async fn verify_acp036_soft_cancel_isolation_preserves_healthy_session() {
+    // 2b) 共享守护上存在并发健康会话时，单会话软取消超时仅剥离故障路由并标 Draining，绝不误伤健康会话；
+    // 待健康会话随后卸载归零后，旧代主进程与孙进程自动被强杀回收。
+    let tmp = TempTestDir::new("codex-036-iso");
+    let gc_pid_file = tmp.sub("gc-iso.pid");
+    let (cfg, ws_fault) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "shared_cancel_isolation".to_owned(),
+            ),
+            (
+                "AURIGA_GRANDCHILD_PID_FILE".to_owned(),
+                gc_pid_file.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(4),
+        Duration::from_secs(5),
+        None,
+        Duration::from_millis(300),
+    );
+    let ws_healthy = tmp.sub("ws-healthy");
+    std::fs::create_dir_all(&ws_healthy).expect("ws_healthy");
+
+    let host = HeadlessHost::start(cfg).expect("start iso host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid_fault = create_codex_session(&mut client, &ws_fault).await;
+    let sid_healthy = create_codex_session(&mut client, &ws_healthy).await;
+
+    send_text_prompt(&mut client, &sid_fault, "hang_fault").await;
+    send_text_prompt(&mut client, &sid_healthy, "healthy_stream").await;
+
+    let gc_pid = wait_pid_file_value(&gc_pid_file).await;
+    let shared_pids = managed_pids_in(host.process_registry());
+    assert!(shared_pids.contains(&gc_pid));
+    assert!(
+        shared_pids.len() >= 2,
+        "旧代进程集合应至少包含共享守护主进程与孙进程 {gc_pid}：{shared_pids:?}"
+    );
+
+    // 对故障会话发起软取消，宽限期届满后仅故障会话报错，健康会话必须顺利跑完两轮。
+    client
+        .send_command(CommandPayload::SessionCancel(SessionCancelParams {
+            session_id: sid_fault.clone(),
+        }))
+        .await
+        .expect("cancel fault");
+
+    let mut fault_failed = false;
+    let mut healthy_turn_end = false;
+    let mut healthy_text = String::new();
+    let dl = Instant::now() + WAIT;
+    while Instant::now() < dl && (!fault_failed || !healthy_turn_end) {
+        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
+            break;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame {
+            if d.stream_id == sid_fault && d.delta.item_key.ends_with(":error") {
+                fault_failed = true;
+            }
+            if d.stream_id == sid_healthy {
+                if let Some(t) = d.delta.text_delta.as_deref() {
+                    healthy_text.push_str(t);
+                }
+                if is_turn_terminal(&d.delta) {
+                    assert!(d.delta.item_key.ends_with(":turn_end"));
+                    healthy_turn_end = true;
+                }
+            }
+        }
+    }
+    assert!(fault_failed, "故障会话跨越宽限期必须报错退出");
+    assert!(healthy_turn_end, "同进程并发健康会话绝不可被误伤强杀");
+    assert!(healthy_text.contains("h0-") && healthy_text.contains("h7-"));
+    assert!(
+        host.process_registry().is_pid_managed(gc_pid),
+        "健康会话仍在活跃期间，Draining 旧代进程组必须暂保不误杀"
+    );
+
+    // 卸载健康会话，使 Draining 旧代活跃路由归零，随后旧代主/孙进程必须自动被强杀回收。
+    client
+        .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: sid_healthy,
+            cleanup_worktree: false,
+        }))
+        .await
+        .expect("delete healthy session");
+
+    wait_pids_reaped(host.process_registry(), &shared_pids).await;
+    host.shutdown().await;
+    assert!(
+        managed_pids_in(host.process_registry()).is_empty(),
+        "宿主机关停后全部受管进程（含后续 delete_native_session 懒拉起的新代进程）必须零残留"
+    );
 }
 
 async fn verify_acp036_noise_rejection() {
@@ -1878,9 +2069,10 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         panic!("expected SessionCreate");
     };
     assert_eq!(created.capabilities, codex_cfg.capabilities);
+    let sub_id = format!("{SUBSCRIPTION}-{}", created.session_id);
     assert!(
         client
-            .subscribe_cursor(SUBSCRIPTION, &created.session_id, None)
+            .subscribe_cursor(&sub_id, &created.session_id, None)
             .await
             .is_none()
     );
@@ -2726,9 +2918,10 @@ async fn acp_041_real_codex_superset_host_e2e_probe() {
     };
     assert!(created.capabilities.supports_fork);
     assert!(created.capabilities.supports_revert);
+    let sub_id = format!("{SUBSCRIPTION}-{}", created.session_id);
     assert!(
         client
-            .subscribe_cursor(SUBSCRIPTION, &created.session_id, None)
+            .subscribe_cursor(&sub_id, &created.session_id, None)
             .await
             .is_none()
     );
@@ -2834,5 +3027,1318 @@ async fn acp_041_real_codex_superset_host_e2e_probe() {
         let _ = adapter.delete_native_session(spec.clone(), nid).await;
     }
     adapter.shutdown().await;
+    assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[secret_sentinel]);
+}
+
+fn managed_pids_in(reg: &ManagedProcessRegistry) -> Vec<u32> {
+    live_os_process_ids()
+        .expect("live_os_process_ids")
+        .into_iter()
+        .filter(|&pid| reg.is_pid_managed(pid))
+        .collect()
+}
+
+fn process_command_line(pid: u32) -> Result<String, String> {
+    #[cfg(windows)]
+    let out = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "(Get-CimInstance Win32_Process -Filter \"ProcessId = {pid}\" -ErrorAction Stop).CommandLine"
+            ),
+        ])
+        .output();
+    #[cfg(unix)]
+    let out = std::process::Command::new("ps")
+        .args(["-o", "args=", "-p", &pid.to_string()])
+        .output();
+
+    let out = out.map_err(|e| format!("查询进程命令行失败：{e}"))?;
+    if !out.status.success() {
+        return Err(format!("查询进程命令行返回非零状态：{}", out.status));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+fn run_git_cmd_checked(cwd: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap_or_else(|e| panic!("spawn git {args:?}: {e}"));
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn init_temp_git_repo(repo_dir: &Path) {
+    std::fs::create_dir_all(repo_dir).expect("mkdir repo");
+    run_git_cmd_checked(repo_dir, &["init", "-b", "main"]);
+    run_git_cmd_checked(repo_dir, &["config", "user.name", "Auriga Test"]);
+    run_git_cmd_checked(repo_dir, &["config", "user.email", "test@auriga.local"]);
+    std::fs::write(repo_dir.join("README.md"), "# Codex Shared Daemon Test\n")
+        .expect("write readme");
+    run_git_cmd_checked(repo_dir, &["add", "."]);
+    run_git_cmd_checked(repo_dir, &["commit", "-m", "chore: init"]);
+}
+
+fn resolve_session_ws(host: &HeadlessHost, session_id: &str) -> PathBuf {
+    let rec = host
+        .control_store()
+        .get_session(session_id)
+        .expect("get session")
+        .expect("session exists");
+    let ws = host
+        .control_store()
+        .get_workspace(&rec.workspace_id)
+        .expect("get workspace")
+        .expect("workspace exists");
+    PathBuf::from(ws.canonical_path)
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_crosstalk() {
+    // 1) 并发首次懒启动 Singleflight + 中立空目录 + 默认 -c thread_unload_delay_secs=5 + 显式覆盖不重复注入。
+    let tmp = TempTestDir::new("codex-050-multi");
+    let wire_log = tmp.sub("multi-wire.jsonl");
+    let meta_log = tmp.sub("multi-meta.log");
+    let ws_a = tmp.sub("ws-a");
+    let ws_b = tmp.sub("ws-b");
+    let ws_c = tmp.sub("ws-c");
+    for d in [&ws_a, &ws_b, &ws_c] {
+        std::fs::create_dir_all(d).expect("mkdir ws");
+    }
+
+    let (cfg, _) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "shared_multi_tenant".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_log.to_string_lossy().into_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_META_LOG".to_owned(),
+                meta_log.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(5),
+        Duration::from_secs(6),
+        None,
+        Duration::from_millis(500),
+    );
+    let expected_empty_cwd_path = tmp.sub("data").join("runtime").join("codex-empty-cwd");
+
+    let host = HeadlessHost::start(cfg).expect("start multi host");
+    assert!(managed_pids_in(host.process_registry()).is_empty());
+
+    // 同时向 3 个不同工作区并发建连 + 只读列表，验证 Singleflight 合并为唯一 1 次 initialize 与唯一 OS PID。
+    let adapter = host.harness_adapter();
+    let (r1, r2, r3, l1) = tokio::join!(
+        adapter.start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws_a.to_string_lossy().into_owned(),
+            root_session_id: Some("root-sf-a".to_owned()),
+        }),
+        adapter.start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws_b.to_string_lossy().into_owned(),
+            root_session_id: Some("root-sf-b".to_owned()),
+        }),
+        adapter.start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws_c.to_string_lossy().into_owned(),
+            root_session_id: Some("root-sf-c".to_owned()),
+        }),
+        adapter.list_external_sessions(
+            HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ws_a.to_string_lossy().into_owned(),
+                root_session_id: None,
+            },
+            None
+        )
+    );
+    let o1 = r1.expect("sf start a");
+    let o2 = r2.expect("sf start b");
+    let o3 = r3.expect("sf start c");
+    let _ = l1.expect("sf list");
+    assert_eq!(managed_pids_in(host.process_registry()).len(), 1);
+    let _ = o1.handle.shutdown().await;
+    let _ = o2.handle.shutdown().await;
+    let _ = o3.handle.shutdown().await;
+
+    let meta_text = std::fs::read_to_string(&meta_log).expect("read meta log");
+    let pid_lines: Vec<&str> = meta_text
+        .lines()
+        .filter(|l| l.starts_with("PID="))
+        .collect();
+    assert_eq!(
+        pid_lines.len(),
+        1,
+        "并发建连必须仅启动 1 个守护进程：{meta_text}"
+    );
+    let observed_cwd = meta_text
+        .lines()
+        .find_map(|l| l.strip_prefix("CWD="))
+        .expect("CWD line");
+    let observed_cwd_canon =
+        auriga_platform::paths::canonicalize_workspace_path(Path::new(observed_cwd))
+            .unwrap_or_else(|_| PathBuf::from(observed_cwd));
+    // 守护进程懒启动后才会创建 codex-empty-cwd；必须在目录落地后再规范化，避免 macOS /var->/private/var 或 Windows 8.3 短名失配。
+    let expected_empty_cwd =
+        auriga_platform::paths::canonicalize_workspace_path(&expected_empty_cwd_path)
+            .unwrap_or(expected_empty_cwd_path);
+    let canon_or_self = |p: &Path| {
+        auriga_platform::paths::canonicalize_workspace_path(p).unwrap_or_else(|_| p.to_path_buf())
+    };
+    assert_eq!(observed_cwd_canon, expected_empty_cwd);
+    assert_ne!(observed_cwd_canon, canon_or_self(&ws_a));
+    assert_ne!(observed_cwd_canon, canon_or_self(&ws_b));
+    assert_ne!(observed_cwd_canon, canon_or_self(&ws_c));
+
+    let args_line = meta_text
+        .lines()
+        .find_map(|l| l.strip_prefix("ARGS="))
+        .expect("ARGS line");
+    let args_vec: Vec<String> = serde_json::from_str(args_line).expect("parse args json");
+    assert!(
+        args_vec
+            .windows(2)
+            .any(|w| w == ["-c", "thread_unload_delay_secs=5"]),
+        "默认参数必须附加 -c thread_unload_delay_secs=5：{args_vec:?}"
+    );
+
+    // 2) 在真实 HeadlessHost 上对 3 个独立工作区并发跑 multi_concurrent（子智能体 + 四态审批 + 多题提问），校验零串台与单 PID。
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid_a = create_codex_session(&mut client, &ws_a).await;
+    let sid_b = create_codex_session(&mut client, &ws_b).await;
+    let sid_c = create_codex_session(&mut client, &ws_c).await;
+
+    for sid in [&sid_a, &sid_b, &sid_c] {
+        client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid.clone(),
+                text: "multi_concurrent".to_owned(),
+                attachment_blob_ids: Vec::new(),
+                effort: None,
+            }))
+            .await
+            .expect("prompt multi_concurrent");
+    }
+
+    let mut done_set = std::collections::HashSet::new();
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    let mut sub_texts: BTreeMap<String, String> = BTreeMap::new();
+    let mut decided_appr = std::collections::HashSet::new();
+    let mut decided_ui = std::collections::HashSet::new();
+    let deadline = Instant::now() + WAIT;
+
+    while Instant::now() < deadline && done_set.len() < 3 {
+        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
+            break;
+        };
+        let ServerFrame::StreamDelta { frame: d, .. } = frame else {
+            continue;
+        };
+        let sid = d.stream_id.clone();
+        if let Some(sub_id) = d.delta.subagent_session_id.as_deref()
+            && let Some(t) = d.delta.text_delta.as_deref()
+        {
+            sub_texts.entry(sid.clone()).or_default().push_str(t);
+            let _ = sub_id;
+        } else if let Some(t) = d.delta.text_delta.as_deref() {
+            texts.entry(sid.clone()).or_default().push_str(t);
+        }
+
+        if let Some(card) = &d.delta.approval_card
+            && card.status == ApprovalCardStatus::Pending
+            && decided_appr.insert(card.approval_id.clone())
+        {
+            let opt = if sid == sid_a {
+                "accept"
+            } else if sid == sid_b {
+                "acceptForSession"
+            } else {
+                "decline"
+            };
+            client
+                .approval_decide(
+                    &sid,
+                    &card.approval_id,
+                    PermissionDecisionInput::Selected {
+                        option_id: opt.to_owned(),
+                    },
+                )
+                .await
+                .expect("decide multi appr");
+        }
+        if let Some(elicit) = &d.delta.elicitation_card
+            && elicit.status == auriga_contract::ElicitationCardStatus::Pending
+            && decided_ui.insert(elicit.elicitation_id.clone())
+        {
+            let ans = if sid == sid_a {
+                "ans-A"
+            } else if sid == sid_b {
+                "ans-B"
+            } else {
+                "ans-C"
+            };
+            client
+                .send_command(CommandPayload::ElicitationRespond(
+                    ElicitationRespondParams {
+                        session_id: sid.clone(),
+                        elicitation_id: elicit.elicitation_id.clone(),
+                        decision: ElicitationDecisionInput::Submit {
+                            answers: vec![ElicitationQuestionAnswerWire {
+                                question_id: "ws_choice".to_owned(),
+                                selected_option_ids: vec![ans.to_owned()],
+                            }],
+                            custom_note: None,
+                        },
+                    },
+                ))
+                .await
+                .expect("decide multi ui");
+        }
+        if is_turn_terminal(&d.delta) {
+            assert!(d.delta.item_key.ends_with(":turn_end"));
+            done_set.insert(sid);
+        }
+    }
+
+    assert_eq!(done_set.len(), 3, "3 个并发工作区会话均应正常完成");
+    let pids_during = managed_pids_in(host.process_registry());
+    assert_eq!(pids_during.len(), 1, "全程必须保持唯一 1 个 OS PID");
+    let expected_pid_marker = format!("pid={};", pids_during[0]);
+
+    for (sid, ws, exp_appr, exp_ui) in [
+        (&sid_a, &ws_a, "appr=accept;", "ui=ans-A;"),
+        (&sid_b, &ws_b, "appr=acceptForSession;", "ui=ans-B;"),
+        (&sid_c, &ws_c, "appr=decline;", "ui=ans-C;"),
+    ] {
+        let body = texts.get(sid).expect("session text");
+        assert!(body.contains(&expected_pid_marker));
+        let observed_ws_cwd = body
+            .split("cwd=")
+            .nth(1)
+            .and_then(|s| s.split(';').next())
+            .unwrap_or_else(|| panic!("missing cwd segment in {body}"));
+        assert_eq!(
+            canon_or_self(Path::new(observed_ws_cwd)),
+            canon_or_self(ws),
+            "{body}"
+        );
+        assert!(body.contains(exp_appr), "{body}");
+        assert!(body.contains(exp_ui), "{body}");
+        let tid_part = body
+            .split("tid=")
+            .nth(1)
+            .and_then(|s| s.split(';').next())
+            .expect("tid");
+        assert!(
+            sub_texts
+                .get(sid)
+                .is_some_and(|st| st.contains(&format!("child-delta-for:{tid_part}"))),
+            "子智能体事件流必须严格归属本工作区会话"
+        );
+    }
+
+    // 3) 验证显式覆盖 -c thread_unload_delay_secs=12 时不重复注入默认值。
+    let meta_override_log = tmp.sub("override-meta.log");
+    adapter.set_native_command(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: vec![
+                std::ffi::OsString::from("-c"),
+                std::ffi::OsString::from("thread_unload_delay_secs=12"),
+            ],
+            env_overrides: BTreeMap::from([
+                ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
+                (
+                    "AURIGA_MOCK_CODEX_META_LOG".to_owned(),
+                    meta_override_log.to_string_lossy().into_owned(),
+                ),
+            ]),
+        },
+    );
+    let _ = adapter
+        .list_external_sessions(
+            HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ws_a.to_string_lossy().into_owned(),
+                root_session_id: None,
+            },
+            None,
+        )
+        .await
+        .expect("override list");
+    let override_meta = std::fs::read_to_string(&meta_override_log).expect("override meta");
+    let override_args: Vec<String> = serde_json::from_str(
+        override_meta
+            .lines()
+            .find_map(|l| l.strip_prefix("ARGS="))
+            .expect("override args"),
+    )
+    .expect("parse override args");
+    assert!(override_args.contains(&"thread_unload_delay_secs=12".to_owned()));
+    assert!(!override_args.contains(&"thread_unload_delay_secs=5".to_owned()));
+
+    let wire_text = std::fs::read_to_string(&wire_log).expect("wire log");
+    let init_cnt = wire_text
+        .lines()
+        .filter(|l| l.contains("\"method\":\"initialize\""))
+        .count();
+    assert_eq!(init_cnt, 1);
+
+    drop(client);
+    host.shutdown().await;
+    assert!(managed_pids_in(host.process_registry()).is_empty());
+
+    // 4) 验证 Singleflight Leader 被调用方中途取消时，Follower 绝不永久挂死且后续可立即恢复。
+    let tmp_sf = TempTestDir::new("codex-050-sf-cancel");
+    let reg_sf = ManagedProcessRegistry::new();
+    let cfg_sf = mock_codex_registry(BTreeMap::from([(
+        "AURIGA_MOCK_CODEX_MODE".to_owned(),
+        "handshake_hang".to_owned(),
+    )]));
+    let adapter_sf = Arc::new(HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(&reg_sf),
+        cfg_sf,
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(5),
+    ));
+    let spec_sf = HarnessLaunchSpec {
+        harness_id: "codex".to_owned(),
+        workspace_path: tmp_sf.path.to_string_lossy().into_owned(),
+        root_session_id: None,
+    };
+    let a1 = Arc::clone(&adapter_sf);
+    let s1 = spec_sf.clone();
+    let leader_task = tokio::spawn(async move { a1.list_external_sessions(s1, None).await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let follower_task = tokio::spawn({
+        let a2 = Arc::clone(&adapter_sf);
+        let s2 = spec_sf.clone();
+        async move { a2.list_external_sessions(s2, None).await }
+    });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    leader_task.abort();
+    let follower_res = tokio::time::timeout(Duration::from_secs(2), follower_task)
+        .await
+        .expect("follower must wake immediately when leader aborted")
+        .expect("join follower");
+    assert_eq!(
+        follower_res.err(),
+        Some(ContractErrorCategory::InternalUnavailable)
+    );
+    adapter_sf.shutdown().await;
+    assert!(managed_pids_in(&reg_sf).is_empty());
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn acp_051_worktree_unsubscribe_and_delete_while_shared_daemon_alive() {
+    let tmp = TempTestDir::new("codex-051-wt");
+    let repo_dir = tmp.sub("repo");
+    init_temp_git_repo(&repo_dir);
+    let wire_log = tmp.sub("wt-wire.jsonl");
+
+    let (cfg, _) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "shared_multi_tenant".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_log.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+        None,
+        Duration::from_millis(500),
+    );
+    let host = HeadlessHost::start(cfg).expect("start host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 1) 主仓库健康会话 + 两个受管 Git Worktree 会话，全部复用同一共享守护 PID。
+    let healthy_sid = create_codex_session(&mut client, &repo_dir).await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: healthy_sid.clone(),
+            text: "healthy-1".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt healthy");
+    let _ = collect_until_turn_end(&mut client, &healthy_sid, WAIT).await;
+
+    let pids = managed_pids_in(host.process_registry());
+    assert_eq!(pids.len(), 1);
+    let daemon_pid = pids[0];
+
+    let mut create_wt = async |branch: &str| -> (String, PathBuf) {
+        let CommandResponse::SessionCreate(created) = client
+            .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: repo_dir.to_string_lossy().into_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: Some(true),
+                base_branch: Some("main".to_owned()),
+                new_branch: Some(branch.to_owned()),
+            }))
+            .await
+            .expect("create wt session")
+        else {
+            panic!("expected SessionCreate");
+        };
+        let dir = resolve_session_ws(&host, &created.session_id);
+        assert!(
+            client
+                .subscribe_cursor(branch, &created.session_id, None)
+                .await
+                .is_none()
+        );
+        client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: created.session_id.clone(),
+                text: format!("wt-turn-{branch}"),
+                attachment_blob_ids: Vec::new(),
+                effort: None,
+            }))
+            .await
+            .expect("prompt wt");
+        let _ = collect_until_turn_end(&mut client, &created.session_id, WAIT).await;
+        (created.session_id, dir)
+    };
+
+    let (wt_arch_sid, wt_arch_dir) = create_wt("feat/ha02-arch").await;
+    let (wt_hard_sid, wt_hard_dir) = create_wt("feat/ha02-hard").await;
+    assert_eq!(managed_pids_in(host.process_registry()), vec![daemon_pid]);
+
+    // 2) 归档清理与硬删除秒删核验：共享守护保持同 PID 存活，Worktree 立即彻底清除。
+    client
+        .send_command(CommandPayload::SessionArchive(SessionArchiveParams {
+            session_id: wt_arch_sid,
+            archived: true,
+            cleanup_worktree: true,
+        }))
+        .await
+        .expect("archive cleanup worktree");
+    assert!(
+        !wt_arch_dir.exists(),
+        "归档后 Worktree 目录必须无锁死立即删除"
+    );
+    assert_eq!(managed_pids_in(host.process_registry()), vec![daemon_pid]);
+    assert!(live_os_process_ids().expect("live").contains(&daemon_pid));
+
+    client
+        .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: wt_hard_sid,
+            cleanup_worktree: true,
+        }))
+        .await
+        .expect("hard delete cleanup worktree");
+    assert!(
+        !wt_hard_dir.exists(),
+        "硬删除后 Worktree 目录必须无锁死立即删除"
+    );
+    assert_eq!(managed_pids_in(host.process_registry()), vec![daemon_pid]);
+    assert!(live_os_process_ids().expect("live").contains(&daemon_pid));
+
+    let wt_list = run_git_cmd_checked(&repo_dir, &["worktree", "list", "--porcelain"]);
+    assert!(!wt_list.contains("feat/ha02-arch"));
+    assert!(!wt_list.contains("feat/ha02-hard"));
+
+    // 3) 健康会话不受影响并继续使用同一 daemon_pid，且日志记录了 2 次 UNSUBSCRIBED。
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: healthy_sid.clone(),
+            text: "healthy-after-wt-delete".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt healthy after delete");
+    let (d_post, _, _) = collect_until_turn_end(&mut client, &healthy_sid, WAIT).await;
+    let post_text: String = d_post
+        .iter()
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    assert!(post_text.contains(&format!("pid={daemon_pid};")));
+
+    let wire_text = std::fs::read_to_string(&wire_log).expect("wire log");
+    let unsub_count = wire_text
+        .lines()
+        .filter(|l| l.starts_with("UNSUBSCRIBED="))
+        .count();
+    assert_eq!(
+        unsub_count, 2,
+        "必须精准发送 2 次 thread/unsubscribe：{wire_text}"
+    );
+
+    drop(client);
+    host.shutdown().await;
+    assert!(managed_pids_in(host.process_registry()).is_empty());
+
+    // 4) 验证 thread/unsubscribe 返回 -32601 与挂起超时（request_timeout=400ms）均安全忽略且不阻塞同连接。
+    for unsub_mode in ["unsupported", "hang"] {
+        let tmp_u = TempTestDir::new(&format!("codex-051-{unsub_mode}"));
+        let reg_u = ManagedProcessRegistry::new();
+        let cfg_u = mock_codex_registry(BTreeMap::from([(
+            "AURIGA_MOCK_UNSUBSCRIBE_MODE".to_owned(),
+            unsub_mode.to_owned(),
+        )]));
+        let adapter_u = HostHarnessAdapter::with_env_and_timeout(
+            Arc::clone(&reg_u),
+            cfg_u,
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            Duration::from_millis(400),
+        );
+        let spec_u = HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: tmp_u.path.to_string_lossy().into_owned(),
+            root_session_id: None,
+        };
+        let s1 = adapter_u.start_session(spec_u.clone()).await.expect("s1");
+        let s2 = adapter_u.start_session(spec_u.clone()).await.expect("s2");
+        assert_eq!(managed_pids_in(&reg_u).len(), 1);
+        let t0 = Instant::now();
+        s1.handle
+            .shutdown()
+            .await
+            .expect("unsubscribe fallback/timeout must return Ok");
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        // 共享守护仍存活且 s2 仍可正常列出外部会话/交互。
+        assert_eq!(managed_pids_in(&reg_u).len(), 1);
+        adapter_u
+            .list_external_sessions(spec_u, None)
+            .await
+            .expect("daemon remains healthy after unsubscribe edge case");
+        s2.handle.shutdown().await.expect("s2 shutdown");
+        adapter_u.shutdown().await;
+        assert!(managed_pids_in(&reg_u).is_empty());
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn acp_052_draining_swap_idle_crash_silent_resume_and_shutdown_zero_processes() {
+    // 1) 命令变更双代 Draining 平滑换血：旧代在途不中断、新会话切新 PID、旧代归零自动销毁。
+    let tmp = TempTestDir::new("codex-052-swap");
+    let (cfg, ws_old) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "shared_draining_swap".to_owned(),
+            ),
+            ("AURIGA_MOCK_CODEX_GEN".to_owned(), "gen1".to_owned()),
+        ])),
+        Duration::from_secs(4),
+        Duration::from_secs(6),
+        None,
+        Duration::from_millis(500),
+    );
+    let ws_new = tmp.sub("ws-new");
+    std::fs::create_dir_all(&ws_new).expect("ws_new");
+    let host = HeadlessHost::start(cfg).expect("start swap host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    let sid_old = create_codex_session(&mut client, &ws_old).await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_old.clone(),
+            text: "hold_in_flight".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt hold");
+
+    let mut hold_appr_id = None;
+    let dl_hold = Instant::now() + WAIT;
+    while Instant::now() < dl_hold {
+        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
+            break;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == sid_old
+            && let Some(card) = d.delta.approval_card
+        {
+            hold_appr_id = Some(card.approval_id);
+            break;
+        }
+    }
+    let appr_id = hold_appr_id.expect("hold approval card");
+    let gen1_pids = managed_pids_in(host.process_registry());
+    assert_eq!(gen1_pids.len(), 1);
+    let gen1_pid = gen1_pids[0];
+
+    // 切换配置触发世代递增 -> gen1 标 Draining（保护在途不强杀），s_new 立刻切入 gen2_pid。
+    host.harness_adapter().set_native_command(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: BTreeMap::from([
+                ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
+                (
+                    "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                    "shared_draining_swap".to_owned(),
+                ),
+                ("AURIGA_MOCK_CODEX_GEN".to_owned(), "gen2".to_owned()),
+            ]),
+        },
+    );
+
+    let sid_new = create_codex_session(&mut client, &ws_new).await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_new.clone(),
+            text: "new_gen_turn".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt new");
+    let (d_new, _, _) = collect_until_turn_end(&mut client, &sid_new, WAIT).await;
+    let new_text: String = d_new
+        .iter()
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    assert!(new_text.contains("gen=gen2"), "{new_text}");
+    let gen2_pid: u32 = new_text
+        .split("swap-pid=")
+        .nth(1)
+        .and_then(|s| s.split(';').next())
+        .and_then(|s| s.parse().ok())
+        .expect("parse gen2_pid");
+    assert_ne!(gen2_pid, gen1_pid);
+    assert!(host.process_registry().is_pid_managed(gen1_pid));
+    assert!(host.process_registry().is_pid_managed(gen2_pid));
+
+    // 放行旧代在途回合并卸载旧会话 -> gen1_pid 自动排空销毁，gen2_pid 保持存活。
+    client
+        .approval_decide(
+            &sid_old,
+            &appr_id,
+            PermissionDecisionInput::Selected {
+                option_id: "accept".to_owned(),
+            },
+        )
+        .await
+        .expect("release hold");
+    let (d_old, _, _) = collect_until_turn_end(&mut client, &sid_old, WAIT).await;
+    let old_text: String = d_old
+        .iter()
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    assert!(old_text.contains(&format!("in-flight-finished-pid={gen1_pid};gen=gen1")));
+
+    client
+        .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: sid_old,
+            cleanup_worktree: false,
+        }))
+        .await
+        .expect("close old session");
+
+    let drain_dl = Instant::now() + Duration::from_secs(4);
+    loop {
+        let g1_alive = host.process_registry().is_pid_managed(gen1_pid)
+            || live_os_process_ids().expect("pids").contains(&gen1_pid);
+        if !g1_alive {
+            break;
+        }
+        assert!(
+            Instant::now() < drain_dl,
+            "旧代 PID={gen1_pid} 归零后必须自动销毁"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(host.process_registry().is_pid_managed(gen2_pid));
+
+    // 同时测试 update_harness_config（非 codex vs codex）：修改 agy 不得踢出 gen2_pid。
+    let _ = client
+        .send_command(CommandPayload::HarnessConfigUpdate(
+            HarnessConfigUpdateParams {
+                harness_id: "agy".to_owned(),
+                enabled: true,
+                custom_program: None,
+                max_concurrent_processes: None,
+            },
+        ))
+        .await
+        .expect("update agy config");
+    assert!(host.process_registry().is_pid_managed(gen2_pid));
+
+    drop(client);
+    host.shutdown().await;
+    assert!(managed_pids_in(host.process_registry()).is_empty());
+
+    // 2) 空闲崩溃无感静默 + 下次发消息自动在新守护上 thread/resume 透明恢复。
+    verify_acp052_idle_crash_silent_and_transparent_resume().await;
+    // 3) 活跃回合崩溃报 Failed + 复用断连 TransportClosed 单次重试自愈与非 TransportClosed 不重试边界。
+    verify_acp052_active_turn_crash_fails().await;
+    verify_acp052_reused_transport_closed_retry_boundary().await;
+}
+
+async fn verify_acp052_active_turn_crash_fails() {
+    let tmp = TempTestDir::new("codex-052-active-crash");
+    let (cfg, ws) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([(
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "hang_ignore_interrupt".to_owned(),
+        )])),
+        Duration::from_secs(4),
+        Duration::from_secs(6),
+        None,
+        Duration::from_millis(500),
+    );
+    let host = HeadlessHost::start(cfg).expect("start active crash host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_codex_session(&mut client, &ws).await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "hang".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt hang");
+    let active_pids = managed_pids_in(host.process_registry());
+    assert_eq!(active_pids.len(), 1);
+    // 强杀共享守护进程模拟活跃回合中守护崩溃，必须收敛 Failed(:error)。
+    kill_process_for_test(active_pids[0]);
+    let (_, _, term) = collect_until_turn_end(&mut client, &sid, WAIT).await;
+    assert!(term.delta.item_key.ends_with(":error"));
+    drop(client);
+    host.shutdown().await;
+    assert!(managed_pids_in(host.process_registry()).is_empty());
+}
+
+fn kill_process_for_test(pid: u32) {
+    #[cfg(windows)]
+    let status = std::process::Command::new("taskkill.exe")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .status()
+        .expect("taskkill");
+    #[cfg(unix)]
+    let status = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .expect("kill -9");
+    assert!(status.success(), "kill pid {pid} failed: {status}");
+}
+
+async fn verify_acp052_idle_crash_silent_and_transparent_resume() {
+    let tmp = TempTestDir::new("codex-052-crash");
+    let marker = tmp.sub("crashed-once.marker");
+    let wire_log = tmp.sub("crash-wire.jsonl");
+    let (cfg, ws) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "shared_multi_tenant".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_CRASH_ONCE_MARKER".to_owned(),
+                marker.to_string_lossy().into_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_log.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(4),
+        Duration::from_secs(6),
+        None,
+        Duration::from_millis(500),
+    );
+    let host = HeadlessHost::start(cfg).expect("start crash host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_codex_session(&mut client, &ws).await;
+
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "turn-before-crash".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt before crash");
+    let (d1, _, _) = collect_until_turn_end(&mut client, &sid, WAIT).await;
+    let t1: String = d1
+        .iter()
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    let pid1: u32 = t1
+        .split("pid=")
+        .nth(1)
+        .and_then(|s| s.split(';').next())
+        .and_then(|s| s.parse().ok())
+        .expect("pid1");
+
+    // 等待首代进程在完成后崩溃退出并被检测到；期间订阅流不得发出任何错误帧。
+    let crash_dl = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < crash_dl {
+        if marker.exists() && !live_os_process_ids().expect("pids").contains(&pid1) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(marker.exists());
+    // 短暂窗口排空流帧，确认空闲态绝无 Failed/error 帧发出。
+    while let Some(frame) = client.next_frame(Duration::from_millis(150)).await {
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == sid
+        {
+            assert!(
+                !d.delta.item_key.ends_with(":error"),
+                "空闲态共享守护崩溃绝不可发出错误帧：{:?}",
+                d.delta
+            );
+        }
+    }
+
+    // 再次发送消息：控制面自动调用 resume_session，在新拉起的共享守护上发 thread/resume 透明恢复！
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "turn-after-crash".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt after crash");
+    let (d2, _, _) = collect_until_turn_end(&mut client, &sid, WAIT).await;
+    let t2: String = d2
+        .iter()
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    let pid2: u32 = t2
+        .split("pid=")
+        .nth(1)
+        .and_then(|s| s.split(';').next())
+        .and_then(|s| s.parse().ok())
+        .expect("pid2");
+    assert_ne!(pid2, pid1);
+
+    let wire = std::fs::read_to_string(&wire_log).expect("wire");
+    assert!(
+        wire.contains("\"method\":\"thread/resume\""),
+        "空闲崩溃恢复后必须在新共享守护执行 thread/resume：{wire}"
+    );
+
+    drop(client);
+    host.shutdown().await;
+    assert!(managed_pids_in(host.process_registry()).is_empty());
+}
+
+async fn verify_acp052_reused_transport_closed_retry_boundary() {
+    let tmp = TempTestDir::new("codex-052-retry");
+    let wire_log = tmp.sub("retry-wire.jsonl");
+    let reg = ManagedProcessRegistry::new();
+    let cfg_reg = mock_codex_registry(BTreeMap::from([
+        (
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "shared_multi_tenant".to_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_LOG".to_owned(),
+            wire_log.to_string_lossy().into_owned(),
+        ),
+    ]));
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(&reg),
+        cfg_reg,
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(3),
+    );
+    let spec = HarnessLaunchSpec {
+        harness_id: "codex".to_owned(),
+        workspace_path: tmp.path.to_string_lossy().into_owned(),
+        root_session_id: None,
+    };
+
+    // 先通过无会话泵的一元 RPC 懒拉起首代共享守护，确保没有 CodexSessionPump 提前主动退役实例；
+    // 随后从外部强杀首代进程并确认其彻底退出，再复用 guard.active 发起 list_external_sessions，
+    // 精确击中 run_with_shared_instance(reused == true) 遇 TransportClosed 退役并重连重试 1 次分支。
+    let initial_page = adapter
+        .list_external_sessions(spec.clone(), None)
+        .await
+        .expect("initial list");
+    assert_eq!(initial_page.sessions.len(), 1);
+    let initial_pids = managed_pids_in(&reg);
+    assert_eq!(initial_pids.len(), 1, "首次复用前应仅拉起 1 个共享守护进程");
+    let pid1 = initial_pids[0];
+
+    kill_process_for_test(pid1);
+    let exit_dl = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < exit_dl && live_os_process_ids().expect("pids").contains(&pid1) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !live_os_process_ids().expect("pids").contains(&pid1),
+        "首代进程 {pid1} 必须已从 OS 进程表退出"
+    );
+
+    let retried_page = adapter
+        .list_external_sessions(spec.clone(), None)
+        .await
+        .expect("reused dead instance must transparently reconnect once");
+    assert_eq!(retried_page.sessions.len(), 1);
+    let retried_pids = managed_pids_in(&reg);
+    assert_eq!(
+        retried_pids.len(),
+        1,
+        "重连重试后仅应存在 1 个新代共享守护进程"
+    );
+    assert_ne!(retried_pids[0], pid1, "重连重试后必须切换至新代 OS PID");
+    let retry_wire_txt = std::fs::read_to_string(&wire_log).expect("retry wire");
+    assert_eq!(
+        retry_wire_txt
+            .lines()
+            .filter(|l| l.contains("\"method\":\"initialize\""))
+            .count(),
+        2,
+        "复用死实例遇 TransportClosed 单次重连重试，initialize 总次数必须严格为 2"
+    );
+
+    // 对照非 TransportClosed 错误（429 rate limit）绝不重试：initialize 仅 1 次。
+    let err_wire = tmp.sub("no-retry-wire.jsonl");
+    adapter.set_native_command(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: BTreeMap::from([
+                ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
+                (
+                    "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                    "error_on_thread_start".to_owned(),
+                ),
+                (
+                    "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                    err_wire.to_string_lossy().into_owned(),
+                ),
+            ]),
+        },
+    );
+    let err = adapter.start_session(spec).await.err();
+    assert_eq!(err, Some(ContractErrorCategory::InternalUnavailable));
+    let err_wire_txt = std::fs::read_to_string(&err_wire).expect("err wire");
+    assert_eq!(
+        err_wire_txt
+            .lines()
+            .filter(|l| l.contains("\"method\":\"initialize\""))
+            .count(),
+        1,
+        "非 TransportClosed 错误绝不可重建共享守护重试"
+    );
+
+    adapter.shutdown().await;
+    assert!(managed_pids_in(&reg).is_empty());
+}
+
+fn managed_codex_app_server_roots(reg: &ManagedProcessRegistry) -> Vec<(u32, String)> {
+    let mut roots = Vec::new();
+    for pid in managed_pids_in(reg) {
+        if let Ok(cmdline) = process_command_line(pid)
+            && cmdline.contains("app-server")
+            && cmdline.contains("--stdio")
+        {
+            roots.push((pid, cmdline));
+        }
+    }
+    roots
+}
+
+async fn collect_two_sessions_until_turn_end(
+    client: &mut InProcessProtocolClient,
+    sid_a: &str,
+    sid_b: &str,
+    timeout: Duration,
+) -> (String, String) {
+    let deadline = Instant::now() + timeout;
+    let mut text_a = String::new();
+    let mut text_b = String::new();
+    let mut done_a = false;
+    let mut done_b = false;
+
+    while Instant::now() < deadline && !(done_a && done_b) {
+        let remain = deadline.saturating_duration_since(Instant::now());
+        let Some(frame) = client.next_frame(remain).await else {
+            break;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame {
+            if d.stream_id == sid_a {
+                if let Some(t) = d.delta.text_delta.as_deref() {
+                    text_a.push_str(t);
+                }
+                if is_turn_terminal(&d.delta) {
+                    assert!(
+                        d.delta.item_key.ends_with(":turn_end"),
+                        "会话 {sid_a} 回合不得以错误终态结束：{:?}",
+                        d.delta
+                    );
+                    done_a = true;
+                }
+            } else if d.stream_id == sid_b {
+                if let Some(t) = d.delta.text_delta.as_deref() {
+                    text_b.push_str(t);
+                }
+                if is_turn_terminal(&d.delta) {
+                    assert!(
+                        d.delta.item_key.ends_with(":turn_end"),
+                        "会话 {sid_b} 回合不得以错误终态结束：{:?}",
+                        d.delta
+                    );
+                    done_b = true;
+                }
+            }
+        }
+    }
+
+    assert!(
+        done_a && done_b,
+        "并发双会话必须在超时内全部完成（done_a={done_a}, text_a={text_a:?}, done_b={done_b}, text_b={text_b:?}）"
+    );
+    (text_a, text_b)
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+#[ignore = "真实本机 codex app-server --stdio 节点级单 PID 多工作区共享与 Worktree 卸载 L6 探针（缺 codex 或未登录必 panic 阻断假阳性）"]
+async fn acp_053_real_codex_shared_daemon_probe() {
+    let login_env = LoginEnvSnapshot::from_filtered_map(std::env::vars().collect());
+    let resolved = resolve_codex_native_command(&HarnessRegistryConfig::new(), "codex", &login_env)
+        .expect("ACP-053 前提缺失：未在本机发现可执行 codex 二进制");
+    let login_status = std::process::Command::new(&resolved.program)
+        .args(["login", "status"])
+        .output()
+        .expect("ACP-053 执行 codex login status 失败");
+    assert!(
+        login_status.status.success(),
+        "ACP-053 前提缺失：本机 codex 尚未登录 (status={})",
+        login_status.status
+    );
+
+    let tmp = TempTestDir::new("codex-acp053-real");
+    let _log_guard = install_test_logger(&tmp);
+    let repo_dir = tmp.sub("real-repo");
+    init_temp_git_repo(&repo_dir);
+
+    let mut reg_cfg = HarnessRegistryConfig::new();
+    reg_cfg.register_native("codex", resolved);
+    let cleanup_reg = reg_cfg.clone();
+
+    let (mut host_cfg, _) = build_isolated_host_config(
+        &tmp,
+        reg_cfg,
+        Duration::from_secs(20),
+        Duration::from_secs(60),
+        None,
+        Duration::from_secs(3),
+    );
+    host_cfg.login_env_provider = Some(Arc::new(auriga_host::login_env::LoginEnvProvider::ready(
+        login_env.clone(),
+    )));
+
+    let host = HeadlessHost::start(host_cfg).expect("start real shared host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 1) 同时开启主仓库与独立 Git Worktree 两个真实 Codex 会话，验证仅启动唯一 1 个 OS PID。
+    let ws_main = create_codex_session(&mut client, &repo_dir).await;
+    let CommandResponse::SessionCreate(wt_real) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: repo_dir.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: Some(true),
+            base_branch: Some("main".to_owned()),
+            new_branch: Some("feat/acp053-real".to_owned()),
+        }))
+        .await
+        .expect("create real wt session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    let wt_dir = resolve_session_ws(&host, &wt_real.session_id);
+    assert!(
+        client
+            .subscribe_cursor("sub-acp053-wt", &wt_real.session_id, None)
+            .await
+            .is_none()
+    );
+
+    let secret_sentinel = "AURIGA_ACP053_REAL_SECRET_SENTINEL";
+    for sid in [&ws_main, &wt_real.session_id] {
+        client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid.clone(),
+                text: format!("Reply with exactly one word: OK. Ref: {secret_sentinel}"),
+                attachment_blob_ids: Vec::new(),
+                effort: Some("low".to_owned()),
+            }))
+            .await
+            .expect("real shared prompt");
+    }
+    let (main_text, wt_text) = collect_two_sessions_until_turn_end(
+        &mut client,
+        &ws_main,
+        &wt_real.session_id,
+        Duration::from_secs(60),
+    )
+    .await;
+    assert!(
+        !main_text.trim().is_empty(),
+        "真实主仓库会话必须收到非空助手文本响应"
+    );
+    assert!(
+        !wt_text.trim().is_empty(),
+        "真实 Worktree 会话必须收到非空助手文本响应"
+    );
+
+    let initial_tree_pids = managed_pids_in(host.process_registry());
+    let roots = managed_codex_app_server_roots(host.process_registry());
+    assert_eq!(
+        roots.len(),
+        1,
+        "真实节点级共享守护根进程（codex app-server --stdio）必须严格唯一，当前匹配={roots:?}，全部受管进程树={initial_tree_pids:?}"
+    );
+    let (shared_pid, cmdline) = roots[0].clone();
+    assert!(
+        tmp.sub("data")
+            .join("runtime")
+            .join("codex-empty-cwd")
+            .is_dir(),
+        "中立空目录必须已创建并用于挂载真实 codex app-server"
+    );
+    assert!(
+        cmdline.contains("thread_unload_delay_secs=5"),
+        "真实 codex 命令行必须包含默认 -c thread_unload_delay_secs=5：{cmdline}"
+    );
+
+    // 2) 删除 Worktree 会话及目录，共享守护保持同 PID 存活且主仓库会话可续聊。
+    let main_native = host
+        .control_store()
+        .get_session(&ws_main)
+        .expect("get main")
+        .and_then(|s| s.native_session_id);
+    let wt_native = host
+        .control_store()
+        .get_session(&wt_real.session_id)
+        .expect("get wt")
+        .and_then(|s| s.native_session_id);
+
+    client
+        .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: wt_real.session_id.clone(),
+            cleanup_worktree: true,
+        }))
+        .await
+        .expect("delete real wt session and cleanup dir");
+    assert!(!wt_dir.exists(), "真实 Worktree 目录必须被立即彻底删除");
+    let roots_after_wt_delete: Vec<u32> = managed_codex_app_server_roots(host.process_registry())
+        .into_iter()
+        .map(|(pid, _)| pid)
+        .collect();
+    assert_eq!(
+        roots_after_wt_delete,
+        vec![shared_pid],
+        "删除 Worktree 后共享守护根 PID 必须保持唯一不变"
+    );
+
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: ws_main.clone(),
+            text: "Reply OK again.".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: Some("low".to_owned()),
+        }))
+        .await
+        .expect("follow-up on ws_main");
+    let (follow_deltas, _, follow_term) =
+        collect_until_turn_end(&mut client, &ws_main, Duration::from_secs(60)).await;
+    assert!(
+        follow_term.delta.item_key.ends_with(":turn_end"),
+        "主仓库续聊必须以 :turn_end 正常收尾：{:?}",
+        follow_term.delta
+    );
+    let follow_text: String = follow_deltas
+        .iter()
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    assert!(
+        !follow_text.trim().is_empty(),
+        "主仓库续聊必须收到非空助手文本响应"
+    );
+    let roots_after_followup: Vec<u32> = managed_codex_app_server_roots(host.process_registry())
+        .into_iter()
+        .map(|(pid, _)| pid)
+        .collect();
+    assert_eq!(
+        roots_after_followup,
+        vec![shared_pid],
+        "主仓库续聊期间共享守护根 PID 必须始终复用同进程"
+    );
+
+    drop(client);
+    host.shutdown().await;
+    assert!(managed_pids_in(host.process_registry()).is_empty());
+    let live_after_shutdown = live_os_process_ids().expect("pids");
+    assert!(
+        !live_after_shutdown.contains(&shared_pid),
+        "停机后真实 codex 守护根 PID={shared_pid} 必须彻底退出"
+    );
+    for pid in initial_tree_pids {
+        assert!(
+            !live_after_shutdown.contains(&pid),
+            "停机后真实 codex 受管进程树成员 PID={pid} 必须彻底退出归零"
+        );
+    }
+
+    let cleanup_adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        cleanup_reg,
+        login_env,
+        Duration::from_secs(15),
+    );
+    let spec = HarnessLaunchSpec {
+        harness_id: "codex".to_owned(),
+        workspace_path: repo_dir.to_string_lossy().into_owned(),
+        root_session_id: None,
+    };
+    for nid in [main_native, wt_native].into_iter().flatten() {
+        let _ = cleanup_adapter
+            .delete_native_session(spec.clone(), nid)
+            .await;
+    }
+    cleanup_adapter.shutdown().await;
     assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[secret_sentinel]);
 }

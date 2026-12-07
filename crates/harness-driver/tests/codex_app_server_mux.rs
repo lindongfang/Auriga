@@ -1793,7 +1793,9 @@ fn test_cmux_004_multi_session_routing_and_isolated_counts() {
         let _ = timeout(Duration::from_secs(3), watch_a.wait_for(|&c| c == 1))
             .await
             .expect("session A count must drop 2 -> 1");
-        assert!(a_app_cancel_probe.0.is_cancelled());
+        timeout(Duration::from_secs(3), a_app_cancel_probe.0.cancelled())
+            .await
+            .expect("approval 5001 cancellation token must be cancelled");
         assert!(!a_app_comm_rx.await.expect("app comm rx"));
 
         // 正常提交 5002 结构化提问答案 -> 计数归 0，committed 返回 true！

@@ -520,8 +520,8 @@ async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_h
         .await
         .expect("delete sibling");
 
-    // C. 在 Worktree cwd 同时挂载活跃 SessionActor + codex/mock 双后端 ReadWarmer 热进程，
-    // 验证归档 cleanup_worktree == true 先排空全进程再零锁死清除目录。
+    // C. 在 Worktree cwd 下验证 codex 共享守护复用与 mock 即用即关，
+    // 并验证归档 cleanup_worktree == true 通过 thread/unsubscribe 与中立空目录在共享守护继续存活下秒删目录。
     client
         .send_command(CommandPayload::ExternalSessionsList(
             ExternalSessionsListParams {
@@ -531,7 +531,7 @@ async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_h
             },
         ))
         .await
-        .expect("warm CodexReadWarmer on wt_arch");
+        .expect("reuse shared codex daemon on wt_arch");
     client
         .send_command(CommandPayload::ExternalSessionsList(
             ExternalSessionsListParams {
@@ -541,13 +541,15 @@ async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_h
             },
         ))
         .await
-        .expect("warm ExternalReadWarmer on wt_arch");
+        .expect("run singleflight mock external list on wt_arch");
 
-    let resident_pids = current_managed_pids(&host);
-    assert!(
-        resident_pids.len() >= 2,
-        "清理前应观测到活跃 SessionActor 与只读连接池子进程：{resident_pids:?}"
+    let shared_pids = current_managed_pids(&host);
+    assert_eq!(
+        shared_pids.len(),
+        1,
+        "共享守护模式下全节点应仅保留唯一 codex 守护 PID（mock 即用即关）：{shared_pids:?}"
     );
+    let shared_pid = shared_pids[0];
 
     client
         .send_command(CommandPayload::SessionArchive(SessionArchiveParams {
@@ -556,18 +558,21 @@ async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_h
             cleanup_worktree: true,
         }))
         .await
-        .expect("archive with cleanup_worktree removes locked directory after draining handles");
+        .expect("archive with cleanup_worktree removes worktree while shared daemon stays alive");
 
     let live_after_arch = live_os_process_ids().expect("live pids after archive");
-    for pid in &resident_pids {
-        assert!(
-            !live_after_arch.contains(pid),
-            "清理返回后 Worktree 关联进程 PID={pid} 必须已彻底退出"
-        );
-    }
+    assert!(
+        live_after_arch.contains(&shared_pid),
+        "Worktree 归档卸载后共享守护进程 PID={shared_pid} 必须继续保持存活"
+    );
+    assert_eq!(
+        current_managed_pids(&host),
+        vec![shared_pid],
+        "归档后共享守护 PID 不得被关闭或重建"
+    );
     assert!(
         !wt_arch_dir.exists(),
-        "排空全部句柄后受管 Worktree 目录必须彻底清除"
+        "经 thread/unsubscribe 与中立空目录隔离后受管 Worktree 目录必须彻底清除"
     );
     let wt_list_after_arch = run_git_checked(&repo_dir, &["worktree", "list", "--porcelain"]);
     assert!(!wt_list_after_arch.contains("feat/b04-arch"));
@@ -589,7 +594,7 @@ async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_h
     assert!(archived_summary.archived);
     assert!(archived_summary.worktree_cleaned);
 
-    // D. 新建 Worktree 会话并挂起双后端只读池与活跃 SessionActor，直接硬删除并校验彻底回收移除。
+    // D. 新建 Worktree 会话复用同一共享守护并直接硬删除，验证共享守护持续存活且 Worktree 秒删，最终停机归零。
     let CommandResponse::SessionCreate(wt_hard) = client
         .send_command(CommandPayload::SessionCreate(SessionCreateParams {
             workspace_path: repo_dir.to_string_lossy().into_owned(),
@@ -647,7 +652,11 @@ async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_h
         .expect("warm ExternalReadWarmer on wt_hard");
 
     let hard_pids = current_managed_pids(&host);
-    assert!(hard_pids.len() >= 2, "{hard_pids:?}");
+    assert_eq!(
+        hard_pids,
+        vec![shared_pid],
+        "新建 Worktree 会话必须继续复用同一共享守护 PID"
+    );
 
     client
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
@@ -655,19 +664,26 @@ async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_h
             cleanup_worktree: true,
         }))
         .await
-        .expect("hard delete with cleanup removes worktree");
+        .expect("hard delete with cleanup removes worktree while shared daemon stays alive");
 
     let live_after_hard = live_os_process_ids().expect("live pids after hard delete");
-    for pid in &hard_pids {
-        assert!(
-            !live_after_hard.contains(pid),
-            "硬删除清理返回后关联进程 PID={pid} 必须已彻底退出"
-        );
-    }
+    assert!(
+        live_after_hard.contains(&shared_pid),
+        "硬删除卸载后共享守护进程 PID={shared_pid} 必须继续保持存活"
+    );
     assert!(!wt_hard_dir.exists());
     let wt_list_after_hard = run_git_checked(&repo_dir, &["worktree", "list", "--porcelain"]);
     assert!(!wt_list_after_hard.contains("feat/b04-hard"));
 
     drop(client);
     host.shutdown().await;
+    assert!(
+        current_managed_pids(&host).is_empty(),
+        "HeadlessHost::shutdown() 后共享守护必须从注册表归零"
+    );
+    let live_after_shutdown = live_os_process_ids().expect("live pids after shutdown");
+    assert!(
+        !live_after_shutdown.contains(&shared_pid),
+        "HeadlessHost::shutdown() 后共享守护 PID={shared_pid} 必须彻底退出"
+    );
 }

@@ -1,17 +1,18 @@
-//! 原生 `codex app-server`（`stdio` v2 Thread/Turn 协议）下行驱动适配器（L3）。
+//! 原生 `codex app-server`（`stdio` v2 Thread/Turn 协议）节点级单进程共享守护下行驱动适配器（L3）。
 //!
-//! 负责将控制面 `HarnessLaunchSpec` 映射到无 Shell 受管 `codex app-server` 进程、
-//! 维护 `codex-thread:` 前缀跨轨隔离、短 TTL 只读连接池（`thread/list` + `thread/read(includeTurns: true)`
-//! 无重放同步预览 + `thread/delete` 优先且 `-32601` 降级 `thread/archive`）、
-//! 同连接内多 `threadId` 多路复用与 `collabAgentToolCall` 发布栅栏、
-//! 四态严格权限审批两阶段提交、`TurnIdleWatchdog` 三元组超时、非阻塞 `turn/interrupt` 保活
-//! 以及绑定在进程退出之后的受控临时 `localImage` 清理。
+//! 负责按需经 `Singleflight` 懒启动全节点唯一 1 个受管 `codex app-server --stdio` 守护进程组、
+//! 固定绑定宿主机中立空目录以零持有业务工作区或 Git Worktree 句柄、默认注入 `-c thread_unload_delay_secs=5`、
+//! 维护 `codex-thread:` 前缀跨轨隔离与多工作区按 `threadId` 零串台路由复用、
+//! 通过 `thread/unsubscribe` 原生释放单写者锁并在 `Draining` 双代平滑换血及软取消隔离下保护并发健康会话、
+//! 支持共享进程崩溃时活跃回合失败与空闲会话无感静默透明 `thread/resume` 自愈、
+//! 以及宿主机停机 Step 3 确定性回收全部活跃与 `Draining` 代受管进程树。
 
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::future::Future;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 use auriga_contract::{
@@ -30,20 +31,22 @@ use auriga_control_plane::ports::harness::{
 use auriga_harness_driver::{
     CodexAppServerConnection, CodexAppServerLaunchConfig, CodexApprovalCallback,
     CodexApprovalDecision, CodexApprovalKind, CodexApprovalMeta, CodexApprovalRequest,
-    CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget, CodexSandboxPolicy,
-    CodexServerNotification, CodexThreadItem, CodexThreadTokenUsage, CodexTokenUsageBreakdown,
-    CodexTurn, CodexTurnPlanStep, CodexTurnPlanStepStatus, CodexTurnStatus, CodexUserInputCallback,
-    CodexUserInputParamsWire, CodexUserInputRequest, CollabAgentStatus, DriverElicitationDecision,
-    DriverError, DriverErrorHint, ModelListParams, ModelListResult, ReviewStartParams,
-    ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams, ThreadListParams, ThreadReadParams,
-    ThreadResumeParams, ThreadRevertParams, ThreadStartParams, TurnInterruptParams,
-    TurnStartParams, TurnSteerParams, connect_codex_app_server, sanitize_turn_error_message,
+    CodexFilePatchChange, CodexMultiplexClient, CodexMultiplexConfig, CodexPatchChangeKind,
+    CodexReviewTarget, CodexSandboxPolicy, CodexServerNotification, CodexThreadItem,
+    CodexThreadRouteConfig, CodexThreadRouteHandle, CodexThreadTokenUsage,
+    CodexTokenUsageBreakdown, CodexTurn, CodexTurnPlanStep, CodexTurnPlanStepStatus,
+    CodexTurnStatus, CodexUserInputCallback, CodexUserInputParamsWire, CodexUserInputRequest,
+    CollabAgentStatus, DriverElicitationDecision, DriverError, DriverErrorHint, ModelListParams,
+    ModelListResult, ReviewStartParams, ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams,
+    ThreadListParams, ThreadReadParams, ThreadResumeParams, ThreadRevertParams, ThreadStartParams,
+    ThreadUnsubscribeParams, TurnInterruptParams, TurnStartParams, TurnSteerParams,
+    connect_codex_app_server, connect_codex_multiplex_client, sanitize_turn_error_message,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
-use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
+use auriga_platform::process::ManagedProcessSpec;
 use serde_json::value::RawValue;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, OnceCell, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -63,12 +66,15 @@ use crate::logging::redact_sensitive_text;
 
 /// Codex 原生线程标识保留前缀（与 `spi::NATIVE_TRACK_PREFIXES` 严格对齐）。
 pub const CODEX_NATIVE_SESSION_PREFIX: &str = "codex-thread:";
-/// 外部原生会话短 TTL 只读连接池默认空闲回收超时（与 ACP 对齐为 `45` 秒）。
+/// 兼容性常量：原只读连接池默认回收超时（共享守护模式不再使用独立读池，留待 CLN-01 清理）。
 pub const DEFAULT_CODEX_READ_WARMER_TTL: Duration = Duration::from_secs(45);
 
 const DEFAULT_CODEX_MODELS: &[&str] = &["gpt-5.4", "gpt-5.4-mini", "o4-mini"];
 const DEFAULT_CODEX_MODEL: &str = "gpt-5.4";
 const DEFAULT_CODEX_PERMISSION_MODE: &str = "workspace-write";
+const DEFAULT_UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(3);
+const DEFAULT_THREAD_UNLOAD_DELAY_KEY: &str = "thread_unload_delay_secs";
+const DEFAULT_THREAD_UNLOAD_DELAY_KV: &str = "thread_unload_delay_secs=5";
 
 fn codex_permission_modes() -> Vec<HarnessPermissionModeWire> {
     vec![
@@ -139,6 +145,7 @@ fn extract_codex_models_from_list(res: &ModelListResult) -> Option<CodexDiscover
 
 static NEXT_CODEX_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_CODEX_ELICITATION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_CODEX_EMPTY_CWD_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 幂等为原生 Codex `threadId` 加上 `codex-thread:` 前缀。
 #[must_use]
@@ -182,10 +189,679 @@ pub fn resolve_codex_native_command(
         .flatten()
 }
 
-/// 原生 `codex app-server` 协议下行后端实现。
+fn is_thread_unload_delay_kv(raw: &str) -> bool {
+    raw.split_once('=')
+        .is_some_and(|(key, _)| key.trim() == DEFAULT_THREAD_UNLOAD_DELAY_KEY)
+}
+
+/// 检查并在未显式覆盖时为 `codex app-server` 注入 `-c thread_unload_delay_secs=5`。
+fn ensure_default_thread_unload_delay_arg(args: &mut Vec<OsString>) {
+    let mut has_override = false;
+    let mut idx = 0;
+    while idx < args.len() {
+        if let Some(arg) = args[idx].to_str() {
+            if arg == "-c" || arg == "--config" {
+                if let Some(next) = args.get(idx + 1).and_then(|v| v.to_str())
+                    && is_thread_unload_delay_kv(next)
+                {
+                    has_override = true;
+                    break;
+                }
+                idx += 2;
+                continue;
+            }
+            if let Some(rest) = arg.strip_prefix("-c") {
+                let kv = rest.trim_start_matches('=');
+                if !kv.is_empty() && is_thread_unload_delay_kv(kv) {
+                    has_override = true;
+                    break;
+                }
+            }
+            if let Some(rest) = arg.strip_prefix("--config=")
+                && is_thread_unload_delay_kv(rest)
+            {
+                has_override = true;
+                break;
+            }
+        }
+        idx += 1;
+    }
+
+    if !has_override {
+        args.push(OsString::from("-c"));
+        args.push(OsString::from(DEFAULT_THREAD_UNLOAD_DELAY_KV));
+    }
+}
+
+/// 依据 `blobs_dir` 解析守护进程中立空目录 `<data_dir>/runtime/codex-empty-cwd`（含相对路径兜底）。
+fn resolve_neutral_empty_cwd_from_blobs(blobs_dir: Option<&Path>) -> Option<PathBuf> {
+    let blobs = blobs_dir?;
+    let abs_blobs = if blobs.is_absolute() {
+        blobs.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(blobs)
+    };
+    let data_dir = abs_blobs.parent().filter(|p| !p.as_os_str().is_empty())?;
+    Some(data_dir.join("runtime").join("codex-empty-cwd"))
+}
+
+struct InFlightOpGate {
+    ops: AtomicUsize,
+    notify: Notify,
+}
+
+impl InFlightOpGate {
+    fn new() -> Self {
+        Self {
+            ops: AtomicUsize::new(0),
+            notify: Notify::new(),
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.ops.load(Ordering::Acquire)
+    }
+
+    fn acquire_lease(self: &Arc<Self>) -> DaemonOpLease {
+        self.ops.fetch_add(1, Ordering::AcqRel);
+        DaemonOpLease {
+            gate: Arc::clone(self),
+        }
+    }
+
+    fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.notify.notified()
+    }
+}
+
+struct SharedDaemonInstance {
+    id: u64,
+    command_generation: u64,
+    client: CodexMultiplexClient,
+    op_gate: Arc<InFlightOpGate>,
+    draining: AtomicBool,
+    retired: AtomicBool,
+    shutdown_started: AtomicBool,
+    shutdown_once: OnceCell<()>,
+}
+
+impl SharedDaemonInstance {
+    fn new(id: u64, command_generation: u64, client: CodexMultiplexClient) -> Self {
+        Self {
+            id,
+            command_generation,
+            client,
+            op_gate: Arc::new(InFlightOpGate::new()),
+            draining: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
+            shutdown_started: AtomicBool::new(false),
+            shutdown_once: OnceCell::new(),
+        }
+    }
+
+    fn is_reusable_for(&self, expected_generation: u64) -> bool {
+        self.command_generation == expected_generation
+            && !self.retired.load(Ordering::Acquire)
+            && !self.draining.load(Ordering::Acquire)
+            && !self.shutdown_started.load(Ordering::Acquire)
+    }
+
+    fn is_shutdown_started(&self) -> bool {
+        self.shutdown_started.load(Ordering::Acquire)
+    }
+
+    fn in_flight_ops(&self) -> usize {
+        self.op_gate.count()
+    }
+
+    async fn shutdown_once(&self) {
+        self.shutdown_started.store(true, Ordering::Release);
+        let () = self
+            .shutdown_once
+            .get_or_init(|| async {
+                let _ = self.client.shutdown().await;
+            })
+            .await;
+    }
+}
+
+/// 保护在途操作与 `unregister() -> thread/unsubscribe()` 窗口不被 `Draining` 提前强杀的 RAII 租约。
+struct DaemonOpLease {
+    gate: Arc<InFlightOpGate>,
+}
+
+impl DaemonOpLease {
+    /// 对给定实例原子递增在途操作计数并构造租约（必须优先于或替代空窗口操作获取）。
+    fn acquire_existing(instance: &Arc<SharedDaemonInstance>) -> Self {
+        instance.op_gate.acquire_lease()
+    }
+}
+
+impl Drop for DaemonOpLease {
+    fn drop(&mut self) {
+        let prev = self.gate.ops.fetch_sub(1, Ordering::AcqRel);
+        if prev <= 1 {
+            self.gate.notify.notify_waiters();
+        }
+    }
+}
+
+struct ConnectingFlight {
+    generation: u64,
+    cancel: CancellationToken,
+    done_tx: watch::Sender<Option<Result<(), ContractErrorCategory>>>,
+}
+
+struct ConnectFlightGuard {
+    daemon: Arc<SharedCodexDaemon>,
+    flight: Arc<ConnectingFlight>,
+    armed: bool,
+}
+
+impl ConnectFlightGuard {
+    fn new(daemon: Arc<SharedCodexDaemon>, flight: Arc<ConnectingFlight>) -> Self {
+        Self {
+            daemon,
+            flight,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ConnectFlightGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(mut guard) = self.daemon.inner.lock()
+            && guard
+                .connecting
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, &self.flight))
+        {
+            guard.connecting = None;
+        }
+        let _ = self
+            .flight
+            .done_tx
+            .send(Some(Err(ContractErrorCategory::InternalUnavailable)));
+    }
+}
+
+struct DaemonInner {
+    active: Option<Arc<SharedDaemonInstance>>,
+    connecting: Option<Arc<ConnectingFlight>>,
+    draining: HashMap<u64, Arc<SharedDaemonInstance>>,
+    command_generation: u64,
+    shutting_down: bool,
+    next_instance_id: u64,
+}
+
+impl DaemonInner {
+    fn new() -> Self {
+        Self {
+            active: None,
+            connecting: None,
+            draining: HashMap::new(),
+            command_generation: 0,
+            shutting_down: false,
+            next_instance_id: 1,
+        }
+    }
+}
+
+enum AcquireStep {
+    Reused(Arc<SharedDaemonInstance>, DaemonOpLease),
+    Wait(
+        Arc<ConnectingFlight>,
+        watch::Receiver<Option<Result<(), ContractErrorCategory>>>,
+    ),
+    BecomeLeader(Arc<ConnectingFlight>, u64),
+}
+
+struct SharedCodexDaemon {
+    inner: Mutex<DaemonInner>,
+    drain_tasks: Mutex<Vec<JoinHandle<()>>>,
+    shutdown_cancel: CancellationToken,
+    fallback_empty_cwd: OnceLock<PathBuf>,
+}
+
+impl Drop for SharedCodexDaemon {
+    fn drop(&mut self) {
+        self.cancel_now();
+        // 必须先取出并销毁全部活跃与 Draining 实例以强杀进程树、释放 Windows 目录句柄，再清理后备目录。
+        let instances = self.take_all_instances_for_drop();
+        drop(instances);
+        if let Some(dir) = self.fallback_empty_cwd.get() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+impl SharedCodexDaemon {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(DaemonInner::new()),
+            drain_tasks: Mutex::new(Vec::new()),
+            shutdown_cancel: CancellationToken::new(),
+            fallback_empty_cwd: OnceLock::new(),
+        }
+    }
+
+    fn cancel_now(&self) {
+        self.shutdown_cancel.cancel();
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.shutting_down = true;
+            if let Some(flight) = guard.connecting.take() {
+                flight.cancel.cancel();
+                let _ = flight
+                    .done_tx
+                    .send(Some(Err(ContractErrorCategory::InternalUnavailable)));
+            }
+        }
+    }
+
+    fn take_all_instances_for_drop(&self) -> Vec<Arc<SharedDaemonInstance>> {
+        let mut all = Vec::new();
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(active) = guard.active.take() {
+                active.shutdown_started.store(true, Ordering::Release);
+                all.push(active);
+            }
+            for (_, inst) in guard.draining.drain() {
+                inst.shutdown_started.store(true, Ordering::Release);
+                all.push(inst);
+            }
+        }
+        all
+    }
+
+    fn resolve_or_create_empty_cwd(
+        &self,
+        blobs_dir: Option<&Path>,
+    ) -> Result<PathBuf, ContractErrorCategory> {
+        let dir = if let Some(preferred) = resolve_neutral_empty_cwd_from_blobs(blobs_dir) {
+            preferred
+        } else {
+            self.fallback_empty_cwd
+                .get_or_init(|| {
+                    let seq = NEXT_CODEX_EMPTY_CWD_SEQ.fetch_add(1, Ordering::Relaxed);
+                    std::env::temp_dir().join(format!(
+                        "auriga-codex-empty-cwd-{}-{seq}",
+                        std::process::id()
+                    ))
+                })
+                .clone()
+        };
+        std::fs::create_dir_all(&dir).map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        Ok(canonicalize_workspace_path(&dir).unwrap_or(dir))
+    }
+
+    fn record_drain_task(&self, handle: JoinHandle<()>) {
+        if let Ok(mut guard) = self.drain_tasks.lock() {
+            guard.retain(|h| !h.is_finished());
+            guard.push(handle);
+        }
+    }
+
+    fn spawn_drain_task(self: &Arc<Self>, instance: Arc<SharedDaemonInstance>) {
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let weak = Arc::downgrade(self);
+            let handle = rt.spawn(drain_instance(weak, instance));
+            self.record_drain_task(handle);
+        }
+    }
+
+    fn move_to_draining_locked(
+        guard: &mut DaemonInner,
+        instance: Arc<SharedDaemonInstance>,
+    ) -> bool {
+        instance.draining.store(true, Ordering::Release);
+        let id = instance.id;
+        if guard.draining.contains_key(&id) {
+            return false;
+        }
+        guard.draining.insert(id, instance);
+        true
+    }
+
+    fn bump_codex_generation(self: &Arc<Self>) {
+        let moved_active = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            guard.command_generation = guard.command_generation.wrapping_add(1);
+            if let Some(flight) = guard.connecting.take() {
+                flight.cancel.cancel();
+                let _ = flight
+                    .done_tx
+                    .send(Some(Err(ContractErrorCategory::InternalUnavailable)));
+            }
+            if let Some(active) = guard.active.take() {
+                let inserted = Self::move_to_draining_locked(&mut guard, Arc::clone(&active));
+                inserted.then_some(active)
+            } else {
+                None
+            }
+        };
+        if let Some(old_active) = moved_active {
+            self.spawn_drain_task(old_active);
+        }
+    }
+
+    /// 将指定实例标记为 `Draining`（若仍为 `active` 则切出并启动排空任务）。
+    fn mark_instance_draining(self: &Arc<Self>, instance: &Arc<SharedDaemonInstance>) {
+        let moved = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            instance.draining.store(true, Ordering::Release);
+            if guard
+                .active
+                .as_ref()
+                .is_some_and(|cur| cur.id == instance.id)
+            {
+                let taken = guard.active.take();
+                if let Some(inst) = taken {
+                    Self::move_to_draining_locked(&mut guard, Arc::clone(&inst)).then_some(inst)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(inst) = moved {
+            self.spawn_drain_task(inst);
+        }
+    }
+
+    /// 标记崩溃/失活实例退役：从 `active` 摘除并移入 `draining` 排空回收，绝不跳过 `shutdown_once()`。
+    fn retire_dead_instance(self: &Arc<Self>, instance: &Arc<SharedDaemonInstance>) {
+        instance.retired.store(true, Ordering::Release);
+        self.mark_instance_draining(instance);
+    }
+
+    fn remove_drained_instance(&self, instance_id: u64) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.draining.remove(&instance_id);
+        }
+    }
+
+    fn next_acquire_step(&self) -> Result<AcquireStep, ContractErrorCategory> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        if guard.shutting_down {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+        let current_gen = guard.command_generation;
+        if let Some(ref active) = guard.active
+            && active.is_reusable_for(current_gen)
+        {
+            let lease = DaemonOpLease::acquire_existing(active);
+            return Ok(AcquireStep::Reused(Arc::clone(active), lease));
+        }
+        if let Some(ref flight) = guard.connecting
+            && flight.generation == current_gen
+            && !flight.cancel.is_cancelled()
+        {
+            let rx = flight.done_tx.subscribe();
+            return Ok(AcquireStep::Wait(Arc::clone(flight), rx));
+        }
+        let (done_tx, _) = watch::channel(None);
+        let flight = Arc::new(ConnectingFlight {
+            generation: current_gen,
+            cancel: self.shutdown_cancel.child_token(),
+            done_tx,
+        });
+        guard.connecting = Some(Arc::clone(&flight));
+        Ok(AcquireStep::BecomeLeader(flight, current_gen))
+    }
+
+    async fn wait_connecting_flight(
+        &self,
+        runtime: &DriverRuntimeConfig,
+        flight: &ConnectingFlight,
+        rx: &mut watch::Receiver<Option<Result<(), ContractErrorCategory>>>,
+    ) -> Result<(), ContractErrorCategory> {
+        let wait_res = tokio::select! {
+            biased;
+            () = self.shutdown_cancel.cancelled() => Err(ContractErrorCategory::InternalUnavailable),
+            () = runtime.shutdown_token.cancelled() => Err(ContractErrorCategory::InternalUnavailable),
+            () = flight.cancel.cancelled() => Ok(None),
+            changed = rx.wait_for(Option::is_some) => match changed {
+                Ok(v) => Ok(*v),
+                Err(_) => Err(ContractErrorCategory::InternalUnavailable),
+            }
+        }?;
+        match wait_res {
+            Some(Ok(())) | None => Ok(()),
+            Some(Err(err)) => Err(err),
+        }
+    }
+
+    async fn connect_as_leader<F, Fut>(
+        self: &Arc<Self>,
+        runtime: &DriverRuntimeConfig,
+        flight: Arc<ConnectingFlight>,
+        leader_gen: u64,
+        build_cfg: &F,
+    ) -> Result<Option<(Arc<SharedDaemonInstance>, DaemonOpLease)>, ContractErrorCategory>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<CodexMultiplexConfig, ContractErrorCategory>>,
+    {
+        let mut guard_drop = ConnectFlightGuard::new(Arc::clone(self), Arc::clone(&flight));
+        let connect_res = tokio::select! {
+            biased;
+            () = self.shutdown_cancel.cancelled() => Err(ContractErrorCategory::InternalUnavailable),
+            () = runtime.shutdown_token.cancelled() => Err(ContractErrorCategory::InternalUnavailable),
+            () = flight.cancel.cancelled() => Err(ContractErrorCategory::InternalUnavailable),
+            res = async {
+                let cfg = build_cfg().await?;
+                connect_codex_multiplex_client(Arc::clone(&runtime.registry), cfg)
+                    .await
+                    .map_err(|err| map_codex_driver_error(&err))
+            } => res,
+        };
+
+        let client = match connect_res {
+            Ok(c) => c,
+            Err(err) => {
+                if let Ok(mut guard) = self.inner.lock()
+                    && guard
+                        .connecting
+                        .as_ref()
+                        .is_some_and(|cur| Arc::ptr_eq(cur, &flight))
+                {
+                    guard.connecting = None;
+                }
+                guard_drop.disarm();
+                let stale_or_cancelled = flight.cancel.is_cancelled()
+                    && !self.shutdown_cancel.is_cancelled()
+                    && !runtime.shutdown_token.is_cancelled();
+                if stale_or_cancelled {
+                    let _ = flight.done_tx.send(Some(Ok(())));
+                    return Ok(None);
+                }
+                let _ = flight.done_tx.send(Some(Err(err)));
+                return Err(err);
+            }
+        };
+
+        let commit = {
+            let Ok(mut guard) = self.inner.lock() else {
+                let _ = client.shutdown().await;
+                return Err(ContractErrorCategory::InternalUnavailable);
+            };
+            if guard
+                .connecting
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, &flight))
+            {
+                guard.connecting = None;
+            }
+            if guard.shutting_down {
+                Err((true, client))
+            } else if guard.command_generation != leader_gen {
+                Err((false, client))
+            } else {
+                let inst_id = guard.next_instance_id;
+                guard.next_instance_id = guard.next_instance_id.wrapping_add(1);
+                let instance = Arc::new(SharedDaemonInstance::new(inst_id, leader_gen, client));
+                let lease = DaemonOpLease::acquire_existing(&instance);
+                guard.active = Some(Arc::clone(&instance));
+                Ok((instance, lease))
+            }
+        };
+
+        guard_drop.disarm();
+        match commit {
+            Ok((instance, lease)) => {
+                let _ = flight.done_tx.send(Some(Ok(())));
+                Ok(Some((instance, lease)))
+            }
+            Err((is_shutting_down, stale_client)) => {
+                let _ = stale_client.shutdown().await;
+                if is_shutting_down {
+                    let _ = flight
+                        .done_tx
+                        .send(Some(Err(ContractErrorCategory::InternalUnavailable)));
+                    return Err(ContractErrorCategory::InternalUnavailable);
+                }
+                // 建连期间配置已切换至新代：通知并发等待者随自己重入下一代。
+                let _ = flight.done_tx.send(Some(Ok(())));
+                Ok(None)
+            }
+        }
+    }
+
+    async fn acquire_lease<F, Fut>(
+        self: &Arc<Self>,
+        runtime: &DriverRuntimeConfig,
+        build_cfg: F,
+    ) -> Result<(Arc<SharedDaemonInstance>, DaemonOpLease, bool), ContractErrorCategory>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<CodexMultiplexConfig, ContractErrorCategory>>,
+    {
+        loop {
+            if self.shutdown_cancel.is_cancelled() || runtime.shutdown_token.is_cancelled() {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+
+            match self.next_acquire_step()? {
+                AcquireStep::Reused(inst, lease) => return Ok((inst, lease, true)),
+                AcquireStep::Wait(flight, mut rx) => {
+                    self.wait_connecting_flight(runtime, &flight, &mut rx)
+                        .await?;
+                }
+                AcquireStep::BecomeLeader(flight, leader_gen) => {
+                    if let Some((instance, lease)) = self
+                        .connect_as_leader(runtime, flight, leader_gen, &build_cfg)
+                        .await?
+                    {
+                        return Ok((instance, lease, false));
+                    }
+                }
+            }
+        }
+    }
+
+    async fn shutdown(&self) {
+        self.cancel_now();
+        let instances = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            guard.shutting_down = true;
+            let mut list = Vec::new();
+            if let Some(active) = guard.active.take() {
+                list.push(active);
+            }
+            for (_, inst) in guard.draining.drain() {
+                list.push(inst);
+            }
+            list
+        };
+        for inst in instances {
+            inst.shutdown_once().await;
+        }
+        loop {
+            let tasks = self
+                .drain_tasks
+                .lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default();
+            if tasks.is_empty() {
+                break;
+            }
+            for handle in tasks {
+                let _ = handle.await;
+            }
+        }
+        if let Some(dir) = self.fallback_empty_cwd.get() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+async fn drain_instance(weak_daemon: Weak<SharedCodexDaemon>, instance: Arc<SharedDaemonInstance>) {
+    let mut route_rx = instance.client.subscribe_active_route_count();
+    loop {
+        let Some(daemon) = weak_daemon.upgrade() else {
+            instance.shutdown_once().await;
+            return;
+        };
+        let cancel = daemon.shutdown_cancel.clone();
+        // 先注册 Notify 与刷新 watch 版本，再读取原子计数，防止最后租约释放造成丢唤醒。
+        let notified = instance.op_gate.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let _ = route_rx.borrow_and_update();
+
+        let route_count = instance.client.active_route_count();
+        let in_flight = instance.in_flight_ops();
+        if route_count == 0 && in_flight == 0 {
+            instance.shutdown_once().await;
+            daemon.remove_drained_instance(instance.id);
+            return;
+        }
+        drop(daemon);
+
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                instance.shutdown_once().await;
+                if let Some(d) = weak_daemon.upgrade() {
+                    d.remove_drained_instance(instance.id);
+                }
+                return;
+            }
+            res = route_rx.changed() => {
+                if res.is_err() && instance.in_flight_ops() == 0 {
+                    instance.shutdown_once().await;
+                    if let Some(d) = weak_daemon.upgrade() {
+                        d.remove_drained_instance(instance.id);
+                    }
+                    return;
+                }
+            }
+            () = &mut notified => {}
+        }
+    }
+}
+
+/// 原生 `codex app-server` 协议节点级共享守护下行后端实现。
 pub struct CodexAppServerBackend {
     commands: Arc<RwLock<HarnessRegistryConfig>>,
-    read_warmer: Arc<CodexReadWarmer>,
+    daemon: Arc<SharedCodexDaemon>,
     discovered_models: Arc<RwLock<Option<CodexDiscoveredModels>>>,
 }
 
@@ -195,38 +871,63 @@ impl CodexAppServerBackend {
     pub fn new(commands: Arc<RwLock<HarnessRegistryConfig>>) -> Self {
         Self {
             commands,
-            read_warmer: Arc::new(CodexReadWarmer::new(DEFAULT_CODEX_READ_WARMER_TTL)),
+            daemon: Arc::new(SharedCodexDaemon::new()),
             discovered_models: Arc::new(RwLock::new(None)),
         }
     }
 
-    /// 配置外部只读连接池回收超时（`Duration::ZERO` 表示禁用缓存）。
+    /// 兼容性空配置包装（共享守护不再使用独立读池，留待 CLN-01 统一清理）。
     #[must_use]
-    pub fn with_external_read_warmer_ttl(mut self, ttl: Duration) -> Self {
-        self.read_warmer = Arc::new(CodexReadWarmer::new(ttl));
+    pub const fn with_external_read_warmer_ttl(self, _ttl: Duration) -> Self {
         self
     }
 
-    /// 返回当前外部只读连接池配置的 TTL。
+    /// 兼容性返回常量 TTL。
     #[must_use]
-    pub fn external_read_warmer_ttl(&self) -> Duration {
-        self.read_warmer.ttl()
+    pub const fn external_read_warmer_ttl(&self) -> Duration {
+        DEFAULT_CODEX_READ_WARMER_TTL
     }
 
-    /// 同步取消外部只读连接池后台回收任务。
+    /// 同步取消共享守护后台任务（供宿主 `Drop` 兜底调用）。
     pub fn cancel_read_warmer_now(&self) {
-        self.read_warmer.cancel_now();
+        self.daemon.cancel_now();
     }
 
-    /// 命令配置变更时递增世代以立即淘汰旧只读池连接与缓存模型。
+    /// 命令配置变更时递增世代以触发 `"codex"` 双代平滑换血并清空模型缓存。
     pub fn bump_harness_generation(&self, harness_id: &str) {
-        self.read_warmer.bump_harness_generation(harness_id);
+        if harness_id.trim() != "codex" {
+            return;
+        }
+        self.daemon.bump_codex_generation();
         if let Ok(mut guard) = self.discovered_models.write() {
             *guard = None;
         }
     }
 
     async fn refresh_discovered_models_nonblocking(
+        &self,
+        client: &CodexMultiplexClient,
+        runtime: &DriverRuntimeConfig,
+    ) -> Result<(), ContractErrorCategory> {
+        let timeout = runtime.request_timeout.min(Duration::from_secs(2));
+        let params = ModelListParams::default();
+        let outcome = tokio::select! {
+            biased;
+            () = runtime.shutdown_token.cancelled() => {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            res = tokio::time::timeout(timeout, client.model_list(&params)) => res,
+        };
+        if let Ok(Ok(page)) = outcome
+            && let Some(discovered) = extract_codex_models_from_list(&page)
+            && let Ok(mut guard) = self.discovered_models.write()
+        {
+            *guard = Some(discovered);
+        }
+        Ok(())
+    }
+
+    async fn refresh_probe_models_nonblocking(
         &self,
         conn: &CodexAppServerConnection,
         runtime: &DriverRuntimeConfig,
@@ -267,7 +968,7 @@ impl CodexAppServerBackend {
         descriptor_for(harness_id).resolve_native_command(&guard, env_snap, runtime_store)
     }
 
-    /// 对原生 `codex app-server` 执行一次受控 `initialize` / `initialized` 握手探针。
+    /// 对原生 `codex app-server` 执行一次受控 `initialize` / `initialized` 独立短握手探针。
     ///
     /// # Errors
     ///
@@ -277,16 +978,12 @@ impl CodexAppServerBackend {
         harness_id: &str,
         runtime: &DriverRuntimeConfig,
     ) -> Result<Option<String>, ContractErrorCategory> {
-        let spec = HarnessLaunchSpec {
-            harness_id: harness_id.to_owned(),
-            workspace_path: std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .to_string_lossy()
-                .into_owned(),
-            root_session_id: None,
-        };
-        let mut cfg = self.build_short_lived_launch_config(&spec, runtime).await?;
+        let proc_spec = self.build_shared_process_spec(harness_id, runtime).await?;
+        let mut cfg = CodexAppServerLaunchConfig::new(proc_spec);
         cfg.request_timeout = runtime.request_timeout.min(Duration::from_secs(5));
+        cfg.approval_handler = Some(Arc::new(|_req| {
+            Box::pin(async { CodexApprovalDecision::Cancel })
+        }));
         let (conn, _) = connect_codex_app_server(Arc::clone(&runtime.registry), cfg)
             .await
             .map_err(|err| map_codex_driver_error(&err))?;
@@ -298,162 +995,260 @@ impl CodexAppServerBackend {
             .filter(|s| !s.is_empty())
             .map(redact_sensitive_text)
             .or_else(|| Some("codex app-server (native)".to_owned()));
-        if let Err(err) = self
-            .refresh_discovered_models_nonblocking(&conn, runtime)
-            .await
-        {
-            close_codex_connection(&conn).await;
+        if let Err(err) = self.refresh_probe_models_nonblocking(&conn, runtime).await {
+            let _ = conn.shutdown().await;
             return Err(err);
         }
-        close_codex_connection(&conn).await;
+        let _ = conn.shutdown().await;
         Ok(version_summary)
     }
 
-    async fn build_base_launch_config(
+    async fn build_shared_process_spec(
         &self,
-        spec: &HarnessLaunchSpec,
+        harness_id: &str,
         runtime: &DriverRuntimeConfig,
-    ) -> Result<CodexAppServerLaunchConfig, ContractErrorCategory> {
+    ) -> Result<ManagedProcessSpec, ContractErrorCategory> {
         let env_snap = runtime.login_env.get_or_capture().await;
         let cmd =
-            self.resolve_native_command_spec(&spec.harness_id, &env_snap, &runtime.runtime_store)?;
+            self.resolve_native_command_spec(harness_id, &env_snap, &runtime.runtime_store)?;
+        let empty_cwd = self
+            .daemon
+            .resolve_or_create_empty_cwd(runtime.blobs_dir.as_deref())?;
 
         let mut proc_spec = ManagedProcessSpec::new(&cmd.program);
         proc_spec.args.clone_from(&cmd.args);
-        proc_spec.cwd = Some(PathBuf::from(&spec.workspace_path));
+        ensure_default_thread_unload_delay_arg(&mut proc_spec.args);
+        proc_spec.cwd = Some(empty_cwd);
         proc_spec.base_env = env_snap.as_env_map().clone();
         proc_spec.env_overrides.clone_from(&cmd.env_overrides);
         proc_spec.inherit_parent_env = false;
+        Ok(proc_spec)
+    }
 
-        let mut cfg = CodexAppServerLaunchConfig::new(proc_spec);
+    async fn build_shared_multiplex_config(
+        &self,
+        harness_id: &str,
+        runtime: &DriverRuntimeConfig,
+    ) -> Result<CodexMultiplexConfig, ContractErrorCategory> {
+        let proc_spec = self.build_shared_process_spec(harness_id, runtime).await?;
+        let mut cfg = CodexMultiplexConfig::new(proc_spec);
         cfg.request_timeout = runtime.request_timeout;
         Ok(cfg)
     }
 
-    async fn build_active_launch_config(
+    /// 获取或复用共享守护实例并执行一次 RPC/建路由操作；仅当复用旧实例遇 `TransportClosed` 时退役并重试一次。
+    async fn run_with_shared_instance<T, F, Fut>(
         &self,
-        spec: &HarnessLaunchSpec,
+        harness_id: &str,
         runtime: &DriverRuntimeConfig,
-        events_tx: mpsc::Sender<HarnessStreamEvent>,
-        route_lock: Arc<OnceLock<NativeThreadRoute>>,
-    ) -> Result<CodexAppServerLaunchConfig, ContractErrorCategory> {
-        let mut cfg = self.build_base_launch_config(spec, runtime).await?;
-
-        let established_route = Arc::clone(&route_lock);
-        cfg.thread_established_observer = Some(Arc::new(move |raw_id| {
-            let _ = established_route.set(NativeThreadRoute::new(raw_id.to_owned()));
-        }));
-
-        let notif_route = Arc::clone(&route_lock);
-        cfg.notification_observer = Some(Arc::new(move |notif| {
-            if let Some(route) = notif_route.get() {
-                route.observe_notification(notif);
-            }
-        }));
-
-        let root_events = events_tx.clone();
-        let root_callback: CodexApprovalCallback = Arc::new(move |req| {
-            let events_tx = root_events.clone();
-            Box::pin(async move { forward_codex_approval(req, events_tx, None).await })
-        });
-
-        let child_route = Arc::clone(&route_lock);
-        let child_events = events_tx.clone();
-        // 避免测试或外部配置缩短 RPC request_timeout 时误取消子代理审批/提问发布屏障。
-        let publication_timeout = runtime.request_timeout.max(Duration::from_secs(2));
-        let child_callback: CodexApprovalCallback = Arc::new(move |req| {
-            let events_tx = child_events.clone();
-            let child_route = Arc::clone(&child_route);
-            Box::pin(async move {
-                let Some(mut published) = child_route
-                    .get()
-                    .and_then(|route| route.subagent_publication(&req.meta.thread_id))
-                else {
-                    return CodexApprovalDecision::Cancel;
-                };
-                if !tokio::time::timeout(publication_timeout, published.wait_for(|sent| *sent))
-                    .await
-                    .is_ok_and(|res| res.is_ok())
-                {
-                    return CodexApprovalDecision::Cancel;
-                }
-                let subagent_id = req.meta.thread_id.clone();
-                forward_codex_approval(req, events_tx, Some(subagent_id)).await
+        mut op: F,
+    ) -> Result<(Arc<SharedDaemonInstance>, DaemonOpLease, T), ContractErrorCategory>
+    where
+        F: FnMut(Arc<SharedDaemonInstance>) -> Fut,
+        Fut: Future<Output = Result<T, DriverError>>,
+    {
+        let (instance, lease, reused) = self
+            .daemon
+            .acquire_lease(runtime, || {
+                self.build_shared_multiplex_config(harness_id, runtime)
             })
-        });
+            .await?;
 
-        let elicit_root_events = events_tx.clone();
-        let elicit_root_cb: CodexUserInputCallback = Arc::new(move |req| {
-            let events_tx = elicit_root_events.clone();
-            Box::pin(async move { forward_codex_user_input(req, events_tx, None).await })
-        });
-        let elicit_child_route = Arc::clone(&route_lock);
-        let elicit_child_events = events_tx.clone();
-        let elicit_child_cb: CodexUserInputCallback = Arc::new(move |req| {
-            let events_tx = elicit_child_events.clone();
-            let child_route = Arc::clone(&elicit_child_route);
-            Box::pin(async move {
-                let Some(mut published) = child_route
-                    .get()
-                    .and_then(|route| route.subagent_publication(&req.thread_id))
-                else {
-                    return DriverElicitationDecision::Cancelled;
-                };
-                if !tokio::time::timeout(publication_timeout, published.wait_for(|sent| *sent))
-                    .await
-                    .is_ok_and(|res| res.is_ok())
-                {
-                    return DriverElicitationDecision::Cancelled;
+        match op(Arc::clone(&instance)).await {
+            Ok(val) => Ok((instance, lease, val)),
+            Err(DriverError::TransportClosed { .. })
+                if reused && !runtime.shutdown_token.is_cancelled() =>
+            {
+                drop(lease);
+                self.daemon.retire_dead_instance(&instance);
+                let (fresh_inst, fresh_lease, _) = self
+                    .daemon
+                    .acquire_lease(runtime, || {
+                        self.build_shared_multiplex_config(harness_id, runtime)
+                    })
+                    .await?;
+                match op(Arc::clone(&fresh_inst)).await {
+                    Ok(val) => Ok((fresh_inst, fresh_lease, val)),
+                    Err(retry_err) => {
+                        if matches!(retry_err, DriverError::TransportClosed { .. }) {
+                            drop(fresh_lease);
+                            self.daemon.retire_dead_instance(&fresh_inst);
+                        }
+                        Err(map_codex_driver_error(&retry_err))
+                    }
                 }
-                let subagent_id = req.thread_id.clone();
-                forward_codex_user_input(req, events_tx, Some(subagent_id)).await
-            })
-        });
-        let elicit_router_route = Arc::clone(&route_lock);
-        cfg.user_input_router = Some(Arc::new(move |wire: &CodexUserInputParamsWire| {
-            let thread_id = wire.thread_id.trim();
-            if thread_id.is_empty() {
-                return None;
             }
-            let route = elicit_router_route.get()?;
-            if route.raw_root_id == thread_id {
-                Some(Arc::clone(&elicit_root_cb))
-            } else if route.owns_subagent(thread_id) {
-                Some(Arc::clone(&elicit_child_cb))
-            } else {
-                None
+            Err(err) => {
+                if matches!(err, DriverError::TransportClosed { .. }) {
+                    drop(lease);
+                    self.daemon.retire_dead_instance(&instance);
+                }
+                Err(map_codex_driver_error(&err))
             }
-        }));
-
-        cfg.approval_router = Some(Arc::new(move |meta: &CodexApprovalMeta| {
-            let thread_id = meta.thread_id.trim();
-            if thread_id.is_empty() {
-                return None;
-            }
-            let route = route_lock.get()?;
-            if route.raw_root_id == thread_id {
-                Some(Arc::clone(&root_callback))
-            } else if route.owns_subagent(thread_id) {
-                Some(Arc::clone(&child_callback))
-            } else {
-                None
-            }
-        }));
-
-        Ok(cfg)
+        }
     }
+}
 
-    async fn build_short_lived_launch_config(
-        &self,
-        spec: &HarnessLaunchSpec,
-        runtime: &DriverRuntimeConfig,
-    ) -> Result<CodexAppServerLaunchConfig, ContractErrorCategory> {
-        let mut cfg = self.build_base_launch_config(spec, runtime).await?;
-        cfg.approval_handler = Some(Arc::new(|_req| {
-            Box::pin(async { CodexApprovalDecision::Cancel })
-        }));
-        Ok(cfg)
-    }
+async fn wait_subagent_publication_and_upgrade(
+    route_lock: &OnceLock<NativeThreadRoute>,
+    weak_events: &mpsc::WeakSender<HarnessStreamEvent>,
+    thread_id: &str,
+    publication_timeout: Duration,
+) -> Option<mpsc::Sender<HarnessStreamEvent>> {
+    let mut published = route_lock.get()?.subagent_publication(thread_id)?;
+    tokio::time::timeout(publication_timeout, published.wait_for(|sent| *sent))
+        .await
+        .ok()?
+        .ok()?;
+    weak_events.upgrade()
+}
+
+type CodexApprovalRouter =
+    Arc<dyn Fn(&CodexApprovalMeta) -> Option<CodexApprovalCallback> + Send + Sync>;
+type CodexUserInputRouter =
+    Arc<dyn Fn(&CodexUserInputParamsWire) -> Option<CodexUserInputCallback> + Send + Sync>;
+
+fn build_codex_approval_router(
+    events_tx: &mpsc::Sender<HarnessStreamEvent>,
+    route_lock: &Arc<OnceLock<NativeThreadRoute>>,
+    publication_timeout: Duration,
+) -> CodexApprovalRouter {
+    let root_events = events_tx.downgrade();
+    let root_callback: CodexApprovalCallback = Arc::new(move |req| {
+        let weak_events = root_events.clone();
+        Box::pin(async move {
+            let Some(events_tx) = weak_events.upgrade() else {
+                return CodexApprovalDecision::Cancel;
+            };
+            forward_codex_approval(req, events_tx, None).await
+        })
+    });
+
+    let child_route = Arc::clone(route_lock);
+    let child_events = events_tx.downgrade();
+    let child_callback: CodexApprovalCallback = Arc::new(move |req| {
+        let weak_events = child_events.clone();
+        let child_route = Arc::clone(&child_route);
+        Box::pin(async move {
+            let Some(events_tx) = wait_subagent_publication_and_upgrade(
+                &child_route,
+                &weak_events,
+                &req.meta.thread_id,
+                publication_timeout,
+            )
+            .await
+            else {
+                return CodexApprovalDecision::Cancel;
+            };
+            let subagent_id = req.meta.thread_id.clone();
+            forward_codex_approval(req, events_tx, Some(subagent_id)).await
+        })
+    });
+
+    let appr_router_route = Arc::clone(route_lock);
+    Arc::new(move |meta: &CodexApprovalMeta| {
+        let thread_id = meta.thread_id.trim();
+        if thread_id.is_empty() {
+            return None;
+        }
+        let route = appr_router_route.get()?;
+        if route.raw_root_id == thread_id {
+            Some(Arc::clone(&root_callback))
+        } else if route.owns_subagent(thread_id) {
+            Some(Arc::clone(&child_callback))
+        } else {
+            None
+        }
+    })
+}
+
+fn build_codex_user_input_router(
+    events_tx: &mpsc::Sender<HarnessStreamEvent>,
+    route_lock: &Arc<OnceLock<NativeThreadRoute>>,
+    publication_timeout: Duration,
+) -> CodexUserInputRouter {
+    let elicit_root_events = events_tx.downgrade();
+    let elicit_root_cb: CodexUserInputCallback = Arc::new(move |req| {
+        let weak_events = elicit_root_events.clone();
+        Box::pin(async move {
+            let Some(events_tx) = weak_events.upgrade() else {
+                return DriverElicitationDecision::Cancelled;
+            };
+            forward_codex_user_input(req, events_tx, None).await
+        })
+    });
+
+    let elicit_child_route = Arc::clone(route_lock);
+    let elicit_child_events = events_tx.downgrade();
+    let elicit_child_cb: CodexUserInputCallback = Arc::new(move |req| {
+        let weak_events = elicit_child_events.clone();
+        let child_route = Arc::clone(&elicit_child_route);
+        Box::pin(async move {
+            let Some(events_tx) = wait_subagent_publication_and_upgrade(
+                &child_route,
+                &weak_events,
+                &req.thread_id,
+                publication_timeout,
+            )
+            .await
+            else {
+                return DriverElicitationDecision::Cancelled;
+            };
+            let subagent_id = req.thread_id.clone();
+            forward_codex_user_input(req, events_tx, Some(subagent_id)).await
+        })
+    });
+
+    let elicit_router_route = Arc::clone(route_lock);
+    Arc::new(move |wire: &CodexUserInputParamsWire| {
+        let thread_id = wire.thread_id.trim();
+        if thread_id.is_empty() {
+            return None;
+        }
+        let route = elicit_router_route.get()?;
+        if route.raw_root_id == thread_id {
+            Some(Arc::clone(&elicit_root_cb))
+        } else if route.owns_subagent(thread_id) {
+            Some(Arc::clone(&elicit_child_cb))
+        } else {
+            None
+        }
+    })
+}
+
+fn build_codex_thread_route_config(
+    runtime: &DriverRuntimeConfig,
+    events_tx: &mpsc::Sender<HarnessStreamEvent>,
+    route_lock: &Arc<OnceLock<NativeThreadRoute>>,
+) -> CodexThreadRouteConfig {
+    let mut cfg = CodexThreadRouteConfig::default();
+
+    let established_route = Arc::clone(route_lock);
+    cfg.thread_established_observer = Some(Arc::new(move |raw_id| {
+        let _ = established_route.set(NativeThreadRoute::new(raw_id.to_owned()));
+    }));
+
+    let notif_route = Arc::clone(route_lock);
+    cfg.notification_observer = Some(Arc::new(move |notif| {
+        if let Some(route) = notif_route.get() {
+            route.observe_notification(notif);
+        }
+    }));
+
+    // 避免测试或外部配置缩短 RPC request_timeout 时误取消子代理审批/提问发布屏障。
+    let publication_timeout = runtime.request_timeout.max(Duration::from_secs(2));
+    cfg.user_input_router = Some(build_codex_user_input_router(
+        events_tx,
+        route_lock,
+        publication_timeout,
+    ));
+    cfg.approval_router = Some(build_codex_approval_router(
+        events_tx,
+        route_lock,
+        publication_timeout,
+    ));
+
+    cfg
 }
 
 #[derive(Clone)]
@@ -567,425 +1362,6 @@ impl NativeThreadRoute {
     }
 }
 
-fn canonicalize_codex_warmer_workspace(workspace_path: &str) -> String {
-    let trimmed = workspace_path.trim();
-    if trimmed.is_empty() {
-        String::new()
-    } else {
-        canonicalize_workspace_path(std::path::Path::new(trimmed))
-            .map_or_else(|_| trimmed.to_owned(), |p| p.display().to_string())
-    }
-}
-
-#[derive(Clone, Eq, Hash, PartialEq)]
-struct ReadWarmerKey {
-    canonical_workspace: String,
-    harness_id: String,
-}
-
-impl ReadWarmerKey {
-    fn new(workspace_path: &str, harness_id: &str) -> Self {
-        Self {
-            canonical_workspace: canonicalize_codex_warmer_workspace(workspace_path),
-            harness_id: harness_id.to_owned(),
-        }
-    }
-}
-
-struct WarmCodexConn {
-    conn: CodexAppServerConnection,
-    notif_rx: mpsc::Receiver<CodexServerNotification>,
-    epoch: u64,
-    command_generation: u64,
-    last_used: tokio::time::Instant,
-    reaper_cancel: CancellationToken,
-}
-
-struct ReadWarmerSlot {
-    inner: Arc<tokio::sync::Mutex<Option<WarmCodexConn>>>,
-}
-
-impl ReadWarmerSlot {
-    fn new() -> Self {
-        Self {
-            inner: Arc::new(tokio::sync::Mutex::new(None)),
-        }
-    }
-}
-
-struct CodexReadWarmer {
-    ttl: Duration,
-    slots: tokio::sync::Mutex<HashMap<ReadWarmerKey, Arc<ReadWarmerSlot>>>,
-    harness_generations: Mutex<HashMap<String, u64>>,
-    reapers: tokio::sync::Mutex<Vec<JoinHandle<()>>>,
-    in_flight_closes: Mutex<HashMap<String, Vec<JoinHandle<()>>>>,
-    pool_cancel: CancellationToken,
-    shutting_down: AtomicBool,
-}
-
-impl Drop for CodexReadWarmer {
-    fn drop(&mut self) {
-        self.pool_cancel.cancel();
-    }
-}
-
-impl CodexReadWarmer {
-    fn new(ttl: Duration) -> Self {
-        Self {
-            ttl,
-            slots: tokio::sync::Mutex::new(HashMap::new()),
-            harness_generations: Mutex::new(HashMap::new()),
-            reapers: tokio::sync::Mutex::new(Vec::new()),
-            in_flight_closes: Mutex::new(HashMap::new()),
-            pool_cancel: CancellationToken::new(),
-            shutting_down: AtomicBool::new(false),
-        }
-    }
-
-    const fn ttl(&self) -> Duration {
-        self.ttl
-    }
-
-    fn cancel_now(&self) {
-        self.shutting_down.store(true, Ordering::Release);
-        self.pool_cancel.cancel();
-    }
-
-    fn current_generation(&self, harness_id: &str) -> u64 {
-        self.harness_generations
-            .lock()
-            .ok()
-            .and_then(|g| g.get(harness_id).copied())
-            .unwrap_or(0)
-    }
-
-    fn bump_harness_generation(&self, harness_id: &str) {
-        if let Ok(mut guard) = self.harness_generations.lock() {
-            guard
-                .entry(harness_id.to_owned())
-                .and_modify(|g| *g = g.wrapping_add(1))
-                .or_insert(1);
-        }
-    }
-
-    async fn get_or_create_slot(&self, key: &ReadWarmerKey) -> Arc<ReadWarmerSlot> {
-        let mut guard = self.slots.lock().await;
-        Arc::clone(
-            guard
-                .entry(key.clone())
-                .or_insert_with(|| Arc::new(ReadWarmerSlot::new())),
-        )
-    }
-
-    async fn acquire<'a, F, Fut>(
-        &'a self,
-        spec: &HarnessLaunchSpec,
-        registry: &Arc<ManagedProcessRegistry>,
-        _runtime: &DriverRuntimeConfig,
-        build_cfg: F,
-    ) -> Result<BorrowedCodexReadConn<'a>, ContractErrorCategory>
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<CodexAppServerLaunchConfig, ContractErrorCategory>>,
-    {
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Err(ContractErrorCategory::InternalUnavailable);
-        }
-        let key = ReadWarmerKey::new(&spec.workspace_path, &spec.harness_id);
-        let slot = self.get_or_create_slot(&key).await;
-        let mut slot_guard = Arc::clone(&slot.inner).lock_owned().await;
-
-        let expected_cmd_gen = self.current_generation(&spec.harness_id);
-        let mut reusable = None;
-        if let Some(mut warm) = slot_guard.take() {
-            warm.reaper_cancel.cancel();
-            let valid = !self.shutting_down.load(Ordering::Acquire)
-                && !self.ttl.is_zero()
-                && warm.command_generation == expected_cmd_gen
-                && drain_rx_nonblocking(&mut warm.notif_rx);
-            if valid {
-                reusable = Some(warm);
-            } else {
-                close_codex_connection(&warm.conn).await;
-                drop(warm);
-            }
-        }
-
-        let warm = if let Some(existing) = reusable {
-            existing
-        } else {
-            if self.shutting_down.load(Ordering::Acquire) {
-                return Err(ContractErrorCategory::InternalUnavailable);
-            }
-            let cmd_gen = self.current_generation(&spec.harness_id);
-            let cfg = build_cfg().await?;
-            let (conn, notif_rx) = connect_codex_app_server(Arc::clone(registry), cfg)
-                .await
-                .map_err(|err| map_codex_driver_error(&err))?;
-            WarmCodexConn {
-                conn,
-                notif_rx,
-                epoch: 0,
-                command_generation: cmd_gen,
-                last_used: tokio::time::Instant::now(),
-                reaper_cancel: CancellationToken::new(),
-            }
-        };
-
-        Ok(BorrowedCodexReadConn {
-            warmer: self,
-            workspace_key: key.canonical_workspace,
-            slot,
-            slot_guard: Some(slot_guard),
-            conn_state: Some(warm),
-        })
-    }
-
-    async fn evict(&self, workspace_path: &str, harness_id: &str) {
-        let key = ReadWarmerKey::new(workspace_path, harness_id);
-        let slot = {
-            let guard = self.slots.lock().await;
-            guard.get(&key).cloned()
-        };
-        if let Some(slot) = slot {
-            let taken = {
-                let mut inner = slot.inner.lock().await;
-                inner.take()
-            };
-            if let Some(warm) = taken {
-                warm.reaper_cancel.cancel();
-                close_codex_connection(&warm.conn).await;
-                drop(warm);
-            }
-        }
-    }
-
-    async fn evict_workspace(&self, workspace_path: &str) {
-        let ws_key = canonicalize_codex_warmer_workspace(workspace_path);
-        let matched_slots: Vec<Arc<ReadWarmerSlot>> = {
-            let mut guard = self.slots.lock().await;
-            let keys: Vec<ReadWarmerKey> = guard
-                .keys()
-                .filter(|k| k.canonical_workspace == ws_key)
-                .cloned()
-                .collect();
-            keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
-        };
-        for slot in matched_slots {
-            let mut inner = slot.inner.lock().await;
-            if let Some(warm) = inner.take() {
-                warm.reaper_cancel.cancel();
-                close_codex_connection(&warm.conn).await;
-            }
-        }
-        loop {
-            let in_flight = self.take_in_flight_closes(&ws_key);
-            if in_flight.is_empty() {
-                break;
-            }
-            for handle in in_flight {
-                let _ = handle.await;
-            }
-        }
-    }
-
-    async fn shutdown(&self) {
-        self.shutting_down.store(true, Ordering::Release);
-        self.pool_cancel.cancel();
-        let slots: Vec<Arc<ReadWarmerSlot>> = {
-            let mut guard = self.slots.lock().await;
-            guard.drain().map(|(_, slot)| slot).collect()
-        };
-        for slot in slots {
-            let taken = {
-                let mut inner = slot.inner.lock().await;
-                inner.take()
-            };
-            if let Some(warm) = taken {
-                warm.reaper_cancel.cancel();
-                close_codex_connection(&warm.conn).await;
-                drop(warm);
-            }
-        }
-        let reapers = {
-            let mut guard = self.reapers.lock().await;
-            std::mem::take(&mut *guard)
-        };
-        for handle in reapers {
-            let _ = handle.await;
-        }
-        loop {
-            let in_flight = self.drain_all_in_flight_closes();
-            if in_flight.is_empty() {
-                break;
-            }
-            for handle in in_flight {
-                let _ = handle.await;
-            }
-        }
-    }
-
-    async fn record_reaper(&self, handle: JoinHandle<()>) {
-        let mut guard = self.reapers.lock().await;
-        guard.retain(|h| !h.is_finished());
-        guard.push(handle);
-    }
-
-    fn record_in_flight_close(&self, ws_key: &str, handle: JoinHandle<()>) {
-        if let Ok(mut guard) = self.in_flight_closes.lock() {
-            guard.retain(|_, handles| {
-                handles.retain(|h| !h.is_finished());
-                !handles.is_empty()
-            });
-            guard.entry(ws_key.to_owned()).or_default().push(handle);
-        }
-    }
-
-    fn take_in_flight_closes(&self, ws_key: &str) -> Vec<JoinHandle<()>> {
-        self.in_flight_closes
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.remove(ws_key))
-            .unwrap_or_default()
-    }
-
-    fn drain_all_in_flight_closes(&self) -> Vec<JoinHandle<()>> {
-        self.in_flight_closes
-            .lock()
-            .ok()
-            .map(|mut guard| {
-                guard
-                    .drain()
-                    .flat_map(|(_, handles)| handles)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    }
-}
-
-struct BorrowedCodexReadConn<'a> {
-    warmer: &'a CodexReadWarmer,
-    workspace_key: String,
-    slot: Arc<ReadWarmerSlot>,
-    slot_guard: Option<tokio::sync::OwnedMutexGuard<Option<WarmCodexConn>>>,
-    conn_state: Option<WarmCodexConn>,
-}
-
-impl BorrowedCodexReadConn<'_> {
-    fn conn_mut(
-        &mut self,
-    ) -> (
-        &CodexAppServerConnection,
-        &mut mpsc::Receiver<CodexServerNotification>,
-    ) {
-        let Some(state) = self.conn_state.as_mut() else {
-            unreachable!("BorrowedCodexReadConn must hold WarmCodexConn until finish or drop");
-        };
-        (&state.conn, &mut state.notif_rx)
-    }
-
-    async fn finish(mut self, rpc_ok: bool) {
-        let Some(mut warm) = self.conn_state.take() else {
-            return;
-        };
-        let Some(mut slot_guard) = self.slot_guard.take() else {
-            warm.reaper_cancel.cancel();
-            close_codex_connection(&warm.conn).await;
-            return;
-        };
-        let rx_open = drain_rx_nonblocking(&mut warm.notif_rx);
-        let can_reuse = !self.warmer.ttl.is_zero()
-            && rpc_ok
-            && rx_open
-            && !self.warmer.shutting_down.load(Ordering::Acquire);
-        if !can_reuse {
-            warm.reaper_cancel.cancel();
-            close_codex_connection(&warm.conn).await;
-            drop(warm);
-            drop(slot_guard);
-            return;
-        }
-
-        warm.reaper_cancel.cancel();
-        warm.epoch = warm.epoch.wrapping_add(1);
-        warm.last_used = tokio::time::Instant::now();
-        let reaper_cancel = self.warmer.pool_cancel.child_token();
-        warm.reaper_cancel = reaper_cancel.clone();
-        let expected_epoch = warm.epoch;
-        *slot_guard = Some(warm);
-        drop(slot_guard);
-
-        let slot = Arc::clone(&self.slot);
-        let ttl = self.warmer.ttl;
-        let reaper_handle = tokio::spawn(run_codex_read_warmer_reaper(
-            slot,
-            expected_epoch,
-            ttl,
-            reaper_cancel,
-        ));
-        self.warmer.record_reaper(reaper_handle).await;
-    }
-}
-
-impl Drop for BorrowedCodexReadConn<'_> {
-    fn drop(&mut self) {
-        if let Some(warm) = self.conn_state.take() {
-            warm.reaper_cancel.cancel();
-            // 必须先登记异步关闭任务再释放 slot_guard，确保并发 evict_workspace
-            // 在拿到槽锁后必定能从 in_flight_closes 观察并等待该句柄完全退出。
-            if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                let handle = rt.spawn(async move {
-                    close_codex_connection(&warm.conn).await;
-                });
-                self.warmer
-                    .record_in_flight_close(&self.workspace_key, handle);
-            }
-            drop(self.slot_guard.take());
-        }
-    }
-}
-
-async fn run_codex_read_warmer_reaper(
-    slot: Arc<ReadWarmerSlot>,
-    expected_epoch: u64,
-    ttl: Duration,
-    cancel: CancellationToken,
-) {
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => return,
-        () = tokio::time::sleep(ttl) => {}
-    }
-    let mut inner = slot.inner.lock().await;
-    if cancel.is_cancelled() {
-        return;
-    }
-    if inner
-        .as_ref()
-        .is_some_and(|w| w.epoch == expected_epoch && w.last_used.elapsed() >= ttl)
-        && let Some(warm) = inner.take()
-    {
-        warm.reaper_cancel.cancel();
-        // 持有槽锁直到关闭完成，确保并发 evict_workspace 必然等待其彻底退出。
-        close_codex_connection(&warm.conn).await;
-        drop(warm);
-    }
-}
-
-fn drain_rx_nonblocking<T>(rx: &mut mpsc::Receiver<T>) -> bool {
-    loop {
-        match rx.try_recv() {
-            Ok(_) => {}
-            Err(mpsc::error::TryRecvError::Empty) => return true,
-            Err(mpsc::error::TryRecvError::Disconnected) => return false,
-        }
-    }
-}
-
-async fn close_codex_connection(conn: &CodexAppServerConnection) {
-    let _ = conn.shutdown().await;
-}
-
 impl HarnessDriverBackend for CodexAppServerBackend {
     fn track(&self) -> DriverTrack {
         DriverTrack::Native
@@ -1041,48 +1417,30 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         spec: HarnessLaunchSpec,
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
-        let registry = Arc::clone(&runtime.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
         let route_lock = Arc::new(OnceLock::new());
         Box::pin(async move {
-            self.read_warmer
-                .evict(&spec.workspace_path, &spec.harness_id)
-                .await;
-            let cfg = self
-                .build_active_launch_config(
-                    &spec,
-                    &runtime,
-                    events_tx.clone(),
-                    Arc::clone(&route_lock),
-                )
-                .await?;
-            let (conn, notif_rx) = connect_codex_app_server(registry, cfg)
-                .await
-                .map_err(|err| map_codex_driver_error(&err))?;
-            let conn = Arc::new(conn);
-
-            let res = match conn
-                .thread_start(&ThreadStartParams {
-                    cwd: Some(spec.workspace_path.clone()),
-                    model: None,
-                    approval_policy: None,
-                    sandbox: None,
-                    extra: BTreeMap::new(),
+            let workspace_path = spec.workspace_path.clone();
+            let (instance, _op_lease, (res, route_handle, notif_rx)) = self
+                .run_with_shared_instance(&spec.harness_id, &runtime, |inst| {
+                    let route_cfg =
+                        build_codex_thread_route_config(&runtime, &events_tx, &route_lock);
+                    let params = ThreadStartParams {
+                        cwd: Some(workspace_path.clone()),
+                        model: None,
+                        approval_policy: None,
+                        sandbox: None,
+                        extra: BTreeMap::new(),
+                    };
+                    async move { inst.client.thread_start(&params, route_cfg).await }
                 })
-                .await
-            {
-                Ok(started) => started,
-                Err(err) => {
-                    close_codex_connection(&conn).await;
-                    return Err(map_codex_driver_error(&err));
-                }
-            };
+                .await?;
 
             if let Err(err) = self
-                .refresh_discovered_models_nonblocking(&conn, &runtime)
+                .refresh_discovered_models_nonblocking(&instance.client, &runtime)
                 .await
             {
-                close_codex_connection(&conn).await;
+                route_handle.unregister();
                 return Err(err);
             }
 
@@ -1099,8 +1457,10 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 .map(str::to_owned)
                 .or_else(|| caps.default_model.clone());
             Ok(wrap_opened_codex_session(
-                conn,
+                Arc::clone(&self.daemon),
+                instance,
                 route,
+                route_handle,
                 notif_rx,
                 events_tx,
                 events_rx,
@@ -1119,7 +1479,6 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         native_session_id: String,
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
-        let registry = Arc::clone(&runtime.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
         let route_lock = Arc::new(OnceLock::new());
         Box::pin(async move {
@@ -1127,42 +1486,25 @@ impl HarnessDriverBackend for CodexAppServerBackend {
             if raw_id.is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
-            self.read_warmer
-                .evict(&spec.workspace_path, &spec.harness_id)
-                .await;
-            let cfg = self
-                .build_active_launch_config(
-                    &spec,
-                    &runtime,
-                    events_tx.clone(),
-                    Arc::clone(&route_lock),
-                )
-                .await?;
-            let (conn, notif_rx) = connect_codex_app_server(registry, cfg)
-                .await
-                .map_err(|err| map_codex_driver_error(&err))?;
-            let conn = Arc::new(conn);
-
-            let res = match conn
-                .thread_resume(&ThreadResumeParams {
-                    thread_id: raw_id.clone(),
-                    cwd: Some(spec.workspace_path.clone()),
-                    extra: BTreeMap::new(),
+            let workspace_path = spec.workspace_path.clone();
+            let (instance, _op_lease, (res, route_handle, notif_rx)) = self
+                .run_with_shared_instance(&spec.harness_id, &runtime, |inst| {
+                    let route_cfg =
+                        build_codex_thread_route_config(&runtime, &events_tx, &route_lock);
+                    let params = ThreadResumeParams {
+                        thread_id: raw_id.clone(),
+                        cwd: Some(workspace_path.clone()),
+                        extra: BTreeMap::new(),
+                    };
+                    async move { inst.client.thread_resume(&params, route_cfg).await }
                 })
-                .await
-            {
-                Ok(resumed) => resumed,
-                Err(err) => {
-                    close_codex_connection(&conn).await;
-                    return Err(map_codex_driver_error(&err));
-                }
-            };
+                .await?;
 
             if let Err(err) = self
-                .refresh_discovered_models_nonblocking(&conn, &runtime)
+                .refresh_discovered_models_nonblocking(&instance.client, &runtime)
                 .await
             {
-                close_codex_connection(&conn).await;
+                route_handle.unregister();
                 return Err(err);
             }
 
@@ -1184,8 +1526,10 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 .map(str::to_owned)
                 .or_else(|| caps.default_model.clone());
             Ok(wrap_opened_codex_session(
-                conn,
+                Arc::clone(&self.daemon),
+                instance,
                 route,
+                route_handle,
                 notif_rx,
                 events_tx,
                 events_rx,
@@ -1204,35 +1548,20 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         cursor: Option<String>,
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
-        let registry = Arc::clone(&runtime.registry);
         Box::pin(async move {
-            let mut borrowed = self
-                .read_warmer
-                .acquire(&spec, &registry, &runtime, || {
-                    self.build_short_lived_launch_config(&spec, &runtime)
+            let canonical_cwd = canonicalize_workspace_path(Path::new(&spec.workspace_path))
+                .map_or_else(|_| spec.workspace_path.clone(), |p| p.display().to_string());
+            let (_inst, _lease, result) = self
+                .run_with_shared_instance(&spec.harness_id, &runtime, |inst| {
+                    let params = ThreadListParams {
+                        cwd: Some(canonical_cwd.clone()),
+                        cursor: cursor.clone(),
+                        archived: Some(false),
+                        extra: BTreeMap::new(),
+                    };
+                    async move { inst.client.thread_list(&params).await }
                 })
                 .await?;
-            let canonical_cwd =
-                canonicalize_workspace_path(std::path::Path::new(&spec.workspace_path))
-                    .map_or_else(|_| spec.workspace_path.clone(), |p| p.display().to_string());
-            let list_outcome = {
-                let (conn, _rx) = borrowed.conn_mut();
-                conn.thread_list(&ThreadListParams {
-                    cwd: Some(canonical_cwd),
-                    cursor,
-                    archived: Some(false),
-                    extra: BTreeMap::new(),
-                })
-                .await
-            };
-            let result = match list_outcome {
-                Ok(res) => res,
-                Err(err) => {
-                    borrowed.finish(false).await;
-                    return Err(map_codex_driver_error(&err));
-                }
-            };
-            borrowed.finish(true).await;
 
             let sessions = result
                 .data
@@ -1260,35 +1589,21 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         native_session_id: String,
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
-        let registry = Arc::clone(&runtime.registry);
         Box::pin(async move {
             let raw_id = decode_codex_native_id(&native_session_id).to_owned();
             if raw_id.is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
-            let mut borrowed = self
-                .read_warmer
-                .acquire(&spec, &registry, &runtime, || {
-                    self.build_short_lived_launch_config(&spec, &runtime)
+            let (_inst, _lease, result) = self
+                .run_with_shared_instance(&spec.harness_id, &runtime, |inst| {
+                    let params = ThreadReadParams {
+                        thread_id: raw_id.clone(),
+                        include_turns: Some(true),
+                        extra: BTreeMap::new(),
+                    };
+                    async move { inst.client.thread_read(&params).await }
                 })
                 .await?;
-            let read_outcome = {
-                let (conn, _rx) = borrowed.conn_mut();
-                conn.thread_read(&ThreadReadParams {
-                    thread_id: raw_id,
-                    include_turns: Some(true),
-                    extra: BTreeMap::new(),
-                })
-                .await
-            };
-            let result = match read_outcome {
-                Ok(res) => res,
-                Err(err) => {
-                    borrowed.finish(false).await;
-                    return Err(map_codex_driver_error(&err));
-                }
-            };
-            borrowed.finish(true).await;
 
             Ok(collect_codex_thread_preview(
                 result.thread.turns.unwrap_or_default(),
@@ -1302,67 +1617,44 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         native_session_id: String,
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
-        let registry = Arc::clone(&runtime.registry);
         Box::pin(async move {
             let raw_id = decode_codex_native_id(&native_session_id).to_owned();
             if raw_id.is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
-            self.read_warmer
-                .evict(&spec.workspace_path, &spec.harness_id)
-                .await;
-            let cfg = self
-                .build_short_lived_launch_config(&spec, &runtime)
-                .await?;
-            let (conn, _notif_rx) = connect_codex_app_server(registry, cfg)
-                .await
-                .map_err(|err| map_codex_driver_error(&err))?;
-            let conn = Arc::new(conn);
-            let delete_outcome = conn
-                .thread_delete(&ThreadDeleteParams {
-                    thread_id: raw_id.clone(),
-                    extra: BTreeMap::new(),
-                })
-                .await;
-
-            let res = match delete_outcome {
-                Ok(()) => Ok(true),
-                Err(DriverError::CapabilityUnsupported { .. }) => {
-                    match conn
-                        .thread_archive(&ThreadArchiveParams {
-                            thread_id: raw_id,
-                            extra: BTreeMap::new(),
-                        })
-                        .await
-                    {
-                        Ok(()) => Ok(true),
-                        Err(err) => Err(map_codex_driver_error(&err)),
+            let (_inst, _lease, deleted) = self
+                .run_with_shared_instance(&spec.harness_id, &runtime, |inst| {
+                    let raw_id = raw_id.clone();
+                    async move {
+                        let delete_outcome = inst
+                            .client
+                            .thread_delete(&ThreadDeleteParams {
+                                thread_id: raw_id.clone(),
+                                extra: BTreeMap::new(),
+                            })
+                            .await;
+                        match delete_outcome {
+                            Ok(()) => Ok(true),
+                            Err(DriverError::CapabilityUnsupported { .. }) => inst
+                                .client
+                                .thread_archive(&ThreadArchiveParams {
+                                    thread_id: raw_id,
+                                    extra: BTreeMap::new(),
+                                })
+                                .await
+                                .map(|()| true),
+                            Err(err) => Err(err),
+                        }
                     }
-                }
-                Err(err) => Err(map_codex_driver_error(&err)),
-            };
-            close_codex_connection(&conn).await;
-            res
-        })
-    }
-
-    fn evict_read_cache(&self, harness_id: &str, workspace_path: &str) -> BoxFuture<'_, ()> {
-        let harness_id = harness_id.to_owned();
-        let workspace_path = workspace_path.to_owned();
-        Box::pin(async move {
-            self.read_warmer.evict(&workspace_path, &harness_id).await;
-        })
-    }
-
-    fn evict_read_cache_for_workspace<'a>(&'a self, workspace_path: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            self.read_warmer.evict_workspace(workspace_path).await;
+                })
+                .await?;
+            Ok(deleted)
         })
     }
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            self.read_warmer.shutdown().await;
+            self.daemon.shutdown().await;
         })
     }
 
@@ -1372,31 +1664,22 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         source_native_session_id: String,
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
-        let registry = Arc::clone(&runtime.registry);
         Box::pin(async move {
             let raw_id = decode_codex_native_id(&source_native_session_id).to_owned();
             if raw_id.is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
-            self.read_warmer
-                .evict(&spec.workspace_path, &spec.harness_id)
-                .await;
-            let cfg = self
-                .build_short_lived_launch_config(&spec, &runtime)
-                .await?;
-            let (conn, _notif_rx) = connect_codex_app_server(registry, cfg)
-                .await
-                .map_err(|err| map_codex_driver_error(&err))?;
-            let conn = Arc::new(conn);
-            let res = conn
-                .thread_fork(&ThreadForkParams {
-                    thread_id: raw_id,
-                    cwd: Some(spec.workspace_path),
-                    extra: BTreeMap::new(),
+            let workspace_path = spec.workspace_path.clone();
+            let (_inst, _lease, forked) = self
+                .run_with_shared_instance(&spec.harness_id, &runtime, |inst| {
+                    let params = ThreadForkParams {
+                        thread_id: raw_id.clone(),
+                        cwd: Some(workspace_path.clone()),
+                        extra: BTreeMap::new(),
+                    };
+                    async move { inst.client.thread_fork(&params).await }
                 })
-                .await;
-            close_codex_connection(&conn).await;
-            let forked = res.map_err(|err| map_codex_driver_error(&err))?;
+                .await?;
             if forked.thread.id.trim().is_empty() {
                 return Err(ContractErrorCategory::ProtocolIncompatible);
             }
@@ -1411,32 +1694,23 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         before_native_turn_id: String,
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-        let registry = Arc::clone(&runtime.registry);
         Box::pin(async move {
             let raw_id = decode_codex_native_id(&native_session_id).to_owned();
             let before_turn_id = before_native_turn_id.trim().to_owned();
             if raw_id.is_empty() || before_turn_id.is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
-            self.read_warmer
-                .evict(&spec.workspace_path, &spec.harness_id)
-                .await;
-            let cfg = self
-                .build_short_lived_launch_config(&spec, &runtime)
-                .await?;
-            let (conn, _notif_rx) = connect_codex_app_server(registry, cfg)
-                .await
-                .map_err(|err| map_codex_driver_error(&err))?;
-            let conn = Arc::new(conn);
-            let res = conn
-                .thread_revert(&ThreadRevertParams {
-                    thread_id: raw_id,
-                    before_turn_id,
-                    extra: BTreeMap::new(),
+            let (_inst, _lease, _) = self
+                .run_with_shared_instance(&spec.harness_id, &runtime, |inst| {
+                    let params = ThreadRevertParams {
+                        thread_id: raw_id.clone(),
+                        before_turn_id: before_turn_id.clone(),
+                        extra: BTreeMap::new(),
+                    };
+                    async move { inst.client.thread_revert(&params).await }
                 })
-                .await;
-            close_codex_connection(&conn).await;
-            res.map(|_| ()).map_err(|err| map_codex_driver_error(&err))
+                .await?;
+            Ok(())
         })
     }
 }
@@ -1623,8 +1897,10 @@ struct CodexSessionRuntimeConfig {
 }
 
 struct CodexSessionPump {
-    conn: Arc<CodexAppServerConnection>,
+    daemon: Arc<SharedCodexDaemon>,
+    instance: Arc<SharedDaemonInstance>,
     route: NativeThreadRoute,
+    route_handle: Arc<CodexThreadRouteHandle>,
     notif_rx: mpsc::Receiver<CodexServerNotification>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     pending_permissions_rx: watch::Receiver<usize>,
@@ -1635,13 +1911,16 @@ struct CodexSessionPump {
     turn_idle_timeout: Duration,
     approval_timeout: Option<Duration>,
     soft_cancel_grace_timeout: Duration,
+    skip_unsubscribe: Arc<AtomicBool>,
     temp_dir: Arc<CodexAttachmentTempDir>,
     item_kinds: HashMap<String, TimelineItemKind>,
     runtime_config: Arc<Mutex<CodexSessionRuntimeConfig>>,
 }
 
 struct CodexHarnessSessionHandle {
-    conn: Arc<CodexAppServerConnection>,
+    daemon: Arc<SharedCodexDaemon>,
+    instance: Arc<SharedDaemonInstance>,
+    route_handle: Arc<CodexThreadRouteHandle>,
     raw_root_id: String,
     root_session_id: Option<String>,
     blobs_dir: Option<PathBuf>,
@@ -1655,12 +1934,16 @@ struct CodexHarnessSessionHandle {
     stop: CancellationToken,
     pump_task: Mutex<Option<JoinHandle<()>>>,
     runtime_config: Arc<Mutex<CodexSessionRuntimeConfig>>,
+    request_timeout: Duration,
+    skip_unsubscribe: Arc<AtomicBool>,
 }
 
 #[allow(clippy::too_many_arguments)]
 fn wrap_opened_codex_session(
-    conn: Arc<CodexAppServerConnection>,
+    daemon: Arc<SharedCodexDaemon>,
+    instance: Arc<SharedDaemonInstance>,
     route: NativeThreadRoute,
+    route_handle: CodexThreadRouteHandle,
     notif_rx: mpsc::Receiver<CodexServerNotification>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     events_rx: mpsc::Receiver<HarnessStreamEvent>,
@@ -1672,7 +1955,9 @@ fn wrap_opened_codex_session(
 ) -> OpenedHarnessSession {
     let raw_root_id = route.raw_root_id.clone();
     let prefixed_id = route.prefixed_root_id.clone();
-    let pending_permissions_rx = conn.subscribe_pending_approvals();
+    let route_handle = Arc::new(route_handle);
+    // 严格通过每会话独立路由句柄订阅挂起审批/提问计数，确保多会话看门狗隔离。
+    let pending_permissions_rx = route_handle.subscribe_pending_approvals();
     let (prompts_tx, prompts_rx) = mpsc::channel(8);
     let stop = CancellationToken::new();
     let submission = Arc::new(Mutex::new(PromptSubmission::Idle));
@@ -1680,10 +1965,13 @@ fn wrap_opened_codex_session(
     let (soft_cancel_tx, soft_cancel_rx) = watch::channel(0_u64);
     let temp_dir = Arc::new(CodexAttachmentTempDir::new());
     let runtime_config = Arc::new(Mutex::new(CodexSessionRuntimeConfig::default()));
+    let skip_unsubscribe = Arc::new(AtomicBool::new(false));
 
     let mut pump = CodexSessionPump {
-        conn: Arc::clone(&conn),
+        daemon: Arc::clone(&daemon),
+        instance: Arc::clone(&instance),
         route,
+        route_handle: Arc::clone(&route_handle),
         notif_rx,
         events_tx,
         pending_permissions_rx,
@@ -1694,6 +1982,7 @@ fn wrap_opened_codex_session(
         turn_idle_timeout: runtime.turn_idle_timeout,
         approval_timeout: runtime.approval_timeout,
         soft_cancel_grace_timeout: runtime.soft_cancel_grace_timeout,
+        skip_unsubscribe: Arc::clone(&skip_unsubscribe),
         temp_dir: Arc::clone(&temp_dir),
         item_kinds: HashMap::new(),
         runtime_config: Arc::clone(&runtime_config),
@@ -1706,7 +1995,9 @@ fn wrap_opened_codex_session(
     OpenedHarnessSession {
         native_session_id: Some(prefixed_id),
         handle: Arc::new(CodexHarnessSessionHandle {
-            conn,
+            daemon,
+            instance,
+            route_handle,
             raw_root_id,
             root_session_id,
             blobs_dir: runtime.blobs_dir,
@@ -1720,6 +2011,8 @@ fn wrap_opened_codex_session(
             stop,
             pump_task: Mutex::new(Some(pump_task)),
             runtime_config,
+            request_timeout: runtime.request_timeout,
+            skip_unsubscribe,
         }),
         events: events_rx,
         session_capabilities,
@@ -1743,7 +2036,28 @@ impl ThreadScope {
     }
 }
 
+fn is_slot_overflow_isolation_error(err: &DriverError) -> bool {
+    matches!(
+        err,
+        DriverError::TransportClosed {
+            stderr_summary: Some(summary)
+        } if summary.contains("缓冲区溢出")
+    )
+}
+
 impl CodexSessionPump {
+    fn current_transport_error(&self) -> DriverError {
+        self.route_handle
+            .transport_error()
+            .unwrap_or_else(|| self.instance.client.transport_error())
+    }
+
+    fn retire_instance_unless_slot_overflow(&self, err: &DriverError) {
+        if !is_slot_overflow_isolation_error(err) {
+            self.daemon.retire_dead_instance(&self.instance);
+        }
+    }
+
     async fn run(
         &mut self,
         mut prompts: mpsc::Receiver<QueuedTurnRequest>,
@@ -1751,8 +2065,8 @@ impl CodexSessionPump {
     ) {
         let outcome = self.pump_loop(&mut prompts, &stop).await;
         prompts.close();
-        close_codex_connection(&self.conn).await;
-        // 严格确保受管进程组彻底退出并释放句柄后，再清理只读临时附件目录（防 Windows 文件锁残留）。
+        // 绝不关闭共享守护连接：仅幂等注销本会话路由，并立即清除会话独占只读临时目录。
+        self.route_handle.unregister();
         self.temp_dir.cleanup();
         if let Err(err) = outcome {
             let _ = self
@@ -1776,7 +2090,12 @@ impl CodexSessionPump {
                 () = stop.cancelled() => return Ok(()),
                 notif = self.notif_rx.recv() => {
                     let Some(notif) = notif else {
-                        return Err(self.conn.transport_error().into());
+                        // 空闲态共享守护崩溃或通道关闭：标记坏实例退役（非单槽慢消费溢出时），
+                        // 不发 HarnessStreamEvent::Failed，保持空闲无感静默以便下次发消息透明 resume。
+                        self.skip_unsubscribe.store(true, Ordering::Release);
+                        let err = self.current_transport_error();
+                        self.retire_instance_unless_slot_overflow(&err);
+                        return Ok(());
                     };
                     self.forward_idle_notification(&notif).await?;
                 }
@@ -1815,6 +2134,40 @@ impl CodexSessionPump {
         (model, ap, sp)
     }
 
+    async fn launch_turn(&self, launch: TurnLaunchKind) -> Result<String, DriverError> {
+        match launch {
+            TurnLaunchKind::Prompt { inputs, effort } => {
+                let (selected_model, approval_policy, sandbox_policy) =
+                    self.snapshot_turn_runtime_config();
+                self.instance
+                    .client
+                    .turn_start(&TurnStartParams {
+                        thread_id: self.route.raw_root_id.clone(),
+                        input: inputs,
+                        cwd: None,
+                        effort,
+                        model: selected_model,
+                        approval_policy,
+                        sandbox_policy,
+                        extra: BTreeMap::new(),
+                    })
+                    .await
+                    .map(|started| started.turn.id)
+            }
+            TurnLaunchKind::Review { target } => self
+                .instance
+                .client
+                .review_start(&ReviewStartParams {
+                    thread_id: self.route.raw_root_id.clone(),
+                    target,
+                    delivery: Some("inline".to_owned()),
+                    extra: BTreeMap::new(),
+                })
+                .await
+                .map(|started| started.turn.id),
+        }
+    }
+
     async fn run_turn(
         &mut self,
         req: QueuedTurnRequest,
@@ -1842,35 +2195,7 @@ impl CodexSessionPump {
             return Ok(());
         }
 
-        let start_res = match req.launch {
-            TurnLaunchKind::Prompt { inputs, effort } => {
-                let (selected_model, approval_policy, sandbox_policy) =
-                    self.snapshot_turn_runtime_config();
-                self.conn
-                    .turn_start(&TurnStartParams {
-                        thread_id: self.route.raw_root_id.clone(),
-                        input: inputs,
-                        cwd: None,
-                        effort,
-                        model: selected_model,
-                        approval_policy,
-                        sandbox_policy,
-                        extra: BTreeMap::new(),
-                    })
-                    .await
-                    .map(|started| started.turn.id)
-            }
-            TurnLaunchKind::Review { target } => self
-                .conn
-                .review_start(&ReviewStartParams {
-                    thread_id: self.route.raw_root_id.clone(),
-                    target,
-                    delivery: Some("inline".to_owned()),
-                    extra: BTreeMap::new(),
-                })
-                .await
-                .map(|started| started.turn.id),
-        };
+        let start_res = self.launch_turn(req.launch).await;
 
         let started_turn_id = match start_res {
             Ok(turn_id) => {
@@ -1888,6 +2213,10 @@ impl CodexSessionPump {
                 if let Ok(mut guard) = self.submission.lock() {
                     *guard = PromptSubmission::Idle;
                 }
+                if matches!(err, DriverError::TransportClosed { .. }) {
+                    self.skip_unsubscribe.store(true, Ordering::Release);
+                    self.daemon.retire_dead_instance(&self.instance);
+                }
                 let cat = map_codex_driver_error(&err);
                 let _ = req.ack.send(Err(cat));
                 return Err(err.into());
@@ -1899,11 +2228,14 @@ impl CodexSessionPump {
         }
         if let Ok(mut sub_guard) = self.submission.lock() {
             if *sub_guard == PromptSubmission::Cancelled {
-                let _ = self.conn.turn_interrupt_nonblocking(&TurnInterruptParams {
-                    thread_id: self.route.raw_root_id.clone(),
-                    turn_id: started_turn_id,
-                    extra: BTreeMap::new(),
-                });
+                let _ = self
+                    .instance
+                    .client
+                    .turn_interrupt_nonblocking(&TurnInterruptParams {
+                        thread_id: self.route.raw_root_id.clone(),
+                        turn_id: started_turn_id,
+                        extra: BTreeMap::new(),
+                    });
             }
             *sub_guard = PromptSubmission::Idle;
         }
@@ -1946,7 +2278,12 @@ impl CodexSessionPump {
                     });
                 }
                 notif = self.notif_rx.recv() => {
-                    let notif = notif.ok_or_else(|| PumpFailure::from(self.conn.transport_error()))?;
+                    let Some(notif) = notif else {
+                        self.skip_unsubscribe.store(true, Ordering::Release);
+                        let err = self.current_transport_error();
+                        self.retire_instance_unless_slot_overflow(&err);
+                        return Err(PumpFailure::from(err));
+                    };
                     let owned = self.route.owns_thread(notif.thread_id());
                     if owned {
                         watchdog.reset_on_activity();
@@ -2030,8 +2367,19 @@ impl CodexSessionPump {
                         std::future::pending::<()>().await;
                     }
                 }, if grace_deadline.is_some() => {
+                    // 软取消宽限期超期隔离：标记当前代 Draining 并剥离故障路由，
+                    // 仅当无其他健康活跃路由及在途操作时立即强杀，绝不误伤并发健康会话。
+                    self.skip_unsubscribe.store(true, Ordering::Release);
+                    self.daemon.mark_instance_draining(&self.instance);
+                    self.route_handle.unregister();
+                    if self.instance.client.active_route_count() == 0
+                        && self.instance.in_flight_ops() == 0
+                    {
+                        self.instance.shutdown_once().await;
+                        self.daemon.remove_drained_instance(self.instance.id);
+                    }
                     return Err(PumpFailure::from(DriverError::Timeout {
-                        operation: "Codex App Server 软取消宽限期超时，已强杀受管进程组",
+                        operation: "Codex App Server 软取消宽限期超时，已隔离或回收故障代实例",
                     }));
                 }
                 () = &mut idle_sleep, if !watchdog.is_suspended() => {
@@ -2664,7 +3012,7 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
         let attachment_guard = self.attachment_guard.clone();
         let attachment_budget = self.attachment_budget;
         let temp_dir = Arc::clone(&self.temp_dir);
-        let conn = Arc::clone(&self.conn);
+        let instance = Arc::clone(&self.instance);
         Box::pin(async move {
             if expected_turn_id.is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
@@ -2684,8 +3032,10 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
             })
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
-            // `turn/steer` 必须直接并发穿透当前连接，绝不可经过串行 `prompts` 队列以免死锁活跃回合。
-            let res = conn
+            let _op_lease = DaemonOpLease::acquire_existing(&instance);
+            // `turn/steer` 必须直接并发穿透当前共享连接，绝不可经过串行 `prompts` 队列以免死锁活跃回合。
+            let res = instance
+                .client
                 .turn_steer(&TurnSteerParams {
                     thread_id: raw_thread_id,
                     expected_turn_id,
@@ -2705,19 +3055,22 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
     ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
         let thread_id = self.raw_root_id.clone();
         let before_turn_id = before_native_turn_id.trim().to_owned();
-        let conn = Arc::clone(&self.conn);
+        let instance = Arc::clone(&self.instance);
         Box::pin(async move {
             if before_turn_id.is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
-            conn.thread_revert(&ThreadRevertParams {
-                thread_id,
-                before_turn_id,
-                extra: BTreeMap::new(),
-            })
-            .await
-            .map(|_| ())
-            .map_err(|err| map_codex_driver_error(&err))
+            let _op_lease = DaemonOpLease::acquire_existing(&instance);
+            instance
+                .client
+                .thread_revert(&ThreadRevertParams {
+                    thread_id,
+                    before_turn_id,
+                    extra: BTreeMap::new(),
+                })
+                .await
+                .map(|_| ())
+                .map_err(|err| map_codex_driver_error(&err))
         })
     }
 
@@ -2753,7 +3106,8 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
             }
             let turn_id = self.active_turn_id.lock().ok().and_then(|g| g.clone());
             if let Some(turn_id) = turn_id {
-                self.conn
+                self.instance
+                    .client
                     .turn_interrupt_nonblocking(&TurnInterruptParams {
                         thread_id: self.raw_root_id.clone(),
                         turn_id,
@@ -2769,6 +3123,9 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
 
     fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         Box::pin(async move {
+            // 1. 严格最先获取自身所属实例的在途租约，防止步骤 2 pump_task 退出注销路由造成无租约空窗。
+            let op_lease = DaemonOpLease::acquire_existing(&self.instance);
+            // 2. 停止会话泵并等待退出，确保无新 turn/start 下发。
             self.stop.cancel();
             let handle = self
                 .pump_task
@@ -2778,8 +3135,26 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
             if let Some(handle) = handle {
                 let _ = handle.await;
             }
-            close_codex_connection(&self.conn).await;
-            // 二次幂等兜底：此时泵已退出且受管子进程组已彻底终止，安全清除只读临时文件与目录。
+            // 3. 幂等注销本地路由句柄（释放路由表映射并取消本会话在途反向请求）。
+            self.route_handle.unregister();
+            // 4. 在未强杀且守护实例未停机时发送有界超时 thread/unsubscribe，-32601/断连/超时安全忽略。
+            if !self.skip_unsubscribe.load(Ordering::Acquire)
+                && !self.instance.is_shutdown_started()
+                && !self.daemon.shutdown_cancel.is_cancelled()
+            {
+                let unsub_timeout = self.request_timeout.min(DEFAULT_UNSUBSCRIBE_TIMEOUT);
+                let params = ThreadUnsubscribeParams {
+                    thread_id: self.raw_root_id.clone(),
+                    extra: BTreeMap::new(),
+                };
+                let _ = tokio::time::timeout(
+                    unsub_timeout,
+                    self.instance.client.thread_unsubscribe(&params),
+                )
+                .await;
+            }
+            // 5. 释放租约后清理本会话独占只读临时附件目录，绝不关闭共享守护进程。
+            drop(op_lease);
             self.temp_dir.cleanup();
             Ok(())
         })
@@ -2789,6 +3164,7 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
 impl Drop for CodexHarnessSessionHandle {
     fn drop(&mut self) {
         self.stop.cancel();
+        self.route_handle.unregister();
     }
 }
 
@@ -3091,52 +3467,180 @@ mod tests {
         assert!(encoded.len() < MAX_CONTROL_FRAME_BYTES);
     }
 
-    #[tokio::test]
-    async fn codex_read_warmer_evict_workspace_waits_for_slot_lock_and_in_flight_closes() {
-        use std::sync::atomic::AtomicBool;
+    #[test]
+    fn thread_unload_delay_default_injection_and_override_detection() {
+        let mut plain = vec![OsString::from("app-server"), OsString::from("--stdio")];
+        ensure_default_thread_unload_delay_arg(&mut plain);
+        assert_eq!(
+            plain,
+            vec![
+                OsString::from("app-server"),
+                OsString::from("--stdio"),
+                OsString::from("-c"),
+                OsString::from("thread_unload_delay_secs=5"),
+            ]
+        );
 
+        let mut split_override = vec![
+            OsString::from("app-server"),
+            OsString::from("-c"),
+            OsString::from("thread_unload_delay_secs=12"),
+        ];
+        ensure_default_thread_unload_delay_arg(&mut split_override);
+        assert_eq!(split_override.len(), 3);
+
+        let mut compact_override = vec![
+            OsString::from("app-server"),
+            OsString::from("-cthread_unload_delay_secs = 20"),
+        ];
+        ensure_default_thread_unload_delay_arg(&mut compact_override);
+        assert_eq!(compact_override.len(), 2);
+
+        let mut eq_override = vec![
+            OsString::from("app-server"),
+            OsString::from("--config=thread_unload_delay_secs=0"),
+        ];
+        ensure_default_thread_unload_delay_arg(&mut eq_override);
+        assert_eq!(eq_override.len(), 2);
+
+        let mut short_eq_override = vec![
+            OsString::from("app-server"),
+            OsString::from("-c=thread_unload_delay_secs=12"),
+        ];
+        ensure_default_thread_unload_delay_arg(&mut short_eq_override);
+        assert_eq!(short_eq_override.len(), 2);
+    }
+
+    #[test]
+    fn neutral_empty_cwd_resolution_and_fallback_cleanup() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let ws = std::env::temp_dir().join(format!("auriga-codex-rw-evict-{nanos}"));
-        std::fs::create_dir_all(&ws).expect("mkdir");
-        let ws_str = ws.to_string_lossy().into_owned();
-        let ws_key = canonicalize_codex_warmer_workspace(&ws_str);
+        let data_dir = std::env::temp_dir().join(format!("auriga-empty-cwd-unit-{nanos}"));
+        let blobs_dir = data_dir.join("blobs");
 
-        let warmer = Arc::new(CodexReadWarmer::new(Duration::from_millis(50)));
-        let slot = warmer
-            .get_or_create_slot(&ReadWarmerKey::new(&ws_str, "codex"))
-            .await;
+        let resolved =
+            resolve_neutral_empty_cwd_from_blobs(Some(&blobs_dir)).expect("resolved empty cwd");
+        assert!(resolved.ends_with(Path::new("runtime").join("codex-empty-cwd")));
 
-        // 模拟槽互斥锁（如 reaper 或未复用 finish 关闭期间）持有 50ms 后释放。
-        let slot_done = Arc::new(AtomicBool::new(false));
-        let slot_done_bg = Arc::clone(&slot_done);
-        let slot_guard = Arc::clone(&slot.inner).lock_owned().await;
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            slot_done_bg.store(true, Ordering::Release);
-            drop(slot_guard);
-        });
+        // 单段相对路径如 "blobs" 先拼接 current_dir 转绝对路径，仍可安全解析到非空父目录。
+        let single_rel = resolve_neutral_empty_cwd_from_blobs(Some(Path::new("blobs")))
+            .expect("single segment relative");
+        assert!(single_rel.is_absolute());
+        assert!(single_rel.ends_with(Path::new("runtime").join("codex-empty-cwd")));
+        let rel_with_parent = resolve_neutral_empty_cwd_from_blobs(Some(Path::new("./blobs")))
+            .expect("relative with parent");
+        assert!(rel_with_parent.is_absolute());
 
-        let drop_close_done = Arc::new(AtomicBool::new(false));
-        let drop_close_bg = Arc::clone(&drop_close_done);
-        let handle = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            drop_close_bg.store(true, Ordering::Release);
-        });
-        warmer.record_in_flight_close(&ws_key, handle);
+        // None 回退到隔离临时空目录，且在 Drop 后自动清除。
+        let fallback_path = {
+            let daemon = SharedCodexDaemon::new();
+            let dir = daemon
+                .resolve_or_create_empty_cwd(None)
+                .expect("fallback empty cwd");
+            assert!(dir.is_dir());
+            dir
+        };
+        assert!(!fallback_path.exists());
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
 
-        warmer.evict_workspace(&ws_str).await;
-        assert!(
-            slot_done.load(Ordering::Acquire),
-            "evict_workspace 必须等待持有槽互斥锁的关闭路径释放后返回"
+    #[test]
+    fn bump_harness_generation_ignores_non_codex_and_increments_codex() {
+        let backend =
+            CodexAppServerBackend::new(Arc::new(RwLock::new(HarnessRegistryConfig::new())));
+        {
+            let mut guard = backend.discovered_models.write().expect("write models");
+            *guard = Some(CodexDiscoveredModels {
+                models: vec!["gpt-5.4".to_owned()],
+                default_model: Some("gpt-5.4".to_owned()),
+            });
+        }
+
+        // 变更非 codex harness 不得递增 codex 世代或清空缓存。
+        backend.bump_harness_generation("agy");
+        backend.bump_harness_generation("pi");
+        assert_eq!(
+            backend
+                .daemon
+                .inner
+                .lock()
+                .expect("lock")
+                .command_generation,
+            0
         );
         assert!(
-            drop_close_done.load(Ordering::Acquire),
-            "evict_workspace 必须等待异步 Drop 关闭句柄彻底退出后返回"
+            backend
+                .discovered_models
+                .read()
+                .expect("read models")
+                .is_some()
         );
-        assert!(warmer.slots.lock().await.is_empty());
 
-        let _ = std::fs::remove_dir_all(&ws);
+        // 变更 codex 递增世代并清空模型缓存。
+        backend.bump_harness_generation("codex");
+        assert_eq!(
+            backend
+                .daemon
+                .inner
+                .lock()
+                .expect("lock")
+                .command_generation,
+            1
+        );
+        assert!(
+            backend
+                .discovered_models
+                .read()
+                .expect("read models")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn daemon_op_lease_blocks_premature_drain_and_wakes_without_lost_wakeup() {
+        let daemon = Arc::new(SharedCodexDaemon::new());
+        let gate = Arc::new(InFlightOpGate::new());
+        let lease1 = gate.acquire_lease();
+        let lease2 = gate.acquire_lease();
+        assert_eq!(gate.count(), 2);
+        let drained = Arc::new(AtomicBool::new(false));
+
+        let wait_gate = Arc::clone(&gate);
+        let drain_flag = Arc::clone(&drained);
+        let cancel = daemon.shutdown_cancel.clone();
+
+        let waiter = tokio::spawn(async move {
+            loop {
+                let notified = wait_gate.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if wait_gate.count() == 0 {
+                    drain_flag.store(true, Ordering::Release);
+                    return;
+                }
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    () = &mut notified => {}
+                }
+            }
+        });
+
+        // 先释放第一份租约，仍有剩余在途租约时（count == 1）不得提前退出。
+        drop(lease1);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(gate.count(), 1);
+        assert!(!drained.load(Ordering::Acquire));
+
+        // 释放最后一份生产 DaemonOpLease，触发生产 Drop::notify_waiters() 立即唤醒退出。
+        drop(lease2);
+
+        tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("drain task must wake without lost wakeup")
+            .expect("join drain task");
+        assert_eq!(gate.count(), 0);
+        assert!(drained.load(Ordering::Acquire));
     }
 }
