@@ -29,9 +29,9 @@ use crate::domain::elicitation::{
     ElicitationTracker, PendingElicitation, build_elicitation_timeline_delta,
 };
 use crate::domain::session_config::{
-    is_unprobed_standard_acp, validate_configured_against_capabilities,
-    validate_initial_session_config, validate_session_config_syntax,
-    validate_session_config_update,
+    SessionConfigValidationError, is_unprobed_standard_acp,
+    validate_configured_against_capabilities, validate_initial_session_config_detailed,
+    validate_session_config_syntax, validate_session_config_update,
 };
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort};
 use crate::ports::control_store::{
@@ -39,15 +39,17 @@ use crate::ports::control_store::{
     ControlStoreError, SessionRecord, WorkspaceRecord,
 };
 use crate::ports::harness::{
-    HarnessElicitationDecision, HarnessElicitationRequest, HarnessFileDiffItem, HarnessLaunchSpec,
-    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest, HarnessPort,
-    HarnessSessionHandle, HarnessStreamEvent,
+    HarnessAvailabilityError, HarnessElicitationDecision, HarnessElicitationRequest,
+    HarnessFileDiffItem, HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
+    HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
 };
 use crate::ports::snapshot::{
     NoopSnapshotReadSource, SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource,
     SnapshotRecoveryState, SnapshotWatermark, SnapshotWriteSink,
 };
-use crate::ports::worktree::{UnsupportedWorktreePort, WorktreeCreateRequest, WorktreePort};
+use crate::ports::worktree::{
+    UnsupportedWorktreePort, WorktreeCreateRequest, WorktreePort, WorktreePortError,
+};
 
 /// 控制面单文件结构化 Diff 控制流内联预览预算上限（`16 KiB`）。
 pub const MAX_SINGLE_DIFF_PREVIEW_BYTES: usize = 16 * 1024;
@@ -92,19 +94,150 @@ const APPROVAL_AUDIT_RETRY_DELAY: Duration = Duration::from_secs(1);
 /// 单个 `SessionActor` 向空闲卸载协调器汇报到期事件的有界通道容量。
 const IDLE_NOTICE_CHANNEL_CAPACITY: usize = 256;
 
+/// 工作区路径规范化与存在性校验的细粒度脱敏错误（不携带原始物理路径）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkspacePathError {
+    /// 工作区路径为空或仅含空白字符。
+    Empty,
+    /// 目标工作区目录不存在。
+    NotFound,
+    /// 目标路径存在但不是有效目录（例如普通文件）。
+    NotADirectory,
+    /// 目标工作区目录因权限不足而不可访问。
+    PermissionDenied,
+    /// 目标工作区路径格式无效或底层无法访问。
+    Invalid,
+}
+
+impl WorkspacePathError {
+    /// 映射到对外契约错误分类。
+    #[must_use]
+    pub const fn category(self) -> ContractErrorCategory {
+        let _ = self;
+        ContractErrorCategory::InvalidRequest
+    }
+
+    /// 返回可直接展示给客户端的脱敏中文错误提示。
+    #[must_use]
+    pub const fn public_message(self) -> &'static str {
+        match self {
+            Self::Empty => "工作区目录路径不能为空",
+            Self::NotFound => "目标工作区目录不存在",
+            Self::NotADirectory => "目标工作区路径不是有效目录",
+            Self::PermissionDenied => "目标工作区目录不可访问（权限不足）",
+            Self::Invalid => "目标工作区目录路径无效或无法访问",
+        }
+    }
+}
+
+/// `session_create` 失败时的细粒度领域语义错误（全链路脱敏，不含原始路径或凭据）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionCreateError {
+    /// 目标 Harness 驱动标识为空白。
+    EmptyHarnessId,
+    /// 请求使用 Git Worktree 但当前宿主未启用该能力。
+    WorktreeUnsupported,
+    /// 显式传入的基准分支名为空白。
+    BlankBaseBranch,
+    /// 显式传入的新建分支名为空白。
+    BlankNewBranch,
+    /// 未启用 `use_worktree` 时附带了分支参数。
+    WorktreeBranchWithoutFlag,
+    /// 目标工作区路径校验或规范化失败。
+    WorkspacePath(WorkspacePathError),
+    /// 目标工作区正在执行清理回收，暂不允许创建新会话。
+    WorkspaceCleaning,
+    /// 目标 Harness 未启用、未就绪或不可用。
+    HarnessUnavailable(HarnessAvailabilityError),
+    /// 初始模型或权限模式配置不合法或不受驱动支持。
+    InitialConfig(SessionConfigValidationError),
+    /// Git Worktree 隔离创建失败。
+    Worktree(WorktreePortError),
+    /// 控制面存储写入遭遇主键或唯一约束冲突。
+    StoreConflict,
+    /// 控制面存储写入参数无效。
+    StoreInvalidInput,
+    /// 控制面存储不可用或后台任务异常中止。
+    StoreUnavailable,
+    /// 控制面存储写入超时。
+    StoreTimeout,
+    /// 初始化 `SessionActor` 执行器失败。
+    ActorInitFailed(ContractErrorCategory),
+    /// 初始化或订阅会话增量事件流失败。
+    ActorSubscribeFailed(ContractErrorCategory),
+    /// 控制面内部状态锁或运行态不可用。
+    InternalStateUnavailable,
+}
+
+impl SessionCreateError {
+    /// 映射到对外契约错误分类。
+    #[must_use]
+    pub const fn category(self) -> ContractErrorCategory {
+        match self {
+            Self::EmptyHarnessId
+            | Self::BlankBaseBranch
+            | Self::BlankNewBranch
+            | Self::WorktreeBranchWithoutFlag
+            | Self::WorkspaceCleaning
+            | Self::StoreConflict
+            | Self::StoreInvalidInput => ContractErrorCategory::InvalidRequest,
+            Self::WorktreeUnsupported => ContractErrorCategory::CapabilityUnsupported,
+            Self::WorkspacePath(err) => err.category(),
+            Self::HarnessUnavailable(err) => err.category(),
+            Self::InitialConfig(err) => err.category(),
+            Self::Worktree(err) => err.category(),
+            Self::StoreUnavailable | Self::StoreTimeout | Self::InternalStateUnavailable => {
+                ContractErrorCategory::InternalUnavailable
+            }
+            Self::ActorInitFailed(cat) | Self::ActorSubscribeFailed(cat) => cat,
+        }
+    }
+
+    /// 返回可直接展示给客户端的脱敏中文错误提示。
+    #[must_use]
+    pub const fn public_message(self) -> &'static str {
+        match self {
+            Self::EmptyHarnessId => "目标 Harness 驱动标识不能为空",
+            Self::WorktreeUnsupported => "当前宿主未启用 Git Worktree 隔离能力",
+            Self::BlankBaseBranch => "基准分支名称不能为空白",
+            Self::BlankNewBranch => "目标新建分支名称不能为空白",
+            Self::WorktreeBranchWithoutFlag => {
+                "未启用 Git Worktree 隔离时不能指定基准分支或目标分支"
+            }
+            Self::WorkspacePath(err) => err.public_message(),
+            Self::WorkspaceCleaning => "目标工作区正在执行清理回收，请稍后重试",
+            Self::HarnessUnavailable(err) => err.public_message(),
+            Self::InitialConfig(err) => err.public_message(),
+            Self::Worktree(err) => err.public_message(),
+            Self::StoreConflict => "会话或工作区记录冲突，请重试",
+            Self::StoreInvalidInput => "会话或工作区存储参数无效",
+            Self::StoreUnavailable => "控制面存储不可用，请检查宿主状态后重试",
+            Self::StoreTimeout => "控制面存储写入超时，请稍后重试",
+            Self::ActorInitFailed(ContractErrorCategory::InvalidRequest) => {
+                "目标会话状态冲突，无法初始化会话执行器"
+            }
+            Self::ActorInitFailed(_) => "控制面会话执行器初始化失败，请稍后重试",
+            Self::ActorSubscribeFailed(_) => "控制面会话事件流初始化失败，请稍后重试",
+            Self::InternalStateUnavailable => "控制面内部状态不可用，请稍后重试",
+        }
+    }
+}
+
 /// 工作区路径规范化回调（由宿主注入跨平台真实路径规范化实现，内存单测采用轻量词法归一）。
 pub type WorkspaceCanonicalizer =
-    Arc<dyn Fn(&str) -> Result<String, ContractErrorCategory> + Send + Sync>;
+    Arc<dyn Fn(&str) -> Result<String, WorkspacePathError> + Send + Sync>;
 
-/// 默认轻量工作区路径词法规范化（校验非空并将反斜杠转为正斜杠、去除非根目录尾斜杠）。
+/// 默认轻量工作区路径词法规范化（校验非空并将反斜杠转为正斜杠、去除非根目录尾斜杠，返回细粒度错误）。
 ///
 /// # Errors
 ///
-/// 路径为空或仅含空白字符时返回 [`ContractErrorCategory::InvalidRequest`]。
-pub fn lexical_canonicalize_workspace_path(raw: &str) -> Result<String, ContractErrorCategory> {
+/// 路径为空或仅含空白字符时返回 [`WorkspacePathError::Empty`]。
+pub fn lexical_canonicalize_workspace_path_detailed(
+    raw: &str,
+) -> Result<String, WorkspacePathError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(ContractErrorCategory::InvalidRequest);
+        return Err(WorkspacePathError::Empty);
     }
     let normalized = trimmed.replace('\\', "/");
     let stripped = if normalized.len() > 1 && !normalized.ends_with(":/") {
@@ -113,15 +246,24 @@ pub fn lexical_canonicalize_workspace_path(raw: &str) -> Result<String, Contract
         normalized
     };
     if stripped.is_empty() {
-        return Err(ContractErrorCategory::InvalidRequest);
+        return Err(WorkspacePathError::Empty);
     }
     Ok(stripped)
+}
+
+/// 默认轻量工作区路径词法规范化（校验非空并将反斜杠转为正斜杠、去除非根目录尾斜杠）。
+///
+/// # Errors
+///
+/// 路径为空或仅含空白字符时返回 [`ContractErrorCategory::InvalidRequest`]。
+pub fn lexical_canonicalize_workspace_path(raw: &str) -> Result<String, ContractErrorCategory> {
+    lexical_canonicalize_workspace_path_detailed(raw).map_err(WorkspacePathError::category)
 }
 
 /// 返回默认的词法路径规范化回调。
 #[must_use]
 pub fn default_workspace_canonicalizer() -> WorkspaceCanonicalizer {
-    Arc::new(lexical_canonicalize_workspace_path)
+    Arc::new(lexical_canonicalize_workspace_path_detailed)
 }
 
 /// 由宿主配置文件解析并注入控制面监督者的会话运行期策略（见 ADR-0017）。
@@ -3206,13 +3348,26 @@ impl SessionHub {
         format!("ws_{:016x}", fnv1a_64(canonical_workspace_path.as_bytes()))
     }
 
+    /// 规范化目标工作区路径（返回细粒度路径错误）。
+    ///
+    /// # Errors
+    ///
+    /// 路径空白、不存在、非目录或不可访问（由注入的规范化器决定）时返回 [`WorkspacePathError`]。
+    pub fn canonicalize_workspace_detailed(
+        &self,
+        raw_path: &str,
+    ) -> Result<String, WorkspacePathError> {
+        (self.workspace_canonicalizer)(raw_path)
+    }
+
     /// 规范化目标工作区路径。
     ///
     /// # Errors
     ///
     /// 路径空白或物理目录不存在（由注入的规范化器决定）时返回 [`ContractErrorCategory::InvalidRequest`]。
     pub fn canonicalize_workspace(&self, raw_path: &str) -> Result<String, ContractErrorCategory> {
-        (self.workspace_canonicalizer)(raw_path)
+        self.canonicalize_workspace_detailed(raw_path)
+            .map_err(WorkspacePathError::category)
     }
 
     fn ensure_idle_coordinator_started(&self) {
@@ -3506,7 +3661,7 @@ impl SessionHub {
     ///
     /// 参数非法、驱动不支持所选配置维度、分支名冲突/不合规、Worktree 未启用、存储故障或后续启动失败时
     /// 返回 [`ContractErrorCategory`]（创建前完成配置校验，绝不提前创建 Worktree 或拉起子进程）。
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_session_with_options(
         &self,
         workspace_path: String,
@@ -3518,48 +3673,92 @@ impl SessionHub {
         base_branch: Option<String>,
         new_branch: Option<String>,
     ) -> Result<SessionCreatedResult, ContractErrorCategory> {
+        self.create_session_with_options_detailed(
+            workspace_path,
+            harness_id,
+            title,
+            model,
+            permission_mode,
+            use_worktree,
+            base_branch,
+            new_branch,
+        )
+        .await
+        .map_err(SessionCreateError::category)
+    }
+
+    /// 在 `ControlStore` 登记工作区并创建主会话记录，并返回细粒度脱敏错误（供控制面入口向客户端透传精确原因）。
+    ///
+    /// # Errors
+    ///
+    /// 目录校验失败、Harness 不可用、初始配置越界/不支持、Git Worktree 创建失败、存储异常或执行器初始化失败时
+    /// 返回对应 [`SessionCreateError`]（前置校验均在创建 Worktree 与落库之前完成，绝不泄漏物理路径或凭据）。
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub async fn create_session_with_options_detailed(
+        &self,
+        workspace_path: String,
+        harness_id: String,
+        title: Option<String>,
+        model: Option<String>,
+        permission_mode: Option<String>,
+        use_worktree: Option<bool>,
+        base_branch: Option<String>,
+        new_branch: Option<String>,
+    ) -> Result<SessionCreatedResult, SessionCreateError> {
         if harness_id.trim().is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
+            return Err(SessionCreateError::EmptyHarnessId);
         }
         let wants_worktree = use_worktree == Some(true);
         if (wants_worktree || base_branch.is_some() || new_branch.is_some())
             && !self.worktree_port.is_enabled()
         {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
+            return Err(SessionCreateError::WorktreeUnsupported);
         }
         if let Some(ref base) = base_branch
             && base.trim().is_empty()
         {
-            return Err(ContractErrorCategory::InvalidRequest);
+            return Err(SessionCreateError::BlankBaseBranch);
         }
         if let Some(ref nb) = new_branch
             && nb.trim().is_empty()
         {
-            return Err(ContractErrorCategory::InvalidRequest);
+            return Err(SessionCreateError::BlankNewBranch);
         }
         if !wants_worktree && (base_branch.is_some() || new_branch.is_some()) {
-            return Err(ContractErrorCategory::InvalidRequest);
+            return Err(SessionCreateError::WorktreeBranchWithoutFlag);
         }
 
-        let canonical_ws = self.canonicalize_workspace(&workspace_path)?;
-        if self.is_cleaning_workspace(&canonical_ws)? {
-            return Err(ContractErrorCategory::InvalidRequest);
+        let canonical_ws = self
+            .canonicalize_workspace_detailed(&workspace_path)
+            .map_err(SessionCreateError::WorkspacePath)?;
+        if self
+            .is_cleaning_workspace(&canonical_ws)
+            .map_err(|_| SessionCreateError::InternalStateUnavailable)?
+        {
+            return Err(SessionCreateError::WorkspaceCleaning);
         }
 
-        // 若传入初始配置，在创建磁盘 Worktree 与写控制库之前完成零子进程校验并复用能力快照。
+        // 在创建磁盘 Worktree 与写控制库之前校验目标 Harness 可用性与初始配置并复用能力快照。
+        self.harness_port
+            .check_session_create_availability(&harness_id)
+            .await
+            .map_err(SessionCreateError::HarnessUnavailable)?;
+
         let has_explicit_init_cfg = model.is_some() || permission_mode.is_some();
         let mut cached_caps: Option<HarnessCapabilities> = None;
         let initial_cfg = if has_explicit_init_cfg {
             let caps = self.harness_port.capabilities(&harness_id).await;
-            let patch = validate_initial_session_config(
+            let patch = validate_initial_session_config_detailed(
                 model.as_deref(),
                 permission_mode.as_deref(),
                 &caps,
-            )?;
+            )
+            .map_err(SessionCreateError::InitialConfig)?;
             cached_caps = Some(caps);
             patch
         } else {
-            validate_initial_session_config(None, None, &HarnessCapabilities::default())?
+            validate_initial_session_config_detailed(None, None, &HarnessCapabilities::default())
+                .map_err(SessionCreateError::InitialConfig)?
         };
 
         let seq = self.next_session_seq.fetch_add(1, Ordering::Relaxed);
@@ -3582,12 +3781,13 @@ impl SessionHub {
             };
             let prepared = self
                 .worktree_port
-                .prepare_worktree(WorktreeCreateRequest {
+                .prepare_worktree_detailed(WorktreeCreateRequest {
                     source_workspace_path: canonical_ws,
                     base_branch,
                     new_branch: target_branch,
                 })
-                .await?;
+                .await
+                .map_err(SessionCreateError::Worktree)?;
             let wt_path = prepared.canonical_worktree_path.clone();
             (
                 prepared.canonical_worktree_path,
@@ -3640,13 +3840,25 @@ impl SessionHub {
                 if let Some(ref wt_path) = created_wt_cleanup_path {
                     let _ = self.worktree_port.remove_worktree(wt_path).await;
                 }
-                return Err(ContractErrorCategory::from(&err));
+                return Err(match err {
+                    ControlStoreError::AlreadyExists(_) => SessionCreateError::StoreConflict,
+                    ControlStoreError::NotFound(_) | ControlStoreError::InvalidInput(_) => {
+                        SessionCreateError::StoreInvalidInput
+                    }
+                    ControlStoreError::Unavailable(_) => SessionCreateError::StoreUnavailable,
+                });
             }
-            Ok(Err(_)) | Err(_) => {
+            Ok(Err(_)) => {
                 if let Some(ref wt_path) = created_wt_cleanup_path {
                     let _ = self.worktree_port.remove_worktree(wt_path).await;
                 }
-                return Err(ContractErrorCategory::InternalUnavailable);
+                return Err(SessionCreateError::StoreUnavailable);
+            }
+            Err(_) => {
+                if let Some(ref wt_path) = created_wt_cleanup_path {
+                    let _ = self.worktree_port.remove_worktree(wt_path).await;
+                }
+                return Err(SessionCreateError::StoreTimeout);
             }
         };
 
@@ -3673,7 +3885,7 @@ impl SessionHub {
                 if let Some(ref wt_path) = created_wt_cleanup_path {
                     let _ = self.worktree_port.remove_worktree(wt_path).await;
                 }
-                return Err(err);
+                return Err(SessionCreateError::ActorInitFailed(err));
             }
         };
         let sub = match handle.subscribe(None).await {
@@ -3683,7 +3895,9 @@ impl SessionHub {
                 if let Some(ref wt_path) = created_wt_cleanup_path {
                     let _ = self.worktree_port.remove_worktree(wt_path).await;
                 }
-                return Err(err.into_contract_error());
+                return Err(SessionCreateError::ActorSubscribeFailed(
+                    err.into_contract_error(),
+                ));
             }
         };
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));

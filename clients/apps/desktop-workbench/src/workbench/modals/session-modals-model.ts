@@ -2,11 +2,17 @@
  * 新建会话、Fork 分叉、重命名与归档/硬删除四类受控模态框的纯逻辑模型（零 DOM 依赖）。
  */
 
-import type { SessionSummary } from "@auriga/contract-client";
+import type {
+  HarnessCapabilities,
+  HarnessRuntimeConfigItem,
+  SessionSummary,
+} from "@auriga/contract-client";
 import {
+  EXTERNAL_QUERY_HARNESS_IDS,
   extractPathBasename,
   normalizeDirectoryPath,
 } from "../sidebar/sidebar-model.js";
+import type { WorkbenchNodeEntry } from "../workbench-store.js";
 
 /** 工作区预设芯片项（仅来源于调用方预设与当前节点已知会话目录，严禁目录遍历）。 */
 export interface WorkspacePresetChip {
@@ -45,6 +51,106 @@ export function collectWorkspacePresetsForNode(
     pushPath(session.workspacePath);
   }
   return chips;
+}
+
+/** 按目标节点解析出的可用 Harness 驱动条目及其能力声明。 */
+export interface ResolvedNodeHarnessOption {
+  readonly harnessId: string;
+  readonly capabilities: HarnessCapabilities | null;
+}
+
+/** 按目标节点隔离解析后的可用 Harness 驱动列表与默认选中结果。 */
+export interface NodeHarnessResolution {
+  /** 目标节点当前已启用（可用于新建会话）的驱动列表，按规范顺序排列。 */
+  readonly options: readonly ResolvedNodeHarnessOption[];
+  /** 是否存在该节点的权威配置且全部驱动均为 `enabled === false`。 */
+  readonly allDisabled: boolean;
+  /** 推荐默认选中的驱动（优先保留合法当前项，其次 `"codex"`，再顺延首个启用项，全禁用为 `null`）。 */
+  readonly defaultHarnessId: string | null;
+}
+
+/**
+ * 严格按目标 `nodeId` 隔离解析指定驱动的 `HarnessCapabilities`（严禁跨节点回退）：
+ * 优先读取该节点 `harnessConfigsByNode[nodeId]`，其次回退到该节点既有会话的 `capabilities`。
+ */
+export function resolveCapabilitiesForNodeHarness(
+  nodeId: string,
+  harnessId: string,
+  node: WorkbenchNodeEntry | null | undefined,
+  harnessConfigsByNode?: Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>> | undefined,
+): HarnessCapabilities | null {
+  const normalizedId = harnessId.trim();
+  if (!nodeId || !normalizedId) {
+    return null;
+  }
+  const nodeConfigs = harnessConfigsByNode?.[nodeId];
+  if (nodeConfigs) {
+    const matchedCfg = nodeConfigs.find((item) => item.harnessId === normalizedId);
+    if (matchedCfg) {
+      return matchedCfg.capabilities;
+    }
+  }
+  const nodeSessionCaps = node?.sessions.find(
+    (s) => s.harnessId === normalizedId && s.capabilities,
+  )?.capabilities;
+  return nodeSessionCaps ?? null;
+}
+
+/**
+ * 严格按目标 `nodeId` 隔离解析当前节点可用于新建会话的 Harness 驱动选项列表：
+ * - 若 `harnessConfigsByNode?.[nodeId]` 存在非空权威配置，仅保留 `enabled === true` 的驱动并按规范顺序排列；
+ * - 若过滤后为空，标记 `allDisabled: true` 且 `defaultHarnessId: null`；
+ * - 若目标节点尚无配置（例如离线节点或独立预览未传配置），回退至默认候选驱动并仅从该节点自身会话提取能力。
+ */
+export function resolveNodeHarnessOptions(
+  nodeId: string,
+  node: WorkbenchNodeEntry | null | undefined,
+  harnessConfigsByNode?: Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>> | undefined,
+  preferredHarnessId?: string | null | undefined,
+): NodeHarnessResolution {
+  const nodeConfigs = nodeId ? harnessConfigsByNode?.[nodeId] : undefined;
+  let options: ResolvedNodeHarnessOption[];
+  let allDisabled = false;
+
+  if (nodeConfigs && nodeConfigs.length > 0) {
+    const orderMap = new Map<string, number>();
+    EXTERNAL_QUERY_HARNESS_IDS.forEach((id, idx) => {
+      orderMap.set(id, idx);
+    });
+    const sortedConfigs = [...nodeConfigs].sort((a, b) => {
+      const rankA = orderMap.get(a.harnessId) ?? Number.MAX_SAFE_INTEGER;
+      const rankB = orderMap.get(b.harnessId) ?? Number.MAX_SAFE_INTEGER;
+      if (rankA !== rankB) {
+        return rankA - rankB;
+      }
+      return a.harnessId.localeCompare(b.harnessId);
+    });
+    options = sortedConfigs
+      .filter((cfg) => cfg.enabled)
+      .map((cfg) => ({
+        harnessId: cfg.harnessId,
+        capabilities: cfg.capabilities,
+      }));
+    allDisabled = options.length === 0;
+  } else {
+    options = EXTERNAL_QUERY_HARNESS_IDS.map((hid) => ({
+      harnessId: hid,
+      capabilities: resolveCapabilitiesForNodeHarness(nodeId, hid, node, undefined),
+    }));
+  }
+
+  const preferred = preferredHarnessId?.trim();
+  const defaultHarnessId =
+    (preferred && options.some((opt) => opt.harnessId === preferred) ? preferred : null) ??
+    (options.some((opt) => opt.harnessId === "codex") ? "codex" : null) ??
+    options[0]?.harnessId ??
+    null;
+
+  return {
+    options,
+    allDisabled,
+    defaultHarnessId,
+  };
 }
 
 /** Fork 执行模式：外部预览锁定 / 同驱动原生分叉 / 异构或不支持时独立 Worktree 新建空白会话。 */

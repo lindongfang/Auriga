@@ -921,7 +921,121 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     guards.assertZeroErrors();
   });
 
-  test("Scenario 7 (Issue #361): 多节点切远程会话保留设置本机管控、⌘, 快捷键、4 档外观与阅读列宽、⌘K 高频动作与筛选联动", async ({
+  test("Scenario 7: 多节点异构能力切换、纯远程零历史会话与禁用驱动过滤/拦截回归", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 7.1 多节点异构能力切换与防跨节点污染
+    await page.goto("/?multinode=1");
+    await expect(page.getByTestId("sidebar-node-auriga-preview")).toBeVisible();
+    await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
+
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+
+    // 本机节点显示全部已启用驱动与本机模型/权限
+    await expect(page.getByTestId("new-session-harness-codex")).toBeVisible();
+    await expect(page.getByTestId("new-session-harness-agy")).toBeVisible();
+    await expect(page.getByTestId("new-session-harness-pi")).toBeVisible();
+    await page.getByTestId("new-session-model-trigger").click();
+    await expect(page.getByTestId("new-session-model-option-gpt-5-codex")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // 切换至远程节点 remote-gpu-1：已禁用的 agy 被过滤，模型与权限精准切换为远端异构枚举
+    await page.getByTestId("new-session-node-remote-gpu-1").click();
+    await expect(page.getByTestId("new-session-harness-agy")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-harness-codex")).toBeVisible();
+    await expect(page.getByTestId("new-session-harness-pi")).toBeVisible();
+
+    await page.getByTestId("new-session-model-trigger").click();
+    await expect(page.getByTestId("new-session-model-option-gpu-codex-v2")).toBeVisible();
+    await expect(page.getByTestId("new-session-model-option-gpu-codex-mini")).toBeVisible();
+    await expect(page.getByTestId("new-session-model-option-gpt-5-codex")).toHaveCount(0);
+    await page.getByTestId("new-session-model-option-gpu-codex-mini").click();
+
+    await page.getByTestId("new-session-permission-trigger").click();
+    await expect(page.getByTestId("new-session-permission-option-remote-read-only")).toBeVisible();
+    await expect(page.getByTestId("new-session-permission-option-remote-supervised")).toBeVisible();
+    await page.getByTestId("new-session-permission-option-remote-read-only").click();
+
+    await page.getByTestId("new-session-dir-input").fill("/srv/gpu-train");
+    await page.getByTestId("new-session-title-input").fill("Remote GPU Heterogeneous Session");
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    await expect(page.getByTestId("conv-session-title")).toContainText(
+      "Remote GPU Heterogeneous Session",
+    );
+
+    const remoteCreateCall = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return [...calls]
+        .reverse()
+        .find((c) => c.action === "session_create" && c.nodeId === "remote-gpu-1");
+    });
+    expect((remoteCreateCall?.payload as Record<string, unknown> | undefined)?.harnessId).toBe(
+      "codex",
+    );
+    expect((remoteCreateCall?.payload as Record<string, unknown> | undefined)?.model).toBe(
+      "gpu-codex-mini",
+    );
+    expect((remoteCreateCall?.payload as Record<string, unknown> | undefined)?.permissionMode).toBe(
+      "remote-read-only",
+    );
+
+    // 7.2 纯远程模式（remote_only）且远程节点零历史会话时仍可发现远端驱动能力并成功创建会话
+    await page.goto("/?mode=remote_only&multinode=1&remoteEmptySessions=1");
+    await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+    await expect(page.getByTestId("sidebar-empty-filtered")).toBeVisible();
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-harness-agy")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-harness-codex")).toBeVisible();
+    await expect(page.getByTestId("new-session-model-trigger")).toBeVisible();
+    await expect(page.getByTestId("new-session-permission-trigger")).toBeVisible();
+    await page.getByTestId("new-session-dir-input").fill("/srv/remote-zero");
+    await page.getByTestId("new-session-title-input").fill("Remote Only Zero History");
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
+    await expect(page.getByTestId("conv-session-title")).toContainText("Remote Only Zero History");
+
+    // 7.3 在设置中心禁用 codex 后自动顺延；禁用全部驱动后拦截提交并引导前往设置
+    await page.goto("/");
+    await page.getByTestId("sidebar-open-settings").click();
+    await page.getByTestId("settings-nav-harnesses").click();
+    await page.getByTestId("harness-toggle-codex").click();
+    await expect(page.getByTestId("harness-card-codex")).toContainText("已停用");
+    await page.getByTestId("settings-close-btn").click();
+
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-harness-codex")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-harness-agy")).toHaveClass(/is-active/);
+    await page.getByTestId("new-session-cancel").click();
+
+    await page.getByTestId("sidebar-open-settings").click();
+    await page.getByTestId("settings-nav-harnesses").click();
+    await page.getByTestId("harness-toggle-agy").click();
+    await page.getByTestId("harness-toggle-pi").click();
+    await expect(page.getByTestId("harness-card-pi")).toContainText("已停用");
+    await page.getByTestId("settings-close-btn").click();
+
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("new-session-no-harness-alert")).toBeVisible();
+    await expect(page.getByTestId("new-session-submit")).toBeDisabled();
+    await page.getByTestId("new-session-open-harness-settings").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    await expect(page.getByTestId("harness-card-codex")).toBeVisible();
+
+    await page.getByTestId("settings-close-btn").click();
+    await assertShellBoundsAndInvariants(page);
+    guards.assertZeroErrors();
+  });
+
+  test("Scenario 8 (Issue #361): 多节点切远程会话保留设置本机管控、⌘, 快捷键、4 档外观与阅读列宽、⌘K 高频动作与筛选联动", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -929,7 +1043,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?multinode=1");
 
-    // 7.1 切到远程节点会话后使用 ⌘, / Ctrl+, 打开设置中心，验证本机管控入口完整保留
+    // 8.1 切到远程节点会话后使用 ⌘, / Ctrl+, 打开设置中心，验证本机管控入口完整保留
     await page.getByTestId("sidebar-session-select-sess-gpu-1").click();
     await expect(page.getByTestId("conv-session-title")).toContainText("远端多节点训练会话");
 
@@ -952,7 +1066,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("diag-storage-node-auriga-preview").click();
     await expect(page.getByTestId("diag-storage-host-path")).toBeVisible();
 
-    // 7.2 外观页三色圆点、4 档展示模式（zen 无损同步至画布顶栏）与阅读列宽（920px 持久化）
+    // 8.2 外观页三色圆点、4 档展示模式（zen 无损同步至画布顶栏）与阅读列宽（920px 持久化）
     await page.getByTestId("settings-nav-appearance").click();
     for (const theme of ["obsidian", "slate", "daylight"] as const) {
       await expect(page.getByTestId(`appearance-theme-swatches-${theme}`)).toBeVisible();
@@ -983,7 +1097,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       )
       .toBe("920px");
 
-    // 7.3 ⌘K 命令面板：底部提示栏、新增高频动作与跨节点/跨归档跳转自动放宽左栏筛选
+    // 8.3 ⌘K 命令面板：底部提示栏、新增高频动作与跨节点/跨归档跳转自动放宽左栏筛选
     const modK = process.platform === "darwin" ? "Meta+k" : "Control+k";
     await page.keyboard.press(modK);
     await expect(page.getByTestId("command-center-modal")).toBeVisible();
@@ -1029,7 +1143,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
 
-    // 7.4 验证纯远程模式（remote_only）下权限裁剪继续严格生效
+    // 8.4 验证纯远程模式（remote_only）下权限裁剪继续严格生效
     await page.goto("/?mode=remote_only&scope=remote_client&multinode=1");
     await page.keyboard.press(modComma);
     await expect(page.getByTestId("settings-modal")).toBeVisible();

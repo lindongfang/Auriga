@@ -44,8 +44,8 @@ use crate::domain::attention::{AttentionSnapshot, AttentionTransition};
 use crate::domain::hpke_digest::seal_attention_digest_envelope_sec1;
 use crate::domain::ops::{TwoTierIdempotencyService, normalize_session_title};
 use crate::domain::session_hub::{
-    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionConfigSnapshot, SessionHub,
-    SessionLiveSummary, SessionResourcePolicy, WorkspaceCanonicalizer,
+    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionConfigSnapshot, SessionCreateError,
+    SessionHub, SessionLiveSummary, SessionResourcePolicy, WorkspaceCanonicalizer,
     default_workspace_canonicalizer,
 };
 use crate::domain::trust::{
@@ -381,6 +381,7 @@ impl ControlPlaneApp {
             | CommandPayload::HostDoctor(_)
             | CommandPayload::HostShutdown(_)
             | CommandPayload::HostBackupCreate(_)
+            | CommandPayload::HarnessConfigList(_)
             | CommandPayload::SessionHistoryPage(_)
             | CommandPayload::SessionSubagentsList(_)
             | CommandPayload::SessionList(_)
@@ -399,7 +400,6 @@ impl ControlPlaneApp {
             | CommandPayload::RemotePairingCode(_)
             | CommandPayload::PairingRequestsList(_)
             | CommandPayload::PairingRequestDecide(_)
-            | CommandPayload::HarnessConfigList(_)
             | CommandPayload::HarnessConfigUpdate(_) => {
                 self.dispatch_device_admin_command(grant, command).await
             }
@@ -453,11 +453,14 @@ impl ControlPlaneApp {
             return unauthorized_outcome(msg);
         };
         match command {
-            CommandPayload::SessionCreate(params) => map_outcome(
-                self.session_create(write, params).await,
-                CommandResponse::SessionCreate,
-                "创建会话失败",
-            ),
+            CommandPayload::SessionCreate(params) => {
+                match self.session_create_detailed(write, params).await {
+                    Ok(res) => CommandOutcome::Ok {
+                        response: CommandResponse::SessionCreate(res),
+                    },
+                    Err(err) => err_outcome(err.category(), err.public_message()),
+                }
+            }
             CommandPayload::SessionRename(params) => map_outcome(
                 self.session_rename(write, params).await,
                 CommandResponse::SessionRename,
@@ -633,6 +636,16 @@ impl ControlPlaneApp {
                     "创建宿主一致性备份失败",
                 )
             }
+            CommandPayload::HarnessConfigList(_) => {
+                if grant.read_token().is_none() && grant.admin_token().is_none() {
+                    return unauthorized_outcome("当前连接范围无 Harness 能力查询权限");
+                }
+                map_outcome(
+                    self.harness_config_list(grant).await,
+                    CommandResponse::HarnessConfigList,
+                    "查询 Harness 运行配置失败",
+                )
+            }
             CommandPayload::SessionHistoryPage(_)
             | CommandPayload::SessionSubagentsList(_)
             | CommandPayload::SessionList(_)
@@ -763,11 +776,6 @@ impl ControlPlaneApp {
                 CommandResponse::PairingRequestDecide,
                 "裁决待审配对请求失败",
             ),
-            CommandPayload::HarnessConfigList(_) => map_outcome(
-                self.harness_config_list(admin).await,
-                CommandResponse::HarnessConfigList,
-                "查询本地 Harness 运行配置失败",
-            ),
             CommandPayload::HarnessConfigUpdate(params) => map_outcome(
                 self.harness_config_update(admin, params).await,
                 CommandResponse::HarnessConfigUpdate,
@@ -855,16 +863,30 @@ impl ControlPlaneApp {
         Ok(summary)
     }
 
-    /// 查询本机节点内置 Harness 配置与能力状态（需持 [`LocalAdminToken`]）。
+    /// 查询节点内置 Harness 配置与能力状态。
+    ///
+    /// - 持有 [`LocalAdminToken`]（`LocalOwner` / `LocalAdmin`）：返回包含 `custom_program` 与 `detected_program` 的完整视图；
+    /// - 仅持有会话读权限（如 `RemoteClient`）：允许只读获取 `{ harnessId, enabled, capabilities }`，并强制抹除宿主机本地物理路径；
+    /// - 无管理及读权限（如 `RemoteNotifier`）：拒绝并返回 [`ContractErrorCategory::Unauthorized`]。
     ///
     /// # Errors
     ///
-    /// 底层适配器不支持或不可用时返回 [`ContractErrorCategory`]。
+    /// 权限不足或底层适配器不支持/不可用时返回对应 [`ContractErrorCategory`]。
     pub async fn harness_config_list(
         &self,
-        _admin: &LocalAdminToken,
+        grant: &ConnectionGrant,
     ) -> Result<HarnessConfigListResult, ContractErrorCategory> {
-        let harnesses = self.harness_port.list_harness_configs().await?;
+        if grant.read_token().is_none() && grant.admin_token().is_none() {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let mut harnesses = self.harness_port.list_harness_configs().await?;
+        // 失败关闭：无本机管理令牌（如 RemoteClient）一律抹除宿主机本地物理路径。
+        if grant.admin_token().is_none() {
+            for item in &mut harnesses {
+                item.custom_program = None;
+                item.detected_program = None;
+            }
+        }
         Ok(HarnessConfigListResult { harnesses })
     }
 
@@ -1354,18 +1376,18 @@ impl ControlPlaneApp {
         Ok(EmptyCommandAck { accepted: true })
     }
 
-    /// 创建主会话并初始化唯一 `SessionActor`（需持 [`SessionWriteToken`]）。
+    /// 创建主会话并初始化唯一 `SessionActor`（需持 [`SessionWriteToken`]），返回细粒度脱敏错误。
     ///
     /// # Errors
     ///
-    /// 参数非法、驱动不支持所选初始配置维度、存储失败或定序器溢出时返回 [`ContractErrorCategory`]。
-    pub async fn session_create(
+    /// 目录校验、Harness 可用性、初始配置校验、Worktree 创建、存储或执行器初始化失败时返回 [`SessionCreateError`]。
+    pub async fn session_create_detailed(
         &self,
         _write: &SessionWriteToken,
         params: SessionCreateParams,
-    ) -> Result<SessionCreatedResult, ContractErrorCategory> {
+    ) -> Result<SessionCreatedResult, SessionCreateError> {
         self.session_hub
-            .create_session_with_options(
+            .create_session_with_options_detailed(
                 params.workspace_path,
                 params.harness_id,
                 params.title,
@@ -1376,6 +1398,21 @@ impl ControlPlaneApp {
                 params.new_branch,
             )
             .await
+    }
+
+    /// 创建主会话并初始化唯一 `SessionActor`（需持 [`SessionWriteToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法、驱动不支持所选初始配置维度、存储失败或定序器溢出时返回 [`ContractErrorCategory`]。
+    pub async fn session_create(
+        &self,
+        write: &SessionWriteToken,
+        params: SessionCreateParams,
+    ) -> Result<SessionCreatedResult, ContractErrorCategory> {
+        self.session_create_detailed(write, params)
+            .await
+            .map_err(SessionCreateError::category)
     }
 
     /// 重命名指定会话展示标题（需持 [`SessionWriteToken`]，持久化更新并触发摘要广播）。

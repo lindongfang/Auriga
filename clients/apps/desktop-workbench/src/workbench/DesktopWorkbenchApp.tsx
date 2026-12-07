@@ -238,7 +238,9 @@ export function DesktopWorkbenchApp() {
     readonly PendingPairingRequestSummary[]
   >([]);
   const [pairedDevices, setPairedDevices] = createSignal<readonly PairedDeviceSummary[]>([]);
-  const [harnessConfigs, setHarnessConfigs] = createSignal<readonly HarnessRuntimeConfigItem[]>([]);
+  const [harnessConfigsByNode, setHarnessConfigsByNode] = createSignal<
+    Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>>
+  >({});
   const [harnessBusy, setHarnessBusy] = createSignal(false);
   const [activeStorageNodeId, setActiveStorageNodeId] = createSignal("");
   const [doctorReport, setDoctorReport] = createSignal<HostDoctorSummary | null>(null);
@@ -408,8 +410,38 @@ export function DesktopWorkbenchApp() {
     deriveSubagentInspectorEntries(activeTimeline(), selectedSummary()),
   );
 
+  const localHarnessConfigs = createMemo<readonly HarnessRuntimeConfigItem[]>(() => {
+    const localId = store.state.localNodeId;
+    return localId ? (harnessConfigsByNode()[localId] ?? []) : [];
+  });
+
+  const setNodeHarnessConfigs = (nodeId: string, items: readonly HarnessRuntimeConfigItem[]) => {
+    if (!nodeId) return;
+    setHarnessConfigsByNode((prev) => ({
+      ...prev,
+      [nodeId]: items,
+    }));
+  };
+
+  const clearNodeHarnessConfigs = (nodeId: string) => {
+    if (!nodeId) return;
+    setHarnessConfigsByNode((prev) => {
+      if (!(nodeId in prev)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  };
+
   const enabledHarnesses = createMemo<readonly EnabledHarnessOption[]>(() => {
-    const list = harnessConfigs();
+    const targetNodeId =
+      store.state.externalPreviewThread?.nodeId ||
+      store.state.activeNodeId ||
+      store.state.nodeId ||
+      store.state.localNodeId;
+    const list = targetNodeId ? (harnessConfigsByNode()[targetNodeId] ?? []) : [];
     if (list.length > 0) {
       return list
         .filter((h) => h.enabled)
@@ -426,13 +458,15 @@ export function DesktopWorkbenchApp() {
   });
 
   const activeCapabilities = createMemo<HarnessCapabilities>(() => {
+    const byNode = harnessConfigsByNode();
     const ext = store.state.externalPreviewThread;
     if (ext) {
-      if (!ext.nodeId || ext.nodeId === store.state.localNodeId) {
-        const cfg = harnessConfigs().find((h) => h.harnessId === ext.harnessId);
-        if (cfg) {
-          return cfg.capabilities;
-        }
+      const targetNodeId = ext.nodeId || store.state.localNodeId;
+      const cfg = targetNodeId
+        ? byNode[targetNodeId]?.find((h) => h.harnessId === ext.harnessId)
+        : undefined;
+      if (cfg) {
+        return cfg.capabilities;
       }
       const fallbackSess = store.state.nodesById[ext.nodeId]?.sessions.find(
         (s) => s.harnessId === ext.harnessId && s.capabilities,
@@ -447,33 +481,15 @@ export function DesktopWorkbenchApp() {
       return sess.capabilities;
     }
     const hid = sess?.harnessId;
-    if (hid) {
-      const cfg = harnessConfigs().find((h) => h.harnessId === hid);
+    const activeNodeId = store.state.nodeId || store.state.activeNodeId || store.state.localNodeId;
+    if (hid && activeNodeId) {
+      const cfg = byNode[activeNodeId]?.find((h) => h.harnessId === hid);
       if (cfg) {
         return cfg.capabilities;
       }
     }
     return FALLBACK_HARNESS_CAPABILITIES;
   });
-
-  const harnessCapabilitiesById = createMemo<Readonly<Record<string, HarnessCapabilities>>>(
-    () => {
-      const map: Record<string, HarnessCapabilities> = {};
-      for (const nid of store.state.nodeOrder) {
-        const node = store.state.nodesById[nid];
-        if (!node) continue;
-        for (const sess of node.sessions) {
-          if (sess.capabilities && !map[sess.harnessId]) {
-            map[sess.harnessId] = sess.capabilities;
-          }
-        }
-      }
-      for (const cfg of harnessConfigs()) {
-        map[cfg.harnessId] = cfg.capabilities;
-      }
-      return map;
-    },
-  );
 
   const hasRightPanel = createMemo(
     () =>
@@ -661,8 +677,8 @@ export function DesktopWorkbenchApp() {
       if (statusSnap && store.state.localNodeId) {
         store.setHostStatus(statusSnap, store.state.localNodeId);
       }
-      if (harnessList) {
-        setHarnessConfigs(harnessList.harnesses);
+      if (harnessList && store.state.localNodeId) {
+        setNodeHarnessConfigs(store.state.localNodeId, harnessList.harnesses);
       }
       if (gwStatus) {
         setGatewayStatus(gwStatus);
@@ -806,6 +822,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const teardownRemoteRuntime = (targetNodeId: string) => {
+    clearNodeHarnessConfigs(targetNodeId);
     const existing = remoteRuntimes.get(targetNodeId);
     if (!existing) return;
     existing.unsubSessions?.();
@@ -868,10 +885,16 @@ export function DesktopWorkbenchApp() {
         runtimeEntry.unsubSessions = rTransport.subscribeWatch("sessions_summary", (frame) => {
           store.setSessions(frame.state, snap.nodeId);
         });
-        const list = await rTransport.sendCommand(nextRequestId(), "session_list", {
-          includeArchived: store.state.includeArchived,
-        });
+        const [list, harnessList] = await Promise.all([
+          rTransport.sendCommand(nextRequestId(), "session_list", {
+            includeArchived: store.state.includeArchived,
+          }),
+          rTransport.sendCommand(nextRequestId(), "harness_config_list", {}).catch(() => null),
+        ]);
         if (!mounted || !remoteRuntimes.has(snap.nodeId)) return;
+        if (harnessList) {
+          setNodeHarnessConfigs(snap.nodeId, harnessList.harnesses);
+        }
         store.setSessions(list.sessions, snap.nodeId);
         const existingNode = store.state.nodesById[snap.nodeId];
         const chosen =
@@ -946,6 +969,16 @@ export function DesktopWorkbenchApp() {
     }
 
     if (canReadSessions(scope)) {
+      if (!canManageHost(scope)) {
+        void activeLocalTransport
+          .sendCommand(nextRequestId(), "harness_config_list", {})
+          .then((harnessList) => {
+            if (mounted) {
+              setNodeHarnessConfigs(welcome.nodeId, harnessList.harnesses);
+            }
+          })
+          .catch(() => {});
+      }
       unsubSessionsWatch = activeLocalTransport.subscribeWatch("sessions_summary", (frame) => {
         store.setSessions(frame.state, welcome.nodeId);
       });
@@ -2018,11 +2051,19 @@ export function DesktopWorkbenchApp() {
         enabled: input.enabled,
         customProgram: input.customProgram,
       });
-      setHarnessConfigs((prev) =>
-        prev.some((h) => h.harnessId === updated.harnessId)
-          ? prev.map((h) => (h.harnessId === updated.harnessId ? updated : h))
-          : [...prev, updated],
-      );
+      const localId = store.state.localNodeId;
+      if (localId) {
+        setHarnessConfigsByNode((prev) => {
+          const current = prev[localId] ?? [];
+          const nextList = current.some((h) => h.harnessId === updated.harnessId)
+            ? current.map((h) => (h.harnessId === updated.harnessId ? updated : h))
+            : [...current, updated];
+          return {
+            ...prev,
+            [localId]: nextList,
+          };
+        });
+      }
     } catch (err) {
       store.setStatusBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -2677,7 +2718,8 @@ export function DesktopWorkbenchApp() {
             initialNodeId={newModalState().initialNodeId}
             initialWorkspacePath={newModalState().initialDir}
             configuredPresetsByNode={configuredPresetsByNode()}
-            harnessCapabilitiesById={harnessCapabilitiesById()}
+            harnessConfigsByNode={harnessConfigsByNode()}
+            localNodeId={store.state.localNodeId}
             defaultPermission={defaultPermission()}
             busy={sessionModalBusy()}
             onClose={() =>
@@ -2687,6 +2729,14 @@ export function DesktopWorkbenchApp() {
               setNewModalState({ open: false, initialNodeId: null, initialDir: null });
               openSettingsAt("environments");
             }}
+            onOpenHarnessSettings={
+              canManage()
+                ? () => {
+                    setNewModalState({ open: false, initialNodeId: null, initialDir: null });
+                    openSettingsAt("harnesses");
+                  }
+                : undefined
+            }
             onSubmit={handleNewSessionSubmit}
           />
 
@@ -2795,7 +2845,7 @@ export function DesktopWorkbenchApp() {
             gatewayError={gatewayError()}
             pendingPairingRequests={pendingPairingRequests()}
             pairedDevices={pairedDevices()}
-            harnesses={harnessConfigs()}
+            harnesses={localHarnessConfigs()}
             harnessBusy={harnessBusy()}
             focusHarnessId={focusHarnessId()}
             defaultPermission={defaultPermission()}
