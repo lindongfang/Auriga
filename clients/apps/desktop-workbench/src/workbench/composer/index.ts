@@ -31,12 +31,6 @@ export {
   type QueuedPromptDisplayItem,
   type WorkspaceFileCandidate,
 } from "./composer-model.js";
-export {
-  createComposerPrewarmController,
-  type ComposerPrewarmController,
-  type ComposerPrewarmControllerOptions,
-  type PrewarmSessionContext,
-} from "./prewarm-controller.js";
 export { ComposerStatusStack, type ComposerStatusStackProps } from "./ComposerStatusStack.js";
 export { CapabilitySelectors, type CapabilitySelectorsProps } from "./CapabilitySelectors.js";
 export { DriverForkPopover, type DriverForkPopoverProps } from "./DriverForkPopover.js";

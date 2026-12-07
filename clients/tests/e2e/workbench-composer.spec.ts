@@ -73,7 +73,7 @@ async function assertComposerZeroOverflow(page: Page) {
 }
 
 test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与排队/转向双内核验收", () => {
-  test("WKBN-036: 能力矩阵动态显隐、配置更新、任务进度条、预热防抖与归档/离线保护", async ({
+  test("WKBN-036: 能力矩阵动态显隐、配置更新、任务进度条、全程零预热脉冲与归档/离线保护", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -149,21 +149,27 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     await page.getByTestId("preview-turn-idle").click();
     await expect(page.getByTestId("composer-plan-bar")).toHaveCount(0);
 
-    // 5. 冷会话预热：程序自动聚焦不触发（含 300ms 抑制窗口），过抑制窗口后用户主动点击聚焦/首字输入触发 1 次且冷却期去重
-    const beforePrewarm = (await readPreviewMetrics(page)).prewarmCount;
+    // 5. 全程零预热脉冲：程序自动聚焦、切换冷会话、主动点击/Tab 聚焦及连续键入草稿均零发出 session_prewarm
     await page.getByTestId("preview-programmatic-focus-btn").click();
     await expect(page.getByTestId("composer-input")).toBeFocused();
-    expect((await readPreviewMetrics(page)).prewarmCount).toBe(beforePrewarm);
-
-    await page.getByTestId("composer-input").blur();
-    await page.waitForTimeout(350);
+    await page.getByTestId("preview-scenario-pi").click();
+    await page.getByTestId("preview-scenario-codex").click();
     await page.getByTestId("composer-input").click();
-    await expect.poll(async () => (await readPreviewMetrics(page)).prewarmCount).toBe(
-      beforePrewarm + 1,
-    );
-    await page.getByTestId("composer-input").fill("check prewarm cooldown");
-    expect((await readPreviewMetrics(page)).prewarmCount).toBe(beforePrewarm + 1);
-    await page.getByTestId("composer-input").fill("");
+    await page.getByTestId("composer-input").blur();
+    await page.getByTestId("composer-at-btn").focus();
+    await page.keyboard.press("Tab");
+    await page.getByTestId("composer-input").fill("   ");
+    await page.getByTestId("composer-input").type("check zero prewarm pulse");
+    await page.waitForTimeout(350);
+    metrics = await readPreviewMetrics(page);
+    expect(metrics.prewarmCount).toBe(0);
+    expect(metrics.commands.some((c) => c.action === "session_prewarm")).toBe(false);
+
+    // 显式提交后才派发 session_prompt，且仍零派发 session_prewarm
+    await page.getByTestId("composer-send-btn").click();
+    metrics = await readPreviewMetrics(page);
+    expect(metrics.lastCommand?.action).toBe("session_prompt");
+    expect(metrics.prewarmCount).toBe(0);
 
     // 6. 离线节点横幅、发送锁定与点击立即重连恢复
     await page.getByTestId("preview-scenario-offline").click();
