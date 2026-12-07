@@ -3329,7 +3329,16 @@ async fn acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_
     ] {
         let body = texts.get(sid).expect("session text");
         assert!(body.contains(&expected_pid_marker));
-        assert!(body.contains(&ws.to_string_lossy().into_owned()), "{body}");
+        let observed_ws_cwd = body
+            .split("cwd=")
+            .nth(1)
+            .and_then(|s| s.split(';').next())
+            .unwrap_or_else(|| panic!("missing cwd segment in {body}"));
+        assert_eq!(
+            canon_or_self(Path::new(observed_ws_cwd)),
+            canon_or_self(ws),
+            "{body}"
+        );
         assert!(body.contains(exp_appr), "{body}");
         assert!(body.contains(exp_ui), "{body}");
         let tid_part = body
