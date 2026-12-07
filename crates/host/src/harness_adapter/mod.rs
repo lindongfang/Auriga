@@ -21,8 +21,8 @@ use auriga_contract::{
     HarnessDoctorEntry, HarnessRuntimeConfigItem,
 };
 use auriga_control_plane::ports::harness::{
-    BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth,
-    HarnessLaunchSpec, HarnessPort, OpenedHarnessSession,
+    BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessAvailabilityError,
+    HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, OpenedHarnessSession,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
@@ -737,6 +737,27 @@ impl HostHarnessAdapter {
 }
 
 impl HarnessPort for HostHarnessAdapter {
+    fn check_session_create_availability<'a>(
+        &'a self,
+        harness_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), HarnessAvailabilityError>> {
+        Box::pin(async move {
+            if self.effective_shutdown_token().is_cancelled() {
+                return Err(HarnessAvailabilityError::Unavailable);
+            }
+            if !self.runtime_store().get_or_default(harness_id).enabled {
+                return Err(HarnessAvailabilityError::Disabled);
+            }
+            match self.select_backend(harness_id).await {
+                Ok(_) => Ok(()),
+                Err(ContractErrorCategory::CapabilityUnsupported) => {
+                    Err(HarnessAvailabilityError::Unsupported)
+                }
+                Err(_) => Err(HarnessAvailabilityError::Unavailable),
+            }
+        })
+    }
+
     fn connection_health(
         &self,
         connection_id: &str,

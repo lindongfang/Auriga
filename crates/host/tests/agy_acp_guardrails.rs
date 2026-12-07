@@ -826,7 +826,12 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
         .expect("agy item");
     assert!(agy0.enabled);
 
-    // 禁用 agy 开关 -> 校验更新后仅持久化 { enabled, customProgram }，且启动/只读返回 CapabilityUnsupported
+    // 先在启用状态下创建一个冷会话，再禁用 agy 开关，校验：
+    // 1) 禁用后新发起 SessionCreate 返回细粒度未启用提示与 CapabilityUnsupported；
+    // 2) 对已有冷会话发起 SessionPrompt 与 ExternalSessionsList 仍返回 CapabilityUnsupported。
+    let disabled_sid = create_test_session(&mut client, &ws, "agy", "disabled-agy").await;
+
+    // 禁用 agy 开关 -> 校验更新后仅持久化 { enabled, customProgram }，且新建/启动/只读返回 CapabilityUnsupported
     let _ = client
         .send_command(CommandPayload::HarnessConfigUpdate(
             HarnessConfigUpdateParams {
@@ -843,7 +848,27 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
     assert!(!persisted_raw.contains("globalMaxConcurrentProcesses"));
     assert!(!persisted_raw.contains("explicitLimits"));
 
-    let disabled_sid = create_test_session(&mut client, &ws, "agy", "disabled-agy").await;
+    let (create_disabled_cat, create_disabled_msg) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "agy".to_owned(),
+            title: Some("disabled-create".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect_err("disabled harness session_create must fail");
+    assert_eq!(
+        create_disabled_cat,
+        ContractErrorCategory::CapabilityUnsupported
+    );
+    assert!(
+        create_disabled_msg.contains("未启用") && create_disabled_msg != "创建会话失败",
+        "unexpected disabled message: {create_disabled_msg}"
+    );
     assert_eq!(
         client
             .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
