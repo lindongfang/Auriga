@@ -3946,17 +3946,12 @@ async fn verify_acp052_idle_crash_silent_and_transparent_resume() {
 
 async fn verify_acp052_reused_transport_closed_retry_boundary() {
     let tmp = TempTestDir::new("codex-052-retry");
-    let marker = tmp.sub("retry-crash-once.marker");
     let wire_log = tmp.sub("retry-wire.jsonl");
     let reg = ManagedProcessRegistry::new();
     let cfg_reg = mock_codex_registry(BTreeMap::from([
         (
             "AURIGA_MOCK_CODEX_MODE".to_owned(),
             "shared_multi_tenant".to_owned(),
-        ),
-        (
-            "AURIGA_MOCK_CODEX_CRASH_ONCE_MARKER".to_owned(),
-            marker.to_string_lossy().into_owned(),
         ),
         (
             "AURIGA_MOCK_CODEX_LOG".to_owned(),
@@ -3975,22 +3970,49 @@ async fn verify_acp052_reused_transport_closed_retry_boundary() {
         root_session_id: None,
     };
 
-    // 先正常建会话跑一轮后关闭句柄，首代进程随即崩溃（但适配器可能尚未触发下一次读写），
-    // 紧接着复用共享守护调用 list_external_sessions 遇 TransportClosed 自动退役重连重试 1 次成功。
-    let opened = adapter.start_session(spec.clone()).await.expect("start");
-    opened.handle.prompt("hello", &[]).await.expect("prompt");
-    let _ = opened.handle.shutdown().await;
-    let dl = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < dl && !marker.exists() {
+    // 先通过无会话泵的一元 RPC 懒拉起首代共享守护，确保没有 CodexSessionPump 提前主动退役实例；
+    // 随后从外部强杀首代进程并确认其彻底退出，再复用 guard.active 发起 list_external_sessions，
+    // 精确击中 run_with_shared_instance(reused == true) 遇 TransportClosed 退役并重连重试 1 次分支。
+    let initial_page = adapter
+        .list_external_sessions(spec.clone(), None)
+        .await
+        .expect("initial list");
+    assert_eq!(initial_page.sessions.len(), 1);
+    let initial_pids = managed_pids_in(&reg);
+    assert_eq!(initial_pids.len(), 1, "首次复用前应仅拉起 1 个共享守护进程");
+    let pid1 = initial_pids[0];
+
+    kill_process_for_test(pid1);
+    let exit_dl = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < exit_dl && live_os_process_ids().expect("pids").contains(&pid1) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(marker.exists());
+    assert!(
+        !live_os_process_ids().expect("pids").contains(&pid1),
+        "首代进程 {pid1} 必须已从 OS 进程表退出"
+    );
 
-    let page = adapter
+    let retried_page = adapter
         .list_external_sessions(spec.clone(), None)
         .await
         .expect("reused dead instance must transparently reconnect once");
-    assert_eq!(page.sessions.len(), 1);
+    assert_eq!(retried_page.sessions.len(), 1);
+    let retried_pids = managed_pids_in(&reg);
+    assert_eq!(
+        retried_pids.len(),
+        1,
+        "重连重试后仅应存在 1 个新代共享守护进程"
+    );
+    assert_ne!(retried_pids[0], pid1, "重连重试后必须切换至新代 OS PID");
+    let retry_wire_txt = std::fs::read_to_string(&wire_log).expect("retry wire");
+    assert_eq!(
+        retry_wire_txt
+            .lines()
+            .filter(|l| l.contains("\"method\":\"initialize\""))
+            .count(),
+        2,
+        "复用死实例遇 TransportClosed 单次重连重试，initialize 总次数必须严格为 2"
+    );
 
     // 对照非 TransportClosed 错误（429 rate limit）绝不重试：initialize 仅 1 次。
     let err_wire = tmp.sub("no-retry-wire.jsonl");
@@ -4026,6 +4048,72 @@ async fn verify_acp052_reused_transport_closed_retry_boundary() {
 
     adapter.shutdown().await;
     assert!(managed_pids_in(&reg).is_empty());
+}
+
+fn managed_codex_app_server_roots(reg: &ManagedProcessRegistry) -> Vec<(u32, String)> {
+    let mut roots = Vec::new();
+    for pid in managed_pids_in(reg) {
+        if let Ok(cmdline) = process_command_line(pid)
+            && cmdline.contains("app-server")
+            && cmdline.contains("--stdio")
+        {
+            roots.push((pid, cmdline));
+        }
+    }
+    roots
+}
+
+async fn collect_two_sessions_until_turn_end(
+    client: &mut InProcessProtocolClient,
+    sid_a: &str,
+    sid_b: &str,
+    timeout: Duration,
+) -> (String, String) {
+    let deadline = Instant::now() + timeout;
+    let mut text_a = String::new();
+    let mut text_b = String::new();
+    let mut done_a = false;
+    let mut done_b = false;
+
+    while Instant::now() < deadline && !(done_a && done_b) {
+        let remain = deadline.saturating_duration_since(Instant::now());
+        let Some(frame) = client.next_frame(remain).await else {
+            break;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame {
+            if d.stream_id == sid_a {
+                if let Some(t) = d.delta.text_delta.as_deref() {
+                    text_a.push_str(t);
+                }
+                if is_turn_terminal(&d.delta) {
+                    assert!(
+                        d.delta.item_key.ends_with(":turn_end"),
+                        "会话 {sid_a} 回合不得以错误终态结束：{:?}",
+                        d.delta
+                    );
+                    done_a = true;
+                }
+            } else if d.stream_id == sid_b {
+                if let Some(t) = d.delta.text_delta.as_deref() {
+                    text_b.push_str(t);
+                }
+                if is_turn_terminal(&d.delta) {
+                    assert!(
+                        d.delta.item_key.ends_with(":turn_end"),
+                        "会话 {sid_b} 回合不得以错误终态结束：{:?}",
+                        d.delta
+                    );
+                    done_b = true;
+                }
+            }
+        }
+    }
+
+    assert!(
+        done_a && done_b,
+        "并发双会话必须在超时内全部完成（done_a={done_a}, text_a={text_a:?}, done_b={done_b}, text_b={text_b:?}）"
+    );
+    (text_a, text_b)
 }
 
 #[tokio::test]
@@ -4107,12 +4195,30 @@ async fn acp_053_real_codex_shared_daemon_probe() {
             .await
             .expect("real shared prompt");
     }
-    let _ = collect_until_turn_end(&mut client, &ws_main, Duration::from_secs(45)).await;
-    let _ = collect_until_turn_end(&mut client, &wt_real.session_id, Duration::from_secs(45)).await;
+    let (main_text, wt_text) = collect_two_sessions_until_turn_end(
+        &mut client,
+        &ws_main,
+        &wt_real.session_id,
+        Duration::from_secs(60),
+    )
+    .await;
+    assert!(
+        !main_text.trim().is_empty(),
+        "真实主仓库会话必须收到非空助手文本响应"
+    );
+    assert!(
+        !wt_text.trim().is_empty(),
+        "真实 Worktree 会话必须收到非空助手文本响应"
+    );
 
-    let active_pids = managed_pids_in(host.process_registry());
-    assert_eq!(active_pids.len(), 1, "真实共享守护进程必须保持唯一 OS PID");
-    let shared_pid = active_pids[0];
+    let initial_tree_pids = managed_pids_in(host.process_registry());
+    let roots = managed_codex_app_server_roots(host.process_registry());
+    assert_eq!(
+        roots.len(),
+        1,
+        "真实节点级共享守护根进程（codex app-server --stdio）必须严格唯一，当前匹配={roots:?}，全部受管进程树={initial_tree_pids:?}"
+    );
+    let (shared_pid, cmdline) = roots[0].clone();
     assert!(
         tmp.sub("data")
             .join("runtime")
@@ -4120,7 +4226,6 @@ async fn acp_053_real_codex_shared_daemon_probe() {
             .is_dir(),
         "中立空目录必须已创建并用于挂载真实 codex app-server"
     );
-    let cmdline = process_command_line(shared_pid).expect("inspect real codex cmdline");
     assert!(
         cmdline.contains("thread_unload_delay_secs=5"),
         "真实 codex 命令行必须包含默认 -c thread_unload_delay_secs=5：{cmdline}"
@@ -4146,7 +4251,15 @@ async fn acp_053_real_codex_shared_daemon_probe() {
         .await
         .expect("delete real wt session and cleanup dir");
     assert!(!wt_dir.exists(), "真实 Worktree 目录必须被立即彻底删除");
-    assert_eq!(managed_pids_in(host.process_registry()), vec![shared_pid]);
+    let roots_after_wt_delete: Vec<u32> = managed_codex_app_server_roots(host.process_registry())
+        .into_iter()
+        .map(|(pid, _)| pid)
+        .collect();
+    assert_eq!(
+        roots_after_wt_delete,
+        vec![shared_pid],
+        "删除 Worktree 后共享守护根 PID 必须保持唯一不变"
+    );
 
     client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
@@ -4157,16 +4270,45 @@ async fn acp_053_real_codex_shared_daemon_probe() {
         }))
         .await
         .expect("follow-up on ws_main");
-    let _ = collect_until_turn_end(&mut client, &ws_main, Duration::from_secs(45)).await;
-    assert_eq!(managed_pids_in(host.process_registry()), vec![shared_pid]);
+    let (follow_deltas, _, follow_term) =
+        collect_until_turn_end(&mut client, &ws_main, Duration::from_secs(60)).await;
+    assert!(
+        follow_term.delta.item_key.ends_with(":turn_end"),
+        "主仓库续聊必须以 :turn_end 正常收尾：{:?}",
+        follow_term.delta
+    );
+    let follow_text: String = follow_deltas
+        .iter()
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    assert!(
+        !follow_text.trim().is_empty(),
+        "主仓库续聊必须收到非空助手文本响应"
+    );
+    let roots_after_followup: Vec<u32> = managed_codex_app_server_roots(host.process_registry())
+        .into_iter()
+        .map(|(pid, _)| pid)
+        .collect();
+    assert_eq!(
+        roots_after_followup,
+        vec![shared_pid],
+        "主仓库续聊期间共享守护根 PID 必须始终复用同进程"
+    );
 
     drop(client);
     host.shutdown().await;
     assert!(managed_pids_in(host.process_registry()).is_empty());
+    let live_after_shutdown = live_os_process_ids().expect("pids");
     assert!(
-        !live_os_process_ids().expect("pids").contains(&shared_pid),
-        "停机后真实 codex 守护 PID={shared_pid} 必须彻底退出"
+        !live_after_shutdown.contains(&shared_pid),
+        "停机后真实 codex 守护根 PID={shared_pid} 必须彻底退出"
     );
+    for pid in initial_tree_pids {
+        assert!(
+            !live_after_shutdown.contains(&pid),
+            "停机后真实 codex 受管进程树成员 PID={pid} 必须彻底退出归零"
+        );
+    }
 
     let cleanup_adapter = HostHarnessAdapter::with_env_and_timeout(
         ManagedProcessRegistry::new(),

@@ -210,12 +210,12 @@ fn ensure_default_thread_unload_delay_arg(args: &mut Vec<OsString>) {
                 idx += 2;
                 continue;
             }
-            if let Some(rest) = arg.strip_prefix("-c")
-                && !rest.is_empty()
-                && is_thread_unload_delay_kv(rest)
-            {
-                has_override = true;
-                break;
+            if let Some(rest) = arg.strip_prefix("-c") {
+                let kv = rest.trim_start_matches('=');
+                if !kv.is_empty() && is_thread_unload_delay_kv(kv) {
+                    has_override = true;
+                    break;
+                }
             }
             if let Some(rest) = arg.strip_prefix("--config=")
                 && is_thread_unload_delay_kv(rest)
@@ -245,12 +245,40 @@ fn resolve_neutral_empty_cwd_from_blobs(blobs_dir: Option<&Path>) -> Option<Path
     Some(data_dir.join("runtime").join("codex-empty-cwd"))
 }
 
+struct InFlightOpGate {
+    ops: AtomicUsize,
+    notify: Notify,
+}
+
+impl InFlightOpGate {
+    fn new() -> Self {
+        Self {
+            ops: AtomicUsize::new(0),
+            notify: Notify::new(),
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.ops.load(Ordering::Acquire)
+    }
+
+    fn acquire_lease(self: &Arc<Self>) -> DaemonOpLease {
+        self.ops.fetch_add(1, Ordering::AcqRel);
+        DaemonOpLease {
+            gate: Arc::clone(self),
+        }
+    }
+
+    fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.notify.notified()
+    }
+}
+
 struct SharedDaemonInstance {
     id: u64,
     command_generation: u64,
     client: CodexMultiplexClient,
-    in_flight_ops: AtomicUsize,
-    in_flight_notify: Notify,
+    op_gate: Arc<InFlightOpGate>,
     draining: AtomicBool,
     retired: AtomicBool,
     shutdown_started: AtomicBool,
@@ -263,8 +291,7 @@ impl SharedDaemonInstance {
             id,
             command_generation,
             client,
-            in_flight_ops: AtomicUsize::new(0),
-            in_flight_notify: Notify::new(),
+            op_gate: Arc::new(InFlightOpGate::new()),
             draining: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             shutdown_started: AtomicBool::new(false),
@@ -284,7 +311,7 @@ impl SharedDaemonInstance {
     }
 
     fn in_flight_ops(&self) -> usize {
-        self.in_flight_ops.load(Ordering::Acquire)
+        self.op_gate.count()
     }
 
     async fn shutdown_once(&self) {
@@ -300,24 +327,21 @@ impl SharedDaemonInstance {
 
 /// 保护在途操作与 `unregister() -> thread/unsubscribe()` 窗口不被 `Draining` 提前强杀的 RAII 租约。
 struct DaemonOpLease {
-    instance: Arc<SharedDaemonInstance>,
+    gate: Arc<InFlightOpGate>,
 }
 
 impl DaemonOpLease {
     /// 对给定实例原子递增在途操作计数并构造租约（必须优先于或替代空窗口操作获取）。
     fn acquire_existing(instance: &Arc<SharedDaemonInstance>) -> Self {
-        instance.in_flight_ops.fetch_add(1, Ordering::AcqRel);
-        Self {
-            instance: Arc::clone(instance),
-        }
+        instance.op_gate.acquire_lease()
     }
 }
 
 impl Drop for DaemonOpLease {
     fn drop(&mut self) {
-        let prev = self.instance.in_flight_ops.fetch_sub(1, Ordering::AcqRel);
+        let prev = self.gate.ops.fetch_sub(1, Ordering::AcqRel);
         if prev <= 1 {
-            self.instance.in_flight_notify.notify_waiters();
+            self.gate.notify.notify_waiters();
         }
     }
 }
@@ -797,7 +821,7 @@ async fn drain_instance(weak_daemon: Weak<SharedCodexDaemon>, instance: Arc<Shar
         };
         let cancel = daemon.shutdown_cancel.clone();
         // 先注册 Notify 与刷新 watch 版本，再读取原子计数，防止最后租约释放造成丢唤醒。
-        let notified = instance.in_flight_notify.notified();
+        let notified = instance.op_gate.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
         let _ = route_rx.borrow_and_update();
@@ -1045,10 +1069,22 @@ impl CodexAppServerBackend {
                     .await?;
                 match op(Arc::clone(&fresh_inst)).await {
                     Ok(val) => Ok((fresh_inst, fresh_lease, val)),
-                    Err(retry_err) => Err(map_codex_driver_error(&retry_err)),
+                    Err(retry_err) => {
+                        if matches!(retry_err, DriverError::TransportClosed { .. }) {
+                            drop(fresh_lease);
+                            self.daemon.retire_dead_instance(&fresh_inst);
+                        }
+                        Err(map_codex_driver_error(&retry_err))
+                    }
                 }
             }
-            Err(err) => Err(map_codex_driver_error(&err)),
+            Err(err) => {
+                if matches!(err, DriverError::TransportClosed { .. }) {
+                    drop(lease);
+                    self.daemon.retire_dead_instance(&instance);
+                }
+                Err(map_codex_driver_error(&err))
+            }
         }
     }
 }
@@ -3466,6 +3502,13 @@ mod tests {
         ];
         ensure_default_thread_unload_delay_arg(&mut eq_override);
         assert_eq!(eq_override.len(), 2);
+
+        let mut short_eq_override = vec![
+            OsString::from("app-server"),
+            OsString::from("-c=thread_unload_delay_secs=12"),
+        ];
+        ensure_default_thread_unload_delay_arg(&mut short_eq_override);
+        assert_eq!(short_eq_override.len(), 2);
     }
 
     #[test]
@@ -3557,21 +3600,22 @@ mod tests {
     #[tokio::test]
     async fn daemon_op_lease_blocks_premature_drain_and_wakes_without_lost_wakeup() {
         let daemon = Arc::new(SharedCodexDaemon::new());
-        let in_flight = Arc::new(AtomicUsize::new(1));
-        let notify = Arc::new(Notify::new());
+        let gate = Arc::new(InFlightOpGate::new());
+        let lease1 = gate.acquire_lease();
+        let lease2 = gate.acquire_lease();
+        assert_eq!(gate.count(), 2);
         let drained = Arc::new(AtomicBool::new(false));
 
-        let drain_in_flight = Arc::clone(&in_flight);
-        let drain_notify = Arc::clone(&notify);
+        let wait_gate = Arc::clone(&gate);
         let drain_flag = Arc::clone(&drained);
         let cancel = daemon.shutdown_cancel.clone();
 
         let waiter = tokio::spawn(async move {
             loop {
-                let notified = drain_notify.notified();
+                let notified = wait_gate.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                if drain_in_flight.load(Ordering::Acquire) == 0 {
+                if wait_gate.count() == 0 {
                     drain_flag.store(true, Ordering::Release);
                     return;
                 }
@@ -3583,18 +3627,20 @@ mod tests {
             }
         });
 
-        // 在租约未释放期间（in_flight == 1），排空任务不得提前退出。
+        // 先释放第一份租约，仍有剩余在途租约时（count == 1）不得提前退出。
+        drop(lease1);
         tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(gate.count(), 1);
         assert!(!drained.load(Ordering::Acquire));
 
-        // 模拟极短窗口归零通知：不依赖固定 sleep 竞态。
-        in_flight.store(0, Ordering::Release);
-        notify.notify_waiters();
+        // 释放最后一份生产 DaemonOpLease，触发生产 Drop::notify_waiters() 立即唤醒退出。
+        drop(lease2);
 
         tokio::time::timeout(Duration::from_secs(2), waiter)
             .await
             .expect("drain task must wake without lost wakeup")
             .expect("join drain task");
+        assert_eq!(gate.count(), 0);
         assert!(drained.load(Ordering::Acquire));
     }
 }

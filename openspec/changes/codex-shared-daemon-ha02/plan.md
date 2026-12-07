@@ -42,7 +42,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 `reviewer` 子会话 | `[Lens-Platform] [Lens-Contract] [Lens-Security]` 审阅 `proposal`/`specs`/`design`/`tests`/`plan`/`tasks`、中立空目录/句柄释放、`DaemonOpLease` 与排空竞态、崩溃静默与写范围边界 | `verify-suite.mjs` 与 `npm run check:spec` 通过且无有效 `blocker`/`major` 遗留 | passed | R1（1 Blocker `F1` / 2 Major `F2`,`F3` / 4 Minor）-> 修复 `design.md` 并经 R1 增量销单 -> R2 冷启动收敛审（0 Blocker / 1 Major `F4` / 1 Minor）-> 修复 `D4` 租约前置并经 R2 增量核验关闭，R1 -> R2 (clean-pass) |
-| 集成交付门禁 | 独立 `reviewer` 子会话 | `[Lens-Platform] [Lens-Contract] [Lens-Security]` 核查集成 `commit SHA` diff、零越界修改、单 PID 共享与进程树归零、脱敏及测试防假阳性 | 全部有效高危问题达成两步收敛闭环 | pending | 待集成交付审阅 |
+| 集成交付门禁 | 独立 `reviewer` 子会话 | `[Lens-Platform] [Lens-Contract] [Lens-Security]` 核查集成 `commit SHA` diff、零越界修改、单 PID 共享与进程树归零、脱敏及测试防假阳性 | 全部有效高危问题达成两步收敛闭环 | blocked | 已针对 `b6c891de` 完成独立 R1 重点审（`0 blocker / 2 major / 2 minor`）与独立 `tester`（PV5 `acp_053` 失败 `T1`/`T2`）；修复已落地并本机自测通过，待原 R1/`tester` 核验后进 R2 收敛审 |
 
 ## Main E2E
 
@@ -71,6 +71,11 @@ mode: required
 | F2 | 独立 `reviewer` (`R1` 编码前) | major | `design-draft` | `D6` 未过滤非 `codex` 的 `bump_harness_generation` 会误踢共享守护；`D1` `drain_tasks` 用 `tokio::sync::Mutex` 与同步登记冲突 | `docs-fix` | closed | 已加 `harness_id != "codex"` 过滤并将 `drain_tasks` 改为 `std::sync::Mutex`；R1 增量核验关闭，待 R2 收敛审 |
 | F3 | 独立 `reviewer` (`R1` 编码前) | major | `design-draft` | `D1` `drain_instance` 未先注册 `Notify::notified()` 存在丢唤醒挂死竞态且缺少停机取消分支 | `docs-fix` | closed | 已改先注册 `Notify::notified()` + `borrow_and_update()` 后检查并加停机取消分支；R1 增量核验关闭，待 R2 收敛审 |
 | F4 | 独立 `reviewer` (`R2` 编码前) | major | `design-draft` | `D4` `shutdown()` 在 `await pump_task` 后才获取 `DaemonOpLease`，`pump_task` 提前 `unregister()` 会触发 `Draining` 提前强杀 | `docs-fix` | closed | 已将 `DaemonOpLease::acquire_existing(&self.instance)` 提前至步骤 1 并验证无反向死锁；R2 增量核验关闭 |
+| F5 | 独立 `tester` (集成验收 `T1`) | major | `b6c891de` | `acp_053` 将 Job 内包含 Codex 派生 MCP/helper 的全进程树总数等同于根 `codex` 守护 PID 数，本机实测 `left: 9, right: 1` 失败 | 待填修复 SHA | open | 已改用 `managed_codex_app_server_roots` 筛选 `app-server --stdio` 根进程唯一性并在停机后全树归零，待原 `tester` 复验 |
+| F6 | 独立 `tester` (`T2`) + 独立 `reviewer` (`R1-M1`) | major | `b6c891de` | `acp_053` 对并发双会话串行调用 `collect_until_turn_end` 导致先完成会话帧被丢弃超时，且 `let _ =` 忽略终态 `:turn_end` 与非空文本输出存在假阳性 | 待填修复 SHA | open | 已改为单循环并发收集双会话文本与 `:turn_end` 并校验非空响应及续聊收尾，待原 `tester` 与 R1 复验 |
+| F7 | 独立 `reviewer` (`R1-M2`) | major | `b6c891de` | `verify_acp052_reused_transport_closed_retry_boundary` 经 `start_session` 可能因 `CodexSessionPump` 抢先退役跳过 `reused == true` 重试分支；单测 `daemon_op_lease_blocks_premature_drain_and_wakes_without_lost_wakeup` 未直接调用生产 `DaemonOpLease` | 待填修复 SHA | open | 集成测试已改由无会话泵 `list_external_sessions` 触发死实例复用与 `initialize == 2`；生产代码已抽出 `InFlightOpGate` 供 `DaemonOpLease` 与该单测直接实测，待 R1 核验 |
+| F8 | 独立 `reviewer` (`R1-m1`) | minor | `b6c891de` | `run_with_shared_instance` 在非 `reused` 或重试后遇 `DriverError::TransportClosed` 未顺手释放租约并退役死实例 | 待填修复 SHA | open | 已在两条错误分支补充 `TransportClosed` 时 `drop(lease)` 并调用 `retire_dead_instance`，待 R1 核验 |
+| F9 | 独立 `reviewer` (`R1-m2`) | minor | `b6c891de` | `ensure_default_thread_unload_delay_arg` 未对 `-c` 紧邻参数剥离前导 `=`，遗漏 `-c=thread_unload_delay_secs=...` 覆盖形式 | 待填修复 SHA | open | 已补充 `.trim_start_matches('=')` 并新增单测断言，待 R1 核验 |
 
 ## Verification Results
 
