@@ -381,6 +381,7 @@ impl ControlPlaneApp {
             | CommandPayload::HostDoctor(_)
             | CommandPayload::HostShutdown(_)
             | CommandPayload::HostBackupCreate(_)
+            | CommandPayload::HarnessConfigList(_)
             | CommandPayload::SessionHistoryPage(_)
             | CommandPayload::SessionSubagentsList(_)
             | CommandPayload::SessionList(_)
@@ -399,7 +400,6 @@ impl ControlPlaneApp {
             | CommandPayload::RemotePairingCode(_)
             | CommandPayload::PairingRequestsList(_)
             | CommandPayload::PairingRequestDecide(_)
-            | CommandPayload::HarnessConfigList(_)
             | CommandPayload::HarnessConfigUpdate(_) => {
                 self.dispatch_device_admin_command(grant, command).await
             }
@@ -633,6 +633,16 @@ impl ControlPlaneApp {
                     "创建宿主一致性备份失败",
                 )
             }
+            CommandPayload::HarnessConfigList(_) => {
+                if grant.read_token().is_none() && grant.admin_token().is_none() {
+                    return unauthorized_outcome("当前连接范围无 Harness 能力查询权限");
+                }
+                map_outcome(
+                    self.harness_config_list(grant).await,
+                    CommandResponse::HarnessConfigList,
+                    "查询 Harness 运行配置失败",
+                )
+            }
             CommandPayload::SessionHistoryPage(_)
             | CommandPayload::SessionSubagentsList(_)
             | CommandPayload::SessionList(_)
@@ -763,11 +773,6 @@ impl ControlPlaneApp {
                 CommandResponse::PairingRequestDecide,
                 "裁决待审配对请求失败",
             ),
-            CommandPayload::HarnessConfigList(_) => map_outcome(
-                self.harness_config_list(admin).await,
-                CommandResponse::HarnessConfigList,
-                "查询本地 Harness 运行配置失败",
-            ),
             CommandPayload::HarnessConfigUpdate(params) => map_outcome(
                 self.harness_config_update(admin, params).await,
                 CommandResponse::HarnessConfigUpdate,
@@ -855,16 +860,30 @@ impl ControlPlaneApp {
         Ok(summary)
     }
 
-    /// 查询本机节点内置 Harness 配置与能力状态（需持 [`LocalAdminToken`]）。
+    /// 查询节点内置 Harness 配置与能力状态。
+    ///
+    /// - 持有 [`LocalAdminToken`]（`LocalOwner` / `LocalAdmin`）：返回包含 `custom_program` 与 `detected_program` 的完整视图；
+    /// - 仅持有会话读权限（如 `RemoteClient`）：允许只读获取 `{ harnessId, enabled, capabilities }`，并强制抹除宿主机本地物理路径；
+    /// - 无管理及读权限（如 `RemoteNotifier`）：拒绝并返回 [`ContractErrorCategory::Unauthorized`]。
     ///
     /// # Errors
     ///
-    /// 底层适配器不支持或不可用时返回 [`ContractErrorCategory`]。
+    /// 权限不足或底层适配器不支持/不可用时返回对应 [`ContractErrorCategory`]。
     pub async fn harness_config_list(
         &self,
-        _admin: &LocalAdminToken,
+        grant: &ConnectionGrant,
     ) -> Result<HarnessConfigListResult, ContractErrorCategory> {
-        let harnesses = self.harness_port.list_harness_configs().await?;
+        if grant.read_token().is_none() && grant.admin_token().is_none() {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let mut harnesses = self.harness_port.list_harness_configs().await?;
+        // 失败关闭：无本机管理令牌（如 RemoteClient）一律抹除宿主机本地物理路径。
+        if grant.admin_token().is_none() {
+            for item in &mut harnesses {
+                item.custom_program = None;
+                item.detected_program = None;
+            }
+        }
         Ok(HarnessConfigListResult { harnesses })
     }
 
