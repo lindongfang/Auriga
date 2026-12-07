@@ -1034,4 +1034,128 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();
   });
+
+  test("Scenario 8 (Issue #361): 多节点切远程会话保留设置本机管控、⌘, 快捷键、4 档外观与阅读列宽、⌘K 高频动作与筛选联动", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?multinode=1");
+
+    // 8.1 切到远程节点会话后使用 ⌘, / Ctrl+, 打开设置中心，验证本机管控入口完整保留
+    await page.getByTestId("sidebar-session-select-sess-gpu-1").click();
+    await expect(page.getByTestId("conv-session-title")).toContainText("远端多节点训练会话");
+
+    const modComma = process.platform === "darwin" ? "Meta+," : "Control+,";
+    await page.keyboard.press(modComma);
+    await expect(page.getByTestId("settings-modal")).toBeVisible();
+    await expect(page.getByTestId("settings-scope-pill")).toHaveText("local_owner");
+    await expect(page.getByTestId("env-shutdown-local-btn")).toBeVisible();
+    await expect(page.getByTestId("local-gateway-section")).toBeVisible();
+    await expect(page.getByTestId("settings-nav-harnesses")).toBeVisible();
+    await page.getByTestId("settings-nav-harnesses").click();
+    await expect(page.getByTestId("harness-card-codex")).toBeVisible();
+
+    await page.getByTestId("settings-nav-diagnostics").click();
+    await expect(page.getByTestId("diag-doctor-card")).toBeVisible();
+    await expect(page.getByTestId("diag-backup-card")).toBeVisible();
+    // 远程存储节点隐藏物理路径，切回本机存储节点恢复显式物理路径
+    await page.getByTestId("diag-storage-node-remote-gpu-1").click();
+    await expect(page.getByTestId("diag-storage-path-hidden")).toBeVisible();
+    await page.getByTestId("diag-storage-node-auriga-preview").click();
+    await expect(page.getByTestId("diag-storage-host-path")).toBeVisible();
+
+    // 8.2 外观页三色圆点、4 档展示模式（zen 无损同步至画布顶栏）与阅读列宽（920px 持久化）
+    await page.getByTestId("settings-nav-appearance").click();
+    for (const theme of ["obsidian", "slate", "daylight"] as const) {
+      await expect(page.getByTestId(`appearance-theme-swatches-${theme}`)).toBeVisible();
+    }
+    await expect(page.getByTestId("appearance-density-zen")).toBeVisible();
+    await page.getByTestId("appearance-density-zen").click();
+    await page.getByTestId("appearance-width-920").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          document.documentElement.style.getPropertyValue("--aw-reading-max-width"),
+        ),
+      )
+      .toBe("920px");
+
+    // 再次按下 ⌘, / Ctrl+, 关闭设置中心并校验画布无损同步为 zen
+    await page.keyboard.press(modComma);
+    await expect(page.getByTestId("settings-modal")).toHaveCount(0);
+    await expect(page.getByTestId("conversation-canvas")).toHaveAttribute("data-display-mode", "zen");
+
+    // 刷新页面验证阅读列宽持久化生效
+    await page.reload();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          document.documentElement.style.getPropertyValue("--aw-reading-max-width"),
+        ),
+      )
+      .toBe("920px");
+
+    // 8.3 ⌘K 命令面板：底部提示栏、新增高频动作与跨节点/跨归档跳转自动放宽左栏筛选
+    const modK = process.platform === "darwin" ? "Meta+k" : "Control+k";
+    await page.keyboard.press(modK);
+    await expect(page.getByTestId("command-center-modal")).toBeVisible();
+    await expect(page.getByTestId("command-center-footer")).toBeVisible();
+    await expect(page.getByTestId("cmd-item-act:new")).toBeVisible();
+    await expect(page.getByTestId("cmd-item-act:fork")).toBeVisible();
+    await expect(page.getByTestId("cmd-item-act:toggle-right")).toBeVisible();
+    await expect(page.getByTestId("cmd-item-density:zen")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("command-center-modal")).toHaveCount(0);
+
+    // 锁定单节点筛选并切至 archived 筛选，再经 ⌘K 跨节点跳回本机活跃会话 sess-alpha
+    await page.getByTestId("sidebar-node-scope-trigger").click();
+    await page.getByTestId("sidebar-scope-option-remote-gpu-1").click();
+    await page.getByTestId("sidebar-filter-archived").click();
+    await expect(page.getByTestId("sidebar-session-select-sess-alpha")).toHaveCount(0);
+
+    await page.keyboard.press(modK);
+    await expect(page.getByTestId("command-center-modal")).toBeVisible();
+
+    // 跨节点跳转回本机活跃会话 sess-alpha，自动从 remote-gpu-1 / archived 放宽至 all
+    await page.getByTestId("command-center-input").fill("Alpha 工作台集成会话");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("command-center-modal")).toHaveCount(0);
+    await expect(page.getByTestId("conv-session-title")).toContainText("Alpha 工作台集成会话");
+    await expect(page.getByTestId("sidebar-node-auriga-preview")).toBeVisible();
+    await expect(page.getByTestId("sidebar-session-select-sess-alpha")).toBeVisible();
+
+    // 执行 ⌘K 切换右栏与新建会话动作
+    await page.keyboard.press(modK);
+    await page.getByTestId("command-center-input").fill("切换右侧文件与子 Agent 面板");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("aw-right-panel")).toHaveCount(0);
+    await page.keyboard.press(modK);
+    await page.getByTestId("command-center-input").fill("切换右侧文件与子 Agent 面板");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("aw-right-panel")).toBeVisible();
+
+    await page.keyboard.press(modK);
+    await page.getByTestId("command-center-input").fill("新建项目会话");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+
+    // 8.4 验证纯远程模式（remote_only）下权限裁剪继续严格生效
+    await page.goto("/?mode=remote_only&scope=remote_client&multinode=1");
+    await page.keyboard.press(modComma);
+    await expect(page.getByTestId("settings-modal")).toBeVisible();
+    await expect(page.getByTestId("settings-nav-harnesses")).toHaveCount(0);
+    await expect(page.getByTestId("local-gateway-section")).toHaveCount(0);
+    await page.getByTestId("settings-nav-diagnostics").click();
+    await expect(page.getByTestId("diag-doctor-card")).toHaveCount(0);
+    await expect(page.getByTestId("diag-backup-card")).toHaveCount(0);
+    await page.keyboard.press(modComma);
+    await expect(page.getByTestId("settings-modal")).toHaveCount(0);
+
+    await assertShellBoundsAndInvariants(page);
+    guards.assertZeroErrors();
+  });
 });

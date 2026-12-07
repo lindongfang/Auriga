@@ -11,6 +11,11 @@ import type {
   PairedDeviceSummary,
   RemotePeerRole,
 } from "@auriga/contract-client";
+import {
+  CHAT_DISPLAY_MODES,
+  type ChatDisplayMode,
+  type ChatDisplayModeMeta,
+} from "../../components/timeline/density.js";
 import { formatSpkiGrouped, parsePairingCodeClientSide } from "../pairing-helpers.js";
 import { validateDoctorRedaction } from "../ops-helpers.js";
 
@@ -80,32 +85,110 @@ export const DEFAULT_PERMISSION_PRESETS: readonly PermissionPresetMeta[] = [
   },
 ];
 
-/** 对话展示密度选项。 */
-export type ChatDisplayDensity = "compact" | "standard" | "detailed";
+/** 对话展示密度选项（1:1 对齐时间线 4 档过程展示模式，消除有损映射）。 */
+export type ChatDisplayDensity = ChatDisplayMode;
 
-export interface ChatDensityMeta {
-  readonly id: ChatDisplayDensity;
-  readonly label: string;
-  readonly description: string;
+export type ChatDensityMeta = ChatDisplayModeMeta;
+
+export const CHAT_DISPLAY_DENSITIES: readonly ChatDensityMeta[] = CHAT_DISPLAY_MODES;
+
+/** 归一化展示密度值（兼容旧版 `detailed` / `standard` 别名）。 */
+export function normalizeChatDisplayMode(raw: unknown): ChatDisplayMode {
+  switch (raw) {
+    case "expanded":
+    case "detailed":
+      return "expanded";
+    case "all":
+    case "standard":
+      return "all";
+    case "compact":
+      return "compact";
+    case "zen":
+      return "zen";
+    default:
+      return "all";
+  }
 }
 
-export const CHAT_DISPLAY_DENSITIES: readonly ChatDensityMeta[] = [
-  {
-    id: "compact",
-    label: "紧凑总览",
-    description: "折叠过程探索工具，优先呈现总结与关键产物",
-  },
-  {
-    id: "standard",
-    label: "标准时间线",
-    description: "平衡展示对话正文、只读工具组与代码改动",
-  },
-  {
-    id: "detailed",
-    label: "详尽审计",
-    description: "展开思考过程、工具耗时与完整增量输出",
-  },
-];
+/** 居中阅读列宽可选档位（px）。 */
+export type ReadingWidthPx = 720 | 780 | 920;
+
+export const DEFAULT_READING_WIDTH_PX: ReadingWidthPx = 780;
+
+export const READING_WIDTH_OPTIONS: readonly ReadingWidthPx[] = [720, 780, 920];
+
+export const READING_WIDTH_STORAGE_KEY = "auriga.workbench.readingWidthPx";
+
+/** 归一化阅读列宽，仅放行 `720 | 780 | 920`，异常值回退默认 `780`。 */
+export function normalizeReadingWidthPx(raw: unknown): ReadingWidthPx {
+  const num = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.trim()) : NaN;
+  if (num === 720 || num === 780 || num === 920) {
+    return num;
+  }
+  return DEFAULT_READING_WIDTH_PX;
+}
+
+/** 从本地存储读取并归一化居中阅读列宽。 */
+export function loadPersistedReadingWidth(
+  storage: Pick<Storage, "getItem"> | null | undefined,
+): ReadingWidthPx {
+  if (!storage) {
+    return DEFAULT_READING_WIDTH_PX;
+  }
+  try {
+    return normalizeReadingWidthPx(storage.getItem(READING_WIDTH_STORAGE_KEY));
+  } catch {
+    return DEFAULT_READING_WIDTH_PX;
+  }
+}
+
+/** 将居中阅读列宽写入本地存储。 */
+export function savePersistedReadingWidth(
+  storage: Pick<Storage, "setItem"> | null | undefined,
+  width: ReadingWidthPx,
+): void {
+  if (!storage) {
+    return;
+  }
+  try {
+    storage.setItem(READING_WIDTH_STORAGE_KEY, String(normalizeReadingWidthPx(width)));
+  } catch {
+    // 存储空间受限或无痕模式异常时静默降级，仅保持内存态生效。
+  }
+}
+
+/** 在文档根节点同步注入 `--aw-reading-max-width` CSS 变量。 */
+export function applyReadingWidthCssVariable(
+  root: Pick<HTMLElement, "style"> | null | undefined,
+  width: ReadingWidthPx,
+): void {
+  root?.style.setProperty("--aw-reading-max-width", `${normalizeReadingWidthPx(width)}px`);
+}
+
+export type SettingsStartupMode = "local_host" | "remote_only" | "pending_mode_choice";
+
+export interface ResolveEffectiveSettingsScopeInput {
+  readonly startupMode: SettingsStartupMode;
+  readonly activeNodeScope: AccessScope;
+  readonly localHostScope?: AccessScope | null | undefined;
+}
+
+/**
+ * 解耦设置中心与命令中心的本机管理权限和当前激活会话节点权限：
+ * 在 `local_host` 模式下，只要本机宿主节点具备管理权（`local_owner` / `local_admin`），
+ * 左栏切往任意远程节点会话时仍保留本机宿主管理范围；`remote_only` 或单节点远程权限按激活节点裁剪。
+ */
+export function resolveEffectiveSettingsScope(
+  input: ResolveEffectiveSettingsScopeInput,
+): AccessScope {
+  if (
+    input.startupMode === "local_host" &&
+    (input.localHostScope === "local_owner" || input.localHostScope === "local_admin")
+  ) {
+    return input.localHostScope;
+  }
+  return input.activeNodeScope;
+}
 
 /** 官方只读终端安装命令指引表（严禁内置安装/更新按钮与自定义凭证表单）。 */
 export interface OfficialHarnessInstallHint {
