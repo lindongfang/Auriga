@@ -4,12 +4,18 @@
 //! `HeaderlessJsonRpc` 方言路由与 `PendingPermissionRegistry`）并保持零依赖 `auriga-contract`。
 
 pub mod connection;
+pub mod mux;
 pub mod protocol;
 
 pub use connection::{
     CodexAppServerConnection, CodexAppServerLaunchConfig, CodexApprovalCallback,
     CodexApprovalRouter, CodexNotificationObserver, CodexThreadEstablishedObserver,
     CodexUserInputCallback, CodexUserInputRouter, connect_codex_app_server,
+};
+pub use mux::{
+    CodexMultiplexClient, CodexMultiplexConfig, CodexThreadRouteConfig, CodexThreadRouteHandle,
+    DEFAULT_MUX_EVENT_CHANNEL_CAPACITY, MIN_MUX_EVENT_CHANNEL_CAPACITY,
+    connect_codex_multiplex_client,
 };
 pub use protocol::{
     CODEX_APP_SERVER_PROTOCOL_CLIENT_NAME, CodexAppServerCodec, CodexApprovalDecision,
@@ -24,7 +30,8 @@ pub use protocol::{
     ModelListResult, ReviewStartParams, ReviewStartResult, ThreadArchiveParams, ThreadDeleteParams,
     ThreadForkParams, ThreadForkResult, ThreadListParams, ThreadListResult, ThreadReadParams,
     ThreadReadResult, ThreadResumeParams, ThreadResumeResult, ThreadRevertParams,
-    ThreadRevertResult, ThreadStartParams, ThreadStartResult, TurnInterruptParams, TurnStartParams,
+    ThreadRevertResult, ThreadStartParams, ThreadStartResult, ThreadUnsubscribeParams,
+    ThreadUnsubscribeResult, ThreadUnsubscribeStatus, TurnInterruptParams, TurnStartParams,
     TurnStartResult, TurnSteerParams, TurnSteerResult, sanitize_codex_rpc_error,
     sanitize_codex_rpc_error_with_data, sanitize_turn_error_message,
 };
