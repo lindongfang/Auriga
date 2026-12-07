@@ -44,8 +44,8 @@ use crate::domain::attention::{AttentionSnapshot, AttentionTransition};
 use crate::domain::hpke_digest::seal_attention_digest_envelope_sec1;
 use crate::domain::ops::{TwoTierIdempotencyService, normalize_session_title};
 use crate::domain::session_hub::{
-    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionConfigSnapshot, SessionHub,
-    SessionLiveSummary, SessionResourcePolicy, WorkspaceCanonicalizer,
+    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionConfigSnapshot, SessionCreateError,
+    SessionHub, SessionLiveSummary, SessionResourcePolicy, WorkspaceCanonicalizer,
     default_workspace_canonicalizer,
 };
 use crate::domain::trust::{
@@ -453,11 +453,14 @@ impl ControlPlaneApp {
             return unauthorized_outcome(msg);
         };
         match command {
-            CommandPayload::SessionCreate(params) => map_outcome(
-                self.session_create(write, params).await,
-                CommandResponse::SessionCreate,
-                "创建会话失败",
-            ),
+            CommandPayload::SessionCreate(params) => {
+                match self.session_create_detailed(write, params).await {
+                    Ok(res) => CommandOutcome::Ok {
+                        response: CommandResponse::SessionCreate(res),
+                    },
+                    Err(err) => err_outcome(err.category(), err.public_message()),
+                }
+            }
             CommandPayload::SessionRename(params) => map_outcome(
                 self.session_rename(write, params).await,
                 CommandResponse::SessionRename,
@@ -1354,18 +1357,18 @@ impl ControlPlaneApp {
         Ok(EmptyCommandAck { accepted: true })
     }
 
-    /// 创建主会话并初始化唯一 `SessionActor`（需持 [`SessionWriteToken`]）。
+    /// 创建主会话并初始化唯一 `SessionActor`（需持 [`SessionWriteToken`]），返回细粒度脱敏错误。
     ///
     /// # Errors
     ///
-    /// 参数非法、驱动不支持所选初始配置维度、存储失败或定序器溢出时返回 [`ContractErrorCategory`]。
-    pub async fn session_create(
+    /// 目录校验、Harness 可用性、初始配置校验、Worktree 创建、存储或执行器初始化失败时返回 [`SessionCreateError`]。
+    pub async fn session_create_detailed(
         &self,
         _write: &SessionWriteToken,
         params: SessionCreateParams,
-    ) -> Result<SessionCreatedResult, ContractErrorCategory> {
+    ) -> Result<SessionCreatedResult, SessionCreateError> {
         self.session_hub
-            .create_session_with_options(
+            .create_session_with_options_detailed(
                 params.workspace_path,
                 params.harness_id,
                 params.title,
@@ -1376,6 +1379,21 @@ impl ControlPlaneApp {
                 params.new_branch,
             )
             .await
+    }
+
+    /// 创建主会话并初始化唯一 `SessionActor`（需持 [`SessionWriteToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法、驱动不支持所选初始配置维度、存储失败或定序器溢出时返回 [`ContractErrorCategory`]。
+    pub async fn session_create(
+        &self,
+        write: &SessionWriteToken,
+        params: SessionCreateParams,
+    ) -> Result<SessionCreatedResult, ContractErrorCategory> {
+        self.session_create_detailed(write, params)
+            .await
+            .map_err(SessionCreateError::category)
     }
 
     /// 重命名指定会话展示标题（需持 [`SessionWriteToken`]，持久化更新并触发摘要广播）。
