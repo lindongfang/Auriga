@@ -112,32 +112,41 @@
 - **WHEN** 提交的提示词分别携带：（1）伪造扩展名但魔数为 SVG/HTML/XML 的主动文本载荷（对接仅声明 `image` 或同时支持 `embeddedContext` 的不同能力组合）；（2）超出 `resourceLink` 与内联能力声明的不支持组合；（3）跨会话其他会话的合法附件标识、内联媒体 `cm-*`、压缩帧 `tz-*`、未转正临时 Blob、路径穿越、不存在的附件标识或使整帧即使全部降级为 `resource_link` 仍超出单行安全上限的批量附件时
 - **THEN** 主动载荷 MUST 绝不被伪装为图像 MIME 走 `image` 块下发；能力不支持时 MUST 返回 `CapabilityUnsupported`；跨会话越权、内部存储前缀、临时或超限附件 MUST 在写入下行连接前被拒绝返回 `InvalidRequest`；上述任一拒绝均不得污染日志敏感正文，亦不得销毁原本健康的活跃会话连接
 
-### Requirement: Google Antigravity (`agy`) BYO-CLI 零凭证触碰与完整 Agent Loop 边界
+### Requirement: 声明式 HarnessDescriptor 接线与无门控并发直通
 
-宿主与下行 ACP 驱动对 Google Antigravity（`agy`）MUST 仅通过无 Shell 受管子进程拉起本机未修改官方 CLI（`agy acp` 或显式配置的 `AURIGA_AGY_ACP_CMD` / 自定义路径）以标准 ACP stdio 交互，维持完整官方 Agent Loop；Auriga 全链路严禁读取、解析、缓存、备份或转发用户 Antigravity/Google 认证目录中的任何 OAuth Token、Cookie 或刷新令牌，严禁提供多个人账号池化轮询切换，且拉起子进程前 MUST 强制剥离本机通道环境变量线索；针对跨子代理委派通知，驱动与宿主路由 MUST 强制执行最大递归深度（默认 `3`）与滑动窗口速率限制，超限通知予以拦截并记录脱敏告警而不污染正常主回合。
+宿主多驱动适配器 MUST 通过声明式描述符统一定义受管 Harness 的默认轨道（默认 `StandardAcp`）、原生生命周期模型（`SessionProcess` 或 `SharedServer`，默认 `SessionProcess`）与默认启动子命令；入口解析 MUST 按 `custom_program -> AURIGA_*_CMD -> PATH` 顺序执行，并在 Windows 下硬拦截 `.cmd`/`.bat` 批处理路径及防止 `PATH` 前置 `.cmd`/`.bat` 遮蔽 `.exe`；宿主 MUST 零本地并发进程数上限门控与闲置驱逐，仅原子持久化 `{ enabled, customProgram }` 并在禁用时返回 `CapabilityUnsupported`。
 
-#### Scenario: `agy` 环境变量最小化净化、零凭证读取与子代理深度/速率护栏
+#### Scenario: 声明式描述符解析、Windows 批处理拦截与超原配额并发直通
 
-- **WHEN** 配置 `agy` 受管命令（附带含本机 IPC 线索及模拟敏感凭据键的进程环境）并运行标准 ACP v2/v1 会话，期间先后触发合法任务级子代理委派、超过最大递归深度的嵌套委派与超速突发委派时
-- **THEN** 下行拉起参数 MUST 传入官方标准 ACP 子命令且剥离本机 IPC 线索而不触碰任何用户认证目录；合法层级的流式思考/文本/工具/Diff/子代理与反向审批 MUST 完整透传；超深度或超速率委派 MUST 被拦截隔离且不导致 `SessionActor` 失序或敏感信息泄漏
+- **WHEN** 依次验证以下行为：（1）检查 `codex`、`agy`、`pi`（100% 继承默认实现）及未特化外部驱动（如 `"mock"`）的描述符默认契约与 `custom_program > AURIGA_*_CMD > PATH` 解析优先级，以及在 Windows 下显式传入 `.cmd`/`.bat` 和构造 `PATH` 前置 `tool.cmd` + 同目录/后序 `tool.exe` 探测；（2）加载含历史并发上限字段的旧版 `harness-config.json` 后更新配置，并发拉起超过 `8` 个活跃根会话与超过 `3` 个 `agy` 活跃/待审批挂起根会话，再验证禁用开关 `enabled: false` 时
+- **THEN** 场景（1）各描述符严格返回各自默认轨道、`NativeLifecycle` 与子命令，Windows `.cmd`/`.bat` 显式配置返回 `InvalidRequest` 且 `PATH` 探测跳过 `.cmd` 精准命中 `.exe`；场景（2）更新后的 `harness-config.json` 仅保留 `{ enabled, customProgram }`，超原配额的并发根会话全部直通放行（零门控阻断、零闲置驱逐），禁用开关精确返回 `CapabilityUnsupported`
 
-### Requirement: 按 `harness_id` 的并发进程上限与只读 Singleflight 合并
+### Requirement: 标准 ACP 外部只读 Singleflight 去重即用即关
 
-宿主下行适配器 MUST 维护节点级单一全局并发进程池（`globalMaxConcurrentProcesses` 默认 `8`、受控范围 `1..=16`，经 `LocalAdminToken` 调用 `host_concurrency_update` 更新并持久化，越界返回 `InvalidRequest`），并在内部对 `agy` 始终叠加防封号上限 `min(globalMaxConcurrentProcesses, 3)`；并发池 MUST 按根会话树计费（含全部子代理仅占 `1` 槽位），同键只读查询经 Singleflight 合并且复用只读池时不双占；触顶时宿主 MUST 按「闲置只读连接 > 空预热会话 > 闲置热会话」优先驱逐并保留上下文以便透明恢复，仅真实活跃或待审批/排队会话占满时拒绝；退出与停机 MUST 回收进程与许可并保持开关/路径探测/`.cmd` 拦截/二态熔断与合规提醒。
+标准 ACP 轨道的外部会话列举（`list_external_sessions`）与预览（`preview_external_session`）MUST 仅保留基于规范化工作区路径的同键并发 `Singleflight` 去重合并（Leader 失败或宿主停机取消时自动唤醒全部等待方）；每次只读 RPC 与事件排空完成后 MUST 立即优雅关闭下行连接并整树回收子进程，保持零后台常驻读池与双库零写入。
 
-#### Scenario: 并发进程信号量限流、只读 Singleflight 去重合并与停机/异常许可回收
+#### Scenario: 外部只读同键 Singleflight 去重、即用即关与停机归零
 
-- **WHEN** 验证节点级全局并发进程池默认上限为 `8`、`host_concurrency_update` 权限拦截与 `1..=16` 越界拒绝及落盘重载，将全局池设为 `16` 时并发发起超过 `3` 个 `agy` 真实活跃根会话并对照 `codex` 根会话（含根会话派生多子代理委派），对同一工作区或同一外部会话并发发起多次 `list_external_sessions` / `preview_external_session`（含首请求失败与停机取消），在全局池或 `agy` 上限触顶时依次制造闲置只读缓存、空预热会话与已完成回合的闲置热会话并新发起活跃请求，以及在真实活跃运行/待审批根会话占满配额后发起新请求并最终执行动态降限与 `HeadlessHost::shutdown()` 时
-- **THEN** 默认全局总上限 MUST 为 `8`、`RemoteClient`/`RemoteNotifier` 调用 `host_concurrency_update` MUST 返回 `Unauthorized`、`0`/`17` 越界 MUST 返回 `InvalidRequest` 且合法配置重启后保持持久化；全局池设为 `16` 时 `agy` 真实活跃并发数仍 MUST 严格限制在 `<= 3`，单根主会话派生多个子代理期间 `activeRootProcesses` MUST 仅计 `1`；同键并发外部列表或预览请求 MUST 仅拉起 `1` 次底层子进程、复用只读池不双倍占槽且 `transcript.db` 保持零落库，Leader 失败或取消时通过 `Drop` 守卫唤醒全部 Follower；触顶时宿主 MUST 优先驱逐闲置只读缓存、空预热及闲置热会话以放行新活跃会话（被驱逐会话后续发消息仍可透明 `session/resume` 续接），而真实活跃/待审批根会话占满时绝不误杀并在门控超时后确定性返回 `InternalUnavailable`；动态降限不得击穿硬上限，退出及停机后受管子进程树与并发许可计数 MUST 全部归零
+- **WHEN** 清零拉起计数后，针对标准 ACP 模拟桩同键并发发起 `5` 次 `external_sessions_list` 或 `external_session_preview`（包含等效工作区路径写法 `ws` 与 `ws/.`，以及 Leader 返回 `-32601`/RPC 错误或挂起时触发 `HeadlessHost::shutdown()`），并对照异键查询与超体积跨会话噪声预览、完成后核对 OS 进程表 PID、双库状态及源码树时
+- **THEN** 同键并发请求严格仅拉起 `1` 次子进程且所有调用方获取一致结果（Leader 异常或停机取消时全部等待方即刻唤醒返回），查询完成后 OS 子进程立即退出归零、无常驻热读连接、`read_pool.rs` 物理不存在、`PreviewScopeTracker` 精确隔离噪声且控制帧 `< 256 KiB`、`transcript.db`/`control.db` 保持零写入
 
-### Requirement: `agy` 风控与鉴权快速熔断器
+### Requirement: 下行风控与鉴权错误单次脱敏透传且零跨会话熔断锁死
 
-宿主与控制面 MUST 为每个 `harness_id` 维护独立的风控与鉴权熔断器；一旦从下行 ACP 错误或传输异常中捕获 `401`/未认证、`403`/`Terms of Service`/`restricted`/`suspended` 或 `429`/配额耗尽语义信号，系统 MUST 立即将该 `harness_id` 切入 `Open` 熔断态并分类映射为明确风控错误（`HarnessAuthRequired`、`HarnessTosRestricted`、`HarnessQuotaExhausted`、`HarnessCircuitOpen`），同步阻断该 `harness_id` 的一切后续会话创建、后台/手动恢复、外部列表/预览及自动重试（正常网络断开、用户取消与 `-32601` 能力不支持不得误触熔断）；熔断态仅能经本机管理权限显式调用手动重置接口恢复 `Closed`。
+当受管下行 Harness 返回 `401`/未认证、`403`/`Terms of Service`/`suspended` 受限或 `429`/配额与速率限制信号时，宿主适配器 MUST 仅在当次调用或回合中将其脱敏分类映射为 `HarnessAuthRequired`、`HarnessTosRestricted` 或 `HarnessQuotaExhausted` 向上报告并确保错误正文与日志零泄漏秘文；系统 MUST 严禁切入跨会话持久 `Open` 熔断锁死状态，绝不阻断后续新建、恢复或只读请求。
 
-#### Scenario: `401`/`403 ToS`/`429` 触发熔断阻断与仅手动重置恢复
+#### Scenario: `401`/`403 ToS`/`429` 单次分类脱敏透传且不阻断后续新建、恢复与外部只读调用
 
-- **WHEN** 下行 `agy` 会话先后触发 `401 Unauthorized`、`403 Terms of Service restricted` 或 `429 Quota exhausted` 错误后，再次尝试新建会话、恢复会话、列举外部会话，对比普通 `-32601` 能力报错，最后经管理员执行显式熔断重置时
-- **THEN** 风控与鉴权错误 MUST 立即打开熔断器并将后续新建/恢复/外部只读调用直接短路拦截为明确风控错误分类而不拉起任何子进程；普通 `-32601` 或用户取消 MUST 不触发熔断；显式重置后熔断器恢复 `Closed` 并允许重新建连执行
+- **WHEN** 下行标准 ACP 模拟桩依次在包含合成秘文哨兵的错误响应或瞬态退出 `stderr` 中触发 `401 Unauthorized`、`403 Terms of Service restricted` 与 `429 Quota exhausted`，随后立刻将模拟桩切回正常响应（全程不调用任何手动熔断重置）并针对同一 `harness_id` 发起新建会话、恢复会话与外部只读查询时
+- **THEN** 当次调用/回合精确返回 `HarnessAuthRequired`、`HarnessTosRestricted` 或 `HarnessQuotaExhausted`；紧随其后的新建、恢复与只读请求全部直通放行拉起新子进程正常完成，配置与诊断视图恒维持 `circuitState: Closed`，且全部错误文本与日志中合成秘文出现次数严格为 `0`
+
+### Requirement: Google Antigravity (`agy`) BYO-CLI 零凭证触碰、登录环境原样透传与完整子代理边界
+
+宿主与下行 ACP 驱动对 Google Antigravity（`agy`）MUST 仅通过无 Shell 受管子进程拉起官方 CLI（默认参数 `["acp"]`），严禁读取/缓存 Antigravity 认证目录或执行多账号池化轮询；除底层受管进程原语统一剥离 Auriga 内部 IPC 线索外，宿主 MUST 原样透传宿主机 `LoginEnvSnapshot`，且不对合法拓扑内的跨子代理委派施加递归深度上限或速率限流拦截。
+
+#### Scenario: `agy` 原样透传登录环境、剥离内部 IPC 线索、零凭证读取与无拦截完整子代理透传
+
+- **WHEN** 配置 `agy` 受管命令（注入常规宿主机环境变量、内部 IPC 线索环境变量与隔离诱饵认证文件）并运行标准 ACP v2/v1 会话，期间连续触发递归深度大于 `3` 层（如 `4` 层）与 `10` 秒内超过 `16` 次（如 `20` 次）的嵌套及突发合法子代理委派与子审批，随后检查子进程继承环境与全部 `auriga.log*` 时
+- **THEN** 下行仅剥离 `AURIGA_LOCAL_IPC_*` 等内部通道线索并原样透传其余 `LoginEnvSnapshot` 环境变量，严禁额外环境过滤或读取用户认证目录；v2/v1 完整 Agent Loop 与超原深度/速率阈值的合法子代理树及反向审批 100% 完整透传不误拦截、维持 `SessionActor` 有序，停机后进程树归零且日志零泄露秘文哨兵
 
 ### Requirement: Codex App Server 原生协议驱动与无帧头 JSONL 分帧握手
 

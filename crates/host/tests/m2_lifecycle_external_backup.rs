@@ -807,7 +807,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         }
     }
 
-    // === 阶段 B：Short-TTL Read Warmer 复用、串行借用、借前排空、PreviewScopeTracker、set_command 失效与错误销毁 ===
+    // === 阶段 B：单次即用即关、并发等效路径 Singleflight 去重、PreviewScopeTracker、set_command 隔离与错误销毁 ===
     let tmp_pool = TempTestDir::new("sess016-pool");
     let data_pool = tmp_pool.sub("data");
     let log_pool = tmp_pool.sub("logs");
@@ -833,7 +833,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
     let mut owner_p1 = InProcessProtocolClient::connect_local_owner(&host_pool).await;
     let mut owner_p2 = InProcessProtocolClient::connect_local_owner(&host_pool).await;
 
-    // 同键连续列表 + 并发预览 -> 严格只冷启 1 个进程并串行复用。
+    // 1) 单次列表查询冷启 1 个短命进程，完成后立即退出回收，不驻留后台只读池。
     let _ = owner_p1
         .send_command(CommandPayload::ExternalSessionsList(
             ExternalSessionsListParams {
@@ -843,7 +843,15 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             },
         ))
         .await
-        .expect("pool list 1");
+        .expect("single list 1");
+    assert_eq!(
+        read_pid_log(&pid_pool).len(),
+        1,
+        "单次列表应只启动 1 个短命只读子进程"
+    );
+    assert_all_logged_pids_dead(&pid_pool, "sess_016 single list exits immediately").await;
+
+    // 2) 并发同键等效路径（ws_alt_str vs ws_str）预览：通过 Singleflight 去重仅新增 1 个短命进程，返回后即关闭。
     let (res_a, res_b) = tokio::join!(
         owner_p1.send_command(CommandPayload::ExternalSessionPreview(
             ExternalSessionPreviewParams {
@@ -861,25 +869,16 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         ))
     );
     assert!(res_a.is_ok() && res_b.is_ok());
-    let pids_reused = read_pid_log(&pid_pool);
+    let pids_after_sf = read_pid_log(&pid_pool);
     assert_eq!(
-        pids_reused.len(),
-        1,
-        "TTL 内同键列表与并发预览必须严格复用单连接"
+        pids_after_sf.len(),
+        2,
+        "等效工作区路径的并发预览必须经 Singleflight 去重为 1 次冷启"
     );
-    assert!(is_os_pid_alive(pids_reused[0]), "复用连接应保持活跃");
+    assert_all_logged_pids_dead(&pid_pool, "sess_016 singleflight preview exits immediately").await;
 
-    // 热更 set_command 失效旧连接，启用 B 自身 ID 滞留通知与跨会话/自环噪声校验：
-    let trail_marker = tmp_pool.sub("trail_self_b_sent.marker");
+    // 3) 热更 set_command 启用跨会话/自环噪声校验：单次预览启动第 3 个短命进程并严格过滤跨会话污染。
     let mut iso_envs = pool_envs.clone();
-    iso_envs.insert(
-        "AURIGA_MOCK_TRAIL_SELF_B_AFTER_A".to_owned(),
-        "1".to_owned(),
-    );
-    iso_envs.insert(
-        "AURIGA_MOCK_TRAIL_MARKER_PATH".to_owned(),
-        trail_marker.to_string_lossy().into_owned(),
-    );
     iso_envs.insert(
         "AURIGA_MOCK_LOAD_CROSS_SCOPE_NOISE".to_owned(),
         "1".to_owned(),
@@ -892,26 +891,6 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             .clone(),
     );
 
-    let _ = owner_p1
-        .send_command(CommandPayload::ExternalSessionPreview(
-            ExternalSessionPreviewParams {
-                workspace_path: ws_str.clone(),
-                harness_id: "mock".to_owned(),
-                native_session_id: "ext-nat-1".to_owned(),
-            },
-        ))
-        .await
-        .expect("preview A with trailing self-B");
-    // 等待 A 返回后模拟桩写出滞留尾通知落盘哨兵，再给宿主 stdout reader 线程充分入队时间。
-    let trail_deadline = Instant::now() + Duration::from_millis(1200);
-    while !trail_marker.exists() {
-        assert!(
-            Instant::now() < trail_deadline,
-            "等待模拟桩写出滞留尾通知超时"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(150)).await;
     let CommandResponse::ExternalSessionPreview(preview_b) = owner_p1
         .send_command(CommandPayload::ExternalSessionPreview(
             ExternalSessionPreviewParams {
@@ -928,14 +907,11 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
     let pids_after_iso = read_pid_log(&pid_pool);
     assert_eq!(
         pids_after_iso.len(),
-        2,
-        "set_command 失效后重建 1 个新连接，随后预览 A/B 严格复用该新连接"
+        3,
+        "set_command 热更后单次预览应使用新命令冷启第 3 个短命进程并立即退出"
     );
+    assert_all_logged_pids_dead(&pid_pool, "sess_016 preview_b exits immediately").await;
     let combined_texts: Vec<&str> = preview_b.items.iter().map(|i| i.text.as_str()).collect();
-    assert!(
-        !combined_texts.contains(&"STALE_SELF_B_TRAIL"),
-        "借前 try_recv() 排空必须拦截入池后滞留的 B 自身 ID 尾通知"
-    );
     assert!(
         !combined_texts.iter().any(|t| t.contains("LEAK_FROM_")
             || t.contains("SELF_LOOP_ROOT")
@@ -1012,7 +988,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         assert_all_logged_pids_dead(&pid_pool, env_key).await;
     }
 
-    // 切回健康桩验证 TTL 到期自动回收：
+    // 切回健康桩验证单次列表即用即关，无需等待任何读池 TTL：
     host_pool.harness_adapter().set_command(
         "mock",
         mock_harness_registry(pool_envs.clone())
@@ -1029,9 +1005,8 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             },
         ))
         .await
-        .expect("list before ttl expiry");
-    tokio::time::sleep(Duration::from_millis(1800)).await;
-    assert_all_logged_pids_dead(&pid_pool, "sess_016 TTL expiry reclaim").await;
+        .expect("healthy list exits immediately without TTL retention");
+    assert_all_logged_pids_dead(&pid_pool, "sess_016 healthy list immediate reclaim").await;
 
     drop(owner_p1);
     drop(owner_p2);
@@ -1062,7 +1037,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
     );
     let mut owner_ev = InProcessProtocolClient::connect_local_owner(&host_ev).await;
 
-    // 1) 建立只读池连接，然后调用 external_session_prompt 驱逐旧只读连接：
+    // 1) 执行只读列表后立即退出无常驻连接，再调用 external_session_prompt 正常接管：
     let _ = owner_ev
         .send_command(CommandPayload::ExternalSessionsList(
             ExternalSessionsListParams {
@@ -1072,9 +1047,16 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             },
         ))
         .await
-        .expect("warm read conn 1");
+        .expect("ephemeral read conn 1");
     let ro_pid_1 = *read_pid_log(&pid_ev).last().expect("ro pid 1");
-    assert!(is_os_pid_alive(ro_pid_1));
+    let dl1 = Instant::now() + Duration::from_secs(3);
+    while is_os_pid_alive(ro_pid_1) && Instant::now() < dl1 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !is_os_pid_alive(ro_pid_1),
+        "ephemeral list 1 只读子进程完成即退出"
+    );
 
     let CommandResponse::ExternalSessionPrompt(ext_p1) = owner_ev
         .send_command(CommandPayload::ExternalSessionPrompt(
@@ -1094,15 +1076,6 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         panic!("expected ExternalSessionPrompt");
     };
     assert!(ext_p1.newly_registered);
-    // 旧只读连接必须已先于写接管退出。
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while is_os_pid_alive(ro_pid_1) && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        !is_os_pid_alive(ro_pid_1),
-        "写接管前必须驱逐关闭旧只读池连接"
-    );
 
     // 不同原始路径写法重复调用 external_session_prompt 命中同一逻辑 session_id：
     let CommandResponse::ExternalSessionPrompt(ext_p2) = owner_ev
@@ -1125,7 +1098,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
     assert!(!ext_p2.newly_registered);
     assert_eq!(ext_p2.session_id, ext_p1.session_id);
 
-    // 2) 建立只读池连接，然后 start_session (经 session_prewarm) 驱逐旧只读连接：
+    // 2) 只读列表完成后进程即关，再执行 start_session (经 session_prewarm) 不受残留阻滞：
     let _ = owner_ev
         .send_command(CommandPayload::ExternalSessionsList(
             ExternalSessionsListParams {
@@ -1135,9 +1108,16 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             },
         ))
         .await
-        .expect("warm read conn 2");
+        .expect("ephemeral read conn 2");
     let ro_pid_2 = *read_pid_log(&pid_ev).last().expect("ro pid 2");
-    assert!(is_os_pid_alive(ro_pid_2));
+    let dl2 = Instant::now() + Duration::from_secs(3);
+    while is_os_pid_alive(ro_pid_2) && Instant::now() < dl2 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !is_os_pid_alive(ro_pid_2),
+        "ephemeral list 2 只读子进程完成即退出"
+    );
     let (new_sid, _) = create_session_and_sub(&mut owner_ev, &ws, "sub-ev").await;
     let _ = owner_ev
         .send_command(CommandPayload::SessionPrewarm(SessionPrewarmParams {
@@ -1145,16 +1125,8 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         }))
         .await
         .expect("prewarm triggers start_session");
-    let deadline2 = Instant::now() + Duration::from_secs(3);
-    while is_os_pid_alive(ro_pid_2) && Instant::now() < deadline2 {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        !is_os_pid_alive(ro_pid_2),
-        "start_session 前必须驱逐关闭旧只读池连接"
-    );
 
-    // 3) 建立只读池连接，然后 delete_native_session (经 session_delete_hard) 驱逐旧只读连接：
+    // 3) 只读列表完成后进程即关，再执行 delete_native_session (经 session_delete_hard)：
     let _ = owner_ev
         .send_command(CommandPayload::ExternalSessionsList(
             ExternalSessionsListParams {
@@ -1164,9 +1136,16 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             },
         ))
         .await
-        .expect("warm read conn 3");
+        .expect("ephemeral read conn 3");
     let ro_pid_3 = *read_pid_log(&pid_ev).last().expect("ro pid 3");
-    assert!(is_os_pid_alive(ro_pid_3));
+    let dl3 = Instant::now() + Duration::from_secs(3);
+    while is_os_pid_alive(ro_pid_3) && Instant::now() < dl3 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !is_os_pid_alive(ro_pid_3),
+        "ephemeral list 3 只读子进程完成即退出"
+    );
     let _ = owner_ev
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
             session_id: new_sid,
@@ -1174,16 +1153,8 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         }))
         .await
         .expect("hard delete triggers delete_native_session");
-    let deadline3 = Instant::now() + Duration::from_secs(3);
-    while is_os_pid_alive(ro_pid_3) && Instant::now() < deadline3 {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        !is_os_pid_alive(ro_pid_3),
-        "delete_native_session 前必须驱逐关闭旧只读池连接"
-    );
 
-    // 4) 再次保留一个存活只读池连接，直接执行 HeadlessHost::shutdown() 五步停机，检查全 PID 归零：
+    // 4) 再做一次只读列表后直接执行 HeadlessHost::shutdown() 五步停机，检查全 PID 归零：
     let _ = owner_ev
         .send_command(CommandPayload::ExternalSessionsList(
             ExternalSessionsListParams {
@@ -1193,13 +1164,20 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             },
         ))
         .await
-        .expect("warm read conn before shutdown");
+        .expect("ephemeral read conn before shutdown");
     let ro_pid_4 = *read_pid_log(&pid_ev).last().expect("ro pid 4");
-    assert!(is_os_pid_alive(ro_pid_4));
+    let dl4 = Instant::now() + Duration::from_secs(3);
+    while is_os_pid_alive(ro_pid_4) && Instant::now() < dl4 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !is_os_pid_alive(ro_pid_4),
+        "ephemeral list 4 只读子进程完成即退出"
+    );
 
     drop(owner_ev);
     host_ev.shutdown().await;
-    assert_all_logged_pids_dead(&pid_ev, "sess_016 five-step shutdown drains read warmer").await;
+    assert_all_logged_pids_dead(&pid_ev, "sess_016 five-step shutdown drains read processes").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1276,10 +1254,11 @@ async fn sess_external_preview_frame_budget_truncation_and_warmer_reuse_e2e() {
     assert_eq!(
         read_pid_log(&pid_log).len(),
         1,
-        "首次预览应仅启动 1 个只读连接进程"
+        "首次预览应只启动 1 个短命只读子进程"
     );
+    assert_all_logged_pids_dead(&pid_log, "first oversized preview exits immediately").await;
 
-    // 2. 验证只读连接池健康可复用：紧接着 list + 另一会话 preview 不应重启新进程，且通道已排空无污染。
+    // 2. 验证后续顺序 list + 另一会话 preview 各自即用即关并独立完成，无污染无残留进程。
     let CommandResponse::ExternalSessionsList(page) = owner
         .send_command(CommandPayload::ExternalSessionsList(
             ExternalSessionsListParams {
@@ -1289,7 +1268,7 @@ async fn sess_external_preview_frame_budget_truncation_and_warmer_reuse_e2e() {
             },
         ))
         .await
-        .expect("subsequent external_sessions_list on pooled warmer")
+        .expect("subsequent external_sessions_list runs independently")
     else {
         panic!("expected ExternalSessionsList");
     };
@@ -1304,7 +1283,7 @@ async fn sess_external_preview_frame_budget_truncation_and_warmer_reuse_e2e() {
             },
         ))
         .await
-        .expect("second oversized preview reusing pooled warmer")
+        .expect("second oversized preview completes cleanly")
     else {
         panic!("expected ExternalSessionPreview");
     };
@@ -1312,9 +1291,10 @@ async fn sess_external_preview_frame_budget_truncation_and_warmer_reuse_e2e() {
     assert!(!preview_2.items.is_empty());
     assert_eq!(
         read_pid_log(&pid_log).len(),
-        1,
-        "触顶排空后只读连接池必须保持健康并复用同一子进程"
+        3,
+        "每次顺序只读查询必须独立启动短命进程并立即关闭（总计 3 次）"
     );
+    assert_all_logged_pids_dead(&pid_log, "sequential read commands exit immediately").await;
 
     // 3. 优雅停机回收受管进程后校验双库零写入。
     assert!(

@@ -25,13 +25,13 @@ use auriga_contract::{
     AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
     ContractErrorCategory, DeviceAssertion, DeviceRevokeParams, ElicitationCardStatus,
     ElicitationDecisionInput, ElicitationQuestionAnswerWire, ElicitationRespondParams,
-    EmptyCommandParams, FEATURE_ATTENTION_DIGEST_HPKE_V1, HelloFrame, HostConcurrencyUpdateParams,
-    PairingRequestDecideParams, PairingRequestStatusWire, RemoteEnableParams,
-    RemotePairingCodeParams, RemotePeerRole, ServerFrame, SessionArchiveParams,
-    SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams, SessionDeleteHardParams,
-    SessionForkParams, SessionHistoryPageParams, SessionListParams, SessionPromptParams,
-    SessionRenameParams, SessionSteerParams, SubscriptionTarget, TimelineItemKind,
-    TurnPageDirectionWire, WorkspaceFilesListParams, WorkspaceReadFileParams,
+    EmptyCommandParams, FEATURE_ATTENTION_DIGEST_HPKE_V1, HelloFrame, PairingRequestDecideParams,
+    PairingRequestStatusWire, RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole,
+    ServerFrame, SessionArchiveParams, SessionCancelParams, SessionConfigUpdateParams,
+    SessionCreateParams, SessionDeleteHardParams, SessionForkParams, SessionHistoryPageParams,
+    SessionListParams, SessionPromptParams, SessionRenameParams, SessionSteerParams,
+    SubscriptionTarget, TimelineItemKind, TurnPageDirectionWire, WorkspaceFilesListParams,
+    WorkspaceReadFileParams,
 };
 use auriga_host::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, DesktopClientSlot, OptionalLocalClientSlot,
@@ -1834,28 +1834,8 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
     let mut all_managed_pids = vec![codex_pid];
     all_managed_pids.extend(initial_acp_pids.iter().copied());
 
-    // 4. 在多进程在跑时下调全局并发上限至 2：绝不强杀在跑进程，并验证第 4 个活跃并发被池门控拒收。
-    let CommandResponse::HostConcurrencyUpdate(upd2) = owner
-        .send_command(
-            CommandPayload::HostConcurrencyUpdate(HostConcurrencyUpdateParams {
-                global_max_concurrent_processes: 2,
-            }),
-            Duration::from_secs(5),
-        )
-        .expect("update global concurrency to 2")
-    else {
-        panic!("expected HostConcurrencyUpdate");
-    };
-    assert_eq!(upd2.global_max_concurrent_processes, 2);
-
-    // 验证这 3 个活跃回合仍受管存活。
-    let live_now = live_os_process_ids().expect("live pids");
-    assert!(
-        initial_acp_pids.iter().all(|pid| live_now.contains(pid)),
-        "动态调小全局并发上限绝不能强杀正在执行中的子进程"
-    );
-
-    // 此时已有 3 个在跑槽位（且无闲置可释放项：先把 codex 释放掉只保留 3 个在跑 mock，确保第 4 个 mock 确定因活跃超限被拒而非驱逐闲置 codex）。
+    // 4. 清理 codex 会话后继续并发拉起 7 个（累计 10 个，超过原默认全局上限 8）受管 mock 会话：
+    // 验证 HA-01 退场并发门控与抢占驱逐后，10 路活跃会话可无阻塞并发拉起且全部受管同步存活。
     let _ = owner
         .send_command(
             CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
@@ -1864,40 +1844,72 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
             }),
             Duration::from_secs(5),
         )
-        .expect("delete codex before overflow check");
+        .expect("delete codex before concurrent burst check");
 
-    let CommandResponse::SessionCreate(overflow_sess) = owner
-        .send_command(
-            CommandPayload::SessionCreate(SessionCreateParams {
-                workspace_path: workspace.display().to_string(),
-                harness_id: "mock".to_owned(),
-                title: Some("OverflowPool".to_owned()),
-                model: None,
-                permission_mode: None,
-                use_worktree: None,
-                base_branch: None,
-                new_branch: None,
-            }),
-            Duration::from_secs(5),
-        )
-        .expect("create overflow mock session")
-    else {
-        panic!("expected overflow SessionCreate");
+    for idx in 3..10_usize {
+        let CommandResponse::SessionCreate(s) = owner
+            .send_command(
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: workspace.display().to_string(),
+                    harness_id: "mock".to_owned(),
+                    title: Some(format!("SlowPool-{idx}")),
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+                Duration::from_secs(5),
+            )
+            .expect("create extra mock slow session")
+        else {
+            panic!("expected SessionCreate");
+        };
+        let _ = owner
+            .send_command(
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: s.session_id.clone(),
+                    text: format!("[SLOW_CANCEL] slow pool task {idx}"),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+                Duration::from_secs(5),
+            )
+            .expect("start extra slow prompt");
+        active_sids.push(s.session_id);
+    }
+
+    let burst_dl = Instant::now() + Duration::from_secs(8);
+    let burst_acp_pids: Vec<u32> = loop {
+        if let Ok(txt) = fs::read_to_string(&acp_pid_log) {
+            let pids: Vec<u32> = txt
+                .lines()
+                .filter_map(|l| l.trim().parse::<u32>().ok())
+                .collect();
+            if pids.len() >= 10 {
+                break pids;
+            }
+        }
+        assert!(
+            Instant::now() < burst_dl,
+            "等待 10 个 mock_acp_harness 写 PID 超时"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     };
+    assert_eq!(burst_acp_pids.len(), 10);
+    for &pid in &burst_acp_pids {
+        assert!(host.process_registry().is_pid_managed(pid));
+        if !all_managed_pids.contains(&pid) {
+            all_managed_pids.push(pid);
+        }
+    }
+    let live_now = live_os_process_ids().expect("live pids");
+    assert!(
+        burst_acp_pids.iter().all(|pid| live_now.contains(pid)),
+        "退场并发门控与驱逐后，10 路超过原上限 8 的受管活跃会话必须全部同时存活"
+    );
 
-    let mut overflow_inproc = support::InProcessProtocolClient::connect_local_owner(&host).await;
-    let overflow_err = overflow_inproc
-        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
-            session_id: overflow_sess.session_id.clone(),
-            text: "overflow while 3 active".to_owned(),
-            attachment_blob_ids: Vec::new(),
-            effort: None,
-        }))
-        .await
-        .expect_err("3 active processes >= limit 2 must reject 4th session prompt");
-    assert_eq!(overflow_err.0, ContractErrorCategory::InternalUnavailable);
-
-    // 5. 取消前 3 路使其回归空闲保活态，再发第 4 路提示词触发闲置 LRU 驱逐并受限于全局上限 2。
+    // 5. 取消全部 10 路慢回合使其回归空闲，再硬删除并校验兼容性 active_root_processes 归零。
     for sid in &active_sids {
         let _ = owner
             .send_command(
@@ -1909,7 +1921,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
             .expect("cancel slow session");
     }
 
-    let idle_dl = Instant::now() + Duration::from_secs(6);
+    let idle_dl = Instant::now() + Duration::from_secs(8);
     loop {
         let CommandResponse::SessionList(list) = owner
             .send_command(
@@ -1927,61 +1939,8 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    let _ = owner
-        .send_command(
-            CommandPayload::SessionPrompt(SessionPromptParams {
-                session_id: overflow_sess.session_id.clone(),
-                text: "evict idle warm sessions ok".to_owned(),
-                attachment_blob_ids: Vec::new(),
-                effort: None,
-            }),
-            Duration::from_secs(5),
-        )
-        .expect("overflow prompt after idle should evict oldest warm slots");
-
-    // 收集全部写入日志的 mock PID，核验驱逐后活跃 OS mock 进程数 <= 2 且 active_root_processes <= 2。
-    let evict_dl = Instant::now() + Duration::from_secs(6);
-    loop {
-        if let Ok(txt) = fs::read_to_string(&acp_pid_log) {
-            for p in txt.lines().filter_map(|l| l.trim().parse::<u32>().ok()) {
-                if !all_managed_pids.contains(&p) {
-                    all_managed_pids.push(p);
-                }
-            }
-        }
-        let CommandResponse::HarnessConfigList(cfg_evict) = owner
-            .send_command(
-                CommandPayload::HarnessConfigList(EmptyCommandParams {}),
-                Duration::from_secs(3),
-            )
-            .expect("list after eviction")
-        else {
-            panic!("HarnessConfigList");
-        };
-        let live_pids = live_os_process_ids().expect("live pids during evict");
-        let live_acp_count = all_managed_pids
-            .iter()
-            .filter(|pid| **pid != codex_pid && live_pids.contains(pid))
-            .count();
-        if cfg_evict.active_root_processes <= 2
-            && live_acp_count <= 2
-            && all_managed_pids.len() >= 5
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < evict_dl,
-            "闲置驱逐后活跃进程数未收敛至 <= 2 (active_root={}, live_acp={live_acp_count})",
-            cfg_evict.active_root_processes
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-
-    // 6. 停机前删除全部剩余会话，校验 active_root_processes 归零，然后再停机校验 OS PID 与 host.lock 清零。
-    for sid in active_sids
-        .iter()
-        .chain(std::iter::once(&overflow_sess.session_id))
-    {
+    // 6. 停机前删除全部剩余会话，校验兼容性 active_root_processes 归零，然后再停机校验 OS PID 与 host.lock 清零。
+    for sid in &active_sids {
         let _ = owner
             .send_command(
                 CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
@@ -2014,7 +1973,6 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    drop(overflow_inproc);
     owner.close_client();
     host.shutdown().await;
 
