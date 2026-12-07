@@ -588,19 +588,8 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
                 enabled: true,
                 customProgram: null,
                 detectedProgram: "/usr/local/bin/agy",
-                maxConcurrentProcesses: 2,
-                minConcurrentProcesses: 1,
-                maxConcurrentProcessesLimit: 3,
-                activeProcesses: 0,
-                circuitState: "closed",
-                circuitReason: "none",
-                circuitOpenedAtMs: null,
-                circuitDetail: null,
-                deploymentAdvisory: "local_single_tenant",
               },
             ],
-            globalMaxConcurrentProcesses: 8,
-            activeRootProcesses: 0,
           },
         },
       },
@@ -612,7 +601,6 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
       harnessId: "agy",
       enabled: true,
       customProgram: "/opt/google/agy",
-      maxConcurrentProcesses: 3,
     });
     mock.emitFrame({
       type: "command_result",
@@ -626,52 +614,12 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
             enabled: true,
             customProgram: "/opt/google/agy",
             detectedProgram: null,
-            maxConcurrentProcesses: 3,
-            minConcurrentProcesses: 1,
-            maxConcurrentProcessesLimit: 3,
-            activeProcesses: 0,
-            circuitState: "open",
-            circuitReason: "tos_restricted",
-            circuitOpenedAtMs: 1796400500000,
-            circuitDetail: "检测到条款或账号限制 (403/ToS)，已开启风控熔断",
-            deploymentAdvisory: "remote_headless_byok_recommended",
           },
         },
       },
     });
     const updRes = await updPromise;
-    expect(updRes.circuitState).toBe("open");
-
-    const resetPromise = transport.sendCommand("h-reset", "harness_circuit_reset", {
-      harnessId: "agy",
-    });
-    mock.emitFrame({
-      type: "command_result",
-      requestId: "h-reset",
-      outcome: {
-        status: "ok",
-        response: {
-          action: "harness_circuit_reset",
-          data: {
-            harnessId: "agy",
-            enabled: true,
-            customProgram: "/opt/google/agy",
-            detectedProgram: null,
-            maxConcurrentProcesses: 3,
-            minConcurrentProcesses: 1,
-            maxConcurrentProcessesLimit: 3,
-            activeProcesses: 0,
-            circuitState: "closed",
-            circuitReason: "none",
-            circuitOpenedAtMs: null,
-            circuitDetail: null,
-            deploymentAdvisory: "local_single_tenant",
-          },
-        },
-      },
-    });
-    const resetRes = await resetPromise;
-    expect(resetRes.circuitState).toBe("closed");
+    expect(updRes.customProgram).toBe("/opt/google/agy");
 
     const riskErrPromise = transport.sendCommand("h-risk", "session_create", {
       workspacePath: "/repo",

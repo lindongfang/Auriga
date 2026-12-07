@@ -43,7 +43,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 rustls-pki-types = { version = "1.15.1", default-features = false, features = ["std"] }
 schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
 serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
-serde_json = { version = "1.0.154", default-features = false, features = ["std", "raw_value"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std", "raw_value"] }
 sha2 = { version = "0.10.9", default-features = false, features = ["std"] }
 tokio = { version = "1.45.0", default-features = false, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "signal", "net", "io-util"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }

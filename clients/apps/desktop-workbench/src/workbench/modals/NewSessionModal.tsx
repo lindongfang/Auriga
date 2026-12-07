@@ -5,12 +5,17 @@
  * - 离线节点强拦截提交并提供「前往环境设置」快捷跳转回调。
  */
 
+import type { HarnessCapabilities, HarnessPermissionModeWire } from "@auriga/contract-client";
 import { Dialog } from "@kobalte/core/dialog";
 import { Select } from "@kobalte/core/select";
 import { Switch } from "@kobalte/core/switch";
 import { For, Show, createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import { DriverIcon, Icon } from "../../components/ui/Icon.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
+import {
+  resolveInitialPermissionModeForHarness,
+  type DefaultPermissionPreset,
+} from "../settings/settings-helpers.js";
 import {
   EXTERNAL_QUERY_HARNESS_IDS,
   formatCanonicalHarnessName,
@@ -23,6 +28,8 @@ export interface NewSessionSubmitParams {
   readonly workspacePath: string;
   readonly harnessId: string;
   readonly title: string | null;
+  readonly model?: string | null | undefined;
+  readonly permissionMode?: string | null | undefined;
   readonly useWorktree: boolean;
   readonly baseBranch: string | null;
   readonly newBranch: string | null;
@@ -35,6 +42,8 @@ export interface NewSessionModalProps {
   readonly initialNodeId?: string | null | undefined;
   readonly initialWorkspacePath?: string | null | undefined;
   readonly configuredPresetsByNode?: Readonly<Record<string, readonly string[]>> | undefined;
+  readonly harnessCapabilitiesById?: Readonly<Record<string, HarnessCapabilities>> | undefined;
+  readonly defaultPermission?: DefaultPermissionPreset | undefined;
   readonly busy?: boolean | undefined;
   readonly onClose: () => void;
   readonly onOpenEnvironmentSettings: (nodeId: string) => void;
@@ -48,6 +57,8 @@ export function NewSessionModal(props: NewSessionModalProps) {
   const [workspacePath, setWorkspacePath] = createSignal("");
   const [harnessId, setHarnessId] = createSignal("codex");
   const [title, setTitle] = createSignal("");
+  const [selectedModel, setSelectedModel] = createSignal<string | null>(null);
+  const [selectedPermissionMode, setSelectedPermissionMode] = createSignal<string | null>(null);
   const [useWorktree, setUseWorktree] = createSignal(false);
   const [baseBranch, setBaseBranch] = createSignal("main");
   const [newBranch, setNewBranch] = createSignal("");
@@ -116,6 +127,55 @@ export function NewSessionModal(props: NewSessionModalProps) {
     () => props.nodesById[selectedNodeId()] ?? null,
   );
 
+  const currentCapabilities = createMemo<HarnessCapabilities | null>(() => {
+    const hid = harnessId();
+    const nodeSessCaps = selectedNode()?.sessions.find(
+      (s) => s.harnessId === hid && s.capabilities,
+    )?.capabilities;
+    return props.harnessCapabilitiesById?.[hid] ?? nodeSessCaps ?? null;
+  });
+
+  const availableModels = createMemo<readonly string[]>(() => currentCapabilities()?.models ?? []);
+
+  const availablePermissionModes = createMemo<readonly HarnessPermissionModeWire[]>(
+    () => currentCapabilities()?.permissionModes ?? [],
+  );
+
+  const selectedPermissionOption = createMemo<HarnessPermissionModeWire | null>(() => {
+    const modeId = selectedPermissionMode();
+    if (!modeId) return null;
+    return availablePermissionModes().find((m) => m.id === modeId) ?? null;
+  });
+
+  createEffect(
+    on(
+      () =>
+        [
+          props.open,
+          harnessId(),
+          selectedNodeId(),
+          props.defaultPermission ?? "supervised",
+          currentCapabilities(),
+        ] as const,
+      ([open, , , defPerm, caps]) => {
+        if (!open) {
+          return;
+        }
+        untrack(() => {
+          const models = caps?.models ?? [];
+          const nextModel =
+            models.length > 0
+              ? caps?.defaultModel && models.includes(caps.defaultModel)
+                ? caps.defaultModel
+                : (models[0] ?? null)
+              : null;
+          setSelectedModel(nextModel);
+          setSelectedPermissionMode(resolveInitialPermissionModeForHarness(defPerm, caps));
+        });
+      },
+    ),
+  );
+
   const isNodeOnline = createMemo(() => selectedNode()?.connected === true);
 
   const presetsForSelectedNode = createMemo(() => {
@@ -150,6 +210,8 @@ export function NewSessionModal(props: NewSessionModalProps) {
       workspacePath: dir,
       harnessId: harnessId(),
       title: trimmedTitle.length > 0 ? trimmedTitle : null,
+      model: availableModels().length > 0 ? selectedModel() : null,
+      permissionMode: availablePermissionModes().length > 0 ? selectedPermissionMode() : null,
       useWorktree: useWorktree(),
       baseBranch: useWorktree() ? baseBranch() : null,
       newBranch: useWorktree() && trimmedNewBranch.length > 0 ? trimmedNewBranch : null,
@@ -423,6 +485,111 @@ export function NewSessionModal(props: NewSessionModalProps) {
                     </For>
                   </div>
                 </div>
+
+                <Show when={availableModels().length > 0}>
+                  <div class="aw-modal-field" data-testid="new-session-model-field">
+                    <span class="aw-modal-label">模型（可选）</span>
+                    <Select<string>
+                      multiple={false}
+                      options={[...availableModels()]}
+                      value={selectedModel()}
+                      disabled={Boolean(props.busy)}
+                      onChange={(next) => {
+                        if (next !== null) {
+                          setSelectedModel(next);
+                        }
+                      }}
+                      itemComponent={(itemProps) => (
+                        <Select.Item item={itemProps.item} class="aw-scope-select-item">
+                          <Select.ItemLabel
+                            data-testid={`new-session-model-option-${itemProps.item.rawValue}`}
+                          >
+                            {itemProps.item.rawValue}
+                          </Select.ItemLabel>
+                          <Select.ItemIndicator>
+                            <Icon name="check" size={12} />
+                          </Select.ItemIndicator>
+                        </Select.Item>
+                      )}
+                    >
+                      <Select.Trigger
+                        class="aw-scope-select-trigger"
+                        data-testid="new-session-model-trigger"
+                        aria-label="选择模型"
+                      >
+                        <Select.Value<string>>
+                          {(sel) => sel.selectedOption() ?? availableModels()[0] ?? ""}
+                        </Select.Value>
+                        <Select.Icon>
+                          <Icon name="chevron-down" size={13} />
+                        </Select.Icon>
+                      </Select.Trigger>
+                      <Select.Portal>
+                        <Select.Content
+                          class="aw-scope-select-content"
+                          data-testid="new-session-model-content"
+                        >
+                          <Select.Listbox class="aw-scope-select-listbox" />
+                        </Select.Content>
+                      </Select.Portal>
+                    </Select>
+                  </div>
+                </Show>
+
+                <Show when={availablePermissionModes().length > 0}>
+                  <div class="aw-modal-field" data-testid="new-session-permission-field">
+                    <span class="aw-modal-label">权限模式</span>
+                    <Select<HarnessPermissionModeWire>
+                      multiple={false}
+                      options={[...availablePermissionModes()]}
+                      optionValue="id"
+                      optionTextValue="label"
+                      value={selectedPermissionOption()}
+                      disabled={Boolean(props.busy)}
+                      onChange={(next) => {
+                        if (next !== null) {
+                          setSelectedPermissionMode(next.id);
+                        }
+                      }}
+                      itemComponent={(itemProps) => (
+                        <Select.Item item={itemProps.item} class="aw-scope-select-item">
+                          <Select.ItemLabel
+                            data-testid={`new-session-permission-option-${itemProps.item.rawValue.id}`}
+                          >
+                            <span>{itemProps.item.rawValue.label}</span>
+                            <Show when={itemProps.item.rawValue.dangerous}>
+                              <span>（高危）</span>
+                            </Show>
+                          </Select.ItemLabel>
+                          <Select.ItemIndicator>
+                            <Icon name="check" size={12} />
+                          </Select.ItemIndicator>
+                        </Select.Item>
+                      )}
+                    >
+                      <Select.Trigger
+                        class="aw-scope-select-trigger"
+                        data-testid="new-session-permission-trigger"
+                        aria-label="选择权限模式"
+                      >
+                        <Select.Value<HarnessPermissionModeWire>>
+                          {(sel) => sel.selectedOption()?.label ?? "请选择权限模式"}
+                        </Select.Value>
+                        <Select.Icon>
+                          <Icon name="chevron-down" size={13} />
+                        </Select.Icon>
+                      </Select.Trigger>
+                      <Select.Portal>
+                        <Select.Content
+                          class="aw-scope-select-content"
+                          data-testid="new-session-permission-content"
+                        >
+                          <Select.Listbox class="aw-scope-select-listbox" />
+                        </Select.Content>
+                      </Select.Portal>
+                    </Select>
+                  </div>
+                </Show>
 
                 <Show when={validationError()}>
                   {(msg) => (

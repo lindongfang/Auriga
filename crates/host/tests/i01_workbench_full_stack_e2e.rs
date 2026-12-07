@@ -1701,7 +1701,10 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
     else {
         panic!("expected HarnessConfigList");
     };
-    assert_eq!(cfg0.global_max_concurrent_processes, 8);
+    assert!(
+        cfg0.harnesses.iter().any(|h| h.harness_id == "codex"),
+        "HarnessConfigList 应包含 codex 配置项"
+    );
 
     // 2. 通过真实 mock_codex_app_server 创建会话并验证进程托管与常规对话，验证非占位实现。
     let CommandResponse::SessionCreate(codex_sess) = owner
@@ -1909,7 +1912,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
         "退场并发门控与驱逐后，10 路超过原上限 8 的受管活跃会话必须全部同时存活"
     );
 
-    // 5. 取消全部 10 路慢回合使其回归空闲，再硬删除并校验兼容性 active_root_processes 归零。
+    // 5. 取消全部 10 路慢回合使其回归空闲，再硬删除全部剩余会话。
     for sid in &active_sids {
         let _ = owner
             .send_command(
@@ -1939,7 +1942,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    // 6. 停机前删除全部剩余会话，校验兼容性 active_root_processes 归零，然后再停机校验 OS PID 与 host.lock 清零。
+    // 6. 停机前删除全部剩余会话，然后再停机校验 OS PID 与 host.lock 清零。
     for sid in &active_sids {
         let _ = owner
             .send_command(
@@ -1950,27 +1953,6 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
                 Duration::from_secs(5),
             )
             .expect("delete test session before shutdown");
-    }
-    let zero_dl = Instant::now() + Duration::from_secs(5);
-    loop {
-        let CommandResponse::HarnessConfigList(cfg_zero) = owner
-            .send_command(
-                CommandPayload::HarnessConfigList(EmptyCommandParams {}),
-                Duration::from_secs(3),
-            )
-            .expect("list zero check")
-        else {
-            panic!("HarnessConfigList");
-        };
-        if cfg_zero.active_root_processes == 0 {
-            break;
-        }
-        assert!(
-            Instant::now() < zero_dl,
-            "停机前 active_root_processes 未归零：{}",
-            cfg_zero.active_root_processes
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
     owner.close_client();

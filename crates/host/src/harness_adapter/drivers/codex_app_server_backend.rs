@@ -66,8 +66,6 @@ use crate::logging::redact_sensitive_text;
 
 /// Codex 原生线程标识保留前缀（与 `spi::NATIVE_TRACK_PREFIXES` 严格对齐）。
 pub const CODEX_NATIVE_SESSION_PREFIX: &str = "codex-thread:";
-/// 兼容性常量：原只读连接池默认回收超时（共享守护模式不再使用独立读池，留待 CLN-01 清理）。
-pub const DEFAULT_CODEX_READ_WARMER_TTL: Duration = Duration::from_secs(45);
 
 const DEFAULT_CODEX_MODELS: &[&str] = &["gpt-5.4", "gpt-5.4-mini", "o4-mini"];
 const DEFAULT_CODEX_MODEL: &str = "gpt-5.4";
@@ -876,20 +874,8 @@ impl CodexAppServerBackend {
         }
     }
 
-    /// 兼容性空配置包装（共享守护不再使用独立读池，留待 CLN-01 统一清理）。
-    #[must_use]
-    pub const fn with_external_read_warmer_ttl(self, _ttl: Duration) -> Self {
-        self
-    }
-
-    /// 兼容性返回常量 TTL。
-    #[must_use]
-    pub const fn external_read_warmer_ttl(&self) -> Duration {
-        DEFAULT_CODEX_READ_WARMER_TTL
-    }
-
     /// 同步取消共享守护后台任务（供宿主 `Drop` 兜底调用）。
-    pub fn cancel_read_warmer_now(&self) {
+    pub fn cancel_shared_daemon_now(&self) {
         self.daemon.cancel_now();
     }
 

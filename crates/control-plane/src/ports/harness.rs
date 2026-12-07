@@ -635,44 +635,17 @@ pub trait HarnessPort: Send + Sync {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
 
-    /// 同步快速查询指定 `harness_id` 是否处于风控熔断开启态（开启时返回对应公开错误分类）。
-    fn circuit_open_error(&self, _harness_id: &str) -> Option<ContractErrorCategory> {
-        None
-    }
-
-    /// 列出本机节点内置 Harness 配置与风控熔断状态。
+    /// 列出本机节点内置 Harness 配置与能力状态。
     fn list_harness_configs(
         &self,
     ) -> BoxFuture<'_, Result<Vec<HarnessRuntimeConfigItem>, ContractErrorCategory>> {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
 
-    /// 更新指定 Harness 本地配置（启用开关、自定义原生路径、并发上限）。
+    /// 更新指定 Harness 本地配置（启用开关与自定义原生路径）。
     fn update_harness_config(
         &self,
         _params: HarnessConfigUpdateParams,
-    ) -> BoxFuture<'_, Result<HarnessRuntimeConfigItem, ContractErrorCategory>> {
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
-    }
-
-    /// 查询节点级全局并发进程池当前配置上限与活跃根会话占用数。
-    fn host_concurrency_status(&self) -> BoxFuture<'_, (u32, u32)> {
-        Box::pin(async { (auriga_contract::DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES, 0) })
-    }
-
-    /// 更新节点级全局并发进程池最大并发上限。
-    fn update_host_concurrency(
-        &self,
-        _params: auriga_contract::HostConcurrencyUpdateParams,
-    ) -> BoxFuture<'_, Result<auriga_contract::HostConcurrencyUpdatedResult, ContractErrorCategory>>
-    {
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
-    }
-
-    /// 手动重置指定 Harness 风控熔断器至闭合态。
-    fn reset_harness_circuit(
-        &self,
-        _harness_id: String,
     ) -> BoxFuture<'_, Result<HarnessRuntimeConfigItem, ContractErrorCategory>> {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
@@ -699,16 +672,5 @@ pub trait HarnessPort: Send + Sync {
         _before_native_turn_id: String,
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
-    }
-
-    /// 当控制面根会话从忙碌态转为闲置热保活态时通知宿主并发门控唤醒排队请求（默认空操作）。
-    fn notify_idle_session_reclaimable(&self) {}
-
-    /// 驱逐并等待退出全部后端占用指定规范化工作区路径的只读热连接缓存（用于 Worktree 删除前句柄排空）。
-    fn evict_read_warmers_for_workspace<'a>(
-        &'a self,
-        _canonical_workspace_path: &'a str,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
     }
 }

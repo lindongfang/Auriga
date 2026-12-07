@@ -21,8 +21,6 @@ import {
   type ExternalPreviewItem,
   type FileDiffPayload,
   type HarnessCapabilities,
-  type HarnessCircuitReasonWire,
-  type HarnessDeploymentAdvisoryWire,
   type HarnessDoctorEntry,
   type HarnessRuntimeConfigItem,
   type PairedDeviceSummary,
@@ -67,20 +65,12 @@ export type MockReconnectOutcome =
   | { readonly ok: true }
   | { readonly ok: false; readonly message: string };
 
-export interface MockPrewarmOptions {
-  readonly delayMs?: number | undefined;
-  readonly failNext?: boolean | undefined;
-  readonly failAll?: boolean | undefined;
-  readonly alreadyWarm?: boolean | undefined;
-}
-
 export interface MockHostTestHandle {
   getCommandCalls(): readonly RecordedCommandCall[];
   getFrameTrace(): readonly string[];
   getReleasedBlobIds(): readonly string[];
   getSpawnedProcessCount(): number;
   setApprovalDelayMs(delayMs: number): void;
-  setPrewarmOptions(opts: MockPrewarmOptions): void;
   injectXssSamples(sessionId?: string): void;
   injectWideOverflowSamples(sessionId?: string): void;
   pushDeltaItem(
@@ -109,11 +99,6 @@ export interface MockHostTestHandle {
   getRemoteGatewayEnableCalls(): number;
   setNextPairingOutcome(outcome: "approved" | "rejected" | "expired"): void;
   setTamperedRecordCount(count: number): void;
-  setHarnessCircuitOpen(
-    harnessId: string,
-    reason?: HarnessCircuitReasonWire,
-    detail?: string | null,
-  ): void;
   injectRemoteNodeState(
     patch: Partial<RemoteNodeSnapshot> & { readonly nodeId: string },
   ): void;
@@ -246,7 +231,6 @@ export interface MockWorkbenchOptions {
   readonly startupMode?: DesktopStartupMode | undefined;
   readonly multinode?: boolean | undefined;
   readonly tamperedRecordCount?: number | undefined;
-  readonly circuitOpenHarness?: string | undefined;
 }
 
 export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOptions {
@@ -259,8 +243,7 @@ export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOpt
   const multinode = params.get("multinode") === "1";
   const rawTamper = Number(params.get("tamperCount") ?? "0");
   const tamperedRecordCount = Number.isFinite(rawTamper) && rawTamper > 0 ? Math.floor(rawTamper) : 0;
-  const circuitOpenHarness = params.get("circuitOpen")?.trim() || undefined;
-  return { startupMode, multinode, tamperedRecordCount, circuitOpenHarness };
+  return { startupMode, multinode, tamperedRecordCount };
 }
 
 function encodeBase64UrlUtf8(text: string): string {
@@ -296,10 +279,6 @@ export function createMockWorkbenchTransport(
   const frameTrace: string[] = [];
   const releasedBlobIds: string[] = [];
   let approvalDelayMs = 0;
-  let prewarmDelayMs = 0;
-  let prewarmFailNext = false;
-  let prewarmFailAll = false;
-  let prewarmAlreadyWarm = false;
   let watchRevision = 1;
   let eventSeqCounter = 200;
   let nextAnchorSeq = 200;
@@ -323,22 +302,13 @@ export function createMockWorkbenchTransport(
   let remoteTlsSpki: string | null = null;
   let activePairingWindows = 0;
   let tamperedRecordCount = options.tamperedRecordCount ?? 0;
-  let globalMaxConcurrentProcesses = 8;
 
   interface MockHarnessState {
     enabled: boolean;
     customProgram: string | null;
     detectedProgram: string | null;
-    maxConcurrentProcesses: number;
-    readonly minConcurrentProcesses: number;
-    readonly maxConcurrentProcessesLimit: number;
-    circuitState: "closed" | "open";
-    circuitReason: HarnessCircuitReasonWire;
-    circuitOpenedAtMs: number | null;
-    circuitDetail: string | null;
   }
 
-  const initialCircuitOpen = options.circuitOpenHarness;
   const harnessStates = new Map<string, MockHarnessState>([
     [
       "codex",
@@ -346,16 +316,6 @@ export function createMockWorkbenchTransport(
         enabled: true,
         customProgram: null,
         detectedProgram: "D:/Tools/codex.exe",
-        maxConcurrentProcesses: 8,
-        minConcurrentProcesses: 1,
-        maxConcurrentProcessesLimit: 16,
-        circuitState: initialCircuitOpen === "codex" ? "open" : "closed",
-        circuitReason: initialCircuitOpen === "codex" ? "quota_exhausted" : "none",
-        circuitOpenedAtMs: initialCircuitOpen === "codex" ? 1_764_900_120_000 : null,
-        circuitDetail:
-          initialCircuitOpen === "codex"
-            ? "检测到配额或速率限制 (429)，已开启风控熔断（请等待配额恢复后手动重置）"
-            : null,
       },
     ],
     [
@@ -364,16 +324,6 @@ export function createMockWorkbenchTransport(
         enabled: true,
         customProgram: null,
         detectedProgram: "D:/Tools/pi.exe",
-        maxConcurrentProcesses: 8,
-        minConcurrentProcesses: 1,
-        maxConcurrentProcessesLimit: 16,
-        circuitState: initialCircuitOpen === "pi" ? "open" : "closed",
-        circuitReason: initialCircuitOpen === "pi" ? "quota_exhausted" : "none",
-        circuitOpenedAtMs: initialCircuitOpen === "pi" ? 1_764_900_120_000 : null,
-        circuitDetail:
-          initialCircuitOpen === "pi"
-            ? "检测到配额或速率限制 (429)，已开启风控熔断（请等待配额恢复后手动重置）"
-            : null,
       },
     ],
     [
@@ -382,24 +332,9 @@ export function createMockWorkbenchTransport(
         enabled: true,
         customProgram: null,
         detectedProgram: "C:/Program Files/Antigravity/agy.exe",
-        maxConcurrentProcesses: 2,
-        minConcurrentProcesses: 1,
-        maxConcurrentProcessesLimit: 3,
-        circuitState: initialCircuitOpen === "agy" ? "open" : "closed",
-        circuitReason: initialCircuitOpen === "agy" ? "tos_restricted" : "none",
-        circuitOpenedAtMs: initialCircuitOpen === "agy" ? 1_764_900_120_000 : null,
-        circuitDetail:
-          initialCircuitOpen === "agy"
-            ? "检测到条款或账号限制 (403/ToS)，已开启风控熔断（请核查账号状态并避免高频并发）"
-            : null,
       },
     ],
   ]);
-
-  const toAdvisory = (id: string): HarnessDeploymentAdvisoryWire =>
-    id === "agy" && remoteGatewayEnabled
-      ? "remote_headless_byok_recommended"
-      : "local_single_tenant";
 
   const mockCapabilitiesFor = (harnessId: string): HarnessCapabilities => {
     const normalized = harnessId.trim().toLowerCase();
@@ -491,15 +426,6 @@ export function createMockWorkbenchTransport(
     enabled: st.enabled,
     customProgram: st.customProgram,
     detectedProgram: st.detectedProgram,
-    maxConcurrentProcesses: st.maxConcurrentProcesses,
-    minConcurrentProcesses: st.minConcurrentProcesses,
-    maxConcurrentProcessesLimit: st.maxConcurrentProcessesLimit,
-    activeProcesses: 0,
-    circuitState: st.circuitState,
-    circuitReason: st.circuitReason,
-    circuitOpenedAtMs: st.circuitOpenedAtMs,
-    circuitDetail: st.circuitDetail,
-    deploymentAdvisory: toAdvisory(harnessId),
     capabilities: mockCapabilitiesFor(harnessId),
   });
 
@@ -507,13 +433,6 @@ export function createMockWorkbenchTransport(
     ["codex", "pi", "agy"].map((id) => {
       const st = harnessStates.get(id)!;
       const resolvedBin = st.customProgram ?? st.detectedProgram;
-      const advisory = toAdvisory(id);
-      const notice =
-        st.circuitState === "open"
-          ? (st.circuitDetail ?? "已开启风控熔断，请核查后手动重置")
-          : advisory === "remote_headless_byok_recommended"
-            ? "远程/无头部署建议改用商业 API Key (BYOK)"
-            : "本机单租户 BYO-CLI 正常模式（禁共享账号池）";
       return {
         harnessId: id,
         enabled: st.enabled,
@@ -521,13 +440,6 @@ export function createMockWorkbenchTransport(
         binaryPath: resolvedBin,
         acpProbeOk: null,
         versionSummary: null,
-        maxConcurrentProcesses: st.maxConcurrentProcesses,
-        activeProcesses: 0,
-        circuitState: st.circuitState,
-        circuitReason: st.circuitReason,
-        circuitOpenedAtMs: st.circuitOpenedAtMs,
-        deploymentAdvisory: advisory,
-        guardrailNotice: notice,
         capabilities: mockCapabilitiesFor(id),
       };
     });
@@ -1951,8 +1863,11 @@ export function createMockWorkbenchTransport(
           queuedInputs: 0,
           archived: false,
           capabilities: createdCaps,
-          model: p.model ?? createdCaps.defaultModel ?? null,
-          permissionMode: p.permissionMode ?? createdCaps.defaultPermissionMode ?? null,
+          model: p.model !== undefined ? p.model : (createdCaps.defaultModel ?? null),
+          permissionMode:
+            p.permissionMode !== undefined
+              ? p.permissionMode
+              : (createdCaps.defaultPermissionMode ?? null),
           gitBranch: branchName,
           isWorktree: useWorktree,
           worktreePath: useWorktree ? `${p.workspacePath}/.worktrees/${newId}` : null,
@@ -2804,58 +2719,6 @@ export function createMockWorkbenchTransport(
         });
         return;
 
-      case "session_prewarm": {
-        if (!requireWrite()) return;
-        const p = command.payload;
-        const sid = p.sessionId.trim();
-        const sess = sessions.find((s) => s.sessionId === sid);
-        if (!sid || !sess) {
-          emitFrame({
-            type: "command_result",
-            requestId,
-            outcome: {
-              status: "err",
-              category: "invalid_request",
-              message: `未找到会话：${p.sessionId}`,
-            },
-          });
-          return;
-        }
-        const finishPrewarm = () => {
-          const shouldFail = prewarmFailAll || prewarmFailNext;
-          prewarmFailNext = false;
-          if (shouldFail) {
-            emitFrame({
-              type: "command_result",
-              requestId,
-              outcome: {
-                status: "err",
-                category: "internal_unavailable",
-                message: "模拟预热唤醒失败",
-              },
-            });
-            return;
-          }
-          if (!prewarmAlreadyWarm) {
-            spawnedProcessCount += 1;
-          }
-          respondOk(requestId, {
-            action: "session_prewarm",
-            data: {
-              sessionId: sid,
-              generation: sess.generation,
-              alreadyWarm: prewarmAlreadyWarm,
-            },
-          });
-        };
-        if (prewarmDelayMs > 0) {
-          setTimeout(finishPrewarm, prewarmDelayMs);
-        } else {
-          finishPrewarm();
-        }
-        return;
-      }
-
       case "external_sessions_list": {
         if (!requireRead()) return;
         const p = command.payload;
@@ -3414,8 +3277,6 @@ export function createMockWorkbenchTransport(
           action: "harness_config_list",
           data: {
             harnesses,
-            globalMaxConcurrentProcesses,
-            activeRootProcesses: 0,
           },
         });
         return;
@@ -3453,71 +3314,8 @@ export function createMockWorkbenchTransport(
         }
         existing.enabled = p.enabled;
         existing.customProgram = customTrim;
-        if (p.maxConcurrentProcesses !== null && p.maxConcurrentProcesses !== undefined) {
-          existing.maxConcurrentProcesses = Math.min(
-            existing.maxConcurrentProcessesLimit,
-            Math.max(existing.minConcurrentProcesses, Math.floor(p.maxConcurrentProcesses)),
-          );
-        }
         respondOk(requestId, {
           action: "harness_config_update",
-          data: toRuntimeItem(hid, existing),
-        });
-        return;
-      }
-
-      case "host_concurrency_update": {
-        if (!requireAdmin()) return;
-        const nextLimit = command.payload.globalMaxConcurrentProcesses;
-        if (
-          !Number.isInteger(nextLimit) ||
-          nextLimit < 1 ||
-          nextLimit > 16
-        ) {
-          emitFrame({
-            type: "command_result",
-            requestId,
-            outcome: {
-              status: "err",
-              category: "invalid_request",
-              message: "全局进程池并发上限必须在 1..=16 范围内",
-            },
-          });
-          return;
-        }
-        globalMaxConcurrentProcesses = nextLimit;
-        respondOk(requestId, {
-          action: "host_concurrency_update",
-          data: {
-            globalMaxConcurrentProcesses,
-            activeRootProcesses: 0,
-          },
-        });
-        return;
-      }
-
-      case "harness_circuit_reset": {
-        if (!requireAdmin()) return;
-        const hid = command.payload.harnessId.trim();
-        const existing = harnessStates.get(hid);
-        if (!existing) {
-          emitFrame({
-            type: "command_result",
-            requestId,
-            outcome: {
-              status: "err",
-              category: "invalid_request",
-              message: `未知 Harness：${hid}`,
-            },
-          });
-          return;
-        }
-        existing.circuitState = "closed";
-        existing.circuitReason = "none";
-        existing.circuitOpenedAtMs = null;
-        existing.circuitDetail = null;
-        respondOk(requestId, {
-          action: "harness_circuit_reset",
           data: toRuntimeItem(hid, existing),
         });
         return;
@@ -3728,12 +3526,6 @@ export function createMockWorkbenchTransport(
     },
     setApprovalDelayMs: (delayMs) => {
       approvalDelayMs = delayMs;
-    },
-    setPrewarmOptions: (opts) => {
-      if (opts.delayMs !== undefined) prewarmDelayMs = opts.delayMs;
-      if (opts.failNext !== undefined) prewarmFailNext = opts.failNext;
-      if (opts.failAll !== undefined) prewarmFailAll = opts.failAll;
-      if (opts.alreadyWarm !== undefined) prewarmAlreadyWarm = opts.alreadyWarm;
     },
     injectXssSamples: (sessionId = "sess-alpha") => {
       sessions = sessions.map((s) =>
@@ -3949,17 +3741,6 @@ export function createMockWorkbenchTransport(
     setTamperedRecordCount: (count) => {
       tamperedRecordCount = count;
     },
-    setHarnessCircuitOpen: (harnessId, reason = "tos_restricted", detail) => {
-      const existing = harnessStates.get(harnessId);
-      if (!existing) return;
-      existing.circuitState = "open";
-      existing.circuitReason = reason;
-      existing.circuitOpenedAtMs = Date.now();
-      existing.circuitDetail =
-        detail === undefined
-          ? "检测到条款或账号限制 (403/ToS)，已开启风控熔断（请核查账号状态并避免高频并发）"
-          : detail;
-    },
     injectRemoteNodeState: (patch) => {
       const existing = remoteNodesMap.get(patch.nodeId);
       if (!existing) return;
@@ -4148,43 +3929,6 @@ export function createMockWorkbenchTransport(
         }
 
         switch (command.action) {
-          case "session_prewarm": {
-            if (!canWriteRemote) {
-              emitRemoteFrame(targetNodeId, {
-                type: "command_result",
-                requestId,
-                outcome: { status: "err", category: "unauthorized", message: "无会话预热权限" },
-              });
-              return;
-            }
-            const sid = command.payload.sessionId.trim();
-            const targetSess = nodeSessions.find((s) => s.sessionId === sid);
-            if (!sid || !targetSess) {
-              emitRemoteFrame(targetNodeId, {
-                type: "command_result",
-                requestId,
-                outcome: { status: "err", category: "invalid_request", message: "未找到会话" },
-              });
-              return;
-            }
-            emitRemoteFrame(targetNodeId, {
-              type: "command_result",
-              requestId,
-              outcome: {
-                status: "ok",
-                response: {
-                  action: "session_prewarm",
-                  data: {
-                    sessionId: sid,
-                    generation: targetSess.generation,
-                    alreadyWarm: prewarmAlreadyWarm,
-                  },
-                },
-              },
-            });
-            return;
-          }
-
           case "storage_stats": {
             if (!canReadRemote) {
               emitRemoteFrame(targetNodeId, {

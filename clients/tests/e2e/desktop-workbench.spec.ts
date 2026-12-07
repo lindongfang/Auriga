@@ -349,10 +349,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("conversation-canvas")).toBeVisible();
     await expect(page.getByTestId("inspector-panel")).toBeVisible();
 
-    // 2.3 新建会话（含 Worktree 开关，且完成挂流不发消息期间零派发 session_prewarm）+ 重命名 + 异构 Fork + 归档（默认 cleanupWorktree=false）+ 硬删除
-    const prewarmBeforeCreate = await page.evaluate(() =>
-      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter((c) => c.action === "session_prewarm").length,
-    );
+    // 2.3 新建会话（含 Worktree 开关）+ 重命名 + 异构 Fork + 归档（默认 cleanupWorktree=false）+ 硬删除
     await page.getByTestId("sidebar-header-new-session").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
     await page.getByTestId("new-session-title-input").fill("I01 Worktree Test");
@@ -361,11 +358,6 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("new-session-branch-input").fill("feat/i01-e2e-wt");
     await page.getByTestId("new-session-submit").click();
     await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
-    await page.waitForTimeout(200);
-    const prewarmAfterCreate = await page.evaluate(() =>
-      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter((c) => c.action === "session_prewarm").length,
-    );
-    expect(prewarmAfterCreate - prewarmBeforeCreate).toBe(0);
 
     // 对话区标题应同步展示新建会话名，点击菜单重命名 sess-alpha 并验证 ForkSessionModal 异构 Fork
     await expect(page.getByTestId("conv-session-title")).toContainText("I01 Worktree Test");
@@ -447,28 +439,53 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
 
-    // 3.1a 新建会话完成挂流但不发消息，验证零 session_prewarm
-    const prewarmBeforeNew = await page.evaluate(() =>
-      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter((c) => c.action === "session_prewarm").length,
-    );
+    // 3.1a WKBN-040: 新建会话按驱动能力渲染模型/权限选择器并透传到 session_create（codex 显式参数 + pi 空权限模式传 null）
     await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-model-trigger")).toBeVisible();
+    await expect(page.getByTestId("new-session-permission-trigger")).toBeVisible();
+    await page.getByTestId("new-session-model-trigger").click();
+    await page.getByTestId("new-session-model-option-o3").click();
+    await page.getByTestId("new-session-permission-trigger").click();
+    await page.getByTestId("new-session-permission-option-read-only").click();
     await page.getByTestId("new-session-title-input").fill("Cold Zero Prewarm Check");
     await page.getByTestId("new-session-dir-input").fill("D:/Workspace/Auriga");
     await page.getByTestId("new-session-submit").click();
     await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
     await expect(page.getByTestId("conv-session-title")).toContainText("Cold Zero Prewarm Check");
-    await page.waitForTimeout(200);
-    const prewarmAfterNew = await page.evaluate(() =>
-      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter((c) => c.action === "session_prewarm").length,
-    );
-    expect(prewarmAfterNew - prewarmBeforeNew).toBe(0);
+    const codexCreatePayload = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return [...calls].reverse().find((c) => c.action === "session_create")?.payload as
+        | Record<string, unknown>
+        | undefined;
+    });
+    expect(codexCreatePayload?.harnessId).toBe("codex");
+    expect(codexCreatePayload?.model).toBe("o3");
+    expect(codexCreatePayload?.permissionMode).toBe("read-only");
+    expect(codexCreatePayload?.useWorktree).toBe(false);
 
-    // 3.1b 紧接在 session_create 完成后采集基线：切至冷会话 sess-beta（含分页）、程序聚焦、点击/Tab 聚焦与输入草稿全过程零预热与零拉起进程
+    // 切换至 pi 驱动：无权限模式时隐藏权限选择器并传 permissionMode: null
+    await page.getByTestId("sidebar-header-new-session").click();
+    await page.getByTestId("new-session-harness-pi").click();
+    await expect(page.getByTestId("new-session-permission-field")).toHaveCount(0);
+    await page.getByTestId("new-session-title-input").fill("Pi Null Perm Check");
+    await page.getByTestId("new-session-dir-input").fill("D:/Workspace/Auriga");
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    const piCreatePayload = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return [...calls].reverse().find((c) => c.action === "session_create")?.payload as
+        | Record<string, unknown>
+        | undefined;
+    });
+    expect(piCreatePayload?.harnessId).toBe("pi");
+    expect(piCreatePayload?.model).toBe("claude-sonnet-4");
+    expect(piCreatePayload?.permissionMode).toBeNull();
+    expect(piCreatePayload?.useWorktree).toBe(false);
+
+    // 3.1b 紧接在 session_create 完成后采集基线：切至冷会话 sess-beta（含分页）、程序聚焦、点击/Tab 聚焦与输入草稿全过程零拉起进程
     const baseline = await page.evaluate(() => ({
       spawnBefore: window.__aurigaMockHost?.getSpawnedProcessCount() ?? 0,
-      prewarmBefore: (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
-        (c) => c.action === "session_prewarm",
-      ).length,
     }));
     await page.getByTestId("sidebar-session-select-sess-beta").click();
     await expect(page.getByTestId("conv-session-title")).toContainText("Beta");
@@ -484,15 +501,11 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("composer-input").blur();
     await page.getByTestId("composer-at-btn").focus();
     await page.keyboard.press("Tab");
-    await page.getByTestId("composer-input").type("zero-prewarm-draft");
+    await page.getByTestId("composer-input").type("zero-draft");
     await page.waitForTimeout(350);
     const afterColdFlow = await page.evaluate(() => ({
       spawnAfter: window.__aurigaMockHost?.getSpawnedProcessCount() ?? 0,
-      prewarmAfter: (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
-        (c) => c.action === "session_prewarm",
-      ).length,
     }));
-    expect(afterColdFlow.prewarmAfter - baseline.prewarmBefore).toBe(0);
     expect(afterColdFlow.spawnAfter - baseline.spawnBefore).toBe(0);
     await page.getByTestId("composer-input").fill("");
 
@@ -706,9 +719,9 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     const guards = attachErrorGuards(page);
     await installMockBlobRoutes(page);
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto("/?circuitOpen=codex");
+    await page.goto("/");
 
-    // 5.1 即使初始化携带旧 ?circuitOpen=codex 熔断态，顶栏也不渲染 CircuitBreakerBanner
+    // 5.1 顶栏绝不渲染 CircuitBreakerBanner
     await expect(page.getByTestId("circuit-breaker-banner")).toHaveCount(0);
 
     // 5.2 打开 SettingsModal 验证 6 标签排序、网关热启 + 2A 最小权限降级 + DOM 零泄露

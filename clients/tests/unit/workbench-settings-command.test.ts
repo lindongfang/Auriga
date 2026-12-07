@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
-import type { PairedDeviceSummary } from "@auriga/contract-client";
+import type { HarnessCapabilities, PairedDeviceSummary } from "@auriga/contract-client";
 import * as opsHelpers from "../../apps/desktop-workbench/src/workbench/ops-helpers.js";
 import * as settingsHelpers from "../../apps/desktop-workbench/src/workbench/settings/settings-helpers.js";
 import {
@@ -13,6 +13,7 @@ import {
   getAllowedGrantRoles,
   hasPairingCodePrefix,
   parseFailClosedPairingCode,
+  resolveInitialPermissionModeForHarness,
   resolveOfficialHarnessInstallHint,
   resolveSettingsCapabilities,
   validateCustomProgramPath,
@@ -188,18 +189,17 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     };
 
     for (const filePath of walkSrc(srcRoot)) {
-      if (filePath.endsWith("mock-transport.ts")) continue;
       const content = readFileSync(filePath, "utf8");
       expect(content, filePath).not.toContain("CircuitBreakerBanner");
       expect(content, filePath).not.toContain("prewarm-controller");
       expect(content, filePath).not.toContain("createComposerPrewarmController");
       expect(content, filePath).not.toContain("host_concurrency_update");
       expect(content, filePath).not.toContain("harness_circuit_reset");
-      if (filePath.endsWith("ComposerPreview.tsx")) {
-        expect(content, filePath).not.toMatch(/sendCommand\([^;]*["']session_prewarm["']/);
-      } else {
-        expect(content, filePath).not.toContain("session_prewarm");
-      }
+      expect(content, filePath).not.toContain("session_prewarm");
+      expect(content, filePath).not.toContain("maxConcurrentProcesses");
+      expect(content, filePath).not.toContain("circuitState");
+      expect(content, filePath).not.toContain("deploymentAdvisory");
+      expect(content, filePath).not.toContain("guardrailNotice");
     }
 
     const rawCss = readFileSync(join(appRoot, "src/styles/settings.css"), "utf8");
@@ -208,6 +208,77 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     expect(cleanedCss).not.toContain(".aw-stepper");
     expect(cleanedCss).not.toContain(".aw-circuit-banner");
     expect(cleanedCss.toLowerCase()).not.toContain("backdrop-filter");
+  });
+
+  test("WKBN-041: resolveInitialPermissionModeForHarness 权限映射矩阵与高危隔离防线", () => {
+    const codexCaps: HarnessCapabilities = {
+      driverTrack: "native",
+      supportsEffort: true,
+      supportedEfforts: ["low", "medium", "high"],
+      supportsSteer: true,
+      supportsFork: true,
+      supportsRevert: true,
+      supportsReview: true,
+      supportsStructuredDiff: true,
+      supportsUsageTelemetry: true,
+      models: ["gpt-5-codex"],
+      defaultModel: "gpt-5-codex",
+      permissionModes: [
+        { id: "read-only", label: "只读探索", description: "", dangerous: false },
+        { id: "workspace-write", label: "工作区写入", description: "", dangerous: false },
+        { id: "danger-full-access", label: "完全放行", description: "", dangerous: true },
+      ],
+      defaultPermissionMode: "workspace-write",
+    };
+    expect(resolveInitialPermissionModeForHarness("plan", codexCaps)).toBe("read-only");
+    expect(resolveInitialPermissionModeForHarness("supervised", codexCaps)).toBe("workspace-write");
+    expect(resolveInitialPermissionModeForHarness("accept_edits", codexCaps)).toBe("workspace-write");
+    expect(resolveInitialPermissionModeForHarness("bypass_permissions", codexCaps)).toBe(
+      "danger-full-access",
+    );
+
+    const acpCaps: HarnessCapabilities = {
+      ...codexCaps,
+      driverTrack: "standard_acp",
+      permissionModes: [
+        { id: "default", label: "Default", description: "", dangerous: false },
+        { id: "acceptEdits", label: "Accept Edits", description: "", dangerous: false },
+        { id: "plan", label: "Plan", description: "", dangerous: false },
+        { id: "bypassPermissions", label: "Bypass Permissions", description: "", dangerous: true },
+      ],
+      defaultPermissionMode: "default",
+    };
+    expect(resolveInitialPermissionModeForHarness("plan", acpCaps)).toBe("plan");
+    expect(resolveInitialPermissionModeForHarness("supervised", acpCaps)).toBe("default");
+    expect(resolveInitialPermissionModeForHarness("accept_edits", acpCaps)).toBe("acceptEdits");
+    expect(resolveInitialPermissionModeForHarness("bypass_permissions", acpCaps)).toBe(
+      "bypassPermissions",
+    );
+
+    const piCaps: HarnessCapabilities = {
+      ...codexCaps,
+      driverTrack: "standard_acp",
+      permissionModes: [],
+      defaultPermissionMode: null,
+    };
+    expect(resolveInitialPermissionModeForHarness("supervised", piCaps)).toBeNull();
+    expect(resolveInitialPermissionModeForHarness("bypass_permissions", piCaps)).toBeNull();
+    expect(resolveInitialPermissionModeForHarness("plan", null)).toBeNull();
+
+    // 仅含危险项时，非 bypass_permissions 预设绝不自动选中危险档位
+    const dangerOnlyCaps: HarnessCapabilities = {
+      ...codexCaps,
+      permissionModes: [
+        { id: "yolo-only", label: "完全免确认", description: "", dangerous: true },
+      ],
+      defaultPermissionMode: "yolo-only",
+    };
+    expect(resolveInitialPermissionModeForHarness("plan", dangerOnlyCaps)).toBeNull();
+    expect(resolveInitialPermissionModeForHarness("supervised", dangerOnlyCaps)).toBeNull();
+    expect(resolveInitialPermissionModeForHarness("accept_edits", dangerOnlyCaps)).toBeNull();
+    expect(resolveInitialPermissionModeForHarness("bypass_permissions", dangerOnlyCaps)).toBe(
+      "yolo-only",
+    );
   });
 
   test("validatePairingGrantRole: 允许 client 单向降级为 notifier，严禁 notifier 越权提级为 client", () => {

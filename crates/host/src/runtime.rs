@@ -104,10 +104,6 @@ pub struct HeadlessHostConfig {
     pub idle_maintenance_max_pages: u32,
     /// 测试可控的空闲自动卸载周期覆写（默认 `None` 按策略秒数计算）。
     pub idle_reclaim_override: Option<Duration>,
-    /// 测试可控的空预热短 TTL 空闲自动卸载周期覆写（默认 `None` 按策略秒数计算）。
-    pub prewarm_idle_reclaim_override: Option<Duration>,
-    /// 外部原生会话短 TTL 只读连接池空闲回收超时（默认 `45s`，`Duration::ZERO` 禁用缓存）。
-    pub external_read_warmer_ttl: Duration,
     /// 受控桌面可执行程序白名单（`None` 时按生产规则自动发现同目录规范化 `auri-desktop`）。
     pub trusted_desktop_executables: Option<Vec<PathBuf>>,
     /// 测试可控登录环境异步预热提供器（默认 `None` 使用宿主托管后台采样）。
@@ -174,8 +170,6 @@ impl HeadlessHostConfig {
             idle_maintenance_interval: Duration::from_secs(300),
             idle_maintenance_max_pages: 256,
             idle_reclaim_override: None,
-            prewarm_idle_reclaim_override: None,
-            external_read_warmer_ttl: crate::harness_adapter::DEFAULT_EXTERNAL_READ_WARMER_TTL,
             trusted_desktop_executables: None,
             login_env_provider: None,
             keyvault_prefer_hardware: true,
@@ -304,7 +298,6 @@ impl HeadlessHost {
             config.harness_turn_idle_timeout,
             config.harness_approval_timeout,
             config.harness_soft_cancel_grace_timeout,
-            config.external_read_warmer_ttl,
             &config.paths.blobs_dir,
             &config.paths.data_dir,
             persist.transcript_store.clone(),
@@ -646,7 +639,7 @@ impl Drop for HeadlessHost {
     fn drop(&mut self) {
         if !self.shutdown_completed.swap(true, Ordering::AcqRel) {
             self.remote_gateway.cancel_now();
-            self.harness_adapter.cancel_read_warmer_now();
+            self.harness_adapter.cancel_shared_daemon_now();
             self.stop_flag.store(true, Ordering::Release);
             self.env_cancel_flag.store(true, Ordering::Release);
             LocalOwnerListener::wake_for_shutdown(&self.endpoint, &self.stop_flag);
@@ -1122,7 +1115,6 @@ struct HostRuntimeAssemblyInputs<'a> {
     node_id: &'a str,
     policy: SessionResourcePolicy,
     idle_reclaim_override: Option<Duration>,
-    prewarm_idle_reclaim_override: Option<Duration>,
     purge_interval: Duration,
     idle_maintenance_interval: Duration,
     idle_maintenance_max_pages: u32,
@@ -1148,7 +1140,6 @@ impl<'a> HostRuntimeAssemblyInputs<'a> {
             node_id,
             policy: config.policy,
             idle_reclaim_override: config.idle_reclaim_override,
-            prewarm_idle_reclaim_override: config.prewarm_idle_reclaim_override,
             purge_interval: config.ephemeral_blob_purge_interval,
             idle_maintenance_interval: config.idle_maintenance_interval,
             idle_maintenance_max_pages: config.idle_maintenance_max_pages,
@@ -1180,7 +1171,6 @@ fn build_harness_and_env(
     turn_idle_timeout: Duration,
     approval_timeout: Option<Duration>,
     soft_cancel_grace_timeout: Duration,
-    external_read_warmer_ttl: Duration,
     blobs_dir: &Path,
     data_dir: &Path,
     transcript_store: Option<Arc<TranscriptStore>>,
@@ -1202,7 +1192,6 @@ fn build_harness_and_env(
     .with_turn_idle_timeout(turn_idle_timeout)
     .with_approval_timeout(approval_timeout)
     .with_soft_cancel_grace_timeout(soft_cancel_grace_timeout)
-    .with_external_read_warmer_ttl(external_read_warmer_ttl)
     .with_blobs_dir(blobs_dir.to_path_buf());
     if let Some(store) = transcript_store {
         adapter = adapter.with_transcript_store(store);
@@ -1317,7 +1306,6 @@ fn assemble_control_plane_runtime(
         inputs.node_id.to_owned(),
         inputs.policy,
         inputs.idle_reclaim_override,
-        inputs.prewarm_idle_reclaim_override,
         backup_port,
         storage_maintenance_port,
         login_env_provider,
@@ -1402,7 +1390,6 @@ fn build_app_config(
     node_id: String,
     policy: SessionResourcePolicy,
     idle_reclaim_override: Option<Duration>,
-    prewarm_idle_reclaim_override: Option<Duration>,
     host_backup_port: Arc<dyn HostBackupPort>,
     storage_maintenance_port: Arc<dyn StorageMaintenancePort>,
     login_env_provider: Arc<LoginEnvProvider>,
@@ -1417,7 +1404,6 @@ fn build_app_config(
     let mut app_cfg = AppConfig::new(node_id);
     app_cfg.policy = policy;
     app_cfg.idle_reclaim_override = idle_reclaim_override;
-    app_cfg.prewarm_idle_reclaim_override = prewarm_idle_reclaim_override;
     app_cfg.host_backup_port = host_backup_port;
     app_cfg.storage_maintenance_port = storage_maintenance_port;
     app_cfg.node_key_signer = Some(node_key_signer);

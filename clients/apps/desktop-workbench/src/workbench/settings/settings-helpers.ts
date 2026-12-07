@@ -6,6 +6,7 @@
 
 import type {
   AccessScope,
+  HarnessCapabilities,
   HostDoctorSummary,
   PairedDeviceSummary,
   RemotePeerRole,
@@ -398,4 +399,76 @@ export function checkDoctorReportRedaction(
   summary: HostDoctorSummary,
 ): readonly string[] {
   return validateDoctorRedaction(summary);
+}
+
+/**
+ * 根据全局默认权限预设与特定 Harness 声明的能力快照，解析新建会话初始权限档位。
+ *
+ * 安全约束：
+ * - 若驱动未声明任何可用 `permissionModes`（如 `pi`），返回 `null`；
+ * - 若全局预设不为 `"bypass_permissions"`，严禁自动命中 `dangerous === true` 档位。
+ */
+export function resolveInitialPermissionModeForHarness(
+  defaultPreset: DefaultPermissionPreset,
+  capabilities: HarnessCapabilities | null | undefined,
+): string | null {
+  const modes = capabilities?.permissionModes ?? [];
+  if (modes.length === 0) {
+    return null;
+  }
+
+  const labelText = (mode: (typeof modes)[number]): string =>
+    `${mode.id} ${mode.label} ${mode.description ?? ""}`.toLowerCase();
+
+  if (defaultPreset === "bypass_permissions") {
+    const bypassMatch =
+      modes.find(
+        (m) =>
+          m.dangerous &&
+          /bypass|full[-_ ]?access|danger|yolo|unrestricted|dont[-_ ]?ask|免确认|全自动|完全放行/.test(
+            labelText(m),
+          ),
+      ) ??
+      modes.find((m) => m.dangerous) ??
+      modes.find((m) =>
+        /bypass|full[-_ ]?access|yolo|unrestricted|dont[-_ ]?ask|auto|免确认|全自动|完全放行/.test(
+          labelText(m),
+        ),
+      );
+    if (bypassMatch) {
+      return bypassMatch.id;
+    }
+    if (
+      capabilities?.defaultPermissionMode &&
+      modes.some((m) => m.id === capabilities.defaultPermissionMode)
+    ) {
+      return capabilities.defaultPermissionMode;
+    }
+    return modes[0]?.id ?? null;
+  }
+
+  const safeModes = modes.filter((m) => !m.dangerous);
+  if (safeModes.length === 0) {
+    return null;
+  }
+
+  const patternByPreset: Record<Exclude<DefaultPermissionPreset, "bypass_permissions">, RegExp> = {
+    plan: /\bplan\b|read[-_ ]?only|readonly|只读|规划/,
+    supervised: /\bsupervised\b|\bdefault\b|on[-_ ]?request|workspace[-_ ]?write|\bask\b|受控|默认|审批/,
+    accept_edits:
+      /accept[-_ ]?edits?|auto[-_ ]?edits?|workspace[-_ ]?write|自动编辑|自动接受/,
+  };
+
+  const matched = safeModes.find((m) => patternByPreset[defaultPreset].test(labelText(m)));
+  if (matched) {
+    return matched.id;
+  }
+
+  if (capabilities?.defaultPermissionMode) {
+    const safeDefault = safeModes.find((m) => m.id === capabilities.defaultPermissionMode);
+    if (safeDefault) {
+      return safeDefault.id;
+    }
+  }
+  return safeModes[0]?.id ?? null;
 }

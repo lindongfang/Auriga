@@ -63,9 +63,6 @@ use crate::logging::redact_sensitive_text;
 static NEXT_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_ELICITATION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// 兼容性只读池 TTL 默认常量（仅用于门面向外重导出，标准 ACP 只读查询已收口为单次即用即关）。
-pub const DEFAULT_EXTERNAL_READ_WARMER_TTL: Duration = Duration::from_secs(45);
-
 /// 标准 ACP（v1/v2）协议下行后端实现。
 pub struct AcpBackend {
     commands: Arc<RwLock<HarnessRegistryConfig>>,

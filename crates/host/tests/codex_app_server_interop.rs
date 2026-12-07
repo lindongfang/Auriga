@@ -27,8 +27,8 @@ use auriga_harness_driver::{
 };
 use auriga_host::harness_adapter::blob_bridge::{AttachmentAccessGuard, TranscriptAttachmentGuard};
 use auriga_host::harness_adapter::drivers::codex_app_server_backend::{
-    CODEX_NATIVE_SESSION_PREFIX, DEFAULT_CODEX_READ_WARMER_TTL, decode_codex_native_id,
-    encode_codex_native_id, resolve_codex_native_command,
+    CODEX_NATIVE_SESSION_PREFIX, decode_codex_native_id, encode_codex_native_id,
+    resolve_codex_native_command,
 };
 use auriga_host::harness_adapter::spi::DriverTrack;
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter};
@@ -436,13 +436,7 @@ async fn verify_acp035_read_pool_sync_preview_and_delete() {
         cfg_reg,
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(3),
-    )
-    .with_external_read_warmer_ttl(Duration::from_millis(600));
-    assert_eq!(
-        adapter.external_read_warmer_ttl(),
-        Duration::from_millis(600)
     );
-    assert_eq!(DEFAULT_CODEX_READ_WARMER_TTL, Duration::from_secs(45));
 
     let spec = HarnessLaunchSpec {
         harness_id: "codex".to_owned(),
@@ -478,7 +472,7 @@ async fn verify_acp035_read_pool_sync_preview_and_delete() {
     assert_eq!(preview.items[1].kind, TimelineItemKind::AssistantMessage);
     assert_eq!(preview.items[1].text, "历史回答");
 
-    // 同一共享守护直接复用 fork_thread / revert_thread 与兼容 evict_read_cache。
+    // 同一共享守护直接复用 fork_thread / revert_thread。
     let forked_id = adapter
         .fork_thread(spec.clone(), "codex-thread:ext-thr-1".to_owned())
         .await
@@ -488,9 +482,6 @@ async fn verify_acp035_read_pool_sync_preview_and_delete() {
         .revert_thread(spec.clone(), forked_id, "turn-1".to_owned())
         .await
         .expect("revert on shared daemon");
-    adapter
-        .evict_read_warmers_for_workspace(&spec.workspace_path)
-        .await;
 
     let recorded = std::fs::read_to_string(&wire_log).expect("wire log");
     let init_count = recorded
@@ -3783,7 +3774,6 @@ async fn acp_052_draining_swap_idle_crash_silent_resume_and_shutdown_zero_proces
                 harness_id: "agy".to_owned(),
                 enabled: true,
                 custom_program: None,
-                max_concurrent_processes: None,
             },
         ))
         .await

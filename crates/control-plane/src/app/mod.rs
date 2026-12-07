@@ -17,10 +17,9 @@ use auriga_contract::{
     ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
     ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
     ExternalSessionsListParams, ExternalSessionsListResult, HarnessCapabilities,
-    HarnessCircuitResetParams, HarnessConfigListResult, HarnessConfigUpdateParams,
-    HarnessRuntimeConfigItem, HostBackupCreateParams, HostBackupCreatedResult,
-    HostConcurrencyUpdateParams, HostConcurrencyUpdatedResult, HostDoctorSummary,
-    HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
+    HarnessConfigListResult, HarnessConfigUpdateParams, HarnessRuntimeConfigItem,
+    HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary, HostStatusSnapshot,
+    KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
     PairingRequestDecideParams, PairingRequestDecidedResult, PairingRequestsListResult,
     PushTargetRegisterParams, PushTargetRegisteredResult, PushTargetUnregisteredResult,
     RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
@@ -28,10 +27,9 @@ use auriga_contract::{
     SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams, SessionCreatedResult,
     SessionDeleteHardParams, SessionDeletedResult, SessionForkParams, SessionForkedResult,
     SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams, SessionListResult,
-    SessionPrewarmParams, SessionPrewarmResult, SessionPromptAcceptedResult, SessionPromptParams,
-    SessionRenameParams, SessionRevertParams, SessionRevertedResult, SessionReviewParams,
-    SessionReviewStartedResult, SessionSteerParams, SessionSteeredResult,
-    SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
+    SessionPromptAcceptedResult, SessionPromptParams, SessionRenameParams, SessionRevertParams,
+    SessionRevertedResult, SessionReviewParams, SessionReviewStartedResult, SessionSteerParams,
+    SessionSteeredResult, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
     StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
     TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic, WorkspaceFilesListParams,
     WorkspaceFilesListResult, WorkspaceReadFileParams, WorkspaceReadFileResult,
@@ -94,8 +92,6 @@ pub struct AppConfig {
     pub policy: SessionResourcePolicy,
     /// 测试或宿主可控的空闲卸载周期覆写（`None` 时按 `policy.idle_reclaim_seconds`）。
     pub idle_reclaim_override: Option<Duration>,
-    /// 测试或宿主可控的空预热短 TTL 空闲卸载周期覆写（`None` 时按 `policy.prewarm_idle_reclaim_seconds`）。
-    pub prewarm_idle_reclaim_override: Option<Duration>,
     /// 工作区路径规范化回调（默认采用纯词法归一，宿主装配时注入跨平台物理路径规范化）。
     pub workspace_canonicalizer: WorkspaceCanonicalizer,
     /// 在线一致性备份封包宿主窄端口（默认占位拒绝，宿主装配时注入真实 `backup::create_online_backup`）。
@@ -134,7 +130,6 @@ impl AppConfig {
             node_id: node_id.into(),
             policy: SessionResourcePolicy::standard(),
             idle_reclaim_override: None,
-            prewarm_idle_reclaim_override: None,
             workspace_canonicalizer: default_workspace_canonicalizer(),
             host_backup_port: Arc::new(NoopHostBackupPort),
             replay_ring_capacity: DEFAULT_REPLAY_RING_CAPACITY,
@@ -255,7 +250,6 @@ impl ControlPlaneApp {
                 Arc::clone(&harness_port),
             )
             .with_idle_reclaim_override(config.idle_reclaim_override)
-            .with_prewarm_idle_reclaim_override(config.prewarm_idle_reclaim_override)
             .with_workspace_canonicalizer(Arc::clone(&config.workspace_canonicalizer))
             .with_blob_lease(Arc::clone(&blob_lease))
             .with_worktree_port(Arc::clone(&config.worktree_port)),
@@ -326,11 +320,6 @@ impl ControlPlaneApp {
     #[must_use]
     pub fn trust(&self) -> &TrustGate {
         &self.trust
-    }
-
-    #[cfg(test)]
-    pub(crate) fn prewarm_actor_closed_retries(&self) -> u64 {
-        self.session_hub.prewarm_actor_closed_retries()
     }
 
     #[cfg(test)]
@@ -411,15 +400,12 @@ impl ControlPlaneApp {
             | CommandPayload::PairingRequestsList(_)
             | CommandPayload::PairingRequestDecide(_)
             | CommandPayload::HarnessConfigList(_)
-            | CommandPayload::HarnessConfigUpdate(_)
-            | CommandPayload::HostConcurrencyUpdate(_)
-            | CommandPayload::HarnessCircuitReset(_) => {
+            | CommandPayload::HarnessConfigUpdate(_) => {
                 self.dispatch_device_admin_command(grant, command).await
             }
             CommandPayload::SessionCreate(_)
             | CommandPayload::SessionRename(_)
             | CommandPayload::SessionConfigUpdate(_)
-            | CommandPayload::SessionPrewarm(_)
             | CommandPayload::SessionPrompt(_)
             | CommandPayload::SessionCancel(_)
             | CommandPayload::SessionSteer(_)
@@ -459,7 +445,6 @@ impl ControlPlaneApp {
     ) -> CommandOutcome {
         let Some(write) = grant.write_token() else {
             let msg = match command {
-                CommandPayload::SessionPrewarm(_) => "当前连接范围无会话预热权限",
                 CommandPayload::ApprovalDecide(_) => "当前连接范围无权限审批裁决资格",
                 CommandPayload::ElicitationRespond(_) => "当前连接范围无结构化提问回答权限",
                 CommandPayload::BlobLeaseRelease(_) => "当前连接范围无附件租约释放权限",
@@ -482,11 +467,6 @@ impl ControlPlaneApp {
                 self.session_config_update(write, params).await,
                 CommandResponse::SessionConfigUpdate,
                 "更新会话配置失败",
-            ),
-            CommandPayload::SessionPrewarm(params) => map_outcome(
-                self.session_prewarm(write, params).await,
-                CommandResponse::SessionPrewarm,
-                "预热会话失败",
             ),
             CommandPayload::SessionPrompt(params) => map_outcome(
                 self.session_prompt(grant, write, params).await,
@@ -793,16 +773,6 @@ impl ControlPlaneApp {
                 CommandResponse::HarnessConfigUpdate,
                 "更新本地 Harness 运行配置失败",
             ),
-            CommandPayload::HostConcurrencyUpdate(params) => map_outcome(
-                self.host_concurrency_update(admin, params).await,
-                CommandResponse::HostConcurrencyUpdate,
-                "更新宿主全局并发进程池上限失败",
-            ),
-            CommandPayload::HarnessCircuitReset(params) => map_outcome(
-                self.harness_circuit_reset(admin, params).await,
-                CommandResponse::HarnessCircuitReset,
-                "重置 Harness 风控熔断器失败",
-            ),
             _ => unreachable!("仅设备与 Harness 管理指令应进入管理分发路由"),
         }
     }
@@ -895,13 +865,7 @@ impl ControlPlaneApp {
         _admin: &LocalAdminToken,
     ) -> Result<HarnessConfigListResult, ContractErrorCategory> {
         let harnesses = self.harness_port.list_harness_configs().await?;
-        let (global_max_concurrent_processes, active_root_processes) =
-            self.harness_port.host_concurrency_status().await;
-        Ok(HarnessConfigListResult {
-            harnesses,
-            global_max_concurrent_processes,
-            active_root_processes,
-        })
+        Ok(HarnessConfigListResult { harnesses })
     }
 
     /// 更新本机节点指定 Harness 运行配置（需持 [`LocalAdminToken`]）。
@@ -918,54 +882,6 @@ impl ControlPlaneApp {
             return Err(ContractErrorCategory::InvalidRequest);
         }
         self.harness_port.update_harness_config(params).await
-    }
-
-    /// 在全局进程池触顶时，优先驱逐 `1` 个后台闲置热保活根会话底层进程（绝不误杀在途会话）。
-    pub async fn evict_one_idle_warm_session(
-        &self,
-        target_harness_id: Option<&str>,
-        exclude_session_id: Option<&str>,
-    ) -> bool {
-        self.session_hub
-            .evict_one_idle_warm_session(target_harness_id, exclude_session_id)
-            .await
-    }
-
-    /// 更新本机节点级全局并发进程池最大并发上限（需持 [`LocalAdminToken`]）。
-    ///
-    /// # Errors
-    ///
-    /// 参数越界（非 `1..=16`）返回 [`ContractErrorCategory::InvalidRequest`]；底层适配器暂不支持时返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-    pub async fn host_concurrency_update(
-        &self,
-        _admin: &LocalAdminToken,
-        params: HostConcurrencyUpdateParams,
-    ) -> Result<HostConcurrencyUpdatedResult, ContractErrorCategory> {
-        if !(auriga_contract::MIN_GLOBAL_MAX_CONCURRENT_PROCESSES
-            ..=auriga_contract::MAX_GLOBAL_MAX_CONCURRENT_PROCESSES)
-            .contains(&params.global_max_concurrent_processes)
-        {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        self.harness_port.update_host_concurrency(params).await
-    }
-
-    /// 手动重置本机节点指定 Harness 风控熔断器（需持 [`LocalAdminToken`]）。
-    ///
-    /// # Errors
-    ///
-    /// `harness_id` 空白、未知或底层不可用时返回 [`ContractErrorCategory`]。
-    pub async fn harness_circuit_reset(
-        &self,
-        _admin: &LocalAdminToken,
-        params: HarnessCircuitResetParams,
-    ) -> Result<HarnessRuntimeConfigItem, ContractErrorCategory> {
-        if params.harness_id.trim().is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        self.harness_port
-            .reset_harness_circuit(params.harness_id)
-            .await
     }
 
     /// 查询已配对与已撤销设备列表及启动篡改计数（需持 [`LocalAdminToken`]）。
@@ -1532,27 +1448,6 @@ impl ControlPlaneApp {
             .ok_or(ContractErrorCategory::InvalidRequest)
     }
 
-    /// 非阻塞后台预热已登记会话底层进程（需持 [`SessionWriteToken`]）。
-    ///
-    /// # Errors
-    ///
-    /// 会话标识空白、会话不存在或底层驱动就绪失败时返回 [`ContractErrorCategory`]。
-    pub async fn session_prewarm(
-        &self,
-        _write: &SessionWriteToken,
-        params: SessionPrewarmParams,
-    ) -> Result<SessionPrewarmResult, ContractErrorCategory> {
-        let sid = params.session_id.trim();
-        if sid.is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        let harness_id = self.session_hub.session_harness_id(sid).await?;
-        if let Some(err) = self.harness_port.circuit_open_error(&harness_id) {
-            return Err(err);
-        }
-        self.session_hub.prewarm_session(sid).await
-    }
-
     /// 向目标会话提交用户输入并校验转正携带的临时附件（需持 [`SessionWriteToken`] 与 [`ConnectionGrant`]）。
     ///
     /// # Errors
@@ -1566,13 +1461,6 @@ impl ControlPlaneApp {
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
         if params.text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
-        }
-        let harness_id = self
-            .session_hub
-            .session_harness_id(&params.session_id)
-            .await?;
-        if let Some(err) = self.harness_port.circuit_open_error(&harness_id) {
-            return Err(err);
         }
         // 临时 Blob 认领统一收口至 SessionActor 串行边界内，避免队满或唤醒失败产生孤儿转正。
         self.session_hub
@@ -1601,13 +1489,6 @@ impl ControlPlaneApp {
     ) -> Result<SessionSteeredResult, ContractErrorCategory> {
         if params.text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
-        }
-        let harness_id = self
-            .session_hub
-            .session_harness_id(&params.session_id)
-            .await?;
-        if let Some(err) = self.harness_port.circuit_open_error(&harness_id) {
-            return Err(err);
         }
         if !params.attachment_blob_ids.is_empty() {
             self.session_hub
@@ -2075,9 +1956,6 @@ impl ControlPlaneApp {
                     .session_hub
                     .shutdown_actors_for_workspace(&ws_path)
                     .await;
-                self.harness_port
-                    .evict_read_warmers_for_workspace(&ws_path)
-                    .await;
                 let _ = self.config.worktree_port.remove_worktree(&ws_path).await?;
 
                 let store_cleaned = Arc::clone(&self.control_store);
@@ -2223,9 +2101,6 @@ impl ControlPlaneApp {
                 .session_hub
                 .shutdown_actors_for_workspace(&workspace_path)
                 .await;
-            self.harness_port
-                .evict_read_warmers_for_workspace(&workspace_path)
-                .await;
             let _ = self
                 .config
                 .worktree_port
@@ -2302,9 +2177,6 @@ impl ControlPlaneApp {
         if params.harness_id.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
-        if let Some(err) = self.harness_port.circuit_open_error(&params.harness_id) {
-            return Err(err);
-        }
         let canonical_ws = self
             .session_hub
             .canonicalize_workspace(&params.workspace_path)?;
@@ -2371,9 +2243,6 @@ impl ControlPlaneApp {
         if params.harness_id.trim().is_empty() || params.native_session_id.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
-        if let Some(err) = self.harness_port.circuit_open_error(&params.harness_id) {
-            return Err(err);
-        }
         let canonical_ws = self
             .session_hub
             .canonicalize_workspace(&params.workspace_path)?;
@@ -2432,9 +2301,6 @@ impl ControlPlaneApp {
             }
         } else if !params.attachment_blob_ids.is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
-        }
-        if let Some(err) = self.harness_port.circuit_open_error(&params.harness_id) {
-            return Err(err);
         }
 
         let reg = self
@@ -2802,18 +2668,11 @@ where
         },
         Err(category) => {
             let public_msg = match category {
-                ContractErrorCategory::HarnessAuthRequired => {
-                    "Harness 凭证未认证 (401)，已触发风控熔断"
-                }
+                ContractErrorCategory::HarnessAuthRequired => "Harness 凭证未认证 (401)",
                 ContractErrorCategory::HarnessTosRestricted => {
-                    "Harness 触发服务条款或账号限制 (403/ToS)，已触发风控熔断"
+                    "Harness 触发服务条款或账号限制 (403/ToS)"
                 }
-                ContractErrorCategory::HarnessQuotaExhausted => {
-                    "Harness 触发配额或速率上限 (429)，已触发风控熔断"
-                }
-                ContractErrorCategory::HarnessCircuitOpen => {
-                    "Harness 风控熔断已开启，请排查并在管理面板手动重置"
-                }
+                ContractErrorCategory::HarnessQuotaExhausted => "Harness 触发配额或速率上限 (429)",
                 _ => err_msg,
             };
             err_outcome(category, public_msg)

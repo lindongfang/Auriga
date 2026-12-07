@@ -66,7 +66,6 @@ export interface ComposerPreviewMetrics {
   readonly scenario: PreviewScenarioId;
   readonly turnPhase: PreviewTurnPhase;
   readonly commandCount: number;
-  readonly prewarmCount: number;
   readonly steerCount: number;
   readonly cancelCount: number;
   readonly configUpdateCount: number;
@@ -343,7 +342,6 @@ export function ComposerPreview() {
             scenario: scenario(),
             turnPhase: turnPhase(),
             commandCount: logs.length,
-            prewarmCount: logs.filter((c) => c.action === "session_prewarm").length,
             steerCount: logs.filter((c) => c.action === "session_steer").length,
             cancelCount: logs.filter((c) => c.action === "session_cancel").length,
             configUpdateCount: logs.filter((c) => c.action === "session_config_update").length,
@@ -781,8 +779,7 @@ export function ComposerPreview() {
 
         <div class="awc-preview-stage" data-width={stageWidth()} data-testid="composer-preview-stage">
           <div class="awc-preview-metrics" data-testid="preview-metrics">
-            commands={commandLog().length} | prewarm=
-            {commandLog().filter((c) => c.action === "session_prewarm").length} | steer=
+            commands={commandLog().length} | steer=
             {commandLog().filter((c) => c.action === "session_steer").length} | cancel=
             {commandLog().filter((c) => c.action === "session_cancel").length} | config=
             {commandLog().filter((c) => c.action === "session_config_update").length} | unarchive=

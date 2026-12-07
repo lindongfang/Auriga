@@ -505,23 +505,6 @@
           "type": "object"
         },
         {
-          "description": "非阻塞后台预热已登记会话底层进程。",
-          "properties": {
-            "action": {
-              "const": "session_prewarm",
-              "type": "string"
-            },
-            "payload": {
-              "$ref": "#/$defs/SessionPrewarmParams"
-            }
-          },
-          "required": [
-            "action",
-            "payload"
-          ],
-          "type": "object"
-        },
-        {
           "description": "向指定会话提交用户输入。",
           "properties": {
             "action": {
@@ -981,7 +964,7 @@
           "type": "object"
         },
         {
-          "description": "查询本机节点内置 Harness 配置与风控熔断状态（仅本机管理/所有者授权可用）。",
+          "description": "查询本机节点内置 Harness 配置与能力状态（仅本机管理/所有者授权可用）。",
           "properties": {
             "action": {
               "const": "harness_config_list",
@@ -998,7 +981,7 @@
           "type": "object"
         },
         {
-          "description": "更新本机节点指定 Harness 配置与并发上限（仅本机管理/所有者授权可用）。",
+          "description": "更新本机节点指定 Harness 运行配置（仅本机管理/所有者授权可用）。",
           "properties": {
             "action": {
               "const": "harness_config_update",
@@ -1006,40 +989,6 @@
             },
             "payload": {
               "$ref": "#/$defs/HarnessConfigUpdateParams"
-            }
-          },
-          "required": [
-            "action",
-            "payload"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "更新本机节点级全局并发进程池上限（仅本机管理/所有者授权可用）。",
-          "properties": {
-            "action": {
-              "const": "host_concurrency_update",
-              "type": "string"
-            },
-            "payload": {
-              "$ref": "#/$defs/HostConcurrencyUpdateParams"
-            }
-          },
-          "required": [
-            "action",
-            "payload"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "手动重置本机节点指定 Harness 风控熔断器（仅本机管理/所有者授权可用）。",
-          "properties": {
-            "action": {
-              "const": "harness_circuit_reset",
-              "type": "string"
-            },
-            "payload": {
-              "$ref": "#/$defs/HarnessCircuitResetParams"
             }
           },
           "required": [
@@ -1249,23 +1198,6 @@
             },
             "data": {
               "$ref": "#/$defs/SessionSummary"
-            }
-          },
-          "required": [
-            "action",
-            "data"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "`session_prewarm` 响应。",
-          "properties": {
-            "action": {
-              "const": "session_prewarm",
-              "type": "string"
-            },
-            "data": {
-              "$ref": "#/$defs/SessionPrewarmResult"
             }
           },
           "required": [
@@ -1768,40 +1700,6 @@
           "type": "object"
         },
         {
-          "description": "`host_concurrency_update` 响应。",
-          "properties": {
-            "action": {
-              "const": "host_concurrency_update",
-              "type": "string"
-            },
-            "data": {
-              "$ref": "#/$defs/HostConcurrencyUpdatedResult"
-            }
-          },
-          "required": [
-            "action",
-            "data"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "`harness_circuit_reset` 响应。",
-          "properties": {
-            "action": {
-              "const": "harness_circuit_reset",
-              "type": "string"
-            },
-            "data": {
-              "$ref": "#/$defs/HarnessRuntimeConfigItem"
-            }
-          },
-          "required": [
-            "action",
-            "data"
-          ],
-          "type": "object"
-        },
-        {
           "description": "`storage_stats` 存储拆解账单响应。",
           "properties": {
             "action": {
@@ -1916,8 +1814,7 @@
             "internal_unavailable",
             "harness_auth_required",
             "harness_tos_restricted",
-            "harness_quota_exhausted",
-            "harness_circuit_open"
+            "harness_quota_exhausted"
           ],
           "type": "string"
         },
@@ -2822,68 +2719,11 @@
       },
       "type": "object"
     },
-    "HarnessCircuitReasonWire": {
-      "anyOf": [
-        {
-          "enum": [
-            "none",
-            "auth_required",
-            "tos_restricted",
-            "quota_exhausted"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
-    },
-    "HarnessCircuitResetParams": {
-      "description": "`harness_circuit_reset` 手动重置指定 Harness 风控熔断器参数（仅本机管理/所有者授权可用）。",
-      "properties": {
-        "harnessId": {
-          "description": "待重置的 Harness 标识。",
-          "type": "string"
-        }
-      },
-      "required": [
-        "harnessId"
-      ],
-      "type": "object"
-    },
-    "HarnessCircuitStateWire": {
-      "anyOf": [
-        {
-          "enum": [
-            "closed",
-            "open"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
-    },
     "HarnessConfigListResult": {
       "description": "`harness_config_list` 查询响应载荷。",
       "properties": {
-        "activeRootProcesses": {
-          "default": 0,
-          "description": "当前节点占用的活跃根会话进程数（向后兼容旧版样本默认 `0`）。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "globalMaxConcurrentProcesses": {
-          "default": 8,
-          "description": "宿主级全局并发进程池最大并发上限（默认 `8`，受控范围 `1..=16`）。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
         "harnesses": {
-          "description": "本机节点受管 Harness 运行配置与熔断状态列表。",
+          "description": "本机节点受管 Harness 运行配置与能力视图列表。",
           "items": {
             "$ref": "#/$defs/HarnessRuntimeConfigItem"
           },
@@ -2912,15 +2752,6 @@
         "harnessId": {
           "description": "目标 Harness 标识（如 `codex`、`pi`、`agy`）。",
           "type": "string"
-        },
-        "maxConcurrentProcesses": {
-          "description": "可选向后兼容的单驱动并发受管进程上限（省略时保留节点已有配置，全局并发由节点级池统一管控）。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         }
       },
       "required": [
@@ -2929,35 +2760,15 @@
       ],
       "type": "object"
     },
-    "HarnessDeploymentAdvisoryWire": {
-      "anyOf": [
-        {
-          "enum": [
-            "local_single_tenant",
-            "remote_headless_byok_recommended"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
-    },
     "HarnessDoctorEntry": {
       "description": "单个内置 Harness 的脱敏健康诊断明细。",
       "properties": {
         "acpProbeOk": {
-          "description": "可选 ACP 握手探针结果（未执行探针时为 `None`，熔断开启跳过时为 `Some(false)`）。",
+          "description": "可选 ACP 握手探针结果（未执行探针时为 `None`）。",
           "type": [
             "boolean",
             "null"
           ]
-        },
-        "activeProcesses": {
-          "description": "当前活跃占用的受管 ACP 子进程数。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
         },
         "binaryFound": {
           "description": "是否探测到可用的原生可执行程序。",
@@ -2987,46 +2798,13 @@
           },
           "description": "当前节点按静态选路暴露的实际驱动能力声明（向后兼容旧版样本）。"
         },
-        "circuitOpenedAtMs": {
-          "description": "熔断器打开时的 Unix 毫秒时间戳。",
-          "format": "int64",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "circuitReason": {
-          "$ref": "#/$defs/HarnessCircuitReasonWire",
-          "default": "none",
-          "description": "触发熔断的归一化原因分类。"
-        },
-        "circuitState": {
-          "$ref": "#/$defs/HarnessCircuitStateWire",
-          "default": "closed",
-          "description": "当前风控熔断器状态。"
-        },
-        "deploymentAdvisory": {
-          "$ref": "#/$defs/HarnessDeploymentAdvisoryWire",
-          "default": "local_single_tenant",
-          "description": "本地单租户 vs 远程无头 BYOK 部署合规建议。"
-        },
         "enabled": {
           "description": "是否已在本地节点配置中启用。",
           "type": "boolean"
         },
-        "guardrailNotice": {
-          "description": "面向运维人员的脱敏合规与风控提示文案。",
-          "type": "string"
-        },
         "harnessId": {
           "description": "Harness 标识（如 `codex`、`pi`、`agy`）。",
           "type": "string"
-        },
-        "maxConcurrentProcesses": {
-          "description": "当前配置的节点级最大并发 ACP 子进程上限。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
         },
         "versionSummary": {
           "description": "可选脱敏版本或对端 `agentInfo` 摘要。",
@@ -3039,10 +2817,7 @@
       "required": [
         "harnessId",
         "enabled",
-        "binaryFound",
-        "maxConcurrentProcesses",
-        "activeProcesses",
-        "guardrailNotice"
+        "binaryFound"
       ],
       "type": "object"
     },
@@ -3077,14 +2852,8 @@
       "type": "object"
     },
     "HarnessRuntimeConfigItem": {
-      "description": "单个 Harness 的本地运行配置、探测路径与熔断状态视图（用于本地节点运维面板）。",
+      "description": "单个 Harness 的本地运行配置、探测路径与能力视图（用于本地节点运维面板）。",
       "properties": {
-        "activeProcesses": {
-          "description": "当前正在运行/占用门控的活跃受管子进程数。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
         "capabilities": {
           "$ref": "#/$defs/HarnessCapabilities",
           "default": {
@@ -3102,42 +2871,12 @@
           },
           "description": "当前节点按静态选路暴露的实际驱动能力声明（向后兼容旧版样本）。"
         },
-        "circuitDetail": {
-          "description": "归一化白名单安全熔断详情文案（严禁包含原始错误自由文本或凭证）。",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "circuitOpenedAtMs": {
-          "description": "熔断器打开时的 Unix 毫秒时间戳。",
-          "format": "int64",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "circuitReason": {
-          "$ref": "#/$defs/HarnessCircuitReasonWire",
-          "default": "none",
-          "description": "当前熔断原因分类。"
-        },
-        "circuitState": {
-          "$ref": "#/$defs/HarnessCircuitStateWire",
-          "default": "closed",
-          "description": "当前风控熔断状态。"
-        },
         "customProgram": {
           "description": "管理员显式配置的自定义原生可执行路径。",
           "type": [
             "string",
             "null"
           ]
-        },
-        "deploymentAdvisory": {
-          "$ref": "#/$defs/HarnessDeploymentAdvisoryWire",
-          "default": "local_single_tenant",
-          "description": "本地单租户 vs 远程无头 BYOK 部署合规建议。"
         },
         "detectedProgram": {
           "description": "自动探测（环境变量注册表或 `PATH`）到的原生可执行路径。",
@@ -3153,33 +2892,11 @@
         "harnessId": {
           "description": "Harness 标识。",
           "type": "string"
-        },
-        "maxConcurrentProcesses": {
-          "description": "当前生效的节点级并发进程上限。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "maxConcurrentProcessesLimit": {
-          "description": "允许配置的并发上限最大值（`agy` 固定为 `3`）。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "minConcurrentProcesses": {
-          "description": "允许配置的并发上限最小值。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
         }
       },
       "required": [
         "harnessId",
-        "enabled",
-        "maxConcurrentProcesses",
-        "minConcurrentProcesses",
-        "maxConcurrentProcessesLimit",
-        "activeProcesses"
+        "enabled"
       ],
       "type": "object"
     },
@@ -3271,43 +2988,6 @@
       ],
       "type": "object"
     },
-    "HostConcurrencyUpdateParams": {
-      "description": "`host_concurrency_update` 更新宿主级全局并发进程池上限参数（仅本机管理/所有者授权可用）。",
-      "properties": {
-        "globalMaxConcurrentProcesses": {
-          "description": "节点级全局最大并发受管根进程数（受控范围 `1..=16`，默认 `8`）。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "globalMaxConcurrentProcesses"
-      ],
-      "type": "object"
-    },
-    "HostConcurrencyUpdatedResult": {
-      "description": "`host_concurrency_update` 更新宿主级全局并发进程池上限响应载荷。",
-      "properties": {
-        "activeRootProcesses": {
-          "description": "当前节点活跃占用的根会话进程数。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "globalMaxConcurrentProcesses": {
-          "description": "更新后生效的宿主级全局最大并发受管根进程数。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "globalMaxConcurrentProcesses",
-        "activeRootProcesses"
-      ],
-      "type": "object"
-    },
     "HostDoctorSummary": {
       "description": "`host_doctor` 返回的脱敏环境诊断概要。",
       "properties": {
@@ -3321,7 +3001,7 @@
         },
         "harnesses": {
           "default": [],
-          "description": "内置 Harness（`codex`/`pi`/`agy`）的脱敏诊断、并发配额与熔断明细（向后兼容旧版样本）。",
+          "description": "内置 Harness（`codex`/`pi`/`agy`）的脱敏诊断与能力明细（向后兼容旧版样本）。",
           "items": {
             "$ref": "#/$defs/HarnessDoctorEntry"
           },
@@ -4789,42 +4469,6 @@
       },
       "required": [
         "sessions"
-      ],
-      "type": "object"
-    },
-    "SessionPrewarmParams": {
-      "description": "`session_prewarm` 指令参数。",
-      "properties": {
-        "sessionId": {
-          "description": "目标会话标识。",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionPrewarmResult": {
-      "description": "`session_prewarm` 成功响应载荷。",
-      "properties": {
-        "alreadyWarm": {
-          "description": "调用前会话底层进程是否已处于就绪热态。",
-          "type": "boolean"
-        },
-        "generation": {
-          "$ref": "#/$defs/TimelineGeneration",
-          "description": "会话当前时间线代际令牌。"
-        },
-        "sessionId": {
-          "description": "目标会话标识。",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId",
-        "generation",
-        "alreadyWarm"
       ],
       "type": "object"
     },
