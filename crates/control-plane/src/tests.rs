@@ -2648,12 +2648,15 @@ mod runtime_tests {
     }
 
     #[tokio::test]
-    async fn harness_config_commands_enforce_local_admin() {
+    async fn harness_config_commands_enforce_scope_and_redact_remote_paths() {
         use crate::ports::harness::{
             ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec,
             HarnessPort, OpenedHarnessSession,
         };
-        use auriga_contract::{HarnessConfigUpdateParams, HarnessRuntimeConfigItem};
+        use auriga_contract::{
+            DriverTrackWire, HarnessCapabilities, HarnessConfigUpdateParams,
+            HarnessPermissionModeWire, HarnessRuntimeConfigItem,
+        };
 
         struct ConfigMockPort {
             inner: FakeHarnessPort,
@@ -2666,14 +2669,42 @@ mod runtime_tests {
                 }
             }
 
-            fn item() -> HarnessRuntimeConfigItem {
-                HarnessRuntimeConfigItem {
-                    harness_id: "agy".to_owned(),
-                    enabled: true,
-                    custom_program: None,
-                    detected_program: Some("/usr/local/bin/agy".to_owned()),
-                    capabilities: auriga_contract::HarnessCapabilities::default(),
-                }
+            fn items() -> Vec<HarnessRuntimeConfigItem> {
+                vec![
+                    HarnessRuntimeConfigItem {
+                        harness_id: "codex".to_owned(),
+                        enabled: true,
+                        custom_program: Some("C:/secret/host/codex.exe".to_owned()),
+                        detected_program: Some("/usr/local/bin/codex".to_owned()),
+                        capabilities: HarnessCapabilities {
+                            driver_track: DriverTrackWire::Native,
+                            supports_effort: true,
+                            supported_efforts: vec!["low".to_owned(), "high".to_owned()],
+                            supports_steer: true,
+                            supports_fork: true,
+                            supports_revert: true,
+                            supports_review: true,
+                            supports_structured_diff: true,
+                            supports_usage_telemetry: true,
+                            models: vec!["gpt-5.3-codex".to_owned(), "o3".to_owned()],
+                            default_model: Some("gpt-5.3-codex".to_owned()),
+                            permission_modes: vec![HarnessPermissionModeWire {
+                                id: "supervised".to_owned(),
+                                label: "受控".to_owned(),
+                                description: Some("受控审批".to_owned()),
+                                dangerous: false,
+                            }],
+                            default_permission_mode: Some("supervised".to_owned()),
+                        },
+                    },
+                    HarnessRuntimeConfigItem {
+                        harness_id: "agy".to_owned(),
+                        enabled: false,
+                        custom_program: None,
+                        detected_program: Some("/usr/local/bin/agy".to_owned()),
+                        capabilities: HarnessCapabilities::default(),
+                    },
+                ]
             }
         }
 
@@ -2739,8 +2770,8 @@ mod runtime_tests {
                 '_,
                 Result<Vec<HarnessRuntimeConfigItem>, ContractErrorCategory>,
             > {
-                let item = Self::item();
-                Box::pin(async move { Ok(vec![item]) })
+                let items = Self::items();
+                Box::pin(async move { Ok(items) })
             }
 
             fn update_harness_config(
@@ -2750,7 +2781,10 @@ mod runtime_tests {
                 '_,
                 Result<HarnessRuntimeConfigItem, ContractErrorCategory>,
             > {
-                let mut item = Self::item();
+                let mut item = Self::items()
+                    .into_iter()
+                    .find(|x| x.harness_id == params.harness_id)
+                    .unwrap_or_else(|| Self::items().remove(0));
                 item.harness_id = params.harness_id;
                 item.enabled = params.enabled;
                 item.custom_program = params.custom_program;
@@ -2799,39 +2833,120 @@ mod runtime_tests {
                 },
             )
             .unwrap_or_else(|e| unreachable!("{e:?}"));
+        trust
+            .approve_pairing(
+                owner_grant.admin_token().unwrap_or_else(|| unreachable!()),
+                crate::domain::trust::PairedDevice {
+                    device_id: "dev-notifier-1".to_owned(),
+                    kind: crate::domain::trust::PairedDeviceKind::Notifier {
+                        notifier_scope_id: 7,
+                    },
+                    public_key: vec![4, 5, 6],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
         let remote_grant = trust
             .admit_remote(
                 &HelloFrame::current(auriga_contract::ClientKind::RemoteSessionClient),
                 &super::assertion("dev-remote-1", "valid-jws"),
             )
             .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let notifier_grant = trust
+            .admit_remote(
+                &HelloFrame::current(auriga_contract::ClientKind::RemoteNotifierRelay),
+                &super::assertion("dev-notifier-1", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
 
-        for (idx, cmd) in [
-            CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
-            CommandPayload::HarnessConfigUpdate(HarnessConfigUpdateParams {
-                harness_id: "agy".to_owned(),
-                enabled: true,
-                custom_program: None,
-            }),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let remote_out = app
-                .execute_idempotent_command(&remote_grant, &format!("rem-{idx}"), cmd.clone())
+        let expected_full = ConfigMockPort::items();
+
+        // 1. LocalOwner 与 LocalAdmin 查询 harness_config_list 均获得完整路径与能力配置。
+        for (tag, grant) in [("own", &owner_grant), ("adm", &admin_grant)] {
+            let out = app
+                .execute_idempotent_command(
+                    grant,
+                    &format!("{tag}-list"),
+                    CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
+                )
+                .await;
+            let CommandOutcome::Ok {
+                response: CommandResponse::HarnessConfigList(res),
+            } = out
+            else {
+                panic!("expected HarnessConfigList Ok for {tag}, got {out:?}");
+            };
+            assert_eq!(res.harnesses, expected_full);
+        }
+
+        // 2. RemoteClient 查询 harness_config_list 返回脱敏 { harnessId, enabled, capabilities }，零本地物理路径暴露。
+        let remote_list_out = app
+            .execute_idempotent_command(
+                &remote_grant,
+                "rem-list",
+                CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
+            )
+            .await;
+        let CommandOutcome::Ok {
+            response: CommandResponse::HarnessConfigList(remote_res),
+        } = remote_list_out
+        else {
+            panic!("expected HarnessConfigList Ok for RemoteClient, got {remote_list_out:?}");
+        };
+        assert_eq!(remote_res.harnesses.len(), expected_full.len());
+        for (redacted, full) in remote_res.harnesses.iter().zip(expected_full.iter()) {
+            assert_eq!(redacted.harness_id, full.harness_id);
+            assert_eq!(redacted.enabled, full.enabled);
+            assert_eq!(redacted.capabilities, full.capabilities);
+            assert_eq!(redacted.custom_program, None);
+            assert_eq!(redacted.detected_program, None);
+        }
+        let remote_json =
+            serde_json::to_string(&remote_res).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(!remote_json.contains("C:/secret/host/codex.exe"));
+        assert!(!remote_json.contains("/usr/local/bin/codex"));
+        assert!(!remote_json.contains("/usr/local/bin/agy"));
+        assert!(!remote_json.contains("customProgram"));
+        assert!(!remote_json.contains("detectedProgram"));
+
+        // 3. RemoteNotifier 查询 harness_config_list 严格返回 Unauthorized。
+        let notifier_list_out = app
+            .execute_idempotent_command(
+                &notifier_grant,
+                "not-list",
+                CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
+            )
+            .await;
+        assert!(matches!(
+            notifier_list_out,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+
+        // 4. harness_config_update 仍仅限本机管理/所有者授权（RemoteClient 与 RemoteNotifier 均拒绝）。
+        let update_cmd = CommandPayload::HarnessConfigUpdate(HarnessConfigUpdateParams {
+            harness_id: "agy".to_owned(),
+            enabled: true,
+            custom_program: None,
+        });
+        for (tag, grant) in [("rem", &remote_grant), ("not", &notifier_grant)] {
+            let out = app
+                .execute_idempotent_command(grant, &format!("{tag}-upd"), update_cmd.clone())
                 .await;
             assert!(matches!(
-                remote_out,
+                out,
                 CommandOutcome::Err {
                     category: ContractErrorCategory::Unauthorized,
                     ..
                 }
             ));
-            let admin_out = app
-                .execute_idempotent_command(&admin_grant, &format!("adm-{idx}"), cmd)
-                .await;
-            assert!(matches!(admin_out, CommandOutcome::Ok { .. }));
         }
+        let admin_upd = app
+            .execute_idempotent_command(&admin_grant, "adm-upd", update_cmd)
+            .await;
+        assert!(matches!(admin_upd, CommandOutcome::Ok { .. }));
+
         app.shutdown_sessions().await;
     }
 

@@ -791,6 +791,53 @@ describe("WKBN-022: 状态机闭环、筛选防跳台、复合键草稿/租约�
     expect(piItem?.capabilities.defaultModel).toBe("claude-sonnet-4");
     expect(piItem?.capabilities.permissionModes).toEqual([]);
 
+    // 1b. Issue #350: 远程节点异构 Harness 配置脱敏查询与 session_create 能力校验隔离
+    const gpuCfgList = await gpuRemoteTransport.sendCommand("gpu-cfg-1", "harness_config_list", {});
+    const gpuCodex = gpuCfgList.harnesses.find((h) => h.harnessId === "codex");
+    const gpuAgy = gpuCfgList.harnesses.find((h) => h.harnessId === "agy");
+    expect(gpuCodex?.enabled).toBe(true);
+    expect(gpuCodex?.customProgram).toBeNull();
+    expect(gpuCodex?.detectedProgram).toBeNull();
+    expect(gpuCodex?.capabilities.models).toEqual(["gpu-codex-v2", "gpu-codex-mini"]);
+    expect(gpuCodex?.capabilities.permissionModes.map((m) => m.id)).toEqual([
+      "remote-read-only",
+      "remote-supervised",
+    ]);
+    expect(gpuAgy?.enabled).toBe(false);
+    expect(gpuAgy?.detectedProgram).toBeNull();
+
+    await expect(
+      notifierRemoteTransport.sendCommand("not-cfg-1", "harness_config_list", {}),
+    ).rejects.toMatchObject({ category: "unauthorized" });
+
+    // 向 remote-gpu-1 提交禁用驱动 agy 或本机模型 gpt-5-codex 均被拒绝，提交远端合法参数成功
+    await expect(
+      gpuRemoteTransport.sendCommand("gpu-create-disabled", "session_create", {
+        workspacePath: "/srv/gpu-train",
+        harnessId: "agy",
+        title: null,
+        useWorktree: false,
+      }),
+    ).rejects.toMatchObject({ category: "capability_unsupported" });
+    await expect(
+      gpuRemoteTransport.sendCommand("gpu-create-cross-model", "session_create", {
+        workspacePath: "/srv/gpu-train",
+        harnessId: "codex",
+        title: null,
+        model: "gpt-5-codex",
+        useWorktree: false,
+      }),
+    ).rejects.toMatchObject({ category: "invalid_request" });
+    const gpuCreatedOk = await gpuRemoteTransport.sendCommand("gpu-create-ok", "session_create", {
+      workspacePath: "/srv/gpu-train",
+      harnessId: "codex",
+      title: "GPU Valid Session",
+      model: "gpu-codex-v2",
+      permissionMode: "remote-read-only",
+      useWorktree: false,
+    });
+    expect(gpuCreatedOk.capabilities.models).toEqual(["gpu-codex-v2", "gpu-codex-mini"]);
+
     // 2. 会话与工作区新契约：local_owner & remote_client (含 remote-gpu-1) 放行，local_admin & remote_notifier (含 remote-notify-2) 拦截
     for (const badTransport of [
       adminMock.transport,
