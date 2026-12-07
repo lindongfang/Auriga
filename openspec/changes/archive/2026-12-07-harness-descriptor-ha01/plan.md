@@ -43,7 +43,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 `reviewer` 子会话 | `[Lens-Platform] [Lens-Security] [Lens-Contract]` 审阅 `proposal`/`specs`/`design`/`tests`/`plan`/`tasks` 与无 Shell/`.cmd` 拦截/IPC 剥离/兼容性默认值/范围边界 | `verify-suite.mjs` 与 `npm run check:spec` 通过且无有效 `blocker`/`major` 遗留 | passed | R1 (clean-pass): 独立审阅 proposal/specs/design/tests/plan/tasks 并交叉核验 `crates/host`、`auri.rs`、`crates/platform/src/env.rs` 及范围外测试兼容边界，[Lens-Platform]/[Lens-Security]/[Lens-Contract] 0 blocker / 0 major |
-| 集成交付门禁 | 独立 `reviewer` 子会话 | `[Lens-Platform] [Lens-Security] [Lens-Contract]` 核查集成 `commit SHA` diff、零越界修改、进程树回收、脱敏与测试断言防假阳性 | 全部有效高危问题达成两步收敛闭环 | pending | 待 `WP3` 锁定集成 `commit SHA` 后审阅 |
+| 集成交付门禁 | 独立 `reviewer` 子会话 | `[Lens-Platform] [Lens-Security] [Lens-Contract]` 核查集成 `commit SHA` diff、零越界修改、进程树回收、脱敏与测试断言防假阳性 | 全部有效高危问题达成两步收敛闭环 | passed | R1（`8c77f267`：0 Blocker / 1 Major / 2 Minor）-> 修复提交 `a9efc6ec` -> 增量复核 clean-pass（0 Blocker / 0 Major / 0 Minor） |
 
 ## Main E2E
 
@@ -68,21 +68,32 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| F1 | 独立 `reviewer` (`R1`) | Major | `8c77f267` | `ACP-033`（`agy_acp_guardrails.rs`）缺少 `401`/`429` 错误分类及对应安全提示标签断言，存在分类映射回归假阳性风险 | `a9efc6ec` | closed | 复测 `agy_acp_guardrails` 4 passed；`reviewer` 增量复核关闭 |
+| F2 | 独立 `reviewer` (`R1`) | Minor | `8c77f267` | `find_preferred_binary_in_env`（`descriptor.rs`）未过滤 `PATH` 空路径段，存在退化探测宿主 CWD 的边角风险 | `a9efc6ec` | closed | 新增 `empty_path_segments_never_probe_cwd` 单测（53 passed）；`reviewer` 增量复核关闭 |
+| F3 | 独立 `reviewer` (`R1`) | Minor | `8c77f267` | `acp_032` 第 5 步 `MOCK_ACP_PREVIEW_HOLD` 停机取消路径未绑定 `AURIGA_MOCK_PID_LOG` 校验挂起子进程 PID 归零 | `a9efc6ec` | closed | 补充 `hold_pids.log` 与 `assert_all_logged_pids_dead`；`reviewer` 增量复核关闭 |
 
 ## Verification Results
 
-- 受测版本：待 `WP3` 锁定受测集成 `commit SHA`
-- 执行者与环境：待定
-- 验证命令及退出码：待执行
+- 受测版本：`a9efc6ecbf54c5500e5134fdc04cddf91bf450ff`（前置基线 `8c77f2672852a6af9b68ccc4829c3eaabcd3d535`）
+- 执行者与环境：独立 `Integration Gate Tester` 子会话，Windows（工作树干净 `git status --short` 为空），原始运行日志存本地 `.gitignore` 忽略目录 `testing/runs/harness-descriptor-ha01/a9efc6ec/`
+- 验证命令及退出码：
+  - `cargo test -p auriga-host -j 2 --test mock_acp_harness --no-run --locked` -> exit 0
+  - `cargo test -p auriga-host --test agy_acp_guardrails --locked -- --nocapture` -> exit 0 (`4 passed; 0 failed`)
+  - `cargo test -p auriga-host --lib --locked` -> exit 0 (`53 passed; 0 failed`)
+  - `cargo test -p auriga-host --all-features --test i01_workbench_full_stack_e2e daem_033 --locked` -> exit 0 (`2 passed; 0 failed`)
+  - `cargo test -p auriga-host --test m2_lifecycle_external_backup --locked -- --test-threads=2` -> exit 0 (`9 passed; 0 failed; 1 ignored` [既定基线 `m2_3_baseline_memory_and_idle_reclaim`])
+  - `cargo test -p auriga-host --test workspace_dependency_rules --locked` -> exit 0 (`8 passed; 0 failed`)
+  - `npm run check:spec` -> exit 0 (`42 passed, 0 failed`; `235/235 scenarios mapped`)
+  - （编码修复后并行复核自证：`cargo fmt --all --check` exit 0、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` exit 0、`auriga-host --tests --all-features --locked -- --test-threads=2` 在 `8c77f267` 全绿且差异仅限 `descriptor.rs` 与 `agy_acp_guardrails.rs` 已于 `a9efc6ec` 复测通过）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| ACP-031 | 待定 | 待定 | not-run | 待集成后执行 |
-| ACP-032 | 待定 | 待定 | not-run | 待集成后执行 |
-| ACP-033 | 待定 | 待定 | not-run | 待集成后执行 |
-| DAEM-024 | 待定 | 待定 | not-run | 待集成后执行 |
-| DAEM-025 | 待定 | 待定 | not-run | 待核查真实官方 `agy acp` 前提 |
-| DAEM-033 | 待定 | 待定 | not-run | 待集成后执行 |
+| ACP-031 | 独立 `Integration Gate Tester` | `a9efc6ec` | passed | `testing/runs/harness-descriptor-ha01/a9efc6ec/{02_agy_acp_guardrails,03_auriga_host_lib,06_workspace_dependency_rules}.log` |
+| ACP-032 | 独立 `Integration Gate Tester` | `a9efc6ec` | passed | `testing/runs/harness-descriptor-ha01/a9efc6ec/{02_agy_acp_guardrails,03_auriga_host_lib,05_m2_lifecycle_external_backup}.log` |
+| ACP-033 | 独立 `Integration Gate Tester` | `a9efc6ec` | passed | `testing/runs/harness-descriptor-ha01/a9efc6ec/02_agy_acp_guardrails.log` |
+| DAEM-024 | 独立 `Integration Gate Tester` | `a9efc6ec` | passed | `testing/runs/harness-descriptor-ha01/a9efc6ec/02_agy_acp_guardrails.log` |
+| DAEM-025 | 独立 `Integration Gate Tester` | `a9efc6ec` | not-run | `08_daem_025_env_probe.log`：仅只读探测命中 `C:\Users\jack\AppData\Local\agy\bin\agy.exe`，`AURIGA_AGY_ACP_CMD` 未设置且缺乏独立隔离已登录官方测试前提，按规则不以 Mock 替代 |
+| DAEM-033 | 独立 `Integration Gate Tester` | `a9efc6ec` | passed | `testing/runs/harness-descriptor-ha01/a9efc6ec/04_i01_daem_033.log` |
 
-- 未执行项与已知限制：待执行
-- 问题关闭依据：none
+- 未执行项与已知限制：`DAEM-025`（L6 真实官方 `agy acp` 实机冒烟）因测试机缺少独立隔离的已登录单租户测试环境前提与未设置 `AURIGA_AGY_ACP_CMD`，严格保持 `not-run`；macOS / Linux 实机运行未在本 Windows 宿主机直接执行（留待跨平台 CI）。
+- 问题关闭依据：`F1`/`F2`/`F3` 均在 `a9efc6ec` 修复并通过独立 `tester` 复测与独立 `reviewer` 增量 clean-pass 复核关闭。

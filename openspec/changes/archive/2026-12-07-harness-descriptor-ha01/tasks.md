@@ -8,7 +8,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP4 基于受测集成 `commit SHA`，委派不继承开发对话的独立 `tester`（执行 `tests.md` 全部用例并将原始日志存入本地 `testing/runs/harness-descriptor-ha01/`）与独立 `reviewer`（按绑定 `[Lens-*]` 执行两步收敛交付检视），回填 `plan.md` `Verification Results` 与 `Code Review` 状态为 `passed`；完成判据：必需用例通过、`DAEM-025` 如实判定、所有有效高危问题闭环。
+- [x] 2.1 WP4 基于受测集成 `commit SHA`，委派不继承开发对话的独立 `tester`（执行 `tests.md` 全部用例并将原始日志存入本地 `testing/runs/harness-descriptor-ha01/`）与独立 `reviewer`（按绑定 `[Lens-*]` 执行两步收敛交付检视），回填 `plan.md` `Verification Results` 与 `Code Review` 状态为 `passed`；完成判据：必需用例通过、`DAEM-025` 如实判定、所有有效高危问题闭环。
 
 ## Workflow follow-up
 
