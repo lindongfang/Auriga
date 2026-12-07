@@ -3137,10 +3137,7 @@ async fn acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_
         None,
         Duration::from_millis(500),
     );
-    let expected_empty_cwd = auriga_platform::paths::canonicalize_workspace_path(
-        &tmp.sub("data").join("runtime").join("codex-empty-cwd"),
-    )
-    .unwrap_or_else(|_| tmp.sub("data").join("runtime").join("codex-empty-cwd"));
+    let expected_empty_cwd_path = tmp.sub("data").join("runtime").join("codex-empty-cwd");
 
     let host = HeadlessHost::start(cfg).expect("start multi host");
     assert!(managed_pids_in(host.process_registry()).is_empty());
@@ -3198,10 +3195,17 @@ async fn acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_
     let observed_cwd_canon =
         auriga_platform::paths::canonicalize_workspace_path(Path::new(observed_cwd))
             .unwrap_or_else(|_| PathBuf::from(observed_cwd));
+    // 守护进程懒启动后才会创建 codex-empty-cwd；必须在目录落地后再规范化，避免 macOS /var->/private/var 或 Windows 8.3 短名失配。
+    let expected_empty_cwd =
+        auriga_platform::paths::canonicalize_workspace_path(&expected_empty_cwd_path)
+            .unwrap_or(expected_empty_cwd_path);
+    let canon_or_self = |p: &Path| {
+        auriga_platform::paths::canonicalize_workspace_path(p).unwrap_or_else(|_| p.to_path_buf())
+    };
     assert_eq!(observed_cwd_canon, expected_empty_cwd);
-    assert_ne!(observed_cwd_canon, ws_a);
-    assert_ne!(observed_cwd_canon, ws_b);
-    assert_ne!(observed_cwd_canon, ws_c);
+    assert_ne!(observed_cwd_canon, canon_or_self(&ws_a));
+    assert_ne!(observed_cwd_canon, canon_or_self(&ws_b));
+    assert_ne!(observed_cwd_canon, canon_or_self(&ws_c));
 
     let args_line = meta_text
         .lines()
