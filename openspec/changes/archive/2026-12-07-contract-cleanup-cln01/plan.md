@@ -45,7 +45,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（OpenSpec 6 产物与方案边界） | 独立 `openspec-reviewer` | `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]` `[Lens-Governance]`：核查 41 变体契约删减与旧配置兼容性、工作区/控制面分层边界不变、`NewSessionModal` 能力映射零硬编码标志与 `useWorktree` 默认态、以及 `tests.md` 断言防假阳性 | `verify-suite.mjs --change contract-cleanup-cln01` 与 `npm run check:spec` 通过且无未决高危发现 | passed | `R1 -> R2 (clean-pass) / passed`；`PRE-001`~`PRE-003` 经 R1 销单、`PRE-007` 经 R2 同会话增量复核关闭 |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立 `openspec-reviewer` | `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]` `[Lens-Governance]`：核查受测 `commit SHA` 全量 diff、零残留死代码、TS/Schema 零漂移、`NewSessionModal` 双内核实测证据、`ADR-0026` 完整性及 `Verification Results` 真实性 | 全部有效高危问题完成 R1/R2 收敛闭环且与 `tester` 结论一致 | pending | 待交接受测集成 `commit SHA` |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `openspec-reviewer` | `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]` `[Lens-Governance]`：核查受测 `commit SHA` 全量 diff、零残留死代码、TS/Schema 零漂移、`NewSessionModal` 双内核实测证据、`ADR-0026` 完整性及 `Verification Results` 真实性 | 全部有效高危问题完成 R1/R2 收敛闭环且与 `tester` 结论一致 | passed | `clean-pass`（`0 blocker / 0 major / 5 minor` 纯注释与帮助文案历史术语观察，@ `6f6177ef`） |
 
 ## Main E2E
 
@@ -77,12 +77,26 @@ mode: required
 
 ## Verification Results
 
-- 受测版本：`待生成受测集成 commit SHA`
-- 执行者与环境：待定
-- 验证命令及退出码：待定
+- 受测版本：`6f6177ef020ce294f9cfb169902365db20d13ece`（分支 `refactor/cln01-contract-cleanup`）
+- 执行者与环境：独立 `openspec-tester`（Windows 11 x86_64；Rust 编译临时使用 `D:\auriga-target-issue343` 与 `CARGO_BUILD_JOBS=2`；未设置 `AURIGA_UPDATE_TS_BINDINGS`/`AURIGA_UPDATE_JSON_SCHEMA`；运行日志存 `.gitignore` 目录 `testing/runs/contract-cleanup-cln01/`）
+- 验证命令及退出码：
+  - `npm run check:spec`：退出码 `0`（13/13 specs、47/47 archived changes、1/1 change、12/12 suites / 240/240 scenarios）
+  - `node testing/suites/verify-suite.mjs --change contract-cleanup-cln01`：退出码 `0`（9 cases / 100% 映射）
+  - `npm run check:web`：退出码 `0`（`check:static` 10/10、Vitest 21 files / 117/117 passed、`vite build` 199 modules、Playwright `chromium` + `webkit` 44/44 passed）
+  - `npm run check:rust`：退出码 `0`（`fmt --check`、`clippy -D warnings`、56 个测试单元共 689 passed / 0 failed / 21 ignored L6/Release 基准）
+  - `cargo deny --all-features --locked check`：退出码 `0`（`serde_json` 补丁升级至 `1.0.157` 后 `advisories/bans/licenses/sources ok`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| `PROT-038` | `openspec-tester` | `6f6177ef` | `passed` | `auriga-contract` 32/32、Schema `41` 变体闭合、`workspace_dependency_rules` 8/8、`auriga-control-plane` 88/88、`contract-types.test.ts` 负向编译断言通过、全仓废弃符号检索产品/文档正文零残留 |
+| `PROT-039` | `openspec-tester` | `6f6177ef` | `passed` | `auriga-contract` 32/32、`auriga-control-plane` 88/88、`workspace_fs_sandbox` 3/3 与 `check:web` 均退出码 `0` |
+| `SESS-035` | `openspec-tester` | `6f6177ef` | `passed` | `DEFAULT_IDLE_RECLAIM_SECONDS = 600`、`auriga-control-plane` 88/88、`git_worktree_isolation` 2/2、`m2_lifecycle_external_backup` 8/8 通过（Windows 无占锁移除） |
+| `ACP-054` | `openspec-tester` | `6f6177ef` | `passed` | `auriga-harness-driver` 23/23、`agy_acp_guardrails` 4/4（401/403/429 单次透传无熔断）、`codex_app_server_interop` 10/10 通过（5 条 L6 `#[ignore]` 除外） |
+| `DAEM-034` | `openspec-tester` | `6f6177ef` | `passed` | `auriga-host` lib 59/59、`auri` 5/5、`auri_desktop` 1/1、`m2_lifecycle_external_backup` 8/8、`m5_probe_and_cross_client_e2e` 2/2 与 `agy_acp_guardrails` 通过 |
+| `DAEM-035` | `openspec-tester` | `6f6177ef` | `not-run` | 已核实 `headless_session_loop::daem_025_real_agy_acp_e2e` 具备防假阳性 `panic!` 守卫；本机缺失显式 `AURIGA_AGY_ACP_CMD` 与受控账号登录态，依规范实事求是记为 `not-run` |
+| `WKBN-040` | `openspec-tester` | `6f6177ef` | `passed` | Vitest 21 文件 117/117（含 `resolveInitialPermissionModeForHarness` 矩阵与清理断言）及 Playwright 双内核 44/44 全绿 |
+| `WKBN-041` | `openspec-tester` | `6f6177ef` | `passed` | `chromium` + `webkit` 双内核及 `1280×800` / `390×600` 双视口覆盖 `NewSessionModal` 能力映射（含 `pi` 传 `permissionMode: null`）与四类弹窗零溢出 |
+| `WKBN-042` | `openspec-tester` | `6f6177ef` | `passed` | 双内核三主题双视口覆盖四要素设置中心、`.cmd`/`.bat` 拦截、远程隐藏及全程零废弃指令派发 |
 
-- 未执行项与已知限制：待定
-- 问题关闭依据：none
+- 未执行项与已知限制：`DAEM-035`（真实 `agy acp` 官方二进制 L6 探针）因本机未配置 `AURIGA_AGY_ACP_CMD` 与有效单租户登录态记为 `not-run`；Linux / macOS 实机与 Release 基线仅在对应平台 CI 或独立基准命令中覆盖；5 项 `minor` 纯注释/CLI 帮助文案历史术语保留记为后续顺手清理项，无阻断或重要问题。
+- 问题关闭依据：`clean-pass`（`0 blocker / 0 major`），所有必需自动化用例与全量门禁全绿退出码 `0`。

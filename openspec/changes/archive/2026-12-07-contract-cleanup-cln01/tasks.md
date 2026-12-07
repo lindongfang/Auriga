@@ -9,7 +9,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP5 锁定 `refactor/cln01-contract-cleanup` 本地分支干净受测集成 `commit SHA`，交独立 `tester` 与 `reviewer` 并行完成验收、靶向检视与两步收敛闭环；完成判据：必需用例通过、阻断问题清零且摘要回填 `plan.md`。
+- [x] 2.1 WP5 锁定 `refactor/cln01-contract-cleanup` 本地分支干净受测集成 `commit SHA`，交独立 `tester` 与 `reviewer` 并行完成验收、靶向检视与两步收敛闭环；完成判据：必需用例通过、阻断问题清零且摘要回填 `plan.md`。
 
 ## Workflow follow-up
 

@@ -46,4 +46,4 @@
 
 - 已同步 `origin/main`（`8ca34fd5`）并创建独立功能分支 `refactor/cln01-contract-cleanup`。
 - 已完成全仓盘点并与用户/规划模型确认两项边界裁决：① `NewSessionModal` 采用能力驱动 + 语义默认映射对接 `session_create.{model, permissionMode}`，保留 `useWorktree` 默认 `false` 兼容既有交互；② 彻底清退 `HarnessCircuitOpen`、`HarnessDeploymentAdvisoryWire`、`guardrail_notice`、`ActorWarmupPhase`/`prewarm_idle_reclaim_seconds` 及仅剩空签名的 `DEFAULT_*_READ_WARMER_TTL` / `evict_read_cache*`，同时保留 `LoginEnvProvider::spawn_prewarm` 与旧版 `harness-config.json` 未知字段向后兼容读取。
-- 术语复核：[docs/glossary.md](../../../docs/glossary.md) 已有核心术语无需改名或新增；架构级双轨规范将按规程登记为 `ADR-0026`。
+- 术语复核：[docs/glossary.md](../../../../docs/glossary.md) 已有核心术语无需改名或新增；架构级双轨规范将按规程登记为 `ADR-0026`。
