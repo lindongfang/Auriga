@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立 `reviewer` 子会话（不继承开发与 `tests.md` 起草对话） | `[Lens-Platform]`（无 Shell 受管进程组拉起/整树强杀回收、三线程管道退出排空与 `harness = false` 零 `stdout` 污染）、`[Lens-Contract]`（`thread/unsubscribe` 省略 `jsonrpc` 头、显式 `Visitor::visit_map` 保真大数与 `extra`、未知状态 `Unknown` 兜底及 `-32601` 映射）、`[Lens-Security]`（读线程 `OnResponseSync` 零窗口注册与取消回滚、`collabAgentToolCall` 四重归属防跨树抢占、越权反向请求即时取消、跨树伪造 `resolved` 拦截、锁外观察器防死锁及诊断脱敏） | `verify-suite.mjs --change codex-app-server-mux-hd01` 与 `npm run check:spec` 通过且无未闭环有效 `blocker`/`major` | passed | R1 独立 `reviewer`（`6d3ba325-9293-467f-aaa7-1cf61213f90b`）按 `[Lens-Platform]`/`[Lens-Contract]`/`[Lens-Security]` 完成全量核查（对照 Issue `#338` 与 `codex-cli 0.172.0` 官方 v2 Schema 实测对齐，`0 blocker / 0 major / 0 minor`，1 轮直通；详录见 `testing/runs/codex-app-server-mux-hd01/pre-code-review.md`） |
-| 集成交付门禁（绑定受测集成 `commit SHA`） | 独立 `reviewer` 子会话（不继承开发对话） | `[Lens-Platform]`、`[Lens-Contract]`、`[Lens-Security]`，核查 `git diff 9c13641a..<tested-sha>` 写范围边界、四路径反向请求仲裁与单会话挂起计数隔离、慢消费满队舱壁熔断、Red Check 证据及 `CMUX-001`..`CMUX-005` 断言防假阳性 | 全部有效高危问题达成两步收敛闭环且 `Verification Results` 与实际产出一致 | pending | 待开发工作包完成并锁定受测集成 `commit SHA` 后执行 |
+| 集成交付门禁（绑定受测集成 `commit SHA`） | 独立 `reviewer` 子会话（不继承开发对话） | `[Lens-Platform]`、`[Lens-Contract]`、`[Lens-Security]`，核查 `git diff 9c13641a..<tested-sha>` 写范围边界、四路径反向请求仲裁与单会话挂起计数隔离、慢消费满队舱壁熔断、Red Check 证据及 `CMUX-001`..`CMUX-005` 断言防假阳性 | 全部有效高危问题达成两步收敛闭环且 `Verification Results` 与实际产出一致 | passed | R1 独立 `reviewer`（`0935b755-0f5c-49a8-a128-97c5fd5c14e3`）针对受测 commit `d244259c`（`9c13641a..d244259c092a9db03824f70536c4e89d8b42e7ed`）按 `[Lens-Platform]`/`[Lens-Contract]`/`[Lens-Security]` 完成全量代码、Red Check 与 `CMUX-001`..`CMUX-005` 防假阳性核查（`0 blocker / 0 major / 0 minor`，1 轮直通；详录见 `testing/runs/codex-app-server-mux-hd01/delivery-review-r1.md`） |
 
 ## Main E2E
 
@@ -65,6 +65,7 @@ alternative_checks:
 - 交接仓库与分支：`C:\Users\jack\.gemini\antigravity\worktrees\Auriga\issue338_auriga`（本地分支 `issue338_auriga`，基线 `9c13641a`，未获明确要求严禁推送远端或触碰主仓 `main`）。
 - 交接规则：`AGENTS.md`、`openspec/config.yaml`、`openspec/role/{coder,tester,reviewer}.md`、变更目录 `openspec/changes/codex-app-server-mux-hd01/` 及本地忽略运行日志目录 `testing/runs/codex-app-server-mux-hd01/`。
 - 独占写范围：`crates/harness-driver/src/engines/codex_app_server/{mod.rs, protocol.rs, connection.rs, mux.rs}`、`crates/harness-driver/src/lib.rs`、`crates/harness-driver/Cargo.toml`、`crates/harness-driver/tests/codex_app_server_mux.rs`（严禁修改 `crates/contract`、`crates/control-plane`、`crates/host` 与 `clients/*`）。
+- 受测集成 `commit SHA`：`d244259c092a9db03824f70536c4e89d8b42e7ed`（`1.1`、`1.2`、`2.1` 全部完成，双独立门禁通过）。
 
 ## Findings
 
@@ -73,17 +74,24 @@ alternative_checks:
 
 ## Verification Results
 
-- 受测版本：待锁定受测集成 `commit SHA`
-- 执行者与环境：待集成门禁执行后回填（原始日志存放入 `testing/runs/codex-app-server-mux-hd01/`）
-- 验证命令及退出码：待集成门禁执行后回填
+- 受测版本：`d244259c092a9db03824f70536c4e89d8b42e7ed`（基于 `origin/main` 基线 `9c13641a`）
+- 执行者与环境：不继承开发对话的独立 `tester`（`24f42c98-b046-4d5a-9e72-de844df584b2`）与独立 `reviewer`（`0935b755-0f5c-49a8-a128-97c5fd5c14e3`）；Windows 11（`10.0.26300.0`），`rustc 1.98.1`、Node.js `v22.20.0`、`codex-cli 0.172.0`（Schema 对照与版本核查）；原始日志留存于被忽略目录 `testing/runs/codex-app-server-mux-hd01/`（`integration-test.log`、`red-check.log`、`pre-code-review.md`、`delivery-review-r1.md`）。
+- 验证命令及退出码：
+  - `node testing/suites/verify-suite.mjs --change codex-app-server-mux-hd01`：exit 0
+  - `npm run check:spec`：exit 0
+  - `cargo fmt --all -- --check`：exit 0
+  - `cargo clippy -p auriga-harness-driver --all-targets -- -D warnings`：exit 0
+  - `cargo test -p auriga-harness-driver --locked`：exit 0（23 单测 + 14 `acp_driver_integration` + 5 `codex_app_server_mux` 合计 42 项通过）
+  - `cargo test -p auriga-host --test workspace_dependency_rules --locked`：exit 0（8/8 通过）
+  - `cargo check -p auriga-host --tests --locked`：exit 0（上游零改动向后兼容编译通过）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| CMUX-001 | pending | pending | not-run | 待集成交付验收执行 |
-| CMUX-002 | pending | pending | not-run | 待集成交付验收执行 |
-| CMUX-003 | pending | pending | not-run | 待集成交付验收执行 |
-| CMUX-004 | pending | pending | not-run | 待集成交付验收执行 |
-| CMUX-005 | pending | pending | not-run | 待集成交付验收执行 |
+| CMUX-001 | independent `tester` (`24f42c98`) | `d244259c` | passed | 改动严格收敛于 `crates/harness-driver/` 独占范围（零第三方依赖新增，上层与兄弟 Crate 零改动）；公开类型完整导出；Clippy 全目标零警告、`workspace_dependency_rules` (8/8)、`auriga-host` 零改动编译及 `CMUX-001_backward_compatible_single_session_and_exports`（含 `AURIGA_*` 环境剥离与既有单会话回归）全绿 |
+| CMUX-002 | independent `tester` (`24f42c98`) | `d244259c` | passed | 单测与跨进程 `CMUX-002` 验证出站省略 `jsonrpc` 头、`unsubscribed`/`notSubscribed`/`notLoaded` 与 `Unknown` 前向容错、超 `2^53` 大整数 `900719925474099312345` 保真、缺失 `status` 拒绝、`-32601 -> CapabilityUnsupported("thread/unsubscribe")`、`401`/`429`/`-32000` 脱敏零秘文泄漏及超时收口 |
+| CMUX-003 | independent `tester` (`24f42c98`) | `d244259c` | passed | 单测与单线程 Runtime 冻结跨进程 `CMUX-003`（含 Red Check 确定性退化验证）证实读线程 `OnResponseSync` 零窗口接住同批紧邻通知/审批、空白响应 ID 回退、锁外观察器重入无死锁、并发逆序建连隔离、重名冲突拒覆盖、`Future` 取消零僵尸残留及 `collabAgentToolCall` 四重校验矩阵全通过 |
+| CMUX-004 | independent `tester` (`24f42c98`) | `d244259c` | passed | 跨进程单受管连接并发承载 3 棵根+子会话树，流式增量、整数/字符串 ID 四态审批与多题提问零串台零漏接；会话 A 挂起 `2` 条期间会话 B/C 计数保持 `0`；跨树伪造 `serverRequest/resolved` 被拦截（含 Red Check 留证）、同树合法 `resolved` 零重复写回；越权/畸形/无回调/重复 ID 即时回写取消与未知方法 `-32601` 全通过 |
+| CMUX-005 | independent `tester` (`24f42c98`) | `d244259c` | passed | 单会话 `unregister()` 与 `Drop` 仅摘除自身树路由、清零计数并向存活连接补写失败关闭取消响应，共享进程 PID 存活且其余会话正常完结；慢消费容量钳位 `16` 满队仅隔离熔断慢会话；`stdout` EOF / 超 `4 MiB` / 非法帧向全部活跃句柄广播关闭且主/孙进程 PID 100% 彻底回收 |
 
-- 未执行项与已知限制：待集成门禁执行后回填
-- 问题关闭依据：none
+- 未执行项与已知限制：本变更为 L2 驱动内部协议与单连接分流底座（`skip_specs: true`），已在 Windows 本地基于真实 OS 受管进程管道与确定性模拟桩完成全部验证；Linux/macOS 真机执行由三平台 CI 矩阵承接，宿主层 `SharedCodexDaemon` 全栈接入与真实云端模型会话由后续 Wave 2 `#342`（`HA-02`）承接。
+- 问题关闭依据：none（编码前与集成交付双门禁均为 `0 findings` 1 轮直通）。
