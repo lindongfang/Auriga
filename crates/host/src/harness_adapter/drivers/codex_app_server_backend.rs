@@ -52,14 +52,13 @@ use crate::harness_adapter::blob_bridge::{
     AttachmentAccessGuard, BlobPromptBudget, CodexAttachmentTempDir,
     build_codex_turn_inputs_with_attachments,
 };
+use crate::harness_adapter::descriptor::{descriptor_for, find_preferred_binary_in_env};
 use crate::harness_adapter::spi::{
     DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, driver_questions_to_wire,
     harness_decision_to_driver,
 };
 use crate::harness_adapter::watchdog::TurnIdleWatchdog;
-use crate::harness_guardrails::{
-    ConcurrencyPermit, HarnessRuntimeStore, validate_configured_program_path,
-};
+use crate::harness_guardrails::HarnessRuntimeStore;
 use crate::logging::redact_sensitive_text;
 
 /// Codex 原生线程标识保留前缀（与 `spi::NATIVE_TRACK_PREFIXES` 严格对齐）。
@@ -177,68 +176,10 @@ pub fn resolve_codex_native_command(
         }
         return Some(spec);
     }
-    if harness_id == "codex"
-        && let Some(resolved) = find_preferred_binary_in_env("codex", login_env)
-    {
-        return Some(crate::harness_adapter::HarnessCommandSpec {
-            program: resolved,
-            args: vec!["app-server".into(), "--stdio".into()],
-            env_overrides: BTreeMap::new(),
-        });
-    }
-    None
-}
-
-fn find_preferred_binary_in_env(bin: &str, login_env: &LoginEnvSnapshot) -> Option<PathBuf> {
-    let candidate = PathBuf::from(bin);
-    if candidate.components().count() > 1 {
-        return executable_file_if_valid(&candidate);
-    }
-    let path_var = login_env
-        .as_env_map()
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(_, v)| v.as_str())?;
-    let path_entries: Vec<PathBuf> = std::env::split_paths(path_var).collect();
-
-    #[cfg(windows)]
-    let exts: &[&str] = &[".exe", ".com", ""];
-    #[cfg(not(windows))]
-    let exts: &[&str] = &[""];
-
-    for dir in path_entries {
-        for ext in exts {
-            let file_name = if ext.is_empty()
-                || bin
-                    .to_ascii_lowercase()
-                    .ends_with(&ext.to_ascii_lowercase())
-            {
-                bin.to_owned()
-            } else {
-                format!("{bin}{ext}")
-            };
-            let full = dir.join(file_name);
-            if let Some(hit) = executable_file_if_valid(&full) {
-                return Some(hit);
-            }
-        }
-    }
-    None
-}
-
-fn executable_file_if_valid(path: &std::path::Path) -> Option<PathBuf> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if (meta.permissions().mode() & 0o111) == 0 {
-            return None;
-        }
-    }
-    Some(path.to_path_buf())
+    descriptor_for(harness_id)
+        .detect_native_command(commands, login_env)
+        .ok()
+        .flatten()
 }
 
 /// 原生 `codex app-server` 协议下行后端实现。
@@ -308,30 +249,6 @@ impl CodexAppServerBackend {
         Ok(())
     }
 
-    /// 按原生注册表与登录环境探测可执行的 `codex app-server` 命令规格（零子进程拉起）。
-    ///
-    /// # Errors
-    ///
-    /// 注册表锁损坏或已配置的程序路径包含非法字符/批处理扩展时返回 [`ContractErrorCategory`]。
-    pub(crate) fn detect_native_spec(
-        &self,
-        harness_id: &str,
-        env_snap: &LoginEnvSnapshot,
-    ) -> Result<Option<crate::harness_adapter::HarnessCommandSpec>, ContractErrorCategory> {
-        let cmd_spec = {
-            let guard = self
-                .commands
-                .read()
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-            resolve_codex_native_command(&guard, harness_id, env_snap)
-        };
-        if let Some(ref cmd) = cmd_spec {
-            let raw = cmd.program.to_string_lossy();
-            let _ = validate_configured_program_path(&raw)?;
-        }
-        Ok(cmd_spec)
-    }
-
     /// 结合运行时开关、`custom_program` 覆盖与原生探测结果解析最终启动命令规格。
     ///
     /// # Errors
@@ -343,40 +260,11 @@ impl CodexAppServerBackend {
         env_snap: &LoginEnvSnapshot,
         runtime_store: &HarnessRuntimeStore,
     ) -> Result<crate::harness_adapter::HarnessCommandSpec, ContractErrorCategory> {
-        let entry = runtime_store.get_or_default(harness_id);
-        if !entry.enabled {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
-        if let Some(ref custom) = entry.custom_program {
-            let program = validate_configured_program_path(custom)?;
-            let registered = {
-                let guard = self
-                    .commands
-                    .read()
-                    .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-                guard.get_native(harness_id).cloned()
-            };
-            let args = registered.as_ref().map_or_else(
-                || {
-                    if harness_id == "codex" {
-                        vec!["app-server".into(), "--stdio".into()]
-                    } else {
-                        Vec::new()
-                    }
-                },
-                |cmd| cmd.args.clone(),
-            );
-            let env_overrides = registered
-                .as_ref()
-                .map_or_else(BTreeMap::new, |cmd| cmd.env_overrides.clone());
-            return Ok(crate::harness_adapter::HarnessCommandSpec {
-                program,
-                args,
-                env_overrides,
-            });
-        }
-        self.detect_native_spec(harness_id, env_snap)?
-            .ok_or(ContractErrorCategory::CapabilityUnsupported)
+        let guard = self
+            .commands
+            .read()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        descriptor_for(harness_id).resolve_native_command(&guard, env_snap, runtime_store)
     }
 
     /// 对原生 `codex app-server` 执行一次受控 `initialize` / `initialized` 握手探针。
@@ -711,7 +599,6 @@ struct WarmCodexConn {
     command_generation: u64,
     last_used: tokio::time::Instant,
     reaper_cancel: CancellationToken,
-    permit: Option<ConcurrencyPermit>,
 }
 
 struct ReadWarmerSlot {
@@ -794,7 +681,7 @@ impl CodexReadWarmer {
         &'a self,
         spec: &HarnessLaunchSpec,
         registry: &Arc<ManagedProcessRegistry>,
-        runtime: &DriverRuntimeConfig,
+        _runtime: &DriverRuntimeConfig,
         build_cfg: F,
     ) -> Result<BorrowedCodexReadConn<'a>, ContractErrorCategory>
     where
@@ -817,9 +704,6 @@ impl CodexReadWarmer {
                 && warm.command_generation == expected_cmd_gen
                 && drain_rx_nonblocking(&mut warm.notif_rx);
             if valid {
-                if let Some(ref mut permit) = warm.permit {
-                    permit.promote_to_short_lived();
-                }
                 reusable = Some(warm);
             } else {
                 close_codex_connection(&warm.conn).await;
@@ -835,7 +719,6 @@ impl CodexReadWarmer {
             }
             let cmd_gen = self.current_generation(&spec.harness_id);
             let cfg = build_cfg().await?;
-            let permit = runtime.acquire_short_lived_permit(&spec.harness_id).await?;
             let (conn, notif_rx) = connect_codex_app_server(Arc::clone(registry), cfg)
                 .await
                 .map_err(|err| map_codex_driver_error(&err))?;
@@ -846,7 +729,6 @@ impl CodexReadWarmer {
                 command_generation: cmd_gen,
                 last_used: tokio::time::Instant::now(),
                 reaper_cancel: CancellationToken::new(),
-                permit,
             }
         };
 
@@ -857,38 +739,6 @@ impl CodexReadWarmer {
             slot_guard: Some(slot_guard),
             conn_state: Some(warm),
         })
-    }
-
-    async fn evict_one_idle(&self, target_harness_id: Option<&str>) -> bool {
-        let candidates: Vec<Arc<ReadWarmerSlot>> = {
-            let guard = self.slots.lock().await;
-            guard
-                .iter()
-                .filter(|(k, _)| target_harness_id.is_none_or(|target| k.harness_id == target))
-                .map(|(_, s)| Arc::clone(s))
-                .collect()
-        };
-        let mut ranked: Vec<(tokio::time::Instant, Arc<ReadWarmerSlot>)> = Vec::new();
-        for slot in candidates {
-            if let Ok(inner) = slot.inner.try_lock()
-                && let Some(warm) = inner.as_ref()
-            {
-                ranked.push((warm.last_used, Arc::clone(&slot)));
-            }
-        }
-        ranked.sort_by_key(|(last_used, _)| *last_used);
-        for (_ts, slot) in ranked {
-            if let Ok(mut inner) = slot.inner.try_lock()
-                && let Some(warm) = inner.take()
-            {
-                drop(inner);
-                warm.reaper_cancel.cancel();
-                close_codex_connection(&warm.conn).await;
-                drop(warm);
-                return true;
-            }
-        }
-        false
     }
 
     async fn evict(&self, workspace_path: &str, harness_id: &str) {
@@ -1059,20 +909,11 @@ impl BorrowedCodexReadConn<'_> {
         warm.reaper_cancel.cancel();
         warm.epoch = warm.epoch.wrapping_add(1);
         warm.last_used = tokio::time::Instant::now();
-        let evict_notifier = if let Some(ref mut permit) = warm.permit {
-            permit.demote_to_warm_cache();
-            Some(permit.evict_notifier())
-        } else {
-            None
-        };
         let reaper_cancel = self.warmer.pool_cancel.child_token();
         warm.reaper_cancel = reaper_cancel.clone();
         let expected_epoch = warm.epoch;
         *slot_guard = Some(warm);
         drop(slot_guard);
-        if let Some(notifier) = evict_notifier {
-            notifier.notify();
-        }
 
         let slot = Arc::clone(&self.slot);
         let ttl = self.warmer.ttl;
@@ -1148,10 +989,6 @@ async fn close_codex_connection(conn: &CodexAppServerConnection) {
 impl HarnessDriverBackend for CodexAppServerBackend {
     fn track(&self) -> DriverTrack {
         DriverTrack::Native
-    }
-
-    fn manages_read_warmer_permit(&self) -> bool {
-        true
     }
 
     fn capabilities(&self) -> HarnessCapabilities {
@@ -1517,11 +1354,6 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         })
     }
 
-    fn evict_one_idle_read_cache(&self, target_harness_id: Option<&str>) -> BoxFuture<'_, bool> {
-        let target = target_harness_id.map(str::to_owned);
-        Box::pin(async move { self.read_warmer.evict_one_idle(target.as_deref()).await })
-    }
-
     fn evict_read_cache_for_workspace<'a>(&'a self, workspace_path: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.read_warmer.evict_workspace(workspace_path).await;
@@ -1805,7 +1637,6 @@ struct CodexSessionPump {
     soft_cancel_grace_timeout: Duration,
     temp_dir: Arc<CodexAttachmentTempDir>,
     item_kinds: HashMap<String, TimelineItemKind>,
-    active_permit: Option<Arc<Mutex<Option<ConcurrencyPermit>>>>,
     runtime_config: Arc<Mutex<CodexSessionRuntimeConfig>>,
 }
 
@@ -1823,7 +1654,6 @@ struct CodexHarnessSessionHandle {
     soft_cancel_tx: watch::Sender<u64>,
     stop: CancellationToken,
     pump_task: Mutex<Option<JoinHandle<()>>>,
-    active_permit: Option<Arc<Mutex<Option<ConcurrencyPermit>>>>,
     runtime_config: Arc<Mutex<CodexSessionRuntimeConfig>>,
 }
 
@@ -1851,7 +1681,6 @@ fn wrap_opened_codex_session(
     let temp_dir = Arc::new(CodexAttachmentTempDir::new());
     let runtime_config = Arc::new(Mutex::new(CodexSessionRuntimeConfig::default()));
 
-    let active_permit = runtime.active_permit;
     let mut pump = CodexSessionPump {
         conn: Arc::clone(&conn),
         route,
@@ -1867,7 +1696,6 @@ fn wrap_opened_codex_session(
         soft_cancel_grace_timeout: runtime.soft_cancel_grace_timeout,
         temp_dir: Arc::clone(&temp_dir),
         item_kinds: HashMap::new(),
-        active_permit: active_permit.clone(),
         runtime_config: Arc::clone(&runtime_config),
     };
     let pump_stop = stop.clone();
@@ -1891,7 +1719,6 @@ fn wrap_opened_codex_session(
             soft_cancel_tx,
             stop,
             pump_task: Mutex::new(Some(pump_task)),
-            active_permit,
             runtime_config,
         }),
         events: events_rx,
@@ -1927,11 +1754,6 @@ impl CodexSessionPump {
         close_codex_connection(&self.conn).await;
         // 严格确保受管进程组彻底退出并释放句柄后，再清理只读临时附件目录（防 Windows 文件锁残留）。
         self.temp_dir.cleanup();
-        if let Some(slot) = &self.active_permit
-            && let Ok(mut guard) = slot.lock()
-        {
-            let _ = guard.take();
-        }
         if let Err(err) = outcome {
             let _ = self
                 .events_tx
@@ -2957,13 +2779,8 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                 let _ = handle.await;
             }
             close_codex_connection(&self.conn).await;
-            // 二次幂等兜底：此时泵已退出且受管子进程组已彻底终止，安全清除只读临时文件与目录并释放并发许可。
+            // 二次幂等兜底：此时泵已退出且受管子进程组已彻底终止，安全清除只读临时文件与目录。
             self.temp_dir.cleanup();
-            if let Some(slot) = &self.active_permit
-                && let Ok(mut guard) = slot.lock()
-            {
-                let _ = guard.take();
-            }
             Ok(())
         })
     }

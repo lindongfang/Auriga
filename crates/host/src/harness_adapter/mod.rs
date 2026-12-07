@@ -1,30 +1,33 @@
 //! 宿主下行多驱动门面与 `HarnessPort` 统一装配入口（L3）。
 //!
-//! 按「① 门面统一守卫槽位（风控熔断预检 / 并发信号量 / 只读去重）-> ② `DriverTrack` 静态选路
-//! -> ③ `HarnessDriverBackend` 异步执行」三段式流水线组织调度，严禁运行期报错静默跨轨回退。
+//! 基于声明式 [`descriptor::HarnessDescriptor`]、[`DriverTrack`] 静态选路与 [`HarnessDriverBackend`]
+//! 实现纯直通异步调度：不设并发进程数上限门控、不设跨会话熔断锁死、不主动抢占驱逐活跃/闲置会话；
+//! 外部只读列表与预览通过规范路径同键 `Singleflight` 去重合并，标准 ACP 查询结束后立即关闭回收子进程。
 
 pub mod blob_bridge;
+pub mod descriptor;
 pub mod drivers;
-pub mod read_pool;
 pub mod spi;
 pub mod watchdog;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use auriga_contract::{
-    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessCircuitStateWire,
-    HarnessConfigUpdateParams, HarnessDoctorEntry, HarnessRuntimeConfigItem,
-    HostConcurrencyUpdateParams, HostConcurrencyUpdatedResult, ReviewTargetWire,
+    ContractErrorCategory, DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES, DriverTrackWire,
+    HarnessCapabilities, HarnessCircuitReasonWire, HarnessCircuitStateWire,
+    HarnessConfigUpdateParams, HarnessDeploymentAdvisoryWire, HarnessDoctorEntry,
+    HarnessRuntimeConfigItem, HostConcurrencyUpdateParams, HostConcurrencyUpdatedResult,
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth,
-    HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, OpenedHarnessSession,
+    HarnessLaunchSpec, HarnessPort, OpenedHarnessSession,
 };
 use auriga_platform::env::LoginEnvSnapshot;
+use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessRegistry;
 use auriga_transcript::TranscriptStore;
 use tokio_util::sync::CancellationToken;
@@ -32,22 +35,18 @@ use tokio_util::sync::CancellationToken;
 use crate::harness_adapter::blob_bridge::{
     AttachmentAccessGuard, BlobPromptBudget, TranscriptAttachmentGuard,
 };
+use crate::harness_adapter::descriptor::{builtin_descriptors, descriptor_for};
 use crate::harness_adapter::drivers::acp_backend::AcpBackend;
 pub use crate::harness_adapter::drivers::acp_backend::DEFAULT_EXTERNAL_READ_WARMER_TTL;
-use crate::harness_adapter::drivers::codex_app_server_backend::{
-    CodexAppServerBackend, resolve_codex_native_command,
-};
+use crate::harness_adapter::drivers::codex_app_server_backend::CodexAppServerBackend;
 pub use crate::harness_adapter::spi::DriverTrack;
 use crate::harness_adapter::spi::{
-    DriverRuntimeConfig, HarnessDriverBackend, ShortLivedPermitAcquirer,
-    validate_native_session_track_isolation,
+    DriverRuntimeConfig, HarnessDriverBackend, validate_native_session_track_isolation,
 };
 use crate::harness_guardrails::{
-    AGY_MAX_CONCURRENT, AGY_MIN_CONCURRENT, BUILTIN_HARNESS_IDS, ConcurrencyPermit,
-    HarnessCircuitBreaker, HarnessConcurrencyGate, HarnessConcurrencyView, HarnessRuntimeStore,
-    PermitKind, PoolBlockReason, SingleflightGroup, SingleflightRole, await_singleflight_follower,
-    build_runtime_config_item, clamp_global_concurrency_limit, effective_agy_concurrency_cap,
-    evaluate_deployment_advisory, guardrail_notice_for,
+    BUILTIN_HARNESS_IDS, HarnessRuntimeStore, SingleflightGroup, SingleflightRole,
+    await_singleflight_follower, build_runtime_config_item, guardrail_notice_for,
+    validate_global_concurrency_limit,
 };
 use crate::login_env::LoginEnvProvider;
 
@@ -82,7 +81,7 @@ impl HarnessRegistryConfig {
         Self::default()
     }
 
-    /// 从标准环境变量构建默认注册表（支持 `AURIGA_CODEX_APP_SERVER_CMD`、`AURIGA_CODEX_ACP_CMD`、`AURIGA_CODEX_DRIVER`、`AURIGA_PI_ACP_CMD`/`ARGS` 与 `AURIGA_AGY_ACP_CMD`/`ARGS`）。
+    /// 从标准环境变量构建默认注册表（由全部内置 [`HarnessDescriptor`] 统一装配）。
     #[must_use]
     pub fn from_env() -> Self {
         Self::from_lookup(|k| std::env::var(k).ok())
@@ -95,72 +94,8 @@ impl HarnessRegistryConfig {
         F: Fn(&str) -> Option<String>,
     {
         let mut cfg = Self::new();
-        if let Some(cmd) = lookup("AURIGA_CODEX_ACP_CMD") {
-            let trimmed = cmd.trim();
-            if !trimmed.is_empty() {
-                cfg.register(
-                    "codex",
-                    HarnessCommandSpec {
-                        program: PathBuf::from(trimmed),
-                        args: Vec::new(),
-                        env_overrides: BTreeMap::new(),
-                    },
-                );
-            }
-        }
-        if let Some(cmd) = lookup("AURIGA_CODEX_APP_SERVER_CMD") {
-            let trimmed = cmd.trim();
-            if !trimmed.is_empty() {
-                let mut args = parse_env_args(lookup("AURIGA_CODEX_APP_SERVER_ARGS").as_deref());
-                if args.is_empty() {
-                    args = vec![OsString::from("app-server"), OsString::from("--stdio")];
-                }
-                cfg.register_native(
-                    "codex",
-                    HarnessCommandSpec {
-                        program: PathBuf::from(trimmed),
-                        args,
-                        env_overrides: BTreeMap::new(),
-                    },
-                );
-            }
-        }
-        if let Some(driver_mode) = lookup("AURIGA_CODEX_DRIVER")
-            && let Some(track) = parse_codex_driver_track(&driver_mode)
-            && track != DriverTrack::Auto
-        {
-            cfg.set_track_hint("codex", track);
-        }
-        if let Some(cmd) = lookup("AURIGA_PI_ACP_CMD") {
-            let trimmed = cmd.trim();
-            if !trimmed.is_empty() {
-                let args = parse_env_args(lookup("AURIGA_PI_ACP_ARGS").as_deref());
-                cfg.register(
-                    "pi",
-                    HarnessCommandSpec {
-                        program: PathBuf::from(trimmed),
-                        args,
-                        env_overrides: BTreeMap::new(),
-                    },
-                );
-            }
-        }
-        if let Some(cmd) = lookup("AURIGA_AGY_ACP_CMD") {
-            let trimmed = cmd.trim();
-            if !trimmed.is_empty() {
-                let args = match lookup("AURIGA_AGY_ACP_ARGS") {
-                    Some(raw) => parse_env_args(Some(&raw)),
-                    None => vec![OsString::from("acp")],
-                };
-                cfg.register(
-                    "agy",
-                    HarnessCommandSpec {
-                        program: PathBuf::from(trimmed),
-                        args,
-                        env_overrides: BTreeMap::new(),
-                    },
-                );
-            }
+        for desc in builtin_descriptors() {
+            desc.register_from_lookup(&mut cfg, &lookup);
         }
         cfg
     }
@@ -199,16 +134,7 @@ impl HarnessRegistryConfig {
     }
 }
 
-fn parse_codex_driver_track(raw: &str) -> Option<DriverTrack> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "auto" => Some(DriverTrack::Auto),
-        "acp" | "standard-acp" | "codex-acp" => Some(DriverTrack::StandardAcp),
-        "native" | "app-server" | "codex-app-server" => Some(DriverTrack::Native),
-        _ => None,
-    }
-}
-
-fn parse_env_args(raw: Option<&str>) -> Vec<OsString> {
+pub(crate) fn parse_env_args(raw: Option<&str>) -> Vec<OsString> {
     let Some(raw) = raw else {
         return Vec::new();
     };
@@ -224,228 +150,18 @@ fn parse_env_args(raw: Option<&str>) -> Vec<OsString> {
     trimmed.split_whitespace().map(OsString::from).collect()
 }
 
-/// 可选自定义门面风控与熔断扩展策略。
-pub trait HarnessCircuitPolicy: Send + Sync {
-    /// 校验目标 `harness_id` 当前是否允许拉起或继续交互。
-    ///
-    /// # Errors
-    ///
-    /// 处于熔断冷却期时返回对应公开错误分类。
-    fn check_allowed(&self, harness_id: &str) -> Result<(), ContractErrorCategory>;
-}
-
 type ListSingleflightGroup =
     SingleflightGroup<(String, String, Option<String>), ExternalSessionPage>;
 type PreviewSingleflightGroup = SingleflightGroup<(String, String, String), ExternalPreviewResult>;
 type RemoteGatewayProbeFn = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// 控制面闲置热保活会话驱逐回调：参数为 `(target_harness_id, exclude_session_id)`。
-pub type IdleSessionEvictorFn =
-    Arc<dyn Fn(Option<String>, Option<String>) -> BoxFuture<'static, bool> + Send + Sync>;
-
-struct ConcurrencyCoordinator {
-    request_timeout: Duration,
-    acp_backend: RwLock<Arc<AcpBackend>>,
-    codex_backend: RwLock<Arc<CodexAppServerBackend>>,
-    native_backends: Arc<RwLock<HashMap<String, Arc<dyn HarnessDriverBackend>>>>,
-    runtime_store: RwLock<Arc<HarnessRuntimeStore>>,
-    concurrency_gate: Arc<HarnessConcurrencyGate>,
-    circuit_breaker: Arc<HarnessCircuitBreaker>,
-    custom_circuit_policy: RwLock<Option<Arc<dyn HarnessCircuitPolicy>>>,
-    idle_session_evictor: RwLock<Option<IdleSessionEvictorFn>>,
-    default_shutdown_token: RwLock<CancellationToken>,
-    shutdown_override: OnceLock<CancellationToken>,
-}
-
-impl ConcurrencyCoordinator {
-    fn acp_backend(&self) -> Arc<AcpBackend> {
-        Arc::clone(
-            &self
-                .acp_backend
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
-    }
-
-    fn codex_backend(&self) -> Arc<CodexAppServerBackend> {
-        Arc::clone(
-            &self
-                .codex_backend
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
-    }
-
-    fn runtime_store(&self) -> Arc<HarnessRuntimeStore> {
-        Arc::clone(
-            &self
-                .runtime_store
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
-    }
-
-    fn effective_shutdown_token(&self) -> CancellationToken {
-        if let Some(tok) = self.shutdown_override.get() {
-            return tok.clone();
-        }
-        self.default_shutdown_token
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
-    fn check_circuit_allowed(&self, harness_id: &str) -> Result<(), ContractErrorCategory> {
-        if let Some(err) = self.circuit_breaker.open_error(harness_id) {
-            return Err(err);
-        }
-        let policy = self
-            .custom_circuit_policy
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(policy) = policy {
-            policy.check_allowed(harness_id)?;
-        }
-        Ok(())
-    }
-
-    fn global_limit(&self) -> u32 {
-        self.runtime_store().global_max_concurrent_processes()
-    }
-
-    fn update_global_limit(&self, requested: u32) -> Result<u32, ContractErrorCategory> {
-        let store = self.runtime_store();
-        let updated = store.update_global_max_concurrent_processes(requested)?;
-        self.concurrency_gate.set_global_limit(updated);
-        self.concurrency_gate.clear_non_agy_overrides();
-        Ok(updated)
-    }
-
-    async fn evict_one_idle_read_cache(&self, target_harness_id: Option<&str>) -> bool {
-        let acp = self.acp_backend();
-        if acp.evict_one_idle_read_cache(target_harness_id).await {
-            return true;
-        }
-        let codex = self.codex_backend();
-        if codex.evict_one_idle_read_cache(target_harness_id).await {
-            return true;
-        }
-        let extra_natives: Vec<Arc<dyn HarnessDriverBackend>> = self
-            .native_backends
-            .read()
-            .map(|guard| {
-                guard
-                    .iter()
-                    .filter(|(k, _)| k.as_str() != "codex")
-                    .map(|(_, b)| Arc::clone(b))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for backend in extra_natives {
-            if backend.evict_one_idle_read_cache(target_harness_id).await {
-                return true;
-            }
-        }
-        false
-    }
-
-    async fn evict_one_idle_warm_session(
-        &self,
-        target_harness_id: Option<&str>,
-        exclude_session_id: Option<&str>,
-    ) -> bool {
-        let evictor = self
-            .idle_session_evictor
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let Some(evictor) = evictor else {
-            return false;
-        };
-        evictor(
-            target_harness_id.map(str::to_owned),
-            exclude_session_id.map(str::to_owned),
-        )
-        .await
-    }
-
-    async fn try_evict_for_block_reason(
-        &self,
-        harness_id: &str,
-        reason: PoolBlockReason,
-        exclude_root_session_id: Option<&str>,
-    ) -> bool {
-        match reason {
-            PoolBlockReason::HarnessCapReached => {
-                if self.evict_one_idle_read_cache(Some(harness_id)).await {
-                    return true;
-                }
-                self.evict_one_idle_warm_session(Some(harness_id), exclude_root_session_id)
-                    .await
-            }
-            PoolBlockReason::GlobalCapReached => {
-                // 优先级 0：优先驱逐闲置只读连接（先同驱动、后任意驱动）
-                if self.evict_one_idle_read_cache(Some(harness_id)).await {
-                    return true;
-                }
-                if self.evict_one_idle_read_cache(None).await {
-                    return true;
-                }
-                // 优先级 1 & 2：驱逐控制面闲置热会话（先同驱动、后任意驱动；内部按 PrewarmOnly > PromptActive LRU 排序）
-                if self
-                    .evict_one_idle_warm_session(Some(harness_id), exclude_root_session_id)
-                    .await
-                {
-                    return true;
-                }
-                self.evict_one_idle_warm_session(None, exclude_root_session_id)
-                    .await
-            }
-        }
-    }
-
-    async fn acquire_permit_with_eviction(
-        &self,
-        harness_id: &str,
-        kind: &PermitKind,
-        exclude_root_session_id: Option<&str>,
-    ) -> Result<ConcurrencyPermit, ContractErrorCategory> {
-        self.check_circuit_allowed(harness_id)?;
-        let entry = self.runtime_store().get_or_default(harness_id);
-        if !entry.enabled {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
-        let shutdown = self.effective_shutdown_token();
-        let deadline =
-            tokio::time::Instant::now() + self.request_timeout.max(Duration::from_millis(1));
-        loop {
-            if shutdown.is_cancelled() {
-                return Err(ContractErrorCategory::InternalUnavailable);
-            }
-            let notified = self.concurrency_gate.notified();
-            match self.concurrency_gate.try_acquire(harness_id, kind) {
-                Ok(permit) => return Ok(permit),
-                Err(block_reason) => {
-                    if self
-                        .try_evict_for_block_reason(
-                            harness_id,
-                            block_reason,
-                            exclude_root_session_id,
-                        )
-                        .await
-                    {
-                        continue;
-                    }
-                }
-            }
-            tokio::select! {
-                biased;
-                () = shutdown.cancelled() => return Err(ContractErrorCategory::InternalUnavailable),
-                () = tokio::time::sleep_until(deadline) => return Err(ContractErrorCategory::InternalUnavailable),
-                () = notified => {}
-            }
-        }
+fn canonicalize_workspace_key(workspace_path: &str) -> String {
+    let trimmed = workspace_path.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        canonicalize_workspace_path(Path::new(trimmed))
+            .map_or_else(|_| trimmed.to_owned(), |p| p.to_string_lossy().into_owned())
     }
 }
 
@@ -464,9 +180,16 @@ pub struct HostHarnessAdapter {
     track_overrides: RwLock<HashMap<String, DriverTrack>>,
     default_track: DriverTrack,
     explicit_native_backends: RwLock<HashSet<String>>,
-    coordinator: Arc<ConcurrencyCoordinator>,
+    acp_backend: Arc<AcpBackend>,
+    codex_backend: RwLock<Arc<CodexAppServerBackend>>,
+    native_backends: Arc<RwLock<HashMap<String, Arc<dyn HarnessDriverBackend>>>>,
+    runtime_store: RwLock<Arc<HarnessRuntimeStore>>,
+    default_shutdown_token: RwLock<CancellationToken>,
+    shutdown_override: OnceLock<CancellationToken>,
+    external_read_warmer_ttl: RwLock<Duration>,
     list_singleflight: Arc<ListSingleflightGroup>,
     preview_singleflight: Arc<PreviewSingleflightGroup>,
+    #[allow(dead_code)]
     remote_gateway_probe: RwLock<RemoteGatewayProbeFn>,
 }
 
@@ -515,20 +238,6 @@ impl HostHarnessAdapter {
             "codex".to_owned(),
             Arc::clone(&codex_backend) as Arc<dyn HarnessDriverBackend>,
         );
-        let native_backends = Arc::new(RwLock::new(default_natives));
-        let coordinator = Arc::new(ConcurrencyCoordinator {
-            request_timeout,
-            acp_backend: RwLock::new(acp_backend),
-            codex_backend: RwLock::new(codex_backend),
-            native_backends,
-            runtime_store: RwLock::new(Arc::new(HarnessRuntimeStore::in_memory())),
-            concurrency_gate: Arc::new(HarnessConcurrencyGate::new()),
-            circuit_breaker: Arc::new(HarnessCircuitBreaker::new()),
-            custom_circuit_policy: RwLock::new(None),
-            idle_session_evictor: RwLock::new(None),
-            default_shutdown_token: RwLock::new(CancellationToken::new()),
-            shutdown_override: OnceLock::new(),
-        });
         Self {
             registry,
             commands,
@@ -543,63 +252,41 @@ impl HostHarnessAdapter {
             track_overrides: RwLock::new(HashMap::new()),
             default_track: DriverTrack::Auto,
             explicit_native_backends: RwLock::new(HashSet::new()),
-            coordinator,
+            acp_backend,
+            codex_backend: RwLock::new(codex_backend),
+            native_backends: Arc::new(RwLock::new(default_natives)),
+            runtime_store: RwLock::new(Arc::new(HarnessRuntimeStore::in_memory())),
+            default_shutdown_token: RwLock::new(CancellationToken::new()),
+            shutdown_override: OnceLock::new(),
+            external_read_warmer_ttl: RwLock::new(DEFAULT_EXTERNAL_READ_WARMER_TTL),
             list_singleflight: Arc::new(SingleflightGroup::new()),
             preview_singleflight: Arc::new(SingleflightGroup::new()),
             remote_gateway_probe: RwLock::new(Arc::new(|| false)),
         }
     }
 
-    /// 绑定宿主 `data_dir` 加载 `harness-config.json`（仅存非敏感路径与节点并发上限）。
+    /// 绑定宿主 `data_dir` 加载 `harness-config.json`（仅存 `{ enabled, customProgram }`）。
     #[must_use]
     pub fn with_data_dir(self, data_dir: &Path) -> Self {
         let store = Arc::new(HarnessRuntimeStore::load_for_data_dir(data_dir));
-        self.coordinator
-            .concurrency_gate
-            .set_global_limit(store.global_max_concurrent_processes());
-        for id in store.ordered_harness_ids() {
-            if let Some(explicit) = store.explicit_limit(&id) {
-                self.coordinator
-                    .concurrency_gate
-                    .set_harness_override(&id, Some(explicit));
-            }
-        }
         *self
-            .coordinator
             .runtime_store
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = store;
         self
     }
 
-    /// 注入宿主停机取消令牌，使排队等待许可与只读探测随五步停机同步取消。
+    /// 注入宿主停机取消令牌，使排队等待与只读探测随五步停机同步取消。
     #[must_use]
     pub fn with_shutdown_token(self, token: CancellationToken) -> Self {
         *self
-            .coordinator
             .default_shutdown_token
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = token;
         self
     }
 
-    /// 注入控制面闲置热保活会话驱逐回调（用于流式测试及宿主直接装配）。
-    #[must_use]
-    pub fn with_idle_session_evictor(self, evictor: IdleSessionEvictorFn) -> Self {
-        self.bind_idle_session_evictor(evictor);
-        self
-    }
-
-    /// 在控制面装配完成后绑定控制面闲置热保活会话驱逐回调（弱引用解耦，零循环引用）。
-    pub fn bind_idle_session_evictor(&self, evictor: IdleSessionEvictorFn) {
-        *self
-            .coordinator
-            .idle_session_evictor
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(evictor);
-    }
-
-    /// 注入宿主远程网关实时开启状态探针，供部署合规建议动态计算使用。
+    /// 注入宿主远程网关实时开启状态探针（保留接口向后兼容）。
     #[must_use]
     pub fn with_remote_gateway_probe(self, probe: RemoteGatewayProbeFn) -> Self {
         let mut guard = self
@@ -617,7 +304,7 @@ impl HostHarnessAdapter {
         shutdown_token: CancellationToken,
         remote_gateway_probe: RemoteGatewayProbeFn,
     ) {
-        let _ = self.coordinator.shutdown_override.set(shutdown_token);
+        let _ = self.shutdown_override.set(shutdown_token);
         let mut guard = self
             .remote_gateway_probe
             .write()
@@ -625,19 +312,32 @@ impl HostHarnessAdapter {
         *guard = remote_gateway_probe;
     }
 
-    fn effective_shutdown_token(&self) -> CancellationToken {
-        self.coordinator.effective_shutdown_token()
+    fn runtime_store(&self) -> Arc<HarnessRuntimeStore> {
+        Arc::clone(
+            &self
+                .runtime_store
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
-    fn is_remote_gateway_enabled(&self) -> bool {
-        let probe = {
-            let guard = self
-                .remote_gateway_probe
+    fn codex_backend(&self) -> Arc<CodexAppServerBackend> {
+        Arc::clone(
+            &self
+                .codex_backend
                 .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Arc::clone(&*guard)
-        };
-        probe()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    fn effective_shutdown_token(&self) -> CancellationToken {
+        if let Some(tok) = self.shutdown_override.get() {
+            return tok.clone();
+        }
+        self.default_shutdown_token
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// 查询当前回合流式空闲超时配置。
@@ -684,23 +384,18 @@ impl HostHarnessAdapter {
         self
     }
 
-    /// 配置外部原生会话短 TTL 只读连接池回收超时（`Duration::ZERO` 表示禁用缓存）。
+    /// 配置 Codex 原生后端短 TTL 只读连接池回收超时（`AcpBackend` 已收口为即用即关，不缓存）。
     #[must_use]
     pub fn with_external_read_warmer_ttl(self, ttl: Duration) -> Self {
-        let new_acp = Arc::new(
-            AcpBackend::new(Arc::clone(&self.commands)).with_external_read_warmer_ttl(ttl),
-        );
+        *self
+            .external_read_warmer_ttl
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ttl;
         let new_codex = Arc::new(
             CodexAppServerBackend::new(Arc::clone(&self.commands))
                 .with_external_read_warmer_ttl(ttl),
         );
         *self
-            .coordinator
-            .acp_backend
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = new_acp;
-        *self
-            .coordinator
             .codex_backend
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::clone(&new_codex);
@@ -708,7 +403,7 @@ impl HostHarnessAdapter {
             .explicit_native_backends
             .read()
             .is_ok_and(|g| g.contains("codex"));
-        if !has_explicit_codex && let Ok(mut guard) = self.coordinator.native_backends.write() {
+        if !has_explicit_codex && let Ok(mut guard) = self.native_backends.write() {
             guard.insert(
                 "codex".to_owned(),
                 new_codex as Arc<dyn HarnessDriverBackend>,
@@ -720,13 +415,15 @@ impl HostHarnessAdapter {
     /// 返回当前外部只读连接池配置的 TTL。
     #[must_use]
     pub fn external_read_warmer_ttl(&self) -> Duration {
-        self.coordinator.acp_backend().external_read_warmer_ttl()
+        *self
+            .external_read_warmer_ttl
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// 同步取消外部只读连接池后台回收任务（供宿主未显式 `shutdown` 直接 `Drop` 时兜底调用）。
+    /// 同步取消 Codex 只读连接池后台回收任务（供宿主未显式 `shutdown` 直接 `Drop` 时兜底调用）。
     pub fn cancel_read_warmer_now(&self) {
-        self.coordinator.acp_backend().cancel_read_warmer_now();
-        self.coordinator.codex_backend().cancel_read_warmer_now();
+        self.codex_backend().cancel_read_warmer_now();
     }
 
     /// 注入宿主本地 `Blob` 持久化目录（用于已转正附件块的只读加载与分级透传）。
@@ -781,42 +478,9 @@ impl HostHarnessAdapter {
         if let Ok(mut guard) = self.explicit_native_backends.write() {
             guard.insert(harness_id.clone());
         }
-        if let Ok(mut guard) = self.coordinator.native_backends.write() {
+        if let Ok(mut guard) = self.native_backends.write() {
             guard.insert(harness_id, backend);
         }
-    }
-
-    /// 为指定 `harness_id` 配置并发连接信号量上限（`agy` 自动钳制在 `1..=3`）。
-    pub fn set_concurrency_limit(&self, harness_id: impl Into<String>, max_concurrent: usize) {
-        let hid = harness_id.into();
-        let clamped = u32::try_from(max_concurrent).unwrap_or(u32::MAX);
-        let store = self.coordinator.runtime_store();
-        let entry = HarnessConfigUpdateParams {
-            harness_id: hid.clone(),
-            enabled: store.get_or_default(&hid).enabled,
-            custom_program: store.get_or_default(&hid).custom_program,
-            max_concurrent_processes: Some(clamped.max(1)),
-        };
-        if let Ok(updated) = store.update(&entry) {
-            self.coordinator
-                .concurrency_gate
-                .set_harness_override(&hid, Some(updated.max_concurrent_processes));
-        } else {
-            self.coordinator
-                .concurrency_gate
-                .set_harness_override(&hid, Some(clamped.max(1)));
-        }
-    }
-
-    /// 注入可选自定义门面熔断扩展策略。
-    #[must_use]
-    pub fn with_circuit_policy(self, policy: Arc<dyn HarnessCircuitPolicy>) -> Self {
-        *self
-            .coordinator
-            .custom_circuit_policy
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(policy);
-        self
     }
 
     /// 返回关联的受管进程树注册表。
@@ -825,67 +489,30 @@ impl HostHarnessAdapter {
         &self.registry
     }
 
-    /// 返回指定 `harness_id` 当前在途占用的并发许可数。
-    #[must_use]
-    pub fn active_process_count(&self, harness_id: &str) -> u32 {
-        self.coordinator.concurrency_gate.active_count(harness_id)
-    }
-
-    /// 返回全节点当前占用的总并发许可数（含活跃根会话、短期及缓存进程）。
-    #[must_use]
-    pub fn total_active_process_count(&self) -> u32 {
-        self.coordinator.concurrency_gate.total_active_count()
-    }
-
-    /// 返回全节点当前活跃根主会话树计数（`activeRootProcesses`）。
-    #[must_use]
-    pub fn active_root_process_count(&self) -> u32 {
-        self.coordinator.concurrency_gate.active_root_count()
-    }
-
-    /// 返回全节点当前驻留只读连接池的 `WarmCache` 进程计数。
-    #[must_use]
-    pub fn warm_cache_process_count(&self) -> u32 {
-        self.coordinator.concurrency_gate.warm_cache_count()
-    }
-
-    /// 返回风控熔断器只读共享引用。
-    #[must_use]
-    pub fn circuit_breaker(&self) -> &Arc<HarnessCircuitBreaker> {
-        &self.coordinator.circuit_breaker
-    }
-
-    /// 动态更新指定 Harness 标准 ACP 命令配置（仅用于测试或运行时热更新配置），并立即失效对应只读池旧连接。
+    /// 动态更新指定 Harness 标准 ACP 命令配置（仅用于测试或运行时热更新配置）。
     pub fn set_command(&self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
         let harness_id = harness_id.into();
         if let Ok(mut guard) = self.commands.write() {
             guard.register(harness_id.clone(), spec);
         }
-        self.coordinator
-            .acp_backend()
-            .bump_harness_generation(&harness_id);
-        self.coordinator
-            .codex_backend()
-            .bump_harness_generation(&harness_id);
+        self.acp_backend.bump_harness_generation(&harness_id);
+        self.codex_backend().bump_harness_generation(&harness_id);
     }
 
-    /// 动态更新指定 Harness 原生控制面命令配置，并立即失效对应只读池旧连接。
+    /// 动态更新指定 Harness 原生控制面命令配置。
     pub fn set_native_command(&self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
         let harness_id = harness_id.into();
         if let Ok(mut guard) = self.commands.write() {
             guard.register_native(harness_id.clone(), spec);
         }
-        self.coordinator
-            .codex_backend()
-            .bump_harness_generation(&harness_id);
+        self.codex_backend().bump_harness_generation(&harness_id);
     }
 
     /// 宿主停机 Step 3 钩子：排空所有已注册后端缓存与资源。
     pub async fn shutdown(&self) {
-        self.coordinator.acp_backend().shutdown().await;
-        self.coordinator.codex_backend().shutdown().await;
+        self.acp_backend.shutdown().await;
+        self.codex_backend().shutdown().await;
         let native_list: Vec<Arc<dyn HarnessDriverBackend>> = self
-            .coordinator
             .native_backends
             .read()
             .map(|guard| guard.values().cloned().collect())
@@ -896,15 +523,6 @@ impl HostHarnessAdapter {
     }
 
     fn runtime_config(&self) -> DriverRuntimeConfig {
-        let coord = Arc::clone(&self.coordinator);
-        let acquirer: ShortLivedPermitAcquirer = Arc::new(move |harness_id| {
-            let coord = Arc::clone(&coord);
-            Box::pin(async move {
-                coord
-                    .acquire_permit_with_eviction(&harness_id, &PermitKind::ShortLived, None)
-                    .await
-            })
-        });
         DriverRuntimeConfig {
             registry: Arc::clone(&self.registry),
             login_env: Arc::clone(&self.login_env),
@@ -915,55 +533,32 @@ impl HostHarnessAdapter {
             blobs_dir: self.blobs_dir.clone(),
             attachment_guard: self.attachment_guard.clone(),
             attachment_budget: self.attachment_budget,
-            runtime_store: self.coordinator.runtime_store(),
-            circuit_breaker: Arc::clone(&self.coordinator.circuit_breaker),
+            runtime_store: self.runtime_store(),
             shutdown_token: self.effective_shutdown_token(),
-            active_permit: None,
-            short_lived_permit_acquirer: Some(acquirer),
         }
     }
 
-    fn check_circuit_allowed(&self, harness_id: &str) -> Result<(), ContractErrorCategory> {
-        self.coordinator.check_circuit_allowed(harness_id)
+    fn ensure_enabled(&self, harness_id: &str) -> Result<(), ContractErrorCategory> {
+        if !self.runtime_store().get_or_default(harness_id).enabled {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
+        Ok(())
     }
 
-    async fn acquire_launch_permit(
-        &self,
-        harness_id: &str,
-        kind: &PermitKind,
-        exclude_root_session_id: Option<&str>,
-    ) -> Result<ConcurrencyPermit, ContractErrorCategory> {
-        self.coordinator
-            .acquire_permit_with_eviction(harness_id, kind, exclude_root_session_id)
-            .await
-    }
-
-    /// 采集所有已知 Harness 的运行配置、自动探测路径与熔断状态列表（零子进程拉起）。
+    /// 采集所有已知 Harness 的运行配置、自动探测路径与能力视图（零子进程拉起）。
     pub async fn snapshot_runtime_configs(&self) -> Vec<HarnessRuntimeConfigItem> {
         let env_snap = self.login_env.get_or_capture().await;
-        let remote_enabled = self.is_remote_gateway_enabled();
-        let store = self.coordinator.runtime_store();
-        let global_limit = store.global_max_concurrent_processes();
+        let store = self.runtime_store();
         let ids = store.ordered_harness_ids();
         let mut items = Vec::with_capacity(ids.len());
         for id in ids {
             let entry = store.get_or_default(&id);
-            let explicit_limit = store.explicit_limit(&id);
             let detected = self.detect_program_for_inspect(&id, &env_snap).await;
-            let circuit = self.coordinator.circuit_breaker.snapshot(&id);
-            let advisory = evaluate_deployment_advisory(&id, remote_enabled, env_snap.as_env_map());
             let capabilities = self.inspect_capabilities(&id).await;
             items.push(build_runtime_config_item(
                 &id,
                 &entry,
-                HarnessConcurrencyView {
-                    explicit_limit,
-                    global_limit,
-                    active_processes: self.coordinator.concurrency_gate.active_count(&id),
-                },
                 detected,
-                circuit,
-                advisory,
                 capabilities,
             ));
         }
@@ -973,45 +568,25 @@ impl HostHarnessAdapter {
     /// 采集用于 `HostDoctor` / `auri doctor` 的脱敏 Harness 诊断条目（可选执行有界 `--probe-acp` 握手）。
     pub async fn inspect_harness_doctor_entries(&self, probe_acp: bool) -> Vec<HarnessDoctorEntry> {
         let env_snap = self.login_env.get_or_capture().await;
-        let remote_enabled = self.is_remote_gateway_enabled();
-        let store = self.coordinator.runtime_store();
-        let global_limit = clamp_global_concurrency_limit(store.global_max_concurrent_processes());
+        let store = self.runtime_store();
         let ids = BUILTIN_HARNESS_IDS;
         let mut out = Vec::with_capacity(ids.len());
         for &id in ids {
             let entry = store.get_or_default(id);
-            let explicit = store.explicit_limit(id);
             let (binary_found, binary_path) = self.resolve_binary_for_doctor(id, &env_snap).await;
-            let mut circuit = self.coordinator.circuit_breaker.snapshot(id);
             let mut acp_probe_ok = None;
             let mut version_summary = None;
 
-            if probe_acp {
-                if circuit.state == HarnessCircuitStateWire::Open {
+            if probe_acp && entry.enabled && binary_found {
+                if let Ok(ver) = self.probe_single_acp_handshake(id).await {
+                    acp_probe_ok = Some(true);
+                    version_summary = ver;
+                } else {
                     acp_probe_ok = Some(false);
-                } else if entry.enabled && binary_found {
-                    if let Ok(ver) = self.probe_single_acp_handshake(id).await {
-                        acp_probe_ok = Some(true);
-                        version_summary = ver;
-                    } else {
-                        acp_probe_ok = Some(false);
-                        circuit = self.coordinator.circuit_breaker.snapshot(id);
-                    }
                 }
             }
 
-            let advisory = evaluate_deployment_advisory(id, remote_enabled, env_snap.as_env_map());
-            let guardrail_notice =
-                guardrail_notice_for(id, advisory, circuit.state, circuit.reason);
             let capabilities = self.inspect_capabilities(id).await;
-            let effective_max = if id == "agy" {
-                explicit
-                    .unwrap_or(entry.max_concurrent_processes)
-                    .clamp(AGY_MIN_CONCURRENT, AGY_MAX_CONCURRENT)
-                    .min(effective_agy_concurrency_cap(global_limit))
-            } else {
-                explicit.unwrap_or(global_limit)
-            };
             out.push(HarnessDoctorEntry {
                 harness_id: id.to_owned(),
                 enabled: entry.enabled,
@@ -1019,24 +594,24 @@ impl HostHarnessAdapter {
                 binary_path,
                 acp_probe_ok,
                 version_summary,
-                max_concurrent_processes: effective_max,
-                active_processes: self.coordinator.concurrency_gate.active_count(id),
-                circuit_state: circuit.state,
-                circuit_reason: circuit.reason,
-                circuit_opened_at_ms: circuit.opened_at_ms,
-                deployment_advisory: advisory,
-                guardrail_notice,
+                max_concurrent_processes: DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES,
+                active_processes: 0,
+                circuit_state: HarnessCircuitStateWire::Closed,
+                circuit_reason: HarnessCircuitReasonWire::None,
+                circuit_opened_at_ms: None,
+                deployment_advisory: HarnessDeploymentAdvisoryWire::LocalSingleTenant,
+                guardrail_notice: guardrail_notice_for(id),
                 capabilities,
             });
         }
         out
     }
 
-    /// 对指定 Harness 执行单次受控 ACP `initialize` 握手探针并返回脱敏版本摘要（供 `auri doctor --probe-acp` 使用）。
+    /// 对指定 Harness 执行单次受控 `initialize` 握手探针并返回脱敏版本摘要（供 `auri doctor --probe-acp` 使用）。
     ///
     /// # Errors
     ///
-    /// 并发门控超时、二进制配置无效或对端返回协议/风控错误时返回 [`ContractErrorCategory`]。
+    /// 停机取消、二进制配置无效或对端返回协议/风控错误时返回 [`ContractErrorCategory`]。
     pub async fn probe_single_acp_handshake_for_doctor(
         &self,
         harness_id: &str,
@@ -1048,27 +623,24 @@ impl HostHarnessAdapter {
         &self,
         harness_id: &str,
     ) -> Result<Option<String>, ContractErrorCategory> {
+        if self.effective_shutdown_token().is_cancelled() {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+        self.ensure_enabled(harness_id)?;
         let track = self.resolve_selected_track(harness_id).await;
-        let permit = self
-            .acquire_launch_permit(harness_id, &PermitKind::ShortLived, None)
-            .await?;
         let runtime = self.runtime_config();
-        let outcome = match track {
+        match track {
             DriverTrack::Native => {
-                self.coordinator
-                    .codex_backend()
+                self.codex_backend()
                     .probe_single_initialize_handshake(harness_id, &runtime)
                     .await
             }
             DriverTrack::StandardAcp | DriverTrack::Auto => {
-                self.coordinator
-                    .acp_backend()
+                self.acp_backend
                     .probe_single_acp_handshake(harness_id, &runtime)
                     .await
             }
-        };
-        drop(permit);
-        outcome
+        }
     }
 
     async fn resolve_selected_track(&self, harness_id: &str) -> DriverTrack {
@@ -1084,19 +656,14 @@ impl HostHarnessAdapter {
         harness_id: &str,
         env_snap: &LoginEnvSnapshot,
     ) -> Option<String> {
-        let spec = match self.resolve_selected_track(harness_id).await {
-            DriverTrack::Native => self
-                .coordinator
-                .codex_backend()
-                .detect_native_spec(harness_id, env_snap)
-                .ok()
-                .flatten(),
-            DriverTrack::StandardAcp | DriverTrack::Auto => self
-                .coordinator
-                .acp_backend()
-                .detect_registered_or_path_spec(harness_id, env_snap)
-                .ok()
-                .flatten(),
+        let track = self.resolve_selected_track(harness_id).await;
+        let desc = descriptor_for(harness_id);
+        let guard = self.commands.read().ok()?;
+        let spec = match track {
+            DriverTrack::Native => desc.detect_native_command(&guard, env_snap).ok().flatten(),
+            DriverTrack::StandardAcp | DriverTrack::Auto => {
+                desc.detect_acp_command(&guard, env_snap).ok().flatten()
+            }
         };
         spec.map(|cmd| cmd.program.to_string_lossy().into_owned())
     }
@@ -1106,16 +673,17 @@ impl HostHarnessAdapter {
         harness_id: &str,
         env_snap: &LoginEnvSnapshot,
     ) -> (bool, Option<String>) {
-        let store = self.coordinator.runtime_store();
-        let resolved = match self.resolve_selected_track(harness_id).await {
-            DriverTrack::Native => self
-                .coordinator
-                .codex_backend()
-                .resolve_native_command_spec(harness_id, env_snap, &store),
-            DriverTrack::StandardAcp | DriverTrack::Auto => self
-                .coordinator
-                .acp_backend()
-                .resolve_command_spec(harness_id, env_snap, &store),
+        let store = self.runtime_store();
+        let track = self.resolve_selected_track(harness_id).await;
+        let desc = descriptor_for(harness_id);
+        let Ok(guard) = self.commands.read() else {
+            return (false, None);
+        };
+        let resolved = match track {
+            DriverTrack::Native => desc.resolve_native_command(&guard, env_snap, &store),
+            DriverTrack::StandardAcp | DriverTrack::Auto => {
+                desc.resolve_acp_command(&guard, env_snap, &store)
+            }
         };
         match resolved {
             Ok(cmd) => (true, Some(cmd.program.to_string_lossy().into_owned())),
@@ -1159,7 +727,6 @@ impl HostHarnessAdapter {
     ) -> Result<Arc<dyn HarnessDriverBackend>, ContractErrorCategory> {
         let track = self.resolve_track(harness_id);
         let native = self
-            .coordinator
             .native_backends
             .read()
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
@@ -1171,7 +738,7 @@ impl HostHarnessAdapter {
             .is_ok_and(|guard| guard.contains(harness_id));
         match track {
             DriverTrack::StandardAcp => {
-                Ok(self.coordinator.acp_backend() as Arc<dyn HarnessDriverBackend>)
+                Ok(Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>)
             }
             DriverTrack::Native => native.ok_or(ContractErrorCategory::CapabilityUnsupported),
             DriverTrack::Auto => {
@@ -1179,7 +746,7 @@ impl HostHarnessAdapter {
                     return Ok(backend);
                 }
                 let Some(native_backend) = native else {
-                    return Ok(self.coordinator.acp_backend() as Arc<dyn HarnessDriverBackend>);
+                    return Ok(Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>);
                 };
                 let (has_native_cmd, has_acp_cmd) = {
                     let guard = self
@@ -1195,7 +762,7 @@ impl HostHarnessAdapter {
                     return Ok(native_backend);
                 }
                 if has_acp_cmd {
-                    return Ok(self.coordinator.acp_backend() as Arc<dyn HarnessDriverBackend>);
+                    return Ok(Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>);
                 }
                 let env_snap = self.login_env.get_or_capture().await;
                 let probe_hit = {
@@ -1203,12 +770,16 @@ impl HostHarnessAdapter {
                         .commands
                         .read()
                         .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-                    resolve_codex_native_command(&guard, harness_id, &env_snap).is_some()
+                    descriptor_for(harness_id)
+                        .detect_native_command(&guard, &env_snap)
+                        .ok()
+                        .flatten()
+                        .is_some()
                 };
                 if probe_hit {
                     Ok(native_backend)
                 } else {
-                    Ok(self.coordinator.acp_backend() as Arc<dyn HarnessDriverBackend>)
+                    Ok(Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>)
                 }
             }
         }
@@ -1220,13 +791,11 @@ impl HarnessPort for HostHarnessAdapter {
         &self,
         connection_id: &str,
     ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-        self.coordinator
-            .acp_backend()
-            .connection_health(connection_id)
+        self.acp_backend.connection_health(connection_id)
     }
 
-    fn circuit_open_error(&self, harness_id: &str) -> Option<ContractErrorCategory> {
-        self.coordinator.circuit_breaker.open_error(harness_id)
+    fn circuit_open_error(&self, _harness_id: &str) -> Option<ContractErrorCategory> {
+        None
     }
 
     fn list_harness_configs(
@@ -1240,50 +809,25 @@ impl HarnessPort for HostHarnessAdapter {
         params: HarnessConfigUpdateParams,
     ) -> BoxFuture<'_, Result<HarnessRuntimeConfigItem, ContractErrorCategory>> {
         Box::pin(async move {
-            let store = self.coordinator.runtime_store();
+            let store = self.runtime_store();
             let entry = store.update(&params)?;
             let hid = params.harness_id.trim().to_owned();
-            if params.max_concurrent_processes.is_some() {
-                self.coordinator
-                    .concurrency_gate
-                    .set_harness_override(&hid, Some(entry.max_concurrent_processes));
-            }
-            self.coordinator.acp_backend().bump_harness_generation(&hid);
-            self.coordinator
-                .codex_backend()
-                .bump_harness_generation(&hid);
+            self.acp_backend.bump_harness_generation(&hid);
+            self.codex_backend().bump_harness_generation(&hid);
             let env_snap = self.login_env.get_or_capture().await;
             let detected = self.detect_program_for_inspect(&hid, &env_snap).await;
-            let circuit = self.coordinator.circuit_breaker.snapshot(&hid);
-            let advisory = evaluate_deployment_advisory(
-                &hid,
-                self.is_remote_gateway_enabled(),
-                env_snap.as_env_map(),
-            );
             let capabilities = self.inspect_capabilities(&hid).await;
             Ok(build_runtime_config_item(
                 &hid,
                 &entry,
-                HarnessConcurrencyView {
-                    explicit_limit: store.explicit_limit(&hid),
-                    global_limit: store.global_max_concurrent_processes(),
-                    active_processes: self.coordinator.concurrency_gate.active_count(&hid),
-                },
                 detected,
-                circuit,
-                advisory,
                 capabilities,
             ))
         })
     }
 
     fn host_concurrency_status(&self) -> BoxFuture<'_, (u32, u32)> {
-        Box::pin(async move {
-            (
-                self.coordinator.global_limit(),
-                self.coordinator.concurrency_gate.active_root_count(),
-            )
-        })
+        Box::pin(async { (DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES, 0) })
     }
 
     fn update_host_concurrency(
@@ -1291,12 +835,10 @@ impl HarnessPort for HostHarnessAdapter {
         params: HostConcurrencyUpdateParams,
     ) -> BoxFuture<'_, Result<HostConcurrencyUpdatedResult, ContractErrorCategory>> {
         Box::pin(async move {
-            let updated = self
-                .coordinator
-                .update_global_limit(params.global_max_concurrent_processes)?;
+            let valid = validate_global_concurrency_limit(params.global_max_concurrent_processes)?;
             Ok(HostConcurrencyUpdatedResult {
-                global_max_concurrent_processes: updated,
-                active_root_processes: self.coordinator.concurrency_gate.active_root_count(),
+                global_max_concurrent_processes: valid,
+                active_root_processes: 0,
             })
         })
     }
@@ -1310,28 +852,15 @@ impl HarnessPort for HostHarnessAdapter {
             if hid.is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
-            let circuit = self.coordinator.circuit_breaker.reset(hid);
-            let store = self.coordinator.runtime_store();
+            let store = self.runtime_store();
             let entry = store.get_or_default(hid);
             let env_snap = self.login_env.get_or_capture().await;
             let detected = self.detect_program_for_inspect(hid, &env_snap).await;
-            let advisory = evaluate_deployment_advisory(
-                hid,
-                self.is_remote_gateway_enabled(),
-                env_snap.as_env_map(),
-            );
             let capabilities = self.inspect_capabilities(hid).await;
             Ok(build_runtime_config_item(
                 hid,
                 &entry,
-                HarnessConcurrencyView {
-                    explicit_limit: store.explicit_limit(hid),
-                    global_limit: store.global_max_concurrent_processes(),
-                    active_processes: self.coordinator.concurrency_gate.active_count(hid),
-                },
                 detected,
-                circuit,
-                advisory,
                 capabilities,
             ))
         })
@@ -1342,18 +871,13 @@ impl HarnessPort for HostHarnessAdapter {
         spec: HarnessLaunchSpec,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         Box::pin(async move {
+            if self.effective_shutdown_token().is_cancelled() {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            self.ensure_enabled(&spec.harness_id)?;
             let backend = self.select_backend(&spec.harness_id).await?;
-            let kind = PermitKind::RootSession {
-                root_session_id: spec.root_session_id.clone(),
-            };
-            let permit = self
-                .acquire_launch_permit(&spec.harness_id, &kind, spec.root_session_id.as_deref())
-                .await?;
-            let permit_slot = Arc::new(Mutex::new(Some(permit)));
-            let mut runtime = self.runtime_config();
-            runtime.active_permit = Some(Arc::clone(&permit_slot));
-            let opened = backend.start_session(spec, runtime).await?;
-            Ok(bind_session_permit(opened, permit_slot))
+            let runtime = self.runtime_config();
+            backend.start_session(spec, runtime).await
         })
     }
 
@@ -1363,21 +887,16 @@ impl HarnessPort for HostHarnessAdapter {
         native_session_id: String,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         Box::pin(async move {
+            if self.effective_shutdown_token().is_cancelled() {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            self.ensure_enabled(&spec.harness_id)?;
             let backend = self.select_backend(&spec.harness_id).await?;
             validate_native_session_track_isolation(backend.track(), &native_session_id)?;
-            let kind = PermitKind::RootSession {
-                root_session_id: spec.root_session_id.clone(),
-            };
-            let permit = self
-                .acquire_launch_permit(&spec.harness_id, &kind, spec.root_session_id.as_deref())
-                .await?;
-            let permit_slot = Arc::new(Mutex::new(Some(permit)));
-            let mut runtime = self.runtime_config();
-            runtime.active_permit = Some(Arc::clone(&permit_slot));
-            let opened = backend
+            let runtime = self.runtime_config();
+            backend
                 .resume_session(spec, native_session_id, runtime)
-                .await?;
-            Ok(bind_session_permit(opened, permit_slot))
+                .await
         })
     }
 
@@ -1387,20 +906,12 @@ impl HarnessPort for HostHarnessAdapter {
         cursor: Option<String>,
     ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
         Box::pin(async move {
-            self.check_circuit_allowed(&spec.harness_id)?;
-            if !self
-                .coordinator
-                .runtime_store()
-                .get_or_default(&spec.harness_id)
-                .enabled
-            {
-                return Err(ContractErrorCategory::CapabilityUnsupported);
+            if self.effective_shutdown_token().is_cancelled() {
+                return Err(ContractErrorCategory::InternalUnavailable);
             }
-            let key = (
-                spec.harness_id.clone(),
-                spec.workspace_path.clone(),
-                cursor.clone(),
-            );
+            self.ensure_enabled(&spec.harness_id)?;
+            let ws_key = canonicalize_workspace_key(&spec.workspace_path);
+            let key = (spec.harness_id.clone(), ws_key, cursor.clone());
             let leader = match self.list_singleflight.enter(key) {
                 SingleflightRole::Leader(guard) => guard,
                 SingleflightRole::Follower(rx) => {
@@ -1409,18 +920,8 @@ impl HarnessPort for HostHarnessAdapter {
             };
             let outcome = async {
                 let backend = self.select_backend(&spec.harness_id).await?;
-                let outer_permit = if backend.manages_read_warmer_permit() {
-                    None
-                } else {
-                    Some(
-                        self.acquire_launch_permit(&spec.harness_id, &PermitKind::ShortLived, None)
-                            .await?,
-                    )
-                };
                 let runtime = self.runtime_config();
-                let res = backend.list_external_sessions(spec, cursor, runtime).await;
-                drop(outer_permit);
-                res
+                backend.list_external_sessions(spec, cursor, runtime).await
             }
             .await;
             leader.finish(outcome)
@@ -1433,22 +934,14 @@ impl HarnessPort for HostHarnessAdapter {
         native_session_id: String,
     ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
         Box::pin(async move {
-            self.check_circuit_allowed(&spec.harness_id)?;
-            if !self
-                .coordinator
-                .runtime_store()
-                .get_or_default(&spec.harness_id)
-                .enabled
-            {
-                return Err(ContractErrorCategory::CapabilityUnsupported);
+            if self.effective_shutdown_token().is_cancelled() {
+                return Err(ContractErrorCategory::InternalUnavailable);
             }
+            self.ensure_enabled(&spec.harness_id)?;
             let backend = self.select_backend(&spec.harness_id).await?;
             validate_native_session_track_isolation(backend.track(), &native_session_id)?;
-            let key = (
-                spec.harness_id.clone(),
-                spec.workspace_path.clone(),
-                native_session_id.clone(),
-            );
+            let ws_key = canonicalize_workspace_key(&spec.workspace_path);
+            let key = (spec.harness_id.clone(), ws_key, native_session_id.clone());
             let leader = match self.preview_singleflight.enter(key) {
                 SingleflightRole::Leader(guard) => guard,
                 SingleflightRole::Follower(rx) => {
@@ -1456,20 +949,10 @@ impl HarnessPort for HostHarnessAdapter {
                 }
             };
             let outcome = async {
-                let outer_permit = if backend.manages_read_warmer_permit() {
-                    None
-                } else {
-                    Some(
-                        self.acquire_launch_permit(&spec.harness_id, &PermitKind::ShortLived, None)
-                            .await?,
-                    )
-                };
                 let runtime = self.runtime_config();
-                let res = backend
+                backend
                     .preview_external_session(spec, native_session_id, runtime)
-                    .await;
-                drop(outer_permit);
-                res
+                    .await
             }
             .await;
             leader.finish(outcome)
@@ -1482,17 +965,16 @@ impl HarnessPort for HostHarnessAdapter {
         native_session_id: String,
     ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
         Box::pin(async move {
+            if self.effective_shutdown_token().is_cancelled() {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            self.ensure_enabled(&spec.harness_id)?;
             let backend = self.select_backend(&spec.harness_id).await?;
             validate_native_session_track_isolation(backend.track(), &native_session_id)?;
-            let permit = self
-                .acquire_launch_permit(&spec.harness_id, &PermitKind::ShortLived, None)
-                .await?;
             let runtime = self.runtime_config();
-            let res = backend
+            backend
                 .delete_native_session(spec, native_session_id, runtime)
-                .await;
-            drop(permit);
-            res
+                .await
         })
     }
 
@@ -1510,26 +992,16 @@ impl HarnessPort for HostHarnessAdapter {
             if source_native_session_id.trim().is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
-            self.check_circuit_allowed(&spec.harness_id)?;
-            if !self
-                .coordinator
-                .runtime_store()
-                .get_or_default(&spec.harness_id)
-                .enabled
-            {
-                return Err(ContractErrorCategory::CapabilityUnsupported);
+            if self.effective_shutdown_token().is_cancelled() {
+                return Err(ContractErrorCategory::InternalUnavailable);
             }
+            self.ensure_enabled(&spec.harness_id)?;
             let backend = self.select_backend(&spec.harness_id).await?;
             validate_native_session_track_isolation(backend.track(), &source_native_session_id)?;
-            let permit = self
-                .acquire_launch_permit(&spec.harness_id, &PermitKind::ShortLived, None)
-                .await?;
             let runtime = self.runtime_config();
-            let res = backend
+            backend
                 .fork_thread(spec, source_native_session_id, runtime)
-                .await;
-            drop(permit);
-            res
+                .await
         })
     }
 
@@ -1543,31 +1015,17 @@ impl HarnessPort for HostHarnessAdapter {
             if native_session_id.trim().is_empty() || before_native_turn_id.trim().is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
-            self.check_circuit_allowed(&spec.harness_id)?;
-            if !self
-                .coordinator
-                .runtime_store()
-                .get_or_default(&spec.harness_id)
-                .enabled
-            {
-                return Err(ContractErrorCategory::CapabilityUnsupported);
+            if self.effective_shutdown_token().is_cancelled() {
+                return Err(ContractErrorCategory::InternalUnavailable);
             }
+            self.ensure_enabled(&spec.harness_id)?;
             let backend = self.select_backend(&spec.harness_id).await?;
             validate_native_session_track_isolation(backend.track(), &native_session_id)?;
-            let permit = self
-                .acquire_launch_permit(&spec.harness_id, &PermitKind::ShortLived, None)
-                .await?;
             let runtime = self.runtime_config();
-            let res = backend
+            backend
                 .revert_thread(spec, native_session_id, before_native_turn_id, runtime)
-                .await;
-            drop(permit);
-            res
+                .await
         })
-    }
-
-    fn notify_idle_session_reclaimable(&self) {
-        self.coordinator.concurrency_gate.notify_waiters();
     }
 
     fn evict_read_warmers_for_workspace<'a>(
@@ -1575,12 +1033,12 @@ impl HarnessPort for HostHarnessAdapter {
         workspace_path: &'a str,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            let acp = self.coordinator.acp_backend();
-            acp.evict_read_cache_for_workspace(workspace_path).await;
-            let codex = self.coordinator.codex_backend();
+            self.acp_backend
+                .evict_read_cache_for_workspace(workspace_path)
+                .await;
+            let codex = self.codex_backend();
             codex.evict_read_cache_for_workspace(workspace_path).await;
             let native_list: Vec<Arc<dyn HarnessDriverBackend>> = self
-                .coordinator
                 .native_backends
                 .read()
                 .map(|guard| guard.values().cloned().collect())
@@ -1592,103 +1050,11 @@ impl HarnessPort for HostHarnessAdapter {
     }
 }
 
-struct PermittedSessionHandle {
-    inner: Arc<dyn HarnessSessionHandle>,
-    permit_slot: Arc<Mutex<Option<ConcurrencyPermit>>>,
-}
-
-impl Drop for PermittedSessionHandle {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.permit_slot.lock() {
-            let _ = guard.take();
-        }
-    }
-}
-
-impl HarnessSessionHandle for PermittedSessionHandle {
-    fn prompt(
-        &self,
-        text: &str,
-        attachment_blob_ids: &[String],
-    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-        self.inner.prompt(text, attachment_blob_ids)
-    }
-
-    fn prompt_with_effort<'a>(
-        &'a self,
-        text: &'a str,
-        attachment_blob_ids: &'a [String],
-        effort: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
-        self.inner
-            .prompt_with_effort(text, attachment_blob_ids, effort)
-    }
-
-    fn steer<'a>(
-        &'a self,
-        text: &'a str,
-        attachment_blob_ids: &'a [String],
-        expected_native_turn_id: &'a str,
-    ) -> BoxFuture<'a, Result<String, ContractErrorCategory>> {
-        self.inner
-            .steer(text, attachment_blob_ids, expected_native_turn_id)
-    }
-
-    fn revert_thread<'a>(
-        &'a self,
-        before_native_turn_id: &'a str,
-    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
-        self.inner.revert_thread(before_native_turn_id)
-    }
-
-    fn set_session_config<'a>(
-        &'a self,
-        model: Option<&'a str>,
-        permission_mode: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
-        self.inner.set_session_config(model, permission_mode)
-    }
-
-    fn start_review(
-        &self,
-        target: ReviewTargetWire,
-    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
-        self.inner.start_review(target)
-    }
-
-    fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-        self.inner.cancel()
-    }
-
-    fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-        let inner = Arc::clone(&self.inner);
-        let permit_slot = Arc::clone(&self.permit_slot);
-        Box::pin(async move {
-            let res = inner.shutdown().await;
-            if let Ok(mut guard) = permit_slot.lock() {
-                let _ = guard.take();
-            }
-            res
-        })
-    }
-}
-
-fn bind_session_permit(
-    mut opened: OpenedHarnessSession,
-    permit_slot: Arc<Mutex<Option<ConcurrencyPermit>>>,
-) -> OpenedHarnessSession {
-    opened.handle = Arc::new(PermittedSessionHandle {
-        inner: opened.handle,
-        permit_slot,
-    });
-    opened
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use auriga_control_plane::ports::harness::HarnessStreamEvent;
+    use auriga_control_plane::ports::harness::{HarnessSessionHandle, HarnessStreamEvent};
     use tokio::sync::mpsc;
 
     use super::*;
