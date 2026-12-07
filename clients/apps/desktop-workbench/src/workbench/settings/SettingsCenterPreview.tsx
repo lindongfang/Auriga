@@ -44,7 +44,6 @@ import type {
   CommandCenterWorkspaceFile,
   WorkspaceOpenViewMode,
 } from "../modals/command-center-model.js";
-import { CircuitBreakerBanner } from "./CircuitBreakerBanner.js";
 import type { SettingsEnvironmentNode } from "./EnvironmentsTab.js";
 import { SettingsModal } from "./SettingsModal.js";
 import {
@@ -188,7 +187,7 @@ export function SettingsCenterPreview() {
 
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [settingsTab, setSettingsTab] = createSignal<SettingsTabId>("environments");
-  const [focusHarnessId, setFocusHarnessId] = createSignal<string | null>(null);
+  const [focusHarnessId] = createSignal<string | null>(null);
   const [commandOpen, setCommandOpen] = createSignal(false);
 
   // 工作台状态回显（用于 E2E 验证命令中心跳转、运行回合不被 Esc 中断、动作日志等）
@@ -224,10 +223,8 @@ export function SettingsCenterPreview() {
   } | null>(null);
 
   const [harnesses, setHarnesses] = createSignal<readonly HarnessRuntimeConfigItem[]>([]);
-  const [globalMax, setGlobalMax] = createSignal(8);
-  const [activeRoots, setActiveRoots] = createSignal(1);
   const [harnessBusy, setHarnessBusy] = createSignal(false);
-  const [resettingHarnessId, setResettingHarnessId] = createSignal<string | null>(null);
+  const [simulateMissingPiPath, setSimulateMissingPiPath] = createSignal(false);
 
   const [activeStorageNodeId, setActiveStorageNodeId] = createSignal("auriga-preview");
   const [doctorReport, setDoctorReport] = createSignal<HostDoctorSummary | null>(null);
@@ -269,8 +266,6 @@ export function SettingsCenterPreview() {
       setPendingPairingRequests(pending.requests);
       setPairedDevices(devs.devices);
       setHarnesses(harnessList.harnesses);
-      setGlobalMax(harnessList.globalMaxConcurrentProcesses);
-      setActiveRoots(harnessList.activeRootProcesses);
     } else {
       setGatewayStatus(null);
       setPendingPairingRequests([]);
@@ -563,21 +558,6 @@ export function SettingsCenterPreview() {
     }
   };
 
-  const handleSaveGlobalConcurrency = async (nextLimit: number) => {
-    if (!activeTransport) return;
-    setHarnessBusy(true);
-    try {
-      const res = await activeTransport.sendCommand(nextReqId(), "host_concurrency_update", {
-        globalMaxConcurrentProcesses: nextLimit,
-      });
-      setGlobalMax(res.globalMaxConcurrentProcesses);
-      setActiveRoots(res.activeRootProcesses);
-      appendAction(`host_concurrency_update:${res.globalMaxConcurrentProcesses}`);
-    } finally {
-      setHarnessBusy(false);
-    }
-  };
-
   const handleUpdateHarnessConfig = async (input: {
     readonly harnessId: string;
     readonly enabled: boolean;
@@ -590,7 +570,6 @@ export function SettingsCenterPreview() {
         harnessId: input.harnessId,
         enabled: input.enabled,
         customProgram: input.customProgram,
-        maxConcurrentProcesses: null,
       });
       setHarnesses((prev) =>
         prev.map((h) => (h.harnessId === updated.harnessId ? updated : h)),
@@ -598,22 +577,6 @@ export function SettingsCenterPreview() {
       appendAction(`harness_config_update:${updated.harnessId}:${updated.enabled}`);
     } finally {
       setHarnessBusy(false);
-    }
-  };
-
-  const handleResetCircuit = async (harnessId: string) => {
-    if (!activeTransport) return;
-    setResettingHarnessId(harnessId);
-    try {
-      const resetItem = await activeTransport.sendCommand(nextReqId(), "harness_circuit_reset", {
-        harnessId,
-      });
-      setHarnesses((prev) =>
-        prev.map((h) => (h.harnessId === resetItem.harnessId ? resetItem : h)),
-      );
-      appendAction(`harness_circuit_reset:${harnessId}`);
-    } finally {
-      setResettingHarnessId(null);
     }
   };
 
@@ -698,7 +661,13 @@ export function SettingsCenterPreview() {
     }
   };
 
-  const caps = createMemo(() => resolveSettingsCapabilities(grantedScope()));
+  const displayHarnesses = createMemo(() =>
+    harnesses().map((h) =>
+      simulateMissingPiPath() && h.harnessId === "pi"
+        ? { ...h, detectedProgram: null }
+        : h,
+    ),
+  );
   const nodeLabelsMap = createMemo<Record<string, string>>(() => {
     const out: Record<string, string> = {};
     for (const n of nodes()) {
@@ -747,15 +716,16 @@ export function SettingsCenterPreview() {
           data-testid="preview-inject-circuit-codex-btn"
           onClick={() => void handleInjectCircuitOpen("codex", true)}
         >
-          触发 Codex 启用态熔断
+          注入模拟旧熔断态并刷新（对照零渲染）
         </button>
         <button
           type="button"
           class="aw-settings-btn"
-          data-testid="preview-inject-circuit-disabled-pi-btn"
-          onClick={() => void handleInjectCircuitOpen("pi", false)}
+          data-active={simulateMissingPiPath() ? "true" : "false"}
+          data-testid="preview-toggle-missing-pi-btn"
+          onClick={() => setSimulateMissingPiPath((prev) => !prev)}
         >
-          触发 Pi 停用态熔断（对照不显示横幅）
+          切换 Pi 未检测到 PATH 态
         </button>
       </div>
 
@@ -836,19 +806,6 @@ export function SettingsCenterPreview() {
           setCommandOpen(true);
         }
       }}
-      topBanner={
-        <CircuitBreakerBanner
-          harnesses={harnesses()}
-          canManage={caps().canManageHarnesses}
-          resettingHarnessId={resettingHarnessId()}
-          onOpenHarnessSettings={(hid) => {
-            setFocusHarnessId(hid);
-            setSettingsTab("harnesses");
-            setSettingsOpen(true);
-          }}
-          onResetCircuit={(hid) => void handleResetCircuit(hid)}
-        />
-      }
       sidebar={
         <div style={{ padding: "12px", display: "flex", "flex-direction": "column", gap: "8px" }}>
           <strong>预览侧栏（{sidebarFilter()}）</strong>
@@ -932,11 +889,8 @@ export function SettingsCenterPreview() {
             gatewayError={gatewayError()}
             pendingPairingRequests={pendingPairingRequests()}
             pairedDevices={pairedDevices()}
-            harnesses={harnesses()}
-            globalMaxConcurrentProcesses={globalMax()}
-            activeRootProcesses={activeRoots()}
+            harnesses={displayHarnesses()}
             harnessBusy={harnessBusy()}
-            resettingHarnessId={resettingHarnessId()}
             focusHarnessId={focusHarnessId()}
             defaultPermission={defaultPermission()}
             defaultWorktree={defaultWorktree()}
@@ -961,9 +915,7 @@ export function SettingsCenterPreview() {
             onIssuePairingCode={handleIssuePairingCode}
             onDecidePairingRequest={handleDecidePairingRequest}
             onRevokeDevice={handleRevokeDevice}
-            onSaveGlobalConcurrency={handleSaveGlobalConcurrency}
             onUpdateHarnessConfig={handleUpdateHarnessConfig}
-            onResetCircuit={handleResetCircuit}
             onChangeDefaultPermission={(preset) => setDefaultPermission(preset)}
             onToggleDefaultWorktree={(next) => setDefaultWorktree(next)}
             onChangeTheme={(next) => setTheme(next)}

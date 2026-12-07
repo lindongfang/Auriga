@@ -8,7 +8,7 @@
  * - 单点委托附件租约释放，避免重复派发 `blob_lease_release`。
  */
 
-import { Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import type {
   HarnessCapabilities,
   PlanChecklistPayload,
@@ -42,10 +42,6 @@ import {
   type QueuedPromptDisplayItem,
   type WorkspaceFileCandidate,
 } from "./composer-model.js";
-import {
-  createComposerPrewarmController,
-  type PrewarmSessionContext,
-} from "./prewarm-controller.js";
 
 export interface OutboundComposerPrompt {
   readonly text: string;
@@ -102,9 +98,6 @@ export interface ComposerDockProps {
   readonly onRemoveAttachment: (blobId: string) => void;
 
   /** 下行协议动作回调。 */
-  readonly onPrewarm?: ((nodeId: string, sessionId: string) => Promise<void> | void) | undefined;
-  readonly prewarmDebounceMs?: number | undefined;
-  readonly prewarmCooldownMs?: number | undefined;
   readonly onChangeModel: (nextModel: string) => Promise<void> | void;
   readonly onChangePermissionMode: (nextPermissionModeId: string) => Promise<void> | void;
   readonly onSendPrompt: (payload: OutboundComposerPrompt) => Promise<void> | void;
@@ -168,51 +161,14 @@ export function ComposerDock(props: ComposerDockProps) {
 
   const isEditingLocked = createMemo(() => props.archived);
 
-  const readPrewarmContext = (): PrewarmSessionContext => ({
-    nodeId: props.nodeId,
-    sessionId: props.sessionId,
-    connected: props.nodeConnected,
-    canWrite: props.canWrite,
-    isRunning: props.isRunning,
-    archived: props.archived,
-    isExternalPreview: props.isExternalPreview,
-    draftText: props.draftText,
-  });
-
-  const prewarmController = createComposerPrewarmController({
-    dispatchPrewarm: (nid, sid) => props.onPrewarm?.(nid, sid),
-    readLatestContext: readPrewarmContext,
-    debounceMs: untrack(() => props.prewarmDebounceMs) ?? 120,
-    cooldownMs: untrack(() => props.prewarmCooldownMs),
-  });
-
-  onCleanup(() => {
-    prewarmController.dispose();
-  });
-
   onMount(() => {
     props.onRegisterFocusHandle?.({
       focusProgrammatically: () => {
-        prewarmController.suppressFocusWindow(300);
         textareaRef?.focus();
       },
       focusUser: () => {
-        prewarmController.markPointerGesture();
         textareaRef?.focus();
       },
-    });
-
-    if (typeof window === "undefined") {
-      return;
-    }
-    const onGlobalKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Tab") {
-        prewarmController.markTabGesture();
-      }
-    };
-    window.addEventListener("keydown", onGlobalKeyDown, { capture: true });
-    onCleanup(() => {
-      window.removeEventListener("keydown", onGlobalKeyDown, { capture: true });
     });
   });
 
@@ -357,7 +313,6 @@ export function ComposerDock(props: ComposerDockProps) {
 
     queueMicrotask(() => {
       if (textareaRef) {
-        prewarmController.markPointerGesture();
         textareaRef.focus();
         textareaRef.setSelectionRange(nextCursor, nextCursor);
       }
@@ -603,13 +558,7 @@ export function ComposerDock(props: ComposerDockProps) {
   });
 
   return (
-    <div
-      class="awc-dock"
-      data-testid="composer-dock"
-      onPointerDown={() => {
-        prewarmController.markPointerGesture();
-      }}
-    >
+    <div class="awc-dock" data-testid="composer-dock">
       <div class="awc-wrapper" data-testid="composer-wrapper">
         <ComposerStatusStack
           scopeKey={props.scopeKey}
@@ -661,15 +610,11 @@ export function ComposerDock(props: ComposerDockProps) {
               disabled={isEditingLocked()}
               value={props.draftText}
               placeholder={placeholderText()}
-              onFocus={() => {
-                prewarmController.handleFocus(readPrewarmContext());
-              }}
               onInput={(e) => {
                 if (isEditingLocked()) {
                   e.currentTarget.value = props.draftText;
                   return;
                 }
-                const prevText = props.draftText;
                 const nextText = e.currentTarget.value;
                 props.onDraftTextChange(nextText);
 
@@ -686,11 +631,6 @@ export function ComposerDock(props: ComposerDockProps) {
                 }
 
                 autoResizeTextarea();
-                prewarmController.handleDraftInput({
-                  ...readPrewarmContext(),
-                  prevDraftText: prevText,
-                  nextDraftText: nextText,
-                });
               }}
               onKeyDown={(e) => handleTextareaKeyDown(e)}
               onPaste={(e) => handlePaste(e)}
