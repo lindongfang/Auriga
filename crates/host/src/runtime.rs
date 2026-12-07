@@ -1245,12 +1245,7 @@ fn assemble_host_control_plane(
         Arc::clone(&assembled.registry),
         assembled.shutdown_token.child_token(),
     );
-    let rg_probe: Arc<dyn RemoteGatewayPort> =
-        Arc::clone(&remote_gateway) as Arc<dyn RemoteGatewayPort>;
-    harness_adapter.bind_runtime_controls(
-        assembled.shutdown_token.child_token(),
-        Arc::new(move || rg_probe.current_status().enabled),
-    );
+    harness_adapter.bind_runtime_controls(assembled.shutdown_token.child_token());
     (assembled, remote_gateway)
 }
 
