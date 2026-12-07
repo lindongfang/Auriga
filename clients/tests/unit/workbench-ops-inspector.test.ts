@@ -11,17 +11,14 @@ import {
   summarizeTimelineItemInspector,
 } from "../../apps/desktop-workbench/src/components/timeline/inspector-helpers.js";
 import {
-  DEFAULT_PREWARM_COOLDOWN_MS,
   DEFAULT_WORKSPACE_PRESETS,
   WORKSPACE_PRESETS_STORAGE_KEY,
   addWorkspacePreset,
-  buildPrewarmScopeKey,
   buildTerminalRestoreCommand,
   formatDoctorReportText,
   loadWorkspacePresets,
   removeWorkspacePreset,
   saveWorkspacePresets,
-  shouldTriggerSessionPrewarm,
   validateBackupOutputPath,
   validateDoctorRedaction,
   type StoragePort,
@@ -162,7 +159,13 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
       ],
     };
     expect(validateDoctorRedaction(docWithHarnesses)).toEqual([]);
-    expect(formatDoctorReportText(docWithHarnesses)).toContain("Harness[agy]");
+    const formattedReport = formatDoctorReportText(docWithHarnesses);
+    expect(formattedReport).toContain("Harness[agy]: enabled=true found=true");
+    expect(formattedReport).toContain("path=C:/Program Files/Antigravity/agy.exe");
+    expect(formattedReport).toContain("version=agy 2.4");
+    expect(formattedReport).not.toContain("concurrency=");
+    expect(formattedReport).not.toContain("circuit=");
+    expect(formattedReport).not.toContain("advisory=");
 
     const dirtyNestedDoc = {
       ...cleanDoc,
@@ -298,120 +301,7 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     unsubDisc();
   });
 
-  it("WKBN-015 纯逻辑预热防抖、权限/运行态/程序聚焦门禁与冷却清理", () => {
-    expect(buildPrewarmScopeKey("", "s1")).toBeNull();
-    expect(buildPrewarmScopeKey("node-1", "   ")).toBeNull();
-    const keyLocal = buildPrewarmScopeKey("node-local", "sess-beta");
-    const keyRemote = buildPrewarmScopeKey("node-remote", "sess-beta");
-    expect(keyLocal).not.toBeNull();
-    expect(keyLocal).not.toBe(keyRemote);
-
-    const inFlightKeys = new Set<string>();
-    const warmedAtByKey = new Map<string, number>();
-    const base = {
-      nodeId: "node-local",
-      sessionId: "sess-beta",
-      connected: true,
-      canWrite: true,
-      isRunning: false,
-      isUserInitiatedFocus: true,
-      suppressFocusPrewarm: false,
-      prevDraftText: "",
-      nextDraftText: "",
-      inFlightKeys,
-      warmedAtByKey,
-      nowMs: 10_000,
-    };
-
-    // 1. post_create 放行，无权/断连/运行中全拦截。
-    expect(shouldTriggerSessionPrewarm({ ...base, trigger: "post_create" })).toBe(true);
-    expect(shouldTriggerSessionPrewarm({ ...base, trigger: "post_create", canWrite: false })).toBe(
-      false,
-    );
-    expect(shouldTriggerSessionPrewarm({ ...base, trigger: "post_create", connected: false })).toBe(
-      false,
-    );
-    expect(shouldTriggerSessionPrewarm({ ...base, trigger: "post_create", isRunning: true })).toBe(
-      false,
-    );
-
-    // 2. composer_focus 仅在用户主动手势且未抑制时放行。
-    expect(shouldTriggerSessionPrewarm({ ...base, trigger: "composer_focus" })).toBe(true);
-    expect(
-      shouldTriggerSessionPrewarm({
-        ...base,
-        trigger: "composer_focus",
-        isUserInitiatedFocus: false,
-      }),
-    ).toBe(false);
-    expect(
-      shouldTriggerSessionPrewarm({
-        ...base,
-        trigger: "composer_focus",
-        suppressFocusPrewarm: true,
-      }),
-    ).toBe(false);
-
-    // 3. composer_first_input 严格校验 trim() 空白边界。
-    expect(
-      shouldTriggerSessionPrewarm({
-        ...base,
-        trigger: "composer_first_input",
-        prevDraftText: "   ",
-        nextDraftText: "    ",
-      }),
-    ).toBe(false);
-    expect(
-      shouldTriggerSessionPrewarm({
-        ...base,
-        trigger: "composer_first_input",
-        prevDraftText: "   ",
-        nextDraftText: " a",
-      }),
-    ).toBe(true);
-    expect(
-      shouldTriggerSessionPrewarm({
-        ...base,
-        trigger: "composer_first_input",
-        prevDraftText: "a",
-        nextDraftText: "ab",
-      }),
-    ).toBe(false);
-
-    // 4. 在途去重、冷却防重及清理后可重新触发。
-    if (!keyLocal) throw new Error("unreachable");
-    inFlightKeys.add(keyLocal);
-    expect(shouldTriggerSessionPrewarm({ ...base, trigger: "composer_focus" })).toBe(false);
-    inFlightKeys.delete(keyLocal);
-
-    warmedAtByKey.set(keyLocal, 10_000);
-    expect(
-      shouldTriggerSessionPrewarm({
-        ...base,
-        trigger: "composer_focus",
-        nowMs: 10_000 + DEFAULT_PREWARM_COOLDOWN_MS - 1,
-      }),
-    ).toBe(false);
-    expect(
-      shouldTriggerSessionPrewarm({
-        ...base,
-        trigger: "composer_focus",
-        nowMs: 10_000 + DEFAULT_PREWARM_COOLDOWN_MS,
-      }),
-    ).toBe(true);
-
-    // 失败/断连/删除清理后立即解除冷却限制。
-    warmedAtByKey.delete(keyLocal);
-    expect(
-      shouldTriggerSessionPrewarm({
-        ...base,
-        trigger: "composer_focus",
-        nowMs: 10_005,
-      }),
-    ).toBe(true);
-  });
-
-  it("WKBN-015 mock-transport 支持 session_prewarm 鉴权、帧序追踪、alreadyWarm 与延迟/失败注入", async () => {
+  it("mock-transport 支持 session_prewarm 鉴权与历史分页夹具（未改动的底层契约兼容校验）", async () => {
     const adminMock = createMockWorkbenchTransport("local_admin");
     await adminMock.transport.handshake(makeHello());
     await expect(

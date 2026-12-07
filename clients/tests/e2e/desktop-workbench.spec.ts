@@ -349,7 +349,10 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("conversation-canvas")).toBeVisible();
     await expect(page.getByTestId("inspector-panel")).toBeVisible();
 
-    // 2.3 新建会话（含 Worktree 开关）+ 重命名 + 异构 Fork + 归档（默认 cleanupWorktree=false）+ 硬删除
+    // 2.3 新建会话（含 Worktree 开关，且完成挂流不发消息期间零派发 session_prewarm）+ 重命名 + 异构 Fork + 归档（默认 cleanupWorktree=false）+ 硬删除
+    const prewarmBeforeCreate = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter((c) => c.action === "session_prewarm").length,
+    );
     await page.getByTestId("sidebar-header-new-session").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
     await page.getByTestId("new-session-title-input").fill("I01 Worktree Test");
@@ -358,6 +361,11 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("new-session-branch-input").fill("feat/i01-e2e-wt");
     await page.getByTestId("new-session-submit").click();
     await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    await page.waitForTimeout(200);
+    const prewarmAfterCreate = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter((c) => c.action === "session_prewarm").length,
+    );
+    expect(prewarmAfterCreate - prewarmBeforeCreate).toBe(0);
 
     // 对话区标题应同步展示新建会话名，点击菜单重命名 sess-alpha 并验证 ForkSessionModal 异构 Fork
     await expect(page.getByTestId("conv-session-title")).toContainText("I01 Worktree Test");
@@ -431,7 +439,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     guards.assertZeroErrors();
   });
 
-  test("Scenario 3: 冷切换预热防抖、4档密度、Plan/Elicitation/Approval、XSS 免疫与 Composer 高频零失焦及转向", async ({
+  test("Scenario 3: 冷切换/聚焦/草稿全程零预热脉冲、4档密度、Plan/Elicitation/Approval、XSS 免疫与 Composer 高频零失焦及转向", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -439,28 +447,54 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
 
-    // 3.1 切至冷会话 sess-beta：先程序性 focus 零误触，再由用户主动聚焦输入首字触发单次 session_prewarm
+    // 3.1a 新建会话完成挂流但不发消息，验证零 session_prewarm
+    const prewarmBeforeNew = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter((c) => c.action === "session_prewarm").length,
+    );
+    await page.getByTestId("sidebar-header-new-session").click();
+    await page.getByTestId("new-session-title-input").fill("Cold Zero Prewarm Check");
+    await page.getByTestId("new-session-dir-input").fill("D:/Workspace/Auriga");
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    await expect(page.getByTestId("conv-session-title")).toContainText("Cold Zero Prewarm Check");
+    await page.waitForTimeout(200);
+    const prewarmAfterNew = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter((c) => c.action === "session_prewarm").length,
+    );
+    expect(prewarmAfterNew - prewarmBeforeNew).toBe(0);
+
+    // 3.1b 紧接在 session_create 完成后采集基线：切至冷会话 sess-beta（含分页）、程序聚焦、点击/Tab 聚焦与输入草稿全过程零预热与零拉起进程
+    const baseline = await page.evaluate(() => ({
+      spawnBefore: window.__aurigaMockHost?.getSpawnedProcessCount() ?? 0,
+      prewarmBefore: (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "session_prewarm",
+      ).length,
+    }));
     await page.getByTestId("sidebar-session-select-sess-beta").click();
     await expect(page.getByTestId("conv-session-title")).toContainText("Beta");
+    const loadOlderBtn = page.getByTestId("conv-load-older-btn");
+    if ((await loadOlderBtn.count()) > 0 && (await loadOlderBtn.isVisible())) {
+      await loadOlderBtn.click();
+    }
     await page.evaluate(() => {
       const el = document.querySelector('[data-testid="composer-input"]') as HTMLElement | null;
       el?.focus();
     });
-    await page.waitForTimeout(350);
-    const prewarmAfterProgrammaticFocus = await page.evaluate(() => {
-      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
-      return calls.filter((c) => c.action === "session_prewarm").length;
-    });
-    expect(prewarmAfterProgrammaticFocus).toBe(0);
-
     await page.getByTestId("composer-input").click();
-    await page.getByTestId("composer-input").type("a");
+    await page.getByTestId("composer-input").blur();
+    await page.getByTestId("composer-at-btn").focus();
+    await page.keyboard.press("Tab");
+    await page.getByTestId("composer-input").type("zero-prewarm-draft");
     await page.waitForTimeout(350);
-    const prewarmAfterFocus = await page.evaluate(() => {
-      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
-      return calls.filter((c) => c.action === "session_prewarm").length;
-    });
-    expect(prewarmAfterFocus).toBe(1);
+    const afterColdFlow = await page.evaluate(() => ({
+      spawnAfter: window.__aurigaMockHost?.getSpawnedProcessCount() ?? 0,
+      prewarmAfter: (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "session_prewarm",
+      ).length,
+    }));
+    expect(afterColdFlow.prewarmAfter - baseline.prewarmBefore).toBe(0);
+    expect(afterColdFlow.spawnAfter - baseline.spawnBefore).toBe(0);
+    await page.getByTestId("composer-input").fill("");
 
     // 验证 pi 会话不显示推理强度与权限模式选择器
     await expect(page.getByTestId("composer-effort-wrap")).toHaveCount(0);
@@ -666,7 +700,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     guards.assertZeroErrors();
   });
 
-  test("Scenario 5: SettingsModal 六标签、⌘K 命令中心、熔断横幅、2A 治理、存储瘦身与权限裁剪", async ({
+  test("Scenario 5: SettingsModal 六标签、⌘K 命令中心、极简 Harness 四要素、2A 治理、存储瘦身与权限裁剪", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -674,9 +708,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?circuitOpen=codex");
 
-    // 5.1 顶栏 CircuitBreakerBanner 显示并可点击恢复重置
-    await expect(page.getByTestId("circuit-breaker-banner")).toBeVisible();
-    await page.getByTestId("circuit-banner-reset").click();
+    // 5.1 即使初始化携带旧 ?circuitOpen=codex 熔断态，顶栏也不渲染 CircuitBreakerBanner
     await expect(page.getByTestId("circuit-breaker-banner")).toHaveCount(0);
 
     // 5.2 打开 SettingsModal 验证 6 标签排序、网关热启 + 2A 最小权限降级 + DOM 零泄露
@@ -747,21 +779,26 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       )
       .toBe(true);
 
-    // 5.3 Harnesses 标签：.cmd/.bat 拦截、全局并发池调参保存与 agy 合规提醒
+    // 5.3 Harnesses 标签：极简四要素卡片、开关触发 harness_config_update、.cmd/.bat 拦截，且零并发池/熔断/合规横幅
     await page.getByTestId("settings-nav-harnesses").click();
+    await expect(page.getByTestId("harness-card-codex")).toBeVisible();
     await expect(page.getByTestId("harness-card-agy")).toBeVisible();
-    await expect(page.getByTestId("agy-single-tenant-advisory")).toBeVisible();
-    await page.getByTestId("pool-preset-4").click();
-    await page.getByTestId("pool-save-btn").click();
+    await expect(page.getByTestId("harness-card-pi")).toBeVisible();
+    await expect(page.getByTestId("global-concurrency-card")).toHaveCount(0);
+    await expect(page.getByTestId("pool-stepper")).toHaveCount(0);
+    await expect(page.getByTestId("agy-single-tenant-advisory")).toHaveCount(0);
+    await expect(page.locator('[data-testid^="harness-inline-circuit-"]')).toHaveCount(0);
+
+    await page.getByTestId("harness-toggle-agy").click();
     await expect
       .poll(() =>
-        page.evaluate(() =>
-          (window.__aurigaMockHost?.getCommandCalls() ?? []).some(
-            (c) => c.action === "host_concurrency_update",
-          ),
-        ),
+        page.evaluate(() => {
+          const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+          const last = [...calls].reverse().find((c) => c.action === "harness_config_update");
+          return last?.payload as Record<string, unknown> | undefined;
+        }),
       )
-      .toBe(true);
+      .toEqual({ harnessId: "agy", enabled: false, customProgram: null });
 
     await expect(page.getByTestId("harness-expand-codex")).toBeVisible();
     if ((await page.getByTestId("harness-custom-program-codex").count()) === 0) {
@@ -778,10 +815,22 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("appearance-theme-obsidian").click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "obsidian");
 
-    // 5.5 维护与诊断标签：host_doctor、存储账单瘦身与相对拦截/物理绝对路径备份
+    // 5.5 维护与诊断标签：精简 host_doctor、存储账单瘦身与相对拦截/物理绝对路径备份
     await page.getByTestId("settings-nav-diagnostics").click();
     await page.getByTestId("diag-run-doctor-btn").click();
     await expect(page.getByTestId("diag-doctor-report")).toBeVisible();
+    const diagReportText = await page.getByTestId("diag-doctor-report").innerText();
+    expect(diagReportText).toContain("Harness[codex]: enabled=");
+    expect(diagReportText).not.toContain("concurrency=");
+    expect(diagReportText).not.toContain("circuit=");
+    expect(diagReportText).not.toContain("advisory=");
+
+    const forbiddenBackendCalls = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "host_concurrency_update" || c.action === "harness_circuit_reset",
+      ).length,
+    );
+    expect(forbiddenBackendCalls).toBe(0);
     await page.getByTestId("diag-storage-compact-open-btn").click();
     await page.getByTestId("diag-compact-confirm").click();
     await expect(page.getByTestId("diag-compact-result")).toBeVisible();
@@ -824,6 +873,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
 
     await page.goto("/?scope=local_admin");
     await expect(page.getByTestId("local-admin-landing-view")).toBeVisible();
+    await expect(page.getByTestId("local-admin-landing-view")).toContainText("Harness 驱动配置");
     await page.getByTestId("admin-open-settings-env-btn").click();
     await expect(page.getByTestId("local-gateway-section")).toBeVisible();
 

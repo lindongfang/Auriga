@@ -29,19 +29,19 @@
 - **WHEN** 在 `@auriga/contract-client` 投影单测及 Playwright `chromium` 与 `webkit` 双内核桌面工作台（标准视口与窄视口）中，向运行中会话入队发送含文本的提示词并点击「取消运行」，或回放包含 `promptStatus: "cancelled_queued"` 的历史条目（含恶意脚本字符串）时
 - **THEN** 投影条目 MUST 精确携带 `promptStatus = "cancelled_queued"` 与原始未污染正文；时间线消息卡片 MUST 在卡片头部渲染可读的“已取消（未派发）”状态徽章及区分样式属性并安全展示原文，全程零 `innerHTML` 违规、零脚本执行与零双内核溢出报错
 
-### Requirement: 多栏桌面工作台会话管理、共享队列输入与高频零失焦
+### Requirement: 多栏桌面工作台零预热会话管理、共享队列输入与高频零失焦
 
-桌面多栏工作台 MUST 订阅实时会话摘要并支持在三栏导航与受控弹窗中新建、切换、归档筛选及带二次确认弹窗的彻底硬删除，按连接授予权限范围隐藏无权操作入口，且切换既有历史会话时 MUST 仅读取只读展示快照与侧表完成首屏加载及向上倒序分页而不拉起底层执行进程；具写权限时，新建会话在完成首屏加载与 `CursorStream` 订阅挂流后 MUST 异步发送非阻塞 `session_prewarm`（不得阻塞挂流），对非运行态冷会话输入框执行用户主动聚焦（排除程序自动聚焦）或键入首个非空字符时 MUST 异步防抖触发 `session_prewarm` 且失败静默降级；底部悬浮输入坞 MUST 支持免顶号入队、取消运行、上传临时附件与取消释放租约，高频流式更新期间输入框焦点 MUST 保持稳定且双内核无溢出报错。
+桌面多栏工作台 MUST 订阅实时会话摘要并支持在三栏导航与受控弹窗中新建、切换、归档筛选及带二次确认弹窗的彻底硬删除，按授予权限范围隐藏无权操作入口，且切换既有历史会话时 MUST 仅读取只读展示快照与侧表完成首屏加载及向上倒序分页而不拉起底层执行进程；新建会话挂流后、切换冷会话、主动或程序性聚焦输入框及键入草稿全过程均 MUST NOT 发送 `session_prewarm` 预热脉冲；底部悬浮输入坞 MUST 支持免顶号入队、取消运行、上传临时附件与释放租约，高频流式更新下输入框焦点 MUST 保持稳定且双内核无溢出。
 
 #### Scenario: 会话树零进程首屏、共享队列、临时附件租约释放与双内核焦点零丢失
 
 - **WHEN** 在多栏工作台中订阅会话列表、切换权限范围验证入口裁剪、创建并切换会话执行向上倒序分页、对活跃会话在运行中排队提交携附件提示词随后移除未发附件与取消运行、执行二次确认硬删除，并在持续高频流式增量下于输入框连续输入字符时
 - **THEN** 浏览历史会话 MUST 零拉起执行进程；运行中输入 MUST 成功入队并递增排队计数；移除待发附件 MUST 触发释放临时租约；硬删除确认弹窗 MUST 无原生系统选择控件且删除后列表即时移除；输入框焦点在高频增量期间 MUST 保持连续稳定，双内核渲染全程无水平/垂直溢出与脚本错误
 
-#### Scenario: 桌面工作台新建挂流后与冷会话主动聚焦/首字输入无阻塞后台预热
+#### Scenario: 新建会话、冷会话切换、聚焦输入框与键入草稿全程零预热脉冲
 
-- **WHEN** 在 `local_owner`、`local_admin` 与 `remote_notifier` 视图下分别执行：新建会话（注入 `session_prewarm` 延迟观测挂流顺序）、点击切换冷历史会话纯浏览并经过自动聚焦窗口、模拟程序性自动聚焦、在运行态会话输入、在冷会话主动聚焦及键入首个非空字符触发防抖预热，以及注入 `session_prewarm` 失败后再发送 `session_prompt` 时
-- **THEN** 新建会话 MUST 严格按 `session_create` → `Subscribe(CursorStream)` → 异步 `session_prewarm` 顺序执行且不阻塞实时流；纯浏览冷历史会话、程序性聚焦、只读权限与运行中会话均 MUST 零发出 `session_prewarm`；具写权限冷会话主动聚焦或首字输入时 MUST 在冷却窗内防抖发出单次 `session_prewarm`，且预热失败 MUST 静默降级不阻断后续正常发送
+- **WHEN** 在桌面工作台中分别执行新建会话（不发送提示词）、点击切换冷历史会话并向上分页浏览、程序性或用户主动点击/`Tab` 聚焦底部输入框以及连续键入草稿文本（尚未提交发送）时
+- **THEN** 全过程 `session_prewarm` 指令派发次数 MUST 严格为 `0` 且底层零后台子进程预拉起；仅当用户显式提交提示词时方才触发会话执行指令
 
 ### Requirement: 外部原生会话零落库浏览、只读预览与一键登记恢复
 
@@ -110,15 +110,6 @@
 
 - **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核窄视口及标准视口下，依次验证① 本机 `local_owner` 打开设置中心「维护与诊断」加载存在软水位提示的存储账单、点击一键瘦身先取消再确认并观测释放反馈与账单更新；② 切换至 `remote_client` 远程节点打开其存储视图加载脱敏账单（无宿主机绝对路径暴露）并完成一键瘦身，同时核实全部本机专属管理按钮依然完全不可见；③ 切换至 `remote_notifier` 确认不暴露存储操作与内容时
 - **THEN** 本机与 `remote_client` 视图均可准确拆解展示数据库/WAL/空闲页/子代理占比/`blobs/` 占用与纯提示性软水位预警，取消确认弹窗零派发命令，确认瘦身后立即刷新释放统计；`remote_client` 下本机专属管理入口与按钮计数保持为 `0`；双内核下全程无水平/垂直溢出、零原生 `<select>`、零 `innerHTML` 违规且零 `console.error`/`pageerror`
-
-### Requirement: 桌面工作台 `Antigravity (agy)` 会话预设、本地 Harness 配置与风控熔断运维交互
-
-桌面工作台 MUST 在新建会话弹窗、外部原生会话切换胶囊与本地预设中选择 `agy`（`Antigravity (agy)`）选项；仅在具备宿主管理权限（`local_owner` / `local_admin`）的设置中心「Harness」标签页中提供本地节点 Harness 全局并发池、启用开关、自定义可执行路径（禁止 `.cmd`/`.bat`）与合规提示（零凭证触碰与远程网关开启时的 BYOK 建议），并在任意启用 Harness 进入熔断态时在设置中心与工作台 `topBanner` 槽位展示脱敏风控告警横幅及受控「手动重置熔断」交互；`remote_client` 与 `remote_notifier` 下所有本地 Harness 配置与熔断控制入口 MUST 完全不可见，且全部界面在 `chromium` 与 `webkit` 双内核下保持零原生 `<select>`、零 `innerHTML` 及零水平/垂直溢出。
-
-#### Scenario: `local_owner` 配置 `agy`、触发风控熔断手动重置与 `remote_client` 入口隐藏及双内核无溢出
-
-- **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核中分别以 `local_owner` 与 `remote_client` 加载工作台，在 `local_owner` 下打开设置中心「Harness」与「维护与诊断」修改 `agy` 启用开关/自定义路径并保存、触发 `host_doctor` 查看 `agy` 诊断与合规提示、观测工作台顶栏与行内风控熔断告警横幅后点击手动重置，以及在 `remote_client` 下检查对应导航与控件可见性时
-- **THEN** `local_owner` 下配置保存、扩展诊断回显与熔断手动重置均 MUST 按预期更新界面状态并恢复正常态；`remote_client` 下全部本地 Harness 配置与熔断控制入口 MUST 不可见；全过程原生 `<select>` 数为 `0`、无 `innerHTML` 违规、无 `console.error`/`pageerror`，且窄视口下 `document.documentElement` 与外层工作台壳层满足零水平/垂直溢出
 
 ### Requirement: 桌面工作台 `RemoteNotifier` 2A 审批角色警示、推送绑定脱敏摘要与分级撤销治理界面
 
@@ -299,34 +290,37 @@
 - **WHEN** `local_owner` 或 `local_admin` 确认网关热启回显信息（监听地址、TLS 模式、分组 SPKI 指纹）、刷新单次配对码倒计时、对 `client` 申请的待审 2A 请求选择确认原角色或单向降级为 `notifier` 提交 `pairing_request_decide`、对 `notifier` 申请核验禁提级警示，或按角色分级二次确认撤销已配对设备
 - **THEN** 请求按 `grantedRole` 写入或拒绝越权提级，已授权设备列表仅展示角色徽章、分组指纹与脱敏推送绑定计数（`Client` 委派中继或 `Notifier` 绑定数），全量 DOM 零暴露原始 HPKE 公钥或 `pt_*` 令牌。
 
-### Requirement: Harness 全局并发进程池、只读安装指引、自定义路径防注入与风控熔断横幅
+### Requirement: 极简本地 Harness 四要素配置、只读安装指引与自定义路径防注入
 
-Harness 标签页 MUST 在顶部展示「全局并发进程池（`X / globalMax`、`4 / 8 / 12 / 16` 预设与 `1..=16` 步进器）」，驱动行回显 `PATH` 路径或只读官方终端安装命令（禁内置安装更新与自定义凭证），拦截 Windows `.cmd` / `.bat` 路径并在网关开启时提示 `Antigravity` 单租户合规建议；仅当启用驱动 `circuitState === "open"` 时展示工作台顶栏下方及行内脱敏熔断横幅并支持手动重置。
+桌面工作台 MUST 在新建会话、外部会话胶囊与预设中支持 `codex`、`agy` 与 `pi` 选项；仅对 `local_owner` / `local_admin` 在设置中心「Harness」标签页渲染四要素驱动卡片——① 驱动名称与单色图标、② 启用/停用开关、③ `PATH` 自动探测状态（未检测时提供只读官方终端安装命令复制框，禁内置安装更新与凭证表单）、④ `customProgram` 原生路径覆写（拦截 `.cmd`/`.bat` 与控制字符）；设置中心与 `topBanner` 均 MUST NOT 渲染全局并发池、风控熔断横幅或单租户合规提醒；`remote_client` / `remote_notifier` 下入口 MUST 隐藏且双内核零溢出。
 
-#### Scenario: 全局并发池调参、Windows 批处理拦截、只读安装指引与熔断横幅重置
-- **WHEN** 管理员保存全局并发进程池上限（`host_concurrency_update`）、查看未检测驱动的只读安装命令、在 `customProgram` 输入 `.cmd` 或 `.bat` 路径、在网关开启时检查 `Antigravity` 行提醒，或当任一启用驱动进入 `circuitState === "open"` 时点击顶栏下方横幅或行内「手动重置熔断」按钮
-- **THEN** 全局并发上限限制于 `1..=16`、批处理路径被内联拦截、不存在任何内置安装或凭证表单；熔断横幅在 `open` 时精确出现且不泄露敏感凭据，重置（`harness_circuit_reset`）成功返回 `closed` 后顶栏与行内横幅同步消失。
+#### Scenario: 四要素极简驱动卡片、Windows 批处理拦截、只读安装指引与远程权限隐藏
+
+- **WHEN** 在单元测试及 Playwright `chromium` 与 `webkit` 双内核（覆盖 `1280×800` 与 `390×600` 视口及三套主题）中分别以 `local_owner` 与 `remote_client` / `remote_notifier` 加载设置中心：在 `local_owner` 下检查「Harness」标签页卡片结构、开启远程网关后检查 `Antigravity` 卡片、切换驱动启用状态、查看未检测驱动只读终端安装命令复制框、在 `customProgram` 输入 `.cmd`/`.bat` 路径与合法原生路径保存，以及在模拟驱动存在熔断标记时检查工作台顶栏与「Harness」标签页时
+- **THEN** 「Harness」标签页 MUST 仅渲染四要素驱动卡片，全局并发进程池卡片、顶栏/行内风控熔断横幅及单租户网关合规说教卡片计数均 MUST 严格为 `0`（不派发 `host_concurrency_update` 或 `harness_circuit_reset`）；`.cmd` 与 `.bat` 路径（不区分大小写、含首尾引号）MUST 被前端内联拦截，不存在任何内置安装或凭证输入表单；`remote_client` 与 `remote_notifier` 下本地 Harness 配置入口 MUST 完全不可见，双视口三主题下零双轴溢出、零原生 `<select>`、零 `innerHTML` 与零控制台报错
 
 ### Requirement: 维护诊断三卡片、物理绝对路径备份校验与全局命令中心导航
 
-维护与诊断标签页 MUST 集成 `host_doctor` 脱敏自检、支持本机/远程节点切换的 `storage_stats` 与二次确认 `storage_compact_cold`（`remote_client` 隐匿物理路径与本机运维项），以及强制拦截 `~` 与相对路径的 `host_backup_create` 与只读终端恢复命令；`⌘K` 命令中心 MUST 支持键盘导航跳转会话（含已归档自动切筛选）、跳过二进制源码并令已删文件直达 `Split` 视图及切换主题/密度/设置页。
+维护与诊断标签页 MUST 集成 `host_doctor` 脱敏自检（回显系统环境与纯粹驱动启用/探测状态，MUST NOT 拼装并发配额、熔断状态或部署合规提醒字段）、支持本机/远程节点切换的 `storage_stats` 与二次确认 `storage_compact_cold`（`remote_client` 隐匿物理路径与本机运维项），以及强制拦截 `~` 与相对路径的 `host_backup_create` 与只读终端恢复命令；`⌘K` 命令中心 MUST 支持键盘导航跳转会话（含已归档自动切筛选）、跳过二进制源码并令已删文件直达 `Split` 视图及切换主题/密度/设置页。
 
 #### Scenario: 诊断自检、多节点存储权限裁剪与物理绝对路径备份拦截
+
 - **WHEN** 管理员运行 `host_doctor` 审计脱敏报告、切换本机与远程节点查看存储账单并二次确认执行冷态瘦身，或在备份路径框输入 `~/backup.auribak`、相对路径与合法绝对路径后提交 `host_backup_create`，以及切换为 `remote_client` 访问维护页
-- **THEN** `~` 与相对路径被前端校验明确拦截，合法物理绝对路径生成 `.auribak` 结果并展示只读 `auri backup restore` 复制命令；`remote_client` 可查看远程存储账单但隐藏宿主机物理路径、健康自检与一致性备份卡。
+- **THEN** `host_doctor` 自检报告 MUST 仅格式化输出系统基础指标与驱动启用/探测摘要（不含并发配额、熔断器或合规提醒冗余文本）且通过脱敏白名单校验；`~` 与相对路径被前端校验明确拦截，合法物理绝对路径生成 `.auribak` 结果并展示只读 `auri backup restore` 复制命令；`remote_client` 可查看远程存储账单但隐藏宿主机物理路径、健康自检与一致性备份卡。
 
 #### Scenario: `⌘K` 命令中心键盘导航、已归档会话筛选切换与工作区文件过滤直达
+
 - **WHEN** 用户按下 `⌘K` / `Ctrl+K`（或点击顶栏命令触发器）打开命令中心，使用 `ArrowUp`/`ArrowDown`/`Enter` 或搜索过滤选中已归档会话、未删除源码文件、已删源码文件（`changeKind === "deleted"`）、二进制文件或主题/展示密度/设置页入口
 - **THEN** 二进制文件被跳过不出现在文件结果中；选中已归档会话自动切换侧栏筛选至 `archived` 并激活会话；选中已删源码文件直达 `Split` 对比模式；按 `Escape` 按 LIFO 焦点栈收起弹窗而不中断活跃运行回合。
 
-### Requirement: 能力驱动的悬浮弹性输入坞、状态栈与归档离线保护
+### Requirement: 能力驱动的悬浮弹性输入坞、零预热状态栈与归档离线保护
 
-桌面工作台输入坞 MUST 在上方按需挂载可原地展开的只读 `PlanChecklist` 进度条（全部完成且回合结束后自动隐藏收起）、基于 `queuedInputs` 与可选只读明细的服务端托管排队展示（禁止前端 `splice` 撤回）及离线重连横幅（离线锁定发送）；具写权限时对非归档、非外部预览冷会话的用户主动聚焦或键入非空首字 MUST 异步防抖触发 `session_prewarm`（屏蔽程序自动聚焦与冷却期重复）；`archived === true` 时 MUST 禁用输入框及全部工具栏并提供「取消归档后继续」（派发 `session_archive(archived=false)`）；工具栏 MUST 展示会话锁定驱动徽章（支持按能力发起同驱动分叉或跨驱动新 Worktree 引导，外部预览与归档禁用），并基于 `@kobalte/core` 零原生 `<select>`、零硬编码 CLI 标志按 `HarnessCapabilities` 动态显隐模型、推理强度与权限模式选择器（高危档 MUST 显式警示）。
+桌面工作台输入坞 MUST 按需挂载可展开的只读 `PlanChecklist` 进度条（全部完成且回合结束后自动收起隐藏）、服务端只读排队展示（禁前端 `splice` 撤回）及离线重连横幅（离线锁定发送）；程序性聚焦、用户主动聚焦与键入草稿全过程均 MUST NOT 发送 `session_prewarm`；`archived === true` 时 MUST 禁用输入框及工具栏并提供「取消归档后继续」；工具栏 MUST 展示锁定驱动徽章与分叉菜单，并基于 `@kobalte/core` 零原生 `<select>`、零硬编码 CLI 标志按 `HarnessCapabilities` 动态显隐模型、推理强度与权限模式选择器（高危档显式警示）。
 
-#### Scenario: 能力组合动态显隐、配置更新、任务进度条状态、冷预热门控及归档离线保护
+#### Scenario: 能力组合动态显隐、配置更新、任务进度条状态、零预热脉冲及归档离线保护
 
-- **WHEN** 在 Vitest 纯模型单测及 Playwright `chromium` / `webkit` 双内核验证入口（`/?composer-preview=1`）中依次验证：① 切换全能力预设（`codex`：有模型、有推理强度、有高危权限档）、真实 `agy` 预设、无推理强度能力预设（`supportsEffort: false` / `supportedEfforts: []`）与无推理/无权限预设（`pi`），切换模型、高危权限档及展开驱动分叉菜单；② 注入进行中与“全部完成 + 回合结束”的 `PlanChecklist`，同时校验服务端只读排队展示无撤回按钮；③ 触发程序性自动聚焦、用户主动聚焦、空白首字、非空首字及冷却期内重复触发；④ 切换至离线节点会话点击「立即重连」，以及切换至 `archived: true` 已归档会话并点击「取消归档后继续」时
-- **THEN** 模型、推理强度与权限模式三类选择器 MUST 精确按 `HarnessCapabilities` 显隐（`supportsEffort` 为假或 `supportedEfforts` 为空时隐藏推理强度，`permissionModes` 为空时隐藏权限模式），高危权限档 MUST 呈现警示样式且切换模型/权限 MUST 派发 `session_config_update`；`PlanChecklist` MUST 支持原地展开/收起并在全部完成且回合结束后自动收起隐藏；服务端排队展示 MUST 保持纯只读；程序性自动聚焦与空白输入 MUST 零触发 `session_prewarm`，用户主动聚焦/有效首字 MUST 触发且受冷却期去重保护；离线态 MUST 锁定发送并允许重连恢复，归档态 MUST 禁用编辑与工具栏并在点击恢复后派发 `session_archive(archived=false)` 解锁
+- **WHEN** 在 Vitest 纯模型单测及 Playwright `chromium` / `webkit` 双内核验证入口（`/?composer-preview=1`）中依次验证：① 切换全能力预设（`codex`：有模型、有推理强度、有高危权限档）、真实 `agy` 预设、无推理强度能力预设（`supportsEffort: false` / `supportedEfforts: []`）与无推理/无权限预设（`pi`），切换模型、高危权限档及展开驱动分叉菜单；② 注入进行中与“全部完成 + 回合结束”的 `PlanChecklist`，同时校验服务端只读排队展示无撤回按钮；③ 触发程序性自动聚焦、用户主动点击聚焦与连续键入草稿字符；④ 切换至离线节点会话点击「立即重连」，以及切换至 `archived: true` 已归档会话并点击「取消归档后继续」时
+- **THEN** 模型、推理强度与权限模式三类选择器 MUST 精确按 `HarnessCapabilities` 显隐（`supportsEffort` 为假或 `supportedEfforts` 为空时隐藏推理强度，`permissionModes` 为空时隐藏权限模式），高危权限档 MUST 呈现警示样式且切换模型/权限 MUST 派发 `session_config_update`；`PlanChecklist` MUST 支持原地展开/收起并在全部完成且回合结束后自动收起隐藏；服务端排队展示 MUST 保持纯只读；聚焦与输入草稿期间 `session_prewarm` 观测次数 MUST 严格为 `0`；离线态 MUST 锁定发送并允许重连恢复，归档态 MUST 禁用编辑与工具栏并在点击恢复后派发 `session_archive(archived=false)` 解锁
 
 ### Requirement: 单一事实源 @ 文件引用浮层、附件租约与活跃回合排队转向操控
 
@@ -339,9 +333,9 @@ Harness 标签页 MUST 在顶部展示「全局并发进程池（`X / globalMax`
 
 ### Requirement: 三栏 IDE 桌面工作台根入口总装配与旧面板物理清退
 
-桌面工作台根入口（`/`）MUST 保持 SolidJS 受控视图栈并参照三栏工作台原型装配已验证模块：默认使用 `obsidian` 主题，集成精简顶栏、`topBanner` 槽位、左栏三级导航树与生命周期弹窗、中央时间线与底部 `ComposerDock`、右栏检视面板与双栏审阅/子 Agent 弹窗及六标签设置中心与 `⌘K` 命令中心；同时 MUST 物理移除旧版 `ExternalSessionsPanel`、`HostOpsPanel`、`NodeStoragePanel` 与 `RemotePairingModal` 及废弃引用样式，保留首次引导、`CloseGuard`、断连重连、`RawInspectorDrawer`、`RemoteNotifier` 分流及全部独立预览路由。
+桌面工作台根入口（`/`）MUST 保持 SolidJS 受控视图栈并装配默认 `obsidian` 主题的三栏工作台：集成精简顶栏、`topBanner` 槽位（仅承载断连重连、只读作用域与状态横幅，零风控熔断横幅）、左栏三级树与弹窗、中央时间线与零预热 `ComposerDock`、右栏检视与审阅/子 Agent 弹窗及极简六标签设置中心与 `⌘K` 命令中心；同时 MUST 物理移除旧面板、`CircuitBreakerBanner` 与 `prewarm-controller` 及废弃样式，保留首次引导、`CloseGuard`、断连重连、`RawInspectorDrawer`、`RemoteNotifier` 分流与独立预览路由。
 
 #### Scenario: 根入口三栏全模块跨屏串联闭环、桌面生命周期守护与双视口双内核零溢出
 
-- **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核（覆盖 `1280×800` 标准三栏视口与 `390×600` 窄视口抽屉自适应）访问工作台根入口 `/`，并结合桌面端管道验证依次演练：① 默认 `obsidian` 主题、精简顶栏与首次启动引导 / 关窗拦截 / 断连显式重连 / `RawInspectorDrawer` 生命周期守护；② 左栏节点-目录-会话三级树（新建 Worktree、重命名、Fork、归档与彻底删除、目录级单驱动外部会话懒加载与只读预览双路径接管）；③ 中央时间线（4 档密度、`PlanChecklistCard`、多题 `ElicitationCard`、`ApprovalCard`、`TurnFileChangesCard` 不可变快照与恶意载荷防 XSS）及底部 `ComposerDock`（动态模型/推理/权限切换、`@` 文件引用、附件租约与排队/转向）；④ 右栏文件树与子 Agent 列表、点击文件打开 `CodeReviewModal`（覆盖 `<= 128 KiB` 内联与 `> 128 KiB` Blob 旁路、行号区间回填 `@path:Lstart-Lend` 芯片及追问）与 `SubagentWorkbenchModal` 经 `Esc` / 「返回子 Agent」原路往返；⑤ 弹窗式 `SettingsModal`（网关热启、2A 角色降级/禁提级、全局并发池、熔断横幅重置、存储诊断备份）与 `⌘K` 命令中心跨面板导航时
-- **THEN** 根入口 `/` MUST 无缝联动上述全部模块而不依赖任何已物理清退的旧版面板组件（源码与构建产物零残留死引用）；外部预览、离线节点、已归档会话与四级 `AccessScope`（含 `remote_notifier` 受限视图）裁剪全部准确生效；宽/窄双视口与双内核下根文档及外层壳 MUST 满足零横向/垂直溢出、零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()` 与零控制台报错，且 `/?smoke=1` 及全部独立模块预览路由保持全绿零退化
+- **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核（覆盖 `1280×800` 标准三栏视口与 `390×600` 窄视口抽屉自适应）访问工作台根入口 `/` 依次演练：① 默认 `obsidian` 主题、精简顶栏与首次启动引导 / 关窗拦截 / 断连显式重连 / `RawInspectorDrawer` 生命周期守护；② 左栏节点-目录-会话三级树（新建 Worktree、重命名、Fork、归档与彻底删除、目录级单驱动外部会话懒加载与只读预览双路径接管）；③ 中央时间线（4 档密度、`PlanChecklistCard`、多题 `ElicitationCard`、`ApprovalCard`、`TurnFileChangesCard` 不可变快照与恶意载荷防 XSS）及底部 `ComposerDock`（切换冷会话/主动聚焦/键入草稿零 `session_prewarm`、动态模型/推理/权限切换、`@` 文件引用、附件租约与排队/转向）；④ 右栏文件树与子 Agent 列表、点击文件打开 `CodeReviewModal`（覆盖 `<= 128 KiB` 内联与 `> 128 KiB` Blob 旁路、行号区间回填 `@path:Lstart-Lend` 芯片及追问）与 `SubagentWorkbenchModal` 经 `Esc` / 「返回子 Agent」原路往返；⑤ 弹窗式 `SettingsModal`（网关热启、2A 角色降级/禁提级、极简四要素 Harness 卡片与 `.cmd`/`.bat` 拦截、精简 `host_doctor` 诊断与存储瘦身备份）与 `⌘K` 命令中心跨面板导航时
+- **THEN** 根入口 `/` MUST 无缝联动上述全部模块而不依赖任何已物理清退的组件或预热控制器（源码与构建产物零残留死引用，且新建未发消息、冷切换、聚焦与键入草稿期间 `session_prewarm` 次数严格为 `0`，设置中心与顶栏零并发池/零熔断/零合规说教横幅）；外部预览、离线节点、已归档会话与四级 `AccessScope`（含 `remote_notifier` 受限视图）裁剪全部准确生效；宽/窄双视口与双内核下根文档及外层壳 MUST 满足零横向/垂直溢出、零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()` 与零控制台报错，且 `/?smoke=1` 及全部独立模块预览路由保持全绿零退化

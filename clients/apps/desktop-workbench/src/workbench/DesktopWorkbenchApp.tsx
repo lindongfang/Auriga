@@ -109,8 +109,6 @@ import {
   type RemoteNodeSnapshot,
 } from "./platform-port.js";
 import {
-  CircuitBreakerBanner,
-  GLOBAL_CONCURRENCY_DEFAULT,
   SettingsModal,
   resolveSettingsCapabilities,
   type ChatDisplayDensity,
@@ -260,10 +258,7 @@ export function DesktopWorkbenchApp() {
   >([]);
   const [pairedDevices, setPairedDevices] = createSignal<readonly PairedDeviceSummary[]>([]);
   const [harnessConfigs, setHarnessConfigs] = createSignal<readonly HarnessRuntimeConfigItem[]>([]);
-  const [globalMaxConcurrent, setGlobalMaxConcurrent] = createSignal(GLOBAL_CONCURRENCY_DEFAULT);
-  const [activeRootProcesses, setActiveRootProcesses] = createSignal(0);
   const [harnessBusy, setHarnessBusy] = createSignal(false);
-  const [resettingHarnessId, setResettingHarnessId] = createSignal<string | null>(null);
   const [activeStorageNodeId, setActiveStorageNodeId] = createSignal("");
   const [doctorReport, setDoctorReport] = createSignal<HostDoctorSummary | null>(null);
   const [doctorBusy, setDoctorBusy] = createSignal(false);
@@ -635,8 +630,6 @@ export function DesktopWorkbenchApp() {
       }
       if (harnessList) {
         setHarnessConfigs(harnessList.harnesses);
-        setGlobalMaxConcurrent(harnessList.globalMaxConcurrentProcesses);
-        setActiveRootProcesses(harnessList.activeRootProcesses);
       }
       if (gwStatus) {
         setGatewayStatus(gwStatus);
@@ -1282,12 +1275,6 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  const handlePrewarmSession = async (nid: string, sid: string): Promise<void> => {
-    const t = getTransportForNode(nid);
-    if (!t) return;
-    await t.sendCommand(nextRequestId(), "session_prewarm", { sessionId: sid });
-  };
-
   const handleChangeModel = async (nextModel: string): Promise<void> => {
     await handleUpdateSessionConfig({ model: nextModel });
   };
@@ -1375,12 +1362,6 @@ export function DesktopWorkbenchApp() {
       clearInspectorAndModalsOnSessionSwitch();
       store.selectNodeAndSession(params.nodeId, created.sessionId);
       await loadSessionFirstScreenAndSubscribe(created.sessionId, params.nodeId);
-      const entry = store.state.nodesById[params.nodeId];
-      if (entry && entry.connected && canWriteSessions(entry.grantedScope)) {
-        void t
-          .sendCommand(nextRequestId(), "session_prewarm", { sessionId: created.sessionId })
-          .catch(() => {});
-      }
     } catch (err) {
       store.setStatusBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1988,23 +1969,6 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  const handleSaveGlobalConcurrency = async (nextLimit: number) => {
-    const t = localTransport();
-    if (!t || !canManage()) return;
-    setHarnessBusy(true);
-    try {
-      const res = await t.sendCommand(nextRequestId(), "host_concurrency_update", {
-        globalMaxConcurrentProcesses: nextLimit,
-      });
-      setGlobalMaxConcurrent(res.globalMaxConcurrentProcesses);
-      setActiveRootProcesses(res.activeRootProcesses);
-    } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
-    } finally {
-      setHarnessBusy(false);
-    }
-  };
-
   const handleUpdateHarnessConfig = async (input: {
     readonly harnessId: string;
     readonly enabled: boolean;
@@ -2018,7 +1982,6 @@ export function DesktopWorkbenchApp() {
         harnessId: input.harnessId,
         enabled: input.enabled,
         customProgram: input.customProgram,
-        maxConcurrentProcesses: null,
       });
       setHarnessConfigs((prev) =>
         prev.some((h) => h.harnessId === updated.harnessId)
@@ -2029,26 +1992,6 @@ export function DesktopWorkbenchApp() {
       store.setStatusBanner(err instanceof Error ? err.message : String(err));
     } finally {
       setHarnessBusy(false);
-    }
-  };
-
-  const handleResetHarnessCircuit = async (harnessId: string) => {
-    const t = localTransport();
-    if (!t || !canManage() || resettingHarnessId()) return;
-    setResettingHarnessId(harnessId);
-    try {
-      const updated = await t.sendCommand(nextRequestId(), "harness_circuit_reset", {
-        harnessId,
-      });
-      setHarnessConfigs((prev) =>
-        prev.some((h) => h.harnessId === updated.harnessId)
-          ? prev.map((h) => (h.harnessId === updated.harnessId ? updated : h))
-          : [...prev, updated],
-      );
-    } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
-    } finally {
-      setResettingHarnessId(null);
     }
   };
 
@@ -2151,12 +2094,12 @@ export function DesktopWorkbenchApp() {
           localHostEntry()!.disconnectReason !== null
         }
       >
-        <div class="aw-circuit-banner" data-testid="host-disconnect-banner">
-          <div class="aw-circuit-banner-text">
+        <div class="aw-top-banner" data-testid="host-disconnect-banner">
+          <div class="aw-top-banner-text">
             <Icon name="alert-triangle" size={14} />
             <span>后台宿主连接已断开：{localHostEntry()?.disconnectReason}</span>
           </div>
-          <div class="aw-circuit-banner-actions">
+          <div class="aw-top-banner-actions">
             <button
               type="button"
               class="aw-settings-btn aw-settings-btn-primary"
@@ -2176,12 +2119,12 @@ export function DesktopWorkbenchApp() {
           activeNodeEntry()?.status === "disconnected"
         }
       >
-        <div class="aw-circuit-banner" data-testid="remote-disconnect-banner">
-          <div class="aw-circuit-banner-text">
+        <div class="aw-top-banner" data-testid="remote-disconnect-banner">
+          <div class="aw-top-banner-text">
             <Icon name="wifi-off" size={14} />
             <span>{formatDisconnectCategoryLabel(activeNodeEntry()?.disconnectCategory)}</span>
           </div>
-          <div class="aw-circuit-banner-actions">
+          <div class="aw-top-banner-actions">
             <button
               type="button"
               class="aw-settings-btn aw-settings-btn-primary"
@@ -2196,14 +2139,6 @@ export function DesktopWorkbenchApp() {
           </div>
         </div>
       </Show>
-
-      <CircuitBreakerBanner
-        harnesses={harnessConfigs()}
-        canManage={canManage()}
-        resettingHarnessId={resettingHarnessId()}
-        onOpenHarnessSettings={(hid) => openSettingsAt("harnesses", hid)}
-        onResetCircuit={(hid) => void handleResetHarnessCircuit(hid)}
-      />
 
       <Show
         when={
@@ -2222,12 +2157,12 @@ export function DesktopWorkbenchApp() {
 
       <Show when={store.state.statusBanner}>
         {(banner) => (
-          <div class="aw-circuit-banner" data-testid="workbench-banner">
-            <div class="aw-circuit-banner-text">
+          <div class="aw-top-banner" data-testid="workbench-banner">
+            <div class="aw-top-banner-text">
               <Icon name="info" size={14} />
               <span>{banner()}</span>
             </div>
-            <div class="aw-circuit-banner-actions">
+            <div class="aw-top-banner-actions">
               <button
                 type="button"
                 class="aw-settings-btn"
@@ -2289,7 +2224,7 @@ export function DesktopWorkbenchApp() {
                 <span>本机运维管理模式（{store.state.grantedScope}）</span>
               </div>
               <p class="aw-restricted-desc">
-                当前通道按最小权限原则仅开放本机宿主运维、远程网关与 2A 设备审批、Harness 并发池及健康诊断与备份，不读取用户会话正文。
+                当前通道按最小权限原则仅开放本机宿主运维、远程网关与 2A 设备审批、Harness 驱动配置及健康诊断与备份，不读取用户会话正文。
               </p>
               <div class="aw-settings-actions">
                 <button
@@ -2500,7 +2435,6 @@ export function DesktopWorkbenchApp() {
               onRemoveAttachment={(blobId) =>
                 store.removePendingAttachment(blobId, activeComposerScopeKey())
               }
-              onPrewarm={handlePrewarmSession}
               onChangeModel={handleChangeModel}
               onChangePermissionMode={handleChangePermissionMode}
               onSendPrompt={handleSendPrompt}
@@ -2801,10 +2735,7 @@ export function DesktopWorkbenchApp() {
             pendingPairingRequests={pendingPairingRequests()}
             pairedDevices={pairedDevices()}
             harnesses={harnessConfigs()}
-            globalMaxConcurrentProcesses={globalMaxConcurrent()}
-            activeRootProcesses={activeRootProcesses()}
             harnessBusy={harnessBusy()}
-            resettingHarnessId={resettingHarnessId()}
             focusHarnessId={focusHarnessId()}
             defaultPermission={defaultPermission()}
             defaultWorktree={defaultWorktree()}
@@ -2832,9 +2763,7 @@ export function DesktopWorkbenchApp() {
             onIssuePairingCode={handleIssuePairingCode}
             onDecidePairingRequest={handleDecidePairingRequest}
             onRevokeDevice={handleRevokeDevice}
-            onSaveGlobalConcurrency={handleSaveGlobalConcurrency}
             onUpdateHarnessConfig={handleUpdateHarnessConfig}
-            onResetCircuit={handleResetHarnessCircuit}
             onChangeDefaultPermission={setDefaultPermission}
             onToggleDefaultWorktree={setDefaultWorktree}
             onChangeTheme={(next) => setTheme(normalizeThemeScheme(next))}

@@ -1,4 +1,3 @@
-export { CircuitBreakerBanner, type CircuitBreakerBannerProps } from "./CircuitBreakerBanner.js";
 export { EnvironmentsTab, type EnvironmentsTabProps, type SettingsEnvironmentNode } from "./EnvironmentsTab.js";
 export { PairingDrawer, type PairingDrawerProps } from "./PairingDrawer.js";
 export { LocalGatewaySection, type LocalGatewaySectionProps } from "./LocalGatewaySection.js";
