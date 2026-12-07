@@ -38,7 +38,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立 `reviewer`（不继承规划/起草对话） | `[Lens-Contract]` `[Lens-Security]`：核查三态创建校验（零子进程约束）、`SessionWriteToken` 鉴权与持久幂等、`ensure_harness_ready` 失败原子回收且零 `native_session_id` 脏绑定、`session_config_update` 修复防死锁、`DEFAULT_IDLE_RECLAIM_SECONDS = 600` 保护边界及 `tests.md` 断言完备性 | `verify-suite.mjs --change control-session-init-config-cp01` 与 `npm run check:spec` 通过，且达成 R1 无有效高危或 R2 冷启动收敛审 `passed` | passed | `R1 -> R2 (clean-pass)`：R1 提出 `R1-PRE-01..04` 后均修订并由原 R1 核验关闭，R2 全新冷启动收敛审复核 `verify-suite.mjs` / `check:spec` 与关联源码确认 `0 findings / passed` |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]`：核查受测 `commit SHA` `git diff` 写范围红线（零触及 `crates/host/src`、`crates/contract`、`clients/*`、Schema）、无 `unwrap`/`expect`、失败回收与 Red Check 证据、`tests.md` 真实执行与防假阳性 | 全部有效高危问题达成两步收敛闭环且 `tester` 必需用例全通过 | pending | 待 `WP1` 锁定干净受测 `commit SHA` |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]`：核查受测 `commit SHA` `git diff` 写范围红线（零触及 `crates/host/src`、`crates/contract`、`clients/*`、Schema）、无 `unwrap`/`expect`、失败回收与 Red Check 证据、`tests.md` 真实执行与防假阳性 | 全部有效高危问题达成两步收敛闭环且 `tester` 必需用例全通过 | passed | R1 冷启动独立集成审查针对 `416cd7c352d920c16f81ad6f64898211ca4f943e` 一次性返回 `0 findings / passed`（写范围、原子回收、Watch 脉冲隔离、600s 与四重护栏全通过），独立 `tester` 核验全部场景 `PASSED` |
 
 ## Main E2E
 
@@ -70,17 +70,28 @@ mode: required
 
 ## Verification Results
 
-- 受测版本：pending
-- 执行者与环境：pending
-- 验证命令及退出码：pending
+- 受测版本：分支 `feat/cp01-session-init-config`，受测集成 `commit SHA`: `416cd7c352d920c16f81ad6f64898211ca4f943e`（基于 `origin/main` `9c13641a`）
+- 执行者与环境：WP1 主执行者（Windows）；WP2 独立 `openspec-tester` 与独立 `openspec-reviewer` 并行核验（不继承开发对话）
+- 验证命令及退出码：
+  - Red Check（临时注释 `session_hub.rs` L1258/1267 失败分支 `shutdown().await`）：`cargo test -p auriga-control-plane sess_034 --locked` -> `exit code 101`（精确命中 `tests.rs:11947` `shutdown_calls` `left: 0, right: 1`，恢复后转绿）；日志 `testing/runs/control-session-init-config-cp01/red-check-sess-034.log`
+  - WP1 全量控制面单测：`cargo test -p auriga-control-plane --locked` -> `exit code 0`（91 passed; 0 failed + 14 doctests passed）；日志 `testing/runs/control-session-init-config-cp01/wp1-control-plane-test.log`
+  - WP1 控制面严格静态检查：`cargo clippy -p auriga-control-plane --all-targets --all-features --locked -- -D warnings` -> `exit code 0`；日志 `testing/runs/control-session-init-config-cp01/wp1-control-plane-clippy.log`
+  - WP1 全工作区检查（`CARGO_BUILD_JOBS=2` 规避本机页面文件上限）：`npm run check:rust` -> `exit code 0`（含 `build:web`、`cargo fmt --check`、全仓 `clippy -D warnings`、全库/二进制/集成测试与 doctests）；日志 `testing/runs/control-session-init-config-cp01/wp1-check-rust.log`
+  - WP2 独立验收与规格/前端/契约全量复测：
+    - `cargo test -p auriga-control-plane --locked` -> `exit code 0`（91 unit + 1 doc + 13 compile-fail）；日志 `testing/runs/control-session-init-config-cp01/wp2-control-plane-test.log`
+    - `cargo test -p auriga-host --test m2_lifecycle_external_backup --locked` -> `exit code 0`（9 passed; 0 failed; 1 ignored 既有 Release 基准）；日志 `testing/runs/control-session-init-config-cp01/wp2-host-m2-lifecycle.log`
+    - `cargo test -p auriga-host --test workspace_dependency_rules --locked` -> `exit code 0`（8 passed）；日志 `testing/runs/control-session-init-config-cp01/wp2-workspace-deps.log`
+    - `cargo test -p auriga-contract --all-targets --all-features --locked` -> `exit code 0`（33 passed，`ts_bindings` 与 `json_schema` 零漂移）；日志 `testing/runs/control-session-init-config-cp01/wp2-contract.log`
+    - `npm run check:web` -> `exit code 0`（10 边界测试 + 119 单测 + `vite build` + 44 双内核 E2E）；日志 `testing/runs/control-session-init-config-cp01/wp2-check-web.log`
+    - `node testing/suites/verify-suite.mjs --change control-session-init-config-cp01` 与 `npm run check:spec` -> `exit code 0`（`42 archived, 12 durable suites, 280 cases, 235/235 scenarios mapped`）；日志 `testing/runs/control-session-init-config-cp01/wp2-verify-suite.log`、`testing/runs/control-session-init-config-cp01/wp2-check-spec.log`
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| SESS-033 | pending | pending | pending | 待执行 |
-| SESS-034 | pending | pending | pending | 待执行 |
-| SESS-014 | pending | pending | pending | 待执行 |
-| SESS-019 | pending | pending | pending | 待执行 |
-| PROT-037 | pending | pending | pending | 待执行 |
+| SESS-033 | 独立 WP2 tester | `416cd7c352d920c16f81ad6f64898211ca4f943e` | passed | 覆盖 `session_config` 与 `tests.rs::sess_033_*` 权鉴、含 `use_worktree: Some(true)` 零进程/零落库/零 Worktree、冷态及卸载后回显与跨实例幂等 |
+| SESS-034 | 独立 WP2 tester | `416cd7c352d920c16f81ad6f64898211ca4f943e` | passed | 覆盖 Red Check 与 `tests.rs::sess_034_*` 首轮下发、未探测 ACP 复核/失败 `shutdown` 原子回收、零脏绑及 `session_config_update` 无坏脉冲修复 |
+| SESS-014 | 独立 WP2 tester | `416cd7c352d920c16f81ad6f64898211ca4f943e` | passed | `DEFAULT_IDLE_RECLAIM_SECONDS == 600`、基线表 `600 s` 对齐、`m2_tests.rs::sess_014_*` 未决 `elicitation` 独立防误卸与 `m2_lifecycle_external_backup` 全绿 |
+| SESS-019 | 独立 WP2 tester | `416cd7c352d920c16f81ad6f64898211ca4f943e` | passed | `m2_tests.rs::sess_019_*`、`m2_lifecycle_external_backup::sess_019_*` 与 `workspace_dependency_rules` 验证 `180s` 短 TTL 与回退 `600s` 标准阈值全绿 |
+| PROT-037 | 独立 WP2 tester | `416cd7c352d920c16f81ad6f64898211ca4f943e` | passed | `auriga-contract`（33 passed）、`npm run check:web`（全绿）与 `tests.rs::prot_037_*` 验证占位移除、授权校验及默认窄端口兜底全绿 |
 
-- 未执行项与已知限制：pending
-- 问题关闭依据：none
+- 未执行项与已知限制：`DAEM-012` 既有 `#[ignore]` Release 内存采样基准本次未重新运行；macOS / Linux 实机运行在当前 Windows 开发机未执行（跨平台工作区单向依赖与协议契约已全绿）。
+- 问题关闭依据：R1 编码前审查 `R1-PRE-01..04` 均经修订由原 R1 关闭并通过 R2 clean-pass；WP2 独立集成审查一次性达成 `0 findings / passed`。

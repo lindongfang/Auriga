@@ -30,7 +30,7 @@
 - 在 `crates/control-plane/src/domain/session_config.rs` 提炼创建期零子进程初始配置校验与唤醒后能力复核辅助函数，统一归一化首尾空白、拦截空白串、区分“已知能力枚举 / 明确不支持空维度 / 未探测 `StandardAcp` 延迟复核”三态语义。
 - 在 `SessionHub::create_session_with_worktree` 落库前执行初始配置前置校验（非法请求零落库、零创建 Worktree、零拉起进程），落库后写入 `SessionHub.session_configs` 与初始 `SessionActor` / `SessionLiveSummary` 并触发 `WatchTopic::SessionsSummary` 修订递增。
 - 在 `ActorContext::ensure_harness_ready` 中将握手后能力复核与 `opened.handle.set_session_config(...)` 收口至 `bind_native_session_id` 持久化副作用之前，失败时立即 `opened.handle.shutdown().await` 回收受管进程组且零脏写。
-- 将 `DEFAULT_IDLE_RECLAIM_SECONDS` 从 `3600` 下调为 `600`，同步对齐 [operations.md](../../../docs/architecture/operations.md) 基线表及关联回归测试断言，补充未决 `elicitation` 防空闲误卸与创建期全矩阵单元测试。
+- 将 `DEFAULT_IDLE_RECLAIM_SECONDS` 从 `3600` 下调为 `600`，同步对齐 [operations.md](../../../../docs/architecture/operations.md) 基线表及关联回归测试断言，补充未决 `elicitation` 防空闲误卸与创建期全矩阵单元测试。
 
 ## Capabilities
 
@@ -52,4 +52,4 @@
 
 - **用户确认依据 1（任务范围）**：用户指定在新分支推进 Issue #341（`[CP-01]`），需求边界、错误分类映射与验收判据已在 Issue 正文中明确给出。
 - **用户确认依据 2（既有 `3600s` 硬编码断言与基线表边界消歧）**：勘察发现 `crates/control-plane/src/tests.rs:346`、`crates/control-plane/src/m2_tests.rs`、`crates/host/tests/m2_lifecycle_external_backup.rs:320` 与 `docs/architecture/operations.md:61` 硬编码了旧默认值 `3600`，其中 `crates/host/tests/m2_lifecycle_external_backup.rs:320` 与 Issue 正文“零修改 `crates/host`”字面红线存在全仓门禁冲突。经向用户明确提问确认，用户选定推荐方案：**同步将 `m2_tests.rs`、`m2_lifecycle_external_backup.rs:320` 与 `operations.md:61` 更新为 `600s`（`tests.rs:346` 在控制面写范围内一并更新），保持 `crates/host` 生产代码零改动且全仓测试与 CI 全绿**。
-- **术语与架构决策复核**：复核 [glossary.md](../../../docs/glossary.md) 与 [decisions.md](../../../docs/architecture/decisions.md)，本变更完全沿用既有 `SessionActor`、`HarnessCapabilities`、`DriverTrack`、`Elicitation` 等标准术语，属于 `ADR-0017` 会话空闲策略参数调优与 `C-01`/`B-03` 控制面既定契约补齐，无需新增领域术语或新 ADR。
+- **术语与架构决策复核**：复核 [glossary.md](../../../../docs/glossary.md) 与 [decisions.md](../../../../docs/architecture/decisions.md)，本变更完全沿用既有 `SessionActor`、`HarnessCapabilities`、`DriverTrack`、`Elicitation` 等标准术语，属于 `ADR-0017` 会话空闲策略参数调优与 `C-01`/`B-03` 控制面既定契约补齐，无需新增领域术语或新 ADR。

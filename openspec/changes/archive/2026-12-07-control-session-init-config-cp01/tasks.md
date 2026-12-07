@@ -8,7 +8,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP2 固定本地分支干净集成 `commit SHA`，委派不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成验收测试（`SESS-033`、`SESS-034`、`SESS-014`、`SESS-019`、`PROT-037`）与交付靶向收敛检视；完成判据：必需用例全部通过、阻断问题全部闭环、`Code Review` 集成交付门禁标为 `passed` 且精简摘要写入 `plan.md`。
+- [x] 2.1 WP2 固定本地分支干净集成 `commit SHA`，委派不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成验收测试（`SESS-033`、`SESS-034`、`SESS-014`、`SESS-019`、`PROT-037`）与交付靶向收敛检视；完成判据：必需用例全部通过、阻断问题全部闭环、`Code Review` 集成交付门禁标为 `passed` 且精简摘要写入 `plan.md`。
 
 ## Workflow follow-up
 
