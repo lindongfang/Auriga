@@ -1062,11 +1062,6 @@ describe("WKBN-022: 状态机闭环、筛选防跳台、复合键草稿/租约�
           approve: true,
         }),
       ).rejects.toMatchObject({ category: "unauthorized" });
-      await expect(
-        remoteT.sendCommand("r-conc-deny", "host_concurrency_update", {
-          globalMaxConcurrentProcesses: 4,
-        }),
-      ).rejects.toMatchObject({ category: "unauthorized" });
     }
 
     // pairing_request_decide 角色降级许可 & 拒绝提级 / unknown
@@ -1095,31 +1090,6 @@ describe("WKBN-022: 状态机闭环、筛选防跳台、复合键草稿/租约�
     );
     expect(downgraded.status).toBe("approved");
     expect(downgraded.approvedDevice?.role).toBe("notifier");
-
-    // host_concurrency_update 1..=16 边界校验并反映至 harness_config_list
-    await expect(
-      adminMock.transport.sendCommand("ad-conc-0", "host_concurrency_update", {
-        globalMaxConcurrentProcesses: 0,
-      }),
-    ).rejects.toMatchObject({ category: "invalid_request" });
-    await expect(
-      adminMock.transport.sendCommand("ad-conc-17", "host_concurrency_update", {
-        globalMaxConcurrentProcesses: 17,
-      }),
-    ).rejects.toMatchObject({ category: "invalid_request" });
-    const concRes = await adminMock.transport.sendCommand("ad-conc-12", "host_concurrency_update", {
-      globalMaxConcurrentProcesses: 12,
-    });
-    expect(concRes.globalMaxConcurrentProcesses).toBe(12);
-    const adminCfgAfterConc = await adminMock.transport.sendCommand("ad-cfg-2", "harness_config_list", {});
-    expect(adminCfgAfterConc.globalMaxConcurrentProcesses).toBe(12);
-
-    const ownerConcRes = await ownerMock.transport.sendCommand("ow-conc-6", "host_concurrency_update", {
-      globalMaxConcurrentProcesses: 6,
-    });
-    expect(ownerConcRes.globalMaxConcurrentProcesses).toBe(6);
-    const cfgAfterConc = await ownerMock.transport.sendCommand("ow-cfg-2", "harness_config_list", {});
-    expect(cfgAfterConc.globalMaxConcurrentProcesses).toBe(6);
 
     // 5. 全新 mock 实例验证：三层子孙审批归属、结构化夹具、elicitation_respond 及冒泡计数清零
     const freshMock = createMockWorkbenchTransport("local_owner");

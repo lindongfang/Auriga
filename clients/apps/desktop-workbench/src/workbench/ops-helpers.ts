@@ -161,13 +161,6 @@ const ALLOWED_HARNESS_DOCTOR_KEYS = new Set<string>([
   "binaryPath",
   "acpProbeOk",
   "versionSummary",
-  "maxConcurrentProcesses",
-  "activeProcesses",
-  "circuitState",
-  "circuitReason",
-  "circuitOpenedAtMs",
-  "deploymentAdvisory",
-  "guardrailNotice",
   "capabilities",
 ]);
 

@@ -727,7 +727,6 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 harness_id: "codex".to_owned(),
                 enabled: true,
                 custom_program: None,
-                max_concurrent_processes: None,
             },
         ))
         .await

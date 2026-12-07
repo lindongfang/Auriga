@@ -85,11 +85,7 @@ describe("F-05 源码/样式静态隔离与合规扫描", () => {
       expect(raw).not.toContain("prewarm-controller");
       expect(raw).not.toContain("createComposerPrewarmController");
       expect(raw).not.toContain("onPrewarm");
-      if (file === "ComposerPreview.tsx") {
-        expect(raw).not.toMatch(/sendCommand\([^;]*["']session_prewarm["']/);
-      } else {
-        expect(raw).not.toContain("session_prewarm");
-      }
+      expect(raw).not.toContain("session_prewarm");
     }
     const appSource = readFileSync(join(APP_ROOT, "src/app.tsx"), "utf8");
     expect(appSource).toContain('params?.get("composer-preview") === "1"');

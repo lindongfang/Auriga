@@ -107,15 +107,6 @@
 - **WHEN** 创建并运行包含持久 `Blob` 与审批审计的会话并在连接同时订阅多条流期间先切换归档筛选列表，随后执行 `session_delete_hard` 彻底删除目标会话时
 - **THEN** 归档会话 MUST 从默认 `includeArchived = false` 列表隐藏并可切回；硬删除期间目标会话在线订阅 MUST 立即收到 `SubscriptionClosed`（`reason = session_deleted`）而其余会话订阅不受影响；受管进程组、`transcript.db` 明细与磁盘 `Blob` 及 `control.db` 会话记录 MUST 全部彻底清除并触发空间回收，最小 `approval_audit` 保留，尽力原生删除结果准确回传
 
-### Requirement: 会话非阻塞后台预热、写令牌鉴权与空预热短空闲回收
-
-控制面 MUST 对持有 `SessionWriteToken` 的连接开放 `CommandPayload::SessionPrewarm`（无写权限连接返回 `Unauthorized`），并静态归类为 `CommandDurability::Ephemeral` 走内存有界去重而不占 `control.db` 写锁。对尚未就绪底层进程的冷会话执行预热时，根 `SessionActor` MUST 复用初始化链路就绪进程、绑定 `native_session_id` 并应用独立空预热空闲阈值（默认 `180` 秒，`0` 禁用并回退标准阈值，与标准阈值并存时取较小值，支持测试缩时）；受理首轮非空 `SessionPrompt` 后 MUST 立即切回标准阈值（默认 `600` 秒）；对已热会话重复预热 MUST 返回 `alreadyWarm: true` 且绝不得缩短标准阈值。
-
-#### Scenario: 写令牌鉴权、Ephemeral 幂等、空预热 180 秒短 TTL 与首轮 Prompt 升级标准阈值
-
-- **WHEN** 分别以无写权限连接与持有 `SessionWriteToken` 的连接向已登记冷会话发起 `session_prewarm`，在空预热态静置超过测试缩时 `prewarm_idle_reclaim_override` 观测受管进程回收，随后对新冷会话执行 `session_prewarm` 并在未满短阈值前提交首轮 `SessionPrompt` 跨越短阈值窗口，最后对已热会话再次调用 `session_prewarm` 时
-- **THEN** 无写权限连接 MUST 立即收到 `Unauthorized` 错误且零拉起底层进程；合法 `session_prewarm` MUST 走 `Ephemeral` 幂等就绪底层进程（冷会话 `alreadyWarm == false`，并发空闲卸载遇到关闭的 Actor MUST 自动恢复重试一次）；空预热未发提示的会话超过 `180s` 默认策略（或缩时覆写）后底层受管进程组与 `SessionActor` MUST 自动回收归零；已受理 `SessionPrompt` 的会话在超过短 TTL 窗口时 MUST 不被误杀而保持标准 `600s` 策略；对已热会话再次预热 MUST 返回 `alreadyWarm == true` 且维持标准空闲策略不缩短，同时纯历史分页浏览仍保持零进程启动
-
 ### Requirement: 唯一根 `SessionActor` 超集写指令定序与 `AccessScope` 权限隔离
 
 `auriga-control-plane` MUST 扩展 `HarnessPort`、`HarnessSessionHandle`、`HarnessStreamEvent` 与唯一根 `SessionActor`，在维持串行定序、`LocalOwner`/`RemoteClient` 写权限隔离及四层单向依赖的前提下支持：`SessionPrompt(effort)`/`ExternalSessionPrompt(effort)`；活跃期 `SessionSteer`（直发并发连接，持权威 `native_turn_id` 且 `activeTurnNotSteerable` 不破流）；空闲期 `SessionFork`（派生独立逻辑与原生会话）；空闲期 `SessionReview`（纳入现有回合与看门狗监管）。
@@ -159,7 +150,7 @@
 
 ### Requirement: Git Worktree 隔离创建、原生 Fork 挂载与按需先排空回收
 
-控制面 MUST 通过窄端口支持在 `session_create` 与 `session_fork` 中按需创建绑定隔离的 Git Worktree（持久化元数据并脱敏路径，非法/空分支名与冲突报错，下游失败时补偿回滚）；`session_archive` 与 `session_delete_hard` 在 `cleanup_worktree == false` 或存在同工作区兄弟会话时 MUST 保留磁盘目录；仅当 `cleanup_worktree == true` 清理受管 Worktree 前 MUST 先加锁阻断并发重建与预热，等待全部绑定该路径的 `SessionActor` 进程组与全后端只读热进程退出后再移除并 `prune`。
+控制面 MUST 通过窄端口支持在 `session_create` 与 `session_fork` 中按需创建绑定隔离的 Git Worktree（持久化元数据并脱敏路径，非法/空分支名与冲突报错，下游失败时补偿回滚）；`session_archive` 与 `session_delete_hard` 在 `cleanup_worktree == false` 或存在同工作区兄弟会话时 MUST 保留磁盘目录；仅当 `cleanup_worktree == true` 清理受管 Worktree 前 MUST 先加锁阻断并发重建与外部接管，等待全部绑定该路径的 `SessionActor` 受管进程组（含触发 `thread/unsubscribe` 解锁及临时目录清理）彻底退出后再移除并 `prune`。
 
 #### Scenario: 并发双 Worktree 隔离创建、原生 Fork 挂载、冲突报错与失败补偿回滚
 
@@ -168,8 +159,8 @@
 
 #### Scenario: `cleanupWorktree: false` 防误删保护与 `cleanupWorktree: true` 句柄先排空清理
 
-- **WHEN** 存在一个运行中或已缓存外部只读热进程（占用 Worktree 目录句柄）的受管 Worktree 会话时，先分别执行 `session_archive(cleanupWorktree: false)`、存在共享兄弟会话下的 `cleanupWorktree: true` 清理及针对非受管普通会话的 `session_delete_hard(cleanupWorktree: true)`，随后在无共享兄弟会话且活跃进程、在途关闭/TTL 回收任务与只读热连接同时占锁窗口内执行 `session_archive(archived: true, cleanupWorktree: true)` 与 `session_delete_hard(cleanupWorktree: true)` 时
-- **THEN** `cleanupWorktree: false`、共享兄弟会话场景与非受管工作区场景 MUST 完整保留磁盘目录（共享兄弟会话触发清理返回 `InvalidRequest`）；`cleanupWorktree: true` 清理受管 Worktree 前 MUST 先在工作区清理互斥守卫保护下将绑定该目录的活跃 `SessionActor` 受管进程组与 `ExternalReadWarmer` 热进程（含在途关闭任务）彻底排空归零，再无错误移除磁盘 Worktree 目录并清理 Git 元数据，同步将 `worktreeCleaned` 更新为 `true`（归档场景）或完成全链路硬删除清理（硬删除场景）
+- **WHEN** 存在一个运行中或待卸载的受管 Worktree 会话时，先分别执行 `session_archive(cleanupWorktree: false)`、存在共享兄弟会话下的 `cleanupWorktree: true` 清理及针对非受管普通会话的 `session_delete_hard(cleanupWorktree: true)`，随后在无共享兄弟会话且活跃进程占锁窗口内执行 `session_archive(archived: true, cleanupWorktree: true)` 与 `session_delete_hard(cleanupWorktree: true)` 时
+- **THEN** `cleanupWorktree: false`、共享兄弟会话场景与非受管工作区场景 MUST 完整保留磁盘目录（共享兄弟会话触发清理返回 `InvalidRequest`）；`cleanupWorktree: true` 清理受管 Worktree 前 MUST 先在工作区清理互斥守卫保护下将绑定该目录的活跃 `SessionActor` 受管进程组与在途停用卸载任务彻底排空归零，再无错误移除磁盘 Worktree 目录并清理 Git 元数据，同步将 `worktreeCleaned` 更新为 `true`（归档场景）或完成全链路硬删除清理（硬删除场景）
 
 ### Requirement: 会话运行配置动态切换串行校验、权限拦截与摘要广播
 

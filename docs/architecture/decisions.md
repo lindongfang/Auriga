@@ -309,6 +309,7 @@
 ## ADR-0023 非对称混合双轨控制面与多方言驱动底座
 
 - **状态**：已接受（2026-12-05，随 `harness-transport-and-multi-driver-spi` 实施）
+- **修订**：其中“风控熔断/并发信号量与独立 `ShortTtlReadPool`”部分已被 [ADR-0026](#adr-0026-纯粹对接原则与双生命周期-harnessdescriptor-标准接入规范) 取代并清理；7-Crate 单向依赖边界、双轨模型（`Native` / `StandardAcp`）与跨轨隔离规则继续有效。
 - **背景**：在既有的单向 7-Crate 架构下，`crates/harness-driver` 与 `crates/host/src/harness_adapter.rs` 仍与单一标准 ACP 深度耦合，无法隔离新协议状态机演化风险（如后续直连 `codex app-server`、`pi --mode rpc`、`claude stream-json` 及 `agy acp` 并发/风控守卫），也尚未完整收口看门狗审批有限超时、非阻塞软取消兜底、ANSI 免疫委托预筛以及基于 `session_blob_refs` 的附件归属强校验。按治理规范须在不新增第 8 个 Crate 且零修改 `auriga-contract` 线上契约的前提下确立多协议 L1/L2/L3 边界。
 - **决策**：
   1. **保持 7-Crate 单向依赖铁律，纵向切分四层职责**：不新增任何 Crate。L1 进程与 JSONL 传输底座（`crates/harness-driver/src/transport/{spawner,framing,router}`）与 L2 横向平铺协议方言引擎（`crates/harness-driver/src/engines/acp/` 等）仅依赖 `auriga-platform` 且零依赖 `auriga-contract`；错误模型去 ACP 命名化为 `DriverError`（附风控/鉴权提示 `DriverErrorHint`，保留 `AcpDriverError` 兼容别名）。
@@ -341,3 +342,23 @@
 - **影响**：
   - 外部项目可直接消费仓内版本化 `schemas/protocol/v1/auriga-protocol.v1.schema.json` 与 `auri probe` 独立联调，无需逆向或引入多语言手工维护副本；
   - `auri daemon` 与桌面工作台生产运行链路严格保持隔离，绝不激活 `ProbeHarnessPort`。
+
+## ADR-0026 纯粹对接原则与双生命周期 HarnessDescriptor 标准接入规范
+
+- **状态**：已实现（2026-12-07）
+- **背景**：在演进主线合并多方言驱动底座后，早期面向受限实验场景设计的服务端并发进程数门控（`host_concurrency_update`）、跨会话风控熔断锁死（`harness_circuit_reset` / `HarnessCircuitOpen`）、后端只读连接池及客户端 `session_prewarm` 后台预热引入了跨多层协议契约、状态机与 UI 的冗余耦合，且客户端新建会话时尚未与后端声明的 `HarnessCapabilities`（模型与权限档位）全链路对齐。为遵循 Auriga“仅作纯协议控制面与可观测桥接”的纯粹对接定位并沉淀可复用的标准接入规范，须对协议、控制面、宿主、前端及文档做一次原子清退与定型。
+- **决策**：
+  1. **纯粹对接原则与物理清退范围**：
+     - 自 `auriga-contract`（及自动生成的 `contract.ts`、`auriga-protocol.v1.schema.json`、`wire_samples.json`）物理移除 `session_prewarm`、`host_concurrency_update`、`harness_circuit_reset`、`HarnessCircuitOpen`、`HarnessCircuitStateWire`、`HarnessCircuitReasonWire`、`HarnessDeploymentAdvisoryWire` 与 `guardrailNotice` 等废弃变体、常量与字段，`CommandPayload` / `CommandResponse` 收敛为 41 类指令；
+     - 宿主与控制面全面移除全局并发进程池门控、跨会话风控熔断短路（`401` / `403` / `429` 风控报错仅作为单次运行或调用的脱敏错误分类透传，不阻断同驱动其他会话或后续调用）、闲置暖机驱逐排序、空预热短 TTL 与独立只读连接池；保留宿主启动期异步登录环境 `PATH` 预热（`LoginEnvProvider::spawn_prewarm`）及旧版 `harness-config.json` 未知字段向后容错读取。
+  2. **双生命周期声明式 `HarnessDescriptor` 标准接入规范**：
+     - 所有内置与新增下行驱动统一经 `auriga-host::harness_adapter::descriptor::HarnessDescriptor` 声明式接入，明确区分 `DriverTrack`（`Native` / `StandardAcp`）、二进制发现规则（显式自定义非批处理路径 > 环境变量 > `PATH`）与双生命周期模型 `NativeLifecycle`：
+       - `SharedDaemon`（如 `codex app-server`）：宿主机复用共享多路复用守护进程，外部列表/预览/线程操作走同一守护协程通道；
+       - `EphemeralPerSession`（如标准 ACP `agy`、`pi` 等）：活跃交互会话保持单根独立长连接，而 `external_sessions_list` / `external_session_preview` 只读查询采用“路径规范化后同键 `SingleflightGroup` 去重合并 + 单次查询完成即关闭子进程”策略，零后台只读常驻池；
+     - 由驱动自身静态/动态声明 `HarnessCapabilities`（含 `models`、`permissionModes` 与各项超集开关）统一驱动 `SessionConfig` 控制面验证与前端工作台 UI 条件渲染。
+  3. **前端能力驱动配置透传（禁止硬编码 CLI 标志）**：
+     - 桌面工作台在 `NewSessionModal` 中仅根据选中驱动的 `HarnessCapabilities` 条件渲染模型与权限模式 `@kobalte/core` 选择器（如 `pi` 等声明 `permissionModes: []` 时隐藏选择器并在 `session_create` 传递 `permissionMode: null`）；
+     - 初始默认权限由 `resolveInitialPermissionModeForHarness(defaultPermission, capabilities)` 按用户设置与安全边界动态映射：非 `bypass_permissions` 预设严格排除 `dangerous: true` 档位，严禁前端拼接任何驱动命令行参数。
+- **影响**：
+  - 全仓前后端彻底消除 `session_prewarm`、`host_concurrency_update`、`harness_circuit_reset`、并发上限门控与跨会话熔断逻辑，回归极简单向闭环；
+  - 后续新增第三方 Harness 只需按 `HarnessDescriptor` + `HarnessDriverBackend` 三步注册，即可天然接入多端协同、空闲静默卸载（默认 `600s`）与工作台/移动端能力自适配。

@@ -148,13 +148,6 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
           binaryPath: "C:/Program Files/Antigravity/agy.exe",
           acpProbeOk: true,
           versionSummary: "agy 2.4",
-          maxConcurrentProcesses: 2,
-          activeProcesses: 0,
-          circuitState: "closed",
-          circuitReason: "none",
-          circuitOpenedAtMs: null,
-          deploymentAdvisory: "local_single_tenant",
-          guardrailNotice: "本机单租户 BYO-CLI 正常模式",
         },
       ],
     };
@@ -222,34 +215,33 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
       notifierMock.transport.sendCommand("rn2", "session_list", { includeArchived: false }),
     ).rejects.toMatchObject({ category: "unauthorized" });
 
-    // WKBN-016: 本地 Harness 配置与熔断重置仅限 local_owner/local_admin
+    // WKBN-016: 本地 Harness 配置仅限 local_owner/local_admin
     const ownerMock = createMockWorkbenchTransport("local_owner");
     await ownerMock.transport.handshake(makeHello());
     const listed = await ownerMock.transport.sendCommand("lo1", "harness_config_list", {});
     expect(listed.harnesses.map((h) => h.harnessId)).toEqual(["codex", "pi", "agy"]);
-    const clampedAgy = await ownerMock.transport.sendCommand("lo2", "harness_config_update", {
+    const updatedAgy = await ownerMock.transport.sendCommand("lo2", "harness_config_update", {
       harnessId: "agy",
       enabled: true,
       customProgram: "D:/Custom/agy.exe",
-      maxConcurrentProcesses: 99,
     });
-    expect(clampedAgy.maxConcurrentProcesses).toBe(3);
+    expect(updatedAgy.customProgram).toBe("D:/Custom/agy.exe");
     await expect(
       ownerMock.transport.sendCommand("lo3", "harness_config_update", {
         harnessId: "agy",
         enabled: true,
         customProgram: "D:/Custom/agy.cmd",
-        maxConcurrentProcesses: 2,
       }),
     ).rejects.toMatchObject({ category: "invalid_request" });
-    await expect(
-      adminMock.transport.sendCommand("ad-rst", "harness_circuit_reset", { harnessId: "agy" }),
-    ).resolves.toMatchObject({ harnessId: "agy", circuitState: "closed" });
     await expect(
       remoteMock.transport.sendCommand("rc-hc", "harness_config_list", {}),
     ).rejects.toMatchObject({ category: "unauthorized" });
     await expect(
-      notifierMock.transport.sendCommand("rn-hr", "harness_circuit_reset", { harnessId: "agy" }),
+      notifierMock.transport.sendCommand("rn-hr", "harness_config_update", {
+        harnessId: "agy",
+        enabled: false,
+        customProgram: null,
+      }),
     ).rejects.toMatchObject({ category: "unauthorized" });
   });
 
@@ -301,39 +293,12 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     unsubDisc();
   });
 
-  it("mock-transport 支持 session_prewarm 鉴权与历史分页夹具（未改动的底层契约兼容校验）", async () => {
-    const adminMock = createMockWorkbenchTransport("local_admin");
-    await adminMock.transport.handshake(makeHello());
-    await expect(
-      adminMock.transport.sendCommand("adm-pw", "session_prewarm", { sessionId: "sess-beta" }),
-    ).rejects.toMatchObject({ category: "unauthorized" });
-
+  it("mock-transport 支持历史分页夹具", async () => {
     const ownerMock = createMockWorkbenchTransport("local_owner");
     await ownerMock.transport.handshake(makeHello());
     const unsub = ownerMock.transport.subscribeStream("sess-beta", {
       onFrame: () => {},
     });
-    const coldRes = await ownerMock.transport.sendCommand("ow-pw-1", "session_prewarm", {
-      sessionId: "sess-beta",
-    });
-    expect(coldRes.alreadyWarm).toBe(false);
-    expect(ownerMock.host.getSpawnedProcessCount()).toBe(1);
-    expect(ownerMock.host.getFrameTrace()).toEqual([
-      "subscribe:cursor_stream:sess-beta",
-      "command:session_prewarm",
-    ]);
-
-    ownerMock.host.setPrewarmOptions({ alreadyWarm: true, delayMs: 25 });
-    const warmRes = await ownerMock.transport.sendCommand("ow-pw-2", "session_prewarm", {
-      sessionId: "sess-beta",
-    });
-    expect(warmRes.alreadyWarm).toBe(true);
-    expect(ownerMock.host.getSpawnedProcessCount()).toBe(1);
-
-    ownerMock.host.setPrewarmOptions({ delayMs: 0, failNext: true });
-    await expect(
-      ownerMock.transport.sendCommand("ow-pw-3", "session_prewarm", { sessionId: "sess-beta" }),
-    ).rejects.toMatchObject({ category: "internal_unavailable" });
 
     // 验证 sess-beta 具备多页冷历史夹具（Turn 1 最新页 + Turn 0 更早页）。
     const page1 = await ownerMock.transport.sendCommand("hist-beta-1", "session_history_page", {

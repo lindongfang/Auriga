@@ -344,11 +344,9 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
 
     let policy = session_hub::SessionResourcePolicy::default();
     assert_eq!(policy.idle_reclaim_seconds, 600);
-    assert_eq!(policy.prewarm_idle_reclaim_seconds, 180);
     assert_eq!(
         session_hub::SessionResourcePolicy {
             idle_reclaim_seconds: 0,
-            prewarm_idle_reclaim_seconds: 0,
             max_queued_inputs_per_session: 0,
         }
         .sanitized()
@@ -2650,65 +2648,36 @@ mod runtime_tests {
     }
 
     #[tokio::test]
-    async fn harness_guardrail_commands_enforce_local_admin_and_circuit_short_circuit() {
-        use crate::ports::blob::{BlobLeasePort, StagedBlobInfo};
+    async fn harness_config_commands_enforce_local_admin() {
         use crate::ports::harness::{
             ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec,
             HarnessPort, OpenedHarnessSession,
         };
-        use auriga_contract::{
-            HarnessCircuitReasonWire, HarnessCircuitResetParams, HarnessCircuitStateWire,
-            HarnessConfigUpdateParams, HarnessDeploymentAdvisoryWire, HarnessRuntimeConfigItem,
-        };
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use auriga_contract::{HarnessConfigUpdateParams, HarnessRuntimeConfigItem};
 
-        struct CircuitMockPort {
+        struct ConfigMockPort {
             inner: FakeHarnessPort,
-            agy_open: AtomicBool,
-            start_calls: AtomicUsize,
-            list_calls: AtomicUsize,
         }
 
-        impl CircuitMockPort {
+        impl ConfigMockPort {
             fn new() -> Self {
                 Self {
                     inner: FakeHarnessPort::new(FakeMode::EmitAndFinish { count: 1 }),
-                    agy_open: AtomicBool::new(false),
-                    start_calls: AtomicUsize::new(0),
-                    list_calls: AtomicUsize::new(0),
                 }
             }
 
-            fn item(&self) -> HarnessRuntimeConfigItem {
-                let open = self.agy_open.load(Ordering::SeqCst);
+            fn item() -> HarnessRuntimeConfigItem {
                 HarnessRuntimeConfigItem {
                     harness_id: "agy".to_owned(),
                     enabled: true,
                     custom_program: None,
                     detected_program: Some("/usr/local/bin/agy".to_owned()),
-                    max_concurrent_processes: 2,
-                    min_concurrent_processes: 1,
-                    max_concurrent_processes_limit: 3,
-                    active_processes: 0,
-                    circuit_state: if open {
-                        HarnessCircuitStateWire::Open
-                    } else {
-                        HarnessCircuitStateWire::Closed
-                    },
-                    circuit_reason: if open {
-                        HarnessCircuitReasonWire::TosRestricted
-                    } else {
-                        HarnessCircuitReasonWire::None
-                    },
-                    circuit_opened_at_ms: open.then_some(1_796_400_500_000),
-                    circuit_detail: open.then_some("tos restricted".to_owned()),
-                    deployment_advisory: HarnessDeploymentAdvisoryWire::LocalSingleTenant,
                     capabilities: auriga_contract::HarnessCapabilities::default(),
                 }
             }
         }
 
-        impl HarnessPort for CircuitMockPort {
+        impl HarnessPort for ConfigMockPort {
             fn connection_health(
                 &self,
                 connection_id: &str,
@@ -2723,7 +2692,6 @@ mod runtime_tests {
                 '_,
                 Result<OpenedHarnessSession, ContractErrorCategory>,
             > {
-                self.start_calls.fetch_add(1, Ordering::SeqCst);
                 self.inner.start_session(spec)
             }
 
@@ -2746,7 +2714,6 @@ mod runtime_tests {
                 '_,
                 Result<ExternalSessionPage, ContractErrorCategory>,
             > {
-                self.list_calls.fetch_add(1, Ordering::SeqCst);
                 Box::pin(async {
                     Ok(ExternalSessionPage {
                         sessions: Vec::new(),
@@ -2766,21 +2733,13 @@ mod runtime_tests {
                 Box::pin(async { Ok(ExternalPreviewResult::default()) })
             }
 
-            fn circuit_open_error(&self, harness_id: &str) -> Option<ContractErrorCategory> {
-                if harness_id == "agy" && self.agy_open.load(Ordering::SeqCst) {
-                    Some(ContractErrorCategory::HarnessTosRestricted)
-                } else {
-                    None
-                }
-            }
-
             fn list_harness_configs(
                 &self,
             ) -> crate::ports::harness::BoxFuture<
                 '_,
                 Result<Vec<HarnessRuntimeConfigItem>, ContractErrorCategory>,
             > {
-                let item = self.item();
+                let item = Self::item();
                 Box::pin(async move { Ok(vec![item]) })
             }
 
@@ -2791,83 +2750,11 @@ mod runtime_tests {
                 '_,
                 Result<HarnessRuntimeConfigItem, ContractErrorCategory>,
             > {
-                let mut item = self.item();
+                let mut item = Self::item();
                 item.harness_id = params.harness_id;
                 item.enabled = params.enabled;
                 item.custom_program = params.custom_program;
-                if let Some(limit) = params.max_concurrent_processes {
-                    item.max_concurrent_processes = limit;
-                }
                 Box::pin(async move { Ok(item) })
-            }
-
-            fn reset_harness_circuit(
-                &self,
-                _harness_id: String,
-            ) -> crate::ports::harness::BoxFuture<
-                '_,
-                Result<HarnessRuntimeConfigItem, ContractErrorCategory>,
-            > {
-                self.agy_open.store(false, Ordering::SeqCst);
-                let item = self.item();
-                Box::pin(async move { Ok(item) })
-            }
-        }
-
-        struct TrackingBlobPort {
-            claimed: AtomicUsize,
-        }
-
-        impl BlobLeasePort for TrackingBlobPort {
-            fn stage_ephemeral_blob(
-                &self,
-                _blob_id: &str,
-                _owner_client_id: &str,
-                _media_type: &str,
-                _bytes: &[u8],
-                _expires_at_ms: i64,
-            ) -> Result<StagedBlobInfo, ContractErrorCategory> {
-                unreachable!()
-            }
-
-            fn claim_for_session(
-                &self,
-                _blob_ids: &[String],
-                _root_session_id: &str,
-                _owner_client_id: &str,
-                _now_ms: i64,
-            ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
-                self.claimed.fetch_add(1, Ordering::SeqCst);
-                Ok(Vec::new())
-            }
-
-            fn release_ephemeral(
-                &self,
-                _blob_id: &str,
-                _owner_client_id: &str,
-            ) -> Result<(), ContractErrorCategory> {
-                Ok(())
-            }
-
-            fn release_owner_leases(
-                &self,
-                _owner_client_id: &str,
-            ) -> Result<usize, ContractErrorCategory> {
-                Ok(0)
-            }
-
-            fn purge_expired(&self, _now_ms: i64) -> Result<usize, ContractErrorCategory> {
-                Ok(0)
-            }
-
-            fn put_session_readonly_blob(
-                &self,
-                _blob_id: &str,
-                _root_session_id: &str,
-                _media_type: &str,
-                _bytes: &[u8],
-            ) -> Result<StagedBlobInfo, ContractErrorCategory> {
-                Err(ContractErrorCategory::InternalUnavailable)
             }
         }
 
@@ -2877,12 +2764,9 @@ mod runtime_tests {
             super::owner(),
             Box::new(super::FixedJwsVerifier),
         ));
-        let mock_port = Arc::new(CircuitMockPort::new());
-        let blob_port = Arc::new(TrackingBlobPort {
-            claimed: AtomicUsize::new(0),
-        });
-        let app = Arc::new(ControlPlaneApp::with_blob_lease(
-            AppConfig::new("cp-guardrails"),
+        let mock_port = Arc::new(ConfigMockPort::new());
+        let app = Arc::new(ControlPlaneApp::new(
+            AppConfig::new("cp-harness-config"),
             Arc::clone(&trust),
             Arc::clone(&store) as Arc<dyn crate::ports::control_store::ControlStore>,
             Arc::new(StaticRecovery(super::fresh_session())),
@@ -2890,7 +2774,6 @@ mod runtime_tests {
                 false,
             )))),
             Arc::clone(&mock_port) as Arc<dyn HarnessPort>,
-            Arc::clone(&blob_port) as Arc<dyn BlobLeasePort>,
         ));
 
         let owner_grant = trust
@@ -2923,17 +2806,12 @@ mod runtime_tests {
             )
             .unwrap_or_else(|e| unreachable!("{e:?}"));
 
-        // 1. 仅 LocalOwner / LocalAdmin 可调用 Harness 管理指令，RemoteClient 必须被拒绝。
         for (idx, cmd) in [
             CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
             CommandPayload::HarnessConfigUpdate(HarnessConfigUpdateParams {
                 harness_id: "agy".to_owned(),
                 enabled: true,
                 custom_program: None,
-                max_concurrent_processes: Some(2),
-            }),
-            CommandPayload::HarnessCircuitReset(HarnessCircuitResetParams {
-                harness_id: "agy".to_owned(),
             }),
         ]
         .into_iter()
@@ -2954,171 +2832,6 @@ mod runtime_tests {
                 .await;
             assert!(matches!(admin_out, CommandOutcome::Ok { .. }));
         }
-
-        // 2. 先创建一个正常 agy 会话并跑通第一轮，使旧句柄驻留内存。
-        let created = match app
-            .execute_idempotent_command(
-                &owner_grant,
-                "c-agy-1",
-                CommandPayload::SessionCreate(auriga_contract::SessionCreateParams {
-                    workspace_path: "D:/repo".to_owned(),
-                    harness_id: "agy".to_owned(),
-                    title: None,
-                    model: None,
-                    permission_mode: None,
-                    use_worktree: None,
-                    base_branch: None,
-                    new_branch: None,
-                }),
-            )
-            .await
-        {
-            CommandOutcome::Ok {
-                response: CommandResponse::SessionCreate(res),
-            } => res,
-            other => unreachable!("{other:?}"),
-        };
-        let p1 = app
-            .execute_idempotent_command(
-                &owner_grant,
-                "p-agy-1",
-                CommandPayload::SessionPrompt(auriga_contract::SessionPromptParams {
-                    session_id: created.session_id.clone(),
-                    text: "hello".to_owned(),
-                    attachment_blob_ids: Vec::new(),
-                    effort: None,
-                }),
-            )
-            .await;
-        assert!(matches!(p1, CommandOutcome::Ok { .. }));
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert_eq!(mock_port.start_calls.load(Ordering::SeqCst), 1);
-
-        // 3. 打开熔断：所有写入/外部调用短路，旧句柄也不放行，临时 Blob 不被转正，且不登记外部会话；但只读订阅依然可用。
-        mock_port.agy_open.store(true, Ordering::SeqCst);
-        let p2 = app
-            .execute_idempotent_command(
-                &owner_grant,
-                "p-agy-2",
-                CommandPayload::SessionPrompt(auriga_contract::SessionPromptParams {
-                    session_id: created.session_id.clone(),
-                    text: "blocked".to_owned(),
-                    attachment_blob_ids: vec!["0123456789abcdef01234567".to_owned()],
-                    effort: None,
-                }),
-            )
-            .await;
-        assert!(matches!(
-            p2,
-            CommandOutcome::Err {
-                category: ContractErrorCategory::HarnessTosRestricted,
-                ..
-            }
-        ));
-        assert_eq!(blob_port.claimed.load(Ordering::SeqCst), 0);
-
-        let c2 = app
-            .execute_idempotent_command(
-                &owner_grant,
-                "c-agy-2",
-                CommandPayload::SessionCreate(auriga_contract::SessionCreateParams {
-                    workspace_path: "D:/repo".to_owned(),
-                    harness_id: "agy".to_owned(),
-                    title: None,
-                    model: None,
-                    permission_mode: None,
-                    use_worktree: None,
-                    base_branch: None,
-                    new_branch: None,
-                }),
-            )
-            .await;
-        assert!(matches!(
-            c2,
-            CommandOutcome::Err {
-                category: ContractErrorCategory::HarnessTosRestricted,
-                ..
-            }
-        ));
-
-        let ext_l = app
-            .execute_idempotent_command(
-                &owner_grant,
-                "ext-l",
-                CommandPayload::ExternalSessionsList(auriga_contract::ExternalSessionsListParams {
-                    workspace_path: "D:/repo".to_owned(),
-                    harness_id: "agy".to_owned(),
-                    cursor: None,
-                }),
-            )
-            .await;
-        assert!(matches!(
-            ext_l,
-            CommandOutcome::Err {
-                category: ContractErrorCategory::HarnessTosRestricted,
-                ..
-            }
-        ));
-        assert_eq!(mock_port.list_calls.load(Ordering::SeqCst), 0);
-
-        let ext_p = app
-            .execute_idempotent_command(
-                &owner_grant,
-                "ext-p",
-                CommandPayload::ExternalSessionPrompt(
-                    auriga_contract::ExternalSessionPromptParams {
-                        workspace_path: "D:/repo".to_owned(),
-                        harness_id: "agy".to_owned(),
-                        native_session_id: "nat-blocked".to_owned(),
-                        title: None,
-                        text: None,
-                        attachment_blob_ids: Vec::new(),
-                        effort: None,
-                    },
-                ),
-            )
-            .await;
-        assert!(matches!(
-            ext_p,
-            CommandOutcome::Err {
-                category: ContractErrorCategory::HarnessTosRestricted,
-                ..
-            }
-        ));
-        // 未写入孤儿会话登记。
-        assert_eq!(store.list_sessions(true).unwrap_or_default().len(), 1);
-
-        // 只读历史与订阅仍正常可用。
-        let read_token = owner_grant.read_token().unwrap_or_else(|| unreachable!());
-        let sub_res = app
-            .subscribe_cursor_stream(read_token, created.session_id.clone(), None)
-            .await;
-        assert!(sub_res.is_ok(), "熔断期只读 CursorStream 订阅必须仍可用");
-
-        // 4. 手动重置后恢复正常。
-        let reset_out = app
-            .execute_idempotent_command(
-                &admin_grant,
-                "reset-1",
-                CommandPayload::HarnessCircuitReset(HarnessCircuitResetParams {
-                    harness_id: "agy".to_owned(),
-                }),
-            )
-            .await;
-        assert!(matches!(reset_out, CommandOutcome::Ok { .. }));
-        let p3 = app
-            .execute_idempotent_command(
-                &owner_grant,
-                "p-agy-3",
-                CommandPayload::SessionPrompt(auriga_contract::SessionPromptParams {
-                    session_id: created.session_id,
-                    text: "recovered".to_owned(),
-                    attachment_blob_ids: Vec::new(),
-                    effort: None,
-                }),
-            )
-            .await;
-        assert!(matches!(p3, CommandOutcome::Ok { .. }));
         app.shutdown_sessions().await;
     }
 
@@ -3452,7 +3165,6 @@ mod runtime_tests {
         struct ScriptedPort {
             mode: Arc<Mutex<Mode>>,
             gate: Arc<Notify>,
-            circuit_open: Arc<AtomicBool>,
             tx_out: Arc<TokioMutex<Option<mpsc::Sender<HarnessStreamEvent>>>>,
         }
 
@@ -3462,12 +3174,6 @@ mod runtime_tests {
                 _connection_id: &str,
             ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
                 Ok(HarnessConnectionHealth::Ready)
-            }
-
-            fn circuit_open_error(&self, _harness_id: &str) -> Option<ContractErrorCategory> {
-                self.circuit_open
-                    .load(Ordering::SeqCst)
-                    .then_some(ContractErrorCategory::HarnessCircuitOpen)
             }
 
             fn start_session(
@@ -3551,12 +3257,10 @@ mod runtime_tests {
 
         let mode = Arc::new(Mutex::new(Mode::HoldUntilGate));
         let gate = Arc::new(Notify::new());
-        let circuit_open = Arc::new(AtomicBool::new(false));
         let tx_out = Arc::new(TokioMutex::new(None));
         let port = Arc::new(ScriptedPort {
             mode: Arc::clone(&mode),
             gate: Arc::clone(&gate),
-            circuit_open: Arc::clone(&circuit_open),
             tx_out: Arc::clone(&tx_out),
         });
         let store = Arc::new(InMemoryControlStore::default());
@@ -3803,78 +3507,7 @@ mod runtime_tests {
             );
         }
 
-        // 3. 出队派发失败 BeforeUserPrompt（熔断开启）与 AfterUserPrompt（handle.prompt 报错）两分支。
-        {
-            *mode
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Mode::HoldUntilGate;
-            let sid = create_session(&app, &grant, "s020-before-emit").await;
-            let mut sub = app
-                .subscribe_cursor_stream(read_tok, sid.clone(), None)
-                .await
-                .unwrap_or_else(|e| unreachable!("{e:?}"));
-            let _ = app
-                .execute_idempotent_command(
-                    &grant,
-                    "be-p0",
-                    CommandPayload::SessionPrompt(SessionPromptParams {
-                        session_id: sid.clone(),
-                        text: "lead-be".to_owned(),
-                        attachment_blob_ids: Vec::new(),
-                        effort: None,
-                    }),
-                )
-                .await;
-            for q in ["BE-Q1", "BE-Q2"] {
-                let _ = app
-                    .execute_idempotent_command(
-                        &grant,
-                        q,
-                        CommandPayload::SessionPrompt(SessionPromptParams {
-                            session_id: sid.clone(),
-                            text: q.to_owned(),
-                            attachment_blob_ids: Vec::new(),
-                            effort: None,
-                        }),
-                    )
-                    .await;
-            }
-            // 开启熔断后再发出 TurnFinished，触发出队 BeforeUserPrompt 失败。
-            circuit_open.store(true, Ordering::SeqCst);
-            if let Some(tx) = tx_out.lock().await.as_ref() {
-                let _ = tx
-                    .send(HarnessStreamEvent::TurnFinished {
-                        stop_reason: "end_turn".to_owned(),
-                    })
-                    .await;
-            }
-            let mut frames = Vec::new();
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-            while tokio::time::Instant::now() < deadline {
-                if let Ok(Some(ev)) =
-                    tokio::time::timeout(Duration::from_millis(80), sub.events.recv()).await
-                    && let SessionStreamEvent::Delta(frame) = ev
-                {
-                    frames.push(frame.delta);
-                    if frames.iter().any(|d| d.item_key.ends_with(":error")) {
-                        break;
-                    }
-                }
-            }
-            circuit_open.store(false, Ordering::SeqCst);
-            let cq: Vec<_> = frames
-                .iter()
-                .filter(|d| d.prompt_status == Some(UserPromptStatus::CancelledQueued))
-                .collect();
-            assert_eq!(
-                cq.len(),
-                2,
-                "BeforeUserPrompt 失败应将队首与剩余队列全标 CancelledQueued"
-            );
-            assert_eq!(cq[0].text_delta.as_deref(), Some("BE-Q1"));
-            assert_eq!(cq[1].text_delta.as_deref(), Some("BE-Q2"));
-        }
-
+        // 3. 出队派发失败 AfterUserPrompt（handle.prompt 报错）分支。
         {
             *mode
                 .lock()
@@ -4109,7 +3742,6 @@ mod runtime_tests {
         struct FaultHarnessPort {
             fail_start: AtomicBool,
             fail_resume: AtomicBool,
-            circuit_open: AtomicBool,
             last_tx: Arc<TokioMutex<Option<mpsc::Sender<HarnessStreamEvent>>>>,
         }
         impl HarnessPort for FaultHarnessPort {
@@ -4118,11 +3750,6 @@ mod runtime_tests {
                 _connection_id: &str,
             ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
                 Ok(HarnessConnectionHealth::Ready)
-            }
-            fn circuit_open_error(&self, _harness_id: &str) -> Option<ContractErrorCategory> {
-                self.circuit_open
-                    .load(Ordering::SeqCst)
-                    .then_some(ContractErrorCategory::HarnessCircuitOpen)
             }
             fn start_session(
                 &self,
@@ -4181,14 +3808,12 @@ mod runtime_tests {
         let harness_port = Arc::new(FaultHarnessPort {
             fail_start: AtomicBool::new(false),
             fail_resume: AtomicBool::new(false),
-            circuit_open: AtomicBool::new(false),
             last_tx: Arc::clone(&last_tx),
         });
         let mut cfg = AppConfig::new("cp-sess021");
         cfg.policy = SessionResourcePolicy {
             idle_reclaim_seconds: 3600,
             max_queued_inputs_per_session: 1,
-            prewarm_idle_reclaim_seconds: 180,
         };
         let app = Arc::new(ControlPlaneApp::with_blob_lease(
             cfg,
@@ -4244,7 +3869,7 @@ mod runtime_tests {
             other => unreachable!("{other:?}"),
         };
 
-        // 1. 空提示词、熔断开启与 start_session 失败时绝不认领。
+        // 1. 空提示词与 start_session 失败时绝不认领。
         let empty_out = app
             .execute_idempotent_command(
                 &grant,
@@ -4264,28 +3889,6 @@ mod runtime_tests {
                 ..
             }
         ));
-
-        harness_port.circuit_open.store(true, Ordering::SeqCst);
-        let circ_out = app
-            .execute_idempotent_command(
-                &grant,
-                "p21-circuit",
-                CommandPayload::SessionPrompt(SessionPromptParams {
-                    session_id: sid_fail_start.clone(),
-                    text: "hi".to_owned(),
-                    attachment_blob_ids: vec!["0210000000000002".to_owned()],
-                    effort: None,
-                }),
-            )
-            .await;
-        assert!(matches!(
-            circ_out,
-            CommandOutcome::Err {
-                category: ContractErrorCategory::HarnessCircuitOpen,
-                ..
-            }
-        ));
-        harness_port.circuit_open.store(false, Ordering::SeqCst);
 
         harness_port.fail_start.store(true, Ordering::SeqCst);
         let start_fail_out = app
@@ -5973,9 +5576,8 @@ mod c01_contract_stubs_tests {
 
     use auriga_contract::{
         ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
-        DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES, DeltaMergeMode, HarnessRuntimeConfigItem,
-        HelloFrame, HostConcurrencyUpdateParams, PairingRequestDecideParams, RemotePeerRole,
-        SessionArchiveParams, SessionConfigUpdateParams, SessionCreateParams,
+        DeltaMergeMode, HarnessRuntimeConfigItem, HelloFrame, PairingRequestDecideParams,
+        RemotePeerRole, SessionArchiveParams, SessionConfigUpdateParams, SessionCreateParams,
         SessionDeleteHardParams, SessionForkParams, SessionRenameParams, TimelineDelta,
         TimelineEventStamp,
     };
@@ -6090,14 +5692,6 @@ mod c01_contract_stubs_tests {
             )),
             CommandDurability::Persistent
         );
-        assert_eq!(
-            command_durability(&CommandPayload::HostConcurrencyUpdate(
-                HostConcurrencyUpdateParams {
-                    global_max_concurrent_processes: 8,
-                }
-            )),
-            CommandDurability::Ephemeral
-        );
 
         // 2. HarnessSessionHandle::set_session_config 默认返回 CapabilityUnsupported。
         let dummy_handle = DummySessionHandle;
@@ -6208,30 +5802,7 @@ mod c01_contract_stubs_tests {
             }
         }
 
-        // 5. host_concurrency_update 权限矩阵与 harness_config_list 默认值 (8, 0)。
-        let conc_cmd = CommandPayload::HostConcurrencyUpdate(HostConcurrencyUpdateParams {
-            global_max_concurrent_processes: 10,
-        });
-        for (tag, g) in [("rem", &remote_grant), ("not", &notifier_grant)] {
-            assert!(matches!(
-                app.execute_idempotent_command(g, &format!("conc-unauth-{tag}"), conc_cmd.clone())
-                    .await,
-                CommandOutcome::Err {
-                    category: ContractErrorCategory::Unauthorized,
-                    ..
-                }
-            ));
-        }
-        for (tag, g) in [("own", &owner_grant), ("adm", &admin_grant)] {
-            assert!(matches!(
-                app.execute_idempotent_command(g, &format!("conc-unsup-{tag}"), conc_cmd.clone())
-                    .await,
-                CommandOutcome::Err {
-                    category: ContractErrorCategory::CapabilityUnsupported,
-                    ..
-                }
-            ));
-        }
+        // 5. harness_config_list 默认返回成功结果。
         let list_res = app
             .execute_idempotent_command(
                 &admin_grant,
@@ -6239,18 +5810,15 @@ mod c01_contract_stubs_tests {
                 CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
             )
             .await;
-        match list_res {
-            CommandOutcome::Ok {
-                response: CommandResponse::HarnessConfigList(res),
-            } => {
-                assert_eq!(
-                    res.global_max_concurrent_processes,
-                    DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES
-                );
-                assert_eq!(res.active_root_processes, 0);
-            }
-            other => panic!("expected HarnessConfigList Ok, got {other:?}"),
-        }
+        assert!(
+            matches!(
+                list_res,
+                CommandOutcome::Ok {
+                    response: CommandResponse::HarnessConfigList(_)
+                }
+            ),
+            "expected HarnessConfigList Ok, got {list_res:?}"
+        );
 
         // 6. 对照：use_worktree: Some(false) 且无其余新能力参数时正常放行创建会话。
         let ok_create = app
@@ -7222,268 +6790,6 @@ mod b01_session_rename_tests {
         app.shutdown_sessions().await;
     }
 
-    struct ScriptedEvictHandle {
-        tx: tokio::sync::mpsc::Sender<crate::ports::harness::HarnessStreamEvent>,
-        shut_down: std::sync::atomic::AtomicBool,
-    }
-
-    impl crate::ports::harness::HarnessSessionHandle for ScriptedEvictHandle {
-        fn prompt(
-            &self,
-            text: &str,
-            _: &[String],
-        ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-            let tx = self.tx.clone();
-            let busy = text == "stay-busy";
-            Box::pin(async move {
-                if !busy {
-                    let _ = tx
-                        .send(crate::ports::harness::HarnessStreamEvent::TurnFinished {
-                            stop_reason: "end_turn".to_owned(),
-                        })
-                        .await;
-                }
-                Ok(())
-            })
-        }
-
-        fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-            self.shut_down
-                .store(true, std::sync::atomic::Ordering::Release);
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    struct ScriptedEvictHarness {
-        starts: std::sync::atomic::AtomicUsize,
-        resumes: std::sync::atomic::AtomicUsize,
-    }
-
-    impl HarnessPort for ScriptedEvictHarness {
-        fn connection_health(
-            &self,
-            _: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(HarnessConnectionHealth::Ready)
-        }
-
-        fn start_session(
-            &self,
-            _spec: HarnessLaunchSpec,
-        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
-            let seq = self
-                .starts
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                + 1;
-            Box::pin(async move {
-                let (tx, rx) = tokio::sync::mpsc::channel(16);
-                let handle = Arc::new(ScriptedEvictHandle {
-                    tx,
-                    shut_down: std::sync::atomic::AtomicBool::new(false),
-                });
-                Ok(OpenedHarnessSession {
-                    native_session_id: Some(format!("nat-{seq}")),
-                    session_capabilities: None,
-                    initial_model: None,
-                    initial_permission_mode: None,
-                    handle,
-                    events: rx,
-                })
-            })
-        }
-
-        fn resume_session(
-            &self,
-            _spec: HarnessLaunchSpec,
-            native_session_id: String,
-        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
-            self.resumes
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Box::pin(async move {
-                let (tx, rx) = tokio::sync::mpsc::channel(16);
-                let handle = Arc::new(ScriptedEvictHandle {
-                    tx,
-                    shut_down: std::sync::atomic::AtomicBool::new(false),
-                });
-                Ok(OpenedHarnessSession {
-                    native_session_id: Some(native_session_id),
-                    session_capabilities: None,
-                    initial_model: None,
-                    initial_permission_mode: None,
-                    handle,
-                    events: rx,
-                })
-            })
-        }
-    }
-
-    fn build_scripted_evict_app() -> (
-        ControlPlaneApp,
-        crate::domain::trust::ConnectionGrant,
-        Arc<ScriptedEvictHarness>,
-    ) {
-        let harness = Arc::new(ScriptedEvictHarness {
-            starts: std::sync::atomic::AtomicUsize::new(0),
-            resumes: std::sync::atomic::AtomicUsize::new(0),
-        });
-        let harness_port: Arc<dyn HarnessPort> = Arc::clone(&harness) as Arc<dyn HarnessPort>;
-        let trust = Arc::new(TrustGate::new(
-            0xB02,
-            super::owner(),
-            Box::new(super::FixedJwsVerifier),
-        ));
-        let control_store = Arc::new(InMemoryControlStore::default());
-        let app = ControlPlaneApp::new(
-            AppConfig::new("node-b02-evict"),
-            Arc::clone(&trust),
-            control_store,
-            Arc::new(StubRecovery(super::fresh_session())),
-            Arc::new(StubSnapshotSink),
-            harness_port,
-        );
-        let owner_grant = trust
-            .admit_local(
-                &HelloFrame::current(ClientKind::LocalWorkbench),
-                &LocalPeerEvidence::InProcessChannel,
-            )
-            .expect("owner grant");
-        (app, owner_grant, harness)
-    }
-
-    #[tokio::test]
-    async fn host_concurrency_validation_rejects_out_of_bounds() {
-        let (app, owner_grant, _) = build_scripted_evict_app();
-        for bad in [0_u32, 17, u32::MAX] {
-            assert!(matches!(
-                app.execute_idempotent_command(
-                    &owner_grant,
-                    &format!("bad-conc-{bad}"),
-                    CommandPayload::HostConcurrencyUpdate(
-                        auriga_contract::HostConcurrencyUpdateParams {
-                            global_max_concurrent_processes: bad,
-                        },
-                    ),
-                )
-                .await,
-                CommandOutcome::Err {
-                    category: ContractErrorCategory::InvalidRequest,
-                    ..
-                }
-            ));
-        }
-        app.shutdown_sessions().await;
-    }
-
-    #[tokio::test]
-    async fn idle_warm_session_eviction_order_and_resume() {
-        use std::sync::atomic::Ordering;
-
-        let (app, owner_grant, harness) = build_scripted_evict_app();
-
-        // 创建两个空闲 PromptActive 会话（old_idle 先、new_idle 后）、1 个空预热 prewarm_agy、1 个忙碌 busy_agy 与 1 个 codex 空闲会话。
-        let mk = |key: &str, hid: &str| {
-            let app = &app;
-            let owner_grant = &owner_grant;
-            let key = key.to_owned();
-            let hid = hid.to_owned();
-            async move {
-                match app
-                    .execute_idempotent_command(
-                        owner_grant,
-                        &key,
-                        CommandPayload::SessionCreate(SessionCreateParams {
-                            workspace_path: "D:/repo-evict".to_owned(),
-                            harness_id: hid,
-                            title: None,
-                            model: None,
-                            permission_mode: None,
-                            use_worktree: None,
-                            base_branch: None,
-                            new_branch: None,
-                        }),
-                    )
-                    .await
-                {
-                    CommandOutcome::Ok {
-                        response: CommandResponse::SessionCreate(r),
-                    } => r.session_id,
-                    other => panic!("create failed: {other:?}"),
-                }
-            }
-        };
-
-        let s_old_idle = mk("c-old", "agy").await;
-        let s_new_idle = mk("c-new", "agy").await;
-        let s_prewarm = mk("c-prewarm", "agy").await;
-        let s_busy = mk("c-busy", "agy").await;
-        let s_codex_idle = mk("c-codex", "codex").await;
-
-        for (tag, sid, text) in [
-            ("p-old", &s_old_idle, "done"),
-            ("p-new", &s_new_idle, "done"),
-            ("p-codex", &s_codex_idle, "done"),
-            ("p-busy", &s_busy, "stay-busy"),
-        ] {
-            let _ = app
-                .execute_idempotent_command(
-                    &owner_grant,
-                    tag,
-                    CommandPayload::SessionPrompt(auriga_contract::SessionPromptParams {
-                        session_id: sid.clone(),
-                        text: text.to_owned(),
-                        attachment_blob_ids: Vec::new(),
-                        effort: None,
-                    }),
-                )
-                .await;
-            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-        }
-        let _ = app
-            .execute_idempotent_command(
-                &owner_grant,
-                "prewarm-agy",
-                CommandPayload::SessionPrewarm(auriga_contract::SessionPrewarmParams {
-                    session_id: s_prewarm.clone(),
-                }),
-            )
-            .await;
-
-        // 优先级 1：PrewarmOnly 最先被驱逐，随后按 LRU 驱逐空闲 PromptActive，且绝不误杀 busy 或异驱动会话。
-        assert!(app.evict_one_idle_warm_session(Some("agy"), None).await);
-        assert!(app.evict_one_idle_warm_session(Some("agy"), None).await);
-        assert!(
-            !app.evict_one_idle_warm_session(Some("agy"), Some(&s_new_idle))
-                .await
-        );
-        assert!(app.evict_one_idle_warm_session(Some("agy"), None).await);
-        assert!(!app.evict_one_idle_warm_session(Some("agy"), None).await);
-        assert!(app.evict_one_idle_warm_session(Some("codex"), None).await);
-        assert!(!app.evict_one_idle_warm_session(None, None).await);
-
-        // 被驱逐的 s_old_idle 保留 Actor 与原代际，再发消息透明触发 resume_session。
-        let before_resumes = harness.resumes.load(Ordering::Relaxed);
-        let resumed_prompt = app
-            .execute_idempotent_command(
-                &owner_grant,
-                "prompt-after-evict",
-                CommandPayload::SessionPrompt(auriga_contract::SessionPromptParams {
-                    session_id: s_old_idle,
-                    text: "after-evict".to_owned(),
-                    attachment_blob_ids: Vec::new(),
-                    effort: None,
-                }),
-            )
-            .await;
-        assert!(matches!(resumed_prompt, CommandOutcome::Ok { .. }));
-        assert_eq!(harness.resumes.load(Ordering::Relaxed), before_resumes + 1);
-
-        app.shutdown_sessions().await;
-    }
-
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn acp_042_session_actor_plan_checklist_sequencing_and_subagent_isolation() {
@@ -7774,13 +7080,13 @@ mod b01_session_rename_tests {
 mod worktree_control_plane_tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use auriga_contract::{
         ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
         DeltaMergeMode, ExternalSessionsListParams, HarnessCapabilities, HelloFrame,
         SessionArchiveParams, SessionCreateParams, SessionDeleteHardParams, SessionForkParams,
-        SessionListParams, SessionPrewarmParams, SessionPromptParams, TimelineDelta,
-        TimelineEventStamp,
+        SessionListParams, SessionPromptParams, TimelineDelta, TimelineEventStamp,
     };
     use tokio::sync::{Notify, mpsc};
 
@@ -7800,7 +7106,7 @@ mod worktree_control_plane_tests {
 
     #[derive(Default)]
     struct MockWtSessionHandle {
-        _events_tx: Arc<Mutex<Option<mpsc::Sender<HarnessStreamEvent>>>>,
+        events_tx: Arc<Mutex<Option<mpsc::Sender<HarnessStreamEvent>>>>,
         dropped_count: Arc<AtomicUsize>,
     }
 
@@ -7816,7 +7122,19 @@ mod worktree_control_plane_tests {
             _text: &str,
             _attachment_blob_ids: &[String],
         ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-            Box::pin(async { Ok(()) })
+            let tx = self.events_tx.lock().ok().and_then(|g| g.clone());
+            Box::pin(async move {
+                if let Some(tx) = tx {
+                    tokio::spawn(async move {
+                        let _ = tx
+                            .send(HarnessStreamEvent::TurnFinished {
+                                stop_reason: "end_turn".to_owned(),
+                            })
+                            .await;
+                    });
+                }
+                Ok(())
+            })
         }
 
         fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
@@ -7865,7 +7183,7 @@ mod worktree_control_plane_tests {
             Box::pin(async move {
                 let (tx, rx) = mpsc::channel(16);
                 let handle = Arc::new(MockWtSessionHandle {
-                    _events_tx: Arc::new(Mutex::new(Some(tx))),
+                    events_tx: Arc::new(Mutex::new(Some(tx))),
                     dropped_count: drops,
                 });
                 Ok(OpenedHarnessSession {
@@ -7892,7 +7210,7 @@ mod worktree_control_plane_tests {
             Box::pin(async move {
                 let (tx, rx) = mpsc::channel(16);
                 let handle = Arc::new(MockWtSessionHandle {
-                    _events_tx: Arc::new(Mutex::new(Some(tx))),
+                    events_tx: Arc::new(Mutex::new(Some(tx))),
                     dropped_count: drops,
                 });
                 Ok(OpenedHarnessSession {
@@ -7950,14 +7268,6 @@ mod worktree_control_plane_tests {
                     ..HarnessCapabilities::default()
                 }
             })
-        }
-
-        fn evict_read_warmers_for_workspace<'a>(
-            &'a self,
-            canonical_workspace_path: &'a str,
-        ) -> BoxFuture<'a, ()> {
-            self.push_event(format!("evict_read_warmers:{canonical_workspace_path}"));
-            Box::pin(async {})
         }
     }
 
@@ -8255,14 +7565,18 @@ mod worktree_control_plane_tests {
         assert!(matches!(
             app.execute_idempotent_command(
                 &owner_grant,
-                "prewarm-wt",
-                CommandPayload::SessionPrewarm(SessionPrewarmParams {
+                "prompt-wt",
+                CommandPayload::SessionPrompt(SessionPromptParams {
                     session_id: created.session_id.clone(),
+                    text: "wake".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
                 }),
             )
             .await,
             CommandOutcome::Ok { .. }
         ));
+        tokio::time::sleep(Duration::from_millis(20)).await;
 
         // 3. fork_thread 失败时补偿清理已建 Worktree；恢复后普通 fork 共享同 workspace_id，阻断主会话 cleanup_worktree。
         harness.fail_fork_thread.store(true, Ordering::SeqCst);
@@ -8373,7 +7687,7 @@ mod worktree_control_plane_tests {
         ));
 
         // 4. 在清理窗口中通过 gate 暂停 remove_worktree，验证外部只读列表与并发恢复被 WorkspaceCleaningGuard 阻断，
-        //    同时校验 delete_native_session -> evict_read_warmers -> remove_worktree 严格时序。
+        //    同时校验 delete_native_session -> remove_worktree 严格时序。
         let gate = Arc::new(Notify::new());
         *wt_port.remove_gate.lock().unwrap() = Some(Arc::clone(&gate));
         let app_clone = Arc::clone(&app);
@@ -8451,15 +7765,11 @@ mod worktree_control_plane_tests {
             .iter()
             .rposition(|e| e == "delete_native_session")
             .expect("delete_native_session logged");
-        let pos_evict = events
-            .iter()
-            .rposition(|e| e == "evict_read_warmers:D:/repo-b04/__wt_1")
-            .expect("evict_read_warmers logged for __wt_1");
         let pos_remove = events
             .iter()
             .rposition(|e| e == "remove_worktree:D:/repo-b04/__wt_1")
             .expect("remove_worktree logged for __wt_1");
-        assert!(pos_native < pos_evict && pos_evict < pos_remove);
+        assert!(pos_native < pos_remove);
 
         // 核对 SessionList 正常映射非 Worktree 与 Worktree 归档摘要。
         let CommandOutcome::Ok {
@@ -8877,7 +8187,6 @@ mod sess_025_026_config_update_tests {
         let mut cfg = AppConfig::new("cp-b03-tests");
         cfg.policy = SessionResourcePolicy {
             idle_reclaim_seconds: 3600,
-            prewarm_idle_reclaim_seconds: 180,
             max_queued_inputs_per_session: 3,
         };
         cfg.idle_reclaim_override = idle_override;
@@ -9220,7 +8529,6 @@ mod sess_025_026_config_update_tests {
         let mut cfg = AppConfig::new("cp-b04-tests");
         cfg.policy = SessionResourcePolicy {
             idle_reclaim_seconds: 1,
-            prewarm_idle_reclaim_seconds: 0,
             max_queued_inputs_per_session: 3,
         };
         cfg.idle_reclaim_override = Some(std::time::Duration::from_millis(50));

@@ -128,7 +128,6 @@ fn start_host(data_dir: &Path, log_dir: &Path, registry: HarnessRegistryConfig) 
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = registry;
     cfg.policy = SessionResourcePolicy::default();
-    cfg.external_read_warmer_ttl = Duration::from_secs(45);
     cfg.harness_request_timeout = Duration::from_secs(15);
     cfg.bind_local_ipc = false;
     HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))

@@ -5,11 +5,8 @@
  */
 
 import {
-  DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES,
   FEATURE_ATTENTION_DIGEST_HPKE_V1,
   FEATURE_PUSH_TARGET_BINDING_V1,
-  MAX_GLOBAL_MAX_CONCURRENT_PROCESSES,
-  MIN_GLOBAL_MAX_CONCURRENT_PROCESSES,
   WORKSPACE_READ_FILE_INLINE_MAX_BYTES,
   WORKSPACE_READ_FILE_MAX_BYTES,
   type ApprovalCardPayload,
@@ -36,15 +33,11 @@ import {
   type FileDiffEntry,
   type FileDiffPayload,
   type HarnessCapabilities,
-  type HarnessCircuitReasonWire,
-  type HarnessCircuitStateWire,
   type HarnessConfigListResult,
-  type HarnessDeploymentAdvisoryWire,
   type HarnessDoctorEntry,
   type HarnessPermissionModeWire,
   type HarnessRuntimeConfigItem,
   type HostBackupCreatedResult,
-  type HostConcurrencyUpdatedResult,
   type HostDoctorSummary,
   type HostStatusSnapshot,
   type KeyProtectionLevel,
@@ -70,7 +63,6 @@ import {
   type SessionForkedResult,
   type SessionHistoryPageResult,
   type SessionListResult,
-  type SessionPrewarmResult,
   type SessionRevertedResult,
   type SessionReviewStartedResult,
   type SessionSteeredResult,
@@ -105,9 +97,6 @@ export async function verifyStrongCommandAndWatchTypes(
     workspacePath: "/repo",
     harnessId: "codex",
     title: null,
-  });
-  const prewarmed: SessionPrewarmResult = await port.sendCommand("req-prewarm", "session_prewarm", {
-    sessionId: created.sessionId,
   });
   const canceled: EmptyCommandAck = await port.sendCommand("req-cancel", "session_cancel", {
     sessionId: created.sessionId,
@@ -348,27 +337,17 @@ export async function verifyStrongCommandAndWatchTypes(
       harnessId: "agy",
       enabled: true,
       customProgram: "/opt/google/agy",
-      maxConcurrentProcesses: 2,
-    },
-  );
-  const harnessReset: HarnessRuntimeConfigItem = await port.sendCommand(
-    "req-hcfg-reset",
-    "harness_circuit_reset",
-    {
-      harnessId: "agy",
     },
   );
   const docHarnesses: ReadonlyArray<HarnessDoctorEntry> = doctorSummary.harnesses;
-  const circuitState: HarnessCircuitStateWire = harnessReset.circuitState;
-  const circuitReason: HarnessCircuitReasonWire = harnessReset.circuitReason;
-  const advisory: HarnessDeploymentAdvisoryWire = harnessReset.deploymentAdvisory;
+  const firstDocBinaryPath: string | null | undefined = docHarnesses[0]?.binaryPath;
+  const firstRuntimeDetected: string | null | undefined = harnessUpdated.detectedProgram;
   const riskCategory: ContractErrorCategory = "harness_tos_restricted";
   void harnessList;
   void harnessUpdated;
   void docHarnesses;
-  void circuitState;
-  void circuitReason;
-  void advisory;
+  void firstDocBinaryPath;
+  void firstRuntimeDetected;
   void riskCategory;
   const firstEntry: SubagentIndexEntry | undefined = subagentsList.subagents[0];
   const entryStatus: SubagentStatus | undefined = firstEntry?.status;
@@ -401,7 +380,6 @@ export async function verifyStrongCommandAndWatchTypes(
   const watermarkSeq: number = histPageFull.persistedWatermarkSeq;
   const isFirstSessArchived: boolean | undefined = sessList.sessions[0]?.archived;
   void hostStatus;
-  void prewarmed;
   void histCompactedAt;
   void histRawBytes;
   void storageCompactDef;
@@ -604,32 +582,38 @@ export async function verifyStrongCommandAndWatchTypes(
   );
   void wrongStorageRes;
 
-  // 负向断言 12（PROT-019）：session_prewarm 缺少 sessionId、传多余错误字段或返回值类型错配必须在编译期报错。
-  // @ts-expect-error session_prewarm 必须提供 sessionId
-  await port.sendCommand("req-bad-prewarm-missing", "session_prewarm", {});
-  await port.sendCommand("req-bad-prewarm-extra", "session_prewarm", {
+  // 负向断言 12（PROT-038）：已物理清退的 session_prewarm、host_concurrency_update 与 harness_circuit_reset 必须在编译期报错。
+  // @ts-expect-error PROT-038：session_prewarm 已从协议契约物理移除
+  await port.sendCommand("req-bad-prewarm-removed", "session_prewarm", {
     sessionId: created.sessionId,
-    // @ts-expect-error session_prewarm 不存在 extraFlag 字段
-    extraFlag: true,
   });
-  // @ts-expect-error session_prewarm 响应为 SessionPrewarmResult，不能赋值给 SessionDeletedResult
-  const wrongPrewarmRes: SessionDeletedResult = await port.sendCommand(
-    "req-bad-prewarm-res",
-    "session_prewarm",
-    { sessionId: created.sessionId },
-  );
-  // @ts-expect-error session_create 响应缺少 alreadyWarm，不能赋值给 SessionPrewarmResult
-  const wrongCreatedAsPrewarm: SessionPrewarmResult = await port.sendCommand(
-    "req-bad-create-as-prewarm",
-    "session_create",
-    { workspacePath: "/repo", harnessId: "codex", title: null },
-  );
-  void wrongPrewarmRes;
-  void wrongCreatedAsPrewarm;
+  // @ts-expect-error PROT-038：host_concurrency_update 已从协议契约物理移除
+  await port.sendCommand("req-bad-conc-removed", "host_concurrency_update", {
+    globalMaxConcurrentProcesses: 8,
+  });
+  // @ts-expect-error PROT-038：harness_circuit_reset 已从协议契约物理移除
+  await port.sendCommand("req-bad-circuit-reset-removed", "harness_circuit_reset", {
+    harnessId: "agy",
+  });
 
-  // 负向断言 13（PROT-021 同步修订）：Harness 配置、全局并发池与风控熔断指令正向与负向契约断言。
-  // maxConcurrentProcesses 已调整为向后兼容可选字段，省略时应合法通过：
-  const optionalMaxUpd: HarnessRuntimeConfigItem = await port.sendCommand(
+  // 负向断言 13（PROT-038）：Harness 配置与诊断精简后，废弃字段访问或传参必须在编译期报错。
+  await port.sendCommand("req-bad-hcfg-max-conc", "harness_config_update", {
+    harnessId: "agy",
+    enabled: true,
+    // @ts-expect-error PROT-038：HarnessConfigUpdateParams 不再存在 maxConcurrentProcesses 字段
+    maxConcurrentProcesses: 2,
+  });
+  // @ts-expect-error PROT-038：HarnessDoctorEntry 不再存在 circuitState 字段
+  const removedDoctorCircuit: unknown = docHarnesses[0]?.circuitState;
+  // @ts-expect-error PROT-038：HarnessDoctorEntry 不再存在 guardrailNotice 字段
+  const removedDoctorNotice: unknown = docHarnesses[0]?.guardrailNotice;
+  // @ts-expect-error PROT-038：HarnessRuntimeConfigItem 不再存在 deploymentAdvisory 字段
+  const removedRuntimeAdvisory: unknown = harnessUpdated.deploymentAdvisory;
+  void removedDoctorCircuit;
+  void removedDoctorNotice;
+  void removedRuntimeAdvisory;
+
+  const minimalUpd: HarnessRuntimeConfigItem = await port.sendCommand(
     "req-ok-hcfg-upd-opt",
     "harness_config_update",
     {
@@ -637,7 +621,7 @@ export async function verifyStrongCommandAndWatchTypes(
       enabled: true,
     },
   );
-  void optionalMaxUpd;
+  void minimalUpd;
   // @ts-expect-error harness_config_update 必须提供 boolean enabled
   await port.sendCommand("req-bad-hcfg-upd", "harness_config_update", {
     harnessId: "agy",
@@ -793,14 +777,7 @@ export async function verifyStrongCommandAndWatchTypes(
     target: { type: "baseBranch" },
   });
 
-  // 正向与负向断言 16（PROT-032）：C-01 会话重命名、动态模型/权限能力、全局并发池、Worktree 与 2A 角色降级契约。
-  const defaultGlobalCap: 8 = DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES;
-  const minGlobalCap: 1 = MIN_GLOBAL_MAX_CONCURRENT_PROCESSES;
-  const maxGlobalCap: 16 = MAX_GLOBAL_MAX_CONCURRENT_PROCESSES;
-  void defaultGlobalCap;
-  void minGlobalCap;
-  void maxGlobalCap;
-
+  // 正向与负向断言 16（PROT-032 / PROT-038）：C-01 会话重命名、动态模型/权限能力、Worktree 与 2A 角色降级契约。
   const permModeWire: HarnessPermissionModeWire = {
     id: "danger-full-access",
     label: "完全访问",
@@ -810,17 +787,8 @@ export async function verifyStrongCommandAndWatchTypes(
   void permModeWire;
 
   const hcfgList: HarnessConfigListResult = await port.sendCommand("req-c01-hcfg-list", "harness_config_list", {});
-  const listGlobalMax: number = hcfgList.globalMaxConcurrentProcesses;
-  const listActiveRoots: number = hcfgList.activeRootProcesses;
-  void listGlobalMax;
-  void listActiveRoots;
-
-  const concUpdated: HostConcurrencyUpdatedResult = await port.sendCommand(
-    "req-c01-conc-upd",
-    "host_concurrency_update",
-    { globalMaxConcurrentProcesses: 12 },
-  );
-  void concUpdated;
+  const listHarnesses: ReadonlyArray<HarnessRuntimeConfigItem> = hcfgList.harnesses;
+  void listHarnesses;
 
   const createdWt: SessionCreatedResult = await port.sendCommand("req-c01-create-wt", "session_create", {
     workspacePath: "/repo",
@@ -881,11 +849,6 @@ export async function verifyStrongCommandAndWatchTypes(
     title: "新标题",
   });
   void wrongRenameRes;
-
-  await port.sendCommand("req-bad-conc-type", "host_concurrency_update", {
-    // @ts-expect-error PROT-032：globalMaxConcurrentProcesses 必须为 number
-    globalMaxConcurrentProcesses: "8",
-  });
 
   // @ts-expect-error PROT-032：session_config_update 必须提供 sessionId
   await port.sendCommand("req-bad-cfg-upd-missing", "session_config_update", {

@@ -61,16 +61,6 @@
     },
     {
       "type": "command",
-      "requestId": "req-sess-prewarm",
-      "command": {
-        "action": "session_prewarm",
-        "payload": {
-          "sessionId": "sess-01"
-        }
-      }
-    },
-    {
-      "type": "command",
       "requestId": "req-sess-prompt",
       "command": {
         "action": "session_prompt",
@@ -351,8 +341,7 @@
         "payload": {
           "harnessId": "agy",
           "enabled": true,
-          "customProgram": "/opt/google/agy",
-          "maxConcurrentProcesses": 2
+          "customProgram": "/opt/google/agy"
         }
       }
     },
@@ -362,16 +351,6 @@
       "command": {
         "action": "push_target_unregister",
         "payload": {}
-      }
-    },
-    {
-      "type": "command",
-      "requestId": "req-harness-circuit-reset",
-      "command": {
-        "action": "harness_circuit_reset",
-        "payload": {
-          "harnessId": "agy"
-        }
       }
     },
     {
@@ -516,16 +495,6 @@
           "sessionId": "sess-01",
           "model": "gpt-5.4",
           "permissionMode": "workspace-write"
-        }
-      }
-    },
-    {
-      "type": "command",
-      "requestId": "req-host-conc-upd",
-      "command": {
-        "action": "host_concurrency_update",
-        "payload": {
-          "globalMaxConcurrentProcesses": 8
         }
       }
     },
@@ -741,21 +710,6 @@
           "data": {
             "sessionId": "sess-01",
             "generation": "tg1_00000000000000a1_0000000000000001"
-          }
-        }
-      }
-    },
-    {
-      "type": "command_result",
-      "requestId": "req-sess-prewarm",
-      "outcome": {
-        "status": "ok",
-        "response": {
-          "action": "session_prewarm",
-          "data": {
-            "sessionId": "sess-01",
-            "generation": "tg1_00000000000000a1_0000000000000001",
-            "alreadyWarm": false
           }
         }
       }
@@ -1219,14 +1173,7 @@
                 "harnessId": "agy",
                 "enabled": true,
                 "customProgram": "/opt/google/agy",
-                "detectedProgram": "/usr/local/bin/agy",
-                "maxConcurrentProcesses": 2,
-                "minConcurrentProcesses": 1,
-                "maxConcurrentProcessesLimit": 3,
-                "activeProcesses": 0,
-                "circuitState": "closed",
-                "circuitReason": "none",
-                "deploymentAdvisory": "local_single_tenant"
+                "detectedProgram": "/usr/local/bin/agy"
               }
             ]
           }
@@ -1258,14 +1205,7 @@
             "harnessId": "agy",
             "enabled": true,
             "customProgram": "/opt/google/agy",
-            "detectedProgram": null,
-            "maxConcurrentProcesses": 2,
-            "minConcurrentProcesses": 1,
-            "maxConcurrentProcessesLimit": 3,
-            "activeProcesses": 0,
-            "circuitState": "closed",
-            "circuitReason": "none",
-            "deploymentAdvisory": "local_single_tenant"
+            "detectedProgram": null
           }
         }
       }
@@ -1305,27 +1245,6 @@
     },
     {
       "type": "command_result",
-      "requestId": "req-harness-circuit-reset",
-      "outcome": {
-        "status": "ok",
-        "response": {
-          "action": "harness_circuit_reset",
-          "data": {
-            "harnessId": "agy",
-            "enabled": true,
-            "maxConcurrentProcesses": 2,
-            "minConcurrentProcesses": 1,
-            "maxConcurrentProcessesLimit": 3,
-            "activeProcesses": 0,
-            "circuitState": "closed",
-            "circuitReason": "none",
-            "deploymentAdvisory": "local_single_tenant"
-          }
-        }
-      }
-    },
-    {
-      "type": "command_result",
       "requestId": "req-host-doctor-v2",
       "outcome": {
         "status": "ok",
@@ -1344,14 +1263,7 @@
                 "binaryFound": true,
                 "binaryPath": "/usr/local/bin/agy",
                 "acpProbeOk": true,
-                "versionSummary": "agy 2.0",
-                "maxConcurrentProcesses": 2,
-                "activeProcesses": 0,
-                "circuitState": "open",
-                "circuitReason": "tos_restricted",
-                "circuitOpenedAtMs": 1796400500000,
-                "deploymentAdvisory": "remote_headless_byok_recommended",
-                "guardrailNotice": "BYO-CLI"
+                "versionSummary": "agy 2.0"
               }
             ]
           }
@@ -1867,35 +1779,6 @@
             "permissionMode": "workspace-write",
             "isWorktree": false,
             "worktreeCleaned": false
-          }
-        }
-      }
-    },
-    {
-      "type": "command_result",
-      "requestId": "req-host-conc-upd",
-      "outcome": {
-        "status": "ok",
-        "response": {
-          "action": "host_concurrency_update",
-          "data": {
-            "globalMaxConcurrentProcesses": 8,
-            "activeRootProcesses": 2
-          }
-        }
-      }
-    },
-    {
-      "type": "command_result",
-      "requestId": "req-harness-cfg-list-pool",
-      "outcome": {
-        "status": "ok",
-        "response": {
-          "action": "harness_config_list",
-          "data": {
-            "harnesses": [],
-            "globalMaxConcurrentProcesses": 8,
-            "activeRootProcesses": 1
           }
         }
       }

@@ -580,19 +580,6 @@ export function SettingsCenterPreview() {
     }
   };
 
-  const handleInjectCircuitOpen = async (harnessId: string, enabled: boolean) => {
-    if (!activeTransport || !activeMockHost) return;
-    await handleUpdateHarnessConfig({ harnessId, enabled, customProgram: null });
-    activeMockHost.setHarnessCircuitOpen(
-      harnessId,
-      "quota_exhausted",
-      `${harnessId} 触发上游配额限制（脱敏提示）`,
-    );
-    const listRes = await activeTransport.sendCommand(nextReqId(), "harness_config_list", {});
-    setHarnesses(listRes.harnesses);
-    appendAction(`inject_circuit_open:${harnessId}:enabled=${enabled}`);
-  };
-
   const handleRunDoctor = async () => {
     if (!activeTransport) return;
     setDoctorBusy(true);
@@ -710,14 +697,6 @@ export function SettingsCenterPreview() {
             <span>打开命令中心 (⌘K)</span>
           </button>
         </Show>
-        <button
-          type="button"
-          class="aw-settings-btn"
-          data-testid="preview-inject-circuit-codex-btn"
-          onClick={() => void handleInjectCircuitOpen("codex", true)}
-        >
-          注入模拟旧熔断态并刷新（对照零渲染）
-        </button>
         <button
           type="button"
           class="aw-settings-btn"

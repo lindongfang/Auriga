@@ -443,6 +443,25 @@ export function DesktopWorkbenchApp() {
     return FALLBACK_HARNESS_CAPABILITIES;
   });
 
+  const harnessCapabilitiesById = createMemo<Readonly<Record<string, HarnessCapabilities>>>(
+    () => {
+      const map: Record<string, HarnessCapabilities> = {};
+      for (const nid of store.state.nodeOrder) {
+        const node = store.state.nodesById[nid];
+        if (!node) continue;
+        for (const sess of node.sessions) {
+          if (sess.capabilities && !map[sess.harnessId]) {
+            map[sess.harnessId] = sess.capabilities;
+          }
+        }
+      }
+      for (const cfg of harnessConfigs()) {
+        map[cfg.harnessId] = cfg.capabilities;
+      }
+      return map;
+    },
+  );
+
   const hasRightPanel = createMemo(
     () =>
       canRead() &&
@@ -1353,6 +1372,8 @@ export function DesktopWorkbenchApp() {
         workspacePath: params.workspacePath,
         harnessId: params.harnessId,
         title: params.title,
+        model: params.model ?? null,
+        permissionMode: params.permissionMode ?? null,
         useWorktree: params.useWorktree,
         baseBranch: params.baseBranch,
         newBranch: params.newBranch,
@@ -2618,6 +2639,8 @@ export function DesktopWorkbenchApp() {
             initialNodeId={newModalState().initialNodeId}
             initialWorkspacePath={newModalState().initialDir}
             configuredPresetsByNode={configuredPresetsByNode()}
+            harnessCapabilitiesById={harnessCapabilitiesById()}
+            defaultPermission={defaultPermission()}
             busy={sessionModalBusy()}
             onClose={() =>
               setNewModalState({ open: false, initialNodeId: null, initialDir: null })

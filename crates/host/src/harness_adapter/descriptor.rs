@@ -625,7 +625,6 @@ mod tests {
                 harness_id: "agy".to_owned(),
                 enabled: true,
                 custom_program: Some(custom_path.to_string_lossy().into_owned()),
-                max_concurrent_processes: None,
             })
             .unwrap_or_else(|e| panic!("{e:?}"));
         let from_custom = agy
@@ -640,7 +639,6 @@ mod tests {
                 harness_id: "agy".to_owned(),
                 enabled: false,
                 custom_program: Some(custom_path.to_string_lossy().into_owned()),
-                max_concurrent_processes: None,
             })
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(

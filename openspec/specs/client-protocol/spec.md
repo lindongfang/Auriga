@@ -131,23 +131,14 @@
 - **WHEN** 执行跨端 TypeScript 契约漂移检测与 `@auriga/contract-client` 类型检查及单元测试时
 - **THEN** 自动生成的 `contract.ts` MUST 与 Rust 真源逐字一致，且前端强类型传输与多节点客户端接口 MUST 精确推导 `storage_stats` 与 `storage_compact_cold` 的入参及响应类型
 
-### Requirement: 会话后台预热强类型指令契约与跨端同步
-
-共享通信协议 MUST 新增以 `action: "session_prewarm"` 为判别字段的强类型单会话指令 `CommandPayload::SessionPrewarm`（携带 `camelCase` 字段 `sessionId`）与对应强类型响应 `CommandResponse::SessionPrewarm`（返回 `sessionId`、`generation` 与 `alreadyWarm` 布尔标识）；该指令 MUST 不向线上暴露 `durability` 或内部调度参数，保持既有 `v1` 线上 JSON 消息样本零破坏兼容，并 MUST 同步导出至 TypeScript 契约且在前端 `SessionTransportPort` 正负向编译期类型断言下严格校验通过。
-
-#### Scenario: `session_prewarm` 指令往返编解码、旧版兼容与 TypeScript 契约逐字同步
-
-- **WHEN** 构造并编解码 `CommandPayload::SessionPrewarm` 与 `CommandResponse::SessionPrewarm`（分别覆盖 `alreadyWarm: false` 与 `alreadyWarm: true`）、回归解析全量 `v1` 线上消息样本，并执行 `ts_bindings` 漂移检测与前端强类型传输端口正负向类型检查时
-- **THEN** 线上 JSON MUST 精确携带 `action: "session_prewarm"` 与 `camelCase` 属性键（`sessionId`、`generation`、`alreadyWarm`）并无损往返；既有 `v1` 样本 MUST 100% 保持兼容；生成的 `contract.ts` MUST 与 Rust 真源逐字一致且前端错误参数或响应类型误配 MUST 触发编译期报错
-
 ### Requirement: Harness 运行时健康、风控熔断契约与本机管理指令
 
-共享通信协议 MUST 新增风控与熔断公开错误分类、带 `Unknown` 安全兜底的前向兼容熔断状态/原因/部署建议枚举，以及 Harness 诊断明细与运行时配置模型；`HostDoctorSummary` MUST 向后兼容扩展可选 `harnesses` 诊断明细列表；协议指令联合 MUST 新增仅限本机管理授权的 `harness_config_list`、`harness_config_update`、`harness_circuit_reset` 三条强类型指令及响应，并同步导出至 TypeScript 契约与客户端强类型传输映射。
+共享通信协议 MUST 仅保留真实上游鉴权/条款/配额公开错误分类（`HarnessAuthRequired`、`HarnessTosRestricted`、`HarnessQuotaExhausted`，移除 `HarnessCircuitOpen`），精简 `HarnessDoctorEntry` 与 `HarnessRuntimeConfigItem`（携带 `capabilities`），并扩展可选 `HostDoctorSummary.harnesses`；协议指令联合 MUST 仅保留本机管理授权的 `harness_config_list` 与 `harness_config_update`，物理移除并发上限、二态熔断与合规建议字段，并零漂移导出至 TS 契约与 JSON Schema（`41` 个 `CommandPayload` 变体）。
 
 #### Scenario: 风控枚举前向兼容、旧版 `HostDoctorSummary` 兼容与指令授权裁剪
 
-- **WHEN** 分别编解码 `harness_config_list`、`harness_config_update`、`harness_circuit_reset` 指令、含 `harnesses`（`HarnessDoctorEntry`）的新版 `HostDoctorSummary`、省略 `harnesses` 的旧版样本及含未知枚举字符串的样本（覆盖 `ContractErrorCategory` 风控分类、`HarnessCircuitStateWire`、`HarnessCircuitReasonWire`、`HarnessDeploymentAdvisoryWire`），并以 `RemoteClient` 调用管理指令时
-- **THEN** 全部新指令与状态枚举 MUST 按 `snake_case` / `camelCase` 规则无损往返且未知枚举退化为 `Unknown`；旧版样本 MUST 正常反序列化为空列表；`RemoteClient` 越权调用 MUST 被控制面返回 `Unauthorized` 拒绝，且生成的 `contract.ts` 与 Rust 真源逐字一致
+- **WHEN** 分别编解码 `harness_config_list`、`harness_config_update` 指令、含 `harnesses`（精简 `HarnessDoctorEntry`）的新版 `HostDoctorSummary`、省略 `harnesses` 的旧版样本及包含 `HarnessAuthRequired` / `HarnessTosRestricted` / `HarnessQuotaExhausted` 与未知错误字符串的样本，并以 `RemoteClient` 调用管理指令时
+- **THEN** 全部指令与枚举 MUST 按 `snake_case` / `camelCase` 规则无损往返且未知错误分类退化为 `Unknown`；旧版样本 MUST 正常反序列化为空列表；`RemoteClient` 越权调用 MUST 被控制面返回 `Unauthorized` 拒绝，且生成的 `contract.ts` 与 `auriga-protocol.v1.schema.json`（含 `41` 个闭合 `CommandPayload` 变体）MUST 与 Rust 真源逐字一致
 
 ### Requirement: 推送目标自助绑定强类型指令与定长 HPKE 摘要明文契约
 
@@ -208,15 +199,6 @@
 - **WHEN** 构造并编解码 `session_rename`（覆盖非空标题与 `title: null` 恢复默认）、`session_config_update`（可选 `model` / `permissionMode`）、携带或省略 `model`/`permissionMode` 的 `SessionCreateParams` 与 `SessionSummary`，格式化打印其 `Debug` 输出，并以 `LocalOwner`、`RemoteClient`、`LocalAdmin` 与 `RemoteNotifier` 分别调用控制面 `session_rename`、`session_config_update` 或带新字段的 `session_create` 时
 - **THEN** 全部合法请求与 `SessionSummary` 响应 MUST 按 `snake_case` `action` 与 `camelCase` 属性键无损往返且省略新字段的旧版样本正常解码；`SessionRenameParams`、`SessionCreateParams` 与 `SessionSummary` 的 `Debug` 文本 MUST 不包含标题原文或工作区路径；控制面对 `LocalAdmin` 与 `RemoteNotifier` MUST 返回 `Unauthorized`；`session_rename`、`session_config_update` 与带初始 `model`/`permissionMode` 的 `session_create` 对 `LocalOwner`/`RemoteClient` 的实际语法与能力校验 MUST 生效（不存在会话或空白/越界参数返回 `InvalidRequest`，未声明对应能力维度的默认桩返回 `CapabilityUnsupported`，合法初始配置创建成功并在 `SessionSummary` 回显，绝不静默丢弃）
 
-### Requirement: 宿主级全局并发进程池向后兼容契约与管理指令
-
-共享通信协议 MUST 在 `HarnessConfigListResult` 向后兼容扩展 `globalMaxConcurrentProcesses`（默认 `8`，受控区间 `1..=16`）与 `activeRootProcesses`（默认 `0`），并新增 `host_concurrency_update` 管理指令（`HostConcurrencyUpdateParams` → `HostConcurrencyUpdatedResult`）；`HarnessConfigUpdateParams.maxConcurrentProcesses` MUST 转为可选字段，控制面 MUST 强制 `LocalAdminToken` 鉴权并预置窄端口默认占位拒绝。
-
-#### Scenario: 全局并发池默认回填、可选单驱动并发字段与管理权限门禁
-
-- **WHEN** 反序列化省略 `globalMaxConcurrentProcesses` 与 `activeRootProcesses` 的旧版 `HarnessConfigListResult` 样本以及省略 `maxConcurrentProcesses` 的 `HarnessConfigUpdateParams` 样本，编解码 `host_concurrency_update` 指令及响应，并以 `RemoteClient` / `RemoteNotifier` 与 `LocalOwner` / `LocalAdmin` 调用 `host_concurrency_update` 时
-- **THEN** 旧版 `HarnessConfigListResult` MUST 自动回填 `globalMaxConcurrentProcesses == 8` 与 `activeRootProcesses == 0`；省略 `maxConcurrentProcesses` 的 `HarnessConfigUpdateParams` MUST 成功解析为 `None` 且既有携带数值的旧样本保持完全兼容；`RemoteClient` 与 `RemoteNotifier` 调用 `host_concurrency_update` MUST 被返回 `Unauthorized` 拒绝，本机管理端占位默认路径 MUST 返回 `CapabilityUnsupported`
-
 ### Requirement: Git Worktree 隔离生命周期字段与 2A 配对最小权限降级契约
 
 共享通信协议 MUST 为 `SessionCreateParams` / `SessionForkParams` 扩展可选 Worktree 参数、为 `SessionSummary` 扩展 Worktree 状态与脱敏 `worktreePath`、为 `SessionArchiveParams` / `SessionDeleteHardParams` 扩展默认 `false` 的 `cleanupWorktree`，并为 `PairingRequestDecideParams` 扩展可选 `grantedRole`；控制面 MUST 对未实现 Worktree 返回 `CapabilityUnsupported`，对 `Some(RemotePeerRole::Unknown)` 及拒绝配对附带 `grantedRole` 在入口前置返回 `InvalidRequest`，且契约须同步导出至 TS、JSON Schema 与 `v1` 样本。
@@ -246,9 +228,9 @@
 
 ### Requirement: 严守 `256 KiB` 硬上限的工作区文件列表与内联加 Blob 源码读取契约
 
-共享通信协议 MUST 导出 `WORKSPACE_READ_FILE_MAX_BYTES`（`524_288`）与 `WORKSPACE_READ_FILE_INLINE_MAX_BYTES`（`131_072`），新增 `workspace_files_list` 与 `workspace_read_file`（支持 `<= 128 KiB` 内联与 `<= 512 KiB` 转只读 Blob 旁路，含二进制/超限与字节数元数据）；敏感结构体 MUST 脱敏 `Debug`，控制面归类 `Ephemeral`、校验 `ClientReadToken` 并委托已装配的工作区只读端口真实执行（未装配工作区适配器时返回 `CapabilityUnsupported`），同步零漂移导出 TS、JSON Schema（`44` 变体）与 `v1` 样本。
+共享通信协议 MUST 导出 `WORKSPACE_READ_FILE_MAX_BYTES`（`524_288`）与 `WORKSPACE_READ_FILE_INLINE_MAX_BYTES`（`131_072`），新增 `workspace_files_list` 与 `workspace_read_file`（支持 `<= 128 KiB` 内联与 `<= 512 KiB` 转只读 Blob 旁路，含二进制/超限与字节数元数据）；敏感结构体 MUST 脱敏 `Debug`，控制面归类 `Ephemeral`、校验 `ClientReadToken` 并委托已装配的工作区只读端口真实执行（未装配工作区适配器时返回 `CapabilityUnsupported`），同步零漂移导出 TS、JSON Schema（`41` 变体）与 `v1` 样本。
 
 #### Scenario: 工作区文件列表、`workspace_read_file` 内联与 Blob 旁路双模式、脱敏、权鉴及跨端零漂移
 
 - **WHEN** 编解码 `workspace_files_list`（含变更统计、`Unknown` 变更类型与 `truncated: true`）和 `workspace_read_file`（分别覆盖内联模式样本与 `blobId` 旁路模式样本，及 `exceedsSizeLimit: true` / `isBinary: true` 状态）、输出全部请求/响应 `Debug` 文本、以四类身份调用控制面接口（覆盖默认未装配适配器的占位回退与已装配工作区只读端口的真实会话校验路径），并运行无更新环境变量的 `ts_bindings`、`json_schema`、`v1/wire_samples.json` 全量回归与前端正负向类型断言时
-- **THEN** 全部合法请求/响应与 `v1` 双模式样本 MUST 无损往返；`Debug` 输出 MUST 隐匿所有工作区路径、`pathPrefix`、`content` 与 `baseContent`；控制面对 `LocalAdmin` 与 `RemoteNotifier` MUST 返回 `Unauthorized`，对 `LocalOwner` 与 `RemoteClient` 调用 MUST 归类为 `Ephemeral`、对空白/不存在/并发硬删除会话返回 `InvalidRequest`、在默认未装配适配器下返回 `CapabilityUnsupported` 并在装配真实宿主工作区适配器后返回真实工作区列表与源码读取结果；`contract.ts` 与 `auriga-protocol.v1.schema.json`（含 `44` 个闭合 `CommandPayload` 变体）MUST 与 Rust 真源逐字一致且前端正负向编译断言零错误通过
+- **THEN** 全部合法请求/响应与 `v1` 双模式样本 MUST 无损往返；`Debug` 输出 MUST 隐匿所有工作区路径、`pathPrefix`、`content` 与 `baseContent`；控制面对 `LocalAdmin` 与 `RemoteNotifier` MUST 返回 `Unauthorized`，对 `LocalOwner` 与 `RemoteClient` 调用 MUST 归类为 `Ephemeral`、对空白/不存在/并发硬删除会话返回 `InvalidRequest`、在默认未装配适配器下返回 `CapabilityUnsupported` 并在装配真实宿主工作区适配器后返回真实工作区列表与源码读取结果；`contract.ts` 与 `auriga-protocol.v1.schema.json`（含 `41` 个闭合 `CommandPayload` 变体）MUST 与 Rust 真源逐字一致且前端正负向编译断言零错误通过

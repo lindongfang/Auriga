@@ -73,7 +73,7 @@ async function assertContainerBoundsAndScrollRegions(
   }
 }
 
-test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 熔断横幅、诊断与 ⌘K 命令中心", () => {
+test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配置、诊断与 ⌘K 命令中心", () => {
   test("WKBN-032: 六标签排序、双视口防溢出、LIFO Escape、环境节点运维与失败关闭配对码擦除", async ({
     page,
   }) => {
@@ -337,7 +337,6 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 熔断横幅
     await page.getByTestId("settings-close-btn").click();
 
     await page.getByTestId("preview-toggle-missing-pi-btn").click();
-    await page.getByTestId("preview-inject-circuit-codex-btn").click();
     await expect(page.getByTestId("circuit-breaker-banner")).toHaveCount(0);
 
     // 2. 打开 Harness 标签页：验证四要素卡片、零并发池、零合规说教与零行内熔断框
@@ -362,7 +361,7 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 熔断横幅
           return calls.filter((c) => c.action === "harness_config_update").length;
         }),
       )
-      .toBeGreaterThanOrEqual(2);
+      .toBeGreaterThanOrEqual(1);
     const updatePayload = await page.evaluate(() => {
       const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
       const last = [...calls].reverse().find((c) => c.action === "harness_config_update");

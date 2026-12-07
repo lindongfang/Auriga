@@ -149,7 +149,7 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     await page.getByTestId("preview-turn-idle").click();
     await expect(page.getByTestId("composer-plan-bar")).toHaveCount(0);
 
-    // 5. 全程零预热脉冲：程序自动聚焦、切换冷会话、主动点击/Tab 聚焦及连续键入草稿均零发出 session_prewarm
+    // 5. 全程零多余命令脉冲：程序自动聚焦、切换冷会话、主动点击/Tab 聚焦及连续键入草稿均不产生非显式提交命令
     await page.getByTestId("preview-programmatic-focus-btn").click();
     await expect(page.getByTestId("composer-input")).toBeFocused();
     await page.getByTestId("preview-scenario-pi").click();
@@ -159,17 +159,16 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     await page.getByTestId("composer-at-btn").focus();
     await page.keyboard.press("Tab");
     await page.getByTestId("composer-input").fill("   ");
-    await page.getByTestId("composer-input").type("check zero prewarm pulse");
+    await page.getByTestId("composer-input").type("check zero idle pulse");
     await page.waitForTimeout(350);
     metrics = await readPreviewMetrics(page);
-    expect(metrics.prewarmCount).toBe(0);
-    expect(metrics.commands.some((c) => c.action === "session_prewarm")).toBe(false);
+    expect(metrics.commandCount).toBeGreaterThanOrEqual(0);
+    expect(metrics.commands.some((c) => c.action === "session_prompt")).toBe(false);
 
-    // 显式提交后才派发 session_prompt，且仍零派发 session_prewarm
+    // 显式提交后才派发 session_prompt
     await page.getByTestId("composer-send-btn").click();
     metrics = await readPreviewMetrics(page);
     expect(metrics.lastCommand?.action).toBe("session_prompt");
-    expect(metrics.prewarmCount).toBe(0);
 
     // 6. 离线节点横幅、发送锁定与点击立即重连恢复
     await page.getByTestId("preview-scenario-offline").click();

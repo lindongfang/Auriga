@@ -136,8 +136,8 @@
 
 #### Scenario: `401`/`403 ToS`/`429` 单次分类脱敏透传且不阻断后续新建、恢复与外部只读调用
 
-- **WHEN** 下行标准 ACP 模拟桩依次在包含合成秘文哨兵的错误响应或瞬态退出 `stderr` 中触发 `401 Unauthorized`、`403 Terms of Service restricted` 与 `429 Quota exhausted`，随后立刻将模拟桩切回正常响应（全程不调用任何手动熔断重置）并针对同一 `harness_id` 发起新建会话、恢复会话与外部只读查询时
-- **THEN** 当次调用/回合精确返回 `HarnessAuthRequired`、`HarnessTosRestricted` 或 `HarnessQuotaExhausted`；紧随其后的新建、恢复与只读请求全部直通放行拉起新子进程正常完成，配置与诊断视图恒维持 `circuitState: Closed`，且全部错误文本与日志中合成秘文出现次数严格为 `0`
+- **WHEN** 下行标准 ACP 模拟桩依次在包含合成秘文哨兵的错误响应或瞬态退出 `stderr` 中触发 `401 Unauthorized`、`403 Terms of Service restricted` 与 `429 Quota exhausted`，随后立刻将模拟桩切回正常响应并针对同一 `harness_id` 发起新建会话、恢复会话与外部只读查询时
+- **THEN** 当次调用/回合精确返回 `HarnessAuthRequired`、`HarnessTosRestricted` 或 `HarnessQuotaExhausted`；紧随其后的新建、恢复与只读请求全部直通放行拉起新子进程正常完成，且全部错误文本与日志中合成秘文出现次数严格为 `0`
 
 ### Requirement: Google Antigravity (`agy`) BYO-CLI 零凭证触碰、登录环境原样透传与完整子代理边界
 
@@ -159,7 +159,7 @@
 
 ### Requirement: Codex 原生线程生命周期、无重放同步预览与降级删除
 
-原生 Codex 驱动暴露给控制面的原生会话标识 MUST 幂等冠以 `codex-thread:` 前缀并在下行前还原 `threadId`；`start_session`/`resume_session` 分别映射 `thread/start`/`thread/resume` 并原子绑定根路由；外部列举、无重放同步预览（`thread/list`、`thread/read(includeTurns: true)`）、删除、派生、回退与模型列举均 MUST 直接复用节点级唯一共享守护执行一元 RPC（零 `CodexReadWarmer` 读池）。会话停机卸载时 MUST 先注销本地路由再发送有界超时 `thread/unsubscribe`（`-32601`/断连忽略）并清理临时目录，绝不关闭共享守护；删除 MUST 优先调 `thread/delete`，仅 `-32601` 时降级 `thread/archive`。
+原生 Codex 驱动暴露给控制面的原生会话标识 MUST 幂等冠以 `codex-thread:` 前缀并在下行前还原 `threadId`；`start_session`/`resume_session` 分别映射 `thread/start`/`thread/resume` 并原子绑定根路由；外部列举、无重放同步预览（`thread/list`、`thread/read(includeTurns: true)`）、删除、派生、回退与模型列举均 MUST 直接复用节点级唯一共享守护执行一元 RPC（零 `CodexReadWarmer` 读池及零残留读池 TTL 兼容接口）。会话停机卸载时 MUST 先注销本地路由再发送有界超时 `thread/unsubscribe`（`-32601`/断连忽略）并清理临时目录，绝不关闭共享守护；删除 MUST 优先调 `thread/delete`，仅 `-32601` 时降级 `thread/archive`。
 
 #### Scenario: 原生会话创建/恢复、无重放预览与 delete 优先降级 archive
 

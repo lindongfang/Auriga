@@ -43,7 +43,6 @@ fn start_queued_test_host(
     cfg.policy = SessionResourcePolicy {
         idle_reclaim_seconds: 3600,
         max_queued_inputs_per_session: max_queued,
-        prewarm_idle_reclaim_seconds: 180,
     };
     cfg.harness_registry = mock_harness_registry(extra_env);
     cfg.harness_request_timeout = Duration::from_secs(10);

@@ -14,10 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use auriga_contract::{
-    ContractErrorCategory, DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES, HarnessCapabilities,
-    HarnessCircuitReasonWire, HarnessCircuitStateWire, HarnessConfigUpdateParams,
-    HarnessDeploymentAdvisoryWire, HarnessRuntimeConfigItem, MAX_GLOBAL_MAX_CONCURRENT_PROCESSES,
-    MIN_GLOBAL_MAX_CONCURRENT_PROCESSES,
+    ContractErrorCategory, HarnessCapabilities, HarnessConfigUpdateParams, HarnessRuntimeConfigItem,
 };
 use auriga_harness_driver::AcpRiskSignal;
 use serde::{Deserialize, Serialize};
@@ -31,22 +28,6 @@ pub const BUILTIN_HARNESS_IDS: &[&str] = &["codex", "pi", "agy"];
 pub const HARNESS_CONFIG_FILE_NAME: &str = "harness-config.json";
 
 static TEMP_CONFIG_SEQ: AtomicU64 = AtomicU64::new(1);
-
-/// 严格校验兼容性 `host_concurrency_update` 参数是否在历史契约区间 `1..=16` 内。
-///
-/// # Errors
-///
-/// 越界时返回 [`ContractErrorCategory::InvalidRequest`]。
-pub const fn validate_global_concurrency_limit(
-    requested: u32,
-) -> Result<u32, ContractErrorCategory> {
-    if requested < MIN_GLOBAL_MAX_CONCURRENT_PROCESSES
-        || requested > MAX_GLOBAL_MAX_CONCURRENT_PROCESSES
-    {
-        return Err(ContractErrorCategory::InvalidRequest);
-    }
-    Ok(requested)
-}
 
 /// 归一化可选自定义路径（`Some("")` 或纯空白统一收口为 `None`）。
 #[must_use]
@@ -477,17 +458,7 @@ pub const fn safe_risk_notice(signal: AcpRiskSignal) -> &'static str {
     }
 }
 
-/// 生成供 `HostDoctorSummary` 展示的无 Shell 受管诊断说明。
-#[must_use]
-pub fn guardrail_notice_for(harness_id: &str) -> String {
-    if harness_id == "agy" {
-        "BYO-CLI 无 Shell 受管运行（零凭证触碰，原样透传登录环境）".to_owned()
-    } else {
-        "无 Shell 受管子进程运行".to_owned()
-    }
-}
-
-/// 组装对外暴露的 [`HarnessRuntimeConfigItem`]（已废弃并发与熔断线上字段统一回填安全默认值）。
+/// 组装对外暴露的 [`HarnessRuntimeConfigItem`]。
 #[must_use]
 pub fn build_runtime_config_item(
     harness_id: &str,
@@ -500,15 +471,6 @@ pub fn build_runtime_config_item(
         enabled: entry.enabled,
         custom_program: entry.custom_program.clone(),
         detected_program,
-        max_concurrent_processes: DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES,
-        min_concurrent_processes: MIN_GLOBAL_MAX_CONCURRENT_PROCESSES,
-        max_concurrent_processes_limit: MAX_GLOBAL_MAX_CONCURRENT_PROCESSES,
-        active_processes: 0,
-        circuit_state: HarnessCircuitStateWire::Closed,
-        circuit_reason: HarnessCircuitReasonWire::None,
-        circuit_opened_at_ms: None,
-        circuit_detail: None,
-        deployment_advisory: HarnessDeploymentAdvisoryWire::LocalSingleTenant,
         capabilities,
     }
 }
@@ -558,7 +520,6 @@ mod tests {
                 harness_id: "agy".to_owned(),
                 enabled: false,
                 custom_program: Some("   ".to_owned()),
-                max_concurrent_processes: Some(99),
             })
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(!updated.enabled);
@@ -592,7 +553,6 @@ mod tests {
                         harness_id: "agy".to_owned(),
                         enabled: true,
                         custom_program: Some("C:\\tools\\agy.cmd".to_owned()),
-                        max_concurrent_processes: None,
                     })
                     .err(),
                 Some(ContractErrorCategory::InvalidRequest)
@@ -645,19 +605,5 @@ mod tests {
             ContractErrorCategory::HarnessQuotaExhausted
         );
         assert!(safe_risk_notice(AcpRiskSignal::TosRestricted).contains("403/ToS"));
-    }
-
-    #[test]
-    fn concurrency_bounds_validation_compat_helper_works() {
-        assert_eq!(
-            validate_global_concurrency_limit(0).err(),
-            Some(ContractErrorCategory::InvalidRequest)
-        );
-        assert_eq!(
-            validate_global_concurrency_limit(17).err(),
-            Some(ContractErrorCategory::InvalidRequest)
-        );
-        assert_eq!(validate_global_concurrency_limit(1), Ok(1));
-        assert_eq!(validate_global_concurrency_limit(16), Ok(16));
     }
 }

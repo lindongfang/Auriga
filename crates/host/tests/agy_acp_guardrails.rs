@@ -16,9 +16,8 @@ use std::time::{Duration, Instant};
 use auriga_contract::{
     AccessScope, ClientFrame, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
     DeviceAssertion, EmptyCommandParams, ExternalSessionPreviewParams, ExternalSessionsListParams,
-    HarnessCircuitResetParams, HarnessCircuitStateWire, HarnessConfigUpdateParams, HelloFrame,
-    PermissionDecisionInput, ServerFrame, SessionCreateParams, SessionDeleteHardParams,
-    SessionPrewarmParams, SessionPromptParams, TimelineItemKind,
+    HarnessConfigUpdateParams, HelloFrame, PermissionDecisionInput, ServerFrame,
+    SessionCreateParams, SessionDeleteHardParams, SessionPromptParams, TimelineItemKind,
 };
 use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_host::harness_adapter::descriptor::{
@@ -591,7 +590,6 @@ async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_
                             .to_string_lossy()
                             .into_owned(),
                     ),
-                    max_concurrent_processes: None,
                 },
             ))
             .await
@@ -605,7 +603,6 @@ async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_
                 harness_id: "agy".to_owned(),
                 enabled: true,
                 custom_program: Some(mock_exe.to_string_lossy().into_owned()),
-                max_concurrent_processes: None,
             },
         ))
         .await
@@ -813,11 +810,6 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
     cfg.harness_request_timeout = Duration::from_secs(10);
     let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
         .expect("start host");
-    // 兼容接口保留校验（对 CodexAppServerBackend 可调，不破坏外围签名）
-    assert_eq!(
-        host.harness_adapter().external_read_warmer_ttl(),
-        auriga_host::harness_adapter::DEFAULT_EXTERNAL_READ_WARMER_TTL
-    );
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
 
     let CommandResponse::HarnessConfigList(list0) = client
@@ -832,9 +824,7 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
         .iter()
         .find(|i| i.harness_id == "agy")
         .expect("agy item");
-    assert_eq!(agy0.circuit_state, HarnessCircuitStateWire::Closed);
-    assert_eq!(agy0.active_processes, 0);
-    assert_eq!(agy0.max_concurrent_processes, 8);
+    assert!(agy0.enabled);
 
     // 禁用 agy 开关 -> 校验更新后仅持久化 { enabled, customProgram }，且启动/只读返回 CapabilityUnsupported
     let _ = client
@@ -843,7 +833,6 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
                 harness_id: "agy".to_owned(),
                 enabled: false,
                 custom_program: None,
-                max_concurrent_processes: Some(3),
             },
         ))
         .await
@@ -857,11 +846,14 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
     let disabled_sid = create_test_session(&mut client, &ws, "agy", "disabled-agy").await;
     assert_eq!(
         client
-            .send_command(CommandPayload::SessionPrewarm(SessionPrewarmParams {
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
                 session_id: disabled_sid.clone(),
+                text: "disabled prompt".to_owned(),
+                attachment_blob_ids: Vec::new(),
+                effort: None,
             }))
             .await
-            .expect_err("disabled prewarm must fail")
+            .expect_err("disabled prompt must fail")
             .0,
         ContractErrorCategory::CapabilityUnsupported
     );
@@ -894,7 +886,6 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
                 harness_id: "agy".to_owned(),
                 enabled: true,
                 custom_program: None,
-                max_concurrent_processes: None,
             },
         ))
         .await
@@ -1203,7 +1194,7 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
         .expect("start host");
     let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
     let remote_grant = admit_remote_client_grant(&host, "dev-remote-risk");
-    let mut remote_client = InProcessProtocolClient::connect_pre_authorized(
+    let remote_client = InProcessProtocolClient::connect_pre_authorized(
         &host,
         remote_grant,
         ClientKind::RemoteSessionClient,
@@ -1252,7 +1243,7 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
             err.1
         );
 
-        // 全局配置与诊断视图始终保持 Closed（零熔断锁死）
+        // 全局配置与诊断视图无跨会话熔断字段阻断
         let CommandResponse::HarnessConfigList(cfg_list) = owner
             .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
             .await
@@ -1260,13 +1251,7 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
         else {
             panic!("expected HarnessConfigList");
         };
-        let agy_state = cfg_list
-            .harnesses
-            .iter()
-            .find(|i| i.harness_id == "agy")
-            .expect("agy item");
-        assert_eq!(agy_state.circuit_state, HarnessCircuitStateWire::Closed);
-        assert_eq!(agy_state.circuit_detail, None);
+        assert!(cfg_list.harnesses.iter().any(|i| i.harness_id == "agy"));
 
         // 未调用任何重置，紧接着新建 agy 会话 + 跑正常回合 + 只读列表/预览必须直接放行成功
         let sid_next =
@@ -1386,44 +1371,7 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
     assert!(ok_after_boot_err.contains("ack:"));
     host_boot.shutdown().await;
 
-    // 3. 验证兼容性 harness_circuit_reset 权限与参数边界及全局保持 Closed
-    assert_eq!(
-        remote_client
-            .send_command(CommandPayload::HarnessCircuitReset(
-                HarnessCircuitResetParams {
-                    harness_id: "agy".to_owned(),
-                },
-            ))
-            .await
-            .expect_err("RemoteClient 禁止调用兼容重置")
-            .0,
-        ContractErrorCategory::Unauthorized
-    );
-    assert_eq!(
-        owner
-            .send_command(CommandPayload::HarnessCircuitReset(
-                HarnessCircuitResetParams {
-                    harness_id: "   ".to_owned(),
-                },
-            ))
-            .await
-            .expect_err("空白 harness_id 必须拒绝")
-            .0,
-        ContractErrorCategory::InvalidRequest
-    );
-    let CommandResponse::HarnessCircuitReset(reset_ok) = owner
-        .send_command(CommandPayload::HarnessCircuitReset(
-            HarnessCircuitResetParams {
-                harness_id: "agy".to_owned(),
-            },
-        ))
-        .await
-        .expect("LocalOwner compat reset")
-    else {
-        panic!("expected HarnessCircuitReset");
-    };
-    assert_eq!(reset_ok.circuit_state, HarnessCircuitStateWire::Closed);
-
+    let _ = &remote_client;
     host.shutdown().await;
     assert_dir_zero_secret_occurrences(
         &log_dir,
@@ -1500,8 +1448,6 @@ async fn daem_024_doctor_online_offline_probe_acp_and_zero_secret_leak() {
         .expect("off agy");
     assert_eq!(off_agy["binaryFound"], Value::Bool(true));
     assert_eq!(off_agy["acpProbeOk"], Value::Bool(true));
-    assert_eq!(off_agy["circuitState"], "closed");
-    assert_eq!(off_agy["activeProcesses"], Value::from(0));
     assert!(
         off_agy["versionSummary"]
             .as_str()
@@ -1538,7 +1484,6 @@ async fn daem_024_doctor_online_offline_probe_acp_and_zero_secret_leak() {
                 harness_id: "agy".to_owned(),
                 enabled: true,
                 custom_program: Some(mock_exe.to_string_lossy().into_owned()),
-                max_concurrent_processes: Some(3),
             },
         ))
         .await
@@ -1620,8 +1565,7 @@ async fn daem_024_doctor_online_offline_probe_acp_and_zero_secret_leak() {
         .iter()
         .find(|h| h.harness_id == "agy")
         .expect("doc agy");
-    assert_eq!(doc_agy.circuit_state, HarnessCircuitStateWire::Closed);
-    assert_eq!(doc_agy.active_processes, 0);
+    assert!(doc_agy.binary_found);
 
     let _ = fs::remove_file(&spawn_file);
     let _ = fs::remove_file(&pid_log);
@@ -1655,8 +1599,6 @@ async fn daem_024_doctor_online_offline_probe_acp_and_zero_secret_leak() {
         .iter()
         .find(|h| h["harnessId"] == "agy")
         .expect("open agy");
-    assert_eq!(open_agy["circuitState"], "closed");
-    assert_eq!(open_agy["activeProcesses"], Value::from(0));
     assert_eq!(open_agy["acpProbeOk"], Value::Bool(true));
     assert!(
         count_lines_non_empty(&spawn_file) >= 1,

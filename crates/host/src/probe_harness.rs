@@ -12,8 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use auriga_contract::{
     ContractErrorCategory, DeltaMergeMode, DriverTrackWire, ElicitationOptionWire,
-    ElicitationQuestionWire, HarnessCapabilities, HarnessCircuitReasonWire,
-    HarnessCircuitStateWire, HarnessConfigUpdateParams, HarnessDeploymentAdvisoryWire,
+    ElicitationQuestionWire, HarnessCapabilities, HarnessConfigUpdateParams,
     HarnessPermissionModeWire, HarnessRuntimeConfigItem, PlanChecklistItem,
     PlanChecklistItemStatus, PlanChecklistPayload, ReviewTargetWire, SubagentStatus,
     TimelineItemKind,
@@ -57,7 +56,6 @@ const PROBE_EVENT_CHANNEL_CAPACITY: usize = 1024;
 /// 进程内确定性模拟协议探针驱动。
 pub struct ProbeHarnessPort {
     session_counter: AtomicU64,
-    codex_max_concurrent: Mutex<u32>,
 }
 
 impl Default for ProbeHarnessPort {
@@ -72,7 +70,6 @@ impl ProbeHarnessPort {
     pub const fn new() -> Self {
         Self {
             session_counter: AtomicU64::new(0),
-            codex_max_concurrent: Mutex::new(2),
         }
     }
 
@@ -129,23 +126,13 @@ impl ProbeHarnessPort {
         }
     }
 
-    fn build_runtime_configs(&self) -> Vec<HarnessRuntimeConfigItem> {
-        let max_conc = self.codex_max_concurrent.lock().map_or(2, |guard| *guard);
+    fn build_runtime_configs() -> Vec<HarnessRuntimeConfigItem> {
         vec![
             HarnessRuntimeConfigItem {
                 harness_id: "codex".to_owned(),
                 enabled: true,
                 custom_program: Some("probe://deterministic-codex".to_owned()),
                 detected_program: Some("probe://deterministic-codex".to_owned()),
-                max_concurrent_processes: max_conc,
-                min_concurrent_processes: 1,
-                max_concurrent_processes_limit: 4,
-                active_processes: 0,
-                circuit_state: HarnessCircuitStateWire::Closed,
-                circuit_reason: HarnessCircuitReasonWire::None,
-                circuit_opened_at_ms: None,
-                circuit_detail: None,
-                deployment_advisory: HarnessDeploymentAdvisoryWire::LocalSingleTenant,
                 capabilities: Self::probe_capabilities("codex"),
             },
             HarnessRuntimeConfigItem {
@@ -153,15 +140,6 @@ impl ProbeHarnessPort {
                 enabled: true,
                 custom_program: Some("probe://deterministic-pi".to_owned()),
                 detected_program: Some("probe://deterministic-pi".to_owned()),
-                max_concurrent_processes: 2,
-                min_concurrent_processes: 1,
-                max_concurrent_processes_limit: 4,
-                active_processes: 0,
-                circuit_state: HarnessCircuitStateWire::Closed,
-                circuit_reason: HarnessCircuitReasonWire::None,
-                circuit_opened_at_ms: None,
-                circuit_detail: None,
-                deployment_advisory: HarnessDeploymentAdvisoryWire::LocalSingleTenant,
                 capabilities: Self::probe_capabilities("pi"),
             },
         ]
@@ -359,7 +337,7 @@ impl HarnessPort for ProbeHarnessPort {
     fn list_harness_configs(
         &self,
     ) -> BoxFuture<'_, Result<Vec<HarnessRuntimeConfigItem>, ContractErrorCategory>> {
-        let items = self.build_runtime_configs();
+        let items = Self::build_runtime_configs();
         Box::pin(async move { Ok(items) })
     }
 
@@ -370,25 +348,10 @@ impl HarnessPort for ProbeHarnessPort {
         if params.harness_id == PROBE_UNSUPPORTED_HARNESS_ID {
             return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
         }
-        if let Ok(mut guard) = self.codex_max_concurrent.lock()
-            && params.harness_id == "codex"
-            && let Some(limit) = params.max_concurrent_processes
-        {
-            *guard = limit.clamp(1, 4);
-        }
-        let items = self.build_runtime_configs();
+        let items = Self::build_runtime_configs();
         let target = items
             .into_iter()
             .find(|item| item.harness_id == params.harness_id);
-        Box::pin(async move { target.ok_or(ContractErrorCategory::InvalidRequest) })
-    }
-
-    fn reset_harness_circuit(
-        &self,
-        harness_id: String,
-    ) -> BoxFuture<'_, Result<HarnessRuntimeConfigItem, ContractErrorCategory>> {
-        let items = self.build_runtime_configs();
-        let target = items.into_iter().find(|item| item.harness_id == harness_id);
         Box::pin(async move { target.ok_or(ContractErrorCategory::InvalidRequest) })
     }
 }

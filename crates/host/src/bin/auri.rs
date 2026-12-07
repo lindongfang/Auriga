@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 
 use auriga_contract::{
     ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse, EmptyCommandParams,
-    HarnessCircuitStateWire, HarnessDoctorEntry, HelloFrame, HostBackupCreateParams,
-    KeyProtectionLevel, RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole, ServerFrame,
-    StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult,
+    HarnessDoctorEntry, HelloFrame, HostBackupCreateParams, KeyProtectionLevel, RemoteEnableParams,
+    RemotePairingCodeParams, RemotePeerRole, ServerFrame, StorageCompactColdParams,
+    StorageCompactColdResult, StorageStatsResult,
 };
 use auriga_host::{
     CLI_NAME, DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, LocalAdminRpcError,
@@ -1076,9 +1076,7 @@ fn resolve_doctor_harnesses(
         Some(mut online) => {
             if probe_acp {
                 for entry in &mut online {
-                    if entry.circuit_state == HarnessCircuitStateWire::Open {
-                        entry.acp_probe_ok = Some(false);
-                    } else if entry.enabled && entry.binary_found {
+                    if entry.enabled && entry.binary_found {
                         match rt.block_on(
                             adapter.probe_single_acp_handshake_for_doctor(&entry.harness_id),
                         ) {
@@ -1187,16 +1185,12 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         );
         for item in &report.harnesses {
             println!(
-                "harness={} enabled={} binaryFound={} acpProbeOk={} concurrency={}/{} circuit={:?} advisory={:?}",
+                "harness={} enabled={} binaryFound={} acpProbeOk={}",
                 item.harness_id,
                 item.enabled,
                 item.binary_found,
                 item.acp_probe_ok
                     .map_or_else(|| "-".to_owned(), |v| v.to_string()),
-                item.active_processes,
-                item.max_concurrent_processes,
-                item.circuit_state,
-                item.deployment_advisory
             );
         }
         for w in &report.storage.soft_warnings {
@@ -1935,7 +1929,7 @@ fn help_text() -> String {
            --subagent-days <N>             配合 storage compact 指定已完结子代理最小留存天数（默认 0）\n  \
            --advertise-url <URL>           配合 remote pairing-code 指定对外通告的 HTTPS 地址\n  \\
            --harness <BIN>                 配合 doctor 指定要探测的 Harness 可执行名（可重复）\n  \
-           --probe-acp                     配合 doctor 执行有界单次 ACP initialize 握手探针（熔断开启态跳过）\n  \
+           --probe-acp                     配合 doctor 执行有界单次 ACP initialize 握手探针（即用即关）\n  \
            --foreground                    配合 daemon start 在前台阻塞运行\n  \
            --allow-linux-keyfile-fallback  Linux 无可用密钥环时显式允许降级为 0600 本地密钥文件\n  \
            --json                          以结构化 JSON 格式输出诊断、设备或状态\n  \
