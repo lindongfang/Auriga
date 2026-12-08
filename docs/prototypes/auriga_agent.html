@@ -478,9 +478,6 @@
     </div>
   </header>
 
-  <!-- Desensitized Upstream Circuit Breaker Alert Banner (Shown ONLY when any enabled Harness circuitState === 'open') -->
-  <div id="global-circuit-alert-bar" class="hidden shrink-0 px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 t-12 select-none z-30" style="background: var(--rose-soft); border-color: var(--rose-border);"></div>
-
   <!-- Main 3-Pane Workbench -->
   <div class="flex-1 flex min-h-0 relative overflow-hidden">
     <div id="sidebar-backdrop" class="hidden fixed inset-0 z-20 modal-backdrop md:hidden"></div>
@@ -1069,8 +1066,6 @@
           detected: isDet,
           detectedProgram: isDet ? b.detectedProgram : '',
           enabled: isEn,
-          circuitState: 'closed', // HarnessCircuitStateWire: strictly 'closed' | 'open' only
-          circuitTripReason: '',
           models: [...caps.models],
           defaultModel: caps.defaultModel,
           version: isDet ? b.version : '未检测到',
@@ -1267,7 +1262,6 @@
       sessionDraftsByKey: {},
       blobLeaseReleaseLog: [],
 
-      localPoolDraftMax: 8,
       localGatewayExpanded: true,
       confirmRevokeDeviceId: null,
       localRemoteGateway: {
@@ -1355,8 +1349,7 @@
         chatDisplayMode: 'all',
         autoCollapseReadOnly: true,
         defaultPermission: 'ask',
-        defaultWorktree: true,
-        maxConcurrentProcesses: 8
+        defaultWorktree: true
       },
 
       nodeScope: 'all',
@@ -3161,7 +3154,6 @@ systemctl --user restart auriga-runner.service`
       }
       document.getElementById('kbd-cmd-hint').textContent = `${MOD_LABEL}K`;
       document.getElementById('kbd-right-hint').textContent = `${MOD_LABEL}J`;
-      renderGlobalCircuitAlertBar();
       renderLayoutVisibility();
       renderSidebar();
       renderTimeline();
@@ -3178,46 +3170,6 @@ systemctl --user restart auriga-runner.service`
       renderSessionContextMenu();
       if (window.lucide) window.lucide.createIcons();
       syncTimelineBottomPadding();
-    }
-
-    function countLocalActiveProcesses() {
-      const localOnline = state.nodes.some(n => n.id === 'local-mac' && n.status === 'online');
-      if (!localOnline) return 0;
-      let active = 0;
-      // 1 root session tree (including all child subagents) shares 1 managed process group = 1 pool slot
-      (state.threads || []).forEach(t => {
-        if (t.nodeId !== 'local-mac' || t.archived) return;
-        if (isThreadActiveTurn(t)) active += 1;
-      });
-      return Math.min(state.settings.maxConcurrentProcesses || 8, active);
-    }
-
-    function renderGlobalCircuitAlertBar() {
-      const bar = document.getElementById('global-circuit-alert-bar');
-      if (!bar) return;
-      const localOnline = state.nodes.some(n => n.id === 'local-mac' && n.status === 'online');
-      const tripped = localOnline
-        ? getNodeHarnesses('local-mac').filter(h => h.enabled && h.circuitState === 'open')
-        : [];
-      if (!tripped.length) {
-        bar.classList.add('hidden');
-        bar.innerHTML = '';
-        return;
-      }
-      const first = tripped[0];
-      const hLabel = canonicalHarnessName(first.id, first.shortName);
-      const reasonText = first.circuitTripReason || '上游返回 401 / 403 ToS / 429 状态码，已自动熔断锁定（不自动半开重试）';
-      bar.classList.remove('hidden');
-      bar.innerHTML = `
-        <div class="flex items-center gap-2 text-main min-w-0">
-          <i data-lucide="shield-alert" class="w-4 h-4 shrink-0" style="color: var(--rose);"></i>
-          <span class="truncate"><strong>风控熔断告警 (${escapeHtml(hLabel)})</strong>：${escapeHtml(reasonText)}。请核查宿主机 CLI 登录态与配额后手动恢复。</span>
-        </div>
-        <div class="flex items-center gap-2 shrink-0">
-          <button type="button" data-open-harness-cfg="${escapeHtml(first.id)}" class="px-2.5 py-1 rounded-lg surface-card border border-hairline hover:border-strong t-11 text-sub hover:text-main">查看驱动配置</button>
-          <button type="button" data-reset-harness-circuit="${escapeHtml(first.id)}" class="px-3 py-1 rounded-lg text-white t-11 font-semibold hover:opacity-90" style="background: var(--rose);">手动重置熔断</button>
-        </div>
-      `;
     }
 
     function renderLayoutVisibility() {
@@ -6917,11 +6869,6 @@ systemctl --user restart auriga-runner.service`
         const list = getNodeHarnesses('local-mac');
         const enabledList = list.filter(h => h.enabled);
         const availableList = list.filter(h => !h.enabled);
-        const poolMax = state.settings.maxConcurrentProcesses || 8;
-        const poolDraft = state.localPoolDraftMax || poolMax;
-        const poolDirty = Number(poolDraft) !== Number(poolMax);
-        const activeProcCount = countLocalActiveProcesses();
-        const remoteGwOn = Boolean(state.localRemoteGateway && state.localRemoteGateway.enabled);
 
         const renderHarnessRow = (h) => {
           const isExpanded = state.expandedHarnessConfigId === h.id;
@@ -6950,9 +6897,6 @@ systemctl --user restart auriga-runner.service`
                         : (h.detected && h.detectedProgram
                             ? `<span class="px-1.5 py-0.2 rounded font-mono-code t-11 surface-chrome border border-hairline text-sub" title="从宿主机环境变量 PATH 自动识别：${escapeHtml(h.detectedProgram)}">PATH: ${escapeHtml(h.detectedProgram.length > 42 ? h.detectedProgram.replace(/^(\/Applications\/[^/]+)\/.*\/([^/]+)$/, "$1/.../$2") : h.detectedProgram)}</span>`
                             : `<span class="px-1.5 py-0.2 rounded t-11" style="background:var(--amber-soft); color:var(--amber);">未在环境变量 PATH 中检测到</span>`)}
-                      ${h.circuitState === 'open'
-                        ? `<span class="px-1.5 py-0.2 rounded font-mono-code t-11" style="background:var(--rose-soft); color:var(--rose); border:1px solid var(--rose-border);">熔断已开启 (open)</span>`
-                        : ''}
                     </div>
                     <div class="t-11 text-sub truncate">${escapeHtml(h.authStatus)}</div>
                   </div>
@@ -6966,20 +6910,6 @@ systemctl --user restart auriga-runner.service`
                   <button type="button" data-toggle-harness="${h.id}" ${hasLocalHost ? '' : 'disabled'} class="toggle-track shrink-0 ${hasLocalHost ? '' : 'opacity-45 cursor-not-allowed'}" data-checked="${h.enabled}" style="background: ${h.enabled ? 'var(--accent)' : 'var(--border-strong)'};"><span class="toggle-thumb"></span></button>
                 </div>
               </div>
-
-              ${h.circuitState === 'open' ? `
-                <div class="mx-4 mb-3 px-3 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 t-11 select-none" style="background: var(--rose-soft); border-color: var(--rose-border);">
-                  <span class="text-main">脱敏风控告警：收到上游 <code class="font-mono-code">401 / 403 ToS / 429</code> 响应已熔断（绝不自动半开重试），请检查宿主机 CLI 登录态与配额后手动恢复。</span>
-                  <button type="button" data-reset-harness-circuit="${h.id}" ${hasLocalHost ? '' : 'disabled'} class="px-2.5 py-1 rounded-lg text-white font-semibold shrink-0 hover:opacity-90" style="background: var(--rose);">手动重置熔断</button>
-                </div>
-              ` : ''}
-
-              ${(h.id === 'agy' && remoteGwOn) ? `
-                <div class="mx-4 mb-3 px-3 py-2 rounded-xl border flex items-start gap-2 t-11" style="background: var(--amber-soft); border-color: var(--amber-border);">
-                  <i data-lucide="info" class="w-3.5 h-3.5 shrink-0 mt-0.5" style="color: var(--amber);"></i>
-                  <span class="text-sub leading-snug"><strong class="text-main">单租户合规提醒</strong>：本机已开启远程网关——允许本人在自有设备间通过未修改的官方 <code class="font-mono-code">agy acp</code> 接入，请勿用于多用户共享、商业托管或多账号池化轮询。</span>
-                </div>
-              ` : ''}
 
               ${(!h.detected || !h.detectedProgram) ? `
                 <div class="mx-4 mb-3 px-3 py-2 rounded-xl surface-chrome border border-hairline flex flex-wrap items-center justify-between gap-2 t-11">
@@ -7035,42 +6965,6 @@ systemctl --user restart auriga-runner.service`
           </div>
 
           <div class="p-6 space-y-5 t-13 overflow-y-auto">
-            <!-- Top Unified Host Process Pool Card (Default 8, Range 1..=16) -->
-            <div class="p-4 rounded-2xl surface-card border border-hairline space-y-3">
-              <div class="flex flex-wrap items-start justify-between gap-3">
-                <div class="space-y-1 max-w-xl">
-                  <div class="flex items-center gap-2">
-                    <h3 class="t-15 font-semibold text-main">全局并发进程池</h3>
-                    <span class="px-1.5 py-0.5 rounded surface-chrome border border-hairline t-11 text-sub">默认 8 · 范围 1–16</span>
-                  </div>
-                  <p class="t-12 text-sub leading-relaxed">仅在多会话并行运行触顶时限流；满额时优先自动回收后台闲置的热保活进程，日常单线对话与子 Agent 协同无感。</p>
-                </div>
-                <div class="px-3 py-1.5 rounded-xl surface-chrome border border-hairline text-right shrink-0 select-none">
-                  <div class="t-11 text-dim">当前活跃进程</div>
-                  <div class="font-mono-code t-14 font-semibold text-main"><span style="color: var(--emerald);">${activeProcCount}</span> / ${poolMax}</div>
-                </div>
-              </div>
-
-              <div class="pt-1 flex flex-wrap items-center justify-between gap-3 border-t border-hairline select-none">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="t-11 text-dim mr-1">并发总上限：</span>
-                  ${[4, 8, 12, 16].map(preset => `
-                    <button type="button" data-pool-preset="${preset}" ${hasLocalHost ? '' : 'disabled'} class="h-7 px-2.5 rounded-lg font-mono-code t-11 border transition-colors ${Number(poolDraft) === preset ? 'surface-elevated border-strong text-main font-semibold' : 'surface-chrome border-hairline text-sub hover:text-main'} disabled:opacity-45">${preset}${preset === 8 ? ' (默认)' : ''}</button>
-                  `).join('')}
-                  <div class="inline-flex items-center rounded-lg surface-chrome border border-hairline ml-1">
-                    <button type="button" data-pool-step="-1" ${(!hasLocalHost || poolDraft <= 1) ? 'disabled' : ''} class="w-7 h-7 font-mono-code text-main hover:opacity-80 disabled:opacity-35">−</button>
-                    <span class="px-2 font-mono-code t-12 font-semibold text-main">${poolDraft}</span>
-                    <button type="button" data-pool-step="1" ${(!hasLocalHost || poolDraft >= 16) ? 'disabled' : ''} class="w-7 h-7 font-mono-code text-main hover:opacity-80 disabled:opacity-35">+</button>
-                  </div>
-                </div>
-
-                <button type="button" id="btn-save-global-pool" ${hasLocalHost ? '' : 'disabled'} class="h-8 px-3.5 rounded-lg t-12 font-medium flex items-center gap-1.5 transition-opacity ${poolDirty ? 'text-white' : 'surface-chrome border border-strong text-main hover-surface'} disabled:opacity-45" style="${poolDirty ? 'background: var(--accent);' : ''}">
-                  <i data-lucide="save" class="w-3.5 h-3.5"></i>
-                  <span>保存上限${poolDirty ? ' *' : ''}</span>
-                </button>
-              </div>
-            </div>
-
             <div class="space-y-2">
               <div class="t-11 font-semibold uppercase tracking-wider text-dim px-1 select-none">已在本机启用 (${enabledList.length})</div>
               <div class="rounded-2xl surface-card border border-hairline divide-hairline overflow-hidden">
@@ -7606,7 +7500,7 @@ systemctl --user restart auriga-runner.service`
                     </div>
                     <div class="flex items-center gap-2 font-mono-code shrink-0">
                       <span class="px-1.5 py-0.2 rounded surface-card border border-hairline text-sub">${h.enabled ? '已启用' : '未启用'}</span>
-                      <span class="px-1.5 py-0.2 rounded border" style="${h.circuitState === 'open' ? 'background:var(--rose-soft); color:var(--rose); border-color:var(--rose-border);' : 'background:var(--emerald-soft); color:var(--emerald); border-color:var(--emerald-border);'}">${h.circuitState === 'open' ? '已熔断' : '状态正常'}</span>
+                      <span class="px-1.5 py-0.2 rounded border" style="${(h.customProgram || h.detectedProgram) ? 'background:var(--emerald-soft); color:var(--emerald); border-color:var(--emerald-border);' : 'background:var(--amber-soft); color:var(--amber); border-color:var(--amber-border);'}">${(h.customProgram || h.detectedProgram) ? '二进制就绪' : '未检测到'}</span>
                     </div>
                   </div>
                 `).join('')}
@@ -8612,7 +8506,7 @@ systemctl --user restart auriga-runner.service`
         { id: 'act:new', icon: 'plus', title: '新建项目会话', sub: '选择环境节点、项目目录与分支', action: () => { closeAllModals(); openNewThreadModal(null, null); } },
         ...(canForkActive ? [{ id: 'act:fork', icon: 'git-fork', title: 'Fork 新 Worktree 会话', sub: '基于当前分支创建独立工作目录', action: () => { const cur = getActiveThread(); closeAllModals(); openForkWorktreeModal(cur); } }] : []),
         { id: 'act:environments', icon: 'server', title: '管理环境节点与配对连接', sub: `设置 → 环境节点 (已接入 ${state.nodes.length} 台机器)`, action: () => { closeAllModals(); openSettingsModal('environments'); } },
-        { id: 'act:nodes-harnesses', icon: 'blocks', title: '配置本机 Harness 驱动与并发池', sub: '设置 → Harness (Codex / Antigravity / Pi)', action: () => { closeAllModals(); openSettingsModal('harnesses'); } },
+        { id: 'act:nodes-harnesses', icon: 'blocks', title: '配置本机 Harness 驱动', sub: '设置 → Harness (Codex / Antigravity / Pi)', action: () => { closeAllModals(); openSettingsModal('harnesses'); } },
         { id: 'act:policy', icon: 'shield', title: '设置新会话默认权限模式', sub: '设置 → 会话与权限', action: () => { closeAllModals(); openSettingsModal('policy'); } },
         ...CHAT_DISPLAY_MODES.map(m => ({
           id: `act:chatmode:${m.id}`,
@@ -10804,40 +10698,6 @@ systemctl --user restart auriga-runner.service`
         return;
       }
 
-      const openHarnessCfgJump = e.target.closest('[data-open-harness-cfg]');
-      if (openHarnessCfgJump) {
-        const hid = openHarnessCfgJump.getAttribute('data-open-harness-cfg');
-        state.expandedHarnessConfigId = hid;
-        openSettingsModal('harnesses');
-        return;
-      }
-
-      // Unified Global Process Pool (Default 8, Range 1..=16)
-      const poolPresetBtn = e.target.closest('[data-pool-preset]');
-      if (poolPresetBtn && !poolPresetBtn.disabled) {
-        state.localPoolDraftMax = Math.min(16, Math.max(1, Number(poolPresetBtn.getAttribute('data-pool-preset')) || 8));
-        renderSettingsModal();
-        if (window.lucide) window.lucide.createIcons();
-        return;
-      }
-      const poolStepBtn = e.target.closest('[data-pool-step]');
-      if (poolStepBtn && !poolStepBtn.disabled) {
-        const delta = Number(poolStepBtn.getAttribute('data-pool-step')) || 0;
-        const cur = state.localPoolDraftMax || state.settings.maxConcurrentProcesses || 8;
-        state.localPoolDraftMax = Math.min(16, Math.max(1, cur + delta));
-        renderSettingsModal();
-        if (window.lucide) window.lucide.createIcons();
-        return;
-      }
-      if (e.target.closest('#btn-save-global-pool')) {
-        const nextMax = Math.min(16, Math.max(1, Number(state.localPoolDraftMax) || 8));
-        state.settings.maxConcurrentProcesses = nextMax;
-        state.localPoolDraftMax = nextMax;
-        renderAll();
-        showToast(`已保存本机全局并发进程池上限：${nextMax}`, 'success');
-        return;
-      }
-
       const expandHarnessCfg = e.target.closest('[data-expand-harness-cfg]');
       if (expandHarnessCfg) {
         const hid = expandHarnessCfg.getAttribute('data-expand-harness-cfg');
@@ -10866,19 +10726,6 @@ systemctl --user restart auriga-runner.service`
           state.harnessConfigDrafts[hid] = { customProgram: h.customProgram };
           renderAll();
           showToast(`已保存 ${canonicalHarnessName(h.id)} 路径配置 (${cleanProg ? cleanProg : '使用 PATH 自动识别'})`, 'success');
-        }
-        return;
-      }
-
-      const resetCircuitBtn = e.target.closest('[data-reset-harness-circuit]');
-      if (resetCircuitBtn && !resetCircuitBtn.disabled) {
-        const hid = resetCircuitBtn.getAttribute('data-reset-harness-circuit');
-        const h = getNodeHarnesses('local-mac').find(x => x.id === hid);
-        if (h) {
-          h.circuitState = 'closed';
-          h.circuitTripReason = '';
-          renderAll();
-          showToast(`已手动重置本机 ${canonicalHarnessName(h.id)} 风控熔断器`, 'success');
         }
         return;
       }
@@ -11213,7 +11060,6 @@ systemctl --user restart auriga-runner.service`
           h.enabled = !h.enabled;
           if (h.enabled) {
             h.detected = true;
-            h.circuitState = 'closed';
             if (h.version === '未检测到') h.version = 'v1.0.0';
             h.authStatus = 'BYO-CLI · 已复用本机 CLI 登录态';
           }

@@ -214,6 +214,7 @@
 ## ADR-0017 会话生命周期、本地存储与跨端并发控制精简
 
 - **状态**：部分实现（2026-12-02）
+- **修订**：其中人工交互会话默认空闲卸载阈值（原 `3600s`）与单一 `1:1` 进程装配约定（新增共享多路复用守护模型 `NativeLifecycle::SharedServer`）已由 [ADR-0026](#adr-0026-纯粹对接原则与双生命周期-harnessdescriptor-标准接入规范) 修订为默认 `600s` 与双生命周期模型。
 - **背景**：对照同类 Agent 控制面实践（T3 Code、Paseo）与个人单节点定位审视既有设计，发现多处源自 `v2` 的冗余复杂度与潜在踩坑点：
   1. 将 `transcript.db` 置于系统临时缓存目录并执行 30 天 / 10 GiB 自动淘汰，会导致不支持标准重放的 Harness 历史对话永久丢失，也会破坏支持重放会话的首屏秒开；而经内存窗口合并落盘后，结构化文本历史实际体积很小。
   2. 预设 50 个活跃主会话名额配额表、容量水位推送与容量管理向导，将简单的“空闲进程休眠”过度复杂化；同时过短的空闲回收会打断有状态 MCP 连接，而缺乏分级回收又会在未来自动派发短任务时堆积闲置进程。
@@ -346,6 +347,7 @@
 ## ADR-0026 纯粹对接原则与双生命周期 HarnessDescriptor 标准接入规范
 
 - **状态**：已实现（2026-12-07）
+- **修订**：2026-12-08 对齐真实源码与长期规格中的 `NativeLifecycle::{SharedServer, SessionProcess}` 枚举变体命名；另记后续演进在 `CLN-01`（41 类指令）基础上新增 `host_list_directories`（共 42 类）、支持 Codex 共享守护全路由空置默认 `1800s` 自动休眠回收，并将默认权限模式收缩至「设置 → Harness」按驱动独立持久化。
 - **背景**：在演进主线合并多方言驱动底座后，早期面向受限实验场景设计的服务端并发进程数门控（`host_concurrency_update`）、跨会话风控熔断锁死（`harness_circuit_reset` / `HarnessCircuitOpen`）、后端只读连接池及客户端 `session_prewarm` 后台预热引入了跨多层协议契约、状态机与 UI 的冗余耦合，且客户端新建会话时尚未与后端声明的 `HarnessCapabilities`（模型与权限档位）全链路对齐。为遵循 Auriga“仅作纯协议控制面与可观测桥接”的纯粹对接定位并沉淀可复用的标准接入规范，须对协议、控制面、宿主、前端及文档做一次原子清退与定型。
 - **决策**：
   1. **纯粹对接原则与物理清退范围**：
@@ -353,8 +355,8 @@
      - 宿主与控制面全面移除全局并发进程池门控、跨会话风控熔断短路（`401` / `403` / `429` 风控报错仅作为单次运行或调用的脱敏错误分类透传，不阻断同驱动其他会话或后续调用）、闲置暖机驱逐排序、空预热短 TTL 与独立只读连接池；保留宿主启动期异步登录环境 `PATH` 预热（`LoginEnvProvider::spawn_prewarm`）及旧版 `harness-config.json` 未知字段向后容错读取。
   2. **双生命周期声明式 `HarnessDescriptor` 标准接入规范**：
      - 所有内置与新增下行驱动统一经 `auriga-host::harness_adapter::descriptor::HarnessDescriptor` 声明式接入，明确区分 `DriverTrack`（`Native` / `StandardAcp`）、二进制发现规则（显式自定义非批处理路径 > 环境变量 > `PATH`）与双生命周期模型 `NativeLifecycle`：
-       - `SharedDaemon`（如 `codex app-server`）：宿主机复用共享多路复用守护进程，外部列表/预览/线程操作走同一守护协程通道；
-       - `EphemeralPerSession`（如标准 ACP `agy`、`pi` 等）：活跃交互会话保持单根独立长连接，而 `external_sessions_list` / `external_session_preview` 只读查询采用“路径规范化后同键 `SingleflightGroup` 去重合并 + 单次查询完成即关闭子进程”策略，零后台只读常驻池；
+       - `SharedServer`（对应 `NativeLifecycle::SharedServer`，如 `codex app-server`）：宿主机复用共享多路复用守护进程，外部列表/预览/线程操作走同一守护协程通道，支持全路由空置默认 `1800s` 自动休眠回收；
+       - `SessionProcess`（对应 `NativeLifecycle::SessionProcess`，保守默认模型，如标准 ACP `agy`、`pi` 等）：活跃交互会话保持单根独立长连接，而 `external_sessions_list` / `external_session_preview` 只读查询采用“路径规范化后同键 `SingleflightGroup` 去重合并 + 单次查询完成即关闭子进程”策略，零后台只读常驻池；
      - 由驱动自身静态/动态声明 `HarnessCapabilities`（含 `models`、`permissionModes` 与各项超集开关）统一驱动 `SessionConfig` 控制面验证与前端工作台 UI 条件渲染。
   3. **前端能力驱动配置透传（禁止硬编码 CLI 标志）**：
      - 桌面工作台在 `NewSessionModal` 中仅根据选中驱动的 `HarnessCapabilities` 条件渲染模型与权限模式 `@kobalte/core` 选择器（如 `pi` 等声明 `permissionModes: []` 时隐藏选择器并在 `session_create` 传递 `permissionMode: null`）；
