@@ -2178,6 +2178,10 @@ export function createMockWorkbenchTransport(
           );
           return true;
         }
+        if (p.workspacePath.includes("__nonexistent__")) {
+          ch.respondErr(requestId, "invalid_request", "目标工作区目录不存在");
+          return true;
+        }
         const createdCaps = harnessCfg?.capabilities ?? mockCapabilitiesFor(p.harnessId);
         if (p.model !== undefined && p.model !== null) {
           const trimmedModel = p.model.trim();

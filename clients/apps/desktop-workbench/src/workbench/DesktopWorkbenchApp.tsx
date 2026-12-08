@@ -214,6 +214,7 @@ export function DesktopWorkbenchApp() {
     readonly session: SessionSummary;
   } | null>(null);
   const [sessionModalBusy, setSessionModalBusy] = createSignal(false);
+  const [newSessionSubmitError, setNewSessionSubmitError] = createSignal<string | null>(null);
   const [reviewModalOpen, setReviewModalOpen] = createSignal(false);
   const [reviewSubmitBusy, setReviewSubmitBusy] = createSignal(false);
   const [reviewSubmitError, setReviewSubmitError] = createSignal<string | null>(null);
@@ -1478,9 +1479,20 @@ export function DesktopWorkbenchApp() {
     return t.sendCommand(nextRequestId(), "host_list_directories", { path });
   };
 
+  const openNewSessionModal = (initialNodeId: string | null, initialDir: string | null) => {
+    setNewSessionSubmitError(null);
+    setNewModalState({ open: true, initialNodeId, initialDir });
+  };
+
+  const closeNewSessionModal = () => {
+    setNewSessionSubmitError(null);
+    setNewModalState({ open: false, initialNodeId: null, initialDir: null });
+  };
+
   const handleNewSessionSubmit = async (params: NewSessionSubmitParams) => {
     const t = getTransportForNode(params.nodeId);
     if (!t) return;
+    setNewSessionSubmitError(null);
     setSessionModalBusy(true);
     try {
       const created = await t.sendCommand(nextRequestId(), "session_create", {
@@ -1501,12 +1513,14 @@ export function DesktopWorkbenchApp() {
       setRecentWorkspacesByNode(nextRecent);
       saveNodeRecentWorkspaces(storagePort, nextRecent);
       await refreshSessionsForNode(params.nodeId, store.state.includeArchived);
-      setNewModalState({ open: false, initialNodeId: null, initialDir: null });
+      closeNewSessionModal();
       clearInspectorAndModalsOnSessionSwitch();
       store.selectNodeAndSession(params.nodeId, created.sessionId);
       await loadSessionFirstScreenAndSubscribe(created.sessionId, params.nodeId);
     } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setNewSessionSubmitError(msg);
+      store.setStatusBanner(msg);
     } finally {
       setSessionModalBusy(false);
     }
@@ -2842,11 +2856,10 @@ export function DesktopWorkbenchApp() {
           onSelectSession={handleSelectSession}
           onProbeNode={(nid) => void handleProbeNode(nid)}
           onRequestNewSession={(presetNodeId, presetDir) =>
-            setNewModalState({
-              open: true,
-              initialNodeId: presetNodeId ?? (store.state.activeNodeId || null),
-              initialDir: presetDir ?? null,
-            })
+            openNewSessionModal(
+              presetNodeId ?? (store.state.activeNodeId || null),
+              presetDir ?? null,
+            )
           }
           onRequestRenameSession={(nid, session) => setRenameTarget({ nodeId: nid, session })}
           onRequestForkSession={(nid, session) => {
@@ -2919,11 +2932,11 @@ export function DesktopWorkbenchApp() {
             harnessConfigsByNode={harnessConfigsByNode()}
             localNodeId={store.state.localNodeId}
             busy={sessionModalBusy()}
-            onClose={() =>
-              setNewModalState({ open: false, initialNodeId: null, initialDir: null })
-            }
+            submitError={newSessionSubmitError()}
+            onClearSubmitError={() => setNewSessionSubmitError(null)}
+            onClose={closeNewSessionModal}
             onOpenEnvironmentSettings={() => {
-              setNewModalState({ open: false, initialNodeId: null, initialDir: null });
+              closeNewSessionModal();
               openSettingsAt("environments");
             }}
             onListDirectories={handleListDirectories}
@@ -2931,7 +2944,7 @@ export function DesktopWorkbenchApp() {
             onOpenHarnessSettings={
               canManage()
                 ? () => {
-                    setNewModalState({ open: false, initialNodeId: null, initialDir: null });
+                    closeNewSessionModal();
                     openSettingsAt("harnesses");
                   }
                 : undefined
@@ -3129,11 +3142,7 @@ export function DesktopWorkbenchApp() {
             nodeLabelsById={nodeLabelsById()}
             onClose={() => setCommandOpen(false)}
             onNewSession={() =>
-              setNewModalState({
-                open: true,
-                initialNodeId: store.state.activeNodeId || null,
-                initialDir: null,
-              })
+              openNewSessionModal(store.state.activeNodeId || null, null)
             }
             onForkSession={() => {
               const sess = selectedSummary();
