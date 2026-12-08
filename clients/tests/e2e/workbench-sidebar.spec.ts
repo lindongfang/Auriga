@@ -186,9 +186,21 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
       ),
     ).toBe(sessionsBeforePreview);
 
-    // 验证外部只读预览下 Fork 被锁定
+    // 验证外部只读预览卡片自身 Fork 被锁定，但左栏常规会话右键菜单仍可直接发起 Fork 并退出预览
     await page.getByTestId("external-preview-fork-locked-btn").click();
     await expect(page.getByTestId("modal-fork-session")).toHaveCount(0);
+
+    await page.getByTestId("sidebar-session-menu-sess-alpha").click();
+    await expect(page.getByTestId("context-menu-fork")).toBeEnabled();
+    await page.getByTestId("context-menu-fork").click();
+    await expect(page.getByTestId("modal-fork-session")).toBeVisible();
+    await expect(page.getByTestId("fork-external-locked-alert")).toHaveCount(0);
+    await expect(page.getByTestId("external-preview-thread-card")).toHaveCount(0);
+    await page.getByTestId("fork-cancel-btn").click();
+
+    // 重新进入外部只读预览以继续验证双路径接管
+    await page.getByTestId("dir-external-item-ext-nat-xss").click();
+    await expect(page.getByTestId("external-preview-thread-card")).toBeVisible();
 
     // 路径 1：登记并接管（external_session_prompt 传 text: null）
     await page.getByTestId("external-adopt-only-btn").click();

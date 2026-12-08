@@ -28,6 +28,7 @@ import {
   resolveInitialSessionModel,
   resolveNodeHarnessOptions,
   resolveSubmittedSessionModel,
+  resolveWorkspacePathOnNodeSwitch,
 } from "./session-modals-model.js";
 
 export interface NewSessionSubmitParams {
@@ -80,6 +81,10 @@ export function NewSessionModal(props: NewSessionModalProps) {
   const [newBranch, setNewBranch] = createSignal("");
   const [validationError, setValidationError] = createSignal<string | null>(null);
   const [dirBrowserOpen, setDirBrowserOpen] = createSignal(false);
+  const [initialContext, setInitialContext] = createSignal<{
+    readonly nodeId: string;
+    readonly path: string | null;
+  }>({ nodeId: "", path: null });
 
   const orderedNodes = createMemo(() => {
     const out: WorkbenchNodeEntry[] = [];
@@ -125,6 +130,10 @@ export function NewSessionModal(props: NewSessionModalProps) {
             preferredNode ? (props.configuredPresetsByNode?.[preferredNode] ?? []) : [],
           );
           setWorkspacePath(initialWorkspacePath?.trim() || presets[0]?.path || "");
+          setInitialContext({
+            nodeId: preferredNode,
+            path: initialWorkspacePath?.trim() || null,
+          });
           const harnessResolution = resolveNodeHarnessOptions(
             preferredNode,
             node,
@@ -299,6 +308,35 @@ export function NewSessionModal(props: NewSessionModalProps) {
     );
   });
 
+  const handleSelectNode = (nextNodeId: string) => {
+    const prevNodeId = selectedNodeId();
+    if (nextNodeId === prevNodeId) {
+      setValidationError(null);
+      return;
+    }
+    const prevNode = prevNodeId ? props.nodesById[prevNodeId] : undefined;
+    const prevPresets = collectWorkspacePresetsForNode(
+      prevNode?.sessions ?? [],
+      prevNodeId ? (props.configuredPresetsByNode?.[prevNodeId] ?? []) : [],
+    );
+    const nextNode = nextNodeId ? props.nodesById[nextNodeId] : undefined;
+    const nextPresets = collectWorkspacePresetsForNode(
+      nextNode?.sessions ?? [],
+      nextNodeId ? (props.configuredPresetsByNode?.[nextNodeId] ?? []) : [],
+    );
+    const initCtx = initialContext();
+    const nextPath = resolveWorkspacePathOnNodeSwitch({
+      currentPath: workspacePath(),
+      previousNodePresets: prevPresets,
+      previousNodeInitialPath: initCtx.nodeId === prevNodeId ? initCtx.path : null,
+      nextNodePresets: nextPresets,
+    });
+    setSelectedNodeId(nextNodeId);
+    setWorkspacePath(nextPath);
+    setDirBrowserOpen(false);
+    setValidationError(null);
+  };
+
   const handleSubmit = (e: SubmitEvent) => {
     e.preventDefault();
     if (props.busy) {
@@ -403,11 +441,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
                             type="button"
                             class={isActive() ? "aw-modal-chip is-active" : "aw-modal-chip"}
                             data-testid={`new-session-node-${node.nodeId}`}
-                            onClick={() => {
-                              setSelectedNodeId(node.nodeId);
-                              setDirBrowserOpen(false);
-                              setValidationError(null);
-                            }}
+                            onClick={() => handleSelectNode(node.nodeId)}
                           >
                             <span
                               class={

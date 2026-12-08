@@ -12,12 +12,16 @@ import {
 } from "../../apps/desktop-workbench/src/components/timeline/inspector-helpers.js";
 import {
   DEFAULT_WORKSPACE_PRESETS,
+  NODE_RECENT_WORKSPACES_STORAGE_KEY,
   WORKSPACE_PRESETS_STORAGE_KEY,
   addWorkspacePreset,
   buildTerminalRestoreCommand,
   formatDoctorReportText,
+  loadNodeRecentWorkspaces,
   loadWorkspacePresets,
+  recordNodeRecentWorkspace,
   removeWorkspacePreset,
+  saveNodeRecentWorkspaces,
   saveWorkspacePresets,
   validateBackupOutputPath,
   validateDoctorRedaction,
@@ -113,6 +117,45 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     };
     expect(loadWorkspacePresets(throwingStorage)).toEqual([]);
     expect(saveWorkspacePresets(throwingStorage, DEFAULT_WORKSPACE_PRESETS)).toBe(false);
+  });
+
+  it("Issue #362: 按 nodeId 严格隔离近期工作区记录、置顶去重、截断及异常存储降级", () => {
+    expect(loadNodeRecentWorkspaces(null)).toEqual({});
+
+    let map = recordNodeRecentWorkspace({}, "local-1", "D:\\Workspace\\Auriga", 3);
+    map = recordNodeRecentWorkspace(map, "remote-gpu-1", "/srv/gpu-train", 3);
+    map = recordNodeRecentWorkspace(map, "remote-gpu-1", "/srv/eval", 3);
+    map = recordNodeRecentWorkspace(map, "remote-gpu-1", "/srv/gpu-train/", 3);
+    map = recordNodeRecentWorkspace(map, "remote-gpu-1", "/srv/data", 3);
+    map = recordNodeRecentWorkspace(map, "remote-gpu-1", "/srv/fourth", 3);
+
+    expect(map["local-1"]).toEqual(["D:\\Workspace\\Auriga"]);
+    // 去重时保留最新置顶顺序并受 maxPerNode=3 上限截断，不污染其他 nodeId
+    expect(map["remote-gpu-1"]).toEqual(["/srv/fourth", "/srv/data", "/srv/gpu-train/"]);
+
+    // 空节点或空路径忽略
+    expect(recordNodeRecentWorkspace(map, "  ", "/tmp/x")).toEqual(map);
+    expect(recordNodeRecentWorkspace(map, "local-1", "   ")).toEqual(map);
+
+    const backing = new Map<string, string>();
+    const memStorage: StoragePort = {
+      getItem: (k) => backing.get(k) ?? null,
+      setItem: (k, v) => {
+        backing.set(k, v);
+      },
+    };
+    expect(saveNodeRecentWorkspaces(memStorage, map)).toBe(true);
+    expect(backing.has(NODE_RECENT_WORKSPACES_STORAGE_KEY)).toBe(true);
+    expect(loadNodeRecentWorkspaces(memStorage)).toEqual(map);
+
+    const brokenStorage: StoragePort = {
+      getItem: () => '["invalid"]',
+      setItem: () => {
+        throw new Error("denied");
+      },
+    };
+    expect(loadNodeRecentWorkspaces(brokenStorage)).toEqual({});
+    expect(saveNodeRecentWorkspaces(brokenStorage, map)).toBe(false);
   });
 
   it("ops-helpers 严格核验脱敏诊断、备份路径与终端恢复指引", () => {

@@ -36,6 +36,7 @@ import {
   type SourceCodeLine,
   type SplitDiffPair,
 } from "../../components/code/diff-engine.js";
+import { summarizeSubagentLatestText } from "../../components/timeline/helpers.js";
 
 /** 受控受鉴权 Blob UTF-8 文本加载器接口。 */
 export type BlobTextLoader = (
@@ -663,23 +664,6 @@ function extractTouchedFilesFromSubagentItems(
   return [...seen];
 }
 
-function summarizeSubagentItems(
-  items: readonly ProjectedTimelineItem[],
-  fallbackTitle: string,
-): string {
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    const it = items[i];
-    if (!it) continue;
-    if (
-      (it.kind === "assistant_message" || it.kind === "user_prompt") &&
-      it.text.trim()
-    ) {
-      return it.text.trim().slice(0, 140);
-    }
-  }
-  return fallbackTitle;
-}
-
 function extractToolScopeFromItems(
   items: readonly ProjectedTimelineItem[],
 ): string {
@@ -715,23 +699,35 @@ export function deriveSubagentInspectorEntries(
     }
   }
 
-  // 若仅有 subagentTimelines 或 mainItems 里的委派卡片也做兜底补齐。
-  for (const item of timeline.mainItems) {
+  // 若仅有 subagentTimelines 或 mainItems 里的委派卡片也做兜底补齐（覆盖嵌套孙代理）。
+  const registerFallbackDelegation = (
+    parentId: string,
+    item: ProjectedTimelineItem,
+  ) => {
     if (item.kind === "subagent_delegation" && item.delegation) {
       const d = item.delegation;
       if (!mergedById.has(d.subagentSessionId)) {
         mergedById.set(d.subagentSessionId, {
           delegationId: d.delegationId,
           subagentSessionId: d.subagentSessionId,
-          parentSessionId: timeline.sessionId,
+          parentSessionId: d.parentSessionId || parentId,
           parentAnchorSeq: item.anchorSeq,
           parentTurnIndex: item.turnIndex,
-          parentToolCallId: null,
+          parentToolCallId: d.parentToolCallId ?? null,
           title: d.title,
           status: d.status,
           hasHistory: true,
         });
       }
+    }
+  };
+
+  for (const item of timeline.mainItems) {
+    registerFallbackDelegation(timeline.sessionId, item);
+  }
+  for (const [subId, subState] of Object.entries(timeline.subagentTimelines)) {
+    for (const item of subState.items) {
+      registerFallbackDelegation(subId, item);
     }
   }
 
@@ -753,7 +749,7 @@ export function deriveSubagentInspectorEntries(
         status: entry.status,
         driverId,
         modelLabel,
-        summaryText: summarizeSubagentItems(items, entry.title),
+        summaryText: summarizeSubagentLatestText(items, entry.title),
         toolScopeText: extractToolScopeFromItems(items),
         touchedFiles: extractTouchedFilesFromSubagentItems(items),
         pendingApprovals:

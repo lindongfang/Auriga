@@ -23,8 +23,10 @@ import {
   disambiguateDirectoryNames,
   extractPathBasename,
   filterUnadoptedExternalSessions,
+  formatSidebarFooterSummary,
   mergeExternalSessionPage,
   middleTruncatePath,
+  shouldRenderSidebarNodeGroup,
   splitPathSegments,
 } from "../../apps/desktop-workbench/src/workbench/sidebar/sidebar-model.js";
 import {
@@ -37,6 +39,7 @@ import {
   resolveInitialSessionModel,
   resolveNodeHarnessOptions,
   resolveSubmittedSessionModel,
+  resolveWorkspacePathOnNodeSwitch,
   suggestForkBranchName,
   validateForkBranchName,
 } from "../../apps/desktop-workbench/src/workbench/modals/session-modals-model.js";
@@ -572,6 +575,151 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
         userModifiedModel: false,
       }),
     ).toBeNull();
+  });
+
+  test("Issue #362: 在线空节点可见性、底栏诚实驱动/在线摘要与切节点工作区路径隔离切换", () => {
+    // 1. shouldRenderSidebarNodeGroup：无搜索且筛选为 all 时在线空节点可见；有搜索或非 all 筛选时隐藏
+    expect(shouldRenderSidebarNodeGroup({ connected: true, directories: [] }, "all", "")).toBe(true);
+    expect(shouldRenderSidebarNodeGroup({ connected: true, directories: [] }, "running", "")).toBe(
+      false,
+    );
+    expect(shouldRenderSidebarNodeGroup({ connected: true, directories: [] }, "all", "gpu")).toBe(
+      false,
+    );
+    expect(shouldRenderSidebarNodeGroup({ connected: false, directories: [] }, "blocked", "foo")).toBe(
+      true,
+    );
+
+    // 2. formatSidebarFooterSummary：按节点查驱动表，未知时不借用本机驱动数也不虚报 3 驱动
+    const makeNodeEntry = (
+      nodeId: string,
+      connected: boolean,
+      sessions: readonly SessionSummary[],
+    ): WorkbenchNodeEntry => ({
+      nodeId,
+      label: nodeId,
+      kind: nodeId === "local-1" ? "local" : "remote",
+      url: null,
+      connected,
+      disconnectCategory: null,
+      errorMessage: null,
+      grantedScope: nodeId === "local-1" ? "local_owner" : "remote_client",
+      sessions,
+      hostStatus: null,
+      storageStats: null,
+      selectedSessionId: null,
+    });
+
+    const configsByNode: Record<string, readonly HarnessRuntimeConfigItem[]> = {
+      "local-1": [
+        {
+          harnessId: "codex",
+          enabled: true,
+          customProgram: null,
+          detectedProgram: null,
+          capabilities: makeCaps(true),
+        },
+        {
+          harnessId: "pi",
+          enabled: true,
+          customProgram: null,
+          detectedProgram: null,
+          capabilities: makeCaps(false),
+        },
+        {
+          harnessId: "agy",
+          enabled: false,
+          customProgram: null,
+          detectedProgram: null,
+          capabilities: makeCaps(false),
+        },
+      ],
+      "remote-zero-driver": [
+        {
+          harnessId: "codex",
+          enabled: false,
+          customProgram: null,
+          detectedProgram: null,
+          capabilities: makeCaps(true),
+        },
+      ],
+    };
+
+    const localNode = makeNodeEntry("local-1", true, [makeSession({ sessionId: "s1" })]);
+    const remoteUnknownNode = makeNodeEntry("remote-unknown", true, [
+      makeSession({ sessionId: "rs1" }),
+      makeSession({ sessionId: "rs2", archived: true }),
+    ]);
+    const remoteZeroDriverNode = makeNodeEntry("remote-zero-driver", true, []);
+    const offlineUnknownNode = makeNodeEntry("remote-off", false, [
+      makeSession({ sessionId: "os1" }),
+    ]);
+
+    expect(formatSidebarFooterSummary({ node: null, harnessConfigsByNode: configsByNode })).toBe(
+      "0 驱动",
+    );
+    expect(
+      formatSidebarFooterSummary({ node: localNode, harnessConfigsByNode: configsByNode }),
+    ).toBe("2 驱动");
+    expect(
+      formatSidebarFooterSummary({
+        node: remoteZeroDriverNode,
+        harnessConfigsByNode: configsByNode,
+      }),
+    ).toBe("0 驱动");
+    expect(
+      formatSidebarFooterSummary({
+        node: remoteUnknownNode,
+        harnessConfigsByNode: configsByNode,
+        fallbackEnabledDriverCount: 3,
+      }),
+    ).toBe("在线 · 1 会话");
+    expect(
+      formatSidebarFooterSummary({
+        node: offlineUnknownNode,
+        harnessConfigsByNode: configsByNode,
+      }),
+    ).toBe("1 会话");
+
+    // 3. resolveWorkspacePathOnNodeSwitch：旧节点预设/初始目录自动切至目标节点预设或清空，用户手工新路径保留
+    const localPresets = collectWorkspacePresetsForNode([], ["D:/Workspace/Auriga"]);
+    const remotePresets = collectWorkspacePresetsForNode([], ["/srv/gpu-train"]);
+    expect(
+      resolveWorkspacePathOnNodeSwitch({
+        currentPath: "D:\\Workspace\\Auriga\\",
+        previousNodePresets: localPresets,
+        nextNodePresets: [],
+      }),
+    ).toBe("");
+    expect(
+      resolveWorkspacePathOnNodeSwitch({
+        currentPath: "D:/Workspace/Auriga",
+        previousNodePresets: localPresets,
+        nextNodePresets: remotePresets,
+      }),
+    ).toBe("/srv/gpu-train");
+    expect(
+      resolveWorkspacePathOnNodeSwitch({
+        currentPath: "D:/Custom/OnlyInit",
+        previousNodePresets: [],
+        previousNodeInitialPath: "D:/Custom/OnlyInit",
+        nextNodePresets: [],
+      }),
+    ).toBe("");
+    expect(
+      resolveWorkspacePathOnNodeSwitch({
+        currentPath: "/srv/manual-typed-dir",
+        previousNodePresets: localPresets,
+        nextNodePresets: [],
+      }),
+    ).toBe("/srv/manual-typed-dir");
+    expect(
+      resolveWorkspacePathOnNodeSwitch({
+        currentPath: "   ",
+        previousNodePresets: localPresets,
+        nextNodePresets: remotePresets,
+      }),
+    ).toBe("/srv/gpu-train");
   });
 
   test("WKBN-028: sidebar.css 零硬编码 #hex 色值、零 backdrop-filter 且 sidebar/modals 零原生 <select> 与 innerHTML", () => {

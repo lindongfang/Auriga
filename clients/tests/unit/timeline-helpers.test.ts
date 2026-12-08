@@ -6,6 +6,9 @@ import {
   parseContentRangeTotalBytes,
   parseMessageBlocks,
   parseSafeInlineSegments,
+  resolveSubagentDriverLabel,
+  resolveSubagentStatusPresentation,
+  summarizeSubagentLatestText,
 } from "../../apps/desktop-workbench/src/components/timeline/helpers.js";
 
 describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输出摘要与 Range 解析)", () => {
@@ -90,5 +93,94 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
       total: 300000,
     });
     expect(parseContentRange("bytes */*")).toBeNull();
+  });
+
+  it("统一映射子 Agent 5 态中文语义、驱动名称与单行摘要（零英文状态泄漏）", () => {
+    expect(resolveSubagentStatusPresentation("completed", 1, 0)).toEqual({
+      kind: "waiting",
+      label: "待介入",
+      pulse: true,
+    });
+    expect(resolveSubagentStatusPresentation("running", 0, 1)).toEqual({
+      kind: "waiting",
+      label: "待介入",
+      pulse: true,
+    });
+    expect(resolveSubagentStatusPresentation("running", 0, 0)).toEqual({
+      kind: "running",
+      label: "运行中",
+      pulse: true,
+    });
+    expect(resolveSubagentStatusPresentation("completed", 0, 0, true)).toEqual({
+      kind: "running",
+      label: "运行中",
+      pulse: true,
+    });
+    expect(resolveSubagentStatusPresentation("failed", 0, 0)).toEqual({
+      kind: "failed",
+      label: "失败",
+      pulse: false,
+    });
+    expect(resolveSubagentStatusPresentation("cancelled", 0, 0)).toEqual({
+      kind: "cancelled",
+      label: "已取消",
+      pulse: false,
+    });
+    expect(resolveSubagentStatusPresentation("completed", 0, 0)).toEqual({
+      kind: "completed",
+      label: "已完成",
+      pulse: false,
+    });
+
+    expect(resolveSubagentDriverLabel("codex")).toBe("Codex");
+    expect(resolveSubagentDriverLabel("agy:default")).toBe("Antigravity");
+    expect(resolveSubagentDriverLabel("pi")).toBe("Pi");
+    expect(resolveSubagentDriverLabel("custom-harness")).toBe("custom-harness");
+
+    const latest = summarizeSubagentLatestText(
+      [
+        {
+          itemKey: "m1",
+          anchorSeq: 1,
+          lastItemEventSeq: 1,
+          turnIndex: 0,
+          kind: "user_prompt",
+          isComplete: true,
+          text: "旧指令",
+          subagentSessionId: "sub-1",
+          delegation: null,
+          approvalCard: null,
+          promptStatus: null,
+          fileDiff: null,
+          turnUsage: null,
+          compactedAtMs: null,
+          payloadRawBytes: null,
+          planChecklist: null,
+          elicitationCard: null,
+        },
+        {
+          itemKey: "m2",
+          anchorSeq: 2,
+          lastItemEventSeq: 2,
+          turnIndex: 0,
+          kind: "assistant_message",
+          isComplete: true,
+          text: "第一行\n  第二行结果",
+          subagentSessionId: "sub-1",
+          delegation: null,
+          approvalCard: null,
+          promptStatus: null,
+          fileDiff: null,
+          turnUsage: null,
+          compactedAtMs: null,
+          payloadRawBytes: null,
+          planChecklist: null,
+          elicitationCard: null,
+        },
+      ],
+      "默认回退",
+    );
+    expect(latest).toBe("第一行 第二行结果");
+    expect(summarizeSubagentLatestText([], "默认回退")).toBe("默认回退");
   });
 });

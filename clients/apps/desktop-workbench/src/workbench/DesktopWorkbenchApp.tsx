@@ -104,7 +104,14 @@ import {
   type ForkSessionSubmitPayload,
   type NewSessionSubmitParams,
 } from "./modals/index.js";
-import { loadWorkspacePresets, type WorkspacePreset } from "./ops-helpers.js";
+import {
+  loadNodeRecentWorkspaces,
+  loadWorkspacePresets,
+  recordNodeRecentWorkspace,
+  saveNodeRecentWorkspaces,
+  type NodeRecentWorkspacesMap,
+  type WorkspacePreset,
+} from "./ops-helpers.js";
 import { formatDisconnectCategoryLabel, formatSpkiGrouped } from "./pairing-helpers.js";
 import {
   MAX_EPHEMERAL_BLOB_BYTES,
@@ -223,6 +230,8 @@ export function DesktopWorkbenchApp() {
     createSignal<CodeReviewSnapshotBundle | null>(null);
   const [subagentModalOpen, setSubagentModalOpen] = createSignal(false);
   const [activeSubagentId, setActiveSubagentId] = createSignal<string | null>(null);
+  const [subagentModalFocusItemKey, setSubagentModalFocusItemKey] =
+    createSignal<string | null>(null);
   const [returnToSubagentId, setReturnToSubagentId] = createSignal<string | null>(null);
 
   const [settingsOpen, setSettingsOpen] = createSignal(false);
@@ -232,6 +241,7 @@ export function DesktopWorkbenchApp() {
 
   // 设置中心异步数据与状态
   const [envBusy, setEnvBusy] = createSignal(false);
+  const [externalRegisterBusy, setExternalRegisterBusy] = createSignal(false);
   const [pairingBusy, setPairingBusy] = createSignal(false);
   const [pairingError, setPairingError] = createSignal<string | null>(null);
   const [gatewayStatus, setGatewayStatus] = createSignal<RemoteGatewayStatusResult | null>(null);
@@ -262,6 +272,8 @@ export function DesktopWorkbenchApp() {
     typeof window !== "undefined" ? window.innerWidth >= 1140 : true,
   );
   const [presets] = createSignal<readonly WorkspacePreset[]>(loadWorkspacePresets(storagePort));
+  const [recentWorkspacesByNode, setRecentWorkspacesByNode] =
+    createSignal<NodeRecentWorkspacesMap>(loadNodeRecentWorkspaces(storagePort));
 
   createEffect(() => {
     if (typeof document !== "undefined") {
@@ -528,10 +540,15 @@ export function DesktopWorkbenchApp() {
   );
 
   const configuredPresetsByNode = createMemo<Readonly<Record<string, readonly string[]>>>(() => {
-    const list = presets().map((p) => p.workspacePath);
+    const localPresetPaths = presets().map((p) => p.workspacePath);
+    const recentByNode = recentWorkspacesByNode();
+    const localId = store.state.localNodeId;
     const result: Record<string, readonly string[]> = {};
     for (const nid of store.state.nodeOrder) {
-      result[nid] = list;
+      const entry = store.state.nodesById[nid];
+      const isLocal = entry ? entry.kind === "local" : nid === localId;
+      const nodeRecent = recentByNode[nid] ?? [];
+      result[nid] = isLocal ? [...nodeRecent, ...localPresetPaths] : nodeRecent;
     }
     return result;
   });
@@ -649,6 +666,7 @@ export function DesktopWorkbenchApp() {
     setCodeModalSnapshot(null);
     setSubagentModalOpen(false);
     setActiveSubagentId(null);
+    setSubagentModalFocusItemKey(null);
     setReturnToSubagentId(null);
   };
 
@@ -1410,12 +1428,14 @@ export function DesktopWorkbenchApp() {
     readonly attachmentBlobIds: readonly string[];
     readonly effort: string | null;
   }) => {
+    if (externalRegisterBusy()) return;
     const ext = store.state.externalPreviewThread;
     if (!ext) return;
     const targetNode = store.state.nodesById[ext.nodeId];
     if (!targetNode || !canWriteSessions(targetNode.grantedScope)) return;
     const t = getTransportForNode(ext.nodeId);
     if (!t) return;
+    setExternalRegisterBusy(true);
     try {
       const res = await t.sendCommand(nextRequestId(), "external_session_prompt", {
         workspacePath: ext.workspacePath,
@@ -1436,6 +1456,8 @@ export function DesktopWorkbenchApp() {
       await loadSessionFirstScreenAndSubscribe(res.sessionId, ext.nodeId);
     } catch (err) {
       store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExternalRegisterBusy(false);
     }
   };
 
@@ -1462,6 +1484,13 @@ export function DesktopWorkbenchApp() {
         baseBranch: params.baseBranch,
         newBranch: params.newBranch,
       });
+      const nextRecent = recordNodeRecentWorkspace(
+        recentWorkspacesByNode(),
+        params.nodeId,
+        params.workspacePath,
+      );
+      setRecentWorkspacesByNode(nextRecent);
+      saveNodeRecentWorkspaces(storagePort, nextRecent);
       await refreshSessionsForNode(params.nodeId, store.state.includeArchived);
       setNewModalState({ open: false, initialNodeId: null, initialDir: null });
       clearInspectorAndModalsOnSessionSwitch();
@@ -1866,11 +1895,18 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  const handleOpenSubagentModal = (subagentSessionId: string) => {
+  const handleOpenSubagentModal = (
+    subagentSessionId: string,
+    focusItemKey: string | null = null,
+  ) => {
     setCodeModalOpen(false);
     setReturnToSubagentId(null);
     setActiveSubagentId(subagentSessionId);
+    setSubagentModalFocusItemKey(focusItemKey ?? null);
     setSubagentModalOpen(true);
+    if (!activeTimeline()?.subagentTimelines[subagentSessionId]?.hasLoadedHistory) {
+      void handleExpandSubagent(subagentSessionId).catch(() => {});
+    }
   };
 
   const handleAttachCodeReference = (
@@ -2434,6 +2470,7 @@ export function DesktopWorkbenchApp() {
                 loadBlobRange={loadBlobRange}
                 onInspectRaw={(item) => setInspectedItem(item)}
                 onOpenFileDiff={(entry, payload) => void openSnapshotCodeModal(entry, payload, null)}
+                onOpenSubagentModal={handleOpenSubagentModal}
                 onForkWorktree={() => {
                   const sess = selectedSummary();
                   if (sess) {
@@ -2453,43 +2490,23 @@ export function DesktopWorkbenchApp() {
             }
           >
             {(ext) => (
-              <div
-                style={{
-                  display: "flex",
-                  "flex-direction": "column",
-                  flex: "1 1 auto",
-                  "min-width": "0",
-                  "min-height": "0",
-                  padding: "16px 16px 190px",
-                  gap: "12px",
-                }}
-                data-testid="external-preview-canvas"
-              >
-                <div class="aw-settings-row">
-                  <div style={{ "min-width": "0" }}>
-                    <strong>{ext().title ?? ext().nativeSessionId}</strong>
-                    <div class="aw-settings-desc aw-mono-code">
-                      只读外部原生历史预览 · {ext().harnessId} · {ext().workspacePath}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    class="aw-settings-btn"
-                    data-testid="leave-external-preview-btn"
-                    onClick={() => store.clearExternalPreviewThread()}
-                  >
-                    返回常规会话
-                  </button>
-                </div>
-                <Show when={ext().truncated}>
-                  <div class="aw-settings-card-sub" data-testid="external-preview-truncated-notice">
-                    部分超长历史或正文已按体积预算截断；登记或接管后可继续完整会话。
-                  </div>
-                </Show>
+              <div class="ext-preview-canvas" data-testid="external-preview-canvas">
                 <ExternalPreviewList
                   nativeSessionId={ext().nativeSessionId}
+                  title={ext().title}
+                  harnessId={ext().harnessId}
+                  workspacePath={ext().workspacePath}
+                  nodeLabel={activeScopeForComposer().nodeLabel}
+                  nodeKind={activeScopeForComposer().isRemoteNode ? "remote" : "local"}
+                  nodeConnected={activeScopeForComposer().nodeConnected}
+                  truncated={ext().truncated}
+                  canWrite={activeScopeForComposer().canWrite}
+                  registerBusy={externalRegisterBusy()}
                   items={ext().items}
                   loading={false}
+                  onLeavePreview={() => store.clearExternalPreviewThread()}
+                  onRegisterExternal={() => void handleRegisterExternalPreview()}
+                  onCopyCode={(code) => copyTextToClipboard(code)}
                 />
               </div>
             )}
@@ -2723,7 +2740,7 @@ export function DesktopWorkbenchApp() {
           statusFilter={store.state.sidebarStatusFilter}
           nodeScope={store.state.sidebarNodeScope}
           probingNodeIds={probingNodeIds()}
-          enabledDriverCount={enabledHarnesses().length}
+          harnessConfigsByNode={harnessConfigsByNode()}
           adoptedNativeIds={adoptedNativeIds()}
           onSelectNodeScope={(scope) => {
             if (scope !== store.state.sidebarNodeScope) {
@@ -2741,7 +2758,13 @@ export function DesktopWorkbenchApp() {
             })
           }
           onRequestRenameSession={(nid, session) => setRenameTarget({ nodeId: nid, session })}
-          onRequestForkSession={(nid, session) => setForkTarget({ nodeId: nid, session })}
+          onRequestForkSession={(nid, session) => {
+            if (store.state.externalPreviewThread !== null) {
+              externalPreviewSeq += 1;
+              store.clearExternalPreviewThread();
+            }
+            setForkTarget({ nodeId: nid, session });
+          }}
           onRequestArchiveSession={(nid, session) =>
             setArchiveTarget({ mode: "archive", nodeId: nid, session })
           }
@@ -2887,13 +2910,21 @@ export function DesktopWorkbenchApp() {
             open={subagentModalOpen()}
             subagents={subagentEntries()}
             activeSubagentId={activeSubagentId()}
+            focusItemKey={subagentModalFocusItemKey()}
             subagentTimelines={activeTimeline()?.subagentTimelines ?? {}}
             pendingGates={pendingGates()}
             canInteract={canWrite()}
             displayMode={displayMode()}
             loadBlobRange={loadBlobRange}
-            onSelectSubagent={setActiveSubagentId}
-            onClose={() => setSubagentModalOpen(false)}
+            onSelectSubagent={(id) => {
+              setSubagentModalFocusItemKey(null);
+              setActiveSubagentId(id);
+            }}
+            onFocusItemConsumed={() => setSubagentModalFocusItemKey(null)}
+            onClose={() => {
+              setSubagentModalOpen(false);
+              setSubagentModalFocusItemKey(null);
+            }}
             onChangeDisplayMode={setDisplayMode}
             onDecideApproval={handleDecideApproval}
             onRespondElicitation={handleRespondElicitation}
