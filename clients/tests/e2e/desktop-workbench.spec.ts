@@ -290,6 +290,34 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("sidebar-node-auriga-preview")).toBeVisible();
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
 
+    // 验证 #403：默认激活的 sess-alpha 中 turn_usage 降级为轻量内联脚注、无「事件摘要」与双原始载荷按钮、且任务进度条可见
+    const alphaUsageItem = page.getByTestId("timeline-item-alpha-turn-usage-1");
+    await expect(alphaUsageItem).toBeVisible();
+    await expect(alphaUsageItem).toHaveClass(/tl-usage-inline-row/);
+    await expect(alphaUsageItem).not.toContainText("事件摘要");
+    await expect(page.getByTestId("inspect-raw-alpha-turn-usage-1")).toHaveCount(1);
+    const duplicateRawButtons = await page.evaluate(() => {
+      const counts = new Map<string, number>();
+      for (const el of document.querySelectorAll('[data-testid^="inspect-raw-"]')) {
+        const id = el.getAttribute("data-testid") ?? "";
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+      return [...counts.values()].filter((c) => c > 1).length;
+    });
+    expect(duplicateRawButtons).toBe(0);
+    if ((await page.getByTestId("composer-plan-bar").count()) > 0) {
+      const fillMetrics = await page.getByTestId("composer-plan-bar").evaluate((bar) => {
+        const fill = bar.querySelector(".awc-plan-progress-fill");
+        if (!fill) return null;
+        return {
+          display: getComputedStyle(fill).display,
+          width: fill.getBoundingClientRect().width,
+        };
+      });
+      expect(fillMetrics?.display).toBe("block");
+      expect(fillMetrics?.width ?? 0).toBeGreaterThan(0);
+    }
+
     // 验证多节点范围筛选器包含远程节点且切换范围正常
     await page.getByTestId("sidebar-node-scope-trigger").click();
     await expect(page.getByTestId("sidebar-scope-option-remote-gpu-1")).toBeVisible();

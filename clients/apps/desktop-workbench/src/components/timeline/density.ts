@@ -198,32 +198,67 @@ function isPendingGateItem(item: ProjectedTimelineItem): boolean {
   return false;
 }
 
-/**
- * 在当前时间线中，为每个轮次（`turnIndex`）找到最后一个已完成 `assistant_message`
- * 并关联该轮次的 `TurnUsagePayload`，隐藏冗余独立的 `turn_usage` 卡片。
- */
-function buildTurnUsageByAssistantKey(
-  items: readonly ProjectedTimelineItem[],
-): ReadonlyMap<string, TurnUsagePayload> {
-  const lastAssistantByTurn = new Map<number, string>();
-  const usageByTurn = new Map<number, TurnUsagePayload>();
+interface TurnUsageAssociationResult {
+  readonly usageByAssistantKey: ReadonlyMap<string, TurnUsagePayload>;
+  readonly consumedUsageKeys: ReadonlySet<string>;
+}
 
+/**
+ * 为时间线中的 `turn_usage` 关联所属的已完成 `assistant_message`：
+ * 1. 优先精确绑定同 `turnIndex` 的最后一条已完成助手消息；
+ * 2. 若同 `turnIndex` 无已完成助手，则仅在当前交互段（不跨 `user_prompt` 边界）内就近回退到尚未绑定精确用量的最近一条已完成助手消息；
+ * 3. 均未命中时保留独立 `turn_usage` 条目由时间线降级为轻量内联脚注条展示。
+ */
+function associateTurnUsageToAssistants(
+  items: readonly ProjectedTimelineItem[],
+): TurnUsageAssociationResult {
+  const lastCompleteAssistantByTurn = new Map<number, string>();
   for (const item of items) {
     if (item.kind === "assistant_message" && item.isComplete) {
-      lastAssistantByTurn.set(item.turnIndex, item.itemKey);
-    } else if (item.kind === "turn_usage" && item.turnUsage !== null) {
-      usageByTurn.set(item.turnIndex, item.turnUsage);
+      lastCompleteAssistantByTurn.set(item.turnIndex, item.itemKey);
     }
   }
 
-  const result = new Map<string, TurnUsagePayload>();
-  for (const [turnIdx, usage] of usageByTurn) {
-    const assistantKey = lastAssistantByTurn.get(turnIdx);
-    if (assistantKey) {
-      result.set(assistantKey, usage);
+  const usageByAssistantKey = new Map<string, TurnUsagePayload>();
+  const exactBoundAssistants = new Set<string>();
+  const consumedUsageKeys = new Set<string>();
+  let latestSegmentAssistantKey: string | null = null;
+
+  for (const item of items) {
+    if (item.kind === "user_prompt") {
+      latestSegmentAssistantKey = null;
+      continue;
+    }
+    if (item.kind === "assistant_message" && item.isComplete) {
+      latestSegmentAssistantKey = item.itemKey;
+      continue;
+    }
+    if (item.kind !== "turn_usage") {
+      continue;
+    }
+
+    const exactTarget = lastCompleteAssistantByTurn.get(item.turnIndex);
+    if (exactTarget) {
+      if (item.turnUsage !== null) {
+        usageByAssistantKey.set(exactTarget, item.turnUsage);
+        exactBoundAssistants.add(exactTarget);
+      }
+      consumedUsageKeys.add(item.itemKey);
+      continue;
+    }
+
+    if (
+      latestSegmentAssistantKey &&
+      !exactBoundAssistants.has(latestSegmentAssistantKey)
+    ) {
+      if (item.turnUsage !== null) {
+        usageByAssistantKey.set(latestSegmentAssistantKey, item.turnUsage);
+      }
+      consumedUsageKeys.add(item.itemKey);
     }
   }
-  return result;
+
+  return { usageByAssistantKey, consumedUsageKeys };
 }
 
 function collectZenKeptAssistantKeys(
@@ -293,15 +328,9 @@ export function buildTimelineDisplayEntries(
   mode: ChatDisplayMode,
   options?: BuildTimelineDisplayOptions,
 ): readonly TimelineDisplayEntry[] {
-  const usageMap = mode === "zen" ? null : buildTurnUsageByAssistantKey(items);
-  const associatedUsageTurns = new Set<number>();
-  if (usageMap) {
-    for (const item of items) {
-      if (usageMap.has(item.itemKey)) {
-        associatedUsageTurns.add(item.turnIndex);
-      }
-    }
-  }
+  const association = mode === "zen" ? null : associateTurnUsageToAssistants(items);
+  const usageMap = association ? association.usageByAssistantKey : null;
+  const consumedUsageKeys = association ? association.consumedUsageKeys : null;
 
   const filterStandaloneUsage = (source: readonly ProjectedTimelineItem[]) =>
     source.filter((it) => {
@@ -311,7 +340,7 @@ export function buildTimelineDisplayEntries(
       if (mode === "zen") {
         return false;
       }
-      return !associatedUsageTurns.has(it.turnIndex);
+      return !consumedUsageKeys?.has(it.itemKey);
     });
 
   if (mode === "zen") {
