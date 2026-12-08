@@ -1936,6 +1936,193 @@
 
 .tl-card-subagent {
   background: var(--bg-surface-subtle);
+  padding: 0;
+  gap: 0;
+}
+
+.tl-subagent-trigger {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 13px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: background 0.12s ease;
+}
+
+.tl-subagent-trigger:hover {
+  background: var(--bg-surface-hover);
+}
+
+.tl-subagent-trigger:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: -2px;
+}
+
+.tl-subagent-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tl-subagent-left {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.tl-subagent-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.tl-subagent-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.tl-subagent-dot.is-waiting {
+  background: var(--amber);
+}
+
+.tl-subagent-dot.is-running {
+  background: var(--accent);
+}
+
+.tl-subagent-dot.is-completed {
+  background: var(--emerald);
+}
+
+.tl-subagent-dot.is-failed {
+  background: var(--rose);
+}
+
+.tl-subagent-dot.is-cancelled {
+  background: var(--text-muted);
+}
+
+@keyframes tlSubagentPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+}
+
+.tl-subagent-dot.is-pulse {
+  animation: tlSubagentPulse 1.5s ease-in-out infinite;
+}
+
+.tl-subagent-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.tl-subagent-driver-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  color: var(--text-secondary);
+  font-size: 11px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.tl-subagent-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  flex-shrink: 0;
+}
+
+.tl-subagent-status-pill.is-waiting {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber);
+}
+
+.tl-subagent-status-pill.is-running {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.tl-subagent-status-pill.is-completed {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald);
+}
+
+.tl-subagent-status-pill.is-failed {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+  color: var(--rose);
+}
+
+.tl-subagent-status-pill.is-cancelled {
+  background: var(--bg-chrome);
+  border-color: var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.tl-subagent-open-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.tl-subagent-trigger:hover .tl-subagent-open-hint {
+  color: var(--text-primary);
+}
+
+.tl-subagent-summary-line {
+  padding-left: 14px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .tl-subagent-summary {
@@ -1976,6 +2163,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  margin: 0 12px 12px;
   padding-left: 10px;
   border-left: 2px solid var(--border-strong);
   min-width: 0;

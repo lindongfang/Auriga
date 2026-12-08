@@ -227,6 +227,8 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await expect(page.getByTestId("elicitation-status-elicit-skip-preview")).toHaveText("已跳过");
 
     // 5. 唯一顶部提醒条（绝无盲批按钮）、折叠态静默预拉取冒泡徽章、定位展开孙代理与双形态审批裁决
+    await expect(page.getByTestId("subagent-card-sub-sec-1")).not.toContainText("状态:");
+    await expect(page.getByTestId("subagent-status-pill-sub-sec-1")).toHaveText("待介入");
     await expect(page.getByTestId("subagent-badge-approval-sub-sec-1")).toContainText("2 待审");
     const attentionBar = page.getByTestId("pending-attention-bar");
     await expect(attentionBar).toBeVisible();

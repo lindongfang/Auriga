@@ -66,6 +66,9 @@ export interface ConversationCanvasProps {
     | ((entry: FileDiffEntry, payload: FileDiffPayload) => void)
     | undefined;
   readonly onOpenFileRef?: ((refSpec: string) => void) | undefined;
+  readonly onOpenSubagentModal?:
+    | ((subagentSessionId: string, focusItemKey?: string | null) => void)
+    | undefined;
   readonly onForkWorktree?: (() => void) | undefined;
   readonly onForkFromItem?: ((item: ProjectedTimelineItem) => void) | undefined;
   readonly onRevertMessage?:
@@ -234,11 +237,19 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
   };
 
   const handleLocateAttention = (item: PendingAttentionItem) => {
+    if (props.onOpenSubagentModal && item.subagentSessionId) {
+      props.onOpenSubagentModal(item.subagentSessionId, item.itemKey);
+      return;
+    }
     const selector = `[data-item-key="${item.itemKey}"]`;
     void expandAncestryAndLocate(item.ancestryPath, selector, item.itemKey);
   };
 
   const handleJumpToSubagent = (subagentSessionId: string) => {
+    if (props.onOpenSubagentModal) {
+      props.onOpenSubagentModal(subagentSessionId, null);
+      return;
+    }
     const ancestry: string[] = [];
     const visited = new Set<string>();
     const indexMap = new Map(
@@ -401,6 +412,7 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
             }
           >
             {(tl) => (
+<<<<<<< HEAD
               <Show
                 when={tl().mainItems.length > 0 || !props.session}
                 fallback={
@@ -463,6 +475,11 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
                   onOpenFileDiff={props.onOpenFileDiff}
                   onOpenFileRef={props.onOpenFileRef}
                   onJumpToSubagent={handleJumpToSubagent}
+                  onOpenSubagentModal={
+                    props.onOpenSubagentModal
+                      ? (subId) => props.onOpenSubagentModal?.(subId, null)
+                      : undefined
+                  }
                   onForkFromItem={props.onForkFromItem}
                   onRevertMessage={props.onRevertMessage}
                   onCopyCode={props.onCopyCode}

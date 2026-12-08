@@ -66,6 +66,7 @@ export interface TimelineViewProps {
     | ((entry: FileDiffEntry, payload: FileDiffPayload) => void)
     | undefined;
   readonly onJumpToSubagent?: ((subagentSessionId: string) => void) | undefined;
+  readonly onOpenSubagentModal?: ((subagentSessionId: string) => void) | undefined;
   readonly onForkFromItem?: ((item: ProjectedTimelineItem) => void) | undefined;
   readonly onRevertMessage?:
     | ((item: ProjectedTimelineItem, nextText: string) => Promise<void> | void)
@@ -215,6 +216,7 @@ function renderTimelineItem(
           onInspectRaw={props.onInspectRaw}
           onOpenFileDiff={props.onOpenFileDiff}
           onJumpToSubagent={props.onJumpToSubagent}
+          onOpenSubagentModal={props.onOpenSubagentModal}
           onCopyCode={props.onCopyCode}
           onCopyMessage={props.onCopyMessage}
         />
