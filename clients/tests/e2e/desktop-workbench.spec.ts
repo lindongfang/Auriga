@@ -1437,6 +1437,8 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       "@fixtures/medium-blob.ts:L2-L4",
     );
     await page.keyboard.press("Escape");
+    await expect(page.getByTestId("code-selection-ref")).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
 
     // 9.5 归档会话顶部横幅与「取消归档」快捷恢复
