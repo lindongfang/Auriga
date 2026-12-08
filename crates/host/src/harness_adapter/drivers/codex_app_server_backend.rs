@@ -10,10 +10,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::future::Future;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use auriga_contract::{
     ContractErrorCategory, DeltaMergeMode, DriverTrackWire, FileDiffChangeKind,
@@ -75,6 +76,9 @@ const DEFAULT_CODEX_PERMISSION_MODE: &str = "workspace-write";
 const DEFAULT_UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(3);
 const DEFAULT_THREAD_UNLOAD_DELAY_KEY: &str = "thread_unload_delay_secs";
 const DEFAULT_THREAD_UNLOAD_DELAY_KV: &str = "thread_unload_delay_secs=5";
+const MAX_CODEX_CONFIG_BYTES: u64 = 256 * 1024;
+const MAX_CODEX_MODEL_LEN: usize = 256;
+const MODEL_DISCOVERY_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
 
 /// `SharedCodexDaemon` 全路由空置自动休眠默认阈值（30 分钟）。
 pub(crate) const DEFAULT_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT: Duration = Duration::from_mins(30);
@@ -168,6 +172,419 @@ fn extract_codex_models_from_list(res: &ModelListResult) -> Option<CodexDiscover
         models,
         default_model,
     })
+}
+
+fn lookup_env_value<'a>(map: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    if let Some(val) = map.get(key) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    map.iter().find_map(|(k, v)| {
+        if k.eq_ignore_ascii_case(key) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+        None
+    })
+}
+
+/// 严格从受控注册表环境变量覆盖与 [`LoginEnvSnapshot`] 解析本机 Codex `config.toml` 路径，
+/// 绝不读取宿主进程未受控全局环境变量以免污染隔离测试。
+fn resolve_codex_config_toml_path(
+    commands: &HarnessRegistryConfig,
+    harness_id: &str,
+    env_snap: &LoginEnvSnapshot,
+) -> Option<PathBuf> {
+    if let Some(spec) = commands.get_native(harness_id)
+        && let Some(codex_home) = lookup_env_value(&spec.env_overrides, "CODEX_HOME")
+    {
+        return Some(PathBuf::from(codex_home).join("config.toml"));
+    }
+    let env_map = env_snap.as_env_map();
+    if let Some(codex_home) = lookup_env_value(env_map, "CODEX_HOME") {
+        return Some(PathBuf::from(codex_home).join("config.toml"));
+    }
+    #[cfg(windows)]
+    let home =
+        lookup_env_value(env_map, "USERPROFILE").or_else(|| lookup_env_value(env_map, "HOME"));
+    #[cfg(not(windows))]
+    let home = lookup_env_value(env_map, "HOME");
+    home.map(|dir| PathBuf::from(dir).join(".codex").join("config.toml"))
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TomlMultilineQuote {
+    Basic,
+    Literal,
+}
+
+enum ConfigSection {
+    TopLevel,
+    Profile(String),
+    Other,
+}
+
+fn validate_codex_config_model(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_CODEX_MODEL_LEN
+        || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn strip_toml_inline_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '#' => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn unquote_toml_key_segment(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next()? {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    't' => out.push('\t'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        return Some(out);
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        return Some(inner.to_owned());
+    }
+    Some(trimmed.to_owned())
+}
+
+fn parse_toml_dotted_segments(raw: &str) -> Option<Vec<String>> {
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '.' => {
+                segments.push(unquote_toml_key_segment(&raw[start..idx])?);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if in_double || in_single {
+        return None;
+    }
+    segments.push(unquote_toml_key_segment(&raw[start..])?);
+    Some(segments)
+}
+
+fn parse_toml_section_header(line: &str) -> Option<ConfigSection> {
+    let no_comment = strip_toml_inline_comment(line).trim();
+    if !no_comment.starts_with('[') || no_comment.starts_with("[[") {
+        return None;
+    }
+    let inner = no_comment.strip_prefix('[')?.strip_suffix(']')?.trim();
+    if inner.is_empty() {
+        return Some(ConfigSection::Other);
+    }
+    let Some(segments) = parse_toml_dotted_segments(inner) else {
+        return Some(ConfigSection::Other);
+    };
+    if segments.len() == 2 && segments[0] == "profiles" && !segments[1].is_empty() {
+        Some(ConfigSection::Profile(segments[1].clone()))
+    } else {
+        Some(ConfigSection::Other)
+    }
+}
+
+fn parse_toml_single_line_string(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_start();
+    if trimmed.starts_with("\"\"\"") || trimmed.starts_with("'''") {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let mut out = String::new();
+        let chars = rest.char_indices();
+        let mut escaped = false;
+        for (idx, ch) in chars {
+            if escaped {
+                match ch {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                let tail = rest[idx + 1..].trim();
+                if tail.is_empty() || tail.starts_with('#') {
+                    return Some(out);
+                }
+                return None;
+            } else {
+                out.push(ch);
+            }
+        }
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('\'')
+        && let Some(end_idx) = rest.find('\'')
+    {
+        let tail = rest[end_idx + 1..].trim();
+        if tail.is_empty() || tail.starts_with('#') {
+            return Some(rest[..end_idx].to_owned());
+        }
+    }
+    None
+}
+
+fn advance_multiline_quote_state(
+    mut state: Option<TomlMultilineQuote>,
+    line: &str,
+) -> Option<TomlMultilineQuote> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        match state {
+            Some(TomlMultilineQuote::Basic) => {
+                if escaped {
+                    escaped = false;
+                    i += 1;
+                } else if bytes[i] == b'\\' {
+                    escaped = true;
+                    i += 1;
+                } else if bytes[i..].starts_with(b"\"\"\"") {
+                    state = None;
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
+            Some(TomlMultilineQuote::Literal) => {
+                if bytes[i..].starts_with(b"'''") {
+                    state = None;
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
+            None => {
+                if in_double {
+                    if escaped {
+                        escaped = false;
+                    } else if bytes[i] == b'\\' {
+                        escaped = true;
+                    } else if bytes[i] == b'"' {
+                        in_double = false;
+                    }
+                    i += 1;
+                } else if in_single {
+                    if bytes[i] == b'\'' {
+                        in_single = false;
+                    }
+                    i += 1;
+                } else if bytes[i] == b'#' {
+                    break;
+                } else if bytes[i..].starts_with(b"\"\"\"") {
+                    state = Some(TomlMultilineQuote::Basic);
+                    i += 3;
+                } else if bytes[i..].starts_with(b"'''") {
+                    state = Some(TomlMultilineQuote::Literal);
+                    i += 3;
+                } else if bytes[i] == b'"' {
+                    in_double = true;
+                    i += 1;
+                } else if bytes[i] == b'\'' {
+                    in_single = true;
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    state
+}
+
+/// 仅从 Codex `config.toml` 提取非敏感 `model` 配置（支持顶层 `profile` 对应的 `[profiles.<name>].model`）。
+///
+/// 严禁解析、保存或暴露任何凭据、Token、Key 或 Provider 敏感字段。
+fn extract_codex_config_model_from_toml(content: &str) -> Option<String> {
+    let text = content.strip_prefix('\u{FEFF}').unwrap_or(content);
+    let mut section = ConfigSection::TopLevel;
+    let mut multiline_state: Option<TomlMultilineQuote> = None;
+    let mut top_level_model: Option<String> = None;
+    let mut active_profile: Option<String> = None;
+    let mut profile_model: Option<String> = None;
+
+    for raw_line in text.lines() {
+        if multiline_state.is_some() {
+            multiline_state = advance_multiline_quote_state(multiline_state, raw_line);
+            continue;
+        }
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(next_section) = parse_toml_section_header(trimmed) {
+            section = next_section;
+            continue;
+        }
+        multiline_state = advance_multiline_quote_state(None, raw_line);
+
+        let Some((raw_key, raw_val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let Some(key) = unquote_toml_key_segment(raw_key) else {
+            continue;
+        };
+        match &section {
+            ConfigSection::TopLevel => {
+                if key == "profile" {
+                    if let Some(parsed) = parse_toml_single_line_string(raw_val)
+                        && let Some(valid) = validate_codex_config_model(&parsed)
+                    {
+                        active_profile = Some(valid);
+                    }
+                } else if key == "model"
+                    && let Some(parsed) = parse_toml_single_line_string(raw_val)
+                    && let Some(valid) = validate_codex_config_model(&parsed)
+                {
+                    top_level_model = Some(valid);
+                }
+            }
+            ConfigSection::Profile(name) if active_profile.as_deref() == Some(name.as_str()) => {
+                if key == "model"
+                    && let Some(parsed) = parse_toml_single_line_string(raw_val)
+                    && let Some(valid) = validate_codex_config_model(&parsed)
+                {
+                    profile_model = Some(valid);
+                }
+            }
+            ConfigSection::Profile(_) | ConfigSection::Other => {}
+        }
+    }
+
+    profile_model.or(top_level_model)
+}
+
+fn read_codex_local_config_model(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(MAX_CODEX_CONFIG_BYTES)
+        .read_to_end(&mut buf)
+        .ok()?;
+    let text = String::from_utf8(buf).ok()?;
+    extract_codex_config_model_from_toml(&text)
+}
+
+fn merge_codex_models(
+    discovered: Option<&CodexDiscoveredModels>,
+    local_config_model: Option<String>,
+) -> (Vec<String>, Option<String>) {
+    let (mut models, mut default_model) = match discovered {
+        Some(found) if !found.models.is_empty() => (
+            found.models.clone(),
+            found
+                .default_model
+                .clone()
+                .or_else(|| found.models.first().cloned()),
+        ),
+        _ => (
+            DEFAULT_CODEX_MODELS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            Some(DEFAULT_CODEX_MODEL.to_owned()),
+        ),
+    };
+
+    if let Some(cfg_model) = local_config_model.and_then(|m| validate_codex_config_model(&m)) {
+        if !models.iter().any(|existing| existing == &cfg_model) {
+            models.insert(0, cfg_model.clone());
+        }
+        default_model = Some(cfg_model);
+    }
+
+    (models, default_model)
 }
 
 static NEXT_CODEX_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -497,6 +914,10 @@ impl SharedCodexDaemon {
 
     fn idle_sleep_timeout(&self) -> Option<Duration> {
         self.inner.lock().ok().and_then(|g| g.idle_sleep_timeout)
+    }
+
+    fn current_generation(&self) -> u64 {
+        self.inner.lock().map_or(0, |g| g.command_generation)
     }
 
     fn set_idle_sleep_timeout(self: &Arc<Self>, timeout: Option<Duration>) {
@@ -1096,6 +1517,8 @@ pub struct CodexAppServerBackend {
     commands: Arc<RwLock<HarnessRegistryConfig>>,
     daemon: Arc<SharedCodexDaemon>,
     discovered_models: Arc<RwLock<Option<CodexDiscoveredModels>>>,
+    model_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    last_model_discovery_failure: Arc<Mutex<Option<(u64, Instant)>>>,
 }
 
 impl CodexAppServerBackend {
@@ -1106,6 +1529,8 @@ impl CodexAppServerBackend {
             commands,
             daemon: Arc::new(SharedCodexDaemon::new()),
             discovered_models: Arc::new(RwLock::new(None)),
+            model_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            last_model_discovery_failure: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1135,9 +1560,8 @@ impl CodexAppServerBackend {
         };
         if let Ok(Ok(page)) = outcome
             && let Some(discovered) = extract_codex_models_from_list(&page)
-            && let Ok(mut guard) = self.discovered_models.write()
         {
-            *guard = Some(discovered);
+            self.store_discovered_models(discovered);
         }
         Ok(())
     }
@@ -1158,11 +1582,82 @@ impl CodexAppServerBackend {
         };
         if let Ok(Ok(page)) = outcome
             && let Some(discovered) = extract_codex_models_from_list(&page)
-            && let Ok(mut guard) = self.discovered_models.write()
         {
-            *guard = Some(discovered);
+            self.store_discovered_models(discovered);
         }
         Ok(())
+    }
+
+    fn store_discovered_models(&self, discovered: CodexDiscoveredModels) {
+        if let Ok(mut guard) = self.discovered_models.write() {
+            *guard = Some(discovered);
+        }
+        if let Ok(mut guard) = self.last_model_discovery_failure.lock() {
+            *guard = None;
+        }
+    }
+
+    fn has_discovered_models(&self) -> bool {
+        self.discovered_models
+            .read()
+            .is_ok_and(|guard| guard.as_ref().is_some_and(|m| !m.models.is_empty()))
+    }
+
+    fn is_in_model_discovery_cooldown(&self, current_gen: u64) -> bool {
+        self.last_model_discovery_failure
+            .lock()
+            .ok()
+            .and_then(|guard| *guard)
+            .is_some_and(|(failed_gen, failed_at)| {
+                failed_gen == current_gen && failed_at.elapsed() < MODEL_DISCOVERY_FAILURE_COOLDOWN
+            })
+    }
+
+    fn record_model_discovery_failure(&self, failed_gen: u64) {
+        if let Ok(mut guard) = self.last_model_discovery_failure.lock() {
+            *guard = Some((failed_gen, Instant::now()));
+        }
+    }
+
+    fn resolve_local_config_model(
+        &self,
+        harness_id: &str,
+        env_snap: &LoginEnvSnapshot,
+    ) -> Option<String> {
+        let path = {
+            let guard = self.commands.read().ok()?;
+            resolve_codex_config_toml_path(&guard, harness_id, env_snap)?
+        };
+        read_codex_local_config_model(&path)
+    }
+
+    fn build_codex_capabilities(&self, local_config_model: Option<String>) -> HarnessCapabilities {
+        let cached = self
+            .discovered_models
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone());
+        let (models, default_model) = merge_codex_models(cached.as_ref(), local_config_model);
+        HarnessCapabilities {
+            driver_track: DriverTrackWire::Native,
+            supports_effort: true,
+            supported_efforts: vec![
+                "low".to_owned(),
+                "medium".to_owned(),
+                "high".to_owned(),
+                "xhigh".to_owned(),
+            ],
+            supports_steer: true,
+            supports_fork: true,
+            supports_revert: true,
+            supports_review: true,
+            supports_structured_diff: true,
+            supports_usage_telemetry: true,
+            models,
+            default_model,
+            permission_modes: codex_permission_modes(),
+            default_permission_mode: Some(DEFAULT_CODEX_PERMISSION_MODE.to_owned()),
+        }
     }
 
     /// 结合运行时开关、`custom_program` 覆盖与原生探测结果解析最终启动命令规格。
@@ -1583,41 +2078,73 @@ impl HarnessDriverBackend for CodexAppServerBackend {
     }
 
     fn capabilities(&self) -> HarnessCapabilities {
-        let cached = self
-            .discovered_models
-            .read()
-            .ok()
-            .and_then(|guard| guard.clone());
-        let (models, default_model) = match cached {
-            Some(found) if !found.models.is_empty() => (found.models, found.default_model),
-            _ => (
-                DEFAULT_CODEX_MODELS
-                    .iter()
-                    .map(|s| (*s).to_owned())
-                    .collect(),
-                Some(DEFAULT_CODEX_MODEL.to_owned()),
-            ),
-        };
-        HarnessCapabilities {
-            driver_track: DriverTrackWire::Native,
-            supports_effort: true,
-            supported_efforts: vec![
-                "low".to_owned(),
-                "medium".to_owned(),
-                "high".to_owned(),
-                "xhigh".to_owned(),
-            ],
-            supports_steer: true,
-            supports_fork: true,
-            supports_revert: true,
-            supports_review: true,
-            supports_structured_diff: true,
-            supports_usage_telemetry: true,
-            models,
-            default_model,
-            permission_modes: codex_permission_modes(),
-            default_permission_mode: Some(DEFAULT_CODEX_PERMISSION_MODE.to_owned()),
-        }
+        self.build_codex_capabilities(None)
+    }
+
+    fn capabilities_with_env(
+        &self,
+        harness_id: &str,
+        env_snap: &LoginEnvSnapshot,
+    ) -> HarnessCapabilities {
+        let local_model = self.resolve_local_config_model(harness_id, env_snap);
+        self.build_codex_capabilities(local_model)
+    }
+
+    fn refresh_capabilities<'a>(
+        &'a self,
+        harness_id: &'a str,
+        runtime: &'a DriverRuntimeConfig,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if harness_id.trim() != "codex"
+                || runtime.shutdown_token.is_cancelled()
+                || self.daemon.is_shutting_down()
+            {
+                return;
+            }
+            if self.has_discovered_models() {
+                return;
+            }
+            let current_gen = self.daemon.current_generation();
+            if self.is_in_model_discovery_cooldown(current_gen) {
+                return;
+            }
+
+            let _refresh_guard = tokio::select! {
+                biased;
+                () = runtime.shutdown_token.cancelled() => return,
+                () = self.daemon.shutdown_cancel.cancelled() => return,
+                guard = self.model_refresh_lock.lock() => guard,
+            };
+
+            if self.has_discovered_models() {
+                return;
+            }
+            let gen_now = self.daemon.current_generation();
+            if self.is_in_model_discovery_cooldown(gen_now) {
+                return;
+            }
+
+            let timeout = runtime.request_timeout.min(Duration::from_secs(2));
+            let outcome = tokio::select! {
+                biased;
+                () = runtime.shutdown_token.cancelled() => return,
+                () = self.daemon.shutdown_cancel.cancelled() => return,
+                res = self.run_with_shared_instance(harness_id, runtime, |inst| async move {
+                    tokio::time::timeout(timeout, inst.client.model_list(&ModelListParams::default()))
+                        .await
+                        .unwrap_or(Err(DriverError::TransportClosed { stderr_summary: None }))
+                }) => res,
+            };
+
+            if let Ok((_inst, _lease, page)) = outcome
+                && let Some(discovered) = extract_codex_models_from_list(&page)
+            {
+                self.store_discovered_models(discovered);
+            } else {
+                self.record_model_discovery_failure(gen_now);
+            }
+        })
     }
 
     fn native_lifecycle(&self) -> Option<NativeLifecycle> {
@@ -1641,6 +2168,9 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         }
         self.daemon.bump_codex_generation();
         if let Ok(mut guard) = self.discovered_models.write() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.last_model_discovery_failure.lock() {
             *guard = None;
         }
     }
@@ -1704,14 +2234,20 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 .get_or_init(|| NativeThreadRoute::new(res.thread.id.clone()))
                 .clone();
 
-            let caps = self.capabilities_for(&spec.harness_id);
-            let initial_model = res
+            let env_snap = runtime.login_env.get_or_capture().await;
+            let mut caps = self.capabilities_with_env(&spec.harness_id, &env_snap);
+            let active_res_model = res
                 .model
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .or_else(|| caps.default_model.clone());
+                .map(str::to_owned);
+            if let Some(ref model_id) = active_res_model
+                && !caps.models.iter().any(|existing| existing == model_id)
+            {
+                caps.models.insert(0, model_id.clone());
+            }
+            let initial_model = active_res_model.or_else(|| caps.default_model.clone());
             Ok(wrap_opened_codex_session(
                 Arc::clone(&self.daemon),
                 instance,
@@ -1773,14 +2309,20 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 .get_or_init(|| NativeThreadRoute::new(established_id))
                 .clone();
 
-            let caps = self.capabilities_for(&spec.harness_id);
-            let initial_model = res
+            let env_snap = runtime.login_env.get_or_capture().await;
+            let mut caps = self.capabilities_with_env(&spec.harness_id, &env_snap);
+            let active_res_model = res
                 .model
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .or_else(|| caps.default_model.clone());
+                .map(str::to_owned);
+            if let Some(ref model_id) = active_res_model
+                && !caps.models.iter().any(|existing| existing == model_id)
+            {
+                caps.models.insert(0, model_id.clone());
+            }
+            let initial_model = active_res_model.or_else(|| caps.default_model.clone());
             Ok(wrap_opened_codex_session(
                 Arc::clone(&self.daemon),
                 instance,
@@ -4006,5 +4548,131 @@ mod tests {
         drop(daemon);
         assert!(weak.upgrade().is_none(), "Arc 释放后 Weak 必须立即失效");
         cfg_notify.notify_waiters();
+    }
+
+    #[test]
+    fn extract_codex_config_model_handles_profiles_quotes_comments_and_ignores_secrets() {
+        let basic =
+            "\u{FEFF}# 注释\r\nmodel = \"custom-proxy/gpt-5-enterprise\" # inline comment\r\n";
+        assert_eq!(
+            extract_codex_config_model_from_toml(basic).as_deref(),
+            Some("custom-proxy/gpt-5-enterprise")
+        );
+
+        let literal_with_profile = r#"
+model = 'top-level-model'
+profile = "work"
+developer_instructions = """
+[profiles.work]
+model = "fake-inside-multiline"
+"""
+
+[model_providers.custom]
+api_key = "sk-decoy-secret-key"
+openai_api_key = "sk-decoy-openai"
+bearer_token = "tok-decoy"
+model = "provider-model-must-be-ignored"
+
+[profiles.other]
+model = "other-profile-model"
+
+[profiles.work]
+model = 'work-profile/codex-max' # profile override
+"#;
+        assert_eq!(
+            extract_codex_config_model_from_toml(literal_with_profile).as_deref(),
+            Some("work-profile/codex-max")
+        );
+
+        // 空白、控制字符或超长模型名被安全过滤返回 None。
+        assert_eq!(
+            extract_codex_config_model_from_toml("model = \"   \""),
+            None
+        );
+        assert_eq!(
+            extract_codex_config_model_from_toml("model = \"bad\\nmodel\""),
+            None
+        );
+        let too_long = format!("model = \"{}\"", "a".repeat(MAX_CODEX_MODEL_LEN + 1));
+        assert_eq!(extract_codex_config_model_from_toml(&too_long), None);
+    }
+
+    #[test]
+    fn resolve_codex_config_toml_path_prioritizes_overrides_and_login_env() {
+        let mut reg = HarnessRegistryConfig::new();
+        let mut vars = BTreeMap::new();
+        vars.insert("HOME".to_owned(), "/home/tester".to_owned());
+        #[cfg(windows)]
+        vars.insert("USERPROFILE".to_owned(), "C:\\Users\\tester".to_owned());
+        let env_without_codex_home = LoginEnvSnapshot::from_filtered_map(vars.clone());
+
+        let home_path = resolve_codex_config_toml_path(&reg, "codex", &env_without_codex_home)
+            .expect("home path");
+        assert!(home_path.ends_with(Path::new(".codex").join("config.toml")));
+
+        vars.insert("CODEX_HOME".to_owned(), "/custom/codex-home".to_owned());
+        let env_with_codex_home = LoginEnvSnapshot::from_filtered_map(vars);
+        let env_path =
+            resolve_codex_config_toml_path(&reg, "codex", &env_with_codex_home).expect("env path");
+        assert_eq!(
+            env_path,
+            PathBuf::from("/custom/codex-home").join("config.toml")
+        );
+
+        reg.register_native(
+            "codex",
+            crate::harness_adapter::HarnessCommandSpec {
+                program: PathBuf::from("codex"),
+                args: Vec::new(),
+                env_overrides: BTreeMap::from([(
+                    "CODEX_HOME".to_owned(),
+                    "/override/codex-home".to_owned(),
+                )]),
+            },
+        );
+        let override_path = resolve_codex_config_toml_path(&reg, "codex", &env_with_codex_home)
+            .expect("override path");
+        assert_eq!(
+            override_path,
+            PathBuf::from("/override/codex-home").join("config.toml")
+        );
+
+        let empty_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::new());
+        assert_eq!(
+            resolve_codex_config_toml_path(&HarnessRegistryConfig::new(), "codex", &empty_env),
+            None
+        );
+    }
+
+    #[test]
+    fn merge_codex_models_deduplicates_and_promotes_local_config_default() {
+        let discovered = CodexDiscoveredModels {
+            models: vec!["gpt-5.4".to_owned(), "gpt-5.4-mini".to_owned()],
+            default_model: Some("gpt-5.4".to_owned()),
+        };
+
+        // 命中已发现模型时不重复插入，仅切换 default_model。
+        let (models_hit, def_hit) =
+            merge_codex_models(Some(&discovered), Some("gpt-5.4-mini".to_owned()));
+        assert_eq!(models_hit, vec!["gpt-5.4", "gpt-5.4-mini"]);
+        assert_eq!(def_hit.as_deref(), Some("gpt-5.4-mini"));
+
+        // 自定义模型自动插入首位并设为 default_model。
+        let (models_custom, def_custom) = merge_codex_models(
+            Some(&discovered),
+            Some("custom-proxy/gpt-5-enterprise".to_owned()),
+        );
+        assert_eq!(
+            models_custom,
+            vec!["custom-proxy/gpt-5-enterprise", "gpt-5.4", "gpt-5.4-mini"]
+        );
+        assert_eq!(def_custom.as_deref(), Some("custom-proxy/gpt-5-enterprise"));
+
+        // 尚未发现 model/list 时，将本机配置模型与静态默认基线合并。
+        let (models_fallback, def_fallback) =
+            merge_codex_models(None, Some("custom-local-model".to_owned()));
+        assert_eq!(models_fallback[0], "custom-local-model");
+        assert!(models_fallback.iter().any(|m| m == "gpt-5.4"));
+        assert_eq!(def_fallback.as_deref(), Some("custom-local-model"));
     }
 }

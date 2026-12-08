@@ -451,6 +451,25 @@ export function DesktopWorkbenchApp() {
     });
   };
 
+  const refreshNodeHarnessConfigs = (nodeId: string) => {
+    const nid = nodeId.trim();
+    if (!nid || !mounted) return;
+    const entry = store.state.nodesById[nid];
+    if (!entry || !entry.connected || entry.grantedScope === "remote_notifier") {
+      return;
+    }
+    const t = getTransportForNode(nid);
+    if (!t) return;
+    void t
+      .sendCommand(nextRequestId(), "harness_config_list", {})
+      .then((res) => {
+        if (mounted) {
+          setNodeHarnessConfigs(nid, res.harnesses);
+        }
+      })
+      .catch(() => {});
+  };
+
   const enabledHarnesses = createMemo<readonly EnabledHarnessOption[]>(() => {
     const targetNodeId =
       store.state.externalPreviewThread?.nodeId ||
@@ -2845,6 +2864,7 @@ export function DesktopWorkbenchApp() {
               openSettingsAt("environments");
             }}
             onListDirectories={handleListDirectories}
+            onRefreshNodeHarnessConfigs={refreshNodeHarnessConfigs}
             onOpenHarnessSettings={
               canManage()
                 ? () => {

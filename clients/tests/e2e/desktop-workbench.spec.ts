@@ -517,12 +517,31 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
 
-    // 3.1a WKBN-040: 新建会话按驱动能力渲染模型/权限选择器并透传到 session_create（codex 显式参数 + pi 空权限模式传 null）
+    // 3.1a WKBN-040 / Issue #357: 新建会话默认直接选中真实 defaultModel（无伪选项），未手动切换时传 model: null 静默跟随；显式切换时透传目标 model
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-model-trigger")).toContainText("gpt-5-codex");
+    await expect(page.getByTestId("new-session-permission-trigger")).toBeVisible();
+    await page.getByTestId("new-session-title-input").fill("Default Model Follow Check");
+    await page.getByTestId("new-session-dir-input").fill("D:/Workspace/Auriga");
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    const defaultCodexCreatePayload = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return [...calls].reverse().find((c) => c.action === "session_create")?.payload as
+        | Record<string, unknown>
+        | undefined;
+    });
+    expect(defaultCodexCreatePayload?.harnessId).toBe("codex");
+    expect(defaultCodexCreatePayload?.model).toBeNull();
+
+    // 显式改选模型与权限模式时精确透传到 session_create
     await page.getByTestId("sidebar-header-new-session").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
     await expect(page.getByTestId("new-session-model-trigger")).toBeVisible();
     await expect(page.getByTestId("new-session-permission-trigger")).toBeVisible();
     await page.getByTestId("new-session-model-trigger").click();
+    await expect(page.getByTestId("new-session-model-content")).not.toContainText("跟随默认");
     await page.getByTestId("new-session-model-option-o3").click();
     await page.getByTestId("new-session-permission-trigger").click();
     await page.getByTestId("new-session-permission-option-read-only").click();
@@ -542,7 +561,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     expect(codexCreatePayload?.permissionMode).toBe("read-only");
     expect(codexCreatePayload?.useWorktree).toBe(false);
 
-    // 切换至 pi 驱动：无权限模式时隐藏权限选择器并传 permissionMode: null
+    // 切换至 pi 驱动：无权限模式时隐藏权限选择器并传 permissionMode: null，未改选模型传 model: null
     await page.getByTestId("sidebar-header-new-session").click();
     await page.getByTestId("new-session-harness-pi").click();
     await expect(page.getByTestId("new-session-permission-field")).toHaveCount(0);
@@ -557,7 +576,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
         | undefined;
     });
     expect(piCreatePayload?.harnessId).toBe("pi");
-    expect(piCreatePayload?.model).toBe("claude-sonnet-4");
+    expect(piCreatePayload?.model).toBeNull();
     expect(piCreatePayload?.permissionMode).toBeNull();
     expect(piCreatePayload?.useWorktree).toBe(false);
 

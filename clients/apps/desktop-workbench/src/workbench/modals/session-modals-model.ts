@@ -150,6 +150,48 @@ export function resolveConfiguredDefaultPermissionModeForNodeHarness(
 }
 
 /**
+ * 解析新建会话弹窗中模型下拉框的默认展示/选中项：
+ * 优先使用驱动真实声明的 `defaultModel`（命中候选集），否则回退候选集首项。
+ */
+export function resolveInitialSessionModel(
+  capabilities: HarnessCapabilities | null | undefined,
+): string | null {
+  const models = capabilities?.models ?? [];
+  if (models.length === 0) {
+    return null;
+  }
+  const defaultModel = capabilities?.defaultModel?.trim();
+  if (defaultModel && models.includes(defaultModel)) {
+    return defaultModel;
+  }
+  return models[0] ?? null;
+}
+
+/**
+ * 解析提交 `session_create` 时的 `model` 参数：
+ * - 用户未手动切换模型，或切回驱动默认模型 `defaultModel` 时，下发 `null` 沿用本机默认配置；
+ * - 仅当用户显式改选其他模型时下发具体模型标识。
+ */
+export function resolveSubmittedSessionModel(input: {
+  readonly availableModels: readonly string[];
+  readonly defaultModel: string | null | undefined;
+  readonly selectedModel: string | null;
+  readonly userModifiedModel: boolean;
+}): string | null {
+  if (input.availableModels.length === 0 || !input.selectedModel) {
+    return null;
+  }
+  if (!input.userModifiedModel) {
+    return null;
+  }
+  const normalizedDefault = input.defaultModel?.trim() || null;
+  if (normalizedDefault && input.selectedModel === normalizedDefault) {
+    return null;
+  }
+  return input.selectedModel;
+}
+
+/**
  * 严格按目标 `nodeId` 隔离解析当前节点可用于新建会话的 Harness 驱动选项列表：
  * - 若 `harnessConfigsByNode?.[nodeId]` 存在非空权威配置，仅保留 `enabled === true` 的驱动并按规范顺序排列；
  * - 若过滤后为空，标记 `allDisabled: true` 且 `defaultHarnessId: null`；

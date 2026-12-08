@@ -1939,7 +1939,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
     );
     let host = HeadlessHost::start(host_cfg).expect("start host");
 
-    // 1. 零子进程能力声明校验（LocalAdminCli 查询 harness_config_list & host_doctor）。
+    // 1. 零子进程能力声明校验（HostDoctor 零子进程检查 + LocalAdminCli 查询 harness_config_list）。
     let raw_uid = current_os_user_id().expect("os user id");
     let admin_uid = OsUserId::new(raw_uid).expect("valid os user id");
     let admin_grant = host
@@ -1956,6 +1956,25 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         auriga_contract::AccessScope::LocalAdmin,
     )
     .await;
+    let CommandResponse::HostDoctor(doctor_res) = admin
+        .send_command(CommandPayload::HostDoctor(EmptyCommandParams {}))
+        .await
+        .expect("host_doctor")
+    else {
+        panic!("expected HostDoctor");
+    };
+    let doc_codex = doctor_res
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("doctor codex entry");
+    assert!(doc_codex.binary_found);
+    assert!(doc_codex.binary_path.is_some());
+    assert!(
+        !log_file.exists(),
+        "不开启探针的 HostDoctor 绝不能拉起子进程"
+    );
+
     let CommandResponse::HarnessConfigList(cfg_list) = admin
         .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
         .await
@@ -1980,6 +1999,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
     assert!(codex_cfg.capabilities.supports_review);
     assert!(codex_cfg.capabilities.supports_structured_diff);
     assert!(codex_cfg.capabilities.supports_usage_telemetry);
+    assert_eq!(doc_codex.capabilities, codex_cfg.capabilities);
     let pi_cfg = cfg_list
         .harnesses
         .iter()
@@ -1990,27 +2010,9 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         DriverTrackWire::StandardAcp
     );
     assert!(!pi_cfg.capabilities.supports_steer);
-    assert!(!log_file.exists(), "能力探测与列表绝不能拉起下行子进程");
-
-    // 1b. HostDoctor（零子进程）与带探针的 HostHarnessAdapter::inspect_harness_doctor_entries(true) 校验。
-    let CommandResponse::HostDoctor(doctor_res) = admin
-        .send_command(CommandPayload::HostDoctor(EmptyCommandParams {}))
-        .await
-        .expect("host_doctor")
-    else {
-        panic!("expected HostDoctor");
-    };
-    let doc_codex = doctor_res
-        .harnesses
-        .iter()
-        .find(|h| h.harness_id == "codex")
-        .expect("doctor codex entry");
-    assert!(doc_codex.binary_found);
-    assert!(doc_codex.binary_path.is_some());
-    assert_eq!(doc_codex.capabilities, codex_cfg.capabilities);
     assert!(
-        !log_file.exists(),
-        "不开启探针的 HostDoctor 绝不能拉起子进程"
+        !pi_counters.exists(),
+        "标准 ACP 能力探测与列表绝不能拉起下行子进程"
     );
 
     let mut doctor_probe_reg = HarnessRegistryConfig::new();

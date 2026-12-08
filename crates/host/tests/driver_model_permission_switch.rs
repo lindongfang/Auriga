@@ -1290,3 +1290,283 @@ async fn acp_044_real_pi_acp_probe() {
     assert!(!caps.supports_effort);
     adapter.shutdown().await;
 }
+
+#[tokio::test]
+async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
+    let tmp = TempTestDir::new("issue-357-codex-align");
+    let ws = tmp.sub("workspace");
+    let codex_home = tmp.sub("codex-home");
+    std::fs::create_dir_all(&ws).expect("create workspace");
+    std::fs::create_dir_all(&codex_home).expect("create codex home");
+
+    // 写入本机 Codex 配置（包含自定义模型与诱饵凭据，验证仅读取 model 且严禁泄露密钥）。
+    let custom_model = "custom-proxy/gpt-5-enterprise";
+    let decoy_toml_secret = "sk-decoy-toml-secret-must-never-leak";
+    std::fs::write(
+        codex_home.join("config.toml"),
+        format!(
+            "model = \"{custom_model}\"\n[model_providers.custom]\napi_key = \"{decoy_toml_secret}\"\n"
+        ),
+    )
+    .expect("write config.toml");
+
+    let codex_log = tmp.sub("codex.log");
+    let codex_models_file = tmp.sub("codex-models.json");
+    std::fs::write(
+        &codex_models_file,
+        serde_json::json!([
+            {
+                "id": "gpt-5.4",
+                "model": "gpt-5.4",
+                "isDefault": true
+            },
+            {
+                "id": "gpt-5.4-mini",
+                "model": "gpt-5.4-mini",
+                "isDefault": false
+            }
+        ])
+        .to_string(),
+    )
+    .expect("write codex-models.json");
+
+    let mut env = BTreeMap::new();
+    env.insert("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned());
+    env.insert("AURIGA_MOCK_CODEX_MODE".to_owned(), "b03_caps".to_owned());
+    env.insert(
+        "AURIGA_MOCK_CODEX_LOG".to_owned(),
+        codex_log.to_string_lossy().into_owned(),
+    );
+    env.insert(
+        "AURIGA_MOCK_CODEX_CAPTURE_TURN_CONFIG".to_owned(),
+        "1".to_owned(),
+    );
+    env.insert(
+        "AURIGA_MOCK_CODEX_MODELS_FILE".to_owned(),
+        codex_models_file.to_string_lossy().into_owned(),
+    );
+    env.insert(
+        "CODEX_HOME".to_owned(),
+        codex_home.to_string_lossy().into_owned(),
+    );
+
+    let mut reg = HarnessRegistryConfig::new();
+    reg.register_native(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: env,
+        },
+    );
+    reg.set_track_hint("codex", DriverTrack::Native);
+
+    let host = HeadlessHost::start_with_device_verifier(
+        build_host_config(&tmp, reg),
+        Box::new(AcceptMatchingTestJws),
+    )
+    .expect("start HeadlessHost");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 1. 零历史会话下查询 harness_config_list：对齐 model/list 与本机配置，且自定义模型设为 default_model。
+    let CommandResponse::HarnessConfigList(cfg_list) = client
+        .send_command(CommandPayload::HarnessConfigList(
+            auriga_contract::EmptyCommandParams {},
+        ))
+        .await
+        .expect("harness_config_list")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let codex_cfg = cfg_list
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("codex item");
+    assert_eq!(
+        codex_cfg.capabilities.models,
+        vec![custom_model, "gpt-5.4", "gpt-5.4-mini"]
+    );
+    assert_eq!(
+        codex_cfg.capabilities.default_model.as_deref(),
+        Some(custom_model)
+    );
+
+    // 2. 以 model: None 创建会话并执行首轮 prompt：不覆盖本机默认模型配置。
+    let CommandResponse::SessionCreate(default_sess) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("Default Follow".to_owned()),
+            model: None,
+            permission_mode: Some("workspace-write".to_owned()),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("create default session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    assert!(
+        client
+            .subscribe_cursor("sub-default", &default_sess.session_id, None)
+            .await
+            .is_none()
+    );
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: default_sess.session_id.clone(),
+            text: "hello default".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("default prompt");
+    wait_turn_end(&mut client, &default_sess.session_id).await;
+
+    let wire_after_default = std::fs::read_to_string(&codex_log).expect("read codex log");
+    assert!(
+        wire_after_default.contains("\"model\":null,\"sandboxPolicy\"")
+            && !wire_after_default.contains(custom_model),
+        "默认沿用本机配置时 turn/start 不得显式覆盖 model：{wire_after_default}"
+    );
+
+    // 3. 显式传入自定义模型与其它候选模型创建会话均不被控制面误拒且正确透传。
+    let CommandResponse::SessionCreate(custom_sess) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("Explicit Custom".to_owned()),
+            model: Some(custom_model.to_owned()),
+            permission_mode: Some("workspace-write".to_owned()),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("create explicit custom model session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    let CommandResponse::SessionList(list_after_custom) = client
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: false,
+        }))
+        .await
+        .expect("list sessions")
+    else {
+        panic!("expected SessionList");
+    };
+    let custom_row = list_after_custom
+        .sessions
+        .iter()
+        .find(|s| s.session_id == custom_sess.session_id)
+        .expect("custom session row");
+    assert_eq!(custom_row.model.as_deref(), Some(custom_model));
+    assert!(
+        client
+            .subscribe_cursor("sub-custom", &custom_sess.session_id, None)
+            .await
+            .is_none()
+    );
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: custom_sess.session_id.clone(),
+            text: "hello custom".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("custom prompt");
+    wait_turn_end(&mut client, &custom_sess.session_id).await;
+
+    let wire_after_custom = std::fs::read_to_string(&codex_log).expect("read codex log");
+    assert!(
+        wire_after_custom.contains(&format!("\"model\":\"{custom_model}\"")),
+        "显式选择自定义模型时必须正确下发给 Codex：{wire_after_custom}"
+    );
+
+    drop(client);
+    host.shutdown().await;
+    assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[DECOY_OPENAI_KEY, decoy_toml_secret]);
+    assert_dir_zero_secret_occurrences(&tmp.sub("data"), &[DECOY_OPENAI_KEY, decoy_toml_secret]);
+
+    // 4. model_list_unsupported 降级场景：list_harness_configs 安全降级为本机模型 + 默认基线且冷却期不反复拉起。
+    let fallback_log = tmp.sub("codex-fallback.log");
+    let mut fallback_reg = HarnessRegistryConfig::new();
+    fallback_reg.register_native(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: BTreeMap::from([
+                ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
+                (
+                    "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                    "model_list_unsupported".to_owned(),
+                ),
+                (
+                    "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                    fallback_log.to_string_lossy().into_owned(),
+                ),
+                (
+                    "CODEX_HOME".to_owned(),
+                    codex_home.to_string_lossy().into_owned(),
+                ),
+            ]),
+        },
+    );
+    fallback_reg.set_track_hint("codex", DriverTrack::Native);
+    let fallback_adapter = HostHarnessAdapter::with_env_provider_and_timeout(
+        ManagedProcessRegistry::new(),
+        fallback_reg,
+        Arc::new(LoginEnvProvider::ready(
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::from([(
+                "CODEX_HOME".to_owned(),
+                codex_home.to_string_lossy().into_owned(),
+            )])),
+        )),
+        WAIT,
+    )
+    .with_data_dir(&tmp.sub("data-fallback"));
+
+    let items_first = fallback_adapter
+        .list_harness_configs()
+        .await
+        .expect("list 1");
+    let codex_first = items_first
+        .iter()
+        .find(|i| i.harness_id == "codex")
+        .expect("codex item");
+    assert_eq!(
+        codex_first.capabilities.default_model.as_deref(),
+        Some(custom_model)
+    );
+    assert_eq!(codex_first.capabilities.models[0], custom_model);
+    assert!(
+        codex_first
+            .capabilities
+            .models
+            .iter()
+            .any(|m| m == "gpt-5.4")
+    );
+    let log_len_after_first = std::fs::read_to_string(&fallback_log)
+        .unwrap_or_default()
+        .len();
+
+    let items_second = fallback_adapter
+        .list_harness_configs()
+        .await
+        .expect("list 2");
+    assert_eq!(items_second, items_first);
+    let log_len_after_second = std::fs::read_to_string(&fallback_log)
+        .unwrap_or_default()
+        .len();
+    assert_eq!(
+        log_len_after_second, log_len_after_first,
+        "失败冷却期内再次 list_harness_configs 不得反复拉起探测"
+    );
+    fallback_adapter.shutdown().await;
+}

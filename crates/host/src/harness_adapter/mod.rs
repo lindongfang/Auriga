@@ -508,7 +508,10 @@ impl HostHarnessAdapter {
         Ok(())
     }
 
-    /// 采集所有已知 Harness 的运行配置、自动探测路径与能力视图（零子进程拉起）。
+    /// 采集所有已知 Harness 的运行配置、自动探测路径与能力视图。
+    ///
+    /// 对标准 ACP 驱动严格零子进程；对支持节点级共享服务的驱动（如 Codex）在已启用且可执行程序就绪时
+    /// 按需复用共享守护执行有界能力发现，并结合本地非敏感配置对齐默认模型。
     pub async fn snapshot_runtime_configs(&self) -> Vec<HarnessRuntimeConfigItem> {
         let env_snap = self.login_env.get_or_capture().await;
         let store = self.runtime_store();
@@ -517,7 +520,15 @@ impl HostHarnessAdapter {
         for id in ids {
             let entry = store.get_or_default(&id);
             let detected = self.detect_program_for_inspect(&id, &env_snap).await;
-            let capabilities = self.inspect_capabilities(&id).await;
+            if entry.enabled
+                && !self.effective_shutdown_token().is_cancelled()
+                && (detected.is_some() || self.resolve_binary_for_doctor(&id, &env_snap).await.0)
+                && let Ok(backend) = self.select_backend(&id).await
+            {
+                let runtime = self.runtime_config();
+                backend.refresh_capabilities(&id, &runtime).await;
+            }
+            let capabilities = self.inspect_capabilities_with_env(&id, &env_snap).await;
             items.push(build_runtime_config_item(
                 &id,
                 &entry,
@@ -549,7 +560,7 @@ impl HostHarnessAdapter {
                 }
             }
 
-            let capabilities = self.inspect_capabilities(id).await;
+            let capabilities = self.inspect_capabilities_with_env(id, &env_snap).await;
             out.push(HarnessDoctorEntry {
                 harness_id: id.to_owned(),
                 enabled: entry.enabled,
@@ -667,8 +678,34 @@ impl HostHarnessAdapter {
         self.default_track
     }
 
+    async fn inspect_capabilities_with_env(
+        &self,
+        harness_id: &str,
+        env_snap: &LoginEnvSnapshot,
+    ) -> HarnessCapabilities {
+        if let Ok(backend) = self.select_backend(harness_id).await {
+            backend.capabilities_with_env(harness_id, env_snap)
+        } else {
+            let driver_track = match self.resolve_track(harness_id) {
+                DriverTrack::Native => DriverTrackWire::Native,
+                DriverTrack::StandardAcp | DriverTrack::Auto => DriverTrackWire::StandardAcp,
+            };
+            HarnessCapabilities {
+                driver_track,
+                ..HarnessCapabilities::default()
+            }
+        }
+    }
+
     async fn inspect_capabilities(&self, harness_id: &str) -> HarnessCapabilities {
         if let Ok(backend) = self.select_backend(harness_id).await {
+            if let Some(env_snap) = self.login_env.cached_snapshot() {
+                return backend.capabilities_with_env(harness_id, env_snap);
+            }
+            if backend.track() == DriverTrack::Native {
+                let env_snap = self.login_env.get_or_capture().await;
+                return backend.capabilities_with_env(harness_id, &env_snap);
+            }
             backend.capabilities_for(harness_id)
         } else {
             let driver_track = match self.resolve_track(harness_id) {
@@ -1615,5 +1652,55 @@ mod tests {
         assert_eq!(codex_stub.probe_calls.load(Ordering::Relaxed), 1);
         assert_eq!(codex_stub.cancel_calls.load(Ordering::Relaxed), 1);
         assert_eq!(codex_stub.shutdown_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn inspect_capabilities_standard_acp_does_not_block_on_slow_login_env() {
+        let reg = ManagedProcessRegistry::new();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let capture_calls = Arc::new(AtomicUsize::new(0));
+        let capture_calls_ref = Arc::clone(&capture_calls);
+        let slow_env = Arc::new(LoginEnvProvider::with_custom_capture(
+            Arc::clone(&reg),
+            cancel_flag,
+            Duration::from_secs(2),
+            Arc::new(move |_, _| {
+                capture_calls_ref.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(400));
+                Ok(LoginEnvSnapshot::from_filtered_map(BTreeMap::new()))
+            }),
+        ));
+
+        let mut cfg = HarnessRegistryConfig::new();
+        cfg.register(
+            "mock",
+            HarnessCommandSpec {
+                program: PathBuf::from("mock-acp"),
+                args: Vec::new(),
+                env_overrides: BTreeMap::new(),
+            },
+        );
+        let adapter = HostHarnessAdapter::with_env_provider_and_timeout(
+            reg,
+            cfg,
+            Arc::clone(&slow_env),
+            Duration::from_secs(2),
+        );
+
+        let started = std::time::Instant::now();
+        let caps = adapter.capabilities("mock").await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(caps.driver_track, DriverTrackWire::StandardAcp);
+        assert!(
+            elapsed < Duration::from_millis(150),
+            "标准 ACP capabilities 查询绝不能阻塞等待慢登录环境采集: elapsed={elapsed:?}"
+        );
+        assert_eq!(
+            capture_calls.load(Ordering::Relaxed),
+            0,
+            "标准 ACP capabilities 查询不应触发后台登录环境采集"
+        );
+        adapter.shutdown().await;
     }
 }
