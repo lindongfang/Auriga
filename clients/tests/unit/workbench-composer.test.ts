@@ -438,6 +438,95 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
         supportsSteer: false,
       }),
     ).toBe("send");
+
+    // Issue #396: 存在待决门禁且后台未运行时，有草稿也仅显示「取消本轮」，Enter / Ctrl+Enter 均拦截
+    const blockedWithDraft = resolveComposerActionState({
+      archived: false,
+      nodeConnected: true,
+      canWrite: true,
+      activeTurn: true,
+      blockedOnUser: true,
+      isRunning: false,
+      isExternalPreview: false,
+      hasDraft: true,
+      supportsSteer: true,
+    });
+    expect(blockedWithDraft.mode).toBe("active_stop_only");
+    expect(blockedWithDraft.stopLabel).toBe("取消本轮");
+    expect(blockedWithDraft.canSteer).toBe(false);
+    expect(blockedWithDraft.canSubmit).toBe(false);
+
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        activeTurn: true,
+        supportsSteer: true,
+        isRunning: false,
+        blockedOnUser: true,
+      }),
+    ).toBe("blocked");
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: true,
+        ctrlKey: true,
+        shiftKey: false,
+        activeTurn: true,
+        supportsSteer: true,
+        isRunning: false,
+        blockedOnUser: true,
+      }),
+    ).toBe("blocked");
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: true,
+        activeTurn: true,
+        supportsSteer: true,
+        isRunning: false,
+        blockedOnUser: true,
+      }),
+    ).toBe("newline");
+
+    // 后台模型处于运行态且伴随待审批时，仍允许入队与转向纠偏
+    const runningWithApproval = resolveComposerActionState({
+      archived: false,
+      nodeConnected: true,
+      canWrite: true,
+      activeTurn: true,
+      blockedOnUser: true,
+      isRunning: true,
+      isExternalPreview: false,
+      hasDraft: true,
+      supportsSteer: true,
+    });
+    expect(runningWithApproval.mode).toBe("active_with_draft");
+    expect(runningWithApproval.canSteer).toBe(true);
+    expect(runningWithApproval.canSubmit).toBe(true);
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        activeTurn: true,
+        supportsSteer: true,
+        isRunning: true,
+        blockedOnUser: true,
+      }),
+    ).toBe("queue");
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: false,
+        ctrlKey: true,
+        shiftKey: false,
+        activeTurn: true,
+        supportsSteer: true,
+        isRunning: true,
+        blockedOnUser: true,
+      }),
+    ).toBe("steer");
   });
 
   it("resolveComposerLockState 按 archived > offline > readonly 优先级精确锁定全场景", () => {

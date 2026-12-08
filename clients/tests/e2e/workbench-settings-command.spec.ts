@@ -662,4 +662,33 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
 
     guards.assertZeroErrors();
   });
+
+  test("Issue #394: @ 文件引用浮层与 Ctrl+K 命令中心互斥且首次 Escape 正确关闭顶层弹窗", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?multinode=1");
+
+    await expect(page.getByTestId("workbench-shell")).toBeVisible();
+    await page.getByTestId("sidebar-session-select-sess-beta").click();
+
+    const input = page.getByTestId("composer-input");
+    await input.click();
+    await input.fill("@");
+    await expect(page.getByTestId("composer-at-popover")).toBeVisible();
+
+    const modK = process.platform === "darwin" ? "Meta+k" : "Control+k";
+    await page.keyboard.press(modK);
+
+    await expect(page.getByTestId("command-center-input")).toBeVisible();
+    await expect(page.getByTestId("composer-at-popover")).toHaveCount(0);
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("command-center-modal")).toHaveCount(0);
+    await expect(page.getByTestId("command-center-input")).toHaveCount(0);
+    await expect(page.getByTestId("composer-at-popover")).toHaveCount(0);
+
+    guards.assertZeroErrors();
+  });
 });

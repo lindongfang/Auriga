@@ -426,6 +426,23 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
         return;
       }
 
+      const triggerOpenCommandPalette = () => {
+        if (!bodyProps.shellProps.onOpenCommandPalette) {
+          return;
+        }
+        // 打开全局命令中心前互斥关闭全部底层浮动菜单（如 @ 文件引用浮层），保障 Escape LIFO 退栈顺序
+        stack.dismissTier("floating_menu");
+        bodyProps.shellProps.onOpenCommandPalette();
+      };
+
+      const triggerToggleSettings = () => {
+        if (!bodyProps.shellProps.onToggleSettings) {
+          return;
+        }
+        stack.dismissTier("floating_menu");
+        bodyProps.shellProps.onToggleSettings();
+      };
+
       const lower = event.key.toLowerCase();
       if (
         !event.shiftKey &&
@@ -433,12 +450,12 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
         bodyProps.shellProps.onToggleSettings
       ) {
         event.preventDefault();
-        bodyProps.shellProps.onToggleSettings();
+        triggerToggleSettings();
         return;
       }
       if (lower === "k" && !isRestricted() && bodyProps.shellProps.onOpenCommandPalette) {
         event.preventDefault();
-        bodyProps.shellProps.onOpenCommandPalette();
+        triggerOpenCommandPalette();
         return;
       }
       if (lower === "b" && !isRestricted()) {
@@ -572,7 +589,10 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
               class="aw-cmd-trigger"
               title="打开全局命令与搜索面板"
               data-testid="aw-open-cmd-btn"
-              onClick={() => bodyProps.shellProps.onOpenCommandPalette?.()}
+              onClick={() => {
+                stack.dismissTier("floating_menu");
+                bodyProps.shellProps.onOpenCommandPalette?.();
+              }}
             >
               <span class="aw-cmd-trigger-text">
                 <Icon name="search" size={14} />

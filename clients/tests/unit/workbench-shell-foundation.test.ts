@@ -320,6 +320,62 @@ describe("F-01 全局 LIFO Escape 焦点栈", () => {
     expect(idleResult).toEqual({ handled: false, kind: "none" });
     expect(idlePrevent).not.toHaveBeenCalled();
   });
+
+  it("Issue #394: dismissTier('floating_menu') 仅关闭底层浮动菜单而保留顶层模态，随后首次 Escape 关闭模态", () => {
+    const stack = createEscapeStack();
+    const closed: string[] = [];
+
+    let atMentionOpen = true;
+    let commandCenterOpen = false;
+    let inlineOpen = true;
+
+    stack.push({
+      id: "inline-edit",
+      tier: "inline_edit",
+      isActive: () => inlineOpen,
+      onEscape: () => {
+        inlineOpen = false;
+        closed.push("inline-edit");
+      },
+    });
+    stack.push({
+      id: "composer-at-mention-popover",
+      tier: "floating_menu",
+      isActive: () => atMentionOpen,
+      onEscape: () => {
+        atMentionOpen = false;
+        closed.push("composer-at-mention-popover");
+      },
+    });
+
+    // 打开 CommandCenterModal 前互斥关闭 floating_menu 层级
+    const dismissed = stack.dismissTier("floating_menu");
+    expect(dismissed).toBe(1);
+    expect(atMentionOpen).toBe(false);
+    expect(inlineOpen).toBe(true);
+    expect(closed).toEqual(["composer-at-mention-popover"]);
+
+    commandCenterOpen = true;
+    stack.push({
+      id: "command-center-modal",
+      tier: "modal",
+      isActive: () => commandCenterOpen,
+      onEscape: () => {
+        commandCenterOpen = false;
+        closed.push("command-center-modal");
+      },
+    });
+
+    // 首次按 Escape 必须直接关闭顶层 CommandCenterModal
+    const firstEsc = stack.dispatch();
+    expect(firstEsc).toMatchObject({
+      handled: true,
+      entryId: "command-center-modal",
+      tier: "modal",
+    });
+    expect(commandCenterOpen).toBe(false);
+    expect(closed).toEqual(["composer-at-mention-popover", "command-center-modal"]);
+  });
 });
 
 describe("F-01 受控单色 SVG 图标库与源码/样式静态红线扫描", () => {
