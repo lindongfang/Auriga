@@ -3,7 +3,7 @@
  *
  * 严格遵循安全边界：
  * - 所有输入首先归一化 CRLF（`\r\n` / `\r` -> `\n`）；
- * - 支持标题、无序/有序列表、引用块、段落与流式未闭合 fenced 代码块（`unclosed: true`）；
+ * - 支持标题、无序/有序列表、引用块、GFM 表格（含列对齐、转义竖线与流式未闭合分隔行安全回退）、段落与流式未闭合 fenced 代码块（`unclosed: true`）；
  * - 危险协议（`javascript:` / `data:` / `vbscript:` / `file:` 等）一律降级为纯文本节点，绝不产出链接节点。
  */
 
@@ -17,6 +17,9 @@ export type MarkdownInlineNode =
   | { readonly kind: "strong"; readonly text: string }
   | { readonly kind: "em"; readonly text: string }
   | { readonly kind: "link"; readonly label: string; readonly href: string };
+
+/** GFM 表格列对齐方式。 */
+export type MarkdownTableAlignment = "left" | "center" | "right" | null;
 
 /** 块级 AST 节点联合类型。 */
 export type MarkdownBlockNode =
@@ -33,6 +36,12 @@ export type MarkdownBlockNode =
   | {
       readonly kind: "blockquote";
       readonly lines: readonly (readonly MarkdownInlineNode[])[];
+    }
+  | {
+      readonly kind: "table";
+      readonly headers: readonly (readonly MarkdownInlineNode[])[];
+      readonly alignments: readonly MarkdownTableAlignment[];
+      readonly rows: readonly (readonly (readonly MarkdownInlineNode[])[])[];
     }
   | {
       readonly kind: "paragraph";
@@ -125,6 +134,175 @@ const HEADING_RE = /^(#{1,6})\s+(.+)$/;
 const UNORDERED_LIST_RE = /^\s*[-*+]\s+(.+)$/;
 const ORDERED_LIST_RE = /^\s*\d+\.\s+(.+)$/;
 const BLOCKQUOTE_RE = /^\s*>\s?(.*)$/;
+const TABLE_DELIMITER_CELL_RE = /^:?-{1,}:?$/;
+
+interface ParsedTableRow {
+  readonly cells: readonly string[];
+  readonly startsWithPipe: boolean;
+  readonly endsWithPipe: boolean;
+}
+
+/** 按 GFM 管道语法拆分单行表格单元格，正确处理连续反斜杠对 `|` 的转义。 */
+function splitTableRowCells(line: string): ParsedTableRow | null {
+  const trimmed = line.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const cells: string[] = [];
+  let current = "";
+  let hasUnescapedPipe = false;
+  let startsWithPipe = false;
+  let endsWithPipe = false;
+
+  let idx = 0;
+  while (idx < trimmed.length) {
+    const ch = trimmed[idx] ?? "";
+    if (ch === "\\") {
+      let slashCount = 1;
+      while (idx + slashCount < trimmed.length && trimmed[idx + slashCount] === "\\") {
+        slashCount += 1;
+      }
+      if (idx + slashCount < trimmed.length && trimmed[idx + slashCount] === "|") {
+        if (slashCount % 2 === 1) {
+          // 奇数个反斜杠时最后一个转义 `|`，还原字面量竖线而不拆列。
+          current += "\\".repeat(slashCount - 1) + "|";
+          idx += slashCount + 1;
+        } else {
+          current += "\\".repeat(slashCount);
+          idx += slashCount;
+        }
+      } else {
+        current += "\\".repeat(slashCount);
+        idx += slashCount;
+      }
+      continue;
+    }
+
+    if (ch === "|") {
+      hasUnescapedPipe = true;
+      if (idx === 0) {
+        startsWithPipe = true;
+      } else if (idx === trimmed.length - 1) {
+        endsWithPipe = true;
+        cells.push(current.trim());
+        current = "";
+      } else {
+        cells.push(current.trim());
+        current = "";
+      }
+      idx += 1;
+      continue;
+    }
+
+    current += ch;
+    idx += 1;
+  }
+
+  if (!hasUnescapedPipe) {
+    return null;
+  }
+  if (!endsWithPipe) {
+    cells.push(current.trim());
+  }
+  if (cells.length === 0) {
+    return null;
+  }
+
+  return { cells, startsWithPipe, endsWithPipe };
+}
+
+/** 校验并解析 GFM 表格分隔行对齐方式；流式未闭合分隔行安全回退返回 `null`。 */
+function parseTableDelimiterRow(
+  delimiterLine: string,
+  headerRow: ParsedTableRow,
+  isLastLineInSegment: boolean,
+): readonly MarkdownTableAlignment[] | null {
+  const parsed = splitTableRowCells(delimiterLine);
+  if (!parsed || parsed.cells.length !== headerRow.cells.length) {
+    return null;
+  }
+  if (
+    (headerRow.endsWithPipe || parsed.startsWithPipe) &&
+    isLastLineInSegment &&
+    !parsed.endsWithPipe
+  ) {
+    return null;
+  }
+
+  const alignments: MarkdownTableAlignment[] = [];
+  for (const cell of parsed.cells) {
+    if (!TABLE_DELIMITER_CELL_RE.test(cell)) {
+      return null;
+    }
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    if (left && right) {
+      alignments.push("center");
+    } else if (left) {
+      alignments.push("left");
+    } else if (right) {
+      alignments.push("right");
+    } else {
+      alignments.push(null);
+    }
+  }
+  return alignments;
+}
+
+/** 尝试从指定行号识别 GFM 表头与分隔行。 */
+function tryParseTableHeader(
+  lines: readonly string[],
+  startIndex: number,
+): {
+  readonly headerCells: readonly string[];
+  readonly alignments: readonly MarkdownTableAlignment[];
+} | null {
+  if (startIndex + 1 >= lines.length) {
+    return null;
+  }
+  const headerLine = lines[startIndex] ?? "";
+  const delimiterLine = lines[startIndex + 1] ?? "";
+  if (
+    HEADING_RE.test(headerLine) ||
+    BLOCKQUOTE_RE.test(headerLine) ||
+    UNORDERED_LIST_RE.test(headerLine) ||
+    ORDERED_LIST_RE.test(headerLine)
+  ) {
+    return null;
+  }
+
+  const headerRow = splitTableRowCells(headerLine);
+  if (!headerRow) {
+    return null;
+  }
+
+  const alignments = parseTableDelimiterRow(
+    delimiterLine,
+    headerRow,
+    startIndex + 1 === lines.length - 1,
+  );
+  if (!alignments) {
+    return null;
+  }
+
+  return {
+    headerCells: headerRow.cells,
+    alignments,
+  };
+}
+
+/** 将数据行单元格对齐至表头列数，并逐个解析为受控行内 AST。 */
+function normalizeTableRowCells(
+  rawCells: readonly string[],
+  columnCount: number,
+): readonly (readonly MarkdownInlineNode[])[] {
+  const row: (readonly MarkdownInlineNode[])[] = [];
+  for (let c = 0; c < columnCount; c += 1) {
+    row.push(parseSafeInlineNodes(rawCells[c] ?? ""));
+  }
+  return row;
+}
 
 function buildCodeBlock(
   language: string,
@@ -210,6 +388,39 @@ function parseProseSegment(
       continue;
     }
 
+    const tableStart = tryParseTableHeader(lines, i);
+    if (tableStart) {
+      const colCount = tableStart.headerCells.length;
+      const headers = tableStart.headerCells.map((cell) => parseSafeInlineNodes(cell));
+      i += 2;
+      const rows: (readonly (readonly MarkdownInlineNode[])[])[] = [];
+      while (i < lines.length) {
+        const rowLine = lines[i] ?? "";
+        if (
+          rowLine.trim() === "" ||
+          HEADING_RE.test(rowLine) ||
+          BLOCKQUOTE_RE.test(rowLine) ||
+          UNORDERED_LIST_RE.test(rowLine) ||
+          ORDERED_LIST_RE.test(rowLine)
+        ) {
+          break;
+        }
+        const parsedRow = splitTableRowCells(rowLine);
+        if (!parsedRow) {
+          break;
+        }
+        rows.push(normalizeTableRowCells(parsedRow.cells, colCount));
+        i += 1;
+      }
+      blocks.push({
+        kind: "table",
+        headers,
+        alignments: tableStart.alignments,
+        rows,
+      });
+      continue;
+    }
+
     const paraLines: (readonly MarkdownInlineNode[])[] = [];
     while (i < lines.length) {
       const line = lines[i] ?? "";
@@ -218,7 +429,8 @@ function parseProseSegment(
         HEADING_RE.test(line) ||
         BLOCKQUOTE_RE.test(line) ||
         UNORDERED_LIST_RE.test(line) ||
-        ORDERED_LIST_RE.test(line)
+        ORDERED_LIST_RE.test(line) ||
+        (paraLines.length > 0 && tryParseTableHeader(lines, i) !== null)
       ) {
         break;
       }

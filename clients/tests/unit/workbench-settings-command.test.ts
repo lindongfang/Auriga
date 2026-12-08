@@ -6,15 +6,23 @@ import type { HarnessCapabilities, PairedDeviceSummary } from "@auriga/contract-
 import * as opsHelpers from "../../apps/desktop-workbench/src/workbench/ops-helpers.js";
 import * as settingsHelpers from "../../apps/desktop-workbench/src/workbench/settings/settings-helpers.js";
 import {
+  DEFAULT_READING_WIDTH_PX,
+  READING_WIDTH_OPTIONS,
   SETTINGS_TABS,
+  applyReadingWidthCssVariable,
   describeSettingsDeviceRevokePrompt,
   formatDesensitizedPushBindingSummary,
   getAllowedGrantRoles,
   hasPairingCodePrefix,
+  loadPersistedReadingWidth,
+  normalizeChatDisplayMode,
+  normalizeReadingWidthPx,
   parseFailClosedPairingCode,
   resolveEffectivePermissionModeForHarness,
+  resolveEffectiveSettingsScope,
   resolveOfficialHarnessInstallHint,
   resolveSettingsCapabilities,
+  savePersistedReadingWidth,
   validateCustomProgramPath,
   validateHarnessDefaultPermissionMode,
   validatePairingGrantRole,
@@ -24,6 +32,7 @@ import {
   buildCommandCenterItems,
   filterCommandCenterItems,
   isBinaryWorkspaceFile,
+  resolveJumpSessionSidebarFilter,
   stepCommandSelection,
   type CommandCenterSessionEntry,
   type CommandCenterWorkspaceFile,
@@ -506,5 +515,182 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     expect(notifierItems.some((i) => i.category === "session" || i.category === "workspace_file")).toBe(
       false,
     );
+  });
+
+  test("Issue #361: resolveEffectiveSettingsScope 解耦本机宿主管理权限与当前远程会话节点", () => {
+    // local_host 模式下选中远程节点会话时，仍保留本机宿主管理权限
+    expect(
+      resolveEffectiveSettingsScope({
+        startupMode: "local_host",
+        activeNodeScope: "remote_client",
+        localHostScope: "local_owner",
+      }),
+    ).toBe("local_owner");
+    expect(
+      resolveEffectiveSettingsScope({
+        startupMode: "local_host",
+        activeNodeScope: "remote_client",
+        localHostScope: "local_admin",
+      }),
+    ).toBe("local_admin");
+
+    // 单节点模拟或远程模式严格按激活节点权限裁剪
+    expect(
+      resolveEffectiveSettingsScope({
+        startupMode: "local_host",
+        activeNodeScope: "remote_client",
+        localHostScope: "remote_client",
+      }),
+    ).toBe("remote_client");
+    expect(
+      resolveEffectiveSettingsScope({
+        startupMode: "remote_only",
+        activeNodeScope: "remote_client",
+        localHostScope: "local_owner",
+      }),
+    ).toBe("remote_client");
+    expect(
+      resolveEffectiveSettingsScope({
+        startupMode: "remote_only",
+        activeNodeScope: "remote_notifier",
+        localHostScope: null,
+      }),
+    ).toBe("remote_notifier");
+  });
+
+  test("Issue #361: 4 档密度无损对齐、zen 模式与阅读列宽归一化及 CSS 变量同步", () => {
+    expect(settingsHelpers.CHAT_DISPLAY_DENSITIES.map((d) => d.id)).toEqual([
+      "expanded",
+      "all",
+      "compact",
+      "zen",
+    ]);
+    expect(normalizeChatDisplayMode("zen")).toBe("zen");
+    expect(normalizeChatDisplayMode("compact")).toBe("compact");
+    expect(normalizeChatDisplayMode("standard")).toBe("all");
+    expect(normalizeChatDisplayMode("detailed")).toBe("expanded");
+    expect(normalizeChatDisplayMode("unknown")).toBe("all");
+
+    expect(DEFAULT_READING_WIDTH_PX).toBe(780);
+    expect(READING_WIDTH_OPTIONS).toEqual([720, 780, 920]);
+    expect(normalizeReadingWidthPx(720)).toBe(720);
+    expect(normalizeReadingWidthPx("920")).toBe(920);
+    expect(normalizeReadingWidthPx(640)).toBe(780);
+
+    const mem = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mem.set(k, v);
+      },
+    };
+    expect(loadPersistedReadingWidth(storage)).toBe(780);
+    savePersistedReadingWidth(storage, 920);
+    expect(loadPersistedReadingWidth(storage)).toBe(920);
+
+    let appliedVar: string | null = null;
+    applyReadingWidthCssVariable(
+      {
+        style: {
+          setProperty: (name: string, value: string) => {
+            if (name === "--aw-reading-max-width") {
+              appliedVar = value;
+            }
+          },
+        } as CSSStyleDeclaration,
+      },
+      720,
+    );
+    expect(appliedVar).toBe("720px");
+  });
+
+  test("Issue #361: CommandCenterModel 新增高频动作门控与跨节点/跨归档跳转筛选放宽", () => {
+    const ownerFullItems = buildCommandCenterItems({
+      grantedScope: "local_owner",
+      platform: "tauri-windows",
+      canCreateSession: true,
+      canForkActiveSession: true,
+      canToggleRightPanel: true,
+      sessions: [],
+      workspaceFiles: [],
+    });
+    expect(ownerFullItems.find((i) => i.id === "act:new")?.action).toEqual({
+      kind: "new_session",
+    });
+    expect(ownerFullItems.find((i) => i.id === "act:fork")?.action).toEqual({
+      kind: "fork_session",
+    });
+    const toggleRightItem = ownerFullItems.find((i) => i.id === "act:toggle-right");
+    expect(toggleRightItem?.action).toEqual({ kind: "toggle_right_panel" });
+    expect(toggleRightItem?.subtitle).toContain("Ctrl+J");
+    expect(ownerFullItems.find((i) => i.id === "density:zen")?.action).toEqual({
+      kind: "set_density",
+      density: "zen",
+    });
+
+    // 不可写或不支持 Fork 时严格隐藏对应动作
+    const gatedItems = buildCommandCenterItems({
+      grantedScope: "local_admin",
+      canCreateSession: false,
+      canForkActiveSession: false,
+      sessions: [],
+      workspaceFiles: [],
+    });
+    expect(gatedItems.some((i) => i.id === "act:new")).toBe(false);
+    expect(gatedItems.some((i) => i.id === "act:fork")).toBe(false);
+
+    const notifierItems = buildCommandCenterItems({
+      grantedScope: "remote_notifier",
+      canCreateSession: true,
+      canForkActiveSession: true,
+      canToggleRightPanel: true,
+      sessions: [],
+      workspaceFiles: [],
+    });
+    expect(
+      notifierItems.some(
+        (i) => i.id === "act:new" || i.id === "act:fork" || i.id === "act:toggle-right",
+      ),
+    ).toBe(false);
+
+    // 跨节点/跨归档跳转筛选联动
+    expect(
+      resolveJumpSessionSidebarFilter({
+        currentStatusFilter: "archived",
+        currentNodeScope: "local",
+        targetNodeId: "remote-gpu-1",
+        targetArchived: false,
+      }),
+    ).toEqual({
+      statusFilter: "all",
+      nodeScope: "all",
+      changed: true,
+    });
+
+    expect(
+      resolveJumpSessionSidebarFilter({
+        currentStatusFilter: "all",
+        currentNodeScope: "remote-gpu-1",
+        targetNodeId: "local",
+        targetArchived: true,
+      }),
+    ).toEqual({
+      statusFilter: "archived",
+      nodeScope: "all",
+      changed: true,
+    });
+
+    expect(
+      resolveJumpSessionSidebarFilter({
+        currentStatusFilter: "all",
+        currentNodeScope: "local",
+        targetNodeId: "local",
+        targetArchived: false,
+      }),
+    ).toEqual({
+      statusFilter: "all",
+      nodeScope: "local",
+      changed: false,
+    });
   });
 });

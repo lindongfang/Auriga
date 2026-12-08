@@ -39,16 +39,20 @@ import {
 import { formatSpkiGrouped } from "../pairing-helpers.js";
 import type { DesktopStartupMode } from "../platform-port.js";
 import { CommandCenterModal } from "../modals/CommandCenterModal.js";
-import type {
-  CommandCenterSessionEntry,
-  CommandCenterWorkspaceFile,
-  WorkspaceOpenViewMode,
+import {
+  resolveJumpSessionSidebarFilter,
+  type CommandCenterSessionEntry,
+  type CommandCenterWorkspaceFile,
+  type WorkspaceOpenViewMode,
 } from "../modals/command-center-model.js";
 import type { SettingsEnvironmentNode } from "./EnvironmentsTab.js";
 import { SettingsModal } from "./SettingsModal.js";
 import {
+  DEFAULT_READING_WIDTH_PX,
+  applyReadingWidthCssVariable,
   resolveSettingsCapabilities,
   type ChatDisplayDensity,
+  type ReadingWidthPx,
   type SettingsTabId,
 } from "./settings-helpers.js";
 
@@ -179,7 +183,9 @@ export function SettingsCenterPreview() {
   const [startupMode, setStartupMode] = createSignal<DesktopStartupMode>(initialMode);
   const [platform] = createSignal<DesktopPlatformTag>(initialPlatform);
   const [theme, setTheme] = createSignal<CanonicalThemeScheme>("obsidian");
-  const [density, setDensity] = createSignal<ChatDisplayDensity>("standard");
+  const [density, setDensity] = createSignal<ChatDisplayDensity>("all");
+  const [readingWidth, setReadingWidth] =
+    createSignal<ReadingWidthPx>(DEFAULT_READING_WIDTH_PX);
   const [defaultWorktree, setDefaultWorktree] = createSignal(true);
 
   const [settingsOpen, setSettingsOpen] = createSignal(false);
@@ -314,17 +320,10 @@ export function SettingsCenterPreview() {
     }
   });
 
-  // ⌘, / Ctrl+, 快捷打开设置中心
   createEffect(() => {
-    if (typeof window === "undefined") return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === ",") {
-        e.preventDefault();
-        setSettingsOpen((v) => !v);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown, true));
+    if (typeof document !== "undefined") {
+      applyReadingWidthCssVariable(document.documentElement, readingWidth());
+    }
   });
 
   const handleScopeSwitch = (nextScope: AccessScope) => {
@@ -744,7 +743,8 @@ export function SettingsCenterPreview() {
       <div class="aw-settings-card-sub" data-testid="preview-telemetry">
         <div>
           当前主题：<span class="aw-mono-code" data-testid="preview-theme-value">{theme()}</span> · 密度：
-          <span class="aw-mono-code" data-testid="preview-density-value">{density()}</span> · 默认 Worktree：
+          <span class="aw-mono-code" data-testid="preview-density-value">{density()}</span> · 列宽：
+          <span class="aw-mono-code" data-testid="preview-width-value">{readingWidth()}px</span> · 默认 Worktree：
           <span class="aw-mono-code" data-testid="preview-worktree-value">
             {defaultWorktree() ? "on" : "off"}
           </span>
@@ -785,6 +785,14 @@ export function SettingsCenterPreview() {
         if (grantedScope() !== "remote_notifier") {
           setCommandOpen(true);
         }
+      }}
+      onToggleSettings={() => {
+        if (settingsOpen()) {
+          setSettingsOpen(false);
+          return;
+        }
+        setCommandOpen(false);
+        setSettingsOpen(true);
       }}
       sidebar={
         <div style={{ padding: "12px", display: "flex", "flex-direction": "column", gap: "8px" }}>
@@ -875,6 +883,7 @@ export function SettingsCenterPreview() {
             defaultWorktree={defaultWorktree()}
             theme={theme()}
             density={density()}
+            readingWidth={readingWidth()}
             activeStorageNodeId={activeStorageNodeId()}
             doctorReport={doctorReport()}
             doctorBusy={doctorBusy()}
@@ -898,6 +907,7 @@ export function SettingsCenterPreview() {
             onToggleDefaultWorktree={(next) => setDefaultWorktree(next)}
             onChangeTheme={(next) => setTheme(next)}
             onChangeDensity={(next) => setDensity(next)}
+            onChangeReadingWidth={(next) => setReadingWidth(next)}
             onSelectStorageNode={(nid) => setActiveStorageNodeId(nid)}
             onRunDoctor={handleRunDoctor}
             onRefreshStorage={handleRefreshStorage}
@@ -907,14 +917,30 @@ export function SettingsCenterPreview() {
           <CommandCenterModal
             open={commandOpen()}
             grantedScope={grantedScope()}
+            platform={platform()}
+            canCreateSession={grantedScope() === "local_owner" || grantedScope() === "remote_client"}
+            canForkActiveSession={
+              (grantedScope() === "local_owner" || grantedScope() === "remote_client") &&
+              activeSessionId() === "sess-alpha"
+            }
+            canToggleRightPanel={grantedScope() !== "remote_notifier"}
             sessions={PREVIEW_SESSIONS}
             workspaceFiles={PREVIEW_WORKSPACE_FILES}
             nodeLabelsById={nodeLabelsMap()}
             onClose={() => setCommandOpen(false)}
+            onNewSession={() => appendAction("cmd:new_session")}
+            onForkSession={() => appendAction("cmd:fork_session")}
+            onToggleRightPanel={() => appendAction("cmd:toggle_right_panel")}
             onJumpSession={(action) => {
-              if (action.autoSwitchToArchived) {
+              const nextFilter = resolveJumpSessionSidebarFilter({
+                currentStatusFilter: sidebarFilter(),
+                currentNodeScope: "all",
+                targetNodeId: action.nodeId,
+                targetArchived: action.archived,
+              });
+              if (nextFilter.statusFilter === "archived") {
                 setSidebarFilter("archived");
-              } else if (sidebarFilter() === "archived") {
+              } else {
                 setSidebarFilter("all");
               }
               setActiveSessionId(action.sessionId);

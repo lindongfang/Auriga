@@ -8,7 +8,7 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { AccessScope } from "@auriga/contract-client";
 import { Icon } from "../../components/ui/Icon.js";
-import type { CanonicalThemeScheme } from "../../styles/theme.js";
+import type { CanonicalThemeScheme, DesktopPlatformTag } from "../../styles/theme.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
 import type { ChatDisplayDensity, SettingsTabId } from "../settings/settings-helpers.js";
 import {
@@ -24,10 +24,17 @@ import {
 export interface CommandCenterModalProps {
   readonly open: boolean;
   readonly grantedScope: AccessScope;
+  readonly platform?: DesktopPlatformTag | undefined;
+  readonly canCreateSession?: boolean | undefined;
+  readonly canForkActiveSession?: boolean | undefined;
+  readonly canToggleRightPanel?: boolean | undefined;
   readonly sessions: readonly CommandCenterSessionEntry[];
   readonly workspaceFiles: readonly CommandCenterWorkspaceFile[];
   readonly nodeLabelsById?: Readonly<Record<string, string>> | undefined;
   readonly onClose: () => void;
+  readonly onNewSession?: (() => void) | undefined;
+  readonly onForkSession?: (() => void) | undefined;
+  readonly onToggleRightPanel?: (() => void) | undefined;
   readonly onJumpSession: (input: {
     readonly nodeId: string;
     readonly sessionId: string;
@@ -48,6 +55,10 @@ export function CommandCenterModal(props: CommandCenterModalProps) {
   const allItems = createMemo(() =>
     buildCommandCenterItems({
       grantedScope: props.grantedScope,
+      platform: props.platform,
+      canCreateSession: props.canCreateSession,
+      canForkActiveSession: props.canForkActiveSession,
+      canToggleRightPanel: props.canToggleRightPanel,
       sessions: props.sessions,
       workspaceFiles: props.workspaceFiles,
       nodeLabelsById: props.nodeLabelsById,
@@ -86,6 +97,15 @@ export function CommandCenterModal(props: CommandCenterModalProps) {
   const executeItem = (item: CommandCenterItem) => {
     props.onClose();
     switch (item.action.kind) {
+      case "new_session":
+        props.onNewSession?.();
+        return;
+      case "fork_session":
+        props.onForkSession?.();
+        return;
+      case "toggle_right_panel":
+        props.onToggleRightPanel?.();
+        return;
       case "jump_session":
         props.onJumpSession(item.action);
         return;
@@ -209,6 +229,21 @@ export function CommandCenterModal(props: CommandCenterModalProps) {
               </For>
             </Show>
           </div>
+
+          <footer class="aw-cmd-footer" data-testid="command-center-footer">
+            <span class="aw-cmd-footer-hints">
+              <span>
+                <kbd class="aw-kbd">↑</kbd> <kbd class="aw-kbd">↓</kbd> 导航
+              </span>
+              <span>
+                <kbd class="aw-kbd">Enter</kbd> 执行
+              </span>
+              <span>
+                <kbd class="aw-kbd">Esc</kbd> 关闭
+              </span>
+            </span>
+            <span class="aw-cmd-footer-brand">Auriga Command Center</span>
+          </footer>
         </section>
       </div>
     </Show>

@@ -10,7 +10,12 @@ import type {
   WorkspaceFileChangeKind,
 } from "@auriga/contract-client";
 import type { IconName } from "../../components/ui/icon-paths.js";
-import type { CanonicalThemeScheme } from "../../styles/theme.js";
+import {
+  formatShortcutHint,
+  type CanonicalThemeScheme,
+  type DesktopPlatformTag,
+} from "../../styles/theme.js";
+import type { SidebarNodeScope, SidebarStatusFilter } from "../workbench-store.js";
 import {
   CHAT_DISPLAY_DENSITIES,
   SETTINGS_TABS,
@@ -31,6 +36,15 @@ export interface CommandCenterWorkspaceFile {
 export type WorkspaceOpenViewMode = "source" | "split";
 
 export type CommandCenterAction =
+  | {
+      readonly kind: "new_session";
+    }
+  | {
+      readonly kind: "fork_session";
+    }
+  | {
+      readonly kind: "toggle_right_panel";
+    }
   | {
       readonly kind: "jump_session";
       readonly nodeId: string;
@@ -77,6 +91,10 @@ export interface BuildCommandCenterItemsInput {
   readonly sessions: readonly CommandCenterSessionEntry[];
   readonly workspaceFiles: readonly CommandCenterWorkspaceFile[];
   readonly nodeLabelsById?: Readonly<Record<string, string>> | undefined;
+  readonly canCreateSession?: boolean | undefined;
+  readonly canForkActiveSession?: boolean | undefined;
+  readonly canToggleRightPanel?: boolean | undefined;
+  readonly platform?: DesktopPlatformTag | undefined;
 }
 
 const BINARY_EXTENSION_RE =
@@ -99,6 +117,45 @@ export function buildCommandCenterItems(
 ): readonly CommandCenterItem[] {
   const caps = resolveSettingsCapabilities(input.grantedScope);
   const items: CommandCenterItem[] = [];
+  const platformTag = input.platform ?? "tauri-macos";
+
+  const canCreateSession =
+    caps.canAccessSessions &&
+    (input.canCreateSession ??
+      (input.grantedScope === "local_owner" || input.grantedScope === "remote_client"));
+
+  if (canCreateSession) {
+    items.push({
+      id: "act:new",
+      category: "action",
+      icon: "plus",
+      title: "新建项目会话",
+      subtitle: "选择环境节点、项目目录与分支",
+      action: { kind: "new_session" },
+    });
+  }
+
+  if (caps.canAccessSessions && input.canForkActiveSession === true) {
+    items.push({
+      id: "act:fork",
+      category: "action",
+      icon: "git-fork",
+      title: "Fork 新 Worktree 会话",
+      subtitle: "基于当前选中会话创建独立工作目录",
+      action: { kind: "fork_session" },
+    });
+  }
+
+  if (caps.canAccessSessions && input.canToggleRightPanel !== false) {
+    items.push({
+      id: "act:toggle-right",
+      category: "action",
+      icon: "panel-right",
+      title: "切换右侧文件与子 Agent 面板",
+      subtitle: `快捷键 ${formatShortcutHint(platformTag, "J")}`,
+      action: { kind: "toggle_right_panel" },
+    });
+  }
 
   for (const tab of SETTINGS_TABS) {
     if (!caps.visibleTabs.includes(tab.id)) {
@@ -191,17 +248,63 @@ export function buildCommandCenterItems(
   }
 
   for (const densityOpt of CHAT_DISPLAY_DENSITIES) {
+    const isZen = densityOpt.id === "zen";
     items.push({
       id: `density:${densityOpt.id}`,
       category: "density",
-      icon: "gauge",
-      title: `切换对话展示密度：${densityOpt.label}`,
+      icon: densityOpt.icon,
+      title: isZen
+        ? "切换极简对话模式（专注 Zen）"
+        : `切换对话展示模式：${densityOpt.label}（${densityOpt.shortLabel}）`,
       subtitle: densityOpt.description,
       action: { kind: "set_density", density: densityOpt.id },
     });
   }
 
   return items;
+}
+
+export interface ResolveJumpSidebarFilterInput {
+  readonly currentStatusFilter: SidebarStatusFilter;
+  readonly currentNodeScope: SidebarNodeScope;
+  readonly targetNodeId: string;
+  readonly targetArchived: boolean;
+}
+
+export interface ResolvedJumpSidebarFilter {
+  readonly statusFilter: SidebarStatusFilter;
+  readonly nodeScope: SidebarNodeScope;
+  readonly changed: boolean;
+}
+
+/**
+ * 经 `⌘K` 跨会话跳转时同步左栏筛选器：
+ * - 目标会话已归档时切入 `archived`；目标非归档且当前处于 `archived` 时切回 `all`；
+ * - 左栏锁定其他单节点筛选时自动放宽为 `all`，保证跳转后在左栏树中可见。
+ */
+export function resolveJumpSessionSidebarFilter(
+  input: ResolveJumpSidebarFilterInput,
+): ResolvedJumpSidebarFilter {
+  let statusFilter = input.currentStatusFilter;
+  let nodeScope = input.currentNodeScope;
+
+  if (input.targetArchived) {
+    statusFilter = "archived";
+  } else if (input.currentStatusFilter === "archived") {
+    statusFilter = "all";
+  }
+
+  if (input.currentNodeScope !== "all" && input.currentNodeScope !== input.targetNodeId) {
+    nodeScope = "all";
+  }
+
+  return {
+    statusFilter,
+    nodeScope,
+    changed:
+      statusFilter !== input.currentStatusFilter ||
+      nodeScope !== input.currentNodeScope,
+  };
 }
 
 /** 按关键字实时过滤命令条目（大小写不敏感匹配标题与副标题）。 */
