@@ -381,6 +381,8 @@ textarea:focus-visible,
 /* 插槽默认滚动安全区域 */
 .aw-slot-scroll {
   flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
   overflow: auto;

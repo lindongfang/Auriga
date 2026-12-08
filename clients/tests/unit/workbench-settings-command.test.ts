@@ -430,6 +430,7 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
           harnessId: "codex",
           workspacePath: "/repo/auriga",
           title: "活跃排查会话",
+          gitBranch: "feat/command-branch",
           archived: false,
           isRunning: false,
           pendingApprovals: 0,
@@ -502,6 +503,13 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
 
     expect(filterCommandCenterItems(ownerItems, "已归档").map((i) => i.id)).toEqual([
       "session:local:sess-archived",
+    ]);
+    // Issue #401: 支持按 gitBranch 检索会话，且无分支名时不拼接多余分隔符
+    const activeItem = ownerItems.find((i) => i.id === "session:local:sess-active");
+    expect(activeItem?.subtitle).toContain("feat/command-branch");
+    expect(archivedItem?.subtitle).toBe("[本机] /repo/auriga · agy");
+    expect(filterCommandCenterItems(ownerItems, "feat/command-branch").map((i) => i.id)).toEqual([
+      "session:local:sess-active",
     ]);
     expect(stepCommandSelection(0, -1, 4)).toBe(3);
     expect(stepCommandSelection(3, 1, 4)).toBe(0);
