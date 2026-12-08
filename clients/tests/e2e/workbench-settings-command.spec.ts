@@ -140,13 +140,10 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     await page.getByTestId("settings-close-btn").click();
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // 4. remote_only 模式一键开启本机宿主 + 停机二次确认与重连 + 远程节点移除
-    await page.getByTestId("preview-mode-remote_only").click();
+    // 4. 确认无纯远程模式/开启本机入口，验证停机二次确认与重连 + 远程节点移除
+    await expect(page.getByTestId("preview-mode-remote_only")).toHaveCount(0);
     await page.getByTestId("preview-open-settings-btn").click();
-    await page.getByTestId("env-enable-local-host-btn").click();
-    await expect(page.getByTestId("preview-action-log")).toContainText(
-      "desktop_enable_local_host",
-    );
+    await expect(page.getByTestId("env-enable-local-host-btn")).toHaveCount(0);
     await expect(page.getByTestId("env-node-card-auriga-preview")).toBeVisible();
 
     // 本机停机二次确认：先取消，再确认，再重连
@@ -381,7 +378,8 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
       defaultPermissionMode: null,
     });
 
-    // 无权限模式枚举的 pi 驱动不展示默认权限模式配置区块
+    // 无权限模式枚举的 pi 驱动不展示默认权限模式配置区块及徽章
+    await expect(page.getByTestId("harness-default-perm-badge-pi")).toHaveCount(0);
     await page.getByTestId("harness-expand-pi").click();
     await expect(page.getByTestId("harness-config-panel-pi")).toBeVisible();
     await expect(page.getByTestId("harness-permission-section-pi")).toHaveCount(0);
@@ -428,14 +426,22 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     await expect(page.getByTestId("harness-save-program-codex")).toBeEnabled();
     await page.getByTestId("harness-save-program-codex").click();
 
-    // 为 codex 独立选择并保存默认权限模式，切换启停开关不覆盖已保存的默认权限模式
+    // 为 codex 核查移除「跟随驱动默认」且未覆写时直接高亮原生默认 workspace-write；改选 read-only 保存并切换启停开关不覆盖已保存值
     await expect(page.getByTestId("harness-permission-section-codex")).toBeVisible();
+    await expect(page.getByTestId("harness-permission-option-codex-default")).toHaveCount(0);
+    await expect(page.getByTestId("harness-permission-section-codex")).not.toContainText("跟随驱动默认");
+    await expect(page.getByTestId("harness-permission-option-codex-workspace-write")).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("workspace-write");
+
     await page.getByTestId("harness-permission-option-codex-read-only").click();
     await page.getByTestId("harness-save-program-codex").click();
-    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("只读探索");
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("read-only");
 
     await page.getByTestId("harness-toggle-codex").click();
-    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("只读探索");
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("read-only");
     await page.getByTestId("harness-toggle-codex").click();
 
     // PolicyTab 剥离全局 4 档权限预设，仅保留跨驱动通用会话策略（Worktree 开关）

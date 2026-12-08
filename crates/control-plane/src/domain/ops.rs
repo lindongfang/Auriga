@@ -63,6 +63,7 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::WorkspaceFilesList(_)
         | CommandPayload::WorkspaceReadFile(_)
         | CommandPayload::HostListDirectories(_)
+        | CommandPayload::HostCreateDirectory(_)
         | CommandPayload::SessionHistoryPage(_)
         | CommandPayload::SessionSubagentsList(_)
         | CommandPayload::SessionList(_)

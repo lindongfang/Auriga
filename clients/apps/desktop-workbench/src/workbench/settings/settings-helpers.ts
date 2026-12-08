@@ -7,6 +7,7 @@
 import type {
   AccessScope,
   HarnessCapabilities,
+  HarnessRuntimeConfigItem,
   HostDoctorSummary,
   PairedDeviceSummary,
   RemotePeerRole,
@@ -124,25 +125,22 @@ export function applyReadingWidthCssVariable(
   root?.style.setProperty("--aw-reading-max-width", `${normalizeReadingWidthPx(width)}px`);
 }
 
-export type SettingsStartupMode = "local_host" | "remote_only" | "pending_mode_choice";
-
 export interface ResolveEffectiveSettingsScopeInput {
-  readonly startupMode: SettingsStartupMode;
   readonly activeNodeScope: AccessScope;
   readonly localHostScope?: AccessScope | null | undefined;
 }
 
 /**
  * 解耦设置中心与命令中心的本机管理权限和当前激活会话节点权限：
- * 在 `local_host` 模式下，只要本机宿主节点具备管理权（`local_owner` / `local_admin`），
- * 左栏切往任意远程节点会话时仍保留本机宿主管理范围；`remote_only` 或单节点远程权限按激活节点裁剪。
+ * 只要本机宿主节点具备管理权（`local_owner` / `local_admin`），
+ * 左栏切往任意远程节点会话时仍保留本机宿主管理范围；其余场景按激活节点裁剪。
  */
 export function resolveEffectiveSettingsScope(
   input: ResolveEffectiveSettingsScopeInput,
 ): AccessScope {
   if (
-    input.startupMode === "local_host" &&
-    (input.localHostScope === "local_owner" || input.localHostScope === "local_admin")
+    input.localHostScope === "local_owner" ||
+    input.localHostScope === "local_admin"
   ) {
     return input.localHostScope;
   }
@@ -449,7 +447,7 @@ export type DefaultPermissionModeValidation =
 
 /**
  * 校验特定 Harness 的默认权限模式配置：
- * - `null` / `undefined` / 纯空白统一归一化为 `null`（表示跟随驱动自身默认）；
+ * - `null` / `undefined` / 纯空白统一归一化为 `null`（表示尚未在 Auriga 保存覆写，直接沿用驱动上报的原生默认模式）；
  * - 非空时不得包含控制字符，且必须命中目标驱动真实声明的 `permissionModes` 列表。
  */
 export function validateHarnessDefaultPermissionMode(
@@ -509,4 +507,59 @@ export function resolveEffectivePermissionModeForHarness(
   }
 
   return modes.find((m) => !m.dangerous)?.id ?? null;
+}
+
+/**
+ * 解析「设置 → Harness 管理」界面当前应选中高亮的原生权限模式标识：
+ * - 无可用 `permissionModes` 时返回 `null`；
+ * - 若用户在本页已点选有效草稿，优先高亮草稿值；
+ * - 否则高亮已保存覆写或驱动原生 `capabilities.defaultPermissionMode`（直接对齐原生默认模式）。
+ */
+export function resolveHarnessesTabActivePermissionMode(
+  item: Pick<HarnessRuntimeConfigItem, "defaultPermissionMode" | "capabilities">,
+  hasDraft: boolean,
+  draftMode: string | null | undefined,
+): string | null {
+  const modes = item.capabilities.permissionModes;
+  if (modes.length === 0) {
+    return null;
+  }
+  if (hasDraft) {
+    const draft = draftMode?.trim();
+    if (draft && modes.some((m) => m.id === draft)) {
+      return draft;
+    }
+  }
+  return resolveEffectivePermissionModeForHarness(
+    item.defaultPermissionMode,
+    item.capabilities,
+  );
+}
+
+/**
+ * 解析「设置 → Harness 管理」保存或切换启停时应提交的 `defaultPermissionMode`：
+ * - 无可用 `permissionModes` 时返回 `null`；
+ * - 若用户在本页显式点选了合法原生模式草稿，提交该草稿值；
+ * - 否则保留原有持久化值（尚未覆写时保持 `null`，避免仅切换启停或修改路径时意外固化覆写）。
+ */
+export function resolveHarnessesTabSubmittedPermissionMode(
+  item: Pick<HarnessRuntimeConfigItem, "defaultPermissionMode" | "capabilities">,
+  hasDraft: boolean,
+  draftMode: string | null | undefined,
+): string | null {
+  const modes = item.capabilities.permissionModes;
+  if (modes.length === 0) {
+    return null;
+  }
+  if (hasDraft) {
+    const draft = draftMode?.trim();
+    if (draft && modes.some((m) => m.id === draft)) {
+      return draft;
+    }
+  }
+  const check = validateHarnessDefaultPermissionMode(
+    item.defaultPermissionMode ?? null,
+    item.capabilities,
+  );
+  return check.ok ? check.defaultPermissionMode : null;
 }
