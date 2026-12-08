@@ -18,7 +18,6 @@ export interface SessionContextMenuTarget {
 export interface SessionContextMenuProps {
   readonly target: SessionContextMenuTarget | null;
   readonly canWrite: boolean;
-  readonly isExternalPreviewLocked: boolean;
   readonly onClose: () => void;
   readonly onRename: (nodeId: string, session: SessionSummary) => void;
   readonly onFork: (nodeId: string, session: SessionSummary) => void;
@@ -103,12 +102,8 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
               role="menuitem"
               class="aw-context-menu-item"
               data-testid="context-menu-fork"
-              disabled={!props.canWrite || props.isExternalPreviewLocked}
-              title={
-                props.isExternalPreviewLocked
-                  ? "当前处于外部只读预览，请先登记并接管后再 Fork"
-                  : "创建分叉会话"
-              }
+              disabled={!props.canWrite}
+              title="创建分叉会话"
               onClick={() => {
                 const current = ctx();
                 props.onClose();

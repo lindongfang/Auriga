@@ -128,6 +128,105 @@ export function removeWorkspacePreset(
   return presets.filter((p) => p.id !== presetId);
 }
 
+export const NODE_RECENT_WORKSPACES_STORAGE_KEY = "auriga.desktop.nodeRecentWorkspaces.v1";
+
+export type NodeRecentWorkspacesMap = Readonly<Record<string, readonly string[]>>;
+
+function normalizeRecentWorkspaceKey(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  const isWindowsStyle = /^[a-zA-Z]:/.test(trimmed) || trimmed.startsWith("\\\\");
+  const normalized = trimmed.replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+  return isWindowsStyle ? normalized.toLowerCase() : normalized;
+}
+
+/** 从存储读取按 `nodeId` 隔离的近期工作区路径记录；异常或损坏时降级为空映射。 */
+export function loadNodeRecentWorkspaces(
+  storage?: StoragePort | null,
+): NodeRecentWorkspacesMap {
+  if (!storage) {
+    return {};
+  }
+  try {
+    const raw = storage.getItem(NODE_RECENT_WORKSPACES_STORAGE_KEY);
+    if (!raw) {
+      return {};
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: Record<string, readonly string[]> = {};
+    for (const [nodeId, list] of Object.entries(parsed as Record<string, unknown>)) {
+      const cleanNodeId = nodeId.trim();
+      if (!cleanNodeId || !Array.isArray(list)) {
+        continue;
+      }
+      const seen = new Set<string>();
+      const cleaned: string[] = [];
+      for (const item of list) {
+        if (typeof item !== "string") {
+          continue;
+        }
+        const trimmed = item.trim();
+        if (!trimmed) {
+          continue;
+        }
+        const key = normalizeRecentWorkspaceKey(trimmed);
+        if (seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        cleaned.push(trimmed);
+      }
+      if (cleaned.length > 0) {
+        result[cleanNodeId] = cleaned;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+/** 将按 `nodeId` 隔离的近期工作区记录写入可选存储端口（受限环境吞错返回 `false`）。 */
+export function saveNodeRecentWorkspaces(
+  storage: StoragePort | null | undefined,
+  map: NodeRecentWorkspacesMap,
+): boolean {
+  if (!storage) {
+    return false;
+  }
+  try {
+    storage.setItem(NODE_RECENT_WORKSPACES_STORAGE_KEY, JSON.stringify(map));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 记录指定 `nodeId` 下最新使用的工作区路径（置顶去重、上限截断，绝不串染其他节点）。 */
+export function recordNodeRecentWorkspace(
+  map: NodeRecentWorkspacesMap,
+  nodeId: string,
+  workspacePath: string,
+  maxPerNode = 6,
+): NodeRecentWorkspacesMap {
+  const cleanNodeId = nodeId.trim();
+  const cleanPath = workspacePath.trim();
+  if (!cleanNodeId || !cleanPath || maxPerNode <= 0) {
+    return map;
+  }
+  const targetKey = normalizeRecentWorkspaceKey(cleanPath);
+  const existing = map[cleanNodeId] ?? [];
+  const filtered = existing.filter(
+    (entry) => normalizeRecentWorkspaceKey(entry) !== targetKey,
+  );
+  return {
+    ...map,
+    [cleanNodeId]: [cleanPath, ...filtered].slice(0, maxPerNode),
+  };
+}
+
 const ALLOWED_DOCTOR_KEYS = new Set<string>([
   "os",
   "arch",
