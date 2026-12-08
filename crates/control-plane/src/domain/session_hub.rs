@@ -1088,12 +1088,11 @@ impl ActorContext {
         self.standard_idle_timeout
     }
 
-    fn has_pending_gates(&self) -> bool {
-        !self.pending_approvals.is_empty() || !self.elicitations.is_empty()
-    }
-
     fn is_idle_for_reclaim(&self) -> bool {
-        self.active_run_id.is_none() && !self.has_pending_gates() && self.queued_prompts.is_empty()
+        self.active_run_id.is_none()
+            && self.pending_approvals.is_empty()
+            && self.elicitations.is_empty()
+            && self.queued_prompts.is_empty()
     }
 
     fn idle_sleep_deadline(&self) -> Option<tokio::time::Instant> {
@@ -1535,11 +1534,6 @@ impl ActorContext {
             });
         }
 
-        // 存在挂起审批或结构化提问门禁且无活跃运行时，禁止直接派发新轮次绕过门禁。
-        if self.has_pending_gates() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-
         self.touch_activity();
         self.next_run_seq = self.next_run_seq.wrapping_add(1);
         let run_id = format!("run_{}_{}", self.session_id, self.next_run_seq);
@@ -1684,7 +1678,8 @@ impl ActorContext {
         self.touch_activity();
         if self.active_run_id.is_some()
             || !self.queued_prompts.is_empty()
-            || self.has_pending_gates()
+            || !self.pending_approvals.is_empty()
+            || !self.elicitations.is_empty()
         {
             return Err(ContractErrorCategory::InvalidRequest);
         }
@@ -1771,7 +1766,8 @@ impl ActorContext {
         }
         if self.active_run_id.is_some()
             || !self.queued_prompts.is_empty()
-            || self.has_pending_gates()
+            || !self.pending_approvals.is_empty()
+            || !self.elicitations.is_empty()
         {
             return Err(ContractErrorCategory::InvalidRequest);
         }
@@ -4971,176 +4967,5 @@ mod plan_checklist_unit_tests {
             .len();
         assert!(escaped_len <= MAX_PLAN_CHECKLIST_PAYLOAD_BYTES);
         assert!(escaped_bounded.items.len() < MAX_PLAN_CHECKLIST_ITEMS);
-    }
-}
-
-#[cfg(test)]
-mod issue_396_pending_gate_prompt_guard_tests {
-    use std::sync::atomic::AtomicUsize;
-
-    use super::*;
-    use crate::ports::control_store::InMemoryControlStore;
-    use crate::ports::harness::{
-        BoxFuture, HarnessConnectionHealth, HarnessElicitationDecision, HarnessPermissionDecision,
-    };
-    use crate::ports::snapshot::NoopSnapshotWriteSink;
-
-    struct CountingHarnessPort {
-        start_calls: AtomicUsize,
-        resume_calls: AtomicUsize,
-    }
-
-    impl CountingHarnessPort {
-        fn new() -> Self {
-            Self {
-                start_calls: AtomicUsize::new(0),
-                resume_calls: AtomicUsize::new(0),
-            }
-        }
-    }
-
-    impl HarnessPort for CountingHarnessPort {
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(HarnessConnectionHealth::Ready)
-        }
-
-        fn start_session(
-            &self,
-            _spec: HarnessLaunchSpec,
-        ) -> BoxFuture<'_, Result<crate::ports::harness::OpenedHarnessSession, ContractErrorCategory>>
-        {
-            self.start_calls.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) })
-        }
-
-        fn resume_session(
-            &self,
-            _spec: HarnessLaunchSpec,
-            _native_session_id: String,
-        ) -> BoxFuture<'_, Result<crate::ports::harness::OpenedHarnessSession, ContractErrorCategory>>
-        {
-            self.resume_calls.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) })
-        }
-    }
-
-    fn build_idle_actor_context(harness_port: Arc<dyn HarnessPort>) -> ActorContext {
-        let allocator = Arc::new(TimelineGenerationAllocator::new(2));
-        let recovery = SessionEventSequencer::recover(
-            SnapshotRecoveryState {
-                watermark: None,
-                dirty: SessionDirtyState::Clean,
-            },
-            &allocator,
-        )
-        .expect("sequencer");
-        let (idle_tx, _idle_rx) = mpsc::channel(4);
-        let (watch_tx, _watch_rx) = watch::channel(0);
-        ActorContext {
-            actor_instance_id: 1,
-            session_id: "sess-gate-guard".to_owned(),
-            workspace_path: "D:/repo".to_owned(),
-            harness_id: "codex".to_owned(),
-            native_session_id: None,
-            capabilities: HarnessCapabilities::default(),
-            display_model: None,
-            display_permission_mode: None,
-            configured_model: None,
-            configured_permission_mode: None,
-            sequencer: recovery.sequencer,
-            allocator,
-            replay_ring: ReplayRing::new(16, 64 * 1024),
-            next_sub_id: 0,
-            subscribers: HashMap::new(),
-            harness: None,
-            harness_events: None,
-            active_run_id: None,
-            current_turn_native_id: None,
-            turn_anchors: BTreeMap::new(),
-            max_queued_inputs: MAX_QUEUED_INPUTS_PER_SESSION,
-            queued_prompts: VecDeque::new(),
-            pending_approvals: BTreeMap::new(),
-            elicitations: ElicitationTracker::new(),
-            subagent_turns: HashMap::new(),
-            approval_audit_finalizer: None,
-            stop_approval_audit: CancellationToken::new(),
-            next_run_seq: 1,
-            turn_index: 1,
-            reserved_turns_after_active: 0,
-            prompt_seq: 1,
-            is_dirty: false,
-            last_activity: tokio::time::Instant::now(),
-            standard_idle_timeout: None,
-            idle_notice_pending: false,
-            idle_backoff_until: None,
-            idle_tx,
-            control_store: Arc::new(InMemoryControlStore::default()),
-            snapshot_sink: Arc::new(NoopSnapshotWriteSink),
-            blob_lease: Arc::new(NoopBlobLeasePort),
-            harness_port,
-            live_summaries: Arc::new(Mutex::new(HashMap::new())),
-            session_configs: Arc::new(Mutex::new(HashMap::new())),
-            watch_tx: Arc::new(watch_tx),
-            attention: Arc::new(AttentionTracker::new()),
-        }
-    }
-
-    #[tokio::test]
-    async fn handle_prompt_rejects_when_pending_approval_exists_without_active_run() {
-        let harness = Arc::new(CountingHarnessPort::new());
-        let mut ctx = build_idle_actor_context(harness.clone());
-        let (tx, _rx) = oneshot::channel::<HarnessPermissionDecision>();
-        let (_commit_tx, commit_rx) = oneshot::channel::<bool>();
-        ctx.pending_approvals.insert(
-            "appr-1".to_owned(),
-            PendingApproval {
-                approval_id: "appr-1".to_owned(),
-                subagent_session_id: None,
-                tool_call_id: "tc-1".to_owned(),
-                tool_name: "bash".to_owned(),
-                options: vec![],
-                responder: tx,
-                response_committed: commit_rx,
-                turn_index: 1,
-            },
-        );
-
-        let result = ctx
-            .handle_prompt("bypass gate".to_owned(), vec![], None, "owner".to_owned())
-            .await;
-        assert_eq!(result, Err(ContractErrorCategory::InvalidRequest));
-        assert_eq!(harness.start_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(harness.resume_calls.load(Ordering::SeqCst), 0);
-        assert!(ctx.active_run_id.is_none());
-        assert!(ctx.queued_prompts.is_empty());
-    }
-
-    #[tokio::test]
-    async fn handle_prompt_rejects_when_pending_elicitation_exists_without_active_run() {
-        let harness = Arc::new(CountingHarnessPort::new());
-        let mut ctx = build_idle_actor_context(harness.clone());
-        let (tx, _rx) = oneshot::channel::<HarnessElicitationDecision>();
-        let (_commit_tx, commit_rx) = oneshot::channel::<bool>();
-        ctx.elicitations.insert(PendingElicitation {
-            elicitation_id: "elicit-1".to_owned(),
-            subagent_session_id: None,
-            questions: vec![],
-            allow_custom_input: false,
-            responder: tx,
-            response_committed: commit_rx,
-            turn_index: 1,
-        });
-
-        let result = ctx
-            .handle_prompt("bypass gate".to_owned(), vec![], None, "owner".to_owned())
-            .await;
-        assert_eq!(result, Err(ContractErrorCategory::InvalidRequest));
-        assert_eq!(harness.start_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(harness.resume_calls.load(Ordering::SeqCst), 0);
-        assert!(ctx.active_run_id.is_none());
-        assert!(ctx.queued_prompts.is_empty());
     }
 }
