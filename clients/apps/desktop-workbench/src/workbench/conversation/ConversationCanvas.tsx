@@ -7,7 +7,7 @@
  * - 离开底部时悬浮纯「最新输出」回底胶囊。
  */
 
-import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type {
   ElicitationDecisionInput,
   FileDiffEntry,
@@ -24,6 +24,7 @@ import type { BlobRangeLoader } from "../../components/timeline/helpers.js";
 import { TimelineView } from "../../components/timeline/TimelineView.js";
 import { Icon } from "../../components/ui/Icon.js";
 import {
+  WORKSPACE_QUICK_STARTERS,
   buildPendingAttentionSummary,
   collectUnloadedSubagentIds,
   computePrependedScrollTop,
@@ -41,6 +42,7 @@ export interface ConversationCanvasProps {
   readonly timeline: SessionTimelineState | null;
   readonly subagentIndex?: readonly SubagentIndexEntry[] | undefined;
   readonly canInteract: boolean;
+  readonly canUnarchive?: boolean | undefined;
   readonly displayMode: ChatDisplayMode;
   readonly loadingOlder?: boolean | undefined;
   readonly durationLabel?: string | undefined;
@@ -63,6 +65,7 @@ export interface ConversationCanvasProps {
   readonly onOpenFileDiff?:
     | ((entry: FileDiffEntry, payload: FileDiffPayload) => void)
     | undefined;
+  readonly onOpenFileRef?: ((refSpec: string) => void) | undefined;
   readonly onForkWorktree?: (() => void) | undefined;
   readonly onForkFromItem?: ((item: ProjectedTimelineItem) => void) | undefined;
   readonly onRevertMessage?:
@@ -70,6 +73,9 @@ export interface ConversationCanvasProps {
     | undefined;
   readonly onCopyCode?: ((code: string) => void) | undefined;
   readonly onCopyMessage?: ((item: ProjectedTimelineItem) => void) | undefined;
+  readonly onCopyText?: ((text: string) => void) | undefined;
+  readonly onUnarchiveSession?: (() => Promise<void> | void) | undefined;
+  readonly onQuickStarter?: ((prompt: string) => Promise<void> | void) | undefined;
 }
 
 export function ConversationCanvas(props: ConversationCanvasProps) {
@@ -293,6 +299,15 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
   };
 
   const mainNextCursor = () => props.timeline?.mainNextCursorTurn ?? null;
+  const allowUnarchive = () =>
+    Boolean(props.nodeConnected && (props.canUnarchive ?? props.canInteract));
+  const allowQuickStarter = () =>
+    Boolean(
+      props.canInteract &&
+        props.nodeConnected &&
+        !props.session?.archived &&
+        props.onQuickStarter,
+    );
 
   return (
     <section
@@ -310,6 +325,7 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
         canFork={Boolean(props.supportsFork && props.canInteract)}
         onChangeDisplayMode={props.onChangeDisplayMode}
         onForkWorktree={props.onForkWorktree}
+        onCopyText={props.onCopyText}
       />
 
       <PendingAttentionBar
@@ -326,6 +342,39 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
           data-testid="conv-scroll-viewport"
           onScroll={syncScrollBottomState}
         >
+          <Show when={props.session?.archived}>
+            {(isArchived) => (
+              <Show when={isArchived()}>
+                <div
+                  class="conv-archived-banner"
+                  role="status"
+                  data-testid="conv-archived-banner"
+                >
+                  <div class="conv-archived-banner-info">
+                    <Icon name="archive" size={15} />
+                    <span>
+                      {props.session?.worktreeCleaned
+                        ? "该会话处于已归档只读状态（关联独立 Worktree 已清理）。"
+                        : "该会话处于已归档只读状态（磁盘 Worktree 仍保留）。"}
+                    </span>
+                  </div>
+                  <Show when={props.onUnarchiveSession}>
+                    <button
+                      type="button"
+                      class="desktop-button tl-btn-compact conv-unarchive-btn"
+                      data-testid="conv-unarchive-btn"
+                      disabled={!allowUnarchive()}
+                      onClick={() => void props.onUnarchiveSession?.()}
+                    >
+                      <Icon name="archive-restore" size={13} />
+                      <span>取消归档</span>
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+            )}
+          </Show>
+
           <Show when={mainNextCursor() !== null && props.onLoadOlderHistory}>
             <div class="conv-history-pager">
               <button
@@ -352,34 +401,74 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
             }
           >
             {(tl) => (
-              <TimelineView
-                items={tl().mainItems}
-                subagentTimelines={tl().subagentTimelines}
-                canInteract={props.canInteract}
-                displayMode={props.displayMode}
-                isSubagent={false}
-                providerId={props.session?.harnessId}
-                modelLabel={props.session?.model ?? undefined}
-                durationLabel={props.durationLabel}
-                supportsFork={props.supportsFork}
-                supportsRevert={props.supportsRevert}
-                pendingGates={pendingGates()}
-                highlightedItemKey={highlightedItemKey()}
-                autoExpandedSubagentIds={autoExpandedSubagentIds()}
-                delegationIds={props.delegationIds}
-                loadBlobRange={props.loadBlobRange}
-                onDecideApproval={props.onDecideApproval}
-                onRespondElicitation={props.onRespondElicitation}
-                onExpandSubagent={props.onExpandSubagent}
-                onLoadMoreSubagent={props.onLoadMoreSubagent}
-                onInspectRaw={props.onInspectRaw}
-                onOpenFileDiff={props.onOpenFileDiff}
-                onJumpToSubagent={handleJumpToSubagent}
-                onForkFromItem={props.onForkFromItem}
-                onRevertMessage={props.onRevertMessage}
-                onCopyCode={props.onCopyCode}
-                onCopyMessage={props.onCopyMessage}
-              />
+              <Show
+                when={tl().mainItems.length > 0 || !props.session}
+                fallback={
+                  <div
+                    class="conv-empty-ready-card"
+                    data-testid="conv-empty-ready-card"
+                  >
+                    <div class="conv-empty-ready-icon">
+                      <Icon name="terminal" size={20} />
+                    </div>
+                    <h3 class="conv-empty-ready-title">项目工作区已就绪</h3>
+                    <p class="conv-empty-ready-desc">
+                      当前已绑定目录{" "}
+                      <code class="tl-inline-code">{topology().physicalPath}</code>
+                      （分支{" "}
+                      <code class="tl-inline-code">{topology().branchLabel}</code>
+                      ）。直接发送指令或通过{" "}
+                      <code class="tl-inline-code">@</code>{" "}
+                      引用文件即可开始协同开发。
+                    </p>
+                    <div class="conv-empty-starters">
+                      <For each={WORKSPACE_QUICK_STARTERS}>
+                        {(starter, idx) => (
+                          <button
+                            type="button"
+                            class="conv-quick-starter-btn"
+                            data-testid={`conv-quick-starter-${idx()}`}
+                            disabled={!allowQuickStarter()}
+                            onClick={() => void props.onQuickStarter?.(starter.prompt)}
+                          >
+                            {starter.label}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                }
+              >
+                <TimelineView
+                  items={tl().mainItems}
+                  subagentTimelines={tl().subagentTimelines}
+                  canInteract={props.canInteract}
+                  displayMode={props.displayMode}
+                  isSubagent={false}
+                  providerId={props.session?.harnessId}
+                  modelLabel={props.session?.model ?? undefined}
+                  durationLabel={props.durationLabel}
+                  supportsFork={props.supportsFork}
+                  supportsRevert={props.supportsRevert}
+                  pendingGates={pendingGates()}
+                  highlightedItemKey={highlightedItemKey()}
+                  autoExpandedSubagentIds={autoExpandedSubagentIds()}
+                  delegationIds={props.delegationIds}
+                  loadBlobRange={props.loadBlobRange}
+                  onDecideApproval={props.onDecideApproval}
+                  onRespondElicitation={props.onRespondElicitation}
+                  onExpandSubagent={props.onExpandSubagent}
+                  onLoadMoreSubagent={props.onLoadMoreSubagent}
+                  onInspectRaw={props.onInspectRaw}
+                  onOpenFileDiff={props.onOpenFileDiff}
+                  onOpenFileRef={props.onOpenFileRef}
+                  onJumpToSubagent={handleJumpToSubagent}
+                  onForkFromItem={props.onForkFromItem}
+                  onRevertMessage={props.onRevertMessage}
+                  onCopyCode={props.onCopyCode}
+                  onCopyMessage={props.onCopyMessage}
+                />
+              </Show>
             )}
           </Show>
         </div>

@@ -5,7 +5,7 @@
  * - 两个 Popover 均通过 `useEscapeHandler` 接入 F-01 全局 LIFO `Escape` 焦点栈。
  */
 
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { SessionSummary } from "@auriga/contract-client";
 import {
   CHAT_DISPLAY_MODES,
@@ -26,11 +26,20 @@ export interface ConversationHeaderProps {
   readonly canFork: boolean;
   readonly onChangeDisplayMode: (mode: ChatDisplayMode) => void;
   readonly onForkWorktree?: (() => void) | undefined;
+  readonly onCopyText?: ((text: string) => void) | undefined;
 }
 
 export function ConversationHeader(props: ConversationHeaderProps) {
   const [topologyOpen, setTopologyOpen] = createSignal(false);
   const [modeMenuOpen, setModeMenuOpen] = createSignal(false);
+  const [copiedPath, setCopiedPath] = createSignal(false);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onCleanup(() => {
+    if (copyTimer !== null) {
+      clearTimeout(copyTimer);
+    }
+  });
 
   const activeModeMeta = createMemo(() =>
     getChatDisplayModeMeta(props.displayMode),
@@ -73,6 +82,29 @@ export function ConversationHeader(props: ConversationHeaderProps) {
       setTopologyOpen(false);
     }
   };
+
+  const handleCopyPhysicalPath = async () => {
+    const targetPath = props.topology.physicalPath;
+    if (!targetPath || targetPath === "-") {
+      return;
+    }
+    if (props.onCopyText) {
+      props.onCopyText(targetPath);
+    } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(targetPath);
+      } catch {
+        // 剪贴板不可用时保留局部视觉反馈。
+      }
+    }
+    setCopiedPath(true);
+    if (copyTimer !== null) {
+      clearTimeout(copyTimer);
+    }
+    copyTimer = setTimeout(() => setCopiedPath(false), 1500);
+  };
+
+  const isNonDefaultMode = () => props.displayMode !== "all";
 
   const sessionTitle = () =>
     props.session?.title?.trim() ||
@@ -173,8 +205,18 @@ export function ConversationHeader(props: ConversationHeaderProps) {
                   关联独立 Worktree 已清理（仅保留只读历史）。
                 </div>
               </Show>
-              <Show when={props.canFork && props.onForkWorktree}>
-                <div class="conv-popover-actions">
+              <div class="conv-popover-actions">
+                <button
+                  type="button"
+                  class="desktop-button tl-btn-compact conv-popover-copy-btn"
+                  data-testid="conv-topology-copy-path-btn"
+                  disabled={!props.topology.physicalPath || props.topology.physicalPath === "-"}
+                  onClick={() => void handleCopyPhysicalPath()}
+                >
+                  <Icon name={copiedPath() ? "check" : "copy"} size={12} />
+                  <span>{copiedPath() ? "已复制路径" : "复制路径"}</span>
+                </button>
+                <Show when={props.canFork && props.onForkWorktree}>
                   <button
                     type="button"
                     class="desktop-button tl-btn-compact"
@@ -187,8 +229,8 @@ export function ConversationHeader(props: ConversationHeaderProps) {
                     <Icon name="git-fork" size={13} />
                     <span>Fork 新 Worktree</span>
                   </button>
-                </div>
-              </Show>
+                </Show>
+              </div>
             </div>
           </Show>
         </div>
@@ -198,8 +240,13 @@ export function ConversationHeader(props: ConversationHeaderProps) {
         <div class="conv-popover-anchor">
           <button
             type="button"
-            class="conv-mode-trigger"
+            class={
+              isNonDefaultMode()
+                ? "conv-mode-trigger conv-mode-trigger-active"
+                : "conv-mode-trigger"
+            }
             data-testid="conv-display-mode-trigger"
+            data-active={isNonDefaultMode() ? "true" : "false"}
             aria-expanded={modeMenuOpen()}
             onClick={toggleModeMenu}
           >

@@ -49,7 +49,10 @@ import {
 } from "@auriga/contract-client";
 import { ExternalPreviewList } from "../components/ExternalPreviewList.js";
 import type { ChatDisplayMode } from "../components/timeline/density.js";
-import type { BlobRangeLoader } from "../components/timeline/helpers.js";
+import {
+  parseSafeFileRefSpec,
+  type BlobRangeLoader,
+} from "../components/timeline/helpers.js";
 import { Icon } from "../components/ui/Icon.js";
 import {
   normalizeThemeScheme,
@@ -234,9 +237,14 @@ export function DesktopWorkbenchApp() {
 
   const [codeModalOpen, setCodeModalOpen] = createSignal(false);
   const [codeModalPath, setCodeModalPath] = createSignal<string | null>(null);
+  const [codeModalLineRange, setCodeModalLineRange] = createSignal<{
+    readonly start: number;
+    readonly end: number;
+  } | null>(null);
   const [codeModalViewMode, setCodeModalViewMode] = createSignal<CodeReviewViewMode>("source");
   const [codeModalSnapshot, setCodeModalSnapshot] =
     createSignal<CodeReviewSnapshotBundle | null>(null);
+  const [activeComposerEffort, setActiveComposerEffort] = createSignal<string | null>(null);
   const [subagentModalOpen, setSubagentModalOpen] = createSignal(false);
   const [activeSubagentId, setActiveSubagentId] = createSignal<string | null>(null);
   const [returnToSubagentId, setReturnToSubagentId] = createSignal<string | null>(null);
@@ -1601,14 +1609,33 @@ export function DesktopWorkbenchApp() {
     const t = activeTransport();
     const sid = store.state.selectedSessionId;
     const nid = store.state.nodeId;
-    if (!t || !sid || !nid || !canWrite()) return;
-    await t.sendCommand(nextRequestId(), "session_revert", {
+    const trimmed = nextText.trim();
+    if (!t || !sid || !nid || !canWrite() || !trimmed) return;
+    const revertRes = await t.sendCommand(nextRequestId(), "session_revert", {
       sessionId: sid,
       beforeTurnIndex: item.turnIndex,
     });
-    store.setDraftText(nextText, makeSessionKey(nid, sid));
+    if (!mounted || store.state.selectedSessionId !== sid || store.state.nodeId !== nid) {
+      return;
+    }
+    store.resetGeneration(nid, sid, revertRes.generation);
     await loadSessionFirstScreenAndSubscribe(sid, nid);
-    composerFocusHandle?.focusUser();
+    if (!mounted || store.state.selectedSessionId !== sid || store.state.nodeId !== nid) {
+      return;
+    }
+    try {
+      await t.sendCommand(nextRequestId(), "session_prompt", {
+        sessionId: sid,
+        text: trimmed,
+        attachmentBlobIds: [],
+        effort: activeComposerEffort(),
+      });
+    } catch (err) {
+      store.setDraftText(trimmed, makeSessionKey(nid, sid));
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      composerFocusHandle?.focusUser();
+      throw err;
+    }
   };
 
   const handleUploadAttachment = async (file: File): Promise<PendingAttachmentChip> => {
@@ -1717,6 +1744,7 @@ export function DesktopWorkbenchApp() {
     path: string,
     preferView: CodeReviewViewMode = "source",
     fromSubagentId: string | null = null,
+    lineRange: { readonly start: number; readonly end: number } | null = null,
   ) => {
     snapshotLoadController?.abort();
     snapshotLoadController = null;
@@ -1728,8 +1756,31 @@ export function DesktopWorkbenchApp() {
     }
     setCodeModalSnapshot(null);
     setCodeModalPath(path);
+    setCodeModalLineRange(lineRange);
     setCodeModalViewMode(preferView);
     setCodeModalOpen(true);
+  };
+
+  const openLiveCodeModalFromRef = (
+    refSpec: string,
+    preferView: CodeReviewViewMode = "source",
+    fromSubagentId: string | null = null,
+  ) => {
+    const parsed = parseSafeFileRefSpec(refSpec);
+    if (parsed) {
+      const lineRange =
+        parsed.startLine !== null
+          ? { start: parsed.startLine, end: parsed.endLine ?? parsed.startLine }
+          : null;
+      openLiveCodeModal(parsed.path, preferView, fromSubagentId, lineRange);
+      return;
+    }
+    openLiveCodeModal(
+      refSpec.replace(/:L\d+(?:-L?\d+)?$/i, ""),
+      preferView,
+      fromSubagentId,
+      null,
+    );
   };
 
   const openSnapshotCodeModal = async (
@@ -1769,6 +1820,7 @@ export function DesktopWorkbenchApp() {
       }
       setCodeModalSnapshot(bundle);
       setCodeModalPath(entry.path || bundle.files[0]?.path || null);
+      setCodeModalLineRange(null);
       setCodeModalViewMode("split");
       setCodeModalOpen(true);
     } catch (err) {
@@ -2290,6 +2342,7 @@ export function DesktopWorkbenchApp() {
                 timeline={activeTimeline()}
                 subagentIndex={activeTimeline()?.subagentIndex}
                 canInteract={canWrite()}
+                canUnarchive={canWrite()}
                 displayMode={displayMode()}
                 loadingOlder={loadingOlder()}
                 supportsFork={activeCapabilities().supportsFork}
@@ -2303,6 +2356,7 @@ export function DesktopWorkbenchApp() {
                 loadBlobRange={loadBlobRange}
                 onInspectRaw={(item) => setInspectedItem(item)}
                 onOpenFileDiff={(entry, payload) => void openSnapshotCodeModal(entry, payload, null)}
+                onOpenFileRef={(refSpec) => openLiveCodeModalFromRef(refSpec, "source", null)}
                 onForkWorktree={() => {
                   const sess = selectedSummary();
                   if (sess) {
@@ -2318,6 +2372,15 @@ export function DesktopWorkbenchApp() {
                 onRevertMessage={handleRevertMessage}
                 onCopyCode={(code) => copyTextToClipboard(code)}
                 onCopyMessage={(item) => copyTextToClipboard(item.text)}
+                onCopyText={(text) => copyTextToClipboard(text)}
+                onUnarchiveSession={handleUnarchiveSelectedSession}
+                onQuickStarter={(prompt) =>
+                  void handleSendPrompt({
+                    text: prompt,
+                    attachmentBlobIds: [],
+                    effort: activeComposerEffort(),
+                  })
+                }
               />
             }
           >
@@ -2441,7 +2504,7 @@ export function DesktopWorkbenchApp() {
                 }
               }}
               onOpenFileRef={(refPath) =>
-                openLiveCodeModal(refPath.replace(/:L\d+(?:-L?\d+)?$/i, ""), "source", null)
+                openLiveCodeModalFromRef(refPath, "source", null)
               }
               onDraftTextChange={(nextText) =>
                 store.setDraftText(nextText, activeComposerScopeKey())
@@ -2487,6 +2550,7 @@ export function DesktopWorkbenchApp() {
                 }
               }}
               onOpenHarnessSettings={() => openSettingsAt("harnesses")}
+              onEffortChange={(effort) => setActiveComposerEffort(effort)}
               onRegisterFocusHandle={(handle) => {
                 composerFocusHandle = handle;
               }}
@@ -2693,6 +2757,7 @@ export function DesktopWorkbenchApp() {
             loadBlobText={loadBlobText}
             files={workspaceFiles()}
             initialPath={codeModalPath()}
+            initialLineRange={codeModalLineRange()}
             initialViewMode={codeModalViewMode()}
             snapshotBundle={codeModalSnapshot()}
             returnToSubagentId={returnToSubagentId()}

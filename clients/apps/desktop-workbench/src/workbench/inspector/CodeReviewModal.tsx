@@ -68,6 +68,7 @@ export interface CodeReviewModalProps {
   readonly loadBlobText: BlobTextLoader;
   readonly files: readonly WorkspaceFileEntryWire[];
   readonly initialPath: string | null;
+  readonly initialLineRange?: { readonly start: number; readonly end: number } | null | undefined;
   readonly initialViewMode?: CodeReviewViewMode | undefined;
   readonly snapshotBundle?: CodeReviewSnapshotBundle | null | undefined;
   readonly returnToSubagentId?: string | null | undefined;
@@ -245,6 +246,7 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
   let searchInputRef: HTMLInputElement | undefined;
   let loadSeq = 0;
   let activeAbort: AbortController | null = null;
+  let appliedInitialRangeKey = "";
 
   const isSnapshot = createMemo(() => Boolean(props.snapshotBundle));
 
@@ -277,8 +279,10 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
     if (!props.open) {
       activeAbort?.abort();
       activeAbort = null;
+      appliedInitialRangeKey = "";
       return;
     }
+    appliedInitialRangeKey = "";
     const targetPath =
       props.initialPath ?? untrack(() => sourceFiles()[0]?.path ?? null);
     setActivePath(targetPath);
@@ -373,6 +377,31 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
       return snap.docsByPath[path] ?? null;
     }
     return liveDoc();
+  });
+
+  // 当通过 @path:Lstart-Lend 芯片跳转打开且源码加载就绪时，自动高亮并滚动到目标行号区间。
+  createEffect(() => {
+    if (!props.open) return;
+    const range = props.initialLineRange;
+    const targetPath = props.initialPath;
+    const doc = currentDoc();
+    if (!range || !targetPath || activePath() !== targetPath || !doc || doc.lines.length === 0) {
+      return;
+    }
+    const key = `${targetPath}:${range.start}-${range.end}`;
+    if (appliedInitialRangeKey === key) {
+      return;
+    }
+    appliedInitialRangeKey = key;
+    const maxLine = doc.lines[doc.lines.length - 1]?.lineNumber ?? doc.lines.length;
+    const start = Math.max(1, Math.min(range.start, maxLine));
+    const end = Math.max(start, Math.min(range.end, maxLine));
+    setSelectionAnchor(start);
+    setSelectionRange({ start, end });
+    queueMicrotask(() => {
+      const target = codeScrollRef?.querySelector(`[data-line-number="${start}"]`);
+      target?.scrollIntoView?.({ block: "center", behavior: "auto" });
+    });
   });
 
   const handleCloseOrReturn = () => {

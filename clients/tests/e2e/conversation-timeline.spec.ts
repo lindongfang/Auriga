@@ -59,6 +59,24 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await expect(page.getByTestId("timeline-view")).toBeVisible();
     await expect(page.locator("select")).toHaveCount(0);
 
+    // 0. 宽屏居中阅读列宽（<= 780px）与非对称气泡：用户 @引用芯片可点击、助手显示规范驱动名 Codex
+    const tlMetrics = await page.getByTestId("timeline-view").evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return { width: rect.width };
+    });
+    expect(tlMetrics.width).toBeLessThanOrEqual(781);
+
+    const userRefChip = page.getByTestId("user-ref-chip-preview-user-turn2-0");
+    await expect(userRefChip).toBeVisible();
+    await expect(userRefChip).toContainText("@src/app.ts:L12-L21");
+    await userRefChip.click();
+    await expect(page.getByTestId("conv-preview-action-note")).toContainText(
+      "已点击文件引用芯片：src/app.ts:L12-L21",
+    );
+    await expect(
+      page.getByTestId("message-driver-preview-asst-streaming-code"),
+    ).toHaveText("Codex");
+
     // 1. 零 innerHTML Markdown 词法着色、危险链接降级与流式未闭合代码块一键复制
     const xssEval = await page.evaluate(() => (window as unknown as { __aurigaXss?: number }).__aurigaXss);
     expect(xssEval).toBeUndefined();
@@ -94,17 +112,22 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await richCard.getByTestId("md-copy-code-btn").first().click();
     await expect(page.getByTestId("conv-preview-action-note")).toContainText("已复制代码块");
 
-    // 2. 顶栏工作区拓扑 Popover、4 档密度切换与 LIFO Escape 焦点栈
+    // 2. 顶栏工作区拓扑 Popover（含复制路径）、4 档密度高亮与 LIFO Escape 焦点栈
     await page.getByTestId("conv-topology-trigger").click();
     await expect(page.getByTestId("conv-topology-popover")).toBeVisible();
+    await page.getByTestId("conv-topology-copy-path-btn").click();
+    await expect(page.getByTestId("conv-topology-copy-path-btn")).toContainText("已复制路径");
+    await expect(page.getByTestId("conv-preview-action-note")).toContainText("已复制路径");
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("conv-topology-popover")).toHaveCount(0);
 
-    // 切换 4 档密度：standard -> compact -> zen -> expanded -> all
+    // 切换 4 档密度：all -> compact (高亮) -> zen -> expanded -> all (取消高亮)
+    await expect(page.getByTestId("conv-display-mode-trigger")).toHaveAttribute("data-active", "false");
     await page.getByTestId("conv-display-mode-trigger").click();
     await expect(page.getByTestId("conv-display-mode-popover")).toBeVisible();
     await page.getByTestId("conv-mode-option-compact").click();
     await expect(page.getByTestId("conversation-canvas")).toHaveAttribute("data-display-mode", "compact");
+    await expect(page.getByTestId("conv-display-mode-trigger")).toHaveAttribute("data-active", "true");
     const workFoldToggle = page.locator('[data-testid^="work-fold-toggle-"]').first();
     await expect(workFoldToggle).toBeVisible();
     await workFoldToggle.click();
@@ -128,6 +151,7 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
 
     await page.getByTestId("conv-display-mode-trigger").click();
     await page.getByTestId("conv-mode-option-all").click();
+    await expect(page.getByTestId("conv-display-mode-trigger")).toHaveAttribute("data-active", "false");
     await expect(page.getByTestId("plan-checklist-card-alpha-plan-1")).toBeVisible();
 
     // 3. 196px 工具输出封顶、auriga-blob 按需拉取、只读 PlanChecklistCard、FileChangesCard 与气泡操作
