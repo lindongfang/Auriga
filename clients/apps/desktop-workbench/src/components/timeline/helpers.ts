@@ -263,7 +263,6 @@ export function createApprovalSubmitGuard(): ApprovalSubmitGuard {
   };
 }
 
-<<<<<<< HEAD
 /** 将内部驱动标识格式化为面向用户展示的标准驱动名称。 */
 export function formatCanonicalHarnessName(
   providerId: string | null | undefined,

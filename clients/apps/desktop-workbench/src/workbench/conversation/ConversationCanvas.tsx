@@ -412,7 +412,6 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
             }
           >
             {(tl) => (
-<<<<<<< HEAD
               <Show
                 when={tl().mainItems.length > 0 || !props.session}
                 fallback={
