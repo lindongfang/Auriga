@@ -349,10 +349,53 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("conversation-canvas")).toBeVisible();
     await expect(page.getByTestId("inspector-panel")).toBeVisible();
 
-    // 2.3 新建会话（含 Worktree 开关）+ 重命名 + 异构 Fork + 归档（默认 cleanupWorktree=false）+ 硬删除
+    // 2.3 本机与远程节点受控目录浏览弹窗 + 新建会话（含 Worktree 开关）+ 重命名 + 异构 Fork + 归档（默认 cleanupWorktree=false）+ 硬删除
     await page.getByTestId("sidebar-header-new-session").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
     await page.getByTestId("new-session-title-input").fill("I01 Worktree Test");
+
+    // 2.3a 本机节点浏览目录：校验主目录、盘符入口、进入子目录、Git 仓库徽章与 Esc 仅关闭目录弹窗
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await expect(page.getByTestId("dir-browser-root-0")).toBeVisible();
+    await expect(page.getByTestId("dir-browser-home-btn")).toBeVisible();
+    await page.getByTestId("dir-browser-home-btn").click();
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText("C:/Users/mock");
+    await page.getByTestId("dir-browser-enter-0").click(); // 进入 projects
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText("C:/Users/mock/projects");
+    await expect(page.getByTestId("dir-browser-git-badge-0")).toContainText("Git");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-title-input")).toHaveValue("I01 Worktree Test");
+
+    // 重新打开目录浏览：切换至 D:/ 并选择 D:/Workspace/Auriga
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await page.getByTestId("dir-browser-root-1").click();
+    await page.getByTestId("dir-browser-enter-0").click(); // D:/Workspace
+    await page.getByTestId("dir-browser-pick-0").click(); // 选中 D:/Workspace/Auriga
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue("D:/Workspace/Auriga");
+
+    // 2.3b 切换至远程节点 remote-gpu-1 同样可使用受控目录浏览弹窗
+    await page.getByTestId("new-session-node-remote-gpu-1").click();
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await expect(page.getByTestId("dir-browser-node-badge")).toContainText("GPU 算力节点");
+    await page.getByTestId("dir-browser-home-btn").click();
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText("/home/remote-dev");
+    await page.getByTestId("dir-browser-enter-0").click(); // /home/remote-dev/projects
+    await expect(page.getByTestId("dir-browser-git-badge-0")).toContainText("Git");
+    await page.getByTestId("dir-browser-enter-0").click(); // /home/remote-dev/projects/Auriga-Remote
+    await page.getByTestId("dir-browser-confirm").click();
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue(
+      "/home/remote-dev/projects/Auriga-Remote",
+    );
+
+    // 切回本机节点并提交 I01 Worktree Test 会话
+    await page.getByTestId("new-session-node-auriga-preview").click();
     await page.getByTestId("new-session-dir-input").fill("D:/Workspace/Auriga");
     await page.getByTestId("new-session-worktree-switch").click();
     await page.getByTestId("new-session-branch-input").fill("feat/i01-e2e-wt");

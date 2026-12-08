@@ -1,11 +1,15 @@
 /**
  * 新建项目会话受控弹窗（基于 `@kobalte/core/dialog` + `switch` + `select`）：
- * - 手动输入工作区路径 + 常用工作区预设芯片（严禁宿主机任意目录遍历）；
+ * - 支持手动输入（含 `~/` 前缀展开）、常用预设芯片以及本机/远程统一的受控目录浏览弹窗；
  * - 支持独立 Git Worktree 隔离开关与基线分支选择；
  * - 离线节点强拦截提交并提供「前往环境设置」快捷跳转回调。
  */
 
-import type { HarnessCapabilities, HarnessPermissionModeWire } from "@auriga/contract-client";
+import type {
+  HarnessCapabilities,
+  HarnessPermissionModeWire,
+  HostListDirectoriesResult,
+} from "@auriga/contract-client";
 import { Dialog } from "@kobalte/core/dialog";
 import { Select } from "@kobalte/core/select";
 import { Switch } from "@kobalte/core/switch";
@@ -21,6 +25,7 @@ import {
   formatCanonicalHarnessName,
 } from "../sidebar/sidebar-model.js";
 import type { WorkbenchNodeEntry } from "../workbench-store.js";
+import { DirectoryBrowserModal } from "./DirectoryBrowserModal.js";
 import { collectWorkspacePresetsForNode } from "./session-modals-model.js";
 
 export interface NewSessionSubmitParams {
@@ -47,6 +52,9 @@ export interface NewSessionModalProps {
   readonly busy?: boolean | undefined;
   readonly onClose: () => void;
   readonly onOpenEnvironmentSettings: (nodeId: string) => void;
+  readonly onListDirectories?:
+    | ((nodeId: string, path: string | null) => Promise<HostListDirectoriesResult>)
+    | undefined;
   readonly onSubmit: (params: NewSessionSubmitParams) => void | Promise<void>;
 }
 
@@ -63,6 +71,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
   const [baseBranch, setBaseBranch] = createSignal("main");
   const [newBranch, setNewBranch] = createSignal("");
   const [validationError, setValidationError] = createSignal<string | null>(null);
+  const [dirBrowserOpen, setDirBrowserOpen] = createSignal(false);
 
   const orderedNodes = createMemo(() => {
     const out: WorkbenchNodeEntry[] = [];
@@ -108,13 +117,14 @@ export function NewSessionModal(props: NewSessionModalProps) {
           setBaseBranch("main");
           setNewBranch("");
           setValidationError(null);
+          setDirBrowserOpen(false);
         });
       },
     ),
   );
 
   useEscapeHandler(() =>
-    props.open && !props.busy
+    props.open && !props.busy && !dirBrowserOpen()
       ? {
           id: "modal-new-session",
           tier: "modal",
@@ -219,14 +229,15 @@ export function NewSessionModal(props: NewSessionModalProps) {
   };
 
   return (
-    <Dialog
-      open={props.open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen && !props.busy) {
-          props.onClose();
-        }
-      }}
-    >
+    <>
+      <Dialog
+        open={props.open}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !props.busy && !dirBrowserOpen()) {
+            props.onClose();
+          }
+        }}
+      >
       <Dialog.Portal>
         <Dialog.Overlay class="aw-modal-overlay" />
         <div class="aw-modal-positioner">
@@ -283,6 +294,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
                             data-testid={`new-session-node-${node.nodeId}`}
                             onClick={() => {
                               setSelectedNodeId(node.nodeId);
+                              setDirBrowserOpen(false);
                               setValidationError(null);
                             }}
                           >
@@ -337,18 +349,30 @@ export function NewSessionModal(props: NewSessionModalProps) {
                     <label class="aw-modal-label" for="new-session-dir-input">
                       项目工作区路径
                     </label>
-                    <span class="aw-modal-hint">仅支持手动输入或预设（禁止任意目录遍历）</span>
+                    <span class="aw-modal-hint">支持浏览宿主机目录、手动输入（支持 ~/）或选择预设</span>
                   </div>
-                  <input
-                    id="new-session-dir-input"
-                    type="text"
-                    class="aw-modal-input is-mono"
-                    data-testid="new-session-dir-input"
-                    value={workspacePath()}
-                    placeholder="输入目标宿主机目录，例如 ~/projects/Auriga"
-                    disabled={props.busy}
-                    onInput={(e) => setWorkspacePath(e.currentTarget.value)}
-                  />
+                  <div class="aw-modal-input-row">
+                    <input
+                      id="new-session-dir-input"
+                      type="text"
+                      class="aw-modal-input is-mono"
+                      data-testid="new-session-dir-input"
+                      value={workspacePath()}
+                      placeholder="输入目标宿主机目录，例如 ~/projects/Auriga"
+                      disabled={props.busy}
+                      onInput={(e) => setWorkspacePath(e.currentTarget.value)}
+                    />
+                    <button
+                      type="button"
+                      class="aw-modal-btn aw-modal-browse-btn"
+                      data-testid="new-session-browse-dir-btn"
+                      disabled={Boolean(props.busy) || !isNodeOnline() || !props.onListDirectories}
+                      onClick={() => setDirBrowserOpen(true)}
+                    >
+                      <Icon name="folder-open" size={13} />
+                      <span>浏览文件夹</span>
+                    </button>
+                  </div>
                   <Show when={presetsForSelectedNode().length > 0}>
                     <div class="aw-modal-chips">
                       <For each={presetsForSelectedNode()}>
@@ -634,5 +658,29 @@ export function NewSessionModal(props: NewSessionModalProps) {
         </div>
       </Dialog.Portal>
     </Dialog>
+
+    <Show when={props.onListDirectories && selectedNode()}>
+      {(node) => (
+        <DirectoryBrowserModal
+          open={props.open && dirBrowserOpen()}
+          nodeLabel={node().label}
+          nodeKind={node().kind}
+          initialPath={workspacePath().trim() || null}
+          onListDirectories={(targetPath) => {
+            const listFn = props.onListDirectories;
+            if (!listFn) {
+              return Promise.reject(new Error("当前环境未装配目录浏览能力"));
+            }
+            return listFn(node().nodeId, targetPath);
+          }}
+          onSelectDirectory={(pickedPath) => {
+            setWorkspacePath(pickedPath);
+            setValidationError(null);
+          }}
+          onClose={() => setDirBrowserOpen(false)}
+        />
+      )}
+    </Show>
+  </>
   );
 }

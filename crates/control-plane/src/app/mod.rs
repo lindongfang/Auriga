@@ -18,21 +18,22 @@ use auriga_contract::{
     ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
     ExternalSessionsListParams, ExternalSessionsListResult, HarnessCapabilities,
     HarnessConfigListResult, HarnessConfigUpdateParams, HarnessRuntimeConfigItem,
-    HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary, HostStatusSnapshot,
-    KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
-    PairingRequestDecideParams, PairingRequestDecidedResult, PairingRequestsListResult,
-    PushTargetRegisterParams, PushTargetRegisteredResult, PushTargetUnregisteredResult,
-    RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
-    RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams, SessionArchivedResult,
-    SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams, SessionCreatedResult,
-    SessionDeleteHardParams, SessionDeletedResult, SessionForkParams, SessionForkedResult,
-    SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams, SessionListResult,
-    SessionPromptAcceptedResult, SessionPromptParams, SessionRenameParams, SessionRevertParams,
-    SessionRevertedResult, SessionReviewParams, SessionReviewStartedResult, SessionSteerParams,
-    SessionSteeredResult, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
-    StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
-    TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic, WorkspaceFilesListParams,
-    WorkspaceFilesListResult, WorkspaceReadFileParams, WorkspaceReadFileResult,
+    HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary, HostListDirectoriesParams,
+    HostListDirectoriesResult, HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION,
+    PROTOCOL_VERSION, PairedDeviceSummary, PairingRequestDecideParams, PairingRequestDecidedResult,
+    PairingRequestsListResult, PushTargetRegisterParams, PushTargetRegisteredResult,
+    PushTargetUnregisteredResult, RemoteEnableParams, RemoteGatewayStatusResult,
+    RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams,
+    SessionArchivedResult, SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams,
+    SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult, SessionForkParams,
+    SessionForkedResult, SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams,
+    SessionListResult, SessionPromptAcceptedResult, SessionPromptParams, SessionRenameParams,
+    SessionRevertParams, SessionRevertedResult, SessionReviewParams, SessionReviewStartedResult,
+    SessionSteerParams, SessionSteeredResult, SessionSubagentsListParams,
+    SessionSubagentsListResult, SessionSummary, StorageCompactColdParams, StorageCompactColdResult,
+    StorageStatsResult, StreamResumeCursor, TimelineGeneration, TurnPageDirectionWire, WatchState,
+    WatchTopic, WorkspaceFilesListParams, WorkspaceFilesListResult, WorkspaceReadFileParams,
+    WorkspaceReadFileResult,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -70,7 +71,8 @@ use crate::ports::snapshot::{
     SnapshotWriteSink, StorageMaintenancePort,
 };
 use crate::ports::workspace::{
-    NoopWorkspaceFsPort, WorkspaceFilesListRequest, WorkspaceFsPort, WorkspaceReadFileRequest,
+    HostDirectoriesListRequest, NoopWorkspaceFsPort, WorkspaceFilesListRequest, WorkspaceFsPort,
+    WorkspaceReadFileRequest,
 };
 use crate::ports::worktree::{UnsupportedWorktreePort, WorktreePort};
 
@@ -414,7 +416,8 @@ impl ControlPlaneApp {
             | CommandPayload::SessionReview(_)
             | CommandPayload::ApprovalDecide(_)
             | CommandPayload::ElicitationRespond(_)
-            | CommandPayload::BlobLeaseRelease(_) => {
+            | CommandPayload::BlobLeaseRelease(_)
+            | CommandPayload::HostListDirectories(_) => {
                 self.dispatch_session_write_command(grant, command).await
             }
             CommandPayload::PushTargetRegister(params) => map_outcome(
@@ -448,6 +451,7 @@ impl ControlPlaneApp {
                 CommandPayload::ApprovalDecide(_) => "当前连接范围无权限审批裁决资格",
                 CommandPayload::ElicitationRespond(_) => "当前连接范围无结构化提问回答权限",
                 CommandPayload::BlobLeaseRelease(_) => "当前连接范围无附件租约释放权限",
+                CommandPayload::HostListDirectories(_) => "当前连接范围无宿主机目录浏览权限",
                 _ => "当前连接范围无会话写入权限",
             };
             return unauthorized_outcome(msg);
@@ -512,6 +516,11 @@ impl ControlPlaneApp {
                 self.release_ephemeral_blob(grant, write, params).await,
                 CommandResponse::BlobLeaseRelease,
                 "释放临时附件租约失败",
+            ),
+            CommandPayload::HostListDirectories(params) => map_outcome(
+                self.host_list_directories(write, params).await,
+                CommandResponse::HostListDirectories,
+                "浏览宿主机目录失败",
             ),
             _ => unreachable!("仅会话写入与审批/租约指令应分发到此路由"),
         }
@@ -1670,6 +1679,25 @@ impl ControlPlaneApp {
         };
         let workspace_fs = Arc::clone(&self.workspace_fs);
         spawn_blocking(move || workspace_fs.read_file(&req))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
+
+    /// 受控只读浏览宿主机直接子目录列表（仅限持有 [`SessionWriteToken`] 的 `LocalOwner` / `RemoteClient`）。
+    ///
+    /// # Errors
+    ///
+    /// 路径非法、不存在或不可读返回 [`ContractErrorCategory::InvalidRequest`]，
+    /// 未装配工作区适配器返回 [`ContractErrorCategory::CapabilityUnsupported`]，
+    /// 底层线程执行异常返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub async fn host_list_directories(
+        &self,
+        _write: &SessionWriteToken,
+        params: HostListDirectoriesParams,
+    ) -> Result<HostListDirectoriesResult, ContractErrorCategory> {
+        let req = HostDirectoriesListRequest { path: params.path };
+        let workspace_fs = Arc::clone(&self.workspace_fs);
+        spawn_blocking(move || workspace_fs.list_directories(&req))
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }

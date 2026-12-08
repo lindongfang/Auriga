@@ -1363,6 +1363,14 @@ export function DesktopWorkbenchApp() {
     }
   };
 
+  const handleListDirectories = async (nodeId: string, path: string | null) => {
+    const t = getTransportForNode(nodeId);
+    if (!t) {
+      throw new Error("当前节点未在线或传输通道尚未就绪");
+    }
+    return t.sendCommand(nextRequestId(), "host_list_directories", { path });
+  };
+
   const handleNewSessionSubmit = async (params: NewSessionSubmitParams) => {
     const t = getTransportForNode(params.nodeId);
     if (!t) return;
@@ -2649,6 +2657,7 @@ export function DesktopWorkbenchApp() {
               setNewModalState({ open: false, initialNodeId: null, initialDir: null });
               openSettingsAt("environments");
             }}
+            onListDirectories={handleListDirectories}
             onSubmit={handleNewSessionSubmit}
           />
 

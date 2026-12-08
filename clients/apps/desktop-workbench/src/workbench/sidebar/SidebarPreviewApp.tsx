@@ -761,6 +761,9 @@ export function SidebarPreviewApp() {
               setSettingsOpenCount((c) => c + 1);
               setActionMessage(`前往环境设置：${nodeId}`);
             }}
+            onListDirectories={(_nodeId, path) =>
+              mock.transport.sendCommand(nextReqId(), "host_list_directories", { path })
+            }
             onSubmit={(params) => {
               void handleNewSessionSubmit(params);
             }}

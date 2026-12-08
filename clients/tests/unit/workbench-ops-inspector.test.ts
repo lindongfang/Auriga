@@ -23,8 +23,14 @@ import {
   validateDoctorRedaction,
   type StoragePort,
 } from "../../apps/desktop-workbench/src/workbench/ops-helpers.js";
+import {
+  buildDirectoryBreadcrumbs,
+  filterDirectoryEntries,
+  normalizeDirectoryErrorMessage,
+} from "../../apps/desktop-workbench/src/workbench/modals/directory-browser-model.js";
 import { createMockWorkbenchTransport } from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
 import { createDesktopBridgePort } from "../../apps/desktop-workbench/src/workbench/platform-port.js";
+import { ContractCommandError } from "@auriga/contract-client";
 
 function makeHello() {
   return {
@@ -67,8 +73,9 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     expect(summary.fieldCount).toBe(7);
   });
 
-  it("ops-helpers 支持工作区预设持久化、去重与无 storage 优雅降级", () => {
-    expect(loadWorkspacePresets(null)).toEqual(DEFAULT_WORKSPACE_PRESETS);
+  it("ops-helpers 清理硬编码假路径并支持工作区预设持久化、去重与无 storage 优雅降级", () => {
+    expect(DEFAULT_WORKSPACE_PRESETS).toEqual([]);
+    expect(loadWorkspacePresets(null)).toEqual([]);
 
     const backing = new Map<string, string>();
     const memStorage: StoragePort = {
@@ -79,7 +86,7 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     };
     const added = addWorkspacePreset(DEFAULT_WORKSPACE_PRESETS, {
       label: "Custom Repo",
-      workspacePath: "D:/Workspace/Custom",
+      workspacePath: "~/projects/Custom",
       harnessId: "codex",
     });
     expect(added.ok).toBe(true);
@@ -89,13 +96,13 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
       expect(loadWorkspacePresets(memStorage)).toEqual(added.presets);
 
       const dup = addWorkspacePreset(added.presets, {
-        workspacePath: "D:\\Workspace\\Custom\\",
+        workspacePath: "~/projects/Custom/",
         harnessId: "CODEX",
       });
       expect(dup.ok).toBe(false);
 
       const removed = removeWorkspacePreset(added.presets, added.added.id);
-      expect(removed).toEqual(DEFAULT_WORKSPACE_PRESETS);
+      expect(removed).toEqual([]);
     }
 
     const throwingStorage: StoragePort = {
@@ -104,7 +111,7 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
         throw new Error("quota exceeded");
       },
     };
-    expect(loadWorkspacePresets(throwingStorage)).toEqual(DEFAULT_WORKSPACE_PRESETS);
+    expect(loadWorkspacePresets(throwingStorage)).toEqual([]);
     expect(saveWorkspacePresets(throwingStorage, DEFAULT_WORKSPACE_PRESETS)).toBe(false);
   });
 
@@ -379,5 +386,76 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
       "queued-second-prompt",
     ]);
     unsub();
+  });
+
+  it("directory-browser-model 正确解析 Windows/UNC/POSIX 面包屑、过滤列表与脱敏错误", () => {
+    expect(buildDirectoryBreadcrumbs("")).toEqual([]);
+    expect(buildDirectoryBreadcrumbs("C:\\Users\\jack\\Projects")).toEqual([
+      { label: "C:", path: "C:\\" },
+      { label: "Users", path: "C:\\Users" },
+      { label: "jack", path: "C:\\Users\\jack" },
+      { label: "Projects", path: "C:\\Users\\jack\\Projects" },
+    ]);
+    expect(buildDirectoryBreadcrumbs("D:/Workspace/Auriga")).toEqual([
+      { label: "D:", path: "D:/" },
+      { label: "Workspace", path: "D:/Workspace" },
+      { label: "Auriga", path: "D:/Workspace/Auriga" },
+    ]);
+    expect(buildDirectoryBreadcrumbs("\\\\server\\share\\repos")).toEqual([
+      { label: "\\\\server\\share", path: "\\\\server\\share" },
+      { label: "repos", path: "\\\\server\\share\\repos" },
+    ]);
+    expect(buildDirectoryBreadcrumbs("/home/alice/work")).toEqual([
+      { label: "/", path: "/" },
+      { label: "home", path: "/home" },
+      { label: "alice", path: "/home/alice" },
+      { label: "work", path: "/home/alice/work" },
+    ]);
+
+    const filtered = filterDirectoryEntries(
+      [
+        { name: "Auriga", path: "/a", isGitRepo: true },
+        { name: "Docs", path: "/d", isGitRepo: false },
+      ],
+      "aur",
+    );
+    expect(filtered).toEqual([{ name: "Auriga", path: "/a", isGitRepo: true }]);
+
+    expect(
+      normalizeDirectoryErrorMessage(
+        new ContractCommandError("unauthorized", "req-1", "host_list_directories", "denied"),
+      ),
+    ).toContain("无权浏览");
+    expect(
+      normalizeDirectoryErrorMessage(
+        new ContractCommandError("invalid_request", "req-2", "host_list_directories", "missing"),
+      ),
+    ).toContain("不存在");
+  });
+
+  it("mock-transport 放行 local_owner/remote_client 目录浏览并拒绝 remote_notifier", async () => {
+    const ownerMock = createMockWorkbenchTransport("local_owner");
+    await ownerMock.transport.handshake(makeHello());
+
+    const homeRes = await ownerMock.transport.sendCommand("dir-1", "host_list_directories", {
+      path: null,
+    });
+    expect(homeRes.currentPath).toBe("C:/Users/mock");
+    expect(homeRes.roots).toEqual(["C:/", "D:/"]);
+
+    const tildeRes = await ownerMock.transport.sendCommand("dir-2", "host_list_directories", {
+      path: "~/projects",
+    });
+    expect(tildeRes.currentPath).toBe("C:/Users/mock/projects");
+    expect(tildeRes.entries.find((e) => e.name === "Auriga")?.isGitRepo).toBe(true);
+
+    const notifierMock = createMockWorkbenchTransport("remote_notifier");
+    await notifierMock.transport.handshake({
+      ...makeHello(),
+      clientKind: "remote_notifier_relay",
+    });
+    await expect(
+      notifierMock.transport.sendCommand("dir-denied", "host_list_directories", { path: null }),
+    ).rejects.toMatchObject({ category: "unauthorized" });
   });
 });

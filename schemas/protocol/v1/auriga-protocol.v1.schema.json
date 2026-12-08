@@ -624,6 +624,23 @@
           "type": "object"
         },
         {
+          "description": "受控只读浏览宿主机直接子目录列表与 `.git` 标记（零文件内容读取、零进程拉起，需会话写权限）。",
+          "properties": {
+            "action": {
+              "const": "host_list_directories",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/HostListDirectoriesParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
           "description": "只读分页查询展示快照库的主/子会话历史时间线（零进程拉起）。",
           "properties": {
             "action": {
@@ -1317,6 +1334,23 @@
             },
             "data": {
               "$ref": "#/$defs/WorkspaceReadFileResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`host_list_directories` 受控宿主机目录浏览响应。",
+          "properties": {
+            "action": {
+              "const": "host_list_directories",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HostListDirectoriesResult"
             }
           },
           "required": [
@@ -2988,6 +3022,29 @@
       ],
       "type": "object"
     },
+    "HostDirectoryEntryWire": {
+      "description": "`host_list_directories` 响应中的单条直接子目录信息（自定义 `Debug` 隐匿名称与路径）。",
+      "properties": {
+        "isGitRepo": {
+          "description": "该子目录根下是否存在 `.git` 标记（仅探测元数据，不读取任何文件内容）。",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "子目录显示名称。",
+          "type": "string"
+        },
+        "path": {
+          "description": "子目录规范绝对路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "isGitRepo"
+      ],
+      "type": "object"
+    },
     "HostDoctorSummary": {
       "description": "`host_doctor` 返回的脱敏环境诊断概要。",
       "properties": {
@@ -3052,6 +3109,69 @@
         "dataDirOk",
         "pathEntriesCount",
         "keyringAvailable"
+      ],
+      "type": "object"
+    },
+    "HostListDirectoriesParams": {
+      "description": "`host_list_directories` 受控目录浏览查询参数（自定义 `Debug` 隐匿 `path`）。",
+      "properties": {
+        "path": {
+          "description": "待浏览的宿主机目录绝对路径或 `~` 前缀路径（省略或为空时返回宿主默认起始目录）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HostListDirectoriesResult": {
+      "description": "`host_list_directories` 受控目录浏览响应载荷（自定义 `Debug` 仅统计数量与标记，隐匿全部路径）。",
+      "properties": {
+        "currentPath": {
+          "description": "当前所在宿主机目录规范绝对路径。",
+          "type": "string"
+        },
+        "entries": {
+          "description": "当前目录下的直接子目录列表（绝不含普通文件）。",
+          "items": {
+            "$ref": "#/$defs/HostDirectoryEntryWire"
+          },
+          "type": "array"
+        },
+        "homePath": {
+          "default": null,
+          "description": "宿主当前用户主目录规范绝对路径（无法解析时为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parentPath": {
+          "default": null,
+          "description": "可选上级父目录规范绝对路径（位于文件系统根目录时为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roots": {
+          "default": [],
+          "description": "宿主可用根目录入口列表（Windows 为盘符根目录，Unix 为 `[\"/\"]`）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "default": false,
+          "description": "是否因条目或控制帧预算限制而截断。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "currentPath",
+        "entries"
       ],
       "type": "object"
     },

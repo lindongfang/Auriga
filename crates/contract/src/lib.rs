@@ -1516,6 +1516,83 @@ pub struct WorkspaceReadFileResult {
     pub base_byte_len: Option<u64>,
 }
 
+/// `host_list_directories` 受控目录浏览查询参数（自定义 `Debug` 隐匿 `path`）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HostListDirectoriesParams {
+    /// 待浏览的宿主机目录绝对路径或 `~` 前缀路径（省略或为空时返回宿主默认起始目录）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl fmt::Debug for HostListDirectoriesParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostListDirectoriesParams")
+            .field("path", &self.path.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+/// `host_list_directories` 响应中的单条直接子目录信息（自定义 `Debug` 隐匿名称与路径）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HostDirectoryEntryWire {
+    /// 子目录显示名称。
+    pub name: String,
+    /// 子目录规范绝对路径。
+    pub path: String,
+    /// 该子目录根下是否存在 `.git` 标记（仅探测元数据，不读取任何文件内容）。
+    pub is_git_repo: bool,
+}
+
+impl fmt::Debug for HostDirectoryEntryWire {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostDirectoryEntryWire")
+            .field("name", &"[REDACTED]")
+            .field("path", &"[REDACTED]")
+            .field("is_git_repo", &self.is_git_repo)
+            .finish()
+    }
+}
+
+/// `host_list_directories` 受控目录浏览响应载荷（自定义 `Debug` 仅统计数量与标记，隐匿全部路径）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HostListDirectoriesResult {
+    /// 当前所在宿主机目录规范绝对路径。
+    pub current_path: String,
+    /// 可选上级父目录规范绝对路径（位于文件系统根目录时为 `None`）。
+    #[serde(default)]
+    pub parent_path: Option<String>,
+    /// 宿主当前用户主目录规范绝对路径（无法解析时为 `None`）。
+    #[serde(default)]
+    pub home_path: Option<String>,
+    /// 宿主可用根目录入口列表（Windows 为盘符根目录，Unix 为 `["/"]`）。
+    #[serde(default)]
+    pub roots: Vec<String>,
+    /// 当前目录下的直接子目录列表（绝不含普通文件）。
+    pub entries: Vec<HostDirectoryEntryWire>,
+    /// 是否因条目或控制帧预算限制而截断。
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+impl fmt::Debug for HostListDirectoriesResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostListDirectoriesResult")
+            .field("has_current_path", &(!self.current_path.is_empty()))
+            .field("has_parent_path", &self.parent_path.is_some())
+            .field("has_home_path", &self.home_path.is_some())
+            .field("roots_len", &self.roots.len())
+            .field("entries_len", &self.entries.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
 impl fmt::Debug for WorkspaceReadFileResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WorkspaceReadFileResult")
@@ -2112,6 +2189,8 @@ pub enum CommandPayload {
     WorkspaceFilesList(WorkspaceFilesListParams),
     /// 只读读取会话关联工作区文件源码（`<= 128 KiB` 内联，`<= 512 KiB` 转只读 Blob 旁路，零进程拉起）。
     WorkspaceReadFile(WorkspaceReadFileParams),
+    /// 受控只读浏览宿主机直接子目录列表与 `.git` 标记（零文件内容读取、零进程拉起，需会话写权限）。
+    HostListDirectories(HostListDirectoriesParams),
     /// 只读分页查询展示快照库的主/子会话历史时间线（零进程拉起）。
     SessionHistoryPage(SessionHistoryPageParams),
     /// 只读查询目标主会话（或嵌套子会话）的子 Agent 委派侧表索引（零进程拉起）。
@@ -2747,6 +2826,8 @@ pub enum CommandResponse {
     WorkspaceFilesList(WorkspaceFilesListResult),
     /// `workspace_read_file` 只读工作区文件源码混合响应。
     WorkspaceReadFile(WorkspaceReadFileResult),
+    /// `host_list_directories` 受控宿主机目录浏览响应。
+    HostListDirectories(HostListDirectoriesResult),
     /// `session_history_page` 只读历史分页响应。
     SessionHistoryPage(SessionHistoryPageResult),
     /// `session_subagents_list` 只读子 Agent 侧表响应。
@@ -6318,6 +6399,58 @@ mod tests {
         let future_change: WorkspaceFileChangeKind =
             serde_json::from_str(r#""future_change_kind""#).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(future_change, WorkspaceFileChangeKind::Unknown);
+
+        // host_list_directories 请求/响应往返序列化与 Debug 全路径脱敏验证
+        let dir_req_empty: CommandPayload =
+            serde_json::from_str(r#"{"action":"host_list_directories","payload":{}}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            dir_req_empty,
+            CommandPayload::HostListDirectories(HostListDirectoriesParams { path: None })
+        );
+        let dir_req_tilde = HostListDirectoriesParams {
+            path: Some("~/secret_workspace_SENTINEL".to_owned()),
+        };
+        let dir_req_dbg = format!("{dir_req_tilde:?}");
+        assert!(!dir_req_dbg.contains("secret_workspace_SENTINEL"));
+        assert!(dir_req_dbg.contains("[REDACTED]"));
+
+        let dir_res = HostListDirectoriesResult {
+            current_path: "/home/secret_user_SENTINEL/projects".to_owned(),
+            parent_path: Some("/home/secret_user_SENTINEL".to_owned()),
+            home_path: Some("/home/secret_user_SENTINEL".to_owned()),
+            roots: vec!["/".to_owned()],
+            entries: vec![HostDirectoryEntryWire {
+                name: "secret_repo_SENTINEL".to_owned(),
+                path: "/home/secret_user_SENTINEL/projects/secret_repo_SENTINEL".to_owned(),
+                is_git_repo: true,
+            }],
+            truncated: false,
+        };
+        let dir_res_debug = format!("{dir_res:?}");
+        assert!(!dir_res_debug.contains("secret_user_SENTINEL"));
+        assert!(!dir_res_debug.contains("secret_repo_SENTINEL"));
+        assert!(dir_res_debug.contains("entries_len: 1"));
+
+        let req_frame = ClientFrame::Command {
+            request_id: "req-host-dirs".to_owned(),
+            command: CommandPayload::HostListDirectories(dir_req_tilde),
+        };
+        let req_bytes = crate::codec::encode_frame_bytes(&req_frame).unwrap_or_default();
+        let req_dec: ClientFrame = crate::codec::read_frame(&mut std::io::Cursor::new(req_bytes))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(req_dec, req_frame);
+
+        let resp_frame = ServerFrame::CommandResult {
+            request_id: "req-host-dirs".to_owned(),
+            outcome: CommandOutcome::Ok {
+                response: CommandResponse::HostListDirectories(dir_res),
+            },
+        };
+        let resp_bytes = crate::codec::encode_frame_bytes(&resp_frame).unwrap_or_default();
+        let resp_dec: ServerFrame = crate::codec::read_frame(&mut std::io::Cursor::new(resp_bytes))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(resp_dec, resp_frame);
     }
 }
 
@@ -6480,6 +6613,7 @@ mod ts_bindings {
         push_decl::<WorkspaceFileChangeKind>(cfg, out);
         push_decl::<WorkspaceFilesListParams>(cfg, out);
         push_decl::<WorkspaceReadFileParams>(cfg, out);
+        push_decl::<HostListDirectoriesParams>(cfg, out);
         push_decl::<SessionHistoryPageParams>(cfg, out);
         push_decl::<SessionSubagentsListParams>(cfg, out);
         push_decl::<SessionListParams>(cfg, out);
@@ -6529,6 +6663,8 @@ mod ts_bindings {
         push_decl::<WorkspaceFileEntryWire>(cfg, out);
         push_decl::<WorkspaceFilesListResult>(cfg, out);
         push_decl::<WorkspaceReadFileResult>(cfg, out);
+        push_decl::<HostDirectoryEntryWire>(cfg, out);
+        push_decl::<HostListDirectoriesResult>(cfg, out);
         push_decl::<SessionHistoryPageResult>(cfg, out);
         push_decl::<SessionSubagentsListResult>(cfg, out);
         push_decl::<SessionSummary>(cfg, out);
@@ -7123,8 +7259,8 @@ mod json_schema {
             .expect("CommandPayload 必须为 oneOf/anyOf 判别联合");
         assert_eq!(
             cmd_branches.len(),
-            41,
-            "CommandPayload 必须覆盖全部 41 个指令变体"
+            42,
+            "CommandPayload 必须覆盖全部 42 个指令变体"
         );
         let cmd_resp_schema = defs
             .get("CommandResponse")
@@ -7136,8 +7272,8 @@ mod json_schema {
             .expect("CommandResponse 必须为 oneOf/anyOf 判别联合");
         assert_eq!(
             resp_branches.len(),
-            41,
-            "CommandResponse 必须覆盖全部 41 个响应变体"
+            42,
+            "CommandResponse 必须覆盖全部 42 个响应变体"
         );
         for required_def in [
             "HelloFrame",
