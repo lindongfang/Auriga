@@ -12,10 +12,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use auriga_contract::{
-    CommandPayload, CommandResponse, ContractErrorCategory, DriverTrackWire, HarnessCapabilities,
-    HarnessConfigUpdateParams, ServerFrame, SessionConfigUpdateParams, SessionCreateParams,
+    AccessScope, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
+    DeviceAssertion, DriverTrackWire, HarnessCapabilities, HarnessConfigUpdateParams, HelloFrame,
+    HostListDirectoriesParams, ServerFrame, SessionConfigUpdateParams, SessionCreateParams,
     SessionListParams, SessionPromptParams, TimelineDelta, WatchState, WatchTopic,
 };
+use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort};
 use auriga_harness_driver::{
     AcpDiscoveredSessionConfig, AcpLaunchConfig, CodexAppServerLaunchConfig,
@@ -1569,4 +1571,314 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
         "失败冷却期内再次 list_harness_configs 不得反复拉起探测"
     );
     fallback_adapter.shutdown().await;
+}
+
+#[tokio::test]
+async fn issue_355_integrated_session_create_flow_across_dir_browse_codex_permission_and_errors() {
+    let tmp = TempTestDir::new("issue-355-integrated");
+    let projects_dir = tmp.sub("projects");
+    let alpha_dir = projects_dir.join("alpha");
+    std::fs::create_dir_all(alpha_dir.join(".git")).expect("create alpha git dir");
+
+    // 准备隔离 CODEX_HOME 配置（仅读取非敏感 model 字段，验证脱敏隔离）。
+    let codex_home = tmp.sub("codex-home");
+    std::fs::create_dir_all(&codex_home).expect("create codex home");
+    let custom_local_model = "custom-local/codex-355";
+    let decoy_toml_secret = "sk-decoy-toml-355-must-never-leak";
+    std::fs::write(
+        codex_home.join("config.toml"),
+        format!(
+            "model = \"{custom_local_model}\"\n[model_providers.custom]\napi_key = \"{decoy_toml_secret}\"\n"
+        ),
+    )
+    .expect("write codex config.toml");
+
+    let codex_log = tmp.sub("codex-355.log");
+    let codex_models_file = tmp.sub("codex-models-355.json");
+    std::fs::write(
+        &codex_models_file,
+        serde_json::json!([
+            { "id": "gpt-5.4", "model": "gpt-5.4", "isDefault": true },
+            { "id": "gpt-5.4-mini", "model": "gpt-5.4-mini", "isDefault": false }
+        ])
+        .to_string(),
+    )
+    .expect("write codex models");
+
+    let mut codex_spec = mock_codex_spec("b03_caps", &codex_log, Some(&codex_models_file), true);
+    codex_spec.env_overrides.insert(
+        "CODEX_HOME".to_owned(),
+        codex_home.to_string_lossy().into_owned(),
+    );
+
+    let mut reg = HarnessRegistryConfig::new();
+    reg.register_native("codex", codex_spec);
+    reg.set_track_hint("codex", DriverTrack::Native);
+
+    let host = HeadlessHost::start_with_device_verifier(
+        build_host_config(&tmp, reg),
+        Box::new(AcceptMatchingTestJws),
+    )
+    .expect("start HeadlessHost");
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 1. #356 受控目录浏览：列出 projects 目录并识别 alpha 的 .git 标记，同时验证 RemoteNotifier 越权拒绝。
+    let CommandResponse::HostListDirectories(listed_dirs) = owner
+        .send_command(CommandPayload::HostListDirectories(
+            HostListDirectoriesParams {
+                path: Some(projects_dir.to_string_lossy().into_owned()),
+            },
+        ))
+        .await
+        .expect("host_list_directories must succeed for local_owner")
+    else {
+        panic!("expected HostListDirectories");
+    };
+    let alpha_entry = listed_dirs
+        .entries
+        .iter()
+        .find(|entry| entry.name == "alpha")
+        .expect("alpha directory must be listed");
+    assert!(
+        alpha_entry.is_git_repo,
+        "alpha/.git must set is_git_repo=true"
+    );
+    let alpha_canonical_path = alpha_entry.path.clone();
+
+    let trust = host.trust_gate();
+    let local_grant = trust
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .expect("admit local admin");
+    let admin = local_grant.admin_token().expect("admin token");
+    trust
+        .approve_pairing(
+            admin,
+            PairedDevice {
+                device_id: "dev-notif-355".to_owned(),
+                kind: PairedDeviceKind::Notifier {
+                    notifier_scope_id: 355,
+                },
+                public_key: vec![9, 8, 7, 6],
+            },
+        )
+        .expect("approve notifier");
+    let notifier_grant = trust
+        .admit_remote(
+            &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+            &DeviceAssertion {
+                device_id: "dev-notif-355".to_owned(),
+                compact_jws: "valid-test-jws".to_owned(),
+            },
+        )
+        .expect("admit remote notifier");
+    let mut notifier = InProcessProtocolClient::connect_pre_authorized(
+        &host,
+        notifier_grant,
+        ClientKind::RemoteNotifierRelay,
+        AccessScope::RemoteNotifier,
+    )
+    .await;
+    let notifier_err = notifier
+        .send_command(CommandPayload::HostListDirectories(
+            HostListDirectoriesParams { path: None },
+        ))
+        .await
+        .expect_err("RemoteNotifier must be rejected on host_list_directories");
+    assert_eq!(notifier_err.0, ContractErrorCategory::Unauthorized);
+    drop(notifier);
+
+    // 2. #356 + #359 `~` 路径不存在细分错误（不触碰真实主目录）。
+    let missing_tilde_err = owner
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: format!(
+                "~/auriga-issue355-definitely-missing-{}",
+                std::process::id()
+            ),
+            harness_id: "codex".to_owned(),
+            title: Some("Missing Path".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect_err("missing tilde directory must fail");
+    assert_eq!(missing_tilde_err.0, ContractErrorCategory::InvalidRequest);
+    assert!(
+        missing_tilde_err.1.contains("目标工作区目录不存在"),
+        "expected detailed missing directory error, got: {}",
+        missing_tilde_err.1
+    );
+
+    // 3. #357 Codex 模型列表与本机配置自动对齐。
+    let CommandResponse::HarnessConfigList(cfg_list) = owner
+        .send_command(CommandPayload::HarnessConfigList(
+            auriga_contract::EmptyCommandParams {},
+        ))
+        .await
+        .expect("list harness configs")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let codex_cfg = cfg_list
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("codex item");
+    assert_eq!(
+        codex_cfg.capabilities.default_model.as_deref(),
+        Some(custom_local_model)
+    );
+    assert!(
+        codex_cfg
+            .capabilities
+            .models
+            .iter()
+            .any(|m| m == custom_local_model)
+            && codex_cfg.capabilities.models.iter().any(|m| m == "gpt-5.4"),
+        "codex models must merge local config and model/list: {:?}",
+        codex_cfg.capabilities.models
+    );
+
+    // 4. #358 按驱动独立配置默认权限模式与非法档位拦截。
+    let CommandResponse::HarnessConfigUpdate(updated_perm) = owner
+        .send_command(CommandPayload::HarnessConfigUpdate(
+            HarnessConfigUpdateParams {
+                harness_id: "codex".to_owned(),
+                enabled: true,
+                custom_program: None,
+                default_permission_mode: Some("read-only".to_owned()),
+            },
+        ))
+        .await
+        .expect("update codex default_permission_mode")
+    else {
+        panic!("expected HarnessConfigUpdate");
+    };
+    assert_eq!(
+        updated_perm.default_permission_mode.as_deref(),
+        Some("read-only")
+    );
+
+    let CommandResponse::HarnessConfigList(cfg_after_perm) = owner
+        .send_command(CommandPayload::HarnessConfigList(
+            auriga_contract::EmptyCommandParams {},
+        ))
+        .await
+        .expect("re-list harness configs")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let codex_after_perm = cfg_after_perm
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("codex item after perm update");
+    assert_eq!(
+        codex_after_perm.default_permission_mode.as_deref(),
+        Some("read-only")
+    );
+
+    let invalid_perm_err = owner
+        .send_command(CommandPayload::HarnessConfigUpdate(
+            HarnessConfigUpdateParams {
+                harness_id: "codex".to_owned(),
+                enabled: true,
+                custom_program: None,
+                default_permission_mode: Some("invalid-mode-355".to_owned()),
+            },
+        ))
+        .await
+        .expect_err("invalid default_permission_mode must be rejected");
+    assert_eq!(invalid_perm_err.0, ContractErrorCategory::InvalidRequest);
+
+    // 5. 四项闭环：目录浏览选出路径 + model=None 跟随本机默认 + 独立权限 read-only 创建成功，且越界模型返回细分错误。
+    let CommandResponse::SessionCreate(created) = owner
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: alpha_canonical_path.clone(),
+            harness_id: "codex".to_owned(),
+            title: Some("Issue 355 Integrated".to_owned()),
+            model: None,
+            permission_mode: Some("read-only".to_owned()),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("create integrated session")
+    else {
+        panic!("expected SessionCreate");
+    };
+
+    let CommandResponse::SessionList(sessions_after) = owner
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: false,
+        }))
+        .await
+        .expect("list sessions")
+    else {
+        panic!("expected SessionList");
+    };
+    let created_row = sessions_after
+        .sessions
+        .iter()
+        .find(|s| s.session_id == created.session_id)
+        .expect("created session row");
+    assert_eq!(created_row.permission_mode.as_deref(), Some("read-only"));
+
+    assert!(
+        owner
+            .subscribe_cursor("sub-355", &created.session_id, None)
+            .await
+            .is_none()
+    );
+    owner
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: "hello integrated".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("send prompt");
+    wait_turn_end(&mut owner, &created.session_id).await;
+
+    let wire_log = std::fs::read_to_string(&codex_log).expect("read codex log");
+    assert!(
+        wire_log.contains("\"model\":null,\"sandboxPolicy\"")
+            && !wire_log.contains(custom_local_model),
+        "model: None must preserve local Codex config without overriding wire model: {wire_log}"
+    );
+
+    let unsupported_model_err = owner
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: alpha_canonical_path,
+            harness_id: "codex".to_owned(),
+            title: Some("Unsupported Model".to_owned()),
+            model: Some("definitely-unsupported-model-355".to_owned()),
+            permission_mode: Some("read-only".to_owned()),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect_err("unsupported model must fail");
+    assert_eq!(
+        unsupported_model_err.0,
+        ContractErrorCategory::InvalidRequest
+    );
+    assert!(
+        unsupported_model_err.1.contains("所选模型不受当前驱动支持"),
+        "expected detailed unsupported model error, got: {}",
+        unsupported_model_err.1
+    );
+
+    drop(owner);
+    host.shutdown().await;
+    assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[DECOY_OPENAI_KEY, decoy_toml_secret]);
+    assert_dir_zero_secret_occurrences(&tmp.sub("data"), &[DECOY_OPENAI_KEY, decoy_toml_secret]);
 }

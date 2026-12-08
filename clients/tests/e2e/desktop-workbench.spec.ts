@@ -1727,4 +1727,72 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();
   });
+
+  test("Scenario 12 (Issue #355): 四项联动 — Harness 默认权限 + Codex 模型对齐 + 弹窗细化报错 + 目录浏览恢复创建", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/");
+
+    // 1. #358 设置 -> Harness 为 codex 保存 read-only 默认权限模式
+    await page.getByTestId("sidebar-open-settings").click();
+    await expect(page.getByTestId("settings-modal")).toBeVisible();
+    await page.getByTestId("settings-nav-harnesses").click();
+    if ((await page.getByTestId("harness-custom-program-codex").count()) === 0) {
+      await page.getByTestId("harness-expand-codex").click();
+    }
+    await expect(page.getByTestId("harness-permission-section-codex")).toBeVisible();
+    await page.getByTestId("harness-permission-option-codex-read-only").click();
+    await page.getByTestId("harness-save-program-codex").click();
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("只读探索");
+    await page.getByTestId("settings-close-btn").click();
+
+    // 2. #357 + #358 打开新建会话弹窗，验证 Codex 真实默认模型直接选中且权限自动回填 read-only
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-model-trigger")).toContainText("gpt-5-codex");
+    await expect(page.getByTestId("new-session-permission-trigger")).toContainText("只读探索");
+
+    // 3. #359 填写不存在的 ~/ 路径提交失败后，弹窗保持打开并在弹窗内回显细化错误
+    await page.getByTestId("new-session-title-input").fill("Issue 355 Integrated Flow");
+    await page.getByTestId("new-session-dir-input").fill("~/__nonexistent__/repo");
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-error")).toBeVisible();
+    await expect(page.getByTestId("new-session-error")).toContainText("目标工作区目录不存在");
+
+    // 4. #356 通过受控目录浏览弹窗选择有效工作区路径后，弹窗内联错误立即消失
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await page.getByTestId("dir-browser-root-1").click();
+    await page.getByTestId("dir-browser-enter-0").click();
+    await page.getByTestId("dir-browser-pick-0").click();
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue("D:/Workspace/Auriga");
+    await expect(page.getByTestId("new-session-error")).toHaveCount(0);
+
+    // 5. #357 + #358 不手动修改模型直接提交创建，验证载荷为 model: null、permissionMode: "read-only" 与所选目录
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    await expect(page.getByTestId("conv-session-title")).toContainText("Issue 355 Integrated Flow");
+
+    const lastCreatePayload = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      const created = [...calls].reverse().find((c) => c.action === "session_create");
+      return (created?.payload ?? null) as {
+        workspacePath?: string;
+        model?: string | null;
+        permissionMode?: string | null;
+      } | null;
+    });
+    expect(lastCreatePayload).not.toBeNull();
+    expect(lastCreatePayload?.workspacePath).toBe("D:/Workspace/Auriga");
+    expect(lastCreatePayload?.model).toBeNull();
+    expect(lastCreatePayload?.permissionMode).toBe("read-only");
+
+    await assertShellBoundsAndInvariants(page);
+    guards.assertZeroErrors();
+  });
 });

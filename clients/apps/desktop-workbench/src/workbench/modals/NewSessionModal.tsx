@@ -55,6 +55,8 @@ export interface NewSessionModalProps {
     | undefined;
   readonly localNodeId?: string | null | undefined;
   readonly busy?: boolean | undefined;
+  readonly submitError?: string | null | undefined;
+  readonly onClearSubmitError?: (() => void) | undefined;
   readonly onClose: () => void;
   readonly onOpenEnvironmentSettings: (nodeId: string) => void;
   readonly onListDirectories?:
@@ -85,6 +87,13 @@ export function NewSessionModal(props: NewSessionModalProps) {
     readonly nodeId: string;
     readonly path: string | null;
   }>({ nodeId: "", path: null });
+
+  const clearErrors = () => {
+    setValidationError(null);
+    props.onClearSubmitError?.();
+  };
+
+  const activeError = createMemo(() => validationError() ?? props.submitError ?? null);
 
   const orderedNodes = createMemo(() => {
     const out: WorkbenchNodeEntry[] = [];
@@ -144,7 +153,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
           setUseWorktree(false);
           setBaseBranch("main");
           setNewBranch("");
-          setValidationError(null);
+          clearErrors();
           setDirBrowserOpen(false);
         });
       },
@@ -311,7 +320,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
   const handleSelectNode = (nextNodeId: string) => {
     const prevNodeId = selectedNodeId();
     if (nextNodeId === prevNodeId) {
-      setValidationError(null);
+      clearErrors();
       return;
     }
     const prevNode = prevNodeId ? props.nodesById[prevNodeId] : undefined;
@@ -334,10 +343,10 @@ export function NewSessionModal(props: NewSessionModalProps) {
     setSelectedNodeId(nextNodeId);
     setWorkspacePath(nextPath);
     setDirBrowserOpen(false);
-    setValidationError(null);
+    clearErrors();
   };
 
-  const handleSubmit = (e: SubmitEvent) => {
+  const handleSubmit = async (e: SubmitEvent) => {
     e.preventDefault();
     if (props.busy) {
       return;
@@ -356,25 +365,29 @@ export function NewSessionModal(props: NewSessionModalProps) {
       setValidationError("请填写目标工作区路径或选择一个常用预设");
       return;
     }
-    setValidationError(null);
+    clearErrors();
     const trimmedTitle = title().trim();
     const trimmedNewBranch = newBranch().trim();
-    void props.onSubmit({
-      nodeId: node.nodeId,
-      workspacePath: dir,
-      harnessId: harnessId(),
-      title: trimmedTitle.length > 0 ? trimmedTitle : null,
-      model: resolveSubmittedSessionModel({
-        availableModels: availableModels(),
-        defaultModel: currentCapabilities()?.defaultModel ?? null,
-        selectedModel: selectedModel(),
-        userModifiedModel: modelTouched(),
-      }),
-      permissionMode: availablePermissionModes().length > 0 ? selectedPermissionMode() : null,
-      useWorktree: useWorktree(),
-      baseBranch: useWorktree() ? baseBranch() : null,
-      newBranch: useWorktree() && trimmedNewBranch.length > 0 ? trimmedNewBranch : null,
-    });
+    try {
+      await props.onSubmit({
+        nodeId: node.nodeId,
+        workspacePath: dir,
+        harnessId: harnessId(),
+        title: trimmedTitle.length > 0 ? trimmedTitle : null,
+        model: resolveSubmittedSessionModel({
+          availableModels: availableModels(),
+          defaultModel: currentCapabilities()?.defaultModel ?? null,
+          selectedModel: selectedModel(),
+          userModifiedModel: modelTouched(),
+        }),
+        permissionMode: availablePermissionModes().length > 0 ? selectedPermissionMode() : null,
+        useWorktree: useWorktree(),
+        baseBranch: useWorktree() ? baseBranch() : null,
+        newBranch: useWorktree() && trimmedNewBranch.length > 0 ? trimmedNewBranch : null,
+      });
+    } catch (err) {
+      setValidationError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   return (
@@ -412,7 +425,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
               </Dialog.CloseButton>
             </div>
 
-            <form onSubmit={handleSubmit}>
+            <form onSubmit={(e) => void handleSubmit(e)}>
               <div class="aw-modal-body scroll-region">
                 <div class="aw-modal-field">
                   <label class="aw-modal-label" for="new-session-title-input">
@@ -505,7 +518,10 @@ export function NewSessionModal(props: NewSessionModalProps) {
                       value={workspacePath()}
                       placeholder="输入目标宿主机目录，例如 ~/projects/Auriga"
                       disabled={props.busy}
-                      onInput={(e) => setWorkspacePath(e.currentTarget.value)}
+                      onInput={(e) => {
+                        setWorkspacePath(e.currentTarget.value);
+                        clearErrors();
+                      }}
                     />
                     <button
                       type="button"
@@ -534,7 +550,10 @@ export function NewSessionModal(props: NewSessionModalProps) {
                               data-testid={`new-session-preset-${index()}`}
                               data-preset-path={preset.path}
                               title={preset.path}
-                              onClick={() => setWorkspacePath(preset.path)}
+                              onClick={() => {
+                                setWorkspacePath(preset.path);
+                                clearErrors();
+                              }}
                             >
                               <span class="aw-modal-chip-text">{preset.path}</span>
                             </button>
@@ -551,7 +570,10 @@ export function NewSessionModal(props: NewSessionModalProps) {
                     <Switch
                       class="aw-kobalte-switch"
                       checked={useWorktree()}
-                      onChange={(checked) => setUseWorktree(checked)}
+                      onChange={(checked) => {
+                        setUseWorktree(checked);
+                        clearErrors();
+                      }}
                     >
                       <Switch.Input data-testid="new-session-worktree-input" />
                       <Switch.Control
@@ -574,6 +596,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
                           onChange={(next) => {
                             if (next) {
                               setBaseBranch(next);
+                              clearErrors();
                             }
                           }}
                           itemComponent={(itemProps) => (
@@ -626,7 +649,10 @@ export function NewSessionModal(props: NewSessionModalProps) {
                           data-testid="new-session-branch-input"
                           value={newBranch()}
                           placeholder="feat/auto-worktree"
-                          onInput={(e) => setNewBranch(e.currentTarget.value)}
+                          onInput={(e) => {
+                            setNewBranch(e.currentTarget.value);
+                            clearErrors();
+                          }}
                         />
                       </div>
                     </div>
@@ -680,7 +706,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
                               data-testid={`new-session-harness-${opt.harnessId}`}
                               onClick={() => {
                                 setHarnessId(opt.harnessId);
-                                setValidationError(null);
+                                clearErrors();
                               }}
                             >
                               <DriverIcon providerId={opt.harnessId} size={13} />
@@ -705,6 +731,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
                         if (next !== null) {
                           setSelectedModel(next);
                           setModelTouched(true);
+                          clearErrors();
                         }
                       }}
                       itemComponent={(itemProps) => (
@@ -758,6 +785,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
                         if (next !== null) {
                           setSelectedPermissionMode(next.id);
                           setPermissionTouched(true);
+                          clearErrors();
                         }
                       }}
                       itemComponent={(itemProps) => (
@@ -800,7 +828,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
                   </div>
                 </Show>
 
-                <Show when={validationError()}>
+                <Show when={activeError()}>
                   {(msg) => (
                     <div class="aw-modal-alert is-danger" data-testid="new-session-error">
                       <div class="aw-modal-alert-main">
@@ -862,7 +890,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
           }}
           onSelectDirectory={(pickedPath) => {
             setWorkspacePath(pickedPath);
-            setValidationError(null);
+            clearErrors();
           }}
           onClose={() => setDirBrowserOpen(false)}
         />
