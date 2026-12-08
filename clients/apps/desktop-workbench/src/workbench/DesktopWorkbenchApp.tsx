@@ -41,6 +41,7 @@ import {
   type RemoteGatewayStatusResult,
   type RemotePairingCodeResult,
   type RemotePeerRole,
+  type ReviewTargetWire,
   type SessionSummary,
   type SessionTransportPort,
   type StorageCompactColdResult,
@@ -100,6 +101,8 @@ import {
   ForkSessionModal,
   NewSessionModal,
   RenameSessionModal,
+  SessionReviewModal,
+  resolveSessionReviewGate,
   type ArchiveDeleteModalMode,
   type ForkSessionSubmitPayload,
   type NewSessionSubmitParams,
@@ -211,6 +214,9 @@ export function DesktopWorkbenchApp() {
     readonly session: SessionSummary;
   } | null>(null);
   const [sessionModalBusy, setSessionModalBusy] = createSignal(false);
+  const [reviewModalOpen, setReviewModalOpen] = createSignal(false);
+  const [reviewSubmitBusy, setReviewSubmitBusy] = createSignal(false);
+  const [reviewSubmitError, setReviewSubmitError] = createSignal<string | null>(null);
 
   const [inspectorTab, setInspectorTab] = createSignal<InspectorTab>("files");
   const [inspectorFileMode, setInspectorFileMode] =
@@ -669,6 +675,8 @@ export function DesktopWorkbenchApp() {
     setActiveSubagentId(null);
     setSubagentModalFocusItemKey(null);
     setReturnToSubagentId(null);
+    setReviewModalOpen(false);
+    setReviewSubmitError(null);
   };
 
   const loadWorkspaceFiles = async (nodeId: string, sessionId: string) => {
@@ -2688,6 +2696,57 @@ export function DesktopWorkbenchApp() {
     ),
   );
 
+  const activeReviewGate = createMemo(() =>
+    resolveSessionReviewGate({
+      session: selectedSummary(),
+      capabilities: activeCapabilities(),
+      canWrite: canWrite(),
+      nodeConnected: activeScopeForComposer().nodeConnected,
+      isExternalPreview: store.state.externalPreviewThread !== null,
+      pendingElicitationsCount: pendingGates()?.pendingElicitations.length ?? 0,
+    }),
+  );
+
+  const handleOpenCodeReview = () => {
+    const gate = activeReviewGate();
+    if (!gate.visible) {
+      return;
+    }
+    setReviewSubmitError(null);
+    setReviewModalOpen(true);
+  };
+
+  const handleReviewSubmit = async (target: ReviewTargetWire) => {
+    const t = activeTransport();
+    const sid = store.state.selectedSessionId;
+    const nid = store.state.nodeId;
+    const gate = activeReviewGate();
+    if (!t || !sid || !nid || !gate.visible || !gate.enabled) {
+      return;
+    }
+    setReviewSubmitBusy(true);
+    setReviewSubmitError(null);
+    try {
+      await t.sendCommand(nextRequestId(), "session_review", {
+        sessionId: sid,
+        target,
+      });
+      if (!mounted) {
+        return;
+      }
+      setReviewModalOpen(false);
+      await refreshSessionsForNode(nid, store.state.includeArchived);
+    } catch (err) {
+      if (mounted) {
+        setReviewSubmitError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (mounted) {
+        setReviewSubmitBusy(false);
+      }
+    }
+  };
+
   return (
     <WorkbenchShell
       platform={platform()}
@@ -2830,6 +2889,10 @@ export function DesktopWorkbenchApp() {
           fileFilterMode={inspectorFileMode()}
           onChangeTab={setInspectorTab}
           onChangeFileFilterMode={setInspectorFileMode}
+          showCodeReviewAction={activeReviewGate().visible}
+          codeReviewDisabled={!activeReviewGate().enabled}
+          codeReviewDisabledReason={activeReviewGate().disabledMessage}
+          onOpenCodeReview={handleOpenCodeReview}
           onRefreshFiles={() => {
             const sid = store.state.selectedSessionId;
             if (sid && store.state.nodeId) {
@@ -2907,6 +2970,22 @@ export function DesktopWorkbenchApp() {
             busy={sessionModalBusy()}
             onClose={() => setArchiveTarget(null)}
             onConfirm={handleArchiveDeleteConfirm}
+          />
+
+          <SessionReviewModal
+            open={reviewModalOpen()}
+            nodeLabel={activeNodeEntry()?.label ?? store.state.nodeId}
+            session={selectedSummary()}
+            gate={activeReviewGate()}
+            busy={reviewSubmitBusy()}
+            submitError={reviewSubmitError()}
+            onClose={() => {
+              if (!reviewSubmitBusy()) {
+                setReviewModalOpen(false);
+                setReviewSubmitError(null);
+              }
+            }}
+            onSubmit={handleReviewSubmit}
           />
 
           <CodeReviewModal
@@ -3042,6 +3121,8 @@ export function DesktopWorkbenchApp() {
             platform={platform()}
             canCreateSession={hasWritableOnlineNode()}
             canForkActiveSession={canForkActiveSession()}
+            canReviewActiveSession={activeReviewGate().visible}
+            reviewActiveSessionHint={activeReviewGate().disabledMessage ?? undefined}
             canToggleRightPanel={hasRightPanel()}
             sessions={commandCenterSessions()}
             workspaceFiles={commandCenterFiles()}
@@ -3060,6 +3141,7 @@ export function DesktopWorkbenchApp() {
                 setForkTarget({ nodeId: store.state.nodeId, session: sess });
               }
             }}
+            onReviewSession={handleOpenCodeReview}
             onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
             onJumpSession={(input) => {
               if (input.archived && !store.state.includeArchived) {

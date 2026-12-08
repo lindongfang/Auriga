@@ -2522,6 +2522,57 @@ export function createMockWorkbenchTransport(
           );
           return true;
         }
+        if (sess.archived) {
+          ch.respondErr(requestId, "invalid_request", "已归档会话不支持启动代码审查");
+          return true;
+        }
+        if (sess.isRunning || sess.queuedInputs > 0) {
+          ch.respondErr(requestId, "invalid_request", "当前会话忙碌或存在排队输入，无法启动代码审查");
+          return true;
+        }
+
+        let promptSummary = "[代码审查] 未提交变更";
+        let detailSummary = "目标：当前工作区未提交变更（uncommittedChanges）";
+        switch (p.target.type) {
+          case "uncommittedChanges":
+            break;
+          case "baseBranch": {
+            const branch = p.target.branch.trim();
+            if (!branch) {
+              ch.respondErr(requestId, "invalid_request", "baseBranch 目标必须指定非空分支名");
+              return true;
+            }
+            promptSummary = `[代码审查] 对比基准分支：${branch}`;
+            detailSummary = `目标：对比基准分支 ${branch}`;
+            break;
+          }
+          case "commit": {
+            const sha = p.target.sha.trim();
+            if (!sha) {
+              ch.respondErr(requestId, "invalid_request", "commit 目标必须指定非空提交哈希");
+              return true;
+            }
+            const cleanTitle = p.target.title?.trim();
+            promptSummary = cleanTitle
+              ? `[代码审查] 指定提交 ${sha}（${cleanTitle}）`
+              : `[代码审查] 指定提交 ${sha}`;
+            detailSummary = cleanTitle
+              ? `目标：提交 ${sha}（${cleanTitle}）`
+              : `目标：提交 ${sha}`;
+            break;
+          }
+          case "custom": {
+            const instructions = p.target.instructions.trim();
+            if (!instructions) {
+              ch.respondErr(requestId, "invalid_request", "custom 目标必须提供审查指令");
+              return true;
+            }
+            promptSummary = "[代码审查] 自定义审查指令";
+            detailSummary = `目标：自定义指令（长度 ${instructions.length} 字符）`;
+            break;
+          }
+        }
+
         const runId = `run-review-${++eventSeqCounter}`;
         ch.respondOk(requestId, {
           action: "session_review",
@@ -2531,20 +2582,56 @@ export function createMockWorkbenchTransport(
             generation: sess.generation,
           },
         });
-        const anchor = ++nextAnchorSeq;
+        const pages = ch.getHistoryPages(p.sessionId);
+        const maxTurn = pages
+          .flat()
+          .reduce((max, item) => Math.max(max, item.turnIndex), 0);
+        const reviewTurnIndex = maxTurn + 1;
+
+        const promptAnchor = ++nextAnchorSeq;
         ch.emitDelta(
           p.sessionId,
           {
-            itemKey: `review-diff-${anchor}`,
+            itemKey: `review-prompt-${promptAnchor}`,
+            kind: "user_prompt",
+            turnIndex: reviewTurnIndex,
+            isComplete: true,
+            textDelta: promptSummary,
+            subagentSessionId: null,
+          },
+          "replace",
+          promptAnchor,
+        );
+
+        const messageAnchor = ++nextAnchorSeq;
+        ch.emitDelta(
+          p.sessionId,
+          {
+            itemKey: `review-msg-${messageAnchor}`,
+            kind: "assistant_message",
+            turnIndex: reviewTurnIndex,
+            isComplete: true,
+            textDelta: `已完成原生代码审查（${p.target.type}）：${detailSummary}，未发现阻断级问题，关键变更已汇总至下方 FileDiff。`,
+            subagentSessionId: null,
+          },
+          "replace",
+          messageAnchor,
+        );
+
+        const diffAnchor = ++nextAnchorSeq;
+        ch.emitDelta(
+          p.sessionId,
+          {
+            itemKey: `review-diff-${diffAnchor}`,
             kind: "file_diff",
-            turnIndex: 2,
+            turnIndex: reviewTurnIndex,
             isComplete: true,
             textDelta: `内联代码审查完成（${p.target.type}）`,
             subagentSessionId: null,
             fileDiff: sampleFileDiffFixture,
           },
           "replace",
-          anchor,
+          diffAnchor,
         );
         return true;
       }
