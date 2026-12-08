@@ -323,9 +323,29 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId(`dir-external-more-${aurigaDirKey}`).click();
     await expect(page.getByTestId("dir-external-item-ext-nat-page2")).toBeVisible();
 
-    // 路径 A：点击第 2 页未登记外部会话 -> 右栏隐藏 -> 无草稿直接点击「登记并接管」(text: null)
+    // 路径 A：点击第 2 页未登记外部会话 -> 顶栏上下文 + 青色只读横幅 + 结构化 Markdown 与封顶工具输出 -> 右栏隐藏 -> 底部无草稿「登记并接管」(text: null)
     await page.getByTestId("dir-external-item-ext-nat-page2").click();
     await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
+    await expect(page.getByTestId("external-preview-header")).toBeVisible();
+    await expect(page.getByTestId("external-preview-node-pill")).toBeVisible();
+    await expect(page.getByTestId("external-preview-title")).toContainText("第二页外部原生历史会话");
+    await expect(page.getByTestId("external-preview-workspace")).toContainText("D:/Workspace/Auriga");
+    await expect(page.getByTestId("external-preview-banner")).toBeVisible();
+    await expect(page.getByTestId("external-preview-truncated-notice")).toBeVisible();
+    await expect(page.getByTestId("external-preview-register-btn")).toBeVisible();
+    await expect(page.getByTestId("external-preview-badge-0")).toHaveText("用户提问");
+    await expect(page.getByTestId("external-preview-badge-1")).toHaveText("思考过程");
+    await expect(page.getByTestId("external-preview-badge-2")).toHaveText("工具调用");
+    await expect(page.getByTestId("external-preview-badge-3")).toHaveText("助手回复");
+    await expect(page.getByTestId("external-preview-list")).not.toContainText(
+      /user_prompt|assistant_message|reasoning_block|tool_call/,
+    );
+    await expect(page.getByTestId("external-preview-item-3").locator("h2.tl-md-h2")).toHaveText(
+      "排查结论",
+    );
+    await expect(page.getByTestId("external-preview-item-3").locator("ul.tl-md-list")).toBeVisible();
+    await expect(page.getByTestId("external-preview-item-3").locator(".tl-code-card")).toBeVisible();
+    await expect(page.getByTestId("external-preview-code-2")).toBeVisible();
     await expect(page.getByTestId("aw-right-panel")).toHaveCount(0);
     await expect(page.getByTestId("composer-register-external-btn")).toBeVisible();
     await page.getByTestId("composer-register-external-btn").click();
@@ -349,6 +369,9 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("external-preview-list")).toContainText(
       "<script>window.__aurigaXss=11</script>",
     );
+    expect(
+      await page.getByTestId("external-preview-list").locator('a[href^="javascript:"]').count(),
+    ).toBe(0);
     expect(
       await page.evaluate(
         () => (window as unknown as { __aurigaXss?: unknown }).__aurigaXss === undefined,
@@ -1331,6 +1354,71 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("diag-backup-card")).toHaveCount(0);
     await page.keyboard.press(modComma);
     await expect(page.getByTestId("settings-modal")).toHaveCount(0);
+
+    await assertShellBoundsAndInvariants(page);
+    guards.assertZeroErrors();
+  });
+
+  test("Scenario 9 (Issue #367): 外部预览顶部青色横幅一键登记接管、远程客户端视角及 390×600 窄视口零溢出", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/");
+
+    const aurigaDirKey = "auriga-preview::D:/Workspace/Auriga";
+    await page.getByTestId(`dir-load-external-${aurigaDirKey}`).click();
+    await expect(page.getByTestId(`dir-external-more-${aurigaDirKey}`)).toBeVisible();
+    await page.getByTestId(`dir-external-more-${aurigaDirKey}`).click();
+    await expect(page.getByTestId("dir-external-item-ext-nat-page2")).toBeVisible();
+
+    await page.getByTestId("dir-external-item-ext-nat-page2").click();
+    await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
+    await expect(page.getByTestId("external-preview-header").locator("svg")).toHaveCount(4);
+
+    // 验证工具代码块具备高度封顶样式（<= 220px）
+    const toolCodeMaxHeight = await page
+      .getByTestId("external-preview-code-2")
+      .evaluate((el) => getComputedStyle(el).maxHeight);
+    expect(toolCodeMaxHeight).toBe("220px");
+
+    // 切换为 390×600 窄视口核实外部预览顶栏、青色横幅与 Markdown 卡片零溢出
+    await page.setViewportSize({ width: 390, height: 600 });
+    await expect(page.getByTestId("aw-left-sidebar")).toHaveCount(0);
+    await expect(page.getByTestId("external-preview-banner")).toBeVisible();
+    await assertShellBoundsAndInvariants(page);
+
+    // 切回标准视口，直接点击顶部青色横幅「登记并接管」一键登记并切入正式受管会话
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByTestId("external-preview-register-btn").click();
+    await expect(page.getByTestId("conversation-canvas")).toBeVisible();
+    await expect(page.getByTestId("external-preview-canvas")).toHaveCount(0);
+    await expect(page.getByTestId("inspector-panel")).toBeVisible();
+
+    const adoptCall = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return [...calls].reverse().find((c) => c.action === "external_session_prompt") ?? null;
+    });
+    expect((adoptCall?.payload as { text?: unknown } | undefined)?.text).toBeNull();
+
+    // 重新展开外部列表点击未登记会话，验证顶部青色横幅「返回常规会话」按钮可退出预览态
+    await page.getByTestId(`dir-load-external-${aurigaDirKey}`).click();
+    await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
+    await page.getByTestId("dir-external-item-ext-nat-xss").click();
+    await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
+    await page.getByTestId("leave-external-preview-btn").click();
+    await expect(page.getByTestId("external-preview-canvas")).toHaveCount(0);
+    await expect(page.getByTestId("conversation-canvas")).toBeVisible();
+
+    // 在 remote_client 授权视角下验证外部预览顶栏上下文、青色只读横幅与一键「登记并接管」可用
+    await page.goto("/?scope=remote_client");
+    await page.getByTestId(`dir-load-external-${aurigaDirKey}`).click();
+    await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
+    await page.getByTestId("dir-external-item-ext-nat-xss").click();
+    await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
+    await expect(page.getByTestId("external-preview-workspace")).toContainText("D:/Workspace/Auriga");
+    await expect(page.getByTestId("external-preview-register-btn")).toBeEnabled();
 
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();
