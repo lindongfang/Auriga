@@ -15,7 +15,8 @@ use auriga_contract::{
     PermissionDecisionInput, ReviewTargetWire, ServerFrame, SessionArchiveParams,
     SessionCancelParams, SessionCreateParams, SessionDeleteHardParams, SessionForkParams,
     SessionHistoryPageParams, SessionPromptParams, SessionRevertParams, SessionReviewParams,
-    SessionSteerParams, SubagentStatus, TimelineDelta, TimelineItemKind, TurnPageDirectionWire,
+    SessionSteerParams, StreamResumeCursor, SubagentStatus, TimelineDelta, TimelineItemKind,
+    TurnPageDirectionWire,
 };
 use auriga_control_plane::domain::trust::{ConnectionGrant, LocalPeerEvidence, OsUserId};
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
@@ -4331,4 +4332,437 @@ async fn acp_053_real_codex_shared_daemon_probe() {
     }
     cleanup_adapter.shutdown().await;
     assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[secret_sentinel]);
+}
+
+async fn wait_until_pid_exited(
+    reg: &ManagedProcessRegistry,
+    pid: u32,
+    timeout: Duration,
+    stage: &str,
+) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let managed = reg.is_pid_managed(pid);
+        if !managed {
+            let live_os = live_os_process_ids().expect("live_os_process_ids");
+            if !live_os.contains(&pid) {
+                return;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "[{stage}] 受管共享守护 PID={pid} 未在 {timeout:?} 内退出归零（managed={managed}）"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn parse_shared_mock_pid(deltas: &[Delta]) -> u32 {
+    let text: String = deltas
+        .iter()
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    text.split("pid=")
+        .nth(1)
+        .and_then(|s| s.split(';').next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("failed to parse shared mock pid from {text:?}"))
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn acp_055_shared_daemon_idle_sleep_reset_transparent_resume_and_race_safety() {
+    verify_acp055_partial_unload_keepalive_halfway_rpc_reset().await;
+    verify_acp055_runtime_enable_idle_sleep().await;
+    verify_acp055_headless_host_idle_reclaim_sleep_and_transparent_resume().await;
+    verify_acp055_expiry_boundary_concurrent_race_and_disabled_modes().await;
+}
+
+async fn verify_acp055_partial_unload_keepalive_halfway_rpc_reset() {
+    let tmp = TempTestDir::new("codex-055-keepalive-reset");
+    let ws_a = tmp.sub("ws-a");
+    let ws_b = tmp.sub("ws-b");
+    std::fs::create_dir_all(&ws_a).expect("ws_a");
+    std::fs::create_dir_all(&ws_b).expect("ws_b");
+    let wire_log = tmp.sub("055-reset-wire.jsonl");
+    let reg = ManagedProcessRegistry::new();
+    let cfg_reg = mock_codex_registry(BTreeMap::from([
+        (
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "shared_multi_tenant".to_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_LOG".to_owned(),
+            wire_log.to_string_lossy().into_owned(),
+        ),
+    ]));
+
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(&reg),
+        cfg_reg,
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(4),
+    )
+    .with_codex_idle_sleep_timeout(Some(Duration::from_millis(320)));
+
+    let s_a = adapter
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws_a.to_string_lossy().into_owned(),
+            root_session_id: Some("acp055-root-a".to_owned()),
+        })
+        .await
+        .expect("start s_a");
+    let s_b = adapter
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws_b.to_string_lossy().into_owned(),
+            root_session_id: Some("acp055-root-b".to_owned()),
+        })
+        .await
+        .expect("start s_b");
+
+    let initial_pids = managed_pids_in(&reg);
+    assert_eq!(
+        initial_pids.len(),
+        1,
+        "并发双工作区必须共享唯一 OS PID：{initial_pids:?}"
+    );
+    let shared_pid1 = initial_pids[0];
+
+    // 1) 仅卸载 s_a，保持 s_b 绑定路由存活；等待超过完整 320ms 阈值仍不得误休眠。
+    s_a.handle.shutdown().await.expect("shutdown s_a");
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert_eq!(
+        managed_pids_in(&reg),
+        vec![shared_pid1],
+        "仍有活跃路由 s_b 时，越过空置阈值共享守护 PID={shared_pid1} 必须保持存活"
+    );
+
+    // 2) 卸载 s_b 使全路由归零，在半程点（~140ms）发起短一元 RPC 重置空置倒计时。
+    s_b.handle.shutdown().await.expect("shutdown s_b");
+    tokio::time::sleep(Duration::from_millis(140)).await;
+    let listed = adapter
+        .list_external_sessions(
+            HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ws_a.to_string_lossy().into_owned(),
+                root_session_id: None,
+            },
+            None,
+        )
+        .await
+        .expect("halfway unary rpc must succeed and reset timer");
+    assert_eq!(listed.sessions.len(), 1);
+
+    // 到原第一轮预计过期时刻（距 s_b 卸载约 350ms，距半程 RPC 仅 ~210ms < 320ms），shared_pid1 必须仍在。
+    tokio::time::sleep(Duration::from_millis(180)).await;
+    assert_eq!(
+        managed_pids_in(&reg),
+        vec![shared_pid1],
+        "半程一元 RPC 重置计时后，原定到期点共享守护 PID={shared_pid1} 必须依然存活"
+    );
+
+    // 3) 完全静默等待满完整空置阈值，断言 shared_pid1 自动切入 Draining 并退出归零。
+    wait_until_pid_exited(
+        &reg,
+        shared_pid1,
+        Duration::from_secs(3),
+        "reset-phase-pid1",
+    )
+    .await;
+    adapter.shutdown().await;
+    assert!(managed_pids_in(&reg).is_empty());
+}
+
+async fn verify_acp055_runtime_enable_idle_sleep() {
+    let tmp = TempTestDir::new("codex-055-rt-enable");
+    let ws_a = tmp.sub("ws-a");
+    std::fs::create_dir_all(&ws_a).expect("ws_a");
+    let reg = ManagedProcessRegistry::new();
+    let cfg_reg = mock_codex_registry(BTreeMap::from([(
+        "AURIGA_MOCK_CODEX_MODE".to_owned(),
+        "shared_multi_tenant".to_owned(),
+    )]));
+
+    // 4) 运行期从 None 切换为 Some(180ms) 对已存活 active 实例补启监督器并正常休眠回收。
+    let adapter_rt = HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(&reg),
+        cfg_reg,
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(4),
+    )
+    .with_codex_idle_sleep_timeout(None);
+    let s_rt = adapter_rt
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws_a.to_string_lossy().into_owned(),
+            root_session_id: Some("acp055-root-rt".to_owned()),
+        })
+        .await
+        .expect("start s_rt");
+    let rt_pids = managed_pids_in(&reg);
+    assert_eq!(rt_pids.len(), 1);
+    let pid_rt = rt_pids[0];
+    s_rt.handle.shutdown().await.expect("shutdown s_rt");
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(managed_pids_in(&reg), vec![pid_rt]);
+
+    let adapter_rt = adapter_rt.with_codex_idle_sleep_timeout(Some(Duration::from_millis(180)));
+    wait_until_pid_exited(
+        &reg,
+        pid_rt,
+        Duration::from_secs(3),
+        "runtime-enable-pid_rt",
+    )
+    .await;
+    adapter_rt.shutdown().await;
+    assert!(managed_pids_in(&reg).is_empty());
+}
+
+async fn wait_for_active_sessions_zero(client: &mut InProcessProtocolClient, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let CommandResponse::HostStatus(status) = client
+            .send_command(CommandPayload::HostStatus(EmptyCommandParams {}))
+            .await
+            .expect("host_status")
+        else {
+            panic!("expected HostStatus");
+        };
+        if status.active_sessions == 0 {
+            return;
+        }
+        assert!(Instant::now() < deadline, "等待控制面空闲卸载超时");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn verify_acp055_headless_host_idle_reclaim_sleep_and_transparent_resume() {
+    let tmp = TempTestDir::new("codex-055-host-resume");
+    let wire_log = tmp.sub("host-resume-wire.jsonl");
+    let meta_log = tmp.sub("host-resume-meta.log");
+    let (mut cfg, ws) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "shared_multi_tenant".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_log.to_string_lossy().into_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_META_LOG".to_owned(),
+                meta_log.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(4),
+        Duration::from_secs(6),
+        None,
+        Duration::from_millis(500),
+    );
+    // 控制面空闲 150ms 卸载会话（保留 native_session_id），随后共享守护空置 200ms 自动休眠退出。
+    cfg.idle_reclaim_override = Some(Duration::from_millis(150));
+    cfg.codex_daemon_idle_sleep_timeout = Some(Duration::from_millis(200));
+
+    let host = HeadlessHost::start(cfg).expect("start acp055 host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_codex_session(&mut client, &ws).await;
+
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "turn-before-idle-sleep".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt 1");
+    let (d1, _, term1) = collect_until_turn_end(&mut client, &sid, WAIT).await;
+    assert!(term1.delta.item_key.ends_with(":turn_end"));
+    let pid1 = parse_shared_mock_pid(&d1);
+    assert!(host.process_registry().is_pid_managed(pid1));
+
+    // 等待控制面空闲卸载（active_sessions == 0）+ SharedCodexDaemon 全空置自动休眠使 pid1 彻底退出归零。
+    wait_for_active_sessions_zero(&mut client, Duration::from_secs(4)).await;
+    wait_until_pid_exited(
+        host.process_registry(),
+        pid1,
+        Duration::from_secs(5),
+        "headless-host-idle-reclaim-pid1",
+    )
+    .await;
+    assert!(managed_pids_in(host.process_registry()).is_empty());
+
+    // 确认已登记历史会话保留了 codex-thread: 原生 ID。
+    let stored = host
+        .control_store()
+        .get_session(&sid)
+        .expect("get session")
+        .expect("session exists");
+    let native_id = stored
+        .native_session_id
+        .as_deref()
+        .expect("native_session_id preserved");
+    assert!(native_id.starts_with(CODEX_NATIVE_SESSION_PREFIX));
+
+    // 先带上一次终态游标重新订阅，再向该历史会话发送新消息 -> 控制面透明触发 resume_session 并懒拉起全新共享守护 PID2。
+    let last_stamp = d1.last().expect("turn 1 deltas").stamp;
+    let catchup = client
+        .subscribe_cursor(
+            &format!("{SUBSCRIPTION}-resumed-{sid}"),
+            &sid,
+            Some(StreamResumeCursor {
+                generation: last_stamp.generation(),
+                last_event_seq: last_stamp.event_seq().get(),
+            }),
+        )
+        .await;
+    assert!(
+        catchup.is_none(),
+        "干净空闲卸载重订阅不应产生重置快照帧：{catchup:?}"
+    );
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "turn-after-idle-sleep".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt 2 after sleep");
+    let (d2, _, term2) = collect_until_turn_end(&mut client, &sid, WAIT).await;
+    assert!(term2.delta.item_key.ends_with(":turn_end"));
+    let pid2 = parse_shared_mock_pid(&d2);
+    let t2: String = d2
+        .iter()
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    assert_ne!(pid2, pid1, "休眠后透明重拉起必须启动全新共享守护 PID");
+    assert!(t2.contains(&format!("tid={}", decode_codex_native_id(native_id))));
+
+    let wire = std::fs::read_to_string(&wire_log).expect("read wire log");
+    assert!(
+        wire.contains("\"method\":\"thread/resume\""),
+        "休眠后重拉起历史会话必须发送 thread/resume：{wire}"
+    );
+    let meta = std::fs::read_to_string(&meta_log).expect("read meta log");
+    assert!(
+        meta.contains(&format!("PID={pid1}")) && meta.contains(&format!("PID={pid2}")),
+        "meta 日志必须同时记录休眠前后两个独立 PID：{meta}"
+    );
+
+    drop(client);
+    host.shutdown().await;
+    assert!(managed_pids_in(host.process_registry()).is_empty());
+    let live = live_os_process_ids().expect("pids");
+    assert!(!live.contains(&pid1) && !live.contains(&pid2));
+}
+
+async fn verify_acp055_expiry_boundary_concurrent_race_and_disabled_modes() {
+    let tmp = TempTestDir::new("codex-055-race-disabled");
+    let ws = tmp.sub("ws-race");
+    std::fs::create_dir_all(&ws).expect("ws-race");
+    let reg = ManagedProcessRegistry::new();
+    let cfg_reg = mock_codex_registry(BTreeMap::from([(
+        "AURIGA_MOCK_CODEX_MODE".to_owned(),
+        "shared_multi_tenant".to_owned(),
+    )]));
+
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(&reg),
+        cfg_reg,
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(4),
+    )
+    .with_codex_idle_sleep_timeout(Some(Duration::from_millis(80)));
+
+    let spec = HarnessLaunchSpec {
+        harness_id: "codex".to_owned(),
+        workspace_path: ws.to_string_lossy().into_owned(),
+        root_session_id: Some("acp055-race-root".to_owned()),
+    };
+
+    // 1) 多轮在 80ms 到期临界点并发涌入 start_session / resume_session / list_external_sessions。
+    for round in 0..10_u64 {
+        let seed = adapter
+            .start_session(spec.clone())
+            .await
+            .expect("seed session");
+        let seed_native = seed
+            .native_session_id
+            .clone()
+            .expect("seed native session id");
+        seed.handle.shutdown().await.expect("shutdown seed");
+
+        // 紧贴 80ms 到期临界点（微调 68..=84ms 覆盖切出前后全窗口）并发涌入请求。
+        let jitter_ms = 68 + ((round * 3) % 17);
+        tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
+
+        let (r_start, r_resume, r_list1, r_list2) = tokio::join!(
+            adapter.start_session(spec.clone()),
+            adapter.resume_session(spec.clone(), seed_native),
+            adapter.list_external_sessions(spec.clone(), None),
+            adapter.list_external_sessions(spec.clone(), Some("page-2".to_owned())),
+        );
+
+        let opened_start =
+            r_start.unwrap_or_else(|e| panic!("round {round} start_session failed: {e:?}"));
+        let opened_resume =
+            r_resume.unwrap_or_else(|e| panic!("round {round} resume_session failed: {e:?}"));
+        let list1 = r_list1.unwrap_or_else(|e| panic!("round {round} list1 failed: {e:?}"));
+        let list2 = r_list2.unwrap_or_else(|e| panic!("round {round} list2 failed: {e:?}"));
+        assert_eq!(list1.sessions.len(), 1);
+        assert_eq!(list2.sessions.len(), 1);
+
+        opened_start
+            .handle
+            .shutdown()
+            .await
+            .expect("shutdown start");
+        opened_resume
+            .handle
+            .shutdown()
+            .await
+            .expect("shutdown resume");
+    }
+
+    // 2) 分别验证 Duration::ZERO 与 None 关闭自动休眠：全路由归零后持续常驻直至 shutdown 归零。
+    for disabled_cfg in [Some(Duration::ZERO), None] {
+        let reg_dis = ManagedProcessRegistry::new();
+        let adapter_dis = HostHarnessAdapter::with_env_and_timeout(
+            Arc::clone(&reg_dis),
+            mock_codex_registry(BTreeMap::from([(
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "shared_multi_tenant".to_owned(),
+            )])),
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            Duration::from_secs(4),
+        )
+        .with_codex_idle_sleep_timeout(disabled_cfg);
+        assert_eq!(adapter_dis.codex_idle_sleep_timeout(), None);
+
+        let opened = adapter_dis
+            .start_session(spec.clone())
+            .await
+            .expect("start disabled mode");
+        let pids = managed_pids_in(&reg_dis);
+        assert_eq!(pids.len(), 1);
+        let pid_dis = pids[0];
+        opened.handle.shutdown().await.expect("shutdown disabled");
+        tokio::time::sleep(Duration::from_millis(260)).await;
+        assert_eq!(
+            managed_pids_in(&reg_dis),
+            vec![pid_dis],
+            "关闭自动休眠（{disabled_cfg:?}）后全空置等待不得自动退出"
+        );
+        adapter_dis.shutdown().await;
+        assert!(managed_pids_in(&reg_dis).is_empty());
+    }
+
+    adapter.shutdown().await;
+    assert!(managed_pids_in(&reg).is_empty());
 }
