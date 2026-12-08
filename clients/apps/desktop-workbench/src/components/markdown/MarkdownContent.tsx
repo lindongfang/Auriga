@@ -12,6 +12,7 @@ import {
   parseMarkdownDocument,
   type MarkdownBlockNode,
   type MarkdownInlineNode,
+  type MarkdownTableAlignment,
 } from "./parser.js";
 
 export interface MarkdownContentProps {
@@ -182,6 +183,50 @@ function renderHeading(
   );
 }
 
+interface MarkdownTableProps {
+  readonly headers: readonly (readonly MarkdownInlineNode[])[];
+  readonly alignments: readonly MarkdownTableAlignment[];
+  readonly rows: readonly (readonly (readonly MarkdownInlineNode[])[])[];
+}
+
+function MarkdownTable(props: MarkdownTableProps) {
+  const alignFor = (colIdx: number): MarkdownTableAlignment =>
+    props.alignments[colIdx] ?? null;
+
+  return (
+    <div class="md-table-scroll" data-testid="md-table-scroll">
+      <table class="md-table">
+        <thead>
+          <tr>
+            <For each={props.headers}>
+              {(cellNodes, colIdx) => (
+                <th scope="col" data-align={alignFor(colIdx()) ?? undefined}>
+                  <For each={cellNodes}>{(node) => renderInlineNode(node)}</For>
+                </th>
+              )}
+            </For>
+          </tr>
+        </thead>
+        <tbody>
+          <For each={props.rows}>
+            {(rowCells) => (
+              <tr>
+                <For each={rowCells}>
+                  {(cellNodes, colIdx) => (
+                    <td data-align={alignFor(colIdx()) ?? undefined}>
+                      <For each={cellNodes}>{(node) => renderInlineNode(node)}</For>
+                    </td>
+                  )}
+                </For>
+              </tr>
+            )}
+          </For>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 /** 渲染受控结构化 Markdown 文档（零原始 HTML 注入）。 */
 export function MarkdownContent(props: MarkdownContentProps) {
   const blocks = createMemo<readonly MarkdownBlockNode[]>(() =>
@@ -222,6 +267,15 @@ export function MarkdownContent(props: MarkdownContentProps) {
                     )}
                   </For>
                 </blockquote>
+              )}
+            </Match>
+            <Match when={block.kind === "table" && block}>
+              {(table) => (
+                <MarkdownTable
+                  headers={table().headers}
+                  alignments={table().alignments}
+                  rows={table().rows}
+                />
               )}
             </Match>
             <Match when={block.kind === "list" && block}>

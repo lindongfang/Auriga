@@ -10,7 +10,7 @@ use std::sync::Arc;
 use auriga_contract::ContractErrorCategory;
 use auriga_control_plane::ports::harness::BoxFuture;
 use auriga_control_plane::ports::worktree::{
-    WorktreeCreateRequest, WorktreePort, WorktreePrepared,
+    WorktreeCreateRequest, WorktreePort, WorktreePortError, WorktreePrepared,
 };
 use auriga_platform::worktree::{
     DEFAULT_GIT_COMMAND_TIMEOUT, GitWorktreeExecOptions, WorktreeOpError, create_git_worktree,
@@ -57,18 +57,19 @@ impl HostWorktreeAdapter {
     }
 }
 
-fn map_worktree_op_error(err: &WorktreeOpError) -> ContractErrorCategory {
+fn map_worktree_op_error_detailed(err: &WorktreeOpError) -> WorktreePortError {
     match err {
-        WorktreeOpError::InvalidBranchName(_)
-        | WorktreeOpError::InvalidPath(_)
-        | WorktreeOpError::NotGitRepository
-        | WorktreeOpError::BranchConflict(_)
-        | WorktreeOpError::WorktreePathConflict
-        | WorktreeOpError::BaseRefNotFound => ContractErrorCategory::InvalidRequest,
-        WorktreeOpError::GitNotFound
-        | WorktreeOpError::Timeout
-        | WorktreeOpError::CommandFailed { .. }
-        | WorktreeOpError::Io { .. } => ContractErrorCategory::InternalUnavailable,
+        WorktreeOpError::InvalidBranchName(_) => WorktreePortError::InvalidBranchName,
+        WorktreeOpError::InvalidPath(_) => WorktreePortError::InvalidPath,
+        WorktreeOpError::NotGitRepository => WorktreePortError::NotGitRepository,
+        WorktreeOpError::BranchConflict(_) => WorktreePortError::BranchConflict,
+        WorktreeOpError::WorktreePathConflict => WorktreePortError::WorktreePathConflict,
+        WorktreeOpError::BaseRefNotFound => WorktreePortError::BaseBranchNotFound,
+        WorktreeOpError::GitNotFound => WorktreePortError::GitNotFound,
+        WorktreeOpError::Timeout => WorktreePortError::Timeout,
+        WorktreeOpError::CommandFailed { .. } | WorktreeOpError::Io { .. } => {
+            WorktreePortError::ExecutionFailed
+        }
     }
 }
 
@@ -99,6 +100,17 @@ impl WorktreePort for HostWorktreeAdapter {
         req: WorktreeCreateRequest,
     ) -> BoxFuture<'_, Result<WorktreePrepared, ContractErrorCategory>> {
         Box::pin(async move {
+            self.prepare_worktree_detailed(req)
+                .await
+                .map_err(WorktreePortError::category)
+        })
+    }
+
+    fn prepare_worktree_detailed(
+        &self,
+        req: WorktreeCreateRequest,
+    ) -> BoxFuture<'_, Result<WorktreePrepared, WorktreePortError>> {
+        Box::pin(async move {
             let opts = self.build_exec_options().await;
             let managed_root = self.managed_root.clone();
             let result = tokio::task::spawn_blocking(move || {
@@ -113,7 +125,7 @@ impl WorktreePort for HostWorktreeAdapter {
             .await
             .map_err(|err| {
                 warn!(error = %err, "阻塞式创建 Git Worktree 后台任务失败");
-                ContractErrorCategory::InternalUnavailable
+                WorktreePortError::ExecutionFailed
             })?;
 
             match result {
@@ -126,9 +138,10 @@ impl WorktreePort for HostWorktreeAdapter {
                     worktree_display_path: created.display_path,
                 }),
                 Err(err) => {
-                    let category = map_worktree_op_error(&err);
+                    let mapped = map_worktree_op_error_detailed(&err);
+                    let category = mapped.category();
                     warn!(error = %err, ?category, "Git Worktree 隔离创建失败");
-                    Err(category)
+                    Err(mapped)
                 }
             }
         })
@@ -154,7 +167,7 @@ impl WorktreePort for HostWorktreeAdapter {
             match result {
                 Ok(removed) => Ok(removed),
                 Err(err) => {
-                    let category = map_worktree_op_error(&err);
+                    let category = map_worktree_op_error_detailed(&err).category();
                     warn!(error = %err, ?category, "Git Worktree 受管回收失败");
                     Err(category)
                 }

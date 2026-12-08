@@ -20,7 +20,7 @@ use auriga_contract::{
     MAX_CONTROL_FRAME_BYTES, ServerFrame,
 };
 use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
-use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
+use auriga_control_plane::domain::session_hub::{SessionResourcePolicy, WorkspacePathError};
 use auriga_control_plane::domain::trust::{
     ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, NodeKeySigner, OsUserId,
     P256DeviceSignatureVerifier, TrustGate,
@@ -37,6 +37,7 @@ use auriga_control_plane::ports::snapshot::{
 };
 use auriga_control_plane::ports::workspace::WorkspaceFsPort;
 use auriga_platform::HostPaths;
+use auriga_platform::error::PlatformError;
 use auriga_platform::ipc::{
     LocalOwnerEndpoint, LocalOwnerListener, LocalOwnerStream, LocalPeerIdentity,
     current_os_user_id, resolve_peer_executable_path,
@@ -1262,12 +1263,7 @@ fn assemble_host_control_plane(
         Arc::clone(&assembled.registry),
         assembled.shutdown_token.child_token(),
     );
-    let rg_probe: Arc<dyn RemoteGatewayPort> =
-        Arc::clone(&remote_gateway) as Arc<dyn RemoteGatewayPort>;
-    harness_adapter.bind_runtime_controls(
-        assembled.shutdown_token.child_token(),
-        Arc::new(move || rg_probe.current_status().enabled),
-    );
+    harness_adapter.bind_runtime_controls(assembled.shutdown_token.child_token());
     (assembled, remote_gateway)
 }
 
@@ -1428,15 +1424,7 @@ fn build_app_config(
     if let Some(min_ttl) = min_pairing_ttl_seconds {
         app_cfg.min_pairing_ttl_seconds = min_ttl;
     }
-    app_cfg.workspace_canonicalizer = Arc::new(|raw: &str| {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        canonicalize_workspace_path(std::path::Path::new(trimmed))
-            .map(|p| p.to_string_lossy().into_owned())
-            .map_err(|_| ContractErrorCategory::InvalidRequest)
-    });
+    app_cfg.workspace_canonicalizer = Arc::new(canonicalize_host_workspace_dir);
     let keyring_available = is_keyring_available(key_protection);
     let key_degraded = matches!(key_protection, KeyProtectionLevel::DegradedKeyFile);
     app_cfg.doctor_probe = Arc::new(move || {
@@ -1898,15 +1886,48 @@ fn read_frame_bounded(
         .map_err(|err| format!("解析服务端响应帧失败：{err}"))
 }
 
+pub(crate) fn canonicalize_host_workspace_dir(raw: &str) -> Result<String, WorkspacePathError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(WorkspacePathError::Empty);
+    }
+    let canonical = match canonicalize_workspace_path(Path::new(trimmed)) {
+        Ok(path) => path,
+        Err(PlatformError::Io { source, .. }) => {
+            return Err(map_io_error_to_workspace_path_error(&source));
+        }
+        Err(_) => return Err(WorkspacePathError::Invalid),
+    };
+    let meta =
+        std::fs::metadata(&canonical).map_err(|err| map_io_error_to_workspace_path_error(&err))?;
+    if !meta.is_dir() {
+        return Err(WorkspacePathError::NotADirectory);
+    }
+    Ok(canonical.to_string_lossy().into_owned())
+}
+
+fn map_io_error_to_workspace_path_error(err: &std::io::Error) -> WorkspacePathError {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => WorkspacePathError::NotFound,
+        std::io::ErrorKind::PermissionDenied => WorkspacePathError::PermissionDenied,
+        std::io::ErrorKind::NotADirectory => WorkspacePathError::NotADirectory,
+        _ => WorkspacePathError::Invalid,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::Ordering;
 
+    use auriga_control_plane::domain::session_hub::WorkspacePathError;
     use auriga_platform::HostPaths;
     use auriga_platform::ipc::LocalOwnerStream;
     use auriga_platform::lock::DirectoryLock;
 
-    use super::{HeadlessHost, HeadlessHostConfig, cleanup_failed_start, init_host_persistence};
+    use super::{
+        HeadlessHost, HeadlessHostConfig, canonicalize_host_workspace_dir, cleanup_failed_start,
+        init_host_persistence,
+    };
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn env_cancel_flag_is_isolated_from_listener_stop_flag_and_failed_start_rolls_back() {
@@ -1968,6 +1989,37 @@ mod tests {
         let lock_again = DirectoryLock::try_acquire(&paths2.lock_file, None)
             .expect("回滚清理后目录锁必须已释放");
         drop(lock_again);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn canonicalize_host_workspace_dir_distinguishes_failure_causes() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "auriga-ws-canon-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("mkdir root");
+        let file_path = root.join("plain-file.txt");
+        std::fs::write(&file_path, b"not-a-dir").expect("write file");
+        let missing_dir = root.join("missing-dir");
+
+        assert_eq!(
+            canonicalize_host_workspace_dir("   "),
+            Err(WorkspacePathError::Empty)
+        );
+        assert_eq!(
+            canonicalize_host_workspace_dir(&missing_dir.to_string_lossy()),
+            Err(WorkspacePathError::NotFound)
+        );
+        assert_eq!(
+            canonicalize_host_workspace_dir(&file_path.to_string_lossy()),
+            Err(WorkspacePathError::NotADirectory)
+        );
+        assert!(canonicalize_host_workspace_dir(&root.to_string_lossy()).is_ok());
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

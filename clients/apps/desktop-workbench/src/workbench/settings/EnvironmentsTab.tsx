@@ -26,6 +26,7 @@ export interface SettingsEnvironmentNode {
   readonly nodeId: string;
   readonly label: string;
   readonly kind: "local" | "remote";
+  readonly grantedScope?: AccessScope | undefined;
   readonly url: string;
   readonly spkiGroupedFingerprint: string;
   readonly connected: boolean;
