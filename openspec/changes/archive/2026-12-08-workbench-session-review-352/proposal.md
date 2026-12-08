@@ -18,10 +18,10 @@
 
 ## What Changes
 
-- **模态纯模型与组件（`clients/apps/desktop-workbench/src/workbench/modals/`）**：新增 `clients/apps/desktop-workbench/src/workbench/modals/session-review-model.ts` 与 `clients/apps/desktop-workbench/src/workbench/modals/SessionReviewModal.tsx`，并在 [index.ts](../../../clients/apps/desktop-workbench/src/workbench/modals/index.ts) 统一导出；扩展 [command-center-model.ts](../../../clients/apps/desktop-workbench/src/workbench/modals/command-center-model.ts) 与 [CommandCenterModal.tsx](../../../clients/apps/desktop-workbench/src/workbench/modals/CommandCenterModal.tsx) 增加 `act:review` 命令项。
-- **右栏检视面板与根工作台装配**：在 [InspectorPanel.tsx](../../../clients/apps/desktop-workbench/src/workbench/inspector/InspectorPanel.tsx) 增加条件显示的「启动代码审查」入口行；在 [DesktopWorkbenchApp.tsx](../../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx) 串联 `activeReviewGate`、弹窗状态与 `session_review` 指令派发。
-- **样式层**：在 [inspector.css](../../../clients/apps/desktop-workbench/src/styles/inspector.css) 与 [sidebar.css](../../../clients/apps/desktop-workbench/src/styles/sidebar.css) 补充 `.insp-review-bar` 与 `.aw-modal-textarea` 等语义样式，严格消费 `tokens.css` 变量。
-- **测试桩与自动化测试**：完善 [mock-transport.ts](../../../clients/apps/desktop-workbench/src/workbench/mock-transport.ts) `case "session_review"`，新增单测 `clients/tests/unit/workbench-session-review.test.ts` 与双内核 E2E `clients/tests/e2e/workbench-session-review.spec.ts`。
+- **模态纯模型与组件（`clients/apps/desktop-workbench/src/workbench/modals/`）**：新增 `clients/apps/desktop-workbench/src/workbench/modals/session-review-model.ts` 与 `clients/apps/desktop-workbench/src/workbench/modals/SessionReviewModal.tsx`，并在 [index.ts](../../../../clients/apps/desktop-workbench/src/workbench/modals/index.ts) 统一导出；扩展 [command-center-model.ts](../../../../clients/apps/desktop-workbench/src/workbench/modals/command-center-model.ts) 与 [CommandCenterModal.tsx](../../../../clients/apps/desktop-workbench/src/workbench/modals/CommandCenterModal.tsx) 增加 `act:review` 命令项。
+- **右栏检视面板与根工作台装配**：在 [InspectorPanel.tsx](../../../../clients/apps/desktop-workbench/src/workbench/inspector/InspectorPanel.tsx) 增加条件显示的「启动代码审查」入口行；在 [DesktopWorkbenchApp.tsx](../../../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx) 串联 `activeReviewGate`、弹窗状态与 `session_review` 指令派发。
+- **样式层**：在 [inspector.css](../../../../clients/apps/desktop-workbench/src/styles/inspector.css) 与 [sidebar.css](../../../../clients/apps/desktop-workbench/src/styles/sidebar.css) 补充 `.insp-review-bar` 与 `.aw-modal-textarea` 等语义样式，严格消费 `tokens.css` 变量。
+- **测试桩与自动化测试**：完善 [mock-transport.ts](../../../../clients/apps/desktop-workbench/src/workbench/mock-transport.ts) `case "session_review"`，新增单测 `clients/tests/unit/workbench-session-review.test.ts` 与双内核 E2E `clients/tests/e2e/workbench-session-review.spec.ts`。
 
 ## Capabilities
 

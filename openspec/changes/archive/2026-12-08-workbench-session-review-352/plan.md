@@ -36,7 +36,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（产物与用例靶向审阅） | 独立 `reviewer`（不继承起草/开发对话） | `[Lens-Frontend]` `[Lens-Contract]` `[Lens-Security]`：核查 6 份产物一致性、`ReviewTargetWire` 类型映射、`AccessScope` 与控制面互斥门控、`@kobalte/core/dialog` + `EscapeStack` 及五道样式防线 | `verify-suite.mjs --change workbench-session-review-352` 与 `npm run check:spec` 通过且无有效 `blocker`/`major` | passed | R1 clean-pass：独立 `reviewer`（会话 `cc4d89b9-49d4-4b9b-8e09-e6cb43f7b221`）核查 6 份产物及契约/控制面/前端源码，0 blocker / 0 major（3 项非阻断提醒：使用 `assistant_message`、省略空 `commit.title`、切换会话同步关闭弹窗） |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立 `reviewer`（不继承开发对话） | `[Lens-Frontend]` `[Lens-Contract]` `[Lens-Security]`：核查受测 `commit SHA` 实际代码变更、SolidJS 信号追踪与无解构 `props`、零 `innerHTML` / 零原生 `<select>`、四类目标校验与双内核测试断言真伪 | 独立 `tester` 全部必测用例通过且审查收敛 `passed` | pending | 待 WP1 锁定 `commit SHA` 后送审 |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立 `reviewer`（不继承开发对话） | `[Lens-Frontend]` `[Lens-Contract]` `[Lens-Security]`：核查受测 `commit SHA` 实际代码变更、SolidJS 信号追踪与无解构 `props`、零 `innerHTML` / 零原生 `<select>`、四类目标校验与双内核测试断言真伪 | 独立 `tester` 全部必测用例通过且审查收敛 `passed` | passed | 受测 commit `48d67f633c6e03cc8e224fce135f031cdee01e52`：独立 `tester`（`72a16c2e-076a-4f1b-b529-c30f66e6d602`）全量通过，独立 `reviewer`（`29cc98b2-44c3-4b31-8c6a-8939b7fab3e3`）R1 clean-pass（0 blocker / 0 major / 0 minor） |
 
 ## Main E2E
 
@@ -63,4 +63,8 @@ mode: required
 
 ## Verification Results
 
-- 待 `WP1` 锁定 `commit SHA` 后由独立 `tester` 执行并回填摘要。
+- 独立 `tester`（会话 `72a16c2e-076a-4f1b-b529-c30f66e6d602`）已完成集成快照 `48d67f633c6e03cc8e224fce135f031cdee01e52` 的全量验收，原始日志保存于 `testing/runs/workbench-session-review-352/`：
+  - `WKBN-044`（`node testing/suites/verify-suite.mjs --change workbench-session-review-352`）：通过（`implementation-ready, 1 cases`，日志 `01-verify-suite.log`）。
+  - `npm run check:spec`：通过（13 active items、50 archived items、12 durable suites 292 cases / 240/240 scenarios mapped，日志 `02-check-spec.log`）。
+  - `npm run check:web`：通过（`check:static` 10/10 边界扫描通过；`vitest run` 23 文件 148 用例通过；`vite build` 2.53s；Playwright `chromium` + `webkit` 双内核 60/60 E2E 通过，含 `workbench-session-review.spec.ts` 双内核双视口零溢出与零控制台错误，日志 `03-check-web.log`）。
+  - 边界与限制：前端 E2E 在受控内存 `mock-transport` 下执行（Rust 后端由既有 `session-execution` 套件覆盖，本变更未改动 Rust）；Linux / macOS 三平台 CI 矩阵由远端工作流补充验证（本地 `not-run`）。
