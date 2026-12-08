@@ -339,3 +339,12 @@
 
 - **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核（覆盖 `1280×800` 标准三栏视口与 `390×600` 窄视口抽屉自适应）访问工作台根入口 `/` 依次演练：① 默认 `obsidian` 主题、精简顶栏与首次启动引导 / 关窗拦截 / 断连显式重连 / `RawInspectorDrawer` 生命周期守护；② 左栏节点-目录-会话三级树（新建 Worktree、重命名、Fork、归档与彻底删除、目录级单驱动外部会话懒加载与只读预览双路径接管）；③ 中央时间线（4 档密度、`PlanChecklistCard`、多题 `ElicitationCard`、`ApprovalCard`、`TurnFileChangesCard` 不可变快照与恶意载荷防 XSS）及底部 `ComposerDock`（切换冷会话/主动聚焦/键入草稿零 `session_prewarm`、动态模型/推理/权限切换、`@` 文件引用、附件租约与排队/转向）；④ 右栏文件树与子 Agent 列表、点击文件打开 `CodeReviewModal`（覆盖 `<= 128 KiB` 内联与 `> 128 KiB` Blob 旁路、行号区间回填 `@path:Lstart-Lend` 芯片及追问）与 `SubagentWorkbenchModal` 经 `Esc` / 「返回子 Agent」原路往返；⑤ 弹窗式 `SettingsModal`（网关热启、2A 角色降级/禁提级、极简四要素 Harness 卡片与 `.cmd`/`.bat` 拦截、精简 `host_doctor` 诊断与存储瘦身备份）与 `⌘K` 命令中心跨面板导航时
 - **THEN** 根入口 `/` MUST 无缝联动上述全部模块而不依赖任何已物理清退的组件或预热控制器（源码与构建产物零残留死引用，且新建未发消息、冷切换、聚焦与键入草稿期间 `session_prewarm` 次数严格为 `0`，设置中心与顶栏零并发池/零熔断/零合规说教横幅）；外部预览、离线节点、已归档会话与四级 `AccessScope`（含 `remote_notifier` 受限视图）裁剪全部准确生效；宽/窄双视口与双内核下根文档及外层壳 MUST 满足零横向/垂直溢出、零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()` 与零控制台报错，且 `/?smoke=1` 及全部独立模块预览路由保持全绿零退化
+
+### Requirement: 本机与远程节点统一受控目录浏览弹窗与假预设清理
+
+桌面工作台 MUST 移除 `ops-helpers.ts` 中硬编码的本地假路径默认预设（`DEFAULT_WORKSPACE_PRESETS` 为空数组），并在 `NewSessionModal` 路径输入框旁提供「浏览文件夹」入口，使本机与远程在线节点统一弹出受控 `DirectoryBrowserModal`：支持面包屑导航、返回上级、主目录、盘符/根目录切换、关键字过滤、Git 仓库标识、初始不可达路径自动回退默认目录、请求防竞态及基于全局 LIFO `Escape` 焦点栈的嵌套层叠保护（`Esc` 仅逐层关闭目录浏览弹窗而保留外层表单输入）。
+
+#### Scenario: 假预设清理、目录面包屑纯模型、Mock 权限校验与双内核本机/远程目录浏览交互
+
+- **WHEN** 在 Vitest 单元测试与 Playwright `chromium` / `webkit` 双内核端到端回归中依次验证：① 校验 `DEFAULT_WORKSPACE_PRESETS` 与 `loadWorkspacePresets(null)` 为空数组、`buildDirectoryBreadcrumbs`（Windows / UNC / POSIX）、`filterDirectoryEntries`、`normalizeDirectoryErrorMessage` 及 `mock-transport` 对 `local_owner`/`~` 放行与 `remote_notifier` 拒绝；② 在 `/?multinode=1` 打开 `NewSessionModal` 填写标题后，依次对本机节点与远程在线节点点击「浏览文件夹」打开 `DirectoryBrowserModal`，测试主目录/盘符切换、进入子目录、识别 `Git` 仓库徽章、按 `Esc` 仅关闭目录弹窗而不丢表单，以及点击「选中」/「选择当前目录」回填路径输入框时
+- **THEN** 硬编码假预设 MUST 彻底清除且纯模型单测全绿；`DirectoryBrowserModal` 层叠层级 MUST 高于外层 `NewSessionModal` 遮罩以正常响应点击，本机（Windows 盘符与路径）及远程节点（Linux 目录树与节点徽章）均可自由浏览并回填所选路径，按 `Esc` MUST 仅收起目录浏览弹窗而保留 `NewSessionModal` 打开状态及已填标题，且双内核与窄视口下零溢出、零控制台报错

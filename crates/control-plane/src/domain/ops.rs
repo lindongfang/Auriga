@@ -62,6 +62,7 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::BlobLeaseRelease(_)
         | CommandPayload::WorkspaceFilesList(_)
         | CommandPayload::WorkspaceReadFile(_)
+        | CommandPayload::HostListDirectories(_)
         | CommandPayload::SessionHistoryPage(_)
         | CommandPayload::SessionSubagentsList(_)
         | CommandPayload::SessionList(_)

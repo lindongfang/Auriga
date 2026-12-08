@@ -23,6 +23,8 @@ import {
   type HarnessCapabilities,
   type HarnessDoctorEntry,
   type HarnessRuntimeConfigItem,
+  type HostDirectoryEntryWire,
+  type HostListDirectoriesResult,
   type PairedDeviceSummary,
   type PendingPairingRequestSummary,
   type PlanChecklistPayload,
@@ -1715,7 +1717,206 @@ export function createMockWorkbenchTransport(
     return trimmed.split(/[\\/]/).some((seg) => seg === "..");
   };
 
+  interface MockDirectoryNode {
+    readonly path: string;
+    readonly parentPath: string | null;
+    readonly entries: readonly HostDirectoryEntryWire[];
+  }
+
+  const resolveMockHostDirectories = (
+    isRemote: boolean,
+    rawPath: string | null | undefined,
+  ): HostListDirectoriesResult | null => {
+    const homePath = isRemote ? "/home/remote-dev" : "C:/Users/mock";
+    const roots = isRemote ? ["/"] : ["C:/", "D:/"];
+    const tree: Readonly<Record<string, MockDirectoryNode>> = isRemote
+      ? {
+          "/": {
+            path: "/",
+            parentPath: null,
+            entries: [
+              { name: "home", path: "/home", isGitRepo: false },
+              { name: "srv", path: "/srv", isGitRepo: false },
+            ],
+          },
+          "/home": {
+            path: "/home",
+            parentPath: "/",
+            entries: [{ name: "remote-dev", path: "/home/remote-dev", isGitRepo: false }],
+          },
+          "/home/remote-dev": {
+            path: "/home/remote-dev",
+            parentPath: "/home",
+            entries: [
+              { name: "projects", path: "/home/remote-dev/projects", isGitRepo: false },
+              { name: "sandbox", path: "/home/remote-dev/sandbox", isGitRepo: false },
+            ],
+          },
+          "/home/remote-dev/projects": {
+            path: "/home/remote-dev/projects",
+            parentPath: "/home/remote-dev",
+            entries: [
+              {
+                name: "Auriga-Remote",
+                path: "/home/remote-dev/projects/Auriga-Remote",
+                isGitRepo: true,
+              },
+              {
+                name: "notes",
+                path: "/home/remote-dev/projects/notes",
+                isGitRepo: false,
+              },
+            ],
+          },
+          "/home/remote-dev/projects/Auriga-Remote": {
+            path: "/home/remote-dev/projects/Auriga-Remote",
+            parentPath: "/home/remote-dev/projects",
+            entries: [
+              {
+                name: "crates",
+                path: "/home/remote-dev/projects/Auriga-Remote/crates",
+                isGitRepo: false,
+              },
+            ],
+          },
+          "/home/remote-dev/projects/notes": {
+            path: "/home/remote-dev/projects/notes",
+            parentPath: "/home/remote-dev/projects",
+            entries: [],
+          },
+          "/home/remote-dev/sandbox": {
+            path: "/home/remote-dev/sandbox",
+            parentPath: "/home/remote-dev",
+            entries: [],
+          },
+          "/srv": {
+            path: "/srv",
+            parentPath: "/",
+            entries: [{ name: "builds", path: "/srv/builds", isGitRepo: false }],
+          },
+          "/srv/builds": {
+            path: "/srv/builds",
+            parentPath: "/srv",
+            entries: [{ name: "Auriga", path: "/srv/builds/Auriga", isGitRepo: true }],
+          },
+          "/srv/builds/Auriga": {
+            path: "/srv/builds/Auriga",
+            parentPath: "/srv/builds",
+            entries: [],
+          },
+        }
+      : {
+          "C:/": {
+            path: "C:/",
+            parentPath: null,
+            entries: [{ name: "Users", path: "C:/Users", isGitRepo: false }],
+          },
+          "C:/Users": {
+            path: "C:/Users",
+            parentPath: "C:/",
+            entries: [{ name: "mock", path: "C:/Users/mock", isGitRepo: false }],
+          },
+          "C:/Users/mock": {
+            path: "C:/Users/mock",
+            parentPath: "C:/Users",
+            entries: [
+              { name: "projects", path: "C:/Users/mock/projects", isGitRepo: false },
+              { name: "docs", path: "C:/Users/mock/docs", isGitRepo: false },
+            ],
+          },
+          "C:/Users/mock/projects": {
+            path: "C:/Users/mock/projects",
+            parentPath: "C:/Users/mock",
+            entries: [
+              { name: "Auriga", path: "C:/Users/mock/projects/Auriga", isGitRepo: true },
+              { name: "Scratch", path: "C:/Users/mock/projects/Scratch", isGitRepo: false },
+            ],
+          },
+          "C:/Users/mock/projects/Auriga": {
+            path: "C:/Users/mock/projects/Auriga",
+            parentPath: "C:/Users/mock/projects",
+            entries: [{ name: "clients", path: "C:/Users/mock/projects/Auriga/clients", isGitRepo: false }],
+          },
+          "C:/Users/mock/projects/Auriga/clients": {
+            path: "C:/Users/mock/projects/Auriga/clients",
+            parentPath: "C:/Users/mock/projects/Auriga",
+            entries: [],
+          },
+          "C:/Users/mock/projects/Scratch": {
+            path: "C:/Users/mock/projects/Scratch",
+            parentPath: "C:/Users/mock/projects",
+            entries: [],
+          },
+          "C:/Users/mock/docs": {
+            path: "C:/Users/mock/docs",
+            parentPath: "C:/Users/mock",
+            entries: [],
+          },
+          "D:/": {
+            path: "D:/",
+            parentPath: null,
+            entries: [{ name: "Workspace", path: "D:/Workspace", isGitRepo: false }],
+          },
+          "D:/Workspace": {
+            path: "D:/Workspace",
+            parentPath: "D:/",
+            entries: [
+              { name: "Auriga", path: "D:/Workspace/Auriga", isGitRepo: true },
+              { name: "Docs", path: "D:/Workspace/Docs", isGitRepo: false },
+            ],
+          },
+          "D:/Workspace/Auriga": {
+            path: "D:/Workspace/Auriga",
+            parentPath: "D:/Workspace",
+            entries: [],
+          },
+          "D:/Workspace/Docs": {
+            path: "D:/Workspace/Docs",
+            parentPath: "D:/Workspace",
+            entries: [],
+          },
+        };
+
+    const normalizeKey = (raw: string): string => {
+      let s = raw.trim().replace(/\\/g, "/");
+      if (!s) return homePath;
+      if (s === "~") return homePath;
+      if (s.startsWith("~/")) {
+        const tail = s.slice(2).replace(/^\/+/, "");
+        s = tail ? `${homePath}/${tail}` : homePath;
+      }
+      if (/^[a-zA-Z]:$/.test(s)) {
+        return `${s.toUpperCase()}/`;
+      }
+      if (/^[a-zA-Z]:\/$/.test(s)) {
+        return s.toUpperCase();
+      }
+      if (/^[a-zA-Z]:/.test(s)) {
+        s = `${s.slice(0, 1).toUpperCase()}${s.slice(1)}`;
+      }
+      if (s !== "/" && !/^[A-Z]:\/$/.test(s)) {
+        s = s.replace(/\/+$/, "");
+      }
+      return s;
+    };
+
+    const key = rawPath && rawPath.trim().length > 0 ? normalizeKey(rawPath) : homePath;
+    const hit = tree[key];
+    if (!hit) {
+      return null;
+    }
+    return {
+      currentPath: hit.path,
+      parentPath: hit.parentPath,
+      homePath,
+      roots,
+      entries: [...hit.entries],
+      truncated: false,
+    };
+  };
+
   interface MockNodeCommandChannel {
+    readonly isRemote?: boolean | undefined;
     readonly canRead: () => boolean;
     readonly canWrite: () => boolean;
     readonly getSessions: () => SessionSummary[];
@@ -2598,6 +2799,23 @@ export function createMockWorkbenchTransport(
         ch.respondOk(requestId, {
           action: "workspace_read_file",
           data: result,
+        });
+        return true;
+      }
+
+      case "host_list_directories": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无宿主机目录浏览权限");
+          return true;
+        }
+        const resolved = resolveMockHostDirectories(Boolean(ch.isRemote), command.payload.path);
+        if (!resolved) {
+          ch.respondErr(requestId, "invalid_request", "目标目录不存在或不可读取");
+          return true;
+        }
+        ch.respondOk(requestId, {
+          action: "host_list_directories",
+          data: resolved,
         });
         return true;
       }
@@ -4036,6 +4254,7 @@ export function createMockWorkbenchTransport(
         });
 
         const remoteCtx: MockNodeCommandChannel = {
+          isRemote: true,
           canRead: () => canReadRemote,
           canWrite: () => canWriteRemote,
           getSessions: () => remoteSessionsByNode.get(targetNodeId) ?? [],

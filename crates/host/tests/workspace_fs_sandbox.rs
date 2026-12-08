@@ -13,10 +13,10 @@ use std::time::{Duration, Instant};
 use auriga_contract::codec::{encode_frame_bytes, read_frame, write_frame};
 use auriga_contract::{
     AccessScope, BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandOutcome, CommandPayload,
-    CommandResponse, ContractErrorCategory, HelloFrame, MAX_CONTROL_FRAME_BYTES, ServerFrame,
-    SessionCreateParams, SessionPromptParams, WORKSPACE_READ_FILE_INLINE_MAX_BYTES,
-    WORKSPACE_READ_FILE_MAX_BYTES, WorkspaceFileChangeKind, WorkspaceFilesListParams,
-    WorkspaceReadFileParams,
+    CommandResponse, ContractErrorCategory, HelloFrame, HostListDirectoriesParams,
+    MAX_CONTROL_FRAME_BYTES, ServerFrame, SessionCreateParams, SessionListParams,
+    SessionPromptParams, WORKSPACE_READ_FILE_INLINE_MAX_BYTES, WORKSPACE_READ_FILE_MAX_BYTES,
+    WorkspaceFileChangeKind, WorkspaceFilesListParams, WorkspaceReadFileParams,
 };
 use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
 use auriga_control_plane::ports::workspace::{
@@ -1384,6 +1384,293 @@ async fn daem_032_adaptive_inline_vs_ws_blob_shared_read_isolation_gc_and_zero_l
         );
     }
     assert_dir_zero_secret_occurrences(&paths.log_dir, &forbidden);
+}
+
+#[tokio::test]
+async fn host_list_directories_supports_local_remote_tilde_and_blocks_notifier_and_file_reads() {
+    let temp = TempTestDir::new("host-list-dirs");
+    let browse_root = temp.sub("AURIGA_356_SECRET_ROOT");
+    let repo_dir = browse_root.join("repo-alpha");
+    let wt_dir = browse_root.join("repo-wt");
+    let plain_dir = browse_root.join("plain-folder");
+    let hidden_dir = browse_root.join(".hidden-folder");
+    fs::create_dir_all(repo_dir.join(".git")).expect("create .git dir");
+    fs::create_dir_all(&wt_dir).expect("create wt dir");
+    fs::write(
+        wt_dir.join(".git"),
+        "gitdir: ../repo-alpha/.git/worktrees/wt\n",
+    )
+    .expect("create worktree .git file");
+    fs::create_dir_all(&plain_dir).expect("create plain dir");
+    fs::create_dir_all(&hidden_dir).expect("create hidden dir");
+
+    let secret_file_body = "AURIGA_356_SECRET_FILE_BODY_MUST_NEVER_BE_READ";
+    let secret_file = browse_root.join("secret_notes.txt");
+    fs::write(&secret_file, secret_file_body).expect("write secret file");
+
+    let paths = build_isolated_paths(&temp);
+    paths.prepare_storage_dirs().expect("prepare storage");
+    let log_guard = init_host_logging(
+        RotatingLogConfig::for_dir(paths.log_dir.clone()),
+        false,
+        Some("debug"),
+    );
+
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    cfg.keyvault_prefer_hardware = false;
+    cfg.trusted_desktop_executables = Some(Vec::new());
+    cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start host");
+
+    let mut owner_client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let remote_grant = admit_remote_client_grant(&host, "dev-356-client");
+    let mut remote_client = InProcessProtocolClient::connect_pre_authorized(
+        &host,
+        remote_grant,
+        ClientKind::RemoteSessionClient,
+        AccessScope::RemoteClient,
+    )
+    .await;
+
+    let notifier_grant = {
+        let trust = host.trust_gate();
+        let local = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &auriga_control_plane::domain::trust::LocalPeerEvidence::InProcessChannel,
+            )
+            .expect("local admin");
+        let admin = local.admin_token().expect("admin token");
+        trust
+            .approve_pairing(
+                admin,
+                auriga_control_plane::domain::trust::PairedDevice {
+                    device_id: "dev-356-notifier".to_owned(),
+                    kind: auriga_control_plane::domain::trust::PairedDeviceKind::Notifier {
+                        notifier_scope_id: 356,
+                    },
+                    public_key: vec![9, 8, 7],
+                },
+            )
+            .expect("approve notifier");
+        trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+                &auriga_contract::DeviceAssertion {
+                    device_id: "dev-356-notifier".to_owned(),
+                    compact_jws: "valid-test-jws".to_owned(),
+                },
+            )
+            .expect("admit notifier")
+    };
+    let mut notifier_client = InProcessProtocolClient::connect_pre_authorized(
+        &host,
+        notifier_grant,
+        ClientKind::RemoteNotifierRelay,
+        AccessScope::RemoteNotifier,
+    )
+    .await;
+
+    // 1. LocalOwner 浏览默认起始目录及目标测试目录
+    let default_res = match owner_client
+        .send_command(CommandPayload::HostListDirectories(
+            HostListDirectoriesParams { path: None },
+        ))
+        .await
+        .expect("default host_list_directories")
+    {
+        CommandResponse::HostListDirectories(res) => res,
+        other => panic!("意外响应：{other:?}"),
+    };
+    assert!(!default_res.current_path.is_empty());
+    assert!(!default_res.roots.is_empty());
+
+    let listed = match owner_client
+        .send_command(CommandPayload::HostListDirectories(
+            HostListDirectoriesParams {
+                path: Some(browse_root.to_string_lossy().into_owned()),
+            },
+        ))
+        .await
+        .expect("list browse_root")
+    {
+        CommandResponse::HostListDirectories(res) => res,
+        other => panic!("意外响应：{other:?}"),
+    };
+    assert!(listed.parent_path.is_some());
+    assert!(!listed.truncated);
+    let names: Vec<&str> = listed.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["plain-folder", "repo-alpha", "repo-wt", ".hidden-folder"]
+    );
+    let git_map: std::collections::HashMap<&str, bool> = listed
+        .entries
+        .iter()
+        .map(|e| (e.name.as_str(), e.is_git_repo))
+        .collect();
+    assert_eq!(git_map.get("plain-folder"), Some(&false));
+    assert_eq!(git_map.get("repo-alpha"), Some(&true));
+    assert_eq!(git_map.get("repo-wt"), Some(&true));
+    assert_eq!(git_map.get(".hidden-folder"), Some(&false));
+
+    // 2. 验证 `~` 展开在 host_list_directories 与 session_create 均生效
+    if let Some(home) = auriga_platform::paths::resolve_user_home_dir() {
+        let tilde_sub_name = format!(".auriga-e2e-tilde-{}", std::process::id());
+        let tilde_sub_path = home.join(&tilde_sub_name);
+        if fs::create_dir(&tilde_sub_path).is_ok() {
+            let tilde_arg = format!("~/{tilde_sub_name}");
+            let tilde_res = match owner_client
+                .send_command(CommandPayload::HostListDirectories(
+                    HostListDirectoriesParams {
+                        path: Some(tilde_arg.clone()),
+                    },
+                ))
+                .await
+                .expect("tilde host_list_directories")
+            {
+                CommandResponse::HostListDirectories(res) => res,
+                other => panic!("意外响应：{other:?}"),
+            };
+            let expected_canon =
+                auriga_platform::paths::canonicalize_workspace_path(&tilde_sub_path)
+                    .expect("canon tilde dir");
+            assert_eq!(tilde_res.current_path, expected_canon.to_string_lossy());
+
+            let created = match owner_client
+                .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: tilde_arg,
+                    harness_id: "mock".to_owned(),
+                    title: Some("Tilde Session".to_owned()),
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: Some(false),
+                    base_branch: None,
+                    new_branch: None,
+                }))
+                .await
+                .expect("session_create with tilde")
+            {
+                CommandResponse::SessionCreate(res) => res,
+                other => panic!("意外响应：{other:?}"),
+            };
+            let listed_sessions = match owner_client
+                .send_command(CommandPayload::SessionList(SessionListParams {
+                    include_archived: false,
+                }))
+                .await
+                .expect("session_list")
+            {
+                CommandResponse::SessionList(res) => res,
+                other => panic!("意外响应：{other:?}"),
+            };
+            let created_summary = listed_sessions
+                .sessions
+                .iter()
+                .find(|s| s.session_id == created.session_id)
+                .expect("新建会话应出现在 session_list");
+            assert_eq!(
+                created_summary.workspace_path,
+                expected_canon.to_string_lossy()
+            );
+            let _ = fs::remove_dir(&tilde_sub_path);
+        }
+    }
+
+    // 3. 非法路径/普通文件/控制字符返回 InvalidRequest
+    for bad in [
+        browse_root
+            .join("does-not-exist")
+            .to_string_lossy()
+            .into_owned(),
+        secret_file.to_string_lossy().into_owned(),
+        format!("{}\0bad", browse_root.display()),
+    ] {
+        let err = owner_client
+            .send_command(CommandPayload::HostListDirectories(
+                HostListDirectoriesParams { path: Some(bad) },
+            ))
+            .await;
+        assert!(
+            matches!(err, Err((ContractErrorCategory::InvalidRequest, _))),
+            "非法目录路径必须返回 InvalidRequest：{err:?}"
+        );
+    }
+
+    // 4. RemoteClient 放行，RemoteNotifier 与 LocalAdmin 被拒 Unauthorized
+    let remote_res = remote_client
+        .send_command(CommandPayload::HostListDirectories(
+            HostListDirectoriesParams {
+                path: Some(browse_root.to_string_lossy().into_owned()),
+            },
+        ))
+        .await;
+    assert!(
+        matches!(remote_res, Ok(CommandResponse::HostListDirectories(_))),
+        "RemoteClient 必须允许浏览宿主机目录：{remote_res:?}"
+    );
+
+    let notifier_err = notifier_client
+        .send_command(CommandPayload::HostListDirectories(
+            HostListDirectoriesParams { path: None },
+        ))
+        .await;
+    assert!(
+        matches!(notifier_err, Err((ContractErrorCategory::Unauthorized, _))),
+        "RemoteNotifier 必须被拒绝浏览宿主机目录：{notifier_err:?}"
+    );
+
+    let endpoint = host.endpoint().clone();
+    tokio::task::spawn_blocking(move || {
+        let mut stream = LocalOwnerStream::connect(&endpoint).expect("connect IPC");
+        write_frame(
+            &mut stream,
+            &ClientFrame::Hello {
+                hello: HelloFrame::current(ClientKind::LocalAdminCli),
+                device_assertion: None,
+            },
+        )
+        .expect("write hello");
+        let _welcome = read_frame::<_, ServerFrame>(&mut stream).expect("read welcome");
+        write_frame(
+            &mut stream,
+            &ClientFrame::Command {
+                request_id: "admin-host-list-dirs".to_owned(),
+                command: CommandPayload::HostListDirectories(HostListDirectoriesParams {
+                    path: None,
+                }),
+            },
+        )
+        .expect("write admin list dirs");
+        let resp = read_frame::<_, ServerFrame>(&mut stream).expect("read admin list dirs");
+        assert!(matches!(
+            resp,
+            ServerFrame::CommandResult {
+                outcome: CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                },
+                ..
+            }
+        ));
+    })
+    .await
+    .expect("IPC admin check");
+
+    drop(owner_client);
+    drop(remote_client);
+    drop(notifier_client);
+    host.shutdown().await;
+    log_guard.close_and_disable();
+    assert_dir_zero_secret_occurrences(
+        &paths.log_dir,
+        &[
+            "AURIGA_356_SECRET_ROOT",
+            secret_file_body,
+            "secret_notes.txt",
+        ],
+    );
 }
 
 fn count_ws_blobs(blobs_dir: &Path) -> usize {

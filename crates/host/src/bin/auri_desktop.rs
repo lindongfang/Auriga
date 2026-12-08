@@ -381,7 +381,7 @@ fn desktop_pick_directory(window: WebviewWindow) -> Result<Option<String>, Strin
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许调用目录选择接口".to_owned());
     }
-    // 保持最小零宽泛对话框/文件系统插件依赖。
+    // 保持最小零宽泛对话框/文件系统插件依赖；本机与远程均统一使用受控 `host_list_directories` 协议浏览目录。
     Ok(None)
 }
 
