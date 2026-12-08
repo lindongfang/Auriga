@@ -1525,6 +1525,10 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       .getByTestId("approval-option-appr-grandchild-1-approve_read")
       .click();
     await expect(attentionBar).toHaveAttribute("data-tone", "cyan");
+    if ((await page.getByTestId("subagent-workbench-modal").count()) > 0) {
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("subagent-workbench-modal")).toHaveCount(0);
+    }
 
     // 10.3 加载更早历史轮次露出 alpha-u0，点击「重新编辑 -> 确认回退对话并重发」自动移除旧后续记录并立即重发，草稿箱保持为空
     const input = page.getByTestId("composer-input");
