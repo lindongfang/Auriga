@@ -8,8 +8,8 @@
 use std::fmt;
 
 use auriga_contract::{
-    ContractErrorCategory, HostListDirectoriesResult, WorkspaceFilesListResult,
-    WorkspaceReadFileResult,
+    ContractErrorCategory, HostCreateDirectoryResult, HostListDirectoriesResult,
+    WorkspaceFilesListResult, WorkspaceReadFileResult,
 };
 
 /// 经控制面校验与绑定可信工作区物理路径后的文件列表请求。
@@ -78,6 +78,71 @@ impl fmt::Debug for HostDirectoriesListRequest {
     }
 }
 
+/// 经控制面透传给宿主的受控单层目录创建请求（自定义 `Debug` 隐匿 `parent_path` 与 `name`）。
+#[derive(Clone, Eq, PartialEq)]
+pub struct HostDirectoryCreateRequest {
+    /// 目标已存在宿主机父目录路径（支持 `~` 前缀展开）。
+    pub parent_path: String,
+    /// 待创建的单层子目录名称。
+    pub name: String,
+}
+
+impl fmt::Debug for HostDirectoryCreateRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostDirectoryCreateRequest")
+            .field("parent_path", &"[REDACTED]")
+            .field("name", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// 受控单层目录创建的细分错误分类（对外仅返回静态脱敏中文文案，绝不泄漏路径或系统原文）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostCreateDirectoryError {
+    /// 父目录路径为空白、含控制字符、不存在、非目录或不可访问。
+    InvalidParentPath,
+    /// 待创建的目录名称不符合跨平台单层目录名规范。
+    InvalidDirectoryName,
+    /// 目标父目录下已存在同名目录或同名文件。
+    AlreadyExists,
+    /// 宿主机父目录无写入权限或位于只读文件系统。
+    PermissionDenied,
+    /// 当前宿主未装配目录创建能力。
+    CapabilityUnsupported,
+    /// 底层文件系统或控制面线程执行不可用。
+    Unavailable,
+}
+
+impl HostCreateDirectoryError {
+    /// 映射到对外契约错误分类。
+    #[must_use]
+    pub const fn category(self) -> ContractErrorCategory {
+        match self {
+            Self::InvalidParentPath
+            | Self::InvalidDirectoryName
+            | Self::AlreadyExists
+            | Self::PermissionDenied => ContractErrorCategory::InvalidRequest,
+            Self::CapabilityUnsupported => ContractErrorCategory::CapabilityUnsupported,
+            Self::Unavailable => ContractErrorCategory::InternalUnavailable,
+        }
+    }
+
+    /// 返回可直接展示给客户端的静态脱敏中文错误提示。
+    #[must_use]
+    pub const fn public_message(self) -> &'static str {
+        match self {
+            Self::InvalidParentPath => "宿主机父目录不存在、不是有效目录或无法访问",
+            Self::InvalidDirectoryName => {
+                "文件夹名称不合法：请勿包含空白、. / ..、路径分隔符、控制字符、特殊非法字符、尾部点或空格及系统保留名称"
+            }
+            Self::AlreadyExists => "当前目录下已存在同名文件或文件夹",
+            Self::PermissionDenied => "宿主机父目录无写入权限，无法创建文件夹",
+            Self::CapabilityUnsupported => "当前宿主节点暂不支持受控创建目录协议",
+            Self::Unavailable => "创建宿主机目录失败，请检查磁盘状态后重试",
+        }
+    }
+}
+
 /// 控制面访问工作区只读文件树与源码读取的依赖反转窄端口。
 pub trait WorkspaceFsPort: Send + Sync {
     /// 枚举指定会话工作区内的受控文件列表与按需 Git 变更统计。
@@ -115,6 +180,17 @@ pub trait WorkspaceFsPort: Send + Sync {
         &self,
         req: &HostDirectoriesListRequest,
     ) -> Result<HostListDirectoriesResult, ContractErrorCategory>;
+
+    /// 在已存在的宿主机父目录下原子创建单层子目录（严禁跨层递归创建与路径泄漏）。
+    ///
+    /// # Errors
+    ///
+    /// 父目录无效、目录名非法、重名已存在或父目录无写权限返回对应 [`HostCreateDirectoryError`]，
+    /// 未启用能力返回 [`HostCreateDirectoryError::CapabilityUnsupported`]。
+    fn create_directory(
+        &self,
+        req: &HostDirectoryCreateRequest,
+    ) -> Result<HostCreateDirectoryResult, HostCreateDirectoryError>;
 }
 
 /// 默认未装配工作区适配器的空操作占位实现（返回 [`ContractErrorCategory::CapabilityUnsupported`]）。
@@ -141,5 +217,12 @@ impl WorkspaceFsPort for NoopWorkspaceFsPort {
         _req: &HostDirectoriesListRequest,
     ) -> Result<HostListDirectoriesResult, ContractErrorCategory> {
         Err(ContractErrorCategory::CapabilityUnsupported)
+    }
+
+    fn create_directory(
+        &self,
+        _req: &HostDirectoryCreateRequest,
+    ) -> Result<HostCreateDirectoryResult, HostCreateDirectoryError> {
+        Err(HostCreateDirectoryError::CapabilityUnsupported)
     }
 }

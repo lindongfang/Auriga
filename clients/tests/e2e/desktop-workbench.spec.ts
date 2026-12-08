@@ -1795,4 +1795,135 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();
   });
+
+  test("WKBN-045：目录浏览弹窗本机与远程节点统一「新建文件夹」、非法/冲突/只读提示与嵌套 Esc 退栈", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?multinode=1");
+    await expect(page.getByTestId("sidebar-header-new-session")).toBeVisible();
+
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await page.getByTestId("new-session-title-input").fill("WKBN-045 New Folder Session");
+
+    // 1. 本机节点：打开目录浏览 -> 展开新建条 -> 验证非法名拦截与嵌套 Esc 仅收起新建条
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await page.getByTestId("dir-browser-home-btn").click();
+    await page.locator('[data-dir-name="projects"]').click();
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText("C:/Users/mock/projects");
+
+    await page.getByTestId("dir-browser-new-folder-btn").click();
+    await expect(page.getByTestId("dir-browser-create-bar")).toBeVisible();
+
+    // 非法名称预校验拦截，不发出 host_create_directory 命令
+    await page.getByTestId("dir-browser-create-input").fill("bad:name");
+    await page.getByTestId("dir-browser-create-submit").click();
+    await expect(page.getByTestId("dir-browser-create-error")).toContainText("非法字符");
+
+    await page.getByTestId("dir-browser-create-input").fill("CON");
+    await page.getByTestId("dir-browser-create-submit").click();
+    await expect(page.getByTestId("dir-browser-create-error")).toContainText("系统保留设备名");
+
+    const createCallsBeforeEsc = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return calls.filter((c) => c.action === "host_create_directory").length;
+    });
+    expect(createCallsBeforeEsc).toBe(0);
+
+    // 首按 Esc 仅收起内联新建条，目录弹窗与新建会话弹窗仍打开
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("dir-browser-create-bar")).toHaveCount(0);
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+
+    // 再按 Esc 关闭目录弹窗，保留 NewSessionModal 表单输入
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-title-input")).toHaveValue(
+      "WKBN-045 New Folder Session",
+    );
+
+    // 2. 重新打开本机目录浏览：合法新建 -> 列表即时出现 -> 重名提示 -> 直接选中回填
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await page.getByTestId("dir-browser-home-btn").click();
+    await page.locator('[data-dir-name="projects"]').click();
+    await page.getByTestId("dir-browser-new-folder-btn").click();
+    await page.getByTestId("dir-browser-create-input").fill("AlphaWorkspace");
+    await page.getByTestId("dir-browser-create-submit").click();
+
+    await expect(page.getByTestId("dir-browser-create-bar")).toHaveCount(0);
+    await expect(page.getByTestId("dir-browser-create-success")).toContainText("AlphaWorkspace");
+    await expect(page.locator('[data-dir-name="AlphaWorkspace"]')).toBeVisible();
+
+    // 再次尝试同目录新建重名目录 -> 展示服务端脱敏重名冲突提示
+    await page.getByTestId("dir-browser-new-folder-btn").click();
+    await page.getByTestId("dir-browser-create-input").fill("AlphaWorkspace");
+    await page.getByTestId("dir-browser-create-submit").click();
+    await expect(page.getByTestId("dir-browser-create-error")).toContainText("已存在同名");
+    await page.getByTestId("dir-browser-create-cancel").click();
+
+    // 使用列表行「选中」或刷新后再次新建的「直接选中」回填本机目录
+    await page.getByTestId("dir-browser-new-folder-btn").click();
+    await page.getByTestId("dir-browser-create-input").fill("PickedDirectApp");
+    await page.getByTestId("dir-browser-create-submit").click();
+    await expect(page.getByTestId("dir-browser-pick-created")).toBeVisible();
+    await page.getByTestId("dir-browser-pick-created").click();
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue(
+      "C:/Users/mock/projects/PickedDirectApp",
+    );
+
+    // 3. 切换远程节点 remote-gpu-1：验证只读目录 /srv/readonly 拒写提示，以及窄视口下新建并进入目录后选中
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.getByTestId("new-session-node-remote-gpu-1").click();
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await expect(page.getByTestId("dir-browser-node-badge")).toContainText("GPU 算力节点");
+
+    // 进入 /srv/readonly 测试无写权限错误回显
+    await page.getByTestId("dir-browser-root-0").click();
+    await page.locator('[data-dir-name="srv"]').click();
+    await page.locator('[data-dir-name="readonly"]').click();
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText("/srv/readonly");
+    await page.getByTestId("dir-browser-new-folder-btn").click();
+    await page.getByTestId("dir-browser-create-input").fill("blocked-dir");
+    await page.getByTestId("dir-browser-create-submit").click();
+    await expect(page.getByTestId("dir-browser-create-error")).toContainText("无写入权限");
+
+    // 回到 /home/remote-dev/projects 创建新目录 -> 点击「进入目录」 -> 点击「选择当前目录」回填并提交创建会话
+    await page.getByTestId("dir-browser-home-btn").click();
+    await page.locator('[data-dir-name="projects"]').click();
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText(
+      "/home/remote-dev/projects",
+    );
+    await assertShellBoundsAndInvariants(page);
+
+    await page.getByTestId("dir-browser-new-folder-btn").click();
+    await page.getByTestId("dir-browser-create-input").fill("RemoteNewService");
+    await page.getByTestId("dir-browser-create-submit").click();
+    await expect(page.getByTestId("dir-browser-enter-created")).toBeVisible();
+    await page.getByTestId("dir-browser-enter-created").click();
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText(
+      "/home/remote-dev/projects/RemoteNewService",
+    );
+    await page.getByTestId("dir-browser-confirm").click();
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue(
+      "/home/remote-dev/projects/RemoteNewService",
+    );
+
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    await expect(page.getByTestId("conv-session-title")).toContainText(
+      "WKBN-045 New Folder Session",
+    );
+
+    await assertShellBoundsAndInvariants(page);
+    guards.assertZeroErrors();
+  });
 });
