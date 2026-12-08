@@ -9,10 +9,11 @@ import { describe, expect, test } from "vitest";
 import type {
   ExternalNativeSessionSummary,
   HarnessCapabilities,
+  HarnessRuntimeConfigItem,
   SessionSummary,
   TimelineGenerationToken,
 } from "@auriga/contract-client";
-import { createWorkbenchStore } from "../../apps/desktop-workbench/src/workbench/workbench-store.js";
+import { createWorkbenchStore, type WorkbenchNodeEntry } from "../../apps/desktop-workbench/src/workbench/workbench-store.js";
 import {
   applyExternalQueryError,
   applyExternalQuerySuccess,
@@ -30,7 +31,10 @@ import {
   buildDefaultForkTitle,
   collectWorkspacePresetsForNode,
   formatForkWorktreePreviewPath,
+  resolveCapabilitiesForNodeHarness,
+  resolveConfiguredDefaultPermissionModeForNodeHarness,
   resolveForkExecutionMode,
+  resolveNodeHarnessOptions,
   suggestForkBranchName,
   validateForkBranchName,
 } from "../../apps/desktop-workbench/src/workbench/modals/session-modals-model.js";
@@ -346,6 +350,160 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
     expect(buildDefaultForkTitle("认证重构 (Fork)", "codex", "agy", "Antigravity")).toBe(
       "认证重构 (Antigravity)",
     );
+  });
+
+  test("Issue #350: 新建会话严格按 nodeId 隔离 HarnessCapabilities 与启用过滤，支持顺延与全禁用拦截", () => {
+    const localCodexCaps: HarnessCapabilities = {
+      ...makeCaps(true),
+      models: ["gpt-5-codex", "o3"],
+      defaultModel: "gpt-5-codex",
+    };
+    const remoteCodexCaps: HarnessCapabilities = {
+      ...makeCaps(false),
+      models: ["gpu-codex-v2"],
+      defaultModel: "gpu-codex-v2",
+    };
+    const remotePiCaps: HarnessCapabilities = {
+      ...makeCaps(false),
+      models: ["gpu-pi-reasoner"],
+      defaultModel: "gpu-pi-reasoner",
+    };
+
+    const configsByNode: Record<string, readonly HarnessRuntimeConfigItem[]> = {
+      "local-1": [
+        {
+          harnessId: "codex",
+          enabled: true,
+          customProgram: null,
+          detectedProgram: null,
+          defaultPermissionMode: "read-only",
+          capabilities: localCodexCaps,
+        },
+        {
+          harnessId: "agy",
+          enabled: true,
+          customProgram: null,
+          detectedProgram: null,
+          defaultPermissionMode: null,
+          capabilities: makeCaps(false),
+        },
+        {
+          harnessId: "pi",
+          enabled: false,
+          customProgram: null,
+          detectedProgram: null,
+          defaultPermissionMode: null,
+          capabilities: makeCaps(false),
+        },
+      ],
+      "remote-1": [
+        {
+          harnessId: "codex",
+          enabled: false,
+          customProgram: null,
+          detectedProgram: null,
+          defaultPermissionMode: "remote-supervised",
+          capabilities: remoteCodexCaps,
+        },
+        {
+          harnessId: "pi",
+          enabled: true,
+          customProgram: null,
+          detectedProgram: null,
+          defaultPermissionMode: null,
+          capabilities: remotePiCaps,
+        },
+      ],
+      "all-off": [
+        {
+          harnessId: "codex",
+          enabled: false,
+          customProgram: null,
+          detectedProgram: null,
+          defaultPermissionMode: null,
+          capabilities: localCodexCaps,
+        },
+        {
+          harnessId: "agy",
+          enabled: false,
+          customProgram: null,
+          detectedProgram: null,
+          defaultPermissionMode: null,
+          capabilities: makeCaps(false),
+        },
+      ],
+    };
+
+    const remoteNodeEntry: WorkbenchNodeEntry = {
+      nodeId: "remote-1",
+      label: "Remote",
+      kind: "remote",
+      url: "https://remote.example",
+      connected: true,
+      disconnectCategory: null,
+      errorMessage: null,
+      grantedScope: "remote_client",
+      sessions: [
+        makeSession({
+          sessionId: "rs-1",
+          harnessId: "codex",
+          capabilities: remoteCodexCaps,
+        }),
+      ],
+      hostStatus: null,
+      storageStats: null,
+      selectedSessionId: null,
+    };
+
+    // 1. 本机与远程按 nodeId 严格隔离，已禁用项被过滤，codex 禁用时顺延至 pi
+    const localRes = resolveNodeHarnessOptions("local-1", null, configsByNode);
+    expect(localRes.allDisabled).toBe(false);
+    expect(localRes.options.map((o) => o.harnessId)).toEqual(["codex", "agy"]);
+    expect(localRes.defaultHarnessId).toBe("codex");
+    expect(
+      resolveCapabilitiesForNodeHarness("local-1", "codex", null, configsByNode)?.models,
+    ).toEqual(["gpt-5-codex", "o3"]);
+
+    const remoteRes = resolveNodeHarnessOptions("remote-1", remoteNodeEntry, configsByNode);
+    expect(remoteRes.allDisabled).toBe(false);
+    expect(remoteRes.options.map((o) => o.harnessId)).toEqual(["pi"]);
+    expect(remoteRes.defaultHarnessId).toBe("pi");
+    expect(
+      resolveCapabilitiesForNodeHarness("remote-1", "pi", remoteNodeEntry, configsByNode)?.models,
+    ).toEqual(["gpu-pi-reasoner"]);
+
+    // 2. 权威配置存在且全禁用时标记 allDisabled 且 defaultHarnessId 为 null
+    const allOffRes = resolveNodeHarnessOptions("all-off", null, configsByNode);
+    expect(allOffRes.allDisabled).toBe(true);
+    expect(allOffRes.options).toEqual([]);
+    expect(allOffRes.defaultHarnessId).toBeNull();
+
+    // 3. 无节点权威配置时，仅从同节点已有会话回退能力，绝不跨节点借用 local-1
+    const fallbackRemote = resolveNodeHarnessOptions("remote-1", remoteNodeEntry, undefined);
+    expect(fallbackRemote.allDisabled).toBe(false);
+    expect(fallbackRemote.options.map((o) => o.harnessId)).toEqual(["codex", "agy", "pi"]);
+    expect(
+      resolveCapabilitiesForNodeHarness("remote-1", "codex", remoteNodeEntry, undefined)?.models,
+    ).toEqual(["gpu-codex-v2"]);
+    expect(
+      resolveCapabilitiesForNodeHarness("remote-empty", "codex", null, {
+        "local-1": configsByNode["local-1"]!,
+      }),
+    ).toBeNull();
+
+    // 4. Issue #358: 按 nodeId 严格隔离查询已配置的 defaultPermissionMode，严禁跨节点串用
+    expect(
+      resolveConfiguredDefaultPermissionModeForNodeHarness("local-1", "codex", configsByNode),
+    ).toBe("read-only");
+    expect(
+      resolveConfiguredDefaultPermissionModeForNodeHarness("remote-1", "codex", configsByNode),
+    ).toBe("remote-supervised");
+    expect(
+      resolveConfiguredDefaultPermissionModeForNodeHarness("remote-1", "pi", configsByNode),
+    ).toBeNull();
+    expect(
+      resolveConfiguredDefaultPermissionModeForNodeHarness("remote-empty", "codex", configsByNode),
+    ).toBeNull();
   });
 
   test("WKBN-028: sidebar.css 零硬编码 #hex 色值、零 backdrop-filter 且 sidebar/modals 零原生 <select> 与 innerHTML", () => {

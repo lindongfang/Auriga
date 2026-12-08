@@ -95,21 +95,39 @@ test.describe("F-06: 右侧检视面板、双栏代码审阅工作台与子 Agen
     await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
     await expect(page.getByTestId("insp-preview-chip-src/app.ts")).toBeVisible();
 
-    // 2. 清空搜索后查看「子 Agent」标签页状态圆点、驱动徽章与最近摘要。
+    // 2. 清空搜索后查看「子 Agent」标签页状态圆点、驱动徽章、琥珀色待介入脉冲与最近摘要。
     await page.getByTestId("inspector-file-search-input").fill("");
+    await expect(page.getByTestId("inspector-subagents-pulse-dot")).toHaveAttribute(
+      "data-pulse-state",
+      "waiting",
+    );
+    await expect(page.getByTestId("inspector-subagents-pulse-dot")).toHaveClass(/insp-dot-mod/);
     await page.getByTestId("inspector-tab-subagents").click();
     await expect(page.getByTestId("inspector-subagent-card-sub-sec-1")).toBeVisible();
     await expect(page.getByTestId("inspector-subagent-card-sub-run-2")).toBeVisible();
     await expect(page.getByTestId("inspector-subagent-driver-sub-run-2")).toContainText("Codex");
 
-    // 切换回文件标签页并切回「会话变更」（或展开 src 目录），单击文件行直接打开双栏代码审阅窗。
+    // 切换回文件标签页并测试右上角 × 收起右栏与顶栏重新展开。
     await page.getByTestId("inspector-tab-files").click();
+    await page.getByTestId("inspector-close-btn").click();
+    await expect(page.getByTestId("inspector-panel")).toHaveCount(0);
+    await page.getByTestId("aw-toggle-right-btn").click();
+    await expect(page.getByTestId("inspector-panel")).toBeVisible();
+
+    // 切回「会话变更」，单击文件行直接打开双栏代码审阅窗并核对 5 格增删条与底栏快捷按钮。
     await page.getByTestId("inspector-filter-changed").click();
     await page.getByTestId("inspector-file-open-src/app.ts").click();
     const modal = page.getByTestId("code-review-modal");
     await expect(modal).toBeVisible();
     await expect(page.getByTestId("code-modal-view-source")).toHaveClass(/is-active/);
     await expect(page.getByTestId("code-modal-source-kind")).toContainText("内联直返");
+    await expect(page.getByTestId("code-modal-diff-stat-meter")).toBeVisible();
+    await expect(
+      page.getByTestId("code-modal-diff-stat-meter").locator("[data-block-kind]"),
+    ).toHaveCount(5);
+    await expect(page.getByTestId("code-modal-line-count")).toContainText("lines");
+    await expect(page.getByTestId("code-modal-copy-full-btn")).toBeVisible();
+    await expect(page.getByTestId("code-modal-attach-file-btn")).toBeVisible();
 
     // 严禁存在单栏 Unified 按钮及工作区还原/保存写入按钮。
     await expect(modal.getByRole("button", { name: /Unified|还原|回滚|保存/i })).toHaveCount(0);
@@ -145,7 +163,14 @@ test.describe("F-06: 右侧检视面板、双栏代码审阅工作台与子 Agen
     await expect(page.getByTestId("code-modal-search-bar")).toHaveCount(0);
     await expect(modal).toBeVisible();
 
-    // 4. 新版行号单击与 Shift+单击区间连选（含逆序）回填 @relative/path:Lstart-Lend + 复制 + 追问；旧版左栏不可选。
+    // 4. 新版行号单击与 Shift+单击区间连选（含逆序）、再次单击单行取消选区、引用回对话闭窗聚焦与 @行号自动定位 + Esc 分级剥离。
+    await page.getByTestId("source-line-btn-2").click();
+    await expect(page.getByTestId("code-selection-ref")).toHaveText(
+      "@fixtures/medium-blob.ts:L2",
+    );
+    await page.getByTestId("source-line-btn-2").click();
+    await expect(page.getByTestId("code-selection-capsule")).toHaveCount(0);
+
     await page.getByTestId("source-line-btn-3").click();
     await page.getByTestId("source-line-btn-1").click({ modifiers: ["Shift"] });
     await expect(page.getByTestId("code-selection-ref")).toHaveText(
@@ -156,9 +181,23 @@ test.describe("F-06: 右侧检视面板、双栏代码审阅工作台与子 Agen
       "medium blob payload",
     );
     await page.getByTestId("code-selection-attach-btn").click();
+    await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
     await expect(
       page.getByTestId("insp-preview-chip-fixtures/medium-blob.ts:L1-L3"),
     ).toBeVisible();
+    await expect(page.getByTestId("insp-preview-draft-input")).toBeFocused();
+
+    // 点击带行号芯片重开弹窗：自动高亮 L1-L3 并滚动可见，首按 Esc 先清选区，次按 Esc 闭窗。
+    await page.getByTestId("insp-preview-open-chip-fixtures/medium-blob.ts:L1-L3").click();
+    await expect(modal).toBeVisible();
+    await expect(page.getByTestId("code-selection-ref")).toHaveText(
+      "@fixtures/medium-blob.ts:L1-L3",
+    );
+    await expect(page.locator('[data-testid="source-code-table"] .insp-code-row.is-selected')).toHaveCount(3);
+    await expect(page.getByTestId("source-line-btn-1")).toBeInViewport();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("code-selection-capsule")).toHaveCount(0);
+    await expect(modal).toBeVisible();
 
     // 切换至 Split 验证右栏新版连选与左栏旧版行号不可点击作为引用坐标。
     await page.getByTestId("code-modal-tree-file-src/app.ts").click();
@@ -168,9 +207,12 @@ test.describe("F-06: 右侧检视面板、双栏代码审阅工作台与子 Agen
     await page.getByTestId("split-new-line-btn-1").click();
     await expect(page.getByTestId("code-selection-ref")).toHaveText("@src/app.ts:L1");
 
-    // 5. 二进制文件与超限文件拦截；已删文件引导一键切 Split 查看旧版基线。
-    await page.getByTestId("code-modal-view-source").click();
+    // 5. Split 下点选无变更文件自动切回源码视图；二进制文件与超限文件拦截；已删文件引导一键切 Split 查看旧版基线。
     await page.getByTestId("code-modal-filter-all").click();
+    await page.getByTestId("code-modal-tree-file-README.md").click();
+    await expect(page.getByTestId("code-modal-view-source")).toHaveClass(/is-active/);
+    await expect(page.getByTestId("source-code-table")).toBeVisible();
+
     await page.getByTestId("code-modal-tree-file-assets/logo.png").click();
     await expect(page.getByTestId("code-view-security-guard")).toBeVisible();
     await page.getByTestId("code-modal-tree-file-fixtures/oversize-file.log").click();
@@ -196,14 +238,19 @@ test.describe("F-06: 右侧检视面板、双栏代码审阅工作台与子 Agen
     await expect(page.getByTestId("code-modal-active-filename")).toHaveText("app.ts");
     await expect(page.getByTestId("source-code-table")).toContainText("appVersion = 2");
 
-    // 提交选区追问。
+    // 底栏复制全文与引用整份文件快捷操作，以及提交选区追问填入草稿（不直接发送）。
+    await page.getByTestId("code-modal-copy-full-btn").click();
+    await expect(page.getByTestId("insp-preview-copied-payload")).toContainText("appVersion");
+
     await page.getByTestId("source-line-btn-1").click();
     await page.getByTestId("code-selection-ask-toggle-btn").click();
     await page.getByTestId("code-selection-ask-input").fill("请核查版本号导出是否安全");
     await page.getByTestId("code-selection-ask-submit-btn").click();
     await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
+    await expect(page.getByTestId("insp-preview-chip-src/app.ts:L1")).toBeVisible();
+    await expect(page.getByTestId("insp-preview-draft-input")).toBeFocused();
     await expect(page.getByTestId("insp-preview-draft-input")).toHaveValue(
-      /@src\/app\.ts:L1 请核查版本号导出是否安全/,
+      "请核查版本号导出是否安全",
     );
 
     const xssEval = await page.evaluate(

@@ -7,7 +7,10 @@
 
 use std::fmt;
 
-use auriga_contract::{ContractErrorCategory, WorkspaceFilesListResult, WorkspaceReadFileResult};
+use auriga_contract::{
+    ContractErrorCategory, HostListDirectoriesResult, WorkspaceFilesListResult,
+    WorkspaceReadFileResult,
+};
 
 /// 经控制面校验与绑定可信工作区物理路径后的文件列表请求。
 #[derive(Clone, Eq, PartialEq)]
@@ -60,6 +63,21 @@ impl fmt::Debug for WorkspaceReadFileRequest {
     }
 }
 
+/// 经控制面透传给宿主的受控直接子目录浏览请求（自定义 `Debug` 隐匿 `path`）。
+#[derive(Clone, Eq, PartialEq)]
+pub struct HostDirectoriesListRequest {
+    /// 可选宿主机目标路径（支持 `~` 前缀；为 `None` 或空白时由宿主返回默认起始目录）。
+    pub path: Option<String>,
+}
+
+impl fmt::Debug for HostDirectoriesListRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostDirectoriesListRequest")
+            .field("path", &self.path.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
 /// 控制面访问工作区只读文件树与源码读取的依赖反转窄端口。
 pub trait WorkspaceFsPort: Send + Sync {
     /// 枚举指定会话工作区内的受控文件列表与按需 Git 变更统计。
@@ -85,6 +103,18 @@ pub trait WorkspaceFsPort: Send + Sync {
         &self,
         req: &WorkspaceReadFileRequest,
     ) -> Result<WorkspaceReadFileResult, ContractErrorCategory>;
+
+    /// 受控只读枚举宿主机指定路径下的直接子目录与 `.git` 标记（绝不读取任何文件内容）。
+    ///
+    /// # Errors
+    ///
+    /// 路径非法、不存在或不可读返回 [`ContractErrorCategory::InvalidRequest`]，
+    /// 未启用能力返回 [`ContractErrorCategory::CapabilityUnsupported`]，
+    /// 底层不可用返回 [`ContractErrorCategory::InternalUnavailable`]。
+    fn list_directories(
+        &self,
+        req: &HostDirectoriesListRequest,
+    ) -> Result<HostListDirectoriesResult, ContractErrorCategory>;
 }
 
 /// 默认未装配工作区适配器的空操作占位实现（返回 [`ContractErrorCategory::CapabilityUnsupported`]）。
@@ -103,6 +133,13 @@ impl WorkspaceFsPort for NoopWorkspaceFsPort {
         &self,
         _req: &WorkspaceReadFileRequest,
     ) -> Result<WorkspaceReadFileResult, ContractErrorCategory> {
+        Err(ContractErrorCategory::CapabilityUnsupported)
+    }
+
+    fn list_directories(
+        &self,
+        _req: &HostDirectoriesListRequest,
+    ) -> Result<HostListDirectoriesResult, ContractErrorCategory> {
         Err(ContractErrorCategory::CapabilityUnsupported)
     }
 }

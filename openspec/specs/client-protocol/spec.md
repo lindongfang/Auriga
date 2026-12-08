@@ -133,12 +133,12 @@
 
 ### Requirement: Harness 运行时健康、风控熔断契约与本机管理指令
 
-共享通信协议 MUST 仅保留真实上游鉴权/条款/配额公开错误分类（`HarnessAuthRequired`、`HarnessTosRestricted`、`HarnessQuotaExhausted`，移除 `HarnessCircuitOpen`），精简 `HarnessDoctorEntry` 与 `HarnessRuntimeConfigItem`（携带 `capabilities`），并扩展可选 `HostDoctorSummary.harnesses`；协议指令联合 MUST 仅保留本机管理授权的 `harness_config_list` 与 `harness_config_update`，物理移除并发上限、二态熔断与合规建议字段，并零漂移导出至 TS 契约与 JSON Schema（`41` 个 `CommandPayload` 变体）。
+共享通信协议 MUST 仅保留真实上游鉴权/条款/配额错误分类（`HarnessAuthRequired`、`HarnessTosRestricted`、`HarnessQuotaExhausted`，移除 `HarnessCircuitOpen`），精简 `HarnessDoctorEntry` 与 `HarnessRuntimeConfigItem`（含可选 `defaultPermissionMode` 与 `capabilities`），扩展 `HarnessConfigUpdateParams`（含可选 `defaultPermissionMode`）及可选 `HostDoctorSummary.harnesses`；`harness_config_list` 对 `RemoteClient` 返回脱敏 `{ harnessId, enabled, defaultPermissionMode, capabilities }`（隐匿路径），`harness_config_update` 仅限本机管理，并零漂移导出至 TS 与 Schema（`41` 个指令）。
 
 #### Scenario: 风控枚举前向兼容、旧版 `HostDoctorSummary` 兼容与指令授权裁剪
 
-- **WHEN** 分别编解码 `harness_config_list`、`harness_config_update` 指令、含 `harnesses`（精简 `HarnessDoctorEntry`）的新版 `HostDoctorSummary`、省略 `harnesses` 的旧版样本及包含 `HarnessAuthRequired` / `HarnessTosRestricted` / `HarnessQuotaExhausted` 与未知错误字符串的样本，并以 `RemoteClient` 调用管理指令时
-- **THEN** 全部指令与枚举 MUST 按 `snake_case` / `camelCase` 规则无损往返且未知错误分类退化为 `Unknown`；旧版样本 MUST 正常反序列化为空列表；`RemoteClient` 越权调用 MUST 被控制面返回 `Unauthorized` 拒绝，且生成的 `contract.ts` 与 `auriga-protocol.v1.schema.json`（含 `41` 个闭合 `CommandPayload` 变体）MUST 与 Rust 真源逐字一致
+- **WHEN** 分别编解码 `harness_config_list`、`harness_config_update` 指令、含 `harnesses`（精简 `HarnessDoctorEntry`）的新版 `HostDoctorSummary`、省略 `harnesses` 的旧版样本及包含 `HarnessAuthRequired` / `HarnessTosRestricted` / `HarnessQuotaExhausted` 与未知错误字符串的样本，并以 `LocalOwner`/`LocalAdmin`、`RemoteClient` 与 `RemoteNotifier` 分别调用 `harness_config_list` 与 `harness_config_update` 时
+- **THEN** 全部指令与枚举 MUST 按 `snake_case` / `camelCase` 规则无损往返且未知错误分类退化为 `Unknown`；旧版样本 MUST 正常反序列化为空列表；`harness_config_list` 对 `LocalOwner`/`LocalAdmin` MUST 返回完整配置、对 `RemoteClient` MUST 仅返回脱敏 `{ harnessId, enabled, defaultPermissionMode, capabilities }`（`customProgram` 与 `detectedProgram` 恒为 `None`，零宿主机物理路径暴露）并对 `RemoteNotifier` 返回 `Unauthorized`；`RemoteClient` 与 `RemoteNotifier` 越权调用 `harness_config_update` MUST 被控制面返回 `Unauthorized` 拒绝，且生成的 `contract.ts` 与 `auriga-protocol.v1.schema.json`（含 `41` 个闭合 `CommandPayload` 变体）MUST 与 Rust 真源逐字一致
 
 ### Requirement: 推送目标自助绑定强类型指令与定长 HPKE 摘要明文契约
 
@@ -234,3 +234,12 @@
 
 - **WHEN** 编解码 `workspace_files_list`（含变更统计、`Unknown` 变更类型与 `truncated: true`）和 `workspace_read_file`（分别覆盖内联模式样本与 `blobId` 旁路模式样本，及 `exceedsSizeLimit: true` / `isBinary: true` 状态）、输出全部请求/响应 `Debug` 文本、以四类身份调用控制面接口（覆盖默认未装配适配器的占位回退与已装配工作区只读端口的真实会话校验路径），并运行无更新环境变量的 `ts_bindings`、`json_schema`、`v1/wire_samples.json` 全量回归与前端正负向类型断言时
 - **THEN** 全部合法请求/响应与 `v1` 双模式样本 MUST 无损往返；`Debug` 输出 MUST 隐匿所有工作区路径、`pathPrefix`、`content` 与 `baseContent`；控制面对 `LocalAdmin` 与 `RemoteNotifier` MUST 返回 `Unauthorized`，对 `LocalOwner` 与 `RemoteClient` 调用 MUST 归类为 `Ephemeral`、对空白/不存在/并发硬删除会话返回 `InvalidRequest`、在默认未装配适配器下返回 `CapabilityUnsupported` 并在装配真实宿主工作区适配器后返回真实工作区列表与源码读取结果；`contract.ts` 与 `auriga-protocol.v1.schema.json`（含 `41` 个闭合 `CommandPayload` 变体）MUST 与 Rust 真源逐字一致且前端正负向编译断言零错误通过
+
+### Requirement: 受控宿主机目录浏览强类型指令契约
+
+共享通信协议 MUST 新增以 `action` 为判别字段的强类型指令 `host_list_directories`（请求/响应实现全路径与目录名脱敏 `Debug`）；控制面 MUST 归类为 `Ephemeral` 幂等、校验 `SessionWriteToken` 并委托工作区端口执行；闭合指令集同步扩展至 `42` 类并与 TS 及 JSON Schema 零漂移一致。
+
+#### Scenario: `host_list_directories` 往返编解码、路径脱敏、写令牌鉴权及 42 变体跨端零漂移
+
+- **WHEN** 构造并编解码省略 `path`、携带 `~/...` 与完整路径的 `host_list_directories` 请求及含 `roots` / `homePath` / `isGitRepo` 与 `truncated` 标记的响应，校验其 `Debug` 文本脱敏输出，分别以 `LocalOwner`、`RemoteClient`、`LocalAdmin`、`RemoteNotifier` 及已撤销设备调用控制面（含同键同参缓存命中与同键异参冲突），并执行无更新环境变量的 `ts_bindings` 与 `json_schema` 零漂移校验时
+- **THEN** 全部合法请求与响应 MUST 精确按 `snake_case` `action: "host_list_directories"` 与 `camelCase` 属性键无损往返，`Debug` 文本 MUST 不包含任何路径或子目录名称原文；控制面对 `LocalAdmin`、`RemoteNotifier` 与撤销设备 MUST 返回 `Unauthorized` 且零调用底层端口，对 `LocalOwner` 与 `RemoteClient` MUST 登记 `Ephemeral` 幂等并正常转发及拦截同键异参冲突；`contract.ts` 与 `auriga-protocol.v1.schema.json`（含 `42` 个闭合指令变体）MUST 与 Rust 真源逐字一致

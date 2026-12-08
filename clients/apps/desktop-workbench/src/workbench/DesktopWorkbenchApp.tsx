@@ -12,6 +12,7 @@
 
 import {
   Show,
+  createEffect,
   createMemo,
   createSignal,
   onCleanup,
@@ -48,11 +49,9 @@ import {
   type WorkspaceFileEntryWire,
 } from "@auriga/contract-client";
 import { ExternalPreviewList } from "../components/ExternalPreviewList.js";
+import type { CodeLineSelectionRange } from "../components/code/index.js";
 import type { ChatDisplayMode } from "../components/timeline/density.js";
-import {
-  parseSafeFileRefSpec,
-  type BlobRangeLoader,
-} from "../components/timeline/helpers.js";
+import type { BlobRangeLoader } from "../components/timeline/helpers.js";
 import { Icon } from "../components/ui/Icon.js";
 import {
   normalizeThemeScheme,
@@ -63,6 +62,7 @@ import { createWorkbenchBlobTextLoader } from "./blob-text-loader.js";
 import {
   ComposerDock,
   extractLatestPlanChecklist,
+  resolveTopDisconnectBannerState,
   type EnabledHarnessOption,
   type OutboundComposerPrompt,
   type WorkspaceFileCandidate,
@@ -74,6 +74,8 @@ import {
   SubagentWorkbenchModal,
   deriveSubagentInspectorEntries,
   loadSnapshotFileDiff,
+  mergeAskDraftText,
+  resolveFileRefTarget,
   type CodeReviewSnapshotBundle,
   type CodeReviewViewMode,
   type CodeSelectionAskPayload,
@@ -89,6 +91,7 @@ import {
 import { CommandCenterModal } from "./modals/CommandCenterModal.js";
 import {
   isBinaryWorkspaceFile,
+  resolveJumpSessionSidebarFilter,
   type CommandCenterSessionEntry,
   type CommandCenterWorkspaceFile,
 } from "./modals/command-center-model.js";
@@ -113,9 +116,12 @@ import {
 } from "./platform-port.js";
 import {
   SettingsModal,
+  applyReadingWidthCssVariable,
+  loadPersistedReadingWidth,
+  resolveEffectiveSettingsScope,
   resolveSettingsCapabilities,
-  type ChatDisplayDensity,
-  type DefaultPermissionPreset,
+  savePersistedReadingWidth,
+  type ReadingWidthPx,
   type SettingsEnvironmentNode,
   type SettingsTabId,
 } from "./settings/index.js";
@@ -137,31 +143,6 @@ function makeSafeBlobId(seq: number): string {
   const stamp = Date.now().toString(36);
   const tail = `00000000${seq.toString(36)}`.slice(-8);
   return `up-${stamp}-${tail}`.toLowerCase().replace(/[^a-z0-9-]/g, "0");
-}
-
-function displayModeToDensity(mode: ChatDisplayMode): ChatDisplayDensity {
-  switch (mode) {
-    case "expanded":
-      return "detailed";
-    case "compact":
-    case "zen":
-      return "compact";
-    case "all":
-    default:
-      return "standard";
-  }
-}
-
-function densityToDisplayMode(density: ChatDisplayDensity): ChatDisplayMode {
-  switch (density) {
-    case "detailed":
-      return "expanded";
-    case "compact":
-      return "compact";
-    case "standard":
-    default:
-      return "all";
-  }
 }
 
 function copyTextToClipboard(text: string): void {
@@ -190,8 +171,6 @@ export function DesktopWorkbenchApp() {
   const [platform, setPlatform] = createSignal<DesktopPlatformTag>(detectBrowserDefaultPlatform());
   const [theme, setTheme] = createSignal<CanonicalThemeScheme>("obsidian");
   const [displayMode, setDisplayMode] = createSignal<ChatDisplayMode>("all");
-  const [defaultPermission, setDefaultPermission] =
-    createSignal<DefaultPermissionPreset>("supervised");
   const [defaultWorktree, setDefaultWorktree] = createSignal(true);
 
   const [inspectedItem, setInspectedItem] = createSignal<ProjectedTimelineItem | null>(null);
@@ -237,10 +216,8 @@ export function DesktopWorkbenchApp() {
 
   const [codeModalOpen, setCodeModalOpen] = createSignal(false);
   const [codeModalPath, setCodeModalPath] = createSignal<string | null>(null);
-  const [codeModalLineRange, setCodeModalLineRange] = createSignal<{
-    readonly start: number;
-    readonly end: number;
-  } | null>(null);
+  const [codeModalSelection, setCodeModalSelection] =
+    createSignal<CodeLineSelectionRange | null>(null);
   const [codeModalViewMode, setCodeModalViewMode] = createSignal<CodeReviewViewMode>("source");
   const [codeModalSnapshot, setCodeModalSnapshot] =
     createSignal<CodeReviewSnapshotBundle | null>(null);
@@ -265,7 +242,9 @@ export function DesktopWorkbenchApp() {
     readonly PendingPairingRequestSummary[]
   >([]);
   const [pairedDevices, setPairedDevices] = createSignal<readonly PairedDeviceSummary[]>([]);
-  const [harnessConfigs, setHarnessConfigs] = createSignal<readonly HarnessRuntimeConfigItem[]>([]);
+  const [harnessConfigsByNode, setHarnessConfigsByNode] = createSignal<
+    Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>>
+  >({});
   const [harnessBusy, setHarnessBusy] = createSignal(false);
   const [activeStorageNodeId, setActiveStorageNodeId] = createSignal("");
   const [doctorReport, setDoctorReport] = createSignal<HostDoctorSummary | null>(null);
@@ -277,7 +256,24 @@ export function DesktopWorkbenchApp() {
   const [backupError, setBackupError] = createSignal<string | null>(null);
 
   const storagePort = typeof window !== "undefined" ? window.localStorage : null;
+  const [readingWidth, setReadingWidth] = createSignal<ReadingWidthPx>(
+    loadPersistedReadingWidth(storagePort),
+  );
+  const [rightPanelOpen, setRightPanelOpen] = createSignal(
+    typeof window !== "undefined" ? window.innerWidth >= 1140 : true,
+  );
   const [presets] = createSignal<readonly WorkspacePreset[]>(loadWorkspacePresets(storagePort));
+
+  createEffect(() => {
+    if (typeof document !== "undefined") {
+      applyReadingWidthCssVariable(document.documentElement, readingWidth());
+    }
+  });
+
+  const handleChangeReadingWidth = (next: ReadingWidthPx) => {
+    setReadingWidth(next);
+    savePersistedReadingWidth(storagePort, next);
+  };
 
   const mockScope =
     typeof window !== "undefined"
@@ -377,12 +373,27 @@ export function DesktopWorkbenchApp() {
     store.state.localNodeId ? (store.state.nodesById[store.state.localNodeId] ?? null) : null,
   );
 
+  const settingsScope = createMemo<AccessScope>(() =>
+    resolveEffectiveSettingsScope({
+      startupMode: store.state.startupMode,
+      activeNodeScope: store.state.grantedScope,
+      localHostScope: localHostEntry()?.grantedScope ?? null,
+    }),
+  );
+
   const canRead = createMemo(() => canReadSessions(store.state.grantedScope));
   const canWrite = createMemo(() => canWriteSessions(store.state.grantedScope));
   const canManage = createMemo(
-    () => store.state.startupMode !== "remote_only" && canManageHost(store.state.grantedScope),
+    () => store.state.startupMode !== "remote_only" && canManageHost(settingsScope()),
   );
-  const settingsCaps = createMemo(() => resolveSettingsCapabilities(store.state.grantedScope));
+  const settingsCaps = createMemo(() => resolveSettingsCapabilities(settingsScope()));
+
+  const hasWritableOnlineNode = createMemo(() =>
+    store.state.nodeOrder.some((nid) => {
+      const entry = store.state.nodesById[nid];
+      return Boolean(entry && entry.connected && canWriteSessions(entry.grantedScope));
+    }),
+  );
 
   const selectedSummary = createMemo(
     () => store.state.sessions.find((s) => s.sessionId === store.state.selectedSessionId) ?? null,
@@ -403,31 +414,69 @@ export function DesktopWorkbenchApp() {
     deriveSubagentInspectorEntries(activeTimeline(), selectedSummary()),
   );
 
+  const localHarnessConfigs = createMemo<readonly HarnessRuntimeConfigItem[]>(() => {
+    const localId = store.state.localNodeId;
+    return localId ? (harnessConfigsByNode()[localId] ?? []) : [];
+  });
+
+  const setNodeHarnessConfigs = (nodeId: string, items: readonly HarnessRuntimeConfigItem[]) => {
+    if (!nodeId) return;
+    setHarnessConfigsByNode((prev) => ({
+      ...prev,
+      [nodeId]: items,
+    }));
+  };
+
+  const clearNodeHarnessConfigs = (nodeId: string) => {
+    if (!nodeId) return;
+    setHarnessConfigsByNode((prev) => {
+      if (!(nodeId in prev)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  };
+
   const enabledHarnesses = createMemo<readonly EnabledHarnessOption[]>(() => {
-    const list = harnessConfigs();
+    const targetNodeId =
+      store.state.externalPreviewThread?.nodeId ||
+      store.state.activeNodeId ||
+      store.state.nodeId ||
+      store.state.localNodeId;
+    const list = targetNodeId ? (harnessConfigsByNode()[targetNodeId] ?? []) : [];
     if (list.length > 0) {
       return list
         .filter((h) => h.enabled)
         .map((h) => ({
           harnessId: h.harnessId,
-          supportsFork: h.capabilities.supportsFork,
+          defaultModel: h.capabilities.defaultModel ?? null,
         }));
     }
+    const targetNodeSessions = targetNodeId
+      ? (store.state.nodesById[targetNodeId]?.sessions ?? [])
+      : [];
+    const fallbackDefaultModel = (hid: string): string | null =>
+      targetNodeSessions.find((s) => s.harnessId === hid && s.capabilities)?.capabilities
+        ?.defaultModel ?? null;
     return [
-      { harnessId: "codex", supportsFork: true },
-      { harnessId: "agy", supportsFork: false },
-      { harnessId: "pi", supportsFork: false },
+      { harnessId: "codex", defaultModel: fallbackDefaultModel("codex") },
+      { harnessId: "agy", defaultModel: fallbackDefaultModel("agy") },
+      { harnessId: "pi", defaultModel: fallbackDefaultModel("pi") },
     ];
   });
 
   const activeCapabilities = createMemo<HarnessCapabilities>(() => {
+    const byNode = harnessConfigsByNode();
     const ext = store.state.externalPreviewThread;
     if (ext) {
-      if (!ext.nodeId || ext.nodeId === store.state.localNodeId) {
-        const cfg = harnessConfigs().find((h) => h.harnessId === ext.harnessId);
-        if (cfg) {
-          return cfg.capabilities;
-        }
+      const targetNodeId = ext.nodeId || store.state.localNodeId;
+      const cfg = targetNodeId
+        ? byNode[targetNodeId]?.find((h) => h.harnessId === ext.harnessId)
+        : undefined;
+      if (cfg) {
+        return cfg.capabilities;
       }
       const fallbackSess = store.state.nodesById[ext.nodeId]?.sessions.find(
         (s) => s.harnessId === ext.harnessId && s.capabilities,
@@ -442,33 +491,15 @@ export function DesktopWorkbenchApp() {
       return sess.capabilities;
     }
     const hid = sess?.harnessId;
-    if (hid) {
-      const cfg = harnessConfigs().find((h) => h.harnessId === hid);
+    const activeNodeId = store.state.nodeId || store.state.activeNodeId || store.state.localNodeId;
+    if (hid && activeNodeId) {
+      const cfg = byNode[activeNodeId]?.find((h) => h.harnessId === hid);
       if (cfg) {
         return cfg.capabilities;
       }
     }
     return FALLBACK_HARNESS_CAPABILITIES;
   });
-
-  const harnessCapabilitiesById = createMemo<Readonly<Record<string, HarnessCapabilities>>>(
-    () => {
-      const map: Record<string, HarnessCapabilities> = {};
-      for (const nid of store.state.nodeOrder) {
-        const node = store.state.nodesById[nid];
-        if (!node) continue;
-        for (const sess of node.sessions) {
-          if (sess.capabilities && !map[sess.harnessId]) {
-            map[sess.harnessId] = sess.capabilities;
-          }
-        }
-      }
-      for (const cfg of harnessConfigs()) {
-        map[cfg.harnessId] = cfg.capabilities;
-      }
-      return map;
-    },
-  );
 
   const hasRightPanel = createMemo(
     () =>
@@ -558,6 +589,7 @@ export function DesktopWorkbenchApp() {
         nodeId: e.nodeId,
         label: e.label,
         kind: e.kind,
+        grantedScope: e.grantedScope,
         url: e.url || (e.kind === "local" ? "local://attached-owner-pipe" : ""),
         spkiGroupedFingerprint:
           e.spkiGroupedFingerprint ||
@@ -595,6 +627,7 @@ export function DesktopWorkbenchApp() {
     snapshotLoadController = null;
     setCodeModalOpen(false);
     setCodeModalPath(null);
+    setCodeModalSelection(null);
     setCodeModalSnapshot(null);
     setSubagentModalOpen(false);
     setActiveSubagentId(null);
@@ -655,8 +688,8 @@ export function DesktopWorkbenchApp() {
       if (statusSnap && store.state.localNodeId) {
         store.setHostStatus(statusSnap, store.state.localNodeId);
       }
-      if (harnessList) {
-        setHarnessConfigs(harnessList.harnesses);
+      if (harnessList && store.state.localNodeId) {
+        setNodeHarnessConfigs(store.state.localNodeId, harnessList.harnesses);
       }
       if (gwStatus) {
         setGatewayStatus(gwStatus);
@@ -800,6 +833,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const teardownRemoteRuntime = (targetNodeId: string) => {
+    clearNodeHarnessConfigs(targetNodeId);
     const existing = remoteRuntimes.get(targetNodeId);
     if (!existing) return;
     existing.unsubSessions?.();
@@ -862,10 +896,16 @@ export function DesktopWorkbenchApp() {
         runtimeEntry.unsubSessions = rTransport.subscribeWatch("sessions_summary", (frame) => {
           store.setSessions(frame.state, snap.nodeId);
         });
-        const list = await rTransport.sendCommand(nextRequestId(), "session_list", {
-          includeArchived: store.state.includeArchived,
-        });
+        const [list, harnessList] = await Promise.all([
+          rTransport.sendCommand(nextRequestId(), "session_list", {
+            includeArchived: store.state.includeArchived,
+          }),
+          rTransport.sendCommand(nextRequestId(), "harness_config_list", {}).catch(() => null),
+        ]);
         if (!mounted || !remoteRuntimes.has(snap.nodeId)) return;
+        if (harnessList) {
+          setNodeHarnessConfigs(snap.nodeId, harnessList.harnesses);
+        }
         store.setSessions(list.sessions, snap.nodeId);
         const existingNode = store.state.nodesById[snap.nodeId];
         const chosen =
@@ -940,6 +980,16 @@ export function DesktopWorkbenchApp() {
     }
 
     if (canReadSessions(scope)) {
+      if (!canManageHost(scope)) {
+        void activeLocalTransport
+          .sendCommand(nextRequestId(), "harness_config_list", {})
+          .then((harnessList) => {
+            if (mounted) {
+              setNodeHarnessConfigs(welcome.nodeId, harnessList.harnesses);
+            }
+          })
+          .catch(() => {});
+      }
       unsubSessionsWatch = activeLocalTransport.subscribeWatch("sessions_summary", (frame) => {
         store.setSessions(frame.state, welcome.nodeId);
       });
@@ -1371,6 +1421,14 @@ export function DesktopWorkbenchApp() {
     }
   };
 
+  const handleListDirectories = async (nodeId: string, path: string | null) => {
+    const t = getTransportForNode(nodeId);
+    if (!t) {
+      throw new Error("当前节点未在线或传输通道尚未就绪");
+    }
+    return t.sendCommand(nextRequestId(), "host_list_directories", { path });
+  };
+
   const handleNewSessionSubmit = async (params: NewSessionSubmitParams) => {
     const t = getTransportForNode(params.nodeId);
     if (!t) return;
@@ -1639,6 +1697,10 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleUploadAttachment = async (file: File): Promise<PendingAttachmentChip> => {
+    const scope = activeScopeForComposer();
+    if (!scope.nodeConnected || !scope.canWrite) {
+      throw new Error("当前节点离线或处于只读权限，禁止上传附件租约");
+    }
     if (file.size > MAX_EPHEMERAL_BLOB_BYTES) {
       throw new Error(`附件 ${file.name} 超过 16 MiB 硬上限，已拦截上传`);
     }
@@ -1680,10 +1742,7 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  const handleSteerPrompt = async (payload: {
-    readonly text: string;
-    readonly attachmentBlobIds: readonly string[];
-  }) => {
+  const handleSteerPrompt = async (payload: OutboundComposerPrompt) => {
     const t = activeTransport();
     const sid = store.state.selectedSessionId;
     const scopeKey = activeComposerScopeKey();
@@ -1741,10 +1800,9 @@ export function DesktopWorkbenchApp() {
   // 右栏检视与代码审阅 / 子 Agent 协同往返（F-06）
   // -------------------------------------------------------------------------
   const openLiveCodeModal = (
-    path: string,
+    rawRefOrPath: string,
     preferView: CodeReviewViewMode = "source",
     fromSubagentId: string | null = null,
-    lineRange: { readonly start: number; readonly end: number } | null = null,
   ) => {
     snapshotLoadController?.abort();
     snapshotLoadController = null;
@@ -1754,33 +1812,12 @@ export function DesktopWorkbenchApp() {
     } else {
       setReturnToSubagentId(null);
     }
+    const target = resolveFileRefTarget(rawRefOrPath);
     setCodeModalSnapshot(null);
-    setCodeModalPath(path);
-    setCodeModalLineRange(lineRange);
+    setCodeModalPath(target.path);
+    setCodeModalSelection(target.selection);
     setCodeModalViewMode(preferView);
     setCodeModalOpen(true);
-  };
-
-  const openLiveCodeModalFromRef = (
-    refSpec: string,
-    preferView: CodeReviewViewMode = "source",
-    fromSubagentId: string | null = null,
-  ) => {
-    const parsed = parseSafeFileRefSpec(refSpec);
-    if (parsed) {
-      const lineRange =
-        parsed.startLine !== null
-          ? { start: parsed.startLine, end: parsed.endLine ?? parsed.startLine }
-          : null;
-      openLiveCodeModal(parsed.path, preferView, fromSubagentId, lineRange);
-      return;
-    }
-    openLiveCodeModal(
-      refSpec.replace(/:L\d+(?:-L?\d+)?$/i, ""),
-      preferView,
-      fromSubagentId,
-      null,
-    );
   };
 
   const openSnapshotCodeModal = async (
@@ -1820,7 +1857,7 @@ export function DesktopWorkbenchApp() {
       }
       setCodeModalSnapshot(bundle);
       setCodeModalPath(entry.path || bundle.files[0]?.path || null);
-      setCodeModalLineRange(null);
+      setCodeModalSelection(null);
       setCodeModalViewMode("split");
       setCodeModalOpen(true);
     } catch (err) {
@@ -1851,30 +1888,38 @@ export function DesktopWorkbenchApp() {
       },
       activeComposerScopeKey(),
     );
+    setCodeModalOpen(false);
+    setCodeModalSelection(null);
+    setReturnToSubagentId(null);
+    queueMicrotask(() => {
+      composerFocusHandle?.focusUser();
+    });
   };
 
-  const handleAskCodeSelection = async (payload: CodeSelectionAskPayload) => {
+  const handleAskCodeSelection = (payload: CodeSelectionAskPayload) => {
     const scopeKey = activeComposerScopeKey();
     const cleanRef = payload.refSpec.replace(/^@/, "");
+    const matchedEntry = workspaceFiles().find((f) => f.path === payload.path);
     store.addMentionChip(
       {
         path: cleanRef,
         label: cleanRef,
-        changeKind: null,
+        changeKind: matchedEntry?.changeKind ?? null,
       },
       scopeKey,
     );
-    const questionText = payload.question.trim()
-      ? `${payload.question.trim()}\n\n\`\`\`\n${payload.snippet}\n\`\`\``
-      : `请分析 ${payload.refSpec}：\n\`\`\`\n${payload.snippet}\n\`\`\``;
+    const isArchived =
+      store.state.externalPreviewThread === null &&
+      (selectedSummary()?.archived ?? false);
+    if (!isArchived && payload.question.trim().length > 0) {
+      const prevText = store.getComposerDraft(scopeKey).text;
+      store.setDraftText(mergeAskDraftText(prevText, payload.question), scopeKey);
+    }
     setCodeModalOpen(false);
+    setCodeModalSelection(null);
     setReturnToSubagentId(null);
-    await handleSendPrompt({
-      text: questionText,
-      attachmentBlobIds: store
-        .getComposerDraft(scopeKey)
-        .pendingAttachments.map((a) => a.blobId),
-      effort: null,
+    queueMicrotask(() => {
+      composerFocusHandle?.focusUser();
     });
   };
 
@@ -2046,6 +2091,7 @@ export function DesktopWorkbenchApp() {
     readonly harnessId: string;
     readonly enabled: boolean;
     readonly customProgram: string | null;
+    readonly defaultPermissionMode: string | null;
   }) => {
     const t = localTransport();
     if (!t || !canManage()) return;
@@ -2055,12 +2101,21 @@ export function DesktopWorkbenchApp() {
         harnessId: input.harnessId,
         enabled: input.enabled,
         customProgram: input.customProgram,
+        defaultPermissionMode: input.defaultPermissionMode,
       });
-      setHarnessConfigs((prev) =>
-        prev.some((h) => h.harnessId === updated.harnessId)
-          ? prev.map((h) => (h.harnessId === updated.harnessId ? updated : h))
-          : [...prev, updated],
-      );
+      const localId = store.state.localNodeId;
+      if (localId) {
+        setHarnessConfigsByNode((prev) => {
+          const current = prev[localId] ?? [];
+          const nextList = current.some((h) => h.harnessId === updated.harnessId)
+            ? current.map((h) => (h.harnessId === updated.harnessId ? updated : h))
+            : [...current, updated];
+          return {
+            ...prev,
+            [localId]: nextList,
+          };
+        });
+      }
     } catch (err) {
       store.setStatusBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -2143,6 +2198,7 @@ export function DesktopWorkbenchApp() {
         nodeConnected: entry?.connected ?? false,
         isRemoteNode: entry?.kind === "remote",
         disconnectCategory: entry?.disconnectCategory ?? null,
+        disconnectReason: entry?.disconnectReason ?? null,
         canWrite: Boolean(entry && canWriteSessions(entry.grantedScope)),
       };
     }
@@ -2153,20 +2209,49 @@ export function DesktopWorkbenchApp() {
       nodeConnected: entry?.connected ?? store.state.connected,
       isRemoteNode: entry?.kind === "remote",
       disconnectCategory: entry?.disconnectCategory ?? null,
+      disconnectReason: entry?.disconnectReason ?? null,
       canWrite: canWrite(),
     };
   });
 
+  const composerOfflineBannerNodeId = createMemo<string | null>(() => {
+    if (store.state.grantedScope === "remote_notifier") {
+      return null;
+    }
+    if (store.state.startupMode === "remote_only" && !store.state.activeNodeId) {
+      return null;
+    }
+    if (!canRead() && store.state.externalPreviewThread === null) {
+      return null;
+    }
+    if (selectedSummary() === null && store.state.externalPreviewThread === null) {
+      return null;
+    }
+    const scope = activeScopeForComposer();
+    if (scope.nodeConnected || !scope.nodeId) {
+      return null;
+    }
+    return scope.nodeId;
+  });
+
+  const topDisconnectBannerState = createMemo(() => {
+    const localEntry = localHostEntry();
+    const activeEntry = activeNodeEntry();
+    return resolveTopDisconnectBannerState({
+      startupMode: store.state.startupMode,
+      localNodeId: store.state.localNodeId,
+      localConnected: localEntry?.connected ?? true,
+      localDisconnectReason: localEntry?.disconnectReason ?? null,
+      activeNodeId: store.state.activeNodeId,
+      activeNodeKind: activeEntry?.kind ?? null,
+      activeNodeStatus: activeEntry?.status ?? null,
+      composerOfflineBannerNodeId: composerOfflineBannerNodeId(),
+    });
+  });
+
   const renderTopBanners = () => (
     <div style={{ display: "flex", "flex-direction": "column" }}>
-      <Show
-        when={
-          store.state.startupMode === "local_host" &&
-          localHostEntry() !== null &&
-          !localHostEntry()!.connected &&
-          localHostEntry()!.disconnectReason !== null
-        }
-      >
+      <Show when={topDisconnectBannerState().showLocalHostDisconnectBanner}>
         <div class="aw-top-banner" data-testid="host-disconnect-banner">
           <div class="aw-top-banner-text">
             <Icon name="alert-triangle" size={14} />
@@ -2186,12 +2271,7 @@ export function DesktopWorkbenchApp() {
         </div>
       </Show>
 
-      <Show
-        when={
-          activeNodeEntry()?.kind === "remote" &&
-          activeNodeEntry()?.status === "disconnected"
-        }
-      >
+      <Show when={topDisconnectBannerState().showActiveRemoteDisconnectBanner}>
         <div class="aw-top-banner" data-testid="remote-disconnect-banner">
           <div class="aw-top-banner-text">
             <Icon name="wifi-off" size={14} />
@@ -2223,7 +2303,7 @@ export function DesktopWorkbenchApp() {
         <div class="aw-settings-card-sub" data-testid="readonly-scope-notice">
           <span>
             当前授权范围（{store.state.grantedScope}）已禁用会话写入与审批交互
-            {canManage() ? "（仅开放宿主设置运维与诊断）" : "（只读/受限模式）"}。
+            {canManageHost(store.state.grantedScope) ? "（仅开放宿主设置运维与诊断）" : "（只读/受限模式）"}。
           </span>
         </div>
       </Show>
@@ -2356,7 +2436,7 @@ export function DesktopWorkbenchApp() {
                 loadBlobRange={loadBlobRange}
                 onInspectRaw={(item) => setInspectedItem(item)}
                 onOpenFileDiff={(entry, payload) => void openSnapshotCodeModal(entry, payload, null)}
-                onOpenFileRef={(refSpec) => openLiveCodeModalFromRef(refSpec, "source", null)}
+                onOpenFileRef={(refSpec) => openLiveCodeModal(refSpec, "source", null)}
                 onForkWorktree={() => {
                   const sess = selectedSummary();
                   if (sess) {
@@ -2445,6 +2525,7 @@ export function DesktopWorkbenchApp() {
               nodeConnected={activeScopeForComposer().nodeConnected}
               isRemoteNode={activeScopeForComposer().isRemoteNode}
               disconnectCategory={activeScopeForComposer().disconnectCategory}
+              disconnectReason={activeScopeForComposer().disconnectReason}
               reconnecting={reconnecting() || envBusy()}
               canWrite={activeScopeForComposer().canWrite}
               archived={
@@ -2504,7 +2585,7 @@ export function DesktopWorkbenchApp() {
                 }
               }}
               onOpenFileRef={(refPath) =>
-                openLiveCodeModalFromRef(refPath, "source", null)
+                openLiveCodeModal(refPath, "source", null)
               }
               onDraftTextChange={(nextText) =>
                 store.setDraftText(nextText, activeComposerScopeKey())
@@ -2561,14 +2642,26 @@ export function DesktopWorkbenchApp() {
     </Show>
   );
 
+  const canForkActiveSession = createMemo(() =>
+    Boolean(
+      selectedSummary() &&
+        !selectedSummary()!.archived &&
+        store.state.externalPreviewThread === null &&
+        canWrite() &&
+        activeCapabilities().supportsFork,
+    ),
+  );
+
   return (
     <WorkbenchShell
       platform={platform()}
       theme={theme()}
-      grantedScope={store.state.grantedScope}
+      grantedScope={settingsScope()}
       escapeStack={escapeStack}
+      rightOpen={rightPanelOpen()}
+      onRightOpenChange={setRightPanelOpen}
       onOpenCommandPalette={() => {
-        if (store.state.grantedScope !== "remote_notifier") {
+        if (settingsScope() !== "remote_notifier") {
           setCommandOpen(true);
           // 按需补拉全部已归档会话，使全局命令中心可跨筛选直接检索并跳转归档历史
           if (!store.state.includeArchived) {
@@ -2578,6 +2671,18 @@ export function DesktopWorkbenchApp() {
             }
           }
         }
+      }}
+      onToggleSettings={() => {
+        if (settingsOpen()) {
+          setSettingsOpen(false);
+          return;
+        }
+        setCommandOpen(false);
+        const allowed = settingsCaps().visibleTabs;
+        const targetTab = allowed.includes(settingsTab())
+          ? settingsTab()
+          : (allowed[0] ?? "appearance");
+        openSettingsAt(targetTab);
       }}
       topBanner={renderTopBanners()}
       startupModeDialog={{
@@ -2633,9 +2738,11 @@ export function DesktopWorkbenchApp() {
           probingNodeIds={probingNodeIds()}
           enabledDriverCount={enabledHarnesses().length}
           adoptedNativeIds={adoptedNativeIds()}
-          onSelectNodeScope={(scope) =>
-            store.applySidebarFilter(store.state.sidebarStatusFilter, scope)
-          }
+          onSelectNodeScope={(scope) => {
+            if (scope !== store.state.sidebarNodeScope) {
+              store.applySidebarFilter(store.state.sidebarStatusFilter, scope);
+            }
+          }}
           onSelectStatusFilter={handleSelectStatusFilter}
           onSelectSession={handleSelectSession}
           onProbeNode={(nid) => void handleProbeNode(nid)}
@@ -2692,6 +2799,7 @@ export function DesktopWorkbenchApp() {
             store.addMentionChip({ path, label: path, changeKind: kind }, activeComposerScopeKey());
           }}
           onOpenSubagent={handleOpenSubagentModal}
+          onClose={() => setRightPanelOpen(false)}
         />
       }
       modals={
@@ -2703,8 +2811,8 @@ export function DesktopWorkbenchApp() {
             initialNodeId={newModalState().initialNodeId}
             initialWorkspacePath={newModalState().initialDir}
             configuredPresetsByNode={configuredPresetsByNode()}
-            harnessCapabilitiesById={harnessCapabilitiesById()}
-            defaultPermission={defaultPermission()}
+            harnessConfigsByNode={harnessConfigsByNode()}
+            localNodeId={store.state.localNodeId}
             busy={sessionModalBusy()}
             onClose={() =>
               setNewModalState({ open: false, initialNodeId: null, initialDir: null })
@@ -2713,6 +2821,15 @@ export function DesktopWorkbenchApp() {
               setNewModalState({ open: false, initialNodeId: null, initialDir: null });
               openSettingsAt("environments");
             }}
+            onListDirectories={handleListDirectories}
+            onOpenHarnessSettings={
+              canManage()
+                ? () => {
+                    setNewModalState({ open: false, initialNodeId: null, initialDir: null });
+                    openSettingsAt("harnesses");
+                  }
+                : undefined
+            }
             onSubmit={handleNewSessionSubmit}
           />
 
@@ -2757,23 +2874,25 @@ export function DesktopWorkbenchApp() {
             loadBlobText={loadBlobText}
             files={workspaceFiles()}
             initialPath={codeModalPath()}
-            initialLineRange={codeModalLineRange()}
+            initialSelection={codeModalSelection()}
             initialViewMode={codeModalViewMode()}
             snapshotBundle={codeModalSnapshot()}
             returnToSubagentId={returnToSubagentId()}
             onClose={() => {
               setCodeModalOpen(false);
+              setCodeModalSelection(null);
               setReturnToSubagentId(null);
             }}
             onBackToSubagent={(subId) => {
               setCodeModalOpen(false);
+              setCodeModalSelection(null);
               setReturnToSubagentId(null);
               setActiveSubagentId(subId);
               setSubagentModalOpen(true);
             }}
             onCopyText={(text) => copyTextToClipboard(text)}
             onAttachReference={handleAttachCodeReference}
-            onAskSelection={(payload) => void handleAskCodeSelection(payload)}
+            onAskSelection={handleAskCodeSelection}
           />
 
           <SubagentWorkbenchModal
@@ -2805,7 +2924,7 @@ export function DesktopWorkbenchApp() {
             activeTab={settingsTab()}
             onChangeTab={setSettingsTab}
             onClose={() => setSettingsOpen(false)}
-            grantedScope={store.state.grantedScope}
+            grantedScope={settingsScope()}
             platform={platform()}
             startupMode={store.state.startupMode}
             nodes={settingsEnvironmentNodes()}
@@ -2822,13 +2941,13 @@ export function DesktopWorkbenchApp() {
             gatewayError={gatewayError()}
             pendingPairingRequests={pendingPairingRequests()}
             pairedDevices={pairedDevices()}
-            harnesses={harnessConfigs()}
+            harnesses={localHarnessConfigs()}
             harnessBusy={harnessBusy()}
             focusHarnessId={focusHarnessId()}
-            defaultPermission={defaultPermission()}
             defaultWorktree={defaultWorktree()}
             theme={theme()}
-            density={displayModeToDensity(displayMode())}
+            density={displayMode()}
+            readingWidth={readingWidth()}
             activeStorageNodeId={
               activeStorageNodeId() || store.state.activeNodeId || store.state.nodeId
             }
@@ -2852,10 +2971,10 @@ export function DesktopWorkbenchApp() {
             onDecidePairingRequest={handleDecidePairingRequest}
             onRevokeDevice={handleRevokeDevice}
             onUpdateHarnessConfig={handleUpdateHarnessConfig}
-            onChangeDefaultPermission={setDefaultPermission}
             onToggleDefaultWorktree={setDefaultWorktree}
             onChangeTheme={(next) => setTheme(normalizeThemeScheme(next))}
-            onChangeDensity={(next) => setDisplayMode(densityToDisplayMode(next))}
+            onChangeDensity={setDisplayMode}
+            onChangeReadingWidth={handleChangeReadingWidth}
             onSelectStorageNode={(nid) => {
               setActiveStorageNodeId(nid);
               void handleRefreshStorage(nid);
@@ -2868,24 +2987,48 @@ export function DesktopWorkbenchApp() {
 
           <CommandCenterModal
             open={commandOpen()}
-            grantedScope={store.state.grantedScope}
+            grantedScope={settingsScope()}
+            platform={platform()}
+            canCreateSession={hasWritableOnlineNode()}
+            canForkActiveSession={canForkActiveSession()}
+            canToggleRightPanel={hasRightPanel()}
             sessions={commandCenterSessions()}
             workspaceFiles={commandCenterFiles()}
             nodeLabelsById={nodeLabelsById()}
             onClose={() => setCommandOpen(false)}
+            onNewSession={() =>
+              setNewModalState({
+                open: true,
+                initialNodeId: store.state.activeNodeId || null,
+                initialDir: null,
+              })
+            }
+            onForkSession={() => {
+              const sess = selectedSummary();
+              if (sess) {
+                setForkTarget({ nodeId: store.state.nodeId, session: sess });
+              }
+            }}
+            onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
             onJumpSession={(input) => {
-              if (input.autoSwitchToArchived) {
-                store.applySidebarFilter("archived", store.state.sidebarNodeScope);
-                if (!store.state.includeArchived) {
-                  store.setIncludeArchived(true);
-                  void refreshSessionsForNode(input.nodeId, true);
-                }
+              if (input.archived && !store.state.includeArchived) {
+                store.setIncludeArchived(true);
+                void refreshSessionsForNode(input.nodeId, true);
+              }
+              const nextFilter = resolveJumpSessionSidebarFilter({
+                currentStatusFilter: store.state.sidebarStatusFilter,
+                currentNodeScope: store.state.sidebarNodeScope,
+                targetNodeId: input.nodeId,
+                targetArchived: input.archived,
+              });
+              if (nextFilter.changed) {
+                store.applySidebarFilter(nextFilter.statusFilter, nextFilter.nodeScope);
               }
               handleSelectSession(input.nodeId, input.sessionId);
             }}
             onOpenWorkspaceFile={(path, openMode) => openLiveCodeModal(path, openMode, null)}
             onSetTheme={(next) => setTheme(normalizeThemeScheme(next))}
-            onSetDensity={(next) => setDisplayMode(densityToDisplayMode(next))}
+            onSetDensity={setDisplayMode}
             onOpenSettings={(tab) => {
               if (settingsCaps().visibleTabs.includes(tab)) {
                 openSettingsAt(tab);

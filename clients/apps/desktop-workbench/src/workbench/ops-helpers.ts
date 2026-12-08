@@ -18,20 +18,7 @@ export interface StoragePort {
 
 export const WORKSPACE_PRESETS_STORAGE_KEY = "auriga.desktop.workspacePresets.v1";
 
-export const DEFAULT_WORKSPACE_PRESETS: readonly WorkspacePreset[] = [
-  {
-    id: "preset-auriga-codex",
-    label: "Auriga (Codex)",
-    workspacePath: "D:/Workspace/Auriga",
-    harnessId: "codex",
-  },
-  {
-    id: "preset-docs-pi",
-    label: "Docs (Pi)",
-    workspacePath: "D:/Workspace/Docs",
-    harnessId: "pi",
-  },
-];
+export const DEFAULT_WORKSPACE_PRESETS: readonly WorkspacePreset[] = [];
 
 function isValidPreset(raw: unknown): raw is WorkspacePreset {
   if (!raw || typeof raw !== "object") {

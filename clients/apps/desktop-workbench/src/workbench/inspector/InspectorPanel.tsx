@@ -44,6 +44,7 @@ export interface InspectorPanelProps {
     changeKind: WorkspaceFileChangeKind | null,
   ) => void;
   readonly onOpenSubagent: (subagentSessionId: string) => void;
+  readonly onClose?: (() => void) | undefined;
 }
 
 function resolveDriverLabel(driverId: string): string {
@@ -261,13 +262,14 @@ export function InspectorPanel(props: InspectorPanelProps) {
     () => fileFilterMode() === "changed" || searchQuery().trim().length > 0,
   );
 
-  const hasSubagentPulse = createMemo(() =>
+  const hasWaitingSubagent = createMemo(() =>
     props.subagents.some(
-      (s) =>
-        s.status === "running" ||
-        s.pendingApprovals > 0 ||
-        s.pendingElicitations > 0,
+      (s) => s.pendingApprovals > 0 || s.pendingElicitations > 0,
     ),
+  );
+
+  const hasRunningSubagent = createMemo(() =>
+    props.subagents.some((s) => s.status === "running"),
   );
 
   const handleToggleDir = (dirPath: string) => {
@@ -279,43 +281,66 @@ export function InspectorPanel(props: InspectorPanelProps) {
 
   return (
     <aside class="insp-panel" data-testid="inspector-panel">
-      <div class="insp-tabs-bar" role="tablist" aria-label="右侧检视面板标签">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab() === "files"}
-          class={`insp-tab-btn ${activeTab() === "files" ? "is-active" : ""}`}
-          data-testid="inspector-tab-files"
-          onClick={() => setActiveTab("files")}
+      <div class="insp-tabs-bar">
+        <div
+          class="insp-tabs-group"
+          role="tablist"
+          aria-label="右侧检视面板标签"
         >
-          <Icon name="folder-tree" size={14} />
-          <span>文件</span>
-          <Show when={changedCount() > 0}>
-            <span class="insp-tab-badge" data-testid="inspector-changed-count">
-              {changedCount()}
-            </span>
-          </Show>
-        </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab() === "files"}
+            class={`insp-tab-btn ${activeTab() === "files" ? "is-active" : ""}`}
+            data-testid="inspector-tab-files"
+            onClick={() => setActiveTab("files")}
+          >
+            <Icon name="folder-tree" size={14} />
+            <span>文件</span>
+            <Show when={changedCount() > 0}>
+              <span class="insp-tab-badge" data-testid="inspector-changed-count">
+                {changedCount()}
+              </span>
+            </Show>
+          </button>
 
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab() === "subagents"}
-          class={`insp-tab-btn ${activeTab() === "subagents" ? "is-active" : ""}`}
-          data-testid="inspector-tab-subagents"
-          onClick={() => setActiveTab("subagents")}
-        >
-          <Icon name="git-fork" size={14} />
-          <span>子 Agent</span>
-          <Show when={props.subagents.length > 0}>
-            <span class="insp-tab-badge" data-testid="inspector-subagents-count">
-              <Show when={hasSubagentPulse()}>
-                <span class="insp-dot insp-dot-run insp-dot-pulse" />
-              </Show>
-              <span>{props.subagents.length}</span>
-            </span>
-          </Show>
-        </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab() === "subagents"}
+            class={`insp-tab-btn ${activeTab() === "subagents" ? "is-active" : ""}`}
+            data-testid="inspector-tab-subagents"
+            onClick={() => setActiveTab("subagents")}
+          >
+            <Icon name="git-fork" size={14} />
+            <span>子 Agent</span>
+            <Show when={props.subagents.length > 0}>
+              <span class="insp-tab-badge" data-testid="inspector-subagents-count">
+                <Show when={hasWaitingSubagent() || hasRunningSubagent()}>
+                  <span
+                    class={`insp-dot ${hasWaitingSubagent() ? "insp-dot-mod" : "insp-dot-run"} insp-dot-pulse`}
+                    data-testid="inspector-subagents-pulse-dot"
+                    data-pulse-state={hasWaitingSubagent() ? "waiting" : "running"}
+                  />
+                </Show>
+                <span>{props.subagents.length}</span>
+              </span>
+            </Show>
+          </button>
+        </div>
+
+        <Show when={props.onClose}>
+          <button
+            type="button"
+            class="insp-icon-btn insp-panel-close-btn"
+            data-testid="inspector-close-btn"
+            title="收起右侧检视面板"
+            aria-label="收起右侧检视面板"
+            onClick={() => props.onClose?.()}
+          >
+            <Icon name="x" size={14} />
+          </button>
+        </Show>
       </div>
 
       <Show

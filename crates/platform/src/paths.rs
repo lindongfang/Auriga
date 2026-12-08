@@ -292,21 +292,23 @@ pub fn read_cloud_backup_exclude_xattr(path: &Path) -> Result<Vec<u8>, PlatformE
 }
 
 /// 跨平台物理工作区路径规范化：
+/// - 支持本机 `~` 与 `~/...`（或 Windows `~\\...`）用户主目录前缀展开；
 /// - 解析不存在的目录时返回错误；
 /// - 消除相对段与系统符号链接（如 macOS `/var` → `/private/var`）；
 /// - Windows 下剥离非 UNC 的 `\\?\` 扩展长路径前缀并将盘符字母规范为大写。
 ///
 /// # Errors
 ///
-/// 当输入路径为空、不存在或系统规范化失败时返回错误。
+/// 当输入路径为空、无法解析用户主目录、路径不存在或系统规范化失败时返回错误。
 pub fn canonicalize_workspace_path(path: &Path) -> Result<PathBuf, PlatformError> {
     if path.as_os_str().is_empty() {
         return Err(PlatformError::InvalidPath {
             context: "工作区路径不能为空",
         });
     }
-    let canonical =
-        fs::canonicalize(path).map_err(|err| PlatformError::io("规范化工作区物理路径", err))?;
+    let expanded = expand_tilde_path(path)?;
+    let canonical = fs::canonicalize(&expanded)
+        .map_err(|err| PlatformError::io("规范化工作区物理路径", err))?;
 
     #[cfg(windows)]
     {
@@ -316,6 +318,99 @@ pub fn canonicalize_workspace_path(path: &Path) -> Result<PathBuf, PlatformError
     #[cfg(not(windows))]
     {
         Ok(canonical)
+    }
+}
+
+/// 解析当前操作系统登录用户的标准主目录路径（失败时返回 `None`）。
+#[must_use]
+pub fn resolve_user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(profile) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(profile));
+        }
+        if let (Some(mut drive), Some(path)) = (
+            env::var_os("HOMEDRIVE").filter(|v| !v.is_empty()),
+            env::var_os("HOMEPATH").filter(|v| !v.is_empty()),
+        ) {
+            drive.push(path);
+            return Some(PathBuf::from(drive));
+        }
+        env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+
+    #[cfg(not(windows))]
+    {
+        env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+/// 将路径前缀中的 `~` 或 `~/`（含 Windows `~\\`）展开为当前用户主目录。
+///
+/// 不展开 `~otheruser` 形式，避免产生非预期用户目录解析语义；不含 `~` 前缀时原样返回。
+///
+/// # Errors
+///
+/// 当路径需要展开 `~` 前缀但无法解析当前用户主目录时返回 [`PlatformError::InvalidPath`]。
+pub fn expand_tilde_path(path: &Path) -> Result<PathBuf, PlatformError> {
+    let Some(raw) = path.to_str() else {
+        return Ok(path.to_path_buf());
+    };
+    if raw == "~" {
+        return resolve_user_home_dir().ok_or(PlatformError::InvalidPath {
+            context: "无法解析当前用户主目录以展开 ~ 路径前缀",
+        });
+    }
+    let Some(after_tilde) = raw.strip_prefix('~') else {
+        return Ok(path.to_path_buf());
+    };
+    if !after_tilde.starts_with('/') && !after_tilde.starts_with('\\') {
+        return Ok(path.to_path_buf());
+    }
+    let home = resolve_user_home_dir().ok_or(PlatformError::InvalidPath {
+        context: "无法解析当前用户主目录以展开 ~ 路径前缀",
+    })?;
+    let tail = after_tilde.trim_start_matches(['/', '\\']);
+    if tail.is_empty() {
+        return Ok(home);
+    }
+    let mut out = home;
+    for seg in tail.split(['/', '\\']).filter(|s| !s.is_empty()) {
+        out.push(seg);
+    }
+    Ok(out)
+}
+
+/// 枚举当前宿主操作系统可用的根目录入口（Windows 为盘符根目录列表，Unix 为 `["/"]`）。
+#[must_use]
+pub fn list_host_root_dirs() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+
+        // SAFETY: `GetLogicalDrives` 为无参数只读 Win32 API，返回 26 位盘符可用掩码。
+        let mask = unsafe { GetLogicalDrives() };
+        let mut roots = Vec::new();
+        for idx in 0_u32..26_u32 {
+            if (mask & (1_u32 << idx)) == 0 {
+                continue;
+            }
+            let letter = char::from(b'A' + u8::try_from(idx).unwrap_or(0));
+            let root = PathBuf::from(format!("{letter}:\\"));
+            if fs::metadata(&root).is_ok_and(|meta| meta.is_dir()) {
+                roots.push(root);
+            }
+        }
+        roots
+    }
+
+    #[cfg(not(windows))]
+    {
+        vec![PathBuf::from("/")]
     }
 }
 
@@ -520,5 +615,67 @@ mod tests {
             normalize_windows_canonical_path(Path::new(r"\\?\UNC\server\share\dir")),
             PathBuf::from(r"\\server\share\dir")
         );
+    }
+
+    #[test]
+    fn expands_tilde_paths_and_lists_host_roots() {
+        let Some(home) = resolve_user_home_dir() else {
+            unreachable!("普通测试环境下必须能够解析当前用户主目录");
+        };
+        assert_eq!(expand_tilde_path(Path::new("~")).ok(), Some(home.clone()));
+        assert_eq!(expand_tilde_path(Path::new("~/")).ok(), Some(home.clone()));
+        assert_eq!(
+            expand_tilde_path(Path::new("~/projects/auriga")).ok(),
+            Some(home.join("projects").join("auriga"))
+        );
+        assert_eq!(
+            expand_tilde_path(Path::new(r"~\projects\auriga")).ok(),
+            Some(home.join("projects").join("auriga"))
+        );
+        assert_eq!(
+            expand_tilde_path(Path::new("~///projects//auriga")).ok(),
+            Some(home.join("projects").join("auriga"))
+        );
+        assert_eq!(
+            expand_tilde_path(Path::new("~otheruser/projects")).ok(),
+            Some(PathBuf::from("~otheruser/projects"))
+        );
+        assert_eq!(
+            expand_tilde_path(Path::new("relative/path")).ok(),
+            Some(PathBuf::from("relative/path"))
+        );
+
+        let canon_home = canonicalize_workspace_path(&home).expect("home 目录应存在");
+        assert_eq!(
+            canonicalize_workspace_path(Path::new("~")).ok(),
+            Some(canon_home.clone())
+        );
+
+        // 在用户主目录下创建临时测试目录并验证 `~/...` 规范化后立即清理。
+        let unique = format!(
+            ".auriga-tilde-test-{}-{}",
+            std::process::id(),
+            crate::random::generate_host_boot_id().unwrap_or(1)
+        );
+        let temp_in_home = home.join(&unique);
+        if fs::create_dir(&temp_in_home).is_ok() {
+            let tilde_variant = format!("~/{unique}");
+            let expected = canonicalize_workspace_path(&temp_in_home).ok();
+            assert_eq!(
+                canonicalize_workspace_path(Path::new(&tilde_variant)).ok(),
+                expected
+            );
+            let _ = fs::remove_dir(&temp_in_home);
+        }
+
+        let roots = list_host_root_dirs();
+        assert!(!roots.is_empty(), "宿主根目录列表不应为空");
+        for root in &roots {
+            assert!(
+                root.is_dir(),
+                "宿主根目录 {} 必须为有效目录",
+                root.display()
+            );
+        }
     }
 }

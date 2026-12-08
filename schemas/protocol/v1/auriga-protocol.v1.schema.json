@@ -624,6 +624,23 @@
           "type": "object"
         },
         {
+          "description": "受控只读浏览宿主机直接子目录列表与 `.git` 标记（零文件内容读取、零进程拉起，需会话写权限）。",
+          "properties": {
+            "action": {
+              "const": "host_list_directories",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/HostListDirectoriesParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
           "description": "只读分页查询展示快照库的主/子会话历史时间线（零进程拉起）。",
           "properties": {
             "action": {
@@ -964,7 +981,7 @@
           "type": "object"
         },
         {
-          "description": "查询本机节点内置 Harness 配置与能力状态（仅本机管理/所有者授权可用）。",
+          "description": "查询节点内置 Harness 配置与能力状态（`LocalOwner`/`LocalAdmin` 返回完整路径，`RemoteClient` 返回脱敏 `{ harnessId, enabled, capabilities }`，`RemoteNotifier` 拒绝）。",
           "properties": {
             "action": {
               "const": "harness_config_list",
@@ -1317,6 +1334,23 @@
             },
             "data": {
               "$ref": "#/$defs/WorkspaceReadFileResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`host_list_directories` 受控宿主机目录浏览响应。",
+          "properties": {
+            "action": {
+              "const": "host_list_directories",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HostListDirectoriesResult"
             }
           },
           "required": [
@@ -2745,6 +2779,13 @@
             "null"
           ]
         },
+        "defaultPermissionMode": {
+          "description": "可选默认权限模式标识（空字符串将被宿主归一化为 `None`；非空时须属于目标驱动真实声明的 `permissionModes`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "enabled": {
           "description": "是否允许在该节点启用该 Harness。",
           "type": "boolean"
@@ -2852,7 +2893,7 @@
       "type": "object"
     },
     "HarnessRuntimeConfigItem": {
-      "description": "单个 Harness 的本地运行配置、探测路径与能力视图（用于本地节点运维面板）。",
+      "description": "单个 Harness 的运行配置、探测路径与能力视图（对 `RemoteClient` 自动脱敏隐匿本地物理路径）。",
       "properties": {
         "capabilities": {
           "$ref": "#/$defs/HarnessCapabilities",
@@ -2872,14 +2913,21 @@
           "description": "当前节点按静态选路暴露的实际驱动能力声明（向后兼容旧版样本）。"
         },
         "customProgram": {
-          "description": "管理员显式配置的自定义原生可执行路径。",
+          "description": "管理员显式配置的自定义原生可执行路径（对 `RemoteClient` 恒为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "defaultPermissionMode": {
+          "description": "管理员为该 Harness 显式配置的默认权限模式标识（未配置时为 `None`，新建会话回退 `capabilities.default_permission_mode`；非敏感策略字段，对 `RemoteClient` 只读可见）。",
           "type": [
             "string",
             "null"
           ]
         },
         "detectedProgram": {
-          "description": "自动探测（环境变量注册表或 `PATH`）到的原生可执行路径。",
+          "description": "自动探测（环境变量注册表或 `PATH`）到的原生可执行路径（对 `RemoteClient` 恒为 `None`）。",
           "type": [
             "string",
             "null"
@@ -2988,6 +3036,29 @@
       ],
       "type": "object"
     },
+    "HostDirectoryEntryWire": {
+      "description": "`host_list_directories` 响应中的单条直接子目录信息（自定义 `Debug` 隐匿名称与路径）。",
+      "properties": {
+        "isGitRepo": {
+          "description": "该子目录根下是否存在 `.git` 标记（仅探测元数据，不读取任何文件内容）。",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "子目录显示名称。",
+          "type": "string"
+        },
+        "path": {
+          "description": "子目录规范绝对路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "isGitRepo"
+      ],
+      "type": "object"
+    },
     "HostDoctorSummary": {
       "description": "`host_doctor` 返回的脱敏环境诊断概要。",
       "properties": {
@@ -3052,6 +3123,69 @@
         "dataDirOk",
         "pathEntriesCount",
         "keyringAvailable"
+      ],
+      "type": "object"
+    },
+    "HostListDirectoriesParams": {
+      "description": "`host_list_directories` 受控目录浏览查询参数（自定义 `Debug` 隐匿 `path`）。",
+      "properties": {
+        "path": {
+          "description": "待浏览的宿主机目录绝对路径或 `~` 前缀路径（省略或为空时返回宿主默认起始目录）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HostListDirectoriesResult": {
+      "description": "`host_list_directories` 受控目录浏览响应载荷（自定义 `Debug` 仅统计数量与标记，隐匿全部路径）。",
+      "properties": {
+        "currentPath": {
+          "description": "当前所在宿主机目录规范绝对路径。",
+          "type": "string"
+        },
+        "entries": {
+          "description": "当前目录下的直接子目录列表（绝不含普通文件）。",
+          "items": {
+            "$ref": "#/$defs/HostDirectoryEntryWire"
+          },
+          "type": "array"
+        },
+        "homePath": {
+          "default": null,
+          "description": "宿主当前用户主目录规范绝对路径（无法解析时为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parentPath": {
+          "default": null,
+          "description": "可选上级父目录规范绝对路径（位于文件系统根目录时为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roots": {
+          "default": [],
+          "description": "宿主可用根目录入口列表（Windows 为盘符根目录，Unix 为 `[\"/\"]`）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "default": false,
+          "description": "是否因条目或控制帧预算限制而截断。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "currentPath",
+        "entries"
       ],
       "type": "object"
     },

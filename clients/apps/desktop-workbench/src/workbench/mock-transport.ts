@@ -23,6 +23,8 @@ import {
   type HarnessCapabilities,
   type HarnessDoctorEntry,
   type HarnessRuntimeConfigItem,
+  type HostDirectoryEntryWire,
+  type HostListDirectoriesResult,
   type PairedDeviceSummary,
   type PendingPairingRequestSummary,
   type PlanChecklistPayload,
@@ -230,6 +232,7 @@ export function parseMockScopeFromSearch(search: string): AccessScope {
 export interface MockWorkbenchOptions {
   readonly startupMode?: DesktopStartupMode | undefined;
   readonly multinode?: boolean | undefined;
+  readonly remoteEmptySessions?: boolean | undefined;
   readonly tamperedRecordCount?: number | undefined;
 }
 
@@ -241,9 +244,10 @@ export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOpt
     startupMode = rawMode;
   }
   const multinode = params.get("multinode") === "1";
+  const remoteEmptySessions = params.get("remoteEmptySessions") === "1";
   const rawTamper = Number(params.get("tamperCount") ?? "0");
   const tamperedRecordCount = Number.isFinite(rawTamper) && rawTamper > 0 ? Math.floor(rawTamper) : 0;
-  return { startupMode, multinode, tamperedRecordCount };
+  return { startupMode, multinode, remoteEmptySessions, tamperedRecordCount };
 }
 
 function encodeBase64UrlUtf8(text: string): string {
@@ -307,6 +311,7 @@ export function createMockWorkbenchTransport(
     enabled: boolean;
     customProgram: string | null;
     detectedProgram: string | null;
+    defaultPermissionMode: string | null;
   }
 
   const harnessStates = new Map<string, MockHarnessState>([
@@ -316,6 +321,7 @@ export function createMockWorkbenchTransport(
         enabled: true,
         customProgram: null,
         detectedProgram: "D:/Tools/codex.exe",
+        defaultPermissionMode: null,
       },
     ],
     [
@@ -324,6 +330,7 @@ export function createMockWorkbenchTransport(
         enabled: true,
         customProgram: null,
         detectedProgram: "D:/Tools/pi.exe",
+        defaultPermissionMode: null,
       },
     ],
     [
@@ -332,6 +339,7 @@ export function createMockWorkbenchTransport(
         enabled: true,
         customProgram: null,
         detectedProgram: "C:/Program Files/Antigravity/agy.exe",
+        defaultPermissionMode: null,
       },
     ],
   ]);
@@ -426,6 +434,7 @@ export function createMockWorkbenchTransport(
     enabled: st.enabled,
     customProgram: st.customProgram,
     detectedProgram: st.detectedProgram,
+    defaultPermissionMode: st.defaultPermissionMode,
     capabilities: mockCapabilitiesFor(harnessId),
   });
 
@@ -497,6 +506,7 @@ export function createMockWorkbenchTransport(
   const remoteSessionsByNode = new Map<string, SessionSummary[]>();
   const remoteWatchSubs = new Map<string, Set<{ subId: string; topic: string }>>();
   const remoteStorageByNode = new Map<string, StorageStatsResult>();
+  const remoteHarnessConfigsByNode = new Map<string, HarnessRuntimeConfigItem[]>();
 
   const buildInitialLocalStorageStats = (): StorageStatsResult => ({
     controlDbBytes: 131_072,
@@ -677,6 +687,87 @@ export function createMockWorkbenchTransport(
   if (options.multinode) {
     const gpuSpki = "0011223344556677".repeat(4);
     const notifySpki = "8899aabbccddeeff".repeat(4);
+    const remoteGpuCodexCaps: HarnessCapabilities = {
+      driverTrack: "standard_acp",
+      supportsEffort: false,
+      supportedEfforts: [],
+      supportsSteer: false,
+      supportsFork: false,
+      supportsRevert: false,
+      supportsReview: false,
+      supportsStructuredDiff: false,
+      supportsUsageTelemetry: false,
+      models: ["gpu-codex-v2", "gpu-codex-mini"],
+      defaultModel: "gpu-codex-v2",
+      permissionModes: [
+        {
+          id: "remote-read-only",
+          label: "远端只读",
+          description: "远程节点只读探索模式",
+          dangerous: false,
+        },
+        {
+          id: "remote-supervised",
+          label: "远端受控",
+          description: "远程节点受控审批模式",
+          dangerous: false,
+        },
+      ],
+      defaultPermissionMode: "remote-supervised",
+    };
+    const remoteGpuPiCaps: HarnessCapabilities = {
+      driverTrack: "standard_acp",
+      supportsEffort: false,
+      supportedEfforts: [],
+      supportsSteer: false,
+      supportsFork: false,
+      supportsRevert: false,
+      supportsReview: false,
+      supportsStructuredDiff: false,
+      supportsUsageTelemetry: false,
+      models: ["gpu-pi-reasoner"],
+      defaultModel: "gpu-pi-reasoner",
+      permissionModes: [],
+      defaultPermissionMode: null,
+    };
+    const remoteGpuAgyCaps: HarnessCapabilities = {
+      driverTrack: "standard_acp",
+      supportsEffort: false,
+      supportedEfforts: [],
+      supportsSteer: false,
+      supportsFork: false,
+      supportsRevert: false,
+      supportsReview: false,
+      supportsStructuredDiff: false,
+      supportsUsageTelemetry: false,
+      models: [],
+      defaultModel: null,
+      permissionModes: [],
+      defaultPermissionMode: null,
+    };
+    remoteHarnessConfigsByNode.set("remote-gpu-1", [
+      {
+        harnessId: "codex",
+        enabled: true,
+        customProgram: "/opt/gpu-host/custom/codex",
+        detectedProgram: "/usr/local/bin/codex",
+        capabilities: remoteGpuCodexCaps,
+      },
+      {
+        harnessId: "pi",
+        enabled: true,
+        customProgram: null,
+        detectedProgram: "/usr/local/bin/pi",
+        capabilities: remoteGpuPiCaps,
+      },
+      {
+        harnessId: "agy",
+        enabled: false,
+        customProgram: null,
+        detectedProgram: "/usr/local/bin/agy",
+        capabilities: remoteGpuAgyCaps,
+      },
+    ]);
     remoteNodesMap.set("remote-gpu-1", {
       nodeId: "remote-gpu-1",
       label: "GPU 算力节点",
@@ -694,22 +785,27 @@ export function createMockWorkbenchTransport(
       pingSentCount: 0,
     });
     remoteStorageByNode.set("remote-gpu-1", buildInitialRemoteStorageStats());
-    remoteSessionsByNode.set("remote-gpu-1", [
-      {
-        sessionId: "sess-gpu-1",
-        harnessId: "codex",
-        workspacePath: "/srv/gpu-train",
-        title: "远端多节点训练会话",
-        isRunning: false,
-        queuedInputs: 0,
-        pendingApprovals: 0,
-        archived: false,
-        generation: GEN_BETA,
-        capabilities: mockCapabilitiesFor("codex"),
-        isWorktree: false,
-        worktreeCleaned: false,
-      },
-    ]);
+    remoteSessionsByNode.set(
+      "remote-gpu-1",
+      options.remoteEmptySessions
+        ? []
+        : [
+            {
+              sessionId: "sess-gpu-1",
+              harnessId: "codex",
+              workspacePath: "/srv/gpu-train",
+              title: "远端多节点训练会话",
+              isRunning: false,
+              queuedInputs: 0,
+              pendingApprovals: 0,
+              archived: false,
+              generation: GEN_BETA,
+              capabilities: remoteGpuCodexCaps,
+              isWorktree: false,
+              worktreeCleaned: false,
+            },
+          ],
+    );
     remoteNodesMap.set("remote-notify-2", {
       nodeId: "remote-notify-2",
       label: "告警只读哨兵节点-超长名称验证换行防溢出样式表现",
@@ -1621,7 +1717,206 @@ export function createMockWorkbenchTransport(
     return trimmed.split(/[\\/]/).some((seg) => seg === "..");
   };
 
+  interface MockDirectoryNode {
+    readonly path: string;
+    readonly parentPath: string | null;
+    readonly entries: readonly HostDirectoryEntryWire[];
+  }
+
+  const resolveMockHostDirectories = (
+    isRemote: boolean,
+    rawPath: string | null | undefined,
+  ): HostListDirectoriesResult | null => {
+    const homePath = isRemote ? "/home/remote-dev" : "C:/Users/mock";
+    const roots = isRemote ? ["/"] : ["C:/", "D:/"];
+    const tree: Readonly<Record<string, MockDirectoryNode>> = isRemote
+      ? {
+          "/": {
+            path: "/",
+            parentPath: null,
+            entries: [
+              { name: "home", path: "/home", isGitRepo: false },
+              { name: "srv", path: "/srv", isGitRepo: false },
+            ],
+          },
+          "/home": {
+            path: "/home",
+            parentPath: "/",
+            entries: [{ name: "remote-dev", path: "/home/remote-dev", isGitRepo: false }],
+          },
+          "/home/remote-dev": {
+            path: "/home/remote-dev",
+            parentPath: "/home",
+            entries: [
+              { name: "projects", path: "/home/remote-dev/projects", isGitRepo: false },
+              { name: "sandbox", path: "/home/remote-dev/sandbox", isGitRepo: false },
+            ],
+          },
+          "/home/remote-dev/projects": {
+            path: "/home/remote-dev/projects",
+            parentPath: "/home/remote-dev",
+            entries: [
+              {
+                name: "Auriga-Remote",
+                path: "/home/remote-dev/projects/Auriga-Remote",
+                isGitRepo: true,
+              },
+              {
+                name: "notes",
+                path: "/home/remote-dev/projects/notes",
+                isGitRepo: false,
+              },
+            ],
+          },
+          "/home/remote-dev/projects/Auriga-Remote": {
+            path: "/home/remote-dev/projects/Auriga-Remote",
+            parentPath: "/home/remote-dev/projects",
+            entries: [
+              {
+                name: "crates",
+                path: "/home/remote-dev/projects/Auriga-Remote/crates",
+                isGitRepo: false,
+              },
+            ],
+          },
+          "/home/remote-dev/projects/notes": {
+            path: "/home/remote-dev/projects/notes",
+            parentPath: "/home/remote-dev/projects",
+            entries: [],
+          },
+          "/home/remote-dev/sandbox": {
+            path: "/home/remote-dev/sandbox",
+            parentPath: "/home/remote-dev",
+            entries: [],
+          },
+          "/srv": {
+            path: "/srv",
+            parentPath: "/",
+            entries: [{ name: "builds", path: "/srv/builds", isGitRepo: false }],
+          },
+          "/srv/builds": {
+            path: "/srv/builds",
+            parentPath: "/srv",
+            entries: [{ name: "Auriga", path: "/srv/builds/Auriga", isGitRepo: true }],
+          },
+          "/srv/builds/Auriga": {
+            path: "/srv/builds/Auriga",
+            parentPath: "/srv/builds",
+            entries: [],
+          },
+        }
+      : {
+          "C:/": {
+            path: "C:/",
+            parentPath: null,
+            entries: [{ name: "Users", path: "C:/Users", isGitRepo: false }],
+          },
+          "C:/Users": {
+            path: "C:/Users",
+            parentPath: "C:/",
+            entries: [{ name: "mock", path: "C:/Users/mock", isGitRepo: false }],
+          },
+          "C:/Users/mock": {
+            path: "C:/Users/mock",
+            parentPath: "C:/Users",
+            entries: [
+              { name: "projects", path: "C:/Users/mock/projects", isGitRepo: false },
+              { name: "docs", path: "C:/Users/mock/docs", isGitRepo: false },
+            ],
+          },
+          "C:/Users/mock/projects": {
+            path: "C:/Users/mock/projects",
+            parentPath: "C:/Users/mock",
+            entries: [
+              { name: "Auriga", path: "C:/Users/mock/projects/Auriga", isGitRepo: true },
+              { name: "Scratch", path: "C:/Users/mock/projects/Scratch", isGitRepo: false },
+            ],
+          },
+          "C:/Users/mock/projects/Auriga": {
+            path: "C:/Users/mock/projects/Auriga",
+            parentPath: "C:/Users/mock/projects",
+            entries: [{ name: "clients", path: "C:/Users/mock/projects/Auriga/clients", isGitRepo: false }],
+          },
+          "C:/Users/mock/projects/Auriga/clients": {
+            path: "C:/Users/mock/projects/Auriga/clients",
+            parentPath: "C:/Users/mock/projects/Auriga",
+            entries: [],
+          },
+          "C:/Users/mock/projects/Scratch": {
+            path: "C:/Users/mock/projects/Scratch",
+            parentPath: "C:/Users/mock/projects",
+            entries: [],
+          },
+          "C:/Users/mock/docs": {
+            path: "C:/Users/mock/docs",
+            parentPath: "C:/Users/mock",
+            entries: [],
+          },
+          "D:/": {
+            path: "D:/",
+            parentPath: null,
+            entries: [{ name: "Workspace", path: "D:/Workspace", isGitRepo: false }],
+          },
+          "D:/Workspace": {
+            path: "D:/Workspace",
+            parentPath: "D:/",
+            entries: [
+              { name: "Auriga", path: "D:/Workspace/Auriga", isGitRepo: true },
+              { name: "Docs", path: "D:/Workspace/Docs", isGitRepo: false },
+            ],
+          },
+          "D:/Workspace/Auriga": {
+            path: "D:/Workspace/Auriga",
+            parentPath: "D:/Workspace",
+            entries: [],
+          },
+          "D:/Workspace/Docs": {
+            path: "D:/Workspace/Docs",
+            parentPath: "D:/Workspace",
+            entries: [],
+          },
+        };
+
+    const normalizeKey = (raw: string): string => {
+      let s = raw.trim().replace(/\\/g, "/");
+      if (!s) return homePath;
+      if (s === "~") return homePath;
+      if (s.startsWith("~/")) {
+        const tail = s.slice(2).replace(/^\/+/, "");
+        s = tail ? `${homePath}/${tail}` : homePath;
+      }
+      if (/^[a-zA-Z]:$/.test(s)) {
+        return `${s.toUpperCase()}/`;
+      }
+      if (/^[a-zA-Z]:\/$/.test(s)) {
+        return s.toUpperCase();
+      }
+      if (/^[a-zA-Z]:/.test(s)) {
+        s = `${s.slice(0, 1).toUpperCase()}${s.slice(1)}`;
+      }
+      if (s !== "/" && !/^[A-Z]:\/$/.test(s)) {
+        s = s.replace(/\/+$/, "");
+      }
+      return s;
+    };
+
+    const key = rawPath && rawPath.trim().length > 0 ? normalizeKey(rawPath) : homePath;
+    const hit = tree[key];
+    if (!hit) {
+      return null;
+    }
+    return {
+      currentPath: hit.path,
+      parentPath: hit.parentPath,
+      homePath,
+      roots,
+      entries: [...hit.entries],
+      truncated: false,
+    };
+  };
+
   interface MockNodeCommandChannel {
+    readonly isRemote?: boolean | undefined;
     readonly canRead: () => boolean;
     readonly canWrite: () => boolean;
     readonly getSessions: () => SessionSummary[];
@@ -1643,6 +1938,9 @@ export function createMockWorkbenchTransport(
       category: "unauthorized" | "invalid_request" | "capability_unsupported" | "internal_unavailable",
       message: string,
     ) => void;
+    readonly getHarnessConfig?:
+      | ((harnessId: string) => HarnessRuntimeConfigItem | undefined)
+      | undefined;
     readonly onSpawnProcess?: (() => void) | undefined;
   }
 
@@ -1845,11 +2143,58 @@ export function createMockWorkbenchTransport(
           return true;
         }
         const p = command.payload;
+        const harnessCfg = ch.getHarnessConfig?.(p.harnessId);
+        if (harnessCfg && !harnessCfg.enabled) {
+          ch.respondErr(
+            requestId,
+            "capability_unsupported",
+            `Harness "${p.harnessId}" 在当前节点已被禁用`,
+          );
+          return true;
+        }
+        const createdCaps = harnessCfg?.capabilities ?? mockCapabilitiesFor(p.harnessId);
+        if (p.model !== undefined && p.model !== null) {
+          const trimmedModel = p.model.trim();
+          if (!trimmedModel) {
+            ch.respondErr(requestId, "invalid_request", "模型标识不能为空");
+            return true;
+          }
+          if (createdCaps.models.length > 0 && !createdCaps.models.includes(trimmedModel)) {
+            ch.respondErr(
+              requestId,
+              "invalid_request",
+              `当前节点驱动 ${p.harnessId} 不支持模型 ${trimmedModel}`,
+            );
+            return true;
+          }
+        }
+        if (p.permissionMode !== undefined && p.permissionMode !== null) {
+          const trimmedMode = p.permissionMode.trim();
+          if (!trimmedMode) {
+            ch.respondErr(requestId, "invalid_request", "权限模式标识不能为空");
+            return true;
+          }
+          if (createdCaps.permissionModes.length === 0) {
+            ch.respondErr(
+              requestId,
+              "capability_unsupported",
+              `当前节点驱动 ${p.harnessId} 不支持配置初始权限模式`,
+            );
+            return true;
+          }
+          if (!createdCaps.permissionModes.some((m) => m.id === trimmedMode)) {
+            ch.respondErr(
+              requestId,
+              "invalid_request",
+              `当前节点驱动 ${p.harnessId} 不支持权限模式 ${trimmedMode}`,
+            );
+            return true;
+          }
+        }
         sessionSeq += 1;
         ch.onSpawnProcess?.();
         const newId = `sess-created-${sessionSeq}`;
         const newGen = `gen-created-${sessionSeq}` as TimelineGenerationToken;
-        const createdCaps = mockCapabilitiesFor(p.harnessId);
         const useWorktree = p.useWorktree === true;
         const branchName = p.newBranch?.trim() || (useWorktree ? `auri/${newId}` : p.baseBranch?.trim() || "main");
         const createdSummary: SessionSummary = {
@@ -2458,6 +2803,23 @@ export function createMockWorkbenchTransport(
         return true;
       }
 
+      case "host_list_directories": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无宿主机目录浏览权限");
+          return true;
+        }
+        const resolved = resolveMockHostDirectories(Boolean(ch.isRemote), command.payload.path);
+        if (!resolved) {
+          ch.respondErr(requestId, "invalid_request", "目标目录不存在或不可读取");
+          return true;
+        }
+        ch.respondOk(requestId, {
+          action: "host_list_directories",
+          data: resolved,
+        });
+        return true;
+      }
+
       case "session_history_page": {
         if (!ch.canRead()) {
           ch.respondErr(requestId, "unauthorized", "当前连接范围无历史分页读取权限");
@@ -2582,6 +2944,10 @@ export function createMockWorkbenchTransport(
         requestId,
         outcome: { status: "err", category, message },
       });
+    },
+    getHarnessConfig: (harnessId) => {
+      const st = harnessStates.get(harnessId);
+      return st ? toRuntimeItem(harnessId, st) : undefined;
     },
     onSpawnProcess: () => {
       spawnedProcessCount += 1;
@@ -3266,11 +3632,19 @@ export function createMockWorkbenchTransport(
       }
 
       case "harness_config_list": {
-        if (!requireAdmin()) return;
+        if (!hasReadScope() && !hasAdminScope()) {
+          rejectUnauthorized("当前连接范围无 Harness 能力查询权限");
+          return;
+        }
+        const redactPaths = !hasAdminScope();
         const harnesses = ["codex", "pi", "agy"]
           .map((id) => {
             const st = harnessStates.get(id);
-            return st ? toRuntimeItem(id, st) : null;
+            if (!st) return null;
+            const item = toRuntimeItem(id, st);
+            return redactPaths
+              ? { ...item, customProgram: null, detectedProgram: null }
+              : item;
           })
           .filter((x): x is HarnessRuntimeConfigItem => x !== null);
         respondOk(requestId, {
@@ -3312,8 +3686,38 @@ export function createMockWorkbenchTransport(
           });
           return;
         }
+        const permRaw = p.defaultPermissionMode;
+        if (permRaw !== null && permRaw !== undefined && /[\0\r\n]/.test(permRaw)) {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "invalid_request",
+              message: "默认权限模式标识不得包含控制字符",
+            },
+          });
+          return;
+        }
+        const permTrim = permRaw?.trim() || null;
+        if (permTrim) {
+          const caps = mockCapabilitiesFor(hid);
+          if (!caps.permissionModes.some((m) => m.id === permTrim)) {
+            emitFrame({
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "err",
+                category: "invalid_request",
+                message: `权限模式 "${permTrim}" 不属于 ${hid} 声明的可用档位`,
+              },
+            });
+            return;
+          }
+        }
         existing.enabled = p.enabled;
         existing.customProgram = customTrim;
+        existing.defaultPermissionMode = permTrim;
         respondOk(requestId, {
           action: "harness_config_update",
           data: toRuntimeItem(hid, existing),
@@ -3850,6 +4254,7 @@ export function createMockWorkbenchTransport(
         });
 
         const remoteCtx: MockNodeCommandChannel = {
+          isRemote: true,
           canRead: () => canReadRemote,
           canWrite: () => canWriteRemote,
           getSessions: () => remoteSessionsByNode.get(targetNodeId) ?? [],
@@ -3922,6 +4327,10 @@ export function createMockWorkbenchTransport(
               outcome: { status: "err", category, message },
             });
           },
+          getHarnessConfig: (harnessId) =>
+            (remoteHarnessConfigsByNode.get(targetNodeId) ?? []).find(
+              (item) => item.harnessId === harnessId,
+            ),
         };
 
         if (handleSharedSessionWorkspaceCommand(remoteCtx, requestId, command)) {
@@ -3929,6 +4338,41 @@ export function createMockWorkbenchTransport(
         }
 
         switch (command.action) {
+          case "harness_config_list": {
+            if (!canReadRemote) {
+              emitRemoteFrame(targetNodeId, {
+                type: "command_result",
+                requestId,
+                outcome: {
+                  status: "err",
+                  category: "unauthorized",
+                  message: "remote_notifier 无权查询 Harness 能力列表",
+                },
+              });
+              return;
+            }
+            const rawList = remoteHarnessConfigsByNode.get(targetNodeId) ?? [];
+            const sanitized = rawList.map((item) => ({
+              ...item,
+              customProgram: null,
+              detectedProgram: null,
+            }));
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "ok",
+                response: {
+                  action: "harness_config_list",
+                  data: {
+                    harnesses: sanitized,
+                  },
+                },
+              },
+            });
+            return;
+          }
+
           case "storage_stats": {
             if (!canReadRemote) {
               emitRemoteFrame(targetNodeId, {

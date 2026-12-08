@@ -1,27 +1,32 @@
 /**
  * 新建项目会话受控弹窗（基于 `@kobalte/core/dialog` + `switch` + `select`）：
- * - 手动输入工作区路径 + 常用工作区预设芯片（严禁宿主机任意目录遍历）；
+ * - 支持手动输入（含 `~/` 前缀展开）、常用预设芯片以及本机/远程统一的受控目录浏览弹窗；
  * - 支持独立 Git Worktree 隔离开关与基线分支选择；
  * - 离线节点强拦截提交并提供「前往环境设置」快捷跳转回调。
  */
 
-import type { HarnessCapabilities, HarnessPermissionModeWire } from "@auriga/contract-client";
+import type {
+  HarnessCapabilities,
+  HarnessPermissionModeWire,
+  HarnessRuntimeConfigItem,
+  HostListDirectoriesResult,
+} from "@auriga/contract-client";
 import { Dialog } from "@kobalte/core/dialog";
 import { Select } from "@kobalte/core/select";
 import { Switch } from "@kobalte/core/switch";
 import { For, Show, createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import { DriverIcon, Icon } from "../../components/ui/Icon.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
-import {
-  resolveInitialPermissionModeForHarness,
-  type DefaultPermissionPreset,
-} from "../settings/settings-helpers.js";
-import {
-  EXTERNAL_QUERY_HARNESS_IDS,
-  formatCanonicalHarnessName,
-} from "../sidebar/sidebar-model.js";
+import { resolveEffectivePermissionModeForHarness } from "../settings/settings-helpers.js";
+import { formatCanonicalHarnessName } from "../sidebar/sidebar-model.js";
 import type { WorkbenchNodeEntry } from "../workbench-store.js";
-import { collectWorkspacePresetsForNode } from "./session-modals-model.js";
+import { DirectoryBrowserModal } from "./DirectoryBrowserModal.js";
+import {
+  collectWorkspacePresetsForNode,
+  resolveCapabilitiesForNodeHarness,
+  resolveConfiguredDefaultPermissionModeForNodeHarness,
+  resolveNodeHarnessOptions,
+} from "./session-modals-model.js";
 
 export interface NewSessionSubmitParams {
   readonly nodeId: string;
@@ -42,11 +47,17 @@ export interface NewSessionModalProps {
   readonly initialNodeId?: string | null | undefined;
   readonly initialWorkspacePath?: string | null | undefined;
   readonly configuredPresetsByNode?: Readonly<Record<string, readonly string[]>> | undefined;
-  readonly harnessCapabilitiesById?: Readonly<Record<string, HarnessCapabilities>> | undefined;
-  readonly defaultPermission?: DefaultPermissionPreset | undefined;
+  readonly harnessConfigsByNode?:
+    | Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>>
+    | undefined;
+  readonly localNodeId?: string | null | undefined;
   readonly busy?: boolean | undefined;
   readonly onClose: () => void;
   readonly onOpenEnvironmentSettings: (nodeId: string) => void;
+  readonly onListDirectories?:
+    | ((nodeId: string, path: string | null) => Promise<HostListDirectoriesResult>)
+    | undefined;
+  readonly onOpenHarnessSettings?: (() => void) | undefined;
   readonly onSubmit: (params: NewSessionSubmitParams) => void | Promise<void>;
 }
 
@@ -63,6 +74,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
   const [baseBranch, setBaseBranch] = createSignal("main");
   const [newBranch, setNewBranch] = createSignal("");
   const [validationError, setValidationError] = createSignal<string | null>(null);
+  const [dirBrowserOpen, setDirBrowserOpen] = createSignal(false);
 
   const orderedNodes = createMemo(() => {
     const out: WorkbenchNodeEntry[] = [];
@@ -91,6 +103,12 @@ export function NewSessionModal(props: NewSessionModalProps) {
           const nodes = orderedNodes();
           const preferredNode =
             (initialNodeId && props.nodesById[initialNodeId] ? initialNodeId : null) ??
+            nodes.find(
+              (n) =>
+                n.connected &&
+                n.grantedScope !== "remote_notifier" &&
+                n.grantedScope !== "local_admin",
+            )?.nodeId ??
             nodes.find((n) => n.connected)?.nodeId ??
             nodes[0]?.nodeId ??
             "";
@@ -102,19 +120,25 @@ export function NewSessionModal(props: NewSessionModalProps) {
             preferredNode ? (props.configuredPresetsByNode?.[preferredNode] ?? []) : [],
           );
           setWorkspacePath(initialWorkspacePath?.trim() || presets[0]?.path || "");
-          setHarnessId("codex");
+          const harnessResolution = resolveNodeHarnessOptions(
+            preferredNode,
+            node,
+            props.harnessConfigsByNode,
+          );
+          setHarnessId(harnessResolution.defaultHarnessId ?? "");
           setTitle("");
           setUseWorktree(false);
           setBaseBranch("main");
           setNewBranch("");
           setValidationError(null);
+          setDirBrowserOpen(false);
         });
       },
     ),
   );
 
   useEscapeHandler(() =>
-    props.open && !props.busy
+    props.open && !props.busy && !dirBrowserOpen()
       ? {
           id: "modal-new-session",
           tier: "modal",
@@ -127,12 +151,65 @@ export function NewSessionModal(props: NewSessionModalProps) {
     () => props.nodesById[selectedNodeId()] ?? null,
   );
 
+  const nodeHarnessResolution = createMemo(() =>
+    resolveNodeHarnessOptions(
+      selectedNodeId(),
+      selectedNode(),
+      props.harnessConfigsByNode,
+      harnessId(),
+    ),
+  );
+
+  const enabledHarnessOptions = createMemo(() => nodeHarnessResolution().options);
+
+  const allHarnessesDisabled = createMemo(() => nodeHarnessResolution().allDisabled);
+
+  const hasEnabledHarness = createMemo(() => {
+    const current = harnessId();
+    const options = enabledHarnessOptions();
+    return options.length > 0 && options.some((opt) => opt.harnessId === current);
+  });
+
+  createEffect(
+    on(
+      () => [props.open, selectedNodeId(), enabledHarnessOptions()] as const,
+      ([open, , options]) => {
+        if (!open) {
+          return;
+        }
+        untrack(() => {
+          const cur = harnessId();
+          if (!options.some((opt) => opt.harnessId === cur)) {
+            setHarnessId(nodeHarnessResolution().defaultHarnessId ?? "");
+          }
+        });
+      },
+    ),
+  );
+
   const currentCapabilities = createMemo<HarnessCapabilities | null>(() => {
     const hid = harnessId();
-    const nodeSessCaps = selectedNode()?.sessions.find(
-      (s) => s.harnessId === hid && s.capabilities,
-    )?.capabilities;
-    return props.harnessCapabilitiesById?.[hid] ?? nodeSessCaps ?? null;
+    if (!hid) {
+      return null;
+    }
+    return resolveCapabilitiesForNodeHarness(
+      selectedNodeId(),
+      hid,
+      selectedNode(),
+      props.harnessConfigsByNode,
+    );
+  });
+
+  const configuredDefaultPermissionMode = createMemo<string | null>(() => {
+    const hid = harnessId();
+    if (!hid) {
+      return null;
+    }
+    return resolveConfiguredDefaultPermissionModeForNodeHarness(
+      selectedNodeId(),
+      hid,
+      props.harnessConfigsByNode,
+    );
   });
 
   const availableModels = createMemo<readonly string[]>(() => currentCapabilities()?.models ?? []);
@@ -154,10 +231,10 @@ export function NewSessionModal(props: NewSessionModalProps) {
           props.open,
           harnessId(),
           selectedNodeId(),
-          props.defaultPermission ?? "supervised",
+          configuredDefaultPermissionMode(),
           currentCapabilities(),
         ] as const,
-      ([open, , , defPerm, caps]) => {
+      ([open, , , configuredDefaultPerm, caps]) => {
         if (!open) {
           return;
         }
@@ -170,7 +247,9 @@ export function NewSessionModal(props: NewSessionModalProps) {
                 : (models[0] ?? null)
               : null;
           setSelectedModel(nextModel);
-          setSelectedPermissionMode(resolveInitialPermissionModeForHarness(defPerm, caps));
+          setSelectedPermissionMode(
+            resolveEffectivePermissionModeForHarness(configuredDefaultPerm, caps),
+          );
         });
       },
     ),
@@ -197,6 +276,10 @@ export function NewSessionModal(props: NewSessionModalProps) {
       setValidationError("当前所选环境节点未在线，请先重连或前往环境设置");
       return;
     }
+    if (!hasEnabledHarness()) {
+      setValidationError("当前所选节点暂无已启用的 Harness 驱动，请先在 Harness 设置中启用");
+      return;
+    }
     const dir = workspacePath().trim();
     if (!dir) {
       setValidationError("请填写目标工作区路径或选择一个常用预设");
@@ -219,14 +302,15 @@ export function NewSessionModal(props: NewSessionModalProps) {
   };
 
   return (
-    <Dialog
-      open={props.open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen && !props.busy) {
-          props.onClose();
-        }
-      }}
-    >
+    <>
+      <Dialog
+        open={props.open}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !props.busy && !dirBrowserOpen()) {
+            props.onClose();
+          }
+        }}
+      >
       <Dialog.Portal>
         <Dialog.Overlay class="aw-modal-overlay" />
         <div class="aw-modal-positioner">
@@ -283,6 +367,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
                             data-testid={`new-session-node-${node.nodeId}`}
                             onClick={() => {
                               setSelectedNodeId(node.nodeId);
+                              setDirBrowserOpen(false);
                               setValidationError(null);
                             }}
                           >
@@ -337,18 +422,30 @@ export function NewSessionModal(props: NewSessionModalProps) {
                     <label class="aw-modal-label" for="new-session-dir-input">
                       项目工作区路径
                     </label>
-                    <span class="aw-modal-hint">仅支持手动输入或预设（禁止任意目录遍历）</span>
+                    <span class="aw-modal-hint">支持浏览宿主机目录、手动输入（支持 ~/）或选择预设</span>
                   </div>
-                  <input
-                    id="new-session-dir-input"
-                    type="text"
-                    class="aw-modal-input is-mono"
-                    data-testid="new-session-dir-input"
-                    value={workspacePath()}
-                    placeholder="输入目标宿主机目录，例如 ~/projects/Auriga"
-                    disabled={props.busy}
-                    onInput={(e) => setWorkspacePath(e.currentTarget.value)}
-                  />
+                  <div class="aw-modal-input-row">
+                    <input
+                      id="new-session-dir-input"
+                      type="text"
+                      class="aw-modal-input is-mono"
+                      data-testid="new-session-dir-input"
+                      value={workspacePath()}
+                      placeholder="输入目标宿主机目录，例如 ~/projects/Auriga"
+                      disabled={props.busy}
+                      onInput={(e) => setWorkspacePath(e.currentTarget.value)}
+                    />
+                    <button
+                      type="button"
+                      class="aw-modal-btn aw-modal-browse-btn"
+                      data-testid="new-session-browse-dir-btn"
+                      disabled={Boolean(props.busy) || !isNodeOnline() || !props.onListDirectories}
+                      onClick={() => setDirBrowserOpen(true)}
+                    >
+                      <Icon name="folder-open" size={13} />
+                      <span>浏览文件夹</span>
+                    </button>
+                  </div>
                   <Show when={presetsForSelectedNode().length > 0}>
                     <div class="aw-modal-chips">
                       <For each={presetsForSelectedNode()}>
@@ -466,24 +563,62 @@ export function NewSessionModal(props: NewSessionModalProps) {
 
                 <div class="aw-modal-field">
                   <span class="aw-modal-label">选择 Harness 驱动</span>
-                  <div class="aw-modal-chips">
-                    <For each={EXTERNAL_QUERY_HARNESS_IDS}>
-                      {(hid) => {
-                        const isSelected = () => harnessId() === hid;
-                        return (
+                  <Show
+                    when={!allHarnessesDisabled()}
+                    fallback={
+                      <div
+                        class="aw-modal-alert is-warn"
+                        data-testid="new-session-no-harness-alert"
+                      >
+                        <div class="aw-modal-alert-main">
+                          <Icon name="alert-triangle" size={14} />
+                          <span>
+                            当前所选节点已禁用全部 Harness 驱动，无法创建会话；请先前往 Harness 设置启用至少一个驱动。
+                          </span>
+                        </div>
+                        <Show
+                          when={
+                            Boolean(props.onOpenHarnessSettings) &&
+                            (!props.localNodeId || selectedNodeId() === props.localNodeId)
+                          }
+                        >
                           <button
                             type="button"
-                            class={isSelected() ? "aw-modal-chip is-active" : "aw-modal-chip"}
-                            data-testid={`new-session-harness-${hid}`}
-                            onClick={() => setHarnessId(hid)}
+                            class="aw-modal-inline-action"
+                            data-testid="new-session-open-harness-settings"
+                            onClick={() => {
+                              props.onClose();
+                              props.onOpenHarnessSettings?.();
+                            }}
                           >
-                            <DriverIcon providerId={hid} size={13} />
-                            <span>{formatCanonicalHarnessName(hid)}</span>
+                            前往 Harness 设置
                           </button>
-                        );
-                      }}
-                    </For>
-                  </div>
+                        </Show>
+                      </div>
+                    }
+                  >
+                    <div class="aw-modal-chips">
+                      <For each={enabledHarnessOptions()}>
+                        {(opt) => {
+                          const isSelected = () => harnessId() === opt.harnessId;
+                          return (
+                            <button
+                              type="button"
+                              class={isSelected() ? "aw-modal-chip is-active" : "aw-modal-chip"}
+                              data-testid={`new-session-harness-${opt.harnessId}`}
+                              onClick={() => {
+                                setHarnessId(opt.harnessId);
+                                setValidationError(null);
+                              }}
+                            >
+                              <DriverIcon providerId={opt.harnessId} size={13} />
+                              <span>{formatCanonicalHarnessName(opt.harnessId)}</span>
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </Show>
                 </div>
 
                 <Show when={availableModels().length > 0}>
@@ -617,15 +752,17 @@ export function NewSessionModal(props: NewSessionModalProps) {
                   type="submit"
                   class="aw-modal-btn is-primary"
                   data-testid="new-session-submit"
-                  disabled={props.busy || !isNodeOnline()}
+                  disabled={props.busy || !isNodeOnline() || !hasEnabledHarness()}
                 >
                   <Icon name={isNodeOnline() ? "plus" : "wifi-off"} size={13} />
                   <span>
                     {!isNodeOnline()
                       ? "节点离线，无法创建"
-                      : props.busy
-                        ? "创建中…"
-                        : "创建项目会话"}
+                      : !hasEnabledHarness()
+                        ? "无可用驱动，无法创建"
+                        : props.busy
+                          ? "创建中…"
+                          : "创建项目会话"}
                   </span>
                 </button>
               </div>
@@ -634,5 +771,29 @@ export function NewSessionModal(props: NewSessionModalProps) {
         </div>
       </Dialog.Portal>
     </Dialog>
+
+    <Show when={props.onListDirectories && selectedNode()}>
+      {(node) => (
+        <DirectoryBrowserModal
+          open={props.open && dirBrowserOpen()}
+          nodeLabel={node().label}
+          nodeKind={node().kind}
+          initialPath={workspacePath().trim() || null}
+          onListDirectories={(targetPath) => {
+            const listFn = props.onListDirectories;
+            if (!listFn) {
+              return Promise.reject(new Error("当前环境未装配目录浏览能力"));
+            }
+            return listFn(node().nodeId, targetPath);
+          }}
+          onSelectDirectory={(pickedPath) => {
+            setWorkspacePath(pickedPath);
+            setValidationError(null);
+          }}
+          onClose={() => setDirBrowserOpen(false)}
+        />
+      )}
+    </Show>
+  </>
   );
 }

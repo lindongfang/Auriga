@@ -5,10 +5,10 @@
  * - 展示精确 `@relative/path:Lstart-Lend` 引用标签与所选行数；
  * - 复制选中代码片段；
  * - 一键注入 `@relative/path:Lstart-Lend` 引用芯片至主对话输入框；
- * - 展开轻量追问输入并提交（附带引用规格、选区片段与提问正文）。
+ * - 展开轻量追问输入并将选区与问题一并填入主对话输入坞草稿（不直接发送）。
  */
 
-import { Show, createSignal } from "solid-js";
+import { Show, createEffect, createSignal } from "solid-js";
 import { Icon } from "../ui/Icon.js";
 
 export interface CodeSelectionBarProps {
@@ -24,11 +24,19 @@ export interface CodeSelectionBarProps {
 
 export function CodeSelectionBar(props: CodeSelectionBarProps) {
   const [questionDraft, setQuestionDraft] = createSignal("");
+  let askInputRef: HTMLInputElement | undefined;
+
+  createEffect(() => {
+    if (props.askOpen) {
+      queueMicrotask(() => {
+        askInputRef?.focus();
+      });
+    }
+  });
 
   const handleAskSubmit = (e: SubmitEvent) => {
     e.preventDefault();
     const q = questionDraft().trim();
-    if (!q) return;
     props.onSubmitAsk(q);
     setQuestionDraft("");
     props.onToggleAsk(false);
@@ -60,20 +68,20 @@ export function CodeSelectionBar(props: CodeSelectionBarProps) {
         <button
           type="button"
           class="insp-capsule-btn"
-          data-testid="code-selection-attach-btn"
-          onClick={() => props.onAttachMention()}
-        >
-          <Icon name="at-sign" size={12} />
-          <span>引用到输入框</span>
-        </button>
-        <button
-          type="button"
-          class="insp-capsule-btn is-primary"
           data-testid="code-selection-ask-toggle-btn"
           onClick={() => props.onToggleAsk(!props.askOpen)}
         >
           <Icon name="message-circle-question" size={12} />
           <span>追问选区</span>
+        </button>
+        <button
+          type="button"
+          class="insp-capsule-btn is-primary"
+          data-testid="code-selection-attach-btn"
+          onClick={() => props.onAttachMention()}
+        >
+          <Icon name="at-sign" size={12} />
+          <span>引用回对话</span>
         </button>
         <button
           type="button"
@@ -93,21 +101,22 @@ export function CodeSelectionBar(props: CodeSelectionBarProps) {
           onSubmit={handleAskSubmit}
         >
           <input
+            ref={(el) => {
+              askInputRef = el;
+            }}
             type="text"
             class="insp-ask-input"
             data-testid="code-selection-ask-input"
-            placeholder={`围绕 ${props.refSpec} 追问…`}
+            placeholder={`针对 ${props.refSpec} 输入修改意见或问题（回车填入对话输入框）…`}
             value={questionDraft()}
             onInput={(e) => setQuestionDraft(e.currentTarget.value)}
-            autofocus
           />
           <button
             type="submit"
             class="insp-capsule-btn is-primary"
             data-testid="code-selection-ask-submit-btn"
-            disabled={questionDraft().trim().length === 0}
           >
-            发送追问
+            带选区填入对话
           </button>
         </form>
       </Show>

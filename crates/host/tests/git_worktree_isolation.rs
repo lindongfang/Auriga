@@ -686,3 +686,89 @@ async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_h
         "HeadlessHost::shutdown() 后共享守护 PID={shared_pid} 必须彻底退出"
     );
 }
+
+#[tokio::test]
+async fn issue359_host_session_create_surfaces_granular_error_messages() {
+    let temp = TempTestDir::new("issue359-host-err");
+    let repo_dir = temp.sub("repo");
+    let non_git_dir = temp.sub("plain-dir");
+    let file_path = temp.sub("plain-file.txt");
+    let missing_dir = temp.sub("missing-dir");
+    let data_dir = temp.sub("data");
+    let log_dir = temp.sub("logs");
+    init_real_git_repo(&repo_dir);
+    fs::create_dir_all(&non_git_dir).expect("mkdir plain-dir");
+    fs::write(&file_path, b"not-a-directory").expect("write plain-file");
+
+    let host = start_host(&data_dir, &log_dir, dual_mock_registry(BTreeMap::new()));
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    let cases = [
+        (
+            missing_dir.to_string_lossy().into_owned(),
+            None,
+            None,
+            None,
+            "目标工作区目录不存在",
+        ),
+        (
+            file_path.to_string_lossy().into_owned(),
+            None,
+            None,
+            None,
+            "目标工作区路径不是有效目录",
+        ),
+        (
+            non_git_dir.to_string_lossy().into_owned(),
+            Some(true),
+            None,
+            Some("feat/non-git".to_owned()),
+            "不是有效的 Git 仓库",
+        ),
+        (
+            repo_dir.to_string_lossy().into_owned(),
+            Some(true),
+            Some("nonexistent-base-branch".to_owned()),
+            Some("feat/missing-base".to_owned()),
+            "基准分支不存在",
+        ),
+        (
+            repo_dir.to_string_lossy().into_owned(),
+            Some(true),
+            Some("main".to_owned()),
+            Some("main".to_owned()),
+            "目标分支已存在",
+        ),
+    ];
+
+    for (idx, (ws_path, use_wt, base_branch, new_branch, expected_substr)) in
+        cases.into_iter().enumerate()
+    {
+        let (cat, msg) = client
+            .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: ws_path.clone(),
+                harness_id: "codex".to_owned(),
+                title: Some(format!("err-case-{idx}")),
+                model: None,
+                permission_mode: None,
+                use_worktree: use_wt,
+                base_branch,
+                new_branch,
+            }))
+            .await
+            .expect_err("expected session_create failure");
+        assert_eq!(cat, ContractErrorCategory::InvalidRequest);
+        assert_ne!(msg, "创建会话失败");
+        assert!(
+            msg.contains(expected_substr),
+            "case {idx} message `{msg}` must contain `{expected_substr}`"
+        );
+        assert!(
+            !msg.contains(&ws_path),
+            "case {idx} message `{msg}` must not leak physical path `{ws_path}`"
+        );
+    }
+
+    drop(client);
+    host.shutdown().await;
+}

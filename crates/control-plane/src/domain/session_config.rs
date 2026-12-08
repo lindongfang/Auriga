@@ -13,12 +13,69 @@ pub struct NormalizedSessionConfigPatch {
     pub permission_mode: Option<String>,
 }
 
-fn normalize_optional_value(raw: Option<&str>) -> Result<Option<String>, ContractErrorCategory> {
+/// 会话模型与权限模式配置的细粒度校验错误（不含未脱敏参数值）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionConfigValidationError {
+    /// 会话标识为空白字符串。
+    EmptySessionId,
+    /// 未传入任何待更新的配置维度。
+    EmptyPatch,
+    /// 所选模型标识为空或仅含空白字符。
+    BlankModel,
+    /// 所选权限模式标识为空或仅含空白字符。
+    BlankPermissionMode,
+    /// 当前驱动不支持模型维度（候选模型列表为空）。
+    ModelUnsupported,
+    /// 所选模型不在当前驱动支持的候选列表中。
+    ModelOutOfRange,
+    /// 当前驱动不支持权限模式维度（候选权限模式列表为空）。
+    PermissionModeUnsupported,
+    /// 所选权限模式不在当前驱动支持的候选列表中。
+    PermissionModeOutOfRange,
+}
+
+impl SessionConfigValidationError {
+    /// 映射到对外契约错误分类。
+    #[must_use]
+    pub const fn category(self) -> ContractErrorCategory {
+        match self {
+            Self::ModelUnsupported | Self::PermissionModeUnsupported => {
+                ContractErrorCategory::CapabilityUnsupported
+            }
+            Self::EmptySessionId
+            | Self::EmptyPatch
+            | Self::BlankModel
+            | Self::BlankPermissionMode
+            | Self::ModelOutOfRange
+            | Self::PermissionModeOutOfRange => ContractErrorCategory::InvalidRequest,
+        }
+    }
+
+    /// 返回可直接展示给客户端的脱敏中文错误提示。
+    #[must_use]
+    pub const fn public_message(self) -> &'static str {
+        match self {
+            Self::EmptySessionId => "会话标识不能为空",
+            Self::EmptyPatch => "未指定需要更新的模型或权限模式",
+            Self::BlankModel => "所选模型标识不能为空白",
+            Self::BlankPermissionMode => "所选权限模式标识不能为空白",
+            Self::ModelUnsupported => "当前驱动不支持指定模型",
+            Self::ModelOutOfRange => "所选模型不受当前驱动支持",
+            Self::PermissionModeUnsupported => "当前驱动不支持指定权限模式",
+            Self::PermissionModeOutOfRange => "所选权限模式不受当前驱动支持",
+        }
+    }
+}
+
+fn normalize_optional_value(
+    raw: Option<&str>,
+    blank_err: SessionConfigValidationError,
+) -> Result<Option<String>, SessionConfigValidationError> {
     match raw {
         Some(val) => {
             let trimmed = val.trim();
             if trimmed.is_empty() {
-                return Err(ContractErrorCategory::InvalidRequest);
+                return Err(blank_err);
             }
             Ok(Some(trimmed.to_owned()))
         }
@@ -48,17 +105,61 @@ pub fn validate_session_config_syntax(
     params: &SessionConfigUpdateParams,
 ) -> Result<NormalizedSessionConfigPatch, ContractErrorCategory> {
     if params.session_id.trim().is_empty() {
-        return Err(ContractErrorCategory::InvalidRequest);
+        return Err(SessionConfigValidationError::EmptySessionId.category());
     }
     if params.model.is_none() && params.permission_mode.is_none() {
-        return Err(ContractErrorCategory::InvalidRequest);
+        return Err(SessionConfigValidationError::EmptyPatch.category());
     }
-    let model = normalize_optional_value(params.model.as_deref())?;
-    let permission_mode = normalize_optional_value(params.permission_mode.as_deref())?;
+    let model = normalize_optional_value(
+        params.model.as_deref(),
+        SessionConfigValidationError::BlankModel,
+    )
+    .map_err(SessionConfigValidationError::category)?;
+    let permission_mode = normalize_optional_value(
+        params.permission_mode.as_deref(),
+        SessionConfigValidationError::BlankPermissionMode,
+    )
+    .map_err(SessionConfigValidationError::category)?;
     Ok(NormalizedSessionConfigPatch {
         model,
         permission_mode,
     })
+}
+
+/// 对照给定权威 [`HarnessCapabilities`] 校验已归一化配置值是否被支持且未越界，并返回细粒度校验错误。
+///
+/// # Errors
+///
+/// - 请求维度对应的枚举在当前驱动上为空（明确不支持）：返回 `ModelUnsupported` / `PermissionModeUnsupported`；
+/// - 目标值不在当前驱动声明的候选枚举集合内：返回 `ModelOutOfRange` / `PermissionModeOutOfRange`。
+pub fn validate_configured_against_capabilities_detailed(
+    model: Option<&str>,
+    permission_mode: Option<&str>,
+    caps: &HarnessCapabilities,
+) -> Result<(), SessionConfigValidationError> {
+    if let Some(model_id) = model {
+        if caps.models.is_empty() {
+            return Err(SessionConfigValidationError::ModelUnsupported);
+        }
+        if !caps.models.iter().any(|candidate| candidate == model_id) {
+            return Err(SessionConfigValidationError::ModelOutOfRange);
+        }
+    }
+
+    if let Some(mode_id) = permission_mode {
+        if caps.permission_modes.is_empty() {
+            return Err(SessionConfigValidationError::PermissionModeUnsupported);
+        }
+        if !caps
+            .permission_modes
+            .iter()
+            .any(|candidate| candidate.id == mode_id)
+        {
+            return Err(SessionConfigValidationError::PermissionModeOutOfRange);
+        }
+    }
+
+    Ok(())
 }
 
 /// 对照给定权威 [`HarnessCapabilities`] 校验已归一化配置值是否被支持且未越界。
@@ -72,29 +173,8 @@ pub fn validate_configured_against_capabilities(
     permission_mode: Option<&str>,
     caps: &HarnessCapabilities,
 ) -> Result<(), ContractErrorCategory> {
-    if let Some(model_id) = model {
-        if caps.models.is_empty() {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
-        if !caps.models.iter().any(|candidate| candidate == model_id) {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-    }
-
-    if let Some(mode_id) = permission_mode {
-        if caps.permission_modes.is_empty() {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
-        if !caps
-            .permission_modes
-            .iter()
-            .any(|candidate| candidate.id == mode_id)
-        {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-    }
-
-    Ok(())
+    validate_configured_against_capabilities_detailed(model, permission_mode, caps)
+        .map_err(SessionConfigValidationError::category)
 }
 
 /// 对照当前会话权威 [`HarnessCapabilities`] 校验并归一化 [`SessionConfigUpdateParams`]。
@@ -116,6 +196,41 @@ pub fn validate_session_config_update(
     Ok(patch)
 }
 
+/// 在 `session_create` 阶段执行零子进程初始 `model` 与 `permission_mode` 前置校验并归一化（细粒度错误版）。
+///
+/// # Errors
+///
+/// 空白字符串返回 `BlankModel` / `BlankPermissionMode`；已知枚举越界返回 `ModelOutOfRange` / `PermissionModeOutOfRange`；
+/// 明确不支持的维度返回 `ModelUnsupported` / `PermissionModeUnsupported`。
+pub fn validate_initial_session_config_detailed(
+    model: Option<&str>,
+    permission_mode: Option<&str>,
+    caps: &HarnessCapabilities,
+) -> Result<NormalizedSessionConfigPatch, SessionConfigValidationError> {
+    let norm_model = normalize_optional_value(model, SessionConfigValidationError::BlankModel)?;
+    let norm_mode = normalize_optional_value(
+        permission_mode,
+        SessionConfigValidationError::BlankPermissionMode,
+    )?;
+    if norm_model.is_none() && norm_mode.is_none() {
+        return Ok(NormalizedSessionConfigPatch {
+            model: None,
+            permission_mode: None,
+        });
+    }
+    if !is_unprobed_standard_acp(caps) {
+        validate_configured_against_capabilities_detailed(
+            norm_model.as_deref(),
+            norm_mode.as_deref(),
+            caps,
+        )?;
+    }
+    Ok(NormalizedSessionConfigPatch {
+        model: norm_model,
+        permission_mode: norm_mode,
+    })
+}
+
 /// 在 `session_create` 阶段执行零子进程初始 `model` 与 `permission_mode` 前置校验并归一化。
 ///
 /// 规则如下：
@@ -134,25 +249,8 @@ pub fn validate_initial_session_config(
     permission_mode: Option<&str>,
     caps: &HarnessCapabilities,
 ) -> Result<NormalizedSessionConfigPatch, ContractErrorCategory> {
-    let norm_model = normalize_optional_value(model)?;
-    let norm_mode = normalize_optional_value(permission_mode)?;
-    if norm_model.is_none() && norm_mode.is_none() {
-        return Ok(NormalizedSessionConfigPatch {
-            model: None,
-            permission_mode: None,
-        });
-    }
-    if !is_unprobed_standard_acp(caps) {
-        validate_configured_against_capabilities(
-            norm_model.as_deref(),
-            norm_mode.as_deref(),
-            caps,
-        )?;
-    }
-    Ok(NormalizedSessionConfigPatch {
-        model: norm_model,
-        permission_mode: norm_mode,
-    })
+    validate_initial_session_config_detailed(model, permission_mode, caps)
+        .map_err(SessionConfigValidationError::category)
 }
 
 #[cfg(test)]
@@ -391,6 +489,37 @@ mod tests {
                 model: Some("gemini-2.5-pro".to_owned()),
                 permission_mode: Some("ask".to_owned()),
             })
+        );
+    }
+
+    #[test]
+    fn validates_initial_session_config_detailed_error_variants() {
+        let caps = sample_caps();
+        assert_eq!(
+            validate_initial_session_config_detailed(Some("   "), None, &caps),
+            Err(SessionConfigValidationError::BlankModel)
+        );
+        assert_eq!(
+            validate_initial_session_config_detailed(None, Some(""), &caps),
+            Err(SessionConfigValidationError::BlankPermissionMode)
+        );
+        assert_eq!(
+            validate_initial_session_config_detailed(Some("bad-model"), None, &caps),
+            Err(SessionConfigValidationError::ModelOutOfRange)
+        );
+        assert_eq!(
+            validate_initial_session_config_detailed(None, Some("bad-mode"), &caps),
+            Err(SessionConfigValidationError::PermissionModeOutOfRange)
+        );
+
+        let empty_caps = HarnessCapabilities::default();
+        assert_eq!(
+            validate_initial_session_config_detailed(Some("gpt-5.4"), None, &empty_caps),
+            Err(SessionConfigValidationError::ModelUnsupported)
+        );
+        assert_eq!(
+            validate_initial_session_config_detailed(None, Some("read-only"), &empty_caps),
+            Err(SessionConfigValidationError::PermissionModeUnsupported)
         );
     }
 }

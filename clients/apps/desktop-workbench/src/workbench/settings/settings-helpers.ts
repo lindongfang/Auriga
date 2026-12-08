@@ -11,6 +11,11 @@ import type {
   PairedDeviceSummary,
   RemotePeerRole,
 } from "@auriga/contract-client";
+import {
+  CHAT_DISPLAY_MODES,
+  type ChatDisplayMode,
+  type ChatDisplayModeMeta,
+} from "../../components/timeline/density.js";
 import { formatSpkiGrouped, parsePairingCodeClientSide } from "../pairing-helpers.js";
 import { validateDoctorRedaction } from "../ops-helpers.js";
 
@@ -39,73 +44,110 @@ export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
   { id: "diagnostics", group: "会话与偏好", label: "维护与诊断" },
 ];
 
-/** 新建会话默认权限模式选项（严格不硬编码 CLI 标志，仅作 UI 语义标签）。 */
-export type DefaultPermissionPreset =
-  | "plan"
-  | "supervised"
-  | "accept_edits"
-  | "bypass_permissions";
+/** 对话展示密度选项（1:1 对齐时间线 4 档过程展示模式，消除有损映射）。 */
+export type ChatDisplayDensity = ChatDisplayMode;
 
-export interface PermissionPresetMeta {
-  readonly id: DefaultPermissionPreset;
-  readonly label: string;
-  readonly subtitle: string;
-  readonly description: string;
+export type ChatDensityMeta = ChatDisplayModeMeta;
+
+export const CHAT_DISPLAY_DENSITIES: readonly ChatDensityMeta[] = CHAT_DISPLAY_MODES;
+
+/** 归一化展示密度值（兼容旧版 `detailed` / `standard` 别名）。 */
+export function normalizeChatDisplayMode(raw: unknown): ChatDisplayMode {
+  switch (raw) {
+    case "expanded":
+    case "detailed":
+      return "expanded";
+    case "all":
+    case "standard":
+      return "all";
+    case "compact":
+      return "compact";
+    case "zen":
+      return "zen";
+    default:
+      return "all";
+  }
 }
 
-export const DEFAULT_PERMISSION_PRESETS: readonly PermissionPresetMeta[] = [
-  {
-    id: "plan",
-    label: "只读规划",
-    subtitle: "Plan",
-    description: "仅检索与生成规划，写入或执行操作前须先确认",
-  },
-  {
-    id: "supervised",
-    label: "受控监督",
-    subtitle: "Default",
-    description: "读取自动放行，修改与高风险命令逐次审批",
-  },
-  {
-    id: "accept_edits",
-    label: "自动接受编辑",
-    subtitle: "Accept Edits",
-    description: "工作区内代码修改自动执行，终端命令与外网仍受审批保护",
-  },
-  {
-    id: "bypass_permissions",
-    label: "全自动免确认",
-    subtitle: "Full Auto",
-    description: "仅限受控隔离环境使用，跳过常规交互审批",
-  },
-];
+/** 居中阅读列宽可选档位（px）。 */
+export type ReadingWidthPx = 720 | 780 | 920;
 
-/** 对话展示密度选项。 */
-export type ChatDisplayDensity = "compact" | "standard" | "detailed";
+export const DEFAULT_READING_WIDTH_PX: ReadingWidthPx = 780;
 
-export interface ChatDensityMeta {
-  readonly id: ChatDisplayDensity;
-  readonly label: string;
-  readonly description: string;
+export const READING_WIDTH_OPTIONS: readonly ReadingWidthPx[] = [720, 780, 920];
+
+export const READING_WIDTH_STORAGE_KEY = "auriga.workbench.readingWidthPx";
+
+/** 归一化阅读列宽，仅放行 `720 | 780 | 920`，异常值回退默认 `780`。 */
+export function normalizeReadingWidthPx(raw: unknown): ReadingWidthPx {
+  const num = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.trim()) : NaN;
+  if (num === 720 || num === 780 || num === 920) {
+    return num;
+  }
+  return DEFAULT_READING_WIDTH_PX;
 }
 
-export const CHAT_DISPLAY_DENSITIES: readonly ChatDensityMeta[] = [
-  {
-    id: "compact",
-    label: "紧凑总览",
-    description: "折叠过程探索工具，优先呈现总结与关键产物",
-  },
-  {
-    id: "standard",
-    label: "标准时间线",
-    description: "平衡展示对话正文、只读工具组与代码改动",
-  },
-  {
-    id: "detailed",
-    label: "详尽审计",
-    description: "展开思考过程、工具耗时与完整增量输出",
-  },
-];
+/** 从本地存储读取并归一化居中阅读列宽。 */
+export function loadPersistedReadingWidth(
+  storage: Pick<Storage, "getItem"> | null | undefined,
+): ReadingWidthPx {
+  if (!storage) {
+    return DEFAULT_READING_WIDTH_PX;
+  }
+  try {
+    return normalizeReadingWidthPx(storage.getItem(READING_WIDTH_STORAGE_KEY));
+  } catch {
+    return DEFAULT_READING_WIDTH_PX;
+  }
+}
+
+/** 将居中阅读列宽写入本地存储。 */
+export function savePersistedReadingWidth(
+  storage: Pick<Storage, "setItem"> | null | undefined,
+  width: ReadingWidthPx,
+): void {
+  if (!storage) {
+    return;
+  }
+  try {
+    storage.setItem(READING_WIDTH_STORAGE_KEY, String(normalizeReadingWidthPx(width)));
+  } catch {
+    // 存储空间受限或无痕模式异常时静默降级，仅保持内存态生效。
+  }
+}
+
+/** 在文档根节点同步注入 `--aw-reading-max-width` CSS 变量。 */
+export function applyReadingWidthCssVariable(
+  root: Pick<HTMLElement, "style"> | null | undefined,
+  width: ReadingWidthPx,
+): void {
+  root?.style.setProperty("--aw-reading-max-width", `${normalizeReadingWidthPx(width)}px`);
+}
+
+export type SettingsStartupMode = "local_host" | "remote_only" | "pending_mode_choice";
+
+export interface ResolveEffectiveSettingsScopeInput {
+  readonly startupMode: SettingsStartupMode;
+  readonly activeNodeScope: AccessScope;
+  readonly localHostScope?: AccessScope | null | undefined;
+}
+
+/**
+ * 解耦设置中心与命令中心的本机管理权限和当前激活会话节点权限：
+ * 在 `local_host` 模式下，只要本机宿主节点具备管理权（`local_owner` / `local_admin`），
+ * 左栏切往任意远程节点会话时仍保留本机宿主管理范围；`remote_only` 或单节点远程权限按激活节点裁剪。
+ */
+export function resolveEffectiveSettingsScope(
+  input: ResolveEffectiveSettingsScopeInput,
+): AccessScope {
+  if (
+    input.startupMode === "local_host" &&
+    (input.localHostScope === "local_owner" || input.localHostScope === "local_admin")
+  ) {
+    return input.localHostScope;
+  }
+  return input.activeNodeScope;
+}
 
 /** 官方只读终端安装命令指引表（严禁内置安装/更新按钮与自定义凭证表单）。 */
 export interface OfficialHarnessInstallHint {
@@ -401,15 +443,54 @@ export function checkDoctorReportRedaction(
   return validateDoctorRedaction(summary);
 }
 
+export type DefaultPermissionModeValidation =
+  | { readonly ok: true; readonly defaultPermissionMode: string | null }
+  | { readonly ok: false; readonly message: string };
+
 /**
- * 根据全局默认权限预设与特定 Harness 声明的能力快照，解析新建会话初始权限档位。
- *
- * 安全约束：
- * - 若驱动未声明任何可用 `permissionModes`（如 `pi`），返回 `null`；
- * - 若全局预设不为 `"bypass_permissions"`，严禁自动命中 `dangerous === true` 档位。
+ * 校验特定 Harness 的默认权限模式配置：
+ * - `null` / `undefined` / 纯空白统一归一化为 `null`（表示跟随驱动自身默认）；
+ * - 非空时不得包含控制字符，且必须命中目标驱动真实声明的 `permissionModes` 列表。
  */
-export function resolveInitialPermissionModeForHarness(
-  defaultPreset: DefaultPermissionPreset,
+export function validateHarnessDefaultPermissionMode(
+  rawMode: string | null | undefined,
+  capabilities: HarnessCapabilities | null | undefined,
+): DefaultPermissionModeValidation {
+  if (rawMode === null || rawMode === undefined) {
+    return { ok: true, defaultPermissionMode: null };
+  }
+  if (/[\0\r\n]/.test(rawMode)) {
+    return { ok: false, message: "默认权限模式标识不得包含控制字符或换行符" };
+  }
+  const trimmed = rawMode.trim();
+  if (!trimmed) {
+    return { ok: true, defaultPermissionMode: null };
+  }
+  const modes = capabilities?.permissionModes ?? [];
+  if (modes.length === 0) {
+    return {
+      ok: false,
+      message: "当前驱动未声明可用权限模式，不允许配置非空默认权限模式",
+    };
+  }
+  if (!modes.some((m) => m.id === trimmed)) {
+    return {
+      ok: false,
+      message: `权限模式「${trimmed}」不属于当前驱动声明的可用档位`,
+    };
+  }
+  return { ok: true, defaultPermissionMode: trimmed };
+}
+
+/**
+ * 根据驱动独立持久化配置 `defaultPermissionMode` 与实时 `HarnessCapabilities` 解析新建会话初始权限模式：
+ * 1. 若驱动未声明任何可用 `permissionModes`（如 `pi`），返回 `null`；
+ * 2. 若驱动独立配置 `configuredDefaultPermissionMode` 非空且存在于 `permissionModes`，直接回填之；
+ * 3. 否则若驱动自身 `capabilities.defaultPermissionMode` 非空且存在于 `permissionModes`，回退之；
+ * 4. 否则安全兜底返回首个非高危（`!dangerous`）档位，若全为高危且未显式配置则返回 `null`。
+ */
+export function resolveEffectivePermissionModeForHarness(
+  configuredDefaultPermissionMode: string | null | undefined,
   capabilities: HarnessCapabilities | null | undefined,
 ): string | null {
   const modes = capabilities?.permissionModes ?? [];
@@ -417,58 +498,15 @@ export function resolveInitialPermissionModeForHarness(
     return null;
   }
 
-  const labelText = (mode: (typeof modes)[number]): string =>
-    `${mode.id} ${mode.label} ${mode.description ?? ""}`.toLowerCase();
-
-  if (defaultPreset === "bypass_permissions") {
-    const bypassMatch =
-      modes.find(
-        (m) =>
-          m.dangerous &&
-          /bypass|full[-_ ]?access|danger|yolo|unrestricted|dont[-_ ]?ask|免确认|全自动|完全放行/.test(
-            labelText(m),
-          ),
-      ) ??
-      modes.find((m) => m.dangerous) ??
-      modes.find((m) =>
-        /bypass|full[-_ ]?access|yolo|unrestricted|dont[-_ ]?ask|auto|免确认|全自动|完全放行/.test(
-          labelText(m),
-        ),
-      );
-    if (bypassMatch) {
-      return bypassMatch.id;
-    }
-    if (
-      capabilities?.defaultPermissionMode &&
-      modes.some((m) => m.id === capabilities.defaultPermissionMode)
-    ) {
-      return capabilities.defaultPermissionMode;
-    }
-    return modes[0]?.id ?? null;
+  const configured = configuredDefaultPermissionMode?.trim();
+  if (configured && modes.some((m) => m.id === configured)) {
+    return configured;
   }
 
-  const safeModes = modes.filter((m) => !m.dangerous);
-  if (safeModes.length === 0) {
-    return null;
+  const driverDefault = capabilities?.defaultPermissionMode?.trim();
+  if (driverDefault && modes.some((m) => m.id === driverDefault)) {
+    return driverDefault;
   }
 
-  const patternByPreset: Record<Exclude<DefaultPermissionPreset, "bypass_permissions">, RegExp> = {
-    plan: /\bplan\b|read[-_ ]?only|readonly|只读|规划/,
-    supervised: /\bsupervised\b|\bdefault\b|on[-_ ]?request|workspace[-_ ]?write|\bask\b|受控|默认|审批/,
-    accept_edits:
-      /accept[-_ ]?edits?|auto[-_ ]?edits?|workspace[-_ ]?write|自动编辑|自动接受/,
-  };
-
-  const matched = safeModes.find((m) => patternByPreset[defaultPreset].test(labelText(m)));
-  if (matched) {
-    return matched.id;
-  }
-
-  if (capabilities?.defaultPermissionMode) {
-    const safeDefault = safeModes.find((m) => m.id === capabilities.defaultPermissionMode);
-    if (safeDefault) {
-      return safeDefault.id;
-    }
-  }
-  return safeModes[0]?.id ?? null;
+  return modes.find((m) => !m.dangerous)?.id ?? null;
 }

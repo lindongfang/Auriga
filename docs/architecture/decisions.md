@@ -358,7 +358,7 @@
      - 由驱动自身静态/动态声明 `HarnessCapabilities`（含 `models`、`permissionModes` 与各项超集开关）统一驱动 `SessionConfig` 控制面验证与前端工作台 UI 条件渲染。
   3. **前端能力驱动配置透传（禁止硬编码 CLI 标志）**：
      - 桌面工作台在 `NewSessionModal` 中仅根据选中驱动的 `HarnessCapabilities` 条件渲染模型与权限模式 `@kobalte/core` 选择器（如 `pi` 等声明 `permissionModes: []` 时隐藏选择器并在 `session_create` 传递 `permissionMode: null`）；
-     - 初始默认权限由 `resolveInitialPermissionModeForHarness(defaultPermission, capabilities)` 按用户设置与安全边界动态映射：非 `bypass_permissions` 预设严格排除 `dangerous: true` 档位，严禁前端拼接任何驱动命令行参数。
+     - 初始默认权限由「设置 → Harness」按各驱动真实声明的 `permissionModes` 独立持久化 `defaultPermissionMode`（`harness-config.json`），新建会话时经 `resolveEffectivePermissionModeForHarness(configuredDefaultPermissionMode, capabilities)` 直接回填（未配置时回退驱动自身 `capabilities.defaultPermissionMode`，无 `permissionModes` 时传 `null`），移除跨驱动全局 4 档预设映射并严禁前端拼接任何驱动命令行参数。
 - **影响**：
   - 全仓前后端彻底消除 `session_prewarm`、`host_concurrency_update`、`harness_circuit_reset`、并发上限门控与跨会话熔断逻辑，回归极简单向闭环；
   - 后续新增第三方 Harness 只需按 `HarnessDescriptor` + `HarnessDriverBackend` 三步注册，即可天然接入多端协同、空闲静默卸载（默认 `600s`）与工作台/移动端能力自适配。
