@@ -13,6 +13,7 @@ import {
   type PermissionOptionWire,
   type ProjectedTimelineItem,
   type StructuredDiffBlock,
+  type SubagentStatus,
 } from "@auriga/contract-client";
 
 /** 单次按 HTTP Range 拉取大输出的分片上限（64 KiB）与浏览器内存安全展示总上限（256 KiB）。 */
@@ -260,4 +261,79 @@ export function createApprovalSubmitGuard(): ApprovalSubmitGuard {
       return submitting;
     },
   };
+}
+
+/** 子 Agent 5 态语义分类（供时间线委派卡片、右栏列表与双栏协同弹窗共用）。 */
+export type SubagentStatusKind =
+  | "waiting"
+  | "running"
+  | "failed"
+  | "cancelled"
+  | "completed";
+
+/** 子 Agent 5 态语义胶囊展示描述。 */
+export interface SubagentStatusPresentation {
+  readonly kind: SubagentStatusKind;
+  readonly label: string;
+  readonly pulse: boolean;
+}
+
+/**
+ * 将子 Agent 协议状态与待介入门禁计数映射为统一中文语义状态。
+ * 优先级：待介入（存在待审或待答门禁）> 运行中 > 失败 > 已取消 > 已完成。
+ */
+export function resolveSubagentStatusPresentation(
+  status: SubagentStatus,
+  pendingApprovals: number,
+  pendingElicitations: number,
+  recursiveRunning = false,
+): SubagentStatusPresentation {
+  if (pendingApprovals > 0 || pendingElicitations > 0) {
+    return { kind: "waiting", label: "待介入", pulse: true };
+  }
+  if (status === "running" || recursiveRunning) {
+    return { kind: "running", label: "运行中", pulse: true };
+  }
+  if (status === "failed") {
+    return { kind: "failed", label: "失败", pulse: false };
+  }
+  if (status === "cancelled") {
+    return { kind: "cancelled", label: "已取消", pulse: false };
+  }
+  return { kind: "completed", label: "已完成", pulse: false };
+}
+
+/** 将驱动标识规整为简洁可读的中文/品牌展示名。 */
+export function resolveSubagentDriverLabel(driverId: string): string {
+  const lower = driverId.toLowerCase();
+  if (lower.includes("agy") || lower.includes("antigravity")) {
+    return "Antigravity";
+  }
+  if (lower.includes("pi")) {
+    return "Pi";
+  }
+  if (lower.includes("codex")) {
+    return "Codex";
+  }
+  return driverId;
+}
+
+/** 提取子 Agent 最新一条非空对话文本并压缩为单行摘要，缺失时回退默认文案。 */
+export function summarizeSubagentLatestText(
+  items: readonly ProjectedTimelineItem[],
+  fallbackText: string,
+): string {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const it = items[i];
+    if (!it) {
+      continue;
+    }
+    if (
+      (it.kind === "assistant_message" || it.kind === "user_prompt") &&
+      it.text.trim().length > 0
+    ) {
+      return it.text.replace(/\s+/g, " ").trim().slice(0, 140);
+    }
+  }
+  return fallbackText;
 }

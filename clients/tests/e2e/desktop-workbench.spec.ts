@@ -845,18 +845,40 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("code-modal-close-btn").click();
     await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
 
-    // 4.3 子 Agent 面板 -> SubagentWorkbenchModal -> 关联文件跳转 CodeReviewModal -> Esc 原路往返 + 琥珀色待介入脉冲 + 右栏收起按钮
-    await page.getByTestId("inspector-tab-subagents").click();
-    await expect(page.getByTestId("inspector-subagent-card-sub-sec-1")).toBeVisible();
-    await page.getByTestId("inspector-subagent-card-sub-sec-1").click();
-    await expect(page.getByTestId("subagent-workbench-modal")).toBeVisible();
+    // 4.3 主时间线子 Agent 卡片点击直达 SubagentWorkbenchModal + 中文状态胶囊 + Esc 原路往返 + PendingAttentionBar 定位裁决 + 右栏收起按钮
+    const timelineSubCard = page.getByTestId("subagent-card-sub-sec-1");
+    await expect(timelineSubCard).toBeVisible();
+    await expect(timelineSubCard).not.toContainText("状态:");
+    await expect(page.getByTestId("subagent-status-pill-sub-sec-1")).toHaveText(
+      /待介入|运行中/,
+    );
+    await expect(page.getByTestId("subagent-open-hint-sub-sec-1")).toContainText(
+      "查看执行轨迹",
+    );
 
+    // 点击主时间线卡片直接唤起独立双栏工作台弹窗（不在主对话流内原地展开）
+    await page.getByTestId("subagent-toggle-sub-sec-1").click();
+    await expect(page.getByTestId("subagent-body-sub-sec-1")).toHaveCount(0);
+    await expect(page.getByTestId("subagent-workbench-modal")).toBeVisible();
+    await expect(page.getByTestId("subagent-modal-timeline-sub-sec-1")).toBeVisible();
+    await expect(page.getByTestId("subagent-modal-pick-driver-sub-sec-1")).toContainText(
+      "Codex ·",
+    );
+
+    // 弹窗跳代码窗 -> Esc 原路退回子 Agent 弹窗 -> Esc 关闭弹窗
     await page.getByTestId("subagent-modal-linked-file-src/app.ts").click();
     await expect(page.getByTestId("code-review-modal")).toBeVisible();
     await expect(page.getByTestId("subagent-workbench-modal")).toHaveCount(0);
-
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
+    await expect(page.getByTestId("subagent-workbench-modal")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("subagent-workbench-modal")).toHaveCount(0);
+
+    // 右侧子 Agent 面板卡片同样可打开弹窗
+    await page.getByTestId("inspector-tab-subagents").click();
+    await expect(page.getByTestId("inspector-subagent-card-sub-sec-1")).toBeVisible();
+    await page.getByTestId("inspector-subagent-card-sub-sec-1").click();
     await expect(page.getByTestId("subagent-workbench-modal")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("subagent-workbench-modal")).toHaveCount(0);
@@ -871,6 +893,32 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("inspector-panel")).toHaveCount(0);
     await page.getByTestId("aw-toggle-right-btn").click();
     await expect(page.getByTestId("inspector-panel")).toBeVisible();
+
+    // PendingAttentionBar 定位子 Agent 待审批门禁并直接在 SubagentWorkbenchModal 内完成裁决
+    const attentionBar = page.getByTestId("pending-attention-bar");
+    await expect(attentionBar).toBeVisible();
+    let locatedSubApproval = false;
+    for (let step = 0; step < 6; step += 1) {
+      const lbl = await page.getByTestId("pending-attention-label").textContent();
+      if (lbl?.includes("inspect_config")) {
+        locatedSubApproval = true;
+        break;
+      }
+      await page.getByTestId("pending-attention-next").click();
+    }
+    expect(locatedSubApproval).toBe(true);
+    await page.getByTestId("pending-attention-locate").click();
+    await expect(page.getByTestId("subagent-workbench-modal")).toBeVisible();
+    const subApprovalCard = page
+      .getByTestId("subagent-workbench-modal")
+      .getByTestId("approval-card-appr-sub-2");
+    await expect(subApprovalCard).toBeVisible();
+    await subApprovalCard.getByTestId("approval-option-appr-sub-2-approve_read").click();
+    await expect(
+      subApprovalCard.getByTestId("approval-status-appr-sub-2"),
+    ).toContainText("已裁决");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("subagent-workbench-modal")).toHaveCount(0);
 
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();

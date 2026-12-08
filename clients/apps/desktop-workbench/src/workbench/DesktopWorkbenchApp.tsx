@@ -223,6 +223,8 @@ export function DesktopWorkbenchApp() {
     createSignal<CodeReviewSnapshotBundle | null>(null);
   const [subagentModalOpen, setSubagentModalOpen] = createSignal(false);
   const [activeSubagentId, setActiveSubagentId] = createSignal<string | null>(null);
+  const [subagentModalFocusItemKey, setSubagentModalFocusItemKey] =
+    createSignal<string | null>(null);
   const [returnToSubagentId, setReturnToSubagentId] = createSignal<string | null>(null);
 
   const [settingsOpen, setSettingsOpen] = createSignal(false);
@@ -631,6 +633,7 @@ export function DesktopWorkbenchApp() {
     setCodeModalSnapshot(null);
     setSubagentModalOpen(false);
     setActiveSubagentId(null);
+    setSubagentModalFocusItemKey(null);
     setReturnToSubagentId(null);
   };
 
@@ -1852,11 +1855,18 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  const handleOpenSubagentModal = (subagentSessionId: string) => {
+  const handleOpenSubagentModal = (
+    subagentSessionId: string,
+    focusItemKey: string | null = null,
+  ) => {
     setCodeModalOpen(false);
     setReturnToSubagentId(null);
     setActiveSubagentId(subagentSessionId);
+    setSubagentModalFocusItemKey(focusItemKey ?? null);
     setSubagentModalOpen(true);
+    if (!activeTimeline()?.subagentTimelines[subagentSessionId]?.hasLoadedHistory) {
+      void handleExpandSubagent(subagentSessionId).catch(() => {});
+    }
   };
 
   const handleAttachCodeReference = (
@@ -2420,6 +2430,7 @@ export function DesktopWorkbenchApp() {
                 loadBlobRange={loadBlobRange}
                 onInspectRaw={(item) => setInspectedItem(item)}
                 onOpenFileDiff={(entry, payload) => void openSnapshotCodeModal(entry, payload, null)}
+                onOpenSubagentModal={handleOpenSubagentModal}
                 onForkWorktree={() => {
                   const sess = selectedSummary();
                   if (sess) {
@@ -2852,13 +2863,21 @@ export function DesktopWorkbenchApp() {
             open={subagentModalOpen()}
             subagents={subagentEntries()}
             activeSubagentId={activeSubagentId()}
+            focusItemKey={subagentModalFocusItemKey()}
             subagentTimelines={activeTimeline()?.subagentTimelines ?? {}}
             pendingGates={pendingGates()}
             canInteract={canWrite()}
             displayMode={displayMode()}
             loadBlobRange={loadBlobRange}
-            onSelectSubagent={setActiveSubagentId}
-            onClose={() => setSubagentModalOpen(false)}
+            onSelectSubagent={(id) => {
+              setSubagentModalFocusItemKey(null);
+              setActiveSubagentId(id);
+            }}
+            onFocusItemConsumed={() => setSubagentModalFocusItemKey(null)}
+            onClose={() => {
+              setSubagentModalOpen(false);
+              setSubagentModalFocusItemKey(null);
+            }}
             onChangeDisplayMode={setDisplayMode}
             onDecideApproval={handleDecideApproval}
             onRespondElicitation={handleRespondElicitation}

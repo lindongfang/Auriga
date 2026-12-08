@@ -30,7 +30,11 @@ import {
   CHAT_DISPLAY_MODES,
   type ChatDisplayMode,
 } from "../../components/timeline/density.js";
-import type { BlobRangeLoader } from "../../components/timeline/helpers.js";
+import {
+  resolveSubagentDriverLabel,
+  resolveSubagentStatusPresentation,
+  type BlobRangeLoader,
+} from "../../components/timeline/helpers.js";
 import { TimelineView } from "../../components/timeline/TimelineView.js";
 import { DriverIcon, Icon } from "../../components/ui/index.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
@@ -40,12 +44,14 @@ export interface SubagentWorkbenchModalProps {
   readonly open: boolean;
   readonly subagents: readonly InspectorSubagentViewEntry[];
   readonly activeSubagentId: string | null;
+  readonly focusItemKey?: string | null | undefined;
   readonly subagentTimelines: Readonly<Record<string, SubagentTimelineState>>;
   readonly pendingGates?: SessionTreePendingGates | null | undefined;
   readonly canInteract: boolean;
   readonly displayMode?: ChatDisplayMode | undefined;
   readonly loadBlobRange?: BlobRangeLoader | undefined;
   readonly onSelectSubagent: (subagentSessionId: string) => void;
+  readonly onFocusItemConsumed?: (() => void) | undefined;
   readonly onClose: () => void;
   readonly onChangeDisplayMode?: ((mode: ChatDisplayMode) => void) | undefined;
   readonly onDecideApproval?:
@@ -77,12 +83,36 @@ function pathBasename(p: string): string {
   return idx >= 0 ? norm.slice(idx + 1) : norm;
 }
 
-function resolveDriverLabel(driverId: string): string {
-  const lower = driverId.toLowerCase();
-  if (lower.includes("agy") || lower.includes("antigravity")) return "Antigravity";
-  if (lower.includes("pi")) return "Pi";
-  if (lower.includes("codex")) return "Codex";
-  return driverId;
+function statusDotClass(kind: "waiting" | "running" | "failed" | "cancelled" | "completed", pulse: boolean): string {
+  const pulseCls = pulse ? " insp-dot-pulse" : "";
+  switch (kind) {
+    case "waiting":
+      return `insp-dot insp-dot-mod${pulseCls}`;
+    case "running":
+      return `insp-dot insp-dot-run${pulseCls}`;
+    case "failed":
+      return "insp-dot insp-dot-del";
+    case "cancelled":
+    case "completed":
+    default:
+      return "insp-dot insp-dot-done";
+  }
+}
+
+function statusPillClass(kind: "waiting" | "running" | "failed" | "cancelled" | "completed"): string {
+  switch (kind) {
+    case "waiting":
+      return "insp-status-pill is-waiting";
+    case "running":
+      return "insp-status-pill is-running";
+    case "failed":
+      return "insp-status-pill is-failed";
+    case "cancelled":
+      return "insp-status-pill is-cancelled";
+    case "completed":
+    default:
+      return "insp-status-pill is-done";
+  }
 }
 
 export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
@@ -91,6 +121,17 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
     createSignal<ChatDisplayMode>("all");
   const [filesPopoverOpen, setFilesPopoverOpen] = createSignal(false);
   const [loadingMore, setLoadingMore] = createSignal(false);
+  const [highlightedItemKey, setHighlightedItemKey] = createSignal<string | null>(null);
+
+  let streamViewportRef: HTMLDivElement | undefined;
+  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  const expandingIds = new Set<string>();
+
+  onCleanup(() => {
+    if (highlightTimer !== null) {
+      clearTimeout(highlightTimer);
+    }
+  });
 
   const displayMode = () => props.displayMode ?? internalDisplayMode();
   const setDisplayMode = (mode: ChatDisplayMode) => {
@@ -123,17 +164,59 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
     return props.subagentTimelines[cur.subagentSessionId] ?? null;
   });
 
-  // 自动按需拉取尚未加载正文的子代理首页。
+  // 自动按需拉取尚未加载完整首页历史的子代理（含仅有实时增量、尚未补全首页的实例）。
   createEffect(() => {
     if (!props.open) {
       setFilesPopoverOpen(false);
+      setHighlightedItemKey(null);
+      expandingIds.clear();
       return;
     }
     const cur = activeEntry();
     if (!cur) return;
-    const tl = props.subagentTimelines[cur.subagentSessionId];
-    if ((!tl || tl.items.length === 0) && cur.hasHistory && props.onExpandSubagent) {
-      void props.onExpandSubagent(cur.subagentSessionId).catch(() => undefined);
+    const subId = cur.subagentSessionId;
+    const tl = props.subagentTimelines[subId];
+    if (
+      (!tl || !tl.hasLoadedHistory) &&
+      cur.hasHistory &&
+      props.onExpandSubagent &&
+      !expandingIds.has(subId)
+    ) {
+      expandingIds.add(subId);
+      void props
+        .onExpandSubagent(subId)
+        .catch(() => undefined)
+        .finally(() => {
+          expandingIds.delete(subId);
+        });
+    }
+  });
+
+  // 定位聚焦到指定条目（如顶部 PendingAttentionBar 点击定位子/孙代理审批或提问门禁）。
+  createEffect(() => {
+    if (!props.open) return;
+    const focusKey = props.focusItemKey;
+    const tl = activeTimelineState();
+    if (!focusKey || !tl) return;
+    if (!tl.items.some((it) => it.itemKey === focusKey)) return;
+
+    const tryLocate = () => {
+      const target = streamViewportRef?.querySelector(`[data-item-key="${focusKey}"]`);
+      if (target instanceof HTMLElement) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        setHighlightedItemKey(focusKey);
+        if (highlightTimer !== null) {
+          clearTimeout(highlightTimer);
+        }
+        highlightTimer = setTimeout(() => setHighlightedItemKey(null), 2400);
+        props.onFocusItemConsumed?.();
+      }
+    };
+
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => requestAnimationFrame(tryLocate));
+    } else {
+      tryLocate();
     }
   });
 
@@ -222,28 +305,12 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
   return (
     <Show when={props.open && activeEntry()}>
       {(entry) => {
-        const isWaiting = () =>
-          entry().pendingApprovals > 0 || entry().pendingElicitations > 0;
-        const isRunning = () => entry().status === "running";
-        const dotCls = () => {
-          if (isWaiting()) return "insp-dot insp-dot-mod insp-dot-pulse";
-          if (isRunning()) return "insp-dot insp-dot-run insp-dot-pulse";
-          if (entry().status === "failed") return "insp-dot insp-dot-del";
-          return "insp-dot insp-dot-done";
-        };
-        const pillCls = () => {
-          if (isWaiting()) return "insp-status-pill is-waiting";
-          if (isRunning()) return "insp-status-pill is-running";
-          if (entry().status === "failed") return "insp-status-pill is-failed";
-          return "insp-status-pill is-done";
-        };
-        const statusLabel = () => {
-          if (isWaiting()) return "待介入";
-          if (isRunning()) return "运行中";
-          if (entry().status === "failed") return "失败";
-          if (entry().status === "cancelled") return "已取消";
-          return "已完成";
-        };
+        const statusInfo = () =>
+          resolveSubagentStatusPresentation(
+            entry().status,
+            entry().pendingApprovals,
+            entry().pendingElicitations,
+          );
 
         return (
           <div
@@ -272,7 +339,7 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
 
                   <div class="insp-divider-v" />
 
-                  <span class={dotCls()} />
+                  <span class={statusDotClass(statusInfo().kind, statusInfo().pulse)} />
                   <span
                     style={{
                       "font-size": "13px",
@@ -286,15 +353,18 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
 
                   <span class="insp-driver-badge">
                     <DriverIcon providerId={entry().driverId} size={12} />
-                    <span>{resolveDriverLabel(entry().driverId)}</span>
+                    <span>{resolveSubagentDriverLabel(entry().driverId)}</span>
                     <span>·</span>
                     <span style={{ "font-family": "var(--font-mono)" }}>
                       {entry().modelLabel}
                     </span>
                   </span>
 
-                  <span class={pillCls()} data-testid="subagent-modal-status">
-                    {statusLabel()}
+                  <span
+                    class={statusPillClass(statusInfo().kind)}
+                    data-testid="subagent-modal-status"
+                  >
+                    {statusInfo().label}
                   </span>
                 </div>
 
@@ -361,7 +431,7 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
                   </div>
 
                   {/* 严禁提供子代理独立停止按钮，统一标注随根主回合取消 */}
-                  <Show when={isRunning()}>
+                  <Show when={entry().status === "running"}>
                     <span
                       class="insp-cancel-scope-pill"
                       data-testid="subagent-modal-cancel-scope-hint"
@@ -402,30 +472,18 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
                         {(item) => {
                           const isActive = () =>
                             item.subagentSessionId === entry().subagentSessionId;
-                          const itemWait = () =>
-                            item.pendingApprovals > 0 ||
-                            item.pendingElicitations > 0;
-                          const itemRun = () => item.status === "running";
-                          const itemDot = () => {
-                            if (itemWait())
-                              return "insp-dot insp-dot-mod insp-dot-pulse";
-                            if (itemRun())
-                              return "insp-dot insp-dot-run insp-dot-pulse";
-                            if (item.status === "failed")
-                              return "insp-dot insp-dot-del";
-                            return "insp-dot insp-dot-done";
-                          };
+                          const itemStatus = () =>
+                            resolveSubagentStatusPresentation(
+                              item.status,
+                              item.pendingApprovals,
+                              item.pendingElicitations,
+                            );
                           return (
                             <button
                               type="button"
                               class={`insp-subagent-card ${
                                 isActive() ? "is-selected" : ""
                               }`}
-                              style={{
-                                "border-color": isActive()
-                                  ? "var(--accent-border)"
-                                  : undefined,
-                              }}
                               data-testid={`subagent-modal-pick-${item.subagentSessionId}`}
                               onClick={() => {
                                 setFilesPopoverOpen(false);
@@ -434,10 +492,28 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
                             >
                               <div class="insp-subagent-top">
                                 <span class="insp-subagent-title-wrap">
-                                  <span class={itemDot()} />
+                                  <span
+                                    class={statusDotClass(
+                                      itemStatus().kind,
+                                      itemStatus().pulse,
+                                    )}
+                                  />
                                   <span class="insp-subagent-title">
                                     {item.title}
                                   </span>
+                                </span>
+                                <span class={statusPillClass(itemStatus().kind)}>
+                                  {itemStatus().label}
+                                </span>
+                              </div>
+                              <div
+                                class="insp-subagent-driver-row"
+                                data-testid={`subagent-modal-pick-driver-${item.subagentSessionId}`}
+                              >
+                                <DriverIcon providerId={item.driverId} size={12} />
+                                <span class="insp-mono-truncate">
+                                  {resolveSubagentDriverLabel(item.driverId)}
+                                  {item.modelLabel ? ` · ${item.modelLabel}` : ""}
                                 </span>
                               </div>
                               <div
@@ -445,6 +521,7 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
                                 style={{
                                   color: "var(--text-secondary)",
                                   "font-size": "11px",
+                                  "padding-left": "13px",
                                 }}
                               >
                                 {item.summaryText}
@@ -459,6 +536,9 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
 
                 <main class="insp-modal-main">
                   <div
+                    ref={(el) => {
+                      streamViewportRef = el;
+                    }}
                     class="insp-subagent-scroll"
                     data-testid="subagent-modal-stream-viewport"
                   >
@@ -473,6 +553,7 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
                         providerId={entry().driverId}
                         modelLabel={entry().modelLabel}
                         pendingGates={props.pendingGates}
+                        highlightedItemKey={highlightedItemKey()}
                         loadBlobRange={props.loadBlobRange}
                         onDecideApproval={props.onDecideApproval}
                         onRespondElicitation={props.onRespondElicitation}
@@ -494,6 +575,9 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
                           }
                         }}
                         onJumpToSubagent={(targetId) =>
+                          props.onSelectSubagent(targetId)
+                        }
+                        onOpenSubagentModal={(targetId) =>
                           props.onSelectSubagent(targetId)
                         }
                         onCopyCode={(code) =>
