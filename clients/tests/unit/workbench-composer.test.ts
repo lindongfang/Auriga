@@ -466,7 +466,6 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     // 激活会话已内嵌渲染本机宿主断连条 -> 顶部 host-disconnect-banner 收敛不重复渲染
     expect(
       resolveTopDisconnectBannerState({
-        startupMode: "local_host",
         localNodeId: "local-host",
         localConnected: false,
         localDisconnectReason: "pipe_broken",
@@ -483,7 +482,6 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     // 激活会话已内嵌渲染远程节点断连条 -> 顶部 remote-disconnect-banner 收敛不重复渲染
     expect(
       resolveTopDisconnectBannerState({
-        startupMode: "local_host",
         localNodeId: "local-host",
         localConnected: true,
         localDisconnectReason: null,
@@ -500,7 +498,6 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     // 正在浏览远程节点时后台本机宿主异常断开 -> 顶部保留 host-disconnect-banner 兜底
     expect(
       resolveTopDisconnectBannerState({
-        startupMode: "local_host",
         localNodeId: "local-host",
         localConnected: false,
         localDisconnectReason: "daemon_crashed",
