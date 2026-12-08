@@ -583,8 +583,51 @@ impl ExternalPreviewBudget {
     }
 }
 
+/// `session_create` 阶段零子进程 Harness 可用性前置校验的细粒度错误。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HarnessAvailabilityError {
+    /// 目标 Harness 已在本地运行配置中被管理员禁用。
+    Disabled,
+    /// 目标 Harness 尚未完成安装或配置就绪检查。
+    NotReady,
+    /// 目标 Harness 不受支持或当前驱动轨道不可用。
+    Unsupported,
+    /// 目标 Harness 或宿主运行态当前不可用。
+    Unavailable,
+}
+
+impl HarnessAvailabilityError {
+    /// 映射到对外契约错误分类。
+    #[must_use]
+    pub const fn category(self) -> ContractErrorCategory {
+        match self {
+            Self::Disabled | Self::Unsupported => ContractErrorCategory::CapabilityUnsupported,
+            Self::NotReady | Self::Unavailable => ContractErrorCategory::InternalUnavailable,
+        }
+    }
+
+    /// 返回可直接展示给客户端的脱敏中文错误提示。
+    #[must_use]
+    pub const fn public_message(self) -> &'static str {
+        match self {
+            Self::Disabled => "目标 Harness 未启用，请在设置中启用后重试",
+            Self::NotReady => "目标 Harness 未就绪，请检查本地安装与配置状态",
+            Self::Unsupported => "目标 Harness 不受支持或当前驱动轨道不可用",
+            Self::Unavailable => "目标 Harness 当前不可用，请检查宿主运行状态",
+        }
+    }
+}
+
 /// 控制面向下行 ACP 驱动发起调度的依赖反转端口。
 pub trait HarnessPort: Send + Sync {
+    /// 在 `session_create` 阶段执行零子进程的目标 Harness 可用性前置校验。
+    fn check_session_create_availability<'a>(
+        &'a self,
+        _harness_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), HarnessAvailabilityError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// 查询指定 Harness 连接实例当前的运行健康状态。
     ///
     /// # Errors

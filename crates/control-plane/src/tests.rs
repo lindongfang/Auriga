@@ -2648,12 +2648,15 @@ mod runtime_tests {
     }
 
     #[tokio::test]
-    async fn harness_config_commands_enforce_local_admin() {
+    async fn harness_config_commands_enforce_scope_and_redact_remote_paths() {
         use crate::ports::harness::{
             ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec,
             HarnessPort, OpenedHarnessSession,
         };
-        use auriga_contract::{HarnessConfigUpdateParams, HarnessRuntimeConfigItem};
+        use auriga_contract::{
+            DriverTrackWire, HarnessCapabilities, HarnessConfigUpdateParams,
+            HarnessPermissionModeWire, HarnessRuntimeConfigItem,
+        };
 
         struct ConfigMockPort {
             inner: FakeHarnessPort,
@@ -2666,14 +2669,42 @@ mod runtime_tests {
                 }
             }
 
-            fn item() -> HarnessRuntimeConfigItem {
-                HarnessRuntimeConfigItem {
-                    harness_id: "agy".to_owned(),
-                    enabled: true,
-                    custom_program: None,
-                    detected_program: Some("/usr/local/bin/agy".to_owned()),
-                    capabilities: auriga_contract::HarnessCapabilities::default(),
-                }
+            fn items() -> Vec<HarnessRuntimeConfigItem> {
+                vec![
+                    HarnessRuntimeConfigItem {
+                        harness_id: "codex".to_owned(),
+                        enabled: true,
+                        custom_program: Some("C:/secret/host/codex.exe".to_owned()),
+                        detected_program: Some("/usr/local/bin/codex".to_owned()),
+                        capabilities: HarnessCapabilities {
+                            driver_track: DriverTrackWire::Native,
+                            supports_effort: true,
+                            supported_efforts: vec!["low".to_owned(), "high".to_owned()],
+                            supports_steer: true,
+                            supports_fork: true,
+                            supports_revert: true,
+                            supports_review: true,
+                            supports_structured_diff: true,
+                            supports_usage_telemetry: true,
+                            models: vec!["gpt-5.3-codex".to_owned(), "o3".to_owned()],
+                            default_model: Some("gpt-5.3-codex".to_owned()),
+                            permission_modes: vec![HarnessPermissionModeWire {
+                                id: "supervised".to_owned(),
+                                label: "受控".to_owned(),
+                                description: Some("受控审批".to_owned()),
+                                dangerous: false,
+                            }],
+                            default_permission_mode: Some("supervised".to_owned()),
+                        },
+                    },
+                    HarnessRuntimeConfigItem {
+                        harness_id: "agy".to_owned(),
+                        enabled: false,
+                        custom_program: None,
+                        detected_program: Some("/usr/local/bin/agy".to_owned()),
+                        capabilities: HarnessCapabilities::default(),
+                    },
+                ]
             }
         }
 
@@ -2739,8 +2770,8 @@ mod runtime_tests {
                 '_,
                 Result<Vec<HarnessRuntimeConfigItem>, ContractErrorCategory>,
             > {
-                let item = Self::item();
-                Box::pin(async move { Ok(vec![item]) })
+                let items = Self::items();
+                Box::pin(async move { Ok(items) })
             }
 
             fn update_harness_config(
@@ -2750,7 +2781,10 @@ mod runtime_tests {
                 '_,
                 Result<HarnessRuntimeConfigItem, ContractErrorCategory>,
             > {
-                let mut item = Self::item();
+                let mut item = Self::items()
+                    .into_iter()
+                    .find(|x| x.harness_id == params.harness_id)
+                    .unwrap_or_else(|| Self::items().remove(0));
                 item.harness_id = params.harness_id;
                 item.enabled = params.enabled;
                 item.custom_program = params.custom_program;
@@ -2799,39 +2833,120 @@ mod runtime_tests {
                 },
             )
             .unwrap_or_else(|e| unreachable!("{e:?}"));
+        trust
+            .approve_pairing(
+                owner_grant.admin_token().unwrap_or_else(|| unreachable!()),
+                crate::domain::trust::PairedDevice {
+                    device_id: "dev-notifier-1".to_owned(),
+                    kind: crate::domain::trust::PairedDeviceKind::Notifier {
+                        notifier_scope_id: 7,
+                    },
+                    public_key: vec![4, 5, 6],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
         let remote_grant = trust
             .admit_remote(
                 &HelloFrame::current(auriga_contract::ClientKind::RemoteSessionClient),
                 &super::assertion("dev-remote-1", "valid-jws"),
             )
             .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let notifier_grant = trust
+            .admit_remote(
+                &HelloFrame::current(auriga_contract::ClientKind::RemoteNotifierRelay),
+                &super::assertion("dev-notifier-1", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
 
-        for (idx, cmd) in [
-            CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
-            CommandPayload::HarnessConfigUpdate(HarnessConfigUpdateParams {
-                harness_id: "agy".to_owned(),
-                enabled: true,
-                custom_program: None,
-            }),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let remote_out = app
-                .execute_idempotent_command(&remote_grant, &format!("rem-{idx}"), cmd.clone())
+        let expected_full = ConfigMockPort::items();
+
+        // 1. LocalOwner 与 LocalAdmin 查询 harness_config_list 均获得完整路径与能力配置。
+        for (tag, grant) in [("own", &owner_grant), ("adm", &admin_grant)] {
+            let out = app
+                .execute_idempotent_command(
+                    grant,
+                    &format!("{tag}-list"),
+                    CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
+                )
+                .await;
+            let CommandOutcome::Ok {
+                response: CommandResponse::HarnessConfigList(res),
+            } = out
+            else {
+                panic!("expected HarnessConfigList Ok for {tag}, got {out:?}");
+            };
+            assert_eq!(res.harnesses, expected_full);
+        }
+
+        // 2. RemoteClient 查询 harness_config_list 返回脱敏 { harnessId, enabled, capabilities }，零本地物理路径暴露。
+        let remote_list_out = app
+            .execute_idempotent_command(
+                &remote_grant,
+                "rem-list",
+                CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
+            )
+            .await;
+        let CommandOutcome::Ok {
+            response: CommandResponse::HarnessConfigList(remote_res),
+        } = remote_list_out
+        else {
+            panic!("expected HarnessConfigList Ok for RemoteClient, got {remote_list_out:?}");
+        };
+        assert_eq!(remote_res.harnesses.len(), expected_full.len());
+        for (redacted, full) in remote_res.harnesses.iter().zip(expected_full.iter()) {
+            assert_eq!(redacted.harness_id, full.harness_id);
+            assert_eq!(redacted.enabled, full.enabled);
+            assert_eq!(redacted.capabilities, full.capabilities);
+            assert_eq!(redacted.custom_program, None);
+            assert_eq!(redacted.detected_program, None);
+        }
+        let remote_json =
+            serde_json::to_string(&remote_res).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(!remote_json.contains("C:/secret/host/codex.exe"));
+        assert!(!remote_json.contains("/usr/local/bin/codex"));
+        assert!(!remote_json.contains("/usr/local/bin/agy"));
+        assert!(!remote_json.contains("customProgram"));
+        assert!(!remote_json.contains("detectedProgram"));
+
+        // 3. RemoteNotifier 查询 harness_config_list 严格返回 Unauthorized。
+        let notifier_list_out = app
+            .execute_idempotent_command(
+                &notifier_grant,
+                "not-list",
+                CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
+            )
+            .await;
+        assert!(matches!(
+            notifier_list_out,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+
+        // 4. harness_config_update 仍仅限本机管理/所有者授权（RemoteClient 与 RemoteNotifier 均拒绝）。
+        let update_cmd = CommandPayload::HarnessConfigUpdate(HarnessConfigUpdateParams {
+            harness_id: "agy".to_owned(),
+            enabled: true,
+            custom_program: None,
+        });
+        for (tag, grant) in [("rem", &remote_grant), ("not", &notifier_grant)] {
+            let out = app
+                .execute_idempotent_command(grant, &format!("{tag}-upd"), update_cmd.clone())
                 .await;
             assert!(matches!(
-                remote_out,
+                out,
                 CommandOutcome::Err {
                     category: ContractErrorCategory::Unauthorized,
                     ..
                 }
             ));
-            let admin_out = app
-                .execute_idempotent_command(&admin_grant, &format!("adm-{idx}"), cmd)
-                .await;
-            assert!(matches!(admin_out, CommandOutcome::Ok { .. }));
         }
+        let admin_upd = app
+            .execute_idempotent_command(&admin_grant, "adm-upd", update_cmd)
+            .await;
+        assert!(matches!(admin_upd, CommandOutcome::Ok { .. }));
+
         app.shutdown_sessions().await;
     }
 
@@ -11623,5 +11738,818 @@ mod cp01_session_init_config_tests {
         assert_eq!(summary.permission_mode.as_deref(), Some("read-only"));
 
         app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn sess_issue359_session_create_returns_granular_sanitized_errors() {
+        use crate::domain::session_hub::{
+            WorkspacePathError, lexical_canonicalize_workspace_path_detailed,
+        };
+        use crate::ports::control_store::{
+            ApprovalAuditRecord, ControlBackupMetadata, ControlStoreError, NodeIdentityRecord,
+            PairedDeviceRecord, PairedDeviceWrite, PersistentIdempotencyEntry,
+            PersistentIdempotencyLookup, PushTargetRecord, StoreReadiness, TrustRecordSignFn,
+            WorkspaceRecord,
+        };
+        use crate::ports::harness::HarnessAvailabilityError;
+        use crate::ports::worktree::{WorktreePort, WorktreePortError, WorktreePrepared};
+
+        async fn assert_create_err(
+            app: &ControlPlaneApp,
+            grant: &crate::domain::trust::ConnectionGrant,
+            req_id: &str,
+            params: SessionCreateParams,
+            expected_cat: ContractErrorCategory,
+            expected_substr: &str,
+        ) {
+            let outcome = app
+                .execute_idempotent_command(grant, req_id, CommandPayload::SessionCreate(params))
+                .await;
+            match outcome {
+                CommandOutcome::Err { category, message } => {
+                    assert_eq!(category, expected_cat, "unexpected category for {req_id}");
+                    assert_ne!(message, "创建会话失败", "不得返回笼统默认错误 ({req_id})");
+                    assert!(
+                        message.contains(expected_substr),
+                        "{req_id} message `{message}` must contain `{expected_substr}`"
+                    );
+                    assert!(
+                        !message.contains("sk-secret-token-9999") && !message.contains("/private/"),
+                        "{req_id} message `{message}` leaked sensitive data"
+                    );
+                }
+                other @ CommandOutcome::Ok { .. } => {
+                    panic!("expected CommandOutcome::Err for {req_id}, got {other:?}")
+                }
+            }
+        }
+
+        struct GranularHarnessPort {
+            availability: Mutex<HashMap<String, Result<(), HarnessAvailabilityError>>>,
+            caps: Mutex<HashMap<String, HarnessCapabilities>>,
+        }
+
+        impl HarnessPort for GranularHarnessPort {
+            fn check_session_create_availability<'a>(
+                &'a self,
+                harness_id: &'a str,
+            ) -> BoxFuture<'a, Result<(), HarnessAvailabilityError>> {
+                let res = self
+                    .availability
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(harness_id).copied())
+                    .unwrap_or(Ok(()));
+                Box::pin(async move { res })
+            }
+
+            fn connection_health(
+                &self,
+                _connection_id: &str,
+            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+                Ok(HarnessConnectionHealth::Ready)
+            }
+
+            fn capabilities(&self, harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
+                let caps = self
+                    .caps
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(harness_id).cloned())
+                    .unwrap_or_default();
+                Box::pin(async move { caps })
+            }
+
+            fn start_session(
+                &self,
+                _spec: HarnessLaunchSpec,
+            ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+                Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) })
+            }
+
+            fn resume_session(
+                &self,
+                _spec: HarnessLaunchSpec,
+                _native_session_id: String,
+            ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+                Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) })
+            }
+        }
+
+        struct GranularWorktreePort {
+            enabled: bool,
+            next_err: Mutex<Option<WorktreePortError>>,
+            prepare_calls: AtomicUsize,
+        }
+
+        impl WorktreePort for GranularWorktreePort {
+            fn is_enabled(&self) -> bool {
+                self.enabled
+            }
+
+            fn prepare_worktree(
+                &self,
+                req: WorktreeCreateRequest,
+            ) -> BoxFuture<'_, Result<WorktreePrepared, ContractErrorCategory>> {
+                Box::pin(async move {
+                    self.prepare_worktree_detailed(req)
+                        .await
+                        .map_err(WorktreePortError::category)
+                })
+            }
+
+            fn prepare_worktree_detailed(
+                &self,
+                _req: WorktreeCreateRequest,
+            ) -> BoxFuture<'_, Result<WorktreePrepared, WorktreePortError>> {
+                self.prepare_calls.fetch_add(1, Ordering::SeqCst);
+                let err = self
+                    .next_err
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take())
+                    .unwrap_or(WorktreePortError::ExecutionFailed);
+                Box::pin(async move { Err(err) })
+            }
+
+            fn remove_worktree<'a>(
+                &'a self,
+                _canonical_worktree_path: &'a str,
+            ) -> BoxFuture<'a, Result<bool, ContractErrorCategory>> {
+                Box::pin(async { Ok(true) })
+            }
+        }
+
+        struct FaultyControlStore {
+            inner: SharedControlStore,
+            create_err: Mutex<Option<ControlStoreError>>,
+        }
+
+        impl ControlStore for FaultyControlStore {
+            fn readiness(&self) -> Result<StoreReadiness, ContractErrorCategory> {
+                self.inner.readiness()
+            }
+            fn register_workspace(
+                &self,
+                record: WorkspaceRecord,
+            ) -> Result<WorkspaceRecord, ControlStoreError> {
+                self.inner.register_workspace(record)
+            }
+            fn get_workspace(
+                &self,
+                workspace_id: &str,
+            ) -> Result<Option<WorkspaceRecord>, ControlStoreError> {
+                self.inner.get_workspace(workspace_id)
+            }
+            fn list_workspaces(&self) -> Result<Vec<WorkspaceRecord>, ControlStoreError> {
+                self.inner.list_workspaces()
+            }
+            fn create_session(
+                &self,
+                record: SessionRecord,
+            ) -> Result<SessionRecord, ControlStoreError> {
+                if let Some(err) = self.create_err.lock().ok().and_then(|mut g| g.take()) {
+                    return Err(err);
+                }
+                self.inner.create_session(record)
+            }
+            fn get_session(
+                &self,
+                session_id: &str,
+            ) -> Result<Option<SessionRecord>, ControlStoreError> {
+                self.inner.get_session(session_id)
+            }
+            fn list_sessions(
+                &self,
+                include_archived: bool,
+            ) -> Result<Vec<SessionRecord>, ControlStoreError> {
+                self.inner.list_sessions(include_archived)
+            }
+            fn update_session_title(
+                &self,
+                session_id: &str,
+                title: Option<String>,
+                updated_at_ms: i64,
+            ) -> Result<SessionRecord, ControlStoreError> {
+                self.inner
+                    .update_session_title(session_id, title, updated_at_ms)
+            }
+            fn bind_native_session_id(
+                &self,
+                session_id: &str,
+                native_session_id: &str,
+                updated_at_ms: i64,
+            ) -> Result<SessionRecord, ControlStoreError> {
+                self.inner
+                    .bind_native_session_id(session_id, native_session_id, updated_at_ms)
+            }
+            fn check_persistent_idempotency(
+                &self,
+                client_id: &str,
+                request_id: &str,
+                fingerprint: &str,
+                now_ms: i64,
+                window_ms: i64,
+            ) -> Result<PersistentIdempotencyLookup, ControlStoreError> {
+                self.inner.check_persistent_idempotency(
+                    client_id,
+                    request_id,
+                    fingerprint,
+                    now_ms,
+                    window_ms,
+                )
+            }
+            fn record_persistent_idempotency(
+                &self,
+                entry: PersistentIdempotencyEntry,
+                max_per_client: usize,
+                prune_before_ms: i64,
+            ) -> Result<(), ControlStoreError> {
+                self.inner
+                    .record_persistent_idempotency(entry, max_per_client, prune_before_ms)
+            }
+            fn record_approval_audit(
+                &self,
+                record: ApprovalAuditRecord,
+            ) -> Result<(), ControlStoreError> {
+                self.inner.record_approval_audit(record)
+            }
+            fn finalize_approval_audit(
+                &self,
+                session_id: &str,
+                approval_id: &str,
+                committed: bool,
+            ) -> Result<(), ControlStoreError> {
+                self.inner
+                    .finalize_approval_audit(session_id, approval_id, committed)
+            }
+            fn list_approval_audits(
+                &self,
+                session_id: &str,
+            ) -> Result<Vec<ApprovalAuditRecord>, ControlStoreError> {
+                self.inner.list_approval_audits(session_id)
+            }
+            fn set_session_archived(
+                &self,
+                session_id: &str,
+                archived: bool,
+                updated_at_ms: i64,
+            ) -> Result<SessionRecord, ControlStoreError> {
+                self.inner
+                    .set_session_archived(session_id, archived, updated_at_ms)
+            }
+            fn mark_session_worktree_cleaned(
+                &self,
+                session_id: &str,
+                cleaned: bool,
+                updated_at_ms: i64,
+            ) -> Result<SessionRecord, ControlStoreError> {
+                self.inner
+                    .mark_session_worktree_cleaned(session_id, cleaned, updated_at_ms)
+            }
+            fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError> {
+                self.inner.delete_session_hard(session_id)
+            }
+            fn find_session_by_native_id(
+                &self,
+                workspace_id: &str,
+                harness_id: &str,
+                native_session_id: &str,
+            ) -> Result<Option<SessionRecord>, ControlStoreError> {
+                self.inner
+                    .find_session_by_native_id(workspace_id, harness_id, native_session_id)
+            }
+            fn get_or_init_node_identity(
+                &self,
+                default_node_id: &str,
+                default_fingerprint: &str,
+                now_ms: i64,
+            ) -> Result<NodeIdentityRecord, ControlStoreError> {
+                self.inner
+                    .get_or_init_node_identity(default_node_id, default_fingerprint, now_ms)
+            }
+            fn rotate_node_identity_and_clear_paired_devices(
+                &self,
+                new_node_id: &str,
+                new_fingerprint: &str,
+                now_ms: i64,
+            ) -> Result<NodeIdentityRecord, ControlStoreError> {
+                self.inner.rotate_node_identity_and_clear_paired_devices(
+                    new_node_id,
+                    new_fingerprint,
+                    now_ms,
+                )
+            }
+            fn upsert_paired_device_record(
+                &self,
+                record: PairedDeviceRecord,
+            ) -> Result<(), ControlStoreError> {
+                self.inner.upsert_paired_device_record(record)
+            }
+            fn list_paired_device_records(
+                &self,
+            ) -> Result<Vec<PairedDeviceRecord>, ControlStoreError> {
+                self.inner.list_paired_device_records()
+            }
+            fn approve_or_repair_device_record(
+                &self,
+                write: PairedDeviceWrite,
+                sign_fn: TrustRecordSignFn,
+            ) -> Result<PairedDeviceRecord, ControlStoreError> {
+                self.inner.approve_or_repair_device_record(write, sign_fn)
+            }
+            fn revoke_paired_device_record(
+                &self,
+                device_id: &str,
+                updated_at_ms: i64,
+                sign_fn: TrustRecordSignFn,
+            ) -> Result<Option<PairedDeviceRecord>, ControlStoreError> {
+                self.inner
+                    .revoke_paired_device_record(device_id, updated_at_ms, sign_fn)
+            }
+            fn backup_online_to_path(
+                &self,
+                dest_sqlite_path: &Path,
+            ) -> Result<ControlBackupMetadata, ControlStoreError> {
+                self.inner.backup_online_to_path(dest_sqlite_path)
+            }
+            fn upsert_push_target_record(
+                &self,
+                record: PushTargetRecord,
+            ) -> Result<PushTargetRecord, ControlStoreError> {
+                self.inner.upsert_push_target_record(record)
+            }
+            fn delete_push_target_for_client(
+                &self,
+                client_device_id: &str,
+            ) -> Result<Option<String>, ControlStoreError> {
+                self.inner.delete_push_target_for_client(client_device_id)
+            }
+            fn list_push_target_records(&self) -> Result<Vec<PushTargetRecord>, ControlStoreError> {
+                self.inner.list_push_target_records()
+            }
+        }
+
+        let store = Arc::new(FaultyControlStore {
+            inner: SharedControlStore::default(),
+            create_err: Mutex::new(None),
+        });
+        let sink = Arc::new(TrackingSnapshotSink::default());
+        let wt_port = Arc::new(GranularWorktreePort {
+            enabled: true,
+            next_err: Mutex::new(None),
+            prepare_calls: AtomicUsize::new(0),
+        });
+        let harness = Arc::new(GranularHarnessPort {
+            availability: Mutex::new(HashMap::from([
+                (
+                    "disabled-h".to_owned(),
+                    Err(HarnessAvailabilityError::Disabled),
+                ),
+                (
+                    "notready-h".to_owned(),
+                    Err(HarnessAvailabilityError::NotReady),
+                ),
+                (
+                    "unsup-h".to_owned(),
+                    Err(HarnessAvailabilityError::Unsupported),
+                ),
+                (
+                    "unavail-h".to_owned(),
+                    Err(HarnessAvailabilityError::Unavailable),
+                ),
+            ])),
+            caps: Mutex::new(HashMap::from([
+                ("codex".to_owned(), native_codex_caps()),
+                (
+                    "pi".to_owned(),
+                    HarnessCapabilities {
+                        driver_track: DriverTrackWire::StandardAcp,
+                        models: vec!["claude-sonnet-4".to_owned()],
+                        default_model: Some("claude-sonnet-4".to_owned()),
+                        permission_modes: Vec::new(),
+                        ..HarnessCapabilities::default()
+                    },
+                ),
+            ])),
+        });
+
+        let trust = Arc::new(TrustGate::new(
+            77,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let mut cfg = AppConfig::new("node-issue359");
+        cfg.worktree_port = Arc::clone(&wt_port) as Arc<dyn WorktreePort>;
+        cfg.workspace_canonicalizer = Arc::new(|raw: &str| {
+            let trimmed = raw.trim();
+            if trimmed == "/private/missing/sk-secret-token-9999" {
+                return Err(WorkspacePathError::NotFound);
+            }
+            if trimmed == "/private/file/sk-secret-token-9999" {
+                return Err(WorkspacePathError::NotADirectory);
+            }
+            if trimmed == "/private/denied/sk-secret-token-9999" {
+                return Err(WorkspacePathError::PermissionDenied);
+            }
+            lexical_canonicalize_workspace_path_detailed(trimmed)
+        });
+        let app = Arc::new(ControlPlaneApp::new(
+            cfg,
+            Arc::clone(&trust),
+            Arc::clone(&store) as Arc<dyn ControlStore>,
+            Arc::new(StubRecovery(SnapshotRecoveryState {
+                watermark: None,
+                dirty: crate::ports::snapshot::SessionDirtyState::Clean,
+            })),
+            sink,
+            harness,
+        ));
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .expect("owner grant");
+
+        let mut req_idx = 0_usize;
+        let mut next_req_id = || {
+            req_idx += 1;
+            format!("issue359-req-{req_idx}")
+        };
+        macro_rules! expect_create_err {
+            ($params:expr, $cat:expr, $substr:expr) => {
+                assert_create_err(&app, &owner_grant, &next_req_id(), $params, $cat, $substr).await
+            };
+        }
+
+        // 1. 基础参数与工作区路径错误。
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "D:/ws".to_owned(),
+                harness_id: "   ".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            ContractErrorCategory::InvalidRequest,
+            "Harness 驱动标识不能为空"
+        );
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "   ".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            ContractErrorCategory::InvalidRequest,
+            "工作区目录路径不能为空"
+        );
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "/private/missing/sk-secret-token-9999".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            ContractErrorCategory::InvalidRequest,
+            "目标工作区目录不存在"
+        );
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "/private/file/sk-secret-token-9999".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            ContractErrorCategory::InvalidRequest,
+            "不是有效目录"
+        );
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "/private/denied/sk-secret-token-9999".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            ContractErrorCategory::InvalidRequest,
+            "权限不足"
+        );
+
+        // 2. Harness 未启用 / 未就绪 / 不支持 / 不可用（且绝不触发 Worktree 创建）。
+        for (hid, cat, substr) in [
+            (
+                "disabled-h",
+                ContractErrorCategory::CapabilityUnsupported,
+                "未启用",
+            ),
+            (
+                "notready-h",
+                ContractErrorCategory::InternalUnavailable,
+                "未就绪",
+            ),
+            (
+                "unsup-h",
+                ContractErrorCategory::CapabilityUnsupported,
+                "不受支持",
+            ),
+            (
+                "unavail-h",
+                ContractErrorCategory::InternalUnavailable,
+                "当前不可用",
+            ),
+        ] {
+            expect_create_err!(
+                SessionCreateParams {
+                    workspace_path: "D:/repo-valid".to_owned(),
+                    harness_id: hid.to_owned(),
+                    title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: Some(true),
+                    base_branch: None,
+                    new_branch: None,
+                },
+                cat,
+                substr
+            );
+        }
+        assert_eq!(wt_port.prepare_calls.load(Ordering::SeqCst), 0);
+
+        // 3. 初始模型与权限模式校验失败。
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "D:/repo-valid".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: Some("   ".to_owned()),
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            ContractErrorCategory::InvalidRequest,
+            "所选模型标识不能为空白"
+        );
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "D:/repo-valid".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: Some("  ".to_owned()),
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            ContractErrorCategory::InvalidRequest,
+            "所选权限模式标识不能为空白"
+        );
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "D:/repo-valid".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: Some("unknown-model".to_owned()),
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            ContractErrorCategory::InvalidRequest,
+            "所选模型不受当前驱动支持"
+        );
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "D:/repo-valid".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: Some("bad-perm".to_owned()),
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            ContractErrorCategory::InvalidRequest,
+            "所选权限模式不受当前驱动支持"
+        );
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "D:/repo-valid".to_owned(),
+                harness_id: "pi".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: Some("read-only".to_owned()),
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            ContractErrorCategory::CapabilityUnsupported,
+            "当前驱动不支持指定权限模式"
+        );
+        assert_eq!(wt_port.prepare_calls.load(Ordering::SeqCst), 0);
+
+        // 4. Worktree 参数合法性及创建各类细粒度失败。
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "D:/repo-valid".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: Some(true),
+                base_branch: Some("   ".to_owned()),
+                new_branch: None,
+            },
+            ContractErrorCategory::InvalidRequest,
+            "基准分支名称不能为空白"
+        );
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "D:/repo-valid".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: Some(true),
+                base_branch: None,
+                new_branch: Some("  ".to_owned()),
+            },
+            ContractErrorCategory::InvalidRequest,
+            "目标新建分支名称不能为空白"
+        );
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "D:/repo-valid".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: Some(false),
+                base_branch: Some("main".to_owned()),
+                new_branch: None,
+            },
+            ContractErrorCategory::InvalidRequest,
+            "未启用 Git Worktree 隔离时不能指定基准分支或目标分支"
+        );
+        for (wt_err, cat, substr) in [
+            (
+                WorktreePortError::NotGitRepository,
+                ContractErrorCategory::InvalidRequest,
+                "不是有效的 Git 仓库",
+            ),
+            (
+                WorktreePortError::BaseBranchNotFound,
+                ContractErrorCategory::InvalidRequest,
+                "基准分支不存在",
+            ),
+            (
+                WorktreePortError::BranchConflict,
+                ContractErrorCategory::InvalidRequest,
+                "目标分支已存在",
+            ),
+            (
+                WorktreePortError::WorktreePathConflict,
+                ContractErrorCategory::InvalidRequest,
+                "隔离 Worktree 目录已存在",
+            ),
+            (
+                WorktreePortError::GitNotFound,
+                ContractErrorCategory::InternalUnavailable,
+                "未找到可用的 git",
+            ),
+            (
+                WorktreePortError::Timeout,
+                ContractErrorCategory::InternalUnavailable,
+                "执行超时",
+            ),
+        ] {
+            *wt_port.next_err.lock().expect("lock wt_err") = Some(wt_err);
+            expect_create_err!(
+                SessionCreateParams {
+                    workspace_path: "D:/repo-valid".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: Some(true),
+                    base_branch: Some("main".to_owned()),
+                    new_branch: Some("feat/test".to_owned()),
+                },
+                cat,
+                substr
+            );
+        }
+
+        // 5. 控制面存储故障：禁止泄漏底层存储错误中携带的合成秘文与绝对路径。
+        *store.create_err.lock().expect("lock store err") = Some(ControlStoreError::Unavailable(
+            "sqlite error sk-secret-token-9999 at /private/db".to_owned(),
+        ));
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "D:/repo-valid".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            ContractErrorCategory::InternalUnavailable,
+            "控制面存储不可用"
+        );
+        *store.create_err.lock().expect("lock store err") =
+            Some(ControlStoreError::AlreadyExists("sess_dup".to_owned()));
+        expect_create_err!(
+            SessionCreateParams {
+                workspace_path: "D:/repo-valid".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            ContractErrorCategory::InvalidRequest,
+            "记录冲突"
+        );
+
+        app.shutdown_sessions().await;
+
+        // 6. 默认未注入 WorktreePort（UnsupportedWorktreePort）下启用 Worktree 返回明确提示。
+        let unsup_store = Arc::new(SharedControlStore::default());
+        let unsup_trust = Arc::new(TrustGate::new(
+            78,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let unsup_app = ControlPlaneApp::new(
+            AppConfig::new("node-issue359-unsup-wt"),
+            Arc::clone(&unsup_trust),
+            Arc::clone(&unsup_store) as Arc<dyn ControlStore>,
+            Arc::new(StubRecovery(SnapshotRecoveryState {
+                watermark: None,
+                dirty: crate::ports::snapshot::SessionDirtyState::Clean,
+            })),
+            Arc::new(TrackingSnapshotSink::default()),
+            Arc::new(GranularHarnessPort {
+                availability: Mutex::new(HashMap::new()),
+                caps: Mutex::new(HashMap::new()),
+            }),
+        );
+        let unsup_grant = unsup_trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .expect("unsup owner grant");
+        match unsup_app
+            .execute_idempotent_command(
+                &unsup_grant,
+                "issue359-unsup-wt",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-valid".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: Some(true),
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Err { category, message } => {
+                assert_eq!(category, ContractErrorCategory::CapabilityUnsupported);
+                assert_eq!(message, "当前宿主未启用 Git Worktree 隔离能力");
+            }
+            other @ CommandOutcome::Ok { .. } => {
+                panic!("expected CapabilityUnsupported for disabled worktree port, got {other:?}")
+            }
+        }
+        unsup_app.shutdown_sessions().await;
     }
 }

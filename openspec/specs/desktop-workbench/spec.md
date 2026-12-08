@@ -271,12 +271,12 @@
 
 ### Requirement: 会话上下文菜单与四类受控生命周期弹窗（重命名/新建/Fork/归档硬删除）
 
-桌面工作台会话行 MUST 提供视口防溢出上下文菜单及四类基于 `@kobalte/core/dialog` 与 `Escape` 焦点栈的模态框：① 重命名对接 `session_rename`；② 新建支持预设路径与 `useWorktree` 开关（默认 `false`）、离线强拦截，以及按驱动实时 `HarnessCapabilities` 与 `defaultPermission` 语义映射的 `model`/`permissionMode` 选择器（无枚举时隐藏并传 `null`，禁硬编码 CLI 标志）；③ Fork 外部预览锁定、异构或不支持时降级 Worktree 新建并校重名；④ 归档/硬删除默认 `cleanupWorktree: false`；双内核 `390×600` 零原生 `<select>`、零 `innerHTML` 与零溢出。
+桌面工作台会话行 MUST 提供防溢出上下文菜单及四类 `@kobalte/core/dialog` + `Escape` 栈模态框：① 重命名对接 `session_rename`；② 新建按 `(nodeId, harnessId)` 隔离 `HarnessCapabilities`（支持纯远程零会话能力发现），过滤禁用驱动并顺延/全禁用拦截，映射 `model`/`permissionMode`、预设路径、`useWorktree`（默认 `false`）与离线拦截；③ Fork 锁定外部预览，异构/不支持降级 Worktree；④ 归档/硬删除默认 `cleanupWorktree: false`；双内核 `390×600` 零原生 `<select>`、零 `innerHTML` 与零溢出。
 
 #### Scenario: 上下文菜单、四类受控弹窗生命周期、Fork 降级护栏、默认不清理 Worktree 与 390×600 双内核零溢出
 
-- **WHEN** 在单元测试与 Playwright `chromium` / `webkit` 双内核（含 `1280×800` 与 `390×600` 窄视口及抽屉/弹窗打开态）中依次验证：① 打开上下文菜单执行重命名；② 打开新建会话弹窗测试常用预设填充、Worktree 切换、切换设置默认权限预设后选择 `codex` 与无权限模式枚举驱动 `pi` 验证 `session_create.{model, permissionMode}` 透传，以及选中离线节点时的强拦截与「前往环境设置」回调；③ 分别在外部只读预览、支持原生分叉的 `Codex` 会话（切同驱动 vs 切 `Antigravity` 异构驱动）及重名分支输入下触发 Fork 弹窗；④ 对含受管未清理 Worktree 的会话先后打开归档弹窗（不勾选清理直接确认）与彻底删除弹窗（先验证默认未勾选再显式勾选清理确认），以及对已归档会话取消归档时
-- **THEN** `session_rename`、`session_create`、`session_fork`、`session_archive` 与 `session_delete_hard` 均 MUST 按精确参数发出（其中 `codex` 携带合法驱动候选 `model` 与与 `defaultPermission` 语义匹配的 `permissionMode`，`pi` 精确透传 `permissionMode: null`）；离线节点新建 MUST 禁点提交且回调环境设置跳转；外部预览 MUST 无法触发分叉；异构或不支持原生分叉 MUST 自动降级为独立 Worktree 新建且重名/非法分支 MUST 被拦截；`cleanupWorktree` 复选框每次打开 MUST 默认为 `false`（未勾选传 `false`，显式勾选传 `true`）；双视口全流程 MUST 零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()`、零 `console.error`/`pageerror` 且 `document.documentElement` 与 `[data-testid="workbench-shell"]` 零水平/垂直溢出
+- **WHEN** 在单元测试与 Playwright `chromium` / `webkit` 双内核（含 `1280×800` 与 `390×600` 窄视口及抽屉/弹窗打开态）中依次验证：① 打开上下文菜单执行重命名；② 打开新建会话弹窗测试常用预设填充、Worktree 切换、切换设置默认权限预设后选择 `codex` 与无权限模式枚举驱动 `pi` 验证 `session_create.{model, permissionMode}` 透传，切换异构多节点（本机与含禁用驱动及不同模型/权限枚举的远程节点）、在纯远程 `remote_only` 零历史会话场景新建会话、在设置停用单个/全部驱动后重开弹窗，以及选中离线节点时的强拦截与「前往环境设置」回调；③ 分别在外部只读预览、支持原生分叉的 `Codex` 会话（切同驱动 vs 切 `Antigravity` 异构驱动）及重名分支输入下触发 Fork 弹窗；④ 对含受管未清理 Worktree 的会话先后打开归档弹窗（不勾选清理直接确认）与彻底删除弹窗（先验证默认未勾选再显式勾选清理确认），以及对已归档会话取消归档时
+- **THEN** `session_rename`、`session_create`、`session_fork`、`session_archive` 与 `session_delete_hard` 均 MUST 按精确参数发出（其中 `codex` 携带合法驱动候选 `model` 与与 `defaultPermission` 语义匹配的 `permissionMode`，`pi` 精确透传 `permissionMode: null`）；跨节点切换与纯远程零历史会话新建 MUST 严格按目标 `nodeId` 隔离展示已启用驱动芯片、候选模型与权限档位（零跨节点污染），被禁用驱动 MUST 被过滤且全禁用时 MUST 阻断提交并引导跳转「Harness」设置，离线节点新建 MUST 禁点提交且回调环境设置跳转；外部预览 MUST 无法触发分叉；异构或不支持原生分叉 MUST 自动降级为独立 Worktree 新建且重名/非法分支 MUST 被拦截；`cleanupWorktree` 复选框每次打开 MUST 默认为 `false`（未勾选传 `false`，显式勾选传 `true`）；双视口全流程 MUST 零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()`、零 `console.error`/`pageerror` 且 `document.documentElement` 与 `[data-testid="workbench-shell"]` 零水平/垂直溢出
 
 ### Requirement: 双栏弹窗式设置中心、环境节点运维、失败关闭配对与本机 2A 角色降级治理
 

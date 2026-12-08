@@ -25,7 +25,7 @@ pub enum NativeLifecycle {
     /// 保守默认语义：1 个活跃控制面会话对应 1 个工作区独占的独立受管进程组，闲置由控制面自然卸载回收。
     #[default]
     SessionProcess,
-    /// 工作区级长驻共享服务进程模型（供后续 `CodexAppServerBackend` 多会话复用扩展使用）。
+    /// 节点级长驻共享服务进程模型（如 `CodexAppServerBackend` 多会话复用）。
     SharedServer,
 }
 
