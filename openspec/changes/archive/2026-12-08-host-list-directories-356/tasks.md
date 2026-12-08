@@ -9,7 +9,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 `WP2` 锁定本地分支干净集成 `commit SHA`，委派不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成规划/代码审查与验收测试（`PROT-040`、`DAEM-036`、`WKBN-043`）；完成判据：必需用例全部通过、`Code Review` 两道门禁均标为 `passed` 且精简摘要写入 `plan.md`。
+- [x] 2.1 `WP2` 锁定本地分支干净集成 `commit SHA`，委派不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成规划/代码审查与验收测试（`PROT-040`、`DAEM-036`、`WKBN-043`）；完成判据：必需用例全部通过、`Code Review` 两道门禁均标为 `passed` 且精简摘要写入 `plan.md`。
 
 ## Workflow follow-up
 

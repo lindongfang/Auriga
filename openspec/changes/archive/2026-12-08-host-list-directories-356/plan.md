@@ -36,8 +36,8 @@
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁（产物与用例靶向审阅） | 独立 `reviewer`（不继承开发/起草对话） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]`：核查 6 份产物一致性、`~` 展开/Windows `GetLogicalDrives` 边界、`SessionWriteToken` 鉴权、脱敏 `Debug` 与嵌套弹窗 `z-index`/LIFO `Escape` 焦点栈 | `verify-suite.mjs --change host-list-directories-356` 与 `npm run check:spec` 通过且无有效 `blocker`/`major` | pending | 待独立 `reviewer` 针对 6 份产物审阅后填写 |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立 `reviewer`（不继承开发对话） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]`：核查受测 `commit SHA` 实际实现、`origin/main` 合并完整性、零文件内容读取、零日志敏感路径泄漏及测试断言有效性 | 独立 `tester` 全量用例通过且审查收敛 `passed` | pending | 待锁定集成 `commit SHA` 后交独立 `reviewer` 检视 |
+| 编码前门禁（产物与用例靶向审阅） | 独立 `reviewer`（不继承开发/起草对话） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]`：核查 6 份产物一致性、`~` 展开/Windows `GetLogicalDrives` 边界、`SessionWriteToken` 鉴权、脱敏 `Debug` 与嵌套弹窗 `z-index`/LIFO `Escape` 焦点栈 | `verify-suite.mjs --change host-list-directories-356` 与 `npm run check:spec` 通过且无有效 `blocker`/`major` | passed | R1 clean-pass：独立 `reviewer`（会话 `c32d5740-ba76-411f-b206-3fa25c635256`）针对 `433f65599090fc19874f68911a0cbfdcd1f16f9b` 审阅，0 blocker / 0 major / 0 minor |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立 `reviewer`（不继承开发对话） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]`：核查受测 `commit SHA` 实际实现、`origin/main` 合并完整性、零文件内容读取、零日志敏感路径泄漏及测试断言有效性 | 独立 `tester` 全量用例通过且审查收敛 `passed` | passed | 受测 commit `433f65599090fc19874f68911a0cbfdcd1f16f9b`（已合入 `origin/main` `b268e2df`），独立 `tester` 与独立 `reviewer` 均通过（0 blocker / 0 major / 0 minor） |
 
 ## Main E2E
 
@@ -66,4 +66,9 @@ mode: required
 
 ## Verification Results
 
-- 待独立 `tester` 基于受测集成 `commit SHA` 执行后回填。
+- 独立 `tester`（会话 `76f78027-1d1c-4397-93b2-2efed4f4e87a`）已基于受测集成 commit `433f65599090fc19874f68911a0cbfdcd1f16f9b` 完成全部验证，原始日志保存于 `testing/runs/host-list-directories-356/`：
+  - `node scripts/verify-suite.mjs --change host-list-directories-356`：3 条用例（`PROT-040`、`DAEM-036`、`WKBN-043`）校验通过（`01-verify-suite.log`）
+  - `npm run check:spec`：通过（`02-check-spec.log`）
+  - `PROT-040`（`cargo test -p auriga-contract --all-targets --all-features --locked` / `auriga-control-plane --locked`）：32 条契约测试及 91 单测 + 14 文档测试全绿（`04-contract.log`、`05-control-plane.log`）
+  - `DAEM-036`（`cargo test -p auriga-platform paths --locked` / `auriga-host --test workspace_fs_sandbox --test workspace_dependency_rules --test m3_desktop_shell --all-features --locked -- --test-threads=2`）：6 + 4 + 8 + 5（3 existing ignored）通过，`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` 零警告通过（`03-platform-paths.log`、`06b-host-tests-all-features.log`、`08-clippy.log`）
+  - `WKBN-043`（`npm run check:web`）：10 项边界测试、21 文件 129 条单测、Vite 生产构建及 Playwright `chromium` + `webkit` 双内核 50/50 端到端测试全部通过（`07-check-web.log`）

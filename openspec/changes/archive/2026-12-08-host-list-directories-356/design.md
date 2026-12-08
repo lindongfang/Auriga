@@ -17,7 +17,7 @@
 - 清除假路径预设并实现桌面端目录浏览弹窗（含层级面包屑、Git 仓库识别、防竞态请求及嵌套弹窗层叠/键盘栈隔离）。
 
 **Non-Goals:**
-- 不引入 `tauri-plugin-dialog` 或 `tauri-plugin-fs` 等宽泛原生插件（遵守 [dependencies.md](../../../docs/dependencies.md) 最小插件边界，保留 `desktop_pick_directory` 空占位以维持现有白名单契约）。
+- 不引入 `tauri-plugin-dialog` 或 `tauri-plugin-fs` 等宽泛原生插件（遵守 [dependencies.md](../../../../docs/dependencies.md) 最小插件边界，保留 `desktop_pick_directory` 空占位以维持现有白名单契约）。
 - 不允许 `host_list_directories` 读取任何文件内容、启动任何外部子进程或递归遍历整盘目录树。
 - 不将前端目录浏览记录落盘至 SQLite `control.db` 或 `transcript.db`。
 
