@@ -662,4 +662,252 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
 
     guards.assertZeroErrors();
   });
+
+  test("Issue #408: 设置中心全部 6 个标签页字号层级收敛、零 16px 倒挂与双视口防溢出", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.goto("/?settings-preview=1");
+
+    const tabs = [
+      "environments",
+      "harnesses",
+      "policy",
+      "appearance",
+      "shortcuts",
+      "diagnostics",
+    ] as const;
+
+    const verifyTypographyHierarchy = async (isMobile: boolean) => {
+      for (const tab of tabs) {
+        const trigger = isMobile
+          ? page.getByTestId(`settings-mobile-tab-${tab}`)
+          : page.getByTestId(`settings-nav-${tab}`);
+        await trigger.click();
+        await expect(page.getByTestId(`settings-tab-${tab}`)).toBeVisible();
+
+        if (tab === "harnesses") {
+          await expect(page.getByTestId("harness-config-panel-codex")).toBeVisible();
+        }
+
+        const metrics = await page.evaluate((currentTab) => {
+          const modal = document.querySelector('[data-testid="settings-modal"]');
+          if (!modal) {
+            throw new Error("missing settings modal");
+          }
+          const isVisible = (el: Element): boolean => {
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            return (
+              rect.width > 0 &&
+              rect.height > 0 &&
+              style.display !== "none" &&
+              style.visibility !== "hidden"
+            );
+          };
+          const readStyle = (el: Element) => {
+            const cs = getComputedStyle(el);
+            return {
+              fontSize: Number.parseFloat(cs.fontSize),
+              fontWeight: Number.parseInt(cs.fontWeight, 10),
+            };
+          };
+
+          const titleEl = modal.querySelector(".aw-settings-title");
+          const h3El = modal.querySelector(".aw-settings-h3");
+          if (!titleEl || !h3El) {
+            throw new Error(`missing title or h3 in tab ${currentTab}`);
+          }
+
+          const modalStyle = readStyle(modal);
+          const titleStyle = readStyle(titleEl);
+          const h3Style = readStyle(h3El);
+
+          const cardTitles = Array.from(modal.querySelectorAll(".aw-settings-card-title"))
+            .filter(isVisible)
+            .map(readStyle);
+          const choiceCardTitles = Array.from(
+            modal.querySelectorAll(".aw-settings-choice-card strong"),
+          )
+            .filter(isVisible)
+            .map(readStyle);
+          const descs = Array.from(modal.querySelectorAll(".aw-settings-desc"))
+            .filter(isVisible)
+            .map(readStyle);
+          const badges = Array.from(
+            modal.querySelectorAll(".aw-settings-badge, .aw-kbd, .aw-settings-scope-pill"),
+          )
+            .filter(isVisible)
+            .map(readStyle);
+
+          // 全页倒挂兜底扫描：除弹窗主标题、页标题与存储 KPI 数值外，任何可见文本均不得 >= 15px
+          const oversizedElements: Array<{ tag: string; cls: string; fontSize: number; text: string }> =
+            [];
+          for (const el of Array.from(modal.querySelectorAll("*"))) {
+            if (!isVisible(el)) continue;
+            const hasDirectText = Array.from(el.childNodes).some(
+              (n) => n.nodeType === Node.TEXT_NODE && (n.textContent?.trim().length ?? 0) > 0,
+            );
+            if (!hasDirectText) continue;
+            if (
+              el.classList.contains("aw-settings-title") ||
+              el.classList.contains("aw-settings-h3") ||
+              el.classList.contains("aw-settings-metric-value")
+            ) {
+              continue;
+            }
+            const fontSize = Number.parseFloat(getComputedStyle(el).fontSize);
+            if (fontSize >= 15) {
+              oversizedElements.push({
+                tag: el.tagName.toLowerCase(),
+                cls: el.className,
+                fontSize,
+                text: (el.textContent ?? "").trim().slice(0, 40),
+              });
+            }
+          }
+
+          // 分页专项观测数据
+          let envDeviceIds: number[] = [];
+          let harnessLabels: number[] = [];
+          let shortcutDescs: number[] = [];
+          let shortcutKbds: number[] = [];
+          let diagMetricValues: Array<{ fontSize: number; fontWeight: number }> = [];
+          let representativeBodySize = 12;
+
+          if (currentTab === "environments") {
+            const rows = Array.from(
+              modal.querySelectorAll(
+                '[data-testid^="pending-pairing-row-"] .aw-mono-code, [data-testid^="paired-device-row-"] .aw-mono-code',
+              ),
+            ).filter(isVisible);
+            envDeviceIds = rows.map((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+            if (envDeviceIds[0] !== undefined) {
+              representativeBodySize = envDeviceIds[0];
+            }
+          } else if (currentTab === "harnesses") {
+            const labels = Array.from(
+              modal.querySelectorAll(
+                '[data-testid="harness-config-panel-codex"] label > span, [data-testid="harness-permission-section-codex"] > span',
+              ),
+            ).filter(isVisible);
+            harnessLabels = labels.map((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+            if (harnessLabels[0] !== undefined) {
+              representativeBodySize = harnessLabels[0];
+            }
+          } else if (currentTab === "shortcuts") {
+            shortcutDescs = Array.from(modal.querySelectorAll(".aw-settings-shortcut-desc"))
+              .filter(isVisible)
+              .map((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+            shortcutKbds = Array.from(
+              modal.querySelectorAll('[data-testid="settings-tab-shortcuts"] .aw-kbd'),
+            )
+              .filter(isVisible)
+              .map((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+            if (shortcutDescs[0] !== undefined) {
+              representativeBodySize = shortcutDescs[0];
+            }
+          } else if (currentTab === "diagnostics") {
+            diagMetricValues = Array.from(modal.querySelectorAll(".aw-settings-metric-value"))
+              .filter(isVisible)
+              .map(readStyle);
+          }
+
+          return {
+            modalStyle,
+            titleStyle,
+            h3Style,
+            cardTitles,
+            choiceCardTitles,
+            descs,
+            badges,
+            oversizedElements,
+            envDeviceIds,
+            harnessLabels,
+            shortcutDescs,
+            shortcutKbds,
+            diagMetricValues,
+            representativeBodySize,
+          };
+        }, tab);
+
+        expect(metrics.modalStyle.fontSize, `${tab} 弹窗基础字号`).toBe(13);
+        expect(metrics.titleStyle.fontSize, `${tab} 弹窗主标题字号`).toBe(16);
+        expect(metrics.titleStyle.fontWeight, `${tab} 弹窗主标题字重`).toBe(600);
+        expect(metrics.h3Style.fontSize, `${tab} 页一级标题字号`).toBe(16);
+        expect(metrics.h3Style.fontWeight, `${tab} 页一级标题字重`).toBe(600);
+
+        for (const ct of metrics.cardTitles) {
+          expect(ct.fontSize, `${tab} 卡片标题字号`).toBe(13);
+          expect(ct.fontWeight, `${tab} 卡片标题字重`).toBe(600);
+        }
+        for (const cct of metrics.choiceCardTitles) {
+          expect(cct.fontSize, `${tab} 选择卡标题字号`).toBe(13);
+          expect(cct.fontWeight, `${tab} 选择卡标题字重`).toBe(600);
+        }
+        for (const d of metrics.descs) {
+          expect(d.fontSize, `${tab} 辅助描述字号`).toBe(12);
+        }
+        for (const b of metrics.badges) {
+          expect(b.fontSize, `${tab} 徽章字号`).toBe(11);
+        }
+        expect(metrics.oversizedElements, `${tab} 发现未受控大字号元素`).toEqual([]);
+
+        if (tab === "environments") {
+          expect(metrics.envDeviceIds.length).toBeGreaterThan(0);
+          for (const sz of metrics.envDeviceIds) {
+            expect(sz, "设备 ID 与指纹应为 12px").toBe(12);
+          }
+        }
+        if (tab === "harnesses") {
+          expect(metrics.harnessLabels.length).toBeGreaterThan(0);
+          for (const sz of metrics.harnessLabels) {
+            expect(sz, "Harness 字段标签应为 12px").toBe(12);
+          }
+        }
+        if (tab === "shortcuts") {
+          expect(metrics.shortcutDescs.length).toBeGreaterThan(0);
+          for (const sz of metrics.shortcutDescs) {
+            expect(sz, "快捷键列表正文应为 12px").toBe(12);
+          }
+          expect(metrics.shortcutKbds.length).toBeGreaterThan(0);
+          for (const sz of metrics.shortcutKbds) {
+            expect(sz, "快捷键按键徽章应为 11px").toBe(11);
+          }
+        }
+        if (tab === "diagnostics") {
+          expect(metrics.diagMetricValues).toHaveLength(3);
+          for (const mv of metrics.diagMetricValues) {
+            expect(mv.fontSize, "存储统计 KPI 数值应保留 16px").toBe(16);
+            expect(mv.fontWeight, "存储统计 KPI 数值字重应为 600").toBe(600);
+          }
+        }
+
+        // 严格字号不等式：弹窗主标题 >= 页标题 > 卡片标题 > 正文 >= 描述 > 徽章
+        const sampleCardTitle = metrics.cardTitles[0]?.fontSize ?? 13;
+        const sampleDesc = metrics.descs[0]?.fontSize ?? 12;
+        const sampleBadge = metrics.badges[0]?.fontSize ?? 11;
+        expect(metrics.titleStyle.fontSize).toBeGreaterThanOrEqual(metrics.h3Style.fontSize);
+        expect(metrics.h3Style.fontSize).toBeGreaterThan(sampleCardTitle);
+        expect(sampleCardTitle).toBeGreaterThan(metrics.representativeBodySize);
+        expect(metrics.representativeBodySize).toBeGreaterThanOrEqual(sampleDesc);
+        expect(sampleDesc).toBeGreaterThan(sampleBadge);
+
+        await assertContainerBoundsAndScrollRegions(page, '[data-testid="settings-modal"]');
+      }
+    };
+
+    // 1. 1440×900 宽屏双栏验收
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByTestId("preview-open-settings-btn").click();
+    await expect(page.getByTestId("settings-modal")).toBeVisible();
+    await verifyTypographyHierarchy(false);
+
+    // 2. 390×600 窄屏顶部横滑标签验收
+    await page.setViewportSize({ width: 390, height: 600 });
+    await expect(page.getByTestId("settings-mobile-tabs")).toBeVisible();
+    await verifyTypographyHierarchy(true);
+
+    guards.assertZeroErrors();
+  });
 });

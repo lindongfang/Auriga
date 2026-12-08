@@ -72,6 +72,12 @@
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-modal);
   color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.aw-settings-modal strong {
+  font-weight: 600;
 }
 
 .aw-settings-header {
@@ -95,8 +101,9 @@
 
 .aw-settings-title {
   margin: 0;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
+  line-height: 1.35;
   color: var(--text-primary);
 }
 
@@ -272,14 +279,16 @@
 
 .aw-settings-h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
+  line-height: 1.35;
   color: var(--text-primary);
 }
 
 .aw-settings-desc {
   margin: 2px 0 0;
   font-size: 12px;
+  line-height: 1.45;
   color: var(--text-secondary);
 }
 
@@ -293,6 +302,8 @@
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .aw-settings-card-sub {
@@ -304,6 +315,30 @@
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.aw-settings-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.aw-settings-metric-value {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.aw-settings-shortcut-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  min-width: 0;
+  flex: 1 1 180px;
 }
 
 .aw-settings-row {
@@ -409,9 +444,17 @@
   border: 1px solid var(--border-subtle);
   background: var(--bg-chrome);
   color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
   text-align: left;
   cursor: pointer;
   min-width: 0;
+}
+
+.aw-settings-choice-card strong {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
 .aw-settings-choice-card[data-active="true"] {
@@ -425,6 +468,7 @@
   border: 1px solid var(--border-strong);
   background: var(--bg-surface-subtle);
   font-size: 12px;
+  line-height: 1.45;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -509,6 +553,12 @@
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-modal);
   color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.aw-settings-modal strong {
+  font-weight: 600;
 }
 
 .aw-cmd-input-row {

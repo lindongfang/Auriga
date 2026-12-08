@@ -21,7 +21,7 @@ export function PolicyTab(props: PolicyTabProps) {
       <div class="aw-settings-card">
         <div class="aw-settings-row">
           <div>
-            <strong>新建会话默认启用 Git Worktree 隔离</strong>
+            <strong class="aw-settings-card-title">新建会话默认启用 Git Worktree 隔离</strong>
             <div class="aw-settings-desc">为并发工作会话分配独立分支目录，避免工作区互相污染</div>
           </div>
           <button

@@ -192,7 +192,7 @@ export function HarnessesTab(props: HarnessesTabProps) {
                   <DriverIcon providerId={item.harnessId} size={18} />
                   <div style={{ "min-width": "0" }}>
                     <div style={{ display: "flex", "align-items": "center", gap: "6px", "flex-wrap": "wrap" }}>
-                      <strong>{hint().displayName}</strong>
+                      <strong class="aw-settings-card-title">{hint().displayName}</strong>
                       <span class="aw-settings-badge" data-tone={item.enabled ? "ok" : undefined}>
                         {item.enabled ? "已启用" : "已停用"}
                       </span>

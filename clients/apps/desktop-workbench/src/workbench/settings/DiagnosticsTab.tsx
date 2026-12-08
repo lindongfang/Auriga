@@ -154,7 +154,7 @@ export function DiagnosticsTab(props: DiagnosticsTabProps) {
           <div class="aw-settings-row">
             <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
               <Icon name="stethoscope" size={15} />
-              <strong>系统健康自检（host_doctor）</strong>
+              <strong class="aw-settings-card-title">系统健康自检（host_doctor）</strong>
             </div>
             <button
               type="button"
@@ -189,7 +189,7 @@ export function DiagnosticsTab(props: DiagnosticsTabProps) {
           <div class="aw-settings-row">
             <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
               <Icon name="database" size={15} />
-              <strong>存储占用账单与冷态瘦身</strong>
+              <strong class="aw-settings-card-title">存储占用账单与冷态瘦身</strong>
             </div>
             <div class="aw-settings-actions">
               <button
@@ -241,15 +241,15 @@ export function DiagnosticsTab(props: DiagnosticsTabProps) {
               <div class="aw-settings-grid-3" data-testid="diag-storage-metrics">
                 <div class="aw-settings-card-sub">
                   <span class="aw-settings-desc">control.db</span>
-                  <strong class="aw-mono-code">{formatBytes(st().controlDbBytes)}</strong>
+                  <strong class="aw-mono-code aw-settings-metric-value">{formatBytes(st().controlDbBytes)}</strong>
                 </div>
                 <div class="aw-settings-card-sub">
                   <span class="aw-settings-desc">transcript.db</span>
-                  <strong class="aw-mono-code">{formatBytes(st().transcriptDbBytes)}</strong>
+                  <strong class="aw-mono-code aw-settings-metric-value">{formatBytes(st().transcriptDbBytes)}</strong>
                 </div>
                 <div class="aw-settings-card-sub">
                   <span class="aw-settings-desc">blobs/ 总占用</span>
-                  <strong class="aw-mono-code">{formatBytes(st().blobsTotalBytes)}</strong>
+                  <strong class="aw-mono-code aw-settings-metric-value">{formatBytes(st().blobsTotalBytes)}</strong>
                 </div>
               </div>
             )}
@@ -266,7 +266,7 @@ export function DiagnosticsTab(props: DiagnosticsTabProps) {
             }
           >
             <div class="aw-settings-card-sub" data-testid="diag-storage-host-path">
-              <strong>宿主机参考目录（仅本机管理可见）</strong>
+              <strong class="aw-settings-card-title">宿主机参考目录（仅本机管理可见）</strong>
               <For each={visibleNativeDirs()}>
                 {(dir) => (
                   <div class="aw-settings-code-box" data-testid={`diag-native-dir-${dir.harnessId}`}>
@@ -288,7 +288,7 @@ export function DiagnosticsTab(props: DiagnosticsTabProps) {
 
           <Show when={compactConfirmOpen()}>
             <div class="aw-settings-alert" data-tone="warn" data-testid="diag-compact-confirm-dialog">
-              <strong>确认执行 L1 冷态无损瘦身？</strong>
+              <strong class="aw-settings-card-title">确认执行 L1 冷态无损瘦身？</strong>
               <span>将对已归档与完结子代理过程条目执行可逆折叠并清理孤儿 Blob 引用。</span>
               <div class="aw-settings-actions" style={{ "justify-content": "flex-end" }}>
                 <button
@@ -319,7 +319,7 @@ export function DiagnosticsTab(props: DiagnosticsTabProps) {
         <div class="aw-settings-card" data-testid="diag-backup-card">
           <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
             <Icon name="hard-drive-download" size={15} />
-            <strong>一致性快照备份（.auribak）</strong>
+            <strong class="aw-settings-card-title">一致性快照备份（.auribak）</strong>
           </div>
           <p class="aw-settings-desc">
             后台守护不经过 Shell 展开波浪号 `~` 与相对路径，请填写宿主机物理绝对路径；恢复须在停机状态下由终端人工确认执行。

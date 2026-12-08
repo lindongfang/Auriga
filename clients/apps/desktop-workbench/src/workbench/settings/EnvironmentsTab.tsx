@@ -186,7 +186,7 @@ export function EnvironmentsTab(props: EnvironmentsTabProps) {
                     <Icon name={node.kind === "local" ? "laptop" : "server"} size={15} />
                     <div>
                       <div style={{ display: "flex", "align-items": "center", gap: "6px", "flex-wrap": "wrap" }}>
-                        <strong>{node.label}</strong>
+                        <strong class="aw-settings-card-title">{node.label}</strong>
                         <span class="aw-settings-badge" data-tone={node.connected ? "ok" : "warn"}>
                           {node.connected ? "已连接" : "已断开"}
                         </span>
@@ -271,7 +271,7 @@ export function EnvironmentsTab(props: EnvironmentsTabProps) {
                     data-tone="warn"
                     data-testid="env-shutdown-confirm-dialog"
                   >
-                    <strong>确认停止本机后台守护进程吗？</strong>
+                    <strong class="aw-settings-card-title">确认停止本机后台守护进程吗？</strong>
                     <span>
                       停机后本机活跃进程池将优雅关闭，可在终端执行离线恢复命令或随时点击「重新连接宿主」恢复。
                     </span>
@@ -304,7 +304,7 @@ export function EnvironmentsTab(props: EnvironmentsTabProps) {
                     data-tone="danger"
                     data-testid={`env-remove-confirm-dialog-${node.nodeId}`}
                   >
-                    <strong>确认移除远程节点「{node.label}」？</strong>
+                    <strong class="aw-settings-card-title">确认移除远程节点「{node.label}」？</strong>
                     <span>
                       此操作仅断开本地连接、擦除本地配对记录并释放{" "}
                       {node.pendingAttachmentCount ?? 0} 个未发送暂存附件租约，绝不会修改或删除远端真实会话。
