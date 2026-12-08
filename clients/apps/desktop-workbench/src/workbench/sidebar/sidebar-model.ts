@@ -5,6 +5,7 @@
 import type {
   AccessScope,
   ExternalNativeSessionSummary,
+  HarnessRuntimeConfigItem,
   SessionSummary,
   SessionTimelineState,
 } from "@auriga/contract-client";
@@ -461,6 +462,54 @@ export function buildSidebarTreeModel(input: BuildSidebarTreeInput): SidebarTree
     nodes: nodeViews,
     totalMatchingSessions,
   };
+}
+
+/** 判断一级环境节点分组是否应在左栏树中渲染（无搜索词且筛选为 `"all"` 时保留在线空节点）。 */
+export function shouldRenderSidebarNodeGroup(
+  nodeGroup: Pick<SidebarNodeGroupView, "connected" | "directories">,
+  statusFilter: SidebarStatusFilter,
+  searchQuery: string,
+): boolean {
+  if (nodeGroup.directories.length > 0 || !nodeGroup.connected) {
+    return true;
+  }
+  return statusFilter === "all" && searchQuery.trim().length === 0;
+}
+
+export interface FormatSidebarFooterSummaryInput {
+  readonly node: WorkbenchNodeEntry | null;
+  readonly harnessConfigsByNode?:
+    | Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>>
+    | undefined;
+  readonly fallbackEnabledDriverCount?: number | undefined;
+}
+
+/** 按当前底栏目标节点独立计算驱动/在线摘要，严禁跨节点套用本机驱动数或虚报 3 驱动。 */
+export function formatSidebarFooterSummary(
+  input: FormatSidebarFooterSummaryInput,
+): string {
+  const { node, harnessConfigsByNode, fallbackEnabledDriverCount } = input;
+  if (!node) {
+    return "0 驱动";
+  }
+  if (
+    harnessConfigsByNode &&
+    Object.prototype.hasOwnProperty.call(harnessConfigsByNode, node.nodeId)
+  ) {
+    const nodeConfigs = harnessConfigsByNode[node.nodeId];
+    if (nodeConfigs) {
+      const enabledCount = nodeConfigs.filter((item) => item.enabled).length;
+      return `${enabledCount} 驱动`;
+    }
+  }
+  if (!harnessConfigsByNode && fallbackEnabledDriverCount !== undefined) {
+    return `${fallbackEnabledDriverCount} 驱动`;
+  }
+  const activeSessionCount = node.sessions.filter((s) => !s.archived).length;
+  if (!node.connected) {
+    return `${activeSessionCount} 会话`;
+  }
+  return `在线 · ${activeSessionCount} 会话`;
 }
 
 /** 单个目录下单驱动外部会话浏览器状态。 */

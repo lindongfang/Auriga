@@ -233,6 +233,7 @@ export interface MockWorkbenchOptions {
   readonly startupMode?: DesktopStartupMode | undefined;
   readonly multinode?: boolean | undefined;
   readonly remoteEmptySessions?: boolean | undefined;
+  readonly remoteHarnessListFail?: boolean | undefined;
   readonly tamperedRecordCount?: number | undefined;
 }
 
@@ -245,9 +246,16 @@ export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOpt
   }
   const multinode = params.get("multinode") === "1";
   const remoteEmptySessions = params.get("remoteEmptySessions") === "1";
+  const remoteHarnessListFail = params.get("remoteHarnessListFail") === "1";
   const rawTamper = Number(params.get("tamperCount") ?? "0");
   const tamperedRecordCount = Number.isFinite(rawTamper) && rawTamper > 0 ? Math.floor(rawTamper) : 0;
-  return { startupMode, multinode, remoteEmptySessions, tamperedRecordCount };
+  return {
+    startupMode,
+    multinode,
+    remoteEmptySessions,
+    remoteHarnessListFail,
+    tamperedRecordCount,
+  };
 }
 
 function encodeBase64UrlUtf8(text: string): string {
@@ -4357,6 +4365,18 @@ export function createMockWorkbenchTransport(
 
         switch (command.action) {
           case "harness_config_list": {
+            if (options.remoteHarnessListFail) {
+              emitRemoteFrame(targetNodeId, {
+                type: "command_result",
+                requestId,
+                outcome: {
+                  status: "err",
+                  category: "internal_unavailable",
+                  message: "mock: remote harness_config_list unavailable",
+                },
+              });
+              return;
+            }
             if (!canReadRemote) {
               emitRemoteFrame(targetNodeId, {
                 type: "command_result",

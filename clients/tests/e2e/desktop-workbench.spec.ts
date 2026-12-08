@@ -1233,12 +1233,18 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       "remote-read-only",
     );
 
-    // 7.2 纯远程模式（remote_only）且远程节点零历史会话时仍可发现远端驱动能力并成功创建会话
+    // 7.2 纯远程模式（remote_only）且远程节点零历史会话时：左栏常驻展示在线空节点，点击可新建且不残留本机路径
+    await page.evaluate(() => window.localStorage.removeItem("auriga.desktop.nodeRecentWorkspaces.v1"));
     await page.goto("/?mode=remote_only&multinode=1&remoteEmptySessions=1");
     await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+    await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
+    await expect(page.getByTestId("sidebar-node-empty-remote-gpu-1")).toBeVisible();
+    await page.getByTestId("sidebar-filter-archived").click();
     await expect(page.getByTestId("sidebar-empty-filtered")).toBeVisible();
-    await page.getByTestId("sidebar-header-new-session").click();
+    await page.getByTestId("sidebar-filter-all").click();
+    await page.getByTestId("sidebar-node-new-remote-gpu-1").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue("");
     await expect(page.getByTestId("new-session-harness-agy")).toHaveCount(0);
     await expect(page.getByTestId("new-session-harness-codex")).toBeVisible();
     await expect(page.getByTestId("new-session-model-trigger")).toBeVisible();
@@ -1467,6 +1473,97 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
     await expect(page.getByTestId("external-preview-workspace")).toContainText("D:/Workspace/Auriga");
     await expect(page.getByTestId("external-preview-register-btn")).toBeEnabled();
+
+    await assertShellBoundsAndInvariants(page);
+    guards.assertZeroErrors();
+  });
+
+  test("Scenario 10 (Issue #362): 多节点在线空节点展示、底栏诚实驱动摘要、切节点路径隔离、图标对齐与外部预览下常规右键 Fork", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 10.1 在线 0 会话远程节点常驻展示与节点行新建预选 + 图标语义对齐
+    await page.goto("/?multinode=1&remoteEmptySessions=1");
+    await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
+    await expect(page.getByTestId("sidebar-node-empty-remote-gpu-1")).toContainText(
+      "暂无会话，点击右上角在此节点新建",
+    );
+    await expect(
+      page.getByTestId("sidebar-toggle-search").locator("svg"),
+    ).toHaveAttribute("data-icon", "filter");
+    await page.getByTestId("sidebar-toggle-search").click();
+    await expect(
+      page.getByTestId("sidebar-search-wrap").locator("svg").first(),
+    ).toHaveAttribute("data-icon", "search");
+    await page.keyboard.press("Escape");
+
+    await page.getByTestId("sidebar-node-new-remote-gpu-1").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-node-remote-gpu-1")).toHaveClass(/is-active/);
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue("");
+
+    // 10.2 本机与远程节点来回切换：路径隔离清理 + 远程新建记忆按 nodeId 隔离
+    await page.getByTestId("new-session-node-auriga-preview").click();
+    const localPresetPath = await page.getByTestId("new-session-dir-input").inputValue();
+    expect(localPresetPath.length).toBeGreaterThan(0);
+    await page.getByTestId("new-session-node-remote-gpu-1").click();
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue("");
+    await expect(page.locator(`[data-testid="modal-new-session"] button:has-text("${localPresetPath}")`)).toHaveCount(0);
+
+    await page.getByTestId("new-session-dir-input").fill("/srv/remote-recent");
+    await page.getByTestId("new-session-title-input").fill("Remote Recent Path Session");
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    await expect(page.getByTestId("conv-session-title")).toContainText(
+      "Remote Recent Path Session",
+    );
+
+    // 新建后再开弹窗切换本机与远程节点，确认各自记住专属近期路径互不串用
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue("/srv/remote-recent");
+    await page.getByTestId("new-session-node-auriga-preview").click();
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue(localPresetPath);
+    await page.getByTestId("new-session-node-remote-gpu-1").click();
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue("/srv/remote-recent");
+    await page.getByTestId("new-session-cancel").click();
+
+    // 10.3 底栏节点驱动摘要按当前目标节点诚实展示：已知显示 N 驱动，未知绝不借用本机驱动数
+    await page.goto("/?multinode=1");
+    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("3 驱动");
+    await page.getByTestId("sidebar-session-select-sess-gpu-1").click();
+    await expect(page.getByTestId("sidebar-footer-node")).toHaveText("GPU 算力节点");
+    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("2 驱动");
+
+    await page.goto("/?multinode=1&remoteHarnessListFail=1");
+    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("3 驱动");
+    await page.getByTestId("sidebar-session-select-sess-gpu-1").click();
+    await expect(page.getByTestId("sidebar-footer-node")).toHaveText("GPU 算力节点");
+    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("在线 · 1 会话");
+
+    // 10.4 外部只读预览期间右键/三点菜单操作左栏常规会话仍可直接 Fork 并退出预览
+    const firstDirToggle = page
+      .locator('[data-testid="sidebar-node-auriga-preview"] [data-testid^="sidebar-dir-toggle-"]')
+      .first();
+    const dirTestId = await firstDirToggle.getAttribute("data-testid");
+    const dirKey = dirTestId!.replace("sidebar-dir-toggle-", "");
+    await page.getByTestId(`dir-load-external-${dirKey}`).click();
+    const firstExtItem = page.locator('[data-testid^="dir-external-item-"]').first();
+    await expect(firstExtItem).toBeVisible();
+    await firstExtItem.click();
+    await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
+
+    await page.getByTestId("sidebar-session-menu-sess-alpha").click();
+    await expect(page.getByTestId("context-menu-fork")).toBeEnabled();
+    await page.getByTestId("context-menu-fork").click();
+    await expect(page.getByTestId("modal-fork-session")).toBeVisible();
+    await expect(page.getByTestId("fork-external-locked-alert")).toHaveCount(0);
+    await expect(page.getByTestId("fork-submit-btn")).toBeEnabled();
+    await expect(page.getByTestId("external-preview-canvas")).toHaveCount(0);
+    await page.getByTestId("fork-cancel-btn").click();
 
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();
