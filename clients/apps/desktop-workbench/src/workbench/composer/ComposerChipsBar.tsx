@@ -14,12 +14,15 @@ export interface ComposerChipsBarProps {
   readonly mentions: readonly WorkspaceMentionChip[];
   readonly attachments: readonly PendingAttachmentChip[];
   readonly archived: boolean;
+  readonly locked?: boolean | undefined;
   readonly onOpenFileRef?: ((refPath: string) => void) | undefined;
   readonly onRemoveMention: (path: string) => void;
   readonly onRemoveAttachment: (blobId: string) => void;
 }
 
 export function ComposerChipsBar(props: ComposerChipsBarProps) {
+  const isLocked = () => Boolean(props.locked || props.archived);
+
   return (
     <Show when={props.mentions.length > 0 || props.attachments.length > 0}>
       <div class="awc-chips" data-testid="composer-chips-bar">
@@ -42,7 +45,7 @@ export function ComposerChipsBar(props: ComposerChipsBarProps) {
                   @{middleTruncateWorkspacePath(chip.path, 34)}
                 </span>
               </button>
-              <Show when={!props.archived}>
+              <Show when={!isLocked()}>
                 <button
                   type="button"
                   class="awc-chip-remove"
@@ -75,7 +78,7 @@ export function ComposerChipsBar(props: ComposerChipsBarProps) {
                 />
                 <span class="awc-chip-label">{att.name}</span>
                 <span class="awc-chip-size">{formatByteSize(att.byteLen)}</span>
-                <Show when={!props.archived}>
+                <Show when={!isLocked()}>
                   <button
                     type="button"
                     class="awc-chip-remove"

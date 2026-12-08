@@ -60,6 +60,7 @@ import { createWorkbenchBlobTextLoader } from "./blob-text-loader.js";
 import {
   ComposerDock,
   extractLatestPlanChecklist,
+  resolveTopDisconnectBannerState,
   type EnabledHarnessOption,
   type OutboundComposerPrompt,
   type WorkspaceFileCandidate,
@@ -395,6 +396,25 @@ export function DesktopWorkbenchApp() {
     deriveSubagentInspectorEntries(activeTimeline(), selectedSummary()),
   );
 
+  const harnessCapabilitiesById = createMemo<Readonly<Record<string, HarnessCapabilities>>>(
+    () => {
+      const map: Record<string, HarnessCapabilities> = {};
+      for (const nid of store.state.nodeOrder) {
+        const node = store.state.nodesById[nid];
+        if (!node) continue;
+        for (const sess of node.sessions) {
+          if (sess.capabilities && !map[sess.harnessId]) {
+            map[sess.harnessId] = sess.capabilities;
+          }
+        }
+      }
+      for (const cfg of harnessConfigs()) {
+        map[cfg.harnessId] = cfg.capabilities;
+      }
+      return map;
+    },
+  );
+
   const enabledHarnesses = createMemo<readonly EnabledHarnessOption[]>(() => {
     const list = harnessConfigs();
     if (list.length > 0) {
@@ -402,13 +422,14 @@ export function DesktopWorkbenchApp() {
         .filter((h) => h.enabled)
         .map((h) => ({
           harnessId: h.harnessId,
-          supportsFork: h.capabilities.supportsFork,
+          defaultModel: h.capabilities.defaultModel ?? null,
         }));
     }
+    const capsById = harnessCapabilitiesById();
     return [
-      { harnessId: "codex", supportsFork: true },
-      { harnessId: "agy", supportsFork: false },
-      { harnessId: "pi", supportsFork: false },
+      { harnessId: "codex", defaultModel: capsById["codex"]?.defaultModel ?? null },
+      { harnessId: "agy", defaultModel: capsById["agy"]?.defaultModel ?? null },
+      { harnessId: "pi", defaultModel: capsById["pi"]?.defaultModel ?? null },
     ];
   });
 
@@ -442,25 +463,6 @@ export function DesktopWorkbenchApp() {
     }
     return FALLBACK_HARNESS_CAPABILITIES;
   });
-
-  const harnessCapabilitiesById = createMemo<Readonly<Record<string, HarnessCapabilities>>>(
-    () => {
-      const map: Record<string, HarnessCapabilities> = {};
-      for (const nid of store.state.nodeOrder) {
-        const node = store.state.nodesById[nid];
-        if (!node) continue;
-        for (const sess of node.sessions) {
-          if (sess.capabilities && !map[sess.harnessId]) {
-            map[sess.harnessId] = sess.capabilities;
-          }
-        }
-      }
-      for (const cfg of harnessConfigs()) {
-        map[cfg.harnessId] = cfg.capabilities;
-      }
-      return map;
-    },
-  );
 
   const hasRightPanel = createMemo(
     () =>
@@ -1612,6 +1614,10 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleUploadAttachment = async (file: File): Promise<PendingAttachmentChip> => {
+    const scope = activeScopeForComposer();
+    if (!scope.nodeConnected || !scope.canWrite) {
+      throw new Error("当前节点离线或处于只读权限，禁止上传附件租约");
+    }
     if (file.size > MAX_EPHEMERAL_BLOB_BYTES) {
       throw new Error(`附件 ${file.name} 超过 16 MiB 硬上限，已拦截上传`);
     }
@@ -1653,10 +1659,7 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  const handleSteerPrompt = async (payload: {
-    readonly text: string;
-    readonly attachmentBlobIds: readonly string[];
-  }) => {
+  const handleSteerPrompt = async (payload: OutboundComposerPrompt) => {
     const t = activeTransport();
     const sid = store.state.selectedSessionId;
     const scopeKey = activeComposerScopeKey();
@@ -2091,6 +2094,7 @@ export function DesktopWorkbenchApp() {
         nodeConnected: entry?.connected ?? false,
         isRemoteNode: entry?.kind === "remote",
         disconnectCategory: entry?.disconnectCategory ?? null,
+        disconnectReason: entry?.disconnectReason ?? null,
         canWrite: Boolean(entry && canWriteSessions(entry.grantedScope)),
       };
     }
@@ -2101,20 +2105,49 @@ export function DesktopWorkbenchApp() {
       nodeConnected: entry?.connected ?? store.state.connected,
       isRemoteNode: entry?.kind === "remote",
       disconnectCategory: entry?.disconnectCategory ?? null,
+      disconnectReason: entry?.disconnectReason ?? null,
       canWrite: canWrite(),
     };
   });
 
+  const composerOfflineBannerNodeId = createMemo<string | null>(() => {
+    if (store.state.grantedScope === "remote_notifier") {
+      return null;
+    }
+    if (store.state.startupMode === "remote_only" && !store.state.activeNodeId) {
+      return null;
+    }
+    if (!canRead() && store.state.externalPreviewThread === null) {
+      return null;
+    }
+    if (selectedSummary() === null && store.state.externalPreviewThread === null) {
+      return null;
+    }
+    const scope = activeScopeForComposer();
+    if (scope.nodeConnected || !scope.nodeId) {
+      return null;
+    }
+    return scope.nodeId;
+  });
+
+  const topDisconnectBannerState = createMemo(() => {
+    const localEntry = localHostEntry();
+    const activeEntry = activeNodeEntry();
+    return resolveTopDisconnectBannerState({
+      startupMode: store.state.startupMode,
+      localNodeId: store.state.localNodeId,
+      localConnected: localEntry?.connected ?? true,
+      localDisconnectReason: localEntry?.disconnectReason ?? null,
+      activeNodeId: store.state.activeNodeId,
+      activeNodeKind: activeEntry?.kind ?? null,
+      activeNodeStatus: activeEntry?.status ?? null,
+      composerOfflineBannerNodeId: composerOfflineBannerNodeId(),
+    });
+  });
+
   const renderTopBanners = () => (
     <div style={{ display: "flex", "flex-direction": "column" }}>
-      <Show
-        when={
-          store.state.startupMode === "local_host" &&
-          localHostEntry() !== null &&
-          !localHostEntry()!.connected &&
-          localHostEntry()!.disconnectReason !== null
-        }
-      >
+      <Show when={topDisconnectBannerState().showLocalHostDisconnectBanner}>
         <div class="aw-top-banner" data-testid="host-disconnect-banner">
           <div class="aw-top-banner-text">
             <Icon name="alert-triangle" size={14} />
@@ -2134,12 +2167,7 @@ export function DesktopWorkbenchApp() {
         </div>
       </Show>
 
-      <Show
-        when={
-          activeNodeEntry()?.kind === "remote" &&
-          activeNodeEntry()?.status === "disconnected"
-        }
-      >
+      <Show when={topDisconnectBannerState().showActiveRemoteDisconnectBanner}>
         <div class="aw-top-banner" data-testid="remote-disconnect-banner">
           <div class="aw-top-banner-text">
             <Icon name="wifi-off" size={14} />
@@ -2382,6 +2410,7 @@ export function DesktopWorkbenchApp() {
               nodeConnected={activeScopeForComposer().nodeConnected}
               isRemoteNode={activeScopeForComposer().isRemoteNode}
               disconnectCategory={activeScopeForComposer().disconnectCategory}
+              disconnectReason={activeScopeForComposer().disconnectReason}
               reconnecting={reconnecting() || envBusy()}
               canWrite={activeScopeForComposer().canWrite}
               archived={
@@ -2569,9 +2598,11 @@ export function DesktopWorkbenchApp() {
           probingNodeIds={probingNodeIds()}
           enabledDriverCount={enabledHarnesses().length}
           adoptedNativeIds={adoptedNativeIds()}
-          onSelectNodeScope={(scope) =>
-            store.applySidebarFilter(store.state.sidebarStatusFilter, scope)
-          }
+          onSelectNodeScope={(scope) => {
+            if (scope !== store.state.sidebarNodeScope) {
+              store.applySidebarFilter(store.state.sidebarStatusFilter, scope);
+            }
+          }}
           onSelectStatusFilter={handleSelectStatusFilter}
           onSelectSession={handleSelectSession}
           onProbeNode={(nid) => void handleProbeNode(nid)}

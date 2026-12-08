@@ -19,19 +19,29 @@ export {
   parseWorkspaceRefSpec,
   resolveCapabilityGateState,
   resolveComposerActionState,
+  resolveComposerLockState,
   resolveEnterSubmitMode,
+  resolveTopDisconnectBannerState,
   stripAtQueryOnSelect,
   validateAttachmentFile,
   buildOutboundPromptPayload,
   type CapabilityGateState,
   type ComposerActionMode,
   type ComposerActionState,
+  type ComposerLockReason,
+  type ComposerLockState,
   type EnabledHarnessOption,
   type PlanBarSummary,
   type QueuedPromptDisplayItem,
+  type TopDisconnectBannerState,
   type WorkspaceFileCandidate,
 } from "./composer-model.js";
-export { ComposerStatusStack, type ComposerStatusStackProps } from "./ComposerStatusStack.js";
+export {
+  ComposerStatusStack,
+  ComposerSurfaceBanners,
+  type ComposerStatusStackProps,
+  type ComposerSurfaceBannersProps,
+} from "./ComposerStatusStack.js";
 export { CapabilitySelectors, type CapabilitySelectorsProps } from "./CapabilitySelectors.js";
 export { DriverForkPopover, type DriverForkPopoverProps } from "./DriverForkPopover.js";
 export { AtMentionPopover, type AtMentionPopoverProps } from "./AtMentionPopover.js";

@@ -69,6 +69,21 @@ export type ComposerActionMode =
   | "external_register"
   | "idle_send";
 
+/** 输入坞编辑锁定原因。 */
+export type ComposerLockReason = "archived" | "offline" | "readonly" | null;
+
+/** 输入坞统一编辑锁控状态。 */
+export interface ComposerLockState {
+  readonly isLocked: boolean;
+  readonly reason: ComposerLockReason;
+}
+
+/** 顶部全局断连横幅展示裁决结果（与输入坞内嵌重连条去重）。 */
+export interface TopDisconnectBannerState {
+  readonly showLocalHostDisconnectBanner: boolean;
+  readonly showActiveRemoteDisconnectBanner: boolean;
+}
+
 /** 动态动作区解析结果。 */
 export interface ComposerActionState {
   readonly mode: ComposerActionMode;
@@ -595,6 +610,58 @@ export function formatByteSize(bytes: number): string {
   }
   const mb = kb / 1024;
   return `${mb.toFixed(mb >= 10 ? 1 : 2)} MiB`;
+}
+
+/** 统一计算输入坞是否处于只读/离线/归档编辑锁定态及首要锁定原因（优先级：archived > offline > readonly）。 */
+export function resolveComposerLockState(input: {
+  readonly archived: boolean;
+  readonly nodeConnected: boolean;
+  readonly canWrite: boolean;
+}): ComposerLockState {
+  if (input.archived) {
+    return { isLocked: true, reason: "archived" };
+  }
+  if (!input.nodeConnected) {
+    return { isLocked: true, reason: "offline" };
+  }
+  if (!input.canWrite) {
+    return { isLocked: true, reason: "readonly" };
+  }
+  return { isLocked: false, reason: null };
+}
+
+/**
+ * 裁决顶部全局断连横幅是否展示：
+ * 当激活会话对应的输入坞已内嵌展示同一节点的离线重连条时，收敛顶部同节点重复横幅；
+ * 仅在无选中会话/空画布或后台非激活本机宿主断开时保留顶部兜底横幅。
+ */
+export function resolveTopDisconnectBannerState(input: {
+  readonly startupMode: string;
+  readonly localNodeId: string | null;
+  readonly localConnected: boolean;
+  readonly localDisconnectReason: string | null;
+  readonly activeNodeId: string | null;
+  readonly activeNodeKind: "local" | "remote" | null;
+  readonly activeNodeStatus: string | null;
+  readonly composerOfflineBannerNodeId: string | null;
+}): TopDisconnectBannerState {
+  const showLocalHostDisconnectBanner =
+    input.startupMode === "local_host" &&
+    input.localNodeId !== null &&
+    !input.localConnected &&
+    input.localDisconnectReason !== null &&
+    input.composerOfflineBannerNodeId !== input.localNodeId;
+
+  const showActiveRemoteDisconnectBanner =
+    input.activeNodeKind === "remote" &&
+    input.activeNodeStatus === "disconnected" &&
+    input.activeNodeId !== null &&
+    input.composerOfflineBannerNodeId !== input.activeNodeId;
+
+  return {
+    showLocalHostDisconnectBanner,
+    showActiveRemoteDisconnectBanner,
+  };
 }
 
 /** 判定当前会话状态与草稿组合对应的右下角动作区模式与权限门控。 */

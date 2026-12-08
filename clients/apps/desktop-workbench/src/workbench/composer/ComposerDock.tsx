@@ -25,7 +25,7 @@ import { AtMentionPopover } from "./AtMentionPopover.js";
 import { CapabilitySelectors } from "./CapabilitySelectors.js";
 import { ComposerActionGroup } from "./ComposerActionGroup.js";
 import { ComposerChipsBar } from "./ComposerChipsBar.js";
-import { ComposerStatusStack } from "./ComposerStatusStack.js";
+import { ComposerStatusStack, ComposerSurfaceBanners } from "./ComposerStatusStack.js";
 import { DriverForkPopover } from "./DriverForkPopover.js";
 import {
   buildOutboundPromptPayload,
@@ -35,6 +35,7 @@ import {
   hasComposerPayload,
   mergeMentionChips,
   resolveCapabilityGateState,
+  resolveComposerLockState,
   resolveEnterSubmitMode,
   stripAtQueryOnSelect,
   validateAttachmentFile,
@@ -59,6 +60,7 @@ export interface ComposerDockProps {
   readonly nodeConnected: boolean;
   readonly isRemoteNode: boolean;
   readonly disconnectCategory?: RemoteDisconnectCategory | null | undefined;
+  readonly disconnectReason?: string | null | undefined;
   readonly reconnecting?: boolean | undefined;
   readonly canWrite: boolean;
   readonly archived: boolean;
@@ -101,10 +103,7 @@ export interface ComposerDockProps {
   readonly onChangeModel: (nextModel: string) => Promise<void> | void;
   readonly onChangePermissionMode: (nextPermissionModeId: string) => Promise<void> | void;
   readonly onSendPrompt: (payload: OutboundComposerPrompt) => Promise<void> | void;
-  readonly onSteerPrompt: (payload: {
-    readonly text: string;
-    readonly attachmentBlobIds: string[];
-  }) => Promise<void> | void;
+  readonly onSteerPrompt: (payload: OutboundComposerPrompt) => Promise<void> | void;
   readonly onCancelRun: () => Promise<void> | void;
   readonly onUnarchive: () => Promise<void> | void;
   readonly onRegisterExternal: () => Promise<void> | void;
@@ -159,7 +158,14 @@ export function ComposerDock(props: ComposerDockProps) {
     hasComposerPayload(props.draftText, props.mentions, props.attachments),
   );
 
-  const isEditingLocked = createMemo(() => props.archived);
+  const lockState = createMemo(() =>
+    resolveComposerLockState({
+      archived: props.archived,
+      nodeConnected: props.nodeConnected,
+      canWrite: props.canWrite,
+    }),
+  );
+  const isEditingLocked = createMemo(() => lockState().isLocked);
 
   onMount(() => {
     props.onRegisterFocusHandle?.({
@@ -200,9 +206,9 @@ export function ComposerDock(props: ComposerDockProps) {
     ),
   );
 
-  // 归档锁定生效时立即折叠所有输入坞浮层
+  // 归档/离线/只读锁定生效时立即折叠所有输入坞浮层
   createEffect(() => {
-    if (props.archived) {
+    if (isEditingLocked()) {
       setForkMenuOpen(false);
       setAttachmentMenuOpen(false);
       setAtMentionOpen(false);
@@ -261,6 +267,9 @@ export function ComposerDock(props: ComposerDockProps) {
   });
 
   const handleSelectAtFile = (file: WorkspaceFileCandidate) => {
+    if (isEditingLocked()) {
+      return;
+    }
     const curText = props.draftText;
     const startPos = atMentionStartPos();
     const cursorPos = textareaRef?.selectionStart ?? curText.length;
@@ -426,6 +435,7 @@ export function ComposerDock(props: ComposerDockProps) {
         await props.onSteerPrompt({
           text: outbound.text,
           attachmentBlobIds: outbound.attachmentBlobIds,
+          effort: effortValue,
         });
         return;
       }
@@ -502,6 +512,10 @@ export function ComposerDock(props: ComposerDockProps) {
       return;
     }
 
+    if (isEditingLocked()) {
+      return;
+    }
+
     if (atMentionOpen()) {
       const matches = eligibleAtFiles();
       if (matches.length > 0) {
@@ -548,13 +562,33 @@ export function ComposerDock(props: ComposerDockProps) {
   };
 
   const placeholderText = createMemo(() => {
-    if (props.archived) {
-      return "当前会话已归档（只读锁定），点击右下角「取消归档后继续」恢复编辑与发送…";
+    switch (lockState().reason) {
+      case "archived":
+        return "当前会话已归档（只读锁定），点击右下角「取消归档后继续」恢复编辑与发送…";
+      case "offline":
+        return "当前节点离线（已锁定编辑），请等待恢复或点击上方「立即重连」…";
+      case "readonly":
+        return "当前连接处于只读权限范围（已锁定编辑、配置修改与附件上传）…";
+      default:
+        break;
     }
     if (props.isExternalPreview) {
       return "输入首条消息按 Enter 直接发送并接管，或点击右侧「登记并接管」…";
     }
     return DEFAULT_PLACEHOLDER;
+  });
+
+  const forkDisabledTitle = createMemo(() => {
+    switch (lockState().reason) {
+      case "archived":
+        return "已归档会话锁定中";
+      case "offline":
+        return "当前节点离线，不可分叉或新建会话";
+      case "readonly":
+        return "只读权限模式下不可分叉或新建会话";
+      default:
+        return undefined;
+    }
   });
 
   return (
@@ -564,13 +598,6 @@ export function ComposerDock(props: ComposerDockProps) {
           scopeKey={props.scopeKey}
           planChecklist={props.planChecklist}
           isActiveTurn={props.activeTurn}
-          nodeConnected={props.nodeConnected}
-          nodeLabel={props.nodeLabel}
-          disconnectCategory={props.disconnectCategory}
-          reconnecting={props.reconnecting}
-          onReconnectNode={props.onReconnectNode}
-          queuedCount={props.queuedCount}
-          queuedItems={props.queuedItems}
         />
 
         <div
@@ -591,10 +618,22 @@ export function ComposerDock(props: ComposerDockProps) {
             onClose={() => setAtMentionOpen(false)}
           />
 
+          <ComposerSurfaceBanners
+            nodeConnected={props.nodeConnected}
+            nodeLabel={props.nodeLabel}
+            disconnectCategory={props.disconnectCategory}
+            disconnectReason={props.disconnectReason}
+            reconnecting={props.reconnecting}
+            onReconnectNode={props.onReconnectNode}
+            queuedCount={props.queuedCount}
+            queuedItems={props.queuedItems}
+          />
+
           <ComposerChipsBar
             mentions={props.mentions}
             attachments={props.attachments}
             archived={props.archived}
+            locked={isEditingLocked()}
             onOpenFileRef={props.onOpenFileRef}
             onRemoveMention={props.onRemoveMention}
             onRemoveAttachment={props.onRemoveAttachment}
@@ -660,11 +699,13 @@ export function ComposerDock(props: ComposerDockProps) {
                 supportsFork={gateState().supportsFork}
                 isExternalPreview={props.isExternalPreview}
                 archived={props.archived}
+                disabled={isEditingLocked()}
+                disabledTitle={forkDisabledTitle()}
                 isRemoteNode={props.isRemoteNode}
                 enabledHarnesses={props.enabledHarnesses}
                 open={forkMenuOpen()}
                 onToggleOpen={() => {
-                  if (props.archived || props.isExternalPreview) return;
+                  if (isEditingLocked() || props.isExternalPreview) return;
                   setAttachmentMenuOpen(false);
                   setAtMentionOpen(false);
                   setForkMenuOpen((prev) => !prev);
@@ -683,18 +724,21 @@ export function ComposerDock(props: ComposerDockProps) {
                 currentPermissionModeId={props.currentPermissionModeId}
                 disabled={isEditingLocked()}
                 onChangeModel={(nextModel) => {
+                  if (isEditingLocked()) return;
                   setInlineError(null);
                   void Promise.resolve(props.onChangeModel(nextModel)).catch((err) => {
                     setInlineError(err instanceof Error ? err.message : String(err));
                   });
                 }}
                 onChangeEffort={(nextEffort) => {
+                  if (isEditingLocked()) return;
                   setSelectedEffortByScope((prev) => ({
                     ...prev,
                     [props.scopeKey]: nextEffort,
                   }));
                 }}
                 onChangePermissionMode={(nextPermId) => {
+                  if (isEditingLocked()) return;
                   setInlineError(null);
                   void Promise.resolve(props.onChangePermissionMode(nextPermId)).catch((err) => {
                     setInlineError(err instanceof Error ? err.message : String(err));
@@ -740,6 +784,7 @@ export function ComposerDock(props: ComposerDockProps) {
                   ref={fileInputRef}
                   type="file"
                   multiple
+                  disabled={isEditingLocked()}
                   accept="image/*,.pdf,.log,.txt,.json,.csv,.md"
                   class="awc-hidden-file-input"
                   data-testid="composer-file-input"

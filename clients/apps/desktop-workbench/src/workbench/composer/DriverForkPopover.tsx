@@ -17,6 +17,8 @@ export interface DriverForkPopoverProps {
   readonly supportsFork: boolean;
   readonly isExternalPreview: boolean;
   readonly archived: boolean;
+  readonly disabled?: boolean | undefined;
+  readonly disabledTitle?: string | undefined;
   readonly isRemoteNode: boolean;
   readonly enabledHarnesses: readonly EnabledHarnessOption[];
   readonly open: boolean;
@@ -31,7 +33,7 @@ export function DriverForkPopover(props: DriverForkPopoverProps) {
   let rootRef: HTMLDivElement | undefined;
 
   const isForkButtonDisabled = createMemo(
-    () => props.archived || props.isExternalPreview,
+    () => Boolean(props.disabled) || props.archived || props.isExternalPreview,
   );
   const otherHarnesses = createMemo(() =>
     props.enabledHarnesses.filter((h) => h.harnessId !== props.harnessId),
@@ -85,11 +87,13 @@ export function DriverForkPopover(props: DriverForkPopoverProps) {
         aria-expanded={props.open}
         disabled={isForkButtonDisabled()}
         title={
-          props.isExternalPreview
-            ? "外部历史会话只读预览中，请先点击「登记并接管」后再分叉"
-            : props.archived
-              ? "已归档会话锁定中"
-              : "同驱动分叉或跨驱动新建独立 Worktree 会话"
+          props.disabled && props.disabledTitle
+            ? props.disabledTitle
+            : props.isExternalPreview
+              ? "外部历史会话只读预览中，请先点击「登记并接管」后再分叉"
+              : props.archived
+                ? "已归档会话锁定中"
+                : "同驱动分叉或跨驱动新建独立 Worktree 会话"
         }
         onClick={(e) => {
           e.stopPropagation();
