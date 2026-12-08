@@ -26,7 +26,9 @@ import {
   parseWorkspaceRefSpec,
   resolveCapabilityGateState,
   resolveComposerActionState,
+  resolveComposerLockState,
   resolveEnterSubmitMode,
+  resolveTopDisconnectBannerState,
   stripAtQueryOnSelect,
   validateAttachmentFile,
   type WorkspaceFileCandidate,
@@ -64,13 +66,14 @@ function makeCaps(overrides: Partial<HarnessCapabilities> = {}): HarnessCapabili
 }
 
 describe("F-05 源码/样式静态隔离与合规扫描", () => {
-  it("composer.css 剥离注释后零硬编码 #hex、零 backdrop-filter 与 -webkit-backdrop-filter", () => {
+  it("composer.css 剥离注释后零硬编码 #hex、零 backdrop-filter 与 -webkit-backdrop-filter，且 .awc-wrapper 绑定 --aw-reading-max-width", () => {
     const cssPath = join(APP_ROOT, "src/styles/composer.css");
     expect(existsSync(cssPath)).toBe(true);
     const cleaned = stripCssComments(readFileSync(cssPath, "utf8"));
     expect(cleaned).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(cleaned.toLowerCase()).not.toContain("backdrop-filter");
     expect(cleaned.toLowerCase()).not.toContain("-webkit-backdrop-filter");
+    expect(cleaned).toContain("var(--aw-reading-max-width, 780px)");
   });
 
   it("src/workbench/composer/ 已物理删除 prewarm-controller 且零残留引用，零原生 <select>、零 innerHTML，app.tsx 挂载 ?composer-preview=1", () => {
@@ -435,5 +438,129 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
         supportsSteer: false,
       }),
     ).toBe("send");
+  });
+
+  it("resolveComposerLockState 按 archived > offline > readonly 优先级精确锁定全场景", () => {
+    expect(
+      resolveComposerLockState({ archived: false, nodeConnected: true, canWrite: true }),
+    ).toEqual({ isLocked: false, reason: null });
+
+    expect(
+      resolveComposerLockState({ archived: false, nodeConnected: true, canWrite: false }),
+    ).toEqual({ isLocked: true, reason: "readonly" });
+
+    expect(
+      resolveComposerLockState({ archived: false, nodeConnected: false, canWrite: true }),
+    ).toEqual({ isLocked: true, reason: "offline" });
+
+    expect(
+      resolveComposerLockState({ archived: false, nodeConnected: false, canWrite: false }),
+    ).toEqual({ isLocked: true, reason: "offline" });
+
+    expect(
+      resolveComposerLockState({ archived: true, nodeConnected: false, canWrite: false }),
+    ).toEqual({ isLocked: true, reason: "archived" });
+  });
+
+  it("resolveTopDisconnectBannerState 精准去重激活节点断连横幅并保留后台/空画布兜底", () => {
+    // 激活会话已内嵌渲染本机宿主断连条 -> 顶部 host-disconnect-banner 收敛不重复渲染
+    expect(
+      resolveTopDisconnectBannerState({
+        startupMode: "local_host",
+        localNodeId: "local-host",
+        localConnected: false,
+        localDisconnectReason: "pipe_broken",
+        activeNodeId: "local-host",
+        activeNodeKind: "local",
+        activeNodeStatus: "disconnected",
+        composerOfflineBannerNodeId: "local-host",
+      }),
+    ).toEqual({
+      showLocalHostDisconnectBanner: false,
+      showActiveRemoteDisconnectBanner: false,
+    });
+
+    // 激活会话已内嵌渲染远程节点断连条 -> 顶部 remote-disconnect-banner 收敛不重复渲染
+    expect(
+      resolveTopDisconnectBannerState({
+        startupMode: "local_host",
+        localNodeId: "local-host",
+        localConnected: true,
+        localDisconnectReason: null,
+        activeNodeId: "remote-1",
+        activeNodeKind: "remote",
+        activeNodeStatus: "disconnected",
+        composerOfflineBannerNodeId: "remote-1",
+      }),
+    ).toEqual({
+      showLocalHostDisconnectBanner: false,
+      showActiveRemoteDisconnectBanner: false,
+    });
+
+    // 正在浏览远程节点时后台本机宿主异常断开 -> 顶部保留 host-disconnect-banner 兜底
+    expect(
+      resolveTopDisconnectBannerState({
+        startupMode: "local_host",
+        localNodeId: "local-host",
+        localConnected: false,
+        localDisconnectReason: "daemon_crashed",
+        activeNodeId: "remote-1",
+        activeNodeKind: "remote",
+        activeNodeStatus: "connected",
+        composerOfflineBannerNodeId: null,
+      }),
+    ).toEqual({
+      showLocalHostDisconnectBanner: true,
+      showActiveRemoteDisconnectBanner: false,
+    });
+
+    // 无选中会话或空画布时（composerOfflineBannerNodeId === null）-> 顶部保留兜底横幅
+    expect(
+      resolveTopDisconnectBannerState({
+        startupMode: "local_host",
+        localNodeId: "local-host",
+        localConnected: false,
+        localDisconnectReason: "pipe_broken",
+        activeNodeId: "local-host",
+        activeNodeKind: "local",
+        activeNodeStatus: "disconnected",
+        composerOfflineBannerNodeId: null,
+      }),
+    ).toEqual({
+      showLocalHostDisconnectBanner: true,
+      showActiveRemoteDisconnectBanner: false,
+    });
+    expect(
+      resolveTopDisconnectBannerState({
+        startupMode: "remote_only",
+        localNodeId: null,
+        localConnected: false,
+        localDisconnectReason: null,
+        activeNodeId: "remote-1",
+        activeNodeKind: "remote",
+        activeNodeStatus: "disconnected",
+        composerOfflineBannerNodeId: null,
+      }),
+    ).toEqual({
+      showLocalHostDisconnectBanner: false,
+      showActiveRemoteDisconnectBanner: true,
+    });
+
+    // 全部在线时均不显示
+    expect(
+      resolveTopDisconnectBannerState({
+        startupMode: "local_host",
+        localNodeId: "local-host",
+        localConnected: true,
+        localDisconnectReason: null,
+        activeNodeId: "local-host",
+        activeNodeKind: "local",
+        activeNodeStatus: "connected",
+        composerOfflineBannerNodeId: null,
+      }),
+    ).toEqual({
+      showLocalHostDisconnectBanner: false,
+      showActiveRemoteDisconnectBanner: false,
+    });
   });
 });

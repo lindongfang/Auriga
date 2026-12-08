@@ -162,7 +162,9 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.locator(".desktop-topbar, .wb-nav-tabs")).toHaveCount(0);
     await assertShellBoundsAndInvariants(page);
 
-    // 1.2 断连重连横幅：先模拟重连失败（保持横幅可重试），再恢复成功重连并校验回调计数
+    // 1.2 断连重连横幅去重：等待默认会话就绪后触发断连，当前激活会话内嵌渲染输入坞离线重连条，顶部不重复弹出相同本机断连横幅；
+    // 先模拟重连失败（保持重连条可重试），再恢复成功重连并校验回调计数
+    await expect(page.getByTestId("composer-input")).toBeVisible();
     await page.evaluate(() => {
       window.__aurigaMockHost?.setNextReconnectOutcome({
         ok: false,
@@ -170,14 +172,24 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       });
       window.__aurigaMockHost?.triggerHostDisconnect("local_pipe_broken");
     });
-    await expect(page.getByTestId("host-disconnect-banner")).toBeVisible();
-    await page.getByTestId("reconnect-host-btn").click();
-    await expect(page.getByTestId("host-disconnect-banner")).toBeVisible();
+    await expect(
+      page.locator('[data-testid="composer-surface"] [data-testid="composer-offline-banner"]'),
+    ).toBeVisible();
+    await expect(page.getByTestId("composer-offline-banner")).toContainText("local_pipe_broken");
+    await expect(page.getByTestId("composer-input")).toBeDisabled();
+    await expect(page.getByTestId("host-disconnect-banner")).toHaveCount(0);
+    await page.getByTestId("composer-reconnect-btn").click();
+    await expect(
+      page.locator('[data-testid="composer-surface"] [data-testid="composer-offline-banner"]'),
+    ).toBeVisible();
+    await expect(page.getByTestId("host-disconnect-banner")).toHaveCount(0);
 
     await page.evaluate(() => {
       window.__aurigaMockHost?.setNextReconnectOutcome({ ok: true });
     });
-    await page.getByTestId("reconnect-host-btn").click();
+    await page.getByTestId("composer-reconnect-btn").click();
+    await expect(page.getByTestId("composer-offline-banner")).toHaveCount(0);
+    await expect(page.getByTestId("composer-input")).toBeEnabled();
     await expect(page.getByTestId("host-disconnect-banner")).toHaveCount(0);
     const reconnectCalls = await page.evaluate(
       () => window.__aurigaMockHost?.getReconnectHostCalls() ?? 0,
@@ -553,9 +565,20 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     );
     expect(xssFired).toBe(false);
 
-    // 3.3 Composer 能力矩阵切换（模型 + danger-full-access）-> @ 引用浮层 -> 高频流式排队、转向与取消保留
+    // 3.3 Composer 能力矩阵切换（模型 + danger-full-access）-> 跨驱动分叉默认模型展示 -> @ 引用浮层 -> 高频流式排队、转向与取消保留
     await expect(page.getByTestId("composer-effort-wrap")).toBeVisible();
     await expect(page.getByTestId("composer-perm-wrap")).toBeVisible();
+    await page.getByTestId("composer-driver-fork-btn").click();
+    await expect(page.getByTestId("composer-driver-popover")).toBeVisible();
+    await expect(page.getByTestId("composer-launch-worktree-agy")).toContainText(
+      "默认模型 gemini-2.5-pro",
+    );
+    await expect(page.getByTestId("composer-launch-worktree-pi")).toContainText(
+      "默认模型 claude-sonnet-4",
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("composer-driver-popover")).toHaveCount(0);
+
     await page.getByTestId("composer-model-trigger").click();
     await page.getByTestId("composer-model-option-o3").click();
     await page.getByTestId("composer-perm-trigger").click();
