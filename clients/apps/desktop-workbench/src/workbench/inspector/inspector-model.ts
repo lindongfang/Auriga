@@ -28,6 +28,7 @@ import {
   computeLineDiff,
   computeSplitDiffPairs,
   normalizeFileChangeKind,
+  parseLineRefSpec,
   parseUnifiedDiffToSplitModel,
   toSourceCodeLines,
   type LineDiffRow,
@@ -766,3 +767,53 @@ export function deriveSubagentInspectorEntries(
 
 /** 供测试与模型层共享 `SessionSubagentsListResult` 归并辅助的类型引用。 */
 export type SubagentListSnapshot = SessionSubagentsListResult;
+
+/** 将代码审阅弹窗追问文本与主输入坞现有草稿正文以换行拼接合并（空白提问保持原草稿）。 */
+export function mergeAskDraftText(existingText: string, question: string): string {
+  const note = question.trim();
+  if (!note) {
+    return existingText;
+  }
+  const prev = existingText.trimEnd();
+  return prev.length > 0 ? `${prev}\n${note}` : note;
+}
+
+const FALLBACK_FILE_REF_RE = /^(?:@)?(.+?)(?::L(\d+)(?:-L?(\d+))?)?$/i;
+
+/** 解析文件引用芯片文本（支持 `@path:Lstart-Lend` / `path:Lstart` / 大小写宽容回退），返回纯净路径与可选正整数行区间。 */
+export function resolveFileRefTarget(rawRefOrPath: string): {
+  readonly path: string;
+  readonly selection: { readonly start: number; readonly end: number } | null;
+} {
+  const parsed = parseLineRefSpec(rawRefOrPath);
+  if (parsed) {
+    return {
+      path: parsed.path,
+      selection:
+        parsed.start !== null && parsed.end !== null
+          ? { start: parsed.start, end: parsed.end }
+          : null,
+    };
+  }
+  const trimmed = rawRefOrPath.trim();
+  const match = FALLBACK_FILE_REF_RE.exec(trimmed);
+  if (!match) {
+    return { path: trimmed.replace(/^@/, ""), selection: null };
+  }
+  const path = (match[1] ?? "").trim();
+  if (!match[2]) {
+    return { path, selection: null };
+  }
+  const a = Number.parseInt(match[2], 10);
+  const b = match[3] ? Number.parseInt(match[3], 10) : a;
+  if (!Number.isInteger(a) || !Number.isInteger(b) || a < 1 || b < 1) {
+    return { path, selection: null };
+  }
+  return {
+    path,
+    selection: {
+      start: Math.min(a, b),
+      end: Math.max(a, b),
+    },
+  };
+}

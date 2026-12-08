@@ -27,6 +27,8 @@ import {
   isAbortError,
   loadLiveWorkspaceFile,
   loadSnapshotFileDiff,
+  mergeAskDraftText,
+  resolveFileRefTarget,
   type BlobTextLoader,
 } from "../../apps/desktop-workbench/src/workbench/inspector/inspector-model.js";
 
@@ -501,6 +503,31 @@ describe("workbench/inspector-model — 不可变快照、目录树与子代理�
       modelLabel: "gemini-2.5-pro",
       pendingApprovals: 1,
       touchedFiles: ["src/app.ts"],
+    });
+  });
+
+  test("mergeAskDraftText 合并追问正文与 resolveFileRefTarget 解析 @path:Lstart-Lend 定位坐标", () => {
+    expect(mergeAskDraftText("", "  检查边界条件  ")).toBe("检查边界条件");
+    expect(mergeAskDraftText("已有第一段问题\n", "第二处选区问题")).toBe(
+      "已有第一段问题\n第二处选区问题",
+    );
+    expect(mergeAskDraftText("已有草稿", "   ")).toBe("已有草稿");
+
+    expect(resolveFileRefTarget("@src/app.ts:L12-L21")).toEqual({
+      path: "src/app.ts",
+      selection: { start: 12, end: 21 },
+    });
+    expect(resolveFileRefTarget("src/app.ts:l5")).toEqual({
+      path: "src/app.ts",
+      selection: { start: 5, end: 5 },
+    });
+    expect(resolveFileRefTarget("README.md")).toEqual({
+      path: "README.md",
+      selection: null,
+    });
+    expect(resolveFileRefTarget("src/app.ts:L0")).toEqual({
+      path: "src/app.ts",
+      selection: null,
     });
   });
 });

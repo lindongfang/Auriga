@@ -855,3 +855,92 @@ export function parseUnifiedDiffToSplitModel(
     isFallbackPreview: false,
   };
 }
+
+/** 5 格增删比例条单个色块语义类型。 */
+export type DiffStatBlockKind = "add" | "del";
+
+/**
+ * 计算 5 格增删比例色块序列：
+ * - 无增删（`additions <= 0 && deletions <= 0`）返回 `[]`；
+ * - 纯新增返回 5 个 `"add"`，纯删除返回 5 个 `"del"`；
+ * - 混合变更按比例分配 1..=4 个 `"add"` 与剩余 `"del"`（总计 5 格）。
+ */
+export function computeDiffStatBlocks(
+  additions: number,
+  deletions: number,
+): readonly DiffStatBlockKind[] {
+  const safeAdd = Math.max(0, additions);
+  const safeDel = Math.max(0, deletions);
+  const total = safeAdd + safeDel;
+  if (total === 0) {
+    return [];
+  }
+  if (safeAdd > 0 && safeDel === 0) {
+    return ["add", "add", "add", "add", "add"];
+  }
+  if (safeAdd === 0 && safeDel > 0) {
+    return ["del", "del", "del", "del", "del"];
+  }
+  const addBlocks = Math.max(1, Math.min(4, Math.round((safeAdd / total) * 5)));
+  const out: DiffStatBlockKind[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    out.push(i < addBlocks ? "add" : "del");
+  }
+  return out;
+}
+
+/** 根据当前选区与本次点击（含 Shift 连选与再次单击已选单行取消）计算下一步行选区状态。 */
+export function computeNextLineSelection(
+  currentRange: { readonly start: number | null; readonly end: number | null },
+  currentAnchor: number | null,
+  lineNumber: number,
+  shiftKey: boolean,
+): {
+  readonly anchor: number | null;
+  readonly range: { readonly start: number | null; readonly end: number | null };
+} {
+  if (!Number.isInteger(lineNumber) || lineNumber < 1) {
+    return { anchor: currentAnchor, range: currentRange };
+  }
+  if (shiftKey && currentAnchor !== null) {
+    return {
+      anchor: currentAnchor,
+      range: {
+        start: Math.min(currentAnchor, lineNumber),
+        end: Math.max(currentAnchor, lineNumber),
+      },
+    };
+  }
+  if (currentRange.start === lineNumber && currentRange.end === lineNumber) {
+    return {
+      anchor: null,
+      range: { start: null, end: null },
+    };
+  }
+  return {
+    anchor: lineNumber,
+    range: { start: lineNumber, end: lineNumber },
+  };
+}
+
+/** 将外部传入的行号区间按实际文档可用行号范围规范化并钳位，避免越界或逆序。 */
+export function clampLineSelectionToLines(
+  range: { readonly start: number | null; readonly end: number | null } | null | undefined,
+  lines: readonly SourceCodeLine[],
+): { readonly start: number | null; readonly end: number | null } {
+  if (!range || range.start === null || range.end === null || lines.length === 0) {
+    return { start: null, end: null };
+  }
+  let minLn = lines[0]!.lineNumber;
+  let maxLn = lines[0]!.lineNumber;
+  for (let i = 1; i < lines.length; i += 1) {
+    const ln = lines[i]!.lineNumber;
+    if (ln < minLn) minLn = ln;
+    if (ln > maxLn) maxLn = ln;
+  }
+  const lo = Math.min(range.start, range.end);
+  const hi = Math.max(range.start, range.end);
+  const clampedStart = Math.max(minLn, Math.min(maxLn, lo));
+  const clampedEnd = Math.max(clampedStart, Math.min(maxLn, hi));
+  return { start: clampedStart, end: clampedEnd };
+}
