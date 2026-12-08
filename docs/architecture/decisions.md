@@ -120,7 +120,7 @@
 
 ## ADR-0010 桌面支持纯远程客户端模式
 
-- **状态**：已采纳（2026-12-02）
+- **状态**：已被 [ADR-0027](#adr-0027-桌面端移除首次启动模式引导与纯远程模式统一默认直启本机宿主) 取代（2026-12-08）
 - **背景**：ADR-0006 之后，只用来连接远程节点的电脑（如用笔记本连无头服务器）按原拓扑仍会启动本机节点：抢占数据目录锁、创建数据库、驻留托盘并暴露本机 Owner 通道。
 - **决策**：桌面工作台支持纯远程客户端模式：不抢占数据目录锁，不创建 `control.db` / `transcript.db`，不暴露本机 Owner 通道，也不拉起 Harness，只经 Rust 侧远程客户端传输连接已配对节点。用户可以随时在界面中开启本机节点，切换为本机宿主模式。
 - **影响**：
@@ -296,7 +296,7 @@
 
 ## ADR-0022 桌面首次启动二选一引导、纯远程模式、多节点连接池与方案 A+ 网络路由探活
 
-- **状态**：已实现（2026-12-05）
+- **状态**：部分被取代（2026-12-08：第 1 条首次引导与纯远程模式已被 [ADR-0027](#adr-0027-桌面端移除首次启动模式引导与纯远程模式统一默认直启本机宿主) 修订移除；第 2、3、4 条多节点连接池、方案 A+ 四源探活与客户端内核继续有效）
 - **背景**：Milestone 4 第三纵向切片（`m4-desktop-multinode-and-remote-mode`）需要将 `auri-desktop` 与桌面前端从 M3 的“单本机必附着”模式升级为可同时协同多台远程宿主（且在零本机安装需求下以纯远程形态运行）的跨平台客户端；同时需要解决休眠唤醒与系统网络切换造成的半开死连接僵死问题，而不引入额外网络监听依赖或污染默认无头 `auri` 依赖闭包。
 - **决策**：
   1. **零本机残留首次引导与按需热切回本机（`OptionalLocalClientSlot` + `desktop_client.json`）**：未配置工作目录优先进入 `pending_mode_choice`（老用户存在历史 `control.db` 或 CI 传入 `--smoke-exit-after-ready` 维持 `local_host`），支持 `--mode local-host | remote-only` 覆盖运行期而不覆写持久化配置；`remote_only` 严禁创建本机锁/库/`blobs/`、`auri daemon` 与提前生成桌面密钥；用户切回本机时经 `OptionalLocalClientSlot` 遗传主窗口回调立即拉起/附着并踢除同 `nodeId` 远程连接（`self_loopback`）。
@@ -364,3 +364,15 @@
 - **影响**：
   - 全仓前后端彻底消除 `session_prewarm`、`host_concurrency_update`、`harness_circuit_reset`、并发上限门控与跨会话熔断逻辑，回归极简单向闭环；
   - 后续新增第三方 Harness 只需按 `HarnessDescriptor` + `HarnessDriverBackend` 三步注册，即可天然接入多端协同、空闲静默卸载（默认 `600s`）与工作台/移动端能力自适配。
+
+## ADR-0027 桌面端移除首次启动模式引导与纯远程模式，统一默认直启本机宿主
+
+- **状态**：已采纳（2026-12-08，取代 [ADR-0010](#adr-0010-桌面支持纯远程客户端模式) 并修订 [ADR-0022](#adr-0022-桌面首次启动二选一引导纯远程模式多节点连接池与方案-a-网络路由探活) 第 1 条）
+- **背景**：此前桌面端在空数据目录首次启动时进入 `pending_mode_choice` 并弹出阻断式的「选择 Auriga 工作台启动模式」引导弹窗（`StartupModeDialog`），且同时维护了 `remote_only`、`OptionalLocalClientSlot`、`--mode` 参数与前端纯远程空态，增加了首次使用成本与双模式维护复杂度。
+- **决策**：
+  1. **恒定直启「本机宿主 + 多远程节点」**：移除 `DesktopStartupMode`、`PersistedStartupMode`、`CliStartupModeOverride`、`OptionalLocalClientSlot`、`desktop_select_startup_mode`、`desktop_enable_local_host` 与前端 `StartupModeDialog` / 纯远程空态卡片；`auri-desktop` 冷启动直接初始化存储目录与 `webview-profile/`、拉起或附着本机 `auri daemon`（`LocalOwner`）、初始化桌面设备密钥并自动连接已配对远程节点。
+  2. **旧配置静默兼容与权限防回流**：保留 `DesktopClientConfig` 对未知字段的容忍策略，加载旧版包含 `startupMode` 的 `desktop_client.json` 时静默忽略该字段并完整保留 `remoteNodes`（回写时自动清理）；传入已移除的 `--mode` 参数直接返回退出码 `2`；`build.rs`、`capabilities/main.json` 与 `validate_capabilities_json` 收紧为 17 个桌面命令并显式拒绝旧启动模式权限回流。
+  3. **多节点与无头隔离保持不变**：`RemoteNodePool` 与 `handle_multinode_blob_request` 接收 `Option<Arc<DesktopClientSlot>>` / `Option<&DesktopClientSlot>`（生产恒传 `Some`，测试可传 `None` 验证孤立远端代理边界），保留全部 Direct TLS 1.3 SPKI 固定、2A 配对/审批/撤销、自连回环拦截、跨节点 `auriga-blob`、方案 A+ 四源探活重连及四级 `AccessScope` 裁剪。
+- **影响**：
+  - 全新空目录与历史目录用户打开桌面工作台均可直达三栏主界面；
+  - `auriga-contract`、`auriga-remote-gateway` 与无头 `auri` 零 GUI 依赖边界完全不受影响。

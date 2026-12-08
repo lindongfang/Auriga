@@ -45,7 +45,7 @@ flowchart TB
   end
 
   subgraph HostProcess["跨平台单一 Rust 原生宿主进程（auriga-host：daemon 无头模式 / 桌面壳适配）"]
-    TauriShell["Tauri v2 桌面壳适配器<br/>本机附着 / 进程内备选 / 纯远程模式 + auriga-blob<br/>多节点远程客户端传输（按 nodeId 多路）"]
+    TauriShell["Tauri v2 桌面壳适配器<br/>默认本机附着 / 进程内备选 + auriga-blob<br/>多节点远程客户端传输（按 nodeId 多路）"]
     LocalIPC["本机 Owner 通道（auriga-platform）<br/>Named Pipe / 短路径 UDS + 对端用户与进程核验<br/>授予 LocalAdmin（核验为桌面工作台时 LocalOwner）"]
     RemoteGW["auriga-remote-gateway：免配证书热插拔纯协议网关<br/>自签 TLS (SPKI 固定) + WSS + 设备 JWS /blobs<br/>仅依赖 auriga-contract | 定义窄端口 RemoteBackend"]
 

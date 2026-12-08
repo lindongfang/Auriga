@@ -125,25 +125,22 @@ export function applyReadingWidthCssVariable(
   root?.style.setProperty("--aw-reading-max-width", `${normalizeReadingWidthPx(width)}px`);
 }
 
-export type SettingsStartupMode = "local_host" | "remote_only" | "pending_mode_choice";
-
 export interface ResolveEffectiveSettingsScopeInput {
-  readonly startupMode: SettingsStartupMode;
   readonly activeNodeScope: AccessScope;
   readonly localHostScope?: AccessScope | null | undefined;
 }
 
 /**
  * 解耦设置中心与命令中心的本机管理权限和当前激活会话节点权限：
- * 在 `local_host` 模式下，只要本机宿主节点具备管理权（`local_owner` / `local_admin`），
- * 左栏切往任意远程节点会话时仍保留本机宿主管理范围；`remote_only` 或单节点远程权限按激活节点裁剪。
+ * 只要本机宿主节点具备管理权（`local_owner` / `local_admin`），
+ * 左栏切往任意远程节点会话时仍保留本机宿主管理范围；其余场景按激活节点裁剪。
  */
 export function resolveEffectiveSettingsScope(
   input: ResolveEffectiveSettingsScopeInput,
 ): AccessScope {
   if (
-    input.startupMode === "local_host" &&
-    (input.localHostScope === "local_owner" || input.localHostScope === "local_admin")
+    input.localHostScope === "local_owner" ||
+    input.localHostScope === "local_admin"
   ) {
     return input.localHostScope;
   }

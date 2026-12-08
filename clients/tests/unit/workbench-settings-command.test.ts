@@ -174,11 +174,14 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     expect(validateCustomProgramPath("codex.exe\0").ok).toBe(false);
   });
 
-  test("CircuitBreakerBanner 与 prewarm-controller 物理删除且业务源码零残留，settings.css 样式收敛为 .aw-top-banner*", () => {
+  test("StartupModeDialog、CircuitBreakerBanner 与 prewarm-controller 物理删除且业务源码零残留，样式收敛", () => {
     const appRoot = join(
       dirname(fileURLToPath(import.meta.url)),
       "../../apps/desktop-workbench",
     );
+    expect(
+      existsSync(join(appRoot, "src/workbench/StartupModeDialog.tsx")),
+    ).toBe(false);
     expect(
       existsSync(join(appRoot, "src/workbench/settings/CircuitBreakerBanner.tsx")),
     ).toBe(false);
@@ -202,6 +205,14 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
 
     for (const filePath of walkSrc(srcRoot)) {
       const content = readFileSync(filePath, "utf8");
+      expect(content, filePath).not.toContain("StartupModeDialog");
+      expect(content, filePath).not.toContain("startupMode");
+      expect(content, filePath).not.toContain("selectStartupMode");
+      expect(content, filePath).not.toContain("enableLocalHost");
+      expect(content, filePath).not.toContain("remote_only");
+      expect(content, filePath).not.toContain("pending_mode_choice");
+      expect(content, filePath).not.toContain("remote-only-empty-view");
+      expect(content, filePath).not.toContain("env-enable-local-host-btn");
       expect(content, filePath).not.toContain("CircuitBreakerBanner");
       expect(content, filePath).not.toContain("prewarm-controller");
       expect(content, filePath).not.toContain("createComposerPrewarmController");
@@ -226,6 +237,14 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     expect(cleanedCss).not.toContain(".aw-stepper");
     expect(cleanedCss).not.toContain(".aw-circuit-banner");
     expect(cleanedCss.toLowerCase()).not.toContain("backdrop-filter");
+
+    const tokensCss = readFileSync(join(appRoot, "src/styles/tokens.css"), "utf8").replace(
+      /\/\*[\s\S]*?\*\//g,
+      "",
+    );
+    expect(tokensCss).not.toContain(".wb-startup-dialog");
+    expect(tokensCss).not.toContain(".wb-mode-choice-grid");
+    expect(tokensCss).not.toContain(".wb-mode-card");
   });
 
   test("Issue #358 & #389: 按驱动独立校验与解析原生 defaultPermissionMode，无跟随驱动默认冗余项且隔离高危兜底", () => {
@@ -573,40 +592,29 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
   });
 
   test("Issue #361: resolveEffectiveSettingsScope 解耦本机宿主管理权限与当前远程会话节点", () => {
-    // local_host 模式下选中远程节点会话时，仍保留本机宿主管理权限
+    // 具备本机宿主管理权时，选中远程节点会话仍保留本机宿主管理权限
     expect(
       resolveEffectiveSettingsScope({
-        startupMode: "local_host",
         activeNodeScope: "remote_client",
         localHostScope: "local_owner",
       }),
     ).toBe("local_owner");
     expect(
       resolveEffectiveSettingsScope({
-        startupMode: "local_host",
         activeNodeScope: "remote_client",
         localHostScope: "local_admin",
       }),
     ).toBe("local_admin");
 
-    // 单节点模拟或远程模式严格按激活节点权限裁剪
+    // 无本机宿主管理权限或仅远程作用域时严格按激活节点权限裁剪
     expect(
       resolveEffectiveSettingsScope({
-        startupMode: "local_host",
         activeNodeScope: "remote_client",
         localHostScope: "remote_client",
       }),
     ).toBe("remote_client");
     expect(
       resolveEffectiveSettingsScope({
-        startupMode: "remote_only",
-        activeNodeScope: "remote_client",
-        localHostScope: "local_owner",
-      }),
-    ).toBe("remote_client");
-    expect(
-      resolveEffectiveSettingsScope({
-        startupMode: "remote_only",
         activeNodeScope: "remote_notifier",
         localHostScope: null,
       }),

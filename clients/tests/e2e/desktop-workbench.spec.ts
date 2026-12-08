@@ -142,7 +142,7 @@ async function assertShellBoundsAndInvariants(page: Page, expectShell = true) {
 }
 
 test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配双内核验收", () => {
-  test("Scenario 1: 默认 obsidian 主题、精简顶栏、StartupModeDialog、CloseGuard、断连重连、RawInspector 与 RemoteNotifier 分流", async ({
+  test("Scenario 1: 默认 obsidian 主题、精简顶栏、CloseGuard、断连重连、RawInspector 与 RemoteNotifier 分流", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -250,15 +250,12 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("raw-inspector-drawer")).toHaveCount(0);
 
-    // 1.5 StartupModeDialog 二选一引导：选择纯远程 -> 切回开启本机宿主
-    await page.goto("/?mode=pending_mode_choice");
-    await expect(page.getByTestId("startup-mode-dialog")).toBeVisible();
-    await page.getByTestId("startup-choose-remote-only-btn").click();
-    await expect(page.getByTestId("startup-mode-dialog")).toHaveCount(0);
-    await expect(page.getByTestId("remote-only-empty-view")).toBeVisible();
-    await expect(page.getByTestId("aw-right-panel")).toHaveCount(0);
-    await page.getByTestId("enable-local-host-btn").click();
+    // 1.5 默认直启主工作台：零启动模式引导弹窗与零纯远程空态/开启本机入口
+    await page.goto("/");
     await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+    await expect(page.getByTestId("startup-mode-dialog")).toHaveCount(0);
+    await expect(page.getByTestId("remote-only-empty-view")).toHaveCount(0);
+    await expect(page.getByTestId("enable-local-host-btn")).toHaveCount(0);
 
     // 1.6 RemoteNotifier 受限只读分流视图（屏蔽三栏与 Ctrl+K，保留受限设置入口）
     await page.goto("/?scope=remote_notifier");
@@ -1194,7 +1191,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     guards.assertZeroErrors();
   });
 
-  test("Scenario 7: 多节点异构能力切换、纯远程零历史会话与禁用驱动过滤/拦截回归", async ({
+  test("Scenario 7: 多节点异构能力切换、远程零历史会话与禁用驱动过滤/拦截回归", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -1258,15 +1255,17 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       "remote-read-only",
     );
 
-    // 7.2 纯远程模式（remote_only）且远程节点零历史会话时：左栏常驻展示在线空节点，点击可新建且不残留本机路径
+    // 7.2 多节点环境下远程节点零历史会话时：左栏常驻展示在线空节点，点击可新建且不残留本机路径
     await page.evaluate(() => window.localStorage.removeItem("auriga.desktop.nodeRecentWorkspaces.v1"));
-    await page.goto("/?mode=remote_only&multinode=1&remoteEmptySessions=1");
+    await page.goto("/?multinode=1&remoteEmptySessions=1");
     await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+    await expect(page.getByTestId("startup-mode-dialog")).toHaveCount(0);
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
     await expect(page.getByTestId("sidebar-node-empty-remote-gpu-1")).toBeVisible();
     await page.getByTestId("sidebar-filter-archived").click();
-    await expect(page.getByTestId("sidebar-empty-filtered")).toBeVisible();
+    await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toHaveCount(0);
     await page.getByTestId("sidebar-filter-all").click();
+    await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
     await page.getByTestId("sidebar-node-new-remote-gpu-1").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
     await expect(page.getByTestId("new-session-dir-input")).toHaveValue("");
@@ -1275,11 +1274,11 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("new-session-model-trigger")).toBeVisible();
     await expect(page.getByTestId("new-session-permission-trigger")).toBeVisible();
     await page.getByTestId("new-session-dir-input").fill("/srv/remote-zero");
-    await page.getByTestId("new-session-title-input").fill("Remote Only Zero History");
+    await page.getByTestId("new-session-title-input").fill("Remote Zero History");
     await page.getByTestId("new-session-submit").click();
     await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
-    await expect(page.getByTestId("conv-session-title")).toContainText("Remote Only Zero History");
+    await expect(page.getByTestId("conv-session-title")).toContainText("Remote Zero History");
 
     // 7.3 在设置中心禁用 codex 后自动顺延；禁用全部驱动后拦截提交并引导前往设置
     await page.goto("/");
@@ -1422,8 +1421,8 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
 
-    // 8.4 验证纯远程模式（remote_only）下权限裁剪继续严格生效
-    await page.goto("/?mode=remote_only&scope=remote_client&multinode=1");
+    // 8.4 验证 remote_client 权限裁剪继续严格生效
+    await page.goto("/?scope=remote_client&multinode=1");
     await page.keyboard.press(modComma);
     await expect(page.getByTestId("settings-modal")).toBeVisible();
     await expect(page.getByTestId("settings-nav-harnesses")).toHaveCount(0);

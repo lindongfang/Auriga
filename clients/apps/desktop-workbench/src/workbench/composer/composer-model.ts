@@ -636,7 +636,6 @@ export function resolveComposerLockState(input: {
  * 仅在无选中会话/空画布或后台非激活本机宿主断开时保留顶部兜底横幅。
  */
 export function resolveTopDisconnectBannerState(input: {
-  readonly startupMode: string;
   readonly localNodeId: string | null;
   readonly localConnected: boolean;
   readonly localDisconnectReason: string | null;
@@ -646,7 +645,6 @@ export function resolveTopDisconnectBannerState(input: {
   readonly composerOfflineBannerNodeId: string | null;
 }): TopDisconnectBannerState {
   const showLocalHostDisconnectBanner =
-    input.startupMode === "local_host" &&
     input.localNodeId !== null &&
     !input.localConnected &&
     input.localDisconnectReason !== null &&

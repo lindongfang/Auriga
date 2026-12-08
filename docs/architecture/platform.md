@@ -25,7 +25,7 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 
 1. **无头守护进程与首选本地宿主形态（`auri daemon`）**：启动第一步对 `host.lock` 执行非阻塞 `try_lock_exclusive()`；抢锁成功说明无存活宿主（可安全清理残留短路径 UDS 文件），暴露本机 Owner 通道。该形态既支撑无图形界面服务器部署（会话交互由已配对远程客户端完成，本机 CLI 只做管理与应急，见 [ADR-0004](decisions.md)），也是桌面端自动拉起并附着的首选本地宿主形态，使桌面界面升级、刷新或退出均不中断后台运行中的 `Run` 与受管子进程。
 2. **本机通道附着模式（`AttachedOwnerPipe`）**：桌面端检测或拉起本地守护进程后，在有界指数退避窗口（总计 `500ms~1s`，规避守护进程刚抢到锁尚未完成 Socket `listen` 的冷启动竞态）连接本机 Owner 通道，核验对端身份、桌面程序身份与首帧 `Hello` 协议版本后以 `LocalOwner` 范围附着接入（保留 `InProcessHost` 进程内宿主作为特定平台核验受限时的备选回退）。`auriga-blob` 旁路读取不与控制流混用同一条管道连接，优先由同用户桌面壳凭只读定位元数据直接按 `Range` 只读打开宿主本地 `blobs/` 文件（Windows 启用 `FILE_SHARE_READ | FILE_SHARE_DELETE`）或走专用短连接旁路，根除大载荷队头阻塞。若附着期间后台宿主意外退出，桌面端明确提示原宿主已终止并由用户确认是否重新拉起；若内核锁确认被占且退避重试后通道仍不可达，则明确报错退出，不自动删除锁文件。
-3. **纯远程客户端模式与桌面多节点探活**：只用于连接远程节点的电脑支持首次引导或 `--mode remote-only` 启动，跳过本地宿主拉起与 `host.lock` 抢锁：不创建本地 `control.db` / `transcript.db` / `blobs/`，不暴露本机 Owner 通道，也不拉起 Harness，只经 Rust 侧 `RemoteNodePool` 在内存流式连接已配对多节点（零本地会话落库）；用户可随时在界面中热激活 `OptionalLocalClientSlot` 开启本机节点并自动拦截踢出同 `nodeId` 远程回环。`RemoteNodePool` 联动 `auriga-platform::net_watch`（受限容器初始化失败自动记脱敏告警降级不阻断主程）、墙钟跳变检查（含时间回拨守卫）、IPC 主动探活与常规心跳四路单飞触发 `2s` Ping 识别半开死连接（详见 [ADR-0010](decisions.md)、[ADR-0017](decisions.md)、[ADR-0022](decisions.md)）。
+3. **桌面多节点连接池与探活**：`auri-desktop` 始终直启并附着本机宿主（详见 [ADR-0027](decisions.md) 取代原纯远程与首次模式引导），同时经 Rust 侧 `RemoteNodePool` 在内存流式连接已配对远程节点（零本地远程会话落库），并自动拦截踢出同 `nodeId` 自连回环。`RemoteNodePool` 联动 `auriga-platform::net_watch`（受限容器初始化失败自动记脱敏告警降级不阻断主程）、墙钟跳变检查（含时间回拨守卫）、IPC 主动探活与常规心跳四路单飞触发 `2s` Ping 识别半开死连接（详见 [ADR-0017](decisions.md)、[ADR-0022](decisions.md)、[ADR-0027](decisions.md)）。
 
 ## 3. 异步运行时、任务所有权与确定性停机
 

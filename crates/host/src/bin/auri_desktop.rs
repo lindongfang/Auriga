@@ -1,8 +1,8 @@
 //! `auri-desktop` —— Auriga Tauri v2 桌面工作台宿主外壳二进制。
 //!
-//! 支持首次启动模式引导（`pending_mode_choice` / `remote_only` / `local_host`）、
-//! 纯远程零本机痕迹运行、按需开启并附着本机 `auri daemon`、多节点 Direct TLS 1.3 SPKI 固定远程池，
-//! 以及严格强制执行的封闭 CSP、最小 `capabilities`、主窗口 `Origin` 校验 `auriga-blob` 代理与外部导航拦截。
+//! 启动后直接初始化本机存储并自动拉起/附着本机 `auri daemon`（`LocalOwner`），
+//! 同时集成多节点 Direct TLS 1.3 SPKI 固定远程池，以及严格强制执行的封闭 CSP、
+//! 最小 `capabilities`、主窗口 `Origin` 校验 `auriga-blob` 代理与外部导航拦截。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -12,7 +12,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use auriga_contract::{ClientFrame, ServerFrame};
@@ -21,17 +21,14 @@ use auriga_host::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, CLOSE_GUARD_EVENT, CloseGuardSummary,
     CloseRequestDecision, DesktopBootstrapState, DesktopClientSlot, DesktopCloseController,
     DesktopEventEmitter, DisconnectCallback, HOST_DISCONNECTED_EVENT, MAIN_WINDOW_LABEL,
-    OptionalLocalClientSlot, STAGE_BLOB_ID_HEADER, STAGE_BLOB_MEDIA_TYPE_HEADER,
-    STAGE_BLOB_TTL_HEADER, forward_server_frame_to_main, parse_and_validate_stage_blob_request,
+    STAGE_BLOB_ID_HEADER, STAGE_BLOB_MEDIA_TYPE_HEADER, STAGE_BLOB_TTL_HEADER,
+    forward_server_frame_to_main, parse_and_validate_stage_blob_request,
 };
 use auriga_host::desktop::blob_protocol::{MAIN_ORIGIN, handle_multinode_blob_request};
-use auriga_host::desktop::client_config::{
-    CliStartupModeOverride, DesktopStartupMode, PersistedStartupMode, RemoteNodeSnapshot,
-    load_desktop_client_config, prepare_desktop_client_dirs, resolve_initial_startup_mode,
-};
+use auriga_host::desktop::client_config::{RemoteNodeSnapshot, load_desktop_client_config};
 use auriga_host::desktop::remote_pool::{
     DesktopDeviceKeyPolicy, PairingCodePreview, PairingPollView, PairingSubmitView,
-    RemoteEventEmitter, RemoteNodePool, RemotePoolOptions, persist_startup_mode,
+    RemoteEventEmitter, RemoteNodePool, RemotePoolOptions,
 };
 use auriga_host::desktop::security::is_allowed_navigation_url;
 use auriga_host::logging::{RotatingLogConfig, init_host_logging, redact_sensitive_text};
@@ -53,7 +50,6 @@ struct DesktopCliOptions {
     log_dir: Option<PathBuf>,
     smoke_exit_after_ready: bool,
     allow_linux_keyfile_fallback: bool,
-    mode: Option<CliStartupModeOverride>,
 }
 
 enum ParseOutcome {
@@ -89,18 +85,6 @@ where
                 };
                 opts.log_dir = Some(PathBuf::from(val));
             }
-            "--mode" => {
-                i += 1;
-                let Some(val) = raw.get(i) else {
-                    return ParseOutcome::Error(
-                        "--mode 缺少模式参数（local-host | remote-only）".to_owned(),
-                    );
-                };
-                match CliStartupModeOverride::parse(val) {
-                    Ok(parsed) => opts.mode = Some(parsed),
-                    Err(msg) => return ParseOutcome::Error(msg),
-                }
-            }
             other => return ParseOutcome::Error(format!("未知桌面参数：{other}")),
         }
         i += 1;
@@ -124,9 +108,7 @@ fn resolve_paths(opts: &DesktopCliOptions) -> Result<HostPaths, String> {
 }
 
 struct DesktopShellState {
-    data_dir: PathBuf,
-    startup_mode: RwLock<DesktopStartupMode>,
-    local_slot: Arc<OptionalLocalClientSlot>,
+    local_slot: Arc<DesktopClientSlot>,
     remote_pool: Arc<RemoteNodePool>,
     close_ctrl: Arc<DesktopCloseController>,
     boot_t0: Instant,
@@ -136,25 +118,9 @@ struct DesktopShellState {
 }
 
 impl DesktopShellState {
-    fn current_mode(&self) -> DesktopStartupMode {
-        *self
-            .startup_mode
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn set_mode(&self, next: DesktopStartupMode) {
-        *self
-            .startup_mode
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
-    }
-
     fn build_bootstrap_state(&self) -> DesktopBootstrapState {
-        let mode = self.current_mode();
-        let mut state = self.local_slot.bootstrap_state(mode);
-        let init_if_missing = mode != DesktopStartupMode::PendingModeChoice;
-        let (identity, key_err) = self.remote_pool.desktop_identity_snapshot(init_if_missing);
+        let mut state = self.local_slot.current().bootstrap_state();
+        let (identity, key_err) = self.remote_pool.desktop_identity_snapshot();
         if let Some(id) = identity {
             state.desktop_device_id = Some(id.device_id);
             state.desktop_device_public_key_b64 = Some(id.public_key_b64);
@@ -235,7 +201,6 @@ fn desktop_bootstrap_state(
         let metrics = serde_json::json!({
             "attachHandshakeMs": state.attach_handshake_ms,
             "firstReadyMs": first_ready_ms,
-            "mode": snapshot.mode,
         });
         println!("{metrics}");
         let _ = std::io::stdout().flush();
@@ -258,10 +223,7 @@ fn desktop_send_frame(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许发送控制帧".to_owned());
     }
-    let Some(client) = state.local_slot.current_client() else {
-        return Err("当前处于纯远程或未选择模式，本机宿主尚未开启".to_owned());
-    };
-    client.send_frame(frame)
+    state.local_slot.current().send_frame(frame)
 }
 
 #[derive(Debug, Serialize)]
@@ -328,7 +290,7 @@ async fn desktop_stage_ephemeral_blob(
 
     let local_node_id = state.local_slot.current_local_node_id();
     if let Some(ref target_node) = target_node_id
-        && local_node_id.as_deref() != Some(target_node.as_str())
+        && local_node_id.as_str() != target_node.as_str()
     {
         return state
             .remote_pool
@@ -342,10 +304,9 @@ async fn desktop_stage_ephemeral_blob(
             .map(DesktopStagedBlob::from);
     }
 
-    let Some(local_client) = state.local_slot.current_client() else {
-        return Err("纯远程模式下上传临时附件必须指定目标远程节点 x-auriga-node-id".to_owned());
-    };
-    local_client
+    state
+        .local_slot
+        .current()
         .stage_ephemeral_blob(
             &parsed.blob_id,
             &parsed.media_type,
@@ -365,14 +326,10 @@ fn desktop_query_close_guard(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许查询关窗守卫状态".to_owned());
     }
-    let Some(client) = state.local_slot.current_client() else {
-        return Ok(CloseGuardSummary {
-            active_runs: 0,
-            pending_approvals: 0,
-            should_warn: false,
-        });
-    };
-    client.query_close_guard(Duration::from_secs(3))
+    state
+        .local_slot
+        .current()
+        .query_close_guard(Duration::from_secs(3))
 }
 
 #[tauri::command]
@@ -413,58 +370,8 @@ fn desktop_reconnect_host(
         return Err("仅主窗口允许触发宿主重连".to_owned());
     }
     attach_local_frame_callback(&app, &state);
-    let (_boot, local_node_id) = state.local_slot.reconnect()?;
-    state.set_mode(DesktopStartupMode::LocalHost);
-    state.remote_pool.disconnect_self_loopback(&local_node_id);
-    Ok(state.build_bootstrap_state())
-}
-
-#[tauri::command]
-#[allow(clippy::needless_pass_by_value)]
-fn desktop_select_startup_mode(
-    app: AppHandle,
-    window: WebviewWindow,
-    state: State<'_, DesktopShellState>,
-    mode: String,
-) -> Result<DesktopBootstrapState, String> {
-    if window.label() != MAIN_WINDOW_LABEL {
-        return Err("仅主窗口允许选择启动模式".to_owned());
-    }
-    attach_local_frame_callback(&app, &state);
-    match mode.trim() {
-        "remote_only" => {
-            persist_startup_mode(&state.data_dir, PersistedStartupMode::RemoteOnly)?;
-            state.set_mode(DesktopStartupMode::RemoteOnly);
-            let _ = state.remote_pool.ensure_device_key();
-            state.remote_pool.connect_all_saved();
-            Ok(state.build_bootstrap_state())
-        }
-        "local_host" => activate_local_host_mode(&state),
-        other => Err(format!(
-            "未知启动模式 `{other}`（仅支持 remote_only 或 local_host）"
-        )),
-    }
-}
-
-#[tauri::command]
-#[allow(clippy::needless_pass_by_value)]
-fn desktop_enable_local_host(
-    app: AppHandle,
-    window: WebviewWindow,
-    state: State<'_, DesktopShellState>,
-) -> Result<DesktopBootstrapState, String> {
-    if window.label() != MAIN_WINDOW_LABEL {
-        return Err("仅主窗口允许启用本机宿主".to_owned());
-    }
-    attach_local_frame_callback(&app, &state);
-    activate_local_host_mode(&state)
-}
-
-fn activate_local_host_mode(state: &DesktopShellState) -> Result<DesktopBootstrapState, String> {
-    persist_startup_mode(&state.data_dir, PersistedStartupMode::LocalHost)?;
-    let (_boot, local_node_id) = state.local_slot.activate_local_host()?;
-    state.set_mode(DesktopStartupMode::LocalHost);
-    let _ = state.remote_pool.ensure_device_key();
+    let _boot = state.local_slot.reconnect()?;
+    let local_node_id = state.local_slot.current_local_node_id();
     state.remote_pool.disconnect_self_loopback(&local_node_id);
     Ok(state.build_bootstrap_state())
 }
@@ -628,7 +535,7 @@ fn desktop_inspect_tls_cert(
 }
 
 async fn respond_blob_protocol_async(
-    local_slot: &OptionalLocalClientSlot,
+    local_slot: &DesktopClientSlot,
     remote_pool: &Arc<RemoteNodePool>,
     is_main: bool,
     req: &Request<Vec<u8>>,
@@ -643,7 +550,7 @@ async fn respond_blob_protocol_async(
     let method = req.method().as_str();
 
     match handle_multinode_blob_request(
-        local_slot,
+        Some(local_slot),
         remote_pool,
         is_main,
         MAIN_ORIGIN,
@@ -679,7 +586,7 @@ fn main() -> ExitCode {
         ParseOutcome::Run(o) => o,
         ParseOutcome::Help => {
             println!(
-                "auri-desktop [--data-dir <PATH>] [--log-dir <PATH>] [--mode local-host|remote-only] [--smoke-exit-after-ready]"
+                "auri-desktop [--data-dir <PATH>] [--log-dir <PATH>] [--allow-linux-keyfile-fallback] [--smoke-exit-after-ready]"
             );
             return ExitCode::SUCCESS;
         }
@@ -701,9 +608,16 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
         }
     };
 
-    // 纯远程或待选模式严禁提前创建 blobs/ 或触碰本机数据库/锁文件，仅准备最小客户端目录。
-    if let Err(err) = prepare_desktop_client_dirs(&paths) {
-        eprintln!("auri-desktop: {err}");
+    if let Err(err) = paths.prepare_storage_dirs() {
+        eprintln!("auri-desktop: 初始化本机存储目录失败：{err}");
+        return ExitCode::from(1);
+    }
+    let profile_dir = paths.data_dir.join("webview-profile");
+    if let Err(err) = fs::create_dir_all(&profile_dir) {
+        eprintln!(
+            "auri-desktop: 创建桌面 WebView 配置目录失败（{}）：{err}",
+            profile_dir.display()
+        );
         return ExitCode::from(1);
     }
 
@@ -716,12 +630,6 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let initial_mode = resolve_initial_startup_mode(
-        opts.mode,
-        &client_cfg,
-        paths.control_db.exists(),
-        opts.smoke_exit_after_ready,
-    );
 
     let app_handle_slot: Arc<Mutex<Option<AppHandle>>> = Arc::new(Mutex::new(None));
     let on_disconnect = make_disconnect_callback(&app_handle_slot);
@@ -732,34 +640,40 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
     let mut attach_cfg = AttachedClientConfig::for_paths(paths.clone());
     attach_cfg.allow_linux_keyfile_fallback = allow_linux_fallback;
 
-    let (local_slot, attach_handshake_ms) =
-        match build_initial_local_slot(&paths, &attach_cfg, initial_mode, on_disconnect, boot_t0) {
-            Ok(res) => res,
-            Err(err) => {
-                eprintln!("auri-desktop: {err}");
-                return ExitCode::from(1);
-            }
-        };
+    let initial_client = match AttachedOwnerClient::connect_or_spawn(
+        &attach_cfg,
+        Some(Arc::clone(&on_disconnect)),
+    ) {
+        Ok(client) => Arc::new(client),
+        Err(err) => {
+            eprintln!("auri-desktop: 附着本机宿主失败：{err}");
+            return ExitCode::from(1);
+        }
+    };
+    let attach_handshake_ms = boot_t0.elapsed().as_secs_f64() * 1000.0;
+    let local_slot = Arc::new(DesktopClientSlot::new(
+        attach_cfg,
+        initial_client,
+        Some(on_disconnect),
+    ));
 
     let key_policy = DesktopDeviceKeyPolicy::for_data_dir(&paths.data_dir, allow_linux_fallback);
     let remote_pool = RemoteNodePool::new(
         &paths.data_dir,
         key_policy,
-        Arc::clone(&local_slot),
+        Some(Arc::clone(&local_slot)),
         Arc::new(auriga_host::desktop::remote_pool::NoopRemoteEventEmitter),
-        initial_mode,
         &client_cfg,
         &RemotePoolOptions::default(),
     );
 
-    if initial_mode != DesktopStartupMode::PendingModeChoice && !opts.smoke_exit_after_ready {
+    if !opts.smoke_exit_after_ready {
         remote_pool.connect_all_saved();
     }
 
     let close_ctrl = Arc::new(DesktopCloseController::default());
     let Ok(app) = build_desktop_tauri_app(
         &paths,
-        initial_mode,
         &local_slot,
         &remote_pool,
         &close_ctrl,
@@ -796,48 +710,9 @@ fn make_disconnect_callback(app_handle_slot: &Arc<Mutex<Option<AppHandle>>>) -> 
     })
 }
 
-fn build_initial_local_slot(
-    paths: &HostPaths,
-    attach_cfg: &AttachedClientConfig,
-    initial_mode: DesktopStartupMode,
-    on_disconnect: DisconnectCallback,
-    boot_t0: Instant,
-) -> Result<(Arc<OptionalLocalClientSlot>, f64), String> {
-    if initial_mode != DesktopStartupMode::LocalHost {
-        return Ok((
-            Arc::new(OptionalLocalClientSlot::empty(
-                attach_cfg.clone(),
-                Some(on_disconnect),
-            )),
-            0.0,
-        ));
-    }
-
-    paths
-        .prepare_storage_dirs()
-        .map_err(|err| format!("初始化本机存储目录失败：{err}"))?;
-    let initial_client =
-        AttachedOwnerClient::connect_or_spawn(attach_cfg, Some(Arc::clone(&on_disconnect)))
-            .map_err(|err| format!("附着本机宿主失败：{err}"))?;
-    let elapsed_ms = boot_t0.elapsed().as_secs_f64() * 1000.0;
-    let slot = Arc::new(DesktopClientSlot::new(
-        attach_cfg.clone(),
-        Arc::new(initial_client),
-        Some(Arc::clone(&on_disconnect)),
-    ));
-    Ok((
-        Arc::new(OptionalLocalClientSlot::with_slot(
-            attach_cfg.clone(),
-            slot,
-            Some(on_disconnect),
-        )),
-        elapsed_ms,
-    ))
-}
-
 fn run_desktop_event_loop(
     app: tauri::App,
-    local_slot: &Arc<OptionalLocalClientSlot>,
+    local_slot: &Arc<DesktopClientSlot>,
     remote_pool: &Arc<RemoteNodePool>,
     close_ctrl: &Arc<DesktopCloseController>,
 ) -> i32 {
@@ -851,12 +726,14 @@ fn run_desktop_event_loop(
             ..
         } = &event
             && label == MAIN_WINDOW_LABEL
-            && let Some(current_client) = local_slot_for_run.current_client()
-            && let CloseRequestDecision::PreventAndWarn(guard) = close_ctrl_for_run
-                .evaluate_close_request(&current_client, Duration::from_millis(300))
         {
-            api.prevent_close();
-            let _ = app_handle.emit_to(MAIN_WINDOW_LABEL, CLOSE_GUARD_EVENT, guard);
+            let current_client = local_slot_for_run.current();
+            if let CloseRequestDecision::PreventAndWarn(guard) = close_ctrl_for_run
+                .evaluate_close_request(&current_client, Duration::from_millis(300))
+            {
+                api.prevent_close();
+                let _ = app_handle.emit_to(MAIN_WINDOW_LABEL, CLOSE_GUARD_EVENT, guard);
+            }
         }
         if let RunEvent::Exit = event {
             local_slot_for_run.close_current();
@@ -868,8 +745,7 @@ fn run_desktop_event_loop(
 #[allow(clippy::too_many_arguments)]
 fn build_desktop_tauri_app(
     paths: &HostPaths,
-    initial_mode: DesktopStartupMode,
-    local_slot: &Arc<OptionalLocalClientSlot>,
+    local_slot: &Arc<DesktopClientSlot>,
     remote_pool: &Arc<RemoteNodePool>,
     close_ctrl: &Arc<DesktopCloseController>,
     boot_t0: Instant,
@@ -884,8 +760,6 @@ fn build_desktop_tauri_app(
 
     tauri::Builder::default()
         .manage(DesktopShellState {
-            data_dir: paths.data_dir.clone(),
-            startup_mode: RwLock::new(initial_mode),
             local_slot: Arc::clone(local_slot),
             remote_pool: Arc::clone(remote_pool),
             close_ctrl: Arc::clone(close_ctrl),
@@ -902,8 +776,6 @@ fn build_desktop_tauri_app(
             desktop_pick_directory,
             desktop_confirm_close_window,
             desktop_reconnect_host,
-            desktop_select_startup_mode,
-            desktop_enable_local_host,
             desktop_remote_send_frame,
             desktop_remote_nodes_list,
             desktop_preview_pairing_code,
@@ -948,27 +820,32 @@ fn build_desktop_tauri_app(
 
 #[cfg(test)]
 mod tests {
-    use super::{CliStartupModeOverride, ParseOutcome, parse_desktop_args};
+    use super::{ParseOutcome, parse_desktop_args};
 
     #[test]
-    fn parses_linux_keyfile_fallback_and_mode_flags() {
+    fn parses_linux_keyfile_fallback_and_rejects_removed_mode_flag() {
         match parse_desktop_args([
             "--data-dir",
             "/tmp/data",
-            "--mode",
-            "remote-only",
             "--allow-linux-keyfile-fallback",
             "--smoke-exit-after-ready",
         ]) {
             ParseOutcome::Run(opts) => {
                 assert!(opts.allow_linux_keyfile_fallback);
                 assert!(opts.smoke_exit_after_ready);
-                assert_eq!(opts.mode, Some(CliStartupModeOverride::RemoteOnly));
             }
             _ => panic!("expected ParseOutcome::Run"),
         }
         assert!(matches!(
-            parse_desktop_args(["--mode", "invalid-mode"]),
+            parse_desktop_args(["--mode", "remote-only"]),
+            ParseOutcome::Error(_)
+        ));
+        assert!(matches!(
+            parse_desktop_args(["--mode", "local-host"]),
+            ParseOutcome::Error(_)
+        ));
+        assert!(matches!(
+            parse_desktop_args(["--mode"]),
             ParseOutcome::Error(_)
         ));
     }
