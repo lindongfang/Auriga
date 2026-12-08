@@ -20,6 +20,8 @@ import {
   parseFailClosedPairingCode,
   resolveEffectivePermissionModeForHarness,
   resolveEffectiveSettingsScope,
+  resolveHarnessesTabActivePermissionMode,
+  resolveHarnessesTabSubmittedPermissionMode,
   resolveOfficialHarnessInstallHint,
   resolveSettingsCapabilities,
   savePersistedReadingWidth,
@@ -214,6 +216,8 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       expect(content, filePath).not.toContain("DefaultPermissionPreset");
       expect(content, filePath).not.toContain("resolveInitialPermissionModeForHarness");
       expect(content, filePath).not.toContain("policy-preset-");
+      expect(content, filePath).not.toContain("跟随驱动默认");
+      expect(content, filePath).not.toContain("-default`}");
     }
 
     const rawCss = readFileSync(join(appRoot, "src/styles/settings.css"), "utf8");
@@ -224,7 +228,7 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     expect(cleanedCss.toLowerCase()).not.toContain("backdrop-filter");
   });
 
-  test("Issue #358: 按驱动独立校验与解析 defaultPermissionMode，无正则猜测且隔离高危兜底", () => {
+  test("Issue #358 & #389: 按驱动独立校验与解析原生 defaultPermissionMode，无跟随驱动默认冗余项且隔离高危兜底", () => {
     const codexCaps: HarnessCapabilities = {
       driverTrack: "native",
       supportsEffort: true,
@@ -238,9 +242,9 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       models: ["gpt-5-codex"],
       defaultModel: "gpt-5-codex",
       permissionModes: [
-        { id: "read-only", label: "只读探索", description: "", dangerous: false },
-        { id: "workspace-write", label: "工作区写入", description: "", dangerous: false },
-        { id: "danger-full-access", label: "完全放行", description: "", dangerous: true },
+        { id: "read-only", label: "read-only", description: "", dangerous: false },
+        { id: "workspace-write", label: "workspace-write", description: "", dangerous: false },
+        { id: "danger-full-access", label: "danger-full-access", description: "", dangerous: true },
       ],
       defaultPermissionMode: "workspace-write",
     };
@@ -256,6 +260,43 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     expect(resolveEffectivePermissionModeForHarness("accept_edits", codexCaps)).toBe(
       "workspace-write",
     );
+
+    // 1.5 Issue #389: HarnessesTab 未覆写时直接高亮驱动原生默认，仅在显式点选或已持久化时提交覆写
+    expect(
+      resolveHarnessesTabActivePermissionMode(
+        { defaultPermissionMode: null, capabilities: codexCaps },
+        false,
+        null,
+      ),
+    ).toBe("workspace-write");
+    expect(
+      resolveHarnessesTabSubmittedPermissionMode(
+        { defaultPermissionMode: null, capabilities: codexCaps },
+        false,
+        null,
+      ),
+    ).toBeNull();
+    expect(
+      resolveHarnessesTabActivePermissionMode(
+        { defaultPermissionMode: null, capabilities: codexCaps },
+        true,
+        "read-only",
+      ),
+    ).toBe("read-only");
+    expect(
+      resolveHarnessesTabSubmittedPermissionMode(
+        { defaultPermissionMode: null, capabilities: codexCaps },
+        true,
+        "read-only",
+      ),
+    ).toBe("read-only");
+    expect(
+      resolveHarnessesTabSubmittedPermissionMode(
+        { defaultPermissionMode: "danger-full-access", capabilities: codexCaps },
+        false,
+        null,
+      ),
+    ).toBe("danger-full-access");
 
     const acpCaps: HarnessCapabilities = {
       ...codexCaps,
@@ -282,6 +323,20 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     expect(resolveEffectivePermissionModeForHarness(null, piCaps)).toBeNull();
     expect(resolveEffectivePermissionModeForHarness("read-only", piCaps)).toBeNull();
     expect(resolveEffectivePermissionModeForHarness("read-only", null)).toBeNull();
+    expect(
+      resolveHarnessesTabActivePermissionMode(
+        { defaultPermissionMode: "read-only", capabilities: piCaps },
+        true,
+        "read-only",
+      ),
+    ).toBeNull();
+    expect(
+      resolveHarnessesTabSubmittedPermissionMode(
+        { defaultPermissionMode: "read-only", capabilities: piCaps },
+        true,
+        "read-only",
+      ),
+    ).toBeNull();
 
     // 3. 驱动自身未指定 defaultPermissionMode 时安全兜底首个非高危档位；仅含高危档位且未显式配置时不自动选中高危
     const noDefaultSafeCaps: HarnessCapabilities = {

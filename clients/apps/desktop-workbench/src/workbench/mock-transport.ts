@@ -370,20 +370,20 @@ export function createMockWorkbenchTransport(
         permissionModes: [
           {
             id: "read-only",
-            label: "只读探索",
-            description: "仅允许读取文件与无副作用检查",
+            label: "read-only",
+            description: "仅允许只读浏览与分析，禁止修改工作区文件",
             dangerous: false,
           },
           {
             id: "workspace-write",
-            label: "工作区写入",
-            description: "允许读写当前工作区（默认）",
+            label: "workspace-write",
+            description: "允许读写当前工作区目录内的文件",
             dangerous: false,
           },
           {
             id: "danger-full-access",
-            label: "完全放行",
-            description: "跳过审批提示（高危）",
+            label: "danger-full-access",
+            description: "解除沙箱限制，允许完全文件系统与网络访问（高危）",
             dangerous: true,
           },
         ],

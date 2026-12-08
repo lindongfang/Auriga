@@ -1060,9 +1060,15 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       await page.getByTestId("harness-expand-codex").click();
     }
     await expect(page.getByTestId("harness-permission-section-codex")).toBeVisible();
+    await expect(page.getByTestId("harness-permission-option-codex-default")).toHaveCount(0);
+    await expect(page.getByTestId("harness-permission-section-codex")).not.toContainText("跟随驱动默认");
+    await expect(page.getByTestId("harness-permission-option-codex-workspace-write")).toHaveAttribute(
+      "data-active",
+      "true",
+    );
     await page.getByTestId("harness-permission-option-codex-read-only").click();
     await page.getByTestId("harness-save-program-codex").click();
-    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("只读探索");
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("read-only");
 
     await page.getByTestId("harness-expand-pi").click();
     await expect(page.getByTestId("harness-permission-section-pi")).toHaveCount(0);
@@ -1119,7 +1125,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     // 验证新建会话弹窗切换驱动时准确回填各驱动独立配置/原生默认权限模式
     await page.getByTestId("sidebar-header-new-session").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
-    await expect(page.getByTestId("new-session-permission-trigger")).toContainText("只读探索");
+    await expect(page.getByTestId("new-session-permission-trigger")).toContainText("read-only");
     await page.getByTestId("new-session-harness-agy").click();
     await expect(page.getByTestId("new-session-permission-trigger")).toContainText("受控审批");
     await page.getByTestId("new-session-harness-pi").click();
@@ -1744,16 +1750,17 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       await page.getByTestId("harness-expand-codex").click();
     }
     await expect(page.getByTestId("harness-permission-section-codex")).toBeVisible();
+    await expect(page.getByTestId("harness-permission-option-codex-default")).toHaveCount(0);
     await page.getByTestId("harness-permission-option-codex-read-only").click();
     await page.getByTestId("harness-save-program-codex").click();
-    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("只读探索");
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("read-only");
     await page.getByTestId("settings-close-btn").click();
 
     // 2. #357 + #358 打开新建会话弹窗，验证 Codex 真实默认模型直接选中且权限自动回填 read-only
     await page.getByTestId("sidebar-header-new-session").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
     await expect(page.getByTestId("new-session-model-trigger")).toContainText("gpt-5-codex");
-    await expect(page.getByTestId("new-session-permission-trigger")).toContainText("只读探索");
+    await expect(page.getByTestId("new-session-permission-trigger")).toContainText("read-only");
 
     // 3. #359 填写不存在的 ~/ 路径提交失败后，弹窗保持打开并在弹窗内回显细化错误
     await page.getByTestId("new-session-title-input").fill("Issue 355 Integrated Flow");
