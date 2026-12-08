@@ -79,13 +79,6 @@ impl AcpBackend {
         }
     }
 
-    /// 清除指定 Harness 的已发现能力缓存。
-    pub fn bump_harness_generation(&self, harness_id: &str) {
-        if let Ok(mut guard) = self.discovered_caps.write() {
-            guard.remove(harness_id);
-        }
-    }
-
     fn record_discovered_capabilities(
         &self,
         harness_id: &str,
@@ -111,7 +104,7 @@ impl AcpBackend {
         descriptor_for(harness_id).resolve_acp_command(&guard, env_snap, runtime_store)
     }
 
-    pub(crate) async fn probe_single_acp_handshake(
+    async fn probe_single_acp_handshake(
         &self,
         harness_id: &str,
         runtime: &DriverRuntimeConfig,
@@ -397,6 +390,20 @@ impl HarnessDriverBackend for AcpBackend {
         _connection_id: &str,
     ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
         Ok(HarnessConnectionHealth::Ready)
+    }
+
+    fn bump_harness_generation(&self, harness_id: &str) {
+        if let Ok(mut guard) = self.discovered_caps.write() {
+            guard.remove(harness_id);
+        }
+    }
+
+    fn probe_handshake<'a>(
+        &'a self,
+        harness_id: &'a str,
+        runtime: &'a DriverRuntimeConfig,
+    ) -> BoxFuture<'a, Result<Option<String>, ContractErrorCategory>> {
+        Box::pin(async move { self.probe_single_acp_handshake(harness_id, runtime).await })
     }
 
     fn start_session(

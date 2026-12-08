@@ -19,10 +19,10 @@ use auriga_contract::{
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, ExternalSessionEntry,
-    ExternalSessionPage, HarnessConnectionHealth, HarnessElicitationDecision,
-    HarnessElicitationRequest, HarnessLaunchSpec, HarnessPermissionDecision,
-    HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
-    HarnessStreamEvent, OpenedHarnessSession,
+    ExternalSessionPage, HarnessAvailabilityError, HarnessConnectionHealth,
+    HarnessElicitationDecision, HarnessElicitationRequest, HarnessLaunchSpec,
+    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest, HarnessPort,
+    HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 
@@ -147,6 +147,20 @@ impl ProbeHarnessPort {
 }
 
 impl HarnessPort for ProbeHarnessPort {
+    fn check_session_create_availability<'a>(
+        &'a self,
+        harness_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), HarnessAvailabilityError>> {
+        let is_unsupported = harness_id == PROBE_UNSUPPORTED_HARNESS_ID;
+        Box::pin(async move {
+            if is_unsupported {
+                Err(HarnessAvailabilityError::Unsupported)
+            } else {
+                Ok(())
+            }
+        })
+    }
+
     fn connection_health(
         &self,
         _connection_id: &str,

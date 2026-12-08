@@ -964,7 +964,7 @@
           "type": "object"
         },
         {
-          "description": "查询本机节点内置 Harness 配置与能力状态（仅本机管理/所有者授权可用）。",
+          "description": "查询节点内置 Harness 配置与能力状态（`LocalOwner`/`LocalAdmin` 返回完整路径，`RemoteClient` 返回脱敏 `{ harnessId, enabled, capabilities }`，`RemoteNotifier` 拒绝）。",
           "properties": {
             "action": {
               "const": "harness_config_list",
@@ -2852,7 +2852,7 @@
       "type": "object"
     },
     "HarnessRuntimeConfigItem": {
-      "description": "单个 Harness 的本地运行配置、探测路径与能力视图（用于本地节点运维面板）。",
+      "description": "单个 Harness 的运行配置、探测路径与能力视图（对 `RemoteClient` 自动脱敏隐匿本地物理路径）。",
       "properties": {
         "capabilities": {
           "$ref": "#/$defs/HarnessCapabilities",
@@ -2872,14 +2872,14 @@
           "description": "当前节点按静态选路暴露的实际驱动能力声明（向后兼容旧版样本）。"
         },
         "customProgram": {
-          "description": "管理员显式配置的自定义原生可执行路径。",
+          "description": "管理员显式配置的自定义原生可执行路径（对 `RemoteClient` 恒为 `None`）。",
           "type": [
             "string",
             "null"
           ]
         },
         "detectedProgram": {
-          "description": "自动探测（环境变量注册表或 `PATH`）到的原生可执行路径。",
+          "description": "自动探测（环境变量注册表或 `PATH`）到的原生可执行路径（对 `RemoteClient` 恒为 `None`）。",
           "type": [
             "string",
             "null"
