@@ -41,7 +41,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 `reviewer` 子会话 | `[Lens-Platform] [Lens-Contract] [Lens-Security]` 审阅 6 份规划产物、弱引用防环、`activity_epoch` 零 TOCTOU、单实例配置同步与写范围边界 | `verify-suite.mjs --change codex-shared-daemon-idle-sleep` 与 `npm run check:spec` 通过且无有效 `blocker`/`major` | passed | R1 直通（0 blocker, 0 major）：已核对 `codex_app_server_backend.rs`、`harness_adapter/mod.rs`、`runtime.rs`、`mux.rs` 与 `mock_codex_app_server.rs`，确认弱引用防环、`activity_epoch`+`enable()`/`borrow_and_update()` 防丢唤醒与零 TOCTOU 复核、`HostHarnessAdapter` 单实例同步、30 天上界钳制、写范围及 `ACP-055` 防假阳性均成立；`verify-suite.mjs` 与 `npm run check:spec` 均通过（exit 0）。minor 实施提示：`watch_active_idle_sleep` 对 `route_rx.changed()` 返回 `Err` 时需显式退出且可直接读取 `*route_rx.borrow_and_update()`；`ensure_idle_sleep_watcher` 须先检查运行时与取消/停机标志再置位 `idle_watcher_spawned` |
-| 集成交付门禁 | 独立 `reviewer` 子会话 | `[Lens-Platform] [Lens-Contract] [Lens-Security]` 核查集成 `commit SHA` diff、零越界修改、进程组休眠回收与并发防假阳性 | 全部有效高危问题达成两步收敛闭环 | pending | 待受测集成 `commit SHA` 交付 |
+| 集成交付门禁 | 独立 `reviewer` 子会话 | `[Lens-Platform] [Lens-Contract] [Lens-Security]` 核查集成 `commit SHA` diff、零越界修改、进程组休眠回收与并发防假阳性 | 全部有效高危问题达成两步收敛闭环 | passed | 绑定受测 SHA `1417d5ab129ec923c7fe269fbc77424f82121ec8`；R1 clean-pass（`0 blocker / 0 major / 0 minor`），实跑 `verify-suite`、`check:spec`、`workspace_dependency_rules`、`codex_app_server_backend` 单测与 `acp_055` 全绿 |
 
 ## Main E2E
 
@@ -68,4 +68,17 @@ mode: required
 
 ## Verification Results
 
-- 待 `WP1`–`WP3` 实施及独立验收完成后回填精简摘要与结果表。
+- 受测集成 `commit SHA`：`1417d5ab129ec923c7fe269fbc77424f82121ec8`（分支 `issue354_auriga`，基线 `b848c05b`）。
+- 关键不变量 Red Check 已在受测 SHA 前置完成验证（临时禁用 `ensure_idle_sleep_watcher` 后 `acp_055` 在 `[reset-phase-pid1]` 失败并立即还原通过）；独立 `tester` 原始运行日志存入被忽略目录 `testing/runs/codex-shared-daemon-idle-sleep/`。
+- 环境限制说明：当前独立 Git Worktree 下未安装 `clients/node_modules`，因此 `npm run check:rust` 中的前置 `npm run build:web`（`tsc`）及依赖前端构建产物的桌面全特性集未在此无 `node_modules` worktree 运行（本次变更 `clients/*` 零改动）；全工作区 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、工作区全部库/二进制/集成/文档测试及全部目标门禁均已实测通过。
+
+| 验收项 | 覆盖范围 / 测试入口 | 执行数量 | 退出码 | 结果 | 日志路径 |
+| --- | --- | --- | --- | --- | --- |
+| `PV1` | `verify-suite.mjs --change codex-shared-daemon-idle-sleep` & `npm run check:spec` | 4 change cases + 13 active + 48 archived + 12 suites (288 cases, 236/236 scenarios) | `0` | `passed` | `testing/runs/codex-shared-daemon-idle-sleep/pv1-spec.log` |
+| `PV2`（单测/依赖） | `codex_app_server_backend` / `harness_adapter` / `workspace_dependency_rules` | 9 passed + 28 passed + 8 passed | `0` | `passed` | `testing/runs/codex-shared-daemon-idle-sleep/pv2-unit-deps.log` |
+| `PV3`（集成/Worktree） | `codex_app_server_interop` & `git_worktree_isolation` | interop 11 passed / 5 ignored（L6 实机不在本变更范围）；worktree 2 passed | `0` | `passed` | `testing/runs/codex-shared-daemon-idle-sleep/pv3-interop.log`, `testing/runs/codex-shared-daemon-idle-sleep/pv3-worktree.log` |
+| `PV4`（格式/Clippy） | `cargo fmt --all --check` & `cargo clippy --workspace --all-targets --locked -- -D warnings` | 全工作区全部 targets | `0` | `passed` | `testing/runs/codex-shared-daemon-idle-sleep/pv4-lint.log` |
+| `ACP-050` | `acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_crosstalk` | 1/1 | `0` | `passed` | `testing/runs/codex-shared-daemon-idle-sleep/pv3-interop.log` |
+| `ACP-051` | `acp_051_worktree_unsubscribe_and_delete_while_shared_daemon_alive` | 1/1 | `0` | `passed` | `testing/runs/codex-shared-daemon-idle-sleep/pv3-interop.log` |
+| `ACP-052` | `acp_052_draining_swap_idle_crash_silent_resume_and_shutdown_zero_processes` | 1/1 | `0` | `passed` | `testing/runs/codex-shared-daemon-idle-sleep/pv3-interop.log` |
+| `ACP-055` | `acp_055_shared_daemon_idle_sleep_reset_transparent_resume_and_race_safety` + 4 项单测 | 1/1 集成 + 4/4 单测 | `0` | `passed` | `testing/runs/codex-shared-daemon-idle-sleep/pv3-interop.log`, `testing/runs/codex-shared-daemon-idle-sleep/pv2-unit-deps.log` |

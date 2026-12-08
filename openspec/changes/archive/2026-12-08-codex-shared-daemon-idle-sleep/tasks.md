@@ -7,7 +7,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP3 固定受测集成 `commit SHA`，委派不继承开发对话的独立 `tester`（执行 `tests.md` 全部必需用例与全工作区检查，日志写入 `testing/runs/codex-shared-daemon-idle-sleep/`）与独立 `reviewer`（按绑定 `[Lens-*]` 执行两步收敛交付检视），回填 `plan.md` `Verification Results` 与 `Code Review` 为 `passed`；完成判据：全部必需用例通过、零有效高危遗留。
+- [x] 2.1 WP3 固定受测集成 `commit SHA`，委派不继承开发对话的独立 `tester`（执行 `tests.md` 全部必需用例与全工作区检查，日志写入 `testing/runs/codex-shared-daemon-idle-sleep/`）与独立 `reviewer`（按绑定 `[Lens-*]` 执行两步收敛交付检视），回填 `plan.md` `Verification Results` 与 `Code Review` 为 `passed`；完成判据：全部必需用例通过、零有效高危遗留。
 
 ## Workflow follow-up
 
