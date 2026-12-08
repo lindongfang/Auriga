@@ -11,6 +11,7 @@ import { For, Show, createMemo, createSignal } from "solid-js";
 import type {
   ExternalNativeSessionSummary,
   ExternalSessionsListResult,
+  HarnessRuntimeConfigItem,
   SessionSummary,
   SessionTimelineState,
 } from "@auriga/contract-client";
@@ -35,7 +36,9 @@ import {
   buildSidebarTreeModel,
   createClosedDirectoryExternalState,
   formatCanonicalHarnessName,
+  formatSidebarFooterSummary,
   makeDirectoryKey,
+  shouldRenderSidebarNodeGroup,
   type DirectoryExternalBrowserState,
 } from "./sidebar-model.js";
 
@@ -50,6 +53,9 @@ export interface WorkbenchSidebarProps {
   readonly nodeScope: SidebarNodeScope;
   readonly probingNodeIds?: ReadonlySet<string> | undefined;
   readonly enabledDriverCount?: number | undefined;
+  readonly harnessConfigsByNode?:
+    | Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>>
+    | undefined;
   readonly adoptedNativeIds?: ReadonlySet<string> | undefined;
   readonly onSelectNodeScope: (scope: SidebarNodeScope) => void;
   readonly onSelectStatusFilter: (filter: SidebarStatusFilter) => void;
@@ -242,23 +248,19 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
 
   const activeFooterNode = createMemo<WorkbenchNodeEntry | null>(() => {
     const preferred =
-      props.nodesById[props.activeNodeId] ??
       (props.nodeScope !== "all" ? props.nodesById[props.nodeScope] : undefined) ??
+      props.nodesById[props.activeNodeId] ??
       (props.nodeOrder[0] ? props.nodesById[props.nodeOrder[0]] : undefined);
     return preferred ?? null;
   });
 
-  const footerDriverSummary = createMemo(() => {
-    if (props.enabledDriverCount !== undefined) {
-      return `${props.enabledDriverCount} 驱动`;
-    }
-    const node = activeFooterNode();
-    if (!node) {
-      return "0 驱动";
-    }
-    const distinctHarnesses = new Set(node.sessions.map((s) => s.harnessId));
-    return `${Math.max(distinctHarnesses.size, node.connected ? 3 : 0)} 驱动`;
-  });
+  const footerDriverSummary = createMemo(() =>
+    formatSidebarFooterSummary({
+      node: activeFooterNode(),
+      harnessConfigsByNode: props.harnessConfigsByNode,
+      fallbackEnabledDriverCount: props.enabledDriverCount,
+    }),
+  );
 
   const contextMenuCanWrite = createMemo(() => {
     const target = contextMenuTarget();
@@ -335,7 +337,9 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
           }
         >
           <Show
-            when={treeModel().nodes.some((n) => n.directories.length > 0 || !n.connected)}
+            when={treeModel().nodes.some((n) =>
+              shouldRenderSidebarNodeGroup(n, props.statusFilter, searchQuery()),
+            )}
             fallback={
               <div class="aw-sidebar-empty" data-testid="sidebar-empty-filtered">
                 {props.statusFilter === "archived"
@@ -350,7 +354,7 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                   props.probingNodeIds?.has(nodeGroup.nodeId) === true;
                 const canWriteNode = () => canWriteSessions(nodeGroup.grantedScope);
                 const visibleNodeWhenEmpty = () =>
-                  nodeGroup.directories.length > 0 || !nodeGroup.connected;
+                  shouldRenderSidebarNodeGroup(nodeGroup, props.statusFilter, searchQuery());
 
                 return (
                   <Show when={visibleNodeWhenEmpty()}>
@@ -440,7 +444,9 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                               >
                                 <span>
                                   {nodeGroup.connected
-                                    ? "该节点当前筛选下暂无会话"
+                                    ? canWriteNode()
+                                      ? "暂无会话，点击右上角在此节点新建"
+                                      : "暂无会话（当前节点仅只读）"
                                     : "节点离线中，可点击右侧重连恢复同步"}
                                 </span>
                               </div>
@@ -766,7 +772,6 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
       <SessionContextMenu
         target={contextMenuTarget()}
         canWrite={contextMenuCanWrite()}
-        isExternalPreviewLocked={props.externalPreviewThread !== null}
         onClose={() => setContextMenuTarget(null)}
         onRename={(nid, sess) => props.onRequestRenameSession(nid, sess)}
         onFork={(nid, sess) => props.onRequestForkSession(nid, sess)}

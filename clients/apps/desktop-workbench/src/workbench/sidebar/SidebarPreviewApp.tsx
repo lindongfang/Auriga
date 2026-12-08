@@ -577,8 +577,7 @@ export function SidebarPreviewApp() {
           }
           onRequestForkSession={(nid, sess) => {
             if (store.state.externalPreviewThread) {
-              setActionMessage("请先登记并接管外部只读预览会话后再 Fork");
-              return;
+              store.clearExternalPreviewThread();
             }
             setForkTarget({ nodeId: nid, session: sess });
           }}

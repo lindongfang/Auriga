@@ -53,6 +53,40 @@ export function collectWorkspacePresetsForNode(
   return chips;
 }
 
+export interface ResolveWorkspacePathOnNodeSwitchInput {
+  readonly currentPath: string;
+  readonly previousNodePresets: readonly WorkspacePresetChip[];
+  readonly previousNodeInitialPath?: string | null | undefined;
+  readonly nextNodePresets: readonly WorkspacePresetChip[];
+}
+
+/**
+ * 新建会话弹窗切换目标运行节点时决定工作区路径：
+ * - 若当前路径为空、命中旧节点预设/目录或等于旧节点初始带入路径，自动切换为目标节点首条预设/近期路径或清空；
+ * - 若为用户手动输入的非旧节点专属自定义路径，则保留不误清空。
+ */
+export function resolveWorkspacePathOnNodeSwitch(
+  input: ResolveWorkspacePathOnNodeSwitchInput,
+): string {
+  const trimmed = input.currentPath.trim();
+  const nextDefault = input.nextNodePresets[0]?.path ?? "";
+  if (!trimmed) {
+    return nextDefault;
+  }
+  const currentKey = normalizeDirectoryPath(trimmed);
+  const matchesPrevPreset = input.previousNodePresets.some(
+    (chip) => normalizeDirectoryPath(chip.path) === currentKey,
+  );
+  const prevInit = input.previousNodeInitialPath?.trim();
+  const matchesPrevInitial = Boolean(
+    prevInit && normalizeDirectoryPath(prevInit) === currentKey,
+  );
+  if (matchesPrevPreset || matchesPrevInitial) {
+    return nextDefault;
+  }
+  return input.currentPath;
+}
+
 /** 按目标节点解析出的可用 Harness 驱动条目及其能力声明。 */
 export interface ResolvedNodeHarnessOption {
   readonly harnessId: string;

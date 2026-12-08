@@ -261,7 +261,7 @@ export function SidebarHeader(props: SidebarHeaderProps) {
             }
           }}
         >
-          <Icon name="search" size={14} />
+          <Icon name="filter" size={14} />
         </button>
 
         <button
@@ -294,7 +294,7 @@ export function SidebarHeader(props: SidebarHeaderProps) {
       <Show when={isSearchVisible()}>
         <div class="aw-sidebar-search-wrap" data-testid="sidebar-search-wrap">
           <span class="aw-sidebar-search-icon">
-            <Icon name="filter" size={13} />
+            <Icon name="search" size={13} />
           </span>
           <input
             ref={(el) => {

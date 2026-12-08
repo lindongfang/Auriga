@@ -104,7 +104,14 @@ import {
   type ForkSessionSubmitPayload,
   type NewSessionSubmitParams,
 } from "./modals/index.js";
-import { loadWorkspacePresets, type WorkspacePreset } from "./ops-helpers.js";
+import {
+  loadNodeRecentWorkspaces,
+  loadWorkspacePresets,
+  recordNodeRecentWorkspace,
+  saveNodeRecentWorkspaces,
+  type NodeRecentWorkspacesMap,
+  type WorkspacePreset,
+} from "./ops-helpers.js";
 import { formatDisconnectCategoryLabel, formatSpkiGrouped } from "./pairing-helpers.js";
 import {
   MAX_EPHEMERAL_BLOB_BYTES,
@@ -266,6 +273,8 @@ export function DesktopWorkbenchApp() {
     typeof window !== "undefined" ? window.innerWidth >= 1140 : true,
   );
   const [presets] = createSignal<readonly WorkspacePreset[]>(loadWorkspacePresets(storagePort));
+  const [recentWorkspacesByNode, setRecentWorkspacesByNode] =
+    createSignal<NodeRecentWorkspacesMap>(loadNodeRecentWorkspaces(storagePort));
 
   createEffect(() => {
     if (typeof document !== "undefined") {
@@ -513,10 +522,15 @@ export function DesktopWorkbenchApp() {
   );
 
   const configuredPresetsByNode = createMemo<Readonly<Record<string, readonly string[]>>>(() => {
-    const list = presets().map((p) => p.workspacePath);
+    const localPresetPaths = presets().map((p) => p.workspacePath);
+    const recentByNode = recentWorkspacesByNode();
+    const localId = store.state.localNodeId;
     const result: Record<string, readonly string[]> = {};
     for (const nid of store.state.nodeOrder) {
-      result[nid] = list;
+      const entry = store.state.nodesById[nid];
+      const isLocal = entry ? entry.kind === "local" : nid === localId;
+      const nodeRecent = recentByNode[nid] ?? [];
+      result[nid] = isLocal ? [...nodeRecent, ...localPresetPaths] : nodeRecent;
     }
     return result;
   });
@@ -1452,6 +1466,13 @@ export function DesktopWorkbenchApp() {
         baseBranch: params.baseBranch,
         newBranch: params.newBranch,
       });
+      const nextRecent = recordNodeRecentWorkspace(
+        recentWorkspacesByNode(),
+        params.nodeId,
+        params.workspacePath,
+      );
+      setRecentWorkspacesByNode(nextRecent);
+      saveNodeRecentWorkspaces(storagePort, nextRecent);
       await refreshSessionsForNode(params.nodeId, store.state.includeArchived);
       setNewModalState({ open: false, initialNodeId: null, initialDir: null });
       clearInspectorAndModalsOnSessionSwitch();
@@ -2732,7 +2753,7 @@ export function DesktopWorkbenchApp() {
           statusFilter={store.state.sidebarStatusFilter}
           nodeScope={store.state.sidebarNodeScope}
           probingNodeIds={probingNodeIds()}
-          enabledDriverCount={enabledHarnesses().length}
+          harnessConfigsByNode={harnessConfigsByNode()}
           adoptedNativeIds={adoptedNativeIds()}
           onSelectNodeScope={(scope) => {
             if (scope !== store.state.sidebarNodeScope) {
@@ -2750,7 +2771,13 @@ export function DesktopWorkbenchApp() {
             })
           }
           onRequestRenameSession={(nid, session) => setRenameTarget({ nodeId: nid, session })}
-          onRequestForkSession={(nid, session) => setForkTarget({ nodeId: nid, session })}
+          onRequestForkSession={(nid, session) => {
+            if (store.state.externalPreviewThread !== null) {
+              externalPreviewSeq += 1;
+              store.clearExternalPreviewThread();
+            }
+            setForkTarget({ nodeId: nid, session });
+          }}
           onRequestArchiveSession={(nid, session) =>
             setArchiveTarget({ mode: "archive", nodeId: nid, session })
           }
