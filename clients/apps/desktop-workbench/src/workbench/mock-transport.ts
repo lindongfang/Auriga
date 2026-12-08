@@ -907,8 +907,26 @@ export function createMockWorkbenchTransport(
       "ext-nat-page2",
       [
         {
+          kind: "user_prompt",
+          text: "请核查 `src/workbench/layout/WorkbenchShell.tsx` 的窄视口样式溢出风险。",
+          isComplete: true,
+          subagentSessionId: null,
+        },
+        {
+          kind: "reasoning_block",
+          text: "- 检查 Flex 子容器是否均声明 `min-width: 0`\n- 核对滚动区高度约束与横幅换行策略",
+          isComplete: true,
+          subagentSessionId: null,
+        },
+        {
+          kind: "tool_call",
+          text: "$ rg -n \"scroll-region\" clients/apps/desktop-workbench/src\n12: class=\"ext-preview-viewport scroll-region\"\n44: class=\"conv-scroll-viewport scroll-region\"\n68: class=\"ext-preview-code-output scroll-region\"\nline-4\nline-5\nline-6\nline-7\nline-8\nline-9\nline-10\nline-11\nline-12\nline-13\nline-14\nline-15",
+          isComplete: true,
+          subagentSessionId: null,
+        },
+        {
           kind: "assistant_message",
-          text: "第 2 页只读外部预览内容（零落库）。",
+          text: "## 排查结论\n\n- 第 2 页只读外部预览内容（零落库）。\n- 已复用受控块级渲染器输出结构化段落与代码块。\n\n```ts\nexport const previewReady = true;\n```",
           isComplete: true,
           subagentSessionId: null,
         },

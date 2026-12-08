@@ -445,6 +445,21 @@
   background: var(--bg-surface-hover);
 }
 
+.insp-subagent-card.is-selected {
+  border-color: var(--accent-border);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.insp-subagent-driver-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-left: 13px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  min-width: 0;
+}
+
 .insp-subagent-top {
   display: flex;
   align-items: center;
@@ -498,6 +513,11 @@
 .insp-status-pill.is-failed {
   background: var(--rose-soft);
   color: var(--rose);
+}
+
+.insp-status-pill.is-cancelled {
+  background: var(--bg-chrome);
+  color: var(--text-muted);
 }
 
 .insp-driver-badge {

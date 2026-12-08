@@ -61,6 +61,13 @@ export interface IconDefinition {
 
 /** 工作台全量受控线性单色 SVG 图标与专属驱动标识库。 */
 export const ICON_DEFINITIONS = {
+  "arrow-up-right": {
+    viewBox: "0 0 24 24",
+    primitives: [
+      { kind: "path", d: "M7 7h10v10" },
+      { kind: "path", d: "M7 17 17 7" },
+    ],
+  },
   // 品牌与驱动专属单色标识
   "auriga-brand": {
     viewBox: "0 0 24 24",

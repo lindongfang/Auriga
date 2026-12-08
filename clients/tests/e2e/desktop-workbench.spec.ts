@@ -323,9 +323,29 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId(`dir-external-more-${aurigaDirKey}`).click();
     await expect(page.getByTestId("dir-external-item-ext-nat-page2")).toBeVisible();
 
-    // 路径 A：点击第 2 页未登记外部会话 -> 右栏隐藏 -> 无草稿直接点击「登记并接管」(text: null)
+    // 路径 A：点击第 2 页未登记外部会话 -> 顶栏上下文 + 青色只读横幅 + 结构化 Markdown 与封顶工具输出 -> 右栏隐藏 -> 底部无草稿「登记并接管」(text: null)
     await page.getByTestId("dir-external-item-ext-nat-page2").click();
     await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
+    await expect(page.getByTestId("external-preview-header")).toBeVisible();
+    await expect(page.getByTestId("external-preview-node-pill")).toBeVisible();
+    await expect(page.getByTestId("external-preview-title")).toContainText("第二页外部原生历史会话");
+    await expect(page.getByTestId("external-preview-workspace")).toContainText("D:/Workspace/Auriga");
+    await expect(page.getByTestId("external-preview-banner")).toBeVisible();
+    await expect(page.getByTestId("external-preview-truncated-notice")).toBeVisible();
+    await expect(page.getByTestId("external-preview-register-btn")).toBeVisible();
+    await expect(page.getByTestId("external-preview-badge-0")).toHaveText("用户提问");
+    await expect(page.getByTestId("external-preview-badge-1")).toHaveText("思考过程");
+    await expect(page.getByTestId("external-preview-badge-2")).toHaveText("工具调用");
+    await expect(page.getByTestId("external-preview-badge-3")).toHaveText("助手回复");
+    await expect(page.getByTestId("external-preview-list")).not.toContainText(
+      /user_prompt|assistant_message|reasoning_block|tool_call/,
+    );
+    await expect(page.getByTestId("external-preview-item-3").locator("h2.tl-md-h2")).toHaveText(
+      "排查结论",
+    );
+    await expect(page.getByTestId("external-preview-item-3").locator("ul.tl-md-list")).toBeVisible();
+    await expect(page.getByTestId("external-preview-item-3").locator(".tl-code-card")).toBeVisible();
+    await expect(page.getByTestId("external-preview-code-2")).toBeVisible();
     await expect(page.getByTestId("aw-right-panel")).toHaveCount(0);
     await expect(page.getByTestId("composer-register-external-btn")).toBeVisible();
     await page.getByTestId("composer-register-external-btn").click();
@@ -349,6 +369,9 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("external-preview-list")).toContainText(
       "<script>window.__aurigaXss=11</script>",
     );
+    expect(
+      await page.getByTestId("external-preview-list").locator('a[href^="javascript:"]').count(),
+    ).toBe(0);
     expect(
       await page.evaluate(
         () => (window as unknown as { __aurigaXss?: unknown }).__aurigaXss === undefined,
@@ -822,18 +845,40 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("code-modal-close-btn").click();
     await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
 
-    // 4.3 子 Agent 面板 -> SubagentWorkbenchModal -> 关联文件跳转 CodeReviewModal -> Esc 原路往返 + 琥珀色待介入脉冲 + 右栏收起按钮
-    await page.getByTestId("inspector-tab-subagents").click();
-    await expect(page.getByTestId("inspector-subagent-card-sub-sec-1")).toBeVisible();
-    await page.getByTestId("inspector-subagent-card-sub-sec-1").click();
-    await expect(page.getByTestId("subagent-workbench-modal")).toBeVisible();
+    // 4.3 主时间线子 Agent 卡片点击直达 SubagentWorkbenchModal + 中文状态胶囊 + Esc 原路往返 + PendingAttentionBar 定位裁决 + 右栏收起按钮
+    const timelineSubCard = page.getByTestId("subagent-card-sub-sec-1");
+    await expect(timelineSubCard).toBeVisible();
+    await expect(timelineSubCard).not.toContainText("状态:");
+    await expect(page.getByTestId("subagent-status-pill-sub-sec-1")).toHaveText(
+      /待介入|运行中/,
+    );
+    await expect(page.getByTestId("subagent-open-hint-sub-sec-1")).toContainText(
+      "查看执行轨迹",
+    );
 
+    // 点击主时间线卡片直接唤起独立双栏工作台弹窗（不在主对话流内原地展开）
+    await page.getByTestId("subagent-toggle-sub-sec-1").click();
+    await expect(page.getByTestId("subagent-body-sub-sec-1")).toHaveCount(0);
+    await expect(page.getByTestId("subagent-workbench-modal")).toBeVisible();
+    await expect(page.getByTestId("subagent-modal-timeline-sub-sec-1")).toBeVisible();
+    await expect(page.getByTestId("subagent-modal-pick-driver-sub-sec-1")).toContainText(
+      "Codex ·",
+    );
+
+    // 弹窗跳代码窗 -> Esc 原路退回子 Agent 弹窗 -> Esc 关闭弹窗
     await page.getByTestId("subagent-modal-linked-file-src/app.ts").click();
     await expect(page.getByTestId("code-review-modal")).toBeVisible();
     await expect(page.getByTestId("subagent-workbench-modal")).toHaveCount(0);
-
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
+    await expect(page.getByTestId("subagent-workbench-modal")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("subagent-workbench-modal")).toHaveCount(0);
+
+    // 右侧子 Agent 面板卡片同样可打开弹窗
+    await page.getByTestId("inspector-tab-subagents").click();
+    await expect(page.getByTestId("inspector-subagent-card-sub-sec-1")).toBeVisible();
+    await page.getByTestId("inspector-subagent-card-sub-sec-1").click();
     await expect(page.getByTestId("subagent-workbench-modal")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("subagent-workbench-modal")).toHaveCount(0);
@@ -848,6 +893,32 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("inspector-panel")).toHaveCount(0);
     await page.getByTestId("aw-toggle-right-btn").click();
     await expect(page.getByTestId("inspector-panel")).toBeVisible();
+
+    // PendingAttentionBar 定位子 Agent 待审批门禁并直接在 SubagentWorkbenchModal 内完成裁决
+    const attentionBar = page.getByTestId("pending-attention-bar");
+    await expect(attentionBar).toBeVisible();
+    let locatedSubApproval = false;
+    for (let step = 0; step < 6; step += 1) {
+      const lbl = await page.getByTestId("pending-attention-label").textContent();
+      if (lbl?.includes("inspect_config")) {
+        locatedSubApproval = true;
+        break;
+      }
+      await page.getByTestId("pending-attention-next").click();
+    }
+    expect(locatedSubApproval).toBe(true);
+    await page.getByTestId("pending-attention-locate").click();
+    await expect(page.getByTestId("subagent-workbench-modal")).toBeVisible();
+    const subApprovalCard = page
+      .getByTestId("subagent-workbench-modal")
+      .getByTestId("approval-card-appr-sub-2");
+    await expect(subApprovalCard).toBeVisible();
+    await subApprovalCard.getByTestId("approval-option-appr-sub-2-approve_read").click();
+    await expect(
+      subApprovalCard.getByTestId("approval-status-appr-sub-2"),
+    ).toContainText("已裁决");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("subagent-workbench-modal")).toHaveCount(0);
 
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();
@@ -1342,14 +1413,79 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     guards.assertZeroErrors();
   });
 
-  test("Scenario 9 (Issue #362): 多节点在线空节点展示、底栏诚实驱动摘要、切节点路径隔离、图标对齐与外部预览下常规右键 Fork", async ({
+  test("Scenario 9 (Issue #367): 外部预览顶部青色横幅一键登记接管、远程客户端视角及 390×600 窄视口零溢出", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/");
+
+    const aurigaDirKey = "auriga-preview::D:/Workspace/Auriga";
+    await page.getByTestId(`dir-load-external-${aurigaDirKey}`).click();
+    await expect(page.getByTestId(`dir-external-more-${aurigaDirKey}`)).toBeVisible();
+    await page.getByTestId(`dir-external-more-${aurigaDirKey}`).click();
+    await expect(page.getByTestId("dir-external-item-ext-nat-page2")).toBeVisible();
+
+    await page.getByTestId("dir-external-item-ext-nat-page2").click();
+    await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
+    await expect(page.getByTestId("external-preview-header").locator("svg")).toHaveCount(4);
+
+    // 验证工具代码块具备高度封顶样式（<= 220px）
+    const toolCodeMaxHeight = await page
+      .getByTestId("external-preview-code-2")
+      .evaluate((el) => getComputedStyle(el).maxHeight);
+    expect(toolCodeMaxHeight).toBe("220px");
+
+    // 切换为 390×600 窄视口核实外部预览顶栏、青色横幅与 Markdown 卡片零溢出
+    await page.setViewportSize({ width: 390, height: 600 });
+    await expect(page.getByTestId("aw-left-sidebar")).toHaveCount(0);
+    await expect(page.getByTestId("external-preview-banner")).toBeVisible();
+    await assertShellBoundsAndInvariants(page);
+
+    // 切回标准视口，直接点击顶部青色横幅「登记并接管」一键登记并切入正式受管会话
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByTestId("external-preview-register-btn").click();
+    await expect(page.getByTestId("conversation-canvas")).toBeVisible();
+    await expect(page.getByTestId("external-preview-canvas")).toHaveCount(0);
+    await expect(page.getByTestId("inspector-panel")).toBeVisible();
+
+    const adoptCall = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return [...calls].reverse().find((c) => c.action === "external_session_prompt") ?? null;
+    });
+    expect((adoptCall?.payload as { text?: unknown } | undefined)?.text).toBeNull();
+
+    // 重新展开外部列表点击未登记会话，验证顶部青色横幅「返回常规会话」按钮可退出预览态
+    await page.getByTestId(`dir-load-external-${aurigaDirKey}`).click();
+    await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
+    await page.getByTestId("dir-external-item-ext-nat-xss").click();
+    await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
+    await page.getByTestId("leave-external-preview-btn").click();
+    await expect(page.getByTestId("external-preview-canvas")).toHaveCount(0);
+    await expect(page.getByTestId("conversation-canvas")).toBeVisible();
+
+    // 在 remote_client 授权视角下验证外部预览顶栏上下文、青色只读横幅与一键「登记并接管」可用
+    await page.goto("/?scope=remote_client");
+    await page.getByTestId(`dir-load-external-${aurigaDirKey}`).click();
+    await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
+    await page.getByTestId("dir-external-item-ext-nat-xss").click();
+    await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
+    await expect(page.getByTestId("external-preview-workspace")).toContainText("D:/Workspace/Auriga");
+    await expect(page.getByTestId("external-preview-register-btn")).toBeEnabled();
+
+    await assertShellBoundsAndInvariants(page);
+    guards.assertZeroErrors();
+  });
+
+  test("Scenario 10 (Issue #362): 多节点在线空节点展示、底栏诚实驱动摘要、切节点路径隔离、图标对齐与外部预览下常规右键 Fork", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
     await installMockBlobRoutes(page);
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // 9.1 在线 0 会话远程节点常驻展示与节点行新建预选 + 图标语义对齐
+    // 10.1 在线 0 会话远程节点常驻展示与节点行新建预选 + 图标语义对齐
     await page.goto("/?multinode=1&remoteEmptySessions=1");
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
     await expect(page.getByTestId("sidebar-node-empty-remote-gpu-1")).toContainText(
@@ -1369,7 +1505,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("new-session-node-remote-gpu-1")).toHaveClass(/is-active/);
     await expect(page.getByTestId("new-session-dir-input")).toHaveValue("");
 
-    // 9.2 本机与远程节点来回切换：路径隔离清理 + 远程新建记忆按 nodeId 隔离
+    // 10.2 本机与远程节点来回切换：路径隔离清理 + 远程新建记忆按 nodeId 隔离
     await page.getByTestId("new-session-node-auriga-preview").click();
     const localPresetPath = await page.getByTestId("new-session-dir-input").inputValue();
     expect(localPresetPath.length).toBeGreaterThan(0);
@@ -1395,7 +1531,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("new-session-dir-input")).toHaveValue("/srv/remote-recent");
     await page.getByTestId("new-session-cancel").click();
 
-    // 9.3 底栏节点驱动摘要按当前目标节点诚实展示：已知显示 N 驱动，未知绝不借用本机驱动数
+    // 10.3 底栏节点驱动摘要按当前目标节点诚实展示：已知显示 N 驱动，未知绝不借用本机驱动数
     await page.goto("/?multinode=1");
     await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("3 驱动");
     await page.getByTestId("sidebar-session-select-sess-gpu-1").click();
@@ -1408,7 +1544,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("sidebar-footer-node")).toHaveText("GPU 算力节点");
     await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("在线 · 1 会话");
 
-    // 9.4 外部只读预览期间右键/三点菜单操作左栏常规会话仍可直接 Fork 并退出预览
+    // 10.4 外部只读预览期间右键/三点菜单操作左栏常规会话仍可直接 Fork 并退出预览
     const firstDirToggle = page
       .locator('[data-testid="sidebar-node-auriga-preview"] [data-testid^="sidebar-dir-toggle-"]')
       .first();
