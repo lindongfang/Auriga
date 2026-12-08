@@ -312,3 +312,11 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^grand-elicit-1$''']
 paths = ['''^clients/tests/unit/contract-client-timeline-recovery\.test\.ts$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；Issue #355 联动回归测试 issue_355_integrated_session_create_flow_across_dir_browse_codex_permission_and_errors 使用的假 Codex config.toml 诱饵密钥占位串，2026-12-08 核对，来源 4bcffa02；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^sk-decoy-toml-355-must-never-leak$''']
+paths = ['''^crates/host/tests/driver_model_permission_switch\.rs$''']
