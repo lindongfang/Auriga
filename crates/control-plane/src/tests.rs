@@ -2676,6 +2676,7 @@ mod runtime_tests {
                         enabled: true,
                         custom_program: Some("C:/secret/host/codex.exe".to_owned()),
                         detected_program: Some("/usr/local/bin/codex".to_owned()),
+                        default_permission_mode: Some("supervised".to_owned()),
                         capabilities: HarnessCapabilities {
                             driver_track: DriverTrackWire::Native,
                             supports_effort: true,
@@ -2702,6 +2703,7 @@ mod runtime_tests {
                         enabled: false,
                         custom_program: None,
                         detected_program: Some("/usr/local/bin/agy".to_owned()),
+                        default_permission_mode: None,
                         capabilities: HarnessCapabilities::default(),
                     },
                 ]
@@ -2788,6 +2790,7 @@ mod runtime_tests {
                 item.harness_id = params.harness_id;
                 item.enabled = params.enabled;
                 item.custom_program = params.custom_program;
+                item.default_permission_mode = params.default_permission_mode;
                 Box::pin(async move { Ok(item) })
             }
         }
@@ -2896,6 +2899,10 @@ mod runtime_tests {
         for (redacted, full) in remote_res.harnesses.iter().zip(expected_full.iter()) {
             assert_eq!(redacted.harness_id, full.harness_id);
             assert_eq!(redacted.enabled, full.enabled);
+            assert_eq!(
+                redacted.default_permission_mode,
+                full.default_permission_mode
+            );
             assert_eq!(redacted.capabilities, full.capabilities);
             assert_eq!(redacted.custom_program, None);
             assert_eq!(redacted.detected_program, None);
@@ -2929,6 +2936,7 @@ mod runtime_tests {
             harness_id: "agy".to_owned(),
             enabled: true,
             custom_program: None,
+            default_permission_mode: None,
         });
         for (tag, grant) in [("rem", &remote_grant), ("not", &notifier_grant)] {
             let out = app

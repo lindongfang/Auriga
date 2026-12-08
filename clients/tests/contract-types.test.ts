@@ -337,8 +337,12 @@ export async function verifyStrongCommandAndWatchTypes(
       harnessId: "agy",
       enabled: true,
       customProgram: "/opt/google/agy",
+      defaultPermissionMode: "ask",
     },
   );
+  const firstUpdatedDefaultPerm: string | null | undefined =
+    harnessUpdated.defaultPermissionMode;
+  void firstUpdatedDefaultPerm;
   const docHarnesses: ReadonlyArray<HarnessDoctorEntry> = doctorSummary.harnesses;
   const firstDocBinaryPath: string | null | undefined = docHarnesses[0]?.binaryPath;
   const firstRuntimeDetected: string | null | undefined = harnessUpdated.detectedProgram;

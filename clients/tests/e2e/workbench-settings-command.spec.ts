@@ -359,7 +359,7 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     await expect(page.locator('[data-testid^="harness-inline-circuit-"]')).toHaveCount(0);
     await expect(page.locator('[data-testid^="harness-inline-reset-"]')).toHaveCount(0);
 
-    // 切换驱动开关并确认 harness_config_update 仅携带 { harnessId, enabled, customProgram }
+    // 切换驱动开关并确认 harness_config_update 携带 { harnessId, enabled, customProgram, defaultPermissionMode }
     await page.getByTestId("harness-toggle-pi").click();
     await expect
       .poll(() =>
@@ -378,7 +378,14 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
       harnessId: "pi",
       enabled: false,
       customProgram: null,
+      defaultPermissionMode: null,
     });
+
+    // 无权限模式枚举的 pi 驱动不展示默认权限模式配置区块
+    await page.getByTestId("harness-expand-pi").click();
+    await expect(page.getByTestId("harness-config-panel-pi")).toBeVisible();
+    await expect(page.getByTestId("harness-permission-section-pi")).toHaveCount(0);
+    await page.getByTestId("harness-expand-codex").click();
 
     // 3. 未检测驱动展示只读安装命令复制框（点击写入剪贴板且按钮态切换）
     await expect(page.getByTestId("harness-install-guide-pi")).toBeVisible();
@@ -420,6 +427,22 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     await codexInput.fill("");
     await expect(page.getByTestId("harness-save-program-codex")).toBeEnabled();
     await page.getByTestId("harness-save-program-codex").click();
+
+    // 为 codex 独立选择并保存默认权限模式，切换启停开关不覆盖已保存的默认权限模式
+    await expect(page.getByTestId("harness-permission-section-codex")).toBeVisible();
+    await page.getByTestId("harness-permission-option-codex-read-only").click();
+    await page.getByTestId("harness-save-program-codex").click();
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("只读探索");
+
+    await page.getByTestId("harness-toggle-codex").click();
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("只读探索");
+    await page.getByTestId("harness-toggle-codex").click();
+
+    // PolicyTab 剥离全局 4 档权限预设，仅保留跨驱动通用会话策略（Worktree 开关）
+    await page.getByTestId("settings-nav-policy").click();
+    await expect(page.getByTestId("settings-tab-policy")).toBeVisible();
+    await expect(page.locator('[data-testid^="policy-preset-"]')).toHaveCount(0);
+    await expect(page.getByTestId("policy-default-worktree-toggle")).toBeVisible();
 
     const bannedCalls = await page.evaluate(() => {
       const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];

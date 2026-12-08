@@ -52,7 +52,6 @@ import {
   applyReadingWidthCssVariable,
   resolveSettingsCapabilities,
   type ChatDisplayDensity,
-  type DefaultPermissionPreset,
   type ReadingWidthPx,
   type SettingsTabId,
 } from "./settings-helpers.js";
@@ -70,7 +69,7 @@ const PREVIEW_CAPS: HarnessCapabilities = {
   models: ["gpt-5.4"],
   defaultModel: "gpt-5.4",
   permissionModes: [],
-  defaultPermissionMode: "supervised",
+  defaultPermissionMode: null,
 };
 
 const PREVIEW_SESSIONS: readonly CommandCenterSessionEntry[] = [
@@ -187,8 +186,6 @@ export function SettingsCenterPreview() {
   const [density, setDensity] = createSignal<ChatDisplayDensity>("all");
   const [readingWidth, setReadingWidth] =
     createSignal<ReadingWidthPx>(DEFAULT_READING_WIDTH_PX);
-  const [defaultPermission, setDefaultPermission] =
-    createSignal<DefaultPermissionPreset>("supervised");
   const [defaultWorktree, setDefaultWorktree] = createSignal(true);
 
   const [settingsOpen, setSettingsOpen] = createSignal(false);
@@ -561,6 +558,7 @@ export function SettingsCenterPreview() {
     readonly harnessId: string;
     readonly enabled: boolean;
     readonly customProgram: string | null;
+    readonly defaultPermissionMode: string | null;
   }) => {
     if (!activeTransport) return;
     setHarnessBusy(true);
@@ -569,6 +567,7 @@ export function SettingsCenterPreview() {
         harnessId: input.harnessId,
         enabled: input.enabled,
         customProgram: input.customProgram,
+        defaultPermissionMode: input.defaultPermissionMode,
       });
       setHarnesses((prev) =>
         prev.map((h) => (h.harnessId === updated.harnessId ? updated : h)),
@@ -745,8 +744,10 @@ export function SettingsCenterPreview() {
         <div>
           当前主题：<span class="aw-mono-code" data-testid="preview-theme-value">{theme()}</span> · 密度：
           <span class="aw-mono-code" data-testid="preview-density-value">{density()}</span> · 列宽：
-          <span class="aw-mono-code" data-testid="preview-width-value">{readingWidth()}px</span> · 默认权限：
-          <span class="aw-mono-code" data-testid="preview-permission-value">{defaultPermission()}</span>
+          <span class="aw-mono-code" data-testid="preview-width-value">{readingWidth()}px</span> · 默认 Worktree：
+          <span class="aw-mono-code" data-testid="preview-worktree-value">
+            {defaultWorktree() ? "on" : "off"}
+          </span>
         </div>
         <div>
           当前会话：<span class="aw-mono-code" data-testid="preview-active-session">{activeSessionId()}</span> · 侧栏筛选：
@@ -879,7 +880,6 @@ export function SettingsCenterPreview() {
             harnesses={displayHarnesses()}
             harnessBusy={harnessBusy()}
             focusHarnessId={focusHarnessId()}
-            defaultPermission={defaultPermission()}
             defaultWorktree={defaultWorktree()}
             theme={theme()}
             density={density()}
@@ -904,7 +904,6 @@ export function SettingsCenterPreview() {
             onDecidePairingRequest={handleDecidePairingRequest}
             onRevokeDevice={handleRevokeDevice}
             onUpdateHarnessConfig={handleUpdateHarnessConfig}
-            onChangeDefaultPermission={(preset) => setDefaultPermission(preset)}
             onToggleDefaultWorktree={(next) => setDefaultWorktree(next)}
             onChangeTheme={(next) => setTheme(next)}
             onChangeDensity={(next) => setDensity(next)}

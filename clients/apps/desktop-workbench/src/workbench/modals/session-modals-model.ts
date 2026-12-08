@@ -97,6 +97,25 @@ export function resolveCapabilitiesForNodeHarness(
 }
 
 /**
+ * 严格按目标 `nodeId` 隔离读取该节点指定 Harness 已配置的默认权限模式标识（严禁跨节点回退）。
+ */
+export function resolveConfiguredDefaultPermissionModeForNodeHarness(
+  nodeId: string,
+  harnessId: string,
+  harnessConfigsByNode?: Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>> | undefined,
+): string | null {
+  const normalizedId = harnessId.trim();
+  if (!nodeId || !normalizedId) {
+    return null;
+  }
+  const matchedCfg = harnessConfigsByNode?.[nodeId]?.find(
+    (item) => item.harnessId === normalizedId,
+  );
+  const configured = matchedCfg?.defaultPermissionMode?.trim();
+  return configured || null;
+}
+
+/**
  * 严格按目标 `nodeId` 隔离解析当前节点可用于新建会话的 Harness 驱动选项列表：
  * - 若 `harnessConfigsByNode?.[nodeId]` 存在非空权威配置，仅保留 `enabled === true` 的驱动并按规范顺序排列；
  * - 若过滤后为空，标记 `allDisabled: true` 且 `defaultHarnessId: null`；

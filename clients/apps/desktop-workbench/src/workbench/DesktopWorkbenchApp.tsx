@@ -117,7 +117,6 @@ import {
   resolveEffectiveSettingsScope,
   resolveSettingsCapabilities,
   savePersistedReadingWidth,
-  type DefaultPermissionPreset,
   type ReadingWidthPx,
   type SettingsEnvironmentNode,
   type SettingsTabId,
@@ -168,8 +167,6 @@ export function DesktopWorkbenchApp() {
   const [platform, setPlatform] = createSignal<DesktopPlatformTag>(detectBrowserDefaultPlatform());
   const [theme, setTheme] = createSignal<CanonicalThemeScheme>("obsidian");
   const [displayMode, setDisplayMode] = createSignal<ChatDisplayMode>("all");
-  const [defaultPermission, setDefaultPermission] =
-    createSignal<DefaultPermissionPreset>("supervised");
   const [defaultWorktree, setDefaultWorktree] = createSignal(true);
 
   const [inspectedItem, setInspectedItem] = createSignal<ProjectedTimelineItem | null>(null);
@@ -2041,6 +2038,7 @@ export function DesktopWorkbenchApp() {
     readonly harnessId: string;
     readonly enabled: boolean;
     readonly customProgram: string | null;
+    readonly defaultPermissionMode: string | null;
   }) => {
     const t = localTransport();
     if (!t || !canManage()) return;
@@ -2050,6 +2048,7 @@ export function DesktopWorkbenchApp() {
         harnessId: input.harnessId,
         enabled: input.enabled,
         customProgram: input.customProgram,
+        defaultPermissionMode: input.defaultPermissionMode,
       });
       const localId = store.state.localNodeId;
       if (localId) {
@@ -2720,7 +2719,6 @@ export function DesktopWorkbenchApp() {
             configuredPresetsByNode={configuredPresetsByNode()}
             harnessConfigsByNode={harnessConfigsByNode()}
             localNodeId={store.state.localNodeId}
-            defaultPermission={defaultPermission()}
             busy={sessionModalBusy()}
             onClose={() =>
               setNewModalState({ open: false, initialNodeId: null, initialDir: null })
@@ -2848,7 +2846,6 @@ export function DesktopWorkbenchApp() {
             harnesses={localHarnessConfigs()}
             harnessBusy={harnessBusy()}
             focusHarnessId={focusHarnessId()}
-            defaultPermission={defaultPermission()}
             defaultWorktree={defaultWorktree()}
             theme={theme()}
             density={displayMode()}
@@ -2876,7 +2873,6 @@ export function DesktopWorkbenchApp() {
             onDecidePairingRequest={handleDecidePairingRequest}
             onRevokeDevice={handleRevokeDevice}
             onUpdateHarnessConfig={handleUpdateHarnessConfig}
-            onChangeDefaultPermission={setDefaultPermission}
             onToggleDefaultWorktree={setDefaultWorktree}
             onChangeTheme={(next) => setTheme(normalizeThemeScheme(next))}
             onChangeDensity={setDisplayMode}
