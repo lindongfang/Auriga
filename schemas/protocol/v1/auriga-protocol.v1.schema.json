@@ -2745,6 +2745,13 @@
             "null"
           ]
         },
+        "defaultPermissionMode": {
+          "description": "可选默认权限模式标识（空字符串将被宿主归一化为 `None`；非空时须属于目标驱动真实声明的 `permissionModes`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "enabled": {
           "description": "是否允许在该节点启用该 Harness。",
           "type": "boolean"
@@ -2873,6 +2880,13 @@
         },
         "customProgram": {
           "description": "管理员显式配置的自定义原生可执行路径（对 `RemoteClient` 恒为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "defaultPermissionMode": {
+          "description": "管理员为该 Harness 显式配置的默认权限模式标识（未配置时为 `None`，新建会话回退 `capabilities.default_permission_mode`；非敏感策略字段，对 `RemoteClient` 只读可见）。",
           "type": [
             "string",
             "null"

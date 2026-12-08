@@ -3774,6 +3774,7 @@ async fn acp_052_draining_swap_idle_crash_silent_resume_and_shutdown_zero_proces
                 harness_id: "agy".to_owned(),
                 enabled: true,
                 custom_program: None,
+                default_permission_mode: None,
             },
         ))
         .await

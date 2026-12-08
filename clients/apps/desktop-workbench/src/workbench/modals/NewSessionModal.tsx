@@ -16,15 +16,13 @@ import { Switch } from "@kobalte/core/switch";
 import { For, Show, createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import { DriverIcon, Icon } from "../../components/ui/Icon.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
-import {
-  resolveInitialPermissionModeForHarness,
-  type DefaultPermissionPreset,
-} from "../settings/settings-helpers.js";
+import { resolveEffectivePermissionModeForHarness } from "../settings/settings-helpers.js";
 import { formatCanonicalHarnessName } from "../sidebar/sidebar-model.js";
 import type { WorkbenchNodeEntry } from "../workbench-store.js";
 import {
   collectWorkspacePresetsForNode,
   resolveCapabilitiesForNodeHarness,
+  resolveConfiguredDefaultPermissionModeForNodeHarness,
   resolveNodeHarnessOptions,
 } from "./session-modals-model.js";
 
@@ -51,7 +49,6 @@ export interface NewSessionModalProps {
     | Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>>
     | undefined;
   readonly localNodeId?: string | null | undefined;
-  readonly defaultPermission?: DefaultPermissionPreset | undefined;
   readonly busy?: boolean | undefined;
   readonly onClose: () => void;
   readonly onOpenEnvironmentSettings: (nodeId: string) => void;
@@ -196,6 +193,18 @@ export function NewSessionModal(props: NewSessionModalProps) {
     );
   });
 
+  const configuredDefaultPermissionMode = createMemo<string | null>(() => {
+    const hid = harnessId();
+    if (!hid) {
+      return null;
+    }
+    return resolveConfiguredDefaultPermissionModeForNodeHarness(
+      selectedNodeId(),
+      hid,
+      props.harnessConfigsByNode,
+    );
+  });
+
   const availableModels = createMemo<readonly string[]>(() => currentCapabilities()?.models ?? []);
 
   const availablePermissionModes = createMemo<readonly HarnessPermissionModeWire[]>(
@@ -215,10 +224,10 @@ export function NewSessionModal(props: NewSessionModalProps) {
           props.open,
           harnessId(),
           selectedNodeId(),
-          props.defaultPermission ?? "supervised",
+          configuredDefaultPermissionMode(),
           currentCapabilities(),
         ] as const,
-      ([open, , , defPerm, caps]) => {
+      ([open, , , configuredDefaultPerm, caps]) => {
         if (!open) {
           return;
         }
@@ -231,7 +240,9 @@ export function NewSessionModal(props: NewSessionModalProps) {
                 : (models[0] ?? null)
               : null;
           setSelectedModel(nextModel);
-          setSelectedPermissionMode(resolveInitialPermissionModeForHarness(defPerm, caps));
+          setSelectedPermissionMode(
+            resolveEffectivePermissionModeForHarness(configuredDefaultPerm, caps),
+          );
         });
       },
     ),

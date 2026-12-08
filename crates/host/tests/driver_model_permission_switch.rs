@@ -34,7 +34,7 @@ use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 use serde_json::Value;
 use support::{
     AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir,
-    assert_dir_zero_secret_occurrences, find_mock_acp_exe,
+    assert_dir_zero_secret_occurrences, find_mock_acp_exe, live_os_process_ids,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -727,10 +727,114 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 harness_id: "codex".to_owned(),
                 enabled: true,
                 custom_program: None,
+                default_permission_mode: None,
             },
         ))
         .await
         .expect("harness config reload");
+
+    // === 1.5 验证按驱动持久化 defaultPermissionMode：合法放行、非法拦截、仅改默认权限不踢共享守护 ===
+    let pids_before_perm_only: Vec<u32> = live_os_process_ids()
+        .expect("live_os_process_ids")
+        .into_iter()
+        .filter(|&pid| host.process_registry().is_pid_managed(pid))
+        .collect();
+    let CommandResponse::HarnessConfigUpdate(codex_perm_updated) = client
+        .send_command(CommandPayload::HarnessConfigUpdate(
+            HarnessConfigUpdateParams {
+                harness_id: "codex".to_owned(),
+                enabled: true,
+                custom_program: None,
+                default_permission_mode: Some("read-only".to_owned()),
+            },
+        ))
+        .await
+        .expect("set codex defaultPermissionMode read-only")
+    else {
+        panic!("expected HarnessConfigUpdate");
+    };
+    assert_eq!(
+        codex_perm_updated.default_permission_mode.as_deref(),
+        Some("read-only")
+    );
+    let pids_after_perm_only: Vec<u32> = live_os_process_ids()
+        .expect("live_os_process_ids")
+        .into_iter()
+        .filter(|&pid| host.process_registry().is_pid_managed(pid))
+        .collect();
+    assert_eq!(
+        pids_after_perm_only, pids_before_perm_only,
+        "仅修改 defaultPermissionMode 不得触发 Codex 共享守护换代重启"
+    );
+
+    // 非法档位（如跨平台旧预设名 accept_edits）与无权限模式驱动 pi 的非空传入均必须被拒绝且不破坏原值。
+    let invalid_codex_perm = client
+        .send_command(CommandPayload::HarnessConfigUpdate(
+            HarnessConfigUpdateParams {
+                harness_id: "codex".to_owned(),
+                enabled: true,
+                custom_program: None,
+                default_permission_mode: Some("accept_edits".to_owned()),
+            },
+        ))
+        .await
+        .expect_err("invalid codex defaultPermissionMode must fail");
+    assert_eq!(invalid_codex_perm.0, ContractErrorCategory::InvalidRequest);
+
+    let invalid_pi_perm = client
+        .send_command(CommandPayload::HarnessConfigUpdate(
+            HarnessConfigUpdateParams {
+                harness_id: "pi".to_owned(),
+                enabled: true,
+                custom_program: None,
+                default_permission_mode: Some("read-only".to_owned()),
+            },
+        ))
+        .await
+        .expect_err("pi has empty permissionModes and must reject non-empty defaultPermissionMode");
+    assert_eq!(invalid_pi_perm.0, ContractErrorCategory::InvalidRequest);
+
+    let CommandResponse::HarnessConfigList(cfg_list_after_perm) = client
+        .send_command(CommandPayload::HarnessConfigList(
+            auriga_contract::EmptyCommandParams {},
+        ))
+        .await
+        .expect("list harness configs")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let codex_listed = cfg_list_after_perm
+        .harnesses
+        .iter()
+        .find(|item| item.harness_id == "codex")
+        .expect("codex item");
+    assert_eq!(
+        codex_listed.default_permission_mode.as_deref(),
+        Some("read-only")
+    );
+    let pi_listed = cfg_list_after_perm
+        .harnesses
+        .iter()
+        .find(|item| item.harness_id == "pi")
+        .expect("pi item");
+    assert_eq!(pi_listed.default_permission_mode, None);
+
+    // 清空 defaultPermissionMode 应恢复为 None。
+    let CommandResponse::HarnessConfigUpdate(codex_perm_cleared) = client
+        .send_command(CommandPayload::HarnessConfigUpdate(
+            HarnessConfigUpdateParams {
+                harness_id: "codex".to_owned(),
+                enabled: true,
+                custom_program: None,
+                default_permission_mode: None,
+            },
+        ))
+        .await
+        .expect("clear codex defaultPermissionMode")
+    else {
+        panic!("expected HarnessConfigUpdate");
+    };
+    assert_eq!(codex_perm_cleared.default_permission_mode, None);
 
     // === 2. 标准 ACP (`agy`) 成功 `session/set_model` + `session/set_mode` 下发 ===
     let CommandResponse::SessionCreate(agy_created) = client

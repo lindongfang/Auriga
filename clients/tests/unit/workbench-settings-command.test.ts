@@ -6,17 +6,17 @@ import type { HarnessCapabilities, PairedDeviceSummary } from "@auriga/contract-
 import * as opsHelpers from "../../apps/desktop-workbench/src/workbench/ops-helpers.js";
 import * as settingsHelpers from "../../apps/desktop-workbench/src/workbench/settings/settings-helpers.js";
 import {
-  DEFAULT_PERMISSION_PRESETS,
   SETTINGS_TABS,
   describeSettingsDeviceRevokePrompt,
   formatDesensitizedPushBindingSummary,
   getAllowedGrantRoles,
   hasPairingCodePrefix,
   parseFailClosedPairingCode,
-  resolveInitialPermissionModeForHarness,
+  resolveEffectivePermissionModeForHarness,
   resolveOfficialHarnessInstallHint,
   resolveSettingsCapabilities,
   validateCustomProgramPath,
+  validateHarnessDefaultPermissionMode,
   validatePairingGrantRole,
   validatePhysicalAbsoluteBackupPath,
 } from "../../apps/desktop-workbench/src/workbench/settings/settings-helpers.js";
@@ -47,7 +47,7 @@ function makePairingCode(overrides?: Partial<Record<string, unknown>>): string {
 }
 
 describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", () => {
-  test("设置中心严格遵循六标签顺序与默认权限预设，并移除已下线并发池/熔断导出", () => {
+  test("设置中心严格遵循六标签顺序，并彻底移除全局 4 档权限预设与已下线并发池/熔断导出", () => {
     expect(SETTINGS_TABS.map((t) => t.id)).toEqual([
       "environments",
       "harnesses",
@@ -56,7 +56,8 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       "shortcuts",
       "diagnostics",
     ]);
-    expect(DEFAULT_PERMISSION_PRESETS.length).toBe(4);
+    expect("DEFAULT_PERMISSION_PRESETS" in settingsHelpers).toBe(false);
+    expect("resolveInitialPermissionModeForHarness" in settingsHelpers).toBe(false);
     expect("GLOBAL_CONCURRENCY_PRESETS" in settingsHelpers).toBe(false);
     expect("GLOBAL_CONCURRENCY_DEFAULT" in settingsHelpers).toBe(false);
     expect("GLOBAL_CONCURRENCY_MIN" in settingsHelpers).toBe(false);
@@ -200,6 +201,10 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       expect(content, filePath).not.toContain("circuitState");
       expect(content, filePath).not.toContain("deploymentAdvisory");
       expect(content, filePath).not.toContain("guardrailNotice");
+      expect(content, filePath).not.toContain("DEFAULT_PERMISSION_PRESETS");
+      expect(content, filePath).not.toContain("DefaultPermissionPreset");
+      expect(content, filePath).not.toContain("resolveInitialPermissionModeForHarness");
+      expect(content, filePath).not.toContain("policy-preset-");
     }
 
     const rawCss = readFileSync(join(appRoot, "src/styles/settings.css"), "utf8");
@@ -210,7 +215,7 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     expect(cleanedCss.toLowerCase()).not.toContain("backdrop-filter");
   });
 
-  test("WKBN-041: resolveInitialPermissionModeForHarness 权限映射矩阵与高危隔离防线", () => {
+  test("Issue #358: 按驱动独立校验与解析 defaultPermissionMode，无正则猜测且隔离高危兜底", () => {
     const codexCaps: HarnessCapabilities = {
       driverTrack: "native",
       supportsEffort: true,
@@ -230,11 +235,17 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       ],
       defaultPermissionMode: "workspace-write",
     };
-    expect(resolveInitialPermissionModeForHarness("plan", codexCaps)).toBe("read-only");
-    expect(resolveInitialPermissionModeForHarness("supervised", codexCaps)).toBe("workspace-write");
-    expect(resolveInitialPermissionModeForHarness("accept_edits", codexCaps)).toBe("workspace-write");
-    expect(resolveInitialPermissionModeForHarness("bypass_permissions", codexCaps)).toBe(
+
+    // 1. 驱动配置优先于驱动自身默认，显式配置高危档位亦可准确回填；未配置时回退驱动自身默认
+    expect(resolveEffectivePermissionModeForHarness(null, codexCaps)).toBe("workspace-write");
+    expect(resolveEffectivePermissionModeForHarness("  ", codexCaps)).toBe("workspace-write");
+    expect(resolveEffectivePermissionModeForHarness("read-only", codexCaps)).toBe("read-only");
+    expect(resolveEffectivePermissionModeForHarness("danger-full-access", codexCaps)).toBe(
       "danger-full-access",
+    );
+    // 过时或非法配置安全回退至驱动默认
+    expect(resolveEffectivePermissionModeForHarness("accept_edits", codexCaps)).toBe(
+      "workspace-write",
     );
 
     const acpCaps: HarnessCapabilities = {
@@ -248,24 +259,32 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       ],
       defaultPermissionMode: "default",
     };
-    expect(resolveInitialPermissionModeForHarness("plan", acpCaps)).toBe("plan");
-    expect(resolveInitialPermissionModeForHarness("supervised", acpCaps)).toBe("default");
-    expect(resolveInitialPermissionModeForHarness("accept_edits", acpCaps)).toBe("acceptEdits");
-    expect(resolveInitialPermissionModeForHarness("bypass_permissions", acpCaps)).toBe(
-      "bypassPermissions",
-    );
+    expect(resolveEffectivePermissionModeForHarness(null, acpCaps)).toBe("default");
+    expect(resolveEffectivePermissionModeForHarness("acceptEdits", acpCaps)).toBe("acceptEdits");
+    expect(resolveEffectivePermissionModeForHarness("plan", acpCaps)).toBe("plan");
 
+    // 2. 无可用权限模式的驱动（如 pi）恒返回 null
     const piCaps: HarnessCapabilities = {
       ...codexCaps,
       driverTrack: "standard_acp",
       permissionModes: [],
       defaultPermissionMode: null,
     };
-    expect(resolveInitialPermissionModeForHarness("supervised", piCaps)).toBeNull();
-    expect(resolveInitialPermissionModeForHarness("bypass_permissions", piCaps)).toBeNull();
-    expect(resolveInitialPermissionModeForHarness("plan", null)).toBeNull();
+    expect(resolveEffectivePermissionModeForHarness(null, piCaps)).toBeNull();
+    expect(resolveEffectivePermissionModeForHarness("read-only", piCaps)).toBeNull();
+    expect(resolveEffectivePermissionModeForHarness("read-only", null)).toBeNull();
 
-    // 仅含危险项时，非 bypass_permissions 预设绝不自动选中危险档位
+    // 3. 驱动自身未指定 defaultPermissionMode 时安全兜底首个非高危档位；仅含高危档位且未显式配置时不自动选中高危
+    const noDefaultSafeCaps: HarnessCapabilities = {
+      ...codexCaps,
+      permissionModes: [
+        { id: "danger-first", label: "高危", description: "", dangerous: true },
+        { id: "safe-second", label: "安全", description: "", dangerous: false },
+      ],
+      defaultPermissionMode: null,
+    };
+    expect(resolveEffectivePermissionModeForHarness(null, noDefaultSafeCaps)).toBe("safe-second");
+
     const dangerOnlyCaps: HarnessCapabilities = {
       ...codexCaps,
       permissionModes: [
@@ -273,12 +292,30 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       ],
       defaultPermissionMode: "yolo-only",
     };
-    expect(resolveInitialPermissionModeForHarness("plan", dangerOnlyCaps)).toBeNull();
-    expect(resolveInitialPermissionModeForHarness("supervised", dangerOnlyCaps)).toBeNull();
-    expect(resolveInitialPermissionModeForHarness("accept_edits", dangerOnlyCaps)).toBeNull();
-    expect(resolveInitialPermissionModeForHarness("bypass_permissions", dangerOnlyCaps)).toBe(
-      "yolo-only",
-    );
+    expect(resolveEffectivePermissionModeForHarness(null, dangerOnlyCaps)).toBe("yolo-only");
+    expect(
+      resolveEffectivePermissionModeForHarness(null, {
+        ...dangerOnlyCaps,
+        defaultPermissionMode: null,
+      }),
+    ).toBeNull();
+
+    // 4. validateHarnessDefaultPermissionMode 严格校验归属与控制字符
+    expect(validateHarnessDefaultPermissionMode(null, codexCaps)).toEqual({
+      ok: true,
+      defaultPermissionMode: null,
+    });
+    expect(validateHarnessDefaultPermissionMode("   ", piCaps)).toEqual({
+      ok: true,
+      defaultPermissionMode: null,
+    });
+    expect(validateHarnessDefaultPermissionMode(" read-only ", codexCaps)).toEqual({
+      ok: true,
+      defaultPermissionMode: "read-only",
+    });
+    expect(validateHarnessDefaultPermissionMode("accept_edits", codexCaps).ok).toBe(false);
+    expect(validateHarnessDefaultPermissionMode("read-only", piCaps).ok).toBe(false);
+    expect(validateHarnessDefaultPermissionMode("read-only\n", codexCaps).ok).toBe(false);
   });
 
   test("validatePairingGrantRole: 允许 client 单向降级为 notifier，严禁 notifier 越权提级为 client", () => {

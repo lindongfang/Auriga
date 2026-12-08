@@ -227,8 +227,10 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
       harnessId: "agy",
       enabled: true,
       customProgram: "D:/Custom/agy.exe",
+      defaultPermissionMode: "auto-edit",
     });
     expect(updatedAgy.customProgram).toBe("D:/Custom/agy.exe");
+    expect(updatedAgy.defaultPermissionMode).toBe("auto-edit");
     await expect(
       ownerMock.transport.sendCommand("lo3", "harness_config_update", {
         harnessId: "agy",
@@ -236,6 +238,31 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
         customProgram: "D:/Custom/agy.cmd",
       }),
     ).rejects.toMatchObject({ category: "invalid_request" });
+    await expect(
+      ownerMock.transport.sendCommand("lo4", "harness_config_update", {
+        harnessId: "codex",
+        enabled: true,
+        customProgram: null,
+        defaultPermissionMode: "nonexistent-mode",
+      }),
+    ).rejects.toMatchObject({ category: "invalid_request" });
+    await expect(
+      ownerMock.transport.sendCommand("lo5", "harness_config_update", {
+        harnessId: "pi",
+        enabled: true,
+        customProgram: null,
+        defaultPermissionMode: "read-only",
+      }),
+    ).rejects.toMatchObject({ category: "invalid_request" });
+
+    const ownerListedAfter = await ownerMock.transport.sendCommand(
+      "lo6",
+      "harness_config_list",
+      {},
+    );
+    expect(
+      ownerListedAfter.harnesses.find((h) => h.harnessId === "agy")?.defaultPermissionMode,
+    ).toBe("auto-edit");
 
     const remoteListed = await remoteMock.transport.sendCommand("rc-hc", "harness_config_list", {});
     expect(remoteListed.harnesses.map((h) => h.harnessId)).toEqual(["codex", "pi", "agy"]);
@@ -244,6 +271,7 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
       expect(item.detectedProgram).toBeNull();
       expect(typeof item.enabled).toBe("boolean");
       expect(item.capabilities.models.length).toBeGreaterThan(0);
+      expect(item.defaultPermissionMode).toBeNull();
     }
 
     await expect(

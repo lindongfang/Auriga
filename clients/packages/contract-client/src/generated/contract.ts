@@ -1432,7 +1432,11 @@ enabled: boolean,
 /**
  * 可选自定义原生可执行文件路径（空字符串将被宿主归一化为 `None`）。
  */
-customProgram?: string | null, };
+customProgram?: string | null,
+/**
+ * 可选默认权限模式标识（空字符串将被宿主归一化为 `None`；非空时须属于目标驱动真实声明的 `permissionModes`）。
+ */
+defaultPermissionMode?: string | null, };
 
 /**
  * `storage_compact_cold` 显式无损 L1 冷态过程条目瘦身指令参数。
@@ -1610,6 +1614,10 @@ customProgram?: string | null,
  * 自动探测（环境变量注册表或 `PATH`）到的原生可执行路径（对 `RemoteClient` 恒为 `None`）。
  */
 detectedProgram?: string | null,
+/**
+ * 管理员为该 Harness 显式配置的默认权限模式标识（未配置时为 `None`，新建会话回退 `capabilities.default_permission_mode`；非敏感策略字段，对 `RemoteClient` 只读可见）。
+ */
+defaultPermissionMode?: string | null,
 /**
  * 当前节点按静态选路暴露的实际驱动能力声明（向后兼容旧版样本）。
  */

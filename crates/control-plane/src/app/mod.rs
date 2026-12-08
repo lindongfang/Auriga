@@ -865,8 +865,8 @@ impl ControlPlaneApp {
 
     /// 查询节点内置 Harness 配置与能力状态。
     ///
-    /// - 持有 [`LocalAdminToken`]（`LocalOwner` / `LocalAdmin`）：返回包含 `custom_program` 与 `detected_program` 的完整视图；
-    /// - 仅持有会话读权限（如 `RemoteClient`）：允许只读获取 `{ harnessId, enabled, capabilities }`，并强制抹除宿主机本地物理路径；
+    /// - 持有 [`LocalAdminToken`]（`LocalOwner` / `LocalAdmin`）：返回包含 `custom_program`、`detected_program` 与 `default_permission_mode` 的完整视图；
+    /// - 仅持有会话读权限（如 `RemoteClient`）：允许只读获取 `{ harnessId, enabled, defaultPermissionMode, capabilities }`，并强制抹除宿主机本地物理路径；
     /// - 无管理及读权限（如 `RemoteNotifier`）：拒绝并返回 [`ContractErrorCategory::Unauthorized`]。
     ///
     /// # Errors

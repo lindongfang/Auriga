@@ -811,7 +811,34 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
           return last?.payload as Record<string, unknown> | undefined;
         }),
       )
-      .toEqual({ harnessId: "agy", enabled: false, customProgram: null });
+      .toEqual({
+        harnessId: "agy",
+        enabled: false,
+        customProgram: null,
+        defaultPermissionMode: null,
+      });
+
+    // 5.3b Issue #358：PolicyTab 不再存在全局 4 档权限预设；HarnessesTab 为 codex 独立配置并持久化，新建会话按驱动准确回填
+    await page.getByTestId("settings-nav-policy").click();
+    await expect(page.getByTestId("settings-tab-policy")).toBeVisible();
+    await expect(page.locator('[data-testid^="policy-preset-"]')).toHaveCount(0);
+    await expect(page.getByTestId("policy-default-worktree-toggle")).toBeVisible();
+
+    await page.getByTestId("settings-nav-harnesses").click();
+    await page.getByTestId("harness-toggle-agy").click();
+    if ((await page.getByTestId("harness-custom-program-codex").count()) === 0) {
+      await page.getByTestId("harness-expand-codex").click();
+    }
+    await expect(page.getByTestId("harness-permission-section-codex")).toBeVisible();
+    await page.getByTestId("harness-permission-option-codex-read-only").click();
+    await page.getByTestId("harness-save-program-codex").click();
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("只读探索");
+
+    await page.getByTestId("harness-expand-pi").click();
+    await expect(page.getByTestId("harness-permission-section-pi")).toHaveCount(0);
+
+    await page.getByTestId("harness-expand-codex").click();
+    await expect(page.getByTestId("harness-custom-program-codex")).toBeVisible();
 
     await expect(page.getByTestId("harness-expand-codex")).toBeVisible();
     if ((await page.getByTestId("harness-custom-program-codex").count()) === 0) {
@@ -858,6 +885,16 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("diag-backup-restore-cmd")).toContainText("auriga-e2e.auribak");
 
     await page.getByTestId("settings-close-btn").click();
+
+    // 验证新建会话弹窗切换驱动时准确回填各驱动独立配置/原生默认权限模式
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-permission-trigger")).toContainText("只读探索");
+    await page.getByTestId("new-session-harness-agy").click();
+    await expect(page.getByTestId("new-session-permission-trigger")).toContainText("受控审批");
+    await page.getByTestId("new-session-harness-pi").click();
+    await expect(page.getByTestId("new-session-permission-field")).toHaveCount(0);
+    await page.getByTestId("new-session-cancel").click();
 
     // 5.6 ⌘K / Ctrl+K 命令中心跳转已归档会话自动切至 archived 筛选
     const modK = process.platform === "darwin" ? "Meta+k" : "Control+k";

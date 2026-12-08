@@ -1942,6 +1942,9 @@ pub struct HarnessConfigUpdateParams {
     /// 可选自定义原生可执行文件路径（空字符串将被宿主归一化为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_program: Option<String>,
+    /// 可选默认权限模式标识（空字符串将被宿主归一化为 `None`；非空时须属于目标驱动真实声明的 `permissionModes`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_permission_mode: Option<String>,
 }
 
 /// `storage_compact_cold` 显式无损 L1 冷态过程条目瘦身指令参数。
@@ -2251,6 +2254,9 @@ pub struct HarnessRuntimeConfigItem {
     /// 自动探测（环境变量注册表或 `PATH`）到的原生可执行路径（对 `RemoteClient` 恒为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detected_program: Option<String>,
+    /// 管理员为该 Harness 显式配置的默认权限模式标识（未配置时为 `None`，新建会话回退 `capabilities.default_permission_mode`；非敏感策略字段，对 `RemoteClient` 只读可见）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_permission_mode: Option<String>,
     /// 当前节点按静态选路暴露的实际驱动能力声明（向后兼容旧版样本）。
     #[serde(default)]
     pub capabilities: HarnessCapabilities,
@@ -5174,6 +5180,7 @@ mod tests {
                     harness_id: "agy".to_owned(),
                     enabled: true,
                     custom_program: Some("/opt/google/agy".to_owned()),
+                    default_permission_mode: Some("ask".to_owned()),
                 }),
             ),
         ];
@@ -5200,6 +5207,7 @@ mod tests {
             enabled: true,
             custom_program: Some("/opt/google/agy".to_owned()),
             detected_program: Some("/usr/local/bin/agy".to_owned()),
+            default_permission_mode: Some("ask".to_owned()),
             capabilities: HarnessCapabilities::default(),
         };
         let doctor = HostDoctorSummary {
@@ -5284,6 +5292,7 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(min_update.custom_program, None);
+        assert_eq!(min_update.default_permission_mode, None);
 
         let future_item: HarnessRuntimeConfigItem = serde_json::from_str(
             r#"{"harnessId":"agy","enabled":true,"maxConcurrentProcesses":2,"futureField":"ignored"}"#,
@@ -5291,6 +5300,10 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(future_item.harness_id, "agy");
         assert!(future_item.enabled);
+        assert_eq!(future_item.default_permission_mode, None);
+
+        let min_update_json = serde_json::to_value(&min_update).unwrap_or_default();
+        assert!(min_update_json.get("defaultPermissionMode").is_none());
 
         let future_cat: ContractErrorCategory =
             serde_json::from_str(r#""future_harness_err""#).unwrap_or_else(|e| panic!("{e}"));
@@ -5895,6 +5908,7 @@ mod tests {
                 harness_id: "codex".to_owned(),
                 enabled: true,
                 custom_program: None,
+                default_permission_mode: Some("read-only".to_owned()),
             }),
             CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
                 request_id: "preq_01".to_owned(),
@@ -5942,6 +5956,7 @@ mod tests {
             serde_json::from_str(r#"{"harnessId":"codex","enabled":true}"#)
                 .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(omitted_max_upd.custom_program, None);
+        assert_eq!(omitted_max_upd.default_permission_mode, None);
 
         let legacy_archive: SessionArchiveParams =
             serde_json::from_str(r#"{"sessionId":"s1","archived":true}"#)

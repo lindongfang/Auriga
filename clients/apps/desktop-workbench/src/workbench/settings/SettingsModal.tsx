@@ -34,7 +34,6 @@ import {
   SETTINGS_TABS,
   resolveSettingsCapabilities,
   type ChatDisplayDensity,
-  type DefaultPermissionPreset,
   type SettingsTabId,
 } from "./settings-helpers.js";
 
@@ -59,7 +58,6 @@ export interface SettingsModalProps {
   readonly harnesses: readonly HarnessRuntimeConfigItem[];
   readonly harnessBusy: boolean;
   readonly focusHarnessId?: string | null | undefined;
-  readonly defaultPermission: DefaultPermissionPreset;
   readonly defaultWorktree: boolean;
   readonly theme: CanonicalThemeScheme;
   readonly density: ChatDisplayDensity;
@@ -91,8 +89,8 @@ export interface SettingsModalProps {
     readonly harnessId: string;
     readonly enabled: boolean;
     readonly customProgram: string | null;
+    readonly defaultPermissionMode: string | null;
   }) => Promise<void>;
-  readonly onChangeDefaultPermission: (preset: DefaultPermissionPreset) => void;
   readonly onToggleDefaultWorktree: (next: boolean) => void;
   readonly onChangeTheme: (next: CanonicalThemeScheme) => void;
   readonly onChangeDensity: (next: ChatDisplayDensity) => void;
@@ -308,9 +306,7 @@ export function SettingsModal(props: SettingsModalProps) {
 
                 <Show when={effectiveTab() === "policy"}>
                   <PolicyTab
-                    defaultPermission={props.defaultPermission}
                     defaultWorktree={props.defaultWorktree}
-                    onChangeDefaultPermission={props.onChangeDefaultPermission}
                     onToggleDefaultWorktree={props.onToggleDefaultWorktree}
                   />
                 </Show>

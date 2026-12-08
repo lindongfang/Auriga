@@ -32,6 +32,7 @@ import {
   collectWorkspacePresetsForNode,
   formatForkWorktreePreviewPath,
   resolveCapabilitiesForNodeHarness,
+  resolveConfiguredDefaultPermissionModeForNodeHarness,
   resolveForkExecutionMode,
   resolveNodeHarnessOptions,
   suggestForkBranchName,
@@ -375,6 +376,7 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
           enabled: true,
           customProgram: null,
           detectedProgram: null,
+          defaultPermissionMode: "read-only",
           capabilities: localCodexCaps,
         },
         {
@@ -382,6 +384,7 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
           enabled: true,
           customProgram: null,
           detectedProgram: null,
+          defaultPermissionMode: null,
           capabilities: makeCaps(false),
         },
         {
@@ -389,6 +392,7 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
           enabled: false,
           customProgram: null,
           detectedProgram: null,
+          defaultPermissionMode: null,
           capabilities: makeCaps(false),
         },
       ],
@@ -398,6 +402,7 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
           enabled: false,
           customProgram: null,
           detectedProgram: null,
+          defaultPermissionMode: "remote-supervised",
           capabilities: remoteCodexCaps,
         },
         {
@@ -405,6 +410,7 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
           enabled: true,
           customProgram: null,
           detectedProgram: null,
+          defaultPermissionMode: null,
           capabilities: remotePiCaps,
         },
       ],
@@ -414,6 +420,7 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
           enabled: false,
           customProgram: null,
           detectedProgram: null,
+          defaultPermissionMode: null,
           capabilities: localCodexCaps,
         },
         {
@@ -421,6 +428,7 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
           enabled: false,
           customProgram: null,
           detectedProgram: null,
+          defaultPermissionMode: null,
           capabilities: makeCaps(false),
         },
       ],
@@ -481,6 +489,20 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
       resolveCapabilitiesForNodeHarness("remote-empty", "codex", null, {
         "local-1": configsByNode["local-1"]!,
       }),
+    ).toBeNull();
+
+    // 4. Issue #358: 按 nodeId 严格隔离查询已配置的 defaultPermissionMode，严禁跨节点串用
+    expect(
+      resolveConfiguredDefaultPermissionModeForNodeHarness("local-1", "codex", configsByNode),
+    ).toBe("read-only");
+    expect(
+      resolveConfiguredDefaultPermissionModeForNodeHarness("remote-1", "codex", configsByNode),
+    ).toBe("remote-supervised");
+    expect(
+      resolveConfiguredDefaultPermissionModeForNodeHarness("remote-1", "pi", configsByNode),
+    ).toBeNull();
+    expect(
+      resolveConfiguredDefaultPermissionModeForNodeHarness("remote-empty", "codex", configsByNode),
     ).toBeNull();
   });
 

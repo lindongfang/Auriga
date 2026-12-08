@@ -140,12 +140,12 @@
 
 ### Requirement: `auri doctor` 与宿主 `host_doctor` 的三内置驱动声明式诊断与即用即关探测
 
-`auri doctor` 命令行工具与在线控制面 `host_doctor` 诊断 MUST 默认涵盖 `codex`、`pi` 与 `agy` 三类内置 Harness：基于声明式 `HarnessDescriptor` 统一报告二进制发现与启用状态及能力矩阵，本地 `harness-config.json` MUST 仅原子持久化 `{ enabled, customProgram }`（并兼容忽略历史并发残留字段），诊断条目 MUST 仅返回纯粹的接线与能力字段（不含并发上限、熔断状态或合规建议字段）；`auri doctor --probe-acp` 对已启用且二进制就绪的驱动 MUST 以有界超时执行单次握手探测并立即回收子进程树，全程输出严禁泄漏环境变量值或秘文。
+`auri doctor` 命令行工具与在线控制面 `host_doctor` 诊断 MUST 默认涵盖 `codex`、`pi` 与 `agy` 三类内置 Harness：基于声明式 `HarnessDescriptor` 统一报告二进制发现与启用状态及能力矩阵，本地 `harness-config.json` MUST 仅原子持久化 `{ enabled, customProgram, defaultPermissionMode }`（其中 `defaultPermissionMode` 须通过目标驱动真实 `permissionModes` 归属校验，并兼容忽略历史并发残留字段），诊断条目 MUST 仅返回纯粹的接线与能力字段（不含并发上限、熔断状态或合规建议字段）；`auri doctor --probe-acp` 对已启用且二进制就绪的驱动 MUST 以有界超时执行单次握手探测并立即回收子进程树，全程输出严禁泄漏环境变量值或秘文。
 
 #### Scenario: `auri doctor` 在线/离线输出三内置驱动诊断、`--probe-acp` 即用即关与零凭据泄漏
 
 - **WHEN** 在配置指向仓库模拟 ACP 可执行桩、注入包含合成秘文哨兵的环境变量与含历史并发字段的旧版 `harness-config.json` 后，依次触发 `harness_config_update` + `auri backup create`、离线/在线 `auri doctor --json`、在发生 `401`/`403`/`429` 错误后执行 `auri doctor --probe-acp --json` 与 `host_doctor`，并扫描全部输出与 `auriga.log*` 日志时
-- **THEN** 落盘 `harness-config.json` 仅包含 `{ enabled, customProgram }` 且备份归档不混入本机绝对路径；离线与在线诊断准确覆及 `codex`/`pi`/`agy` 三内置驱动且仅含精简接线与能力字段（无并发或熔断字段）；即使发生历史风控错误，`--probe-acp` 仍正常执行单次有界握手并返回 `acpProbeOk: true` 后立即回收子进程树；全部诊断与日志中合成秘文出现次数严格为 `0`
+- **THEN** 落盘 `harness-config.json` 仅包含 `{ enabled, customProgram, defaultPermissionMode }` 且备份归档不混入本机绝对路径；离线与在线诊断准确覆及 `codex`/`pi`/`agy` 三内置驱动且仅含精简接线与能力字段（无并发或熔断字段）；即使发生历史风控错误，`--probe-acp` 仍正常执行单次有界握手并返回 `acpProbeOk: true` 后立即回收子进程树；全部诊断与日志中合成秘文出现次数严格为 `0`
 
 #### Scenario: 真实 `agy acp` 官方二进制可配置 L6 探针
 

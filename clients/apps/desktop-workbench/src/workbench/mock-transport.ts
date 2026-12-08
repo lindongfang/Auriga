@@ -309,6 +309,7 @@ export function createMockWorkbenchTransport(
     enabled: boolean;
     customProgram: string | null;
     detectedProgram: string | null;
+    defaultPermissionMode: string | null;
   }
 
   const harnessStates = new Map<string, MockHarnessState>([
@@ -318,6 +319,7 @@ export function createMockWorkbenchTransport(
         enabled: true,
         customProgram: null,
         detectedProgram: "D:/Tools/codex.exe",
+        defaultPermissionMode: null,
       },
     ],
     [
@@ -326,6 +328,7 @@ export function createMockWorkbenchTransport(
         enabled: true,
         customProgram: null,
         detectedProgram: "D:/Tools/pi.exe",
+        defaultPermissionMode: null,
       },
     ],
     [
@@ -334,6 +337,7 @@ export function createMockWorkbenchTransport(
         enabled: true,
         customProgram: null,
         detectedProgram: "C:/Program Files/Antigravity/agy.exe",
+        defaultPermissionMode: null,
       },
     ],
   ]);
@@ -428,6 +432,7 @@ export function createMockWorkbenchTransport(
     enabled: st.enabled,
     customProgram: st.customProgram,
     detectedProgram: st.detectedProgram,
+    defaultPermissionMode: st.defaultPermissionMode,
     capabilities: mockCapabilitiesFor(harnessId),
   });
 
@@ -3463,8 +3468,38 @@ export function createMockWorkbenchTransport(
           });
           return;
         }
+        const permRaw = p.defaultPermissionMode;
+        if (permRaw !== null && permRaw !== undefined && /[\0\r\n]/.test(permRaw)) {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "invalid_request",
+              message: "默认权限模式标识不得包含控制字符",
+            },
+          });
+          return;
+        }
+        const permTrim = permRaw?.trim() || null;
+        if (permTrim) {
+          const caps = mockCapabilitiesFor(hid);
+          if (!caps.permissionModes.some((m) => m.id === permTrim)) {
+            emitFrame({
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "err",
+                category: "invalid_request",
+                message: `权限模式 "${permTrim}" 不属于 ${hid} 声明的可用档位`,
+              },
+            });
+            return;
+          }
+        }
         existing.enabled = p.enabled;
         existing.customProgram = customTrim;
+        existing.defaultPermissionMode = permTrim;
         respondOk(requestId, {
           action: "harness_config_update",
           data: toRuntimeItem(hid, existing),

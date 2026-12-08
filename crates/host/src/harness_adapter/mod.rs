@@ -252,7 +252,7 @@ impl HostHarnessAdapter {
         }
     }
 
-    /// 绑定宿主 `data_dir` 加载 `harness-config.json`（仅存 `{ enabled, customProgram }`）。
+    /// 绑定宿主 `data_dir` 加载 `harness-config.json`（仅存 `{ enabled, customProgram, defaultPermissionMode }`）。
     #[must_use]
     pub fn with_data_dir(self, data_dir: &Path) -> Self {
         let store = Arc::new(HarnessRuntimeStore::load_for_data_dir(data_dir));
@@ -781,13 +781,25 @@ impl HarnessPort for HostHarnessAdapter {
         params: HarnessConfigUpdateParams,
     ) -> BoxFuture<'_, Result<HarnessRuntimeConfigItem, ContractErrorCategory>> {
         Box::pin(async move {
-            let store = self.runtime_store();
-            let entry = store.update(&params)?;
             let hid = params.harness_id.trim().to_owned();
-            self.notify_generation_bumped(&hid, true);
+            if hid.is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            let store = self.runtime_store();
+            let prev = store.get_or_default(&hid);
+            let current_capabilities = self.inspect_capabilities(&hid).await;
+            let entry = store.update_with_capabilities(&params, &current_capabilities)?;
+            let only_default_permission_changed = prev.enabled == entry.enabled
+                && prev.custom_program == entry.custom_program
+                && prev.default_permission_mode != entry.default_permission_mode;
+            let capabilities = if only_default_permission_changed {
+                current_capabilities
+            } else {
+                self.notify_generation_bumped(&hid, true);
+                self.inspect_capabilities(&hid).await
+            };
             let env_snap = self.login_env.get_or_capture().await;
             let detected = self.detect_program_for_inspect(&hid, &env_snap).await;
-            let capabilities = self.inspect_capabilities(&hid).await;
             Ok(build_runtime_config_item(
                 &hid,
                 &entry,
@@ -1426,6 +1438,7 @@ mod tests {
                 harness_id: "agy".to_owned(),
                 enabled: true,
                 custom_program: None,
+                default_permission_mode: None,
             })
             .await
             .expect("update agy config");
@@ -1436,6 +1449,7 @@ mod tests {
                 harness_id: "custom-native".to_owned(),
                 enabled: true,
                 custom_program: None,
+                default_permission_mode: None,
             })
             .await
             .expect("update custom-native config");
@@ -1529,6 +1543,7 @@ mod tests {
                 harness_id: "codex".to_owned(),
                 enabled: true,
                 custom_program: None,
+                default_permission_mode: None,
             })
             .await
             .expect("update codex config");
