@@ -30,11 +30,14 @@ import {
 import {
   buildDirectoryBreadcrumbs,
   filterDirectoryEntries,
+  normalizeCreateDirectoryErrorMessage,
   normalizeDirectoryErrorMessage,
+  validateNewDirectoryName,
 } from "../../apps/desktop-workbench/src/workbench/modals/directory-browser-model.js";
 import { createMockWorkbenchTransport } from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
 import { createDesktopBridgePort } from "../../apps/desktop-workbench/src/workbench/platform-port.js";
-import { ContractCommandError } from "@auriga/contract-client";
+import { createTauriRemoteNodeChannel } from "../../apps/desktop-workbench/src/workbench/tauri-transport.js";
+import { ContractCommandError, FrameSessionTransport } from "@auriga/contract-client";
 
 function makeHello() {
   return {
@@ -579,6 +582,205 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     });
     await expect(
       notifierMock.transport.sendCommand("dir-denied", "host_list_directories", { path: null }),
+    ).rejects.toMatchObject({ category: "unauthorized" });
+  });
+
+  it("validateNewDirectoryName、normalizeCreateDirectoryErrorMessage 与 mock-transport 创建目录权限及冲突闭环", async () => {
+    expect(validateNewDirectoryName("new-app")).toBeNull();
+    expect(validateNewDirectoryName("中文_项目.v2")).toBeNull();
+    expect(validateNewDirectoryName(".auriga")).toBeNull();
+
+    for (const invalid of [
+      "",
+      "   ",
+      ".",
+      "..",
+      "nested/child",
+      "nested\\child",
+      "bad\0name",
+      "bad\nname",
+      "bad:ads",
+      "bad<name",
+      "bad>name",
+      'bad"quote',
+      "bad|pipe",
+      "bad?q",
+      "bad*star",
+      "trailing.",
+      "trailing ",
+      "CON",
+      "nul.txt",
+      "COM1",
+      "lpt9.log",
+      "x".repeat(256),
+    ]) {
+      expect(validateNewDirectoryName(invalid)).not.toBeNull();
+    }
+
+    expect(
+      normalizeCreateDirectoryErrorMessage(
+        new ContractCommandError("unauthorized", "c-1", "host_create_directory", "denied"),
+      ),
+    ).toContain("无权在该节点创建");
+    expect(
+      normalizeCreateDirectoryErrorMessage(
+        new ContractCommandError(
+          "capability_unsupported",
+          "c-2",
+          "host_create_directory",
+          "unsupported",
+        ),
+      ),
+    ).toContain("暂不支持受控创建目录");
+    expect(
+      normalizeCreateDirectoryErrorMessage(
+        new ContractCommandError(
+          "invalid_request",
+          "c-3",
+          "host_create_directory",
+          "当前目录下已存在同名文件或文件夹",
+        ),
+      ),
+    ).toBe("当前目录下已存在同名文件或文件夹");
+
+    const ownerMock = createMockWorkbenchTransport("local_owner");
+    await ownerMock.transport.handshake(makeHello());
+
+    // 本机创建新目录后立即出现在列表且可用于 session_create
+    const createdLocal = await ownerMock.transport.sendCommand(
+      "cdir-local-1",
+      "host_create_directory",
+      {
+        parentPath: "~/projects",
+        name: "BrandNewApp",
+      },
+    );
+    expect(createdLocal).toEqual({
+      path: "C:/Users/mock/projects/BrandNewApp",
+      name: "BrandNewApp",
+      parentPath: "C:/Users/mock/projects",
+    });
+
+    const afterCreate = await ownerMock.transport.sendCommand(
+      "ldir-local-1",
+      "host_list_directories",
+      { path: "C:/Users/mock/projects" },
+    );
+    expect(afterCreate.entries.some((e) => e.name === "BrandNewApp")).toBe(true);
+
+    const createdSess = await ownerMock.transport.sendCommand("sess-new-dir", "session_create", {
+      workspacePath: createdLocal.path,
+      harnessId: "codex",
+      title: "Created Dir Session",
+      useWorktree: false,
+      baseBranch: null,
+      newBranch: null,
+    });
+    expect(createdSess.sessionId).toBeTruthy();
+
+    // 同名冲突（本机大小写不敏感）
+    await expect(
+      ownerMock.transport.sendCommand("cdir-dup", "host_create_directory", {
+        parentPath: "C:/Users/mock/projects",
+        name: "brandnewapp",
+      }),
+    ).rejects.toMatchObject({
+      category: "invalid_request",
+      publicMessage: "当前目录下已存在同名文件或文件夹",
+    });
+
+    // 本机只读目录拒写
+    await expect(
+      ownerMock.transport.sendCommand("cdir-ro-local", "host_create_directory", {
+        parentPath: "D:/ReadOnly",
+        name: "should-fail",
+      }),
+    ).rejects.toMatchObject({
+      category: "invalid_request",
+      publicMessage: "宿主机父目录无写入权限，无法创建文件夹",
+    });
+
+    // 实例隔离：第二个 mock 实例不共享第一个实例刚创建的目录
+    const freshOwnerMock = createMockWorkbenchTransport("local_owner");
+    await freshOwnerMock.transport.handshake(makeHello());
+    const freshList = await freshOwnerMock.transport.sendCommand(
+      "ldir-fresh",
+      "host_list_directories",
+      { path: "C:/Users/mock/projects" },
+    );
+    expect(freshList.entries.some((e) => e.name === "BrandNewApp")).toBe(false);
+
+    // 远程客户端权限角色验证（单节点路径树）
+    const remoteClientMock = createMockWorkbenchTransport("remote_client");
+    await remoteClientMock.transport.handshake({
+      ...makeHello(),
+      clientKind: "remote_session_client",
+    });
+    const createdByRemoteRole = await remoteClientMock.transport.sendCommand(
+      "cdir-remote-role-1",
+      "host_create_directory",
+      {
+        parentPath: "C:/Users/mock/projects",
+        name: "RemoteRoleDir",
+      },
+    );
+    expect(createdByRemoteRole.path).toBe("C:/Users/mock/projects/RemoteRoleDir");
+
+    // 多节点远程宿主机（isRemote=true，/home/remote-dev/projects 与 /srv/readonly）
+    const multiMock = createMockWorkbenchTransport("local_owner", { multinode: true });
+    const bridge = createDesktopBridgePort(
+      () => "tauri-windows",
+      multiMock.host.createBridgeTestControl(),
+    );
+    const boot = await bridge.bootstrap();
+    const gpuNode = boot.remoteNodes.find((n) => n.nodeId === "remote-gpu-1");
+    expect(gpuNode).toBeTruthy();
+    const gpuTransport = new FrameSessionTransport(
+      createTauriRemoteNodeChannel(bridge, "remote-gpu-1", {
+        protocolVersion: PROTOCOL_VERSION,
+        productVersion: "0.1.0",
+        nodeId: "remote-gpu-1",
+        grantedScope: "remote_client",
+        acceptedFeatures: ["cursor_stream", "sessions_summary"],
+        latestControlSeq: 0,
+      }),
+      "remote-gpu-1",
+    );
+    await gpuTransport.handshake({
+      ...makeHello(),
+      clientKind: "remote_session_client",
+    });
+    const createdRemote = await gpuTransport.sendCommand(
+      "cdir-remote-1",
+      "host_create_directory",
+      {
+        parentPath: "/home/remote-dev/projects",
+        name: "RemoteNewRepo",
+      },
+    );
+    expect(createdRemote.path).toBe("/home/remote-dev/projects/RemoteNewRepo");
+
+    await expect(
+      gpuTransport.sendCommand("cdir-remote-ro", "host_create_directory", {
+        parentPath: "/srv/readonly",
+        name: "nope",
+      }),
+    ).rejects.toMatchObject({
+      category: "invalid_request",
+      publicMessage: "宿主机父目录无写入权限，无法创建文件夹",
+    });
+    gpuTransport.dispose();
+
+    const notifierMock = createMockWorkbenchTransport("remote_notifier");
+    await notifierMock.transport.handshake({
+      ...makeHello(),
+      clientKind: "remote_notifier_relay",
+    });
+    await expect(
+      notifierMock.transport.sendCommand("cdir-denied", "host_create_directory", {
+        parentPath: "/home/remote-dev/projects",
+        name: "forbid",
+      }),
     ).rejects.toMatchObject({ category: "unauthorized" });
   });
 });

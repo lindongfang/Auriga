@@ -23,7 +23,6 @@ import { Icon } from "../../components/ui/Icon.js";
 import type { IconName } from "../../components/ui/icon-paths.js";
 import type { CanonicalThemeScheme, DesktopPlatformTag } from "../../styles/theme.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
-import type { DesktopStartupMode } from "../platform-port.js";
 import { AppearanceTab } from "./AppearanceTab.js";
 import { DiagnosticsTab } from "./DiagnosticsTab.js";
 import { EnvironmentsTab, type SettingsEnvironmentNode } from "./EnvironmentsTab.js";
@@ -45,7 +44,6 @@ export interface SettingsModalProps {
   readonly onClose: () => void;
   readonly grantedScope: AccessScope;
   readonly platform: DesktopPlatformTag;
-  readonly startupMode: DesktopStartupMode;
   readonly nodes: readonly SettingsEnvironmentNode[];
   readonly envBusy: boolean;
   readonly pairingBusy: boolean;
@@ -72,7 +70,6 @@ export interface SettingsModalProps {
   readonly backupBusy: boolean;
   readonly backupResult: HostBackupCreatedResult | null;
   readonly backupError: string | null;
-  readonly onEnableLocalHost: () => Promise<void>;
   readonly onReconnectLocalHost: () => Promise<void>;
   readonly onShutdownLocalHost: () => Promise<void>;
   readonly onRemoveRemoteNode: (nodeId: string) => Promise<void>;
@@ -273,7 +270,6 @@ export function SettingsModal(props: SettingsModalProps) {
                 <Show when={effectiveTab() === "environments"}>
                   <EnvironmentsTab
                     grantedScope={props.grantedScope}
-                    startupMode={props.startupMode}
                     nodes={props.nodes}
                     busy={props.envBusy}
                     pairingBusy={props.pairingBusy}
@@ -284,7 +280,6 @@ export function SettingsModal(props: SettingsModalProps) {
                     gatewayError={props.gatewayError}
                     pendingPairingRequests={props.pendingPairingRequests}
                     pairedDevices={props.pairedDevices}
-                    onEnableLocalHost={props.onEnableLocalHost}
                     onReconnectLocalHost={props.onReconnectLocalHost}
                     onShutdownLocalHost={props.onShutdownLocalHost}
                     onRemoveRemoteNode={props.onRemoveRemoteNode}

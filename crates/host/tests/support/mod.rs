@@ -167,13 +167,16 @@ pub fn mock_harness_registry(mut env_overrides: BTreeMap<String, String>) -> Har
 }
 
 pub fn live_os_process_ids() -> Result<Vec<u32>, String> {
+    // Windows 下使用 `CREATE_NO_WINDOW` 拉起受管控制台子进程时，内核会在同一 Job Object 中
+    // 自动伴生系统控制台宿主 `conhost.exe`；测试层枚举受管业务进程需排除该辅助进程，
+    // 进程树回收完整性仍由 `ManagedProcessGroup` 内部 Job 计数归零来保证。
     #[cfg(windows)]
     let output = Command::new("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "Get-CimInstance -ClassName Win32_Process -Property ProcessId -ErrorAction Stop | ForEach-Object { $_.ProcessId }",
+            "Get-CimInstance -ClassName Win32_Process -Property ProcessId,Name -ErrorAction Stop | Where-Object { $_.Name -ne 'conhost.exe' } | ForEach-Object { $_.ProcessId }",
         ])
         .output();
     #[cfg(unix)]

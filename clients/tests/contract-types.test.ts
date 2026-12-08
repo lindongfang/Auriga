@@ -38,6 +38,7 @@ import {
   type HarnessPermissionModeWire,
   type HarnessRuntimeConfigItem,
   type HostBackupCreatedResult,
+  type HostCreateDirectoryResult,
   type HostDoctorSummary,
   type HostStatusSnapshot,
   type KeyProtectionLevel,
@@ -1017,4 +1018,35 @@ export async function verifyStrongCommandAndWatchTypes(
     },
   );
   void wrongReadRes;
+
+  const createdDirRes: HostCreateDirectoryResult = await port.sendCommand(
+    "req-prot-041-create-dir",
+    "host_create_directory",
+    {
+      parentPath: "~/projects",
+      name: "new-app",
+    },
+  );
+  const createdDirPath: string = createdDirRes.path;
+  const createdDirName: string = createdDirRes.name;
+  const createdDirParent: string = createdDirRes.parentPath;
+  void createdDirPath;
+  void createdDirName;
+  void createdDirParent;
+
+  // @ts-expect-error PROT-041：host_create_directory 必须提供 name
+  await port.sendCommand("req-bad-create-dir-missing-name", "host_create_directory", {
+    parentPath: "~/projects",
+  });
+
+  // @ts-expect-error PROT-041：host_create_directory 响应为 HostCreateDirectoryResult，不能赋值给 EmptyCommandAck
+  const wrongCreateDirRes: EmptyCommandAck = await port.sendCommand(
+    "req-bad-create-dir-res",
+    "host_create_directory",
+    {
+      parentPath: "~/projects",
+      name: "new-app",
+    },
+  );
+  void wrongCreateDirRes;
 }
