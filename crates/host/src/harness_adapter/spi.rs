@@ -14,6 +14,7 @@ use auriga_control_plane::ports::harness::{
 use auriga_harness_driver::{
     DriverElicitationAnswer, DriverElicitationDecision, DriverElicitationQuestion,
 };
+use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
 use tokio_util::sync::CancellationToken;
 
@@ -118,6 +119,24 @@ pub trait HarnessDriverBackend: Send + Sync {
     fn capabilities_for(&self, harness_id: &str) -> HarnessCapabilities {
         let _ = harness_id;
         self.capabilities()
+    }
+
+    /// 结合登录环境快照返回协议能力集（严格零子进程，允许结合只读非敏感本地配置对齐默认项）。
+    fn capabilities_with_env(
+        &self,
+        harness_id: &str,
+        _env_snap: &LoginEnvSnapshot,
+    ) -> HarnessCapabilities {
+        self.capabilities_for(harness_id)
+    }
+
+    /// 按需刷新节点级共享服务驱动的可发现能力（如 `model/list`），标准会话独占驱动默认空操作。
+    fn refresh_capabilities<'a>(
+        &'a self,
+        _harness_id: &'a str,
+        _runtime: &'a DriverRuntimeConfig,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
     }
 
     /// 查询指定连接实例的健康状态（保守默认返回 [`HarnessConnectionHealth::Ready`]）。

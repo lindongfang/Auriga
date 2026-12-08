@@ -25,7 +25,9 @@ import {
   collectWorkspacePresetsForNode,
   resolveCapabilitiesForNodeHarness,
   resolveConfiguredDefaultPermissionModeForNodeHarness,
+  resolveInitialSessionModel,
   resolveNodeHarnessOptions,
+  resolveSubmittedSessionModel,
 } from "./session-modals-model.js";
 
 export interface NewSessionSubmitParams {
@@ -57,6 +59,7 @@ export interface NewSessionModalProps {
   readonly onListDirectories?:
     | ((nodeId: string, path: string | null) => Promise<HostListDirectoriesResult>)
     | undefined;
+  readonly onRefreshNodeHarnessConfigs?: ((nodeId: string) => void) | undefined;
   readonly onOpenHarnessSettings?: (() => void) | undefined;
   readonly onSubmit: (params: NewSessionSubmitParams) => void | Promise<void>;
 }
@@ -69,7 +72,9 @@ export function NewSessionModal(props: NewSessionModalProps) {
   const [harnessId, setHarnessId] = createSignal("codex");
   const [title, setTitle] = createSignal("");
   const [selectedModel, setSelectedModel] = createSignal<string | null>(null);
+  const [modelTouched, setModelTouched] = createSignal(false);
   const [selectedPermissionMode, setSelectedPermissionMode] = createSignal<string | null>(null);
+  const [permissionTouched, setPermissionTouched] = createSignal(false);
   const [useWorktree, setUseWorktree] = createSignal(false);
   const [baseBranch, setBaseBranch] = createSignal("main");
   const [newBranch, setNewBranch] = createSignal("");
@@ -226,29 +231,18 @@ export function NewSessionModal(props: NewSessionModalProps) {
 
   createEffect(
     on(
-      () =>
-        [
-          props.open,
-          harnessId(),
-          selectedNodeId(),
-          configuredDefaultPermissionMode(),
-          currentCapabilities(),
-        ] as const,
-      ([open, , , configuredDefaultPerm, caps]) => {
+      () => [props.open, selectedNodeId(), harnessId()] as const,
+      ([open]) => {
         if (!open) {
           return;
         }
         untrack(() => {
-          const models = caps?.models ?? [];
-          const nextModel =
-            models.length > 0
-              ? caps?.defaultModel && models.includes(caps.defaultModel)
-                ? caps.defaultModel
-                : (models[0] ?? null)
-              : null;
-          setSelectedModel(nextModel);
+          setModelTouched(false);
+          setPermissionTouched(false);
+          const caps = currentCapabilities();
+          setSelectedModel(resolveInitialSessionModel(caps));
           setSelectedPermissionMode(
-            resolveEffectivePermissionModeForHarness(configuredDefaultPerm, caps),
+            resolveEffectivePermissionModeForHarness(configuredDefaultPermissionMode(), caps),
           );
         });
       },
@@ -256,6 +250,45 @@ export function NewSessionModal(props: NewSessionModalProps) {
   );
 
   const isNodeOnline = createMemo(() => selectedNode()?.connected === true);
+
+  createEffect(
+    on(
+      () => [props.open, selectedNodeId(), isNodeOnline()] as const,
+      ([open, nid, online]) => {
+        if (open && nid && online) {
+          props.onRefreshNodeHarnessConfigs?.(nid);
+        }
+      },
+    ),
+  );
+
+  createEffect(
+    on(
+      () => [props.open, configuredDefaultPermissionMode(), currentCapabilities()] as const,
+      ([open, configuredDefaultPerm, caps]) => {
+        if (!open) {
+          return;
+        }
+        untrack(() => {
+          const models = caps?.models ?? [];
+          const curModel = selectedModel();
+          if (!modelTouched() || !curModel || !models.includes(curModel)) {
+            setModelTouched(false);
+            setSelectedModel(resolveInitialSessionModel(caps));
+          }
+
+          const modes = caps?.permissionModes ?? [];
+          const curMode = selectedPermissionMode();
+          if (!permissionTouched() || !curMode || !modes.some((m) => m.id === curMode)) {
+            setPermissionTouched(false);
+            setSelectedPermissionMode(
+              resolveEffectivePermissionModeForHarness(configuredDefaultPerm, caps),
+            );
+          }
+        });
+      },
+    ),
+  );
 
   const presetsForSelectedNode = createMemo(() => {
     const nid = selectedNodeId();
@@ -293,7 +326,12 @@ export function NewSessionModal(props: NewSessionModalProps) {
       workspacePath: dir,
       harnessId: harnessId(),
       title: trimmedTitle.length > 0 ? trimmedTitle : null,
-      model: availableModels().length > 0 ? selectedModel() : null,
+      model: resolveSubmittedSessionModel({
+        availableModels: availableModels(),
+        defaultModel: currentCapabilities()?.defaultModel ?? null,
+        selectedModel: selectedModel(),
+        userModifiedModel: modelTouched(),
+      }),
       permissionMode: availablePermissionModes().length > 0 ? selectedPermissionMode() : null,
       useWorktree: useWorktree(),
       baseBranch: useWorktree() ? baseBranch() : null,
@@ -632,6 +670,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
                       onChange={(next) => {
                         if (next !== null) {
                           setSelectedModel(next);
+                          setModelTouched(true);
                         }
                       }}
                       itemComponent={(itemProps) => (
@@ -684,6 +723,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
                       onChange={(next) => {
                         if (next !== null) {
                           setSelectedPermissionMode(next.id);
+                          setPermissionTouched(true);
                         }
                       }}
                       itemComponent={(itemProps) => (

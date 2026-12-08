@@ -508,7 +508,10 @@ impl HostHarnessAdapter {
         Ok(())
     }
 
-    /// 采集所有已知 Harness 的运行配置、自动探测路径与能力视图（零子进程拉起）。
+    /// 采集所有已知 Harness 的运行配置、自动探测路径与能力视图。
+    ///
+    /// 对标准 ACP 驱动严格零子进程；对支持节点级共享服务的驱动（如 Codex）在已启用且可执行程序就绪时
+    /// 按需复用共享守护执行有界能力发现，并结合本地非敏感配置对齐默认模型。
     pub async fn snapshot_runtime_configs(&self) -> Vec<HarnessRuntimeConfigItem> {
         let env_snap = self.login_env.get_or_capture().await;
         let store = self.runtime_store();
@@ -517,6 +520,14 @@ impl HostHarnessAdapter {
         for id in ids {
             let entry = store.get_or_default(&id);
             let detected = self.detect_program_for_inspect(&id, &env_snap).await;
+            if entry.enabled
+                && !self.effective_shutdown_token().is_cancelled()
+                && (detected.is_some() || self.resolve_binary_for_doctor(&id, &env_snap).await.0)
+                && let Ok(backend) = self.select_backend(&id).await
+            {
+                let runtime = self.runtime_config();
+                backend.refresh_capabilities(&id, &runtime).await;
+            }
             let capabilities = self.inspect_capabilities(&id).await;
             items.push(build_runtime_config_item(
                 &id,
@@ -668,8 +679,9 @@ impl HostHarnessAdapter {
     }
 
     async fn inspect_capabilities(&self, harness_id: &str) -> HarnessCapabilities {
+        let env_snap = self.login_env.get_or_capture().await;
         if let Ok(backend) = self.select_backend(harness_id).await {
-            backend.capabilities_for(harness_id)
+            backend.capabilities_with_env(harness_id, &env_snap)
         } else {
             let driver_track = match self.resolve_track(harness_id) {
                 DriverTrack::Native => DriverTrackWire::Native,

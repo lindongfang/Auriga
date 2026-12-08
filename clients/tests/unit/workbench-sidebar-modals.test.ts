@@ -34,7 +34,9 @@ import {
   resolveCapabilitiesForNodeHarness,
   resolveConfiguredDefaultPermissionModeForNodeHarness,
   resolveForkExecutionMode,
+  resolveInitialSessionModel,
   resolveNodeHarnessOptions,
+  resolveSubmittedSessionModel,
   suggestForkBranchName,
   validateForkBranchName,
 } from "../../apps/desktop-workbench/src/workbench/modals/session-modals-model.js";
@@ -503,6 +505,72 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
     ).toBeNull();
     expect(
       resolveConfiguredDefaultPermissionModeForNodeHarness("remote-empty", "codex", configsByNode),
+    ).toBeNull();
+  });
+
+  test("Issue #357: 新建会话模型默认直接选中真实 defaultModel 并仅在显式切换非默认项时下发 model", () => {
+    const codexCaps: HarnessCapabilities = {
+      ...makeCaps(true),
+      models: ["custom-proxy/gpt-5", "gpt-5.4", "gpt-5.4-mini"],
+      defaultModel: "custom-proxy/gpt-5",
+    };
+    const noDefaultCaps: HarnessCapabilities = {
+      ...makeCaps(true),
+      models: ["gpt-5.4", "gpt-5.4-mini"],
+      defaultModel: null,
+    };
+
+    expect(resolveInitialSessionModel(codexCaps)).toBe("custom-proxy/gpt-5");
+    expect(resolveInitialSessionModel(noDefaultCaps)).toBe("gpt-5.4");
+    expect(resolveInitialSessionModel(makeCaps(true))).toBeNull();
+    expect(resolveInitialSessionModel(null)).toBeNull();
+
+    // 未手动修改模型时，默认下发 null 静默沿用本机 Codex 配置
+    expect(
+      resolveSubmittedSessionModel({
+        availableModels: codexCaps.models,
+        defaultModel: codexCaps.defaultModel,
+        selectedModel: "custom-proxy/gpt-5",
+        userModifiedModel: false,
+      }),
+    ).toBeNull();
+
+    // 显式改选非默认模型时，下发具体 model 值
+    expect(
+      resolveSubmittedSessionModel({
+        availableModels: codexCaps.models,
+        defaultModel: codexCaps.defaultModel,
+        selectedModel: "gpt-5.4-mini",
+        userModifiedModel: true,
+      }),
+    ).toBe("gpt-5.4-mini");
+
+    // 显式切回 defaultModel 时，同样下发 null 沿用本机默认配置
+    expect(
+      resolveSubmittedSessionModel({
+        availableModels: codexCaps.models,
+        defaultModel: codexCaps.defaultModel,
+        selectedModel: "custom-proxy/gpt-5",
+        userModifiedModel: true,
+      }),
+    ).toBeNull();
+
+    // 若驱动未声明 defaultModel 但用户手动改选了某项，透传所选值；未手动改选则传 null
+    expect(
+      resolveSubmittedSessionModel({
+        availableModels: noDefaultCaps.models,
+        defaultModel: noDefaultCaps.defaultModel,
+        selectedModel: "gpt-5.4-mini",
+        userModifiedModel: true,
+      }),
+    ).toBe("gpt-5.4-mini");
+    expect(
+      resolveSubmittedSessionModel({
+        availableModels: noDefaultCaps.models,
+        defaultModel: noDefaultCaps.defaultModel,
+        selectedModel: "gpt-5.4",
+        userModifiedModel: false,
+      }),
     ).toBeNull();
   });
 

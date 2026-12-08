@@ -522,4 +522,42 @@ mod tests {
             Err(SessionConfigValidationError::PermissionModeUnsupported)
         );
     }
+
+    #[test]
+    fn allows_default_null_and_local_custom_model_in_capabilities() {
+        let mut caps = sample_caps();
+        caps.models.insert(0, "custom/my-codex".to_owned());
+        caps.default_model = Some("custom/my-codex".to_owned());
+
+        // 未手动切换模型时下发 None 沿用默认配置。
+        assert_eq!(
+            validate_initial_session_config_detailed(None, Some("workspace-write"), &caps),
+            Ok(NormalizedSessionConfigPatch {
+                model: None,
+                permission_mode: Some("workspace-write".to_owned()),
+            })
+        );
+
+        // 显式选择自定义模型或其它候选模型时均正常放行。
+        assert_eq!(
+            validate_initial_session_config_detailed(Some(" custom/my-codex "), None, &caps),
+            Ok(NormalizedSessionConfigPatch {
+                model: Some("custom/my-codex".to_owned()),
+                permission_mode: None,
+            })
+        );
+        assert_eq!(
+            validate_initial_session_config_detailed(Some("gpt-5.4-mini"), None, &caps),
+            Ok(NormalizedSessionConfigPatch {
+                model: Some("gpt-5.4-mini".to_owned()),
+                permission_mode: None,
+            })
+        );
+
+        // 未收录的越界模型仍被拒绝。
+        assert_eq!(
+            validate_initial_session_config_detailed(Some("unregistered-model"), None, &caps),
+            Err(SessionConfigValidationError::ModelOutOfRange)
+        );
+    }
 }
