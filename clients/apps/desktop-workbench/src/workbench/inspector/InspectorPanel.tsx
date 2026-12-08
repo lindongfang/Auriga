@@ -37,6 +37,10 @@ export interface InspectorPanelProps {
   readonly onChangeTab?: ((tab: InspectorTab) => void) | undefined;
   readonly fileFilterMode?: InspectorFileFilterMode | undefined;
   readonly onChangeFileFilterMode?: ((mode: InspectorFileFilterMode) => void) | undefined;
+  readonly showCodeReviewAction?: boolean | undefined;
+  readonly codeReviewDisabled?: boolean | undefined;
+  readonly codeReviewDisabledReason?: string | null | undefined;
+  readonly onOpenCodeReview?: (() => void) | undefined;
   readonly onRefreshFiles: () => void;
   readonly onOpenFile: (path: string) => void;
   readonly onAttachFileMention: (
@@ -388,6 +392,36 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 <Icon name="refresh-cw" size={14} />
               </button>
             </div>
+
+            <Show when={props.showCodeReviewAction && props.onOpenCodeReview}>
+              <div class="insp-review-bar" data-testid="inspector-code-review-bar">
+                <button
+                  type="button"
+                  class="insp-review-btn"
+                  data-testid="inspector-code-review-btn"
+                  disabled={props.codeReviewDisabled}
+                  title={
+                    props.codeReviewDisabled && props.codeReviewDisabledReason
+                      ? props.codeReviewDisabledReason
+                      : "启动 Codex 原生内联代码审查（session_review）"
+                  }
+                  onClick={() => props.onOpenCodeReview?.()}
+                >
+                  <span class="insp-review-btn-label">
+                    <Icon name="file-diff" size={14} />
+                    <span>启动代码审查</span>
+                  </span>
+                  <Icon name="chevron-right" size={13} />
+                </button>
+                <Show when={props.codeReviewDisabled && props.codeReviewDisabledReason}>
+                  {(reason) => (
+                    <span class="insp-review-hint" data-testid="inspector-code-review-reason">
+                      {reason()}
+                    </span>
+                  )}
+                </Show>
+              </div>
+            </Show>
 
             <div class="insp-search-wrap">
               <span class="insp-search-icon">

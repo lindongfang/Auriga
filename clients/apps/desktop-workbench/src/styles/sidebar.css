@@ -1122,6 +1122,35 @@
   border-color: var(--rose-border);
 }
 
+.aw-modal-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.aw-modal-textarea {
+  width: 100%;
+  min-height: 92px;
+  max-height: 220px;
+  padding: 9px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--font-size-input);
+  line-height: 1.5;
+  resize: vertical;
+  appearance: none;
+  user-select: text;
+}
+
+.aw-modal-textarea.is-invalid {
+  border-color: var(--rose-border);
+}
+
 .aw-modal-summary-card {
   border-radius: 10px;
   border: 1px solid var(--border-subtle);

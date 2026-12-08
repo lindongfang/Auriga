@@ -43,6 +43,9 @@ export type CommandCenterAction =
       readonly kind: "fork_session";
     }
   | {
+      readonly kind: "review_session";
+    }
+  | {
       readonly kind: "toggle_right_panel";
     }
   | {
@@ -93,6 +96,8 @@ export interface BuildCommandCenterItemsInput {
   readonly nodeLabelsById?: Readonly<Record<string, string>> | undefined;
   readonly canCreateSession?: boolean | undefined;
   readonly canForkActiveSession?: boolean | undefined;
+  readonly canReviewActiveSession?: boolean | undefined;
+  readonly reviewActiveSessionHint?: string | undefined;
   readonly canToggleRightPanel?: boolean | undefined;
   readonly platform?: DesktopPlatformTag | undefined;
 }
@@ -143,6 +148,22 @@ export function buildCommandCenterItems(
       title: "Fork 新 Worktree 会话",
       subtitle: "基于当前选中会话创建独立工作目录",
       action: { kind: "fork_session" },
+    });
+  }
+
+  const canWriteScope =
+    input.grantedScope === "local_owner" || input.grantedScope === "remote_client";
+
+  if (caps.canAccessSessions && canWriteScope && input.canReviewActiveSession === true) {
+    items.push({
+      id: "act:review",
+      category: "action",
+      icon: "file-diff",
+      title: "启动代码审查（Code Review）",
+      subtitle:
+        input.reviewActiveSessionHint?.trim() ||
+        "选择未提交变更、基准分支、指定提交或自定义指令发起原生内联审查",
+      action: { kind: "review_session" },
     });
   }
 

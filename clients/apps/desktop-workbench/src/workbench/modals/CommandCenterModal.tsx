@@ -27,6 +27,8 @@ export interface CommandCenterModalProps {
   readonly platform?: DesktopPlatformTag | undefined;
   readonly canCreateSession?: boolean | undefined;
   readonly canForkActiveSession?: boolean | undefined;
+  readonly canReviewActiveSession?: boolean | undefined;
+  readonly reviewActiveSessionHint?: string | undefined;
   readonly canToggleRightPanel?: boolean | undefined;
   readonly sessions: readonly CommandCenterSessionEntry[];
   readonly workspaceFiles: readonly CommandCenterWorkspaceFile[];
@@ -34,6 +36,7 @@ export interface CommandCenterModalProps {
   readonly onClose: () => void;
   readonly onNewSession?: (() => void) | undefined;
   readonly onForkSession?: (() => void) | undefined;
+  readonly onReviewSession?: (() => void) | undefined;
   readonly onToggleRightPanel?: (() => void) | undefined;
   readonly onJumpSession: (input: {
     readonly nodeId: string;
@@ -58,6 +61,8 @@ export function CommandCenterModal(props: CommandCenterModalProps) {
       platform: props.platform,
       canCreateSession: props.canCreateSession,
       canForkActiveSession: props.canForkActiveSession,
+      canReviewActiveSession: props.canReviewActiveSession,
+      reviewActiveSessionHint: props.reviewActiveSessionHint,
       canToggleRightPanel: props.canToggleRightPanel,
       sessions: props.sessions,
       workspaceFiles: props.workspaceFiles,
@@ -102,6 +107,9 @@ export function CommandCenterModal(props: CommandCenterModalProps) {
         return;
       case "fork_session":
         props.onForkSession?.();
+        return;
+      case "review_session":
+        props.onReviewSession?.();
         return;
       case "toggle_right_panel":
         props.onToggleRightPanel?.();

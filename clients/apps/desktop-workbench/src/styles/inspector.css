@@ -201,6 +201,63 @@
   border-color: var(--border-strong);
 }
 
+.insp-review-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.insp-review-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .insp-review-btn:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+  }
+}
+
+.insp-review-btn:disabled {
+  opacity: 0.5;
+  border-color: var(--border-subtle);
+  background: var(--bg-chrome);
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.insp-review-btn-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.insp-review-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+
 .insp-truncated-banner {
   display: flex;
   align-items: flex-start;

@@ -9,3 +9,5 @@ export * from "./RenameSessionModal.js";
 export * from "./NewSessionModal.js";
 export * from "./ForkSessionModal.js";
 export * from "./ArchiveDeleteSessionModal.js";
+export * from "./session-review-model.js";
+export * from "./SessionReviewModal.js";
