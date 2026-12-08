@@ -25,8 +25,11 @@ import type {
 } from "@auriga/contract-client";
 import {
   CodeSelectionBar,
+  DiffStatMeter,
   SourceCodeView,
   SplitDiffView,
+  clampLineSelectionToLines,
+  computeNextLineSelection,
   formatLineRangeRef,
   getFileLanguageLabel,
   hasFoldableSplitContext,
@@ -68,6 +71,7 @@ export interface CodeReviewModalProps {
   readonly loadBlobText: BlobTextLoader;
   readonly files: readonly WorkspaceFileEntryWire[];
   readonly initialPath: string | null;
+  readonly initialSelection?: CodeLineSelectionRange | null | undefined;
   readonly initialViewMode?: CodeReviewViewMode | undefined;
   readonly snapshotBundle?: CodeReviewSnapshotBundle | null | undefined;
   readonly returnToSubagentId?: string | null | undefined;
@@ -234,6 +238,8 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
     start: null,
     end: null,
   });
+  const [pendingSelection, setPendingSelection] =
+    createSignal<CodeLineSelectionRange | null>(null);
   const [askOpen, setAskOpen] = createSignal(false);
 
   const [liveLoading, setLiveLoading] = createSignal(false);
@@ -277,12 +283,22 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
     if (!props.open) {
       activeAbort?.abort();
       activeAbort = null;
+      setPendingSelection(null);
       return;
     }
     const targetPath =
       props.initialPath ?? untrack(() => sourceFiles()[0]?.path ?? null);
+    const targetEntry = targetPath
+      ? untrack(() => sourceFiles().find((f) => f.path === targetPath))
+      : undefined;
+    const isUnchangedLive =
+      !props.snapshotBundle &&
+      Boolean(targetEntry && normalizeFileChangeKind(targetEntry.changeKind) === null);
+
     setActivePath(targetPath);
-    setViewMode(props.initialViewMode ?? "source");
+    setViewMode(
+      isUnchangedLive ? "source" : (props.initialViewMode ?? "source"),
+    );
     setSearchOpen(false);
     setSearchQuery("");
     setSearchIdx(0);
@@ -290,14 +306,16 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
     setExpandAllContext(false);
     clearSelectionState();
 
+    const initSel = props.initialSelection;
+    setPendingSelection(
+      initSel && initSel.start !== null && initSel.end !== null
+        ? { start: initSel.start, end: initSel.end }
+        : null,
+    );
+
     // 若从外部打开了未变更工作区文件，自动把左侧列表筛选切为全部，保证文件可见。
-    if (!props.snapshotBundle && targetPath) {
-      const targetEntry = untrack(() =>
-        props.files.find((f) => f.path === targetPath),
-      );
-      if (targetEntry && normalizeFileChangeKind(targetEntry.changeKind) === null) {
-        setSidebarFilter("all");
-      }
+    if (!props.snapshotBundle && targetPath && isUnchangedLive) {
+      setSidebarFilter("all");
     }
   });
 
@@ -375,6 +393,41 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
     return liveDoc();
   });
 
+  // 外部通过 @path:Lstart-Lend 打开时，待文件加载完成后自动设置行选区并平滑滚动至可视区中部。
+  createEffect(() => {
+    if (!props.open) return;
+    const pending = pendingSelection();
+    if (!pending || pending.start === null || pending.end === null) return;
+    if (liveLoading()) return;
+    const curPath = activePath();
+    const doc = currentDoc();
+    if (!curPath || !doc || doc.path !== curPath) return;
+
+    setPendingSelection(null);
+    if (
+      doc.isBinary ||
+      doc.exceedsSizeLimit ||
+      doc.changeKind === "deleted" ||
+      doc.lines.length === 0
+    ) {
+      return;
+    }
+
+    const clamped = clampLineSelectionToLines(pending, doc.lines);
+    if (clamped.start !== null && clamped.end !== null) {
+      setSelectionAnchor(clamped.start);
+      setSelectionRange(clamped);
+      queueMicrotask(() => {
+        const lineBtn = codeScrollRef?.querySelector(
+          `[data-select-line="new:${clamped.start}"]`,
+        );
+        const rowEl =
+          lineBtn?.closest(".insp-code-row, .insp-split-pair") ?? lineBtn;
+        rowEl?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+      });
+    }
+  });
+
   const handleCloseOrReturn = () => {
     if (props.returnToSubagentId && props.onBackToSubagent) {
       props.onBackToSubagent(props.returnToSubagentId);
@@ -383,13 +436,27 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
     props.onClose();
   };
 
-  // 严格按 EscapeTier 注册：搜索/追问子状态（tier: modal_substate）高于顶层弹窗（tier: modal）。
+  const hasLineSelection = createMemo(
+    () => selectionRange().start !== null && selectionRange().end !== null,
+  );
+
+  // 严格按 EscapeTier 注册：选行/搜索/追问子状态（tier: modal_substate）高于顶层弹窗（tier: modal）。
   useEscapeHandler(() =>
     props.open
       ? {
           id: "code-review-modal",
           tier: "modal",
           onEscape: handleCloseOrReturn,
+        }
+      : null,
+  );
+
+  useEscapeHandler(() =>
+    props.open && hasLineSelection()
+      ? {
+          id: "code-review-selection",
+          tier: "modal_substate",
+          onEscape: clearSelectionState,
         }
       : null,
   );
@@ -416,6 +483,16 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
 
   const pickFile = (nextPath: string) => {
     if (nextPath === activePath()) return;
+    setPendingSelection(null);
+    const nextEntry = sourceFiles().find((f) => f.path === nextPath);
+    if (
+      !isSnapshot() &&
+      viewMode() === "split" &&
+      nextEntry &&
+      normalizeFileChangeKind(nextEntry.changeKind) === null
+    ) {
+      setViewMode("source");
+    }
     setActivePath(nextPath);
     setChangeBlockCursor(0);
     setSearchIdx(0);
@@ -494,17 +571,19 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
   });
 
   const handleSelectNewLine = (lineNumber: number, shiftKey: boolean) => {
-    if (!Number.isInteger(lineNumber) || lineNumber < 1) return;
-    const anchor = selectionAnchor();
-    if (shiftKey && anchor !== null) {
-      setSelectionRange({
-        start: Math.min(anchor, lineNumber),
-        end: Math.max(anchor, lineNumber),
-      });
-    } else {
-      setSelectionAnchor(lineNumber);
-      setSelectionRange({ start: lineNumber, end: lineNumber });
+    setPendingSelection(null);
+    const next = computeNextLineSelection(
+      selectionRange(),
+      selectionAnchor(),
+      lineNumber,
+      shiftKey,
+    );
+    if (next.range.start === null || next.range.end === null) {
+      clearSelectionState();
+      return;
     }
+    setSelectionAnchor(next.anchor);
+    setSelectionRange(next.range);
   };
 
   const selectedRefSpec = createMemo(() => {
@@ -545,6 +624,29 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
     const doc = currentDoc();
     if (!doc || viewMode() !== "split" || searchOpen()) return false;
     return hasFoldableSplitContext(doc.splitPairs);
+  });
+
+  const fullCopyText = createMemo(() => {
+    const doc = currentDoc();
+    if (!doc || doc.isBinary || doc.exceedsSizeLimit) return "";
+    if (doc.changeKind === "deleted") {
+      return doc.diffRows
+        .filter((r) => r.type === "del")
+        .map((r) => r.text)
+        .join("\n");
+    }
+    return doc.lines.map((l) => l.text).join("\n");
+  });
+
+  const totalLineSummary = createMemo(() => {
+    const doc = currentDoc();
+    if (!doc || doc.exceedsSizeLimit) return null;
+    if (doc.isBinary) {
+      return `${Math.max(1, Math.round(doc.byteLen / 1024))} KiB (Binary)`;
+    }
+    const lineCount =
+      doc.changeKind === "deleted" ? doc.deletions : doc.lines.length;
+    return `${lineCount} lines`;
   });
 
   return (
@@ -641,6 +743,10 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
                       <Show when={doc().deletions > 0}>
                         <span class="insp-stat-del">-{doc().deletions}</span>
                       </Show>
+                      <DiffStatMeter
+                        additions={doc().additions}
+                        deletions={doc().deletions}
+                      />
                     </span>
                   </Show>
                 )}
@@ -1073,6 +1179,16 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
                   </span>
                 )}
               </Show>
+              <Show when={totalLineSummary()}>
+                {(summary) => (
+                  <span
+                    data-testid="code-modal-line-count"
+                    style={{ "font-family": "var(--font-mono)" }}
+                  >
+                    {summary()}
+                  </span>
+                )}
+              </Show>
               <Show when={currentDoc()}>
                 {(doc) => (
                   <span
@@ -1093,7 +1209,40 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
               </Show>
             </div>
             <div class="insp-modal-footer-group">
-              <span>点击新版行号 · Shift+点击连选 · [ / ] 切换文件</span>
+              <span class="insp-footer-hint">点击新版行号 · Shift+点击连选 · [ / ] 切换文件</span>
+              <button
+                type="button"
+                class="insp-capsule-btn insp-footer-btn"
+                data-testid="code-modal-copy-full-btn"
+                disabled={liveLoading() || fullCopyText().length === 0}
+                onClick={() =>
+                  copyToClipboard(
+                    fullCopyText(),
+                    `${activePath() ?? "文件"} 全文`,
+                  )
+                }
+              >
+                <Icon name="copy" size={12} />
+                <span>复制全文</span>
+              </button>
+              <button
+                type="button"
+                class="insp-capsule-btn is-primary insp-footer-btn"
+                data-testid="code-modal-attach-file-btn"
+                disabled={!activePath()}
+                onClick={() => {
+                  const fp = activePath();
+                  if (!fp) return;
+                  props.onAttachReference?.(
+                    `@${fp}`,
+                    fp,
+                    activeFileEntry()?.changeKind ?? null,
+                  );
+                }}
+              >
+                <Icon name="at-sign" size={12} />
+                <span>引用整份文件</span>
+              </button>
             </div>
           </footer>
         </div>

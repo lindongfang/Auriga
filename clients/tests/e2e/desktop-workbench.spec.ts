@@ -654,11 +654,36 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("inspector-panel")).toBeVisible();
     await expect(page.getByTestId("inspector-file-row-src/app.ts")).toBeVisible();
 
-    // 4.1 打开内联文件 + 打开 >128 KiB 大文件（触发 /__mock_blobs/* 206 分片拼接，UTF-8 中文/Emoji 零乱码）
+    const timelineCountBefore = await page
+      .locator('[data-testid^="timeline-item-"]')
+      .count();
+
+    // 4.1 打开内联文件：核对 5 格 DiffStatMeter、底栏行数与快捷操作，并执行第一处「追问选区 → 带选区填入对话」（不发出请求）
     await page.getByTestId("inspector-file-open-src/app.ts").click();
     await expect(page.getByTestId("code-review-modal")).toBeVisible();
     await expect(page.getByTestId("code-modal-source-kind")).toContainText("内联直返");
+    await expect(page.getByTestId("code-modal-diff-stat-meter")).toBeVisible();
+    await expect(
+      page.getByTestId("code-modal-diff-stat-meter").locator("[data-block-kind]"),
+    ).toHaveCount(5);
+    await expect(page.getByTestId("code-modal-line-count")).toContainText("lines");
+    await expect(page.getByTestId("code-modal-copy-full-btn")).toBeVisible();
+    await expect(page.getByTestId("code-modal-attach-file-btn")).toBeVisible();
 
+    await page.getByTestId("source-line-btn-1").click();
+    await page.getByTestId("code-selection-ask-toggle-btn").click();
+    await page.getByTestId("code-selection-ask-input").fill("请先核查第 1 行导出");
+    await page.getByTestId("code-selection-ask-submit-btn").click();
+    await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
+    await expect(page.getByTestId("composer-mention-chip-src/app.ts:L1")).toBeVisible();
+    await expect(page.getByTestId("composer-input")).toHaveValue("请先核查第 1 行导出");
+    await expect(page.getByTestId("composer-input")).toBeFocused();
+    await expect(page.locator('[data-testid^="timeline-item-"]')).toHaveCount(
+      timelineCountBefore,
+    );
+
+    // 4.2 打开 >128 KiB 大文件（触发 /__mock_blobs/* 206 分片拼接，UTF-8 中文/Emoji 零乱码），连续圈选第二处并叠加芯片
+    await page.getByTestId("inspector-file-open-src/app.ts").click();
     await page.getByTestId("code-modal-tree-file-fixtures/medium-blob.ts").click();
     await expect(page.getByTestId("code-modal-source-kind")).toContainText("auriga-blob 旁路全文");
     await expect(page.getByTestId("code-modal-scroll-viewport")).toContainText("中文多字节边界测试🚀");
@@ -666,18 +691,63 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     expect(blobTrace.ranges.length).toBeGreaterThanOrEqual(2);
     expect(blobTrace.urls.some((u) => u.includes("blob-ws-medium-cur"))).toBe(true);
 
-    // Shift + Click 新版行号区间回填 @path:Lstart-Lend 芯片
+    // 再次单击同一已选单行取消选区
+    await page.getByTestId("source-line-btn-2").click();
+    await expect(page.getByTestId("code-selection-ref")).toHaveText("@fixtures/medium-blob.ts:L2");
+    await page.getByTestId("source-line-btn-2").click();
+    await expect(page.getByTestId("code-selection-capsule")).toHaveCount(0);
+
+    // Shift + Click 新版行号区间填入第二处追问：累加芯片并合并草稿文本且仍不发出请求
     await page.getByTestId("source-line-btn-3").click();
     await page.getByTestId("source-line-btn-1").click({ modifiers: ["Shift"] });
     await expect(page.getByTestId("code-selection-ref")).toHaveText(
       "@fixtures/medium-blob.ts:L1-L3",
     );
-    await page.getByTestId("code-selection-attach-btn").click();
+    await page.getByTestId("code-selection-ask-toggle-btn").click();
+    await page.getByTestId("code-selection-ask-input").fill("第二处核查中文编码");
+    await page.getByTestId("code-selection-ask-submit-btn").click();
+    await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
+    await expect(page.getByTestId("composer-mention-chip-src/app.ts:L1")).toBeVisible();
     await expect(
       page.getByTestId("composer-mention-chip-fixtures/medium-blob.ts:L1-L3"),
     ).toBeVisible();
+    await expect(page.getByTestId("composer-input")).toHaveValue(
+      "请先核查第 1 行导出\n第二处核查中文编码",
+    );
+    await expect(page.getByTestId("composer-input")).toBeFocused();
+    await expect(page.locator('[data-testid^="timeline-item-"]')).toHaveCount(
+      timelineCountBefore,
+    );
 
-    // 二进制与超限文件拦截 + 已删文件切 Split
+    // 点击带行号后缀的引用芯片重新打开代码弹窗：自动高亮 L1-L3 且滚动可见；首按 Esc 先清选区，次按 Esc 关闭弹窗
+    await page.getByTestId("composer-mention-open-fixtures/medium-blob.ts:L1-L3").click();
+    await expect(page.getByTestId("code-review-modal")).toBeVisible();
+    await expect(page.getByTestId("code-modal-source-kind")).toContainText("auriga-blob 旁路全文");
+    await expect(page.getByTestId("code-selection-ref")).toHaveText(
+      "@fixtures/medium-blob.ts:L1-L3",
+    );
+    await expect(
+      page.locator('[data-testid="source-code-table"] .insp-code-row.is-selected'),
+    ).toHaveCount(3);
+    await expect(page.getByTestId("source-line-btn-1")).toBeInViewport();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("code-selection-capsule")).toHaveCount(0);
+    await expect(page.getByTestId("code-review-modal")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
+
+    // Split 下切到无变更文件自动切回源码视图，并验证底栏「引用整份文件」以及二进制/已删拦截
+    await page.getByTestId("inspector-file-open-src/app.ts").click();
+    await page.getByTestId("code-modal-view-split").click();
+    await expect(page.getByTestId("split-diff-table")).toBeVisible();
+    await page.getByTestId("code-modal-filter-all").click();
+    await page.getByTestId("code-modal-tree-file-README.md").click();
+    await expect(page.getByTestId("code-modal-view-source")).toHaveClass(/is-active/);
+    await page.getByTestId("code-modal-attach-file-btn").click();
+    await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
+    await expect(page.getByTestId("composer-mention-chip-README.md")).toBeVisible();
+
+    await page.getByTestId("inspector-file-open-src/app.ts").click();
     await page.getByTestId("code-modal-filter-all").click();
     await page.getByTestId("code-modal-tree-file-assets/logo.png").click();
     await expect(page.getByTestId("code-view-security-guard")).toBeVisible();
@@ -686,14 +756,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("code-modal-close-btn").click();
     await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
 
-    // 点击带行号后缀的引用芯片，验证剥离 :L1-L3 后正常打开对应源文件审阅窗
-    await page.getByTestId("composer-mention-open-fixtures/medium-blob.ts:L1-L3").click();
-    await expect(page.getByTestId("code-review-modal")).toBeVisible();
-    await expect(page.getByTestId("code-modal-source-kind")).toContainText("auriga-blob 旁路全文");
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
-
-    // 4.2 子 Agent 面板 -> SubagentWorkbenchModal -> 关联文件跳转 CodeReviewModal -> Esc 原路往返
+    // 4.3 子 Agent 面板 -> SubagentWorkbenchModal -> 关联文件跳转 CodeReviewModal -> Esc 原路往返 + 琥珀色待介入脉冲 + 右栏收起按钮
     await page.getByTestId("inspector-tab-subagents").click();
     await expect(page.getByTestId("inspector-subagent-card-sub-sec-1")).toBeVisible();
     await page.getByTestId("inspector-subagent-card-sub-sec-1").click();
@@ -708,6 +771,17 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("subagent-workbench-modal")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("subagent-workbench-modal")).toHaveCount(0);
+
+    // 加载子 Agent 历史后存在待审批门禁，子 Agent Tab 脉冲点切换为琥珀色警示；点击右上角 × 可收起右侧检视面板
+    await expect(page.getByTestId("inspector-subagents-pulse-dot")).toHaveAttribute(
+      "data-pulse-state",
+      "waiting",
+    );
+    await expect(page.getByTestId("inspector-subagents-pulse-dot")).toHaveClass(/insp-dot-mod/);
+    await page.getByTestId("inspector-close-btn").click();
+    await expect(page.getByTestId("inspector-panel")).toHaveCount(0);
+    await page.getByTestId("aw-toggle-right-btn").click();
+    await expect(page.getByTestId("inspector-panel")).toBeVisible();
 
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();

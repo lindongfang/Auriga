@@ -23,6 +23,7 @@ import {
   type TimelineGenerationToken,
   type WorkspaceFileEntryWire,
 } from "@auriga/contract-client";
+import type { CodeLineSelectionRange } from "../../components/code/index.js";
 import type { ChatDisplayMode } from "../../components/timeline/density.js";
 import type { BlobRangeLoader } from "../../components/timeline/helpers.js";
 import { Icon } from "../../components/ui/index.js";
@@ -52,6 +53,8 @@ import { SubagentWorkbenchModal } from "./SubagentWorkbenchModal.js";
 import {
   deriveSubagentInspectorEntries,
   loadSnapshotFileDiff,
+  mergeAskDraftText,
+  resolveFileRefTarget,
   type BlobTextLoader,
   type CodeReviewSnapshotBundle,
 } from "./inspector-model.js";
@@ -336,10 +339,14 @@ export function InspectorPreview() {
 
   const [codeModalOpen, setCodeModalOpen] = createSignal(false);
   const [codeModalPath, setCodeModalPath] = createSignal<string | null>(null);
+  const [codeModalSelection, setCodeModalSelection] =
+    createSignal<CodeLineSelectionRange | null>(null);
   const [codeModalViewMode, setCodeModalViewMode] = createSignal<CodeReviewViewMode>("source");
   const [codeModalSnapshot, setCodeModalSnapshot] =
     createSignal<CodeReviewSnapshotBundle | null>(null);
   const [returnToSubagentId, setReturnToSubagentId] = createSignal<string | null>(null);
+
+  let draftInputRef: HTMLTextAreaElement | undefined;
 
   const [subagentModalOpen, setSubagentModalOpen] = createSignal(false);
   const [activeSubagentId, setActiveSubagentId] = createSignal<string | null>(null);
@@ -521,6 +528,7 @@ export function InspectorPreview() {
       if (prevSessionKey !== "") {
         setCodeModalOpen(false);
         setCodeModalPath(null);
+        setCodeModalSelection(null);
         setCodeModalSnapshot(null);
         setSubagentModalOpen(false);
         setActiveSubagentId(null);
@@ -568,7 +576,7 @@ export function InspectorPreview() {
     bridge.loadBlobRange(store.state.nodeId, blobId, start, endInclusive);
 
   const openLiveCodeModal = (
-    path: string,
+    rawRefOrPath: string,
     preferView: CodeReviewViewMode = "source",
     fromSubagentId: string | null = null,
   ) => {
@@ -578,11 +586,13 @@ export function InspectorPreview() {
     } else {
       setReturnToSubagentId(null);
     }
+    const target = resolveFileRefTarget(rawRefOrPath);
     setCodeModalSnapshot(null);
-    setCodeModalPath(path);
+    setCodeModalPath(target.path);
+    setCodeModalSelection(target.selection);
     setCodeModalViewMode(preferView);
     setCodeModalOpen(true);
-    setLastActionNote(`打开实时代码审阅：${path}`);
+    setLastActionNote(`打开实时代码审阅：${target.path}`);
   };
 
   const openSnapshotCodeModal = async (
@@ -604,6 +614,7 @@ export function InspectorPreview() {
     }
     setCodeModalSnapshot(bundle);
     setCodeModalPath(entry.path || bundle.files[0]?.path || null);
+    setCodeModalSelection(null);
     setCodeModalViewMode("split");
     setCodeModalOpen(true);
     setLastActionNote(`打开历史轮次快照：${entry.path}`);
@@ -677,6 +688,7 @@ export function InspectorPreview() {
             setLastActionNote(`已注入 @${path} 引用芯片`);
           }}
           onOpenSubagent={handleOpenSubagentModal}
+          onClose={() => setRightOpen(false)}
         />
       }
       modals={
@@ -689,16 +701,19 @@ export function InspectorPreview() {
             loadBlobText={loadBlobText}
             files={workspaceFiles()}
             initialPath={codeModalPath()}
+            initialSelection={codeModalSelection()}
             initialViewMode={codeModalViewMode()}
             snapshotBundle={codeModalSnapshot()}
             returnToSubagentId={returnToSubagentId()}
             onClose={() => {
               setCodeModalOpen(false);
+              setCodeModalSelection(null);
               setCodeModalSnapshot(null);
               setReturnToSubagentId(null);
             }}
             onBackToSubagent={(subId) => {
               setCodeModalOpen(false);
+              setCodeModalSelection(null);
               setCodeModalSnapshot(null);
               setReturnToSubagentId(null);
               setActiveSubagentId(subId);
@@ -712,18 +727,28 @@ export function InspectorPreview() {
             onAttachReference={(refSpec, _path, changeKind) => {
               const cleanRef = refSpec.replace(/^@/, "");
               store.addMentionChip({ path: cleanRef, changeKind });
+              setCodeModalOpen(false);
+              setCodeModalSelection(null);
+              setReturnToSubagentId(null);
+              queueMicrotask(() => {
+                draftInputRef?.focus();
+              });
               setLastActionNote(`已回填引用芯片：${refSpec}`);
             }}
             onAskSelection={(ask: CodeSelectionAskPayload) => {
               store.addMentionChip({ path: ask.refSpec.replace(/^@/, ""), changeKind: null });
-              const prev = store.getComposerDraft().text.trim();
-              const nextText = prev
-                ? `${prev}\n${ask.refSpec} ${ask.question}`
-                : `${ask.refSpec} ${ask.question}`;
-              store.setDraftText(nextText);
+              if (ask.question.trim().length > 0) {
+                store.setDraftText(
+                  mergeAskDraftText(store.getComposerDraft().text, ask.question),
+                );
+              }
               setCodeModalOpen(false);
+              setCodeModalSelection(null);
               setReturnToSubagentId(null);
-              setLastActionNote(`已提交追问：${ask.refSpec} -> ${ask.question}`);
+              queueMicrotask(() => {
+                draftInputRef?.focus();
+              });
+              setLastActionNote(`已填入追问草稿：${ask.refSpec}`);
             }}
           />
 
@@ -882,7 +907,15 @@ export function InspectorPreview() {
                       class="insp-mention-chip"
                       data-testid={`insp-preview-chip-${chip.path}`}
                     >
-                      <span>{chip.path.startsWith("@") ? chip.path : `@${chip.path}`}</span>
+                      <button
+                        type="button"
+                        class="insp-icon-btn"
+                        style={{ height: "18px", padding: "0 4px", "font-family": "var(--font-mono)", "font-size": "11px" }}
+                        data-testid={`insp-preview-open-chip-${chip.path}`}
+                        onClick={() => openLiveCodeModal(chip.path, "source", null)}
+                      >
+                        {chip.path.startsWith("@") ? chip.path : `@${chip.path}`}
+                      </button>
                       <button
                         type="button"
                         class="insp-icon-btn"
@@ -905,6 +938,9 @@ export function InspectorPreview() {
               </Show>
             </div>
             <textarea
+              ref={(el) => {
+                draftInputRef = el;
+              }}
               class="insp-preview-textarea"
               data-testid="insp-preview-draft-input"
               placeholder="观察回填的草稿正文或手动输入…"

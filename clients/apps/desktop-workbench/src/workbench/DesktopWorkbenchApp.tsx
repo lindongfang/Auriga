@@ -48,6 +48,7 @@ import {
   type WorkspaceFileEntryWire,
 } from "@auriga/contract-client";
 import { ExternalPreviewList } from "../components/ExternalPreviewList.js";
+import type { CodeLineSelectionRange } from "../components/code/index.js";
 import type { ChatDisplayMode } from "../components/timeline/density.js";
 import type { BlobRangeLoader } from "../components/timeline/helpers.js";
 import { Icon } from "../components/ui/Icon.js";
@@ -71,13 +72,19 @@ import {
   SubagentWorkbenchModal,
   deriveSubagentInspectorEntries,
   loadSnapshotFileDiff,
+  mergeAskDraftText,
+  resolveFileRefTarget,
   type CodeReviewSnapshotBundle,
   type CodeReviewViewMode,
   type CodeSelectionAskPayload,
   type InspectorFileFilterMode,
   type InspectorTab,
 } from "./inspector/index.js";
-import { WorkbenchShell, createEscapeStack } from "./layout/index.js";
+import {
+  WorkbenchShell,
+  createEscapeStack,
+  resolveInitialPaneVisibility,
+} from "./layout/index.js";
 import {
   createMockWorkbenchTransport,
   parseMockBootOptionsFromSearch,
@@ -232,8 +239,15 @@ export function DesktopWorkbenchApp() {
   const [loadingWorkspaceFiles, setLoadingWorkspaceFiles] = createSignal(false);
   const [workspaceFilesError, setWorkspaceFilesError] = createSignal<string | null>(null);
 
+  const [rightOpen, setRightOpen] = createSignal(
+    resolveInitialPaneVisibility(
+      typeof window !== "undefined" ? window.innerWidth : 1280,
+    ).rightOpen,
+  );
   const [codeModalOpen, setCodeModalOpen] = createSignal(false);
   const [codeModalPath, setCodeModalPath] = createSignal<string | null>(null);
+  const [codeModalSelection, setCodeModalSelection] =
+    createSignal<CodeLineSelectionRange | null>(null);
   const [codeModalViewMode, setCodeModalViewMode] = createSignal<CodeReviewViewMode>("source");
   const [codeModalSnapshot, setCodeModalSnapshot] =
     createSignal<CodeReviewSnapshotBundle | null>(null);
@@ -587,6 +601,7 @@ export function DesktopWorkbenchApp() {
     snapshotLoadController = null;
     setCodeModalOpen(false);
     setCodeModalPath(null);
+    setCodeModalSelection(null);
     setCodeModalSnapshot(null);
     setSubagentModalOpen(false);
     setActiveSubagentId(null);
@@ -1714,7 +1729,7 @@ export function DesktopWorkbenchApp() {
   // 右栏检视与代码审阅 / 子 Agent 协同往返（F-06）
   // -------------------------------------------------------------------------
   const openLiveCodeModal = (
-    path: string,
+    rawRefOrPath: string,
     preferView: CodeReviewViewMode = "source",
     fromSubagentId: string | null = null,
   ) => {
@@ -1726,8 +1741,10 @@ export function DesktopWorkbenchApp() {
     } else {
       setReturnToSubagentId(null);
     }
+    const target = resolveFileRefTarget(rawRefOrPath);
     setCodeModalSnapshot(null);
-    setCodeModalPath(path);
+    setCodeModalPath(target.path);
+    setCodeModalSelection(target.selection);
     setCodeModalViewMode(preferView);
     setCodeModalOpen(true);
   };
@@ -1769,6 +1786,7 @@ export function DesktopWorkbenchApp() {
       }
       setCodeModalSnapshot(bundle);
       setCodeModalPath(entry.path || bundle.files[0]?.path || null);
+      setCodeModalSelection(null);
       setCodeModalViewMode("split");
       setCodeModalOpen(true);
     } catch (err) {
@@ -1799,30 +1817,38 @@ export function DesktopWorkbenchApp() {
       },
       activeComposerScopeKey(),
     );
+    setCodeModalOpen(false);
+    setCodeModalSelection(null);
+    setReturnToSubagentId(null);
+    queueMicrotask(() => {
+      composerFocusHandle?.focusUser();
+    });
   };
 
-  const handleAskCodeSelection = async (payload: CodeSelectionAskPayload) => {
+  const handleAskCodeSelection = (payload: CodeSelectionAskPayload) => {
     const scopeKey = activeComposerScopeKey();
     const cleanRef = payload.refSpec.replace(/^@/, "");
+    const matchedEntry = workspaceFiles().find((f) => f.path === payload.path);
     store.addMentionChip(
       {
         path: cleanRef,
         label: cleanRef,
-        changeKind: null,
+        changeKind: matchedEntry?.changeKind ?? null,
       },
       scopeKey,
     );
-    const questionText = payload.question.trim()
-      ? `${payload.question.trim()}\n\n\`\`\`\n${payload.snippet}\n\`\`\``
-      : `请分析 ${payload.refSpec}：\n\`\`\`\n${payload.snippet}\n\`\`\``;
+    const isArchived =
+      store.state.externalPreviewThread === null &&
+      (selectedSummary()?.archived ?? false);
+    if (!isArchived && payload.question.trim().length > 0) {
+      const prevText = store.getComposerDraft(scopeKey).text;
+      store.setDraftText(mergeAskDraftText(prevText, payload.question), scopeKey);
+    }
     setCodeModalOpen(false);
+    setCodeModalSelection(null);
     setReturnToSubagentId(null);
-    await handleSendPrompt({
-      text: questionText,
-      attachmentBlobIds: store
-        .getComposerDraft(scopeKey)
-        .pendingAttachments.map((a) => a.blobId),
-      effort: null,
+    queueMicrotask(() => {
+      composerFocusHandle?.focusUser();
     });
   };
 
@@ -2441,7 +2467,7 @@ export function DesktopWorkbenchApp() {
                 }
               }}
               onOpenFileRef={(refPath) =>
-                openLiveCodeModal(refPath.replace(/:L\d+(?:-L?\d+)?$/i, ""), "source", null)
+                openLiveCodeModal(refPath, "source", null)
               }
               onDraftTextChange={(nextText) =>
                 store.setDraftText(nextText, activeComposerScopeKey())
@@ -2603,6 +2629,8 @@ export function DesktopWorkbenchApp() {
       }
       main={renderMainContent()}
       hasRightPanel={hasRightPanel()}
+      rightOpen={rightOpen()}
+      onRightOpenChange={setRightOpen}
       rightPanel={
         <InspectorPanel
           sessionId={store.state.selectedSessionId}
@@ -2628,6 +2656,7 @@ export function DesktopWorkbenchApp() {
             store.addMentionChip({ path, label: path, changeKind: kind }, activeComposerScopeKey());
           }}
           onOpenSubagent={handleOpenSubagentModal}
+          onClose={() => setRightOpen(false)}
         />
       }
       modals={
@@ -2693,22 +2722,25 @@ export function DesktopWorkbenchApp() {
             loadBlobText={loadBlobText}
             files={workspaceFiles()}
             initialPath={codeModalPath()}
+            initialSelection={codeModalSelection()}
             initialViewMode={codeModalViewMode()}
             snapshotBundle={codeModalSnapshot()}
             returnToSubagentId={returnToSubagentId()}
             onClose={() => {
               setCodeModalOpen(false);
+              setCodeModalSelection(null);
               setReturnToSubagentId(null);
             }}
             onBackToSubagent={(subId) => {
               setCodeModalOpen(false);
+              setCodeModalSelection(null);
               setReturnToSubagentId(null);
               setActiveSubagentId(subId);
               setSubagentModalOpen(true);
             }}
             onCopyText={(text) => copyTextToClipboard(text)}
             onAttachReference={handleAttachCodeReference}
-            onAskSelection={(payload) => void handleAskCodeSelection(payload)}
+            onAskSelection={handleAskCodeSelection}
           />
 
           <SubagentWorkbenchModal
