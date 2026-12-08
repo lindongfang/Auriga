@@ -109,6 +109,7 @@ export interface WorkbenchShellProps {
   /** 顶栏与快捷键回调。 */
   readonly commandPlaceholder?: string | undefined;
   readonly onOpenCommandPalette?: (() => void) | undefined;
+  readonly onToggleSettings?: (() => void) | undefined;
 }
 
 function readWindowWidth(): number {
@@ -426,6 +427,15 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
       }
 
       const lower = event.key.toLowerCase();
+      if (
+        !event.shiftKey &&
+        (event.key === "," || event.code === "Comma") &&
+        bodyProps.shellProps.onToggleSettings
+      ) {
+        event.preventDefault();
+        bodyProps.shellProps.onToggleSettings();
+        return;
+      }
       if (lower === "k" && !isRestricted() && bodyProps.shellProps.onOpenCommandPalette) {
         event.preventDefault();
         bodyProps.shellProps.onOpenCommandPalette();

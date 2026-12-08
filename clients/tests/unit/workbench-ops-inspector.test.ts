@@ -222,11 +222,14 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
       notifierMock.transport.sendCommand("rn2", "session_list", { includeArchived: false }),
     ).rejects.toMatchObject({ category: "unauthorized" });
 
-    // WKBN-016: 本地 Harness 配置仅限 local_owner/local_admin
+    // WKBN-016 / Issue #350: harness_config_list 对 local_owner 返回完整路径，对 remote_client 脱敏路径，对 remote_notifier 拒绝；harness_config_update 仅限本机管理
     const ownerMock = createMockWorkbenchTransport("local_owner");
     await ownerMock.transport.handshake(makeHello());
     const listed = await ownerMock.transport.sendCommand("lo1", "harness_config_list", {});
     expect(listed.harnesses.map((h) => h.harnessId)).toEqual(["codex", "pi", "agy"]);
+    expect(listed.harnesses.find((h) => h.harnessId === "codex")?.detectedProgram).toBe(
+      "D:/Tools/codex.exe",
+    );
     const updatedAgy = await ownerMock.transport.sendCommand("lo2", "harness_config_update", {
       harnessId: "agy",
       enabled: true,
@@ -240,8 +243,25 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
         customProgram: "D:/Custom/agy.cmd",
       }),
     ).rejects.toMatchObject({ category: "invalid_request" });
+
+    const remoteListed = await remoteMock.transport.sendCommand("rc-hc", "harness_config_list", {});
+    expect(remoteListed.harnesses.map((h) => h.harnessId)).toEqual(["codex", "pi", "agy"]);
+    for (const item of remoteListed.harnesses) {
+      expect(item.customProgram).toBeNull();
+      expect(item.detectedProgram).toBeNull();
+      expect(typeof item.enabled).toBe("boolean");
+      expect(item.capabilities.models.length).toBeGreaterThan(0);
+    }
+
     await expect(
-      remoteMock.transport.sendCommand("rc-hc", "harness_config_list", {}),
+      notifierMock.transport.sendCommand("rn-hc", "harness_config_list", {}),
+    ).rejects.toMatchObject({ category: "unauthorized" });
+    await expect(
+      remoteMock.transport.sendCommand("rc-hu", "harness_config_update", {
+        harnessId: "agy",
+        enabled: false,
+        customProgram: null,
+      }),
     ).rejects.toMatchObject({ category: "unauthorized" });
     await expect(
       notifierMock.transport.sendCommand("rn-hr", "harness_config_update", {

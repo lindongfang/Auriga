@@ -232,6 +232,7 @@ export function parseMockScopeFromSearch(search: string): AccessScope {
 export interface MockWorkbenchOptions {
   readonly startupMode?: DesktopStartupMode | undefined;
   readonly multinode?: boolean | undefined;
+  readonly remoteEmptySessions?: boolean | undefined;
   readonly tamperedRecordCount?: number | undefined;
 }
 
@@ -243,9 +244,10 @@ export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOpt
     startupMode = rawMode;
   }
   const multinode = params.get("multinode") === "1";
+  const remoteEmptySessions = params.get("remoteEmptySessions") === "1";
   const rawTamper = Number(params.get("tamperCount") ?? "0");
   const tamperedRecordCount = Number.isFinite(rawTamper) && rawTamper > 0 ? Math.floor(rawTamper) : 0;
-  return { startupMode, multinode, tamperedRecordCount };
+  return { startupMode, multinode, remoteEmptySessions, tamperedRecordCount };
 }
 
 function encodeBase64UrlUtf8(text: string): string {
@@ -499,6 +501,7 @@ export function createMockWorkbenchTransport(
   const remoteSessionsByNode = new Map<string, SessionSummary[]>();
   const remoteWatchSubs = new Map<string, Set<{ subId: string; topic: string }>>();
   const remoteStorageByNode = new Map<string, StorageStatsResult>();
+  const remoteHarnessConfigsByNode = new Map<string, HarnessRuntimeConfigItem[]>();
 
   const buildInitialLocalStorageStats = (): StorageStatsResult => ({
     controlDbBytes: 131_072,
@@ -679,6 +682,87 @@ export function createMockWorkbenchTransport(
   if (options.multinode) {
     const gpuSpki = "0011223344556677".repeat(4);
     const notifySpki = "8899aabbccddeeff".repeat(4);
+    const remoteGpuCodexCaps: HarnessCapabilities = {
+      driverTrack: "standard_acp",
+      supportsEffort: false,
+      supportedEfforts: [],
+      supportsSteer: false,
+      supportsFork: false,
+      supportsRevert: false,
+      supportsReview: false,
+      supportsStructuredDiff: false,
+      supportsUsageTelemetry: false,
+      models: ["gpu-codex-v2", "gpu-codex-mini"],
+      defaultModel: "gpu-codex-v2",
+      permissionModes: [
+        {
+          id: "remote-read-only",
+          label: "远端只读",
+          description: "远程节点只读探索模式",
+          dangerous: false,
+        },
+        {
+          id: "remote-supervised",
+          label: "远端受控",
+          description: "远程节点受控审批模式",
+          dangerous: false,
+        },
+      ],
+      defaultPermissionMode: "remote-supervised",
+    };
+    const remoteGpuPiCaps: HarnessCapabilities = {
+      driverTrack: "standard_acp",
+      supportsEffort: false,
+      supportedEfforts: [],
+      supportsSteer: false,
+      supportsFork: false,
+      supportsRevert: false,
+      supportsReview: false,
+      supportsStructuredDiff: false,
+      supportsUsageTelemetry: false,
+      models: ["gpu-pi-reasoner"],
+      defaultModel: "gpu-pi-reasoner",
+      permissionModes: [],
+      defaultPermissionMode: null,
+    };
+    const remoteGpuAgyCaps: HarnessCapabilities = {
+      driverTrack: "standard_acp",
+      supportsEffort: false,
+      supportedEfforts: [],
+      supportsSteer: false,
+      supportsFork: false,
+      supportsRevert: false,
+      supportsReview: false,
+      supportsStructuredDiff: false,
+      supportsUsageTelemetry: false,
+      models: [],
+      defaultModel: null,
+      permissionModes: [],
+      defaultPermissionMode: null,
+    };
+    remoteHarnessConfigsByNode.set("remote-gpu-1", [
+      {
+        harnessId: "codex",
+        enabled: true,
+        customProgram: "/opt/gpu-host/custom/codex",
+        detectedProgram: "/usr/local/bin/codex",
+        capabilities: remoteGpuCodexCaps,
+      },
+      {
+        harnessId: "pi",
+        enabled: true,
+        customProgram: null,
+        detectedProgram: "/usr/local/bin/pi",
+        capabilities: remoteGpuPiCaps,
+      },
+      {
+        harnessId: "agy",
+        enabled: false,
+        customProgram: null,
+        detectedProgram: "/usr/local/bin/agy",
+        capabilities: remoteGpuAgyCaps,
+      },
+    ]);
     remoteNodesMap.set("remote-gpu-1", {
       nodeId: "remote-gpu-1",
       label: "GPU 算力节点",
@@ -696,22 +780,27 @@ export function createMockWorkbenchTransport(
       pingSentCount: 0,
     });
     remoteStorageByNode.set("remote-gpu-1", buildInitialRemoteStorageStats());
-    remoteSessionsByNode.set("remote-gpu-1", [
-      {
-        sessionId: "sess-gpu-1",
-        harnessId: "codex",
-        workspacePath: "/srv/gpu-train",
-        title: "远端多节点训练会话",
-        isRunning: false,
-        queuedInputs: 0,
-        pendingApprovals: 0,
-        archived: false,
-        generation: GEN_BETA,
-        capabilities: mockCapabilitiesFor("codex"),
-        isWorktree: false,
-        worktreeCleaned: false,
-      },
-    ]);
+    remoteSessionsByNode.set(
+      "remote-gpu-1",
+      options.remoteEmptySessions
+        ? []
+        : [
+            {
+              sessionId: "sess-gpu-1",
+              harnessId: "codex",
+              workspacePath: "/srv/gpu-train",
+              title: "远端多节点训练会话",
+              isRunning: false,
+              queuedInputs: 0,
+              pendingApprovals: 0,
+              archived: false,
+              generation: GEN_BETA,
+              capabilities: remoteGpuCodexCaps,
+              isWorktree: false,
+              worktreeCleaned: false,
+            },
+          ],
+    );
     remoteNodesMap.set("remote-notify-2", {
       nodeId: "remote-notify-2",
       label: "告警只读哨兵节点-超长名称验证换行防溢出样式表现",
@@ -1844,6 +1933,9 @@ export function createMockWorkbenchTransport(
       category: "unauthorized" | "invalid_request" | "capability_unsupported" | "internal_unavailable",
       message: string,
     ) => void;
+    readonly getHarnessConfig?:
+      | ((harnessId: string) => HarnessRuntimeConfigItem | undefined)
+      | undefined;
     readonly onSpawnProcess?: (() => void) | undefined;
   }
 
@@ -2046,11 +2138,58 @@ export function createMockWorkbenchTransport(
           return true;
         }
         const p = command.payload;
+        const harnessCfg = ch.getHarnessConfig?.(p.harnessId);
+        if (harnessCfg && !harnessCfg.enabled) {
+          ch.respondErr(
+            requestId,
+            "capability_unsupported",
+            `Harness "${p.harnessId}" 在当前节点已被禁用`,
+          );
+          return true;
+        }
+        const createdCaps = harnessCfg?.capabilities ?? mockCapabilitiesFor(p.harnessId);
+        if (p.model !== undefined && p.model !== null) {
+          const trimmedModel = p.model.trim();
+          if (!trimmedModel) {
+            ch.respondErr(requestId, "invalid_request", "模型标识不能为空");
+            return true;
+          }
+          if (createdCaps.models.length > 0 && !createdCaps.models.includes(trimmedModel)) {
+            ch.respondErr(
+              requestId,
+              "invalid_request",
+              `当前节点驱动 ${p.harnessId} 不支持模型 ${trimmedModel}`,
+            );
+            return true;
+          }
+        }
+        if (p.permissionMode !== undefined && p.permissionMode !== null) {
+          const trimmedMode = p.permissionMode.trim();
+          if (!trimmedMode) {
+            ch.respondErr(requestId, "invalid_request", "权限模式标识不能为空");
+            return true;
+          }
+          if (createdCaps.permissionModes.length === 0) {
+            ch.respondErr(
+              requestId,
+              "capability_unsupported",
+              `当前节点驱动 ${p.harnessId} 不支持配置初始权限模式`,
+            );
+            return true;
+          }
+          if (!createdCaps.permissionModes.some((m) => m.id === trimmedMode)) {
+            ch.respondErr(
+              requestId,
+              "invalid_request",
+              `当前节点驱动 ${p.harnessId} 不支持权限模式 ${trimmedMode}`,
+            );
+            return true;
+          }
+        }
         sessionSeq += 1;
         ch.onSpawnProcess?.();
         const newId = `sess-created-${sessionSeq}`;
         const newGen = `gen-created-${sessionSeq}` as TimelineGenerationToken;
-        const createdCaps = mockCapabilitiesFor(p.harnessId);
         const useWorktree = p.useWorktree === true;
         const branchName = p.newBranch?.trim() || (useWorktree ? `auri/${newId}` : p.baseBranch?.trim() || "main");
         const createdSummary: SessionSummary = {
@@ -2801,6 +2940,10 @@ export function createMockWorkbenchTransport(
         outcome: { status: "err", category, message },
       });
     },
+    getHarnessConfig: (harnessId) => {
+      const st = harnessStates.get(harnessId);
+      return st ? toRuntimeItem(harnessId, st) : undefined;
+    },
     onSpawnProcess: () => {
       spawnedProcessCount += 1;
     },
@@ -3484,11 +3627,19 @@ export function createMockWorkbenchTransport(
       }
 
       case "harness_config_list": {
-        if (!requireAdmin()) return;
+        if (!hasReadScope() && !hasAdminScope()) {
+          rejectUnauthorized("当前连接范围无 Harness 能力查询权限");
+          return;
+        }
+        const redactPaths = !hasAdminScope();
         const harnesses = ["codex", "pi", "agy"]
           .map((id) => {
             const st = harnessStates.get(id);
-            return st ? toRuntimeItem(id, st) : null;
+            if (!st) return null;
+            const item = toRuntimeItem(id, st);
+            return redactPaths
+              ? { ...item, customProgram: null, detectedProgram: null }
+              : item;
           })
           .filter((x): x is HarnessRuntimeConfigItem => x !== null);
         respondOk(requestId, {
@@ -4141,6 +4292,10 @@ export function createMockWorkbenchTransport(
               outcome: { status: "err", category, message },
             });
           },
+          getHarnessConfig: (harnessId) =>
+            (remoteHarnessConfigsByNode.get(targetNodeId) ?? []).find(
+              (item) => item.harnessId === harnessId,
+            ),
         };
 
         if (handleSharedSessionWorkspaceCommand(remoteCtx, requestId, command)) {
@@ -4148,6 +4303,41 @@ export function createMockWorkbenchTransport(
         }
 
         switch (command.action) {
+          case "harness_config_list": {
+            if (!canReadRemote) {
+              emitRemoteFrame(targetNodeId, {
+                type: "command_result",
+                requestId,
+                outcome: {
+                  status: "err",
+                  category: "unauthorized",
+                  message: "remote_notifier 无权查询 Harness 能力列表",
+                },
+              });
+              return;
+            }
+            const rawList = remoteHarnessConfigsByNode.get(targetNodeId) ?? [];
+            const sanitized = rawList.map((item) => ({
+              ...item,
+              customProgram: null,
+              detectedProgram: null,
+            }));
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "ok",
+                response: {
+                  action: "harness_config_list",
+                  data: {
+                    harnesses: sanitized,
+                  },
+                },
+              },
+            });
+            return;
+          }
+
           case "storage_stats": {
             if (!canReadRemote) {
               emitRemoteFrame(targetNodeId, {

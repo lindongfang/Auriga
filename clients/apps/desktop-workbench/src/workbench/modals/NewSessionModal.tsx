@@ -8,6 +8,7 @@
 import type {
   HarnessCapabilities,
   HarnessPermissionModeWire,
+  HarnessRuntimeConfigItem,
   HostListDirectoriesResult,
 } from "@auriga/contract-client";
 import { Dialog } from "@kobalte/core/dialog";
@@ -20,13 +21,14 @@ import {
   resolveInitialPermissionModeForHarness,
   type DefaultPermissionPreset,
 } from "../settings/settings-helpers.js";
-import {
-  EXTERNAL_QUERY_HARNESS_IDS,
-  formatCanonicalHarnessName,
-} from "../sidebar/sidebar-model.js";
+import { formatCanonicalHarnessName } from "../sidebar/sidebar-model.js";
 import type { WorkbenchNodeEntry } from "../workbench-store.js";
 import { DirectoryBrowserModal } from "./DirectoryBrowserModal.js";
-import { collectWorkspacePresetsForNode } from "./session-modals-model.js";
+import {
+  collectWorkspacePresetsForNode,
+  resolveCapabilitiesForNodeHarness,
+  resolveNodeHarnessOptions,
+} from "./session-modals-model.js";
 
 export interface NewSessionSubmitParams {
   readonly nodeId: string;
@@ -47,7 +49,10 @@ export interface NewSessionModalProps {
   readonly initialNodeId?: string | null | undefined;
   readonly initialWorkspacePath?: string | null | undefined;
   readonly configuredPresetsByNode?: Readonly<Record<string, readonly string[]>> | undefined;
-  readonly harnessCapabilitiesById?: Readonly<Record<string, HarnessCapabilities>> | undefined;
+  readonly harnessConfigsByNode?:
+    | Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>>
+    | undefined;
+  readonly localNodeId?: string | null | undefined;
   readonly defaultPermission?: DefaultPermissionPreset | undefined;
   readonly busy?: boolean | undefined;
   readonly onClose: () => void;
@@ -55,6 +60,7 @@ export interface NewSessionModalProps {
   readonly onListDirectories?:
     | ((nodeId: string, path: string | null) => Promise<HostListDirectoriesResult>)
     | undefined;
+  readonly onOpenHarnessSettings?: (() => void) | undefined;
   readonly onSubmit: (params: NewSessionSubmitParams) => void | Promise<void>;
 }
 
@@ -100,6 +106,12 @@ export function NewSessionModal(props: NewSessionModalProps) {
           const nodes = orderedNodes();
           const preferredNode =
             (initialNodeId && props.nodesById[initialNodeId] ? initialNodeId : null) ??
+            nodes.find(
+              (n) =>
+                n.connected &&
+                n.grantedScope !== "remote_notifier" &&
+                n.grantedScope !== "local_admin",
+            )?.nodeId ??
             nodes.find((n) => n.connected)?.nodeId ??
             nodes[0]?.nodeId ??
             "";
@@ -111,7 +123,12 @@ export function NewSessionModal(props: NewSessionModalProps) {
             preferredNode ? (props.configuredPresetsByNode?.[preferredNode] ?? []) : [],
           );
           setWorkspacePath(initialWorkspacePath?.trim() || presets[0]?.path || "");
-          setHarnessId("codex");
+          const harnessResolution = resolveNodeHarnessOptions(
+            preferredNode,
+            node,
+            props.harnessConfigsByNode,
+          );
+          setHarnessId(harnessResolution.defaultHarnessId ?? "");
           setTitle("");
           setUseWorktree(false);
           setBaseBranch("main");
@@ -137,12 +154,53 @@ export function NewSessionModal(props: NewSessionModalProps) {
     () => props.nodesById[selectedNodeId()] ?? null,
   );
 
+  const nodeHarnessResolution = createMemo(() =>
+    resolveNodeHarnessOptions(
+      selectedNodeId(),
+      selectedNode(),
+      props.harnessConfigsByNode,
+      harnessId(),
+    ),
+  );
+
+  const enabledHarnessOptions = createMemo(() => nodeHarnessResolution().options);
+
+  const allHarnessesDisabled = createMemo(() => nodeHarnessResolution().allDisabled);
+
+  const hasEnabledHarness = createMemo(() => {
+    const current = harnessId();
+    const options = enabledHarnessOptions();
+    return options.length > 0 && options.some((opt) => opt.harnessId === current);
+  });
+
+  createEffect(
+    on(
+      () => [props.open, selectedNodeId(), enabledHarnessOptions()] as const,
+      ([open, , options]) => {
+        if (!open) {
+          return;
+        }
+        untrack(() => {
+          const cur = harnessId();
+          if (!options.some((opt) => opt.harnessId === cur)) {
+            setHarnessId(nodeHarnessResolution().defaultHarnessId ?? "");
+          }
+        });
+      },
+    ),
+  );
+
   const currentCapabilities = createMemo<HarnessCapabilities | null>(() => {
     const hid = harnessId();
-    const nodeSessCaps = selectedNode()?.sessions.find(
-      (s) => s.harnessId === hid && s.capabilities,
-    )?.capabilities;
-    return props.harnessCapabilitiesById?.[hid] ?? nodeSessCaps ?? null;
+    if (!hid) {
+      return null;
+    }
+    return resolveCapabilitiesForNodeHarness(
+      selectedNodeId(),
+      hid,
+      selectedNode(),
+      props.harnessConfigsByNode,
+    );
   });
 
   const availableModels = createMemo<readonly string[]>(() => currentCapabilities()?.models ?? []);
@@ -205,6 +263,10 @@ export function NewSessionModal(props: NewSessionModalProps) {
     const node = selectedNode();
     if (!node || !node.connected) {
       setValidationError("当前所选环境节点未在线，请先重连或前往环境设置");
+      return;
+    }
+    if (!hasEnabledHarness()) {
+      setValidationError("当前所选节点暂无已启用的 Harness 驱动，请先在 Harness 设置中启用");
       return;
     }
     const dir = workspacePath().trim();
@@ -490,24 +552,62 @@ export function NewSessionModal(props: NewSessionModalProps) {
 
                 <div class="aw-modal-field">
                   <span class="aw-modal-label">选择 Harness 驱动</span>
-                  <div class="aw-modal-chips">
-                    <For each={EXTERNAL_QUERY_HARNESS_IDS}>
-                      {(hid) => {
-                        const isSelected = () => harnessId() === hid;
-                        return (
+                  <Show
+                    when={!allHarnessesDisabled()}
+                    fallback={
+                      <div
+                        class="aw-modal-alert is-warn"
+                        data-testid="new-session-no-harness-alert"
+                      >
+                        <div class="aw-modal-alert-main">
+                          <Icon name="alert-triangle" size={14} />
+                          <span>
+                            当前所选节点已禁用全部 Harness 驱动，无法创建会话；请先前往 Harness 设置启用至少一个驱动。
+                          </span>
+                        </div>
+                        <Show
+                          when={
+                            Boolean(props.onOpenHarnessSettings) &&
+                            (!props.localNodeId || selectedNodeId() === props.localNodeId)
+                          }
+                        >
                           <button
                             type="button"
-                            class={isSelected() ? "aw-modal-chip is-active" : "aw-modal-chip"}
-                            data-testid={`new-session-harness-${hid}`}
-                            onClick={() => setHarnessId(hid)}
+                            class="aw-modal-inline-action"
+                            data-testid="new-session-open-harness-settings"
+                            onClick={() => {
+                              props.onClose();
+                              props.onOpenHarnessSettings?.();
+                            }}
                           >
-                            <DriverIcon providerId={hid} size={13} />
-                            <span>{formatCanonicalHarnessName(hid)}</span>
+                            前往 Harness 设置
                           </button>
-                        );
-                      }}
-                    </For>
-                  </div>
+                        </Show>
+                      </div>
+                    }
+                  >
+                    <div class="aw-modal-chips">
+                      <For each={enabledHarnessOptions()}>
+                        {(opt) => {
+                          const isSelected = () => harnessId() === opt.harnessId;
+                          return (
+                            <button
+                              type="button"
+                              class={isSelected() ? "aw-modal-chip is-active" : "aw-modal-chip"}
+                              data-testid={`new-session-harness-${opt.harnessId}`}
+                              onClick={() => {
+                                setHarnessId(opt.harnessId);
+                                setValidationError(null);
+                              }}
+                            >
+                              <DriverIcon providerId={opt.harnessId} size={13} />
+                              <span>{formatCanonicalHarnessName(opt.harnessId)}</span>
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </Show>
                 </div>
 
                 <Show when={availableModels().length > 0}>
@@ -641,15 +741,17 @@ export function NewSessionModal(props: NewSessionModalProps) {
                   type="submit"
                   class="aw-modal-btn is-primary"
                   data-testid="new-session-submit"
-                  disabled={props.busy || !isNodeOnline()}
+                  disabled={props.busy || !isNodeOnline() || !hasEnabledHarness()}
                 >
                   <Icon name={isNodeOnline() ? "plus" : "wifi-off"} size={13} />
                   <span>
                     {!isNodeOnline()
                       ? "节点离线，无法创建"
-                      : props.busy
-                        ? "创建中…"
-                        : "创建项目会话"}
+                      : !hasEnabledHarness()
+                        ? "无可用驱动，无法创建"
+                        : props.busy
+                          ? "创建中…"
+                          : "创建项目会话"}
                   </span>
                 </button>
               </div>

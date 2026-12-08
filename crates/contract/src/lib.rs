@@ -2231,7 +2231,7 @@ pub enum CommandPayload {
     PushTargetRegister(PushTargetRegisterParams),
     /// 移动客户端（`RemoteClient`）自助注销自身的 HPKE 推送目标绑定。
     PushTargetUnregister(EmptyCommandParams),
-    /// 查询本机节点内置 Harness 配置与能力状态（仅本机管理/所有者授权可用）。
+    /// 查询节点内置 Harness 配置与能力状态（`LocalOwner`/`LocalAdmin` 返回完整路径，`RemoteClient` 返回脱敏 `{ harnessId, enabled, capabilities }`，`RemoteNotifier` 拒绝）。
     HarnessConfigList(EmptyCommandParams),
     /// 更新本机节点指定 Harness 运行配置（仅本机管理/所有者授权可用）。
     HarnessConfigUpdate(HarnessConfigUpdateParams),
@@ -2315,7 +2315,7 @@ pub struct HarnessDoctorEntry {
     pub capabilities: HarnessCapabilities,
 }
 
-/// 单个 Harness 的本地运行配置、探测路径与能力视图（用于本地节点运维面板）。
+/// 单个 Harness 的运行配置、探测路径与能力视图（对 `RemoteClient` 自动脱敏隐匿本地物理路径）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -2324,10 +2324,10 @@ pub struct HarnessRuntimeConfigItem {
     pub harness_id: String,
     /// 是否启用。
     pub enabled: bool,
-    /// 管理员显式配置的自定义原生可执行路径。
+    /// 管理员显式配置的自定义原生可执行路径（对 `RemoteClient` 恒为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_program: Option<String>,
-    /// 自动探测（环境变量注册表或 `PATH`）到的原生可执行路径。
+    /// 自动探测（环境变量注册表或 `PATH`）到的原生可执行路径（对 `RemoteClient` 恒为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detected_program: Option<String>,
     /// 当前节点按静态选路暴露的实际驱动能力声明（向后兼容旧版样本）。

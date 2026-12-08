@@ -1600,7 +1600,7 @@ versionSummary?: string | null,
 capabilities: HarnessCapabilities, };
 
 /**
- * 单个 Harness 的本地运行配置、探测路径与能力视图（用于本地节点运维面板）。
+ * 单个 Harness 的运行配置、探测路径与能力视图（对 `RemoteClient` 自动脱敏隐匿本地物理路径）。
  */
 export type HarnessRuntimeConfigItem = {
 /**
@@ -1612,11 +1612,11 @@ harnessId: string,
  */
 enabled: boolean,
 /**
- * 管理员显式配置的自定义原生可执行路径。
+ * 管理员显式配置的自定义原生可执行路径（对 `RemoteClient` 恒为 `None`）。
  */
 customProgram?: string | null,
 /**
- * 自动探测（环境变量注册表或 `PATH`）到的原生可执行路径。
+ * 自动探测（环境变量注册表或 `PATH`）到的原生可执行路径（对 `RemoteClient` 恒为 `None`）。
  */
 detectedProgram?: string | null,
 /**
