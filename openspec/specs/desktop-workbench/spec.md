@@ -292,12 +292,12 @@
 
 ### Requirement: 极简本地 Harness 四要素配置、只读安装指引与自定义路径防注入
 
-桌面工作台 MUST 支持 `codex`、`agy` 与 `pi`；设置中心「会话与权限」页仅保留跨驱动通用会话策略（无全局 4 档权限预设）；仅 `local_owner`/`local_admin` 可在「Harness」页管理启停、`PATH` 探测与只读安装指引、`customProgram`（拦截 `.cmd`/`.bat`）及按驱动真实 `capabilities.permissionModes` 独立配置 `defaultPermissionMode`（无枚举不展示）；零并发池/熔断/合规横幅；远程权限隐藏入口且双内核零溢出。
+桌面工作台 MUST 支持 `codex`、`agy` 与 `pi`；设置中心「会话与权限」页仅保留跨驱动通用会话策略（无全局 4 档权限预设）；仅 `local_owner`/`local_admin` 可在「Harness」页管理启停、`PATH` 探测与只读安装指引、`customProgram`（拦截 `.cmd`/`.bat`）及按驱动真实 `capabilities.permissionModes` 独立配置 `defaultPermissionMode`（仅展示原生声明档位，不得额外插入「跟随驱动默认」等平台选项，未覆写时直接高亮 `capabilities.defaultPermissionMode`，无枚举不展示）；零并发池/熔断/合规横幅；远程权限隐藏入口且双内核零溢出。
 
 #### Scenario: 四要素极简驱动卡片、Windows 批处理拦截、只读安装指引与远程权限隐藏
 
-- **WHEN** 在单元测试及 Playwright `chromium` 与 `webkit` 双内核（覆盖 `1280×800` 与 `390×600` 视口及三套主题）中分别以 `local_owner` 与 `remote_client` / `remote_notifier` 加载设置中心：在 `local_owner` 下检查「会话与权限」标签页（确认无全局 4 档权限预设）与「Harness」标签页卡片结构、切换驱动启用状态、为 `codex` 选择并保存真实声明的 `defaultPermissionMode`（同时核查无权限模式驱动 `pi` 展开区不展示该项）、查看未检测驱动只读终端安装命令复制框、在 `customProgram` 输入 `.cmd`/`.bat` 路径与合法原生路径保存，并检查工作台顶栏与「Harness」标签页及传输命令日志时
-- **THEN** 「会话与权限」标签页 MUST 不包含全局 4 档权限预设；「Harness」标签页 MUST 按驱动真实 `permissionModes` 独立展示并经 `harness_config_update` 保存 `defaultPermissionMode`（无 `permissionModes` 驱动不展示且切换启停开关不覆盖已保存值），全局并发进程池卡片、顶栏/行内风控熔断横幅及单租户网关合规说教卡片计数均 MUST 严格为 `0`（不依赖且不派发已移除的 `host_concurrency_update` 或 `harness_circuit_reset`）；`.cmd` 与 `.bat` 路径（不区分大小写、含首尾引号）MUST 被前端内联拦截，不存在任何内置安装或凭证输入表单；`remote_client` 与 `remote_notifier` 下本地 Harness 配置入口 MUST 完全不可见，双视口三主题下零双轴溢出、零原生 `<select>`、零 `innerHTML` 与零控制台报错
+- **WHEN** 在单元测试及 Playwright `chromium` 与 `webkit` 双内核（覆盖 `1280×800` 与 `390×600` 视口及三套主题）中分别以 `local_owner` 与 `remote_client` / `remote_notifier` 加载设置中心：在 `local_owner` 下检查「会话与权限」标签页（确认无全局 4 档权限预设）与「Harness」标签页卡片结构、切换驱动启用状态、核查未覆写时直接高亮驱动原生 `capabilities.defaultPermissionMode` 且无「跟随驱动默认」额外选项、为 `codex` 选择并保存原生 `defaultPermissionMode`（同时核查无权限模式驱动 `pi` 展开区不展示该项）、查看未检测驱动只读终端安装命令复制框、在 `customProgram` 输入 `.cmd`/`.bat` 路径与合法原生路径保存，并检查工作台顶栏与「Harness」标签页及传输命令日志时
+- **THEN** 「会话与权限」标签页 MUST 不包含全局 4 档权限预设；「Harness」标签页 MUST 仅展示驱动原生声明的 `permissionModes`（无「跟随驱动默认」额外卡片、未覆写时直接高亮 `capabilities.defaultPermissionMode`）并经 `harness_config_update` 保存 `defaultPermissionMode`（无 `permissionModes` 驱动不展示且切换启停开关不覆盖已保存值），全局并发进程池卡片、顶栏/行内风控熔断横幅及单租户网关合规说教卡片计数均 MUST 严格为 `0`（不依赖且不派发已移除的 `host_concurrency_update` 或 `harness_circuit_reset`）；`.cmd` 与 `.bat` 路径（不区分大小写、含首尾引号）MUST 被前端内联拦截，不存在任何内置安装或凭证输入表单；`remote_client` 与 `remote_notifier` 下本地 Harness 配置入口 MUST 完全不可见，双视口三主题下零双轴溢出、零原生 `<select>`、零 `innerHTML` 与零控制台报错
 
 ### Requirement: 维护诊断三卡片、物理绝对路径备份校验与全局命令中心导航
 
