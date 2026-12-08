@@ -1051,6 +1051,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
         .expect("plan prompt");
 
     let mut live_plan = None;
+    let mut saw_plan_complete = false;
     let plan_dl = Instant::now() + Duration::from_secs(5);
     loop {
         assert!(Instant::now() < plan_dl, "等待 PlanChecklist 完结超时");
@@ -1065,7 +1066,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
                     .as_deref()
                     .is_some_and(|t| t.contains("[probe-plan-complete:"))
                 {
-                    break;
+                    saw_plan_complete = true;
                 }
             }
         }
@@ -1078,7 +1079,8 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
         else {
             panic!("expected SessionList");
         };
-        if live_plan.is_some()
+        if saw_plan_complete
+            && live_plan.is_some()
             && list
                 .sessions
                 .iter()

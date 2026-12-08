@@ -505,7 +505,8 @@
         "action": "harness_config_update",
         "payload": {
           "harnessId": "codex",
-          "enabled": true
+          "enabled": true,
+          "defaultPermissionMode": "read-only"
         }
       }
     },
@@ -1205,7 +1206,8 @@
             "harnessId": "agy",
             "enabled": true,
             "customProgram": "/opt/google/agy",
-            "detectedProgram": null
+            "detectedProgram": null,
+            "defaultPermissionMode": "ask"
           }
         }
       }

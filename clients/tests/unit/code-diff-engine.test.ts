@@ -8,8 +8,11 @@
 import { describe, expect, test } from "vitest";
 import {
   MAX_LCS_DP_CELLS,
+  clampLineSelectionToLines,
+  computeDiffStatBlocks,
   computeIntralineWordDiff,
   computeLineDiff,
+  computeNextLineSelection,
   computeSplitDiffPairs,
   foldSplitContext,
   formatLineRangeRef,
@@ -244,6 +247,41 @@ describe("code/diff-engine — 行级 LCS、词级差异、上下文折叠与快
     expect(parseLineRefSpec("old:src/app.ts:L10")).toBeNull();
     expect(parseLineRefSpec("src/app.ts:L0")).toBeNull();
     expect(parseLineRefSpec("src/app.ts:L-5")).toBeNull();
+  });
+
+  test("5 格 DiffStatMeter 比例计算、再次单击同一单行取消选区与行号区间钳位", () => {
+    expect(computeDiffStatBlocks(0, 0)).toEqual([]);
+    expect(computeDiffStatBlocks(8, 0)).toEqual(["add", "add", "add", "add", "add"]);
+    expect(computeDiffStatBlocks(0, 5)).toEqual(["del", "del", "del", "del", "del"]);
+    expect(computeDiffStatBlocks(1, 99)).toEqual(["add", "del", "del", "del", "del"]);
+    expect(computeDiffStatBlocks(99, 1)).toEqual(["add", "add", "add", "add", "del"]);
+    expect(computeDiffStatBlocks(3, 2)).toEqual(["add", "add", "add", "del", "del"]);
+
+    // 单击选单行 -> Shift 连选 -> 再次单击单行取消选区
+    const sel1 = computeNextLineSelection({ start: null, end: null }, null, 12, false);
+    expect(sel1).toEqual({ anchor: 12, range: { start: 12, end: 12 } });
+    const selToggleOff = computeNextLineSelection(sel1.range, sel1.anchor, 12, false);
+    expect(selToggleOff).toEqual({ anchor: null, range: { start: null, end: null } });
+
+    const selExpand = computeNextLineSelection(sel1.range, sel1.anchor, 8, true);
+    expect(selExpand).toEqual({ anchor: 12, range: { start: 8, end: 12 } });
+    // 多行选区状态下非 Shift 单击其中一行重新聚焦单行而非清空
+    const selNarrow = computeNextLineSelection(selExpand.range, selExpand.anchor, 8, false);
+    expect(selNarrow).toEqual({ anchor: 8, range: { start: 8, end: 8 } });
+
+    const sampleLines = toSourceCodeLines("l1\nl2\nl3\nl4\nl5\n");
+    expect(clampLineSelectionToLines({ start: 2, end: 4 }, sampleLines)).toEqual({
+      start: 2,
+      end: 4,
+    });
+    expect(clampLineSelectionToLines({ start: 20, end: 2 }, sampleLines)).toEqual({
+      start: 2,
+      end: 5,
+    });
+    expect(clampLineSelectionToLines({ start: 1, end: 3 }, [])).toEqual({
+      start: null,
+      end: null,
+    });
   });
 });
 

@@ -462,6 +462,9 @@ export function ComposerPreview() {
   };
 
   const handleUploadAttachment = (file: File): PendingAttachmentChip => {
+    if (!untrack(() => effectiveConnected()) || !untrack(() => effectiveCanWrite())) {
+      throw new Error("当前节点离线或处于只读权限，禁止上传附件租约");
+    }
     const chip: PendingAttachmentChip = {
       blobId: `blob-preview-${++blobSeq}`,
       name: file.name,
@@ -527,10 +530,7 @@ export function ComposerPreview() {
     });
   };
 
-  const handleSteerPrompt = async (payload: {
-    readonly text: string;
-    readonly attachmentBlobIds: string[];
-  }) => {
+  const handleSteerPrompt = async (payload: OutboundComposerPrompt) => {
     const sid = untrack(() => activeSession()?.sessionId);
     const scope = untrack(() => activeScopeKey());
     if (!sid) return;
@@ -544,6 +544,7 @@ export function ComposerPreview() {
       sessionId: sid,
       text: payload.text,
       attachmentBlobIds: payload.attachmentBlobIds,
+      effort: payload.effort,
     });
   };
 

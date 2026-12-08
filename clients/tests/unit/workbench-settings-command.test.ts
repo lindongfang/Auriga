@@ -6,17 +6,25 @@ import type { HarnessCapabilities, PairedDeviceSummary } from "@auriga/contract-
 import * as opsHelpers from "../../apps/desktop-workbench/src/workbench/ops-helpers.js";
 import * as settingsHelpers from "../../apps/desktop-workbench/src/workbench/settings/settings-helpers.js";
 import {
-  DEFAULT_PERMISSION_PRESETS,
+  DEFAULT_READING_WIDTH_PX,
+  READING_WIDTH_OPTIONS,
   SETTINGS_TABS,
+  applyReadingWidthCssVariable,
   describeSettingsDeviceRevokePrompt,
   formatDesensitizedPushBindingSummary,
   getAllowedGrantRoles,
   hasPairingCodePrefix,
+  loadPersistedReadingWidth,
+  normalizeChatDisplayMode,
+  normalizeReadingWidthPx,
   parseFailClosedPairingCode,
-  resolveInitialPermissionModeForHarness,
+  resolveEffectivePermissionModeForHarness,
+  resolveEffectiveSettingsScope,
   resolveOfficialHarnessInstallHint,
   resolveSettingsCapabilities,
+  savePersistedReadingWidth,
   validateCustomProgramPath,
+  validateHarnessDefaultPermissionMode,
   validatePairingGrantRole,
   validatePhysicalAbsoluteBackupPath,
 } from "../../apps/desktop-workbench/src/workbench/settings/settings-helpers.js";
@@ -24,6 +32,7 @@ import {
   buildCommandCenterItems,
   filterCommandCenterItems,
   isBinaryWorkspaceFile,
+  resolveJumpSessionSidebarFilter,
   stepCommandSelection,
   type CommandCenterSessionEntry,
   type CommandCenterWorkspaceFile,
@@ -47,7 +56,7 @@ function makePairingCode(overrides?: Partial<Record<string, unknown>>): string {
 }
 
 describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", () => {
-  test("设置中心严格遵循六标签顺序与默认权限预设，并移除已下线并发池/熔断导出", () => {
+  test("设置中心严格遵循六标签顺序，并彻底移除全局 4 档权限预设与已下线并发池/熔断导出", () => {
     expect(SETTINGS_TABS.map((t) => t.id)).toEqual([
       "environments",
       "harnesses",
@@ -56,7 +65,8 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       "shortcuts",
       "diagnostics",
     ]);
-    expect(DEFAULT_PERMISSION_PRESETS.length).toBe(4);
+    expect("DEFAULT_PERMISSION_PRESETS" in settingsHelpers).toBe(false);
+    expect("resolveInitialPermissionModeForHarness" in settingsHelpers).toBe(false);
     expect("GLOBAL_CONCURRENCY_PRESETS" in settingsHelpers).toBe(false);
     expect("GLOBAL_CONCURRENCY_DEFAULT" in settingsHelpers).toBe(false);
     expect("GLOBAL_CONCURRENCY_MIN" in settingsHelpers).toBe(false);
@@ -200,6 +210,10 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       expect(content, filePath).not.toContain("circuitState");
       expect(content, filePath).not.toContain("deploymentAdvisory");
       expect(content, filePath).not.toContain("guardrailNotice");
+      expect(content, filePath).not.toContain("DEFAULT_PERMISSION_PRESETS");
+      expect(content, filePath).not.toContain("DefaultPermissionPreset");
+      expect(content, filePath).not.toContain("resolveInitialPermissionModeForHarness");
+      expect(content, filePath).not.toContain("policy-preset-");
     }
 
     const rawCss = readFileSync(join(appRoot, "src/styles/settings.css"), "utf8");
@@ -210,7 +224,7 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     expect(cleanedCss.toLowerCase()).not.toContain("backdrop-filter");
   });
 
-  test("WKBN-041: resolveInitialPermissionModeForHarness 权限映射矩阵与高危隔离防线", () => {
+  test("Issue #358: 按驱动独立校验与解析 defaultPermissionMode，无正则猜测且隔离高危兜底", () => {
     const codexCaps: HarnessCapabilities = {
       driverTrack: "native",
       supportsEffort: true,
@@ -230,11 +244,17 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       ],
       defaultPermissionMode: "workspace-write",
     };
-    expect(resolveInitialPermissionModeForHarness("plan", codexCaps)).toBe("read-only");
-    expect(resolveInitialPermissionModeForHarness("supervised", codexCaps)).toBe("workspace-write");
-    expect(resolveInitialPermissionModeForHarness("accept_edits", codexCaps)).toBe("workspace-write");
-    expect(resolveInitialPermissionModeForHarness("bypass_permissions", codexCaps)).toBe(
+
+    // 1. 驱动配置优先于驱动自身默认，显式配置高危档位亦可准确回填；未配置时回退驱动自身默认
+    expect(resolveEffectivePermissionModeForHarness(null, codexCaps)).toBe("workspace-write");
+    expect(resolveEffectivePermissionModeForHarness("  ", codexCaps)).toBe("workspace-write");
+    expect(resolveEffectivePermissionModeForHarness("read-only", codexCaps)).toBe("read-only");
+    expect(resolveEffectivePermissionModeForHarness("danger-full-access", codexCaps)).toBe(
       "danger-full-access",
+    );
+    // 过时或非法配置安全回退至驱动默认
+    expect(resolveEffectivePermissionModeForHarness("accept_edits", codexCaps)).toBe(
+      "workspace-write",
     );
 
     const acpCaps: HarnessCapabilities = {
@@ -248,24 +268,32 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       ],
       defaultPermissionMode: "default",
     };
-    expect(resolveInitialPermissionModeForHarness("plan", acpCaps)).toBe("plan");
-    expect(resolveInitialPermissionModeForHarness("supervised", acpCaps)).toBe("default");
-    expect(resolveInitialPermissionModeForHarness("accept_edits", acpCaps)).toBe("acceptEdits");
-    expect(resolveInitialPermissionModeForHarness("bypass_permissions", acpCaps)).toBe(
-      "bypassPermissions",
-    );
+    expect(resolveEffectivePermissionModeForHarness(null, acpCaps)).toBe("default");
+    expect(resolveEffectivePermissionModeForHarness("acceptEdits", acpCaps)).toBe("acceptEdits");
+    expect(resolveEffectivePermissionModeForHarness("plan", acpCaps)).toBe("plan");
 
+    // 2. 无可用权限模式的驱动（如 pi）恒返回 null
     const piCaps: HarnessCapabilities = {
       ...codexCaps,
       driverTrack: "standard_acp",
       permissionModes: [],
       defaultPermissionMode: null,
     };
-    expect(resolveInitialPermissionModeForHarness("supervised", piCaps)).toBeNull();
-    expect(resolveInitialPermissionModeForHarness("bypass_permissions", piCaps)).toBeNull();
-    expect(resolveInitialPermissionModeForHarness("plan", null)).toBeNull();
+    expect(resolveEffectivePermissionModeForHarness(null, piCaps)).toBeNull();
+    expect(resolveEffectivePermissionModeForHarness("read-only", piCaps)).toBeNull();
+    expect(resolveEffectivePermissionModeForHarness("read-only", null)).toBeNull();
 
-    // 仅含危险项时，非 bypass_permissions 预设绝不自动选中危险档位
+    // 3. 驱动自身未指定 defaultPermissionMode 时安全兜底首个非高危档位；仅含高危档位且未显式配置时不自动选中高危
+    const noDefaultSafeCaps: HarnessCapabilities = {
+      ...codexCaps,
+      permissionModes: [
+        { id: "danger-first", label: "高危", description: "", dangerous: true },
+        { id: "safe-second", label: "安全", description: "", dangerous: false },
+      ],
+      defaultPermissionMode: null,
+    };
+    expect(resolveEffectivePermissionModeForHarness(null, noDefaultSafeCaps)).toBe("safe-second");
+
     const dangerOnlyCaps: HarnessCapabilities = {
       ...codexCaps,
       permissionModes: [
@@ -273,12 +301,30 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       ],
       defaultPermissionMode: "yolo-only",
     };
-    expect(resolveInitialPermissionModeForHarness("plan", dangerOnlyCaps)).toBeNull();
-    expect(resolveInitialPermissionModeForHarness("supervised", dangerOnlyCaps)).toBeNull();
-    expect(resolveInitialPermissionModeForHarness("accept_edits", dangerOnlyCaps)).toBeNull();
-    expect(resolveInitialPermissionModeForHarness("bypass_permissions", dangerOnlyCaps)).toBe(
-      "yolo-only",
-    );
+    expect(resolveEffectivePermissionModeForHarness(null, dangerOnlyCaps)).toBe("yolo-only");
+    expect(
+      resolveEffectivePermissionModeForHarness(null, {
+        ...dangerOnlyCaps,
+        defaultPermissionMode: null,
+      }),
+    ).toBeNull();
+
+    // 4. validateHarnessDefaultPermissionMode 严格校验归属与控制字符
+    expect(validateHarnessDefaultPermissionMode(null, codexCaps)).toEqual({
+      ok: true,
+      defaultPermissionMode: null,
+    });
+    expect(validateHarnessDefaultPermissionMode("   ", piCaps)).toEqual({
+      ok: true,
+      defaultPermissionMode: null,
+    });
+    expect(validateHarnessDefaultPermissionMode(" read-only ", codexCaps)).toEqual({
+      ok: true,
+      defaultPermissionMode: "read-only",
+    });
+    expect(validateHarnessDefaultPermissionMode("accept_edits", codexCaps).ok).toBe(false);
+    expect(validateHarnessDefaultPermissionMode("read-only", piCaps).ok).toBe(false);
+    expect(validateHarnessDefaultPermissionMode("read-only\n", codexCaps).ok).toBe(false);
   });
 
   test("validatePairingGrantRole: 允许 client 单向降级为 notifier，严禁 notifier 越权提级为 client", () => {
@@ -469,5 +515,182 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     expect(notifierItems.some((i) => i.category === "session" || i.category === "workspace_file")).toBe(
       false,
     );
+  });
+
+  test("Issue #361: resolveEffectiveSettingsScope 解耦本机宿主管理权限与当前远程会话节点", () => {
+    // local_host 模式下选中远程节点会话时，仍保留本机宿主管理权限
+    expect(
+      resolveEffectiveSettingsScope({
+        startupMode: "local_host",
+        activeNodeScope: "remote_client",
+        localHostScope: "local_owner",
+      }),
+    ).toBe("local_owner");
+    expect(
+      resolveEffectiveSettingsScope({
+        startupMode: "local_host",
+        activeNodeScope: "remote_client",
+        localHostScope: "local_admin",
+      }),
+    ).toBe("local_admin");
+
+    // 单节点模拟或远程模式严格按激活节点权限裁剪
+    expect(
+      resolveEffectiveSettingsScope({
+        startupMode: "local_host",
+        activeNodeScope: "remote_client",
+        localHostScope: "remote_client",
+      }),
+    ).toBe("remote_client");
+    expect(
+      resolveEffectiveSettingsScope({
+        startupMode: "remote_only",
+        activeNodeScope: "remote_client",
+        localHostScope: "local_owner",
+      }),
+    ).toBe("remote_client");
+    expect(
+      resolveEffectiveSettingsScope({
+        startupMode: "remote_only",
+        activeNodeScope: "remote_notifier",
+        localHostScope: null,
+      }),
+    ).toBe("remote_notifier");
+  });
+
+  test("Issue #361: 4 档密度无损对齐、zen 模式与阅读列宽归一化及 CSS 变量同步", () => {
+    expect(settingsHelpers.CHAT_DISPLAY_DENSITIES.map((d) => d.id)).toEqual([
+      "expanded",
+      "all",
+      "compact",
+      "zen",
+    ]);
+    expect(normalizeChatDisplayMode("zen")).toBe("zen");
+    expect(normalizeChatDisplayMode("compact")).toBe("compact");
+    expect(normalizeChatDisplayMode("standard")).toBe("all");
+    expect(normalizeChatDisplayMode("detailed")).toBe("expanded");
+    expect(normalizeChatDisplayMode("unknown")).toBe("all");
+
+    expect(DEFAULT_READING_WIDTH_PX).toBe(780);
+    expect(READING_WIDTH_OPTIONS).toEqual([720, 780, 920]);
+    expect(normalizeReadingWidthPx(720)).toBe(720);
+    expect(normalizeReadingWidthPx("920")).toBe(920);
+    expect(normalizeReadingWidthPx(640)).toBe(780);
+
+    const mem = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mem.set(k, v);
+      },
+    };
+    expect(loadPersistedReadingWidth(storage)).toBe(780);
+    savePersistedReadingWidth(storage, 920);
+    expect(loadPersistedReadingWidth(storage)).toBe(920);
+
+    let appliedVar: string | null = null;
+    applyReadingWidthCssVariable(
+      {
+        style: {
+          setProperty: (name: string, value: string) => {
+            if (name === "--aw-reading-max-width") {
+              appliedVar = value;
+            }
+          },
+        } as CSSStyleDeclaration,
+      },
+      720,
+    );
+    expect(appliedVar).toBe("720px");
+  });
+
+  test("Issue #361: CommandCenterModel 新增高频动作门控与跨节点/跨归档跳转筛选放宽", () => {
+    const ownerFullItems = buildCommandCenterItems({
+      grantedScope: "local_owner",
+      platform: "tauri-windows",
+      canCreateSession: true,
+      canForkActiveSession: true,
+      canToggleRightPanel: true,
+      sessions: [],
+      workspaceFiles: [],
+    });
+    expect(ownerFullItems.find((i) => i.id === "act:new")?.action).toEqual({
+      kind: "new_session",
+    });
+    expect(ownerFullItems.find((i) => i.id === "act:fork")?.action).toEqual({
+      kind: "fork_session",
+    });
+    const toggleRightItem = ownerFullItems.find((i) => i.id === "act:toggle-right");
+    expect(toggleRightItem?.action).toEqual({ kind: "toggle_right_panel" });
+    expect(toggleRightItem?.subtitle).toContain("Ctrl+J");
+    expect(ownerFullItems.find((i) => i.id === "density:zen")?.action).toEqual({
+      kind: "set_density",
+      density: "zen",
+    });
+
+    // 不可写或不支持 Fork 时严格隐藏对应动作
+    const gatedItems = buildCommandCenterItems({
+      grantedScope: "local_admin",
+      canCreateSession: false,
+      canForkActiveSession: false,
+      sessions: [],
+      workspaceFiles: [],
+    });
+    expect(gatedItems.some((i) => i.id === "act:new")).toBe(false);
+    expect(gatedItems.some((i) => i.id === "act:fork")).toBe(false);
+
+    const notifierItems = buildCommandCenterItems({
+      grantedScope: "remote_notifier",
+      canCreateSession: true,
+      canForkActiveSession: true,
+      canToggleRightPanel: true,
+      sessions: [],
+      workspaceFiles: [],
+    });
+    expect(
+      notifierItems.some(
+        (i) => i.id === "act:new" || i.id === "act:fork" || i.id === "act:toggle-right",
+      ),
+    ).toBe(false);
+
+    // 跨节点/跨归档跳转筛选联动
+    expect(
+      resolveJumpSessionSidebarFilter({
+        currentStatusFilter: "archived",
+        currentNodeScope: "local",
+        targetNodeId: "remote-gpu-1",
+        targetArchived: false,
+      }),
+    ).toEqual({
+      statusFilter: "all",
+      nodeScope: "all",
+      changed: true,
+    });
+
+    expect(
+      resolveJumpSessionSidebarFilter({
+        currentStatusFilter: "all",
+        currentNodeScope: "remote-gpu-1",
+        targetNodeId: "local",
+        targetArchived: true,
+      }),
+    ).toEqual({
+      statusFilter: "archived",
+      nodeScope: "all",
+      changed: true,
+    });
+
+    expect(
+      resolveJumpSessionSidebarFilter({
+        currentStatusFilter: "all",
+        currentNodeScope: "local",
+        targetNodeId: "local",
+        targetArchived: false,
+      }),
+    ).toEqual({
+      statusFilter: "all",
+      nodeScope: "local",
+      changed: false,
+    });
   });
 });

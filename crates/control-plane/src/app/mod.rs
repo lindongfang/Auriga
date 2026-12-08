@@ -18,21 +18,22 @@ use auriga_contract::{
     ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
     ExternalSessionsListParams, ExternalSessionsListResult, HarnessCapabilities,
     HarnessConfigListResult, HarnessConfigUpdateParams, HarnessRuntimeConfigItem,
-    HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary, HostStatusSnapshot,
-    KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
-    PairingRequestDecideParams, PairingRequestDecidedResult, PairingRequestsListResult,
-    PushTargetRegisterParams, PushTargetRegisteredResult, PushTargetUnregisteredResult,
-    RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
-    RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams, SessionArchivedResult,
-    SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams, SessionCreatedResult,
-    SessionDeleteHardParams, SessionDeletedResult, SessionForkParams, SessionForkedResult,
-    SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams, SessionListResult,
-    SessionPromptAcceptedResult, SessionPromptParams, SessionRenameParams, SessionRevertParams,
-    SessionRevertedResult, SessionReviewParams, SessionReviewStartedResult, SessionSteerParams,
-    SessionSteeredResult, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
-    StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
-    TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic, WorkspaceFilesListParams,
-    WorkspaceFilesListResult, WorkspaceReadFileParams, WorkspaceReadFileResult,
+    HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary, HostListDirectoriesParams,
+    HostListDirectoriesResult, HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION,
+    PROTOCOL_VERSION, PairedDeviceSummary, PairingRequestDecideParams, PairingRequestDecidedResult,
+    PairingRequestsListResult, PushTargetRegisterParams, PushTargetRegisteredResult,
+    PushTargetUnregisteredResult, RemoteEnableParams, RemoteGatewayStatusResult,
+    RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams,
+    SessionArchivedResult, SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams,
+    SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult, SessionForkParams,
+    SessionForkedResult, SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams,
+    SessionListResult, SessionPromptAcceptedResult, SessionPromptParams, SessionRenameParams,
+    SessionRevertParams, SessionRevertedResult, SessionReviewParams, SessionReviewStartedResult,
+    SessionSteerParams, SessionSteeredResult, SessionSubagentsListParams,
+    SessionSubagentsListResult, SessionSummary, StorageCompactColdParams, StorageCompactColdResult,
+    StorageStatsResult, StreamResumeCursor, TimelineGeneration, TurnPageDirectionWire, WatchState,
+    WatchTopic, WorkspaceFilesListParams, WorkspaceFilesListResult, WorkspaceReadFileParams,
+    WorkspaceReadFileResult,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -44,8 +45,8 @@ use crate::domain::attention::{AttentionSnapshot, AttentionTransition};
 use crate::domain::hpke_digest::seal_attention_digest_envelope_sec1;
 use crate::domain::ops::{TwoTierIdempotencyService, normalize_session_title};
 use crate::domain::session_hub::{
-    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionConfigSnapshot, SessionHub,
-    SessionLiveSummary, SessionResourcePolicy, WorkspaceCanonicalizer,
+    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionConfigSnapshot, SessionCreateError,
+    SessionHub, SessionLiveSummary, SessionResourcePolicy, WorkspaceCanonicalizer,
     default_workspace_canonicalizer,
 };
 use crate::domain::trust::{
@@ -70,7 +71,8 @@ use crate::ports::snapshot::{
     SnapshotWriteSink, StorageMaintenancePort,
 };
 use crate::ports::workspace::{
-    NoopWorkspaceFsPort, WorkspaceFilesListRequest, WorkspaceFsPort, WorkspaceReadFileRequest,
+    HostDirectoriesListRequest, NoopWorkspaceFsPort, WorkspaceFilesListRequest, WorkspaceFsPort,
+    WorkspaceReadFileRequest,
 };
 use crate::ports::worktree::{UnsupportedWorktreePort, WorktreePort};
 
@@ -381,6 +383,7 @@ impl ControlPlaneApp {
             | CommandPayload::HostDoctor(_)
             | CommandPayload::HostShutdown(_)
             | CommandPayload::HostBackupCreate(_)
+            | CommandPayload::HarnessConfigList(_)
             | CommandPayload::SessionHistoryPage(_)
             | CommandPayload::SessionSubagentsList(_)
             | CommandPayload::SessionList(_)
@@ -399,7 +402,6 @@ impl ControlPlaneApp {
             | CommandPayload::RemotePairingCode(_)
             | CommandPayload::PairingRequestsList(_)
             | CommandPayload::PairingRequestDecide(_)
-            | CommandPayload::HarnessConfigList(_)
             | CommandPayload::HarnessConfigUpdate(_) => {
                 self.dispatch_device_admin_command(grant, command).await
             }
@@ -414,7 +416,8 @@ impl ControlPlaneApp {
             | CommandPayload::SessionReview(_)
             | CommandPayload::ApprovalDecide(_)
             | CommandPayload::ElicitationRespond(_)
-            | CommandPayload::BlobLeaseRelease(_) => {
+            | CommandPayload::BlobLeaseRelease(_)
+            | CommandPayload::HostListDirectories(_) => {
                 self.dispatch_session_write_command(grant, command).await
             }
             CommandPayload::PushTargetRegister(params) => map_outcome(
@@ -448,16 +451,20 @@ impl ControlPlaneApp {
                 CommandPayload::ApprovalDecide(_) => "当前连接范围无权限审批裁决资格",
                 CommandPayload::ElicitationRespond(_) => "当前连接范围无结构化提问回答权限",
                 CommandPayload::BlobLeaseRelease(_) => "当前连接范围无附件租约释放权限",
+                CommandPayload::HostListDirectories(_) => "当前连接范围无宿主机目录浏览权限",
                 _ => "当前连接范围无会话写入权限",
             };
             return unauthorized_outcome(msg);
         };
         match command {
-            CommandPayload::SessionCreate(params) => map_outcome(
-                self.session_create(write, params).await,
-                CommandResponse::SessionCreate,
-                "创建会话失败",
-            ),
+            CommandPayload::SessionCreate(params) => {
+                match self.session_create_detailed(write, params).await {
+                    Ok(res) => CommandOutcome::Ok {
+                        response: CommandResponse::SessionCreate(res),
+                    },
+                    Err(err) => err_outcome(err.category(), err.public_message()),
+                }
+            }
             CommandPayload::SessionRename(params) => map_outcome(
                 self.session_rename(write, params).await,
                 CommandResponse::SessionRename,
@@ -512,6 +519,11 @@ impl ControlPlaneApp {
                 self.release_ephemeral_blob(grant, write, params).await,
                 CommandResponse::BlobLeaseRelease,
                 "释放临时附件租约失败",
+            ),
+            CommandPayload::HostListDirectories(params) => map_outcome(
+                self.host_list_directories(write, params).await,
+                CommandResponse::HostListDirectories,
+                "浏览宿主机目录失败",
             ),
             _ => unreachable!("仅会话写入与审批/租约指令应分发到此路由"),
         }
@@ -631,6 +643,16 @@ impl ControlPlaneApp {
                     self.host_backup_create(admin, params).await,
                     CommandResponse::HostBackupCreate,
                     "创建宿主一致性备份失败",
+                )
+            }
+            CommandPayload::HarnessConfigList(_) => {
+                if grant.read_token().is_none() && grant.admin_token().is_none() {
+                    return unauthorized_outcome("当前连接范围无 Harness 能力查询权限");
+                }
+                map_outcome(
+                    self.harness_config_list(grant).await,
+                    CommandResponse::HarnessConfigList,
+                    "查询 Harness 运行配置失败",
                 )
             }
             CommandPayload::SessionHistoryPage(_)
@@ -763,11 +785,6 @@ impl ControlPlaneApp {
                 CommandResponse::PairingRequestDecide,
                 "裁决待审配对请求失败",
             ),
-            CommandPayload::HarnessConfigList(_) => map_outcome(
-                self.harness_config_list(admin).await,
-                CommandResponse::HarnessConfigList,
-                "查询本地 Harness 运行配置失败",
-            ),
             CommandPayload::HarnessConfigUpdate(params) => map_outcome(
                 self.harness_config_update(admin, params).await,
                 CommandResponse::HarnessConfigUpdate,
@@ -855,16 +872,30 @@ impl ControlPlaneApp {
         Ok(summary)
     }
 
-    /// 查询本机节点内置 Harness 配置与能力状态（需持 [`LocalAdminToken`]）。
+    /// 查询节点内置 Harness 配置与能力状态。
+    ///
+    /// - 持有 [`LocalAdminToken`]（`LocalOwner` / `LocalAdmin`）：返回包含 `custom_program`、`detected_program` 与 `default_permission_mode` 的完整视图；
+    /// - 仅持有会话读权限（如 `RemoteClient`）：允许只读获取 `{ harnessId, enabled, defaultPermissionMode, capabilities }`，并强制抹除宿主机本地物理路径；
+    /// - 无管理及读权限（如 `RemoteNotifier`）：拒绝并返回 [`ContractErrorCategory::Unauthorized`]。
     ///
     /// # Errors
     ///
-    /// 底层适配器不支持或不可用时返回 [`ContractErrorCategory`]。
+    /// 权限不足或底层适配器不支持/不可用时返回对应 [`ContractErrorCategory`]。
     pub async fn harness_config_list(
         &self,
-        _admin: &LocalAdminToken,
+        grant: &ConnectionGrant,
     ) -> Result<HarnessConfigListResult, ContractErrorCategory> {
-        let harnesses = self.harness_port.list_harness_configs().await?;
+        if grant.read_token().is_none() && grant.admin_token().is_none() {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let mut harnesses = self.harness_port.list_harness_configs().await?;
+        // 失败关闭：无本机管理令牌（如 RemoteClient）一律抹除宿主机本地物理路径。
+        if grant.admin_token().is_none() {
+            for item in &mut harnesses {
+                item.custom_program = None;
+                item.detected_program = None;
+            }
+        }
         Ok(HarnessConfigListResult { harnesses })
     }
 
@@ -1354,18 +1385,18 @@ impl ControlPlaneApp {
         Ok(EmptyCommandAck { accepted: true })
     }
 
-    /// 创建主会话并初始化唯一 `SessionActor`（需持 [`SessionWriteToken`]）。
+    /// 创建主会话并初始化唯一 `SessionActor`（需持 [`SessionWriteToken`]），返回细粒度脱敏错误。
     ///
     /// # Errors
     ///
-    /// 参数非法、驱动不支持所选初始配置维度、存储失败或定序器溢出时返回 [`ContractErrorCategory`]。
-    pub async fn session_create(
+    /// 目录校验、Harness 可用性、初始配置校验、Worktree 创建、存储或执行器初始化失败时返回 [`SessionCreateError`]。
+    pub async fn session_create_detailed(
         &self,
         _write: &SessionWriteToken,
         params: SessionCreateParams,
-    ) -> Result<SessionCreatedResult, ContractErrorCategory> {
+    ) -> Result<SessionCreatedResult, SessionCreateError> {
         self.session_hub
-            .create_session_with_options(
+            .create_session_with_options_detailed(
                 params.workspace_path,
                 params.harness_id,
                 params.title,
@@ -1376,6 +1407,21 @@ impl ControlPlaneApp {
                 params.new_branch,
             )
             .await
+    }
+
+    /// 创建主会话并初始化唯一 `SessionActor`（需持 [`SessionWriteToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法、驱动不支持所选初始配置维度、存储失败或定序器溢出时返回 [`ContractErrorCategory`]。
+    pub async fn session_create(
+        &self,
+        write: &SessionWriteToken,
+        params: SessionCreateParams,
+    ) -> Result<SessionCreatedResult, ContractErrorCategory> {
+        self.session_create_detailed(write, params)
+            .await
+            .map_err(SessionCreateError::category)
     }
 
     /// 重命名指定会话展示标题（需持 [`SessionWriteToken`]，持久化更新并触发摘要广播）。
@@ -1670,6 +1716,25 @@ impl ControlPlaneApp {
         };
         let workspace_fs = Arc::clone(&self.workspace_fs);
         spawn_blocking(move || workspace_fs.read_file(&req))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
+
+    /// 受控只读浏览宿主机直接子目录列表（仅限持有 [`SessionWriteToken`] 的 `LocalOwner` / `RemoteClient`）。
+    ///
+    /// # Errors
+    ///
+    /// 路径非法、不存在或不可读返回 [`ContractErrorCategory::InvalidRequest`]，
+    /// 未装配工作区适配器返回 [`ContractErrorCategory::CapabilityUnsupported`]，
+    /// 底层线程执行异常返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub async fn host_list_directories(
+        &self,
+        _write: &SessionWriteToken,
+        params: HostListDirectoriesParams,
+    ) -> Result<HostListDirectoriesResult, ContractErrorCategory> {
+        let req = HostDirectoriesListRequest { path: params.path };
+        let workspace_fs = Arc::clone(&self.workspace_fs);
+        spawn_blocking(move || workspace_fs.list_directories(&req))
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }

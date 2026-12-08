@@ -27,6 +27,7 @@ export interface DiagnosticsNodeTarget {
   readonly nodeId: string;
   readonly label: string;
   readonly kind: "local" | "remote";
+  readonly grantedScope?: AccessScope | undefined;
   readonly connected: boolean;
 }
 
@@ -123,7 +124,13 @@ export function DiagnosticsTab(props: DiagnosticsTabProps) {
 
   const showStoragePath = createMemo(() => {
     const node = currentStorageNode();
-    return caps().canViewStorageHostPath && node?.kind === "local";
+    if (!node || node.kind !== "local") {
+      return false;
+    }
+    if (node.grantedScope !== undefined) {
+      return resolveSettingsCapabilities(node.grantedScope).canViewStorageHostPath;
+    }
+    return caps().canViewStorageHostPath;
   });
 
   const visibleNativeDirs = createMemo(() => {

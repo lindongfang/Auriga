@@ -601,6 +601,7 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
       harnessId: "agy",
       enabled: true,
       customProgram: "/opt/google/agy",
+      defaultPermissionMode: "ask",
     });
     mock.emitFrame({
       type: "command_result",
@@ -614,12 +615,14 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
             enabled: true,
             customProgram: "/opt/google/agy",
             detectedProgram: null,
+            defaultPermissionMode: "ask",
           },
         },
       },
     });
     const updRes = await updPromise;
     expect(updRes.customProgram).toBe("/opt/google/agy");
+    expect(updRes.defaultPermissionMode).toBe("ask");
 
     const riskErrPromise = transport.sendCommand("h-risk", "session_create", {
       workspacePath: "/repo",

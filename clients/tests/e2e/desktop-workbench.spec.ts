@@ -162,7 +162,9 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.locator(".desktop-topbar, .wb-nav-tabs")).toHaveCount(0);
     await assertShellBoundsAndInvariants(page);
 
-    // 1.2 断连重连横幅：先模拟重连失败（保持横幅可重试），再恢复成功重连并校验回调计数
+    // 1.2 断连重连横幅去重：等待默认会话就绪后触发断连，当前激活会话内嵌渲染输入坞离线重连条，顶部不重复弹出相同本机断连横幅；
+    // 先模拟重连失败（保持重连条可重试），再恢复成功重连并校验回调计数
+    await expect(page.getByTestId("composer-input")).toBeVisible();
     await page.evaluate(() => {
       window.__aurigaMockHost?.setNextReconnectOutcome({
         ok: false,
@@ -170,14 +172,24 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       });
       window.__aurigaMockHost?.triggerHostDisconnect("local_pipe_broken");
     });
-    await expect(page.getByTestId("host-disconnect-banner")).toBeVisible();
-    await page.getByTestId("reconnect-host-btn").click();
-    await expect(page.getByTestId("host-disconnect-banner")).toBeVisible();
+    await expect(
+      page.locator('[data-testid="composer-surface"] [data-testid="composer-offline-banner"]'),
+    ).toBeVisible();
+    await expect(page.getByTestId("composer-offline-banner")).toContainText("local_pipe_broken");
+    await expect(page.getByTestId("composer-input")).toBeDisabled();
+    await expect(page.getByTestId("host-disconnect-banner")).toHaveCount(0);
+    await page.getByTestId("composer-reconnect-btn").click();
+    await expect(
+      page.locator('[data-testid="composer-surface"] [data-testid="composer-offline-banner"]'),
+    ).toBeVisible();
+    await expect(page.getByTestId("host-disconnect-banner")).toHaveCount(0);
 
     await page.evaluate(() => {
       window.__aurigaMockHost?.setNextReconnectOutcome({ ok: true });
     });
-    await page.getByTestId("reconnect-host-btn").click();
+    await page.getByTestId("composer-reconnect-btn").click();
+    await expect(page.getByTestId("composer-offline-banner")).toHaveCount(0);
+    await expect(page.getByTestId("composer-input")).toBeEnabled();
     await expect(page.getByTestId("host-disconnect-banner")).toHaveCount(0);
     const reconnectCalls = await page.evaluate(
       () => window.__aurigaMockHost?.getReconnectHostCalls() ?? 0,
@@ -372,10 +384,53 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("conversation-canvas")).toBeVisible();
     await expect(page.getByTestId("inspector-panel")).toBeVisible();
 
-    // 2.3 新建会话（含 Worktree 开关）+ 重命名 + 异构 Fork + 归档（默认 cleanupWorktree=false）+ 硬删除
+    // 2.3 本机与远程节点受控目录浏览弹窗 + 新建会话（含 Worktree 开关）+ 重命名 + 异构 Fork + 归档（默认 cleanupWorktree=false）+ 硬删除
     await page.getByTestId("sidebar-header-new-session").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
     await page.getByTestId("new-session-title-input").fill("I01 Worktree Test");
+
+    // 2.3a 本机节点浏览目录：校验主目录、盘符入口、进入子目录、Git 仓库徽章与 Esc 仅关闭目录弹窗
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await expect(page.getByTestId("dir-browser-root-0")).toBeVisible();
+    await expect(page.getByTestId("dir-browser-home-btn")).toBeVisible();
+    await page.getByTestId("dir-browser-home-btn").click();
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText("C:/Users/mock");
+    await page.getByTestId("dir-browser-enter-0").click(); // 进入 projects
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText("C:/Users/mock/projects");
+    await expect(page.getByTestId("dir-browser-git-badge-0")).toContainText("Git");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-title-input")).toHaveValue("I01 Worktree Test");
+
+    // 重新打开目录浏览：切换至 D:/ 并选择 D:/Workspace/Auriga
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await page.getByTestId("dir-browser-root-1").click();
+    await page.getByTestId("dir-browser-enter-0").click(); // D:/Workspace
+    await page.getByTestId("dir-browser-pick-0").click(); // 选中 D:/Workspace/Auriga
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue("D:/Workspace/Auriga");
+
+    // 2.3b 切换至远程节点 remote-gpu-1 同样可使用受控目录浏览弹窗
+    await page.getByTestId("new-session-node-remote-gpu-1").click();
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await expect(page.getByTestId("dir-browser-node-badge")).toContainText("GPU 算力节点");
+    await page.getByTestId("dir-browser-home-btn").click();
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText("/home/remote-dev");
+    await page.getByTestId("dir-browser-enter-0").click(); // /home/remote-dev/projects
+    await expect(page.getByTestId("dir-browser-git-badge-0")).toContainText("Git");
+    await page.getByTestId("dir-browser-enter-0").click(); // /home/remote-dev/projects/Auriga-Remote
+    await page.getByTestId("dir-browser-confirm").click();
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue(
+      "/home/remote-dev/projects/Auriga-Remote",
+    );
+
+    // 切回本机节点并提交 I01 Worktree Test 会话
+    await page.getByTestId("new-session-node-auriga-preview").click();
     await page.getByTestId("new-session-dir-input").fill("D:/Workspace/Auriga");
     await page.getByTestId("new-session-worktree-switch").click();
     await page.getByTestId("new-session-branch-input").fill("feat/i01-e2e-wt");
@@ -576,9 +631,20 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     );
     expect(xssFired).toBe(false);
 
-    // 3.3 Composer 能力矩阵切换（模型 + danger-full-access）-> @ 引用浮层 -> 高频流式排队、转向与取消保留
+    // 3.3 Composer 能力矩阵切换（模型 + danger-full-access）-> 跨驱动分叉默认模型展示 -> @ 引用浮层 -> 高频流式排队、转向与取消保留
     await expect(page.getByTestId("composer-effort-wrap")).toBeVisible();
     await expect(page.getByTestId("composer-perm-wrap")).toBeVisible();
+    await page.getByTestId("composer-driver-fork-btn").click();
+    await expect(page.getByTestId("composer-driver-popover")).toBeVisible();
+    await expect(page.getByTestId("composer-launch-worktree-agy")).toContainText(
+      "默认模型 gemini-2.5-pro",
+    );
+    await expect(page.getByTestId("composer-launch-worktree-pi")).toContainText(
+      "默认模型 claude-sonnet-4",
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("composer-driver-popover")).toHaveCount(0);
+
     await page.getByTestId("composer-model-trigger").click();
     await page.getByTestId("composer-model-option-o3").click();
     await page.getByTestId("composer-perm-trigger").click();
@@ -677,11 +743,36 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("inspector-panel")).toBeVisible();
     await expect(page.getByTestId("inspector-file-row-src/app.ts")).toBeVisible();
 
-    // 4.1 打开内联文件 + 打开 >128 KiB 大文件（触发 /__mock_blobs/* 206 分片拼接，UTF-8 中文/Emoji 零乱码）
+    const timelineCountBefore = await page
+      .locator('[data-testid^="timeline-item-"]')
+      .count();
+
+    // 4.1 打开内联文件：核对 5 格 DiffStatMeter、底栏行数与快捷操作，并执行第一处「追问选区 → 带选区填入对话」（不发出请求）
     await page.getByTestId("inspector-file-open-src/app.ts").click();
     await expect(page.getByTestId("code-review-modal")).toBeVisible();
     await expect(page.getByTestId("code-modal-source-kind")).toContainText("内联直返");
+    await expect(page.getByTestId("code-modal-diff-stat-meter")).toBeVisible();
+    await expect(
+      page.getByTestId("code-modal-diff-stat-meter").locator("[data-block-kind]"),
+    ).toHaveCount(5);
+    await expect(page.getByTestId("code-modal-line-count")).toContainText("lines");
+    await expect(page.getByTestId("code-modal-copy-full-btn")).toBeVisible();
+    await expect(page.getByTestId("code-modal-attach-file-btn")).toBeVisible();
 
+    await page.getByTestId("source-line-btn-1").click();
+    await page.getByTestId("code-selection-ask-toggle-btn").click();
+    await page.getByTestId("code-selection-ask-input").fill("请先核查第 1 行导出");
+    await page.getByTestId("code-selection-ask-submit-btn").click();
+    await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
+    await expect(page.getByTestId("composer-mention-chip-src/app.ts:L1")).toBeVisible();
+    await expect(page.getByTestId("composer-input")).toHaveValue("请先核查第 1 行导出");
+    await expect(page.getByTestId("composer-input")).toBeFocused();
+    await expect(page.locator('[data-testid^="timeline-item-"]')).toHaveCount(
+      timelineCountBefore,
+    );
+
+    // 4.2 打开 >128 KiB 大文件（触发 /__mock_blobs/* 206 分片拼接，UTF-8 中文/Emoji 零乱码），连续圈选第二处并叠加芯片
+    await page.getByTestId("inspector-file-open-src/app.ts").click();
     await page.getByTestId("code-modal-tree-file-fixtures/medium-blob.ts").click();
     await expect(page.getByTestId("code-modal-source-kind")).toContainText("auriga-blob 旁路全文");
     await expect(page.getByTestId("code-modal-scroll-viewport")).toContainText("中文多字节边界测试🚀");
@@ -689,18 +780,63 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     expect(blobTrace.ranges.length).toBeGreaterThanOrEqual(2);
     expect(blobTrace.urls.some((u) => u.includes("blob-ws-medium-cur"))).toBe(true);
 
-    // Shift + Click 新版行号区间回填 @path:Lstart-Lend 芯片
+    // 再次单击同一已选单行取消选区
+    await page.getByTestId("source-line-btn-2").click();
+    await expect(page.getByTestId("code-selection-ref")).toHaveText("@fixtures/medium-blob.ts:L2");
+    await page.getByTestId("source-line-btn-2").click();
+    await expect(page.getByTestId("code-selection-capsule")).toHaveCount(0);
+
+    // Shift + Click 新版行号区间填入第二处追问：累加芯片并合并草稿文本且仍不发出请求
     await page.getByTestId("source-line-btn-3").click();
     await page.getByTestId("source-line-btn-1").click({ modifiers: ["Shift"] });
     await expect(page.getByTestId("code-selection-ref")).toHaveText(
       "@fixtures/medium-blob.ts:L1-L3",
     );
-    await page.getByTestId("code-selection-attach-btn").click();
+    await page.getByTestId("code-selection-ask-toggle-btn").click();
+    await page.getByTestId("code-selection-ask-input").fill("第二处核查中文编码");
+    await page.getByTestId("code-selection-ask-submit-btn").click();
+    await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
+    await expect(page.getByTestId("composer-mention-chip-src/app.ts:L1")).toBeVisible();
     await expect(
       page.getByTestId("composer-mention-chip-fixtures/medium-blob.ts:L1-L3"),
     ).toBeVisible();
+    await expect(page.getByTestId("composer-input")).toHaveValue(
+      "请先核查第 1 行导出\n第二处核查中文编码",
+    );
+    await expect(page.getByTestId("composer-input")).toBeFocused();
+    await expect(page.locator('[data-testid^="timeline-item-"]')).toHaveCount(
+      timelineCountBefore,
+    );
 
-    // 二进制与超限文件拦截 + 已删文件切 Split
+    // 点击带行号后缀的引用芯片重新打开代码弹窗：自动高亮 L1-L3 且滚动可见；首按 Esc 先清选区，次按 Esc 关闭弹窗
+    await page.getByTestId("composer-mention-open-fixtures/medium-blob.ts:L1-L3").click();
+    await expect(page.getByTestId("code-review-modal")).toBeVisible();
+    await expect(page.getByTestId("code-modal-source-kind")).toContainText("auriga-blob 旁路全文");
+    await expect(page.getByTestId("code-selection-ref")).toHaveText(
+      "@fixtures/medium-blob.ts:L1-L3",
+    );
+    await expect(
+      page.locator('[data-testid="source-code-table"] .insp-code-row.is-selected'),
+    ).toHaveCount(3);
+    await expect(page.getByTestId("source-line-btn-1")).toBeInViewport();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("code-selection-capsule")).toHaveCount(0);
+    await expect(page.getByTestId("code-review-modal")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
+
+    // Split 下切到无变更文件自动切回源码视图，并验证底栏「引用整份文件」以及二进制/已删拦截
+    await page.getByTestId("inspector-file-open-src/app.ts").click();
+    await page.getByTestId("code-modal-view-split").click();
+    await expect(page.getByTestId("split-diff-table")).toBeVisible();
+    await page.getByTestId("code-modal-filter-all").click();
+    await page.getByTestId("code-modal-tree-file-README.md").click();
+    await expect(page.getByTestId("code-modal-view-source")).toHaveClass(/is-active/);
+    await page.getByTestId("code-modal-attach-file-btn").click();
+    await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
+    await expect(page.getByTestId("composer-mention-chip-README.md")).toBeVisible();
+
+    await page.getByTestId("inspector-file-open-src/app.ts").click();
     await page.getByTestId("code-modal-filter-all").click();
     await page.getByTestId("code-modal-tree-file-assets/logo.png").click();
     await expect(page.getByTestId("code-view-security-guard")).toBeVisible();
@@ -709,14 +845,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("code-modal-close-btn").click();
     await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
 
-    // 点击带行号后缀的引用芯片，验证剥离 :L1-L3 后正常打开对应源文件审阅窗
-    await page.getByTestId("composer-mention-open-fixtures/medium-blob.ts:L1-L3").click();
-    await expect(page.getByTestId("code-review-modal")).toBeVisible();
-    await expect(page.getByTestId("code-modal-source-kind")).toContainText("auriga-blob 旁路全文");
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
-
-    // 4.2 子 Agent 面板 -> SubagentWorkbenchModal -> 关联文件跳转 CodeReviewModal -> Esc 原路往返
+    // 4.3 子 Agent 面板 -> SubagentWorkbenchModal -> 关联文件跳转 CodeReviewModal -> Esc 原路往返 + 琥珀色待介入脉冲 + 右栏收起按钮
     await page.getByTestId("inspector-tab-subagents").click();
     await expect(page.getByTestId("inspector-subagent-card-sub-sec-1")).toBeVisible();
     await page.getByTestId("inspector-subagent-card-sub-sec-1").click();
@@ -731,6 +860,17 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("subagent-workbench-modal")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("subagent-workbench-modal")).toHaveCount(0);
+
+    // 加载子 Agent 历史后存在待审批门禁，子 Agent Tab 脉冲点切换为琥珀色警示；点击右上角 × 可收起右侧检视面板
+    await expect(page.getByTestId("inspector-subagents-pulse-dot")).toHaveAttribute(
+      "data-pulse-state",
+      "waiting",
+    );
+    await expect(page.getByTestId("inspector-subagents-pulse-dot")).toHaveClass(/insp-dot-mod/);
+    await page.getByTestId("inspector-close-btn").click();
+    await expect(page.getByTestId("inspector-panel")).toHaveCount(0);
+    await page.getByTestId("aw-toggle-right-btn").click();
+    await expect(page.getByTestId("inspector-panel")).toBeVisible();
 
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();
@@ -834,7 +974,34 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
           return last?.payload as Record<string, unknown> | undefined;
         }),
       )
-      .toEqual({ harnessId: "agy", enabled: false, customProgram: null });
+      .toEqual({
+        harnessId: "agy",
+        enabled: false,
+        customProgram: null,
+        defaultPermissionMode: null,
+      });
+
+    // 5.3b Issue #358：PolicyTab 不再存在全局 4 档权限预设；HarnessesTab 为 codex 独立配置并持久化，新建会话按驱动准确回填
+    await page.getByTestId("settings-nav-policy").click();
+    await expect(page.getByTestId("settings-tab-policy")).toBeVisible();
+    await expect(page.locator('[data-testid^="policy-preset-"]')).toHaveCount(0);
+    await expect(page.getByTestId("policy-default-worktree-toggle")).toBeVisible();
+
+    await page.getByTestId("settings-nav-harnesses").click();
+    await page.getByTestId("harness-toggle-agy").click();
+    if ((await page.getByTestId("harness-custom-program-codex").count()) === 0) {
+      await page.getByTestId("harness-expand-codex").click();
+    }
+    await expect(page.getByTestId("harness-permission-section-codex")).toBeVisible();
+    await page.getByTestId("harness-permission-option-codex-read-only").click();
+    await page.getByTestId("harness-save-program-codex").click();
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("只读探索");
+
+    await page.getByTestId("harness-expand-pi").click();
+    await expect(page.getByTestId("harness-permission-section-pi")).toHaveCount(0);
+
+    await page.getByTestId("harness-expand-codex").click();
+    await expect(page.getByTestId("harness-custom-program-codex")).toBeVisible();
 
     await expect(page.getByTestId("harness-expand-codex")).toBeVisible();
     if ((await page.getByTestId("harness-custom-program-codex").count()) === 0) {
@@ -881,6 +1048,16 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("diag-backup-restore-cmd")).toContainText("auriga-e2e.auribak");
 
     await page.getByTestId("settings-close-btn").click();
+
+    // 验证新建会话弹窗切换驱动时准确回填各驱动独立配置/原生默认权限模式
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-permission-trigger")).toContainText("只读探索");
+    await page.getByTestId("new-session-harness-agy").click();
+    await expect(page.getByTestId("new-session-permission-trigger")).toContainText("受控审批");
+    await page.getByTestId("new-session-harness-pi").click();
+    await expect(page.getByTestId("new-session-permission-field")).toHaveCount(0);
+    await page.getByTestId("new-session-cancel").click();
 
     // 5.6 ⌘K / Ctrl+K 命令中心跳转已归档会话自动切至 archived 筛选
     const modK = process.platform === "darwin" ? "Meta+k" : "Control+k";
@@ -944,7 +1121,245 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     guards.assertZeroErrors();
   });
 
-  test("Scenario 7: 外部预览顶部青色横幅一键登记接管、远程客户端视角及 390×600 窄视口零溢出", async ({
+  test("Scenario 7: 多节点异构能力切换、纯远程零历史会话与禁用驱动过滤/拦截回归", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 7.1 多节点异构能力切换与防跨节点污染
+    await page.goto("/?multinode=1");
+    await expect(page.getByTestId("sidebar-node-auriga-preview")).toBeVisible();
+    await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
+
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+
+    // 本机节点显示全部已启用驱动与本机模型/权限
+    await expect(page.getByTestId("new-session-harness-codex")).toBeVisible();
+    await expect(page.getByTestId("new-session-harness-agy")).toBeVisible();
+    await expect(page.getByTestId("new-session-harness-pi")).toBeVisible();
+    await page.getByTestId("new-session-model-trigger").click();
+    await expect(page.getByTestId("new-session-model-option-gpt-5-codex")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // 切换至远程节点 remote-gpu-1：已禁用的 agy 被过滤，模型与权限精准切换为远端异构枚举
+    await page.getByTestId("new-session-node-remote-gpu-1").click();
+    await expect(page.getByTestId("new-session-harness-agy")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-harness-codex")).toBeVisible();
+    await expect(page.getByTestId("new-session-harness-pi")).toBeVisible();
+
+    await page.getByTestId("new-session-model-trigger").click();
+    await expect(page.getByTestId("new-session-model-option-gpu-codex-v2")).toBeVisible();
+    await expect(page.getByTestId("new-session-model-option-gpu-codex-mini")).toBeVisible();
+    await expect(page.getByTestId("new-session-model-option-gpt-5-codex")).toHaveCount(0);
+    await page.getByTestId("new-session-model-option-gpu-codex-mini").click();
+
+    await page.getByTestId("new-session-permission-trigger").click();
+    await expect(page.getByTestId("new-session-permission-option-remote-read-only")).toBeVisible();
+    await expect(page.getByTestId("new-session-permission-option-remote-supervised")).toBeVisible();
+    await page.getByTestId("new-session-permission-option-remote-read-only").click();
+
+    await page.getByTestId("new-session-dir-input").fill("/srv/gpu-train");
+    await page.getByTestId("new-session-title-input").fill("Remote GPU Heterogeneous Session");
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    await expect(page.getByTestId("conv-session-title")).toContainText(
+      "Remote GPU Heterogeneous Session",
+    );
+
+    const remoteCreateCall = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return [...calls]
+        .reverse()
+        .find((c) => c.action === "session_create" && c.nodeId === "remote-gpu-1");
+    });
+    expect((remoteCreateCall?.payload as Record<string, unknown> | undefined)?.harnessId).toBe(
+      "codex",
+    );
+    expect((remoteCreateCall?.payload as Record<string, unknown> | undefined)?.model).toBe(
+      "gpu-codex-mini",
+    );
+    expect((remoteCreateCall?.payload as Record<string, unknown> | undefined)?.permissionMode).toBe(
+      "remote-read-only",
+    );
+
+    // 7.2 纯远程模式（remote_only）且远程节点零历史会话时仍可发现远端驱动能力并成功创建会话
+    await page.goto("/?mode=remote_only&multinode=1&remoteEmptySessions=1");
+    await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+    await expect(page.getByTestId("sidebar-empty-filtered")).toBeVisible();
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-harness-agy")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-harness-codex")).toBeVisible();
+    await expect(page.getByTestId("new-session-model-trigger")).toBeVisible();
+    await expect(page.getByTestId("new-session-permission-trigger")).toBeVisible();
+    await page.getByTestId("new-session-dir-input").fill("/srv/remote-zero");
+    await page.getByTestId("new-session-title-input").fill("Remote Only Zero History");
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
+    await expect(page.getByTestId("conv-session-title")).toContainText("Remote Only Zero History");
+
+    // 7.3 在设置中心禁用 codex 后自动顺延；禁用全部驱动后拦截提交并引导前往设置
+    await page.goto("/");
+    await page.getByTestId("sidebar-open-settings").click();
+    await page.getByTestId("settings-nav-harnesses").click();
+    await page.getByTestId("harness-toggle-codex").click();
+    await expect(page.getByTestId("harness-card-codex")).toContainText("已停用");
+    await page.getByTestId("settings-close-btn").click();
+
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-harness-codex")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-harness-agy")).toHaveClass(/is-active/);
+    await page.getByTestId("new-session-cancel").click();
+
+    await page.getByTestId("sidebar-open-settings").click();
+    await page.getByTestId("settings-nav-harnesses").click();
+    await page.getByTestId("harness-toggle-agy").click();
+    await page.getByTestId("harness-toggle-pi").click();
+    await expect(page.getByTestId("harness-card-pi")).toContainText("已停用");
+    await page.getByTestId("settings-close-btn").click();
+
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("new-session-no-harness-alert")).toBeVisible();
+    await expect(page.getByTestId("new-session-submit")).toBeDisabled();
+    await page.getByTestId("new-session-open-harness-settings").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    await expect(page.getByTestId("harness-card-codex")).toBeVisible();
+
+    await page.getByTestId("settings-close-btn").click();
+    await assertShellBoundsAndInvariants(page);
+    guards.assertZeroErrors();
+  });
+
+  test("Scenario 8 (Issue #361): 多节点切远程会话保留设置本机管控、⌘, 快捷键、4 档外观与阅读列宽、⌘K 高频动作与筛选联动", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?multinode=1");
+
+    // 8.1 切到远程节点会话后使用 ⌘, / Ctrl+, 打开设置中心，验证本机管控入口完整保留
+    await page.getByTestId("sidebar-session-select-sess-gpu-1").click();
+    await expect(page.getByTestId("conv-session-title")).toContainText("远端多节点训练会话");
+
+    const modComma = process.platform === "darwin" ? "Meta+," : "Control+,";
+    await page.keyboard.press(modComma);
+    await expect(page.getByTestId("settings-modal")).toBeVisible();
+    await expect(page.getByTestId("settings-scope-pill")).toHaveText("local_owner");
+    await expect(page.getByTestId("env-shutdown-local-btn")).toBeVisible();
+    await expect(page.getByTestId("local-gateway-section")).toBeVisible();
+    await expect(page.getByTestId("settings-nav-harnesses")).toBeVisible();
+    await page.getByTestId("settings-nav-harnesses").click();
+    await expect(page.getByTestId("harness-card-codex")).toBeVisible();
+
+    await page.getByTestId("settings-nav-diagnostics").click();
+    await expect(page.getByTestId("diag-doctor-card")).toBeVisible();
+    await expect(page.getByTestId("diag-backup-card")).toBeVisible();
+    // 远程存储节点隐藏物理路径，切回本机存储节点恢复显式物理路径
+    await page.getByTestId("diag-storage-node-remote-gpu-1").click();
+    await expect(page.getByTestId("diag-storage-path-hidden")).toBeVisible();
+    await page.getByTestId("diag-storage-node-auriga-preview").click();
+    await expect(page.getByTestId("diag-storage-host-path")).toBeVisible();
+
+    // 8.2 外观页三色圆点、4 档展示模式（zen 无损同步至画布顶栏）与阅读列宽（920px 持久化）
+    await page.getByTestId("settings-nav-appearance").click();
+    for (const theme of ["obsidian", "slate", "daylight"] as const) {
+      await expect(page.getByTestId(`appearance-theme-swatches-${theme}`)).toBeVisible();
+    }
+    await expect(page.getByTestId("appearance-density-zen")).toBeVisible();
+    await page.getByTestId("appearance-density-zen").click();
+    await page.getByTestId("appearance-width-920").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          document.documentElement.style.getPropertyValue("--aw-reading-max-width"),
+        ),
+      )
+      .toBe("920px");
+
+    // 再次按下 ⌘, / Ctrl+, 关闭设置中心并校验画布无损同步为 zen
+    await page.keyboard.press(modComma);
+    await expect(page.getByTestId("settings-modal")).toHaveCount(0);
+    await expect(page.getByTestId("conversation-canvas")).toHaveAttribute("data-display-mode", "zen");
+
+    // 刷新页面验证阅读列宽持久化生效
+    await page.reload();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          document.documentElement.style.getPropertyValue("--aw-reading-max-width"),
+        ),
+      )
+      .toBe("920px");
+
+    // 8.3 ⌘K 命令面板：底部提示栏、新增高频动作与跨节点/跨归档跳转自动放宽左栏筛选
+    const modK = process.platform === "darwin" ? "Meta+k" : "Control+k";
+    await page.keyboard.press(modK);
+    await expect(page.getByTestId("command-center-modal")).toBeVisible();
+    await expect(page.getByTestId("command-center-footer")).toBeVisible();
+    await expect(page.getByTestId("cmd-item-act:new")).toBeVisible();
+    await expect(page.getByTestId("cmd-item-act:fork")).toBeVisible();
+    await expect(page.getByTestId("cmd-item-act:toggle-right")).toBeVisible();
+    await expect(page.getByTestId("cmd-item-density:zen")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("command-center-modal")).toHaveCount(0);
+
+    // 锁定单节点筛选并切至 archived 筛选，再经 ⌘K 跨节点跳回本机活跃会话 sess-alpha
+    await page.getByTestId("sidebar-node-scope-trigger").click();
+    await page.getByTestId("sidebar-scope-option-remote-gpu-1").click();
+    await page.getByTestId("sidebar-filter-archived").click();
+    await expect(page.getByTestId("sidebar-session-select-sess-alpha")).toHaveCount(0);
+
+    await page.keyboard.press(modK);
+    await expect(page.getByTestId("command-center-modal")).toBeVisible();
+
+    // 跨节点跳转回本机活跃会话 sess-alpha，自动从 remote-gpu-1 / archived 放宽至 all
+    await page.getByTestId("command-center-input").fill("Alpha 工作台集成会话");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("command-center-modal")).toHaveCount(0);
+    await expect(page.getByTestId("conv-session-title")).toContainText("Alpha 工作台集成会话");
+    await expect(page.getByTestId("sidebar-node-auriga-preview")).toBeVisible();
+    await expect(page.getByTestId("sidebar-session-select-sess-alpha")).toBeVisible();
+
+    // 执行 ⌘K 切换右栏与新建会话动作
+    await page.keyboard.press(modK);
+    await page.getByTestId("command-center-input").fill("切换右侧文件与子 Agent 面板");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("aw-right-panel")).toHaveCount(0);
+    await page.keyboard.press(modK);
+    await page.getByTestId("command-center-input").fill("切换右侧文件与子 Agent 面板");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("aw-right-panel")).toBeVisible();
+
+    await page.keyboard.press(modK);
+    await page.getByTestId("command-center-input").fill("新建项目会话");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+
+    // 8.4 验证纯远程模式（remote_only）下权限裁剪继续严格生效
+    await page.goto("/?mode=remote_only&scope=remote_client&multinode=1");
+    await page.keyboard.press(modComma);
+    await expect(page.getByTestId("settings-modal")).toBeVisible();
+    await expect(page.getByTestId("settings-nav-harnesses")).toHaveCount(0);
+    await expect(page.getByTestId("local-gateway-section")).toHaveCount(0);
+    await page.getByTestId("settings-nav-diagnostics").click();
+    await expect(page.getByTestId("diag-doctor-card")).toHaveCount(0);
+    await expect(page.getByTestId("diag-backup-card")).toHaveCount(0);
+    await page.keyboard.press(modComma);
+    await expect(page.getByTestId("settings-modal")).toHaveCount(0);
+
+    await assertShellBoundsAndInvariants(page);
+    guards.assertZeroErrors();
+  });
+
+  test("Scenario 9 (Issue #367): 外部预览顶部青色横幅一键登记接管、远程客户端视角及 390×600 窄视口零溢出", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);

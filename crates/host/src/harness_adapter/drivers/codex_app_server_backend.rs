@@ -55,7 +55,9 @@ use crate::harness_adapter::blob_bridge::{
     AttachmentAccessGuard, BlobPromptBudget, CodexAttachmentTempDir,
     build_codex_turn_inputs_with_attachments,
 };
-use crate::harness_adapter::descriptor::{descriptor_for, find_preferred_binary_in_env};
+use crate::harness_adapter::descriptor::{
+    NativeLifecycle, descriptor_for, find_preferred_binary_in_env,
+};
 use crate::harness_adapter::spi::{
     DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, driver_questions_to_wire,
     harness_decision_to_driver,
@@ -73,6 +75,33 @@ const DEFAULT_CODEX_PERMISSION_MODE: &str = "workspace-write";
 const DEFAULT_UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(3);
 const DEFAULT_THREAD_UNLOAD_DELAY_KEY: &str = "thread_unload_delay_secs";
 const DEFAULT_THREAD_UNLOAD_DELAY_KV: &str = "thread_unload_delay_secs=5";
+
+/// `SharedCodexDaemon` 全路由空置自动休眠默认阈值（30 分钟）。
+pub(crate) const DEFAULT_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT: Duration = Duration::from_mins(30);
+/// 防止 `tokio::time::sleep` 内部 `Instant::now() + dur` 溢出 panic 的安全上界（30 天）。
+const MAX_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT: Duration = Duration::from_hours(720);
+/// 环境变量：全路由空置自动休眠秒数（`"0"` 关闭，缺失/非法安全回退默认）。
+pub(crate) const ENV_CODEX_DAEMON_IDLE_SLEEP_SECS: &str = "AURIGA_CODEX_DAEMON_IDLE_SLEEP_SECS";
+
+/// 归一化空置休眠阈值：`None` 与零时长表示关闭自动休眠，正值钳制至安全上界。
+pub(crate) fn normalize_codex_idle_sleep_timeout(timeout: Option<Duration>) -> Option<Duration> {
+    match timeout {
+        None => None,
+        Some(d) if d.is_zero() => None,
+        Some(d) => Some(d.min(MAX_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT)),
+    }
+}
+
+/// 从环境变量字符串解析空置休眠阈值（缺失/空白/非法值安全回退默认 1800s，`"0"` 关闭）。
+pub(crate) fn parse_codex_idle_sleep_timeout_env(raw: Option<&str>) -> Option<Duration> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Some(DEFAULT_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT);
+    };
+    let Ok(secs) = raw.parse::<u64>() else {
+        return Some(DEFAULT_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT);
+    };
+    normalize_codex_idle_sleep_timeout(Some(Duration::from_secs(secs)))
+}
 
 fn codex_permission_modes() -> Vec<HarnessPermissionModeWire> {
     vec![
@@ -245,6 +274,7 @@ fn resolve_neutral_empty_cwd_from_blobs(blobs_dir: Option<&Path>) -> Option<Path
 
 struct InFlightOpGate {
     ops: AtomicUsize,
+    activity_epoch: AtomicU64,
     notify: Notify,
 }
 
@@ -252,6 +282,7 @@ impl InFlightOpGate {
     fn new() -> Self {
         Self {
             ops: AtomicUsize::new(0),
+            activity_epoch: AtomicU64::new(0),
             notify: Notify::new(),
         }
     }
@@ -260,8 +291,14 @@ impl InFlightOpGate {
         self.ops.load(Ordering::Acquire)
     }
 
+    fn activity_epoch(&self) -> u64 {
+        self.activity_epoch.load(Ordering::Acquire)
+    }
+
     fn acquire_lease(self: &Arc<Self>) -> DaemonOpLease {
         self.ops.fetch_add(1, Ordering::AcqRel);
+        self.activity_epoch.fetch_add(1, Ordering::AcqRel);
+        self.notify.notify_waiters();
         DaemonOpLease {
             gate: Arc::clone(self),
         }
@@ -277,6 +314,8 @@ struct SharedDaemonInstance {
     command_generation: u64,
     client: CodexMultiplexClient,
     op_gate: Arc<InFlightOpGate>,
+    draining_cancel: CancellationToken,
+    idle_watcher_spawned: AtomicBool,
     draining: AtomicBool,
     retired: AtomicBool,
     shutdown_started: AtomicBool,
@@ -290,6 +329,8 @@ impl SharedDaemonInstance {
             command_generation,
             client,
             op_gate: Arc::new(InFlightOpGate::new()),
+            draining_cancel: CancellationToken::new(),
+            idle_watcher_spawned: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             shutdown_started: AtomicBool::new(false),
@@ -395,6 +436,7 @@ struct DaemonInner {
     connecting: Option<Arc<ConnectingFlight>>,
     draining: HashMap<u64, Arc<SharedDaemonInstance>>,
     command_generation: u64,
+    idle_sleep_timeout: Option<Duration>,
     shutting_down: bool,
     next_instance_id: u64,
 }
@@ -406,6 +448,7 @@ impl DaemonInner {
             connecting: None,
             draining: HashMap::new(),
             command_generation: 0,
+            idle_sleep_timeout: Some(DEFAULT_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT),
             shutting_down: false,
             next_instance_id: 1,
         }
@@ -424,6 +467,7 @@ enum AcquireStep {
 struct SharedCodexDaemon {
     inner: Mutex<DaemonInner>,
     drain_tasks: Mutex<Vec<JoinHandle<()>>>,
+    idle_config_notify: Arc<Notify>,
     shutdown_cancel: CancellationToken,
     fallback_empty_cwd: OnceLock<PathBuf>,
 }
@@ -445,15 +489,49 @@ impl SharedCodexDaemon {
         Self {
             inner: Mutex::new(DaemonInner::new()),
             drain_tasks: Mutex::new(Vec::new()),
+            idle_config_notify: Arc::new(Notify::new()),
             shutdown_cancel: CancellationToken::new(),
             fallback_empty_cwd: OnceLock::new(),
         }
+    }
+
+    fn idle_sleep_timeout(&self) -> Option<Duration> {
+        self.inner.lock().ok().and_then(|g| g.idle_sleep_timeout)
+    }
+
+    fn set_idle_sleep_timeout(self: &Arc<Self>, timeout: Option<Duration>) {
+        let normalized = normalize_codex_idle_sleep_timeout(timeout);
+        let active_to_watch = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            guard.idle_sleep_timeout = normalized;
+            if normalized.is_some() {
+                guard.active.as_ref().map(Arc::clone)
+            } else {
+                None
+            }
+        };
+        if let Some(active) = active_to_watch {
+            self.ensure_idle_sleep_watcher(active);
+        }
+        self.idle_config_notify.notify_waiters();
+    }
+
+    fn is_shutting_down(&self) -> bool {
+        self.shutdown_cancel.is_cancelled() || self.inner.lock().map_or(true, |g| g.shutting_down)
     }
 
     fn cancel_now(&self) {
         self.shutdown_cancel.cancel();
         if let Ok(mut guard) = self.inner.lock() {
             guard.shutting_down = true;
+            if let Some(ref active) = guard.active {
+                active.draining_cancel.cancel();
+            }
+            for inst in guard.draining.values() {
+                inst.draining_cancel.cancel();
+            }
             if let Some(flight) = guard.connecting.take() {
                 flight.cancel.cancel();
                 let _ = flight
@@ -467,10 +545,12 @@ impl SharedCodexDaemon {
         let mut all = Vec::new();
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(active) = guard.active.take() {
+                active.draining_cancel.cancel();
                 active.shutdown_started.store(true, Ordering::Release);
                 all.push(active);
             }
             for (_, inst) in guard.draining.drain() {
+                inst.draining_cancel.cancel();
                 inst.shutdown_started.store(true, Ordering::Release);
                 all.push(inst);
             }
@@ -514,11 +594,72 @@ impl SharedCodexDaemon {
         }
     }
 
+    fn ensure_idle_sleep_watcher(self: &Arc<Self>, instance: Arc<SharedDaemonInstance>) {
+        if self.shutdown_cancel.is_cancelled()
+            || instance.draining_cancel.is_cancelled()
+            || instance.draining.load(Ordering::Acquire)
+            || instance.retired.load(Ordering::Acquire)
+            || instance.is_shutdown_started()
+        {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if !instance.idle_watcher_spawned.swap(true, Ordering::AcqRel) {
+            let weak = Arc::downgrade(self);
+            let handle = rt.spawn(watch_active_idle_sleep(weak, instance));
+            self.record_drain_task(handle);
+        }
+    }
+
+    /// 若实例仍处于纯净全空置状态（`active_route_count == 0 && in_flight_ops == 0` 且活动纪元未变），
+    /// 则在互斥锁内将其原子切出至 `draining` 并启动排空回收。返回 `true` 表示监督任务应退出。
+    fn try_sleep_idle_active_instance(
+        self: &Arc<Self>,
+        instance: &Arc<SharedDaemonInstance>,
+        expected_epoch: u64,
+    ) -> bool {
+        let moved = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return true;
+            };
+            if guard.shutting_down {
+                return true;
+            }
+            if guard
+                .active
+                .as_ref()
+                .is_none_or(|cur| cur.id != instance.id)
+            {
+                return true;
+            }
+            if guard.idle_sleep_timeout.is_none() {
+                return false;
+            }
+            if instance.client.active_route_count() != 0
+                || instance.in_flight_ops() != 0
+                || instance.op_gate.activity_epoch() != expected_epoch
+            {
+                return false;
+            }
+            let Some(inst) = guard.active.take() else {
+                return true;
+            };
+            Self::move_to_draining_locked(&mut guard, Arc::clone(&inst)).then_some(inst)
+        };
+        if let Some(inst) = moved {
+            self.spawn_drain_task(inst);
+        }
+        true
+    }
+
     fn move_to_draining_locked(
         guard: &mut DaemonInner,
         instance: Arc<SharedDaemonInstance>,
     ) -> bool {
         instance.draining.store(true, Ordering::Release);
+        instance.draining_cancel.cancel();
         let id = instance.id;
         if guard.draining.contains_key(&id) {
             return false;
@@ -693,7 +834,7 @@ impl SharedCodexDaemon {
             }
         };
 
-        let commit = {
+        let (commit, idle_sleep_enabled) = {
             let Ok(mut guard) = self.inner.lock() else {
                 let _ = client.shutdown().await;
                 return Err(ContractErrorCategory::InternalUnavailable);
@@ -705,7 +846,8 @@ impl SharedCodexDaemon {
             {
                 guard.connecting = None;
             }
-            if guard.shutting_down {
+            let enabled = guard.idle_sleep_timeout.is_some();
+            let res = if guard.shutting_down {
                 Err((true, client))
             } else if guard.command_generation != leader_gen {
                 Err((false, client))
@@ -716,12 +858,16 @@ impl SharedCodexDaemon {
                 let lease = DaemonOpLease::acquire_existing(&instance);
                 guard.active = Some(Arc::clone(&instance));
                 Ok((instance, lease))
-            }
+            };
+            (res, enabled)
         };
 
         guard_drop.disarm();
         match commit {
             Ok((instance, lease)) => {
+                if idle_sleep_enabled {
+                    self.ensure_idle_sleep_watcher(Arc::clone(&instance));
+                }
                 let _ = flight.done_tx.send(Some(Ok(())));
                 Ok(Some((instance, lease)))
             }
@@ -781,9 +927,11 @@ impl SharedCodexDaemon {
             guard.shutting_down = true;
             let mut list = Vec::new();
             if let Some(active) = guard.active.take() {
+                active.draining_cancel.cancel();
                 list.push(active);
             }
             for (_, inst) in guard.draining.drain() {
+                inst.draining_cancel.cancel();
                 list.push(inst);
             }
             list
@@ -806,6 +954,93 @@ impl SharedCodexDaemon {
         }
         if let Some(dir) = self.fallback_empty_cwd.get() {
             let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+async fn watch_active_idle_sleep(
+    weak_daemon: Weak<SharedCodexDaemon>,
+    instance: Arc<SharedDaemonInstance>,
+) {
+    let mut route_rx = instance.client.subscribe_active_route_count();
+    loop {
+        let Some(daemon) = weak_daemon.upgrade() else {
+            return;
+        };
+        if daemon.shutdown_cancel.is_cancelled()
+            || instance.draining_cancel.is_cancelled()
+            || instance.draining.load(Ordering::Acquire)
+            || instance.retired.load(Ordering::Acquire)
+            || instance.is_shutdown_started()
+        {
+            return;
+        }
+        let shutdown_cancel = daemon.shutdown_cancel.clone();
+        let draining_cancel = instance.draining_cancel.clone();
+        let cfg_notify = Arc::clone(&daemon.idle_config_notify);
+        let timeout = daemon.idle_sleep_timeout();
+
+        // 先注册全部异步通知再读取状态快照，并在进入 .await 前释放 Arc<SharedCodexDaemon> 防止阻塞 Drop。
+        let op_notified = instance.op_gate.notified();
+        tokio::pin!(op_notified);
+        op_notified.as_mut().enable();
+
+        let cfg_notified = cfg_notify.notified();
+        tokio::pin!(cfg_notified);
+        cfg_notified.as_mut().enable();
+
+        let route_count = *route_rx.borrow_and_update();
+        let in_flight = instance.in_flight_ops();
+        let epoch = instance.op_gate.activity_epoch();
+        drop(daemon);
+
+        let Some(sleep_dur) = timeout else {
+            tokio::select! {
+                biased;
+                () = shutdown_cancel.cancelled() => return,
+                () = draining_cancel.cancelled() => return,
+                () = &mut cfg_notified => {}
+            }
+            continue;
+        };
+
+        if route_count > 0 || in_flight > 0 {
+            tokio::select! {
+                biased;
+                () = shutdown_cancel.cancelled() => return,
+                () = draining_cancel.cancelled() => return,
+                res = route_rx.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                }
+                () = &mut op_notified => {}
+                () = &mut cfg_notified => {}
+            }
+            continue;
+        }
+
+        let sleep = tokio::time::sleep(sleep_dur);
+        tokio::pin!(sleep);
+        tokio::select! {
+            biased;
+            () = shutdown_cancel.cancelled() => return,
+            () = draining_cancel.cancelled() => return,
+            res = route_rx.changed() => {
+                if res.is_err() {
+                    return;
+                }
+            }
+            () = &mut op_notified => {}
+            () = &mut cfg_notified => {}
+            () = &mut sleep => {
+                let Some(daemon) = weak_daemon.upgrade() else {
+                    return;
+                };
+                if daemon.try_sleep_idle_active_instance(&instance, epoch) {
+                    return;
+                }
+            }
         }
     }
 }
@@ -874,22 +1109,16 @@ impl CodexAppServerBackend {
         }
     }
 
-    /// 同步取消共享守护后台任务（供宿主 `Drop` 兜底调用）。
-    pub fn cancel_shared_daemon_now(&self) {
-        self.daemon.cancel_now();
+    /// 配置共享守护全路由空置自动休眠阈值（`None` 或 `Duration::ZERO` 关闭自动休眠）。
+    pub fn set_idle_sleep_timeout(&self, timeout: Option<Duration>) {
+        self.daemon.set_idle_sleep_timeout(timeout);
     }
 
-    /// 命令配置变更时递增世代以触发 `"codex"` 双代平滑换血并清空模型缓存。
-    pub fn bump_harness_generation(&self, harness_id: &str) {
-        if harness_id.trim() != "codex" {
-            return;
-        }
-        self.daemon.bump_codex_generation();
-        if let Ok(mut guard) = self.discovered_models.write() {
-            *guard = None;
-        }
+    /// 查询当前生效的全路由空置自动休眠阈值（`None` 表示已关闭）。
+    #[must_use]
+    pub fn idle_sleep_timeout(&self) -> Option<Duration> {
+        self.daemon.idle_sleep_timeout()
     }
-
     async fn refresh_discovered_models_nonblocking(
         &self,
         client: &CodexMultiplexClient,
@@ -959,7 +1188,7 @@ impl CodexAppServerBackend {
     /// # Errors
     ///
     /// 命令不可用、握手超时或协议不兼容时返回 [`ContractErrorCategory`]。
-    pub(crate) async fn probe_single_initialize_handshake(
+    async fn probe_single_initialize_handshake(
         &self,
         harness_id: &str,
         runtime: &DriverRuntimeConfig,
@@ -1391,11 +1620,52 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         }
     }
 
+    fn native_lifecycle(&self) -> Option<NativeLifecycle> {
+        Some(NativeLifecycle::SharedServer)
+    }
+
     fn connection_health(
         &self,
         _connection_id: &str,
     ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-        Ok(HarnessConnectionHealth::Ready)
+        if self.daemon.is_shutting_down() {
+            Ok(HarnessConnectionHealth::Disconnected)
+        } else {
+            Ok(HarnessConnectionHealth::Ready)
+        }
+    }
+
+    fn bump_harness_generation(&self, harness_id: &str) {
+        if harness_id.trim() != "codex" {
+            return;
+        }
+        self.daemon.bump_codex_generation();
+        if let Ok(mut guard) = self.discovered_models.write() {
+            *guard = None;
+        }
+    }
+
+    fn probe_handshake<'a>(
+        &'a self,
+        harness_id: &'a str,
+        runtime: &'a DriverRuntimeConfig,
+    ) -> BoxFuture<'a, Result<Option<String>, ContractErrorCategory>> {
+        Box::pin(async move {
+            self.probe_single_initialize_handshake(harness_id, runtime)
+                .await
+        })
+    }
+
+    fn cancel_now(&self) {
+        self.daemon.cancel_now();
+    }
+
+    fn set_shared_daemon_idle_sleep_timeout(&self, timeout: Option<Duration>) {
+        self.set_idle_sleep_timeout(timeout);
+    }
+
+    fn shared_daemon_idle_sleep_timeout(&self) -> Option<Duration> {
+        self.idle_sleep_timeout()
     }
 
     fn start_session(
@@ -3628,5 +3898,113 @@ mod tests {
             .expect("join drain task");
         assert_eq!(gate.count(), 0);
         assert!(drained.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn idle_sleep_timeout_normalization_and_env_parsing() {
+        assert_eq!(
+            DEFAULT_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT,
+            Duration::from_mins(30)
+        );
+        assert_eq!(normalize_codex_idle_sleep_timeout(None), None);
+        assert_eq!(
+            normalize_codex_idle_sleep_timeout(Some(Duration::ZERO)),
+            None
+        );
+        assert_eq!(
+            normalize_codex_idle_sleep_timeout(Some(Duration::from_secs(42))),
+            Some(Duration::from_secs(42))
+        );
+        assert_eq!(
+            normalize_codex_idle_sleep_timeout(Some(Duration::MAX)),
+            Some(MAX_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT)
+        );
+
+        assert_eq!(
+            parse_codex_idle_sleep_timeout_env(None),
+            Some(DEFAULT_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT)
+        );
+        assert_eq!(
+            parse_codex_idle_sleep_timeout_env(Some("   ")),
+            Some(DEFAULT_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT)
+        );
+        assert_eq!(parse_codex_idle_sleep_timeout_env(Some("0")), None);
+        assert_eq!(
+            parse_codex_idle_sleep_timeout_env(Some("3600")),
+            Some(Duration::from_secs(3600))
+        );
+        assert_eq!(
+            parse_codex_idle_sleep_timeout_env(Some("not-a-number")),
+            Some(DEFAULT_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT)
+        );
+        assert_eq!(
+            parse_codex_idle_sleep_timeout_env(Some("99999999999999")),
+            Some(MAX_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT)
+        );
+
+        let daemon = Arc::new(SharedCodexDaemon::new());
+        assert_eq!(
+            daemon.idle_sleep_timeout(),
+            Some(DEFAULT_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT)
+        );
+        daemon.set_idle_sleep_timeout(Some(Duration::from_secs(90)));
+        assert_eq!(daemon.idle_sleep_timeout(), Some(Duration::from_secs(90)));
+        daemon.set_idle_sleep_timeout(Some(Duration::ZERO));
+        assert_eq!(daemon.idle_sleep_timeout(), None);
+        daemon.set_idle_sleep_timeout(Some(Duration::MAX));
+        assert_eq!(
+            daemon.idle_sleep_timeout(),
+            Some(MAX_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT)
+        );
+    }
+
+    #[tokio::test]
+    async fn in_flight_op_gate_activity_epoch_and_acquire_wakes_idle_waiter() {
+        let gate = Arc::new(InFlightOpGate::new());
+        assert_eq!(gate.activity_epoch(), 0);
+        let woken = Arc::new(AtomicBool::new(false));
+        let wait_gate = Arc::clone(&gate);
+        let woken_flag = Arc::clone(&woken);
+        let (armed_tx, armed_rx) = oneshot::channel();
+
+        let waiter = tokio::spawn(async move {
+            let inner_notified = wait_gate.notified();
+            tokio::pin!(inner_notified);
+            inner_notified.as_mut().enable();
+            let _ = armed_tx.send(());
+            inner_notified.await;
+            woken_flag.store(true, Ordering::Release);
+        });
+        armed_rx.await.expect("waiter armed");
+
+        let lease = gate.acquire_lease();
+        assert_eq!(gate.count(), 1);
+        assert_eq!(gate.activity_epoch(), 1);
+
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("acquire_lease must wake idle watcher immediately")
+            .expect("join waiter");
+        assert!(woken.load(Ordering::Acquire));
+
+        let release_notified = gate.notified();
+        tokio::pin!(release_notified);
+        release_notified.as_mut().enable();
+        drop(lease);
+        tokio::time::timeout(Duration::from_secs(1), release_notified)
+            .await
+            .expect("drop of last lease must notify waiters");
+        assert_eq!(gate.count(), 0);
+        assert_eq!(gate.activity_epoch(), 1);
+    }
+
+    #[test]
+    fn shared_codex_daemon_weak_watcher_pattern_does_not_block_drop() {
+        let daemon = Arc::new(SharedCodexDaemon::new());
+        let weak = Arc::downgrade(&daemon);
+        let cfg_notify = Arc::clone(&daemon.idle_config_notify);
+        drop(daemon);
+        assert!(weak.upgrade().is_none(), "Arc 释放后 Weak 必须立即失效");
+        cfg_notify.notify_waiters();
     }
 }

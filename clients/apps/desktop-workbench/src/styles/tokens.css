@@ -29,6 +29,18 @@
   --radius-control: 8px;
   --radius-panel: 12px;
   --topbar-height: 40px;
+  --aw-reading-max-width: 780px;
+
+  /* 5. Theme Swatch Preview Tokens（供外观设置页三色圆点预览消费） */
+  --swatch-obsidian-chrome: #0d0d10;
+  --swatch-obsidian-canvas: #151519;
+  --swatch-obsidian-accent: #7c6ef6;
+  --swatch-slate-chrome: #0f172a;
+  --swatch-slate-canvas: #162038;
+  --swatch-slate-accent: #38bdf8;
+  --swatch-daylight-chrome: #eef0f4;
+  --swatch-daylight-canvas: #ffffff;
+  --swatch-daylight-accent: #5b4ee6;
 }
 
 /* --------------------------------------------------------------------------

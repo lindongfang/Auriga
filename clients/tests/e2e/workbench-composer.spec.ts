@@ -105,10 +105,16 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     expect(metrics.lastCommand?.action).toBe("session_config_update");
     expect(metrics.lastCommand?.summary).toMatchObject({ permissionMode: "danger-full-access" });
 
-    // 2. 驱动锁定徽章与分叉菜单 + Escape 协同关闭
+    // 2. 驱动锁定徽章与分叉菜单（含各驱动默认模型展示）+ Escape 协同关闭
     await expect(page.getByTestId("composer-locked-driver-badge")).toContainText("Codex");
     await page.getByTestId("composer-driver-fork-btn").click();
     await expect(page.getByTestId("composer-driver-popover")).toBeVisible();
+    await expect(page.getByTestId("composer-launch-worktree-agy")).toContainText(
+      "默认模型 gemini-2.5-pro",
+    );
+    await expect(page.getByTestId("composer-launch-worktree-pi")).toContainText(
+      "默认模型 claude-sonnet-4",
+    );
     await expect(page.getByTestId("composer-fork-same-driver-btn")).toBeVisible();
     await page.getByTestId("composer-fork-same-driver-btn").click();
     await expect(page.getByTestId("composer-driver-popover")).toHaveCount(0);
@@ -170,13 +176,55 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     metrics = await readPreviewMetrics(page);
     expect(metrics.lastCommand?.action).toBe("session_prompt");
 
-    // 6. 离线节点横幅、发送锁定与点击立即重连恢复
+    // 6. 离线节点内嵌横幅（位于 .awc-surface 顶缘）、全控件锁控与点击立即重连恢复
     await page.getByTestId("preview-scenario-offline").click();
-    await expect(page.getByTestId("composer-offline-banner")).toBeVisible();
+    await expect(
+      page.locator('[data-testid="composer-surface"] [data-testid="composer-offline-banner"]'),
+    ).toBeVisible();
+    await expect(
+      page.locator('[data-testid="composer-status-stack"] [data-testid="composer-offline-banner"]'),
+    ).toHaveCount(0);
+    await expect(page.getByTestId("composer-input")).toBeDisabled();
+    await expect(page.getByTestId("composer-model-trigger")).toBeDisabled();
+    await expect(page.getByTestId("composer-effort-trigger")).toBeDisabled();
+    await expect(page.getByTestId("composer-perm-trigger")).toBeDisabled();
+    await expect(page.getByTestId("composer-driver-fork-btn")).toBeDisabled();
+    await expect(page.getByTestId("composer-at-btn")).toBeDisabled();
+    await expect(page.getByTestId("composer-upload-btn")).toBeDisabled();
+    await expect(page.getByTestId("composer-file-input")).toBeDisabled();
     await expect(page.getByTestId("composer-offline-lock-btn")).toBeDisabled();
+    await expect(page.getByTestId("composer-offline-lock-btn")).toContainText("节点离线");
     await page.getByTestId("composer-reconnect-btn").click();
     await expect(page.getByTestId("composer-offline-banner")).toHaveCount(0);
     await expect(page.getByTestId("composer-send-btn")).toBeVisible();
+
+    // 6b. 只读权限模式下全控件锁控、只读占位提示与禁止粘贴上传附件租约
+    await page.getByTestId("preview-scenario-readonly").click();
+    await expect(page.getByTestId("composer-input")).toBeDisabled();
+    await expect(page.getByTestId("composer-input")).toHaveAttribute("placeholder", /只读权限/);
+    await expect(page.getByTestId("composer-model-trigger")).toBeDisabled();
+    await expect(page.getByTestId("composer-effort-trigger")).toBeDisabled();
+    await expect(page.getByTestId("composer-perm-trigger")).toBeDisabled();
+    await expect(page.getByTestId("composer-driver-fork-btn")).toBeDisabled();
+    await expect(page.getByTestId("composer-at-btn")).toBeDisabled();
+    await expect(page.getByTestId("composer-upload-btn")).toBeDisabled();
+    await expect(page.getByTestId("composer-file-input")).toBeDisabled();
+    await expect(page.getByTestId("composer-offline-lock-btn")).toBeDisabled();
+    await expect(page.getByTestId("composer-offline-lock-btn")).toContainText("只读权限");
+    const cmdCountBeforeReadonlyPaste = (await readPreviewMetrics(page)).commandCount;
+    await page.getByTestId("composer-input").evaluate((el) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(["png-bytes"], "readonly-shot.png", { type: "image/png" }));
+      const pasteEvent = new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: dt,
+      });
+      el.dispatchEvent(pasteEvent);
+    });
+    await expect(page.locator('[data-testid^="composer-attachment-chip-"]')).toHaveCount(0);
+    expect((await readPreviewMetrics(page)).commandCount).toBe(cmdCountBeforeReadonlyPaste);
+    await page.getByTestId("preview-scenario-codex").click();
 
     // 7. 已归档只读锁定与点击「取消归档后继续」恢复
     await page.getByTestId("preview-scenario-archived").click();
@@ -311,13 +359,17 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
       summary: { mode: "send_and_adopt", text: "接管并分析" },
     });
 
-    // 6. 活跃回合：无选区 Ctrl+C 安全门控、只读队列、Enter 入队、IME 保护与 supportsSteer 门控
-    // 6a. 只读权限下按 Ctrl+C 不中断
+    // 6. 活跃回合：无选区 Ctrl+C 安全门控、内嵌只读队列、Enter 入队、IME 保护与 supportsSteer + effort 透传
+    // 6a. 只读权限下输入框与全部控件锁定，按 Ctrl+C 不中断
     await page.getByTestId("preview-scenario-readonly").click();
     await page.getByTestId("preview-turn-running").click();
-    await input.focus();
+    await expect(input).toBeDisabled();
     const cancelBefore = (await readPreviewMetrics(page)).cancelCount;
-    await page.keyboard.press("Control+c");
+    await page.getByTestId("composer-surface").dispatchEvent("keydown", {
+      key: "c",
+      ctrlKey: true,
+      bubbles: true,
+    });
     expect((await readPreviewMetrics(page)).cancelCount).toBe(cancelBefore);
 
     // 6b. 具写权限但存在选区时按 Ctrl+C 不误中断
@@ -340,14 +392,24 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     await page.getByTestId("preview-turn-blocked").click();
     await expect(page.getByTestId("composer-stop-btn")).toContainText("取消本轮");
 
-    // 6e. 有草稿时同时显示 停止/取消本轮 + 加入排队 + 转向纠偏，Enter 入队且渲染只读队列
+    // 6e. 有草稿时同时显示 停止/取消本轮 + 加入排队 + 转向纠偏，Enter 入队且排队栏内嵌于 .awc-surface 内部顶缘（Plan 栏保留在外部上方）
+    await page.getByTestId("preview-plan-active").click();
     await page.getByTestId("preview-turn-running").click();
     await input.fill("排队指令 1");
     await expect(page.getByTestId("composer-queue-btn")).toBeVisible();
     await expect(page.getByTestId("composer-steer-btn")).toBeVisible();
     await page.keyboard.press("Enter");
-    await expect(page.getByTestId("composer-queue-bar")).toBeVisible();
+    await expect(
+      page.locator('[data-testid="composer-surface"] [data-testid="composer-queue-bar"]'),
+    ).toBeVisible();
+    await expect(
+      page.locator('[data-testid="composer-status-stack"] [data-testid="composer-queue-bar"]'),
+    ).toHaveCount(0);
+    await expect(
+      page.locator('[data-testid="composer-status-stack"] [data-testid="composer-plan-bar"]'),
+    ).toBeVisible();
     expect(await page.locator('[data-testid="composer-queue-bar"] button').count()).toBe(0);
+    await page.getByTestId("preview-plan-none").click();
 
     // 6f. IME 组词期 Enter 不得误发送
     await input.fill("输入法组词中");
@@ -364,10 +426,17 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     });
     expect((await readPreviewMetrics(page)).commandCount).toBe(cmdCountBeforeIme);
 
-    // 6g. Ctrl+Enter 触发 session_steer；切至 agy (supportsSteer: false) 隐藏转向按钮
+    // 6g. 选定推理强度为 high 后按 Ctrl+Enter 触发 session_steer 并透传 effort；切至 agy (supportsSteer: false) 隐藏转向按钮
+    await page.getByTestId("composer-effort-trigger").click();
+    await page.getByTestId("composer-effort-option-high").click();
     await input.focus();
     await page.keyboard.press("Control+Enter");
     await expect.poll(async () => (await readPreviewMetrics(page)).steerCount).toBe(1);
+    metrics = await readPreviewMetrics(page);
+    expect(metrics.lastCommand).toMatchObject({
+      action: "session_steer",
+      summary: { effort: "high" },
+    });
 
     await page.getByTestId("preview-scenario-agy").click();
     await page.getByTestId("preview-turn-running").click();
@@ -375,9 +444,20 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     await expect(page.getByTestId("composer-queue-btn")).toBeVisible();
     await expect(page.getByTestId("composer-steer-btn")).toHaveCount(0);
 
-    // 7. 720px 阅读列宽与 390×600 窄视口 + 三套主题弹性换行零溢出与无局部裁剪
+    // 7. --aw-reading-max-width 阅读列宽联动、720px 与 390×600 窄视口 + 三套主题弹性换行零溢出与无局部裁剪
     await page.getByTestId("preview-scenario-codex").click();
     await page.getByTestId("preview-turn-running").click();
+    await page.getByTestId("preview-width-narrow").click();
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--aw-reading-max-width", "680px");
+    });
+    const customWrapperWidth = await page
+      .getByTestId("composer-wrapper")
+      .evaluate((el) => el.getBoundingClientRect().width);
+    expect(Math.round(customWrapperWidth)).toBe(680);
+    await page.evaluate(() => {
+      document.documentElement.style.removeProperty("--aw-reading-max-width");
+    });
     await page.getByTestId("preview-width-720").click();
     await assertComposerZeroOverflow(page);
 

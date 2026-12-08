@@ -21,16 +21,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
-    ContractErrorCategory, WORKSPACE_READ_FILE_INLINE_MAX_BYTES, WORKSPACE_READ_FILE_MAX_BYTES,
-    WorkspaceFileChangeKind, WorkspaceFileEntryWire, WorkspaceFilesListResult,
-    WorkspaceReadFileResult,
+    ContractErrorCategory, HostDirectoryEntryWire, HostListDirectoriesResult,
+    WORKSPACE_READ_FILE_INLINE_MAX_BYTES, WORKSPACE_READ_FILE_MAX_BYTES, WorkspaceFileChangeKind,
+    WorkspaceFileEntryWire, WorkspaceFilesListResult, WorkspaceReadFileResult,
 };
 use auriga_control_plane::ports::blob::BlobLeasePort;
 use auriga_control_plane::ports::workspace::{
-    WorkspaceFilesListRequest, WorkspaceFsPort, WorkspaceReadFileRequest,
+    HostDirectoriesListRequest, WorkspaceFilesListRequest, WorkspaceFsPort,
+    WorkspaceReadFileRequest,
 };
 use auriga_platform::open_readonly_share_delete;
-use auriga_platform::paths::canonicalize_workspace_path;
+use auriga_platform::paths::{
+    canonicalize_workspace_path, list_host_root_dirs, resolve_user_home_dir,
+};
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
 use auriga_platform::random::generate_host_boot_id;
 
@@ -54,6 +57,12 @@ pub const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 pub const MAX_GIT_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 /// 单次工作区目录遍历最多扫描的目录项数（防超大符号/依赖树拖慢事件循环）。
 pub const MAX_WALK_SCANNED_ENTRIES: usize = 50_000;
+/// `host_list_directories` 单次浏览最多返回的直接子目录条目数。
+pub const DEFAULT_MAX_DIR_BROWSE_ENTRIES: usize = 500;
+/// `host_list_directories` 单次浏览最多扫描的目录项数。
+pub const MAX_DIR_BROWSE_SCANNED_ENTRIES: usize = 10_000;
+/// `host_list_directories` 响应保守 JSON 字节上限（远低于 `256 KiB` 控制帧硬上限）。
+pub const MAX_HOST_DIRS_FRAME_BUDGET_BYTES: usize = 180 * 1024;
 
 /// 内部保留的短期只读工作区源码 Blob 所有者标识（绝不可能与任意握手客户端 `client_id` 冲突）。
 const WS_BLOB_INTERNAL_OWNER: &str = "__auriga_workspace_readonly__";
@@ -624,6 +633,195 @@ impl WorkspaceFsPort for HostWorkspaceFsAdapter {
             base_data,
         )
     }
+
+    fn list_directories(
+        &self,
+        req: &HostDirectoriesListRequest,
+    ) -> Result<HostListDirectoriesResult, ContractErrorCategory> {
+        list_host_directories_impl(req.path.as_deref())
+    }
+}
+
+fn list_host_directories_impl(
+    raw_path: Option<&str>,
+) -> Result<HostListDirectoriesResult, ContractErrorCategory> {
+    let home_dir = resolve_user_home_dir()
+        .and_then(|p| canonicalize_workspace_path(&p).ok())
+        .filter(|p| p.is_dir());
+    let root_dirs: Vec<PathBuf> = list_host_root_dirs()
+        .into_iter()
+        .map(|r| canonicalize_workspace_path(&r).unwrap_or(r))
+        .collect();
+
+    let canonical_target = resolve_browse_target_dir(raw_path, home_dir.as_ref(), &root_dirs)?;
+    let (raw_entries, scan_truncated) = scan_direct_subdirectories(&canonical_target)?;
+
+    let current_path = canonical_target.to_string_lossy().into_owned();
+    let parent_path = canonical_target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_string_lossy().into_owned());
+    let home_path = home_dir.map(|p| p.to_string_lossy().into_owned());
+    let roots: Vec<String> = root_dirs
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+
+    let (entries, budget_truncated) = pack_bounded_host_directories(
+        &current_path,
+        parent_path.as_deref(),
+        home_path.as_deref(),
+        &roots,
+        raw_entries,
+    );
+
+    Ok(HostListDirectoriesResult {
+        current_path,
+        parent_path,
+        home_path,
+        roots,
+        entries,
+        truncated: scan_truncated || budget_truncated,
+    })
+}
+
+fn resolve_browse_target_dir(
+    raw_path: Option<&str>,
+    home_dir: Option<&PathBuf>,
+    root_dirs: &[PathBuf],
+) -> Result<PathBuf, ContractErrorCategory> {
+    match raw_path.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            if raw.contains('\0') || raw.chars().any(char::is_control) {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            let target = canonicalize_workspace_path(Path::new(raw))
+                .map_err(|_| ContractErrorCategory::InvalidRequest)?;
+            if !target.is_dir() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            Ok(target)
+        }
+        None => {
+            if let Some(home) = home_dir {
+                Ok(home.clone())
+            } else if let Some(first_root) = root_dirs.first() {
+                Ok(first_root.clone())
+            } else {
+                Err(ContractErrorCategory::InternalUnavailable)
+            }
+        }
+    }
+}
+
+fn scan_direct_subdirectories(
+    canonical_target: &Path,
+) -> Result<(Vec<HostDirectoryEntryWire>, bool), ContractErrorCategory> {
+    let read_dir =
+        fs::read_dir(canonical_target).map_err(|_| ContractErrorCategory::InvalidRequest)?;
+
+    let mut scan_truncated = false;
+    let mut raw_entries: Vec<HostDirectoryEntryWire> = Vec::new();
+
+    for (scanned, item) in read_dir.enumerate() {
+        if scanned >= MAX_DIR_BROWSE_SCANNED_ENTRIES {
+            scan_truncated = true;
+            break;
+        }
+        let Ok(entry) = item else {
+            continue;
+        };
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.is_empty() || name.eq_ignore_ascii_case(".git") {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let child_path = canonical_target.join(&name);
+        let is_dir = if file_type.is_dir() {
+            true
+        } else if file_type.is_symlink() {
+            fs::metadata(&child_path).is_ok_and(|meta| meta.is_dir())
+        } else {
+            false
+        };
+        if !is_dir {
+            continue;
+        }
+        // 仅探测 `.git` 元数据标记（兼容目录与 worktree `.git` 文件），绝不打开或读取任何文件内容。
+        let is_git_repo = fs::symlink_metadata(child_path.join(".git")).is_ok();
+        raw_entries.push(HostDirectoryEntryWire {
+            name,
+            path: child_path.to_string_lossy().into_owned(),
+            is_git_repo,
+        });
+    }
+
+    raw_entries.sort_by(|a, b| {
+        let a_hidden = a.name.starts_with('.');
+        let b_hidden = b.name.starts_with('.');
+        a_hidden
+            .cmp(&b_hidden)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    Ok((raw_entries, scan_truncated))
+}
+
+fn pack_bounded_host_directories(
+    current_path: &str,
+    parent_path: Option<&str>,
+    home_path: Option<&str>,
+    roots: &[String],
+    sorted_entries: Vec<HostDirectoryEntryWire>,
+) -> (Vec<HostDirectoryEntryWire>, bool) {
+    let mut kept = Vec::new();
+    let mut truncated = false;
+    let base_overhead = current_path.len()
+        + parent_path.map_or(0, str::len)
+        + home_path.map_or(0, str::len)
+        + roots.iter().map(String::len).sum::<usize>()
+        + 512;
+    let mut estimated_bytes = base_overhead;
+
+    for entry in sorted_entries {
+        if kept.len() >= DEFAULT_MAX_DIR_BROWSE_ENTRIES {
+            truncated = true;
+            break;
+        }
+        let entry_est = entry.name.len() + entry.path.len() + 64;
+        if estimated_bytes.saturating_add(entry_est) > MAX_HOST_DIRS_FRAME_BUDGET_BYTES {
+            truncated = true;
+            break;
+        }
+        estimated_bytes = estimated_bytes.saturating_add(entry_est);
+        kept.push(entry);
+    }
+
+    // 兜底核验真实 JSON 序列化体积（防止含大量需转义字符的路径突破控制帧预算）。
+    while !kept.is_empty() {
+        let probe = HostListDirectoriesResult {
+            current_path: current_path.to_owned(),
+            parent_path: parent_path.map(str::to_owned),
+            home_path: home_path.map(str::to_owned),
+            roots: roots.to_vec(),
+            entries: kept.clone(),
+            truncated: true,
+        };
+        if let Ok(encoded) = serde_json::to_vec(&probe)
+            && encoded.len() <= MAX_HOST_DIRS_FRAME_BUDGET_BYTES
+        {
+            break;
+        }
+        kept.pop();
+        truncated = true;
+    }
+
+    (kept, truncated)
 }
 
 #[derive(Clone)]

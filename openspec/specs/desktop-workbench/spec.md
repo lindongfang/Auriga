@@ -196,7 +196,7 @@
 
 ### Requirement: 右侧工作区文件与子 Agent 检视面板
 
-桌面工作台 `src/workbench/inspector/` 检视面板层 SHALL 提供面向当前活动会话的右侧「文件 / 子 Agent」双标签检视面板，支持会话变更优先过滤、截断友好提示、目录变更色点聚合、单击直接打开代码审阅窗、悬浮 `@` 一键注入引用芯片以及子 Agent 详情入口。
+桌面工作台 `src/workbench/inspector/` 检视面板层 SHALL 提供面向当前活动会话的右侧「文件 / 子 Agent」双标签检视面板，支持会话变更优先过滤、截断友好提示、目录变更色点聚合、单击直接打开代码审阅窗、悬浮 `@` 一键注入引用芯片、右上角独立的 `×` 面板收起按钮以及子 Agent 详情入口。
 
 #### Scenario: 右侧文件标签页筛选、截断提示、刷新与目录变更色点聚合
 - **WHEN** 用户在右侧面板切换到「文件」标签页（默认聚焦「会话变更」并可切换至「工作区文件」）、输入路径关键字过滤、点击刷新按钮或折叠包含变更文件的子目录
@@ -210,8 +210,8 @@
 
 #### Scenario: 右侧子 Agent 标签页展示委派列表、状态圆点、驱动徽章与详情入口
 - **WHEN** 当前会话包含委派的子 Agent 记录且用户切换至右侧「子 Agent」标签页并点击任意子 Agent 条目
-- **THEN** 面板 MUST 展示各子 Agent 的标题、运行/待审/待答/完成状态圆点（含运行中或待决门禁脉冲提示）、驱动徽章与最近摘要，并在无子代理时展示明确空态
-- **AND** 点击任意子 Agent 条目 MUST 打开对应子 Agent 协同审阅弹窗
+- **THEN** 面板 MUST 展示各子 Agent 的标题、运行/待审/待答/完成状态圆点（含运行中强调色脉冲与存在待决审批/待回答门禁时的 `--amber` 琥珀色警示脉冲提示）、驱动徽章与最近摘要，并在无子代理时展示明确空态
+- **AND** 点击任意子 Agent 条目 MUST 打开对应子 Agent 协同审阅弹窗；点击面板标签栏右上角 `×` 收起按钮 MUST 联动折叠工作台右侧面板
 
 ### Requirement: 双栏只读源码与 Split Diff 代码审阅工作台及双源加载
 
@@ -219,7 +219,7 @@
 
 #### Scenario: 顶栏仅保留源码与 Split 双视图及变更导航、上下文折叠、换行、搜索与 `[`/`]` 切换
 - **WHEN** 用户打开代码审阅模态框并在顶栏切换视图模式、步进变更块、折叠或展开未修改上下文、开关自动换行、按 `⌘F`/`Ctrl+F`（或点击搜索图标）执行页内搜索并以 `Enter`/`Shift+Enter` 跳转、或按 `[` / `]` 切换文件
-- **THEN** 顶栏 MUST 仅保留 `源码`（默认）与 `Split` 双视图切换，严禁出现单栏 Unified Diff 视图或任何工作区文件还原/写入按钮
+- **THEN** 顶栏 MUST 仅保留 `源码`（默认）与 `Split` 双视图切换及增删行数与受控 5 格 `DiffStatMeter` 比例条，严禁出现单栏 Unified Diff 视图或任何工作区文件还原/写入按钮；底栏 MUST 展示文件总行数（`N lines`）及「复制全文」「引用整份文件」快捷按钮；当在实时模式从 `Split` 视图切换至无变更文件时 MUST 自动切回 `源码` 视图
 - **AND** 变更块步进 MUST 定位至上一个/下一个变更块并显示游标计数；Split 视图在非搜索态下 MUST 自动折叠超过 5 行的连续未修改上下文并允许逐块或全量展开/收起；`⌘F`/`Ctrl+F` MUST 激活页内搜索框并按全局命中序号高亮定位，且搜索框打开时首按 `Esc` MUST 经 LIFO 焦点栈优先关闭搜索框而非关闭审阅窗
 
 #### Scenario: 实时工作区双源透明加载、并发竞态隔离、安全拦截与已删文件引导
@@ -234,7 +234,7 @@
 
 #### Scenario: 新版行号单击与 `Shift + 单击` 区间连选生成 `@relative/path:Lstart-Lend` 引用且禁止旧版坐标引用
 - **WHEN** 用户在 `源码` 视图或 `Split` 视图右栏（Working Tree / New）点击行号并配合 `Shift + 单击` 连选行区间，或尝试点击 `Split` 视图左栏（Base / Old）旧版删除行号
-- **THEN** 点击与 `Shift + 单击` 新版行号 MUST 选中规范化后的闭区间并在底部弹出选区胶囊，展示 `@relative/path:Lstart` 或 `@relative/path:Lstart-Lend` 与选中行数，支持「复制选区」、「引用到输入框」（回填精确 `@relative/path:Lstart-Lend` 芯片）与「追问选区」（附带问题文本提交追问）
+- **THEN** 点击与 `Shift + 单击` 新版行号 MUST 选中规范化后的闭区间并在底部弹出选区胶囊，展示 `@relative/path:Lstart` 或 `@relative/path:Lstart-Lend` 与选中行数，支持再次单击已选单行取消选区、「复制选区」、「引用回对话」（注入 `@relative/path:Lstart-Lend` 芯片、关闭弹窗并聚焦主输入框）与「追问选区 → 带选区填入对话」（将 `@relative/path:Lstart-Lend` 芯片与追问问题合并填入主对话输入坞草稿、关闭弹窗并聚焦输入框而不直接发出请求）；点击主输入坞中带 `:Lstart-Lend` 后缀的引用芯片重新打开代码审阅窗时 MUST 自动高亮目标行区间并平滑滚动可见；活跃行选区 MUST 注册到 `EscapeStack`（`modal_substate` 层），使首次按 `Esc` 优先清除行选区而非直接关闭弹窗
 - **AND** `Split` 视图左栏旧版行号 MUST 保持不可交互的只读坐标展示，严禁将其作为 `@relative/path:L...` 当前文件引用坐标
 
 ### Requirement: 双栏子 Agent 协同审阅弹窗与 Esc 往返焦点栈
@@ -271,12 +271,12 @@
 
 ### Requirement: 会话上下文菜单与四类受控生命周期弹窗（重命名/新建/Fork/归档硬删除）
 
-桌面工作台会话行 MUST 提供视口防溢出上下文菜单及四类基于 `@kobalte/core/dialog` 与 `Escape` 焦点栈的模态框：① 重命名对接 `session_rename`；② 新建支持预设路径与 `useWorktree` 开关（默认 `false`）、离线强拦截，以及按驱动实时 `HarnessCapabilities` 与 `defaultPermission` 语义映射的 `model`/`permissionMode` 选择器（无枚举时隐藏并传 `null`，禁硬编码 CLI 标志）；③ Fork 外部预览锁定、异构或不支持时降级 Worktree 新建并校重名；④ 归档/硬删除默认 `cleanupWorktree: false`；双内核 `390×600` 零原生 `<select>`、零 `innerHTML` 与零溢出。
+桌面工作台会话行 MUST 提供防溢出上下文菜单及四类 `@kobalte/core/dialog` + `Escape` 栈模态框：① 重命名对接 `session_rename`；② 新建按 `(nodeId, harnessId)` 隔离 `HarnessCapabilities`（支持纯远程零会话能力发现），过滤禁用驱动并顺延/全禁用拦截，按该节点驱动独立配置的 `defaultPermissionMode` 回填 `permissionMode`（未配置回退驱动 `capabilities.defaultPermissionMode`，无枚举时隐藏并传 `null`），搭配 `model` 枚举、预设路径、`useWorktree`（默认 `false`）与离线拦截；③ Fork 锁定外部预览，异构/不支持降级 Worktree；④ 归档/硬删除默认 `cleanupWorktree: false`；双内核 `390×600` 零原生 `<select>`、零 `innerHTML` 与零溢出。
 
 #### Scenario: 上下文菜单、四类受控弹窗生命周期、Fork 降级护栏、默认不清理 Worktree 与 390×600 双内核零溢出
 
-- **WHEN** 在单元测试与 Playwright `chromium` / `webkit` 双内核（含 `1280×800` 与 `390×600` 窄视口及抽屉/弹窗打开态）中依次验证：① 打开上下文菜单执行重命名；② 打开新建会话弹窗测试常用预设填充、Worktree 切换、切换设置默认权限预设后选择 `codex` 与无权限模式枚举驱动 `pi` 验证 `session_create.{model, permissionMode}` 透传，以及选中离线节点时的强拦截与「前往环境设置」回调；③ 分别在外部只读预览、支持原生分叉的 `Codex` 会话（切同驱动 vs 切 `Antigravity` 异构驱动）及重名分支输入下触发 Fork 弹窗；④ 对含受管未清理 Worktree 的会话先后打开归档弹窗（不勾选清理直接确认）与彻底删除弹窗（先验证默认未勾选再显式勾选清理确认），以及对已归档会话取消归档时
-- **THEN** `session_rename`、`session_create`、`session_fork`、`session_archive` 与 `session_delete_hard` 均 MUST 按精确参数发出（其中 `codex` 携带合法驱动候选 `model` 与与 `defaultPermission` 语义匹配的 `permissionMode`，`pi` 精确透传 `permissionMode: null`）；离线节点新建 MUST 禁点提交且回调环境设置跳转；外部预览 MUST 无法触发分叉；异构或不支持原生分叉 MUST 自动降级为独立 Worktree 新建且重名/非法分支 MUST 被拦截；`cleanupWorktree` 复选框每次打开 MUST 默认为 `false`（未勾选传 `false`，显式勾选传 `true`）；双视口全流程 MUST 零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()`、零 `console.error`/`pageerror` 且 `document.documentElement` 与 `[data-testid="workbench-shell"]` 零水平/垂直溢出
+- **WHEN** 在单元测试与 Playwright `chromium` / `webkit` 双内核（含 `1280×800` 与 `390×600` 窄视口及抽屉/弹窗打开态）中依次验证：① 打开上下文菜单执行重命名；② 打开新建会话弹窗测试常用预设填充、Worktree 切换、在「Harness」设置页为驱动保存独立 `defaultPermissionMode` 后切换 `codex`、`agy` 与无权限模式枚举驱动 `pi` 验证 `session_create.{model, permissionMode}` 回填与透传，切换异构多节点（本机与含禁用驱动及不同模型/权限枚举的远程节点）、在纯远程 `remote_only` 零历史会话场景新建会话、在设置停用单个/全部驱动后重开弹窗，以及选中离线节点时的强拦截与「前往环境设置」回调；③ 分别在外部只读预览、支持原生分叉的 `Codex` 会话（切同驱动 vs 切 `Antigravity` 异构驱动）及重名分支输入下触发 Fork 弹窗；④ 对含受管未清理 Worktree 的会话先后打开归档弹窗（不勾选清理直接确认）与彻底删除弹窗（先验证默认未勾选再显式勾选清理确认），以及对已归档会话取消归档时
+- **THEN** `session_rename`、`session_create`、`session_fork`、`session_archive` 与 `session_delete_hard` 均 MUST 按精确参数发出（其中 `codex` 携带合法驱动候选 `model` 与该驱动配置/默认的 `permissionMode`，`pi` 精确透传 `permissionMode: null`）；跨节点切换与纯远程零历史会话新建 MUST 严格按目标 `nodeId` 隔离展示已启用驱动芯片、候选模型与权限档位（零跨节点污染），被禁用驱动 MUST 被过滤且全禁用时 MUST 阻断提交并引导跳转「Harness」设置，离线节点新建 MUST 禁点提交且回调环境设置跳转；外部预览 MUST 无法触发分叉；异构或不支持原生分叉 MUST 自动降级为独立 Worktree 新建且重名/非法分支 MUST 被拦截；`cleanupWorktree` 复选框每次打开 MUST 默认为 `false`（未勾选传 `false`，显式勾选传 `true`）；双视口全流程 MUST 零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()`、零 `console.error`/`pageerror` 且 `document.documentElement` 与 `[data-testid="workbench-shell"]` 零水平/垂直溢出
 
 ### Requirement: 双栏弹窗式设置中心、环境节点运维、失败关闭配对与本机 2A 角色降级治理
 
@@ -292,12 +292,12 @@
 
 ### Requirement: 极简本地 Harness 四要素配置、只读安装指引与自定义路径防注入
 
-桌面工作台 MUST 在新建会话、外部会话胶囊与预设中支持 `codex`、`agy` 与 `pi` 选项；仅对 `local_owner` / `local_admin` 在设置中心「Harness」标签页渲染四要素驱动卡片——① 驱动名称与单色图标、② 启用/停用开关、③ `PATH` 自动探测状态（未检测时提供只读官方终端安装命令复制框，禁内置安装更新与凭证表单）、④ `customProgram` 原生路径覆写（拦截 `.cmd`/`.bat` 与控制字符）；设置中心与 `topBanner` 均 MUST NOT 渲染全局并发池、风控熔断横幅或单租户合规提醒；`remote_client` / `remote_notifier` 下入口 MUST 隐藏且双内核零溢出。
+桌面工作台 MUST 支持 `codex`、`agy` 与 `pi`；设置中心「会话与权限」页仅保留跨驱动通用会话策略（无全局 4 档权限预设）；仅 `local_owner`/`local_admin` 可在「Harness」页管理启停、`PATH` 探测与只读安装指引、`customProgram`（拦截 `.cmd`/`.bat`）及按驱动真实 `capabilities.permissionModes` 独立配置 `defaultPermissionMode`（无枚举不展示）；零并发池/熔断/合规横幅；远程权限隐藏入口且双内核零溢出。
 
 #### Scenario: 四要素极简驱动卡片、Windows 批处理拦截、只读安装指引与远程权限隐藏
 
-- **WHEN** 在单元测试及 Playwright `chromium` 与 `webkit` 双内核（覆盖 `1280×800` 与 `390×600` 视口及三套主题）中分别以 `local_owner` 与 `remote_client` / `remote_notifier` 加载设置中心：在 `local_owner` 下检查「Harness」标签页卡片结构、切换驱动启用状态、查看未检测驱动只读终端安装命令复制框、在 `customProgram` 输入 `.cmd`/`.bat` 路径与合法原生路径保存，并检查工作台顶栏与「Harness」标签页及传输命令日志时
-- **THEN** 「Harness」标签页 MUST 仅渲染四要素驱动卡片，全局并发进程池卡片、顶栏/行内风控熔断横幅及单租户网关合规说教卡片计数均 MUST 严格为 `0`（不依赖且不派发已移除的 `host_concurrency_update` 或 `harness_circuit_reset`）；`.cmd` 与 `.bat` 路径（不区分大小写、含首尾引号）MUST 被前端内联拦截，不存在任何内置安装或凭证输入表单；`remote_client` 与 `remote_notifier` 下本地 Harness 配置入口 MUST 完全不可见，双视口三主题下零双轴溢出、零原生 `<select>`、零 `innerHTML` 与零控制台报错
+- **WHEN** 在单元测试及 Playwright `chromium` 与 `webkit` 双内核（覆盖 `1280×800` 与 `390×600` 视口及三套主题）中分别以 `local_owner` 与 `remote_client` / `remote_notifier` 加载设置中心：在 `local_owner` 下检查「会话与权限」标签页（确认无全局 4 档权限预设）与「Harness」标签页卡片结构、切换驱动启用状态、为 `codex` 选择并保存真实声明的 `defaultPermissionMode`（同时核查无权限模式驱动 `pi` 展开区不展示该项）、查看未检测驱动只读终端安装命令复制框、在 `customProgram` 输入 `.cmd`/`.bat` 路径与合法原生路径保存，并检查工作台顶栏与「Harness」标签页及传输命令日志时
+- **THEN** 「会话与权限」标签页 MUST 不包含全局 4 档权限预设；「Harness」标签页 MUST 按驱动真实 `permissionModes` 独立展示并经 `harness_config_update` 保存 `defaultPermissionMode`（无 `permissionModes` 驱动不展示且切换启停开关不覆盖已保存值），全局并发进程池卡片、顶栏/行内风控熔断横幅及单租户网关合规说教卡片计数均 MUST 严格为 `0`（不依赖且不派发已移除的 `host_concurrency_update` 或 `harness_circuit_reset`）；`.cmd` 与 `.bat` 路径（不区分大小写、含首尾引号）MUST 被前端内联拦截，不存在任何内置安装或凭证输入表单；`remote_client` 与 `remote_notifier` 下本地 Harness 配置入口 MUST 完全不可见，双视口三主题下零双轴溢出、零原生 `<select>`、零 `innerHTML` 与零控制台报错
 
 ### Requirement: 维护诊断三卡片、物理绝对路径备份校验与全局命令中心导航
 
@@ -339,3 +339,12 @@
 
 - **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核（覆盖 `1280×800` 标准三栏视口与 `390×600` 窄视口抽屉自适应）访问工作台根入口 `/` 依次演练：① 默认 `obsidian` 主题、精简顶栏与首次启动引导 / 关窗拦截 / 断连显式重连 / `RawInspectorDrawer` 生命周期守护；② 左栏节点-目录-会话三级树（新建 Worktree、重命名、Fork、归档与彻底删除、目录级单驱动外部会话懒加载与只读预览双路径接管）；③ 中央时间线（4 档密度、`PlanChecklistCard`、多题 `ElicitationCard`、`ApprovalCard`、`TurnFileChangesCard` 不可变快照与恶意载荷防 XSS）及底部 `ComposerDock`（切换冷会话/主动聚焦/键入草稿零 `session_prewarm`、动态模型/推理/权限切换、`@` 文件引用、附件租约与排队/转向）；④ 右栏文件树与子 Agent 列表、点击文件打开 `CodeReviewModal`（覆盖 `<= 128 KiB` 内联与 `> 128 KiB` Blob 旁路、行号区间回填 `@path:Lstart-Lend` 芯片及追问）与 `SubagentWorkbenchModal` 经 `Esc` / 「返回子 Agent」原路往返；⑤ 弹窗式 `SettingsModal`（网关热启、2A 角色降级/禁提级、极简四要素 Harness 卡片与 `.cmd`/`.bat` 拦截、精简 `host_doctor` 诊断与存储瘦身备份）与 `⌘K` 命令中心跨面板导航时
 - **THEN** 根入口 `/` MUST 无缝联动上述全部模块而不依赖任何已物理清退的组件或预热控制器（源码与构建产物零残留死引用，且新建未发消息、冷切换、聚焦与键入草稿期间 `session_prewarm` 次数严格为 `0`，设置中心与顶栏零并发池/零熔断/零合规说教横幅）；外部预览、离线节点、已归档会话与四级 `AccessScope`（含 `remote_notifier` 受限视图）裁剪全部准确生效；宽/窄双视口与双内核下根文档及外层壳 MUST 满足零横向/垂直溢出、零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()` 与零控制台报错，且 `/?smoke=1` 及全部独立模块预览路由保持全绿零退化
+
+### Requirement: 本机与远程节点统一受控目录浏览弹窗与假预设清理
+
+桌面工作台 MUST 移除 `ops-helpers.ts` 中硬编码的本地假路径默认预设（`DEFAULT_WORKSPACE_PRESETS` 为空数组），并在 `NewSessionModal` 路径输入框旁提供「浏览文件夹」入口，使本机与远程在线节点统一弹出受控 `DirectoryBrowserModal`：支持面包屑导航、返回上级、主目录、盘符/根目录切换、关键字过滤、Git 仓库标识、初始不可达路径自动回退默认目录、请求防竞态及基于全局 LIFO `Escape` 焦点栈的嵌套层叠保护（`Esc` 仅逐层关闭目录浏览弹窗而保留外层表单输入）。
+
+#### Scenario: 假预设清理、目录面包屑纯模型、Mock 权限校验与双内核本机/远程目录浏览交互
+
+- **WHEN** 在 Vitest 单元测试与 Playwright `chromium` / `webkit` 双内核端到端回归中依次验证：① 校验 `DEFAULT_WORKSPACE_PRESETS` 与 `loadWorkspacePresets(null)` 为空数组、`buildDirectoryBreadcrumbs`（Windows / UNC / POSIX）、`filterDirectoryEntries`、`normalizeDirectoryErrorMessage` 及 `mock-transport` 对 `local_owner`/`~` 放行与 `remote_notifier` 拒绝；② 在 `/?multinode=1` 打开 `NewSessionModal` 填写标题后，依次对本机节点与远程在线节点点击「浏览文件夹」打开 `DirectoryBrowserModal`，测试主目录/盘符切换、进入子目录、识别 `Git` 仓库徽章、按 `Esc` 仅关闭目录弹窗而不丢表单，以及点击「选中」/「选择当前目录」回填路径输入框时
+- **THEN** 硬编码假预设 MUST 彻底清除且纯模型单测全绿；`DirectoryBrowserModal` 层叠层级 MUST 高于外层 `NewSessionModal` 遮罩以正常响应点击，本机（Windows 盘符与路径）及远程节点（Linux 目录树与节点徽章）均可自由浏览并回填所选路径，按 `Esc` MUST 仅收起目录浏览弹窗而保留 `NewSessionModal` 打开状态及已填标题，且双内核与窄视口下零溢出、零控制台报错

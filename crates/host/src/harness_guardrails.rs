@@ -2,7 +2,7 @@
 //!
 //! 严格遵守 Auriga BYO-CLI 与安全红线：
 //! - 零凭证触碰：绝不读取、解析、缓存或持久化任意 CLI 认证目录或密钥文件；
-//! - `harness-config.json` 仅原子持久化 `{ enabled, customProgram }`（兼容读取并清理旧版并发上限残留字段）；
+//! - `harness-config.json` 仅原子持久化 `{ enabled, customProgram, defaultPermissionMode }`（兼容读取并清理旧版并发上限残留字段）；
 //! - Windows 无 Shell 严格校验：拒绝 `.cmd`/`.bat` 批处理路径与控制字符；
 //! - 仅保留只读查询同键并发 `SingleflightGroup` 与单次风控/鉴权错误脱敏分类，不设并发上限门控与跨会话熔断锁死。
 
@@ -35,6 +35,40 @@ pub fn normalize_custom_program(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+/// 归一化可选默认权限模式标识（`Some("")` 或纯空白统一收口为 `None`）。
+#[must_use]
+pub fn normalize_default_permission_mode(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// 校验归一化后的默认权限模式标识是否合法且属于目标驱动声明的 `permissionModes`。
+///
+/// # Errors
+///
+/// 模式包含控制字符或不在 `capabilities.permission_modes` 中时返回 [`ContractErrorCategory::InvalidRequest`]。
+pub fn validate_default_permission_mode(
+    normalized_mode: Option<&str>,
+    capabilities: &HarnessCapabilities,
+) -> Result<(), ContractErrorCategory> {
+    let Some(mode_id) = normalized_mode else {
+        return Ok(());
+    };
+    if mode_id.contains('\0') || mode_id.contains('\n') || mode_id.contains('\r') {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    if capabilities
+        .permission_modes
+        .iter()
+        .any(|mode| mode.id == mode_id)
+    {
+        Ok(())
+    } else {
+        Err(ContractErrorCategory::InvalidRequest)
+    }
 }
 
 /// 判断路径是否属于 Windows 批处理包装脚本（`.cmd` / `.bat`，不区分大小写）。
@@ -78,7 +112,7 @@ pub fn filter_detected_binary_path(candidate: Option<PathBuf>) -> Option<PathBuf
     Some(path)
 }
 
-/// 单个 Harness 的本地持久化运行配置（仅包含 `enabled` 与 `customProgram`）。
+/// 单个 Harness 的本地持久化运行配置（包含 `enabled`、`customProgram` 与 `defaultPermissionMode`）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessPersistedEntry {
@@ -88,6 +122,9 @@ pub struct HarnessPersistedEntry {
     /// 管理员显式指定的原生可执行文件路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_program: Option<String>,
+    /// 管理员为该 Harness 显式配置的默认权限模式标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_permission_mode: Option<String>,
 }
 
 const fn default_true() -> bool {
@@ -99,6 +136,7 @@ impl Default for HarnessPersistedEntry {
         Self {
             enabled: true,
             custom_program: None,
+            default_permission_mode: None,
         }
     }
 }
@@ -112,6 +150,8 @@ impl HarnessPersistedEntry {
 
     fn normalized(mut self) -> Self {
         self.custom_program = normalize_custom_program(self.custom_program.as_deref());
+        self.default_permission_mode =
+            normalize_default_permission_mode(self.default_permission_mode.as_deref());
         self
     }
 }
@@ -217,15 +257,39 @@ impl HarnessRuntimeStore {
         ids
     }
 
-    /// 校验并原子更新指定 Harness 运行配置（仅持久化 `{ enabled, customProgram }`）。
+    /// 校验并原子更新指定 Harness 运行配置（持久化 `{ enabled, customProgram, defaultPermissionMode }`）。
     ///
     /// # Errors
     ///
-    /// `harness_id` 为空、路径含非法控制字符或属 Windows `.cmd`/`.bat` 时返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// `harness_id` 为空、路径含非法控制字符或属 Windows `.cmd`/`.bat`、或 `default_permission_mode` 含控制字符时
+    /// 返回 [`ContractErrorCategory::InvalidRequest`]；
     /// 持久化写盘失败时返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub fn update(
         &self,
         params: &HarnessConfigUpdateParams,
+    ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
+        self.apply_update(params, None)
+    }
+
+    /// 结合目标驱动真实能力声明校验并原子更新指定 Harness 运行配置。
+    ///
+    /// # Errors
+    ///
+    /// 当 `default_permission_mode` 非空且不属于 `capabilities.permission_modes`、或路径/标识非法时
+    /// 返回 [`ContractErrorCategory::InvalidRequest`]；持久化写盘失败时返回
+    /// [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn update_with_capabilities(
+        &self,
+        params: &HarnessConfigUpdateParams,
+        capabilities: &HarnessCapabilities,
+    ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
+        self.apply_update(params, Some(capabilities))
+    }
+
+    fn apply_update(
+        &self,
+        params: &HarnessConfigUpdateParams,
+        capabilities: Option<&HarnessCapabilities>,
     ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
         let harness_id = params.harness_id.trim();
         if harness_id.is_empty() {
@@ -235,6 +299,15 @@ impl HarnessRuntimeStore {
         if let Some(ref prog) = normalized_program {
             let _ = validate_configured_program_path(prog)?;
         }
+        let normalized_permission_mode =
+            normalize_default_permission_mode(params.default_permission_mode.as_deref());
+        if let Some(caps) = capabilities {
+            validate_default_permission_mode(normalized_permission_mode.as_deref(), caps)?;
+        } else if let Some(ref mode_id) = normalized_permission_mode
+            && (mode_id.contains('\0') || mode_id.contains('\n') || mode_id.contains('\r'))
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
         let (entry, snapshot) = {
             let mut guard = self
                 .state
@@ -243,6 +316,7 @@ impl HarnessRuntimeStore {
             let entry = HarnessPersistedEntry {
                 enabled: params.enabled,
                 custom_program: normalized_program,
+                default_permission_mode: normalized_permission_mode,
             };
             guard.entries.insert(harness_id.to_owned(), entry.clone());
             (entry, guard.snapshot())
@@ -471,6 +545,7 @@ pub fn build_runtime_config_item(
         enabled: entry.enabled,
         custom_program: entry.custom_program.clone(),
         detected_program,
+        default_permission_mode: entry.default_permission_mode.clone(),
         capabilities,
     }
 }
@@ -511,6 +586,7 @@ mod tests {
             HarnessPersistedEntry {
                 enabled: true,
                 custom_program: Some("/opt/codex".to_owned()),
+                default_permission_mode: None,
             }
         );
         assert!(!store.get_or_default("agy").enabled);
@@ -520,10 +596,12 @@ mod tests {
                 harness_id: "agy".to_owned(),
                 enabled: false,
                 custom_program: Some("   ".to_owned()),
+                default_permission_mode: Some("  ".to_owned()),
             })
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(!updated.enabled);
         assert_eq!(updated.custom_program, None);
+        assert_eq!(updated.default_permission_mode, None);
 
         // 更新写盘后不得再输出已废弃并发字段。
         let persisted_raw = std::fs::read_to_string(dir.join(HARNESS_CONFIG_FILE_NAME))
@@ -539,6 +617,7 @@ mod tests {
             HarnessPersistedEntry {
                 enabled: true,
                 custom_program: Some("/opt/codex".to_owned()),
+                default_permission_mode: None,
             }
         );
 
@@ -553,6 +632,7 @@ mod tests {
                         harness_id: "agy".to_owned(),
                         enabled: true,
                         custom_program: Some("C:\\tools\\agy.cmd".to_owned()),
+                        default_permission_mode: None,
                     })
                     .err(),
                 Some(ContractErrorCategory::InvalidRequest)
@@ -563,6 +643,95 @@ mod tests {
             );
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runtime_store_validates_and_persists_default_permission_mode() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "auriga-guardrails-perm-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let store = HarnessRuntimeStore::load_for_data_dir(&dir);
+
+        let params = |id: &str, prog: Option<&str>, perm: Option<&str>| HarnessConfigUpdateParams {
+            harness_id: id.to_owned(),
+            enabled: true,
+            custom_program: prog.map(str::to_owned),
+            default_permission_mode: perm.map(str::to_owned),
+        };
+        let mode = |id: &str| auriga_contract::HarnessPermissionModeWire {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            description: None,
+            dangerous: false,
+        };
+        let codex_caps = HarnessCapabilities {
+            permission_modes: vec![mode("read-only"), mode("workspace-write")],
+            default_permission_mode: Some("workspace-write".to_owned()),
+            ..HarnessCapabilities::default()
+        };
+
+        let codex_updated = store
+            .update_with_capabilities(
+                &params("codex", Some("/opt/codex"), Some(" read-only ")),
+                &codex_caps,
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            codex_updated.default_permission_mode.as_deref(),
+            Some("read-only")
+        );
+
+        assert_eq!(
+            store
+                .update_with_capabilities(
+                    &params("codex", Some("/opt/codex"), Some("accept_edits")),
+                    &codex_caps
+                )
+                .err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+        assert_eq!(
+            store
+                .get_or_default("codex")
+                .default_permission_mode
+                .as_deref(),
+            Some("read-only")
+        );
+
+        let pi_caps = HarnessCapabilities::default();
+        assert_eq!(
+            store
+                .update_with_capabilities(&params("pi", None, Some("read-only")), &pi_caps)
+                .err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+        assert_eq!(
+            store
+                .update_with_capabilities(&params("pi", None, None), &pi_caps)
+                .unwrap_or_else(|e| panic!("{e:?}"))
+                .default_permission_mode,
+            None
+        );
+
+        let persisted_raw = std::fs::read_to_string(dir.join(HARNESS_CONFIG_FILE_NAME))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(persisted_raw.contains("\"defaultPermissionMode\": \"read-only\""));
+
+        let reloaded = HarnessRuntimeStore::load_for_data_dir(&dir);
+        assert_eq!(
+            reloaded.get_or_default("codex"),
+            HarnessPersistedEntry {
+                enabled: true,
+                custom_program: Some("/opt/codex".to_owned()),
+                default_permission_mode: Some("read-only".to_owned()),
+            }
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -19,10 +19,10 @@ use auriga_contract::{
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, ExternalSessionEntry,
-    ExternalSessionPage, HarnessConnectionHealth, HarnessElicitationDecision,
-    HarnessElicitationRequest, HarnessLaunchSpec, HarnessPermissionDecision,
-    HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
-    HarnessStreamEvent, OpenedHarnessSession,
+    ExternalSessionPage, HarnessAvailabilityError, HarnessConnectionHealth,
+    HarnessElicitationDecision, HarnessElicitationRequest, HarnessLaunchSpec,
+    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest, HarnessPort,
+    HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 
@@ -133,6 +133,7 @@ impl ProbeHarnessPort {
                 enabled: true,
                 custom_program: Some("probe://deterministic-codex".to_owned()),
                 detected_program: Some("probe://deterministic-codex".to_owned()),
+                default_permission_mode: None,
                 capabilities: Self::probe_capabilities("codex"),
             },
             HarnessRuntimeConfigItem {
@@ -140,6 +141,7 @@ impl ProbeHarnessPort {
                 enabled: true,
                 custom_program: Some("probe://deterministic-pi".to_owned()),
                 detected_program: Some("probe://deterministic-pi".to_owned()),
+                default_permission_mode: None,
                 capabilities: Self::probe_capabilities("pi"),
             },
         ]
@@ -147,6 +149,20 @@ impl ProbeHarnessPort {
 }
 
 impl HarnessPort for ProbeHarnessPort {
+    fn check_session_create_availability<'a>(
+        &'a self,
+        harness_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), HarnessAvailabilityError>> {
+        let is_unsupported = harness_id == PROBE_UNSUPPORTED_HARNESS_ID;
+        Box::pin(async move {
+            if is_unsupported {
+                Err(HarnessAvailabilityError::Unsupported)
+            } else {
+                Ok(())
+            }
+        })
+    }
+
     fn connection_health(
         &self,
         _connection_id: &str,
@@ -349,10 +365,26 @@ impl HarnessPort for ProbeHarnessPort {
             return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
         }
         let items = Self::build_runtime_configs();
-        let target = items
+        let Some(mut target) = items
             .into_iter()
-            .find(|item| item.harness_id == params.harness_id);
-        Box::pin(async move { target.ok_or(ContractErrorCategory::InvalidRequest) })
+            .find(|item| item.harness_id == params.harness_id)
+        else {
+            return Box::pin(async { Err(ContractErrorCategory::InvalidRequest) });
+        };
+        let normalized_perm = crate::harness_guardrails::normalize_default_permission_mode(
+            params.default_permission_mode.as_deref(),
+        );
+        if let Err(err) = crate::harness_guardrails::validate_default_permission_mode(
+            normalized_perm.as_deref(),
+            &target.capabilities,
+        ) {
+            return Box::pin(async move { Err(err) });
+        }
+        target.enabled = params.enabled;
+        target.custom_program =
+            crate::harness_guardrails::normalize_custom_program(params.custom_program.as_deref());
+        target.default_permission_mode = normalized_perm;
+        Box::pin(async move { Ok(target) })
     }
 }
 

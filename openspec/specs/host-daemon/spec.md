@@ -140,12 +140,12 @@
 
 ### Requirement: `auri doctor` 与宿主 `host_doctor` 的三内置驱动声明式诊断与即用即关探测
 
-`auri doctor` 命令行工具与在线控制面 `host_doctor` 诊断 MUST 默认涵盖 `codex`、`pi` 与 `agy` 三类内置 Harness：基于声明式 `HarnessDescriptor` 统一报告二进制发现与启用状态及能力矩阵，本地 `harness-config.json` MUST 仅原子持久化 `{ enabled, customProgram }`（并兼容忽略历史并发残留字段），诊断条目 MUST 仅返回纯粹的接线与能力字段（不含并发上限、熔断状态或合规建议字段）；`auri doctor --probe-acp` 对已启用且二进制就绪的驱动 MUST 以有界超时执行单次握手探测并立即回收子进程树，全程输出严禁泄漏环境变量值或秘文。
+`auri doctor` 命令行工具与在线控制面 `host_doctor` 诊断 MUST 默认涵盖 `codex`、`pi` 与 `agy` 三类内置 Harness：基于声明式 `HarnessDescriptor` 统一报告二进制发现与启用状态及能力矩阵，本地 `harness-config.json` MUST 仅原子持久化 `{ enabled, customProgram, defaultPermissionMode }`（其中 `defaultPermissionMode` 须通过目标驱动真实 `permissionModes` 归属校验，并兼容忽略历史并发残留字段），诊断条目 MUST 仅返回纯粹的接线与能力字段（不含并发上限、熔断状态或合规建议字段）；`auri doctor --probe-acp` 对已启用且二进制就绪的驱动 MUST 以有界超时执行单次握手探测并立即回收子进程树，全程输出严禁泄漏环境变量值或秘文。
 
 #### Scenario: `auri doctor` 在线/离线输出三内置驱动诊断、`--probe-acp` 即用即关与零凭据泄漏
 
 - **WHEN** 在配置指向仓库模拟 ACP 可执行桩、注入包含合成秘文哨兵的环境变量与含历史并发字段的旧版 `harness-config.json` 后，依次触发 `harness_config_update` + `auri backup create`、离线/在线 `auri doctor --json`、在发生 `401`/`403`/`429` 错误后执行 `auri doctor --probe-acp --json` 与 `host_doctor`，并扫描全部输出与 `auriga.log*` 日志时
-- **THEN** 落盘 `harness-config.json` 仅包含 `{ enabled, customProgram }` 且备份归档不混入本机绝对路径；离线与在线诊断准确覆及 `codex`/`pi`/`agy` 三内置驱动且仅含精简接线与能力字段（无并发或熔断字段）；即使发生历史风控错误，`--probe-acp` 仍正常执行单次有界握手并返回 `acpProbeOk: true` 后立即回收子进程树；全部诊断与日志中合成秘文出现次数严格为 `0`
+- **THEN** 落盘 `harness-config.json` 仅包含 `{ enabled, customProgram, defaultPermissionMode }` 且备份归档不混入本机绝对路径；离线与在线诊断准确覆及 `codex`/`pi`/`agy` 三内置驱动且仅含精简接线与能力字段（无并发或熔断字段）；即使发生历史风控错误，`--probe-acp` 仍正常执行单次有界握手并返回 `acpProbeOk: true` 后立即回收子进程树；全部诊断与日志中合成秘文出现次数严格为 `0`
 
 #### Scenario: 真实 `agy acp` 官方二进制可配置 L6 探针
 
@@ -197,3 +197,12 @@
 
 - **WHEN** 分别读取小文本文件（`<= 128 KiB`）、单份或双份各 `220 KiB`（`includeBase: true` 合计 `440 KiB`）大文本文件及已删除文件（`includeBase: true`），随后经共享 `Blob` 下行读取入口读取生成的 `ws-*` 标识，客户端尝试对 `ws-*` 调用会话附件认领或释放，到期后运行宿主的过期 Blob 清理并扫描全程内存/轮转日志时
 - **THEN** 小文件 MUST 内联返回且零 `ws-*` 落盘；大文件与双份大文本 MUST 写入 `ws-*` 短期只读 Blob 并返回 `contentBlobId`/`baseContentBlobId`（对应内联字段为 `None`、控制帧远低于 `256 KiB`），已删除文件返回空当前文本与 `HEAD` 基线；共享下行读取端点 MUST 正常返回 `200 OK`、`text/plain; charset=utf-8` 与逐字节一致原文；客户端尝试转正或释放 `ws-*` MUST 被拒绝且客户端断连清理不得误删 `ws-*`；TTL 到期后清理任务 MUST 彻底回收 `ws-*` 并使后续读取返回 `NotFound`；全部 `tracing` 日志与公开错误中 MUST 零出现预设敏感工作区路径与源码正文
+
+### Requirement: 宿主机受控只读直接子目录浏览与 `~` 家目录路径展开
+
+宿主平台层 MUST 支持 `~` 与 `~/...`（含 Windows `~\...`）本机用户主目录前缀展开（不展开 `~otheruser`），并将展开能力接入跨平台 `canonicalize_workspace_path`（同时服务目录浏览与 `session_create`），同时提供零弹窗跨平台根目录枚举；无头守护宿主装配的 `HostWorkspaceFsAdapter` MUST 实现 `host_list_directories` 受控直接子目录浏览：缺省路径定位宿主主目录或可用根目录，仅枚举直接子目录并经元数据探测 `.git` 标记（兼容标准仓库目录与 Worktree `.git` 文件），绝不读取任何文件内容、绝不拉起外部子进程，并受条目数、扫描数与 `< 256 KiB` 帧预算封顶且全程日志零泄漏。
+
+#### Scenario: 宿主 `~` 展开、直接子目录与 `.git` 标记枚举、四角色权限边界及日志零泄漏
+
+- **WHEN** 在跨平台路径单元测试及装配真实 `HeadlessHost` 的宿主集成测试中依次执行：① 检验 `expand_tilde_path`、`canonicalize_workspace_path`（对 `~`、`~/...` 与普通/无效路径）及 `list_host_root_dirs`；② 构造包含标准 Git 子目录、Worktree `.git` 文件子目录、普通子目录、隐藏目录及含敏感正文普通文件的测试根目录，分别以 `LocalOwner`、`RemoteClient`、`RemoteNotifier` 与 `LocalAdmin` 调用 `host_list_directories`（覆盖缺省 `path: None`、`~` 路径、普通文件路径、不存在路径与控制字符路径）及 `~` 路径下的 `session_create`；③ 停机并扫描全目录 `tracing` 轮转日志时
+- **THEN** 路径规范化与 `session_create` MUST 正确将 `~` / `~/...` 展开为规范物理路径（`~otheruser` 不误展开）；`host_list_directories` 对合法目录 MUST 仅返回非隐藏优先的直接子目录并准确标记标准/Worktree `isGitRepo`，绝不返回普通文件或 `.git` 自身，对不存在、文件目标或含 `\0` 路径 MUST 返回 `InvalidRequest`，对 `RemoteNotifier` 与 `LocalAdmin` MUST 返回 `Unauthorized`；停机后日志目录中敏感目录名与文件内容正文出现次数 MUST 严格为 `0`
