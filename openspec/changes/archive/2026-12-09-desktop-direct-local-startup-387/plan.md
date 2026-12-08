@@ -41,7 +41,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal`/`specs`/`design`/`tests`/`plan`/`tasks`） | 独立只读 `reviewer`（不继承规划/用例起草上下文） | `[Lens-Platform]` `[Lens-Security]` `[Lens-Frontend]` `[Lens-Governance]`：核查无头零 GUI 依赖不退化、旧版 `desktop_client.json` 向后兼容、`capabilities/main.json` 四处白名单同步与防回流、`OptionalLocalClientSlot` 删除后的 `RemoteNodePool` / `auriga-blob` 边界、`StartupModeDialog` 物理清退、多节点权限裁剪无误伤及 100% 规格覆盖与用例防假阳性 | `verify-suite.mjs --change desktop-direct-local-startup-387` 与 `npm run check:spec` 通过且 R1（及必要时 R2）达成收敛放行判据 | passed | `R1 -> R2 (clean-pass)`：R1 提出 `F-PRE-001`(`blocker` 补齐 `layout/index.ts`) 与 `F-PRE-002`(`minor` `EnvironmentsTab` 空态文案)，修复并经 R1 核销关闭后，独立 R2 冷启动收敛审 0 findings 通过 |
-| 集成交付门禁（绑定受测 `commit SHA`） | 独立只读 `reviewer`（不继承开发对话） | `[Lens-Platform]` `[Lens-Security]` `[Lens-Frontend]` `[Lens-Governance]`：核查 `git diff` 实际变更、白名单四处同步与禁止旧权限回流、旧配置加载兼容单测、多节点与自连防环不退化、`StartupModeDialog` 与废弃分支零残留、进程树清理及 `plan.md` `Verification Results` 证据真实性 | 全部有效 `blocker`/`major` 达成两步收敛闭环，且 `tester` 必需用例通过 | pending | 待锁定集成 `commit SHA` 后登记 |
+| 集成交付门禁（绑定受测 `commit SHA`） | 独立只读 `reviewer`（不继承开发对话） | `[Lens-Platform]` `[Lens-Security]` `[Lens-Frontend]` `[Lens-Governance]`：核查 `git diff` 实际变更、白名单四处同步与禁止旧权限回流、旧配置加载兼容单测、多节点与自连防环不退化、`StartupModeDialog` 与废弃分支零残留、进程树清理及 `plan.md` `Verification Results` 证据真实性 | 全部有效 `blocker`/`major` 达成两步收敛闭环，且 `tester` 必需用例通过 | passed | `TESTED_SHA=704456833d012bce60c03007b2477f8f805c9953`：独立只读 `reviewer` 结论 `clean-pass`（`blocker`: 0，`major`: 0，`minor`: 1 `[F-REV-001]` 非阻断测试多余字段遗留，保持同一 `TESTED_SHA` 放行）；独立 `tester` 实测 10/10 必需项 0 失败通过 |
 
 ## Main E2E
 
@@ -75,25 +75,26 @@ mode: required
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | F-PRE-001 | R1 pre-code reviewer | blocker | pre-code | `WP2` 写范围遗漏 `clients/apps/desktop-workbench/src/workbench/layout/index.ts`（显式重导出 `type ShellStartupModeSlotProps`），移除该类型将导致静态编译阻塞 | pre-code | closed | 已补入 `proposal.md`、`design.md`、`plan.md` 与 `tasks.md`，R1 reviewer 核验闭环 |
 | F-PRE-002 | R1 pre-code reviewer | minor | pre-code | `design.md` §3.4 未要求清理 `EnvironmentsTab.tsx` 空态提示文案（`env-empty-state` 含「开启本机宿主」引导）及文件头 `remote_only` 注释 | pre-code | closed | 已补充写入 `design.md` §3.4、`plan.md` 与 `tasks.md`，R1 reviewer 核验闭环 |
+| F-REV-001 | R1 integration reviewer | minor | 70445683 | `clients/tests/unit/workbench-composer.test.ts:469,486,503` 在调用 `resolveTopDisconnectBannerState` 时遗留多余属性 `startupMode: "local_host"`（不影响编译、单测或断言真实性） | none (accepted) | open (non-blocking) | `reviewer` 按 `clean-pass` 放行；不修改测试代码以保持 `TESTED_SHA` 验证基线与归档纯文档提交边界一致 |
 
 ## Verification Results
 
-- 受测版本：待锁定受测集成 `commit SHA`
-- 执行者与环境：待独立 `tester` / `reviewer` 执行并填写
-- 验证命令及退出码：待执行
+- 受测版本：`704456833d012bce60c03007b2477f8f805c9953`（本地分支 `issue387_auriga`）
+- 执行者与环境：独立 `tester` 与独立只读 `reviewer` 于 Windows 物理机（PowerShell、`CARGO_BUILD_JOBS=2`、`playwright --workers=2`）；原始运行日志保存于 `testing/runs/desktop-direct-local-startup-387/`
+- 验证命令及退出码：`npm run check:spec`（`0`）、`node testing/suites/verify-suite.mjs --change desktop-direct-local-startup-387`（`0`）、`npm --prefix clients run check:static`（`0`）、`npm --prefix clients run test:unit`（`0`，23 文件 / 148 tests）、`npm --prefix clients run build`（`0`）、`npm --prefix clients run test:e2e -- --workers=2`（`0`，62 passed / 0 failed）、`cargo tree -p auriga-host --edges normal`（`0`，零 GUI 命中）、`cargo build -p auriga-host --bin auri --locked`（`0`）、`cargo build -p auriga-host --features desktop-shell --bin auri-desktop --locked`（`0`）、`cargo test -p auriga-host --features desktop-shell --lib --locked`（`0`，70 passed）、`cargo test -p auriga-host --features desktop-shell --bin auri-desktop --locked`（`0`，1 passed）、`cargo test -p auriga-host --features desktop-shell --test workspace_dependency_rules --locked`（`0`，8 passed）、`cargo test -p auriga-host --features desktop-shell --test m3_desktop_shell --locked -- --test-threads=2`（`0`，5 passed, 3 ignored）、`cargo test -p auriga-host --features desktop-shell --test m4_desktop_multinode_and_remote_mode --locked -- --test-threads=2`（`0`，5 passed）、`cargo test -p auriga-host --features desktop-shell --test i01_workbench_full_stack_e2e --locked -- --test-threads=2`（`0`，2 passed）、`npm run check:rust`（`0`，726 passed, 0 failed, 21 ignored）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| DESK-004 | pending | pending | pending | 待集成交付门禁执行 |
-| DESK-010 | pending | pending | pending | 待集成交付门禁执行 |
-| DESK-012 | pending | pending | pending | 待集成交付门禁执行 |
-| DESK-014 | pending | pending | pending | 待集成交付门禁执行 |
-| WKBN-011 | pending | pending | pending | 待集成交付门禁执行 |
-| WKBN-020 | pending | pending | pending | 待集成交付门禁执行 |
-| WKBN-032 | pending | pending | pending | 待集成交付门禁执行 |
-| WKBN-038 | pending | pending | pending | 待集成交付门禁执行 |
-| WKBN-039 | pending | pending | pending | 待集成交付门禁执行 |
-| WKBN-041 | pending | pending | pending | 待集成交付门禁执行 |
+| DESK-004 | tester | 70445683 | passed | `m3_desktop_shell::desk_004` 与 `desktop::security` 全绿；四处最小白名单收敛至 17 命令、显式拒绝 `allow-desktop-select-startup-mode`/`allow-desktop-enable-local-host` 回流、CSP 与导航拦截通过；Linux/macOS 实机待 CI 覆盖 |
+| DESK-010 | tester | 70445683 | passed | `m4_desktop_multinode_and_remote_mode::desk_010`、`desk_011`、`desk_013`、`auri_desktop::tests` 与 `client_config::tests` 全绿；实测空目录直启输出含 `attachHandshakeMs`/`firstReadyMs` 且零 `mode`、旧版 `startupMode` 静默忽略并保留 `remoteNodes`、老库直启、`--mode` 退出码 `2`；Linux/macOS 实机待 CI |
+| DESK-012 | tester | 70445683 | passed | `m4_desktop_multinode_and_remote_mode::desk_012` 与 `desk_011_012` 全绿；实测 `Some` 槽位本机/`/nodes/<local>`/远端全量与分片 `206` PNG、`None` 防御返 `404`、远端 `<svg>`/`<html>` 降级且零缓存、错 `Origin`/非主窗口 `403`/穿越 `400`/撤销 `403`/断连 `503`、上行分流与超 `16 MiB` 拦截 |
+| DESK-014 | tester | 70445683 | passed | 无头 `auri` 依赖树零 GUI 命中；`auri` 与 `auri-desktop` 编译通过；`--lib`(70)、`--bin auri-desktop`(1)、`workspace_dependency_rules`(8)、`m3_desktop_shell`(5)、`i01_workbench_full_stack_e2e`(2) 及 `npm run check:rust`(726 passed, 21 ignored) 全绿；`desk_003`/`desk_009` 按规记 `ignored`/`not-run` |
+| WKBN-011 | tester | 70445683 | passed | `workbench-multinode.test.ts` 与 Playwright 双内核全绿；实测直启三栏主工作台零引导弹窗/纯远程空态/切回按钮、多节点分组切换、`/__mock_blobs/<id>?nodeId=` 透传、四级 `AccessScope` 裁剪及双视口零溢出；Linux/macOS 实机观感 `not-run` |
+| WKBN-020 | tester | 70445683 | passed | Vitest 布局/Escape 单测与 Playwright 双内核 `workbench-shell.spec.ts` 全绿；实测拖拽钳位与双击复位、断点自适应与 `390×600` 零溢出、四级 LIFO `Escape` + Kobalte 下拉放行 + `RawInspector` 防抢跑、`CloseGuard` 与 `remote_notifier` 分流 |
+| WKBN-032 | tester | 70445683 | passed | `workbench-settings-command.test.ts` 与 Playwright 双内核 `workbench-settings-command.spec.ts` 全绿；实测六标签排序、双视口外框与 `.scroll-region` 零横向溢出、LIFO `Escape`、零 `preview-mode-remote_only`/`env-enable-local-host-btn`、停机重连移除、配对码即时擦除与 `resolveEffectiveSettingsScope` |
+| WKBN-038 | tester | 70445683 | passed | 物理清退 `StartupModeDialog.tsx` 等 7 份旧文件；源码、`dist/web/` 与 CSS 扫零死引用与零模糊滤镜；`check:spec`(0)、`check:static`(10/10)、`test:unit`(23/148)、`build` 与 8 套件双内核 E2E(62/62) 全绿 |
+| WKBN-039 | tester | 70445683 | passed | Playwright 双内核 `desktop-workbench.spec.ts` Scenario 1~12 全绿；实测 `/` 直启默认 `obsidian`、生命周期守护、`/?circuitOpen=codex` 零熔断横幅、三级树与外部会话接管、零预热脉冲、4 档密度与 `ComposerDock`、右栏检视与审阅往返、六标签设置与 `⌘K` 零溢出 |
+| WKBN-041 | tester | 70445683 | passed | `workbench-sidebar-modals.test.ts` 与 Playwright 双内核 `workbench-sidebar.spec.ts` + `desktop-workbench.spec.ts` Scenario 7/10/12 全绿；实测 `useWorktree=false`、异构多节点与 `remoteEmptySessions=1` 路径隔离、驱动禁用顺延/全禁用拦截、Fork 降级、`cleanupWorktree=false` 及窄视口零溢出 |
 
-- 未执行项与已知限制：待填写（本地仅 Windows 物理环境，Linux/macOS 三平台编译依赖 CI，物理屏观感与商业签名无硬件/凭据记 `not-run`）
-- 问题关闭依据：none
+- 未执行项与已知限制：`not-run` 仅限于：① Linux（`ubuntu-latest` + `xvfb-run`）与 macOS（`macos-latest`）实机编译、运行与真机屏显视觉观感（当前仅 Windows 物理机，依赖 CI 三平台矩阵）；② 商业代码签名链、`DESK-003` Release 基准及需独立外部 CLI/模型凭据的 21 项 `#[ignore]` L6 探针（如 `DESK-009`、`acp_038`/`041`/`044`/`053`/`009_real_*`）。
+- 问题关闭依据：`clean-pass`（独立 `reviewer` 0 `blocker` / 0 `major`；非阻断 `F-REV-001` 登记留痕；独立 `tester` 10/10 必需项 0 失败通过）。

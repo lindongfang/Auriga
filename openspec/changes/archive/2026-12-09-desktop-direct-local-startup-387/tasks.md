@@ -14,7 +14,7 @@
 
 ## 3. 集成验收与交付门禁（WP3）
 
-- [ ] 3.1 WP3 锁定当前分支干净的集成 `commit SHA`，交独立 `tester` 与独立 `reviewer` 并行完成集成验收与两步收敛交付检视；完成判据：`tests.md` 全部必需用例通过、阻断问题闭环且 `## Verification Results` 与门禁状态回填 `plan.md`
+- [x] 3.1 WP3 锁定当前分支干净的集成 `commit SHA`，交独立 `tester` 与独立 `reviewer` 并行完成集成验收与两步收敛交付检视；完成判据：`tests.md` 全部必需用例通过、阻断问题闭环且 `## Verification Results` 与门禁状态回填 `plan.md`
 
 ## Workflow follow-up
 
