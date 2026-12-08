@@ -112,6 +112,7 @@ export interface ComposerDockProps {
   readonly onForkSameDriver?: (() => void) | undefined;
   readonly onLaunchCrossDriverWorktree?: ((targetHarnessId: string) => void) | undefined;
   readonly onOpenHarnessSettings?: (() => void) | undefined;
+  readonly onEffortChange?: ((effort: string | null) => void) | undefined;
   readonly onRegisterFocusHandle?:
     | ((handle: { readonly focusProgrammatically: () => void; readonly focusUser: () => void }) => void)
     | undefined;
@@ -145,6 +146,11 @@ export function ComposerDock(props: ComposerDockProps) {
       props.currentPermissionModeId,
     ),
   );
+
+  createEffect(() => {
+    const g = gateState();
+    props.onEffortChange?.(g.showEffortSelector ? g.effectiveEffort : null);
+  });
 
   const eligibleAtFiles = createMemo(() =>
     filterEligibleAtFiles(props.workspaceFiles, atMentionQuery()),

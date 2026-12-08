@@ -93,6 +93,7 @@
   --rose-border: rgba(244, 63, 94, 0.38);
   --on-amber: #111827;
   --on-cyan: #0e1116;
+  --on-rose: #ffffff;
 
   /* 兼容既有状态语义变量 */
   --status-ok: #34d399;
@@ -177,6 +178,7 @@
   --rose-border: rgba(251, 113, 133, 0.42);
   --on-amber: #0f172a;
   --on-cyan: #0e1116;
+  --on-rose: #ffffff;
 
   --status-ok: #34d399;
   --status-ok-bg: #112a27;
@@ -258,6 +260,7 @@
   --rose-border: rgba(225, 29, 72, 0.34);
   --on-amber: #ffffff;
   --on-cyan: #ffffff;
+  --on-rose: #ffffff;
 
   --status-ok: #128a4e;
   --status-ok-bg: #edf8f1;

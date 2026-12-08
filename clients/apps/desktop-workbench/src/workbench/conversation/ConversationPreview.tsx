@@ -82,7 +82,7 @@ function injectPreviewEnhancementDeltas(
     }),
   );
 
-  // 2. 可重新编辑的常规用户消息 + 带 CRLF、多语言词法高亮、危险链接与流式未闭合围栏的助手回复 + 同轮 TurnUsage
+  // 2. 可重新编辑的常规用户消息（携带结构化 @path:Lstart-Lend 芯片）+ 带 CRLF、多语言词法高亮、危险链接与流式未闭合围栏的助手回复 + 同轮 TurnUsage
   store.mergeStreamDelta(
     nodeId,
     makeStreamDeltaFrame(sessionId, gen, ++seq, 24, {
@@ -90,7 +90,8 @@ function injectPreviewEnhancementDeltas(
       kind: "user_prompt",
       turnIndex: 2,
       isComplete: true,
-      textDelta: "请输出流式代码示例、校验链接安全并提供补丁审批",
+      textDelta:
+        "[引用工作区文件: @src/app.ts:L12-L21]\n\n请输出流式代码示例、校验链接安全并提供补丁审批",
       subagentSessionId: null,
     }),
   );
@@ -627,6 +628,9 @@ export function ConversationPreview() {
               setLastActionNote(`已打开 RawInspector：${item.itemKey}`);
             }}
             onOpenFileDiff={handleOpenFileDiff}
+            onOpenFileRef={(refSpec) =>
+              setLastActionNote(`已点击文件引用芯片：${refSpec}`)
+            }
             onForkWorktree={handleForkWorktree}
             onForkFromItem={handleForkFromItem}
             onRevertMessage={handleRevertMessage}
@@ -635,6 +639,9 @@ export function ConversationPreview() {
             }
             onCopyMessage={(item) =>
               setLastActionNote(`已复制消息：${item.itemKey}`)
+            }
+            onCopyText={(text) =>
+              setLastActionNote(`已复制路径：${text}`)
             }
           />
           <Show when={!activeTimeline()}>

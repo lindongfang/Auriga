@@ -146,13 +146,148 @@ describe("WP3 对话画布纯模型：提醒条聚合、折叠态预拉取与冷
     expect(summary.elicitationCount).toBe(1);
     expect(summary.approvalCount).toBe(2);
     expect(summary.totalCount).toBe(3);
+    expect(summary.tone).toBe("rose");
     expect(summary.items[0]?.kind).toBe("elicitation");
     expect(summary.items[0]?.id).toBe("el-1");
     expect(summary.items[1]?.id).toBe("ap-main");
     expect(summary.items[1]?.highRisk).toBe(true);
     expect(summary.items[2]?.id).toBe("ap-grand");
+    expect(summary.items[2]?.highRisk).toBe(false);
     expect(summary.items[2]?.ancestryPath).toEqual(["sub-1", "sub-nested-2"]);
     expect(summary.items[2]?.sourceLabel).toBe("孙子代理");
+  });
+
+  it("PendingAttentionSummary.tone 正确区分纯待提问 cyan、常规审批 amber 与高危审批 rose", () => {
+    const baseTimeline: Omit<SessionTimelineState, "mainItems"> = {
+      nodeId: "local",
+      sessionId: "sess-tone",
+      generation: { epoch: 1, uuid: "g-tone" },
+      lastEventSeq: 10,
+      hasWriteGap: false,
+      mainNextCursorTurn: null,
+      subagentIndex: [],
+      subagentTimelines: {},
+    };
+
+    const cyanSummary = buildPendingAttentionSummary({
+      ...baseTimeline,
+      mainItems: [
+        makeItem({
+          itemKey: "el-only",
+          kind: "elicitation_card",
+          elicitationCard: {
+            elicitationId: "el-only",
+            status: "pending",
+            allowCustomInput: false,
+            subagentSessionId: null,
+            submittedAnswer: null,
+            questions: [
+              {
+                id: "q1",
+                shortStem: "确认分支",
+                prompt: "选择目标分支",
+                multiSelect: false,
+                options: [],
+              },
+            ],
+          },
+        }),
+      ],
+    });
+    expect(cyanSummary.tone).toBe("cyan");
+
+    const amberSummary = buildPendingAttentionSummary({
+      ...baseTimeline,
+      mainItems: [
+        makeItem({
+          itemKey: "ap-patch",
+          kind: "approval_card",
+          text: "请求应用常规补丁",
+          approvalCard: {
+            approvalId: "ap-patch",
+            toolCallId: "tc-patch",
+            toolName: "apply_patch: src/policy.ts",
+            status: "pending",
+            selectedOptionId: null,
+            options: [
+              {
+                optionId: "allow_once",
+                optionIdRawJson: '"allow_once"',
+                label: "允许一次",
+                kind: "allow_once",
+                rawJson: "{}",
+              },
+            ],
+            subagentSessionId: null,
+          },
+        }),
+        makeItem({
+          itemKey: "ap-write",
+          kind: "approval_card",
+          approvalCard: {
+            approvalId: "ap-write",
+            toolCallId: "tc-write",
+            toolName: "write_temp_file",
+            status: "pending",
+            selectedOptionId: null,
+            options: [],
+            subagentSessionId: null,
+          },
+        }),
+      ],
+    });
+    expect(amberSummary.tone).toBe("amber");
+    expect(amberSummary.items.every((it) => !it.highRisk)).toBe(true);
+
+    const roseDeleteSummary = buildPendingAttentionSummary({
+      ...baseTimeline,
+      mainItems: [
+        makeItem({
+          itemKey: "ap-del",
+          kind: "approval_card",
+          approvalCard: {
+            approvalId: "ap-del",
+            toolCallId: "tc-del",
+            toolName: "delete_file: old.ts",
+            status: "pending",
+            selectedOptionId: null,
+            options: [],
+            subagentSessionId: null,
+          },
+        }),
+      ],
+    });
+    expect(roseDeleteSummary.tone).toBe("rose");
+    expect(roseDeleteSummary.items[0]?.highRisk).toBe(true);
+
+    const roseDangerOptSummary = buildPendingAttentionSummary({
+      ...baseTimeline,
+      mainItems: [
+        makeItem({
+          itemKey: "ap-opt",
+          kind: "approval_card",
+          approvalCard: {
+            approvalId: "ap-opt",
+            toolCallId: "tc-opt",
+            toolName: "workspace_tool",
+            status: "pending",
+            selectedOptionId: null,
+            options: [
+              {
+                optionId: "full_access",
+                optionIdRawJson: '"full_access"',
+                label: "完全访问",
+                kind: "danger",
+                rawJson: "{}",
+              },
+            ],
+            subagentSessionId: null,
+          },
+        }),
+      ],
+    });
+    expect(roseDangerOptSummary.tone).toBe("rose");
+    expect(roseDangerOptSummary.items[0]?.highRisk).toBe(true);
   });
 
   it("收集折叠态尚未加载的子/孙代理并过滤已加载与进行中标识", () => {

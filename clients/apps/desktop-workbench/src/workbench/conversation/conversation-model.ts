@@ -8,12 +8,16 @@
 
 import {
   collectSessionTreePendingGates,
+  type ApprovalCardPayload,
   type ProjectedTimelineItem,
   type SessionSummary,
   type SessionTimelineState,
   type SubagentIndexEntry,
 } from "@auriga/contract-client";
 import { summarizeFileDiffTotals } from "../../components/timeline/TurnFileChangesCard.js";
+
+/** 顶部唯一聚合提醒条语义色阶。 */
+export type PendingAttentionTone = "cyan" | "amber" | "rose";
 
 /** 对话区顶部唯一聚合提醒条中的单条待处理门禁项。 */
 export interface PendingAttentionItem {
@@ -32,11 +36,83 @@ export interface PendingAttentionSummary {
   readonly elicitationCount: number;
   readonly approvalCount: number;
   readonly totalCount: number;
+  readonly tone: PendingAttentionTone;
   readonly items: readonly PendingAttentionItem[];
 }
 
-const HIGH_RISK_TOOL_RE =
-  /(?:write|edit|patch|delete|remove|rm|exec|bash|shell|apply|terminal|command|run)/i;
+/** 空会话就绪引导卡快捷开场指令定义。 */
+export interface WorkspaceQuickStarter {
+  readonly label: string;
+  readonly prompt: string;
+}
+
+/** 默认工作区就绪快捷开场指令列表。 */
+export const WORKSPACE_QUICK_STARTERS: readonly WorkspaceQuickStarter[] = [
+  {
+    label: "分析当前分支并补齐测试",
+    prompt: "分析当前分支改动并补充回归测试套件",
+  },
+  {
+    label: "排查构建与类型隐患",
+    prompt: "检查工作区类型定义与构建脚本隐患",
+  },
+  {
+    label: "梳理模块职责与待办清单",
+    prompt: "梳理当前工作区核心模块结构与潜在边界风险",
+  },
+];
+
+const DESTRUCTIVE_OR_PRIVILEGED_RE =
+  /(?:\b(?:rm|rmdir|unlink|delete|remove|destroy|purge|drop|truncate|format|sudo|chmod|chown|kill|pkill|shutdown|reboot)\b|delete[_-]?file|remove[_-]?file|rm\s+-rf|git\s+(?:reset\s+--hard|push\s+(?:-f|--force)|clean\s+-f)|danger|full[_-]?access|bypass)/i;
+
+const SHELL_COMMAND_TOOL_RE =
+  /(?:^|[:/\s])(?:run_command|exec_command|shell_exec|run_shell|bash|sh|zsh|powershell|pwsh|cmd|terminal)(?:$|\b|:)/i;
+
+const DANGEROUS_OPTION_RE = /(?:danger|full[_-]?access|bypass|allow_all_always)/i;
+
+/**
+ * 判定待决审批是否属于真正高危（删除/破坏/提权、Shell 命令执行或危险权限项）。
+ * 常规写/改/补丁或只读工具归入常规琥珀审批，避免泛化染红。
+ */
+export function isHighRiskApproval(
+  card: ApprovalCardPayload,
+  itemText?: string | null,
+): boolean {
+  const toolName = card.toolName ?? "";
+  if (
+    DESTRUCTIVE_OR_PRIVILEGED_RE.test(toolName) ||
+    (itemText ? DESTRUCTIVE_OR_PRIVILEGED_RE.test(itemText) : false)
+  ) {
+    return true;
+  }
+  if (SHELL_COMMAND_TOOL_RE.test(toolName)) {
+    return true;
+  }
+  for (const opt of card.options) {
+    if (
+      (opt.kind && DANGEROUS_OPTION_RE.test(opt.kind)) ||
+      DANGEROUS_OPTION_RE.test(opt.optionId)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findTimelineItemText(
+  timeline: SessionTimelineState,
+  itemKey: string,
+  subagentSessionId: string | null,
+): string | null {
+  if (!subagentSessionId) {
+    return timeline.mainItems.find((it) => it.itemKey === itemKey)?.text ?? null;
+  }
+  return (
+    timeline.subagentTimelines[subagentSessionId]?.items.find(
+      (it) => it.itemKey === itemKey,
+    )?.text ?? null
+  );
+}
 
 function resolveSubagentTitle(
   subagentId: string | null,
@@ -84,6 +160,7 @@ export function buildPendingAttentionSummary(
       elicitationCount: 0,
       approvalCount: 0,
       totalCount: 0,
+      tone: "amber",
       items: [],
     };
   }
@@ -123,6 +200,11 @@ export function buildPendingAttentionSummary(
       indexList,
       timeline,
     );
+    const itemText = findTimelineItemText(
+      timeline,
+      ap.itemKey,
+      ap.subagentSessionId,
+    );
     items.push({
       kind: "approval",
       id: ap.approvalId,
@@ -131,14 +213,22 @@ export function buildPendingAttentionSummary(
       ancestryPath: ap.ancestryPath,
       label: `待审批工具：${ap.approvalCard.toolName}`,
       sourceLabel,
-      highRisk: HIGH_RISK_TOOL_RE.test(ap.approvalCard.toolName),
+      highRisk: isHighRiskApproval(ap.approvalCard, itemText),
     });
   }
+
+  const anyHighRisk = items.some((item) => item.highRisk);
+  const tone: PendingAttentionTone = anyHighRisk
+    ? "rose"
+    : gates.pendingApprovals.length === 0 && gates.pendingElicitations.length > 0
+      ? "cyan"
+      : "amber";
 
   return {
     elicitationCount: gates.pendingElicitations.length,
     approvalCount: gates.pendingApprovals.length,
     totalCount: items.length,
+    tone,
     items,
   };
 }

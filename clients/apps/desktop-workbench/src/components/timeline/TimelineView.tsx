@@ -73,6 +73,7 @@ export interface TimelineViewProps {
     | undefined;
   readonly onCopyCode?: ((code: string) => void) | undefined;
   readonly onCopyMessage?: ((item: ProjectedTimelineItem) => void) | undefined;
+  readonly onOpenFileRef?: ((refSpec: string) => void) | undefined;
 }
 
 function renderTimelineItem(
@@ -109,6 +110,7 @@ function renderTimelineItem(
           onForkFromItem={props.onForkFromItem}
           onRevertMessage={props.onRevertMessage}
           onInspectRaw={props.onInspectRaw}
+          onOpenFileRef={props.onOpenFileRef}
         />
       );
     case "reasoning_block":

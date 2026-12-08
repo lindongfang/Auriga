@@ -228,6 +228,7 @@ export function DesktopWorkbenchApp() {
   const [codeModalViewMode, setCodeModalViewMode] = createSignal<CodeReviewViewMode>("source");
   const [codeModalSnapshot, setCodeModalSnapshot] =
     createSignal<CodeReviewSnapshotBundle | null>(null);
+  const [activeComposerEffort, setActiveComposerEffort] = createSignal<string | null>(null);
   const [subagentModalOpen, setSubagentModalOpen] = createSignal(false);
   const [activeSubagentId, setActiveSubagentId] = createSignal<string | null>(null);
   const [subagentModalFocusItemKey, setSubagentModalFocusItemKey] =
@@ -1714,14 +1715,33 @@ export function DesktopWorkbenchApp() {
     const t = activeTransport();
     const sid = store.state.selectedSessionId;
     const nid = store.state.nodeId;
-    if (!t || !sid || !nid || !canWrite()) return;
-    await t.sendCommand(nextRequestId(), "session_revert", {
+    const trimmed = nextText.trim();
+    if (!t || !sid || !nid || !canWrite() || !trimmed) return;
+    const revertRes = await t.sendCommand(nextRequestId(), "session_revert", {
       sessionId: sid,
       beforeTurnIndex: item.turnIndex,
     });
-    store.setDraftText(nextText, makeSessionKey(nid, sid));
+    if (!mounted || store.state.selectedSessionId !== sid || store.state.nodeId !== nid) {
+      return;
+    }
+    store.resetGeneration(nid, sid, revertRes.generation);
     await loadSessionFirstScreenAndSubscribe(sid, nid);
-    composerFocusHandle?.focusUser();
+    if (!mounted || store.state.selectedSessionId !== sid || store.state.nodeId !== nid) {
+      return;
+    }
+    try {
+      await t.sendCommand(nextRequestId(), "session_prompt", {
+        sessionId: sid,
+        text: trimmed,
+        attachmentBlobIds: [],
+        effort: activeComposerEffort(),
+      });
+    } catch (err) {
+      store.setDraftText(trimmed, makeSessionKey(nid, sid));
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      composerFocusHandle?.focusUser();
+      throw err;
+    }
   };
 
   const handleUploadAttachment = async (file: File): Promise<PendingAttachmentChip> => {
@@ -2457,6 +2477,7 @@ export function DesktopWorkbenchApp() {
                 timeline={activeTimeline()}
                 subagentIndex={activeTimeline()?.subagentIndex}
                 canInteract={canWrite()}
+                canUnarchive={canWrite()}
                 displayMode={displayMode()}
                 loadingOlder={loadingOlder()}
                 supportsFork={activeCapabilities().supportsFork}
@@ -2470,6 +2491,7 @@ export function DesktopWorkbenchApp() {
                 loadBlobRange={loadBlobRange}
                 onInspectRaw={(item) => setInspectedItem(item)}
                 onOpenFileDiff={(entry, payload) => void openSnapshotCodeModal(entry, payload, null)}
+                onOpenFileRef={(refSpec) => openLiveCodeModal(refSpec, "source", null)}
                 onOpenSubagentModal={handleOpenSubagentModal}
                 onForkWorktree={() => {
                   const sess = selectedSummary();
@@ -2486,6 +2508,15 @@ export function DesktopWorkbenchApp() {
                 onRevertMessage={handleRevertMessage}
                 onCopyCode={(code) => copyTextToClipboard(code)}
                 onCopyMessage={(item) => copyTextToClipboard(item.text)}
+                onCopyText={(text) => copyTextToClipboard(text)}
+                onUnarchiveSession={handleUnarchiveSelectedSession}
+                onQuickStarter={(prompt) =>
+                  void handleSendPrompt({
+                    text: prompt,
+                    attachmentBlobIds: [],
+                    effort: activeComposerEffort(),
+                  })
+                }
               />
             }
           >
@@ -2636,6 +2667,7 @@ export function DesktopWorkbenchApp() {
                 }
               }}
               onOpenHarnessSettings={() => openSettingsAt("harnesses")}
+              onEffortChange={(effort) => setActiveComposerEffort(effort)}
               onRegisterFocusHandle={(handle) => {
                 composerFocusHandle = handle;
               }}

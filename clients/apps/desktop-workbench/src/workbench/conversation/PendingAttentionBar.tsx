@@ -59,26 +59,38 @@ export function PendingAttentionBar(props: PendingAttentionBarProps) {
 
   return (
     <Show when={focusedItem()}>
-      {(item) => (
-        <div
-          class={
-            item().highRisk
-              ? "conv-attention-bar conv-attention-high"
-              : "conv-attention-bar"
+      {(item) => {
+        const tone = () => props.summary.tone;
+        const barClass = () => {
+          if (tone() === "rose") {
+            return "conv-attention-bar conv-attention-high";
           }
-          role="region"
-          aria-label="待介入事项提醒"
-          data-testid="pending-attention-bar"
-        >
-          <div class="conv-attention-left">
-            <Icon
-              name={
-                item().kind === "elicitation"
-                  ? "message-circle-question"
-                  : "shield-alert"
-              }
-              size={15}
-            />
+          if (tone() === "cyan") {
+            return "conv-attention-bar conv-attention-cyan";
+          }
+          return "conv-attention-bar conv-attention-amber";
+        };
+        const iconName = () => {
+          if (tone() === "rose") {
+            return "flame";
+          }
+          if (tone() === "cyan") {
+            return "message-circle-question";
+          }
+          return "shield-alert";
+        };
+        return (
+          <div
+            class={barClass()}
+            data-tone={tone()}
+            role="region"
+            aria-label="待介入事项提醒"
+            data-testid="pending-attention-bar"
+          >
+            <div class="conv-attention-left">
+              <span class="conv-attention-icon">
+                <Icon name={iconName()} size={15} />
+              </span>
             <span
               class="conv-attention-count tl-tabular"
               data-testid="pending-attention-count"
@@ -136,7 +148,8 @@ export function PendingAttentionBar(props: PendingAttentionBarProps) {
             </button>
           </div>
         </div>
-      )}
+        );
+      }}
     </Show>
   );
 }
