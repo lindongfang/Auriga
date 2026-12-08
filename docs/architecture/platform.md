@@ -12,7 +12,7 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 | **节点与设备密钥保管** | DPAPI（当前用户范围，`CRYPTPROTECT_UI_FORBIDDEN`，严禁 `CRYPTPROTECT_LOCAL_MACHINE`；优先 TPM / CNG 不可导出密钥） | Keychain（优先 Secure Enclave 不可导出密钥） | Secret Service（无桌面密钥环环境**默认拒绝启动**；仅显式指定权限为 `0600` 且属主为当前用户的密钥文件时降级放行，并在节点状态与界面明确标记降级保护） |
 | **本机 Owner 通道与短路径约束** | Named Pipe + 当前用户 SID 精确校验 + `GetNamedPipeClientProcessId` 对端进程核验 + `PeekNamedPipe` 非阻塞超时探测与唤醒停机 | 用户专属 `0700` 短临时目录 Unix Domain Socket（规避 `sun_path` **104 字节**内核上限，锁文件记录实际地址）+ `LOCAL_PEERCRED` / `getpeereid` 与 `LOCAL_PEERPID` 核验 + `poll` 中断受理（消除 `O_NONBLOCK` 继承） | `$XDG_RUNTIME_DIR/auriga/` 短路径 Unix Domain Socket（规避 108 字节上限）+ `SO_PEERCRED`（uid + pid）核验 + `poll` 中断受理 |
 | **数据目录独占锁** | 操作系统文件独占锁（`LockFileEx`） | `flock` 文件独占锁 | `flock` 文件独占锁 |
-| **受管子进程回收** | `CREATE_SUSPENDED` 绑定 `KILL_ON_JOB_CLOSE` 作业对象（兼作 `IsProcessInJob` 进程树身份核对） | 标准 Unix 独立进程组（`process_group(0)` + 组长未 `wait` 前 `-pgid` `SIGTERM` → `SIGKILL` + `stdin` EOF） | 标准 Unix 独立进程组（同 macOS，额外挂载 `PR_SET_PDEATHSIG(SIGTERM)` 防宿主强杀孤儿化） |
+| **受管子进程回收** | `CREATE_SUSPENDED \| CREATE_NO_WINDOW`（无控制台窗口）绑定 `KILL_ON_JOB_CLOSE` 作业对象（兼作 `IsProcessInJob` 进程树身份核对） | 标准 Unix 独立进程组（`process_group(0)` + 组长未 `wait` 前 `-pgid` `SIGTERM` → `SIGKILL` + `stdin` EOF） | 标准 Unix 独立进程组（同 macOS，额外挂载 `PR_SET_PDEATHSIG(SIGTERM)` 防宿主强杀孤儿化） |
 | **本地网络与路由变动只读监听（`net_watch`）** | `NotifyIpInterfaceChange` + `NotifyRouteChange2`（退出严格先 `CancelMibChangeNotify2` 再停防抖线程与释放上下文，半初始化失败即撤销） | `PF_ROUTE` 原始监控套接字 + `pipe` + `fcntl(FD_CLOEXEC / O_NONBLOCK)` + `poll` | `AF_NETLINK` (`RTMGRP_LINK \| RTMGRP_IPV4_IFADDR \| ...`) + `pipe2` + `poll` |
 
 - 拉起受管 Harness 子进程时严禁经过 Shell 字符串拼接，采用可执行文件绝对路径与显式 `stdio` 句柄白名单直接拉起，并清除指向本机 Owner 通道的环境变量（见 [ADR-0005](decisions.md)）。
@@ -25,7 +25,7 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 
 1. **无头守护进程与首选本地宿主形态（`auri daemon`）**：启动第一步对 `host.lock` 执行非阻塞 `try_lock_exclusive()`；抢锁成功说明无存活宿主（可安全清理残留短路径 UDS 文件），暴露本机 Owner 通道。该形态既支撑无图形界面服务器部署（会话交互由已配对远程客户端完成，本机 CLI 只做管理与应急，见 [ADR-0004](decisions.md)），也是桌面端自动拉起并附着的首选本地宿主形态，使桌面界面升级、刷新或退出均不中断后台运行中的 `Run` 与受管子进程。
 2. **本机通道附着模式（`AttachedOwnerPipe`）**：桌面端检测或拉起本地守护进程后，在有界指数退避窗口（总计 `500ms~1s`，规避守护进程刚抢到锁尚未完成 Socket `listen` 的冷启动竞态）连接本机 Owner 通道，核验对端身份、桌面程序身份与首帧 `Hello` 协议版本后以 `LocalOwner` 范围附着接入（保留 `InProcessHost` 进程内宿主作为特定平台核验受限时的备选回退）。`auriga-blob` 旁路读取不与控制流混用同一条管道连接，优先由同用户桌面壳凭只读定位元数据直接按 `Range` 只读打开宿主本地 `blobs/` 文件（Windows 启用 `FILE_SHARE_READ | FILE_SHARE_DELETE`）或走专用短连接旁路，根除大载荷队头阻塞。若附着期间后台宿主意外退出，桌面端明确提示原宿主已终止并由用户确认是否重新拉起；若内核锁确认被占且退避重试后通道仍不可达，则明确报错退出，不自动删除锁文件。
-3. **纯远程客户端模式与桌面多节点探活**：只用于连接远程节点的电脑支持首次引导或 `--mode remote-only` 启动，跳过本地宿主拉起与 `host.lock` 抢锁：不创建本地 `control.db` / `transcript.db` / `blobs/`，不暴露本机 Owner 通道，也不拉起 Harness，只经 Rust 侧 `RemoteNodePool` 在内存流式连接已配对多节点（零本地会话落库）；用户可随时在界面中热激活 `OptionalLocalClientSlot` 开启本机节点并自动拦截踢出同 `nodeId` 远程回环。`RemoteNodePool` 联动 `auriga-platform::net_watch`（受限容器初始化失败自动记脱敏告警降级不阻断主程）、墙钟跳变检查（含时间回拨守卫）、IPC 主动探活与常规心跳四路单飞触发 `2s` Ping 识别半开死连接（详见 [ADR-0010](decisions.md)、[ADR-0017](decisions.md)、[ADR-0022](decisions.md)）。
+3. **桌面多节点连接池与探活**：`auri-desktop` 始终直启并附着本机宿主（详见 [ADR-0027](decisions.md) 取代原纯远程与首次模式引导），同时经 Rust 侧 `RemoteNodePool` 在内存流式连接已配对远程节点（零本地远程会话落库），并自动拦截踢出同 `nodeId` 自连回环。`RemoteNodePool` 联动 `auriga-platform::net_watch`（受限容器初始化失败自动记脱敏告警降级不阻断主程）、墙钟跳变检查（含时间回拨守卫）、IPC 主动探活与常规心跳四路单飞触发 `2s` Ping 识别半开死连接（详见 [ADR-0017](decisions.md)、[ADR-0022](decisions.md)、[ADR-0027](decisions.md)）。
 
 ## 3. 异步运行时、任务所有权与确定性停机
 

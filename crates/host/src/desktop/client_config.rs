@@ -1,17 +1,17 @@
-//! 桌面客户端独立配置文件（`<data_dir>/desktop_client.json`）与启动模式判定状态机。
+//! 桌面客户端独立配置文件（`<data_dir>/desktop_client.json`）。
 //!
 //! # 安全与隔离红线
-//! - 与宿主 `control.db` / `transcript.db` / `host.lock` 完全正交，纯远程模式下绝不抢占目录锁或创建本机数据库/Blob 目录；
-//! - `desktop_client.json` 物理仅保存非敏感元数据（`startupMode` 与已配对节点 `nodeId`、`label`、`url`、`spkiSha256`、`addedAtMs`），
+//! - 与宿主 `control.db` / `transcript.db` / `host.lock` 正交持久化已配对远程节点非敏感元数据；
+//! - `desktop_client.json` 物理仅保存非敏感元数据（已配对节点 `nodeId`、`label`、`url`、`spkiSha256`、`addedAtMs`），
 //!   严禁写入设备私钥、`auriga-pair:v1:`、`pairingToken`、`pollToken` 或 ES256 JWS；
-//! - CLI `--mode local-host | remote-only` 仅覆盖当前进程运行时模式，绝不擅自覆写持久化偏好。
+//! - 向后兼容：加载旧版包含遗留 `startupMode` 字段的 `desktop_client.json` 时静默忽略该未知字段并完整保留 `remoteNodes`，
+//!   下次原子写回时不再输出 `startupMode`。
 
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use auriga_platform::HostPaths;
 use serde::{Deserialize, Serialize};
 
 static CLIENT_CFG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -21,84 +21,6 @@ pub const DESKTOP_CLIENT_CONFIG_FILE: &str = "desktop_client.json";
 
 /// 当前配置文件结构版本号。
 pub const DESKTOP_CLIENT_CONFIG_SCHEMA_VERSION: u32 = 1;
-
-/// 桌面端运行期与启动前引导模式枚举（对外序列化为 `snake_case`）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DesktopStartupMode {
-    /// 全新首次启动待用户二选一引导。
-    PendingModeChoice,
-    /// 纯远程客户端模式（零本机库/锁/进程）。
-    RemoteOnly,
-    /// 本机宿主 + 远程多节点模式。
-    LocalHost,
-}
-
-impl DesktopStartupMode {
-    /// 返回规范字符串标识。
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PendingModeChoice => "pending_mode_choice",
-            Self::RemoteOnly => "remote_only",
-            Self::LocalHost => "local_host",
-        }
-    }
-}
-
-/// 持久化到 `desktop_client.json` 的显式模式偏好（不含 `PendingModeChoice`）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PersistedStartupMode {
-    /// 纯远程客户端模式。
-    RemoteOnly,
-    /// 本机 + 远程模式。
-    LocalHost,
-}
-
-impl From<PersistedStartupMode> for DesktopStartupMode {
-    fn from(value: PersistedStartupMode) -> Self {
-        match value {
-            PersistedStartupMode::RemoteOnly => Self::RemoteOnly,
-            PersistedStartupMode::LocalHost => Self::LocalHost,
-        }
-    }
-}
-
-/// CLI `--mode` 覆写选项（仅当前进程有效，不覆写磁盘偏好）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CliStartupModeOverride {
-    /// `--mode local-host`
-    LocalHost,
-    /// `--mode remote-only`
-    RemoteOnly,
-}
-
-impl CliStartupModeOverride {
-    /// 解析 `--mode` 命令行参数值（仅接受 `local-host` 与 `remote-only`）。
-    ///
-    /// # Errors
-    ///
-    /// 传入未知模式名时返回可读错误，由 CLI 入口映射为退出码 `2`。
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim() {
-            "local-host" => Ok(Self::LocalHost),
-            "remote-only" => Ok(Self::RemoteOnly),
-            other => Err(format!(
-                "无效的 --mode 参数 `{other}`（仅支持 local-host 或 remote-only）"
-            )),
-        }
-    }
-}
-
-impl From<CliStartupModeOverride> for DesktopStartupMode {
-    fn from(value: CliStartupModeOverride) -> Self {
-        match value {
-            CliStartupModeOverride::LocalHost => Self::LocalHost,
-            CliStartupModeOverride::RemoteOnly => Self::RemoteOnly,
-        }
-    }
-}
 
 /// 持久化保存的远程节点非敏感元数据。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -183,14 +105,13 @@ pub struct RemoteNodeSnapshot {
 }
 
 /// `<data_dir>/desktop_client.json` 持久化结构。
+///
+/// 不设置 `deny_unknown_fields`，以便加载旧版包含 `startupMode` 字段的配置时静默忽略。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopClientConfig {
     /// 配置结构版本号（当前固定为 `1`）。
     pub schema_version: u32,
-    /// 已选择的启动模式（`None` 表示尚未持久化偏好）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub startup_mode: Option<PersistedStartupMode>,
     /// 已保存的远程节点清单（绝对不含任何私钥、配对码、轮询令牌或 JWS）。
     #[serde(default)]
     pub remote_nodes: Vec<SavedRemoteNode>,
@@ -200,7 +121,6 @@ impl Default for DesktopClientConfig {
     fn default() -> Self {
         Self {
             schema_version: DESKTOP_CLIENT_CONFIG_SCHEMA_VERSION,
-            startup_mode: None,
             remote_nodes: Vec::new(),
         }
     }
@@ -210,31 +130,6 @@ impl Default for DesktopClientConfig {
 #[must_use]
 pub fn desktop_client_config_path(data_dir: &Path) -> PathBuf {
     data_dir.join(DESKTOP_CLIENT_CONFIG_FILE)
-}
-
-/// 为纯远程/待选模式准备最小无副作用目录（仅 `data_dir`、`log_dir` 与 `webview-profile/`），
-/// 严禁创建 `blobs/` 或触碰 `control.db` / `transcript.db` / `host.lock`。
-///
-/// # Errors
-///
-/// 创建目录失败时返回可读错误说明。
-pub fn prepare_desktop_client_dirs(paths: &HostPaths) -> Result<(), String> {
-    fs::create_dir_all(&paths.data_dir).map_err(|err| {
-        format!(
-            "创建桌面数据目录失败（{}）：{err}",
-            paths.data_dir.display()
-        )
-    })?;
-    fs::create_dir_all(&paths.log_dir)
-        .map_err(|err| format!("创建桌面日志目录失败（{}）：{err}", paths.log_dir.display()))?;
-    let profile_dir = paths.data_dir.join("webview-profile");
-    fs::create_dir_all(&profile_dir).map_err(|err| {
-        format!(
-            "创建桌面 WebView 配置目录失败（{}）：{err}",
-            profile_dir.display()
-        )
-    })?;
-    Ok(())
 }
 
 /// 读取 `<data_dir>/desktop_client.json`（不存在时返回默认空配置而不写盘）。
@@ -322,30 +217,6 @@ pub fn save_desktop_client_config_atomic(
     Ok(())
 }
 
-/// 按规则解析桌面冷启动模式：
-/// 1. 显式 CLI `--mode`（仅当前进程生效，绝不覆写磁盘配置）；
-/// 2. `desktop_client.json` 中已持久化的 `startupMode`；
-/// 3. 已存在历史 `control.db` 或无交互 `--smoke-exit-after-ready` 冒烟 → `LocalHost`；
-/// 4. 全新空目录交互式冷启动 → `PendingModeChoice`。
-#[must_use]
-pub fn resolve_initial_startup_mode(
-    cli_override: Option<CliStartupModeOverride>,
-    config: &DesktopClientConfig,
-    control_db_exists: bool,
-    smoke_exit_after_ready: bool,
-) -> DesktopStartupMode {
-    if let Some(cli_mode) = cli_override {
-        return cli_mode.into();
-    }
-    if let Some(persisted) = config.startup_mode {
-        return persisted.into();
-    }
-    if control_db_exists || smoke_exit_after_ready {
-        return DesktopStartupMode::LocalHost;
-    }
-    DesktopStartupMode::PendingModeChoice
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,52 +233,47 @@ mod tests {
     }
 
     #[test]
-    fn startup_mode_resolution_respects_priority_and_never_overwrites_persisted_pref() {
-        let empty = DesktopClientConfig::default();
-        assert_eq!(
-            resolve_initial_startup_mode(None, &empty, false, false),
-            DesktopStartupMode::PendingModeChoice
-        );
-        assert_eq!(
-            resolve_initial_startup_mode(None, &empty, true, false),
-            DesktopStartupMode::LocalHost
-        );
-        assert_eq!(
-            resolve_initial_startup_mode(None, &empty, false, true),
-            DesktopStartupMode::LocalHost
-        );
+    fn legacy_startup_mode_field_is_silently_ignored_preserving_remote_nodes_and_cleaned_on_save() {
+        for legacy_mode in ["remote_only", "local_host"] {
+            let dir = unique_tmp_dir(legacy_mode);
+            fs::create_dir_all(&dir).expect("mkdir");
+            let spki_upper = "ABCDEF01".repeat(8);
+            let legacy_json = serde_json::json!({
+                "schemaVersion": 1,
+                "startupMode": legacy_mode,
+                "remoteNodes": [
+                    {
+                        "nodeId": "node_remote_legacy",
+                        "label": "Workstation",
+                        "url": "https://100.64.0.12:9443",
+                        "spkiSha256": spki_upper,
+                        "addedAtMs": 1_700_000_000_000_i64
+                    }
+                ]
+            });
+            fs::write(
+                desktop_client_config_path(&dir),
+                serde_json::to_vec_pretty(&legacy_json).expect("serialize legacy"),
+            )
+            .expect("write legacy config");
 
-        let persisted_local = DesktopClientConfig {
-            startup_mode: Some(PersistedStartupMode::LocalHost),
-            ..DesktopClientConfig::default()
-        };
-        assert_eq!(
-            resolve_initial_startup_mode(
-                Some(CliStartupModeOverride::RemoteOnly),
-                &persisted_local,
-                true,
-                false
-            ),
-            DesktopStartupMode::RemoteOnly
-        );
+            let loaded = load_desktop_client_config(&dir).expect("load legacy config");
+            assert_eq!(loaded.schema_version, 1);
+            assert_eq!(loaded.remote_nodes.len(), 1);
+            assert_eq!(loaded.remote_nodes[0].node_id, "node_remote_legacy");
+            assert_eq!(loaded.remote_nodes[0].spki_sha256, "abcdef01".repeat(8));
 
-        let dir = unique_tmp_dir("priority");
-        save_desktop_client_config_atomic(&dir, &persisted_local).expect("save config");
-        let reloaded = load_desktop_client_config(&dir).expect("reload config");
-        assert_eq!(reloaded.startup_mode, Some(PersistedStartupMode::LocalHost));
-        let _ = fs::remove_dir_all(&dir);
-    }
+            save_desktop_client_config_atomic(&dir, &loaded).expect("resave config");
+            let rewritten = fs::read_to_string(desktop_client_config_path(&dir))
+                .expect("read rewritten config");
+            assert!(
+                !rewritten.contains("startupMode"),
+                "写回后的配置不应再包含 startupMode 字段：{rewritten}"
+            );
+            let reloaded = load_desktop_client_config(&dir).expect("reload config");
+            assert_eq!(reloaded, loaded);
 
-    #[test]
-    fn cli_mode_parser_rejects_unknown_values() {
-        assert_eq!(
-            CliStartupModeOverride::parse("local-host"),
-            Ok(CliStartupModeOverride::LocalHost)
-        );
-        assert_eq!(
-            CliStartupModeOverride::parse("remote-only"),
-            Ok(CliStartupModeOverride::RemoteOnly)
-        );
-        assert!(CliStartupModeOverride::parse("invalid").is_err());
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }

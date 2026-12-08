@@ -11,6 +11,9 @@ import { For, Show, createEffect, createSignal, untrack } from "solid-js";
 import type { HarnessRuntimeConfigItem } from "@auriga/contract-client";
 import { DriverIcon, Icon } from "../../components/ui/Icon.js";
 import {
+  resolveEffectivePermissionModeForHarness,
+  resolveHarnessesTabActivePermissionMode,
+  resolveHarnessesTabSubmittedPermissionMode,
   resolveOfficialHarnessInstallHint,
   validateCustomProgramPath,
   validateHarnessDefaultPermissionMode,
@@ -34,7 +37,7 @@ export function HarnessesTab(props: HarnessesTabProps) {
   );
   const [programDrafts, setProgramDrafts] = createSignal<Record<string, string>>({});
   const [programErrors, setProgramErrors] = createSignal<Record<string, string | null>>({});
-  const [permissionDrafts, setPermissionDrafts] = createSignal<Record<string, string | null>>({});
+  const [permissionDrafts, setPermissionDrafts] = createSignal<Record<string, string>>({});
   const [copiedCmdId, setCopiedCmdId] = createSignal<string | null>(null);
 
   createEffect(() => {
@@ -60,32 +63,28 @@ export function HarnessesTab(props: HarnessesTabProps) {
     }));
   };
 
-  const getDraftPermissionMode = (item: HarnessRuntimeConfigItem): string | null => {
-    const modes = item.capabilities.permissionModes;
-    if (modes.length === 0) {
-      return null;
-    }
+  const getActivePermissionMode = (item: HarnessRuntimeConfigItem): string | null => {
     const map = permissionDrafts();
-    if (Object.prototype.hasOwnProperty.call(map, item.harnessId)) {
-      const draft = map[item.harnessId] ?? null;
-      if (draft === null || modes.some((m) => m.id === draft)) {
-        return draft;
-      }
-    }
-    const persisted = item.defaultPermissionMode ?? null;
-    return persisted && modes.some((m) => m.id === persisted) ? persisted : null;
-  };
-
-  const setDraftPermissionMode = (harnessId: string, modeId: string | null) => {
-    setPermissionDrafts((prev) => ({ ...prev, [harnessId]: modeId }));
-  };
-
-  const resolveSafePersistedPermissionMode = (item: HarnessRuntimeConfigItem): string | null => {
-    const check = validateHarnessDefaultPermissionMode(
-      item.defaultPermissionMode ?? null,
-      item.capabilities,
+    const hasDraft = Object.prototype.hasOwnProperty.call(map, item.harnessId);
+    return resolveHarnessesTabActivePermissionMode(
+      item,
+      hasDraft,
+      hasDraft ? map[item.harnessId] : null,
     );
-    return check.ok ? check.defaultPermissionMode : null;
+  };
+
+  const getSubmittedPermissionMode = (item: HarnessRuntimeConfigItem): string | null => {
+    const map = permissionDrafts();
+    const hasDraft = Object.prototype.hasOwnProperty.call(map, item.harnessId);
+    return resolveHarnessesTabSubmittedPermissionMode(
+      item,
+      hasDraft,
+      hasDraft ? map[item.harnessId] : null,
+    );
+  };
+
+  const setDraftPermissionMode = (harnessId: string, modeId: string) => {
+    setPermissionDrafts((prev) => ({ ...prev, [harnessId]: modeId }));
   };
 
   const handleSaveProgram = async (item: HarnessRuntimeConfigItem) => {
@@ -96,7 +95,7 @@ export function HarnessesTab(props: HarnessesTabProps) {
       return;
     }
     const permCheck = validateHarnessDefaultPermissionMode(
-      getDraftPermissionMode(item),
+      getSubmittedPermissionMode(item),
       item.capabilities,
     );
     if (!permCheck.ok) {
@@ -133,12 +132,12 @@ export function HarnessesTab(props: HarnessesTabProps) {
     const check = validateCustomProgramPath(raw);
     const safeCustom = check.ok ? check.customProgram : item.customProgram ?? null;
     const draftPermCheck = validateHarnessDefaultPermissionMode(
-      getDraftPermissionMode(item),
+      getSubmittedPermissionMode(item),
       item.capabilities,
     );
     const safePerm = draftPermCheck.ok
       ? draftPermCheck.defaultPermissionMode
-      : resolveSafePersistedPermissionMode(item);
+      : resolveHarnessesTabSubmittedPermissionMode(item, false, null);
     await props.onUpdateHarnessConfig({
       harnessId: item.harnessId,
       enabled: !item.enabled,
@@ -173,16 +172,14 @@ export function HarnessesTab(props: HarnessesTabProps) {
           const isExpanded = () => expandedHarnessId() === item.harnessId;
           const pathErr = () => programErrors()[item.harnessId] ?? null;
           const permissionModes = () => item.capabilities.permissionModes;
-          const draftPerm = () => getDraftPermissionMode(item);
-          const persistedPermMode = () => {
-            const pid = item.defaultPermissionMode?.trim();
-            if (!pid) return null;
-            return permissionModes().find((m) => m.id === pid) ?? null;
-          };
-          const driverDefaultMode = () => {
-            const did = item.capabilities.defaultPermissionMode?.trim();
-            if (!did) return null;
-            return permissionModes().find((m) => m.id === did) ?? null;
+          const activePerm = () => getActivePermissionMode(item);
+          const effectivePermMode = () => {
+            const eid = resolveEffectivePermissionModeForHarness(
+              item.defaultPermissionMode,
+              item.capabilities,
+            );
+            if (!eid) return null;
+            return permissionModes().find((m) => m.id === eid) ?? null;
           };
 
           return (
@@ -202,7 +199,7 @@ export function HarnessesTab(props: HarnessesTabProps) {
                       >
                         <span class="aw-settings-badge" data-tone="ok">PATH 已就绪</span>
                       </Show>
-                      <Show when={persistedPermMode()}>
+                      <Show when={effectivePermMode()}>
                         {(mode) => (
                           <span
                             class="aw-settings-badge"
@@ -286,48 +283,32 @@ export function HarnessesTab(props: HarnessesTabProps) {
                       style={{ display: "flex", "flex-direction": "column", gap: "6px", "font-size": "12px" }}
                       data-testid={`harness-permission-section-${item.harnessId}`}
                     >
-                      <span>新建会话默认权限模式（按该驱动实际支持档位独立配置）</span>
+                      <span>新建会话默认权限模式（按该驱动原生支持档位独立配置）</span>
                       <div class="aw-settings-grid-2">
-                        <button
-                          type="button"
-                          class="aw-settings-choice-card"
-                          data-active={draftPerm() === null ? "true" : "false"}
-                          data-testid={`harness-permission-option-${item.harnessId}-default`}
-                          disabled={props.busy}
-                          onClick={() => setDraftPermissionMode(item.harnessId, null)}
-                        >
-                          <div class="aw-settings-row" style={{ width: "100%" }}>
-                            <strong>跟随驱动默认</strong>
-                            <span class="aw-mono-code aw-settings-desc">
-                              {driverDefaultMode()?.label ??
-                                item.capabilities.defaultPermissionMode ??
-                                "auto"}
-                            </span>
-                          </div>
-                          <span class="aw-settings-desc">
-                            未指定覆写，新建会话时自动采用该驱动自身默认权限档位
-                          </span>
-                        </button>
                         <For each={permissionModes()}>
                           {(mode) => (
                             <button
                               type="button"
                               class="aw-settings-choice-card"
-                              data-active={draftPerm() === mode.id ? "true" : "false"}
+                              data-active={activePerm() === mode.id ? "true" : "false"}
                               data-testid={`harness-permission-option-${item.harnessId}-${mode.id}`}
                               disabled={props.busy}
                               onClick={() => setDraftPermissionMode(item.harnessId, mode.id)}
                             >
                               <div class="aw-settings-row" style={{ width: "100%" }}>
                                 <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
-                                  <strong>{mode.label}</strong>
+                                  <strong class={mode.label === mode.id ? "aw-mono-code" : undefined}>
+                                    {mode.label}
+                                  </strong>
                                   <Show when={mode.dangerous}>
                                     <span class="aw-settings-badge" data-tone="warn">
                                       高危
                                     </span>
                                   </Show>
                                 </div>
-                                <span class="aw-mono-code aw-settings-desc">{mode.id}</span>
+                                <Show when={mode.label !== mode.id}>
+                                  <span class="aw-mono-code aw-settings-desc">{mode.id}</span>
+                                </Show>
                               </div>
                               <Show when={mode.description}>
                                 {(desc) => <span class="aw-settings-desc">{desc()}</span>}

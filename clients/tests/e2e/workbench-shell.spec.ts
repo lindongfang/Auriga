@@ -415,17 +415,9 @@ test.describe("F-01: 三主题设计令牌、三栏可拖拽壳层与 LIFO Escap
     await expect(page.getByTestId("close-guard-confirm-dialog")).toHaveCount(0);
     await expect(page.getByTestId("preview-close-guard-outcome")).toHaveText("confirmed");
 
-    // 5. StartupModeDialog（不可按 Escape 跳过，且阻断态期间屏蔽 Ctrl+K 触发命令面板）
-    await page.getByTestId("preview-open-startup-btn").click();
-    await expect(page.getByTestId("startup-mode-dialog")).toBeVisible();
-    await page.keyboard.press("Control+k");
-    await expect(page.getByTestId("preview-cmd-count")).toContainText("cmd=0");
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("startup-mode-dialog")).toBeVisible();
-    await page.getByTestId("startup-choose-remote-only-btn").click();
-    await expect(page.getByTestId("preview-startup-selected")).toHaveText("remote_only");
-
-    // 验证 CloseGuard 在 busy: true 时不可按 Escape 误关且屏蔽 Ctrl+K
+    // 5. 壳层默认无引导弹窗，且 CloseGuard 在 busy: true 时不可按 Escape 误关且屏蔽 Ctrl+K
+    await expect(page.getByTestId("startup-mode-dialog")).toHaveCount(0);
+    await expect(page.getByTestId("preview-open-startup-btn")).toHaveCount(0);
     await page.getByTestId("preview-open-close-guard-busy-btn").click();
     await expect(page.getByTestId("close-guard-confirm-dialog")).toBeVisible();
     await page.keyboard.press("Control+k");

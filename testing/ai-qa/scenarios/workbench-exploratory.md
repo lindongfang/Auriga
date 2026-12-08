@@ -41,7 +41,7 @@
 ### S2：左侧三级导航树、多节点驱动过滤与外部会话懒加载
 - **状态**：`[ ] 待探索` | **优先级**：`P0`
 - **瞄准模块**：`src/workbench/sidebar/`、`src/workbench/modals/NewSessionModal.tsx`、`src/workbench/sidebar/DirectoryExternalSessions.tsx`
-- **关联高风险变更**：`#350/#370`（多节点/纯远程 `HarnessCapabilities` 跨节点串用与禁用驱动过滤）、`F-03`
+- **关联高风险变更**：`#350/#370`（多节点 `HarnessCapabilities` 跨节点串用与禁用驱动过滤）、`F-03`
 - **探索操作**：
   1. 展开左侧「节点 → 工作目录 → 会话」三级树；在窄视口 `1024x700` 下打开侧栏过滤框输入关键字，先按一次 `Escape` 观察是清空/关闭过滤框还是误关外层抽屉。
   2. 分别从**本机节点**和**远程节点**点击「新建会话」弹窗，交替切换节点与 Harness（仅限 `codex`、`agy`、`pi`）：故意先选中一个本机可用但远程禁用的驱动，再切到远程节点。

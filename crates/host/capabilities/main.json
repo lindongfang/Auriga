@@ -12,8 +12,6 @@
     "allow-desktop-pick-directory",
     "allow-desktop-confirm-close-window",
     "allow-desktop-reconnect-host",
-    "allow-desktop-select-startup-mode",
-    "allow-desktop-enable-local-host",
     "allow-desktop-remote-send-frame",
     "allow-desktop-remote-nodes-list",
     "allow-desktop-preview-pairing-code",
