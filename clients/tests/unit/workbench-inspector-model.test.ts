@@ -506,6 +506,52 @@ describe("workbench/inspector-model — 不可变快照、目录树与子代理�
     });
   });
 
+  test("deriveSubagentInspectorEntries 从 subagentTimelines 兜底补齐嵌套孙代理委派", () => {
+    const timeline = createEmptySessionTimeline("local", "sess-nested", GEN);
+    timeline.subagentTimelines["sub-parent"] = {
+      subagentSessionId: "sub-parent",
+      items: [
+        {
+          itemKey: "parent-del-child",
+          anchorSeq: 4,
+          lastItemEventSeq: 4,
+          turnIndex: 0,
+          kind: "subagent_delegation",
+          isComplete: true,
+          text: "嵌套孙代理",
+          subagentSessionId: "sub-parent",
+          delegation: {
+            delegationId: "del-child",
+            subagentSessionId: "sub-grandchild",
+            parentSessionId: "sub-parent",
+            parentToolCallId: "tc-child",
+            title: "孙代理核验",
+            status: "running",
+          },
+          approvalCard: null,
+          promptStatus: null,
+          fileDiff: null,
+          turnUsage: null,
+          compactedAtMs: null,
+          payloadRawBytes: null,
+          planChecklist: null,
+          elicitationCard: null,
+        },
+      ],
+      nextCursorTurn: null,
+      loadedBackward: false,
+    };
+
+    const entries = deriveSubagentInspectorEntries(timeline, null);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      subagentSessionId: "sub-grandchild",
+      parentSessionId: "sub-parent",
+      title: "孙代理核验",
+      status: "running",
+    });
+  });
+
   test("mergeAskDraftText 合并追问正文与 resolveFileRefTarget 解析 @path:Lstart-Lend 定位坐标", () => {
     expect(mergeAskDraftText("", "  检查边界条件  ")).toBe("检查边界条件");
     expect(mergeAskDraftText("已有第一段问题\n", "第二处选区问题")).toBe(

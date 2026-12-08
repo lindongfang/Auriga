@@ -305,6 +305,8 @@ test.describe("F-06: 右侧检视面板、双栏代码审阅工作台与子 Agen
       saModal.getByRole("button", { name: /停止|取消本轮|终止/ }),
     ).toHaveCount(0);
     await expect(page.getByTestId("subagent-modal-timeline-sub-run-2")).toBeVisible();
+    await expect(page.getByTestId("subagent-modal-pick-driver-sub-run-2")).toContainText("Codex");
+    await expect(page.getByTestId("subagent-modal-pick-driver-sub-sec-1")).toContainText("Codex");
 
     // 切换 4 档密度与 [ / ] 切至另一子代理并切回。
     await page.getByTestId("subagent-modal-density-zen").click();
