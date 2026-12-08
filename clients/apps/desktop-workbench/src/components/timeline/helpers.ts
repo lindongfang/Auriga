@@ -263,6 +263,187 @@ export function createApprovalSubmitGuard(): ApprovalSubmitGuard {
   };
 }
 
+/** 将内部驱动标识格式化为面向用户展示的标准驱动名称。 */
+export function formatCanonicalHarnessName(
+  providerId: string | null | undefined,
+): string {
+  const raw = providerId?.trim() ?? "";
+  if (!raw) {
+    return "助手";
+  }
+  const base = raw.split(":")[0]?.trim().toLowerCase() ?? "";
+  if (base === "codex") {
+    return "Codex";
+  }
+  if (base === "agy" || base === "antigravity") {
+    return "Antigravity";
+  }
+  if (base === "pi") {
+    return "Pi";
+  }
+  return raw;
+}
+
+/** 从用户消息中安全提取的工作区文件引用芯片结构。 */
+export interface ParsedUserFileRef {
+  readonly raw: string;
+  readonly path: string;
+  readonly startLine: number | null;
+  readonly endLine: number | null;
+  readonly displayLabel: string;
+}
+
+/** 用户消息拆解结果（前置工作区引用芯片列表 + 剩余 Markdown 正文）。 */
+export interface ParsedUserPrompt {
+  readonly fileRefs: readonly ParsedUserFileRef[];
+  readonly bodyText: string;
+}
+
+const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
+const FILE_REF_LINE_SUFFIX_RE = /^(.*?)(?::L?(\d+)(?:-L?(\d+))?)?$/;
+const LEADING_REFS_BLOCK_RE = /^\[引用工作区文件:\s*([^\]]+)\](?:\r?\n\r?\n|\r?\n|$)/;
+const LEADING_AT_REF_RE = /^@([^\s,\]]+)(?:[ \t]+|$)/;
+const FILE_EXT_RE = /\.[A-Za-z0-9]{1,12}$/;
+
+/**
+ * 解析并安全校验 `path[:Lstart[-Lend]]` 工作区文件引用串。
+ * 拒绝空串、绝对路径、Windows 盘符、控制字符及包含 `.` / `..` 的路径穿越片段。
+ */
+export function parseSafeFileRefSpec(rawSpec: string): ParsedUserFileRef | null {
+  const trimmed = rawSpec.trim().replace(/^@/, "");
+  if (!trimmed) {
+    return null;
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || /\s/.test(trimmed[i] ?? "")) {
+      return null;
+    }
+  }
+  const match = FILE_REF_LINE_SUFFIX_RE.exec(trimmed);
+  if (!match) {
+    return null;
+  }
+  const rawPath = (match[1] ?? "").replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!rawPath || rawPath.startsWith("/") || WINDOWS_DRIVE_RE.test(rawPath)) {
+    return null;
+  }
+  const segments = rawPath.split("/");
+  if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) {
+    return null;
+  }
+
+  const startRaw = match[2];
+  const endRaw = match[3];
+  let startLine: number | null = null;
+  let endLine: number | null = null;
+  if (startRaw !== undefined) {
+    const parsedStart = Number.parseInt(startRaw, 10);
+    if (!Number.isFinite(parsedStart) || parsedStart < 1) {
+      return null;
+    }
+    startLine = parsedStart;
+    if (endRaw !== undefined) {
+      const parsedEnd = Number.parseInt(endRaw, 10);
+      if (!Number.isFinite(parsedEnd) || parsedEnd < 1) {
+        return null;
+      }
+      if (parsedEnd < parsedStart) {
+        startLine = parsedEnd;
+        endLine = parsedStart;
+      } else {
+        endLine = parsedEnd;
+      }
+    }
+  }
+
+  const lineSuffix =
+    startLine !== null
+      ? endLine !== null && endLine !== startLine
+        ? `:L${startLine}-L${endLine}`
+        : `:L${startLine}`
+      : "";
+  const canonical = `${rawPath}${lineSuffix}`;
+  return {
+    raw: canonical,
+    path: rawPath,
+    startLine,
+    endLine,
+    displayLabel: `@${canonical}`,
+  };
+}
+
+/**
+ * 从用户消息文本前缀安全提取结构化 `@path(:Lstart-Lend)` 文件引用与正文：
+ * 1. 支持 `buildOutboundPromptPayload` 生成的 `[引用工作区文件: @a, @b]` 前置行；
+ * 2. 支持消息起始处连续的手打 `@path(:Lstart-Lend)`（须含路径分隔符、文件扩展名或行号后缀，避免误提普通 `@用户名` 或邮箱）；
+ * 3. 按规范化 `raw` 去重并保留顺序。
+ */
+export function parseUserPromptMessage(text: string): ParsedUserPrompt {
+  if (!text) {
+    return { fileRefs: [], bodyText: "" };
+  }
+  const refs: ParsedUserFileRef[] = [];
+  const seen = new Set<string>();
+  const pushRef = (ref: ParsedUserFileRef | null) => {
+    if (!ref || seen.has(ref.raw)) {
+      return;
+    }
+    seen.add(ref.raw);
+    refs.push(ref);
+  };
+
+  let remaining = text;
+
+  const blockMatch = LEADING_REFS_BLOCK_RE.exec(remaining);
+  if (blockMatch) {
+    const listText = blockMatch[1] ?? "";
+    const parts = listText.split(",");
+    let hasValidRef = false;
+    for (const part of parts) {
+      const parsed = parseSafeFileRefSpec(part);
+      if (parsed) {
+        hasValidRef = true;
+        pushRef(parsed);
+      }
+    }
+    if (hasValidRef) {
+      remaining = remaining.slice(blockMatch[0].length);
+    }
+  }
+
+  while (remaining.startsWith("@")) {
+    const tokenMatch = LEADING_AT_REF_RE.exec(remaining);
+    if (!tokenMatch) {
+      break;
+    }
+    const candidate = tokenMatch[1] ?? "";
+    const parsed = parseSafeFileRefSpec(candidate);
+    if (!parsed) {
+      break;
+    }
+    const looksLikeFile =
+      parsed.path.includes("/") ||
+      parsed.startLine !== null ||
+      FILE_EXT_RE.test(parsed.path);
+    if (!looksLikeFile) {
+      break;
+    }
+    pushRef(parsed);
+    remaining = remaining.slice(tokenMatch[0].length);
+    if (remaining.startsWith("\r\n")) {
+      remaining = remaining.slice(2);
+    } else if (remaining.startsWith("\n")) {
+      remaining = remaining.slice(1);
+    }
+  }
+
+  return {
+    fileRefs: refs,
+    bodyText: refs.length > 0 ? remaining.trimStart() : text,
+  };
+}
+
 /** 子 Agent 5 态语义分类（供时间线委派卡片、右栏列表与双栏协同弹窗共用）。 */
 export type SubagentStatusKind =
   | "waiting"

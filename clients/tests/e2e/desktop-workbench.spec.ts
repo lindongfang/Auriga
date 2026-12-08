@@ -1568,4 +1568,144 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();
   });
+
+  test("Scenario 11 (Issue #365): 对话居中列宽对齐、三色提醒条、@引用跳行、重新编辑回退立即重发、空态 Quick Starter 与归档横幅", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.setViewportSize({ width: 1440, height: 860 });
+    await page.goto("/");
+
+    await expect(page.getByTestId("conversation-canvas")).toBeVisible();
+    await expect(page.getByTestId("timeline-view")).toBeVisible();
+
+    // 11.1 宽屏下时间线 .tl-list 与底部输入坞 .awc-wrapper 左右居中列宽严格对齐
+    const alignment = await page.evaluate(() => {
+      const tl = document.querySelector('[data-testid="timeline-view"]');
+      const composer = document.querySelector(".awc-wrapper");
+      if (!tl || !composer) return null;
+      const r1 = tl.getBoundingClientRect();
+      const r2 = composer.getBoundingClientRect();
+      return {
+        tlWidth: r1.width,
+        composerWidth: r2.width,
+        leftDiff: Math.abs(r1.left - r2.left),
+        widthDiff: Math.abs(r1.width - r2.width),
+      };
+    });
+    expect(alignment).not.toBeNull();
+    expect(alignment?.tlWidth).toBeLessThanOrEqual(781);
+    expect(alignment?.leftDiff).toBeLessThanOrEqual(2);
+    expect(alignment?.widthDiff).toBeLessThanOrEqual(2);
+
+    // 11.2 顶部 PendingAttentionBar 三色分级：rose（高危） -> amber（常规） -> cyan（纯待提问）
+    const attentionBar = page.getByTestId("pending-attention-bar");
+    await expect(attentionBar).toHaveAttribute("data-tone", "rose");
+
+    await page
+      .getByTestId("approval-option-appr-main-4-allow_once")
+      .click();
+    await expect(attentionBar).toHaveAttribute("data-tone", "amber");
+
+    await page
+      .getByTestId("approval-option-appr-local-cancel-approve_read")
+      .click();
+    await page.getByTestId("subagent-toggle-sub-sec-1").click();
+    await expect(page.getByTestId("approval-option-appr-sub-2-approve_read")).toBeVisible();
+    await page.getByTestId("approval-option-appr-sub-2-approve_read").click();
+    await page.getByTestId("subagent-toggle-sub-nested-2").click();
+    await expect(
+      page.getByTestId("approval-option-appr-grandchild-1-approve_read"),
+    ).toBeVisible();
+    await page
+      .getByTestId("approval-option-appr-grandchild-1-approve_read")
+      .click();
+    await expect(attentionBar).toHaveAttribute("data-tone", "cyan");
+    if ((await page.getByTestId("subagent-workbench-modal").count()) > 0) {
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("subagent-workbench-modal")).toHaveCount(0);
+    }
+
+    // 11.3 加载更早历史轮次露出 alpha-u0，点击「重新编辑 -> 确认回退对话并重发」自动移除旧后续记录并立即重发，草稿箱保持为空
+    const input = page.getByTestId("composer-input");
+    const loadOlderBtn = page.getByTestId("conv-load-older-btn");
+    if ((await loadOlderBtn.count()) > 0 && (await loadOlderBtn.isVisible())) {
+      await loadOlderBtn.click();
+    }
+    const targetItem = page
+      .locator('[data-kind="user_prompt"][data-testid^="timeline-item-"]')
+      .first();
+    await expect(targetItem).toBeVisible();
+    const firstUserKey = await targetItem.getAttribute("data-testid");
+    const itemKey = (firstUserKey ?? "").replace(/^timeline-item-/, "");
+    expect(itemKey.length).toBeGreaterThan(0);
+
+    await page.getByTestId(`message-revert-${itemKey}`).click();
+    await page
+      .getByTestId(`message-edit-textarea-${itemKey}`)
+      .fill("@fixtures/medium-blob.ts:L2-L4 重新编辑后自动重发的全新提示词");
+    await page.getByTestId(`message-edit-next-${itemKey}`).click();
+    await page.getByTestId(`message-revert-confirm-btn-${itemKey}`).click();
+
+    await expect(page.getByTestId("conversation-canvas")).toContainText(
+      "重新编辑后自动重发的全新提示词",
+    );
+    await expect(page.getByTestId(`timeline-item-${itemKey}`)).toHaveCount(0);
+    expect(await input.inputValue()).toBe("");
+    const callsAfterRevert = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).map((c) => c.action),
+    );
+    expect(callsAfterRevert).toContain("session_revert");
+    expect(callsAfterRevert.lastIndexOf("session_prompt")).toBeGreaterThan(
+      callsAfterRevert.lastIndexOf("session_revert"),
+    );
+
+    // 11.4 点击气泡内 @fixtures/medium-blob.ts:L2-L4 芯片打开 CodeReviewModal 并高亮第 2~4 行
+    const sentChip = page
+      .locator(
+        '[data-testid^="user-ref-chip-"][data-ref-spec="fixtures/medium-blob.ts:L2-L4"]',
+      )
+      .first();
+    await expect(sentChip).toBeVisible();
+    await sentChip.click();
+    await expect(page.getByTestId("code-review-modal")).toBeVisible();
+    await expect(page.getByTestId("code-selection-ref")).toHaveText(
+      "@fixtures/medium-blob.ts:L2-L4",
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("code-selection-ref")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
+
+    // 11.5 归档会话顶部横幅与「取消归档」快捷恢复
+    await page.getByTestId("sidebar-filter-archived").click();
+    await page.getByTestId("sidebar-session-select-sess-archived").click();
+    await expect(page.getByTestId("conv-archived-banner")).toBeVisible();
+    await page.getByTestId("conv-unarchive-btn").click();
+    await expect(page.getByTestId("conv-archived-banner")).toHaveCount(0);
+
+    // 11.6 新建空会话展示工作区就绪引导卡并点击 Quick Starter 发出首条消息
+    await page.getByTestId("sidebar-filter-all").click();
+    await page.getByTestId("sidebar-header-new-session").click();
+    await page.getByTestId("new-session-title-input").fill("Empty Starter Session");
+    await page.getByTestId("new-session-dir-input").fill("D:/Workspace/Auriga");
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("conv-empty-ready-card")).toBeVisible();
+    await expect(page.getByTestId("conv-empty-ready-card")).toContainText(
+      "项目工作区已就绪",
+    );
+    await page.getByTestId("conv-quick-starter-0").click();
+    await expect(page.getByTestId("conv-empty-ready-card")).toHaveCount(0);
+    await expect(page.getByTestId("conversation-canvas")).toContainText(
+      "分析当前分支改动并补充回归测试套件",
+    );
+
+    await assertShellBoundsAndInvariants(page);
+
+    // 11.7 390x600 窄视口防溢出
+    await page.setViewportSize({ width: 390, height: 600 });
+    await assertShellBoundsAndInvariants(page);
+    guards.assertZeroErrors();
+  });
 });

@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   buildToolCardDisplay,
+  formatCanonicalHarnessName,
   isSafeClickHref,
   parseContentRange,
   parseContentRangeTotalBytes,
   parseMessageBlocks,
+  parseSafeFileRefSpec,
   parseSafeInlineSegments,
+  parseUserPromptMessage,
   resolveSubagentDriverLabel,
   resolveSubagentStatusPresentation,
   summarizeSubagentLatestText,
@@ -93,6 +96,53 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
       total: 300000,
     });
     expect(parseContentRange("bytes */*")).toBeNull();
+  });
+
+  it("正确规范化驱动显示名并安全提取用户消息前缀 @path:Lstart-Lend 芯片", () => {
+    expect(formatCanonicalHarnessName("codex")).toBe("Codex");
+    expect(formatCanonicalHarnessName("codex:work")).toBe("Codex");
+    expect(formatCanonicalHarnessName("agy")).toBe("Antigravity");
+    expect(formatCanonicalHarnessName("antigravity:pro")).toBe("Antigravity");
+    expect(formatCanonicalHarnessName("pi")).toBe("Pi");
+    expect(formatCanonicalHarnessName("")).toBe("助手");
+    expect(formatCanonicalHarnessName(null)).toBe("助手");
+
+    // 安全校验拒绝路径穿越与绝对路径
+    expect(parseSafeFileRefSpec("../etc/passwd")).toBeNull();
+    expect(parseSafeFileRefSpec("/etc/passwd:L1-L5")).toBeNull();
+    expect(parseSafeFileRefSpec("C:\\secret\\a.ts:L1")).toBeNull();
+    expect(parseSafeFileRefSpec("src\\app.ts:L21-L12")).toEqual({
+      raw: "src/app.ts:L12-L21",
+      path: "src/app.ts",
+      startLine: 12,
+      endLine: 21,
+      displayLabel: "@src/app.ts:L12-L21",
+    });
+
+    // 解析出站格式 `[引用工作区文件: ...]` 并按规范串去重
+    const outbound = parseUserPromptMessage(
+      "[引用工作区文件: @src/app.ts:L12-L21, @src/app.ts:L12-L21, @README.md]\n\n请检查这里的报错",
+    );
+    expect(outbound.fileRefs.map((r) => r.displayLabel)).toEqual([
+      "@src/app.ts:L12-L21",
+      "@README.md",
+    ]);
+    expect(outbound.bodyText).toBe("请检查这里的报错");
+
+    // 纯引用芯片无正文
+    const chipsOnly = parseUserPromptMessage("[引用工作区文件: @src/main.ts:L5]");
+    expect(chipsOnly.fileRefs.map((r) => r.raw)).toEqual(["src/main.ts:L5"]);
+    expect(chipsOnly.bodyText).toBe("");
+
+    // 前置手打 @path 引用提取
+    const handTyped = parseUserPromptMessage("@src/index.ts:L10 @notes.md 分析这两个文件");
+    expect(handTyped.fileRefs.map((r) => r.raw)).toEqual(["src/index.ts:L10", "notes.md"]);
+    expect(handTyped.bodyText).toBe("分析这两个文件");
+
+    // 普通 @用户名 与邮箱绝不误提取
+    const plainMention = parseUserPromptMessage("@alice 请联系 foo@bar.com 确认");
+    expect(plainMention.fileRefs).toEqual([]);
+    expect(plainMention.bodyText).toBe("@alice 请联系 foo@bar.com 确认");
   });
 
   it("统一映射子 Agent 5 态中文语义、驱动名称与单行摘要（零英文状态泄漏）", () => {
