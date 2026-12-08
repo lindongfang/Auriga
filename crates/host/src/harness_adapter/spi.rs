@@ -154,6 +154,14 @@ pub trait HarnessDriverBackend: Send + Sync {
     /// 同步取消该后端持有的后台共享守护任务（供宿主未显式 `shutdown` 直接 `Drop` 时兜底调用，默认空操作）。
     fn cancel_now(&self) {}
 
+    /// 配置共享守护全路由空置自动休眠阈值（`None` 或零时长关闭自动休眠；非共享守护后端默认空操作）。
+    fn set_shared_daemon_idle_sleep_timeout(&self, _timeout: Option<Duration>) {}
+
+    /// 查询共享守护全路由空置自动休眠阈值（非共享守护后端或已关闭时返回 `None`）。
+    fn shared_daemon_idle_sleep_timeout(&self) -> Option<Duration> {
+        None
+    }
+
     /// 拉起并新建下行会话。
     fn start_session(
         &self,

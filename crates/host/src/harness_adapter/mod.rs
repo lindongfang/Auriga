@@ -380,6 +380,22 @@ impl HostHarnessAdapter {
         }
     }
 
+    /// 配置共享 Codex 守护全路由空置自动休眠阈值（`None` 或零时长表示关闭自动休眠）。
+    #[must_use]
+    pub fn with_codex_idle_sleep_timeout(self, timeout: Option<Duration>) -> Self {
+        if let Some(backend) = self.native_backend_for("codex") {
+            backend.set_shared_daemon_idle_sleep_timeout(timeout);
+        }
+        self
+    }
+
+    /// 查询当前共享 Codex 守护全路由空置自动休眠阈值（`None` 表示已关闭）。
+    #[must_use]
+    pub fn codex_idle_sleep_timeout(&self) -> Option<Duration> {
+        self.native_backend_for("codex")
+            .and_then(|backend| backend.shared_daemon_idle_sleep_timeout())
+    }
+
     /// 注入宿主本地 `Blob` 持久化目录（用于已转正附件块的只读加载与分级透传）。
     #[must_use]
     pub fn with_blobs_dir(mut self, blobs_dir: PathBuf) -> Self {
@@ -1398,6 +1414,46 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&fake_bin_dir);
+    }
+
+    #[test]
+    fn host_harness_adapter_codex_idle_sleep_timeout_shares_backend_instance() {
+        let reg = ManagedProcessRegistry::new();
+        let adapter = HostHarnessAdapter::with_env_and_timeout(
+            reg,
+            HarnessRegistryConfig::new(),
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            Duration::from_secs(2),
+        );
+        assert_eq!(
+            adapter.codex_idle_sleep_timeout(),
+            Some(Duration::from_mins(30))
+        );
+
+        let before = adapter
+            .native_backend_for("codex")
+            .expect("codex entry in native_backends");
+        let adapter = adapter.with_codex_idle_sleep_timeout(Some(Duration::from_secs(45)));
+        assert_eq!(
+            adapter.codex_idle_sleep_timeout(),
+            Some(Duration::from_secs(45))
+        );
+
+        let after = adapter
+            .native_backend_for("codex")
+            .expect("codex entry in native_backends");
+        assert!(
+            Arc::ptr_eq(&before, &after),
+            "with_codex_idle_sleep_timeout 必须原地修改共享后端实例"
+        );
+        assert_eq!(
+            after.shared_daemon_idle_sleep_timeout(),
+            Some(Duration::from_secs(45))
+        );
+
+        let adapter = adapter.with_codex_idle_sleep_timeout(Some(Duration::ZERO));
+        assert_eq!(adapter.codex_idle_sleep_timeout(), None);
+        assert_eq!(after.shared_daemon_idle_sleep_timeout(), None);
     }
 
     #[tokio::test]

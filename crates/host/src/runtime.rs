@@ -58,6 +58,9 @@ use crate::backup::HostBackupService;
 use crate::blob_adapter::HostBlobLeaseAdapter;
 use crate::blob_ingress::{blob_ingress_endpoint_for_data_dir, spawn_blob_ingress_accept_thread};
 use crate::control_store::{ControlStoreConfig, ControlStoreInitError, SqliteControlStore};
+use crate::harness_adapter::drivers::codex_app_server_backend::{
+    ENV_CODEX_DAEMON_IDLE_SLEEP_SECS, parse_codex_idle_sleep_timeout_env,
+};
 use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
 use crate::keyvault_adapter::{
     PlatformNodeKeySigner, build_keyvault_policy, is_keyring_available, map_key_protection_level,
@@ -95,6 +98,8 @@ pub struct HeadlessHostConfig {
     pub harness_approval_timeout: Option<Duration>,
     /// 本地软取消后等待子进程收敛的后台异步强杀宽限期（默认 10 秒）。
     pub harness_soft_cancel_grace_timeout: Duration,
+    /// `SharedCodexDaemon` 全路由空置自动休眠阈值（`None` 或零时长关闭，默认解析 `AURIGA_CODEX_DAEMON_IDLE_SLEEP_SECS` 或 `1800s`）。
+    pub codex_daemon_idle_sleep_timeout: Option<Duration>,
     /// 是否监听本机 Owner IPC 端点（测试可关闭或开启）。
     pub bind_local_ipc: bool,
     /// 孤儿过期临时 `Blob` 周期回收间隔（默认 60 秒）。
@@ -135,6 +140,10 @@ impl fmt::Debug for HeadlessHostConfig {
             .field("paths", &self.paths)
             .field("node_id", &self.node_id)
             .field("policy", &self.policy)
+            .field(
+                "codex_daemon_idle_sleep_timeout",
+                &self.codex_daemon_idle_sleep_timeout,
+            )
             .field("bind_local_ipc", &self.bind_local_ipc)
             .field("keyvault_prefer_hardware", &self.keyvault_prefer_hardware)
             .field(
@@ -166,6 +175,11 @@ impl HeadlessHostConfig {
             harness_turn_idle_timeout: Duration::from_secs(300),
             harness_approval_timeout: None,
             harness_soft_cancel_grace_timeout: Duration::from_secs(10),
+            codex_daemon_idle_sleep_timeout: parse_codex_idle_sleep_timeout_env(
+                std::env::var(ENV_CODEX_DAEMON_IDLE_SLEEP_SECS)
+                    .ok()
+                    .as_deref(),
+            ),
             bind_local_ipc: true,
             ephemeral_blob_purge_interval: Duration::from_secs(60),
             idle_maintenance_interval: Duration::from_secs(300),
@@ -299,6 +313,7 @@ impl HeadlessHost {
             config.harness_turn_idle_timeout,
             config.harness_approval_timeout,
             config.harness_soft_cancel_grace_timeout,
+            config.codex_daemon_idle_sleep_timeout,
             &config.paths.blobs_dir,
             &config.paths.data_dir,
             persist.transcript_store.clone(),
@@ -1172,6 +1187,7 @@ fn build_harness_and_env(
     turn_idle_timeout: Duration,
     approval_timeout: Option<Duration>,
     soft_cancel_grace_timeout: Duration,
+    codex_idle_sleep_timeout: Option<Duration>,
     blobs_dir: &Path,
     data_dir: &Path,
     transcript_store: Option<Arc<TranscriptStore>>,
@@ -1193,6 +1209,7 @@ fn build_harness_and_env(
     .with_turn_idle_timeout(turn_idle_timeout)
     .with_approval_timeout(approval_timeout)
     .with_soft_cancel_grace_timeout(soft_cancel_grace_timeout)
+    .with_codex_idle_sleep_timeout(codex_idle_sleep_timeout)
     .with_blobs_dir(blobs_dir.to_path_buf());
     if let Some(store) = transcript_store {
         adapter = adapter.with_transcript_store(store);
