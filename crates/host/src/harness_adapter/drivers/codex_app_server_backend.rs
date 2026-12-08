@@ -111,30 +111,30 @@ fn codex_permission_modes() -> Vec<HarnessPermissionModeWire> {
     vec![
         HarnessPermissionModeWire {
             id: "read-only".to_owned(),
-            label: "只读沙箱".to_owned(),
-            description: Some("仅允许只读浏览与方案规划，禁止修改文件与执行命令".to_owned()),
+            label: "read-only".to_owned(),
+            description: Some("仅允许只读浏览与分析，禁止修改工作区文件".to_owned()),
             dangerous: false,
         },
         HarnessPermissionModeWire {
             id: "workspace-write".to_owned(),
-            label: "受控写入".to_owned(),
-            description: Some("允许修改当前工作区，越界写入与敏感命令均需审批".to_owned()),
+            label: "workspace-write".to_owned(),
+            description: Some("允许读写当前工作区目录内的文件".to_owned()),
             dangerous: false,
         },
         HarnessPermissionModeWire {
             id: "danger-full-access".to_owned(),
-            label: "完全访问".to_owned(),
-            description: Some("免确认执行编辑与命令，仅建议在独立 Worktree 内启用".to_owned()),
+            label: "danger-full-access".to_owned(),
+            description: Some("解除沙箱限制，允许完全文件系统与网络访问（高危）".to_owned()),
             dangerous: true,
         },
     ]
 }
 
-fn resolve_codex_turn_policy(mode_id: &str) -> Option<(&'static str, CodexSandboxPolicy)> {
+fn resolve_codex_turn_policy(mode_id: &str) -> Option<CodexSandboxPolicy> {
     match mode_id {
-        "read-only" => Some(("on-request", CodexSandboxPolicy::ReadOnly)),
-        "workspace-write" => Some(("on-request", CodexSandboxPolicy::WorkspaceWrite)),
-        "danger-full-access" => Some(("never", CodexSandboxPolicy::DangerFullAccess)),
+        "read-only" => Some(CodexSandboxPolicy::ReadOnly),
+        "workspace-write" => Some(CodexSandboxPolicy::WorkspaceWrite),
+        "danger-full-access" => Some(CodexSandboxPolicy::DangerFullAccess),
         _ => None,
     }
 }
@@ -484,16 +484,36 @@ fn advance_multiline_quote_state(
     state
 }
 
-/// 仅从 Codex `config.toml` 提取非敏感 `model` 配置（支持顶层 `profile` 对应的 `[profiles.<name>].model`）。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct CodexLocalConfigDefaults {
+    model: Option<String>,
+    sandbox_mode: Option<String>,
+}
+
+fn validate_codex_config_sandbox_mode(raw: &str) -> Option<String> {
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = raw.trim();
+    if resolve_codex_turn_policy(trimmed).is_some() {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+/// 仅从 Codex `config.toml` 提取非敏感 `model` 与 `sandbox_mode` 配置（支持顶层 `profile` 对应的 `[profiles.<name>]`）。
 ///
 /// 严禁解析、保存或暴露任何凭据、Token、Key 或 Provider 敏感字段。
-fn extract_codex_config_model_from_toml(content: &str) -> Option<String> {
+fn extract_codex_config_defaults_from_toml(content: &str) -> CodexLocalConfigDefaults {
     let text = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     let mut section = ConfigSection::TopLevel;
     let mut multiline_state: Option<TomlMultilineQuote> = None;
     let mut top_level_model: Option<String> = None;
+    let mut top_level_sandbox_mode: Option<String> = None;
     let mut active_profile: Option<String> = None;
     let mut profile_model: Option<String> = None;
+    let mut profile_sandbox_mode: Option<String> = None;
 
     for raw_line in text.lines() {
         if multiline_state.is_some() {
@@ -524,36 +544,59 @@ fn extract_codex_config_model_from_toml(content: &str) -> Option<String> {
                     {
                         active_profile = Some(valid);
                     }
-                } else if key == "model"
+                } else if key == "model" {
+                    if let Some(parsed) = parse_toml_single_line_string(raw_val)
+                        && let Some(valid) = validate_codex_config_model(&parsed)
+                    {
+                        top_level_model = Some(valid);
+                    }
+                } else if key == "sandbox_mode"
                     && let Some(parsed) = parse_toml_single_line_string(raw_val)
-                    && let Some(valid) = validate_codex_config_model(&parsed)
+                    && let Some(valid) = validate_codex_config_sandbox_mode(&parsed)
                 {
-                    top_level_model = Some(valid);
+                    top_level_sandbox_mode = Some(valid);
                 }
             }
             ConfigSection::Profile(name) if active_profile.as_deref() == Some(name.as_str()) => {
-                if key == "model"
+                if key == "model" {
+                    if let Some(parsed) = parse_toml_single_line_string(raw_val)
+                        && let Some(valid) = validate_codex_config_model(&parsed)
+                    {
+                        profile_model = Some(valid);
+                    }
+                } else if key == "sandbox_mode"
                     && let Some(parsed) = parse_toml_single_line_string(raw_val)
-                    && let Some(valid) = validate_codex_config_model(&parsed)
+                    && let Some(valid) = validate_codex_config_sandbox_mode(&parsed)
                 {
-                    profile_model = Some(valid);
+                    profile_sandbox_mode = Some(valid);
                 }
             }
             ConfigSection::Profile(_) | ConfigSection::Other => {}
         }
     }
 
-    profile_model.or(top_level_model)
+    CodexLocalConfigDefaults {
+        model: profile_model.or(top_level_model),
+        sandbox_mode: profile_sandbox_mode.or(top_level_sandbox_mode),
+    }
 }
 
-fn read_codex_local_config_model(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
+fn read_codex_local_config_defaults(path: &Path) -> CodexLocalConfigDefaults {
+    let Ok(file) = std::fs::File::open(path) else {
+        return CodexLocalConfigDefaults::default();
+    };
     let mut buf = Vec::new();
-    file.take(MAX_CODEX_CONFIG_BYTES)
+    if file
+        .take(MAX_CODEX_CONFIG_BYTES)
         .read_to_end(&mut buf)
-        .ok()?;
-    let text = String::from_utf8(buf).ok()?;
-    extract_codex_config_model_from_toml(&text)
+        .is_err()
+    {
+        return CodexLocalConfigDefaults::default();
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return CodexLocalConfigDefaults::default();
+    };
+    extract_codex_config_defaults_from_toml(&text)
 }
 
 fn merge_codex_models(
@@ -1619,25 +1662,39 @@ impl CodexAppServerBackend {
         }
     }
 
-    fn resolve_local_config_model(
+    fn resolve_local_config_defaults(
         &self,
         harness_id: &str,
         env_snap: &LoginEnvSnapshot,
-    ) -> Option<String> {
-        let path = {
-            let guard = self.commands.read().ok()?;
-            resolve_codex_config_toml_path(&guard, harness_id, env_snap)?
+    ) -> CodexLocalConfigDefaults {
+        let Some(path) = self
+            .commands
+            .read()
+            .ok()
+            .and_then(|guard| resolve_codex_config_toml_path(&guard, harness_id, env_snap))
+        else {
+            return CodexLocalConfigDefaults::default();
         };
-        read_codex_local_config_model(&path)
+        read_codex_local_config_defaults(&path)
     }
 
-    fn build_codex_capabilities(&self, local_config_model: Option<String>) -> HarnessCapabilities {
+    fn build_codex_capabilities(
+        &self,
+        local_config: &CodexLocalConfigDefaults,
+    ) -> HarnessCapabilities {
         let cached = self
             .discovered_models
             .read()
             .ok()
             .and_then(|guard| guard.clone());
-        let (models, default_model) = merge_codex_models(cached.as_ref(), local_config_model);
+        let (models, default_model) =
+            merge_codex_models(cached.as_ref(), local_config.model.clone());
+        let default_permission_mode = Some(
+            local_config
+                .sandbox_mode
+                .clone()
+                .unwrap_or_else(|| DEFAULT_CODEX_PERMISSION_MODE.to_owned()),
+        );
         HarnessCapabilities {
             driver_track: DriverTrackWire::Native,
             supports_effort: true,
@@ -1656,7 +1713,7 @@ impl CodexAppServerBackend {
             models,
             default_model,
             permission_modes: codex_permission_modes(),
-            default_permission_mode: Some(DEFAULT_CODEX_PERMISSION_MODE.to_owned()),
+            default_permission_mode,
         }
     }
 
@@ -2078,7 +2135,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
     }
 
     fn capabilities(&self) -> HarnessCapabilities {
-        self.build_codex_capabilities(None)
+        self.build_codex_capabilities(&CodexLocalConfigDefaults::default())
     }
 
     fn capabilities_with_env(
@@ -2086,8 +2143,8 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         harness_id: &str,
         env_snap: &LoginEnvSnapshot,
     ) -> HarnessCapabilities {
-        let local_model = self.resolve_local_config_model(harness_id, env_snap);
-        self.build_codex_capabilities(local_model)
+        let local_config = self.resolve_local_config_defaults(harness_id, env_snap);
+        self.build_codex_capabilities(&local_config)
     }
 
     fn refresh_capabilities<'a>(
@@ -2248,6 +2305,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 caps.models.insert(0, model_id.clone());
             }
             let initial_model = active_res_model.or_else(|| caps.default_model.clone());
+            let initial_permission_mode = caps.default_permission_mode.clone();
             Ok(wrap_opened_codex_session(
                 Arc::clone(&self.daemon),
                 instance,
@@ -2260,7 +2318,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 runtime,
                 Some(caps),
                 initial_model,
-                Some(DEFAULT_CODEX_PERMISSION_MODE.to_owned()),
+                initial_permission_mode,
             ))
         })
     }
@@ -2323,6 +2381,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 caps.models.insert(0, model_id.clone());
             }
             let initial_model = active_res_model.or_else(|| caps.default_model.clone());
+            let initial_permission_mode = caps.default_permission_mode.clone();
             Ok(wrap_opened_codex_session(
                 Arc::clone(&self.daemon),
                 instance,
@@ -2335,7 +2394,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 runtime,
                 Some(caps),
                 initial_model,
-                Some(DEFAULT_CODEX_PERMISSION_MODE.to_owned()),
+                initial_permission_mode,
             ))
         })
     }
@@ -2918,25 +2977,21 @@ impl CodexSessionPump {
         Ok(())
     }
 
-    /// 读取当前会话的运行时模型与受控权限配置快照，映射为 Codex `turn/start` 参数。
-    fn snapshot_turn_runtime_config(
-        &self,
-    ) -> (Option<String>, Option<String>, Option<CodexSandboxPolicy>) {
+    /// 读取当前会话的运行时模型与受控沙箱策略快照，映射为 Codex `turn/start` 参数（不隐式覆盖 `approvalPolicy`）。
+    fn snapshot_turn_runtime_config(&self) -> (Option<String>, Option<CodexSandboxPolicy>) {
         let guard = self.runtime_config.lock().ok();
         let model = guard.as_ref().and_then(|g| g.model.clone());
-        let (ap, sp) = guard
+        let sandbox_policy = guard
             .as_ref()
             .and_then(|g| g.permission_mode.as_deref())
-            .and_then(resolve_codex_turn_policy)
-            .map_or((None, None), |(ap, sp)| (Some(ap.to_owned()), Some(sp)));
-        (model, ap, sp)
+            .and_then(resolve_codex_turn_policy);
+        (model, sandbox_policy)
     }
 
     async fn launch_turn(&self, launch: TurnLaunchKind) -> Result<String, DriverError> {
         match launch {
             TurnLaunchKind::Prompt { inputs, effort } => {
-                let (selected_model, approval_policy, sandbox_policy) =
-                    self.snapshot_turn_runtime_config();
+                let (selected_model, sandbox_policy) = self.snapshot_turn_runtime_config();
                 self.instance
                     .client
                     .turn_start(&TurnStartParams {
@@ -2945,7 +3000,7 @@ impl CodexSessionPump {
                         cwd: None,
                         effort,
                         model: selected_model,
-                        approval_policy,
+                        approval_policy: None,
                         sandbox_policy,
                         extra: BTreeMap::new(),
                     })
@@ -4551,20 +4606,56 @@ mod tests {
     }
 
     #[test]
-    fn extract_codex_config_model_handles_profiles_quotes_comments_and_ignores_secrets() {
-        let basic =
-            "\u{FEFF}# 注释\r\nmodel = \"custom-proxy/gpt-5-enterprise\" # inline comment\r\n";
+    fn codex_permission_modes_use_native_ids_and_turn_policy_preserves_approval_policy() {
+        let modes = codex_permission_modes();
+        assert_eq!(modes.len(), 3);
+        for mode in &modes {
+            assert_eq!(mode.label, mode.id);
+        }
         assert_eq!(
-            extract_codex_config_model_from_toml(basic).as_deref(),
+            modes
+                .iter()
+                .map(|m| (m.id.as_str(), m.dangerous))
+                .collect::<Vec<_>>(),
+            vec![
+                ("read-only", false),
+                ("workspace-write", false),
+                ("danger-full-access", true),
+            ]
+        );
+        assert_eq!(
+            resolve_codex_turn_policy("read-only"),
+            Some(CodexSandboxPolicy::ReadOnly)
+        );
+        assert_eq!(
+            resolve_codex_turn_policy("workspace-write"),
+            Some(CodexSandboxPolicy::WorkspaceWrite)
+        );
+        assert_eq!(
+            resolve_codex_turn_policy("danger-full-access"),
+            Some(CodexSandboxPolicy::DangerFullAccess)
+        );
+        assert_eq!(resolve_codex_turn_policy("accept_edits"), None);
+    }
+
+    #[test]
+    fn extract_codex_config_defaults_handles_profiles_sandbox_mode_and_ignores_secrets() {
+        let basic = "\u{FEFF}# 注释\r\nmodel = \"custom-proxy/gpt-5-enterprise\" # inline comment\r\nsandbox_mode = \"read-only\" # comment\r\n";
+        let basic_cfg = extract_codex_config_defaults_from_toml(basic);
+        assert_eq!(
+            basic_cfg.model.as_deref(),
             Some("custom-proxy/gpt-5-enterprise")
         );
+        assert_eq!(basic_cfg.sandbox_mode.as_deref(), Some("read-only"));
 
         let literal_with_profile = r#"
 model = 'top-level-model'
+sandbox_mode = 'read-only'
 profile = "work"
 developer_instructions = """
 [profiles.work]
 model = "fake-inside-multiline"
+sandbox_mode = "workspace-write"
 """
 
 [model_providers.custom]
@@ -4572,29 +4663,42 @@ api_key = "sk-decoy-secret-key"
 openai_api_key = "sk-decoy-openai"
 bearer_token = "tok-decoy"
 model = "provider-model-must-be-ignored"
+sandbox_mode = "danger-full-access"
 
 [profiles.other]
 model = "other-profile-model"
+sandbox_mode = "workspace-write"
 
 [profiles.work]
 model = 'work-profile/codex-max' # profile override
+sandbox_mode = " danger-full-access " # profile sandbox override
 "#;
+        let profile_cfg = extract_codex_config_defaults_from_toml(literal_with_profile);
+        assert_eq!(profile_cfg.model.as_deref(), Some("work-profile/codex-max"));
         assert_eq!(
-            extract_codex_config_model_from_toml(literal_with_profile).as_deref(),
-            Some("work-profile/codex-max")
+            profile_cfg.sandbox_mode.as_deref(),
+            Some("danger-full-access")
         );
 
-        // 空白、控制字符或超长模型名被安全过滤返回 None。
-        assert_eq!(
-            extract_codex_config_model_from_toml("model = \"   \""),
-            None
+        // 空白、控制字符、超长模型名或非白名单 sandbox_mode 被安全过滤返回 None。
+        let invalid = format!(
+            "model = \"{}\"\nsandbox_mode = \"unknown-mode\"\n",
+            "a".repeat(MAX_CODEX_MODEL_LEN + 1)
         );
         assert_eq!(
-            extract_codex_config_model_from_toml("model = \"bad\\nmodel\""),
-            None
+            extract_codex_config_defaults_from_toml(&invalid),
+            CodexLocalConfigDefaults::default()
         );
-        let too_long = format!("model = \"{}\"", "a".repeat(MAX_CODEX_MODEL_LEN + 1));
-        assert_eq!(extract_codex_config_model_from_toml(&too_long), None);
+        assert_eq!(
+            extract_codex_config_defaults_from_toml("model = \"   \"\nsandbox_mode = \"   \""),
+            CodexLocalConfigDefaults::default()
+        );
+        assert_eq!(
+            extract_codex_config_defaults_from_toml(
+                "model = \"bad\\nmodel\"\nsandbox_mode = \"read-only\\n\""
+            ),
+            CodexLocalConfigDefaults::default()
+        );
     }
 
     #[test]
