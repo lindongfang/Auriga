@@ -38,7 +38,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立 `reviewer`（不继承规划/起草对话） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]`：核查 6 份产物对齐、`43` 类指令变体与脱敏 `Debug`、`SessionWriteToken` 与 `Ephemeral` 幂等、`validate_single_directory_name` 跨平台非法名与非递归 `fs::create_dir`、`HostCreateDirectoryError` 零路径泄露，以及嵌套 `Escape` 焦点栈优先收起新建条不关闭外层弹窗 | `verify-suite.mjs --change host-create-directory-388` 与 `npm run check:spec` 通过，且 R1/R2 无有效 `blocker`/`major` | passed | R1 clean-pass：独立 `reviewer`（会话 `d38d0478-c070-46b3-9d8c-f929636e7799`）全量审阅 6 份产物并实测校验通过，0 blocker / 0 major / 3 minor（实施时直接吸收刷新保提示、E2E 按名定位与前导空格零隐式 trim 三项建议） |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立 `reviewer`（不继承开发对话） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]`：核查锁定 `commit SHA` 实际代码 diff、单层 `create_dir` 与路径穿越/权限边界、TS/JSON Schema 零漂移、全日志零泄漏与双内核 E2E 断言真实性 | 独立 `tester` 全部用例通过且两步收敛审达成 `passed` | pending | 待 WP1 提交受测 `commit SHA` 后启动 |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立 `reviewer`（不继承开发对话） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]`：核查锁定 `commit SHA` 实际代码 diff、单层 `create_dir` 与路径穿越/权限边界、TS/JSON Schema 零漂移、全日志零泄漏与双内核 E2E 断言真实性 | 独立 `tester` 全部用例通过且两步收敛审达成 `passed` | passed | R1 clean-pass：独立 `reviewer`（会话 `6ea3392e-2846-4c20-b327-23fd167353c9`）与独立 `tester`（会话 `ebedfef1-dfbf-45bc-9d3f-926515307a1e`）针对 `ac5f3351d81b1aedd65ffb137e5f207a551839d5` 并行检视验收通过，0 blocker / 0 major / 2 minor，3/3 用例全绿 |
 
 ## Main E2E
 
@@ -59,24 +59,33 @@ mode: required
 
 ## Handoff
 
-- 当前工作分支：`issue388_auriga`，待编码前门禁标 `passed` 后启动 `WP1` 实施，完成后提交受测集成 `commit SHA` 交独立 `tester` 与独立 `reviewer`。
+- 分支：`issue388_auriga`，受测集成快照 `ac5f3351d81b1aedd65ffb137e5f207a551839d5` 已通过独立 `tester` 与独立 `reviewer` 门禁验收，现仅提交纯文档收尾与原子归档（严禁擅自 `push`）。
 
 ## Findings
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| F-R1-01 | R1 reviewer | minor | ac5f3351d81b1aedd65ffb137e5f207a551839d5 | `DirectoryBrowserModal.tsx` 中 `creating()` 为真时仅禁用新建/刷新/提交/取消按钮，工具栏导航与列表行选中仅检查 `loading()`；且创建成功后 `closeCreateBar(true)` 早于 `loading()` 结束使焦点未在创建后落回「新建文件夹」按钮（`Esc`/取消路径正常归还） | none | open | 非阻断；按门禁规程继承受测 SHA 结论直接归档，后续 UI 打磨可一并优化 |
+| F-R1-02 | R1 reviewer | minor | ac5f3351d81b1aedd65ffb137e5f207a551839d5 | `WKBN-045` 双内核 E2E 使用即时 Mock，未注入延迟桩单独断言请求在途 `disabled` 锁与关闭输入条后的 `toBeFocused()` 断言 | none | open | 非阻断；代码并发锁逻辑已人工审阅确认，后续可在 E2E 补强 |
 
 ## Verification Results
 
-- 受测版本：待锁定受测集成 `commit SHA`
-- 执行者与环境：待独立 `tester` 与 `reviewer` 执行（原始日志将保存至被忽略的 `testing/runs/host-create-directory-388/`）
-- 验证命令及退出码：待执行
+- 受测版本：`ac5f3351d81b1aedd65ffb137e5f207a551839d5`（`git status --short` 干净）
+- 执行者与环境：独立 `tester`（会话 `ebedfef1-dfbf-45bc-9d3f-926515307a1e`）与独立 `reviewer`（会话 `6ea3392e-2846-4c20-b327-23fd167353c9`），Windows 本机（`rustc 1.98.1`、Node v22、`CARGO_BUILD_JOBS=2`，原始日志存至 `testing/runs/host-create-directory-388/`）
+- 验证命令及退出码：
+  - `node testing/suites/verify-suite.mjs --change host-create-directory-388`：退出码 `0`（3 cases，日志 `01-verify-suite.log`）
+  - `npm run check:spec`：退出码 `0`（13 specs/changes、51 archived、12 suites 293 cases、241/241 scenarios，日志 `02-check-spec.log`）
+  - `cargo test -p auriga-contract --all-targets --all-features --locked`：退出码 `0`（32/32 通过，含 TS & JSON Schema 43 变体零漂移，日志 `03-contract.log`）
+  - `cargo test -p auriga-control-plane --locked`：退出码 `0`（93/93 + 14 doctests 通过，日志 `04-control-plane.log`）
+  - `cargo test -p auriga-host workspace_fs --locked` & `--test workspace_fs_sandbox --locked`：退出码 `0`（8/8 + 5/5 通过，日志 `05-host-sandbox.log`）
+  - `npm run check:web`（`127.0.0.1:4173` 空闲态）：退出码 `0`（TS/ESLint/10 项边界扫描 + Vitest 23 文件 149/149 + `vite build` + Playwright `chromium` & `webkit` 64/64 通过，`WKBN-045` 分别为 `2.9s` / `18.6s`，日志 `06-check-web.log`）
+  - `$env:CARGO_BUILD_JOBS="2"; npm run check:rust`：退出码 `0`（`build:web`、`fmt --check`、`clippy -D warnings`、全工作区 `--lib --bins`、`--tests -- --test-threads=2`、`--doc` 全绿，日志 `07-check-rust.log`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| PROT-041 | tester | pending | pending | 待集成门禁执行 |
-| DAEM-037 | tester | pending | pending | 待集成门禁执行 |
-| WKBN-045 | tester | pending | pending | 待集成门禁执行 |
+| PROT-041 | tester | `ac5f3351d81b1aedd65ffb137e5f207a551839d5` | `passed` | 契约 32/32、控制面 93/93 + 14 doctests 及 TS 正负编译断言通过；覆盖双向序列化、哨兵 `Debug` 脱敏、43 变体零漂移、`SessionWriteToken` 权鉴、`Ephemeral` 幂等与 6 类脱敏细分错误透传（`03-contract.log`、`04-control-plane.log`、`06-check-web.log`）。 |
+| DAEM-037 | tester | `ac5f3351d81b1aedd65ffb137e5f207a551839d5` | `passed` | 宿主 `workspace_fs` 8/8 与真实 `HeadlessHost` 沙箱 5/5 通过；覆盖 `~/` 与绝对路径创建、联动 `host_list_directories` / `session_create`、跨平台非法名/冲突拦截、4 并发互斥、`RemoteNotifier`/`LocalAdmin` 越权拦截与轮转日志零泄漏（`05-host-sandbox.log`、`07-check-rust.log`）；Windows 本机未执行 `#[cfg(unix)]` `0o555` 探针。 |
+| WKBN-045 | tester | `ac5f3351d81b1aedd65ffb137e5f207a551839d5` | `passed` | Vitest 149/149 与 Playwright `chromium` + `webkit` 64/64 通过；覆盖纯模型校验、实例隔离可变 Mock 树、1280×800 与 390×600 双视口本机/远程「新建文件夹」、非法名/重名/只读拒写提示、嵌套 `Esc` 逐层退栈及创建建会话闭环，零溢出、零报错（`06-check-web.log`）。 |
 
-- 未执行项与已知限制：待填写
-- 问题关闭依据：none
+- 未执行项与已知限制：Windows 本机未编译执行 `#[cfg(unix)]` 非 root `0o555` 只读父目录探针（需由 macOS/Linux CI 矩阵补齐）；`check:rust` 中既有 L6 外部 CLI、物理 TPM 与 Release 基准 `#[ignore]` 项本次未启用。
+- 问题关闭依据：0 blocker / 0 major；仅两项 non-blocking `minor`（`F-R1-01`、`F-R1-02`）已如实登记于 `## Findings`。
