@@ -55,12 +55,11 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::CancellationToken;
 
 use crate::blob_read::{MAX_BLOB_RESPONSE_BYTES, sniff_safe_content_type_bytes};
-use crate::desktop::attached_pipe::OptionalLocalClientSlot;
+use crate::desktop::attached_pipe::DesktopClientSlot;
 use crate::desktop::blob_protocol::BlobProtocolResponse;
 use crate::desktop::client_config::{
-    DesktopClientConfig, DesktopStartupMode, PersistedStartupMode, RemoteDisconnectCategory,
-    RemoteNodeConnectionStatus, RemoteNodeSnapshot, SavedRemoteNode, load_desktop_client_config,
-    save_desktop_client_config_atomic,
+    DesktopClientConfig, RemoteDisconnectCategory, RemoteNodeConnectionStatus, RemoteNodeSnapshot,
+    SavedRemoteNode, load_desktop_client_config, save_desktop_client_config_atomic,
 };
 use crate::keyvault_adapter::{build_keyvault_policy, map_key_protection_level};
 use crate::logging::{Redacted, redact_sensitive_text};
@@ -641,7 +640,7 @@ pub struct RemoteNodePool {
     data_dir: std::path::PathBuf,
     key_policy: DesktopDeviceKeyPolicy,
     options: RemotePoolOptions,
-    local_slot: Arc<OptionalLocalClientSlot>,
+    local_slot: Option<Arc<DesktopClientSlot>>,
     emitter: Arc<RwLock<Arc<dyn RemoteEventEmitter>>>,
     device_key: Mutex<Option<Arc<PlatformSigningKey>>>,
     device_key_error: Mutex<Option<String>>,
@@ -656,14 +655,13 @@ pub struct RemoteNodePool {
 }
 
 impl RemoteNodePool {
-    /// 初始化桌面多节点连接池；若处于 `PendingModeChoice` 阶段，严禁提前创建设备密钥文件。
+    /// 初始化桌面多节点连接池并同步尝试加载/初始化桌面设备签名密钥（失败不阻塞窗口启动）。
     #[must_use]
     pub fn new(
         data_dir: impl Into<std::path::PathBuf>,
         key_policy: DesktopDeviceKeyPolicy,
-        local_slot: Arc<OptionalLocalClientSlot>,
+        local_slot: Option<Arc<DesktopClientSlot>>,
         emitter: Arc<dyn RemoteEventEmitter>,
-        startup_mode: DesktopStartupMode,
         initial_config: &DesktopClientConfig,
         options: &RemotePoolOptions,
     ) -> Arc<Self> {
@@ -677,15 +675,13 @@ impl RemoteNodePool {
 
         let mut initial_key = None;
         let mut initial_key_err = None;
-        if startup_mode != DesktopStartupMode::PendingModeChoice {
-            let p_policy = key_policy.to_platform_policy();
-            match load_or_init_key(KeyPurpose::DesktopDevice, &p_policy) {
-                Ok(k) => initial_key = Some(Arc::new(k)),
-                Err(err) => {
-                    let msg = redact_sensitive_text(&err.to_string());
-                    tracing::warn!("初始化桌面设备密钥失败（不阻塞窗口启动）：{msg}");
-                    initial_key_err = Some(msg);
-                }
+        let p_policy = key_policy.to_platform_policy();
+        match load_or_init_key(KeyPurpose::DesktopDevice, &p_policy) {
+            Ok(k) => initial_key = Some(Arc::new(k)),
+            Err(err) => {
+                let msg = redact_sensitive_text(&err.to_string());
+                tracing::warn!("初始化桌面设备密钥失败（不阻塞窗口启动）：{msg}");
+                initial_key_err = Some(msg);
             }
         }
 
@@ -842,20 +838,12 @@ impl RemoteNodePool {
         }
     }
 
-    /// 仅返回已缓存的脱敏桌面设备身份，或在 `init_if_missing == true` 时按需初始化加载；
-    /// 当 `init_if_missing == false`（如 `PendingModeChoice` 阶段）且尚未缓存时直接返回 `(None, None)`，
-    /// 绝不提前触碰系统密钥环或落盘创建密钥。
-    pub fn desktop_identity_snapshot(
-        &self,
-        init_if_missing: bool,
-    ) -> (Option<DesktopDeviceIdentity>, Option<String>) {
+    /// 返回已缓存或按需初始化的脱敏桌面设备身份。
+    pub fn desktop_identity_snapshot(&self) -> (Option<DesktopDeviceIdentity>, Option<String>) {
         if let Ok(g) = self.device_key.lock()
             && let Some(key) = g.as_ref()
         {
             return (Some(identity_from_key(key)), None);
-        }
-        if !init_if_missing {
-            return (None, None);
         }
         match self.ensure_device_key() {
             Ok(k) => (Some(identity_from_key(&k)), None),
@@ -985,8 +973,8 @@ impl RemoteNodePool {
         label: Option<&str>,
     ) -> Result<PairingSubmitView, String> {
         let parsed = parse_pairing_code(raw_code)?;
-        if let Some(local_id) = self.local_slot.current_local_node_id()
-            && local_id == parsed.node_id
+        if let Some(ref slot) = self.local_slot
+            && slot.current_local_node_id() == parsed.node_id
         {
             return Err("self_loopback: 禁止将当前本机宿主添加为远程节点".to_owned());
         }
@@ -1240,8 +1228,8 @@ impl RemoteNodePool {
         self: &Arc<Self>,
         node_id: &str,
     ) -> Result<RemoteNodeSnapshot, String> {
-        if let Some(local_id) = self.local_slot.current_local_node_id()
-            && local_id == node_id
+        if let Some(ref slot) = self.local_slot
+            && slot.current_local_node_id() == node_id
         {
             self.mark_self_loopback(node_id, "self_loopback: 目标节点与当前本机宿主一致，已拦截");
             return Err("self_loopback: 目标节点与当前本机宿主相同，禁止自连".to_owned());
@@ -1334,8 +1322,8 @@ impl RemoteNodePool {
             );
             return Err(msg);
         }
-        if let Some(local_id) = self.local_slot.current_local_node_id()
-            && welcome.node_id == local_id
+        if let Some(ref slot) = self.local_slot
+            && welcome.node_id == slot.current_local_node_id()
         {
             let _ = ws.close(None).await;
             let msg = "self_loopback: 远端 Welcome.nodeId 与当前本机宿主相同，已发送 Close 帧断开"
@@ -2828,20 +2816,6 @@ fn current_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
-/// 持久化更新桌面客户端 `startupMode`（供模式选择界面或开启本机按钮调用）。
-///
-/// # Errors
-///
-/// 读写或原子替换 `desktop_client.json` 失败时返回错误。
-pub fn persist_startup_mode(
-    data_dir: &std::path::Path,
-    mode: PersistedStartupMode,
-) -> Result<(), String> {
-    let mut cfg = load_desktop_client_config(data_dir)?;
-    cfg.startup_mode = Some(mode);
-    save_desktop_client_config_atomic(data_dir, &cfg)
 }
 
 /// 检验本地权限范围异常归类辅助（透出给错误断言）。

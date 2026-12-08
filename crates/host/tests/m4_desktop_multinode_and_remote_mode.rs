@@ -1,4 +1,4 @@
-//! `auriga-host` M4 桌面多节点远程接入、纯远程模式、`auriga-blob` 代理与方案 A+ 探活验收测试（`DESK-010`~`DESK-013`）。
+//! `auriga-host` M4 桌面多节点远程接入、`auriga-blob` 代理与方案 A+ 探活验收测试（`DESK-010`~`DESK-013`）。
 
 #![allow(clippy::too_many_lines, clippy::similar_names)]
 
@@ -22,13 +22,13 @@ use auriga_host::blob_ingress::{
     blob_ingress_endpoint_for_data_dir, upload_ephemeral_blob_via_ingress,
 };
 use auriga_host::desktop::attached_pipe::{
-    AttachedClientConfig, AttachedOwnerClient, OptionalLocalClientSlot,
+    AttachedClientConfig, AttachedOwnerClient, DesktopClientSlot,
 };
 use auriga_host::desktop::blob_protocol::{MAIN_ORIGIN, handle_multinode_blob_request};
 use auriga_host::desktop::client_config::{
-    CliStartupModeOverride, DesktopClientConfig, DesktopStartupMode, PersistedStartupMode,
-    RemoteDisconnectCategory, RemoteNodeConnectionStatus, RemoteNodeSnapshot, SavedRemoteNode,
-    load_desktop_client_config, resolve_initial_startup_mode, save_desktop_client_config_atomic,
+    DesktopClientConfig, RemoteDisconnectCategory, RemoteNodeConnectionStatus, RemoteNodeSnapshot,
+    SavedRemoteNode, desktop_client_config_path, load_desktop_client_config,
+    save_desktop_client_config_atomic,
 };
 use auriga_host::desktop::remote_pool::{
     DesktopDeviceKeyPolicy, NoopRemoteEventEmitter, RemoteEventEmitter, RemoteNodePool,
@@ -195,237 +195,185 @@ impl RemoteEventEmitter for RecordingRemoteEmitter {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn desk_010_startup_mode_remote_only_zero_traces_and_on_demand_local_activation() {
-    // 1. 全新空目录首次启动状态机进入 PendingModeChoice，不提前初始化密钥文件或任何本机库/锁。
-    let tmp_empty = TempTestDir::new("desk010-empty");
-    let (empty_paths, _) = build_test_paths(&tmp_empty, "empty");
-    fs::create_dir_all(&empty_paths.data_dir).expect("mkdir data_dir");
+async fn desk_010_direct_local_startup_legacy_config_compat_and_reject_removed_mode_flag() {
+    let desktop_bin = PathBuf::from(env!("CARGO_BIN_EXE_auri-desktop"));
 
-    let cfg = load_desktop_client_config(&empty_paths.data_dir).expect("load empty cfg");
-    let init_mode =
-        resolve_initial_startup_mode(None, &cfg, empty_paths.control_db.exists(), false);
-    assert_eq!(init_mode, DesktopStartupMode::PendingModeChoice);
+    // 1. 全新空目录冷启动直启本机宿主（--smoke-exit-after-ready 退出 0，输出不含 mode 字段）。
+    let tmp_empty = TempTestDir::new("desk010-empty-direct");
+    let (empty_paths, _) = build_test_paths(&tmp_empty, "empty");
+
+    let out_empty = Command::new(&desktop_bin)
+        .args([
+            "--data-dir",
+            &empty_paths.data_dir.display().to_string(),
+            "--log-dir",
+            &empty_paths.log_dir.display().to_string(),
+            "--smoke-exit-after-ready",
+        ])
+        .output()
+        .expect("run auri-desktop on empty dir");
+    assert!(
+        out_empty.status.success(),
+        "空目录冷启动必须直接拉起附着本机并退出 0: stderr={}",
+        String::from_utf8_lossy(&out_empty.stderr)
+    );
+    let stdout_empty = String::from_utf8_lossy(&out_empty.stdout);
+    let metrics_line = stdout_empty
+        .lines()
+        .find(|line| line.trim_start().starts_with('{'))
+        .expect("smoke metrics json line");
+    let metrics_json: serde_json::Value =
+        serde_json::from_str(metrics_line).expect("parse smoke metrics");
+    assert!(metrics_json.get("attachHandshakeMs").is_some());
+    assert!(metrics_json.get("firstReadyMs").is_some());
+    assert!(
+        metrics_json.get("mode").is_none(),
+        "DesktopBootstrapState 与冒烟指标不应再包含已移除的 mode 字段: {metrics_line}"
+    );
+    assert!(empty_paths.control_db.exists(), "直启应初始化 control.db");
+    assert!(empty_paths.blobs_dir.is_dir(), "直启应初始化 blobs/");
+    assert!(
+        empty_paths.data_dir.join("webview-profile").is_dir(),
+        "直启应初始化 webview-profile/"
+    );
+    let ep_empty = LocalOwnerEndpoint::for_data_dir(&empty_paths.data_dir).expect("ep");
+    assert!(
+        LocalOwnerStream::try_connect(&ep_empty).is_ok(),
+        "空目录冷启动必须拉起存活守护进程"
+    );
+    // 冷启动拉起的守护进程仅信任 auri-desktop.exe；切换为测试宿主白名单实例继续验证连接池与身份初始化
+    shutdown_daemon_and_wait(&empty_paths.data_dir, &empty_paths.log_dir);
+    let host_empty = start_test_host(empty_paths.clone());
 
     let attach_cfg = AttachedClientConfig::for_paths(empty_paths.clone());
-    let empty_slot = Arc::new(OptionalLocalClientSlot::empty(attach_cfg, None));
-    let mut key_policy = DesktopDeviceKeyPolicy::for_data_dir(&empty_paths.data_dir, false);
-    key_policy.prefer_hardware = false;
-    key_policy.isolated_namespace = Some("desk010-empty".to_owned());
-
+    let attached = AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach");
+    let boot = attached.bootstrap_state();
+    assert!(boot.connected);
+    assert_eq!(boot.backing, "attached_owner_pipe");
+    assert_eq!(boot.granted_scope, "local_owner");
+    assert!(boot.local_host.is_some());
+    let local_slot = Arc::new(DesktopClientSlot::new(attach_cfg, Arc::new(attached), None));
+    let mut kp = DesktopDeviceKeyPolicy::for_data_dir(&empty_paths.data_dir, true);
+    kp.prefer_hardware = false;
+    kp.isolated_namespace = Some("desk010-empty-direct".to_owned());
     let pool = RemoteNodePool::new(
         &empty_paths.data_dir,
-        key_policy,
-        Arc::clone(&empty_slot),
+        kp,
+        Some(Arc::clone(&local_slot)),
         Arc::new(NoopRemoteEventEmitter),
-        DesktopStartupMode::PendingModeChoice,
-        &cfg,
-        &RemotePoolOptions::default(),
-    );
-    let (ident, key_err) = pool.desktop_identity_snapshot(false);
-    assert!(
-        ident.is_none(),
-        "PendingModeChoice 不得提前生成桌面设备密钥"
-    );
-    assert!(
-        key_err.is_none(),
-        "PendingModeChoice 不得因无密钥环阻断引导"
-    );
-    assert!(!empty_paths.lock_file.exists());
-    assert!(!empty_paths.control_db.exists());
-    assert!(!empty_paths.transcript_db.exists());
-    assert!(!empty_paths.blobs_dir.exists());
-    assert!(!empty_paths.data_dir.join("keys").exists());
-    pool.shutdown();
-
-    // 2. 真实编译 auri-desktop：--mode remote-only --smoke-exit-after-ready 零本机痕迹；
-    //    CLI --mode 不覆写既有配置；非法 --mode 返回退出码 2；不带 --mode 的 --smoke-exit-after-ready 仍保持兼容退出 0。
-    let desktop_bin = PathBuf::from(env!("CARGO_BIN_EXE_auri-desktop"));
-    let tmp_remote_cli = TempTestDir::new("desk010-cli-remote");
-    let (remote_paths, _) = build_test_paths(&tmp_remote_cli, "ro");
-
-    let out_remote = Command::new(&desktop_bin)
-        .args([
-            "--data-dir",
-            &remote_paths.data_dir.display().to_string(),
-            "--log-dir",
-            &remote_paths.log_dir.display().to_string(),
-            "--mode",
-            "remote-only",
-            "--smoke-exit-after-ready",
-        ])
-        .output()
-        .expect("run auri-desktop --mode remote-only");
-    assert!(
-        out_remote.status.success(),
-        "auri-desktop --mode remote-only 冒烟失败: stderr={}",
-        String::from_utf8_lossy(&out_remote.stderr)
-    );
-    assert!(!remote_paths.lock_file.exists(), "纯远程不得创建 host.lock");
-    assert!(
-        !remote_paths.control_db.exists(),
-        "纯远程不得创建 control.db"
-    );
-    assert!(
-        !remote_paths.transcript_db.exists(),
-        "纯远程不得创建 transcript.db"
-    );
-    assert!(!remote_paths.blobs_dir.exists(), "纯远程不得创建 blobs/");
-    let ep_remote = LocalOwnerEndpoint::for_data_dir(&remote_paths.data_dir).expect("ep");
-    assert!(
-        LocalOwnerStream::try_connect(&ep_remote).is_err(),
-        "纯远程不得拉起后台守护"
-    );
-
-    // 验证 CLI --mode 不篡改持久化偏好，且非法 --mode 返回退出码 2。
-    let persisted_local = DesktopClientConfig {
-        startup_mode: Some(PersistedStartupMode::LocalHost),
-        ..DesktopClientConfig::default()
-    };
-    save_desktop_client_config_atomic(&remote_paths.data_dir, &persisted_local).expect("save pref");
-    let reloaded_cfg = load_desktop_client_config(&remote_paths.data_dir).expect("reload");
-    assert_eq!(
-        resolve_initial_startup_mode(
-            Some(CliStartupModeOverride::RemoteOnly),
-            &reloaded_cfg,
-            false,
-            false
-        ),
-        DesktopStartupMode::RemoteOnly
-    );
-    assert_eq!(
-        load_desktop_client_config(&remote_paths.data_dir)
-            .expect("still local")
-            .startup_mode,
-        Some(PersistedStartupMode::LocalHost)
-    );
-
-    let out_bad_mode = Command::new(&desktop_bin)
-        .args(["--mode", "invalid-mode"])
-        .output()
-        .expect("run bad mode");
-    assert_eq!(out_bad_mode.status.code(), Some(2));
-
-    // 老用户仅含 control.db 目录默认进入 LocalHost。
-    let tmp_legacy = TempTestDir::new("desk010-legacy");
-    let (legacy_paths, _) = build_test_paths(&tmp_legacy, "legacy");
-    fs::create_dir_all(&legacy_paths.data_dir).expect("mkdir");
-    fs::write(&legacy_paths.control_db, b"").expect("touch control.db");
-    assert_eq!(
-        resolve_initial_startup_mode(None, &DesktopClientConfig::default(), true, false),
-        DesktopStartupMode::LocalHost
-    );
-
-    // 既有 --smoke-exit-after-ready 不传 --mode 退出 0。
-    let tmp_smoke = TempTestDir::new("desk010-default-smoke");
-    let (smoke_paths, _) = build_test_paths(&tmp_smoke, "smoke");
-    let out_smoke = Command::new(&desktop_bin)
-        .args([
-            "--data-dir",
-            &smoke_paths.data_dir.display().to_string(),
-            "--log-dir",
-            &smoke_paths.log_dir.display().to_string(),
-            "--smoke-exit-after-ready",
-        ])
-        .output()
-        .expect("run default smoke");
-    assert!(
-        out_smoke.status.success(),
-        "既有 --smoke-exit-after-ready 必须无回归退出 0: stderr={}",
-        String::from_utf8_lossy(&out_smoke.stderr)
-    );
-    shutdown_daemon_and_wait(&smoke_paths.data_dir, &smoke_paths.log_dir);
-
-    // 3. 纯远程态预先接入与“同目录本机宿主”同 nodeId 的远程会话，运行期切回本机后：
-    //    ① 继承主窗口回调零丢帧 ② 挂载 LocalOwner 与 blobs_dir ③ 立即踢出同 nodeId 远程连接为 self_loopback。
-    let tmp_switch = TempTestDir::new("desk010-switch");
-    let (host_paths, _) = build_test_paths(&tmp_switch, "host");
-    let host = start_test_host(host_paths.clone());
-    let (host_node_id, listen_addr, _) = enable_remote_gateway_on_host(&host).await;
-    let code = issue_pairing_code_on_host(&host, Some(&format!("https://{listen_addr}"))).await;
-
-    let (client_paths, _) = build_test_paths(&tmp_switch, "client");
-    fs::create_dir_all(&client_paths.data_dir).expect("mkdir client");
-    let switch_attach_cfg = AttachedClientConfig::for_paths(host_paths.clone());
-    let switch_slot = Arc::new(OptionalLocalClientSlot::empty(switch_attach_cfg, None));
-    let received_local_frames = Arc::new(Mutex::new(Vec::<ServerFrame>::new()));
-    let frames_sink = Arc::clone(&received_local_frames);
-    switch_slot.attach_frame_callback_once(Arc::new(move |frame| {
-        frames_sink.lock().expect("lock").push(frame);
-    }));
-
-    let mut switch_kp = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, true);
-    switch_kp.prefer_hardware = false;
-    switch_kp.isolated_namespace = Some("desk010-switch-client".to_owned());
-    let switch_pool = RemoteNodePool::new(
-        &client_paths.data_dir,
-        switch_kp,
-        Arc::clone(&switch_slot),
-        Arc::new(NoopRemoteEventEmitter),
-        DesktopStartupMode::RemoteOnly,
         &DesktopClientConfig::default(),
         &RemotePoolOptions::default(),
     );
+    let (ident, key_err) = pool.desktop_identity_snapshot();
+    assert!(ident.is_some(), "构造后应初始化桌面设备身份: {key_err:?}");
+    pool.shutdown();
+    local_slot.close_current();
+    host_empty.shutdown().await;
 
-    let sub = switch_pool
-        .submit_pairing_async(&code, Some("SelfAsRemoteBeforeSwitch"))
-        .await
-        .expect("submit pairing while remote_only");
-    decide_latest_pairing_on_host(&host, true).await;
-    let polled = switch_pool
-        .poll_pairing_async(&sub.pairing_session_id)
-        .await
-        .expect("poll approved");
-    assert_eq!(polled.status, PairingRequestStatusWire::Approved);
-    assert_eq!(
-        switch_pool
-            .node_snapshot(&host_node_id)
-            .expect("snap")
-            .status,
-        RemoteNodeConnectionStatus::Connected
-    );
+    // 2. 旧版含 startupMode 的 desktop_client.json 静默兼容、保留 remoteNodes 并在回写时清理。
+    for legacy_mode in ["remote_only", "local_host"] {
+        let tmp_legacy_cfg = TempTestDir::new(&format!("desk010-legacy-cfg-{legacy_mode}"));
+        let (legacy_cfg_paths, _) = build_test_paths(&tmp_legacy_cfg, "cfg");
+        fs::create_dir_all(&legacy_cfg_paths.data_dir).expect("mkdir cfg");
+        let legacy_json = serde_json::json!({
+            "schemaVersion": 1,
+            "startupMode": legacy_mode,
+            "remoteNodes": [
+                {
+                    "nodeId": "node_remote_compat_01",
+                    "label": "LegacyRemote",
+                    "url": "https://127.0.0.1:9443",
+                    "spkiSha256": "ABCDEF01".repeat(8),
+                    "addedAtMs": 1_700_000_000_000_i64
+                }
+            ]
+        });
+        fs::write(
+            desktop_client_config_path(&legacy_cfg_paths.data_dir),
+            serde_json::to_vec_pretty(&legacy_json).expect("serialize legacy"),
+        )
+        .expect("write legacy config");
 
-    // 运行期切回本机宿主：激活 slot 并立刻调用 disconnect_self_loopback(&local_id)。
-    let (boot, local_id) = switch_slot
-        .activate_local_host()
-        .expect("activate local host");
-    assert!(boot.connected);
-    assert_eq!(boot.granted_scope, "local_owner");
-    assert_eq!(local_id, host_node_id);
-    assert!(switch_slot.current_blobs_dir().is_some());
+        let loaded = load_desktop_client_config(&legacy_cfg_paths.data_dir)
+            .expect("load legacy desktop_client.json");
+        assert_eq!(loaded.remote_nodes.len(), 1);
+        assert_eq!(loaded.remote_nodes[0].node_id, "node_remote_compat_01");
+        assert_eq!(loaded.remote_nodes[0].spki_sha256, "abcdef01".repeat(8));
 
-    switch_pool.disconnect_self_loopback(&local_id);
-    let kicked_snap = switch_pool
-        .node_snapshot(&host_node_id)
-        .expect("kicked snap");
-    assert_eq!(kicked_snap.status, RemoteNodeConnectionStatus::Disconnected);
-    assert_eq!(
-        kicked_snap.disconnect_category,
-        Some(RemoteDisconnectCategory::SelfLoopback)
-    );
-    assert_eq!(kicked_snap.auto_reconnect_attempts, 0);
+        if legacy_mode == "remote_only" {
+            let out_compat = Command::new(&desktop_bin)
+                .args([
+                    "--data-dir",
+                    &legacy_cfg_paths.data_dir.display().to_string(),
+                    "--log-dir",
+                    &legacy_cfg_paths.log_dir.display().to_string(),
+                    "--smoke-exit-after-ready",
+                ])
+                .output()
+                .expect("run auri-desktop with legacy remote_only config");
+            assert!(
+                out_compat.status.success(),
+                "加载旧版 startupMode=remote_only 配置必须正常直启并退出 0: stderr={}",
+                String::from_utf8_lossy(&out_compat.stderr)
+            );
+            shutdown_daemon_and_wait(&legacy_cfg_paths.data_dir, &legacy_cfg_paths.log_dir);
+        }
 
-    // 验证遗传回调有效（通过订阅 HostStatus 触发一条 WatchUpdate 到主窗口回调）。
-    let local_client = switch_slot.current_client().expect("local client");
-    local_client
-        .send_frame(ClientFrame::Subscribe {
-            subscription_id: "w-switch".to_owned(),
-            target: auriga_contract::SubscriptionTarget::Watch {
-                topic: auriga_contract::WatchTopic::HostStatus,
-            },
-        })
-        .expect("subscribe");
-    let dl = Instant::now() + Duration::from_secs(3);
-    while received_local_frames.lock().expect("lock").is_empty() {
-        assert!(
-            Instant::now() < dl,
-            "激活后主窗口回调必须零丢帧收到 WatchUpdate"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        save_desktop_client_config_atomic(&legacy_cfg_paths.data_dir, &loaded).expect("resave");
+        let rewritten = fs::read_to_string(desktop_client_config_path(&legacy_cfg_paths.data_dir))
+            .expect("read rewritten");
+        assert!(!rewritten.contains("startupMode"));
     }
 
-    switch_pool.shutdown();
-    switch_slot.close_current();
-    host.shutdown().await;
+    // 3. 老用户既有 control.db 目录正常直启附着本机宿主。
+    let tmp_legacy_db = TempTestDir::new("desk010-legacy-db");
+    let (legacy_paths, _) = build_test_paths(&tmp_legacy_db, "legacy");
+    let seed_host = start_test_host(legacy_paths.clone());
+    seed_host.shutdown().await;
+    assert!(legacy_paths.control_db.exists());
+    let out_legacy_db = Command::new(&desktop_bin)
+        .args([
+            "--data-dir",
+            &legacy_paths.data_dir.display().to_string(),
+            "--log-dir",
+            &legacy_paths.log_dir.display().to_string(),
+            "--smoke-exit-after-ready",
+        ])
+        .output()
+        .expect("run auri-desktop on existing control.db dir");
+    assert!(
+        out_legacy_db.status.success(),
+        "老库目录默认直启必须退出 0: stderr={}",
+        String::from_utf8_lossy(&out_legacy_db.stderr)
+    );
+    shutdown_daemon_and_wait(&legacy_paths.data_dir, &legacy_paths.log_dir);
+
+    // 4. 拒绝已移除的 --mode CLI 参数（返回退出码 2）且 --help 不含 --mode。
+    for bad_args in [
+        &["--mode", "remote-only"][..],
+        &["--mode", "local-host"][..],
+        &["--mode", "invalid-mode"][..],
+        &["--mode"][..],
+    ] {
+        let out_bad = Command::new(&desktop_bin)
+            .args(bad_args)
+            .output()
+            .expect("run removed --mode flag");
+        assert_eq!(
+            out_bad.status.code(),
+            Some(2),
+            "已移除参数 {bad_args:?} 必须返回退出码 2"
+        );
+    }
+    let out_help = Command::new(&desktop_bin)
+        .arg("--help")
+        .output()
+        .expect("run --help");
+    assert!(out_help.status.success());
+    assert!(
+        !String::from_utf8_lossy(&out_help.stdout).contains("--mode"),
+        "--help 输出不应再包含 --mode"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -457,16 +405,7 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
     let local_client = Arc::new(
         AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach local host"),
     );
-    let local_slot_inner = Arc::new(auriga_host::desktop::attached_pipe::DesktopClientSlot::new(
-        attach_cfg.clone(),
-        local_client,
-        None,
-    ));
-    let local_slot = Arc::new(OptionalLocalClientSlot::with_slot(
-        attach_cfg,
-        local_slot_inner,
-        None,
-    ));
+    let local_slot = Arc::new(DesktopClientSlot::new(attach_cfg, local_client, None));
 
     let emitter = Arc::new(RecordingRemoteEmitter::new());
     let mut kp = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, true);
@@ -476,14 +415,13 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
     let pool = RemoteNodePool::new(
         &client_paths.data_dir,
         kp,
-        Arc::clone(&local_slot),
+        Some(Arc::clone(&local_slot)),
         Arc::clone(&emitter) as _,
-        DesktopStartupMode::LocalHost,
         &DesktopClientConfig::default(),
         &RemotePoolOptions::default(),
     );
 
-    let (ident, _) = pool.desktop_identity_snapshot(true);
+    let (ident, _) = pool.desktop_identity_snapshot();
     let desktop_dev_id = ident.expect("desktop identity").device_id;
     assert_ne!(
         desktop_dev_id, local_node_id,
@@ -815,15 +753,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     let local_client =
         Arc::new(AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach local"));
     let local_node_id = local_client.bootstrap_state().node_id;
-    let local_slot = Arc::new(OptionalLocalClientSlot::with_slot(
-        attach_cfg.clone(),
-        Arc::new(auriga_host::desktop::attached_pipe::DesktopClientSlot::new(
-            attach_cfg,
-            local_client,
-            None,
-        )),
-        None,
-    ));
+    let local_slot = Arc::new(DesktopClientSlot::new(attach_cfg, local_client, None));
 
     let mut kp = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, true);
     kp.prefer_hardware = false;
@@ -831,13 +761,12 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     let pool = RemoteNodePool::new(
         &client_paths.data_dir,
         kp,
-        Arc::clone(&local_slot),
+        Some(Arc::clone(&local_slot)),
         Arc::new(NoopRemoteEventEmitter),
-        DesktopStartupMode::LocalHost,
         &DesktopClientConfig::default(),
         &RemotePoolOptions::default(),
     );
-    let (ident, _) = pool.desktop_identity_snapshot(true);
+    let (ident, _) = pool.desktop_identity_snapshot();
     let desktop_dev_id = ident.expect("ident").device_id;
 
     let sub = pool
@@ -908,9 +837,23 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
         .expect("remote_id must exist in pool");
     assert_eq!(r_snap.status, RemoteNodeConnectionStatus::Connected);
 
-    // 1. 兼容路径、/nodes/<local>/、远端全量、offset-0 Range、非 0 offset Range PNG
+    // 1. 兼容路径、/nodes/<local>/、远端全量、offset-0 Range、非 0 offset Range PNG（含 local_slot=None 防御对照返 404）
+    let r_none_local = handle_multinode_blob_request(
+        None,
+        &pool,
+        true,
+        MAIN_ORIGIN,
+        "GET",
+        &[MAIN_ORIGIN],
+        "/local-png-00000001",
+        None,
+    )
+    .await
+    .expect("none local slot");
+    assert_eq!(r_none_local.status, 404);
+
     let r_legacy = handle_multinode_blob_request(
-        &local_slot,
+        Some(local_slot.as_ref()),
         &pool,
         true,
         MAIN_ORIGIN,
@@ -924,7 +867,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     assert_eq!(r_legacy.status, 200);
 
     let r_local_node = handle_multinode_blob_request(
-        &local_slot,
+        Some(local_slot.as_ref()),
         &pool,
         true,
         MAIN_ORIGIN,
@@ -938,7 +881,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     assert_eq!(r_local_node.status, 200);
 
     let r_remote_full = handle_multinode_blob_request(
-        &local_slot,
+        Some(local_slot.as_ref()),
         &pool,
         true,
         MAIN_ORIGIN,
@@ -958,7 +901,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     );
 
     let r_remote_offset0 = handle_multinode_blob_request(
-        &local_slot,
+        Some(local_slot.as_ref()),
         &pool,
         true,
         MAIN_ORIGIN,
@@ -978,7 +921,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     );
 
     let r_remote_nonzero = handle_multinode_blob_request(
-        &local_slot,
+        Some(local_slot.as_ref()),
         &pool,
         true,
         MAIN_ORIGIN,
@@ -1002,7 +945,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     // 2. 主动载荷 SVG / HTML 强降级与安全响应头
     for id in ["remote-svg-0000001", "remote-htm-0000001"] {
         let resp = handle_multinode_blob_request(
-            &local_slot,
+            Some(local_slot.as_ref()),
             &pool,
             true,
             MAIN_ORIGIN,
@@ -1043,7 +986,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     // 3. 越权/穿越/未知节点拦截
     assert_eq!(
         handle_multinode_blob_request(
-            &local_slot,
+            Some(local_slot.as_ref()),
             &pool,
             false,
             MAIN_ORIGIN,
@@ -1059,7 +1002,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     );
     assert_eq!(
         handle_multinode_blob_request(
-            &local_slot,
+            Some(local_slot.as_ref()),
             &pool,
             true,
             MAIN_ORIGIN,
@@ -1075,7 +1018,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     );
     assert_eq!(
         handle_multinode_blob_request(
-            &local_slot,
+            Some(local_slot.as_ref()),
             &pool,
             true,
             MAIN_ORIGIN,
@@ -1091,7 +1034,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     );
     assert_eq!(
         handle_multinode_blob_request(
-            &local_slot,
+            Some(local_slot.as_ref()),
             &pool,
             true,
             MAIN_ORIGIN,
@@ -1152,7 +1095,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     }
     assert_eq!(
         handle_multinode_blob_request(
-            &local_slot,
+            Some(local_slot.as_ref()),
             &pool,
             true,
             MAIN_ORIGIN,
@@ -1170,7 +1113,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     pool.disconnect_node(&remote_id);
     assert_eq!(
         handle_multinode_blob_request(
-            &local_slot,
+            Some(local_slot.as_ref()),
             &pool,
             true,
             MAIN_ORIGIN,
@@ -1310,10 +1253,6 @@ async fn desk_013_scheme_a_plus_single_flight_probe_and_fallback() {
             .await;
     let code_b = issue_pairing_code_on_host(&host_b, Some(&format!("https://{listen_b}"))).await;
 
-    let local_slot = Arc::new(OptionalLocalClientSlot::empty(
-        AttachedClientConfig::for_paths(client_paths.clone()),
-        None,
-    ));
     let mut kp = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, true);
     kp.prefer_hardware = false;
     kp.isolated_namespace = Some("desk013-client".to_owned());
@@ -1322,9 +1261,8 @@ async fn desk_013_scheme_a_plus_single_flight_probe_and_fallback() {
     let pool = RemoteNodePool::new(
         &client_paths.data_dir,
         kp,
-        Arc::clone(&local_slot),
+        None,
         Arc::new(NoopRemoteEventEmitter),
-        DesktopStartupMode::RemoteOnly,
         &DesktopClientConfig::default(),
         &RemotePoolOptions {
             regular_ping_interval: Duration::from_secs(60),
@@ -1598,10 +1536,6 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
     let tmp = TempTestDir::new("desk-bounds");
     let (client_paths, _) = build_test_paths(&tmp, "client");
     fs::create_dir_all(&client_paths.data_dir).expect("mkdir");
-    let local_slot = Arc::new(OptionalLocalClientSlot::empty(
-        AttachedClientConfig::for_paths(client_paths.clone()),
-        None,
-    ));
     let mut kp_pol = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, true);
     kp_pol.prefer_hardware = false;
     kp_pol.isolated_namespace = Some("desk-bounds".to_owned());
@@ -1609,9 +1543,8 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
     let pool = RemoteNodePool::new(
         &client_paths.data_dir,
         kp_pol,
-        Arc::clone(&local_slot),
+        None,
         Arc::new(NoopRemoteEventEmitter),
-        DesktopStartupMode::RemoteOnly,
         &DesktopClientConfig::default(),
         &RemotePoolOptions::default(),
     );
@@ -1799,9 +1732,8 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
     let pool2 = RemoteNodePool::new(
         &client_paths.data_dir,
         kp_pol2,
-        Arc::clone(&local_slot),
+        None,
         Arc::new(NoopRemoteEventEmitter),
-        DesktopStartupMode::RemoteOnly,
         &DesktopClientConfig::default(),
         &RemotePoolOptions::default(),
     );

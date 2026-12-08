@@ -48,7 +48,6 @@ import {
 import type {
   CloseGuardSummary,
   DesktopBootstrapState,
-  DesktopStartupMode,
   NonTauriBridgeTestControl,
   PairingPollView,
   RemoteNodeSnapshot,
@@ -230,7 +229,6 @@ export function parseMockScopeFromSearch(search: string): AccessScope {
 }
 
 export interface MockWorkbenchOptions {
-  readonly startupMode?: DesktopStartupMode | undefined;
   readonly multinode?: boolean | undefined;
   readonly remoteEmptySessions?: boolean | undefined;
   readonly remoteHarnessListFail?: boolean | undefined;
@@ -239,18 +237,12 @@ export interface MockWorkbenchOptions {
 
 export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOptions {
   const params = new URLSearchParams(search);
-  const rawMode = params.get("mode");
-  let startupMode: DesktopStartupMode = "local_host";
-  if (rawMode === "pending_mode_choice" || rawMode === "remote_only" || rawMode === "local_host") {
-    startupMode = rawMode;
-  }
   const multinode = params.get("multinode") === "1";
   const remoteEmptySessions = params.get("remoteEmptySessions") === "1";
   const remoteHarnessListFail = params.get("remoteHarnessListFail") === "1";
   const rawTamper = Number(params.get("tamperCount") ?? "0");
   const tamperedRecordCount = Number.isFinite(rawTamper) && rawTamper > 0 ? Math.floor(rawTamper) : 0;
   return {
-    startupMode,
     multinode,
     remoteEmptySessions,
     remoteHarnessListFail,
@@ -301,7 +293,6 @@ export function createMockWorkbenchTransport(
   let reconnectHostCalls = 0;
   let externalListUnsupported = false;
   let nextReconnectOutcome: MockReconnectOutcome = { ok: true };
-  let startupMode: DesktopStartupMode = options.startupMode ?? "local_host";
   let probeRemoteConnectionsCalls = 0;
   let pairingSubmitCalls = 0;
   let remoteGatewayEnableCalls = 0;
@@ -4277,40 +4268,9 @@ export function createMockWorkbenchTransport(
     createBridgeTestControl: () => {
       const buildBootstrapSnapshot = (): DesktopBootstrapState => {
         const remoteNodes = [...remoteNodesMap.values()];
-        if (startupMode === "pending_mode_choice") {
-          return {
-            connected: false,
-            backing: "pending_mode_choice",
-            mode: "pending_mode_choice",
-            nodeId: "",
-            grantedScope: "unknown",
-            platform: "tauri-windows",
-            protocolVersion: PROTOCOL_VERSION,
-            productVersion: "0.1.0-preview",
-            acceptedFeatures: [],
-            remoteNodes,
-          };
-        }
-        if (startupMode === "remote_only") {
-          return {
-            connected: false,
-            backing: "remote_only",
-            mode: "remote_only",
-            nodeId: "",
-            grantedScope: "unknown",
-            platform: "tauri-windows",
-            protocolVersion: PROTOCOL_VERSION,
-            productVersion: "0.1.0-preview",
-            acceptedFeatures: [],
-            desktopDeviceId: "dev_desktop_preview",
-            desktopKeyProtectionLevel: "os_protected_user_store",
-            remoteNodes,
-          };
-        }
         return {
           connected: true,
           backing: "standalone_preview",
-          mode: "local_host",
           localHost: {
             connected: true,
             nodeId,
@@ -4585,14 +4545,6 @@ export function createMockWorkbenchTransport(
 
       return {
         onBootstrap: () => buildBootstrapSnapshot(),
-        onSelectStartupMode: async (mode) => {
-          startupMode = mode;
-          return buildBootstrapSnapshot();
-        },
-        onEnableLocalHost: async () => {
-          startupMode = "local_host";
-          return buildBootstrapSnapshot();
-        },
         subscribeCloseGuard: (handler) => {
           closeGuardListeners.add(handler);
           return () => {

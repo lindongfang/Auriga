@@ -11,8 +11,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "desktop_pick_directory",
                 "desktop_confirm_close_window",
                 "desktop_reconnect_host",
-                "desktop_select_startup_mode",
-                "desktop_enable_local_host",
                 "desktop_remote_send_frame",
                 "desktop_remote_nodes_list",
                 "desktop_preview_pairing_code",

@@ -140,13 +140,10 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     await page.getByTestId("settings-close-btn").click();
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // 4. remote_only 模式一键开启本机宿主 + 停机二次确认与重连 + 远程节点移除
-    await page.getByTestId("preview-mode-remote_only").click();
+    // 4. 确认无纯远程模式/开启本机入口，验证停机二次确认与重连 + 远程节点移除
+    await expect(page.getByTestId("preview-mode-remote_only")).toHaveCount(0);
     await page.getByTestId("preview-open-settings-btn").click();
-    await page.getByTestId("env-enable-local-host-btn").click();
-    await expect(page.getByTestId("preview-action-log")).toContainText(
-      "desktop_enable_local_host",
-    );
+    await expect(page.getByTestId("env-enable-local-host-btn")).toHaveCount(0);
     await expect(page.getByTestId("env-node-card-auriga-preview")).toBeVisible();
 
     // 本机停机二次确认：先取消，再确认，再重连

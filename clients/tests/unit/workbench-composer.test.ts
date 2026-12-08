@@ -517,7 +517,6 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     // 无选中会话或空画布时（composerOfflineBannerNodeId === null）-> 顶部保留兜底横幅
     expect(
       resolveTopDisconnectBannerState({
-        startupMode: "local_host",
         localNodeId: "local-host",
         localConnected: false,
         localDisconnectReason: "pipe_broken",
@@ -532,7 +531,6 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     });
     expect(
       resolveTopDisconnectBannerState({
-        startupMode: "remote_only",
         localNodeId: null,
         localConnected: false,
         localDisconnectReason: null,
@@ -549,7 +547,6 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     // 全部在线时均不显示
     expect(
       resolveTopDisconnectBannerState({
-        startupMode: "local_host",
         localNodeId: "local-host",
         localConnected: true,
         localDisconnectReason: null,

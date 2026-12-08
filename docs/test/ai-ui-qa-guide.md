@@ -70,14 +70,13 @@ npx --prefix clients/apps/desktop-workbench vite --host localhost --port 4174 --
 
 ## 4. 模式 A 入口 URL 矩阵
 
-`DesktopWorkbenchApp.tsx` 与 `mock-transport.ts` 支持通过 URL Query 直接注入多节点、纯远程及权限裁剪上下文，无需改动代码即可覆盖全部剧本：
+`DesktopWorkbenchApp.tsx` 与 `mock-transport.ts` 支持通过 URL Query 直接注入多节点及权限裁剪上下文，无需改动代码即可覆盖全部剧本：
 
 | 入口路径（基址 `http://localhost:4174`） | 挂载状态说明 | 对应剧本 |
 | :--- | :--- | :--- |
 | `/?multinode=1` | **主推荐入口**：本机节点 + 异构远程 GPU 节点（`agy` 已禁用、模型/权限与本机不同）+ 超长名称只读哨兵节点 | `S1`~`S8` |
-| `/?mode=remote_only&scope=remote_client&multinode=1` | 纯远程模式 + 远程权限裁剪（验证隐藏本机设置/网关/诊断/备份） | `S2`、`S7` |
-| `/?mode=remote_only&multinode=1&remoteEmptySessions=1` | 纯远程且远程节点零历史会话（验证跨节点能力发现与新建会话） | `S2` |
-| `/?bootMode=pending_mode_choice` | 首次启动二选一引导弹窗 | 补充验收 |
+| `/?scope=remote_client&multinode=1` | 远程权限裁剪视图（验证隐藏本机设置/网关/诊断/备份） | `S2`、`S7` |
+| `/?multinode=1&remoteEmptySessions=1` | 多节点下远程节点零历史会话（验证跨节点能力发现与新建会话） | `S2` |
 | `/?scope=remote_notifier` | 受限只读中继视图（验证顶栏与 `⌘K` 屏蔽） | `S7` |
 
 ### 单模块隔离预览路由（定向排查用）
@@ -116,7 +115,7 @@ npx --prefix clients/apps/desktop-workbench vite --host localhost --port 4174 --
 ### 可直接复用的 QA Agent 启动提示词
 
 ```text
-请使用 `.agents/skills/ai-ui-qa/SKILL.md` 技能，对 `http://localhost:4174/?multinode=1` 执行 `testing/ai-qa/scenarios/workbench-exploratory.md` 中的 S1~S8 探索性交互与视觉验收，并补充检查 `http://localhost:4174/?mode=remote_only&scope=remote_client&multinode=1` 的权限裁剪。
+请使用 `.agents/skills/ai-ui-qa/SKILL.md` 技能，对 `http://localhost:4174/?multinode=1` 执行 `testing/ai-qa/scenarios/workbench-exploratory.md` 中的 S1~S8 探索性交互与视觉验收，并补充检查 `http://localhost:4174/?scope=remote_client&multinode=1` 的权限裁剪。
 注意：当前 Web Mock 预览未挂载 `/__mock_blobs/` 路由桩，S6 聚焦常规内联源码与 Split Diff 审阅，若遇到 `/__mock_blobs/` 404 记录为已知预览边界即可，勿判产品缺陷。
 完成后将截图与缺陷报告输出到 `testing/ai-qa/artifacts/`。
 ```
