@@ -23,6 +23,7 @@ import {
   type HarnessCapabilities,
   type HarnessDoctorEntry,
   type HarnessRuntimeConfigItem,
+  type HostCreateDirectoryResult,
   type HostDirectoryEntryWire,
   type HostListDirectoriesResult,
   type PairedDeviceSummary,
@@ -54,6 +55,7 @@ import type {
   RemoteNodeSnapshot,
   RemoteServerFrameEvent,
 } from "./platform-port.js";
+import { validateNewDirectoryName } from "./modals/directory-browser-model.js";
 import { formatSpkiGrouped, parsePairingCodeClientSide } from "./pairing-helpers.js";
 
 export interface RecordedCommandCall {
@@ -1746,18 +1748,14 @@ export function createMockWorkbenchTransport(
   interface MockDirectoryNode {
     readonly path: string;
     readonly parentPath: string | null;
-    readonly entries: readonly HostDirectoryEntryWire[];
+    readonly readOnly?: boolean | undefined;
+    entries: HostDirectoryEntryWire[];
   }
 
-  const resolveMockHostDirectories = (
-    isRemote: boolean,
-    rawPath: string | null | undefined,
-  ): HostListDirectoriesResult | null => {
-    const homePath = isRemote ? "/home/remote-dev" : "C:/Users/mock";
-    const roots = isRemote ? ["/"] : ["C:/", "D:/"];
-    const tree: Readonly<Record<string, MockDirectoryNode>> = isRemote
-      ? {
-          "/": {
+  const createInitialMockDirTree = (isRemote: boolean): Map<string, MockDirectoryNode> => {
+    const seed: readonly MockDirectoryNode[] = isRemote
+      ? [
+          {
             path: "/",
             parentPath: null,
             entries: [
@@ -1765,12 +1763,12 @@ export function createMockWorkbenchTransport(
               { name: "srv", path: "/srv", isGitRepo: false },
             ],
           },
-          "/home": {
+          {
             path: "/home",
             parentPath: "/",
             entries: [{ name: "remote-dev", path: "/home/remote-dev", isGitRepo: false }],
           },
-          "/home/remote-dev": {
+          {
             path: "/home/remote-dev",
             parentPath: "/home",
             entries: [
@@ -1778,7 +1776,7 @@ export function createMockWorkbenchTransport(
               { name: "sandbox", path: "/home/remote-dev/sandbox", isGitRepo: false },
             ],
           },
-          "/home/remote-dev/projects": {
+          {
             path: "/home/remote-dev/projects",
             parentPath: "/home/remote-dev",
             entries: [
@@ -1794,7 +1792,7 @@ export function createMockWorkbenchTransport(
               },
             ],
           },
-          "/home/remote-dev/projects/Auriga-Remote": {
+          {
             path: "/home/remote-dev/projects/Auriga-Remote",
             parentPath: "/home/remote-dev/projects",
             entries: [
@@ -1805,44 +1803,53 @@ export function createMockWorkbenchTransport(
               },
             ],
           },
-          "/home/remote-dev/projects/notes": {
+          {
             path: "/home/remote-dev/projects/notes",
             parentPath: "/home/remote-dev/projects",
             entries: [],
           },
-          "/home/remote-dev/sandbox": {
+          {
             path: "/home/remote-dev/sandbox",
             parentPath: "/home/remote-dev",
             entries: [],
           },
-          "/srv": {
+          {
             path: "/srv",
             parentPath: "/",
-            entries: [{ name: "builds", path: "/srv/builds", isGitRepo: false }],
+            entries: [
+              { name: "builds", path: "/srv/builds", isGitRepo: false },
+              { name: "readonly", path: "/srv/readonly", isGitRepo: false },
+            ],
           },
-          "/srv/builds": {
+          {
             path: "/srv/builds",
             parentPath: "/srv",
             entries: [{ name: "Auriga", path: "/srv/builds/Auriga", isGitRepo: true }],
           },
-          "/srv/builds/Auriga": {
+          {
             path: "/srv/builds/Auriga",
             parentPath: "/srv/builds",
             entries: [],
           },
-        }
-      : {
-          "C:/": {
+          {
+            path: "/srv/readonly",
+            parentPath: "/srv",
+            readOnly: true,
+            entries: [],
+          },
+        ]
+      : [
+          {
             path: "C:/",
             parentPath: null,
             entries: [{ name: "Users", path: "C:/Users", isGitRepo: false }],
           },
-          "C:/Users": {
+          {
             path: "C:/Users",
             parentPath: "C:/",
             entries: [{ name: "mock", path: "C:/Users/mock", isGitRepo: false }],
           },
-          "C:/Users/mock": {
+          {
             path: "C:/Users/mock",
             parentPath: "C:/Users",
             entries: [
@@ -1850,7 +1857,7 @@ export function createMockWorkbenchTransport(
               { name: "docs", path: "C:/Users/mock/docs", isGitRepo: false },
             ],
           },
-          "C:/Users/mock/projects": {
+          {
             path: "C:/Users/mock/projects",
             parentPath: "C:/Users/mock",
             entries: [
@@ -1858,32 +1865,41 @@ export function createMockWorkbenchTransport(
               { name: "Scratch", path: "C:/Users/mock/projects/Scratch", isGitRepo: false },
             ],
           },
-          "C:/Users/mock/projects/Auriga": {
+          {
             path: "C:/Users/mock/projects/Auriga",
             parentPath: "C:/Users/mock/projects",
-            entries: [{ name: "clients", path: "C:/Users/mock/projects/Auriga/clients", isGitRepo: false }],
+            entries: [
+              {
+                name: "clients",
+                path: "C:/Users/mock/projects/Auriga/clients",
+                isGitRepo: false,
+              },
+            ],
           },
-          "C:/Users/mock/projects/Auriga/clients": {
+          {
             path: "C:/Users/mock/projects/Auriga/clients",
             parentPath: "C:/Users/mock/projects/Auriga",
             entries: [],
           },
-          "C:/Users/mock/projects/Scratch": {
+          {
             path: "C:/Users/mock/projects/Scratch",
             parentPath: "C:/Users/mock/projects",
             entries: [],
           },
-          "C:/Users/mock/docs": {
+          {
             path: "C:/Users/mock/docs",
             parentPath: "C:/Users/mock",
             entries: [],
           },
-          "D:/": {
+          {
             path: "D:/",
             parentPath: null,
-            entries: [{ name: "Workspace", path: "D:/Workspace", isGitRepo: false }],
+            entries: [
+              { name: "Workspace", path: "D:/Workspace", isGitRepo: false },
+              { name: "ReadOnly", path: "D:/ReadOnly", isGitRepo: false },
+            ],
           },
-          "D:/Workspace": {
+          {
             path: "D:/Workspace",
             parentPath: "D:/",
             entries: [
@@ -1891,43 +1907,72 @@ export function createMockWorkbenchTransport(
               { name: "Docs", path: "D:/Workspace/Docs", isGitRepo: false },
             ],
           },
-          "D:/Workspace/Auriga": {
+          {
             path: "D:/Workspace/Auriga",
             parentPath: "D:/Workspace",
             entries: [],
           },
-          "D:/Workspace/Docs": {
+          {
             path: "D:/Workspace/Docs",
             parentPath: "D:/Workspace",
             entries: [],
           },
-        };
+          {
+            path: "D:/ReadOnly",
+            parentPath: "D:/",
+            readOnly: true,
+            entries: [],
+          },
+        ];
+    return new Map(
+      seed.map((node) => [
+        node.path,
+        {
+          ...node,
+          entries: node.entries.map((entry) => ({ ...entry })),
+        },
+      ]),
+    );
+  };
 
-    const normalizeKey = (raw: string): string => {
-      let s = raw.trim().replace(/\\/g, "/");
-      if (!s) return homePath;
-      if (s === "~") return homePath;
-      if (s.startsWith("~/")) {
-        const tail = s.slice(2).replace(/^\/+/, "");
-        s = tail ? `${homePath}/${tail}` : homePath;
-      }
-      if (/^[a-zA-Z]:$/.test(s)) {
-        return `${s.toUpperCase()}/`;
-      }
-      if (/^[a-zA-Z]:\/$/.test(s)) {
-        return s.toUpperCase();
-      }
-      if (/^[a-zA-Z]:/.test(s)) {
-        s = `${s.slice(0, 1).toUpperCase()}${s.slice(1)}`;
-      }
-      if (s !== "/" && !/^[A-Z]:\/$/.test(s)) {
-        s = s.replace(/\/+$/, "");
-      }
-      return s;
-    };
+  const localMockDirTree = createInitialMockDirTree(false);
+  const remoteMockDirTree = createInitialMockDirTree(true);
 
-    const key = rawPath && rawPath.trim().length > 0 ? normalizeKey(rawPath) : homePath;
-    const hit = tree[key];
+  const normalizeMockHostPathKey = (isRemote: boolean, raw: string): string => {
+    const homePath = isRemote ? "/home/remote-dev" : "C:/Users/mock";
+    let s = raw.trim().replace(/\\/g, "/");
+    if (!s || s === "~") return homePath;
+    if (s.startsWith("~/")) {
+      const tail = s.slice(2).replace(/^\/+/, "");
+      s = tail ? `${homePath}/${tail}` : homePath;
+    }
+    if (/^[a-zA-Z]:$/.test(s)) {
+      return `${s.toUpperCase()}/`;
+    }
+    if (/^[a-zA-Z]:\/$/.test(s)) {
+      return s.toUpperCase();
+    }
+    if (/^[a-zA-Z]:/.test(s)) {
+      s = `${s.slice(0, 1).toUpperCase()}${s.slice(1)}`;
+    }
+    if (s !== "/" && !/^[A-Z]:\/$/.test(s)) {
+      s = s.replace(/\/+$/, "");
+    }
+    return s;
+  };
+
+  const resolveMockHostDirectories = (
+    isRemote: boolean,
+    rawPath: string | null | undefined,
+  ): HostListDirectoriesResult | null => {
+    const homePath = isRemote ? "/home/remote-dev" : "C:/Users/mock";
+    const roots = isRemote ? ["/"] : ["C:/", "D:/"];
+    const tree = isRemote ? remoteMockDirTree : localMockDirTree;
+    const key =
+      rawPath && rawPath.trim().length > 0
+        ? normalizeMockHostPathKey(isRemote, rawPath)
+        : homePath;
+    const hit = tree.get(key);
     if (!hit) {
       return null;
     }
@@ -1938,6 +1983,75 @@ export function createMockWorkbenchTransport(
       roots,
       entries: [...hit.entries],
       truncated: false,
+    };
+  };
+
+  const createMockHostDirectory = (
+    isRemote: boolean,
+    rawParentPath: string,
+    rawName: string,
+  ):
+    | { readonly ok: true; readonly result: HostCreateDirectoryResult }
+    | { readonly ok: false; readonly message: string } => {
+    const trimmedParent = rawParentPath.trim();
+    if (!trimmedParent || trimmedParent.includes("\0")) {
+      return { ok: false, message: "宿主机父目录不存在、不是有效目录或无法访问" };
+    }
+    const nameErr = validateNewDirectoryName(rawName);
+    if (nameErr) {
+      return {
+        ok: false,
+        message:
+          "文件夹名称不合法：请勿包含空白、. / ..、路径分隔符、控制字符、特殊非法字符、尾部点或空格及系统保留名称",
+      };
+    }
+    const tree = isRemote ? remoteMockDirTree : localMockDirTree;
+    const parentKey = normalizeMockHostPathKey(isRemote, trimmedParent);
+    const parentNode = tree.get(parentKey);
+    if (!parentNode) {
+      return { ok: false, message: "宿主机父目录不存在、不是有效目录或无法访问" };
+    }
+    if (parentNode.readOnly) {
+      return { ok: false, message: "宿主机父目录无写入权限，无法创建文件夹" };
+    }
+    const existsConflict = parentNode.entries.some((entry) =>
+      isRemote
+        ? entry.name === rawName
+        : entry.name.toLowerCase() === rawName.toLowerCase(),
+    );
+    if (existsConflict) {
+      return { ok: false, message: "当前目录下已存在同名文件或文件夹" };
+    }
+
+    const childPath = parentNode.path.endsWith("/")
+      ? `${parentNode.path}${rawName}`
+      : `${parentNode.path}/${rawName}`;
+    const newEntry: HostDirectoryEntryWire = {
+      name: rawName,
+      path: childPath,
+      isGitRepo: false,
+    };
+    parentNode.entries = [...parentNode.entries, newEntry].sort((a, b) => {
+      const aHidden = a.name.startsWith(".");
+      const bHidden = b.name.startsWith(".");
+      if (aHidden !== bHidden) return aHidden ? 1 : -1;
+      const lowerCmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      if (lowerCmp !== 0) return lowerCmp;
+      return a.name.localeCompare(b.name);
+    });
+    tree.set(childPath, {
+      path: childPath,
+      parentPath: parentNode.path,
+      entries: [],
+    });
+
+    return {
+      ok: true,
+      result: {
+        path: childPath,
+        name: rawName,
+        parentPath: parentNode.path,
+      },
     };
   };
 
@@ -2933,6 +3047,27 @@ export function createMockWorkbenchTransport(
         ch.respondOk(requestId, {
           action: "host_list_directories",
           data: resolved,
+        });
+        return true;
+      }
+
+      case "host_create_directory": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无宿主机目录创建权限");
+          return true;
+        }
+        const outcome = createMockHostDirectory(
+          Boolean(ch.isRemote),
+          command.payload.parentPath,
+          command.payload.name,
+        );
+        if (!outcome.ok) {
+          ch.respondErr(requestId, "invalid_request", outcome.message);
+          return true;
+        }
+        ch.respondOk(requestId, {
+          action: "host_create_directory",
+          data: outcome.result,
         });
         return true;
       }

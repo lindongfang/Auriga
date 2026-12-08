@@ -1593,6 +1593,49 @@ impl fmt::Debug for HostListDirectoriesResult {
     }
 }
 
+/// `host_create_directory` 受控单层目录创建参数（自定义 `Debug` 隐匿 `parent_path` 与 `name`）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HostCreateDirectoryParams {
+    /// 目标已存在宿主机父目录绝对路径或 `~` 前缀路径。
+    pub parent_path: String,
+    /// 待创建的单层子目录名称（禁止包含路径分隔符或穿越段）。
+    pub name: String,
+}
+
+impl fmt::Debug for HostCreateDirectoryParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostCreateDirectoryParams")
+            .field("parent_path", &"[REDACTED]")
+            .field("name", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// `host_create_directory` 受控单层目录创建响应载荷（自定义 `Debug` 隐匿路径与名称原文）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HostCreateDirectoryResult {
+    /// 新建子目录的规范绝对路径。
+    pub path: String,
+    /// 新建子目录名称。
+    pub name: String,
+    /// 父目录规范绝对路径。
+    pub parent_path: String,
+}
+
+impl fmt::Debug for HostCreateDirectoryResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostCreateDirectoryResult")
+            .field("has_path", &(!self.path.is_empty()))
+            .field("has_name", &(!self.name.is_empty()))
+            .field("has_parent_path", &(!self.parent_path.is_empty()))
+            .finish()
+    }
+}
+
 impl fmt::Debug for WorkspaceReadFileResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WorkspaceReadFileResult")
@@ -2194,6 +2237,8 @@ pub enum CommandPayload {
     WorkspaceReadFile(WorkspaceReadFileParams),
     /// 受控只读浏览宿主机直接子目录列表与 `.git` 标记（零文件内容读取、零进程拉起，需会话写权限）。
     HostListDirectories(HostListDirectoriesParams),
+    /// 在指定已存在宿主机父目录下创建单层子目录（非递归原子创建、需会话写权限）。
+    HostCreateDirectory(HostCreateDirectoryParams),
     /// 只读分页查询展示快照库的主/子会话历史时间线（零进程拉起）。
     SessionHistoryPage(SessionHistoryPageParams),
     /// 只读查询目标主会话（或嵌套子会话）的子 Agent 委派侧表索引（零进程拉起）。
@@ -2834,6 +2879,8 @@ pub enum CommandResponse {
     WorkspaceReadFile(WorkspaceReadFileResult),
     /// `host_list_directories` 受控宿主机目录浏览响应。
     HostListDirectories(HostListDirectoriesResult),
+    /// `host_create_directory` 受控宿主机单层目录创建响应。
+    HostCreateDirectory(HostCreateDirectoryResult),
     /// `session_history_page` 只读历史分页响应。
     SessionHistoryPage(SessionHistoryPageResult),
     /// `session_subagents_list` 只读子 Agent 侧表响应。
@@ -6466,6 +6513,59 @@ mod tests {
         let resp_dec: ServerFrame = crate::codec::read_frame(&mut std::io::Cursor::new(resp_bytes))
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(resp_dec, resp_frame);
+
+        // host_create_directory 请求/响应往返序列化与 Debug 全路径脱敏验证
+        let create_req_json = r#"{"action":"host_create_directory","payload":{"parentPath":"~/secret_parent_SENTINEL","name":"secret_dir_SENTINEL"}}"#;
+        let create_cmd: CommandPayload =
+            serde_json::from_str(create_req_json).unwrap_or_else(|e| panic!("{e}"));
+        let create_params = HostCreateDirectoryParams {
+            parent_path: "~/secret_parent_SENTINEL".to_owned(),
+            name: "secret_dir_SENTINEL".to_owned(),
+        };
+        assert_eq!(
+            create_cmd,
+            CommandPayload::HostCreateDirectory(create_params.clone())
+        );
+        let create_params_dbg = format!("{create_params:?}");
+        assert!(!create_params_dbg.contains("secret_parent_SENTINEL"));
+        assert!(!create_params_dbg.contains("secret_dir_SENTINEL"));
+        assert!(create_params_dbg.contains("[REDACTED]"));
+
+        let create_res = HostCreateDirectoryResult {
+            path: "/home/secret_parent_SENTINEL/secret_dir_SENTINEL".to_owned(),
+            name: "secret_dir_SENTINEL".to_owned(),
+            parent_path: "/home/secret_parent_SENTINEL".to_owned(),
+        };
+        let create_res_dbg = format!("{create_res:?}");
+        assert!(!create_res_dbg.contains("secret_parent_SENTINEL"));
+        assert!(!create_res_dbg.contains("secret_dir_SENTINEL"));
+        assert!(create_res_dbg.contains("has_path: true"));
+        assert!(create_res_dbg.contains("has_name: true"));
+        assert!(create_res_dbg.contains("has_parent_path: true"));
+
+        let create_req_frame = ClientFrame::Command {
+            request_id: "req-host-create-dir".to_owned(),
+            command: CommandPayload::HostCreateDirectory(create_params),
+        };
+        let create_req_bytes =
+            crate::codec::encode_frame_bytes(&create_req_frame).unwrap_or_default();
+        let create_req_dec: ClientFrame =
+            crate::codec::read_frame(&mut std::io::Cursor::new(create_req_bytes))
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(create_req_dec, create_req_frame);
+
+        let create_resp_frame = ServerFrame::CommandResult {
+            request_id: "req-host-create-dir".to_owned(),
+            outcome: CommandOutcome::Ok {
+                response: CommandResponse::HostCreateDirectory(create_res),
+            },
+        };
+        let create_resp_bytes =
+            crate::codec::encode_frame_bytes(&create_resp_frame).unwrap_or_default();
+        let create_resp_dec: ServerFrame =
+            crate::codec::read_frame(&mut std::io::Cursor::new(create_resp_bytes))
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(create_resp_dec, create_resp_frame);
     }
 }
 
@@ -6629,6 +6729,7 @@ mod ts_bindings {
         push_decl::<WorkspaceFilesListParams>(cfg, out);
         push_decl::<WorkspaceReadFileParams>(cfg, out);
         push_decl::<HostListDirectoriesParams>(cfg, out);
+        push_decl::<HostCreateDirectoryParams>(cfg, out);
         push_decl::<SessionHistoryPageParams>(cfg, out);
         push_decl::<SessionSubagentsListParams>(cfg, out);
         push_decl::<SessionListParams>(cfg, out);
@@ -6680,6 +6781,7 @@ mod ts_bindings {
         push_decl::<WorkspaceReadFileResult>(cfg, out);
         push_decl::<HostDirectoryEntryWire>(cfg, out);
         push_decl::<HostListDirectoriesResult>(cfg, out);
+        push_decl::<HostCreateDirectoryResult>(cfg, out);
         push_decl::<SessionHistoryPageResult>(cfg, out);
         push_decl::<SessionSubagentsListResult>(cfg, out);
         push_decl::<SessionSummary>(cfg, out);
@@ -7274,8 +7376,8 @@ mod json_schema {
             .expect("CommandPayload 必须为 oneOf/anyOf 判别联合");
         assert_eq!(
             cmd_branches.len(),
-            42,
-            "CommandPayload 必须覆盖全部 42 个指令变体"
+            43,
+            "CommandPayload 必须覆盖全部 43 个指令变体"
         );
         let cmd_resp_schema = defs
             .get("CommandResponse")
@@ -7287,8 +7389,8 @@ mod json_schema {
             .expect("CommandResponse 必须为 oneOf/anyOf 判别联合");
         assert_eq!(
             resp_branches.len(),
-            42,
-            "CommandResponse 必须覆盖全部 42 个响应变体"
+            43,
+            "CommandResponse 必须覆盖全部 43 个响应变体"
         );
         for required_def in [
             "HelloFrame",

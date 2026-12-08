@@ -13,14 +13,16 @@ use std::time::{Duration, Instant};
 use auriga_contract::codec::{encode_frame_bytes, read_frame, write_frame};
 use auriga_contract::{
     AccessScope, BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandOutcome, CommandPayload,
-    CommandResponse, ContractErrorCategory, HelloFrame, HostListDirectoriesParams,
-    MAX_CONTROL_FRAME_BYTES, ServerFrame, SessionCreateParams, SessionListParams,
-    SessionPromptParams, WORKSPACE_READ_FILE_INLINE_MAX_BYTES, WORKSPACE_READ_FILE_MAX_BYTES,
-    WorkspaceFileChangeKind, WorkspaceFilesListParams, WorkspaceReadFileParams,
+    CommandResponse, ContractErrorCategory, HelloFrame, HostCreateDirectoryParams,
+    HostListDirectoriesParams, MAX_CONTROL_FRAME_BYTES, ServerFrame, SessionCreateParams,
+    SessionListParams, SessionPromptParams, WORKSPACE_READ_FILE_INLINE_MAX_BYTES,
+    WORKSPACE_READ_FILE_MAX_BYTES, WorkspaceFileChangeKind, WorkspaceFilesListParams,
+    WorkspaceReadFileParams,
 };
 use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
 use auriga_control_plane::ports::workspace::{
-    WorkspaceFilesListRequest, WorkspaceFsPort as _, WorkspaceReadFileRequest,
+    HostCreateDirectoryError, WorkspaceFilesListRequest, WorkspaceFsPort as _,
+    WorkspaceReadFileRequest,
 };
 use auriga_host::blob_read::{BlobReadOutcome, read_blob_range_from_dir};
 use auriga_host::logging::{RotatingLogConfig, init_host_logging};
@@ -1669,6 +1671,441 @@ async fn host_list_directories_supports_local_remote_tilde_and_blocks_notifier_a
             "AURIGA_356_SECRET_ROOT",
             secret_file_body,
             "secret_notes.txt",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn host_create_directory_supports_local_remote_tilde_validation_conflict_and_rbac_with_zero_log_leak()
+ {
+    let temp = TempTestDir::new("host-create-dir");
+    let parent_root = temp.sub("AURIGA_388_SECRET_PARENT");
+    fs::create_dir_all(&parent_root).expect("create parent_root");
+    let existing_file = parent_root.join("existing-file.txt");
+    fs::write(&existing_file, "occupied").expect("write existing file");
+    let existing_dir = parent_root.join("already-exists");
+    fs::create_dir_all(&existing_dir).expect("create existing_dir");
+
+    let paths = build_isolated_paths(&temp);
+    paths.prepare_storage_dirs().expect("prepare storage");
+    let log_guard = init_host_logging(
+        RotatingLogConfig::for_dir(paths.log_dir.clone()),
+        false,
+        Some("debug"),
+    );
+
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    cfg.keyvault_prefer_hardware = false;
+    cfg.trusted_desktop_executables = Some(Vec::new());
+    cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start host");
+
+    let mut owner_client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let remote_grant = admit_remote_client_grant(&host, "dev-388-client");
+    let mut remote_client = InProcessProtocolClient::connect_pre_authorized(
+        &host,
+        remote_grant,
+        ClientKind::RemoteSessionClient,
+        AccessScope::RemoteClient,
+    )
+    .await;
+
+    let notifier_grant = {
+        let trust = host.trust_gate();
+        let local = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &auriga_control_plane::domain::trust::LocalPeerEvidence::InProcessChannel,
+            )
+            .expect("local admin");
+        let admin = local.admin_token().expect("admin token");
+        trust
+            .approve_pairing(
+                admin,
+                auriga_control_plane::domain::trust::PairedDevice {
+                    device_id: "dev-388-notifier".to_owned(),
+                    kind: auriga_control_plane::domain::trust::PairedDeviceKind::Notifier {
+                        notifier_scope_id: 388,
+                    },
+                    public_key: vec![3, 8, 8],
+                },
+            )
+            .expect("approve notifier");
+        trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+                &auriga_contract::DeviceAssertion {
+                    device_id: "dev-388-notifier".to_owned(),
+                    compact_jws: "valid-test-jws".to_owned(),
+                },
+            )
+            .expect("admit notifier")
+    };
+    let mut notifier_client = InProcessProtocolClient::connect_pre_authorized(
+        &host,
+        notifier_grant,
+        ClientKind::RemoteNotifierRelay,
+        AccessScope::RemoteNotifier,
+    )
+    .await;
+
+    let parent_canon =
+        auriga_platform::paths::canonicalize_workspace_path(&parent_root).expect("canon parent");
+    let parent_str = parent_canon.to_string_lossy().into_owned();
+
+    // 1. LocalOwner 创建单层子目录，立即可被 host_list_directories 枚举并可用于 session_create
+    let local_name = "AURIGA_388_SECRET_NEWDIR_中文";
+    let local_created = match owner_client
+        .send_command(CommandPayload::HostCreateDirectory(
+            HostCreateDirectoryParams {
+                parent_path: parent_str.clone(),
+                name: local_name.to_owned(),
+            },
+        ))
+        .await
+        .expect("local owner create dir")
+    {
+        CommandResponse::HostCreateDirectory(res) => res,
+        other => panic!("意外响应：{other:?}"),
+    };
+    assert_eq!(local_created.name, local_name);
+    assert_eq!(local_created.parent_path, parent_str);
+    assert!(Path::new(&local_created.path).is_dir());
+
+    let listed = match owner_client
+        .send_command(CommandPayload::HostListDirectories(
+            HostListDirectoriesParams {
+                path: Some(parent_str.clone()),
+            },
+        ))
+        .await
+        .expect("list after create")
+    {
+        CommandResponse::HostListDirectories(res) => res,
+        other => panic!("意外响应：{other:?}"),
+    };
+    assert!(listed.entries.iter().any(|e| e.name == local_name));
+
+    let created_session = match owner_client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: local_created.path.clone(),
+            harness_id: "mock".to_owned(),
+            title: Some("DAEM-037 Created Dir Session".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: Some(false),
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("session_create on newly created dir")
+    {
+        CommandResponse::SessionCreate(res) => res,
+        other => panic!("意外响应：{other:?}"),
+    };
+    assert!(!created_session.session_id.is_empty());
+
+    // 2. RemoteClient 远程通道创建单层目录成功
+    let remote_name = "AURIGA_388_REMOTE_DIR";
+    let remote_created = match remote_client
+        .send_command(CommandPayload::HostCreateDirectory(
+            HostCreateDirectoryParams {
+                parent_path: parent_str.clone(),
+                name: remote_name.to_owned(),
+            },
+        ))
+        .await
+        .expect("remote client create dir")
+    {
+        CommandResponse::HostCreateDirectory(res) => res,
+        other => panic!("意外响应：{other:?}"),
+    };
+    assert_eq!(remote_created.name, remote_name);
+    assert!(Path::new(&remote_created.path).is_dir());
+
+    // 3. `~` 家目录展开下创建单层目录与收尾清理
+    if let Some(home) = auriga_platform::paths::resolve_user_home_dir() {
+        let tilde_parent_name = format!(".auriga-388-tilde-parent-{}", std::process::id());
+        let tilde_parent_path = home.join(&tilde_parent_name);
+        if fs::create_dir(&tilde_parent_path).is_ok() {
+            let tilde_parent_arg = format!("~/{tilde_parent_name}");
+            let tilde_child = "AURIGA_388_TILDE_CHILD";
+            let tilde_res = match owner_client
+                .send_command(CommandPayload::HostCreateDirectory(
+                    HostCreateDirectoryParams {
+                        parent_path: tilde_parent_arg,
+                        name: tilde_child.to_owned(),
+                    },
+                ))
+                .await
+                .expect("create dir under tilde parent")
+            {
+                CommandResponse::HostCreateDirectory(res) => res,
+                other => panic!("意外响应：{other:?}"),
+            };
+            assert!(Path::new(&tilde_res.path).is_dir());
+            let _ = fs::remove_dir_all(&tilde_parent_path);
+        }
+    }
+
+    // 4. 非法名称、跨平台保留设备名、重名目录、同名文件占位与非法父目录拦截
+    let long_name = "x".repeat(256);
+    for (bad_name, expected_msg) in [
+        (
+            "",
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            "   ",
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            ".",
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            "..",
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            "nested/child",
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            r"nested\child",
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            "bad\0name",
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            "bad:ads",
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            "CON",
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            "nul.txt",
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            "COM1",
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            "trailing.",
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            "trailing ",
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            long_name.as_str(),
+            HostCreateDirectoryError::InvalidDirectoryName.public_message(),
+        ),
+        (
+            "already-exists",
+            HostCreateDirectoryError::AlreadyExists.public_message(),
+        ),
+        (
+            "existing-file.txt",
+            HostCreateDirectoryError::AlreadyExists.public_message(),
+        ),
+    ] {
+        let err = owner_client
+            .send_command(CommandPayload::HostCreateDirectory(
+                HostCreateDirectoryParams {
+                    parent_path: parent_str.clone(),
+                    name: bad_name.to_owned(),
+                },
+            ))
+            .await;
+        match err {
+            Err((ContractErrorCategory::InvalidRequest, msg)) => {
+                assert_eq!(msg, expected_msg, "错误文案不匹配：{bad_name:?}");
+                assert!(!msg.contains("AURIGA_388_SECRET_PARENT"));
+                if !matches!(bad_name, "" | "   " | "." | "..") {
+                    assert!(
+                        !msg.contains(bad_name),
+                        "脱敏错误信息不应回显输入名称：{bad_name:?}"
+                    );
+                }
+            }
+            other => panic!("非法名/冲突 {bad_name:?} 必须返回 InvalidRequest：{other:?}"),
+        }
+    }
+    assert!(!parent_root.join("nested").exists(), "严禁创建跨层中间目录");
+
+    for bad_parent in [
+        parent_root
+            .join("does-not-exist")
+            .to_string_lossy()
+            .into_owned(),
+        existing_file.to_string_lossy().into_owned(),
+        "   ".to_owned(),
+    ] {
+        let err = owner_client
+            .send_command(CommandPayload::HostCreateDirectory(
+                HostCreateDirectoryParams {
+                    parent_path: bad_parent.clone(),
+                    name: "ok-name".to_owned(),
+                },
+            ))
+            .await;
+        match err {
+            Err((ContractErrorCategory::InvalidRequest, msg)) => {
+                assert_eq!(
+                    msg,
+                    HostCreateDirectoryError::InvalidParentPath.public_message()
+                );
+                assert!(!msg.contains("AURIGA_388_SECRET_PARENT"));
+            }
+            other => panic!("非法父目录 {bad_parent:?} 必须返回 InvalidRequest：{other:?}"),
+        }
+    }
+
+    // 5. 并发提交同名目录创建（绕过同一 requestId 幂等，使用不同 requestId 并发创建）：至多 1 次成功，其余返回 AlreadyExists
+    let mut futs = Vec::new();
+    for _ in 0..4 {
+        let mut c = InProcessProtocolClient::connect_local_owner(&host).await;
+        let p = parent_str.clone();
+        futs.push(tokio::spawn(async move {
+            c.send_command(CommandPayload::HostCreateDirectory(
+                HostCreateDirectoryParams {
+                    parent_path: p,
+                    name: "concurrent-race-dir".to_owned(),
+                },
+            ))
+            .await
+        }));
+    }
+    let mut ok_count = 0_usize;
+    let mut exists_count = 0_usize;
+    for handle in futs {
+        match handle.await.expect("join concurrent create") {
+            Ok(CommandResponse::HostCreateDirectory(_)) => ok_count += 1,
+            Err((ContractErrorCategory::InvalidRequest, msg))
+                if msg == HostCreateDirectoryError::AlreadyExists.public_message() =>
+            {
+                exists_count += 1;
+            }
+            other => panic!("并发创建出现意外结果：{other:?}"),
+        }
+    }
+    assert_eq!(ok_count, 1);
+    assert_eq!(exists_count, 3);
+
+    // 6. 非 root Unix 环境下校验只读父目录返回 PermissionDenied
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let readonly_parent = parent_root.join("unix-ro-parent");
+        fs::create_dir_all(&readonly_parent).expect("create ro parent");
+        fs::set_permissions(&readonly_parent, fs::Permissions::from_mode(0o555))
+            .expect("chmod 0555");
+        // 通过探针区分普通用户与无视 0o555 权限位的 root 容器环境，避免引入 libc 依赖
+        let probe_dir = readonly_parent.join(".ro-probe");
+        let ro_enforced = match fs::create_dir(&probe_dir) {
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => true,
+            Ok(()) => {
+                let _ = fs::remove_dir(&probe_dir);
+                false
+            }
+            Err(_) => false,
+        };
+        if ro_enforced {
+            let ro_err = owner_client
+                .send_command(CommandPayload::HostCreateDirectory(
+                    HostCreateDirectoryParams {
+                        parent_path: readonly_parent.to_string_lossy().into_owned(),
+                        name: "should-fail".to_owned(),
+                    },
+                ))
+                .await;
+            assert!(matches!(
+                ro_err,
+                Err((ContractErrorCategory::InvalidRequest, msg))
+                    if msg == HostCreateDirectoryError::PermissionDenied.public_message()
+            ));
+        }
+        let _ = fs::set_permissions(&readonly_parent, fs::Permissions::from_mode(0o755));
+    }
+
+    // 7. RemoteNotifier 与 LocalAdmin 被拒 Unauthorized，且磁盘零创建
+    let notifier_target = "AURIGA_388_FORBIDDEN_NOTIFIER";
+    let notifier_err = notifier_client
+        .send_command(CommandPayload::HostCreateDirectory(
+            HostCreateDirectoryParams {
+                parent_path: parent_str.clone(),
+                name: notifier_target.to_owned(),
+            },
+        ))
+        .await;
+    assert!(
+        matches!(notifier_err, Err((ContractErrorCategory::Unauthorized, _))),
+        "RemoteNotifier 必须被拒绝创建目录：{notifier_err:?}"
+    );
+    assert!(!parent_root.join(notifier_target).exists());
+
+    let endpoint = host.endpoint().clone();
+    let admin_parent = parent_str.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut stream = LocalOwnerStream::connect(&endpoint).expect("connect IPC");
+        write_frame(
+            &mut stream,
+            &ClientFrame::Hello {
+                hello: HelloFrame::current(ClientKind::LocalAdminCli),
+                device_assertion: None,
+            },
+        )
+        .expect("write hello");
+        let _welcome = read_frame::<_, ServerFrame>(&mut stream).expect("read welcome");
+        write_frame(
+            &mut stream,
+            &ClientFrame::Command {
+                request_id: "admin-host-create-dir".to_owned(),
+                command: CommandPayload::HostCreateDirectory(HostCreateDirectoryParams {
+                    parent_path: admin_parent,
+                    name: "AURIGA_388_FORBIDDEN_ADMIN".to_owned(),
+                }),
+            },
+        )
+        .expect("write admin create dir");
+        let resp = read_frame::<_, ServerFrame>(&mut stream).expect("read admin create dir");
+        assert!(matches!(
+            resp,
+            ServerFrame::CommandResult {
+                outcome: CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                },
+                ..
+            }
+        ));
+    })
+    .await
+    .expect("IPC admin check");
+    assert!(!parent_root.join("AURIGA_388_FORBIDDEN_ADMIN").exists());
+
+    drop(owner_client);
+    drop(remote_client);
+    drop(notifier_client);
+    host.shutdown().await;
+    log_guard.close_and_disable();
+    assert_dir_zero_secret_occurrences(
+        &paths.log_dir,
+        &[
+            "AURIGA_388_SECRET_PARENT",
+            "AURIGA_388_SECRET_NEWDIR",
+            "AURIGA_388_REMOTE_DIR",
+            "AURIGA_388_TILDE_CHILD",
+            "AURIGA_388_FORBIDDEN_NOTIFIER",
+            "AURIGA_388_FORBIDDEN_ADMIN",
         ],
     );
 }

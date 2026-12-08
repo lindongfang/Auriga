@@ -21,14 +21,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
-    ContractErrorCategory, HostDirectoryEntryWire, HostListDirectoriesResult,
-    WORKSPACE_READ_FILE_INLINE_MAX_BYTES, WORKSPACE_READ_FILE_MAX_BYTES, WorkspaceFileChangeKind,
-    WorkspaceFileEntryWire, WorkspaceFilesListResult, WorkspaceReadFileResult,
+    ContractErrorCategory, HostCreateDirectoryResult, HostDirectoryEntryWire,
+    HostListDirectoriesResult, WORKSPACE_READ_FILE_INLINE_MAX_BYTES, WORKSPACE_READ_FILE_MAX_BYTES,
+    WorkspaceFileChangeKind, WorkspaceFileEntryWire, WorkspaceFilesListResult,
+    WorkspaceReadFileResult,
 };
 use auriga_control_plane::ports::blob::BlobLeasePort;
 use auriga_control_plane::ports::workspace::{
-    HostDirectoriesListRequest, WorkspaceFilesListRequest, WorkspaceFsPort,
-    WorkspaceReadFileRequest,
+    HostCreateDirectoryError, HostDirectoriesListRequest, HostDirectoryCreateRequest,
+    WorkspaceFilesListRequest, WorkspaceFsPort, WorkspaceReadFileRequest,
 };
 use auriga_platform::open_readonly_share_delete;
 use auriga_platform::paths::{
@@ -639,6 +640,105 @@ impl WorkspaceFsPort for HostWorkspaceFsAdapter {
         req: &HostDirectoriesListRequest,
     ) -> Result<HostListDirectoriesResult, ContractErrorCategory> {
         list_host_directories_impl(req.path.as_deref())
+    }
+
+    fn create_directory(
+        &self,
+        req: &HostDirectoryCreateRequest,
+    ) -> Result<HostCreateDirectoryResult, HostCreateDirectoryError> {
+        create_host_directory_impl(&req.parent_path, &req.name)
+    }
+}
+
+/// 单个新文件夹名称最大允许 UTF-8 字节数（兼容主流文件系统 `NAME_MAX` / `255` 约束）。
+const MAX_SINGLE_DIR_NAME_BYTES: usize = 255;
+
+/// Windows 保留设备名列表（大小写不敏感，含附加扩展名如 `nul.txt` 亦拦截）。
+const WINDOWS_RESERVED_DEVICE_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+fn create_host_directory_impl(
+    raw_parent: &str,
+    raw_name: &str,
+) -> Result<HostCreateDirectoryResult, HostCreateDirectoryError> {
+    let trimmed_parent = raw_parent.trim();
+    if trimmed_parent.is_empty()
+        || trimmed_parent.contains('\0')
+        || trimmed_parent.chars().any(char::is_control)
+    {
+        return Err(HostCreateDirectoryError::InvalidParentPath);
+    }
+
+    validate_single_directory_name(raw_name)?;
+
+    let canonical_parent = canonicalize_workspace_path(Path::new(trimmed_parent))
+        .map_err(|_| HostCreateDirectoryError::InvalidParentPath)?;
+    if !canonical_parent.is_dir() {
+        return Err(HostCreateDirectoryError::InvalidParentPath);
+    }
+
+    let candidate = canonical_parent.join(raw_name);
+    // 严格单层原子创建（禁止递归 create_dir_all），并在错误映射中绝不暴露路径或系统原文。
+    if let Err(err) = fs::create_dir(&candidate) {
+        return Err(map_create_dir_io_error(err.kind()));
+    }
+
+    let canonical_created = canonicalize_workspace_path(&candidate).unwrap_or(candidate);
+    if canonical_created.parent() != Some(canonical_parent.as_path()) {
+        return Err(HostCreateDirectoryError::InvalidParentPath);
+    }
+
+    Ok(HostCreateDirectoryResult {
+        path: canonical_created.to_string_lossy().into_owned(),
+        name: raw_name.to_owned(),
+        parent_path: canonical_parent.to_string_lossy().into_owned(),
+    })
+}
+
+fn validate_single_directory_name(name: &str) -> Result<(), HostCreateDirectoryError> {
+    if name.trim().is_empty() || name.len() > MAX_SINGLE_DIR_NAME_BYTES {
+        return Err(HostCreateDirectoryError::InvalidDirectoryName);
+    }
+    if name == "." || name == ".." {
+        return Err(HostCreateDirectoryError::InvalidDirectoryName);
+    }
+    if name.ends_with(' ') || name.ends_with('.') {
+        return Err(HostCreateDirectoryError::InvalidDirectoryName);
+    }
+    if name.chars().any(|ch| {
+        ch == '\0'
+            || ch.is_control()
+            || matches!(ch, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
+    }) {
+        return Err(HostCreateDirectoryError::InvalidDirectoryName);
+    }
+    let stem = name.split('.').next().unwrap_or(name);
+    if WINDOWS_RESERVED_DEVICE_NAMES
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
+    {
+        return Err(HostCreateDirectoryError::InvalidDirectoryName);
+    }
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(HostCreateDirectoryError::InvalidDirectoryName),
+    }
+}
+
+const fn map_create_dir_io_error(kind: io::ErrorKind) -> HostCreateDirectoryError {
+    match kind {
+        io::ErrorKind::AlreadyExists => HostCreateDirectoryError::AlreadyExists,
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            HostCreateDirectoryError::PermissionDenied
+        }
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
+            HostCreateDirectoryError::InvalidParentPath
+        }
+        io::ErrorKind::InvalidInput => HostCreateDirectoryError::InvalidDirectoryName,
+        _ => HostCreateDirectoryError::Unavailable,
     }
 }
 
@@ -1601,5 +1701,83 @@ mod tests {
         let dbg = format!("{adapter:?}");
         assert!(dbg.contains("HostWorkspaceFsAdapter"));
         assert!(!dbg.contains('/'));
+    }
+
+    #[test]
+    fn validate_single_directory_name_enforces_cross_platform_safety_rules() {
+        for valid in ["my-app", "project_01", ".auriga", "中文项目", "v1.2.0"] {
+            assert_eq!(
+                validate_single_directory_name(valid),
+                Ok(()),
+                "合法名称不应被拦截：{valid}"
+            );
+        }
+
+        let too_long = "a".repeat(MAX_SINGLE_DIR_NAME_BYTES + 1);
+        for invalid in [
+            "",
+            "   ",
+            "\t",
+            ".",
+            "..",
+            "a/b",
+            r"a\b",
+            "bad\0name",
+            "bad\nname",
+            "bad<name",
+            "bad>name",
+            "bad:ads",
+            "bad\"quote",
+            "bad|pipe",
+            "bad?q",
+            "bad*star",
+            "trailing-dot.",
+            "trailing-space ",
+            "CON",
+            "prn",
+            "Aux",
+            "nul.txt",
+            "COM1",
+            "lpt9.log",
+            too_long.as_str(),
+        ] {
+            assert_eq!(
+                validate_single_directory_name(invalid),
+                Err(HostCreateDirectoryError::InvalidDirectoryName),
+                "非法名称必须被拦截：{invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn map_create_dir_io_error_maps_known_kinds() {
+        assert_eq!(
+            map_create_dir_io_error(io::ErrorKind::AlreadyExists),
+            HostCreateDirectoryError::AlreadyExists
+        );
+        assert_eq!(
+            map_create_dir_io_error(io::ErrorKind::PermissionDenied),
+            HostCreateDirectoryError::PermissionDenied
+        );
+        assert_eq!(
+            map_create_dir_io_error(io::ErrorKind::ReadOnlyFilesystem),
+            HostCreateDirectoryError::PermissionDenied
+        );
+        assert_eq!(
+            map_create_dir_io_error(io::ErrorKind::NotFound),
+            HostCreateDirectoryError::InvalidParentPath
+        );
+        assert_eq!(
+            map_create_dir_io_error(io::ErrorKind::NotADirectory),
+            HostCreateDirectoryError::InvalidParentPath
+        );
+        assert_eq!(
+            map_create_dir_io_error(io::ErrorKind::InvalidInput),
+            HostCreateDirectoryError::InvalidDirectoryName
+        );
+        assert_eq!(
+            map_create_dir_io_error(io::ErrorKind::Other),
+            HostCreateDirectoryError::Unavailable
+        );
     }
 }

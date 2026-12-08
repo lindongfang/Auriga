@@ -1479,6 +1479,14 @@ export function DesktopWorkbenchApp() {
     return t.sendCommand(nextRequestId(), "host_list_directories", { path });
   };
 
+  const handleCreateDirectory = async (nodeId: string, parentPath: string, name: string) => {
+    const t = getTransportForNode(nodeId);
+    if (!t) {
+      throw new Error("当前节点未在线或传输通道尚未就绪");
+    }
+    return t.sendCommand(nextRequestId(), "host_create_directory", { parentPath, name });
+  };
+
   const openNewSessionModal = (initialNodeId: string | null, initialDir: string | null) => {
     setNewSessionSubmitError(null);
     setNewModalState({ open: true, initialNodeId, initialDir });
@@ -2940,6 +2948,7 @@ export function DesktopWorkbenchApp() {
               openSettingsAt("environments");
             }}
             onListDirectories={handleListDirectories}
+            onCreateDirectory={handleCreateDirectory}
             onRefreshNodeHarnessConfigs={refreshNodeHarnessConfigs}
             onOpenHarnessSettings={
               canManage()
