@@ -25,7 +25,11 @@ import {
   type TimelineDisplayEntry,
 } from "./density.js";
 import { ElicitationCard } from "./ElicitationCard.js";
-import type { BlobRangeLoader } from "./helpers.js";
+import {
+  formatTurnUsageSummary,
+  itemHasInternalRawButton,
+  type BlobRangeLoader,
+} from "./helpers.js";
 import { MessageCard } from "./MessageCard.js";
 import { PlanChecklistCard } from "./PlanChecklistCard.js";
 import { ReadOnlyToolGroup } from "./ReadOnlyToolGroup.js";
@@ -227,6 +231,46 @@ function renderTimelineItem(
           onInspectRaw={props.onInspectRaw}
         />
       );
+    case "turn_usage": {
+      const summaryText = item.turnUsage
+        ? formatTurnUsageSummary(item.turnUsage)
+        : item.text.trim() || "本轮用量";
+      return (
+        <aside
+          class="tl-usage-inline-row"
+          data-testid={`timeline-item-${item.itemKey}`}
+          data-kind={item.kind}
+        >
+          <div class="tl-message-telemetry tl-tabular">
+            <Show when={showIcons()}>
+              <Icon name="activity" size={12} />
+            </Show>
+            <span
+              class="tl-usage-badge"
+              data-testid={`turn-usage-summary-${item.itemKey}`}
+            >
+              {summaryText}
+            </span>
+          </div>
+          <div class="tl-message-actions">
+            <span class="tl-meta-muted tl-tabular">#{item.anchorSeq}</span>
+            <Show when={props.onInspectRaw}>
+              <button
+                type="button"
+                class="tl-action-link"
+                data-testid={`inspect-raw-${item.itemKey}`}
+                onClick={() => props.onInspectRaw?.(item)}
+              >
+                <Show when={showIcons()}>
+                  <Icon name="code-2" size={12} />
+                </Show>
+                <span>原始载荷</span>
+              </button>
+            </Show>
+          </div>
+        </aside>
+      );
+    }
     case "unknown":
     default:
       return (
@@ -239,19 +283,6 @@ function renderTimelineItem(
         />
       );
   }
-}
-
-function itemHasInternalRawButton(item: ProjectedTimelineItem): boolean {
-  return (
-    item.kind === "user_prompt" ||
-    item.kind === "assistant_message" ||
-    item.kind === "unknown" ||
-    (item.kind === "plan_checklist" && item.planChecklist === null) ||
-    (item.kind === "file_diff" && item.fileDiff === null) ||
-    (item.kind === "elicitation_card" && item.elicitationCard === null) ||
-    (item.kind === "approval_card" && item.approvalCard === null) ||
-    (item.kind === "subagent_delegation" && item.delegation === null)
-  );
 }
 
 export function TimelineView(props: TimelineViewProps) {

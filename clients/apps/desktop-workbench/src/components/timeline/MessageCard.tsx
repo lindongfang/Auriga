@@ -10,7 +10,11 @@ import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { ProjectedTimelineItem, TurnUsagePayload } from "@auriga/contract-client";
 import { MarkdownContent } from "../markdown/MarkdownContent.js";
 import { DriverIcon, Icon } from "../ui/Icon.js";
-import { formatCanonicalHarnessName, parseUserPromptMessage } from "./helpers.js";
+import {
+  formatCanonicalHarnessName,
+  formatTurnUsageSummary,
+  parseUserPromptMessage,
+} from "./helpers.js";
 
 export interface MessageCardProps {
   readonly item: ProjectedTimelineItem;
@@ -31,13 +35,6 @@ export interface MessageCardProps {
     | undefined;
   readonly onInspectRaw?: ((item: ProjectedTimelineItem) => void) | undefined;
   readonly onOpenFileRef?: ((refSpec: string) => void) | undefined;
-}
-
-function formatUsageLabel(usage: TurnUsagePayload): string {
-  const last = usage.last;
-  const cacheHit = last.cachedInputTokens;
-  const cachePart = cacheHit > 0 ? ` · 缓存命中 ${cacheHit}` : "";
-  return `Tokens ${last.totalTokens}（入 ${last.inputTokens} / 出 ${last.outputTokens}${cachePart}）`;
 }
 
 export function MessageCard(props: MessageCardProps) {
@@ -87,7 +84,7 @@ export function MessageCard(props: MessageCardProps) {
     Boolean(props.onForkFromItem);
 
   const usageSummaryText = createMemo(() =>
-    props.turnUsage ? formatUsageLabel(props.turnUsage) : null,
+    props.turnUsage ? formatTurnUsageSummary(props.turnUsage) : null,
   );
 
   const handleCopyMessage = async () => {
@@ -381,9 +378,7 @@ export function MessageCard(props: MessageCardProps) {
       <article
         class={[
           "tl-msg-user-wrap",
-          "tl-card-user",
           editing() ? "tl-msg-user-editing" : "",
-          isCancelledQueued() ? "tl-card-cancelled-queued" : "",
         ]
           .filter(Boolean)
           .join(" ")}

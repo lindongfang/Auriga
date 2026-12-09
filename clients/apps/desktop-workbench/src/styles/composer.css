@@ -84,6 +84,7 @@
 }
 
 .awc-plan-progress-track {
+  display: block;
   width: 64px;
   height: 6px;
   border-radius: 9999px;
@@ -93,6 +94,7 @@
 }
 
 .awc-plan-progress-fill {
+  display: block;
   height: 100%;
   border-radius: 9999px;
   background: var(--accent);
