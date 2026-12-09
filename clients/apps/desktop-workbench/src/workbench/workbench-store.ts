@@ -148,6 +148,7 @@ interface MutableTimelineItem {
   fileDiff: FileDiffPayload | null;
   turnUsage: TurnUsagePayload | null;
   compactedAtMs: number | null;
+  createdAtMs: number | null;
   payloadRawBytes: number | null;
   planChecklist: PlanChecklistPayload | null;
   elicitationCard: ElicitationCardPayload | null;
@@ -1210,6 +1211,9 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
             }
             if (frame.delta.elicitationCard != null) {
               itemDraft.elicitationCard = frame.delta.elicitationCard;
+            }
+            if (itemDraft.createdAtMs === null && frame.delta.createdAtMs != null) {
+              itemDraft.createdAtMs = frame.delta.createdAtMs;
             }
             if (frame.mergeMode === "replace") {
               itemDraft.promptStatus = frame.delta.promptStatus ?? null;

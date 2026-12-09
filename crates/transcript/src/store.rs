@@ -201,6 +201,8 @@ pub struct StoredTimelineItem {
     pub payload_raw_bytes: u64,
     /// L1 冷态折叠完成时间戳（Unix 毫秒；未折叠时为 `None`）。
     pub compacted_at_ms: Option<i64>,
+    /// 该时间线条目首次创建时的宿主本地时钟时间戳（Unix 毫秒；旧库历史记录无时间戳时为 `None`）。
+    pub created_at_ms: Option<i64>,
 }
 
 /// 展示历史回退裁剪事务提交后的结果报告。
@@ -1570,7 +1572,7 @@ fn load_turn_items(
             "SELECT te.anchor_seq, te.event_seq, te.turn_index, te.item_kind, te.merge_mode, te.is_complete,
                     te.payload_json, te.approval_card_json, te.subagent_session_id, te.delegation_json,
                     te.payload_blob_id, te.payload_raw_bytes, te.truncated_bytes, te.extracted_blobs_json,
-                    b.raw_byte_len, te.compacted_at_ms, te.file_diff_json, te.usage_json
+                    b.raw_byte_len, te.compacted_at_ms, te.file_diff_json, te.usage_json, te.created_at_ms
              FROM transcript_events te
              LEFT JOIN blobs b ON b.blob_id = te.payload_blob_id
              WHERE te.root_session_id = ?1 AND te.generation = ?2
@@ -1629,6 +1631,7 @@ struct TurnRawRow {
     compacted_at_ms: Option<i64>,
     file_diff_json_opt: Option<String>,
     usage_json_opt: Option<String>,
+    created_at_ms: Option<i64>,
 }
 
 fn map_turn_raw_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRawRow> {
@@ -1651,6 +1654,7 @@ fn map_turn_raw_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRawRow> {
         compacted_at_ms: row.get(15)?,
         file_diff_json_opt: row.get(16)?,
         usage_json_opt: row.get(17)?,
+        created_at_ms: row.get(18)?,
     })
 }
 
@@ -1748,6 +1752,7 @@ fn decode_turn_row(
         extracted_blobs,
         payload_raw_bytes,
         compacted_at_ms: raw.compacted_at_ms,
+        created_at_ms: raw.created_at_ms.or(delta.created_at_ms),
     })
 }
 
@@ -1806,6 +1811,7 @@ struct PendingAnchor {
     prompt_status: Option<UserPromptStatus>,
     plan_checklist: Option<PlanChecklistPayload>,
     elicitation_card: Option<ElicitationCardPayload>,
+    created_at_ms: Option<i64>,
 }
 
 type BatchKey = (String, String, u64);
@@ -1837,11 +1843,15 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
     let new_prompt_status = entry.delta.prompt_status;
     let new_plan_checklist = entry.delta.plan_checklist;
     let new_elicitation_card = entry.delta.elicitation_card;
+    let new_created_at_ms = entry.delta.created_at_ms;
 
     if let Some(existing) = batch.get_mut(&key) {
         existing.event_seq = existing.event_seq.max(entry.stamp.event_seq().get());
         existing.turn_index = entry.delta.turn_index;
         existing.item_kind = entry.delta.kind;
+        if existing.created_at_ms.is_none() && new_created_at_ms.is_some() {
+            existing.created_at_ms = new_created_at_ms;
+        }
         if entry.merge_mode == DeltaMergeMode::Replace
             && entry.delta.kind == TimelineItemKind::PlanChecklist
         {
@@ -1909,6 +1919,7 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
                 prompt_status: new_prompt_status,
                 plan_checklist: new_plan_checklist,
                 elicitation_card: new_elicitation_card,
+                created_at_ms: new_created_at_ms,
             },
         );
     }
@@ -2393,6 +2404,7 @@ struct ExistingAnchorRow {
     blob_raw_byte_len: Option<i64>,
     file_diff_json: Option<String>,
     usage_json: Option<String>,
+    created_at_ms: Option<i64>,
 }
 
 struct MergedAnchorPayload {
@@ -2410,6 +2422,7 @@ struct MergedAnchorPayload {
     prompt_status: Option<UserPromptStatus>,
     plan_checklist: Option<PlanChecklistPayload>,
     elicitation_card: Option<ElicitationCardPayload>,
+    created_at_ms: Option<i64>,
 }
 
 #[derive(Clone, Copy)]
@@ -2561,6 +2574,7 @@ struct ExistingAnchorState {
     plan_checklist: Option<PlanChecklistPayload>,
     elicitation_card: Option<ElicitationCardPayload>,
     old_payload_blob_id: Option<String>,
+    created_at_ms: Option<i64>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -2586,6 +2600,7 @@ fn load_existing_anchor_state(
             plan_checklist: None,
             elicitation_card: None,
             old_payload_blob_id: None,
+            created_at_ms: None,
         });
     };
 
@@ -2618,6 +2633,7 @@ fn load_existing_anchor_state(
     } else {
         Some(old.subagent_str)
     });
+    let preserved_created_at_ms = old.created_at_ms.or(old_delta.created_at_ms);
 
     if merge_mode == DeltaMergeMode::Replace {
         return Ok(ExistingAnchorState {
@@ -2634,6 +2650,7 @@ fn load_existing_anchor_state(
             plan_checklist: None,
             elicitation_card: None,
             old_payload_blob_id: old.payload_blob_id,
+            created_at_ms: preserved_created_at_ms,
         });
     }
 
@@ -2680,6 +2697,7 @@ fn load_existing_anchor_state(
         plan_checklist: old_delta.plan_checklist,
         elicitation_card: old_delta.elicitation_card,
         old_payload_blob_id: old.payload_blob_id,
+        created_at_ms: preserved_created_at_ms,
     })
 }
 
@@ -2815,6 +2833,7 @@ fn resolve_merged_anchor_payload(
         prompt_status: state.prompt_status,
         plan_checklist: state.plan_checklist,
         elicitation_card: state.elicitation_card,
+        created_at_ms: state.created_at_ms,
     })
 }
 
@@ -2827,7 +2846,7 @@ fn query_existing_anchor_row(
                 te.subagent_session_id, te.delegation_json,
                 te.payload_blob_id, te.payload_raw_bytes, te.truncated_bytes,
                 te.extracted_blobs_json, b.raw_byte_len,
-                te.file_diff_json, te.usage_json
+                te.file_diff_json, te.usage_json, te.created_at_ms
          FROM transcript_events te
          LEFT JOIN blobs b ON b.blob_id = te.payload_blob_id
          WHERE te.root_session_id = ?1 AND te.generation = ?2 AND te.anchor_seq = ?3",
@@ -2851,6 +2870,7 @@ fn query_existing_anchor_row(
                 blob_raw_byte_len: r.get(10)?,
                 file_diff_json: r.get(11)?,
                 usage_json: r.get(12)?,
+                created_at_ms: r.get(13)?,
             })
         },
     )
@@ -2910,6 +2930,8 @@ fn upsert_single_anchor_event(
         )?
     };
 
+    let final_created_at_ms = merged.created_at_ms.or(item.created_at_ms);
+
     let delta_payload = TimelineDelta {
         item_key: item.item_key.clone(),
         kind: item.item_kind,
@@ -2924,6 +2946,7 @@ fn upsert_single_anchor_event(
         prompt_status: final_prompt_status,
         plan_checklist: final_plan_checklist,
         elicitation_card: final_elicitation_card,
+        created_at_ms: final_created_at_ms,
     };
     let payload_json =
         serde_json::to_string(&delta_payload).map_err(|_| TranscriptError::InvalidArgument {
@@ -2938,8 +2961,8 @@ fn upsert_single_anchor_event(
             root_session_id, generation, anchor_seq, event_seq, turn_index,
             item_kind, merge_mode, is_complete, payload_json, approval_card_json,
             subagent_session_id, delegation_json, payload_blob_id, payload_raw_bytes,
-            truncated_bytes, extracted_blobs_json, file_diff_json, usage_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+            truncated_bytes, extracted_blobs_json, file_diff_json, usage_json, created_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
          ON CONFLICT(root_session_id, generation, anchor_seq) DO UPDATE SET
             event_seq = MAX(transcript_events.event_seq, excluded.event_seq),
             turn_index = excluded.turn_index,
@@ -2961,7 +2984,8 @@ fn upsert_single_anchor_event(
             truncated_bytes = excluded.truncated_bytes,
             extracted_blobs_json = excluded.extracted_blobs_json,
             file_diff_json = COALESCE(excluded.file_diff_json, transcript_events.file_diff_json),
-            usage_json = COALESCE(excluded.usage_json, transcript_events.usage_json)",
+            usage_json = COALESCE(excluded.usage_json, transcript_events.usage_json),
+            created_at_ms = COALESCE(transcript_events.created_at_ms, excluded.created_at_ms)",
         params![
             item.root_session_id,
             item.generation_token,
@@ -2981,6 +3005,7 @@ fn upsert_single_anchor_event(
             extracted_blobs_json,
             file_diff_json,
             usage_json,
+            final_created_at_ms,
         ],
     )
     .map_err(|err| TranscriptError::sqlite("写入 transcript_events", err))?;
@@ -3754,12 +3779,12 @@ fn exec_revert_session_turns(
                     root_session_id, generation, anchor_seq, event_seq, turn_index,
                     item_kind, merge_mode, is_complete, payload_json, approval_card_json,
                     subagent_session_id, delegation_json, payload_blob_id, payload_raw_bytes,
-                    truncated_bytes, extracted_blobs_json, compacted_at_ms, file_diff_json, usage_json
+                    truncated_bytes, extracted_blobs_json, compacted_at_ms, file_diff_json, usage_json, created_at_ms
                  )
                  SELECT root_session_id, ?3, anchor_seq, event_seq, turn_index,
                         item_kind, merge_mode, is_complete, payload_json, approval_card_json,
                         subagent_session_id, delegation_json, payload_blob_id, payload_raw_bytes,
-                        truncated_bytes, extracted_blobs_json, compacted_at_ms, file_diff_json, usage_json
+                        truncated_bytes, extracted_blobs_json, compacted_at_ms, file_diff_json, usage_json, created_at_ms
                  FROM transcript_events
                  WHERE root_session_id = ?1 AND generation = ?2 AND turn_index < ?4",
                 params![root_session_id, old_gen, new_gen_tok, cutoff],
@@ -4965,6 +4990,7 @@ mod tests {
                     prompt_status: None,
                     plan_checklist: None,
                     elicitation_card: None,
+                    created_at_ms: None,
                 },
             })
             .expect("append active prompt");
@@ -4987,6 +5013,7 @@ mod tests {
                     prompt_status: Some(UserPromptStatus::CancelledQueued),
                     plan_checklist: None,
                     elicitation_card: None,
+                    created_at_ms: None,
                 },
             })
             .expect("append cancelled prompt");
@@ -5035,6 +5062,7 @@ mod tests {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: Some(card),
+                created_at_ms: None,
             },
         }
     }

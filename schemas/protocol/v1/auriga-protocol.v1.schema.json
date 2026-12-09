@@ -5897,6 +5897,14 @@
           ],
           "description": "可选严格权限审批卡片载荷（非审批卡条目省略序列化，兼容旧版缺失时默认为 `None`）。"
         },
+        "createdAtMs": {
+          "description": "该时间线条目首次创建时的宿主本地时钟时间戳（Unix 毫秒；兼容旧版缺失时默认为 `None`）。",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "delegation": {
           "anyOf": [
             {
@@ -6049,6 +6057,14 @@
         },
         "compactedAtMs": {
           "description": "L1 冷态过程条目折叠时间戳（Unix 毫秒；未折叠或旧版样本为 `None`）。",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "createdAtMs": {
+          "description": "该时间线条目首次创建时的宿主本地时钟时间戳（Unix 毫秒；旧库历史记录无时间戳时为 `None`）。",
           "format": "int64",
           "type": [
             "integer",

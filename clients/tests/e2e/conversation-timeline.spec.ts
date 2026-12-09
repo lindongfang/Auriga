@@ -95,12 +95,22 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
       page.getByTestId("message-driver-preview-asst-streaming-code"),
     ).toHaveText("Codex");
 
-    // 1. 零 innerHTML Markdown 词法着色、危险链接降级与流式未闭合代码块一键复制
+    // 1. 零 innerHTML Markdown 词法着色、代码块不强行折行、危险链接降级与流式未闭合代码块一键复制
     const xssEval = await page.evaluate(() => (window as unknown as { __aurigaXss?: number }).__aurigaXss);
     expect(xssEval).toBeUndefined();
 
     const richCard = page.getByTestId("timeline-item-preview-asst-streaming-code");
     await expect(richCard).toBeVisible();
+    const codeBlockMetrics = await richCard
+      .locator(".tl-code-block")
+      .first()
+      .evaluate((el) => ({
+        whiteSpace: getComputedStyle(el).whiteSpace,
+        scrollW: el.scrollWidth,
+        clientW: el.clientWidth,
+      }));
+    expect(codeBlockMetrics.whiteSpace).toBe("pre-wrap");
+    expect(codeBlockMetrics.scrollW).toBeLessThanOrEqual(codeBlockMetrics.clientW);
     await expect(richCard.locator('a[href^="javascript:"]')).toHaveCount(0);
     await expect(richCard.locator('a[href^="data:"]')).toHaveCount(0);
     await expect(richCard.locator('a[href="https://example.com/docs#anchor"]')).toHaveCount(1);
@@ -245,6 +255,7 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
       "已取消（未派发）",
     );
     await expect(page.getByTestId("message-revert-preview-user-cancelled")).toHaveCount(0);
+    await page.getByTestId("timeline-item-preview-user-turn2").hover();
     await page.getByTestId("message-revert-preview-user-turn2").click();
     await page.getByTestId("message-edit-next-preview-user-turn2").click();
     await expect(page.getByTestId("message-revert-confirm-preview-user-turn2")).toContainText(
@@ -276,34 +287,154 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
       expect(userStyleCheck.innerBorderTop).not.toBe("0px");
     }
 
-    const standaloneUsage = page.getByTestId("timeline-item-alpha-turn-usage-1");
-    await expect(standaloneUsage).toBeVisible();
-    await expect(standaloneUsage).toHaveClass(/tl-usage-inline-row/);
-    await expect(standaloneUsage).not.toContainText("事件摘要");
-    await expect(standaloneUsage).toContainText("Tokens 1880");
-    await expect(page.getByTestId("inspect-raw-alpha-turn-usage-1")).toHaveCount(1);
+    // 对话区不渲染独立 turn_usage 行与 Tokens 遥测文案，仅保留原始载荷可检视
+    await expect(page.getByTestId("timeline-item-alpha-turn-usage-1")).toHaveCount(0);
+    await expect(page.locator('[data-testid^="message-usage-"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="turn-usage-summary-"]')).toHaveCount(0);
+    await expect(page.getByTestId("timeline-view")).not.toContainText("Tokens ");
 
-    const inspectDuplicateCount = await page.evaluate(() => {
-      const seen = new Map<string, number>();
-      for (const el of document.querySelectorAll('[data-testid^="inspect-raw-"]')) {
-        const tid = el.getAttribute("data-testid") ?? "";
-        seen.set(tid, (seen.get(tid) ?? 0) + 1);
-      }
-      return [...seen.values()].filter((count) => count > 1).length;
-    });
-    expect(inspectDuplicateCount).toBe(0);
-
-    // 过程卡片外不再另起一行渲染 .tl-item-inspect-row 边框大按钮，且可通过轻量 </> 微图标打开 RawInspectorDrawer
+    // 对话区不展示轮次序号，也不再常驻 </> 微图标或独立占行按钮，统一收进右键上下文菜单
     await expect(page.locator(".tl-item-inspect-row")).toHaveCount(0);
+    await expect(page.locator(".tl-raw-corner-btn")).toHaveCount(0);
+    await expect(page.locator('[data-testid^="inspect-raw-"]')).toHaveCount(0);
+    await expect(
+      page.getByTestId("timeline-item-preview-user-turn2").locator(".tl-user-actions-bar"),
+    ).not.toContainText("#");
+    await expect(
+      page.getByTestId("timeline-item-preview-asst-streaming-code").locator(".tl-assistant-header"),
+    ).not.toContainText("#");
+
+    // 持久化消息时间戳（MM-DD HH:mm）展示、旧/未设时间戳消息优雅省略、底栏悬停显隐、正文 14px 与 copy 图标坐标校验
+    await expect(page.getByTestId("message-time-preview-user-turn2")).toHaveText(
+      /^\d{2}-\d{2} \d{2}:\d{2}$/,
+    );
+    await expect(page.getByTestId("message-time-preview-asst-streaming-code")).toHaveText(
+      /^\d{2}-\d{2} \d{2}:\d{2}$/,
+    );
+    await expect(page.getByTestId("message-time-preview-user-cancelled")).toHaveCount(0);
+
+    // 清除焦点并将鼠标移至空白处，验证用户与助手底栏默认隐藏、悬停对应消息块才展示
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    });
+    await page.mouse.move(1, 1);
+    const userCard = page.getByTestId("timeline-item-preview-user-turn2");
+    const asstCard = page.getByTestId("timeline-item-preview-asst-streaming-code");
+    await expect
+      .poll(() =>
+        userCard
+          .locator(".tl-user-actions-bar")
+          .evaluate((el) => getComputedStyle(el).opacity),
+      )
+      .toBe("0");
+    await expect
+      .poll(() =>
+        asstCard
+          .locator(".tl-assistant-footer")
+          .evaluate((el) => getComputedStyle(el).opacity),
+      )
+      .toBe("0");
+
+    await userCard.hover();
+    await expect
+      .poll(() =>
+        userCard
+          .locator(".tl-user-actions-bar")
+          .evaluate((el) => getComputedStyle(el).opacity),
+      )
+      .toBe("1");
+
+    await asstCard.hover();
+    await expect
+      .poll(() =>
+        asstCard
+          .locator(".tl-assistant-footer")
+          .evaluate((el) => getComputedStyle(el).opacity),
+      )
+      .toBe("1");
+
+    const bodyAndIconCheck = await page
+      .getByTestId("timeline-item-preview-asst-streaming-code")
+      .evaluate((card) => {
+        const body = card.querySelector(".tl-card-body");
+        const copyRect = card.querySelector(
+          '[data-testid="message-copy-preview-asst-streaming-code"] svg rect',
+        );
+        return {
+          bodyFontSize: body ? getComputedStyle(body).fontSize : "",
+          rectX: copyRect?.getAttribute("x") ?? "",
+          rectY: copyRect?.getAttribute("y") ?? "",
+          rectW: copyRect?.getAttribute("width") ?? "",
+          rectH: copyRect?.getAttribute("height") ?? "",
+        };
+      });
+    expect(bodyAndIconCheck.bodyFontSize).toBe("14px");
+    expect(bodyAndIconCheck.rectX).toBe("8");
+    expect(bodyAndIconCheck.rectY).toBe("8");
+    expect(bodyAndIconCheck.rectW).toBe("14");
+    expect(bodyAndIconCheck.rectH).toBe("14");
+
+    // 用户与助手底栏镜像排布校验：输入下方时间靠左（操作按钮前），回复下方时间靠右（紧跟操作按钮后）且左对齐紧排
+    await userCard.hover();
+    const userFooterOrder = await userCard.evaluate((card) => {
+      const time = card.querySelector('[data-testid="message-time-preview-user-turn2"]');
+      const copy = card.querySelector('[data-testid="message-copy-preview-user-turn2"]');
+      if (!time || !copy) return null;
+      return {
+        timeRight: time.getBoundingClientRect().right,
+        copyLeft: copy.getBoundingClientRect().left,
+      };
+    });
+    expect(userFooterOrder).not.toBeNull();
+    expect(userFooterOrder!.timeRight).toBeLessThanOrEqual(userFooterOrder!.copyLeft);
+
+    await asstCard.hover();
+    const asstFooterAlign = await asstCard
+      .locator(".tl-assistant-footer")
+      .evaluate((footer) => {
+        const actions = footer.querySelector(".tl-message-actions");
+        const fork = footer.querySelector(
+          '[data-testid="message-fork-preview-asst-streaming-code"]',
+        );
+        const time = footer.querySelector(
+          '[data-testid="message-time-preview-asst-streaming-code"]',
+        );
+        if (!actions || !fork || !time) return null;
+        return {
+          justifyContent: getComputedStyle(footer).justifyContent,
+          actionsMarginLeft: getComputedStyle(actions).marginLeft,
+          footerRight: footer.getBoundingClientRect().right,
+          actionsRight: actions.getBoundingClientRect().right,
+          forkRight: fork.getBoundingClientRect().right,
+          timeLeft: time.getBoundingClientRect().left,
+          timeRight: time.getBoundingClientRect().right,
+        };
+      });
+    expect(asstFooterAlign).not.toBeNull();
+    expect(["flex-start", "start", "flow-start"]).toContain(asstFooterAlign?.justifyContent);
+    expect(asstFooterAlign?.actionsMarginLeft).toBe("0px");
+    expect(asstFooterAlign!.timeLeft).toBeGreaterThanOrEqual(asstFooterAlign!.forkRight);
+    expect((asstFooterAlign?.footerRight ?? 0) - (asstFooterAlign?.timeRight ?? 0)).toBeGreaterThan(80);
+
+    // 右键任意时间线条目均可弹出受控菜单并打开 RawInspectorDrawer
+    await page.getByTestId("tool-card-preview-tool-error").click({ button: "right" });
+    await expect(page.getByTestId("timeline-context-menu")).toBeVisible();
     await expect(page.getByTestId("inspect-raw-preview-tool-error")).toHaveCount(1);
     await page.getByTestId("inspect-raw-preview-tool-error").click();
     await expect(page.getByTestId("raw-inspector-drawer")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("raw-inspector-drawer")).toHaveCount(0);
 
-    await expect(page.getByTestId("message-usage-preview-asst-streaming-code")).toContainText("2740");
+    await page.getByTestId("timeline-item-preview-asst-streaming-code").hover();
     await page.getByTestId("message-fork-preview-asst-streaming-code").click();
     await expect(page.getByTestId("conv-preview-action-note")).toContainText("Fork");
+
+    await page
+      .getByTestId("timeline-item-preview-asst-streaming-code")
+      .click({ button: "right" });
+    await expect(page.getByTestId("timeline-context-menu")).toBeVisible();
     await page.getByTestId("inspect-raw-preview-asst-streaming-code").click();
     await expect(page.getByTestId("raw-inspector-drawer")).toBeVisible();
     await page.keyboard.press("Escape");
@@ -311,6 +442,21 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
 
     // 4. 多题 ElicitationCard：Q1/Q2 题号徽章、单选圆形 Radio / 多选方形 Checkbox、底部操作流、推荐预选计数与双模式回显
     const alphaElicit = page.getByTestId("elicitation-card-elicit-alpha-1");
+    const q1SelectedOpt = alphaElicit.locator(".tl-elicit-option-selected").first();
+    await expect(q1SelectedOpt).toBeVisible();
+    await q1SelectedOpt.hover();
+    const hoveredSelectedOptStyle = await q1SelectedOpt.evaluate((el) => {
+      const probe = document.createElement("span");
+      probe.style.backgroundColor = "var(--cyan-soft)";
+      document.body.append(probe);
+      const expectedBg = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return {
+        actualBg: getComputedStyle(el).backgroundColor,
+        expectedBg,
+      };
+    });
+    expect(hoveredSelectedOptStyle.actualBg).toBe(hoveredSelectedOptStyle.expectedBg);
     await expect(page.getByTestId("elicitation-q-badge-elicit-alpha-1")).toHaveText("Q1");
     await expect(page.getByTestId("elicitation-progress-elicit-alpha-1")).toHaveText(
       "已确认 0/2 · 含推荐预选",
@@ -467,7 +613,15 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     expect(scrollAfterLoad).toBeGreaterThan(100);
     expect(Math.abs(anchorAfter - anchorBefore)).toBeLessThanOrEqual(20);
 
-    // 展开只读探索工具组验证紧凑条目渲染
+    // 展开只读探索工具组验证紧凑条目渲染与无冗余内边距
+    const roGroup = page.locator('[data-testid^="readonly-group-"]').first();
+    const readonlyGroupStyles = await roGroup.evaluate((el) => ({
+      paddingTop: getComputedStyle(el).paddingTop,
+      paddingLeft: getComputedStyle(el).paddingLeft,
+    }));
+    expect(readonlyGroupStyles.paddingTop).toBe("0px");
+    expect(readonlyGroupStyles.paddingLeft).toBe("0px");
+
     const roGroupToggle = page.locator('[data-testid^="readonly-group-toggle-"]').first();
     await expect(roGroupToggle).toBeVisible();
     await roGroupToggle.click();

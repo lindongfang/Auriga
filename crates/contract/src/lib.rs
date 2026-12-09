@@ -1803,6 +1803,9 @@ pub struct TimelineHistoryItem {
     /// L1 冷态过程条目折叠时间戳（Unix 毫秒；未折叠或旧版样本为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacted_at_ms: Option<i64>,
+    /// 该时间线条目首次创建时的宿主本地时钟时间戳（Unix 毫秒；旧库历史记录无时间戳时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<i64>,
     /// 外置或冷态折叠前的原始未压缩正文逻辑字节数（未触发或旧版样本为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload_raw_bytes: Option<u64>,
@@ -3561,6 +3564,9 @@ pub struct TimelineDelta {
     /// 可选多子题结构化提问卡载荷（非提问卡条目省略序列化，兼容旧版缺失时默认为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elicitation_card: Option<ElicitationCardPayload>,
+    /// 该时间线条目首次创建时的宿主本地时钟时间戳（Unix 毫秒；兼容旧版缺失时默认为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<i64>,
 }
 
 /// `CursorStream` 原语的线上有序增量帧。
@@ -3907,6 +3913,7 @@ mod tests {
                         prompt_status: None,
                         plan_checklist: None,
                         elicitation_card: None,
+                        created_at_ms: None,
                     },
                 },
             },
@@ -4142,6 +4149,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn prot_009_approval_card_wire_lexical_fidelity_and_v1_backwards_compatibility() {
         let pending_card = ApprovalCardPayload {
             approval_id: "appr-42".to_owned(),
@@ -4181,6 +4189,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         };
         let pending_json = serde_json::to_string(&pending_delta).unwrap_or_default();
         assert_eq!(
@@ -4210,6 +4219,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         };
         let complete_json = serde_json::to_string(&complete_delta).unwrap_or_default();
         assert_eq!(
@@ -4260,6 +4270,7 @@ mod tests {
         assert_prot_011_responses_and_fallbacks();
     }
 
+    #[allow(clippy::too_many_lines)]
     fn assert_prot_011_minimal_and_frames() {
         let history_req_json =
             r#"{"action":"session_history_page","payload":{"sessionId":"sess-1"}}"#;
@@ -4319,6 +4330,7 @@ mod tests {
                     prompt_status: None,
                     plan_checklist: None,
                     elicitation_card: None,
+                    created_at_ms: None,
                 },
             },
         };
@@ -4351,6 +4363,7 @@ mod tests {
                     prompt_status: None,
                     plan_checklist: None,
                     elicitation_card: None,
+                    created_at_ms: None,
                 },
             },
         };
@@ -4393,6 +4406,7 @@ mod tests {
                     file_diff: None,
                     turn_usage: None,
                     compacted_at_ms: None,
+                    created_at_ms: None,
                     payload_raw_bytes: None,
                     prompt_status: None,
                     plan_checklist: None,
@@ -5707,6 +5721,7 @@ mod tests {
             prompt_status: Some(UserPromptStatus::CancelledQueued),
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         };
         let delta_val = serde_json::to_value(&cancelled_delta).unwrap_or_default();
         assert_eq!(
@@ -5743,6 +5758,7 @@ mod tests {
             delegation: None,
             approval_card: None,
             compacted_at_ms: None,
+            created_at_ms: None,
             payload_raw_bytes: None,
             file_diff: None,
             turn_usage: None,
@@ -6023,6 +6039,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         };
         let usage_delta = TimelineDelta {
             item_key: "t1:usage".to_owned(),
@@ -6038,6 +6055,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         };
         let history_item = TimelineHistoryItem {
             stamp: stamp1(),
@@ -6053,6 +6071,7 @@ mod tests {
             file_diff: Some(diff_payload),
             turn_usage: Some(usage_payload),
             compacted_at_ms: None,
+            created_at_ms: None,
             payload_raw_bytes: None,
             prompt_status: None,
             plan_checklist: None,
@@ -6097,10 +6116,47 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         };
         let plain_json = serde_json::to_string(&plain_delta).unwrap_or_default();
         assert!(!plain_json.contains("fileDiff"));
         assert!(!plain_json.contains("turnUsage"));
+        assert!(!plain_json.contains("createdAtMs"));
+
+        let legacy_delta: TimelineDelta = serde_json::from_str(
+            r#"{"itemKey":"k-legacy","kind":"assistant_message","turnIndex":0,"isComplete":true,"textDelta":"ok"}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_delta.created_at_ms, None);
+
+        let ts_delta = TimelineDelta {
+            created_at_ms: Some(1_733_740_920_000),
+            ..plain_delta
+        };
+        let ts_json = serde_json::to_string(&ts_delta).unwrap_or_default();
+        assert!(ts_json.contains(r#""createdAtMs":1733740920000"#));
+        assert_eq!(
+            serde_json::from_str::<TimelineDelta>(&ts_json).ok(),
+            Some(ts_delta)
+        );
+
+        let legacy_hist_json = format!(
+            r#"{{"stamp":{},"turnIndex":0,"itemKey":"u1","kind":"user_prompt","mergeMode":"replace","isComplete":true,"text":"hi"}}"#,
+            serde_json::to_string(&stamp1()).unwrap_or_default()
+        );
+        let legacy_history: TimelineHistoryItem =
+            serde_json::from_str(&legacy_hist_json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_history.created_at_ms, None);
+        let ts_history = TimelineHistoryItem {
+            created_at_ms: Some(1_733_740_920_000),
+            ..legacy_history
+        };
+        let ts_hist_json = serde_json::to_string(&ts_history).unwrap_or_default();
+        assert!(ts_hist_json.contains(r#""createdAtMs":1733740920000"#));
+        assert_eq!(
+            serde_json::from_str::<TimelineHistoryItem>(&ts_hist_json).ok(),
+            Some(ts_history)
+        );
     }
 
     #[test]
@@ -6426,6 +6482,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: Some(checklist.clone()),
             elicitation_card: None,
+            created_at_ms: None,
         };
         let checklist_history = TimelineHistoryItem {
             stamp: stamp1(),
@@ -6439,6 +6496,7 @@ mod tests {
             delegation: None,
             approval_card: None,
             compacted_at_ms: None,
+            created_at_ms: None,
             payload_raw_bytes: None,
             file_diff: None,
             turn_usage: None,
@@ -6522,6 +6580,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: Some(submitted_card.clone()),
+            created_at_ms: None,
         };
         let card_history = TimelineHistoryItem {
             stamp: stamp1(),
@@ -6535,6 +6594,7 @@ mod tests {
             delegation: None,
             approval_card: None,
             compacted_at_ms: None,
+            created_at_ms: None,
             payload_raw_bytes: None,
             file_diff: None,
             turn_usage: None,

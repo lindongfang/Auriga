@@ -1,4 +1,4 @@
-//! `transcript.db` 版本检查、增量回收初始化与表结构定义（v5 含结构化 Diff / Token 用量扩展与轮次锚点 `session_turn_anchors`）。
+//! `transcript.db` 版本检查、增量回收初始化与表结构定义（v6 含结构化 Diff / Token 用量、轮次锚点 `session_turn_anchors` 与条目创建时间 `created_at_ms`）。
 
 use std::path::Path;
 
@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::error::TranscriptError;
 
 /// 当前 `transcript.db` 支持的结构版本号。
-pub const CURRENT_TRANSCRIPT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_TRANSCRIPT_SCHEMA_VERSION: u32 = 6;
 
 /// 对已存在且非空的 `transcript.db` 执行纯只读版本预检，高版本立即拒绝且零字节改写。
 pub(crate) fn check_newer_schema_read_only(db_path: &Path) -> Result<(), TranscriptError> {
@@ -36,7 +36,7 @@ pub(crate) fn check_newer_schema_read_only(db_path: &Path) -> Result<(), Transcr
     Ok(())
 }
 
-/// 在读写连接上配置增量回收、WAL、初始化完整 v5 表结构或从 v1/v2/v3/v4 单事务无损迁移至 v5。
+/// 在读写连接上配置增量回收、WAL、初始化完整 v6 表结构或从 v1/v2/v3/v4/v5 单事务无损迁移至 v6。
 pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
     let existing_ver: u32 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
@@ -63,48 +63,66 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<(), TranscriptE
     .map_err(|err| map_open_or_corrupt("配置 WAL 与连接属性", err))?;
 
     match existing_ver {
-        0 => apply_v5_fresh_schema(conn)?,
+        0 => apply_v6_fresh_schema(conn)?,
         1 => {
             let tx = conn
                 .transaction()
-                .map_err(|err| TranscriptError::sqlite("开启 v1->v5 迁移事务", err))?;
+                .map_err(|err| TranscriptError::sqlite("开启 v1->v6 迁移事务", err))?;
             migrate_v1_to_v2_in_tx(&tx)?;
             migrate_v2_to_v3_in_tx(&tx)?;
             migrate_v3_to_v4_in_tx(&tx)?;
             migrate_v4_to_v5_in_tx(&tx)?;
+            migrate_v5_to_v6_in_tx(&tx)?;
             tx.commit()
-                .map_err(|err| TranscriptError::sqlite("提交 v1->v5 迁移事务", err))?;
+                .map_err(|err| TranscriptError::sqlite("提交 v1->v6 迁移事务", err))?;
         }
         2 => {
             let tx = conn
                 .transaction()
-                .map_err(|err| TranscriptError::sqlite("开启 v2->v5 迁移事务", err))?;
+                .map_err(|err| TranscriptError::sqlite("开启 v2->v6 迁移事务", err))?;
             migrate_v2_to_v3_in_tx(&tx)?;
             migrate_v3_to_v4_in_tx(&tx)?;
             migrate_v4_to_v5_in_tx(&tx)?;
+            migrate_v5_to_v6_in_tx(&tx)?;
             tx.commit()
-                .map_err(|err| TranscriptError::sqlite("提交 v2->v5 迁移事务", err))?;
+                .map_err(|err| TranscriptError::sqlite("提交 v2->v6 迁移事务", err))?;
         }
         3 => {
             let tx = conn
                 .transaction()
-                .map_err(|err| TranscriptError::sqlite("开启 v3->v5 迁移事务", err))?;
+                .map_err(|err| TranscriptError::sqlite("开启 v3->v6 迁移事务", err))?;
             migrate_v3_to_v4_in_tx(&tx)?;
             migrate_v4_to_v5_in_tx(&tx)?;
+            migrate_v5_to_v6_in_tx(&tx)?;
             tx.commit()
-                .map_err(|err| TranscriptError::sqlite("提交 v3->v5 迁移事务", err))?;
+                .map_err(|err| TranscriptError::sqlite("提交 v3->v6 迁移事务", err))?;
         }
         4 => {
             let tx = conn
                 .transaction()
-                .map_err(|err| TranscriptError::sqlite("开启 v4->v5 迁移事务", err))?;
+                .map_err(|err| TranscriptError::sqlite("开启 v4->v6 迁移事务", err))?;
             migrate_v4_to_v5_in_tx(&tx)?;
+            migrate_v5_to_v6_in_tx(&tx)?;
             tx.commit()
-                .map_err(|err| TranscriptError::sqlite("提交 v4->v5 迁移事务", err))?;
+                .map_err(|err| TranscriptError::sqlite("提交 v4->v6 迁移事务", err))?;
         }
-        _ => ensure_v5_schema_complete(conn)?,
+        5 => {
+            let tx = conn
+                .transaction()
+                .map_err(|err| TranscriptError::sqlite("开启 v5->v6 迁移事务", err))?;
+            migrate_v5_to_v6_in_tx(&tx)?;
+            tx.commit()
+                .map_err(|err| TranscriptError::sqlite("提交 v5->v6 迁移事务", err))?;
+        }
+        _ => ensure_v6_schema_complete(conn)?,
     }
 
+    Ok(())
+}
+
+fn ensure_v6_schema_complete(conn: &Connection) -> Result<(), TranscriptError> {
+    ensure_v5_schema_complete(conn)?;
+    ensure_column_exists(conn, "transcript_events", "created_at_ms", "INTEGER")?;
     Ok(())
 }
 
@@ -189,7 +207,7 @@ fn ensure_v3_schema_complete(conn: &Connection) -> Result<(), TranscriptError> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn apply_v5_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
+fn apply_v6_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
     let tx = conn
         .transaction()
         .map_err(|err| TranscriptError::sqlite("开启建表事务", err))?;
@@ -222,6 +240,7 @@ fn apply_v5_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
            compacted_at_ms      INTEGER,
            file_diff_json       TEXT,
            usage_json           TEXT,
+           created_at_ms        INTEGER,
            PRIMARY KEY (root_session_id, generation, anchor_seq)
          );
 
@@ -308,9 +327,9 @@ fn apply_v5_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
          CREATE INDEX IF NOT EXISTS idx_session_turn_anchors_native
            ON session_turn_anchors (root_session_id, generation, native_turn_id);
 
-         PRAGMA user_version = 5;",
+         PRAGMA user_version = 6;",
     )
-    .map_err(|err| TranscriptError::sqlite("创建 transcript v5 核心表结构", err))?;
+    .map_err(|err| TranscriptError::sqlite("创建 transcript v6 核心表结构", err))?;
     tx.commit()
         .map_err(|err| TranscriptError::sqlite("提交建表事务", err))?;
     Ok(())
@@ -442,6 +461,13 @@ fn migrate_v4_to_v5_in_tx(tx: &Connection) -> Result<(), TranscriptError> {
          PRAGMA user_version = 5;",
     )
     .map_err(|err| TranscriptError::sqlite("执行 transcript v4->v5 迁移", err))?;
+    Ok(())
+}
+
+fn migrate_v5_to_v6_in_tx(tx: &Connection) -> Result<(), TranscriptError> {
+    ensure_column_exists(tx, "transcript_events", "created_at_ms", "INTEGER")?;
+    tx.execute_batch("PRAGMA user_version = 6;")
+        .map_err(|err| TranscriptError::sqlite("执行 transcript v5->v6 迁移", err))?;
     Ok(())
 }
 

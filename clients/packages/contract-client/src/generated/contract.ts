@@ -705,6 +705,10 @@ approvalCard?: ApprovalCardPayload | null,
  */
 compactedAtMs?: number | null,
 /**
+ * 该时间线条目首次创建时的宿主本地时钟时间戳（Unix 毫秒；旧库历史记录无时间戳时为 `None`）。
+ */
+createdAtMs?: number | null,
+/**
  * 外置或冷态折叠前的原始未压缩正文逻辑字节数（未触发或旧版样本为 `None`）。
  */
 payloadRawBytes?: number | null,
@@ -809,7 +813,11 @@ planChecklist?: PlanChecklistPayload | null,
 /**
  * 可选多子题结构化提问卡载荷（非提问卡条目省略序列化，兼容旧版缺失时默认为 `None`）。
  */
-elicitationCard?: ElicitationCardPayload | null, };
+elicitationCard?: ElicitationCardPayload | null,
+/**
+ * 该时间线条目首次创建时的宿主本地时钟时间戳（Unix 毫秒；兼容旧版缺失时默认为 `None`）。
+ */
+createdAtMs?: number | null, };
 
 /**
  * 慢连接待发缓冲触及字节硬上限时下发的流滞后降级通知（引导客户端走快照分页补齐后重续游标）。

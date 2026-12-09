@@ -81,6 +81,7 @@ fn make_entry(
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         },
     }
 }
@@ -101,6 +102,7 @@ fn seed_v1_db_for_migration(db_path: &Path, gen_token: &str) {
         prompt_status: None,
         plan_checklist: None,
         elicitation_card: None,
+        created_at_ms: None,
     })
     .unwrap_or_default();
     conn.execute_batch(
@@ -240,6 +242,7 @@ fn seed_v2_db_for_migration(db_path: &Path, gen_token: &str) {
         prompt_status: None,
         plan_checklist: None,
         elicitation_card: None,
+        created_at_ms: None,
     })
     .unwrap_or_default();
     let sub_delta = serde_json::to_string(&TimelineDelta {
@@ -256,6 +259,7 @@ fn seed_v2_db_for_migration(db_path: &Path, gen_token: &str) {
         prompt_status: None,
         plan_checklist: None,
         elicitation_card: None,
+        created_at_ms: None,
     })
     .unwrap_or_default();
     conn.execute(
@@ -330,8 +334,8 @@ fn verify_fresh_v3_db(root: &Path) {
         .unwrap_or(0);
     assert_eq!(auto_vacuum, 2);
     assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
-    assert_eq!(user_ver, 5);
-    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 5);
+    assert_eq!(user_ver, 6);
+    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 6);
 
     for col in ["compression", "raw_byte_len", "storage_kind"] {
         assert!(table_columns(&ro, "blobs").contains(col));
@@ -342,6 +346,7 @@ fn verify_fresh_v3_db(root: &Path) {
         "truncated_bytes",
         "extracted_blobs_json",
         "compacted_at_ms",
+        "created_at_ms",
     ] {
         assert!(table_columns(&ro, "transcript_events").contains(col));
     }
@@ -403,7 +408,7 @@ fn verify_v1_and_v2_migrations(root: &Path) {
     let ver1: u32 = ro1
         .query_row("PRAGMA user_version;", [], |r| r.get(0))
         .unwrap_or(0);
-    assert_eq!(ver1, 5);
+    assert_eq!(ver1, 6);
     let raw_len: i64 = ro1
         .query_row(
             "SELECT raw_byte_len FROM blobs WHERE blob_id = 'v1persist0123456789'",
@@ -451,7 +456,7 @@ fn trns_011_v3_fresh_v1_v2_migration_and_newer_schema_protection() {
     verify_fresh_v3_db(&root);
     verify_v1_and_v2_migrations(&root);
 
-    for newer_ver in [6_u32, 99_u32] {
+    for newer_ver in [7_u32, 99_u32] {
         let newer_dir = root.join(format!("newer_v{newer_ver}"));
         fs::create_dir_all(&newer_dir).unwrap_or_else(|e| panic!("{e}"));
         let newer_db = newer_dir.join("transcript.db");
@@ -476,7 +481,7 @@ fn trns_011_v3_fresh_v1_v2_migration_and_newer_schema_protection() {
             err,
             TranscriptError::IncompatibleNewerSchema {
                 found,
-                supported: 5
+                supported: 6
             } if found == newer_ver
         ));
         assert_eq!(before_sha, sha256_file(&newer_db));

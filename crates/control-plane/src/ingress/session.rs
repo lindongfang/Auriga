@@ -1125,6 +1125,7 @@ struct AnchorMeta {
     prompt_status: Option<auriga_contract::UserPromptStatus>,
     plan_checklist: Option<auriga_contract::PlanChecklistPayload>,
     elicitation_card: Option<auriga_contract::ElicitationCardPayload>,
+    created_at_ms: Option<i64>,
 }
 
 fn pop_and_build_stream_delta_frame(
@@ -1151,6 +1152,7 @@ fn pop_and_build_stream_delta_frame(
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         });
     if meta.is_complete {
         meta_by_anchor.remove(&anchor);
@@ -1176,6 +1178,7 @@ fn pop_and_build_stream_delta_frame(
                 prompt_status: meta.prompt_status,
                 plan_checklist: meta.plan_checklist,
                 elicitation_card: meta.elicitation_card,
+                created_at_ms: meta.created_at_ms,
             },
         },
     })
@@ -1200,6 +1203,7 @@ async fn handle_cursor_stream_delta(
     let delta_prompt_status = frame.delta.prompt_status;
     let delta_plan_checklist = frame.delta.plan_checklist;
     let delta_elicitation_card = frame.delta.elicitation_card;
+    let delta_created_at_ms = frame.delta.created_at_ms;
     let payload = frame.delta.text_delta.unwrap_or_default();
     let generation = frame.stamp.generation();
     let outcome = coalescer.push(frame.stamp, frame.merge_mode, payload);
@@ -1215,6 +1219,7 @@ async fn handle_cursor_stream_delta(
     let prev_usage = prev.as_ref().and_then(|m| m.turn_usage);
     let prev_prompt_status = prev.as_ref().and_then(|m| m.prompt_status);
     let prev_plan_checklist = prev.as_ref().and_then(|m| m.plan_checklist.clone());
+    let prev_created_at_ms = prev.as_ref().and_then(|m| m.created_at_ms);
     let prev_elicitation_card = prev.and_then(|m| m.elicitation_card);
     let is_replace = frame.merge_mode == auriga_contract::DeltaMergeMode::Replace;
     let next_prompt_status = if is_replace {
@@ -1247,6 +1252,7 @@ async fn handle_cursor_stream_delta(
             prompt_status: next_prompt_status,
             plan_checklist: next_plan_checklist,
             elicitation_card: next_elicitation_card,
+            created_at_ms: prev_created_at_ms.or(delta_created_at_ms),
         },
     );
 
@@ -1463,6 +1469,7 @@ mod c02_stream_tests {
                         prompt_status: None,
                         plan_checklist: Some(plan_v1.clone()),
                         elicitation_card: None,
+                        created_at_ms: Some(1_765_260_100_000),
                     },
                 },
                 &mut coalescer,
@@ -1499,6 +1506,7 @@ mod c02_stream_tests {
                         prompt_status: None,
                         plan_checklist: None,
                         elicitation_card: None,
+                        created_at_ms: Some(1_765_260_999_000),
                     },
                 },
                 &mut coalescer,
@@ -1540,6 +1548,7 @@ mod c02_stream_tests {
                         prompt_status: None,
                         plan_checklist: Some(plan_v2.clone()),
                         elicitation_card: None,
+                        created_at_ms: None,
                     },
                 },
                 &mut coalescer,
@@ -1595,6 +1604,7 @@ mod c02_stream_tests {
                         prompt_status: None,
                         plan_checklist: None,
                         elicitation_card: Some(card_payload.clone()),
+                        created_at_ms: None,
                     },
                 },
                 &mut coalescer,
@@ -1630,6 +1640,7 @@ mod c02_stream_tests {
                         prompt_status: None,
                         plan_checklist: None,
                         elicitation_card: None,
+                        created_at_ms: None,
                     },
                 },
                 &mut coalescer,
@@ -1649,6 +1660,7 @@ mod c02_stream_tests {
         match popped_plan {
             ServerFrame::StreamDelta { frame, .. } => {
                 assert_eq!(frame.delta.plan_checklist, Some(plan_v2));
+                assert_eq!(frame.delta.created_at_ms, Some(1_765_260_100_000));
             }
             other => panic!("期望 StreamDelta，实际：{other:?}"),
         }

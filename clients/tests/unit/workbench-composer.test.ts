@@ -178,6 +178,7 @@ describe("WKBN-036: HarnessCapabilities 显隐门控与 PlanChecklist 状态提�
           fileDiff: null,
           turnUsage: null,
           compactedAtMs: null,
+          createdAtMs: null,
           payloadRawBytes: null,
           elicitationCard: null,
           planChecklist: {
@@ -200,6 +201,7 @@ describe("WKBN-036: HarnessCapabilities 显隐门控与 PlanChecklist 状态提�
           fileDiff: null,
           turnUsage: null,
           compactedAtMs: null,
+          createdAtMs: null,
           payloadRawBytes: null,
           elicitationCard: null,
           planChecklist: {

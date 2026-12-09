@@ -183,7 +183,7 @@
 #### Scenario: 双形态 `ApprovalCard`、只读 `PlanChecklistCard`、`TurnFileChangesCard` 与气泡非对称操作
 - **WHEN** 时间线渲染命令/补丁双形态 `ApprovalCard`、`PlanChecklistCard`、`TurnFileChangesCard`、`SubagentDelegationCard` 及带能力门控的用户/助手气泡
 - **THEN** `ApprovalCard` MUST 区分命令与补丁预览形态、100% 依据服务端 `options` 动态渲染按钮并保留显式「取消本轮」分支，子代理冒泡审批 MUST 标注来源并提供跳转查看子 Agent；`PlanChecklistCard` MUST 保持纯单向只读且禁止任何假勾选控件；`TurnFileChangesCard` MUST 展示文件增删统计并触发点击审阅回调；`SubagentDelegationCard` 折叠态 MUST 同步呈现子代理待审/待答/运行冒泡计数徽章并在展开后 1:1 复用共用时间线渲染器
-- **AND** 用户气泡 MUST 保留 `cancelled_queued`「已取消（未派发）」徽章并按 `supportsRevert` 门控「重新编辑」（二次确认明确声明仅回退对话、不改动磁盘文件）；已完成助手气泡 MUST 展示模型（取自会话 `model` 或条目可选覆盖）与同轮 `TurnUsage` 统计（可选运行时耗时仅在提供时展示，且 `zen` 模式下隐藏非必要的 `TurnUsage` 遥测卡片/统计）、按 `supportsFork` 门控单条 `Fork` 并保留 `RawInspector` 原始载荷检查入口
+- **AND** 用户气泡 MUST 保留 `cancelled_queued`「已取消（未派发）」徽章并按 `supportsRevert` 门控「重新编辑」（二次确认明确声明仅回退对话、不改动磁盘文件），且底部操作栏不展示轮次序号或常驻 `</>` 原始载荷图标；已完成助手气泡 MUST 左对齐展示模型（取自会话 `model` 或条目可选覆盖）、可选运行时耗时、「复制」与按 `supportsFork` 门控单条 `Fork`，并在用户操作栏左侧（操作按钮前）与已完成助手底栏右侧（紧跟操作按钮后）形成镜像排布，以本地 `MM-DD HH:mm` 格式展示持久化时间戳 `createdAtMs`（无时间戳的旧库历史条目优雅省略），上述输入/回复底栏默认隐藏，鼠标悬停或键盘聚焦对应消息块时展示（触屏设备常显）；对话区正文对齐 `14px / 1.65`，不在对话消息底栏或独立时间线行渲染 `Tokens ...` 遥测文本（底层 `turnUsage` 与 `createdAtMs` 字段保留在原始载荷中），同时过滤后端空正文 `:turn_end` 哨兵条目并将全部条目的 `RawInspector` 原始载荷检查入口统一收纳至受控右键上下文菜单
 
 ### Requirement: 会话顶栏工作区拓扑胶囊、顶部唯一待介入聚合提醒条与冷历史锚点分页画布
 

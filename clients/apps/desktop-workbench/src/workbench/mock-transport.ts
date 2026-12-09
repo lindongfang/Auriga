@@ -1387,6 +1387,7 @@ export function createMockWorkbenchTransport(
       isComplete: true,
       text: "Beta 会话首屏快照已从 transcript.db 只读加载（零活跃进程）。\n\n```ts\nexport const ready = true;\n```",
       subagentSessionId: null,
+      createdAtMs: 1_765_260_120_000,
     },
   ];
 
@@ -1557,6 +1558,8 @@ export function createMockWorkbenchTransport(
     }
   };
 
+  const mockAnchorCreatedAtMs = new Map<string, number>();
+
   const emitStreamDelta = (
     streamId: string,
     delta: TimelineDelta,
@@ -1565,6 +1568,16 @@ export function createMockWorkbenchTransport(
   ) => {
     const sess = sessions.find((s) => s.sessionId === streamId);
     const generation = sess?.generation ?? GEN_ALPHA;
+    const anchorKey = `${streamId}::${String(generation)}::${anchorSeq}`;
+    let resolvedCreatedAtMs = mockAnchorCreatedAtMs.get(anchorKey);
+    if (resolvedCreatedAtMs === undefined) {
+      resolvedCreatedAtMs = delta.createdAtMs ?? Date.now();
+      mockAnchorCreatedAtMs.set(anchorKey, resolvedCreatedAtMs);
+    }
+    const enrichedDelta: TimelineDelta = {
+      ...delta,
+      createdAtMs: resolvedCreatedAtMs,
+    };
     eventSeqCounter += 1;
     for (const [subId, targetStreamId] of streamSubscriptions) {
       if (targetStreamId === streamId) {
@@ -1580,7 +1593,7 @@ export function createMockWorkbenchTransport(
             },
             mergeMode,
             coalesced: false,
-            delta,
+            delta: enrichedDelta,
           },
         });
       }
