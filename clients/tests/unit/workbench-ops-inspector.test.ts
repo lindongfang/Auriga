@@ -428,7 +428,7 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     await ownerMock.transport.handshake(makeHello());
 
     const liveFrames: Array<{ readonly itemKey: string; readonly textDelta: string | null; readonly promptStatus: string | null }> = [];
-    const unsub = ownerMock.transport.subscribeStream<TimelineDelta>("sess-alpha", {
+    const unsub = ownerMock.transport.subscribeStream<TimelineDelta>("sess-beta", {
       onFrame(frame) {
         liveFrames.push({
           itemKey: frame.delta.itemKey,
@@ -439,26 +439,26 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     });
 
     await ownerMock.transport.sendCommand("lead-1", "session_prompt", {
-      sessionId: "sess-alpha",
+      sessionId: "sess-beta",
       text: "active-lead-prompt",
       attachmentBlobIds: [],
     });
     liveFrames.length = 0;
     await ownerMock.transport.sendCommand("q-1", "session_prompt", {
-      sessionId: "sess-alpha",
+      sessionId: "sess-beta",
       text: "queued-first-prompt",
       attachmentBlobIds: [],
     });
     await ownerMock.transport.sendCommand("q-2", "session_prompt", {
-      sessionId: "sess-alpha",
+      sessionId: "sess-beta",
       text: "queued-second-prompt",
       attachmentBlobIds: [],
     });
-    // sess-alpha 处于运行中，排队阶段严禁提前发射 user_prompt 增量。
+    // sess-beta 处于运行中，排队阶段严禁提前发射 user_prompt 增量。
     expect(liveFrames).toHaveLength(0);
 
     await ownerMock.transport.sendCommand("cancel-q", "session_cancel", {
-      sessionId: "sess-alpha",
+      sessionId: "sess-beta",
     });
     expect(liveFrames).toHaveLength(2);
     expect(liveFrames[0]?.textDelta).toBe("queued-first-prompt");
@@ -467,7 +467,7 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     expect(liveFrames[1]?.promptStatus).toBe("cancelled_queued");
 
     const page = await ownerMock.transport.sendCommand("hist-after-cancel", "session_history_page", {
-      sessionId: "sess-alpha",
+      sessionId: "sess-beta",
       generation: null,
       subagentSessionId: null,
       direction: "backward_from_latest",
@@ -479,6 +479,38 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
       "queued-first-prompt",
       "queued-second-prompt",
     ]);
+    unsub();
+  });
+
+  it("MOCK-396: 存在待决提问或审批门禁且后台未运行时拒绝 session_prompt", async () => {
+    const ownerMock = createMockWorkbenchTransport("local_owner");
+    await ownerMock.transport.handshake(makeHello());
+
+    const liveFrames: Array<{ readonly itemKey: string; readonly kind: string }> = [];
+    const unsub = ownerMock.transport.subscribeStream<TimelineDelta>("sess-alpha", {
+      onFrame(frame) {
+        liveFrames.push({
+          itemKey: frame.delta.itemKey,
+          kind: frame.delta.kind,
+        });
+      },
+    });
+
+    await expect(
+      ownerMock.transport.sendCommand("gate-prompt", "session_prompt", {
+        sessionId: "sess-alpha",
+        text: "bypass pending gate",
+        attachmentBlobIds: [],
+      }),
+    ).rejects.toMatchObject({ category: "invalid_request" });
+
+    const listAfter = await ownerMock.transport.sendCommand("list-after-gate", "session_list", {
+      includeArchived: false,
+    });
+    const alphaAfter = listAfter.sessions.find((s) => s.sessionId === "sess-alpha");
+    expect(alphaAfter?.isRunning).toBe(false);
+    expect(alphaAfter?.queuedInputs).toBe(0);
+    expect(liveFrames).toHaveLength(0);
     unsub();
   });
 

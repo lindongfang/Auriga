@@ -1410,6 +1410,30 @@ export function createMockWorkbenchTransport(
     ["sess-beta", [betaOlderItems, betaItems]],
     ["sess-archived", [archivedCompactedItems]],
   ]);
+  const hasPendingGatesForSession = (sessionId: string): boolean => {
+    const sess = sessions.find((s) => s.sessionId === sessionId);
+    if ((sess?.pendingApprovals ?? 0) > 0) {
+      return true;
+    }
+    const pages = mainHistoryBySession.get(sessionId) ?? [];
+    for (const page of pages) {
+      for (const item of page) {
+        if (item.kind === "elicitation_card" && item.elicitationCard?.status === "pending") {
+          return true;
+        }
+      }
+    }
+    if (sessionId === "sess-alpha") {
+      for (const subPage of [sub1Page0, sub1Page1, nestedSubPage0]) {
+        for (const item of subPage) {
+          if (item.kind === "elicitation_card" && item.elicitationCard?.status === "pending") {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
   const queuedPromptsBySession = new Map<
     string,
     Array<{ readonly text: string }>
@@ -3498,9 +3522,17 @@ export function createMockWorkbenchTransport(
       case "session_prompt": {
         if (!requireWrite()) return;
         const p = command.payload;
-        spawnedProcessCount += 1;
         const existing = sessions.find((s) => s.sessionId === p.sessionId);
         const wasRunning = existing?.isRunning ?? false;
+        if (!wasRunning && hasPendingGatesForSession(p.sessionId)) {
+          localChannelContext.respondErr(
+            requestId,
+            "invalid_request",
+            "当前会话存在未决提问或待审批门禁且后台未运行，请先完成裁决或取消本轮后再发送新消息",
+          );
+          return;
+        }
+        spawnedProcessCount += 1;
         sessions = sessions.map((s) =>
           s.sessionId === p.sessionId
             ? {

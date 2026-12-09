@@ -502,4 +502,69 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     await expect(page.locator("select")).toHaveCount(0);
     guards.assertZeroErrors();
   });
+
+  test("Issue #396: 存在待决提问或审批门禁且后台未运行时阻断 Enter 直接派发新轮次", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?multinode=1");
+
+    await expect(page.getByTestId("workbench-shell")).toBeVisible();
+    await expect(page.getByTestId("pending-attention-bar")).toBeVisible();
+
+    const timelineItems = page.locator('[data-testid^="timeline-item-"]');
+    const beforeTimelineCount = await timelineItems.count();
+    expect(beforeTimelineCount).toBeGreaterThan(0);
+
+    const beforePromptCalls = await page.evaluate(
+      () =>
+        (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+          (c) => c.action === "session_prompt",
+        ).length,
+    );
+
+    const input = page.getByTestId("composer-input");
+    await input.click();
+    await input.fill("门禁期间输入测试消息");
+
+    await expect(page.getByTestId("composer-stop-btn")).toBeVisible();
+    await expect(page.getByTestId("composer-stop-btn")).toContainText("取消本轮");
+    await expect(page.getByTestId("composer-queue-btn")).toHaveCount(0);
+    await expect(page.getByTestId("composer-steer-btn")).toHaveCount(0);
+
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("composer-inline-error")).toContainText("待确认提问或待审批门禁");
+    await expect(timelineItems).toHaveCount(beforeTimelineCount);
+    await expect(page.getByTestId("conversation-canvas")).not.toContainText("门禁期间输入测试消息");
+    await expect(input).toHaveValue("门禁期间输入测试消息");
+    await expect(page.getByTestId("pending-attention-bar")).toBeVisible();
+
+    await page.keyboard.press("Control+Enter");
+    await expect(timelineItems).toHaveCount(beforeTimelineCount);
+
+    const afterPromptCalls = await page.evaluate(
+      () =>
+        (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+          (c) => c.action === "session_prompt",
+        ).length,
+    );
+    expect(afterPromptCalls).toBe(beforePromptCalls);
+
+    // 同步核查独立沙盒 blocked 态下的门禁阻断
+    await page.goto("/?composer-preview=1");
+    await expect(page.getByTestId("composer-preview-page")).toHaveAttribute("data-ready", "true");
+    await page.getByTestId("preview-turn-blocked").click();
+    await page.getByTestId("composer-input").fill("沙盒门禁阻断验证");
+    await expect(page.getByTestId("composer-stop-btn")).toContainText("取消本轮");
+    await expect(page.getByTestId("composer-queue-btn")).toHaveCount(0);
+    await expect(page.getByTestId("composer-steer-btn")).toHaveCount(0);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("composer-inline-error")).toContainText("待确认提问或待审批门禁");
+    expect(
+      (await readPreviewMetrics(page)).commands.some((c) => c.action === "session_prompt"),
+    ).toBe(false);
+
+    guards.assertZeroErrors();
+  });
 });

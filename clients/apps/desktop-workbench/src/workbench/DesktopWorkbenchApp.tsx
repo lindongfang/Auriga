@@ -1751,6 +1751,16 @@ export function DesktopWorkbenchApp() {
     const sid = store.state.selectedSessionId;
     const scopeKey = activeComposerScopeKey();
     if (!t || !sid || !canWrite()) return;
+    const summary = selectedSummary();
+    const hasPendingGates =
+      (summary?.pendingApprovals ?? 0) > 0 ||
+      (pendingGates()?.pendingElicitations.length ?? 0) > 0;
+    if (hasPendingGates && summary?.isRunning !== true) {
+      store.setStatusBanner(
+        "当前存在待确认提问或待审批门禁，请先处理待决事项或取消本轮后再发送。",
+      );
+      return;
+    }
     store.consumeComposerDraft(scopeKey);
     try {
       await t.sendCommand(nextRequestId(), "session_prompt", {
@@ -1769,6 +1779,11 @@ export function DesktopWorkbenchApp() {
     const sid = store.state.selectedSessionId;
     const scopeKey = activeComposerScopeKey();
     if (!t || !sid || !canWrite()) return;
+    const summary = selectedSummary();
+    if (summary?.isRunning !== true) {
+      store.setStatusBanner("当前会话未处于运行回合中，无法执行实时转向纠偏。");
+      return;
+    }
     store.consumeComposerDraft(scopeKey);
     try {
       await t.sendCommand(nextRequestId(), "session_steer", {
@@ -1956,6 +1971,7 @@ export function DesktopWorkbenchApp() {
   // 设置中心与 ⌘K 命令中心回调（F-07）
   // -------------------------------------------------------------------------
   const openSettingsAt = (tab: SettingsTabId, harnessFocus?: string | null) => {
+    escapeStack.dismissTier("floating_menu");
     setFocusHarnessId(harnessFocus ?? null);
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -2677,6 +2693,7 @@ export function DesktopWorkbenchApp() {
       onRightOpenChange={setRightPanelOpen}
       onOpenCommandPalette={() => {
         if (settingsScope() !== "remote_notifier") {
+          escapeStack.dismissTier("floating_menu");
           setCommandOpen(true);
           // 按需补拉全部已归档会话，使全局命令中心可跨筛选直接检索并跳转归档历史
           if (!store.state.includeArchived) {
