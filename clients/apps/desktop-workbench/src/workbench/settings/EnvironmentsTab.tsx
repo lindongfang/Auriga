@@ -1,6 +1,5 @@
 /**
  * 设置 → 环境节点标签页：
- * - `remote_only` 模式一键开启本机宿主（`desktop_enable_local_host`）；
  * - 本机守护二次确认停机（`host_shutdown`）与重连（`desktop_reconnect_host`）；
  * - 远程节点专属二次确认移除（`desktop_remove_remote_node`，仅断本地并释放暂存附件租约，零改远端）；
  * - 失败关闭配对抽屉 + 仅 `local_owner`/`local_admin` 可见的本机远程网关与 2A 设备账本。
@@ -17,7 +16,6 @@ import type {
 } from "@auriga/contract-client";
 import { Icon } from "../../components/ui/Icon.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
-import type { DesktopStartupMode } from "../platform-port.js";
 import { LocalGatewaySection } from "./LocalGatewaySection.js";
 import { PairingDrawer } from "./PairingDrawer.js";
 import { resolveSettingsCapabilities } from "./settings-helpers.js";
@@ -37,7 +35,6 @@ export interface SettingsEnvironmentNode {
 
 export interface EnvironmentsTabProps {
   readonly grantedScope: AccessScope;
-  readonly startupMode: DesktopStartupMode;
   readonly nodes: readonly SettingsEnvironmentNode[];
   readonly busy: boolean;
   readonly pairingBusy: boolean;
@@ -48,7 +45,6 @@ export interface EnvironmentsTabProps {
   readonly gatewayError: string | null;
   readonly pendingPairingRequests: readonly PendingPairingRequestSummary[];
   readonly pairedDevices: readonly PairedDeviceSummary[];
-  readonly onEnableLocalHost: () => Promise<void>;
   readonly onReconnectLocalHost: () => Promise<void>;
   readonly onShutdownLocalHost: () => Promise<void>;
   readonly onRemoveRemoteNode: (nodeId: string) => Promise<void>;
@@ -72,7 +68,6 @@ export function EnvironmentsTab(props: EnvironmentsTabProps) {
   const [confirmRemoveNodeId, setConfirmRemoveNodeId] = createSignal<string | null>(null);
 
   const caps = createMemo(() => resolveSettingsCapabilities(props.grantedScope));
-  const hasLocalNode = createMemo(() => props.nodes.some((n) => n.kind === "local"));
   const filteredNodes = createMemo(() => {
     const q = searchQuery().trim().toLowerCase();
     if (!q) return props.nodes;
@@ -126,18 +121,6 @@ export function EnvironmentsTab(props: EnvironmentsTabProps) {
         </div>
 
         <div class="aw-settings-actions">
-          <Show when={props.startupMode === "remote_only" && !hasLocalNode()}>
-            <button
-              type="button"
-              class="aw-settings-btn aw-settings-btn-primary"
-              data-testid="env-enable-local-host-btn"
-              disabled={props.busy}
-              onClick={() => void props.onEnableLocalHost()}
-            >
-              <Icon name="power" size={13} />
-              <span>开启本机宿主</span>
-            </button>
-          </Show>
           <Show when={caps().canAccessSessions}>
             <button
               type="button"
@@ -174,7 +157,7 @@ export function EnvironmentsTab(props: EnvironmentsTabProps) {
           when={filteredNodes().length > 0}
           fallback={
             <div class="aw-settings-card aw-settings-desc" data-testid="env-empty-state">
-              暂无匹配的环境节点。可点击上方「开启本机宿主」或「配对接入远程节点」。
+              暂无匹配的环境节点。请调整筛选条件或点击上方「配对接入远程节点」。
             </div>
           }
         >
@@ -186,7 +169,7 @@ export function EnvironmentsTab(props: EnvironmentsTabProps) {
                     <Icon name={node.kind === "local" ? "laptop" : "server"} size={15} />
                     <div>
                       <div style={{ display: "flex", "align-items": "center", gap: "6px", "flex-wrap": "wrap" }}>
-                        <strong>{node.label}</strong>
+                        <strong class="aw-settings-card-title">{node.label}</strong>
                         <span class="aw-settings-badge" data-tone={node.connected ? "ok" : "warn"}>
                           {node.connected ? "已连接" : "已断开"}
                         </span>
@@ -271,7 +254,7 @@ export function EnvironmentsTab(props: EnvironmentsTabProps) {
                     data-tone="warn"
                     data-testid="env-shutdown-confirm-dialog"
                   >
-                    <strong>确认停止本机后台守护进程吗？</strong>
+                    <strong class="aw-settings-card-title">确认停止本机后台守护进程吗？</strong>
                     <span>
                       停机后本机活跃进程池将优雅关闭，可在终端执行离线恢复命令或随时点击「重新连接宿主」恢复。
                     </span>
@@ -304,7 +287,7 @@ export function EnvironmentsTab(props: EnvironmentsTabProps) {
                     data-tone="danger"
                     data-testid={`env-remove-confirm-dialog-${node.nodeId}`}
                   >
-                    <strong>确认移除远程节点「{node.label}」？</strong>
+                    <strong class="aw-settings-card-title">确认移除远程节点「{node.label}」？</strong>
                     <span>
                       此操作仅断开本地连接、擦除本地配对记录并释放{" "}
                       {node.pendingAttachmentCount ?? 0} 个未发送暂存附件租约，绝不会修改或删除远端真实会话。
@@ -337,7 +320,7 @@ export function EnvironmentsTab(props: EnvironmentsTabProps) {
       </div>
 
       {/* 仅 local_owner / local_admin 可见的本机远程网关与 2A 设备账本 */}
-      <Show when={caps().canViewLocalGateway && hasLocalNode()}>
+      <Show when={caps().canViewLocalGateway && props.nodes.some((n) => n.kind === "local")}>
         <LocalGatewaySection
           status={props.gatewayStatus}
           hostIdentityFingerprint={props.hostIdentityFingerprint}

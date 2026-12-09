@@ -1019,6 +1019,15 @@ impl Drop for AttrListGuard {
 }
 
 #[cfg(windows)]
+const fn windows_managed_process_creation_flags() -> u32 {
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+        EXTENDED_STARTUPINFO_PRESENT,
+    };
+    CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW
+}
+
+#[cfg(windows)]
 fn spawn_platform_process(
     registry: &Arc<ManagedProcessRegistry>,
     spec: &ManagedProcessSpec,
@@ -1026,8 +1035,8 @@ fn spawn_platform_process(
     use windows_sys::Win32::Foundation::TRUE;
     use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
     use windows_sys::Win32::System::Threading::{
-        CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
-        PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+        CreateProcessW, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+        TerminateProcess,
     };
 
     let app_wide = to_wide_nul(spec.executable.as_os_str())?;
@@ -1055,10 +1064,12 @@ fn spawn_platform_process(
 
     // SAFETY: `PROCESS_INFORMATION` 为 POD 输出结构体。
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    let flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+    let flags = windows_managed_process_creation_flags();
 
     // SAFETY: 显式传入 `lpApplicationName` 绝对路径、可变 UTF-16 `lpCommandLine`、`EXTENDED_STARTUPINFO_PRESENT`
-    // 与已配置 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 的 `STARTUPINFOEXW`，不经过任何 Shell。
+    // 与已配置 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 的 `STARTUPINFOEXW`，不经过任何 Shell；
+    // 同时携带 `CREATE_NO_WINDOW`，防止无控制台父进程（桌面端或 `DETACHED_PROCESS` 守护进程）
+    // 拉起受管子进程及派生孙进程时弹出可见控制台窗口。
     let created = unsafe {
         CreateProcessW(
             app_wide.as_ptr(),
@@ -1524,6 +1535,8 @@ pub fn spawn_detached_daemon(program: &Path, args: &[OsString]) -> Result<Child,
                 }
             }
         }
+        // `DETACHED_PROCESS` 与 `CREATE_NO_WINDOW` 互斥：用于脱离父控制台且无窗口后台驻留；
+        // 守护进程内部拉起的受管子进程统一通过 `spawn_platform_process` 附带 `CREATE_NO_WINDOW`。
         cmd.creation_flags(DETACHED_PROCESS);
     }
 
@@ -1761,6 +1774,16 @@ mod tests {
         std::env::temp_dir().join(format!("auriga-proc-{label}-{}-{id:x}", std::process::id()))
     }
 
+    #[cfg(windows)]
+    fn has_console_window() -> bool {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetConsoleWindow() -> *mut core::ffi::c_void;
+        }
+        // SAFETY: `GetConsoleWindow` 仅只读查询当前进程是否关联控制台窗口句柄（无窗口时返回空指针）。
+        !unsafe { GetConsoleWindow() }.is_null()
+    }
+
     fn test_helper_entry() {
         let Ok(mode) = std::env::var(HELPER_MODE_ENV) else {
             return;
@@ -1840,8 +1863,123 @@ mod tests {
                 let _ = fs::write(&out_path, payload);
                 std::process::exit(0);
             }
+            #[cfg(windows)]
+            "detached_parent_spawn_managed" => run_detached_parent_spawn_managed(),
+            #[cfg(windows)]
+            "inspect_console_and_echo" => run_inspect_console_and_echo(),
+            #[cfg(windows)]
+            "inspect_console_only" => run_inspect_console_only(),
             _ => {}
         }
+    }
+
+    #[cfg(windows)]
+    fn run_detached_parent_spawn_managed() -> ! {
+        use std::io::Write;
+        let Ok(out_path) = std::env::var(HELPER_OUT_ENV) else {
+            std::process::exit(2);
+        };
+        let Ok(exe) = std::env::current_exe() else {
+            std::process::exit(3);
+        };
+        let mut spec = ManagedProcessSpec::new(exe);
+        spec.args = vec![
+            OsString::from("--exact"),
+            OsString::from("process::tests::helper_anchor"),
+            OsString::from("--nocapture"),
+            OsString::from("-q"),
+        ];
+        spec.stdin = ProcessStdio::Piped;
+        spec.stdout = ProcessStdio::Piped;
+        spec.stderr = ProcessStdio::Piped;
+        spec.env_overrides.insert(
+            HELPER_MODE_ENV.to_owned(),
+            "inspect_console_and_echo".to_owned(),
+        );
+        let registry = ManagedProcessRegistry::new();
+        let Ok(mut spawned) = registry.spawn_captured(&spec) else {
+            std::process::exit(4);
+        };
+        let Some(mut stdin) = spawned.stdin.take() else {
+            std::process::exit(5);
+        };
+        let Some(mut stdout) = spawned.stdout.take() else {
+            std::process::exit(6);
+        };
+        if writeln!(stdin, "ping-no-window").is_err() || stdin.flush().is_err() {
+            std::process::exit(7);
+        }
+        drop(stdin);
+        let mut out_text = String::new();
+        if stdout.read_to_string(&mut out_text).is_err() {
+            std::process::exit(8);
+        }
+        let Ok(Some(exit_code)) = spawned.group.wait_timeout(Duration::from_secs(5)) else {
+            std::process::exit(9);
+        };
+        let parent_has_console = has_console_window();
+        let payload =
+            format!("PARENT_HAS_CONSOLE_WINDOW={parent_has_console}\nEXIT={exit_code}\n{out_text}");
+        if fs::write(out_path, payload).is_err() {
+            std::process::exit(10);
+        }
+        std::process::exit(0);
+    }
+
+    #[cfg(windows)]
+    fn run_inspect_console_and_echo() -> ! {
+        use std::io::{BufRead, Write};
+        let child_has_console = has_console_window();
+        let Ok(exe) = std::env::current_exe() else {
+            std::process::exit(3);
+        };
+        let Ok(grand_out) = std::process::Command::new(exe)
+            .arg("--exact")
+            .arg("process::tests::helper_anchor")
+            .arg("--nocapture")
+            .arg("-q")
+            .env(HELPER_MODE_ENV, "inspect_console_only")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            std::process::exit(4);
+        };
+        if !grand_out.status.success() {
+            std::process::exit(5);
+        }
+        let grand_text = String::from_utf8_lossy(&grand_out.stdout);
+        let stdin = std::io::stdin();
+        let mut stdout = std::io::stdout();
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else {
+                std::process::exit(10);
+            };
+            if writeln!(stdout, "echo:{line}").is_err() || stdout.flush().is_err() {
+                std::process::exit(11);
+            }
+        }
+        if writeln!(stdout, "CHILD_HAS_CONSOLE_WINDOW={child_has_console}").is_err()
+            || write!(stdout, "{grand_text}").is_err()
+            || stdout.flush().is_err()
+        {
+            std::process::exit(12);
+        }
+        std::process::exit(0);
+    }
+
+    #[cfg(windows)]
+    fn run_inspect_console_only() -> ! {
+        use std::io::Write;
+        let grand_has_console = has_console_window();
+        let mut stdout = std::io::stdout();
+        if writeln!(stdout, "GRANDCHILD_HAS_CONSOLE_WINDOW={grand_has_console}").is_err()
+            || stdout.flush().is_err()
+        {
+            std::process::exit(12);
+        }
+        std::process::exit(0);
     }
 
     #[test]
@@ -2271,6 +2409,95 @@ mod tests {
         assert!(wait.is_ok(), "分离启动子进程应当干净退出：{wait:?}");
 
         drop(cmd);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_managed_process_flags_include_create_no_window() {
+        use windows_sys::Win32::System::Threading::{
+            CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+            DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT,
+        };
+
+        let flags = windows_managed_process_creation_flags();
+        assert_ne!(flags & CREATE_SUSPENDED, 0, "必须包含 CREATE_SUSPENDED");
+        assert_ne!(
+            flags & CREATE_UNICODE_ENVIRONMENT,
+            0,
+            "必须包含 CREATE_UNICODE_ENVIRONMENT"
+        );
+        assert_ne!(
+            flags & EXTENDED_STARTUPINFO_PRESENT,
+            0,
+            "必须包含 EXTENDED_STARTUPINFO_PRESENT"
+        );
+        assert_ne!(flags & CREATE_NO_WINDOW, 0, "必须包含 CREATE_NO_WINDOW");
+        assert_eq!(flags & DETACHED_PROCESS, 0, "不能同时设置 DETACHED_PROCESS");
+        assert_eq!(
+            flags & CREATE_NEW_CONSOLE,
+            0,
+            "不能同时设置 CREATE_NEW_CONSOLE"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_detached_parent_spawns_managed_child_without_console_window() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
+
+        let root = unique_temp_dir("no-window");
+        assert!(fs::create_dir_all(&root).is_ok());
+        let out_file = root.join("console-inspect.txt");
+        let Ok(exe) = std::env::current_exe() else {
+            unreachable!("无法获取当前测试可执行路径");
+        };
+
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--exact")
+            .arg("process::tests::helper_anchor")
+            .arg("--nocapture")
+            .arg("-q")
+            .env(HELPER_MODE_ENV, "detached_parent_spawn_managed")
+            .env(HELPER_OUT_ENV, &out_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(DETACHED_PROCESS);
+
+        let Ok(status) = cmd.status() else {
+            unreachable!("以 DETACHED_PROCESS 拉起模拟无控制台守护父进程失败");
+        };
+        assert!(
+            status.success(),
+            "无控制台父进程辅助逻辑应当成功退出：{status:?}"
+        );
+
+        let Ok(content) = fs::read_to_string(&out_file) else {
+            unreachable!("无控制台父进程必须写出子进程检查结果");
+        };
+        assert!(
+            content.contains("PARENT_HAS_CONSOLE_WINDOW=false"),
+            "模拟无控制台父进程本身不得关联控制台窗口：{content}"
+        );
+        assert!(
+            content.contains("EXIT=0"),
+            "受管子进程应正常退出并完成通信：{content}"
+        );
+        assert!(
+            content.contains("echo:ping-no-window"),
+            "受管子进程应完整回显标准输入并收到 EOF：{content}"
+        );
+        assert!(
+            content.contains("CHILD_HAS_CONSOLE_WINDOW=false"),
+            "无控制台父进程拉起的受管子进程不得分配控制台窗口：{content}"
+        );
+        assert!(
+            content.contains("GRANDCHILD_HAS_CONSOLE_WINDOW=false"),
+            "受管子进程派生的孙进程不得分配控制台窗口：{content}"
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -107,7 +107,7 @@ describe("WP4 desktop-workbench multi-node store, pairing validation & blob URL"
 
   it("Store 在本机与多远程节点切换时隔离会话并正确投射根状态", () => {
     const store = createWorkbenchStore();
-    store.setStartupMeta({ startupMode: "local_host" });
+    store.setStartupMeta({});
     store.setConnected("local-1", "local_owner");
     store.setSessions(
       [

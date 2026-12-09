@@ -9,6 +9,7 @@ import type {
   HarnessCapabilities,
   HarnessPermissionModeWire,
   HarnessRuntimeConfigItem,
+  HostCreateDirectoryResult,
   HostListDirectoriesResult,
 } from "@auriga/contract-client";
 import { Dialog } from "@kobalte/core/dialog";
@@ -61,6 +62,9 @@ export interface NewSessionModalProps {
   readonly onOpenEnvironmentSettings: (nodeId: string) => void;
   readonly onListDirectories?:
     | ((nodeId: string, path: string | null) => Promise<HostListDirectoriesResult>)
+    | undefined;
+  readonly onCreateDirectory?:
+    | ((nodeId: string, parentPath: string, name: string) => Promise<HostCreateDirectoryResult>)
     | undefined;
   readonly onRefreshNodeHarnessConfigs?: ((nodeId: string) => void) | undefined;
   readonly onOpenHarnessSettings?: (() => void) | undefined;
@@ -888,6 +892,17 @@ export function NewSessionModal(props: NewSessionModalProps) {
             }
             return listFn(node().nodeId, targetPath);
           }}
+          onCreateDirectory={
+            props.onCreateDirectory
+              ? (parentPath, name) => {
+                  const createFn = props.onCreateDirectory;
+                  if (!createFn) {
+                    return Promise.reject(new Error("当前环境未装配目录创建能力"));
+                  }
+                  return createFn(node().nodeId, parentPath, name);
+                }
+              : undefined
+          }
           onSelectDirectory={(pickedPath) => {
             setWorkspacePath(pickedPath);
             clearErrors();

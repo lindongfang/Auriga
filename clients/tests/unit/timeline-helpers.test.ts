@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
+import type { ProjectedTimelineItem } from "@auriga/contract-client";
 import {
   buildToolCardDisplay,
   formatCanonicalHarnessName,
+  formatTurnUsageSummary,
   isSafeClickHref,
+  itemHasInternalRawButton,
   parseContentRange,
   parseContentRangeTotalBytes,
   parseMessageBlocks,
@@ -232,5 +235,149 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
     );
     expect(latest).toBe("第一行 第二行结果");
     expect(summarizeSubagentLatestText([], "默认回退")).toBe("默认回退");
+  });
+
+  it("formatTurnUsageSummary 与 itemHasInternalRawButton 覆盖全部 kind 与兜底分支", () => {
+    expect(
+      formatTurnUsageSummary({
+        last: {
+          inputTokens: 1500,
+          cachedInputTokens: 900,
+          cacheWriteInputTokens: 120,
+          outputTokens: 380,
+          reasoningOutputTokens: 80,
+          totalTokens: 1880,
+        },
+        total: {
+          inputTokens: 1500,
+          cachedInputTokens: 900,
+          cacheWriteInputTokens: 120,
+          outputTokens: 380,
+          reasoningOutputTokens: 80,
+          totalTokens: 1880,
+        },
+        modelContextWindow: 200000,
+      }),
+    ).toBe("Tokens 1880（入 1500 / 出 380 · 缓存命中 900）");
+
+    expect(
+      formatTurnUsageSummary({
+        last: {
+          inputTokens: 100,
+          cachedInputTokens: 0,
+          cacheWriteInputTokens: 0,
+          outputTokens: 50,
+          reasoningOutputTokens: 0,
+          totalTokens: 150,
+        },
+        total: {
+          inputTokens: 100,
+          cachedInputTokens: 0,
+          cacheWriteInputTokens: 0,
+          outputTokens: 50,
+          reasoningOutputTokens: 0,
+          totalTokens: 150,
+        },
+      }),
+    ).toBe("Tokens 150（入 100 / 出 50）");
+
+    const baseItem = {
+      itemKey: "k",
+      anchorSeq: 1,
+      lastItemEventSeq: 1,
+      turnIndex: 0,
+      isComplete: true,
+      text: "",
+      subagentSessionId: null,
+      delegation: null,
+      approvalCard: null,
+      promptStatus: null,
+      fileDiff: null,
+      turnUsage: null,
+      compactedAtMs: null,
+      payloadRawBytes: null,
+      planChecklist: null,
+      elicitationCard: null,
+    };
+
+    // 7 种无内置原始载荷按钮的专用卡片
+    expect(itemHasInternalRawButton({ ...baseItem, kind: "reasoning_block" })).toBe(false);
+    expect(itemHasInternalRawButton({ ...baseItem, kind: "tool_call" })).toBe(false);
+    expect(
+      itemHasInternalRawButton({
+        ...baseItem,
+        kind: "plan_checklist",
+        planChecklist: { title: "t", items: [] },
+      }),
+    ).toBe(false);
+    expect(
+      itemHasInternalRawButton({
+        ...baseItem,
+        kind: "file_diff",
+        fileDiff: { itemId: "d", totalRawBytes: 0, files: [] },
+      }),
+    ).toBe(false);
+    expect(
+      itemHasInternalRawButton({
+        ...baseItem,
+        kind: "elicitation_card",
+        elicitationCard: {
+          elicitationId: "e",
+          status: "pending",
+          allowCustomInput: false,
+          subagentSessionId: null,
+          submittedAnswer: null,
+          questions: [],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      itemHasInternalRawButton({
+        ...baseItem,
+        kind: "approval_card",
+        approvalCard: {
+          approvalId: "a",
+          toolCallId: "t",
+          toolName: "bash",
+          status: "pending",
+          selectedOptionId: null,
+          options: [],
+          subagentSessionId: null,
+        },
+      }),
+    ).toBe(false);
+    expect(
+      itemHasInternalRawButton({
+        ...baseItem,
+        kind: "subagent_delegation",
+        delegation: {
+          delegationId: "del",
+          subagentSessionId: "sub",
+          parentSessionId: "sess",
+          parentToolCallId: "tc",
+          title: "sub",
+          status: "completed",
+        },
+      }),
+    ).toBe(false);
+
+    // 5 种结构化载荷缺失时降级走 MessageCard（自带内置按钮）
+    expect(itemHasInternalRawButton({ ...baseItem, kind: "plan_checklist" })).toBe(true);
+    expect(itemHasInternalRawButton({ ...baseItem, kind: "file_diff" })).toBe(true);
+    expect(itemHasInternalRawButton({ ...baseItem, kind: "elicitation_card" })).toBe(true);
+    expect(itemHasInternalRawButton({ ...baseItem, kind: "approval_card" })).toBe(true);
+    expect(itemHasInternalRawButton({ ...baseItem, kind: "subagent_delegation" })).toBe(true);
+
+    // 用户消息、助手消息、turn_usage、unknown 及未来扩展 kind 均有内置按钮
+    expect(itemHasInternalRawButton({ ...baseItem, kind: "user_prompt" })).toBe(true);
+    expect(itemHasInternalRawButton({ ...baseItem, kind: "assistant_message" })).toBe(true);
+    expect(itemHasInternalRawButton({ ...baseItem, kind: "turn_usage" })).toBe(true);
+    expect(itemHasInternalRawButton({ ...baseItem, kind: "unknown" })).toBe(true);
+    expect(
+      itemHasInternalRawButton({
+        ...baseItem,
+        kind: "future_event" as ProjectedTimelineItem["kind"],
+      }),
+    ).toBe(true);
   });
 });
