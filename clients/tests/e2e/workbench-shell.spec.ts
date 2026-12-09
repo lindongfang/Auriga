@@ -446,4 +446,28 @@ test.describe("F-01: 三主题设计令牌、三栏可拖拽壳层与 LIFO Escap
     await expect(page.locator("select")).toHaveCount(0);
     guards.assertZeroErrors();
   });
+
+  test("Issue #400: 1440x900 多节点工作台下左侧栏底栏固定沉底贴合左栏下边缘", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?multinode=1");
+
+    const leftSidebar = page.getByTestId("aw-left-sidebar");
+    const sidebarFooter = page.getByTestId("sidebar-footer");
+    await expect(leftSidebar).toBeVisible();
+    await expect(sidebarFooter).toBeVisible();
+
+    const leftBox = await leftSidebar.boundingBox();
+    const footerBox = await sidebarFooter.boundingBox();
+    expect(leftBox).not.toBeNull();
+    expect(footerBox).not.toBeNull();
+    expect(Math.abs(footerBox!.y + footerBox!.height - (leftBox!.y + leftBox!.height))).toBeLessThanOrEqual(
+      2,
+    );
+
+    await assertZeroOverflow(page);
+    guards.assertZeroErrors();
+  });
 });

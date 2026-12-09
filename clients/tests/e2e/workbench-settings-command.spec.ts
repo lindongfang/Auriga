@@ -580,13 +580,20 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     await page.keyboard.press("ArrowUp");
     await assertContainerBoundsAndScrollRegions(page, '[data-testid="command-center-modal"]');
 
-    // 2. 搜索并回车跳转已归档会话，验证侧栏自动切至 archived 筛选
+    // 2. 搜索并回车跳转已归档会话，验证侧栏自动切至 archived 筛选；再按 gitBranch 搜索跳转常规会话（#401）
     const cmdInput = page.getByTestId("command-center-input");
     await cmdInput.fill("历史归档");
     await page.keyboard.press("Enter");
     await expect(cmdModal).toHaveCount(0);
     await expect(page.getByTestId("preview-active-session")).toHaveText("sess-archived-1");
     await expect(page.getByTestId("preview-sidebar-filter")).toHaveText("archived");
+
+    await page.getByTestId("preview-open-command-btn").click();
+    await page.getByTestId("command-center-input").fill("feat/control-queue");
+    await page.keyboard.press("Enter");
+    await expect(cmdModal).toHaveCount(0);
+    await expect(page.getByTestId("preview-active-session")).toHaveText("sess-alpha");
+    await expect(page.getByTestId("preview-sidebar-filter")).toHaveText("all");
 
     // 3. 过滤检查跳过二进制源码；普通源码直达 source；已删源码直达 split
     await page.getByTestId("preview-open-command-btn").click();
