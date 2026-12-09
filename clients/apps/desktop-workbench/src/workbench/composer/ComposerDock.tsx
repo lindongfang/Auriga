@@ -120,11 +120,14 @@ export interface ComposerDockProps {
 
 const DEFAULT_PLACEHOLDER =
   "输入指令让 Agent 编写或排查代码，输入 @ 引用项目文件，支持 Ctrl+V 粘贴截图... (Enter 发送，Shift+Enter 换行)";
+const BLOCKED_GATE_SUBMIT_ERROR =
+  "当前存在待确认提问或待审批门禁，请先处理待决事项或点击「取消本轮」后再发送";
 
 export function ComposerDock(props: ComposerDockProps) {
   let textareaRef: HTMLTextAreaElement | undefined;
   let fileInputRef: HTMLInputElement | undefined;
   let attachmentWrapRef: HTMLDivElement | undefined;
+  let surfaceRef: HTMLDivElement | undefined;
 
   const [selectedEffortByScope, setSelectedEffortByScope] = createSignal<
     Record<string, string>
@@ -172,6 +175,9 @@ export function ComposerDock(props: ComposerDockProps) {
     }),
   );
   const isEditingLocked = createMemo(() => lockState().isLocked);
+  const isBlockedWithoutRunning = createMemo(
+    () => !props.isExternalPreview && props.blockedOnUser && !props.isRunning,
+  );
 
   onMount(() => {
     props.onRegisterFocusHandle?.({
@@ -218,6 +224,13 @@ export function ComposerDock(props: ComposerDockProps) {
       setForkMenuOpen(false);
       setAttachmentMenuOpen(false);
       setAtMentionOpen(false);
+    }
+  });
+
+  // 阻塞门禁解除或后台进入运行态后自动清理门禁拦截提示
+  createEffect(() => {
+    if (!isBlockedWithoutRunning() && inlineError() === BLOCKED_GATE_SUBMIT_ERROR) {
+      setInlineError(null);
     }
   });
 
@@ -269,6 +282,25 @@ export function ComposerDock(props: ComposerDockProps) {
     document.addEventListener("pointerdown", handlePointerDown);
     onCleanup(() => {
       document.removeEventListener("pointerdown", handlePointerDown);
+    });
+  });
+
+  // `@` 工作区引用浮层在外部点击或焦点移出输入坞容器（如弹出命令中心）时自动收起
+  createEffect(() => {
+    if (!atMentionOpen() || typeof document === "undefined") {
+      return;
+    }
+    const handleOutsideEvent = (event: Event) => {
+      const target = event.target;
+      if (surfaceRef && target instanceof Node && !surfaceRef.contains(target)) {
+        setAtMentionOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", handleOutsideEvent);
+    document.addEventListener("focusin", handleOutsideEvent);
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", handleOutsideEvent);
+      document.removeEventListener("focusin", handleOutsideEvent);
     });
   });
 
@@ -400,6 +432,11 @@ export function ComposerDock(props: ComposerDockProps) {
       submitting() ||
       !hasDraft()
     ) {
+      return;
+    }
+
+    if (isBlockedWithoutRunning()) {
+      setInlineError(BLOCKED_GATE_SUBMIT_ERROR);
       return;
     }
 
@@ -558,11 +595,17 @@ export function ComposerDock(props: ComposerDockProps) {
         shiftKey: event.shiftKey,
         activeTurn: props.activeTurn,
         supportsSteer: gateState().supportsSteer,
+        isRunning: props.isRunning,
+        blockedOnUser: props.blockedOnUser,
       });
       if (submitMode === "newline") {
         return;
       }
       event.preventDefault();
+      if (submitMode === "blocked") {
+        setInlineError(BLOCKED_GATE_SUBMIT_ERROR);
+        return;
+      }
       void handleDispatch(submitMode === "steer" ? "steer" : "auto");
     }
   };
@@ -580,6 +623,9 @@ export function ComposerDock(props: ComposerDockProps) {
     }
     if (props.isExternalPreview) {
       return "输入首条消息按 Enter 直接发送并接管，或点击右侧「登记并接管」…";
+    }
+    if (isBlockedWithoutRunning()) {
+      return "当前存在待确认提问或待审批门禁，请先完成上方裁决或点击「取消本轮」…";
     }
     return DEFAULT_PLACEHOLDER;
   });
@@ -607,6 +653,7 @@ export function ComposerDock(props: ComposerDockProps) {
         />
 
         <div
+          ref={surfaceRef}
           class="awc-surface"
           data-testid="composer-surface"
           onKeyDown={(e) => {
@@ -836,6 +883,7 @@ export function ComposerDock(props: ComposerDockProps) {
               canWrite={props.canWrite}
               activeTurn={props.activeTurn}
               blockedOnUser={props.blockedOnUser}
+              isRunning={props.isRunning}
               isExternalPreview={props.isExternalPreview}
               hasDraft={hasDraft()}
               supportsSteer={gateState().supportsSteer}

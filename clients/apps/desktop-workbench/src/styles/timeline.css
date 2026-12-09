@@ -727,16 +727,6 @@
   max-width: 100%;
 }
 
-.tl-card-user {
-  background: var(--bg-elevated);
-  border-color: var(--border-strong);
-}
-
-.tl-card-cancelled-queued {
-  border-style: dashed;
-  border-color: var(--amber-border);
-}
-
 /* --------------------------------------------------------------------------
    非对称消息排版：右对齐用户气泡 + @文件引用芯片 / 无外框流式助手文档
    -------------------------------------------------------------------------- */
@@ -746,6 +736,8 @@
   align-items: flex-end;
   gap: 5px;
   width: 100%;
+  background: transparent;
+  border: 0;
   min-width: 0;
 }
 
@@ -890,6 +882,20 @@
   gap: 8px;
   padding-top: 4px;
   font-size: 11px;
+}
+
+.tl-usage-inline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 0;
 }
 
 .tl-card-header {

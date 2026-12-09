@@ -15,6 +15,7 @@ import {
   type ProjectedTimelineItem,
   type StructuredDiffBlock,
   type SubagentStatus,
+  type TurnUsagePayload,
 } from "@auriga/contract-client";
 import type { ChatDisplayMode } from "./density.js";
 
@@ -878,4 +879,36 @@ export function summarizeSubagentLatestText(
     }
   }
   return fallbackText;
+}
+
+/** 将 `TurnUsagePayload` 格式化为统一的轻量化 Token 与缓存命中脚注文本。 */
+export function formatTurnUsageSummary(usage: TurnUsagePayload): string {
+  const last = usage.last;
+  const cacheHit = last.cachedInputTokens;
+  const cachePart = cacheHit > 0 ? ` · 缓存命中 ${cacheHit}` : "";
+  return `Tokens ${last.totalTokens}（入 ${last.inputTokens} / 出 ${last.outputTokens}${cachePart}）`;
+}
+
+/**
+ * 判定给定时间线条目是否由其自身组件内部渲染了 `inspect-raw-*` 入口，
+ * 仅对专用且无内置原始载荷按钮的卡片返回 `false`，避免任何兜底或新增 `kind` 漏判导致双重按钮。
+ */
+export function itemHasInternalRawButton(item: ProjectedTimelineItem): boolean {
+  switch (item.kind) {
+    case "reasoning_block":
+    case "tool_call":
+      return false;
+    case "plan_checklist":
+      return item.planChecklist === null;
+    case "file_diff":
+      return item.fileDiff === null;
+    case "elicitation_card":
+      return item.elicitationCard === null;
+    case "approval_card":
+      return item.approvalCard === null;
+    case "subagent_delegation":
+      return item.delegation === null;
+    default:
+      return true;
+  }
 }

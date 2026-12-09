@@ -142,7 +142,7 @@ async function assertShellBoundsAndInvariants(page: Page, expectShell = true) {
 }
 
 test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配双内核验收", () => {
-  test("Scenario 1: 默认 obsidian 主题、精简顶栏、StartupModeDialog、CloseGuard、断连重连、RawInspector 与 RemoteNotifier 分流", async ({
+  test("Scenario 1: 默认 obsidian 主题、精简顶栏、CloseGuard、断连重连、RawInspector 与 RemoteNotifier 分流", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -250,15 +250,12 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("raw-inspector-drawer")).toHaveCount(0);
 
-    // 1.5 StartupModeDialog 二选一引导：选择纯远程 -> 切回开启本机宿主
-    await page.goto("/?mode=pending_mode_choice");
-    await expect(page.getByTestId("startup-mode-dialog")).toBeVisible();
-    await page.getByTestId("startup-choose-remote-only-btn").click();
-    await expect(page.getByTestId("startup-mode-dialog")).toHaveCount(0);
-    await expect(page.getByTestId("remote-only-empty-view")).toBeVisible();
-    await expect(page.getByTestId("aw-right-panel")).toHaveCount(0);
-    await page.getByTestId("enable-local-host-btn").click();
+    // 1.5 默认直启主工作台：零启动模式引导弹窗与零纯远程空态/开启本机入口
+    await page.goto("/");
     await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+    await expect(page.getByTestId("startup-mode-dialog")).toHaveCount(0);
+    await expect(page.getByTestId("remote-only-empty-view")).toHaveCount(0);
+    await expect(page.getByTestId("enable-local-host-btn")).toHaveCount(0);
 
     // 1.6 RemoteNotifier 受限只读分流视图（屏蔽三栏与 Ctrl+K，保留受限设置入口）
     await page.goto("/?scope=remote_notifier");
@@ -289,6 +286,34 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
     await expect(page.getByTestId("sidebar-node-auriga-preview")).toBeVisible();
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
+
+    // 验证 #403：默认激活的 sess-alpha 中 turn_usage 降级为轻量内联脚注、无「事件摘要」与双原始载荷按钮、且任务进度条可见
+    const alphaUsageItem = page.getByTestId("timeline-item-alpha-turn-usage-1");
+    await expect(alphaUsageItem).toBeVisible();
+    await expect(alphaUsageItem).toHaveClass(/tl-usage-inline-row/);
+    await expect(alphaUsageItem).not.toContainText("事件摘要");
+    await expect(page.getByTestId("inspect-raw-alpha-turn-usage-1")).toHaveCount(1);
+    const duplicateRawButtons = await page.evaluate(() => {
+      const counts = new Map<string, number>();
+      for (const el of document.querySelectorAll('[data-testid^="inspect-raw-"]')) {
+        const id = el.getAttribute("data-testid") ?? "";
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+      return [...counts.values()].filter((c) => c > 1).length;
+    });
+    expect(duplicateRawButtons).toBe(0);
+    if ((await page.getByTestId("composer-plan-bar").count()) > 0) {
+      const fillMetrics = await page.getByTestId("composer-plan-bar").evaluate((bar) => {
+        const fill = bar.querySelector(".awc-plan-progress-fill");
+        if (!fill) return null;
+        return {
+          display: getComputedStyle(fill).display,
+          width: fill.getBoundingClientRect().width,
+        };
+      });
+      expect(fillMetrics?.display).toBe("block");
+      expect(fillMetrics?.width ?? 0).toBeGreaterThan(0);
+    }
 
     // 验证多节点范围筛选器包含远程节点且切换范围正常
     await page.getByTestId("sidebar-node-scope-trigger").click();
@@ -1060,9 +1085,15 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       await page.getByTestId("harness-expand-codex").click();
     }
     await expect(page.getByTestId("harness-permission-section-codex")).toBeVisible();
+    await expect(page.getByTestId("harness-permission-option-codex-default")).toHaveCount(0);
+    await expect(page.getByTestId("harness-permission-section-codex")).not.toContainText("跟随驱动默认");
+    await expect(page.getByTestId("harness-permission-option-codex-workspace-write")).toHaveAttribute(
+      "data-active",
+      "true",
+    );
     await page.getByTestId("harness-permission-option-codex-read-only").click();
     await page.getByTestId("harness-save-program-codex").click();
-    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("只读探索");
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("read-only");
 
     await page.getByTestId("harness-expand-pi").click();
     await expect(page.getByTestId("harness-permission-section-pi")).toHaveCount(0);
@@ -1119,7 +1150,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     // 验证新建会话弹窗切换驱动时准确回填各驱动独立配置/原生默认权限模式
     await page.getByTestId("sidebar-header-new-session").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
-    await expect(page.getByTestId("new-session-permission-trigger")).toContainText("只读探索");
+    await expect(page.getByTestId("new-session-permission-trigger")).toContainText("read-only");
     await page.getByTestId("new-session-harness-agy").click();
     await expect(page.getByTestId("new-session-permission-trigger")).toContainText("受控审批");
     await page.getByTestId("new-session-harness-pi").click();
@@ -1188,7 +1219,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     guards.assertZeroErrors();
   });
 
-  test("Scenario 7: 多节点异构能力切换、纯远程零历史会话与禁用驱动过滤/拦截回归", async ({
+  test("Scenario 7: 多节点异构能力切换、远程零历史会话与禁用驱动过滤/拦截回归", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -1252,15 +1283,17 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       "remote-read-only",
     );
 
-    // 7.2 纯远程模式（remote_only）且远程节点零历史会话时：左栏常驻展示在线空节点，点击可新建且不残留本机路径
+    // 7.2 多节点环境下远程节点零历史会话时：左栏常驻展示在线空节点，点击可新建且不残留本机路径
     await page.evaluate(() => window.localStorage.removeItem("auriga.desktop.nodeRecentWorkspaces.v1"));
-    await page.goto("/?mode=remote_only&multinode=1&remoteEmptySessions=1");
+    await page.goto("/?multinode=1&remoteEmptySessions=1");
     await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+    await expect(page.getByTestId("startup-mode-dialog")).toHaveCount(0);
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
     await expect(page.getByTestId("sidebar-node-empty-remote-gpu-1")).toBeVisible();
     await page.getByTestId("sidebar-filter-archived").click();
-    await expect(page.getByTestId("sidebar-empty-filtered")).toBeVisible();
+    await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toHaveCount(0);
     await page.getByTestId("sidebar-filter-all").click();
+    await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
     await page.getByTestId("sidebar-node-new-remote-gpu-1").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
     await expect(page.getByTestId("new-session-dir-input")).toHaveValue("");
@@ -1269,11 +1302,11 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("new-session-model-trigger")).toBeVisible();
     await expect(page.getByTestId("new-session-permission-trigger")).toBeVisible();
     await page.getByTestId("new-session-dir-input").fill("/srv/remote-zero");
-    await page.getByTestId("new-session-title-input").fill("Remote Only Zero History");
+    await page.getByTestId("new-session-title-input").fill("Remote Zero History");
     await page.getByTestId("new-session-submit").click();
     await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
-    await expect(page.getByTestId("conv-session-title")).toContainText("Remote Only Zero History");
+    await expect(page.getByTestId("conv-session-title")).toContainText("Remote Zero History");
 
     // 7.3 在设置中心禁用 codex 后自动顺延；禁用全部驱动后拦截提交并引导前往设置
     await page.goto("/");
@@ -1416,8 +1449,8 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
 
-    // 8.4 验证纯远程模式（remote_only）下权限裁剪继续严格生效
-    await page.goto("/?mode=remote_only&scope=remote_client&multinode=1");
+    // 8.4 验证 remote_client 权限裁剪继续严格生效
+    await page.goto("/?scope=remote_client&multinode=1");
     await page.keyboard.press(modComma);
     await expect(page.getByTestId("settings-modal")).toBeVisible();
     await expect(page.getByTestId("settings-nav-harnesses")).toHaveCount(0);
@@ -1504,20 +1537,13 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await installMockBlobRoutes(page);
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // 10.1 在线 0 会话远程节点常驻展示与节点行新建预选 + 图标语义对齐
+    // 10.1 在线 0 会话远程节点常驻展示与节点行新建预选 + 顶栏精简移除重复漏斗按钮（#401）
     await page.goto("/?multinode=1&remoteEmptySessions=1");
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
     await expect(page.getByTestId("sidebar-node-empty-remote-gpu-1")).toContainText(
       "暂无会话，点击右上角在此节点新建",
     );
-    await expect(
-      page.getByTestId("sidebar-toggle-search").locator("svg"),
-    ).toHaveAttribute("data-icon", "filter");
-    await page.getByTestId("sidebar-toggle-search").click();
-    await expect(
-      page.getByTestId("sidebar-search-wrap").locator("svg").first(),
-    ).toHaveAttribute("data-icon", "search");
-    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("sidebar-toggle-search")).toHaveCount(0);
 
     await page.getByTestId("sidebar-node-new-remote-gpu-1").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
@@ -1550,18 +1576,33 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("new-session-dir-input")).toHaveValue("/srv/remote-recent");
     await page.getByTestId("new-session-cancel").click();
 
-    // 10.3 底栏节点驱动摘要按当前目标节点诚实展示：已知显示 N 驱动，未知绝不借用本机驱动数
+    // 10.3 #398 底栏移除常驻摘要，全在线且驱动配置未异常时保持留白（配置拉取失败亦不误报），全禁驱动时按需告警
     await page.goto("/?multinode=1");
-    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("3 驱动");
+    await expect(page.getByTestId("sidebar-footer-node")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-footer-alert")).toHaveCount(0);
     await page.getByTestId("sidebar-session-select-sess-gpu-1").click();
-    await expect(page.getByTestId("sidebar-footer-node")).toHaveText("GPU 算力节点");
-    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("2 驱动");
+    await expect(page.getByTestId("sidebar-footer-alert")).toHaveCount(0);
 
     await page.goto("/?multinode=1&remoteHarnessListFail=1");
-    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("3 驱动");
+    await expect(page.getByTestId("sidebar-footer-alert")).toHaveCount(0);
     await page.getByTestId("sidebar-session-select-sess-gpu-1").click();
-    await expect(page.getByTestId("sidebar-footer-node")).toHaveText("GPU 算力节点");
-    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("在线 · 1 会话");
+    await expect(page.getByTestId("sidebar-footer-alert")).toHaveCount(0);
+
+    // 在设置中心禁用全部本机驱动后，底栏按需展示「未启用驱动」告警；重新启用后恢复留白
+    await page.getByTestId("sidebar-open-settings").click();
+    await page.getByTestId("settings-nav-harnesses").click();
+    await page.getByTestId("harness-toggle-codex").click();
+    await page.getByTestId("harness-toggle-pi").click();
+    await page.getByTestId("harness-toggle-agy").click();
+    await page.getByTestId("settings-close-btn").click();
+    await expect(page.getByTestId("sidebar-footer-alert")).toContainText("未启用驱动");
+
+    await page.getByTestId("sidebar-open-settings").click();
+    await page.getByTestId("settings-nav-harnesses").click();
+    await page.getByTestId("harness-toggle-codex").click();
+    await page.getByTestId("settings-close-btn").click();
+    await expect(page.getByTestId("sidebar-footer-alert")).toHaveCount(0);
 
     // 10.4 外部只读预览期间右键/三点菜单操作左栏常规会话仍可直接 Fork 并退出预览
     const firstDirToggle = page
@@ -1744,16 +1785,17 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       await page.getByTestId("harness-expand-codex").click();
     }
     await expect(page.getByTestId("harness-permission-section-codex")).toBeVisible();
+    await expect(page.getByTestId("harness-permission-option-codex-default")).toHaveCount(0);
     await page.getByTestId("harness-permission-option-codex-read-only").click();
     await page.getByTestId("harness-save-program-codex").click();
-    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("只读探索");
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("read-only");
     await page.getByTestId("settings-close-btn").click();
 
     // 2. #357 + #358 打开新建会话弹窗，验证 Codex 真实默认模型直接选中且权限自动回填 read-only
     await page.getByTestId("sidebar-header-new-session").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
     await expect(page.getByTestId("new-session-model-trigger")).toContainText("gpt-5-codex");
-    await expect(page.getByTestId("new-session-permission-trigger")).toContainText("只读探索");
+    await expect(page.getByTestId("new-session-permission-trigger")).toContainText("read-only");
 
     // 3. #359 填写不存在的 ~/ 路径提交失败后，弹窗保持打开并在弹窗内回显细化错误
     await page.getByTestId("new-session-title-input").fill("Issue 355 Integrated Flow");
@@ -1791,6 +1833,137 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     expect(lastCreatePayload?.workspacePath).toBe("D:/Workspace/Auriga");
     expect(lastCreatePayload?.model).toBeNull();
     expect(lastCreatePayload?.permissionMode).toBe("read-only");
+
+    await assertShellBoundsAndInvariants(page);
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-045：目录浏览弹窗本机与远程节点统一「新建文件夹」、非法/冲突/只读提示与嵌套 Esc 退栈", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?multinode=1");
+    await expect(page.getByTestId("sidebar-header-new-session")).toBeVisible();
+
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await page.getByTestId("new-session-title-input").fill("WKBN-045 New Folder Session");
+
+    // 1. 本机节点：打开目录浏览 -> 展开新建条 -> 验证非法名拦截与嵌套 Esc 仅收起新建条
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await page.getByTestId("dir-browser-home-btn").click();
+    await page.locator('[data-dir-name="projects"]').click();
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText("C:/Users/mock/projects");
+
+    await page.getByTestId("dir-browser-new-folder-btn").click();
+    await expect(page.getByTestId("dir-browser-create-bar")).toBeVisible();
+
+    // 非法名称预校验拦截，不发出 host_create_directory 命令
+    await page.getByTestId("dir-browser-create-input").fill("bad:name");
+    await page.getByTestId("dir-browser-create-submit").click();
+    await expect(page.getByTestId("dir-browser-create-error")).toContainText("非法字符");
+
+    await page.getByTestId("dir-browser-create-input").fill("CON");
+    await page.getByTestId("dir-browser-create-submit").click();
+    await expect(page.getByTestId("dir-browser-create-error")).toContainText("系统保留设备名");
+
+    const createCallsBeforeEsc = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return calls.filter((c) => c.action === "host_create_directory").length;
+    });
+    expect(createCallsBeforeEsc).toBe(0);
+
+    // 首按 Esc 仅收起内联新建条，目录弹窗与新建会话弹窗仍打开
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("dir-browser-create-bar")).toHaveCount(0);
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+
+    // 再按 Esc 关闭目录弹窗，保留 NewSessionModal 表单输入
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-title-input")).toHaveValue(
+      "WKBN-045 New Folder Session",
+    );
+
+    // 2. 重新打开本机目录浏览：合法新建 -> 列表即时出现 -> 重名提示 -> 直接选中回填
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await page.getByTestId("dir-browser-home-btn").click();
+    await page.locator('[data-dir-name="projects"]').click();
+    await page.getByTestId("dir-browser-new-folder-btn").click();
+    await page.getByTestId("dir-browser-create-input").fill("AlphaWorkspace");
+    await page.getByTestId("dir-browser-create-submit").click();
+
+    await expect(page.getByTestId("dir-browser-create-bar")).toHaveCount(0);
+    await expect(page.getByTestId("dir-browser-create-success")).toContainText("AlphaWorkspace");
+    await expect(page.locator('[data-dir-name="AlphaWorkspace"]')).toBeVisible();
+
+    // 再次尝试同目录新建重名目录 -> 展示服务端脱敏重名冲突提示
+    await page.getByTestId("dir-browser-new-folder-btn").click();
+    await page.getByTestId("dir-browser-create-input").fill("AlphaWorkspace");
+    await page.getByTestId("dir-browser-create-submit").click();
+    await expect(page.getByTestId("dir-browser-create-error")).toContainText("已存在同名");
+    await page.getByTestId("dir-browser-create-cancel").click();
+
+    // 使用列表行「选中」或刷新后再次新建的「直接选中」回填本机目录
+    await page.getByTestId("dir-browser-new-folder-btn").click();
+    await page.getByTestId("dir-browser-create-input").fill("PickedDirectApp");
+    await page.getByTestId("dir-browser-create-submit").click();
+    await expect(page.getByTestId("dir-browser-pick-created")).toBeVisible();
+    await page.getByTestId("dir-browser-pick-created").click();
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue(
+      "C:/Users/mock/projects/PickedDirectApp",
+    );
+
+    // 3. 切换远程节点 remote-gpu-1：验证只读目录 /srv/readonly 拒写提示，以及窄视口下新建并进入目录后选中
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.getByTestId("new-session-node-remote-gpu-1").click();
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await expect(page.getByTestId("dir-browser-node-badge")).toContainText("GPU 算力节点");
+
+    // 进入 /srv/readonly 测试无写权限错误回显
+    await page.getByTestId("dir-browser-root-0").click();
+    await page.locator('[data-dir-name="srv"]').click();
+    await page.locator('[data-dir-name="readonly"]').click();
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText("/srv/readonly");
+    await page.getByTestId("dir-browser-new-folder-btn").click();
+    await page.getByTestId("dir-browser-create-input").fill("blocked-dir");
+    await page.getByTestId("dir-browser-create-submit").click();
+    await expect(page.getByTestId("dir-browser-create-error")).toContainText("无写入权限");
+
+    // 回到 /home/remote-dev/projects 创建新目录 -> 点击「进入目录」 -> 点击「选择当前目录」回填并提交创建会话
+    await page.getByTestId("dir-browser-home-btn").click();
+    await page.locator('[data-dir-name="projects"]').click();
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText(
+      "/home/remote-dev/projects",
+    );
+    await assertShellBoundsAndInvariants(page);
+
+    await page.getByTestId("dir-browser-new-folder-btn").click();
+    await page.getByTestId("dir-browser-create-input").fill("RemoteNewService");
+    await page.getByTestId("dir-browser-create-submit").click();
+    await expect(page.getByTestId("dir-browser-enter-created")).toBeVisible();
+    await page.getByTestId("dir-browser-enter-created").click();
+    await expect(page.getByTestId("dir-browser-current-path")).toHaveText(
+      "/home/remote-dev/projects/RemoteNewService",
+    );
+    await page.getByTestId("dir-browser-confirm").click();
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue(
+      "/home/remote-dev/projects/RemoteNewService",
+    );
+
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    await expect(page.getByTestId("conv-session-title")).toContainText(
+      "WKBN-045 New Folder Session",
+    );
 
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();

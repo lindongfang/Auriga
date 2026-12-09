@@ -314,7 +314,7 @@ export function InspectorPreview() {
     typeof window !== "undefined"
       ? parseMockScopeFromSearch(window.location.search)
       : "local_owner";
-  const mock = createMockWorkbenchTransport(scope, { startupMode: "local_host" });
+  const mock = createMockWorkbenchTransport(scope);
   const rawTransport = mock.transport;
   const store = createWorkbenchStore();
   const [platform] = createSignal(detectBrowserDefaultPlatform());

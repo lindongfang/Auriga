@@ -92,6 +92,8 @@ export interface EscapeStackController {
   remove: (id: string) => void;
   /** 仅针对栈内活跃项执行一次剥离分发（不含输入框失焦兜底）。 */
   dispatch: () => EscapeDispatchResult;
+  /** 按 LIFO 顺序关闭指定层级的所有活跃条目，返回实际关闭数量（用于与顶栏模态面板互斥）。 */
+  dismissTier: (tier: EscapeTier) => number;
   /** 处理键盘事件：按四层优先级 + 同层 LIFO 剥离，栈空时仅令可编辑控件失焦。 */
   handleKeyDown: (event: EscapeKeyboardEventLike) => EscapeDispatchResult;
   /** 返回按剥离优先序排列的当前栈快照。 */
@@ -174,6 +176,22 @@ export function createEscapeStack(): EscapeStackController {
     return { handled: false, kind: "none" };
   };
 
+  const dismissTier = (tier: EscapeTier): number => {
+    let dismissed = 0;
+    const candidates = orderedEntries().filter((entry) => entry.tier === tier);
+    for (const candidate of candidates) {
+      const active = candidate.isActive ? candidate.isActive() : true;
+      if (!active) {
+        continue;
+      }
+      const outcome = candidate.onEscape();
+      if (outcome !== ESCAPE_PASS_THROUGH) {
+        dismissed += 1;
+      }
+    }
+    return dismissed;
+  };
+
   const handleKeyDown = (event: EscapeKeyboardEventLike): EscapeDispatchResult => {
     if (event.key !== "Escape" || event.isComposing) {
       return { handled: false, kind: "none" };
@@ -213,6 +231,7 @@ export function createEscapeStack(): EscapeStackController {
     push,
     remove,
     dispatch,
+    dismissTier,
     handleKeyDown,
     snapshot,
     clear,

@@ -167,7 +167,7 @@ export function LocalGatewaySection(props: LocalGatewaySectionProps) {
       <div class="aw-settings-row">
         <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
           <Icon name="radio" size={15} />
-          <strong>本机远程网关与 2A 设备账本</strong>
+          <strong class="aw-settings-card-title">本机远程网关与 2A 设备账本</strong>
           <span class="aw-settings-badge" data-tone={gatewayEnabled() ? "ok" : undefined}>
             {gatewayEnabled() ? `监听中 (${props.status?.listenAddr ?? ""})` : "已关闭"}
           </span>
@@ -212,7 +212,7 @@ export function LocalGatewaySection(props: LocalGatewaySectionProps) {
       {/* 网关热开启确认面板 */}
       <Show when={enableConfirmOpen()}>
         <div class="aw-settings-alert" data-tone="info" data-testid="gateway-enable-confirm">
-          <strong>确认热开启本机远程 TLS/WSS 网关</strong>
+          <strong class="aw-settings-card-title">确认热开启本机远程 TLS/WSS 网关</strong>
           <label style={{ display: "flex", "flex-direction": "column", gap: "4px" }}>
             <span>监听地址</span>
             <input
@@ -256,7 +256,7 @@ export function LocalGatewaySection(props: LocalGatewaySectionProps) {
         <div class="aw-settings-card-sub" data-testid="gateway-pairing-issue-box">
           <div class="aw-settings-row">
             <div>
-              <strong>单次短期配对码签发</strong>
+              <strong class="aw-settings-card-title">单次短期配对码签发</strong>
               <div class="aw-settings-desc">仅面向受信任客户端粘贴配对，原始认证令牌严禁暴露</div>
             </div>
             <button
@@ -306,7 +306,7 @@ export function LocalGatewaySection(props: LocalGatewaySectionProps) {
 
       {/* 待审 2A 配对请求 */}
       <div class="aw-settings-card-sub" data-testid="gateway-pending-requests">
-        <strong>待审 2A 配对请求（{props.pendingRequests.length}）</strong>
+        <strong class="aw-settings-card-title">待审 2A 配对请求（{props.pendingRequests.length}）</strong>
         <Show
           when={props.pendingRequests.length > 0}
           fallback={<div class="aw-settings-desc">暂无待审核配对请求</div>}
@@ -363,7 +363,7 @@ export function LocalGatewaySection(props: LocalGatewaySectionProps) {
                 data-tone={target().role === "notifier" ? "warn" : "info"}
                 data-testid="pairing-approve-dialog"
               >
-                <strong>2A 设备准入审批：{target().deviceId}</strong>
+                <strong class="aw-settings-card-title">2A 设备准入审批：{target().deviceId}</strong>
                 <div class="aw-settings-desc aw-mono-code">
                   核对设备公钥指纹：{formatSpkiGrouped(target().publicKeyFingerprint)}
                 </div>
@@ -443,7 +443,7 @@ export function LocalGatewaySection(props: LocalGatewaySectionProps) {
 
       {/* 已授权设备账本 */}
       <div class="aw-settings-card-sub" data-testid="gateway-devices-ledger">
-        <strong>已授权远程设备（{props.devices.length}）</strong>
+        <strong class="aw-settings-card-title">已授权远程设备（{props.devices.length}）</strong>
         <Show
           when={props.devices.length > 0}
           fallback={<div class="aw-settings-desc">暂无已配对远程设备</div>}
@@ -495,7 +495,7 @@ export function LocalGatewaySection(props: LocalGatewaySectionProps) {
                 data-tone="danger"
                 data-testid="device-revoke-confirm-dialog"
               >
-                <strong>{promptInfo().title}</strong>
+                <strong class="aw-settings-card-title">{promptInfo().title}</strong>
                 <div>{promptInfo().description}</div>
                 <div class="aw-settings-actions" style={{ "justify-content": "flex-end" }}>
                   <button

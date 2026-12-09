@@ -34,11 +34,11 @@ use auriga_contract::{
     WorkspaceReadFileParams,
 };
 use auriga_host::desktop::attached_pipe::{
-    AttachedClientConfig, AttachedOwnerClient, DesktopClientSlot, OptionalLocalClientSlot,
+    AttachedClientConfig, AttachedOwnerClient, DesktopClientSlot,
 };
 use auriga_host::desktop::blob_protocol::{MAIN_ORIGIN, handle_multinode_blob_request};
 use auriga_host::desktop::client_config::{
-    DesktopClientConfig, DesktopStartupMode, RemoteNodeConnectionStatus, RemoteNodeSnapshot,
+    DesktopClientConfig, RemoteNodeConnectionStatus, RemoteNodeSnapshot,
 };
 use auriga_host::desktop::remote_pool::{
     DesktopDeviceKeyPolicy, RemoteEventEmitter, RemoteNodePool, RemotePoolOptions,
@@ -584,7 +584,7 @@ async fn connect_ws_expect_scope(
 }
 
 async fn read_multinode_blob_chunked_utf8(
-    local_slot: &Arc<OptionalLocalClientSlot>,
+    local_slot: Option<&DesktopClientSlot>,
     pool: &Arc<RemoteNodePool>,
     node_id: &str,
     blob_id: &str,
@@ -695,14 +695,9 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     assert_eq!(boot.granted_scope, "local_owner");
     assert_eq!(boot.backing, "attached_owner_pipe");
 
-    let local_slot_inner = Arc::new(DesktopClientSlot::new(
-        attach_cfg.clone(),
-        Arc::clone(&local_client),
-        None,
-    ));
-    let local_slot = Arc::new(OptionalLocalClientSlot::with_slot(
+    let local_slot = Arc::new(DesktopClientSlot::new(
         attach_cfg,
-        local_slot_inner,
+        Arc::clone(&local_client),
         None,
     ));
 
@@ -713,9 +708,8 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     let pool = Arc::new(RemoteNodePool::new(
         &client_paths.data_dir,
         kp,
-        Arc::clone(&local_slot),
+        Some(Arc::clone(&local_slot)),
         Arc::clone(&emitter) as _,
-        DesktopStartupMode::LocalHost,
         &DesktopClientConfig::default(),
         &RemotePoolOptions::default(),
     ));
@@ -1412,12 +1406,17 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
         .expect("base_content_blob_id");
 
     // 故意使用素数步长 1031 字节在多字节 UTF-8 中文/Emoji 边界切分，验证 current 与 Git HEAD base 的 206 Range 拼接零乱码。
-    let decoded_large =
-        read_multinode_blob_chunked_utf8(&local_slot, &pool, &local_node_id, &local_blob_id, 1031)
-            .await;
+    let decoded_large = read_multinode_blob_chunked_utf8(
+        Some(local_slot.as_ref()),
+        &pool,
+        &local_node_id,
+        &local_blob_id,
+        1031,
+    )
+    .await;
     assert_eq!(decoded_large, large_text);
     let decoded_large_base = read_multinode_blob_chunked_utf8(
-        &local_slot,
+        Some(local_slot.as_ref()),
         &pool,
         &local_node_id,
         &local_base_blob_id,
@@ -1470,7 +1469,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
 
     // 路径穿越拦截。
     let bad_blob_status = handle_multinode_blob_request(
-        &local_slot,
+        Some(local_slot.as_ref()),
         &pool,
         true,
         MAIN_ORIGIN,
