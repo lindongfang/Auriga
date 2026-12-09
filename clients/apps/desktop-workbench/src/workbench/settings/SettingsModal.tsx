@@ -8,6 +8,8 @@
 import { For, Show, createEffect, createMemo } from "solid-js";
 import type {
   AccessScope,
+  HarnessCatalogEntry,
+  HarnessReloadEnvResult,
   HarnessRuntimeConfigItem,
   HostBackupCreatedResult,
   HostDoctorSummary,
@@ -26,7 +28,7 @@ import { useEscapeHandler } from "../layout/escape-context.js";
 import { AppearanceTab } from "./AppearanceTab.js";
 import { DiagnosticsTab } from "./DiagnosticsTab.js";
 import { EnvironmentsTab, type SettingsEnvironmentNode } from "./EnvironmentsTab.js";
-import { HarnessesTab } from "./HarnessesTab.js";
+import { HarnessesTab, type HarnessConfigUpdateInput } from "./HarnessesTab.js";
 import { PolicyTab } from "./PolicyTab.js";
 import { ShortcutsTab } from "./ShortcutsTab.js";
 import {
@@ -55,7 +57,13 @@ export interface SettingsModalProps {
   readonly pendingPairingRequests: readonly PendingPairingRequestSummary[];
   readonly pairedDevices: readonly PairedDeviceSummary[];
   readonly harnesses: readonly HarnessRuntimeConfigItem[];
+  readonly availableCatalog?: readonly HarnessCatalogEntry[] | undefined;
+  readonly activeHarnessNodeId?: string | undefined;
+  readonly onSelectHarnessNode?: ((nodeId: string) => void) | undefined;
   readonly harnessBusy: boolean;
+  readonly reloadEnvBusy?: boolean | undefined;
+  readonly reloadEnvResult?: HarnessReloadEnvResult | null | undefined;
+  readonly reloadEnvError?: string | null | undefined;
   readonly focusHarnessId?: string | null | undefined;
   readonly defaultWorktree: boolean;
   readonly theme: CanonicalThemeScheme;
@@ -84,12 +92,9 @@ export interface SettingsModalProps {
     grantedRole: RemotePeerRole,
   ) => Promise<void>;
   readonly onRevokeDevice: (deviceId: string) => Promise<void>;
-  readonly onUpdateHarnessConfig: (input: {
-    readonly harnessId: string;
-    readonly enabled: boolean;
-    readonly customProgram: string | null;
-    readonly defaultPermissionMode: string | null;
-  }) => Promise<void>;
+  readonly onUpdateHarnessConfig: (input: HarnessConfigUpdateInput) => Promise<void>;
+  readonly onRemoveHarnessConfig?: ((harnessId: string) => Promise<void>) | undefined;
+  readonly onReloadHarnessEnv?: (() => Promise<void>) | undefined;
   readonly onToggleDefaultWorktree: (next: boolean) => void;
   readonly onChangeTheme: (next: CanonicalThemeScheme) => void;
   readonly onChangeDensity: (next: ChatDisplayDensity) => void;
@@ -296,9 +301,19 @@ export function SettingsModal(props: SettingsModalProps) {
                 <Show when={effectiveTab() === "harnesses" && caps().canManageHarnesses}>
                   <HarnessesTab
                     harnesses={props.harnesses}
+                    availableCatalog={props.availableCatalog}
+                    grantedScope={props.grantedScope}
+                    nodes={props.nodes}
+                    activeHarnessNodeId={props.activeHarnessNodeId}
+                    onSelectHarnessNode={props.onSelectHarnessNode}
                     busy={props.harnessBusy}
+                    reloadEnvBusy={props.reloadEnvBusy}
+                    reloadEnvResult={props.reloadEnvResult}
+                    reloadEnvError={props.reloadEnvError}
                     focusHarnessId={props.focusHarnessId}
                     onUpdateHarnessConfig={props.onUpdateHarnessConfig}
+                    onRemoveHarnessConfig={props.onRemoveHarnessConfig}
+                    onReloadHarnessEnv={props.onReloadHarnessEnv}
                   />
                 </Show>
 

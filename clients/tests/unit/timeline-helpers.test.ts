@@ -530,4 +530,73 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
     expect(formatMessageTimestamp(-1)).toBeNull();
     expect(formatMessageTimestamp(Number.NaN)).toBeNull();
   });
+
+  it("Issue #427 (D10a): formatPermissionOption 默认中文兜底与 layoutApprovalOptions 按 kind 排位收纳", async () => {
+    const {
+      formatPermissionOption,
+      layoutApprovalOptions,
+      resolvePermissionOptionSortRank,
+    } = await import(
+      "../../apps/desktop-workbench/src/components/timeline/helpers.js"
+    );
+
+    expect(
+      formatPermissionOption({
+        optionId: "raw-allow",
+        optionIdRawJson: '"raw-allow"',
+        label: "  ",
+        kind: "allow_once",
+        rawJson: "{}",
+      }).label,
+    ).toBe("仅本次允许");
+    expect(
+      formatPermissionOption({
+        optionId: "raw-unknown",
+        optionIdRawJson: '"raw-unknown"',
+        label: null,
+        kind: "custom_kind",
+        rawJson: "{}",
+      }).label,
+    ).toBe("raw-unknown");
+
+    expect(resolvePermissionOptionSortRank("allow_once")).toBeLessThan(
+      resolvePermissionOptionSortRank("allow_always"),
+    );
+    expect(resolvePermissionOptionSortRank("allow_always")).toBeLessThan(
+      resolvePermissionOptionSortRank("future_kind"),
+    );
+    expect(resolvePermissionOptionSortRank("future_kind")).toBeLessThan(
+      resolvePermissionOptionSortRank("reject_once"),
+    );
+    expect(resolvePermissionOptionSortRank("reject_once")).toBeLessThan(
+      resolvePermissionOptionSortRank("reject_always"),
+    );
+
+    // 4 项乱序：全部平铺不收纳，按 kind 排位
+    const fourLayout = layoutApprovalOptions([
+      { optionId: "r2", optionIdRawJson: '"r2"', label: "永久拒绝", kind: "reject_always", rawJson: "{}" },
+      { optionId: "a2", optionIdRawJson: '"a2"', label: "始终允许", kind: "allow_always", rawJson: "{}" },
+      { optionId: "r1", optionIdRawJson: '"r1"', label: "本次拒绝", kind: "reject_once", rawJson: "{}" },
+      { optionId: "a1", optionIdRawJson: '"a1"', label: "仅本次允许", kind: "allow_once", rawJson: "{}" },
+    ]);
+    expect(fourLayout.overflowAllowAlways).toEqual([]);
+    expect(fourLayout.primaryBeforeMore.map((o) => o.optionId)).toEqual(["a1", "a2", "r1", "r2"]);
+
+    // 7 项乱序（含 3 个 allow_always 与 1 个未知 kind）：零丢弃且将多余 allow_always 收纳至展开菜单
+    const sevenLayout = layoutApprovalOptions([
+      { optionId: "r2", optionIdRawJson: '"r2"', label: "", kind: "reject_always", rawJson: "{}" },
+      { optionId: "aa1", optionIdRawJson: '"aa1"', label: "始终允许 1", kind: "allow_always", rawJson: "{}" },
+      { optionId: "unk", optionIdRawJson: '"unk"', label: "未知兜底", kind: "mystery", rawJson: "{}" },
+      { optionId: "aa2", optionIdRawJson: '"aa2"', label: "始终允许 2", kind: "allow_always", rawJson: "{}" },
+      { optionId: "r1", optionIdRawJson: '"r1"', label: "", kind: "reject_once", rawJson: "{}" },
+      { optionId: "aa3", optionIdRawJson: '"aa3"', label: "始终允许 3", kind: "allow_always", rawJson: "{}" },
+      { optionId: "a1", optionIdRawJson: '"a1"', label: "仅本次允许", kind: "allow_once", rawJson: "{}" },
+    ]);
+    expect(sevenLayout.ordered).toHaveLength(7);
+    expect(sevenLayout.primaryBeforeMore.map((o) => o.optionId)).toEqual(["a1"]);
+    expect(sevenLayout.overflowAllowAlways.map((o) => o.optionId)).toEqual(["aa1", "aa2", "aa3"]);
+    expect(sevenLayout.primaryAfterMore.map((o) => o.optionId)).toEqual(["unk", "r1", "r2"]);
+    expect(sevenLayout.primaryAfterMore.find((o) => o.optionId === "r1")?.label).toBe("本次拒绝");
+    expect(sevenLayout.primaryAfterMore.find((o) => o.optionId === "r2")?.label).toBe("永久拒绝");
+  });
 });

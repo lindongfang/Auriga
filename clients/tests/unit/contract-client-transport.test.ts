@@ -566,7 +566,7 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
     stopDigestWatch();
   });
 
-  it("支持 Harness 配置查询/更新、风控熔断重置指令与扩展 HostDoctorSummary 编解码 (PROT-021)", async () => {
+  it("支持 Harness 配置查询/更新与扩展 HostDoctorSummary 编解码 (PROT-021)", async () => {
     const mock = createMockChannel({
       preAuthorizedWelcome: async () => createWelcome(),
     });

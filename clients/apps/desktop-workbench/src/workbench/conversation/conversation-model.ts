@@ -430,3 +430,50 @@ export function resolveConversationStatusMeta(
       return { status, label: "已完成", pulse: false };
   }
 }
+
+/** 回合长时间无新输出的克制轻提示视图模型（D8）。 */
+export interface TurnIdleWarningView {
+  readonly idleSecs: number;
+  readonly triggeredAtMs: number;
+  readonly message: string;
+}
+
+/**
+ * 推导当前会话是否应显示 10 分钟静默无响应轻提示条：
+ * - 仅在未归档、运行中（`session.isRunning === true`）、携带 `session.idleWarning`、
+ *   且不存在待决审批或待决提问挂起时返回轻提示模型；
+ * - 收到新输出（store 清除 `idleWarning`）、待决门禁挂起或回合终结时自动消退为 `null`。
+ */
+export function deriveTurnIdleWarningView(
+  session: SessionSummary | null | undefined,
+  timeline: SessionTimelineState | null | undefined,
+  pendingGates?: SessionTreePendingGates | null | undefined,
+): TurnIdleWarningView | null {
+  if (!session || session.archived || session.isRunning !== true) {
+    return null;
+  }
+  const warning = session.idleWarning;
+  if (!warning) {
+    return null;
+  }
+  const gates =
+    pendingGates ?? (timeline ? collectSessionTreePendingGates(timeline) : null);
+  const hasPendingGate =
+    (session.pendingApprovals ?? 0) > 0 ||
+    (gates !== null &&
+      (gates.pendingApprovals.length > 0 || gates.pendingElicitations.length > 0));
+  if (hasPendingGate) {
+    return null;
+  }
+  const idleSecs = Math.max(0, Math.floor(warning.idleSecs));
+  const mins = Math.floor(idleSecs / 60);
+  const message =
+    mins >= 1
+      ? `已 ${mins} 分钟无新输出，若在执行长构建或深度思考可继续等待`
+      : "已长时间无新输出，若在执行长构建或深度思考可继续等待";
+  return {
+    idleSecs,
+    triggeredAtMs: warning.triggeredAtMs,
+    message,
+  };
+}

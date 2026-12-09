@@ -1,7 +1,7 @@
 export { EnvironmentsTab, type EnvironmentsTabProps, type SettingsEnvironmentNode } from "./EnvironmentsTab.js";
 export { PairingDrawer, type PairingDrawerProps } from "./PairingDrawer.js";
 export { LocalGatewaySection, type LocalGatewaySectionProps } from "./LocalGatewaySection.js";
-export { HarnessesTab, type HarnessesTabProps } from "./HarnessesTab.js";
+export { HarnessesTab, type HarnessConfigUpdateInput, type HarnessesTabProps } from "./HarnessesTab.js";
 export { PolicyTab, type PolicyTabProps } from "./PolicyTab.js";
 export { AppearanceTab, type AppearanceTabProps } from "./AppearanceTab.js";
 export { ShortcutsTab, type ShortcutsTabProps } from "./ShortcutsTab.js";

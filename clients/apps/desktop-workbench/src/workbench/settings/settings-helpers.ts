@@ -7,6 +7,8 @@
 import type {
   AccessScope,
   HarnessCapabilities,
+  HarnessIntegrationSource,
+  HarnessReloadEnvResult,
   HarnessRuntimeConfigItem,
   HostDoctorSummary,
   PairedDeviceSummary,
@@ -562,4 +564,151 @@ export function resolveHarnessesTabSubmittedPermissionMode(
     item.capabilities,
   );
   return check.ok ? check.defaultPermissionMode : null;
+}
+
+/** 环境变量重载入口权限与节点隔离裁决结果（D9：仅本机管理/所有者节点允许）。 */
+export interface HarnessEnvReloadPolicy {
+  readonly allowed: boolean;
+  readonly reason: string | null;
+}
+
+/**
+ * 判定当前设置页目标节点是否允许触发 `harness_reload_env`：
+ * 仅当具备本机管理权限（`local_owner` / `local_admin`）且当前查看本机节点时放行；
+ * 远程节点或非本机管理权限下隐藏/禁用按钮并给出简洁中文说明。
+ */
+export function resolveHarnessEnvReloadPolicy(input: {
+  readonly grantedScope: AccessScope;
+  readonly targetNodeKind: "local" | "remote";
+}): HarnessEnvReloadPolicy {
+  const isLocalAdmin =
+    input.grantedScope === "local_owner" || input.grantedScope === "local_admin";
+  if (isLocalAdmin && input.targetNodeKind === "local") {
+    return { allowed: true, reason: null };
+  }
+  return {
+    allowed: false,
+    reason: "仅支持在本机节点重载环境",
+  };
+}
+
+export type DeclarativeHarnessIdValidation =
+  | { readonly ok: true; readonly harnessId: string }
+  | { readonly ok: false; readonly message: string };
+
+const DECLARATIVE_HARNESS_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+/**
+ * 校验声明式按需集成自定义驱动标识：
+ * 仅允许小写字母、数字、连字符或下划线（1–32 字符，防路径/Shell 注入）且不得与既有已集成 ID 冲突。
+ */
+export function validateDeclarativeHarnessId(
+  rawId: string,
+  existingIds: readonly string[],
+): DeclarativeHarnessIdValidation {
+  const trimmed = rawId.trim();
+  if (!trimmed) {
+    return { ok: false, message: "请输入驱动标识（仅支持小写字母、数字、- 与 _）" };
+  }
+  if (!DECLARATIVE_HARNESS_ID_RE.test(trimmed)) {
+    return {
+      ok: false,
+      message: "驱动标识格式不合法：须以小写字母或数字开头，仅含小写字母、数字、-、_，长度不超过 32",
+    };
+  }
+  if (existingIds.some((id) => id.trim().toLowerCase() === trimmed)) {
+    return {
+      ok: false,
+      message: `驱动标识「${trimmed}」已存在于当前集成清单中`,
+    };
+  }
+  return { ok: true, harnessId: trimmed };
+}
+
+export type CustomArgsParseResult =
+  | { readonly ok: true; readonly args: readonly string[] }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * 解析并校验自定义启动参数输入文本（支持空格分隔与成对双引号/单引号片段，拒绝控制字符与未闭合引号）。
+ */
+export function parseCustomArgsInput(raw: string): CustomArgsParseResult {
+  if (/[\0\r\n]/.test(raw)) {
+    return { ok: false, message: "启动参数不得包含控制字符或换行符" };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, args: [] };
+  }
+  const args: string[] = [];
+  let current = "";
+  let inToken = false;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i] ?? "";
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        args.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  if (quote !== null) {
+    return { ok: false, message: "启动参数存在未闭合的引号，请补全后再保存" };
+  }
+  if (inToken) {
+    args.push(current);
+  }
+  return { ok: true, args };
+}
+
+export interface HarnessConfigUpdateInput {
+  readonly harnessId: string;
+  readonly enabled: boolean;
+  readonly customProgram: string | null;
+  readonly defaultPermissionMode: string | null;
+  readonly displayName?: string | null | undefined;
+  readonly customArgs?: readonly string[] | null | undefined;
+  readonly source?: HarnessIntegrationSource | null | undefined;
+}
+
+/**
+ * 构造切换驱动「启用/停用」开关时的 `harness_config_update` 请求载荷：
+ * 严格仅提交该驱动已落盘的 `customProgram` 与已保存默认权限模式，绝不顺带提交页面未保存草稿。
+ */
+export function buildHarnessToggleUpdatePayload(
+  item: HarnessRuntimeConfigItem,
+): HarnessConfigUpdateInput {
+  return {
+    harnessId: item.harnessId,
+    enabled: !item.enabled,
+    customProgram: item.customProgram ?? null,
+    defaultPermissionMode: resolveHarnessesTabSubmittedPermissionMode(item, false, null),
+  };
+}
+
+/** 将 `harness_reload_env` 结果格式化为极简脱敏中文反馈（零环境变量原文与内部符号）。 */
+export function formatHarnessReloadSummary(result: HarnessReloadEnvResult): string {
+  const reloadedCount = result.reloadedHarnessIds.length;
+  if (reloadedCount === 0) {
+    return `环境已重载（修订 #${result.envRevision}，已检索 ${result.pathEntriesCount} 项系统路径，当前无需重启驱动）`;
+  }
+  return `环境已重载（修订 #${result.envRevision}，已检索 ${result.pathEntriesCount} 项系统路径，已平滑刷新 ${reloadedCount} 个驱动）`;
 }

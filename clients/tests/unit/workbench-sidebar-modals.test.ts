@@ -44,6 +44,7 @@ import {
   resolveNodeHarnessOptions,
   resolvePreferredNewSessionNodeId,
   resolveSubmittedSessionModel,
+  resolveSubmittedSessionPermissionMode,
   resolveWorkspacePathOnNodeSwitch,
   suggestForkBranchName,
   validateForkBranchName,
@@ -503,10 +504,11 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
     expect(allOffRes.options).toEqual([]);
     expect(allOffRes.defaultHarnessId).toBeNull();
 
-    // 3. 无节点权威配置时，仅从同节点已有会话回退能力，绝不跨节点借用 local-1
+    // 3. 无节点权威配置时返回空列表与空态标记（严禁静态回退 codex/agy/pi），且绝不跨节点借用其他节点配置
     const fallbackRemote = resolveNodeHarnessOptions("remote-1", remoteNodeEntry, undefined);
-    expect(fallbackRemote.allDisabled).toBe(false);
-    expect(fallbackRemote.options.map((o) => o.harnessId)).toEqual(["codex", "agy", "pi"]);
+    expect(fallbackRemote.allDisabled).toBe(true);
+    expect(fallbackRemote.options).toEqual([]);
+    expect(fallbackRemote.defaultHarnessId).toBeNull();
     expect(
       resolveCapabilitiesForNodeHarness("remote-1", "codex", remoteNodeEntry, undefined)?.models,
     ).toEqual(["gpu-codex-v2"]);
@@ -868,5 +870,92 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
     );
     expect(externalSessionsSrc).not.toContain("单驱动查询");
     expect(externalSessionsSrc).not.toContain("dir-load-external-");
+  });
+
+  test("Issue #427 (D1/D2/D3): 空模型隐藏兜底、permissionMode touched 透传以及声明式 displayName 透传", () => {
+    const caps = {
+      ...makeCaps(false),
+      models: [],
+      defaultModel: null,
+      permissionModes: [
+        { id: "read-only", label: "只读", description: null, dangerous: false },
+        { id: "workspace-write", label: "工作区写入", description: null, dangerous: false },
+        { id: "danger-full-access", label: "完全访问", description: null, dangerous: true },
+      ],
+      defaultPermissionMode: "workspace-write",
+    };
+
+    expect(resolveInitialSessionModel(caps)).toBeNull();
+    expect(
+      resolveSubmittedSessionModel({
+        availableModels: [],
+        defaultModel: null,
+        selectedModel: "gpt-5-codex",
+        userModifiedModel: true,
+      }),
+    ).toBeNull();
+
+    // 1. 未修改且等于原生默认 -> null
+    expect(
+      resolveSubmittedSessionPermissionMode({
+        availablePermissionModes: caps.permissionModes,
+        driverDefaultPermissionMode: "workspace-write",
+        configuredDefaultPermissionMode: null,
+        selectedPermissionMode: "workspace-write",
+        userModifiedPermissionMode: false,
+      }),
+    ).toBeNull();
+
+    // 2. 用户改选非默认模式 -> 透传；再切回原生默认 -> 重新透传 null
+    expect(
+      resolveSubmittedSessionPermissionMode({
+        availablePermissionModes: caps.permissionModes,
+        driverDefaultPermissionMode: "workspace-write",
+        configuredDefaultPermissionMode: null,
+        selectedPermissionMode: "read-only",
+        userModifiedPermissionMode: true,
+      }),
+    ).toBe("read-only");
+    expect(
+      resolveSubmittedSessionPermissionMode({
+        availablePermissionModes: caps.permissionModes,
+        driverDefaultPermissionMode: "workspace-write",
+        configuredDefaultPermissionMode: null,
+        selectedPermissionMode: "workspace-write",
+        userModifiedPermissionMode: true,
+      }),
+    ).toBeNull();
+
+    // 3. 用户在设置页持久化了不同于原生默认的覆写时，未手动修改沿用覆写值
+    expect(
+      resolveSubmittedSessionPermissionMode({
+        availablePermissionModes: caps.permissionModes,
+        driverDefaultPermissionMode: "workspace-write",
+        configuredDefaultPermissionMode: "read-only",
+        selectedPermissionMode: "read-only",
+        userModifiedPermissionMode: false,
+      }),
+    ).toBe("read-only");
+
+    // 4. 声明式驱动保留 displayName 透传
+    const customResolved = resolveNodeHarnessOptions(
+      "local-1",
+      null,
+      {
+        "local-1": [
+          {
+            harnessId: "my-acp",
+            enabled: true,
+            customProgram: "/usr/local/bin/my-acp",
+            detectedProgram: null,
+            defaultPermissionMode: null,
+            displayName: "My Custom Agent",
+            capabilities: caps,
+          },
+        ],
+      },
+      null,
+    );
+    expect(customResolved.options[0]?.displayName).toBe("My Custom Agent");
   });
 });

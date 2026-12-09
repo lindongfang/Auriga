@@ -7,7 +7,7 @@
  * - 提交裁决期间立即锁定全部按钮防重，终态（`approved` / `cancelled`）即刻冻结。
  */
 
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import {
   parseStructuredDiff,
   type ApprovalCardPayload,
@@ -20,8 +20,9 @@ import { DiffView } from "./DiffView.js";
 import {
   createApprovalSubmitGuard,
   formatPermissionOption,
+  layoutApprovalOptions,
   resolvePermissionOptionHint,
-  resolvePermissionOptionTone,
+  type LaidOutPermissionOption,
 } from "./helpers.js";
 
 export type ApprovalPayloadMode = "command" | "patch";
@@ -91,7 +92,7 @@ export function resolveApprovalPayloadView(
   };
 }
 
-/** 解析已裁决审批卡的面向用户可读选项标签（缺失时回退 optionId）。 */
+/** 解析已裁决审批卡的面向用户可读选项标签（缺失时按 `kind` 兜底中文文案或 `optionId`）。 */
 export function resolveApprovalSelectedLabel(
   approval: ApprovalCardPayload,
 ): string {
@@ -100,8 +101,8 @@ export function resolveApprovalSelectedLabel(
     return "已确认";
   }
   const matched = approval.options.find((opt) => opt.optionId === targetId);
-  if (matched?.label && matched.label.trim().length > 0) {
-    return matched.label.trim();
+  if (matched) {
+    return formatPermissionOption(matched).label;
   }
   return targetId;
 }
@@ -123,21 +124,29 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const [submitting, setSubmitting] = createSignal(false);
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [patchExpanded, setPatchExpanded] = createSignal(true);
+  const [moreAllowOpen, setMoreAllowOpen] = createSignal(false);
   const submitGuard = createApprovalSubmitGuard();
 
   const isPending = () => props.approval.status === "pending";
   const isDisabled = () =>
     !isPending() || submitting() || !props.canInteract || !props.onDecide;
 
-  const formattedOptions = () => props.approval.options.map(formatPermissionOption);
+  const optionLayout = createMemo(() => layoutApprovalOptions(props.approval.options));
   const payloadView = createMemo(() =>
     resolveApprovalPayloadView(props.approval, props.itemText, props.fileDiff),
   );
+
+  createEffect(() => {
+    if (!isPending() || optionLayout().overflowAllowAlways.length === 0) {
+      setMoreAllowOpen(false);
+    }
+  });
 
   const submitDecision = async (decision: PermissionDecisionInput) => {
     if (isDisabled() || !props.onDecide || !submitGuard.tryBegin()) {
       return;
     }
+    setMoreAllowOpen(false);
     setSubmitting(true);
     setErrorMsg(null);
     try {
@@ -148,6 +157,35 @@ export function ApprovalCard(props: ApprovalCardProps) {
       submitGuard.finish();
       setSubmitting(false);
     }
+  };
+
+  const renderOptionButton = (opt: LaidOutPermissionOption, isMenuItem = false) => {
+    const hint = resolvePermissionOptionHint(opt.kind);
+    const titleText = hint && hint !== opt.label ? `${opt.label} — ${hint}` : opt.label;
+    return (
+      <button
+        type="button"
+        role={isMenuItem ? "menuitem" : undefined}
+        class={
+          isMenuItem
+            ? `desktop-button tl-approval-btn tl-approval-btn-${opt.tone} tl-approval-more-item`
+            : `desktop-button tl-approval-btn tl-approval-btn-${opt.tone}`
+        }
+        data-testid={`approval-option-${props.approval.approvalId}-${opt.optionId}`}
+        data-option-kind={opt.kind ?? ""}
+        data-approval-tone={opt.tone}
+        title={titleText}
+        disabled={isDisabled()}
+        onClick={() =>
+          void submitDecision({
+            outcome: "selected",
+            optionId: opt.optionId,
+          })
+        }
+      >
+        <span class="tl-approval-btn-label">{opt.label}</span>
+      </button>
+    );
   };
 
   return (
@@ -279,32 +317,37 @@ export function ApprovalCard(props: ApprovalCardProps) {
         <div
           class="tl-approval-options"
           data-testid={`approval-options-${props.approval.approvalId}`}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && moreAllowOpen()) {
+              e.stopPropagation();
+              setMoreAllowOpen(false);
+            }
+          }}
         >
-          <For each={formattedOptions()}>
-            {(opt) => {
-              const tone = resolvePermissionOptionTone(opt.kind);
-              const hint = resolvePermissionOptionHint(opt.kind);
-              return (
-                <button
-                  type="button"
-                  class={`desktop-button tl-approval-btn tl-approval-btn-${tone}`}
-                  data-testid={`approval-option-${props.approval.approvalId}-${opt.optionId}`}
-                  data-option-kind={opt.kind ?? ""}
-                  data-approval-tone={tone}
-                  title={hint ?? opt.label}
-                  disabled={isDisabled()}
-                  onClick={() =>
-                    void submitDecision({
-                      outcome: "selected",
-                      optionId: opt.optionId,
-                    })
-                  }
-                >
-                  <span>{opt.label}</span>
-                </button>
-              );
-            }}
+          <For each={optionLayout().primaryBeforeMore}>
+            {(opt) => renderOptionButton(opt)}
           </For>
+
+          <Show when={optionLayout().overflowAllowAlways.length > 0}>
+            <button
+              type="button"
+              class="desktop-button tl-approval-btn tl-approval-btn-allow_always tl-approval-more-trigger"
+              data-testid={`approval-more-allow-${props.approval.approvalId}`}
+              aria-expanded={moreAllowOpen()}
+              aria-haspopup="menu"
+              disabled={isDisabled()}
+              onClick={() => setMoreAllowOpen((v) => !v)}
+            >
+              <span class="tl-approval-btn-label">
+                更多允许 ({optionLayout().overflowAllowAlways.length}) {moreAllowOpen() ? "▴" : "▾"}
+              </span>
+            </button>
+          </Show>
+
+          <For each={optionLayout().primaryAfterMore}>
+            {(opt) => renderOptionButton(opt)}
+          </For>
+
           <button
             type="button"
             class="desktop-button desktop-button-danger tl-approval-btn tl-approval-btn-cancel"
@@ -317,6 +360,25 @@ export function ApprovalCard(props: ApprovalCardProps) {
             取消本轮
           </button>
         </div>
+
+        <Show when={moreAllowOpen() && optionLayout().overflowAllowAlways.length > 0}>
+          <div
+            class="tl-approval-more-menu"
+            role="menu"
+            aria-label="更多永久允许选项"
+            data-testid={`approval-more-allow-menu-${props.approval.approvalId}`}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                setMoreAllowOpen(false);
+              }
+            }}
+          >
+            <For each={optionLayout().overflowAllowAlways}>
+              {(opt) => renderOptionButton(opt, true)}
+            </For>
+          </div>
+        </Show>
       </Show>
 
       <Show when={errorMsg()}>

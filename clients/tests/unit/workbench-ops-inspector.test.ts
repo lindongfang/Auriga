@@ -74,6 +74,53 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     const summary = summarizeTimelineItemInspector(item);
     expect(summary.key).toBe("item-xss");
     expect(summary.fieldCount).toBe(7);
+
+    // 补齐全部结构化扩展字段序列化与计数
+    const richItem: ProjectedTimelineItem = {
+      ...item,
+      itemKey: "item-rich",
+      kind: "file_diff",
+      promptStatus: "committed",
+      fileDiff: {
+        title: "修改文件",
+        summary: "1 file changed",
+        files: [{ path: "src/app.ts", changeKind: "modified", diffText: "@@ -1 +1 @@\n-a\n+b" }],
+      },
+      turnUsage: {
+        inputTokens: 120,
+        outputTokens: 45,
+        totalTokens: 165,
+        cachedInputTokens: 32,
+        reasoningOutputTokens: 10,
+      },
+      planChecklist: {
+        title: "任务列表",
+        items: [{ id: "1", text: "完成修复", status: "completed" }],
+      },
+      elicitationCard: {
+        elicitationId: "el-1",
+        prompt: "请选择环境",
+        status: "pending",
+        mode: "single_select",
+        options: [{ id: "dev", label: "开发", description: null }],
+        selectedIds: [],
+        freeText: null,
+        submittedAtMs: null,
+      },
+      compactedAtMs: 1_765_000_000_000,
+      createdAtMs: 1_765_000_000_100,
+      payloadRawBytes: 512,
+    };
+    const richParsed = JSON.parse(formatTimelineItemRawJson(richItem)) as Record<string, unknown>;
+    expect(richParsed.promptStatus).toBe("committed");
+    expect((richParsed.fileDiff as Record<string, unknown>).title).toBe("修改文件");
+    expect((richParsed.turnUsage as Record<string, unknown>).totalTokens).toBe(165);
+    expect((richParsed.planChecklist as Record<string, unknown>).title).toBe("任务列表");
+    expect((richParsed.elicitationCard as Record<string, unknown>).elicitationId).toBe("el-1");
+    expect(richParsed.compactedAtMs).toBe(1_765_000_000_000);
+    expect(richParsed.createdAtMs).toBe(1_765_000_000_100);
+    expect(richParsed.payloadRawBytes).toBe(512);
+    expect(summarizeTimelineItemInspector(richItem).fieldCount).toBe(15);
   });
 
   it("Issue #402: ops-helpers 已彻底清理冗余工作区预设导出", () => {

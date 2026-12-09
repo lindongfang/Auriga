@@ -2830,6 +2830,36 @@
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.tl-approval-btn-label {
+  display: inline-block;
+  min-width: 0;
+  max-width: min(240px, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tl-approval-more-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--amber-border);
+  background: var(--bg-elevated);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.desktop-button.tl-approval-more-item {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
 }
 
 .desktop-button.tl-approval-btn-allow_once {
@@ -3233,4 +3263,48 @@
   .tl-context-menu-item:hover {
     background: var(--bg-surface-hover);
   }
+}
+
+/* --------------------------------------------------------------------------
+   D8 回合 10 分钟静默无响应克制轻提示条（跨切会话/重连保活）
+   -------------------------------------------------------------------------- */
+.conv-idle-warning-bar {
+  width: min(100%, var(--aw-reading-max-width, 780px));
+  margin: 8px auto 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-control, 8px);
+  border: 1px solid var(--amber-border);
+  background: var(--bg-surface-subtle);
+  color: var(--text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  min-width: 0;
+}
+
+.conv-idle-warning-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.conv-idle-warning-icon {
+  color: var(--amber);
+  flex-shrink: 0;
+}
+
+.conv-idle-warning-text {
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.conv-idle-warning-cancel {
+  flex-shrink: 0;
 }

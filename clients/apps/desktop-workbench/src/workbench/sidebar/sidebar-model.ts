@@ -23,9 +23,6 @@ import {
 /** 单目录默认展示的最多活跃/历史会话数。 */
 export const DEFAULT_MAX_SESSIONS_PER_DIR = 3;
 
-/** 外部原生会话查询候选驱动固定顺序。 */
-export const EXTERNAL_QUERY_HARNESS_IDS = ["codex", "agy", "pi"] as const;
-
 /** 规范化显示驱动名称。 */
 export function formatCanonicalHarnessName(harnessId: string): string {
   switch (harnessId.trim().toLowerCase()) {

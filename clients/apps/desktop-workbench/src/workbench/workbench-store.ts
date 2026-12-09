@@ -913,13 +913,40 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
   };
 
   const setSessions = (summaries: readonly SessionSummary[], targetNodeId?: string) => {
+    const normalized = summaries.map((s) => ({
+      ...s,
+      idleWarning: s.idleWarning ?? null,
+    }));
     const nid = targetNodeId ?? (state.activeNodeId || state.nodeId);
     if (nid && state.nodesById[nid]) {
-      setState("nodesById", nid, "sessions", [...summaries]);
+      setState("nodesById", nid, "sessions", normalized);
     }
+    const visible = filterVisibleSessions(normalized, state.includeArchived);
     if (!nid || nid === state.activeNodeId || nid === state.nodeId) {
-      const visible = filterVisibleSessions(summaries, state.includeArchived);
-      setState("sessions", reconcile(visible, { key: "sessionId" }));
+      setState(
+        "sessions",
+        reconcile(
+          visible.map((s) => ({ ...s })),
+          { key: "sessionId" },
+        ),
+      );
+    }
+  };
+
+  const clearSessionIdleWarning = (nodeId: string, sessionId: string) => {
+    if (nodeId && state.nodesById[nodeId]) {
+      const idx = state.nodesById[nodeId].sessions.findIndex(
+        (s) => s.sessionId === sessionId,
+      );
+      if (idx !== -1 && state.nodesById[nodeId].sessions[idx]?.idleWarning != null) {
+        setState("nodesById", nodeId, "sessions", idx, "idleWarning", null);
+      }
+    }
+    if (!nodeId || state.activeNodeId === nodeId || state.nodeId === nodeId) {
+      const rootIdx = state.sessions.findIndex((s) => s.sessionId === sessionId);
+      if (rootIdx !== -1 && state.sessions[rootIdx]?.idleWarning != null) {
+        setState("sessions", rootIdx, "idleWarning", null);
+      }
     }
   };
 
@@ -1162,6 +1189,12 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
       return;
     }
 
+    const prevLastEventSeq = Number.isFinite(current.lastEventSeq) ? current.lastEventSeq : 0;
+    const shouldClearIdleWarning =
+      frame.stamp.eventSeq > prevLastEventSeq &&
+      frame.delta.kind !== "approval_card" &&
+      frame.delta.kind !== "elicitation_card";
+
     const subId = frame.delta.subagentSessionId ?? null;
     if (subId === null) {
       const existingIdx = current.mainItems.findIndex(
@@ -1222,6 +1255,9 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
             }
           }),
         );
+        if (shouldClearIdleWarning) {
+          clearSessionIdleWarning(nodeId, frame.streamId);
+        }
         return;
       }
 
@@ -1234,22 +1270,31 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
         "mainItems",
         reconcile(next.mainItems.map((it) => ({ ...it })), { key: "itemKey" }),
       );
+      if (shouldClearIdleWarning && next.lastEventSeq > prevLastEventSeq) {
+        clearSessionIdleWarning(nodeId, frame.streamId);
+      }
       return;
     }
 
+    let advancedSubSeq = false;
     setState(
       "timelinesByKey",
       key,
       produce((draft) => {
+        const beforeSeq = draft.lastEventSeq;
         const next = applyStreamDelta(draft, frame);
         draft.generation = next.generation;
         draft.lastEventSeq = next.lastEventSeq;
+        advancedSubSeq = next.lastEventSeq > beforeSeq;
         const subState = next.subagentTimelines[subId];
         if (subState) {
           draft.subagentTimelines[subId] = subState;
         }
       }),
     );
+    if (shouldClearIdleWarning && advancedSubSeq) {
+      clearSessionIdleWarning(nodeId, frame.streamId);
+    }
   };
 
   const resetGeneration = (

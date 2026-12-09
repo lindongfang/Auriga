@@ -10,6 +10,7 @@ import type {
   ExternalNativeSessionSummary,
   ExternalSessionsListResult,
   HarnessCapabilities,
+  HarnessRuntimeConfigItem,
   SessionSummary,
   TimelineGenerationToken,
 } from "@auriga/contract-client";
@@ -120,6 +121,9 @@ export function SidebarPreviewApp() {
   const [adoptInputText, setAdoptInputText] = createSignal("");
   const [adoptedNativeIds, setAdoptedNativeIds] = createSignal<Set<string>>(new Set());
   const [probingNodeIds, setProbingNodeIds] = createSignal<Set<string>>(new Set());
+  const [harnessConfigsByNode, setHarnessConfigsByNode] = createSignal<
+    Record<string, readonly HarnessRuntimeConfigItem[]>
+  >({});
   const [settingsOpenCount, setSettingsOpenCount] = createSignal(0);
   const [envSettingsNodeId, setEnvSettingsNodeId] = createSignal<string | null>(null);
   const [actionMessage, setActionMessage] = createSignal<string | null>(null);
@@ -284,6 +288,15 @@ export function SidebarPreviewApp() {
 
     unsubSessionsWatch = mock.transport.subscribeWatch("sessions_summary", (update) => {
       store.setSessions(update.state, localNodeId);
+    });
+    const harnessCfgRes = await mock.transport.sendCommand(
+      nextReqId(),
+      "harness_config_list",
+      {},
+    );
+    setHarnessConfigsByNode({
+      [localNodeId]: harnessCfgRes.harnesses,
+      "remote-offline": harnessCfgRes.harnesses,
     });
     store.setSessions(seededSessions, localNodeId);
     store.selectNodeAndSession(localNodeId, "sess-alpha");
@@ -556,6 +569,7 @@ export function SidebarPreviewApp() {
           statusFilter={store.state.sidebarStatusFilter}
           nodeScope={store.state.sidebarNodeScope}
           probingNodeIds={probingNodeIds()}
+          harnessConfigsByNode={harnessConfigsByNode()}
           adoptedNativeIds={adoptedNativeIds()}
           onSelectNodeScope={(nextScope) =>
             store.applySidebarFilter(undefined, nextScope)
@@ -745,6 +759,7 @@ export function SidebarPreviewApp() {
             nodesById={store.state.nodesById}
             initialNodeId={newModalState().initialNodeId}
             initialWorkspacePath={newModalState().initialDir}
+            harnessConfigsByNode={harnessConfigsByNode()}
             busy={modalBusy()}
             onClose={() =>
               setNewModalState({ open: false, initialNodeId: null, initialDir: null })
@@ -773,6 +788,7 @@ export function SidebarPreviewApp() {
             nodeId={forkTarget()?.nodeId ?? null}
             sourceSession={forkTarget()?.session ?? null}
             nodesById={store.state.nodesById}
+            harnessConfigsByNode={harnessConfigsByNode()}
             isExternalPreviewLocked={store.state.externalPreviewThread !== null}
             busy={modalBusy()}
             onClose={() => setForkTarget(null)}

@@ -587,13 +587,41 @@ export interface FormattedPermissionOption {
   readonly optionIdRawJson: string;
 }
 
-/** 原样映射 `PermissionOptionWire` 候选按钮文案与元数据（绝不压扁为布尔开关）。 */
+/** 经排位后的权限候选按钮描述符（附带语义色阶分类）。 */
+export interface LaidOutPermissionOption extends FormattedPermissionOption {
+  readonly tone: PermissionOptionTone;
+}
+
+/** 根据协议 `kind` 返回兜底中文标签（仅当底层未提供可读 `label` 时使用）。 */
+export function resolvePermissionOptionDefaultLabel(
+  kind: string | null | undefined,
+  optionId: string,
+): string {
+  switch (resolvePermissionOptionTone(kind)) {
+    case "allow_once":
+      return "仅本次允许";
+    case "allow_always":
+      return "始终允许";
+    case "reject_once":
+      return "本次拒绝";
+    case "reject_always":
+      return "永久拒绝";
+    case "neutral":
+    default: {
+      const trimmedId = optionId.trim();
+      return trimmedId.length > 0 ? trimmedId : "选择该项";
+    }
+  }
+}
+
+/** 原样映射 `PermissionOptionWire` 候选按钮文案与元数据（仅 `label` 为空时按 `kind` 补中文默认文案，绝不压扁或截断选项）。 */
 export function formatPermissionOption(
   opt: PermissionOptionWire,
 ): FormattedPermissionOption {
+  const rawLabel = opt.label?.trim() ?? "";
   return {
     optionId: opt.optionId,
-    label: opt.label && opt.label.trim().length > 0 ? opt.label : opt.optionId,
+    label: rawLabel.length > 0 ? rawLabel : resolvePermissionOptionDefaultLabel(opt.kind, opt.optionId),
     kind: opt.kind,
     optionIdRawJson: opt.optionIdRawJson,
   };
@@ -624,6 +652,94 @@ export function resolvePermissionOptionTone(
     default:
       return "neutral";
   }
+}
+
+/** 返回审批选项按 `kind` 的统一左右排位优先级（数值越小越靠左）。 */
+export function resolvePermissionOptionSortRank(
+  kind: string | null | undefined,
+): number {
+  switch (resolvePermissionOptionTone(kind)) {
+    case "allow_once":
+      return 0;
+    case "allow_always":
+      return 1;
+    case "neutral":
+      return 2;
+    case "reject_once":
+      return 3;
+    case "reject_always":
+      return 4;
+  }
+}
+
+/** 审批卡片按 `kind` 排序与多选项收纳后的布局模型（100% 保留全部选项，绝不截断丢弃）。 */
+export interface ApprovalOptionLayout {
+  readonly ordered: readonly LaidOutPermissionOption[];
+  /** 主栏位于「更多允许 ▾」之前的选项（含 `allow_once` 及直接保留的 `allow_always`）。 */
+  readonly primaryBeforeMore: readonly LaidOutPermissionOption[];
+  /** 收纳到「更多允许 ▾」展开菜单中的额外 `allow_always` 变体选项。 */
+  readonly overflowAllowAlways: readonly LaidOutPermissionOption[];
+  /** 主栏位于「更多允许 ▾」之后的选项（含未知兜底 `neutral`、`reject_once`、`reject_always`）。 */
+  readonly primaryAfterMore: readonly LaidOutPermissionOption[];
+}
+
+/**
+ * 对底层下发的审批候选选项执行稳定排序与超 4 项优雅收纳：
+ * - 统一排位：`allow_once` → `allow_always` → 未知/空 `kind` → `reject_once` → `reject_always`；
+ * - 总选项数 `<= 4` 时全部单排/自然换行平铺展示；
+ * - 总选项数 `> 4` 且存在多个 `allow_always` 变体时，保留主允许与拒绝在主栏，将多余 `allow_always` 变体收纳至「更多允许 ▾」展开菜单（保证菜单至少 2 项、零选项丢失）。
+ */
+export function layoutApprovalOptions(
+  options: readonly PermissionOptionWire[],
+): ApprovalOptionLayout {
+  const indexed = options.map((opt, idx) => ({
+    idx,
+    rank: resolvePermissionOptionSortRank(opt.kind),
+    item: {
+      ...formatPermissionOption(opt),
+      tone: resolvePermissionOptionTone(opt.kind),
+    } satisfies LaidOutPermissionOption,
+  }));
+  indexed.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx));
+  const ordered = indexed.map((entry) => entry.item);
+
+  if (ordered.length <= 4) {
+    return {
+      ordered,
+      primaryBeforeMore: ordered,
+      overflowAllowAlways: [],
+      primaryAfterMore: [],
+    };
+  }
+
+  const allowOnceOpts = ordered.filter((opt) => opt.tone === "allow_once");
+  const allowAlwaysOpts = ordered.filter((opt) => opt.tone === "allow_always");
+  const afterOpts = ordered.filter(
+    (opt) => opt.tone !== "allow_once" && opt.tone !== "allow_always",
+  );
+
+  if (allowAlwaysOpts.length < 2) {
+    return {
+      ordered,
+      primaryBeforeMore: ordered,
+      overflowAllowAlways: [],
+      primaryAfterMore: [],
+    };
+  }
+
+  const otherCount = allowOnceOpts.length + afterOpts.length;
+  const rawKeep = Math.max(0, 3 - otherCount);
+  const keepInline = allowAlwaysOpts.length - rawKeep < 2 ? 0 : rawKeep;
+
+  const keptAllowAlways = allowAlwaysOpts.slice(0, keepInline);
+  const overflowAllowAlways = allowAlwaysOpts.slice(keepInline);
+
+  return {
+    ordered,
+    primaryBeforeMore: [...allowOnceOpts, ...keptAllowAlways],
+    overflowAllowAlways,
+    primaryAfterMore: afterOpts,
+  };
 }
 
 /** 将协议 `kind` 转为面向用户的中文辅助说明（用于 `title` 悬停提示，不平铺英文枚举）。 */

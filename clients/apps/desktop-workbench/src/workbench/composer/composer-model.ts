@@ -193,19 +193,18 @@ export function resolveCapabilityGateState(
   }
 
   const models = capabilities.models;
-  const showModelSelector = models.length > 0;
   const modelTrimmed = currentModel?.trim() || "";
+  const showModelSelector = models.length > 0 || modelTrimmed.length > 0;
   let effectiveModel: string | null = null;
-  if (showModelSelector) {
-    if (modelTrimmed && models.includes(modelTrimmed)) {
-      effectiveModel = modelTrimmed;
-    } else if (capabilities.defaultModel && models.includes(capabilities.defaultModel)) {
+  if (modelTrimmed) {
+    // 严格保留服务端或用户观测到的真实模型名，即使其不在静态枚举列表内也不回退掩盖
+    effectiveModel = modelTrimmed;
+  } else if (models.length > 0) {
+    if (capabilities.defaultModel && models.includes(capabilities.defaultModel)) {
       effectiveModel = capabilities.defaultModel;
     } else {
       effectiveModel = models[0] ?? null;
     }
-  } else if (modelTrimmed) {
-    effectiveModel = modelTrimmed;
   } else {
     effectiveModel = capabilities.defaultModel ?? null;
   }
@@ -217,10 +216,6 @@ export function resolveCapabilityGateState(
     const effortTrimmed = currentEffort?.trim() || "";
     if (effortTrimmed && efforts.includes(effortTrimmed)) {
       effectiveEffort = effortTrimmed;
-    } else if (efforts.includes("medium")) {
-      effectiveEffort = "medium";
-    } else {
-      effectiveEffort = efforts[0] ?? null;
     }
   }
 
@@ -483,9 +478,10 @@ export function extractInlineHandTypedRefs(
   readonly cleanedText: string;
   readonly extractedChips: WorkspaceMentionChip[];
 } {
+  const preservedText = rawText.trim().length === 0 ? "" : rawText;
   if (!rawText.includes("@") || eligibleFiles.length === 0) {
     return {
-      cleanedText: rawText.trim(),
+      cleanedText: preservedText,
       extractedChips: [],
     };
   }
@@ -498,15 +494,12 @@ export function extractInlineHandTypedRefs(
 
   const extractedChips: WorkspaceMentionChip[] = [];
   const seenPaths = new Set<string>();
-
-  const cleaned = rawText.replace(
-    /(^|\s)@([A-Za-z0-9_./\\-]+(?::L?\d+(?:-L?\d+)?)?)(?=\s|$)/g,
-    (fullMatch, lead: string, spec: string) => {
-      const parsed = parseWorkspaceRefSpec(spec);
-      if (!parsed) {
-        return fullMatch;
-      }
-
+  const pattern = /(^|\s)@([A-Za-z0-9_./\\-]+(?::L?\d+(?:-L?\d+)?)?)(?=\s|$)/g;
+  let match: RegExpExecArray | null = pattern.exec(rawText);
+  while (match !== null) {
+    const spec = match[2] ?? "";
+    const parsed = parseWorkspaceRefSpec(spec);
+    if (parsed) {
       let matched = normalizedFiles.find((entry) => entry.normPath === parsed.path);
       if (!matched && !parsed.path.includes("/")) {
         const byName = normalizedFiles.filter((entry) => entry.fileName === parsed.path);
@@ -515,27 +508,26 @@ export function extractInlineHandTypedRefs(
         }
       }
 
-      if (!matched) {
-        return fullMatch;
+      if (matched) {
+        const fullRef = parsed.lineRange
+          ? `${matched.normPath}${parsed.lineRange}`
+          : matched.normPath;
+        if (!seenPaths.has(fullRef)) {
+          seenPaths.add(fullRef);
+          extractedChips.push({
+            path: fullRef,
+            label: matched.fileName,
+            changeKind: matched.file.changeKind ?? null,
+          });
+        }
       }
+    }
+    match = pattern.exec(rawText);
+  }
 
-      const fullRef = parsed.lineRange
-        ? `${matched.normPath}${parsed.lineRange}`
-        : matched.normPath;
-      if (!seenPaths.has(fullRef)) {
-        seenPaths.add(fullRef);
-        extractedChips.push({
-          path: fullRef,
-          label: matched.fileName,
-          changeKind: matched.file.changeKind ?? null,
-        });
-      }
-      return lead;
-    },
-  );
-
+  // 完整保留原文多行换行、代码缩进与句中 `@path` 原始语序，不做静默改写或折叠空白
   return {
-    cleanedText: cleaned.replace(/\s{2,}/g, " ").trim(),
+    cleanedText: preservedText,
     extractedChips,
   };
 }
@@ -569,14 +561,16 @@ export function hasComposerPayload(
  * 构造发往 `session_prompt` / `session_steer` / `external_session_prompt` 的出站正文与附件 ID 列表。
  *
  * - 将结构化 `@` 芯片序列化为完整相对路径与行号引用前置行，保证纯芯片无正文可发送；
- * - 无正文且无 `@` 芯片但存在附件时生成非空白附件说明，满足外部接管有附件时 `text` 须非空的协议约束。
+ * - 常规会话与实时插话在纯附件无正文时不静默编造正文；仅当 `requireNonEmptyText: true`
+ *   （外部会话接管协议约束有附件时 `text` 须非空）时生成最小附件说明。
  */
 export function buildOutboundPromptPayload(args: {
   readonly cleanedText: string;
   readonly mentions: readonly WorkspaceMentionChip[];
   readonly attachments: readonly PendingAttachmentChip[];
+  readonly requireNonEmptyText?: boolean | undefined;
 }): { readonly text: string; readonly attachmentBlobIds: string[] } {
-  const body = args.cleanedText.trim();
+  const body = args.cleanedText.trim().length > 0 ? args.cleanedText : "";
   const attachmentBlobIds = args.attachments.map((att) => att.blobId);
   const refsLine =
     args.mentions.length > 0
@@ -592,7 +586,7 @@ export function buildOutboundPromptPayload(args: {
   if (body) {
     return { text: body, attachmentBlobIds };
   }
-  if (args.attachments.length > 0) {
+  if (args.attachments.length > 0 && args.requireNonEmptyText === true) {
     const names = args.attachments.map((att) => att.name).join("、");
     return {
       text: `已附加 ${args.attachments.length} 个附件：${names}`,

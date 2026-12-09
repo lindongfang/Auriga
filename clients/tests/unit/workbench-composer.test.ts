@@ -107,8 +107,27 @@ describe("WKBN-036: HarnessCapabilities 显隐门控与 PlanChecklist 状态提�
     expect(codex.supportsSteer).toBe(true);
     expect(codex.supportsFork).toBe(true);
     expect(codex.effectiveModel).toBe("gpt-5-codex");
-    expect(codex.effectiveEffort).toBe("medium");
+    // 未主动选择推理强度时一律返回 null，严禁隐式回填 "medium"
+    expect(codex.effectiveEffort).toBeNull();
     expect(codex.effectivePermissionMode?.dangerous).toBe(true);
+
+    const explicitEffort = resolveCapabilityGateState(makeCaps(), null, "high", undefined);
+    expect(explicitEffort.effectiveEffort).toBe("high");
+
+    // D3: 未出现在静态 models 列表中的真实观测模型名必须如实保留展示
+    const observedCustomModel = resolveCapabilityGateState(
+      makeCaps({ models: ["gpt-5-codex", "o3"], defaultModel: "gpt-5-codex" }),
+      "custom-proxy/deepseek-r1",
+    );
+    expect(observedCustomModel.showModelSelector).toBe(true);
+    expect(observedCustomModel.effectiveModel).toBe("custom-proxy/deepseek-r1");
+
+    const observedWithEmptyList = resolveCapabilityGateState(
+      makeCaps({ models: [], defaultModel: null }),
+      "remote-observed-v1",
+    );
+    expect(observedWithEmptyList.showModelSelector).toBe(true);
+    expect(observedWithEmptyList.effectiveModel).toBe("remote-observed-v1");
 
     const agy = resolveCapabilityGateState(
       makeCaps({
@@ -276,18 +295,22 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     expect(parseWorkspaceRefSpec("src\\app.ts:12-20")?.canonical).toBe("src/app.ts:L12-L20");
 
     const eligible = filterEligibleAtFiles(sampleFiles);
-    // 唯一文件（精确路径带行号 & 唯一裸文件名）应提取并剥离；Monorepo 歧义裸文件名 @index.ts 必须保留原文
-    const extracted = extractInlineHandTypedRefs(
+    // 唯一文件（精确路径带行号 & 唯一裸文件名）应提取芯片，同时完整保留句中 @path 语序、换行与代码缩进
+    const multilineCode = [
       "请检查 @src/app.ts:L1-L5 与歧义 @index.ts 还有 @../escape.ts",
-      eligible,
-    );
+      "```ts",
+      "@Component({ selector: 'app-root' })",
+      "  const mail = 'user@example.com';",
+      "```",
+    ].join("\n");
+    const extracted = extractInlineHandTypedRefs(multilineCode, eligible);
     expect(extracted.extractedChips.map((c) => c.path)).toEqual(["src/app.ts:L1-L5"]);
-    expect(extracted.cleanedText).toBe("请检查 与歧义 @index.ts 还有 @../escape.ts");
+    expect(extracted.cleanedText).toBe(multilineCode);
 
-    // 显式完整相对路径命中其中一个 Monorepo 包时可以精确提取
+    // 显式完整相对路径命中其中一个 Monorepo 包时精确提取且不改写原句
     const exactRepo = extractInlineHandTypedRefs("修复 @packages/b/index.ts:L3", eligible);
     expect(exactRepo.extractedChips.map((c) => c.path)).toEqual(["packages/b/index.ts:L3"]);
-    expect(exactRepo.cleanedText).toBe("修复");
+    expect(exactRepo.cleanedText).toBe("修复 @packages/b/index.ts:L3");
 
     expect(middleTruncateWorkspacePath("clients/apps/desktop-workbench/src/app.ts", 28)).toContain(
       "...",
@@ -336,8 +359,17 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
       mentions: [],
       attachments: [{ blobId: "blob-1", name: "shot.png", mediaType: "image/png", byteLen: 1024 }],
     });
-    expect(imageOnly.text).toContain("shot.png");
+    expect(imageOnly.text).toBe("");
     expect(imageOnly.attachmentBlobIds).toEqual(["blob-1"]);
+
+    const externalImageOnly = buildOutboundPromptPayload({
+      cleanedText: "",
+      mentions: [],
+      attachments: [{ blobId: "blob-1", name: "shot.png", mediaType: "image/png", byteLen: 1024 }],
+      requireNonEmptyText: true,
+    });
+    expect(externalImageOnly.text).toContain("shot.png");
+    expect(externalImageOnly.attachmentBlobIds).toEqual(["blob-1"]);
   });
 
   it("动态动作按钮状态机与快捷键语义精确匹配各生命周期", () => {

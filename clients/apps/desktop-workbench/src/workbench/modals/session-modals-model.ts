@@ -4,11 +4,11 @@
 
 import type {
   HarnessCapabilities,
+  HarnessPermissionModeWire,
   HarnessRuntimeConfigItem,
   SessionSummary,
 } from "@auriga/contract-client";
 import {
-  EXTERNAL_QUERY_HARNESS_IDS,
   extractPathBasename,
   normalizeDirectoryPath,
 } from "../sidebar/sidebar-model.js";
@@ -117,6 +117,7 @@ export function resolveWorkspacePathOnNodeSwitch(
 /** 按目标节点解析出的可用 Harness 驱动条目及其能力声明。 */
 export interface ResolvedNodeHarnessOption {
   readonly harnessId: string;
+  readonly displayName?: string | null | undefined;
   readonly capabilities: HarnessCapabilities | null;
 }
 
@@ -219,52 +220,68 @@ export function resolveSubmittedSessionModel(input: {
 }
 
 /**
- * 严格按目标 `nodeId` 隔离解析当前节点可用于新建会话的 Harness 驱动选项列表：
- * - 若 `harnessConfigsByNode?.[nodeId]` 存在非空权威配置，仅保留 `enabled === true` 的驱动并按规范顺序排列；
- * - 若过滤后为空，标记 `allDisabled: true` 且 `defaultHarnessId: null`；
- * - 若目标节点尚无配置（例如离线节点或独立预览未传配置），回退至默认候选驱动并仅从该节点自身会话提取能力。
+ * 解析提交 `session_create` 时的 `permissionMode` 参数：
+ * - 驱动未声明候选权限模式，或所选模式无效时返回 `null`；
+ * - 选中项等于驱动底层原生默认模式 `driverDefaultPermissionMode` 时返回 `null` 沿用底层原生配置；
+ * - 用户未手动改动时，仅当存在不同于原生默认的已保存设置覆写 `configuredDefaultPermissionMode` 且选中该值时透传之，其余情况返回 `null`；
+ * - 用户显式改选非原生默认项时透传 `selectedPermissionMode`。
+ */
+export function resolveSubmittedSessionPermissionMode(input: {
+  readonly availablePermissionModes: readonly HarnessPermissionModeWire[];
+  readonly driverDefaultPermissionMode: string | null | undefined;
+  readonly configuredDefaultPermissionMode: string | null | undefined;
+  readonly selectedPermissionMode: string | null;
+  readonly userModifiedPermissionMode: boolean;
+}): string | null {
+  const selected = input.selectedPermissionMode?.trim() || null;
+  if (
+    input.availablePermissionModes.length === 0 ||
+    !selected ||
+    !input.availablePermissionModes.some((m) => m.id === selected)
+  ) {
+    return null;
+  }
+  const driverDefault = input.driverDefaultPermissionMode?.trim() || null;
+  if (driverDefault && selected === driverDefault) {
+    return null;
+  }
+  if (!input.userModifiedPermissionMode) {
+    const configuredDefault = input.configuredDefaultPermissionMode?.trim() || null;
+    if (configuredDefault && selected === configuredDefault) {
+      return configuredDefault;
+    }
+    return null;
+  }
+  return selected;
+}
+
+/**
+ * 严格按目标 `nodeId` 隔离解析当前节点可用于新建/分叉会话的 Harness 驱动选项列表：
+ * - 统一按 `harnessConfigsByNode?.[nodeId]` 动态解析已启用驱动（含自定义声明式驱动）；
+ * - 若过滤后为空或目标节点尚未集成任何驱动，标记 `allDisabled: true` 且 `defaultHarnessId: null`，不再回退硬编码三驱动名单。
  */
 export function resolveNodeHarnessOptions(
   nodeId: string,
-  node: WorkbenchNodeEntry | null | undefined,
+  _node: WorkbenchNodeEntry | null | undefined,
   harnessConfigsByNode?: Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>> | undefined,
   preferredHarnessId?: string | null | undefined,
 ): NodeHarnessResolution {
   const nodeConfigs = nodeId ? harnessConfigsByNode?.[nodeId] : undefined;
-  let options: ResolvedNodeHarnessOption[];
-  let allDisabled = false;
+  const options: ResolvedNodeHarnessOption[] =
+    nodeConfigs && nodeConfigs.length > 0
+      ? nodeConfigs
+          .filter((cfg) => cfg.enabled)
+          .map((cfg) => ({
+            harnessId: cfg.harnessId,
+            displayName: cfg.displayName ?? null,
+            capabilities: cfg.capabilities,
+          }))
+      : [];
 
-  if (nodeConfigs && nodeConfigs.length > 0) {
-    const orderMap = new Map<string, number>();
-    EXTERNAL_QUERY_HARNESS_IDS.forEach((id, idx) => {
-      orderMap.set(id, idx);
-    });
-    const sortedConfigs = [...nodeConfigs].sort((a, b) => {
-      const rankA = orderMap.get(a.harnessId) ?? Number.MAX_SAFE_INTEGER;
-      const rankB = orderMap.get(b.harnessId) ?? Number.MAX_SAFE_INTEGER;
-      if (rankA !== rankB) {
-        return rankA - rankB;
-      }
-      return a.harnessId.localeCompare(b.harnessId);
-    });
-    options = sortedConfigs
-      .filter((cfg) => cfg.enabled)
-      .map((cfg) => ({
-        harnessId: cfg.harnessId,
-        capabilities: cfg.capabilities,
-      }));
-    allDisabled = options.length === 0;
-  } else {
-    options = EXTERNAL_QUERY_HARNESS_IDS.map((hid) => ({
-      harnessId: hid,
-      capabilities: resolveCapabilitiesForNodeHarness(nodeId, hid, node, undefined),
-    }));
-  }
-
+  const allDisabled = options.length === 0;
   const preferred = preferredHarnessId?.trim();
   const defaultHarnessId =
     (preferred && options.some((opt) => opt.harnessId === preferred) ? preferred : null) ??
-    (options.some((opt) => opt.harnessId === "codex") ? "codex" : null) ??
     options[0]?.harnessId ??
     null;
 

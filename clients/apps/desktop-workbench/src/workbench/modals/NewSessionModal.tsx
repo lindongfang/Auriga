@@ -32,6 +32,7 @@ import {
   resolveNodeHarnessOptions,
   resolvePreferredNewSessionNodeId,
   resolveSubmittedSessionModel,
+  resolveSubmittedSessionPermissionMode,
   resolveWorkspacePathOnNodeSwitch,
 } from "./session-modals-model.js";
 
@@ -372,7 +373,13 @@ export function NewSessionModal(props: NewSessionModalProps) {
           selectedModel: selectedModel(),
           userModifiedModel: modelTouched(),
         }),
-        permissionMode: availablePermissionModes().length > 0 ? selectedPermissionMode() : null,
+        permissionMode: resolveSubmittedSessionPermissionMode({
+          availablePermissionModes: availablePermissionModes(),
+          driverDefaultPermissionMode: currentCapabilities()?.defaultPermissionMode ?? null,
+          configuredDefaultPermissionMode: configuredDefaultPermissionMode(),
+          selectedPermissionMode: selectedPermissionMode(),
+          userModifiedPermissionMode: permissionTouched(),
+        }),
         useWorktree: useWorktree(),
         baseBranch: useWorktree() ? baseBranch() : null,
         newBranch: useWorktree() && trimmedNewBranch.length > 0 ? trimmedNewBranch : null,
@@ -710,7 +717,9 @@ export function NewSessionModal(props: NewSessionModalProps) {
                               }}
                             >
                               <DriverIcon providerId={opt.harnessId} size={13} />
-                              <span>{formatCanonicalHarnessName(opt.harnessId)}</span>
+                              <span>
+                                {opt.displayName?.trim() || formatCanonicalHarnessName(opt.harnessId)}
+                              </span>
                             </button>
                           );
                         }}

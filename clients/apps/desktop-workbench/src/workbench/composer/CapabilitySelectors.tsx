@@ -31,6 +31,8 @@ interface EffortOptionItem {
   readonly description: string;
 }
 
+const DEFAULT_EFFORT_SENTINEL = "__default__";
+
 export interface CapabilitySelectorsProps {
   readonly harnessId: string;
   readonly capabilities: HarnessCapabilities;
@@ -39,7 +41,7 @@ export interface CapabilitySelectorsProps {
   readonly currentPermissionModeId: string | null | undefined;
   readonly disabled: boolean;
   readonly onChangeModel: (nextModel: string) => void;
-  readonly onChangeEffort: (nextEffort: string) => void;
+  readonly onChangeEffort: (nextEffort: string | null) => void;
   readonly onChangePermissionMode: (nextPermissionModeId: string) => void;
 }
 
@@ -53,20 +55,31 @@ export function CapabilitySelectors(props: CapabilitySelectorsProps) {
     ),
   );
 
-  const modelOptions = createMemo<ModelOptionItem[]>(() =>
-    props.capabilities.models.map((m) => ({ value: m, label: m })),
-  );
+  const modelOptions = createMemo<ModelOptionItem[]>(() => {
+    const base = props.capabilities.models.map((m) => ({ value: m, label: m }));
+    const observed = gate().effectiveModel;
+    if (observed && !props.capabilities.models.includes(observed)) {
+      return [{ value: observed, label: observed }, ...base];
+    }
+    return base;
+  });
   const selectedModel = createMemo<ModelOptionItem | null>(() => {
     const val = gate().effectiveModel;
     return val ? { value: val, label: val } : null;
   });
 
-  const effortOptions = createMemo<EffortOptionItem[]>(() =>
-    props.capabilities.supportedEfforts.map((ef) => formatEffortMeta(ef)),
-  );
+  const defaultEffortOption: EffortOptionItem = {
+    id: DEFAULT_EFFORT_SENTINEL,
+    label: "默认",
+    description: "沿用驱动原生推理强度（不覆写）",
+  };
+  const effortOptions = createMemo<EffortOptionItem[]>(() => [
+    defaultEffortOption,
+    ...props.capabilities.supportedEfforts.map((ef) => formatEffortMeta(ef)),
+  ]);
   const selectedEffort = createMemo<EffortOptionItem | null>(() => {
     const val = gate().effectiveEffort;
-    return val ? formatEffortMeta(val) : null;
+    return val ? formatEffortMeta(val) : defaultEffortOption;
   });
 
   const permOptions = createMemo<HarnessPermissionModeWire[]>(() => [
@@ -150,8 +163,12 @@ export function CapabilitySelectors(props: CapabilitySelectorsProps) {
             optionTextValue="label"
             value={selectedEffort()}
             onChange={(next) => {
-              if (next && next.id !== gate().effectiveEffort) {
-                props.onChangeEffort(next.id);
+              if (!next) {
+                return;
+              }
+              const nextEffort = next.id === DEFAULT_EFFORT_SENTINEL ? null : next.id;
+              if (nextEffort !== gate().effectiveEffort) {
+                props.onChangeEffort(nextEffort);
               }
             }}
             itemComponent={(itemProps) => (

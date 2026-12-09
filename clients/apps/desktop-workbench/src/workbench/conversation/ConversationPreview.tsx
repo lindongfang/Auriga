@@ -269,6 +269,78 @@ function injectPreviewEnhancementDeltas(
       },
     }),
   );
+
+  // 6. 乱序 6+ 项审批卡（含超长文案、空 label 默认中文补齐、未知 kind 与多个 allow_always 收纳）
+  store.mergeStreamDelta(
+    nodeId,
+    makeStreamDeltaFrame(sessionId, gen, ++seq, 30, {
+      itemKey: "preview-appr-overflow-6",
+      kind: "approval_card",
+      turnIndex: 2,
+      isComplete: false,
+      textDelta: "git push origin feat/p3-fe1-validation",
+      subagentSessionId: null,
+      approvalCard: {
+        approvalId: "appr-overflow-6",
+        toolCallId: "tc-overflow-6",
+        toolName: "exec_command: git push",
+        status: "pending",
+        selectedOptionId: null,
+        options: [
+          {
+            optionId: "reject_forever",
+            optionIdRawJson: '"reject_forever"',
+            label: "",
+            kind: "reject_always",
+            rawJson: "{}",
+          },
+          {
+            optionId: "always_prefix_git",
+            optionIdRawJson: '"always_prefix_git"',
+            label: "始终允许所有 git 子命令在当前受管工作区内自动放行执行且不再重复询问",
+            kind: "allow_always",
+            rawJson: "{}",
+          },
+          {
+            optionId: "custom_fallback_opt",
+            optionIdRawJson: '"custom_fallback_opt"',
+            label: "仅查看参数详情",
+            kind: "custom_future_kind",
+            rawJson: "{}",
+          },
+          {
+            optionId: "always_exact_push",
+            optionIdRawJson: '"always_exact_push"',
+            label: "始终允许此推送命令",
+            kind: "allow_always",
+            rawJson: "{}",
+          },
+          {
+            optionId: "reject_single",
+            optionIdRawJson: '"reject_single"',
+            label: "",
+            kind: "reject_once",
+            rawJson: "{}",
+          },
+          {
+            optionId: "always_session",
+            optionIdRawJson: '"always_session"',
+            label: "本会话始终允许",
+            kind: "allow_always",
+            rawJson: "{}",
+          },
+          {
+            optionId: "allow_single_long",
+            optionIdRawJson: '"allow_single_long"',
+            label: "仅本次允许执行当前远程推送命令并记录到审计日志中以便后续核对",
+            kind: "allow_once",
+            rawJson: "{}",
+          },
+        ],
+        subagentSessionId: null,
+      },
+    }),
+  );
 }
 
 export function ConversationPreview() {
@@ -471,32 +543,37 @@ export function ConversationPreview() {
     if (!sid) {
       return;
     }
-    if (approvalId === "appr-patch-preview") {
+    if (approvalId === "appr-patch-preview" || approvalId === "appr-overflow-6") {
       const tl = activeTimeline();
-      if (tl?.generation) {
+      const targetItem = tl?.mainItems.find(
+        (it) => it.kind === "approval_card" && it.approvalCard?.approvalId === approvalId,
+      );
+      if (tl?.generation && targetItem?.approvalCard) {
         store.mergeStreamDelta(
           store.state.nodeId,
-          makeStreamDeltaFrame(sid, tl.generation, tl.lastEventSeq + 1, 28, {
-            itemKey: "preview-appr-patch",
-            kind: "approval_card",
-            turnIndex: 2,
-            isComplete: true,
-            textDelta: null,
-            subagentSessionId: null,
-            approvalCard: {
-              approvalId: "appr-patch-preview",
-              toolCallId: "tc-patch-preview",
-              toolName: "apply_patch: src/policy.ts",
-              status: decision.outcome === "cancelled" ? "cancelled" : "approved",
-              selectedOptionId:
-                decision.outcome === "selected" ? decision.optionId : null,
-              options: [],
+          makeStreamDeltaFrame(
+            sid,
+            tl.generation,
+            tl.lastEventSeq + 1,
+            targetItem.anchorSeq,
+            {
+              itemKey: targetItem.itemKey,
+              kind: "approval_card",
+              turnIndex: targetItem.turnIndex,
+              isComplete: true,
+              textDelta: null,
               subagentSessionId: null,
+              approvalCard: {
+                ...targetItem.approvalCard,
+                status: decision.outcome === "cancelled" ? "cancelled" : "approved",
+                selectedOptionId:
+                  decision.outcome === "selected" ? decision.optionId : null,
+              },
             },
-          }),
+          ),
         );
       }
-      setLastActionNote(`补丁审批 ${approvalId} 已裁决：${decision.outcome}`);
+      setLastActionNote(`预览审批 ${approvalId} 已裁决：${decision.outcome}`);
       return;
     }
     await transport.sendCommand(nextReqId(), "approval_decide", {

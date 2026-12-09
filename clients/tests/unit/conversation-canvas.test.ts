@@ -9,6 +9,7 @@ import {
   collectUnloadedSubagentIds,
   computePrependedScrollTop,
   deriveConversationHeaderStatus,
+  deriveTurnIdleWarningView,
   resolveConversationStatusMeta,
   summarizeWorkspaceTopology,
 } from "../../apps/desktop-workbench/src/workbench/conversation/conversation-model.js";
@@ -542,5 +543,89 @@ describe("WP3 对话画布纯模型：提醒条聚合、折叠态预拉取与冷
       label: "已完成",
       pulse: false,
     });
+  });
+
+  it("Issue #427 (D8): deriveTurnIdleWarningView 仅在运行中且无待决门禁时呈现 10 分钟静默轻提示", () => {
+    const baseSession: SessionSummary = {
+      sessionId: "sess-idle",
+      workspacePath: "D:/Repos/Auriga",
+      harnessId: "codex",
+      title: "静默测试",
+      generation: { epoch: 1, uuid: "g-idle" },
+      isRunning: true,
+      queuedInputs: 0,
+      pendingApprovals: 0,
+      archived: false,
+      isWorktree: false,
+      worktreePath: null,
+      worktreeCleaned: false,
+      gitBranch: "main",
+      model: "gpt-5-codex",
+      permissionMode: null,
+      idleWarning: {
+        idleSecs: 605,
+        triggeredAtMs: 1_765_000_000_000,
+      },
+      capabilities: {
+        driverTrack: "native",
+        supportsEffort: true,
+        supportedEfforts: [],
+        supportsSteer: true,
+        supportsFork: true,
+        supportsRevert: true,
+        supportsReview: true,
+        supportsStructuredDiff: true,
+        supportsUsageTelemetry: true,
+        models: [],
+        defaultModel: null,
+        permissionModes: [],
+        defaultPermissionMode: null,
+      },
+    };
+
+    const emptyTimeline: SessionTimelineState = {
+      nodeId: "local",
+      sessionId: "sess-idle",
+      generation: { epoch: 1, uuid: "g-idle" },
+      lastEventSeq: 1,
+      hasWriteGap: false,
+      mainNextCursorTurn: null,
+      subagentIndex: [],
+      subagentTimelines: {},
+      mainItems: [],
+    };
+
+    const view = deriveTurnIdleWarningView(baseSession, emptyTimeline);
+    expect(view).toEqual({
+      idleSecs: 605,
+      triggeredAtMs: 1_765_000_000_000,
+      message: "已 10 分钟无新输出，若在执行长构建或深度思考可继续等待",
+    });
+
+    // 回合终结 / 归档 / 挂起审批或提问时自动消退
+    expect(deriveTurnIdleWarningView({ ...baseSession, isRunning: false }, emptyTimeline)).toBeNull();
+    expect(deriveTurnIdleWarningView({ ...baseSession, archived: true }, emptyTimeline)).toBeNull();
+    expect(
+      deriveTurnIdleWarningView({ ...baseSession, pendingApprovals: 1 }, emptyTimeline),
+    ).toBeNull();
+
+    const elicitationTimeline: SessionTimelineState = {
+      ...emptyTimeline,
+      mainItems: [
+        makeItem({
+          itemKey: "el-1",
+          kind: "elicitation_card",
+          elicitationCard: {
+            elicitationId: "el-1",
+            status: "pending",
+            allowCustomInput: false,
+            subagentSessionId: null,
+            submittedAnswer: null,
+            questions: [],
+          },
+        }),
+      ],
+    };
+    expect(deriveTurnIdleWarningView(baseSession, elicitationTimeline)).toBeNull();
   });
 });
