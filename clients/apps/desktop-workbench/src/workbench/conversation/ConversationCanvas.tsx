@@ -7,7 +7,7 @@
  * - 离开底部时悬浮纯「最新输出」回底胶囊。
  */
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import type {
   ElicitationDecisionInput,
   FileDiffEntry,
@@ -28,6 +28,7 @@ import {
   buildPendingAttentionSummary,
   collectUnloadedSubagentIds,
   computePrependedScrollTop,
+  deriveConversationHeaderStatus,
   summarizeWorkspaceTopology,
   type PendingAttentionItem,
 } from "./conversation-model.js";
@@ -79,6 +80,11 @@ export interface ConversationCanvasProps {
   readonly onCopyText?: ((text: string) => void) | undefined;
   readonly onUnarchiveSession?: (() => Promise<void> | void) | undefined;
   readonly onQuickStarter?: ((prompt: string) => Promise<void> | void) | undefined;
+  readonly hasOverlayDock?: boolean | undefined;
+  readonly dockHeightPx?: number | undefined;
+  readonly externalScrollBottomHost?: boolean | undefined;
+  readonly onScrollBottomChange?: ((visible: boolean) => void) | undefined;
+  readonly onRegisterScrollToBottom?: ((handler: (() => void) | null) => void) | undefined;
 }
 
 export function ConversationCanvas(props: ConversationCanvasProps) {
@@ -95,11 +101,14 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
   const prefetchInFlight = new Set<string>();
   const prefetchAttempted = new Set<string>();
   let lastSessionKey = "";
+  let prevDockHeightPx = 0;
 
   onCleanup(() => {
     if (highlightTimer !== null) {
       clearTimeout(highlightTimer);
     }
+    props.onRegisterScrollToBottom?.(null);
+    props.onScrollBottomChange?.(false);
   });
 
   const subagentIndexList = createMemo(
@@ -108,6 +117,10 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
 
   const pendingGates = createMemo(() =>
     props.timeline ? collectSessionTreePendingGates(props.timeline) : null,
+  );
+
+  const headerStatus = createMemo(() =>
+    deriveConversationHeaderStatus(props.session, props.timeline, pendingGates()),
   );
 
   const attentionSummary = createMemo(() =>
@@ -121,7 +134,12 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
     ),
   );
 
-  // 切换会话时重置静默预拉取记录与定位高亮状态。
+  const updateScrollBottomVisible = (visible: boolean) => {
+    setShowScrollBottom(visible);
+    props.onScrollBottomChange?.(visible);
+  };
+
+  // 切换会话时重置静默预拉取记录、回底胶囊与定位高亮状态。
   createEffect(() => {
     const key = props.timeline
       ? `${props.timeline.nodeId}::${props.timeline.sessionId}`
@@ -132,6 +150,7 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
       prefetchAttempted.clear();
       setAutoExpandedSubagentIds(new Set<string>());
       setHighlightedItemKey(null);
+      updateScrollBottomVisible(false);
     }
   });
 
@@ -173,8 +192,36 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
       scrollViewportRef.scrollHeight -
       scrollViewportRef.scrollTop -
       scrollViewportRef.clientHeight;
-    setShowScrollBottom(distance > 96);
+    updateScrollBottomVisible(distance > 96);
   };
+
+  createEffect(() => {
+    // 响应悬浮输入坞高度或时间线内容变化：贴底时自动随增高让位，并同步回底胶囊显示态。
+    const nextDockHeight = props.dockHeightPx ?? 0;
+    const delta = nextDockHeight - prevDockHeightPx;
+    prevDockHeightPx = nextDockHeight;
+    void props.timeline?.mainItems.length;
+
+    const adjustAfterLayout = () => {
+      if (delta > 0 && scrollViewportRef) {
+        const prevDistanceFromBottom =
+          scrollViewportRef.scrollHeight -
+          scrollViewportRef.scrollTop -
+          scrollViewportRef.clientHeight -
+          delta;
+        if (prevDistanceFromBottom <= 48) {
+          scrollViewportRef.scrollTop = scrollViewportRef.scrollHeight;
+        }
+      }
+      syncScrollBottomState();
+    };
+
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(adjustAfterLayout);
+    } else {
+      adjustAfterLayout();
+    }
+  });
 
   const scrollToElementWhenReady = (
     selector: string,
@@ -306,8 +353,12 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
       top: scrollViewportRef.scrollHeight,
       behavior: "smooth",
     });
-    setShowScrollBottom(false);
+    updateScrollBottomVisible(false);
   };
+
+  onMount(() => {
+    props.onRegisterScrollToBottom?.(handleScrollToBottom);
+  });
 
   const mainNextCursor = () => props.timeline?.mainNextCursorTurn ?? null;
   const allowUnarchive = () =>
@@ -331,6 +382,7 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
         nodeKind={props.nodeKind}
         nodeConnected={props.nodeConnected}
         session={props.session}
+        sessionStatus={headerStatus()}
         topology={topology()}
         displayMode={props.displayMode}
         canFork={Boolean(props.supportsFork && props.canInteract)}
@@ -351,6 +403,7 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
           }}
           class="conv-scroll-viewport scroll-region"
           data-testid="conv-scroll-viewport"
+          data-dock-overlay={props.hasOverlayDock ? "true" : "false"}
           onScroll={syncScrollBottomState}
         >
           <Show when={props.session?.archived}>
@@ -489,7 +542,7 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
           </Show>
         </div>
 
-        <Show when={showScrollBottom()}>
+        <Show when={!props.externalScrollBottomHost && showScrollBottom()}>
           <button
             type="button"
             class="conv-scroll-bottom-pill"

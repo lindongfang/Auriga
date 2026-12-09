@@ -1981,4 +1981,133 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();
   });
+
+  test("WKBN-046: Issue #404 顶栏状态圆点、输入坞悬浮渐隐融合、回底胶囊防碰撞与原始载荷微图标多视口回归", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?multinode=1");
+
+    await expect(page.getByTestId("conversation-header")).toBeVisible();
+    await expect(page.getByTestId("composer-dock")).toBeVisible();
+
+    // 1. 会话顶栏：节点胶囊无多余状态圆点、存在会话状态圆点、分支胶囊无下拉箭头、长标题省略正常
+    await expect(page.getByTestId("conv-node-pill").locator(".conv-node-dot")).toHaveCount(0);
+    await expect(page.getByTestId("conv-session-status-dot")).toBeVisible();
+    await expect(page.getByTestId("conv-topology-trigger").locator("svg")).toHaveCount(1);
+
+    // 2. 输入坞悬浮渐隐定位与精简任务清单标题
+    const dockStyle = await page.getByTestId("composer-dock").evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return {
+        position: cs.position,
+        backgroundImage: cs.backgroundImage,
+      };
+    });
+    expect(dockStyle.position).toBe("absolute");
+    expect(dockStyle.backgroundImage).toContain("linear-gradient");
+
+    await expect(page.getByTestId("composer-plan-bar")).toBeVisible();
+    await expect(page.getByTestId("composer-plan-title")).toHaveText("任务清单");
+    await expect(page.getByTestId("composer-plan-bar")).not.toContainText("本轮任务规划清单");
+
+    // 3. 过程卡片无 .tl-item-inspect-row 独立占行按钮，且任意条目轻量 </> 微图标可正常打开 RawInspectorDrawer
+    await expect(page.locator(".tl-item-inspect-row")).toHaveCount(0);
+    await page.locator('[data-testid^="inspect-raw-"]').first().click();
+    await expect(page.getByTestId("raw-inspector-drawer")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("raw-inspector-drawer")).toHaveCount(0);
+
+    // 4. 加载更早历史形成长滚动后，验证「最新输出」回底胶囊在任务清单栏展开前后不遮挡且滚动到底部时末尾条目完整可见
+    await page.getByTestId("conv-load-older-btn").click();
+    await expect(page.getByTestId("conv-load-older-btn")).toHaveCount(0);
+
+    const viewport = page.getByTestId("conv-scroll-viewport");
+    await viewport.evaluate((el) => {
+      el.scrollTop = 0;
+      el.dispatchEvent(new Event("scroll"));
+    });
+
+    await expect(page.getByTestId("conv-scroll-bottom-pill")).toHaveCount(1);
+    await expect(page.getByTestId("conv-scroll-bottom-pill")).toBeVisible();
+
+    const checkPillAboveDock = async () => {
+      const geometry = await page.evaluate(() => {
+        const pill = document.querySelector('[data-testid="conv-scroll-bottom-pill"]');
+        const planBar = document.querySelector('[data-testid="composer-plan-bar"]');
+        const surface = document.querySelector('[data-testid="composer-surface"]');
+        if (!pill || !surface) return null;
+        const pillRect = pill.getBoundingClientRect();
+        const dockTop = planBar
+          ? Math.min(planBar.getBoundingClientRect().top, surface.getBoundingClientRect().top)
+          : surface.getBoundingClientRect().top;
+        return {
+          pillBottom: pillRect.bottom,
+          dockTop,
+        };
+      });
+      expect(geometry).not.toBeNull();
+      expect(geometry!.pillBottom).toBeLessThanOrEqual(geometry!.dockTop + 1);
+    };
+
+    await checkPillAboveDock();
+    await page.getByTestId("composer-plan-toggle").click();
+    await expect(page.getByTestId("composer-plan-items")).toBeVisible();
+    await checkPillAboveDock();
+
+    // 等待 ResizeObserver 将展开后的输入坞高度同步到滚动视口 padding-bottom，再点击「最新输出」回底并验证最后条目不被输入坞压住
+    await expect(async () => {
+      const syncMetrics = await page.evaluate(() => {
+        const vp = document.querySelector('[data-testid="conv-scroll-viewport"]');
+        const dock = document.querySelector('[data-testid="composer-dock"]');
+        if (!vp || !dock) return null;
+        return {
+          padBottom: parseFloat(getComputedStyle(vp).paddingBottom),
+          dockHeight: dock.getBoundingClientRect().height,
+        };
+      });
+      expect(syncMetrics).not.toBeNull();
+      expect(syncMetrics!.padBottom).toBeGreaterThanOrEqual(syncMetrics!.dockHeight + 20);
+    }).toPass({ timeout: 2000 });
+
+    await page.getByTestId("conv-scroll-bottom-pill").click();
+    await expect(page.getByTestId("conv-scroll-bottom-pill")).toHaveCount(0);
+
+    await viewport.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      el.dispatchEvent(new Event("scroll"));
+    });
+    const bottomClearance = await page.evaluate(() => {
+      const items = document.querySelectorAll('[data-testid="timeline-view"] .tl-item-wrap');
+      const lastItem = items[items.length - 1];
+      const planBar = document.querySelector('[data-testid="composer-plan-bar"]');
+      const surface = document.querySelector('[data-testid="composer-surface"]');
+      if (!lastItem || !surface) return null;
+      const lastRect = lastItem.getBoundingClientRect();
+      const interactiveTop = planBar
+        ? Math.min(planBar.getBoundingClientRect().top, surface.getBoundingClientRect().top)
+        : surface.getBoundingClientRect().top;
+      return {
+        lastBottom: lastRect.bottom,
+        interactiveTop,
+      };
+    });
+    expect(bottomClearance).not.toBeNull();
+    expect(bottomClearance!.lastBottom).toBeLessThanOrEqual(bottomClearance!.interactiveTop + 2);
+
+    // 5. 多视口（1440×900 -> 1024×700 -> 390×600）零水平溢出与控制台零报错验证
+    await assertShellBoundsAndInvariants(page);
+
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await page.waitForTimeout(60);
+    await assertShellBoundsAndInvariants(page);
+
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.waitForTimeout(80);
+    await assertShellBoundsAndInvariants(page);
+
+    guards.assertZeroErrors();
+  });
 });

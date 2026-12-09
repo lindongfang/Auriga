@@ -856,11 +856,6 @@ textarea {
   min-width: 0;
 }
 
-.tl-item-inspect-row {
-  display: flex;
-  justify-content: flex-end;
-}
-
 /* 外部会话只读预览视图（ExternalPreviewList 使用，全量消费语义令牌与防溢出防线） */
 .ext-preview-canvas,
 .ext-preview-container {

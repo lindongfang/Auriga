@@ -59,7 +59,25 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await expect(page.getByTestId("timeline-view")).toBeVisible();
     await expect(page.locator("select")).toHaveCount(0);
 
-    // 0. 宽屏居中阅读列宽（<= 780px）与非对称气泡：用户 @引用芯片可点击、助手显示规范驱动名 Codex
+    // 0. 顶栏状态圆点、去重节点胶囊、带竖线分支胶囊（无下拉箭头）与宽屏居中阅读列宽
+    const nodePill = page.getByTestId("conv-node-pill");
+    await expect(nodePill).toBeVisible();
+    await expect(nodePill.locator(".conv-node-dot")).toHaveCount(0);
+
+    const statusDot = page.getByTestId("conv-session-status-dot");
+    await expect(statusDot).toBeVisible();
+    await expect(statusDot).toHaveAttribute("data-status", /^(approval|question|running|done|idle)$/);
+
+    const topologyTrigger = page.getByTestId("conv-topology-trigger");
+    await expect(topologyTrigger).toBeVisible();
+    await expect(topologyTrigger.locator("svg")).toHaveCount(1);
+    const diffDivider = await topologyTrigger.evaluate((btn) => {
+      const pills = btn.querySelector(".conv-diff-pills");
+      if (!pills) return null;
+      return getComputedStyle(pills).borderLeftWidth;
+    });
+    expect(diffDivider).toBe("1px");
+
     const tlMetrics = await page.getByTestId("timeline-view").evaluate((el) => {
       const rect = el.getBoundingClientRect();
       return { width: rect.width };
@@ -274,6 +292,14 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
       return [...seen.values()].filter((count) => count > 1).length;
     });
     expect(inspectDuplicateCount).toBe(0);
+
+    // 过程卡片外不再另起一行渲染 .tl-item-inspect-row 边框大按钮，且可通过轻量 </> 微图标打开 RawInspectorDrawer
+    await expect(page.locator(".tl-item-inspect-row")).toHaveCount(0);
+    await expect(page.getByTestId("inspect-raw-preview-tool-error")).toHaveCount(1);
+    await page.getByTestId("inspect-raw-preview-tool-error").click();
+    await expect(page.getByTestId("raw-inspector-drawer")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("raw-inspector-drawer")).toHaveCount(0);
 
     await expect(page.getByTestId("message-usage-preview-asst-streaming-code")).toContainText("2740");
     await page.getByTestId("message-fork-preview-asst-streaming-code").click();
