@@ -686,56 +686,83 @@
 }
 
 /* --------------------------------------------------------------------------
-   目录内外部原生会话按需懒加载区
+   目录外部原生历史会话受控浏览弹窗（#399）
    -------------------------------------------------------------------------- */
-.aw-ext-panel {
-  margin-top: 4px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-subtle);
+.aw-ext-modal-content {
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(620px, calc(100dvh - 32px));
+}
+
+.aw-ext-modal-body {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.aw-ext-modal-path-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  color: var(--text-secondary);
   min-width: 0;
 }
 
-.aw-ext-header {
+.aw-ext-modal-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.aw-ext-modal-lead {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.aw-ext-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 0 4px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.aw-ext-collapse-btn {
-  border: 0;
-  padding: 2px 4px;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 11px;
-  cursor: pointer;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .aw-ext-driver-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 0 4px;
+  gap: 5px;
+  min-width: 0;
 }
 
 .aw-ext-driver-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 7px;
-  border-radius: 6px;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 7px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-chrome);
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
+}
+
+.aw-ext-driver-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .aw-ext-driver-pill.is-active {
@@ -745,14 +772,35 @@
   font-weight: 600;
 }
 
+.aw-ext-modal-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 140px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 2px;
+}
+
+.aw-ext-modal-footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.aw-ext-modal-footer-note {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 .aw-ext-status-box {
-  margin: 0 4px;
-  padding: 7px 8px;
+  padding: 8px 10px;
   border-radius: 7px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface-subtle);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   display: flex;
   align-items: flex-start;
@@ -925,6 +973,10 @@
   flex-direction: column;
   gap: 2px;
   user-select: none;
+}
+
+.aw-dir-context-menu {
+  width: 220px;
 }
 
 .aw-context-menu-item {

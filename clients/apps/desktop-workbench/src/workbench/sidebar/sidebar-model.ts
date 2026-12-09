@@ -11,6 +11,7 @@ import type {
 } from "@auriga/contract-client";
 import { makeSessionKey } from "@auriga/contract-client";
 import {
+  canReadSessions,
   computeThreadLifecycleStatus,
   matchesSidebarFilter,
   type SidebarNodeScope,
@@ -643,6 +644,28 @@ export function applyExternalQueryError(
     loadingMore: false,
     errorMessage: message || "读取外部历史会话失败",
   };
+}
+
+/** 判断指定环境节点当前是否允许浏览外部原生历史会话（需在线且具备会话读权限）。 */
+export function canBrowseDirectoryExternalSessions(
+  connected: boolean,
+  grantedScope: AccessScope,
+): boolean {
+  return connected && canReadSessions(grantedScope);
+}
+
+/** 解析无法浏览目录外部历史会话的用户友好禁用原因；可用时返回 `null`。 */
+export function resolveDirectoryExternalDisabledReason(
+  connected: boolean,
+  grantedScope: AccessScope,
+): string | null {
+  if (!connected) {
+    return "节点离线，暂无法浏览外部历史会话";
+  }
+  if (!canReadSessions(grantedScope)) {
+    return "当前授权无会话读取权限";
+  }
+  return null;
 }
 
 /** 裁剪上下文菜单坐标，保证弹层完整落在当前视口内。 */

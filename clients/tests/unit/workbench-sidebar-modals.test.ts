@@ -18,6 +18,7 @@ import {
   applyExternalQueryError,
   applyExternalQuerySuccess,
   buildSidebarTreeModel,
+  canBrowseDirectoryExternalSessions,
   clampContextMenuPosition,
   createClosedDirectoryExternalState,
   disambiguateDirectoryNames,
@@ -26,6 +27,7 @@ import {
   formatSidebarFooterSummary,
   mergeExternalSessionPage,
   middleTruncatePath,
+  resolveDirectoryExternalDisabledReason,
   shouldRenderSidebarNodeGroup,
   splitPathSegments,
 } from "../../apps/desktop-workbench/src/workbench/sidebar/sidebar-model.js";
@@ -290,6 +292,20 @@ describe("F-03 侧栏跨平台路径、同名消歧、三级树分组与防竞�
     expect(matchedSuccess.nextCursor).toBe("ext-page-2");
 
     expect(clampContextMenuPosition(1000, 700, 390, 600)).toEqual({ x: 194, y: 412 });
+
+    // 目录外部会话入口权限矩阵（仅在线且具会话读权限时开放）
+    expect(canBrowseDirectoryExternalSessions(true, "local_owner")).toBe(true);
+    expect(canBrowseDirectoryExternalSessions(true, "remote_client")).toBe(true);
+    expect(canBrowseDirectoryExternalSessions(true, "local_admin")).toBe(false);
+    expect(canBrowseDirectoryExternalSessions(true, "remote_notifier")).toBe(false);
+    expect(canBrowseDirectoryExternalSessions(true, "unknown")).toBe(false);
+    expect(canBrowseDirectoryExternalSessions(false, "local_owner")).toBe(false);
+
+    expect(resolveDirectoryExternalDisabledReason(true, "local_owner")).toBeNull();
+    expect(resolveDirectoryExternalDisabledReason(true, "remote_client")).toBeNull();
+    expect(resolveDirectoryExternalDisabledReason(false, "local_owner")).toContain("离线");
+    expect(resolveDirectoryExternalDisabledReason(true, "remote_notifier")).toContain("读取权限");
+    expect(resolveDirectoryExternalDisabledReason(true, "local_admin")).toContain("读取权限");
   });
 });
 
@@ -745,5 +761,12 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
         expect(findViolations(content, FORBIDDEN_HTML_SINKS, file)).toEqual([]);
       }
     }
+
+    const externalSessionsSrc = readFileSync(
+      join(appRoot, "workbench/sidebar/DirectoryExternalSessions.tsx"),
+      "utf8",
+    );
+    expect(externalSessionsSrc).not.toContain("单驱动查询");
+    expect(externalSessionsSrc).not.toContain("dir-load-external-");
   });
 });
