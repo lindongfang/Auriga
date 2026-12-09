@@ -18,7 +18,7 @@
     "test": "npm run build && npm run test:unit && node --test tests/workspace-boundaries.test.mjs tests/security-boundaries.test.mjs"
   },
   "devDependencies": {
-    "@eslint/js": "^9.22.0",
+    "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.51.1",
     "eslint": "^9.22.0",
     "eslint-plugin-solid": "^0.14.5",
