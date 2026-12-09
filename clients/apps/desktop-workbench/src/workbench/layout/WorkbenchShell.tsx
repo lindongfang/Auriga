@@ -333,10 +333,9 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
       return;
     }
 
-    const onResize = () => {
+    const syncViewportWidth = (nextWidth: number) => {
       const prevWidth = viewportWidth();
-      const nextWidth = window.innerWidth;
-      if (prevWidth === nextWidth) {
+      if (!Number.isFinite(nextWidth) || nextWidth <= 0 || prevWidth === nextWidth) {
         return;
       }
       const prevMode = classifyViewportMode(prevWidth);
@@ -370,6 +369,11 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
           setInternalRightOpen(reconciled.rightOpen);
         }
       }
+    };
+
+    const onResize = () => {
+      const rootWidth = document.documentElement?.clientWidth ?? 0;
+      syncViewportWidth(rootWidth > 0 ? rootWidth : window.innerWidth);
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -452,9 +456,21 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
     window.addEventListener("resize", onResize);
     window.addEventListener("keydown", onKeyDown, { capture: true });
 
+    let resizeObserver: ResizeObserver | null = null;
+    const rootEl = typeof document !== "undefined" ? document.documentElement : null;
+    if (typeof ResizeObserver !== "undefined" && rootEl) {
+      resizeObserver = new ResizeObserver((entries) => {
+        const entryWidth = Math.round(entries[0]?.contentRect.width ?? 0);
+        const fallbackWidth = rootEl.clientWidth > 0 ? rootEl.clientWidth : window.innerWidth;
+        syncViewportWidth(entryWidth > 0 ? entryWidth : fallbackWidth);
+      });
+      resizeObserver.observe(rootEl);
+    }
+
     onCleanup(() => {
       window.removeEventListener("resize", onResize);
       window.removeEventListener("keydown", onKeyDown, { capture: true });
+      resizeObserver?.disconnect();
     });
   });
 

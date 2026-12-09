@@ -2101,11 +2101,11 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await assertShellBoundsAndInvariants(page);
 
     await page.setViewportSize({ width: 1024, height: 700 });
-    await page.waitForTimeout(60);
+    await expect(page.getByTestId("aw-right-panel")).toHaveCount(0);
     await assertShellBoundsAndInvariants(page);
 
     await page.setViewportSize({ width: 390, height: 600 });
-    await page.waitForTimeout(80);
+    await expect(page.getByTestId("aw-left-sidebar")).toHaveCount(0);
     await assertShellBoundsAndInvariants(page);
 
     guards.assertZeroErrors();
