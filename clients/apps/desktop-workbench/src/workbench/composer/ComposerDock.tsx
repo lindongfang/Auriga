@@ -116,6 +116,12 @@ export interface ComposerDockProps {
   readonly onRegisterFocusHandle?:
     | ((handle: { readonly focusProgrammatically: () => void; readonly focusUser: () => void }) => void)
     | undefined;
+  /** 是否作为中部画布底部的悬浮渐隐叠层渲染。 */
+  readonly overlay?: boolean | undefined;
+  /** 是否显示锚定于输入坞上方的「最新输出」回底胶囊。 */
+  readonly showScrollToBottom?: boolean | undefined;
+  readonly onScrollToBottom?: (() => void) | undefined;
+  readonly onDockHeightChange?: ((height: number) => void) | undefined;
 }
 
 const DEFAULT_PLACEHOLDER =
@@ -124,6 +130,7 @@ const BLOCKED_GATE_SUBMIT_ERROR =
   "当前存在待确认提问或待审批门禁，请先处理待决事项或点击「取消本轮」后再发送";
 
 export function ComposerDock(props: ComposerDockProps) {
+  let dockRef: HTMLDivElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
   let fileInputRef: HTMLInputElement | undefined;
   let attachmentWrapRef: HTMLDivElement | undefined;
@@ -187,6 +194,27 @@ export function ComposerDock(props: ComposerDockProps) {
       focusUser: () => {
         textareaRef?.focus();
       },
+    });
+
+    const reportDockHeight = () => {
+      if (!dockRef || !props.onDockHeightChange) {
+        return;
+      }
+      props.onDockHeightChange(Math.ceil(dockRef.getBoundingClientRect().height));
+    };
+
+    reportDockHeight();
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && dockRef) {
+      observer = new ResizeObserver(() => {
+        reportDockHeight();
+      });
+      observer.observe(dockRef);
+    }
+
+    onCleanup(() => {
+      observer?.disconnect();
+      props.onDockHeightChange?.(0);
     });
   });
 
@@ -644,8 +672,30 @@ export function ComposerDock(props: ComposerDockProps) {
   });
 
   return (
-    <div class="awc-dock" data-testid="composer-dock">
+    <div
+      ref={dockRef}
+      class={props.overlay ? "awc-dock awc-dock-overlay" : "awc-dock"}
+      data-testid="composer-dock"
+      data-overlay={props.overlay ? "true" : "false"}
+    >
       <div class="awc-wrapper" data-testid="composer-wrapper">
+        <Show when={props.showScrollToBottom && props.onScrollToBottom}>
+          <div
+            class="awc-scroll-bottom-anchor"
+            data-testid="composer-scroll-bottom-anchor"
+          >
+            <button
+              type="button"
+              class="conv-scroll-bottom-pill awc-scroll-bottom-pill"
+              data-testid="conv-scroll-bottom-pill"
+              onClick={() => props.onScrollToBottom?.()}
+            >
+              <Icon name="arrow-down" size={13} />
+              <span>最新输出</span>
+            </button>
+          </div>
+        </Show>
+
         <ComposerStatusStack
           scopeKey={props.scopeKey}
           planChecklist={props.planChecklist}

@@ -259,14 +259,22 @@ function renderTimelineItem(
             <Show when={props.onInspectRaw}>
               <button
                 type="button"
-                class="tl-action-link"
+                class="tl-action-link tl-raw-icon-btn"
                 data-testid={`inspect-raw-${item.itemKey}`}
+                aria-label="查看原始载荷"
+                title="查看原始载荷"
                 onClick={() => props.onInspectRaw?.(item)}
               >
-                <Show when={showIcons()}>
+                <Show
+                  when={showIcons()}
+                  fallback={
+                    <span class="tl-raw-glyph" aria-hidden="true">
+                      &lt;/&gt;
+                    </span>
+                  }
+                >
                   <Icon name="code-2" size={12} />
                 </Show>
-                <span>原始载荷</span>
               </button>
             </Show>
           </div>
@@ -432,16 +440,25 @@ export function TimelineView(props: TimelineViewProps) {
                   props.onInspectRaw && !itemHasInternalRawButton(entry.item)
                 }
               >
-                <div class="tl-item-inspect-row">
-                  <button
-                    type="button"
-                    class="desktop-button tl-btn-compact"
-                    data-testid={`inspect-raw-${entry.item.itemKey}`}
-                    onClick={() => props.onInspectRaw?.(entry.item)}
+                <button
+                  type="button"
+                  class="tl-raw-corner-btn"
+                  data-testid={`inspect-raw-${entry.item.itemKey}`}
+                  aria-label="查看原始载荷"
+                  title="查看原始载荷"
+                  onClick={() => props.onInspectRaw?.(entry.item)}
+                >
+                  <Show
+                    when={showIcons()}
+                    fallback={
+                      <span class="tl-raw-glyph" aria-hidden="true">
+                        &lt;/&gt;
+                      </span>
+                    }
                   >
-                    原始载荷
-                  </button>
-                </div>
+                    <Icon name="code-2" size={11} />
+                  </Show>
+                </button>
               </Show>
             </div>
           )

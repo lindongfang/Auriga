@@ -305,6 +305,33 @@ export function computePlanBarSummary(
   };
 }
 
+/** 任务清单栏收敛标题与可选副标题。 */
+export interface PlanBarHeading {
+  readonly title: string;
+  readonly subtitle: string | null;
+}
+
+const DEFAULT_PLAN_BAR_TITLES = new Set([
+  "任务清单",
+  "本轮任务清单",
+  "本轮任务规划清单",
+]);
+
+/**
+ * 精简输入坞任务清单栏默认标题：
+ * - 默认主标题统一收敛为 `"任务清单"`；
+ * - 若载荷携带非默认业务标题，则作为紧凑副标题展示；默认占位标题不重复透出。
+ */
+export function resolvePlanBarHeading(
+  rawTitle: string | null | undefined,
+): PlanBarHeading {
+  const trimmed = rawTitle?.trim() ?? "";
+  if (!trimmed || DEFAULT_PLAN_BAR_TITLES.has(trimmed)) {
+    return { title: "任务清单", subtitle: null };
+  }
+  return { title: "任务清单", subtitle: trimmed };
+}
+
 /** 判定候选工作区文件是否为二进制文件（优先读取显式 `isBinary`，否则按扩展名兜底）。 */
 export function isBinaryWorkspaceFile(file: WorkspaceFileCandidate): boolean {
   if (file.isBinary === true) {

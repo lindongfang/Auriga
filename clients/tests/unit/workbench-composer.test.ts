@@ -28,6 +28,7 @@ import {
   resolveComposerActionState,
   resolveComposerLockState,
   resolveEnterSubmitMode,
+  resolvePlanBarHeading,
   resolveTopDisconnectBannerState,
   stripAtQueryOnSelect,
   validateAttachmentFile,
@@ -644,6 +645,21 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     ).toEqual({
       showLocalHostDisconnectBanner: false,
       showActiveRemoteDisconnectBanner: false,
+    });
+  });
+
+  it("resolvePlanBarHeading 将默认占位标题精简为任务清单并仅对非默认标题保留副标题", () => {
+    expect(resolvePlanBarHeading(null)).toEqual({ title: "任务清单", subtitle: null });
+    expect(resolvePlanBarHeading("   ")).toEqual({ title: "任务清单", subtitle: null });
+    expect(resolvePlanBarHeading("任务清单")).toEqual({ title: "任务清单", subtitle: null });
+    expect(resolvePlanBarHeading("本轮任务清单")).toEqual({ title: "任务清单", subtitle: null });
+    expect(resolvePlanBarHeading("本轮任务规划清单")).toEqual({
+      title: "任务清单",
+      subtitle: null,
+    });
+    expect(resolvePlanBarHeading("重构会话状态机")).toEqual({
+      title: "任务清单",
+      subtitle: "重构会话状态机",
     });
   });
 });

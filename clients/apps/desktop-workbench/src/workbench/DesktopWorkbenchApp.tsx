@@ -307,7 +307,10 @@ export function DesktopWorkbenchApp() {
   let mounted = true;
   let lastProbeTriggerMs = 0;
   let composerFocusHandle: { focusProgrammatically: () => void; focusUser: () => void } | null = null;
+  let scrollCanvasToBottomFn: (() => void) | null = null;
   let snapshotLoadController: AbortController | null = null;
+  const [canvasShowScrollBottom, setCanvasShowScrollBottom] = createSignal(false);
+  const [composerDockHeight, setComposerDockHeight] = createSignal(0);
 
   const nextRequestId = () => {
     reqCounter += 1;
@@ -2353,6 +2356,9 @@ export function DesktopWorkbenchApp() {
     </div>
   );
 
+  const hasComposerDock = () =>
+    selectedSummary() !== null || store.state.externalPreviewThread !== null;
+
   const renderMainContent = () => (
     <Show
       when={canRead() || store.state.externalPreviewThread !== null}
@@ -2389,14 +2395,9 @@ export function DesktopWorkbenchApp() {
         }
       >
         <div
-          style={{
-            position: "relative",
-            display: "flex",
-            "flex-direction": "column",
-            flex: "1 1 auto",
-            "min-width": "0",
-            "min-height": "0",
-          }}
+          class="conv-center-stage"
+          data-has-dock={hasComposerDock() ? "true" : "false"}
+          style={{ "--conv-dock-height": `${hasComposerDock() ? composerDockHeight() : 0}px` }}
         >
           <Show
             when={store.state.externalPreviewThread}
@@ -2414,6 +2415,13 @@ export function DesktopWorkbenchApp() {
                 loadingOlder={loadingOlder()}
                 supportsFork={activeCapabilities().supportsFork}
                 supportsRevert={activeCapabilities().supportsRevert}
+                hasOverlayDock={hasComposerDock()}
+                dockHeightPx={hasComposerDock() ? composerDockHeight() : 0}
+                externalScrollBottomHost={hasComposerDock()}
+                onScrollBottomChange={setCanvasShowScrollBottom}
+                onRegisterScrollToBottom={(fn) => {
+                  scrollCanvasToBottomFn = fn;
+                }}
                 onChangeDisplayMode={(mode) => setDisplayMode(mode)}
                 onLoadOlderHistory={handleLoadOlderTurns}
                 onExpandSubagent={handleExpandSubagent}
@@ -2475,12 +2483,15 @@ export function DesktopWorkbenchApp() {
             )}
           </Show>
 
-          <Show
-            when={
-              selectedSummary() !== null || store.state.externalPreviewThread !== null
-            }
-          >
+          <Show when={hasComposerDock()}>
             <ComposerDock
+              overlay={true}
+              showScrollToBottom={
+                store.state.externalPreviewThread === null &&
+                canvasShowScrollBottom()
+              }
+              onScrollToBottom={() => scrollCanvasToBottomFn?.()}
+              onDockHeightChange={setComposerDockHeight}
               scopeKey={activeComposerScopeKey()}
               nodeId={activeScopeForComposer().nodeId}
               sessionId={
