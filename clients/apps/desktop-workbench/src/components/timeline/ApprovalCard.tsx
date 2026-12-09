@@ -1,6 +1,6 @@
 /**
  * 严格权限审批卡原语（支持命令/补丁双形态与子 Agent 冒泡来源跳转）：
- * - 原样逐个渲染控制面下发的全部 `PermissionOptionWire` 候选按钮（含 `label ?? optionId` 与 `kind`）及显式「取消本轮」按钮；
+ * - 原样逐个渲染控制面下发的全部 `PermissionOptionWire` 候选按钮（展示可读 `label`，协议 `kind` 用于语义色阶分层与无障碍元数据，不在按钮面平铺内部枚举字样）及显式「取消本轮」按钮；
  * - 严禁压扁为布尔开关（零 checkbox / switch）；
  * - 当携带结构化 Diff 或 `FileDiffPayload` 时以「补丁预览」形态渲染，否则以「命令操作」形态渲染；
  * - 清晰标注子 Agent 会话归属（`subagentSessionId`）并支持跳转查看子 Agent；
@@ -17,7 +17,12 @@ import {
 } from "@auriga/contract-client";
 import { Icon } from "../ui/Icon.js";
 import { DiffView } from "./DiffView.js";
-import { createApprovalSubmitGuard, formatPermissionOption } from "./helpers.js";
+import {
+  createApprovalSubmitGuard,
+  formatPermissionOption,
+  resolvePermissionOptionHint,
+  resolvePermissionOptionTone,
+} from "./helpers.js";
 
 export type ApprovalPayloadMode = "command" | "patch";
 
@@ -86,6 +91,21 @@ export function resolveApprovalPayloadView(
   };
 }
 
+/** 解析已裁决审批卡的面向用户可读选项标签（缺失时回退 optionId）。 */
+export function resolveApprovalSelectedLabel(
+  approval: ApprovalCardPayload,
+): string {
+  const targetId = approval.selectedOptionId;
+  if (!targetId) {
+    return "已确认";
+  }
+  const matched = approval.options.find((opt) => opt.optionId === targetId);
+  if (matched?.label && matched.label.trim().length > 0) {
+    return matched.label.trim();
+  }
+  return targetId;
+}
+
 export interface ApprovalCardProps {
   readonly itemKey: string;
   readonly approval: ApprovalCardPayload;
@@ -139,9 +159,28 @@ export function ApprovalCard(props: ApprovalCardProps) {
     >
       <header class="tl-card-header">
         <div class="tl-approval-title-row">
-          <span class="tl-role-badge tl-badge-warn">
+          <span
+            class={
+              props.approval.status === "cancelled"
+                ? "tl-role-badge tl-badge-danger"
+                : props.approval.status === "approved"
+                  ? "tl-role-badge tl-badge-ok"
+                  : "tl-role-badge tl-badge-warn"
+            }
+          >
             <Show when={props.showIcons}>
-              <Icon name="shield-alert" size={12} />
+              <Icon
+                name={
+                  props.approval.status === "approved"
+                    ? "shield-check"
+                    : props.approval.status === "cancelled"
+                      ? "shield-x"
+                      : payloadView().mode === "patch"
+                        ? "file-diff"
+                        : "shield-alert"
+                }
+                size={12}
+              />
             </Show>
             <span>{payloadView().mode === "patch" ? "补丁审批" : "权限审批"}</span>
           </span>
@@ -174,15 +213,16 @@ export function ApprovalCard(props: ApprovalCardProps) {
             </button>
           </Show>
           <span
-            class="tl-approval-status"
+            class={`tl-approval-status is-${props.approval.status}`}
             data-testid={`approval-status-${props.approval.approvalId}`}
+            data-selected-option-id={props.approval.selectedOptionId ?? undefined}
           >
             {props.approval.status === "pending"
               ? submitting()
                 ? "提交裁决中…"
                 : "等待审批"
               : props.approval.status === "approved"
-                ? `已裁决 (${props.approval.selectedOptionId ?? "selected"})`
+                ? `已裁决 · ${resolveApprovalSelectedLabel(props.approval)}`
                 : props.approval.status === "cancelled"
                   ? "已取消"
                   : "未知状态"}
@@ -241,30 +281,36 @@ export function ApprovalCard(props: ApprovalCardProps) {
           data-testid={`approval-options-${props.approval.approvalId}`}
         >
           <For each={formattedOptions()}>
-            {(opt) => (
-              <button
-                type="button"
-                class="desktop-button tl-approval-btn"
-                data-testid={`approval-option-${props.approval.approvalId}-${opt.optionId}`}
-                disabled={isDisabled()}
-                onClick={() =>
-                  void submitDecision({
-                    outcome: "selected",
-                    optionId: opt.optionId,
-                  })
-                }
-              >
-                <span>{opt.label}</span>
-                <Show when={opt.kind}>
-                  {(kind) => <span class="tl-option-kind">{kind()}</span>}
-                </Show>
-              </button>
-            )}
+            {(opt) => {
+              const tone = resolvePermissionOptionTone(opt.kind);
+              const hint = resolvePermissionOptionHint(opt.kind);
+              return (
+                <button
+                  type="button"
+                  class={`desktop-button tl-approval-btn tl-approval-btn-${tone}`}
+                  data-testid={`approval-option-${props.approval.approvalId}-${opt.optionId}`}
+                  data-option-kind={opt.kind ?? ""}
+                  data-approval-tone={tone}
+                  title={hint ?? opt.label}
+                  disabled={isDisabled()}
+                  onClick={() =>
+                    void submitDecision({
+                      outcome: "selected",
+                      optionId: opt.optionId,
+                    })
+                  }
+                >
+                  <span>{opt.label}</span>
+                </button>
+              );
+            }}
           </For>
           <button
             type="button"
-            class="desktop-button desktop-button-danger tl-approval-btn"
+            class="desktop-button desktop-button-danger tl-approval-btn tl-approval-btn-cancel"
             data-testid={`approval-cancel-${props.approval.approvalId}`}
+            data-approval-tone="cancel"
+            title="取消当前操作并中止本轮"
             disabled={isDisabled()}
             onClick={() => void submitDecision({ outcome: "cancelled" })}
           >

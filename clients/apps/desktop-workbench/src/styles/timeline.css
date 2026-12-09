@@ -1756,15 +1756,56 @@
 
 .tl-elicit-prompt-row {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   justify-content: space-between;
+  gap: 10px;
+}
+
+.tl-elicit-prompt-main {
+  display: flex;
+  align-items: flex-start;
   gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.tl-elicit-q-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  margin-top: 1px;
+  border-radius: 6px;
+  border: 1px solid var(--cyan-border);
+  background: var(--cyan-soft);
+  color: var(--cyan);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.tl-elicit-mode-pill {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.3;
+  flex-shrink: 0;
+  user-select: none;
 }
 
 .tl-elicit-prompt {
   margin: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
 .tl-elicit-options {
@@ -1774,12 +1815,10 @@
 }
 
 .tl-elicit-option {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  display: block;
   width: 100%;
-  padding: 8px 10px;
-  border-radius: 9px;
+  padding: 9px 11px;
+  border-radius: 10px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface-subtle);
   color: var(--text-primary);
@@ -1792,44 +1831,98 @@
   background: var(--bg-surface-hover);
 }
 
+.tl-elicit-option:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: -1px;
+}
+
+.tl-elicit-option:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
 .tl-elicit-option-selected {
   border-color: var(--cyan-border);
   background: var(--cyan-soft);
 }
 
-.tl-elicit-option-head {
+.tl-elicit-option-row {
   display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
-  font-weight: 500;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
 }
 
-.tl-elicit-option-check {
+.tl-elicit-option-indicator {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 16px;
   height: 16px;
-  border-radius: 4px;
-  border: 1px solid var(--border-strong);
+  margin-top: 2px;
+  border: 1.5px solid var(--border-strong);
   background: var(--bg-chrome);
-  color: var(--cyan);
   flex-shrink: 0;
+}
+
+.tl-elicit-indicator-radio {
+  border-radius: 999px;
+}
+
+.tl-elicit-indicator-radio.is-selected {
+  border-color: var(--cyan);
+}
+
+.tl-elicit-radio-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--cyan);
+}
+
+.tl-elicit-indicator-checkbox {
+  border-radius: 4px;
+}
+
+.tl-elicit-indicator-checkbox.is-selected {
+  border-color: var(--cyan);
+  background: var(--cyan);
+  color: var(--on-cyan);
+}
+
+.tl-elicit-option-content {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.tl-elicit-option-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
 .tl-elicit-rec-badge {
   padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-radius: 6px;
+  border: 1px solid var(--cyan-border);
+  background: var(--cyan-soft);
+  color: var(--cyan);
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
 .tl-elicit-option-desc {
-  padding-left: 23px;
   font-size: 11.5px;
+  line-height: 1.45;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .tl-elicit-custom-note {
@@ -1838,26 +1931,124 @@
   gap: 4px;
 }
 
+.tl-elicit-textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.tl-elicit-textarea:focus {
+  outline: none;
+  border-color: var(--cyan-border);
+}
+
 .tl-elicit-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  padding-top: 6px;
+  padding-top: 8px;
   border-top: 1px solid var(--border-subtle);
 }
 
-.tl-elicit-page-btns,
-.tl-elicit-submit-btns {
+.tl-elicit-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-left: auto;
 }
 
-.tl-elicit-page-btns {
-  margin-left: 0;
+.desktop-button.tl-elicit-btn-skip,
+.desktop-button.tl-elicit-btn-nav,
+.desktop-button.tl-elicit-btn-step,
+.desktop-button.tl-elicit-btn-submit-primary,
+.desktop-button.tl-elicit-btn-submit-preselected,
+.desktop-button.tl-elicit-btn-submit-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 11px;
+  white-space: nowrap;
+}
+
+.desktop-button.tl-elicit-btn-skip {
+  background: var(--bg-chrome);
+  color: var(--text-secondary);
+  border-color: var(--border-subtle);
+}
+
+.desktop-button.tl-elicit-btn-skip:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+.desktop-button.tl-elicit-btn-nav:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-hover);
+}
+
+.desktop-button.tl-elicit-btn-step {
+  background: var(--cyan-soft);
+  color: var(--cyan);
+  border-color: var(--cyan-border);
+  font-weight: 500;
+}
+
+.desktop-button.tl-elicit-btn-step:hover:not(:disabled) {
+  border-color: var(--cyan);
+  background: var(--cyan-soft);
+}
+
+.desktop-button.tl-elicit-btn-submit-primary {
+  background: var(--cyan);
+  color: var(--on-cyan);
+  border-color: var(--cyan);
+  font-weight: 600;
+}
+
+.desktop-button.tl-elicit-btn-submit-primary:hover:not(:disabled) {
+  border-color: var(--cyan);
+  opacity: 0.92;
+}
+
+.desktop-button.tl-elicit-btn-submit-preselected {
+  background: var(--bg-chrome);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  font-weight: 600;
+}
+
+.desktop-button.tl-elicit-btn-submit-preselected:hover:not(:disabled) {
+  border-color: var(--cyan-border);
+  background: var(--bg-surface-hover);
+}
+
+.desktop-button.tl-elicit-btn-submit-secondary {
+  background: var(--bg-surface-subtle);
+  color: var(--text-secondary);
+  border-color: var(--border-subtle);
+  font-weight: 600;
+}
+
+.desktop-button.tl-elicit-btn-skip:focus-visible,
+.desktop-button.tl-elicit-btn-nav:focus-visible,
+.desktop-button.tl-elicit-btn-step:focus-visible,
+.desktop-button.tl-elicit-btn-submit-primary:focus-visible,
+.desktop-button.tl-elicit-btn-submit-preselected:focus-visible,
+.desktop-button.tl-elicit-btn-submit-secondary:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 1px;
 }
 
 .tl-elicit-echo-list,
@@ -1913,24 +2104,165 @@
 
 .tl-card-approval {
   border-color: var(--amber-border);
+  border-left: 3px solid var(--amber);
+}
+
+.tl-card-approval[data-approval-status="approved"] {
+  border-color: var(--border-strong);
+  border-left-color: var(--emerald);
+}
+
+.tl-card-approval[data-approval-status="cancelled"] {
+  border-color: var(--rose-border);
+  border-left-color: var(--rose);
+}
+
+.tl-role-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tl-badge-ok {
+  color: var(--emerald);
+}
+
+.tl-badge-danger {
+  color: var(--rose);
+}
+
+.tl-approval-status {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.tl-approval-status.is-pending {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.tl-approval-status.is-approved {
+  border-color: var(--emerald-border);
+  background: var(--emerald-soft);
+  color: var(--emerald);
+}
+
+.tl-approval-status.is-cancelled {
+  border-color: var(--rose-border);
+  background: var(--rose-soft);
+  color: var(--rose);
+}
+
+.tl-approval-command {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--code-bg);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  max-height: 180px;
 }
 
 .tl-approval-options {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+  padding-top: 2px;
 }
 
 .tl-approval-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
-.tl-option-kind {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--text-muted);
+.desktop-button.tl-approval-btn-allow_once {
+  background: var(--amber);
+  color: var(--on-amber);
+  border-color: var(--amber);
+  font-weight: 600;
+}
+
+.desktop-button.tl-approval-btn-allow_once:hover:not(:disabled) {
+  border-color: var(--amber);
+  opacity: 0.92;
+}
+
+.desktop-button.tl-approval-btn-allow_always {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: var(--amber-border);
+}
+
+.desktop-button.tl-approval-btn-allow_always:hover:not(:disabled) {
+  border-color: var(--amber);
+  background: var(--amber-soft);
+}
+
+.desktop-button.tl-approval-btn-reject_once {
+  background: var(--bg-surface-subtle);
+  color: var(--rose);
+  border-color: var(--rose-border);
+}
+
+.desktop-button.tl-approval-btn-reject_once:hover:not(:disabled) {
+  border-color: var(--rose);
+  background: var(--rose-soft);
+}
+
+.desktop-button.tl-approval-btn-reject_always {
+  background: var(--rose-soft);
+  color: var(--rose);
+  border-color: var(--rose-border);
+}
+
+.desktop-button.tl-approval-btn-reject_always:hover:not(:disabled) {
+  border-color: var(--rose);
+}
+
+.desktop-button.tl-approval-btn-neutral {
+  background: var(--bg-surface-subtle);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.desktop-button.tl-approval-btn-neutral:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  background: var(--bg-surface-hover);
+}
+
+.desktop-button.tl-approval-btn-cancel {
+  background: var(--status-danger-bg);
+  color: var(--status-danger);
+  border-color: var(--status-danger);
+  font-weight: 600;
+}
+
+.desktop-button.tl-approval-btn-cancel:hover:not(:disabled) {
+  border-color: var(--rose);
+  background: var(--rose-soft);
+}
+
+.desktop-button.tl-approval-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .tl-approval-patch-wrap {

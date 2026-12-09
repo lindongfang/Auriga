@@ -238,6 +238,51 @@ export function formatPermissionOption(
   };
 }
 
+/** 权限候选按钮语义色阶分类（禁止直接裸露协议枚举文案给普通用户）。 */
+export type PermissionOptionTone =
+  | "allow_once"
+  | "allow_always"
+  | "reject_once"
+  | "reject_always"
+  | "neutral";
+
+/** 根据控制面下发的 `PermissionOptionWire.kind` 映射安全分层视觉语义。 */
+export function resolvePermissionOptionTone(
+  kind: string | null | undefined,
+): PermissionOptionTone {
+  const normalized = kind?.trim().toLowerCase() ?? "";
+  switch (normalized) {
+    case "allow_once":
+      return "allow_once";
+    case "allow_always":
+      return "allow_always";
+    case "reject_once":
+      return "reject_once";
+    case "reject_always":
+      return "reject_always";
+    default:
+      return "neutral";
+  }
+}
+
+/** 将协议 `kind` 转为面向用户的中文辅助说明（用于 `title` 悬停提示，不平铺英文枚举）。 */
+export function resolvePermissionOptionHint(
+  kind: string | null | undefined,
+): string | null {
+  switch (resolvePermissionOptionTone(kind)) {
+    case "allow_once":
+      return "仅对本次操作放行";
+    case "allow_always":
+      return "后续同类操作将自动放行，请审慎确认";
+    case "reject_once":
+      return "仅拒绝本次调用";
+    case "reject_always":
+      return "后续同类操作将自动拒绝";
+    default:
+      return null;
+  }
+}
+
 /** 审批卡片防重提交守卫（纯函数状态控制，防止网络延迟期重复提交）。 */
 export interface ApprovalSubmitGuard {
   tryBegin(): boolean;

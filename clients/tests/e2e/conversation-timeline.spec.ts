@@ -242,17 +242,67 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("raw-inspector-drawer")).toHaveCount(0);
 
-    // 4. 多题 ElicitationCard：推荐预选 vs 已确认计数、自由取消最后一项、提交锁定与双模式回显
+    // 4. 多题 ElicitationCard：Q1/Q2 题号徽章、单选圆形 Radio / 多选方形 Checkbox、底部操作流、推荐预选计数与双模式回显
+    const alphaElicit = page.getByTestId("elicitation-card-elicit-alpha-1");
+    await expect(page.getByTestId("elicitation-q-badge-elicit-alpha-1")).toHaveText("Q1");
     await expect(page.getByTestId("elicitation-progress-elicit-alpha-1")).toHaveText(
       "已确认 0/2 · 含推荐预选",
     );
+    await expect(page.getByTestId("elicitation-skip-elicit-alpha-1")).toHaveText("跳过提问");
+    await expect(page.getByTestId("elicitation-prev-elicit-alpha-1")).toBeDisabled();
+    await expect(page.getByTestId("elicitation-next-elicit-alpha-1")).toContainText(
+      "确认并下一题 (2/2)",
+    );
+    await expect(page.getByTestId("elicitation-submit-elicit-alpha-1")).toHaveAttribute(
+      "data-submit-variant",
+      "preselected",
+    );
+    await expect(page.getByTestId("elicitation-submit-elicit-alpha-1")).toContainText(
+      "采用预选并提交 (已看 0/2)",
+    );
+
+    // 验证 Q1 单选题指示器为圆形 Radio
+    const q1RadioIndicator = alphaElicit
+      .locator('[data-indicator-kind="radio"]')
+      .first();
+    await expect(q1RadioIndicator).toBeVisible();
+    await expect(alphaElicit.locator('[data-indicator-kind="checkbox"]')).toHaveCount(0);
+    const q1BorderRadius = await q1RadioIndicator.evaluate((el) =>
+      Number.parseFloat(getComputedStyle(el).borderTopLeftRadius),
+    );
+    expect(q1BorderRadius).toBeGreaterThanOrEqual(8);
+
     // 单选取消推荐预选项，提交禁用
     await page.getByTestId("elicitation-option-elicit-alpha-1-q-scope-opt-full").click();
     await expect(page.getByTestId("elicitation-submit-elicit-alpha-1")).toBeDisabled();
-    // 重新选中并切换第 2 题
+    // 重新选中并点击「确认并下一题」切换第 2 题
     await page.getByTestId("elicitation-option-elicit-alpha-1-q-scope-opt-fast").click();
     await page.getByTestId("elicitation-next-elicit-alpha-1").click();
+    await expect(page.getByTestId("elicitation-q-badge-elicit-alpha-1")).toHaveText("Q2");
     await expect(page.getByTestId("elicitation-progress-elicit-alpha-1")).toContainText("已确认 1/2");
+
+    // 验证 Q2 多选题指示器为方形 Checkbox
+    const q2CheckboxIndicator = alphaElicit
+      .locator('[data-indicator-kind="checkbox"]')
+      .first();
+    await expect(q2CheckboxIndicator).toBeVisible();
+    await expect(alphaElicit.locator('[data-indicator-kind="radio"]')).toHaveCount(0);
+    const q2BorderRadius = await q2CheckboxIndicator.evaluate((el) =>
+      Number.parseFloat(getComputedStyle(el).borderTopLeftRadius),
+    );
+    expect(q2BorderRadius).toBeLessThanOrEqual(6);
+
+    // 点击「确认本题」后全部题已看，主提交按钮切换为 primary 「提交回答 (2/2)」
+    await page.getByTestId("elicitation-confirm-current-elicit-alpha-1").click();
+    await expect(page.getByTestId("elicitation-progress-elicit-alpha-1")).toHaveText("已确认 2/2");
+    await expect(page.getByTestId("elicitation-submit-elicit-alpha-1")).toHaveAttribute(
+      "data-submit-variant",
+      "primary",
+    );
+    await expect(page.getByTestId("elicitation-submit-elicit-alpha-1")).toContainText(
+      "提交回答 (2/2)",
+    );
+
     await page.getByTestId("elicitation-note-elicit-alpha-1").fill("双内核已核对");
     await page.getByTestId("elicitation-submit-elicit-alpha-1").click();
     await expect(page.getByTestId("elicitation-status-elicit-alpha-1")).toHaveText("已锁定");
@@ -265,7 +315,43 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await page.getByTestId("elicitation-skip-elicit-skip-preview").click();
     await expect(page.getByTestId("elicitation-status-elicit-skip-preview")).toHaveText("已跳过");
 
-    // 5. 唯一顶部提醒条（绝无盲批按钮）、折叠态静默预拉取冒泡徽章、定位展开孙代理与双形态审批裁决
+    // 5. 唯一顶部提醒条（绝无盲批按钮）、审批按钮隐藏协议枚举且语义色阶分层、定位展开孙代理与双形态审批裁决
+    const mainApprovalCard = page.getByTestId("approval-card-appr-main-4");
+    await expect(mainApprovalCard.locator(".tl-option-kind")).toHaveCount(0);
+    const mainApprovalOptions = mainApprovalCard.getByTestId("approval-options-appr-main-4");
+    await expect(mainApprovalOptions.locator("button")).toHaveCount(5);
+    for (const [optId, expectedLabel] of [
+      ["allow_once", "仅本次允许"],
+      ["allow_always", "始终允许"],
+      ["reject_once", "本次拒绝"],
+      ["reject_always", "永久拒绝"],
+    ] as const) {
+      const btn = mainApprovalCard.getByTestId(`approval-option-appr-main-4-${optId}`);
+      await expect(btn).toHaveText(expectedLabel);
+      await expect(btn).toHaveAttribute("data-option-kind", optId);
+      await expect(btn).toHaveAttribute("data-approval-tone", optId);
+    }
+    await expect(
+      mainApprovalCard.getByTestId("approval-cancel-appr-main-4"),
+    ).toHaveAttribute("data-approval-tone", "cancel");
+
+    const approvalStyles = await mainApprovalOptions.evaluate((container) => {
+      const pick = (selector: string) => {
+        const el = container.querySelector(selector);
+        if (!el) return null;
+        const cs = getComputedStyle(el);
+        return { bg: cs.backgroundColor, border: cs.borderColor, color: cs.color };
+      };
+      return {
+        allowOnce: pick('[data-approval-tone="allow_once"]'),
+        allowAlways: pick('[data-approval-tone="allow_always"]'),
+        rejectOnce: pick('[data-approval-tone="reject_once"]'),
+        cancel: pick('[data-approval-tone="cancel"]'),
+      };
+    });
+    expect(approvalStyles.allowOnce).not.toEqual(approvalStyles.allowAlways);
+    expect(approvalStyles.allowOnce).not.toEqual(approvalStyles.rejectOnce);
+    expect(approvalStyles.rejectOnce).not.toEqual(approvalStyles.cancel);
     await expect(page.getByTestId("subagent-card-sub-sec-1")).not.toContainText("状态:");
     await expect(page.getByTestId("subagent-status-pill-sub-sec-1")).toHaveText("待介入");
     await expect(page.getByTestId("subagent-badge-approval-sub-sec-1")).toContainText("2 待审");
@@ -292,6 +378,8 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await expect(grandchildCard).toBeVisible();
     await grandchildCard.getByTestId("approval-option-appr-grandchild-1-approve_read").click();
     await expect(page.getByTestId("approval-status-appr-grandchild-1")).toContainText("已裁决");
+    await expect(page.getByTestId("approval-status-appr-grandchild-1")).toContainText("授权读取目录");
+    await expect(grandchildCard.getByTestId("approval-options-appr-grandchild-1")).toHaveCount(0);
 
     // 验证补丁形态审批卡
     const patchApproval = page.getByTestId("approval-card-appr-patch-preview");
@@ -331,6 +419,40 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await page.setViewportSize({ width: 390, height: 600 });
     await page.waitForTimeout(80);
     await assertZeroOverflow(page);
+
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-024-RO: 只读门禁态禁用提问卡与审批卡操作及 remote_notifier 受限分流", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?conversation-preview=1&readonly=1");
+
+    await expect(page.getByTestId("elicitation-card-elicit-alpha-1")).toBeVisible();
+    await expect(
+      page.getByTestId("elicitation-option-elicit-alpha-1-q-scope-opt-fast"),
+    ).toBeDisabled();
+    await expect(page.getByTestId("elicitation-note-elicit-alpha-1")).toBeDisabled();
+    await expect(page.getByTestId("elicitation-skip-elicit-alpha-1")).toBeDisabled();
+    await expect(page.getByTestId("elicitation-submit-elicit-alpha-1")).toBeDisabled();
+    // 只读态仍可翻题浏览但不误标已确认
+    await page.getByTestId("elicitation-next-elicit-alpha-1").click();
+    await expect(page.getByTestId("elicitation-q-badge-elicit-alpha-1")).toHaveText("Q2");
+    await expect(page.getByTestId("elicitation-progress-elicit-alpha-1")).toHaveText(
+      "已确认 0/2 · 含推荐预选",
+    );
+
+    const approvalCard = page.getByTestId("approval-card-appr-main-4");
+    await expect(approvalCard).toBeVisible();
+    await expect(page.getByTestId("approval-readonly-appr-main-4")).toBeVisible();
+    await expect(page.getByTestId("approval-options-appr-main-4")).toHaveCount(0);
+
+    // remote_notifier 受限只读作用域分流验证
+    await page.goto("/?scope=remote_notifier");
+    await expect(page.getByTestId("aw-remote-notifier-view")).toBeVisible();
+    await expect(page.getByTestId("restricted-notifier-view")).toBeVisible();
 
     guards.assertZeroErrors();
   });
