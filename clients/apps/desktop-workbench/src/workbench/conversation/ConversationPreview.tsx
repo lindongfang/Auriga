@@ -160,7 +160,7 @@ function injectPreviewEnhancementDeltas(
     }),
   );
 
-  // 3. 运行中/失败工具（验证 Zen 模式下永不隐藏）
+  // 3. 运行中/失败工具（验证 Zen 模式下永不隐藏）与带耗时/长命令的短输出工具样例
   store.mergeStreamDelta(
     nodeId,
     makeStreamDeltaFrame(sessionId, gen, ++seq, 27, {
@@ -169,6 +169,22 @@ function injectPreviewEnhancementDeltas(
       turnIndex: 2,
       isComplete: true,
       textDelta: "[bash] cargo check\nerror: failed to verify sandbox",
+      subagentSessionId: null,
+    }),
+  );
+
+  store.mergeStreamDelta(
+    nodeId,
+    makeStreamDeltaFrame(sessionId, gen, ++seq, 27, {
+      itemKey: "preview-tool-timed",
+      kind: "tool_call",
+      turnIndex: 2,
+      isComplete: true,
+      textDelta: [
+        "[bash] cargo test --workspace --all-targets --all-features --locked -- --test-threads=2 --nocapture (1.42s)",
+        "running 12 tests",
+        "test result: ok. 12 passed; 0 failed",
+      ].join("\n"),
       subagentSessionId: null,
     }),
   );

@@ -130,6 +130,8 @@ function renderTimelineItem(
           item={item}
           loadBlobRange={props.loadBlobRange}
           defaultExpanded={(props.displayMode ?? "all") === "expanded"}
+          displayMode={props.displayMode}
+          showIcons={showIcons()}
         />
       );
     case "plan_checklist":
@@ -357,6 +359,7 @@ export function TimelineView(props: TimelineViewProps) {
   });
 
   const isExpandedMode = () => (props.displayMode ?? "all") === "expanded";
+  const showIcons = () => props.showIcons ?? (props.displayMode !== undefined);
 
   const toggleWorkFold = (foldKey: string) => {
     setExpandedWorkFolds((prev) => ({
@@ -379,6 +382,8 @@ export function TimelineView(props: TimelineViewProps) {
               items={entry.items}
               loadBlobRange={props.loadBlobRange}
               defaultExpanded={isExpandedMode()}
+              displayMode={props.displayMode}
+              showIcons={showIcons()}
             />
           ) : entry.kind === "compact_work_fold" ? (
             <section

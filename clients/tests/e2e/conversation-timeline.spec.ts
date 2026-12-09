@@ -154,10 +154,49 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await expect(page.getByTestId("conv-display-mode-trigger")).toHaveAttribute("data-active", "false");
     await expect(page.getByTestId("plan-checklist-card-alpha-plan-1")).toBeVisible();
 
-    // 3. 196px 工具输出封顶、auriga-blob 按需拉取、只读 PlanChecklistCard、FileChangesCard 与气泡操作
+    // 3. 紧凑工具卡头部摘要/耗时、单行收敛、196px 日志封顶与轻量化脚注、auriga-blob 按需拉取
+    const singleReadCard = page.getByTestId("tool-card-alpha-ro-single");
+    await expect(singleReadCard).toBeVisible();
+    await expect(page.getByTestId("tool-command-alpha-ro-single")).toHaveText("single-after-bash.ts");
+    await expect(page.getByTestId("tool-output-alpha-ro-single")).toHaveCount(0);
+    await expect(page.getByTestId("tool-footer-alpha-ro-single")).toHaveCount(0);
+    const singleCardHeight = await singleReadCard.evaluate((el) => el.getBoundingClientRect().height);
+    expect(singleCardHeight).toBeLessThanOrEqual(44);
+
+    // 带耗时与超长命令的短输出工具卡片：单行省略不撑破容器，点击头部可收起/展开
+    const timedCard = page.getByTestId("tool-card-preview-tool-timed");
+    await expect(timedCard).toBeVisible();
+    await expect(page.getByTestId("tool-duration-preview-tool-timed")).toHaveText("1.42s");
+    await expect(page.getByTestId("tool-command-preview-tool-timed")).toContainText("cargo test --workspace");
+    await expect(page.getByTestId("tool-output-preview-tool-timed")).toBeVisible();
+    const timedMetrics = await timedCard.evaluate((el) => ({
+      scrollW: el.scrollWidth,
+      clientW: el.clientWidth,
+    }));
+    expect(timedMetrics.scrollW).toBeLessThanOrEqual(timedMetrics.clientW);
+    await page.getByTestId("tool-toggle-preview-tool-timed").click();
+    await expect(page.getByTestId("tool-output-preview-tool-timed")).toHaveCount(0);
+    await page.getByTestId("tool-toggle-preview-tool-timed").click();
+    await expect(page.getByTestId("tool-output-preview-tool-timed")).toBeVisible();
+
+    // 长输出卡片：头部展示命令摘要、输出 196px 封顶、轻量脚注条支持展开/收起且不暴露 blob- 前缀
+    await expect(page.getByTestId("tool-command-alpha-bash-long")).toHaveText(
+      "cargo test -p auriga-host",
+    );
     const toolOut = page.getByTestId("tool-output-alpha-bash-long");
     const outHeight = await toolOut.evaluate((el) => el.clientHeight);
     expect(outHeight).toBeLessThanOrEqual(200);
+    const longFooter = page.getByTestId("tool-footer-alpha-bash-long");
+    await expect(longFooter).toContainText("共 35 行工具输出日志");
+    const longBlobBtn = page.getByTestId("tool-load-blob-blob-0123456789abcdef");
+    await expect(longBlobBtn).toHaveText("加载全文");
+    await expect(longBlobBtn).not.toContainText("blob-");
+    await page.getByTestId("tool-expand-alpha-bash-long").click();
+    await expect(page.getByTestId("tool-expand-alpha-bash-long")).toContainText("收起日志");
+    const expandedOutHeight = await toolOut.evaluate((el) => el.clientHeight);
+    expect(expandedOutHeight).toBeGreaterThan(220);
+    await page.getByTestId("tool-expand-alpha-bash-long").click();
+    await expect(page.getByTestId("tool-expand-alpha-bash-long")).toContainText("展开全部日志");
 
     await page.route("**/__mock_blobs/blob-huge0123456789*", async (route) => {
       await route.fulfill({
@@ -169,7 +208,9 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
         body: "BLOB_FIRST_CHUNK_OK_0123456789ABC",
       });
     });
-    await page.getByTestId("tool-load-blob-blob-huge0123456789").click();
+    const hugeBlobBtn = page.getByTestId("tool-load-blob-blob-huge0123456789");
+    await expect(hugeBlobBtn).toHaveText("加载全文");
+    await hugeBlobBtn.click();
     await expect(page.getByTestId("tool-blob-content-alpha-huge-blob")).toContainText("BLOB_FIRST_CHUNK_OK");
 
     // PlanChecklistCard 纯单向只读（零 checkbox）
@@ -399,6 +440,12 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     const anchorAfter = await anchorTarget.evaluate((el) => el.getBoundingClientRect().top);
     expect(scrollAfterLoad).toBeGreaterThan(100);
     expect(Math.abs(anchorAfter - anchorBefore)).toBeLessThanOrEqual(20);
+
+    // 展开只读探索工具组验证紧凑条目渲染
+    const roGroupToggle = page.locator('[data-testid^="readonly-group-toggle-"]').first();
+    await expect(roGroupToggle).toBeVisible();
+    await roGroupToggle.click();
+    await expect(page.locator('[data-testid^="readonly-group-items-"]').first()).toBeVisible();
 
     // 滚动回顶部触发「最新输出」胶囊并点击回底
     await viewport.evaluate((el) => {

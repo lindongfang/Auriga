@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { ProjectedTimelineItem } from "@auriga/contract-client";
 import {
   buildToolCardDisplay,
+  classifyToolCategory,
+  extractToolHeaderMeta,
   formatCanonicalHarnessName,
+  formatReadOnlyGroupDuration,
   formatTurnUsageSummary,
   isSafeClickHref,
   itemHasInternalRawButton,
@@ -11,9 +14,11 @@ import {
   parseMessageBlocks,
   parseSafeFileRefSpec,
   parseSafeInlineSegments,
+  parseToolDuration,
   parseUserPromptMessage,
   resolveSubagentDriverLabel,
   resolveSubagentStatusPresentation,
+  resolveToolCardDefaultBodyOpen,
   summarizeSubagentLatestText,
 } from "../../apps/desktop-workbench/src/components/timeline/helpers.js";
 
@@ -235,6 +240,133 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
     );
     expect(latest).toBe("第一行 第二行结果");
     expect(summarizeSubagentLatestText([], "默认回退")).toBe("默认回退");
+  });
+
+  it("拆解工具卡片头命令摘要与耗时、分层输出体量并按密度决策折叠", () => {
+    const makeToolItem = (
+      itemKey: string,
+      text: string,
+      isComplete = true,
+    ): ProjectedTimelineItem => ({
+      itemKey,
+      anchorSeq: 1,
+      lastItemEventSeq: 1,
+      turnIndex: 0,
+      kind: "tool_call",
+      isComplete,
+      text,
+      subagentSessionId: null,
+      delegation: null,
+      approvalCard: null,
+      promptStatus: null,
+      fileDiff: null,
+      turnUsage: null,
+      compactedAtMs: null,
+      payloadRawBytes: null,
+      planChecklist: null,
+      elicitationCard: null,
+    });
+
+    expect(parseToolDuration("0.14s")).toEqual({ label: "0.14s", seconds: 0.14 });
+    expect(parseToolDuration("320 ms")).toEqual({ label: "320ms", seconds: 0.32 });
+    expect(parseToolDuration("1m 12s")).toEqual({ label: "1m 12s", seconds: 72 });
+    expect(parseToolDuration("ok")).toBeNull();
+    expect(parseToolDuration("3 matches")).toBeNull();
+
+    const timedBash = extractToolHeaderMeta(
+      "[bash] cargo test -p auriga-host (1.42s)\nrunning 4 tests\ntest result: ok",
+    );
+    expect(timedBash).toEqual({
+      toolName: "bash",
+      commandSummary: "cargo test -p auriga-host",
+      durationLabel: "1.42s",
+      durationSeconds: 1.42,
+      bodyText: "running 4 tests\ntest result: ok",
+    });
+
+    const colonTool = extractToolHeaderMeta("read_file: src/main.ts · 320ms\nline 1");
+    expect(colonTool).toEqual({
+      toolName: "read_file",
+      commandSummary: "src/main.ts",
+      durationLabel: "320ms",
+      durationSeconds: 0.32,
+      bodyText: "line 1",
+    });
+
+    const fnStyle = extractToolHeaderMeta("probe_read_context(sess-1)");
+    expect(fnStyle).toEqual({
+      toolName: "probe_read_context",
+      commandSummary: "sess-1",
+      durationLabel: null,
+      durationSeconds: null,
+      bodyText: "",
+    });
+
+    // 普通状态括号 (ok) / (3 matches) 不得被误判为耗时
+    const okRead = extractToolHeaderMeta("[read_file] crates/host/src/main.rs (ok)");
+    expect(okRead.durationLabel).toBeNull();
+    expect(okRead.commandSummary).toBe("crates/host/src/main.rs (ok)");
+
+    expect(classifyToolCategory("read_file")).toBe("read");
+    expect(classifyToolCategory("grep")).toBe("search");
+    expect(classifyToolCategory("edit_file")).toBe("edit");
+    expect(classifyToolCategory("bash")).toBe("shell");
+
+    // 仅单行头部的只读调用应为 none
+    const singleRead = buildToolCardDisplay(
+      makeToolItem("ro-1", "[read_file] single-after-bash.ts"),
+    );
+    expect(singleRead.outputTier).toBe("none");
+    expect(singleRead.hasRenderableOutput).toBe(false);
+    expect(resolveToolCardDefaultBodyOpen(singleRead, "all")).toBe(false);
+
+    // 只读短输出在标准模式收敛，在全展开模式打开
+    const shortRead = buildToolCardDisplay(
+      makeToolItem("ro-short", "[read_file] src/a.ts (0.08s)\nexport const a = 1;"),
+    );
+    expect(shortRead.isReadOnly).toBe(true);
+    expect(shortRead.outputTier).toBe("short");
+    expect(resolveToolCardDefaultBodyOpen(shortRead, "all")).toBe(false);
+    expect(resolveToolCardDefaultBodyOpen(shortRead, "expanded")).toBe(true);
+
+    // 超过 7 行输出触发 196px 日志封顶与轻量脚注，compact 模式折叠，错误工具始终展开
+    const eightLines = Array.from({ length: 8 }, (_, idx) => `line-${idx + 1}`).join("\n");
+    const longShell = buildToolCardDisplay(makeToolItem("sh-long", `[bash] ls\n${eightLines}`));
+    expect(longShell.outputTier).toBe("long");
+    expect(longShell.needsLogCap).toBe(true);
+    expect(resolveToolCardDefaultBodyOpen(longShell, "all")).toBe(true);
+    expect(resolveToolCardDefaultBodyOpen(longShell, "compact")).toBe(false);
+
+    const errTool = buildToolCardDisplay(
+      makeToolItem("sh-err", "[bash] cargo check\nerror: failed to compile"),
+    );
+    expect(errTool.status).toBe("error");
+    expect(resolveToolCardDefaultBodyOpen(errTool, "compact")).toBe(true);
+
+    // 纯 Diff 卡片不重复渲染裸 diff pre 文本
+    const diffOnly = buildToolCardDisplay(
+      makeToolItem(
+        "edit-1",
+        "[edit_file] 更新 src/app.ts\n```diff\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+new\n```",
+      ),
+    );
+    expect(diffOnly.diffBlocks).toHaveLength(1);
+    expect(diffOnly.hasRenderableOutput).toBe(false);
+    expect(diffOnly.outputTier).toBe("none");
+    expect(resolveToolCardDefaultBodyOpen(diffOnly, "all")).toBe(true);
+
+    // 只读组总耗时聚合
+    expect(
+      formatReadOnlyGroupDuration([
+        makeToolItem("g1", "[glob] *.ts (0.08s)"),
+        makeToolItem("g2", "[read_file] a.ts · 120ms"),
+      ]),
+    ).toBe("0.20s");
+    expect(
+      formatReadOnlyGroupDuration([
+        makeToolItem("g3", "[read_file] a.ts (ok)"),
+      ]),
+    ).toBeNull();
   });
 
   it("formatTurnUsageSummary 与 itemHasInternalRawButton 覆盖全部 kind 与兜底分支", () => {
