@@ -17,6 +17,7 @@ import type {
 } from "@auriga/contract-client";
 import { DriverIcon, Icon } from "../../components/ui/Icon.js";
 import {
+  canReadSessions,
   canWriteSessions,
   type ExternalPreviewThreadState,
   type SidebarNodeScope,
@@ -24,6 +25,10 @@ import {
   type ThreadLifecycleStatus,
   type WorkbenchNodeEntry,
 } from "../workbench-store.js";
+import {
+  DirectoryContextMenu,
+  type DirectoryContextMenuTarget,
+} from "./DirectoryContextMenu.js";
 import { DirectoryExternalSessions } from "./DirectoryExternalSessions.js";
 import {
   SessionContextMenu,
@@ -34,9 +39,11 @@ import {
   applyExternalQueryError,
   applyExternalQuerySuccess,
   buildSidebarTreeModel,
+  canBrowseDirectoryExternalSessions,
   createClosedDirectoryExternalState,
   formatCanonicalHarnessName,
   makeDirectoryKey,
+  resolveDirectoryExternalDisabledReason,
   resolveSidebarFooterAlert,
   shouldRenderSidebarNodeGroup,
   type DirectoryExternalBrowserState,
@@ -124,6 +131,15 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
   const externalTokenByDir = new Map<string, number>();
   const [contextMenuTarget, setContextMenuTarget] =
     createSignal<SessionContextMenuTarget | null>(null);
+  const [dirContextMenuTarget, setDirContextMenuTarget] =
+    createSignal<DirectoryContextMenuTarget | null>(null);
+  const [externalModalTarget, setExternalModalTarget] = createSignal<{
+    readonly nodeId: string;
+    readonly dirKey: string;
+    readonly workspacePath: string;
+    readonly displayName: string;
+    readonly defaultHarnessId: string;
+  } | null>(null);
 
   const isUnsupportedExternalError = (err: unknown): boolean => {
     if (err && typeof err === "object" && "category" in err) {
@@ -277,6 +293,86 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
     const node = props.nodesById[target.nodeId];
     return node ? canWriteSessions(node.grantedScope) : false;
   });
+
+  const dirContextMenuNode = createMemo(() => {
+    const target = dirContextMenuTarget();
+    return target ? props.nodesById[target.nodeId] ?? null : null;
+  });
+
+  const dirContextMenuConnected = createMemo(
+    () => dirContextMenuNode()?.connected ?? false,
+  );
+
+  const dirContextMenuCanRead = createMemo(() => {
+    const node = dirContextMenuNode();
+    return node ? canReadSessions(node.grantedScope) : false;
+  });
+
+  const dirContextMenuCanWrite = createMemo(() => {
+    const node = dirContextMenuNode();
+    return node ? canWriteSessions(node.grantedScope) : false;
+  });
+
+  const dirContextMenuDisabledExternalReason = createMemo(() => {
+    const node = dirContextMenuNode();
+    if (!node) {
+      return "节点信息不可用";
+    }
+    return resolveDirectoryExternalDisabledReason(
+      node.connected,
+      node.grantedScope,
+    );
+  });
+
+  const externalModalNode = createMemo(() => {
+    const target = externalModalTarget();
+    return target ? props.nodesById[target.nodeId] ?? null : null;
+  });
+
+  const externalModalConnected = createMemo(
+    () => externalModalNode()?.connected ?? false,
+  );
+
+  const externalModalCanRead = createMemo(() => {
+    const node = externalModalNode();
+    return node ? canReadSessions(node.grantedScope) : false;
+  });
+
+  const handleOpenExternalModal = (target: {
+    readonly nodeId: string;
+    readonly dirKey: string;
+    readonly workspacePath: string;
+    readonly displayName: string;
+    readonly defaultHarnessId: string;
+  }) => {
+    const node = props.nodesById[target.nodeId];
+    if (
+      !node ||
+      !canBrowseDirectoryExternalSessions(node.connected, node.grantedScope)
+    ) {
+      return;
+    }
+    const existingBrowser = externalBrowsers()[target.dirKey];
+    const harnessId =
+      existingBrowser?.harnessId ?? (target.defaultHarnessId || "codex");
+    setExternalModalTarget(target);
+    void handleQueryExternalHarness(
+      target.nodeId,
+      target.dirKey,
+      target.workspacePath,
+      harnessId,
+      null,
+      false,
+    );
+  };
+
+  const handleCloseExternalModal = () => {
+    const target = externalModalTarget();
+    if (target) {
+      handleCollapseExternalDir(target.dirKey, target.defaultHarnessId);
+    }
+    setExternalModalTarget(null);
+  };
 
   const handleToggleCollapseAll = () => {
     const dirs = treeModel().nodes.flatMap((n) => n.directories);
@@ -459,14 +555,28 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                           >
                             <For each={nodeGroup.directories}>
                               {(dirGroup) => {
-                                const defaultExtHarness = () =>
-                                  dirGroup.allSessions[0]?.summary.harnessId ?? "codex";
                                 return (
                                   <div
                                     class="aw-dir-group"
                                     data-testid={`sidebar-dir-${dirGroup.dirKey}`}
                                   >
-                                    <div class="aw-dir-row">
+                                    <div
+                                      class="aw-dir-row"
+                                      onContextMenu={(e) => {
+                                        e.preventDefault();
+                                        setContextMenuTarget(null);
+                                        setDirContextMenuTarget({
+                                          nodeId: nodeGroup.nodeId,
+                                          dirKey: dirGroup.dirKey,
+                                          workspacePath: dirGroup.workspacePath,
+                                          displayName: dirGroup.displayName,
+                                          pinned: dirGroup.pinned,
+                                          collapsed: dirGroup.collapsed,
+                                          x: e.clientX,
+                                          y: e.clientY,
+                                        });
+                                      }}
+                                    >
                                       <button
                                         type="button"
                                         class="aw-dir-toggle"
@@ -540,6 +650,32 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                                       </button>
 
                                       <span class="aw-dir-count">{dirGroup.totalCount}</span>
+
+                                      <button
+                                        type="button"
+                                        class="aw-row-action-btn"
+                                        data-testid={`sidebar-dir-menu-${dirGroup.dirKey}`}
+                                        title="目录更多操作"
+                                        aria-label={`打开 ${dirGroup.displayName} 目录操作菜单`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          const rect =
+                                            e.currentTarget.getBoundingClientRect();
+                                          setContextMenuTarget(null);
+                                          setDirContextMenuTarget({
+                                            nodeId: nodeGroup.nodeId,
+                                            dirKey: dirGroup.dirKey,
+                                            workspacePath: dirGroup.workspacePath,
+                                            displayName: dirGroup.displayName,
+                                            pinned: dirGroup.pinned,
+                                            collapsed: dirGroup.collapsed,
+                                            x: rect.right - 216,
+                                            y: rect.bottom + 4,
+                                          });
+                                        }}
+                                      >
+                                        <Icon name="more-horizontal" size={13} />
+                                      </button>
                                     </div>
 
                                     <Show when={!dirGroup.collapsed}>
@@ -560,6 +696,7 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                                                 data-testid={`sidebar-session-${item.summary.sessionId}`}
                                                 onContextMenu={(e) => {
                                                   e.preventDefault();
+                                                  setDirContextMenuTarget(null);
                                                   setContextMenuTarget({
                                                     nodeId: item.nodeId,
                                                     session: item.summary,
@@ -630,6 +767,7 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                                                     e.stopPropagation();
                                                     const rect =
                                                       e.currentTarget.getBoundingClientRect();
+                                                    setDirContextMenuTarget(null);
                                                     setContextMenuTarget({
                                                       nodeId: item.nodeId,
                                                       session: item.summary,
@@ -684,52 +822,6 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                                             <Icon name="chevron-up" size={12} />
                                             <span>收起历史会话</span>
                                           </button>
-                                        </Show>
-
-                                        <Show
-                                          when={
-                                            nodeGroup.connected &&
-                                            props.statusFilter !== "archived"
-                                          }
-                                        >
-                                          <DirectoryExternalSessions
-                                            nodeId={nodeGroup.nodeId}
-                                            dirKey={dirGroup.dirKey}
-                                            workspacePath={dirGroup.workspacePath}
-                                            defaultHarnessId={defaultExtHarness()}
-                                            browser={
-                                              externalBrowsers()[dirGroup.dirKey] ??
-                                              createClosedDirectoryExternalState(
-                                                defaultExtHarness(),
-                                              )
-                                            }
-                                            nodeSessions={
-                                              props.nodesById[nodeGroup.nodeId]?.sessions ?? []
-                                            }
-                                            activeExternalKey={
-                                              props.externalPreviewThread?.key ?? null
-                                            }
-                                            adoptedNativeIds={props.adoptedNativeIds}
-                                            onQueryHarness={(hid, cursor, append) => {
-                                              void handleQueryExternalHarness(
-                                                nodeGroup.nodeId,
-                                                dirGroup.dirKey,
-                                                dirGroup.workspacePath,
-                                                hid,
-                                                cursor,
-                                                append,
-                                              );
-                                            }}
-                                            onCollapse={() =>
-                                              handleCollapseExternalDir(
-                                                dirGroup.dirKey,
-                                                defaultExtHarness(),
-                                              )
-                                            }
-                                            onPreviewExternalSession={
-                                              props.onPreviewExternalSession
-                                            }
-                                          />
                                         </Show>
                                       </div>
                                     </Show>
@@ -795,6 +887,77 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
         onArchive={(nid, sess) => props.onRequestArchiveSession(nid, sess)}
         onUnarchive={(nid, sess) => props.onRequestUnarchiveSession(nid, sess)}
         onDeleteHard={(nid, sess) => props.onRequestDeleteHardSession(nid, sess)}
+      />
+
+      <DirectoryContextMenu
+        target={dirContextMenuTarget()}
+        connected={dirContextMenuConnected()}
+        canRead={dirContextMenuCanRead()}
+        canWrite={dirContextMenuCanWrite()}
+        disabledExternalReason={dirContextMenuDisabledExternalReason()}
+        onClose={() => setDirContextMenuTarget(null)}
+        onBrowseExternal={(target) => {
+          const node = props.nodesById[target.nodeId];
+          const firstInDir = node?.sessions.find(
+            (s) => s.workspacePath === target.workspacePath,
+          );
+          handleOpenExternalModal({
+            nodeId: target.nodeId,
+            dirKey: target.dirKey,
+            workspacePath: target.workspacePath,
+            displayName: target.displayName,
+            defaultHarnessId: firstInDir?.harnessId ?? "codex",
+          });
+        }}
+        onNewSession={(nid, wsPath) => props.onRequestNewSession(nid, wsPath)}
+        onTogglePin={(dirKey) =>
+          setPinnedDirs((prev) => ({
+            ...prev,
+            [dirKey]: !prev[dirKey],
+          }))
+        }
+        onToggleCollapse={(dirKey) =>
+          setCollapsedDirs((prev) => ({
+            ...prev,
+            [dirKey]: !prev[dirKey],
+          }))
+        }
+      />
+
+      <DirectoryExternalSessions
+        open={externalModalTarget() !== null}
+        nodeId={externalModalTarget()?.nodeId ?? ""}
+        nodeLabel={externalModalNode()?.label ?? externalModalTarget()?.nodeId ?? ""}
+        dirKey={externalModalTarget()?.dirKey ?? ""}
+        workspacePath={externalModalTarget()?.workspacePath ?? ""}
+        displayName={externalModalTarget()?.displayName ?? ""}
+        connected={externalModalConnected()}
+        canRead={externalModalCanRead()}
+        browser={
+          externalModalTarget()
+            ? (externalBrowsers()[externalModalTarget()!.dirKey] ??
+                createClosedDirectoryExternalState(externalModalTarget()!.defaultHarnessId))
+            : createClosedDirectoryExternalState("codex")
+        }
+        nodeSessions={externalModalNode()?.sessions ?? []}
+        activeExternalKey={props.externalPreviewThread?.key ?? null}
+        adoptedNativeIds={props.adoptedNativeIds}
+        onQueryHarness={(hid, cursor, append) => {
+          const current = externalModalTarget();
+          if (!current) {
+            return;
+          }
+          void handleQueryExternalHarness(
+            current.nodeId,
+            current.dirKey,
+            current.workspacePath,
+            hid,
+            cursor,
+            append,
+          );
+        }}
+        onClose={handleCloseExternalModal}
+        onPreviewExternalSession={props.onPreviewExternalSession}
       />
     </div>
   );

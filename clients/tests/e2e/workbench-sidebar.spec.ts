@@ -213,6 +213,9 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
       .poll(async () => page.evaluate(() => window.__aurigaSidebarPreview?.getProbedNodeIds() ?? []))
       .toContain("remote-offline");
 
+    // 主树保持极简：目录底部无常驻「加载外部历史会话」按钮
+    await expect(page.locator('[data-testid^="dir-load-external-"]')).toHaveCount(0);
+
     // #400 & #398: 底栏沉底贴合左栏底边，重构为整行无边框 Ghost 设置按钮并移除常驻摘要（仅异常时按需告警）
     await expect(page.getByTestId("sidebar-footer-node")).toHaveCount(0);
     await expect(page.getByTestId("sidebar-footer-drivers")).toHaveCount(0);
@@ -289,9 +292,39 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     await page.getByTestId("sidebar-filter-all").click();
     expect(await countExternalListCalls()).toBe(0);
 
-    // 显式点击加载外部历史会话 -> 单驱动单次查询
+    // 目录底部不渲染常驻「加载外部历史会话」按钮
+    await expect(page.locator('[data-testid^="dir-load-external-"]')).toHaveCount(0);
+
+    // 离线节点目录菜单中的「浏览 / 导入外部会话…」为禁用态且点击不触发请求
+    const offlineDirKey = "remote-offline::/srv/builds/Auriga";
+    await page.getByTestId(`sidebar-dir-menu-${offlineDirKey}`).click();
+    await expect(page.getByTestId("directory-context-menu")).toBeVisible();
+    await expect(page.getByTestId("dir-context-menu-browse-external")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("directory-context-menu")).toHaveCount(0);
+    expect(await countExternalListCalls()).toBe(0);
+
+    // 支持目录行右键打开菜单并由 Escape 单层关闭
     const dirKey = "auriga-preview::D:/Workspace/Auriga";
-    await page.getByTestId(`dir-load-external-${dirKey}`).click();
+    await page.getByTestId(`sidebar-dir-toggle-${dirKey}`).click({ button: "right" });
+    await expect(page.getByTestId("directory-context-menu")).toBeVisible();
+    await expect(page.getByTestId("dir-context-menu-browse-external")).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("directory-context-menu")).toHaveCount(0);
+    expect(await countExternalListCalls()).toBe(0);
+
+    // 通过目录右侧「更多（...）」菜单打开外部历史会话受控弹窗 -> 单驱动单次查询
+    await page.getByTestId(`sidebar-dir-menu-${dirKey}`).click();
+    await expect(page.getByTestId("directory-context-menu")).toBeVisible();
+    await page.getByTestId("dir-context-menu-browse-external").click();
+    await expect(page.getByTestId("modal-external-sessions")).toBeVisible();
+    await expect(page.getByTestId("modal-external-sessions")).not.toContainText("单驱动查询");
+    await expect(page.locator("select")).toHaveCount(0);
+    const modalBackdrop = await page.evaluate(() => {
+      const overlay = document.querySelector(".aw-modal-overlay");
+      return overlay ? getComputedStyle(overlay).backdropFilter : "missing";
+    });
+    expect(modalBackdrop).toBe("none");
     await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
     expect(await countExternalListCalls()).toBe(1);
 
@@ -310,7 +343,7 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     await page.waitForTimeout(240);
     await expect(page.getByTestId(`dir-external-unsupported-${dirKey}`)).toBeVisible();
 
-    // 切回 Codex：预览 XSS 载荷与截断条目，确认零落库、零 XSS 执行
+    // 切回 Codex：点击预览条目后弹窗自动关闭，验证零落库、零 XSS 执行
     await page.getByTestId(`dir-external-driver-${dirKey}-codex`).click();
     await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
     const sessionsBeforePreview = await page.evaluate(
@@ -318,6 +351,7 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     );
 
     await page.getByTestId("dir-external-item-ext-nat-xss").click();
+    await expect(page.getByTestId("modal-external-sessions")).toHaveCount(0);
     await expect(page.getByTestId("external-preview-thread-card")).toBeVisible();
     expect(await page.evaluate(() => (window as unknown as { __aurigaXss?: unknown }).__aurigaXss)).toBeUndefined();
     expect(
@@ -338,8 +372,12 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     await expect(page.getByTestId("external-preview-thread-card")).toHaveCount(0);
     await page.getByTestId("fork-cancel-btn").click();
 
-    // 重新进入外部只读预览以继续验证双路径接管
+    // 重新从目录菜单打开弹窗进入外部只读预览以继续验证双路径接管
+    await page.getByTestId(`sidebar-dir-menu-${dirKey}`).click();
+    await page.getByTestId("dir-context-menu-browse-external").click();
+    await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
     await page.getByTestId("dir-external-item-ext-nat-xss").click();
+    await expect(page.getByTestId("modal-external-sessions")).toHaveCount(0);
     await expect(page.getByTestId("external-preview-thread-card")).toBeVisible();
 
     // 路径 1：登记并接管（external_session_prompt 传 text: null）
@@ -362,9 +400,14 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
       )
       .toBeNull();
 
-    // 路径 2：预览第 2 页含 truncated: true 条目并直接发消息接管
+    // 路径 2：重新打开弹窗加载第 2 页含 truncated: true 条目并直接发消息接管
+    await page.getByTestId(`sidebar-dir-menu-${dirKey}`).click();
+    await page.getByTestId("dir-context-menu-browse-external").click();
+    await expect(page.getByTestId(`dir-external-more-${dirKey}`)).toBeVisible();
     await page.getByTestId(`dir-external-more-${dirKey}`).click();
+    await expect(page.getByTestId("dir-external-item-ext-nat-page2")).toBeVisible();
     await page.getByTestId("dir-external-item-ext-nat-page2").click();
+    await expect(page.getByTestId("modal-external-sessions")).toHaveCount(0);
     await expect(page.getByTestId("external-preview-truncated")).toBeVisible();
     await page.getByTestId("external-adopt-prompt-input").fill("继续处理第二页外部会话");
     await page.getByTestId("external-adopt-send-btn").click();
@@ -381,7 +424,20 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
       )
       .toBe("继续处理第二页外部会话");
 
+    // 390×600 窄视口下展开左栏抽屉 -> 打开目录菜单 -> 打开外部会话弹窗 -> Escape 逐层关闭保留抽屉与零溢出
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.getByTestId("aw-toggle-sidebar-btn").click();
+    await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+    await page.getByTestId(`sidebar-dir-menu-${dirKey}`).click();
+    await expect(page.getByTestId("directory-context-menu")).toBeVisible();
+    await page.getByTestId("dir-context-menu-browse-external").click();
+    await expect(page.getByTestId("modal-external-sessions")).toBeVisible();
     await assertZeroOverflow(page);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("modal-external-sessions")).toHaveCount(0);
+    await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+    await assertZeroOverflow(page);
+
     guards.assertZeroErrors();
   });
 

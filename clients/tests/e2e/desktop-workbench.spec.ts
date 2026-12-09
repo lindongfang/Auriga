@@ -1,5 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 
+async function openExternalSessionsModal(page: Page, dirKey: string) {
+  await page.getByTestId(`sidebar-dir-menu-${dirKey}`).click();
+  await expect(page.getByTestId("directory-context-menu")).toBeVisible();
+  await page.getByTestId("dir-context-menu-browse-external").click();
+  await expect(page.getByTestId("modal-external-sessions")).toBeVisible();
+  await expect(page.getByTestId("modal-external-sessions")).not.toContainText("单驱动查询");
+}
+
 function attachErrorGuards(page: Page) {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
@@ -334,9 +342,10 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     });
     expect(zeroAutoScan).toBe(0);
 
-    // 2.2 显式懒加载目录外会话 + 切换不支持驱动降级 + 分页加载更多 -> 无草稿「登记并接管」 -> 只读 XSS 预览 -> 输入草稿「发送并接管」
+    // 2.2 通过目录右侧菜单打开外部会话受控弹窗 + 切换不支持驱动降级 + 分页加载更多 -> 无草稿「登记并接管」 -> 只读 XSS 预览 -> 输入草稿「发送并接管」
+    await expect(page.locator('[data-testid^="dir-load-external-"]')).toHaveCount(0);
     const aurigaDirKey = "auriga-preview::D:/Workspace/Auriga";
-    await page.getByTestId(`dir-load-external-${aurigaDirKey}`).click();
+    await openExternalSessionsModal(page, aurigaDirKey);
     await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
 
     // 切换不支持驱动显示 CapabilityUnsupported 降级提示后再切回 codex，再点分页加载第 2 页
@@ -385,11 +394,14 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     });
     expect(adoptedNullText?.text).toBeNull();
 
-    // 路径 B：点击含 XSS 载荷外部会话 -> 纯文本安全只读预览 -> 输入草稿「发送并接管」
+    // 路径 B：重新从目录菜单打开弹窗点击含 XSS 载荷外部会话 -> 纯文本安全只读预览 -> 输入草稿「发送并接管」
     await page.evaluate(() => {
       (window as unknown as { __aurigaXss?: unknown }).__aurigaXss = undefined;
     });
+    await openExternalSessionsModal(page, aurigaDirKey);
+    await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
     await page.getByTestId("dir-external-item-ext-nat-xss").click();
+    await expect(page.getByTestId("modal-external-sessions")).toHaveCount(0);
     await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
     await expect(page.getByTestId("external-preview-list")).toContainText(
       "<script>window.__aurigaXss=11</script>",
@@ -1474,7 +1486,8 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.goto("/");
 
     const aurigaDirKey = "auriga-preview::D:/Workspace/Auriga";
-    await page.getByTestId(`dir-load-external-${aurigaDirKey}`).click();
+    await expect(page.locator('[data-testid^="dir-load-external-"]')).toHaveCount(0);
+    await openExternalSessionsModal(page, aurigaDirKey);
     await expect(page.getByTestId(`dir-external-more-${aurigaDirKey}`)).toBeVisible();
     await page.getByTestId(`dir-external-more-${aurigaDirKey}`).click();
     await expect(page.getByTestId("dir-external-item-ext-nat-page2")).toBeVisible();
@@ -1508,8 +1521,8 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     });
     expect((adoptCall?.payload as { text?: unknown } | undefined)?.text).toBeNull();
 
-    // 重新展开外部列表点击未登记会话，验证顶部青色横幅「返回常规会话」按钮可退出预览态
-    await page.getByTestId(`dir-load-external-${aurigaDirKey}`).click();
+    // 重新从目录菜单打开外部列表弹窗点击未登记会话，验证顶部青色横幅「返回常规会话」按钮可退出预览态
+    await openExternalSessionsModal(page, aurigaDirKey);
     await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
     await page.getByTestId("dir-external-item-ext-nat-xss").click();
     await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
@@ -1519,7 +1532,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
 
     // 在 remote_client 授权视角下验证外部预览顶栏上下文、青色只读横幅与一键「登记并接管」可用
     await page.goto("/?scope=remote_client");
-    await page.getByTestId(`dir-load-external-${aurigaDirKey}`).click();
+    await openExternalSessionsModal(page, aurigaDirKey);
     await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
     await page.getByTestId("dir-external-item-ext-nat-xss").click();
     await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
@@ -1610,7 +1623,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       .first();
     const dirTestId = await firstDirToggle.getAttribute("data-testid");
     const dirKey = dirTestId!.replace("sidebar-dir-toggle-", "");
-    await page.getByTestId(`dir-load-external-${dirKey}`).click();
+    await openExternalSessionsModal(page, dirKey);
     const firstExtItem = page.locator('[data-testid^="dir-external-item-"]').first();
     await expect(firstExtItem).toBeVisible();
     await firstExtItem.click();

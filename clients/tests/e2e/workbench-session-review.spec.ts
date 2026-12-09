@@ -230,8 +230,10 @@ test.describe("WKBN-044: Codex 超集 session_review 原生内联代码审查双
     // 2. 切回 sess-alpha 进入外部只读预览 -> 入口严格隐藏
     await page.getByTestId("sidebar-session-select-sess-alpha").click();
     await expect(page.getByTestId("inspector-code-review-btn")).toBeVisible();
-    const loadExtBtn = page.locator('[data-testid^="dir-load-external-"]').first();
-    await loadExtBtn.click();
+    const firstDirMenuBtn = page.locator('[data-testid^="sidebar-dir-menu-"]').first();
+    await firstDirMenuBtn.click();
+    await page.getByTestId("dir-context-menu-browse-external").click();
+    await expect(page.getByTestId("modal-external-sessions")).toBeVisible();
     const firstExtItem = page.locator('[data-testid^="dir-external-item-"]').first();
     await expect(firstExtItem).toBeVisible();
     await firstExtItem.click();

@@ -4,6 +4,7 @@
 
 export * from "./sidebar-model.js";
 export * from "./SidebarHeader.js";
+export * from "./DirectoryContextMenu.js";
 export * from "./DirectoryExternalSessions.js";
 export * from "./SessionContextMenu.js";
 export * from "./WorkbenchSidebar.js";
