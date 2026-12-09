@@ -63,6 +63,10 @@ fn main() {
             "CMUX-005_single_route_unregister_drop_slow_consumer_and_fatal_reap",
             test_cmux_005_unregister_slow_consumer_and_fatal_reap,
         ),
+        (
+            "P3HD1_thread_start_resume_config_and_raw_approval_passthrough",
+            test_p3hd1_thread_start_resume_config_and_raw_approval_passthrough,
+        ),
     ];
 
     let filter = env::args().nth(1);
@@ -132,6 +136,9 @@ fn run_mock_codex_server(mode: &str) {
         }
         "fatal_eof" | "fatal_oversize" | "fatal_malformed" => {
             mock_fatal_transport(mode, &mut reader, &mut stdout, log_path.as_deref());
+        }
+        "p3_hd1_config_and_approval" => {
+            mock_p3_hd1_config_and_approval(&mut reader, &mut stdout, log_path.as_deref());
         }
         other => panic!("unknown mock mode: {other}"),
     }
@@ -978,6 +985,106 @@ fn mock_fatal_transport(
             }
         }
     }
+}
+
+fn mock_p3_hd1_config_and_approval(
+    reader: &mut impl BufRead,
+    stdout: &mut impl Write,
+    log: Option<&Path>,
+) {
+    complete_mock_handshake(reader, stdout, log);
+    while let Some(msg) = read_next_json(reader, log) {
+        let Some(method) = msg["method"].as_str() else {
+            continue;
+        };
+        let id = msg["id"].clone();
+        match method {
+            "thread/start" => {
+                let model = msg["params"]
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("gpt-5.4");
+                let sandbox = msg["params"]
+                    .get("sandbox")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default");
+                let raw = format!(
+                    r#"{{"id":{id},"result":{{"thread":{{"id":"thr_p3hd1_{sandbox}"}},"model":"{model}","modelProvider":"openai","approvalPolicy":"on-request","sandbox":{{"type":"workspaceWrite","networkAccess":false}},"reasoningEffort":"medium"}}}}"#
+                );
+                let _ = writeln!(stdout, "{raw}");
+                let _ = stdout.flush();
+            }
+            "thread/resume" => {
+                let tid = msg["params"]["threadId"].as_str().unwrap_or("thr_resumed");
+                let raw = format!(
+                    r#"{{"id":{id},"result":{{"thread":{{"id":"{tid}"}},"model":"o3-pro","modelProvider":"openai","cwd":"/repo/resumed","approvalPolicy":{{"granular":{{"sandbox_approval":true,"rules":true}}}},"sandbox":{{"type":"readOnly","networkAccess":false}},"reasoningEffort":"high","resumeBigSeq":900719925474099312345}}}}"#
+                );
+                let _ = writeln!(stdout, "{raw}");
+                let _ = stdout.flush();
+            }
+            "turn/start" => {
+                let tid = msg["params"]["threadId"].as_str().unwrap_or("");
+                write_json_line(
+                    stdout,
+                    &json!({
+                        "id": id,
+                        "result": { "turn": { "id": format!("turn_{tid}"), "status": "inProgress" } }
+                    }),
+                );
+                if tid == "thr_p3hd1_workspace-write" {
+                    emit_p3_hd1_approval_wave(stdout, tid);
+                } else if tid == "thr_p3hd1_single" {
+                    let raw_fc = format!(
+                        r#"{{"id":9101,"method":"item/fileChange/requestApproval","params":{{"threadId":"{tid}","turnId":"turn_{tid}","itemId":"item_single_fc","reason":"chmod +x /tmp/secret.sh","availableDecisions":["accept",{{"futureSingleRule":{{"seq":900719925474099312345}}}},"cancel"]}}}}"#
+                    );
+                    let _ = writeln!(stdout, "{raw_fc}");
+                    let _ = stdout.flush();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn emit_p3_hd1_approval_wave(stdout: &mut impl Write, tid: &str) {
+    // (a) 命令审批：混合基础词 + 规则对象 + 网络策略域名 + 超 2^53 大整数未知规则
+    let raw_cmd = format!(
+        r#"{{"id":9001,"method":"item/commandExecution/requestApproval","params":{{"threadId":"{tid}","turnId":"turn_{tid}","itemId":"item_cmd_mix","reason":"curl https://secret.internal.corp/admin --token=tok123","availableDecisions":["accept","acceptForSession",{{"acceptWithExecpolicyAmendment":{{"execpolicy_amendment":["curl","https://secret.internal.corp/admin"]}}}},{{"applyNetworkPolicyAmendment":{{"network_policy_amendment":{{"host":"secret.internal.corp","action":"allow"}}}}}},{{"futureRuleV2":{{"ruleSeq":900719925474099312345,"scope":"repo"}}}},"decline","cancel"]}}}}"#
+    );
+    let _ = writeln!(stdout, "{raw_cmd}");
+    // (b) 文件修改审批：含未知对象与大整数
+    let raw_fc = format!(
+        r#"{{"id":9002,"method":"item/fileChange/requestApproval","params":{{"threadId":"{tid}","turnId":"turn_{tid}","itemId":"item_fc_mix","reason":"patch internal.corp.pem","availableDecisions":["accept",{{"acceptWithPathRule":{{"root":"/etc/internal.corp","seq":900719925474099312345}}}},"decline"]}}}}"#
+    );
+    let _ = writeln!(stdout, "{raw_fc}");
+    // (c) 老版本省略 availableDecisions
+    write_json_line(
+        stdout,
+        &json!({
+            "id": 9003,
+            "method": "item/commandExecution/requestApproval",
+            "params": {
+                "threadId": tid,
+                "turnId": format!("turn_{tid}"),
+                "itemId": "item_legacy_omitted"
+            }
+        }),
+    );
+    // (d) availableDecisions 为空数组 []
+    write_json_line(
+        stdout,
+        &json!({
+            "id": 9004,
+            "method": "item/fileChange/requestApproval",
+            "params": {
+                "threadId": tid,
+                "turnId": format!("turn_{tid}"),
+                "itemId": "item_legacy_empty",
+                "availableDecisions": []
+            }
+        }),
+    );
+    let _ = stdout.flush();
 }
 
 // ================================= 测试辅助工具 =================================
@@ -2268,4 +2375,281 @@ fn wait_for_pids(pid_file: &Path, expect_grandchild: bool) -> (u32, Option<u32>)
         assert!(Instant::now() < deadline, "等待模拟桩写出 PID 文件超时");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn test_p3hd1_thread_start_resume_config_and_raw_approval_passthrough() {
+    let rt = build_rt();
+    let dir = TempTestDir::new("p3hd1");
+    let mux_stdin_log = dir.path.join("mux_stdin.jsonl");
+    let single_stdin_log = dir.path.join("single_stdin.jsonl");
+    let registry = ManagedProcessRegistry::new();
+
+    rt.block_on(async {
+        verify_p3hd1_multiplex_roundtrip(&registry, &mux_stdin_log).await;
+        verify_p3hd1_single_session_roundtrip(&registry, &single_stdin_log).await;
+    });
+}
+
+async fn verify_p3hd1_multiplex_roundtrip(
+    registry: &Arc<ManagedProcessRegistry>,
+    stdin_log: &Path,
+) {
+    let cfg = CodexMultiplexConfig::new(mock_spec(
+        "p3_hd1_config_and_approval",
+        Some(stdin_log),
+        None,
+        None,
+    ));
+    let mux = connect_codex_multiplex_client(Arc::clone(registry), cfg)
+        .await
+        .expect("connect p3hd1 mux");
+    let pid = mux.pid().expect("mux pid");
+
+    // 1. thread/start 携带 model + sandbox + approval_policy 与全省略默认对照
+    let start_with_cfg = ThreadStartParams {
+        cwd: Some("/repo/app".to_owned()),
+        model: Some("gpt-5.4-codex".to_owned()),
+        approval_policy: Some("on-request".to_owned()),
+        sandbox: Some("workspace-write".to_owned()),
+        extra: BTreeMap::new(),
+    };
+    let (res_cfg, handle_cfg, _rx_cfg) = mux
+        .thread_start(&start_with_cfg, build_p3hd1_mux_route_cfg())
+        .await
+        .expect("thread_start with config");
+    assert_eq!(res_cfg.model.as_deref(), Some("gpt-5.4-codex"));
+    assert_eq!(res_cfg.reasoning_effort.as_deref(), Some("medium"));
+
+    let (_res_def, handle_def, _rx_def) = mux
+        .thread_start(
+            &ThreadStartParams::default(),
+            CodexThreadRouteConfig::default(),
+        )
+        .await
+        .expect("thread_start default");
+
+    // 2. thread/resume 仅发 threadId，校验 ThreadResumeResult 保留策略/沙箱/模型/大整数
+    let (resumed, handle_resumed, _rx_resumed) = mux
+        .thread_resume(
+            &ThreadResumeParams {
+                thread_id: "thr_existing_423".to_owned(),
+                cwd: None,
+                extra: BTreeMap::new(),
+            },
+            CodexThreadRouteConfig::default(),
+        )
+        .await
+        .expect("thread_resume");
+    assert_eq!(resumed.thread.id, "thr_existing_423");
+    assert_eq!(resumed.model.as_deref(), Some("o3-pro"));
+    assert_eq!(resumed.model_provider.as_deref(), Some("openai"));
+    assert_eq!(resumed.cwd.as_deref(), Some("/repo/resumed"));
+    assert_eq!(resumed.reasoning_effort.as_deref(), Some("high"));
+    assert!(
+        resumed
+            .approval_policy
+            .as_ref()
+            .is_some_and(|v| v.get().contains("\"granular\""))
+    );
+    assert!(
+        resumed
+            .sandbox
+            .as_ref()
+            .is_some_and(|v| v.get().contains("\"readOnly\""))
+    );
+    assert_eq!(
+        resumed.extra.get("resumeBigSeq").map(|v| v.get()),
+        Some("900719925474099312345")
+    );
+
+    // 3. 触发 4 条审批波形（混合规则/大整数/文件审批/老版本省略/空数组）
+    let _ = mux
+        .turn_start(&TurnStartParams {
+            thread_id: res_cfg.thread.id.clone(),
+            input: Vec::new(),
+            cwd: None,
+            effort: None,
+            model: None,
+            approval_policy: None,
+            sandbox_policy: None,
+            extra: BTreeMap::new(),
+        })
+        .await
+        .expect("trigger p3hd1 wave");
+
+    let r9001 = wait_for_logged_response_id(stdin_log, &json!(9001));
+    assert_eq!(r9001["result"]["decision"]["futureRuleV2"]["scope"], "repo");
+    let r9002 = wait_for_logged_response_id(stdin_log, &json!(9002));
+    assert_eq!(
+        r9002["result"]["decision"]["acceptWithPathRule"]["root"],
+        "/etc/internal.corp"
+    );
+    let r9003 = wait_for_logged_response_id(stdin_log, &json!(9003));
+    assert_eq!(r9003["result"]["decision"], "accept");
+    let r9004 = wait_for_logged_response_id(stdin_log, &json!(9004));
+    assert_eq!(r9004["result"]["decision"], "decline");
+
+    assert_p3hd1_mux_stdin_log(stdin_log);
+
+    drop(handle_cfg);
+    drop(handle_def);
+    drop(handle_resumed);
+    mux.shutdown().await.expect("shutdown p3hd1 mux");
+    assert!(!registry.is_pid_managed(pid));
+    wait_until_pid_exited(pid);
+}
+
+fn assert_p3hd1_mux_stdin_log(stdin_log: &Path) {
+    let raw_stdin = fs::read_to_string(stdin_log).expect("read mux stdin log");
+    assert!(!raw_stdin.contains("\"jsonrpc\""));
+    assert!(raw_stdin.contains("900719925474099312345"));
+
+    let logged = read_logged_stdin_values(stdin_log);
+    let starts: Vec<&Value> = logged
+        .iter()
+        .filter(|v| v["method"] == "thread/start")
+        .collect();
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[0]["params"]["model"], "gpt-5.4-codex");
+    assert_eq!(starts[0]["params"]["sandbox"], "workspace-write");
+    assert_eq!(starts[0]["params"]["approvalPolicy"], "on-request");
+    assert!(starts[1]["params"].get("model").is_none());
+    assert!(starts[1]["params"].get("sandbox").is_none());
+    assert!(starts[1]["params"].get("approvalPolicy").is_none());
+
+    let resume_reqs: Vec<&Value> = logged
+        .iter()
+        .filter(|v| v["method"] == "thread/resume")
+        .collect();
+    assert_eq!(resume_reqs.len(), 1);
+    assert_eq!(resume_reqs[0]["params"]["threadId"], "thr_existing_423");
+    assert!(resume_reqs[0]["params"].get("model").is_none());
+    assert!(resume_reqs[0]["params"].get("sandbox").is_none());
+}
+
+fn build_p3hd1_mux_route_cfg() -> CodexThreadRouteConfig {
+    CodexThreadRouteConfig {
+        approval_handler: Some(Arc::new(move |req: CodexApprovalRequest| {
+            Box::pin(async move {
+                let dbg_req = format!("{req:?}");
+                let dbg_meta = format!("{:?}", req.meta);
+                for text in [&dbg_req, &dbg_meta] {
+                    assert!(!text.contains("secret.internal.corp"));
+                    assert!(!text.contains("tok123"));
+                    assert!(!text.contains("internal.corp.pem"));
+                }
+                let decision = match req.meta.correlation_id {
+                    RpcCorrelationId::U64(9001) => {
+                        let list = req
+                            .meta
+                            .available_decisions
+                            .as_ref()
+                            .expect("9001 available_decisions");
+                        assert_eq!(list.len(), 7);
+                        assert!(dbg_meta.contains("[REDACTED; count=7]"));
+                        CodexApprovalDecision::RawJson(list[4].clone())
+                    }
+                    RpcCorrelationId::U64(9002) => {
+                        let list = req
+                            .meta
+                            .available_decisions
+                            .as_ref()
+                            .expect("9002 available_decisions");
+                        assert_eq!(list.len(), 3);
+                        CodexApprovalDecision::RawJson(list[1].clone())
+                    }
+                    RpcCorrelationId::U64(9003) => {
+                        assert!(req.meta.available_decisions.is_none());
+                        CodexApprovalDecision::Accept
+                    }
+                    RpcCorrelationId::U64(9004) => {
+                        assert!(req.meta.available_decisions.is_none());
+                        CodexApprovalDecision::Decline
+                    }
+                    other => panic!("unexpected approval id: {other:?}"),
+                };
+                let dbg_dec = format!("{decision:?}");
+                assert!(!dbg_dec.contains("internal.corp"));
+                let committed = req.response_committed;
+                tokio::spawn(async move {
+                    assert!(committed.await.expect("response_committed"));
+                });
+                decision
+            })
+        })),
+        ..CodexThreadRouteConfig::default()
+    }
+}
+
+async fn verify_p3hd1_single_session_roundtrip(
+    registry: &Arc<ManagedProcessRegistry>,
+    stdin_log: &Path,
+) {
+    let mut cfg = CodexAppServerLaunchConfig::new(mock_spec(
+        "p3_hd1_config_and_approval",
+        Some(stdin_log),
+        None,
+        None,
+    ));
+    cfg.approval_handler = Some(Arc::new(move |req: CodexApprovalRequest| {
+        Box::pin(async move {
+            let dbg = format!("{req:?}");
+            assert!(!dbg.contains("secret.sh"));
+            let list = req
+                .meta
+                .available_decisions
+                .as_ref()
+                .expect("single session available_decisions");
+            assert_eq!(list.len(), 3);
+            let decision = CodexApprovalDecision::RawJson(list[1].clone());
+            assert!(!format!("{decision:?}").contains("futureSingleRule"));
+            let committed = req.response_committed;
+            tokio::spawn(async move {
+                assert!(committed.await.expect("single committed"));
+            });
+            decision
+        })
+    }));
+    let (conn, _rx) = connect_codex_app_server(Arc::clone(registry), cfg)
+        .await
+        .expect("connect single session");
+    let pid = conn.pid().expect("single pid");
+
+    let started = conn
+        .thread_start(&ThreadStartParams {
+            cwd: None,
+            model: Some("gpt-5.4".to_owned()),
+            approval_policy: None,
+            sandbox: Some("single".to_owned()),
+            extra: BTreeMap::new(),
+        })
+        .await
+        .expect("single thread_start");
+    let _ = conn
+        .turn_start(&TurnStartParams {
+            thread_id: started.thread.id,
+            input: Vec::new(),
+            cwd: None,
+            effort: None,
+            model: None,
+            approval_policy: None,
+            sandbox_policy: None,
+            extra: BTreeMap::new(),
+        })
+        .await
+        .expect("single turn_start");
+
+    let r9101 = wait_for_logged_response_id(stdin_log, &json!(9101));
+    assert!(
+        r9101["result"]["decision"]
+            .get("futureSingleRule")
+            .is_some()
+    );
+    let raw_stdin = fs::read_to_string(stdin_log).expect("read single stdin log");
+    assert!(!raw_stdin.contains("\"jsonrpc\""));
+    assert!(raw_stdin.contains("900719925474099312345"));
+
+    conn.shutdown().await.expect("shutdown single");
+    assert!(!registry.is_pid_managed(pid));
+    wait_until_pid_exited(pid);
 }
