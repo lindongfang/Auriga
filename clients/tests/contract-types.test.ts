@@ -33,9 +33,13 @@ import {
   type FileDiffEntry,
   type FileDiffPayload,
   type HarnessCapabilities,
+  type HarnessCatalogEntry,
   type HarnessConfigListResult,
+  type HarnessConfigRemoveResult,
   type HarnessDoctorEntry,
+  type HarnessIntegrationSource,
   type HarnessPermissionModeWire,
+  type HarnessReloadEnvResult,
   type HarnessRuntimeConfigItem,
   type HostBackupCreatedResult,
   type HostCreateDirectoryResult,
@@ -80,6 +84,7 @@ import {
   type TimelineDelta,
   type TimelineHistoryItem,
   type TokenUsageBreakdownWire,
+  type TurnIdleWarningPayload,
   type TurnPageDirectionWire,
   type TurnUsagePayload,
   type UserPromptStatus,
@@ -1049,4 +1054,129 @@ export async function verifyStrongCommandAndWatchTypes(
     },
   );
   void wrongCreateDirRes;
+
+  // 正向匹配（PROT-042）：TurnIdleWarningPayload 与 SessionSummary.idleWarning
+  const idleWarning: TurnIdleWarningPayload = {
+    idleSecs: 605,
+    triggeredAtMs: 1_796_401_000_000,
+  };
+  const summaryWithIdle: SessionSummary = {
+    sessionId: created.sessionId,
+    workspacePath: "/repo",
+    harnessId: "codex",
+    title: null,
+    generation: created.generation,
+    isRunning: true,
+    pendingApprovals: 0,
+    queuedInputs: 0,
+    archived: false,
+    capabilities: created.capabilities,
+    isWorktree: false,
+    worktreeCleaned: false,
+    idleWarning,
+  };
+  const idleCheck: TurnIdleWarningPayload | null | undefined = summaryWithIdle.idleWarning;
+  void idleCheck;
+
+  // 正向匹配（PROT-043）：harness_reload_env 全量与指定驱动调用
+  const reloadAllRes: HarnessReloadEnvResult = await port.sendCommand(
+    "req-p3-reload-all",
+    "harness_reload_env",
+    {},
+  );
+  const reloadSingleRes: HarnessReloadEnvResult = await port.sendCommand(
+    "req-p3-reload-one",
+    "harness_reload_env",
+    {
+      harnessId: "codex",
+    },
+  );
+  const reloadedCount: number = reloadAllRes.reloadedHarnessIds.length;
+  void reloadSingleRes;
+  void reloadedCount;
+
+  // 正向匹配（PROT-044）：HarnessIntegrationSource、HarnessCatalogEntry、声明式字段与 harness_config_remove
+  const declSource: HarnessIntegrationSource = "declarative_acp";
+  const catalogItem: HarnessCatalogEntry = {
+    harnessId: "claude-acp",
+    displayName: "Claude ACP",
+    driverTrack: "standard_acp",
+    defaultArgs: ["--acp"],
+    detectedProgram: "/usr/local/bin/claude-acp",
+    installed: true,
+    integrated: false,
+  };
+  const cfgItemDecl: HarnessRuntimeConfigItem = {
+    harnessId: "claude-acp",
+    enabled: true,
+    customProgram: "/usr/local/bin/claude-acp",
+    detectedProgram: null,
+    defaultPermissionMode: null,
+    capabilities: created.capabilities,
+    displayName: "Claude ACP",
+    customArgs: ["--acp"],
+    source: declSource,
+    removable: true,
+  };
+  const cfgUpdatedDecl: HarnessRuntimeConfigItem = await port.sendCommand(
+    "req-p3-cfg-upd-decl",
+    "harness_config_update",
+    {
+      harnessId: "claude-acp",
+      enabled: true,
+      displayName: "Claude ACP",
+      customArgs: ["--acp"],
+      source: declSource,
+    },
+  );
+  const cfgListDecl: HarnessConfigListResult = await port.sendCommand(
+    "req-p3-cfg-list-decl",
+    "harness_config_list",
+    {},
+  );
+  const catalogView: ReadonlyArray<HarnessCatalogEntry> | undefined = cfgListDecl.availableCatalog;
+  const cfgRemoveRes: HarnessConfigRemoveResult = await port.sendCommand(
+    "req-p3-cfg-remove",
+    "harness_config_remove",
+    {
+      harnessId: "claude-acp",
+    },
+  );
+  const permOptionPreserved: PermissionOptionWire = {
+    optionId: "allow_once",
+    optionIdRawJson: '"allow_once"',
+    label: "仅本次允许",
+    kind: "allow_once",
+    rawJson: '{"optionId":"allow_once","kind":"allow_once"}',
+  };
+  void catalogItem;
+  void cfgItemDecl;
+  void cfgUpdatedDecl;
+  void catalogView;
+  void cfgRemoveRes;
+  void permOptionPreserved;
+
+  const badIdleWarning: TurnIdleWarningPayload = {
+    // @ts-expect-error PROT-042：TurnIdleWarningPayload.idleSecs 不得为字符串类型
+    idleSecs: "600",
+    triggeredAtMs: 1_796_401_000_000,
+  };
+  void badIdleWarning;
+
+  // @ts-expect-error PROT-042：TurnIdleWarningPayload 缺少必填 idleSecs
+  const missingIdleSecs: TurnIdleWarningPayload = {
+    triggeredAtMs: 1_796_401_000_000,
+  };
+  void missingIdleSecs;
+
+  // @ts-expect-error PROT-043：harness_reload_env 响应为 HarnessReloadEnvResult，不能赋值给 HarnessConfigRemoveResult
+  const wrongReloadRes: HarnessConfigRemoveResult = await port.sendCommand(
+    "req-bad-reload-res",
+    "harness_reload_env",
+    {},
+  );
+  void wrongReloadRes;
+
+  // @ts-expect-error PROT-044：harness_config_remove 必须提供必填 harnessId
+  await port.sendCommand("req-bad-remove-missing-id", "harness_config_remove", {});
 }

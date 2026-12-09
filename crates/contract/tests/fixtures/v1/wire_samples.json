@@ -633,6 +633,49 @@
           "includeBase": true
         }
       }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-reload-all",
+      "command": {
+        "action": "harness_reload_env",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-reload-one",
+      "command": {
+        "action": "harness_reload_env",
+        "payload": {
+          "harnessId": "codex"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-cfg-update-decl",
+      "command": {
+        "action": "harness_config_update",
+        "payload": {
+          "harnessId": "custom-claude-acp",
+          "enabled": true,
+          "customProgram": "/usr/local/bin/claude-acp",
+          "displayName": "Claude ACP",
+          "customArgs": ["--acp"],
+          "source": "declarative_acp"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-cfg-remove",
+      "command": {
+        "action": "harness_config_remove",
+        "payload": {
+          "harnessId": "custom-claude-acp"
+        }
+      }
     }
   ],
   "serverFrames": [
@@ -1946,6 +1989,95 @@
             "exceedsSizeLimit": false,
             "byteLen": 204800,
             "baseByteLen": 196608
+          }
+        }
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-sessions-idle-warn",
+      "revision": 42,
+      "state": {
+        "topic": "sessions_summary",
+        "snapshot": [
+          {
+            "sessionId": "sess-idle-01",
+            "workspacePath": "D:/Project/Auriga",
+            "harnessId": "codex",
+            "title": "长构建任务",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "isRunning": true,
+            "pendingApprovals": 0,
+            "queuedInputs": 0,
+            "archived": false,
+            "idleWarning": {
+              "idleSecs": 612,
+              "triggeredAtMs": 1796401000000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-reload-all",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_reload_env",
+          "data": {
+            "envRevision": 3,
+            "pathEntriesCount": 18,
+            "reloadedHarnessIds": ["codex", "custom-claude-acp"],
+            "reloadedAtMs": 1796401100000
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-cfg-list-decl",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_config_list",
+          "data": {
+            "harnesses": [
+              {
+                "harnessId": "custom-claude-acp",
+                "enabled": true,
+                "customProgram": "/usr/local/bin/claude-acp",
+                "displayName": "Claude ACP",
+                "customArgs": ["--acp"],
+                "source": "declarative_acp",
+                "removable": true
+              }
+            ],
+            "availableCatalog": [
+              {
+                "harnessId": "codex",
+                "displayName": "Codex",
+                "driverTrack": "native",
+                "defaultArgs": ["app-server"],
+                "detectedProgram": "/usr/local/bin/codex",
+                "installed": true,
+                "integrated": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-cfg-remove",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_config_remove",
+          "data": {
+            "harnessId": "custom-claude-acp",
+            "removed": true
           }
         }
       }

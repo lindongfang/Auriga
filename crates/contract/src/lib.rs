@@ -2050,12 +2050,172 @@ impl fmt::Debug for PushTargetRegisterParams {
     }
 }
 
-/// `harness_config_update` 更新本地 Harness 运行配置参数（仅本机管理/所有者授权可用）。
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// 布尔序列化辅助：仅在为 `false` 时跳过序列化，保持旧版或默认状态简洁。
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// 活跃回合长时间静默无新输出时的软提示载荷（D8）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct TurnIdleWarningPayload {
+    /// 当前已持续静默的无新输出秒数。
+    pub idle_secs: u64,
+    /// 宿主首次进入静默提示状态的 Unix 毫秒时间戳。
+    pub triggered_at_ms: i64,
+}
+
+/// Harness 声明式按需集成来源分类（未知未来值安全收口至 `Unknown`）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessIntegrationSource {
+    /// 宿主内置插件注册表提供的原生或专用驱动插件。
+    BuiltinPlugin,
+    /// 用户按需声明式接入的通用 ACP CLI 驱动。
+    DeclarativeAcp,
+    /// 未知未来来源分类（前向兼容兜底）。
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// 可按需集成的内置或目录 Harness 条目（自定义 `Debug` 强制脱敏显示名、默认参数与本地探测路径）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessCatalogEntry {
+    /// 目录条目 Harness 稳定标识。
+    pub harness_id: String,
+    /// 面向界面展示的简明名称。
+    pub display_name: String,
+    /// 该目录项声明的协议轨道分类。
+    #[serde(default)]
+    pub driver_track: DriverTrackWire,
+    /// 推荐或默认的子命令启动参数列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_args: Vec<String>,
+    /// 自动探测到的原生可执行路径（对 `RemoteClient` 恒为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_program: Option<String>,
+    /// 本机是否探测到该可执行程序已安装。
+    #[serde(default)]
+    pub installed: bool,
+    /// 当前是否已集成到本机受管清单。
+    #[serde(default)]
+    pub integrated: bool,
+}
+
+impl fmt::Debug for HarnessCatalogEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HarnessCatalogEntry")
+            .field("harness_id", &self.harness_id)
+            .field("display_name", &"[REDACTED]")
+            .field("driver_track", &self.driver_track)
+            .field("default_args_len", &self.default_args.len())
+            .field(
+                "detected_program",
+                &self.detected_program.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("installed", &self.installed)
+            .field("integrated", &self.integrated)
+            .finish()
+    }
+}
+
+/// `harness_reload_env` 重载本机登录环境并平滑换代受影响驱动参数（自定义 `Debug` 强制脱敏）。
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessReloadEnvParams {
+    /// 可选目标 Harness 标识（省略时全量重载所有受影响活跃驱动）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<String>,
+}
+
+impl fmt::Debug for HarnessReloadEnvParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HarnessReloadEnvParams")
+            .field(
+                "harness_id",
+                &self.harness_id.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+/// `harness_reload_env` 重载本机登录环境响应载荷（自定义 `Debug` 强制脱敏驱动列表与环境变量）。
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessReloadEnvResult {
+    /// 重载后的登录环境快照单调修订号。
+    pub env_revision: u64,
+    /// 本次生效检索 `PATH` 条目数量（不含任何环境变量原文）。
+    pub path_entries_count: u32,
+    /// 本次受影响并触发平滑换代的 Harness 标识列表。
+    #[serde(default)]
+    pub reloaded_harness_ids: Vec<String>,
+    /// 环境重载完成时的 Unix 毫秒时间戳。
+    pub reloaded_at_ms: i64,
+}
+
+impl fmt::Debug for HarnessReloadEnvResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HarnessReloadEnvResult")
+            .field("env_revision", &self.env_revision)
+            .field("path_entries_count", &self.path_entries_count)
+            .field("reloaded_harness_count", &self.reloaded_harness_ids.len())
+            .field("reloaded_at_ms", &self.reloaded_at_ms)
+            .finish()
+    }
+}
+
+/// `harness_config_remove` 按需移除声明式 Harness 集成参数（自定义 `Debug` 强制脱敏目标标识）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessConfigRemoveParams {
+    /// 待移除的目标 Harness 标识。
+    pub harness_id: String,
+}
+
+impl fmt::Debug for HarnessConfigRemoveParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HarnessConfigRemoveParams")
+            .field("harness_id", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// `harness_config_remove` 按需移除结果载荷（自定义 `Debug` 强制脱敏目标标识）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessConfigRemoveResult {
+    /// 请求移除的目标 Harness 标识。
+    pub harness_id: String,
+    /// 本次是否实际从受管集成清单移除该条目。
+    pub removed: bool,
+}
+
+impl fmt::Debug for HarnessConfigRemoveResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HarnessConfigRemoveResult")
+            .field("harness_id", &"[REDACTED]")
+            .field("removed", &self.removed)
+            .finish()
+    }
+}
+
+/// `harness_config_update` 更新或按需新增本地 Harness 运行配置参数（仅本机管理/所有者授权可用；自定义 `Debug` 强制脱敏路径、显示名与启动参数）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessConfigUpdateParams {
-    /// 目标 Harness 标识（如 `codex`、`pi`、`agy`）。
+    /// 目标 Harness 标识（如 `codex`、`pi`、`agy` 或自定义声明式 ACP 标识）。
     pub harness_id: String,
     /// 是否允许在该节点启用该 Harness。
     pub enabled: bool,
@@ -2065,6 +2225,35 @@ pub struct HarnessConfigUpdateParams {
     /// 可选默认权限模式标识（空字符串将被宿主归一化为 `None`；非空时须属于目标驱动真实声明的 `permissionModes`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_permission_mode: Option<String>,
+    /// 可选声明式显示名称（省略时保留既有名称或回退标识）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// 可选声明式自定义启动参数列表（`Some(vec![])` 显式清空，`None` 保持既有值）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_args: Option<Vec<String>>,
+    /// 可选集成来源分类声明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<HarnessIntegrationSource>,
+}
+
+impl fmt::Debug for HarnessConfigUpdateParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HarnessConfigUpdateParams")
+            .field("harness_id", &self.harness_id)
+            .field("enabled", &self.enabled)
+            .field(
+                "custom_program",
+                &self.custom_program.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("default_permission_mode", &self.default_permission_mode)
+            .field(
+                "display_name",
+                &self.display_name.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("custom_args_len", &self.custom_args.as_ref().map(Vec::len))
+            .field("source", &self.source)
+            .finish()
+    }
 }
 
 /// `storage_compact_cold` 显式无损 L1 冷态过程条目瘦身指令参数。
@@ -2279,10 +2468,14 @@ pub enum CommandPayload {
     PushTargetRegister(PushTargetRegisterParams),
     /// 移动客户端（`RemoteClient`）自助注销自身的 HPKE 推送目标绑定。
     PushTargetUnregister(EmptyCommandParams),
-    /// 查询节点内置 Harness 配置与能力状态（`LocalOwner`/`LocalAdmin` 返回完整路径，`RemoteClient` 返回脱敏 `{ harnessId, enabled, capabilities }`，`RemoteNotifier` 拒绝）。
+    /// 查询节点内置与声明式按需集成 Harness 配置、可添加目录与能力状态（`LocalOwner`/`LocalAdmin` 返回完整路径与参数，`RemoteClient` 脱敏隐匿本地路径与 `customArgs`，`RemoteNotifier` 拒绝）。
     HarnessConfigList(EmptyCommandParams),
-    /// 更新本机节点指定 Harness 运行配置（仅本机管理/所有者授权可用）。
+    /// 更新或新增本机节点指定 Harness 运行配置（仅本机管理/所有者授权可用）。
     HarnessConfigUpdate(HarnessConfigUpdateParams),
+    /// 从本机受管清单按需移除声明式 Harness 集成项（仅本机管理/所有者授权可用）。
+    HarnessConfigRemove(HarnessConfigRemoveParams),
+    /// 显式重新采集本机登录环境快照并对受影响活跃驱动触发平滑换代（仅本机管理/所有者授权可用）。
+    HarnessReloadEnv(HarnessReloadEnvParams),
     /// 只读查询节点存储拆解账单与软水位提示（对 `RemoteClient` 自动脱敏隐匿宿主机本地路径）。
     StorageStats(EmptyCommandParams),
     /// 触发无损 L1 冷态过程条目折叠与独占 `tz-*` 清理（豁免全部主对话与图像附件）。
@@ -2363,8 +2556,8 @@ pub struct HarnessDoctorEntry {
     pub capabilities: HarnessCapabilities,
 }
 
-/// 单个 Harness 的运行配置、探测路径与能力视图（对 `RemoteClient` 自动脱敏隐匿本地物理路径）。
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// 单个 Harness 的运行配置、探测路径与能力视图（对 `RemoteClient` 自动脱敏隐匿本地物理路径与 `customArgs`；自定义 `Debug` 强制脱敏）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessRuntimeConfigItem {
@@ -2384,6 +2577,45 @@ pub struct HarnessRuntimeConfigItem {
     /// 当前节点按静态选路暴露的实际驱动能力声明（向后兼容旧版样本）。
     #[serde(default)]
     pub capabilities: HarnessCapabilities,
+    /// 可选界面展示名称（向后兼容旧版样本）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// 自定义启动参数列表（对 `RemoteClient` 恒为空；向后兼容旧版样本）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_args: Vec<String>,
+    /// 可选集成来源分类（向后兼容旧版样本）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<HarnessIntegrationSource>,
+    /// 是否允许通过 `harness_config_remove` 从已集成清单移除（缺省为 `false` 并在序列化时省略）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub removable: bool,
+}
+
+impl fmt::Debug for HarnessRuntimeConfigItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HarnessRuntimeConfigItem")
+            .field("harness_id", &self.harness_id)
+            .field("enabled", &self.enabled)
+            .field(
+                "custom_program",
+                &self.custom_program.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "detected_program",
+                &self.detected_program.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("default_permission_mode", &self.default_permission_mode)
+            .field("capabilities", &self.capabilities)
+            .field(
+                "display_name",
+                &self.display_name.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("custom_args_len", &self.custom_args.len())
+            .field("source", &self.source)
+            .field("removable", &self.removable)
+            .finish()
+    }
 }
 
 /// `harness_config_list` 查询响应载荷。
@@ -2393,6 +2625,9 @@ pub struct HarnessRuntimeConfigItem {
 pub struct HarnessConfigListResult {
     /// 本机节点受管 Harness 运行配置与能力视图列表。
     pub harnesses: Vec<HarnessRuntimeConfigItem>,
+    /// 可按需添加到本机受管清单的内置或推荐驱动目录（向后兼容旧版样本，为空时省略）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_catalog: Vec<HarnessCatalogEntry>,
 }
 
 /// `host_doctor` 返回的脱敏环境诊断概要。
@@ -2925,6 +3160,10 @@ pub enum CommandResponse {
     HarnessConfigList(HarnessConfigListResult),
     /// `harness_config_update` 响应。
     HarnessConfigUpdate(HarnessRuntimeConfigItem),
+    /// `harness_config_remove` 响应。
+    HarnessConfigRemove(HarnessConfigRemoveResult),
+    /// `harness_reload_env` 响应。
+    HarnessReloadEnv(HarnessReloadEnvResult),
     /// `storage_stats` 存储拆解账单响应。
     StorageStats(StorageStatsResult),
     /// `storage_compact_cold` L1 冷态瘦身响应。
@@ -3074,6 +3313,9 @@ pub struct SessionSummary {
     /// 该会话关联的受管 Git Worktree 是否已被回收清理。
     #[serde(default)]
     pub worktree_cleaned: bool,
+    /// 活跃回合长时间静默无新输出时的软提示状态（收到任意新输出或回合终结时自动清除为 `None`，向后兼容旧版样本）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_warning: Option<TurnIdleWarningPayload>,
 }
 
 impl fmt::Debug for SessionSummary {
@@ -3098,6 +3340,7 @@ impl fmt::Debug for SessionSummary {
                 &self.worktree_path.as_ref().map(|_| "[REDACTED]"),
             )
             .field("worktree_cleaned", &self.worktree_cleaned)
+            .field("idle_warning", &self.idle_warning)
             .finish()
     }
 }
@@ -3759,6 +4002,7 @@ mod tests {
                     is_worktree: false,
                     worktree_path: None,
                     worktree_cleaned: false,
+                    idle_warning: None,
                 }]),
             },
             ServerFrame::WatchUpdate {
@@ -4310,6 +4554,7 @@ mod tests {
                     is_worktree: false,
                     worktree_path: None,
                     worktree_cleaned: false,
+                    idle_warning: None,
                 }],
             }),
             CommandResponse::SessionArchive(SessionArchivedResult {
@@ -5309,6 +5554,9 @@ mod tests {
                     enabled: true,
                     custom_program: Some("/opt/google/agy".to_owned()),
                     default_permission_mode: Some("ask".to_owned()),
+                    display_name: None,
+                    custom_args: None,
+                    source: None,
                 }),
             ),
         ];
@@ -5337,6 +5585,10 @@ mod tests {
             detected_program: Some("/usr/local/bin/agy".to_owned()),
             default_permission_mode: Some("ask".to_owned()),
             capabilities: HarnessCapabilities::default(),
+            display_name: None,
+            custom_args: Vec::new(),
+            source: None,
+            removable: false,
         };
         let doctor = HostDoctorSummary {
             os: "linux".to_owned(),
@@ -5363,6 +5615,7 @@ mod tests {
                 "harness_config_list",
                 CommandResponse::HarnessConfigList(HarnessConfigListResult {
                     harnesses: vec![item.clone()],
+                    available_catalog: Vec::new(),
                 }),
             ),
             (
@@ -5564,6 +5817,7 @@ mod tests {
             is_worktree: false,
             worktree_path: None,
             worktree_cleaned: false,
+            idle_warning: None,
         };
         let created = SessionCreatedResult {
             session_id: "sess-sup-1".to_owned(),
@@ -5965,6 +6219,7 @@ mod tests {
             is_worktree: true,
             worktree_path: Some("/secret/worktree/dir_SENTINEL".to_owned()),
             worktree_cleaned: false,
+            idle_warning: None,
         };
 
         // 脱敏 Debug 校验：绝不泄露物理工作区路径、worktree 路径与标题原文。
@@ -6037,6 +6292,9 @@ mod tests {
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: Some("read-only".to_owned()),
+                display_name: None,
+                custom_args: None,
+                source: None,
             }),
             CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
                 request_id: "preq_01".to_owned(),
@@ -6060,6 +6318,7 @@ mod tests {
             CommandResponse::SessionConfigUpdate(summary_full.clone()),
             CommandResponse::HarnessConfigList(HarnessConfigListResult {
                 harnesses: Vec::new(),
+                available_catalog: Vec::new(),
             }),
         ];
         for resp in responses {
@@ -6567,6 +6826,278 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(create_resp_dec, create_resp_frame);
     }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn prot_042_to_044_idle_warning_reload_env_and_declarative_harness_contracts() {
+        // PROT-042: TurnIdleWarningPayload 与 SessionSummary.idle_warning 往返、省略、旧版兼容与脱敏 Debug
+        let warning = TurnIdleWarningPayload {
+            idle_secs: 605,
+            triggered_at_ms: 1_796_401_000_000,
+        };
+        let summary_with_warning = SessionSummary {
+            session_id: "sess-idle-1".to_owned(),
+            workspace_path: "/secret/ws_SENTINEL".to_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("秘密标题_SENTINEL".to_owned()),
+            generation: g1(),
+            is_running: true,
+            pending_approvals: 0,
+            queued_inputs: 0,
+            archived: false,
+            capabilities: HarnessCapabilities::default(),
+            model: None,
+            permission_mode: None,
+            git_branch: None,
+            is_worktree: true,
+            worktree_path: Some("/secret/wt_SENTINEL".to_owned()),
+            worktree_cleaned: false,
+            idle_warning: Some(warning),
+        };
+        let watch_warning_frame = ServerFrame::WatchUpdate {
+            subscription_id: "sub-idle".to_owned(),
+            revision: 11,
+            state: WatchState::SessionsSummary(vec![summary_with_warning.clone()]),
+        };
+        let watch_bytes =
+            crate::codec::encode_frame_bytes(&watch_warning_frame).unwrap_or_default();
+        let watch_dec: ServerFrame =
+            crate::codec::read_frame(&mut std::io::Cursor::new(watch_bytes))
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(watch_dec, watch_warning_frame);
+
+        let warning_json = serde_json::to_value(&summary_with_warning).unwrap_or_default();
+        assert_eq!(warning_json["idleWarning"]["idleSecs"], 605);
+        assert_eq!(
+            warning_json["idleWarning"]["triggeredAtMs"],
+            1_796_401_000_000_i64
+        );
+
+        let summary_dbg = format!("{summary_with_warning:?}");
+        assert!(!summary_dbg.contains("ws_SENTINEL"));
+        assert!(!summary_dbg.contains("wt_SENTINEL"));
+        assert!(!summary_dbg.contains("秘密标题_SENTINEL"));
+        assert!(summary_dbg.contains("idle_warning: Some"));
+        assert!(summary_dbg.contains("[REDACTED]"));
+
+        // 省略 idleWarning 的旧版 v1 SessionSummary 必须解码为 None 且重新序列化省略该键
+        let legacy_summary_json = format!(
+            r#"{{"sessionId":"sess-v1-idle","workspacePath":"/work","harnessId":"codex","title":null,"generation":"{}","isRunning":false,"pendingApprovals":0}}"#,
+            g1().encode_token()
+        );
+        let legacy_summary: SessionSummary =
+            serde_json::from_str(&legacy_summary_json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_summary.idle_warning, None);
+        assert!(
+            serde_json::to_value(&legacy_summary)
+                .unwrap_or_default()
+                .get("idleWarning")
+                .is_none()
+        );
+        assert!(
+            serde_json::from_str::<TurnIdleWarningPayload>(
+                r#"{"idleSecs":"600","triggeredAtMs":1}"#
+            )
+            .is_err()
+        );
+
+        // PROT-043: harness_reload_env 往返、全量脱敏 Debug 与非法入参拒绝
+        let reload_all_cmd: CommandPayload =
+            serde_json::from_str(r#"{"action":"harness_reload_env","payload":{}}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            reload_all_cmd,
+            CommandPayload::HarnessReloadEnv(HarnessReloadEnvParams { harness_id: None })
+        );
+        let reload_single_params = HarnessReloadEnvParams {
+            harness_id: Some("secret_harness_SENTINEL".to_owned()),
+        };
+        let reload_params_dbg = format!("{reload_single_params:?}");
+        assert!(!reload_params_dbg.contains("secret_harness_SENTINEL"));
+        assert!(reload_params_dbg.contains("[REDACTED]"));
+
+        let reload_res = HarnessReloadEnvResult {
+            env_revision: 7,
+            path_entries_count: 14,
+            reloaded_harness_ids: vec![
+                "secret_harness_SENTINEL".to_owned(),
+                "secret_path_ENV_SENTINEL".to_owned(),
+            ],
+            reloaded_at_ms: 1_796_401_100_000,
+        };
+        let reload_res_dbg = format!("{reload_res:?}");
+        assert!(!reload_res_dbg.contains("secret_harness_SENTINEL"));
+        assert!(!reload_res_dbg.contains("secret_path_ENV_SENTINEL"));
+        assert!(reload_res_dbg.contains("reloaded_harness_count: 2"));
+        assert!(reload_res_dbg.contains("env_revision: 7"));
+
+        for frame in [
+            ClientFrame::Command {
+                request_id: "req-reload-all".to_owned(),
+                command: reload_all_cmd,
+            },
+            ClientFrame::Command {
+                request_id: "req-reload-one".to_owned(),
+                command: CommandPayload::HarnessReloadEnv(reload_single_params),
+            },
+        ] {
+            let bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let decoded: ClientFrame = crate::codec::read_frame(&mut std::io::Cursor::new(bytes))
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+        let reload_resp_frame = ServerFrame::CommandResult {
+            request_id: "req-reload-one".to_owned(),
+            outcome: CommandOutcome::Ok {
+                response: CommandResponse::HarnessReloadEnv(reload_res),
+            },
+        };
+        let reload_resp_bytes =
+            crate::codec::encode_frame_bytes(&reload_resp_frame).unwrap_or_default();
+        let reload_resp_dec: ServerFrame =
+            crate::codec::read_frame(&mut std::io::Cursor::new(reload_resp_bytes))
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(reload_resp_dec, reload_resp_frame);
+        assert!(
+            serde_json::from_str::<CommandPayload>(
+                r#"{"action":"harness_reload_env","payload":{"harnessId":123}}"#
+            )
+            .is_err()
+        );
+
+        // PROT-044: 声明式按需集成配置扩展、HarnessCatalogEntry、harness_config_remove、脱敏 Debug 与旧版兼容
+        let unknown_src: HarnessIntegrationSource =
+            serde_json::from_str(r#""future_source_v9""#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(unknown_src, HarnessIntegrationSource::Unknown);
+
+        let catalog_entry = HarnessCatalogEntry {
+            harness_id: "custom-claude-acp".to_owned(),
+            display_name: "secret_display_SENTINEL".to_owned(),
+            driver_track: DriverTrackWire::StandardAcp,
+            default_args: vec!["--acp-secret-arg-SENTINEL".to_owned()],
+            detected_program: Some("/opt/secret_bin_SENTINEL/claude-acp".to_owned()),
+            installed: true,
+            integrated: false,
+        };
+        let catalog_dbg = format!("{catalog_entry:?}");
+        for s in [
+            "secret_display_SENTINEL",
+            "--acp-secret-arg-SENTINEL",
+            "secret_bin_SENTINEL",
+        ] {
+            assert!(!catalog_dbg.contains(s));
+        }
+        assert!(catalog_dbg.contains("default_args_len: 1"));
+
+        let item_ext = HarnessRuntimeConfigItem {
+            harness_id: "custom-acp".to_owned(),
+            enabled: true,
+            custom_program: Some("/opt/secret_prog_SENTINEL".to_owned()),
+            detected_program: Some("/usr/bin/secret_det_SENTINEL".to_owned()),
+            default_permission_mode: None,
+            capabilities: HarnessCapabilities::default(),
+            display_name: Some("secret_name_SENTINEL".to_owned()),
+            custom_args: vec!["--token=secret_arg_SENTINEL".to_owned()],
+            source: Some(HarnessIntegrationSource::DeclarativeAcp),
+            removable: true,
+        };
+        let item_dbg = format!("{item_ext:?}");
+        for s in [
+            "secret_prog_SENTINEL",
+            "secret_det_SENTINEL",
+            "secret_name_SENTINEL",
+            "secret_arg_SENTINEL",
+        ] {
+            assert!(!item_dbg.contains(s));
+        }
+        assert!(item_dbg.contains("custom_args_len: 1"));
+
+        let update_ext = HarnessConfigUpdateParams {
+            harness_id: "custom-acp".to_owned(),
+            enabled: true,
+            custom_program: Some("/opt/secret_upd_SENTINEL".to_owned()),
+            default_permission_mode: None,
+            display_name: Some("secret_upd_name_SENTINEL".to_owned()),
+            custom_args: Some(vec!["--secret-flag-SENTINEL".to_owned()]),
+            source: Some(HarnessIntegrationSource::DeclarativeAcp),
+        };
+        let update_dbg = format!("{update_ext:?}");
+        for s in [
+            "secret_upd_SENTINEL",
+            "secret_upd_name_SENTINEL",
+            "secret_flag_SENTINEL",
+        ] {
+            assert!(!update_dbg.contains(s));
+        }
+        assert!(update_dbg.contains("custom_args_len: Some(1)"));
+
+        let remove_params = HarnessConfigRemoveParams {
+            harness_id: "secret_remove_id_SENTINEL".to_owned(),
+        };
+        let remove_res = HarnessConfigRemoveResult {
+            harness_id: "secret_remove_id_SENTINEL".to_owned(),
+            removed: true,
+        };
+        assert!(!format!("{remove_params:?}").contains("secret_remove_id_SENTINEL"));
+        assert!(!format!("{remove_res:?}").contains("secret_remove_id_SENTINEL"));
+
+        // 旧版 v1 HarnessRuntimeConfigItem / HarnessConfigListResult / HarnessConfigUpdateParams 省略新字段兼容
+        let legacy_item: HarnessRuntimeConfigItem =
+            serde_json::from_str(r#"{"harnessId":"codex","enabled":true}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_item.display_name, None);
+        assert!(legacy_item.custom_args.is_empty());
+        assert_eq!(legacy_item.source, None);
+        assert!(!legacy_item.removable);
+        let legacy_item_val = serde_json::to_value(&legacy_item).unwrap_or_default();
+        assert!(legacy_item_val.get("removable").is_none());
+        assert!(legacy_item_val.get("customArgs").is_none());
+
+        let legacy_update: HarnessConfigUpdateParams =
+            serde_json::from_str(r#"{"harnessId":"codex","enabled":true}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_update.display_name, None);
+        assert_eq!(legacy_update.custom_args, None);
+        assert_eq!(legacy_update.source, None);
+
+        let list_ext = HarnessConfigListResult {
+            harnesses: vec![item_ext],
+            available_catalog: vec![catalog_entry],
+        };
+        for cmd in [
+            CommandPayload::HarnessConfigUpdate(update_ext),
+            CommandPayload::HarnessConfigRemove(remove_params),
+        ] {
+            let frame = ClientFrame::Command {
+                request_id: "req-d1-cmd".to_owned(),
+                command: cmd,
+            };
+            let bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let dec: ClientFrame = crate::codec::read_frame(&mut std::io::Cursor::new(bytes))
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(dec, frame);
+        }
+        for resp in [
+            CommandResponse::HarnessConfigList(list_ext),
+            CommandResponse::HarnessConfigRemove(remove_res),
+        ] {
+            let frame = ServerFrame::CommandResult {
+                request_id: "req-d1-resp".to_owned(),
+                outcome: CommandOutcome::Ok { response: resp },
+            };
+            let bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let dec: ServerFrame = crate::codec::read_frame(&mut std::io::Cursor::new(bytes))
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(dec, frame);
+        }
+
+        assert!(
+            serde_json::from_str::<CommandPayload>(
+                r#"{"action":"harness_config_remove","payload":{}}"#
+            )
+            .is_err()
+        );
+    }
 }
 
 /// TypeScript 契约生成与漂移门禁。
@@ -6668,6 +7199,7 @@ mod ts_bindings {
         push_decl::<AttentionUrgency>(cfg, out);
         push_decl::<ContractErrorCategory>(cfg, out);
         push_decl::<DriverTrackWire>(cfg, out);
+        push_decl::<HarnessIntegrationSource>(cfg, out);
         push_decl::<HarnessPermissionModeWire>(cfg, out);
         push_decl::<HarnessCapabilities>(cfg, out);
         push_decl::<DisconnectReason>(cfg, out);
@@ -6746,6 +7278,8 @@ mod ts_bindings {
         push_decl::<PairingRequestDecideParams>(cfg, out);
         push_decl::<PushTargetRegisterParams>(cfg, out);
         push_decl::<HarnessConfigUpdateParams>(cfg, out);
+        push_decl::<HarnessConfigRemoveParams>(cfg, out);
+        push_decl::<HarnessReloadEnvParams>(cfg, out);
         push_decl::<StorageCompactColdParams>(cfg, out);
         push_decl::<StorageSoftWarningKind>(cfg, out);
         push_decl::<StorageSoftWarning>(cfg, out);
@@ -6754,8 +7288,11 @@ mod ts_bindings {
         push_decl::<HostStatusSnapshot>(cfg, out);
         push_decl::<EmptyCommandAck>(cfg, out);
         push_decl::<HarnessDoctorEntry>(cfg, out);
+        push_decl::<HarnessCatalogEntry>(cfg, out);
         push_decl::<HarnessRuntimeConfigItem>(cfg, out);
         push_decl::<HarnessConfigListResult>(cfg, out);
+        push_decl::<HarnessConfigRemoveResult>(cfg, out);
+        push_decl::<HarnessReloadEnvResult>(cfg, out);
         push_decl::<HostDoctorSummary>(cfg, out);
         push_decl::<DeviceListResult>(cfg, out);
         push_decl::<DeviceRevokeResult>(cfg, out);
@@ -6784,6 +7321,7 @@ mod ts_bindings {
         push_decl::<HostCreateDirectoryResult>(cfg, out);
         push_decl::<SessionHistoryPageResult>(cfg, out);
         push_decl::<SessionSubagentsListResult>(cfg, out);
+        push_decl::<TurnIdleWarningPayload>(cfg, out);
         push_decl::<SessionSummary>(cfg, out);
         push_decl::<SessionListResult>(cfg, out);
         push_decl::<SessionArchivedResult>(cfg, out);
@@ -7031,6 +7569,11 @@ mod json_schema {
         DriverTrackWire,
         "DriverTrackWire",
         ["auto", "standard_acp", "native"]
+    );
+    impl_open_enum_json_schema!(
+        HarnessIntegrationSource,
+        "HarnessIntegrationSource",
+        ["builtin_plugin", "declarative_acp"]
     );
     impl_open_enum_json_schema!(
         FileDiffChangeKind,
@@ -7376,8 +7919,8 @@ mod json_schema {
             .expect("CommandPayload 必须为 oneOf/anyOf 判别联合");
         assert_eq!(
             cmd_branches.len(),
-            43,
-            "CommandPayload 必须覆盖全部 43 个指令变体"
+            45,
+            "CommandPayload 必须覆盖全部 45 个指令变体"
         );
         let cmd_resp_schema = defs
             .get("CommandResponse")
@@ -7389,8 +7932,8 @@ mod json_schema {
             .expect("CommandResponse 必须为 oneOf/anyOf 判别联合");
         assert_eq!(
             resp_branches.len(),
-            43,
-            "CommandResponse 必须覆盖全部 43 个响应变体"
+            45,
+            "CommandResponse 必须覆盖全部 45 个响应变体"
         );
         for required_def in [
             "HelloFrame",

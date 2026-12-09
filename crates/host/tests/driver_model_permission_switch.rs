@@ -742,6 +742,9 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
             },
         ))
         .await
@@ -760,6 +763,9 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: Some("read-only".to_owned()),
+                display_name: None,
+                custom_args: None,
+                source: None,
             },
         ))
         .await
@@ -789,6 +795,9 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: Some("accept_edits".to_owned()),
+                display_name: None,
+                custom_args: None,
+                source: None,
             },
         ))
         .await
@@ -802,6 +811,9 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: Some("read-only".to_owned()),
+                display_name: None,
+                custom_args: None,
+                source: None,
             },
         ))
         .await
@@ -841,6 +853,9 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
             },
         ))
         .await
@@ -1764,6 +1779,9 @@ async fn issue_355_integrated_session_create_flow_across_dir_browse_codex_permis
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: Some("read-only".to_owned()),
+                display_name: None,
+                custom_args: None,
+                source: None,
             },
         ))
         .await
@@ -1802,6 +1820,9 @@ async fn issue_355_integrated_session_create_flow_across_dir_browse_codex_permis
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: Some("invalid-mode-355".to_owned()),
+                display_name: None,
+                custom_args: None,
+                source: None,
             },
         ))
         .await
