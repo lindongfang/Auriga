@@ -926,6 +926,28 @@ export function summarizeSubagentLatestText(
   return fallbackText;
 }
 
+/** 将宿主 Unix 毫秒时间戳格式化为本地 `MM-DD HH:mm`；缺失或非法时返回 `null`。 */
+export function formatMessageTimestamp(
+  createdAtMs: number | null | undefined,
+): string | null {
+  if (
+    typeof createdAtMs !== "number" ||
+    !Number.isFinite(createdAtMs) ||
+    createdAtMs <= 0
+  ) {
+    return null;
+  }
+  const d = new Date(createdAtMs);
+  if (Number.isNaN(d.getTime())) {
+    return null;
+  }
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
+
 /** 将 `TurnUsagePayload` 格式化为统一的轻量化 Token 与缓存命中脚注文本。 */
 export function formatTurnUsageSummary(usage: TurnUsagePayload): string {
   const last = usage.last;

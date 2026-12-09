@@ -136,12 +136,12 @@
 
 ### Requirement: `transcript.db` v5 架构无损迁移与回合锚点/Diff/Usage 持久化
 
-`auriga-transcript` MUST 将展示快照库模式升级至 Schema v5（`CURRENT_TRANSCRIPT_SCHEMA_VERSION = 5`）：支持空库直接建 v5、从 v1/v2/v3/v4 在单一事务内无损平滑迁移至 v5，并对 `user_version > 5` 的未来数据库执行纯只读预检并零字节改写拒绝启动；v5 架构 MUST 新增 `session_turn_anchors` 表持久化 `(root_session_id, generation, turn_index, native_turn_id)` 映射（随 `delete_session_hard` 一并级联删除），并在 `transcript_events` 中增加 `file_diff_json` 与 `usage_json` 列以无损往返存储和分页查询结构化文件 Diff 元数据与 Token 缓存遥测。
+`auriga-transcript` MUST 将展示快照库模式升级至 Schema v6（`CURRENT_TRANSCRIPT_SCHEMA_VERSION = 6`）：支持空库建表与 v1–v5 单事务无损迁移，并对 `user_version > 6` 执行纯只读零字节拒启；表结构保留 `session_turn_anchors` 映射，并在 `transcript_events` 中存储 `file_diff_json`、`usage_json` 与可空列 `created_at_ms INTEGER`（锁定首次非空创建时间、历史旧行保持 `NULL` 并在切代际前缀迁移时保留）。
 
 #### Scenario: v5 建库、v1–v4 单事务无损迁移、高版本只读拒启与 Anchors/Diff/Usage 存取
 
-- **WHEN** 分别在全新库、存量 v1/v2/v3/v4 库与手工预置 `user_version = 6` 的库上打开 `TranscriptStore`，并在新库写入回合锚点及携带 `file_diff` 与 `turn_usage` 的条目后执行只读轮次分页与冷启动恢复时
-- **THEN** v1–v4 库 MUST 在单事务内无缝升级至 `user_version = 5` 且旧历史零丢失；`user_version = 6` 库 MUST 被拒绝开启且文件字节零变化；`query_turns_page` 与快照恢复 MUST 完整保留并还原 `turn_anchors`、`file_diff` 与 `turn_usage` 字段
+- **WHEN** 分别在全新库、存量 v1/v2/v3/v4/v5 库与手工预置 `user_version = 7` 的库上打开 `TranscriptStore`，并在新库写入回合锚点及携带 `file_diff`、`turn_usage` 与 `created_at_ms` 的条目后执行只读轮次分页与冷启动恢复时
+- **THEN** v1–v5 库 MUST 在单事务内无缝升级至 `user_version = 6` 且旧历史零丢失（旧行 `created_at_ms == None`）；`user_version = 7` 库 MUST 被拒绝开启且文件字节零变化；`query_turns_page` 与快照恢复 MUST 完整保留并还原 `turn_anchors`、`file_diff`、`turn_usage` 与首次锁定的 `created_at_ms` 字段
 
 ### Requirement: 受管只读 `df-` Diff Blob 写入与原子 `revert_session_turns` 换代裁剪
 

@@ -60,6 +60,7 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
       fileDiff: null,
       turnUsage: null,
       compactedAtMs: null,
+      createdAtMs: null,
       payloadRawBytes: null,
       planChecklist: null,
       elicitationCard: null,

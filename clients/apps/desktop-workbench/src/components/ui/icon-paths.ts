@@ -593,7 +593,7 @@ export const ICON_DEFINITIONS = {
   copy: {
     viewBox: "0 0 24 24",
     primitives: [
-      { kind: "rect", x: 14, y: 14, width: 8, height: 8, rx: 2, ry: 2 },
+      { kind: "rect", x: 8, y: 8, width: 14, height: 14, rx: 2, ry: 2 },
       { kind: "path", d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" },
     ],
   },

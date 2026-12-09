@@ -93,6 +93,7 @@ function injectPreviewEnhancementDeltas(
       textDelta:
         "[引用工作区文件: @src/app.ts:L12-L21]\n\n请输出流式代码示例、校验链接安全并提供补丁审批",
       subagentSessionId: null,
+      createdAtMs: 1_765_260_120_000,
     }),
   );
 
@@ -127,6 +128,7 @@ function injectPreviewEnhancementDeltas(
       isComplete: true,
       textDelta: richAssistantMarkdown,
       subagentSessionId: null,
+      createdAtMs: 1_765_260_180_000,
     }),
   );
 

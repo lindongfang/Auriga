@@ -558,6 +558,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn command_resolution_priority_enabled_gate_and_windows_batch_rejection() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -626,6 +627,9 @@ mod tests {
                 enabled: true,
                 custom_program: Some(custom_path.to_string_lossy().into_owned()),
                 default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
             })
             .unwrap_or_else(|e| panic!("{e:?}"));
         let from_custom = agy
@@ -641,6 +645,9 @@ mod tests {
                 enabled: false,
                 custom_program: Some(custom_path.to_string_lossy().into_owned()),
                 default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
             })
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(

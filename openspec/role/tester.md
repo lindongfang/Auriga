@@ -9,6 +9,7 @@
 - 仅当变更 `.openspec.yaml` 无 `x-deferred: true` 标记并进入编码前准备阶段时，依据当前 `proposal`/`specs`/`design` 和真实代码树编写 `tests.md`（会话隔离要求遵循 [openspec/config.yaml](../config.yaml)）；带 `x-deferred: true` 的远期变更不预写 `tests.md`。
 - 按 [tests.md 模板](../schemas/spec-driven/templates/tests.md) 登记实际需要的 L1–L6/LX 用例与四列需求关联表（100% 覆盖增量 `Requirement`/`Scenario`，或 `skip_specs: true` 变更的全部 `SCn` 成功判据）：L5 覆盖正常、异常、取消与边界场景，L6 明确端到端链路与真实/模拟边界，LX 严格限于工具无法自动验证的场景。
 - 编写或更新 `tests.md` 后运行 `node testing/suites/verify-suite.mjs --change <name>` 自动校验用例结构、稳定 ID 与映射覆盖率，再交独立 `reviewer` 编码前合审。
+- 凡绑定 `[Lens-Harness]` 的变更，L5/L6 用例须包含真实线缆级断言，验证无多余非入口启动参数、常规建会话与 `turn/start` 未改项零覆写（含 `resume`/`load` 恢复不回环），以及不破坏 Harness 与模型缓存边界。
 
 ## 集成验收执行
 

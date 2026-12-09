@@ -7,7 +7,16 @@
  * - 若设置 `delegationIds`，严格按绑定的委派标识集合过滤子代理卡片。
  */
 
-import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  type JSX,
+} from "solid-js";
+import { Portal } from "solid-js/web";
 import type {
   ElicitationDecisionInput,
   FileDiffEntry,
@@ -25,11 +34,7 @@ import {
   type TimelineDisplayEntry,
 } from "./density.js";
 import { ElicitationCard } from "./ElicitationCard.js";
-import {
-  formatTurnUsageSummary,
-  itemHasInternalRawButton,
-  type BlobRangeLoader,
-} from "./helpers.js";
+import { type BlobRangeLoader } from "./helpers.js";
 import { MessageCard } from "./MessageCard.js";
 import { PlanChecklistCard } from "./PlanChecklistCard.js";
 import { ReadOnlyToolGroup } from "./ReadOnlyToolGroup.js";
@@ -121,6 +126,7 @@ function renderTimelineItem(
       return (
         <ReasoningBlock
           item={item}
+          showIcons={showIcons()}
           defaultExpanded={(props.displayMode ?? "all") === "expanded"}
         />
       );
@@ -234,52 +240,8 @@ function renderTimelineItem(
         />
       );
     case "turn_usage": {
-      const summaryText = item.turnUsage
-        ? formatTurnUsageSummary(item.turnUsage)
-        : item.text.trim() || "本轮用量";
-      return (
-        <aside
-          class="tl-usage-inline-row"
-          data-testid={`timeline-item-${item.itemKey}`}
-          data-kind={item.kind}
-        >
-          <div class="tl-message-telemetry tl-tabular">
-            <Show when={showIcons()}>
-              <Icon name="activity" size={12} />
-            </Show>
-            <span
-              class="tl-usage-badge"
-              data-testid={`turn-usage-summary-${item.itemKey}`}
-            >
-              {summaryText}
-            </span>
-          </div>
-          <div class="tl-message-actions">
-            <span class="tl-meta-muted tl-tabular">#{item.anchorSeq}</span>
-            <Show when={props.onInspectRaw}>
-              <button
-                type="button"
-                class="tl-action-link tl-raw-icon-btn"
-                data-testid={`inspect-raw-${item.itemKey}`}
-                aria-label="查看原始载荷"
-                title="查看原始载荷"
-                onClick={() => props.onInspectRaw?.(item)}
-              >
-                <Show
-                  when={showIcons()}
-                  fallback={
-                    <span class="tl-raw-glyph" aria-hidden="true">
-                      &lt;/&gt;
-                    </span>
-                  }
-                >
-                  <Icon name="code-2" size={12} />
-                </Show>
-              </button>
-            </Show>
-          </div>
-        </aside>
-      );
+      // 对话区不渲染 Token 遥测行（底层 turnUsage 字段仍保留在原始载荷中供右键检视）。
+      return null;
     }
     case "unknown":
     default:
@@ -295,10 +257,123 @@ function renderTimelineItem(
   }
 }
 
+interface TimelineContextMenuTarget {
+  readonly item: ProjectedTimelineItem;
+  readonly selectedText: string;
+  readonly x: number;
+  readonly y: number;
+}
+
+function clampTimelineContextMenuPos(
+  rawX: number,
+  rawY: number,
+): { readonly x: number; readonly y: number } {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const maxX = Math.max(8, vw - 210);
+  const maxY = Math.max(8, vh - 120);
+  return {
+    x: Math.max(8, Math.min(rawX, maxX)),
+    y: Math.max(8, Math.min(rawY, maxY)),
+  };
+}
+
 export function TimelineView(props: TimelineViewProps) {
   const [expandedWorkFolds, setExpandedWorkFolds] = createSignal<
     Readonly<Record<string, boolean>>
   >({});
+  const [contextMenu, setContextMenu] =
+    createSignal<TimelineContextMenuTarget | null>(null);
+  let menuRef: HTMLDivElement | undefined;
+
+  createEffect(() => {
+    if (!contextMenu() || typeof document === "undefined") {
+      return;
+    }
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (menuRef && target instanceof Node && menuRef.contains(target)) {
+        return;
+      }
+      setContextMenu(null);
+    };
+    let scrollArmed = false;
+    const armTimer = setTimeout(() => {
+      scrollArmed = true;
+    }, 120);
+    const handleScroll = () => {
+      if (scrollArmed) {
+        setContextMenu(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setContextMenu(null);
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("scroll", handleScroll, true);
+    window.addEventListener("keydown", handleKeyDown, true);
+    onCleanup(() => {
+      clearTimeout(armTimer);
+      document.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("scroll", handleScroll, true);
+      window.removeEventListener("keydown", handleKeyDown, true);
+    });
+  });
+
+  const handleOpenItemContextMenu = (
+    event: MouseEvent,
+    item: ProjectedTimelineItem,
+  ) => {
+    if (
+      event.target instanceof HTMLElement &&
+      event.target.closest("input, textarea")
+    ) {
+      return;
+    }
+    const selectedText =
+      typeof window !== "undefined"
+        ? (window.getSelection?.()?.toString().trim() ?? "")
+        : "";
+    const hasItemText = item.text.trim().length > 0;
+    if (!props.onInspectRaw && !selectedText && !hasItemText) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const pos = clampTimelineContextMenuPos(event.clientX, event.clientY);
+    setContextMenu({
+      item,
+      selectedText,
+      x: pos.x,
+      y: pos.y,
+    });
+  };
+
+  const handleCopyFromContextMenu = async (target: TimelineContextMenuTarget) => {
+    const textToCopy = target.selectedText || target.item.text;
+    setContextMenu(null);
+    if (!textToCopy) {
+      return;
+    }
+    if (!target.selectedText && props.onCopyMessage) {
+      props.onCopyMessage(target.item);
+      return;
+    }
+    if (target.selectedText && props.onCopyCode) {
+      props.onCopyCode(target.selectedText);
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(textToCopy);
+      } catch {
+        // 剪贴板不可用时静默忽略
+      }
+    }
+  };
 
   let prevByKey = new Map<string, TimelineDisplayEntry>();
 
@@ -325,6 +400,9 @@ export function TimelineView(props: TimelineViewProps) {
         pendingGates: props.pendingGates,
         expandedWorkFolds: expandedWorkFolds(),
       },
+    ).filter(
+      (entry) =>
+        !(entry.kind === "item" && entry.item.kind === "turn_usage"),
     );
     const nextByKey = new Map<string, TimelineDisplayEntry>();
     const stabilized = raw.map((entry) => {
@@ -429,24 +507,68 @@ export function TimelineView(props: TimelineViewProps) {
                   ? "true"
                   : undefined
               }
+              onContextMenu={(e) => handleOpenItemContextMenu(e, entry.item)}
             >
               {renderTimelineItem(
                 entry.item,
                 entry.associatedTurnUsage,
                 props,
               )}
+            </div>
+          )
+        }
+      </For>
+
+      <Show when={contextMenu()}>
+        {(target) => (
+          <Portal>
+            <div
+              ref={(el) => {
+                menuRef = el;
+              }}
+              class="tl-context-menu"
+              role="menu"
+              aria-label="时间线条目操作菜单"
+              data-testid="timeline-context-menu"
+              style={{
+                left: `${target().x}px`,
+                top: `${target().y}px`,
+              }}
+            >
               <Show
                 when={
-                  props.onInspectRaw && !itemHasInternalRawButton(entry.item)
+                  target().selectedText.length > 0 ||
+                  target().item.text.trim().length > 0
                 }
               >
                 <button
                   type="button"
-                  class="tl-raw-corner-btn"
-                  data-testid={`inspect-raw-${entry.item.itemKey}`}
-                  aria-label="查看原始载荷"
-                  title="查看原始载荷"
-                  onClick={() => props.onInspectRaw?.(entry.item)}
+                  role="menuitem"
+                  class="tl-context-menu-item"
+                  data-testid="timeline-context-copy"
+                  onClick={() => void handleCopyFromContextMenu(target())}
+                >
+                  <Show when={showIcons()}>
+                    <Icon name="copy" size={13} />
+                  </Show>
+                  <span>
+                    {target().selectedText.length > 0
+                      ? "复制选中文本"
+                      : "复制文本内容"}
+                  </span>
+                </button>
+              </Show>
+              <Show when={props.onInspectRaw}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="tl-context-menu-item"
+                  data-testid={`inspect-raw-${target().item.itemKey}`}
+                  onClick={() => {
+                    const item = target().item;
+                    setContextMenu(null);
+                    props.onInspectRaw?.(item);
+                  }}
                 >
                   <Show
                     when={showIcons()}
@@ -456,14 +578,15 @@ export function TimelineView(props: TimelineViewProps) {
                       </span>
                     }
                   >
-                    <Icon name="code-2" size={11} />
+                    <Icon name="code-2" size={13} />
                   </Show>
+                  <span>查看原始载荷</span>
                 </button>
               </Show>
             </div>
-          )
-        }
-      </For>
+          </Portal>
+        )}
+      </Show>
     </div>
   );
 }

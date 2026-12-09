@@ -444,6 +444,9 @@
     background: var(--bg-surface);
     color: var(--text-primary);
   }
+  .aw-row-action-btn.is-pinned:hover {
+    color: var(--accent);
+  }
 }
 
 .aw-dir-count {

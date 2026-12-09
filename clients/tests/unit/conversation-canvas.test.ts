@@ -32,6 +32,7 @@ function makeItem(
     fileDiff: null,
     turnUsage: null,
     compactedAtMs: null,
+    createdAtMs: null,
     payloadRawBytes: null,
     planChecklist: null,
     elicitationCard: null,

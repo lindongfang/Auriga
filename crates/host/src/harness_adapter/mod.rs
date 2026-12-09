@@ -1506,6 +1506,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn custom_native_backend_routes_generation_probe_health_cancel_and_shutdown() {
         let reg = ManagedProcessRegistry::new();
         let adapter = HostHarnessAdapter::with_env_and_timeout(
@@ -1532,6 +1533,9 @@ mod tests {
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
             })
             .await
             .expect("update agy config");
@@ -1543,6 +1547,9 @@ mod tests {
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
             })
             .await
             .expect("update custom-native config");
@@ -1637,6 +1644,9 @@ mod tests {
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
             })
             .await
             .expect("update codex config");

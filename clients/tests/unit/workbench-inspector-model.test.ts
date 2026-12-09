@@ -533,6 +533,7 @@ describe("workbench/inspector-model — 不可变快照、目录树与子代理�
           fileDiff: null,
           turnUsage: null,
           compactedAtMs: null,
+          createdAtMs: null,
           payloadRawBytes: null,
           planChecklist: null,
           elicitationCard: null,

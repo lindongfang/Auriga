@@ -2697,6 +2697,10 @@ mod runtime_tests {
                             }],
                             default_permission_mode: Some("supervised".to_owned()),
                         },
+                        display_name: Some("Codex".to_owned()),
+                        custom_args: vec!["--secret-arg-SENTINEL".to_owned()],
+                        source: Some(auriga_contract::HarnessIntegrationSource::BuiltinPlugin),
+                        removable: false,
                     },
                     HarnessRuntimeConfigItem {
                         harness_id: "agy".to_owned(),
@@ -2705,6 +2709,10 @@ mod runtime_tests {
                         detected_program: Some("/usr/local/bin/agy".to_owned()),
                         default_permission_mode: None,
                         capabilities: HarnessCapabilities::default(),
+                        display_name: None,
+                        custom_args: Vec::new(),
+                        source: None,
+                        removable: false,
                     },
                 ]
             }
@@ -2906,14 +2914,17 @@ mod runtime_tests {
             assert_eq!(redacted.capabilities, full.capabilities);
             assert_eq!(redacted.custom_program, None);
             assert_eq!(redacted.detected_program, None);
+            assert!(redacted.custom_args.is_empty());
         }
         let remote_json =
             serde_json::to_string(&remote_res).unwrap_or_else(|e| unreachable!("{e}"));
         assert!(!remote_json.contains("C:/secret/host/codex.exe"));
         assert!(!remote_json.contains("/usr/local/bin/codex"));
         assert!(!remote_json.contains("/usr/local/bin/agy"));
+        assert!(!remote_json.contains("--secret-arg-SENTINEL"));
         assert!(!remote_json.contains("customProgram"));
         assert!(!remote_json.contains("detectedProgram"));
+        assert!(!remote_json.contains("customArgs"));
 
         // 3. RemoteNotifier 查询 harness_config_list 严格返回 Unauthorized。
         let notifier_list_out = app
@@ -2937,6 +2948,9 @@ mod runtime_tests {
             enabled: true,
             custom_program: None,
             default_permission_mode: None,
+            display_name: None,
+            custom_args: None,
+            source: None,
         });
         for (tag, grant) in [("rem", &remote_grant), ("not", &notifier_grant)] {
             let out = app
@@ -2954,6 +2968,101 @@ mod runtime_tests {
             .execute_idempotent_command(&admin_grant, "adm-upd", update_cmd)
             .await;
         assert!(matches!(admin_upd, CommandOutcome::Ok { .. }));
+
+        // 5. PROT-043 & PROT-044: harness_reload_env 与 harness_config_remove 仅限 LocalAdminToken、
+        //    归类 Ephemeral、空白 harnessId 返回 InvalidRequest、占位阶段返回 CapabilityUnsupported。
+        let reload_all_cmd =
+            CommandPayload::HarnessReloadEnv(auriga_contract::HarnessReloadEnvParams {
+                harness_id: None,
+            });
+        let reload_blank_cmd =
+            CommandPayload::HarnessReloadEnv(auriga_contract::HarnessReloadEnvParams {
+                harness_id: Some("   ".to_owned()),
+            });
+        let remove_cmd =
+            CommandPayload::HarnessConfigRemove(auriga_contract::HarnessConfigRemoveParams {
+                harness_id: "custom-acp".to_owned(),
+            });
+        let remove_blank_cmd =
+            CommandPayload::HarnessConfigRemove(auriga_contract::HarnessConfigRemoveParams {
+                harness_id: "   ".to_owned(),
+            });
+        assert_eq!(
+            crate::domain::ops::command_durability(&reload_all_cmd),
+            crate::domain::ops::CommandDurability::Ephemeral
+        );
+        assert_eq!(
+            crate::domain::ops::command_durability(&remove_cmd),
+            crate::domain::ops::CommandDurability::Ephemeral
+        );
+
+        for (tag, grant) in [("rem", &remote_grant), ("not", &notifier_grant)] {
+            for (op_tag, cmd) in [
+                ("reload", reload_all_cmd.clone()),
+                ("remove", remove_cmd.clone()),
+            ] {
+                let out = app
+                    .execute_idempotent_command(grant, &format!("{tag}-{op_tag}"), cmd)
+                    .await;
+                assert!(matches!(
+                    out,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::Unauthorized,
+                        ..
+                    }
+                ));
+            }
+        }
+        for (tag, grant) in [("own", &owner_grant), ("adm", &admin_grant)] {
+            let reload_ok_placeholder = app
+                .execute_idempotent_command(grant, &format!("{tag}-reload"), reload_all_cmd.clone())
+                .await;
+            assert!(matches!(
+                reload_ok_placeholder,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::CapabilityUnsupported,
+                    ..
+                }
+            ));
+            let reload_blank = app
+                .execute_idempotent_command(
+                    grant,
+                    &format!("{tag}-reload-blank"),
+                    reload_blank_cmd.clone(),
+                )
+                .await;
+            assert!(matches!(
+                reload_blank,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                }
+            ));
+            let remove_ok_placeholder = app
+                .execute_idempotent_command(grant, &format!("{tag}-remove"), remove_cmd.clone())
+                .await;
+            assert!(matches!(
+                remove_ok_placeholder,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::CapabilityUnsupported,
+                    ..
+                }
+            ));
+            let remove_blank = app
+                .execute_idempotent_command(
+                    grant,
+                    &format!("{tag}-remove-blank"),
+                    remove_blank_cmd.clone(),
+                )
+                .await;
+            assert!(matches!(
+                remove_blank,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                }
+            ));
+        }
 
         app.shutdown_sessions().await;
     }

@@ -209,6 +209,7 @@ pub fn build_elicitation_timeline_delta(
         prompt_status: None,
         plan_checklist: None,
         elicitation_card: Some(card),
+        created_at_ms: None,
     };
     (item_key, delta)
 }

@@ -513,7 +513,7 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     await expect(page.getByTestId("workbench-shell")).toBeVisible();
     await expect(page.getByTestId("pending-attention-bar")).toBeVisible();
 
-    const timelineItems = page.locator('[data-testid^="timeline-item-"]');
+    const timelineItems = page.locator('[data-testid="timeline-view"] [data-item-key]');
     const beforeTimelineCount = await timelineItems.count();
     expect(beforeTimelineCount).toBeGreaterThan(0);
 

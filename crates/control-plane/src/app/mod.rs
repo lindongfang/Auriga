@@ -17,24 +17,25 @@ use auriga_contract::{
     ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
     ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
     ExternalSessionsListParams, ExternalSessionsListResult, HarnessCapabilities,
-    HarnessConfigListResult, HarnessConfigUpdateParams, HarnessRuntimeConfigItem,
-    HostBackupCreateParams, HostBackupCreatedResult, HostCreateDirectoryParams,
-    HostCreateDirectoryResult, HostDoctorSummary, HostListDirectoriesParams,
-    HostListDirectoriesResult, HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION,
-    PROTOCOL_VERSION, PairedDeviceSummary, PairingRequestDecideParams, PairingRequestDecidedResult,
-    PairingRequestsListResult, PushTargetRegisterParams, PushTargetRegisteredResult,
-    PushTargetUnregisteredResult, RemoteEnableParams, RemoteGatewayStatusResult,
-    RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams,
-    SessionArchivedResult, SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams,
-    SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult, SessionForkParams,
-    SessionForkedResult, SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams,
-    SessionListResult, SessionPromptAcceptedResult, SessionPromptParams, SessionRenameParams,
-    SessionRevertParams, SessionRevertedResult, SessionReviewParams, SessionReviewStartedResult,
-    SessionSteerParams, SessionSteeredResult, SessionSubagentsListParams,
-    SessionSubagentsListResult, SessionSummary, StorageCompactColdParams, StorageCompactColdResult,
-    StorageStatsResult, StreamResumeCursor, TimelineGeneration, TurnPageDirectionWire, WatchState,
-    WatchTopic, WorkspaceFilesListParams, WorkspaceFilesListResult, WorkspaceReadFileParams,
-    WorkspaceReadFileResult,
+    HarnessConfigListResult, HarnessConfigRemoveParams, HarnessConfigRemoveResult,
+    HarnessConfigUpdateParams, HarnessReloadEnvParams, HarnessReloadEnvResult,
+    HarnessRuntimeConfigItem, HostBackupCreateParams, HostBackupCreatedResult,
+    HostCreateDirectoryParams, HostCreateDirectoryResult, HostDoctorSummary,
+    HostListDirectoriesParams, HostListDirectoriesResult, HostStatusSnapshot, KeyProtectionLevel,
+    PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary, PairingRequestDecideParams,
+    PairingRequestDecidedResult, PairingRequestsListResult, PushTargetRegisterParams,
+    PushTargetRegisteredResult, PushTargetUnregisteredResult, RemoteEnableParams,
+    RemoteGatewayStatusResult, RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole,
+    SessionArchiveParams, SessionArchivedResult, SessionCancelParams, SessionConfigUpdateParams,
+    SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult,
+    SessionForkParams, SessionForkedResult, SessionHistoryPageParams, SessionHistoryPageResult,
+    SessionListParams, SessionListResult, SessionPromptAcceptedResult, SessionPromptParams,
+    SessionRenameParams, SessionRevertParams, SessionRevertedResult, SessionReviewParams,
+    SessionReviewStartedResult, SessionSteerParams, SessionSteeredResult,
+    SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
+    StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
+    TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic, WorkspaceFilesListParams,
+    WorkspaceFilesListResult, WorkspaceReadFileParams, WorkspaceReadFileResult,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -403,7 +404,9 @@ impl ControlPlaneApp {
             | CommandPayload::RemotePairingCode(_)
             | CommandPayload::PairingRequestsList(_)
             | CommandPayload::PairingRequestDecide(_)
-            | CommandPayload::HarnessConfigUpdate(_) => {
+            | CommandPayload::HarnessConfigUpdate(_)
+            | CommandPayload::HarnessConfigRemove(_)
+            | CommandPayload::HarnessReloadEnv(_) => {
                 self.dispatch_device_admin_command(grant, command).await
             }
             CommandPayload::SessionCreate(_)
@@ -801,6 +804,16 @@ impl ControlPlaneApp {
                 CommandResponse::HarnessConfigUpdate,
                 "更新本地 Harness 运行配置失败",
             ),
+            CommandPayload::HarnessConfigRemove(params) => map_outcome(
+                self.harness_config_remove(admin, &params),
+                CommandResponse::HarnessConfigRemove,
+                "移除本地 Harness 集成配置失败",
+            ),
+            CommandPayload::HarnessReloadEnv(params) => map_outcome(
+                self.harness_reload_env(admin, &params),
+                CommandResponse::HarnessReloadEnv,
+                "重载本机登录环境失败",
+            ),
             _ => unreachable!("仅设备与 Harness 管理指令应进入管理分发路由"),
         }
     }
@@ -900,14 +913,23 @@ impl ControlPlaneApp {
             return Err(ContractErrorCategory::Unauthorized);
         }
         let mut harnesses = self.harness_port.list_harness_configs().await?;
-        // 失败关闭：无本机管理令牌（如 RemoteClient）一律抹除宿主机本地物理路径。
+        let mut available_catalog: Vec<auriga_contract::HarnessCatalogEntry> = Vec::new();
+        // 失败关闭：无本机管理令牌（如 RemoteClient）一律抹除宿主机本地物理路径与自定义启动参数。
         if grant.admin_token().is_none() {
             for item in &mut harnesses {
                 item.custom_program = None;
                 item.detected_program = None;
+                item.custom_args.clear();
+            }
+            for entry in &mut available_catalog {
+                entry.detected_program = None;
+                entry.default_args.clear();
             }
         }
-        Ok(HarnessConfigListResult { harnesses })
+        Ok(HarnessConfigListResult {
+            harnesses,
+            available_catalog,
+        })
     }
 
     /// 更新本机节点指定 Harness 运行配置（需持 [`LocalAdminToken`]）。
@@ -924,6 +946,42 @@ impl ControlPlaneApp {
             return Err(ContractErrorCategory::InvalidRequest);
         }
         self.harness_port.update_harness_config(params).await
+    }
+
+    /// 按需移除本地声明式 Harness 集成项占位路由（需持 [`LocalAdminToken`]，待宿主插件注册表接入后实装）。
+    ///
+    /// # Errors
+    ///
+    /// `harness_id` 空白时返回 [`ContractErrorCategory::InvalidRequest`]；当前占位阶段返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    pub fn harness_config_remove(
+        &self,
+        _admin: &LocalAdminToken,
+        params: &HarnessConfigRemoveParams,
+    ) -> Result<HarnessConfigRemoveResult, ContractErrorCategory> {
+        if params.harness_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        Err(ContractErrorCategory::CapabilityUnsupported)
+    }
+
+    /// 显式重载本机登录环境并平滑换代驱动占位路由（需持 [`LocalAdminToken`]，待宿主接入后实装）。
+    ///
+    /// # Errors
+    ///
+    /// 指定了空白 `harness_id` 时返回 [`ContractErrorCategory::InvalidRequest`]；当前占位阶段返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    pub fn harness_reload_env(
+        &self,
+        _admin: &LocalAdminToken,
+        params: &HarnessReloadEnvParams,
+    ) -> Result<HarnessReloadEnvResult, ContractErrorCategory> {
+        if params
+            .harness_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty())
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        Err(ContractErrorCategory::CapabilityUnsupported)
     }
 
     /// 查询已配对与已撤销设备列表及启动篡改计数（需持 [`LocalAdminToken`]）。
@@ -2828,6 +2886,7 @@ fn build_session_summary(
         is_worktree: record.is_worktree,
         worktree_path: record.worktree_path,
         worktree_cleaned: record.worktree_cleaned,
+        idle_warning: None,
     }
 }
 

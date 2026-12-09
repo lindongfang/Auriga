@@ -90,7 +90,7 @@ artifacts:
       - **Work Packages**：7 列表格（`ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify`），填写仓库真实相对路径。
       - **Merge Order**：合入顺序与写范围重叠时的集成重验项。
       - **Project Verify**：工程级检查命令、目录与关联 `tests.md` 用例 ID 的通过条件。
-      - **Code Review**：6 列表格（`Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes`），承载编码前门禁与集成交付门禁状态；`Review Focus` 须显式绑定适用 `[Lens-Platform | Lens-Contract | Lens-Security | Lens-Frontend | Lens-Governance]` 靶点标签，存在有效 `blocker`/`major` 问题时须经 R2 冷启动收敛审并在 `Reviewed Snapshot / Notes` 登记 `R1 -> R2` 收敛轨迹后方可标 `passed`。
+      - **Code Review**：6 列表格（`Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes`），承载编码前门禁与集成交付门禁状态；`Review Focus` 须显式绑定适用 `[Lens-Platform | Lens-Contract | Lens-Security | Lens-Frontend | Lens-Governance | Lens-Harness]` 靶点标签，存在有效 `blocker`/`major` 问题时须经 R2 冷启动收敛审并在 `Reviewed Snapshot / Notes` 登记 `R1 -> R2` 收敛轨迹后方可标 `passed`。
       - **Main E2E**：唯一一个 `yaml` 代码块——需要端到端验收时仅写 `mode: required`；不适用时写 `mode: not-applicable`，并附合法 `reason`（`pure-refactor | docs-only | no-user-surface | isolated-internal-module`）、非空 `basis` 与非空 `alternative_checks` 列表。
       - **Risks**、**Handoff**、**Findings**、**Verification Results**：记录风险、交接信息、问题闭环表（`Severity` 取 `blocker | major | minor`，`Status` 取 `open | closed | closed (invalid) | closed (by-design)`）与受测集成 `commit SHA` 的精简验证摘要。
     requires:

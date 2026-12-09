@@ -3778,6 +3778,9 @@ async fn acp_052_draining_swap_idle_crash_silent_resume_and_shutdown_zero_proces
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
             },
         ))
         .await

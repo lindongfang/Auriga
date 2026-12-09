@@ -204,9 +204,24 @@ interface TurnUsageAssociationResult {
 }
 
 /**
+ * 判定是否为后端回合结束时发出的空正文 `turn_end` 哨兵（`assistant_message` + `isComplete` + 空正文），
+ * 避免时间线多出空正文 `Codex` 行或误将 `turn_usage` 归并到空哨兵上。
+ * 未完成的流式占位（`isComplete === false`）绝不过滤。
+ */
+export function isEmptyTurnEndSentinel(item: ProjectedTimelineItem): boolean {
+  if (item.kind !== "assistant_message" || !item.isComplete) {
+    return false;
+  }
+  if (item.text.trim().length > 0) {
+    return false;
+  }
+  return item.itemKey.endsWith(":turn_end") || item.turnUsage === null;
+}
+
+/**
  * 为时间线中的 `turn_usage` 关联所属的已完成 `assistant_message`：
- * 1. 优先精确绑定同 `turnIndex` 的最后一条已完成助手消息；
- * 2. 若同 `turnIndex` 无已完成助手，则仅在当前交互段（不跨 `user_prompt` 边界）内就近回退到尚未绑定精确用量的最近一条已完成助手消息；
+ * 1. 优先精确绑定同 `turnIndex` 的最后一条非空已完成助手消息；
+ * 2. 若同 `turnIndex` 无非空已完成助手，则仅在当前交互段（不跨 `user_prompt` 边界）内就近回退到尚未绑定精确用量的最近一条非空已完成助手消息；
  * 3. 均未命中时保留独立 `turn_usage` 条目由时间线降级为轻量内联脚注条展示。
  */
 function associateTurnUsageToAssistants(
@@ -214,7 +229,11 @@ function associateTurnUsageToAssistants(
 ): TurnUsageAssociationResult {
   const lastCompleteAssistantByTurn = new Map<number, string>();
   for (const item of items) {
-    if (item.kind === "assistant_message" && item.isComplete) {
+    if (
+      item.kind === "assistant_message" &&
+      item.isComplete &&
+      !isEmptyTurnEndSentinel(item)
+    ) {
       lastCompleteAssistantByTurn.set(item.turnIndex, item.itemKey);
     }
   }
@@ -229,7 +248,11 @@ function associateTurnUsageToAssistants(
       latestSegmentAssistantKey = null;
       continue;
     }
-    if (item.kind === "assistant_message" && item.isComplete) {
+    if (
+      item.kind === "assistant_message" &&
+      item.isComplete &&
+      !isEmptyTurnEndSentinel(item)
+    ) {
       latestSegmentAssistantKey = item.itemKey;
       continue;
     }
@@ -285,7 +308,10 @@ function collectZenKeptAssistantKeys(
         hasSubagentPendingOrRunningWork(item, options))
     ) {
       flushLatestAssistant();
-    } else if (item.kind === "assistant_message") {
+    } else if (
+      item.kind === "assistant_message" &&
+      !isEmptyTurnEndSentinel(item)
+    ) {
       turnAssistants.push(item);
     }
   }
@@ -328,7 +354,9 @@ export function buildTimelineDisplayEntries(
   mode: ChatDisplayMode,
   options?: BuildTimelineDisplayOptions,
 ): readonly TimelineDisplayEntry[] {
-  const association = mode === "zen" ? null : associateTurnUsageToAssistants(items);
+  const cleanedItems = items.filter((it) => !isEmptyTurnEndSentinel(it));
+  const association =
+    mode === "zen" ? null : associateTurnUsageToAssistants(cleanedItems);
   const usageMap = association ? association.usageByAssistantKey : null;
   const consumedUsageKeys = association ? association.consumedUsageKeys : null;
 
@@ -344,9 +372,9 @@ export function buildTimelineDisplayEntries(
     });
 
   if (mode === "zen") {
-    const keptAssistants = collectZenKeptAssistantKeys(items, options);
+    const keptAssistants = collectZenKeptAssistantKeys(cleanedItems, options);
     const zenEntries: TimelineDisplayEntry[] = [];
-    for (const item of items) {
+    for (const item of cleanedItems) {
       if (item.kind === "file_diff" || item.kind === "turn_usage") {
         continue;
       }
@@ -365,7 +393,7 @@ export function buildTimelineDisplayEntries(
     return zenEntries;
   }
 
-  const effectiveItems = filterStandaloneUsage(items);
+  const effectiveItems = filterStandaloneUsage(cleanedItems);
   const out: TimelineDisplayEntry[] = [];
 
   if (mode === "compact") {

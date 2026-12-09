@@ -41,6 +41,7 @@ const SAMPLE_TIMELINE_ITEM: ProjectedTimelineItem = {
   fileDiff: null,
   turnUsage: null,
   compactedAtMs: null,
+  createdAtMs: null,
   payloadRawBytes: null,
   planChecklist: null,
   elicitationCard: null,
