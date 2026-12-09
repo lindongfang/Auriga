@@ -802,11 +802,6 @@ textarea {
   gap: 6px;
 }
 
-.tl-option-kind {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
 .tl-diff-block {
   border: 1px solid var(--border-default);
   border-radius: 6px;

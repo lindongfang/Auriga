@@ -371,10 +371,15 @@ export function ConversationPreview() {
     );
   });
 
+  const forceReadOnly =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("readonly") === "1";
+
   const canInteract = createMemo(
     () =>
-      store.state.grantedScope === "local_owner" ||
-      store.state.grantedScope === "remote_client",
+      !forceReadOnly &&
+      (store.state.grantedScope === "local_owner" ||
+        store.state.grantedScope === "remote_client"),
   );
 
   const loadBlobRange: BlobRangeLoader = async (blobId, start, endInclusive) => {

@@ -6,13 +6,18 @@ import type {
   ProjectedTimelineItem,
   SubagentTimelineState,
 } from "@auriga/contract-client";
-import { resolveApprovalPayloadView } from "../../apps/desktop-workbench/src/components/timeline/ApprovalCard.js";
+import {
+  resolveApprovalPayloadView,
+  resolveApprovalSelectedLabel,
+} from "../../apps/desktop-workbench/src/components/timeline/ApprovalCard.js";
 import { buildTimelineDisplayEntries } from "../../apps/desktop-workbench/src/components/timeline/density.js";
 import {
   buildElicitationSubmitDecision,
+  confirmCurrentElicitationQuestion,
   createInitialElicitationDraft,
   getElicitationProgress,
   navigateElicitationQuestion,
+  resolveElicitationFooterPlan,
   toggleElicitationOption,
   updateElicitationCustomNote,
 } from "../../apps/desktop-workbench/src/components/timeline/elicitation-model.js";
@@ -354,5 +359,125 @@ describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型
       additions: 2,
       deletions: 1,
     });
+  });
+
+  it("ElicitationCard 底部操作流：推荐预选提交、确认并下一题、跳未读与只读浏览不误标已确认", () => {
+    const payload: ElicitationCardPayload = {
+      elicitationId: "el-flow",
+      status: "pending",
+      allowCustomInput: false,
+      subagentSessionId: null,
+      submittedAnswer: null,
+      questions: [
+        {
+          id: "q1",
+          shortStem: "范围",
+          prompt: "选择范围",
+          multiSelect: false,
+          options: [{ id: "o1", label: "核心", description: null, recommended: true }],
+        },
+        {
+          id: "q2",
+          shortStem: "目标",
+          prompt: "选择目标",
+          multiSelect: true,
+          options: [{ id: "o2", label: "Chromium", description: null, recommended: true }],
+        },
+      ],
+    };
+
+    let draft = createInitialElicitationDraft(payload);
+    // 初始第 1 题：底部引导为「确认并下一题 (2/2)」，提交为「采用预选并提交 (已看 0/2)」
+    const plan0 = resolveElicitationFooterPlan(payload, draft, true);
+    expect(plan0.nextAction).toEqual({
+      kind: "next",
+      targetIndex: 1,
+      label: "确认并下一题 (2/2)",
+    });
+    expect(plan0.submitVariant).toBe("preselected");
+    expect(plan0.submitLabel).toBe("采用预选并提交 (已看 0/2)");
+
+    // 只读态下显示中性「下一题 (2/2)」，且翻页不标记已确认
+    const roPlan0 = resolveElicitationFooterPlan(payload, draft, false);
+    expect(roPlan0.nextAction).toEqual({
+      kind: "next",
+      targetIndex: 1,
+      label: "下一题 (2/2)",
+    });
+
+    // 跳至第 2 题但未确认第 1 题时：提示「确认本题并看 Q1」
+    draft = navigateElicitationQuestion(draft, payload, 1, false);
+    const planAtQ2WithoutQ1 = resolveElicitationFooterPlan(payload, draft, true);
+    expect(planAtQ2WithoutQ1.nextAction).toEqual({
+      kind: "confirm_current",
+      nextUnreviewedIndex: 0,
+      label: "确认本题并看 Q1",
+    });
+
+    // 确认第 2 题后自动跳回未读 Q1，随后在 Q1 显示「确认并下一题 (2/2)」，点下一步后全部已确认
+    draft = confirmCurrentElicitationQuestion(draft, payload);
+    expect(draft.activeIndex).toBe(0);
+    const planBackAtQ1 = resolveElicitationFooterPlan(payload, draft, true);
+    expect(planBackAtQ1.nextAction).toEqual({
+      kind: "next",
+      targetIndex: 1,
+      label: "确认并下一题 (2/2)",
+    });
+
+    // 在末题 Q2 且 Q1 已确认时，显示「确认本题」
+    let seqDraft = createInitialElicitationDraft(payload);
+    seqDraft = navigateElicitationQuestion(seqDraft, payload, 1, true);
+    const planAtLastWithQ1Done = resolveElicitationFooterPlan(payload, seqDraft, true);
+    expect(planAtLastWithQ1Done.nextAction).toEqual({
+      kind: "confirm_current",
+      nextUnreviewedIndex: -1,
+      label: "确认本题",
+    });
+
+    // 确认 Q1 后全部已确认，主提交按钮激活
+    draft = navigateElicitationQuestion(draft, payload, 1, true);
+    const planAllDone = resolveElicitationFooterPlan(payload, draft, true);
+    expect(planAllDone.nextAction).toEqual({ kind: "none" });
+    expect(planAllDone.submitVariant).toBe("primary");
+    expect(planAllDone.submitLabel).toBe("提交回答 (2/2)");
+
+    // 单题未确认但有预选时显示「确认选项」
+    const singlePayload: ElicitationCardPayload = {
+      ...payload,
+      questions: [payload.questions[0]!],
+    };
+    const singleDraft = createInitialElicitationDraft(singlePayload);
+    expect(resolveElicitationFooterPlan(singlePayload, singleDraft, true).nextAction).toEqual({
+      kind: "confirm_current",
+      nextUnreviewedIndex: -1,
+      label: "确认选项",
+    });
+  });
+
+  it("resolveApprovalSelectedLabel 优先回显选项中文 label，避免裸露内部 optionId", () => {
+    const approved: ApprovalCardPayload = {
+      approvalId: "ap-label",
+      toolCallId: "tc-1",
+      toolName: "shell_exec",
+      status: "approved",
+      selectedOptionId: "allow_once",
+      options: [
+        {
+          optionId: "allow_once",
+          optionIdRawJson: '"allow_once"',
+          label: "仅本次允许",
+          kind: "allow_once",
+          rawJson: "{}",
+        },
+      ],
+      subagentSessionId: null,
+    };
+    expect(resolveApprovalSelectedLabel(approved)).toBe("仅本次允许");
+    expect(
+      resolveApprovalSelectedLabel({
+        ...approved,
+        selectedOptionId: "custom_id",
+      }),
+    ).toBe("custom_id");
   });
 });

@@ -37,6 +37,27 @@ export interface ElicitationProgressSummary {
   readonly canSubmit: boolean;
 }
 
+/** 提交按钮视觉主次形态。 */
+export type ElicitationSubmitVariant = "primary" | "preselected" | "default";
+
+/** 底部引导操作按钮动作描述。 */
+export type ElicitationNextAction =
+  | { readonly kind: "next"; readonly targetIndex: number; readonly label: string }
+  | { readonly kind: "confirm_current"; readonly nextUnreviewedIndex: number; readonly label: string }
+  | { readonly kind: "jump_unreviewed"; readonly targetIndex: number; readonly label: string }
+  | { readonly kind: "none" };
+
+/** 底部操作条展示与交互决策摘要。 */
+export interface ElicitationFooterPlan {
+  readonly activeIndex: number;
+  readonly totalCount: number;
+  readonly isCurrentReviewed: boolean;
+  readonly firstUnreviewedOtherIndex: number;
+  readonly nextAction: ElicitationNextAction;
+  readonly submitVariant: ElicitationSubmitVariant;
+  readonly submitLabel: string;
+}
+
 /** 根据服务端 `ElicitationCardPayload` 初始化草稿：填充 `recommended` 预选但保持 `reviewed: false`。 */
 export function createInitialElicitationDraft(
   payload: ElicitationCardPayload,
@@ -213,6 +234,144 @@ export function getElicitationProgress(
     allReviewed: totalCount > 0 && reviewedCount === totalCount,
     hasRecommendedDefaults,
     canSubmit: allQuestionsAnswered || noteReady,
+  };
+}
+
+/**
+ * 确认当前焦点子题并自动定位到下一道尚未确认的题目（若无则停留在当前题）。
+ */
+export function confirmCurrentElicitationQuestion(
+  draft: ElicitationDraftState,
+  payload: ElicitationCardPayload,
+): ElicitationDraftState {
+  const total = payload.questions.length;
+  if (total === 0) {
+    return draft;
+  }
+  const activeIndex = Math.max(0, Math.min(total - 1, draft.activeIndex));
+  const currentQ = payload.questions[activeIndex];
+  if (!currentQ) {
+    return draft;
+  }
+
+  const canMark = hasEffectiveQuestionAnswer(
+    draft,
+    currentQ.id,
+    payload.allowCustomInput,
+  );
+  const curState = draft.byQuestionId[currentQ.id] ?? {
+    selectedIds: [],
+    reviewed: false,
+  };
+  const nextByQ =
+    canMark && !curState.reviewed
+      ? {
+          ...draft.byQuestionId,
+          [currentQ.id]: {
+            ...curState,
+            reviewed: true,
+          },
+        }
+      : draft.byQuestionId;
+
+  const firstUnreviewedOtherIndex = payload.questions.findIndex((q, idx) => {
+    if (idx === activeIndex) {
+      return false;
+    }
+    const entry = nextByQ[q.id];
+    const hasVal =
+      Boolean(entry && entry.selectedIds.length > 0) ||
+      (payload.allowCustomInput && draft.customNote.trim().length > 0);
+    return !(entry?.reviewed && hasVal);
+  });
+
+  return {
+    ...draft,
+    activeIndex: firstUnreviewedOtherIndex !== -1 ? firstUnreviewedOtherIndex : activeIndex,
+    byQuestionId: nextByQ,
+  };
+}
+
+/** 计算提问卡底部操作流（下一步/确认/跳转未读及提交按钮语义文案）。 */
+export function resolveElicitationFooterPlan(
+  payload: ElicitationCardPayload,
+  draft: ElicitationDraftState,
+  canInteract = true,
+): ElicitationFooterPlan {
+  const totalCount = payload.questions.length;
+  const activeIndex =
+    totalCount > 0 ? Math.max(0, Math.min(totalCount - 1, draft.activeIndex)) : 0;
+  const progress = getElicitationProgress(payload, draft);
+
+  const isQuestionReviewed = (q: ElicitationQuestionWire): boolean => {
+    const entry = draft.byQuestionId[q.id];
+    return Boolean(
+      entry?.reviewed &&
+        hasEffectiveQuestionAnswer(draft, q.id, payload.allowCustomInput),
+    );
+  };
+
+  const currentQ = payload.questions[activeIndex];
+  const curHasValue = currentQ
+    ? hasEffectiveQuestionAnswer(draft, currentQ.id, payload.allowCustomInput)
+    : false;
+  const isCurrentReviewed = currentQ ? isQuestionReviewed(currentQ) : false;
+
+  const firstUnreviewedOtherIndex = payload.questions.findIndex(
+    (q, idx) => idx !== activeIndex && !isQuestionReviewed(q),
+  );
+
+  let nextAction: ElicitationNextAction = { kind: "none" };
+  if (totalCount > 1 && activeIndex < totalCount - 1) {
+    nextAction = {
+      kind: "next",
+      targetIndex: activeIndex + 1,
+      label: canInteract
+        ? `确认并下一题 (${activeIndex + 2}/${totalCount})`
+        : `下一题 (${activeIndex + 2}/${totalCount})`,
+    };
+  } else if (!progress.allReviewed) {
+    if (!isCurrentReviewed && curHasValue && canInteract) {
+      let label = "确认选项";
+      if (totalCount > 1) {
+        label =
+          firstUnreviewedOtherIndex !== -1
+            ? `确认本题并看 Q${firstUnreviewedOtherIndex + 1}`
+            : "确认本题";
+      }
+      nextAction = {
+        kind: "confirm_current",
+        nextUnreviewedIndex: firstUnreviewedOtherIndex,
+        label,
+      };
+    } else if (totalCount > 1 && firstUnreviewedOtherIndex !== -1) {
+      nextAction = {
+        kind: "jump_unreviewed",
+        targetIndex: firstUnreviewedOtherIndex,
+        label: `查看未读 Q${firstUnreviewedOtherIndex + 1}`,
+      };
+    }
+  }
+
+  let submitVariant: ElicitationSubmitVariant = "default";
+  let submitLabel = totalCount > 0 ? `提交回答 (${progress.reviewedCount}/${totalCount})` : "提交回答";
+
+  if (progress.allReviewed) {
+    submitVariant = "primary";
+    submitLabel = `提交回答 (${totalCount}/${totalCount})`;
+  } else if (progress.hasRecommendedDefaults && progress.canSubmit) {
+    submitVariant = "preselected";
+    submitLabel = `采用预选并提交 (已看 ${progress.reviewedCount}/${totalCount})`;
+  }
+
+  return {
+    activeIndex,
+    totalCount,
+    isCurrentReviewed,
+    firstUnreviewedOtherIndex,
+    nextAction,
+    submitVariant,
+    submitLabel,
   };
 }
 
