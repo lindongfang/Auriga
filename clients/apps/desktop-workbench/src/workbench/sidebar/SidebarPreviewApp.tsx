@@ -745,12 +745,6 @@ export function SidebarPreviewApp() {
             nodesById={store.state.nodesById}
             initialNodeId={newModalState().initialNodeId}
             initialWorkspacePath={newModalState().initialDir}
-            configuredPresetsByNode={{
-              [store.state.localNodeId ?? "auriga-preview"]: [
-                "D:/Workspace/Auriga",
-                "D:/Sandbox/Auriga",
-              ],
-            }}
             busy={modalBusy()}
             onClose={() =>
               setNewModalState({ open: false, initialNodeId: null, initialDir: null })

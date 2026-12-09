@@ -110,11 +110,9 @@ import {
 } from "./modals/index.js";
 import {
   loadNodeRecentWorkspaces,
-  loadWorkspacePresets,
   recordNodeRecentWorkspace,
   saveNodeRecentWorkspaces,
   type NodeRecentWorkspacesMap,
-  type WorkspacePreset,
 } from "./ops-helpers.js";
 import { formatDisconnectCategoryLabel, formatSpkiGrouped } from "./pairing-helpers.js";
 import {
@@ -277,7 +275,6 @@ export function DesktopWorkbenchApp() {
   const [rightPanelOpen, setRightPanelOpen] = createSignal(
     typeof window !== "undefined" ? window.innerWidth >= 1140 : true,
   );
-  const [presets] = createSignal<readonly WorkspacePreset[]>(loadWorkspacePresets(storagePort));
   const [recentWorkspacesByNode, setRecentWorkspacesByNode] =
     createSignal<NodeRecentWorkspacesMap>(loadNodeRecentWorkspaces(storagePort));
 
@@ -540,20 +537,6 @@ export function DesktopWorkbenchApp() {
       store.state.externalPreviewThread === null &&
       selectedSummary() !== null,
   );
-
-  const configuredPresetsByNode = createMemo<Readonly<Record<string, readonly string[]>>>(() => {
-    const localPresetPaths = presets().map((p) => p.workspacePath);
-    const recentByNode = recentWorkspacesByNode();
-    const localId = store.state.localNodeId;
-    const result: Record<string, readonly string[]> = {};
-    for (const nid of store.state.nodeOrder) {
-      const entry = store.state.nodesById[nid];
-      const isLocal = entry ? entry.kind === "local" : nid === localId;
-      const nodeRecent = recentByNode[nid] ?? [];
-      result[nid] = isLocal ? [...nodeRecent, ...localPresetPaths] : nodeRecent;
-    }
-    return result;
-  });
 
   const activeComposerScopeKey = createMemo(() => {
     const ext = store.state.externalPreviewThread;
@@ -1442,6 +1425,11 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleNewSessionSubmit = async (params: NewSessionSubmitParams) => {
+    const targetNode = store.state.nodesById[params.nodeId];
+    if (!targetNode || !canWriteSessions(targetNode.grantedScope)) {
+      setNewSessionSubmitError("当前所选环境节点无会话写入权限，无法创建会话");
+      return;
+    }
     const t = getTransportForNode(params.nodeId);
     if (!t) return;
     setNewSessionSubmitError(null);
@@ -1472,7 +1460,6 @@ export function DesktopWorkbenchApp() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setNewSessionSubmitError(msg);
-      store.setStatusBanner(msg);
     } finally {
       setSessionModalBusy(false);
     }
@@ -2845,7 +2832,7 @@ export function DesktopWorkbenchApp() {
             nodesById={store.state.nodesById}
             initialNodeId={newModalState().initialNodeId}
             initialWorkspacePath={newModalState().initialDir}
-            configuredPresetsByNode={configuredPresetsByNode()}
+            recentWorkspacesByNode={recentWorkspacesByNode()}
             harnessConfigsByNode={harnessConfigsByNode()}
             localNodeId={store.state.localNodeId}
             busy={sessionModalBusy()}
