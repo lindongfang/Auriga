@@ -60,7 +60,7 @@ const ALLOWED_NA_REASONS = new Set([
   'no-user-surface',
   'isolated-internal-module',
 ]);
-const REVIEW_LENS_RE = /\[Lens-(?:Platform|Contract|Security|Frontend|Governance)\]/;
+const REVIEW_LENS_RE = /\[Lens-(?:Platform|Contract|Security|Frontend|Governance|Harness)\]/;
 const ALLOWED_FINDING_SEVERITIES = new Set(['blocker', 'major', 'minor']);
 const ALLOWED_FINDING_STATUSES = new Set([
   'open',
@@ -1572,7 +1572,7 @@ function validateChange(changeName, explicitMode, check, stats, collisionContext
         const snapshotVal = (row[5] ?? '').trim();
         check(
           REVIEW_LENS_RE.test(focusVal),
-          `${planPath}: "## Code Review" 第 3 列 Review Focus 必须显式绑定至少一个专项靶点标签 [Lens-Platform | Lens-Contract | Lens-Security | Lens-Frontend | Lens-Governance]（当前行: "${gateVal}"）`,
+          `${planPath}: "## Code Review" 第 3 列 Review Focus 必须显式绑定至少一个专项靶点标签 [Lens-Platform | Lens-Contract | Lens-Security | Lens-Frontend | Lens-Governance | Lens-Harness]（当前行: "${gateVal}"）`,
         );
         check(
           /^(?:pending|passed|blocked)\b/i.test(statusVal),

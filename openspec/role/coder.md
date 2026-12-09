@@ -12,6 +12,7 @@
 - 按 [openspec/config.yaml](../config.yaml) 对产品缺陷修复及核心安全/协议/状态机不变量执行 Red Check，不为测试脚手架或辅助运行器制造人工退化留证。
 - 验收用例定义由 `tester` 维护，不得因实现困难擅自删改验收预期。需求确需调整时先更新 `specs`，经 `tester` 同步用例、`reviewer` 复核后实施。
 - 进程、临时数据、端口必须有所有者、超时/取消和退出清理（按 [平台与生命周期](../../docs/architecture/platform.md) 绑定并回收受管进程组）。
+- 涉及下行 Harness 交互时严格遵守 [Harness 管控原则](../../docs/architecture/harness.md) 六大核心理念与五条防跑偏原则，严禁为绕过测试、超时或句柄占用私加 CLI 参数/环境变量，亦严禁隐式回填默认配置或内置静态假模型名单。
 
 ## 交付与修复
 

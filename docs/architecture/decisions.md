@@ -310,7 +310,7 @@
 ## ADR-0023 非对称混合双轨控制面与多方言驱动底座
 
 - **状态**：已接受（2026-12-05，随 `harness-transport-and-multi-driver-spi` 实施）
-- **修订**：其中“风控熔断/并发信号量与独立 `ShortTtlReadPool`”部分已被 [ADR-0026](#adr-0026-纯粹对接原则与双生命周期-harnessdescriptor-标准接入规范) 取代并清理；7-Crate 单向依赖边界、双轨模型（`Native` / `StandardAcp`）与跨轨隔离规则继续有效。
+- **修订**：其中“风控熔断/并发信号量与独立 `ShortTtlReadPool`”部分已被 [ADR-0026](#adr-0026-纯粹对接原则与双生命周期-harnessdescriptor-标准接入规范) 取代并清理；7-Crate 单向依赖边界、双轨模型（`Native` / `StandardAcp`）与跨轨隔离规则继续有效；另经 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 收紧为静态绝对二分选路（命中已注册原生插件 100% 走原生，缺可执行文件直接报错引导，建连与运行期均严禁暗中滑轨至通用 ACP）。
 - **背景**：在既有的单向 7-Crate 架构下，`crates/harness-driver` 与 `crates/host/src/harness_adapter.rs` 仍与单一标准 ACP 深度耦合，无法隔离新协议状态机演化风险（如后续直连 `codex app-server`、`pi --mode rpc`、`claude stream-json` 及 `agy acp` 并发/风控守卫），也尚未完整收口看门狗审批有限超时、非阻塞软取消兜底、ANSI 免疫委托预筛以及基于 `session_blob_refs` 的附件归属强校验。按治理规范须在不新增第 8 个 Crate 且零修改 `auriga-contract` 线上契约的前提下确立多协议 L1/L2/L3 边界。
 - **决策**：
   1. **保持 7-Crate 单向依赖铁律，纵向切分四层职责**：不新增任何 Crate。L1 进程与 JSONL 传输底座（`crates/harness-driver/src/transport/{spawner,framing,router}`）与 L2 横向平铺协议方言引擎（`crates/harness-driver/src/engines/acp/` 等）仅依赖 `auriga-platform` 且零依赖 `auriga-contract`；错误模型去 ACP 命名化为 `DriverError`（附风控/鉴权提示 `DriverErrorHint`，保留 `AcpDriverError` 兼容别名）。
@@ -347,7 +347,7 @@
 ## ADR-0026 纯粹对接原则与双生命周期 HarnessDescriptor 标准接入规范
 
 - **状态**：已实现（2026-12-07）
-- **修订**：2026-12-08 对齐真实源码与长期规格中的 `NativeLifecycle::{SharedServer, SessionProcess}` 枚举变体命名；另记后续演进在 `CLN-01`（41 类指令）基础上新增 `host_list_directories`（共 42 类）、支持 Codex 共享守护全路由空置默认 `1800s` 自动休眠回收，并将默认权限模式收缩至「设置 → Harness」按驱动独立持久化。
+- **修订**：2026-12-08 对齐真实源码与长期规格中的 `NativeLifecycle::{SharedServer, SessionProcess}` 枚举变体命名；另记后续演进在 `CLN-01`（41 类指令）基础上新增 `host_list_directories`（共 42 类）、支持 Codex 共享守护全路由空置默认 `1800s` 自动休眠回收，并将默认权限模式收缩至「设置 → Harness」按驱动独立持久化；2026-12-09 由 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 进一步收紧 Harness 管控不变量（确立六大核心理念与五条防跑偏原则：废除私加 `-c` 等非入口参数与静态假模型名单、物理分离 Observed/Override 实现常规回合零覆写、长静默仅软提示不强杀及 `SharedServer` 取消零株连）。
 - **背景**：在演进主线合并多方言驱动底座后，早期面向受限实验场景设计的服务端并发进程数门控（`host_concurrency_update`）、跨会话风控熔断锁死（`harness_circuit_reset` / `HarnessCircuitOpen`）、后端只读连接池及客户端 `session_prewarm` 后台预热引入了跨多层协议契约、状态机与 UI 的冗余耦合，且客户端新建会话时尚未与后端声明的 `HarnessCapabilities`（模型与权限档位）全链路对齐。为遵循 Auriga“仅作纯协议控制面与可观测桥接”的纯粹对接定位并沉淀可复用的标准接入规范，须对协议、控制面、宿主、前端及文档做一次原子清退与定型。
 - **决策**：
   1. **纯粹对接原则与物理清退范围**：
@@ -376,3 +376,16 @@
 - **影响**：
   - 全新空目录与历史目录用户打开桌面工作台均可直达三栏主界面；
   - `auriga-contract`、`auriga-remote-gateway` 与无头 `auri` 零 GUI 依赖边界完全不受影响。
+
+## ADR-0028 Harness 管控六大核心理念、五条防跑偏原则与 [Lens-Harness] 审查靶点
+
+- **状态**：已采纳（2026-12-09，待后续全局冲突扫描并按独立 OpenSpec 变更完成代码与长期规格对齐后推进为已实现）
+- **背景**：随着 Auriga 作为个人统一 Harness 控制面持续通过 Vibe Coding 演进，开发过程中容易出现“贴心补默认值”“私加 CLI 调优参数（如 `-c thread_unload_delay_secs=5`）倒逼卸载”“内置静态假模型名单兜底”“建连期或运行期暗中滑轨至通用 ACP”以及“看门狗长静默强杀健康进程或共享守护取消株连同进程健康会话”等问题。上述倾向会直接破坏原生 Harness 流程、打碎 Harness 本地线程缓存与大模型 Prompt Cache（KV Cache）。
+- **决策**：
+  1. **确立独立权威专题文档 [Harness 管控原则](harness.md)**：沉淀总纲（「纯控制面与可观测桥接：外围治理、内核零侵入」）、六大核心理念（零干预原生流程、缓存一等公民、常规回合零覆写与 Observed/Override 物理分离、严禁私加非入口参数与暗改环境、能力驱动与诚实边界、外围与内核职责清晰二分）及五条 Vibe Coding 防跑偏原则。
+  2. **收敛核心管控硬不变量**：废除私加非入口参数与静态假模型名单；对开放标识（如 `model`）仅做基础安全语法校验，把合法性最终裁决权交还底层 Harness；配置更新须显式区分「未变更」与「重置为原生默认」，确保 `resume / load` 恢复仅更新 UI 观测态而绝不回环覆写；静态选路实行绝对二分，缺原生可执行文件直接报错引导而严禁暗中滑轨；活跃回合长静默仅发纯内存态软提示不强杀，且 `SharedServer` 单会话取消超期绝不株连同守护其他健康会话。
+  3. **全链路接入 OpenSpec 门禁与校验器**：在 `AGENTS.md`、`openspec/config.yaml`、`openspec/role/{coder,tester,reviewer}.md`、Schema 模板及 `testing/suites/verify-suite.mjs` 全链路挂载 `[Lens-Harness]` 专项审查靶点与真实线缆级零覆写校验要求；同时保持 `docs/governance/pitfalls.md` 至 `docs/governance/hard-rules.md` 的三次复发晋升机制独立纯净。
+  4. **过渡期分阶段推进**：本轮仅落地架构宪法与治理门禁，暂不改动 `crates/` 与 `clients/` 业务代码；后续以 `docs/architecture/harness.md` 为标尺执行全仓冲突扫描并拆分为独立 OpenSpec 变更分批对齐，待实现与长期规格闭环后推进本 ADR 至 `已实现`。
+- **影响**：
+  - 全仓新增唯一权威文档 [docs/architecture/harness.md](harness.md)，并在 `overview.md`、`README.md`、`AGENTS.md` 与 OpenSpec 流程产物建立一致挂载与机器靶点校验；
+  - 后续任何涉及下行 Harness 交互的 OpenSpec 变更须绑定 `[Lens-Harness]`，附带出站启动参数与线缆 JSON 对照表并覆盖常规回合零覆写线缆断言；存量代码冲突待后续专项变更逐项收口。
