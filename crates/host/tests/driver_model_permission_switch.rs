@@ -282,12 +282,24 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
     )
     .with_data_dir(&tmp.sub("data"));
 
-    // 1. Codex 冷态零子进程基线能力（含受控 3 档权限与 effort 支持）。
+    // 1. Codex 冷态零子进程基线能力（含受控 3 档原生权限与 effort 支持）。
     let cold_codex_caps: HarnessCapabilities = adapter.capabilities("codex").await;
     assert_eq!(cold_codex_caps.driver_track, DriverTrackWire::Native);
     assert!(cold_codex_caps.supports_effort);
     assert!(!cold_codex_caps.models.is_empty());
     assert_eq!(cold_codex_caps.permission_modes.len(), 3);
+    assert_eq!(
+        cold_codex_caps
+            .permission_modes
+            .iter()
+            .map(|m| (m.id.as_str(), m.label.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("read-only", "read-only"),
+            ("workspace-write", "workspace-write"),
+            ("danger-full-access", "danger-full-access"),
+        ]
+    );
     assert_eq!(
         cold_codex_caps.default_permission_mode.as_deref(),
         Some("workspace-write")
@@ -713,13 +725,13 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
         .collect();
     assert_eq!(turn_obs.len(), 3, "expected 3 codex turns: {codex_wire}");
     assert_eq!(turn_obs[0]["model"], "gpt-5.4-mini");
-    assert_eq!(turn_obs[0]["approvalPolicy"], "on-request");
+    assert!(turn_obs[0]["approvalPolicy"].is_null());
     assert_eq!(turn_obs[0]["sandboxPolicy"]["type"], "readOnly");
     assert_eq!(turn_obs[1]["model"], "codex-b03-preview");
-    assert_eq!(turn_obs[1]["approvalPolicy"], "never");
+    assert!(turn_obs[1]["approvalPolicy"].is_null());
     assert_eq!(turn_obs[1]["sandboxPolicy"]["type"], "dangerFullAccess");
     assert_eq!(turn_obs[2]["model"], "codex-b03-preview");
-    assert_eq!(turn_obs[2]["approvalPolicy"], "on-request");
+    assert!(turn_obs[2]["approvalPolicy"].is_null());
     assert_eq!(turn_obs[2]["sandboxPolicy"]["type"], "workspaceWrite");
 
     // 经 Host Guardrail 命令验证代数刷新不报错。
@@ -1899,6 +1911,224 @@ async fn issue_355_integrated_session_create_flow_across_dir_browse_codex_permis
     );
 
     drop(owner);
+    host.shutdown().await;
+    assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[DECOY_OPENAI_KEY, decoy_toml_secret]);
+    assert_dir_zero_secret_occurrences(&tmp.sub("data"), &[DECOY_OPENAI_KEY, decoy_toml_secret]);
+}
+
+#[tokio::test]
+async fn issue_389_codex_local_config_sandbox_mode_and_native_permission_alignment() {
+    let tmp = TempTestDir::new("issue-389-sandbox");
+    let _log_guard = install_test_logger(&tmp);
+    let ws = tmp.sub("workspace");
+    std::fs::create_dir_all(&ws).expect("create workspace");
+
+    let codex_home = tmp.sub("codex-home");
+    std::fs::create_dir_all(&codex_home).expect("create codex home");
+    let decoy_toml_secret = "sk-decoy-toml-389-must-never-leak";
+    std::fs::write(
+        codex_home.join("config.toml"),
+        format!(
+            "sandbox_mode = \"read-only\"\n[model_providers.custom]\napi_key = \"{decoy_toml_secret}\"\n"
+        ),
+    )
+    .expect("write top-level sandbox_mode config");
+
+    let codex_log = tmp.sub("codex-389.log");
+    let mut codex_spec = mock_codex_spec("b03_caps", &codex_log, None, true);
+    codex_spec.env_overrides.insert(
+        "CODEX_HOME".to_owned(),
+        codex_home.to_string_lossy().into_owned(),
+    );
+
+    let mut reg = HarnessRegistryConfig::new();
+    reg.register_native("codex", codex_spec);
+    reg.set_track_hint("codex", DriverTrack::Native);
+
+    let mut host_cfg = build_host_config(&tmp, reg.clone());
+    host_cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::from([(
+            "CODEX_HOME".to_owned(),
+            codex_home.to_string_lossy().into_owned(),
+        )])),
+    )));
+    let host = HeadlessHost::start_with_device_verifier(host_cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start HeadlessHost");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 1. 顶层 sandbox_mode = "read-only" 对齐 capabilities.default_permission_mode 与原生标识。
+    let CommandResponse::HarnessConfigList(cfg_top) = client
+        .send_command(CommandPayload::HarnessConfigList(
+            auriga_contract::EmptyCommandParams {},
+        ))
+        .await
+        .expect("list harness configs")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let codex_top = cfg_top
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("codex item");
+    assert_eq!(
+        codex_top
+            .capabilities
+            .permission_modes
+            .iter()
+            .map(|m| (m.id.as_str(), m.label.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("read-only", "read-only"),
+            ("workspace-write", "workspace-write"),
+            ("danger-full-access", "danger-full-access"),
+        ]
+    );
+    assert_eq!(
+        codex_top.capabilities.default_permission_mode.as_deref(),
+        Some("read-only")
+    );
+
+    // 2. session_create(permission_mode: None) 不覆写，启动后 initial_permission_mode 与 turn/start 不强写 approvalPolicy/sandboxPolicy。
+    let CommandResponse::SessionCreate(created) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("Codex Local Sandbox".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("create session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    assert!(
+        client
+            .subscribe_cursor("sub-389", &created.session_id, None)
+            .await
+            .is_none()
+    );
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: "turn-default".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt default");
+    wait_turn_end(&mut client, &created.session_id).await;
+
+    let CommandResponse::SessionList(list_after_open) = client
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: false,
+        }))
+        .await
+        .expect("list sessions")
+    else {
+        panic!("expected SessionList");
+    };
+    let opened_row = list_after_open
+        .sessions
+        .iter()
+        .find(|s| s.session_id == created.session_id)
+        .expect("session row");
+    assert_eq!(opened_row.permission_mode.as_deref(), Some("read-only"));
+
+    // 显式切换为 read-only 后下发 sandboxPolicy: {"type":"readOnly"} 且仍不覆写 approvalPolicy。
+    client
+        .send_command(CommandPayload::SessionConfigUpdate(
+            SessionConfigUpdateParams {
+                session_id: created.session_id.clone(),
+                model: None,
+                permission_mode: Some("read-only".to_owned()),
+            },
+        ))
+        .await
+        .expect("set read-only");
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: "turn-explicit".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt explicit");
+    wait_turn_end(&mut client, &created.session_id).await;
+
+    let wire = std::fs::read_to_string(&codex_log).expect("read codex wire");
+    let turn_obs: Vec<Value> = wire
+        .lines()
+        .filter_map(|line| line.strip_prefix("OBSERVED_TURN_CONFIG="))
+        .filter_map(|json_str| serde_json::from_str::<Value>(json_str).ok())
+        .collect();
+    assert_eq!(turn_obs.len(), 2, "expected 2 turns: {wire}");
+    assert!(turn_obs[0]["approvalPolicy"].is_null());
+    assert!(turn_obs[0]["sandboxPolicy"].is_null());
+    assert!(turn_obs[1]["approvalPolicy"].is_null());
+    assert_eq!(turn_obs[1]["sandboxPolicy"]["type"], "readOnly");
+
+    // 3. 活动 profile 覆盖 sandbox_mode = "danger-full-access"，以及非法值安全回退 "workspace-write"。
+    std::fs::write(
+        codex_home.join("config.toml"),
+        "profile = \"work\"\nsandbox_mode = \"read-only\"\n[profiles.work]\nsandbox_mode = \"danger-full-access\"\n",
+    )
+    .expect("write profile sandbox_mode config");
+    let CommandResponse::HarnessConfigList(cfg_profile) = client
+        .send_command(CommandPayload::HarnessConfigList(
+            auriga_contract::EmptyCommandParams {},
+        ))
+        .await
+        .expect("list profile harness configs")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let codex_profile = cfg_profile
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("codex profile item");
+    assert_eq!(
+        codex_profile
+            .capabilities
+            .default_permission_mode
+            .as_deref(),
+        Some("danger-full-access")
+    );
+
+    std::fs::write(
+        codex_home.join("config.toml"),
+        "sandbox_mode = \"unknown-mode\"\n",
+    )
+    .expect("write invalid sandbox_mode config");
+    let CommandResponse::HarnessConfigList(cfg_invalid) = client
+        .send_command(CommandPayload::HarnessConfigList(
+            auriga_contract::EmptyCommandParams {},
+        ))
+        .await
+        .expect("list invalid fallback harness configs")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let codex_invalid = cfg_invalid
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("codex invalid item");
+    assert_eq!(
+        codex_invalid
+            .capabilities
+            .default_permission_mode
+            .as_deref(),
+        Some("workspace-write")
+    );
+
+    drop(client);
     host.shutdown().await;
     assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[DECOY_OPENAI_KEY, decoy_toml_secret]);
     assert_dir_zero_secret_occurrences(&tmp.sub("data"), &[DECOY_OPENAI_KEY, decoy_toml_secret]);

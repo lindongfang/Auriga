@@ -40,7 +40,7 @@ import {
   type UserPromptStatus,
   type WorkspaceFileChangeKind,
 } from "@auriga/contract-client";
-import type { DesktopStartupMode, RemoteNodeSnapshot } from "./platform-port.js";
+import type { RemoteNodeSnapshot } from "./platform-port.js";
 
 /** 待发送的本地临时附件芯片状态。 */
 export interface PendingAttachmentChip {
@@ -168,7 +168,6 @@ interface MutableSessionTimeline {
 
 /** 工作台根 store 数据结构（供 SolidJS `createStore` 进行路径级写更新）。 */
 export interface WorkbenchStoreState {
-  startupMode: DesktopStartupMode;
   localNodeId: string | null;
   activeNodeId: string;
   nodeOrder: string[];
@@ -458,7 +457,6 @@ const EMPTY_TREE_GATES: SessionTreePendingGates = {
 /** 创建基于 SolidJS `createStore` 的路径级多节点工作台状态控制器。 */
 export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
   const [state, setState] = createStore<WorkbenchStoreState>({
-    startupMode: "local_host",
     localNodeId: null,
     activeNodeId: "",
     nodeOrder: [],
@@ -653,13 +651,11 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
   };
 
   const setStartupMeta = (meta: {
-    readonly startupMode: DesktopStartupMode;
     readonly desktopDeviceId?: string | null | undefined;
     readonly desktopKeyProtectionLevel?: string | null | undefined;
     readonly desktopKeyError?: string | null | undefined;
   }) => {
     setState({
-      startupMode: meta.startupMode,
       desktopDeviceId: meta.desktopDeviceId ?? null,
       desktopKeyProtectionLevel: meta.desktopKeyProtectionLevel ?? null,
       desktopKeyError: meta.desktopKeyError ?? null,

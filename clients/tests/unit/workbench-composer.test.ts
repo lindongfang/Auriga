@@ -28,6 +28,7 @@ import {
   resolveComposerActionState,
   resolveComposerLockState,
   resolveEnterSubmitMode,
+  resolvePlanBarHeading,
   resolveTopDisconnectBannerState,
   stripAtQueryOnSelect,
   validateAttachmentFile,
@@ -438,6 +439,95 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
         supportsSteer: false,
       }),
     ).toBe("send");
+
+    // Issue #396: 存在待决门禁且后台未运行时，有草稿也仅显示「取消本轮」，Enter / Ctrl+Enter 均拦截
+    const blockedWithDraft = resolveComposerActionState({
+      archived: false,
+      nodeConnected: true,
+      canWrite: true,
+      activeTurn: true,
+      blockedOnUser: true,
+      isRunning: false,
+      isExternalPreview: false,
+      hasDraft: true,
+      supportsSteer: true,
+    });
+    expect(blockedWithDraft.mode).toBe("active_stop_only");
+    expect(blockedWithDraft.stopLabel).toBe("取消本轮");
+    expect(blockedWithDraft.canSteer).toBe(false);
+    expect(blockedWithDraft.canSubmit).toBe(false);
+
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        activeTurn: true,
+        supportsSteer: true,
+        isRunning: false,
+        blockedOnUser: true,
+      }),
+    ).toBe("blocked");
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: true,
+        ctrlKey: true,
+        shiftKey: false,
+        activeTurn: true,
+        supportsSteer: true,
+        isRunning: false,
+        blockedOnUser: true,
+      }),
+    ).toBe("blocked");
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: true,
+        activeTurn: true,
+        supportsSteer: true,
+        isRunning: false,
+        blockedOnUser: true,
+      }),
+    ).toBe("newline");
+
+    // 后台模型处于运行态且伴随待审批时，仍允许入队与转向纠偏
+    const runningWithApproval = resolveComposerActionState({
+      archived: false,
+      nodeConnected: true,
+      canWrite: true,
+      activeTurn: true,
+      blockedOnUser: true,
+      isRunning: true,
+      isExternalPreview: false,
+      hasDraft: true,
+      supportsSteer: true,
+    });
+    expect(runningWithApproval.mode).toBe("active_with_draft");
+    expect(runningWithApproval.canSteer).toBe(true);
+    expect(runningWithApproval.canSubmit).toBe(true);
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        activeTurn: true,
+        supportsSteer: true,
+        isRunning: true,
+        blockedOnUser: true,
+      }),
+    ).toBe("queue");
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: false,
+        ctrlKey: true,
+        shiftKey: false,
+        activeTurn: true,
+        supportsSteer: true,
+        isRunning: true,
+        blockedOnUser: true,
+      }),
+    ).toBe("steer");
   });
 
   it("resolveComposerLockState 按 archived > offline > readonly 优先级精确锁定全场景", () => {
@@ -466,7 +556,6 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     // 激活会话已内嵌渲染本机宿主断连条 -> 顶部 host-disconnect-banner 收敛不重复渲染
     expect(
       resolveTopDisconnectBannerState({
-        startupMode: "local_host",
         localNodeId: "local-host",
         localConnected: false,
         localDisconnectReason: "pipe_broken",
@@ -483,7 +572,6 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     // 激活会话已内嵌渲染远程节点断连条 -> 顶部 remote-disconnect-banner 收敛不重复渲染
     expect(
       resolveTopDisconnectBannerState({
-        startupMode: "local_host",
         localNodeId: "local-host",
         localConnected: true,
         localDisconnectReason: null,
@@ -500,7 +588,6 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     // 正在浏览远程节点时后台本机宿主异常断开 -> 顶部保留 host-disconnect-banner 兜底
     expect(
       resolveTopDisconnectBannerState({
-        startupMode: "local_host",
         localNodeId: "local-host",
         localConnected: false,
         localDisconnectReason: "daemon_crashed",
@@ -517,7 +604,6 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     // 无选中会话或空画布时（composerOfflineBannerNodeId === null）-> 顶部保留兜底横幅
     expect(
       resolveTopDisconnectBannerState({
-        startupMode: "local_host",
         localNodeId: "local-host",
         localConnected: false,
         localDisconnectReason: "pipe_broken",
@@ -532,7 +618,6 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     });
     expect(
       resolveTopDisconnectBannerState({
-        startupMode: "remote_only",
         localNodeId: null,
         localConnected: false,
         localDisconnectReason: null,
@@ -549,7 +634,6 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     // 全部在线时均不显示
     expect(
       resolveTopDisconnectBannerState({
-        startupMode: "local_host",
         localNodeId: "local-host",
         localConnected: true,
         localDisconnectReason: null,
@@ -561,6 +645,21 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     ).toEqual({
       showLocalHostDisconnectBanner: false,
       showActiveRemoteDisconnectBanner: false,
+    });
+  });
+
+  it("resolvePlanBarHeading 将默认占位标题精简为任务清单并仅对非默认标题保留副标题", () => {
+    expect(resolvePlanBarHeading(null)).toEqual({ title: "任务清单", subtitle: null });
+    expect(resolvePlanBarHeading("   ")).toEqual({ title: "任务清单", subtitle: null });
+    expect(resolvePlanBarHeading("任务清单")).toEqual({ title: "任务清单", subtitle: null });
+    expect(resolvePlanBarHeading("本轮任务清单")).toEqual({ title: "任务清单", subtitle: null });
+    expect(resolvePlanBarHeading("本轮任务规划清单")).toEqual({
+      title: "任务清单",
+      subtitle: null,
+    });
+    expect(resolvePlanBarHeading("重构会话状态机")).toEqual({
+      title: "任务清单",
+      subtitle: "重构会话状态机",
     });
   });
 });

@@ -1,6 +1,7 @@
 /**
  * 新建项目会话受控弹窗（基于 `@kobalte/core/dialog` + `switch` + `select`）：
- * - 支持手动输入（含 `~/` 前缀展开）、常用预设芯片以及本机/远程统一的受控目录浏览弹窗；
+ * - 支持手动输入（含 `~/` 前缀展开）与本机/远程统一的受控目录浏览弹窗；
+ * - 仅展示并允许选择具备会话写入权限的环境节点，严格拦截只读哨兵节点；
  * - 支持独立 Git Worktree 隔离开关与基线分支选择；
  * - 离线节点强拦截提交并提供「前往环境设置」快捷跳转回调。
  */
@@ -9,6 +10,7 @@ import type {
   HarnessCapabilities,
   HarnessPermissionModeWire,
   HarnessRuntimeConfigItem,
+  HostCreateDirectoryResult,
   HostListDirectoriesResult,
 } from "@auriga/contract-client";
 import { Dialog } from "@kobalte/core/dialog";
@@ -19,14 +21,16 @@ import { DriverIcon, Icon } from "../../components/ui/Icon.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
 import { resolveEffectivePermissionModeForHarness } from "../settings/settings-helpers.js";
 import { formatCanonicalHarnessName } from "../sidebar/sidebar-model.js";
-import type { WorkbenchNodeEntry } from "../workbench-store.js";
+import { canWriteSessions, type WorkbenchNodeEntry } from "../workbench-store.js";
 import { DirectoryBrowserModal } from "./DirectoryBrowserModal.js";
 import {
-  collectWorkspacePresetsForNode,
+  collectKnownWorkspacesForNode,
+  filterWritableNewSessionNodes,
   resolveCapabilitiesForNodeHarness,
   resolveConfiguredDefaultPermissionModeForNodeHarness,
   resolveInitialSessionModel,
   resolveNodeHarnessOptions,
+  resolvePreferredNewSessionNodeId,
   resolveSubmittedSessionModel,
   resolveWorkspacePathOnNodeSwitch,
 } from "./session-modals-model.js";
@@ -49,7 +53,7 @@ export interface NewSessionModalProps {
   readonly nodesById: Readonly<Record<string, WorkbenchNodeEntry>>;
   readonly initialNodeId?: string | null | undefined;
   readonly initialWorkspacePath?: string | null | undefined;
-  readonly configuredPresetsByNode?: Readonly<Record<string, readonly string[]>> | undefined;
+  readonly recentWorkspacesByNode?: Readonly<Record<string, readonly string[]>> | undefined;
   readonly harnessConfigsByNode?:
     | Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>>
     | undefined;
@@ -61,6 +65,9 @@ export interface NewSessionModalProps {
   readonly onOpenEnvironmentSettings: (nodeId: string) => void;
   readonly onListDirectories?:
     | ((nodeId: string, path: string | null) => Promise<HostListDirectoriesResult>)
+    | undefined;
+  readonly onCreateDirectory?:
+    | ((nodeId: string, parentPath: string, name: string) => Promise<HostCreateDirectoryResult>)
     | undefined;
   readonly onRefreshNodeHarnessConfigs?: ((nodeId: string) => void) | undefined;
   readonly onOpenHarnessSettings?: (() => void) | undefined;
@@ -95,16 +102,9 @@ export function NewSessionModal(props: NewSessionModalProps) {
 
   const activeError = createMemo(() => validationError() ?? props.submitError ?? null);
 
-  const orderedNodes = createMemo(() => {
-    const out: WorkbenchNodeEntry[] = [];
-    for (const nid of props.nodeOrder) {
-      const node = props.nodesById[nid];
-      if (node) {
-        out.push(node);
-      }
-    }
-    return out;
-  });
+  const writableNodes = createMemo(() =>
+    filterWritableNewSessionNodes(props.nodeOrder, props.nodesById),
+  );
 
   createEffect(
     on(
@@ -119,26 +119,16 @@ export function NewSessionModal(props: NewSessionModalProps) {
           return;
         }
         untrack(() => {
-          const nodes = orderedNodes();
-          const preferredNode =
-            (initialNodeId && props.nodesById[initialNodeId] ? initialNodeId : null) ??
-            nodes.find(
-              (n) =>
-                n.connected &&
-                n.grantedScope !== "remote_notifier" &&
-                n.grantedScope !== "local_admin",
-            )?.nodeId ??
-            nodes.find((n) => n.connected)?.nodeId ??
-            nodes[0]?.nodeId ??
-            "";
+          const nodes = writableNodes();
+          const preferredNode = resolvePreferredNewSessionNodeId(nodes, initialNodeId);
           setSelectedNodeId(preferredNode);
 
           const node = preferredNode ? props.nodesById[preferredNode] : undefined;
-          const presets = collectWorkspacePresetsForNode(
+          const knownPaths = collectKnownWorkspacesForNode(
             node?.sessions ?? [],
-            preferredNode ? (props.configuredPresetsByNode?.[preferredNode] ?? []) : [],
+            preferredNode ? (props.recentWorkspacesByNode?.[preferredNode] ?? []) : [],
           );
-          setWorkspacePath(initialWorkspacePath?.trim() || presets[0]?.path || "");
+          setWorkspacePath(initialWorkspacePath?.trim() || knownPaths[0] || "");
           setInitialContext({
             nodeId: preferredNode,
             path: initialWorkspacePath?.trim() || null,
@@ -268,12 +258,16 @@ export function NewSessionModal(props: NewSessionModalProps) {
   );
 
   const isNodeOnline = createMemo(() => selectedNode()?.connected === true);
+  const isNodeWritable = createMemo(() => {
+    const node = selectedNode();
+    return Boolean(node && canWriteSessions(node.grantedScope));
+  });
 
   createEffect(
     on(
-      () => [props.open, selectedNodeId(), isNodeOnline()] as const,
-      ([open, nid, online]) => {
-        if (open && nid && online) {
+      () => [props.open, selectedNodeId(), isNodeOnline(), isNodeWritable()] as const,
+      ([open, nid, online, writable]) => {
+        if (open && nid && online && writable) {
           props.onRefreshNodeHarnessConfigs?.(nid);
         }
       },
@@ -308,37 +302,31 @@ export function NewSessionModal(props: NewSessionModalProps) {
     ),
   );
 
-  const presetsForSelectedNode = createMemo(() => {
-    const nid = selectedNodeId();
-    const node = nid ? props.nodesById[nid] : undefined;
-    return collectWorkspacePresetsForNode(
-      node?.sessions ?? [],
-      nid ? (props.configuredPresetsByNode?.[nid] ?? []) : [],
-    );
-  });
-
   const handleSelectNode = (nextNodeId: string) => {
+    const nextNode = nextNodeId ? props.nodesById[nextNodeId] : undefined;
+    if (!nextNode || !canWriteSessions(nextNode.grantedScope)) {
+      return;
+    }
     const prevNodeId = selectedNodeId();
     if (nextNodeId === prevNodeId) {
       clearErrors();
       return;
     }
     const prevNode = prevNodeId ? props.nodesById[prevNodeId] : undefined;
-    const prevPresets = collectWorkspacePresetsForNode(
+    const prevKnownPaths = collectKnownWorkspacesForNode(
       prevNode?.sessions ?? [],
-      prevNodeId ? (props.configuredPresetsByNode?.[prevNodeId] ?? []) : [],
+      prevNodeId ? (props.recentWorkspacesByNode?.[prevNodeId] ?? []) : [],
     );
-    const nextNode = nextNodeId ? props.nodesById[nextNodeId] : undefined;
-    const nextPresets = collectWorkspacePresetsForNode(
-      nextNode?.sessions ?? [],
-      nextNodeId ? (props.configuredPresetsByNode?.[nextNodeId] ?? []) : [],
+    const nextKnownPaths = collectKnownWorkspacesForNode(
+      nextNode.sessions ?? [],
+      nextNodeId ? (props.recentWorkspacesByNode?.[nextNodeId] ?? []) : [],
     );
     const initCtx = initialContext();
     const nextPath = resolveWorkspacePathOnNodeSwitch({
       currentPath: workspacePath(),
-      previousNodePresets: prevPresets,
+      previousNodeKnownPaths: prevKnownPaths,
       previousNodeInitialPath: initCtx.nodeId === prevNodeId ? initCtx.path : null,
-      nextNodePresets: nextPresets,
+      nextNodeKnownPaths: nextKnownPaths,
     });
     setSelectedNodeId(nextNodeId);
     setWorkspacePath(nextPath);
@@ -352,7 +340,11 @@ export function NewSessionModal(props: NewSessionModalProps) {
       return;
     }
     const node = selectedNode();
-    if (!node || !node.connected) {
+    if (!node || !canWriteSessions(node.grantedScope)) {
+      setValidationError("当前所选环境节点无会话写入权限，无法创建会话");
+      return;
+    }
+    if (!node.connected) {
       setValidationError("当前所选环境节点未在线，请先重连或前往环境设置");
       return;
     }
@@ -362,7 +354,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
     }
     const dir = workspacePath().trim();
     if (!dir) {
-      setValidationError("请填写目标工作区路径或选择一个常用预设");
+      setValidationError("请填写或浏览选择目标工作区路径");
       return;
     }
     clearErrors();
@@ -445,37 +437,68 @@ export function NewSessionModal(props: NewSessionModalProps) {
 
                 <div class="aw-modal-field">
                   <span class="aw-modal-label">选择运行环境节点</span>
-                  <div class="aw-modal-chips">
-                    <For each={orderedNodes()}>
-                      {(node) => {
-                        const isActive = () => selectedNodeId() === node.nodeId;
-                        return (
-                          <button
-                            type="button"
-                            class={isActive() ? "aw-modal-chip is-active" : "aw-modal-chip"}
-                            data-testid={`new-session-node-${node.nodeId}`}
-                            onClick={() => handleSelectNode(node.nodeId)}
-                          >
-                            <span
-                              class={
-                                !node.connected
-                                  ? "aw-status-dot is-offline"
-                                  : node.kind === "remote"
-                                    ? "aw-status-dot is-remote"
-                                    : "aw-status-dot is-online"
-                              }
-                            />
-                            <span class="aw-modal-chip-text">{node.label}</span>
-                            <span class="aw-modal-hint">
-                              {node.connected ? "在线" : "离线"}
-                            </span>
-                          </button>
-                        );
-                      }}
-                    </For>
-                  </div>
+                  <Show
+                    when={writableNodes().length > 0}
+                    fallback={
+                      <div
+                        class="aw-modal-alert is-danger"
+                        data-testid="new-session-readonly-alert"
+                      >
+                        <div class="aw-modal-alert-main">
+                          <Icon name="alert-triangle" size={14} />
+                          <span>
+                            当前暂无具备会话写入权限的环境节点，无法创建会话。
+                          </span>
+                        </div>
+                      </div>
+                    }
+                  >
+                    <div class="aw-modal-chips">
+                      <For each={writableNodes()}>
+                        {(node) => {
+                          const isActive = () => selectedNodeId() === node.nodeId;
+                          return (
+                            <button
+                              type="button"
+                              class={isActive() ? "aw-modal-chip is-active" : "aw-modal-chip"}
+                              data-testid={`new-session-node-${node.nodeId}`}
+                              onClick={() => handleSelectNode(node.nodeId)}
+                            >
+                              <span
+                                class={
+                                  !node.connected
+                                    ? "aw-status-dot is-offline"
+                                    : node.kind === "remote"
+                                      ? "aw-status-dot is-remote"
+                                      : "aw-status-dot is-online"
+                                }
+                              />
+                              <span class="aw-modal-chip-text">{node.label}</span>
+                              <span class="aw-modal-hint">
+                                {node.connected ? "在线" : "离线"}
+                              </span>
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </Show>
 
-                  <Show when={!isNodeOnline()}>
+                  <Show when={Boolean(selectedNode()) && !isNodeWritable()}>
+                    <div
+                      class="aw-modal-alert is-danger"
+                      data-testid="new-session-readonly-alert"
+                    >
+                      <div class="aw-modal-alert-main">
+                        <Icon name="alert-triangle" size={14} />
+                        <span>
+                          当前所选环境节点无会话写入权限，无法创建会话。
+                        </span>
+                      </div>
+                    </div>
+                  </Show>
+
+                  <Show when={Boolean(selectedNode()) && isNodeWritable() && !isNodeOnline()}>
                     <div
                       class="aw-modal-alert is-danger"
                       data-testid="new-session-offline-alert"
@@ -507,7 +530,7 @@ export function NewSessionModal(props: NewSessionModalProps) {
                     <label class="aw-modal-label" for="new-session-dir-input">
                       项目工作区路径
                     </label>
-                    <span class="aw-modal-hint">支持浏览宿主机目录、手动输入（支持 ~/）或选择预设</span>
+                    <span class="aw-modal-hint">支持浏览宿主机目录或手动输入（支持 ~/）</span>
                   </div>
                   <div class="aw-modal-input-row">
                     <input
@@ -527,41 +550,18 @@ export function NewSessionModal(props: NewSessionModalProps) {
                       type="button"
                       class="aw-modal-btn aw-modal-browse-btn"
                       data-testid="new-session-browse-dir-btn"
-                      disabled={Boolean(props.busy) || !isNodeOnline() || !props.onListDirectories}
+                      disabled={
+                        Boolean(props.busy) ||
+                        !isNodeWritable() ||
+                        !isNodeOnline() ||
+                        !props.onListDirectories
+                      }
                       onClick={() => setDirBrowserOpen(true)}
                     >
                       <Icon name="folder-open" size={13} />
                       <span>浏览文件夹</span>
                     </button>
                   </div>
-                  <Show when={presetsForSelectedNode().length > 0}>
-                    <div class="aw-modal-chips">
-                      <For each={presetsForSelectedNode()}>
-                        {(preset, index) => {
-                          const isCurrent = () => workspacePath().trim() === preset.path;
-                          return (
-                            <button
-                              type="button"
-                              class={
-                                isCurrent()
-                                  ? "aw-modal-chip is-mono is-active"
-                                  : "aw-modal-chip is-mono"
-                              }
-                              data-testid={`new-session-preset-${index()}`}
-                              data-preset-path={preset.path}
-                              title={preset.path}
-                              onClick={() => {
-                                setWorkspacePath(preset.path);
-                                clearErrors();
-                              }}
-                            >
-                              <span class="aw-modal-chip-text">{preset.path}</span>
-                            </button>
-                          );
-                        }}
-                      </For>
-                    </div>
-                  </Show>
                 </div>
 
                 <div class="aw-modal-switch-box">
@@ -854,17 +854,33 @@ export function NewSessionModal(props: NewSessionModalProps) {
                   type="submit"
                   class="aw-modal-btn is-primary"
                   data-testid="new-session-submit"
-                  disabled={props.busy || !isNodeOnline() || !hasEnabledHarness()}
+                  disabled={
+                    props.busy ||
+                    !isNodeWritable() ||
+                    !isNodeOnline() ||
+                    !hasEnabledHarness()
+                  }
                 >
-                  <Icon name={isNodeOnline() ? "plus" : "wifi-off"} size={13} />
+                  <Icon
+                    name={
+                      !isNodeWritable()
+                        ? "alert-triangle"
+                        : isNodeOnline()
+                          ? "plus"
+                          : "wifi-off"
+                    }
+                    size={13}
+                  />
                   <span>
-                    {!isNodeOnline()
-                      ? "节点离线，无法创建"
-                      : !hasEnabledHarness()
-                        ? "无可用驱动，无法创建"
-                        : props.busy
-                          ? "创建中…"
-                          : "创建项目会话"}
+                    {!isNodeWritable()
+                      ? "无写入权限，无法创建"
+                      : !isNodeOnline()
+                        ? "节点离线，无法创建"
+                        : !hasEnabledHarness()
+                          ? "无可用驱动，无法创建"
+                          : props.busy
+                            ? "创建中…"
+                            : "创建项目会话"}
                   </span>
                 </button>
               </div>
@@ -888,6 +904,17 @@ export function NewSessionModal(props: NewSessionModalProps) {
             }
             return listFn(node().nodeId, targetPath);
           }}
+          onCreateDirectory={
+            props.onCreateDirectory
+              ? (parentPath, name) => {
+                  const createFn = props.onCreateDirectory;
+                  if (!createFn) {
+                    return Promise.reject(new Error("当前环境未装配目录创建能力"));
+                  }
+                  return createFn(node().nodeId, parentPath, name);
+                }
+              : undefined
+          }
           onSelectDirectory={(pickedPath) => {
             setWorkspacePath(pickedPath);
             clearErrors();

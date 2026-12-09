@@ -210,12 +210,18 @@ export function buildCommandCenterItems(
       const nodeLabel =
         entry.nodeLabel ?? input.nodeLabelsById?.[entry.nodeId] ?? entry.nodeId;
       const titleText = session.title?.trim() || session.sessionId;
+      const branchText = session.gitBranch?.trim();
+      const subtitleParts = [
+        `[${nodeLabel}] ${session.workspacePath}`,
+        ...(branchText ? [branchText] : []),
+        session.harnessId,
+      ];
       items.push({
         id: `session:${entry.nodeId}:${session.sessionId}`,
         category: "session",
         icon: session.archived ? "archive" : "file-text",
         title: session.archived ? `[已归档] ${titleText}` : titleText,
-        subtitle: `[${nodeLabel}] ${session.workspacePath} · ${session.harnessId}`,
+        subtitle: subtitleParts.join(" · "),
         action: {
           kind: "jump_session",
           nodeId: entry.nodeId,

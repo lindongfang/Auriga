@@ -305,6 +305,33 @@ export function computePlanBarSummary(
   };
 }
 
+/** 任务清单栏收敛标题与可选副标题。 */
+export interface PlanBarHeading {
+  readonly title: string;
+  readonly subtitle: string | null;
+}
+
+const DEFAULT_PLAN_BAR_TITLES = new Set([
+  "任务清单",
+  "本轮任务清单",
+  "本轮任务规划清单",
+]);
+
+/**
+ * 精简输入坞任务清单栏默认标题：
+ * - 默认主标题统一收敛为 `"任务清单"`；
+ * - 若载荷携带非默认业务标题，则作为紧凑副标题展示；默认占位标题不重复透出。
+ */
+export function resolvePlanBarHeading(
+  rawTitle: string | null | undefined,
+): PlanBarHeading {
+  const trimmed = rawTitle?.trim() ?? "";
+  if (!trimmed || DEFAULT_PLAN_BAR_TITLES.has(trimmed)) {
+    return { title: "任务清单", subtitle: null };
+  }
+  return { title: "任务清单", subtitle: trimmed };
+}
+
 /** 判定候选工作区文件是否为二进制文件（优先读取显式 `isBinary`，否则按扩展名兜底）。 */
 export function isBinaryWorkspaceFile(file: WorkspaceFileCandidate): boolean {
   if (file.isBinary === true) {
@@ -636,7 +663,6 @@ export function resolveComposerLockState(input: {
  * 仅在无选中会话/空画布或后台非激活本机宿主断开时保留顶部兜底横幅。
  */
 export function resolveTopDisconnectBannerState(input: {
-  readonly startupMode: string;
   readonly localNodeId: string | null;
   readonly localConnected: boolean;
   readonly localDisconnectReason: string | null;
@@ -646,7 +672,6 @@ export function resolveTopDisconnectBannerState(input: {
   readonly composerOfflineBannerNodeId: string | null;
 }): TopDisconnectBannerState {
   const showLocalHostDisconnectBanner =
-    input.startupMode === "local_host" &&
     input.localNodeId !== null &&
     !input.localConnected &&
     input.localDisconnectReason !== null &&
@@ -671,11 +696,14 @@ export function resolveComposerActionState(input: {
   readonly canWrite: boolean;
   readonly activeTurn: boolean;
   readonly blockedOnUser: boolean;
+  readonly isRunning?: boolean | undefined;
   readonly isExternalPreview: boolean;
   readonly hasDraft: boolean;
   readonly supportsSteer: boolean;
 }): ComposerActionState {
   const stopLabel: "停止" | "取消本轮" = input.blockedOnUser ? "取消本轮" : "停止";
+  const effectiveRunning = input.isRunning ?? (input.activeTurn && !input.blockedOnUser);
+  const isBlockedWithoutRunning = input.blockedOnUser && !effectiveRunning;
 
   if (input.archived) {
     return {
@@ -694,6 +722,15 @@ export function resolveComposerActionState(input: {
     };
   }
   if (input.activeTurn) {
+    // 存在待决提问或审批门禁且后台模型未运行时，仅允许「取消本轮」，禁止入队或转向纠偏绕过门禁
+    if (isBlockedWithoutRunning) {
+      return {
+        mode: "active_stop_only",
+        stopLabel,
+        canSteer: false,
+        canSubmit: false,
+      };
+    }
     if (input.hasDraft) {
       return {
         mode: "active_with_draft",
@@ -732,9 +769,16 @@ export function resolveEnterSubmitMode(args: {
   readonly shiftKey: boolean;
   readonly activeTurn: boolean;
   readonly supportsSteer: boolean;
-}): "newline" | "steer" | "queue" | "send" {
+  readonly isRunning?: boolean | undefined;
+  readonly blockedOnUser?: boolean | undefined;
+}): "newline" | "steer" | "queue" | "send" | "blocked" {
   if (args.shiftKey) {
     return "newline";
+  }
+  const blocked = args.blockedOnUser ?? false;
+  const effectiveRunning = args.isRunning ?? (args.activeTurn && !blocked);
+  if (blocked && !effectiveRunning) {
+    return "blocked";
   }
   if ((args.metaKey || args.ctrlKey) && args.activeTurn && args.supportsSteer) {
     return "steer";

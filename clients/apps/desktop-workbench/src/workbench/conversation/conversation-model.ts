@@ -12,6 +12,7 @@ import {
   type ProjectedTimelineItem,
   type SessionSummary,
   type SessionTimelineState,
+  type SessionTreePendingGates,
   type SubagentIndexEntry,
 } from "@auriga/contract-client";
 import { summarizeFileDiffTotals } from "../../components/timeline/TurnFileChangesCard.js";
@@ -346,4 +347,86 @@ export function summarizeWorkspaceTopology(
     additions,
     deletions,
   };
+}
+
+/** 会话顶栏运行状态语义枚举（与左侧导航状态语义保持同源一致）。 */
+export type ConversationHeaderStatus =
+  | "approval"
+  | "question"
+  | "running"
+  | "idle"
+  | "done";
+
+/** 会话顶栏状态圆点展示元数据。 */
+export interface ConversationStatusMeta {
+  readonly status: ConversationHeaderStatus;
+  readonly label: string;
+  readonly pulse: boolean;
+}
+
+/**
+ * 推导会话顶栏状态指示圆点语义。
+ * 优先级严格与左侧树一致：`approval > question > running > done > idle`。
+ */
+export function deriveConversationHeaderStatus(
+  session: SessionSummary | null | undefined,
+  timeline: SessionTimelineState | null | undefined,
+  pendingGates?: SessionTreePendingGates | null | undefined,
+): ConversationHeaderStatus {
+  const gates =
+    pendingGates ?? (timeline ? collectSessionTreePendingGates(timeline) : null);
+
+  if (
+    (gates !== null && gates.pendingApprovals.length > 0) ||
+    (session?.pendingApprovals ?? 0) > 0
+  ) {
+    return "approval";
+  }
+  if (gates !== null && gates.pendingElicitations.length > 0) {
+    return "question";
+  }
+  if (session?.isRunning) {
+    return "running";
+  }
+  if (timeline) {
+    if (timeline.mainItems.some((item) => !item.isComplete)) {
+      return "running";
+    }
+    if (
+      timeline.mainItems.some(
+        (item) =>
+          item.kind === "subagent_delegation" &&
+          item.delegation?.status === "running",
+      )
+    ) {
+      return "running";
+    }
+    for (const sub of Object.values(timeline.subagentTimelines)) {
+      if (sub.items.some((item) => !item.isComplete)) {
+        return "running";
+      }
+    }
+    if (timeline.mainItems.length > 0) {
+      return "done";
+    }
+  }
+  return "idle";
+}
+
+/** 根据会话顶栏状态返回圆点文案与脉冲标志。 */
+export function resolveConversationStatusMeta(
+  status: ConversationHeaderStatus,
+): ConversationStatusMeta {
+  switch (status) {
+    case "approval":
+      return { status, label: "待审批", pulse: true };
+    case "question":
+      return { status, label: "待回答", pulse: true };
+    case "running":
+      return { status, label: "运行中", pulse: true };
+    case "idle":
+      return { status, label: "空闲", pulse: false };
+    case "done":
+      return { status, label: "已完成", pulse: false };
+  }
 }

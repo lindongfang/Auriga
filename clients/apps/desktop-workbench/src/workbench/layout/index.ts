@@ -43,7 +43,6 @@ export {
   WorkbenchShell,
   type ShellCloseGuardSlotProps,
   type ShellRawInspectorSlotProps,
-  type ShellStartupModeSlotProps,
   type WorkbenchShellProps,
 } from "./WorkbenchShell.js";
 export { WorkbenchShellPreview } from "./WorkbenchShellPreview.js";

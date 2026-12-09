@@ -12,15 +12,20 @@ import {
   getChatDisplayModeMeta,
   type ChatDisplayMode,
 } from "../../components/timeline/density.js";
-import { DriverIcon, Icon } from "../../components/ui/Icon.js";
+import { Icon } from "../../components/ui/Icon.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
-import type { WorkspaceTopologySummary } from "./conversation-model.js";
+import {
+  resolveConversationStatusMeta,
+  type ConversationHeaderStatus,
+  type WorkspaceTopologySummary,
+} from "./conversation-model.js";
 
 export interface ConversationHeaderProps {
   readonly nodeLabel: string;
   readonly nodeKind: "local" | "remote";
   readonly nodeConnected: boolean;
   readonly session: SessionSummary | null;
+  readonly sessionStatus?: ConversationHeaderStatus | undefined;
   readonly topology: WorkspaceTopologySummary;
   readonly displayMode: ChatDisplayMode;
   readonly canFork: boolean;
@@ -111,34 +116,79 @@ export function ConversationHeader(props: ConversationHeaderProps) {
     props.session?.sessionId ||
     "未选择会话";
 
+  const statusMeta = createMemo(() => {
+    if (props.sessionStatus) {
+      return resolveConversationStatusMeta(props.sessionStatus);
+    }
+    if (props.session?.isRunning) {
+      return resolveConversationStatusMeta("running");
+    }
+    if ((props.session?.pendingApprovals ?? 0) > 0) {
+      return resolveConversationStatusMeta("approval");
+    }
+    return resolveConversationStatusMeta(props.session ? "done" : "idle");
+  });
+
+  const nodePillClass = () => {
+    if (!props.nodeConnected) {
+      return "conv-node-pill conv-node-disconnected";
+    }
+    return props.nodeKind === "remote"
+      ? "conv-node-pill conv-node-connected conv-node-remote"
+      : "conv-node-pill conv-node-connected conv-node-local";
+  };
+
+  const nodePillLabel = () => {
+    if (!props.nodeConnected && !props.nodeLabel.includes("断连")) {
+      return `${props.nodeLabel} · 断连`;
+    }
+    return props.nodeLabel;
+  };
+
   return (
     <header class="conv-header" data-testid="conversation-header">
       <div class="conv-header-left">
         <span
-          class={
-            props.nodeConnected
-              ? "conv-node-pill conv-node-connected"
-              : "conv-node-pill conv-node-disconnected"
-          }
+          class={nodePillClass()}
           data-testid="conv-node-pill"
+          title={`运行环境：${props.nodeLabel}`}
         >
-          <span class="conv-node-dot" aria-hidden="true" />
           <Icon
-            name={props.nodeKind === "local" ? "laptop" : "server"}
-            size={13}
+            name={
+              !props.nodeConnected
+                ? "wifi-off"
+                : props.nodeKind === "local"
+                  ? "laptop"
+                  : "server"
+            }
+            size={12}
           />
-          <span>{props.nodeLabel}</span>
+          <span>{nodePillLabel()}</span>
         </span>
 
         <Show when={props.session}>
-          {(sess) => (
-            <span class="conv-title-group">
-              <DriverIcon providerId={sess().harnessId} size={14} />
-              <h2 class="conv-title" data-testid="conv-session-title">
-                {sessionTitle()}
-              </h2>
-            </span>
-          )}
+          <span class="conv-title-group">
+            <span
+              class={
+                statusMeta().pulse
+                  ? "conv-session-status-dot is-pulse"
+                  : "conv-session-status-dot"
+              }
+              data-testid="conv-session-status-dot"
+              data-status={statusMeta().status}
+              data-pulse={statusMeta().pulse ? "true" : "false"}
+              role="img"
+              aria-label={`会话状态：${statusMeta().label}`}
+              title={`会话状态：${statusMeta().label}`}
+            />
+            <h2
+              class="conv-title"
+              data-testid="conv-session-title"
+              title={sessionTitle()}
+            >
+              {sessionTitle()}
+            </h2>
+          </span>
         </Show>
 
         <div class="conv-popover-anchor">
@@ -147,11 +197,17 @@ export function ConversationHeader(props: ConversationHeaderProps) {
             class="conv-topology-pill"
             data-testid="conv-topology-trigger"
             aria-expanded={topologyOpen()}
+            title="查看工作区拓扑详情或基于当前分支 Fork 新 Worktree"
             onClick={toggleTopology}
           >
             <Icon
               name={props.topology.isWorktree ? "git-branch" : "folder"}
-              size={13}
+              size={12}
+              class={
+                props.topology.isWorktree
+                  ? "conv-topology-icon is-worktree"
+                  : "conv-topology-icon"
+              }
             />
             <span class="conv-branch-name">{props.topology.branchLabel}</span>
             <Show
@@ -160,11 +216,14 @@ export function ConversationHeader(props: ConversationHeaderProps) {
               }
             >
               <span class="conv-diff-pills tl-tabular">
-                <span class="tl-stat-add">+{props.topology.additions}</span>
-                <span class="tl-stat-del">-{props.topology.deletions}</span>
+                <Show when={props.topology.additions > 0}>
+                  <span class="tl-stat-add">+{props.topology.additions}</span>
+                </Show>
+                <Show when={props.topology.deletions > 0}>
+                  <span class="tl-stat-del">-{props.topology.deletions}</span>
+                </Show>
               </span>
             </Show>
-            <Icon name="chevron-down" size={12} />
           </button>
 
           <Show when={topologyOpen()}>

@@ -1,0 +1,82 @@
+name: AI UI QA 缺陷（原子单）
+description: 记录一条通过 Playwright AI 探索与视觉验收确认的独立前端缺陷（1 个根因 = 1 个 Issue）
+title: "[UI-QA][S?][P1] "
+labels: ["bug", "ai-ui-qa"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **原子化原则**：`1 个独立根因 = 1 个 Issue ↔ 1 个修复 PR（写 Fixes #编号）↔ 1 组确定性 E2E 断言`。
+        > 请勿将同一剧本下多个不相关问题塞入同一个 Issue；若同一问题影响多个视口，合并为一条并在下方注明全部受影响视口即可。
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 严重度
+      description: 同步添加对应 priority:p0 / priority:p1 / priority:p2 标签
+      options:
+        - P0（阻断 / 崩溃 / 数据或权限串台）
+        - P1（交互错位 / 焦点丢失 / Console 报错 / 明显视觉破损）
+        - P2（留白 / 对齐 / 样式微调瑕疵）
+    validations:
+      required: true
+  - type: input
+    id: scenario_viewport
+    attributes:
+      label: 所属剧本与视口
+      description: 对照 testing/ai-qa/scenarios/workbench-exploratory.md 的剧本编号与复现视口
+      placeholder: S3 / 1024x700
+    validations:
+      required: true
+  - type: input
+    id: target_context
+    attributes:
+      label: 入口 URL 与基线 Commit
+      placeholder: http://localhost:4174/?multinode=1 / b268e2d
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 按序号列出每一步点击、输入、按键或视口缩放动作
+      placeholder: |
+        1. 打开 http://localhost:4174/?multinode=1 并切换至 1024x700 视口
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: actual_vs_expected
+    attributes:
+      label: 实际结果 vs 预期不变量
+      description: 明确指出违反了剧本中的哪条预期不变量
+      placeholder: |
+        - 实际结果：...
+        - 预期不变量：...
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 客观证据（截图与 Console / DOM 摘录）
+      description: 附上截图（外链或拖拽上传）以及浏览器 Console / pageerror / DOM 原始报错信息
+      placeholder: |
+        ![证据截图](https://...)
+
+        ```text
+        Console / DOM 原始报错摘录
+        ```
+    validations:
+      required: true
+  - type: input
+    id: suspected_module
+    attributes:
+      label: 疑似源码模块
+      placeholder: clients/apps/desktop-workbench/src/workbench/composer/
+  - type: textarea
+    id: e2e_regression
+    attributes:
+      label: 验收与 E2E 回归要求
+      description: 修复 PR 须写明 Fixes #<编号> 并补齐对应确定性 Playwright 断言
+      placeholder: |
+        - 目标文件：clients/tests/e2e/workbench-composer.spec.ts
+        - 最小断言：...

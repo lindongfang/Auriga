@@ -111,13 +111,13 @@ impl ProbeHarnessPort {
             permission_modes: vec![
                 HarnessPermissionModeWire {
                     id: "workspace-write".to_owned(),
-                    label: "工作区写入".to_owned(),
+                    label: "workspace-write".to_owned(),
                     description: Some("标准开发读写与命令审批".to_owned()),
                     dangerous: false,
                 },
                 HarnessPermissionModeWire {
                     id: "danger-full-access".to_owned(),
-                    label: "高危全放行".to_owned(),
+                    label: "danger-full-access".to_owned(),
                     description: Some("跳过破坏性操作拦截提示".to_owned()),
                     dangerous: true,
                 },

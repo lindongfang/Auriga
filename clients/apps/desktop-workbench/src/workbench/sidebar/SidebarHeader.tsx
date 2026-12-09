@@ -1,16 +1,13 @@
 /**
  * 左侧栏顶部筛选头：
  * - 基于 `@kobalte/core/select` 的环境节点范围选择器（严禁原生 `<select>`）；
- * - 可展开本地过滤框（支持局部 Escape 与全局 `inline_edit` 焦点栈收起）；
  * - 一键折叠/展开全部目录与顶部「新建」按钮；
- * - 五胶囊状态筛选栏（全部 / 待介入 / 运行 / 已完成 / 已归档）。
+ * - 紧凑折行状态筛选栏（全部 / 待介入 / 运行 / 已完成 / 已归档）。
  */
 
 import { Select } from "@kobalte/core/select";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo } from "solid-js";
 import { Icon } from "../../components/ui/Icon.js";
-import { useEscapeHandler, useOptionalEscapeStack } from "../layout/escape-context.js";
-import { ESCAPE_PASS_THROUGH } from "../layout/escape-stack.js";
 import type {
   SidebarNodeScope,
   SidebarStatusFilter,
@@ -30,61 +27,16 @@ export interface SidebarHeaderProps {
   readonly nodesById: Readonly<Record<string, WorkbenchNodeEntry>>;
   readonly nodeScope: SidebarNodeScope;
   readonly statusFilter: SidebarStatusFilter;
-  readonly searchQuery: string;
   readonly counts: SidebarStatusCounts;
   readonly allDirectoriesCollapsed: boolean;
   readonly canCreateSession: boolean;
   readonly onSelectNodeScope: (scope: SidebarNodeScope) => void;
   readonly onSelectStatusFilter: (filter: SidebarStatusFilter) => void;
-  readonly onSearchQueryChange: (query: string) => void;
   readonly onToggleCollapseAllDirectories: () => void;
   readonly onRequestNewSession: () => void;
 }
 
 export function SidebarHeader(props: SidebarHeaderProps) {
-  const [searchExpanded, setSearchExpanded] = createSignal(false);
-  let searchInputRef: HTMLInputElement | undefined;
-  const escapeStack = useOptionalEscapeStack();
-
-  const isSearchVisible = createMemo(
-    () => searchExpanded() || props.searchQuery.trim().length > 0,
-  );
-
-  // 注册为 modal_substate（高于窄视口左栏抽屉的 modal 优先级 3）：
-  // 存在业务弹窗时放行，无业务弹窗（含窄视口抽屉内）时优先收起过滤框而不误关整张抽屉
-  useEscapeHandler(() =>
-    isSearchVisible()
-      ? {
-          id: "sidebar-local-filter",
-          tier: "modal_substate",
-          onEscape: () => {
-            const hasBusinessModal =
-              escapeStack
-                ?.snapshot()
-                .some(
-                  (entry) =>
-                    entry.active &&
-                    entry.tier === "modal" &&
-                    entry.id !== "workbench-shell:mobile-sidebar",
-                ) ?? false;
-            if (hasBusinessModal) {
-              return ESCAPE_PASS_THROUGH;
-            }
-            props.onSearchQueryChange("");
-            setSearchExpanded(false);
-            return undefined;
-          },
-        }
-      : null,
-  );
-
-  createEffect(() => {
-    if (searchExpanded() && searchInputRef) {
-      queueMicrotask(() => {
-        searchInputRef?.focus();
-      });
-    }
-  });
 
   const orderedNodes = createMemo(() => {
     const out: WorkbenchNodeEntry[] = [];
@@ -247,25 +199,6 @@ export function SidebarHeader(props: SidebarHeaderProps) {
 
         <button
           type="button"
-          class={isSearchVisible() ? "aw-sidebar-icon-btn is-active" : "aw-sidebar-icon-btn"}
-          data-testid="sidebar-toggle-search"
-          title="本地过滤会话"
-          aria-label="本地过滤会话"
-          aria-pressed={isSearchVisible()}
-          onClick={() => {
-            if (isSearchVisible()) {
-              props.onSearchQueryChange("");
-              setSearchExpanded(false);
-            } else {
-              setSearchExpanded(true);
-            }
-          }}
-        >
-          <Icon name="filter" size={14} />
-        </button>
-
-        <button
-          type="button"
           class="aw-sidebar-icon-btn"
           data-testid="sidebar-toggle-collapse-all"
           title={props.allDirectoriesCollapsed ? "一键展开全部目录" : "一键折叠全部目录"}
@@ -291,40 +224,8 @@ export function SidebarHeader(props: SidebarHeaderProps) {
         </button>
       </div>
 
-      <Show when={isSearchVisible()}>
-        <div class="aw-sidebar-search-wrap" data-testid="sidebar-search-wrap">
-          <span class="aw-sidebar-search-icon">
-            <Icon name="search" size={13} />
-          </span>
-          <input
-            ref={(el) => {
-              searchInputRef = el;
-            }}
-            type="text"
-            class="aw-sidebar-search-input"
-            data-testid="sidebar-search-input"
-            placeholder="过滤会话、项目目录或分支…"
-            value={props.searchQuery}
-            onInput={(e) => props.onSearchQueryChange(e.currentTarget.value)}
-          />
-          <button
-            type="button"
-            class="aw-sidebar-search-clear"
-            data-testid="sidebar-clear-search"
-            title="清空并关闭过滤"
-            aria-label="清空并关闭过滤"
-            onClick={() => {
-              props.onSearchQueryChange("");
-              setSearchExpanded(false);
-            }}
-          >
-            <Icon name="x" size={12} />
-          </button>
-        </div>
-      </Show>
-
       <div
-        class="aw-sidebar-filters scroll-region"
+        class="aw-sidebar-filters"
         role="tablist"
         aria-label="会话状态筛选"
         data-testid="sidebar-status-filters"

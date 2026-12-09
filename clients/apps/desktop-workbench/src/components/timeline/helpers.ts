@@ -7,6 +7,7 @@
 import {
   extractBlobReferences,
   extractToolName,
+  isReadOnlyToolItem,
   parseStructuredDiff,
   summarizeLargeOutput,
   type LargeOutputSummary,
@@ -14,7 +15,9 @@ import {
   type ProjectedTimelineItem,
   type StructuredDiffBlock,
   type SubagentStatus,
+  type TurnUsagePayload,
 } from "@auriga/contract-client";
+import type { ChatDisplayMode } from "./density.js";
 
 /** 单次按 HTTP Range 拉取大输出的分片上限（64 KiB）与浏览器内存安全展示总上限（256 KiB）。 */
 export const BLOB_CHUNK_BYTES = 64 * 1024;
@@ -199,22 +202,381 @@ export function parseMessageBlocks(text: string): readonly MessageContentBlock[]
   return blocks;
 }
 
+/** 工具调用类别（用于决定卡片头部语义图标与视觉呈现）。 */
+export type ToolCardCategory = "shell" | "read" | "search" | "edit" | "other";
+
+/** 工具调用执行状态。 */
+export type ToolCardStatus = "running" | "error" | "completed";
+
+/** 工具输出体量分层。 */
+export type ToolOutputTier = "none" | "short" | "medium" | "long";
+
+/** 解析后的工具耗时信息。 */
+export interface ParsedToolDuration {
+  readonly label: string;
+  readonly seconds: number;
+}
+
+/** 从工具调用首行拆解出的命令摘要、耗时与正文模型。 */
+export interface ToolHeaderMeta {
+  readonly toolName: string;
+  readonly commandSummary: string;
+  readonly durationLabel: string | null;
+  readonly durationSeconds: number | null;
+  readonly bodyText: string;
+}
+
 /** 工具卡纯展示模型。 */
 export interface ToolCardDisplayModel {
   readonly toolName: string;
   readonly summary: LargeOutputSummary;
   readonly diffBlocks: readonly StructuredDiffBlock[];
   readonly blobIds: readonly string[];
+  readonly commandSummary: string;
+  readonly durationLabel: string | null;
+  readonly durationSeconds: number | null;
+  readonly category: ToolCardCategory;
+  readonly status: ToolCardStatus;
+  readonly isReadOnly: boolean;
+  readonly outputText: string;
+  readonly outputSummary: LargeOutputSummary;
+  readonly outputTier: ToolOutputTier;
+  readonly needsLogCap: boolean;
+  readonly hasRenderableOutput: boolean;
 }
 
-/** 构造工具调用卡纯数据模型（大输出摘要 + Diff 解析 + 合法 Blob 提取）。 */
-export function buildToolCardDisplay(item: ProjectedTimelineItem): ToolCardDisplayModel {
+const TOOL_ERROR_RE =
+  /(?:^|\b)(?:error|failed|failure|exception|panic|aborted|timed?\s*out)(?:\b|$)|失败|报错|异常|超时/i;
+const DURATION_MIN_SEC_RE = /^(?:耗时[:：]?\s*)?(\d+)\s*m(?:\s*(\d+(?:\.\d+)?)\s*s)?$/i;
+const DURATION_MS_RE = /^(?:耗时[:：]?\s*)?(\d+(?:\.\d+)?)\s*ms$/i;
+const DURATION_SEC_RE = /^(?:耗时[:：]?\s*)?(\d+(?:\.\d+)?)\s*s(?:ec(?:onds?)?)?$/i;
+const TRAILING_PAREN_DURATION_RE = /\s*[（(]([^()（）]+)[)）]\s*$/;
+const TRAILING_SEP_DURATION_RE = /\s+(?:[·|•\-–—])\s+([^\s·|•][^·|•]*?)\s*$/;
+const FENCED_DIFF_BLOCK_RE = /```diff[^\n]*\n[\s\S]*?(?:```|$)/g;
+
+/**
+ * 解析工具首行尾部的耗时表达（如 `0.14s`、`1.42s`、`320ms`、`1m 12s`），
+ * 不匹配或非正数/非法数值返回 `null`。
+ */
+export function parseToolDuration(raw: string): ParsedToolDuration | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const msMatch = DURATION_MS_RE.exec(trimmed);
+  if (msMatch) {
+    const ms = Number.parseFloat(msMatch[1] ?? "");
+    if (!Number.isFinite(ms) || ms < 0) {
+      return null;
+    }
+    const labelNum = Number.isInteger(ms) ? String(ms) : ms.toFixed(1).replace(/\.0$/, "");
+    return {
+      label: `${labelNum}ms`,
+      seconds: ms / 1000,
+    };
+  }
+
+  const minSecMatch = DURATION_MIN_SEC_RE.exec(trimmed);
+  if (minSecMatch) {
+    const mins = Number.parseInt(minSecMatch[1] ?? "0", 10);
+    const secs = minSecMatch[2] ? Number.parseFloat(minSecMatch[2]) : 0;
+    if (!Number.isFinite(mins) || !Number.isFinite(secs) || mins < 0 || secs < 0) {
+      return null;
+    }
+    const secLabel = Number.isInteger(secs) ? String(secs) : secs.toFixed(1).replace(/\.0$/, "");
+    return {
+      label: secs > 0 ? `${mins}m ${secLabel}s` : `${mins}m`,
+      seconds: mins * 60 + secs,
+    };
+  }
+
+  const secMatch = DURATION_SEC_RE.exec(trimmed);
+  if (secMatch) {
+    const secs = Number.parseFloat(secMatch[1] ?? "");
+    if (!Number.isFinite(secs) || secs < 0) {
+      return null;
+    }
+    const rawNum = secMatch[1] ?? String(secs);
+    return {
+      label: `${rawNum}s`,
+      seconds: secs,
+    };
+  }
+
+  return null;
+}
+
+/** 从工具调用文本中拆解首行工具名、精简命令/路径摘要、可选耗时与剩余正文。 */
+export function extractToolHeaderMeta(text: string): ToolHeaderMeta {
+  const normalized = text.replace(/\r\n/g, "\n");
+  const allLines = normalized.split("\n");
+  let firstIdx = 0;
+  while (firstIdx < allLines.length && (allLines[firstIdx] ?? "").trim() === "") {
+    firstIdx += 1;
+  }
+
+  const firstLine = (allLines[firstIdx] ?? "").trim();
+  const restRaw = allLines.slice(firstIdx + 1).join("\n").replace(/[\s\u00A0]+$/g, "");
+  let toolName = extractToolName(firstLine || normalized);
+
+  let afterName = "";
+  if (firstLine.startsWith("[")) {
+    const endIdx = firstLine.indexOf("]");
+    if (endIdx > 1) {
+      afterName = firstLine.slice(endIdx + 1).trim();
+    }
+  } else {
+    const colonIdx = firstLine.indexOf(":");
+    if (colonIdx > 0 && colonIdx < 48) {
+      afterName = firstLine.slice(colonIdx + 1).trim();
+    } else {
+      const spaceIdx = firstLine.indexOf(" ");
+      const parenIdx = firstLine.indexOf("(");
+      if (
+        parenIdx > 0 &&
+        (spaceIdx < 0 || parenIdx < spaceIdx) &&
+        firstLine.endsWith(")")
+      ) {
+        toolName = firstLine.slice(0, parenIdx).trim();
+        afterName = firstLine.slice(parenIdx + 1, -1).trim();
+      } else if (spaceIdx > 0) {
+        afterName = firstLine.slice(spaceIdx + 1).trim();
+      }
+    }
+  }
+
+  let durationLabel: string | null = null;
+  let durationSeconds: number | null = null;
+  let cmdCandidate = afterName;
+
+  if (cmdCandidate) {
+    const parenDuration = TRAILING_PAREN_DURATION_RE.exec(cmdCandidate);
+    if (parenDuration?.[1]) {
+      const parsed = parseToolDuration(parenDuration[1]);
+      if (parsed) {
+        durationLabel = parsed.label;
+        durationSeconds = parsed.seconds;
+        cmdCandidate = cmdCandidate.slice(0, parenDuration.index).trim();
+      }
+    }
+
+    if (durationLabel === null) {
+      const sepDuration = TRAILING_SEP_DURATION_RE.exec(cmdCandidate);
+      if (sepDuration?.[1]) {
+        const parsed = parseToolDuration(sepDuration[1]);
+        if (parsed) {
+          durationLabel = parsed.label;
+          durationSeconds = parsed.seconds;
+          cmdCandidate = cmdCandidate.slice(0, sepDuration.index).trim();
+        }
+      }
+    }
+  }
+
+  const commandSummary = cmdCandidate.replace(/\s+/g, " ").trim();
+
   return {
-    toolName: extractToolName(item.text),
-    summary: summarizeLargeOutput(item.text),
-    diffBlocks: parseStructuredDiff(item.text),
-    blobIds: extractBlobReferences(item.text),
+    toolName,
+    commandSummary,
+    durationLabel,
+    durationSeconds,
+    bodyText: restRaw,
   };
+}
+
+/** 将工具名映射为 5 类语义图标分组。 */
+export function classifyToolCategory(toolName: string): ToolCardCategory {
+  const lower = toolName.trim().toLowerCase();
+  if (!lower) {
+    return "other";
+  }
+  if (
+    lower === "read" ||
+    lower === "read_file" ||
+    lower === "cat" ||
+    lower === "view" ||
+    lower === "inspect" ||
+    lower === "open_file" ||
+    lower.startsWith("read_")
+  ) {
+    return "read";
+  }
+  if (
+    lower === "grep" ||
+    lower === "glob" ||
+    lower === "search" ||
+    lower === "find" ||
+    lower === "list" ||
+    lower === "ls" ||
+    lower === "web_search" ||
+    lower.includes("list_files") ||
+    lower.includes("search") ||
+    lower.includes("网络检索")
+  ) {
+    return "search";
+  }
+  if (
+    lower === "edit" ||
+    lower === "write" ||
+    lower === "patch" ||
+    lower === "apply" ||
+    lower === "create" ||
+    lower === "delete" ||
+    lower === "remove" ||
+    lower.startsWith("edit_") ||
+    lower.startsWith("write_") ||
+    lower.startsWith("apply_") ||
+    lower.includes("文件变更")
+  ) {
+    return "edit";
+  }
+  if (
+    lower === "bash" ||
+    lower === "shell" ||
+    lower === "exec" ||
+    lower === "run_command" ||
+    lower === "terminal" ||
+    lower.includes("终端命令")
+  ) {
+    return "shell";
+  }
+  return "other";
+}
+
+/** 判定工具调用当前展示状态（运行中 / 失败 / 已完成）。 */
+export function resolveToolCardStatus(item: ProjectedTimelineItem): ToolCardStatus {
+  if (!item.isComplete) {
+    return "running";
+  }
+  if (TOOL_ERROR_RE.test(item.text)) {
+    return "error";
+  }
+  return "completed";
+}
+
+const EMPTY_OUTPUT_SUMMARY: LargeOutputSummary = {
+  isTruncated: false,
+  previewText: "",
+  fullText: "",
+  totalLines: 0,
+  totalChars: 0,
+};
+
+/** 构造工具调用卡纯数据模型（头部分解 + 大输出分层 + Diff 解析 + 合法 Blob 提取）。 */
+export function buildToolCardDisplay(item: ProjectedTimelineItem): ToolCardDisplayModel {
+  const headerMeta = extractToolHeaderMeta(item.text);
+  const summary = summarizeLargeOutput(item.text);
+  const diffBlocks = parseStructuredDiff(item.text);
+  const blobIds = extractBlobReferences(item.text);
+  const bodyWithoutDiff =
+    diffBlocks.length > 0
+      ? headerMeta.bodyText.replace(FENCED_DIFF_BLOCK_RE, "").trim()
+      : headerMeta.bodyText.trim();
+  const hasRenderableOutput =
+    headerMeta.bodyText.trim().length > 0 &&
+    (diffBlocks.length === 0 || bodyWithoutDiff.length > 0);
+  const outputText = hasRenderableOutput ? headerMeta.bodyText : "";
+  const outputSummary = hasRenderableOutput
+    ? summarizeLargeOutput(outputText)
+    : EMPTY_OUTPUT_SUMMARY;
+
+  let outputTier: ToolOutputTier = "none";
+  if (hasRenderableOutput) {
+    if (
+      outputSummary.totalLines <= 3 &&
+      outputSummary.totalChars <= 240 &&
+      !outputSummary.isTruncated
+    ) {
+      outputTier = "short";
+    } else if (outputSummary.totalLines <= 7 && !outputSummary.isTruncated) {
+      outputTier = "medium";
+    } else {
+      outputTier = "long";
+    }
+  }
+
+  const needsLogCap =
+    hasRenderableOutput && (outputSummary.isTruncated || outputSummary.totalLines > 7);
+
+  return {
+    toolName: headerMeta.toolName,
+    summary,
+    diffBlocks,
+    blobIds,
+    commandSummary: headerMeta.commandSummary,
+    durationLabel: headerMeta.durationLabel,
+    durationSeconds: headerMeta.durationSeconds,
+    category: classifyToolCategory(headerMeta.toolName),
+    status: resolveToolCardStatus(item),
+    isReadOnly: isReadOnlyToolItem(item),
+    outputText,
+    outputSummary,
+    outputTier,
+    needsLogCap,
+    hasRenderableOutput,
+  };
+}
+
+/** 聚合只读探索工具组内可解析到的总耗时；无任何耗时数据时返回 `null`。 */
+export function formatReadOnlyGroupDuration(
+  items: readonly ProjectedTimelineItem[],
+): string | null {
+  let totalSeconds = 0;
+  let hasDuration = false;
+  for (const item of items) {
+    const meta = extractToolHeaderMeta(item.text);
+    if (meta.durationSeconds !== null) {
+      totalSeconds += meta.durationSeconds;
+      hasDuration = true;
+    }
+  }
+  if (!hasDuration) {
+    return null;
+  }
+  if (totalSeconds >= 60) {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds - mins * 60;
+    const secStr = secs.toFixed(1).replace(/\.0$/, "");
+    return Number(secStr) > 0 ? `${mins}m ${secStr}s` : `${mins}m`;
+  }
+  if (totalSeconds < 1) {
+    return `${totalSeconds.toFixed(2)}s`;
+  }
+  return `${totalSeconds.toFixed(2).replace(/\.00$/, "")}s`;
+}
+
+/** 依据输出体量、执行状态与展示密度决定工具卡正文区是否默认展开。 */
+export function resolveToolCardDefaultBodyOpen(
+  display: ToolCardDisplayModel,
+  displayMode: ChatDisplayMode,
+  defaultExpanded?: boolean,
+): boolean {
+  const hasAnyBody =
+    display.hasRenderableOutput ||
+    display.diffBlocks.length > 0 ||
+    display.blobIds.length > 0;
+  if (!hasAnyBody) {
+    return false;
+  }
+  if (defaultExpanded === true || displayMode === "expanded") {
+    return true;
+  }
+  if (display.status === "running" || display.status === "error") {
+    return true;
+  }
+  if (displayMode === "compact") {
+    return false;
+  }
+  if (
+    display.isReadOnly &&
+    display.outputTier === "short" &&
+    display.diffBlocks.length === 0 &&
+    display.blobIds.length === 0
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /** 规范化渲染后的权限候选按钮描述符。 */
@@ -235,6 +597,51 @@ export function formatPermissionOption(
     kind: opt.kind,
     optionIdRawJson: opt.optionIdRawJson,
   };
+}
+
+/** 权限候选按钮语义色阶分类（禁止直接裸露协议枚举文案给普通用户）。 */
+export type PermissionOptionTone =
+  | "allow_once"
+  | "allow_always"
+  | "reject_once"
+  | "reject_always"
+  | "neutral";
+
+/** 根据控制面下发的 `PermissionOptionWire.kind` 映射安全分层视觉语义。 */
+export function resolvePermissionOptionTone(
+  kind: string | null | undefined,
+): PermissionOptionTone {
+  const normalized = kind?.trim().toLowerCase() ?? "";
+  switch (normalized) {
+    case "allow_once":
+      return "allow_once";
+    case "allow_always":
+      return "allow_always";
+    case "reject_once":
+      return "reject_once";
+    case "reject_always":
+      return "reject_always";
+    default:
+      return "neutral";
+  }
+}
+
+/** 将协议 `kind` 转为面向用户的中文辅助说明（用于 `title` 悬停提示，不平铺英文枚举）。 */
+export function resolvePermissionOptionHint(
+  kind: string | null | undefined,
+): string | null {
+  switch (resolvePermissionOptionTone(kind)) {
+    case "allow_once":
+      return "仅对本次操作放行";
+    case "allow_always":
+      return "后续同类操作将自动放行，请审慎确认";
+    case "reject_once":
+      return "仅拒绝本次调用";
+    case "reject_always":
+      return "后续同类操作将自动拒绝";
+    default:
+      return null;
+  }
 }
 
 /** 审批卡片防重提交守卫（纯函数状态控制，防止网络延迟期重复提交）。 */
@@ -517,4 +924,36 @@ export function summarizeSubagentLatestText(
     }
   }
   return fallbackText;
+}
+
+/** 将 `TurnUsagePayload` 格式化为统一的轻量化 Token 与缓存命中脚注文本。 */
+export function formatTurnUsageSummary(usage: TurnUsagePayload): string {
+  const last = usage.last;
+  const cacheHit = last.cachedInputTokens;
+  const cachePart = cacheHit > 0 ? ` · 缓存命中 ${cacheHit}` : "";
+  return `Tokens ${last.totalTokens}（入 ${last.inputTokens} / 出 ${last.outputTokens}${cachePart}）`;
+}
+
+/**
+ * 判定给定时间线条目是否由其自身组件内部渲染了 `inspect-raw-*` 入口，
+ * 仅对专用且无内置原始载荷按钮的卡片返回 `false`，避免任何兜底或新增 `kind` 漏判导致双重按钮。
+ */
+export function itemHasInternalRawButton(item: ProjectedTimelineItem): boolean {
+  switch (item.kind) {
+    case "reasoning_block":
+    case "tool_call":
+      return false;
+    case "plan_checklist":
+      return item.planChecklist === null;
+    case "file_diff":
+      return item.fileDiff === null;
+    case "elicitation_card":
+      return item.elicitationCard === null;
+    case "approval_card":
+      return item.approvalCard === null;
+    case "subagent_delegation":
+      return item.delegation === null;
+    default:
+      return true;
+  }
 }

@@ -745,12 +745,6 @@ export function SidebarPreviewApp() {
             nodesById={store.state.nodesById}
             initialNodeId={newModalState().initialNodeId}
             initialWorkspacePath={newModalState().initialDir}
-            configuredPresetsByNode={{
-              [store.state.localNodeId ?? "auriga-preview"]: [
-                "D:/Workspace/Auriga",
-                "D:/Sandbox/Auriga",
-              ],
-            }}
             busy={modalBusy()}
             onClose={() =>
               setNewModalState({ open: false, initialNodeId: null, initialDir: null })
@@ -762,6 +756,12 @@ export function SidebarPreviewApp() {
             }}
             onListDirectories={(_nodeId, path) =>
               mock.transport.sendCommand(nextReqId(), "host_list_directories", { path })
+            }
+            onCreateDirectory={(_nodeId, parentPath, name) =>
+              mock.transport.sendCommand(nextReqId(), "host_create_directory", {
+                parentPath,
+                name,
+              })
             }
             onSubmit={(params) => {
               void handleNewSessionSubmit(params);

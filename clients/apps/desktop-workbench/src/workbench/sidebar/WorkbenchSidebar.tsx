@@ -17,6 +17,7 @@ import type {
 } from "@auriga/contract-client";
 import { DriverIcon, Icon } from "../../components/ui/Icon.js";
 import {
+  canReadSessions,
   canWriteSessions,
   type ExternalPreviewThreadState,
   type SidebarNodeScope,
@@ -24,6 +25,10 @@ import {
   type ThreadLifecycleStatus,
   type WorkbenchNodeEntry,
 } from "../workbench-store.js";
+import {
+  DirectoryContextMenu,
+  type DirectoryContextMenuTarget,
+} from "./DirectoryContextMenu.js";
 import { DirectoryExternalSessions } from "./DirectoryExternalSessions.js";
 import {
   SessionContextMenu,
@@ -34,10 +39,12 @@ import {
   applyExternalQueryError,
   applyExternalQuerySuccess,
   buildSidebarTreeModel,
+  canBrowseDirectoryExternalSessions,
   createClosedDirectoryExternalState,
   formatCanonicalHarnessName,
-  formatSidebarFooterSummary,
   makeDirectoryKey,
+  resolveDirectoryExternalDisabledReason,
+  resolveSidebarFooterAlert,
   shouldRenderSidebarNodeGroup,
   type DirectoryExternalBrowserState,
 } from "./sidebar-model.js";
@@ -97,8 +104,23 @@ function statusDotClass(status: ThreadLifecycleStatus): string {
   }
 }
 
+function statusPillMeta(
+  status: ThreadLifecycleStatus,
+): { readonly label: string; readonly className: string } | null {
+  switch (status) {
+    case "approval":
+      return { label: "待审批", className: "aw-thread-status-pill is-approval" };
+    case "question":
+      return { label: "待提问", className: "aw-thread-status-pill is-question" };
+    case "running":
+      return { label: "运行中", className: "aw-thread-status-pill is-running" };
+    case "idle":
+    case "done":
+      return null;
+  }
+}
+
 export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
-  const [searchQuery, setSearchQuery] = createSignal("");
   const [collapsedNodes, setCollapsedNodes] = createSignal<Record<string, boolean>>({});
   const [collapsedDirs, setCollapsedDirs] = createSignal<Record<string, boolean>>({});
   const [pinnedDirs, setPinnedDirs] = createSignal<Record<string, boolean>>({});
@@ -109,6 +131,15 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
   const externalTokenByDir = new Map<string, number>();
   const [contextMenuTarget, setContextMenuTarget] =
     createSignal<SessionContextMenuTarget | null>(null);
+  const [dirContextMenuTarget, setDirContextMenuTarget] =
+    createSignal<DirectoryContextMenuTarget | null>(null);
+  const [externalModalTarget, setExternalModalTarget] = createSignal<{
+    readonly nodeId: string;
+    readonly dirKey: string;
+    readonly workspacePath: string;
+    readonly displayName: string;
+    readonly defaultHarnessId: string;
+  } | null>(null);
 
   const isUnsupportedExternalError = (err: unknown): boolean => {
     if (err && typeof err === "object" && "category" in err) {
@@ -219,7 +250,6 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
       timelinesByKey: props.timelinesByKey,
       statusFilter: props.statusFilter,
       nodeScope: props.nodeScope,
-      searchQuery: searchQuery(),
       collapsedNodes: collapsedNodes(),
       collapsedDirs: collapsedDirs(),
       pinnedDirs: pinnedDirs(),
@@ -246,17 +276,10 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
     });
   });
 
-  const activeFooterNode = createMemo<WorkbenchNodeEntry | null>(() => {
-    const preferred =
-      (props.nodeScope !== "all" ? props.nodesById[props.nodeScope] : undefined) ??
-      props.nodesById[props.activeNodeId] ??
-      (props.nodeOrder[0] ? props.nodesById[props.nodeOrder[0]] : undefined);
-    return preferred ?? null;
-  });
-
-  const footerDriverSummary = createMemo(() =>
-    formatSidebarFooterSummary({
-      node: activeFooterNode(),
+  const footerAlert = createMemo(() =>
+    resolveSidebarFooterAlert({
+      nodeOrder: props.nodeOrder,
+      nodesById: props.nodesById,
       harnessConfigsByNode: props.harnessConfigsByNode,
       fallbackEnabledDriverCount: props.enabledDriverCount,
     }),
@@ -270,6 +293,86 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
     const node = props.nodesById[target.nodeId];
     return node ? canWriteSessions(node.grantedScope) : false;
   });
+
+  const dirContextMenuNode = createMemo(() => {
+    const target = dirContextMenuTarget();
+    return target ? props.nodesById[target.nodeId] ?? null : null;
+  });
+
+  const dirContextMenuConnected = createMemo(
+    () => dirContextMenuNode()?.connected ?? false,
+  );
+
+  const dirContextMenuCanRead = createMemo(() => {
+    const node = dirContextMenuNode();
+    return node ? canReadSessions(node.grantedScope) : false;
+  });
+
+  const dirContextMenuCanWrite = createMemo(() => {
+    const node = dirContextMenuNode();
+    return node ? canWriteSessions(node.grantedScope) : false;
+  });
+
+  const dirContextMenuDisabledExternalReason = createMemo(() => {
+    const node = dirContextMenuNode();
+    if (!node) {
+      return "节点信息不可用";
+    }
+    return resolveDirectoryExternalDisabledReason(
+      node.connected,
+      node.grantedScope,
+    );
+  });
+
+  const externalModalNode = createMemo(() => {
+    const target = externalModalTarget();
+    return target ? props.nodesById[target.nodeId] ?? null : null;
+  });
+
+  const externalModalConnected = createMemo(
+    () => externalModalNode()?.connected ?? false,
+  );
+
+  const externalModalCanRead = createMemo(() => {
+    const node = externalModalNode();
+    return node ? canReadSessions(node.grantedScope) : false;
+  });
+
+  const handleOpenExternalModal = (target: {
+    readonly nodeId: string;
+    readonly dirKey: string;
+    readonly workspacePath: string;
+    readonly displayName: string;
+    readonly defaultHarnessId: string;
+  }) => {
+    const node = props.nodesById[target.nodeId];
+    if (
+      !node ||
+      !canBrowseDirectoryExternalSessions(node.connected, node.grantedScope)
+    ) {
+      return;
+    }
+    const existingBrowser = externalBrowsers()[target.dirKey];
+    const harnessId =
+      existingBrowser?.harnessId ?? (target.defaultHarnessId || "codex");
+    setExternalModalTarget(target);
+    void handleQueryExternalHarness(
+      target.nodeId,
+      target.dirKey,
+      target.workspacePath,
+      harnessId,
+      null,
+      false,
+    );
+  };
+
+  const handleCloseExternalModal = () => {
+    const target = externalModalTarget();
+    if (target) {
+      handleCollapseExternalDir(target.dirKey, target.defaultHarnessId);
+    }
+    setExternalModalTarget(null);
+  };
 
   const handleToggleCollapseAll = () => {
     const dirs = treeModel().nodes.flatMap((n) => n.directories);
@@ -296,13 +399,11 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
         nodesById={props.nodesById}
         nodeScope={props.nodeScope}
         statusFilter={props.statusFilter}
-        searchQuery={searchQuery()}
         counts={treeModel().counts}
         allDirectoriesCollapsed={allDirectoriesCollapsed()}
         canCreateSession={canCreateAnySession()}
         onSelectNodeScope={(scope) => props.onSelectNodeScope(scope)}
         onSelectStatusFilter={(filter) => props.onSelectStatusFilter(filter)}
-        onSearchQueryChange={(q) => setSearchQuery(q)}
         onToggleCollapseAllDirectories={handleToggleCollapseAll}
         onRequestNewSession={() =>
           props.onRequestNewSession(
@@ -338,7 +439,7 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
         >
           <Show
             when={treeModel().nodes.some((n) =>
-              shouldRenderSidebarNodeGroup(n, props.statusFilter, searchQuery()),
+              shouldRenderSidebarNodeGroup(n, props.statusFilter),
             )}
             fallback={
               <div class="aw-sidebar-empty" data-testid="sidebar-empty-filtered">
@@ -354,7 +455,7 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                   props.probingNodeIds?.has(nodeGroup.nodeId) === true;
                 const canWriteNode = () => canWriteSessions(nodeGroup.grantedScope);
                 const visibleNodeWhenEmpty = () =>
-                  shouldRenderSidebarNodeGroup(nodeGroup, props.statusFilter, searchQuery());
+                  shouldRenderSidebarNodeGroup(nodeGroup, props.statusFilter);
 
                 return (
                   <Show when={visibleNodeWhenEmpty()}>
@@ -454,14 +555,28 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                           >
                             <For each={nodeGroup.directories}>
                               {(dirGroup) => {
-                                const defaultExtHarness = () =>
-                                  dirGroup.allSessions[0]?.summary.harnessId ?? "codex";
                                 return (
                                   <div
                                     class="aw-dir-group"
                                     data-testid={`sidebar-dir-${dirGroup.dirKey}`}
                                   >
-                                    <div class="aw-dir-row">
+                                    <div
+                                      class="aw-dir-row"
+                                      onContextMenu={(e) => {
+                                        e.preventDefault();
+                                        setContextMenuTarget(null);
+                                        setDirContextMenuTarget({
+                                          nodeId: nodeGroup.nodeId,
+                                          dirKey: dirGroup.dirKey,
+                                          workspacePath: dirGroup.workspacePath,
+                                          displayName: dirGroup.displayName,
+                                          pinned: dirGroup.pinned,
+                                          collapsed: dirGroup.collapsed,
+                                          x: e.clientX,
+                                          y: e.clientY,
+                                        });
+                                      }}
+                                    >
                                       <button
                                         type="button"
                                         class="aw-dir-toggle"
@@ -478,7 +593,11 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                                         <Icon
                                           name={dirGroup.collapsed ? "folder" : "folder-open"}
                                           size={13}
-                                          class={dirGroup.pinned ? "aw-dir-pin-icon" : undefined}
+                                          class={
+                                            dirGroup.collapsed
+                                              ? "aw-dir-folder-icon is-collapsed"
+                                              : "aw-dir-folder-icon is-expanded"
+                                          }
                                         />
                                         <span
                                           class="aw-dir-label"
@@ -531,6 +650,32 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                                       </button>
 
                                       <span class="aw-dir-count">{dirGroup.totalCount}</span>
+
+                                      <button
+                                        type="button"
+                                        class="aw-row-action-btn"
+                                        data-testid={`sidebar-dir-menu-${dirGroup.dirKey}`}
+                                        title="目录更多操作"
+                                        aria-label={`打开 ${dirGroup.displayName} 目录操作菜单`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          const rect =
+                                            e.currentTarget.getBoundingClientRect();
+                                          setContextMenuTarget(null);
+                                          setDirContextMenuTarget({
+                                            nodeId: nodeGroup.nodeId,
+                                            dirKey: dirGroup.dirKey,
+                                            workspacePath: dirGroup.workspacePath,
+                                            displayName: dirGroup.displayName,
+                                            pinned: dirGroup.pinned,
+                                            collapsed: dirGroup.collapsed,
+                                            x: rect.right - 216,
+                                            y: rect.bottom + 4,
+                                          });
+                                        }}
+                                      >
+                                        <Icon name="more-horizontal" size={13} />
+                                      </button>
                                     </div>
 
                                     <Show when={!dirGroup.collapsed}>
@@ -551,6 +696,7 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                                                 data-testid={`sidebar-session-${item.summary.sessionId}`}
                                                 onContextMenu={(e) => {
                                                   e.preventDefault();
+                                                  setDirContextMenuTarget(null);
                                                   setContextMenuTarget({
                                                     nodeId: item.nodeId,
                                                     session: item.summary,
@@ -578,6 +724,17 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                                                     <span class="aw-thread-title">
                                                       {item.displayTitle}
                                                     </span>
+                                                    <Show when={statusPillMeta(item.lifecycleStatus)}>
+                                                      {(pill) => (
+                                                        <span
+                                                          class={pill().className}
+                                                          data-testid={`sidebar-session-status-pill-${item.summary.sessionId}`}
+                                                          data-status={item.lifecycleStatus}
+                                                        >
+                                                          {pill().label}
+                                                        </span>
+                                                      )}
+                                                    </Show>
                                                   </div>
                                                   <div class="aw-thread-meta-line">
                                                     <span class="aw-thread-branch">
@@ -610,6 +767,7 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                                                     e.stopPropagation();
                                                     const rect =
                                                       e.currentTarget.getBoundingClientRect();
+                                                    setDirContextMenuTarget(null);
                                                     setContextMenuTarget({
                                                       nodeId: item.nodeId,
                                                       session: item.summary,
@@ -647,8 +805,7 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                                         <Show
                                           when={
                                             dirGroup.hiddenCount === 0 &&
-                                            dirGroup.totalCount > 3 &&
-                                            searchQuery().trim().length === 0
+                                            dirGroup.totalCount > 3
                                           }
                                         >
                                           <button
@@ -665,52 +822,6 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                                             <Icon name="chevron-up" size={12} />
                                             <span>收起历史会话</span>
                                           </button>
-                                        </Show>
-
-                                        <Show
-                                          when={
-                                            nodeGroup.connected &&
-                                            props.statusFilter !== "archived"
-                                          }
-                                        >
-                                          <DirectoryExternalSessions
-                                            nodeId={nodeGroup.nodeId}
-                                            dirKey={dirGroup.dirKey}
-                                            workspacePath={dirGroup.workspacePath}
-                                            defaultHarnessId={defaultExtHarness()}
-                                            browser={
-                                              externalBrowsers()[dirGroup.dirKey] ??
-                                              createClosedDirectoryExternalState(
-                                                defaultExtHarness(),
-                                              )
-                                            }
-                                            nodeSessions={
-                                              props.nodesById[nodeGroup.nodeId]?.sessions ?? []
-                                            }
-                                            activeExternalKey={
-                                              props.externalPreviewThread?.key ?? null
-                                            }
-                                            adoptedNativeIds={props.adoptedNativeIds}
-                                            onQueryHarness={(hid, cursor, append) => {
-                                              void handleQueryExternalHarness(
-                                                nodeGroup.nodeId,
-                                                dirGroup.dirKey,
-                                                dirGroup.workspacePath,
-                                                hid,
-                                                cursor,
-                                                append,
-                                              );
-                                            }}
-                                            onCollapse={() =>
-                                              handleCollapseExternalDir(
-                                                dirGroup.dirKey,
-                                                defaultExtHarness(),
-                                              )
-                                            }
-                                            onPreviewExternalSession={
-                                              props.onPreviewExternalSession
-                                            }
-                                          />
                                         </Show>
                                       </div>
                                     </Show>
@@ -731,41 +842,39 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
       </div>
 
       <footer class="aw-sidebar-footer" data-testid="sidebar-footer">
-        <div class="aw-sidebar-footer-summary">
-          <span
-            class={
-              !activeFooterNode()
-                ? "aw-status-dot is-muted"
-                : !activeFooterNode()!.connected
-                  ? "aw-status-dot is-offline"
-                  : activeFooterNode()!.kind === "remote"
-                    ? "aw-status-dot is-remote"
-                    : "aw-status-dot is-online"
-            }
-          />
-          <span class="aw-sidebar-footer-node" data-testid="sidebar-footer-node">
-            {activeFooterNode()
-              ? activeFooterNode()!.connected
-                ? activeFooterNode()!.label
-                : `${activeFooterNode()!.label} (断连)`
-              : "0 节点已连接"}
-          </span>
-          <span
-            class="aw-sidebar-footer-drivers"
-            data-testid="sidebar-footer-drivers"
-          >
-            {footerDriverSummary()}
-          </span>
-        </div>
-
         <button
           type="button"
           class="aw-sidebar-settings-btn"
           data-testid="sidebar-open-settings"
+          title="打开环境节点与 Harness 配置"
           onClick={() => props.onOpenSettings()}
         >
-          <Icon name="settings" size={13} />
-          <span>设置</span>
+          <span class="aw-sidebar-settings-main">
+            <Icon name="settings" size={14} />
+            <span>设置</span>
+          </span>
+          <Show when={footerAlert()}>
+            {(alert) => (
+              <span
+                class={
+                  alert().severity === "error"
+                    ? "aw-sidebar-footer-alert is-error"
+                    : "aw-sidebar-footer-alert is-warning"
+                }
+                data-testid="sidebar-footer-alert"
+                data-severity={alert().severity}
+              >
+                <span
+                  class={
+                    alert().severity === "error"
+                      ? "aw-status-dot is-offline"
+                      : "aw-status-dot is-approval"
+                  }
+                />
+                <span class="aw-sidebar-footer-alert-text">{alert().label}</span>
+              </span>
+            )}
+          </Show>
         </button>
       </footer>
 
@@ -778,6 +887,77 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
         onArchive={(nid, sess) => props.onRequestArchiveSession(nid, sess)}
         onUnarchive={(nid, sess) => props.onRequestUnarchiveSession(nid, sess)}
         onDeleteHard={(nid, sess) => props.onRequestDeleteHardSession(nid, sess)}
+      />
+
+      <DirectoryContextMenu
+        target={dirContextMenuTarget()}
+        connected={dirContextMenuConnected()}
+        canRead={dirContextMenuCanRead()}
+        canWrite={dirContextMenuCanWrite()}
+        disabledExternalReason={dirContextMenuDisabledExternalReason()}
+        onClose={() => setDirContextMenuTarget(null)}
+        onBrowseExternal={(target) => {
+          const node = props.nodesById[target.nodeId];
+          const firstInDir = node?.sessions.find(
+            (s) => s.workspacePath === target.workspacePath,
+          );
+          handleOpenExternalModal({
+            nodeId: target.nodeId,
+            dirKey: target.dirKey,
+            workspacePath: target.workspacePath,
+            displayName: target.displayName,
+            defaultHarnessId: firstInDir?.harnessId ?? "codex",
+          });
+        }}
+        onNewSession={(nid, wsPath) => props.onRequestNewSession(nid, wsPath)}
+        onTogglePin={(dirKey) =>
+          setPinnedDirs((prev) => ({
+            ...prev,
+            [dirKey]: !prev[dirKey],
+          }))
+        }
+        onToggleCollapse={(dirKey) =>
+          setCollapsedDirs((prev) => ({
+            ...prev,
+            [dirKey]: !prev[dirKey],
+          }))
+        }
+      />
+
+      <DirectoryExternalSessions
+        open={externalModalTarget() !== null}
+        nodeId={externalModalTarget()?.nodeId ?? ""}
+        nodeLabel={externalModalNode()?.label ?? externalModalTarget()?.nodeId ?? ""}
+        dirKey={externalModalTarget()?.dirKey ?? ""}
+        workspacePath={externalModalTarget()?.workspacePath ?? ""}
+        displayName={externalModalTarget()?.displayName ?? ""}
+        connected={externalModalConnected()}
+        canRead={externalModalCanRead()}
+        browser={
+          externalModalTarget()
+            ? (externalBrowsers()[externalModalTarget()!.dirKey] ??
+                createClosedDirectoryExternalState(externalModalTarget()!.defaultHarnessId))
+            : createClosedDirectoryExternalState("codex")
+        }
+        nodeSessions={externalModalNode()?.sessions ?? []}
+        activeExternalKey={props.externalPreviewThread?.key ?? null}
+        adoptedNativeIds={props.adoptedNativeIds}
+        onQueryHarness={(hid, cursor, append) => {
+          const current = externalModalTarget();
+          if (!current) {
+            return;
+          }
+          void handleQueryExternalHarness(
+            current.nodeId,
+            current.dirKey,
+            current.workspacePath,
+            hid,
+            cursor,
+            append,
+          );
+        }}
+        onClose={handleCloseExternalModal}
+        onPreviewExternalSession={props.onPreviewExternalSession}
       />
     </div>
   );

@@ -8,6 +8,8 @@ import {
   buildPendingAttentionSummary,
   collectUnloadedSubagentIds,
   computePrependedScrollTop,
+  deriveConversationHeaderStatus,
+  resolveConversationStatusMeta,
   summarizeWorkspaceTopology,
 } from "../../apps/desktop-workbench/src/workbench/conversation/conversation-model.js";
 
@@ -421,6 +423,123 @@ describe("WP3 对话画布纯模型：提醒条聚合、折叠态预拉取与冷
       changedFileCount: 1,
       additions: 2,
       deletions: 1,
+    });
+  });
+
+  it("deriveConversationHeaderStatus 按 approval > question > running > done > idle 严格分级并映射脉冲元数据", () => {
+    const baseSession: SessionSummary = {
+      sessionId: "sess-hdr",
+      workspacePath: "D:/Repos/Auriga",
+      harnessId: "codex",
+      title: "顶栏状态测试",
+      generation: { epoch: 1, uuid: "g-hdr" },
+      isRunning: false,
+      queuedInputs: 0,
+      pendingApprovals: 0,
+      createdAtMs: 1,
+      updatedAtMs: 2,
+      archived: false,
+      isWorktree: false,
+      worktreePath: null,
+      worktreeCleaned: false,
+      gitBranch: "main",
+      model: "gpt-5.3-codex",
+      permissionMode: null,
+      capabilities: {
+        supportedEfforts: [],
+        supportsEffort: false,
+        supportsSteer: true,
+        supportsFork: true,
+        supportsRevert: true,
+        supportsReview: false,
+        supportsStructuredDiff: true,
+        supportsTurnUsage: true,
+        supportsMultiQuestionElicitation: true,
+        supportedPermissionModes: [],
+        availableModels: [],
+        defaultModel: "gpt-5.3-codex",
+      },
+    };
+
+    const emptyTimeline: SessionTimelineState = {
+      nodeId: "local",
+      sessionId: "sess-hdr",
+      generation: { epoch: 1, uuid: "g-hdr" },
+      lastEventSeq: 1,
+      hasWriteGap: false,
+      mainNextCursorTurn: null,
+      subagentIndex: [],
+      subagentTimelines: {},
+      mainItems: [],
+    };
+
+    expect(deriveConversationHeaderStatus(null, null, null)).toBe("idle");
+    expect(deriveConversationHeaderStatus(baseSession, emptyTimeline)).toBe("idle");
+
+    const doneTimeline: SessionTimelineState = {
+      ...emptyTimeline,
+      mainItems: [makeItem({ itemKey: "m-1", kind: "assistant_message", isComplete: true })],
+    };
+    expect(deriveConversationHeaderStatus(baseSession, doneTimeline)).toBe("done");
+
+    expect(
+      deriveConversationHeaderStatus({ ...baseSession, isRunning: true }, doneTimeline),
+    ).toBe("running");
+
+    const questionTimeline: SessionTimelineState = {
+      ...doneTimeline,
+      mainItems: [
+        makeItem({
+          itemKey: "el-1",
+          kind: "elicitation_card",
+          elicitationCard: {
+            elicitationId: "el-1",
+            status: "pending",
+            allowCustomInput: false,
+            subagentSessionId: null,
+            submittedAnswer: null,
+            questions: [
+              { id: "q1", shortStem: "确认", prompt: "确认", multiSelect: false, options: [] },
+            ],
+          },
+        }),
+      ],
+    };
+    expect(
+      deriveConversationHeaderStatus({ ...baseSession, isRunning: true }, questionTimeline),
+    ).toBe("question");
+
+    expect(
+      deriveConversationHeaderStatus(
+        { ...baseSession, isRunning: true, pendingApprovals: 1 },
+        questionTimeline,
+      ),
+    ).toBe("approval");
+
+    expect(resolveConversationStatusMeta("approval")).toEqual({
+      status: "approval",
+      label: "待审批",
+      pulse: true,
+    });
+    expect(resolveConversationStatusMeta("question")).toEqual({
+      status: "question",
+      label: "待回答",
+      pulse: true,
+    });
+    expect(resolveConversationStatusMeta("running")).toEqual({
+      status: "running",
+      label: "运行中",
+      pulse: true,
+    });
+    expect(resolveConversationStatusMeta("idle")).toEqual({
+      status: "idle",
+      label: "空闲",
+      pulse: false,
+    });
+    expect(resolveConversationStatusMeta("done")).toEqual({
+      status: "done",
+      label: "已完成",
+      pulse: false,
     });
   });
 });

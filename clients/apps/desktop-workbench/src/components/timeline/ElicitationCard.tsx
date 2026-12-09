@@ -15,9 +15,11 @@ import { Icon } from "../ui/Icon.js";
 import { createApprovalSubmitGuard } from "./helpers.js";
 import {
   buildElicitationSubmitDecision,
+  confirmCurrentElicitationQuestion,
   createInitialElicitationDraft,
   getElicitationProgress,
   navigateElicitationQuestion,
+  resolveElicitationFooterPlan,
   toggleElicitationOption,
   updateElicitationCustomNote,
   type ElicitationDraftState,
@@ -72,11 +74,42 @@ export function ElicitationCard(props: ElicitationCardProps) {
   const progress = createMemo(() =>
     getElicitationProgress(props.elicitation, draft()),
   );
+  const activeQuestionIndex = createMemo(() => {
+    const len = props.elicitation.questions.length;
+    if (len === 0) {
+      return 0;
+    }
+    return Math.max(0, Math.min(len - 1, draft().activeIndex));
+  });
   const activeQuestion = createMemo(() => {
     const questions = props.elicitation.questions;
-    const idx = Math.max(0, Math.min(questions.length - 1, draft().activeIndex));
-    return questions[idx];
+    return questions[activeQuestionIndex()];
   });
+  const footerPlan = createMemo(() =>
+    resolveElicitationFooterPlan(props.elicitation, draft(), props.canInteract),
+  );
+  const nextStepAction = createMemo(() => {
+    const act = footerPlan().nextAction;
+    return act.kind === "next" ? act : null;
+  });
+  const confirmCurrentAction = createMemo(() => {
+    const act = footerPlan().nextAction;
+    return act.kind === "confirm_current" ? act : null;
+  });
+  const jumpUnreviewedAction = createMemo(() => {
+    const act = footerPlan().nextAction;
+    return act.kind === "jump_unreviewed" ? act : null;
+  });
+  const submitVariantClass = () => {
+    switch (footerPlan().submitVariant) {
+      case "primary":
+        return "desktop-button tl-btn-compact tl-elicit-btn-submit-primary";
+      case "preselected":
+        return "desktop-button tl-btn-compact tl-elicit-btn-submit-preselected";
+      default:
+        return "desktop-button tl-btn-compact tl-elicit-btn-submit-secondary";
+    }
+  };
 
   const submitDecision = async (decision: ElicitationDecisionInput) => {
     if (
@@ -378,13 +411,14 @@ export function ElicitationCard(props: ElicitationCardProps) {
                     class="tl-icon-btn-sm"
                     data-testid={`elicitation-step-prev-${props.elicitation.elicitationId}`}
                     aria-label="上一题"
-                    disabled={draft().activeIndex === 0}
+                    disabled={activeQuestionIndex() === 0}
                     onClick={() =>
                       setDraft((d) =>
                         navigateElicitationQuestion(
                           d,
                           props.elicitation,
                           d.activeIndex - 1,
+                          props.canInteract,
                         ),
                       )
                     }
@@ -394,20 +428,21 @@ export function ElicitationCard(props: ElicitationCardProps) {
                     </Show>
                   </button>
                   <span>
-                    {draft().activeIndex + 1} / {totalQuestions()}
+                    {activeQuestionIndex() + 1} / {totalQuestions()}
                   </span>
                   <button
                     type="button"
                     class="tl-icon-btn-sm"
                     data-testid={`elicitation-step-next-${props.elicitation.elicitationId}`}
                     aria-label="下一题"
-                    disabled={draft().activeIndex >= totalQuestions() - 1}
+                    disabled={activeQuestionIndex() >= totalQuestions() - 1}
                     onClick={() =>
                       setDraft((d) =>
                         navigateElicitationQuestion(
                           d,
                           props.elicitation,
                           d.activeIndex + 1,
+                          props.canInteract,
                         ),
                       )
                     }
@@ -451,6 +486,7 @@ export function ElicitationCard(props: ElicitationCardProps) {
                             d,
                             props.elicitation,
                             idx(),
+                            props.canInteract,
                           ),
                         )
                       }
@@ -475,10 +511,18 @@ export function ElicitationCard(props: ElicitationCardProps) {
             {(q) => (
               <div class="tl-elicit-question-body">
                 <div class="tl-elicit-prompt-row">
-                  <p class="tl-elicit-prompt selectable-content">
-                    {q().prompt}
-                  </p>
-                  <span class="tl-meta-muted">
+                  <div class="tl-elicit-prompt-main">
+                    <span
+                      class="tl-elicit-q-badge tl-tabular"
+                      data-testid={`elicitation-q-badge-${props.elicitation.elicitationId}`}
+                    >
+                      Q{activeQuestionIndex() + 1}
+                    </span>
+                    <p class="tl-elicit-prompt selectable-content">
+                      {q().prompt}
+                    </p>
+                  </div>
+                  <span class="tl-elicit-mode-pill">
                     {q().multiSelect ? "多选" : "单选"}
                   </span>
                 </div>
@@ -514,28 +558,59 @@ export function ElicitationCard(props: ElicitationCardProps) {
                             )
                           }
                         >
-                          <span class="tl-elicit-option-head">
-                            <span class="tl-elicit-option-check" aria-hidden="true">
-                              <Show when={isSelected()}>
-                                <Show when={props.showIcons} fallback={<span>✓</span>}>
-                                  <Icon name="check" size={12} />
+                          <div class="tl-elicit-option-row">
+                            <Show
+                              when={q().multiSelect}
+                              fallback={
+                                <span
+                                  class={
+                                    isSelected()
+                                      ? "tl-elicit-option-indicator tl-elicit-indicator-radio is-selected"
+                                      : "tl-elicit-option-indicator tl-elicit-indicator-radio"
+                                  }
+                                  data-indicator-kind="radio"
+                                  aria-hidden="true"
+                                >
+                                  <Show when={isSelected()}>
+                                    <span class="tl-elicit-radio-dot" />
+                                  </Show>
+                                </span>
+                              }
+                            >
+                              <span
+                                class={
+                                  isSelected()
+                                    ? "tl-elicit-option-indicator tl-elicit-indicator-checkbox is-selected"
+                                    : "tl-elicit-option-indicator tl-elicit-indicator-checkbox"
+                                }
+                                data-indicator-kind="checkbox"
+                                aria-hidden="true"
+                              >
+                                <Show when={isSelected()}>
+                                  <Show when={props.showIcons} fallback={<span>✓</span>}>
+                                    <Icon name="check" size={11} strokeWidth={2.4} />
+                                  </Show>
                                 </Show>
-                              </Show>
-                            </span>
-                            <span class="tl-elicit-option-label">
-                              {opt.label}
-                            </span>
-                            <Show when={opt.recommended}>
-                              <span class="tl-elicit-rec-badge">推荐</span>
-                            </Show>
-                          </span>
-                          <Show when={opt.description}>
-                            {(desc) => (
-                              <span class="tl-elicit-option-desc">
-                                {desc()}
                               </span>
-                            )}
-                          </Show>
+                            </Show>
+                            <div class="tl-elicit-option-content">
+                              <div class="tl-elicit-option-head">
+                                <span class="tl-elicit-option-label">
+                                  {opt.label}
+                                </span>
+                                <Show when={opt.recommended}>
+                                  <span class="tl-elicit-rec-badge">推荐</span>
+                                </Show>
+                              </div>
+                              <Show when={opt.description}>
+                                {(desc) => (
+                                  <span class="tl-elicit-option-desc">
+                                    {desc()}
+                                  </span>
+                                )}
+                              </Show>
+                            </div>
+                          </div>
                         </button>
                       );
                     }}
@@ -585,58 +660,118 @@ export function ElicitationCard(props: ElicitationCardProps) {
           </Show>
 
           <footer class="tl-elicit-footer">
-            <Show when={totalQuestions() > 1}>
-              <div class="tl-elicit-page-btns">
+            <button
+              type="button"
+              class="desktop-button tl-btn-compact tl-elicit-btn-skip"
+              data-testid={`elicitation-skip-${props.elicitation.elicitationId}`}
+              disabled={!props.canInteract || submitting() || !props.onRespond}
+              onClick={() => void submitDecision({ kind: "cancelled" })}
+            >
+              跳过提问
+            </button>
+
+            <div class="tl-elicit-actions">
+              <Show when={totalQuestions() > 1}>
                 <button
                   type="button"
-                  class="desktop-button tl-btn-compact"
+                  class="desktop-button tl-btn-compact tl-elicit-btn-nav"
                   data-testid={`elicitation-prev-${props.elicitation.elicitationId}`}
-                  disabled={draft().activeIndex === 0}
+                  disabled={activeQuestionIndex() === 0}
                   onClick={() =>
                     setDraft((d) =>
                       navigateElicitationQuestion(
                         d,
                         props.elicitation,
                         d.activeIndex - 1,
+                        props.canInteract,
                       ),
                     )
                   }
                 >
-                  上一题
+                  <Show when={props.showIcons} fallback={<span>←</span>}>
+                    <Icon name="arrow-left" size={13} />
+                  </Show>
+                  <span>上一题</span>
                 </button>
-                <button
-                  type="button"
-                  class="desktop-button tl-btn-compact"
-                  data-testid={`elicitation-next-${props.elicitation.elicitationId}`}
-                  disabled={draft().activeIndex >= totalQuestions() - 1}
-                  onClick={() =>
-                    setDraft((d) =>
-                      navigateElicitationQuestion(
-                        d,
-                        props.elicitation,
-                        d.activeIndex + 1,
-                      ),
-                    )
-                  }
-                >
-                  下一题
-                </button>
-              </div>
-            </Show>
-            <div class="tl-elicit-submit-btns">
+              </Show>
+
+              <Show when={nextStepAction()}>
+                {(act) => (
+                  <button
+                    type="button"
+                    class="desktop-button tl-btn-compact tl-elicit-btn-step"
+                    data-testid={`elicitation-next-${props.elicitation.elicitationId}`}
+                    disabled={activeQuestionIndex() >= totalQuestions() - 1}
+                    onClick={() =>
+                      setDraft((d) =>
+                        navigateElicitationQuestion(
+                          d,
+                          props.elicitation,
+                          act().targetIndex,
+                          props.canInteract,
+                        ),
+                      )
+                    }
+                  >
+                    <span>{act().label}</span>
+                    <Show when={props.showIcons} fallback={<span>→</span>}>
+                      <Icon name="arrow-right" size={13} />
+                    </Show>
+                  </button>
+                )}
+              </Show>
+
+              <Show when={confirmCurrentAction()}>
+                {(act) => (
+                  <button
+                    type="button"
+                    class="desktop-button tl-btn-compact tl-elicit-btn-step"
+                    data-testid={`elicitation-confirm-current-${props.elicitation.elicitationId}`}
+                    disabled={!props.canInteract || submitting()}
+                    onClick={() =>
+                      setDraft((d) =>
+                        confirmCurrentElicitationQuestion(d, props.elicitation),
+                      )
+                    }
+                  >
+                    <Show when={props.showIcons} fallback={<span>✓</span>}>
+                      <Icon name="check-circle-2" size={13} />
+                    </Show>
+                    <span>{act().label}</span>
+                  </button>
+                )}
+              </Show>
+
+              <Show when={jumpUnreviewedAction()}>
+                {(act) => (
+                  <button
+                    type="button"
+                    class="desktop-button tl-btn-compact tl-elicit-btn-step"
+                    data-testid={`elicitation-jump-unreviewed-${props.elicitation.elicitationId}`}
+                    onClick={() =>
+                      setDraft((d) =>
+                        navigateElicitationQuestion(
+                          d,
+                          props.elicitation,
+                          act().targetIndex,
+                          props.canInteract,
+                        ),
+                      )
+                    }
+                  >
+                    <span>{act().label}</span>
+                    <Show when={props.showIcons} fallback={<span>↗</span>}>
+                      <Icon name="arrow-up-right" size={13} />
+                    </Show>
+                  </button>
+                )}
+              </Show>
+
               <button
                 type="button"
-                class="desktop-button tl-btn-compact"
-                data-testid={`elicitation-skip-${props.elicitation.elicitationId}`}
-                disabled={!props.canInteract || submitting() || !props.onRespond}
-                onClick={() => void submitDecision({ kind: "cancelled" })}
-              >
-                跳过
-              </button>
-              <button
-                type="button"
-                class="desktop-button tl-btn-primary"
+                class={submitVariantClass()}
                 data-testid={`elicitation-submit-${props.elicitation.elicitationId}`}
+                data-submit-variant={footerPlan().submitVariant}
                 disabled={
                   !props.canInteract ||
                   submitting() ||
@@ -645,7 +780,12 @@ export function ElicitationCard(props: ElicitationCardProps) {
                 }
                 onClick={handleSubmit}
               >
-                {submitting() ? "提交中…" : "提交回答"}
+                <Show when={!submitting()}>
+                  <Show when={props.showIcons} fallback={<span>✓</span>}>
+                    <Icon name="check" size={13} />
+                  </Show>
+                </Show>
+                <span>{submitting() ? "提交中…" : footerPlan().submitLabel}</span>
               </button>
             </div>
           </footer>

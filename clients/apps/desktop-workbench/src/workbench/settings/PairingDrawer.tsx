@@ -116,7 +116,7 @@ export function PairingDrawer(props: PairingDrawerProps) {
         <div class="aw-settings-row">
           <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
             <Icon name="lock" size={14} />
-            <strong>配对接入远程节点（失败关闭）</strong>
+            <strong class="aw-settings-card-title">配对接入远程节点（失败关闭）</strong>
           </div>
           <button
             type="button"

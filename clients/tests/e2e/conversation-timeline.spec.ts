@@ -59,7 +59,25 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await expect(page.getByTestId("timeline-view")).toBeVisible();
     await expect(page.locator("select")).toHaveCount(0);
 
-    // 0. 宽屏居中阅读列宽（<= 780px）与非对称气泡：用户 @引用芯片可点击、助手显示规范驱动名 Codex
+    // 0. 顶栏状态圆点、去重节点胶囊、带竖线分支胶囊（无下拉箭头）与宽屏居中阅读列宽
+    const nodePill = page.getByTestId("conv-node-pill");
+    await expect(nodePill).toBeVisible();
+    await expect(nodePill.locator(".conv-node-dot")).toHaveCount(0);
+
+    const statusDot = page.getByTestId("conv-session-status-dot");
+    await expect(statusDot).toBeVisible();
+    await expect(statusDot).toHaveAttribute("data-status", /^(approval|question|running|done|idle)$/);
+
+    const topologyTrigger = page.getByTestId("conv-topology-trigger");
+    await expect(topologyTrigger).toBeVisible();
+    await expect(topologyTrigger.locator("svg")).toHaveCount(1);
+    const diffDivider = await topologyTrigger.evaluate((btn) => {
+      const pills = btn.querySelector(".conv-diff-pills");
+      if (!pills) return null;
+      return getComputedStyle(pills).borderLeftWidth;
+    });
+    expect(diffDivider).toBe("1px");
+
     const tlMetrics = await page.getByTestId("timeline-view").evaluate((el) => {
       const rect = el.getBoundingClientRect();
       return { width: rect.width };
@@ -154,10 +172,49 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await expect(page.getByTestId("conv-display-mode-trigger")).toHaveAttribute("data-active", "false");
     await expect(page.getByTestId("plan-checklist-card-alpha-plan-1")).toBeVisible();
 
-    // 3. 196px 工具输出封顶、auriga-blob 按需拉取、只读 PlanChecklistCard、FileChangesCard 与气泡操作
+    // 3. 紧凑工具卡头部摘要/耗时、单行收敛、196px 日志封顶与轻量化脚注、auriga-blob 按需拉取
+    const singleReadCard = page.getByTestId("tool-card-alpha-ro-single");
+    await expect(singleReadCard).toBeVisible();
+    await expect(page.getByTestId("tool-command-alpha-ro-single")).toHaveText("single-after-bash.ts");
+    await expect(page.getByTestId("tool-output-alpha-ro-single")).toHaveCount(0);
+    await expect(page.getByTestId("tool-footer-alpha-ro-single")).toHaveCount(0);
+    const singleCardHeight = await singleReadCard.evaluate((el) => el.getBoundingClientRect().height);
+    expect(singleCardHeight).toBeLessThanOrEqual(44);
+
+    // 带耗时与超长命令的短输出工具卡片：单行省略不撑破容器，点击头部可收起/展开
+    const timedCard = page.getByTestId("tool-card-preview-tool-timed");
+    await expect(timedCard).toBeVisible();
+    await expect(page.getByTestId("tool-duration-preview-tool-timed")).toHaveText("1.42s");
+    await expect(page.getByTestId("tool-command-preview-tool-timed")).toContainText("cargo test --workspace");
+    await expect(page.getByTestId("tool-output-preview-tool-timed")).toBeVisible();
+    const timedMetrics = await timedCard.evaluate((el) => ({
+      scrollW: el.scrollWidth,
+      clientW: el.clientWidth,
+    }));
+    expect(timedMetrics.scrollW).toBeLessThanOrEqual(timedMetrics.clientW);
+    await page.getByTestId("tool-toggle-preview-tool-timed").click();
+    await expect(page.getByTestId("tool-output-preview-tool-timed")).toHaveCount(0);
+    await page.getByTestId("tool-toggle-preview-tool-timed").click();
+    await expect(page.getByTestId("tool-output-preview-tool-timed")).toBeVisible();
+
+    // 长输出卡片：头部展示命令摘要、输出 196px 封顶、轻量脚注条支持展开/收起且不暴露 blob- 前缀
+    await expect(page.getByTestId("tool-command-alpha-bash-long")).toHaveText(
+      "cargo test -p auriga-host",
+    );
     const toolOut = page.getByTestId("tool-output-alpha-bash-long");
     const outHeight = await toolOut.evaluate((el) => el.clientHeight);
     expect(outHeight).toBeLessThanOrEqual(200);
+    const longFooter = page.getByTestId("tool-footer-alpha-bash-long");
+    await expect(longFooter).toContainText("共 35 行工具输出日志");
+    const longBlobBtn = page.getByTestId("tool-load-blob-blob-0123456789abcdef");
+    await expect(longBlobBtn).toHaveText("加载全文");
+    await expect(longBlobBtn).not.toContainText("blob-");
+    await page.getByTestId("tool-expand-alpha-bash-long").click();
+    await expect(page.getByTestId("tool-expand-alpha-bash-long")).toContainText("收起日志");
+    const expandedOutHeight = await toolOut.evaluate((el) => el.clientHeight);
+    expect(expandedOutHeight).toBeGreaterThan(220);
+    await page.getByTestId("tool-expand-alpha-bash-long").click();
+    await expect(page.getByTestId("tool-expand-alpha-bash-long")).toContainText("展开全部日志");
 
     await page.route("**/__mock_blobs/blob-huge0123456789*", async (route) => {
       await route.fulfill({
@@ -169,7 +226,9 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
         body: "BLOB_FIRST_CHUNK_OK_0123456789ABC",
       });
     });
-    await page.getByTestId("tool-load-blob-blob-huge0123456789").click();
+    const hugeBlobBtn = page.getByTestId("tool-load-blob-blob-huge0123456789");
+    await expect(hugeBlobBtn).toHaveText("加载全文");
+    await hugeBlobBtn.click();
     await expect(page.getByTestId("tool-blob-content-alpha-huge-blob")).toContainText("BLOB_FIRST_CHUNK_OK");
 
     // PlanChecklistCard 纯单向只读（零 checkbox）
@@ -194,7 +253,54 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await page.getByTestId("message-revert-confirm-btn-preview-user-turn2").click();
     await expect(page.getByTestId("conv-preview-action-note")).toContainText("磁盘不变");
 
-    // TurnUsage + Fork + RawInspector
+    // TurnUsage + Fork + RawInspector + 非对称气泡与唯一原始载荷守卫
+    for (const userItemId of ["timeline-item-preview-user-turn2", "timeline-item-preview-user-cancelled"]) {
+      const userStyleCheck = await page.getByTestId(userItemId).evaluate((el) => {
+        const outer = getComputedStyle(el);
+        const bubble = el.querySelector(".tl-user-bubble");
+        const inner = bubble ? getComputedStyle(bubble) : null;
+        return {
+          outerBg: outer.backgroundColor,
+          outerBorderTop: outer.borderTopWidth,
+          outerBorderLeft: outer.borderLeftWidth,
+          hasBubble: Boolean(bubble),
+          innerBg: inner?.backgroundColor ?? "",
+          innerBorderTop: inner?.borderTopWidth ?? "",
+        };
+      });
+      expect(userStyleCheck.outerBg).toBe("rgba(0, 0, 0, 0)");
+      expect(userStyleCheck.outerBorderTop).toBe("0px");
+      expect(userStyleCheck.outerBorderLeft).toBe("0px");
+      expect(userStyleCheck.hasBubble).toBe(true);
+      expect(userStyleCheck.innerBg).not.toBe("rgba(0, 0, 0, 0)");
+      expect(userStyleCheck.innerBorderTop).not.toBe("0px");
+    }
+
+    const standaloneUsage = page.getByTestId("timeline-item-alpha-turn-usage-1");
+    await expect(standaloneUsage).toBeVisible();
+    await expect(standaloneUsage).toHaveClass(/tl-usage-inline-row/);
+    await expect(standaloneUsage).not.toContainText("事件摘要");
+    await expect(standaloneUsage).toContainText("Tokens 1880");
+    await expect(page.getByTestId("inspect-raw-alpha-turn-usage-1")).toHaveCount(1);
+
+    const inspectDuplicateCount = await page.evaluate(() => {
+      const seen = new Map<string, number>();
+      for (const el of document.querySelectorAll('[data-testid^="inspect-raw-"]')) {
+        const tid = el.getAttribute("data-testid") ?? "";
+        seen.set(tid, (seen.get(tid) ?? 0) + 1);
+      }
+      return [...seen.values()].filter((count) => count > 1).length;
+    });
+    expect(inspectDuplicateCount).toBe(0);
+
+    // 过程卡片外不再另起一行渲染 .tl-item-inspect-row 边框大按钮，且可通过轻量 </> 微图标打开 RawInspectorDrawer
+    await expect(page.locator(".tl-item-inspect-row")).toHaveCount(0);
+    await expect(page.getByTestId("inspect-raw-preview-tool-error")).toHaveCount(1);
+    await page.getByTestId("inspect-raw-preview-tool-error").click();
+    await expect(page.getByTestId("raw-inspector-drawer")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("raw-inspector-drawer")).toHaveCount(0);
+
     await expect(page.getByTestId("message-usage-preview-asst-streaming-code")).toContainText("2740");
     await page.getByTestId("message-fork-preview-asst-streaming-code").click();
     await expect(page.getByTestId("conv-preview-action-note")).toContainText("Fork");
@@ -203,17 +309,67 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("raw-inspector-drawer")).toHaveCount(0);
 
-    // 4. 多题 ElicitationCard：推荐预选 vs 已确认计数、自由取消最后一项、提交锁定与双模式回显
+    // 4. 多题 ElicitationCard：Q1/Q2 题号徽章、单选圆形 Radio / 多选方形 Checkbox、底部操作流、推荐预选计数与双模式回显
+    const alphaElicit = page.getByTestId("elicitation-card-elicit-alpha-1");
+    await expect(page.getByTestId("elicitation-q-badge-elicit-alpha-1")).toHaveText("Q1");
     await expect(page.getByTestId("elicitation-progress-elicit-alpha-1")).toHaveText(
       "已确认 0/2 · 含推荐预选",
     );
+    await expect(page.getByTestId("elicitation-skip-elicit-alpha-1")).toHaveText("跳过提问");
+    await expect(page.getByTestId("elicitation-prev-elicit-alpha-1")).toBeDisabled();
+    await expect(page.getByTestId("elicitation-next-elicit-alpha-1")).toContainText(
+      "确认并下一题 (2/2)",
+    );
+    await expect(page.getByTestId("elicitation-submit-elicit-alpha-1")).toHaveAttribute(
+      "data-submit-variant",
+      "preselected",
+    );
+    await expect(page.getByTestId("elicitation-submit-elicit-alpha-1")).toContainText(
+      "采用预选并提交 (已看 0/2)",
+    );
+
+    // 验证 Q1 单选题指示器为圆形 Radio
+    const q1RadioIndicator = alphaElicit
+      .locator('[data-indicator-kind="radio"]')
+      .first();
+    await expect(q1RadioIndicator).toBeVisible();
+    await expect(alphaElicit.locator('[data-indicator-kind="checkbox"]')).toHaveCount(0);
+    const q1BorderRadius = await q1RadioIndicator.evaluate((el) =>
+      Number.parseFloat(getComputedStyle(el).borderTopLeftRadius),
+    );
+    expect(q1BorderRadius).toBeGreaterThanOrEqual(8);
+
     // 单选取消推荐预选项，提交禁用
     await page.getByTestId("elicitation-option-elicit-alpha-1-q-scope-opt-full").click();
     await expect(page.getByTestId("elicitation-submit-elicit-alpha-1")).toBeDisabled();
-    // 重新选中并切换第 2 题
+    // 重新选中并点击「确认并下一题」切换第 2 题
     await page.getByTestId("elicitation-option-elicit-alpha-1-q-scope-opt-fast").click();
     await page.getByTestId("elicitation-next-elicit-alpha-1").click();
+    await expect(page.getByTestId("elicitation-q-badge-elicit-alpha-1")).toHaveText("Q2");
     await expect(page.getByTestId("elicitation-progress-elicit-alpha-1")).toContainText("已确认 1/2");
+
+    // 验证 Q2 多选题指示器为方形 Checkbox
+    const q2CheckboxIndicator = alphaElicit
+      .locator('[data-indicator-kind="checkbox"]')
+      .first();
+    await expect(q2CheckboxIndicator).toBeVisible();
+    await expect(alphaElicit.locator('[data-indicator-kind="radio"]')).toHaveCount(0);
+    const q2BorderRadius = await q2CheckboxIndicator.evaluate((el) =>
+      Number.parseFloat(getComputedStyle(el).borderTopLeftRadius),
+    );
+    expect(q2BorderRadius).toBeLessThanOrEqual(6);
+
+    // 点击「确认本题」后全部题已看，主提交按钮切换为 primary 「提交回答 (2/2)」
+    await page.getByTestId("elicitation-confirm-current-elicit-alpha-1").click();
+    await expect(page.getByTestId("elicitation-progress-elicit-alpha-1")).toHaveText("已确认 2/2");
+    await expect(page.getByTestId("elicitation-submit-elicit-alpha-1")).toHaveAttribute(
+      "data-submit-variant",
+      "primary",
+    );
+    await expect(page.getByTestId("elicitation-submit-elicit-alpha-1")).toContainText(
+      "提交回答 (2/2)",
+    );
+
     await page.getByTestId("elicitation-note-elicit-alpha-1").fill("双内核已核对");
     await page.getByTestId("elicitation-submit-elicit-alpha-1").click();
     await expect(page.getByTestId("elicitation-status-elicit-alpha-1")).toHaveText("已锁定");
@@ -226,7 +382,43 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await page.getByTestId("elicitation-skip-elicit-skip-preview").click();
     await expect(page.getByTestId("elicitation-status-elicit-skip-preview")).toHaveText("已跳过");
 
-    // 5. 唯一顶部提醒条（绝无盲批按钮）、折叠态静默预拉取冒泡徽章、定位展开孙代理与双形态审批裁决
+    // 5. 唯一顶部提醒条（绝无盲批按钮）、审批按钮隐藏协议枚举且语义色阶分层、定位展开孙代理与双形态审批裁决
+    const mainApprovalCard = page.getByTestId("approval-card-appr-main-4");
+    await expect(mainApprovalCard.locator(".tl-option-kind")).toHaveCount(0);
+    const mainApprovalOptions = mainApprovalCard.getByTestId("approval-options-appr-main-4");
+    await expect(mainApprovalOptions.locator("button")).toHaveCount(5);
+    for (const [optId, expectedLabel] of [
+      ["allow_once", "仅本次允许"],
+      ["allow_always", "始终允许"],
+      ["reject_once", "本次拒绝"],
+      ["reject_always", "永久拒绝"],
+    ] as const) {
+      const btn = mainApprovalCard.getByTestId(`approval-option-appr-main-4-${optId}`);
+      await expect(btn).toHaveText(expectedLabel);
+      await expect(btn).toHaveAttribute("data-option-kind", optId);
+      await expect(btn).toHaveAttribute("data-approval-tone", optId);
+    }
+    await expect(
+      mainApprovalCard.getByTestId("approval-cancel-appr-main-4"),
+    ).toHaveAttribute("data-approval-tone", "cancel");
+
+    const approvalStyles = await mainApprovalOptions.evaluate((container) => {
+      const pick = (selector: string) => {
+        const el = container.querySelector(selector);
+        if (!el) return null;
+        const cs = getComputedStyle(el);
+        return { bg: cs.backgroundColor, border: cs.borderColor, color: cs.color };
+      };
+      return {
+        allowOnce: pick('[data-approval-tone="allow_once"]'),
+        allowAlways: pick('[data-approval-tone="allow_always"]'),
+        rejectOnce: pick('[data-approval-tone="reject_once"]'),
+        cancel: pick('[data-approval-tone="cancel"]'),
+      };
+    });
+    expect(approvalStyles.allowOnce).not.toEqual(approvalStyles.allowAlways);
+    expect(approvalStyles.allowOnce).not.toEqual(approvalStyles.rejectOnce);
+    expect(approvalStyles.rejectOnce).not.toEqual(approvalStyles.cancel);
     await expect(page.getByTestId("subagent-card-sub-sec-1")).not.toContainText("状态:");
     await expect(page.getByTestId("subagent-status-pill-sub-sec-1")).toHaveText("待介入");
     await expect(page.getByTestId("subagent-badge-approval-sub-sec-1")).toContainText("2 待审");
@@ -253,6 +445,8 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await expect(grandchildCard).toBeVisible();
     await grandchildCard.getByTestId("approval-option-appr-grandchild-1-approve_read").click();
     await expect(page.getByTestId("approval-status-appr-grandchild-1")).toContainText("已裁决");
+    await expect(page.getByTestId("approval-status-appr-grandchild-1")).toContainText("授权读取目录");
+    await expect(grandchildCard.getByTestId("approval-options-appr-grandchild-1")).toHaveCount(0);
 
     // 验证补丁形态审批卡
     const patchApproval = page.getByTestId("approval-card-appr-patch-preview");
@@ -273,6 +467,12 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     expect(scrollAfterLoad).toBeGreaterThan(100);
     expect(Math.abs(anchorAfter - anchorBefore)).toBeLessThanOrEqual(20);
 
+    // 展开只读探索工具组验证紧凑条目渲染
+    const roGroupToggle = page.locator('[data-testid^="readonly-group-toggle-"]').first();
+    await expect(roGroupToggle).toBeVisible();
+    await roGroupToggle.click();
+    await expect(page.locator('[data-testid^="readonly-group-items-"]').first()).toBeVisible();
+
     // 滚动回顶部触发「最新输出」胶囊并点击回底
     await viewport.evaluate((el) => {
       el.scrollTop = 0;
@@ -292,6 +492,40 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await page.setViewportSize({ width: 390, height: 600 });
     await page.waitForTimeout(80);
     await assertZeroOverflow(page);
+
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-024-RO: 只读门禁态禁用提问卡与审批卡操作及 remote_notifier 受限分流", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?conversation-preview=1&readonly=1");
+
+    await expect(page.getByTestId("elicitation-card-elicit-alpha-1")).toBeVisible();
+    await expect(
+      page.getByTestId("elicitation-option-elicit-alpha-1-q-scope-opt-fast"),
+    ).toBeDisabled();
+    await expect(page.getByTestId("elicitation-note-elicit-alpha-1")).toBeDisabled();
+    await expect(page.getByTestId("elicitation-skip-elicit-alpha-1")).toBeDisabled();
+    await expect(page.getByTestId("elicitation-submit-elicit-alpha-1")).toBeDisabled();
+    // 只读态仍可翻题浏览但不误标已确认
+    await page.getByTestId("elicitation-next-elicit-alpha-1").click();
+    await expect(page.getByTestId("elicitation-q-badge-elicit-alpha-1")).toHaveText("Q2");
+    await expect(page.getByTestId("elicitation-progress-elicit-alpha-1")).toHaveText(
+      "已确认 0/2 · 含推荐预选",
+    );
+
+    const approvalCard = page.getByTestId("approval-card-appr-main-4");
+    await expect(approvalCard).toBeVisible();
+    await expect(page.getByTestId("approval-readonly-appr-main-4")).toBeVisible();
+    await expect(page.getByTestId("approval-options-appr-main-4")).toHaveCount(0);
+
+    // remote_notifier 受限只读作用域分流验证
+    await page.goto("/?scope=remote_notifier");
+    await expect(page.getByTestId("aw-remote-notifier-view")).toBeVisible();
+    await expect(page.getByTestId("restricted-notifier-view")).toBeVisible();
 
     guards.assertZeroErrors();
   });

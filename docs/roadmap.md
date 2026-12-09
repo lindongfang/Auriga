@@ -80,8 +80,8 @@ flowchart TD
   1. `auriga-platform`：三平台密钥环与安全硬件不可导出密钥保管（TPM / CNG / Secure Enclave，含 Linux 无头显式 `0600` 密钥文件降级与状态标记）；
   2. `auriga-control-plane`（`domain::trust`）：信任账本持久化至 `control.db` 并以节点密钥签名验签，接入 `p256` 签名核验器，交付 `auri device` 配对指纹审批/应急撤销与 `auri remote` 热开关（配对与开启远程强制要求交互式终端真人确认）；
   3. `auriga-remote-gateway`：免配证书自签 TLS（配对码携带 SPKI 指纹，支持自定义证书）、WSS 准入后将会话句柄转交 `auriga-control-plane` 的 `ingress` 入口，以及设备 JWS 鉴权 `/blobs` `Range` 流；
-  4. `auriga-host` & `clients`：桌面 Rust 侧多节点远程连接（SPKI 固定、设备签名、断线重连与 `/blobs` 代理）、`@auriga/contract-client` 多节点连接、`@auriga/desktop-workbench` 多节点会话汇总视图与纯远程客户端模式（[ADR-0010](architecture/decisions.md)）。
-- **验收判据**：SPKI 指纹固定握手与篡改拒绝、跨版本 `Hello` 与伪报角色拒绝、撤销主动发 `Goodbye` 即时断连、离线篡改信任账本作废告警、非交互环境拒绝配对与开启远程；无图形界面服务器仅凭 CLI 完成配对开启；桌面同时连接本机与至少两个远程节点（含无头服务器）隔离运行；纯远程模式零本机数据库与管道创建。
+  4. `auriga-host` & `clients`：桌面 Rust 侧多节点远程连接（SPKI 固定、设备签名、断线重连与 `/blobs` 代理）、`@auriga/contract-client` 多节点连接与 `@auriga/desktop-workbench` 多节点会话汇总视图（原纯远程模式与首次引导后续已由 [ADR-0027](architecture/decisions.md) 收敛移除，统一默认直启本机宿主 + 多远程节点）。
+- **验收判据**：SPKI 指纹固定握手与篡改拒绝、跨版本 `Hello` 与伪报角色拒绝、撤销主动发 `Goodbye` 即时断连、离线篡改信任账本作废告警、非交互环境拒绝配对与开启远程；无图形界面服务器仅凭 CLI 完成配对开启；桌面同时连接本机与至少两个远程节点（含无头服务器）隔离运行。
 
 ### Milestone 5：外部移动端与推送中继对接（M5-1 / M5-2 已完成并归档）
 - **触发条件**：独立外部移动端或推送中继项目正式启动。

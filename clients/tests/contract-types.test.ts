@@ -42,6 +42,7 @@ import {
   type HarnessReloadEnvResult,
   type HarnessRuntimeConfigItem,
   type HostBackupCreatedResult,
+  type HostCreateDirectoryResult,
   type HostDoctorSummary,
   type HostStatusSnapshot,
   type KeyProtectionLevel,
@@ -1023,7 +1024,38 @@ export async function verifyStrongCommandAndWatchTypes(
   );
   void wrongReadRes;
 
-  // 正向匹配（PROT-041）：TurnIdleWarningPayload 与 SessionSummary.idleWarning
+  const createdDirRes: HostCreateDirectoryResult = await port.sendCommand(
+    "req-prot-041-create-dir",
+    "host_create_directory",
+    {
+      parentPath: "~/projects",
+      name: "new-app",
+    },
+  );
+  const createdDirPath: string = createdDirRes.path;
+  const createdDirName: string = createdDirRes.name;
+  const createdDirParent: string = createdDirRes.parentPath;
+  void createdDirPath;
+  void createdDirName;
+  void createdDirParent;
+
+  // @ts-expect-error PROT-041：host_create_directory 必须提供 name
+  await port.sendCommand("req-bad-create-dir-missing-name", "host_create_directory", {
+    parentPath: "~/projects",
+  });
+
+  // @ts-expect-error PROT-041：host_create_directory 响应为 HostCreateDirectoryResult，不能赋值给 EmptyCommandAck
+  const wrongCreateDirRes: EmptyCommandAck = await port.sendCommand(
+    "req-bad-create-dir-res",
+    "host_create_directory",
+    {
+      parentPath: "~/projects",
+      name: "new-app",
+    },
+  );
+  void wrongCreateDirRes;
+
+  // 正向匹配（PROT-042）：TurnIdleWarningPayload 与 SessionSummary.idleWarning
   const idleWarning: TurnIdleWarningPayload = {
     idleSecs: 605,
     triggeredAtMs: 1_796_401_000_000,
@@ -1046,7 +1078,7 @@ export async function verifyStrongCommandAndWatchTypes(
   const idleCheck: TurnIdleWarningPayload | null | undefined = summaryWithIdle.idleWarning;
   void idleCheck;
 
-  // 正向匹配（PROT-042）：harness_reload_env 全量与指定驱动调用
+  // 正向匹配（PROT-043）：harness_reload_env 全量与指定驱动调用
   const reloadAllRes: HarnessReloadEnvResult = await port.sendCommand(
     "req-p3-reload-all",
     "harness_reload_env",
@@ -1063,7 +1095,7 @@ export async function verifyStrongCommandAndWatchTypes(
   void reloadSingleRes;
   void reloadedCount;
 
-  // 正向匹配（PROT-043）：HarnessIntegrationSource、HarnessCatalogEntry、声明式字段与 harness_config_remove
+  // 正向匹配（PROT-044）：HarnessIntegrationSource、HarnessCatalogEntry、声明式字段与 harness_config_remove
   const declSource: HarnessIntegrationSource = "declarative_acp";
   const catalogItem: HarnessCatalogEntry = {
     harnessId: "claude-acp",
@@ -1125,19 +1157,19 @@ export async function verifyStrongCommandAndWatchTypes(
   void permOptionPreserved;
 
   const badIdleWarning: TurnIdleWarningPayload = {
-    // @ts-expect-error PROT-041：TurnIdleWarningPayload.idleSecs 不得为字符串类型
+    // @ts-expect-error PROT-042：TurnIdleWarningPayload.idleSecs 不得为字符串类型
     idleSecs: "600",
     triggeredAtMs: 1_796_401_000_000,
   };
   void badIdleWarning;
 
-  // @ts-expect-error PROT-041：TurnIdleWarningPayload 缺少必填 idleSecs
+  // @ts-expect-error PROT-042：TurnIdleWarningPayload 缺少必填 idleSecs
   const missingIdleSecs: TurnIdleWarningPayload = {
     triggeredAtMs: 1_796_401_000_000,
   };
   void missingIdleSecs;
 
-  // @ts-expect-error PROT-042：harness_reload_env 响应为 HarnessReloadEnvResult，不能赋值给 HarnessConfigRemoveResult
+  // @ts-expect-error PROT-043：harness_reload_env 响应为 HarnessReloadEnvResult，不能赋值给 HarnessConfigRemoveResult
   const wrongReloadRes: HarnessConfigRemoveResult = await port.sendCommand(
     "req-bad-reload-res",
     "harness_reload_env",
@@ -1145,6 +1177,6 @@ export async function verifyStrongCommandAndWatchTypes(
   );
   void wrongReloadRes;
 
-  // @ts-expect-error PROT-043：harness_config_remove 必须提供必填 harnessId
+  // @ts-expect-error PROT-044：harness_config_remove 必须提供必填 harnessId
   await port.sendCommand("req-bad-remove-missing-id", "harness_config_remove", {});
 }

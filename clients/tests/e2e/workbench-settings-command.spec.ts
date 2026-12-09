@@ -140,13 +140,10 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     await page.getByTestId("settings-close-btn").click();
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // 4. remote_only 模式一键开启本机宿主 + 停机二次确认与重连 + 远程节点移除
-    await page.getByTestId("preview-mode-remote_only").click();
+    // 4. 确认无纯远程模式/开启本机入口，验证停机二次确认与重连 + 远程节点移除
+    await expect(page.getByTestId("preview-mode-remote_only")).toHaveCount(0);
     await page.getByTestId("preview-open-settings-btn").click();
-    await page.getByTestId("env-enable-local-host-btn").click();
-    await expect(page.getByTestId("preview-action-log")).toContainText(
-      "desktop_enable_local_host",
-    );
+    await expect(page.getByTestId("env-enable-local-host-btn")).toHaveCount(0);
     await expect(page.getByTestId("env-node-card-auriga-preview")).toBeVisible();
 
     // 本机停机二次确认：先取消，再确认，再重连
@@ -381,7 +378,8 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
       defaultPermissionMode: null,
     });
 
-    // 无权限模式枚举的 pi 驱动不展示默认权限模式配置区块
+    // 无权限模式枚举的 pi 驱动不展示默认权限模式配置区块及徽章
+    await expect(page.getByTestId("harness-default-perm-badge-pi")).toHaveCount(0);
     await page.getByTestId("harness-expand-pi").click();
     await expect(page.getByTestId("harness-config-panel-pi")).toBeVisible();
     await expect(page.getByTestId("harness-permission-section-pi")).toHaveCount(0);
@@ -428,14 +426,22 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     await expect(page.getByTestId("harness-save-program-codex")).toBeEnabled();
     await page.getByTestId("harness-save-program-codex").click();
 
-    // 为 codex 独立选择并保存默认权限模式，切换启停开关不覆盖已保存的默认权限模式
+    // 为 codex 核查移除「跟随驱动默认」且未覆写时直接高亮原生默认 workspace-write；改选 read-only 保存并切换启停开关不覆盖已保存值
     await expect(page.getByTestId("harness-permission-section-codex")).toBeVisible();
+    await expect(page.getByTestId("harness-permission-option-codex-default")).toHaveCount(0);
+    await expect(page.getByTestId("harness-permission-section-codex")).not.toContainText("跟随驱动默认");
+    await expect(page.getByTestId("harness-permission-option-codex-workspace-write")).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("workspace-write");
+
     await page.getByTestId("harness-permission-option-codex-read-only").click();
     await page.getByTestId("harness-save-program-codex").click();
-    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("只读探索");
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("read-only");
 
     await page.getByTestId("harness-toggle-codex").click();
-    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("只读探索");
+    await expect(page.getByTestId("harness-default-perm-badge-codex")).toContainText("read-only");
     await page.getByTestId("harness-toggle-codex").click();
 
     // PolicyTab 剥离全局 4 档权限预设，仅保留跨驱动通用会话策略（Worktree 开关）
@@ -574,13 +580,20 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     await page.keyboard.press("ArrowUp");
     await assertContainerBoundsAndScrollRegions(page, '[data-testid="command-center-modal"]');
 
-    // 2. 搜索并回车跳转已归档会话，验证侧栏自动切至 archived 筛选
+    // 2. 搜索并回车跳转已归档会话，验证侧栏自动切至 archived 筛选；再按 gitBranch 搜索跳转常规会话（#401）
     const cmdInput = page.getByTestId("command-center-input");
     await cmdInput.fill("历史归档");
     await page.keyboard.press("Enter");
     await expect(cmdModal).toHaveCount(0);
     await expect(page.getByTestId("preview-active-session")).toHaveText("sess-archived-1");
     await expect(page.getByTestId("preview-sidebar-filter")).toHaveText("archived");
+
+    await page.getByTestId("preview-open-command-btn").click();
+    await page.getByTestId("command-center-input").fill("feat/control-queue");
+    await page.keyboard.press("Enter");
+    await expect(cmdModal).toHaveCount(0);
+    await expect(page.getByTestId("preview-active-session")).toHaveText("sess-alpha");
+    await expect(page.getByTestId("preview-sidebar-filter")).toHaveText("all");
 
     // 3. 过滤检查跳过二进制源码；普通源码直达 source；已删源码直达 split
     await page.getByTestId("preview-open-command-btn").click();
@@ -659,6 +672,283 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     await expect(page.locator('[data-testid^="cmd-item-file:"]')).toHaveCount(0);
     await assertContainerBoundsAndScrollRegions(page, '[data-testid="command-center-modal"]');
     await page.keyboard.press("Escape");
+
+    guards.assertZeroErrors();
+  });
+
+  test("Issue #394: @ 文件引用浮层与 Ctrl+K 命令中心互斥且首次 Escape 正确关闭顶层弹窗", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?multinode=1");
+
+    await expect(page.getByTestId("workbench-shell")).toBeVisible();
+    await page.getByTestId("sidebar-session-select-sess-beta").click();
+
+    const input = page.getByTestId("composer-input");
+    await input.click();
+    await input.fill("@");
+    await expect(page.getByTestId("composer-at-popover")).toBeVisible();
+
+    const modK = process.platform === "darwin" ? "Meta+k" : "Control+k";
+    await page.keyboard.press(modK);
+
+    await expect(page.getByTestId("command-center-input")).toBeVisible();
+    await expect(page.getByTestId("composer-at-popover")).toHaveCount(0);
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("command-center-modal")).toHaveCount(0);
+    await expect(page.getByTestId("command-center-input")).toHaveCount(0);
+    await expect(page.getByTestId("composer-at-popover")).toHaveCount(0);
+
+    guards.assertZeroErrors();
+  });
+
+  test("Issue #408: 设置中心全部 6 个标签页字号层级收敛、零 16px 倒挂与双视口防溢出", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.goto("/?settings-preview=1");
+
+    const tabs = [
+      "environments",
+      "harnesses",
+      "policy",
+      "appearance",
+      "shortcuts",
+      "diagnostics",
+    ] as const;
+
+    const verifyTypographyHierarchy = async (isMobile: boolean) => {
+      for (const tab of tabs) {
+        const trigger = isMobile
+          ? page.getByTestId(`settings-mobile-tab-${tab}`)
+          : page.getByTestId(`settings-nav-${tab}`);
+        await trigger.click();
+        await expect(page.getByTestId(`settings-tab-${tab}`)).toBeVisible();
+
+        if (tab === "harnesses") {
+          await expect(page.getByTestId("harness-config-panel-codex")).toBeVisible();
+        }
+
+        const metrics = await page.evaluate((currentTab) => {
+          const modal = document.querySelector('[data-testid="settings-modal"]');
+          if (!modal) {
+            throw new Error("missing settings modal");
+          }
+          const isVisible = (el: Element): boolean => {
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            return (
+              rect.width > 0 &&
+              rect.height > 0 &&
+              style.display !== "none" &&
+              style.visibility !== "hidden"
+            );
+          };
+          const readStyle = (el: Element) => {
+            const cs = getComputedStyle(el);
+            return {
+              fontSize: Number.parseFloat(cs.fontSize),
+              fontWeight: Number.parseInt(cs.fontWeight, 10),
+            };
+          };
+
+          const titleEl = modal.querySelector(".aw-settings-title");
+          const h3El = modal.querySelector(".aw-settings-h3");
+          if (!titleEl || !h3El) {
+            throw new Error(`missing title or h3 in tab ${currentTab}`);
+          }
+
+          const modalStyle = readStyle(modal);
+          const titleStyle = readStyle(titleEl);
+          const h3Style = readStyle(h3El);
+
+          const cardTitles = Array.from(modal.querySelectorAll(".aw-settings-card-title"))
+            .filter(isVisible)
+            .map(readStyle);
+          const choiceCardTitles = Array.from(
+            modal.querySelectorAll(".aw-settings-choice-card strong"),
+          )
+            .filter(isVisible)
+            .map(readStyle);
+          const descs = Array.from(modal.querySelectorAll(".aw-settings-desc"))
+            .filter(isVisible)
+            .map(readStyle);
+          const badges = Array.from(
+            modal.querySelectorAll(".aw-settings-badge, .aw-kbd, .aw-settings-scope-pill"),
+          )
+            .filter(isVisible)
+            .map(readStyle);
+
+          // 全页倒挂兜底扫描：除弹窗主标题、页标题与存储 KPI 数值外，任何可见文本均不得 >= 15px
+          const oversizedElements: Array<{ tag: string; cls: string; fontSize: number; text: string }> =
+            [];
+          for (const el of Array.from(modal.querySelectorAll("*"))) {
+            if (!isVisible(el)) continue;
+            const hasDirectText = Array.from(el.childNodes).some(
+              (n) => n.nodeType === Node.TEXT_NODE && (n.textContent?.trim().length ?? 0) > 0,
+            );
+            if (!hasDirectText) continue;
+            if (
+              el.classList.contains("aw-settings-title") ||
+              el.classList.contains("aw-settings-h3") ||
+              el.classList.contains("aw-settings-metric-value")
+            ) {
+              continue;
+            }
+            const fontSize = Number.parseFloat(getComputedStyle(el).fontSize);
+            if (fontSize >= 15) {
+              oversizedElements.push({
+                tag: el.tagName.toLowerCase(),
+                cls: el.className,
+                fontSize,
+                text: (el.textContent ?? "").trim().slice(0, 40),
+              });
+            }
+          }
+
+          // 分页专项观测数据
+          let envDeviceIds: number[] = [];
+          let harnessLabels: number[] = [];
+          let shortcutDescs: number[] = [];
+          let shortcutKbds: number[] = [];
+          let diagMetricValues: Array<{ fontSize: number; fontWeight: number }> = [];
+          let representativeBodySize = 12;
+
+          if (currentTab === "environments") {
+            const rows = Array.from(
+              modal.querySelectorAll(
+                '[data-testid^="pending-pairing-row-"] .aw-mono-code, [data-testid^="paired-device-row-"] .aw-mono-code',
+              ),
+            ).filter(isVisible);
+            envDeviceIds = rows.map((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+            if (envDeviceIds[0] !== undefined) {
+              representativeBodySize = envDeviceIds[0];
+            }
+          } else if (currentTab === "harnesses") {
+            const labels = Array.from(
+              modal.querySelectorAll(
+                '[data-testid="harness-config-panel-codex"] label > span, [data-testid="harness-permission-section-codex"] > span',
+              ),
+            ).filter(isVisible);
+            harnessLabels = labels.map((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+            if (harnessLabels[0] !== undefined) {
+              representativeBodySize = harnessLabels[0];
+            }
+          } else if (currentTab === "shortcuts") {
+            shortcutDescs = Array.from(modal.querySelectorAll(".aw-settings-shortcut-desc"))
+              .filter(isVisible)
+              .map((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+            shortcutKbds = Array.from(
+              modal.querySelectorAll('[data-testid="settings-tab-shortcuts"] .aw-kbd'),
+            )
+              .filter(isVisible)
+              .map((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+            if (shortcutDescs[0] !== undefined) {
+              representativeBodySize = shortcutDescs[0];
+            }
+          } else if (currentTab === "diagnostics") {
+            diagMetricValues = Array.from(modal.querySelectorAll(".aw-settings-metric-value"))
+              .filter(isVisible)
+              .map(readStyle);
+          }
+
+          return {
+            modalStyle,
+            titleStyle,
+            h3Style,
+            cardTitles,
+            choiceCardTitles,
+            descs,
+            badges,
+            oversizedElements,
+            envDeviceIds,
+            harnessLabels,
+            shortcutDescs,
+            shortcutKbds,
+            diagMetricValues,
+            representativeBodySize,
+          };
+        }, tab);
+
+        expect(metrics.modalStyle.fontSize, `${tab} 弹窗基础字号`).toBe(13);
+        expect(metrics.titleStyle.fontSize, `${tab} 弹窗主标题字号`).toBe(16);
+        expect(metrics.titleStyle.fontWeight, `${tab} 弹窗主标题字重`).toBe(600);
+        expect(metrics.h3Style.fontSize, `${tab} 页一级标题字号`).toBe(16);
+        expect(metrics.h3Style.fontWeight, `${tab} 页一级标题字重`).toBe(600);
+
+        for (const ct of metrics.cardTitles) {
+          expect(ct.fontSize, `${tab} 卡片标题字号`).toBe(13);
+          expect(ct.fontWeight, `${tab} 卡片标题字重`).toBe(600);
+        }
+        for (const cct of metrics.choiceCardTitles) {
+          expect(cct.fontSize, `${tab} 选择卡标题字号`).toBe(13);
+          expect(cct.fontWeight, `${tab} 选择卡标题字重`).toBe(600);
+        }
+        for (const d of metrics.descs) {
+          expect(d.fontSize, `${tab} 辅助描述字号`).toBe(12);
+        }
+        for (const b of metrics.badges) {
+          expect(b.fontSize, `${tab} 徽章字号`).toBe(11);
+        }
+        expect(metrics.oversizedElements, `${tab} 发现未受控大字号元素`).toEqual([]);
+
+        if (tab === "environments") {
+          expect(metrics.envDeviceIds.length).toBeGreaterThan(0);
+          for (const sz of metrics.envDeviceIds) {
+            expect(sz, "设备 ID 与指纹应为 12px").toBe(12);
+          }
+        }
+        if (tab === "harnesses") {
+          expect(metrics.harnessLabels.length).toBeGreaterThan(0);
+          for (const sz of metrics.harnessLabels) {
+            expect(sz, "Harness 字段标签应为 12px").toBe(12);
+          }
+        }
+        if (tab === "shortcuts") {
+          expect(metrics.shortcutDescs.length).toBeGreaterThan(0);
+          for (const sz of metrics.shortcutDescs) {
+            expect(sz, "快捷键列表正文应为 12px").toBe(12);
+          }
+          expect(metrics.shortcutKbds.length).toBeGreaterThan(0);
+          for (const sz of metrics.shortcutKbds) {
+            expect(sz, "快捷键按键徽章应为 11px").toBe(11);
+          }
+        }
+        if (tab === "diagnostics") {
+          expect(metrics.diagMetricValues).toHaveLength(3);
+          for (const mv of metrics.diagMetricValues) {
+            expect(mv.fontSize, "存储统计 KPI 数值应保留 16px").toBe(16);
+            expect(mv.fontWeight, "存储统计 KPI 数值字重应为 600").toBe(600);
+          }
+        }
+
+        // 严格字号不等式：弹窗主标题 >= 页标题 > 卡片标题 > 正文 >= 描述 > 徽章
+        const sampleCardTitle = metrics.cardTitles[0]?.fontSize ?? 13;
+        const sampleDesc = metrics.descs[0]?.fontSize ?? 12;
+        const sampleBadge = metrics.badges[0]?.fontSize ?? 11;
+        expect(metrics.titleStyle.fontSize).toBeGreaterThanOrEqual(metrics.h3Style.fontSize);
+        expect(metrics.h3Style.fontSize).toBeGreaterThan(sampleCardTitle);
+        expect(sampleCardTitle).toBeGreaterThan(metrics.representativeBodySize);
+        expect(metrics.representativeBodySize).toBeGreaterThanOrEqual(sampleDesc);
+        expect(sampleDesc).toBeGreaterThan(sampleBadge);
+
+        await assertContainerBoundsAndScrollRegions(page, '[data-testid="settings-modal"]');
+      }
+    };
+
+    // 1. 1440×900 宽屏双栏验收
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByTestId("preview-open-settings-btn").click();
+    await expect(page.getByTestId("settings-modal")).toBeVisible();
+    await verifyTypographyHierarchy(false);
+
+    // 2. 390×600 窄屏顶部横滑标签验收
+    await page.setViewportSize({ width: 390, height: 600 });
+    await expect(page.getByTestId("settings-mobile-tabs")).toBeVisible();
+    await verifyTypographyHierarchy(true);
 
     guards.assertZeroErrors();
   });

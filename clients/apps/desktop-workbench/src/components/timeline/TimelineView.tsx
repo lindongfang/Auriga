@@ -25,7 +25,11 @@ import {
   type TimelineDisplayEntry,
 } from "./density.js";
 import { ElicitationCard } from "./ElicitationCard.js";
-import type { BlobRangeLoader } from "./helpers.js";
+import {
+  formatTurnUsageSummary,
+  itemHasInternalRawButton,
+  type BlobRangeLoader,
+} from "./helpers.js";
 import { MessageCard } from "./MessageCard.js";
 import { PlanChecklistCard } from "./PlanChecklistCard.js";
 import { ReadOnlyToolGroup } from "./ReadOnlyToolGroup.js";
@@ -126,6 +130,8 @@ function renderTimelineItem(
           item={item}
           loadBlobRange={props.loadBlobRange}
           defaultExpanded={(props.displayMode ?? "all") === "expanded"}
+          displayMode={props.displayMode}
+          showIcons={showIcons()}
         />
       );
     case "plan_checklist":
@@ -227,6 +233,54 @@ function renderTimelineItem(
           onInspectRaw={props.onInspectRaw}
         />
       );
+    case "turn_usage": {
+      const summaryText = item.turnUsage
+        ? formatTurnUsageSummary(item.turnUsage)
+        : item.text.trim() || "本轮用量";
+      return (
+        <aside
+          class="tl-usage-inline-row"
+          data-testid={`timeline-item-${item.itemKey}`}
+          data-kind={item.kind}
+        >
+          <div class="tl-message-telemetry tl-tabular">
+            <Show when={showIcons()}>
+              <Icon name="activity" size={12} />
+            </Show>
+            <span
+              class="tl-usage-badge"
+              data-testid={`turn-usage-summary-${item.itemKey}`}
+            >
+              {summaryText}
+            </span>
+          </div>
+          <div class="tl-message-actions">
+            <span class="tl-meta-muted tl-tabular">#{item.anchorSeq}</span>
+            <Show when={props.onInspectRaw}>
+              <button
+                type="button"
+                class="tl-action-link tl-raw-icon-btn"
+                data-testid={`inspect-raw-${item.itemKey}`}
+                aria-label="查看原始载荷"
+                title="查看原始载荷"
+                onClick={() => props.onInspectRaw?.(item)}
+              >
+                <Show
+                  when={showIcons()}
+                  fallback={
+                    <span class="tl-raw-glyph" aria-hidden="true">
+                      &lt;/&gt;
+                    </span>
+                  }
+                >
+                  <Icon name="code-2" size={12} />
+                </Show>
+              </button>
+            </Show>
+          </div>
+        </aside>
+      );
+    }
     case "unknown":
     default:
       return (
@@ -239,19 +293,6 @@ function renderTimelineItem(
         />
       );
   }
-}
-
-function itemHasInternalRawButton(item: ProjectedTimelineItem): boolean {
-  return (
-    item.kind === "user_prompt" ||
-    item.kind === "assistant_message" ||
-    item.kind === "unknown" ||
-    (item.kind === "plan_checklist" && item.planChecklist === null) ||
-    (item.kind === "file_diff" && item.fileDiff === null) ||
-    (item.kind === "elicitation_card" && item.elicitationCard === null) ||
-    (item.kind === "approval_card" && item.approvalCard === null) ||
-    (item.kind === "subagent_delegation" && item.delegation === null)
-  );
 }
 
 export function TimelineView(props: TimelineViewProps) {
@@ -326,6 +367,7 @@ export function TimelineView(props: TimelineViewProps) {
   });
 
   const isExpandedMode = () => (props.displayMode ?? "all") === "expanded";
+  const showIcons = () => props.showIcons ?? (props.displayMode !== undefined);
 
   const toggleWorkFold = (foldKey: string) => {
     setExpandedWorkFolds((prev) => ({
@@ -348,6 +390,8 @@ export function TimelineView(props: TimelineViewProps) {
               items={entry.items}
               loadBlobRange={props.loadBlobRange}
               defaultExpanded={isExpandedMode()}
+              displayMode={props.displayMode}
+              showIcons={showIcons()}
             />
           ) : entry.kind === "compact_work_fold" ? (
             <section
@@ -396,16 +440,25 @@ export function TimelineView(props: TimelineViewProps) {
                   props.onInspectRaw && !itemHasInternalRawButton(entry.item)
                 }
               >
-                <div class="tl-item-inspect-row">
-                  <button
-                    type="button"
-                    class="desktop-button tl-btn-compact"
-                    data-testid={`inspect-raw-${entry.item.itemKey}`}
-                    onClick={() => props.onInspectRaw?.(entry.item)}
+                <button
+                  type="button"
+                  class="tl-raw-corner-btn"
+                  data-testid={`inspect-raw-${entry.item.itemKey}`}
+                  aria-label="查看原始载荷"
+                  title="查看原始载荷"
+                  onClick={() => props.onInspectRaw?.(entry.item)}
+                >
+                  <Show
+                    when={showIcons()}
+                    fallback={
+                      <span class="tl-raw-glyph" aria-hidden="true">
+                        &lt;/&gt;
+                      </span>
+                    }
                   >
-                    原始载荷
-                  </button>
-                </div>
+                    <Icon name="code-2" size={11} />
+                  </Show>
+                </button>
               </Show>
             </div>
           )

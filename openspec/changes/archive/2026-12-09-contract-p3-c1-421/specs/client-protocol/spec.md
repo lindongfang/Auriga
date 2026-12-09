@@ -22,9 +22,9 @@
 
 ### Requirement: 声明式按需集成 Harness 配置与目录契约扩展
 
-共享通信协议 MUST 定义开放枚举 `HarnessIntegrationSource`（`builtin_plugin`、`declarative_acp` 与兜底 `Unknown`）、目录项 `HarnessCatalogEntry`，向后兼容扩展 `HarnessConfigListResult.availableCatalog` 与配置项声明式字段（`displayName`、`customArgs`、`source`、`removable`），并新增 `harness_config_remove`（`44` 变体闭合且同步 TS / Schema 零漂移）；控制面 MUST 同步脱敏远程 `customArgs`、对移除指令校验 `LocalAdminToken` 与 `Ephemeral` 幂等，且全部配置结构 MUST 自定义脱敏 `Debug` 隐匿路径、参数、显示名与标识原文。
+共享通信协议 MUST 定义开放枚举 `HarnessIntegrationSource`（`builtin_plugin`、`declarative_acp` 与兜底 `Unknown`）、目录项 `HarnessCatalogEntry`，向后兼容扩展 `HarnessConfigListResult.availableCatalog` 与配置项声明式字段（`displayName`、`customArgs`、`source`、`removable`），并新增 `harness_config_remove`（`45` 变体闭合且同步 TS / Schema 零漂移）；控制面 MUST 同步脱敏远程 `customArgs`、对移除指令校验 `LocalAdminToken` 与 `Ephemeral` 幂等，且全部配置结构 MUST 自定义脱敏 `Debug` 隐匿路径、参数、显示名与标识原文。
 
-#### Scenario: `HarnessCatalogEntry`、声明式配置字段与 `harness_config_remove` 往返、脱敏、旧版兼容及 44 变体跨端零漂移
+#### Scenario: `HarnessCatalogEntry`、声明式配置字段与 `harness_config_remove` 往返、脱敏、旧版兼容及 45 变体跨端零漂移
 
 - **WHEN** 编解码含 `availableCatalog` 与声明式字段（`displayName`、`customArgs`、`source`、`removable`）的 `harness_config_list` / `harness_config_update`、`harness_config_remove` 指令与响应、含未知 `HarnessIntegrationSource` 字符串的样本、缺失新增字段的旧版 `v1` 配置样本以及 `PermissionOptionWire` 样本，检查各配置结构体的 `Debug` 脱敏输出，以四类身份调用控制面 `harness_config_list` 与 `harness_config_remove`，并运行无更新环境变量的 `ts_bindings` 与 `json_schema` 校验及前端类型检查时
-- **THEN** 全部新旧样本与 `PermissionOptionWire` MUST 无损往返，未知 `HarnessIntegrationSource` MUST 安全降级为 `Unknown`，旧版 `v1` 配置样本 MUST 正常解码为默认缺省值；所有路径、启动参数、`displayName` 与移除目标 `harnessId` 在 `Debug` 输出中 MUST 严格脱敏；控制面对 `RemoteClient` 的 `harness_config_list` MUST 清空 `customProgram`/`detectedProgram`/`customArgs`，对 `harness_config_remove` 远程调用 MUST 返回 `Unauthorized` 且对本机管理合法参数返回占位 `CapabilityUnsupported`；`contract.ts` 与 `auriga-protocol.v1.schema.json`（含 `44` 个闭合指令变体）MUST 与 Rust 真源逐字一致且前端正负向类型断言全绿通过
+- **THEN** 全部新旧样本与 `PermissionOptionWire` MUST 无损往返，未知 `HarnessIntegrationSource` MUST 安全降级为 `Unknown`，旧版 `v1` 配置样本 MUST 正常解码为默认缺省值；所有路径、启动参数、`displayName` 与移除目标 `harnessId` 在 `Debug` 输出中 MUST 严格脱敏；控制面对 `RemoteClient` 的 `harness_config_list` MUST 清空 `customProgram`/`detectedProgram`/`customArgs`，对 `harness_config_remove` 远程调用 MUST 返回 `Unauthorized` 且对本机管理合法参数返回占位 `CapabilityUnsupported`；`contract.ts` 与 `auriga-protocol.v1.schema.json`（含 `45` 个闭合指令变体）MUST 与 Rust 真源逐字一致且前端正负向类型断言全绿通过

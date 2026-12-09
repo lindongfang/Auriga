@@ -2969,7 +2969,7 @@ mod runtime_tests {
             .await;
         assert!(matches!(admin_upd, CommandOutcome::Ok { .. }));
 
-        // 5. PROT-042 & PROT-043: harness_reload_env 与 harness_config_remove 仅限 LocalAdminToken、
+        // 5. PROT-043 & PROT-044: harness_reload_env 与 harness_config_remove 仅限 LocalAdminToken、
         //    归类 Ephemeral、空白 harnessId 返回 InvalidRequest、占位阶段返回 CapabilityUnsupported。
         let reload_all_cmd =
             CommandPayload::HarnessReloadEnv(auriga_contract::HarnessReloadEnvParams {
@@ -9762,10 +9762,10 @@ mod b07_workspace_fs_tests {
     use auriga_contract::{
         ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
         DeltaMergeMode, HarnessCapabilities, HarnessRuntimeConfigItem, HelloFrame,
-        HostDirectoryEntryWire, HostListDirectoriesParams, HostListDirectoriesResult,
-        TimelineDelta, TimelineEventStamp, WorkspaceFileChangeKind, WorkspaceFileEntryWire,
-        WorkspaceFilesListParams, WorkspaceFilesListResult, WorkspaceReadFileParams,
-        WorkspaceReadFileResult,
+        HostCreateDirectoryParams, HostCreateDirectoryResult, HostDirectoryEntryWire,
+        HostListDirectoriesParams, HostListDirectoriesResult, TimelineDelta, TimelineEventStamp,
+        WorkspaceFileChangeKind, WorkspaceFileEntryWire, WorkspaceFilesListParams,
+        WorkspaceFilesListResult, WorkspaceReadFileParams, WorkspaceReadFileResult,
     };
 
     use crate::app::{AppConfig, ControlPlaneApp};
@@ -9781,8 +9781,8 @@ mod b07_workspace_fs_tests {
         SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
     };
     use crate::ports::workspace::{
-        HostDirectoriesListRequest, WorkspaceFilesListRequest, WorkspaceFsPort,
-        WorkspaceReadFileRequest,
+        HostCreateDirectoryError, HostDirectoriesListRequest, HostDirectoryCreateRequest,
+        WorkspaceFilesListRequest, WorkspaceFsPort, WorkspaceReadFileRequest,
     };
 
     struct StubRecovery;
@@ -9851,6 +9851,8 @@ mod b07_workspace_fs_tests {
         list_calls: Mutex<Vec<WorkspaceFilesListRequest>>,
         read_calls: Mutex<Vec<WorkspaceReadFileRequest>>,
         listed_dirs: Mutex<Vec<HostDirectoriesListRequest>>,
+        created_dirs: Mutex<Vec<HostDirectoryCreateRequest>>,
+        create_dir_error: Mutex<Option<HostCreateDirectoryError>>,
     }
 
     impl WorkspaceFsPort for RecordingWorkspaceFsPort {
@@ -9923,6 +9925,31 @@ mod b07_workspace_fs_tests {
                 truncated: false,
             })
         }
+
+        fn create_directory(
+            &self,
+            req: &HostDirectoryCreateRequest,
+        ) -> Result<HostCreateDirectoryResult, HostCreateDirectoryError> {
+            self.created_dirs
+                .lock()
+                .map_err(|_| HostCreateDirectoryError::Unavailable)?
+                .push(req.clone());
+            if let Some(err) = self
+                .create_dir_error
+                .lock()
+                .map_err(|_| HostCreateDirectoryError::Unavailable)?
+                .as_ref()
+                .copied()
+            {
+                return Err(err);
+            }
+            let parent = req.parent_path.trim_end_matches('/');
+            Ok(HostCreateDirectoryResult {
+                path: format!("{parent}/{}", req.name),
+                name: req.name.clone(),
+                parent_path: req.parent_path.clone(),
+            })
+        }
     }
 
     #[test]
@@ -9955,6 +9982,15 @@ mod b07_workspace_fs_tests {
         let dir_dbg = format!("{dir_req:?}");
         assert!(!dir_dbg.contains("secret_dir_SENTINEL"));
         assert!(dir_dbg.contains("[REDACTED]"));
+
+        let create_req = HostDirectoryCreateRequest {
+            parent_path: "/home/secret_parent_SENTINEL".to_owned(),
+            name: "secret_child_SENTINEL".to_owned(),
+        };
+        let create_dbg = format!("{create_req:?}");
+        assert!(!create_dbg.contains("secret_parent_SENTINEL"));
+        assert!(!create_dbg.contains("secret_child_SENTINEL"));
+        assert!(create_dbg.contains("[REDACTED]"));
     }
 
     #[tokio::test]
@@ -10348,6 +10384,243 @@ mod b07_workspace_fs_tests {
         assert_eq!(
             recorded, 2,
             "仅 owner 与有效 remote_client 两次请求应抵达端口"
+        );
+        app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn host_create_directory_enforces_session_write_scope_ephemeral_idempotency_and_detailed_errors()
+     {
+        let store = Arc::new(InMemoryControlStore::default());
+        let port = Arc::new(RecordingWorkspaceFsPort::default());
+        let trust = Arc::new(TrustGate::new(
+            0x388,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let app = Arc::new(
+            ControlPlaneApp::new(
+                AppConfig::new("cp-388"),
+                Arc::clone(&trust),
+                Arc::clone(&store) as Arc<dyn ControlStore>,
+                Arc::new(StubRecovery),
+                Arc::new(StubSnapshotSink),
+                Arc::new(StubHarnessPort),
+            )
+            .with_workspace_fs(Arc::clone(&port) as Arc<dyn WorkspaceFsPort>),
+        );
+
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let admin_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalAdminCli),
+                &LocalPeerEvidence::OsPeerCredential(super::owner()),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let admin_tok = owner_grant.admin_token().unwrap_or_else(|| unreachable!());
+        trust
+            .approve_pairing(
+                admin_tok,
+                PairedDevice {
+                    device_id: "dev-client-388".to_owned(),
+                    kind: PairedDeviceKind::Client,
+                    public_key: vec![1, 2, 3],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        trust
+            .approve_pairing(
+                admin_tok,
+                PairedDevice {
+                    device_id: "dev-notifier-388".to_owned(),
+                    kind: PairedDeviceKind::Notifier {
+                        notifier_scope_id: 10,
+                    },
+                    public_key: vec![4, 5, 6],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        let remote_client_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &super::assertion("dev-client-388", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let remote_notifier_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+                &super::assertion("dev-notifier-388", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        let cmd_alpha = CommandPayload::HostCreateDirectory(HostCreateDirectoryParams {
+            parent_path: "/home/tester/projects".to_owned(),
+            name: "alpha-app".to_owned(),
+        });
+        let cmd_beta = CommandPayload::HostCreateDirectory(HostCreateDirectoryParams {
+            parent_path: "/home/tester/projects".to_owned(),
+            name: "beta-app".to_owned(),
+        });
+        assert_eq!(command_durability(&cmd_alpha), CommandDurability::Ephemeral);
+
+        for (tag, grant) in [("owner", &owner_grant), ("remote", &remote_client_grant)] {
+            match app
+                .execute_idempotent_command(grant, &format!("cdir-{tag}-1"), cmd_alpha.clone())
+                .await
+            {
+                CommandOutcome::Ok {
+                    response: CommandResponse::HostCreateDirectory(res),
+                } => {
+                    assert_eq!(res.path, "/home/tester/projects/alpha-app");
+                    assert_eq!(res.name, "alpha-app");
+                    assert_eq!(res.parent_path, "/home/tester/projects");
+                }
+                other => panic!("{tag} host_create_directory 失败：{other:?}"),
+            }
+        }
+
+        // 同键同参命中幂等缓存不重复调用端口；同键异参返回 InvalidRequest。
+        let cached = app
+            .execute_idempotent_command(&owner_grant, "cdir-owner-1", cmd_alpha.clone())
+            .await;
+        assert!(matches!(
+            cached,
+            CommandOutcome::Ok {
+                response: CommandResponse::HostCreateDirectory(_)
+            }
+        ));
+        let conflict = app
+            .execute_idempotent_command(&owner_grant, "cdir-owner-1", cmd_beta)
+            .await;
+        assert!(matches!(
+            conflict,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+
+        for (tag, grant) in [
+            ("admin", &admin_grant),
+            ("notifier", &remote_notifier_grant),
+        ] {
+            let outcome = app
+                .execute_idempotent_command(grant, &format!("cdir-{tag}-denied"), cmd_alpha.clone())
+                .await;
+            assert!(
+                matches!(
+                    outcome,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::Unauthorized,
+                        ..
+                    }
+                ),
+                "{tag} 不应拥有目录创建权限：{outcome:?}"
+            );
+        }
+
+        // 细化错误分类与脱敏中文文案精确透传
+        for (err_kind, expected_cat) in [
+            (
+                HostCreateDirectoryError::InvalidParentPath,
+                ContractErrorCategory::InvalidRequest,
+            ),
+            (
+                HostCreateDirectoryError::InvalidDirectoryName,
+                ContractErrorCategory::InvalidRequest,
+            ),
+            (
+                HostCreateDirectoryError::AlreadyExists,
+                ContractErrorCategory::InvalidRequest,
+            ),
+            (
+                HostCreateDirectoryError::PermissionDenied,
+                ContractErrorCategory::InvalidRequest,
+            ),
+            (
+                HostCreateDirectoryError::CapabilityUnsupported,
+                ContractErrorCategory::CapabilityUnsupported,
+            ),
+            (
+                HostCreateDirectoryError::Unavailable,
+                ContractErrorCategory::InternalUnavailable,
+            ),
+        ] {
+            if let Ok(mut guard) = port.create_dir_error.lock() {
+                *guard = Some(err_kind);
+            }
+            let err_outcome = app
+                .execute_idempotent_command(
+                    &owner_grant,
+                    &format!("cdir-err-{err_kind:?}"),
+                    CommandPayload::HostCreateDirectory(HostCreateDirectoryParams {
+                        parent_path: "/secret_parent_LEAK".to_owned(),
+                        name: "secret_child_LEAK".to_owned(),
+                    }),
+                )
+                .await;
+            match err_outcome {
+                CommandOutcome::Err { category, message } => {
+                    assert_eq!(category, expected_cat);
+                    assert_eq!(message, err_kind.public_message());
+                    assert!(!message.contains("secret_parent_LEAK"));
+                    assert!(!message.contains("secret_child_LEAK"));
+                }
+                other @ CommandOutcome::Ok { .. } => {
+                    panic!("预期错误 {err_kind:?}，实际：{other:?}")
+                }
+            }
+        }
+        if let Ok(mut guard) = port.create_dir_error.lock() {
+            *guard = None;
+        }
+
+        // 默认 NoopWorkspaceFsPort 返回 CapabilityUnsupported
+        let noop_app = ControlPlaneApp::new(
+            AppConfig::new("cp-388-noop"),
+            Arc::clone(&trust),
+            Arc::clone(&store) as Arc<dyn ControlStore>,
+            Arc::new(StubRecovery),
+            Arc::new(StubSnapshotSink),
+            Arc::new(StubHarnessPort),
+        );
+        let noop_outcome = noop_app
+            .execute_idempotent_command(&owner_grant, "cdir-noop", cmd_alpha.clone())
+            .await;
+        assert!(matches!(
+            noop_outcome,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+
+        // 撤销远程设备后立即拒接
+        trust
+            .revoke_device(admin_tok, "dev-client-388")
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let revoked = app
+            .execute_idempotent_command(&remote_client_grant, "cdir-remote-revoked", cmd_alpha)
+            .await;
+        assert!(matches!(
+            revoked,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+
+        let recorded = port.created_dirs.lock().map_or(0, |g| g.len());
+        assert_eq!(
+            recorded, 8,
+            "仅 owner/remote_client（含 6 次细化错误探测）应抵达端口"
         );
         app.shutdown_sessions().await;
     }

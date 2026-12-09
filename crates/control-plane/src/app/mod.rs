@@ -19,7 +19,8 @@ use auriga_contract::{
     ExternalSessionsListParams, ExternalSessionsListResult, HarnessCapabilities,
     HarnessConfigListResult, HarnessConfigRemoveParams, HarnessConfigRemoveResult,
     HarnessConfigUpdateParams, HarnessReloadEnvParams, HarnessReloadEnvResult,
-    HarnessRuntimeConfigItem, HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary,
+    HarnessRuntimeConfigItem, HostBackupCreateParams, HostBackupCreatedResult,
+    HostCreateDirectoryParams, HostCreateDirectoryResult, HostDoctorSummary,
     HostListDirectoriesParams, HostListDirectoriesResult, HostStatusSnapshot, KeyProtectionLevel,
     PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary, PairingRequestDecideParams,
     PairingRequestDecidedResult, PairingRequestsListResult, PushTargetRegisterParams,
@@ -72,8 +73,8 @@ use crate::ports::snapshot::{
     SnapshotWriteSink, StorageMaintenancePort,
 };
 use crate::ports::workspace::{
-    HostDirectoriesListRequest, NoopWorkspaceFsPort, WorkspaceFilesListRequest, WorkspaceFsPort,
-    WorkspaceReadFileRequest,
+    HostCreateDirectoryError, HostDirectoriesListRequest, HostDirectoryCreateRequest,
+    NoopWorkspaceFsPort, WorkspaceFilesListRequest, WorkspaceFsPort, WorkspaceReadFileRequest,
 };
 use crate::ports::worktree::{UnsupportedWorktreePort, WorktreePort};
 
@@ -420,7 +421,8 @@ impl ControlPlaneApp {
             | CommandPayload::ApprovalDecide(_)
             | CommandPayload::ElicitationRespond(_)
             | CommandPayload::BlobLeaseRelease(_)
-            | CommandPayload::HostListDirectories(_) => {
+            | CommandPayload::HostListDirectories(_)
+            | CommandPayload::HostCreateDirectory(_) => {
                 self.dispatch_session_write_command(grant, command).await
             }
             CommandPayload::PushTargetRegister(params) => map_outcome(
@@ -455,6 +457,7 @@ impl ControlPlaneApp {
                 CommandPayload::ElicitationRespond(_) => "当前连接范围无结构化提问回答权限",
                 CommandPayload::BlobLeaseRelease(_) => "当前连接范围无附件租约释放权限",
                 CommandPayload::HostListDirectories(_) => "当前连接范围无宿主机目录浏览权限",
+                CommandPayload::HostCreateDirectory(_) => "当前连接范围无宿主机目录创建权限",
                 _ => "当前连接范围无会话写入权限",
             };
             return unauthorized_outcome(msg);
@@ -528,6 +531,14 @@ impl ControlPlaneApp {
                 CommandResponse::HostListDirectories,
                 "浏览宿主机目录失败",
             ),
+            CommandPayload::HostCreateDirectory(params) => {
+                match self.host_create_directory_detailed(write, params).await {
+                    Ok(res) => CommandOutcome::Ok {
+                        response: CommandResponse::HostCreateDirectory(res),
+                    },
+                    Err(err) => err_outcome(err.category(), err.public_message()),
+                }
+            }
             _ => unreachable!("仅会话写入与审批/租约指令应分发到此路由"),
         }
     }
@@ -1795,6 +1806,26 @@ impl ControlPlaneApp {
         spawn_blocking(move || workspace_fs.list_directories(&req))
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
+
+    /// 受控在宿主机指定已存在父目录下创建单层子目录并返回细分脱敏错误（仅限 [`SessionWriteToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 父目录无效、名称非法、重名已存在、无写权限或端口不可用时返回对应 [`HostCreateDirectoryError`]。
+    pub async fn host_create_directory_detailed(
+        &self,
+        _write: &SessionWriteToken,
+        params: HostCreateDirectoryParams,
+    ) -> Result<HostCreateDirectoryResult, HostCreateDirectoryError> {
+        let req = HostDirectoryCreateRequest {
+            parent_path: params.parent_path,
+            name: params.name,
+        };
+        let workspace_fs = Arc::clone(&self.workspace_fs);
+        spawn_blocking(move || workspace_fs.create_directory(&req))
+            .await
+            .map_err(|_| HostCreateDirectoryError::Unavailable)?
     }
 
     /// 由受控旁路入口为已授权连接暂存临时上行 `Blob`（归属严格取自 [`ConnectionGrant::client_id`]）。

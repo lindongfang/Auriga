@@ -18,26 +18,31 @@ import {
   applyExternalQueryError,
   applyExternalQuerySuccess,
   buildSidebarTreeModel,
+  canBrowseDirectoryExternalSessions,
   clampContextMenuPosition,
   createClosedDirectoryExternalState,
   disambiguateDirectoryNames,
   extractPathBasename,
   filterUnadoptedExternalSessions,
-  formatSidebarFooterSummary,
   mergeExternalSessionPage,
   middleTruncatePath,
+  resolveDirectoryExternalDisabledReason,
+  resolveSidebarFooterAlert,
   shouldRenderSidebarNodeGroup,
   splitPathSegments,
 } from "../../apps/desktop-workbench/src/workbench/sidebar/sidebar-model.js";
+import * as sessionModalsModel from "../../apps/desktop-workbench/src/workbench/modals/session-modals-model.js";
 import {
   buildDefaultForkTitle,
-  collectWorkspacePresetsForNode,
+  collectKnownWorkspacesForNode,
+  filterWritableNewSessionNodes,
   formatForkWorktreePreviewPath,
   resolveCapabilitiesForNodeHarness,
   resolveConfiguredDefaultPermissionModeForNodeHarness,
   resolveForkExecutionMode,
   resolveInitialSessionModel,
   resolveNodeHarnessOptions,
+  resolvePreferredNewSessionNodeId,
   resolveSubmittedSessionModel,
   resolveWorkspacePathOnNodeSwitch,
   suggestForkBranchName,
@@ -290,12 +295,26 @@ describe("F-03 侧栏跨平台路径、同名消歧、三级树分组与防竞�
     expect(matchedSuccess.nextCursor).toBe("ext-page-2");
 
     expect(clampContextMenuPosition(1000, 700, 390, 600)).toEqual({ x: 194, y: 412 });
+
+    // 目录外部会话入口权限矩阵（仅在线且具会话读权限时开放）
+    expect(canBrowseDirectoryExternalSessions(true, "local_owner")).toBe(true);
+    expect(canBrowseDirectoryExternalSessions(true, "remote_client")).toBe(true);
+    expect(canBrowseDirectoryExternalSessions(true, "local_admin")).toBe(false);
+    expect(canBrowseDirectoryExternalSessions(true, "remote_notifier")).toBe(false);
+    expect(canBrowseDirectoryExternalSessions(true, "unknown")).toBe(false);
+    expect(canBrowseDirectoryExternalSessions(false, "local_owner")).toBe(false);
+
+    expect(resolveDirectoryExternalDisabledReason(true, "local_owner")).toBeNull();
+    expect(resolveDirectoryExternalDisabledReason(true, "remote_client")).toBeNull();
+    expect(resolveDirectoryExternalDisabledReason(false, "local_owner")).toContain("离线");
+    expect(resolveDirectoryExternalDisabledReason(true, "remote_notifier")).toContain("读取权限");
+    expect(resolveDirectoryExternalDisabledReason(true, "local_admin")).toContain("读取权限");
   });
 });
 
 describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () => {
-  test("WKBN-030: 工作区预设收集、Fork 双模式判定、规则分支名生成与非法/重名拦截", () => {
-    const presets = collectWorkspacePresetsForNode(
+  test("WKBN-030: 已知工作区路径收集、Fork 双模式判定、规则分支名生成与非法/重名拦截", () => {
+    const knownPaths = collectKnownWorkspacesForNode(
       [
         makeSession({ sessionId: "s1", workspacePath: "~/projects/Auriga" }),
         makeSession({ sessionId: "s2", workspacePath: "~/projects/Auriga" }),
@@ -303,11 +322,12 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
       ],
       ["~/work/ExtraRepo"],
     );
-    expect(presets.map((p) => p.path)).toEqual([
+    expect(knownPaths).toEqual([
       "~/work/ExtraRepo",
       "~/projects/Auriga",
       "~/sandbox/Auriga",
     ]);
+    expect("collectWorkspacePresetsForNode" in sessionModalsModel).toBe(false);
 
     const codexSrc = makeSession({
       sessionId: "s-codex",
@@ -577,7 +597,7 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
     ).toBeNull();
   });
 
-  test("Issue #362: 在线空节点可见性、底栏诚实驱动/在线摘要与切节点工作区路径隔离切换", () => {
+  test("Issue #362 & #398: 在线空节点可见性、底栏按需异常告警与切节点工作区路径隔离切换", () => {
     // 1. shouldRenderSidebarNodeGroup：无搜索且筛选为 all 时在线空节点可见；有搜索或非 all 筛选时隐藏
     expect(shouldRenderSidebarNodeGroup({ connected: true, directories: [] }, "all", "")).toBe(true);
     expect(shouldRenderSidebarNodeGroup({ connected: true, directories: [] }, "running", "")).toBe(
@@ -590,7 +610,7 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
       true,
     );
 
-    // 2. formatSidebarFooterSummary：按节点查驱动表，未知时不借用本机驱动数也不虚报 3 驱动
+    // 2. resolveSidebarFooterAlert：仅在真实异常（0 节点 / 断连 / 可用驱动为 0）时告警，正常态保持留白（null）
     const makeNodeEntry = (
       nodeId: string,
       connected: boolean,
@@ -626,12 +646,14 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
           detectedProgram: null,
           capabilities: makeCaps(false),
         },
+      ],
+      "remote-online": [
         {
-          harnessId: "agy",
-          enabled: false,
+          harnessId: "codex",
+          enabled: true,
           customProgram: null,
           detectedProgram: null,
-          capabilities: makeCaps(false),
+          capabilities: makeCaps(true),
         },
       ],
       "remote-zero-driver": [
@@ -646,80 +668,174 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
     };
 
     const localNode = makeNodeEntry("local-1", true, [makeSession({ sessionId: "s1" })]);
+    const remoteOnlineNode = makeNodeEntry("remote-online", true, []);
     const remoteUnknownNode = makeNodeEntry("remote-unknown", true, [
       makeSession({ sessionId: "rs1" }),
-      makeSession({ sessionId: "rs2", archived: true }),
     ]);
     const remoteZeroDriverNode = makeNodeEntry("remote-zero-driver", true, []);
-    const offlineUnknownNode = makeNodeEntry("remote-off", false, [
+    const offlineNode = makeNodeEntry("remote-off", false, [
       makeSession({ sessionId: "os1" }),
     ]);
 
-    expect(formatSidebarFooterSummary({ node: null, harnessConfigsByNode: configsByNode })).toBe(
-      "0 驱动",
-    );
     expect(
-      formatSidebarFooterSummary({ node: localNode, harnessConfigsByNode: configsByNode }),
-    ).toBe("2 驱动");
-    expect(
-      formatSidebarFooterSummary({
-        node: remoteZeroDriverNode,
+      resolveSidebarFooterAlert({
+        nodeOrder: [],
+        nodesById: {},
         harnessConfigsByNode: configsByNode,
       }),
-    ).toBe("0 驱动");
-    expect(
-      formatSidebarFooterSummary({
-        node: remoteUnknownNode,
-        harnessConfigsByNode: configsByNode,
-        fallbackEnabledDriverCount: 3,
-      }),
-    ).toBe("在线 · 1 会话");
-    expect(
-      formatSidebarFooterSummary({
-        node: offlineUnknownNode,
-        harnessConfigsByNode: configsByNode,
-      }),
-    ).toBe("1 会话");
+    ).toEqual({ severity: "warning", label: "未连接节点" });
 
-    // 3. resolveWorkspacePathOnNodeSwitch：旧节点预设/初始目录自动切至目标节点预设或清空，用户手工新路径保留
-    const localPresets = collectWorkspacePresetsForNode([], ["D:/Workspace/Auriga"]);
-    const remotePresets = collectWorkspacePresetsForNode([], ["/srv/gpu-train"]);
+    // 全部节点在线且均有启用驱动（含配置尚未拉取的远端节点不误报）时返回 null
+    expect(
+      resolveSidebarFooterAlert({
+        nodeOrder: ["local-1", "remote-online", "remote-unknown"],
+        nodesById: {
+          "local-1": localNode,
+          "remote-online": remoteOnlineNode,
+          "remote-unknown": remoteUnknownNode,
+        },
+        harnessConfigsByNode: configsByNode,
+      }),
+    ).toBeNull();
+
+    // 存在断连节点时优先上报断连计数
+    expect(
+      resolveSidebarFooterAlert({
+        nodeOrder: ["local-1", "remote-off", "remote-zero-driver"],
+        nodesById: {
+          "local-1": localNode,
+          "remote-off": offlineNode,
+          "remote-zero-driver": remoteZeroDriverNode,
+        },
+        harnessConfigsByNode: configsByNode,
+      }),
+    ).toEqual({ severity: "error", label: "1 节点断连" });
+
+    // 全部在线但某节点已知启用驱动数为 0 时提示未启用驱动
+    expect(
+      resolveSidebarFooterAlert({
+        nodeOrder: ["local-1", "remote-zero-driver"],
+        nodesById: {
+          "local-1": localNode,
+          "remote-zero-driver": remoteZeroDriverNode,
+        },
+        harnessConfigsByNode: configsByNode,
+      }),
+    ).toEqual({ severity: "warning", label: "未启用驱动" });
+
+    // 未传 harnessConfigsByNode 时仅依据 fallbackEnabledDriverCount === 0 告警
+    expect(
+      resolveSidebarFooterAlert({
+        nodeOrder: ["local-1"],
+        nodesById: { "local-1": localNode },
+        fallbackEnabledDriverCount: 0,
+      }),
+    ).toEqual({ severity: "warning", label: "未启用驱动" });
+    expect(
+      resolveSidebarFooterAlert({
+        nodeOrder: ["local-1"],
+        nodesById: { "local-1": localNode },
+        fallbackEnabledDriverCount: 2,
+      }),
+    ).toBeNull();
+
+    // 3. resolveWorkspacePathOnNodeSwitch：旧节点已知目录/初始目录自动切至目标节点近期路径或清空，用户手工新路径保留
+    const localKnown = collectKnownWorkspacesForNode([], ["D:/Workspace/Auriga"]);
+    const remoteKnown = collectKnownWorkspacesForNode([], ["/srv/gpu-train"]);
     expect(
       resolveWorkspacePathOnNodeSwitch({
         currentPath: "D:\\Workspace\\Auriga\\",
-        previousNodePresets: localPresets,
-        nextNodePresets: [],
+        previousNodeKnownPaths: localKnown,
+        nextNodeKnownPaths: [],
       }),
     ).toBe("");
     expect(
       resolveWorkspacePathOnNodeSwitch({
         currentPath: "D:/Workspace/Auriga",
-        previousNodePresets: localPresets,
-        nextNodePresets: remotePresets,
+        previousNodeKnownPaths: localKnown,
+        nextNodeKnownPaths: remoteKnown,
       }),
     ).toBe("/srv/gpu-train");
     expect(
       resolveWorkspacePathOnNodeSwitch({
         currentPath: "D:/Custom/OnlyInit",
-        previousNodePresets: [],
+        previousNodeKnownPaths: [],
         previousNodeInitialPath: "D:/Custom/OnlyInit",
-        nextNodePresets: [],
+        nextNodeKnownPaths: [],
       }),
     ).toBe("");
     expect(
       resolveWorkspacePathOnNodeSwitch({
         currentPath: "/srv/manual-typed-dir",
-        previousNodePresets: localPresets,
-        nextNodePresets: [],
+        previousNodeKnownPaths: localKnown,
+        nextNodeKnownPaths: [],
       }),
     ).toBe("/srv/manual-typed-dir");
     expect(
       resolveWorkspacePathOnNodeSwitch({
         currentPath: "   ",
-        previousNodePresets: localPresets,
-        nextNodePresets: remotePresets,
+        previousNodeKnownPaths: localKnown,
+        nextNodeKnownPaths: remoteKnown,
       }),
     ).toBe("/srv/gpu-train");
+  });
+
+  test("Issue #395 / #402: 新建会话节点按会话写权限严格过滤，只读哨兵节点与 local_admin 不得入选", () => {
+    const makeNode = (
+      nodeId: string,
+      grantedScope: WorkbenchNodeEntry["grantedScope"],
+      connected: boolean,
+    ): WorkbenchNodeEntry => ({
+      nodeId,
+      label: nodeId,
+      kind: nodeId === "local-1" ? "local" : "remote",
+      url: null,
+      connected,
+      disconnectCategory: null,
+      errorMessage: null,
+      grantedScope,
+      sessions: [],
+      hostStatus: null,
+      storageStats: null,
+      selectedSessionId: null,
+    });
+
+    const nodesById: Record<string, WorkbenchNodeEntry> = {
+      "local-admin": makeNode("local-admin", "local_admin", true),
+      "remote-notify-2": makeNode("remote-notify-2", "remote_notifier", true),
+      "remote-unknown": makeNode("remote-unknown", "unknown", true),
+      "remote-offline": makeNode("remote-offline", "remote_client", false),
+      "remote-gpu-1": makeNode("remote-gpu-1", "remote_client", true),
+      "local-1": makeNode("local-1", "local_owner", true),
+    };
+
+    const filtered = filterWritableNewSessionNodes(
+      [
+        "local-admin",
+        "remote-notify-2",
+        "remote-unknown",
+        "remote-offline",
+        "remote-gpu-1",
+        "local-1",
+      ],
+      nodesById,
+    );
+    expect(filtered.map((n) => n.nodeId)).toEqual([
+      "remote-offline",
+      "remote-gpu-1",
+      "local-1",
+    ]);
+
+    // initialNodeId 指向被过滤的只读节点时自动跳过并选中首个在线可写节点
+    expect(resolvePreferredNewSessionNodeId(filtered, "remote-notify-2")).toBe("remote-gpu-1");
+    // initialNodeId 为可写节点（含离线节点）时精准命中
+    expect(resolvePreferredNewSessionNodeId(filtered, "remote-offline")).toBe("remote-offline");
+    // 全部可写节点均离线时回退首个可写节点
+    expect(resolvePreferredNewSessionNodeId([nodesById["remote-offline"]!], null)).toBe(
+      "remote-offline",
+    );
+    // 无任何可写节点时返回空串
+    expect(resolvePreferredNewSessionNodeId([], "remote-notify-2")).toBe("");
   });
 
   test("WKBN-028: sidebar.css 零硬编码 #hex 色值、零 backdrop-filter 且 sidebar/modals 零原生 <select> 与 innerHTML", () => {
@@ -745,5 +861,12 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
         expect(findViolations(content, FORBIDDEN_HTML_SINKS, file)).toEqual([]);
       }
     }
+
+    const externalSessionsSrc = readFileSync(
+      join(appRoot, "workbench/sidebar/DirectoryExternalSessions.tsx"),
+      "utf8",
+    );
+    expect(externalSessionsSrc).not.toContain("单驱动查询");
+    expect(externalSessionsSrc).not.toContain("dir-load-external-");
   });
 });

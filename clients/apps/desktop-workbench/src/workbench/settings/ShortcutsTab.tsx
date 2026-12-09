@@ -36,7 +36,7 @@ export function ShortcutsTab(props: ShortcutsTabProps) {
         <For each={items()}>
           {(row) => (
             <div class="aw-settings-row">
-              <span>{row.desc}</span>
+              <span class="aw-settings-shortcut-desc">{row.desc}</span>
               <kbd class="aw-kbd">{row.key}</kbd>
             </div>
           )}

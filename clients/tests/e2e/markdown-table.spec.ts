@@ -52,7 +52,7 @@ test.describe("Issue #360: 零 innerHTML 的 GFM Markdown 表格解析与双内�
     const tableWraps = page.getByTestId("md-table-scroll");
     await expect(tableWraps).toHaveCount(2);
 
-    const card = page.locator(".tl-card, .tl-card-user, .tl-card-assistant", {
+    const card = page.locator(".tl-card, .tl-user-bubble, .tl-msg-assistant, .tl-card-assistant", {
       has: tableWraps.first(),
     });
     await expect(card).toBeVisible();
@@ -111,7 +111,7 @@ test.describe("Issue #360: 零 innerHTML 的 GFM Markdown 表格解析与双内�
         document.querySelectorAll('[data-testid="md-table-scroll"]'),
       );
       const wideScroll = scrollContainers[1];
-      const cardEl = wideScroll?.closest(".tl-card, .tl-card-user, .tl-card-assistant");
+      const cardEl = wideScroll?.closest(".tl-card, .tl-user-bubble, .tl-msg-assistant, .tl-card-assistant");
       if (!shell || !canvas || !wideScroll || !cardEl) {
         throw new Error("missing required containers for overflow assertion");
       }

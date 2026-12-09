@@ -10,7 +10,11 @@ import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js"
 import type { PlanChecklistPayload, RemoteDisconnectCategory } from "@auriga/contract-client";
 import { Icon } from "../../components/ui/index.js";
 import { formatDisconnectCategoryLabel } from "../pairing-helpers.js";
-import { computePlanBarSummary, type QueuedPromptDisplayItem } from "./composer-model.js";
+import {
+  computePlanBarSummary,
+  resolvePlanBarHeading,
+  type QueuedPromptDisplayItem,
+} from "./composer-model.js";
 
 export interface ComposerStatusStackProps {
   /** 用于切换会话时自动复位任务进度条折叠态的作用域键。 */
@@ -58,6 +62,9 @@ export function ComposerStatusStack(props: ComposerStatusStackProps) {
   const hasPlanBar = createMemo(
     () => planSummary().total > 0 && !planSummary().shouldHide,
   );
+  const planHeading = createMemo(() =>
+    resolvePlanBarHeading(props.planChecklist?.title),
+  );
 
   return (
     <Show when={hasPlanBar()}>
@@ -77,7 +84,20 @@ export function ComposerStatusStack(props: ComposerStatusStackProps) {
                 size={14}
                 class={planSummary().allCompleted ? "awc-chip-att-icon" : "awc-chip-ref-icon"}
               />
-              <span>{props.planChecklist?.title?.trim() || "任务清单"}</span>
+              <span class="awc-plan-title" data-testid="composer-plan-title">
+                {planHeading().title}
+              </span>
+              <Show when={planHeading().subtitle}>
+                {(sub) => (
+                  <span
+                    class="awc-plan-subtitle"
+                    data-testid="composer-plan-subtitle"
+                    title={sub()}
+                  >
+                    {sub()}
+                  </span>
+                )}
+              </Show>
               <span class="awc-plan-badge" data-testid="composer-plan-count">
                 {planSummary().completed}/{planSummary().total}
               </span>
