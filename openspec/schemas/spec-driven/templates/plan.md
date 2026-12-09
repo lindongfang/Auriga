@@ -36,7 +36,7 @@
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| <!-- 编码前门禁 --> | <!-- 独立 reviewer（复杂变更拆 Tech/Sec 与 Spec/QA 双视角） --> | <!-- 必含 [Lens-Platform] / [Lens-Contract] / [Lens-Security] / [Lens-Frontend] / [Lens-Governance] 及高危核查点 --> | <!-- verify-suite.mjs --change <name> 与 npm run check:spec 通过且达成收敛放行判据 --> | <!-- pending / passed / blocked --> | <!-- R1 / R2 (clean-pass) 收敛轨迹与规划快照依据（反引号文本） --> |
+| <!-- 编码前门禁 --> | <!-- 独立 reviewer（复杂变更拆 Tech/Sec 与 Spec/QA 双视角） --> | <!-- 必含 [Lens-Platform] / [Lens-Contract] / [Lens-Security] / [Lens-Frontend] / [Lens-Governance] / [Lens-Harness] 及高危核查点 --> | <!-- verify-suite.mjs --change <name> 与 npm run check:spec 通过且达成收敛放行判据 --> | <!-- pending / passed / blocked --> | <!-- R1 / R2 (clean-pass) 收敛轨迹与规划快照依据（反引号文本） --> |
 | <!-- 集成交付门禁 --> | <!-- 独立 reviewer（复杂变更拆双视角） --> | <!-- 必含适用 [Lens-*] 标签，聚焦集成 commit diff、验收代码真实性、资源清理与证据 --> | <!-- 全部有效高危问题达成两步收敛闭环 --> | <!-- pending / passed / blocked --> | <!-- 受测集成 commit SHA 与 R1 / R2 收敛结论 --> |
 
 ## Main E2E

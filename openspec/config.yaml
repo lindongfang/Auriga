@@ -2,7 +2,7 @@ schema: spec-driven
 context: |
   # Project Profile & Authority Routing
   仓库：Auriga（CLI 命令：`auri`），工程现状与开发命令以 `README.md` 和 `package.json` 为准，编码 Agent 行为红线以 `AGENTS.md` 为准（`.agents/` 技能资源未经授权不得修改）。
-  权威设计路由：总体架构 `docs/architecture/overview.md`；后端模块 `docs/architecture/modules.md`；前端架构 `docs/architecture/frontend.md`；平台与生命周期 `docs/architecture/platform.md`；客户端协议 `docs/architecture/protocol.md`；安全与威胁模型 `docs/architecture/security.md`；运行与质量基线 `docs/architecture/operations.md`；架构决策 `docs/architecture/decisions.md`；技术选型与依赖 `docs/dependencies.md`；演进路线图 `docs/roadmap.md`；领域术语 `docs/glossary.md`；复盘与审查硬规则 `docs/governance/pitfalls.md`、`docs/governance/hard-rules.md`。
+  权威设计路由：总体架构 `docs/architecture/overview.md`；后端模块 `docs/architecture/modules.md`；Harness 管控原则 `docs/architecture/harness.md`；前端架构 `docs/architecture/frontend.md`；平台与生命周期 `docs/architecture/platform.md`；客户端协议 `docs/architecture/protocol.md`；安全与威胁模型 `docs/architecture/security.md`；运行与质量基线 `docs/architecture/operations.md`；架构决策 `docs/architecture/decisions.md`；技术选型与依赖 `docs/dependencies.md`；演进路线图 `docs/roadmap.md`；领域术语 `docs/glossary.md`；复盘与审查硬规则 `docs/governance/pitfalls.md`、`docs/governance/hard-rules.md`。
   已闭环落地的产品行为以 `openspec/specs/` 各长期规格与活动变更增量规格为唯一权威；`v2` 分支存量证据不得冒充 `main` 新架构已验收证据。
 
   # Workflow Mode & Commands
@@ -20,6 +20,7 @@ rules:
   design:
     - '严禁在 `openspec/changes/<name>/` 根下自创非 Schema 的额外 `.md` 文件（如 `*-contract.md`、`phase1.md`、`review.md`）；跨工作包契约统一写在 `## Decisions` 子章节。'
     - '原地维护当前有效设计，删除已被取代的旧方案段落；涉及本地运行产物路径（如 `testing/runs/`）一律用行内反引号文本，禁止写 Markdown 超链接。'
+    - '凡涉及 Harness 启动参数、配置透传、静态选路、生命周期或下行 RPC 的变更，`design.md` 必须对照 `docs/architecture/harness.md` 附带「出站启动参数与线缆 JSON 对照表」，显式核验 Observed/Override 隔离与零隐式覆写。'
   plan:
     - '带 `x-deferred: true` 的远期冻结变更不得创建 `plan.md`。'
     - '收敛为两道独立门禁（角色细则见 `openspec/role/`，中间子包迭代不插入独立微审）：① 编码前门禁（`verify-suite.mjs` 与 `npm run check:spec` 通过后，独立 `reviewer` 按绑定 `[Lens-*]` 靶点与三级严重度漏斗审阅 6 份产物，达成门禁收敛判据后在 `## Code Review` 表标为 `passed`）；② 集成交付门禁（绑定单一本地分支干净 Git `commit SHA`，由独立 `tester` 与 `reviewer` 并行验收/靶向检视并达成收敛闭环）。'
@@ -31,6 +32,7 @@ rules:
     - '保持 `tester` 独立性：支持子 Agent 时委派不继承 `coder` 对话的独立 `tester` 子会话直接生成；单会话环境可在尚无任何编码对话的纯规划会话内写齐 6 份产物，但进入 `apply` 编码必须切换全新会话（严禁在同一会话兼做 `tests.md` 起草与业务编码）。'
     - '用例 ID 不得与既有长期套件或其他活跃变更冲突（除非显式修订所属能力既有 ID）；`LX` 严格限于工具无法自动验证且必须人工判断的场景，缺环境/凭据/入口一律记 `not-run`，不得转 `LX` 或凭推断代签。'
     - '原始执行日志存入被忽略的 `testing/runs/<change>/`（文档内仅用反引号文本提及），仅将精简结果回填 `plan.md`。'
+    - '凡涉及 Harness 下行交互的变更，`tests.md` 必须覆盖「启动参数纯洁性 + 常规回合零覆写（含 `resume`/`load` 恢复不回环）」真实线缆级断言。'
   tasks:
     - '带 `x-deferred: true` 的远期冻结变更不得创建 `tasks.md`；正文严禁保留示例占位 checkbox。'
     - '实行两阶段勾选规则：① 开发任务（如 `1.x`）完成单测与文档后勾 `- [x]`，随业务与入库验收代码一同提交至受测集成 `commit SHA`；② 集成门禁任务（如 `2.1`）在受测 `commit SHA` 中保持 `- [ ]`（`coder` 在此停手交接，本规则优先于 `.agents/skills/` 默认循环全勾提示），待独立 `tester` 与 `reviewer` 门禁通过后在纯文档收尾 commit 中勾 `- [x]`。'
