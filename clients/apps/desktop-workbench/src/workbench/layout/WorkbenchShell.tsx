@@ -5,7 +5,7 @@
  * - 跨桌面安全区适配的无边框拖拽顶栏（仅保留左栏开关、品牌标识、居中 ⌘K/Ctrl+K 触发器与右栏开关 ⌘J/Ctrl+J）；
  * - 可拖拽调宽（左栏 240..=360px 默认 276px；右栏 240..=640px 默认 288px）与双击复位；
  * - `<1140px` 自动收起右栏、`<768px` 左栏转浮层抽屉与实色半透明遮罩；
- * - 全局 LIFO `Escape` 焦点栈与 `StartupModeDialog` / `CloseGuard` / `RawInspectorDrawer` / `RemoteNotifier` 标准挂接。
+ * - 全局 LIFO `Escape` 焦点栈与 `CloseGuard` / `RawInspectorDrawer` / `RemoteNotifier` 标准挂接。
  */
 
 import {
@@ -30,7 +30,6 @@ import {
   type ThemeScheme,
 } from "../../styles/theme.js";
 import type { CloseGuardSummary } from "../platform-port.js";
-import { StartupModeDialog } from "../StartupModeDialog.js";
 import { EscapeStackProvider } from "./escape-context.js";
 import { createEscapeStack, type EscapeStackController } from "./escape-stack.js";
 import {
@@ -48,14 +47,6 @@ import {
   reconcilePaneVisibilityOnResize,
   resolveInitialPaneVisibility,
 } from "./layout-model.js";
-
-/** 启动引导对话框挂接配置。 */
-export interface ShellStartupModeSlotProps {
-  readonly open: boolean;
-  readonly busy: boolean;
-  readonly errorMessage: string | null;
-  readonly onSelectMode: (mode: "local_host" | "remote_only") => void;
-}
 
 /** 窗口关闭活跃任务守护弹窗挂接配置。 */
 export interface ShellCloseGuardSlotProps {
@@ -102,7 +93,6 @@ export interface WorkbenchShellProps {
   readonly onRightWidthChange?: ((width: number) => void) | undefined;
 
   /** 外围守护组件标准挂接参数。 */
-  readonly startupModeDialog?: ShellStartupModeSlotProps | undefined;
   readonly closeGuard?: ShellCloseGuardSlotProps | undefined;
   readonly rawInspector?: ShellRawInspectorSlotProps | undefined;
 
@@ -306,20 +296,6 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
 
   // 注册外围守护模态层至全局 Escape 栈，防止按键穿透误操作
   createEffect(() => {
-    if (!bodyProps.shellProps.startupModeDialog?.open) {
-      return;
-    }
-    const unregister = stack.push({
-      id: "workbench-shell:startup-mode-dialog",
-      tier: "modal",
-      onEscape: () => {
-        // 首次启动模式引导必须由用户明确二选一，不可用 Escape 跳过
-      },
-    });
-    onCleanup(unregister);
-  });
-
-  createEffect(() => {
     const guard = bodyProps.shellProps.closeGuard;
     if (!guard || guard.summary === null) {
       return;
@@ -417,14 +393,30 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
         return;
       }
 
-      // 阻断性外围守护弹窗（首次启动引导 / 关窗守卫）打开时屏蔽底层快捷键面板与栏切换
+      // 阻断性外围守护弹窗（关窗守卫）打开时屏蔽底层快捷键面板与栏切换
       const isBlockingGuardOpen =
-        Boolean(bodyProps.shellProps.startupModeDialog?.open) ||
-        (bodyProps.shellProps.closeGuard !== undefined &&
-          bodyProps.shellProps.closeGuard.summary !== null);
+        bodyProps.shellProps.closeGuard !== undefined &&
+        bodyProps.shellProps.closeGuard.summary !== null;
       if (isBlockingGuardOpen) {
         return;
       }
+
+      const triggerOpenCommandPalette = () => {
+        if (!bodyProps.shellProps.onOpenCommandPalette) {
+          return;
+        }
+        // 打开全局命令中心前互斥关闭全部底层浮动菜单（如 @ 文件引用浮层），保障 Escape LIFO 退栈顺序
+        stack.dismissTier("floating_menu");
+        bodyProps.shellProps.onOpenCommandPalette();
+      };
+
+      const triggerToggleSettings = () => {
+        if (!bodyProps.shellProps.onToggleSettings) {
+          return;
+        }
+        stack.dismissTier("floating_menu");
+        bodyProps.shellProps.onToggleSettings();
+      };
 
       const lower = event.key.toLowerCase();
       if (
@@ -433,12 +425,12 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
         bodyProps.shellProps.onToggleSettings
       ) {
         event.preventDefault();
-        bodyProps.shellProps.onToggleSettings();
+        triggerToggleSettings();
         return;
       }
       if (lower === "k" && !isRestricted() && bodyProps.shellProps.onOpenCommandPalette) {
         event.preventDefault();
-        bodyProps.shellProps.onOpenCommandPalette();
+        triggerOpenCommandPalette();
         return;
       }
       if (lower === "b" && !isRestricted()) {
@@ -572,7 +564,10 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
               class="aw-cmd-trigger"
               title="打开全局命令与搜索面板"
               data-testid="aw-open-cmd-btn"
-              onClick={() => bodyProps.shellProps.onOpenCommandPalette?.()}
+              onClick={() => {
+                stack.dismissTier("floating_menu");
+                bodyProps.shellProps.onOpenCommandPalette?.();
+              }}
             >
               <span class="aw-cmd-trigger-text">
                 <Icon name="search" size={14} />
@@ -714,18 +709,6 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
           class="aw-modal-layer"
           testId="aw-modal-layer"
         />
-      </Show>
-
-      {/* 标准外围守护挂接：首次启动引导 */}
-      <Show when={bodyProps.shellProps.startupModeDialog}>
-        {(dialog) => (
-          <StartupModeDialog
-            open={dialog().open}
-            busy={dialog().busy}
-            errorMessage={dialog().errorMessage}
-            onSelectMode={dialog().onSelectMode}
-          />
-        )}
       </Show>
 
       {/* 标准外围守护挂接：活跃回合关窗守卫 */}

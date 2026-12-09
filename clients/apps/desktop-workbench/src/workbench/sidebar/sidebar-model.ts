@@ -284,7 +284,7 @@ export interface BuildSidebarTreeInput {
   readonly timelinesByKey: Readonly<Record<string, SessionTimelineState>>;
   readonly statusFilter: SidebarStatusFilter;
   readonly nodeScope: SidebarNodeScope;
-  readonly searchQuery: string;
+  readonly searchQuery?: string | undefined;
   readonly collapsedNodes: Readonly<Record<string, boolean>>;
   readonly collapsedDirs: Readonly<Record<string, boolean>>;
   readonly pinnedDirs: Readonly<Record<string, boolean>>;
@@ -295,7 +295,7 @@ export interface BuildSidebarTreeInput {
 /** 统一构造三级导航树视图模型（保证计数、节点内消歧、目录置顶、状态排序与超 3 条折叠一致）。 */
 export function buildSidebarTreeModel(input: BuildSidebarTreeInput): SidebarTreeModel {
   const maxPerDir = input.maxSessionsPerDir ?? DEFAULT_MAX_SESSIONS_PER_DIR;
-  const trimmedQuery = input.searchQuery.trim().toLowerCase();
+  const trimmedQuery = (input.searchQuery ?? "").trim().toLowerCase();
 
   const scopedNodes: WorkbenchNodeEntry[] = [];
   for (const nid of input.nodeOrder) {
@@ -468,7 +468,7 @@ export function buildSidebarTreeModel(input: BuildSidebarTreeInput): SidebarTree
 export function shouldRenderSidebarNodeGroup(
   nodeGroup: Pick<SidebarNodeGroupView, "connected" | "directories">,
   statusFilter: SidebarStatusFilter,
-  searchQuery: string,
+  searchQuery = "",
 ): boolean {
   if (nodeGroup.directories.length > 0 || !nodeGroup.connected) {
     return true;
@@ -476,40 +476,70 @@ export function shouldRenderSidebarNodeGroup(
   return statusFilter === "all" && searchQuery.trim().length === 0;
 }
 
-export interface FormatSidebarFooterSummaryInput {
-  readonly node: WorkbenchNodeEntry | null;
+export type SidebarFooterAlertSeverity = "error" | "warning";
+
+export interface SidebarFooterAlert {
+  readonly severity: SidebarFooterAlertSeverity;
+  readonly label: string;
+}
+
+export interface ResolveSidebarFooterAlertInput {
+  readonly nodeOrder: readonly string[];
+  readonly nodesById: Readonly<Record<string, WorkbenchNodeEntry>>;
   readonly harnessConfigsByNode?:
     | Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>>
     | undefined;
   readonly fallbackEnabledDriverCount?: number | undefined;
 }
 
-/** 按当前底栏目标节点独立计算驱动/在线摘要，严禁跨节点套用本机驱动数或虚报 3 驱动。 */
-export function formatSidebarFooterSummary(
-  input: FormatSidebarFooterSummaryInput,
-): string {
-  const { node, harnessConfigsByNode, fallbackEnabledDriverCount } = input;
-  if (!node) {
-    return "0 驱动";
-  }
-  if (
-    harnessConfigsByNode &&
-    Object.prototype.hasOwnProperty.call(harnessConfigsByNode, node.nodeId)
-  ) {
-    const nodeConfigs = harnessConfigsByNode[node.nodeId];
-    if (nodeConfigs) {
-      const enabledCount = nodeConfigs.filter((item) => item.enabled).length;
-      return `${enabledCount} 驱动`;
+/**
+ * 仅在存在真实异常时返回左栏底栏告警（未连接节点 / 节点断连 / 可用驱动数为 0），
+ * 正常在线且有启用驱动时返回 `null`；若某节点驱动配置尚未拉取则不误报为 0 驱动。
+ */
+export function resolveSidebarFooterAlert(
+  input: ResolveSidebarFooterAlertInput,
+): SidebarFooterAlert | null {
+  const nodes: WorkbenchNodeEntry[] = [];
+  for (const nid of input.nodeOrder) {
+    const entry = input.nodesById[nid];
+    if (entry) {
+      nodes.push(entry);
     }
   }
-  if (!harnessConfigsByNode && fallbackEnabledDriverCount !== undefined) {
-    return `${fallbackEnabledDriverCount} 驱动`;
+
+  if (nodes.length === 0) {
+    return { severity: "warning", label: "未连接节点" };
   }
-  const activeSessionCount = node.sessions.filter((s) => !s.archived).length;
-  if (!node.connected) {
-    return `${activeSessionCount} 会话`;
+
+  const offlineCount = nodes.filter((node) => !node.connected).length;
+  if (offlineCount > 0) {
+    return { severity: "error", label: `${offlineCount} 节点断连` };
   }
-  return `在线 · ${activeSessionCount} 会话`;
+
+  if (input.harnessConfigsByNode) {
+    for (const node of nodes) {
+      if (
+        !Object.prototype.hasOwnProperty.call(
+          input.harnessConfigsByNode,
+          node.nodeId,
+        )
+      ) {
+        continue;
+      }
+      const configs = input.harnessConfigsByNode[node.nodeId];
+      if (!configs) {
+        continue;
+      }
+      const enabledCount = configs.filter((item) => item.enabled).length;
+      if (enabledCount === 0) {
+        return { severity: "warning", label: "未启用驱动" };
+      }
+    }
+  } else if (input.fallbackEnabledDriverCount === 0) {
+    return { severity: "warning", label: "未启用驱动" };
+  }
+
+  return null;
 }
 
 /** 单个目录下单驱动外部会话浏览器状态。 */

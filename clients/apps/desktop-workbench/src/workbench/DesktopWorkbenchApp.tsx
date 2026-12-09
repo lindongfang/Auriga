@@ -7,7 +7,7 @@
  * - 单向分层：`styles -> components -> workbench`；
  * - 全量受控渲染（零 `innerHTML`、零原生 `<select>`、零大面积 `backdrop-filter: blur()`）；
  * - 路径级 `createStore` 响应式更新，确保高频流式输出下输入框焦点零丢失；
- * - 100% 贯通 `StartupModeDialog`、`CloseGuard`、断连显式重连、`RawInspectorDrawer` 与 `RemoteNotifier` 受限分流。
+ * - 100% 贯通 `CloseGuard`、断连显式重连、`RawInspectorDrawer` 与 `RemoteNotifier` 受限分流。
  */
 
 import {
@@ -46,6 +46,7 @@ import {
   type SessionTransportPort,
   type StorageCompactColdResult,
   type TimelineGenerationToken,
+  type WelcomeFrame,
   type WorkspaceFileChangeKind,
   type WorkspaceFileEntryWire,
 } from "@auriga/contract-client";
@@ -135,7 +136,6 @@ import {
 } from "./settings/index.js";
 import { WorkbenchSidebar } from "./sidebar/index.js";
 import {
-  bootstrapStateToWelcome,
   createTauriFrameTransport,
   createTauriRemoteNodeChannel,
 } from "./tauri-transport.js";
@@ -184,8 +184,6 @@ export function DesktopWorkbenchApp() {
   const [inspectedItem, setInspectedItem] = createSignal<ProjectedTimelineItem | null>(null);
   const [closeGuardSummary, setCloseGuardSummary] = createSignal<CloseGuardSummary | null>(null);
   const [confirmingClose, setConfirmingClose] = createSignal(false);
-  const [startupBusy, setStartupBusy] = createSignal(false);
-  const [startupErr, setStartupErr] = createSignal<string | null>(null);
   const [reconnecting, setReconnecting] = createSignal(false);
   const [loadingOlder, setLoadingOlder] = createSignal(false);
   const [probingNodeIds, setProbingNodeIds] = createSignal<ReadonlySet<string>>(new Set());
@@ -391,7 +389,6 @@ export function DesktopWorkbenchApp() {
 
   const settingsScope = createMemo<AccessScope>(() =>
     resolveEffectiveSettingsScope({
-      startupMode: store.state.startupMode,
       activeNodeScope: store.state.grantedScope,
       localHostScope: localHostEntry()?.grantedScope ?? null,
     }),
@@ -399,9 +396,7 @@ export function DesktopWorkbenchApp() {
 
   const canRead = createMemo(() => canReadSessions(store.state.grantedScope));
   const canWrite = createMemo(() => canWriteSessions(store.state.grantedScope));
-  const canManage = createMemo(
-    () => store.state.startupMode !== "remote_only" && canManageHost(settingsScope()),
-  );
+  const canManage = createMemo(() => canManageHost(settingsScope()));
   const settingsCaps = createMemo(() => resolveSettingsCapabilities(settingsScope()));
 
   const hasWritableOnlineNode = createMemo(() =>
@@ -540,8 +535,7 @@ export function DesktopWorkbenchApp() {
     () =>
       canRead() &&
       store.state.externalPreviewThread === null &&
-      selectedSummary() !== null &&
-      (store.state.startupMode !== "remote_only" || Boolean(store.state.activeNodeId)),
+      selectedSummary() !== null,
   );
 
   const activeComposerScopeKey = createMemo(() => {
@@ -892,16 +886,13 @@ export function DesktopWorkbenchApp() {
       scopeStr === "remote_notifier"
         ? scopeStr
         : "unknown";
-    const welcome = bootstrapStateToWelcome({
-      connected: true,
-      backing: "remote_only",
+    const welcome: WelcomeFrame = {
       nodeId: snap.nodeId,
-      grantedScope: remoteScope,
-      platform: untrack(() => platform()),
       protocolVersion: 1,
       productVersion: "0.1.0",
-      acceptedFeatures: snap.acceptedFeatures,
-    });
+      grantedScope: remoteScope,
+      acceptedFeatures: [...snap.acceptedFeatures],
+    };
     const channel = createTauriRemoteNodeChannel(bridge, snap.nodeId, welcome);
     const rTransport = new FrameSessionTransport(channel);
     const runtimeEntry: RemoteRuntimeHandle = {
@@ -1065,9 +1056,7 @@ export function DesktopWorkbenchApp() {
     if (boot.platform) {
       setPlatform(boot.platform);
     }
-    const mode = boot.mode ?? "local_host";
     store.setStartupMeta({
-      startupMode: mode,
       desktopDeviceId: boot.desktopDeviceId,
       desktopKeyProtectionLevel: boot.desktopKeyProtectionLevel,
       desktopKeyError: boot.desktopKeyError,
@@ -1076,29 +1065,16 @@ export function DesktopWorkbenchApp() {
       store.setStatusBanner(`桌面设备密钥提示：${boot.desktopKeyError}`);
     }
 
-    if (mode === "pending_mode_choice") {
-      return;
-    }
-
     const remoteList = boot.remoteNodes ?? [];
     for (const remoteSnap of remoteList) {
       await syncRemoteNodeConnection(remoteSnap);
     }
 
-    if (mode === "local_host") {
-      const activeLocal = buildTransportFromRuntime();
-      await connectAndBootstrap(activeLocal);
-    } else if (remoteList.length > 0 && !store.state.activeNodeId) {
-      const firstReady = remoteList.find((r) => r.status === "connected") ?? remoteList[0];
-      if (firstReady) {
-        store.switchActiveNode(firstReady.nodeId);
-        setActiveStorageNodeId(firstReady.nodeId);
-      }
-    }
+    const activeLocal = buildTransportFromRuntime();
+    await connectAndBootstrap(activeLocal);
   };
 
   const triggerThrottledRemoteProbe = () => {
-    if (store.state.startupMode === "pending_mode_choice") return;
     const now = Date.now();
     if (now - lastProbeTriggerMs < 1000) return;
     lastProbeTriggerMs = now;
@@ -1180,40 +1156,8 @@ export function DesktopWorkbenchApp() {
   });
 
   // -------------------------------------------------------------------------
-  // 生命周期：启动模式 / 关窗确认 / 重连本机 & 远程节点
+  // 生命周期：关窗确认 / 重连本机 & 远程节点
   // -------------------------------------------------------------------------
-  const handleSelectStartupMode = async (mode: "local_host" | "remote_only") => {
-    if (startupBusy()) return;
-    setStartupBusy(true);
-    setStartupErr(null);
-    try {
-      const boot = await bridge.selectStartupMode(mode);
-      await applyBootstrapResult(boot);
-    } catch (err) {
-      setStartupErr(err instanceof Error ? err.message : String(err));
-    } finally {
-      setStartupBusy(false);
-    }
-  };
-
-  const handleEnableLocalHost = async () => {
-    if (startupBusy()) return;
-    setStartupBusy(true);
-    setEnvBusy(true);
-    store.setStatusBanner(null);
-    try {
-      const boot = await bridge.enableLocalHost();
-      await applyBootstrapResult(boot);
-    } catch (err) {
-      store.setStatusBanner(
-        `开启本机宿主失败：${err instanceof Error ? err.message : String(err)}`,
-      );
-    } finally {
-      setStartupBusy(false);
-      setEnvBusy(false);
-    }
-  };
-
   const handleReconnectHost = async () => {
     if (reconnecting()) return;
     setReconnecting(true);
@@ -1460,6 +1404,14 @@ export function DesktopWorkbenchApp() {
       throw new Error("当前节点未在线或传输通道尚未就绪");
     }
     return t.sendCommand(nextRequestId(), "host_list_directories", { path });
+  };
+
+  const handleCreateDirectory = async (nodeId: string, parentPath: string, name: string) => {
+    const t = getTransportForNode(nodeId);
+    if (!t) {
+      throw new Error("当前节点未在线或传输通道尚未就绪");
+    }
+    return t.sendCommand(nextRequestId(), "host_create_directory", { parentPath, name });
   };
 
   const openNewSessionModal = (initialNodeId: string | null, initialDir: string | null) => {
@@ -1786,6 +1738,16 @@ export function DesktopWorkbenchApp() {
     const sid = store.state.selectedSessionId;
     const scopeKey = activeComposerScopeKey();
     if (!t || !sid || !canWrite()) return;
+    const summary = selectedSummary();
+    const hasPendingGates =
+      (summary?.pendingApprovals ?? 0) > 0 ||
+      (pendingGates()?.pendingElicitations.length ?? 0) > 0;
+    if (hasPendingGates && summary?.isRunning !== true) {
+      store.setStatusBanner(
+        "当前存在待确认提问或待审批门禁，请先处理待决事项或取消本轮后再发送。",
+      );
+      return;
+    }
     store.consumeComposerDraft(scopeKey);
     try {
       await t.sendCommand(nextRequestId(), "session_prompt", {
@@ -1804,6 +1766,11 @@ export function DesktopWorkbenchApp() {
     const sid = store.state.selectedSessionId;
     const scopeKey = activeComposerScopeKey();
     if (!t || !sid || !canWrite()) return;
+    const summary = selectedSummary();
+    if (summary?.isRunning !== true) {
+      store.setStatusBanner("当前会话未处于运行回合中，无法执行实时转向纠偏。");
+      return;
+    }
     store.consumeComposerDraft(scopeKey);
     try {
       await t.sendCommand(nextRequestId(), "session_steer", {
@@ -1991,6 +1958,7 @@ export function DesktopWorkbenchApp() {
   // 设置中心与 ⌘K 命令中心回调（F-07）
   // -------------------------------------------------------------------------
   const openSettingsAt = (tab: SettingsTabId, harnessFocus?: string | null) => {
+    escapeStack.dismissTier("floating_menu");
     setFocusHarnessId(harnessFocus ?? null);
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -2282,9 +2250,6 @@ export function DesktopWorkbenchApp() {
     if (store.state.grantedScope === "remote_notifier") {
       return null;
     }
-    if (store.state.startupMode === "remote_only" && !store.state.activeNodeId) {
-      return null;
-    }
     if (!canRead() && store.state.externalPreviewThread === null) {
       return null;
     }
@@ -2302,7 +2267,6 @@ export function DesktopWorkbenchApp() {
     const localEntry = localHostEntry();
     const activeEntry = activeNodeEntry();
     return resolveTopDisconnectBannerState({
-      startupMode: store.state.startupMode,
       localNodeId: store.state.localNodeId,
       localConnected: localEntry?.connected ?? true,
       localDisconnectReason: localEntry?.disconnectReason ?? null,
@@ -2357,13 +2321,7 @@ export function DesktopWorkbenchApp() {
         </div>
       </Show>
 
-      <Show
-        when={
-          store.state.startupMode !== "pending_mode_choice" &&
-          store.state.activeNodeId &&
-          !canWrite()
-        }
-      >
+      <Show when={store.state.activeNodeId && !canWrite()}>
         <div class="aw-settings-card-sub" data-testid="readonly-scope-notice">
           <span>
             当前授权范围（{store.state.grantedScope}）已禁用会话写入与审批交互
@@ -2397,42 +2355,7 @@ export function DesktopWorkbenchApp() {
 
   const renderMainContent = () => (
     <Show
-      when={store.state.startupMode !== "remote_only" || Boolean(store.state.activeNodeId)}
-      fallback={
-        <div class="aw-restricted-view" data-testid="remote-only-empty-view">
-          <div class="aw-restricted-card">
-            <div class="aw-restricted-header">
-              <Icon name="server" size={16} />
-              <span>纯远程客户端工作模式</span>
-            </div>
-            <p class="aw-restricted-desc">
-              当前未创建或启动任何本机数据库（control.db / transcript.db）、本机文件锁或后台守护进程。请添加远程宿主或按需开启本机宿主。
-            </p>
-            <div class="aw-settings-actions">
-              <button
-                type="button"
-                class="aw-settings-btn aw-settings-btn-primary"
-                data-testid="empty-open-pairing-btn"
-                onClick={() => openSettingsAt("environments")}
-              >
-                配对并接入第一台远程节点
-              </button>
-              <button
-                type="button"
-                class="aw-settings-btn"
-                data-testid="enable-local-host-btn"
-                disabled={startupBusy()}
-                onClick={() => void handleEnableLocalHost()}
-              >
-                {startupBusy() ? "启动本机中…" : "开启本机宿主"}
-              </button>
-            </div>
-          </div>
-        </div>
-      }
-    >
-      <Show
-        when={canRead() || store.state.externalPreviewThread !== null}
+      when={canRead() || store.state.externalPreviewThread !== null}
         fallback={
           <div class="aw-restricted-view" data-testid="local-admin-landing-view">
             <div class="aw-restricted-card">
@@ -2684,7 +2607,6 @@ export function DesktopWorkbenchApp() {
           </Show>
         </div>
       </Show>
-    </Show>
   );
 
   const canForkActiveSession = createMemo(() =>
@@ -2758,6 +2680,7 @@ export function DesktopWorkbenchApp() {
       onRightOpenChange={setRightPanelOpen}
       onOpenCommandPalette={() => {
         if (settingsScope() !== "remote_notifier") {
+          escapeStack.dismissTier("floating_menu");
           setCommandOpen(true);
           // 按需补拉全部已归档会话，使全局命令中心可跨筛选直接检索并跳转归档历史
           if (!store.state.includeArchived) {
@@ -2781,12 +2704,6 @@ export function DesktopWorkbenchApp() {
         openSettingsAt(targetTab);
       }}
       topBanner={renderTopBanners()}
-      startupModeDialog={{
-        open: store.state.startupMode === "pending_mode_choice",
-        busy: startupBusy(),
-        errorMessage: startupErr(),
-        onSelectMode: (mode) => void handleSelectStartupMode(mode),
-      }}
       closeGuard={{
         summary: closeGuardSummary(),
         busy: confirmingClose(),
@@ -2927,6 +2844,7 @@ export function DesktopWorkbenchApp() {
               openSettingsAt("environments");
             }}
             onListDirectories={handleListDirectories}
+            onCreateDirectory={handleCreateDirectory}
             onRefreshNodeHarnessConfigs={refreshNodeHarnessConfigs}
             onOpenHarnessSettings={
               canManage()
@@ -3056,7 +2974,6 @@ export function DesktopWorkbenchApp() {
             onClose={() => setSettingsOpen(false)}
             grantedScope={settingsScope()}
             platform={platform()}
-            startupMode={store.state.startupMode}
             nodes={settingsEnvironmentNodes()}
             envBusy={envBusy()}
             pairingBusy={pairingBusy()}
@@ -3089,7 +3006,6 @@ export function DesktopWorkbenchApp() {
             backupBusy={backupBusy()}
             backupResult={backupResult()}
             backupError={backupError()}
-            onEnableLocalHost={handleEnableLocalHost}
             onReconnectLocalHost={handleReconnectHost}
             onShutdownLocalHost={handleShutdownLocalHost}
             onRemoveRemoteNode={handleRemoveRemoteNode}

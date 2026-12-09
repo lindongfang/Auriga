@@ -641,6 +641,23 @@
           "type": "object"
         },
         {
+          "description": "在指定已存在宿主机父目录下创建单层子目录（非递归原子创建、需会话写权限）。",
+          "properties": {
+            "action": {
+              "const": "host_create_directory",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/HostCreateDirectoryParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
           "description": "只读分页查询展示快照库的主/子会话历史时间线（零进程拉起）。",
           "properties": {
             "action": {
@@ -1351,6 +1368,23 @@
             },
             "data": {
               "$ref": "#/$defs/HostListDirectoriesResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`host_create_directory` 受控宿主机单层目录创建响应。",
+          "properties": {
+            "action": {
+              "const": "host_create_directory",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HostCreateDirectoryResult"
             }
           },
           "required": [
@@ -3033,6 +3067,47 @@
         "controlSchemaVersion",
         "controlDbSha256",
         "byteLen"
+      ],
+      "type": "object"
+    },
+    "HostCreateDirectoryParams": {
+      "description": "`host_create_directory` 受控单层目录创建参数（自定义 `Debug` 隐匿 `parent_path` 与 `name`）。",
+      "properties": {
+        "name": {
+          "description": "待创建的单层子目录名称（禁止包含路径分隔符或穿越段）。",
+          "type": "string"
+        },
+        "parentPath": {
+          "description": "目标已存在宿主机父目录绝对路径或 `~` 前缀路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "parentPath",
+        "name"
+      ],
+      "type": "object"
+    },
+    "HostCreateDirectoryResult": {
+      "description": "`host_create_directory` 受控单层目录创建响应载荷（自定义 `Debug` 隐匿路径与名称原文）。",
+      "properties": {
+        "name": {
+          "description": "新建子目录名称。",
+          "type": "string"
+        },
+        "parentPath": {
+          "description": "父目录规范绝对路径。",
+          "type": "string"
+        },
+        "path": {
+          "description": "新建子目录的规范绝对路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "name",
+        "parentPath"
       ],
       "type": "object"
     },

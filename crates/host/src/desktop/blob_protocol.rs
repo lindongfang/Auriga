@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 pub use crate::blob_read::MAX_BLOB_RESPONSE_BYTES;
 use crate::blob_read::{BlobReadOutcome, read_blob_range_from_dir};
-use crate::desktop::attached_pipe::OptionalLocalClientSlot;
+use crate::desktop::attached_pipe::DesktopClientSlot;
 use crate::desktop::remote_pool::RemoteNodePool;
 /// 当前平台 Tauri 主窗口精确 `Origin`。
 pub const MAIN_ORIGIN: &str = if cfg!(windows) {
@@ -219,7 +219,7 @@ const fn from_hex_digit(b: u8) -> Option<u8> {
 /// 本地磁盘读取遇到非 `NotFound` I/O 异常时返回 [`io::Error`]。
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_multinode_blob_request(
-    local_slot: &OptionalLocalClientSlot,
+    local_slot: Option<&DesktopClientSlot>,
     remote_pool: &Arc<RemoteNodePool>,
     main_window: bool,
     main_origin: &str,
@@ -272,7 +272,7 @@ pub async fn handle_multinode_blob_request(
 
     match target {
         BlobRouteTarget::LegacyLocal { blob_id } => {
-            let Some(blobs_dir) = local_slot.current_blobs_dir() else {
+            let Some(slot) = local_slot else {
                 return Ok(BlobProtocolResponse {
                     status: 404,
                     headers: cors_headers,
@@ -280,7 +280,7 @@ pub async fn handle_multinode_blob_request(
                 });
             };
             handle_blob_request(
-                &blobs_dir,
+                slot.blobs_dir(),
                 main_window,
                 main_origin,
                 method,
@@ -290,11 +290,11 @@ pub async fn handle_multinode_blob_request(
             )
         }
         BlobRouteTarget::ByNode { node_id, blob_id } => {
-            if local_slot.current_local_node_id().as_deref() == Some(node_id.as_str())
-                && let Some(blobs_dir) = local_slot.current_blobs_dir()
+            if let Some(slot) = local_slot
+                && slot.current_local_node_id() == node_id
             {
                 return handle_blob_request(
-                    &blobs_dir,
+                    slot.blobs_dir(),
                     main_window,
                     main_origin,
                     method,

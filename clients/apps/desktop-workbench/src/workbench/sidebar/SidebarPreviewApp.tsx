@@ -757,6 +757,12 @@ export function SidebarPreviewApp() {
             onListDirectories={(_nodeId, path) =>
               mock.transport.sendCommand(nextReqId(), "host_list_directories", { path })
             }
+            onCreateDirectory={(_nodeId, parentPath, name) =>
+              mock.transport.sendCommand(nextReqId(), "host_create_directory", {
+                parentPath,
+                name,
+              })
+            }
             onSubmit={(params) => {
               void handleNewSessionSubmit(params);
             }}

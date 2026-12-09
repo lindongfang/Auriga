@@ -22,7 +22,6 @@ import type { DesktopPlatformTag } from "../styles/theme.js";
 /** 临时上行附件单文件硬上限（16 MiB，与 `auriga-transcript` 对齐）。 */
 export const MAX_EPHEMERAL_BLOB_BYTES = 16 * 1024 * 1024;
 
-export type DesktopStartupMode = "pending_mode_choice" | "remote_only" | "local_host";
 export type RemoteNodeConnectionStatus = "disconnected" | "connecting" | "connected";
 
 export interface LocalHostBootstrapSummary {
@@ -90,16 +89,13 @@ export interface DesktopBootstrapState {
   readonly backing:
     | "attached_owner_pipe"
     | "in_process_host"
-    | "standalone_preview"
-    | "remote_only"
-    | "pending_mode_choice";
+    | "standalone_preview";
   readonly nodeId: string;
   readonly grantedScope: AccessScope | string;
   readonly platform: DesktopPlatformTag;
   readonly protocolVersion: number;
   readonly productVersion: string;
   readonly acceptedFeatures: readonly string[];
-  readonly mode?: DesktopStartupMode | undefined;
   readonly localHost?: LocalHostBootstrapSummary | undefined;
   readonly desktopDeviceId?: string | null | undefined;
   readonly desktopDevicePublicKeyB64?: string | null | undefined;
@@ -143,10 +139,6 @@ export interface NonTauriBridgeTestControl {
     | undefined;
   readonly onConfirmCloseWindow?: (() => void | Promise<void>) | undefined;
   readonly onReconnectHost?: (() => Promise<DesktopBootstrapState>) | undefined;
-  readonly onSelectStartupMode?:
-    | ((mode: "remote_only" | "local_host") => Promise<DesktopBootstrapState>)
-    | undefined;
-  readonly onEnableLocalHost?: (() => Promise<DesktopBootstrapState>) | undefined;
   readonly onSendRemoteFrame?: ((nodeId: string, frame: ClientFrame) => Promise<void>) | undefined;
   readonly subscribeRemoteServerFrame?:
     | ((handler: (event: RemoteServerFrameEvent) => void) => () => void)
@@ -172,8 +164,6 @@ export interface NonTauriBridgeTestControl {
 export interface DesktopBridgePort extends HostPlatformPort {
   readonly isTauriRuntime: boolean;
   bootstrap(): Promise<DesktopBootstrapState>;
-  selectStartupMode(mode: "remote_only" | "local_host"): Promise<DesktopBootstrapState>;
-  enableLocalHost(): Promise<DesktopBootstrapState>;
   queryCloseGuard(): Promise<CloseGuardSummary>;
   onCloseGuardActive(handler: (summary: CloseGuardSummary) => void): Promise<() => void>;
   confirmCloseWindow(): Promise<void>;
@@ -280,24 +270,6 @@ export function createDesktopBridgePort(
         };
       }
       return invoke<DesktopBootstrapState>("desktop_bootstrap_state");
-    },
-    async selectStartupMode(mode: "remote_only" | "local_host"): Promise<DesktopBootstrapState> {
-      if (!tauriRuntime) {
-        if (testControl?.onSelectStartupMode) {
-          return testControl.onSelectStartupMode(mode);
-        }
-        throw new Error("非 Tauri 运行时未注入 selectStartupMode 测试桩");
-      }
-      return invoke<DesktopBootstrapState>("desktop_select_startup_mode", { mode });
-    },
-    async enableLocalHost(): Promise<DesktopBootstrapState> {
-      if (!tauriRuntime) {
-        if (testControl?.onEnableLocalHost) {
-          return testControl.onEnableLocalHost();
-        }
-        throw new Error("非 Tauri 运行时未注入 enableLocalHost 测试桩");
-      }
-      return invoke<DesktopBootstrapState>("desktop_enable_local_host");
     },
     async queryCloseGuard(): Promise<CloseGuardSummary> {
       if (!tauriRuntime) {

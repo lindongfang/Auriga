@@ -2,7 +2,7 @@
 
 ## Purpose
 
-定义 Auriga 客户端响应式传输内核与桌面多栏会话工作台的对外可观察行为，涵盖传输无关协议状态机、时间线游标恢复与归并投影、受控安全时间线与子会话原语、严格权限审批交互、多栏会话树管理、共享队列输入、外部原生会话零落库浏览/预览与一键登记、权限裁剪宿主运维/诊断/备份与 `RawInspector`、生命周期提醒与双内核防 XSS/防溢出约束，以及多节点协调内核、首次引导与纯远程模式、远程配对向导和本机远程网关运维管控。
+定义 Auriga 客户端响应式传输内核与桌面多栏会话工作台的对外可观察行为，涵盖传输无关协议状态机、时间线游标恢复与归并投影、受控安全时间线与子会话原语、严格权限审批交互、多栏会话树管理、共享队列输入、外部原生会话零落库浏览/预览与一键登记、权限裁剪宿主运维/诊断/备份与 `RawInspector`、生命周期提醒与双内核防 XSS/防溢出约束，以及默认直启本机宿主、多节点协调内核、远程配对向导和本机远程网关运维管控。
 
 ## Requirements
 
@@ -75,14 +75,14 @@
 - **WHEN** 在无界面 Node 运行时驱动多节点客户端内核同时管理本机与两个远程节点，向各节点交错发指令、使节点 A 遭遇网络中断并恢复、节点 B 遭遇证书 SPKI 不匹配与后续撤销拒绝，同时观测节点 C 的活跃流订阅时
 - **THEN** 节点 A、B、C 的会话与时间线投影 MUST 互不污染；节点 C 的实时增量流全程零中断；节点 A 与节点 B 的异常 MUST 精确映射各自断连/错误分类而互不连带错误状态
 
-### Requirement: 桌面首次启动二选一引导、纯远程无本机视图与多节点会话工作台
+### Requirement: 本机默认直启与多节点分组会话工作台
 
-桌面工作台界面 MUST 在首次启动处于待选模式时呈现「本机 + 远程宿主」与「纯远程客户端」二选一受控引导卡片（不阻断已有本机用户直接工作）；纯远程模式下 MUST 隐藏设置中心本机宿主运维入口、正常提供多节点远程能力并展示一键开启本机宿主入口；连接多节点后左侧会话树 MUST 按节点清晰分组展示在线状态、会话列表与按节点权限裁剪后的操作按钮，并透传含 `nodeId` 的大载荷访问路径。
+桌面工作台界面在启动后 MUST 直接进入「本机 + 远程多节点」主工作台视图，不得展示首次启动模式选择引导弹窗或纯远程客户端空态/切换本机入口；连接本机与多远程节点后左侧会话树 MUST 按节点清晰分组展示在线状态、会话列表与按节点权限裁剪后的操作按钮，并透传含 `nodeId` 的大载荷访问路径，且对远程节点隐藏设置中心本机宿主运维入口。
 
-#### Scenario: 首次引导选择纯远程、启用本机与多节点分组侧栏在双内核下无溢出渲染
+#### Scenario: 默认直启本机与多节点分组侧栏在双内核下无溢出渲染
 
-- **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核及窄视口下依次验证① 待选模式引导弹窗与选择“纯远程模式”后的零本机空态/启用本机按钮，② 同时挂载本机节点与两台不同状态的远程节点展示分组会话树、切换节点会话查看时间线及跨节点大载荷、验证远程节点隐藏设置中心本机管理入口与按 `grantedScope` 正确显示/隐藏写入口时
-- **THEN** 纯远程模式下本机运维入口 MUST 保持隐藏且一键启用本机后完整恢复本机节点视图；多节点会话树 MUST 按节点正确分组与切换互不串线；双内核下所有引导弹窗、分组侧栏与按钮均 MUST 无原生 `<select>`、零 `innerHTML` 违规且无水平或垂直溢出报错
+- **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核及窄视口下验证同时挂载本机节点与两台不同状态的远程节点启动根工作台视图：检查首屏是否存在模式选择引导弹窗、展示分组会话树、切换节点会话查看时间线及跨节点大载荷、并验证远程节点隐藏设置中心本机管理入口与按 `grantedScope` 正确显示/隐藏写入口时
+- **THEN** 根工作台 MUST 直接进入主界面且零出现模式选择引导弹窗或纯远程空态/开启本机按钮；多节点会话树 MUST 按节点正确分组与切换互不串线；远程节点视图下本机运维入口 MUST 保持隐藏；双内核下所有分组侧栏、面板与按钮均 MUST 无原生 `<select>`、零 `innerHTML` 违规且无水平或垂直溢出报错
 
 ### Requirement: 桌面端发起远程配对连接与断开重连及权限范围视图裁剪
 
@@ -131,11 +131,11 @@
 
 ### Requirement: 平台中立可拖拽三栏插槽壳层、窄视口抽屉自适应与全局 LIFO Escape 焦点栈
 
-桌面工作台壳层 MUST 提供无边框可拖拽顶栏（仅包含左栏开关、品牌标识、居中命令搜索触发器与右栏开关）以及承载顶栏横幅、左栏、主画布、右栏与全局模态层的标准插槽；左侧栏默认宽 `276px`（拖拽边界钳位 `240..=360px`）、右侧面板默认宽 `288px`（拖拽边界钳位 `240..=640px`），均 MUST 支持边缘指针拖拽调宽与双击复位；视口宽度小于 `1140px` 时 MUST 自动收起右侧面板，小于 `768px` 时左侧栏 MUST 转为带实色半透明遮罩的浮层抽屉且在 `1280×800` 与 `390×600` 双视口注入超宽长文本下保持根文档与外层壳零水平/垂直溢出；全局 `Escape` 键 MUST 经统一 LIFO 焦点栈按“浮动下拉菜单 → 模态内子态 → 顶层模态框 → 行内编辑取消”逐层剥离，栈空时仅令当前输入控件失焦而严禁误杀后台运行回合；壳层 MUST 提供首次启动引导、活跃关窗守卫、原始载荷检查器及 `RemoteNotifier` 受限只读视图的标准挂接与权限分流能力。
+桌面工作台壳层 MUST 提供无边框可拖拽顶栏（仅包含左栏开关、品牌标识、居中命令搜索触发器与右栏开关）以及承载顶栏横幅、左栏、主画布、右栏与全局模态层的标准插槽；左侧栏默认宽 `276px`（拖拽边界钳位 `240..=360px`）、右侧面板默认宽 `288px`（拖拽边界钳位 `240..=640px`），均 MUST 支持边缘指针拖拽调宽与双击复位；视口宽度小于 `1140px` 时 MUST 自动收起右侧面板，小于 `768px` 时左侧栏 MUST 转为带实色半透明遮罩的浮层抽屉且在 `1280×800` 与 `390×600` 双视口注入超宽长文本下保持根文档与外层壳零水平/垂直溢出；全局 `Escape` 键 MUST 经统一 LIFO 焦点栈按“浮动下拉菜单 → 模态内子态 → 顶层模态框 → 行内编辑取消”逐层剥离，栈空时仅令当前输入控件失焦而严禁误杀后台运行回合；壳层 MUST 提供活跃关窗守卫、原始载荷检查器及 `RemoteNotifier` 受限只读视图的标准挂接与权限分流能力。
 
 #### Scenario: 三栏拖拽钳位与双击复位、断点收起抽屉零溢出、LIFO 逐层剥离与外围守护挂接
 
-- **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核及单元逻辑测试中依次执行：① 在 `1280×800` 视口拖拽左右分隔条至超界后双击复位；② 切换至 `1000×800` 与 `390×600` 窄视口并展开/按 `Escape` 收起左栏抽屉，同时注入超宽不可换行文本；③ 在叠加“浮动菜单 + 模态内子态 + 顶层模态框 + 行内编辑”且聚焦输入框、后台回合处于运行态时连续按 `Escape`；④ 验证关窗守卫、原始载荷检查器、不可 `Escape` 跳过的启动引导弹窗以及 `remote_notifier` 受限视图分流，并复跑既有 `/?smoke=1` 与 `/` 桌面回归时
+- **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核及单元逻辑测试中依次执行：① 在 `1280×800` 视口拖拽左右分隔条至超界后双击复位；② 切换至 `1000×800` 与 `390×600` 窄视口并展开/按 `Escape` 收起左栏抽屉，同时注入超宽不可换行文本；③ 在叠加“浮动菜单 + 模态内子态 + 顶层模态框 + 行内编辑”且聚焦输入框、后台回合处于运行态时连续按 `Escape`；④ 验证关窗守卫、原始载荷检查器以及 `remote_notifier` 受限视图分流，并复跑既有 `/?smoke=1` 与 `/` 桌面回归时
 - **THEN** 左右两栏宽度 MUST 严格钳位在各自合法区间并可通过双击复位；`1000×800` 下右栏 MUST 自动收起，`390×600` 下左栏抽屉展开与收起及双视口超宽注入均 MUST 保持 `scrollWidth <= clientWidth` 与 `scrollHeight <= clientHeight` 零溢出；连续按 `Escape` MUST 严格按四级 LIFO 优先级逐层单步剥离并在栈空时仅使输入框失焦，全程零误停后台运行回合；外围守护组件与 `RemoteNotifier` 受限分流 MUST 正常工作，且既有 `/?smoke=1` 与 `/` 全套回归保持全绿零退化
 
 ### Requirement: 全字段时间线结构化投影与主子会话树待决门禁聚合
@@ -253,12 +253,12 @@
 
 ### Requirement: 左侧「节点-目录-会话」三级可折叠导航树、筛选与断连重连
 
-桌面工作台左侧导航栏 MUST 按「环境节点 → 项目目录 → 会话列表」三级结构组织会话并支持层级折叠，顶部 MUST 提供基于受控原语（严禁原生 `<select>`）的环境节点范围选择器、可展开本地过滤框、一键折叠/展开全部目录与新建入口，以及覆盖 `全部`、`待介入`、`运行`、`已完成` 与 `已归档` 的状态筛选胶囊；同一节点下存在同名末级目录时，目录展示名称 MUST 跨平台（兼容 Windows `\` 与 POSIX `/`）自动补齐上层父路径段直至消除歧义；导航树 MUST 支持目录置顶、单目录默认最多展示 3 条会话并折叠其余历史条目、断连节点一键发送重连探针，且会话行 MUST 仅简洁呈现状态圆点、标题、关联分支与单色驱动图标（不展示代码增删行数噪音）；底部 MUST 固定渲染当前活跃节点/启用驱动摘要与统一设置入口。
+桌面工作台左侧导航栏 MUST 按「环境节点 → 项目目录 → 会话列表」三级结构组织会话并支持层级折叠：顶部提供基于受控原语（零原生 `<select>`）的环境节点选择器、一键折叠/展开目录与新建入口（由 `⌘K` 全局命令中心统一承接含 `gitBranch` 检索），及在默认 `276px` 宽度下完整可见折行的五态筛选按钮；同节点同名目录 MUST 跨平台自动补齐父路径段消歧；导航树支持目录置顶与展开/收缩色阶、单目录默认最多 3 条折叠、断连探针及简洁会话行（状态圆点、标题、高亮状态胶囊、分支、右对齐驱动与悬浮操作菜单）；底部 MUST 固定沉底渲染整行无边框 Ghost 设置按钮并仅在异常时按需告警。
 
 #### Scenario: 三级导航树折叠、跨平台同名目录消歧、状态筛选、超 3 条折叠、断连探针与底部设置入口
 
-- **WHEN** 在单元测试（传入含 Windows `\` 盘符、UNC 与 POSIX `/` 路径的同节点同名目录及超过 3 条会话的目录）与 Playwright `chromium` / `webkit` 双内核独立侧栏预览视图中，依次执行切换环境节点范围、按状态胶囊与关键字过滤、置顶/取消置顶目录、展开/收起超过 3 条的历史会话、折叠节点或全部目录、点击断连节点重连探针按钮及点击底部设置按钮，并核对会话行文本与 DOM 结构时
-- **THEN** 同节点同名目录 MUST 自动补齐父路径段消歧（Windows 与 POSIX 路径分隔符均正确解析）；状态筛选胶囊计数与列表过滤 MUST 准确联动；超 3 条目录默认仅显示 3 条且支持展开与收起；断连节点一键重连 MUST 触发探针回调；会话行 MUST 不含 `+N / -M` 代码增删行数噪音且原生 `<select>` 计数为 `0`；底部设置按钮 MUST 触发设置入口回调
+- **WHEN** 在单元测试（传入含 Windows `\` 盘符、UNC 与 POSIX `/` 路径的同节点同名目录及超过 3 条会话的目录）与 Playwright `chromium` / `webkit` 双内核独立侧栏预览视图中，依次执行切换环境节点范围、核验状态筛选在默认 `276px` 宽度下完整可见并切换筛选、置顶/取消置顶目录、展开/收起超过 3 条的历史会话、折叠节点或全部目录、点击断连节点重连探针按钮及点击底部整行无边框设置按钮并验证断连告警按需显隐，并核对会话行文本与 DOM 结构时
+- **THEN** 同节点同名目录 MUST 自动补齐父路径段消歧（Windows 与 POSIX 路径分隔符均正确解析）；默认 `276px` 宽度下全部状态筛选按钮 MUST 无横向裁切且计数与列表过滤准确联动；超 3 条目录默认仅显示 3 条且支持展开与收起；断连节点一键重连 MUST 触发探针回调；会话行 MUST 不含 `+N / -M` 代码增删行数噪音、正确展示状态文字胶囊与右对齐驱动标识且原生 `<select>` 计数为 `0`；底部设置行 MUST 沉底贴合左栏下边缘并在恢复全在线后移除异常告警且点击任意热区触发设置入口回调
 
 ### Requirement: 防脉冲单驱动外部原生会话按需懒加载与零落库双路径接管
 
@@ -275,15 +275,15 @@
 
 #### Scenario: 上下文菜单、四类受控弹窗生命周期、Fork 降级护栏、默认不清理 Worktree 与 390×600 双内核零溢出
 
-- **WHEN** 在单元测试与 Playwright `chromium` / `webkit` 双内核（含 `1280×800` 与 `390×600` 窄视口及抽屉/弹窗打开态）中依次验证：① 打开上下文菜单执行重命名；② 打开新建会话弹窗验证无写权限节点（如 `remote_notifier`）已被过滤且不渲染预设芯片列表、支持手动路径输入与目录行 `+` 自动预填、Worktree 切换、在「Harness」设置页为驱动保存独立 `defaultPermissionMode` 后切换 `codex`、`agy` 与无权限模式枚举驱动 `pi` 验证 `session_create.{model, permissionMode}` 回填与透传，切换异构多节点（本机与含禁用驱动及不同模型/权限枚举的远程节点）、在纯远程 `remote_only` 零历史会话场景新建会话、在设置停用单个/全部驱动后重开弹窗，以及选中离线节点时的强拦截与「前往环境设置」回调；③ 分别在外部只读预览、支持原生分叉的 `Codex` 会话（切同驱动 vs 切 `Antigravity` 异构驱动）及重名分支输入下触发 Fork 弹窗；④ 对含受管未清理 Worktree 的会话先后打开归档弹窗（不勾选清理直接确认）与彻底删除弹窗（先验证默认未勾选再显式勾选清理确认），以及对已归档会话取消归档时
-- **THEN** `session_rename`、`session_create`、`session_fork`、`session_archive` 与 `session_delete_hard` 均 MUST 按精确参数发出（其中未手动改选模型时默认下发 `model: null` 沿用驱动本机默认配置、显式改选其他模型时携带所选合法候选 `model`，并携带该驱动配置/默认的 `permissionMode`，`pi` 精确透传 `permissionMode: null`）；跨节点切换与纯远程零历史会话新建 MUST 严格按目标 `nodeId` 隔离展示已启用驱动芯片、候选模型与权限档位（零跨节点污染），被禁用驱动 MUST 被过滤且全禁用时 MUST 阻断提交并引导跳转「Harness」设置，离线节点新建 MUST 禁点提交且回调环境设置跳转；外部预览 MUST 无法触发分叉；异构或不支持原生分叉 MUST 自动降级为独立 Worktree 新建且重名/非法分支 MUST 被拦截；`cleanupWorktree` 复选框每次打开 MUST 默认为 `false`（未勾选传 `false`，显式勾选传 `true`）；双视口全流程 MUST 零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()`、零 `console.error`/`pageerror` 且 `document.documentElement` 与 `[data-testid="workbench-shell"]` 零水平/垂直溢出
+- **WHEN** 在单元测试与 Playwright `chromium` / `webkit` 双内核（含 `1280×800` 与 `390×600` 窄视口及抽屉/弹窗打开态）中依次验证：① 打开上下文菜单执行重命名；② 打开新建会话弹窗验证无写权限节点（如 `remote_notifier`）已被过滤且不渲染预设芯片列表、支持手动路径输入与目录行 `+` 自动预填、Worktree 切换、在「Harness」设置页为驱动保存独立 `defaultPermissionMode` 后切换 `codex`、`agy` 与无权限模式枚举驱动 `pi` 验证 `session_create.{model, permissionMode}` 回填与透传，切换异构多节点（本机与含禁用驱动及不同模型/权限枚举的远程节点）、在无历史会话远程节点场景新建会话、在设置停用单个/全部驱动后重开弹窗，以及选中离线节点时的强拦截与「前往环境设置」回调；③ 分别在外部只读预览、支持原生分叉的 `Codex` 会话（切同驱动 vs 切 `Antigravity` 异构驱动）及重名分支输入下触发 Fork 弹窗；④ 对含受管未清理 Worktree 的会话先后打开归档弹窗（不勾选清理直接确认）与彻底删除弹窗（先验证默认未勾选再显式勾选清理确认），以及对已归档会话取消归档时
+- **THEN** `session_rename`、`session_create`、`session_fork`、`session_archive` 与 `session_delete_hard` 均 MUST 按精确参数发出（其中未手动改选模型时默认下发 `model: null` 沿用驱动本机默认配置、显式改选其他模型时携带所选合法候选 `model`，并携带该驱动配置/默认的 `permissionMode`，`pi` 精确透传 `permissionMode: null`）；跨节点切换与无历史会话远程节点新建 MUST 严格按目标 `nodeId` 隔离展示已启用驱动芯片、候选模型与权限档位（零跨节点污染），被禁用驱动 MUST 被过滤且全禁用时 MUST 阻断提交并引导跳转「Harness」设置，离线节点新建 MUST 禁点提交且回调环境设置跳转；外部预览 MUST 无法触发分叉；异构或不支持原生分叉 MUST 自动降级为独立 Worktree 新建且重名/非法分支 MUST 被拦截；`cleanupWorktree` 复选框每次打开 MUST 默认为 `false`（未勾选传 `false`，显式勾选传 `true`）；双视口全流程 MUST 零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()`、零 `console.error`/`pageerror` 且 `document.documentElement` 与 `[data-testid="workbench-shell"]` 零水平/垂直溢出
 
 ### Requirement: 双栏弹窗式设置中心、环境节点运维、失败关闭配对与本机 2A 角色降级治理
 
 工作台设置中心 MUST 按「环境节点 → Harness → 会话与权限 → 外观与排版 → 快捷键 → 维护与诊断」排序渲染双栏弹窗（窄屏切换顶部标签栏且 `390×600` 零溢出），按四级 `AccessScope` 裁剪入口，并在粘贴配对码后立即擦除密码框 DOM 值及支持 2A 批准时单向降级为 `RemoteNotifier`（禁止越权提级与泄露原始 HPKE 公钥或 `pt_*`）。
 
 #### Scenario: 四级 `AccessScope` 裁剪、环境节点启停与失败关闭配对码擦除
-- **WHEN** 用户在 `remote_only` 模式下开启本机宿主、在 `local_owner` 模式下二次确认停机（`host_shutdown`）或重连本机宿主，或在远程节点详情页二次确认仅断开本地连接并释放暂存附件租约（`desktop_remove_remote_node`），以及在配对抽屉密码框粘贴或输入 `auriga-pair:v1:` 配对码
+- **WHEN** 用户在 `local_owner` 模式下二次确认停机（`host_shutdown`）或重连本机宿主，或在远程节点详情页二次确认仅断开本地连接并释放暂存附件租约（`desktop_remove_remote_node`），以及在配对抽屉密码框粘贴或输入 `auriga-pair:v1:` 配对码
 - **THEN** 合法配对码仅接受 `https://` 或 `wss://` 无参数端点与 64 位十六进制 SPKI 指纹并立即令 DOM 密码框 `input.value === ""`，非法格式失败关闭阻断提交；`remote_client` 与 `remote_notifier` 物理隐藏本机运维及网关管理入口。
 
 #### Scenario: 本机远程网关热启确认、配对码倒计时与 2A 最小权限角色降级及分级撤销
@@ -292,16 +292,16 @@
 
 ### Requirement: 极简本地 Harness 四要素配置、只读安装指引与自定义路径防注入
 
-桌面工作台 MUST 支持 `codex`、`agy` 与 `pi`；设置中心「会话与权限」页仅保留跨驱动通用会话策略（无全局 4 档权限预设）；仅 `local_owner`/`local_admin` 可在「Harness」页管理启停、`PATH` 探测与只读安装指引、`customProgram`（拦截 `.cmd`/`.bat`）及按驱动真实 `capabilities.permissionModes` 独立配置 `defaultPermissionMode`（无枚举不展示）；零并发池/熔断/合规横幅；远程权限隐藏入口且双内核零溢出。
+桌面工作台 MUST 支持 `codex`、`agy` 与 `pi`；设置中心「会话与权限」页仅保留跨驱动通用会话策略（无全局 4 档权限预设）；仅 `local_owner`/`local_admin` 可在「Harness」页管理启停、`PATH` 探测与只读安装指引、`customProgram`（拦截 `.cmd`/`.bat`）及按驱动真实 `capabilities.permissionModes` 独立配置 `defaultPermissionMode`（仅展示原生声明档位，不得额外插入「跟随驱动默认」等平台选项，未覆写时直接高亮 `capabilities.defaultPermissionMode`，无枚举不展示）；零并发池/熔断/合规横幅；远程权限隐藏入口且双内核零溢出。
 
 #### Scenario: 四要素极简驱动卡片、Windows 批处理拦截、只读安装指引与远程权限隐藏
 
-- **WHEN** 在单元测试及 Playwright `chromium` 与 `webkit` 双内核（覆盖 `1280×800` 与 `390×600` 视口及三套主题）中分别以 `local_owner` 与 `remote_client` / `remote_notifier` 加载设置中心：在 `local_owner` 下检查「会话与权限」标签页（确认无全局 4 档权限预设）与「Harness」标签页卡片结构、切换驱动启用状态、为 `codex` 选择并保存真实声明的 `defaultPermissionMode`（同时核查无权限模式驱动 `pi` 展开区不展示该项）、查看未检测驱动只读终端安装命令复制框、在 `customProgram` 输入 `.cmd`/`.bat` 路径与合法原生路径保存，并检查工作台顶栏与「Harness」标签页及传输命令日志时
-- **THEN** 「会话与权限」标签页 MUST 不包含全局 4 档权限预设；「Harness」标签页 MUST 按驱动真实 `permissionModes` 独立展示并经 `harness_config_update` 保存 `defaultPermissionMode`（无 `permissionModes` 驱动不展示且切换启停开关不覆盖已保存值），全局并发进程池卡片、顶栏/行内风控熔断横幅及单租户网关合规说教卡片计数均 MUST 严格为 `0`（不依赖且不派发已移除的 `host_concurrency_update` 或 `harness_circuit_reset`）；`.cmd` 与 `.bat` 路径（不区分大小写、含首尾引号）MUST 被前端内联拦截，不存在任何内置安装或凭证输入表单；`remote_client` 与 `remote_notifier` 下本地 Harness 配置入口 MUST 完全不可见，双视口三主题下零双轴溢出、零原生 `<select>`、零 `innerHTML` 与零控制台报错
+- **WHEN** 在单元测试及 Playwright `chromium` 与 `webkit` 双内核（覆盖 `1280×800` 与 `390×600` 视口及三套主题）中分别以 `local_owner` 与 `remote_client` / `remote_notifier` 加载设置中心：在 `local_owner` 下检查「会话与权限」标签页（确认无全局 4 档权限预设）与「Harness」标签页卡片结构、切换驱动启用状态、核查未覆写时直接高亮驱动原生 `capabilities.defaultPermissionMode` 且无「跟随驱动默认」额外选项、为 `codex` 选择并保存原生 `defaultPermissionMode`（同时核查无权限模式驱动 `pi` 展开区不展示该项）、查看未检测驱动只读终端安装命令复制框、在 `customProgram` 输入 `.cmd`/`.bat` 路径与合法原生路径保存，并检查工作台顶栏与「Harness」标签页及传输命令日志时
+- **THEN** 「会话与权限」标签页 MUST 不包含全局 4 档权限预设；「Harness」标签页 MUST 仅展示驱动原生声明的 `permissionModes`（无「跟随驱动默认」额外卡片、未覆写时直接高亮 `capabilities.defaultPermissionMode`）并经 `harness_config_update` 保存 `defaultPermissionMode`（无 `permissionModes` 驱动不展示且切换启停开关不覆盖已保存值），全局并发进程池卡片、顶栏/行内风控熔断横幅及单租户网关合规说教卡片计数均 MUST 严格为 `0`（不依赖且不派发已移除的 `host_concurrency_update` 或 `harness_circuit_reset`）；`.cmd` 与 `.bat` 路径（不区分大小写、含首尾引号）MUST 被前端内联拦截，不存在任何内置安装或凭证输入表单；`remote_client` 与 `remote_notifier` 下本地 Harness 配置入口 MUST 完全不可见，双视口三主题下零双轴溢出、零原生 `<select>`、零 `innerHTML` 与零控制台报错
 
 ### Requirement: 维护诊断三卡片、物理绝对路径备份校验与全局命令中心导航
 
-维护与诊断标签页 MUST 集成 `host_doctor` 脱敏自检（回显系统环境与纯粹驱动启用/探测状态，MUST NOT 拼装并发配额、熔断状态或部署合规提醒字段）、支持本机/远程节点切换的 `storage_stats` 与二次确认 `storage_compact_cold`（`remote_client` 隐匿物理路径与本机运维项），以及强制拦截 `~` 与相对路径的 `host_backup_create` 与只读终端恢复命令；`⌘K` 命令中心 MUST 支持键盘导航跳转会话（含已归档自动切筛选）、跳过二进制源码并令已删文件直达 `Split` 视图及切换主题/密度/设置页。
+维护与诊断标签页 MUST 集成 `host_doctor` 脱敏自检（回显系统环境与纯粹驱动启用/探测状态，MUST NOT 拼装并发配额、熔断状态或部署合规提醒字段）、支持本机/远程节点切换的 `storage_stats` 与二次确认 `storage_compact_cold`（`remote_client` 隐匿物理路径与本机运维项），以及强制拦截 `~` 与相对路径的 `host_backup_create` 与只读终端恢复命令；`⌘K` 命令中心 MUST 支持键盘导航跳转会话（支持按 `gitBranch` 分支名检索及已归档自动切筛选）、跳过二进制源码并令已删文件直达 `Split` 视图及切换主题/密度/设置页。
 
 #### Scenario: 诊断自检、多节点存储权限裁剪与物理绝对路径备份拦截
 
@@ -333,11 +333,11 @@
 
 ### Requirement: 三栏 IDE 桌面工作台根入口总装配与旧面板物理清退
 
-桌面工作台根入口（`/`）MUST 保持 SolidJS 受控视图栈并装配默认 `obsidian` 主题的三栏工作台：集成精简顶栏、`topBanner` 槽位（仅承载断连重连、只读作用域与状态横幅，零风控熔断横幅）、左栏三级树与弹窗、中央时间线与零预热 `ComposerDock`、右栏检视与审阅/子 Agent 弹窗及极简六标签设置中心与 `⌘K` 命令中心；同时 MUST 物理移除旧面板、`CircuitBreakerBanner` 与 `prewarm-controller` 及废弃样式，保留首次引导、`CloseGuard`、断连重连、`RawInspectorDrawer`、`RemoteNotifier` 分流与独立预览路由。
+桌面工作台根入口（`/`）MUST 保持 SolidJS 受控视图栈并装配默认 `obsidian` 主题的三栏工作台：集成精简顶栏、`topBanner` 槽位（仅承载断连重连、只读作用域与状态横幅，零风控熔断横幅）、左栏三级树与弹窗、中央时间线与零预热 `ComposerDock`、右栏检视与审阅/子 Agent 弹窗及极简六标签设置中心与 `⌘K` 命令中心；同时 MUST 物理移除旧面板、`CircuitBreakerBanner`、`prewarm-controller`、`StartupModeDialog`、纯远程空态视图及废弃样式，启动后直接进入工作台并保留 `CloseGuard`、断连重连、`RawInspectorDrawer`、`RemoteNotifier` 分流与独立预览路由。
 
 #### Scenario: 根入口三栏全模块跨屏串联闭环、桌面生命周期守护与双视口双内核零溢出
 
-- **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核（覆盖 `1280×800` 标准三栏视口与 `390×600` 窄视口抽屉自适应）访问工作台根入口 `/` 依次演练：① 默认 `obsidian` 主题、精简顶栏与首次启动引导 / 关窗拦截 / 断连显式重连 / `RawInspectorDrawer` 生命周期守护；② 左栏节点-目录-会话三级树（新建 Worktree、重命名、Fork、归档与彻底删除、目录级单驱动外部会话懒加载与只读预览双路径接管）；③ 中央时间线（4 档密度、`PlanChecklistCard`、多题 `ElicitationCard`、`ApprovalCard`、`TurnFileChangesCard` 不可变快照与恶意载荷防 XSS）及底部 `ComposerDock`（切换冷会话/主动聚焦/键入草稿零 `session_prewarm`、动态模型/推理/权限切换、`@` 文件引用、附件租约与排队/转向）；④ 右栏文件树与子 Agent 列表、点击文件打开 `CodeReviewModal`（覆盖 `<= 128 KiB` 内联与 `> 128 KiB` Blob 旁路、行号区间回填 `@path:Lstart-Lend` 芯片及追问）与 `SubagentWorkbenchModal` 经 `Esc` / 「返回子 Agent」原路往返；⑤ 弹窗式 `SettingsModal`（网关热启、2A 角色降级/禁提级、极简四要素 Harness 卡片与 `.cmd`/`.bat` 拦截、精简 `host_doctor` 诊断与存储瘦身备份）与 `⌘K` 命令中心跨面板导航时
+- **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核（覆盖 `1280×800` 标准三栏视口与 `390×600` 窄视口抽屉自适应）访问工作台根入口 `/` 依次演练：① 默认 `obsidian` 主题、精简顶栏、直接进入主工作台（零启动模式引导弹窗）与关窗拦截 / 断连显式重连 / `RawInspectorDrawer` 生命周期守护；② 左栏节点-目录-会话三级树（新建 Worktree、重命名、Fork、归档与彻底删除、目录级单驱动外部会话懒加载与只读预览双路径接管）；③ 中央时间线（4 档密度、`PlanChecklistCard`、多题 `ElicitationCard`、`ApprovalCard`、`TurnFileChangesCard` 不可变快照与恶意载荷防 XSS）及底部 `ComposerDock`（切换冷会话/主动聚焦/键入草稿零 `session_prewarm`、动态模型/推理/权限切换、`@` 文件引用、附件租约与排队/转向）；④ 右栏文件树与子 Agent 列表、点击文件打开 `CodeReviewModal`（覆盖 `<= 128 KiB` 内联与 `> 128 KiB` Blob 旁路、行号区间回填 `@path:Lstart-Lend` 芯片及追问）与 `SubagentWorkbenchModal` 经 `Esc` / 「返回子 Agent」原路往返；⑤ 弹窗式 `SettingsModal`（网关热启、2A 角色降级/禁提级、极简四要素 Harness 卡片与 `.cmd`/`.bat` 拦截、精简 `host_doctor` 诊断与存储瘦身备份）与 `⌘K` 命令中心跨面板导航时
 - **THEN** 根入口 `/` MUST 无缝联动上述全部模块而不依赖任何已物理清退的组件或预热控制器（源码与构建产物零残留死引用，且新建未发消息、冷切换、聚焦与键入草稿期间 `session_prewarm` 次数严格为 `0`，设置中心与顶栏零并发池/零熔断/零合规说教横幅）；外部预览、离线节点、已归档会话与四级 `AccessScope`（含 `remote_notifier` 受限视图）裁剪全部准确生效；宽/窄双视口与双内核下根文档及外层壳 MUST 满足零横向/垂直溢出、零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()` 与零控制台报错，且 `/?smoke=1` 及全部独立模块预览路由保持全绿零退化
 
 ### Requirement: 本机与远程节点统一受控目录浏览弹窗与假预设清理
@@ -357,3 +357,12 @@
 
 - **WHEN** 在 Vitest 单元测试与 Playwright `chromium` / `webkit` 双内核（覆盖 `1280×800` 与 `390×600` 视口）依次验证：① 对 `supportsReview: true` 的活跃空闲可写会话，从右栏文件面板「启动代码审查」入口与 `⌘K` 命令中心条目分别唤起 `SessionReviewModal`，测试 `Esc` 关闭与空输入校验拦截，并依次提交 `uncommittedChanges`、`baseBranch`、`commit`（含可选标题）与 `custom` 四类 `ReviewTargetWire`；② 切换至 `supportsReview: false`（`pi` / `agy`）会话、只读作用域（`remote_notifier`）、外部只读预览会话、已归档会话及离线节点；③ 切换至活跃运行中/排队/待决审批或追问会话
 - **THEN** ① 可写且支持审查的空闲会话 MUST 成功派发 `session_review` 并在主时间线实时渲染内联审查文本流与 `FileDiff` 卡片；② 不支持审查、只读作用域、外部预览、已归档或离线节点下，右栏与 `⌘K` 中的代码审查入口 MUST 严格隐藏且绝不误触发；③ 活跃运行中、排队输入或存在待决审批/追问时入口保持禁用并明确提示等待当前回合或待决交互完成；④ 全部新增 UI 与样式 MUST 满足零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()`、零水平溢出与零控制台未捕获报错
+
+### Requirement: 目录浏览弹窗统一「新建文件夹」交互、前端预校验与嵌套焦点栈保护
+
+桌面工作台 `DirectoryBrowserModal` MUST 为本机与远程在线节点统一提供「新建文件夹」内联创建入口（经 `host_create_directory` 受控协议执行）：支持在当前浏览目录下输入新文件夹名称并按客户端跨平台规则预校验，展开新建输入条时按 `Esc` 优先收起新建输入条而不关闭外层目录弹窗或 `NewSessionModal`；发生非法名称、重名已存在、无写权限或无权限角色错误时展示脱敏中文错误提示；创建成功后自动刷新当前目录列表并提供「进入目录」与「直接选中」快捷操作，选中后将新路径回填至 `NewSessionModal` 用于新建项目会话。
+
+#### Scenario: 新建文件夹纯模型校验、Mock 权限/冲突处理与双内核本机/远程创建交互闭环
+
+- **WHEN** 在 Vitest 单元测试与 Playwright `chromium` / `webkit` 双内核（含 `1280×800` 与 `390×600` 视口）中依次验证：① `validateNewDirectoryName` 对合法名、空白、`.`/`..`、`/`/`\`、控制字符、非法符号、尾随点/空格及 Windows 保留设备名的拦截结果，`normalizeCreateDirectoryErrorMessage` 错误映射，以及 `mock-transport` 对 `local_owner`/`remote_client` 创建、重名冲突、只读目录拒写与 `remote_notifier` 拒绝的行为；② 在 `/?multinode=1` 打开 `NewSessionModal` 并唤起 `DirectoryBrowserModal`，分别在本机节点（`C:/Users/mock/projects`）与远程在线节点（`/home/remote-dev/projects` 及只读目录 `/srv/readonly`）触发「新建文件夹」：校验非法名拦截、按 `Esc` 仅收起新建输入条不关弹窗、在只读目录触发无写权限提示、合法创建后列表更新、重复创建同一名称报错及通过「直接选中」或「进入目录 + 选择当前目录」回填路径并提交创建会话时
+- **THEN** 纯模型校验与 Mock 权限/冲突单测 MUST 全部通过；双内核下本机与远程节点均 MUST 正常展开内联创建条、遵守嵌套 `Escape` 焦点栈逐层收起顺序、准确展示脱敏中文错误并在创建成功后刷新目录与回填新建路径完成会话创建，且宽/窄双视口下零横向/垂直溢出、零原生 `<select>`、零 `innerHTML` 与零控制台报错

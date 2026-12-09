@@ -70,28 +70,128 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     await page.getByTestId("sidebar-dir-collapse-more-auriga-preview::D:/Workspace/Auriga").click();
     await expect(page.getByTestId("sidebar-session-sess-done-2")).toHaveCount(0);
 
-    // 会话行简洁展示，不含代码增删行数噪音（如 +12 / -4）
+    // 会话行简洁展示，不含代码增删行数噪音（如 +12 / -4）；并补齐状态文字胶囊（#401）
     const sessionRowText = await page.getByTestId("sidebar-session-sess-alpha").innerText();
     expect(sessionRowText).not.toMatch(/\+\d+\s*\/?\s*-\d+/);
+    await expect(page.getByTestId("sidebar-session-status-pill-sess-alpha")).toHaveText("待审批");
+    await expect(page.getByTestId("sidebar-session-status-pill-sess-run-1")).toHaveText("运行中");
+    await expect(page.getByTestId("sidebar-session-status-pill-sess-done-1")).toHaveCount(0);
 
-    // 目录置顶后排在最前
+    // #401: 修复会话行 Harness 右对齐错位 & 悬停渐显 ... 按钮与行内按钮 & 文件夹展开/收缩色阶
+    await page.mouse.move(700, 20);
+    const threadAlignMetrics = await page.evaluate(() => {
+      const row = document.querySelector('[data-testid="sidebar-session-sess-done-1"]');
+      const driver = row?.querySelector(".aw-thread-driver");
+      const menuBtn = document.querySelector(
+        '[data-testid="sidebar-session-menu-sess-done-1"]',
+      );
+      const pinBtn = document.querySelector(
+        '[data-testid="sidebar-dir-pin-auriga-preview::D:/Workspace/Auriga"]',
+      );
+      if (!row || !driver || !menuBtn || !pinBtn) {
+        throw new Error("missing thread row alignment elements");
+      }
+      const rowRect = row.getBoundingClientRect();
+      const driverRect = driver.getBoundingClientRect();
+      const menuStyle = getComputedStyle(menuBtn);
+      const pinStyle = getComputedStyle(pinBtn);
+      return {
+        rightDiff: Math.abs(rowRect.right - driverRect.right),
+        menuPosition: menuStyle.position,
+        menuOpacity: menuStyle.opacity,
+        pinOpacity: pinStyle.opacity,
+      };
+    });
+    expect(threadAlignMetrics.rightDiff).toBeLessThanOrEqual(14);
+    expect(threadAlignMetrics.menuPosition).toBe("absolute");
+    expect(threadAlignMetrics.menuOpacity).toBe("0");
+    expect(threadAlignMetrics.pinOpacity).toBe("0");
+
+    await page.getByTestId("sidebar-session-sess-done-1").hover();
+    await expect
+      .poll(() =>
+        page
+          .getByTestId("sidebar-session-menu-sess-done-1")
+          .evaluate((el) => getComputedStyle(el).opacity),
+      )
+      .toBe("1");
+
+    // 文件夹色阶：展开 vs 收缩颜色区分，置顶后文件夹图标保持展开色不重复染紫
+    const expandedFolderColor = await page
+      .locator('[data-testid="sidebar-dir-toggle-auriga-preview::D:/Sandbox/Auriga"] svg')
+      .evaluate((el) => getComputedStyle(el).color);
+    await page.getByTestId("sidebar-dir-toggle-auriga-preview::D:/Sandbox/Auriga").click();
+    const collapsedFolderColor = await page
+      .locator('[data-testid="sidebar-dir-toggle-auriga-preview::D:/Sandbox/Auriga"] svg')
+      .evaluate((el) => getComputedStyle(el).color);
+    expect(collapsedFolderColor).not.toBe(expandedFolderColor);
+    await page.getByTestId("sidebar-dir-toggle-auriga-preview::D:/Sandbox/Auriga").click();
+
+    // 目录置顶后排在最前，且置顶按钮常驻可见、文件夹颜色不染紫
     await page.getByTestId("sidebar-dir-pin-auriga-preview::D:/Sandbox/Auriga").click();
     const firstDirTestId = await page
       .locator('[data-testid="sidebar-node-auriga-preview"] [data-testid^="sidebar-dir-label-"]')
       .first()
       .getAttribute("data-testid");
     expect(firstDirTestId).toBe("sidebar-dir-label-auriga-preview::D:/Sandbox/Auriga");
+    await page.mouse.move(700, 20);
+    const pinnedDirMetrics = await page.evaluate(() => {
+      const pinBtn = document.querySelector(
+        '[data-testid="sidebar-dir-pin-auriga-preview::D:/Sandbox/Auriga"]',
+      );
+      const folderSvg = document.querySelector(
+        '[data-testid="sidebar-dir-toggle-auriga-preview::D:/Sandbox/Auriga"] svg',
+      );
+      if (!pinBtn || !folderSvg) {
+        throw new Error("missing pinned dir elements");
+      }
+      return {
+        pinOpacity: getComputedStyle(pinBtn).opacity,
+        folderColor: getComputedStyle(folderSvg).color,
+      };
+    });
+    expect(pinnedDirMetrics.pinOpacity).toBe("1");
+    expect(pinnedDirMetrics.folderColor).toBe(expandedFolderColor);
 
-    // 本地过滤框打开、过滤与 Escape 收起
-    await page.getByTestId("sidebar-toggle-search").click();
-    const searchInput = page.getByTestId("sidebar-search-input");
-    await expect(searchInput).toBeVisible();
-    await searchInput.fill("Delta");
-    await expect(page.getByTestId("sidebar-session-sess-done-2")).toBeVisible();
-    await expect(page.getByTestId("sidebar-session-sess-alpha")).toHaveCount(0);
-    await searchInput.press("Escape");
-    await expect(page.getByTestId("sidebar-search-wrap")).toHaveCount(0);
-    await expect(page.getByTestId("sidebar-session-sess-alpha")).toBeVisible();
+    // #401: 左侧栏不再保留重复的本地漏斗过滤按钮
+    await expect(page.getByTestId("sidebar-toggle-search")).toHaveCount(0);
+
+    // #397: 默认 276px 左侧栏宽度下全部 5 个状态筛选按钮无横向溢出，已归档无需横向滚动即可直接可见
+    const filterOverflowMetrics = await page.evaluate(() => {
+      const sidebar = document.querySelector('[data-testid="aw-left-sidebar"]');
+      const filters = document.querySelector('[data-testid="sidebar-status-filters"]');
+      const archived = document.querySelector('[data-testid="sidebar-filter-archived"]');
+      const doneFilterDot = document.querySelector(
+        '[data-testid="sidebar-filter-done"] .aw-status-dot',
+      );
+      const doneSessionDot = document.querySelector(
+        '[data-testid="sidebar-session-sess-done-1"] .aw-status-dot',
+      );
+      if (!sidebar || !filters || !archived || !doneFilterDot || !doneSessionDot) {
+        throw new Error("missing filter layout metrics");
+      }
+      const sbRect = sidebar.getBoundingClientRect();
+      const archRect = archived.getBoundingClientRect();
+      return {
+        sidebarWidth: Math.round(sbRect.width),
+        filtersScrollW: filters.scrollWidth,
+        filtersClientW: filters.clientWidth,
+        archivedRight: archRect.right,
+        sidebarRight: sbRect.right,
+        doneFilterDotColor: getComputedStyle(doneFilterDot).backgroundColor,
+        doneSessionDotColor: getComputedStyle(doneSessionDot).backgroundColor,
+      };
+    });
+    expect(filterOverflowMetrics.sidebarWidth).toBe(276);
+    expect(filterOverflowMetrics.filtersScrollW).toBeLessThanOrEqual(
+      filterOverflowMetrics.filtersClientW,
+    );
+    expect(filterOverflowMetrics.archivedRight).toBeLessThanOrEqual(
+      filterOverflowMetrics.sidebarRight,
+    );
+    expect(filterOverflowMetrics.doneSessionDotColor).toBe(
+      filterOverflowMetrics.doneFilterDotColor,
+    );
 
     // 五胶囊状态筛选切换
     await page.getByTestId("sidebar-filter-blocked").click();
@@ -113,12 +213,52 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
       .poll(async () => page.evaluate(() => window.__aurigaSidebarPreview?.getProbedNodeIds() ?? []))
       .toContain("remote-offline");
 
-    // 底部设置入口与摘要栏
-    await expect(page.getByTestId("sidebar-footer-node")).toContainText("本机宿主");
-    await page.getByTestId("sidebar-open-settings").click();
+    // #400 & #398: 底栏沉底贴合左栏底边，重构为整行无边框 Ghost 设置按钮并移除常驻摘要（仅异常时按需告警）
+    await expect(page.getByTestId("sidebar-footer-node")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-footer-alert")).toContainText("1 节点断连");
+
+    const footerMetrics = await page.evaluate(() => {
+      const sidebar = document.querySelector('[data-testid="aw-left-sidebar"]');
+      const footer = document.querySelector('[data-testid="sidebar-footer"]');
+      const btn = document.querySelector('[data-testid="sidebar-open-settings"]');
+      if (!sidebar || !footer || !btn) {
+        throw new Error("missing footer elements");
+      }
+      const sbRect = sidebar.getBoundingClientRect();
+      const ftRect = footer.getBoundingClientRect();
+      const btnRect = btn.getBoundingClientRect();
+      const btnStyle = getComputedStyle(btn);
+      return {
+        bottomDiff: Math.abs(ftRect.bottom - sbRect.bottom),
+        btnBorderTop: btnStyle.borderTopWidth,
+        btnWidthDiff: Math.abs(ftRect.width - btnRect.width),
+      };
+    });
+    expect(footerMetrics.bottomDiff).toBeLessThanOrEqual(2);
+    expect(footerMetrics.btnBorderTop).toBe("0px");
+    expect(footerMetrics.btnWidthDiff).toBeLessThanOrEqual(20);
+
+    // 节点全部恢复在线后，右侧异常告警消失保持留白
+    await page.evaluate(() => {
+      window.__aurigaSidebarPreview?.setNodeOnline("remote-offline", true);
+    });
+    await expect(page.getByTestId("sidebar-footer-alert")).toHaveCount(0);
+
+    // 整行 Ghost 按钮左右两端任意热区均可点击打开设置中心
+    const settingsBtnBox = await page.getByTestId("sidebar-open-settings").boundingBox();
+    expect(settingsBtnBox).not.toBeNull();
+    await page.mouse.click(
+      settingsBtnBox!.x + 20,
+      settingsBtnBox!.y + settingsBtnBox!.height / 2,
+    );
+    await page.mouse.click(
+      settingsBtnBox!.x + settingsBtnBox!.width - 20,
+      settingsBtnBox!.y + settingsBtnBox!.height / 2,
+    );
     await expect
       .poll(async () => page.evaluate(() => window.__aurigaSidebarPreview?.getSettingsOpenCount() ?? 0))
-      .toBe(1);
+      .toBe(2);
 
     await assertZeroOverflow(page);
     guards.assertZeroErrors();
@@ -459,16 +599,12 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
       .toBe(true);
 
     // 5. 390×600 窄视口全覆盖：
-    //    5a. 抽屉内展开本地过滤框按 Escape 仅收起过滤框而不误关整张抽屉（F03-R1-01）
+    //    5a. 抽屉内验证无重复漏斗按钮、状态筛选按钮不横向溢出且按 Escape 收起抽屉正常
     await page.setViewportSize({ width: 390, height: 600 });
     await page.getByTestId("aw-toggle-sidebar-btn").click();
     await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
-    await page.getByTestId("sidebar-toggle-search").click();
-    await expect(page.getByTestId("sidebar-search-input")).toBeVisible();
-    await page.getByTestId("sidebar-search-input").fill("Sandbox");
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("sidebar-search-wrap")).toHaveCount(0);
-    await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+    await expect(page.getByTestId("sidebar-toggle-search")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-filter-archived")).toBeVisible();
     await assertZeroOverflow(page);
 
     //    5b. 窄视口抽屉内上下文菜单零溢出

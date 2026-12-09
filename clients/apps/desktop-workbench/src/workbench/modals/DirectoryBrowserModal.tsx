@@ -5,7 +5,11 @@
  * - 接入全局 LIFO `Escape` 焦点栈与防竞态请求序号丢弃。
  */
 
-import type { HostDirectoryEntryWire, HostListDirectoriesResult } from "@auriga/contract-client";
+import type {
+  HostCreateDirectoryResult,
+  HostDirectoryEntryWire,
+  HostListDirectoriesResult,
+} from "@auriga/contract-client";
 import { Dialog } from "@kobalte/core/dialog";
 import { For, Show, createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import { Icon } from "../../components/ui/Icon.js";
@@ -13,7 +17,9 @@ import { useEscapeHandler } from "../layout/escape-context.js";
 import {
   buildDirectoryBreadcrumbs,
   filterDirectoryEntries,
+  normalizeCreateDirectoryErrorMessage,
   normalizeDirectoryErrorMessage,
+  validateNewDirectoryName,
 } from "./directory-browser-model.js";
 
 export interface DirectoryBrowserModalProps {
@@ -22,18 +28,59 @@ export interface DirectoryBrowserModalProps {
   readonly nodeKind: "local" | "remote";
   readonly initialPath?: string | null | undefined;
   readonly onListDirectories: (path: string | null) => Promise<HostListDirectoriesResult>;
+  readonly onCreateDirectory?:
+    | ((parentPath: string, name: string) => Promise<HostCreateDirectoryResult>)
+    | undefined;
   readonly onSelectDirectory: (path: string) => void;
   readonly onClose: () => void;
 }
 
 export function DirectoryBrowserModal(props: DirectoryBrowserModalProps) {
   const [loading, setLoading] = createSignal(false);
+  const [creating, setCreating] = createSignal(false);
+  const [createOpen, setCreateOpen] = createSignal(false);
+  const [newDirName, setNewDirName] = createSignal("");
+  const [createError, setCreateError] = createSignal<string | null>(null);
+  const [createdDir, setCreatedDir] = createSignal<HostCreateDirectoryResult | null>(null);
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [fallbackNotice, setFallbackNotice] = createSignal<string | null>(null);
   const [snapshot, setSnapshot] = createSignal<HostListDirectoriesResult | null>(null);
   const [filterText, setFilterText] = createSignal("");
 
   let requestSeq = 0;
+  let createInputEl: HTMLInputElement | undefined;
+  let newFolderBtnEl: HTMLButtonElement | undefined;
+
+  const closeCreateBar = (restoreFocus = false) => {
+    setCreateOpen(false);
+    setCreateError(null);
+    if (restoreFocus) {
+      queueMicrotask(() => {
+        newFolderBtnEl?.focus();
+      });
+    }
+  };
+
+  const resetCreateUi = () => {
+    setCreateOpen(false);
+    setNewDirName("");
+    setCreateError(null);
+    setCreatedDir(null);
+  };
+
+  useEscapeHandler(() =>
+    props.open && createOpen()
+      ? {
+          id: "modal-directory-browser-create",
+          tier: "modal_substate",
+          onEscape: () => {
+            if (!creating()) {
+              closeCreateBar(true);
+            }
+          },
+        }
+      : null,
+  );
 
   useEscapeHandler(() =>
     props.open
@@ -45,10 +92,19 @@ export function DirectoryBrowserModal(props: DirectoryBrowserModalProps) {
       : null,
   );
 
-  const loadPath = async (targetPath: string | null, allowInitialFallback = false) => {
+  const loadPath = async (
+    targetPath: string | null,
+    allowInitialFallback = false,
+    preserveCreateFeedback = false,
+  ) => {
     const seq = ++requestSeq;
     setLoading(true);
     setErrorMsg(null);
+    if (!preserveCreateFeedback) {
+      setCreateOpen(false);
+      setCreateError(null);
+      setCreatedDir(null);
+    }
     if (!allowInitialFallback) {
       setFallbackNotice(null);
     }
@@ -95,6 +151,8 @@ export function DirectoryBrowserModal(props: DirectoryBrowserModalProps) {
       ([open, initialPath]) => {
         if (!open) {
           requestSeq += 1;
+          setCreating(false);
+          resetCreateUi();
           return;
         }
         untrack(() => {
@@ -102,12 +160,64 @@ export function DirectoryBrowserModal(props: DirectoryBrowserModalProps) {
           setErrorMsg(null);
           setFallbackNotice(null);
           setFilterText("");
+          setCreating(false);
+          resetCreateUi();
           const trimmed = initialPath?.trim() || null;
           void loadPath(trimmed, trimmed !== null);
         });
       },
     ),
   );
+
+  const handleOpenCreateBar = () => {
+    if (!props.onCreateDirectory || loading() || creating() || !snapshot()?.currentPath) {
+      return;
+    }
+    setCreateError(null);
+    setCreatedDir(null);
+    setNewDirName("");
+    setCreateOpen(true);
+    queueMicrotask(() => {
+      createInputEl?.focus();
+    });
+  };
+
+  const handleSubmitCreate = async (e?: SubmitEvent) => {
+    e?.preventDefault();
+    if (creating() || loading()) {
+      return;
+    }
+    const createFn = props.onCreateDirectory;
+    const parentPath = snapshot()?.currentPath;
+    if (!createFn || !parentPath) {
+      return;
+    }
+    const candidateName = newDirName();
+    const validationErr = validateNewDirectoryName(candidateName);
+    if (validationErr) {
+      setCreateError(validationErr);
+      return;
+    }
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const created = await createFn(parentPath, candidateName);
+      if (!props.open || snapshot()?.currentPath !== parentPath) {
+        return;
+      }
+      closeCreateBar(true);
+      setNewDirName("");
+      setCreatedDir(created);
+      await loadPath(parentPath, false, true);
+    } catch (err) {
+      if (!props.open || snapshot()?.currentPath !== parentPath) {
+        return;
+      }
+      setCreateError(normalizeCreateDirectoryErrorMessage(err));
+    } finally {
+      setCreating(false);
+    }
+  };
 
   const breadcrumbs = createMemo(() => {
     const current = snapshot()?.currentPath ?? "";
@@ -224,14 +334,96 @@ export function DirectoryBrowserModal(props: DirectoryBrowserModalProps) {
                   type="button"
                   class="aw-modal-chip"
                   data-testid="dir-browser-refresh-btn"
-                  disabled={loading()}
+                  disabled={loading() || creating()}
                   aria-label="刷新当前目录"
                   onClick={() => void loadPath(snapshot()?.currentPath ?? null)}
                 >
                   <Icon name="refresh-cw" size={12} spin={loading()} />
                   <span>刷新</span>
                 </button>
+
+                <Show when={props.onCreateDirectory}>
+                  <button
+                    ref={(el) => {
+                      newFolderBtnEl = el;
+                    }}
+                    type="button"
+                    class={createOpen() ? "aw-modal-chip is-active" : "aw-modal-chip"}
+                    data-testid="dir-browser-new-folder-btn"
+                    disabled={loading() || creating() || !snapshot()?.currentPath}
+                    onClick={() => {
+                      if (createOpen()) {
+                        closeCreateBar(true);
+                      } else {
+                        handleOpenCreateBar();
+                      }
+                    }}
+                  >
+                    <Icon name="folder-plus" size={12} />
+                    <span>新建文件夹</span>
+                  </button>
+                </Show>
               </div>
+
+              <Show when={createOpen()}>
+                <form
+                  class="aw-dir-browser-create-bar"
+                  data-testid="dir-browser-create-bar"
+                  onSubmit={(e) => void handleSubmitCreate(e)}
+                >
+                  <div class="aw-dir-browser-create-row">
+                    <input
+                      ref={(el) => {
+                        createInputEl = el;
+                      }}
+                      type="text"
+                      class="aw-dir-browser-create-input"
+                      data-testid="dir-browser-create-input"
+                      value={newDirName()}
+                      placeholder="输入新文件夹名称（仅创建单层目录）…"
+                      disabled={creating()}
+                      onInput={(e) => {
+                        setNewDirName(e.currentTarget.value);
+                        if (createError()) {
+                          setCreateError(null);
+                        }
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      class="aw-modal-btn is-primary aw-dir-browser-create-btn"
+                      data-testid="dir-browser-create-submit"
+                      disabled={creating() || loading()}
+                    >
+                      <span>{creating() ? "创建中…" : "创建"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="aw-modal-btn aw-dir-browser-create-btn"
+                      data-testid="dir-browser-create-cancel"
+                      disabled={creating()}
+                      onClick={() => {
+                        closeCreateBar(true);
+                      }}
+                    >
+                      <span>取消</span>
+                    </button>
+                  </div>
+                  <Show when={createError()}>
+                    {(msg) => (
+                      <div
+                        class="aw-modal-alert is-danger aw-dir-browser-create-error"
+                        data-testid="dir-browser-create-error"
+                      >
+                        <div class="aw-modal-alert-main">
+                          <Icon name="alert-triangle" size={13} />
+                          <span>{msg()}</span>
+                        </div>
+                      </div>
+                    )}
+                  </Show>
+                </form>
+              </Show>
 
               <Show when={breadcrumbs().length > 0}>
                 <nav
@@ -279,6 +471,43 @@ export function DirectoryBrowserModal(props: DirectoryBrowserModalProps) {
             </div>
 
             <div class="aw-modal-body scroll-region aw-dir-browser-body">
+              <Show when={createdDir()}>
+                {(created) => (
+                  <div
+                    class="aw-dir-browser-create-success"
+                    data-testid="dir-browser-create-success"
+                  >
+                    <div class="aw-dir-browser-create-success-main">
+                      <Icon name="check" size={14} />
+                      <span>已创建文件夹「{created().name}」</span>
+                    </div>
+                    <div class="aw-dir-browser-create-success-actions">
+                      <button
+                        type="button"
+                        class="aw-modal-inline-action"
+                        data-testid="dir-browser-enter-created"
+                        disabled={loading() || creating()}
+                        onClick={() => void loadPath(created().path)}
+                      >
+                        进入目录
+                      </button>
+                      <button
+                        type="button"
+                        class="aw-modal-inline-action"
+                        data-testid="dir-browser-pick-created"
+                        disabled={loading() || creating()}
+                        onClick={() => {
+                          props.onSelectDirectory(created().path);
+                          props.onClose();
+                        }}
+                      >
+                        直接选中
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </Show>
+
               <Show when={fallbackNotice()}>
                 {(notice) => (
                   <div class="aw-modal-alert is-warn" data-testid="dir-browser-fallback-notice">

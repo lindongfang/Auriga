@@ -239,8 +239,16 @@ export function ComposerPreview() {
     const listRes = await mock.transport.sendCommand(nextRequestId(), "session_list", {
       includeArchived: true,
     });
+    const sanitizedList = listRes.sessions.map((s) =>
+      s.sessionId === "sess-alpha" ? { ...s, isRunning: false, pendingApprovals: 0 } : s,
+    );
+    await mock.transport.sendCommand(nextRequestId(), "elicitation_respond", {
+      sessionId: "sess-alpha",
+      elicitationId: "elicit-alpha-1",
+      decision: { kind: "cancelled" },
+    });
     const withAgy: SessionSummary[] = [
-      ...listRes.sessions,
+      ...sanitizedList,
       {
         sessionId: "sess-agy",
         workspacePath: "D:/Workspace/Auriga",
@@ -364,6 +372,18 @@ export function ComposerPreview() {
     }
   });
 
+  const applyTurnPhase = (next: PreviewTurnPhase) => {
+    setTurnPhase(next);
+    const sid = untrack(() => activeSession()?.sessionId);
+    if (sid) {
+      updateLocalSession(sid, (s) => ({
+        ...s,
+        isRunning: next === "running",
+        pendingApprovals: next === "blocked" ? 1 : 0,
+      }));
+    }
+  };
+
   const applyScenario = (next: PreviewScenarioId) => {
     setScenario(next);
     setReadonlyForce(next === "readonly");
@@ -395,6 +415,12 @@ export function ComposerPreview() {
               ? "sess-archived"
               : "sess-alpha";
     store.selectSession(targetSessionId);
+    const phase = untrack(() => turnPhase());
+    updateLocalSession(targetSessionId, (s) => ({
+      ...s,
+      isRunning: phase === "running",
+      pendingApprovals: phase === "blocked" ? 1 : 0,
+    }));
   };
 
   const activeSession = createMemo<SessionSummary | null>(() => {
@@ -555,7 +581,7 @@ export function ComposerPreview() {
       sessionId: sid,
     });
     setQueuedItems([]);
-    setTurnPhase("idle");
+    applyTurnPhase("idle");
     appendLog("session_cancel", { sessionId: sid });
   };
 
@@ -681,7 +707,7 @@ export function ComposerPreview() {
                   class="awc-preview-chip-btn"
                   data-active={turnPhase() === p ? "true" : "false"}
                   data-testid={`preview-turn-${p}`}
-                  onClick={() => setTurnPhase(p)}
+                  onClick={() => applyTurnPhase(p)}
                 >
                   {p}
                 </button>

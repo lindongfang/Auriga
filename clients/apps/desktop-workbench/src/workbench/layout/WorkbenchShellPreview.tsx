@@ -245,8 +245,6 @@ export function WorkbenchShellPreview() {
   const [wideLines, setWideLines] = createSignal<string[]>([]);
   const [iconStrokeWidth, setIconStrokeWidth] = createSignal(1.5);
 
-  const [startupDialogOpen, setStartupDialogOpen] = createSignal(false);
-  const [startupModeSelected, setStartupModeSelected] = createSignal<string | null>(null);
   const [closeGuardSummary, setCloseGuardSummary] = createSignal<CloseGuardSummary | null>(null);
   const [closeGuardBusy, setCloseGuardBusy] = createSignal(false);
   const [closeGuardOutcome, setCloseGuardOutcome] = createSignal<string | null>(null);
@@ -442,14 +440,6 @@ export function WorkbenchShellPreview() {
             <button
               type="button"
               class="desktop-button"
-              data-testid="preview-open-startup-btn"
-              onClick={() => setStartupDialogOpen(true)}
-            >
-              打开启动引导
-            </button>
-            <button
-              type="button"
-              class="desktop-button"
               data-testid="preview-toggle-notifier-btn"
               onClick={() =>
                 setGrantedScope((s) => (s === "remote_notifier" ? "local_owner" : "remote_notifier"))
@@ -471,10 +461,6 @@ export function WorkbenchShellPreview() {
 
           <Show when={inlineEditOpen()}>
             <div data-testid="preview-inline-edit">行内编辑态（Tier 4）</div>
-          </Show>
-
-          <Show when={startupModeSelected()}>
-            {(mode) => <div data-testid="preview-startup-selected">{mode()}</div>}
           </Show>
 
           <Show when={closeGuardOutcome()}>
@@ -537,15 +523,6 @@ export function WorkbenchShellPreview() {
           }}
         />
       }
-      startupModeDialog={{
-        open: startupDialogOpen(),
-        busy: false,
-        errorMessage: null,
-        onSelectMode: (mode) => {
-          setStartupModeSelected(mode);
-          setStartupDialogOpen(false);
-        },
-      }}
       closeGuard={{
         summary: closeGuardSummary(),
         busy: closeGuardBusy(),

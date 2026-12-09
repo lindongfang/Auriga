@@ -20,6 +20,7 @@ export interface ComposerActionGroupProps {
   readonly canWrite: boolean;
   readonly activeTurn: boolean;
   readonly blockedOnUser: boolean;
+  readonly isRunning?: boolean | undefined;
   readonly isExternalPreview: boolean;
   readonly hasDraft: boolean;
   readonly supportsSteer: boolean;
@@ -39,6 +40,7 @@ export function ComposerActionGroup(props: ComposerActionGroupProps) {
       canWrite: props.canWrite,
       activeTurn: props.activeTurn,
       blockedOnUser: props.blockedOnUser,
+      isRunning: props.isRunning,
       isExternalPreview: props.isExternalPreview,
       hasDraft: props.hasDraft,
       supportsSteer: props.supportsSteer,
