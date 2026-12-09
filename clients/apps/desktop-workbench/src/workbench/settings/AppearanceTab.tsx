@@ -37,7 +37,7 @@ export function AppearanceTab(props: AppearanceTabProps) {
       </div>
 
       <div class="aw-settings-card">
-        <strong>工作台主题</strong>
+        <strong class="aw-settings-card-title">工作台主题</strong>
         <div class="aw-settings-grid-3">
           <For each={THEME_SCHEMES}>
             {(schemeId) => {
@@ -83,7 +83,7 @@ export function AppearanceTab(props: AppearanceTabProps) {
       <div class="aw-settings-card" data-testid="appearance-reading-width-card">
         <div class="aw-settings-row">
           <div>
-            <strong>居中阅读列宽</strong>
+            <strong class="aw-settings-card-title">居中阅读列宽</strong>
             <p class="aw-settings-desc">控制对话时间线与底部输入坞的最大居中宽度</p>
           </div>
           <div class="aw-settings-width-group" role="group" aria-label="居中阅读列宽">
@@ -106,7 +106,7 @@ export function AppearanceTab(props: AppearanceTabProps) {
 
       <div class="aw-settings-card">
         <div>
-          <strong>对话展示模式</strong>
+          <strong class="aw-settings-card-title">对话展示模式</strong>
           <p class="aw-settings-desc">与会话顶栏 4 档展示模式 1:1 双向同步（含极简专注 Zen 模式）</p>
         </div>
         <div class="aw-settings-grid-2">
