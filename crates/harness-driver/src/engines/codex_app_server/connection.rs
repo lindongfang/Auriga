@@ -1044,33 +1044,43 @@ fn dispatch_incoming_message<D: CodexInboundDispatcher>(
     }
 }
 
+pub(crate) struct ParsedApprovalParams {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub item_id: String,
+    pub safe_reason: Option<String>,
+    pub available_decisions: Option<Vec<Box<RawValue>>>,
+}
+
+fn normalize_available_decisions(raw: Option<Vec<Box<RawValue>>>) -> Option<Vec<Box<RawValue>>> {
+    raw.filter(|items| !items.is_empty())
+}
+
 pub(crate) fn parse_approval_params(
     kind: CodexApprovalKind,
     raw_params: &RawValue,
-) -> Option<(String, String, String, Option<String>)> {
+) -> Option<ParsedApprovalParams> {
     match kind {
         CodexApprovalKind::CommandExecution => {
             serde_json::from_str::<CommandApprovalParamsWire>(raw_params.get())
                 .ok()
-                .map(|p| {
-                    (
-                        p.thread_id,
-                        p.turn_id,
-                        p.item_id,
-                        p.reason.map(|_| "命令执行权限审批".to_owned()),
-                    )
+                .map(|p| ParsedApprovalParams {
+                    thread_id: p.thread_id,
+                    turn_id: p.turn_id,
+                    item_id: p.item_id,
+                    safe_reason: p.reason.map(|_| "命令执行权限审批".to_owned()),
+                    available_decisions: normalize_available_decisions(p.available_decisions),
                 })
         }
         CodexApprovalKind::FileChange => {
             serde_json::from_str::<FileChangeApprovalParamsWire>(raw_params.get())
                 .ok()
-                .map(|p| {
-                    (
-                        p.thread_id,
-                        p.turn_id,
-                        p.item_id,
-                        p.reason.map(|_| "文件修改权限审批".to_owned()),
-                    )
+                .map(|p| ParsedApprovalParams {
+                    thread_id: p.thread_id,
+                    turn_id: p.turn_id,
+                    item_id: p.item_id,
+                    safe_reason: p.reason.map(|_| "文件修改权限审批".to_owned()),
+                    available_decisions: normalize_available_decisions(p.available_decisions),
                 })
         }
     }
@@ -1101,10 +1111,8 @@ fn handle_single_session_server_request(
         }
     };
 
-    let Some((thread_id, turn_id, item_id, safe_reason)) =
-        params.and_then(|raw| parse_approval_params(kind, raw))
-    else {
-        send_approval_response(&ctx.stdin_queue, &raw_id, CodexApprovalDecision::Cancel);
+    let Some(parsed) = params.and_then(|raw| parse_approval_params(kind, raw)) else {
+        send_approval_response(&ctx.stdin_queue, &raw_id, &CodexApprovalDecision::Cancel);
         return;
     };
 
@@ -1112,10 +1120,11 @@ fn handle_single_session_server_request(
         raw_id: raw_id.clone(),
         correlation_id: id.clone(),
         kind,
-        thread_id,
-        turn_id,
-        item_id,
-        reason: safe_reason,
+        thread_id: parsed.thread_id,
+        turn_id: parsed.turn_id,
+        item_id: parsed.item_id,
+        reason: parsed.safe_reason,
+        available_decisions: parsed.available_decisions,
     };
 
     let callback = if let Some(router_cb) = &ctx.approval_router {
@@ -1126,14 +1135,14 @@ fn handle_single_session_server_request(
 
     let Some(callback) = callback else {
         // 未绑定来源或无审批处理程序时立即直接回传 cancel，严禁登记进 PendingPermissionRegistry 污染看门狗。
-        send_approval_response(&ctx.stdin_queue, &raw_id, CodexApprovalDecision::Cancel);
+        send_approval_response(&ctx.stdin_queue, &raw_id, &CodexApprovalDecision::Cancel);
         return;
     };
 
     let req_cancel = CancellationToken::new();
     let Some(seq) = ctx.pending_permissions.try_insert(&id, &req_cancel) else {
         // 相同 requestId 在途重复到达时拒绝并保持既有槽位完整。
-        send_approval_response(&ctx.stdin_queue, &raw_id, CodexApprovalDecision::Cancel);
+        send_approval_response(&ctx.stdin_queue, &raw_id, &CodexApprovalDecision::Cancel);
         return;
     };
 
@@ -1162,7 +1171,9 @@ fn handle_single_session_server_request(
         };
         let committed = pending_permissions.complete_if_active(&id, seq, &req_cancel, || {
             !conn_cancel.is_cancelled()
-                && decision.is_some_and(|d| send_approval_response(&stdin_queue, &raw_id, d))
+                && decision
+                    .as_ref()
+                    .is_some_and(|d| send_approval_response(&stdin_queue, &raw_id, d))
         });
         guard.disarm();
         if !committed {
@@ -1274,18 +1285,16 @@ pub(crate) fn send_user_input_response(
 pub(crate) fn send_approval_response(
     stdin_queue: &StdinWriterQueue,
     raw_id: &RawValue,
-    decision: CodexApprovalDecision,
+    decision: &CodexApprovalDecision,
 ) -> bool {
     let payload = OutgoingCodexResponse {
         id: raw_id,
-        result: ApprovalDecisionResponseBody {
-            decision: decision.as_wire_str(),
-        },
+        result: ApprovalDecisionResponseBody { decision },
     };
     let Ok(bytes) = serde_json::to_vec(&payload) else {
         return false;
     };
-    if bytes.len() > MAX_CODEX_LINE_BYTES {
+    if bytes.len() > MAX_CODEX_LINE_BYTES || bytes.contains(&b'\n') || bytes.contains(&b'\r') {
         return false;
     }
     stdin_queue.push_line(bytes).is_ok()
@@ -1758,5 +1767,108 @@ mod tests {
                 capability: "model/list".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn p3hd1_parse_available_decisions_and_send_approval_response_boundaries() {
+        // 1. CommandExecution 与 FileChange 解析混合 availableDecisions 与大整数
+        let cmd_raw = RawValue::from_string(
+            r#"{
+                "threadId": "thr_cmd",
+                "turnId": "turn_1",
+                "itemId": "item_1",
+                "reason": "SECRET_CMD_REASON --token=abc",
+                "availableDecisions": [
+                    "accept",
+                    {"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["ssh","prod.internal.corp"]}},
+                    {"applyNetworkPolicyAmendment":{"network_policy_amendment":{"host":"api.internal.corp","action":"allow"}}},
+                    {"futureRule":{"seq":900719925474099312345,"nested":true}},
+                    "cancel"
+                ]
+            }"#
+            .to_owned(),
+        )
+        .expect("cmd_raw");
+        let parsed_cmd = parse_approval_params(CodexApprovalKind::CommandExecution, &cmd_raw)
+            .expect("parse command approval");
+        assert_eq!(parsed_cmd.thread_id, "thr_cmd");
+        let decisions = parsed_cmd
+            .available_decisions
+            .expect("available decisions present");
+        assert_eq!(decisions.len(), 5);
+        assert_eq!(decisions[0].get(), r#""accept""#);
+        assert!(decisions[1].get().contains("prod.internal.corp"));
+        assert!(decisions[2].get().contains("api.internal.corp"));
+        assert!(decisions[3].get().contains("900719925474099312345"));
+        assert_eq!(decisions[4].get(), r#""cancel""#);
+
+        let file_raw = RawValue::from_string(
+            r#"{
+                "threadId": "thr_fc",
+                "turnId": "turn_2",
+                "itemId": "item_2",
+                "availableDecisions": ["accept", {"futureFileRule":{"id":900719925474099312345}}]
+            }"#
+            .to_owned(),
+        )
+        .expect("file_raw");
+        let parsed_fc = parse_approval_params(CodexApprovalKind::FileChange, &file_raw)
+            .expect("parse file change approval");
+        assert_eq!(
+            parsed_fc
+                .available_decisions
+                .as_ref()
+                .map(std::vec::Vec::len),
+            Some(2)
+        );
+
+        // 2. 老版本省略、显式 null 与空数组均归一化为 None
+        for empty_case in [
+            r#"{"threadId":"t","turnId":"u","itemId":"i"}"#,
+            r#"{"threadId":"t","turnId":"u","itemId":"i","availableDecisions":null}"#,
+            r#"{"threadId":"t","turnId":"u","itemId":"i","availableDecisions":[]}"#,
+        ] {
+            let raw = RawValue::from_string(empty_case.to_owned()).expect("raw");
+            let parsed = parse_approval_params(CodexApprovalKind::CommandExecution, &raw)
+                .expect("parse legacy/empty");
+            assert!(parsed.available_decisions.is_none());
+        }
+
+        // 3. send_approval_response 精确写回、保留大整数、拦截超限与多行注入
+        let queue = StdinWriterQueue::new(16);
+        let raw_id = RawValue::from_string("\"req-raw-1\"".to_owned()).expect("raw_id");
+        assert!(send_approval_response(
+            &queue,
+            &raw_id,
+            &CodexApprovalDecision::RawJson(decisions[3].clone()),
+        ));
+        let written = queue.pop_blocking().expect("written line");
+        let line_text = std::str::from_utf8(&written).expect("utf8");
+        assert!(!line_text.contains("\"jsonrpc\""));
+        assert!(line_text.contains(r#""id":"req-raw-1""#));
+        assert!(line_text.contains("900719925474099312345"));
+        let line_val: serde_json::Value = serde_json::from_str(line_text).expect("valid json");
+        assert_eq!(line_val["id"], "req-raw-1");
+        assert_eq!(line_val["result"]["decision"]["futureRule"]["nested"], true);
+
+        // 超 MAX_CODEX_LINE_BYTES 拒绝入队
+        let huge_payload = format!("\"{}\"", "a".repeat(MAX_CODEX_LINE_BYTES));
+        let huge_raw = RawValue::from_string(huge_payload).expect("huge raw");
+        assert!(!send_approval_response(
+            &queue,
+            &raw_id,
+            &CodexApprovalDecision::RawJson(huge_raw),
+        ));
+
+        // 含裸换行符拒绝入队（防止 JSONL 帧撕裂）
+        let multiline_raw = RawValue::from_string("{\n\"x\":1}".to_owned()).expect("multiline raw");
+        assert!(!send_approval_response(
+            &queue,
+            &raw_id,
+            &CodexApprovalDecision::RawJson(multiline_raw),
+        ));
+
+        queue.close();
+        assert!(queue.pop_blocking().is_none());
     }
 }

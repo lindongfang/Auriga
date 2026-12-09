@@ -1154,7 +1154,7 @@ fn write_fail_closed_cancel_response(
 ) {
     match kind {
         ServerRequestCancelKind::Approval => {
-            let _ = send_approval_response(stdin_queue, raw_id, CodexApprovalDecision::Cancel);
+            let _ = send_approval_response(stdin_queue, raw_id, &CodexApprovalDecision::Cancel);
         }
         ServerRequestCancelKind::UserInput => {
             let cancel_val =
@@ -1268,34 +1268,34 @@ impl MuxInboundDispatcher {
         kind: CodexApprovalKind,
         params: Option<&RawValue>,
     ) {
-        let Some((thread_id, turn_id, item_id, safe_reason)) =
-            params.and_then(|raw| parse_approval_params(kind, raw))
-        else {
+        let Some(parsed) = params.and_then(|raw| parse_approval_params(kind, raw)) else {
             let _ =
-                send_approval_response(&self.stdin_queue, &raw_id, CodexApprovalDecision::Cancel);
+                send_approval_response(&self.stdin_queue, &raw_id, &CodexApprovalDecision::Cancel);
             return;
         };
 
-        let Some(slot) = self.core.lookup_active_slot(&thread_id) else {
+        let Some(slot) = self.core.lookup_active_slot(&parsed.thread_id) else {
             let _ =
-                send_approval_response(&self.stdin_queue, &raw_id, CodexApprovalDecision::Cancel);
+                send_approval_response(&self.stdin_queue, &raw_id, &CodexApprovalDecision::Cancel);
             return;
         };
 
+        let thread_id = parsed.thread_id;
         let meta = CodexApprovalMeta {
             raw_id: raw_id.clone(),
             correlation_id: id.clone(),
             kind,
             thread_id: thread_id.clone(),
-            turn_id,
-            item_id,
-            reason: safe_reason,
+            turn_id: parsed.turn_id,
+            item_id: parsed.item_id,
+            reason: parsed.safe_reason,
+            available_decisions: parsed.available_decisions,
         };
 
         // 锁外执行路由回调解析，随后重新加锁二次复核槽位仍然在册且无重复请求 ID。
         let Some(callback) = slot.resolve_approval_callback(&meta) else {
             let _ =
-                send_approval_response(&self.stdin_queue, &raw_id, CodexApprovalDecision::Cancel);
+                send_approval_response(&self.stdin_queue, &raw_id, &CodexApprovalDecision::Cancel);
             return;
         };
 
@@ -1312,7 +1312,7 @@ impl MuxInboundDispatcher {
             &self.conn_cancel,
         ) else {
             let _ =
-                send_approval_response(&self.stdin_queue, &raw_id, CodexApprovalDecision::Cancel);
+                send_approval_response(&self.stdin_queue, &raw_id, &CodexApprovalDecision::Cancel);
             return;
         };
 
@@ -1342,7 +1342,9 @@ impl MuxInboundDispatcher {
             };
             let committed =
                 core.complete_in_flight_request(&slot, &id, seq, &req_cancel, &conn_cancel, || {
-                    decision.is_some_and(|d| send_approval_response(&stdin_queue, &raw_id, d))
+                    decision
+                        .as_ref()
+                        .is_some_and(|d| send_approval_response(&stdin_queue, &raw_id, d))
                 });
             guard.disarm();
             if !committed {

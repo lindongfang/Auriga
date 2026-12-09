@@ -385,6 +385,9 @@ impl_codex_extensible_struct! {
             model: Option<String> = "model";
             model_provider: Option<String> = "modelProvider";
             cwd: Option<String> = "cwd";
+            approval_policy: Option<Box<RawValue>> = "approvalPolicy";
+            sandbox: Option<Box<RawValue>> = "sandbox";
+            reasoning_effort: Option<String> = "reasoningEffort";
         }
     }
 }
@@ -413,6 +416,9 @@ impl_codex_extensible_struct! {
             model: Option<String> = "model";
             model_provider: Option<String> = "modelProvider";
             cwd: Option<String> = "cwd";
+            approval_policy: Option<Box<RawValue>> = "approvalPolicy";
+            sandbox: Option<Box<RawValue>> = "sandbox";
+            reasoning_effort: Option<String> = "reasoningEffort";
         }
     }
 }
@@ -1677,9 +1683,8 @@ pub enum CodexApprovalKind {
     FileChange,
 }
 
-/// Codex 四态标准权限决策（与 `CommandExecutionApprovalDecision` / `FileChangeApprovalDecision` 对齐）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Codex 权限审批决策（向后兼容四态标准词，并支持原生 JSON 决策原文盲透传）。
+#[derive(Clone)]
 pub enum CodexApprovalDecision {
     /// 单次放行。
     Accept,
@@ -1689,28 +1694,90 @@ pub enum CodexApprovalDecision {
     Decline,
     /// 拒绝本次动作并立即中断回合。
     Cancel,
+    /// 原生决策原始 JSON 字面量（盲透传写回 `result.decision`，如规则建议对象或网络策略对象）。
+    RawJson(Box<RawValue>),
+}
+
+impl fmt::Debug for CodexApprovalDecision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Accept => f.write_str("Accept"),
+            Self::AcceptForSession => f.write_str("AcceptForSession"),
+            Self::Decline => f.write_str("Decline"),
+            Self::Cancel => f.write_str("Cancel"),
+            Self::RawJson(raw) => f
+                .debug_tuple("RawJson")
+                .field(&format_args!("[REDACTED; bytes={}]", raw.get().len()))
+                .finish(),
+        }
+    }
+}
+
+impl PartialEq for CodexApprovalDecision {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Accept, Self::Accept)
+            | (Self::AcceptForSession, Self::AcceptForSession)
+            | (Self::Decline, Self::Decline)
+            | (Self::Cancel, Self::Cancel) => true,
+            (Self::RawJson(lhs), Self::RawJson(rhs)) => lhs.get() == rhs.get(),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for CodexApprovalDecision {}
+
+impl Serialize for CodexApprovalDecision {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Accept => serializer.serialize_str("accept"),
+            Self::AcceptForSession => serializer.serialize_str("acceptForSession"),
+            Self::Decline => serializer.serialize_str("decline"),
+            Self::Cancel => serializer.serialize_str("cancel"),
+            Self::RawJson(raw) => raw.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CodexApprovalDecision {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Box::<RawValue>::deserialize(deserializer)?;
+        if let Ok(text) = serde_json::from_str::<&str>(raw.get()) {
+            match text {
+                "accept" => return Ok(Self::Accept),
+                "acceptForSession" => return Ok(Self::AcceptForSession),
+                "decline" => return Ok(Self::Decline),
+                "cancel" => return Ok(Self::Cancel),
+                _ => {}
+            }
+        }
+        Ok(Self::RawJson(raw))
+    }
 }
 
 impl CodexApprovalDecision {
-    /// 返回与标准 JSON 字面量完全一致的字符串标识。
+    /// 返回与标准四态 JSON 字面量一致的字符串标识；`RawJson` 变体返回 `None`。
     #[must_use]
-    pub const fn as_wire_str(self) -> &'static str {
+    pub const fn as_wire_str(&self) -> Option<&'static str> {
         match self {
-            Self::Accept => "accept",
-            Self::AcceptForSession => "acceptForSession",
-            Self::Decline => "decline",
-            Self::Cancel => "cancel",
+            Self::Accept => Some("accept"),
+            Self::AcceptForSession => Some("acceptForSession"),
+            Self::Decline => Some("decline"),
+            Self::Cancel => Some("cancel"),
+            Self::RawJson(_) => None,
         }
     }
 
-    /// 返回精确的 JSON 字符串字面量。
+    /// 返回精确的 JSON 决策字面量（标准四态为带引号字符串，`RawJson` 返回原始 JSON 文本）。
     #[must_use]
-    pub const fn as_raw_json_literal(self) -> &'static str {
+    pub fn as_raw_json_literal(&self) -> &str {
         match self {
             Self::Accept => "\"accept\"",
             Self::AcceptForSession => "\"acceptForSession\"",
             Self::Decline => "\"decline\"",
             Self::Cancel => "\"cancel\"",
+            Self::RawJson(raw) => raw.get(),
         }
     }
 
@@ -1731,8 +1798,8 @@ impl CodexApprovalDecision {
     }
 }
 
-/// 反向权限请求元数据（用于读线程同步路由归属判定）。
-#[derive(Clone, Debug)]
+/// 反向权限请求元数据（用于读线程同步路由归属判定；自定义脱敏 `Debug` 防止命令参数或域名泄漏）。
+#[derive(Clone)]
 pub struct CodexApprovalMeta {
     /// 原始 `RequestId` JSON 字面量（整数或字符串）。
     pub raw_id: Box<RawValue>,
@@ -1748,6 +1815,27 @@ pub struct CodexApprovalMeta {
     pub item_id: String,
     /// 可选脱敏原因说明。
     pub reason: Option<String>,
+    /// 可选原生决策原始 JSON 列表（盲透传自 `availableDecisions`；老版本省略、`null` 或空数组时为 `None`）。
+    pub available_decisions: Option<Vec<Box<RawValue>>>,
+}
+
+impl fmt::Debug for CodexApprovalMeta {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_decisions = self
+            .available_decisions
+            .as_ref()
+            .map(|items| format!("[REDACTED; count={}]", items.len()));
+        f.debug_struct("CodexApprovalMeta")
+            .field("raw_id", &self.raw_id)
+            .field("correlation_id", &self.correlation_id)
+            .field("kind", &self.kind)
+            .field("thread_id", &self.thread_id)
+            .field("turn_id", &self.turn_id)
+            .field("item_id", &self.item_id)
+            .field("reason", &self.reason.as_ref().map(|_| "[REDACTED]"))
+            .field("available_decisions", &redacted_decisions)
+            .finish()
+    }
 }
 
 /// 下行服务端发起的反向权限审批请求上下文（含提交回执接收端）。
@@ -1769,6 +1857,8 @@ pub(crate) struct CommandApprovalParamsWire {
     pub item_id: String,
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub available_decisions: Option<Vec<Box<RawValue>>>,
 }
 
 #[derive(Deserialize)]
@@ -1779,6 +1869,8 @@ pub(crate) struct FileChangeApprovalParamsWire {
     pub item_id: String,
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub available_decisions: Option<Vec<Box<RawValue>>>,
 }
 
 /// 回合计划步骤状态枚举（兼容 Codex App Server v2 `inProgress` 与 `in_progress` 及未来状态兜底）。
@@ -2707,8 +2799,8 @@ pub(crate) struct OutgoingCodexErrorBody<'a> {
 }
 
 #[derive(Serialize)]
-pub(crate) struct ApprovalDecisionResponseBody {
-    pub decision: &'static str,
+pub(crate) struct ApprovalDecisionResponseBody<'a> {
+    pub decision: &'a CodexApprovalDecision,
 }
 
 fn value_has_active_turn_not_steerable(val: &serde_json::Value) -> bool {
@@ -2951,6 +3043,220 @@ mod tests {
             assert!(!rendered.contains("/Users/alice"));
             assert!(!rendered.contains("SECRET_UNSUB_PROMPT"));
             assert!(!rendered.contains('\u{0007}'));
+        }
+    }
+
+    #[test]
+    fn p3hd1_thread_start_wire_config_and_big_ints() {
+        let mut req_extra = BTreeMap::new();
+        req_extra.insert(
+            "xHint".to_owned(),
+            RawValue::from_string(r#"{"seq":900719925474099312345}"#.to_owned()).expect("raw"),
+        );
+        let full_start = ThreadStartParams {
+            cwd: Some("/repo/app".to_owned()),
+            model: Some("gpt-5.4".to_owned()),
+            approval_policy: Some("on-request".to_owned()),
+            sandbox: Some("workspace-write".to_owned()),
+            extra: req_extra,
+        };
+        let wire_full = serde_json::to_string(&OutgoingCodexRequest {
+            id: 101,
+            method: "thread/start",
+            params: &full_start,
+        })
+        .expect("serialize full thread/start");
+        assert!(!wire_full.contains("\"jsonrpc\""));
+        assert!(wire_full.contains("900719925474099312345"));
+        let full_val: serde_json::Value = serde_json::from_str(&wire_full).expect("json");
+        assert_eq!(full_val["params"]["cwd"], "/repo/app");
+        assert_eq!(full_val["params"]["model"], "gpt-5.4");
+        assert_eq!(full_val["params"]["approvalPolicy"], "on-request");
+        assert_eq!(full_val["params"]["sandbox"], "workspace-write");
+
+        let min_start = ThreadStartParams::default();
+        let wire_min = serde_json::to_string(&OutgoingCodexRequest {
+            id: 102,
+            method: "thread/start",
+            params: &min_start,
+        })
+        .expect("serialize default thread/start");
+        assert!(!wire_min.contains("\"jsonrpc\""));
+        assert!(!wire_min.contains("\"cwd\""));
+        assert!(!wire_min.contains("\"model\""));
+        assert!(!wire_min.contains("\"approvalPolicy\""));
+        assert!(!wire_min.contains("\"sandbox\""));
+
+        let parsed_start_str: ThreadStartResult = serde_json::from_str(
+            r#"{
+                "thread": {"id": "thr_st_1"},
+                "model": "o3",
+                "approvalPolicy": "on-request",
+                "sandbox": "read-only",
+                "reasoningEffort": null
+            }"#,
+        )
+        .expect("parse ThreadStartResult str");
+        assert_eq!(parsed_start_str.model.as_deref(), Some("o3"));
+        assert_eq!(
+            parsed_start_str.approval_policy.as_ref().map(|v| v.get()),
+            Some("\"on-request\"")
+        );
+        assert_eq!(
+            parsed_start_str.sandbox.as_ref().map(|v| v.get()),
+            Some("\"read-only\"")
+        );
+        assert!(parsed_start_str.reasoning_effort.is_none());
+    }
+
+    #[test]
+    fn p3hd1_thread_resume_result_preserves_policy_sandbox_and_big_ints() {
+        // ThreadResumeParams 仅携带 threadId 与可选 cwd，不强制覆写模型或沙箱
+        let resume_req = ThreadResumeParams {
+            thread_id: "thr_res_1".to_owned(),
+            cwd: None,
+            extra: BTreeMap::new(),
+        };
+        let wire_resume = serde_json::to_string(&OutgoingCodexRequest {
+            id: 103,
+            method: "thread/resume",
+            params: &resume_req,
+        })
+        .expect("serialize thread/resume");
+        assert!(!wire_resume.contains("\"jsonrpc\""));
+        assert!(!wire_resume.contains("\"model\""));
+        assert!(!wire_resume.contains("\"sandbox\""));
+        assert!(!wire_resume.contains("\"approvalPolicy\""));
+
+        // ThreadResumeResult 支持对象与字符串形式的 approvalPolicy / sandbox 及大整数保留
+        let raw_resume_obj = r#"{
+            "thread": {"id": "thr_res_1"},
+            "model": "gpt-5.4",
+            "modelProvider": "openai",
+            "cwd": "/repo/app",
+            "approvalPolicy": {"granular": {"sandbox_approval": true, "rules": true}},
+            "sandbox": {"type": "workspaceWrite", "writableRoots": ["/repo/app"], "networkAccess": false},
+            "reasoningEffort": "high",
+            "bigSeq": 900719925474099312345
+        }"#;
+        let parsed_resume: ThreadResumeResult =
+            serde_json::from_str(raw_resume_obj).expect("parse ThreadResumeResult obj");
+        assert_eq!(parsed_resume.model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(parsed_resume.model_provider.as_deref(), Some("openai"));
+        assert_eq!(parsed_resume.cwd.as_deref(), Some("/repo/app"));
+        assert_eq!(parsed_resume.reasoning_effort.as_deref(), Some("high"));
+        assert!(
+            parsed_resume
+                .approval_policy
+                .as_ref()
+                .is_some_and(|v| v.get().contains("\"granular\""))
+        );
+        assert!(
+            parsed_resume
+                .sandbox
+                .as_ref()
+                .is_some_and(|v| v.get().contains("\"workspaceWrite\""))
+        );
+        assert_eq!(
+            parsed_resume.extra.get("bigSeq").map(|v| v.get()),
+            Some("900719925474099312345")
+        );
+        let re_encoded = serde_json::to_string(&parsed_resume).expect("re-encode resume");
+        assert!(re_encoded.contains("900719925474099312345"));
+
+        let parsed_resume_min: ThreadResumeResult =
+            serde_json::from_str(r#"{"thread":{"id":"thr_min"}}"#).expect("parse min resume");
+        assert!(parsed_resume_min.model.is_none());
+        assert!(parsed_resume_min.approval_policy.is_none());
+        assert!(parsed_resume_min.sandbox.is_none());
+        assert!(parsed_resume_min.reasoning_effort.is_none());
+    }
+
+    #[test]
+    fn p3hd1_approval_decision_raw_json_roundtrip_and_redaction() {
+        // 四态编解码与辅助方法
+        for (variant, expected_wire, expected_lit) in [
+            (CodexApprovalDecision::Accept, "accept", "\"accept\""),
+            (
+                CodexApprovalDecision::AcceptForSession,
+                "acceptForSession",
+                "\"acceptForSession\"",
+            ),
+            (CodexApprovalDecision::Decline, "decline", "\"decline\""),
+            (CodexApprovalDecision::Cancel, "cancel", "\"cancel\""),
+        ] {
+            assert_eq!(variant.as_wire_str(), Some(expected_wire));
+            assert_eq!(variant.as_raw_json_literal(), expected_lit);
+            let encoded = serde_json::to_string(&variant).expect("encode four-state");
+            assert_eq!(encoded, expected_lit);
+            let decoded: CodexApprovalDecision =
+                serde_json::from_str(&encoded).expect("decode four-state");
+            assert_eq!(decoded, variant);
+            assert_eq!(
+                CodexApprovalDecision::from_raw_json_or_id(&encoded),
+                variant
+            );
+        }
+
+        // RawJson 无损保留复合对象、未知规则及超 2^53 大整数，且 Debug 零泄漏
+        let raw_rule = RawValue::from_string(
+            r#"{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["curl","https://internal.corp.local/api"],"auditSeq":900719925474099312345}}"#
+                .to_owned(),
+        )
+        .expect("raw rule");
+        let decision = CodexApprovalDecision::RawJson(raw_rule.clone());
+        assert!(decision.as_wire_str().is_none());
+        assert_eq!(decision.as_raw_json_literal(), raw_rule.get());
+
+        let dbg_decision = format!("{decision:?}");
+        assert!(!dbg_decision.contains("internal.corp.local"));
+        assert!(!dbg_decision.contains("curl"));
+        assert!(dbg_decision.contains("[REDACTED"));
+
+        let wrapped = serde_json::to_string(&ApprovalDecisionResponseBody {
+            decision: &decision,
+        })
+        .expect("serialize response body");
+        assert!(wrapped.contains("900719925474099312345"));
+        assert!(wrapped.starts_with(r#"{"decision":{"acceptWithExecpolicyAmendment""#));
+
+        let roundtrip: CodexApprovalDecision =
+            serde_json::from_str(raw_rule.get()).expect("decode raw decision");
+        assert_eq!(roundtrip, decision);
+
+        // 未知字符串同样归入 RawJson 原样保留，不强行丢弃或折叠
+        let future_str: CodexApprovalDecision =
+            serde_json::from_str(r#""allowForProject""#).expect("decode future string");
+        assert!(matches!(future_str, CodexApprovalDecision::RawJson(_)));
+        assert_eq!(future_str.as_raw_json_literal(), r#""allowForProject""#);
+
+        // CodexApprovalMeta / CodexApprovalRequest Debug 脱敏零命令/域名泄漏
+        let meta = CodexApprovalMeta {
+            raw_id: RawValue::from_string("99".to_owned()).expect("id"),
+            correlation_id: RpcCorrelationId::U64(99),
+            kind: CodexApprovalKind::CommandExecution,
+            thread_id: "thr_1".to_owned(),
+            turn_id: "turn_1".to_owned(),
+            item_id: "item_1".to_owned(),
+            reason: Some("命令执行权限审批".to_owned()),
+            available_decisions: Some(vec![
+                RawValue::from_string(r#""accept""#.to_owned()).expect("d0"),
+                raw_rule,
+            ]),
+        };
+        let (_, rx) = oneshot::channel::<bool>();
+        let req = CodexApprovalRequest {
+            meta: meta.clone(),
+            cancellation: CancellationToken::new(),
+            response_committed: rx,
+        };
+        let dbg_meta = format!("{meta:?}");
+        let dbg_req = format!("{req:?}");
+        for text in [&dbg_meta, &dbg_req] {
+            assert!(!text.contains("internal.corp.local"));
+            assert!(!text.contains("curl"));
+            assert!(!text.contains("命令执行权限审批"));
+            assert!(text.contains("[REDACTED; count=2]"));
         }
     }
 }
