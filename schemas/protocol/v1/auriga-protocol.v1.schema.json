@@ -981,7 +981,7 @@
           "type": "object"
         },
         {
-          "description": "查询节点内置 Harness 配置与能力状态（`LocalOwner`/`LocalAdmin` 返回完整路径，`RemoteClient` 返回脱敏 `{ harnessId, enabled, capabilities }`，`RemoteNotifier` 拒绝）。",
+          "description": "查询节点内置与声明式按需集成 Harness 配置、可添加目录与能力状态（`LocalOwner`/`LocalAdmin` 返回完整路径与参数，`RemoteClient` 脱敏隐匿本地路径与 `customArgs`，`RemoteNotifier` 拒绝）。",
           "properties": {
             "action": {
               "const": "harness_config_list",
@@ -998,7 +998,7 @@
           "type": "object"
         },
         {
-          "description": "更新本机节点指定 Harness 运行配置（仅本机管理/所有者授权可用）。",
+          "description": "更新或新增本机节点指定 Harness 运行配置（仅本机管理/所有者授权可用）。",
           "properties": {
             "action": {
               "const": "harness_config_update",
@@ -1006,6 +1006,40 @@
             },
             "payload": {
               "$ref": "#/$defs/HarnessConfigUpdateParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "从本机受管清单按需移除声明式 Harness 集成项（仅本机管理/所有者授权可用）。",
+          "properties": {
+            "action": {
+              "const": "harness_config_remove",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/HarnessConfigRemoveParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "显式重新采集本机登录环境快照并对受影响活跃驱动触发平滑换代（仅本机管理/所有者授权可用）。",
+          "properties": {
+            "action": {
+              "const": "harness_reload_env",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/HarnessReloadEnvParams"
             }
           },
           "required": [
@@ -1725,6 +1759,40 @@
             },
             "data": {
               "$ref": "#/$defs/HarnessRuntimeConfigItem"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`harness_config_remove` 响应。",
+          "properties": {
+            "action": {
+              "const": "harness_config_remove",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HarnessConfigRemoveResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`harness_reload_env` 响应。",
+          "properties": {
+            "action": {
+              "const": "harness_reload_env",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HarnessReloadEnvResult"
             }
           },
           "required": [
@@ -2753,9 +2821,63 @@
       },
       "type": "object"
     },
+    "HarnessCatalogEntry": {
+      "description": "可按需集成的内置或目录 Harness 条目（自定义 `Debug` 强制脱敏显示名、默认参数与本地探测路径）。",
+      "properties": {
+        "defaultArgs": {
+          "description": "推荐或默认的子命令启动参数列表。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "detectedProgram": {
+          "description": "自动探测到的原生可执行路径（对 `RemoteClient` 恒为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "displayName": {
+          "description": "面向界面展示的简明名称。",
+          "type": "string"
+        },
+        "driverTrack": {
+          "$ref": "#/$defs/DriverTrackWire",
+          "default": "unknown",
+          "description": "该目录项声明的协议轨道分类。"
+        },
+        "harnessId": {
+          "description": "目录条目 Harness 稳定标识。",
+          "type": "string"
+        },
+        "installed": {
+          "default": false,
+          "description": "本机是否探测到该可执行程序已安装。",
+          "type": "boolean"
+        },
+        "integrated": {
+          "default": false,
+          "description": "当前是否已集成到本机受管清单。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "harnessId",
+        "displayName"
+      ],
+      "type": "object"
+    },
     "HarnessConfigListResult": {
       "description": "`harness_config_list` 查询响应载荷。",
       "properties": {
+        "availableCatalog": {
+          "description": "可按需添加到本机受管清单的内置或推荐驱动目录（向后兼容旧版样本，为空时省略）。",
+          "items": {
+            "$ref": "#/$defs/HarnessCatalogEntry"
+          },
+          "type": "array"
+        },
         "harnesses": {
           "description": "本机节点受管 Harness 运行配置与能力视图列表。",
           "items": {
@@ -2769,9 +2891,50 @@
       ],
       "type": "object"
     },
-    "HarnessConfigUpdateParams": {
-      "description": "`harness_config_update` 更新本地 Harness 运行配置参数（仅本机管理/所有者授权可用）。",
+    "HarnessConfigRemoveParams": {
+      "description": "`harness_config_remove` 按需移除声明式 Harness 集成参数（自定义 `Debug` 强制脱敏目标标识）。",
       "properties": {
+        "harnessId": {
+          "description": "待移除的目标 Harness 标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "harnessId"
+      ],
+      "type": "object"
+    },
+    "HarnessConfigRemoveResult": {
+      "description": "`harness_config_remove` 按需移除结果载荷（自定义 `Debug` 强制脱敏目标标识）。",
+      "properties": {
+        "harnessId": {
+          "description": "请求移除的目标 Harness 标识。",
+          "type": "string"
+        },
+        "removed": {
+          "description": "本次是否实际从受管集成清单移除该条目。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "harnessId",
+        "removed"
+      ],
+      "type": "object"
+    },
+    "HarnessConfigUpdateParams": {
+      "description": "`harness_config_update` 更新或按需新增本地 Harness 运行配置参数（仅本机管理/所有者授权可用；自定义 `Debug` 强制脱敏路径、显示名与启动参数）。",
+      "properties": {
+        "customArgs": {
+          "description": "可选声明式自定义启动参数列表（`Some(vec![])` 显式清空，`None` 保持既有值）。",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "customProgram": {
           "description": "可选自定义原生可执行文件路径（空字符串将被宿主归一化为 `None`）。",
           "type": [
@@ -2786,13 +2949,31 @@
             "null"
           ]
         },
+        "displayName": {
+          "description": "可选声明式显示名称（省略时保留既有名称或回退标识）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "enabled": {
           "description": "是否允许在该节点启用该 Harness。",
           "type": "boolean"
         },
         "harnessId": {
-          "description": "目标 Harness 标识（如 `codex`、`pi`、`agy`）。",
+          "description": "目标 Harness 标识（如 `codex`、`pi`、`agy` 或自定义声明式 ACP 标识）。",
           "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarnessIntegrationSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选集成来源分类声明。"
         }
       },
       "required": [
@@ -2862,6 +3043,20 @@
       ],
       "type": "object"
     },
+    "HarnessIntegrationSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "builtin_plugin",
+            "declarative_acp"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "HarnessPermissionModeWire": {
       "description": "协议中立的单个受控权限模式能力描述符（由驱动权威上报，禁止前端硬编码 CLI 权限标志）。",
       "properties": {
@@ -2892,8 +3087,57 @@
       ],
       "type": "object"
     },
+    "HarnessReloadEnvParams": {
+      "description": "`harness_reload_env` 重载本机登录环境并平滑换代受影响驱动参数（自定义 `Debug` 强制脱敏）。",
+      "properties": {
+        "harnessId": {
+          "description": "可选目标 Harness 标识（省略时全量重载所有受影响活跃驱动）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HarnessReloadEnvResult": {
+      "description": "`harness_reload_env` 重载本机登录环境响应载荷（自定义 `Debug` 强制脱敏驱动列表与环境变量）。",
+      "properties": {
+        "envRevision": {
+          "description": "重载后的登录环境快照单调修订号。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pathEntriesCount": {
+          "description": "本次生效检索 `PATH` 条目数量（不含任何环境变量原文）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reloadedAtMs": {
+          "description": "环境重载完成时的 Unix 毫秒时间戳。",
+          "format": "int64",
+          "type": "integer"
+        },
+        "reloadedHarnessIds": {
+          "default": [],
+          "description": "本次受影响并触发平滑换代的 Harness 标识列表。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "envRevision",
+        "pathEntriesCount",
+        "reloadedAtMs"
+      ],
+      "type": "object"
+    },
     "HarnessRuntimeConfigItem": {
-      "description": "单个 Harness 的运行配置、探测路径与能力视图（对 `RemoteClient` 自动脱敏隐匿本地物理路径）。",
+      "description": "单个 Harness 的运行配置、探测路径与能力视图（对 `RemoteClient` 自动脱敏隐匿本地物理路径与 `customArgs`；自定义 `Debug` 强制脱敏）。",
       "properties": {
         "capabilities": {
           "$ref": "#/$defs/HarnessCapabilities",
@@ -2911,6 +3155,13 @@
             "supportsUsageTelemetry": false
           },
           "description": "当前节点按静态选路暴露的实际驱动能力声明（向后兼容旧版样本）。"
+        },
+        "customArgs": {
+          "description": "自定义启动参数列表（对 `RemoteClient` 恒为空；向后兼容旧版样本）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "customProgram": {
           "description": "管理员显式配置的自定义原生可执行路径（对 `RemoteClient` 恒为 `None`）。",
@@ -2933,6 +3184,13 @@
             "null"
           ]
         },
+        "displayName": {
+          "description": "可选界面展示名称（向后兼容旧版样本）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "enabled": {
           "description": "是否启用。",
           "type": "boolean"
@@ -2940,6 +3198,21 @@
         "harnessId": {
           "description": "Harness 标识。",
           "type": "string"
+        },
+        "removable": {
+          "description": "是否允许通过 `harness_config_remove` 从已集成清单移除（缺省为 `false` 并在序列化时省略）。",
+          "type": "boolean"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarnessIntegrationSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选集成来源分类（向后兼容旧版样本）。"
         }
       },
       "required": [
@@ -4921,6 +5194,17 @@
           "description": "关联 Harness 配置标识。",
           "type": "string"
         },
+        "idleWarning": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnIdleWarningPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "活跃回合长时间静默无新输出时的软提示状态（收到任意新输出或回合终结时自动清除为 `None`，向后兼容旧版样本）。"
+        },
         "isRunning": {
           "description": "是否存在活跃运行中 `Run`。",
           "type": "boolean"
@@ -5889,6 +6173,27 @@
         "outputTokens",
         "reasoningOutputTokens",
         "totalTokens"
+      ],
+      "type": "object"
+    },
+    "TurnIdleWarningPayload": {
+      "description": "活跃回合长时间静默无新输出时的软提示载荷（D8）。",
+      "properties": {
+        "idleSecs": {
+          "description": "当前已持续静默的无新输出秒数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "triggeredAtMs": {
+          "description": "宿主首次进入静默提示状态的 Unix 毫秒时间戳。",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "idleSecs",
+        "triggeredAtMs"
       ],
       "type": "object"
     },

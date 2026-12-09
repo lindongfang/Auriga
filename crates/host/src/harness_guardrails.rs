@@ -547,6 +547,10 @@ pub fn build_runtime_config_item(
         detected_program,
         default_permission_mode: entry.default_permission_mode.clone(),
         capabilities,
+        display_name: None,
+        custom_args: Vec::new(),
+        source: None,
+        removable: false,
     }
 }
 
@@ -597,6 +601,9 @@ mod tests {
                 enabled: false,
                 custom_program: Some("   ".to_owned()),
                 default_permission_mode: Some("  ".to_owned()),
+                display_name: None,
+                custom_args: None,
+                source: None,
             })
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(!updated.enabled);
@@ -633,6 +640,9 @@ mod tests {
                         enabled: true,
                         custom_program: Some("C:\\tools\\agy.cmd".to_owned()),
                         default_permission_mode: None,
+                        display_name: None,
+                        custom_args: None,
+                        source: None,
                     })
                     .err(),
                 Some(ContractErrorCategory::InvalidRequest)
@@ -663,6 +673,9 @@ mod tests {
             enabled: true,
             custom_program: prog.map(str::to_owned),
             default_permission_mode: perm.map(str::to_owned),
+            display_name: None,
+            custom_args: None,
+            source: None,
         };
         let mode = |id: &str| auriga_contract::HarnessPermissionModeWire {
             id: id.to_owned(),

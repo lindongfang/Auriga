@@ -591,6 +591,9 @@ async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_
                             .into_owned(),
                     ),
                     default_permission_mode: None,
+                    display_name: None,
+                    custom_args: None,
+                    source: None,
                 },
             ))
             .await
@@ -605,6 +608,9 @@ async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_
                 enabled: true,
                 custom_program: Some(mock_exe.to_string_lossy().into_owned()),
                 default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
             },
         ))
         .await
@@ -841,6 +847,9 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
                 enabled: false,
                 custom_program: None,
                 default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
             },
         ))
         .await
@@ -915,6 +924,9 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
             },
         ))
         .await
@@ -1514,6 +1526,9 @@ async fn daem_024_doctor_online_offline_probe_acp_and_zero_secret_leak() {
                 enabled: true,
                 custom_program: Some(mock_exe.to_string_lossy().into_owned()),
                 default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
             },
         ))
         .await

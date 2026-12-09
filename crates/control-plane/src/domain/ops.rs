@@ -77,6 +77,8 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::PairingRequestsList(_)
         | CommandPayload::HarnessConfigList(_)
         | CommandPayload::HarnessConfigUpdate(_)
+        | CommandPayload::HarnessConfigRemove(_)
+        | CommandPayload::HarnessReloadEnv(_)
         | CommandPayload::StorageStats(_)
         | CommandPayload::StorageCompactCold(_) => CommandDurability::Ephemeral,
     }

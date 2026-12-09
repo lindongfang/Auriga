@@ -135,6 +135,10 @@ impl ProbeHarnessPort {
                 detected_program: Some("probe://deterministic-codex".to_owned()),
                 default_permission_mode: None,
                 capabilities: Self::probe_capabilities("codex"),
+                display_name: None,
+                custom_args: Vec::new(),
+                source: None,
+                removable: false,
             },
             HarnessRuntimeConfigItem {
                 harness_id: "pi".to_owned(),
@@ -143,6 +147,10 @@ impl ProbeHarnessPort {
                 detected_program: Some("probe://deterministic-pi".to_owned()),
                 default_permission_mode: None,
                 capabilities: Self::probe_capabilities("pi"),
+                display_name: None,
+                custom_args: Vec::new(),
+                source: None,
+                removable: false,
             },
         ]
     }
