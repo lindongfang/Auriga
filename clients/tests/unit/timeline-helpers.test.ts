@@ -83,6 +83,7 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
       fileDiff: null,
       turnUsage: null,
       compactedAtMs: null,
+      createdAtMs: null,
       payloadRawBytes: null,
       planChecklist: null,
       elicitationCard: null,
@@ -212,6 +213,7 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
           fileDiff: null,
           turnUsage: null,
           compactedAtMs: null,
+          createdAtMs: null,
           payloadRawBytes: null,
           planChecklist: null,
           elicitationCard: null,
@@ -231,6 +233,7 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
           fileDiff: null,
           turnUsage: null,
           compactedAtMs: null,
+          createdAtMs: null,
           payloadRawBytes: null,
           planChecklist: null,
           elicitationCard: null,
@@ -262,6 +265,7 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
       fileDiff: null,
       turnUsage: null,
       compactedAtMs: null,
+      createdAtMs: null,
       payloadRawBytes: null,
       planChecklist: null,
       elicitationCard: null,
@@ -427,6 +431,7 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
       fileDiff: null,
       turnUsage: null,
       compactedAtMs: null,
+      createdAtMs: null,
       payloadRawBytes: null,
       planChecklist: null,
       elicitationCard: null,
@@ -511,5 +516,18 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
         kind: "future_event" as ProjectedTimelineItem["kind"],
       }),
     ).toBe(true);
+  });
+
+  it("formatMessageTimestamp 按本地时间格式化 MM-DD HH:mm 且空值/非法值返回 null", async () => {
+    const { formatMessageTimestamp } = await import(
+      "../../apps/desktop-workbench/src/components/timeline/helpers.js"
+    );
+    const localSample = new Date(2026, 11, 9, 8, 5, 30, 0).getTime();
+    expect(formatMessageTimestamp(localSample)).toBe("12-09 08:05");
+    expect(formatMessageTimestamp(null)).toBeNull();
+    expect(formatMessageTimestamp(undefined)).toBeNull();
+    expect(formatMessageTimestamp(0)).toBeNull();
+    expect(formatMessageTimestamp(-1)).toBeNull();
+    expect(formatMessageTimestamp(Number.NaN)).toBeNull();
   });
 });

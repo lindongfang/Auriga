@@ -47,6 +47,7 @@ fn checklist_delta(
         prompt_status: None,
         plan_checklist: Some(payload),
         elicitation_card: None,
+        created_at_ms: None,
     }
 }
 
@@ -84,7 +85,7 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
     let db_path = root.join("transcript.db");
     let blobs_dir = root.join("blobs");
 
-    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 5);
+    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 6);
     let store = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
         .unwrap_or_else(|e| panic!("open store 失败：{e}"));
 
@@ -265,6 +266,7 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         },
     });
     store
@@ -293,6 +295,7 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         },
     });
     store
@@ -328,6 +331,7 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         },
     });
 
@@ -431,13 +435,13 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
     assert!(!page_g2.items[0].is_complete);
     store.shutdown().unwrap_or_else(|e| panic!("{e}"));
 
-    // 6. 校验与 user_version = 6 未来库只读拒启规则仍保持兼容
-    let future_dir = root.join("future_v6");
+    // 6. 校验与 user_version = 7 未来库只读拒启规则仍保持兼容
+    let future_dir = root.join("future_v7");
     fs::create_dir_all(&future_dir).unwrap_or_else(|e| panic!("{e}"));
     let future_db = future_dir.join("transcript.db");
     {
         let c = Connection::open(&future_db).unwrap_or_else(|e| panic!("{e}"));
-        c.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY); PRAGMA user_version = 6;")
+        c.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY); PRAGMA user_version = 7;")
             .unwrap_or_else(|e| panic!("{e}"));
     }
     assert!(matches!(
@@ -447,8 +451,8 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
             TranscriptStoreConfig::default()
         ),
         Err(TranscriptError::IncompatibleNewerSchema {
-            found: 6,
-            supported: 5
+            found: 7,
+            supported: 6
         })
     ));
 

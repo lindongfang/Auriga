@@ -127,13 +127,45 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     expect(collapsedFolderColor).not.toBe(expandedFolderColor);
     await page.getByTestId("sidebar-dir-toggle-auriga-preview::D:/Sandbox/Auriga").click();
 
-    // 目录置顶后排在最前，且置顶按钮常驻可见、文件夹颜色不染紫
-    await page.getByTestId("sidebar-dir-pin-auriga-preview::D:/Sandbox/Auriga").click();
+    // 目录置顶后排在最前，且置顶按钮立即变为高亮色（即使鼠标仍悬停在按钮上），置顶按钮常驻可见、文件夹颜色不染紫
+    const pinTargetBtn = page.getByTestId(
+      "sidebar-dir-pin-auriga-preview::D:/Sandbox/Auriga",
+    );
+    await pinTargetBtn.click();
     const firstDirTestId = await page
       .locator('[data-testid="sidebar-node-auriga-preview"] [data-testid^="sidebar-dir-label-"]')
       .first()
       .getAttribute("data-testid");
     expect(firstDirTestId).toBe("sidebar-dir-label-auriga-preview::D:/Sandbox/Auriga");
+
+    await pinTargetBtn.hover();
+    const hoveredPinnedColor = await page.evaluate(() => {
+      const pinBtn = document.querySelector(
+        '[data-testid="sidebar-dir-pin-auriga-preview::D:/Sandbox/Auriga"]',
+      );
+      if (!pinBtn) {
+        throw new Error("missing pinned dir button");
+      }
+      const probeAccent = document.createElement("span");
+      probeAccent.style.color = "var(--accent)";
+      const probeText = document.createElement("span");
+      probeText.style.color = "var(--text-primary)";
+      document.body.append(probeAccent, probeText);
+      const accentColor = getComputedStyle(probeAccent).color;
+      const textPrimaryColor = getComputedStyle(probeText).color;
+      probeAccent.remove();
+      probeText.remove();
+      return {
+        isHovered: pinBtn.matches(":hover"),
+        color: getComputedStyle(pinBtn).color,
+        accentColor,
+        textPrimaryColor,
+      };
+    });
+    expect(hoveredPinnedColor.isHovered).toBe(true);
+    expect(hoveredPinnedColor.color).toBe(hoveredPinnedColor.accentColor);
+    expect(hoveredPinnedColor.color).not.toBe(hoveredPinnedColor.textPrimaryColor);
+
     await page.mouse.move(700, 20);
     const pinnedDirMetrics = await page.evaluate(() => {
       const pinBtn = document.querySelector(
@@ -147,10 +179,12 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
       }
       return {
         pinOpacity: getComputedStyle(pinBtn).opacity,
+        pinColor: getComputedStyle(pinBtn).color,
         folderColor: getComputedStyle(folderSvg).color,
       };
     });
     expect(pinnedDirMetrics.pinOpacity).toBe("1");
+    expect(pinnedDirMetrics.pinColor).toBe(hoveredPinnedColor.accentColor);
     expect(pinnedDirMetrics.folderColor).toBe(expandedFolderColor);
 
     // #401: 左侧栏不再保留重复的本地漏斗过滤按钮

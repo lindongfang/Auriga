@@ -908,6 +908,7 @@ describe("WKBN-021: 全字段结构化投影、显式 null 保护与主子会话
           isComplete: true,
           text: "changed src/app.ts",
           compactedAtMs: 1700000000000,
+          createdAtMs: 1765260120000,
           payloadRawBytes: 8192,
           fileDiff: sampleFileDiff,
           turnUsage: sampleTurnUsage,
@@ -921,6 +922,7 @@ describe("WKBN-021: 全字段结构化投影、显式 null 保护与主子会话
     expect(defaulted?.fileDiff).toBeNull();
     expect(defaulted?.turnUsage).toBeNull();
     expect(defaulted?.compactedAtMs).toBeNull();
+    expect(defaulted?.createdAtMs).toBeNull();
     expect(defaulted?.payloadRawBytes).toBeNull();
     expect(defaulted?.planChecklist).toBeNull();
     expect(defaulted?.elicitationCard).toBeNull();
@@ -929,6 +931,7 @@ describe("WKBN-021: 全字段结构化投影、显式 null 保护与主子会话
     expect(histRich?.fileDiff).toEqual(sampleFileDiff);
     expect(histRich?.turnUsage).toEqual(sampleTurnUsage);
     expect(histRich?.compactedAtMs).toBe(1700000000000);
+    expect(histRich?.createdAtMs).toBe(1765260120000);
     expect(histRich?.payloadRawBytes).toBe(8192);
     expect(histRich?.planChecklist).toEqual(samplePlanChecklist);
     expect(histRich?.elicitationCard).toEqual(sampleElicitationCard);
@@ -950,6 +953,7 @@ describe("WKBN-021: 全字段结构化投影、显式 null 保护与主子会话
         turnUsage: null,
         planChecklist: null,
         elicitationCard: null,
+        createdAtMs: 1765260999000,
       },
     });
 
@@ -958,6 +962,7 @@ describe("WKBN-021: 全字段结构化投影、显式 null 保护与主子会话
     expect(afterNullDelta?.fileDiff).toEqual(sampleFileDiff);
     expect(afterNullDelta?.turnUsage).toEqual(sampleTurnUsage);
     expect(afterNullDelta?.compactedAtMs).toBe(1700000000000);
+    expect(afterNullDelta?.createdAtMs).toBe(1765260120000);
     expect(afterNullDelta?.payloadRawBytes).toBe(8192);
     expect(afterNullDelta?.planChecklist).toEqual(samplePlanChecklist);
     expect(afterNullDelta?.elicitationCard).toEqual(sampleElicitationCard);
@@ -976,6 +981,7 @@ describe("WKBN-021: 全字段结构化投影、显式 null 保护与主子会话
         textDelta: "plan",
         subagentSessionId: null,
         planChecklist: samplePlanChecklist,
+        createdAtMs: 1765260200000,
       },
     });
     state = applyStreamDelta(state, {
@@ -991,10 +997,12 @@ describe("WKBN-021: 全字段结构化投影、显式 null 保护与主子会话
         textDelta: " done",
         subagentSessionId: null,
         planChecklist: null,
+        createdAtMs: 1765260888000,
       },
     });
     const livePlan = state.mainItems.find((i) => i.itemKey === "live-plan");
     expect(livePlan?.compactedAtMs).toBeNull();
+    expect(livePlan?.createdAtMs).toBe(1765260200000);
     expect(livePlan?.payloadRawBytes).toBeNull();
     expect(livePlan?.planChecklist).toEqual(samplePlanChecklist);
 

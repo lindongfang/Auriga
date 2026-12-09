@@ -10,7 +10,10 @@ import {
   resolveApprovalPayloadView,
   resolveApprovalSelectedLabel,
 } from "../../apps/desktop-workbench/src/components/timeline/ApprovalCard.js";
-import { buildTimelineDisplayEntries } from "../../apps/desktop-workbench/src/components/timeline/density.js";
+import {
+  buildTimelineDisplayEntries,
+  isEmptyTurnEndSentinel,
+} from "../../apps/desktop-workbench/src/components/timeline/density.js";
 import {
   buildElicitationSubmitDecision,
   confirmCurrentElicitationQuestion,
@@ -42,6 +45,7 @@ function makeBaseItem(
     fileDiff: null,
     turnUsage: null,
     compactedAtMs: null,
+    createdAtMs: null,
     payloadRawBytes: null,
     planChecklist: null,
     elicitationCard: null,
@@ -566,5 +570,101 @@ describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型
       .filter((e) => e.kind === "item")
       .map((e) => e.item.itemKey);
     expect(zenKeys).not.toContain("tu-seg2-orphan");
+  });
+
+  it("过滤后端空正文 turn_end 哨兵并把 turn_usage 正确归并回真实助手消息", () => {
+    const makeUsage = (totalTokens: number) => ({
+      last: {
+        inputTokens: totalTokens - 13,
+        cachedInputTokens: 7552,
+        cacheWriteInputTokens: 0,
+        outputTokens: 13,
+        reasoningOutputTokens: 0,
+        totalTokens,
+      },
+      total: {
+        inputTokens: totalTokens - 13,
+        cachedInputTokens: 7552,
+        cacheWriteInputTokens: 0,
+        outputTokens: 13,
+        reasoningOutputTokens: 0,
+        totalTokens,
+      },
+    });
+
+    const items: ProjectedTimelineItem[] = [
+      makeBaseItem({
+        itemKey: "t0:user",
+        kind: "user_prompt",
+        turnIndex: 0,
+        anchorSeq: 1,
+        text: "你好",
+      }),
+      makeBaseItem({
+        itemKey: "t0:asst:1",
+        kind: "assistant_message",
+        turnIndex: 0,
+        anchorSeq: 2,
+        isComplete: true,
+        text: "你好！今天想一起做点什么？",
+      }),
+      makeBaseItem({
+        itemKey: "t0:turn_end",
+        kind: "assistant_message",
+        turnIndex: 0,
+        anchorSeq: 13,
+        isComplete: true,
+        text: "",
+      }),
+      makeBaseItem({
+        itemKey: "t0:usage",
+        kind: "turn_usage",
+        turnIndex: 0,
+        anchorSeq: 14,
+        turnUsage: makeUsage(22054),
+      }),
+      // 未完成流式空占位绝不应被过滤
+      makeBaseItem({
+        itemKey: "t1:user",
+        kind: "user_prompt",
+        turnIndex: 1,
+        anchorSeq: 15,
+        text: "下一轮提问",
+      }),
+      makeBaseItem({
+        itemKey: "t1:asst:streaming",
+        kind: "assistant_message",
+        turnIndex: 1,
+        anchorSeq: 16,
+        isComplete: false,
+        text: "",
+      }),
+    ];
+
+    expect(isEmptyTurnEndSentinel(items[1]!)).toBe(false);
+    expect(isEmptyTurnEndSentinel(items[2]!)).toBe(true);
+    expect(isEmptyTurnEndSentinel(items[4]!)).toBe(false);
+
+    for (const mode of ["expanded", "all", "compact", "zen"] as const) {
+      const entries = buildTimelineDisplayEntries(items, mode);
+      const itemKeys = entries
+        .filter((e) => e.kind === "item")
+        .map((e) => e.item.itemKey);
+      expect(itemKeys).not.toContain("t0:turn_end");
+      expect(itemKeys).toContain("t0:asst:1");
+      expect(itemKeys).toContain("t1:asst:streaming");
+
+      const realAsst = entries.find(
+        (e) => e.kind === "item" && e.item.itemKey === "t0:asst:1",
+      );
+      if (mode === "zen") {
+        expect(realAsst?.kind === "item" && realAsst.associatedTurnUsage).toBeUndefined();
+      } else {
+        expect(
+          realAsst?.kind === "item" &&
+            realAsst.associatedTurnUsage?.last.totalTokens,
+        ).toBe(22054);
+      }
+    }
   });
 });

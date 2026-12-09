@@ -12,7 +12,7 @@ import { MarkdownContent } from "../markdown/MarkdownContent.js";
 import { DriverIcon, Icon } from "../ui/Icon.js";
 import {
   formatCanonicalHarnessName,
-  formatTurnUsageSummary,
+  formatMessageTimestamp,
   parseUserPromptMessage,
 } from "./helpers.js";
 
@@ -83,8 +83,8 @@ export function MessageCard(props: MessageCardProps) {
     Boolean(props.supportsFork) &&
     Boolean(props.onForkFromItem);
 
-  const usageSummaryText = createMemo(() =>
-    props.turnUsage ? formatTurnUsageSummary(props.turnUsage) : null,
+  const formattedTime = createMemo(() =>
+    formatMessageTimestamp(props.item.createdAtMs),
   );
 
   const handleCopyMessage = async () => {
@@ -233,8 +233,7 @@ export function MessageCard(props: MessageCardProps) {
                 <span class="tl-header-badges">
                   <span class="tl-role-badge">事件摘要</span>
                 </span>
-                <span class="tl-meta-muted tl-tabular">
-                  #{props.item.anchorSeq} ·{" "}
+                <span class="tl-meta-muted">
                   {props.item.isComplete ? "已完成" : "生成中…"}
                 </span>
               </header>
@@ -245,31 +244,6 @@ export function MessageCard(props: MessageCardProps) {
                   onCopyCode={props.onCopyCode}
                 />
               </div>
-              <Show when={props.onInspectRaw}>
-                <footer class="tl-message-footer">
-                  <div class="tl-message-actions">
-                    <button
-                      type="button"
-                      class="tl-action-link tl-raw-icon-btn"
-                      data-testid={`inspect-raw-${props.item.itemKey}`}
-                      aria-label="查看原始载荷"
-                      title="查看原始载荷"
-                      onClick={() => props.onInspectRaw?.(props.item)}
-                    >
-                      <Show
-                        when={props.showIcons !== false}
-                        fallback={
-                          <span class="tl-raw-glyph" aria-hidden="true">
-                            &lt;/&gt;
-                          </span>
-                        }
-                      >
-                        <Icon name="code-2" size={12} />
-                      </Show>
-                    </button>
-                  </div>
-                </footer>
-              </Show>
             </article>
           }
         >
@@ -306,9 +280,6 @@ export function MessageCard(props: MessageCardProps) {
                   </span>
                 </Show>
               </span>
-              <span class="tl-meta-muted tl-tabular">
-                #{props.item.anchorSeq}
-              </span>
             </header>
 
             <div class="tl-card-body selectable-content">
@@ -321,23 +292,6 @@ export function MessageCard(props: MessageCardProps) {
 
             <Show when={props.item.isComplete}>
               <footer class="tl-assistant-footer">
-                <div class="tl-message-telemetry tl-tabular">
-                  <Show when={props.durationLabel}>
-                    {(dur) => (
-                      <span class="tl-meta-muted">耗时 {dur()}</span>
-                    )}
-                  </Show>
-                  <Show when={usageSummaryText()}>
-                    {(usage) => (
-                      <span
-                        class="tl-usage-badge"
-                        data-testid={`message-usage-${props.item.itemKey}`}
-                      >
-                        {usage()}
-                      </span>
-                    )}
-                  </Show>
-                </div>
                 <div class="tl-message-actions">
                   <button
                     type="button"
@@ -363,28 +317,22 @@ export function MessageCard(props: MessageCardProps) {
                       <span>Fork</span>
                     </button>
                   </Show>
-                  <Show when={props.onInspectRaw}>
-                    <button
-                      type="button"
-                      class="tl-action-link tl-raw-icon-btn"
-                      data-testid={`inspect-raw-${props.item.itemKey}`}
-                      aria-label="查看原始载荷"
-                      title="查看原始载荷"
-                      onClick={() => props.onInspectRaw?.(props.item)}
-                    >
-                      <Show
-                        when={props.showIcons !== false}
-                        fallback={
-                          <span class="tl-raw-glyph" aria-hidden="true">
-                            &lt;/&gt;
-                          </span>
-                        }
-                      >
-                        <Icon name="code-2" size={12} />
-                      </Show>
-                    </button>
-                  </Show>
                 </div>
+                <Show when={props.durationLabel}>
+                  {(dur) => (
+                    <span class="tl-meta-muted tl-tabular">耗时 {dur()}</span>
+                  )}
+                </Show>
+                <Show when={formattedTime()}>
+                  {(ts) => (
+                    <span
+                      class="tl-msg-time tl-tabular"
+                      data-testid={`message-time-${props.item.itemKey}`}
+                    >
+                      {ts()}
+                    </span>
+                  )}
+                </Show>
               </footer>
             </Show>
           </article>
@@ -468,9 +416,16 @@ export function MessageCard(props: MessageCardProps) {
 
         <Show when={!editing()}>
           <footer class="tl-user-actions-bar">
-            <span class="tl-meta-muted tl-tabular">
-              #{props.item.anchorSeq}
-            </span>
+            <Show when={formattedTime()}>
+              {(ts) => (
+                <span
+                  class="tl-msg-time tl-tabular"
+                  data-testid={`message-time-${props.item.itemKey}`}
+                >
+                  {ts()}
+                </span>
+              )}
+            </Show>
             <button
               type="button"
               class="tl-action-link"
@@ -493,27 +448,6 @@ export function MessageCard(props: MessageCardProps) {
                   <Icon name="pencil" size={12} />
                 </Show>
                 <span>重新编辑</span>
-              </button>
-            </Show>
-            <Show when={props.onInspectRaw}>
-              <button
-                type="button"
-                class="tl-action-link tl-raw-icon-btn"
-                data-testid={`inspect-raw-${props.item.itemKey}`}
-                aria-label="查看原始载荷"
-                title="查看原始载荷"
-                onClick={() => props.onInspectRaw?.(props.item)}
-              >
-                <Show
-                  when={props.showIcons !== false}
-                  fallback={
-                    <span class="tl-raw-glyph" aria-hidden="true">
-                      &lt;/&gt;
-                    </span>
-                  }
-                >
-                  <Icon name="code-2" size={12} />
-                </Show>
               </button>
             </Show>
           </footer>

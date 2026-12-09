@@ -224,6 +224,7 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
                     file_diff: item.file_diff,
                     turn_usage: item.turn_usage,
                     compacted_at_ms: item.compacted_at_ms,
+                    created_at_ms: item.created_at_ms,
                     payload_raw_bytes: (item.payload_raw_bytes > 0)
                         .then_some(item.payload_raw_bytes),
                     prompt_status: item.prompt_status,

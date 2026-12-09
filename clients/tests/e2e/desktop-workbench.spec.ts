@@ -247,9 +247,12 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       ),
     ).toBe(true);
 
-    const xssInspectBtn = page.locator('[data-testid^="inspect-raw-xss-msg-"]').first();
-    await expect(xssInspectBtn).toBeVisible();
-    await xssInspectBtn.click();
+    const xssItem = page.locator('[data-item-key^="xss-msg-"]').first();
+    await expect(xssItem).toBeVisible();
+    await expect(page.locator('[data-testid^="inspect-raw-"]')).toHaveCount(0);
+    await xssItem.click({ button: "right" });
+    await expect(page.getByTestId("timeline-context-menu")).toBeVisible();
+    await page.locator('[data-testid^="inspect-raw-xss-msg-"]').first().click();
     await expect(page.getByTestId("raw-inspector-drawer")).toBeVisible();
     await expect(page.getByTestId("raw-inspector-json")).toContainText("itemKey");
     await expect(page.getByTestId("raw-inspector-json")).toContainText(
@@ -295,21 +298,16 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("sidebar-node-auriga-preview")).toBeVisible();
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
 
-    // 验证 #403：默认激活的 sess-alpha 中 turn_usage 降级为轻量内联脚注、无「事件摘要」与双原始载荷按钮、且任务进度条可见
-    const alphaUsageItem = page.getByTestId("timeline-item-alpha-turn-usage-1");
-    await expect(alphaUsageItem).toBeVisible();
-    await expect(alphaUsageItem).toHaveClass(/tl-usage-inline-row/);
-    await expect(alphaUsageItem).not.toContainText("事件摘要");
-    await expect(page.getByTestId("inspect-raw-alpha-turn-usage-1")).toHaveCount(1);
-    const duplicateRawButtons = await page.evaluate(() => {
-      const counts = new Map<string, number>();
-      for (const el of document.querySelectorAll('[data-testid^="inspect-raw-"]')) {
-        const id = el.getAttribute("data-testid") ?? "";
-        counts.set(id, (counts.get(id) ?? 0) + 1);
-      }
-      return [...counts.values()].filter((c) => c > 1).length;
-    });
-    expect(duplicateRawButtons).toBe(0);
+    // 对话区不渲染独立 turn_usage 行与 Tokens 遥测文案，右键助手或工具卡片仍可检视原始载荷，且任务进度条可见
+    await expect(page.getByTestId("timeline-item-alpha-turn-usage-1")).toHaveCount(0);
+    await expect(page.locator('[data-testid^="message-usage-"]')).toHaveCount(0);
+    await expect(page.getByTestId("timeline-view")).not.toContainText("Tokens ");
+    await expect(page.locator('[data-testid^="inspect-raw-"]')).toHaveCount(0);
+    await page.getByTestId("elicitation-card-elicit-alpha-1").click({ button: "right" });
+    await expect(page.getByTestId("timeline-context-menu")).toBeVisible();
+    await expect(page.getByTestId("inspect-raw-alpha-elicit-1")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("timeline-context-menu")).toHaveCount(0);
     if ((await page.getByTestId("composer-plan-bar").count()) > 0) {
       const fillMetrics = await page.getByTestId("composer-plan-bar").evaluate((bar) => {
         const fill = bar.querySelector(".awc-plan-progress-fill");
@@ -1714,6 +1712,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     const itemKey = (firstUserKey ?? "").replace(/^timeline-item-/, "");
     expect(itemKey.length).toBeGreaterThan(0);
 
+    await targetItem.hover();
     await page.getByTestId(`message-revert-${itemKey}`).click();
     await page
       .getByTestId(`message-edit-textarea-${itemKey}`)
@@ -2013,8 +2012,11 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("composer-plan-title")).toHaveText("任务清单");
     await expect(page.getByTestId("composer-plan-bar")).not.toContainText("本轮任务规划清单");
 
-    // 3. 过程卡片无 .tl-item-inspect-row 独立占行按钮，且任意条目轻量 </> 微图标可正常打开 RawInspectorDrawer
+    // 3. 过程卡片无 .tl-item-inspect-row 独立占行按钮也无常驻 </> 微图标，可通过右键上下文菜单打开 RawInspectorDrawer
     await expect(page.locator(".tl-item-inspect-row")).toHaveCount(0);
+    await expect(page.locator('[data-testid^="inspect-raw-"]')).toHaveCount(0);
+    await page.locator('[data-item-key]').first().click({ button: "right" });
+    await expect(page.getByTestId("timeline-context-menu")).toBeVisible();
     await page.locator('[data-testid^="inspect-raw-"]').first().click();
     await expect(page.getByTestId("raw-inspector-drawer")).toBeVisible();
     await page.keyboard.press("Escape");

@@ -1041,6 +1041,7 @@ struct ActorContext {
     configured_model: Option<String>,
     configured_permission_mode: Option<String>,
     sequencer: SessionEventSequencer,
+    anchor_created_at_ms: HashMap<u64, i64>,
     allocator: Arc<TimelineGenerationAllocator>,
     replay_ring: ReplayRing,
     next_sub_id: u64,
@@ -1145,7 +1146,7 @@ impl ActorContext {
     fn emit_delta(
         &mut self,
         item_key: Option<&str>,
-        delta: TimelineDelta,
+        mut delta: TimelineDelta,
         merge_mode: DeltaMergeMode,
     ) {
         let stamp = match item_key {
@@ -1155,6 +1156,15 @@ impl ActorContext {
         let Ok(stamp) = stamp else {
             return;
         };
+        let anchor_seq = stamp.anchor_seq().get();
+        let created_at_ms = match delta.created_at_ms {
+            Some(ts) => *self.anchor_created_at_ms.entry(anchor_seq).or_insert(ts),
+            None => *self
+                .anchor_created_at_ms
+                .entry(anchor_seq)
+                .or_insert_with(current_unix_ms),
+        };
+        delta.created_at_ms = Some(created_at_ms);
 
         self.snapshot_sink
             .append_delta(&self.session_id, stamp, merge_mode, delta.clone());
@@ -1474,6 +1484,7 @@ impl ActorContext {
                     prompt_status: Some(UserPromptStatus::CancelledQueued),
                     plan_checklist: None,
                     elicitation_card: None,
+                    created_at_ms: None,
                 },
                 DeltaMergeMode::Replace,
             );
@@ -1596,6 +1607,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                created_at_ms: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1660,6 +1672,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                created_at_ms: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1742,6 +1755,7 @@ impl ActorContext {
         self.reserved_turns_after_active = 0;
         self.current_turn_native_id = None;
         self.turn_anchors = report.preserved_anchors.into_iter().collect();
+        self.anchor_created_at_ms.clear();
         self.sequencer
             .reset_to_generation(new_gen, report.last_event_seq);
         self.replay_ring.clear();
@@ -1827,6 +1841,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                created_at_ms: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1941,6 +1956,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                created_at_ms: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -2028,6 +2044,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                created_at_ms: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -2253,6 +2270,7 @@ impl ActorContext {
                         prompt_status: None,
                         plan_checklist: None,
                         elicitation_card: None,
+                        created_at_ms: None,
                     },
                     DeltaMergeMode::Replace,
                 );
@@ -2291,6 +2309,7 @@ impl ActorContext {
                         prompt_status: None,
                         plan_checklist: Some(bounded),
                         elicitation_card: None,
+                        created_at_ms: None,
                     },
                     DeltaMergeMode::Replace,
                 );
@@ -2432,6 +2451,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                created_at_ms: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -2463,6 +2483,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                created_at_ms: None,
             },
             DeltaMergeMode::Append,
         );
@@ -2536,6 +2557,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                created_at_ms: None,
             },
             merge_mode,
         );
@@ -2600,6 +2622,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                created_at_ms: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -2633,6 +2656,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                created_at_ms: None,
             },
             DeltaMergeMode::Append,
         );
@@ -2675,6 +2699,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                created_at_ms: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -2746,6 +2771,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                created_at_ms: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -4756,6 +4782,7 @@ impl SessionHub {
             configured_model,
             configured_permission_mode,
             sequencer,
+            anchor_created_at_ms: HashMap::new(),
             allocator: Arc::clone(&self.allocator),
             replay_ring: ReplayRing::new(self.replay_ring_capacity, self.replay_ring_max_bytes),
             next_sub_id: 0,

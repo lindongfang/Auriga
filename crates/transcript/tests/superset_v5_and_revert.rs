@@ -140,7 +140,7 @@ fn trns_022_v5_schema_migration_diff_usage_roundtrip_and_df_blob_cas() {
 
     let store = TranscriptStore::open(&v4_db, &v4_blobs, TranscriptStoreConfig::default())
         .unwrap_or_else(|e| panic!("v4 -> v5 迁移失败：{e}"));
-    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 5);
+    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 6);
     assert!(matches!(
         store.stage_ephemeral_blob(
             "df-0123456789abcdef0123456789abcdef",
@@ -225,6 +225,7 @@ fn trns_022_v5_schema_migration_diff_usage_roundtrip_and_df_blob_cas() {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         },
     });
     let _ = store.append_delta(TranscriptDeltaEntry {
@@ -245,6 +246,7 @@ fn trns_022_v5_schema_migration_diff_usage_roundtrip_and_df_blob_cas() {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         },
     });
     store
@@ -283,38 +285,38 @@ fn trns_022_v5_schema_migration_diff_usage_roundtrip_and_df_blob_cas() {
     assert_eq!(stats.blobs_ephemeral_bytes, 0);
     store.shutdown().unwrap_or_else(|e| panic!("{e}"));
 
-    // 3. v6 高版本纯只读零字节拒启
-    let v6_dir = root.join("v6_dir");
-    fs::create_dir_all(&v6_dir).unwrap_or_else(|e| panic!("{e}"));
-    let v6_db = v6_dir.join("transcript.db");
+    // 3. v7 高版本纯只读零字节拒启
+    let v7_dir = root.join("v7_dir");
+    fs::create_dir_all(&v7_dir).unwrap_or_else(|e| panic!("{e}"));
+    let v7_db = v7_dir.join("transcript.db");
     {
-        let c = Connection::open(&v6_db).unwrap_or_else(|e| panic!("{e}"));
+        let c = Connection::open(&v7_db).unwrap_or_else(|e| panic!("{e}"));
         c.execute_batch(
-            "CREATE TABLE future_tbl (id INTEGER PRIMARY KEY); PRAGMA user_version = 6;",
+            "CREATE TABLE future_tbl (id INTEGER PRIMARY KEY); PRAGMA user_version = 7;",
         )
         .unwrap_or_else(|e| panic!("{e}"));
     }
-    let sha_before = sha256_file(&v6_db);
+    let sha_before = sha256_file(&v7_db);
     assert!(matches!(
         TranscriptStore::open(
-            &v6_db,
-            v6_dir.join("blobs"),
+            &v7_db,
+            v7_dir.join("blobs"),
             TranscriptStoreConfig::default()
         ),
         Err(TranscriptError::IncompatibleNewerSchema {
-            found: 6,
-            supported: 5
+            found: 7,
+            supported: 6
         })
     ));
-    assert_eq!(sha_before, sha256_file(&v6_db));
+    assert_eq!(sha_before, sha256_file(&v7_db));
 
-    // 只读核验 v4 迁移库 version 已为 5 且含 session_turn_anchors 表
+    // 只读核验 v4 迁移库 version 已为 6 且含 session_turn_anchors 表
     let ro = Connection::open_with_flags(&v4_db, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap_or_else(|e| panic!("{e}"));
     let ver: u32 = ro
         .query_row("PRAGMA user_version;", [], |r| r.get(0))
         .unwrap_or(0);
-    assert_eq!(ver, 5);
+    assert_eq!(ver, 6);
 }
 
 #[test]
@@ -417,6 +419,7 @@ fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         },
     });
     let _ = store.append_delta(TranscriptDeltaEntry {
@@ -464,6 +467,7 @@ fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         },
     });
     store
@@ -500,6 +504,7 @@ fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         },
     });
     assert!(store.flush_pending_keep_dirty("s-main").is_err());
@@ -556,4 +561,244 @@ fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error
     );
 
     store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn v5_to_v6_migration_and_created_at_ms_immutability_across_updates_and_revert() {
+    let root = unique_temp_dir("trns_v6_ts");
+    fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    let db_path = root.join("v5_legacy.db");
+    let blobs_dir = root.join("blobs");
+    let g1 = TimelineGeneration::new(0x6001, 1);
+    let g2 = TimelineGeneration::new(0x6001, 2);
+    let g1_tok = g1.encode_token();
+
+    // 1. 构造真实 v5 库（不含 created_at_ms 列）并写入历史旧消息
+    {
+        let conn = Connection::open(&db_path).unwrap_or_else(|e| panic!("{e}"));
+        let legacy_payload = serde_json::to_string(&TimelineDelta {
+            item_key: "legacy-user-0".to_owned(),
+            kind: TimelineItemKind::UserPrompt,
+            turn_index: 0,
+            is_complete: true,
+            text_delta: Some("legacy v5 text".to_owned()),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
+            created_at_ms: None,
+        })
+        .unwrap_or_default();
+        conn.execute_batch(&format!(
+            "CREATE TABLE transcript_sessions (
+               root_session_id TEXT PRIMARY KEY,
+               generation TEXT NOT NULL,
+               last_event_seq INTEGER NOT NULL,
+               has_write_gap INTEGER NOT NULL DEFAULT 0,
+               updated_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE transcript_events (
+               root_session_id TEXT NOT NULL,
+               generation TEXT NOT NULL,
+               anchor_seq INTEGER NOT NULL,
+               event_seq INTEGER NOT NULL,
+               turn_index INTEGER NOT NULL,
+               item_kind TEXT NOT NULL,
+               merge_mode TEXT NOT NULL,
+               is_complete INTEGER NOT NULL DEFAULT 0,
+               payload_json TEXT NOT NULL,
+               approval_card_json TEXT,
+               subagent_session_id TEXT NOT NULL DEFAULT '',
+               delegation_json TEXT,
+               payload_blob_id TEXT,
+               payload_raw_bytes INTEGER NOT NULL DEFAULT 0,
+               truncated_bytes INTEGER NOT NULL DEFAULT 0,
+               extracted_blobs_json TEXT,
+               compacted_at_ms INTEGER,
+               file_diff_json TEXT,
+               usage_json TEXT,
+               PRIMARY KEY (root_session_id, generation, anchor_seq)
+             );
+             CREATE TABLE session_subagents (
+               root_session_id TEXT NOT NULL,
+               generation TEXT NOT NULL,
+               delegation_id TEXT NOT NULL,
+               subagent_session_id TEXT NOT NULL,
+               parent_session_id TEXT NOT NULL,
+               parent_anchor_seq INTEGER NOT NULL,
+               parent_turn_index INTEGER NOT NULL,
+               parent_tool_call_id TEXT,
+               title TEXT NOT NULL,
+               status TEXT NOT NULL,
+               updated_at_ms INTEGER NOT NULL,
+               PRIMARY KEY (root_session_id, generation, delegation_id)
+             );
+             CREATE TABLE active_dirty_sessions (
+               root_session_id TEXT PRIMARY KEY,
+               marked_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE blobs (
+               blob_id TEXT PRIMARY KEY,
+               root_session_id TEXT,
+               media_type TEXT NOT NULL,
+               byte_len INTEGER NOT NULL,
+               sha256_hex TEXT NOT NULL,
+               is_ephemeral INTEGER NOT NULL DEFAULT 0,
+               expires_at_ms INTEGER,
+               created_at_ms INTEGER NOT NULL,
+               owner_client_id TEXT,
+               compression TEXT NOT NULL DEFAULT 'none',
+               raw_byte_len INTEGER NOT NULL DEFAULT 0,
+               storage_kind TEXT NOT NULL DEFAULT 'attachment'
+             );
+             CREATE TABLE session_blob_refs (
+               root_session_id TEXT NOT NULL,
+               blob_id TEXT NOT NULL,
+               created_at_ms INTEGER NOT NULL,
+               PRIMARY KEY (root_session_id, blob_id)
+             );
+             CREATE TABLE session_turn_anchors (
+               root_session_id TEXT NOT NULL,
+               generation TEXT NOT NULL,
+               turn_index INTEGER NOT NULL,
+               native_turn_id TEXT NOT NULL,
+               PRIMARY KEY (root_session_id, generation, turn_index)
+             );
+             INSERT INTO transcript_sessions VALUES ('s-ts', '{g1_tok}', 1, 0, 100);
+             INSERT INTO transcript_events (
+               root_session_id, generation, anchor_seq, event_seq, turn_index,
+               item_kind, merge_mode, is_complete, payload_json
+             ) VALUES ('s-ts', '{g1_tok}', 1, 1, 0, 'user_prompt', 'replace', 1, '{}');
+             PRAGMA user_version = 5;",
+            legacy_payload.replace('\'', "''")
+        ))
+        .unwrap_or_else(|e| panic!("seed_v5_db 失败：{e}"));
+    }
+
+    // 2. 打开迁移至 v6，确认旧消息 created_at_ms == None
+    let store = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
+        .unwrap_or_else(|e| panic!("v5 -> v6 迁移失败：{e}"));
+    let page0 = store
+        .query_turns_page("s-ts", g1, TurnPageDirection::ForwardFromFirst, None, 10)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(page0.items.len(), 1);
+    assert_eq!(page0.items[0].created_at_ms, None);
+
+    // 3. 新增消息写入首次时间戳，跨批追加/替换（含 None 或不同时间戳）不得覆盖首次值
+    let first_ts = 1_765_260_120_000_i64;
+    let anchor2 = NonZeroU64::new(2).unwrap_or_else(|| unreachable!());
+    let anchor3 = NonZeroU64::new(3).unwrap_or_else(|| unreachable!());
+    let _ = store.append_delta(TranscriptDeltaEntry {
+        root_session_id: "s-ts".to_owned(),
+        stamp: TimelineEventStamp::try_in_place_update(
+            g1,
+            NonZeroU64::new(2).unwrap_or_else(|| unreachable!()),
+            anchor2,
+        )
+        .unwrap_or_else(|e| panic!("{e}")),
+        merge_mode: DeltaMergeMode::Append,
+        delta: TimelineDelta {
+            item_key: "asst-0".to_owned(),
+            kind: TimelineItemKind::AssistantMessage,
+            turn_index: 0,
+            is_complete: false,
+            text_delta: Some("hello".to_owned()),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
+            created_at_ms: Some(first_ts),
+        },
+    });
+    store
+        .flush_pending_keep_dirty("s-ts")
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let _ = store.append_delta(TranscriptDeltaEntry {
+        root_session_id: "s-ts".to_owned(),
+        stamp: TimelineEventStamp::try_in_place_update(
+            g1,
+            NonZeroU64::new(3).unwrap_or_else(|| unreachable!()),
+            anchor2,
+        )
+        .unwrap_or_else(|e| panic!("{e}")),
+        merge_mode: DeltaMergeMode::Append,
+        delta: TimelineDelta {
+            item_key: "asst-0".to_owned(),
+            kind: TimelineItemKind::AssistantMessage,
+            turn_index: 0,
+            is_complete: true,
+            text_delta: Some(" world".to_owned()),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
+            created_at_ms: Some(first_ts + 99_000),
+        },
+    });
+    let _ = store.append_delta(TranscriptDeltaEntry {
+        root_session_id: "s-ts".to_owned(),
+        stamp: TimelineEventStamp::try_in_place_update(
+            g1,
+            NonZeroU64::new(4).unwrap_or_else(|| unreachable!()),
+            anchor3,
+        )
+        .unwrap_or_else(|e| panic!("{e}")),
+        merge_mode: DeltaMergeMode::Replace,
+        delta: TimelineDelta {
+            item_key: "user-1".to_owned(),
+            kind: TimelineItemKind::UserPrompt,
+            turn_index: 1,
+            is_complete: true,
+            text_delta: Some("turn 1 will revert".to_owned()),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
+            created_at_ms: Some(first_ts + 120_000),
+        },
+    });
+    store
+        .flush_pending_keep_dirty("s-ts")
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let page1 = store
+        .query_turns_page("s-ts", g1, TurnPageDirection::ForwardFromFirst, None, 10)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(page1.items.len(), 3);
+    assert_eq!(page1.items[0].created_at_ms, None);
+    assert_eq!(page1.items[1].created_at_ms, Some(first_ts));
+    assert_eq!(page1.items[1].text, "hello world");
+    assert_eq!(page1.items[2].created_at_ms, Some(first_ts + 120_000));
+
+    // 4. revert_session_turns 切代际迁移前缀后，turn 0 的 created_at_ms 完整保留
+    let _report = store
+        .revert_session_turns("s-ts", g2, 1)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let page_g2 = store
+        .query_turns_page("s-ts", g2, TurnPageDirection::ForwardFromFirst, None, 10)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(page_g2.items.len(), 2);
+    assert_eq!(page_g2.items[0].created_at_ms, None);
+    assert_eq!(page_g2.items[1].created_at_ms, Some(first_ts));
+
+    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    let _ = fs::remove_dir_all(&root);
 }

@@ -996,7 +996,11 @@ async fn verify_sess027_restart_history_v5(tmp: &TempTestDir, sid: &str, elicit_
     let schema_ver: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query PRAGMA user_version");
-    assert_eq!(schema_ver, 5, "transcript.db schema version must remain 5");
+    assert_eq!(
+        schema_ver,
+        i64::from(auriga_transcript::CURRENT_TRANSCRIPT_SCHEMA_VERSION),
+        "transcript.db schema version must match CURRENT_TRANSCRIPT_SCHEMA_VERSION"
+    );
     drop(conn);
 
     let (restarted_cfg, _) = build_isolated_host_config(

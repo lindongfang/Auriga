@@ -2414,6 +2414,7 @@ impl SnapshotReadSource for StubSnapshotReadSource {
                 file_diff: None,
                 turn_usage: None,
                 compacted_at_ms: None,
+                created_at_ms: None,
                 payload_raw_bytes: None,
                 prompt_status: None,
                 plan_checklist: None,

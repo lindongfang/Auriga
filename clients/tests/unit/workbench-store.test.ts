@@ -1284,4 +1284,71 @@ describe("WKBN-022: 状态机闭环、筛选防跳台、复合键草稿/租约�
     expect(gatesAfter.pendingElicitations).toEqual([]);
     unsub();
   });
+
+  it("mergeStreamDelta 原位更新已存在主列表条目时同步并锁定首次非空 createdAtMs", () => {
+    const store = createWorkbenchStore();
+    store.setConnected("local-node", "local_owner");
+    store.setSessions([makeSummary("sess-ts-inplace", { generation: GEN1 })], "local-node");
+
+    // 1. 首帧 createdAtMs 为 null，插入主列表条目
+    store.mergeStreamDelta("local-node", {
+      streamId: "sess-ts-inplace",
+      stamp: { generation: GEN1, eventSeq: 1, anchorSeq: 1 },
+      mergeMode: "append",
+      coalesced: false,
+      delta: {
+        itemKey: "msg-1",
+        kind: "assistant_message",
+        turnIndex: 0,
+        isComplete: false,
+        textDelta: "hello ",
+        subagentSessionId: null,
+        createdAtMs: null,
+      },
+    });
+    expect(
+      store.state.timelinesByKey["local-node::sess-ts-inplace"]?.mainItems[0]?.createdAtMs,
+    ).toBeNull();
+
+    // 2. 后续高 eventSeq 帧携带首次非空 createdAtMs，走原位更新分支补齐
+    store.mergeStreamDelta("local-node", {
+      streamId: "sess-ts-inplace",
+      stamp: { generation: GEN1, eventSeq: 2, anchorSeq: 1 },
+      mergeMode: "append",
+      coalesced: false,
+      delta: {
+        itemKey: "msg-1",
+        kind: "assistant_message",
+        turnIndex: 0,
+        isComplete: false,
+        textDelta: "world",
+        subagentSessionId: null,
+        createdAtMs: 1_765_000_000_000,
+      },
+    });
+    expect(
+      store.state.timelinesByKey["local-node::sess-ts-inplace"]?.mainItems[0]?.createdAtMs,
+    ).toBe(1_765_000_000_000);
+
+    // 3. 更高 eventSeq 帧携带不同 createdAtMs 时，不得覆盖首次非空值
+    store.mergeStreamDelta("local-node", {
+      streamId: "sess-ts-inplace",
+      stamp: { generation: GEN1, eventSeq: 3, anchorSeq: 1 },
+      mergeMode: "append",
+      coalesced: false,
+      delta: {
+        itemKey: "msg-1",
+        kind: "assistant_message",
+        turnIndex: 0,
+        isComplete: true,
+        textDelta: "!",
+        subagentSessionId: null,
+        createdAtMs: 1_765_999_999_000,
+      },
+    });
+    const finalItem = store.state.timelinesByKey["local-node::sess-ts-inplace"]?.mainItems[0];
+    expect(finalItem?.createdAtMs).toBe(1_765_000_000_000);
+    expect(finalItem?.text).toBe("hello world!");
+    expect(finalItem?.isComplete).toBe(true);
+  });
 });

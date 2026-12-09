@@ -446,6 +446,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         },
     });
     store
@@ -484,6 +485,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            created_at_ms: None,
         },
     });
     assert!(

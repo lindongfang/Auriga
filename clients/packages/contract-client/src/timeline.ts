@@ -43,6 +43,7 @@ export interface ProjectedTimelineItem {
   readonly fileDiff: FileDiffPayload | null;
   readonly turnUsage: TurnUsagePayload | null;
   readonly compactedAtMs: number | null;
+  readonly createdAtMs: number | null;
   readonly payloadRawBytes: number | null;
   readonly planChecklist: PlanChecklistPayload | null;
   readonly elicitationCard: ElicitationCardPayload | null;
@@ -138,6 +139,7 @@ function historyItemToProjected(item: TimelineHistoryItem): ProjectedTimelineIte
     fileDiff: item.fileDiff ?? null,
     turnUsage: item.turnUsage ?? null,
     compactedAtMs: item.compactedAtMs ?? null,
+    createdAtMs: item.createdAtMs ?? null,
     payloadRawBytes: item.payloadRawBytes ?? null,
     planChecklist: item.planChecklist ?? null,
     elicitationCard: item.elicitationCard ?? null,
@@ -164,6 +166,7 @@ function mergeSnapshotItems(
           ? {
               ...candidate,
               anchorSeq: Math.min(current.anchorSeq, candidate.anchorSeq),
+              createdAtMs: current.createdAtMs ?? candidate.createdAtMs,
             }
           : candidate,
       );
@@ -295,6 +298,7 @@ function mergeDeltaIntoList(
       fileDiff: delta.fileDiff ?? null,
       turnUsage: delta.turnUsage ?? null,
       compactedAtMs: null,
+      createdAtMs: delta.createdAtMs ?? null,
       payloadRawBytes: null,
       planChecklist: delta.planChecklist ?? null,
       elicitationCard: delta.elicitationCard ?? null,
@@ -332,6 +336,7 @@ function mergeDeltaIntoList(
     fileDiff: delta.fileDiff != null ? delta.fileDiff : current.fileDiff,
     turnUsage: delta.turnUsage != null ? delta.turnUsage : current.turnUsage,
     compactedAtMs: current.compactedAtMs,
+    createdAtMs: current.createdAtMs ?? delta.createdAtMs ?? null,
     payloadRawBytes: current.payloadRawBytes,
     planChecklist:
       delta.planChecklist != null ? delta.planChecklist : current.planChecklist,
