@@ -311,8 +311,13 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
       )
       .toBe("remote-offline");
 
-    // 重新打开新建弹窗：点击第二项预设芯片 D:/Sandbox/Auriga 验证真实回填，启用 Worktree，测试后台广播不丢失表单
+    // 重新打开新建弹窗：确认无冗余工作区预设芯片区、直接输入路径验证后台刷新不重置表单并提交
     await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.locator('[data-testid^="new-session-preset-"]')).toHaveCount(0);
+    await expect(page.getByTestId("modal-new-session")).toContainText(
+      "支持浏览宿主机目录或手动输入（支持 ~/）",
+    );
+    await expect(page.getByTestId("modal-new-session")).not.toContainText("或选择预设");
     await page.getByTestId("new-session-worktree-switch").click();
     await page.getByTestId("new-session-base-branch-trigger").click();
     await expect(page.getByTestId("new-session-base-branch-content")).toBeVisible();
@@ -321,7 +326,7 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
 
     await page.getByTestId("new-session-title-input").fill("新建 Worktree 会话");
-    await page.getByRole("button", { name: "D:/Sandbox/Auriga" }).click();
+    await page.getByTestId("new-session-dir-input").fill("D:/Sandbox/Auriga");
     await expect(page.getByTestId("new-session-dir-input")).toHaveValue("D:/Sandbox/Auriga");
 
     // 触发后台 sessions_summary 广播，验证用户输入与 Worktree 开关不被静默重置（F03-R1-02）
@@ -332,8 +337,16 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     await expect(page.getByTestId("new-session-dir-input")).toHaveValue("D:/Sandbox/Auriga");
     await expect(page.getByTestId("new-session-worktree-input")).toBeChecked();
 
-    await page.getByRole("button", { name: "D:/Workspace/Auriga" }).click();
+    await page.getByTestId("new-session-dir-input").fill("D:/Workspace/Auriga");
     await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+
+    // 验证从侧栏目录行 + 打开弹窗时自动预填该目录，且同样不渲染工作区预设芯片
+    await page.getByTestId("sidebar-dir-new-auriga-preview::D:/Sandbox/Auriga").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue("D:/Sandbox/Auriga");
+    await expect(page.locator('[data-testid^="new-session-preset-"]')).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
 
     // 3. Fork 弹窗：非法与重名拦截 -> 同驱动原生 session_fork -> 异构驱动降级 session_create
@@ -503,6 +516,62 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     await assertZeroOverflow(page);
 
     await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
+
+  test("Issue #395 / #402: NewSessionModal 过滤 remote_notifier 只读哨兵节点且清理工作区预设芯片区", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?multinode=1");
+
+    await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+
+    // 1. 打开新建会话弹窗：验证只读哨兵节点 remote-notify-2 已被过滤，可写节点保留
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-node-auriga-preview")).toBeVisible();
+    await expect(page.getByTestId("new-session-node-remote-gpu-1")).toBeVisible();
+    await expect(page.getByTestId("new-session-node-remote-notify-2")).toHaveCount(0);
+
+    // 2. 验证本机节点与远程在线节点下均不渲染冗余工作区预设芯片区，保留目录浏览能力
+    await expect(page.locator('[data-testid^="new-session-preset-"]')).toHaveCount(0);
+    await expect(page.getByTestId("modal-new-session")).toContainText(
+      "支持浏览宿主机目录或手动输入（支持 ~/",
+    );
+    await expect(page.getByTestId("modal-new-session")).not.toContainText("或选择预设");
+
+    await page.getByTestId("new-session-node-remote-gpu-1").click();
+    await expect(page.locator('[data-testid^="new-session-preset-"]')).toHaveCount(0);
+    await expect(page.getByTestId("new-session-browse-dir-btn")).toBeEnabled();
+    await page.getByTestId("new-session-browse-dir-btn").click();
+    await expect(page.getByTestId("modal-directory-browser")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("modal-directory-browser")).toHaveCount(0);
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+
+    // 3. 从左侧栏目录行 + 打开新建弹窗时仍自动预填对应项目目录且无预设芯片
+    await page.getByTestId("sidebar-dir-new-auriga-preview::D:/Workspace/Auriga").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue("D:/Workspace/Auriga");
+    await expect(page.locator('[data-testid^="new-session-preset-"]')).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+
+    // 4. 全程未向 remote-notify-2 发出 session_create，且页面顶部无残留全局错误横幅
+    const notifyCreateCalls = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "session_create" && c.nodeId === "remote-notify-2",
+      ).length,
+    );
+    expect(notifyCreateCalls).toBe(0);
+    await expect(page.getByTestId("workbench-banner")).toHaveCount(0);
+    await expect(page.locator("select")).toHaveCount(0);
+
+    await assertZeroOverflow(page);
     guards.assertZeroErrors();
   });
 });

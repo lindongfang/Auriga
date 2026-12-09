@@ -10,19 +10,14 @@ import {
   formatTimelineItemRawJson,
   summarizeTimelineItemInspector,
 } from "../../apps/desktop-workbench/src/components/timeline/inspector-helpers.js";
+import * as opsHelpers from "../../apps/desktop-workbench/src/workbench/ops-helpers.js";
 import {
-  DEFAULT_WORKSPACE_PRESETS,
   NODE_RECENT_WORKSPACES_STORAGE_KEY,
-  WORKSPACE_PRESETS_STORAGE_KEY,
-  addWorkspacePreset,
   buildTerminalRestoreCommand,
   formatDoctorReportText,
   loadNodeRecentWorkspaces,
-  loadWorkspacePresets,
   recordNodeRecentWorkspace,
-  removeWorkspacePreset,
   saveNodeRecentWorkspaces,
-  saveWorkspacePresets,
   validateBackupOutputPath,
   validateDoctorRedaction,
   type StoragePort,
@@ -77,46 +72,13 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     expect(summary.fieldCount).toBe(7);
   });
 
-  it("ops-helpers 清理硬编码假路径并支持工作区预设持久化、去重与无 storage 优雅降级", () => {
-    expect(DEFAULT_WORKSPACE_PRESETS).toEqual([]);
-    expect(loadWorkspacePresets(null)).toEqual([]);
-
-    const backing = new Map<string, string>();
-    const memStorage: StoragePort = {
-      getItem: (k) => backing.get(k) ?? null,
-      setItem: (k, v) => {
-        backing.set(k, v);
-      },
-    };
-    const added = addWorkspacePreset(DEFAULT_WORKSPACE_PRESETS, {
-      label: "Custom Repo",
-      workspacePath: "~/projects/Custom",
-      harnessId: "codex",
-    });
-    expect(added.ok).toBe(true);
-    if (added.ok) {
-      expect(saveWorkspacePresets(memStorage, added.presets)).toBe(true);
-      expect(backing.has(WORKSPACE_PRESETS_STORAGE_KEY)).toBe(true);
-      expect(loadWorkspacePresets(memStorage)).toEqual(added.presets);
-
-      const dup = addWorkspacePreset(added.presets, {
-        workspacePath: "~/projects/Custom/",
-        harnessId: "CODEX",
-      });
-      expect(dup.ok).toBe(false);
-
-      const removed = removeWorkspacePreset(added.presets, added.added.id);
-      expect(removed).toEqual([]);
-    }
-
-    const throwingStorage: StoragePort = {
-      getItem: () => "{bad-json",
-      setItem: () => {
-        throw new Error("quota exceeded");
-      },
-    };
-    expect(loadWorkspacePresets(throwingStorage)).toEqual([]);
-    expect(saveWorkspacePresets(throwingStorage, DEFAULT_WORKSPACE_PRESETS)).toBe(false);
+  it("Issue #402: ops-helpers 已彻底清理冗余工作区预设导出", () => {
+    expect("DEFAULT_WORKSPACE_PRESETS" in opsHelpers).toBe(false);
+    expect("WORKSPACE_PRESETS_STORAGE_KEY" in opsHelpers).toBe(false);
+    expect("loadWorkspacePresets" in opsHelpers).toBe(false);
+    expect("saveWorkspacePresets" in opsHelpers).toBe(false);
+    expect("addWorkspacePreset" in opsHelpers).toBe(false);
+    expect("removeWorkspacePreset" in opsHelpers).toBe(false);
   });
 
   it("Issue #362: 按 nodeId 严格隔离近期工作区记录、置顶去重、截断及异常存储降级", () => {

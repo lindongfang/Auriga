@@ -12,21 +12,51 @@ import {
   extractPathBasename,
   normalizeDirectoryPath,
 } from "../sidebar/sidebar-model.js";
-import type { WorkbenchNodeEntry } from "../workbench-store.js";
+import { canWriteSessions, type WorkbenchNodeEntry } from "../workbench-store.js";
 
-/** 工作区预设芯片项（仅来源于调用方预设与当前节点已知会话目录，严禁目录遍历）。 */
-export interface WorkspacePresetChip {
-  readonly path: string;
-  readonly label: string;
+/**
+ * 按连接授予权限过滤可用于新建会话的运行环境节点（保留在线与离线可写节点，过滤只读哨兵或无写权限节点）。
+ */
+export function filterWritableNewSessionNodes(
+  nodeOrder: readonly string[],
+  nodesById: Readonly<Record<string, WorkbenchNodeEntry>>,
+): WorkbenchNodeEntry[] {
+  const writable: WorkbenchNodeEntry[] = [];
+  for (const nid of nodeOrder) {
+    const node = nodesById[nid];
+    if (node && canWriteSessions(node.grantedScope)) {
+      writable.push(node);
+    }
+  }
+  return writable;
 }
 
-/** 收集当前节点下可用的常用工作区预设芯片并按规范化路径去重。 */
-export function collectWorkspacePresetsForNode(
+/**
+ * 在已过滤的可写节点列表中确定新建会话弹窗初始选中的节点标识：
+ * 优先命中传入的 `initialNodeId`，否则选择首个在线可写节点，再回退首个可写节点。
+ */
+export function resolvePreferredNewSessionNodeId(
+  writableNodes: readonly WorkbenchNodeEntry[],
+  initialNodeId?: string | null,
+): string {
+  const trimmedInitial = initialNodeId?.trim();
+  if (trimmedInitial && writableNodes.some((n) => n.nodeId === trimmedInitial)) {
+    return trimmedInitial;
+  }
+  return (
+    writableNodes.find((n) => n.connected)?.nodeId ??
+    writableNodes[0]?.nodeId ??
+    ""
+  );
+}
+
+/** 收集当前节点已知工作区路径（最近工作区优先，按规范化路径去重），用于默认预填与切换节点判定。 */
+export function collectKnownWorkspacesForNode(
   nodeSessions: readonly SessionSummary[],
-  configuredPresets: readonly string[] = [],
-): WorkspacePresetChip[] {
+  recentWorkspaces: readonly string[] = [],
+): string[] {
   const seen = new Set<string>();
-  const chips: WorkspacePresetChip[] = [];
+  const paths: string[] = [];
 
   const pushPath = (rawPath: string) => {
     const trimmed = rawPath.trim();
@@ -38,50 +68,47 @@ export function collectWorkspacePresetsForNode(
       return;
     }
     seen.add(key);
-    chips.push({
-      path: trimmed,
-      label: extractPathBasename(trimmed) || trimmed,
-    });
+    paths.push(trimmed);
   };
 
-  for (const preset of configuredPresets) {
-    pushPath(preset);
+  for (const recent of recentWorkspaces) {
+    pushPath(recent);
   }
   for (const session of nodeSessions) {
     pushPath(session.workspacePath);
   }
-  return chips;
+  return paths;
 }
 
 export interface ResolveWorkspacePathOnNodeSwitchInput {
   readonly currentPath: string;
-  readonly previousNodePresets: readonly WorkspacePresetChip[];
+  readonly previousNodeKnownPaths: readonly string[];
   readonly previousNodeInitialPath?: string | null | undefined;
-  readonly nextNodePresets: readonly WorkspacePresetChip[];
+  readonly nextNodeKnownPaths: readonly string[];
 }
 
 /**
  * 新建会话弹窗切换目标运行节点时决定工作区路径：
- * - 若当前路径为空、命中旧节点预设/目录或等于旧节点初始带入路径，自动切换为目标节点首条预设/近期路径或清空；
+ * - 若当前路径为空、命中旧节点已知目录或等于旧节点初始带入路径，自动切换为目标节点首条近期/已知路径或清空；
  * - 若为用户手动输入的非旧节点专属自定义路径，则保留不误清空。
  */
 export function resolveWorkspacePathOnNodeSwitch(
   input: ResolveWorkspacePathOnNodeSwitchInput,
 ): string {
   const trimmed = input.currentPath.trim();
-  const nextDefault = input.nextNodePresets[0]?.path ?? "";
+  const nextDefault = input.nextNodeKnownPaths[0] ?? "";
   if (!trimmed) {
     return nextDefault;
   }
   const currentKey = normalizeDirectoryPath(trimmed);
-  const matchesPrevPreset = input.previousNodePresets.some(
-    (chip) => normalizeDirectoryPath(chip.path) === currentKey,
+  const matchesPrevKnown = input.previousNodeKnownPaths.some(
+    (path) => normalizeDirectoryPath(path) === currentKey,
   );
   const prevInit = input.previousNodeInitialPath?.trim();
   const matchesPrevInitial = Boolean(
     prevInit && normalizeDirectoryPath(prevInit) === currentKey,
   );
-  if (matchesPrevPreset || matchesPrevInitial) {
+  if (matchesPrevKnown || matchesPrevInitial) {
     return nextDefault;
   }
   return input.currentPath;

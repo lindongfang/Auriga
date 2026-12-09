@@ -271,11 +271,11 @@
 
 ### Requirement: 会话上下文菜单与四类受控生命周期弹窗（重命名/新建/Fork/归档硬删除）
 
-桌面工作台会话行 MUST 提供防溢出上下文菜单及四类 `@kobalte/core/dialog` + `Escape` 栈模态框：① 重命名对接 `session_rename`；② 新建按 `(nodeId, harnessId)` 隔离 `HarnessCapabilities`（支持纯远程零会话能力发现），过滤禁用驱动并顺延/全禁用拦截，按该节点驱动独立配置的 `defaultPermissionMode` 回填 `permissionMode`（未配置回退驱动 `capabilities.defaultPermissionMode`，无枚举时隐藏并传 `null`），搭配 `model` 枚举、预设路径、`useWorktree`（默认 `false`）与离线拦截；③ Fork 锁定外部预览，异构/不支持降级 Worktree；④ 归档/硬删除默认 `cleanupWorktree: false`；双内核 `390×600` 零原生 `<select>`、零 `innerHTML` 与零溢出。
+桌面工作台会话行 MUST 提供防溢出上下文菜单及四类 `@kobalte/core/dialog` + `Escape` 栈模态框：① 重命名对接 `session_rename`；② 新建按 `canWriteSessions` 过滤并拦截无写权限节点、按 `(nodeId, harnessId)` 隔离能力与禁用驱动、回填独立 `defaultPermissionMode` 搭配 `model`、`~/`/目录浏览/目录行 `+` 预填（零预设芯片）与离线拦截，失败仅弹窗内回显；③ Fork 锁定外部预览、异构降级 Worktree；④ 归档/硬删除默认 `cleanupWorktree: false`；双内核 `390×600` 零原生 `<select>`、零 `innerHTML` 与零溢出。
 
 #### Scenario: 上下文菜单、四类受控弹窗生命周期、Fork 降级护栏、默认不清理 Worktree 与 390×600 双内核零溢出
 
-- **WHEN** 在单元测试与 Playwright `chromium` / `webkit` 双内核（含 `1280×800` 与 `390×600` 窄视口及抽屉/弹窗打开态）中依次验证：① 打开上下文菜单执行重命名；② 打开新建会话弹窗测试常用预设填充、Worktree 切换、在「Harness」设置页为驱动保存独立 `defaultPermissionMode` 后切换 `codex`、`agy` 与无权限模式枚举驱动 `pi` 验证 `session_create.{model, permissionMode}` 回填与透传，切换异构多节点（本机与含禁用驱动及不同模型/权限枚举的远程节点）、在纯远程 `remote_only` 零历史会话场景新建会话、在设置停用单个/全部驱动后重开弹窗，以及选中离线节点时的强拦截与「前往环境设置」回调；③ 分别在外部只读预览、支持原生分叉的 `Codex` 会话（切同驱动 vs 切 `Antigravity` 异构驱动）及重名分支输入下触发 Fork 弹窗；④ 对含受管未清理 Worktree 的会话先后打开归档弹窗（不勾选清理直接确认）与彻底删除弹窗（先验证默认未勾选再显式勾选清理确认），以及对已归档会话取消归档时
+- **WHEN** 在单元测试与 Playwright `chromium` / `webkit` 双内核（含 `1280×800` 与 `390×600` 窄视口及抽屉/弹窗打开态）中依次验证：① 打开上下文菜单执行重命名；② 打开新建会话弹窗验证无写权限节点（如 `remote_notifier`）已被过滤且不渲染预设芯片列表、支持手动路径输入与目录行 `+` 自动预填、Worktree 切换、在「Harness」设置页为驱动保存独立 `defaultPermissionMode` 后切换 `codex`、`agy` 与无权限模式枚举驱动 `pi` 验证 `session_create.{model, permissionMode}` 回填与透传，切换异构多节点（本机与含禁用驱动及不同模型/权限枚举的远程节点）、在纯远程 `remote_only` 零历史会话场景新建会话、在设置停用单个/全部驱动后重开弹窗，以及选中离线节点时的强拦截与「前往环境设置」回调；③ 分别在外部只读预览、支持原生分叉的 `Codex` 会话（切同驱动 vs 切 `Antigravity` 异构驱动）及重名分支输入下触发 Fork 弹窗；④ 对含受管未清理 Worktree 的会话先后打开归档弹窗（不勾选清理直接确认）与彻底删除弹窗（先验证默认未勾选再显式勾选清理确认），以及对已归档会话取消归档时
 - **THEN** `session_rename`、`session_create`、`session_fork`、`session_archive` 与 `session_delete_hard` 均 MUST 按精确参数发出（其中未手动改选模型时默认下发 `model: null` 沿用驱动本机默认配置、显式改选其他模型时携带所选合法候选 `model`，并携带该驱动配置/默认的 `permissionMode`，`pi` 精确透传 `permissionMode: null`）；跨节点切换与纯远程零历史会话新建 MUST 严格按目标 `nodeId` 隔离展示已启用驱动芯片、候选模型与权限档位（零跨节点污染），被禁用驱动 MUST 被过滤且全禁用时 MUST 阻断提交并引导跳转「Harness」设置，离线节点新建 MUST 禁点提交且回调环境设置跳转；外部预览 MUST 无法触发分叉；异构或不支持原生分叉 MUST 自动降级为独立 Worktree 新建且重名/非法分支 MUST 被拦截；`cleanupWorktree` 复选框每次打开 MUST 默认为 `false`（未勾选传 `false`，显式勾选传 `true`）；双视口全流程 MUST 零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()`、零 `console.error`/`pageerror` 且 `document.documentElement` 与 `[data-testid="workbench-shell"]` 零水平/垂直溢出
 
 ### Requirement: 双栏弹窗式设置中心、环境节点运维、失败关闭配对与本机 2A 角色降级治理
@@ -342,12 +342,12 @@
 
 ### Requirement: 本机与远程节点统一受控目录浏览弹窗与假预设清理
 
-桌面工作台 MUST 移除 `ops-helpers.ts` 中硬编码的本地假路径默认预设（`DEFAULT_WORKSPACE_PRESETS` 为空数组），并在 `NewSessionModal` 路径输入框旁提供「浏览文件夹」入口，使本机与远程在线节点统一弹出受控 `DirectoryBrowserModal`：支持面包屑导航、返回上级、主目录、盘符/根目录切换、关键字过滤、Git 仓库标识、初始不可达路径自动回退默认目录、请求防竞态及基于全局 LIFO `Escape` 焦点栈的嵌套层叠保护（`Esc` 仅逐层关闭目录浏览弹窗而保留外层表单输入）。
+桌面工作台 MUST 彻底清理 `ops-helpers.ts` 中的冗余工作区预设持久化及 `NewSessionModal` 内的预设芯片列表（零 `new-session-preset-*` 渲染，路径提示精简为浏览宿主机目录或手动输入 `~/`），并在路径输入框旁提供「浏览文件夹」入口，使本机与远程在线节点统一弹出受控 `DirectoryBrowserModal`：支持面包屑导航、返回上级、主目录、盘符切换、过滤、Git 标识、不可达回退、防竞态与基于 `Escape` 栈的嵌套保护。
 
 #### Scenario: 假预设清理、目录面包屑纯模型、Mock 权限校验与双内核本机/远程目录浏览交互
 
-- **WHEN** 在 Vitest 单元测试与 Playwright `chromium` / `webkit` 双内核端到端回归中依次验证：① 校验 `DEFAULT_WORKSPACE_PRESETS` 与 `loadWorkspacePresets(null)` 为空数组、`buildDirectoryBreadcrumbs`（Windows / UNC / POSIX）、`filterDirectoryEntries`、`normalizeDirectoryErrorMessage` 及 `mock-transport` 对 `local_owner`/`~` 放行与 `remote_notifier` 拒绝；② 在 `/?multinode=1` 打开 `NewSessionModal` 填写标题后，依次对本机节点与远程在线节点点击「浏览文件夹」打开 `DirectoryBrowserModal`，测试主目录/盘符切换、进入子目录、识别 `Git` 仓库徽章、按 `Esc` 仅关闭目录弹窗而不丢表单，以及点击「选中」/「选择当前目录」回填路径输入框时
-- **THEN** 硬编码假预设 MUST 彻底清除且纯模型单测全绿；`DirectoryBrowserModal` 层叠层级 MUST 高于外层 `NewSessionModal` 遮罩以正常响应点击，本机（Windows 盘符与路径）及远程节点（Linux 目录树与节点徽章）均可自由浏览并回填所选路径，按 `Esc` MUST 仅收起目录浏览弹窗而保留 `NewSessionModal` 打开状态及已填标题，且双内核与窄视口下零溢出、零控制台报错
+- **WHEN** 在 Vitest 单元测试与 Playwright `chromium` / `webkit` 双内核端到端回归中依次验证：① 校验 `ops-helpers.ts` 与 `session-modals-model.ts` 已彻底移除冗余工作区预设导出、`buildDirectoryBreadcrumbs`（Windows / UNC / POSIX）、`filterDirectoryEntries`、`normalizeDirectoryErrorMessage` 及 `mock-transport` 对 `local_owner`/`~` 放行与 `remote_notifier` 拒绝；② 在 `/?multinode=1` 打开 `NewSessionModal` 确认不渲染预设芯片并填写标题后，依次对本机节点与远程在线节点点击「浏览文件夹」打开 `DirectoryBrowserModal`，测试主目录/盘符切换、进入子目录、识别 `Git` 仓库徽章、按 `Esc` 仅关闭目录弹窗而不丢表单，以及点击「选中」/「选择当前目录」回填路径输入框时
+- **THEN** 冗余工作区预设链路 MUST 彻底清除且纯模型单测全绿；`DirectoryBrowserModal` 层叠层级 MUST 高于外层 `NewSessionModal` 遮罩以正常响应点击，本机（Windows 盘符与路径）及远程节点（Linux 目录树与节点徽章）均可自由浏览并回填所选路径，按 `Esc` MUST 仅收起目录浏览弹窗而保留 `NewSessionModal` 打开状态及已填标题，且双内核与窄视口下零溢出、零控制台报错
 
 ### Requirement: Codex 超集原生内联代码审查（session_review）受控交互入口
 
