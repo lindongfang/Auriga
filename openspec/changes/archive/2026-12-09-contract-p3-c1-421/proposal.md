@@ -47,4 +47,4 @@
 
 - **外部权威输入依据**：依据 GitHub Issue `#421`（`[P3-C1]`）与主线追踪单 `#419`（决策 **D1 / D8 / D9**）以及下游 Wave 2/3 关联单（`#424`、`#425`、`#427`、`#429`）的接口边界约定；`#421` 明确限定 Wave 1 契约冻结范围，不包含 D10b（`#420`）网页 OAuth 跳转卡片。
 - **存量代码核查**：已核查 `crates/contract/src/lib.rs`（当前 `CommandPayload` / `CommandResponse` 闭合 `42` 变体）、`crates/control-plane/src/app/mod.rs`（`dispatch_device_admin_command` 校验 `LocalAdminToken`、`harness_config_list` 对无 `admin_token` 视角剥离宿主机本地路径）及 `clients/apps/desktop-workbench` 中 `HarnessRuntimeConfigItem` 使用点；新增 `removable: bool` 通过 `#[cfg_attr(test, ts(as = "Option<bool>", optional))]` 映射为 TS 可选属性 `removable?: boolean`，确保桌面工作台零改动编译通过。
-- **术语与 ADR 复核**：已复核 [领域术语表](../../../docs/glossary.md)、[架构决策记录](../../../docs/architecture/decisions.md) 与 `testing/suites/client-protocol/tests.md`（现存 `PROT-001..PROT-040`，本次新增用例编号自 `PROT-041` 起编），遵循 `ADR-0007`、`ADR-0008`、`ADR-0011` 与 `ADR-0025` 既有契约治理规范，无需新增术语或 ADR。
+- **术语与 ADR 复核**：已复核 [领域术语表](../../../../docs/glossary.md)、[架构决策记录](../../../../docs/architecture/decisions.md) 与 `testing/suites/client-protocol/tests.md`（现存 `PROT-001..PROT-040`，本次新增用例编号自 `PROT-041` 起编），遵循 `ADR-0007`、`ADR-0008`、`ADR-0011` 与 `ADR-0025` 既有契约治理规范，无需新增术语或 ADR。

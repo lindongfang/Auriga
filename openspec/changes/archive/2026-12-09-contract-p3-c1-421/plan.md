@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（产物与用例靶向审阅） | 独立 `reviewer`（不继承起草/编码对话） | `[Lens-Contract]` `[Lens-Security]`：核查 6 份产物与 Issue #421/#419 对齐、线格式 `serde`/`ts-rs` 可选语义、脱敏 `Debug` 边界、`LocalAdminToken` 准入与 `WP1` 写范围零冲突 | `verify-suite.mjs --change contract-p3-c1-421` 与 `npm run check:spec` 通过且无有效 `blocker`/`major` | passed | R1 (`def46e15`) -> R2 (`9caba08c`, clean-pass)：`F-PRE-01`/`F-PRE-02` 已销单关闭，R2 0 blocker / 0 major |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]`：核查受测 `commit SHA` `git diff`、44 变体闭合与零漂移、脱敏 `Debug` 哨兵、控制面 `RemoteClient`/`RemoteNotifier` 越权拒绝及零业务调度改动边界 | 独立 `tester` 全量用例通过且审查收敛 `passed` | pending | 待 `WP1` 锁定干净集成 `commit SHA` 后执行 |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]`：核查受测 `commit SHA` `git diff`、44 变体闭合与零漂移、脱敏 `Debug` 哨兵、控制面 `RemoteClient`/`RemoteNotifier` 越权拒绝及零业务调度改动边界 | 独立 `tester` 全量用例通过且审查收敛 `passed` | passed | 受测 commit `b6700f68b0a45cb9153cee4194f941c6edd90e5d`：独立 `tester` (`2636cafc`) 全量通过，独立 `reviewer` (`69220a9a`) R1 零高危直通（0 blocker / 0 major / 1 non-blocking minor） |
 
 ## Main E2E
 
@@ -71,7 +71,14 @@ alternative_checks:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | F-PRE-01 | Pre-Code R1 (`def46e15`) | blocker | pre-code | `ts-rs` 12.0.1 裸 `#[ts(optional)]` 不支持非 `Option` 的 `bool`，`removable: bool` 须改为 `#[cfg_attr(test, ts(as = "Option<bool>", optional))]` | pre-code 文档修正 | closed | R1 (`def46e15`) 核验已修正 `proposal.md` / `design.md` / `plan.md`，待 R2 收敛审 |
 | F-PRE-02 | Pre-Code R1 (`def46e15`) | minor | pre-code | `design.md` 须显式补充 `SessionSummary::fmt` 追加 `idle_warning` 与 `harness_config_list` 对 `available_catalog.detected_program` 远程脱敏及 `README.md` 25 个开放枚举核对 | pre-code 文档修正 | closed | R1 (`def46e15`) 核验已吸收，待 R2 收敛审 |
+| F-INT-01 | Delivery R1 (`69220a9a`) | minor | `b6700f68b0a45cb9153cee4194f941c6edd90e5d` | `crates/control-plane/src/tests.rs` 覆盖了 `harness_reload_env` `None` 与空白入参但未单列 `Some("codex")` 调用 | 无代码改动（保留受测 SHA） | closed (by-design) | 审阅者 (`69220a9a`) 确认 `harness_reload_env` 占位仅校验空白，`Some("codex")` 与 `None` 分支完全等价且由 `crates/contract` 覆盖线格式 |
 
 ## Verification Results
 
-_待 `WP2` 独立 `tester` 完成受测集成 `commit SHA` 全量验收后回填精简摘要。_
+- 受测集成快照：`b6700f68b0a45cb9153cee4194f941c6edd90e5d`（前置基线 `37ce4146`，独立 `tester` `2636cafc` 与独立 `reviewer` `69220a9a` 均在未设置 `AURIGA_UPDATE_TS_BINDINGS` / `AURIGA_UPDATE_JSON_SCHEMA` 下验收通过；原始日志存放在 `testing/runs/contract-p3-c1-421/`）：
+  - `node testing/suites/verify-suite.mjs --change contract-p3-c1-421` & `npm run check:spec`：通过，293 cases、241/241 scenarios mapped（`01-spec.log`）
+  - `PROT-041` / `PROT-042` / `PROT-043`（`cargo test -p auriga-contract --all-targets --all-features --locked`）：33/33 通过，`ts_bindings` 与 `json_schema`（44 变体）逐字零漂移（`02-contract.log`）
+  - 控制面鉴权与幂等（`cargo test -p auriga-control-plane --locked`）：92 unit + 14 doctests 全绿（`03-control-plane.log`）
+  - 依赖门禁（`cargo test -p auriga-host --test workspace_dependency_rules --locked`）：8/8 通过，`crates/contract/Cargo.toml` 零新增运行时依赖（`04-deps.log`）
+  - 前端与跨端类型检查（`npm --prefix clients run check:static`、`test:unit`、`build`、`test:e2e -- --workers=4`）：TS 严格检查、ESLint、10/10 边界测试、23 文件 148/148 Vitest 单测、Vite 构建及 Playwright Chromium+WebKit 双内核 62/62 E2E 全绿，`clients/apps/desktop-workbench` 零改动（`05-web.log`）
+  - 全工作区格式与静态检查（`cargo fmt --all --check` & `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`）：零警告通过（`06-rust-clippy-fmt.log`）；且开发交接前同 SHA `b6700f68` 已完整运行 `$env:CARGO_BUILD_JOBS="2"; npm run check:rust` 退出码 `0`
