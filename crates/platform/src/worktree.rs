@@ -64,8 +64,12 @@ impl Default for WorktreeRemoveRetryPolicy {
 }
 
 /// 绑定单次删除调用的总时长预算与指数退避状态机。
+///
+/// 截止时间在首次遭遇瞬态失败申请重试睡眠时才懒启动，避免前置 `git worktree list`
+/// 校验或首次子进程冷启动耗时提前吞噬重试窗口。
 struct RetryBackoffBudget {
-    deadline: Instant,
+    max_total_wait: Duration,
+    deadline: Option<Instant>,
     next_delay: Duration,
     max_delay: Duration,
     retries_performed: usize,
@@ -75,9 +79,9 @@ impl RetryBackoffBudget {
     fn new(policy: WorktreeRemoveRetryPolicy) -> Self {
         let initial = policy.initial_delay.max(Duration::from_millis(1));
         let max_delay = policy.max_delay.max(initial);
-        let deadline = Instant::now() + policy.max_total_wait;
         Self {
-            deadline,
+            max_total_wait: policy.max_total_wait,
+            deadline: None,
             next_delay: initial,
             max_delay,
             retries_performed: 0,
@@ -85,7 +89,14 @@ impl RetryBackoffBudget {
     }
 
     fn next_sleep_duration(&mut self) -> Option<Duration> {
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if self.max_total_wait.is_zero() {
+            return None;
+        }
+        let now = Instant::now();
+        let deadline = *self
+            .deadline
+            .get_or_insert_with(|| now + self.max_total_wait);
+        let remaining = deadline.saturating_duration_since(now);
         if remaining.is_zero() {
             return None;
         }
@@ -2279,8 +2290,8 @@ fn main() {{
 
         let policy = WorktreeRemoveRetryPolicy {
             initial_delay: Duration::from_millis(20),
-            max_delay: Duration::from_millis(50),
-            max_total_wait: Duration::from_millis(450),
+            max_delay: Duration::from_millis(60),
+            max_total_wait: Duration::from_millis(800),
         };
         let start = Instant::now();
         let (res, retries) = remove_git_worktree_inner(
@@ -2294,7 +2305,7 @@ fn main() {{
         let err = res.expect_err("永久瞬态占用超总预算必须失败");
         assert!(retries >= 2, "预期至少重试 2 次，实际={retries}");
         assert!(
-            elapsed < Duration::from_secs(2),
+            elapsed < Duration::from_secs(4),
             "超预算失败耗时过长：{elapsed:?}"
         );
         let err_text = err.to_string();
