@@ -159,6 +159,14 @@ export interface NonTauriBridgeTestControl {
   readonly onInspectTlsCert?:
     | ((certPemPath: string, keyPemPath: string) => Promise<TlsCertInspectResult>)
     | undefined;
+  readonly onLoadBlobRange?:
+    | ((
+        nodeId: string,
+        blobId: string,
+        start: number,
+        endInclusive: number,
+      ) => Promise<BlobRangeChunk | null>)
+    | undefined;
 }
 
 export interface DesktopBridgePort extends HostPlatformPort {
@@ -477,6 +485,17 @@ export function createDesktopBridgePort(
       start: number,
       endInclusive: number,
     ): Promise<BlobRangeChunk> {
+      if (!tauriRuntime && testControl?.onLoadBlobRange) {
+        const localChunk = await testControl.onLoadBlobRange(
+          nodeId,
+          blobId,
+          start,
+          endInclusive,
+        );
+        if (localChunk !== null) {
+          return localChunk;
+        }
+      }
       const cleanId = encodeURIComponent(blobId);
       const targetUrl = tauriRuntime
         ? buildPlatformBlobUrl(getPlatform(), blobId, nodeId || undefined)

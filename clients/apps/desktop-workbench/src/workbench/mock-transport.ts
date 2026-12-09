@@ -46,6 +46,7 @@ import {
   type WorkspaceFileEntryWire,
   type WorkspaceReadFileResult,
 } from "@auriga/contract-client";
+import type { BlobRangeChunk } from "../components/timeline/helpers.js";
 import type {
   CloseGuardSummary,
   DesktopBootstrapState,
@@ -115,6 +116,18 @@ export interface MockHostTestHandle {
   };
   createBridgeTestControl(): NonTauriBridgeTestControl;
   createTransport(): FrameSessionTransport;
+  readMockBlobRange?:
+    | ((
+        blobId: string,
+        start: number,
+        endInclusive: number,
+      ) => {
+        readonly bytes: Uint8Array;
+        readonly text: string;
+        readonly contentRange: string;
+        readonly status: number;
+      } | null)
+    | undefined;
 }
 
 declare global {
@@ -126,6 +139,9 @@ declare global {
 const GEN_ALPHA = "gen-alpha-1" as TimelineGenerationToken;
 const GEN_BETA = "gen-beta-1" as TimelineGenerationToken;
 const GEN_ARCHIVED = "gen-archived-1" as TimelineGenerationToken;
+const GEN_SHOWCASE = "gen-showcase-1" as TimelineGenerationToken;
+const GEN_SHOWCASE_AGY = "gen-showcase-agy-1" as TimelineGenerationToken;
+const GEN_SHOWCASE_EMPTY = "gen-showcase-empty-1" as TimelineGenerationToken;
 
 function buildSampleLongOutput(): string {
   const lines = Array.from({ length: 34 }, (_, idx) => `stdout line ${idx + 1}: check ok`);
@@ -235,6 +251,7 @@ export interface MockWorkbenchOptions {
   readonly remoteEmptySessions?: boolean | undefined;
   readonly remoteHarnessListFail?: boolean | undefined;
   readonly tamperedRecordCount?: number | undefined;
+  readonly showcase?: boolean | undefined;
 }
 
 export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOptions {
@@ -242,6 +259,7 @@ export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOpt
   const multinode = params.get("multinode") === "1";
   const remoteEmptySessions = params.get("remoteEmptySessions") === "1";
   const remoteHarnessListFail = params.get("remoteHarnessListFail") === "1";
+  const showcase = params.get("showcase") === "1";
   const rawTamper = Number(params.get("tamperCount") ?? "0");
   const tamperedRecordCount = Number.isFinite(rawTamper) && rawTamper > 0 ? Math.floor(rawTamper) : 0;
   return {
@@ -249,6 +267,7 @@ export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOpt
     remoteEmptySessions,
     remoteHarnessListFail,
     tamperedRecordCount,
+    showcase,
   };
 }
 
@@ -930,6 +949,62 @@ export function createMockWorkbenchTransport(
   const truncatedExternalPreviewIds = new Set<string>(["ext-nat-page2"]);
 
   let sessions: SessionSummary[] = [
+    ...(options.showcase
+      ? ([
+          {
+            sessionId: "sess-showcase-harness",
+            workspacePath: "D:/Workspace/Auriga",
+            harnessId: "codex",
+            title: "Harness 全行为样式验收",
+            generation: GEN_SHOWCASE,
+            isRunning: false,
+            pendingApprovals: 3,
+            queuedInputs: 0,
+            archived: false,
+            capabilities: mockCapabilitiesFor("codex"),
+            model: "gpt-5-codex",
+            permissionMode: "workspace-write",
+            gitBranch: "feat/ai-ui-qa-showcase",
+            isWorktree: true,
+            worktreePath: "D:/Workspace/Auriga/.worktrees/showcase",
+            worktreeCleaned: false,
+          },
+          {
+            sessionId: "sess-showcase-agy",
+            workspacePath: "D:/Workspace/Auriga",
+            harnessId: "agy",
+            title: "Antigravity 标准 ACP 能力退化验收",
+            generation: GEN_SHOWCASE_AGY,
+            isRunning: false,
+            pendingApprovals: 0,
+            queuedInputs: 0,
+            archived: false,
+            capabilities: mockCapabilitiesFor("agy"),
+            model: "gemini-2.5-pro",
+            permissionMode: "ask",
+            gitBranch: "main",
+            isWorktree: false,
+            worktreeCleaned: false,
+          },
+          {
+            sessionId: "sess-showcase-empty",
+            workspacePath: "D:/Workspace/Auriga",
+            harnessId: "codex",
+            title: "空工作区引导态验收",
+            generation: GEN_SHOWCASE_EMPTY,
+            isRunning: false,
+            pendingApprovals: 0,
+            queuedInputs: 0,
+            archived: false,
+            capabilities: mockCapabilitiesFor("codex"),
+            model: "gpt-5-codex",
+            permissionMode: "workspace-write",
+            gitBranch: "main",
+            isWorktree: false,
+            worktreeCleaned: false,
+          },
+        ] satisfies SessionSummary[])
+      : []),
     {
       sessionId: "sess-alpha",
       workspacePath: "D:/Workspace/Auriga",
@@ -1405,10 +1480,578 @@ export function createMockWorkbenchTransport(
     },
   ];
 
+  const showcaseOlderItems: TimelineHistoryItem[] = [
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 1, anchorSeq: 1 },
+      turnIndex: 0,
+      itemKey: "showcase-u0",
+      kind: "user_prompt",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "[引用工作区文件: @src/app.ts:L1-L20]\n\n请加载更早一页历史记录以校验时间线滚动锚点稳定性",
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 2, anchorSeq: 2 },
+      turnIndex: 0,
+      itemKey: "showcase-r0",
+      kind: "reasoning_block",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "历史轮次思考：先通过只读工具确认仓库入口文件、协议契约与测试目录结构。",
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 3, anchorSeq: 3 },
+      turnIndex: 0,
+      itemKey: "showcase-ro-older-1",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "[read_file] clients/apps/desktop-workbench/src/app.tsx (0.12s)",
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 4, anchorSeq: 4 },
+      turnIndex: 0,
+      itemKey: "showcase-ro-older-2",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "[grep] buildTimelineDisplayEntries (0.08s)",
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 5, anchorSeq: 5 },
+      turnIndex: 0,
+      itemKey: "showcase-ro-older-3",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "[list_files] clients/apps/desktop-workbench/src/components/timeline/ (0.05s)",
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 6, anchorSeq: 6 },
+      turnIndex: 0,
+      itemKey: "showcase-a0",
+      kind: "assistant_message",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "已完成基线结构排查，接下来将在最新轮次演示全部 Harness 行为卡片。",
+      subagentSessionId: null,
+    },
+  ];
+
+  const showcaseFileDiffFixture: FileDiffPayload = {
+    itemId: "showcase-turn-diff",
+    totalRawBytes: 6420,
+    files: [
+      {
+        path: "src/app.ts",
+        kind: "update",
+        movePath: null,
+        byteLen: 184,
+        preview: "@@ -1,2 +1,3 @@\n-export const appVersion = 1;\n+export const appVersion = 2;\n+export const ready = true;",
+        truncated: false,
+        diffBlobId: "df-0123456789abcdef",
+      },
+      {
+        path: "src/new-feature.ts",
+        kind: "add",
+        movePath: null,
+        byteLen: 96,
+        preview: "@@ -0,0 +1,2 @@\n+export const ready = true;\n+export const mode = \"showcase\";",
+        truncated: false,
+        diffBlobId: null,
+      },
+      {
+        path: "src/legacy.ts",
+        kind: "delete",
+        movePath: null,
+        byteLen: 120,
+        preview: "@@ -1,2 +0,0 @@\n-export const legacy = true;\n-export const deprecated = 1;",
+        truncated: false,
+        diffBlobId: null,
+      },
+      {
+        path: "src/old-policy.ts",
+        kind: "update",
+        movePath: "src/policy.ts",
+        byteLen: 4800,
+        preview: "@@ -1,2 +1,2 @@\n-export const strict = false;\n+export const strict = true;",
+        truncated: true,
+        diffBlobId: "df-0123456789abcdef",
+      },
+    ],
+  };
+
+  const showcaseElicitationMultiFixture: ElicitationCardPayload = {
+    elicitationId: "elicit-showcase-multi",
+    status: "pending",
+    allowCustomInput: true,
+    subagentSessionId: null,
+    submittedAnswer: null,
+    questions: [
+      {
+        id: "sq-scope",
+        shortStem: "回归策略",
+        prompt: "请选择本轮对话区视觉验收覆盖范围",
+        multiSelect: false,
+        options: [
+          { id: "sq-opt-fast", label: "仅标准视口", description: "快速抽检", recommended: false },
+          { id: "sq-opt-full", label: "三视口与三主题正交验收", description: "覆盖窄屏与浅色主题", recommended: true },
+        ],
+      },
+      {
+        id: "sq-checks",
+        shortStem: "门禁核查",
+        prompt: "勾选需要重点验证的安全边界项",
+        multiSelect: true,
+        options: [
+          { id: "sq-chk-xss", label: "危险协议链接降级", description: "阻断 javascript:/data:", recommended: true },
+          { id: "sq-chk-blob", label: "Blob 分片上限保护", description: "256 KiB 内存安全封顶", recommended: true },
+          { id: "sq-chk-readonly", label: "只读视图禁用写入口", description: "local_admin / remote_notifier", recommended: false },
+        ],
+      },
+    ],
+  };
+
+  const showcaseElicitationSkipFixture: ElicitationCardPayload = {
+    elicitationId: "elicit-showcase-skip",
+    status: "pending",
+    allowCustomInput: false,
+    subagentSessionId: null,
+    submittedAnswer: null,
+    questions: [
+      {
+        id: "sq-bench",
+        shortStem: "基准采样",
+        prompt: "是否在收尾阶段附加性能基线采样（供测跳过终态锁定）？",
+        multiSelect: false,
+        options: [
+          { id: "sq-bench-yes", label: "执行采样", description: null, recommended: true },
+          { id: "sq-bench-no", label: "暂不采样", description: null, recommended: false },
+        ],
+      },
+    ],
+  };
+
+  const showcaseLatestItems: TimelineHistoryItem[] = [
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 10, anchorSeq: 10 },
+      turnIndex: 1,
+      itemKey: "showcase-user-cancelled",
+      kind: "user_prompt",
+      mergeMode: "replace",
+      isComplete: true,
+      text: '已取消排队的测试指令：<script>window.__aurigaXss=301</script> [danger](javascript:window.__aurigaXss=302)',
+      subagentSessionId: null,
+      promptStatus: "cancelled_queued",
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 11, anchorSeq: 11 },
+      turnIndex: 1,
+      itemKey: "showcase-user-1",
+      kind: "user_prompt",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "[引用工作区文件: @src/app.ts:L12-L21, @src/policy.ts:L1-L8]\n\n请演示所有 Harness 行为卡片、安全降级、工具态与审批提问门禁",
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 12, anchorSeq: 12 },
+      turnIndex: 1,
+      itemKey: "showcase-reason-1",
+      kind: "reasoning_block",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "1. 先执行只读文件检索确认目标路径与契约类型\n2. 运行测试与静态门禁检查，观察长日志与失败告警渲染\n3. 委派子 Agent 巡检并挂起高危命令与补丁审批等待人工裁决",
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 13, anchorSeq: 13 },
+      turnIndex: 1,
+      itemKey: "showcase-ro-1",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "[read_file] crates/control-plane/src/lib.rs (0.14s)\npub mod domain;\npub mod ingress;",
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 14, anchorSeq: 14 },
+      turnIndex: 1,
+      itemKey: "showcase-ro-2",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "[grep] SessionActor (0.21s)\ncrates/control-plane/src/domain/session_hub.rs:42",
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 15, anchorSeq: 15 },
+      turnIndex: 1,
+      itemKey: "showcase-tool-timed",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "[bash] cargo test --workspace --all-targets --locked -- --test-threads=2 (1.42s)\nrunning 12 tests\ntest result: ok. 12 passed; 0 failed",
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 16, anchorSeq: 16 },
+      turnIndex: 1,
+      itemKey: "showcase-tool-running",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: false,
+      text: "[bash] cargo clippy --workspace --all-targets\nChecking auriga-control-plane v0.1.0\nBuilding auriga-host v0.1.0...",
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 17, anchorSeq: 17 },
+      turnIndex: 1,
+      itemKey: "showcase-tool-error",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "[bash] cargo check --locked\nerror: failed to verify sandbox policy guardrail",
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 18, anchorSeq: 18 },
+      turnIndex: 1,
+      itemKey: "showcase-tool-diff",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: true,
+      text: buildSampleDiffOutput(),
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 19, anchorSeq: 19 },
+      turnIndex: 1,
+      itemKey: "showcase-tool-blob-huge",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: true,
+      text: [
+        "[bash] cargo test --workspace --nocapture (3.65s)",
+        ...Array.from({ length: 34 }, (_, idx) => `stdout line ${idx + 1}: check ok`),
+        "完整日志已保存：auriga-blob://localhost/blob-showcase-huge01",
+      ].join("\n"),
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 20, anchorSeq: 20 },
+      turnIndex: 1,
+      itemKey: "showcase-plan-1",
+      kind: "plan_checklist",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "全行为样式验收任务清单",
+      subagentSessionId: null,
+      planChecklist: samplePlanChecklistFixture,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 21, anchorSeq: 21 },
+      turnIndex: 1,
+      itemKey: "showcase-file-diff-1",
+      kind: "file_diff",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "本轮结构化文件变更汇总",
+      subagentSessionId: null,
+      fileDiff: showcaseFileDiffFixture,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 22, anchorSeq: 22 },
+      turnIndex: 1,
+      itemKey: "showcase-sub-running",
+      kind: "subagent_delegation",
+      mergeMode: "replace",
+      isComplete: false,
+      text: "委派安全与协议巡检子 Agent",
+      subagentSessionId: null,
+      delegation: {
+        delegationId: "del-showcase-running",
+        subagentSessionId: "sub-showcase-running",
+        parentSessionId: "sess-showcase-harness",
+        parentToolCallId: "tc-showcase-sub-1",
+        title: "运行中安全巡检子 Agent",
+        status: "running",
+      },
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 23, anchorSeq: 23 },
+      turnIndex: 1,
+      itemKey: "showcase-sub-failed",
+      kind: "subagent_delegation",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "委派离线回归子 Agent（失败样例）",
+      subagentSessionId: null,
+      delegation: {
+        delegationId: "del-showcase-failed",
+        subagentSessionId: "sub-showcase-failed",
+        parentSessionId: "sess-showcase-harness",
+        parentToolCallId: "tc-showcase-sub-2",
+        title: "离线端到端冒烟子 Agent",
+        status: "failed",
+      },
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 24, anchorSeq: 24 },
+      turnIndex: 1,
+      itemKey: "showcase-appr-cmd",
+      kind: "approval_card",
+      mergeMode: "replace",
+      isComplete: false,
+      text: "git push origin feat/ai-ui-qa-showcase --force-with-lease",
+      subagentSessionId: null,
+      approvalCard: makeApprovalCard(
+        "appr-showcase-cmd-4",
+        "tc-showcase-cmd",
+        "run_command: git push",
+        null,
+        4,
+      ),
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 25, anchorSeq: 25 },
+      turnIndex: 1,
+      itemKey: "showcase-appr-patch",
+      kind: "approval_card",
+      mergeMode: "replace",
+      isComplete: false,
+      text: [
+        "请求应用安全策略补丁：",
+        "```diff",
+        "--- a/src/policy.ts",
+        "+++ b/src/policy.ts",
+        "@@ -1,2 +1,3 @@",
+        "-export const strict = false;",
+        "+export const strict = true;",
+        "+export const allowScriptHref = false;",
+        "```",
+      ].join("\n"),
+      subagentSessionId: null,
+      approvalCard: makeApprovalCard(
+        "appr-showcase-patch-2",
+        "tc-showcase-patch",
+        "apply_patch: src/policy.ts",
+        null,
+        2,
+      ),
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 26, anchorSeq: 26 },
+      turnIndex: 1,
+      itemKey: "showcase-elicit-multi",
+      kind: "elicitation_card",
+      mergeMode: "replace",
+      isComplete: false,
+      text: "请确认验证策略与安全边界项",
+      subagentSessionId: null,
+      elicitationCard: showcaseElicitationMultiFixture,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 27, anchorSeq: 27 },
+      turnIndex: 1,
+      itemKey: "showcase-elicit-skip",
+      kind: "elicitation_card",
+      mergeMode: "replace",
+      isComplete: false,
+      text: "是否附加性能基准采样",
+      subagentSessionId: null,
+      elicitationCard: showcaseElicitationSkipFixture,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 28, anchorSeq: 28 },
+      turnIndex: 1,
+      itemKey: "showcase-asst-rich",
+      kind: "assistant_message",
+      mergeMode: "replace",
+      isComplete: true,
+      text: [
+        "### Harness 行为样式验收摘要",
+        "",
+        "请核查合法外链 [安全规范文档](https://example.com/docs#anchor) 与降级链路 [危险脚本](javascript:window.__aurigaXss=303) 以及 data:text/html,<script>window.__aurigaXss=304</script>。",
+        "",
+        "| 行为类别 | 协议字段 | 密级防线 | 折叠策略 | 交互状态 | 备注 |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- |",
+        "| 权限审批 | `approval_card` | 原样多选项不压扁 | 永不隐藏 | 待裁决 / 已锁定 | 支持命令与补丁双形态 |",
+        "| 结构化提问 | `elicitation_card` | 区分推荐与已确认 | 永不隐藏 | 支持跳过与对照回显 | 支持子会话冒泡定位 |",
+        "| 工具调用 | `tool_call` | `auriga-blob` 分片 | 连续只读自动折叠 | 执行中 / 失败 / 已完成 | 日志超过 7 行 196px 封顶 |",
+        "",
+        "```bash",
+        "curl https://example.com/api#frag --silent # Shell 注释仅在空白后生效",
+        "export TOKEN_LIMIT=64",
+        "```",
+        "",
+        "```css",
+        ":root { --bg-canvas: #151519; color: #38bdf8cc; }",
+        "```",
+        "",
+        "```rust",
+        "pub fn stream_preview(count: usize) -> bool {",
+        '    let status = "streaming";',
+      ].join("\r\n"),
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 29, anchorSeq: 29 },
+      turnIndex: 1,
+      itemKey: "showcase-usage-merged",
+      kind: "turn_usage",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "Turn 1 Usage",
+      subagentSessionId: null,
+      turnUsage: sampleTurnUsageFixture,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 30, anchorSeq: 30 },
+      turnIndex: 2,
+      itemKey: "showcase-usage-standalone",
+      kind: "turn_usage",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "独立无归属用量脚注",
+      subagentSessionId: null,
+      turnUsage: {
+        last: {
+          inputTokens: 420,
+          cachedInputTokens: 180,
+          cacheWriteInputTokens: 20,
+          outputTokens: 95,
+          reasoningOutputTokens: 15,
+          totalTokens: 515,
+        },
+        total: {
+          inputTokens: 6820,
+          cachedInputTokens: 3380,
+          cacheWriteInputTokens: 440,
+          outputTokens: 1715,
+          reasoningOutputTokens: 325,
+          totalTokens: 8535,
+        },
+        modelContextWindow: 200000,
+      },
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 31, anchorSeq: 31 },
+      turnIndex: 2,
+      itemKey: "showcase-unknown-1",
+      kind: "unknown",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "收到来自上游协议扩展 `ext.vendor.telemetry.v2` 的只读诊断事件摘要，已安全保留原始内容供 RawInspector 核查。",
+      subagentSessionId: null,
+    },
+  ];
+
+  const subShowcaseRunningPage0: TimelineHistoryItem[] = [
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 40, anchorSeq: 1 },
+      turnIndex: 0,
+      itemKey: "sub-showcase-run-1",
+      kind: "assistant_message",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "运行中子 Agent 第 1 页：正在核查策略白名单与工作区权限边界。",
+      subagentSessionId: "sub-showcase-running",
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 41, anchorSeq: 2 },
+      turnIndex: 0,
+      itemKey: "sub-showcase-run-tool",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "[grep] allowScriptHref clients/apps/desktop-workbench/src (0.09s)\nsrc/components/timeline/helpers.ts:102",
+      subagentSessionId: "sub-showcase-running",
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 42, anchorSeq: 3 },
+      turnIndex: 0,
+      itemKey: "sub-showcase-run-appr",
+      kind: "approval_card",
+      mergeMode: "replace",
+      isComplete: false,
+      text: "子 Agent 请求执行工作区安全扫描命令",
+      subagentSessionId: "sub-showcase-running",
+      approvalCard: makeApprovalCard(
+        "appr-showcase-sub-1",
+        "tc-showcase-sub-scan",
+        "npm run check:static",
+        "sub-showcase-running",
+        2,
+      ),
+    },
+  ];
+
+  const subShowcaseRunningPage1: TimelineHistoryItem[] = [
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 43, anchorSeq: 4 },
+      turnIndex: 1,
+      itemKey: "sub-showcase-run-2",
+      kind: "assistant_message",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "运行中子 Agent 第 2 页：正序分页加载验证通过，等待主会话放行后收尾。",
+      subagentSessionId: "sub-showcase-running",
+    },
+  ];
+
+  const subShowcaseFailedPage0: TimelineHistoryItem[] = [
+    {
+      stamp: { generation: GEN_SHOWCASE, eventSeq: 45, anchorSeq: 1 },
+      turnIndex: 0,
+      itemKey: "sub-showcase-fail-tool",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "[bash] npx playwright test --project=webkit\nerror: failed to connect mock browser target",
+      subagentSessionId: "sub-showcase-failed",
+    },
+  ];
+
+  const showcaseAgyItems: TimelineHistoryItem[] = [
+    {
+      stamp: { generation: GEN_SHOWCASE_AGY, eventSeq: 1, anchorSeq: 1 },
+      turnIndex: 0,
+      itemKey: "showcase-agy-u0",
+      kind: "user_prompt",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "检查 Antigravity 标准 ACP 驱动的能力矩阵与不支持能力的隐藏表现",
+      subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_SHOWCASE_AGY, eventSeq: 2, anchorSeq: 2 },
+      turnIndex: 0,
+      itemKey: "showcase-agy-a0",
+      kind: "assistant_message",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "当前会话运行在标准 ACP 轨道（不支持 `steer` / `fork` / `revert` / `review`），用户消息不应出现「重新编辑」，助手消息底栏不应出现「Fork」，输入坞输入文本时不显示「转向纠偏」。",
+      subagentSessionId: null,
+    },
+  ];
+
   const mainHistoryBySession = new Map<string, TimelineHistoryItem[][]>([
     ["sess-alpha", [alphaOlderItems, alphaLatestItems]],
     ["sess-beta", [betaOlderItems, betaItems]],
     ["sess-archived", [archivedCompactedItems]],
+    ...(options.showcase
+      ? ([
+          ["sess-showcase-harness", [showcaseOlderItems, showcaseLatestItems]],
+          ["sess-showcase-agy", [showcaseAgyItems]],
+          ["sess-showcase-empty", [[]]],
+        ] satisfies Array<[string, TimelineHistoryItem[][]]>)
+      : []),
   ]);
   const hasPendingGatesForSession = (sessionId: string): boolean => {
     const sess = sessions.find((s) => s.sessionId === sessionId);
@@ -1427,6 +2070,18 @@ export function createMockWorkbenchTransport(
       for (const subPage of [sub1Page0, sub1Page1, nestedSubPage0]) {
         for (const item of subPage) {
           if (item.kind === "elicitation_card" && item.elicitationCard?.status === "pending") {
+            return true;
+          }
+        }
+      }
+    }
+    if (sessionId === "sess-showcase-harness") {
+      for (const subPage of [subShowcaseRunningPage0, subShowcaseRunningPage1, subShowcaseFailedPage0]) {
+        for (const item of subPage) {
+          if (
+            (item.kind === "elicitation_card" && item.elicitationCard?.status === "pending") ||
+            (item.kind === "approval_card" && item.approvalCard?.status === "pending")
+          ) {
             return true;
           }
         }
@@ -1467,6 +2122,37 @@ export function createMockWorkbenchTransport(
         },
       ],
     ],
+    ...(options.showcase
+      ? ([
+          [
+            "sess-showcase-harness",
+            [
+              {
+                delegationId: "del-showcase-running",
+                subagentSessionId: "sub-showcase-running",
+                parentSessionId: "sess-showcase-harness",
+                parentAnchorSeq: 22,
+                parentTurnIndex: 1,
+                parentToolCallId: "tc-showcase-sub-1",
+                title: "运行中安全巡检子 Agent",
+                status: "running",
+                hasHistory: true,
+              },
+              {
+                delegationId: "del-showcase-failed",
+                subagentSessionId: "sub-showcase-failed",
+                parentSessionId: "sess-showcase-harness",
+                parentAnchorSeq: 23,
+                parentTurnIndex: 1,
+                parentToolCallId: "tc-showcase-sub-2",
+                title: "离线端到端冒烟子 Agent",
+                status: "failed",
+                hasHistory: true,
+              },
+            ],
+          ],
+        ] satisfies Array<[string, SubagentIndexEntry[]]>)
+      : []),
   ]);
 
   const emitFrame = (frame: ServerFrame) => {
@@ -2173,7 +2859,10 @@ export function createMockWorkbenchTransport(
       matched =
         updateApprovalCardInItems(sub1Page0, approvalId, outcome, selectedOptionId, seq) ??
         updateApprovalCardInItems(sub1Page1, approvalId, outcome, selectedOptionId, seq) ??
-        updateApprovalCardInItems(nestedSubPage0, approvalId, outcome, selectedOptionId, seq);
+        updateApprovalCardInItems(nestedSubPage0, approvalId, outcome, selectedOptionId, seq) ??
+        updateApprovalCardInItems(subShowcaseRunningPage0, approvalId, outcome, selectedOptionId, seq) ??
+        updateApprovalCardInItems(subShowcaseRunningPage1, approvalId, outcome, selectedOptionId, seq) ??
+        updateApprovalCardInItems(subShowcaseFailedPage0, approvalId, outcome, selectedOptionId, seq);
     }
 
     const fallback =
@@ -2879,7 +3568,8 @@ export function createMockWorkbenchTransport(
         if (!matched) {
           matched =
             updateElicitationCardInItems(sub1Page0, p.elicitationId, nextStatus, submittedAnswer, seq) ??
-            updateElicitationCardInItems(nestedSubPage0, p.elicitationId, nextStatus, submittedAnswer, seq);
+            updateElicitationCardInItems(nestedSubPage0, p.elicitationId, nextStatus, submittedAnswer, seq) ??
+            updateElicitationCardInItems(subShowcaseRunningPage0, p.elicitationId, nextStatus, submittedAnswer, seq);
         }
         if (!matched || !matched.elicitationCard) {
           ch.respondErr(
@@ -3120,6 +3810,38 @@ export function createMockWorkbenchTransport(
               items: nestedSubPage0,
               nextCursorTurn: null,
               persistedWatermarkSeq: 41,
+              hasWriteGap: false,
+            },
+          });
+          return true;
+        }
+        if (p.subagentSessionId === "sub-showcase-running") {
+          const turn = p.cursorTurn ?? 0;
+          const items = turn === 0 ? subShowcaseRunningPage0 : subShowcaseRunningPage1;
+          ch.respondOk(requestId, {
+            action: "session_history_page",
+            data: {
+              sessionId: p.sessionId,
+              generation: GEN_SHOWCASE,
+              subagentSessionId: "sub-showcase-running",
+              items,
+              nextCursorTurn: turn === 0 ? 1 : null,
+              persistedWatermarkSeq: 43,
+              hasWriteGap: false,
+            },
+          });
+          return true;
+        }
+        if (p.subagentSessionId === "sub-showcase-failed") {
+          ch.respondOk(requestId, {
+            action: "session_history_page",
+            data: {
+              sessionId: p.sessionId,
+              generation: GEN_SHOWCASE,
+              subagentSessionId: "sub-showcase-failed",
+              items: subShowcaseFailedPage0,
+              nextCursorTurn: null,
+              persistedWatermarkSeq: 45,
               hasWriteGap: false,
             },
           });
@@ -4134,6 +4856,66 @@ export function createMockWorkbenchTransport(
     return new FrameSessionTransport(channel);
   };
 
+  const mockBlobBytesById: ReadonlyMap<string, Uint8Array> | null = options.showcase
+    ? (() => {
+        const encoder = new TextEncoder();
+        const hugeLines = Array.from({ length: 5200 }, (_, i) => {
+          const seq = String(i + 1).padStart(4, "0");
+          return `[showcase-log-${seq}] cargo test check passed - payload-ok-0123456789`;
+        }).join("\n");
+        const mediumContent = Array.from({ length: 3200 }, (_, i) => {
+          const seq = String(i + 1).padStart(4, "0");
+          return `export const showcaseLine_${seq} = "auriga-medium-blob-fixture";`;
+        }).join("\n");
+        const diffFullText = [
+          "--- a/src/app.ts",
+          "+++ b/src/app.ts",
+          "@@ -1,4 +1,6 @@",
+          " export const appVersion = 2;",
+          " export const ready = true;",
+          "+export const showcaseDiffBlob = true;",
+          "+export const strictSecurity = true;",
+        ].join("\n");
+        return new Map<string, Uint8Array>([
+          ["blob-showcase-huge01", encoder.encode(hugeLines)],
+          ["blob-0123456789abcdef", encoder.encode(hugeLines.slice(0, 96_000))],
+          ["blob-huge0123456789", encoder.encode(hugeLines)],
+          ["df-0123456789abcdef", encoder.encode(diffFullText)],
+          ["blob-ws-large-cur", encoder.encode(largeCurContent)],
+          ["blob-ws-large-base", encoder.encode(largeBaseContent)],
+          ["blob-ws-medium-cur", encoder.encode(mediumContent)],
+        ]);
+      })()
+    : null;
+
+  const readMockBlobSlice = (
+    blobId: string,
+    start: number,
+    endInclusive: number,
+  ): {
+    readonly bytes: Uint8Array;
+    readonly text: string;
+    readonly contentRange: string;
+    readonly status: number;
+  } | null => {
+    if (!mockBlobBytesById) {
+      return null;
+    }
+    const raw = mockBlobBytesById.get(blobId);
+    if (!raw || raw.byteLength === 0) {
+      return null;
+    }
+    const safeStart = Math.max(0, Math.min(start, raw.byteLength - 1));
+    const safeEnd = Math.max(safeStart, Math.min(endInclusive, raw.byteLength - 1));
+    const sliced = raw.slice(safeStart, safeEnd + 1);
+    return {
+      bytes: sliced,
+      text: new TextDecoder("utf-8").decode(sliced),
+      contentRange: `bytes ${safeStart}-${safeEnd}/${raw.byteLength}`,
+      status: 206,
+    };
+  };
+
   const transport = createChannelTransport();
 
   const host: MockHostTestHandle = {
@@ -4901,9 +5683,30 @@ export function createMockWorkbenchTransport(
             spkiGroupedFingerprint: formatSpkiGrouped(mockCustomCertSpki),
           };
         },
+        ...(options.showcase
+          ? {
+              onLoadBlobRange: async (
+                _nodeId: string,
+                blobId: string,
+                start: number,
+                endInclusive: number,
+              ): Promise<BlobRangeChunk | null> => {
+                const slice = readMockBlobSlice(blobId, start, endInclusive);
+                if (!slice) {
+                  return null;
+                }
+                return {
+                  text: slice.text,
+                  contentRange: slice.contentRange,
+                  status: slice.status,
+                };
+              },
+            }
+          : {}),
       };
     },
     createTransport: () => createChannelTransport(),
+    ...(options.showcase ? { readMockBlobRange: readMockBlobSlice } : {}),
   };
 
   if (typeof window !== "undefined") {

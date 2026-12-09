@@ -159,6 +159,54 @@
 
 ---
 
+### S9：Harness 全行为样式矩阵与安全/能力边界验收（`/?multinode=1&showcase=1`）
+- **状态**：`[ ] 待探索` | **优先级**：`P0`
+- **目标入口**：`http://localhost:<port>/?multinode=1&showcase=1`（只读权限对比另测 `&scope=local_admin`）
+- **瞄准模块**：`src/components/timeline/`、`src/components/markdown/`、`src/workbench/conversation/`、`src/workbench/composer/`、`src/workbench/mock-transport.ts`
+- **探索操作与 13 项行为样式矩阵**：
+  1. **主展示会话全览与历史锚点（`sess-showcase-harness`）**：
+     - 打开 `Harness 全行为样式验收` 会话，先记录当前阅读视口内条目，点击顶部「加载更早历史轮次」加载 Turn 0，验证新插入的历史不导致当前阅读锚点大幅跳动，并检查新增 Turn 0 中的连续 3 条只读工具是否折叠为 `ReadOnlyToolGroup`。
+  2. **用户指令气泡（`user_prompt`）**：
+     - 检查 `cancelled_queued` 气泡是否带有「已取消（未派发）」徽章、禁止出现「重新编辑」按钮且 `<script>` / `javascript:` 仅以纯文本安全转义渲染；
+     - 检查常规用户气泡前 `@src/app.ts:L12-L21` 文件引用芯片可点击并有视觉反馈；点击「重新编辑」输入修改后点「重新发送…」，核实二次确认明确声明「仅回退后续对话记录，工作区磁盘文件保持不变」（随后取消以保留基线）。
+  3. **助手回复（`assistant_message` + 富文本安全边界 + `turn_usage` 归并）**：
+     - 核查驱动单色图标 + 规范驱动名 `Codex` + 模型徽章；合法 `https://` 外链可点而 `javascript:` / `data:` 危险链接降级为不可点击纯文本；6 列 GFM 宽表局部横向滚动不撑爆中栏；`bash` / `css` / `rust` 末尾流式未闭合代码块实时词法高亮与流式光标正常；同轮 `turn_usage` 归并至底栏显示且保留「复制」「Fork」入口。
+  4. **思考过程与连续只读工具组（`reasoning_block` + `ReadOnlyToolGroup`）**：
+     - 检查默认「标准」密度下思考块与连续只读工具组均为单行折叠摘要，点击展开/收起流畅且字数/总耗时显示清晰。
+  5. **工具调用全状态与 `auriga-blob` 分片加载（`tool_call`）**：
+     - 依次核查「执行中」（旋转图标）、「失败」（告警色标）、「已完成短输出带耗时胶囊」、「内嵌 DiffView」与「长日志 `196px` 封顶预览」；
+     - 点击长日志底部「展开全部日志」并点击「加载全文」触发 `auriga-blob://localhost/blob-showcase-huge01` HTTP `206` 分片读取，继续加载直至出现 `256 KiB` 页内安全上限提示，且全程零网络 404 报错。
+  6. **任务规划清单与本轮文件变更汇总（`plan_checklist` + `file_diff`）**：
+     - 核查 `plan_checklist` 仅展示 `已完成/进行中/待执行` 与百分比进度条，**严禁存在任何可勾选 `<input type="checkbox">` 假交互**，并对照底部输入坞上方悬浮只读进度条；
+     - 核查 `file_diff` 中 `新增 / 修改 / 删除 / 移动 (a → b) / 已截断` 全部徽标与总 `+N/-M` 统计，单击行项可正常打开 `CodeReviewModal` 并成功通过 `showcase` Blob 桩读取大文件内容。
+  7. **双形态权限审批卡（`approval_card`）**：
+     - 对比「命令操作 4 选项（`appr-showcase-cmd-4`）」与「补丁审批含可折叠 `DiffView` 2 选项（`appr-showcase-patch-2`）」，核查 `allow_always` 与 `reject_always` / `取消本轮` 的危险色阶区分、零协议内部英文枚举裸露、点击后立即防重锁并冻结为 `已裁决 · <标签>` 或 `已取消`。
+  8. **多子题与跳过态结构化提问卡（`elicitation_card`）**：
+     - 在 `elicit-showcase-multi` 切换题号 Tab，核查「已确认 X/2 · 含推荐预选」与全部确认后计数切换、补充说明输入框；提交后切换「全部对照 / 左右翻看」完整回显答案；
+     - 在 `elicit-showcase-skip` 点击「跳过提问」，验证立即锁定为「已跳过本次提问」。
+  9. **子 Agent 委派与冒泡定位（`subagent_delegation` + `PendingAttentionBar`）**：
+     - 核查运行中子 Agent（脉冲圆点 + `1 待审` 冒泡徽章）与失败子 Agent（失败态中文胶囊）；点击顶部唯一 `PendingAttentionBar` 的 `◀ / ▶` 切换与「定位处理」，可直达子 Agent 弹窗内待审卡片并支持正序分页「加载更多子步骤」。
+  10. **未知扩展卡、独立用量条与右键载荷菜单（`unknown` + `turn_usage` 独立降级）**：
+      - 核查 `showcase-unknown-1` 渲染为「事件摘要」卡片不静默丢失；无归属 `showcase-usage-standalone` 渲染为独立内联用量脚注条；在条目上右键弹出「复制 / 查看原始载荷」打开 `RawInspectorDrawer` 并按 `Escape` 关闭。
+  11. **4 档过程展示密度切换（`expanded` / `all` / `compact` / `zen`）**：
+      - 切到 `compact` 验证连续已完成思考/工具收敛为「已执行 N 步工作流」折叠条，点击可局部展开；
+      - 切到 `zen` 验证隐藏思考/已完成常规工具/Diff/用量/过渡消息，但**待审批、待提问、运行中工具、失败工具与含待决门禁的运行中子代理绝不隐藏**。
+  12. **多 Harness 能力退化、空工作区与只读权限边界**：
+      - 切换到 `sess-showcase-agy`（`Antigravity` 标准 ACP）：确认驱动显示名为 `Antigravity`；用户消息无「重新编辑」、助手消息无「Fork」、输入草稿时不显示「转向纠偏」；
+      - 切换到 `sess-showcase-empty`：确认展示「项目工作区已就绪」卡片及可点击快捷起步按钮；
+      - 在 `&scope=local_admin` 只读视角下重新打开 `sess-showcase-harness`：确认未决审批/提问卡显示只读锁定提示、交互按钮禁用/隐藏，无任何写操作越权暴露。
+  13. **正交视口与浅色主题复测**：
+      - 在 `1024x700` 窄屏复查 GFM 宽表、补丁审批 Diff、长日志、多子题提问 Tab 与撑高输入坞无根节点水平溢出；
+      - 在设置中心切换至 `Daylight` 浅色主题，核查代码高亮、Diff 红绿行、审批危险色阶与只读徽章的文字对比度。
+- **必须成立的不变量**：
+  - 全程零 `console.error`、零 `pageerror`、零 `/__mock_blobs/*` 404 请求；
+  - 11 类 `TimelineItemKind` + 2 类自动折叠聚合全部可正常渲染且无未受控 HTML 注入；
+  - `plan_checklist` 无假 checkbox，危险协议链接无 `href`，`zen` 密度不吞掉任何运行中/失败/待决条目；
+  - 不支持 `steer` / `fork` / `revert` 的标准 ACP 会话不显示对应无效按钮。
+- **必截屏节点**：`s9-showcase-overview-1440.png`、`s9-tools-blob-and-states.png`、`s9-approval-cmd-vs-patch.png`、`s9-elicitation-echo-and-skip.png`、`s9-density-compact-and-zen.png`、`s9-multi-harness-and-empty.png`、`s9-narrow-1024-and-daylight.png`。
+
+---
+
 ## 执行收口约定
 
 1. 每轮跑完后，QA Agent 将报告写入 `testing/ai-qa/artifacts/<YYYYMMDD-HHMM>/report.md`，所有截图存于同一目录。
