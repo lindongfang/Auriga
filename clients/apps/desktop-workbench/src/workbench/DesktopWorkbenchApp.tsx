@@ -365,9 +365,62 @@ export function DesktopWorkbenchApp() {
     mockSession ? mockSession.host.createBridgeTestControl() : undefined,
   );
 
+  const readMockBlobRangeFn =
+    !bridge.isTauriRuntime && mockBootOpts.showcase
+      ? mockSession?.host.readMockBlobRange
+      : undefined;
+
+  const showcaseMockFetch: typeof fetch | undefined = readMockBlobRangeFn
+    ? async (input, init) => {
+        const rawUrl =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        const match = /\/__mock_blobs\/([^/?#]+)/.exec(rawUrl);
+        if (match?.[1]) {
+          const blobId = decodeURIComponent(match[1]);
+          let rangeHeader: string | null = null;
+          if (init?.headers instanceof Headers) {
+            rangeHeader = init.headers.get("Range");
+          } else if (Array.isArray(init?.headers)) {
+            const pair = init.headers.find(([k]) => k.toLowerCase() === "range");
+            rangeHeader = pair?.[1] ?? null;
+          } else if (init?.headers && typeof init.headers === "object") {
+            const entries = Object.entries(init.headers);
+            const found = entries.find(([k]) => k.toLowerCase() === "range");
+            rangeHeader = typeof found?.[1] === "string" ? found[1] : null;
+          }
+          const rangeMatch = rangeHeader
+            ? /^bytes=(\d+)-(\d+)$/i.exec(rangeHeader.trim())
+            : null;
+          const start = rangeMatch ? Number.parseInt(rangeMatch[1] ?? "0", 10) : 0;
+          const endInclusive = rangeMatch
+            ? Number.parseInt(rangeMatch[2] ?? "262143", 10)
+            : 262_143;
+          const slice = readMockBlobRangeFn(blobId, start, endInclusive);
+          if (slice) {
+            const bodyBuf = slice.bytes.buffer.slice(
+              slice.bytes.byteOffset,
+              slice.bytes.byteOffset + slice.bytes.byteLength,
+            ) as ArrayBuffer;
+            return new Response(bodyBuf, {
+              status: slice.status,
+              headers: {
+                "Content-Range": slice.contentRange,
+              },
+            });
+          }
+        }
+        return globalThis.fetch(input, init);
+      }
+    : undefined;
+
   const loadBlobText = createWorkbenchBlobTextLoader({
     isTauriRuntime: bridge.isTauriRuntime,
     resolveBlobUrl: (nodeId, blobId) => bridge.resolveBlobUrl(nodeId, blobId),
+    ...(showcaseMockFetch ? { fetchImpl: showcaseMockFetch } : {}),
   });
 
   const loadBlobRange: BlobRangeLoader = async (blobId, start, endInclusive) =>
