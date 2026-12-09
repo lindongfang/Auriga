@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::paths::canonicalize_workspace_path;
 use crate::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
@@ -27,10 +27,12 @@ pub const DEFAULT_GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const PIPE_DRAIN_GRACE_TIMEOUT: Duration = Duration::from_millis(200);
 /// 超时或残余孙进程强杀等待上限。
 const PROCESS_TREE_KILL_TIMEOUT: Duration = Duration::from_secs(5);
-/// 移除受管 Worktree 遭遇短暂目录占用时的最大重试次数（总计最多 7 次尝试）。
-const MAX_REMOVE_RETRIES: usize = 6;
-/// 移除重试间隔（Windows 内核刚释放句柄后的短暂宽限）。
-const REMOVE_RETRY_DELAY: Duration = Duration::from_millis(100);
+/// 受管 Worktree 移除遇到瞬态句柄占用时的默认初始退避间隔。
+pub const DEFAULT_REMOVE_RETRY_INITIAL_DELAY: Duration = Duration::from_millis(100);
+/// 受管 Worktree 移除指数退避的单次最大等待间隔。
+pub const DEFAULT_REMOVE_RETRY_MAX_DELAY: Duration = Duration::from_millis(800);
+/// 受管 Worktree 移除短重试的总等待时间上限（封顶 4 秒）。
+pub const DEFAULT_REMOVE_RETRY_MAX_TOTAL_WAIT: Duration = Duration::from_secs(4);
 /// `worktree remove` 短重试累计计数器（供测试防假阳性校验）。
 static REMOVE_RETRY_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -38,6 +40,75 @@ static REMOVE_RETRY_COUNTER: AtomicUsize = AtomicUsize::new(0);
 #[must_use]
 pub fn worktree_remove_retry_count() -> usize {
     REMOVE_RETRY_COUNTER.load(Ordering::Relaxed)
+}
+
+/// 受管 Git Worktree 删除遭遇瞬态句柄占用时的有界指数退避策略。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorktreeRemoveRetryPolicy {
+    /// 首次重试前的初始等待时长。
+    pub initial_delay: Duration,
+    /// 单次退避等待的封顶时长。
+    pub max_delay: Duration,
+    /// 整次移除流程允许花费的重试等待总预算上限。
+    pub max_total_wait: Duration,
+}
+
+impl Default for WorktreeRemoveRetryPolicy {
+    fn default() -> Self {
+        Self {
+            initial_delay: DEFAULT_REMOVE_RETRY_INITIAL_DELAY,
+            max_delay: DEFAULT_REMOVE_RETRY_MAX_DELAY,
+            max_total_wait: DEFAULT_REMOVE_RETRY_MAX_TOTAL_WAIT,
+        }
+    }
+}
+
+/// 绑定单次删除调用的总时长预算与指数退避状态机。
+///
+/// 截止时间在首次遭遇瞬态失败申请重试睡眠时才懒启动，避免前置 `git worktree list`
+/// 校验或首次子进程冷启动耗时提前吞噬重试窗口。
+struct RetryBackoffBudget {
+    max_total_wait: Duration,
+    deadline: Option<Instant>,
+    next_delay: Duration,
+    max_delay: Duration,
+    retries_performed: usize,
+}
+
+impl RetryBackoffBudget {
+    fn new(policy: WorktreeRemoveRetryPolicy) -> Self {
+        let initial = policy.initial_delay.max(Duration::from_millis(1));
+        let max_delay = policy.max_delay.max(initial);
+        Self {
+            max_total_wait: policy.max_total_wait,
+            deadline: None,
+            next_delay: initial,
+            max_delay,
+            retries_performed: 0,
+        }
+    }
+
+    fn next_sleep_duration(&mut self) -> Option<Duration> {
+        if self.max_total_wait.is_zero() {
+            return None;
+        }
+        let now = Instant::now();
+        let deadline = *self
+            .deadline
+            .get_or_insert_with(|| now + self.max_total_wait);
+        let remaining = deadline.saturating_duration_since(now);
+        if remaining.is_zero() {
+            return None;
+        }
+        let sleep_dur = self.next_delay.min(remaining);
+        self.next_delay = self.next_delay.saturating_mul(2).min(self.max_delay);
+        self.retries_performed += 1;
+        Some(sleep_dur)
+    }
+
+    const fn retries_performed(&self) -> usize {
+        self.retries_performed
+    }
 }
 
 /// Git Worktree 原语语义化错误（对敏感物理路径与原始环境变量保持脱敏）。
@@ -558,7 +629,7 @@ fn list_git_worktrees_for_root(
     if out.exit_code != 0 {
         return Err(WorktreeOpError::CommandFailed {
             op: "list_worktrees",
-            detail: sanitize_git_stderr(&out.stderr),
+            detail: sanitize_git_stderr_with_paths(&out.stderr, &[main_repo_root]),
         });
     }
     Ok(parse_porcelain_worktrees(&out.stdout_string()))
@@ -712,7 +783,10 @@ pub fn create_git_worktree(
         }
         return Err(WorktreeOpError::CommandFailed {
             op: "worktree_add",
-            detail: sanitize_git_stderr(&add_out.stderr),
+            detail: sanitize_git_stderr_with_paths(
+                &add_out.stderr,
+                &[&main_repo_root, &checked_target, managed_root],
+            ),
         });
     }
 
@@ -729,6 +803,9 @@ pub fn create_git_worktree(
 
 /// 在严格受管两级边界内安全移除指定 Git Worktree 并执行 `git worktree prune`。
 ///
+/// 使用默认有界指数退避策略应对三平台（尤其是 Windows）瞬态文件/目录句柄占用，
+/// 对越界、未登记或非瞬态错误立即快速失败而不盲目重试。
+///
 /// 关键不变量：
 /// - 严格禁止移除 `managed_root` 自身、单级父目录或任意外部/主仓库目录；
 /// - 始终先定位到 `main_repo_root` 并将 **`cwd` 设为主仓库根目录**再执行 `git worktree remove --force -- <wt>`，
@@ -738,32 +815,103 @@ pub fn create_git_worktree(
 ///
 /// # Errors
 ///
-/// 路径越界、属主仓库根目录冲突或移除多次短重试后仍被占锁失败时返回 [`WorktreeOpError`]。
+/// 路径越界、属主仓库根目录冲突、非瞬态执行错误或超出指数退避总预算仍被占锁失败时返回 [`WorktreeOpError`]。
 pub fn remove_git_worktree(
     managed_root: &Path,
     worktree_path: &Path,
     opts: &GitWorktreeExecOptions,
 ) -> Result<bool, WorktreeOpError> {
-    let canon_wt = ensure_path_within_managed_root(managed_root, worktree_path, true)?;
+    remove_git_worktree_with_policy(
+        managed_root,
+        worktree_path,
+        opts,
+        WorktreeRemoveRetryPolicy::default(),
+    )
+}
+
+/// 使用自定义重试退避策略在严格受管两级边界内安全移除指定 Git Worktree 并执行 `git worktree prune`。
+///
+/// 主要用于测试注入短预算窗口以验证瞬态重试、超预算超时及非瞬态零重试边界。
+///
+/// # Errors
+///
+/// 路径越界、属主仓库根目录冲突、非瞬态执行错误或超出指数退避总预算仍被占锁失败时返回 [`WorktreeOpError`]。
+pub fn remove_git_worktree_with_policy(
+    managed_root: &Path,
+    worktree_path: &Path,
+    opts: &GitWorktreeExecOptions,
+    policy: WorktreeRemoveRetryPolicy,
+) -> Result<bool, WorktreeOpError> {
+    remove_git_worktree_inner(managed_root, worktree_path, opts, policy).0
+}
+
+fn remove_git_worktree_inner(
+    managed_root: &Path,
+    worktree_path: &Path,
+    opts: &GitWorktreeExecOptions,
+    policy: WorktreeRemoveRetryPolicy,
+) -> (Result<bool, WorktreeOpError>, usize) {
+    let canon_wt = match ensure_path_within_managed_root(managed_root, worktree_path, true) {
+        Ok(p) => p,
+        Err(err) => return (Err(err), 0),
+    };
     if !canon_wt.exists() {
-        return Ok(true);
+        return (Ok(true), 0);
     }
 
-    let dot_git = canon_wt.join(".git");
-    if !dot_git.exists() {
+    let mut budget = RetryBackoffBudget::new(policy);
+    if !canon_wt.join(".git").exists() {
         // 半残缺两级受管隔离目录（已无 .git 指针），经严格边界校验后安全清理。
-        remove_dir_with_retries(&canon_wt)?;
-        cleanup_empty_repo_parent(&canon_wt, managed_root);
-        return Ok(true);
+        let res = remove_dir_with_budget(&canon_wt, &mut budget).map(|()| {
+            cleanup_empty_repo_parent(&canon_wt, managed_root, &mut budget);
+            true
+        });
+        return (res, budget.retries_performed());
     }
 
-    let main_repo_root = resolve_main_repo_root_for_worktree(&canon_wt, opts)?;
+    let main_repo_root = match resolve_main_repo_root_for_worktree(&canon_wt, opts) {
+        Ok(root) => root,
+        Err(err) => return (Err(err), 0),
+    };
     if canon_wt == main_repo_root {
-        return Err(WorktreeOpError::InvalidPath(
-            "严禁通过 Worktree 清理移除主仓库根目录",
-        ));
+        return (
+            Err(WorktreeOpError::InvalidPath(
+                "严禁通过 Worktree 清理移除主仓库根目录",
+            )),
+            0,
+        );
     }
 
+    let initial_worktrees = match list_git_worktrees_for_root(&main_repo_root, opts) {
+        Ok(list) => list,
+        Err(err) => return (Err(err), 0),
+    };
+    if !initial_worktrees.iter().any(|w| w.path == canon_wt) {
+        return (
+            Err(WorktreeOpError::InvalidPath(
+                "目标目录不是主仓库已登记的受管 Worktree",
+            )),
+            0,
+        );
+    }
+
+    let res = execute_git_worktree_remove_loop(
+        managed_root,
+        &canon_wt,
+        &main_repo_root,
+        opts,
+        &mut budget,
+    );
+    (res, budget.retries_performed())
+}
+
+fn execute_git_worktree_remove_loop(
+    managed_root: &Path,
+    canon_wt: &Path,
+    main_repo_root: &Path,
+    opts: &GitWorktreeExecOptions,
+    budget: &mut RetryBackoffBudget,
+) -> Result<bool, WorktreeOpError> {
     let remove_args = [
         OsString::from("worktree"),
         OsString::from("remove"),
@@ -771,71 +919,216 @@ pub fn remove_git_worktree(
         OsString::from("--"),
         canon_wt.as_os_str().to_os_string(),
     ];
+    let known_paths = [canon_wt, main_repo_root, managed_root];
+    let mut last_err_detail;
 
-    let mut last_err_detail = String::new();
-    for attempt in 0..=MAX_REMOVE_RETRIES {
-        let out = run_git_os_args(&main_repo_root, &remove_args, opts)?;
+    loop {
+        let out = run_git_os_args(main_repo_root, &remove_args, opts)?;
         if out.exit_code == 0 {
-            let _ = run_git_args(&main_repo_root, &["worktree", "prune"], opts);
-            if !canon_wt.exists() {
-                cleanup_empty_repo_parent(&canon_wt, managed_root);
-                return Ok(true);
+            if canon_wt.exists() {
+                remove_dir_with_budget(canon_wt, budget)?;
             }
-            "git worktree remove 返回 0 但目录仍存在".clone_into(&mut last_err_detail);
-        } else {
-            last_err_detail = sanitize_git_stderr(&out.stderr);
-            // Windows 上首次 `git worktree remove --force` 若因目标目录内文件短时被占锁而半途失败，
-            // Git 可能已解绑工作树元数据并删掉 `.git` 指针；此时校验其已不在工作树列表中且仍属
-            // 严格两级受管目录，即可转入残余目录安全移除与 `prune`，避免重试永远报 `is not a working tree`。
-            let detached_from_git = !canon_wt.join(".git").exists()
-                || list_git_worktrees_for_root(&main_repo_root, opts)
-                    .is_ok_and(|wts| !wts.iter().any(|w| w.path == canon_wt));
-            if detached_from_git {
-                remove_dir_with_retries(&canon_wt)?;
-                let _ = run_git_args(&main_repo_root, &["worktree", "prune"], opts);
-                cleanup_empty_repo_parent(&canon_wt, managed_root);
-                return Ok(true);
-            }
+            let _ = run_git_args(main_repo_root, &["worktree", "prune"], opts);
+            cleanup_empty_repo_parent(canon_wt, managed_root, budget);
+            return Ok(true);
         }
-        if attempt < MAX_REMOVE_RETRIES {
-            REMOVE_RETRY_COUNTER.fetch_add(1, Ordering::Relaxed);
-            thread::sleep(REMOVE_RETRY_DELAY);
-        }
-    }
 
-    Err(WorktreeOpError::CommandFailed {
-        op: "worktree_remove",
-        detail: last_err_detail,
-    })
+        let raw_stderr = String::from_utf8_lossy(&out.stderr);
+        last_err_detail = sanitize_message_with_paths(&raw_stderr, &known_paths);
+
+        // Windows 上首次 `git worktree remove --force` 若因目标目录内文件短时被占锁而半途失败，
+        // Git 可能已解绑工作树元数据并删掉 `.git` 指针；此时校验其已不在工作树列表中且仍属
+        // 严格两级受管目录，即可转入残余目录安全移除与 `prune`，避免重试永远报 `is not a working tree`。
+        let detached_from_git = !canon_wt.join(".git").exists()
+            || list_git_worktrees_for_root(main_repo_root, opts)
+                .is_ok_and(|wts| !wts.iter().any(|w| w.path == canon_wt));
+        if detached_from_git {
+            if canon_wt.exists() {
+                remove_dir_with_budget(canon_wt, budget)?;
+            }
+            let _ = run_git_args(main_repo_root, &["worktree", "prune"], opts);
+            cleanup_empty_repo_parent(canon_wt, managed_root, budget);
+            return Ok(true);
+        }
+
+        if !is_transient_git_remove_stderr(&raw_stderr) {
+            return Err(WorktreeOpError::CommandFailed {
+                op: "worktree_remove",
+                detail: last_err_detail,
+            });
+        }
+
+        let Some(sleep_dur) = budget.next_sleep_duration() else {
+            return Err(WorktreeOpError::CommandFailed {
+                op: "worktree_remove",
+                detail: last_err_detail,
+            });
+        };
+        REMOVE_RETRY_COUNTER.fetch_add(1, Ordering::Relaxed);
+        thread::sleep(sleep_dur);
+    }
 }
 
-fn remove_dir_with_retries(dir: &Path) -> Result<(), WorktreeOpError> {
-    let mut last_io_err = None;
-    for attempt in 0..=MAX_REMOVE_RETRIES {
-        match fs::remove_dir_all(dir) {
-            Ok(()) => return Ok(()),
-            Err(err) => {
-                last_io_err = Some(err);
-                if attempt < MAX_REMOVE_RETRIES {
-                    REMOVE_RETRY_COUNTER.fetch_add(1, Ordering::Relaxed);
-                    thread::sleep(REMOVE_RETRY_DELAY);
-                }
-            }
-        }
-    }
-    Err(WorktreeOpError::io(
-        "移除残缺受管 Worktree 目录",
-        last_io_err.unwrap_or_else(|| io::Error::other("未知目录移除错误")),
-    ))
-}
-
-fn cleanup_empty_repo_parent(canon_wt: &Path, managed_root: &Path) {
-    if let Some(parent) = canon_wt.parent()
-        && let Ok(canon_root) = canonicalize_workspace_path(managed_root)
-        && parent != canon_root
-        && parent.starts_with(&canon_root)
+fn is_transient_remove_io_error(err: &io::Error) -> bool {
+    #[cfg(windows)]
     {
-        let _ = fs::remove_dir(parent);
+        if let Some(code) = err.raw_os_error() {
+            // 5=ERROR_ACCESS_DENIED（Windows 删除竞争/扫描占锁常见返回）,
+            // 32=ERROR_SHARING_VIOLATION, 33=ERROR_LOCK_VIOLATION,
+            // 145=ERROR_DIR_NOT_EMPTY, 170=ERROR_BUSY, 1224=ERROR_USER_MAPPED_FILE
+            if matches!(code, 5 | 32 | 33 | 145 | 170 | 1224) {
+                return true;
+            }
+            return matches!(
+                err.kind(),
+                io::ErrorKind::DirectoryNotEmpty
+                    | io::ErrorKind::ResourceBusy
+                    | io::ErrorKind::ExecutableFileBusy
+            );
+        }
+        matches!(
+            err.kind(),
+            io::ErrorKind::PermissionDenied
+                | io::ErrorKind::DirectoryNotEmpty
+                | io::ErrorKind::ResourceBusy
+                | io::ErrorKind::WouldBlock
+                | io::ErrorKind::Interrupted
+                | io::ErrorKind::ExecutableFileBusy
+        )
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Some(code) = err.raw_os_error() {
+            return code == libc::EBUSY
+                || code == libc::ENOTEMPTY
+                || code == libc::EAGAIN
+                || code == libc::EWOULDBLOCK
+                || code == libc::EINTR
+                || code == libc::ETXTBSY;
+        }
+        matches!(
+            err.kind(),
+            io::ErrorKind::DirectoryNotEmpty
+                | io::ErrorKind::ResourceBusy
+                | io::ErrorKind::WouldBlock
+                | io::ErrorKind::Interrupted
+                | io::ErrorKind::ExecutableFileBusy
+        )
+    }
+}
+
+fn is_transient_git_remove_stderr(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    let non_transient_markers = [
+        "is not a working tree",
+        "not a git repository",
+        "is locked",
+        "locked working tree",
+        "main working tree",
+        "read-only file system",
+        "invalid argument",
+        "unknown option",
+        "usage:",
+    ];
+    if non_transient_markers.iter().any(|m| lower.contains(m)) {
+        return false;
+    }
+
+    let common_transient_markers = [
+        "device or resource busy",
+        "resource busy",
+        "text file busy",
+        "directory not empty",
+        "being used by another process",
+        "sharing violation",
+        "lock violation",
+    ];
+    if common_transient_markers.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+
+    #[cfg(windows)]
+    {
+        let windows_transient_markers = [
+            "permission denied",
+            "access is denied",
+            "access denied",
+            "cannot access the file",
+            "delete pending",
+        ];
+        if windows_transient_markers.iter().any(|m| lower.contains(m)) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn remove_dir_with_budget(
+    dir: &Path,
+    budget: &mut RetryBackoffBudget,
+) -> Result<(), WorktreeOpError> {
+    remove_dir_with_budget_using(dir, budget, |p| fs::remove_dir_all(p))
+}
+
+fn remove_dir_with_budget_using<F>(
+    dir: &Path,
+    budget: &mut RetryBackoffBudget,
+    mut remover: F,
+) -> Result<(), WorktreeOpError>
+where
+    F: FnMut(&Path) -> io::Result<()>,
+{
+    loop {
+        match remover(dir) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) if !is_transient_remove_io_error(&err) => {
+                return Err(WorktreeOpError::io("移除受管 Worktree 目录", err));
+            }
+            Err(err) => {
+                let Some(sleep_dur) = budget.next_sleep_duration() else {
+                    return Err(WorktreeOpError::io("移除受管 Worktree 目录", err));
+                };
+                REMOVE_RETRY_COUNTER.fetch_add(1, Ordering::Relaxed);
+                thread::sleep(sleep_dur);
+            }
+        }
+    }
+}
+
+fn cleanup_empty_repo_parent(
+    canon_wt: &Path,
+    managed_root: &Path,
+    budget: &mut RetryBackoffBudget,
+) {
+    let Some(parent) = canon_wt.parent() else {
+        return;
+    };
+    let Ok(canon_root) = canonicalize_workspace_path(managed_root) else {
+        return;
+    };
+    if parent == canon_root || !parent.starts_with(&canon_root) {
+        return;
+    }
+
+    loop {
+        match fs::remove_dir(parent) {
+            Ok(()) => return,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return,
+            Err(err) => {
+                let is_empty = fs::read_dir(parent).is_ok_and(|mut it| it.next().is_none());
+                if !is_empty || !is_transient_remove_io_error(&err) {
+                    return;
+                }
+                let Some(sleep_dur) = budget.next_sleep_duration() else {
+                    return;
+                };
+                REMOVE_RETRY_COUNTER.fetch_add(1, Ordering::Relaxed);
+                thread::sleep(sleep_dur);
+            }
+        }
     }
 }
 
@@ -1044,22 +1337,204 @@ fn join_drainer(handle: thread::JoinHandle<Vec<u8>>) -> Vec<u8> {
     handle.join().unwrap_or_default()
 }
 
-fn sanitize_git_stderr(stderr: &[u8]) -> String {
+fn sanitize_git_stderr_with_paths(stderr: &[u8], known_paths: &[&Path]) -> String {
     let raw = String::from_utf8_lossy(stderr);
-    sanitize_message(&raw)
+    sanitize_message_with_paths(&raw, known_paths)
 }
 
 fn sanitize_message(raw: &str) -> String {
+    sanitize_message_with_paths(raw, &[])
+}
+
+fn sanitize_message_with_paths(raw: &str, known_paths: &[&Path]) -> String {
     let single_line: String = raw
         .chars()
         .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
         .collect();
-    let trimmed = single_line.trim();
-    if trimmed.chars().count() <= 160 {
-        trimmed.to_owned()
+    let known_redacted = if known_paths.is_empty() {
+        single_line
     } else {
-        trimmed.chars().take(160).collect()
+        redact_known_paths(&single_line, known_paths)
+    };
+    let path_redacted = redact_absolute_paths(&known_redacted);
+    let collapsed = path_redacted
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.chars().count() <= 160 {
+        collapsed
+    } else {
+        collapsed.chars().take(160).collect()
     }
+}
+
+fn redact_known_paths(text: &str, known_paths: &[&Path]) -> String {
+    let mut variants: Vec<String> = Vec::new();
+    for path in known_paths {
+        let raw = path.to_string_lossy();
+        push_path_variant(&mut variants, raw.as_ref());
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            push_path_variant(&mut variants, stripped);
+        }
+    }
+    variants.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    variants.dedup();
+
+    let mut current = text.to_owned();
+    for needle in variants {
+        if needle.len() <= 1 {
+            continue;
+        }
+        current = replace_path_literal(&current, &needle);
+    }
+    current
+}
+
+fn push_path_variant(variants: &mut Vec<String>, candidate: &str) {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    variants.push(trimmed.to_owned());
+    let slash_norm = trimmed.replace('\\', "/");
+    if slash_norm != trimmed {
+        variants.push(slash_norm);
+    }
+}
+
+fn replace_path_literal(haystack: &str, needle: &str) -> String {
+    #[cfg(windows)]
+    {
+        let haystack_lower = haystack.to_ascii_lowercase();
+        let needle_lower = needle.to_ascii_lowercase();
+        let mut out = String::with_capacity(haystack.len());
+        let mut cursor = 0;
+        while let Some(rel) = haystack_lower
+            .get(cursor..)
+            .and_then(|rest| rest.find(&needle_lower))
+        {
+            let start = cursor + rel;
+            let end = start + needle_lower.len();
+            if let Some(prefix) = haystack.get(cursor..start) {
+                out.push_str(prefix);
+            }
+            out.push_str("<path>");
+            cursor = end;
+        }
+        if let Some(tail) = haystack.get(cursor..) {
+            out.push_str(tail);
+        }
+        out
+    }
+    #[cfg(not(windows))]
+    {
+        haystack.replace(needle, "<path>")
+    }
+}
+
+fn redact_absolute_paths(text: &str) -> String {
+    let step1 = redact_quoted_paths(text);
+    redact_unquoted_paths(&step1)
+}
+
+fn redact_quoted_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while cursor < text.len() {
+        let Some(rest) = text.get(cursor..) else {
+            break;
+        };
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        let prev = text.get(..cursor).and_then(|s| s.chars().next_back());
+        if (ch == '\'' || ch == '"') && is_path_leading_boundary(prev) {
+            let after_open = cursor + ch.len_utf8();
+            if let Some(close_rel) = text.get(after_open..).and_then(|tail| tail.find(ch)) {
+                let close_idx = after_open + close_rel;
+                if let Some(inner) = text.get(after_open..close_idx)
+                    && looks_like_absolute_path(inner.trim())
+                {
+                    out.push(ch);
+                    out.push_str("<path>");
+                    out.push(ch);
+                    cursor = close_idx + ch.len_utf8();
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+        cursor += ch.len_utf8();
+    }
+    out
+}
+
+fn redact_unquoted_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while cursor < text.len() {
+        let Some(rest) = text.get(cursor..) else {
+            break;
+        };
+        let prev = text.get(..cursor).and_then(|s| s.chars().next_back());
+        if is_path_leading_boundary(prev) && looks_like_absolute_path(rest) {
+            let mut end_rel = rest.len();
+            for (rel_idx, c) in rest.char_indices() {
+                if c.is_whitespace() || matches!(c, '\'' | '"' | ')' | ']' | '>' | ',' | ';') {
+                    end_rel = rel_idx;
+                    break;
+                }
+            }
+            let mut token = rest.get(..end_rel).unwrap_or(rest);
+            // 保留尾部紧贴的诊断冒号（如 `C:\foo\bar: Permission denied` 中的 `:`）。
+            if token.ends_with(':') && token.len() > 2 {
+                token = &token[..token.len() - 1];
+                end_rel -= 1;
+            }
+            if !token.is_empty() {
+                out.push_str("<path>");
+                cursor += end_rel;
+                continue;
+            }
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        out.push(ch);
+        cursor += ch.len_utf8();
+    }
+    out
+}
+
+fn is_path_leading_boundary(prev: Option<char>) -> bool {
+    prev.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '=' | ':' | ',' | '\'' | '"'))
+}
+
+fn looks_like_absolute_path(candidate: &str) -> bool {
+    if candidate.starts_with(r"\\?\") || candidate.starts_with(r"\\.\") {
+        return true;
+    }
+    if let Some(after_unc) = candidate.strip_prefix(r"\\") {
+        return after_unc
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_whitespace() && c != '\\' && c != '/');
+    }
+    let bytes = candidate.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        return true;
+    }
+    if let Some(after_slash) = candidate.strip_prefix('/') {
+        return after_slash
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    }
+    false
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -1553,6 +2028,20 @@ fn main() {{
             );
             assert!(!created.canonical_worktree_path.exists());
             assert!(
+                created
+                    .canonical_worktree_path
+                    .parent()
+                    .is_some_and(|p| !p.exists()),
+                "空的仓库隔离父目录也必须清理干净"
+            );
+            assert!(
+                list_git_worktrees(&repo_root, &opts)
+                    .unwrap()
+                    .iter()
+                    .all(|w| w.path != created.canonical_worktree_path),
+                "worktree 元数据必须彻底 prune"
+            );
+            assert!(
                 worktree_remove_retry_count() > retries_before,
                 "expected retry counter increment on transient Windows handle lock"
             );
@@ -1567,6 +2056,494 @@ fn main() {{
             assert!(!created.canonical_worktree_path.exists());
         }
         let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn remove_dir_retries_on_transient_errors_with_exponential_backoff_and_succeeds() {
+        let temp = make_temp_dir("exp-backoff-ok");
+        let wt_dir = temp.join("worktrees").join("repo1234").join("wt-abc");
+        fs::create_dir_all(&wt_dir).expect("create wt_dir");
+        fs::write(wt_dir.join("file.txt"), "busy").expect("write file");
+
+        let policy = WorktreeRemoveRetryPolicy {
+            initial_delay: Duration::from_millis(20),
+            max_delay: Duration::from_millis(80),
+            max_total_wait: Duration::from_secs(2),
+        };
+        let mut budget = RetryBackoffBudget::new(policy);
+        let mut calls = 0_usize;
+        let start = Instant::now();
+        let res = remove_dir_with_budget_using(&wt_dir, &mut budget, |path| {
+            calls += 1;
+            match calls {
+                1 => Err(io::Error::new(
+                    io::ErrorKind::DirectoryNotEmpty,
+                    "transient dir not empty",
+                )),
+                2 => {
+                    #[cfg(windows)]
+                    {
+                        Err(io::Error::from_raw_os_error(32))
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        Err(io::Error::from_raw_os_error(libc::EBUSY))
+                    }
+                }
+                3 => {
+                    #[cfg(windows)]
+                    {
+                        Err(io::Error::from_raw_os_error(5))
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        Err(io::Error::from_raw_os_error(libc::ENOTEMPTY))
+                    }
+                }
+                _ => fs::remove_dir_all(path),
+            }
+        });
+
+        assert!(res.is_ok(), "预期第 4 次成功删除：{res:?}");
+        assert_eq!(calls, 4);
+        assert_eq!(budget.retries_performed(), 3);
+        assert!(!wt_dir.exists());
+        // 指数退避 20ms + 40ms + 80ms = 140ms（留一定调度余量断言 >= 100ms）。
+        assert!(
+            start.elapsed() >= Duration::from_millis(100),
+            "耗时过短说明未按指数退避等待：{:?}",
+            start.elapsed()
+        );
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn git_worktree_remove_retries_transient_git_errors_and_prunes() {
+        let temp = make_temp_dir("git-retry-ok");
+        let bin_dir = temp.join("bin");
+        fs::create_dir_all(&bin_dir).expect("create bin");
+        let repo_root = temp.join("repo");
+        init_real_repo(&repo_root);
+        let managed_root = temp.join("worktrees");
+        let created = create_git_worktree(
+            &repo_root,
+            &managed_root,
+            "feat/git-retry",
+            None,
+            &real_git_opts(),
+        )
+        .expect("create git worktree");
+
+        let state_file = temp.join("attempts.txt");
+        let prune_file = temp.join("pruned.txt");
+        let state_lit = state_file.to_string_lossy().replace('\\', "\\\\");
+        let prune_lit = prune_file.to_string_lossy().replace('\\', "\\\\");
+        let wt_lit = created
+            .canonical_worktree_path
+            .to_string_lossy()
+            .replace('\\', "\\\\");
+
+        let fake_src = format!(
+            r#"
+use std::fs;
+use std::io::Write;
+fn main() {{
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.get(0).map(String::as_str) == Some("worktree")
+        && args.get(1).map(String::as_str) == Some("list")
+    {{
+        println!("worktree {wt_lit}");
+        println!("HEAD 1111111111111111111111111111111111111111");
+        println!("branch refs/heads/feat/git-retry");
+        println!();
+        return;
+    }}
+    if args.get(0).map(String::as_str) == Some("worktree")
+        && args.get(1).map(String::as_str) == Some("prune")
+    {{
+        fs::write("{prune_lit}", "pruned").unwrap();
+        return;
+    }}
+    if args.get(0).map(String::as_str) == Some("worktree")
+        && args.get(1).map(String::as_str) == Some("remove")
+    {{
+        let prev = fs::read_to_string("{state_lit}").unwrap_or_default();
+        let count = prev.lines().count() + 1;
+        let mut f = fs::OpenOptions::new().create(true).append(true).open("{state_lit}").unwrap();
+        writeln!(f, "attempt={{count}}").unwrap();
+        if count <= 2 {{
+            eprintln!("error: failed to delete '{wt_lit}': Device or resource busy");
+            std::process::exit(1);
+        }}
+        let _ = fs::remove_dir_all("{wt_lit}");
+        return;
+    }}
+    std::process::exit(1);
+}}
+"#
+        );
+        let _fake = build_fake_git_exe(&bin_dir, &fake_src);
+        let mut opts = GitWorktreeExecOptions::default();
+        opts.base_env
+            .insert("PATH".to_owned(), bin_dir.to_string_lossy().into_owned());
+
+        let policy = WorktreeRemoveRetryPolicy {
+            initial_delay: Duration::from_millis(20),
+            max_delay: Duration::from_millis(60),
+            max_total_wait: Duration::from_secs(2),
+        };
+        let (res, retries) = remove_git_worktree_inner(
+            &managed_root,
+            &created.canonical_worktree_path,
+            &opts,
+            policy,
+        );
+        assert!(res.unwrap());
+        assert_eq!(retries, 2);
+        assert!(!created.canonical_worktree_path.exists());
+        assert!(prune_file.exists(), "重试成功后必须执行 git worktree prune");
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn remove_dir_permanent_transient_lock_fails_within_budget() {
+        let temp = make_temp_dir("budget-exhaust-io");
+        let wt_dir = temp.join("worktrees").join("repo").join("wt");
+        fs::create_dir_all(&wt_dir).expect("create wt");
+
+        let policy = WorktreeRemoveRetryPolicy {
+            initial_delay: Duration::from_millis(15),
+            max_delay: Duration::from_millis(40),
+            max_total_wait: Duration::from_millis(120),
+        };
+        let mut budget = RetryBackoffBudget::new(policy);
+        let start = Instant::now();
+        let res = remove_dir_with_budget_using(&wt_dir, &mut budget, |_| {
+            Err(io::Error::new(
+                io::ErrorKind::DirectoryNotEmpty,
+                "permanent busy simulation",
+            ))
+        });
+        let elapsed = start.elapsed();
+
+        assert!(matches!(res, Err(WorktreeOpError::Io { .. })));
+        assert!(
+            budget.retries_performed() >= 2,
+            "预算内至少应发生多次重试，实际={}",
+            budget.retries_performed()
+        );
+        assert!(
+            elapsed < Duration::from_millis(600),
+            "超出总预算仍卡死未返回：{elapsed:?}"
+        );
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn git_worktree_remove_exhausts_budget_deterministically_and_redacts_paths() {
+        let temp = make_temp_dir("budget-exhaust-git");
+        let bin_dir = temp.join("bin");
+        fs::create_dir_all(&bin_dir).expect("create bin");
+        let repo_root = temp.join("repo");
+        init_real_repo(&repo_root);
+        let managed_root = temp.join("worktrees");
+        let created = create_git_worktree(
+            &repo_root,
+            &managed_root,
+            "feat/git-exhaust",
+            None,
+            &real_git_opts(),
+        )
+        .expect("create git worktree");
+
+        let wt_lit = created
+            .canonical_worktree_path
+            .to_string_lossy()
+            .replace('\\', "\\\\");
+        let fake_src = format!(
+            r#"
+fn main() {{
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.get(0).map(String::as_str) == Some("worktree")
+        && args.get(1).map(String::as_str) == Some("list")
+    {{
+        println!("worktree {wt_lit}");
+        println!("HEAD 2222222222222222222222222222222222222222");
+        println!("branch refs/heads/feat/git-exhaust");
+        println!();
+        return;
+    }}
+    if args.get(0).map(String::as_str) == Some("worktree")
+        && args.get(1).map(String::as_str) == Some("remove")
+    {{
+        eprintln!("error: failed to unlink '{wt_lit}/held.bin': Device or resource busy");
+        std::process::exit(1);
+    }}
+    std::process::exit(1);
+}}
+"#
+        );
+        let _fake = build_fake_git_exe(&bin_dir, &fake_src);
+        let mut opts = GitWorktreeExecOptions::default();
+        opts.base_env
+            .insert("PATH".to_owned(), bin_dir.to_string_lossy().into_owned());
+
+        let policy = WorktreeRemoveRetryPolicy {
+            initial_delay: Duration::from_millis(20),
+            max_delay: Duration::from_millis(60),
+            max_total_wait: Duration::from_millis(800),
+        };
+        let start = Instant::now();
+        let (res, retries) = remove_git_worktree_inner(
+            &managed_root,
+            &created.canonical_worktree_path,
+            &opts,
+            policy,
+        );
+        let elapsed = start.elapsed();
+
+        let err = res.expect_err("永久瞬态占用超总预算必须失败");
+        assert!(retries >= 2, "预期至少重试 2 次，实际={retries}");
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "超预算失败耗时过长：{elapsed:?}"
+        );
+        let err_text = err.to_string();
+        assert!(
+            matches!(err, WorktreeOpError::CommandFailed { .. }),
+            "unexpected error variant: {err_text}"
+        );
+        let wt_str = created.canonical_worktree_path.to_string_lossy();
+        let temp_str = temp.to_string_lossy();
+        assert!(
+            !err_text.contains(wt_str.as_ref()) && !err_text.contains(temp_str.as_ref()),
+            "错误摘要绝不能泄露物理绝对路径：{err_text}"
+        );
+        assert!(
+            err_text.contains("<path>"),
+            "脱敏占位符应存在且保留诊断原因：{err_text}"
+        );
+
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_real_handle_permanent_lock_exhausts_budget_and_recovers_after_release() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let temp = make_temp_dir("win-perm-lock");
+        let repo_root = temp.join("repo");
+        init_real_repo(&repo_root);
+        let managed_root = temp.join("worktrees");
+        let real_opts = real_git_opts();
+        let created = create_git_worktree(
+            &repo_root,
+            &managed_root,
+            "feat/win-perm-lock",
+            None,
+            &real_opts,
+        )
+        .expect("create win perm lock worktree");
+
+        let lock_file_path = created.canonical_worktree_path.join("perm_lock.txt");
+        let held = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .share_mode(0)
+            .open(&lock_file_path)
+            .expect("open perm lock");
+        let short_policy = WorktreeRemoveRetryPolicy {
+            initial_delay: Duration::from_millis(25),
+            max_delay: Duration::from_millis(60),
+            max_total_wait: Duration::from_millis(350),
+        };
+        let win_start = Instant::now();
+        let (win_res, win_retries) = remove_git_worktree_inner(
+            &managed_root,
+            &created.canonical_worktree_path,
+            &real_opts,
+            short_policy,
+        );
+        let win_err = win_res.expect_err("真实永久持锁超预算必须返回错误");
+        assert!(win_retries >= 1, "真实 Windows 持锁应触发至少 1 次重试");
+        assert!(win_start.elapsed() < Duration::from_secs(2));
+        let win_err_text = win_err.to_string();
+        let temp_str = temp.to_string_lossy();
+        assert!(!win_err_text.contains(temp_str.as_ref()), "{win_err_text}");
+
+        drop(held);
+        assert!(
+            remove_git_worktree(&managed_root, &created.canonical_worktree_path, &real_opts)
+                .unwrap()
+        );
+        assert!(!created.canonical_worktree_path.exists());
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn remove_non_transient_errors_fail_fast_with_zero_retries() {
+        let temp = make_temp_dir("non-transient-zero-retry");
+        let repo_root = temp.join("repo");
+        init_real_repo(&repo_root);
+        let managed_root = temp.join("worktrees");
+        let opts = real_git_opts();
+
+        let created = create_git_worktree(&repo_root, &managed_root, "feat/locked-wt", None, &opts)
+            .expect("create locked worktree");
+        let policy = WorktreeRemoveRetryPolicy {
+            initial_delay: Duration::from_millis(50),
+            max_delay: Duration::from_millis(200),
+            max_total_wait: Duration::from_secs(2),
+        };
+
+        // 1. 越界路径 / .. / 单级父目录 / 主仓库目录：零重试立即失败。
+        let parent_dir = created
+            .canonical_worktree_path
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        for forbidden in [
+            managed_root.as_path(),
+            parent_dir.as_path(),
+            repo_root.as_path(),
+            &managed_root.join("a/../b"),
+        ] {
+            let (res, retries) = remove_git_worktree_inner(&managed_root, forbidden, &opts, policy);
+            assert!(res.is_err(), "越界路径必须被拒：{forbidden:?}");
+            assert_eq!(retries, 0, "越界路径严禁重试：{forbidden:?}");
+        }
+
+        // 2. 伪造带 .git 文件但未登记在主仓库工作树列表的受管目录：零重试立即失败。
+        let unregistered = managed_root
+            .join("deadbeef00001111")
+            .join("unregistered-wt");
+        fs::create_dir_all(&unregistered).expect("create unregistered");
+        let dot_git_content = fs::read_to_string(created.canonical_worktree_path.join(".git"))
+            .expect("read created .git");
+        fs::write(unregistered.join(".git"), dot_git_content).expect("write fake .git");
+        let (unreg_res, unreg_retries) =
+            remove_git_worktree_inner(&managed_root, &unregistered, &opts, policy);
+        assert!(matches!(unreg_res, Err(WorktreeOpError::InvalidPath(_))));
+        assert_eq!(unreg_retries, 0, "未登记工作树严禁重试");
+
+        // 3. `git worktree lock` 显式锁定的工作树：非瞬态错误，零重试立即失败。
+        run_real_git(
+            &repo_root,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "pinned",
+                &created.canonical_worktree_path.to_string_lossy(),
+            ],
+        );
+        let (locked_res, locked_retries) = remove_git_worktree_inner(
+            &managed_root,
+            &created.canonical_worktree_path,
+            &opts,
+            policy,
+        );
+        assert!(matches!(
+            locked_res,
+            Err(WorktreeOpError::CommandFailed { .. })
+        ));
+        assert_eq!(
+            locked_retries, 0,
+            "locked working tree 属于非瞬态错误，严禁重试"
+        );
+
+        // 解锁后应能正常删除。
+        run_real_git(
+            &repo_root,
+            &[
+                "worktree",
+                "unlock",
+                &created.canonical_worktree_path.to_string_lossy(),
+            ],
+        );
+        assert!(
+            remove_git_worktree(&managed_root, &created.canonical_worktree_path, &opts).unwrap()
+        );
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn transient_error_classification_matrix_and_zero_retry_io() {
+        let temp = make_temp_dir("err-matrix-zero-retry");
+        let policy = WorktreeRemoveRetryPolicy {
+            initial_delay: Duration::from_millis(50),
+            max_delay: Duration::from_millis(200),
+            max_total_wait: Duration::from_secs(2),
+        };
+
+        // 1. `remove_dir_with_budget_using` 对非瞬态 io::Error 严格执行 1 次调用 + 0 次重试。
+        let non_transient_dir = temp.join("non_transient_dir");
+        fs::create_dir_all(&non_transient_dir).expect("create non_transient_dir");
+        let mut budget = RetryBackoffBudget::new(policy);
+        let mut attempts = 0_usize;
+        let io_err = remove_dir_with_budget_using(&non_transient_dir, &mut budget, |_| {
+            attempts += 1;
+            #[cfg(windows)]
+            {
+                Err(io::Error::from_raw_os_error(123)) // ERROR_INVALID_NAME
+            }
+            #[cfg(not(windows))]
+            {
+                Err(io::Error::from_raw_os_error(libc::EACCES))
+            }
+        });
+        assert!(matches!(io_err, Err(WorktreeOpError::Io { .. })));
+        assert_eq!(attempts, 1);
+        assert_eq!(budget.retries_performed(), 0);
+
+        // 2. 错误分类边界矩阵校验。
+        assert!(is_transient_git_remove_stderr(
+            "error: failed to unlink '/tmp/wt/file': Device or resource busy"
+        ));
+        assert!(!is_transient_git_remove_stderr(
+            "fatal: '/tmp/wt' is not a working tree"
+        ));
+        assert!(!is_transient_git_remove_stderr(
+            "fatal: cannot remove a locked working tree; use 'remove -f -f' to override"
+        ));
+        assert!(!is_transient_git_remove_stderr(
+            "fatal: '/tmp/repo' is a main working tree"
+        ));
+
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn sanitize_message_redacts_windows_and_unix_absolute_paths() {
+        let known_wt = PathBuf::from(r"C:\Users\Alice Smith\AppData\Local\Auriga\wt-1");
+        let raw_win = r"error: failed to delete 'C:\Users\Alice Smith\AppData\Local\Auriga\wt-1\a.txt': Permission denied and \\?\D:\Secret\repo\file.rs";
+        let sanitized_win = sanitize_message_with_paths(raw_win, &[&known_wt]);
+        assert!(!sanitized_win.contains("Alice Smith"), "{sanitized_win}");
+        assert!(!sanitized_win.contains(r"D:\Secret"), "{sanitized_win}");
+        assert!(sanitized_win.contains("<path>"), "{sanitized_win}");
+        assert!(
+            sanitized_win.contains("Permission denied"),
+            "{sanitized_win}"
+        );
+
+        let raw_unc =
+            r"fatal: cannot access \\fileserver\share\private\wt: Device or resource busy";
+        let sanitized_unc = sanitize_message(raw_unc);
+        assert!(!sanitized_unc.contains("fileserver"), "{sanitized_unc}");
+        assert!(
+            sanitized_unc.contains("<path>: Device or resource busy"),
+            "{sanitized_unc}"
+        );
+
+        let raw_unix = "error: failed to unlink '/Users/bob/Library/Application Support/Auriga/wt/lock': Device or resource busy";
+        let sanitized_unix = sanitize_message(raw_unix);
+        assert!(!sanitized_unix.contains("/Users/bob"), "{sanitized_unix}");
+        assert!(
+            sanitized_unix.contains("'<path>': Device or resource busy"),
+            "{sanitized_unix}"
+        );
     }
 
     #[test]
