@@ -37,7 +37,6 @@ import {
   type MockHostTestHandle,
 } from "../mock-transport.js";
 import { formatSpkiGrouped } from "../pairing-helpers.js";
-import type { DesktopStartupMode } from "../platform-port.js";
 import { CommandCenterModal } from "../modals/CommandCenterModal.js";
 import {
   resolveJumpSessionSidebarFilter,
@@ -81,6 +80,7 @@ const PREVIEW_SESSIONS: readonly CommandCenterSessionEntry[] = [
       harnessId: "codex",
       workspacePath: "D:/Project/Auriga",
       title: "排查 ControlPlane 并发队列",
+      gitBranch: "feat/control-queue",
       generation: "gen-alpha-1" as TimelineGenerationToken,
       archived: false,
       isRunning: true,
@@ -99,6 +99,7 @@ const PREVIEW_SESSIONS: readonly CommandCenterSessionEntry[] = [
       harnessId: "agy",
       workspacePath: "D:/Project/Auriga",
       title: "历史归档：旧版协议迁移记录",
+      gitBranch: "legacy/protocol-v1",
       generation: "gen-archived-1" as TimelineGenerationToken,
       archived: true,
       isRunning: false,
@@ -174,13 +175,10 @@ export function SettingsCenterPreview() {
     typeof window !== "undefined" ? window.location.search : "";
   const urlParams = new URLSearchParams(initialSearch);
   const initialScope = parseMockScopeFromSearch(initialSearch);
-  const initialMode: DesktopStartupMode =
-    urlParams.get("mode") === "remote_only" ? "remote_only" : "local_host";
   const initialPlatform =
     (urlParams.get("platform") as DesktopPlatformTag | null) ?? "tauri-macos";
 
   const [grantedScope, setGrantedScope] = createSignal<AccessScope>(initialScope);
-  const [startupMode, setStartupMode] = createSignal<DesktopStartupMode>(initialMode);
   const [platform] = createSignal<DesktopPlatformTag>(initialPlatform);
   const [theme, setTheme] = createSignal<CanonicalThemeScheme>("obsidian");
   const [density, setDensity] = createSignal<ChatDisplayDensity>("all");
@@ -203,11 +201,10 @@ export function SettingsCenterPreview() {
   } | null>(null);
   const [actionLog, setActionLog] = createSignal<readonly string[]>([]);
 
-  const [nodes, setNodes] = createSignal<readonly SettingsEnvironmentNode[]>(
-    initialMode === "remote_only"
-      ? [createPreviewRemoteNode()]
-      : [createPreviewLocalNode(true), createPreviewRemoteNode()],
-  );
+  const [nodes, setNodes] = createSignal<readonly SettingsEnvironmentNode[]>([
+    createPreviewLocalNode(true),
+    createPreviewRemoteNode(),
+  ]);
   const [envBusy, setEnvBusy] = createSignal(false);
   const [pairingBusy, setPairingBusy] = createSignal(false);
   const [pairingError, setPairingError] = createSignal<string | null>(null);
@@ -290,7 +287,6 @@ export function SettingsCenterPreview() {
       activeTransport = null;
     }
     const created = createMockWorkbenchTransport(scope, {
-      startupMode: startupMode(),
       multinode: true,
     });
     activeMockHost = created.host;
@@ -339,42 +335,9 @@ export function SettingsCenterPreview() {
     if (nextScope === "remote_client") {
       setNodes([createPreviewRemoteNode()]);
       setActiveStorageNodeId("gpu-prod-01");
-    } else if (startupMode() === "remote_only") {
-      setNodes([createPreviewRemoteNode()]);
-      setActiveStorageNodeId("gpu-prod-01");
     } else {
       setNodes([createPreviewLocalNode(true), createPreviewRemoteNode()]);
       setActiveStorageNodeId("auriga-preview");
-    }
-  };
-
-  const handleModeSwitch = (nextMode: DesktopStartupMode) => {
-    setStartupMode(nextMode);
-    if (nextMode === "remote_only") {
-      setNodes([createPreviewRemoteNode()]);
-      setActiveStorageNodeId("gpu-prod-01");
-    } else {
-      setNodes([createPreviewLocalNode(true), createPreviewRemoteNode()]);
-      setActiveStorageNodeId("auriga-preview");
-    }
-  };
-
-  const handleEnableLocalHost = async () => {
-    setEnvBusy(true);
-    try {
-      const bridge = activeMockHost?.createBridgeTestControl();
-      if (bridge?.onEnableLocalHost) {
-        await bridge.onEnableLocalHost();
-      }
-      appendAction("desktop_enable_local_host");
-      setStartupMode("local_host");
-      setNodes((prev) =>
-        prev.some((n) => n.kind === "local")
-          ? prev.map((n) => (n.kind === "local" ? createPreviewLocalNode(true) : n))
-          : [createPreviewLocalNode(true), ...prev],
-      );
-    } finally {
-      setEnvBusy(false);
     }
   };
 
@@ -720,24 +683,6 @@ export function SettingsCenterPreview() {
             </button>
           )}
         </For>
-        <button
-          type="button"
-          class="aw-settings-btn"
-          data-active={startupMode() === "local_host" ? "true" : "false"}
-          data-testid="preview-mode-local_host"
-          onClick={() => handleModeSwitch("local_host")}
-        >
-          local_host
-        </button>
-        <button
-          type="button"
-          class="aw-settings-btn"
-          data-active={startupMode() === "remote_only" ? "true" : "false"}
-          data-testid="preview-mode-remote_only"
-          onClick={() => handleModeSwitch("remote_only")}
-        >
-          remote_only
-        </button>
       </div>
 
       <div class="aw-settings-card-sub" data-testid="preview-telemetry">
@@ -866,7 +811,6 @@ export function SettingsCenterPreview() {
             onClose={() => setSettingsOpen(false)}
             grantedScope={grantedScope()}
             platform={platform()}
-            startupMode={startupMode()}
             nodes={nodes()}
             envBusy={envBusy()}
             pairingBusy={pairingBusy()}
@@ -893,7 +837,6 @@ export function SettingsCenterPreview() {
             backupBusy={backupBusy()}
             backupResult={backupResult()}
             backupError={backupError()}
-            onEnableLocalHost={handleEnableLocalHost}
             onReconnectLocalHost={handleReconnectLocalHost}
             onShutdownLocalHost={handleShutdownLocalHost}
             onRemoveRemoteNode={handleRemoveRemoteNode}

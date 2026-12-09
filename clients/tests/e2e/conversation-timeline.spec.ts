@@ -194,7 +194,46 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await page.getByTestId("message-revert-confirm-btn-preview-user-turn2").click();
     await expect(page.getByTestId("conv-preview-action-note")).toContainText("磁盘不变");
 
-    // TurnUsage + Fork + RawInspector
+    // TurnUsage + Fork + RawInspector + 非对称气泡与唯一原始载荷守卫
+    for (const userItemId of ["timeline-item-preview-user-turn2", "timeline-item-preview-user-cancelled"]) {
+      const userStyleCheck = await page.getByTestId(userItemId).evaluate((el) => {
+        const outer = getComputedStyle(el);
+        const bubble = el.querySelector(".tl-user-bubble");
+        const inner = bubble ? getComputedStyle(bubble) : null;
+        return {
+          outerBg: outer.backgroundColor,
+          outerBorderTop: outer.borderTopWidth,
+          outerBorderLeft: outer.borderLeftWidth,
+          hasBubble: Boolean(bubble),
+          innerBg: inner?.backgroundColor ?? "",
+          innerBorderTop: inner?.borderTopWidth ?? "",
+        };
+      });
+      expect(userStyleCheck.outerBg).toBe("rgba(0, 0, 0, 0)");
+      expect(userStyleCheck.outerBorderTop).toBe("0px");
+      expect(userStyleCheck.outerBorderLeft).toBe("0px");
+      expect(userStyleCheck.hasBubble).toBe(true);
+      expect(userStyleCheck.innerBg).not.toBe("rgba(0, 0, 0, 0)");
+      expect(userStyleCheck.innerBorderTop).not.toBe("0px");
+    }
+
+    const standaloneUsage = page.getByTestId("timeline-item-alpha-turn-usage-1");
+    await expect(standaloneUsage).toBeVisible();
+    await expect(standaloneUsage).toHaveClass(/tl-usage-inline-row/);
+    await expect(standaloneUsage).not.toContainText("事件摘要");
+    await expect(standaloneUsage).toContainText("Tokens 1880");
+    await expect(page.getByTestId("inspect-raw-alpha-turn-usage-1")).toHaveCount(1);
+
+    const inspectDuplicateCount = await page.evaluate(() => {
+      const seen = new Map<string, number>();
+      for (const el of document.querySelectorAll('[data-testid^="inspect-raw-"]')) {
+        const tid = el.getAttribute("data-testid") ?? "";
+        seen.set(tid, (seen.get(tid) ?? 0) + 1);
+      }
+      return [...seen.values()].filter((count) => count > 1).length;
+    });
+    expect(inspectDuplicateCount).toBe(0);
+
     await expect(page.getByTestId("message-usage-preview-asst-streaming-code")).toContainText("2740");
     await page.getByTestId("message-fork-preview-asst-streaming-code").click();
     await expect(page.getByTestId("conv-preview-action-note")).toContainText("Fork");

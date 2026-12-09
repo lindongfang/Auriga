@@ -480,4 +480,91 @@ describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型
       }),
     ).toBe("custom_id");
   });
+
+  it("turn_usage 归属策略：同 turnIndex 优先、交互段内就近关联、绝不跨 user_prompt 误挂", () => {
+    const makeUsage = (totalTokens: number) => ({
+      last: {
+        inputTokens: totalTokens - 50,
+        cachedInputTokens: 20,
+        cacheWriteInputTokens: 0,
+        outputTokens: 50,
+        reasoningOutputTokens: 0,
+        totalTokens,
+      },
+      total: {
+        inputTokens: totalTokens - 50,
+        cachedInputTokens: 20,
+        cacheWriteInputTokens: 0,
+        outputTokens: 50,
+        reasoningOutputTokens: 0,
+        totalTokens,
+      },
+    });
+
+    const items: ProjectedTimelineItem[] = [
+      // 段 1：turnIndex 偏差（assistant=0, turn_usage=1），同段未跨 user_prompt 应就近归并
+      makeBaseItem({ itemKey: "u-seg1", kind: "user_prompt", turnIndex: 0, anchorSeq: 1, text: "第一问" }),
+      makeBaseItem({ itemKey: "a-seg1", kind: "assistant_message", turnIndex: 0, anchorSeq: 2, text: "第一答" }),
+      makeBaseItem({
+        itemKey: "tu-seg1-near",
+        kind: "turn_usage",
+        turnIndex: 1,
+        anchorSeq: 3,
+        turnUsage: makeUsage(320),
+      }),
+      // 段 2：跨 user_prompt 后只有纯工具无助手，绝不误挂到上一段 a-seg1，应保留独立 turn_usage
+      makeBaseItem({ itemKey: "u-seg2", kind: "user_prompt", turnIndex: 2, anchorSeq: 4, text: "第二问" }),
+      makeBaseItem({ itemKey: "t-seg2", kind: "tool_call", turnIndex: 2, anchorSeq: 5, text: "[bash] ls" }),
+      makeBaseItem({
+        itemKey: "tu-seg2-orphan",
+        kind: "turn_usage",
+        turnIndex: 2,
+        anchorSeq: 6,
+        turnUsage: makeUsage(480),
+      }),
+      // 段 3：同 turnIndex 精准匹配最后一个已完成助手
+      makeBaseItem({ itemKey: "u-seg3", kind: "user_prompt", turnIndex: 3, anchorSeq: 7, text: "第三问" }),
+      makeBaseItem({ itemKey: "a-seg3-first", kind: "assistant_message", turnIndex: 3, anchorSeq: 8, text: "草稿" }),
+      makeBaseItem({ itemKey: "a-seg3-last", kind: "assistant_message", turnIndex: 3, anchorSeq: 9, text: "定稿" }),
+      makeBaseItem({
+        itemKey: "tu-seg3-exact",
+        kind: "turn_usage",
+        turnIndex: 3,
+        anchorSeq: 10,
+        turnUsage: makeUsage(960),
+      }),
+    ];
+
+    const entries = buildTimelineDisplayEntries(items, "all");
+    const keys = entries
+      .filter((e) => e.kind === "item")
+      .map((e) => e.item.itemKey);
+
+    expect(keys).toEqual([
+      "u-seg1",
+      "a-seg1",
+      "u-seg2",
+      "t-seg2",
+      "tu-seg2-orphan",
+      "u-seg3",
+      "a-seg3-first",
+      "a-seg3-last",
+    ]);
+
+    const seg1Asst = entries.find((e) => e.kind === "item" && e.item.itemKey === "a-seg1");
+    expect(seg1Asst?.kind === "item" && seg1Asst.associatedTurnUsage?.last.totalTokens).toBe(320);
+
+    const seg3First = entries.find((e) => e.kind === "item" && e.item.itemKey === "a-seg3-first");
+    expect(seg3First?.kind === "item" && seg3First.associatedTurnUsage).toBeUndefined();
+
+    const seg3Last = entries.find((e) => e.kind === "item" && e.item.itemKey === "a-seg3-last");
+    expect(seg3Last?.kind === "item" && seg3Last.associatedTurnUsage?.last.totalTokens).toBe(960);
+
+    // zen 模式下仍隐藏独立 turn_usage 与所有 associatedTurnUsage
+    const zenEntries = buildTimelineDisplayEntries(items, "zen");
+    const zenKeys = zenEntries
+      .filter((e) => e.kind === "item")
+      .map((e) => e.item.itemKey);
+    expect(zenKeys).not.toContain("tu-seg2-orphan");
+  });
 });

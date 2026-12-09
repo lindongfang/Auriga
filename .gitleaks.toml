@@ -320,3 +320,19 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^sk-decoy-toml-355-must-never-leak$''']
 paths = ['''^crates/host/tests/driver_model_permission_switch\.rs$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；Issue #389 回归测试 issue_389_codex_local_config_sandbox_mode_and_native_permission_alignment 使用的假 Codex config.toml 诱饵密钥占位串，2026-12-08 核对，来源 d4b6d013；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^sk-decoy-toml-389-must-never-leak$''']
+paths = ['''^crates/host/tests/driver_model_permission_switch\.rs$''']
+
+[[allowlists]]
+description = "明确假阳性；Issue #403 timeline-cards-and-density.test.ts 孤立用量时间线条目键名 itemKey: \"tu-seg2-orphan\" 因变量名含 Key 且熵值 3.66 触发 generic-api-key 误报，2026-12-09 核对，来源 950d7bc7；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^tu-seg2-orphan$''']
+paths = ['''^clients/tests/unit/timeline-cards-and-density\.test\.ts$''']

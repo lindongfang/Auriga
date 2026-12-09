@@ -104,6 +104,13 @@ pub fn validate_capabilities_json(raw: &str) -> Result<(), String> {
         if perm.contains("shell:") || perm.contains("fs:") || perm.contains("dialog:") {
             return Err(format!("capabilities 禁止授权宽泛插件权限 `{perm}`"));
         }
+        if *perm == "allow-desktop-select-startup-mode"
+            || *perm == "allow-desktop-enable-local-host"
+        {
+            return Err(format!(
+                "capabilities 禁止回流已移除的启动模式权限 `{perm}`"
+            ));
+        }
     }
 
     for required in [
@@ -116,8 +123,6 @@ pub fn validate_capabilities_json(raw: &str) -> Result<(), String> {
         "allow-desktop-pick-directory",
         "allow-desktop-confirm-close-window",
         "allow-desktop-reconnect-host",
-        "allow-desktop-select-startup-mode",
-        "allow-desktop-enable-local-host",
         "allow-desktop-remote-send-frame",
         "allow-desktop-remote-nodes-list",
         "allow-desktop-preview-pairing-code",
