@@ -328,3 +328,11 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^sk-decoy-toml-389-must-never-leak$''']
 paths = ['''^crates/host/tests/driver_model_permission_switch\.rs$''']
+
+[[allowlists]]
+description = "明确假阳性；Issue #403 timeline-cards-and-density.test.ts 孤立用量时间线条目键名 itemKey: \"tu-seg2-orphan\" 因变量名含 Key 且熵值 3.66 触发 generic-api-key 误报，2026-12-09 核对，来源 950d7bc7；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^tu-seg2-orphan$''']
+paths = ['''^clients/tests/unit/timeline-cards-and-density\.test\.ts$''']

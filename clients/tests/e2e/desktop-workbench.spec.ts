@@ -287,6 +287,34 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("sidebar-node-auriga-preview")).toBeVisible();
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
 
+    // 验证 #403：默认激活的 sess-alpha 中 turn_usage 降级为轻量内联脚注、无「事件摘要」与双原始载荷按钮、且任务进度条可见
+    const alphaUsageItem = page.getByTestId("timeline-item-alpha-turn-usage-1");
+    await expect(alphaUsageItem).toBeVisible();
+    await expect(alphaUsageItem).toHaveClass(/tl-usage-inline-row/);
+    await expect(alphaUsageItem).not.toContainText("事件摘要");
+    await expect(page.getByTestId("inspect-raw-alpha-turn-usage-1")).toHaveCount(1);
+    const duplicateRawButtons = await page.evaluate(() => {
+      const counts = new Map<string, number>();
+      for (const el of document.querySelectorAll('[data-testid^="inspect-raw-"]')) {
+        const id = el.getAttribute("data-testid") ?? "";
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+      return [...counts.values()].filter((c) => c > 1).length;
+    });
+    expect(duplicateRawButtons).toBe(0);
+    if ((await page.getByTestId("composer-plan-bar").count()) > 0) {
+      const fillMetrics = await page.getByTestId("composer-plan-bar").evaluate((bar) => {
+        const fill = bar.querySelector(".awc-plan-progress-fill");
+        if (!fill) return null;
+        return {
+          display: getComputedStyle(fill).display,
+          width: fill.getBoundingClientRect().width,
+        };
+      });
+      expect(fillMetrics?.display).toBe("block");
+      expect(fillMetrics?.width ?? 0).toBeGreaterThan(0);
+    }
+
     // 验证多节点范围筛选器包含远程节点且切换范围正常
     await page.getByTestId("sidebar-node-scope-trigger").click();
     await expect(page.getByTestId("sidebar-scope-option-remote-gpu-1")).toBeVisible();
@@ -1509,20 +1537,13 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await installMockBlobRoutes(page);
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // 10.1 在线 0 会话远程节点常驻展示与节点行新建预选 + 图标语义对齐
+    // 10.1 在线 0 会话远程节点常驻展示与节点行新建预选 + 顶栏精简移除重复漏斗按钮（#401）
     await page.goto("/?multinode=1&remoteEmptySessions=1");
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
     await expect(page.getByTestId("sidebar-node-empty-remote-gpu-1")).toContainText(
       "暂无会话，点击右上角在此节点新建",
     );
-    await expect(
-      page.getByTestId("sidebar-toggle-search").locator("svg"),
-    ).toHaveAttribute("data-icon", "filter");
-    await page.getByTestId("sidebar-toggle-search").click();
-    await expect(
-      page.getByTestId("sidebar-search-wrap").locator("svg").first(),
-    ).toHaveAttribute("data-icon", "search");
-    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("sidebar-toggle-search")).toHaveCount(0);
 
     await page.getByTestId("sidebar-node-new-remote-gpu-1").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
@@ -1555,18 +1576,33 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("new-session-dir-input")).toHaveValue("/srv/remote-recent");
     await page.getByTestId("new-session-cancel").click();
 
-    // 10.3 底栏节点驱动摘要按当前目标节点诚实展示：已知显示 N 驱动，未知绝不借用本机驱动数
+    // 10.3 #398 底栏移除常驻摘要，全在线且驱动配置未异常时保持留白（配置拉取失败亦不误报），全禁驱动时按需告警
     await page.goto("/?multinode=1");
-    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("3 驱动");
+    await expect(page.getByTestId("sidebar-footer-node")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-footer-alert")).toHaveCount(0);
     await page.getByTestId("sidebar-session-select-sess-gpu-1").click();
-    await expect(page.getByTestId("sidebar-footer-node")).toHaveText("GPU 算力节点");
-    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("2 驱动");
+    await expect(page.getByTestId("sidebar-footer-alert")).toHaveCount(0);
 
     await page.goto("/?multinode=1&remoteHarnessListFail=1");
-    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("3 驱动");
+    await expect(page.getByTestId("sidebar-footer-alert")).toHaveCount(0);
     await page.getByTestId("sidebar-session-select-sess-gpu-1").click();
-    await expect(page.getByTestId("sidebar-footer-node")).toHaveText("GPU 算力节点");
-    await expect(page.getByTestId("sidebar-footer-drivers")).toHaveText("在线 · 1 会话");
+    await expect(page.getByTestId("sidebar-footer-alert")).toHaveCount(0);
+
+    // 在设置中心禁用全部本机驱动后，底栏按需展示「未启用驱动」告警；重新启用后恢复留白
+    await page.getByTestId("sidebar-open-settings").click();
+    await page.getByTestId("settings-nav-harnesses").click();
+    await page.getByTestId("harness-toggle-codex").click();
+    await page.getByTestId("harness-toggle-pi").click();
+    await page.getByTestId("harness-toggle-agy").click();
+    await page.getByTestId("settings-close-btn").click();
+    await expect(page.getByTestId("sidebar-footer-alert")).toContainText("未启用驱动");
+
+    await page.getByTestId("sidebar-open-settings").click();
+    await page.getByTestId("settings-nav-harnesses").click();
+    await page.getByTestId("harness-toggle-codex").click();
+    await page.getByTestId("settings-close-btn").click();
+    await expect(page.getByTestId("sidebar-footer-alert")).toHaveCount(0);
 
     // 10.4 外部只读预览期间右键/三点菜单操作左栏常规会话仍可直接 Fork 并退出预览
     const firstDirToggle = page

@@ -146,12 +146,43 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     await page.getByTestId("preview-plan-active").click();
     await expect(page.getByTestId("composer-plan-bar")).toBeVisible();
     await expect(page.getByTestId("composer-plan-count")).toHaveText("1/3");
+    const activeProgressMetrics = await page.getByTestId("composer-plan-bar").evaluate((bar) => {
+      const track = bar.querySelector(".awc-plan-progress-track");
+      const fill = bar.querySelector(".awc-plan-progress-fill");
+      if (!track || !fill) return null;
+      const fillStyle = getComputedStyle(fill);
+      return {
+        display: fillStyle.display,
+        trackWidth: track.getBoundingClientRect().width,
+        fillWidth: fill.getBoundingClientRect().width,
+      };
+    });
+    expect(activeProgressMetrics).not.toBeNull();
+    expect(activeProgressMetrics?.display).toBe("block");
+    expect(activeProgressMetrics?.fillWidth ?? 0).toBeGreaterThan(0);
+    expect(activeProgressMetrics?.fillWidth ?? 0).toBeLessThan(
+      activeProgressMetrics?.trackWidth ?? 0,
+    );
     await page.getByTestId("composer-plan-toggle").click();
     await expect(page.getByTestId("composer-plan-items")).toBeVisible();
     expect(await page.locator('[data-testid="composer-plan-items"] input[type="checkbox"]').count()).toBe(0);
 
     await page.getByTestId("preview-plan-completed").click();
     await expect(page.getByTestId("composer-plan-bar")).toBeVisible();
+    await expect(async () => {
+      const completedProgressMetrics = await page.getByTestId("composer-plan-bar").evaluate((bar) => {
+        const track = bar.querySelector(".awc-plan-progress-track");
+        const fill = bar.querySelector(".awc-plan-progress-fill");
+        if (!track || !fill) return null;
+        return {
+          trackWidth: track.getBoundingClientRect().width,
+          fillWidth: fill.getBoundingClientRect().width,
+        };
+      });
+      expect(completedProgressMetrics?.fillWidth ?? 0).toBeGreaterThanOrEqual(
+        (completedProgressMetrics?.trackWidth ?? 0) - 1,
+      );
+    }).toPass({ timeout: 2000 });
     await page.getByTestId("preview-turn-idle").click();
     await expect(page.getByTestId("composer-plan-bar")).toHaveCount(0);
 

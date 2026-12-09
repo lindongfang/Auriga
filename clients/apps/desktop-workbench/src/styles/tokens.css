@@ -666,15 +666,6 @@ textarea {
   min-width: 0;
 }
 
-.tl-card-user {
-  border-left: 3px solid var(--accent-primary);
-}
-
-.tl-card-cancelled-queued {
-  border-left: 3px solid var(--status-warning);
-  background: color-mix(in srgb, var(--status-warning) 6%, var(--bg-surface-subtle));
-}
-
 .tl-header-badges {
   display: inline-flex;
   align-items: center;
