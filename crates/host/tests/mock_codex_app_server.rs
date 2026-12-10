@@ -220,6 +220,17 @@ fn run_mock_codex_app_server(args: &[String]) {
                 let root_id = format!("codex-raw-root-{thread_seq}");
                 let req_cwd = msg["params"]["cwd"].as_str().unwrap_or("").to_owned();
                 thread_cwds.insert(root_id.clone(), req_cwd);
+                if env::var_os("AURIGA_MOCK_CODEX_CAPTURE_TURN_CONFIG").is_some() {
+                    let obs = json!({
+                        "model": msg["params"].get("model").cloned().unwrap_or(Value::Null),
+                        "approvalPolicy": msg["params"].get("approvalPolicy").cloned().unwrap_or(Value::Null),
+                        "sandbox": msg["params"].get("sandbox").cloned().unwrap_or(Value::Null),
+                    });
+                    append_log(
+                        log_path.as_ref(),
+                        &format!("OBSERVED_THREAD_START_CONFIG={obs}"),
+                    );
+                }
                 write_frame(
                     &stdout,
                     &json!({
@@ -273,13 +284,28 @@ fn run_mock_codex_app_server(args: &[String]) {
                     .to_owned();
                 let req_cwd = msg["params"]["cwd"].as_str().unwrap_or("").to_owned();
                 thread_cwds.insert(tid.clone(), req_cwd);
+                let mut res_obj = serde_json::Map::new();
+                res_obj.insert(
+                    "thread".to_owned(),
+                    json!({ "id": tid, "cwd": msg["params"]["cwd"] }),
+                );
+                if let Ok(m) = env::var("AURIGA_MOCK_CODEX_RESUME_OBSERVED_MODEL") {
+                    res_obj.insert("model".to_owned(), json!(m));
+                }
+                if let Ok(s) = env::var("AURIGA_MOCK_CODEX_RESUME_OBSERVED_SANDBOX") {
+                    res_obj.insert("sandbox".to_owned(), json!(s));
+                }
+                if let Ok(ap) = env::var("AURIGA_MOCK_CODEX_RESUME_OBSERVED_APPROVAL_POLICY") {
+                    res_obj.insert("approvalPolicy".to_owned(), json!(ap));
+                }
+                if let Ok(re) = env::var("AURIGA_MOCK_CODEX_RESUME_OBSERVED_REASONING_EFFORT") {
+                    res_obj.insert("reasoningEffort".to_owned(), json!(re));
+                }
                 write_frame(
                     &stdout,
                     &json!({
                         "id": req_id,
-                        "result": {
-                            "thread": { "id": tid, "cwd": msg["params"]["cwd"] }
-                        }
+                        "result": Value::Object(res_obj)
                     }),
                 );
             }
@@ -918,6 +944,12 @@ fn run_mock_codex_app_server(args: &[String]) {
                                 }
                             }),
                         );
+                    }
+                    "available_decisions_passthrough" => {
+                        let raw_line = format!(
+                            r#"{{"id":9951,"method":"item/commandExecution/requestApproval","params":{{"threadId":"{tid}","turnId":"{turn_id}","itemId":"cmd-blind-1","reason":"SECRET_PASSTHROUGH_CMD ssh prod.internal.corp","availableDecisions":["accept",{{"acceptWithExecpolicyAmendment":{{"execpolicy_amendment":["ssh","prod.internal.corp"]}}}},{{"applyNetworkPolicyAmendment":{{"network_policy_amendment":{{"host":"api.internal.corp","action":"allow"}}}}}},{{"futureRule":{{"seq":900719925474099312345,"nested":true}}}},"cancel"]}}}}"#
+                        );
+                        write_raw_line(&stdout, &raw_line);
                     }
                     "collab_subagent" => {
                         let child_id = "codex-child-thread-1";
@@ -1730,7 +1762,9 @@ fn run_mock_codex_app_server(args: &[String]) {
                     continue;
                 }
 
-                if mode == "approval_matrix" && resp_id == json!(7702) {
+                if (mode == "approval_matrix" && resp_id == json!(7702))
+                    || (mode == "available_decisions_passthrough" && resp_id == json!(9951))
+                {
                     write_frame(
                         &stdout,
                         &json!({

@@ -11,7 +11,7 @@ use auriga_contract::{
     CommandPayload, CommandResponse, CursorStreamFrame, DeltaMergeMode, PlanChecklistItem,
     PlanChecklistItemStatus, PlanChecklistPayload, ServerFrame, SessionCreateParams,
     SessionHistoryPageParams, SessionPromptParams, TimelineDelta, TimelineItemKind,
-    TurnPageDirectionWire,
+    TurnIdleWarningPayload, TurnPageDirectionWire, WatchState, WatchTopic,
 };
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
@@ -356,6 +356,7 @@ async fn acp_042_codex_native_plan_checklist_end_to_end_subagent_and_redaction()
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn acp_042_codex_unbound_turn_plan_updated_never_resets_watchdog() {
     let tmp = TempTestDir::new("acp042-codex-watchdog");
     let _log_guard = install_test_logger(&tmp);
@@ -378,6 +379,12 @@ async fn acp_042_codex_unbound_turn_plan_updated_never_resets_watchdog() {
     let (cfg, workspace) = build_host_config(&tmp, registry, Duration::from_millis(250));
     let host = HeadlessHost::start(cfg).expect("start host");
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    let mut watch_client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let _ = watch_client
+        .subscribe_watch("watch-wd-plan", WatchTopic::SessionsSummary)
+        .await
+        .expect("subscribe SessionsSummary");
 
     let Ok(CommandResponse::SessionCreate(created)) = client
         .send_command(CommandPayload::SessionCreate(SessionCreateParams {
@@ -408,11 +415,31 @@ async fn acp_042_codex_unbound_turn_plan_updated_never_resets_watchdog() {
         panic!("prompt failed");
     };
 
+    let mut warning: Option<TurnIdleWarningPayload> = None;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && warning.is_none() {
+        let Some(frame) = watch_client.next_frame(Duration::from_millis(100)).await else {
+            continue;
+        };
+        if let ServerFrame::WatchUpdate {
+            state: WatchState::SessionsSummary(summary),
+            ..
+        } = frame
+            && let Some(item) = summary.into_iter().find(|s| s.session_id == sid)
+        {
+            warning = item.idle_warning;
+        }
+    }
+    assert!(
+        warning.is_some(),
+        "未绑定外部 turn/plan/updated 不得重设看门狗，满阈值必须触发内存态 TurnIdleWarning"
+    );
+
     let mut saw_error = false;
     let mut saw_plan = false;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline && !saw_error {
-        let Some(frame) = client.next_frame(Duration::from_millis(100)).await else {
+    let check_dl = Instant::now() + Duration::from_millis(250);
+    while Instant::now() < check_dl {
+        let Some(frame) = client.next_frame(Duration::from_millis(50)).await else {
             continue;
         };
         if let ServerFrame::StreamDelta {
@@ -429,10 +456,7 @@ async fn acp_042_codex_unbound_turn_plan_updated_never_resets_watchdog() {
             }
         }
     }
-    assert!(
-        saw_error,
-        "未绑定外部 turn/plan/updated 不得重设看门狗，必须超时失败"
-    );
+    assert!(!saw_error, "静默软提示不得自动强杀或报超时错误");
     assert!(
         !saw_plan,
         "未绑定外部 turn/plan/updated 不得产生任何 PlanChecklist"

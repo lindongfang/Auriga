@@ -960,6 +960,7 @@ fn init_host_persistence(
     config.paths.prepare_storage_dirs()?;
     let meta = endpoint.as_display_path();
     let dir_lock = DirectoryLock::try_acquire(&config.paths.lock_file, Some(&meta))?;
+    crate::harness_adapter::blob_bridge::sweep_orphan_codex_attachments(&config.paths.data_dir);
 
     // 先加载或初始化平台 P-256 节点身份密钥：Linux 无可用密钥环且未显式允许降级时立即拒启，避免在空目录留库。
     let kv_policy = build_keyvault_policy(
@@ -1997,6 +1998,52 @@ mod tests {
         let lock_again = DirectoryLock::try_acquire(&paths2.lock_file, None)
             .expect("回滚清理后目录锁必须已释放");
         drop(lock_again);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn headless_host_start_sweeps_own_codex_attachments_orphans_without_touching_peer() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "auriga-runtime-sweep-{}-{nanos}",
+            std::process::id()
+        ));
+        let paths_a =
+            HostPaths::from_data_dir(root.join("data-a"), root.join("logs-a")).expect("paths_a");
+        let paths_b =
+            HostPaths::from_data_dir(root.join("data-b"), root.join("logs-b")).expect("paths_b");
+
+        let orphan_dir =
+            crate::harness_adapter::blob_bridge::codex_attachments_runtime_dir_for_data_dir(
+                &paths_a.data_dir,
+            )
+            .join("s-crashed-1");
+        std::fs::create_dir_all(&orphan_dir).expect("orphan_dir");
+        let orphan_file = orphan_dir.join("1-orphan.png");
+        std::fs::write(&orphan_file, b"orphan").expect("write orphan");
+        let mut perms = std::fs::metadata(&orphan_file).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&orphan_file, perms).expect("set ro");
+
+        let peer_dir =
+            crate::harness_adapter::blob_bridge::codex_attachments_runtime_dir_for_data_dir(
+                &paths_b.data_dir,
+            )
+            .join("s-peer-1");
+        std::fs::create_dir_all(&peer_dir).expect("peer_dir");
+        let peer_file = peer_dir.join("1-peer.png");
+        std::fs::write(&peer_file, b"peer").expect("write peer");
+
+        let mut cfg = HeadlessHostConfig::for_paths(paths_a);
+        cfg.bind_local_ipc = false;
+        cfg.keyvault_prefer_hardware = false;
+        let host = HeadlessHost::start(cfg).expect("start host_a");
+        assert!(!orphan_file.exists(), "持锁启动后必须清空当前实例孤儿附件");
+        assert!(!orphan_dir.exists(), "持锁启动后必须清空当前实例孤儿子目录");
+        assert!(peer_file.is_file(), "绝不能误删另一 --data-dir 实例的附件");
+        host.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -280,11 +280,12 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
     )
     .with_data_dir(&tmp.sub("data"));
 
-    // 1. Codex 冷态零子进程基线能力（含受控 3 档原生权限与 effort 支持）。
+    // 1. Codex 冷态零子进程诚实能力（无静态模型名单兜底，仅含受控 3 档原生权限与 effort 支持）。
     let cold_codex_caps: HarnessCapabilities = adapter.capabilities("codex").await;
     assert_eq!(cold_codex_caps.driver_track, DriverTrackWire::Native);
     assert!(cold_codex_caps.supports_effort);
-    assert!(!cold_codex_caps.models.is_empty());
+    assert!(cold_codex_caps.models.is_empty());
+    assert!(cold_codex_caps.default_model.is_none());
     assert_eq!(cold_codex_caps.permission_modes.len(), 3);
     assert_eq!(
         cold_codex_caps
@@ -391,7 +392,7 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
         .await
         .expect("shutdown reopened codex");
 
-    // 4. 独立 `HostHarnessAdapter` 验证 Codex `model/list` 返回 `-32601` 时安全降级到静态基线。
+    // 4. 独立 `HostHarnessAdapter` 验证 Codex `model/list` 返回 `-32601` 时诚实返回空模型列表。
     let mut fallback_reg = HarnessRegistryConfig::new();
     fallback_reg.register(
         "codex",
@@ -414,7 +415,8 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
         .expect("start fallback codex session");
     let fallback_caps = fallback_adapter.capabilities("codex").await;
     assert_eq!(fallback_caps.driver_track, DriverTrackWire::Native);
-    assert!(!fallback_caps.models.is_empty());
+    assert!(fallback_caps.models.is_empty());
+    assert!(fallback_caps.default_model.is_none());
     assert_eq!(fallback_caps.permission_modes.len(), 3);
     assert!(fallback_caps.supports_effort);
     opened_fallback
@@ -714,15 +716,31 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
     wait_turn_end(&mut client, &codex_sid).await;
 
     let codex_wire = std::fs::read_to_string(&codex_log).expect("read codex wire log");
+    let thread_start_obs: Vec<Value> = codex_wire
+        .lines()
+        .filter_map(|line| line.strip_prefix("OBSERVED_THREAD_START_CONFIG="))
+        .filter_map(|json_str| serde_json::from_str::<Value>(json_str).ok())
+        .collect();
+    assert_eq!(
+        thread_start_obs.len(),
+        1,
+        "expected 1 codex thread/start: {codex_wire}"
+    );
+    assert_eq!(thread_start_obs[0]["model"], "gpt-5.4-mini");
+    assert!(thread_start_obs[0]["approvalPolicy"].is_null());
+    assert_eq!(thread_start_obs[0]["sandbox"], "read-only");
+
     let turn_obs: Vec<Value> = codex_wire
         .lines()
         .filter_map(|line| line.strip_prefix("OBSERVED_TURN_CONFIG="))
         .filter_map(|json_str| serde_json::from_str::<Value>(json_str).ok())
         .collect();
     assert_eq!(turn_obs.len(), 3, "expected 3 codex turns: {codex_wire}");
-    assert_eq!(turn_obs[0]["model"], "gpt-5.4-mini");
+    // 回合 1：建连时已于 thread/start 一次定型，常规 turn/start 零覆写。
+    assert!(turn_obs[0]["model"].is_null());
     assert!(turn_obs[0]["approvalPolicy"].is_null());
-    assert_eq!(turn_obs[0]["sandboxPolicy"]["type"], "readOnly");
+    assert!(turn_obs[0]["sandboxPolicy"].is_null());
+    // 回合 2、3：运行期显式热切换后按覆写维稳定下发，不隐式触碰 approvalPolicy。
     assert_eq!(turn_obs[1]["model"], "codex-b03-preview");
     assert!(turn_obs[1]["approvalPolicy"].is_null());
     assert_eq!(turn_obs[1]["sandboxPolicy"]["type"], "dangerFullAccess");
@@ -1627,14 +1645,7 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
         codex_first.capabilities.default_model.as_deref(),
         Some(custom_model)
     );
-    assert_eq!(codex_first.capabilities.models[0], custom_model);
-    assert!(
-        codex_first
-            .capabilities
-            .models
-            .iter()
-            .any(|m| m == "gpt-5.4")
-    );
+    assert_eq!(codex_first.capabilities.models, vec![custom_model]);
     let log_len_after_first = std::fs::read_to_string(&fallback_log)
         .unwrap_or_default()
         .len();
