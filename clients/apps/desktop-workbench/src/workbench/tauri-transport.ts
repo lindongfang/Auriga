@@ -28,10 +28,10 @@ function normalizeAccessScope(raw: string): AccessScope {
 export function bootstrapStateToWelcome(state: DesktopBootstrapState): WelcomeFrame {
   return {
     nodeId: state.nodeId,
-    protocolVersion: state.protocolVersion,
-    productVersion: state.productVersion,
+    protocolVersion: state.localHost?.protocolVersion ?? state.protocolVersion,
+    productVersion: state.localHost?.productVersion ?? state.productVersion,
     grantedScope: normalizeAccessScope(state.grantedScope),
-    acceptedFeatures: [...state.acceptedFeatures],
+    acceptedFeatures: [...(state.localHost?.acceptedFeatures ?? state.acceptedFeatures)],
   };
 }
 

@@ -122,6 +122,7 @@ import {
   MAX_EPHEMERAL_BLOB_BYTES,
   createDesktopBridgePort,
   detectBrowserDefaultPlatform,
+  extractBootstrapVersionMeta,
   type CloseGuardSummary,
   type DesktopBootstrapState,
   type RemoteNodeSnapshot,
@@ -711,7 +712,11 @@ export function DesktopWorkbenchApp() {
             e.hostStatus?.identityFingerprint ?? "0".repeat(64),
           ),
         connected: e.connected,
-        serverVersion: e.hostStatus?.productVersion,
+        serverVersion:
+          e.hostStatus?.productVersion ??
+          (e.kind === "local" && e.connected
+            ? (store.state.localHostProductVersion ?? undefined)
+            : undefined),
         errorMessage: e.disconnectReason,
       })),
   );
@@ -1181,6 +1186,7 @@ export function DesktopWorkbenchApp() {
       desktopDeviceId: boot.desktopDeviceId,
       desktopKeyProtectionLevel: boot.desktopKeyProtectionLevel,
       desktopKeyError: boot.desktopKeyError,
+      ...extractBootstrapVersionMeta(boot),
     });
     if (boot.desktopKeyError) {
       store.setStatusBanner(`桌面设备密钥提示：${boot.desktopKeyError}`);
@@ -1325,6 +1331,12 @@ export function DesktopWorkbenchApp() {
       store.resetForReconnect();
 
       const boot = await bridge.reconnectHost();
+      store.setStartupMeta({
+        desktopDeviceId: boot.desktopDeviceId,
+        desktopKeyProtectionLevel: boot.desktopKeyProtectionLevel,
+        desktopKeyError: boot.desktopKeyError,
+        ...extractBootstrapVersionMeta(boot),
+      });
       if (!boot.connected) {
         throw new Error("重连后宿主仍处于未就绪状态");
       }

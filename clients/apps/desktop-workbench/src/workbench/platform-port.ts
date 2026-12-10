@@ -29,7 +29,10 @@ export interface LocalHostBootstrapSummary {
   readonly connected: boolean;
   readonly nodeId: string;
   readonly grantedScope: string;
-  readonly backing: string;
+  readonly protocolVersion: number;
+  readonly productVersion: string;
+  readonly acceptedFeatures: readonly string[];
+  readonly backing?: string | undefined;
 }
 
 export interface RemoteNodeSnapshot {
@@ -94,6 +97,10 @@ export interface DesktopBootstrapState {
   readonly nodeId: string;
   readonly grantedScope: AccessScope | string;
   readonly platform: DesktopPlatformTag;
+  /** 桌面壳二进制自身的编译期产品语义版本号（本机宿主断连或版本不同时仍恒定准确）。 */
+  readonly desktopProductVersion: string;
+  /** 桌面壳二进制自身的编译期共享通信协议主版本号（本机宿主断连时仍恒定准确）。 */
+  readonly desktopProtocolVersion: number;
   readonly protocolVersion: number;
   readonly productVersion: string;
   readonly acceptedFeatures: readonly string[];
@@ -103,6 +110,31 @@ export interface DesktopBootstrapState {
   readonly desktopKeyProtectionLevel?: string | null | undefined;
   readonly desktopKeyError?: string | null | undefined;
   readonly remoteNodes?: readonly RemoteNodeSnapshot[] | undefined;
+}
+
+/** 桌面壳自身版本与已连接本机宿主版本的分离视图（断连时本机宿主版本为空，桌面壳版本恒定保留）。 */
+export interface DesktopVersionMeta {
+  readonly desktopProductVersion: string;
+  readonly desktopProtocolVersion: number;
+  readonly localHostProductVersion: string | null;
+  readonly localHostProtocolVersion: number | null;
+}
+
+/** 从 `DesktopBootstrapState` 中分离提取桌面壳编译期版本与已连接本机宿主版本。 */
+export function extractBootstrapVersionMeta(
+  boot: DesktopBootstrapState,
+): DesktopVersionMeta {
+  const connectedLocalHost = boot.connected ? boot.localHost : undefined;
+  return {
+    desktopProductVersion: boot.desktopProductVersion,
+    desktopProtocolVersion: boot.desktopProtocolVersion,
+    localHostProductVersion: boot.connected
+      ? (connectedLocalHost?.productVersion ?? boot.productVersion)
+      : null,
+    localHostProtocolVersion: boot.connected
+      ? (connectedLocalHost?.protocolVersion ?? boot.protocolVersion)
+      : null,
+  };
 }
 
 export interface CloseGuardSummary {
@@ -283,6 +315,8 @@ export function createDesktopBridgePort(
           nodeId: "auriga-preview",
           grantedScope: "local_owner",
           platform: getPlatform(),
+          desktopProductVersion: "0.1.0-preview",
+          desktopProtocolVersion: PROTOCOL_VERSION,
           protocolVersion: PROTOCOL_VERSION,
           productVersion: "0.1.0-preview",
           acceptedFeatures: [],
@@ -362,6 +396,8 @@ export function createDesktopBridgePort(
           nodeId: "auriga-preview",
           grantedScope: "local_owner",
           platform: getPlatform(),
+          desktopProductVersion: "0.1.0-preview",
+          desktopProtocolVersion: PROTOCOL_VERSION,
           protocolVersion: PROTOCOL_VERSION,
           productVersion: "0.1.0-preview",
           acceptedFeatures: [],

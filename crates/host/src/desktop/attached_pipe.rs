@@ -12,7 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use auriga_contract::codec::encode_frame_bytes;
 use auriga_contract::{
     AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
-    HelloFrame, MAX_CONTROL_FRAME_BYTES, ServerFrame, SessionListParams,
+    HelloFrame, MAX_CONTROL_FRAME_BYTES, PRODUCT_VERSION, PROTOCOL_VERSION, ServerFrame,
+    SessionListParams,
 };
 use auriga_control_plane::ports::blob::StagedBlobInfo;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
@@ -113,6 +114,10 @@ pub struct DesktopBootstrapState {
     pub granted_scope: String,
     /// 当前桌面宿主平台标识（`tauri-windows` | `tauri-macos` | `tauri-linux`）。
     pub platform: &'static str,
+    /// 桌面壳二进制自身的编译期产品语义版本号（本机宿主断连或版本不同时仍恒定准确）。
+    pub desktop_product_version: &'static str,
+    /// 桌面壳二进制自身的编译期共享通信协议主版本号（本机宿主断连时仍恒定准确）。
+    pub desktop_protocol_version: u32,
     /// 宿主实际采用的共享通信协议主版本号。
     pub protocol_version: u32,
     /// 宿主产品语义版本号。
@@ -402,6 +407,8 @@ impl AttachedOwnerClient {
             node_id: self.node_id.clone(),
             granted_scope,
             platform: Self::current_platform_tag(),
+            desktop_product_version: PRODUCT_VERSION,
+            desktop_protocol_version: PROTOCOL_VERSION,
             protocol_version: self.protocol_version,
             product_version: self.product_version.clone(),
             accepted_features: self.accepted_features.clone(),

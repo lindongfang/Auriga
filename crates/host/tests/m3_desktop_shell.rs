@@ -1613,6 +1613,8 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
     let client = AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach client");
     let boot = client.bootstrap_state();
     assert!(boot.connected);
+    assert_eq!(boot.desktop_product_version, PRODUCT_VERSION);
+    assert_eq!(boot.desktop_protocol_version, PROTOCOL_VERSION);
     assert_eq!(boot.protocol_version, PROTOCOL_VERSION);
     assert!(!boot.product_version.is_empty());
     assert_eq!(boot.granted_scope, "local_owner");
@@ -2779,4 +2781,106 @@ async fn desk_009_real_pi_attached_pipe_e2e() {
     );
 
     run_desk_009_real_attached_pipe_e2e("pi", "AURIGA_PI_ACP_CMD", cmd.trim()).await;
+}
+
+#[test]
+fn desk_bootstrap_state_separates_desktop_and_local_host_versions() {
+    let tmp = TempTestDir::new("desk-bootstrap-versions");
+    let data_dir = tmp.sub("data");
+    let log_dir = tmp.sub("logs");
+    fs::create_dir_all(&data_dir).expect("create data_dir");
+    fs::create_dir_all(&log_dir).expect("create log_dir");
+    let paths = HostPaths::from_data_dir(&data_dir, &log_dir).expect("build paths");
+    let endpoint = LocalOwnerEndpoint::for_data_dir(&paths.data_dir).expect("build endpoint");
+    let mut listener =
+        LocalOwnerListener::bind(endpoint, ManagedProcessRegistry::new()).expect("bind listener");
+
+    let (close_tx, close_rx) = std::sync::mpsc::channel::<()>();
+    let legacy_daemon_version = "0.0.9-legacy-daemon";
+    let server_thread = std::thread::spawn(move || {
+        let (mut stream, _peer) = listener.accept().expect("accept attached desktop");
+        let hello: ClientFrame = read_frame(&mut stream).expect("read Hello");
+        assert!(matches!(hello, ClientFrame::Hello { .. }));
+
+        let welcome = ServerFrame::Welcome {
+            welcome: WelcomeFrame {
+                node_id: "node-legacy-host".to_owned(),
+                protocol_version: PROTOCOL_VERSION,
+                product_version: legacy_daemon_version.to_owned(),
+                granted_scope: AccessScope::LocalOwner,
+                accepted_features: vec!["cursor_stream".to_owned()],
+            },
+        };
+        let bytes = encode_frame_bytes(&welcome).expect("encode Welcome");
+        stream.write_all(&bytes).expect("write Welcome");
+        stream.flush().expect("flush Welcome");
+
+        // 等待主线程完成已连接态断言后再下发 Goodbye 并关闭连接。
+        let _ = close_rx.recv_timeout(Duration::from_secs(5));
+        let goodbye = ServerFrame::Goodbye {
+            reason: DisconnectReason::HostShutdown,
+        };
+        let goodbye_bytes = encode_frame_bytes(&goodbye).expect("encode Goodbye");
+        let _ = stream.write_all(&goodbye_bytes);
+        let _ = stream.flush();
+        std::thread::sleep(Duration::from_millis(50));
+    });
+
+    let cfg = AttachedClientConfig::for_paths(paths);
+    let client = AttachedOwnerClient::connect_or_spawn(&cfg, None).expect("connect mock daemon");
+
+    // 1. 已连接态：本机宿主返回不同版本时，桌面壳版本与本机宿主版本必须各自独立准确。
+    let boot = client.bootstrap_state();
+    assert!(boot.connected);
+    assert_eq!(boot.desktop_product_version, PRODUCT_VERSION);
+    assert_eq!(boot.desktop_protocol_version, PROTOCOL_VERSION);
+    assert_eq!(boot.product_version, legacy_daemon_version);
+    assert_eq!(boot.protocol_version, PROTOCOL_VERSION);
+    let local = boot
+        .local_host
+        .as_ref()
+        .expect("已连接态必须返回 local_host");
+    assert_eq!(local.product_version, legacy_daemon_version);
+    assert_eq!(local.protocol_version, PROTOCOL_VERSION);
+
+    let boot_json = serde_json::to_value(&boot).expect("serialize DesktopBootstrapState");
+    assert_eq!(boot_json["desktopProductVersion"], PRODUCT_VERSION);
+    assert_eq!(boot_json["desktopProtocolVersion"], PROTOCOL_VERSION);
+    assert_eq!(boot_json["productVersion"], legacy_daemon_version);
+    assert_eq!(boot_json["protocolVersion"], PROTOCOL_VERSION);
+    assert_eq!(
+        boot_json["localHost"]["productVersion"],
+        legacy_daemon_version
+    );
+    assert_eq!(boot_json["localHost"]["protocolVersion"], PROTOCOL_VERSION);
+
+    // 2. 本机宿主断连态：local_host 为 None，但 desktopProductVersion / desktopProtocolVersion 仍准确保留。
+    let _ = close_tx.send(());
+    let disc_deadline = Instant::now() + Duration::from_secs(3);
+    while !client.is_disconnected() {
+        assert!(
+            Instant::now() < disc_deadline,
+            "等待模拟本机宿主断开后客户端标记断连超时"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    let disc_boot = client.bootstrap_state();
+    assert!(!disc_boot.connected);
+    assert!(disc_boot.local_host.is_none());
+    assert_eq!(disc_boot.desktop_product_version, PRODUCT_VERSION);
+    assert_eq!(disc_boot.desktop_protocol_version, PROTOCOL_VERSION);
+
+    let disc_json =
+        serde_json::to_value(&disc_boot).expect("serialize disconnected DesktopBootstrapState");
+    assert_eq!(disc_json["connected"], false);
+    assert_eq!(disc_json["desktopProductVersion"], PRODUCT_VERSION);
+    assert_eq!(disc_json["desktopProtocolVersion"], PROTOCOL_VERSION);
+    assert!(
+        disc_json.get("localHost").is_none(),
+        "断连态序列化 JSON 不应包含 localHost: {disc_json}"
+    );
+
+    client.close_client();
+    server_thread.join().expect("join mock daemon thread");
 }
