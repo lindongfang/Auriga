@@ -567,7 +567,7 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
           </Show>
           <div class="aw-brand-group" data-tauri-drag-region="">
             <span class="aw-brand-badge">
-              <Icon name="auriga-brand" size={14} />
+              <Icon name="auriga-brand" size={26} />
             </span>
             <span class="aw-brand-name">Auriga</span>
           </div>
