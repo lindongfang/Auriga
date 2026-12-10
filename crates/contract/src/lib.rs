@@ -164,6 +164,51 @@ pub enum KeyProtectionLevel {
     Unknown,
 }
 
+/// 宿主当前生效的最大日志级别枚举（严格脱敏摘要，严禁携带原始 `RUST_LOG` 任意文本）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum HostLogLevel {
+    /// 关闭所有日志输出。
+    Off,
+    /// 仅错误级日志。
+    Error,
+    /// 警告及以上级别。
+    Warn,
+    /// 默认运行级别（常规信息及以上）。
+    #[default]
+    Info,
+    /// 调高至调试级。
+    Debug,
+    /// 调高至追踪级。
+    Trace,
+    /// 未知日志级别（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+impl HostLogLevel {
+    /// 返回该日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。
+    #[must_use]
+    pub const fn is_elevated(self) -> bool {
+        matches!(self, Self::Debug | Self::Trace)
+    }
+
+    /// 返回规范化小写字符串表示，用于脱敏 CLI 文本与日志展示。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// 远程网关 TLS 证书供应模式（安全兜底枚举：未知值一律收口至 `Unknown`）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -2664,6 +2709,12 @@ pub struct HostStatusSnapshot {
     /// 当前活跃远程 TLS 叶证书 SPKI SHA-256 指纹（仅远程网关开启时提供，向后兼容旧版样本）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_tls_spki_fingerprint: Option<String>,
+    /// 当前宿主生效的最大日志级别（严格枚举化，缺省为 `Info`，向后兼容旧版样本）。
+    #[serde(default)]
+    pub effective_log_level: HostLogLevel,
+    /// 当前宿主日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。
+    #[serde(default)]
+    pub log_level_elevated: bool,
 }
 
 /// 简单受理型指令统一确认载荷。
@@ -2778,6 +2829,7 @@ pub struct HarnessConfigListResult {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct HostDoctorSummary {
     /// 操作系统名称。
     pub os: String,
@@ -2804,6 +2856,12 @@ pub struct HostDoctorSummary {
     /// 内置 Harness（`codex`/`pi`/`agy`）的脱敏诊断与能力明细（向后兼容旧版样本）。
     #[serde(default)]
     pub harnesses: Vec<HarnessDoctorEntry>,
+    /// 当前宿主生效的最大日志级别（严格枚举化，缺省为 `Info`，向后兼容旧版样本）。
+    #[serde(default)]
+    pub effective_log_level: HostLogLevel,
+    /// 当前宿主日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。
+    #[serde(default)]
+    pub log_level_elevated: bool,
 }
 
 /// `session_create` 成功响应载荷。
@@ -4016,6 +4074,8 @@ mod tests {
             trust_tampered_count: 0,
             remote_listen_addr: None,
             remote_tls_spki_fingerprint: None,
+            effective_log_level: HostLogLevel::Info,
+            log_level_elevated: false,
         };
         let server_frames = vec![
             ServerFrame::Welcome {
@@ -4117,6 +4177,8 @@ mod tests {
             trust_tampered_count: 0,
             remote_listen_addr: None,
             remote_tls_spki_fingerprint: None,
+            effective_log_level: HostLogLevel::Info,
+            log_level_elevated: false,
         };
         let watch_frames = vec![
             ServerFrame::WatchUpdate {
@@ -4242,6 +4304,8 @@ mod tests {
                 trust_tampered_count: 0,
                 remote_listen_addr: None,
                 remote_tls_spki_fingerprint: None,
+                effective_log_level: HostLogLevel::Info,
+                log_level_elevated: false,
             }),
             CommandResponse::HostShutdown(EmptyCommandAck { accepted: true }),
             CommandResponse::HostDoctor(HostDoctorSummary {
@@ -4255,6 +4319,8 @@ mod tests {
                 identity_fingerprint: None,
                 trust_tampered_count: 0,
                 harnesses: Vec::new(),
+                effective_log_level: HostLogLevel::Info,
+                log_level_elevated: false,
             }),
             CommandResponse::SessionCreate(SessionCreatedResult {
                 session_id: "s1".to_owned(),
@@ -5777,6 +5843,8 @@ mod tests {
                 version_summary: Some("agy 2.0".to_owned()),
                 capabilities: HarnessCapabilities::default(),
             }],
+            effective_log_level: HostLogLevel::Info,
+            log_level_elevated: false,
         };
         let responses = vec![
             (
@@ -7466,6 +7534,92 @@ mod tests {
             Some(diag_history)
         );
     }
+
+    #[test]
+    fn host_log_level_roundtrip_legacy_compat_and_unknown_fallback() {
+        assert!(!HostLogLevel::Off.is_elevated());
+        assert!(!HostLogLevel::Error.is_elevated());
+        assert!(!HostLogLevel::Warn.is_elevated());
+        assert!(!HostLogLevel::Info.is_elevated());
+        assert!(HostLogLevel::Debug.is_elevated());
+        assert!(HostLogLevel::Trace.is_elevated());
+        assert!(!HostLogLevel::Unknown.is_elevated());
+
+        for (level, expected_str) in [
+            (HostLogLevel::Off, "off"),
+            (HostLogLevel::Error, "error"),
+            (HostLogLevel::Warn, "warn"),
+            (HostLogLevel::Info, "info"),
+            (HostLogLevel::Debug, "debug"),
+            (HostLogLevel::Trace, "trace"),
+        ] {
+            assert_eq!(level.as_str(), expected_str);
+            let status = HostStatusSnapshot {
+                node_id: "node-log".to_owned(),
+                protocol_version: PROTOCOL_VERSION,
+                product_version: PRODUCT_VERSION.to_owned(),
+                active_sessions: 1,
+                remote_gateway_enabled: false,
+                identity_fingerprint: None,
+                key_protection: KeyProtectionLevel::Unknown,
+                trust_tampered_count: 0,
+                remote_listen_addr: None,
+                remote_tls_spki_fingerprint: None,
+                effective_log_level: level,
+                log_level_elevated: level.is_elevated(),
+            };
+            let json_val = serde_json::to_value(&status).expect("序列化 HostStatusSnapshot");
+            assert_eq!(json_val["effectiveLogLevel"], expected_str);
+            assert_eq!(json_val["logLevelElevated"], level.is_elevated());
+            let decoded_status: HostStatusSnapshot =
+                serde_json::from_value(json_val).expect("反序列化 HostStatusSnapshot");
+            assert_eq!(decoded_status, status);
+
+            let doctor = HostDoctorSummary {
+                os: "linux".to_owned(),
+                arch: "x86_64".to_owned(),
+                data_dir_ok: true,
+                path_entries_count: 4,
+                keyring_available: true,
+                key_protection: KeyProtectionLevel::OsProtectedUserStore,
+                key_degraded: false,
+                identity_fingerprint: None,
+                trust_tampered_count: 0,
+                harnesses: Vec::new(),
+                effective_log_level: level,
+                log_level_elevated: level.is_elevated(),
+            };
+            let doc_val = serde_json::to_value(&doctor).expect("序列化 HostDoctorSummary");
+            assert_eq!(doc_val["effectiveLogLevel"], expected_str);
+            assert_eq!(doc_val["logLevelElevated"], level.is_elevated());
+            let decoded_doc: HostDoctorSummary =
+                serde_json::from_value(doc_val).expect("反序列化 HostDoctorSummary");
+            assert_eq!(decoded_doc, doctor);
+        }
+
+        // 省略新字段的旧版 JSON 样本默认解析为 Info / false。
+        let legacy_status: HostStatusSnapshot = serde_json::from_str(
+            r#"{"nodeId":"n1","protocolVersion":1,"productVersion":"0.1.0","activeSessions":0,"remoteGatewayEnabled":false}"#,
+        )
+        .expect("旧版 HostStatusSnapshot 兼容解析");
+        assert_eq!(legacy_status.effective_log_level, HostLogLevel::Info);
+        assert!(!legacy_status.log_level_elevated);
+
+        let legacy_doctor: HostDoctorSummary = serde_json::from_str(
+            r#"{"os":"windows","arch":"x86_64","dataDirOk":true,"pathEntriesCount":5,"keyringAvailable":true}"#,
+        )
+        .expect("旧版 HostDoctorSummary 兼容解析");
+        assert_eq!(legacy_doctor.effective_log_level, HostLogLevel::Info);
+        assert!(!legacy_doctor.log_level_elevated);
+
+        // 未知日志级别字符串前向兼容收口至 Unknown。
+        let future_status: HostStatusSnapshot = serde_json::from_str(
+            r#"{"nodeId":"n1","protocolVersion":1,"productVersion":"0.1.0","activeSessions":0,"remoteGatewayEnabled":false,"effectiveLogLevel":"future_verbose","logLevelElevated":false}"#,
+        )
+        .expect("未知日志级别应收口至 Unknown");
+        assert_eq!(future_status.effective_log_level, HostLogLevel::Unknown);
+        assert!(!future_status.log_level_elevated);
+    }
 }
 
 /// TypeScript 契约生成与漂移门禁。
@@ -7561,6 +7715,7 @@ mod ts_bindings {
         push_decl::<ClientKind>(cfg, out);
         push_decl::<RemotePeerRole>(cfg, out);
         push_decl::<KeyProtectionLevel>(cfg, out);
+        push_decl::<HostLogLevel>(cfg, out);
         push_decl::<RemoteTlsProvisioningModeWire>(cfg, out);
         push_decl::<PairingRequestStatusWire>(cfg, out);
         push_decl::<DeltaMergeMode>(cfg, out);
@@ -7835,6 +7990,11 @@ mod json_schema {
             "os_protected_user_store",
             "degraded_key_file"
         ]
+    );
+    impl_open_enum_json_schema!(
+        HostLogLevel,
+        "HostLogLevel",
+        ["off", "error", "warn", "info", "debug", "trace"]
     );
     impl_open_enum_json_schema!(
         RemoteTlsProvisioningModeWire,

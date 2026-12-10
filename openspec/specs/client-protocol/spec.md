@@ -91,7 +91,7 @@
 
 ### Requirement: 设备信任管理强类型指令、配对状态快照与脱敏断言契约
 
-共享通信协议 MUST 新增以 `action` 为判别字段的强类型宿主管控指令 `device_list`、`device_approve` 与 `device_revoke` 及对应结构化响应载荷，新增 `WatchTopic::PairedDevices` 及其对应状态快照，新增携带安全兜底分支 `Unknown` 的密钥保护级别枚举并向后兼容扩展宿主实时状态快照与脱敏环境诊断摘要（包含节点公钥指纹、密钥保护级别与账本篡改计数）；`DeviceAssertion` 调试输出 MUST 强制脱敏隐匿紧凑签名串；全部新增数据结构 MUST 同步导出至 TypeScript 契约并保持与既有 `v1` 线上 JSON 样本的无损兼容。
+共享通信协议 MUST 新增以 `action` 为判别字段的指令 `device_list`、`device_approve` 与 `device_revoke` 及对应响应载荷，新增 `WatchTopic::PairedDevices` 及其状态快照，新增携带 `Unknown` 兜底分支的 `KeyProtectionLevel` 与 `HostLogLevel` 枚举，并向后兼容扩展 `HostStatusSnapshot` 与 `HostDoctorSummary`（含公钥指纹、保护级别、篡改计数及脱敏默认字段 `effectiveLogLevel`、`logLevelElevated`，禁透传原始 `RUST_LOG`）；`DeviceAssertion` 调试输出 MUST 脱敏隐匿紧凑签名串；上述契约 MUST 同步导出至 TS 与 Schema 并兼容既有 `v1` 样本。
 
 #### Scenario: 设备管理指令、PairedDevices 快照往返序列化与旧版样本兼容
 

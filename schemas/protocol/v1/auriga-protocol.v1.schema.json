@@ -3632,6 +3632,11 @@
           "description": "宿主应用数据目录与独占锁检查是否就绪。",
           "type": "boolean"
         },
+        "effectiveLogLevel": {
+          "$ref": "#/$defs/HostLogLevel",
+          "default": "info",
+          "description": "当前宿主生效的最大日志级别（严格枚举化，缺省为 `Info`，向后兼容旧版样本）。"
+        },
         "harnesses": {
           "default": [],
           "description": "内置 Harness（`codex`/`pi`/`agy`）的脱敏诊断与能力明细（向后兼容旧版样本）。",
@@ -3659,6 +3664,11 @@
         },
         "keyringAvailable": {
           "description": "操作系统密钥环/安全硬件是否可用。",
+          "type": "boolean"
+        },
+        "logLevelElevated": {
+          "default": false,
+          "description": "当前宿主日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。",
           "type": "boolean"
         },
         "os": {
@@ -3751,6 +3761,24 @@
       ],
       "type": "object"
     },
+    "HostLogLevel": {
+      "anyOf": [
+        {
+          "enum": [
+            "off",
+            "error",
+            "warn",
+            "info",
+            "debug",
+            "trace"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "HostStatusSnapshot": {
       "description": "宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。",
       "properties": {
@@ -3759,6 +3787,11 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "effectiveLogLevel": {
+          "$ref": "#/$defs/HostLogLevel",
+          "default": "info",
+          "description": "当前宿主生效的最大日志级别（严格枚举化，缺省为 `Info`，向后兼容旧版样本）。"
         },
         "identityFingerprint": {
           "description": "节点身份 SPKI 公钥 SHA-256 指纹（可选，向后兼容旧版样本）。",
@@ -3771,6 +3804,11 @@
           "$ref": "#/$defs/KeyProtectionLevel",
           "default": "unknown",
           "description": "节点身份私钥保护级别（缺省为 `Unknown`）。"
+        },
+        "logLevelElevated": {
+          "default": false,
+          "description": "当前宿主日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。",
+          "type": "boolean"
         },
         "nodeId": {
           "description": "宿主权威节点标识。",

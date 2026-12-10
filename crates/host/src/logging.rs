@@ -9,9 +9,12 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use auriga_contract::HostLogLevel;
+use tracing::metadata::LevelFilter;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -491,16 +494,180 @@ impl WriterInner {
     }
 }
 
+/// 严格脱敏的宿主生效日志级别摘要（严禁保存或透传原始 `RUST_LOG` 字符串或模块目标名）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EffectiveLogLevelSummary {
+    /// 宿主当前生效的最大日志级别（严格闭合枚举）。
+    pub effective_log_level: HostLogLevel,
+    /// 当前生效日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace`）。
+    pub log_level_elevated: bool,
+}
+
+impl Default for EffectiveLogLevelSummary {
+    fn default() -> Self {
+        Self::from_level(HostLogLevel::Info)
+    }
+}
+
+impl EffectiveLogLevelSummary {
+    /// 根据闭合日志级别枚举构造脱敏摘要。
+    #[must_use]
+    pub const fn from_level(level: HostLogLevel) -> Self {
+        Self {
+            effective_log_level: level,
+            log_level_elevated: level.is_elevated(),
+        }
+    }
+}
+
+const LOG_LEVEL_UNSET: u8 = u8::MAX;
+static RECORDED_EFFECTIVE_LOG_LEVEL: AtomicU8 = AtomicU8::new(LOG_LEVEL_UNSET);
+
+const fn encode_host_log_level(level: HostLogLevel) -> u8 {
+    match level {
+        HostLogLevel::Off => 0,
+        HostLogLevel::Error => 1,
+        HostLogLevel::Warn => 2,
+        HostLogLevel::Info => 3,
+        HostLogLevel::Debug => 4,
+        HostLogLevel::Trace => 5,
+        HostLogLevel::Unknown => 6,
+    }
+}
+
+const fn decode_host_log_level(raw: u8) -> Option<HostLogLevel> {
+    match raw {
+        0 => Some(HostLogLevel::Off),
+        1 => Some(HostLogLevel::Error),
+        2 => Some(HostLogLevel::Warn),
+        3 => Some(HostLogLevel::Info),
+        4 => Some(HostLogLevel::Debug),
+        5 => Some(HostLogLevel::Trace),
+        6 => Some(HostLogLevel::Unknown),
+        _ => None,
+    }
+}
+
+const fn level_filter_to_host_log_level(filter: LevelFilter) -> HostLogLevel {
+    match filter {
+        LevelFilter::OFF => HostLogLevel::Off,
+        LevelFilter::ERROR => HostLogLevel::Error,
+        LevelFilter::WARN => HostLogLevel::Warn,
+        LevelFilter::INFO => HostLogLevel::Info,
+        LevelFilter::DEBUG => HostLogLevel::Debug,
+        LevelFilter::TRACE => HostLogLevel::Trace,
+    }
+}
+
+const fn host_log_level_verbosity(level: HostLogLevel) -> u8 {
+    match level {
+        HostLogLevel::Off | HostLogLevel::Unknown => 0,
+        HostLogLevel::Error => 1,
+        HostLogLevel::Warn => 2,
+        HostLogLevel::Info => 3,
+        HostLogLevel::Debug => 4,
+        HostLogLevel::Trace => 5,
+    }
+}
+
+const fn more_verbose_level(a: HostLogLevel, b: HostLogLevel) -> HostLogLevel {
+    if host_log_level_verbosity(b) > host_log_level_verbosity(a) {
+        b
+    } else {
+        a
+    }
+}
+
+/// 从已解析的 `Targets` 过滤规则中提取严格闭合枚举化的最大生效日志级别摘要。
+///
+/// `tracing_subscriber::filter::Targets` 在解析阶段已对相同 `(target, field_names)`
+/// 执行后覆前替换；直接聚合全部生效条目中的最大详细度即可同时覆盖普通模块规则与字段过滤规则，
+/// 且绝不保留或输出任何 target 名称。
+#[must_use]
+pub fn summarize_targets_log_level(targets: &Targets) -> EffectiveLogLevelSummary {
+    let mut max_level = targets
+        .default_level()
+        .map_or(HostLogLevel::Off, level_filter_to_host_log_level);
+
+    for (_target, level) in targets {
+        max_level = more_verbose_level(max_level, level_filter_to_host_log_level(level));
+    }
+
+    EffectiveLogLevelSummary::from_level(max_level)
+}
+
+/// 解析可选的日志过滤表达式，返回生效 `Targets` 与严格脱敏的日志级别摘要。
+///
+/// 当输入为空或解析失败时，安全回退至默认 `info` 级别。
+#[must_use]
+pub fn parse_targets_with_summary(raw_filter: Option<&str>) -> (Targets, EffectiveLogLevelSummary) {
+    let Some(spec) = raw_filter.map(str::trim).filter(|s| !s.is_empty()) else {
+        let targets = Targets::new().with_default(tracing::Level::INFO);
+        return (
+            targets,
+            EffectiveLogLevelSummary::from_level(HostLogLevel::Info),
+        );
+    };
+
+    if let Ok(targets) = spec.parse::<Targets>() {
+        let summary = summarize_targets_log_level(&targets);
+        (targets, summary)
+    } else {
+        let targets = Targets::new().with_default(tracing::Level::INFO);
+        (
+            targets,
+            EffectiveLogLevelSummary::from_level(HostLogLevel::Info),
+        )
+    }
+}
+
+/// 按宿主启动约定（显式覆写优先，其次读取 `RUST_LOG`）解析 `Targets` 与脱敏日志级别摘要。
+#[must_use]
+pub fn resolve_log_filter_and_summary(
+    filter_override: Option<&str>,
+) -> (Targets, EffectiveLogLevelSummary) {
+    if let Some(spec) = filter_override {
+        parse_targets_with_summary(Some(spec))
+    } else {
+        let env_raw = std::env::var("RUST_LOG").ok();
+        parse_targets_with_summary(env_raw.as_deref())
+    }
+}
+
+/// 读取当前进程已记录的宿主生效日志级别摘要（未初始化日志器时返回默认 `info` / `false`）。
+#[must_use]
+pub fn recorded_effective_log_level_summary() -> EffectiveLogLevelSummary {
+    let raw = RECORDED_EFFECTIVE_LOG_LEVEL.load(Ordering::Acquire);
+    decode_host_log_level(raw)
+        .map(EffectiveLogLevelSummary::from_level)
+        .unwrap_or_default()
+}
+
+fn record_effective_log_level(level: HostLogLevel) {
+    RECORDED_EFFECTIVE_LOG_LEVEL.store(encode_host_log_level(level), Ordering::Release);
+}
+
 /// 纯标准库按大小与保留天数轮转的结构化日志写入器（脱敏 + 可选镜像 `stderr`）。
 #[derive(Clone)]
 pub struct RotatingLogWriter {
     inner: Arc<Mutex<WriterInner>>,
+    log_level_summary: EffectiveLogLevelSummary,
 }
 
 impl RotatingLogWriter {
     /// 构建指定配置与 `stderr` 镜像选项的轮转写入器。
     #[must_use]
     pub fn new(config: RotatingLogConfig, mirror_stderr: bool) -> Self {
+        Self::with_log_level_summary(config, mirror_stderr, EffectiveLogLevelSummary::default())
+    }
+
+    /// 构建携带已解析脱敏日志级别摘要的轮转写入器。
+    #[must_use]
+    pub fn with_log_level_summary(
+        config: RotatingLogConfig,
+        mirror_stderr: bool,
+        log_level_summary: EffectiveLogLevelSummary,
+    ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(WriterInner {
                 config,
@@ -510,7 +677,14 @@ impl RotatingLogWriter {
                 rotation_seq: 0,
                 closed: false,
             })),
+            log_level_summary,
         }
+    }
+
+    /// 返回初始化时解析得到的严格脱敏日志级别摘要。
+    #[must_use]
+    pub const fn log_level_summary(&self) -> EffectiveLogLevelSummary {
+        self.log_level_summary
     }
 
     /// 显式执行一次过期历史归档清理。
@@ -577,24 +751,29 @@ pub fn init_host_logging(
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
 
-    let writer = RotatingLogWriter::new(config, mirror_stderr);
-    let raw_filter = filter_override
-        .map(str::to_owned)
-        .or_else(|| std::env::var("RUST_LOG").ok())
-        .unwrap_or_else(|| "info".to_owned());
-    let targets = raw_filter
-        .parse::<Targets>()
-        .unwrap_or_else(|_| Targets::new().with_default(tracing::Level::INFO));
+    let (targets, summary) = resolve_log_filter_and_summary(filter_override);
+    let mut writer = RotatingLogWriter::with_log_level_summary(config, mirror_stderr, summary);
 
     let fmt_layer = tracing_subscriber::fmt::layer()
         .with_writer(writer.clone())
         .with_ansi(false)
         .with_target(true);
 
-    let _ = tracing_subscriber::registry()
+    let init_res = tracing_subscriber::registry()
         .with(targets)
         .with(fmt_layer)
         .try_init();
+    if init_res.is_ok() {
+        record_effective_log_level(summary.effective_log_level);
+    } else {
+        let _ = RECORDED_EFFECTIVE_LOG_LEVEL.compare_exchange(
+            LOG_LEVEL_UNSET,
+            encode_host_log_level(summary.effective_log_level),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        writer.log_level_summary = recorded_effective_log_level_summary();
+    }
     writer
 }
 
@@ -750,5 +929,71 @@ mod tests {
             "https://[REDACTED_USERINFO]@auth.example.com/oauth/authorize?[REDACTED_QUERY]"
         ));
         assert!(redacted.contains("path=D:/Auriga/repo/src/main.rs"));
+    }
+
+    #[test]
+    fn parse_targets_with_summary_extracts_strict_level_and_never_leaks_raw_filter() {
+        for (raw, expected_level, expected_elevated) in [
+            (None, HostLogLevel::Info, false),
+            (Some(""), HostLogLevel::Info, false),
+            (Some("   "), HostLogLevel::Info, false),
+            (Some("info"), HostLogLevel::Info, false),
+            (Some("off"), HostLogLevel::Off, false),
+            (Some("error"), HostLogLevel::Error, false),
+            (Some("warn"), HostLogLevel::Warn, false),
+            (Some("debug"), HostLogLevel::Debug, true),
+            (Some("trace"), HostLogLevel::Trace, true),
+            (Some("info,auriga_host=debug"), HostLogLevel::Debug, true),
+            (
+                Some("auriga_control_plane=trace"),
+                HostLogLevel::Trace,
+                true,
+            ),
+            (
+                Some("warn,hyper=off,auriga_host=info"),
+                HostLogLevel::Info,
+                false,
+            ),
+            (Some("debug,auriga_host=off"), HostLogLevel::Debug, true),
+            (
+                Some("auriga_host=trace,auriga_host=info"),
+                HostLogLevel::Info,
+                false,
+            ),
+            (
+                Some("auriga_host[{req}]=trace,auriga_host=info"),
+                HostLogLevel::Trace,
+                true,
+            ),
+        ] {
+            let (_targets, summary) = parse_targets_with_summary(raw);
+            assert_eq!(
+                summary.effective_log_level, expected_level,
+                "raw={raw:?} 期望级别 {expected_level:?}"
+            );
+            assert_eq!(
+                summary.log_level_elevated, expected_elevated,
+                "raw={raw:?} 期望 elevated={expected_elevated}"
+            );
+        }
+
+        // 含高敏感哨兵的非法或目标级规则：摘要严格枚举化且调试输出零包含原文。
+        for sensitive_raw in [
+            "sk-secret-999999=debug",
+            "auriga_host=trace,secret_sentinel_xyz=info",
+            "invalid===sk-secret-888888",
+        ] {
+            let (_targets, summary) = parse_targets_with_summary(Some(sensitive_raw));
+            let dbg = format!("{summary:?}");
+            assert!(
+                !dbg.contains("sk-secret-999999"),
+                "不得泄漏敏感字符串: {dbg}"
+            );
+            assert!(
+                !dbg.contains("secret_sentinel_xyz"),
+                "不得泄漏目标名: {dbg}"
+            );
+            assert!(!dbg.contains("sk-secret-888888"), "不得泄漏非法串: {dbg}");
+        }
     }
 }

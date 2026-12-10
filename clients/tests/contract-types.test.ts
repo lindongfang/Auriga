@@ -49,6 +49,7 @@ import {
   type HostBackupCreatedResult,
   type HostCreateDirectoryResult,
   type HostDoctorSummary,
+  type HostLogLevel,
   type HostStatusSnapshot,
   type KeyProtectionLevel,
   type NativeHarnessStorageRef,
@@ -394,6 +395,14 @@ export async function verifyStrongCommandAndWatchTypes(
   const warningKind: StorageSoftWarningKind = firstWarning?.kind ?? "unknown";
   const watermarkSeq: number = histPageFull.persistedWatermarkSeq;
   const isFirstSessArchived: boolean | undefined = sessList.sessions[0]?.archived;
+  const snapLogLevel: HostLogLevel = hostStatus.effectiveLogLevel;
+  const snapLogElevated: boolean = hostStatus.logLevelElevated;
+  const docLogLevel: HostLogLevel = doctorSummary.effectiveLogLevel;
+  const docLogElevated: boolean = doctorSummary.logLevelElevated;
+  void snapLogLevel;
+  void snapLogElevated;
+  void docLogLevel;
+  void docLogElevated;
   void hostStatus;
   void histCompactedAt;
   void histRawBytes;
@@ -479,6 +488,11 @@ export async function verifyStrongCommandAndWatchTypes(
   // @ts-expect-error host_status 响应为 HostStatusSnapshot，不能赋值给 SessionCreatedResult
   const wrongRes: SessionCreatedResult = await port.sendCommand("req-bad-res", "host_status", {});
   void wrongRes;
+
+  // 负向断言 2b：HostLogLevel 仅接受闭合枚举字符串。
+  // @ts-expect-error 严禁将任意原始 RUST_LOG 字符串赋值给 HostLogLevel
+  const badLogLevel: HostLogLevel = "auriga_host=debug,sk-secret";
+  void badLogLevel;
 
   // 负向断言 3：subscribeWatch 严禁传入未知降级值 "unknown"。
   // @ts-expect-error KnownWatchTopic 已排除 "unknown"

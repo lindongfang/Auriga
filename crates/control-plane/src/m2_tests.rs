@@ -5435,11 +5435,20 @@ mod m2_3_tests {
             ));
         }
 
+        let own_bak_path = std::env::temp_dir()
+            .join("own-bak.bak")
+            .to_string_lossy()
+            .into_owned();
+        let adm_bak_path = std::env::temp_dir()
+            .join("adm-bak.bak")
+            .to_string_lossy()
+            .into_owned();
+
         owner
             .send(ClientFrame::Command {
                 request_id: "own-bak".to_owned(),
                 command: CommandPayload::HostBackupCreate(HostBackupCreateParams {
-                    output_path: "own-bak.bak".to_owned(),
+                    output_path: own_bak_path,
                 }),
             })
             .await;
@@ -5453,7 +5462,7 @@ mod m2_3_tests {
             .send(ClientFrame::Command {
                 request_id: "adm-bak".to_owned(),
                 command: CommandPayload::HostBackupCreate(HostBackupCreateParams {
-                    output_path: "adm-bak.bak".to_owned(),
+                    output_path: adm_bak_path,
                 }),
             })
             .await;
@@ -5668,6 +5677,104 @@ mod m2_3_tests {
                 response: CommandResponse::SessionDeleteHard(_),
             }
         ));
+
+        env.shutdown.cancel();
+        env.app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn host_backup_create_rejects_relative_tilde_and_control_chars_and_accepts_physical_absolute_path()
+     {
+        let env = build_m23_env(SessionResourcePolicy::standard(), None);
+        let grant = env
+            .app
+            .trust()
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| panic!("admit_local failed: {e:?}"));
+        let admin = grant
+            .admin_token()
+            .unwrap_or_else(|| panic!("missing admin token"));
+
+        let base_dir = std::env::temp_dir().join("auriga-cp-backup-guard");
+        let base_str = base_dir.to_string_lossy().into_owned();
+        let abs_valid = base_dir.join("valid-node.auribak");
+        let abs_valid_str = abs_valid.to_string_lossy().into_owned();
+
+        let invalid_inputs = [
+            String::new(),
+            "   ".to_owned(),
+            "./a.auribak".to_owned(),
+            "../a.auribak".to_owned(),
+            "out.bak".to_owned(),
+            "backups/out.auribak".to_owned(),
+            "C:foo.auribak".to_owned(),
+            "~".to_owned(),
+            "~/a.auribak".to_owned(),
+            "~\\a.auribak".to_owned(),
+            "  ~/a.auribak  ".to_owned(),
+            "~root/a.auribak".to_owned(),
+            format!("{base_str}/"),
+            format!("{base_str}\\"),
+            format!("{abs_valid_str}\0.bak"),
+            format!("{abs_valid_str}\r.bak"),
+            format!("{abs_valid_str}\n.bak"),
+            format!("{abs_valid_str}\t.bak"),
+            format!("{abs_valid_str}\n"),
+        ];
+
+        for candidate in &invalid_inputs {
+            let err = env
+                .app
+                .host_backup_create(
+                    admin,
+                    HostBackupCreateParams {
+                        output_path: candidate.clone(),
+                    },
+                )
+                .await
+                .expect_err("非法备份路径必须被拒绝");
+            assert_eq!(
+                err,
+                ContractErrorCategory::InvalidRequest,
+                "candidate={candidate:?}"
+            );
+        }
+
+        // 同时验证经协议通道 `serve_connection` 调用亦严格返回 InvalidRequest 且零穿透至端口。
+        let (owner_tx, mut owner_rx) = open_owner(&env).await;
+        let _ = owner_tx
+            .send(ClientFrame::Command {
+                request_id: "bad-tilde-rpc".to_owned(),
+                command: CommandPayload::HostBackupCreate(HostBackupCreateParams {
+                    output_path: "~/via-rpc.auribak".to_owned(),
+                }),
+            })
+            .await;
+        assert!(matches!(
+            recv_cmd_outcome(&mut owner_rx, "bad-tilde-rpc").await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+        assert_eq!(env.backup_port.calls.load(Ordering::SeqCst), 0);
+
+        let padded_valid = format!("  {abs_valid_str}  ");
+        let ok_res = env
+            .app
+            .host_backup_create(
+                admin,
+                HostBackupCreateParams {
+                    output_path: padded_valid,
+                },
+            )
+            .await
+            .expect("合法物理绝对路径必须放行");
+        assert_eq!(ok_res.output_path, abs_valid_str);
+        assert_eq!(env.backup_port.calls.load(Ordering::SeqCst), 1);
 
         env.shutdown.cancel();
         env.app.shutdown_sessions().await;
