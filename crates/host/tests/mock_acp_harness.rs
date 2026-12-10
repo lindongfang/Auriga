@@ -1434,6 +1434,16 @@ fn v2_initial_response(
         "b05-plan-checklist-r1" | "b05-plan-checklist-r2" => Some(
             v2_run_b05_plan_checklist_scenario(stdout, sid, message_id, scenario),
         ),
+        "d8-mid-turn-resume-gate" => {
+            v2_user(stdout, sid, message_id, false);
+            v2_state(stdout, sid, "running", None);
+            v2_text(stdout, sid, "d8-first-chunk|");
+            wait_v2_gate("emit-second-chunk");
+            v2_text(stdout, sid, "d8-second-chunk");
+            wait_v2_gate("finish-turn");
+            v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
+            Some(true)
+        }
         _ => None,
     }
 }

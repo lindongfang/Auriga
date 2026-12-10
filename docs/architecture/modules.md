@@ -11,7 +11,7 @@ flowchart BT
   Contract["crates/contract (auriga-contract)<br/>零工作区依赖 | 纯协议契约真源"]
   Platform["crates/platform (auriga-platform)<br/>零工作区依赖 | 三平台系统原语与 unsafe 收口"]
 
-  Driver["crates/harness-driver (auriga-harness-driver)<br/>下行 ACP v1/v2 客户端引擎"]
+  Driver["crates/harness-driver (auriga-harness-driver)<br/>多协议下行驱动引擎（标准 ACP v1/v2 + 原生方言）"]
   Transcript["crates/transcript (auriga-transcript)<br/>transcript.db 展示快照与 Blob 存储"]
   ControlPlane["crates/control-plane (auriga-control-plane)<br/>核心控制面与共享通信中枢"]
   RemoteGW["crates/remote-gateway (auriga-remote-gateway)<br/>免配证书纯协议远程网关"]
@@ -51,7 +51,7 @@ flowchart BT
 ### 2.3 `auriga-harness-driver`（[crates/harness-driver](../../crates/harness-driver/Cargo.toml)）
 - **核心职责**：按 L1 + L2 分层组织的多协议下行驱动运行时（见 [ADR-0023](decisions.md)）：
   1. **L1 传输底座（`src/transport/{spawner,framing,router}`）**：调用 `auriga-platform` 常驻监督线程无 Shell 拉起受管子进程组（清除本机通道线索，注入生效环境快照），提供严格 `\n` 切分且 `4 MiB` 分配前硬上限的 JSONL 分帧器、`WireEnvelopeCodec`（含 `ALLOW_BLANK_LINES` 方言策略开关）、泛化 `RpcCorrelationId::{U64, Str}` 与 `RpcTimeout`、同锁在途反向审批计数 `watch` 以及读线程同步原子钩子 `OnResponseSync`；
-  2. **L2 协议方言引擎（`src/engines/acp/`、`src/engines/codex_app_server/`）**：横向平铺各协议方言客户端引擎（标准 ACP v1/v2 与原生 `codex app-server` v2），实现版本/双阶段握手、会话生命周期、多 `threadId` 路由器、防御性未知字段/变体兼容及协议中立 `DriverError`（附风控/鉴权提示 `DriverErrorHint` 与 `AcpDriverError` 兼容别名）。
+  2. **L2 协议方言引擎（`src/engines/acp/`、`src/engines/codex_app_server/`）**：横向平铺各协议方言客户端引擎（标准 ACP v1/v2 与原生 `codex app-server` v2），遵守 [Harness 管控原则](harness.md)（[ADR-0028](decisions.md)），实现版本/双阶段握手、会话生命周期、多 `threadId` 路由器、审批原生决策 JSON 原文盲透传、零私加非入口参数、防御性未知字段/变体兼容及协议中立 `DriverError`（附风控/鉴权提示 `DriverErrorHint` 与 `AcpDriverError` 兼容别名）。
 - **边界红线**：仅依赖 `auriga-platform`，不耦合上行客户端 `auriga-contract`；完整保留协议定义的结构化内容、未知扩展字段与原始大数词法，未知或不支持能力明确报错，绝不静默丢弃或降级拼接为纯文本。
 
 ### 2.4 `auriga-transcript`（[crates/transcript](../../crates/transcript/Cargo.toml)）
@@ -65,7 +65,7 @@ flowchart BT
   2. **应用服务层（`src/app/`）**：协调准入校验、持久事务提交与领域状态流转，对外暴露类型安全的用例编排入口。
   3. **领域核心层（`src/domain/`，三大子域）**：
      - **`domain::trust`（信任、能力令牌与连接授权）**：维护唯一准入闸门 `TrustGate`，按对端证据或配对信任账本核验身份并推进认证代际；通过 `pub(in crate::domain::trust)` 编译器可见性边界**唯一签发**不可复制、不可伪造的五类能力令牌（`ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`、`LocalAdminToken`、`NotifierWatchToken`）与闭合连接授权凭证 `ConnectionGrant`（由 `compile_fail` 文档测试与单向目录门禁双重守护，同 Crate 的 `ingress` 等模块亦无法自行拼装授权）。
-     - **`domain::session_hub`（会话树串行中枢）**：监督所有活跃会话树；每棵根主会话及其派生的整棵子 Agent 树共驻唯一顺序无重入的 `SessionActor`，独占不可克隆的 `SessionEventSequencer` 与宿主级不透明代际分配器，内存同步路由子会话审批、串行处理多端免顶号输入入队与审批先到唯一裁决，维护有界内存回放环及默认 `600s` 无活动进程静默卸载。
+     - **`domain::session_hub`（会话树串行中枢）**：监督所有活跃会话树；每棵根主会话及其派生的整棵子 Agent 树共驻唯一顺序无重入的 `SessionActor`，独占不可克隆的 `SessionEventSequencer` 与宿主级不透明代际分配器，内存同步路由子会话审批、串行处理多端免顶号输入入队与审批先到唯一裁决，维护有界内存回放环、纯内存态长静默软提示（`idleWarning` 不落 `transcript.db`）以及按驱动原生形态分流的温和空闲卸载（`SessionProcess` 默认 `1800s`，`SharedServer` 默认 `7200s` 且保持最近活跃 `LRU(8)` 常驻保热）；协同子域 `domain::session_config`（开放模型基础安全语法校验、能力驱动权限模式校验与 Observed/Override 物理隔离）、`domain::elicitation`（多子题结构化提问单次裁决屏障）与 `domain::attention` / `hpke_digest`（未决待介入聚合与 HPKE 密文摘要）。
      - **`domain::ops`（运维治理）**：执行按 `(clientId, requestId)` 隔离的两级有界命令幂等（持久副作用同事务落 `control.db`，瞬态协调落内存有界 LRU）、不含敏感正文的最小安全审计，以及 `control.db` 一致性备份与跨机身份重置恢复规则（见 [ADR-0016](decisions.md)）。
   4. **基础设施窄端口层（`src/ports/`）**：定义纯抽象特征——`ports::control_store::ControlStore`（`control.db` 单写线程类型化事务端口）、`ports::snapshot::SnapshotRecoverySource`（启动/唤醒时读取快照水位与脏标记端口）与 `ports::harness::HarnessPort`（下行 Harness 会话驱动端口）；领域与编排代码零直接 SQL 与零进程 I/O，支持纯内存确定性并发测试。
 
@@ -75,7 +75,7 @@ flowchart BT
 
 ### 2.7 `auriga-host`（[crates/host](../../crates/host/Cargo.toml)）
 - **核心职责**：唯一汇聚全部后端 Crate 的顶层宿主二进制与适配装配包，承担四项职责：
-  1. **依赖注入与生命周期根监督**：初始化 `tokio` 结构化任务树、`tracing` 脱敏轮转日志与 `host.lock` 选主锁，实现并组装 `ControlStore`（驱动 `control.db` 专用写线程与版本迁移）、`SnapshotRecoverySource`（桥接 `auriga-transcript`）、`HarnessPort`（经 `src/harness_adapter/` 声明式 `HarnessDescriptor`、`NativeLifecycle` 双生命周期模型、`HarnessDriverBackend` SPI、`HarnessCapabilities` 零子进程能力声明、`DriverTrack` 静态定轨与跨轨隔离、`TurnIdleWatchdog`、`BlobAttachmentBridge` 及路径归一化 `SingleflightGroup` 调度 `AcpBackend` 与原生 `CodexAppServerBackend` 桥接 `auriga-harness-driver` 与 `auriga-transcript` 附件强校验，不设并发上限门控与跨会话熔断，见 [ADR-0023](decisions.md)、[ADR-0026](decisions.md)）与 `RemoteBackend`（桥接 `auriga-control-plane` 与 `auriga-remote-gateway`），按确定性五步顺序停机（Step 3 同步排空会话与多驱动后端）。后续扩展新下行驱动统一遵循**`HarnessDescriptor` 标准接入范式**：① 若为原生方言在 `auriga-harness-driver` 实现纯下行协议运行时；② 在 `auriga-host::harness_adapter::drivers` 实现 `HarnessDriverBackend` 并在 `descriptor.rs` 静态注册 `HarnessDescriptor`、`DriverTrack`、`NativeLifecycle` 与 `HarnessCapabilities`；③ 将后端实例装配至 `HostHarnessAdapter` 静态路由表，复用控制面统一的 `SessionActor` 定序、`FileDiff` `df-` 防膨胀旁路与能力探测，不扩散驱动私有模型到 `auriga-contract` 或远程节点；
+  1. **依赖注入与生命周期根监督**：初始化 `tokio` 结构化任务树、`tracing` 脱敏轮转日志与 `host.lock` 选主锁，实现并组装 `ControlStore`（驱动 `control.db` 专用写线程与版本迁移）、`SnapshotRecoverySource`（桥接 `auriga-transcript`）、`HarnessPort`（经 `src/harness_adapter/` 以「内置通用标准 ACP 默认引擎 `AcpBackend` + `DriverPluginRegistry` 逻辑插件注册中心（含 `CodexDriverPlugin` / `CodexAppServerBackend`）」核心结构组织，`DriverTrack::{StandardAcp, Native}` 静态绝对二分选路与跨轨隔离、`HarnessDescriptor`、`NativeLifecycle::{SessionProcess, SharedServer}`、`TurnIdleWatchdog`（默认 `600s` 内存态静默软提示不强杀健康进程）、`blob_bridge`（附件强校验 + `<data_dir>/runtime/codex-attachments/` 延迟 `30s` 清理与启动持锁扫孤儿）、`harness_guardrails`（`HarnessRuntimeStore` 声明式按需集成 + `customArgs` 防注入、`SingleflightGroup` 与白名单换代）及 `login_env.rs`（`LoginEnvProvider` 3s 异步预热与 `harness_reload_env` 手动重载）桥接 `auriga-harness-driver` 与 `auriga-transcript`，零并发上限门控与跨会话熔断，见 [ADR-0023](decisions.md)、[ADR-0026](decisions.md) 与 [ADR-0028](decisions.md)）与 `RemoteBackend`（桥接 `auriga-control-plane` 与 `auriga-remote-gateway`），按确定性五步顺序停机（Step 3 同步排空会话与多驱动后端）。后续扩展新下行驱动统一遵循**「通用 ACP 默认引擎 + `DriverPluginRegistry` 插件扩展」范式**：标准 ACP 工具直接经声明式配置（`declarative_acp` + `customArgs`）零代码接入；仅非 ACP 原生方言需按三步扩展：① 在 `auriga-harness-driver` 实现纯下行协议运行时；② 在 `auriga-host::harness_adapter::drivers` 实现 `HarnessDriverBackend`、`HarnessDescriptor` 与 `HarnessDriverPlugin`；③ 将插件实例注册至 `DriverPluginRegistry`，复用控制面统一的 `SessionActor` 定序、`FileDiff` `df-` 防膨胀旁路与审批原文盲透传，不扩散驱动私有模型到 `auriga-contract` 或远程节点；
   2. **`auri` 管理与应急 CLI**：提供无头守护进程启停状态（`daemon`）、配对指纹审批与撤销（`device`）、远程网关热开关（`remote`）、一致性备份恢复（`backup`）与环境诊断（`doctor`），物理不含会话读写与权限审批入口；
   3. **Tauri v2 桌面壳适配**：管理桌面窗口、本机守护进程拉起与 `AttachedOwnerPipe` 附着接入（及备选进程内通道），提供强制校验主窗口 `Origin` 与安全响应头的 `auriga-blob` 自定义协议流处理器；
   4. **桌面多节点远程客户端传输**：在 Rust 侧代表桌面工作台向其他远程 Auriga 节点发起 WSS（TLS SPKI 固定 + 设备签名 + 断线重连）与 `/blobs` 代理连接，按 `nodeId` 多路复用转交前端界面，实现远程会话零本地落库。

@@ -1,4 +1,4 @@
-//! ACP interop through the real host session pump and a managed stdio peer.
+//! 通用标准 ACP（v1/v2）互操作端到端测试套件（通过真实宿主会话泵与 `mock` / `mock-v2` 受管子进程运行，零占用内置 `"codex"` ID）。
 
 mod support;
 
