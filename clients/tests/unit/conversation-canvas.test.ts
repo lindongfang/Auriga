@@ -632,4 +632,100 @@ describe("WP3 对话画布纯模型：提醒条聚合、折叠态预拉取与冷
     };
     expect(deriveTurnIdleWarningView(baseSession, elicitationTimeline)).toBeNull();
   });
+
+  it("Issue #420 (D10b): 待决 url 授权卡计入待处理门禁并抑制长静默提示，只读 diagnostic_notice 零污染提醒计数", () => {
+    const baseSession: SessionSummary = {
+      sessionId: "sess-d10b-idle",
+      workspacePath: "D:/Repos/Auriga",
+      harnessId: "codex-app-server",
+      title: "d10b 门禁与只读提示",
+      generation: { epoch: 1, uuid: "g-d10b" },
+      isRunning: true,
+      queuedInputs: 0,
+      pendingApprovals: 0,
+      archived: false,
+      isWorktree: false,
+      worktreePath: null,
+      worktreeCleaned: false,
+      gitBranch: "main",
+      model: "test-model",
+      permissionMode: null,
+      idleWarning: {
+        idleSecs: 605,
+        triggeredAtMs: 1_765_000_000_000,
+      },
+      capabilities: {
+        driverTrack: "native",
+        supportsEffort: true,
+        supportedEfforts: [],
+        supportsSteer: true,
+        supportsFork: true,
+        supportsRevert: true,
+        supportsReview: true,
+        supportsStructuredDiff: true,
+        supportsUsageTelemetry: true,
+        models: [],
+        defaultModel: null,
+        permissionModes: [],
+        defaultPermissionMode: null,
+      },
+    };
+    const diagOnlyTimeline: SessionTimelineState = {
+      nodeId: "local",
+      sessionId: "sess-d10b-idle",
+      generation: { epoch: 1, uuid: "g-d10b" },
+      lastEventSeq: 2,
+      hasWriteGap: false,
+      mainNextCursorTurn: null,
+      subagentIndex: [],
+      subagentTimelines: {},
+      mainItems: [
+        makeItem({
+          itemKey: "diag-xss",
+          kind: "diagnostic_notice",
+          diagnosticNotice: {
+            noticeId: "diag-xss",
+            kind: "blocked_external_url_auth",
+            method: null,
+            summary: '<img src=x onerror="alert(1)">',
+            subagentSessionId: null,
+          },
+        }),
+      ],
+    };
+    expect(buildPendingAttentionSummary(diagOnlyTimeline).totalCount).toBe(0);
+    expect(deriveTurnIdleWarningView(baseSession, diagOnlyTimeline)).not.toBeNull();
+
+    const urlPendingTimeline: SessionTimelineState = {
+      ...diagOnlyTimeline,
+      mainItems: [
+        ...diagOnlyTimeline.mainItems,
+        makeItem({
+          itemKey: "el-url-pending",
+          kind: "elicitation_card",
+          isComplete: false,
+          elicitationCard: {
+            elicitationId: "el-url-pending",
+            mode: "url",
+            status: "pending",
+            allowCustomInput: false,
+            subagentSessionId: null,
+            submittedAnswer: null,
+            questions: [],
+            urlAuth: {
+              scheme: "https",
+              displayOrigin: "https://auth.example.com",
+              displayHost: "auth.example.com",
+              displayPath: "/oauth",
+              hasQueryParams: true,
+              message: "请授权",
+              browserOpened: false,
+            },
+          },
+        }),
+      ],
+    };
+    expect(buildPendingAttentionSummary(urlPendingTimeline).totalCount).toBe(1);
+    expect(deriveTurnIdleWarningView(baseSession, urlPendingTimeline)).toBeNull();
+  });
 });

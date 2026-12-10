@@ -174,10 +174,7 @@ pub fn validate_external_auth_url(
     if trimmed.len() > MAX_EXTERNAL_AUTH_URL_BYTES {
         return Err(ExternalAuthUrlError::TooLong);
     }
-    if raw
-        .bytes()
-        .any(|b| b <= 0x1F || b == 0x7F || b.is_ascii_whitespace())
-    {
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(ExternalAuthUrlError::ControlOrWhitespace);
     }
     if trimmed.contains('\\') {
@@ -197,6 +194,9 @@ pub fn validate_external_auth_url(
     let scheme = raw_scheme.to_ascii_lowercase();
     if scheme != "https" && scheme != "http" {
         return Err(ExternalAuthUrlError::UnsupportedScheme);
+    }
+    if trimmed.chars().any(|c| matches!(c, '"' | '<' | '>')) {
+        return Err(ExternalAuthUrlError::ControlOrWhitespace);
     }
 
     let auth_end = after_scheme
@@ -466,6 +466,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn rejects_dangerous_schemes_non_loopback_http_userinfo_and_injections() {
         let cases = [
             ("", ExternalAuthUrlError::Empty),
@@ -481,6 +482,18 @@ mod tests {
             (
                 "https://auth.example.com\\path",
                 ExternalAuthUrlError::ContainsBackslash,
+            ),
+            (
+                "https://auth.example.com/\"quote",
+                ExternalAuthUrlError::ControlOrWhitespace,
+            ),
+            (
+                "https://auth.example.com/<tag>",
+                ExternalAuthUrlError::ControlOrWhitespace,
+            ),
+            (
+                "\u{3000}https://auth.example.com/unicode-space",
+                ExternalAuthUrlError::ControlOrWhitespace,
             ),
             (
                 "file:///etc/passwd",

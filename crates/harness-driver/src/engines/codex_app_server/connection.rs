@@ -1902,4 +1902,53 @@ mod tests {
         queue.close();
         assert!(queue.pop_blocking().is_none());
     }
+
+    #[tokio::test]
+    async fn single_session_unknown_server_request_replies_32601_and_observes_sanitized_method() {
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&recorded);
+        let (notification_tx, _notification_rx) = mpsc::channel(4);
+        let mut dispatcher = SingleSessionDispatcher {
+            runtime_handle: Handle::current(),
+            pending_permissions: Arc::new(PendingPermissionRegistry::default()),
+            stdin_queue: StdinWriterQueue::new(16),
+            conn_cancel: CancellationToken::new(),
+            notification_tx,
+            approval_handler: None,
+            notification_observer: None,
+            approval_router: None,
+            user_input_handler: None,
+            user_input_router: None,
+            unknown_reverse_request_observer: Some(Arc::new(move |notice| {
+                if let Ok(mut guard) = sink.lock() {
+                    guard.push(notice);
+                }
+            })),
+        };
+        let raw_id = RawValue::from_string("701".to_owned()).expect("id");
+        let params = RawValue::from_string(
+            r#"{"threadId":"thr_single_unk","secret":"SHOULD_NOT_BE_RECORDED"}"#.to_owned(),
+        )
+        .expect("params");
+        dispatcher.on_server_request(
+            raw_id,
+            RpcCorrelationId::U64(701),
+            "experimental/\r\nsingleUnknown",
+            Some(params.as_ref()),
+        );
+
+        let reply_bytes = dispatcher.stdin_queue.pop_blocking().expect("reply");
+        let reply: serde_json::Value = serde_json::from_slice(&reply_bytes).expect("json");
+        assert_eq!(reply["id"], 701);
+        assert_eq!(reply["error"]["code"], JSONRPC_METHOD_NOT_FOUND);
+
+        let items = recorded.lock().expect("lock").clone();
+        assert_eq!(
+            items,
+            vec![UnknownReverseRequestNotice {
+                method: "experimental/singleUnknown".to_owned(),
+                native_session_id: Some("thr_single_unk".to_owned()),
+            }]
+        );
+    }
 }

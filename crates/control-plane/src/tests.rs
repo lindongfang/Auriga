@@ -15306,6 +15306,24 @@ mod p3_cp1_issue424_tests {
                 &super::assertion("rem-d10b", "valid-jws"),
             )
             .expect("remote grant");
+        trust
+            .approve_pairing(
+                owner.admin_token().expect("adm-not"),
+                PairedDevice {
+                    device_id: "not-d10b".to_owned(),
+                    kind: PairedDeviceKind::Notifier {
+                        notifier_scope_id: 0xD10B,
+                    },
+                    public_key: vec![1, 2, 3],
+                },
+            )
+            .expect("pair notifier");
+        let notifier = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+                &super::assertion("not-d10b", "valid-jws"),
+            )
+            .expect("notifier grant");
 
         let sid = match app
             .execute_idempotent_command(
@@ -15447,7 +15465,11 @@ mod p3_cp1_issue424_tests {
             session_id: sid.clone(),
             elicitation_id: "el-url-d10b".to_owned(),
         });
-        for (tag, grant) in [("remote", &remote), ("admin", &admin)] {
+        for (tag, grant) in [
+            ("remote", &remote),
+            ("admin", &admin),
+            ("notifier", &notifier),
+        ] {
             assert!(matches!(
                 app.execute_idempotent_command(
                     grant,
@@ -15461,26 +15483,32 @@ mod p3_cp1_issue424_tests {
                 }
             ));
         }
-        for (tag, dec) in [
-            ("complete", ElicitationDecisionInput::UrlAuthCompleted),
-            ("cancel", ElicitationDecisionInput::Cancelled),
+        for (role_tag, grant) in [
+            ("remote", &remote),
+            ("admin", &admin),
+            ("notifier", &notifier),
         ] {
-            assert!(matches!(
-                app.execute_idempotent_command(
-                    &remote,
-                    &format!("resp-remote-{tag}"),
-                    CommandPayload::ElicitationRespond(ElicitationRespondParams {
-                        session_id: sid.clone(),
-                        elicitation_id: "el-url-d10b".to_owned(),
-                        decision: dec,
-                    }),
-                )
-                .await,
-                CommandOutcome::Err {
-                    category: ContractErrorCategory::Unauthorized,
-                    ..
-                }
-            ));
+            for (tag, dec) in [
+                ("complete", ElicitationDecisionInput::UrlAuthCompleted),
+                ("cancel", ElicitationDecisionInput::Cancelled),
+            ] {
+                assert!(matches!(
+                    app.execute_idempotent_command(
+                        grant,
+                        &format!("resp-{role_tag}-{tag}"),
+                        CommandPayload::ElicitationRespond(ElicitationRespondParams {
+                            session_id: sid.clone(),
+                            elicitation_id: "el-url-d10b".to_owned(),
+                            decision: dec,
+                        }),
+                    )
+                    .await,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::Unauthorized,
+                        ..
+                    }
+                ));
+            }
         }
         assert!(browser_port.opened_urls.lock().expect("lock").is_empty());
         assert_eq!(app.attention_tracker().current_snapshot().total_count, 1);
@@ -15544,5 +15572,157 @@ mod p3_cp1_issue424_tests {
         assert_eq!(app.attention_tracker().current_snapshot().total_count, 0);
 
         app.shutdown_sessions().await;
+
+        // 4. 默认未装配 ExternalBrowserPort 时 LocalOwner 调用 elicitation_open_url 返回 CapabilityUnsupported，且卡片仍可完成
+        let unsupported_state = Arc::new(Cp1TestHarnessState::default());
+        let (unsupported_app, unsupported_trust) = build_424_app(
+            AppConfig::new("node-d10b-no-browser"),
+            Arc::clone(&unsupported_state),
+            Arc::new(CountingSnapshotSink::default()),
+        );
+        let unsupported_owner = owner_grant(&unsupported_trust);
+        let unsup_sid = match unsupported_app
+            .execute_idempotent_command(
+                &unsupported_owner,
+                "unsup-create",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => panic!("unsup create failed: {other:?}"),
+        };
+        let mut unsup_sub = unsupported_app
+            .subscribe_cursor_stream(
+                unsupported_owner.read_token().expect("unsup read"),
+                unsup_sid.clone(),
+                None,
+            )
+            .await
+            .expect("unsup subscribe");
+        assert!(matches!(
+            unsupported_app
+                .execute_idempotent_command(
+                    &unsupported_owner,
+                    "unsup-prompt",
+                    CommandPayload::SessionPrompt(SessionPromptParams {
+                        session_id: unsup_sid.clone(),
+                        text: "auth".to_owned(),
+                        attachment_blob_ids: Vec::new(),
+                        effort: None,
+                    }),
+                )
+                .await,
+            CommandOutcome::Ok { .. }
+        ));
+        let unsup_tx = unsupported_state
+            .event_senders
+            .lock()
+            .expect("unsup senders")
+            .first()
+            .cloned()
+            .expect("unsup sender");
+        let (u_resp_tx, mut u_resp_rx) = oneshot::channel::<HarnessElicitationDecision>();
+        let (u_commit_tx, u_commit_rx) = oneshot::channel::<bool>();
+        unsup_tx
+            .send(HarnessStreamEvent::ElicitationRequested(
+                HarnessElicitationRequest {
+                    elicitation_id: "el-url-unsup".to_owned(),
+                    subagent_session_id: None,
+                    questions: Vec::new(),
+                    allow_custom_input: false,
+                    url_auth: Some(HarnessElicitationUrlAuth {
+                        wire: ElicitationUrlAuthWire {
+                            scheme: "https".to_owned(),
+                            display_origin: "https://oauth.example.com".to_owned(),
+                            display_host: "oauth.example.com".to_owned(),
+                            display_path: "/auth".to_owned(),
+                            has_query_params: false,
+                            message: None,
+                            browser_opened: false,
+                        },
+                        raw_url: "https://oauth.example.com/auth".to_owned(),
+                    }),
+                    responder: u_resp_tx,
+                    response_committed: u_commit_rx,
+                },
+            ))
+            .await
+            .expect("send unsup url");
+
+        let mut unsup_pending_seen = false;
+        let unsup_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !unsup_pending_seen && tokio::time::Instant::now() < unsup_deadline {
+            if let Some(crate::domain::session_hub::SessionStreamEvent::Delta(frame)) =
+                unsup_sub.events.recv().await
+                && frame.delta.kind == TimelineItemKind::ElicitationCard
+            {
+                unsup_pending_seen = true;
+            }
+        }
+        assert!(unsup_pending_seen);
+
+        let unsup_open = unsupported_app
+            .execute_idempotent_command(
+                &unsupported_owner,
+                "unsup-open-1",
+                CommandPayload::ElicitationOpenUrl(ElicitationOpenUrlParams {
+                    session_id: unsup_sid.clone(),
+                    elicitation_id: "el-url-unsup".to_owned(),
+                }),
+            )
+            .await;
+        assert!(matches!(
+            unsup_open,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+        assert_eq!(
+            unsupported_app
+                .attention_tracker()
+                .current_snapshot()
+                .total_count,
+            1
+        );
+
+        let _ = u_commit_tx.send(true);
+        let unsup_done = unsupported_app
+            .execute_idempotent_command(
+                &unsupported_owner,
+                "unsup-done-1",
+                CommandPayload::ElicitationRespond(ElicitationRespondParams {
+                    session_id: unsup_sid,
+                    elicitation_id: "el-url-unsup".to_owned(),
+                    decision: ElicitationDecisionInput::UrlAuthCompleted,
+                }),
+            )
+            .await;
+        assert!(matches!(
+            unsup_done,
+            CommandOutcome::Ok {
+                response: CommandResponse::ElicitationRespond(ElicitationRespondedResult {
+                    status: ElicitationCardStatus::Submitted,
+                    ..
+                }),
+            }
+        ));
+        assert_eq!(
+            u_resp_rx.try_recv().expect("unsup url decision"),
+            HarnessElicitationDecision::UrlAuthCompleted
+        );
+        unsupported_app.shutdown_sessions().await;
     }
 }

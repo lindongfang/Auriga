@@ -755,4 +755,86 @@ describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型
       expect(keys).toContain("elicitation:el-url-density");
     }
   });
+
+  it("Issue #420 (D10b): mock-transport 严格执行 url 模式 LocalOwnerOnly 权鉴且拒绝时零消费待决卡片", async () => {
+    const { createMockWorkbenchTransport } = await import(
+      "../../apps/desktop-workbench/src/workbench/mock-transport.js"
+    );
+    const hello = {
+      protocolVersion: 1 as const,
+      productVersion: "0.1.0",
+      clientKind: "remote_web" as const,
+      features: ["cursor_stream", "sessions_summary", "host_status"] as const,
+    };
+    const urlCard: ElicitationCardPayload = {
+      elicitationId: "el-url-unit-1",
+      mode: "url",
+      status: "pending",
+      allowCustomInput: false,
+      subagentSessionId: null,
+      submittedAnswer: null,
+      questions: [],
+      urlAuth: {
+        scheme: "https",
+        displayOrigin: "https://auth.example.com",
+        displayHost: "auth.example.com",
+        displayPath: "/oauth/authorize",
+        hasQueryParams: true,
+        message: "请在宿主机完成外部授权",
+        browserOpened: false,
+      },
+    };
+
+    const remoteMock = createMockWorkbenchTransport("remote_client");
+    await remoteMock.transport.handshake(hello);
+    remoteMock.host.injectUrlElicitationCard("sess-alpha", "unit-el-url-1", urlCard);
+
+    await expect(
+      remoteMock.transport.sendCommand("open-rem", "elicitation_open_url", {
+        sessionId: "sess-alpha",
+        elicitationId: "el-url-unit-1",
+      }),
+    ).rejects.toMatchObject({ category: "unauthorized" });
+    await expect(
+      remoteMock.transport.sendCommand("resp-rem", "elicitation_respond", {
+        sessionId: "sess-alpha",
+        elicitationId: "el-url-unit-1",
+        decision: { kind: "url_auth_completed" },
+      }),
+    ).rejects.toMatchObject({ category: "unauthorized" });
+
+    // 验证未授权调用未消费未决卡片
+    const remotePage = await remoteMock.transport.sendCommand("hist-rem", "session_history_page", {
+      sessionId: "sess-alpha",
+      generation: null,
+      subagentSessionId: null,
+      direction: "backward_from_latest",
+      cursorTurn: null,
+      turnsPerPage: 20,
+    });
+    const stillPending = remotePage.items.find((it) => it.itemKey === "unit-el-url-1");
+    expect(stillPending?.elicitationCard?.status).toBe("pending");
+    expect(stillPending?.elicitationCard?.urlAuth?.browserOpened).toBe(false);
+
+    // 验证本机桌面所有者顺序完成 browserOpened 与 url_auth_completed 裁决
+    const ownerMock = createMockWorkbenchTransport("local_owner");
+    await ownerMock.transport.handshake({ ...hello, clientKind: "local_workbench" });
+    ownerMock.host.injectUrlElicitationCard("sess-alpha", "unit-el-url-owner", {
+      ...urlCard,
+      elicitationId: "el-url-unit-owner",
+    });
+
+    const openRes = await ownerMock.transport.sendCommand("open-own", "elicitation_open_url", {
+      sessionId: "sess-alpha",
+      elicitationId: "el-url-unit-owner",
+    });
+    expect(openRes.opened).toBe(true);
+
+    const respRes = await ownerMock.transport.sendCommand("resp-own", "elicitation_respond", {
+      sessionId: "sess-alpha",
+      elicitationId: "el-url-unit-owner",
+      decision: { kind: "url_auth_completed" },
+    });
+    expect(respRes.status).toBe("submitted");
+  });
 });

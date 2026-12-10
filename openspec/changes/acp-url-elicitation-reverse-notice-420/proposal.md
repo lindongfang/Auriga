@@ -8,9 +8,9 @@
 
 - **SC1（标准 ACP `url` 模式白名单与仅会话协商）**：仅当挂载会话级交互路由时于标准 ACP `initialize` 声明 `{"elicitation":{"form":{},"url":{}}}`（冷探测保持不声明 `url`）；对 `elicitation/create { mode: "url" }` 实施严格协议与主机白名单校验（仅放行 `https://` 与 loopback `http://localhost` / `http://127.0.0.1` / `http://[::1]`），拒绝危险 scheme、`@` userinfo、控制字符/空白、非 loopback `http://` 及非 ASCII 主机名并立即回复 `{"action":"cancel"}` 兼发射 `BlockedExternalUrlAuth` 观察通知。
 - **SC2（完整 URL 内存驻留与 `LocalOwnerOnly` 安全隔离）**：已校验通过的完整授权 URL 仅驻留在宿主内存 `PendingElicitation` 槽位（零写入日志、`control.db`、`transcript.db`、`replay_ring`、远程订阅流、历史分页或 WebView JS），线缆仅透传脱敏 `ElicitationUrlAuthWire`；新增闭合第 46 号指令 `elicitation_open_url` 与 `mode: "url"` 下的 `elicitation_respond` 强制校验 `CommandAuthRequirement::LocalOwnerOnly`，非本机拥有者（`RemoteClient`、`LocalAdmin`、`RemoteNotifier`）返回 `Unauthorized` 且不消费待决提问；前端远程视图仅显示本机只读引导、零交互按钮。
-- **SC3（双轨未知反向请求只读诊断提示卡）**：标准 ACP 与 Codex App Server（单会话与 `Mux` 并发多槽位）对未知反向请求持续直接回复 `-32601` 且零阻塞当前及兄弟槽位回合，同时清洗方法名控制字符并丢弃原始载荷后触发只读 `DiagnosticNotice`（`UnsupportedReverseRequest` / `BlockedExternalUrlAuth`）；`SessionActor` 串行定序写入事件流且不计入 `AttentionTracker`、`transcript.db` 保持 v5 零迁移；桌面 `DiagnosticNoticeCard` 纯声明式只读渲染且零 `innerHTML`。
+- **SC3（双轨未知反向请求只读诊断提示卡）**：标准 ACP 与 Codex App Server（单会话与 `Mux` 并发多槽位）对未知反向请求持续直接回复 `-32601` 且零阻塞当前及兄弟槽位回合，同时清洗方法名控制字符并丢弃原始载荷后触发只读 `DiagnosticNotice`（`UnsupportedReverseRequest` / `BlockedExternalUrlAuth`）；`SessionActor` 串行定序写入事件流且不计入 `AttentionTracker`、`transcript.db` 保持基线 v6 零迁移；桌面 `DiagnosticNoticeCard` 纯声明式只读渲染且零 `innerHTML`。
 - **SC4（全仓验证与文档收敛）**：同步更新 [protocol.md](../../../docs/architecture/protocol.md)，保持 `contract.ts` 与 `auriga-protocol.v1.schema.json` 逐字零漂移；`npm run check:spec`、`npm run check:web`、`$env:CARGO_BUILD_JOBS="2"; npm run check:rust` 全绿通过。
-- **Non-Goals**：不在 WebView 内嵌外部 OAuth 页面或截留授权回调；不放宽 Tauri `capabilities/main.json` 权限白名单；不改变 `transcript.db` v5 表结构；不针对未知反向请求向底层驱动发明专有降级流程。
+- **Non-Goals**：不在 WebView 内嵌外部 OAuth 页面或截留授权回调；不放宽 Tauri `capabilities/main.json` 权限白名单；不改变 `transcript.db` 基线 v6 表结构；不针对未知反向请求向底层驱动发明专有降级流程。
 
 ## What Changes
 

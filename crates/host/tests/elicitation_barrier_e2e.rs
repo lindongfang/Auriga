@@ -1608,7 +1608,19 @@ async fn d10b_url_mode_browser_auth_rbac_and_zero_leak() {
 
     drop(remote);
     drop(owner);
+    let url_pids_before = live_os_process_ids().unwrap_or_default();
+    let url_managed_before: Vec<u32> = url_pids_before
+        .into_iter()
+        .filter(|pid| host.process_registry().is_pid_managed(*pid))
+        .collect();
     host.shutdown().await;
+    let url_pids_after = live_os_process_ids().unwrap_or_default();
+    for pid in url_managed_before {
+        assert!(
+            !url_pids_after.contains(&pid),
+            "停机后受管 PID {pid} 仍存活"
+        );
+    }
 
     let forbidden = &[
         "AURIGA_E2E_URL_SECRET_CODE",
@@ -1620,6 +1632,7 @@ async fn d10b_url_mode_browser_auth_rbac_and_zero_leak() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn d10b_unknown_reverse_request_acp_and_codex_diagnostic_notice() {
     // 1. ACP 未知反向请求回 -32601 且发只读 DiagnosticNotice、不阻塞后续执行
     let tmp_acp = TempTestDir::new("e2e-d10b-unk-acp");
@@ -1649,6 +1662,64 @@ async fn d10b_unknown_reverse_request_acp_and_codex_diagnostic_notice() {
     assert!(acp_texts.concat().contains("acp-unknown-reverse:-32601"));
     drop(acp_client);
     acp_host.shutdown().await;
+
+    // 1b. 同数据目录重启 HeadlessHost，通过 session_history_page 无损回读 DiagnosticNotice 且核对 transcript.db schema 维持基线 v6
+    let (acp_restarted_cfg, _) = build_isolated_host_config(
+        &tmp_acp,
+        mock_harness_registry(BTreeMap::new()),
+        Duration::from_secs(10),
+    );
+    let acp_restarted_host = HeadlessHost::start_with_device_verifier(
+        acp_restarted_cfg,
+        Box::new(AcceptMatchingTestJws),
+    )
+    .expect("restart acp host");
+    let mut acp_restarted_client =
+        InProcessProtocolClient::connect_local_owner(&acp_restarted_host).await;
+    let CommandResponse::SessionHistoryPage(restarted_hist) = acp_restarted_client
+        .send_command(CommandPayload::SessionHistoryPage(
+            SessionHistoryPageParams {
+                session_id: acp_sid,
+                generation: None,
+                subagent_session_id: None,
+                direction: Some(TurnPageDirectionWire::BackwardFromLatest),
+                cursor_turn: None,
+                turns_per_page: Some(20),
+            },
+        ))
+        .await
+        .expect("query restarted history page")
+    else {
+        panic!("expected SessionHistoryPage");
+    };
+    let persisted_notices: Vec<_> = restarted_hist
+        .items
+        .into_iter()
+        .filter_map(|it| it.diagnostic_notice)
+        .filter(|n| n.kind == DiagnosticNoticeKind::UnsupportedReverseRequest)
+        .collect();
+    assert!(
+        persisted_notices.iter().any(|n| n.method.as_deref()
+            == Some("experimental/futureInteraction")
+            && !n.summary.contains("AURIGA_E2E_UNKNOWN_REQ_SECRET")),
+        "expected persisted UnsupportedReverseRequest after host restart: {persisted_notices:?}"
+    );
+    drop(acp_restarted_client);
+    acp_restarted_host.shutdown().await;
+
+    let transcript_conn = Connection::open_with_flags(
+        tmp_acp.sub("data").join("transcript.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open transcript.db");
+    let user_version: u32 = transcript_conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("query user_version");
+    assert_eq!(
+        user_version,
+        auriga_transcript::CURRENT_TRANSCRIPT_SCHEMA_VERSION,
+        "transcript.db must keep baseline v6 schema without migration"
+    );
     assert_dir_zero_secret_occurrences(&tmp_acp.sub("logs"), &["AURIGA_E2E_UNKNOWN_REQ_SECRET"]);
     assert_data_dbs_zero_secret_occurrences(
         &tmp_acp.sub("data"),

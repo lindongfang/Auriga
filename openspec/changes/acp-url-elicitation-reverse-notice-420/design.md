@@ -9,7 +9,7 @@
 **Goals:**
 - 以严格最小权限与最小暴露面安全支持标准 ACP `elicitation/create { mode: "url" }`：完整 URL 仅留在宿主进程内存中，仅向前端同步脱敏来源信息（`originDisplay`、`hostname`、`isLoopback`、`browserOpened`），且仅允许 `LocalOwner` 触发本机系统浏览器打开及最终确认；
 - 对所有危险协议、非 loopback明文 `http://`、`@` 用户信息凭据、控制字符、空白或非 ASCII 主机名的 `url` 请求 fail-close 拒收并写入只读 `BlockedExternalUrlAuth` 诊断提示；
-- 为标准 ACP、Codex 单会话与 Codex `Mux` 共享守护的未知反向 `ServerRequest` 增加无阻塞、脱敏 `UnsupportedReverseRequest` 只读 `DiagnosticNotice` 卡片，并在 `transcript.db` v5 原有 `payload_json` 中实现跨重启无损回读；
+- 为标准 ACP、Codex 单会话与 Codex `Mux` 共享守护的未知反向 `ServerRequest` 增加无阻塞、脱敏 `UnsupportedReverseRequest` 只读 `DiagnosticNotice` 卡片，并在 `transcript.db` 基线 v6 原有 `payload_json` 中实现跨重启无损回读；
 - 严格遵守工作区单向依赖（`auriga-platform` / `auriga-contract` 零 `tokio`/`tracing`，`auriga-harness-driver` 零 `auriga-contract`）。
 
 **Non-Goals:**

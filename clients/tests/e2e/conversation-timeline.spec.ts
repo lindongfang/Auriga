@@ -759,4 +759,62 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await assertZeroOverflow(page);
     guards.assertZeroErrors();
   });
+
+  test("Issue #420 (D10b): 本机 mode=url 授权跳转、远程只读引导隔离与 DiagnosticNoticeCard 防 XSS 渲染", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+
+    // 1. 本机桌面所有者视图：验证脱敏主机展示、一键跳转与完成授权，以及只读诊断卡 XSS 转义
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?conversation-preview=1&d10b=1");
+
+    const urlPanel = page.getByTestId("elicitation-url-panel-elicit-url-d10b");
+    await expect(urlPanel).toBeVisible();
+    await expect(page.getByTestId("elicitation-url-host-elicit-url-d10b")).toContainText(
+      "auth.example.com",
+    );
+    await expect(urlPanel).toContainText("/oauth/authorize");
+    await expect(urlPanel).not.toContainText("access_token=");
+
+    await page.getByTestId("elicitation-open-url-elicit-url-d10b").click();
+    await expect(page.getByTestId("elicitation-url-opened-elicit-url-d10b")).toBeVisible();
+
+    await page.getByTestId("elicitation-url-complete-elicit-url-d10b").click();
+    await expect(page.getByTestId("elicitation-status-elicit-url-d10b")).toContainText(
+      "已完成授权",
+    );
+
+    const unkNotice = page.getByTestId("diagnostic-notice-diag-d10b-unk");
+    const blockedNotice = page.getByTestId("diagnostic-notice-diag-d10b-blocked");
+    await expect(unkNotice).toBeVisible();
+    await expect(blockedNotice).toBeVisible();
+    await expect(page.getByTestId("diagnostic-notice-method-diag-d10b-unk")).toContainText(
+      "<img src=x",
+    );
+    await expect(unkNotice).toContainText("<script>window.__xssDiag=2</script>");
+    await expect(blockedNotice).toContainText("<img src=x");
+    await expect(unkNotice.locator("button")).toHaveCount(0);
+    await expect(blockedNotice.locator("button")).toHaveCount(0);
+    const xssTriggered = await page.evaluate(
+      () => (window as unknown as { __xssDiag?: unknown }).__xssDiag !== undefined,
+    );
+    expect(xssTriggered).toBe(false);
+
+    await assertZeroOverflow(page);
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.waitForTimeout(80);
+    await assertZeroOverflow(page);
+
+    // 2. 远程只读客户端视图：仅展示本机只读引导，绝不暴露跳转/完成/取消按钮
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?conversation-preview=1&scope=remote_client&d10b=1");
+    await expect(page.getByTestId("elicitation-url-readonly-elicit-url-d10b")).toBeVisible();
+    await expect(page.getByTestId("elicitation-open-url-elicit-url-d10b")).toHaveCount(0);
+    await expect(page.getByTestId("elicitation-url-complete-elicit-url-d10b")).toHaveCount(0);
+    await expect(page.getByTestId("elicitation-url-cancel-elicit-url-d10b")).toHaveCount(0);
+
+    await assertZeroOverflow(page);
+    guards.assertZeroErrors();
+  });
 });

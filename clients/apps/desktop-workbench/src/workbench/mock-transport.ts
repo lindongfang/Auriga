@@ -127,6 +127,12 @@ export interface MockHostTestHandle {
     approvalCard: ApprovalCardPayload,
     text?: string,
   ): void;
+  injectUrlElicitationCard(
+    sessionId: string,
+    itemKey: string,
+    elicitationCard: ElicitationCardPayload,
+    text?: string,
+  ): void;
   injectPushGovernanceFixture(): {
     readonly secretHpkePubkey: string;
     readonly secretPushTargetId: string;
@@ -2940,6 +2946,21 @@ export function createMockWorkbenchTransport(
     return null;
   };
 
+  const findElicitationCardInItems = (
+    items: readonly TimelineHistoryItem[],
+    elicitationId: string,
+  ): TimelineHistoryItem | null => {
+    for (const it of items) {
+      if (
+        it.kind === "elicitation_card" &&
+        it.elicitationCard?.elicitationId === elicitationId
+      ) {
+        return it;
+      }
+    }
+    return null;
+  };
+
   const updateElicitationCardInItems = (
     items: TimelineHistoryItem[],
     elicitationId: string,
@@ -3686,6 +3707,33 @@ export function createMockWorkbenchTransport(
                 customNote: p.decision.customNote ?? null,
               }
             : null;
+        let existing: TimelineHistoryItem | null = null;
+        for (const page of ch.getHistoryPages(p.sessionId)) {
+          existing = findElicitationCardInItems(page, p.elicitationId);
+          if (existing) break;
+        }
+        if (!existing) {
+          existing =
+            findElicitationCardInItems(sub1Page0, p.elicitationId) ??
+            findElicitationCardInItems(nestedSubPage0, p.elicitationId) ??
+            findElicitationCardInItems(subShowcaseRunningPage0, p.elicitationId);
+        }
+        if (!existing || !existing.elicitationCard) {
+          ch.respondErr(
+            requestId,
+            "invalid_request",
+            `未找到结构化提问卡：${p.elicitationId}`,
+          );
+          return true;
+        }
+        if (existing.elicitationCard.mode === "url" && !ch.isLocalOwner()) {
+          ch.respondErr(
+            requestId,
+            "unauthorized",
+            "仅宿主机本机桌面所有者可裁决外部网页授权请求",
+          );
+          return true;
+        }
         const seq = ++eventSeqCounter;
         let matched: TimelineHistoryItem | null = null;
         for (const page of ch.getHistoryPages(p.sessionId)) {
@@ -3709,14 +3757,6 @@ export function createMockWorkbenchTransport(
             requestId,
             "invalid_request",
             `未找到结构化提问卡：${p.elicitationId}`,
-          );
-          return true;
-        }
-        if (matched.elicitationCard.mode === "url" && !ch.isLocalOwner()) {
-          ch.respondErr(
-            requestId,
-            "unauthorized",
-            "仅宿主机本机桌面所有者可裁决外部网页授权请求",
           );
           return true;
         }
@@ -5486,6 +5526,51 @@ export function createMockWorkbenchTransport(
           textDelta: text ?? approvalCard.toolName,
           subagentSessionId: approvalCard.subagentSessionId ?? null,
           approvalCard,
+        },
+        "replace",
+        anchor,
+      );
+    },
+    injectUrlElicitationCard: (sessionId, itemKey, elicitationCard, text) => {
+      const anchor = ++nextAnchorSeq;
+      const sess = sessions.find((s) => s.sessionId === sessionId);
+      const generation = sess?.generation ?? GEN_ALPHA;
+      const item: TimelineHistoryItem = {
+        stamp: {
+          generation,
+          eventSeq: eventSeqCounter + 1,
+          anchorSeq: anchor,
+        },
+        turnIndex: 3,
+        itemKey,
+        kind: "elicitation_card",
+        mergeMode: "replace",
+        isComplete: elicitationCard.status !== "pending",
+        text: text ?? elicitationCard.urlAuth?.message ?? "",
+        subagentSessionId: elicitationCard.subagentSessionId ?? null,
+        elicitationCard,
+      };
+      const pages = mainHistoryBySession.get(sessionId);
+      if (!pages || pages.length === 0) {
+        mainHistoryBySession.set(sessionId, [[item]]);
+      } else {
+        const latestPage = pages[pages.length - 1];
+        if (latestPage) {
+          latestPage.push(item);
+        } else {
+          pages.push([item]);
+        }
+      }
+      emitStreamDelta(
+        sessionId,
+        {
+          itemKey,
+          kind: "elicitation_card",
+          turnIndex: 3,
+          isComplete: elicitationCard.status !== "pending",
+          textDelta: text ?? elicitationCard.urlAuth?.message ?? null,
+          subagentSessionId: elicitationCard.subagentSessionId ?? null,
+          elicitationCard,
         },
         "replace",
         anchor,

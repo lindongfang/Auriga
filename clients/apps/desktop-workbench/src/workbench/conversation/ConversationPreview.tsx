@@ -342,6 +342,48 @@ function injectPreviewEnhancementDeltas(
       },
     }),
   );
+
+  if (
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("d10b") === "1"
+  ) {
+    store.mergeStreamDelta(
+      nodeId,
+      makeStreamDeltaFrame(sessionId, gen, ++seq, 101, {
+        itemKey: "preview-diag-d10b-unk",
+        kind: "diagnostic_notice",
+        turnIndex: 3,
+        isComplete: true,
+        textDelta: null,
+        subagentSessionId: null,
+        diagnosticNotice: {
+          noticeId: "diag-d10b-unk",
+          kind: "unsupported_reverse_request",
+          method: 'experimental/unknown<img src=x onerror="window.__xssDiag=1">',
+          summary: '已返回 JSON-RPC -32601（只读提示）<script>window.__xssDiag=2</script>',
+          subagentSessionId: null,
+        },
+      }),
+    );
+    store.mergeStreamDelta(
+      nodeId,
+      makeStreamDeltaFrame(sessionId, gen, ++seq, 102, {
+        itemKey: "preview-diag-d10b-blocked",
+        kind: "diagnostic_notice",
+        turnIndex: 3,
+        isComplete: true,
+        textDelta: null,
+        subagentSessionId: null,
+        diagnosticNotice: {
+          noticeId: "diag-d10b-blocked",
+          kind: "blocked_external_url_auth",
+          method: null,
+          summary: '已拦截非安全协议 URL：<img src=x onerror="window.__xssDiag=3">',
+          subagentSessionId: null,
+        },
+      }),
+    );
+  }
 }
 
 export function ConversationPreview() {
@@ -399,6 +441,34 @@ export function ConversationPreview() {
         list.sessions[0]?.sessionId;
       if (!targetSid) {
         return;
+      }
+      const enableD10b =
+        typeof window !== "undefined" &&
+        new URLSearchParams(window.location.search).get("d10b") === "1";
+      if (enableD10b) {
+        mock.host.injectUrlElicitationCard(
+          targetSid,
+          "preview-elicit-url-d10b",
+          {
+            elicitationId: "elicit-url-d10b",
+            mode: "url",
+            status: "pending",
+            allowCustomInput: false,
+            subagentSessionId: null,
+            submittedAnswer: null,
+            questions: [],
+            urlAuth: {
+              scheme: "https",
+              displayOrigin: "https://auth.example.com",
+              displayHost: "auth.example.com",
+              displayPath: "/oauth/authorize",
+              hasQueryParams: true,
+              message: "请在宿主机浏览器完成 OAuth 授权",
+              browserOpened: false,
+            },
+          },
+          "请在宿主机浏览器完成 OAuth 授权",
+        );
       }
       store.selectSession(targetSid, welcome.nodeId);
       const [firstPage, subagents] = await Promise.all([
@@ -639,6 +709,18 @@ export function ConversationPreview() {
     setLastActionNote(`提问 ${elicitationId} 已提交：${decision.kind}`);
   };
 
+  const handleOpenElicitationUrl = async (elicitationId: string) => {
+    const sid = store.state.selectedSessionId;
+    if (!sid) {
+      return;
+    }
+    await transport.sendCommand(nextReqId(), "elicitation_open_url", {
+      sessionId: sid,
+      elicitationId,
+    });
+    setLastActionNote(`外部授权 ${elicitationId} 已请求打开浏览器`);
+  };
+
   const handleOpenFileDiff = (entry: FileDiffEntry) => {
     setLastActionNote(`已触发文件审阅：${entry.path}`);
   };
@@ -711,6 +793,7 @@ export function ConversationPreview() {
             session={activeSession()}
             timeline={activeTimeline()}
             canInteract={canInteract()}
+            isLocalOwner={store.state.grantedScope === "local_owner"}
             displayMode={displayMode()}
             loadingOlder={loadingOlder()}
             durationLabel="1.8s"
@@ -723,6 +806,7 @@ export function ConversationPreview() {
             onLoadMoreSubagent={handleLoadMoreSubagent}
             onDecideApproval={handleDecideApproval}
             onRespondElicitation={handleRespondElicitation}
+            onOpenElicitationUrl={handleOpenElicitationUrl}
             loadBlobRange={loadBlobRange}
             onInspectRaw={(item) => {
               setInspectedItem(item);

@@ -14,4 +14,4 @@
 #### Scenario: 未知反向请求与拦截危险 URL 投射为只读 DiagnosticNotice 卡片且不污染 AttentionTracker
 
 - **WHEN** 活跃会话收到驱动观察到的 `UnsupportedReverseRequest` 或因危险 `url` 被失败关闭而产生的 `BlockedExternalUrlAuth` 事件后，检查在线 `TimelineDelta`、`AttentionTracker` 待处理计数，以及宿主重启或 `transcript` 落库后的 `session_history_page` 回读结果（核对 `transcript.db` Schema 版本）时
-- **THEN** `SessionActor` MUST 串行生成 `TimelineItemKind::DiagnosticNotice` 卡片并写入 `transcript.db` 回合事件流（保持 `CURRENT_TRANSCRIPT_SCHEMA_VERSION == 5` 零迁移），`AttentionTracker` 待介入/阻塞提醒计数 MUST 不因该只读通知增加，且跨重启 `session_history_page` MUST 无损还原完全脱敏的 `DiagnosticNoticePayload`
+- **THEN** `SessionActor` MUST 串行生成 `TimelineItemKind::DiagnosticNotice` 卡片并写入 `transcript.db` 回合事件流（保持 `CURRENT_TRANSCRIPT_SCHEMA_VERSION == 6` 零迁移），`AttentionTracker` 待介入/阻塞提醒计数 MUST 不因该只读通知增加，且跨重启 `session_history_page` MUST 无损还原完全脱敏的 `DiagnosticNoticePayload`

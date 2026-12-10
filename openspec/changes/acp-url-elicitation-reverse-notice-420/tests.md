@@ -3,7 +3,7 @@
 ## 共用执行条件与真实边界
 
 - 全部跨进程与单元验证均使用独立隔离的临时 `--data-dir`、`--log-dir`（禁用 ANSI）与独立工作区目录，绝不触碰用户真实配置、数据库或外部登录目录；Windows 下并行或隔离构建时配置隔离目标目录（如 `.target-wt`）并限制 `CARGO_BUILD_JOBS=2`，避免影响用户运行中的守护实例。
-- 跨进程验收依托真实 `HeadlessHost`、`ControlPlaneApp`、`SessionActor`、`TranscriptStore`（维持 v5 零迁移）及纯净编译态 `mock_acp_harness` / `mock_codex_app_server` 子进程，核验真实 stdio JSON-RPC 线缆与 OS 进程回收（禁止仅以内存桩代替跨进程协议交互与零覆写校验）。
+- 跨进程验收依托真实 `HeadlessHost`、`ControlPlaneApp`、`SessionActor`、`TranscriptStore`（维持基线 v6 零迁移）及纯净编译态 `mock_acp_harness` / `mock_codex_app_server` 子进程，核验真实 stdio JSON-RPC 线缆与 OS 进程回收（禁止仅以内存桩代替跨进程协议交互与零覆写校验）。
 - 完整外部 OAuth URL（含 `code`/`state` 查询参数）仅作为测试注入哨兵验证全链路零泄漏，必须在日志、数据库、流广播、历史分页与前端传输结构中保持 `0` 出现次数。
 - 本地运行证据目录按规范对应被忽略路径 `testing/runs/acp-url-elicitation-reverse-notice-420/`（本文档仅以反引号文本引用）。
 
@@ -35,8 +35,8 @@
 ### SESS-039 URL 模式 `LocalOwnerOnly` 权鉴、宿主内存 URL 零落库与只读 `DiagnosticNotice` 全链路闭环
 
 - 用例级别：L3/L4/L5
-- 操作步骤：运行 `cargo test -p auriga-control-plane --locked`、`cargo test -p auriga-transcript --locked` 与 `cargo test -p auriga-host --test elicitation_barrier_e2e --all-features --locked`：① 分别以 `RemoteClient`、`LocalAdmin`、`RemoteNotifier`、`LocalOwner` 对 `ElicitationMode::Url` 待决卡片调用 `elicitation_open_url` 与 `elicitation_respond`（覆盖未装配端口兜底与装配受控 `ExternalBrowserPort` 桩场景）；② 全量扫描宿主落盘文本日志、`Debug`、`control.db`、`transcript.db`（兼查 Schema 版本维持 v5）、远程流事件与历史分页输出检索 OAuth 私密查询哨兵；③ 触发未知反向请求与拦截危险 URL 检查在线 `TimelineDelta`、`AttentionTracker` 待处理计数及重启后 `session_history_page` 回读，并核对 Tauri `capabilities/main.json` 权限未放宽。
-- 预期结果：① 非 `LocalOwner`（`RemoteClient`、`LocalAdmin`、`RemoteNotifier`）调用 `elicitation_open_url` 或 `mode: "url"` 裁决一律返 `Unauthorized` 且不消费未决卡片；未装配浏览器端口 `LocalOwner` 返 `CapabilityUnsupported`，装配端口下仅 `LocalOwner` 打开浏览器推 `browserOpened: true` 并完成或取消卡片；② OAuth 私密查询哨兵在日志、数据库、流广播与历史分页中出现次数严格等于 `0`；③ 两类只读 `DiagnosticNotice` 零污染 `AttentionTracker` 提醒数，于 `transcript.db` v5 跨重启无损还原，权限白名单未放宽。
+- 操作步骤：运行 `cargo test -p auriga-control-plane --locked`、`cargo test -p auriga-transcript --locked` 与 `cargo test -p auriga-host --test elicitation_barrier_e2e --all-features --locked`：① 分别以 `RemoteClient`、`LocalAdmin`、`RemoteNotifier`、`LocalOwner` 对 `ElicitationMode::Url` 待决卡片调用 `elicitation_open_url` 与 `elicitation_respond`（覆盖未装配端口兜底与装配受控 `ExternalBrowserPort` 桩场景）；② 全量扫描宿主落盘文本日志、`Debug`、`control.db`、`transcript.db`（兼查 Schema 版本维持基线 v6）、远程流事件与历史分页输出检索 OAuth 私密查询哨兵；③ 触发未知反向请求与拦截危险 URL 检查在线 `TimelineDelta`、`AttentionTracker` 待处理计数及重启后 `session_history_page` 回读，并核对 Tauri `capabilities/main.json` 权限未放宽。
+- 预期结果：① 非 `LocalOwner`（`RemoteClient`、`LocalAdmin`、`RemoteNotifier`）调用 `elicitation_open_url` 或 `mode: "url"` 裁决一律返 `Unauthorized` 且不消费未决卡片；未装配浏览器端口 `LocalOwner` 返 `CapabilityUnsupported`，装配端口下仅 `LocalOwner` 打开浏览器推 `browserOpened: true` 并完成或取消卡片；② OAuth 私密查询哨兵在日志、数据库、流广播与历史分页中出现次数严格等于 `0`；③ 两类只读 `DiagnosticNotice` 零污染 `AttentionTracker` 提醒数，于 `transcript.db` 基线 v6 跨重启无损还原，权限白名单未放宽。
 
 ### WKBN-047 本机 `mode: "url"` 网页授权确认交互、远程只读引导隔离与 `DiagnosticNoticeCard` 防 XSS 渲染
 
