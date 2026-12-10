@@ -9,7 +9,7 @@ use auriga_contract::{
     ApprovalCardPayload, ApprovalCardStatus, ClientFrame, ClientKind, CommandPayload,
     CommandResponse, ContractErrorCategory, CursorStreamFrame, HelloFrame, PermissionDecisionInput,
     ServerFrame, SessionCancelParams, SessionCreateParams, SessionPromptParams, TimelineDelta,
-    TimelineItemKind,
+    TimelineItemKind, TurnIdleWarningPayload, WatchState, WatchTopic,
 };
 use auriga_control_plane::domain::trust::LocalPeerEvidence;
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
@@ -72,6 +72,25 @@ impl Fixture {
         suspend_timeout_during_approval: bool,
         harness_id: &str,
     ) -> Self {
+        Self::open_with_timeouts(
+            mode,
+            request_timeout,
+            turn_idle_timeout,
+            suspend_timeout_during_approval,
+            Duration::from_secs(10),
+            harness_id,
+        )
+        .await
+    }
+
+    async fn open_with_timeouts(
+        mode: &str,
+        request_timeout: Duration,
+        turn_idle_timeout: Duration,
+        suspend_timeout_during_approval: bool,
+        soft_cancel_grace_timeout: Duration,
+        harness_id: &str,
+    ) -> Self {
         let tmp = TempTestDir::new("acp-interop");
         let workspace = tmp.sub("workspace");
         std::fs::create_dir_all(&workspace).expect("create workspace");
@@ -115,6 +134,7 @@ impl Fixture {
         } else {
             Some(turn_idle_timeout)
         };
+        config.harness_soft_cancel_grace_timeout = soft_cancel_grace_timeout;
         let host = HeadlessHost::start(config).expect("start host");
         let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
         let CommandResponse::SessionCreate(created) = client
@@ -293,6 +313,67 @@ impl Fixture {
             .expect("session row")
             .native_session_id
             .expect("native session ID")
+    }
+
+    async fn current_idle_warning(&self) -> Option<TurnIdleWarningPayload> {
+        let mut watch_client = InProcessProtocolClient::connect_local_owner(&self.host).await;
+        let initial = watch_client
+            .subscribe_watch("watch-idle-snapshot", WatchTopic::SessionsSummary)
+            .await
+            .expect("initial SessionsSummary snapshot");
+        let ServerFrame::WatchUpdate {
+            state: WatchState::SessionsSummary(summary),
+            ..
+        } = initial
+        else {
+            panic!("expected SessionsSummary WatchUpdate, got {initial:?}");
+        };
+        summary
+            .into_iter()
+            .find(|s| s.session_id == self.session_id)
+            .and_then(|s| s.idle_warning)
+    }
+
+    async fn wait_idle_warning(&self, expect_present: bool) -> Option<TurnIdleWarningPayload> {
+        let mut watch_client = InProcessProtocolClient::connect_local_owner(&self.host).await;
+        let initial = watch_client
+            .subscribe_watch("watch-idle-warning", WatchTopic::SessionsSummary)
+            .await
+            .expect("initial SessionsSummary snapshot");
+        if let ServerFrame::WatchUpdate {
+            state: WatchState::SessionsSummary(summary),
+            ..
+        } = initial
+            && let Some(item) = summary
+                .into_iter()
+                .find(|s| s.session_id == self.session_id)
+            && item.idle_warning.is_some() == expect_present
+        {
+            return item.idle_warning;
+        }
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "timed out waiting idle_warning={expect_present} for {}",
+                self.session_id
+            );
+            let Some(frame) = watch_client.next_frame(remaining).await else {
+                continue;
+            };
+            if let ServerFrame::WatchUpdate {
+                state: WatchState::SessionsSummary(summary),
+                ..
+            } = frame
+                && let Some(item) = summary
+                    .into_iter()
+                    .find(|s| s.session_id == self.session_id)
+                && item.idle_warning.is_some() == expect_present
+            {
+                return item.idle_warning;
+            }
+        }
     }
 
     async fn next_delta(&mut self, deadline: Instant) -> Option<Delta> {
@@ -954,7 +1035,6 @@ async fn acp_017_normalizes_unknown_stops_and_allows_the_next_turn() {
 #[tokio::test]
 async fn acp_016_017_fatal_turns_are_isolated_from_recovery() {
     for (scenario, reason) in [
-        ("foreign-idle", "超时"),
         ("no-ack", "超时"),
         ("approval-timeout", "超时"),
         ("close-before", "传输通道已关闭"),
@@ -977,11 +1057,6 @@ async fn acp_016_017_fatal_turns_are_isolated_from_recovery() {
             .expect("numeric PID");
         let mut timed_out_approval = None;
         match scenario {
-            "foreign-idle" => {
-                f.expect_text(&["assistant-part-1", "assistant-part-2"])
-                    .await;
-                f.quiet().await;
-            }
             "no-ack" => {
                 f.expect_text(&[
                     "assistant-part-1",
@@ -1049,6 +1124,57 @@ async fn acp_016_017_fatal_turns_are_isolated_from_recovery() {
         }
         recover_after_fatal_turn(f, scenario).await;
     }
+
+    verify_foreign_idle_soft_warning_and_explicit_cancel().await;
+}
+
+async fn verify_foreign_idle_soft_warning_and_explicit_cancel() {
+    // D8：外部会话噪音更新不重置看门狗；静默满阈值仅发软提示且不自动强杀，主动 cancel 超宽限期后才强杀并可恢复。
+    let mut f_foreign_idle = Fixture::open_with_timeouts(
+        "AURIGA_MOCK_ACP_V2",
+        Duration::from_secs(4),
+        Duration::from_millis(800),
+        true,
+        Duration::from_millis(600),
+        "mock",
+    )
+    .await;
+    f_foreign_idle.prompt("foreign-idle").await;
+    let native = f_foreign_idle.native_id();
+    let old_pid = native
+        .split('-')
+        .nth(2)
+        .expect("mock PID")
+        .parse()
+        .expect("numeric PID");
+    f_foreign_idle
+        .expect_text(&["assistant-part-1", "assistant-part-2"])
+        .await;
+    let warning = f_foreign_idle
+        .wait_idle_warning(true)
+        .await
+        .expect("foreign-idle soft warning");
+    assert!(warning.idle_secs >= 1);
+    assert!(
+        f_foreign_idle
+            .host
+            .process_registry()
+            .is_pid_managed(old_pid),
+        "soft warning must not auto-kill active ACP process"
+    );
+    f_foreign_idle.cancel().await;
+    f_foreign_idle
+        .expect_terminal(Some("软取消宽限期超时"))
+        .await;
+    assert!(
+        !f_foreign_idle
+            .host
+            .process_registry()
+            .is_pid_managed(old_pid),
+        "explicit cancel exceeding soft-cancel grace must kill process"
+    );
+    f_foreign_idle.quiet().await;
+    recover_after_fatal_turn(f_foreign_idle, "foreign-idle").await;
 }
 
 async fn open_fatal_fixture(scenario: &str) -> Fixture {
@@ -1148,15 +1274,18 @@ async fn expect_v1_turn(f: &mut Fixture, expected: &[&str]) -> Delta {
 async fn acp_022_split_rpc_timeout_and_v1_v2_watchdog_reset() {
     verify_acp022_v1_watchdog().await;
     verify_acp022_v2_watchdog().await;
+    verify_acp022_soft_warning_cleared_on_activity().await;
     verify_acp022_no_ack_short_timeout().await;
 }
 
 async fn verify_acp022_v1_watchdog() {
-    let mut f_v1 = Fixture::open_with_approval_suspension(
+    let mut f_v1 = Fixture::open_with_timeouts(
         "AURIGA_MOCK_ACP_REPLAY",
         Duration::from_millis(800),
-        Duration::from_millis(1800),
+        Duration::from_millis(900),
         true,
+        Duration::from_millis(600),
+        "mock",
     )
     .await;
     f_v1.prompt("[ACP022_V1_LONG_TURN]").await;
@@ -1184,9 +1313,51 @@ async fn verify_acp022_v1_watchdog() {
             break;
         }
     }
-    f_v1.expect_terminal(Some("超时")).await;
+    let warning = f_v1
+        .wait_idle_warning(true)
+        .await
+        .expect("v1 idle soft warning");
+    assert!(warning.idle_secs >= 1);
+    assert!(
+        f_v1.host.process_registry().is_pid_managed(old_v1_pid),
+        "v1 soft idle warning must not auto-kill healthy ACP process"
+    );
+    f_v1.cancel().await;
+    f_v1.expect_terminal(Some("软取消宽限期超时")).await;
     assert!(!f_v1.host.process_registry().is_pid_managed(old_v1_pid));
     f_v1.stop().await;
+}
+
+async fn verify_acp022_soft_warning_cleared_on_activity() {
+    let mut f = Fixture::open_with_approval_suspension(
+        "AURIGA_MOCK_ACP_V2",
+        Duration::from_secs(4),
+        Duration::from_millis(800),
+        true,
+    )
+    .await;
+    f.prompt("ack-first").await;
+    let native = f.native_id();
+    let pid: u32 = native
+        .split('-')
+        .nth(2)
+        .expect("mock pid")
+        .parse()
+        .expect("numeric pid");
+    f.expect_text(&["assistant-part-1", "assistant-part-2"])
+        .await;
+    let warning = f
+        .wait_idle_warning(true)
+        .await
+        .expect("ack-first soft warning");
+    assert!(warning.idle_secs >= 1);
+    assert!(f.host.process_registry().is_pid_managed(pid));
+
+    f.release("finish-ack-first");
+    assert!(f.wait_idle_warning(false).await.is_none());
+    f.expect_terminal(None).await;
+    f.expect_stop_reason("end_turn");
+    f.stop().await;
 }
 
 async fn verify_acp022_v2_watchdog() {
@@ -1396,8 +1567,16 @@ async fn verify_acp023_anti_deadlock_and_unbound(req_timeout: Duration, idle_tim
         .await;
     let stall_card = f_stall.expect_pending_approval("stall-after-tool").await;
     tokio::time::sleep(Duration::from_millis(1800)).await;
+    assert!(
+        f_stall.current_idle_warning().await.is_none(),
+        "审批挂起期间不得触发静默软提示"
+    );
     f_stall.approve(&stall_card.approval_id).await;
-    f_stall.expect_terminal(Some("超时")).await;
+    let stall_warn = f_stall
+        .wait_idle_warning(true)
+        .await
+        .expect("stall-after-clear soft warning");
+    assert!(stall_warn.idle_secs >= 1);
     f_stall.stop().await;
 
     let mut f_empty_req = Fixture::open_with_approval_suspension(
@@ -1410,7 +1589,11 @@ async fn verify_acp023_anti_deadlock_and_unbound(req_timeout: Duration, idle_tim
     f_empty_req
         .prompt("acp023-v2-requires-action-without-permission")
         .await;
-    f_empty_req.expect_terminal(Some("超时")).await;
+    let empty_warn = f_empty_req
+        .wait_idle_warning(true)
+        .await
+        .expect("requires_action without permission soft warning");
+    assert!(empty_warn.idle_secs >= 1);
     f_empty_req.stop().await;
 
     let mut f_foreign = Fixture::open_with_approval_suspension(
@@ -1421,7 +1604,11 @@ async fn verify_acp023_anti_deadlock_and_unbound(req_timeout: Duration, idle_tim
     )
     .await;
     f_foreign.prompt("acp023-v2-foreign-approval-idle").await;
-    f_foreign.expect_terminal(Some("超时")).await;
+    let foreign_warn = f_foreign
+        .wait_idle_warning(true)
+        .await
+        .expect("foreign approval soft warning");
+    assert!(foreign_warn.idle_secs >= 1);
     assert!(
         f_foreign
             .host
