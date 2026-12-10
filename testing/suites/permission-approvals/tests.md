@@ -1,14 +1,15 @@
 # permission-approvals 长期验收套件
 
 - 对应长期规格：openspec/specs/permission-approvals/spec.md
-- Stable IDs: APPR-001, APPR-002, APPR-003, APPR-004, APPR-005
-- Source definitions: openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md
+- Stable IDs: APPR-001, APPR-002, APPR-003, APPR-004, APPR-005, APPR-006
+- Source definitions: openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md
 
 ## 需求关联
 
 | 长期规格路径 | Requirement | Scenario | 用例 |
 | --- | --- | --- | --- |
 | openspec/specs/permission-approvals/spec.md | 严格权限审批原样透传、先到唯一裁决与失败关闭 | 多端并发抢批先到唯一生效、原样透传 optionId 与伪造选项拒绝 | APPR-001、APPR-004 |
+| openspec/specs/permission-approvals/spec.md | 严格权限审批原样透传、先到唯一裁决与失败关闭 | 原生 `availableDecisions` 动态全量投影、未知规则盲透传与缺失安全兜底 | APPR-006 |
 | openspec/specs/permission-approvals/spec.md | 严格权限审批原样透传、先到唯一裁决与失败关闭 | 子 Agent 委派后 0ms 瞬时并发审批不丢单与父取消连带关闭 | APPR-004 |
 | openspec/specs/permission-approvals/spec.md | 严格权限审批原样透传、先到唯一裁决与失败关闭 | 会话取消或宿主停机时未决审批自动失败关闭 | APPR-002、APPR-004 |
 | openspec/specs/permission-approvals/spec.md | 审批来源最小审计持久化与敏感正文脱敏 | 审批裁决先落库最小审计且绝不含敏感正文 | APPR-003、APPR-005 |
@@ -33,7 +34,6 @@
 - 操作步骤：在隔离临时目录装配挂载 `SqliteControlStore`（真实 `control.db`）与带可注入写失败开关测试桩的控制面运行时，启用结构化脱敏日志收集器：① 使用包含高辨识度提示词秘文 `"AURIGA_APPR_PROMPT_SECRET_991122"` 与工具参数秘文 `"AURIGA_APPR_TOOL_ARG_SECRET_334455"` 的会话触发反向权限审批，先注入一次 `record_approval_audit` 写失败开关并由 `LocalOwner` 提交合法 `ApprovalDecide`，核查 Harness 是否收到响应；② 关闭写失败开关后由已授权 `RemoteClient`（设备 `dev-audit-1`）重新提交合法 `ApprovalDecide` 完成审批；③ 只读打开 `control.db` 查询 `approval_audit` 全部列内容，并扫描全部宿主结构化日志文件与公开响应消息，最后停机清理临时目录。
 - 预期结果：① 审计写失败时控制面拒绝向 Harness 回送放行裁决（严格维持“先审计落库、后回送 Harness”不变量）；② 审计落库成功后方才回送 Harness，且 `approval_audit` 仅持久化 `session_id`、`approval_id`、`decision`、`selected_option_id`、`source_channel`（`"remote_wss"`）、`source_actor`（`"device:dev-audit-1"`）与 `decided_at_ms` 最小审计字段；③ `approval_audit` 全表、全部日志文件及公开错误中 `"AURIGA_APPR_PROMPT_SECRET_991122"` 与 `"AURIGA_APPR_TOOL_ARG_SECRET_334455"` 出现次数均严格为 `0`。
 
-
 ### APPR-004 子 Agent `0ms` 瞬时并发审批零丢单登记、抢批唯一裁决与子回合/父取消精准 fail-close
 
 - 用例级别：L4/L5
@@ -45,3 +45,9 @@
 - 用例级别：L4/L5（Windows/macOS/Linux）
 - 操作步骤：在隔离临时目录执行存储迁移与宿主审计闭环两项验证：① **v2 → v3 迁移与防降级验证**：准备真实 `v2`（`PRAGMA user_version = 2`）`control.db`（含既有 `workspaces`、`sessions`、`command_idempotency` 与 `approval_audit` 行），调用 `SqliteControlStore::open` 升级至 `v3`，检查 `backups/` 在线备份独立可读性、主库 `user_version == 3`、`approval_audit.subagent_session_id` 新增列及旧行完整性；另取 `v2` 副本通过 `open_with_migrations` 注入部分 DDL 后失败的迁移测试回滚与备份保留，再测 `user_version = 99` 高版本零字节 SHA-256 拒启；同时以带 `Some("sub-audit-1")`、`None` 以及非法空/纯空白 `Some("")` / `Some("  ")` 的 `ApprovalAuditRecord` 调用 `validate_approval_audit_record` 与 `record_approval_audit`，比对 `InMemoryControlStore` 与 `SqliteControlStore` 语义一致性；② **先落库后回送与全链路脱敏**：启动装配 `SqliteControlStore`（v3）与脱敏 `RotatingLogWriter` 的 `HeadlessHost`，使用携带提示词秘文 `"AURIGA_M22_PROMPT_SECRET_8811"` 与工具参数秘文 `"AURIGA_M22_TOOL_SECRET_9922"` 的主会话与子会话（`subagent_session_id = "sub-audit-1"`）触发反向审批：先注入 `record_approval_audit` 写失败开关提交合法 `ApprovalDecide` 核查 Harness 是否收到响应，关闭故障开关后由已授权 `RemoteClient` 完成主/子审批裁决，最后只读查询 `control.db` `approval_audit` 全表并扫描全部日志文件与公开错误输出，清理临时目录。
 - 预期结果：① `control.db` 在线备份完整可读、单事务原子升至 `v3`（失败回滚保 `v2`、高版本零字节 SHA-256 不变拒启）；`InMemoryControlStore` 与 `SqliteControlStore` 的 `readiness().schema_version` 均为 `3`，且空/纯空白 `subagent_session_id`（`Some("")` / `Some("  ")`）在 `validate_approval_audit_record` 中双端统一返回 `ControlStoreError::InvalidInput` 拒绝；② 审计写失败时拒绝向 Harness 回送放行裁决；写成功后方才回送 Harness，且 `approval_audit` 精准落盘 `session_id`、可选 `subagent_session_id`（主会话为 `NULL`，子会话为 `"sub-audit-1"`）、`approval_id`、`decision`、`selected_option_id`、`source_channel`、`source_actor` 与 `decided_at_ms`；③ `control.db`、`auriga.log*` 及公开错误中 `"AURIGA_M22_PROMPT_SECRET_8811"` 与 `"AURIGA_M22_TOOL_SECRET_9922"` 出现次数均严格为 `0`。
+
+### APPR-006 D10a 原生 `availableDecisions` 动态全量投影、未知规则与大整数盲透传原样回写及缺失安全兜底 4 项
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/harness-driver` 单测、`crates/host/tests/codex_app_server_interop.rs`（`approval_matrix` 断言补强）与 `crates/host/tests/harness_governance_d1_d11_e2e.rs` 中装配真实 `HeadlessHost`（`SqliteControlStore` + `TranscriptStore` + `HostHarnessAdapter` + `mock_codex_app_server`），同时建立 `LocalOwner`、`RemoteClient`、`LocalAdmin` 与 `RemoteNotifier` 连接执行四组验证：① **新版 `availableDecisions` 零丢项投影与大整数/嵌套规则盲透传**：配置 `mock_codex_app_server` 在 `item/commandExecution/requestApproval` 与 `item/fileChange/requestApproval` 携带包含标准字符串选项、复杂规则对象（如 `acceptWithExecpolicyAmendment`、`applyNetworkPolicyAmendment`）及未知自定义规则对象含超 IEEE 754 `2^53 - 1` 大整数 `{"futureRule":{"seq":900719925474099312345,"nested":true}}`（同时附带敏感命令上下文哨兵）的 `availableDecisions`（覆盖根线程与 `0ms` 瞬时委派子线程并发审批）；核查前端/控制面收到的 `ApprovalCard.options` 数量、`kind` 归类与原始字段（断言无敏感命令上下文泄漏至选项展示字段）；② **伪造拒斥、多端抢批与词法原样盲透传回写**：先用 `LocalAdmin`/`RemoteNotifier` 尝试裁决及 `LocalOwner` 提交伪造 `optionId` 验证不消费；随后令 `LocalOwner` 与 `RemoteClient` 并发（`tokio::join!`）抢批该未知自定义规则 `optionId`，核查 `mock_codex_app_server` 实际收到的 JSON-RPC 响应原文、审计表 `approval_audit` 与先到唯一生效性；③ **老版本缺失 `availableDecisions` 安全兜底 4 项**：配置 `mock_codex_app_server` 发送省略 `availableDecisions` 的审批请求，核查 `ApprovalCard.options` 精确包含 `accept`、`acceptForSession`、`decline`、`cancel` 4 项 `option_id` 集合并验证裁决正常回写；④ **取消与宿主停机自动失败关闭**：在存在待决动态审批（含子审批）时分别执行 `session_cancel` 与 `HeadlessHost::shutdown()`，核对向下行回写取消决策、启动参数纯洁性与常规回合零覆写。
+- 预期结果：① 新版 `availableDecisions` 100% 零丢项投影为 `PermissionOptionWire` 列表（每项携带薄 `kind` 归类供展示，未知自定义规则保持 `kind: None` 且绝不丢弃），敏感命令正文零泄漏；② 越权与伪造选项均被拒绝且不消费待决审批；多端并发抢批严格仅先到者成功，回写至 `mock_codex_app_server` 的 JSON 原文 **100% 词法无损盲透传原始自定义规则对象与精确大整数字面量 `900719925474099312345`**（绝不截断或转科学计数），`approval_audit` 先落库后回写；③ 缺失 `availableDecisions` 时精确安全兜底生成 `{"accept", "acceptForSession", "decline", "cancel"}` 4 项并正常完成裁决；④ 父取消与宿主停机时全部未决主/子审批立即自动失败关闭回送取消裁决，受管进程树归零。

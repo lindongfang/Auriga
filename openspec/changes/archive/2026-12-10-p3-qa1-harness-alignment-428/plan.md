@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（6 份产物与 D1–D11 方案审阅） | 独立 `reviewer`（不继承起草/编码对话） | `[Lens-Harness]` `[Lens-Governance]` `[Lens-Security]` `[Lens-Contract]`：核查 7 份增量 specs 与 D1–D11/#419/#428 对齐、出站参数/线缆零覆写对照表、`tests.md` 既有修订 ID 主归属准确与无假阳性、`WP1` 写范围零越界 | `verify-suite.mjs --change p3-qa1-harness-alignment-428` 与 `npm run check:spec` 通过且无有效 `blocker`/`major` | passed | `R1 (ccb6e6c7) -> R2 (623114d7, 点状收口 F-PRE-05) passed`：`F-PRE-01..05` 全部核验关闭，0 未关闭高危项 |
-| 集成交付门禁（绑定受测集成 Commit SHA） | 独立 `reviewer`（不继承开发对话） | `[Lens-Harness]` `[Lens-Governance]` `[Lens-Security]` `[Lens-Contract]`：核查受测 `commit SHA` `git diff`（零改动 `crates/*/src/**` 与 `clients/apps/**`）、测试断言真实性与防假阳性、日志/库扫描零泄漏及 `docs/` 与代码一致性 | 独立 `tester` 必需用例全绿且审查两步收敛 `passed` | pending | 待锁定受测 `commit SHA` 后与独立 `tester` 并行执行 |
+| 集成交付门禁（绑定受测集成 Commit SHA） | 独立 `reviewer`（不继承开发对话）与独立 `tester` | `[Lens-Harness]` `[Lens-Governance]` `[Lens-Security]` `[Lens-Contract]`：核查受测 `commit SHA` `git diff`（零改动 `crates/*/src/**` 与 `clients/apps/**`）、测试断言真实性与防假阳性、日志/库扫描零泄漏及 `docs/` 与代码一致性 | 独立 `tester` 必需用例全绿且审查两步收敛 `passed` | passed | `R1 (970bf189 @ 756448c1, changes_requested: F-G2-01..03) -> fix commit af65b686 -> R2 (6c00296a @ af65b686, passed)`；独立 `tester` (`5593a1b0 @ af65b686`) `passed` |
 
 ## Main E2E
 
@@ -76,15 +76,27 @@ alternative_checks:
 | F-PRE-03 | Pre-Code R1 (`ccb6e6c7`) | major | pre-code | `tests.md` `WKBN-034`/`042`/`046` 错将未覆盖点挂至 `workbench-settings-command.spec.ts` 而与 `WP1` 写范围冲突（实际已在 `desktop-workbench.spec.ts` L2190–2335、`conversation-timeline.spec.ts` 与 `workbench-settings-command.test.ts` 覆盖） | pre-code 产物修正 | closed | R1 (`ccb6e6c7`) 核验已修正 `design.md` 与 `tests.md` 指向前置 `#427` 已有测试，严守零改 `clients/**`，待 R2 收敛审 |
 | F-PRE-04 | Pre-Code R1 (`ccb6e6c7`) | minor | pre-code | `HarnessesTab.tsx` 按钮实际文案为 `「重载环境并平滑重启」`（`data-testid="harness-reload-env-btn"`），`tests.md` 与 `specs/desktop-workbench` 误写为 `「重载本机登录环境」` | pre-code 产物修正 | closed | R1 (`ccb6e6c7`) 核验已统一对齐源码按钮文案，待 R2 收敛审 |
 | F-PRE-05 | Pre-Code R2 (`623114d7`) | major | pre-code | `specs/desktop-workbench/spec.md` 第 55 行对 `ComposerDock` 仍写“仅显式切换非默认项时派发 `session_config_update`（选回默认下发 `null`）”，与 `session_config.rs` / `CapabilitySelectors.tsx` 不一致 | pre-code 产物修正 | closed | R2 (`623114d7`) 同会话点状增量核验已关闭 |
+| F-G2-01 | Gate 2 R1 (`970bf189`) | major | `756448c1` | `harness_governance_d1_d11_e2e.rs` D11 `host_b` 未装配 `RotatingLogWriter` 导致 `log_b` 扫描为空目录假阳性，且清理延迟调小发生在回合结束之后未实测 `!staged_b2.exists()` 与符号链接诱饵 | `af65b686` | closed | R2 `6c00296a` 审校及 `5593a1b0` 实测均核验关闭 |
+| F-G2-02 | Gate 2 R1 (`970bf189`) | major | `756448c1` | `docs/test/codex-dual-track-verification.md:30` 错将 `daem_025_real_agy_acp_e2e` 命令指向 `--test agy_acp_guardrails`（实际位于 `crates/host/tests/headless_session_loop.rs`） | `af65b686` | closed | R2 `6c00296a` 审校与 `tests.md` `DAEM-024` 同步核验关闭 |
+| F-G2-03 | Gate 2 R1 (`970bf189`) | minor | `756448c1` | ① `harness_governance_d1_d11_e2e.rs:987` 注释 `150ms/600ms/950ms` 与实设 `250ms/2500ms/350ms` 不一致；② D1 未装配 `RotatingLogWriter` 与 `control.db` 哨兵扫描 | `af65b686` | closed | R2 `6c00296a` 审校及 `5593a1b0` 实测 `7/7` 通过确认关闭 |
 
 ## Verification Results
 
-- 受测版本：待 `WP1` 完成并锁定干净集成 `commit SHA` 后回填
-- 执行者与环境：待独立 `tester` / `reviewer` 执行并回填
-- 验证命令及退出码：待回填
+- 受测版本：分支 `issue428_implement`，最终受测集成 commit `af65b68670a0cb2dd9c18c7252b0dc845f77cab9`（基准 `767d1c8d..af65b686`，前序 R1 基线 `756448c1`；纯文档归档后续 commit 相对于 `af65b686` 零产品与测试代码改动）
+- 执行者与环境：独立 `tester`（会话 `5593a1b0`）与独立 `reviewer`（会话 `6c00296a`，接力 R1 `970bf189`），Windows 主机工作区；因宿主机 `D:\Application\Rust\target\debug\auri.exe` 被用户运行中进程锁定，全部 Rust Cargo 验证使用隔离环境变量 `$env:CARGO_BUILD_JOBS="2"; $env:CARGO_TARGET_DIR="D:\Application\Rust\target-issue428"`；详细命令日志与 44 条用例对照表落盘于 gitignored 目录 `testing/runs/p3-qa1-harness-alignment-428/report.md`
+- 验证命令及退出码：
+  - `cargo test -p auriga-host --test harness_governance_d1_d11_e2e --locked`（`@ af65b686`）：退出码 `0`（`7 passed; 0 failed; 0 ignored`）
+  - `cargo test -p auriga-host --test standard_acp_interop --locked`（`@ 756448c1` 及 `af65b686` `check:rust` 覆测）：退出码 `0`（`22 passed; 0 failed; 0 ignored`）
+  - `cargo test -p auriga-host --test codex_app_server_interop --locked`（`@ 756448c1` 及 `af65b686` `check:rust` 覆测）：退出码 `0`（`12 passed; 0 failed; 5 ignored`）
+  - `cargo test -p auriga-host --test workspace_dependency_rules --locked`（`@ 756448c1` 及 `af65b686` `check:rust` 覆测）：退出码 `0`（`8 passed; 0 failed; 0 ignored`）
+  - `npm run check:spec`（`@ af65b686`）：退出码 `0`（13 active+specs / 54 archived passed；12 suites / 300 cases / 247/247 scenarios mapped）
+  - `npm run check:web`（`@ 756448c1`，`af65b686` 对 `clients/**` 零改沿用；端口 `127.0.0.1:4173` 空闲）：首次 16 workers 时 `check:static`（10/10）、`vitest`（24 文件 173/173）、`vite build` 全部通过，Playwright 16 workers 下 `81 passed / 5 failed`（WebKit 5 例在 30s 超时）；立即降并发执行 `npm --prefix clients run test:e2e -- --workers=4` 退出码 `0`（`86 passed; 0 failed`，Chromium 43/43 + WebKit 43/43 全过）
+  - `npm run check:rust`（`@ af65b686`）：退出码 `0`（`build:web`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`、全工作区 `--lib --bins` 315 passed / 1 ignored、`--tests --all-features --test-threads=2` 全 33 个集成测试二进制 0 failed、`--doc` `auriga_control_plane` 1+13 passed 全部退出码 `0`）
 
-| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| Case Scope | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| 39 条确定性 L1–L5 自动化用例（含 `ACP-022/023/027/028/031/032/035/036/037/038(确定性)/040/042/043/046/050/052/056`、`SESS-014/016/020/021/033..038`、`DAEM-024(确定性)/034/038`、`APPR-006`、`PROT-037/043/044`、`WKBN-034/039/041/042/046`） | 独立 `tester`（`5593a1b0`）+ 独立 `reviewer`（`6c00296a`） | `af65b686`（前端沿用 `756448c1` 零改实测） | `passed` | 详见 `testing/runs/p3-qa1-harness-alignment-428/report.md`；其中前端 `WKBN-039/041/046` 所涉 5 例 WebKit 用例在 16 workers 并发下出现 30s 超时抖动，经 `--workers=4` 复测 `86/86` 全绿；`AURIGA_CODEX_ACP_CMD`/`DriverTrack::Auto`/`DEFAULT_CODEX_MODELS`/默认 `-c thread_unload_delay_secs=5`/`read_pool.rs` 零生产残留 |
+| 6 项外部真实二进制 / 登录态 L6 `#[ignore]` 探针（`ACP-009`、`ACP-020`、`ACP-053`、`DAEM-007`、`DAEM-025`、`DESK-009` 及 `ACP-038` 2 个真实子探针） | 独立 `tester`（`5593a1b0`） | `af65b686` | `not-run` | 本机未配置 `AURIGA_CODEX_APP_SERVER_CMD`、`AURIGA_PI_ACP_CMD`、`AURIGA_AGY_ACP_CMD` 环境变量；已逐一核实全部函数均带缺失前提显式 `panic!` 防假阳性守卫，不以 mock 替代 |
 
-- 未执行项与已知限制：待回填
-- 问题关闭依据：none
+- 未执行项与已知限制：6 项 L6 外部真实二进制/已认证探针（`ACP-009`、`ACP-020`、`ACP-053`、`DAEM-007`、`DAEM-025`、`DESK-009`）及 `ACP-038` 真实子探针因缺外部 CLI/凭据如实记为 `not-run`；Rust 全量构建隔离于 `D:\Application\Rust\target-issue428` 以避开宿主机运行中 `auri.exe` 文件锁；`#460` 与 `#461` 能力按任务边界未在本单测试或修改源码。
+- 问题关闭依据：`F-PRE-01..05` 于编码前门禁关闭；`F-G2-01..03` 于 commit `af65b686` 修复并经 Gate 2 R2 独立审校（`6c00296a`）与独立复测（`5593a1b0`）关闭。
