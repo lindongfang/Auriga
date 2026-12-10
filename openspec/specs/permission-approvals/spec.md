@@ -8,12 +8,17 @@
 
 ### Requirement: 严格权限审批原样透传、先到唯一裁决与失败关闭
 
-当受管 Harness（含主会话或由主会话派生的任意层级子 Agent 会话）发起反向权限审批请求时，宿主 MUST 通过整棵主子会话树共享的唯一根 `SessionActor` 在 `0ms` 内存同步路径立即登记待决状态并完整保留透传原始选项列表、精确 `optionId`、可选 `subagentSessionId` 与脱敏工具上下文，绝不依赖跨库异步查表路由或擅自删改伪造选项；仅持有会话写令牌的连接被允许提交审批裁决，本机管理范围与推送中继连接 MUST 被明确拒绝返回未授权；同一待决审批收到多方并发裁决请求时，控制面串行执行体 MUST 仅使最先校验通过的一次裁决生效并回送给 Harness，其余并发抢批请求 MUST 返回非法请求错误而不触发重复回送；若提交的 `optionId` 不属于该待决审批的原始选项集合，宿主 MUST 拒绝该请求且保留待决状态；当主会话被取消、底层连接断开或宿主停机时，全部主会话及所属子会话的未决审批 MUST 一律失败关闭回送取消裁决，绝不默认放行。
+受管 Harness 发起反向权限审批时，宿主 MUST 通过唯一根 `SessionActor` 同步零丢项登记并透传原始选项（ACP `PermissionOption` 与 Codex 全量 `availableDecisions`，缺失兜底 4 项），仅附薄 `kind` 归类并在回写时词法无损盲透传原始决策 JSON；严格履行写令牌鉴权、先到唯一生效、伪造拒绝与取消/停机失败关闭。
 
 #### Scenario: 多端并发抢批先到唯一生效、原样透传 optionId 与伪造选项拒绝
 
 - **WHEN** 受管 Harness 发起带多个自定义 `optionId` 与扩展属性的权限审批请求，先有客户端提交伪造的 `optionId`，随后两个已授权客户端并发提交不同的合法裁决，最后有本机管理范围连接尝试审批时
 - **THEN** 伪造 `optionId` 请求 MUST 被拒绝且不消费该审批；先到合法客户端 MUST 唯一生效并将精确匹配的 `optionId` 原样回送给 Harness，后到抢批客户端 MUST 收到失败错误且 Harness 仅收到一次响应；本机管理范围连接的审批请求 MUST 返回未授权错误
+
+#### Scenario: 原生 `availableDecisions` 动态全量投影、未知规则盲透传与缺失安全兜底
+
+- **WHEN** 原生 Codex 插件依次发起：（1）携带 `availableDecisions`（含多条标准决策及携带超大整数或嵌套规则的未知自定义规则对象）的审批请求，客户端选中该未知自定义规则选项提交裁决；（2）未携带 `availableDecisions` 字段的旧版服务端审批请求时
+- **THEN** 场景（1）审批卡片 MUST 零丢项完整呈现全部 `availableDecisions` 项（含薄 `kind` 归类），回写至底层 `codex app-server` 的 JSON MUST 按原始规则对象与精确大整数字面量词法原样盲透传；场景（2）MUST 安全兜底生成完整 4 项标准选项（`accept`、`acceptForSession`、`decline`、`cancel`）并正常回写选定项
 
 #### Scenario: 子 Agent 委派后 0ms 瞬时并发审批不丢单与父取消连带关闭
 

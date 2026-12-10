@@ -214,7 +214,7 @@
 ## ADR-0017 会话生命周期、本地存储与跨端并发控制精简
 
 - **状态**：部分实现（2026-12-02）
-- **修订**：其中人工交互会话默认空闲卸载阈值（原 `3600s`）与单一 `1:1` 进程装配约定（新增共享多路复用守护模型 `NativeLifecycle::SharedServer`）已由 [ADR-0026](#adr-0026-纯粹对接原则与双生命周期-harnessdescriptor-标准接入规范) 修订为默认 `600s` 与双生命周期模型。
+- **修订**：其中人工交互会话默认空闲卸载阈值与 `1:1` 进程装配约定（新增共享多路复用守护模型 `NativeLifecycle::SharedServer`）先由 [ADR-0026](#adr-0026-纯粹对接原则与双生命周期-harnessdescriptor-标准接入规范) 演进为双生命周期模型；后续已由 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 演进为分级温和保活：`SessionProcess` 默认 `1800s`（30 分钟），`SharedServer` 默认 `7200s`（2 小时）并维持最近活跃 `LRU(8)` 常驻保热。
 - **背景**：对照同类 Agent 控制面实践（T3 Code、Paseo）与个人单节点定位审视既有设计，发现多处源自 `v2` 的冗余复杂度与潜在踩坑点：
   1. 将 `transcript.db` 置于系统临时缓存目录并执行 30 天 / 10 GiB 自动淘汰，会导致不支持标准重放的 Harness 历史对话永久丢失，也会破坏支持重放会话的首屏秒开；而经内存窗口合并落盘后，结构化文本历史实际体积很小。
   2. 预设 50 个活跃主会话名额配额表、容量水位推送与容量管理向导，将简单的“空闲进程休眠”过度复杂化；同时过短的空闲回收会打断有状态 MCP 连接，而缺乏分级回收又会在未来自动派发短任务时堆积闲置进程。
@@ -310,7 +310,7 @@
 ## ADR-0023 非对称混合双轨控制面与多方言驱动底座
 
 - **状态**：已接受（2026-12-05，随 `harness-transport-and-multi-driver-spi` 实施）
-- **修订**：其中“风控熔断/并发信号量与独立 `ShortTtlReadPool`”部分已被 [ADR-0026](#adr-0026-纯粹对接原则与双生命周期-harnessdescriptor-标准接入规范) 取代并清理；7-Crate 单向依赖边界、双轨模型（`Native` / `StandardAcp`）与跨轨隔离规则继续有效；另经 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 收紧为静态绝对二分选路（命中已注册原生插件 100% 走原生，缺可执行文件直接报错引导，建连与运行期均严禁暗中滑轨至通用 ACP）。
+- **修订**：其中“风控熔断/并发信号量与独立 `ShortTtlReadPool`”部分已被 [ADR-0026](#adr-0026-纯粹对接原则与双生命周期-harnessdescriptor-标准接入规范) 取代并清理（`read_pool.rs` 已物理移除）；7-Crate 单向依赖边界、`Native` / `StandardAcp` 模型与跨轨隔离规则继续有效；另经 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 进一步收口：`DriverTrack::Auto` 已物理清退，L3 演进为「通用 ACP 默认引擎 + `DriverPluginRegistry` 逻辑插件注册中心」（新增 `descriptor.rs` 与 `drivers/codex_app_server_backend.rs`）与静态绝对二分选路（命中已注册原生插件 100% 走原生，缺可执行文件直接报错引导，建连与运行期均严禁暗中滑轨至通用 ACP）；`TurnIdleWatchdog` 演进为默认 10 分钟（`600s`）纯内存态静默软提示（绝不强杀健康进程，审批/提问挂起暂停计时，仅显式有限 `approval_timeout` 触发失败），且 `SharedServer` 单会话取消超期仅注销自身路由绝不株连同守护健康会话。
 - **背景**：在既有的单向 7-Crate 架构下，`crates/harness-driver` 与 `crates/host/src/harness_adapter.rs` 仍与单一标准 ACP 深度耦合，无法隔离新协议状态机演化风险（如后续直连 `codex app-server`、`pi --mode rpc`、`claude stream-json` 及 `agy acp` 并发/风控守卫），也尚未完整收口看门狗审批有限超时、非阻塞软取消兜底、ANSI 免疫委托预筛以及基于 `session_blob_refs` 的附件归属强校验。按治理规范须在不新增第 8 个 Crate 且零修改 `auriga-contract` 线上契约的前提下确立多协议 L1/L2/L3 边界。
 - **决策**：
   1. **保持 7-Crate 单向依赖铁律，纵向切分四层职责**：不新增任何 Crate。L1 进程与 JSONL 传输底座（`crates/harness-driver/src/transport/{spawner,framing,router}`）与 L2 横向平铺协议方言引擎（`crates/harness-driver/src/engines/acp/` 等）仅依赖 `auriga-platform` 且零依赖 `auriga-contract`；错误模型去 ACP 命名化为 `DriverError`（附风控/鉴权提示 `DriverErrorHint`，保留 `AcpDriverError` 兼容别名）。
@@ -347,7 +347,7 @@
 ## ADR-0026 纯粹对接原则与双生命周期 HarnessDescriptor 标准接入规范
 
 - **状态**：已实现（2026-12-07）
-- **修订**：2026-12-08 对齐真实源码与长期规格中的 `NativeLifecycle::{SharedServer, SessionProcess}` 枚举变体命名；另记后续演进在 `CLN-01`（41 类指令）基础上新增 `host_list_directories`（共 42 类）、支持 Codex 共享守护全路由空置默认 `1800s` 自动休眠回收，并将默认权限模式收缩至「设置 → Harness」按驱动独立持久化；2026-12-09 由 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 进一步收紧 Harness 管控不变量（确立六大核心理念与五条防跑偏原则：废除私加 `-c` 等非入口参数与静态假模型名单、物理分离 Observed/Override 实现常规回合零覆写、长静默仅软提示不强杀及 `SharedServer` 取消零株连）。
+- **修订**：2026-12-08 对齐真实源码与长期规格中的 `NativeLifecycle::{SharedServer, SessionProcess}` 枚举变体命名；后续演进在 `CLN-01`（41 类指令）基础上已演进至 **45 类指令**（增补 `host_list_directories`、`host_create_directory`、`harness_config_remove`、`harness_reload_env`）；2026-12-09/10 由 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 进一步收紧 Harness 管控不变量并已落地收口：废除私加 `-c` 等非入口参数与静态假模型名单、物理分离 Observed/Override 实现新建与常规回合零覆写（含不自动回填覆写默认值、`resume`/`load` 不回环）、分级温和保活升级为 `SessionProcess = 1800s` / `SharedServer = 7200s` + `LRU(8)`（共享守护全空置默认 `1800s` 休眠）、下行选路升级为通用 ACP 默认引擎 + `DriverPluginRegistry` 逻辑插件注册中心、长静默仅软提示不强杀及 `SharedServer` 取消零株连。
 - **背景**：在演进主线合并多方言驱动底座后，早期面向受限实验场景设计的服务端并发进程数门控（`host_concurrency_update`）、跨会话风控熔断锁死（`harness_circuit_reset` / `HarnessCircuitOpen`）、后端只读连接池及客户端 `session_prewarm` 后台预热引入了跨多层协议契约、状态机与 UI 的冗余耦合，且客户端新建会话时尚未与后端声明的 `HarnessCapabilities`（模型与权限档位）全链路对齐。为遵循 Auriga“仅作纯协议控制面与可观测桥接”的纯粹对接定位并沉淀可复用的标准接入规范，须对协议、控制面、宿主、前端及文档做一次原子清退与定型。
 - **决策**：
   1. **纯粹对接原则与物理清退范围**：
@@ -379,7 +379,8 @@
 
 ## ADR-0028 Harness 管控六大核心理念、五条防跑偏原则与 [Lens-Harness] 审查靶点
 
-- **状态**：已采纳（2026-12-09，待后续全局冲突扫描并按独立 OpenSpec 变更完成代码与长期规格对齐后推进为已实现）
+- **状态**：已实现（2026-12-10，D1–D11 主体已随 `#421–#429` 与 `#428` 验收归档落地闭环；标准 ACP 按需前置能力探测与缓存由 `#460` 专项跟进，Codex `401/403/429` 错误分类透传、运行期覆写跨空闲卸载保持及动态 `supported_efforts` 聚合由 `#461` 专项跟进）
+- **修订**：2026-12-10 完成全仓代码与长期规格 D1–D11 主体收口（清退 `DriverTrack::Auto`、`AURIGA_CODEX_DRIVER`、`AURIGA_CODEX_ACP_CMD`、`DEFAULT_CODEX_MODELS`、`-c thread_unload_delay_secs=5`；落地通用 ACP 默认引擎 + `DriverPluginRegistry`、冷启动按需发现与声明式 `customArgs` 防注入、分级保活 `1800s`/`7200s+LRU(8)`/守护 `1800s` 休眠、`TurnIdleWatchdog` 600s 内存软提示不强杀、审批 `availableDecisions` 原文盲透传、`<data_dir>/runtime/codex-attachments/` 30s 延迟清理与持锁启动扫孤儿、`harness_reload_env` 与白名单平滑换代）；并在 [Harness 管控原则](harness.md) 第 2、5 条确立「看历史零唤醒、禁开机全量拉起风暴；新建会话与驱动配置按需单飞前置探测并缓存真实能力与模型列表」目标口径（具体源码跟进边界见 `#460`、`#461`）。
 - **背景**：随着 Auriga 作为个人统一 Harness 控制面持续通过 Vibe Coding 演进，开发过程中容易出现“贴心补默认值”“私加 CLI 调优参数（如 `-c thread_unload_delay_secs=5`）倒逼卸载”“内置静态假模型名单兜底”“建连期或运行期暗中滑轨至通用 ACP”以及“看门狗长静默强杀健康进程或共享守护取消株连同进程健康会话”等问题。上述倾向会直接破坏原生 Harness 流程、打碎 Harness 本地线程缓存与大模型 Prompt Cache（KV Cache）。
 - **决策**：
   1. **确立独立权威专题文档 [Harness 管控原则](harness.md)**：沉淀总纲（「纯控制面与可观测桥接：外围治理、内核零侵入」）、六大核心理念（零干预原生流程、缓存一等公民、常规回合零覆写与 Observed/Override 物理分离、严禁私加非入口参数与暗改环境、能力驱动与诚实边界、外围与内核职责清晰二分）及五条 Vibe Coding 防跑偏原则。

@@ -8,7 +8,7 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 
 | 平台能力 | Windows | macOS | Linux |
 |---|---|---|---|
-| **宿主本地应用数据目录（双库物理分置）** | `%LOCALAPPDATA%\Auriga`（存放 `control.db`、`transcript.db` 与 `blobs/`，排除漫游配置） | `~/Library/Application Support/Auriga`（存放 `control.db`、`transcript.db` 与 `blobs/`；`transcript.db` 与 `blobs/` 标记 `NSURLIsExcludedFromBackupKey` 排除系统云同步） | `$XDG_DATA_HOME/auriga`（存放 `control.db`、`transcript.db` 与 `blobs/`） |
+| **宿主本地应用数据目录（双库物理分置）** | `%LOCALAPPDATA%\Auriga`（存放 `control.db`、`transcript.db`、`blobs/` 与隔离运行态目录 `runtime/codex-attachments/`，排除漫游配置） | `~/Library/Application Support/Auriga`（存放 `control.db`、`transcript.db`、`blobs/` 与 `runtime/codex-attachments/`；`transcript.db` 与 `blobs/` 标记 `NSURLIsExcludedFromBackupKey` 排除系统云同步） | `$XDG_DATA_HOME/auriga`（存放 `control.db`、`transcript.db`、`blobs/` 与 `runtime/codex-attachments/`） |
 | **节点与设备密钥保管** | DPAPI（当前用户范围，`CRYPTPROTECT_UI_FORBIDDEN`，严禁 `CRYPTPROTECT_LOCAL_MACHINE`；优先 TPM / CNG 不可导出密钥） | Keychain（优先 Secure Enclave 不可导出密钥） | Secret Service（无桌面密钥环环境**默认拒绝启动**；仅显式指定权限为 `0600` 且属主为当前用户的密钥文件时降级放行，并在节点状态与界面明确标记降级保护） |
 | **本机 Owner 通道与短路径约束** | Named Pipe + 当前用户 SID 精确校验 + `GetNamedPipeClientProcessId` 对端进程核验 + `PeekNamedPipe` 非阻塞超时探测与唤醒停机 | 用户专属 `0700` 短临时目录 Unix Domain Socket（规避 `sun_path` **104 字节**内核上限，锁文件记录实际地址）+ `LOCAL_PEERCRED` / `getpeereid` 与 `LOCAL_PEERPID` 核验 + `poll` 中断受理（消除 `O_NONBLOCK` 继承） | `$XDG_RUNTIME_DIR/auriga/` 短路径 Unix Domain Socket（规避 108 字节上限）+ `SO_PEERCRED`（uid + pid）核验 + `poll` 中断受理 |
 | **数据目录独占锁** | 操作系统文件独占锁（`LockFileEx`） | `flock` 文件独占锁 | `flock` 文件独占锁 |
@@ -16,7 +16,7 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 | **本地网络与路由变动只读监听（`net_watch`）** | `NotifyIpInterfaceChange` + `NotifyRouteChange2`（退出严格先 `CancelMibChangeNotify2` 再停防抖线程与释放上下文，半初始化失败即撤销） | `PF_ROUTE` 原始监控套接字 + `pipe` + `fcntl(FD_CLOEXEC / O_NONBLOCK)` + `poll` | `AF_NETLINK` (`RTMGRP_LINK \| RTMGRP_IPV4_IFADDR \| ...`) + `pipe2` + `poll` |
 
 - 拉起受管 Harness 子进程时严禁经过 Shell 字符串拼接，采用可执行文件绝对路径与显式 `stdio` 句柄白名单直接拉起，并清除指向本机 Owner 通道的环境变量（见 [ADR-0005](decisions.md)）。
-- **登录环境 `PATH` 安全快照采集**：针对 macOS / Linux 下桌面双击启动或服务模式不加载用户 `.zshrc` / `.bashrc` 导致工具链（如 Homebrew、`cargo`、`node`、`pnpm`、`mise`）缺失的问题，`crates/platform` 在宿主启动时（及收到显式环境刷新指令时）以非拼接参数安全调用一次用户登录 Shell（先输出哨兵标记，Linux 通过 `/usr/bin/env -0`、macOS 通过 `/usr/bin/awk` 遍历 `ENVIRON` 输出 NUL 分隔变量，避开 macOS BSD `env` 不支持 `-0`）采集基础环境快照，拉起 Harness 时仍采用无 Shell 直接 `exec` 注入并支持启动配置按项覆盖（见 [ADR-0017](decisions.md)）。
+- **登录环境 `PATH` 安全快照采集**：针对 macOS / Linux 下桌面双击启动或服务模式不加载用户 `.zshrc` / `.bashrc` 导致工具链（如 Homebrew、`cargo`、`node`、`pnpm`、`mise`）缺失的问题，`crates/platform` 在宿主启动后台异步预热（3 秒有界超时，不阻塞本机通道冷启动）及本机显式触发 `harness_reload_env` 重载时，以非拼接参数安全调用用户登录 Shell（先输出哨兵标记，Linux 通过 `/usr/bin/env -0`、macOS 通过 `/usr/bin/awk` 遍历 `ENVIRON` 输出 NUL 分隔变量，避开 macOS BSD `env` 不支持 `-0`）采集基础环境快照；常规读取零阻塞命中快照，拉起 Harness 时采用无 Shell 直接 `exec` 注入并支持启动配置按项覆盖（见 [ADR-0017](decisions.md)、[ADR-0028](decisions.md)）。
 - **工作区路径规范化**：`crates/platform` 统一封装三平台物理路径规范化规则（消除 Windows 盘符大小写与 `\\?\` 扩展长路径前缀差异，解析 macOS `/var` → `/private/var` 等系统级符号链接），确保工作区注册与外部原生会话按同一物理目录准确归组。
 
 ## 2. 宿主运行形态与桌面接入模式

@@ -1053,12 +1053,12 @@ fn trns_host_read_adapter_unavailable_fails_closed() {
 }
 
 #[tokio::test]
-#[ignore = "L6 真实外部探针：需设置 AURIGA_CODEX_ACP_CMD 后手工执行"]
-async fn acp_009_real_codex_acp_probe() {
-    let cmd = std::env::var("AURIGA_CODEX_ACP_CMD")
+#[ignore = "L6 真实外部探针：需设置 AURIGA_CODEX_APP_SERVER_CMD 后手工执行"]
+async fn acp_009_real_codex_app_server_probe() {
+    let cmd = std::env::var("AURIGA_CODEX_APP_SERVER_CMD")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| panic!("未配置 AURIGA_CODEX_ACP_CMD，拒绝假绿通过"));
+        .unwrap_or_else(|| panic!("未配置 AURIGA_CODEX_APP_SERVER_CMD，拒绝假绿通过"));
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map_or_else(
@@ -1072,20 +1072,12 @@ async fn acp_009_real_codex_acp_probe() {
         auth_path.display()
     );
 
-    let mut proc_spec = ManagedProcessSpec::new(&cmd);
-    proc_spec.cwd = Some(std::env::current_dir().expect("cwd"));
-    let reg = ManagedProcessRegistry::new();
-    let (conn, _rx) = connect_acp(Arc::clone(&reg), AcpLaunchConfig::new(proc_spec))
-        .await
-        .expect("connect real codex acp");
-    conn.shutdown().await.expect("shutdown real codex");
-
     let tmp = TempTestDir::new("m22-acp009-codex");
     let log_dir = tmp.sub("logs");
     let ws = tmp.sub("ws");
     fs::create_dir_all(&ws).expect("ws");
     let registry = HarnessRegistryConfig::from_lookup(|k| {
-        if k == "AURIGA_CODEX_ACP_CMD" {
+        if k == "AURIGA_CODEX_APP_SERVER_CMD" {
             Some(cmd.clone())
         } else {
             None

@@ -31,16 +31,16 @@
 
 ### Requirement: 多协议传输底座与宿主多驱动静态选路隔离
 
-下行驱动传输管道 MUST 仅按 `b'\n'`（剥离可选单个前导 `b'\r'`）切分 JSONL 字节帧并保持 `4 MiB` 分配前硬上限，严禁将 `U+2028` / `U+2029` 视作行边界；传输编码器 MUST 按协议方言显式开关空行容忍策略，标准 JSON-RPC 2.0 轨道 MUST 拒收空行并触发格式错误断连；驱动错误 MUST 提供协议中立的风控/鉴权分类提示。宿主多驱动适配器在建连阶段按 `DriverTrack` 静态定轨，严禁运行期单次请求报错时静默跨轨回退，且 MUST 拒绝明显属于他轨格式的原生会话标识；停机时 MUST 排空多驱动后端资源。
+下行驱动传输管道 MUST 仅按 `b'\n'`（剥离可选单个前导 `b'\r'`）切分 JSONL 字节帧并保持 `4 MiB` 分配前硬上限，严禁将 `U+2028` / `U+2029` 视作行边界；传输编码器 MUST 按协议方言显式开关空行容忍策略，标准 JSON-RPC 2.0 轨道 MUST 拒收空行并触发格式错误断连；驱动错误 MUST 提供协议中立的风控/鉴权分类提示。宿主适配器内置通用标准 ACP 默认引擎与 `DriverPluginRegistry` 逻辑插件注册中心，按「命中已注册原生插件 100% 走原生、未注册走通用标准 ACP」执行静态绝对二分选路，严禁运行期单次请求报错时静默跨轨回退，且 MUST 拒绝明显属于他轨格式的原生会话标识；停机时 MUST 排空多驱动后端资源。
 
 #### Scenario: 严格 LF 分帧、方言空行开关、跨轨会话隔离与风控分类
 
-- **WHEN** 下行标准 JSON-RPC 2.0 管道分别收到包含 `U+2028`/`U+2029` 字符的合法 JSON 行、连续空行心跳以及协议层受限错误；或调用方在 `DriverTrack::Auto` 建连失败后或向标准 ACP 轨道传入明确属于他轨前缀的原生会话标识时
+- **WHEN** 下行标准 JSON-RPC 2.0 管道分别收到包含 `U+2028`/`U+2029` 字符的合法 JSON 行、连续空行心跳以及协议层受限错误；或调用方在命中原生插件后建连失败或向标准 ACP 轨道传入明确属于他轨前缀的原生会话标识时
 - **THEN** 严格 `\n` 分帧 MUST 将含 `U+2028`/`U+2029` 的行保持完整而不提前截断，标准 JSON-RPC 2.0 空行 MUST 触发 `InvalidPayload` 断连（开启空行容忍的方言则安全跳过），错误分类提示 MUST 准确保留风控或鉴权语义，且宿主 MUST 严禁运行期静默跨轨回退并在传入跨轨会话标识时返回 `CapabilityUnsupported`
 
 ### Requirement: 会话调度、反向权限审批透传与未知能力报错
 
-下行驱动 SHALL 支持标准 ACP 会话创建、恢复、加载、提示词提交、取消及超时控制，在同一连接无损透传主/子原生 `sessionId` 更新与反向权限审批并精准回送裁决；对不支持能力或未声明委托 MUST 返回明确错误且不中断会话。控制与 v2 插入确认维持短请求超时（默认 `30` 秒），回合等待与前台排空统一由支持三元组超时的独立流式看门狗托管（空闲默认 `300` 秒，审批超时默认 `None` 挂起并在归零后重起算，设 `Some(duration)` 时按有限审批超时触发）；本地软取消 MUST 非阻塞立即返回并由后台泵在宽限期届满后异步强杀僵死进程组。
+下行驱动 SHALL 支持标准 ACP 会话创建、恢复、加载、提示词提交、取消及超时控制，在同一连接无损透传主/子原生 `sessionId` 更新与反向权限审批并精准回送裁决；对不支持能力或未声明委托 MUST 返回明确错误且不中断会话。控制与 v2 插入确认维持短请求超时（默认 `30` 秒），回合等待与前台排空统一由支持三元组超时的独立流式看门狗托管（空闲静默默认 `10` 分钟 / `600` 秒，超期仅发射纯内存态软提示 `TurnIdleWarning` 并撤防而不自动强杀健康 ACP 子进程；新流式增量或进入审批/提问挂起时发射 `TurnIdleWarningCleared`；审批超时默认 `None` 挂起并在归零后重起算，设 `Some(duration)` 时按有限审批超时触发失败）；本地软取消 MUST 非阻塞立即返回并由后台泵在宽限期届满后异步强杀僵死进程组。
 
 #### Scenario: 完整会话生命周期与反向权限审批透传
 
@@ -63,8 +63,8 @@
 
 #### Scenario: 回合流式看门狗活跃重置、在途审批免计时挂起与未绑定噪声隔离
 
-- **WHEN** 长回合或人工审批过程持续时间超过短请求超时窗口，且期间分别出现以下情形：（1）ACP v1 或 v2 持续产出归属根会话或已登记子会话的流式更新；（2）主会话或已委派子会话存在待决反向权限审批挂起等待人工裁决或对端取消（含配置 `approval_timeout: None` 挂起与 `Some(duration)` 有限超时）；（3）仅收到未绑定外部会话的无效更新而无有效流式进展且配置窗口到期时
-- **THEN** 持续收到有效归属更新期间回合看门狗 MUST 不断重置并完成执行而不误杀连接；存在合法待决审批且 `approval_timeout` 为 `None` 时看门狗 MUST 挂起并在归零后按完整空闲窗口重起算，配置为 `Some(duration)` 且超期时 MUST 触发超时失败，未绑定来源被拒审批不得挂起看门狗；无有效进展且无合法挂起审批超时（及 v2 插入确认超过短请求超时）时 MUST 超时失败并回收失效进程树
+- **WHEN** 长回合或人工审批过程持续时间超过短请求超时窗口，且期间分别出现以下情形：（1）ACP v1 或 v2 持续产出归属根会话或已登记子会话的流式更新；（2）主会话或已委派子会话存在待决反向权限审批挂起等待人工裁决或对端取消（含配置 `approval_timeout: None` 挂起与 `Some(duration)` 有限超时）；（3）仅收到未绑定外部会话的无效更新而无有效流式进展且配置静默窗口到期，随后中途恢复新流式输出或结束回合时
+- **THEN** 持续收到有效归属更新期间回合看门狗 MUST 不断重置并完成执行；存在合法待决审批且 `approval_timeout` 为 `None` 时看门狗 MUST 挂起并在归零后按完整空闲窗口重起算，配置为 `Some(duration)` 且超期时 MUST 触发 `FatalApprovalTimeout` 失败，未绑定来源被拒审批不得挂起看门狗；默认 `600` 秒无有效进展且无合法挂起审批到期时 MUST 仅发射 `TurnIdleWarning` 内存软提示并保持子进程健康存活（绝不自动强杀），中途恢复新输出或挂起时 MUST 立即发射 `TurnIdleWarningCleared`（仅 v2 插入确认超过短请求超时仍按超时错误收口）
 
 #### Scenario: 含 Unicode 转义与非字符串干扰字段的子会话委派热路径保真
 
@@ -114,12 +114,12 @@
 
 ### Requirement: 声明式 HarnessDescriptor 接线与无门控并发直通
 
-宿主多驱动适配器 MUST 通过声明式描述符统一定义受管 Harness 的默认轨道（默认 `StandardAcp`）、原生生命周期模型（`SessionProcess` 或 `SharedServer`，默认 `SessionProcess`）与默认启动子命令；入口解析 MUST 按 `custom_program -> AURIGA_*_CMD -> PATH` 顺序执行，并在 Windows 下硬拦截 `.cmd`/`.bat` 批处理路径及防止 `PATH` 前置 `.cmd`/`.bat` 遮蔽 `.exe`；宿主 MUST 零本地并发进程数上限门控与闲置驱逐，仅原子持久化 `{ enabled, customProgram }` 并在禁用时返回 `CapabilityUnsupported`。
+宿主适配器 MUST 通过 `DriverPluginRegistry` 与声明式 `HarnessDescriptor` 统一管理原生插件（如 `codex`）与通用标准 ACP 集成：按 `custom_program -> AURIGA_*_CMD -> PATH` 解析入口并在 Windows 拦截 `.cmd`/`.bat`；全新冷启动仅自动接入本机已装项且不覆盖老用户存量配置；支持声明式 `displayName`、`customArgs`、`source` 透传、防注入及内置受保护项不可移除的 `harness_config_remove`；换代严格遵守白名单（仅路径/参数/停用/移除/重载 env 触发 `Draining`），且零并发门控。
 
 #### Scenario: 声明式描述符解析、Windows 批处理拦截与超原配额并发直通
 
-- **WHEN** 依次验证以下行为：（1）检查 `codex`、`agy`、`pi`（100% 继承默认实现）及未特化外部驱动（如 `"mock"`）的描述符默认契约与 `custom_program > AURIGA_*_CMD > PATH` 解析优先级，以及在 Windows 下显式传入 `.cmd`/`.bat` 和构造 `PATH` 前置 `tool.cmd` + 同目录/后序 `tool.exe` 探测；（2）加载含历史并发上限字段的旧版 `harness-config.json` 后更新配置，并发拉起超过 `8` 个活跃根会话与超过 `3` 个 `agy` 活跃/待审批挂起根会话，再验证禁用开关 `enabled: false` 时
-- **THEN** 场景（1）各描述符严格返回各自默认轨道、`NativeLifecycle` 与子命令，Windows `.cmd`/`.bat` 显式配置返回 `InvalidRequest` 且 `PATH` 探测跳过 `.cmd` 精准命中 `.exe`；场景（2）更新后的 `harness-config.json` 仅保留 `{ enabled, customProgram }`，超原配额的并发根会话全部直通放行（零门控阻断、零闲置驱逐），禁用开关精确返回 `CapabilityUnsupported`
+- **WHEN** 依次验证以下行为：（1）检查 `codex`（原生插件 `SharedServer`）、`agy`/`pi`（标准 ACP）描述符、`custom_program > AURIGA_*_CMD > PATH` 解析优先级及 Windows `.cmd`/`.bat` 拦截；（2）在全新空配置目录冷启动并注入仅含部分工具的 `LoginEnvProvider` `PATH` 快照，对照存在既有 `harness-config.json` 的老用户目录启动；（3）提交合法声明式 ACP（含 `displayName`、`customArgs`、`source: declarative_acp`）并验证子进程实收参数列表，同时测试非法 `harnessId`、含控制字符 `customArgs`、试图以 `declarative_acp` 覆写 `"codex"`、试图 `harness_config_remove("codex")` 与合法移除自定义声明式项；（4）加载含历史并发字段的旧版配置并仅修改 `displayName`/`defaultPermissionMode` 对比修改 `customProgram`/`customArgs` 时
+- **THEN** 场景（1）各描述符严格返回各自默认轨道、`NativeLifecycle` 与最小子命令，Windows `.cmd`/`.bat` 拦截为 `InvalidRequest`；场景（2）冷启动仅自动接入本机 `PATH` 已装项且未装目录项留在 `availableCatalog`，老用户存量配置 100% 保留；场景（3）合法声明式集成精确无 Shell 透传 `customArgs`，全部越权/注入/覆盖内置项返回 `InvalidRequest`，`harness_config_remove` 对内置受保护插件返回 `removed: false` 且保留配置、对声明式项真实移除；场景（4）非白名单字段变更零换代、白名单字段变更触发平滑 `Draining` 换代，超原配额并发会话全部无门控直通放行
 
 ### Requirement: 标准 ACP 外部只读 Singleflight 去重即用即关
 
@@ -166,35 +166,35 @@
 - **WHEN** 宿主针对 `"codex"` 原生轨道依次执行外部会话分页列举、`thread/read(includeTurns: true)` 同步预览、新建与恢复线程（均以 `codex-thread:` 前缀返回与传入，且 `thread/start` 响应同批紧跟反向审批）、会话句柄卸载（`shutdown()`），以及在“支持 `thread/delete`”、“仅支持 `thread/archive`（`thread/delete` 返回 `-32601`）”、“两者均返回 `-32601`”和“返回非 `-32601` 错误”四种服务端下调用 `delete_native_session` 时
 - **THEN** 分页列举、同步预览、删除与新建/恢复线程 MUST 复用节点级共享守护连接，零流式事件重放且仅完成单次共享 `initialize` 握手；`OnResponseSync` MUST 在读线程原子绑定根路由；会话句柄停机时 MUST 先注销本地路由再发送有界超时 `thread/unsubscribe` 且保持共享守护进程持续存活；删除操作 MUST 优先调 `thread/delete`，仅在 `-32601` 时降级 `thread/archive`，均不支持返回 `CapabilityUnsupported`，非 `-32601` 错误直接向上传播
 
-### Requirement: Codex 原生回合、无损中断保活、四态审批与子智能体委派树
+### Requirement: Codex 原生回合、无损中断保活、动态审批盲透传与子智能体委派树
 
-原生 Codex 回合通过 `turn/start` 提交并受三元组 `TurnIdleWatchdog` 保护（仅归属根或已发布子 `threadId` 事件重置看门狗，未绑定噪声忽略）；本地 `cancel()` MUST 非阻塞投递 `turn/interrupt` 并立即返回，宽限期内收敛 `interrupted` 则保持进程组与路由复用；若单会话跨越 `soft_cancel_grace_timeout` 仍未收敛，宿主 MUST 将该代共享守护标记为 `Draining`、剥离该故障会话路由并上报 `Failed`，仅当该代实例上已无其他健康活跃路由时立即强杀回收受管进程组，若仍有并发健康活跃会话则绝不误伤并待健康路由归零后立即强杀回收；`commandExecution`/`fileChange` 反向审批映射为四态决策，履行发布栅栏与 `response_committed` 两阶段提交并响应 `serverRequest/resolved` 撤回；解析 `collabAgentToolCall` 投影子智能体树，子终态不结束根回合。
+原生 Codex 回合通过 `turn/start` 提交并受 `TurnIdleWatchdog` 监管（默认 `600` 秒静默仅发射内存软提示 `TurnIdleWarning` 而不强杀守护，新输出或挂起发射 `TurnIdleWarningCleared`）；本地 `cancel()` MUST 非阻塞投递 `turn/interrupt`，宽限期内未收敛时仅剥离故障路由并上报 `Failed`，绝不株连强杀同共享守护其他健康并发会话；反向审批 MUST 零丢项投影 `availableDecisions`（缺失兜底 4 项）并盲透传原始决策 JSON，响应撤回并投影子智能体树。
 
 #### Scenario: turn/interrupt 保活复用、宽限期强杀、四态审批与子智能体多路路由
 
-- **WHEN** 原生 Codex 会话在运行期间分别经历：（1）执行中途触发 `cancel()` 并在宽限期内收敛为 `interrupted`，随后同一会话提交第二轮提示词；（2）单会话挂起并忽略 `turn/interrupt` 直至跨越 `soft_cancel_grace_timeout`（分别在“无其他活跃会话”与“同共享守护上存在另 1 个并发健康活跃会话”两种情形下）；（3）根线程与 `collabAgentToolCall` 派生的子线程并发推送增量与 `commandExecution`/`fileChange` 审批（含 `accept`/`acceptForSession`/`decline`/`cancel` 决策、对端 `serverRequest/resolved` 撤销、未绑定 `threadId` 越权审批与未实现 `ServerRequest`）；（4）审批期间触发 `approval_timeout: None` 挂起与 `Some(duration)` 有限超时时
-- **THEN** 场景（1）`cancel()` MUST 立即返回且第二轮继续复用同一存活共享守护进程组（同 PID）完成输出；场景（2）无其他活跃会话时 MUST 立即强杀回收进程组并以 `Failed` 收口，存在并发健康会话时 MUST 仅剥离故障路由上报 `Failed` 并将该代标记为 `Draining`，绝不中断健康会话的在途回合且在健康会话归零后立即强杀旧代进程组；场景（3）仅根与已发布子线程审批进入控制面并经 `response_committed` 回送精确决策（未绑定来源直回 `cancel`、未知反向请求回 `-32601`），子线程终态仅幂等发出 `SubagentTurnFinished` 而不结束根回合；场景（4）看门狗行为与三元组配置严格一致
+- **WHEN** 原生 Codex 会话在运行期间分别经历：（1）执行中途触发 `cancel()` 并在宽限期内收敛为 `interrupted`，随后同一会话提交第二轮提示词；（2）单会话挂起并忽略 `turn/interrupt` 直至跨越 `soft_cancel_grace_timeout`，同时同共享守护上存在另一并发健康活跃会话且后续继续创建新会话；（3）根线程与 `collabAgentToolCall` 派生的子线程并发推送增量与审批（覆盖新版带自定义规则对象 `availableDecisions` 盲透传、老版本缺失 `availableDecisions` 安全回退 4 项、对端 `serverRequest/resolved` 撤销、未绑定 `threadId` 越权审批与未实现 `ServerRequest`）；（4）审批期间触发 `approval_timeout: None` 挂起、`Some(duration)` 有限超时及 `600s` 静默软提示（无有效输出不杀守护）时
+- **THEN** 场景（1）`cancel()` MUST 立即返回且第二轮继续复用同一存活共享守护进程组（同 PID）；场景（2）故障会话路由 MUST 被剥离并上报 `Failed`，同共享守护进程组保持健康存活（同 PID，绝不标 `Draining`），并发健康会话与后续新会话正常执行；场景（3）带 `availableDecisions` 时 MUST 零丢项投影并按原始决策 JSON 词法盲透传回写，缺失时回退标准 4 项 `accept`/`acceptForSession`/`decline`/`cancel`，未绑定来源直回 `cancel`、未知反向请求回 `-32601`；场景（4）静默超期仅发软提示绝不强杀共享守护，仅显式有限 `approval_timeout` 超时触发失败
 
 ### Requirement: Codex 原生附件安全透传（image Data URL 与受控临时 localImage）
 
-原生 Codex 驱动下发附件前 MUST 履行 `root_session_id` + `session_blob_refs` 归属强校验并拦截 `tz-*`/`cm-*`/非法 ID；预算内合法光栅图 MUST 以 `image`（`data:` URL）下发，超出内联预算的光栅图 MUST 复制到会话独占受控临时目录内带匹配安全扩展名的只读文件并以 `localImage { path }` 下发，且在会话关闭与句柄 `Drop` 时确定性清除；合法 UTF-8 文本在预算内转 `text` 输入项；SVG/HTML/XML 等主动载荷 MUST 绝不被伪装图片，超限或不支持附件 MUST 拒绝且绝不中断健康会话。
+原生 Codex 驱动下发附件前 MUST 履行 `root_session_id` + `session_blob_refs` 归属强校验并拦截 `tz-*`/`cm-*`/非法 ID；预算内合法光栅图 MUST 以 `image`（`data:` URL）下发，超出内联预算的光栅图 MUST 复制到宿主机数据目录隔离路径 `<data_dir>/runtime/codex-attachments/`（受 `host.lock` 独占保护，含受控回退）内带匹配安全扩展名的只读文件并以 `localImage { path }` 下发，在**回合终结后延迟 `30` 秒异步解只读清理**（支持测试缩时配置，绝不误删 `blobs/` 正本）；宿主冷启动持 `host.lock` 时 MUST 安全清扫本实例 `codex-attachments` 遗留孤儿残渣且不跨实例误删；合法 UTF-8 文本转 `text` 输入项；SVG/HTML/XML 等主动载荷 MUST 绝不被伪装图片，超限或不支持附件 MUST 拒绝且绝不中断健康会话。
 
 #### Scenario: 小图 Data URL、大图受控临时 localImage 清理与主动载荷拦截
 
-- **WHEN** 已授权原生 Codex 会话提交携带：（1）预算内小尺寸光栅图与合法 UTF-8 文本；（2）超出内联预算的大尺寸合法光栅图并在回合结束后正常停机或异常 `Drop`；（3）伪造扩展名的 SVG/HTML 主动载荷或跨会话/未转正/`cm-*`/`tz-*` 附件时
-- **THEN** 场景（1）下发 `image` Data URL 与 `text` 项；场景（2）仅在系统临时目录下的受控会话子目录生成带匹配图片扩展名的只读副本并通过 `localImage` 下发，用户工作区零污染，停机或 `Drop` 后临时文件与目录均被彻底清除；场景（3）在发往下行进程前被拒绝且活跃连接保持健康可用
+- **WHEN** 已授权原生 Codex 会话提交携带：（1）预算内小尺寸光栅图与合法 UTF-8 文本；（2）超出内联预算的大尺寸合法光栅图并在回合结束后等待延迟清理窗口（同时保留另一并发独立 `--data-dir` 实例下的活跃 `localImage` 临时副本，且在冷启动新实例前预置自身 `codex-attachments` 只读孤儿残渣）；（3）伪造扩展名的 SVG/HTML 主动载荷或跨会话/未转正/`cm-*`/`tz-*` 附件时
+- **THEN** 场景（1）下发 `image` Data URL 与 `text` 项；场景（2）仅在 `<data_dir>/runtime/codex-attachments/` 生成只读副本并通过 `localImage` 下发、工作区与系统临时目录零污染、回合结束后延迟清理窗口外彻底删除（`blobs/` 正本完好），且实例启动清扫仅删除本实例孤儿绝不误删并发他实例活跃临时图；场景（3）在发往下行进程前被拒绝且活跃连接保持健康可用
 
-### Requirement: Codex 双轨静态选路优先级与零静默回退
+### Requirement: DriverPluginRegistry 绝对二分选路与零暗中滑轨
 
-在宿主 `DriverTrack::Auto` 策略下，对 `"codex"` 的驱动轨道选择 MUST 在建连或只读请求前静态完成：
-1. 若显式配置了 `AURIGA_CODEX_DRIVER=acp`、显式指定了 `DriverTrack::StandardAcp`，或仅显式注册了 `"codex"` 的标准 ACP 命令而未配置原生命令，则静态选定 `StandardAcp` 轨道；
-2. 否则，当显式配置了 `"codex"` 原生命令（如 `AURIGA_CODEX_APP_SERVER_CMD`）或在生效登录环境 `PATH` 中静态探测到 `codex` 可执行文件时，静态选定 `Native`（`codex app-server`）轨道；
-3. 一旦静态选定轨道，运行期任何握手、RPC 或回合错误均 MUST 直接向上报告，严禁静默切换至另一轨道重试；对显式 `codex-thread:` 与 `acp:` 跨轨会话标识的隔离拦截继续严格生效。
+宿主下行驱动选路 MUST 仅保留内置通用标准 ACP 默认引擎与 `DriverPluginRegistry` 逻辑插件注册中心：
+1. 凡命中 `DriverPluginRegistry` 中已注册原生插件的 `harnessId`（如 `"codex"`），建连、回合与只读请求 MUST 100% 路由至对应原生插件（如 `codex app-server --stdio`）；原生二进制缺失、未就绪或运行期返回协议错误时，宿主 MUST 直接报错引导，严禁滑轨回退至通用标准 ACP；
+2. 未命中原生插件的 `harnessId`（含 `pi`、`agy` 与声明式自定义集成）一律路由至通用标准 ACP 默认引擎；
+3. 生产宿主 MUST 彻底清退 `DriverTrack::Auto`、`AURIGA_CODEX_DRIVER` 与 `AURIGA_CODEX_ACP_CMD` 环境变量逻辑；对 `codex-thread:` 与 `acp:` 跨轨会话标识的隔离拦截继续严格生效。
 
 #### Scenario: Auto 默认优先原生、环境变量回退 ACP 与禁止运行期静默切轨
 
-- **WHEN** 分别在以下配置组合下针对 `"codex"` 调用会话操作：（1）`Auto` 且登录环境 `PATH` 可见 `codex` 可执行文件（或配置了 `AURIGA_CODEX_APP_SERVER_CMD`）且未显式强制 ACP；（2）显式设置 `AURIGA_CODEX_DRIVER=acp` 或仅注入 ACP 测试命令；（3）`Auto` 选定原生轨道后该原生进程返回协议错误或退出；（4）向 `StandardAcp` 传入 `codex-thread:` ID 或向 `Native` 传入 `acp:` ID 时
-- **THEN** 场景（1）静态路由至原生 `codex app-server`；场景（2）静态路由至 `StandardAcp`；场景（3）直接返回失败而不回退至 `codex-acp`；场景（4）前置拦截并返回 `CapabilityUnsupported`
+- **WHEN** 分别执行以下测试：（1）`harnessId == "codex"` 命中已注册原生插件（覆盖二进制存在、二进制缺失/禁用及注入已废弃环境变量 `AURIGA_CODEX_DRIVER=acp` / `AURIGA_CODEX_ACP_CMD`）；（2）未注册在原生插件表的自定义声明式 `harnessId`（如 `"custom-acp"`）；（3）`"codex"` 原生建连或 `thread/start` 返回协议错误；（4）向 `StandardAcp` 传入 `codex-thread:` ID 或向 `Native` 传入 `acp:` ID 时
+- **THEN** 场景（1）100% 静态路由至 Codex 原生插件（缺失直接报错、废弃环境变量完全被忽略）；场景（2）全部路由至通用标准 ACP 默认引擎；场景（3）直接返回失败绝不滑轨切换；场景（4）前置拦截并返回 `CapabilityUnsupported`
 
 ### Requirement: Codex App Server 原生超集协议指令与遥测通知解析
 
@@ -207,30 +207,30 @@
 
 ### Requirement: 双轨静态能力矩阵、严格不虚报不静默丢弃与 `DriverRegistry` 接入范式
 
-`HostHarnessAdapter`、`AcpBackend` 与 `CodexAppServerBackend` MUST 按静态选定轨道精确返回各自真实的 `HarnessCapabilities`（标准 ACP 轨如实声明不支持原生 `effort`/`steer`/`fork`/`revert`/`review`/结构化 `FileDiff`/`TurnUsage`，Codex 原生轨按实测能力声明支持并开放可配置 `supportedEfforts`）；当请求携带当前生效轨道不支持的 `effort` 或超集操作时，驱动层 MUST 显式返回 `CapabilityUnsupported` 并严禁静默丢弃参数或跨轨切换；同时仓库架构文档 MUST 沉淀标准化的多驱动 `DriverTrack` + `HarnessCapabilities` 接入范式，供后续 `pi --mode rpc` 等原生驱动低成本复用。
+`HostHarnessAdapter`、`AcpBackend` 与 `CodexAppServerBackend` MUST 按静态选定轨道（通用标准 ACP 默认引擎 vs `DriverPluginRegistry` 已注册原生插件）精确返回各自真实的 `HarnessCapabilities`（标准 ACP 轨如实声明不支持原生 `effort`/`steer`/`fork`/`revert`/`review`/结构化 `FileDiff`/`TurnUsage`，Codex 原生轨按实测能力声明支持并开放可配置 `supportedEfforts`）；当请求携带当前生效轨道不支持的 `effort` 或超集操作时，驱动层 MUST 显式返回 `CapabilityUnsupported` 并严禁静默丢弃参数或跨轨切换；同时仓库架构文档 MUST 沉淀标准化的「通用 ACP 默认引擎 + `DriverPluginRegistry` 插件扩展」接入范式，供后续原生方言驱动低成本复用。
 
 #### Scenario: 能力声明诚实性、不支持能力显式拒绝与双轨选路能力一致
 
-- **WHEN** 分别查询标准 ACP 轨（含 `"codex"` 在 `AURIGA_CODEX_DRIVER=acp` 与仅注册 ACP 命令场景）与 Codex 原生轨的 `HarnessCapabilities`，并向不支持 `effort`、`steer`、`fork`、`revert` 或 `review` 的轨道提交对应超集请求时
-- **THEN** 标准 ACP 轨 MUST 如实上报不支持原生超集且调用超集能力 MUST 立即返回 `CapabilityUnsupported`（不得静默丢弃 `effort` 或伪装成功）；Codex 原生轨 `HostHarnessAdapter` 诊断与运行时配置视图 MUST 精确呈现其原生 `DriverTrack::Native` 能力矩阵
+- **WHEN** 分别查询未注册原生插件的标准 ACP 驱动与已注册原生 Codex 插件的 `HarnessCapabilities`，并向不支持 `effort`、`steer`、`fork`、`revert` 或 `review` 的标准 ACP 驱动提交对应超集请求时
+- **THEN** 标准 ACP 轨 MUST 如实上报不支持原生超集且调用超集能力 MUST 立即返回 `CapabilityUnsupported`（不得静默丢弃 `effort` 或伪装成功）；Codex 原生插件诊断与运行时配置视图 MUST 精确呈现其原生 `DriverTrack::Native` 能力矩阵（不依赖任何已废弃的 `AURIGA_CODEX_DRIVER`/`AURIGA_CODEX_ACP_CMD` 开关）
 
 ### Requirement: 分轨道权威模型与权限模式能力上报
 
-下行驱动与宿主多驱动适配器 MUST 按静态选定轨道权威填充 `HarnessCapabilities`（`models`、`defaultModel`、`supportedEfforts`、`permissionModes`、`defaultPermissionMode`），严禁硬编码 CLI 权限标志或触碰 API Key / 认证目录。Codex 原生轨上报原生标识 `permissionModes` 并自动读取受控 `config.toml` 的 `sandbox_mode` 作为 `defaultPermissionMode`；标准 ACP 轨于握手或建连只读提取 `modes` / `models` 并无损保留 `extra`，无声明时返回空集合。
+下行驱动 MUST 按真实探测与握手结果权威填充 `HarnessCapabilities`，严禁硬编码静态假模型名单、CLI 权限标志或触碰认证目录。Codex 原生插件冷态未拉取或 `-32601` 时 `models` MUST 保持 `[]`，仅只读解析受控 `config.toml` 作为观测默认基线（不反写覆写）；标准 ACP 对端未显式声明默认项时 `defaultModel` / `defaultPermissionMode` MUST 保持 `None`（绝不拿列表首项兜底），合法不在列 `defaultModel` 自动补入列表。
 
 #### Scenario: Codex 原生轨、Antigravity 与 Pi 标准 ACP 轨权威能力精确匹配
 
-- **WHEN** 分别查询并建连以下三类受管 Harness 轨道：（1）Codex 原生轨（含静态冷态基线、受控本机 `config.toml` 中 `sandbox_mode` 解析与建连后 `model/list` 刷新）；（2）在 `initialize` 或 `session/new` / `session/resume` / `session/load` 响应中声明了 `modes` 与 `models` 的模拟 Antigravity 标准 ACP 服务端；（3）未声明 `modes` 与推理强度枚举的模拟 Pi 标准 ACP 服务端
-- **THEN** Codex 原生轨 MUST 上报候选 `models`、`supportedEfforts` 与三档原生 `permissionModes`（`read-only` / `workspace-write` / `danger-full-access`，仅 `danger-full-access` 标记 `dangerous: true`）及对齐本机 `sandbox_mode` 的 `defaultPermissionMode`；Antigravity 轨 MUST 上报提取到的 `models` 与 `permissionModes`（含高危模式 `dangerous: true` 标记）且 `supportsEffort == false`、`supportedEfforts == []` 并完整保留原始 `extra`；Pi 轨 MUST 上报 `permissionModes == []` 与 `defaultPermissionMode == None`；全程零 API Key / Base URL 环境变量读取或认证目录触碰
+- **WHEN** 分别查询并建连以下三类受管 Harness：（1）Codex 原生插件（覆盖未建连冷态、受控本机 `config.toml` 只读解析、`model/list` 返回 `-32601` 与正常返回、合法独立 `defaultModel`）；（2）在握手或会话响应声明 `modes` 与 `models` 的标准 ACP 服务端（分别测试显式声明默认项与未声明默认项）；（3）未声明 `modes` 与推理强度枚举的模拟 Pi 标准 ACP 服务端
+- **THEN** Codex 原生插件冷态或 `-32601` 时 `models` MUST 为 `[]`（无静态假模型名单），上报三档原生 `permissionModes` 与受控 `config.toml` 观测默认值（不反写覆写）；标准 ACP 轨未声明默认项时 `defaultModel` / `defaultPermissionMode` MUST 保持 `None`（不拿第 1 项顶替），合法不在列 `defaultModel` 自动补入 `models`；Pi 轨 MUST 上报 `permissionModes == []` 与 `defaultPermissionMode == None`；全程零 API Key 读取或认证目录触碰
 
 ### Requirement: 会话级模型与权限模式运行期下行透传与状态生效
 
-活跃下行会话句柄 MUST 实现受控的模型与权限模式切换：标准 ACP 轨收到合法切换请求时 MUST 向下行连接发送标准 `session/set_mode`（`modeId`）与/或 `session/set_model`（`modelId`）RPC，并在对端返回 `-32601` 方法不存在时精确返回 `CapabilityUnsupported` 而不得静默忽略；Codex 原生轨收到合法切换请求时 MUST 校验参数合法性（拒绝未声明或非法权限模式与空白模型名）并原子更新会话运行期配置，确保后续 `turn/start` 精确携带更新后的 `model` 与 `sandboxPolicy`（不在无必要时对 Codex 原生 `approvalPolicy` 做隐式私有化覆盖）；当配置命令变更或重连重建底层连接时，宿主 MUST 正确驱逐过期能力缓存并在建连后按需同步已选配置。
+宿主与驱动 MUST 物理分离观测态（Observed）与显式覆写态（Override）以保护 Prompt Cache：新建仅透传非默认显式项（等于默认项传 `None`）；常规 `turn/start` MUST 对未改维度保持 `null`/省略且绝不隐式覆写 `approvalPolicy`；`resume`/`load` 观测结果仅刷新展示态，严禁回环覆写；`session_config_update` 支持任意合法自定义模型名（零白名单阻断）并按单维 Delta 下发。
 
 #### Scenario: ACP `session/set_mode` 透传、`-32601` 拒绝与 Codex `turn/start` 策略生效
 
-- **WHEN** 在活跃会话中分别执行：（1）向声明支持 `modes` 的标准 ACP 会话切换 `permissionMode`；（2）向返回 `-32601` 的标准 ACP 会话请求切换不支持的 `permissionMode` 或 `model`；（3）在 Codex 原生会话依次切换 `model` 与三档 `permissionMode`（`read-only` / `workspace-write` / `danger-full-access`）后发起下一轮提示词回合
-- **THEN** 场景（1）下行线格式 MUST 发出精确的 `session/set_mode { sessionId, modeId }` 请求；场景（2）MUST 精确返回 `CapabilityUnsupported`；场景（3）Codex 后续 `turn/start` 线格式 MUST 精确携带目标 `model` 与对应的 `sandboxPolicy`（`readOnly` / `workspaceWrite` / `dangerFullAccess`），且不隐式覆写 `approvalPolicy`
+- **WHEN** 在活跃与恢复会话中依次执行：（1）使用空模型冷态与显式/默认参数创建 Codex 会话并执行常规回合 1；（2）调用 `session_config_update` 传入合法自定义模型名与权限档位并执行回合 2，随后检验标准 ACP `-32601` 拒绝分支；（3）通过 `thread/resume` 模拟底层返回与此前不同的 `model`/`sandbox`/`approvalPolicy` 观测值，然后执行常规回合 3 时
+- **THEN** 场景（1）新建仅一次透传显式非默认配置（全默认时传 `null`），常规回合 1 `turn/start` 未改维度全为 `null`/省略且绝不隐式覆写 `approvalPolicy`；场景（2）合法自定义模型名无本地白名单拦截直接生效，仅改动维度按 Delta 透传且不重传未改维度（标准 ACP 遇 `-32601` 返回 `CapabilityUnsupported`）；场景（3）`resume` 观测值仅同步至展示摘要，次轮 `turn/start` 保持全 `null`/省略绝不回环覆写
 
 ### Requirement: 双轨结构化提问反向请求拦截、子会话透传与看门狗人工挂起协同
 
@@ -257,22 +257,22 @@
 
 ### Requirement: Codex 节点级单进程共享守护、中立空目录隔离、双代平滑换血与崩溃自愈
 
-Codex 原生后端 MUST 按需懒启动全节点唯一 1 个常驻 `codex app-server --stdio` 守护进程组（并发首次建连经 `Singleflight` 合并为单次握手，默认附带 `-c thread_unload_delay_secs=5`），其 OS `cwd` 固定绑定宿主机中立空目录以零持有业务目录句柄；配置变更时将旧代标为 `Draining` 并由新代承接；空闲崩溃保持静默并在下次发消息时经 `thread/resume` 透明恢复；支持可配置的全路由空置自动休眠阈值（默认 `1800s`，设为 `0` 或 `None` 时关闭自动休眠）：当活跃代持续满足 `active_route_count() == 0 && in_flight_ops() == 0` 达到阈值且期间无新会话或一元 RPC 租约进入时，MUST 在状态锁内原子复核后零竞态切入 `Draining` 优雅回收进程组并在后续请求时透明重拉起；宿主机停机 Step 3 确定性关闭全部活跃与 `Draining` 代实例。
+Codex 原生后端 MUST 按需懒启动全节点唯一常驻守护进程组，仅传最小参数 `["app-server", "--stdio"]`（禁私加调优参数）并绑定中立空目录；仅配置命中白名单（`customProgram`/`customArgs`/停用或移除/重载 env）才触发 `Draining` 平滑换代；空闲崩溃保持静默并透明 `thread/resume` 恢复；支持可配置全路由空置自动休眠（默认 `1800s`，`0` 关闭）及停机确定性回收。
 
 #### Scenario: 跨多工作区并发单 PID 共享守护、Singleflight 懒启动、中立空目录与默认卸载延迟参数
 
-- **WHEN** 宿主从零进程状态同时对 `>= 3` 个不同工作区或 Git Worktree 并发发起 `start_session`、外部只读查询及多轮提示词（交错触发四态审批、多题结构化提问与 `collabAgentToolCall` 子智能体），并采集受管 `codex app-server` 的 OS PID、启动参数及进程 `cwd` 时
-- **THEN** 全部并发首次建连 MUST 被 `Singleflight` 合并为唯一 1 次 `initialize` 握手且底层始终保持严格唯一的 1 个 OS PID；守护进程 `cwd` MUST 为宿主机中立空目录而非任何业务工作区路径，默认参数 MUST 包含 `-c thread_unload_delay_secs=5`（显式配置覆盖时不重复追加）；多工作区全部会话事件、审批、提问与子智能体增量 MUST 零串台各自正常完成
+- **WHEN** 宿主从零进程状态同时对 `>= 3` 个不同工作区或 Git Worktree 并发发起 `start_session`、外部只读查询及多轮提示词（含审批、提问与子智能体），采集受管 `codex app-server` 的 OS PID、启动参数与 `cwd` 时
+- **THEN** 并发首次建连 MUST 被 `Singleflight` 合并为唯一 1 次 `initialize` 握手且底层始终保持严格唯一的 1 个 OS PID；守护进程 `cwd` MUST 为宿主机中立空目录而非任何业务工作区路径，默认参数 MUST 严格为 `["app-server", "--stdio"]`（**绝不注入 `-c thread_unload_delay_secs=5`**，用户显式 `-c` 原样透传）；多工作区全部会话事件、审批、提问与子智能体增量 MUST 零串台各自正常完成
 
 #### Scenario: Worktree 归档与硬删除经 thread/unsubscribe 释放句柄且共享守护保持存活
 
 - **WHEN** 在独立 Git Worktree 上运行原生 Codex 会话后，共享守护进程同时承载其他健康工作区会话或继续保持常驻，分别对该 Worktree 会话执行空闲卸载、`session_archive(cleanup_worktree: true)` 与 `session_delete_hard(cleanup_worktree: true)` 时
-- **THEN** 会话停机路径 MUST 先注销本地路由并向共享守护发送有界 `thread/unsubscribe { threadId }`，同时保持共享守护进程继续存活（同 PID 未退出）；目标 Git Worktree 目录 MUST 在 Windows 与 Unix 下均无句柄占用冲突被立即彻底清除且其他工作区会话不受影响
+- **THEN** 会话停机路径 MUST 先注销本地路由并向共享守护发送有界 `thread/unsubscribe { threadId }`，同时保持共享守护进程继续存活（同 PID 未退出）；目标 Git Worktree 目录 MUST 在 Windows 与 Unix 下均结合平台层短重试无句柄占用冲突被立即彻底清除且其他工作区会话不受影响
 
 #### Scenario: 配置变更双代平滑换血、空闲崩溃无感恢复与停机归零
 
-- **WHEN** 共享守护处于稳定运行态时依次发生：（1）旧代共享守护上有在途活跃回合期间通过 `set_native_command` 或 `update_harness_config` 切换命令配置引发世代递增，新会话随即创建并完成交互，随后旧代在途回合结束且会话关闭；（2）存在处于空闲阅读态（无在途回合）的活跃 Codex 会话期间，底层共享守护进程意外崩溃退出，随后用户再次向该空闲会话发送新提示词；（3）最后触发 `HeadlessHost::shutdown()` 时
-- **THEN** 场景（1）旧代在途回合 MUST 保持不中断并在其全部路由归零后自动销毁旧 PID，新会话 MUST 立即切入新拉起的新代 PID；场景（2）共享守护崩溃时该空闲会话 MUST 不发出错误流帧保持无感静默，并在下次发送提示词时自动拉起新共享守护进程并通过 `thread/resume` 透明恢复完成新回合；场景（3）宿主机停机 Step 3 返回后全部活跃与 `Draining` 代受管子孙进程 MUST 100% 退出归零
+- **WHEN** 共享守护处于稳定运行态时依次发生：（1）旧代共享守护上有在途活跃回合期间先修改 `defaultPermissionMode`/`displayName`（非白名单），再通过 `update_harness_config` 修改 `customProgram`/`customArgs`（白名单）或 `harness_reload_env` 引发世代递增，新会话随即创建并完成交互，随后旧代在途回合结束且会话关闭；（2）存在处于空闲阅读态的活跃 Codex 会话期间，底层共享守护进程意外崩溃退出，随后用户再次向该空闲会话发送新提示词；（3）最后触发 `HeadlessHost::shutdown()` 时
+- **THEN** 场景（1）非白名单变更 MUST 保持同 PID 零重启；白名单变更后旧代在途回合 MUST 保持不中断并在其全部路由归零后自动销毁旧 PID，新会话 MUST 立即切入新拉起的新代 PID；场景（2）共享守护崩溃时该空闲会话 MUST 不发出错误流帧保持无感静默，并在下次发送提示词时自动拉起新共享守护进程并通过 `thread/resume` 透明恢复完成新回合；场景（3）宿主机停机 Step 3 返回后全部活跃与 `Draining` 代受管子孙进程 MUST 100% 退出归零
 
 #### Scenario: 全路由空置长周期自动休眠回收、活动重置计时、到期竞态零报错与按需透明重拉起
 

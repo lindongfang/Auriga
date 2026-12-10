@@ -1616,17 +1616,19 @@ async fn daem_007_observation_timeout_reaps_acp_process_tree() {
 }
 
 #[tokio::test]
-#[ignore = "DAEM-007: real Codex ACP E2E"]
-async fn daem_007_real_codex_acp_e2e() {
+#[ignore = "DAEM-007: real Codex native app-server E2E"]
+async fn daem_007_real_codex_app_server_e2e() {
     const PROMPT: &str = "Do not use any tools. Reply with exactly OK and no other text.";
-    let cmd = std::env::var("AURIGA_CODEX_ACP_CMD").expect("需要配置 AURIGA_CODEX_ACP_CMD");
+    let cmd = std::env::var("AURIGA_CODEX_APP_SERVER_CMD")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .expect("需要配置 AURIGA_CODEX_APP_SERVER_CMD");
     let adapter_path = Path::new(cmd.trim());
     assert!(
         adapter_path.is_absolute() && adapter_path.is_file(),
-        "AURIGA_CODEX_ACP_CMD 必须指向真实 ACP 适配器的绝对可执行路径"
+        "AURIGA_CODEX_APP_SERVER_CMD 必须指向真实 codex 原生可执行文件的绝对路径"
     );
-    let codex = std::env::var_os("CODEX_PATH").unwrap_or_else(|| "codex".into());
-    let login_status = Command::new(codex)
+    let login_status = Command::new(adapter_path)
         .args(["login", "status"])
         .output()
         .expect("无法启动 Codex CLI 检查登录状态");
@@ -1644,6 +1646,13 @@ async fn daem_007_real_codex_acp_e2e() {
     let paths = HostPaths::from_data_dir(tmp.sub("data"), &log_dir).expect("paths");
     let mut cfg = HeadlessHostConfig::for_paths(paths);
     cfg.keyvault_prefer_hardware = false;
+    cfg.harness_registry = auriga_host::harness_adapter::HarnessRegistryConfig::from_lookup(|k| {
+        if k == "AURIGA_CODEX_APP_SERVER_CMD" {
+            Some(cmd.clone())
+        } else {
+            None
+        }
+    });
     let host = HeadlessHost::start(cfg).expect("start host");
 
     let (observation, cleanup) = observe_acp_and_shutdown(
@@ -1753,14 +1762,16 @@ async fn observe_real_codex_subagent(
 }
 
 #[tokio::test]
-#[ignore = "real Codex ACP v2 subagent E2E; requires a configured and authenticated adapter"]
+#[ignore = "real Codex native app-server subagent E2E; requires AURIGA_CODEX_APP_SERVER_CMD and authenticated Codex CLI"]
 async fn acp_009_real_codex_subagent_tree() {
     const PROMPT: &str = "Use the spawn_agent delegation tool to ask one child agent to reply CHILD_OK without using tools or accessing any files. Wait for its response, then reply PARENT_OK. Do not edit files or run shell commands.";
-    let cmd = std::env::var("AURIGA_CODEX_ACP_CMD").expect("configured Codex ACP adapter");
+    let cmd = std::env::var("AURIGA_CODEX_APP_SERVER_CMD")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .expect("configured AURIGA_CODEX_APP_SERVER_CMD");
     let adapter = Path::new(cmd.trim());
     assert!(adapter.is_absolute() && adapter.is_file());
-    let codex = std::env::var_os("CODEX_PATH").unwrap_or_else(|| "codex".into());
-    let login = Command::new(codex)
+    let login = Command::new(adapter)
         .args(["login", "status"])
         .output()
         .expect("Codex login status");
@@ -1779,6 +1790,14 @@ async fn acp_009_real_codex_subagent_tree() {
     let mut config = HeadlessHostConfig::for_paths(paths);
     config.keyvault_prefer_hardware = false;
     config.harness_request_timeout = Duration::from_secs(75);
+    config.harness_registry =
+        auriga_host::harness_adapter::HarnessRegistryConfig::from_lookup(|k| {
+            if k == "AURIGA_CODEX_APP_SERVER_CMD" {
+                Some(cmd.clone())
+            } else {
+                None
+            }
+        });
     let host = HeadlessHost::start(config).expect("start host");
     let (observation, cleanup) = observe_acp_and_shutdown(
         &host,

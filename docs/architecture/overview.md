@@ -16,7 +16,7 @@
 
 ## 1. 一页摘要与十大核心原则
 
-Auriga 是面向个人使用的单节点 Harness 控制面平台，支持 **Windows、macOS、Linux** 三大桌面与服务器操作系统，基于标准 ACP（Agent Client Protocol）统一管理 Codex、Pi 等 Harness 的实例生命周期、会话调度、多端无缝协同、严格权限审批、结构化历史展示快照、审计与一致性备份。
+Auriga 是面向个人使用的单节点 Harness 控制面平台，支持 **Windows、macOS、Linux** 三大桌面与服务器操作系统，基于通用标准 ACP 引擎与按需原生驱动插件统一管理 Codex、Pi、Antigravity（`agy`）等 Harness 的实例生命周期、会话调度、多端无缝协同、严格权限审批、结构化历史展示快照、审计与一致性备份。
 
 系统采用 **「跨平台单一 Rust 原生宿主 + 单一响应式共享通信入口 + Tauri v2 桌面工作台 + 免配证书热插拔纯协议远程网关」** 形态，严格遵循以下十大核心原则：
 
@@ -57,7 +57,7 @@ flowchart TB
     end
 
     Transcript["auriga-transcript（本地应用数据目录 transcript.db）<br/>批量合并落盘 / 脏关闭检测 / 轮次分页 / Blob 存储"]
-    Driver["auriga-harness-driver<br/>零契约耦合 ACP v1/v2 客户端与连接路由"]
+    Driver["auriga-harness-driver<br/>多协议下行驱动底座（标准 ACP v1/v2 + 原生方言引擎）"]
     Platform["auriga-platform<br/>密钥环 / 短路径本机通道 / 文件锁 / 登录环境快照 / 受管进程组回收"]
     Contract["auriga-contract<br/>单一真源 DTO、统一帧联合、定序戳与错误分类"]
   end
@@ -90,7 +90,7 @@ flowchart TB
 
 | 领域事实 | 权威来源 | Auriga 平台职责 |
 |---|---|---|
-| 原生会话列表、消息、工具记录、父子关系与上下文恢复 | **Harness 原生权威** | 按标准 ACP 能力发现、重放或轻量 `session/resume` 恢复；在宿主本地 `transcript.db` 永久维护结构化展示快照与子 Agent 索引（仅随用户手动彻底删除硬删），绝不解析厂商私有文件或回灌文本上下文。 |
+| 原生会话列表、消息、工具记录、父子关系与上下文恢复 | **Harness 原生权威** | 按标准 ACP 或原生协议能力发现、重放或轻量 `resume / load` 恢复；在宿主本地 `transcript.db` 永久维护结构化展示快照与子 Agent 索引（仅随用户手动彻底删除硬删），绝不解析厂商私有文件或回灌文本上下文。 |
 | 会话时间线事件定序（`TimelineEventStamp`）与代际 | **主子会话树共享 `SessionActor` + 宿主级不透明代际分配器** | 整棵根主会话与子 Agent 树共驻同一 `SessionActor` 串行分配 `(generation, eventSeq, anchorSeq)` 并按稳定条目键原位更新；配合脏关闭与写入缺口状态决定续接或换代，优先经内存有界回放环续传。 |
 | 节点身份、客户端信任、持久命令幂等、严格审批裁决与最小审计 | **`control.db` 持久权威（宿主本地应用数据目录）** | 经 `ControlStore` 单写线程提交事务后方视为生效或向 Harness 交付（纯内存协调命令由有界 LRU 去重）；信任账本记录以节点密钥签名防离线篡改，审批裁决按先到唯一生效并记录来源通道与设备，不存敏感正文。 |
 | 活跃进程、空闲卸载与运行状态 | **运行时实时观测** | 按驱动进程形态执行分级温和空闲卸载，查看历史只读本地快照不拉起进程，未知结果如实标记，不伪装成功（详见 [Harness 管控原则](harness.md)）。 |

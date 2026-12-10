@@ -1183,6 +1183,15 @@ async fn verify_acp036_approval_matrix() {
             }
             if card.tool_call_id == "fc-real" && card.status == ApprovalCardStatus::Pending {
                 assert_eq!(card.options.len(), 4);
+                let option_ids: Vec<&str> = card
+                    .options
+                    .iter()
+                    .map(|opt| opt.option_id.as_str())
+                    .collect();
+                assert_eq!(
+                    option_ids,
+                    vec!["accept", "acceptForSession", "decline", "cancel"]
+                );
                 second_approval_id = Some(card.approval_id.clone());
             }
             if saw_resolved_cancel && second_approval_id.is_some() {
@@ -3148,7 +3157,7 @@ fn resolve_session_ws(host: &HeadlessHost, session_id: &str) -> PathBuf {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_crosstalk() {
-    // 1) 并发首次懒启动 Singleflight + 中立空目录 + 默认 -c thread_unload_delay_secs=5 + 显式覆盖不重复注入。
+    // 1) 并发首次懒启动 Singleflight + 中立空目录 + 零私加默认参数 + 显式参数原样透传。
     let tmp = TempTestDir::new("codex-050-multi");
     let wire_log = tmp.sub("multi-wire.jsonl");
     let meta_log = tmp.sub("multi-meta.log");
@@ -3397,7 +3406,7 @@ async fn acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_
         );
     }
 
-    // 3) 验证显式覆盖 -c thread_unload_delay_secs=12 时不重复注入默认值。
+    // 3) 验证用户显式传入 -c 参数时原样透传且绝不私加默认值。
     let meta_override_log = tmp.sub("override-meta.log");
     adapter.set_command(
         "codex",

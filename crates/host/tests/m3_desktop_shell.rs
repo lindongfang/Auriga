@@ -2740,15 +2740,15 @@ async fn run_desk_009_real_attached_pipe_e2e(harness_id: &str, env_key: &str, cm
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "DESK-009 L6 真实 Codex 桌面附着管道探针：需设置 AURIGA_CODEX_ACP_CMD 后手工执行"]
+#[ignore = "DESK-009 L6 真实 Codex 原生桌面附着管道探针：需设置 AURIGA_CODEX_APP_SERVER_CMD 后手工执行"]
 async fn desk_009_real_codex_attached_pipe_e2e() {
-    let cmd = std::env::var("AURIGA_CODEX_ACP_CMD")
+    let cmd = std::env::var("AURIGA_CODEX_APP_SERVER_CMD")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| panic!("未配置 AURIGA_CODEX_ACP_CMD，拒绝假绿通过"));
+        .unwrap_or_else(|| panic!("未配置 AURIGA_CODEX_APP_SERVER_CMD，拒绝假绿通过"));
     assert!(
         Path::new(cmd.trim()).is_file(),
-        "AURIGA_CODEX_ACP_CMD 必须指向存在的适配器可执行文件: {cmd}"
+        "AURIGA_CODEX_APP_SERVER_CMD 必须指向存在的 codex 原生可执行文件: {cmd}"
     );
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
@@ -2763,7 +2763,7 @@ async fn desk_009_real_codex_attached_pipe_e2e() {
         auth_path.display()
     );
 
-    run_desk_009_real_attached_pipe_e2e("codex", "AURIGA_CODEX_ACP_CMD", cmd.trim()).await;
+    run_desk_009_real_attached_pipe_e2e("codex", "AURIGA_CODEX_APP_SERVER_CMD", cmd.trim()).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
