@@ -9,8 +9,8 @@
 
 ## 2. 独立集成验收与交付门禁
 
-- [ ] 2.1 WP2 锁定本地集成提交后，由独立 `tester` 与独立 `reviewer` 完成 `ACP-059` / `PROT-045` / `SESS-039` / `WKBN-047` 独立验收及 `[Lens-Harness]` `[Lens-Security]` `[Lens-Contract]` `[Lens-Frontend]` 审查收敛；完成判据：独立门禁标 `passed` 且阻断问题全闭环。
+- [x] 2.1 WP2 锁定本地集成提交后，由独立 `tester` 与独立 `reviewer` 完成 `ACP-059` / `PROT-045` / `SESS-039` / `WKBN-047` 独立验收及 `[Lens-Harness]` `[Lens-Security]` `[Lens-Contract]` `[Lens-Frontend]` 审查收敛；完成判据：独立门禁标 `passed` 且阻断问题全闭环。
 
 ## Workflow follow-up
 
-- 待独立 `tester` 与 `reviewer` 完成 `2.1` 门禁后，在同一本地提交内按 `openspec/config.yaml` 执行归档原子四步：① 合并 `specs/` 增量至长期 `openspec/specs/`；② 移动变更目录至 `openspec/changes/archive/YYYY-MM-DD-acp-url-elicitation-reverse-notice-420/` 并修正相对链接；③ 将 `ACP-059` / `PROT-045` / `SESS-039` / `WKBN-047` 合入对应 `testing/suites/*/tests.md` 并追加升序 `Source definitions`；④ 运行 `npm run check:spec` 全绿通过。
+- 已于受测集成快照 `6f1ddcd02a8c18d3b20b85499644f259341eb3a2` 完成独立 `tester`（`3f101c2d`）与 R1/R2 独立 `reviewer`（`977b5483` / `1de0852c` `clean-pass`）双门禁签核，并按 `openspec/config.yaml` 完成纯文档原子归档四步。
