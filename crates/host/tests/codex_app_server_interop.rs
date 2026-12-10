@@ -31,7 +31,6 @@ use auriga_host::harness_adapter::drivers::codex_app_server_backend::{
     CODEX_NATIVE_SESSION_PREFIX, decode_codex_native_id, encode_codex_native_id,
     resolve_codex_native_command,
 };
-use auriga_host::harness_adapter::spi::DriverTrack;
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter};
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_host::{BlobReadOutcome, HeadlessHost, HeadlessHostConfig, read_blob_range_from_dir};
@@ -93,7 +92,7 @@ fn mock_codex_registry(env_overrides: BTreeMap<String, String>) -> HarnessRegist
     let mut full_env = env_overrides;
     full_env.insert("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned());
     let mut cfg = HarnessRegistryConfig::new();
-    cfg.register_native(
+    cfg.register(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),
@@ -507,7 +506,7 @@ async fn verify_acp035_direct_delete_and_resume(
 ) {
     // 0) 验证原生 thread/delete 直接成功（零 thread/archive 调用）、thread/resume 复用同 PID 及 shutdown() thread/unsubscribe 保活。
     let wire_del_ok = tmp.sub("del-ok-wire.jsonl");
-    adapter.set_native_command(
+    adapter.set_command(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),
@@ -601,7 +600,7 @@ async fn verify_acp035_delete_fallback_matrix(
     tmp: &TempTestDir,
 ) {
     // 切为 delete_mode=archive_only 并更新命令世代以触发驱逐重建。
-    adapter.set_native_command(
+    adapter.set_command(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),
@@ -630,7 +629,7 @@ async fn verify_acp035_delete_fallback_matrix(
     assert!(recorded2.contains("\"thread/archive\""));
 
     // 双双 -32601 => CapabilityUnsupported；非 -32601 => InternalUnavailable（绝不降级调 archive）。
-    adapter.set_native_command(
+    adapter.set_command(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),
@@ -649,7 +648,7 @@ async fn verify_acp035_delete_fallback_matrix(
         Some(ContractErrorCategory::CapabilityUnsupported)
     );
     let wire_del_err = tmp.sub("del-err-wire.jsonl");
-    adapter.set_native_command(
+    adapter.set_command(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),
@@ -1624,7 +1623,7 @@ async fn acp_038_dual_track_routing_no_fallback_and_cross_track_isolation_e2e() 
     let reg = ManagedProcessRegistry::new();
 
     let route_wire_log = tmp.sub("route-wire.jsonl");
-    let mut cfg = mock_codex_registry(BTreeMap::from([
+    let cfg = mock_codex_registry(BTreeMap::from([
         (
             "AURIGA_MOCK_CODEX_MODE".to_owned(),
             "error_on_thread_start".to_owned(),
@@ -1634,14 +1633,6 @@ async fn acp_038_dual_track_routing_no_fallback_and_cross_track_isolation_e2e() 
             route_wire_log.to_string_lossy().into_owned(),
         ),
     ]));
-    cfg.register(
-        "codex",
-        HarnessCommandSpec {
-            program: PathBuf::from("/nonexistent-acp-should-never-run"),
-            args: Vec::new(),
-            env_overrides: BTreeMap::new(),
-        },
-    );
     let adapter = HostHarnessAdapter::with_env_and_timeout(
         Arc::clone(&reg),
         cfg,
@@ -1664,12 +1655,11 @@ async fn acp_038_dual_track_routing_no_fallback_and_cross_track_isolation_e2e() 
         "必须确认真实走到原生 thread/start 报错且未回退 ACP：{route_wire}"
     );
 
-    adapter.set_track("codex", DriverTrack::StandardAcp);
     assert_eq!(
         adapter
             .delete_native_session(
                 HarnessLaunchSpec {
-                    harness_id: "codex".to_owned(),
+                    harness_id: "mock-acp".to_owned(),
                     workspace_path: ws.to_string_lossy().into_owned(),
                     root_session_id: None,
                 },
@@ -1679,7 +1669,6 @@ async fn acp_038_dual_track_routing_no_fallback_and_cross_track_isolation_e2e() 
             .err(),
         Some(ContractErrorCategory::CapabilityUnsupported)
     );
-    adapter.set_track("codex", DriverTrack::Native);
     assert_eq!(
         adapter
             .resume_session(
@@ -1708,7 +1697,7 @@ async fn acp_038_real_codex_app_server_lifecycle_probe() {
     let tmp = TempTestDir::new("codex-l6-lifecycle");
     let _log_guard = install_test_logger(&tmp);
     let mut cfg_reg = HarnessRegistryConfig::new();
-    cfg_reg.register_native("codex", resolved.clone());
+    cfg_reg.register("codex", resolved.clone());
 
     let (mut host_cfg, ws) = build_isolated_host_config(
         &tmp,
@@ -1813,7 +1802,7 @@ async fn acp_038_real_codex_app_server_turn_probe() {
     let resolved = resolve_codex_native_command(&default_cfg, "codex", &login_env)
         .expect("L6 回合探针前提缺失：PATH 中未发现 codex");
     let mut cfg_reg = HarnessRegistryConfig::new();
-    cfg_reg.register_native("codex", resolved);
+    cfg_reg.register("codex", resolved);
     let cleanup_reg = cfg_reg.clone();
 
     let (mut host_cfg, ws) = build_isolated_host_config(
@@ -2016,7 +2005,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
     );
 
     let mut doctor_probe_reg = HarnessRegistryConfig::new();
-    doctor_probe_reg.register_native(
+    doctor_probe_reg.register(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),
@@ -2875,7 +2864,7 @@ async fn acp_041_real_codex_superset_host_e2e_probe() {
     let resolved = resolve_codex_native_command(&default_cfg, "codex", &login_env)
         .expect("未在 PATH 中发现 codex");
     let mut cfg_reg = HarnessRegistryConfig::new();
-    cfg_reg.register_native("codex", resolved);
+    cfg_reg.register("codex", resolved);
     let cleanup_reg = cfg_reg.clone();
 
     let (mut host_cfg, ws) = build_isolated_host_config(
@@ -3351,7 +3340,7 @@ async fn acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_
 
     // 3) 验证显式覆盖 -c thread_unload_delay_secs=12 时不重复注入默认值。
     let meta_override_log = tmp.sub("override-meta.log");
-    adapter.set_native_command(
+    adapter.set_command(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),
@@ -3688,7 +3677,7 @@ async fn acp_052_draining_swap_idle_crash_silent_resume_and_shutdown_zero_proces
     let gen1_pid = gen1_pids[0];
 
     // 切换配置触发世代递增 -> gen1 标 Draining（保护在途不强杀），s_new 立刻切入 gen2_pid。
-    host.harness_adapter().set_native_command(
+    host.harness_adapter().set_command(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),
@@ -4027,7 +4016,7 @@ async fn verify_acp052_reused_transport_closed_retry_boundary() {
 
     // 对照非 TransportClosed 错误（429 rate limit）绝不重试：initialize 仅 1 次。
     let err_wire = tmp.sub("no-retry-wire.jsonl");
-    adapter.set_native_command(
+    adapter.set_command(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),
@@ -4150,7 +4139,7 @@ async fn acp_053_real_codex_shared_daemon_probe() {
     init_temp_git_repo(&repo_dir);
 
     let mut reg_cfg = HarnessRegistryConfig::new();
-    reg_cfg.register_native("codex", resolved);
+    reg_cfg.register("codex", resolved);
     let cleanup_reg = reg_cfg.clone();
 
     let (mut host_cfg, _) = build_isolated_host_config(
@@ -4410,7 +4399,7 @@ async fn verify_acp055_partial_unload_keepalive_halfway_rpc_reset() {
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(4),
     )
-    .with_codex_idle_sleep_timeout(Some(Duration::from_millis(320)));
+    .with_shared_daemon_idle_sleep_timeout(Some(Duration::from_millis(320)));
 
     let s_a = adapter
         .start_session(HarnessLaunchSpec {
@@ -4499,7 +4488,7 @@ async fn verify_acp055_runtime_enable_idle_sleep() {
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(4),
     )
-    .with_codex_idle_sleep_timeout(None);
+    .with_shared_daemon_idle_sleep_timeout(None);
     let s_rt = adapter_rt
         .start_session(HarnessLaunchSpec {
             harness_id: "codex".to_owned(),
@@ -4515,7 +4504,8 @@ async fn verify_acp055_runtime_enable_idle_sleep() {
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert_eq!(managed_pids_in(&reg), vec![pid_rt]);
 
-    let adapter_rt = adapter_rt.with_codex_idle_sleep_timeout(Some(Duration::from_millis(180)));
+    let adapter_rt =
+        adapter_rt.with_shared_daemon_idle_sleep_timeout(Some(Duration::from_millis(180)));
     wait_until_pid_exited(
         &reg,
         pid_rt,
@@ -4573,6 +4563,7 @@ async fn verify_acp055_headless_host_idle_reclaim_sleep_and_transparent_resume()
     );
     // 控制面空闲 150ms 卸载会话（保留 native_session_id），随后共享守护空置 200ms 自动休眠退出。
     cfg.idle_reclaim_override = Some(Duration::from_millis(150));
+    cfg.shared_server_idle_reclaim_override = Some(Duration::from_millis(150));
     cfg.codex_daemon_idle_sleep_timeout = Some(Duration::from_millis(200));
 
     let host = HeadlessHost::start(cfg).expect("start acp055 host");
@@ -4685,7 +4676,7 @@ async fn verify_acp055_expiry_boundary_concurrent_race_and_disabled_modes() {
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(4),
     )
-    .with_codex_idle_sleep_timeout(Some(Duration::from_millis(80)));
+    .with_shared_daemon_idle_sleep_timeout(Some(Duration::from_millis(80)));
 
     let spec = HarnessLaunchSpec {
         harness_id: "codex".to_owned(),
@@ -4749,8 +4740,8 @@ async fn verify_acp055_expiry_boundary_concurrent_race_and_disabled_modes() {
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
             Duration::from_secs(4),
         )
-        .with_codex_idle_sleep_timeout(disabled_cfg);
-        assert_eq!(adapter_dis.codex_idle_sleep_timeout(), None);
+        .with_shared_daemon_idle_sleep_timeout(disabled_cfg);
+        assert_eq!(adapter_dis.shared_daemon_idle_sleep_timeout("codex"), None);
 
         let opened = adapter_dis
             .start_session(spec.clone())

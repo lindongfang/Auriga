@@ -1,8 +1,10 @@
 //! 宿主下行多驱动门面与 `HarnessPort` 统一装配入口（L3）。
 //!
-//! 基于声明式 [`descriptor::HarnessDescriptor`]、[`DriverTrack`] 静态选路与 [`HarnessDriverBackend`]
-//! 实现纯直通异步调度：不设并发进程数上限门控、不设跨会话熔断锁死、不主动抢占驱逐活跃/闲置会话；
-//! 外部只读列表与预览通过规范路径同键 `Singleflight` 去重合并，标准 ACP 查询结束后立即关闭回收子进程。
+//! 基于「内置通用 ACP 默认引擎 + [`DriverPluginRegistry`] 逻辑插件注册中心（路线 1）」、
+//! 声明式 [`descriptor::HarnessDescriptor`] 与静态绝对二分选路实现纯直通异步调度：
+//! - 命中已注册原生插件 100% 走原生，未命中恒走通用 [`AcpBackend`]，绝不在运行期暗中滑轨；
+//! - 仅在修改可执行路径或 `custom_args`、停用/移除启用项或显式触发 `reload_env` 时平滑换代；
+//! - 外部只读列表与预览通过规范路径同键 `Singleflight` 去重合并，标准 ACP 查询结束后立即关闭回收子进程。
 
 pub mod blob_bridge;
 pub mod descriptor;
@@ -10,19 +12,22 @@ pub mod drivers;
 pub mod spi;
 pub mod watchdog;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
-    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessConfigUpdateParams,
-    HarnessDoctorEntry, HarnessRuntimeConfigItem,
+    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessCatalogEntry,
+    HarnessConfigRemoveParams, HarnessConfigRemoveResult, HarnessConfigUpdateParams,
+    HarnessDoctorEntry, HarnessIntegrationSource, HarnessReloadEnvParams, HarnessReloadEnvResult,
+    HarnessRuntimeConfigItem,
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessAvailabilityError,
-    HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, OpenedHarnessSession,
+    HarnessConnectionHealth, HarnessInitialSessionConfig, HarnessLaunchSpec,
+    HarnessNativeLifecycle, HarnessPort, OpenedHarnessSession, StartedHarnessSession,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
@@ -33,21 +38,24 @@ use tokio_util::sync::CancellationToken;
 use crate::harness_adapter::blob_bridge::{
     AttachmentAccessGuard, BlobPromptBudget, TranscriptAttachmentGuard,
 };
-use crate::harness_adapter::descriptor::{builtin_descriptors, descriptor_for};
+use crate::harness_adapter::descriptor::{
+    HarnessDescriptor, NativeLifecycle, builtin_descriptors, descriptor_for,
+};
 use crate::harness_adapter::drivers::acp_backend::AcpBackend;
-use crate::harness_adapter::drivers::codex_app_server_backend::CodexAppServerBackend;
+use crate::harness_adapter::drivers::builtin_plugin_registry;
 pub use crate::harness_adapter::spi::DriverTrack;
 use crate::harness_adapter::spi::{
-    DriverRuntimeConfig, HarnessDriverBackend, validate_native_session_track_isolation,
+    DriverPluginRegistry, DriverRuntimeConfig, HarnessDriverBackend, HarnessDriverPlugin,
+    StaticDriverPlugin, validate_native_session_track_isolation,
 };
 use crate::harness_guardrails::{
-    BUILTIN_HARNESS_IDS, HarnessRuntimeStore, SingleflightGroup, SingleflightRole,
-    await_singleflight_follower, build_runtime_config_item,
+    HarnessRuntimeStore, SingleflightGroup, SingleflightRole, await_singleflight_follower,
+    build_runtime_config_item_with_meta, validate_harness_id,
 };
 use crate::login_env::LoginEnvProvider;
 
-/// 宿主 ACP/驱动回合流式空闲看门狗默认超时（5 分钟）。
-const DEFAULT_TURN_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// 宿主 ACP/驱动回合流式空闲看门狗默认静默软提示阈值（10 分钟，D8）。
+pub const DEFAULT_TURN_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 /// 本地软取消后默认等待受管进程优雅收口的宽限期。
 const DEFAULT_SOFT_CANCEL_GRACE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -62,12 +70,10 @@ pub struct HarnessCommandSpec {
     pub env_overrides: BTreeMap<String, String>,
 }
 
-/// 宿主可配置 Harness 命令注册表（同时承载标准 ACP 与厂商原生协议通道）。
+/// 宿主可配置 Harness 统一命令注册表（按 `harness_id` 单表索引，清退双轨命令表）。
 #[derive(Clone, Debug, Default)]
 pub struct HarnessRegistryConfig {
     entries: BTreeMap<String, HarnessCommandSpec>,
-    native_entries: BTreeMap<String, HarnessCommandSpec>,
-    track_hints: BTreeMap<String, DriverTrack>,
 }
 
 impl HarnessRegistryConfig {
@@ -96,37 +102,25 @@ impl HarnessRegistryConfig {
         cfg
     }
 
-    /// 登记或覆盖指定 `harness_id` 的标准 ACP 可执行启动配置。
+    /// 登记或覆盖指定 `harness_id` 的可执行启动配置。
     pub fn register(&mut self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
-        self.entries.insert(harness_id.into(), spec);
+        let id = harness_id.into();
+        let trimmed = id.trim();
+        if !trimmed.is_empty() {
+            self.entries.insert(trimmed.to_owned(), spec);
+        }
     }
 
-    /// 查询指定 `harness_id` 的标准 ACP 启动配置。
+    /// 查询指定 `harness_id` 的启动配置。
     #[must_use]
     pub fn get(&self, harness_id: &str) -> Option<&HarnessCommandSpec> {
-        self.entries.get(harness_id)
+        self.entries.get(harness_id.trim())
     }
 
-    /// 登记或覆盖指定 `harness_id` 的厂商原生控制面可执行启动配置。
-    pub fn register_native(&mut self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
-        self.native_entries.insert(harness_id.into(), spec);
-    }
-
-    /// 查询指定 `harness_id` 的厂商原生启动配置。
+    /// 返回当前已显式登记的所有 `harness_id`。
     #[must_use]
-    pub fn get_native(&self, harness_id: &str) -> Option<&HarnessCommandSpec> {
-        self.native_entries.get(harness_id)
-    }
-
-    /// 配置指定 `harness_id` 的驱动轨道提示（由环境变量解析或代码显式指定）。
-    pub fn set_track_hint(&mut self, harness_id: impl Into<String>, track: DriverTrack) {
-        self.track_hints.insert(harness_id.into(), track);
-    }
-
-    /// 查询指定 `harness_id` 的轨道提示。
-    #[must_use]
-    pub fn get_track_hint(&self, harness_id: &str) -> Option<DriverTrack> {
-        self.track_hints.get(harness_id).copied()
+    pub fn keys(&self) -> Vec<String> {
+        self.entries.keys().cloned().collect()
     }
 }
 
@@ -160,7 +154,33 @@ fn canonicalize_workspace_key(workspace_path: &str) -> String {
     }
 }
 
-/// 基于多驱动 SPI 与 [`ManagedProcessRegistry`] 的宿主下行统一门面适配器。
+fn current_unix_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[derive(Clone, Debug)]
+struct CustomPluginDescriptor {
+    harness_id: String,
+    lifecycle: NativeLifecycle,
+}
+
+impl HarnessDescriptor for CustomPluginDescriptor {
+    fn harness_id(&self) -> &str {
+        &self.harness_id
+    }
+
+    fn driver_track(&self) -> DriverTrack {
+        DriverTrack::Native
+    }
+
+    fn native_lifecycle(&self) -> NativeLifecycle {
+        self.lifecycle
+    }
+}
+
+/// 基于内置通用 ACP 默认引擎与 [`DriverPluginRegistry`] 逻辑插件注册中心的宿主下行统一门面适配器。
 pub struct HostHarnessAdapter {
     registry: Arc<ManagedProcessRegistry>,
     commands: Arc<RwLock<HarnessRegistryConfig>>,
@@ -172,11 +192,8 @@ pub struct HostHarnessAdapter {
     blobs_dir: Option<PathBuf>,
     attachment_guard: Option<Arc<dyn AttachmentAccessGuard>>,
     attachment_budget: BlobPromptBudget,
-    track_overrides: RwLock<HashMap<String, DriverTrack>>,
-    default_track: DriverTrack,
-    explicit_native_backends: RwLock<HashSet<String>>,
     acp_backend: Arc<AcpBackend>,
-    native_backends: Arc<RwLock<HashMap<String, Arc<dyn HarnessDriverBackend>>>>,
+    plugin_registry: Arc<RwLock<DriverPluginRegistry>>,
     runtime_store: RwLock<Arc<HarnessRuntimeStore>>,
     default_shutdown_token: RwLock<CancellationToken>,
     shutdown_override: OnceLock<CancellationToken>,
@@ -185,7 +202,7 @@ pub struct HostHarnessAdapter {
 }
 
 impl HostHarnessAdapter {
-    /// 构造默认宿主下行适配器（托管异步登录环境变量提供器，默认请求超时 30 秒、回合空闲看门狗 300 秒）。
+    /// 构造默认宿主下行适配器（托管异步登录环境变量提供器，默认请求超时 30 秒、回合空闲看门狗 600 秒）。
     #[must_use]
     pub fn new(registry: Arc<ManagedProcessRegistry>, commands: HarnessRegistryConfig) -> Self {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -223,11 +240,7 @@ impl HostHarnessAdapter {
     ) -> Self {
         let commands = Arc::new(RwLock::new(commands));
         let acp_backend = Arc::new(AcpBackend::new(Arc::clone(&commands)));
-        let mut default_natives: HashMap<String, Arc<dyn HarnessDriverBackend>> = HashMap::new();
-        default_natives.insert(
-            "codex".to_owned(),
-            Arc::new(CodexAppServerBackend::new(Arc::clone(&commands))),
-        );
+        let plugin_registry = Arc::new(RwLock::new(builtin_plugin_registry(Arc::clone(&commands))));
         Self {
             registry,
             commands,
@@ -239,11 +252,8 @@ impl HostHarnessAdapter {
             blobs_dir: None,
             attachment_guard: None,
             attachment_budget: BlobPromptBudget::ACP_DEFAULT,
-            track_overrides: RwLock::new(HashMap::new()),
-            default_track: DriverTrack::Auto,
-            explicit_native_backends: RwLock::new(HashSet::new()),
             acp_backend,
-            native_backends: Arc::new(RwLock::new(default_natives)),
+            plugin_registry,
             runtime_store: RwLock::new(Arc::new(HarnessRuntimeStore::in_memory())),
             default_shutdown_token: RwLock::new(CancellationToken::new()),
             shutdown_override: OnceLock::new(),
@@ -252,7 +262,7 @@ impl HostHarnessAdapter {
         }
     }
 
-    /// 绑定宿主 `data_dir` 加载 `harness-config.json`（仅存 `{ enabled, customProgram, defaultPermissionMode }`）。
+    /// 绑定宿主 `data_dir` 加载 `harness-config.json`（保留老用户存量配置；全新冷启动保持待发现状态）。
     #[must_use]
     pub fn with_data_dir(self, data_dir: &Path) -> Self {
         let store = Arc::new(HarnessRuntimeStore::load_for_data_dir(data_dir));
@@ -287,35 +297,46 @@ impl HostHarnessAdapter {
         )
     }
 
-    fn native_backend_for(&self, harness_id: &str) -> Option<Arc<dyn HarnessDriverBackend>> {
-        let trimmed = harness_id.trim();
-        self.native_backends
+    fn is_registered_plugin(&self, harness_id: &str) -> bool {
+        self.plugin_registry
+            .read()
+            .is_ok_and(|guard| guard.contains(harness_id))
+    }
+
+    fn registered_plugin(&self, harness_id: &str) -> Option<Arc<dyn HarnessDriverPlugin>> {
+        self.plugin_registry
             .read()
             .ok()
-            .and_then(|guard| guard.get(trimmed).cloned())
+            .and_then(|guard| guard.get(harness_id).cloned())
     }
 
-    fn snapshot_native_backends(&self) -> Vec<Arc<dyn HarnessDriverBackend>> {
-        let Ok(guard) = self.native_backends.read() else {
-            return Vec::new();
-        };
-        let mut unique: Vec<Arc<dyn HarnessDriverBackend>> = Vec::with_capacity(guard.len());
-        for backend in guard.values() {
-            if !unique.iter().any(|existing| Arc::ptr_eq(existing, backend)) {
-                unique.push(Arc::clone(backend));
-            }
+    fn snapshot_plugin_backends(&self) -> Vec<Arc<dyn HarnessDriverBackend>> {
+        self.plugin_registry
+            .read()
+            .map(|guard| guard.unique_backends())
+            .unwrap_or_default()
+    }
+
+    fn with_descriptor<R>(
+        &self,
+        harness_id: &str,
+        f: impl FnOnce(&dyn HarnessDescriptor) -> R,
+    ) -> R {
+        if let Some(plugin) = self.registered_plugin(harness_id) {
+            f(plugin.descriptor())
+        } else {
+            let desc = descriptor_for(harness_id);
+            f(desc.as_ref())
         }
-        unique
     }
 
-    fn notify_generation_bumped(&self, harness_id: &str, include_acp: bool) {
+    fn notify_generation_bumped(&self, harness_id: &str) {
         let trimmed = harness_id.trim();
-        if include_acp {
-            self.acp_backend.bump_harness_generation(trimmed);
+        if trimmed.is_empty() {
+            return;
         }
-        if let Some(backend) = self.native_backend_for(trimmed) {
-            backend.bump_harness_generation(trimmed);
-        }
+        self.select_backend(trimmed)
+            .bump_harness_generation(trimmed);
     }
 
     fn effective_shutdown_token(&self) -> CancellationToken {
@@ -375,25 +396,25 @@ impl HostHarnessAdapter {
     /// 同步取消共享守护后台任务（供宿主未显式 `shutdown` 直接 `Drop` 时兜底调用）。
     pub fn cancel_shared_daemon_now(&self) {
         self.acp_backend.cancel_now();
-        for backend in self.snapshot_native_backends() {
+        for backend in self.snapshot_plugin_backends() {
             backend.cancel_now();
         }
     }
 
-    /// 配置共享 Codex 守护全路由空置自动休眠阈值（`None` 或零时长表示关闭自动休眠）。
+    /// 配置全部已注册共享守护插件的全路由空置自动休眠阈值（`None` 或零时长表示关闭自动休眠）。
     #[must_use]
-    pub fn with_codex_idle_sleep_timeout(self, timeout: Option<Duration>) -> Self {
-        if let Some(backend) = self.native_backend_for("codex") {
+    pub fn with_shared_daemon_idle_sleep_timeout(self, timeout: Option<Duration>) -> Self {
+        for backend in self.snapshot_plugin_backends() {
             backend.set_shared_daemon_idle_sleep_timeout(timeout);
         }
         self
     }
 
-    /// 查询当前共享 Codex 守护全路由空置自动休眠阈值（`None` 表示已关闭）。
+    /// 查询指定 `harness_id` 对应共享守护插件的全路由空置自动休眠阈值（`None` 表示已关闭或非共享守护）。
     #[must_use]
-    pub fn codex_idle_sleep_timeout(&self) -> Option<Duration> {
-        self.native_backend_for("codex")
-            .and_then(|backend| backend.shared_daemon_idle_sleep_timeout())
+    pub fn shared_daemon_idle_sleep_timeout(&self, harness_id: &str) -> Option<Duration> {
+        self.registered_plugin(harness_id)
+            .and_then(|plugin| plugin.backend().shared_daemon_idle_sleep_timeout())
     }
 
     /// 注入宿主本地 `Blob` 持久化目录（用于已转正附件块的只读加载与分级透传）。
@@ -424,33 +445,48 @@ impl HostHarnessAdapter {
         self
     }
 
-    /// 配置默认与按 `harness_id` 覆盖的驱动轨道策略（仅供建连前静态定轨）。
-    #[must_use]
-    pub fn with_default_track(mut self, track: DriverTrack) -> Self {
-        self.default_track = track;
-        self
-    }
-
-    /// 为指定 `harness_id` 显式配置轨道策略（如强制 `StandardAcp` 或 `Native`）。
-    pub fn set_track(&self, harness_id: impl Into<String>, track: DriverTrack) {
-        if let Ok(mut guard) = self.track_overrides.write() {
-            guard.insert(harness_id.into(), track);
+    /// 向 [`DriverPluginRegistry`] 注册一个逻辑驱动插件。
+    pub fn register_plugin(&self, plugin: Arc<dyn HarnessDriverPlugin>) {
+        if let Ok(mut guard) = self.plugin_registry.write() {
+            guard.register(plugin);
         }
     }
 
-    /// 注册一个原生协议轨道后端实现（供后续方言扩展与多轨隔离测试使用）。
+    /// 使用指定 `harness_id` 注册逻辑驱动插件实例（供多别名共享后端与测试替身使用）。
+    pub fn register_plugin_for_id(
+        &self,
+        harness_id: impl Into<String>,
+        plugin: Arc<dyn HarnessDriverPlugin>,
+    ) {
+        if let Ok(mut guard) = self.plugin_registry.write() {
+            guard.register_for_id(harness_id, plugin);
+        }
+    }
+
+    /// 注册一个原生协议轨道后端实现（内部封装为 [`StaticDriverPlugin`] 挂载至 [`DriverPluginRegistry`]）。
     pub fn register_native_backend(
         &self,
         harness_id: impl Into<String>,
         backend: Arc<dyn HarnessDriverBackend>,
     ) {
-        let harness_id = harness_id.into();
-        if let Ok(mut guard) = self.explicit_native_backends.write() {
-            guard.insert(harness_id.clone());
+        let id = harness_id.into();
+        let trimmed = id.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
         }
-        if let Ok(mut guard) = self.native_backends.write() {
-            guard.insert(harness_id, backend);
-        }
+        let lifecycle = backend
+            .native_lifecycle()
+            .unwrap_or_else(|| descriptor_for(&trimmed).native_lifecycle());
+        let desc: Arc<dyn HarnessDescriptor> = if matches!(trimmed.as_str(), "codex") {
+            Arc::from(descriptor_for(&trimmed))
+        } else {
+            Arc::new(CustomPluginDescriptor {
+                harness_id: trimmed.clone(),
+                lifecycle,
+            })
+        };
+        let plugin = Arc::new(StaticDriverPlugin::new(desc, backend));
+        self.register_plugin_for_id(trimmed, plugin);
     }
 
     /// 返回关联的受管进程树注册表。
@@ -459,28 +495,19 @@ impl HostHarnessAdapter {
         &self.registry
     }
 
-    /// 动态更新指定 Harness 标准 ACP 命令配置（仅用于测试或运行时热更新配置）。
+    /// 动态更新指定 Harness 可执行命令配置（仅用于测试或运行时热更新配置）。
     pub fn set_command(&self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
         let harness_id = harness_id.into();
         if let Ok(mut guard) = self.commands.write() {
             guard.register(harness_id.clone(), spec);
         }
-        self.notify_generation_bumped(&harness_id, true);
-    }
-
-    /// 动态更新指定 Harness 原生控制面命令配置。
-    pub fn set_native_command(&self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
-        let harness_id = harness_id.into();
-        if let Ok(mut guard) = self.commands.write() {
-            guard.register_native(harness_id.clone(), spec);
-        }
-        self.notify_generation_bumped(&harness_id, false);
+        self.notify_generation_bumped(&harness_id);
     }
 
     /// 宿主停机 Step 3 钩子：排空所有已注册后端缓存与资源。
     pub async fn shutdown(&self) {
         self.acp_backend.shutdown().await;
-        for backend in self.snapshot_native_backends() {
+        for backend in self.snapshot_plugin_backends() {
             backend.shutdown().await;
         }
     }
@@ -508,51 +535,159 @@ impl HostHarnessAdapter {
         Ok(())
     }
 
-    /// 采集所有已知 Harness 的运行配置、自动探测路径与能力视图。
-    ///
-    /// 对标准 ACP 驱动严格零子进程；对支持节点级共享服务的驱动（如 Codex）在已启用且可执行程序就绪时
-    /// 按需复用共享守护执行有界能力发现，并结合本地非敏感配置对齐默认模型。
+    /// 收集目录候选 ID（内置目录 + 已注册逻辑插件，去重并保持内置优先顺序）。
+    #[must_use]
+    pub fn catalog_harness_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = builtin_descriptors()
+            .into_iter()
+            .map(|d| d.harness_id().to_owned())
+            .collect();
+        if let Ok(guard) = self.plugin_registry.read() {
+            for plugin_id in guard.plugin_ids() {
+                if !ids.iter().any(|existing| existing == &plugin_id) {
+                    ids.push(plugin_id);
+                }
+            }
+        }
+        ids
+    }
+
+    /// 收集诊断候选 ID（目录候选 + 运行存储已集成项 + 命令注册表已登记项，去重并保持稳定顺序）。
+    #[must_use]
+    pub fn doctor_harness_ids(&self) -> Vec<String> {
+        let mut ids = self.catalog_harness_ids();
+        for integrated in self.runtime_store().ordered_harness_ids() {
+            if !ids.iter().any(|existing| existing == &integrated) {
+                ids.push(integrated);
+            }
+        }
+        if let Ok(guard) = self.commands.read() {
+            for registered in guard.keys() {
+                if !ids.iter().any(|existing| existing == &registered) {
+                    ids.push(registered);
+                }
+            }
+        }
+        ids
+    }
+
+    fn default_source_for(&self, harness_id: &str) -> HarnessIntegrationSource {
+        if self.is_registered_plugin(harness_id) {
+            HarnessIntegrationSource::BuiltinPlugin
+        } else {
+            HarnessIntegrationSource::DeclarativeAcp
+        }
+    }
+
+    fn ensure_cold_start_discovered(&self, env_snap: &LoginEnvSnapshot) {
+        let store = self.runtime_store();
+        if store.is_initialized() {
+            return;
+        }
+        let candidates = self.catalog_harness_ids();
+        let Ok(commands_guard) = self.commands.read() else {
+            return;
+        };
+        store.ensure_cold_start_discovered(&candidates, |id| {
+            let detected =
+                self.with_descriptor(id, |desc| desc.detect_command(&commands_guard, env_snap));
+            if !matches!(detected, Ok(Some(_))) {
+                return None;
+            }
+            let display_name = self.with_descriptor(id, |desc| desc.display_name().to_owned());
+            let source = self.default_source_for(id);
+            Some((Some(display_name), source))
+        });
+    }
+
+    /// 采集当前已集成 Harness 的运行配置、自动探测路径与能力视图（按需发现 + 零强塞未安装项）。
     pub async fn snapshot_runtime_configs(&self) -> Vec<HarnessRuntimeConfigItem> {
         let env_snap = self.login_env.get_or_capture().await;
+        self.ensure_cold_start_discovered(&env_snap);
         let store = self.runtime_store();
         let ids = store.ordered_harness_ids();
         let mut items = Vec::with_capacity(ids.len());
         for id in ids {
             let entry = store.get_or_default(&id);
-            let detected = self.detect_program_for_inspect(&id, &env_snap).await;
+            let detected = self.detect_program_for_inspect(&id, &env_snap);
             if entry.enabled
                 && !self.effective_shutdown_token().is_cancelled()
-                && (detected.is_some() || self.resolve_binary_for_doctor(&id, &env_snap).await.0)
-                && let Ok(backend) = self.select_backend(&id).await
+                && (detected.is_some() || self.resolve_binary_for_doctor(&id, &env_snap).0)
             {
+                let backend = self.select_backend(&id);
                 let runtime = self.runtime_config();
                 backend.refresh_capabilities(&id, &runtime).await;
             }
-            let capabilities = self.inspect_capabilities_with_env(&id, &env_snap).await;
-            items.push(build_runtime_config_item(
+            let capabilities = self.inspect_capabilities_with_env(&id, &env_snap);
+            let fallback_name = self.with_descriptor(&id, |desc| desc.display_name().to_owned());
+            let is_plugin = self.is_registered_plugin(&id);
+            let fallback_source = self.default_source_for(&id);
+            items.push(build_runtime_config_item_with_meta(
                 &id,
                 &entry,
                 detected,
                 capabilities,
+                Some(&fallback_name),
+                Some(fallback_source),
+                !is_plugin,
             ));
         }
         items
     }
 
+    /// 采集本机可按需添加的内置/插件目录条目（含已探测安装态与是否已集成状态）。
+    pub async fn snapshot_harness_catalog(&self) -> Vec<HarnessCatalogEntry> {
+        let env_snap = self.login_env.get_or_capture().await;
+        self.ensure_cold_start_discovered(&env_snap);
+        let store = self.runtime_store();
+        let candidate_ids = self.catalog_harness_ids();
+        let mut out = Vec::with_capacity(candidate_ids.len());
+        for id in candidate_ids {
+            let detected_program = self.detect_program_for_inspect(&id, &env_snap);
+            let installed = detected_program.is_some();
+            let integrated = store.contains(&id);
+            let track = self.resolve_track(&id);
+            let driver_track = match track {
+                DriverTrack::Native => DriverTrackWire::Native,
+                DriverTrack::StandardAcp => DriverTrackWire::StandardAcp,
+            };
+            let (display_name, default_args) = self.with_descriptor(&id, |desc| {
+                let name = desc.display_name().to_owned();
+                let args = desc
+                    .default_args()
+                    .into_iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>();
+                (name, args)
+            });
+            out.push(HarnessCatalogEntry {
+                harness_id: id,
+                display_name,
+                driver_track,
+                default_args,
+                detected_program,
+                installed,
+                integrated,
+            });
+        }
+        out
+    }
+
     /// 采集用于 `HostDoctor` / `auri doctor` 的脱敏 Harness 诊断条目（可选执行有界 `--probe-acp` 握手）。
     pub async fn inspect_harness_doctor_entries(&self, probe_acp: bool) -> Vec<HarnessDoctorEntry> {
         let env_snap = self.login_env.get_or_capture().await;
+        self.ensure_cold_start_discovered(&env_snap);
         let store = self.runtime_store();
-        let ids = BUILTIN_HARNESS_IDS;
+        let ids = self.doctor_harness_ids();
         let mut out = Vec::with_capacity(ids.len());
-        for &id in ids {
-            let entry = store.get_or_default(id);
-            let (binary_found, binary_path) = self.resolve_binary_for_doctor(id, &env_snap).await;
+        for id in ids {
+            let entry = store.get_or_default(&id);
+            let (binary_found, binary_path) = self.resolve_binary_for_doctor(&id, &env_snap);
             let mut acp_probe_ok = None;
             let mut version_summary = None;
 
             if probe_acp && entry.enabled && binary_found {
-                if let Ok(ver) = self.probe_single_acp_handshake(id).await {
+                if let Ok(ver) = self.probe_single_acp_handshake(&id).await {
                     acp_probe_ok = Some(true);
                     version_summary = ver;
                 } else {
@@ -560,9 +695,9 @@ impl HostHarnessAdapter {
                 }
             }
 
-            let capabilities = self.inspect_capabilities_with_env(id, &env_snap).await;
+            let capabilities = self.inspect_capabilities_with_env(&id, &env_snap);
             out.push(HarnessDoctorEntry {
-                harness_id: id.to_owned(),
+                harness_id: id,
                 enabled: entry.enabled,
                 binary_found,
                 binary_path,
@@ -594,70 +729,47 @@ impl HostHarnessAdapter {
             return Err(ContractErrorCategory::InternalUnavailable);
         }
         self.ensure_enabled(harness_id)?;
-        let backend = self.select_backend(harness_id).await?;
+        let backend = self.select_backend(harness_id);
         let runtime = self.runtime_config();
         backend.probe_handshake(harness_id, &runtime).await
     }
 
     /// 查询指定 Harness 当前生效轨道下的原生进程生命周期模型（零子进程拉起）。
-    pub async fn inspect_native_lifecycle(&self, harness_id: &str) -> descriptor::NativeLifecycle {
-        let desc_lifecycle = descriptor_for(harness_id).native_lifecycle();
-        match self.select_backend(harness_id).await {
-            Ok(backend) if backend.track() == DriverTrack::Native => {
-                backend.native_lifecycle().unwrap_or(desc_lifecycle)
-            }
-            Ok(_) => descriptor::NativeLifecycle::SessionProcess,
-            Err(_) => match self.resolve_track(harness_id) {
-                DriverTrack::Native => desc_lifecycle,
-                DriverTrack::StandardAcp | DriverTrack::Auto => {
-                    descriptor::NativeLifecycle::SessionProcess
-                }
-            },
-        }
-    }
-
-    async fn resolve_selected_track(&self, harness_id: &str) -> DriverTrack {
-        if let Ok(backend) = self.select_backend(harness_id).await {
-            backend.track()
+    pub fn inspect_native_lifecycle(&self, harness_id: &str) -> NativeLifecycle {
+        let backend = self.select_backend(harness_id);
+        if backend.track() == DriverTrack::Native {
+            let desc_lifecycle = self.with_descriptor(harness_id, |desc| desc.native_lifecycle());
+            backend.native_lifecycle().unwrap_or(desc_lifecycle)
         } else {
-            self.resolve_track(harness_id)
+            NativeLifecycle::SessionProcess
         }
     }
 
-    async fn detect_program_for_inspect(
+    fn detect_program_for_inspect(
         &self,
         harness_id: &str,
         env_snap: &LoginEnvSnapshot,
     ) -> Option<String> {
-        let track = self.resolve_selected_track(harness_id).await;
-        let desc = descriptor_for(harness_id);
         let guard = self.commands.read().ok()?;
-        let spec = match track {
-            DriverTrack::Native => desc.detect_native_command(&guard, env_snap).ok().flatten(),
-            DriverTrack::StandardAcp | DriverTrack::Auto => {
-                desc.detect_acp_command(&guard, env_snap).ok().flatten()
-            }
-        };
-        spec.map(|cmd| cmd.program.to_string_lossy().into_owned())
+        let spec = self
+            .with_descriptor(harness_id, |desc| desc.detect_command(&guard, env_snap))
+            .ok()
+            .flatten()?;
+        Some(spec.program.to_string_lossy().into_owned())
     }
 
-    async fn resolve_binary_for_doctor(
+    fn resolve_binary_for_doctor(
         &self,
         harness_id: &str,
         env_snap: &LoginEnvSnapshot,
     ) -> (bool, Option<String>) {
         let store = self.runtime_store();
-        let track = self.resolve_selected_track(harness_id).await;
-        let desc = descriptor_for(harness_id);
         let Ok(guard) = self.commands.read() else {
             return (false, None);
         };
-        let resolved = match track {
-            DriverTrack::Native => desc.resolve_native_command(&guard, env_snap, &store),
-            DriverTrack::StandardAcp | DriverTrack::Auto => {
-                desc.resolve_acp_command(&guard, env_snap, &store)
-            }
-        };
+        let resolved = self.with_descriptor(harness_id, |desc| {
+            desc.resolve_command(&guard, env_snap, &store)
+        });
         match resolved {
             Ok(cmd) => (true, Some(cmd.program.to_string_lossy().into_owned())),
             Err(_) => (false, None),
@@ -665,123 +777,45 @@ impl HostHarnessAdapter {
     }
 
     fn resolve_track(&self, harness_id: &str) -> DriverTrack {
-        if let Ok(guard) = self.track_overrides.read()
-            && let Some(track) = guard.get(harness_id).copied()
-        {
-            return track;
+        if self.is_registered_plugin(harness_id) {
+            DriverTrack::Native
+        } else {
+            DriverTrack::StandardAcp
         }
-        if let Ok(guard) = self.commands.read()
-            && let Some(hint) = guard.get_track_hint(harness_id)
-        {
-            return hint;
-        }
-        self.default_track
     }
 
-    async fn inspect_capabilities_with_env(
+    fn inspect_capabilities_with_env(
         &self,
         harness_id: &str,
         env_snap: &LoginEnvSnapshot,
     ) -> HarnessCapabilities {
-        if let Ok(backend) = self.select_backend(harness_id).await {
-            backend.capabilities_with_env(harness_id, env_snap)
-        } else {
-            let driver_track = match self.resolve_track(harness_id) {
-                DriverTrack::Native => DriverTrackWire::Native,
-                DriverTrack::StandardAcp | DriverTrack::Auto => DriverTrackWire::StandardAcp,
-            };
-            HarnessCapabilities {
-                driver_track,
-                ..HarnessCapabilities::default()
-            }
-        }
+        let backend = self.select_backend(harness_id);
+        backend.capabilities_with_env(harness_id, env_snap)
     }
 
     async fn inspect_capabilities(&self, harness_id: &str) -> HarnessCapabilities {
-        if let Ok(backend) = self.select_backend(harness_id).await {
-            if let Some(env_snap) = self.login_env.cached_snapshot() {
-                return backend.capabilities_with_env(harness_id, env_snap);
-            }
-            if backend.track() == DriverTrack::Native {
-                let env_snap = self.login_env.get_or_capture().await;
-                return backend.capabilities_with_env(harness_id, &env_snap);
-            }
-            backend.capabilities_for(harness_id)
-        } else {
-            let driver_track = match self.resolve_track(harness_id) {
-                DriverTrack::Native => DriverTrackWire::Native,
-                DriverTrack::StandardAcp | DriverTrack::Auto => DriverTrackWire::StandardAcp,
-            };
-            HarnessCapabilities {
-                driver_track,
-                ..HarnessCapabilities::default()
-            }
+        let backend = self.select_backend(harness_id);
+        if let Some(env_snap) = self.login_env.cached_snapshot() {
+            return backend.capabilities_with_env(harness_id, &env_snap);
         }
+        if backend.track() == DriverTrack::Native {
+            let env_snap = self.login_env.get_or_capture().await;
+            return backend.capabilities_with_env(harness_id, &env_snap);
+        }
+        backend.capabilities_for(harness_id)
     }
 
-    /// 第二阶段：静态选路——严禁在运行期出错后静默切换轨道重试。
-    async fn select_backend(
-        &self,
-        harness_id: &str,
-    ) -> Result<Arc<dyn HarnessDriverBackend>, ContractErrorCategory> {
-        let track = self.resolve_track(harness_id);
-        let native = self
-            .native_backends
-            .read()
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .get(harness_id)
-            .cloned();
-        let has_explicit_native = self
-            .explicit_native_backends
-            .read()
-            .is_ok_and(|guard| guard.contains(harness_id));
-        match track {
-            DriverTrack::StandardAcp => {
-                Ok(Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>)
-            }
-            DriverTrack::Native => native.ok_or(ContractErrorCategory::CapabilityUnsupported),
-            DriverTrack::Auto => {
-                if has_explicit_native && let Some(backend) = native {
-                    return Ok(backend);
-                }
-                let Some(native_backend) = native else {
-                    return Ok(Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>);
-                };
-                let (has_native_cmd, has_acp_cmd) = {
-                    let guard = self
-                        .commands
-                        .read()
-                        .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-                    (
-                        guard.get_native(harness_id).is_some(),
-                        guard.get(harness_id).is_some(),
-                    )
-                };
-                if has_native_cmd {
-                    return Ok(native_backend);
-                }
-                if has_acp_cmd {
-                    return Ok(Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>);
-                }
-                let env_snap = self.login_env.get_or_capture().await;
-                let probe_hit = {
-                    let guard = self
-                        .commands
-                        .read()
-                        .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-                    descriptor_for(harness_id)
-                        .detect_native_command(&guard, &env_snap)
-                        .ok()
-                        .flatten()
-                        .is_some()
-                };
-                if probe_hit {
-                    Ok(native_backend)
-                } else {
-                    Ok(Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>)
-                }
-            }
+    /// 静态绝对二分选路（纯同步查表）：
+    /// 命中 [`DriverPluginRegistry`] 已注册原生插件 100% 走原生，未命中恒走通用 [`AcpBackend`] 兜底；
+    /// 严禁在建连或运行期出错后暗中滑轨降级。
+    fn select_backend(&self, harness_id: &str) -> Arc<dyn HarnessDriverBackend> {
+        let trimmed = harness_id.trim();
+        if let Ok(guard) = self.plugin_registry.read()
+            && let Some(backend) = guard.backend_for(trimmed)
+        {
+            return backend;
         }
+        Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>
     }
 }
 
@@ -797,13 +831,7 @@ impl HarnessPort for HostHarnessAdapter {
             if !self.runtime_store().get_or_default(harness_id).enabled {
                 return Err(HarnessAvailabilityError::Disabled);
             }
-            match self.select_backend(harness_id).await {
-                Ok(_) => Ok(()),
-                Err(ContractErrorCategory::CapabilityUnsupported) => {
-                    Err(HarnessAvailabilityError::Unsupported)
-                }
-                Err(_) => Err(HarnessAvailabilityError::Unavailable),
-            }
+            Ok(())
         })
     }
 
@@ -814,13 +842,16 @@ impl HarnessPort for HostHarnessAdapter {
         if self.effective_shutdown_token().is_cancelled() {
             return Ok(HarnessConnectionHealth::Disconnected);
         }
-        let trimmed = connection_id.trim();
-        if self.resolve_track(trimmed) != DriverTrack::StandardAcp
-            && let Some(backend) = self.native_backend_for(trimmed)
-        {
-            return backend.connection_health(connection_id);
-        }
-        self.acp_backend.connection_health(connection_id)
+        self.select_backend(connection_id)
+            .connection_health(connection_id)
+    }
+
+    fn native_lifecycle(&self, harness_id: &str) -> BoxFuture<'_, HarnessNativeLifecycle> {
+        let lifecycle = match self.inspect_native_lifecycle(harness_id) {
+            NativeLifecycle::SharedServer => HarnessNativeLifecycle::SharedServer,
+            NativeLifecycle::SessionProcess => HarnessNativeLifecycle::SessionProcess,
+        };
+        Box::pin(async move { lifecycle })
     }
 
     fn list_harness_configs(
@@ -829,36 +860,152 @@ impl HarnessPort for HostHarnessAdapter {
         Box::pin(async move { Ok(self.snapshot_runtime_configs().await) })
     }
 
+    fn list_harness_catalog(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<HarnessCatalogEntry>, ContractErrorCategory>> {
+        Box::pin(async move { Ok(self.snapshot_harness_catalog().await) })
+    }
+
     fn update_harness_config(
         &self,
         params: HarnessConfigUpdateParams,
     ) -> BoxFuture<'_, Result<HarnessRuntimeConfigItem, ContractErrorCategory>> {
         Box::pin(async move {
-            let hid = params.harness_id.trim().to_owned();
-            if hid.is_empty() {
+            let hid = validate_harness_id(&params.harness_id)?;
+            let is_plugin = self.is_registered_plugin(&hid);
+            // 严禁声明式 ACP 热添加请求覆盖已注册的内置原生插件 ID。
+            if is_plugin
+                && matches!(
+                    params.source,
+                    Some(HarnessIntegrationSource::DeclarativeAcp)
+                )
+            {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
+            if !self.runtime_store().is_initialized() {
+                let env_snap = self.login_env.get_or_capture().await;
+                self.ensure_cold_start_discovered(&env_snap);
+            }
+
             let store = self.runtime_store();
             let prev = store.get_or_default(&hid);
             let current_capabilities = self.inspect_capabilities(&hid).await;
-            let entry = store.update_with_capabilities(&params, &current_capabilities)?;
-            let only_default_permission_changed = prev.enabled == entry.enabled
-                && prev.custom_program == entry.custom_program
-                && prev.default_permission_mode != entry.default_permission_mode;
-            let capabilities = if only_default_permission_changed {
-                current_capabilities
-            } else {
-                self.notify_generation_bumped(&hid, true);
-                self.inspect_capabilities(&hid).await
+            let normalized_params = HarnessConfigUpdateParams {
+                harness_id: hid.clone(),
+                source: params
+                    .source
+                    .or_else(|| Some(self.default_source_for(&hid))),
+                ..params
             };
+            let entry =
+                store.update_with_capabilities(&normalized_params, &current_capabilities)?;
+
+            // D9 精准白名单换代：仅当可执行路径变化、custom_args 变化或停用驱动时触发平滑换代。
+            let should_bump_generation = prev.custom_program != entry.custom_program
+                || prev.custom_args != entry.custom_args
+                || (prev.enabled && !entry.enabled);
+            let capabilities = if should_bump_generation {
+                self.notify_generation_bumped(&hid);
+                self.inspect_capabilities(&hid).await
+            } else {
+                current_capabilities
+            };
+
             let env_snap = self.login_env.get_or_capture().await;
-            let detected = self.detect_program_for_inspect(&hid, &env_snap).await;
-            Ok(build_runtime_config_item(
+            let detected = self.detect_program_for_inspect(&hid, &env_snap);
+            let fallback_name = self.with_descriptor(&hid, |desc| desc.display_name().to_owned());
+            let fallback_source = self.default_source_for(&hid);
+            Ok(build_runtime_config_item_with_meta(
                 &hid,
                 &entry,
                 detected,
                 capabilities,
+                Some(&fallback_name),
+                Some(fallback_source),
+                !is_plugin,
             ))
+        })
+    }
+
+    fn remove_harness_config(
+        &self,
+        params: HarnessConfigRemoveParams,
+    ) -> BoxFuture<'_, Result<HarnessConfigRemoveResult, ContractErrorCategory>> {
+        Box::pin(async move {
+            let hid = validate_harness_id(&params.harness_id)?;
+            if !self.runtime_store().is_initialized() {
+                let env_snap = self.login_env.get_or_capture().await;
+                self.ensure_cold_start_discovered(&env_snap);
+            }
+            // 内置原生逻辑插件受保护，不允许通过声明式移除从插件注册中心摘除。
+            if self.is_registered_plugin(&hid) {
+                return Ok(HarnessConfigRemoveResult {
+                    harness_id: hid,
+                    removed: false,
+                });
+            }
+            let store = self.runtime_store();
+            let prev = store.get(&hid);
+            let removed = store.remove(&hid)?;
+            if removed && prev.is_some_and(|entry| entry.enabled) {
+                self.notify_generation_bumped(&hid);
+            }
+            Ok(HarnessConfigRemoveResult {
+                harness_id: hid,
+                removed,
+            })
+        })
+    }
+
+    fn reload_env(
+        &self,
+        params: HarnessReloadEnvParams,
+    ) -> BoxFuture<'_, Result<HarnessReloadEnvResult, ContractErrorCategory>> {
+        Box::pin(async move {
+            if self.effective_shutdown_token().is_cancelled() {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            let target_id = match params.harness_id.as_deref() {
+                Some(raw) => Some(validate_harness_id(raw)?),
+                None => None,
+            };
+
+            let (env_snap, env_revision) = self.login_env.reload().await;
+            self.ensure_cold_start_discovered(&env_snap);
+            let store = self.runtime_store();
+
+            let mut reloaded_harness_ids = Vec::new();
+            if let Some(ref hid) = target_id {
+                let is_known = store.contains(hid) || self.is_registered_plugin(hid);
+                if is_known && store.get_or_default(hid).enabled {
+                    self.notify_generation_bumped(hid);
+                    reloaded_harness_ids.push(hid.clone());
+                }
+            } else {
+                let mut candidates = store.ordered_harness_ids();
+                if let Ok(guard) = self.plugin_registry.read() {
+                    for plugin_id in guard.plugin_ids() {
+                        if !candidates.iter().any(|existing| existing == &plugin_id) {
+                            candidates.push(plugin_id);
+                        }
+                    }
+                }
+                for hid in candidates {
+                    if store.get_or_default(&hid).enabled {
+                        self.notify_generation_bumped(&hid);
+                        reloaded_harness_ids.push(hid);
+                    }
+                }
+            }
+
+            let path_entries_count =
+                u32::try_from(env_snap.path_entries().len()).unwrap_or(u32::MAX);
+            Ok(HarnessReloadEnvResult {
+                env_revision,
+                path_entries_count,
+                reloaded_harness_ids,
+                reloaded_at_ms: current_unix_millis(),
+            })
         })
     }
 
@@ -871,9 +1018,27 @@ impl HarnessPort for HostHarnessAdapter {
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
             self.ensure_enabled(&spec.harness_id)?;
-            let backend = self.select_backend(&spec.harness_id).await?;
+            let backend = self.select_backend(&spec.harness_id);
             let runtime = self.runtime_config();
             backend.start_session(spec, runtime).await
+        })
+    }
+
+    fn start_session_with_config(
+        &self,
+        spec: HarnessLaunchSpec,
+        initial_config: HarnessInitialSessionConfig,
+    ) -> BoxFuture<'_, Result<StartedHarnessSession, ContractErrorCategory>> {
+        Box::pin(async move {
+            if self.effective_shutdown_token().is_cancelled() {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            self.ensure_enabled(&spec.harness_id)?;
+            let backend = self.select_backend(&spec.harness_id);
+            let runtime = self.runtime_config();
+            backend
+                .start_session_with_config(spec, initial_config, runtime)
+                .await
         })
     }
 
@@ -887,7 +1052,7 @@ impl HarnessPort for HostHarnessAdapter {
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
             self.ensure_enabled(&spec.harness_id)?;
-            let backend = self.select_backend(&spec.harness_id).await?;
+            let backend = self.select_backend(&spec.harness_id);
             validate_native_session_track_isolation(backend.track(), &native_session_id)?;
             let runtime = self.runtime_config();
             backend
@@ -915,7 +1080,7 @@ impl HarnessPort for HostHarnessAdapter {
                 }
             };
             let outcome = async {
-                let backend = self.select_backend(&spec.harness_id).await?;
+                let backend = self.select_backend(&spec.harness_id);
                 let runtime = self.runtime_config();
                 backend.list_external_sessions(spec, cursor, runtime).await
             }
@@ -934,7 +1099,7 @@ impl HarnessPort for HostHarnessAdapter {
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
             self.ensure_enabled(&spec.harness_id)?;
-            let backend = self.select_backend(&spec.harness_id).await?;
+            let backend = self.select_backend(&spec.harness_id);
             validate_native_session_track_isolation(backend.track(), &native_session_id)?;
             let ws_key = canonicalize_workspace_key(&spec.workspace_path);
             let key = (spec.harness_id.clone(), ws_key, native_session_id.clone());
@@ -965,7 +1130,7 @@ impl HarnessPort for HostHarnessAdapter {
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
             self.ensure_enabled(&spec.harness_id)?;
-            let backend = self.select_backend(&spec.harness_id).await?;
+            let backend = self.select_backend(&spec.harness_id);
             validate_native_session_track_isolation(backend.track(), &native_session_id)?;
             let runtime = self.runtime_config();
             backend
@@ -992,7 +1157,7 @@ impl HarnessPort for HostHarnessAdapter {
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
             self.ensure_enabled(&spec.harness_id)?;
-            let backend = self.select_backend(&spec.harness_id).await?;
+            let backend = self.select_backend(&spec.harness_id);
             validate_native_session_track_isolation(backend.track(), &source_native_session_id)?;
             let runtime = self.runtime_config();
             backend
@@ -1015,7 +1180,7 @@ impl HarnessPort for HostHarnessAdapter {
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
             self.ensure_enabled(&spec.harness_id)?;
-            let backend = self.select_backend(&spec.harness_id).await?;
+            let backend = self.select_backend(&spec.harness_id);
             validate_native_session_track_isolation(backend.track(), &native_session_id)?;
             let runtime = self.runtime_config();
             backend
@@ -1027,6 +1192,7 @@ impl HarnessPort for HostHarnessAdapter {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use auriga_control_plane::ports::harness::{HarnessSessionHandle, HarnessStreamEvent};
@@ -1057,15 +1223,18 @@ mod tests {
     struct StubBackend {
         track: DriverTrack,
         calls: AtomicUsize,
+        start_with_config_calls: AtomicUsize,
+        last_initial_config: std::sync::Mutex<Option<HarnessInitialSessionConfig>>,
         generation_bumps: AtomicUsize,
         probe_calls: AtomicUsize,
         health_calls: AtomicUsize,
         cancel_calls: AtomicUsize,
         shutdown_calls: AtomicUsize,
         probe_summary: Option<&'static str>,
-        lifecycle: Option<descriptor::NativeLifecycle>,
+        lifecycle: Option<NativeLifecycle>,
         health: HarnessConnectionHealth,
         fail_with: Option<ContractErrorCategory>,
+        initial_config_applied: bool,
         shut_down: AtomicBool,
     }
 
@@ -1074,6 +1243,8 @@ mod tests {
             Self {
                 track,
                 calls: AtomicUsize::new(0),
+                start_with_config_calls: AtomicUsize::new(0),
+                last_initial_config: std::sync::Mutex::new(None),
                 generation_bumps: AtomicUsize::new(0),
                 probe_calls: AtomicUsize::new(0),
                 health_calls: AtomicUsize::new(0),
@@ -1083,6 +1254,7 @@ mod tests {
                 lifecycle: None,
                 health: HarnessConnectionHealth::Ready,
                 fail_with,
+                initial_config_applied: false,
                 shut_down: AtomicBool::new(false),
             }
         }
@@ -1093,7 +1265,7 @@ mod tests {
             self.track
         }
 
-        fn native_lifecycle(&self) -> Option<descriptor::NativeLifecycle> {
+        fn native_lifecycle(&self) -> Option<NativeLifecycle> {
             self.lifecycle
         }
 
@@ -1148,6 +1320,26 @@ mod tests {
                     session_capabilities: None,
                     initial_model: None,
                     initial_permission_mode: None,
+                })
+            })
+        }
+
+        fn start_session_with_config(
+            &self,
+            spec: HarnessLaunchSpec,
+            initial_config: HarnessInitialSessionConfig,
+            runtime: DriverRuntimeConfig,
+        ) -> BoxFuture<'_, Result<StartedHarnessSession, ContractErrorCategory>> {
+            self.start_with_config_calls.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut guard) = self.last_initial_config.lock() {
+                *guard = Some(initial_config);
+            }
+            let applied = self.initial_config_applied;
+            Box::pin(async move {
+                let session = self.start_session(spec, runtime).await?;
+                Ok(StartedHarnessSession {
+                    session,
+                    initial_config_applied: applied,
                 })
             })
         }
@@ -1270,8 +1462,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn default_turn_idle_timeout_is_ten_minutes() {
+        assert_eq!(DEFAULT_TURN_IDLE_TIMEOUT, Duration::from_secs(600));
+        let adapter = HostHarnessAdapter::with_env_and_timeout(
+            ManagedProcessRegistry::new(),
+            HarnessRegistryConfig::new(),
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            Duration::from_secs(2),
+        );
+        assert_eq!(adapter.turn_idle_timeout(), Duration::from_secs(600));
+    }
+
     #[tokio::test]
-    async fn acp_027_static_track_isolation_blocks_cross_track_ids_and_no_fallback() {
+    async fn acp_027_static_binary_routing_blocks_cross_track_ids_and_zero_fallback() {
         let reg = ManagedProcessRegistry::new();
         let adapter = HostHarnessAdapter::with_env_and_timeout(
             reg,
@@ -1289,7 +1493,7 @@ mod tests {
             Arc::clone(&native_failing) as Arc<dyn HarnessDriverBackend>,
         );
 
-        // 1) Auto 模式静态选中已注册 Native 后端后报错，绝不静默回退到 StandardAcp。
+        // 1) 静态二分选路：命中注册插件 100% 走原生，出错绝不暗中滑轨到 StandardAcp。
         let err = adapter
             .start_session(HarnessLaunchSpec {
                 harness_id: "codex".to_owned(),
@@ -1301,13 +1505,12 @@ mod tests {
         assert_eq!(err, Some(ContractErrorCategory::InternalUnavailable));
         assert_eq!(native_failing.calls.load(Ordering::Relaxed), 1);
 
-        // 2) StandardAcp 显式拒绝原生保留前缀会话 ID；Native 显式拒绝 StandardAcp 保留前缀。
-        adapter.set_track("codex", DriverTrack::StandardAcp);
+        // 2) 未注册原生插件的工具恒走 StandardAcp，且显式拒绝原生保留前缀；Native 拒绝 StandardAcp 保留前缀。
         assert_eq!(
             adapter
                 .resume_session(
                     HarnessLaunchSpec {
-                        harness_id: "codex".to_owned(),
+                        harness_id: "pi".to_owned(),
                         workspace_path: ".".to_owned(),
                         root_session_id: Some("sess-1".to_owned()),
                     },
@@ -1317,7 +1520,6 @@ mod tests {
                 .err(),
             Some(ContractErrorCategory::CapabilityUnsupported)
         );
-        adapter.set_track("codex", DriverTrack::Native);
         assert_eq!(
             adapter
                 .preview_external_session(
@@ -1332,7 +1534,6 @@ mod tests {
                 .err(),
             Some(ContractErrorCategory::CapabilityUnsupported)
         );
-        // 跨轨拦截发生在进入后端前，未触发任何额外后端调用。
         assert_eq!(native_failing.calls.load(Ordering::Relaxed), 1);
 
         // 3) 停机排空全部后端。
@@ -1341,132 +1542,104 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn acp_038_dual_track_routing_priority_and_env_lookup() {
-        let mut map = HashMap::new();
-        map.insert("AURIGA_CODEX_ACP_CMD", "/mock/codex-acp");
-        map.insert("AURIGA_CODEX_APP_SERVER_CMD", "/mock/codex");
-        map.insert(
-            "AURIGA_CODEX_APP_SERVER_ARGS",
-            "[\"app-server\",\"--stdio\"]",
-        );
-        map.insert("AURIGA_CODEX_DRIVER", "acp");
-        let cfg = HarnessRegistryConfig::from_lookup(|k| map.get(k).map(|v| (*v).to_owned()));
-        assert_eq!(
-            cfg.get("codex").map(|s| s.program.as_path()),
-            Some(std::path::Path::new("/mock/codex-acp"))
-        );
-        assert_eq!(
-            cfg.get_native("codex").map(|s| s.program.as_path()),
-            Some(std::path::Path::new("/mock/codex"))
-        );
-        assert_eq!(cfg.get_track_hint("codex"), Some(DriverTrack::StandardAcp));
-
+    async fn harness_port_forwards_native_lifecycle_and_start_session_with_config() {
         let reg = ManagedProcessRegistry::new();
-        let adapter_acp = HostHarnessAdapter::with_env_and_timeout(
-            Arc::clone(&reg),
+        let adapter = HostHarnessAdapter::with_env_and_timeout(
+            reg,
+            HarnessRegistryConfig::new(),
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            Duration::from_secs(2),
+        );
+
+        assert_eq!(
+            adapter.native_lifecycle("codex").await,
+            HarnessNativeLifecycle::SharedServer
+        );
+        assert_eq!(
+            adapter.native_lifecycle("agy").await,
+            HarnessNativeLifecycle::SessionProcess
+        );
+
+        let mut custom_stub = StubBackend::new(DriverTrack::Native, None);
+        custom_stub.lifecycle = Some(NativeLifecycle::SharedServer);
+        custom_stub.initial_config_applied = true;
+        let custom_arc = Arc::new(custom_stub);
+        adapter.register_native_backend(
+            "codex",
+            Arc::clone(&custom_arc) as Arc<dyn HarnessDriverBackend>,
+        );
+
+        let started = adapter
+            .start_session_with_config(
+                HarnessLaunchSpec {
+                    harness_id: "codex".to_owned(),
+                    workspace_path: ".".to_owned(),
+                    root_session_id: Some("sess-cfg".to_owned()),
+                },
+                HarnessInitialSessionConfig {
+                    model: Some("gpt-5.4".to_owned()),
+                    permission_mode: Some("read-only".to_owned()),
+                },
+            )
+            .await
+            .expect("start_session_with_config");
+        assert!(started.initial_config_applied);
+        assert_eq!(
+            custom_arc.start_with_config_calls.load(Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            custom_arc
+                .last_initial_config
+                .lock()
+                .expect("lock")
+                .as_ref()
+                .and_then(|c| c.model.as_deref()),
+            Some("gpt-5.4")
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_dual_track_env_vars_are_cleared_and_missing_native_binary_fails_directly() {
+        let mut map = HashMap::new();
+        map.insert("AURIGA_CODEX_ACP_CMD", "/legacy/codex-acp");
+        map.insert("AURIGA_CODEX_DRIVER", "acp");
+        map.insert("AURIGA_AGY_ACP_CMD", "/mock/agy");
+        let cfg = HarnessRegistryConfig::from_lookup(|k| map.get(k).map(|v| (*v).to_owned()));
+        assert!(cfg.get("codex").is_none());
+        assert_eq!(
+            cfg.get("agy").map(|s| s.program.as_path()),
+            Some(Path::new("/mock/agy"))
+        );
+
+        // 缺失 codex 二进制时静态命中原生插件且直接报错（绝不暗中滑轨到 StandardAcp）。
+        let adapter = HostHarnessAdapter::with_env_and_timeout(
+            ManagedProcessRegistry::new(),
             cfg,
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
             Duration::from_secs(2),
         );
-        let selected = adapter_acp.select_backend("codex").await.expect("select");
-        assert_eq!(selected.track(), DriverTrack::StandardAcp);
-
-        // 仅显式注册原生命令 + Auto => 静态选定 Native。
-        let mut native_only = HarnessRegistryConfig::new();
-        native_only.register_native(
-            "codex",
-            HarnessCommandSpec {
-                program: PathBuf::from("/mock/codex"),
-                args: vec![OsString::from("app-server"), OsString::from("--stdio")],
-                env_overrides: BTreeMap::new(),
-            },
-        );
-        let adapter_native = HostHarnessAdapter::with_env_and_timeout(
-            Arc::clone(&reg),
-            native_only,
-            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
-            Duration::from_secs(2),
-        );
+        assert_eq!(adapter.select_backend("codex").track(), DriverTrack::Native);
         assert_eq!(
-            adapter_native
-                .select_backend("codex")
-                .await
-                .expect("select")
-                .track(),
-            DriverTrack::Native
-        );
-
-        assert_acp_only_vs_path_probe_priority(&reg).await;
-    }
-
-    async fn assert_acp_only_vs_path_probe_priority(reg: &Arc<ManagedProcessRegistry>) {
-        // 仅显式注册 ACP 命令 + Auto（即使 PATH 中存在原生可执行文件）=> 静态保护 StandardAcp。
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let fake_bin_dir = std::env::temp_dir().join(format!("auriga-bin-probe-{nanos}"));
-        std::fs::create_dir_all(&fake_bin_dir).expect("mkdir");
-        #[cfg(windows)]
-        let bin_name = "codex.exe";
-        #[cfg(not(windows))]
-        let bin_name = "codex";
-        let bin_path = fake_bin_dir.join(bin_name);
-        std::fs::write(&bin_path, b"dummy").expect("write dummy bin");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755));
-        }
-        let env_with_path = LoginEnvSnapshot::from_filtered_map(BTreeMap::from([(
-            "PATH".to_owned(),
-            fake_bin_dir.display().to_string(),
-        )]));
-
-        let mut acp_only = HarnessRegistryConfig::new();
-        acp_only.register(
-            "codex",
-            HarnessCommandSpec {
-                program: PathBuf::from("/mock/codex-acp"),
-                args: Vec::new(),
-                env_overrides: BTreeMap::new(),
-            },
-        );
-        let adapter_acp_priority = HostHarnessAdapter::with_env_and_timeout(
-            Arc::clone(reg),
-            acp_only,
-            env_with_path.clone(),
-            Duration::from_secs(2),
-        );
-        assert_eq!(
-            adapter_acp_priority
-                .select_backend("codex")
-                .await
-                .expect("select")
-                .track(),
+            adapter.select_backend("agy").track(),
             DriverTrack::StandardAcp
         );
-
-        // Auto + PATH 可见 codex 且未显式注册 ACP => 静态优先选定 Native。
-        let adapter_path_probe = HostHarnessAdapter::with_env_and_timeout(
-            Arc::clone(reg),
-            HarnessRegistryConfig::new(),
-            env_with_path,
-            Duration::from_secs(2),
-        );
         assert_eq!(
-            adapter_path_probe
-                .select_backend("codex")
+            adapter
+                .start_session(HarnessLaunchSpec {
+                    harness_id: "codex".to_owned(),
+                    workspace_path: ".".to_owned(),
+                    root_session_id: Some("sess-missing".to_owned()),
+                })
                 .await
-                .expect("select")
-                .track(),
-            DriverTrack::Native
+                .err(),
+            Some(ContractErrorCategory::CapabilityUnsupported)
         );
-
-        let _ = std::fs::remove_dir_all(&fake_bin_dir);
+        adapter.shutdown().await;
     }
 
     #[test]
-    fn host_harness_adapter_codex_idle_sleep_timeout_shares_backend_instance() {
+    fn host_harness_adapter_shared_daemon_idle_sleep_timeout_shares_backend_instance() {
         let reg = ManagedProcessRegistry::new();
         let adapter = HostHarnessAdapter::with_env_and_timeout(
             reg,
@@ -1475,33 +1648,35 @@ mod tests {
             Duration::from_secs(2),
         );
         assert_eq!(
-            adapter.codex_idle_sleep_timeout(),
+            adapter.shared_daemon_idle_sleep_timeout("codex"),
             Some(Duration::from_mins(30))
         );
 
         let before = adapter
-            .native_backend_for("codex")
-            .expect("codex entry in native_backends");
-        let adapter = adapter.with_codex_idle_sleep_timeout(Some(Duration::from_secs(45)));
+            .registered_plugin("codex")
+            .expect("codex plugin registered")
+            .backend();
+        let adapter = adapter.with_shared_daemon_idle_sleep_timeout(Some(Duration::from_secs(45)));
         assert_eq!(
-            adapter.codex_idle_sleep_timeout(),
+            adapter.shared_daemon_idle_sleep_timeout("codex"),
             Some(Duration::from_secs(45))
         );
 
         let after = adapter
-            .native_backend_for("codex")
-            .expect("codex entry in native_backends");
+            .registered_plugin("codex")
+            .expect("codex plugin registered")
+            .backend();
         assert!(
             Arc::ptr_eq(&before, &after),
-            "with_codex_idle_sleep_timeout 必须原地修改共享后端实例"
+            "with_shared_daemon_idle_sleep_timeout 必须原地修改共享后端实例"
         );
         assert_eq!(
             after.shared_daemon_idle_sleep_timeout(),
             Some(Duration::from_secs(45))
         );
 
-        let adapter = adapter.with_codex_idle_sleep_timeout(Some(Duration::ZERO));
-        assert_eq!(adapter.codex_idle_sleep_timeout(), None);
+        let adapter = adapter.with_shared_daemon_idle_sleep_timeout(Some(Duration::ZERO));
+        assert_eq!(adapter.shared_daemon_idle_sleep_timeout("codex"), None);
         assert_eq!(after.shared_daemon_idle_sleep_timeout(), None);
     }
 
@@ -1517,7 +1692,7 @@ mod tests {
         );
 
         let mut custom_stub = StubBackend::new(DriverTrack::Native, None);
-        custom_stub.lifecycle = Some(descriptor::NativeLifecycle::SharedServer);
+        custom_stub.lifecycle = Some(NativeLifecycle::SharedServer);
         custom_stub.health = HarnessConnectionHealth::Disconnected;
         custom_stub.probe_summary = Some("custom-native 2.4.0");
         let custom = Arc::new(custom_stub);
@@ -1526,7 +1701,7 @@ mod tests {
         adapter.register_native_backend("custom-native-alias", shared_backend);
         adapter.register_native_backend("minimal-native", Arc::new(MinimalNativeBackend));
 
-        // 1) update_harness_config / set_command / set_native_command 仅通知目标后端，不串台。
+        // 1) 幂等保存（未改路径与 args）零世代递增；修改 custom_program / custom_args 或停用才精确换代。
         let _ = adapter
             .update_harness_config(HarnessConfigUpdateParams {
                 harness_id: "agy".to_owned(),
@@ -1547,21 +1722,19 @@ mod tests {
                 enabled: true,
                 custom_program: None,
                 default_permission_mode: None,
-                display_name: None,
+                display_name: Some("Custom Native".to_owned()),
                 custom_args: None,
                 source: None,
             })
             .await
-            .expect("update custom-native config");
-        adapter.set_command(
-            "custom-native",
-            HarnessCommandSpec {
-                program: PathBuf::from("/mock/custom-acp"),
-                args: Vec::new(),
-                env_overrides: BTreeMap::new(),
-            },
+            .expect("idempotent update custom-native config");
+        assert_eq!(
+            custom.generation_bumps.load(Ordering::Relaxed),
+            0,
+            "未改路径与 custom_args 时绝不得递增世代"
         );
-        adapter.set_native_command(
+
+        adapter.set_command(
             "custom-native",
             HarnessCommandSpec {
                 program: PathBuf::from("/mock/custom-native"),
@@ -1569,7 +1742,19 @@ mod tests {
                 env_overrides: BTreeMap::new(),
             },
         );
-        assert_eq!(custom.generation_bumps.load(Ordering::Relaxed), 3);
+        let _ = adapter
+            .update_harness_config(HarnessConfigUpdateParams {
+                harness_id: "custom-native".to_owned(),
+                enabled: true,
+                custom_program: Some("/opt/custom-native-v2".to_owned()),
+                default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
+            })
+            .await
+            .expect("change custom_program bumps generation");
+        assert_eq!(custom.generation_bumps.load(Ordering::Relaxed), 2);
 
         // 2) auri doctor --probe-acp 握手探针经 SPI 分派；未实现者保守返回 CapabilityUnsupported。
         let summary = adapter
@@ -1595,26 +1780,17 @@ mod tests {
         );
         assert_eq!(custom.health_calls.load(Ordering::Relaxed), 1);
         assert_eq!(
-            adapter.inspect_native_lifecycle("custom-native").await,
-            descriptor::NativeLifecycle::SharedServer
+            adapter.inspect_native_lifecycle("custom-native"),
+            NativeLifecycle::SharedServer
         );
         assert_eq!(
-            adapter.inspect_native_lifecycle("minimal-native").await,
-            descriptor::NativeLifecycle::SessionProcess
+            adapter.inspect_native_lifecycle("minimal-native"),
+            NativeLifecycle::SessionProcess
         );
         assert_eq!(
-            adapter.inspect_native_lifecycle("agy").await,
-            descriptor::NativeLifecycle::SessionProcess
+            adapter.inspect_native_lifecycle("agy"),
+            NativeLifecycle::SessionProcess
         );
-
-        adapter.set_track("custom-native", DriverTrack::StandardAcp);
-        assert_eq!(
-            adapter
-                .connection_health("custom-native")
-                .expect("acp fallback health"),
-            HarnessConnectionHealth::Ready
-        );
-        assert_eq!(custom.health_calls.load(Ordering::Relaxed), 1);
 
         // 4) cancel_shared_daemon_now 与 shutdown 经去重后的注册表统一触发。
         adapter.cancel_shared_daemon_now();
@@ -1624,20 +1800,147 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn overriding_codex_native_backend_bypasses_default_implementation() {
-        let reg = ManagedProcessRegistry::new();
-        let adapter = HostHarnessAdapter::with_env_and_timeout(
-            reg,
-            HarnessRegistryConfig::new(),
-            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+    #[allow(clippy::too_many_lines)]
+    async fn cold_start_discovery_catalog_declarative_guards_and_reload_env() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "auriga-adapter-p3-ha1-{}-{stamp}",
+            std::process::id()
+        ));
+        let bin_dir = root.join("bin");
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        std::fs::create_dir_all(&data_dir).expect("mkdir data");
+
+        // 仅在 PATH 安装 agy，不安装 codex 和 pi。
+        #[cfg(windows)]
+        let agy_bin = bin_dir.join("agy.exe");
+        #[cfg(not(windows))]
+        let agy_bin = bin_dir.join("agy");
+        std::fs::write(&agy_bin, b"dummy").expect("write agy");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&agy_bin, std::fs::Permissions::from_mode(0o755));
+        }
+
+        let capture_count = Arc::new(AtomicUsize::new(0));
+        let capture_count_ref = Arc::clone(&capture_count);
+        let bin_dir_str = bin_dir.to_string_lossy().into_owned();
+        let env_provider = Arc::new(LoginEnvProvider::with_custom_capture(
+            ManagedProcessRegistry::new(),
+            Arc::new(AtomicBool::new(false)),
             Duration::from_secs(2),
-        );
+            Arc::new(move |_, _| {
+                capture_count_ref.fetch_add(1, Ordering::Relaxed);
+                Ok(LoginEnvSnapshot::from_filtered_map(BTreeMap::from([(
+                    "PATH".to_owned(),
+                    bin_dir_str.clone(),
+                )])))
+            }),
+        ));
+
+        let adapter = HostHarnessAdapter::with_env_provider_and_timeout(
+            ManagedProcessRegistry::new(),
+            HarnessRegistryConfig::new(),
+            env_provider,
+            Duration::from_secs(2),
+        )
+        .with_data_dir(&data_dir);
+
         let codex_stub = Arc::new(StubBackend::new(DriverTrack::Native, None));
         adapter.register_native_backend(
             "codex",
             Arc::clone(&codex_stub) as Arc<dyn HarnessDriverBackend>,
         );
 
+        // 1) 冷启动仅接入本机已装的 agy，未装的 codex / pi 不塞入 list_harness_configs，但在 catalog 中可见。
+        let configs = adapter.list_harness_configs().await.expect("list configs");
+        assert_eq!(configs.len(), 1);
+        assert_eq!(configs[0].harness_id, "agy");
+        assert!(configs[0].removable);
+        assert_eq!(
+            configs[0].source,
+            Some(HarnessIntegrationSource::DeclarativeAcp)
+        );
+
+        let catalog = adapter.list_harness_catalog().await.expect("list catalog");
+        let cat_agy = catalog
+            .iter()
+            .find(|c| c.harness_id == "agy")
+            .expect("cat agy");
+        assert!(cat_agy.installed && cat_agy.integrated);
+        let cat_codex = catalog
+            .iter()
+            .find(|c| c.harness_id == "codex")
+            .expect("cat codex");
+        assert!(!cat_codex.installed && !cat_codex.integrated);
+
+        // 2) 自定义声明式 ID 防路径穿越与防覆盖内置插件 ID（codex）。
+        assert_eq!(
+            adapter
+                .update_harness_config(HarnessConfigUpdateParams {
+                    harness_id: "../bad".to_owned(),
+                    enabled: true,
+                    custom_program: None,
+                    default_permission_mode: None,
+                    display_name: None,
+                    custom_args: None,
+                    source: Some(HarnessIntegrationSource::DeclarativeAcp),
+                })
+                .await
+                .err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+        assert_eq!(
+            adapter
+                .update_harness_config(HarnessConfigUpdateParams {
+                    harness_id: "codex".to_owned(),
+                    enabled: true,
+                    custom_program: Some("/tmp/fake-codex".to_owned()),
+                    default_permission_mode: None,
+                    display_name: None,
+                    custom_args: None,
+                    source: Some(HarnessIntegrationSource::DeclarativeAcp),
+                })
+                .await
+                .err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+
+        // 3) 热添加自定义声明式驱动 + 仅改 displayName 不换代 + 改 customArgs 精准换代。
+        let added = adapter
+            .update_harness_config(HarnessConfigUpdateParams {
+                harness_id: "claude-acp".to_owned(),
+                enabled: true,
+                custom_program: Some("/opt/claude-acp".to_owned()),
+                default_permission_mode: None,
+                display_name: Some("Claude ACP".to_owned()),
+                custom_args: Some(vec!["--acp".to_owned()]),
+                source: Some(HarnessIntegrationSource::DeclarativeAcp),
+            })
+            .await
+            .expect("add declarative claude-acp");
+        assert_eq!(added.custom_args, vec!["--acp"]);
+        assert_eq!(added.display_name.as_deref(), Some("Claude ACP"));
+        assert!(added.removable);
+
+        let _ = adapter
+            .update_harness_config(HarnessConfigUpdateParams {
+                harness_id: "claude-acp".to_owned(),
+                enabled: true,
+                custom_program: Some("/opt/claude-acp".to_owned()),
+                default_permission_mode: None,
+                display_name: Some("Claude Code ACP".to_owned()),
+                custom_args: Some(vec!["--acp".to_owned()]),
+                source: None,
+            })
+            .await
+            .expect("rename only does not fail");
+
+        // 4) 停用 codex 才触发换代；reload_env 刷新快照并对启用驱动触发换代。
         let _ = adapter
             .update_harness_config(HarnessConfigUpdateParams {
                 harness_id: "codex".to_owned(),
@@ -1646,22 +1949,45 @@ mod tests {
                 default_permission_mode: None,
                 display_name: None,
                 custom_args: None,
-                source: None,
+                source: Some(HarnessIntegrationSource::BuiltinPlugin),
             })
             .await
-            .expect("update codex config");
-        let summary = adapter
-            .probe_single_acp_handshake_for_doctor("codex")
-            .await
-            .expect("probe overridden codex");
-        assert_eq!(summary.as_deref(), Some("stub-native 1.0"));
-        adapter.cancel_shared_daemon_now();
-        adapter.shutdown().await;
+            .expect("add codex plugin config");
+        assert_eq!(codex_stub.generation_bumps.load(Ordering::Relaxed), 0);
 
+        let reload_res = adapter
+            .reload_env(HarnessReloadEnvParams { harness_id: None })
+            .await
+            .expect("reload_env");
+        assert!(reload_res.env_revision >= 2);
+        assert_eq!(capture_count.load(Ordering::Relaxed), 2);
+        assert!(
+            reload_res
+                .reloaded_harness_ids
+                .contains(&"codex".to_owned())
+        );
+        assert!(reload_res.reloaded_harness_ids.contains(&"agy".to_owned()));
         assert_eq!(codex_stub.generation_bumps.load(Ordering::Relaxed), 1);
-        assert_eq!(codex_stub.probe_calls.load(Ordering::Relaxed), 1);
-        assert_eq!(codex_stub.cancel_calls.load(Ordering::Relaxed), 1);
-        assert_eq!(codex_stub.shutdown_calls.load(Ordering::Relaxed), 1);
+
+        // 5) 内置插件 codex 不允许声明式移除，声明式项 claude-acp 可正常移除。
+        let codex_remove = adapter
+            .remove_harness_config(HarnessConfigRemoveParams {
+                harness_id: "codex".to_owned(),
+            })
+            .await
+            .expect("remove codex");
+        assert!(!codex_remove.removed);
+
+        let claude_remove = adapter
+            .remove_harness_config(HarnessConfigRemoveParams {
+                harness_id: "claude-acp".to_owned(),
+            })
+            .await
+            .expect("remove claude-acp");
+        assert!(claude_remove.removed);
+
+        adapter.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

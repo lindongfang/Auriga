@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use auriga_contract::{
-    ContractErrorCategory, HarnessCapabilities, HarnessConfigUpdateParams, HarnessRuntimeConfigItem,
+    ContractErrorCategory, HarnessCapabilities, HarnessConfigUpdateParams,
+    HarnessIntegrationSource, HarnessRuntimeConfigItem,
 };
 use auriga_harness_driver::AcpRiskSignal;
 use serde::{Deserialize, Serialize};
@@ -27,7 +28,77 @@ pub const BUILTIN_HARNESS_IDS: &[&str] = &["codex", "pi", "agy"];
 /// 本地 Harness 运行配置文件名（位于宿主 `data_dir` 下，不进入跨机 `control.db` 备份）。
 pub const HARNESS_CONFIG_FILE_NAME: &str = "harness-config.json";
 
+/// 声明式 Harness 标识最大字符长度。
+pub const MAX_HARNESS_ID_LEN: usize = 32;
+/// 声明式启动参数最大条数上限。
+pub const MAX_CUSTOM_ARGS_COUNT: usize = 64;
+/// 单个自定义启动参数最大 UTF-8 字节数。
+pub const MAX_CUSTOM_ARG_BYTES: usize = 1024;
+/// 声明式显示名称最大 UTF-8 字节数。
+pub const MAX_DISPLAY_NAME_BYTES: usize = 128;
+
 static TEMP_CONFIG_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 校验并归一化声明式 Harness 标识（仅允许小写字母、数字、`-` 与 `_`，首字符须为小写字母或数字，1–32 字符）。
+///
+/// 严格拦截路径穿越（`..`/`/`/`\`）、大写字符、空白、Shell 元字符与控制字符。
+///
+/// # Errors
+///
+/// 标识为空、超长或包含非法字符时返回 [`ContractErrorCategory::InvalidRequest`]。
+pub fn validate_harness_id(raw: &str) -> Result<String, ContractErrorCategory> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_HARNESS_ID_LEN {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    let bytes = trimmed.as_bytes();
+    let first = bytes[0];
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+    {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// 校验声明式自定义启动参数列表（拒绝控制字符、过长参数或条目数越界）。
+///
+/// # Errors
+///
+/// 参数条目数超限、单条参数超长或包含控制字符（含 `\0`/`\n`/`\r`）时返回
+/// [`ContractErrorCategory::InvalidRequest`]。
+pub fn validate_custom_args(args: &[String]) -> Result<Vec<String>, ContractErrorCategory> {
+    if args.len() > MAX_CUSTOM_ARGS_COUNT {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    let mut validated = Vec::with_capacity(args.len());
+    for arg in args {
+        if arg.len() > MAX_CUSTOM_ARG_BYTES || arg.chars().any(char::is_control) {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        validated.push(arg.clone());
+    }
+    Ok(validated)
+}
+
+/// 归一化并校验可选声明式显示名称（空白收口为 `None`，拒绝控制字符与过长名称）。
+///
+/// # Errors
+///
+/// 显示名称包含控制字符或超过长度上限时返回 [`ContractErrorCategory::InvalidRequest`]。
+pub fn normalize_display_name(raw: Option<&str>) -> Result<Option<String>, ContractErrorCategory> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if trimmed.len() > MAX_DISPLAY_NAME_BYTES || trimmed.chars().any(char::is_control) {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    Ok(Some(trimmed.to_owned()))
+}
 
 /// 归一化可选自定义路径（`Some("")` 或纯空白统一收口为 `None`）。
 #[must_use]
@@ -112,7 +183,7 @@ pub fn filter_detected_binary_path(candidate: Option<PathBuf>) -> Option<PathBuf
     Some(path)
 }
 
-/// 单个 Harness 的本地持久化运行配置（包含 `enabled`、`customProgram` 与 `defaultPermissionMode`）。
+/// 单个 Harness 的本地持久化运行配置（含按需声明式集成元数据与启动参数）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessPersistedEntry {
@@ -125,6 +196,15 @@ pub struct HarnessPersistedEntry {
     /// 管理员为该 Harness 显式配置的默认权限模式标识。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_permission_mode: Option<String>,
+    /// 可选声明式界面显示名称。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// 可选声明式自定义启动参数列表（`None` 表示未覆写，`Some(vec![])` 表示显式清空）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_args: Option<Vec<String>>,
+    /// 可选集成来源分类。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<HarnessIntegrationSource>,
 }
 
 const fn default_true() -> bool {
@@ -137,6 +217,9 @@ impl Default for HarnessPersistedEntry {
             enabled: true,
             custom_program: None,
             default_permission_mode: None,
+            display_name: None,
+            custom_args: None,
+            source: None,
         }
     }
 }
@@ -152,6 +235,17 @@ impl HarnessPersistedEntry {
         self.custom_program = normalize_custom_program(self.custom_program.as_deref());
         self.default_permission_mode =
             normalize_default_permission_mode(self.default_permission_mode.as_deref());
+        self.display_name = self
+            .display_name
+            .as_deref()
+            .and_then(|raw| normalize_display_name(Some(raw)).ok().flatten());
+        self.custom_args = self
+            .custom_args
+            .as_deref()
+            .and_then(|args| validate_custom_args(args).ok());
+        if self.source == Some(HarnessIntegrationSource::Unknown) {
+            self.source = None;
+        }
         self
     }
 }
@@ -180,6 +274,7 @@ impl Default for PersistedHarnessConfigFile {
 
 struct RuntimeStoreState {
     entries: BTreeMap<String, HarnessPersistedEntry>,
+    initialized: bool,
 }
 
 impl RuntimeStoreState {
@@ -191,77 +286,156 @@ impl RuntimeStoreState {
     }
 }
 
-/// 本地 Harness 配置持久化与内存快照存储（仅存非敏感启用开关与自定义路径）。
+/// 本地 Harness 配置持久化与内存快照存储（仅存非敏感启用开关、自定义路径与声明式参数）。
 pub struct HarnessRuntimeStore {
     config_path: Option<PathBuf>,
     state: RwLock<RuntimeStoreState>,
 }
 
 impl HarnessRuntimeStore {
-    /// 构建纯内存默认存储（无 `data_dir` 时供测试复用）。
+    /// 构建纯内存默认存储（全新冷启动状态：空已集成清单，等待按需自动发现）。
     #[must_use]
     pub fn in_memory() -> Self {
         Self {
             config_path: None,
             state: RwLock::new(RuntimeStoreState {
-                entries: default_entries_map(),
+                entries: BTreeMap::new(),
+                initialized: false,
             }),
         }
     }
 
     /// 绑定宿主 `data_dir` 加载 `harness-config.json`（兼容忽略旧版残留的并发上限字段）。
+    ///
+    /// - 若配置文件已存在（老用户升级），完整保留既有条目为“已集成项”并标记 `initialized = true`；
+    /// - 若配置文件不存在（全新冷启动），初始化为空清单并标记 `initialized = false`，交由后续按需发现填充。
     #[must_use]
     pub fn load_for_data_dir(data_dir: &Path) -> Self {
         let path = data_dir.join(HARNESS_CONFIG_FILE_NAME);
-        let mut entries = default_entries_map();
+        let mut entries = BTreeMap::new();
+        let mut initialized = false;
         if let Ok(raw) = std::fs::read_to_string(&path)
             && let Ok(parsed) = serde_json::from_str::<PersistedHarnessConfigFile>(&raw)
         {
+            initialized = true;
             for (id, item) in parsed.entries {
-                if id.trim().is_empty() {
+                let Ok(valid_id) = validate_harness_id(&id) else {
                     continue;
-                }
-                entries.insert(id, item.normalized());
+                };
+                entries.insert(valid_id, item.normalized());
             }
         }
         Self {
             config_path: Some(path),
-            state: RwLock::new(RuntimeStoreState { entries }),
+            state: RwLock::new(RuntimeStoreState {
+                entries,
+                initialized,
+            }),
         }
+    }
+
+    /// 返回是否已完成既有配置加载或冷启动自动发现。
+    #[must_use]
+    pub fn is_initialized(&self) -> bool {
+        self.state.read().is_ok_and(|guard| guard.initialized)
+    }
+
+    /// 在全新冷启动阶段执行一次按需自动发现（老用户已加载配置或已执行过发现则直接跳过）。
+    ///
+    /// 仅将本机真实已安装（`probe` 返回 `Some`）的候选目录工具自动接入清单；未安装的工具绝不强塞。
+    pub fn ensure_cold_start_discovered<F>(&self, candidate_ids: &[String], mut probe: F)
+    where
+        F: FnMut(&str) -> Option<(Option<String>, HarnessIntegrationSource)>,
+    {
+        let Ok(mut guard) = self.state.write() else {
+            return;
+        };
+        if guard.initialized {
+            return;
+        }
+        for raw_id in candidate_ids {
+            let Ok(id) = validate_harness_id(raw_id) else {
+                continue;
+            };
+            if guard.entries.contains_key(&id) {
+                continue;
+            }
+            if let Some((display_name, source)) = probe(&id) {
+                let normalized_name = normalize_display_name(display_name.as_deref())
+                    .ok()
+                    .flatten();
+                guard.entries.insert(
+                    id,
+                    HarnessPersistedEntry {
+                        enabled: true,
+                        custom_program: None,
+                        default_permission_mode: None,
+                        display_name: normalized_name,
+                        custom_args: None,
+                        source: Some(source),
+                    },
+                );
+            }
+        }
+        guard.initialized = true;
+    }
+
+    /// 查询指定 `harness_id` 的显式已集成条目（未集成时返回 `None`）。
+    #[must_use]
+    pub fn get(&self, harness_id: &str) -> Option<HarnessPersistedEntry> {
+        let trimmed = harness_id.trim();
+        self.state
+            .read()
+            .ok()
+            .and_then(|g| g.entries.get(trimmed).cloned())
+    }
+
+    /// 判断指定 `harness_id` 是否已集成在当前运行清单中。
+    #[must_use]
+    pub fn contains(&self, harness_id: &str) -> bool {
+        let trimmed = harness_id.trim();
+        self.state
+            .read()
+            .is_ok_and(|g| g.entries.contains_key(trimmed))
     }
 
     /// 读取指定 `harness_id` 当前有效配置（未显式登记时按默认启用返回）。
     #[must_use]
     pub fn get_or_default(&self, harness_id: &str) -> HarnessPersistedEntry {
-        self.state
-            .read()
-            .ok()
-            .and_then(|g| g.entries.get(harness_id).cloned())
-            .unwrap_or_default()
+        self.get(harness_id).unwrap_or_default()
     }
 
-    /// 返回按稳定顺序排列的全部已知 `harness_id`（内置在前、自定义在后）。
+    /// 返回按稳定顺序排列的当前已集成 `harness_id`（内置目录标识在前、自定义标识在后）。
     #[must_use]
-    pub fn ordered_harness_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = BUILTIN_HARNESS_IDS
-            .iter()
-            .map(|id| (*id).to_owned())
-            .collect();
-        if let Ok(guard) = self.state.read() {
-            for k in guard.entries.keys() {
-                if !ids.iter().any(|existing| existing == k) {
-                    ids.push(k.clone());
-                }
+    pub fn integrated_harness_ids(&self) -> Vec<String> {
+        let Ok(guard) = self.state.read() else {
+            return Vec::new();
+        };
+        let mut ids = Vec::with_capacity(guard.entries.len());
+        for &builtin in BUILTIN_HARNESS_IDS {
+            if guard.entries.contains_key(builtin) {
+                ids.push(builtin.to_owned());
+            }
+        }
+        for key in guard.entries.keys() {
+            if !ids.iter().any(|existing| existing == key) {
+                ids.push(key.clone());
             }
         }
         ids
     }
 
-    /// 校验并原子更新指定 Harness 运行配置（持久化 `{ enabled, customProgram, defaultPermissionMode }`）。
+    /// 返回按稳定顺序排列的全部已集成 `harness_id`（[`Self::integrated_harness_ids`] 别名）。
+    #[must_use]
+    pub fn ordered_harness_ids(&self) -> Vec<String> {
+        self.integrated_harness_ids()
+    }
+
+    /// 校验并原子更新指定 Harness 运行配置（持久化配置与声明式集成元数据）。
     ///
     /// # Errors
     ///
-    /// `harness_id` 为空、路径含非法控制字符或属 Windows `.cmd`/`.bat`、或 `default_permission_mode` 含控制字符时
+    /// `harness_id` 非法、路径含非法控制字符或属 Windows `.cmd`/`.bat`、或参数/显示名非法时
     /// 返回 [`ContractErrorCategory::InvalidRequest`]；
     /// 持久化写盘失败时返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub fn update(
@@ -275,7 +449,7 @@ impl HarnessRuntimeStore {
     ///
     /// # Errors
     ///
-    /// 当 `default_permission_mode` 非空且不属于 `capabilities.permission_modes`、或路径/标识非法时
+    /// 当 `default_permission_mode` 非空且不属于 `capabilities.permission_modes`、或路径/标识/参数非法时
     /// 返回 [`ContractErrorCategory::InvalidRequest`]；持久化写盘失败时返回
     /// [`ContractErrorCategory::InternalUnavailable`]。
     pub fn update_with_capabilities(
@@ -286,15 +460,35 @@ impl HarnessRuntimeStore {
         self.apply_update(params, Some(capabilities))
     }
 
+    /// 按需移除指定 Harness 集成项并同步原子落盘（若原本存在则返回 `true`）。
+    ///
+    /// # Errors
+    ///
+    /// `harness_id` 非法时返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// 持久化写盘失败时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn remove(&self, harness_id: &str) -> Result<bool, ContractErrorCategory> {
+        let valid_id = validate_harness_id(harness_id)?;
+        let (removed, snapshot) = {
+            let mut guard = self
+                .state
+                .write()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            guard.initialized = true;
+            let removed = guard.entries.remove(&valid_id).is_some();
+            (removed, guard.snapshot())
+        };
+        if removed && let Some(ref path) = self.config_path {
+            write_config_atomically(path, &snapshot)?;
+        }
+        Ok(removed)
+    }
+
     fn apply_update(
         &self,
         params: &HarnessConfigUpdateParams,
         capabilities: Option<&HarnessCapabilities>,
     ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
-        let harness_id = params.harness_id.trim();
-        if harness_id.is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
+        let harness_id = validate_harness_id(&params.harness_id)?;
         let normalized_program = normalize_custom_program(params.custom_program.as_deref());
         if let Some(ref prog) = normalized_program {
             let _ = validate_configured_program_path(prog)?;
@@ -308,17 +502,43 @@ impl HarnessRuntimeStore {
         {
             return Err(ContractErrorCategory::InvalidRequest);
         }
+        let next_custom_args = match params.custom_args.as_deref() {
+            Some(args) => Some(validate_custom_args(args)?),
+            None => None,
+        };
+        let has_display_name = params.display_name.is_some();
+        let next_display_name = if has_display_name {
+            normalize_display_name(params.display_name.as_deref())?
+        } else {
+            None
+        };
+        if matches!(params.source, Some(HarnessIntegrationSource::Unknown)) {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+
         let (entry, snapshot) = {
             let mut guard = self
                 .state
                 .write()
                 .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            guard.initialized = true;
+            let prev = guard.entries.get(&harness_id).cloned().unwrap_or_default();
             let entry = HarnessPersistedEntry {
                 enabled: params.enabled,
                 custom_program: normalized_program,
                 default_permission_mode: normalized_permission_mode,
+                display_name: if has_display_name {
+                    next_display_name
+                } else {
+                    prev.display_name
+                },
+                custom_args: match next_custom_args {
+                    Some(args) => Some(args),
+                    None => prev.custom_args,
+                },
+                source: params.source.or(prev.source),
             };
-            guard.entries.insert(harness_id.to_owned(), entry.clone());
+            guard.entries.insert(harness_id, entry.clone());
             (entry, guard.snapshot())
         };
 
@@ -327,14 +547,6 @@ impl HarnessRuntimeStore {
         }
         Ok(entry)
     }
-}
-
-fn default_entries_map() -> BTreeMap<String, HarnessPersistedEntry> {
-    let mut map = BTreeMap::new();
-    for &id in BUILTIN_HARNESS_IDS {
-        map.insert(id.to_owned(), HarnessPersistedEntry::default_for(id));
-    }
-    map
 }
 
 fn write_config_atomically(
@@ -540,6 +752,33 @@ pub fn build_runtime_config_item(
     detected_program: Option<String>,
     capabilities: HarnessCapabilities,
 ) -> HarnessRuntimeConfigItem {
+    build_runtime_config_item_with_meta(
+        harness_id,
+        entry,
+        detected_program,
+        capabilities,
+        None,
+        None,
+        true,
+    )
+}
+
+/// 组装带声明式按需集成元数据与可移除标志的 [`HarnessRuntimeConfigItem`]。
+#[must_use]
+pub fn build_runtime_config_item_with_meta(
+    harness_id: &str,
+    entry: &HarnessPersistedEntry,
+    detected_program: Option<String>,
+    capabilities: HarnessCapabilities,
+    fallback_display_name: Option<&str>,
+    fallback_source: Option<HarnessIntegrationSource>,
+    removable: bool,
+) -> HarnessRuntimeConfigItem {
+    let display_name = entry
+        .display_name
+        .clone()
+        .or_else(|| fallback_display_name.map(str::to_owned));
+    let source = entry.source.or(fallback_source);
     HarnessRuntimeConfigItem {
         harness_id: harness_id.to_owned(),
         enabled: entry.enabled,
@@ -547,10 +786,10 @@ pub fn build_runtime_config_item(
         detected_program,
         default_permission_mode: entry.default_permission_mode.clone(),
         capabilities,
-        display_name: None,
-        custom_args: Vec::new(),
-        source: None,
-        removable: false,
+        display_name,
+        custom_args: entry.custom_args.clone().unwrap_or_default(),
+        source,
+        removable,
     }
 }
 
@@ -591,6 +830,7 @@ mod tests {
                 enabled: true,
                 custom_program: Some("/opt/codex".to_owned()),
                 default_permission_mode: None,
+                ..HarnessPersistedEntry::default()
             }
         );
         assert!(!store.get_or_default("agy").enabled);
@@ -625,6 +865,7 @@ mod tests {
                 enabled: true,
                 custom_program: Some("/opt/codex".to_owned()),
                 default_permission_mode: None,
+                ..HarnessPersistedEntry::default()
             }
         );
 
@@ -743,8 +984,138 @@ mod tests {
                 enabled: true,
                 custom_program: Some("/opt/codex".to_owned()),
                 default_permission_mode: Some("read-only".to_owned()),
+                ..HarnessPersistedEntry::default()
             }
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn declarative_validation_cold_start_discovery_and_remove_preserve_invariants() {
+        // 1) harness_id 防注入与长度校验
+        assert_eq!(validate_harness_id(" my-acp_1 "), Ok("my-acp_1".to_owned()));
+        for bad in [
+            "",
+            "   ",
+            "-leading-dash",
+            "_leading_under",
+            "UpperCase",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "id with space",
+            "id;rm",
+            "id\0null",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ] {
+            assert_eq!(
+                validate_harness_id(bad),
+                Err(ContractErrorCategory::InvalidRequest),
+                "必须拒绝非法 harness_id: {bad:?}"
+            );
+        }
+
+        // 2) custom_args 与 display_name 防控制字符与上限校验
+        assert_eq!(
+            validate_custom_args(&["--acp".to_owned(), "--stdio".to_owned()]),
+            Ok(vec!["--acp".to_owned(), "--stdio".to_owned()])
+        );
+        assert_eq!(
+            validate_custom_args(&["bad\narg".to_owned()]),
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+        assert_eq!(
+            normalize_display_name(Some("  Claude ACP  ")),
+            Ok(Some("Claude ACP".to_owned()))
+        );
+        assert_eq!(normalize_display_name(Some("   ")), Ok(None));
+        assert_eq!(
+            normalize_display_name(Some("bad\rname")),
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+
+        // 3) 冷启动按需自动发现：仅接入探针命中项，未安装项不塞入，且支持移除持久化
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "auriga-guardrails-cold-start-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let store = HarnessRuntimeStore::load_for_data_dir(&dir);
+        assert!(!store.is_initialized());
+        assert!(store.integrated_harness_ids().is_empty());
+
+        let candidates = vec!["codex".to_owned(), "pi".to_owned(), "agy".to_owned()];
+        store.ensure_cold_start_discovered(&candidates, |id| {
+            (id == "codex").then(|| {
+                (
+                    Some("Codex".to_owned()),
+                    HarnessIntegrationSource::BuiltinPlugin,
+                )
+            })
+        });
+        assert!(store.is_initialized());
+        assert_eq!(store.integrated_harness_ids(), vec!["codex".to_owned()]);
+        // 二次调用不得覆写或重复注入
+        store.ensure_cold_start_discovered(&candidates, |id| {
+            Some((
+                Some(id.to_owned()),
+                HarnessIntegrationSource::DeclarativeAcp,
+            ))
+        });
+        assert_eq!(store.integrated_harness_ids(), vec!["codex".to_owned()]);
+
+        // 4) 热添加声明式驱动 + 保留未改 custom_args + 移除
+        let added = store
+            .update(&HarnessConfigUpdateParams {
+                harness_id: "claude-acp".to_owned(),
+                enabled: true,
+                custom_program: Some("/usr/local/bin/claude-acp".to_owned()),
+                default_permission_mode: None,
+                display_name: Some("Claude ACP".to_owned()),
+                custom_args: Some(vec!["--acp".to_owned()]),
+                source: Some(HarnessIntegrationSource::DeclarativeAcp),
+            })
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            added.custom_args.as_deref(),
+            Some(&["--acp".to_owned()][..])
+        );
+        assert_eq!(added.display_name.as_deref(), Some("Claude ACP"));
+        assert_eq!(added.source, Some(HarnessIntegrationSource::DeclarativeAcp));
+
+        // 仅切换开关且未传 custom_args(None) 时保留既有 custom_args 与 display_name
+        let toggled = store
+            .update(&HarnessConfigUpdateParams {
+                harness_id: "claude-acp".to_owned(),
+                enabled: false,
+                custom_program: Some("/usr/local/bin/claude-acp".to_owned()),
+                default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
+            })
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            toggled.custom_args.as_deref(),
+            Some(&["--acp".to_owned()][..])
+        );
+        assert_eq!(toggled.display_name.as_deref(), Some("Claude ACP"));
+        assert_eq!(
+            toggled.source,
+            Some(HarnessIntegrationSource::DeclarativeAcp)
+        );
+
+        assert_eq!(store.remove("claude-acp"), Ok(true));
+        assert!(!store.contains("claude-acp"));
+        assert_eq!(store.remove("claude-acp"), Ok(false));
+
+        let reloaded = HarnessRuntimeStore::load_for_data_dir(&dir);
+        assert!(reloaded.is_initialized());
+        assert!(!reloaded.contains("claude-acp"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

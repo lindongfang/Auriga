@@ -1046,8 +1046,7 @@ fn probe_doctor_status(
 }
 
 fn resolve_doctor_harnesses(
-    paths: &HostPaths,
-    env_snap: &LoginEnvSnapshot,
+    adapter: &HostHarnessAdapter,
     online_harnesses: Option<Vec<HarnessDoctorEntry>>,
     probe_acp: bool,
 ) -> Vec<HarnessDoctorEntry> {
@@ -1061,15 +1060,6 @@ fn resolve_doctor_harnesses(
     else {
         return online_harnesses.unwrap_or_default();
     };
-
-    let registry = ManagedProcessRegistry::new();
-    let adapter = HostHarnessAdapter::with_env_and_timeout(
-        Arc::clone(&registry),
-        HarnessRegistryConfig::from_env(),
-        env_snap.clone(),
-        Duration::from_secs(5),
-    )
-    .with_data_dir(&paths.data_dir);
 
     let out = match online_harnesses {
         None => rt.block_on(adapter.inspect_harness_doctor_entries(probe_acp)),
@@ -1121,8 +1111,18 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
 
     // 离线纯本地环境快照探测：仅检查 PATH 目录项和可执行文件存在性，绝不拉起外部进程且不输出环境变量值。
     let env_snap = LoginEnvSnapshot::from_filtered_map(env::vars().collect());
+    let registry = ManagedProcessRegistry::new();
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(&registry),
+        HarnessRegistryConfig::from_env(),
+        env_snap.clone(),
+        Duration::from_secs(5),
+    )
+    .with_data_dir(&paths.data_dir);
+
+    let default_ids = adapter.doctor_harness_ids();
     let target_bins: Vec<&str> = if opts.harness_bins.is_empty() {
-        vec!["codex", "pi", "agy"]
+        default_ids.iter().map(String::as_str).collect()
     } else {
         opts.harness_bins.iter().map(String::as_str).collect()
     };
@@ -1138,7 +1138,7 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
             },
         );
     }
-    let harnesses = resolve_doctor_harnesses(&paths, &env_snap, online_harnesses, opts.probe_acp);
+    let harnesses = resolve_doctor_harnesses(&adapter, online_harnesses, opts.probe_acp);
 
     let report = DoctorReportJson {
         os: env::consts::OS,
@@ -1164,40 +1164,44 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
             println!("{json_text}");
         }
     } else {
-        println!(
-            "os={} arch={} dataDirOk={} lockActive={} keyringAvailable={} keyProtection={:?} keyDegraded={} tamperedCount={} endpoint={} pathEntries={} storageManagedBytes={} diskAvailableBytes={} softWarnings={}",
-            report.os,
-            report.arch,
-            report.data_dir_ok,
-            report.lock_active,
-            report.keyring_available,
-            report.key_protection,
-            report.key_degraded,
-            report.trust_tampered_count,
-            report.local_endpoint,
-            report.path_entries_count,
-            report.storage.auriga_managed_total_bytes,
-            report
-                .storage
-                .disk_available_bytes
-                .map_or_else(|| "none".to_owned(), |v| v.to_string()),
-            report.storage.soft_warnings.len()
-        );
-        for item in &report.harnesses {
-            println!(
-                "harness={} enabled={} binaryFound={} acpProbeOk={}",
-                item.harness_id,
-                item.enabled,
-                item.binary_found,
-                item.acp_probe_ok
-                    .map_or_else(|| "-".to_owned(), |v| v.to_string()),
-            );
-        }
-        for w in &report.storage.soft_warnings {
-            println!("softWarning[{:?}]: {}", w.kind, w.message);
-        }
+        print_doctor_report_text(&report);
     }
     ExitCode::SUCCESS
+}
+
+fn print_doctor_report_text(report: &DoctorReportJson) {
+    println!(
+        "os={} arch={} dataDirOk={} lockActive={} keyringAvailable={} keyProtection={:?} keyDegraded={} tamperedCount={} endpoint={} pathEntries={} storageManagedBytes={} diskAvailableBytes={} softWarnings={}",
+        report.os,
+        report.arch,
+        report.data_dir_ok,
+        report.lock_active,
+        report.keyring_available,
+        report.key_protection,
+        report.key_degraded,
+        report.trust_tampered_count,
+        report.local_endpoint,
+        report.path_entries_count,
+        report.storage.auriga_managed_total_bytes,
+        report
+            .storage
+            .disk_available_bytes
+            .map_or_else(|| "none".to_owned(), |v| v.to_string()),
+        report.storage.soft_warnings.len()
+    );
+    for item in &report.harnesses {
+        println!(
+            "harness={} enabled={} binaryFound={} acpProbeOk={}",
+            item.harness_id,
+            item.enabled,
+            item.binary_found,
+            item.acp_probe_ok
+                .map_or_else(|| "-".to_owned(), |v| v.to_string()),
+        );
+    }
+    for w in &report.storage.soft_warnings {
+        println!("softWarning[{:?}]: {}", w.kind, w.message);
+    }
 }
 
 fn print_storage_stats_text(res: &StorageStatsResult) {

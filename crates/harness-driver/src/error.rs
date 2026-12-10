@@ -40,7 +40,7 @@ impl AcpRiskSignal {
 pub const ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE: &str =
     "Codex App Server active turn is not steerable (activeTurnNotSteerable)";
 
-/// 协议中立的下行驱动错误风险/鉴权分类提示（供上层熔断器与配额守卫消费）。
+/// 协议中立的下行驱动错误风险/鉴权分类提示（供上层单次风控/鉴权错误脱敏分类消费）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DriverErrorHint {
     /// 无特定风控或鉴权受限提示（常规传输、超时或协议故障）。

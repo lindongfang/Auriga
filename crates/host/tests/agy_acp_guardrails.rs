@@ -425,31 +425,25 @@ async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_
     // 1. 验证声明式 HarnessDescriptor 默认契约、内置描述符与 AURIGA_*_ACP_CMD/ARGS 推导
     let builtins = builtin_descriptors();
     assert_eq!(builtins.len(), 3);
-    assert_eq!(
-        descriptor_for("codex").preferred_track(),
-        DriverTrack::Native
-    );
+    assert_eq!(descriptor_for("codex").driver_track(), DriverTrack::Native);
     assert_eq!(
         descriptor_for("codex").native_lifecycle(),
         NativeLifecycle::SharedServer
     );
     assert_eq!(
-        descriptor_for("pi").preferred_track(),
+        descriptor_for("pi").driver_track(),
         DriverTrack::StandardAcp
     );
     assert_eq!(
         descriptor_for("pi").native_lifecycle(),
         NativeLifecycle::SessionProcess
     );
-    assert!(descriptor_for("pi").default_acp_args().is_empty());
+    assert!(descriptor_for("pi").default_args().is_empty());
     assert_eq!(
-        descriptor_for("agy").default_acp_args(),
+        descriptor_for("agy").default_args(),
         vec![OsString::from("acp")]
     );
-    assert_eq!(
-        descriptor_for("mock").acp_cmd_env_var(),
-        "AURIGA_MOCK_ACP_CMD"
-    );
+    assert_eq!(descriptor_for("mock").cmd_env_var(), "AURIGA_MOCK_ACP_CMD");
 
     let reg_default = HarnessRegistryConfig::from_lookup(|k| match k {
         "AURIGA_AGY_ACP_CMD" => Some(" /usr/local/bin/agy ".to_owned()),

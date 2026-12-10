@@ -92,7 +92,7 @@ pub struct HeadlessHostConfig {
     pub harness_registry: HarnessRegistryConfig,
     /// 下行 ACP RPC 短请求超时（控制面握手/元数据及 v2 插入确认，默认 30 秒）。
     pub harness_request_timeout: Duration,
-    /// 下行 ACP 回合流式空闲看门狗超时（无有效归属流式进展且无在途审批挂起时触发，默认 300 秒）。
+    /// 下行 ACP 回合流式空闲看门狗超时（无有效归属流式进展且无在途审批挂起时触发，默认 600 秒）。
     pub harness_turn_idle_timeout: Duration,
     /// 在途待决权限审批有限超时（`None` 表示审批期间挂起看门狗并在归零后重起算，默认 `None`）。
     pub harness_approval_timeout: Option<Duration>,
@@ -110,6 +110,8 @@ pub struct HeadlessHostConfig {
     pub idle_maintenance_max_pages: u32,
     /// 测试可控的空闲自动卸载周期覆写（默认 `None` 按策略秒数计算）。
     pub idle_reclaim_override: Option<Duration>,
+    /// 测试可控的 `SharedServer` 单会话空闲卸载周期覆写（默认 `None` 按控制面 2 小时规则执行）。
+    pub shared_server_idle_reclaim_override: Option<Duration>,
     /// 受控桌面可执行程序白名单（`None` 时按生产规则自动发现同目录规范化 `auri-desktop`）。
     pub trusted_desktop_executables: Option<Vec<PathBuf>>,
     /// 测试可控登录环境异步预热提供器（默认 `None` 使用宿主托管后台采样）。
@@ -172,7 +174,7 @@ impl HeadlessHostConfig {
             policy: SessionResourcePolicy::standard(),
             harness_registry: HarnessRegistryConfig::from_env(),
             harness_request_timeout: Duration::from_secs(30),
-            harness_turn_idle_timeout: Duration::from_secs(300),
+            harness_turn_idle_timeout: Duration::from_secs(600),
             harness_approval_timeout: None,
             harness_soft_cancel_grace_timeout: Duration::from_secs(10),
             codex_daemon_idle_sleep_timeout: parse_codex_idle_sleep_timeout_env(
@@ -185,6 +187,7 @@ impl HeadlessHostConfig {
             idle_maintenance_interval: Duration::from_secs(300),
             idle_maintenance_max_pages: 256,
             idle_reclaim_override: None,
+            shared_server_idle_reclaim_override: None,
             trusted_desktop_executables: None,
             login_env_provider: None,
             keyvault_prefer_hardware: true,
@@ -1131,6 +1134,7 @@ struct HostRuntimeAssemblyInputs<'a> {
     node_id: &'a str,
     policy: SessionResourcePolicy,
     idle_reclaim_override: Option<Duration>,
+    shared_server_idle_reclaim_override: Option<Duration>,
     purge_interval: Duration,
     idle_maintenance_interval: Duration,
     idle_maintenance_max_pages: u32,
@@ -1156,6 +1160,7 @@ impl<'a> HostRuntimeAssemblyInputs<'a> {
             node_id,
             policy: config.policy,
             idle_reclaim_override: config.idle_reclaim_override,
+            shared_server_idle_reclaim_override: config.shared_server_idle_reclaim_override,
             purge_interval: config.ephemeral_blob_purge_interval,
             idle_maintenance_interval: config.idle_maintenance_interval,
             idle_maintenance_max_pages: config.idle_maintenance_max_pages,
@@ -1209,7 +1214,7 @@ fn build_harness_and_env(
     .with_turn_idle_timeout(turn_idle_timeout)
     .with_approval_timeout(approval_timeout)
     .with_soft_cancel_grace_timeout(soft_cancel_grace_timeout)
-    .with_codex_idle_sleep_timeout(codex_idle_sleep_timeout)
+    .with_shared_daemon_idle_sleep_timeout(codex_idle_sleep_timeout)
     .with_blobs_dir(blobs_dir.to_path_buf());
     if let Some(store) = transcript_store {
         adapter = adapter.with_transcript_store(store);
@@ -1319,6 +1324,7 @@ fn assemble_control_plane_runtime(
         inputs.node_id.to_owned(),
         inputs.policy,
         inputs.idle_reclaim_override,
+        inputs.shared_server_idle_reclaim_override,
         backup_port,
         storage_maintenance_port,
         login_env_provider,
@@ -1403,6 +1409,7 @@ fn build_app_config(
     node_id: String,
     policy: SessionResourcePolicy,
     idle_reclaim_override: Option<Duration>,
+    shared_server_idle_reclaim_override: Option<Duration>,
     host_backup_port: Arc<dyn HostBackupPort>,
     storage_maintenance_port: Arc<dyn StorageMaintenancePort>,
     login_env_provider: Arc<LoginEnvProvider>,
@@ -1417,6 +1424,7 @@ fn build_app_config(
     let mut app_cfg = AppConfig::new(node_id);
     app_cfg.policy = policy;
     app_cfg.idle_reclaim_override = idle_reclaim_override;
+    app_cfg.shared_server_idle_reclaim_override = shared_server_idle_reclaim_override;
     app_cfg.host_backup_port = host_backup_port;
     app_cfg.storage_maintenance_port = storage_maintenance_port;
     app_cfg.node_key_signer = Some(node_key_signer);
@@ -1966,7 +1974,7 @@ mod tests {
         );
         assert_eq!(
             cfg_default.harness_turn_idle_timeout,
-            std::time::Duration::from_secs(300)
+            std::time::Duration::from_secs(600)
         );
         assert!(cfg_default.harness_approval_timeout.is_none());
 
