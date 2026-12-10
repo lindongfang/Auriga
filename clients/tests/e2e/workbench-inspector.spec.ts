@@ -172,10 +172,12 @@ test.describe("F-06: 右侧检视面板、双栏代码审阅工作台与子 Agen
     await expect(page.getByTestId("code-selection-capsule")).toHaveCount(0);
 
     await page.getByTestId("source-line-btn-3").click();
+    await expect(page.getByTestId("code-selection-capsule")).toContainText("已选 1 行");
     await page.getByTestId("source-line-btn-1").click({ modifiers: ["Shift"] });
     await expect(page.getByTestId("code-selection-ref")).toHaveText(
       "@fixtures/medium-blob.ts:L1-L3",
     );
+    await expect(page.getByTestId("code-selection-capsule")).toContainText("已选 3 行");
     await page.getByTestId("code-selection-copy-btn").click();
     await expect(page.getByTestId("insp-preview-copied-payload")).toContainText(
       "medium blob payload",

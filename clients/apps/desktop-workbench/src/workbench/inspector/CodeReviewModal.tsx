@@ -603,6 +603,13 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
       .join("\n");
   });
 
+  const selectedLineCount = createMemo(() => {
+    const sel = selectionRange();
+    return sel.start !== null && sel.end !== null
+      ? sel.end - sel.start + 1
+      : 0;
+  });
+
   const copyToClipboard = (text: string, label: string) => {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).catch(() => undefined);
@@ -1124,46 +1131,40 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
 
               {/* 底部选中行号胶囊：仅由新版工作树正整数行号触发 */}
               <Show when={selectedRefSpec()}>
-                {(refSpec) => {
-                  const sel = selectionRange();
-                  const lineCount =
-                    sel.start !== null && sel.end !== null
-                      ? sel.end - sel.start + 1
-                      : 0;
-                  return (
-                    <CodeSelectionBar
-                      refSpec={refSpec()}
-                      lineCount={lineCount}
-                      askOpen={askOpen()}
-                      onToggleAsk={setAskOpen}
-                      onCopySelection={() =>
-                        copyToClipboard(selectedSnippet(), refSpec())
-                      }
-                      onAttachMention={() => {
-                        const fp = activePath();
-                        if (!fp) return;
-                        props.onAttachReference?.(
-                          refSpec(),
-                          fp,
-                          activeFileEntry()?.changeKind ?? null,
-                        );
-                      }}
-                      onSubmitAsk={(question) => {
-                        const fp = activePath();
-                        if (!fp || sel.start === null || sel.end === null) return;
-                        props.onAskSelection?.({
-                          refSpec: refSpec(),
-                          path: fp,
-                          startLine: sel.start,
-                          endLine: sel.end,
-                          snippet: selectedSnippet(),
-                          question,
-                        });
-                      }}
-                      onClearSelection={clearSelectionState}
-                    />
-                  );
-                }}
+                {(refSpec) => (
+                  <CodeSelectionBar
+                    refSpec={refSpec()}
+                    lineCount={selectedLineCount()}
+                    askOpen={askOpen()}
+                    onToggleAsk={setAskOpen}
+                    onCopySelection={() =>
+                      copyToClipboard(selectedSnippet(), refSpec())
+                    }
+                    onAttachMention={() => {
+                      const fp = activePath();
+                      if (!fp) return;
+                      props.onAttachReference?.(
+                        refSpec(),
+                        fp,
+                        activeFileEntry()?.changeKind ?? null,
+                      );
+                    }}
+                    onSubmitAsk={(question) => {
+                      const fp = activePath();
+                      const sel = selectionRange();
+                      if (!fp || sel.start === null || sel.end === null) return;
+                      props.onAskSelection?.({
+                        refSpec: refSpec(),
+                        path: fp,
+                        startLine: sel.start,
+                        endLine: sel.end,
+                        snippet: selectedSnippet(),
+                        question,
+                      });
+                    }}
+                    onClearSelection={clearSelectionState}
+                  />
+                )}
               </Show>
             </main>
           </div>
