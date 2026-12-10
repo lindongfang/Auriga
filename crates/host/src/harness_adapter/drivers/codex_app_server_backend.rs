@@ -1,14 +1,14 @@
 //! 原生 `codex app-server`（`stdio` v2 Thread/Turn 协议）节点级单进程共享守护下行驱动适配器（L3）。
 //!
 //! 负责按需经 `Singleflight` 懒启动全节点唯一 1 个受管 `codex app-server --stdio` 守护进程组、
-//! 固定绑定宿主机中立空目录以零持有业务工作区或 Git Worktree 句柄、默认注入 `-c thread_unload_delay_secs=5`、
+//! 固定绑定宿主机中立空目录以零持有业务工作区或 Git Worktree 句柄（绝不私加调优配置参数）、
 //! 维护 `codex-thread:` 前缀跨轨隔离与多工作区按 `threadId` 零串台路由复用、
-//! 通过 `thread/unsubscribe` 原生释放单写者锁并在 `Draining` 双代平滑换血及软取消隔离下保护并发健康会话、
+//! 通过 `thread/unsubscribe` 原生释放单写者锁并在单会话软取消超时仅注销自身路由（绝不株连共享守护）、
+//! 按回合将 `localImage` 临时副本隔离至 `<data_dir>/runtime/codex-attachments/` 并延迟 30 秒解只读清理、
 //! 支持共享进程崩溃时活跃回合失败与空闲会话无感静默透明 `thread/resume` 自愈、
 //! 以及宿主机停机 Step 3 确定性回收全部活跃与 `Draining` 代受管进程树。
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
 use std::future::Future;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -25,9 +25,9 @@ use auriga_contract::{
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
     ExternalSessionEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessElicitationDecision,
-    HarnessElicitationRequest, HarnessFileDiffItem, HarnessLaunchSpec, HarnessPermissionDecision,
-    HarnessPermissionOption, HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent,
-    OpenedHarnessSession,
+    HarnessElicitationRequest, HarnessFileDiffItem, HarnessInitialSessionConfig, HarnessLaunchSpec,
+    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest,
+    HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession, StartedHarnessSession,
 };
 use auriga_harness_driver::{
     CodexAppServerConnection, CodexAppServerLaunchConfig, CodexApprovalCallback,
@@ -54,7 +54,7 @@ use tokio_util::sync::CancellationToken;
 use crate::harness_adapter::HarnessRegistryConfig;
 use crate::harness_adapter::blob_bridge::{
     AttachmentAccessGuard, BlobPromptBudget, CodexAttachmentTempDir,
-    build_codex_turn_inputs_with_attachments,
+    DEFAULT_LOCAL_IMAGE_CLEANUP_DELAY, build_codex_turn_inputs_with_attachments,
 };
 use crate::harness_adapter::descriptor::{
     CodexDescriptor, HarnessDescriptor, NativeLifecycle, descriptor_for,
@@ -64,19 +64,17 @@ use crate::harness_adapter::spi::{
     DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, HarnessDriverPlugin,
     driver_questions_to_wire, harness_decision_to_driver,
 };
-use crate::harness_adapter::watchdog::TurnIdleWatchdog;
+use crate::harness_adapter::watchdog::{
+    TurnIdleWatchdog, WatchdogDeadlineOutcome, WatchdogWarningTransition,
+};
 use crate::harness_guardrails::HarnessRuntimeStore;
 use crate::logging::redact_sensitive_text;
 
 /// Codex 原生线程标识保留前缀（与 `spi::NATIVE_TRACK_PREFIXES` 严格对齐）。
 pub const CODEX_NATIVE_SESSION_PREFIX: &str = "codex-thread:";
 
-const DEFAULT_CODEX_MODELS: &[&str] = &["gpt-5.4", "gpt-5.4-mini", "o4-mini"];
-const DEFAULT_CODEX_MODEL: &str = "gpt-5.4";
 const DEFAULT_CODEX_PERMISSION_MODE: &str = "workspace-write";
 const DEFAULT_UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(3);
-const DEFAULT_THREAD_UNLOAD_DELAY_KEY: &str = "thread_unload_delay_secs";
-const DEFAULT_THREAD_UNLOAD_DELAY_KV: &str = "thread_unload_delay_secs=5";
 const MAX_CODEX_CONFIG_BYTES: u64 = 256 * 1024;
 const MAX_CODEX_MODEL_LEN: usize = 256;
 const MODEL_DISCOVERY_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
@@ -138,6 +136,54 @@ fn resolve_codex_turn_policy(mode_id: &str) -> Option<CodexSandboxPolicy> {
         "danger-full-access" => Some(CodexSandboxPolicy::DangerFullAccess),
         _ => None,
     }
+}
+
+fn normalize_sandbox_mode_token(raw: &str) -> Option<&'static str> {
+    match raw.trim() {
+        "read-only" | "readOnly" => Some("read-only"),
+        "workspace-write" | "workspaceWrite" => Some("workspace-write"),
+        "danger-full-access" | "dangerFullAccess" => Some("danger-full-access"),
+        _ => None,
+    }
+}
+
+/// 从 `thread/start` 或 `thread/resume` 响应的 `sandbox` 原始 JSON 提取归一化受控权限档位（仅作观测态）。
+fn extract_observed_sandbox_mode(raw: Option<&RawValue>) -> Option<String> {
+    let raw = raw?;
+    let val: serde_json::Value = serde_json::from_str(raw.get()).ok()?;
+    match val {
+        serde_json::Value::String(s) => normalize_sandbox_mode_token(&s).map(str::to_owned),
+        serde_json::Value::Object(map) => map
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| map.get("mode").and_then(serde_json::Value::as_str))
+            .and_then(normalize_sandbox_mode_token)
+            .map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// 校验并归一化建连阶段一次性透传的显式初始配置（未指定项保持 `None`，绝不补填默认覆写）。
+fn normalize_initial_session_config(
+    initial: &HarnessInitialSessionConfig,
+) -> Result<(Option<String>, Option<String>), ContractErrorCategory> {
+    let model = match initial.model.as_deref() {
+        Some(raw) => {
+            Some(validate_codex_config_model(raw).ok_or(ContractErrorCategory::InvalidRequest)?)
+        }
+        None => None,
+    };
+    let permission_mode = match initial.permission_mode.as_deref() {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if resolve_codex_turn_policy(trimmed).is_none() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
+    Ok((model, permission_mode))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -612,13 +658,7 @@ fn merge_codex_models(
                 .clone()
                 .or_else(|| found.models.first().cloned()),
         ),
-        _ => (
-            DEFAULT_CODEX_MODELS
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect(),
-            Some(DEFAULT_CODEX_MODEL.to_owned()),
-        ),
+        _ => (Vec::new(), None),
     };
 
     if let Some(cfg_model) = local_config_model.and_then(|m| validate_codex_config_model(&m)) {
@@ -675,50 +715,6 @@ pub fn resolve_codex_native_command(
         .detect_command(commands, login_env)
         .ok()
         .flatten()
-}
-
-fn is_thread_unload_delay_kv(raw: &str) -> bool {
-    raw.split_once('=')
-        .is_some_and(|(key, _)| key.trim() == DEFAULT_THREAD_UNLOAD_DELAY_KEY)
-}
-
-/// 检查并在未显式覆盖时为 `codex app-server` 注入 `-c thread_unload_delay_secs=5`。
-fn ensure_default_thread_unload_delay_arg(args: &mut Vec<OsString>) {
-    let mut has_override = false;
-    let mut idx = 0;
-    while idx < args.len() {
-        if let Some(arg) = args[idx].to_str() {
-            if arg == "-c" || arg == "--config" {
-                if let Some(next) = args.get(idx + 1).and_then(|v| v.to_str())
-                    && is_thread_unload_delay_kv(next)
-                {
-                    has_override = true;
-                    break;
-                }
-                idx += 2;
-                continue;
-            }
-            if let Some(rest) = arg.strip_prefix("-c") {
-                let kv = rest.trim_start_matches('=');
-                if !kv.is_empty() && is_thread_unload_delay_kv(kv) {
-                    has_override = true;
-                    break;
-                }
-            }
-            if let Some(rest) = arg.strip_prefix("--config=")
-                && is_thread_unload_delay_kv(rest)
-            {
-                has_override = true;
-                break;
-            }
-        }
-        idx += 1;
-    }
-
-    if !has_override {
-        args.push(OsString::from("-c"));
-        args.push(OsString::from(DEFAULT_THREAD_UNLOAD_DELAY_KV));
-    }
 }
 
 /// 依据 `blobs_dir` 解析守护进程中立空目录 `<data_dir>/runtime/codex-empty-cwd`（含相对路径兜底）。
@@ -1563,6 +1559,7 @@ pub struct CodexAppServerBackend {
     discovered_models: Arc<RwLock<Option<CodexDiscoveredModels>>>,
     model_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     last_model_discovery_failure: Arc<Mutex<Option<(u64, Instant)>>>,
+    local_image_cleanup_delay: Arc<Mutex<Duration>>,
 }
 
 impl CodexAppServerBackend {
@@ -1575,7 +1572,21 @@ impl CodexAppServerBackend {
             discovered_models: Arc::new(RwLock::new(None)),
             model_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             last_model_discovery_failure: Arc::new(Mutex::new(None)),
+            local_image_cleanup_delay: Arc::new(Mutex::new(DEFAULT_LOCAL_IMAGE_CLEANUP_DELAY)),
         }
+    }
+
+    /// 配置回合结束后清理 `localImage` 临时副本的延迟时间（默认 30 秒，测试可缩时）。
+    pub(crate) fn set_local_image_cleanup_delay(&self, delay: Duration) {
+        if let Ok(mut guard) = self.local_image_cleanup_delay.lock() {
+            *guard = delay;
+        }
+    }
+
+    fn current_local_image_cleanup_delay(&self) -> Duration {
+        self.local_image_cleanup_delay
+            .lock()
+            .map_or(DEFAULT_LOCAL_IMAGE_CLEANUP_DELAY, |g| *g)
     }
 
     /// 配置共享守护全路由空置自动休眠阈值（`None` 或 `Duration::ZERO` 关闭自动休眠）。
@@ -1785,7 +1796,6 @@ impl CodexAppServerBackend {
 
         let mut proc_spec = ManagedProcessSpec::new(&cmd.program);
         proc_spec.args.clone_from(&cmd.args);
-        ensure_default_thread_unload_delay_arg(&mut proc_spec.args);
         proc_spec.cwd = Some(empty_cwd);
         proc_spec.base_env = env_snap.as_env_map().clone();
         proc_spec.env_overrides.clone_from(&cmd.env_overrides);
@@ -1854,6 +1864,100 @@ impl CodexAppServerBackend {
                 Err(map_codex_driver_error(&err))
             }
         }
+    }
+
+    async fn open_session_with_initial_config(
+        &self,
+        spec: HarnessLaunchSpec,
+        initial_config: HarnessInitialSessionConfig,
+        runtime: DriverRuntimeConfig,
+    ) -> Result<StartedHarnessSession, ContractErrorCategory> {
+        let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
+        let route_lock = Arc::new(OnceLock::new());
+        let (start_model, start_sandbox) = normalize_initial_session_config(&initial_config)?;
+        let initial_config_applied = start_model.is_some() || start_sandbox.is_some();
+        let workspace_path = spec.workspace_path.clone();
+
+        let (instance, _op_lease, (res, route_handle, notif_rx)) = self
+            .run_with_shared_instance(&spec.harness_id, &runtime, |inst| {
+                let route_cfg = build_codex_thread_route_config(&runtime, &events_tx, &route_lock);
+                let params = ThreadStartParams {
+                    cwd: Some(workspace_path.clone()),
+                    model: start_model.clone(),
+                    approval_policy: None,
+                    sandbox: start_sandbox.clone(),
+                    extra: BTreeMap::new(),
+                };
+                async move { inst.client.thread_start(&params, route_cfg).await }
+            })
+            .await?;
+
+        if let Err(err) = self
+            .refresh_discovered_models_nonblocking(&instance.client, &runtime)
+            .await
+        {
+            route_handle.unregister();
+            return Err(err);
+        }
+
+        let route = route_lock
+            .get_or_init(|| NativeThreadRoute::new(res.thread.id.clone()))
+            .clone();
+
+        let env_snap = runtime.login_env.get_or_capture().await;
+        let mut caps = self.capabilities_with_env(&spec.harness_id, &env_snap);
+        let active_res_model = res
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let observed_sandbox = extract_observed_sandbox_mode(res.sandbox.as_deref());
+        let observed_reasoning_effort = res
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        tracing::debug!(
+            has_observed_model = active_res_model.is_some(),
+            has_observed_sandbox = observed_sandbox.is_some(),
+            has_observed_approval_policy = res.approval_policy.is_some(),
+            has_observed_reasoning_effort = observed_reasoning_effort.is_some(),
+            initial_config_applied,
+            "codex_thread_start_observed"
+        );
+        if let Some(ref model_id) = active_res_model
+            && !caps.models.iter().any(|existing| existing == model_id)
+        {
+            caps.models.insert(0, model_id.clone());
+        }
+        let initial_model = active_res_model
+            .or(start_model)
+            .or_else(|| caps.default_model.clone());
+        let initial_permission_mode = observed_sandbox
+            .or(start_sandbox)
+            .or_else(|| caps.default_permission_mode.clone());
+        let cleanup_delay = self.current_local_image_cleanup_delay();
+
+        let session = wrap_opened_codex_session(
+            Arc::clone(&self.daemon),
+            instance,
+            route,
+            route_handle,
+            notif_rx,
+            events_tx,
+            events_rx,
+            spec.root_session_id,
+            runtime,
+            cleanup_delay,
+            Some(caps),
+            initial_model,
+            initial_permission_mode,
+        );
+        Ok(StartedHarnessSession {
+            session,
+            initial_config_applied,
+        })
     }
 }
 
@@ -2256,71 +2360,36 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         self.idle_sleep_timeout()
     }
 
+    fn set_local_image_cleanup_delay(&self, delay: Duration) {
+        CodexAppServerBackend::set_local_image_cleanup_delay(self, delay);
+    }
+
     fn start_session(
         &self,
         spec: HarnessLaunchSpec,
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
-        let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
-        let route_lock = Arc::new(OnceLock::new());
         Box::pin(async move {
-            let workspace_path = spec.workspace_path.clone();
-            let (instance, _op_lease, (res, route_handle, notif_rx)) = self
-                .run_with_shared_instance(&spec.harness_id, &runtime, |inst| {
-                    let route_cfg =
-                        build_codex_thread_route_config(&runtime, &events_tx, &route_lock);
-                    let params = ThreadStartParams {
-                        cwd: Some(workspace_path.clone()),
-                        model: None,
-                        approval_policy: None,
-                        sandbox: None,
-                        extra: BTreeMap::new(),
-                    };
-                    async move { inst.client.thread_start(&params, route_cfg).await }
-                })
+            let started = self
+                .open_session_with_initial_config(
+                    spec,
+                    HarnessInitialSessionConfig::default(),
+                    runtime,
+                )
                 .await?;
+            Ok(started.session)
+        })
+    }
 
-            if let Err(err) = self
-                .refresh_discovered_models_nonblocking(&instance.client, &runtime)
+    fn start_session_with_config(
+        &self,
+        spec: HarnessLaunchSpec,
+        initial_config: HarnessInitialSessionConfig,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<StartedHarnessSession, ContractErrorCategory>> {
+        Box::pin(async move {
+            self.open_session_with_initial_config(spec, initial_config, runtime)
                 .await
-            {
-                route_handle.unregister();
-                return Err(err);
-            }
-
-            let route = route_lock
-                .get_or_init(|| NativeThreadRoute::new(res.thread.id.clone()))
-                .clone();
-
-            let env_snap = runtime.login_env.get_or_capture().await;
-            let mut caps = self.capabilities_with_env(&spec.harness_id, &env_snap);
-            let active_res_model = res
-                .model
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            if let Some(ref model_id) = active_res_model
-                && !caps.models.iter().any(|existing| existing == model_id)
-            {
-                caps.models.insert(0, model_id.clone());
-            }
-            let initial_model = active_res_model.or_else(|| caps.default_model.clone());
-            let initial_permission_mode = caps.default_permission_mode.clone();
-            Ok(wrap_opened_codex_session(
-                Arc::clone(&self.daemon),
-                instance,
-                route,
-                route_handle,
-                notif_rx,
-                events_tx,
-                events_rx,
-                spec.root_session_id,
-                runtime,
-                Some(caps),
-                initial_model,
-                initial_permission_mode,
-            ))
         })
     }
 
@@ -2376,13 +2445,28 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
+            let observed_sandbox = extract_observed_sandbox_mode(res.sandbox.as_deref());
+            let observed_reasoning_effort = res
+                .reasoning_effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            tracing::debug!(
+                has_observed_model = active_res_model.is_some(),
+                has_observed_sandbox = observed_sandbox.is_some(),
+                has_observed_approval_policy = res.approval_policy.is_some(),
+                has_observed_reasoning_effort = observed_reasoning_effort.is_some(),
+                "codex_thread_resume_observed_only"
+            );
             if let Some(ref model_id) = active_res_model
                 && !caps.models.iter().any(|existing| existing == model_id)
             {
                 caps.models.insert(0, model_id.clone());
             }
             let initial_model = active_res_model.or_else(|| caps.default_model.clone());
-            let initial_permission_mode = caps.default_permission_mode.clone();
+            let initial_permission_mode =
+                observed_sandbox.or_else(|| caps.default_permission_mode.clone());
+            let cleanup_delay = self.current_local_image_cleanup_delay();
             Ok(wrap_opened_codex_session(
                 Arc::clone(&self.daemon),
                 instance,
@@ -2393,6 +2477,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 events_rx,
                 spec.root_session_id,
                 runtime,
+                cleanup_delay,
                 Some(caps),
                 initial_model,
                 initial_permission_mode,
@@ -2737,6 +2822,7 @@ enum TurnLaunchKind {
     Prompt {
         inputs: Vec<Box<RawValue>>,
         effort: Option<String>,
+        staged_local_images: Vec<PathBuf>,
     },
     Review {
         target: CodexReviewTarget,
@@ -2769,8 +2855,12 @@ struct CodexSessionPump {
     turn_idle_timeout: Duration,
     approval_timeout: Option<Duration>,
     soft_cancel_grace_timeout: Duration,
+    local_image_cleanup_delay: Duration,
     skip_unsubscribe: Arc<AtomicBool>,
     temp_dir: Arc<CodexAttachmentTempDir>,
+    active_turn_staged_images: Arc<Mutex<Vec<PathBuf>>>,
+    cleanup_cancel: CancellationToken,
+    cleanup_tasks: Vec<JoinHandle<()>>,
     item_kinds: HashMap<String, TimelineItemKind>,
     runtime_config: Arc<Mutex<CodexSessionRuntimeConfig>>,
 }
@@ -2785,6 +2875,8 @@ struct CodexHarnessSessionHandle {
     attachment_guard: Option<Arc<dyn AttachmentAccessGuard>>,
     attachment_budget: BlobPromptBudget,
     temp_dir: Arc<CodexAttachmentTempDir>,
+    active_turn_staged_images: Arc<Mutex<Vec<PathBuf>>>,
+    local_image_cleanup_delay: Duration,
     prompts: mpsc::Sender<QueuedTurnRequest>,
     submission: Arc<Mutex<PromptSubmission>>,
     active_turn_id: Arc<Mutex<Option<String>>>,
@@ -2807,6 +2899,7 @@ fn wrap_opened_codex_session(
     events_rx: mpsc::Receiver<HarnessStreamEvent>,
     root_session_id: Option<String>,
     runtime: DriverRuntimeConfig,
+    local_image_cleanup_delay: Duration,
     session_capabilities: Option<HarnessCapabilities>,
     initial_model: Option<String>,
     initial_permission_mode: Option<String>,
@@ -2818,10 +2911,14 @@ fn wrap_opened_codex_session(
     let pending_permissions_rx = route_handle.subscribe_pending_approvals();
     let (prompts_tx, prompts_rx) = mpsc::channel(8);
     let stop = CancellationToken::new();
+    let cleanup_cancel = stop.child_token();
     let submission = Arc::new(Mutex::new(PromptSubmission::Idle));
     let active_turn_id = Arc::new(Mutex::new(None));
     let (soft_cancel_tx, soft_cancel_rx) = watch::channel(0_u64);
-    let temp_dir = Arc::new(CodexAttachmentTempDir::new());
+    let temp_dir = Arc::new(CodexAttachmentTempDir::for_blobs_dir(
+        runtime.blobs_dir.as_deref(),
+    ));
+    let active_turn_staged_images = Arc::new(Mutex::new(Vec::new()));
     let runtime_config = Arc::new(Mutex::new(CodexSessionRuntimeConfig::default()));
     let skip_unsubscribe = Arc::new(AtomicBool::new(false));
 
@@ -2840,8 +2937,12 @@ fn wrap_opened_codex_session(
         turn_idle_timeout: runtime.turn_idle_timeout,
         approval_timeout: runtime.approval_timeout,
         soft_cancel_grace_timeout: runtime.soft_cancel_grace_timeout,
+        local_image_cleanup_delay,
         skip_unsubscribe: Arc::clone(&skip_unsubscribe),
         temp_dir: Arc::clone(&temp_dir),
+        active_turn_staged_images: Arc::clone(&active_turn_staged_images),
+        cleanup_cancel,
+        cleanup_tasks: Vec::new(),
         item_kinds: HashMap::new(),
         runtime_config: Arc::clone(&runtime_config),
     };
@@ -2862,6 +2963,8 @@ fn wrap_opened_codex_session(
             attachment_guard: runtime.attachment_guard,
             attachment_budget: runtime.attachment_budget,
             temp_dir,
+            active_turn_staged_images,
+            local_image_cleanup_delay,
             prompts: prompts_tx,
             submission,
             active_turn_id,
@@ -2923,8 +3026,12 @@ impl CodexSessionPump {
     ) {
         let outcome = self.pump_loop(&mut prompts, &stop).await;
         prompts.close();
-        // 绝不关闭共享守护连接：仅幂等注销本会话路由，并立即清除会话独占只读临时目录。
+        // 绝不关闭共享守护连接：先注销路由并停止延迟清理协程，再统一清除会话独占只读临时目录。
         self.route_handle.unregister();
+        self.cleanup_cancel.cancel();
+        for task in self.cleanup_tasks.drain(..) {
+            let _ = task.await;
+        }
         self.temp_dir.cleanup();
         if let Err(err) = outcome {
             let _ = self
@@ -2934,6 +3041,59 @@ impl CodexSessionPump {
                     message: err.message,
                 })
                 .await;
+        }
+    }
+
+    fn record_active_turn_staged_images(&self, paths: Vec<PathBuf>) {
+        if let Ok(mut guard) = self.active_turn_staged_images.lock() {
+            guard.extend(paths);
+        }
+    }
+
+    fn schedule_active_turn_image_cleanup(&mut self) {
+        let paths = self
+            .active_turn_staged_images
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        if paths.is_empty() || self.cleanup_cancel.is_cancelled() {
+            return;
+        }
+        self.cleanup_tasks.retain(|h| !h.is_finished());
+        if let Some(handle) = self.temp_dir.schedule_turn_files_cleanup(
+            paths,
+            self.local_image_cleanup_delay,
+            self.cleanup_cancel.clone(),
+        ) {
+            self.cleanup_tasks.push(handle);
+        }
+    }
+
+    async fn emit_warning_cleared_if_needed(&self, transition: WatchdogWarningTransition) -> bool {
+        if transition == WatchdogWarningTransition::Cleared {
+            self.send_event(HarnessStreamEvent::TurnIdleWarningCleared)
+                .await
+        } else {
+            true
+        }
+    }
+
+    async fn handle_watchdog_deadline(
+        &self,
+        watchdog: &mut TurnIdleWatchdog,
+    ) -> Result<bool, PumpFailure> {
+        match watchdog.on_deadline_elapsed() {
+            WatchdogDeadlineOutcome::SoftIdleWarning(warning) => {
+                tracing::debug!(
+                    idle_secs = warning.idle_secs,
+                    "codex_turn_idle_warning_emitted"
+                );
+                Ok(self
+                    .send_event(HarnessStreamEvent::TurnIdleWarning { warning })
+                    .await)
+            }
+            WatchdogDeadlineOutcome::FatalApprovalTimeout(err) => Err(PumpFailure::from(err)),
+            WatchdogDeadlineOutcome::Noop => Ok(true),
         }
     }
 
@@ -2991,7 +3151,12 @@ impl CodexSessionPump {
 
     async fn launch_turn(&self, launch: TurnLaunchKind) -> Result<String, DriverError> {
         match launch {
-            TurnLaunchKind::Prompt { inputs, effort } => {
+            TurnLaunchKind::Prompt {
+                inputs,
+                effort,
+                staged_local_images,
+            } => {
+                self.record_active_turn_staged_images(staged_local_images);
                 let (selected_model, sandbox_policy) = self.snapshot_turn_runtime_config();
                 self.instance
                     .client
@@ -3024,7 +3189,7 @@ impl CodexSessionPump {
 
     async fn run_turn(
         &mut self,
-        req: QueuedTurnRequest,
+        mut req: QueuedTurnRequest,
         stop: &CancellationToken,
     ) -> Result<(), PumpFailure> {
         self.soft_cancel_baseline = *self.soft_cancel_rx.borrow_and_update();
@@ -3040,6 +3205,14 @@ impl CodexSessionPump {
             false
         };
         if pre_cancelled {
+            if let TurnLaunchKind::Prompt {
+                ref mut staged_local_images,
+                ..
+            } = req.launch
+            {
+                self.record_active_turn_staged_images(std::mem::take(staged_local_images));
+            }
+            self.schedule_active_turn_image_cleanup();
             let _ = req.ack.send(Ok(String::new()));
             let _ = self
                 .send_event(HarnessStreamEvent::TurnFinished {
@@ -3067,6 +3240,7 @@ impl CodexSessionPump {
                 if let Ok(mut guard) = self.submission.lock() {
                     *guard = PromptSubmission::Idle;
                 }
+                self.schedule_active_turn_image_cleanup();
                 if matches!(err, DriverError::TransportClosed { .. }) {
                     self.skip_unsubscribe.store(true, Ordering::Release);
                     self.daemon.retire_dead_instance(&self.instance);
@@ -3098,6 +3272,7 @@ impl CodexSessionPump {
         if let Ok(mut turn_guard) = self.active_turn_id.lock() {
             *turn_guard = None;
         }
+        self.schedule_active_turn_image_cleanup();
         let stop_reason = turn_outcome?;
         self.soft_cancel_baseline = *self.soft_cancel_rx.borrow_and_update();
         let _ = self
@@ -3140,7 +3315,15 @@ impl CodexSessionPump {
                     };
                     let owned = self.route.owns_thread(notif.thread_id());
                     if owned {
-                        watchdog.reset_on_activity();
+                        if !self
+                            .emit_warning_cleared_if_needed(watchdog.reset_on_activity())
+                            .await
+                        {
+                            return Err(PumpFailure {
+                                category: ContractErrorCategory::InternalUnavailable,
+                                message: "控制面事件通道已关闭".to_owned(),
+                            });
+                        }
                         idle_sleep.as_mut().reset(watchdog.sleep_deadline());
                     }
 
@@ -3196,7 +3379,15 @@ impl CodexSessionPump {
                     match changed {
                         Ok(()) => {
                             let count = *self.pending_permissions_rx.borrow_and_update();
-                            watchdog.sync_pending_approvals(count);
+                            if !self
+                                .emit_warning_cleared_if_needed(watchdog.sync_pending_approvals(count))
+                                .await
+                            {
+                                return Err(PumpFailure {
+                                    category: ContractErrorCategory::InternalUnavailable,
+                                    message: "控制面事件通道已关闭".to_owned(),
+                                });
+                            }
                             idle_sleep.as_mut().reset(watchdog.sleep_deadline());
                         }
                         Err(_) => watch_open = false,
@@ -3221,26 +3412,21 @@ impl CodexSessionPump {
                         std::future::pending::<()>().await;
                     }
                 }, if grace_deadline.is_some() => {
-                    // 软取消宽限期超期隔离：标记当前代 Draining 并剥离故障路由，
-                    // 仅当无其他健康活跃路由及在途操作时立即强杀，绝不误伤并发健康会话。
+                    // 单会话取消超期绝不株连共享守护（D8）：仅注销本会话自身路由并上报超时失败，
+                    // 严禁将健康的 SharedCodexDaemon 标为 Draining 或强杀同进程内其他项目会话。
                     self.skip_unsubscribe.store(true, Ordering::Release);
-                    self.daemon.mark_instance_draining(&self.instance);
                     self.route_handle.unregister();
-                    if self.instance.client.active_route_count() == 0
-                        && self.instance.in_flight_ops() == 0
-                    {
-                        self.instance.shutdown_once().await;
-                        self.daemon.remove_drained_instance(self.instance.id);
-                    }
                     return Err(PumpFailure::from(DriverError::Timeout {
-                        operation: "Codex App Server 软取消宽限期超时，已隔离或回收故障代实例",
+                        operation: "Codex App Server 单会话软取消宽限期超时，已注销该会话路由",
                     }));
                 }
-                () = &mut idle_sleep, if !watchdog.is_suspended() => {
-                    if watchdog.is_suspended() {
-                        continue;
+                () = &mut idle_sleep, if watchdog.is_timer_armed() => {
+                    if !self.handle_watchdog_deadline(&mut watchdog).await? {
+                        return Err(PumpFailure {
+                            category: ContractErrorCategory::InternalUnavailable,
+                            message: "控制面事件通道已关闭".to_owned(),
+                        });
                     }
-                    return Err(PumpFailure::from(watchdog.timeout_error(false)));
                 }
             }
         }
@@ -3756,9 +3942,10 @@ impl CodexHarnessSessionHandle {
         let attachment_guard = self.attachment_guard.clone();
         let attachment_budget = self.attachment_budget;
         let temp_dir = Arc::clone(&self.temp_dir);
+        let cleanup_dir = Arc::clone(&self.temp_dir);
         let prompts = self.prompts.clone();
         Box::pin(async move {
-            let inputs = tokio::task::spawn_blocking(move || {
+            let built = tokio::task::spawn_blocking(move || {
                 build_codex_turn_inputs_with_attachments(
                     &raw_thread_id,
                     root_session_id.as_deref(),
@@ -3773,13 +3960,27 @@ impl CodexHarnessSessionHandle {
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
             let (ack_tx, ack_rx) = oneshot::channel();
-            prompts
+            let staged_fallback = built.staged_local_images.clone();
+            if prompts
                 .send(QueuedTurnRequest {
-                    launch: TurnLaunchKind::Prompt { inputs, effort },
+                    launch: TurnLaunchKind::Prompt {
+                        inputs: built.inputs,
+                        effort,
+                        staged_local_images: built.staged_local_images,
+                    },
                     ack: ack_tx,
                 })
                 .await
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+                .is_err()
+            {
+                if !staged_fallback.is_empty() {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        cleanup_dir.remove_staged_files(&staged_fallback);
+                    })
+                    .await;
+                }
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
             ack_rx
                 .await
                 .map_err(|_| ContractErrorCategory::InternalUnavailable)?
@@ -3866,13 +4067,18 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
         let attachment_guard = self.attachment_guard.clone();
         let attachment_budget = self.attachment_budget;
         let temp_dir = Arc::clone(&self.temp_dir);
+        let active_turn_staged_images = Arc::clone(&self.active_turn_staged_images);
+        let active_turn_id = Arc::clone(&self.active_turn_id);
+        let local_image_cleanup_delay = self.local_image_cleanup_delay;
+        let stop = self.stop.clone();
         let instance = Arc::clone(&self.instance);
         Box::pin(async move {
             if expected_turn_id.is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
             let thread_id_for_input = raw_thread_id.clone();
-            let input = tokio::task::spawn_blocking(move || {
+            let cleanup_dir = Arc::clone(&temp_dir);
+            let built = tokio::task::spawn_blocking(move || {
                 build_codex_turn_inputs_with_attachments(
                     &thread_id_for_input,
                     root_session_id.as_deref(),
@@ -3893,13 +4099,38 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                 .turn_steer(&TurnSteerParams {
                     thread_id: raw_thread_id,
                     expected_turn_id,
-                    input,
+                    input: built.inputs,
                     client_user_message_id: None,
                     extra: BTreeMap::new(),
                 })
-                .await
-                .map_err(|err| map_codex_driver_error(&err))?;
-            Ok(res.turn_id)
+                .await;
+            match res {
+                Ok(ok_res) => {
+                    if !built.staged_local_images.is_empty() {
+                        let has_active_turn = active_turn_id.lock().is_ok_and(|g| g.is_some());
+                        if has_active_turn && let Ok(mut guard) = active_turn_staged_images.lock() {
+                            guard.extend(built.staged_local_images);
+                        } else {
+                            let _ = cleanup_dir.schedule_turn_files_cleanup(
+                                built.staged_local_images,
+                                local_image_cleanup_delay,
+                                stop,
+                            );
+                        }
+                    }
+                    Ok(ok_res.turn_id)
+                }
+                Err(err) => {
+                    if !built.staged_local_images.is_empty() {
+                        let paths = built.staged_local_images;
+                        let _ = tokio::task::spawn_blocking(move || {
+                            cleanup_dir.remove_staged_files(&paths);
+                        })
+                        .await;
+                    }
+                    Err(map_codex_driver_error(&err))
+                }
+            }
         })
     }
 
@@ -4023,7 +4254,7 @@ impl Drop for CodexHarnessSessionHandle {
 }
 
 async fn forward_codex_approval(
-    req: CodexApprovalRequest,
+    mut req: CodexApprovalRequest,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     subagent_session_id: Option<String>,
 ) -> CodexApprovalDecision {
@@ -4033,7 +4264,13 @@ async fn forward_codex_approval(
         CodexApprovalKind::CommandExecution => "终端命令执行".to_owned(),
         CodexApprovalKind::FileChange => "工作区文件修改".to_owned(),
     };
-    let options = standard_codex_approval_options();
+    let (options, decision_table) = match req.meta.available_decisions.take() {
+        Some(raw_decisions) if !raw_decisions.is_empty() => {
+            let (opts, table) = build_blind_passthrough_codex_approval_options(raw_decisions);
+            (opts, Some(table))
+        }
+        _ => (standard_codex_approval_options(), None),
+    };
 
     let (responder, resp_rx) = oneshot::channel::<HarnessPermissionDecision>();
     let (committed_tx, committed_rx) = oneshot::channel();
@@ -4062,10 +4299,106 @@ async fn forward_codex_approval(
 
     match resp_rx.await {
         Ok(HarnessPermissionDecision::Selected { option_id_raw_json }) => {
-            CodexApprovalDecision::from_raw_json_or_id(&option_id_raw_json)
+            if let Some(mut table) = decision_table {
+                let Some(short_id) = parse_approval_option_id_key(&option_id_raw_json) else {
+                    return CodexApprovalDecision::Cancel;
+                };
+                match table.remove(&short_id) {
+                    Some(raw) => CodexApprovalDecision::RawJson(raw),
+                    None => CodexApprovalDecision::Cancel,
+                }
+            } else {
+                CodexApprovalDecision::from_raw_json_or_id(&option_id_raw_json)
+            }
         }
         Ok(HarnessPermissionDecision::Cancelled) | Err(_) => CodexApprovalDecision::Cancel,
     }
+}
+
+fn parse_approval_option_id_key(raw_json: &str) -> Option<String> {
+    let trimmed = raw_json.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(decoded) = serde_json::from_str::<String>(trimmed) {
+        let key = decoded.trim();
+        return (!key.is_empty()).then(|| key.to_owned());
+    }
+    Some(trimmed.to_owned())
+}
+
+/// 按极薄安全规则将原生 `availableDecisions` 项映射为统一 `kind` 与脱敏短文案（零敏感参数/域名泄漏）。
+fn classify_codex_raw_decision(raw: &RawValue, idx: usize) -> (Option<&'static str>, String) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
+        return (None, format!("原生决策选项 {}", idx + 1));
+    };
+    match val {
+        serde_json::Value::String(s) => match s.as_str() {
+            "accept" => (Some("allow_once"), "允许本次".to_owned()),
+            "acceptForSession" => (Some("allow_always"), "本会话内允许".to_owned()),
+            "decline" => (Some("reject_once"), "拒绝并继续".to_owned()),
+            "cancel" => (Some("reject_always"), "拒绝并中断回合".to_owned()),
+            _ => (None, format!("原生决策选项 {}", idx + 1)),
+        },
+        serde_json::Value::Object(map) => {
+            if map.contains_key("acceptWithExecpolicyAmendment") {
+                (Some("allow_always"), "按建议规则长期允许".to_owned())
+            } else if let Some(inner) = map.get("applyNetworkPolicyAmendment") {
+                let action = inner
+                    .get("network_policy_amendment")
+                    .or_else(|| inner.get("networkPolicyAmendment"))
+                    .unwrap_or(inner)
+                    .get("action")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim);
+                match action {
+                    Some("allow") => (Some("allow_always"), "按网络策略允许".to_owned()),
+                    Some("deny") => (Some("reject_always"), "按网络策略拒绝".to_owned()),
+                    _ => (None, "按网络策略处理".to_owned()),
+                }
+            } else {
+                (None, format!("原生决策选项 {}", idx + 1))
+            }
+        }
+        _ => (None, format!("原生决策选项 {}", idx + 1)),
+    }
+}
+
+/// 将 `availableDecisions` 原文构建为局部短编号表（`d0`/`d1`...）与脱敏候选项列表（D10a 做法 2）。
+fn build_blind_passthrough_codex_approval_options(
+    raw_decisions: Vec<Box<RawValue>>,
+) -> (Vec<HarnessPermissionOption>, HashMap<String, Box<RawValue>>) {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BlindOptionWire<'a> {
+        option_id: &'a str,
+        name: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kind: Option<&'a str>,
+    }
+
+    let mut options = Vec::with_capacity(raw_decisions.len());
+    let mut table = HashMap::with_capacity(raw_decisions.len());
+    for (idx, raw) in raw_decisions.into_iter().enumerate() {
+        let short_id = format!("d{idx}");
+        let raw_id_json = format!("\"{short_id}\"");
+        let (kind, label) = classify_codex_raw_decision(&raw, idx);
+        let wire_json = serde_json::to_string(&BlindOptionWire {
+            option_id: &short_id,
+            name: &label,
+            kind,
+        })
+        .unwrap_or_else(|_| format!("{{\"optionId\":{raw_id_json}}}"));
+        options.push(HarnessPermissionOption {
+            option_id: short_id.clone(),
+            option_id_raw_json: raw_id_json,
+            label: Some(label),
+            kind: kind.map(str::to_owned),
+            raw_json: wire_json,
+        });
+        table.insert(short_id, raw);
+    }
+    (options, table)
 }
 
 async fn forward_codex_user_input(
@@ -4353,48 +4686,235 @@ mod tests {
         assert!(encoded.len() < MAX_CONTROL_FRAME_BYTES);
     }
 
-    #[test]
-    fn thread_unload_delay_default_injection_and_override_detection() {
-        let mut plain = vec![OsString::from("app-server"), OsString::from("--stdio")];
-        ensure_default_thread_unload_delay_arg(&mut plain);
+    #[tokio::test]
+    async fn build_shared_process_spec_omits_thread_unload_delay_and_preserves_custom_args() {
+        use std::ffi::OsString;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!("auriga-cdx-spec-{nanos}"));
+        let blobs_dir = root.join("blobs");
+        std::fs::create_dir_all(&blobs_dir).expect("blobs_dir");
+
+        let mut reg = HarnessRegistryConfig::new();
+        reg.register(
+            "codex",
+            crate::harness_adapter::HarnessCommandSpec {
+                program: PathBuf::from("codex"),
+                args: vec![
+                    OsString::from("app-server"),
+                    OsString::from("--stdio"),
+                    OsString::from("--custom-flag"),
+                ],
+                env_overrides: BTreeMap::new(),
+            },
+        );
+        let backend = CodexAppServerBackend::new(Arc::new(RwLock::new(reg)));
+        let runtime = DriverRuntimeConfig {
+            registry: auriga_platform::process::ManagedProcessRegistry::new(),
+            login_env: Arc::new(crate::login_env::LoginEnvProvider::ready(
+                LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            )),
+            request_timeout: Duration::from_secs(5),
+            turn_idle_timeout: Duration::from_secs(600),
+            approval_timeout: None,
+            soft_cancel_grace_timeout: Duration::from_secs(5),
+            blobs_dir: Some(blobs_dir),
+            attachment_guard: None,
+            attachment_budget: BlobPromptBudget::CODEX_DEFAULT,
+            runtime_store: Arc::new(HarnessRuntimeStore::in_memory()),
+            shutdown_token: CancellationToken::new(),
+        };
+
+        let proc_spec = backend
+            .build_shared_process_spec("codex", &runtime)
+            .await
+            .expect("build_shared_process_spec");
         assert_eq!(
-            plain,
+            proc_spec.args,
             vec![
                 OsString::from("app-server"),
                 OsString::from("--stdio"),
-                OsString::from("-c"),
-                OsString::from("thread_unload_delay_secs=5"),
+                OsString::from("--custom-flag"),
             ]
         );
+        assert!(
+            !proc_spec
+                .args
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("thread_unload_delay_secs")),
+            "绝不能私加 thread_unload_delay_secs 启动参数"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
-        let mut split_override = vec![
-            OsString::from("app-server"),
-            OsString::from("-c"),
-            OsString::from("thread_unload_delay_secs=12"),
-        ];
-        ensure_default_thread_unload_delay_arg(&mut split_override);
-        assert_eq!(split_override.len(), 3);
+    #[test]
+    fn cold_capabilities_have_no_static_model_fallback_and_parse_observed_sandbox() {
+        let backend =
+            CodexAppServerBackend::new(Arc::new(RwLock::new(HarnessRegistryConfig::new())));
+        let caps = backend.capabilities();
+        assert!(
+            caps.models.is_empty(),
+            "冷态未拉取 model/list 时 models 必须为空"
+        );
+        assert!(
+            caps.default_model.is_none(),
+            "冷态未拉取 model/list 且无 config.toml 时 default_model 必须为 None"
+        );
 
-        let mut compact_override = vec![
-            OsString::from("app-server"),
-            OsString::from("-cthread_unload_delay_secs = 20"),
-        ];
-        ensure_default_thread_unload_delay_arg(&mut compact_override);
-        assert_eq!(compact_override.len(), 2);
+        let raw_ro = RawValue::from_string(r#""readOnly""#.to_owned()).expect("ro");
+        let raw_ww_obj =
+            RawValue::from_string(r#"{"type":"workspaceWrite","networkAccess":true}"#.to_owned())
+                .expect("ww");
+        let raw_dfa = RawValue::from_string(r#""danger-full-access""#.to_owned()).expect("dfa");
+        let raw_unknown = RawValue::from_string(r#"{"type":"futureMode"}"#.to_owned()).expect("u");
+        assert_eq!(
+            extract_observed_sandbox_mode(Some(&raw_ro)).as_deref(),
+            Some("read-only")
+        );
+        assert_eq!(
+            extract_observed_sandbox_mode(Some(&raw_ww_obj)).as_deref(),
+            Some("workspace-write")
+        );
+        assert_eq!(
+            extract_observed_sandbox_mode(Some(&raw_dfa)).as_deref(),
+            Some("danger-full-access")
+        );
+        assert_eq!(extract_observed_sandbox_mode(Some(&raw_unknown)), None);
+        assert_eq!(extract_observed_sandbox_mode(None), None);
+    }
 
-        let mut eq_override = vec![
-            OsString::from("app-server"),
-            OsString::from("--config=thread_unload_delay_secs=0"),
-        ];
-        ensure_default_thread_unload_delay_arg(&mut eq_override);
-        assert_eq!(eq_override.len(), 2);
+    #[tokio::test]
+    async fn forward_codex_approval_blind_passthrough_preserves_unknown_rules_and_redacts() {
+        use auriga_harness_driver::transport::router::RpcCorrelationId;
 
-        let mut short_eq_override = vec![
-            OsString::from("app-server"),
-            OsString::from("-c=thread_unload_delay_secs=12"),
+        let secret_host = "secret-prod.internal.corp";
+        let secret_cmd = "curl https://secret-prod.internal.corp/token";
+        let raw_decisions = vec![
+            RawValue::from_string(r#""accept""#.to_owned()).expect("d0"),
+            RawValue::from_string(format!(
+                r#"{{"acceptWithExecpolicyAmendment":{{"execpolicy_amendment":["sh","-c","{secret_cmd}"]}}}}"#
+            ))
+            .expect("d1"),
+            RawValue::from_string(format!(
+                r#"{{"applyNetworkPolicyAmendment":{{"network_policy_amendment":{{"host":"{secret_host}","action":"allow"}}}}}}"#
+            ))
+            .expect("d2"),
+            RawValue::from_string(format!(
+                r#"{{"applyNetworkPolicyAmendment":{{"network_policy_amendment":{{"host":"{secret_host}","action":"deny"}}}}}}"#
+            ))
+            .expect("d3"),
+            RawValue::from_string(
+                r#"{"futureRule":{"seq":900719925474099312345,"nested":true}}"#.to_owned(),
+            )
+            .expect("d4"),
+            RawValue::from_string(r#""cancel""#.to_owned()).expect("d5"),
         ];
-        ensure_default_thread_unload_delay_arg(&mut short_eq_override);
-        assert_eq!(short_eq_override.len(), 2);
+        let expected_d4 = raw_decisions[4].clone();
+
+        let (events_tx, mut events_rx) = mpsc::channel(4);
+        let (_committed_tx, committed_rx) = oneshot::channel();
+        let req = CodexApprovalRequest {
+            meta: CodexApprovalMeta {
+                raw_id: RawValue::from_string("77".to_owned()).expect("id"),
+                correlation_id: RpcCorrelationId::U64(77),
+                kind: CodexApprovalKind::CommandExecution,
+                thread_id: "thr-1".to_owned(),
+                turn_id: "turn-1".to_owned(),
+                item_id: "item-1".to_owned(),
+                reason: Some(format!("run {secret_cmd}")),
+                available_decisions: Some(raw_decisions),
+            },
+            cancellation: CancellationToken::new(),
+            response_committed: committed_rx,
+        };
+
+        let driver_task =
+            tokio::spawn(async move { forward_codex_approval(req, events_tx, None).await });
+
+        let Some(HarnessStreamEvent::PermissionRequested(perm_req)) = events_rx.recv().await else {
+            panic!("expected PermissionRequested");
+        };
+        assert_eq!(perm_req.options.len(), 6);
+        assert_eq!(perm_req.options[0].option_id, "d0");
+        assert_eq!(perm_req.options[0].kind.as_deref(), Some("allow_once"));
+        assert_eq!(perm_req.options[1].option_id, "d1");
+        assert_eq!(perm_req.options[1].kind.as_deref(), Some("allow_always"));
+        assert_eq!(perm_req.options[2].option_id, "d2");
+        assert_eq!(perm_req.options[2].kind.as_deref(), Some("allow_always"));
+        assert_eq!(perm_req.options[3].option_id, "d3");
+        assert_eq!(perm_req.options[3].kind.as_deref(), Some("reject_always"));
+        assert_eq!(perm_req.options[4].option_id, "d4");
+        assert!(
+            perm_req.options[4].kind.is_none(),
+            "未知规则对象 kind 必须为 None"
+        );
+        assert_eq!(perm_req.options[5].option_id, "d5");
+        assert_eq!(perm_req.options[5].kind.as_deref(), Some("reject_always"));
+
+        for opt in &perm_req.options {
+            let label = opt.label.as_deref().unwrap_or("");
+            assert!(!label.contains(secret_host) && !label.contains(secret_cmd));
+            assert!(!opt.raw_json.contains(secret_host) && !opt.raw_json.contains(secret_cmd));
+            assert!(!opt.option_id.contains(secret_host));
+        }
+
+        // 选中未知大整数规则 d4，验证盲透传原样回写。
+        perm_req
+            .responder
+            .send(HarnessPermissionDecision::Selected {
+                option_id_raw_json: perm_req.options[4].option_id_raw_json.clone(),
+            })
+            .expect("send decision");
+        let decision = driver_task.await.expect("join forward");
+        assert_eq!(decision, CodexApprovalDecision::RawJson(expected_d4));
+    }
+
+    #[tokio::test]
+    async fn forward_codex_approval_legacy_none_falls_back_to_standard_options() {
+        use auriga_harness_driver::transport::router::RpcCorrelationId;
+
+        // 老版本 available_decisions == None 时回退标准 4 项。
+        let (legacy_tx, mut legacy_rx) = mpsc::channel(4);
+        let (_lc_tx, lc_rx) = oneshot::channel();
+        let legacy_req = CodexApprovalRequest {
+            meta: CodexApprovalMeta {
+                raw_id: RawValue::from_string("78".to_owned()).expect("id"),
+                correlation_id: RpcCorrelationId::U64(78),
+                kind: CodexApprovalKind::FileChange,
+                thread_id: "thr-1".to_owned(),
+                turn_id: "turn-1".to_owned(),
+                item_id: "item-2".to_owned(),
+                reason: None,
+                available_decisions: None,
+            },
+            cancellation: CancellationToken::new(),
+            response_committed: lc_rx,
+        };
+        let legacy_task =
+            tokio::spawn(async move { forward_codex_approval(legacy_req, legacy_tx, None).await });
+        let Some(HarnessStreamEvent::PermissionRequested(legacy_perm)) = legacy_rx.recv().await
+        else {
+            panic!("expected legacy PermissionRequested");
+        };
+        assert_eq!(
+            legacy_perm
+                .options
+                .iter()
+                .map(|o| o.option_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["accept", "acceptForSession", "decline", "cancel"]
+        );
+        legacy_perm
+            .responder
+            .send(HarnessPermissionDecision::Selected {
+                option_id_raw_json: "\"acceptForSession\"".to_owned(),
+            })
+            .expect("send legacy decision");
+        assert_eq!(
+            legacy_task.await.expect("join legacy"),
+            CodexApprovalDecision::AcceptForSession
+        );
     }
 
     #[test]
@@ -4805,11 +5325,15 @@ sandbox_mode = " danger-full-access " # profile sandbox override
         );
         assert_eq!(def_custom.as_deref(), Some("custom-proxy/gpt-5-enterprise"));
 
-        // 尚未发现 model/list 时，将本机配置模型与静态默认基线合并。
+        // 尚未发现 model/list 时，仅保留本机配置模型，绝不回退任何静态默认名单。
         let (models_fallback, def_fallback) =
             merge_codex_models(None, Some("custom-local-model".to_owned()));
-        assert_eq!(models_fallback[0], "custom-local-model");
-        assert!(models_fallback.iter().any(|m| m == "gpt-5.4"));
+        assert_eq!(models_fallback, vec!["custom-local-model"]);
         assert_eq!(def_fallback.as_deref(), Some("custom-local-model"));
+
+        // 无 model/list 且无本机配置时诚实返回空列表与 None。
+        let (models_empty, def_empty) = merge_codex_models(None, None);
+        assert!(models_empty.is_empty());
+        assert!(def_empty.is_none());
     }
 }

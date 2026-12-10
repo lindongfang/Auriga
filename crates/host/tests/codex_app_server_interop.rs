@@ -14,9 +14,9 @@ use auriga_contract::{
     ExternalSessionPromptParams, FileDiffChangeKind, HarnessConfigUpdateParams, HelloFrame,
     PermissionDecisionInput, ReviewTargetWire, ServerFrame, SessionArchiveParams,
     SessionCancelParams, SessionCreateParams, SessionDeleteHardParams, SessionForkParams,
-    SessionHistoryPageParams, SessionPromptParams, SessionRevertParams, SessionReviewParams,
-    SessionSteerParams, StreamResumeCursor, SubagentStatus, TimelineDelta, TimelineItemKind,
-    TurnPageDirectionWire,
+    SessionHistoryPageParams, SessionListParams, SessionPromptParams, SessionRevertParams,
+    SessionReviewParams, SessionSteerParams, StreamResumeCursor, SubagentStatus, TimelineDelta,
+    TimelineItemKind, TurnIdleWarningPayload, TurnPageDirectionWire, WatchState, WatchTopic,
 };
 use auriga_control_plane::domain::trust::{ConnectionGrant, LocalPeerEvidence, OsUserId};
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
@@ -830,7 +830,7 @@ async fn verify_acp036_interrupt_reuse() {
 }
 
 async fn verify_acp036_grace_kill() {
-    // 2) 软取消宽限期超期强杀受管进程树。
+    // 2) 单会话软取消宽限期超期仅注销自身路由并上报超时，绝不株连强杀健康共享守护进程树（D8）。
     let tmp_kill = TempTestDir::new("codex-036-kill");
     let gc_pid_file = tmp_kill.sub("gc.pid");
     let (cfg_kill, ws_kill) = build_isolated_host_config(
@@ -877,7 +877,7 @@ async fn verify_acp036_grace_kill() {
     };
     assert!(
         host_kill.process_registry().is_pid_managed(gc_pid),
-        "强杀前孙进程 {gc_pid} 必须处于受管进程树中"
+        "软取消前孙进程 {gc_pid} 必须处于受管进程树中"
     );
     client_kill
         .send_command(CommandPayload::SessionCancel(SessionCancelParams {
@@ -887,6 +887,11 @@ async fn verify_acp036_grace_kill() {
         .expect("cancel hang");
     let (_, _, kill_term) = collect_until_turn_end(&mut client_kill, &sid_kill, WAIT).await;
     assert!(kill_term.delta.item_key.ends_with(":error"));
+    assert!(
+        host_kill.process_registry().is_pid_managed(gc_pid),
+        "单会话软取消超时绝不能株连强杀共享守护进程树 {gc_pid}"
+    );
+    host_kill.shutdown().await;
     let kill_reap_dl = Instant::now() + Duration::from_secs(2);
     loop {
         let managed = host_kill.process_registry().is_pid_managed(gc_pid);
@@ -896,11 +901,10 @@ async fn verify_acp036_grace_kill() {
         }
         assert!(
             Instant::now() < kill_reap_dl,
-            "超时强杀后孙进程 {gc_pid} 仍存活"
+            "宿主停机后孙进程 {gc_pid} 仍存活"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    host_kill.shutdown().await;
 
     // 3) 未绑定外部噪声绝不重置看门狗。
 }
@@ -948,9 +952,10 @@ async fn send_text_prompt(client: &mut InProcessProtocolClient, session_id: &str
         .expect("send text prompt");
 }
 
+#[allow(clippy::too_many_lines)]
 async fn verify_acp036_soft_cancel_isolation_preserves_healthy_session() {
-    // 2b) 共享守护上存在并发健康会话时，单会话软取消超时仅剥离故障路由并标 Draining，绝不误伤健康会话；
-    // 待健康会话随后卸载归零后，旧代主进程与孙进程自动被强杀回收。
+    // 2b) 共享守护上存在并发健康会话时，单会话软取消超时仅注销自身路由并报错，
+    // 严禁将健康的 SharedCodexDaemon 标为 Draining 或强杀同进程内其他健康会话（D8）。
     let tmp = TempTestDir::new("codex-036-iso");
     let gc_pid_file = tmp.sub("gc-iso.pid");
     let (cfg, ws_fault) = build_isolated_host_config(
@@ -986,10 +991,10 @@ async fn verify_acp036_soft_cancel_isolation_preserves_healthy_session() {
     assert!(shared_pids.contains(&gc_pid));
     assert!(
         shared_pids.len() >= 2,
-        "旧代进程集合应至少包含共享守护主进程与孙进程 {gc_pid}：{shared_pids:?}"
+        "进程集合应包含共享守护主进程与孙进程 {gc_pid}：{shared_pids:?}"
     );
 
-    // 对故障会话发起软取消，宽限期届满后仅故障会话报错，健康会话必须顺利跑完两轮。
+    // 对故障会话发起软取消，宽限期届满后仅故障会话报错，健康会话必须顺利跑完。
     client
         .send_command(CommandPayload::SessionCancel(SessionCancelParams {
             session_id: sid_fault.clone(),
@@ -1025,10 +1030,10 @@ async fn verify_acp036_soft_cancel_isolation_preserves_healthy_session() {
     assert!(healthy_text.contains("h0-") && healthy_text.contains("h7-"));
     assert!(
         host.process_registry().is_pid_managed(gc_pid),
-        "健康会话仍在活跃期间，Draining 旧代进程组必须暂保不误杀"
+        "单会话取消超时绝不能把健康的共享守护标为 Draining 或强杀"
     );
 
-    // 卸载健康会话，使 Draining 旧代活跃路由归零，随后旧代主/孙进程必须自动被强杀回收。
+    // 卸载健康会话后，共享守护依然健康可复用同进程，新会话命中同一共享守护 PID。
     client
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
             session_id: sid_healthy,
@@ -1036,12 +1041,30 @@ async fn verify_acp036_soft_cancel_isolation_preserves_healthy_session() {
         }))
         .await
         .expect("delete healthy session");
+    let sid_reused = create_codex_session(&mut client, &ws_healthy).await;
+    send_text_prompt(&mut client, &sid_reused, "reuse_after_cancel_timeout").await;
+    let (reused_deltas, _, reused_term) =
+        collect_until_turn_end(&mut client, &sid_reused, WAIT).await;
+    assert!(reused_term.delta.item_key.ends_with(":turn_end"));
+    let reused_text: String = reused_deltas
+        .iter()
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    let reused_pid: u32 = reused_text
+        .split("iso-pid=")
+        .nth(1)
+        .and_then(|s| s.trim().parse().ok())
+        .expect("parse iso-pid");
+    assert!(
+        shared_pids.contains(&reused_pid),
+        "单会话取消超时后共享守护不得被标为 Draining，后续新会话应继续复用同一共享进程 {shared_pids:?}，实得 {reused_pid}"
+    );
 
-    wait_pids_reaped(host.process_registry(), &shared_pids).await;
     host.shutdown().await;
+    wait_pids_reaped(host.process_registry(), &shared_pids).await;
     assert!(
         managed_pids_in(host.process_registry()).is_empty(),
-        "宿主机关停后全部受管进程（含后续 delete_native_session 懒拉起的新代进程）必须零残留"
+        "宿主机关停后全部受管进程必须零残留"
     );
 }
 
@@ -1054,12 +1077,18 @@ async fn verify_acp036_noise_rejection() {
             "unbound_noise_only".to_owned(),
         )])),
         Duration::from_secs(4),
-        Duration::from_millis(800),
+        Duration::from_millis(600),
         None,
         Duration::from_millis(500),
     );
     let host_noise = HeadlessHost::start(cfg_noise).expect("start noise");
     let mut client_noise = InProcessProtocolClient::connect_local_owner(&host_noise).await;
+    let mut watch_client = InProcessProtocolClient::connect_local_owner(&host_noise).await;
+    let _ = watch_client
+        .subscribe_watch("watch-codex-noise", WatchTopic::SessionsSummary)
+        .await
+        .expect("subscribe SessionsSummary");
+
     let sid_noise = create_codex_session(&mut client_noise, &ws_noise).await;
     client_noise
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
@@ -1070,8 +1099,38 @@ async fn verify_acp036_noise_rejection() {
         }))
         .await
         .expect("prompt noise");
-    let (_, _, noise_term) = collect_until_turn_end(&mut client_noise, &sid_noise, WAIT).await;
-    assert!(noise_term.delta.item_key.ends_with(":error"));
+
+    // 持续外部噪声不重置看门狗：满 600ms 阈值后仅发出内存态软提示，绝不自动强杀回合。
+    let mut warning: Option<TurnIdleWarningPayload> = None;
+    let dl = Instant::now() + WAIT;
+    while Instant::now() < dl && warning.is_none() {
+        let Some(frame) = watch_client.next_frame(Duration::from_secs(2)).await else {
+            break;
+        };
+        if let ServerFrame::WatchUpdate {
+            state: WatchState::SessionsSummary(summary),
+            ..
+        } = frame
+            && let Some(item) = summary.into_iter().find(|s| s.session_id == sid_noise)
+        {
+            warning = item.idle_warning;
+        }
+    }
+    let payload = warning.expect("外部噪声下满静默阈值必须发出内存态 TurnIdleWarning");
+    assert!(payload.idle_secs >= 1);
+    let check_dl = Instant::now() + Duration::from_millis(250);
+    while Instant::now() < check_dl {
+        if let Some(ServerFrame::StreamDelta { frame: d, .. }) =
+            client_noise.next_frame(Duration::from_millis(50)).await
+            && d.stream_id == sid_noise
+        {
+            assert!(
+                !is_turn_terminal(&d.delta),
+                "静默软提示不得自动中止或强杀活跃回合：{:?}",
+                d.delta
+            );
+        }
+    }
     host_noise.shutdown().await;
 }
 
@@ -3197,10 +3256,10 @@ async fn acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_
         .expect("ARGS line");
     let args_vec: Vec<String> = serde_json::from_str(args_line).expect("parse args json");
     assert!(
-        args_vec
-            .windows(2)
-            .any(|w| w == ["-c", "thread_unload_delay_secs=5"]),
-        "默认参数必须附加 -c thread_unload_delay_secs=5：{args_vec:?}"
+        !args_vec
+            .iter()
+            .any(|arg| arg.contains("thread_unload_delay_secs")),
+        "默认参数绝不能私加 thread_unload_delay_secs：{args_vec:?}"
     );
 
     // 2) 在真实 HeadlessHost 上对 3 个独立工作区并发跑 multi_concurrent（子智能体 + 四态审批 + 多题提问），校验零串台与单 PID。
@@ -4227,8 +4286,8 @@ async fn acp_053_real_codex_shared_daemon_probe() {
         "中立空目录必须已创建并用于挂载真实 codex app-server"
     );
     assert!(
-        cmdline.contains("thread_unload_delay_secs=5"),
-        "真实 codex 命令行必须包含默认 -c thread_unload_delay_secs=5：{cmdline}"
+        !cmdline.contains("thread_unload_delay_secs"),
+        "真实 codex 命令行绝不能私加 thread_unload_delay_secs：{cmdline}"
     );
 
     // 2) 删除 Worktree 会话及目录，共享守护保持同 PID 存活且主仓库会话可续聊。
@@ -4763,4 +4822,278 @@ async fn verify_acp055_expiry_boundary_concurrent_race_and_disabled_modes() {
 
     adapter.shutdown().await;
     assert!(managed_pids_in(&reg).is_empty());
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn issue_426_codex_resume_observation_blind_approval_and_delayed_temp_cleanup_e2e() {
+    // 1) D2: thread/resume 反向观测原生配置仅更新观测态，后续常规 turn/start 零回环覆写。
+    let tmp = TempTestDir::new("codex-426-e2e");
+    let wire_resume = tmp.sub("resume-wire.jsonl");
+    let (mut cfg_resume, ws_resume) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([
+            ("AURIGA_MOCK_CODEX_MODE".to_owned(), "normal".to_owned()),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_resume.to_string_lossy().into_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_CAPTURE_TURN_CONFIG".to_owned(),
+                "1".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_RESUME_OBSERVED_MODEL".to_owned(),
+                "codex-native-resumed-model".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_RESUME_OBSERVED_SANDBOX".to_owned(),
+                "readOnly".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_RESUME_OBSERVED_APPROVAL_POLICY".to_owned(),
+                "on-request".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_RESUME_OBSERVED_REASONING_EFFORT".to_owned(),
+                "xhigh".to_owned(),
+            ),
+        ])),
+        Duration::from_secs(4),
+        Duration::from_secs(5),
+        None,
+        Duration::from_millis(500),
+    );
+    cfg_resume.idle_reclaim_override = Some(Duration::from_millis(120));
+    cfg_resume.shared_server_idle_reclaim_override = Some(Duration::from_millis(120));
+    let host_resume = HeadlessHost::start(cfg_resume).expect("start resume host");
+    let mut client_resume = InProcessProtocolClient::connect_local_owner(&host_resume).await;
+    let sid_resume = create_codex_session(&mut client_resume, &ws_resume).await;
+    send_text_prompt(&mut client_resume, &sid_resume, "first_turn").await;
+    let (d_resume_1, _, term1) =
+        collect_until_turn_end(&mut client_resume, &sid_resume, WAIT).await;
+    assert!(term1.delta.item_key.ends_with(":turn_end"));
+
+    // 等待空闲卸载后带上一次终态游标重新订阅，再发消息触发 thread/resume。
+    wait_for_active_sessions_zero(&mut client_resume, WAIT).await;
+    let last_stamp = d_resume_1.last().expect("turn 1 delta").stamp;
+    let catchup = client_resume
+        .subscribe_cursor(
+            &format!("{SUBSCRIPTION}-resumed-{sid_resume}"),
+            &sid_resume,
+            Some(StreamResumeCursor {
+                generation: last_stamp.generation(),
+                last_event_seq: last_stamp.event_seq().get(),
+            }),
+        )
+        .await;
+    assert!(catchup.is_none());
+
+    send_text_prompt(&mut client_resume, &sid_resume, "second_after_resume").await;
+    let (_, _, term2) = collect_until_turn_end(&mut client_resume, &sid_resume, WAIT).await;
+    assert!(term2.delta.item_key.ends_with(":turn_end"));
+
+    // 验证会话摘要已反向刷新为原生观测态，且第二轮 turn/start 零回环覆写。
+    let CommandResponse::SessionList(list_res) = client_resume
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: false,
+        }))
+        .await
+        .expect("list sessions")
+    else {
+        panic!("expected SessionList");
+    };
+    let row = list_res
+        .sessions
+        .iter()
+        .find(|s| s.session_id == sid_resume)
+        .expect("resume session row");
+    assert_eq!(row.model.as_deref(), Some("codex-native-resumed-model"));
+    assert_eq!(row.permission_mode.as_deref(), Some("read-only"));
+
+    let resume_wire_text = std::fs::read_to_string(&wire_resume).expect("read resume wire");
+    let turn_obs: Vec<Value> = resume_wire_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("OBSERVED_TURN_CONFIG="))
+        .filter_map(|json_str| serde_json::from_str::<Value>(json_str).ok())
+        .collect();
+    assert_eq!(turn_obs.len(), 2);
+    assert!(
+        turn_obs[1]["model"].is_null(),
+        "resume 后 turn/start model 必须零覆写"
+    );
+    assert!(
+        turn_obs[1]["approvalPolicy"].is_null(),
+        "resume 后 turn/start approvalPolicy 必须零覆写"
+    );
+    assert!(
+        turn_obs[1]["sandboxPolicy"].is_null(),
+        "resume 后 turn/start sandboxPolicy 必须零覆写"
+    );
+    host_resume.shutdown().await;
+
+    // 2) D10a: availableDecisions 含未知大整数规则对象盲透传原样回写 + 零敏感泄漏。
+    let tmp_blind = TempTestDir::new("codex-426-blind");
+    let wire_blind = tmp_blind.sub("blind-wire.jsonl");
+    let (cfg_blind, ws_blind) = build_isolated_host_config(
+        &tmp_blind,
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "available_decisions_passthrough".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_blind.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(4),
+        Duration::from_secs(5),
+        None,
+        Duration::from_millis(500),
+    );
+    let host_blind = HeadlessHost::start(cfg_blind).expect("start blind host");
+    let mut client_blind = InProcessProtocolClient::connect_local_owner(&host_blind).await;
+    let sid_blind = create_codex_session(&mut client_blind, &ws_blind).await;
+    send_text_prompt(&mut client_blind, &sid_blind, "trigger blind passthrough").await;
+
+    let mut blind_card = None;
+    let dl_blind = Instant::now() + WAIT;
+    while Instant::now() < dl_blind {
+        let Some(frame) = client_blind.next_frame(Duration::from_secs(2)).await else {
+            break;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == sid_blind
+            && let Some(card) = d.delta.approval_card
+            && card.tool_call_id == "cmd-blind-1"
+        {
+            blind_card = Some(card);
+            break;
+        }
+    }
+    let card = blind_card.expect("expected blind passthrough approval card");
+    assert_eq!(card.options.len(), 5);
+    assert_eq!(card.options[3].option_id, "d3");
+    assert!(card.options[3].kind.is_none());
+    for opt in &card.options {
+        let label = opt.label.as_deref().unwrap_or("");
+        assert!(!label.contains("prod.internal.corp") && !label.contains("api.internal.corp"));
+        assert!(
+            !opt.raw_json.contains("prod.internal.corp")
+                && !opt.raw_json.contains("api.internal.corp")
+        );
+    }
+
+    let decided_blind = client_blind
+        .approval_decide(
+            &sid_blind,
+            &card.approval_id,
+            PermissionDecisionInput::Selected {
+                option_id: "d3".to_owned(),
+            },
+        )
+        .await
+        .expect("decide blind d3");
+    assert!(decided_blind.applied);
+    let (_, _, blind_term) = collect_until_turn_end(&mut client_blind, &sid_blind, WAIT).await;
+    assert!(blind_term.delta.item_key.ends_with(":turn_end"));
+
+    let audits = host_blind
+        .control_store()
+        .list_approval_audits(&sid_blind)
+        .expect("list blind audits");
+    assert!(audits.iter().any(|a| {
+        a.approval_id == card.approval_id
+            && a.decision == ApprovalAuditDecision::Selected
+            && a.selected_option_id.as_deref() == Some("d3")
+    }));
+    host_blind.shutdown().await;
+    let blind_wire_text = std::fs::read_to_string(&wire_blind).expect("read blind wire");
+    assert!(
+        blind_wire_text.contains(r#""futureRule":{"seq":900719925474099312345,"nested":true}"#),
+        "线缆回写必须完整保留原生决策原文与超 2^53 大整数：{blind_wire_text}"
+    );
+
+    // 3) D11: localImage 落地于 <data_dir>/runtime/codex-attachments/，回合结束后延迟自动删除且不动 blobs 正本。
+    let tmp_d11 = TempTestDir::new("codex-426-d11");
+    let wire_d11 = tmp_d11.sub("d11-wire.jsonl");
+    let (cfg_d11, ws_d11) = build_isolated_host_config(
+        &tmp_d11,
+        mock_codex_registry(BTreeMap::from([
+            ("AURIGA_MOCK_CODEX_MODE".to_owned(), "normal".to_owned()),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_d11.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(4),
+        Duration::from_secs(5),
+        None,
+        Duration::from_millis(500),
+    );
+    let data_dir_d11 = cfg_d11.paths.data_dir.clone();
+    let blobs_dir_d11 = cfg_d11.paths.blobs_dir.clone();
+    let host_d11 = HeadlessHost::start(cfg_d11).expect("start d11 host");
+    host_d11
+        .harness_adapter()
+        .set_local_image_cleanup_delay(Duration::from_millis(80));
+    let grant_d11 = admit_owner_grant(&host_d11);
+    let mut client_d11 = InProcessProtocolClient::connect_local_owner(&host_d11).await;
+    let sid_d11 = create_codex_session(&mut client_d11, &ws_d11).await;
+
+    let mut big_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+    big_png.resize(2 * 1024 * 1024 + 64, 0x45);
+    let big_id = "00d1100000000001".to_owned();
+    host_d11
+        .stage_ephemeral_blob_for_grant(
+            &grant_d11,
+            big_id.clone(),
+            "image/png".to_owned(),
+            big_png,
+            i64::MAX / 2,
+        )
+        .await
+        .expect("stage d11 big png");
+    let blob_orig = blob_file_path(&blobs_dir_d11, &big_id).expect("orig blob path");
+    assert!(blob_orig.is_file());
+
+    client_d11
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_d11.clone(),
+            text: "check delayed localImage cleanup".to_owned(),
+            attachment_blob_ids: vec![big_id],
+            effort: None,
+        }))
+        .await
+        .expect("prompt d11");
+    let (_, _, d11_term) = collect_until_turn_end(&mut client_d11, &sid_d11, WAIT).await;
+    assert!(d11_term.delta.item_key.ends_with(":turn_end"));
+
+    let d11_wire_text = std::fs::read_to_string(&wire_d11).expect("read d11 wire");
+    let turn_line = d11_wire_text
+        .lines()
+        .find(|l| l.contains("\"method\":\"turn/start\""))
+        .expect("d11 turn/start");
+    let turn_val: Value = serde_json::from_str(turn_line).expect("parse turn/start");
+    let staged_path = PathBuf::from(
+        turn_val["params"]["input"][1]["path"]
+            .as_str()
+            .expect("staged localImage path"),
+    );
+    assert!(
+        staged_path.starts_with(data_dir_d11.join("runtime").join("codex-attachments")),
+        "localImage 必须位于 <data_dir>/runtime/codex-attachments/：{staged_path:?}"
+    );
+
+    let clean_dl = Instant::now() + Duration::from_secs(3);
+    while staged_path.exists() && Instant::now() < clean_dl {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !staged_path.exists(),
+        "回合结束后按缩时延迟必须自动清理 localImage 临时副本：{staged_path:?}"
+    );
+    assert!(blob_orig.is_file(), "回合临时图清理绝不能删除 blobs 正本");
+    host_d11.shutdown().await;
 }

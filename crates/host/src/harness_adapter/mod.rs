@@ -417,6 +417,13 @@ impl HostHarnessAdapter {
             .and_then(|plugin| plugin.backend().shared_daemon_idle_sleep_timeout())
     }
 
+    /// 配置原生驱动按回合清理 `localImage` 临时副本的延迟时间（默认 30 秒，供端到端测试缩时）。
+    pub fn set_local_image_cleanup_delay(&self, delay: Duration) {
+        for backend in self.snapshot_plugin_backends() {
+            backend.set_local_image_cleanup_delay(delay);
+        }
+    }
+
     /// 注入宿主本地 `Blob` 持久化目录（用于已转正附件块的只读加载与分级透传）。
     #[must_use]
     pub fn with_blobs_dir(mut self, blobs_dir: PathBuf) -> Self {

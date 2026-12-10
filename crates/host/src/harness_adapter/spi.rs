@@ -180,6 +180,9 @@ pub trait HarnessDriverBackend: Send + Sync {
         None
     }
 
+    /// 配置按回合清理 `localImage` 临时副本的延迟时间（默认 30 秒，仅测试或调优使用）。
+    fn set_local_image_cleanup_delay(&self, _delay: Duration) {}
+
     /// 拉起并新建下行会话。
     fn start_session(
         &self,
