@@ -48,6 +48,7 @@ export interface SubagentWorkbenchModalProps {
   readonly subagentTimelines: Readonly<Record<string, SubagentTimelineState>>;
   readonly pendingGates?: SessionTreePendingGates | null | undefined;
   readonly canInteract: boolean;
+  readonly isLocalOwner?: boolean | undefined;
   readonly displayMode?: ChatDisplayMode | undefined;
   readonly loadBlobRange?: BlobRangeLoader | undefined;
   readonly onSelectSubagent: (subagentSessionId: string) => void;
@@ -60,6 +61,7 @@ export interface SubagentWorkbenchModalProps {
   readonly onRespondElicitation?:
     | ((elicitationId: string, decision: ElicitationDecisionInput) => Promise<void>)
     | undefined;
+  readonly onOpenElicitationUrl?: ((elicitationId: string) => Promise<void>) | undefined;
   readonly onExpandSubagent?: ((subagentSessionId: string) => Promise<void>) | undefined;
   readonly onLoadMoreSubagent?: ((subagentSessionId: string) => Promise<void>) | undefined;
   readonly onInspectRaw?: ((item: ProjectedTimelineItem) => void) | undefined;
@@ -548,6 +550,7 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
                         items={activeTimelineState()?.items ?? []}
                         subagentTimelines={props.subagentTimelines}
                         canInteract={props.canInteract}
+                        isLocalOwner={props.isLocalOwner}
                         displayMode={displayMode()}
                         isSubagent={true}
                         providerId={entry().driverId}
@@ -557,6 +560,7 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
                         loadBlobRange={props.loadBlobRange}
                         onDecideApproval={props.onDecideApproval}
                         onRespondElicitation={props.onRespondElicitation}
+                        onOpenElicitationUrl={props.onOpenElicitationUrl}
                         onExpandSubagent={props.onExpandSubagent}
                         onLoadMoreSubagent={props.onLoadMoreSubagent}
                         onInspectRaw={props.onInspectRaw}

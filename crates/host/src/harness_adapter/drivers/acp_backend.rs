@@ -14,25 +14,25 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use auriga_contract::{
-    ContractErrorCategory, DeltaMergeMode, DriverTrackWire, HarnessCapabilities,
-    HarnessPermissionModeWire, PlanChecklistItem, PlanChecklistItemStatus, PlanChecklistPayload,
-    SubagentStatus, TimelineItemKind,
+    ContractErrorCategory, DeltaMergeMode, DriverTrackWire, ElicitationUrlAuthWire,
+    HarnessCapabilities, HarnessPermissionModeWire, PlanChecklistItem, PlanChecklistItemStatus,
+    PlanChecklistPayload, SubagentStatus, TimelineItemKind,
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
     ExternalSessionEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessElicitationDecision,
-    HarnessElicitationRequest, HarnessLaunchSpec, HarnessPermissionDecision,
-    HarnessPermissionOption, HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent,
-    OpenedHarnessSession,
+    HarnessElicitationRequest, HarnessElicitationUrlAuth, HarnessLaunchSpec,
+    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest,
+    HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
 };
 use auriga_harness_driver::{
     AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpElicitationCallback,
-    AcpElicitationRequest, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
-    AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, AcpUpdateEvent,
-    DriverElicitationDecision, MAX_ACP_LINE_BYTES, PermissionCallback, PermissionDecisionOutcome,
-    SessionCancelParams, SessionDeleteParams, SessionListParams, SessionLoadParams,
-    SessionNewParams, SessionPromptParams, SessionResumeParams, SessionSetModeParams,
-    SessionSetModelParams, connect_acp,
+    AcpElicitationPayload, AcpElicitationRequest, AcpLaunchConfig, AcpPermissionDecision,
+    AcpPermissionRequest, AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration,
+    AcpUpdateEvent, DriverElicitationDecision, MAX_ACP_LINE_BYTES, PermissionCallback,
+    PermissionDecisionOutcome, SessionCancelParams, SessionDeleteParams, SessionListParams,
+    SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams,
+    SessionSetModeParams, SessionSetModelParams, connect_acp,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
@@ -403,9 +403,11 @@ impl AcpBackend {
         });
         cfg.elicitation_router = Some(build_acp_elicitation_router(
             Arc::clone(&native_root),
-            events_tx,
+            events_tx.clone(),
             publication_timeout,
         ));
+        cfg.announce_elicitation_url = true;
+        attach_acp_diagnostic_observers(&mut cfg, &native_root, &events_tx);
         cfg.permission_router = Some(Arc::new(move |req| {
             let session_id = &req.session_id;
             if session_id.trim().is_empty() {
@@ -2877,6 +2879,83 @@ fn build_acp_elicitation_router(
     })
 }
 
+fn attach_acp_diagnostic_observers(
+    cfg: &mut AcpLaunchConfig,
+    native_root: &Arc<OnceLock<NativeSessionRoute>>,
+    events_tx: &mpsc::Sender<HarnessStreamEvent>,
+) {
+    let unk_root = Arc::clone(native_root);
+    let unk_events = events_tx.downgrade();
+    cfg.unknown_reverse_request_observer = Some(Arc::new(move |notice| {
+        let Some(tx) = unk_events.upgrade() else {
+            return;
+        };
+        match resolve_acp_notice_target(&unk_root, notice.native_session_id.as_deref()) {
+            NoticeRouteTarget::Root => {
+                let _ = tx.try_send(HarnessStreamEvent::UnsupportedReverseRequest {
+                    subagent_session_id: None,
+                    method: notice.method,
+                });
+            }
+            NoticeRouteTarget::Subagent(sub) => {
+                let _ = tx.try_send(HarnessStreamEvent::UnsupportedReverseRequest {
+                    subagent_session_id: Some(sub),
+                    method: notice.method,
+                });
+            }
+            NoticeRouteTarget::Ignore => {}
+        }
+    }));
+    let blocked_root = Arc::clone(native_root);
+    let blocked_events = events_tx.downgrade();
+    cfg.blocked_url_auth_observer = Some(Arc::new(move |notice| {
+        let Some(tx) = blocked_events.upgrade() else {
+            return;
+        };
+        match resolve_acp_notice_target(&blocked_root, notice.native_session_id.as_deref()) {
+            NoticeRouteTarget::Root => {
+                let _ = tx.try_send(HarnessStreamEvent::BlockedExternalUrlAuth {
+                    subagent_session_id: None,
+                    summary: notice.reason.safe_summary().to_owned(),
+                });
+            }
+            NoticeRouteTarget::Subagent(sub) => {
+                let _ = tx.try_send(HarnessStreamEvent::BlockedExternalUrlAuth {
+                    subagent_session_id: Some(sub),
+                    summary: notice.reason.safe_summary().to_owned(),
+                });
+            }
+            NoticeRouteTarget::Ignore => {}
+        }
+    }));
+}
+
+enum NoticeRouteTarget {
+    Root,
+    Subagent(String),
+    Ignore,
+}
+
+fn resolve_acp_notice_target(
+    native_root: &Arc<OnceLock<NativeSessionRoute>>,
+    native_session_id: Option<&str>,
+) -> NoticeRouteTarget {
+    let trimmed = native_session_id.map(str::trim).filter(|s| !s.is_empty());
+    let Some(sid) = trimmed else {
+        return NoticeRouteTarget::Root;
+    };
+    let Some(root) = native_root.get() else {
+        return NoticeRouteTarget::Ignore;
+    };
+    if root.id == sid {
+        NoticeRouteTarget::Root
+    } else if root.owns_subagent(sid) {
+        NoticeRouteTarget::Subagent(sid.to_owned())
+    } else {
+        NoticeRouteTarget::Ignore
+    }
+}
+
 async fn forward_elicitation_request(
     req: AcpElicitationRequest,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
@@ -2884,7 +2963,39 @@ async fn forward_elicitation_request(
 ) -> DriverElicitationDecision {
     let seq = NEXT_ELICITATION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
     let elicitation_id = format!("elicit_{seq}");
-    let wire_questions = driver_questions_to_wire(&req.questions);
+    let (wire_questions, allow_custom_input, url_auth) = match req.payload {
+        AcpElicitationPayload::Form {
+            questions,
+            allow_custom_input,
+        } => (
+            driver_questions_to_wire(&questions),
+            allow_custom_input,
+            None,
+        ),
+        AcpElicitationPayload::UrlAuth {
+            validated_url,
+            message,
+            ..
+        } => {
+            let wire = ElicitationUrlAuthWire {
+                scheme: validated_url.scheme().to_owned(),
+                display_origin: validated_url.display_origin().to_owned(),
+                display_host: validated_url.display_host().to_owned(),
+                display_path: validated_url.display_path().to_owned(),
+                has_query_params: validated_url.has_query_params(),
+                message,
+                browser_opened: false,
+            };
+            (
+                Vec::new(),
+                false,
+                Some(HarnessElicitationUrlAuth {
+                    wire,
+                    raw_url: validated_url.as_str().to_owned(),
+                }),
+            )
+        }
+    };
 
     let (responder, resp_rx) = oneshot::channel::<HarnessElicitationDecision>();
     let (committed_tx, committed_rx) = oneshot::channel();
@@ -2892,7 +3003,8 @@ async fn forward_elicitation_request(
         elicitation_id: elicitation_id.clone(),
         subagent_session_id,
         questions: wire_questions,
-        allow_custom_input: req.allow_custom_input,
+        allow_custom_input,
+        url_auth,
         responder,
         response_committed: committed_rx,
     });

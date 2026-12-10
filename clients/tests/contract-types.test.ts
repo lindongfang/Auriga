@@ -912,6 +912,7 @@ export async function verifyStrongCommandAndWatchTypes(
   };
   const elicitCard: ElicitationCardPayload = {
     elicitationId: "el-1",
+    mode: "form",
     status: "submitted",
     questions: [elicitQuestion],
     allowCustomInput: true,

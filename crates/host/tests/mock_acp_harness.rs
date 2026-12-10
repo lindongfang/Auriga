@@ -2630,7 +2630,7 @@ fn handle_mock_prompt(
         return;
     }
 
-    if text.starts_with("[ELICIT_") {
+    if text.starts_with("[ELICIT_") || text.starts_with("[UNKNOWN_REVERSE_REQUEST]") {
         handle_elicitation_prompt(sid, text, id, line_rx, stdout);
         return;
     }
@@ -3436,13 +3436,31 @@ fn handle_elicitation_prompt(
                 "params": {
                     "sessionId": sid,
                     "mode": "url",
-                    "message": "external oauth redirect",
-                    "url": "https://example.invalid/oauth"
+                    "message": "blocked dangerous scheme redirect",
+                    "url": "javascript:alert('AURIGA_E2E_BLOCKED_URL_SECRET')"
                 }
             }),
         );
         let url_resp = read_rpc_response_by_id(line_rx, url_id, Duration::from_secs(5))
-            .expect("url mode response");
+            .expect("url mode blocked response");
+
+        let http_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": http_id,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": sid,
+                    "mode": "url",
+                    "message": "blocked non-loopback http redirect",
+                    "url": "http://evil.example/oauth?code=AURIGA_E2E_BLOCKED_URL_SECRET"
+                }
+            }),
+        );
+        let http_resp = read_rpc_response_by_id(line_rx, http_id, Duration::from_secs(5))
+            .expect("http url mode blocked response");
 
         let empty_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
         write_json(
@@ -3512,13 +3530,108 @@ fn handle_elicitation_prompt(
             stdout,
             sid,
             &format!(
-                "invalid-modes:{}:{}:{}:{}",
+                "invalid-modes:{}:{}:{}:{}:{}",
                 url_resp["result"]["action"].as_str().unwrap_or("missing"),
+                http_resp["result"]["action"].as_str().unwrap_or("missing"),
                 empty_resp["error"]["code"].as_i64().unwrap_or(0),
                 blank_resp["error"]["code"].as_i64().unwrap_or(0),
                 rogue_resp["result"]["action"].as_str().unwrap_or("missing"),
             ),
         );
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": prompt_rpc_id,
+                "result": { "stopReason": "end_turn" }
+            }),
+        );
+        return;
+    }
+
+    if text.starts_with("[UNKNOWN_REVERSE_REQUEST]") {
+        let unk_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": unk_id,
+                "method": "experimental/futureInteraction",
+                "params": {
+                    "sessionId": sid,
+                    "secret": "AURIGA_E2E_UNKNOWN_REQ_SECRET"
+                }
+            }),
+        );
+        let unk_resp = read_rpc_response_by_id(line_rx, unk_id, Duration::from_secs(5))
+            .expect("unknown reverse request response");
+        let code = unk_resp["error"]["code"].as_i64().unwrap_or(0);
+        emit_chunk(stdout, sid, &format!("acp-unknown-reverse:{code}"));
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": prompt_rpc_id,
+                "result": { "stopReason": "end_turn" }
+            }),
+        );
+        return;
+    }
+
+    if text.starts_with("[ELICIT_URL_HAPPY]") {
+        let elicit_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": elicit_id,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": sid,
+                    "mode": "url",
+                    "elicitationId": "upstream-oauth-1",
+                    "message": "请前往授权站点完成 OAuth 认证",
+                    "url": "https://oauth.example.com/authorize?code=AURIGA_E2E_URL_SECRET_CODE&state=AURIGA_E2E_URL_SECRET_STATE"
+                }
+            }),
+        );
+        let resp = read_rpc_response_by_id(line_rx, elicit_id, Duration::from_secs(15))
+            .expect("url elicitation accept response");
+        let action = resp["result"]["action"].as_str().unwrap_or("missing");
+        record_elicitation_mock_event(&format!("url_happy_resp={}", resp["result"]));
+        emit_chunk(stdout, sid, &format!("acp-url-auth:{action}"));
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": prompt_rpc_id,
+                "result": { "stopReason": "end_turn" }
+            }),
+        );
+        return;
+    }
+
+    if text.starts_with("[ELICIT_URL_CANCEL]") {
+        let elicit_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": elicit_id,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": sid,
+                    "mode": "url",
+                    "message": "本地回环回调认证",
+                    "url": "http://127.0.0.1:4312/callback?code=AURIGA_E2E_URL_LOOPBACK_SECRET"
+                }
+            }),
+        );
+        let resp = read_rpc_response_by_id(line_rx, elicit_id, Duration::from_secs(15))
+            .expect("url elicitation cancel response");
+        let action = resp["result"]["action"].as_str().unwrap_or("missing");
+        record_elicitation_mock_event(&format!("url_cancel_resp={}", resp["result"]));
+        emit_chunk(stdout, sid, &format!("acp-url-auth-cancel:{action}"));
         write_json(
             stdout,
             &serde_json::json!({

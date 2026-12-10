@@ -860,6 +860,7 @@ describe("WKBN-021: 全字段结构化投影、显式 null 保护与主子会话
 
   const sampleElicitationCard: ElicitationCardPayload = {
     elicitationId: "elicit-1",
+    mode: "form",
     status: "pending",
     allowCustomInput: true,
     subagentSessionId: null,
@@ -1452,5 +1453,122 @@ describe("WKBN-021: 全字段结构化投影、显式 null 保护与主子会话
     expect(cyclicGates.pendingApprovalCountBySubagent["sub-self"]).toBe(1);
     expect(cyclicGates.pendingApprovalCountBySubagent["sub-a"]).toBe(1);
     expect(cyclicGates.pendingApprovalCountBySubagent["sub-b"]).toBe(1);
+  });
+
+  it("Issue #420 (D10b): diagnosticNotice 历史与流式归并完整透传且 url 模式待决门禁可采集退场", () => {
+    let state = createEmptySessionTimeline("node-a", "sess-d10b", GEN1);
+    state = applyHistoryPage(state, {
+      sessionId: "sess-d10b",
+      generation: GEN1,
+      subagentSessionId: null,
+      persistedWatermarkSeq: 2,
+      hasWriteGap: false,
+      nextCursorTurn: null,
+      items: [
+        {
+          stamp: { generation: GEN1, eventSeq: 2, anchorSeq: 1 },
+          turnIndex: 0,
+          itemKey: "t0:diag:1",
+          kind: "diagnostic_notice",
+          mergeMode: "replace",
+          isComplete: true,
+          text: "",
+          diagnosticNotice: {
+            noticeId: "diag-1",
+            kind: "unsupported_reverse_request",
+            method: "experimental/futurePrompt",
+            summary: "已回送 -32601",
+            subagentSessionId: null,
+          },
+        },
+      ],
+    });
+    expect(state.mainItems[0]?.diagnosticNotice?.method).toBe("experimental/futurePrompt");
+
+    // 显式 diagnosticNotice: null 的增量不清零既有诊断信息
+    state = applyStreamDelta(state, {
+      streamId: "sess-d10b",
+      stamp: { generation: GEN1, eventSeq: 3, anchorSeq: 1 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "t0:diag:1",
+        kind: "diagnostic_notice",
+        turnIndex: 0,
+        isComplete: true,
+        textDelta: null,
+        diagnosticNotice: null,
+      },
+    });
+    expect(state.mainItems[0]?.diagnosticNotice?.noticeId).toBe("diag-1");
+
+    // url 模式待决卡片被 collectSessionTreePendingGates 统计，提交后退场
+    state = applyStreamDelta(state, {
+      streamId: "sess-d10b",
+      stamp: { generation: GEN1, eventSeq: 4, anchorSeq: 2 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "elicitation:el-url-1",
+        kind: "elicitation_card",
+        turnIndex: 0,
+        isComplete: false,
+        textDelta: null,
+        elicitationCard: {
+          elicitationId: "el-url-1",
+          mode: "url",
+          status: "pending",
+          questions: [],
+          allowCustomInput: false,
+          subagentSessionId: null,
+          submittedAnswer: null,
+          urlAuth: {
+            scheme: "https",
+            displayOrigin: "https://oauth.example.com",
+            displayHost: "oauth.example.com",
+            displayPath: "/authorize",
+            hasQueryParams: true,
+            message: "请完成授权",
+            browserOpened: false,
+          },
+        },
+      },
+    });
+    const pendingGates = collectSessionTreePendingGates(state);
+    expect(pendingGates.pendingElicitations).toHaveLength(1);
+    expect(pendingGates.pendingElicitations[0]?.elicitationCard.mode).toBe("url");
+
+    state = applyStreamDelta(state, {
+      streamId: "sess-d10b",
+      stamp: { generation: GEN1, eventSeq: 5, anchorSeq: 2 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "elicitation:el-url-1",
+        kind: "elicitation_card",
+        turnIndex: 0,
+        isComplete: true,
+        textDelta: null,
+        elicitationCard: {
+          elicitationId: "el-url-1",
+          mode: "url",
+          status: "submitted",
+          questions: [],
+          allowCustomInput: false,
+          subagentSessionId: null,
+          submittedAnswer: null,
+          urlAuth: {
+            scheme: "https",
+            displayOrigin: "https://oauth.example.com",
+            displayHost: "oauth.example.com",
+            displayPath: "/authorize",
+            hasQueryParams: true,
+            message: "请完成授权",
+            browserOpened: true,
+          },
+        },
+      },
+    });
+    expect(collectSessionTreePendingGates(state).pendingElicitations).toHaveLength(0);
   });
 });

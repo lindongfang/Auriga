@@ -254,6 +254,7 @@ fn seed_transcript_media_and_tz(
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
         })
@@ -278,6 +279,7 @@ fn seed_transcript_media_and_tz(
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
         })
@@ -570,6 +572,7 @@ fn seed_host_freelist_pages(store: &TranscriptStore, gen_val: TimelineGeneration
                     prompt_status: None,
                     plan_checklist: None,
                     elicitation_card: None,
+                    diagnostic_notice: None,
                     created_at_ms: None,
                 },
             })
@@ -601,6 +604,7 @@ fn seed_host_freelist_pages(store: &TranscriptStore, gen_val: TimelineGeneration
                     prompt_status: None,
                     plan_checklist: None,
                     elicitation_card: None,
+                    diagnostic_notice: None,
                     created_at_ms: None,
                 },
             })

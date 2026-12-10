@@ -57,6 +57,7 @@ describe("WP3 对话画布纯模型：提醒条聚合、折叠态预拉取与冷
           kind: "elicitation_card",
           elicitationCard: {
             elicitationId: "el-1",
+            mode: "form",
             status: "pending",
             allowCustomInput: true,
             subagentSessionId: null,
@@ -181,6 +182,7 @@ describe("WP3 对话画布纯模型：提醒条聚合、折叠态预拉取与冷
           kind: "elicitation_card",
           elicitationCard: {
             elicitationId: "el-only",
+            mode: "form",
             status: "pending",
             allowCustomInput: false,
             subagentSessionId: null,
@@ -496,6 +498,7 @@ describe("WP3 对话画布纯模型：提醒条聚合、折叠态预拉取与冷
           kind: "elicitation_card",
           elicitationCard: {
             elicitationId: "el-1",
+            mode: "form",
             status: "pending",
             allowCustomInput: false,
             subagentSessionId: null,
@@ -617,6 +620,7 @@ describe("WP3 对话画布纯模型：提醒条聚合、折叠态预拉取与冷
           kind: "elicitation_card",
           elicitationCard: {
             elicitationId: "el-1",
+            mode: "form",
             status: "pending",
             allowCustomInput: false,
             subagentSessionId: null,

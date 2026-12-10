@@ -19,9 +19,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::elicitation::{
-    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationRequest,
-    DriverElicitationDecision, PendingReverseKind, build_acp_elicitation_response_value,
-    parse_acp_elicitation_params,
+    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationPayload, AcpElicitationRequest,
+    BlockedUrlAuthNotice, BlockedUrlAuthObserver, DriverElicitationDecision, PendingReverseKind,
+    UnknownReverseRequestNotice, UnknownReverseRequestObserver,
+    build_acp_elicitation_response_value, parse_acp_elicitation_params,
+    sanitize_reverse_method_name,
 };
 use crate::engines::acp::protocol::{
     AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams, AcpPermissionRequest,
@@ -99,6 +101,12 @@ pub struct AcpLaunchConfig {
     pub elicitation_handler: Option<AcpElicitationCallback>,
     /// 在读取线程上选择结构化提问回调，返回 `None` 时立即回复取消且不计入看门狗挂起。
     pub elicitation_router: Option<AcpElicitationRouter>,
+    /// 是否在 `initialize` 协商中同时声明支持 `elicitation.url` 外部受控网页授权确认。
+    pub announce_elicitation_url: bool,
+    /// 收到未知反向 `ServerRequest`（已回写 `-32601`）的只读诊断观察器。
+    pub unknown_reverse_request_observer: Option<UnknownReverseRequestObserver>,
+    /// 拦截到非法/危险 `mode: "url"` 授权链接（已回写取消）的脱敏诊断观察器。
+    pub blocked_url_auth_observer: Option<BlockedUrlAuthObserver>,
 }
 
 impl AcpLaunchConfig {
@@ -120,6 +128,9 @@ impl AcpLaunchConfig {
             permission_router: None,
             elicitation_handler: None,
             elicitation_router: None,
+            announce_elicitation_url: false,
+            unknown_reverse_request_observer: None,
+            blocked_url_auth_observer: None,
         }
     }
 }
@@ -220,6 +231,7 @@ pub async fn connect_acp(
 
     let announce_elicitation_form =
         config.elicitation_handler.is_some() || config.elicitation_router.is_some();
+    let announce_elicitation_url = announce_elicitation_form && config.announce_elicitation_url;
     let pending_reverse_kinds = Arc::new(Mutex::new(HashMap::new()));
     let stderr_thread = stderr_file
         .map(|f| spawn_stderr_reader_thread(f, Arc::clone(&router)))
@@ -239,6 +251,9 @@ pub async fn connect_acp(
             permission_router: config.permission_router,
             elicitation_handler: config.elicitation_handler,
             elicitation_router: config.elicitation_router,
+            announce_elicitation_url,
+            unknown_reverse_request_observer: config.unknown_reverse_request_observer,
+            blocked_url_auth_observer: config.blocked_url_auth_observer,
         },
     )?;
 
@@ -262,7 +277,10 @@ pub async fn connect_acp(
         })),
     };
 
-    match io.negotiate_initialize(announce_elicitation_form).await {
+    match io
+        .negotiate_initialize(announce_elicitation_form, announce_elicitation_url)
+        .await
+    {
         Ok((generation, initialize_result)) => {
             let _ = negotiated_generation.set(generation);
             let session_capabilities =
@@ -625,8 +643,11 @@ impl ConnectionIo {
     async fn negotiate_initialize(
         &self,
         announce_elicitation_form: bool,
+        announce_elicitation_url: bool,
     ) -> Result<(AcpProtocolGeneration, InitializeResult), DriverError> {
-        let client_capabilities = if announce_elicitation_form {
+        let client_capabilities = if announce_elicitation_form && announce_elicitation_url {
+            RawValue::from_string(r#"{"elicitation":{"form":{},"url":{}}}"#.to_owned()).ok()
+        } else if announce_elicitation_form {
             RawValue::from_string(r#"{"elicitation":{"form":{}}}"#.to_owned()).ok()
         } else {
             None
@@ -882,6 +903,9 @@ struct StdoutDispatchContext {
     permission_router: Option<PermissionRouter>,
     elicitation_handler: Option<AcpElicitationCallback>,
     elicitation_router: Option<AcpElicitationRouter>,
+    announce_elicitation_url: bool,
+    unknown_reverse_request_observer: Option<UnknownReverseRequestObserver>,
+    blocked_url_auth_observer: Option<BlockedUrlAuthObserver>,
 }
 
 fn spawn_stdout_reader_thread(
@@ -994,11 +1018,35 @@ fn handle_incoming_line(ctx: &mut StdoutDispatchContext, line: &[u8]) -> Result<
                 handle_elicitation_request(ctx, id, params);
             } else {
                 send_method_not_found(ctx.router.stdin_queue(), &id);
+                if let Some(observer) = &ctx.unknown_reverse_request_observer {
+                    let native_session_id = extract_acp_session_id(params.as_deref());
+                    observer(UnknownReverseRequestNotice {
+                        method: sanitize_reverse_method_name(&method),
+                        native_session_id,
+                    });
+                }
             }
         }
         IncomingRpcMessage::UncorrelatedError => {}
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AcpSessionIdProbe<'a> {
+    #[serde(borrow, default)]
+    session_id: Option<&'a str>,
+}
+
+fn extract_acp_session_id(params: Option<&RawValue>) -> Option<String> {
+    let raw = params?;
+    let parsed: AcpSessionIdProbe<'_> = serde_json::from_str(raw.get()).ok()?;
+    parsed
+        .session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 #[derive(Deserialize)]
@@ -1090,6 +1138,73 @@ fn handle_permission_request(
     });
 }
 
+fn resolve_elicitation_payload(
+    ctx: &StdoutDispatchContext,
+    id: &JsonRpcId,
+    parsed_params: &AcpElicitationParams,
+    outcome: AcpElicitationParseOutcome,
+) -> Option<(
+    AcpElicitationPayload,
+    Vec<crate::elicitation::DriverElicitationQuestion>,
+)> {
+    match outcome {
+        AcpElicitationParseOutcome::Normalized {
+            questions,
+            allow_custom_input,
+        } => Some((
+            AcpElicitationPayload::Form {
+                questions: questions.clone(),
+                allow_custom_input,
+            },
+            questions,
+        )),
+        AcpElicitationParseOutcome::UrlAuth {
+            validated_url,
+            message,
+            upstream_elicitation_id,
+        } => {
+            if !ctx.announce_elicitation_url {
+                let cancel_val = build_acp_elicitation_response_value(
+                    &[],
+                    &DriverElicitationDecision::Cancelled,
+                );
+                let _ = send_elicitation_response(ctx.router.stdin_queue(), id, &cancel_val);
+                return None;
+            }
+            Some((
+                AcpElicitationPayload::UrlAuth {
+                    validated_url,
+                    message,
+                    upstream_elicitation_id,
+                },
+                Vec::new(),
+            ))
+        }
+        AcpElicitationParseOutcome::BlockedUrlAuth { reason } => {
+            let cancel_val =
+                build_acp_elicitation_response_value(&[], &DriverElicitationDecision::Cancelled);
+            let _ = send_elicitation_response(ctx.router.stdin_queue(), id, &cancel_val);
+            if let Some(observer) = &ctx.blocked_url_auth_observer {
+                let native_session_id = {
+                    let trimmed = parsed_params.session_id.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                };
+                observer(BlockedUrlAuthNotice {
+                    reason,
+                    native_session_id,
+                });
+            }
+            None
+        }
+        AcpElicitationParseOutcome::UnsupportedMode => {
+            let cancel_val =
+                build_acp_elicitation_response_value(&[], &DriverElicitationDecision::Cancelled);
+            let _ = send_elicitation_response(ctx.router.stdin_queue(), id, &cancel_val);
+            None
+        }
+    }
+}
+
 fn handle_elicitation_request(
     ctx: &StdoutDispatchContext,
     id: JsonRpcId,
@@ -1107,14 +1222,9 @@ fn handle_elicitation_request(
         send_invalid_params(ctx.router.stdin_queue(), &id);
         return;
     };
-    let AcpElicitationParseOutcome::Normalized {
-        questions,
-        allow_custom_input,
-    } = outcome
+    let Some((payload, form_questions_for_response)) =
+        resolve_elicitation_payload(ctx, &id, &parsed_params, outcome)
     else {
-        let cancel_val =
-            build_acp_elicitation_response_value(&[], &DriverElicitationDecision::Cancelled);
-        let _ = send_elicitation_response(ctx.router.stdin_queue(), &id, &cancel_val);
         return;
     };
 
@@ -1140,8 +1250,7 @@ fn handle_elicitation_request(
     let req = AcpElicitationRequest {
         request_id: id.clone(),
         params: parsed_params,
-        questions: questions.clone(),
-        allow_custom_input,
+        payload,
         cancellation: cancellation.child_token(),
         response_committed,
     };
@@ -1167,7 +1276,10 @@ fn handle_elicitation_request(
             pending_permissions.complete_if_active(&corr_id, seq, &cancellation, || {
                 !cancel.is_cancelled()
                     && decision.is_some_and(|decision| {
-                        let resp_val = build_acp_elicitation_response_value(&questions, &decision);
+                        let resp_val = build_acp_elicitation_response_value(
+                            &form_questions_for_response,
+                            &decision,
+                        );
                         send_elicitation_response(&stdin_queue, &id, &resp_val).is_ok()
                     })
             });

@@ -5,20 +5,23 @@ mod support;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
     AccessScope, ApprovalCardStatus, ClientKind, CommandPayload, CommandResponse,
-    ContractErrorCategory, DeviceAssertion, ElicitationCardPayload, ElicitationCardStatus,
-    ElicitationDecisionInput, ElicitationQuestionAnswerWire, ElicitationRespondParams,
-    ElicitationRespondedResult, HelloFrame, PermissionDecisionInput, ServerFrame,
-    SessionCancelParams, SessionCreateParams, SessionDeleteHardParams, SessionHistoryPageParams,
-    SessionPromptParams, SubagentStatus, TimelineItemKind, TurnPageDirectionWire,
+    ContractErrorCategory, DeviceAssertion, DiagnosticNoticeKind, DiagnosticNoticePayload,
+    ElicitationCardPayload, ElicitationCardStatus, ElicitationDecisionInput, ElicitationMode,
+    ElicitationOpenUrlParams, ElicitationQuestionAnswerWire, ElicitationRespondParams,
+    ElicitationRespondedResult, EmptyCommandParams, HelloFrame, PermissionDecisionInput,
+    ServerFrame, SessionCancelParams, SessionCreateParams, SessionDeleteHardParams,
+    SessionHistoryPageParams, SessionPromptParams, SubagentStatus, TimelineItemKind,
+    TurnPageDirectionWire,
 };
 use auriga_control_plane::domain::trust::{
     LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
 };
+use auriga_control_plane::ports::browser::ExternalBrowserPort;
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_host::login_env::LoginEnvProvider;
@@ -431,15 +434,15 @@ async fn verify_acp044_happy_part(
     assert!(card.allow_custom_input);
 
     let init_raw = fs::read_to_string(cap_init_file).expect("read initialize capture");
-    let init_params: Value = serde_json::from_str(init_raw.trim()).expect("parse initialize");
+    let last_init = init_raw.lines().last().unwrap_or(init_raw.trim());
+    let init_params: Value = serde_json::from_str(last_init).expect("parse initialize");
     assert_eq!(
         init_params["capabilities"]["elicitation"]["form"],
         serde_json::json!({})
     );
-    assert!(
-        init_params["capabilities"]["elicitation"]
-            .get("url")
-            .is_none()
+    assert_eq!(
+        init_params["capabilities"]["elicitation"]["url"],
+        serde_json::json!({})
     );
 
     tokio::time::sleep(Duration::from_millis(2600)).await;
@@ -619,15 +622,46 @@ async fn acp_045_capabilities_normalization_subagent_and_invalid() {
     let (invalid_cards, invalid_texts) = wait_for_turn_end_collecting(&mut client, &sid).await;
     assert!(
         invalid_cards.is_empty(),
-        "url/empty/blank sessionId requests must not surface cards"
+        "blocked url/empty/blank sessionId requests must not surface cards"
     );
     assert!(
         invalid_texts
             .concat()
-            .contains("invalid-modes:cancel:-32602:-32602:cancel"),
+            .contains("invalid-modes:cancel:cancel:-32602:-32602:cancel"),
         "unexpected invalid modes text: {}",
         invalid_texts.concat()
     );
+    let CommandResponse::SessionHistoryPage(blocked_hist) = client
+        .send_command(CommandPayload::SessionHistoryPage(
+            SessionHistoryPageParams {
+                session_id: sid.clone(),
+                generation: None,
+                subagent_session_id: None,
+                direction: Some(TurnPageDirectionWire::BackwardFromLatest),
+                cursor_turn: None,
+                turns_per_page: Some(20),
+            },
+        ))
+        .await
+        .expect("query blocked notice history")
+    else {
+        panic!("expected SessionHistoryPage");
+    };
+    let blocked_notices: Vec<_> = blocked_hist
+        .items
+        .into_iter()
+        .filter_map(|it| it.diagnostic_notice)
+        .filter(|n| n.kind == DiagnosticNoticeKind::BlockedExternalUrlAuth)
+        .collect();
+    assert!(
+        blocked_notices.len() >= 2,
+        "dangerous url elicitation must emit BlockedExternalUrlAuth notices: {blocked_notices:?}"
+    );
+    for notice in &blocked_notices {
+        assert!(!notice.summary.contains("AURIGA_E2E_BLOCKED_URL_SECRET"));
+        assert!(!notice.summary.contains("javascript:"));
+        assert!(!notice.summary.contains("evil.example"));
+    }
 
     verify_acp044_subagent_part(&mut client, &sid, &subagent_gate_file).await;
 
@@ -1305,4 +1339,355 @@ async fn verify_sess028_codex_shutdown_reap() {
 async fn sess_032_lifecycle_fail_close_reap_and_zero_secret_leak() {
     verify_sess028_acp_cancel_delete_and_shutdown_reap().await;
     verify_sess028_codex_shutdown_reap().await;
+}
+
+#[derive(Default)]
+struct RecordingE2eBrowserPort {
+    opened_urls: Mutex<Vec<String>>,
+}
+
+impl ExternalBrowserPort for RecordingE2eBrowserPort {
+    fn open_external_url(&self, raw_url: &str) -> Result<(), ContractErrorCategory> {
+        self.opened_urls
+            .lock()
+            .expect("lock opened urls")
+            .push(raw_url.to_owned());
+        Ok(())
+    }
+}
+
+fn assert_data_dbs_zero_secret_occurrences(data_dir: &Path, forbidden_secrets: &[&str]) {
+    for entry in fs::read_dir(data_dir).expect("read data_dir").flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if path.is_file() && (name.starts_with("control.db") || name.starts_with("transcript.db")) {
+            let bytes = fs::read(&path).unwrap_or_default();
+            let text = String::from_utf8_lossy(&bytes);
+            for secret in forbidden_secrets {
+                assert!(
+                    !text.contains(secret),
+                    "数据库 {} 中发现未脱敏违禁秘文 '{}'",
+                    path.display(),
+                    secret
+                );
+            }
+        }
+    }
+}
+
+async fn wait_for_diagnostic_notice(
+    client: &mut InProcessProtocolClient,
+    session_id: &str,
+) -> (DiagnosticNoticePayload, Vec<String>) {
+    let deadline = Instant::now() + WAIT;
+    let mut found_notice: Option<DiagnosticNoticePayload> = None;
+    let mut texts = Vec::new();
+    while Instant::now() < deadline {
+        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
+            continue;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == session_id
+        {
+            if let Some(notice) = d.delta.diagnostic_notice {
+                found_notice = Some(notice);
+            }
+            if let Some(text) = d.delta.text_delta {
+                texts.push(text);
+            }
+            if d.delta.subagent_session_id.is_none()
+                && (d.delta.item_key.ends_with(":turn_end") || d.delta.item_key.ends_with(":error"))
+            {
+                return (
+                    found_notice.expect("expected diagnostic notice before turn end"),
+                    texts,
+                );
+            }
+        }
+    }
+    panic!("timeout waiting for diagnostic notice + turn_end on {session_id}");
+}
+
+async fn wait_for_browser_opened_update(
+    client: &mut InProcessProtocolClient,
+    session_id: &str,
+    elicitation_id: &str,
+) {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
+            continue;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == session_id
+            && let Some(card) = d.delta.elicitation_card
+            && card.elicitation_id == elicitation_id
+            && card.url_auth.as_ref().is_some_and(|u| u.browser_opened)
+        {
+            let serialized = serde_json::to_string(&card).expect("serialize opened card");
+            assert!(!serialized.contains("AURIGA_E2E_URL_SECRET_CODE"));
+            assert!(!serialized.contains("AURIGA_E2E_URL_SECRET_STATE"));
+            return;
+        }
+    }
+    panic!("timeout waiting for browser_opened=true update");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn d10b_url_mode_browser_auth_rbac_and_zero_leak() {
+    let tmp = TempTestDir::new("e2e-d10b-url");
+    let _logger = install_test_logger(&tmp);
+    let cap_init_file = tmp.sub("initialize_params.json");
+    let elicit_log_file = tmp.sub("acp_url_elicit.log");
+    let browser_port = Arc::new(RecordingE2eBrowserPort::default());
+
+    let registry = mock_harness_registry(BTreeMap::from([
+        (
+            "AURIGA_MOCK_CAPTURE_INITIALIZE_FILE".to_owned(),
+            cap_init_file.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_ELICITATION_LOG".to_owned(),
+            elicit_log_file.to_string_lossy().into_owned(),
+        ),
+    ]));
+    let (mut cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_secs(10));
+    cfg.external_browser_port = Some(Arc::clone(&browser_port) as Arc<dyn ExternalBrowserPort>);
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start host");
+
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let remote_grant = admit_remote_client_grant(&host, "dev-d10b-remote");
+    let mut remote = InProcessProtocolClient::connect_pre_authorized(
+        &host,
+        remote_grant,
+        ClientKind::RemoteSessionClient,
+        AccessScope::RemoteClient,
+    )
+    .await;
+
+    // 1. 先启用 "mock" 并执行 HarnessConfigList（仅冷探针 initialize 不含 elicitation.url）
+    assert!(matches!(
+        owner
+            .send_command(CommandPayload::HarnessConfigUpdate(
+                auriga_contract::HarnessConfigUpdateParams {
+                    harness_id: "mock".to_owned(),
+                    enabled: true,
+                    display_name: None,
+                    default_permission_mode: None,
+                    custom_program: None,
+                    custom_args: None,
+                    source: None,
+                },
+            ))
+            .await
+            .expect("enable mock harness"),
+        CommandResponse::HarnessConfigUpdate(_)
+    ));
+    assert!(matches!(
+        owner
+            .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+            .await
+            .expect("harness_config_list"),
+        CommandResponse::HarnessConfigList(_)
+    ));
+    let sid = create_and_subscribe_session(&mut owner, &ws, "mock", "sub-d10b-url").await;
+
+    // 2. 启动 url 模式认证并校验 initialize 能力协商差异与脱敏元数据
+    send_prompt(&mut owner, &sid, "[ELICIT_URL_HAPPY] oauth").await;
+    let card = wait_for_pending_elicitation(&mut owner, &sid).await;
+    assert_eq!(card.mode, ElicitationMode::Url);
+    assert!(card.questions.is_empty());
+    let wire = card.url_auth.as_ref().expect("url_auth wire");
+    assert_eq!(wire.scheme, "https");
+    assert_eq!(wire.display_origin, "https://oauth.example.com");
+    assert_eq!(wire.display_host, "oauth.example.com");
+    assert_eq!(wire.display_path, "/authorize");
+    assert!(wire.has_query_params);
+    assert!(!wire.browser_opened);
+
+    let init_lines: Vec<Value> = fs::read_to_string(&cap_init_file)
+        .expect("read initialize capture")
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l.trim()).expect("parse init line"))
+        .collect();
+    assert!(init_lines.len() >= 2);
+    assert!(
+        init_lines[0]["capabilities"]["elicitation"]
+            .get("url")
+            .is_none(),
+        "冷启动探针不应宣告 elicitation.url"
+    );
+    assert_eq!(
+        init_lines.last().expect("session init")["capabilities"]["elicitation"]["url"],
+        serde_json::json!({})
+    );
+
+    // 3. 远程客户端严禁打开浏览器或裁决 url 模式授权（必须返回 Unauthorized 且不消费）
+    let (rem_open_cat, _) = remote
+        .send_command(CommandPayload::ElicitationOpenUrl(
+            ElicitationOpenUrlParams {
+                session_id: sid.clone(),
+                elicitation_id: card.elicitation_id.clone(),
+            },
+        ))
+        .await
+        .expect_err("remote open_url must be unauthorized");
+    assert_eq!(rem_open_cat, ContractErrorCategory::Unauthorized);
+    for dec in [
+        ElicitationDecisionInput::UrlAuthCompleted,
+        ElicitationDecisionInput::Cancelled,
+    ] {
+        let (cat, _) = respond_elicitation(&mut remote, &sid, &card.elicitation_id, dec)
+            .await
+            .expect_err("remote respond url auth must be unauthorized");
+        assert_eq!(cat, ContractErrorCategory::Unauthorized);
+    }
+    assert!(browser_port.opened_urls.lock().expect("lock").is_empty());
+
+    // 4. LocalOwner 打开浏览器 + 提交 UrlAuthCompleted
+    let CommandResponse::ElicitationOpenUrl(open_res) = owner
+        .send_command(CommandPayload::ElicitationOpenUrl(
+            ElicitationOpenUrlParams {
+                session_id: sid.clone(),
+                elicitation_id: card.elicitation_id.clone(),
+            },
+        ))
+        .await
+        .expect("owner elicitation_open_url")
+    else {
+        panic!("expected ElicitationOpenUrl");
+    };
+    assert!(open_res.opened);
+    assert_eq!(
+        browser_port.opened_urls.lock().expect("lock").as_slice(),
+        &["https://oauth.example.com/authorize?code=AURIGA_E2E_URL_SECRET_CODE&state=AURIGA_E2E_URL_SECRET_STATE".to_owned()]
+    );
+    wait_for_browser_opened_update(&mut owner, &sid, &card.elicitation_id).await;
+
+    let done = respond_elicitation(
+        &mut owner,
+        &sid,
+        &card.elicitation_id,
+        ElicitationDecisionInput::UrlAuthCompleted,
+    )
+    .await
+    .expect("complete url auth");
+    assert_eq!(done.status, ElicitationCardStatus::Submitted);
+    let (happy_cards, happy_texts) = wait_for_turn_end_collecting(&mut owner, &sid).await;
+    assert!(happy_cards.iter().any(|c| {
+        c.elicitation_id == card.elicitation_id && c.status == ElicitationCardStatus::Submitted
+    }));
+    assert!(happy_texts.concat().contains("acp-url-auth:accept"));
+
+    // 5. 测试回环 HTTP URL + Cancelled 路径
+    send_prompt(&mut owner, &sid, "[ELICIT_URL_CANCEL] loopback").await;
+    let loopback_card = wait_for_pending_elicitation(&mut owner, &sid).await;
+    assert_eq!(loopback_card.mode, ElicitationMode::Url);
+    let cancel_done = respond_elicitation(
+        &mut owner,
+        &sid,
+        &loopback_card.elicitation_id,
+        ElicitationDecisionInput::Cancelled,
+    )
+    .await
+    .expect("cancel url auth");
+    assert_eq!(cancel_done.status, ElicitationCardStatus::Cancelled);
+    let (_, cancel_texts) = wait_for_turn_end_collecting(&mut owner, &sid).await;
+    assert!(cancel_texts.concat().contains("acp-url-auth-cancel:cancel"));
+
+    // 6. 校验 history page 也绝不含任何 OAuth 参数秘文
+    let history_cards = query_history_elicitations(&mut owner, &sid, None).await;
+    let history_json = serde_json::to_string(&history_cards).expect("ser history cards");
+    assert!(!history_json.contains("AURIGA_E2E_URL_SECRET_CODE"));
+    assert!(!history_json.contains("AURIGA_E2E_URL_SECRET_STATE"));
+    assert!(!history_json.contains("AURIGA_E2E_URL_LOOPBACK_SECRET"));
+
+    drop(remote);
+    drop(owner);
+    host.shutdown().await;
+
+    let forbidden = &[
+        "AURIGA_E2E_URL_SECRET_CODE",
+        "AURIGA_E2E_URL_SECRET_STATE",
+        "AURIGA_E2E_URL_LOOPBACK_SECRET",
+    ];
+    assert_dir_zero_secret_occurrences(&tmp.sub("logs"), forbidden);
+    assert_data_dbs_zero_secret_occurrences(&tmp.sub("data"), forbidden);
+}
+
+#[tokio::test]
+async fn d10b_unknown_reverse_request_acp_and_codex_diagnostic_notice() {
+    // 1. ACP 未知反向请求回 -32601 且发只读 DiagnosticNotice、不阻塞后续执行
+    let tmp_acp = TempTestDir::new("e2e-d10b-unk-acp");
+    let _logger_acp = install_test_logger(&tmp_acp);
+    let (acp_cfg, acp_ws) = build_isolated_host_config(
+        &tmp_acp,
+        mock_harness_registry(BTreeMap::new()),
+        Duration::from_secs(10),
+    );
+    let acp_host =
+        HeadlessHost::start_with_device_verifier(acp_cfg, Box::new(AcceptMatchingTestJws))
+            .expect("start acp host");
+    let mut acp_client = InProcessProtocolClient::connect_local_owner(&acp_host).await;
+    let acp_sid =
+        create_and_subscribe_session(&mut acp_client, &acp_ws, "mock", "sub-unk-acp").await;
+    send_prompt(&mut acp_client, &acp_sid, "[UNKNOWN_REVERSE_REQUEST] ping").await;
+    let (acp_notice, acp_texts) = wait_for_diagnostic_notice(&mut acp_client, &acp_sid).await;
+    assert_eq!(
+        acp_notice.kind,
+        DiagnosticNoticeKind::UnsupportedReverseRequest
+    );
+    assert_eq!(
+        acp_notice.method.as_deref(),
+        Some("experimental/futureInteraction")
+    );
+    assert!(!acp_notice.summary.contains("AURIGA_E2E_UNKNOWN_REQ_SECRET"));
+    assert!(acp_texts.concat().contains("acp-unknown-reverse:-32601"));
+    drop(acp_client);
+    acp_host.shutdown().await;
+    assert_dir_zero_secret_occurrences(&tmp_acp.sub("logs"), &["AURIGA_E2E_UNKNOWN_REQ_SECRET"]);
+    assert_data_dbs_zero_secret_occurrences(
+        &tmp_acp.sub("data"),
+        &["AURIGA_E2E_UNKNOWN_REQ_SECRET"],
+    );
+
+    // 2. Codex App Server 未知反向请求回 -32601 且发只读 DiagnosticNotice、不阻塞后续执行
+    let tmp_cx = TempTestDir::new("e2e-d10b-unk-codex");
+    let _logger_cx = install_test_logger(&tmp_cx);
+    let (cx_cfg, cx_ws) = build_isolated_host_config(
+        &tmp_cx,
+        mock_codex_registry(BTreeMap::new()),
+        Duration::from_secs(10),
+    );
+    let cx_host = HeadlessHost::start_with_device_verifier(cx_cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start codex host");
+    let mut cx_client = InProcessProtocolClient::connect_local_owner(&cx_host).await;
+    let cx_sid = create_and_subscribe_session(&mut cx_client, &cx_ws, "codex", "sub-unk-cx").await;
+    send_prompt(&mut cx_client, &cx_sid, "[UNKNOWN_REVERSE_REQUEST] ping").await;
+    let (cx_notice, cx_texts) = wait_for_diagnostic_notice(&mut cx_client, &cx_sid).await;
+    assert_eq!(
+        cx_notice.kind,
+        DiagnosticNoticeKind::UnsupportedReverseRequest
+    );
+    assert_eq!(
+        cx_notice.method.as_deref(),
+        Some("experimental/futureInteraction")
+    );
+    assert!(
+        !cx_notice
+            .summary
+            .contains("AURIGA_E2E_CODEX_UNKNOWN_SECRET")
+    );
+    assert!(cx_texts.concat().contains("codex-unknown-reverse:-32601"));
+    drop(cx_client);
+    cx_host.shutdown().await;
+    assert_dir_zero_secret_occurrences(&tmp_cx.sub("logs"), &["AURIGA_E2E_CODEX_UNKNOWN_SECRET"]);
+    assert_data_dbs_zero_secret_occurrences(
+        &tmp_cx.sub("data"),
+        &["AURIGA_E2E_CODEX_UNKNOWN_SECRET"],
+    );
 }

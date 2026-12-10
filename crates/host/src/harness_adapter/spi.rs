@@ -438,6 +438,7 @@ pub fn harness_decision_to_driver(
                 .collect(),
             custom_note,
         },
+        HarnessElicitationDecision::UrlAuthCompleted => DriverElicitationDecision::UrlAuthCompleted,
         HarnessElicitationDecision::Cancelled => DriverElicitationDecision::Cancelled,
     }
 }

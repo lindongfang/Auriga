@@ -9443,6 +9443,7 @@ mod b06_elicitation_tests {
                     subagent_session_id: None,
                     questions: make_questions(),
                     allow_custom_input: true,
+                    url_auth: None,
                     responder: resp_tx,
                     response_committed: commit_rx,
                 },
@@ -9598,6 +9599,7 @@ mod b06_elicitation_tests {
                     subagent_session_id: None,
                     questions: make_questions(),
                     allow_custom_input: false,
+                    url_auth: None,
                     responder: r_tx_root,
                     response_committed: c_rx_root,
                 },
@@ -9611,6 +9613,7 @@ mod b06_elicitation_tests {
                     subagent_session_id: Some("sub-1".to_owned()),
                     questions: make_questions(),
                     allow_custom_input: false,
+                    url_auth: None,
                     responder: sub_req_tx,
                     response_committed: sub_commit_rx,
                 },
@@ -9656,6 +9659,7 @@ mod b06_elicitation_tests {
                     subagent_session_id: None,
                     questions: make_questions(),
                     allow_custom_input: false,
+                    url_auth: None,
                     responder: fail_req_tx,
                     response_committed: fail_commit_rx,
                 },
@@ -9719,6 +9723,7 @@ mod b06_elicitation_tests {
                     subagent_session_id: None,
                     questions: make_questions(),
                     allow_custom_input: false,
+                    url_auth: None,
                     responder: nocommit_req_tx,
                     response_committed: nocommit_commit_rx,
                 },
@@ -14456,6 +14461,7 @@ mod p3_cp1_issue424_tests {
                         options: Vec::new(),
                     }],
                     allow_custom_input: true,
+                    url_auth: None,
                     responder: el_tx,
                     response_committed: el_commit_rx,
                 },
@@ -15229,6 +15235,313 @@ mod p3_cp1_issue424_tests {
             CommandOutcome::Ok { .. }
         ));
         assert!(!app.session_hub().session_configs().contains_key(&sid_clean));
+
+        app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn d10b_elicitation_open_url_and_url_respond_local_owner_rbac_and_diagnostic_notice() {
+        use crate::domain::ops::command_operation_meta;
+        use crate::ports::browser::ExternalBrowserPort;
+        use crate::ports::harness::HarnessElicitationUrlAuth;
+        use auriga_contract::{
+            DiagnosticNoticeKind, ElicitationCardStatus, ElicitationDecisionInput, ElicitationMode,
+            ElicitationOpenUrlParams, ElicitationOpenUrlResult, ElicitationRespondParams,
+            ElicitationRespondedResult, ElicitationUrlAuthWire,
+        };
+
+        #[derive(Default)]
+        struct RecordingBrowserPort {
+            opened_urls: Mutex<Vec<String>>,
+        }
+        impl ExternalBrowserPort for RecordingBrowserPort {
+            fn open_external_url(&self, raw_url: &str) -> Result<(), ContractErrorCategory> {
+                self.opened_urls
+                    .lock()
+                    .expect("lock browser")
+                    .push(raw_url.to_owned());
+                Ok(())
+            }
+        }
+
+        let dummy_open_cmd = CommandPayload::ElicitationOpenUrl(ElicitationOpenUrlParams {
+            session_id: "s".to_owned(),
+            elicitation_id: "e".to_owned(),
+        });
+        let open_meta = command_operation_meta(&dummy_open_cmd);
+        assert_eq!(open_meta.action, "elicitation_open_url");
+        assert_eq!(open_meta.durability, CommandDurability::Ephemeral);
+        assert_eq!(open_meta.auth, CommandAuthRequirement::LocalOwnerOnly);
+
+        let browser_port = Arc::new(RecordingBrowserPort::default());
+        let state = Arc::new(Cp1TestHarnessState::default());
+        let mut cfg = AppConfig::new("node-d10b");
+        cfg.external_browser_port = Arc::clone(&browser_port) as Arc<dyn ExternalBrowserPort>;
+        let (app, trust) = build_424_app(
+            cfg,
+            Arc::clone(&state),
+            Arc::new(CountingSnapshotSink::default()),
+        );
+        let owner = owner_grant(&trust);
+        let admin = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalAdminCli),
+                &LocalPeerEvidence::OsPeerCredential(super::owner()),
+            )
+            .expect("admin grant");
+        trust
+            .approve_pairing(
+                owner.admin_token().expect("adm"),
+                PairedDevice {
+                    device_id: "rem-d10b".to_owned(),
+                    kind: PairedDeviceKind::Client,
+                    public_key: vec![7, 8, 9],
+                },
+            )
+            .expect("pair remote");
+        let remote = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &super::assertion("rem-d10b", "valid-jws"),
+            )
+            .expect("remote grant");
+
+        let sid = match app
+            .execute_idempotent_command(
+                &owner,
+                "d10b-create",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => panic!("create failed: {other:?}"),
+        };
+
+        let mut stream_sub = app
+            .subscribe_cursor_stream(owner.read_token().expect("read"), sid.clone(), None)
+            .await
+            .expect("subscribe");
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner,
+                "d10b-prompt",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid.clone(),
+                    text: "auth".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        let event_tx = state
+            .event_senders
+            .lock()
+            .expect("senders")
+            .first()
+            .cloned()
+            .expect("sender");
+
+        // 1. 未知反向请求与拦截 URL 通知产出 DiagnosticNotice 且不计入 AttentionTracker
+        event_tx
+            .send(HarnessStreamEvent::UnsupportedReverseRequest {
+                subagent_session_id: None,
+                method: "experimental/fooBar".to_owned(),
+            })
+            .await
+            .expect("send unknown notice");
+        event_tx
+            .send(HarnessStreamEvent::BlockedExternalUrlAuth {
+                subagent_session_id: None,
+                summary: "已拦截非安全协议的外部授权跳转请求。".to_owned(),
+            })
+            .await
+            .expect("send blocked notice");
+
+        let mut notices = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while notices.len() < 2 && tokio::time::Instant::now() < deadline {
+            if let Some(crate::domain::session_hub::SessionStreamEvent::Delta(frame)) =
+                stream_sub.events.recv().await
+                && frame.delta.kind == TimelineItemKind::DiagnosticNotice
+                && let Some(notice) = frame.delta.diagnostic_notice
+            {
+                notices.push(notice);
+            }
+        }
+        assert_eq!(notices.len(), 2);
+        assert_eq!(
+            notices[0].kind,
+            DiagnosticNoticeKind::UnsupportedReverseRequest
+        );
+        assert_eq!(notices[0].method.as_deref(), Some("experimental/fooBar"));
+        assert_eq!(
+            notices[1].kind,
+            DiagnosticNoticeKind::BlockedExternalUrlAuth
+        );
+        assert_eq!(app.attention_tracker().current_snapshot().total_count, 0);
+
+        // 2. url 模式授权请求下发后，非 LocalOwner 全部 Unauthorized 且绝不消费待决条目
+        let (resp_tx, mut resp_rx) = oneshot::channel::<HarnessElicitationDecision>();
+        let (commit_tx, commit_rx) = oneshot::channel::<bool>();
+        let secret_url = "https://oauth.example.com/auth?code=TOP_SECRET_AUTH_CODE&state=xyz";
+        event_tx
+            .send(HarnessStreamEvent::ElicitationRequested(
+                HarnessElicitationRequest {
+                    elicitation_id: "el-url-d10b".to_owned(),
+                    subagent_session_id: None,
+                    questions: Vec::new(),
+                    allow_custom_input: false,
+                    url_auth: Some(HarnessElicitationUrlAuth {
+                        wire: ElicitationUrlAuthWire {
+                            scheme: "https".to_owned(),
+                            display_origin: "https://oauth.example.com".to_owned(),
+                            display_host: "oauth.example.com".to_owned(),
+                            display_path: "/auth".to_owned(),
+                            has_query_params: true,
+                            message: Some("请在浏览器完成登录".to_owned()),
+                            browser_opened: false,
+                        },
+                        raw_url: secret_url.to_owned(),
+                    }),
+                    responder: resp_tx,
+                    response_committed: commit_rx,
+                },
+            ))
+            .await
+            .expect("send url elicitation");
+
+        let mut pending_seen = false;
+        let wait_pending = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !pending_seen && tokio::time::Instant::now() < wait_pending {
+            if let Some(crate::domain::session_hub::SessionStreamEvent::Delta(frame)) =
+                stream_sub.events.recv().await
+                && frame.delta.kind == TimelineItemKind::ElicitationCard
+            {
+                let serialized = serde_json::to_string(&frame.delta).expect("ser");
+                assert!(!serialized.contains("TOP_SECRET_AUTH_CODE"));
+                assert_eq!(
+                    frame.delta.elicitation_card.as_ref().map(|c| c.mode),
+                    Some(ElicitationMode::Url)
+                );
+                pending_seen = true;
+            }
+        }
+        assert!(pending_seen);
+
+        let open_payload = CommandPayload::ElicitationOpenUrl(ElicitationOpenUrlParams {
+            session_id: sid.clone(),
+            elicitation_id: "el-url-d10b".to_owned(),
+        });
+        for (tag, grant) in [("remote", &remote), ("admin", &admin)] {
+            assert!(matches!(
+                app.execute_idempotent_command(
+                    grant,
+                    &format!("open-{tag}"),
+                    open_payload.clone(),
+                )
+                .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+        }
+        for (tag, dec) in [
+            ("complete", ElicitationDecisionInput::UrlAuthCompleted),
+            ("cancel", ElicitationDecisionInput::Cancelled),
+        ] {
+            assert!(matches!(
+                app.execute_idempotent_command(
+                    &remote,
+                    &format!("resp-remote-{tag}"),
+                    CommandPayload::ElicitationRespond(ElicitationRespondParams {
+                        session_id: sid.clone(),
+                        elicitation_id: "el-url-d10b".to_owned(),
+                        decision: dec,
+                    }),
+                )
+                .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+        }
+        assert!(browser_port.opened_urls.lock().expect("lock").is_empty());
+        assert_eq!(app.attention_tracker().current_snapshot().total_count, 1);
+
+        // 3. LocalOwner 可拉起外部浏览器，并推进 browser_opened=true 及完成裁决
+        assert!(matches!(
+            app.execute_idempotent_command(&owner, "open-owner", open_payload)
+                .await,
+            CommandOutcome::Ok {
+                response: CommandResponse::ElicitationOpenUrl(ElicitationOpenUrlResult {
+                    opened: true,
+                    ..
+                }),
+            }
+        ));
+        assert_eq!(
+            browser_port.opened_urls.lock().expect("lock").as_slice(),
+            &[secret_url.to_owned()]
+        );
+
+        let mut opened_seen = false;
+        let wait_opened = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !opened_seen && tokio::time::Instant::now() < wait_opened {
+            if let Some(crate::domain::session_hub::SessionStreamEvent::Delta(frame)) =
+                stream_sub.events.recv().await
+                && let Some(ref card) = frame.delta.elicitation_card
+                && card.url_auth.as_ref().is_some_and(|u| u.browser_opened)
+            {
+                let serialized = serde_json::to_string(&frame.delta).expect("ser opened");
+                assert!(!serialized.contains("TOP_SECRET_AUTH_CODE"));
+                opened_seen = true;
+            }
+        }
+        assert!(opened_seen);
+
+        let _ = commit_tx.send(true);
+        let resp_outcome = app
+            .execute_idempotent_command(
+                &owner,
+                "resp-owner",
+                CommandPayload::ElicitationRespond(ElicitationRespondParams {
+                    session_id: sid.clone(),
+                    elicitation_id: "el-url-d10b".to_owned(),
+                    decision: ElicitationDecisionInput::UrlAuthCompleted,
+                }),
+            )
+            .await;
+        assert!(matches!(
+            resp_outcome,
+            CommandOutcome::Ok {
+                response: CommandResponse::ElicitationRespond(ElicitationRespondedResult {
+                    status: ElicitationCardStatus::Submitted,
+                    ..
+                }),
+            }
+        ));
+        assert_eq!(
+            resp_rx.try_recv().expect("harness decision"),
+            HarnessElicitationDecision::UrlAuthCompleted
+        );
+        assert_eq!(app.attention_tracker().current_snapshot().total_count, 0);
 
         app.shutdown_sessions().await;
     }

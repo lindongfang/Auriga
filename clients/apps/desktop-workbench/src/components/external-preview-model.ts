@@ -138,6 +138,15 @@ export function resolveExternalPreviewItemMeta(
         cardClass: "tl-card ext-preview-card ext-preview-card-elicitation",
         badgeClass: "ext-preview-badge ext-preview-badge-elicitation",
       };
+    case "diagnostic_notice":
+      return {
+        label: "诊断提示",
+        renderMode: "code",
+        tone: "meta",
+        icon: "alert-triangle",
+        cardClass: "tl-card ext-preview-card ext-preview-card-meta",
+        badgeClass: "ext-preview-badge ext-preview-badge-meta",
+      };
     case "turn_usage":
       return {
         label: "轮次用量",

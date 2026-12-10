@@ -33,6 +33,7 @@ import {
   type ChatDisplayMode,
   type TimelineDisplayEntry,
 } from "./density.js";
+import { DiagnosticNoticeCard } from "./DiagnosticNoticeCard.js";
 import { ElicitationCard } from "./ElicitationCard.js";
 import { type BlobRangeLoader } from "./helpers.js";
 import { MessageCard } from "./MessageCard.js";
@@ -48,6 +49,7 @@ export interface TimelineViewProps {
   readonly items: readonly ProjectedTimelineItem[];
   readonly subagentTimelines: Readonly<Record<string, SubagentTimelineState>>;
   readonly canInteract: boolean;
+  readonly isLocalOwner?: boolean | undefined;
   readonly testId?: string | undefined;
   readonly showIcons?: boolean | undefined;
   readonly displayMode?: ChatDisplayMode | undefined;
@@ -68,6 +70,7 @@ export interface TimelineViewProps {
   readonly onRespondElicitation?:
     | ((elicitationId: string, decision: ElicitationDecisionInput) => Promise<void>)
     | undefined;
+  readonly onOpenElicitationUrl?: ((elicitationId: string) => Promise<void>) | undefined;
   readonly onExpandSubagent?: ((subagentSessionId: string) => Promise<void>) | undefined;
   readonly onLoadMoreSubagent?: ((subagentSessionId: string) => Promise<void>) | undefined;
   readonly onInspectRaw?: ((item: ProjectedTimelineItem) => void) | undefined;
@@ -176,9 +179,25 @@ function renderTimelineItem(
           itemKey={item.itemKey}
           elicitation={item.elicitationCard}
           canInteract={props.canInteract}
+          isLocalOwner={props.isLocalOwner}
           showIcons={showIcons()}
           onRespond={props.onRespondElicitation}
+          onOpenUrl={props.onOpenElicitationUrl}
           onJumpToSubagent={props.onJumpToSubagent}
+        />
+      ) : (
+        <MessageCard
+          item={item}
+          showIcons={showIcons()}
+          onInspectRaw={props.onInspectRaw}
+        />
+      );
+    case "diagnostic_notice":
+      return item.diagnosticNotice ? (
+        <DiagnosticNoticeCard
+          itemKey={item.itemKey}
+          notice={item.diagnosticNotice}
+          showIcons={showIcons()}
         />
       ) : (
         <MessageCard
@@ -223,6 +242,8 @@ function renderTimelineItem(
           loadBlobRange={props.loadBlobRange}
           onDecideApproval={props.onDecideApproval}
           onRespondElicitation={props.onRespondElicitation}
+          onOpenElicitationUrl={props.onOpenElicitationUrl}
+          isLocalOwner={props.isLocalOwner}
           onExpandSubagent={props.onExpandSubagent}
           onLoadMoreSubagent={props.onLoadMoreSubagent}
           onInspectRaw={props.onInspectRaw}

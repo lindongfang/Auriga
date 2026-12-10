@@ -19,7 +19,7 @@ use auriga_control_plane::ports::snapshot::{
     SnapshotRecoveryState, SnapshotWatermark, SnapshotWriteSink,
 };
 use auriga_transcript::{
-    TranscriptDeltaEntry, TranscriptError, TranscriptStore, TurnPageDirection,
+    StoredTimelineItem, TranscriptDeltaEntry, TranscriptError, TranscriptStore, TurnPageDirection,
 };
 
 const SNAPSHOT_SINK_QUEUE_CAPACITY: usize = 2048;
@@ -149,6 +149,39 @@ fn map_transcript_read_error(err: &TranscriptError) -> ContractErrorCategory {
     }
 }
 
+fn stored_item_to_history(
+    gen_val: TimelineGeneration,
+    item: StoredTimelineItem,
+) -> Result<TimelineHistoryItem, ContractErrorCategory> {
+    let stamp = TimelineEventStamp::try_in_place_update(
+        gen_val,
+        std::num::NonZeroU64::new(item.event_seq).unwrap_or(std::num::NonZeroU64::MIN),
+        std::num::NonZeroU64::new(item.anchor_seq).unwrap_or(std::num::NonZeroU64::MIN),
+    )
+    .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+    Ok(TimelineHistoryItem {
+        stamp,
+        turn_index: item.turn_index,
+        item_key: item.item_key,
+        kind: item.kind,
+        merge_mode: item.merge_mode,
+        is_complete: item.is_complete,
+        text: item.text,
+        subagent_session_id: item.subagent_session_id,
+        delegation: item.delegation,
+        approval_card: item.approval_card,
+        file_diff: item.file_diff,
+        turn_usage: item.turn_usage,
+        compacted_at_ms: item.compacted_at_ms,
+        created_at_ms: item.created_at_ms,
+        payload_raw_bytes: (item.payload_raw_bytes > 0).then_some(item.payload_raw_bytes),
+        prompt_status: item.prompt_status,
+        plan_checklist: item.plan_checklist,
+        elicitation_card: item.elicitation_card,
+        diagnostic_notice: item.diagnostic_notice,
+    })
+}
+
 impl SnapshotReadSource for HostSnapshotReadAdapter {
     fn query_history_page(
         &self,
@@ -203,35 +236,7 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
         let items: Vec<TimelineHistoryItem> = page
             .items
             .into_iter()
-            .map(|item| {
-                let stamp = TimelineEventStamp::try_in_place_update(
-                    gen_val,
-                    std::num::NonZeroU64::new(item.event_seq).unwrap_or(std::num::NonZeroU64::MIN),
-                    std::num::NonZeroU64::new(item.anchor_seq).unwrap_or(std::num::NonZeroU64::MIN),
-                )
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-                Ok(TimelineHistoryItem {
-                    stamp,
-                    turn_index: item.turn_index,
-                    item_key: item.item_key,
-                    kind: item.kind,
-                    merge_mode: item.merge_mode,
-                    is_complete: item.is_complete,
-                    text: item.text,
-                    subagent_session_id: item.subagent_session_id,
-                    delegation: item.delegation,
-                    approval_card: item.approval_card,
-                    file_diff: item.file_diff,
-                    turn_usage: item.turn_usage,
-                    compacted_at_ms: item.compacted_at_ms,
-                    created_at_ms: item.created_at_ms,
-                    payload_raw_bytes: (item.payload_raw_bytes > 0)
-                        .then_some(item.payload_raw_bytes),
-                    prompt_status: item.prompt_status,
-                    plan_checklist: item.plan_checklist,
-                    elicitation_card: item.elicitation_card,
-                })
-            })
+            .map(|item| stored_item_to_history(gen_val, item))
             .collect::<Result<Vec<_>, ContractErrorCategory>>()?;
 
         let (persisted_watermark_seq, has_write_gap) = match snap.watermark {

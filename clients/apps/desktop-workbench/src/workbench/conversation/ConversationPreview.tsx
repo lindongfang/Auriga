@@ -250,6 +250,7 @@ function injectPreviewEnhancementDeltas(
       subagentSessionId: null,
       elicitationCard: {
         elicitationId: "elicit-skip-preview",
+        mode: "form",
         status: "pending",
         allowCustomInput: false,
         subagentSessionId: null,

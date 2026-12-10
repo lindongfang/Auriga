@@ -390,3 +390,8 @@ export function buildElicitationSubmitDecision(
     customNote: trimmedNote.length > 0 ? trimmedNote : null,
   };
 }
+
+/** 判定提问卡是否为 ACP `url` 模式外部网页授权确认请求。 */
+export function isUrlAuthElicitation(payload: ElicitationCardPayload): boolean {
+  return payload.mode === "url" || Boolean(payload.urlAuth);
+}

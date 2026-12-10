@@ -1270,6 +1270,7 @@ export function createMockWorkbenchTransport(
 
   const sampleElicitationFixture: ElicitationCardPayload = {
     elicitationId: "elicit-alpha-1",
+    mode: "form",
     status: "pending",
     allowCustomInput: true,
     subagentSessionId: null,
@@ -1700,6 +1701,7 @@ export function createMockWorkbenchTransport(
 
   const showcaseElicitationMultiFixture: ElicitationCardPayload = {
     elicitationId: "elicit-showcase-multi",
+    mode: "form",
     status: "pending",
     allowCustomInput: true,
     subagentSessionId: null,
@@ -1731,6 +1733,7 @@ export function createMockWorkbenchTransport(
 
   const showcaseElicitationSkipFixture: ElicitationCardPayload = {
     elicitationId: "elicit-showcase-skip",
+    mode: "form",
     status: "pending",
     allowCustomInput: false,
     subagentSessionId: null,
@@ -2884,6 +2887,7 @@ export function createMockWorkbenchTransport(
     readonly isRemote?: boolean | undefined;
     readonly canRead: () => boolean;
     readonly canWrite: () => boolean;
+    readonly isLocalOwner: () => boolean;
     readonly getSessions: () => SessionSummary[];
     readonly setSessions: (next: SessionSummary[]) => void;
     readonly broadcastSessionsSummary: () => void;
@@ -3662,11 +3666,16 @@ export function createMockWorkbenchTransport(
           return true;
         }
         const p = command.payload;
-        if (p.decision.kind !== "submit" && p.decision.kind !== "cancelled") {
+        if (
+          p.decision.kind !== "submit" &&
+          p.decision.kind !== "url_auth_completed" &&
+          p.decision.kind !== "cancelled"
+        ) {
           ch.respondErr(requestId, "invalid_request", "无效的结构化提问裁决类型");
           return true;
         }
-        const nextStatus = p.decision.kind === "submit" ? "submitted" : "cancelled";
+        const nextStatus =
+          p.decision.kind === "cancelled" ? "cancelled" : "submitted";
         const submittedAnswer =
           p.decision.kind === "submit"
             ? {
@@ -3703,6 +3712,14 @@ export function createMockWorkbenchTransport(
           );
           return true;
         }
+        if (matched.elicitationCard.mode === "url" && !ch.isLocalOwner()) {
+          ch.respondErr(
+            requestId,
+            "unauthorized",
+            "仅宿主机本机桌面所有者可裁决外部网页授权请求",
+          );
+          return true;
+        }
         const outerSubId =
           matched.subagentSessionId ?? matched.elicitationCard.subagentSessionId ?? null;
         ch.emitDelta(
@@ -3725,6 +3742,68 @@ export function createMockWorkbenchTransport(
             sessionId: p.sessionId,
             elicitationId: p.elicitationId,
             status: nextStatus,
+          },
+        });
+        return true;
+      }
+
+      case "elicitation_open_url": {
+        if (!ch.isLocalOwner()) {
+          ch.respondErr(requestId, "unauthorized", "仅本机桌面所有者可执行外部网页授权跳转");
+          return true;
+        }
+        const p = command.payload;
+        const seq = ++eventSeqCounter;
+        let matched: TimelineHistoryItem | null = null;
+        for (const page of ch.getHistoryPages(p.sessionId)) {
+          for (let i = 0; i < page.length; i += 1) {
+            const it = page[i];
+            if (
+              it?.kind === "elicitation_card" &&
+              it.elicitationCard?.elicitationId === p.elicitationId &&
+              it.elicitationCard.mode === "url" &&
+              it.elicitationCard.status === "pending" &&
+              it.elicitationCard.urlAuth
+            ) {
+              const updated: TimelineHistoryItem = {
+                ...it,
+                stamp: { ...it.stamp, eventSeq: seq },
+                elicitationCard: {
+                  ...it.elicitationCard,
+                  urlAuth: { ...it.elicitationCard.urlAuth, browserOpened: true },
+                },
+              };
+              page[i] = updated;
+              matched = updated;
+              break;
+            }
+          }
+          if (matched) break;
+        }
+        if (!matched || !matched.elicitationCard) {
+          ch.respondErr(requestId, "invalid_request", `未找到待决外部授权卡：${p.elicitationId}`);
+          return true;
+        }
+        ch.emitDelta(
+          p.sessionId,
+          {
+            itemKey: matched.itemKey,
+            kind: "elicitation_card",
+            turnIndex: matched.turnIndex,
+            isComplete: false,
+            textDelta: null,
+            subagentSessionId: matched.subagentSessionId ?? null,
+            elicitationCard: matched.elicitationCard,
+          },
+          "replace",
+          matched.stamp.anchorSeq,
+        );
+        ch.respondOk(requestId, {
+          action: "elicitation_open_url",
+          data: {
+            sessionId: p.sessionId,
+            elicitationId: p.elicitationId,
+            opened: true,
           },
         });
         return true;
@@ -4025,6 +4104,7 @@ export function createMockWorkbenchTransport(
   const localChannelContext: MockNodeCommandChannel = {
     canRead: hasReadScope,
     canWrite: hasWriteScope,
+    isLocalOwner: () => grantedScope === "local_owner",
     getSessions: () => sessions,
     setSessions: (next) => {
       sessions = next;
@@ -5527,6 +5607,7 @@ export function createMockWorkbenchTransport(
           isRemote: true,
           canRead: () => canReadRemote,
           canWrite: () => canWriteRemote,
+          isLocalOwner: () => false,
           getSessions: () => remoteSessionsByNode.get(targetNodeId) ?? [],
           setSessions: (next) => {
             remoteSessionsByNode.set(targetNodeId, next);

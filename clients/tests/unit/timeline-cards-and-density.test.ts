@@ -49,6 +49,7 @@ function makeBaseItem(
     payloadRawBytes: null,
     planChecklist: null,
     elicitationCard: null,
+    diagnosticNotice: null,
     ...overrides,
   };
 }
@@ -139,6 +140,7 @@ describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型
         anchorSeq: 14,
         elicitationCard: {
           elicitationId: "el-1",
+          mode: "form",
           status: "pending",
           allowCustomInput: false,
           subagentSessionId: null,
@@ -256,6 +258,7 @@ describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型
   it("ElicitationCard 状态机：区分推荐预选与已确认、自由取消最后一项与 allowCustomInput 门控", () => {
     const multiPayload: ElicitationCardPayload = {
       elicitationId: "el-multi",
+      mode: "form",
       status: "pending",
       allowCustomInput: false,
       subagentSessionId: null,
@@ -368,6 +371,7 @@ describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型
   it("ElicitationCard 底部操作流：推荐预选提交、确认并下一题、跳未读与只读浏览不误标已确认", () => {
     const payload: ElicitationCardPayload = {
       elicitationId: "el-flow",
+      mode: "form",
       status: "pending",
       allowCustomInput: false,
       subagentSessionId: null,
@@ -691,5 +695,64 @@ describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型
         subagentSessionId: null,
       }),
     ).toBe("仅本次允许");
+  });
+
+  it("Issue #420 (D10b): 密度模式永不隐藏 diagnostic_notice 与待决 url 授权卡，且外部预览映射完整", async () => {
+    const { isUrlAuthElicitation } = await import(
+      "../../apps/desktop-workbench/src/components/timeline/elicitation-model.js"
+    );
+    const { resolveExternalPreviewItemMeta } = await import(
+      "../../apps/desktop-workbench/src/components/external-preview-model.js"
+    );
+
+    const urlCard: ElicitationCardPayload = {
+      elicitationId: "el-url-density",
+      mode: "url",
+      status: "pending",
+      allowCustomInput: false,
+      subagentSessionId: null,
+      submittedAnswer: null,
+      questions: [],
+      urlAuth: {
+        scheme: "https",
+        displayOrigin: "https://auth.example.com",
+        displayHost: "auth.example.com",
+        displayPath: "/oauth",
+        hasQueryParams: true,
+        message: "请完成网页认证",
+        browserOpened: false,
+      },
+    };
+    expect(isUrlAuthElicitation(urlCard)).toBe(true);
+    expect(resolveExternalPreviewItemMeta("diagnostic_notice").label).toBe("诊断提示");
+
+    const items: ProjectedTimelineItem[] = [
+      makeBaseItem({
+        itemKey: "t1:diag:1",
+        kind: "diagnostic_notice",
+        anchorSeq: 1,
+        diagnosticNotice: {
+          noticeId: "diag-1",
+          kind: "unsupported_reverse_request",
+          method: "experimental/unknownMethod",
+          summary: "已返回 -32601，未阻断执行",
+          subagentSessionId: null,
+        },
+      }),
+      makeBaseItem({
+        itemKey: "elicitation:el-url-density",
+        kind: "elicitation_card",
+        anchorSeq: 2,
+        isComplete: false,
+        elicitationCard: urlCard,
+      }),
+    ];
+
+    for (const mode of ["expanded", "all", "compact", "zen"] as const) {
+      const entries = buildTimelineDisplayEntries(items, mode);
+      const keys = entries.filter((e) => e.kind === "item").map((e) => e.item.itemKey);
+      expect(keys).toContain("t1:diag:1");
+      expect(keys).toContain("elicitation:el-url-density");
+    }
   });
 });

@@ -13,6 +13,7 @@
 //! - `net_watch`：跨三平台零新外部依赖的同步网络接口与路由变动只读监听器；
 //! - `worktree`：无 Shell Git Worktree 隔离管理、严格 Ref 白名单校验与受限边界清理原语。
 
+pub mod browser;
 pub mod env;
 pub mod error;
 pub mod fs;

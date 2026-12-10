@@ -29,6 +29,7 @@ use auriga_control_plane::ingress::{
     ConnectionRegistry, IngressPeerAuth, open_in_process_channel, serve_connection,
 };
 use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
+use auriga_control_plane::ports::browser::ExternalBrowserPort;
 use auriga_control_plane::ports::control_store::{ControlStore, HostBackupPort};
 use auriga_control_plane::ports::harness::HarnessPort;
 use auriga_control_plane::ports::remote_gateway::RemoteGatewayPort;
@@ -37,6 +38,7 @@ use auriga_control_plane::ports::snapshot::{
 };
 use auriga_control_plane::ports::workspace::WorkspaceFsPort;
 use auriga_platform::HostPaths;
+use auriga_platform::browser::{open_external_url, validate_external_auth_url};
 use auriga_platform::error::PlatformError;
 use auriga_platform::ipc::{
     LocalOwnerEndpoint, LocalOwnerListener, LocalOwnerStream, LocalPeerIdentity,
@@ -134,6 +136,8 @@ pub struct HeadlessHostConfig {
     pub native_harness_dir_overrides: Option<Vec<(String, PathBuf)>>,
     /// 可选进程内确定性模拟探针驱动覆写（`auri probe` 与联调测试专用，生产保持 `None`）。
     pub probe_harness: Option<Arc<dyn HarnessPort>>,
+    /// 可选外部默认浏览器安全打开端口覆写（默认 `None` 时装配 `PlatformExternalBrowserAdapter`）。
+    pub external_browser_port: Option<Arc<dyn ExternalBrowserPort>>,
 }
 
 impl fmt::Debug for HeadlessHostConfig {
@@ -157,6 +161,10 @@ impl fmt::Debug for HeadlessHostConfig {
                 &self.keyvault_isolated_namespace.as_ref().map(|_| "[SET]"),
             )
             .field("has_probe_harness", &self.probe_harness.is_some())
+            .field(
+                "has_external_browser_port",
+                &self.external_browser_port.is_some(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -199,6 +207,7 @@ impl HeadlessHostConfig {
             auto_compact_interval_override: None,
             native_harness_dir_overrides: None,
             probe_harness: None,
+            external_browser_port: None,
         }
     }
 }
@@ -1145,6 +1154,7 @@ struct HostRuntimeAssemblyInputs<'a> {
     storage_policy: StorageOpsConfig,
     auto_compact_interval_override: Option<Duration>,
     native_harness_dir_overrides: Option<&'a [(String, PathBuf)]>,
+    external_browser_port: Option<&'a Arc<dyn ExternalBrowserPort>>,
 }
 
 impl<'a> HostRuntimeAssemblyInputs<'a> {
@@ -1171,7 +1181,34 @@ impl<'a> HostRuntimeAssemblyInputs<'a> {
             storage_policy: config.storage_policy.clamped(),
             auto_compact_interval_override: config.auto_compact_interval_override,
             native_harness_dir_overrides: config.native_harness_dir_overrides.as_deref(),
+            external_browser_port: config.external_browser_port.as_ref(),
         }
+    }
+}
+
+#[derive(Debug, Default)]
+struct PlatformExternalBrowserAdapter;
+
+fn resolve_external_browser_port(
+    override_port: Option<&Arc<dyn ExternalBrowserPort>>,
+) -> Arc<dyn ExternalBrowserPort> {
+    override_port
+        .cloned()
+        .unwrap_or_else(|| Arc::new(PlatformExternalBrowserAdapter))
+}
+
+impl ExternalBrowserPort for PlatformExternalBrowserAdapter {
+    fn open_external_url(&self, raw_url: &str) -> Result<(), ContractErrorCategory> {
+        let validated = validate_external_auth_url(raw_url)
+            .map_err(|_| ContractErrorCategory::InvalidRequest)?;
+        open_external_url(&validated).map_err(|err| {
+            warn!(
+                category = "external_browser",
+                error = %err,
+                "拉起系统默认浏览器打开外部授权链接失败"
+            );
+            ContractErrorCategory::InternalUnavailable
+        })
     }
 }
 
@@ -1338,6 +1375,7 @@ fn assemble_control_plane_runtime(
         Arc::clone(&harness_adapter),
     );
     app_cfg.worktree_port = worktree_port;
+    app_cfg.external_browser_port = resolve_external_browser_port(inputs.external_browser_port);
     let rec_port: Arc<dyn SnapshotRecoverySource> = recovery_adapter;
     let read_port: Arc<dyn SnapshotReadSource> = snapshot_read_adapter;
     let sink_port: Arc<dyn SnapshotWriteSink> = snapshot_write_adapter;

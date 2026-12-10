@@ -9,9 +9,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use auriga_contract::{
-    ApprovalCardPayload, DeltaMergeMode, ElicitationCardPayload, FileDiffPayload,
-    PlanChecklistPayload, SubagentDelegationPayload, SubagentStatus, TimelineDelta,
-    TimelineEventStamp, TimelineGeneration, TimelineItemKind, TurnUsagePayload, UserPromptStatus,
+    ApprovalCardPayload, DeltaMergeMode, DiagnosticNoticePayload, ElicitationCardPayload,
+    FileDiffPayload, PlanChecklistPayload, SubagentDelegationPayload, SubagentStatus,
+    TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind, TurnUsagePayload,
+    UserPromptStatus,
 };
 use auriga_platform::paths::exclude_from_cloud_backup;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -191,6 +192,8 @@ pub struct StoredTimelineItem {
     pub plan_checklist: Option<PlanChecklistPayload>,
     /// 可选多子题结构化提问卡载荷（通过 `payload_json` 零表结构迁移透传与还原）。
     pub elicitation_card: Option<ElicitationCardPayload>,
+    /// 可选只读诊断提示卡载荷（通过 `payload_json` 零表结构迁移透传与还原）。
+    pub diagnostic_notice: Option<DiagnosticNoticePayload>,
     /// 因超出单条目落盘硬上限被截断丢弃的累计字节数（未截断为 `0`）。
     pub truncated_bytes: u64,
     /// 若正文已透明压缩外置至 `tz-*`，记录对应内容寻址 `Blob` 标识。
@@ -1747,6 +1750,7 @@ fn decode_turn_row(
         prompt_status: delta.prompt_status,
         plan_checklist: delta.plan_checklist,
         elicitation_card: delta.elicitation_card,
+        diagnostic_notice: delta.diagnostic_notice,
         truncated_bytes: u64::try_from(raw.truncated_bytes_i64).unwrap_or(0),
         payload_blob_id: raw.payload_blob_id,
         extracted_blobs,
@@ -1811,6 +1815,7 @@ struct PendingAnchor {
     prompt_status: Option<UserPromptStatus>,
     plan_checklist: Option<PlanChecklistPayload>,
     elicitation_card: Option<ElicitationCardPayload>,
+    diagnostic_notice: Option<DiagnosticNoticePayload>,
     created_at_ms: Option<i64>,
 }
 
@@ -1843,6 +1848,7 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
     let new_prompt_status = entry.delta.prompt_status;
     let new_plan_checklist = entry.delta.plan_checklist;
     let new_elicitation_card = entry.delta.elicitation_card;
+    let new_diagnostic_notice = entry.delta.diagnostic_notice;
     let new_created_at_ms = entry.delta.created_at_ms;
 
     if let Some(existing) = batch.get_mut(&key) {
@@ -1882,6 +1888,7 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
                 existing.prompt_status = new_prompt_status;
                 existing.plan_checklist = new_plan_checklist;
                 existing.elicitation_card = new_elicitation_card;
+                existing.diagnostic_notice = new_diagnostic_notice;
             }
             DeltaMergeMode::Append | DeltaMergeMode::Unknown => {
                 // 若批内已有记录为 Replace，追加正文后必须粘滞保持 Replace 语义！
@@ -1894,6 +1901,9 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
                 }
                 if let Some(card) = new_elicitation_card {
                     existing.elicitation_card = Some(card);
+                }
+                if let Some(notice) = new_diagnostic_notice {
+                    existing.diagnostic_notice = Some(notice);
                 }
             }
         }
@@ -1919,6 +1929,7 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
                 prompt_status: new_prompt_status,
                 plan_checklist: new_plan_checklist,
                 elicitation_card: new_elicitation_card,
+                diagnostic_notice: new_diagnostic_notice,
                 created_at_ms: new_created_at_ms,
             },
         );
@@ -2422,6 +2433,7 @@ struct MergedAnchorPayload {
     prompt_status: Option<UserPromptStatus>,
     plan_checklist: Option<PlanChecklistPayload>,
     elicitation_card: Option<ElicitationCardPayload>,
+    diagnostic_notice: Option<DiagnosticNoticePayload>,
     created_at_ms: Option<i64>,
 }
 
@@ -2573,6 +2585,7 @@ struct ExistingAnchorState {
     prompt_status: Option<UserPromptStatus>,
     plan_checklist: Option<PlanChecklistPayload>,
     elicitation_card: Option<ElicitationCardPayload>,
+    diagnostic_notice: Option<DiagnosticNoticePayload>,
     old_payload_blob_id: Option<String>,
     created_at_ms: Option<i64>,
 }
@@ -2599,6 +2612,7 @@ fn load_existing_anchor_state(
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             old_payload_blob_id: None,
             created_at_ms: None,
         });
@@ -2649,6 +2663,7 @@ fn load_existing_anchor_state(
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             old_payload_blob_id: old.payload_blob_id,
             created_at_ms: preserved_created_at_ms,
         });
@@ -2696,6 +2711,7 @@ fn load_existing_anchor_state(
         prompt_status: old_delta.prompt_status,
         plan_checklist: old_delta.plan_checklist,
         elicitation_card: old_delta.elicitation_card,
+        diagnostic_notice: old_delta.diagnostic_notice,
         old_payload_blob_id: old.payload_blob_id,
         created_at_ms: preserved_created_at_ms,
     })
@@ -2833,6 +2849,7 @@ fn resolve_merged_anchor_payload(
         prompt_status: state.prompt_status,
         plan_checklist: state.plan_checklist,
         elicitation_card: state.elicitation_card,
+        diagnostic_notice: state.diagnostic_notice,
         created_at_ms: state.created_at_ms,
     })
 }
@@ -2911,6 +2928,11 @@ fn upsert_single_anchor_event(
     } else {
         item.elicitation_card.clone().or(merged.elicitation_card)
     };
+    let final_diagnostic_notice = if item.merge_mode == DeltaMergeMode::Replace {
+        item.diagnostic_notice.clone()
+    } else {
+        item.diagnostic_notice.clone().or(merged.diagnostic_notice)
+    };
     let approval_card_json =
         serialize_optional_json(final_card.as_ref(), "序列化 ApprovalCardPayload 失败")?;
     let delegation_json = serialize_optional_json(
@@ -2946,6 +2968,7 @@ fn upsert_single_anchor_event(
         prompt_status: final_prompt_status,
         plan_checklist: final_plan_checklist,
         elicitation_card: final_elicitation_card,
+        diagnostic_notice: final_diagnostic_notice,
         created_at_ms: final_created_at_ms,
     };
     let payload_json =
@@ -4990,6 +5013,7 @@ mod tests {
                     prompt_status: None,
                     plan_checklist: None,
                     elicitation_card: None,
+                    diagnostic_notice: None,
                     created_at_ms: None,
                 },
             })
@@ -5013,6 +5037,7 @@ mod tests {
                     prompt_status: Some(UserPromptStatus::CancelledQueued),
                     plan_checklist: None,
                     elicitation_card: None,
+                    diagnostic_notice: None,
                     created_at_ms: None,
                 },
             })
@@ -5062,6 +5087,7 @@ mod tests {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: Some(card),
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
         }
@@ -5110,14 +5136,17 @@ mod tests {
         }];
         let pending_card = ElicitationCardPayload {
             elicitation_id: "el-store-1".to_owned(),
+            mode: auriga_contract::ElicitationMode::Form,
             status: ElicitationCardStatus::Pending,
             questions: questions.clone(),
             allow_custom_input: true,
             subagent_session_id: Some("sub-1".to_owned()),
             submitted_answer: None,
+            url_auth: None,
         };
         let submitted_card = ElicitationCardPayload {
             elicitation_id: "el-store-1".to_owned(),
+            mode: auriga_contract::ElicitationMode::Form,
             status: ElicitationCardStatus::Submitted,
             questions,
             allow_custom_input: true,
@@ -5129,6 +5158,7 @@ mod tests {
                 }],
                 custom_note: Some("note".to_owned()),
             }),
+            url_auth: None,
         };
 
         // 同批先后收到 Pending 与 Submitted 的 Replace 增量，应最终冻结为 Submitted
@@ -5161,6 +5191,130 @@ mod tests {
         assert_eq!(page.items.len(), 1);
         assert!(page.items[0].is_complete);
         assert_eq!(page.items[0].elicitation_card, Some(submitted_card));
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn diagnostic_notice_and_url_auth_persist_through_payload_json_and_roundtrip() {
+        use auriga_contract::{
+            DiagnosticNoticeKind, ElicitationCardStatus, ElicitationMode, ElicitationUrlAuthWire,
+        };
+
+        let unique = format!(
+            "auriga-store-diag-url-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let root = std::env::temp_dir().join(unique);
+        let db_path = root.join("transcript.db");
+        let blobs_dir = root.join("blobs");
+        let store = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
+            .expect("open transcript store");
+        let gen1 = TimelineGeneration::new(0x9003, 1);
+        let s1 = TimelineEventStamp::try_new_anchor(gen1, std::num::NonZeroU64::MIN).expect("s1");
+        let s2 =
+            TimelineEventStamp::try_new_anchor(gen1, std::num::NonZeroU64::new(2).expect("s2"))
+                .expect("s2");
+
+        let url_card = ElicitationCardPayload {
+            elicitation_id: "el-url-store".to_owned(),
+            mode: ElicitationMode::Url,
+            status: ElicitationCardStatus::Submitted,
+            questions: vec![],
+            allow_custom_input: false,
+            subagent_session_id: None,
+            submitted_answer: None,
+            url_auth: Some(ElicitationUrlAuthWire {
+                scheme: "https".to_owned(),
+                display_origin: "https://auth.example.com".to_owned(),
+                display_host: "auth.example.com".to_owned(),
+                display_path: "/oauth/authorize".to_owned(),
+                has_query_params: true,
+                message: Some("请完成登录授权".to_owned()),
+                browser_opened: true,
+            }),
+        };
+        let diag = DiagnosticNoticePayload {
+            notice_id: "diag-store-1".to_owned(),
+            kind: DiagnosticNoticeKind::UnsupportedReverseRequest,
+            method: Some("experimental/futurePrompt".to_owned()),
+            summary: "底层发起了暂不支持的交互请求 experimental/futurePrompt，已自动安全拒绝。"
+                .to_owned(),
+            subagent_session_id: None,
+        };
+
+        store
+            .append_delta(TranscriptDeltaEntry {
+                root_session_id: "sess-d10b".to_owned(),
+                stamp: s1,
+                merge_mode: DeltaMergeMode::Replace,
+                delta: TimelineDelta {
+                    item_key: "elicitation:el-url-store".to_owned(),
+                    kind: TimelineItemKind::ElicitationCard,
+                    turn_index: 0,
+                    is_complete: true,
+                    text_delta: None,
+                    subagent_session_id: None,
+                    delegation: None,
+                    approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
+                    prompt_status: None,
+                    plan_checklist: None,
+                    elicitation_card: Some(url_card.clone()),
+                    diagnostic_notice: None,
+                    created_at_ms: None,
+                },
+            })
+            .expect("append url card");
+        store
+            .append_delta(TranscriptDeltaEntry {
+                root_session_id: "sess-d10b".to_owned(),
+                stamp: s2,
+                merge_mode: DeltaMergeMode::Replace,
+                delta: TimelineDelta {
+                    item_key: "diag:diag-store-1".to_owned(),
+                    kind: TimelineItemKind::DiagnosticNotice,
+                    turn_index: 0,
+                    is_complete: true,
+                    text_delta: Some(diag.summary.clone()),
+                    subagent_session_id: None,
+                    delegation: None,
+                    approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
+                    prompt_status: None,
+                    plan_checklist: None,
+                    elicitation_card: None,
+                    diagnostic_notice: Some(diag.clone()),
+                    created_at_ms: None,
+                },
+            })
+            .expect("append diag notice");
+        store.flush_session_clean("sess-d10b").expect("flush");
+        drop(store);
+
+        let reopened =
+            TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
+                .expect("reopen transcript store");
+        let page = reopened
+            .query_turns_page(
+                "sess-d10b",
+                gen1,
+                TurnPageDirection::ForwardFromFirst,
+                None,
+                10,
+            )
+            .expect("query page");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].elicitation_card, Some(url_card));
+        assert_eq!(page.items[1].kind, TimelineItemKind::DiagnosticNotice);
+        assert_eq!(page.items[1].diagnostic_notice, Some(diag));
 
         drop(reopened);
         let _ = std::fs::remove_dir_all(&root);

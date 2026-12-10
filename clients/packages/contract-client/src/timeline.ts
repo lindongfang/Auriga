@@ -12,6 +12,7 @@
 import type {
   ApprovalCardPayload,
   CursorStreamFrame,
+  DiagnosticNoticePayload,
   ElicitationCardPayload,
   FileDiffPayload,
   PlanChecklistPayload,
@@ -47,6 +48,7 @@ export interface ProjectedTimelineItem {
   readonly payloadRawBytes: number | null;
   readonly planChecklist: PlanChecklistPayload | null;
   readonly elicitationCard: ElicitationCardPayload | null;
+  readonly diagnosticNotice: DiagnosticNoticePayload | null;
 }
 
 /** 单个子 Agent 会话的作用域状态。 */
@@ -143,6 +145,7 @@ function historyItemToProjected(item: TimelineHistoryItem): ProjectedTimelineIte
     payloadRawBytes: item.payloadRawBytes ?? null,
     planChecklist: item.planChecklist ?? null,
     elicitationCard: item.elicitationCard ?? null,
+    diagnosticNotice: item.diagnosticNotice ?? null,
   };
 }
 
@@ -302,6 +305,7 @@ function mergeDeltaIntoList(
       payloadRawBytes: null,
       planChecklist: delta.planChecklist ?? null,
       elicitationCard: delta.elicitationCard ?? null,
+      diagnosticNotice: delta.diagnosticNotice ?? null,
     };
     return [...items, created].sort(compareProjectedItems);
   }
@@ -342,6 +346,8 @@ function mergeDeltaIntoList(
       delta.planChecklist != null ? delta.planChecklist : current.planChecklist,
     elicitationCard:
       delta.elicitationCard != null ? delta.elicitationCard : current.elicitationCard,
+    diagnosticNotice:
+      delta.diagnosticNotice != null ? delta.diagnosticNotice : current.diagnosticNotice,
   };
 
   const next = [...items];

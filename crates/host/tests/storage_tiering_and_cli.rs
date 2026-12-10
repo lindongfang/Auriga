@@ -94,6 +94,7 @@ fn write_heavy_tool_call(
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
         })
@@ -638,6 +639,7 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
         })
@@ -661,6 +663,7 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
         })
@@ -698,6 +701,7 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
         })

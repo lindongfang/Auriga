@@ -1150,6 +1150,7 @@ impl ProbeHarnessSession {
                     subagent_session_id: None,
                     questions: Self::build_elicitation_questions(),
                     allow_custom_input: true,
+                    url_auth: None,
                     responder: resp_tx,
                     response_committed: commit_rx,
                 },
@@ -1195,7 +1196,10 @@ impl ProbeHarnessSession {
                     .await;
                 turn_state.emit_turn_finished_once(&tx, "end_turn").await;
             }
-            Ok(HarnessElicitationDecision::Cancelled) => {
+            Ok(
+                HarnessElicitationDecision::UrlAuthCompleted
+                | HarnessElicitationDecision::Cancelled,
+            ) => {
                 let aborted = turn_state.is_cancelled(&shutdown);
                 let _ = commit_tx.send(!aborted);
                 turn_state.emit_turn_finished_once(&tx, "cancelled").await;

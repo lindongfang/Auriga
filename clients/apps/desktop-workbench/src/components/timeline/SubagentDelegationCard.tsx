@@ -71,6 +71,7 @@ export interface SubagentDelegationCardProps {
   readonly delegation: SubagentDelegationPayload;
   readonly subagentTimelines: Readonly<Record<string, SubagentTimelineState>>;
   readonly canInteract: boolean;
+  readonly isLocalOwner?: boolean | undefined;
   readonly displayMode?: ChatDisplayMode | undefined;
   readonly defaultExpanded?: boolean | undefined;
   readonly providerId?: string | undefined;
@@ -85,6 +86,7 @@ export interface SubagentDelegationCardProps {
   readonly onRespondElicitation?:
     | ((elicitationId: string, decision: ElicitationDecisionInput) => Promise<void>)
     | undefined;
+  readonly onOpenElicitationUrl?: ((elicitationId: string) => Promise<void>) | undefined;
   readonly onExpandSubagent?: ((subagentSessionId: string) => Promise<void>) | undefined;
   readonly onLoadMoreSubagent?: ((subagentSessionId: string) => Promise<void>) | undefined;
   readonly onInspectRaw?: ((item: ProjectedTimelineItem) => void) | undefined;
@@ -299,6 +301,7 @@ export function SubagentDelegationCard(props: SubagentDelegationCardProps) {
             items={subState()?.items ?? []}
             subagentTimelines={props.subagentTimelines}
             canInteract={props.canInteract}
+            isLocalOwner={props.isLocalOwner}
             displayMode={props.displayMode}
             isSubagent={true}
             providerId={props.providerId}
@@ -309,6 +312,7 @@ export function SubagentDelegationCard(props: SubagentDelegationCardProps) {
             loadBlobRange={props.loadBlobRange}
             onDecideApproval={props.onDecideApproval}
             onRespondElicitation={props.onRespondElicitation}
+            onOpenElicitationUrl={props.onOpenElicitationUrl}
             onExpandSubagent={props.onExpandSubagent}
             onLoadMoreSubagent={props.onLoadMoreSubagent}
             onInspectRaw={props.onInspectRaw}

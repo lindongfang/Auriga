@@ -1518,6 +1518,20 @@ fn run_mock_codex_app_server(args: &[String]) {
                         );
                     }
                     _ => {
+                        if prompt_text.contains("[UNKNOWN_REVERSE_REQUEST]") {
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "id": "codex-unk-1",
+                                    "method": "experimental/futureInteraction",
+                                    "params": {
+                                        "threadId": tid,
+                                        "secret": "AURIGA_E2E_CODEX_UNKNOWN_SECRET"
+                                    }
+                                }),
+                            );
+                            continue;
+                        }
                         if prompt_text.contains("[MOCK_TURN_FAILED_401]") {
                             write_frame(
                                 &stdout,
@@ -2035,6 +2049,30 @@ fn run_mock_codex_app_server(args: &[String]) {
                                 "turnId": format!("turn-{turn_seq}"),
                                 "itemId": "root-after-sub-ui",
                                 "delta": "codex-subagent-elicit-complete"
+                            }
+                        }),
+                    );
+                    write_frame(
+                        &stdout,
+                        &json!({
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": "codex-raw-root-1",
+                                "turn": { "id": format!("turn-{turn_seq}"), "status": "completed" }
+                            }
+                        }),
+                    );
+                } else if resp_id == json!("codex-unk-1") {
+                    let code = msg["error"]["code"].as_i64().unwrap_or(0);
+                    write_frame(
+                        &stdout,
+                        &json!({
+                            "method": "item/agentMessage/delta",
+                            "params": {
+                                "threadId": "codex-raw-root-1",
+                                "turnId": format!("turn-{turn_seq}"),
+                                "itemId": "msg-after-codex-unk",
+                                "delta": format!("codex-unknown-reverse:{code}")
                             }
                         }),
                     );

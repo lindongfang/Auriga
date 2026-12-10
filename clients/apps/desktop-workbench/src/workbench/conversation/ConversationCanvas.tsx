@@ -44,6 +44,7 @@ export interface ConversationCanvasProps {
   readonly timeline: SessionTimelineState | null;
   readonly subagentIndex?: readonly SubagentIndexEntry[] | undefined;
   readonly canInteract: boolean;
+  readonly isLocalOwner?: boolean | undefined;
   readonly canUnarchive?: boolean | undefined;
   readonly displayMode: ChatDisplayMode;
   readonly loadingOlder?: boolean | undefined;
@@ -62,6 +63,7 @@ export interface ConversationCanvasProps {
   readonly onRespondElicitation?:
     | ((elicitationId: string, decision: ElicitationDecisionInput) => Promise<void>)
     | undefined;
+  readonly onOpenElicitationUrl?: ((elicitationId: string) => Promise<void>) | undefined;
   readonly loadBlobRange?: BlobRangeLoader | undefined;
   readonly onInspectRaw?: ((item: ProjectedTimelineItem) => void) | undefined;
   readonly onOpenFileDiff?:
@@ -526,6 +528,7 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
                   items={tl().mainItems}
                   subagentTimelines={tl().subagentTimelines}
                   canInteract={props.canInteract}
+                  isLocalOwner={props.isLocalOwner}
                   displayMode={props.displayMode}
                   isSubagent={false}
                   providerId={props.session?.harnessId}
@@ -540,6 +543,7 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
                   loadBlobRange={props.loadBlobRange}
                   onDecideApproval={props.onDecideApproval}
                   onRespondElicitation={props.onRespondElicitation}
+                  onOpenElicitationUrl={props.onOpenElicitationUrl}
                   onExpandSubagent={props.onExpandSubagent}
                   onLoadMoreSubagent={props.onLoadMoreSubagent}
                   onInspectRaw={props.onInspectRaw}
