@@ -89,10 +89,13 @@ impl RetryBackoffBudget {
     }
 
     fn next_sleep_duration(&mut self) -> Option<Duration> {
+        self.next_sleep_duration_at(Instant::now())
+    }
+
+    fn next_sleep_duration_at(&mut self, now: Instant) -> Option<Duration> {
         if self.max_total_wait.is_zero() {
             return None;
         }
-        let now = Instant::now();
         let deadline = *self
             .deadline
             .get_or_insert_with(|| now + self.max_total_wait);
@@ -1075,10 +1078,25 @@ fn remove_dir_with_budget(
 fn remove_dir_with_budget_using<F>(
     dir: &Path,
     budget: &mut RetryBackoffBudget,
-    mut remover: F,
+    remover: F,
 ) -> Result<(), WorktreeOpError>
 where
     F: FnMut(&Path) -> io::Result<()>,
+{
+    remove_dir_with_budget_with_clock(dir, budget, remover, Instant::now, thread::sleep)
+}
+
+fn remove_dir_with_budget_with_clock<F, Now, Sleep>(
+    dir: &Path,
+    budget: &mut RetryBackoffBudget,
+    mut remover: F,
+    mut now: Now,
+    mut sleep: Sleep,
+) -> Result<(), WorktreeOpError>
+where
+    F: FnMut(&Path) -> io::Result<()>,
+    Now: FnMut() -> Instant,
+    Sleep: FnMut(Duration),
 {
     loop {
         match remover(dir) {
@@ -1088,11 +1106,11 @@ where
                 return Err(WorktreeOpError::io("移除受管 Worktree 目录", err));
             }
             Err(err) => {
-                let Some(sleep_dur) = budget.next_sleep_duration() else {
+                let Some(sleep_dur) = budget.next_sleep_duration_at(now()) else {
                     return Err(WorktreeOpError::io("移除受管 Worktree 目录", err));
                 };
                 REMOVE_RETRY_COUNTER.fetch_add(1, Ordering::Relaxed);
-                thread::sleep(sleep_dur);
+                sleep(sleep_dur);
             }
         }
     }
@@ -2058,6 +2076,32 @@ fn main() {{
         let _ = fs::remove_dir_all(&temp);
     }
 
+    /// 确定性测试虚拟时钟：记录退避睡眠时长并推进虚拟时间，避免单测受宿主机调度抖动影响。
+    struct FakeClock {
+        base: Instant,
+        elapsed: Duration,
+        sleeps: Vec<Duration>,
+    }
+
+    impl FakeClock {
+        fn new() -> Self {
+            Self {
+                base: Instant::now(),
+                elapsed: Duration::ZERO,
+                sleeps: Vec::new(),
+            }
+        }
+
+        fn now(&self) -> Instant {
+            self.base + self.elapsed
+        }
+
+        fn sleep(&mut self, duration: Duration) {
+            self.sleeps.push(duration);
+            self.elapsed += duration;
+        }
+    }
+
     #[test]
     fn remove_dir_retries_on_transient_errors_with_exponential_backoff_and_succeeds() {
         let temp = make_temp_dir("exp-backoff-ok");
@@ -2072,48 +2116,58 @@ fn main() {{
         };
         let mut budget = RetryBackoffBudget::new(policy);
         let mut calls = 0_usize;
-        let start = Instant::now();
-        let res = remove_dir_with_budget_using(&wt_dir, &mut budget, |path| {
-            calls += 1;
-            match calls {
-                1 => Err(io::Error::new(
-                    io::ErrorKind::DirectoryNotEmpty,
-                    "transient dir not empty",
-                )),
-                2 => {
-                    #[cfg(windows)]
-                    {
-                        Err(io::Error::from_raw_os_error(32))
+        let clock = std::cell::RefCell::new(FakeClock::new());
+        let res = remove_dir_with_budget_with_clock(
+            &wt_dir,
+            &mut budget,
+            |path| {
+                calls += 1;
+                match calls {
+                    1 => Err(io::Error::new(
+                        io::ErrorKind::DirectoryNotEmpty,
+                        "transient dir not empty",
+                    )),
+                    2 => {
+                        #[cfg(windows)]
+                        {
+                            Err(io::Error::from_raw_os_error(32))
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            Err(io::Error::from_raw_os_error(libc::EBUSY))
+                        }
                     }
-                    #[cfg(not(windows))]
-                    {
-                        Err(io::Error::from_raw_os_error(libc::EBUSY))
+                    3 => {
+                        #[cfg(windows)]
+                        {
+                            Err(io::Error::from_raw_os_error(5))
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            Err(io::Error::from_raw_os_error(libc::ENOTEMPTY))
+                        }
                     }
+                    _ => fs::remove_dir_all(path),
                 }
-                3 => {
-                    #[cfg(windows)]
-                    {
-                        Err(io::Error::from_raw_os_error(5))
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        Err(io::Error::from_raw_os_error(libc::ENOTEMPTY))
-                    }
-                }
-                _ => fs::remove_dir_all(path),
-            }
-        });
+            },
+            || clock.borrow().now(),
+            |dur| clock.borrow_mut().sleep(dur),
+        );
+        let clock = clock.into_inner();
 
         assert!(res.is_ok(), "预期第 4 次成功删除：{res:?}");
         assert_eq!(calls, 4);
         assert_eq!(budget.retries_performed(), 3);
         assert!(!wt_dir.exists());
-        // 指数退避 20ms + 40ms + 80ms = 140ms（留一定调度余量断言 >= 100ms）。
-        assert!(
-            start.elapsed() >= Duration::from_millis(100),
-            "耗时过短说明未按指数退避等待：{:?}",
-            start.elapsed()
+        assert_eq!(
+            clock.sleeps,
+            vec![
+                Duration::from_millis(20),
+                Duration::from_millis(40),
+                Duration::from_millis(80),
+            ]
         );
+        assert_eq!(clock.elapsed, Duration::from_millis(140));
         let _ = fs::remove_dir_all(&temp);
     }
 
@@ -2217,25 +2271,33 @@ fn main() {{
             max_total_wait: Duration::from_millis(120),
         };
         let mut budget = RetryBackoffBudget::new(policy);
-        let start = Instant::now();
-        let res = remove_dir_with_budget_using(&wt_dir, &mut budget, |_| {
-            Err(io::Error::new(
-                io::ErrorKind::DirectoryNotEmpty,
-                "permanent busy simulation",
-            ))
-        });
-        let elapsed = start.elapsed();
+        let clock = std::cell::RefCell::new(FakeClock::new());
+        let res = remove_dir_with_budget_with_clock(
+            &wt_dir,
+            &mut budget,
+            |_| {
+                Err(io::Error::new(
+                    io::ErrorKind::DirectoryNotEmpty,
+                    "permanent busy simulation",
+                ))
+            },
+            || clock.borrow().now(),
+            |dur| clock.borrow_mut().sleep(dur),
+        );
+        let clock = clock.into_inner();
 
         assert!(matches!(res, Err(WorktreeOpError::Io { .. })));
-        assert!(
-            budget.retries_performed() >= 2,
-            "预算内至少应发生多次重试，实际={}",
-            budget.retries_performed()
+        assert_eq!(
+            clock.sleeps,
+            vec![
+                Duration::from_millis(15),
+                Duration::from_millis(30),
+                Duration::from_millis(40),
+                Duration::from_millis(35),
+            ]
         );
-        assert!(
-            elapsed < Duration::from_millis(600),
-            "超出总预算仍卡死未返回：{elapsed:?}"
-        );
+        assert_eq!(budget.retries_performed(), 4);
+        assert_eq!(clock.elapsed, Duration::from_millis(120));
         let _ = fs::remove_dir_all(&temp);
     }
 
@@ -2303,7 +2365,8 @@ fn main() {{
         let elapsed = start.elapsed();
 
         let err = res.expect_err("永久瞬态占用超总预算必须失败");
-        assert!(retries >= 2, "预期至少重试 2 次，实际={retries}");
+        // 多轮指数退避与尾段预算截断已由虚拟时钟单测精确覆盖，此处聚焦真实子进程链路的超预算终止与错误路径脱敏。
+        assert!(retries >= 1, "预期至少重试 1 次，实际={retries}");
         assert!(
             elapsed < Duration::from_secs(4),
             "超预算失败耗时过长：{elapsed:?}"
