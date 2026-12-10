@@ -362,6 +362,15 @@ pub trait HarnessSessionHandle: Send + Sync {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
 
+    /// 声明运行期 `set_session_config` 写入的覆写是否仅驻留于当前会话句柄内存、
+    /// 需在会话经历空闲卸载或共享守护重启后 `resume_session` 时仅重放用户显式修改过的维度。
+    ///
+    /// 默认返回 `false`（如标准 ACP 由底层会话持久落定，下次 `resume` 认原生回传绝不二次覆写回环）；
+    /// 无独立持久化配置 RPC、仅靠后续 `turn/start` 透传回合级覆写的驱动（如 Codex App Server）返回 `true`。
+    fn requires_runtime_config_reapply_on_resume(&self) -> bool {
+        false
+    }
+
     /// 请求取消当前下行会话正在进行的执行。
     fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>>;
 

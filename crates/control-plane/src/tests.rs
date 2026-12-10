@@ -13204,10 +13204,11 @@ mod p3_cp1_issue424_tests {
         ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
         ContractErrorCategory, DeltaMergeMode, DriverTrackWire, ElicitationQuestionWire,
         HarnessCapabilities, HarnessPermissionModeWire, HarnessReloadEnvParams,
-        HarnessReloadEnvResult, HelloFrame, ReviewTargetWire, ServerFrame,
-        SessionConfigUpdateParams, SessionCreateParams, SessionForkParams, SessionListParams,
-        SessionPromptParams, SessionReviewParams, SubscriptionTarget, TimelineDelta,
-        TimelineEventStamp, TimelineItemKind, TurnIdleWarningPayload, WatchState, WatchTopic,
+        HarnessReloadEnvResult, HelloFrame, ReviewTargetWire, ServerFrame, SessionArchiveParams,
+        SessionConfigUpdateParams, SessionCreateParams, SessionDeleteHardParams, SessionForkParams,
+        SessionListParams, SessionPromptParams, SessionReviewParams, SubscriptionTarget,
+        TimelineDelta, TimelineEventStamp, TimelineItemKind, TurnIdleWarningPayload, WatchState,
+        WatchTopic,
     };
     use tokio::sync::{mpsc, oneshot};
     use tokio_util::sync::CancellationToken;
@@ -13272,6 +13273,8 @@ mod p3_cp1_issue424_tests {
         next_native_seq: AtomicUsize,
         resume_calls: AtomicUsize,
         set_config_calls: AtomicUsize,
+        set_config_payloads: Mutex<Vec<(Option<String>, Option<String>)>>,
+        reapply_on_resume: AtomicBool,
         shutdown_calls: AtomicUsize,
         effort_prompts: Mutex<Vec<Option<String>>>,
         review_calls: AtomicUsize,
@@ -13294,6 +13297,8 @@ mod p3_cp1_issue424_tests {
                 next_native_seq: AtomicUsize::new(1),
                 resume_calls: AtomicUsize::new(0),
                 set_config_calls: AtomicUsize::new(0),
+                set_config_payloads: Mutex::new(Vec::new()),
+                reapply_on_resume: AtomicBool::new(false),
                 shutdown_calls: AtomicUsize::new(0),
                 effort_prompts: Mutex::new(Vec::new()),
                 review_calls: AtomicUsize::new(0),
@@ -13369,11 +13374,18 @@ mod p3_cp1_issue424_tests {
 
         fn set_session_config<'a>(
             &'a self,
-            _model: Option<&'a str>,
-            _permission_mode: Option<&'a str>,
+            model: Option<&'a str>,
+            permission_mode: Option<&'a str>,
         ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
             self.state.set_config_calls.fetch_add(1, Ordering::SeqCst);
+            if let Ok(mut payloads) = self.state.set_config_payloads.lock() {
+                payloads.push((model.map(str::to_owned), permission_mode.map(str::to_owned)));
+            }
             Box::pin(async { Ok(()) })
+        }
+
+        fn requires_runtime_config_reapply_on_resume(&self) -> bool {
+            self.state.reapply_on_resume.load(Ordering::SeqCst)
         }
 
         fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
@@ -14977,5 +14989,247 @@ mod p3_cp1_issue424_tests {
             }
         ));
         unsup_app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn codex_runtime_config_reapply_retains_only_changed_dimension_and_clears_on_archive_delete()
+     {
+        let state = Arc::new(Cp1TestHarnessState::default());
+        state.reapply_on_resume.store(true, Ordering::SeqCst);
+        state.caps_by_harness.lock().expect("caps").insert(
+            "codex".to_owned(),
+            HarnessCapabilities {
+                driver_track: DriverTrackWire::Native,
+                models: vec!["gpt-5.4".to_owned(), "gpt-5.4-mini".to_owned()],
+                default_model: Some("gpt-5.4".to_owned()),
+                permission_modes: vec![
+                    HarnessPermissionModeWire {
+                        id: "read-only".to_owned(),
+                        label: "read-only".to_owned(),
+                        description: None,
+                        dangerous: false,
+                    },
+                    HarnessPermissionModeWire {
+                        id: "workspace-write".to_owned(),
+                        label: "workspace-write".to_owned(),
+                        description: None,
+                        dangerous: false,
+                    },
+                ],
+                default_permission_mode: Some("workspace-write".to_owned()),
+                ..HarnessCapabilities::default()
+            },
+        );
+        let (app, trust) = build_424_app(
+            AppConfig::new("node-461-retain"),
+            Arc::clone(&state),
+            Arc::new(CountingSnapshotSink::default()),
+        );
+        let owner = owner_grant(&trust);
+
+        // 1. 运行期仅切换 model（不改 permission_mode），未发回合即卸载 -> resume 时仅重放 model，permission_mode 严格为 None。
+        let sid_changed =
+            create_session_id(&app, &owner, "461-mk-changed", "codex", None, None).await;
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner,
+                "461-p1",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_changed.clone(),
+                    text: "init".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner,
+                "461-upd-model",
+                CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                    session_id: sid_changed.clone(),
+                    model: Some("gpt-5.4-mini".to_owned()),
+                    permission_mode: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        state.set_config_payloads.lock().expect("p").clear();
+
+        app.unload_session(&sid_changed).await;
+        *state.opened_initial_model.lock().expect("im") = Some("gpt-5.4".to_owned());
+        *state.opened_initial_mode.lock().expect("ipm") = Some("workspace-write".to_owned());
+
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner,
+                "461-p2",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_changed.clone(),
+                    text: "after-unload".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert_eq!(
+            *state.set_config_payloads.lock().expect("p"),
+            vec![(Some("gpt-5.4-mini".to_owned()), None)]
+        );
+
+        // 校验 SessionSummary 展示保留的新模型与未改的观测权限模式。
+        let CommandOutcome::Ok {
+            response: CommandResponse::SessionList(list1),
+        } = app
+            .execute_idempotent_command(
+                &owner,
+                "461-list-1",
+                CommandPayload::SessionList(SessionListParams {
+                    include_archived: false,
+                }),
+            )
+            .await
+        else {
+            panic!("expected SessionList");
+        };
+        let sum_changed = list1
+            .sessions
+            .iter()
+            .find(|s| s.session_id == sid_changed)
+            .expect("changed summary");
+        assert_eq!(sum_changed.model.as_deref(), Some("gpt-5.4-mini"));
+        assert_eq!(
+            sum_changed.permission_mode.as_deref(),
+            Some("workspace-write")
+        );
+
+        // 2. 对照组：纯未修改会话卸载后 resume，即使原生返回模型/权限，也绝不触发 set_session_config。
+        let sid_clean = create_session_id(&app, &owner, "461-mk-clean", "codex", None, None).await;
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner,
+                "461-clean-p1",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_clean.clone(),
+                    text: "init".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        state.set_config_payloads.lock().expect("p").clear();
+        app.unload_session(&sid_clean).await;
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner,
+                "461-clean-p2",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_clean.clone(),
+                    text: "after-clean-unload".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert!(state.set_config_payloads.lock().expect("p").is_empty());
+
+        // 3. 归档后彻底清除内存保留覆写与活跃 Actor。
+        assert!(
+            app.session_hub()
+                .session_configs()
+                .contains_key(&sid_changed)
+        );
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner,
+                "461-arch",
+                CommandPayload::SessionArchive(SessionArchiveParams {
+                    session_id: sid_changed.clone(),
+                    archived: true,
+                    cleanup_worktree: false,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert!(
+            !app.session_hub()
+                .session_configs()
+                .contains_key(&sid_changed)
+        );
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner,
+                "461-unarch",
+                CommandPayload::SessionArchive(SessionArchiveParams {
+                    session_id: sid_changed.clone(),
+                    archived: false,
+                    cleanup_worktree: false,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        state.set_config_payloads.lock().expect("p").clear();
+        app.unload_session(&sid_changed).await;
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner,
+                "461-p3-after-unarch",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_changed.clone(),
+                    text: "after-unarchive".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert!(
+            state.set_config_payloads.lock().expect("p").is_empty(),
+            "归档再恢复后不应残留已清理的内存保留覆写"
+        );
+
+        // 4. 硬删除同样彻底清理内存配置。
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner,
+                "461-upd-clean",
+                CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                    session_id: sid_clean.clone(),
+                    model: Some("gpt-5.4-mini".to_owned()),
+                    permission_mode: Some("read-only".to_owned()),
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert!(app.session_hub().session_configs().contains_key(&sid_clean));
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner,
+                "461-del",
+                CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                    session_id: sid_clean.clone(),
+                    cleanup_worktree: false,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert!(!app.session_hub().session_configs().contains_key(&sid_clean));
+
+        app.shutdown_sessions().await;
     }
 }

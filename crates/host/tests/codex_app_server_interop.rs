@@ -13,10 +13,11 @@ use auriga_contract::{
     ElicitationQuestionAnswerWire, ElicitationRespondParams, EmptyCommandParams,
     ExternalSessionPromptParams, FileDiffChangeKind, HarnessConfigUpdateParams, HelloFrame,
     PermissionDecisionInput, ReviewTargetWire, ServerFrame, SessionArchiveParams,
-    SessionCancelParams, SessionCreateParams, SessionDeleteHardParams, SessionForkParams,
-    SessionHistoryPageParams, SessionListParams, SessionPromptParams, SessionRevertParams,
-    SessionReviewParams, SessionSteerParams, StreamResumeCursor, SubagentStatus, TimelineDelta,
-    TimelineItemKind, TurnIdleWarningPayload, TurnPageDirectionWire, WatchState, WatchTopic,
+    SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams, SessionDeleteHardParams,
+    SessionForkParams, SessionHistoryPageParams, SessionListParams, SessionPromptParams,
+    SessionRevertParams, SessionReviewParams, SessionSteerParams, StreamResumeCursor,
+    SubagentStatus, TimelineDelta, TimelineItemKind, TurnIdleWarningPayload, TurnPageDirectionWire,
+    WatchState, WatchTopic,
 };
 use auriga_control_plane::domain::trust::{ConnectionGrant, LocalPeerEvidence, OsUserId};
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
@@ -1707,7 +1708,7 @@ async fn acp_038_dual_track_routing_no_fallback_and_cross_track_isolation_e2e() 
         })
         .await
         .err();
-    assert_eq!(err, Some(ContractErrorCategory::InternalUnavailable));
+    assert_eq!(err, Some(ContractErrorCategory::HarnessQuotaExhausted));
     let route_wire = std::fs::read_to_string(&route_wire_log).expect("route wire log");
     assert!(
         route_wire.contains("\"thread/start\""),
@@ -2018,6 +2019,9 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         .expect("doctor codex entry");
     assert!(doc_codex.binary_found);
     assert!(doc_codex.binary_path.is_some());
+    assert_eq!(doc_codex.capabilities.driver_track, DriverTrackWire::Native);
+    assert!(!doc_codex.capabilities.supports_effort);
+    assert!(doc_codex.capabilities.supported_efforts.is_empty());
     assert!(
         !log_file.exists(),
         "不开启探针的 HostDoctor 绝不能拉起子进程"
@@ -2041,13 +2045,16 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
     );
     assert_eq!(codex_cfg.capabilities.driver_track, DriverTrackWire::Native);
     assert!(codex_cfg.capabilities.supports_effort);
+    assert_eq!(
+        codex_cfg.capabilities.supported_efforts,
+        vec!["low", "medium", "high"]
+    );
     assert!(codex_cfg.capabilities.supports_steer);
     assert!(codex_cfg.capabilities.supports_fork);
     assert!(codex_cfg.capabilities.supports_revert);
     assert!(codex_cfg.capabilities.supports_review);
     assert!(codex_cfg.capabilities.supports_structured_diff);
     assert!(codex_cfg.capabilities.supports_usage_telemetry);
-    assert_eq!(doc_codex.capabilities, codex_cfg.capabilities);
     let pi_cfg = cfg_list
         .harnesses
         .iter()
@@ -4094,7 +4101,7 @@ async fn verify_acp052_reused_transport_closed_retry_boundary() {
         },
     );
     let err = adapter.start_session(spec).await.err();
-    assert_eq!(err, Some(ContractErrorCategory::InternalUnavailable));
+    assert_eq!(err, Some(ContractErrorCategory::HarnessQuotaExhausted));
     let err_wire_txt = std::fs::read_to_string(&err_wire).expect("err wire");
     assert_eq!(
         err_wire_txt
@@ -5096,4 +5103,687 @@ async fn issue_426_codex_resume_observation_blind_approval_and_delayed_temp_clea
     );
     assert!(blob_orig.is_file(), "回合临时图清理绝不能删除 blobs 正本");
     host_d11.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn issue461_codex_risk_errors_transparent_redaction_and_zero_circuit_breaker() {
+    let tmp = TempTestDir::new("codex-461-risk");
+    let _logger = install_test_logger(&tmp);
+    let reg = mock_codex_registry(BTreeMap::from([(
+        "AURIGA_MOCK_CODEX_THREAD_START_ERROR_SEQUENCE".to_owned(),
+        "401,403,429,ok".to_owned(),
+    )]));
+    let (cfg, ws) = build_isolated_host_config(
+        &tmp,
+        reg,
+        Duration::from_secs(4),
+        Duration::from_secs(6),
+        None,
+        Duration::from_millis(500),
+    );
+    let host = HeadlessHost::start(cfg).expect("start risk host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 1. thread/start 阶段连续触发 401 / 403 / 429，验证准确分类映射，且第 4 次建连直通成功（零跨会话熔断）。
+    for expected_cat in [
+        ContractErrorCategory::HarnessAuthRequired,
+        ContractErrorCategory::HarnessTosRestricted,
+        ContractErrorCategory::HarnessQuotaExhausted,
+    ] {
+        let sid = create_codex_session(&mut client, &ws).await;
+        let err = client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid,
+                text: "trigger thread start error".to_owned(),
+                attachment_blob_ids: Vec::new(),
+                effort: None,
+            }))
+            .await
+            .expect_err("thread/start risk error must bubble");
+        assert_eq!(err.0, expected_cat);
+        assert!(!err.1.contains("sk-codex-risk-secret"));
+    }
+
+    // 第 4 个会话在同一宿主/共享守护配置上立刻成功建连。
+    let sid_ok = create_codex_session(&mut client, &ws).await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_ok.clone(),
+            text: "healthy after thread_start errors".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("subsequent healthy session must pass");
+    let (_, _, term_ok) = collect_until_turn_end(&mut client, &sid_ok, WAIT).await;
+    assert!(term_ok.delta.item_key.ends_with(":turn_end"));
+
+    // 2. turn/start RPC 阶段返回 401 / 403 / 429 错误，同样单次脱敏透传，不阻断后续正常回合。
+    for (marker, expected_cat) in [
+        ("[MOCK_RPC_401]", ContractErrorCategory::HarnessAuthRequired),
+        (
+            "[MOCK_RPC_403]",
+            ContractErrorCategory::HarnessTosRestricted,
+        ),
+        (
+            "[MOCK_RPC_429]",
+            ContractErrorCategory::HarnessQuotaExhausted,
+        ),
+    ] {
+        let err = client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid_ok.clone(),
+                text: format!("test {marker}"),
+                attachment_blob_ids: Vec::new(),
+                effort: None,
+            }))
+            .await
+            .expect_err("turn/start risk rpc error must bubble");
+        assert_eq!(err.0, expected_cat);
+        assert!(!err.1.contains("sk-codex-risk-secret"));
+        let (_, _, err_term) = collect_until_turn_end(&mut client, &sid_ok, WAIT).await;
+        assert!(err_term.delta.item_key.ends_with(":error"));
+        assert!(
+            !err_term
+                .delta
+                .text_delta
+                .as_deref()
+                .unwrap_or("")
+                .contains("sk-codex-risk-secret")
+        );
+    }
+
+    // 3. 回合流式通知 TurnCompleted(Failed) 与 Error(willRetry: false) 携带 401 / 403 / 429 信号：
+    //    既校验上层控制面流式 :error 零秘文脱敏输出，也直采 HarnessStreamEvent::Failed 校验精确 ContractErrorCategory。
+    for (marker, expected_cat) in [
+        (
+            "[MOCK_TURN_FAILED_401]",
+            ContractErrorCategory::HarnessAuthRequired,
+        ),
+        (
+            "[MOCK_TURN_FAILED_403]",
+            ContractErrorCategory::HarnessTosRestricted,
+        ),
+        (
+            "[MOCK_ERROR_NOTIF_429]",
+            ContractErrorCategory::HarnessQuotaExhausted,
+        ),
+    ] {
+        client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid_ok.clone(),
+                text: format!("stream {marker}"),
+                attachment_blob_ids: Vec::new(),
+                effort: None,
+            }))
+            .await
+            .expect("accepted before stream failure");
+        let (_, _, err_term) = collect_until_turn_end(&mut client, &sid_ok, WAIT).await;
+        assert!(err_term.delta.item_key.ends_with(":error"));
+        let err_msg = err_term.delta.text_delta.as_deref().unwrap_or("");
+        assert!(!err_msg.contains("sk-codex-risk-secret"));
+        match expected_cat {
+            ContractErrorCategory::HarnessAuthRequired => {
+                assert!(
+                    err_msg.contains("401") || err_msg.contains("鉴权"),
+                    "msg={err_msg}"
+                );
+            }
+            ContractErrorCategory::HarnessTosRestricted => {
+                assert!(
+                    err_msg.contains("403") || err_msg.contains("策略") || err_msg.contains("合规"),
+                    "msg={err_msg}"
+                );
+            }
+            ContractErrorCategory::HarnessQuotaExhausted => {
+                assert!(
+                    err_msg.contains("429") || err_msg.contains("配额"),
+                    "msg={err_msg}"
+                );
+            }
+            _ => unreachable!(),
+        }
+
+        let mut opened = host
+            .harness_adapter()
+            .start_session(HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ws.to_string_lossy().into_owned(),
+                root_session_id: None,
+            })
+            .await
+            .expect("direct start_session for stream category check");
+        opened
+            .handle
+            .prompt(&format!("direct {marker}"), &[])
+            .await
+            .expect("direct prompt accepted");
+        let mut saw_failed_cat = None;
+        let dl = Instant::now() + WAIT;
+        while Instant::now() < dl {
+            let rem = dl.saturating_duration_since(Instant::now());
+            if let Ok(Some(ev)) = tokio::time::timeout(rem, opened.events.recv()).await
+                && let auriga_control_plane::ports::harness::HarnessStreamEvent::Failed {
+                    category,
+                    message,
+                } = ev
+            {
+                assert!(!message.contains("sk-codex-risk-secret"));
+                saw_failed_cat = Some(category);
+                break;
+            }
+        }
+        assert_eq!(saw_failed_cat, Some(expected_cat));
+        let _ = opened.handle.shutdown().await;
+    }
+
+    // 4. 上述全套流式失败后，同一会话与新建会话均立即直通成功（零熔断锁死）。
+    let sid_after = create_codex_session(&mut client, &ws).await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_after.clone(),
+            text: "healthy after stream failures".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("healthy after stream failures");
+    let (_, _, term_after) = collect_until_turn_end(&mut client, &sid_after, WAIT).await;
+    assert!(term_after.delta.item_key.ends_with(":turn_end"));
+
+    drop(client);
+    host.shutdown().await;
+    assert_dir_zero_secret_occurrences(
+        &tmp.sub("logs"),
+        &[
+            "sk-codex-risk-secret-401",
+            "sk-codex-risk-secret-403",
+            "sk-codex-risk-secret-429",
+            "sk-codex-risk-secret-rpc-401",
+            "sk-codex-risk-secret-rpc-403",
+            "sk-codex-risk-secret-rpc-429",
+            "sk-codex-risk-secret-turn-401",
+            "sk-codex-risk-secret-turn-403",
+            "sk-codex-risk-secret-notif-429",
+        ],
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemon_idle_sleep() {
+    let tmp = TempTestDir::new("codex-461-retain");
+    let wire_log = tmp.sub("wire.log");
+    let thread_seq_file = tmp.sub("thread-seq.txt");
+    let models_file = tmp.sub("models.json");
+    std::fs::write(
+        &models_file,
+        serde_json::json!([
+            {
+                "id": "gpt-5.4",
+                "isDefault": true,
+                "supportedReasoningEfforts": [{ "reasoningEffort": "high" }]
+            },
+            {
+                "id": "gpt-5.4-mini",
+                "isDefault": false,
+                "supportedReasoningEfforts": [{ "reasoningEffort": "medium" }]
+            }
+        ])
+        .to_string(),
+    )
+    .expect("write models");
+
+    let reg = mock_codex_registry(BTreeMap::from([
+        ("AURIGA_MOCK_CODEX_MODE".to_owned(), "b03_caps".to_owned()),
+        (
+            "AURIGA_MOCK_CODEX_MODELS_FILE".to_owned(),
+            models_file.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_LOG".to_owned(),
+            wire_log.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_THREAD_SEQ_FILE".to_owned(),
+            thread_seq_file.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_CAPTURE_TURN_CONFIG".to_owned(),
+            "1".to_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_RESUME_OBSERVED_MODEL".to_owned(),
+            "gpt-5.4".to_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_RESUME_OBSERVED_SANDBOX".to_owned(),
+            "workspaceWrite".to_owned(),
+        ),
+    ]));
+    let (mut cfg, ws) = build_isolated_host_config(
+        &tmp,
+        reg,
+        Duration::from_secs(4),
+        Duration::from_secs(6),
+        None,
+        Duration::from_millis(500),
+    );
+    cfg.idle_reclaim_override = Some(Duration::from_millis(140));
+    cfg.shared_server_idle_reclaim_override = Some(Duration::from_millis(140));
+    cfg.codex_daemon_idle_sleep_timeout = Some(Duration::from_millis(200));
+
+    let host = HeadlessHost::start(cfg).expect("start retain host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 会话 1：运行期仅切换 model（切换后不发回合即等待空闲卸载 + 守护休眠），随后恢复发消息验证仅 model 保持、sandboxPolicy/approvalPolicy 严格为 null。
+    let sid_model = create_codex_session(&mut client, &ws).await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_model.clone(),
+            text: "turn-1-baseline".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt 1");
+    let (d1, _, _) = collect_until_turn_end(&mut client, &sid_model, WAIT).await;
+    let pid1 = d1
+        .iter()
+        .filter(|d| d.delta.kind == TimelineItemKind::AssistantMessage)
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .find_map(|txt| {
+            txt.split("ok-pid=")
+                .nth(1)
+                .and_then(|rest| rest.split(|ch: char| !ch.is_ascii_digit()).next())
+                .and_then(|num| num.parse::<u32>().ok())
+        })
+        .expect("parse mock daemon pid from ok-pid");
+
+    client
+        .send_command(CommandPayload::SessionConfigUpdate(
+            SessionConfigUpdateParams {
+                session_id: sid_model.clone(),
+                model: Some("gpt-5.4-mini".to_owned()),
+                permission_mode: None,
+            },
+        ))
+        .await
+        .expect("runtime update model only");
+
+    wait_for_active_sessions_zero(&mut client, Duration::from_secs(4)).await;
+    wait_until_pid_exited(
+        host.process_registry(),
+        pid1,
+        Duration::from_secs(5),
+        "issue461-daemon-idle-sleep-1",
+    )
+    .await;
+
+    let last_model_stamp = d1.last().expect("turn 1 deltas").stamp;
+    let _ = client
+        .subscribe_cursor(
+            &format!("{SUBSCRIPTION}-resumed-{sid_model}"),
+            &sid_model,
+            Some(StreamResumeCursor {
+                generation: last_model_stamp.generation(),
+                last_event_seq: last_model_stamp.event_seq().get(),
+            }),
+        )
+        .await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_model.clone(),
+            text: "turn-2-after-sleep".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt 2 after sleep");
+    let (_, _, term2) = collect_until_turn_end(&mut client, &sid_model, WAIT).await;
+    assert!(term2.delta.item_key.ends_with(":turn_end"));
+
+    // 会话 2：运行期仅切换 permissionMode，触发卸载后恢复，验证仅 sandboxPolicy 保持、model/approvalPolicy 严格为 null。
+    let sid_mode = create_codex_session(&mut client, &ws).await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_mode.clone(),
+            text: "mode-turn-1".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("mode prompt 1");
+    let (mode_d1, _, _) = collect_until_turn_end(&mut client, &sid_mode, WAIT).await;
+    client
+        .send_command(CommandPayload::SessionConfigUpdate(
+            SessionConfigUpdateParams {
+                session_id: sid_mode.clone(),
+                model: None,
+                permission_mode: Some("read-only".to_owned()),
+            },
+        ))
+        .await
+        .expect("runtime update mode only");
+    wait_for_active_sessions_zero(&mut client, Duration::from_secs(4)).await;
+
+    let mode_cursor_stamp = mode_d1.last().expect("mode turn 1 deltas").stamp;
+    let _ = client
+        .subscribe_cursor(
+            &format!("{SUBSCRIPTION}-resumed-{sid_mode}"),
+            &sid_mode,
+            Some(StreamResumeCursor {
+                generation: mode_cursor_stamp.generation(),
+                last_event_seq: mode_cursor_stamp.event_seq().get(),
+            }),
+        )
+        .await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_mode.clone(),
+            text: "mode-turn-2".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("mode prompt 2");
+    let _ = collect_until_turn_end(&mut client, &sid_mode, WAIT).await;
+
+    // 会话 3（对照组）：纯未修改会话，经历卸载 + resume（即使 resume 返回 Observed model/sandbox）后 turn/start 仍保持 100% 零覆写。
+    let sid_clean = create_codex_session(&mut client, &ws).await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_clean.clone(),
+            text: "clean-turn-1".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("clean prompt 1");
+    let (clean_d1, _, _) = collect_until_turn_end(&mut client, &sid_clean, WAIT).await;
+    wait_for_active_sessions_zero(&mut client, Duration::from_secs(4)).await;
+    let last_clean_stamp = clean_d1.last().expect("clean turn 1 deltas").stamp;
+    let _ = client
+        .subscribe_cursor(
+            &format!("{SUBSCRIPTION}-resumed-{sid_clean}"),
+            &sid_clean,
+            Some(StreamResumeCursor {
+                generation: last_clean_stamp.generation(),
+                last_event_seq: last_clean_stamp.event_seq().get(),
+            }),
+        )
+        .await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_clean.clone(),
+            text: "clean-turn-2".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("clean prompt 2");
+    let _ = collect_until_turn_end(&mut client, &sid_clean, WAIT).await;
+
+    // 校验线缆级 OBSERVED_TURN_CONFIG 精确语义（总共 6 次 turn/start：turn 2=仅model, turn 4=仅sandbox, turn 6=全null）。
+    let wire_text = std::fs::read_to_string(&wire_log).expect("read wire log");
+    let observed_turns: Vec<Value> = wire_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("OBSERVED_TURN_CONFIG="))
+        .map(|raw| serde_json::from_str::<Value>(raw).expect("parse turn obs"))
+        .collect();
+    assert_eq!(observed_turns.len(), 6, "expected 6 turns: {wire_text}");
+    // turn 1 (sid_model baseline): 全 null
+    assert!(observed_turns[0]["model"].is_null());
+    assert!(observed_turns[0]["sandboxPolicy"].is_null());
+    assert!(observed_turns[0]["approvalPolicy"].is_null());
+    // turn 2 (sid_model after sleep): 仅 model == "gpt-5.4-mini"
+    assert_eq!(observed_turns[1]["model"], "gpt-5.4-mini");
+    assert!(observed_turns[1]["sandboxPolicy"].is_null());
+    assert!(observed_turns[1]["approvalPolicy"].is_null());
+    // turn 3 (sid_mode baseline): 全 null
+    assert!(observed_turns[2]["model"].is_null());
+    assert!(observed_turns[2]["sandboxPolicy"].is_null());
+    assert!(observed_turns[2]["approvalPolicy"].is_null());
+    // turn 4 (sid_mode after unload): 仅 sandboxPolicy == readOnly
+    assert!(observed_turns[3]["model"].is_null());
+    assert_eq!(observed_turns[3]["sandboxPolicy"]["type"], "readOnly");
+    assert!(observed_turns[3]["approvalPolicy"].is_null());
+    // turn 5 & 6 (sid_clean before & after unload): 100% 零覆写
+    for idx in [4, 5] {
+        assert!(observed_turns[idx]["model"].is_null());
+        assert!(observed_turns[idx]["sandboxPolicy"].is_null());
+        assert!(observed_turns[idx]["approvalPolicy"].is_null());
+    }
+
+    // 验证归档彻底清除内存保留状态（归档 -> 取消归档 -> 恢复发消息不再携带旧运行期覆写），以及硬删除彻底移除。
+    client
+        .send_command(CommandPayload::SessionArchive(SessionArchiveParams {
+            session_id: sid_model.clone(),
+            archived: true,
+            cleanup_worktree: false,
+        }))
+        .await
+        .expect("archive sid_model");
+    wait_for_active_sessions_zero(&mut client, Duration::from_secs(4)).await;
+    client
+        .send_command(CommandPayload::SessionArchive(SessionArchiveParams {
+            session_id: sid_model.clone(),
+            archived: false,
+            cleanup_worktree: false,
+        }))
+        .await
+        .expect("unarchive sid_model");
+    let _ = client
+        .subscribe_cursor(
+            &format!("{SUBSCRIPTION}-after-arch-{sid_model}"),
+            &sid_model,
+            None,
+        )
+        .await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_model.clone(),
+            text: "turn-after-archive-reset".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt after unarchive");
+    let _ = collect_until_turn_end(&mut client, &sid_model, WAIT).await;
+
+    let wire_after_arch = std::fs::read_to_string(&wire_log).expect("read wire log after arch");
+    let turns_after_arch: Vec<Value> = wire_after_arch
+        .lines()
+        .filter_map(|line| line.strip_prefix("OBSERVED_TURN_CONFIG="))
+        .map(|raw| serde_json::from_str::<Value>(raw).expect("parse turn obs after arch"))
+        .collect();
+    assert_eq!(
+        turns_after_arch.len(),
+        7,
+        "expected 7 turns: {wire_after_arch}"
+    );
+    assert!(turns_after_arch[6]["model"].is_null());
+    assert!(turns_after_arch[6]["sandboxPolicy"].is_null());
+    assert!(turns_after_arch[6]["approvalPolicy"].is_null());
+
+    client
+        .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: sid_mode.clone(),
+            cleanup_worktree: false,
+        }))
+        .await
+        .expect("delete sid_mode");
+    let CommandResponse::SessionList(list_after_del) = client
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: true,
+        }))
+        .await
+        .expect("list after delete")
+    else {
+        panic!("expected SessionList");
+    };
+    assert!(
+        !list_after_del
+            .sessions
+            .iter()
+            .any(|s| s.session_id == sid_mode),
+        "硬删除后会话不得再出现在列表中"
+    );
+
+    drop(client);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn issue461_codex_dynamic_supported_efforts_and_honest_empty_state() {
+    let tmp = TempTestDir::new("codex-461-efforts");
+    let models_file = tmp.sub("models.json");
+    std::fs::write(
+        &models_file,
+        serde_json::json!([
+            {
+                "id": "codex-custom-model",
+                "isDefault": true,
+                "supportedReasoningEfforts": [
+                    { "reasoningEffort": "minimal" },
+                    { "reasoningEffort": "turbo" }
+                ]
+            },
+            {
+                "id": "hidden-model",
+                "hidden": true,
+                "supportedReasoningEfforts": [
+                    { "reasoningEffort": "xhigh" }
+                ]
+            }
+        ])
+        .to_string(),
+    )
+    .expect("write custom efforts");
+
+    let reg = mock_codex_registry(BTreeMap::from([
+        ("AURIGA_MOCK_CODEX_MODE".to_owned(), "b03_caps".to_owned()),
+        (
+            "AURIGA_MOCK_CODEX_MODELS_FILE".to_owned(),
+            models_file.to_string_lossy().into_owned(),
+        ),
+    ]));
+    let (cfg, ws) = build_isolated_host_config(
+        &tmp,
+        reg,
+        Duration::from_secs(4),
+        Duration::from_secs(6),
+        None,
+        Duration::from_millis(500),
+    );
+    let host = HeadlessHost::start(cfg).expect("start effort host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 1. 通过 HarnessConfigList 刷新真实 model/list 能力，确认不包含隐藏模型的 xhigh。
+    let CommandResponse::HarnessConfigList(cfg_list) = client
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("harness_config_list")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let codex_cfg = cfg_list
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("codex item");
+    assert!(codex_cfg.capabilities.supports_effort);
+    assert_eq!(
+        codex_cfg.capabilities.supported_efforts,
+        vec!["minimal", "turbo"]
+    );
+
+    let sid = create_codex_session(&mut client, &ws).await;
+    let rejected_xhigh = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "should reject unlisted effort".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: Some("xhigh".to_owned()),
+        }))
+        .await
+        .expect_err("xhigh not in supported_efforts must return InvalidRequest");
+    assert_eq!(rejected_xhigh.0, ContractErrorCategory::InvalidRequest);
+
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "accept custom effort".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: Some("turbo".to_owned()),
+        }))
+        .await
+        .expect("custom supported effort must pass");
+    let _ = collect_until_turn_end(&mut client, &sid, WAIT).await;
+
+    // 2. 删除旧会话后更新模型列表为全未声明推理强度并触发世代重建，验证诚实返回 supports_effort: false / supported_efforts: []。
+    client
+        .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: sid,
+            cleanup_worktree: false,
+        }))
+        .await
+        .expect("delete sid before daemon generation bump");
+    std::fs::write(
+        &models_file,
+        serde_json::json!([
+            {
+                "id": "codex-no-effort",
+                "isDefault": true
+            }
+        ])
+        .to_string(),
+    )
+    .expect("write empty efforts");
+    host.harness_adapter().set_command(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: BTreeMap::from([
+                ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
+                ("AURIGA_MOCK_CODEX_MODE".to_owned(), "b03_caps".to_owned()),
+                (
+                    "AURIGA_MOCK_CODEX_MODELS_FILE".to_owned(),
+                    models_file.to_string_lossy().into_owned(),
+                ),
+            ]),
+        },
+    );
+    let CommandResponse::HarnessConfigList(cfg_empty) = client
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("harness_config_list empty efforts")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let codex_empty = cfg_empty
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("codex empty item");
+    assert!(!codex_empty.capabilities.supports_effort);
+    assert!(codex_empty.capabilities.supported_efforts.is_empty());
+
+    let sid_empty = create_codex_session(&mut client, &ws).await;
+    let err_unsup = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_empty,
+            text: "reject effort when unsupported".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: Some("low".to_owned()),
+        }))
+        .await
+        .expect_err("effort must be rejected as CapabilityUnsupported when empty");
+    assert_eq!(err_unsup.0, ContractErrorCategory::CapabilityUnsupported);
+
+    drop(client);
+    host.shutdown().await;
 }

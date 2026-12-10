@@ -2866,8 +2866,17 @@ pub fn sanitize_codex_rpc_error_with_data(
 /// 依据已有脱敏提示生成安全公开消息文本（不泄露原始错误信息）。
 #[must_use]
 pub fn sanitize_turn_error_message(error: &CodexTurnError) -> (DriverErrorHint, &'static str) {
-    let raw = error.message.as_deref().unwrap_or("");
-    let hint = DriverError::classify_text(raw);
+    let mut hint = DriverError::classify_text(error.message.as_deref().unwrap_or(""));
+    if hint == DriverErrorHint::None
+        && let Some(details) = error.additional_details.as_deref()
+    {
+        hint = DriverError::classify_text(details);
+    }
+    if hint == DriverErrorHint::None
+        && let Some(info) = error.codex_error_info.as_deref()
+    {
+        hint = DriverError::classify_text(info.get());
+    }
     let msg = match hint {
         DriverErrorHint::AuthInvalid => "Codex 回合鉴权失效，请检查本机登录状态",
         DriverErrorHint::RateLimited => "Codex 回合触发速率限制，请稍后重试",
@@ -3258,5 +3267,40 @@ mod tests {
             assert!(!text.contains("命令执行权限审批"));
             assert!(text.contains("[REDACTED; count=2]"));
         }
+    }
+
+    #[test]
+    fn sanitize_turn_error_message_inspects_details_and_info_without_leaking_secrets() {
+        let auth_err = CodexTurnError {
+            message: Some("401 unauthorized sk-secret-turn-token".to_owned()),
+            ..Default::default()
+        };
+        let (hint_auth, msg_auth) = sanitize_turn_error_message(&auth_err);
+        assert_eq!(hint_auth, DriverErrorHint::AuthInvalid);
+        assert!(!msg_auth.contains("sk-secret-turn-token"));
+
+        let policy_err = CodexTurnError {
+            message: Some("request failed".to_owned()),
+            additional_details: Some("HTTP 403 forbidden sk-secret-turn-token".to_owned()),
+            ..Default::default()
+        };
+        let (hint_policy, msg_policy) = sanitize_turn_error_message(&policy_err);
+        assert_eq!(hint_policy, DriverErrorHint::PolicyRestricted);
+        assert!(!msg_policy.contains("sk-secret-turn-token"));
+
+        let quota_err = CodexTurnError {
+            message: Some("upstream error".to_owned()),
+            additional_details: None,
+            codex_error_info: Some(
+                RawValue::from_string(
+                    r#"{"code":"usageLimitExceeded","token":"sk-secret-turn-token"}"#.to_owned(),
+                )
+                .expect("raw"),
+            ),
+            ..Default::default()
+        };
+        let (hint_quota, msg_quota) = sanitize_turn_error_message(&quota_err);
+        assert_eq!(hint_quota, DriverErrorHint::QuotaExceeded);
+        assert!(!msg_quota.contains("sk-secret-turn-token"));
     }
 }
