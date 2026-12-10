@@ -24,7 +24,7 @@
 - **`[Lens-Security]`（控制面准入与会话定序）**：首帧 `Hello` 准入、`ConnectionGrant` 编译期防伪造可见性（`pub(in crate::domain::trust)`）、远程权限仅取自信任账本、主子会话共享唯一 `SessionActor` 串行裁决、密钥/凭据/敏感正文零泄漏（对照 [AGENTS.md](../../AGENTS.md)）。
 - **`[Lens-Frontend]`（桌面工作台与跨内核视图）**：SolidJS 响应式信号追踪边界、Chromium + WebKit 跨内核样式与 API 兼容、严禁 `innerHTML` 渲染不可信内容、严格 CSP 与最小窗口 Capabilities 白名单。
 - **`[Lens-Governance]`（工程治理与规范脚本）**：规范校验器、CI 流水线或治理文档的规则自洽性、边界覆盖与存量资产向后兼容性。
-- **`[Lens-Harness]`（Harness 原生纯净与缓存保护）**：对照 [Harness 管控原则](../../docs/architecture/harness.md) 核查零干预原生流程、启动参数纯洁性（无私加 `-c`/调优标志）、Observed/Override 物理分离与常规建会话/`turn/start` 零覆写（含 `resume`/`load` 不回环与显式重置默认）、零静态假模型名单与静态绝对二分选路（无暗中滑轨）、审批 JSON 原文盲透传、长静默内存态软提示不强杀及 `SharedServer` 取消零株连。
+- **`[Lens-Harness]`（Harness 原生纯净与缓存保护）**：对照 [Harness 管控原则](../../docs/architecture/harness.md) 核查零干预原生流程、启动参数纯洁性（无私加 `-c`/调优标志）、Observed/Override 物理分离与常规建会话/`turn/start` 未改项零覆写（含 `resume`/`load` 恢复不回环）、零静态假模型名单与静态绝对二分选路（无暗中滑轨）、审批 JSON 原文盲透传、长静默内存态软提示不强杀及 `SharedServer` 取消零株连。
 
 ## 3. 两道独立门禁
 
