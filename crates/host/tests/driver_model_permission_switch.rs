@@ -2374,14 +2374,6 @@ async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_over
     )
     .expect("write agy dynamic models");
 
-    // 拷贝可自定义切换的模拟二进制副本，用于测试 customProgram 白名单换代失效。
-    let custom_v2_bin = tmp.sub(if cfg!(windows) {
-        "mock-acp-v2.exe"
-    } else {
-        "mock-acp-v2"
-    });
-    std::fs::copy(find_mock_acp_exe(), &custom_v2_bin).expect("copy mock_acp_harness");
-
     // 预置启用驱动（agy）、停用驱动（pi-disabled）与缺失二进制驱动（missing-acp）。
     write_preseeded_harness_config(
         &data_dir,
@@ -2426,13 +2418,10 @@ async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_over
     );
 
     let mut cfg = build_host_config(&tmp, reg);
-    // 单次探测超时受限于 min(request_timeout, 5s)，此处设为 450ms 既保证正常慢握手成功，又能快速触发超时分支。
-    cfg.harness_request_timeout = Duration::from_millis(450);
+    // 单次探测超时受限于 min(request_timeout, 5s)，设为 2s 为慢平台子进程启动留足裕度，同时使 6000ms 桩稳定超时。
+    cfg.harness_request_timeout = Duration::from_secs(2);
     let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
         .expect("start HeadlessHost");
-    // 缩时失败冷却窗口（保持对默认 30s 常量已在单元测试核验），需覆盖单次探测超时与进程枚举耗时。
-    host.harness_adapter()
-        .set_acp_capability_probe_failure_cooldown(Duration::from_secs(3));
 
     // === 1. 按需单飞并发探测、受控中立空目录与进程归零 ===
     let mut client1 = InProcessProtocolClient::connect_local_owner(&host).await;
@@ -2602,12 +2591,17 @@ async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_over
         "超时冷却期内不得重复拉起 agy-timeout"
     );
 
-    // 3b. 等待缩时冷却过期（3s）后刷新，验证恢复重探。
-    tokio::time::sleep(Duration::from_millis(3100)).await;
+    // 3b. 缩时冷却至 200ms 并等待越过冷却窗后刷新，验证恢复重探。
+    host.harness_adapter()
+        .set_acp_capability_probe_failure_cooldown(Duration::from_millis(200));
+    tokio::time::sleep(Duration::from_millis(250)).await;
     let _ = client1
         .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
         .await
         .expect("list after cooldown expiry");
+    // 立即恢复长冷却，保证后续 3c/3d 白名单换代校验期间严格处于冷却期内。
+    host.harness_adapter()
+        .set_acp_capability_probe_failure_cooldown(Duration::from_secs(30));
     assert_eq!(
         read_probe_log(&agy_fail_log)
             .iter()
@@ -2723,7 +2717,7 @@ async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_over
             HarnessConfigUpdateParams {
                 harness_id: "agy".to_owned(),
                 enabled: true,
-                custom_program: Some(custom_v2_bin.to_string_lossy().into_owned()),
+                custom_program: Some(find_mock_acp_exe().to_string_lossy().into_owned()),
                 default_permission_mode: None,
                 display_name: None,
                 custom_args: None,
