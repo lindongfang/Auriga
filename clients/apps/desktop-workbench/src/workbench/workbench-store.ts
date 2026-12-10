@@ -185,6 +185,10 @@ export interface WorkbenchStoreState {
   desktopDeviceId: string | null;
   desktopKeyProtectionLevel: string | null;
   desktopKeyError: string | null;
+  desktopProductVersion: string | null;
+  desktopProtocolVersion: number | null;
+  localHostProductVersion: string | null;
+  localHostProtocolVersion: number | null;
   connected: boolean;
   disconnectReason: string | null;
   nodeId: string;
@@ -477,6 +481,10 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     desktopDeviceId: null,
     desktopKeyProtectionLevel: null,
     desktopKeyError: null,
+    desktopProductVersion: null,
+    desktopProtocolVersion: null,
+    localHostProductVersion: null,
+    localHostProtocolVersion: null,
     connected: false,
     disconnectReason: null,
     nodeId: "",
@@ -670,11 +678,31 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     readonly desktopDeviceId?: string | null | undefined;
     readonly desktopKeyProtectionLevel?: string | null | undefined;
     readonly desktopKeyError?: string | null | undefined;
+    readonly desktopProductVersion?: string | null | undefined;
+    readonly desktopProtocolVersion?: number | null | undefined;
+    readonly localHostProductVersion?: string | null | undefined;
+    readonly localHostProtocolVersion?: number | null | undefined;
   }) => {
     setState({
       desktopDeviceId: meta.desktopDeviceId ?? null,
       desktopKeyProtectionLevel: meta.desktopKeyProtectionLevel ?? null,
       desktopKeyError: meta.desktopKeyError ?? null,
+      desktopProductVersion:
+        meta.desktopProductVersion === undefined
+          ? state.desktopProductVersion
+          : meta.desktopProductVersion,
+      desktopProtocolVersion:
+        meta.desktopProtocolVersion === undefined
+          ? state.desktopProtocolVersion
+          : meta.desktopProtocolVersion,
+      localHostProductVersion:
+        meta.localHostProductVersion === undefined
+          ? state.localHostProductVersion
+          : meta.localHostProductVersion,
+      localHostProtocolVersion:
+        meta.localHostProtocolVersion === undefined
+          ? state.localHostProtocolVersion
+          : meta.localHostProtocolVersion,
     });
   };
 
@@ -789,6 +817,14 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
 
   const setDisconnected = (reason: string, targetNodeId?: string) => {
     const nid = targetNodeId ?? (state.localNodeId || state.activeNodeId || state.nodeId);
+    const isLocalHost =
+      !nid || nid === state.localNodeId || state.nodesById[nid]?.kind === "local";
+    if (isLocalHost) {
+      setState({
+        localHostProductVersion: null,
+        localHostProtocolVersion: null,
+      });
+    }
     if (nid && state.nodesById[nid]) {
       setState("nodesById", nid, {
         connected: false,
@@ -915,6 +951,14 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     const nid = targetNodeId ?? (snapshot.nodeId || state.localNodeId || state.activeNodeId);
     if (nid && state.nodesById[nid]) {
       setState("nodesById", nid, "hostStatus", snapshot);
+    }
+    const isLocalHost =
+      !nid || nid === state.localNodeId || state.nodesById[nid]?.kind === "local";
+    if (isLocalHost) {
+      setState({
+        localHostProductVersion: snapshot.productVersion,
+        localHostProtocolVersion: snapshot.protocolVersion,
+      });
     }
     if (!nid || nid === state.activeNodeId || nid === state.nodeId) {
       setState("hostStatus", snapshot);
@@ -1589,6 +1633,8 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
       statusBanner: null,
       loadingHistory: false,
       hostStatus: null,
+      localHostProductVersion: null,
+      localHostProtocolVersion: null,
     });
   };
 
