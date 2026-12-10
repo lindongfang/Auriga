@@ -470,4 +470,62 @@ test.describe("F-01: 三主题设计令牌、三栏可拖拽壳层与 LIFO Escap
     await assertZeroOverflow(page);
     guards.assertZeroErrors();
   });
+
+  test("Issue #454: Windows 单顶栏自绘窗口三键、拖拽区穿透、受限视图与窄视口零溢出", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?shell-preview=1&winControls=1");
+
+    await expect(page.locator("html")).toHaveAttribute("data-platform", "tauri-windows");
+    await expect(page.getByTestId("aw-topbar")).toHaveAttribute("data-tauri-drag-region", "");
+    await expect(page.locator(".aw-brand-group")).toHaveAttribute("data-tauri-drag-region", "deep");
+    await expect(page.getByTestId("aw-window-controls")).toBeVisible();
+    await expect(page.getByTestId("aw-window-controls")).toHaveAttribute(
+      "data-tauri-drag-region",
+      "false",
+    );
+
+    const winCtrlRects = await page.evaluate(() => {
+      const box = document.querySelector('[data-testid="aw-window-controls"]')?.getBoundingClientRect();
+      const topbar = document.querySelector('[data-testid="aw-topbar"]')?.getBoundingClientRect();
+      if (!box || !topbar) throw new Error("missing window controls or topbar");
+      return {
+        width: Math.round(box.width),
+        rightDiff: Math.abs(box.right - topbar.right),
+      };
+    });
+    expect(winCtrlRects.width).toBe(138);
+    expect(winCtrlRects.rightDiff).toBeLessThanOrEqual(1);
+
+    await page.getByTestId("aw-win-minimize-btn").click();
+    await expect(page.getByTestId("preview-win-ctrl-action")).toHaveText("minimize");
+
+    await page.getByTestId("aw-win-maximize-btn").click();
+    await expect(page.getByTestId("preview-win-ctrl-action")).toHaveText("maximize");
+    await expect(page.getByTestId("aw-win-maximize-btn")).toHaveAttribute("aria-label", "还原窗口");
+
+    await page.getByTestId("aw-win-maximize-btn").click();
+    await expect(page.getByTestId("preview-win-ctrl-action")).toHaveText("restore");
+    await expect(page.getByTestId("aw-win-maximize-btn")).toHaveAttribute("aria-label", "最大化窗口");
+
+    await page.getByTestId("aw-win-close-btn").click();
+    await expect(page.getByTestId("preview-win-ctrl-action")).toHaveText("close");
+
+    // 窄视口（390x600）下窗口三键保持可见且不引发水平溢出
+    await page.setViewportSize({ width: 390, height: 600 });
+    await expect(page.getByTestId("aw-window-controls")).toBeVisible();
+    await assertZeroOverflow(page);
+
+    // RemoteNotifier 受限视图下窗口三键仍必须可见
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?shell-preview=1&winControls=1&scope=remote_notifier");
+    await expect(page.getByTestId("aw-remote-notifier-view")).toBeVisible();
+    await expect(page.getByTestId("aw-window-controls")).toBeVisible();
+    await assertZeroOverflow(page);
+
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
 });

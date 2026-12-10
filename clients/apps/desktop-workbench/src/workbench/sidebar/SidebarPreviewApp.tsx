@@ -32,7 +32,14 @@ import {
   type ForkSessionSubmitPayload,
   type NewSessionSubmitParams,
 } from "../modals/index.js";
-import { WorkbenchSidebar } from "./WorkbenchSidebar.js";
+import {
+  SidebarActivityBar,
+  WorkbenchSidebar,
+  buildSidebarPriorityModel,
+  loadPersistedSidebarViewMode,
+  savePersistedSidebarViewMode,
+  type SidebarViewMode,
+} from "./index.js";
 
 export interface SidebarPreviewTestHandle {
   getSettingsOpenCount(): number;
@@ -94,6 +101,30 @@ export function SidebarPreviewApp() {
     const next = reqSeq() + 1;
     setReqSeq(next);
     return `sb-req-${next}`;
+  };
+
+  const storagePort = typeof window !== "undefined" ? window.localStorage : null;
+  const [leftOpen, setLeftOpen] = createSignal(
+    typeof window !== "undefined" ? window.innerWidth >= 768 : true,
+  );
+  store.setSidebarViewMode(loadPersistedSidebarViewMode(storagePort));
+
+  const sidebarStats = createMemo(() =>
+    buildSidebarPriorityModel({
+      nodeOrder: store.state.nodeOrder,
+      nodesById: store.state.nodesById,
+      timelinesByKey: store.state.timelinesByKey,
+      statusFilter: "all",
+      nodeScope: store.state.sidebarNodeScope,
+      collapsedSections: {},
+    }),
+  );
+
+  const handleSelectViewMode = (mode: SidebarViewMode) => {
+    store.setSidebarViewMode(mode);
+    if (mode === "hierarchy" || mode === "priority") {
+      savePersistedSidebarViewMode(storagePort, mode);
+    }
   };
 
   // 弹窗受控状态
@@ -558,6 +589,17 @@ export function SidebarPreviewApp() {
       theme="obsidian"
       grantedScope={store.state.grantedScope}
       hasRightPanel={false}
+      leftOpen={leftOpen()}
+      onLeftOpenChange={setLeftOpen}
+      activityBar={
+        <SidebarActivityBar
+          viewMode={store.state.sidebarViewMode}
+          attentionCount={sidebarStats().attentionCount}
+          archivedCount={sidebarStats().counts.archived}
+          onSelectViewMode={handleSelectViewMode}
+          onEnsureSidebarOpen={() => setLeftOpen(true)}
+        />
+      }
       sidebar={
         <WorkbenchSidebar
           nodeOrder={store.state.nodeOrder}
@@ -568,6 +610,7 @@ export function SidebarPreviewApp() {
           timelinesByKey={store.state.timelinesByKey}
           statusFilter={store.state.sidebarStatusFilter}
           nodeScope={store.state.sidebarNodeScope}
+          viewMode={store.state.sidebarViewMode}
           probingNodeIds={probingNodeIds()}
           harnessConfigsByNode={harnessConfigsByNode()}
           adoptedNativeIds={adoptedNativeIds()}
@@ -577,6 +620,7 @@ export function SidebarPreviewApp() {
           onSelectStatusFilter={(nextFilter) =>
             store.applySidebarFilter(nextFilter, undefined)
           }
+          onSelectViewMode={handleSelectViewMode}
           onSelectSession={(nid, sid) => store.selectNodeAndSession(nid, sid)}
           onProbeNode={handleProbeNode}
           onRequestNewSession={(presetNodeId, presetDir) =>

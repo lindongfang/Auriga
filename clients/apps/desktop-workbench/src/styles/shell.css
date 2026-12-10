@@ -194,6 +194,36 @@ textarea:focus-visible,
   flex-shrink: 0;
 }
 
+/* Windows 无边框单顶栏自绘窗口三键（挂载在右侧 138px 安全区内） */
+.aw-window-controls {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 138px;
+  display: inline-flex;
+  align-items: stretch;
+  z-index: 2;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.aw-win-ctrl-btn {
+  width: 46px;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
 .aw-icon-btn {
   display: inline-flex;
   align-items: center;
@@ -243,11 +273,18 @@ textarea:focus-visible,
 }
 
 @media (max-width: 520px) {
+  .aw-topbar {
+    gap: 4px;
+    padding-left: calc(8px + var(--safe-left));
+  }
+  .aw-brand-name {
+    display: none;
+  }
   .aw-cmd-trigger-label {
     display: none;
   }
   .aw-cmd-trigger {
-    max-width: 120px;
+    max-width: 96px;
   }
 }
 
@@ -259,6 +296,14 @@ textarea:focus-visible,
   .aw-icon-btn:hover {
     background: var(--bg-surface-hover);
     color: var(--text-primary);
+  }
+  .aw-win-ctrl-btn:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .aw-win-ctrl-btn.is-close:hover {
+    background: var(--rose);
+    color: var(--on-rose);
   }
 }
 
@@ -278,6 +323,20 @@ textarea:focus-visible,
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+/* 最左侧垂直活动栏插槽（宽 42px，仅 >= 768px 外置固定） */
+.aw-activity-bar-slot {
+  flex: 0 0 42px;
+  width: 42px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-chrome);
+  border-right: 1px solid var(--border-subtle);
+  z-index: 26;
 }
 
 /* 窄视口左栏抽屉遮罩（仅使用实色半透明 --modal-mask，严禁 backdrop-filter） */

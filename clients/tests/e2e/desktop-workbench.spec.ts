@@ -272,6 +272,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.goto("/?scope=remote_notifier");
     await expect(page.getByTestId("aw-remote-notifier-view")).toBeVisible();
     await expect(page.getByTestId("restricted-notifier-view")).toBeVisible();
+    await expect(page.getByTestId("aw-activity-bar-slot")).toHaveCount(0);
     await expect(page.getByTestId("workbench-sidebar")).toHaveCount(0);
     await expect(page.getByTestId("conversation-canvas")).toHaveCount(0);
     await expect(page.getByTestId("aw-open-cmd-btn")).toHaveCount(0);
@@ -332,7 +333,8 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("sidebar-node-auriga-preview")).toBeVisible();
 
     // 2.1 在触发显式懒加载之前，external_sessions_list 调用次数严格为 0
-    await page.getByTestId("sidebar-filter-archived").click();
+    await page.getByTestId("activity-bar-mode-archived").click();
+    await page.getByTestId("activity-bar-mode-hierarchy").click();
     await page.getByTestId("sidebar-filter-all").click();
     const zeroAutoScan = await page.evaluate(() => {
       const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
@@ -516,10 +518,11 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("archive-delete-confirm-btn").click();
     await expect(page.getByTestId("modal-archive-delete-session")).toHaveCount(0);
 
-    await page.getByTestId("sidebar-filter-archived").click();
+    await page.getByTestId("activity-bar-mode-archived").click();
     await expect(page.getByTestId(`sidebar-session-${worktreeSessionId}`)).toBeVisible();
     await page.getByTestId(`sidebar-session-menu-${worktreeSessionId}`).click();
     await page.getByTestId("context-menu-unarchive").click();
+    await page.getByTestId("activity-bar-mode-hierarchy").click();
     await page.getByTestId("sidebar-filter-all").click();
     if ((await expandMoreBtn.count()) > 0) {
       await expandMoreBtn.click();
@@ -1300,8 +1303,9 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("startup-mode-dialog")).toHaveCount(0);
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
     await expect(page.getByTestId("sidebar-node-empty-remote-gpu-1")).toBeVisible();
-    await page.getByTestId("sidebar-filter-archived").click();
+    await page.getByTestId("activity-bar-mode-archived").click();
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toHaveCount(0);
+    await page.getByTestId("activity-bar-mode-hierarchy").click();
     await page.getByTestId("sidebar-filter-all").click();
     await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
     await page.getByTestId("sidebar-node-new-remote-gpu-1").click();
@@ -1426,22 +1430,43 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("command-center-modal")).toHaveCount(0);
 
-    // 锁定单节点筛选并切至 archived 筛选，再经 ⌘K 跨节点跳回本机活跃会话 sess-alpha
+    // 锁定单节点筛选并切至归档箱视图，再经 ⌘K 跨节点跳回本机活跃会话 sess-alpha
     await page.getByTestId("sidebar-node-scope-trigger").click();
     await page.getByTestId("sidebar-scope-option-remote-gpu-1").click();
-    await page.getByTestId("sidebar-filter-archived").click();
+    await page.getByTestId("activity-bar-mode-archived").click();
     await expect(page.getByTestId("sidebar-session-select-sess-alpha")).toHaveCount(0);
 
     await page.keyboard.press(modK);
     await expect(page.getByTestId("command-center-modal")).toBeVisible();
 
-    // 跨节点跳转回本机活跃会话 sess-alpha，自动从 remote-gpu-1 / archived 放宽至 all
+    // 跨节点跳转回本机活跃会话 sess-alpha，自动从 remote-gpu-1 / archived 放宽至 all 并恢复常规视图
     await page.getByTestId("command-center-input").fill("Alpha 工作台集成会话");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("command-center-modal")).toHaveCount(0);
     await expect(page.getByTestId("conv-session-title")).toContainText("Alpha 工作台集成会话");
     await expect(page.getByTestId("sidebar-node-auriga-preview")).toBeVisible();
     await expect(page.getByTestId("sidebar-session-select-sess-alpha")).toBeVisible();
+    await expect(page.getByTestId("activity-bar-mode-hierarchy")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // 经 ⌘K 跳转 [已归档] 会话时自动切换至 Activity Bar 归档箱视图，再跳回活跃会话恢复
+    await page.keyboard.press(modK);
+    await page.getByTestId("command-center-input").fill("[已归档]");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("sidebar-archived-header")).toBeVisible();
+    await expect(page.getByTestId("activity-bar-mode-archived")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await page.keyboard.press(modK);
+    await page.getByTestId("command-center-input").fill("Alpha 工作台集成会话");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("activity-bar-mode-hierarchy")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
 
     // 执行 ⌘K 切换右栏与新建会话动作
     await page.keyboard.press(modK);
@@ -1752,13 +1777,14 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
 
     // 11.5 归档会话顶部横幅与「取消归档」快捷恢复
-    await page.getByTestId("sidebar-filter-archived").click();
+    await page.getByTestId("activity-bar-mode-archived").click();
     await page.getByTestId("sidebar-session-select-sess-archived").click();
     await expect(page.getByTestId("conv-archived-banner")).toBeVisible();
     await page.getByTestId("conv-unarchive-btn").click();
     await expect(page.getByTestId("conv-archived-banner")).toHaveCount(0);
 
     // 11.6 新建空会话展示工作区就绪引导卡并点击 Quick Starter 发出首条消息
+    await page.getByTestId("activity-bar-mode-hierarchy").click();
     await page.getByTestId("sidebar-filter-all").click();
     await page.getByTestId("sidebar-header-new-session").click();
     await page.getByTestId("new-session-title-input").fill("Empty Starter Session");

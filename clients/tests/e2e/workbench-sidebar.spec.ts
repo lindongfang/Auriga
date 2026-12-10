@@ -190,27 +190,34 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     // #401: 左侧栏不再保留重复的本地漏斗过滤按钮
     await expect(page.getByTestId("sidebar-toggle-search")).toHaveCount(0);
 
-    // #397: 默认 276px 左侧栏宽度下全部 5 个状态筛选按钮无横向溢出，已归档无需横向滚动即可直接可见
+    // #455: 顶部状态筛选收敛为单行 4 项（全部 / 待介入 / 运行 / 已完成），「已归档」迁入最左侧 Activity Bar
+    await expect(page.getByTestId("sidebar-filter-archived")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-activity-bar")).toBeVisible();
     const filterOverflowMetrics = await page.evaluate(() => {
       const sidebar = document.querySelector('[data-testid="aw-left-sidebar"]');
       const filters = document.querySelector('[data-testid="sidebar-status-filters"]');
-      const archived = document.querySelector('[data-testid="sidebar-filter-archived"]');
+      const pillEls = Array.from(
+        document.querySelectorAll('[data-testid="sidebar-status-filters"] [data-testid^="sidebar-filter-"]'),
+      );
       const doneFilterDot = document.querySelector(
         '[data-testid="sidebar-filter-done"] .aw-status-dot',
       );
       const doneSessionDot = document.querySelector(
         '[data-testid="sidebar-session-sess-done-1"] .aw-status-dot',
       );
-      if (!sidebar || !filters || !archived || !doneFilterDot || !doneSessionDot) {
-        throw new Error("missing filter layout metrics");
+      if (!sidebar || !filters || pillEls.length !== 4 || !doneFilterDot || !doneSessionDot) {
+        throw new Error(`missing filter layout metrics (pills=${pillEls.length})`);
       }
       const sbRect = sidebar.getBoundingClientRect();
-      const archRect = archived.getBoundingClientRect();
+      const tops = pillEls.map((el) => el.getBoundingClientRect().top);
+      const maxTopDiff = Math.max(...tops) - Math.min(...tops);
+      const maxRight = Math.max(...pillEls.map((el) => el.getBoundingClientRect().right));
       return {
         sidebarWidth: Math.round(sbRect.width),
         filtersScrollW: filters.scrollWidth,
         filtersClientW: filters.clientWidth,
-        archivedRight: archRect.right,
+        maxTopDiff,
+        maxRight,
         sidebarRight: sbRect.right,
         doneFilterDotColor: getComputedStyle(doneFilterDot).backgroundColor,
         doneSessionDotColor: getComputedStyle(doneSessionDot).backgroundColor,
@@ -220,19 +227,23 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     expect(filterOverflowMetrics.filtersScrollW).toBeLessThanOrEqual(
       filterOverflowMetrics.filtersClientW,
     );
-    expect(filterOverflowMetrics.archivedRight).toBeLessThanOrEqual(
+    expect(filterOverflowMetrics.maxTopDiff).toBeLessThanOrEqual(2);
+    expect(filterOverflowMetrics.maxRight).toBeLessThanOrEqual(
       filterOverflowMetrics.sidebarRight,
     );
     expect(filterOverflowMetrics.doneSessionDotColor).toBe(
       filterOverflowMetrics.doneFilterDotColor,
     );
 
-    // 五胶囊状态筛选切换
+    // 4 胶囊状态筛选与 Activity Bar 归档箱切换
     await page.getByTestId("sidebar-filter-blocked").click();
     await expect(page.getByTestId("sidebar-session-sess-alpha")).toBeVisible();
     await expect(page.getByTestId("sidebar-session-sess-run-1")).toHaveCount(0);
-    await page.getByTestId("sidebar-filter-archived").click();
+    await page.getByTestId("activity-bar-mode-archived").click();
+    await expect(page.getByTestId("sidebar-archived-header")).toBeVisible();
+    await expect(page.getByTestId("sidebar-status-filters")).toHaveCount(0);
     await expect(page.getByTestId("sidebar-session-sess-archived")).toBeVisible();
+    await page.getByTestId("activity-bar-mode-hierarchy").click();
     await page.getByTestId("sidebar-filter-all").click();
 
     // 一键折叠/展开全部目录
@@ -660,10 +671,11 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
       )
       .toBe(false);
 
-    // 切到已归档并取消归档，再打开彻底删除弹窗：再次验证初始未勾选，然后显式勾选清理提交
-    await page.getByTestId("sidebar-filter-archived").click();
+    // 切到 Activity Bar 归档箱并取消归档，切回层级树再打开彻底删除弹窗：验证初始未勾选，然后显式勾选清理提交
+    await page.getByTestId("activity-bar-mode-archived").click();
     await page.getByTestId("sidebar-session-menu-sess-alpha").click();
     await page.getByTestId("context-menu-unarchive").click();
+    await page.getByTestId("activity-bar-mode-hierarchy").click();
     await page.getByTestId("sidebar-filter-all").click();
 
     await page.getByTestId("sidebar-session-menu-sess-alpha").click();
@@ -689,12 +701,14 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
       .toBe(true);
 
     // 5. 390×600 窄视口全覆盖：
-    //    5a. 抽屉内验证无重复漏斗按钮、状态筛选按钮不横向溢出且按 Escape 收起抽屉正常
+    //    5a. 抽屉内验证无重复漏斗按钮、外置 Activity Bar 收起而抽屉内模式切换可见且单行状态筛选零溢出
     await page.setViewportSize({ width: 390, height: 600 });
     await page.getByTestId("aw-toggle-sidebar-btn").click();
     await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
     await expect(page.getByTestId("sidebar-toggle-search")).toHaveCount(0);
-    await expect(page.getByTestId("sidebar-filter-archived")).toBeVisible();
+    await expect(page.getByTestId("aw-activity-bar-slot")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-inline-mode-switcher")).toBeVisible();
+    await expect(page.getByTestId("sidebar-filter-all")).toBeVisible();
     await assertZeroOverflow(page);
 
     //    5b. 窄视口抽屉内上下文菜单零溢出
@@ -798,6 +812,129 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     await expect(page.locator("select")).toHaveCount(0);
 
     await assertZeroOverflow(page);
+    guards.assertZeroErrors();
+  });
+
+  test("Issue #455: Activity Bar 三视图切换、状态优先级分区、持久化偏好、窄视口模式切换与 #400 底栏沉底回归", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?sidebar-preview=1");
+
+    // 1. 最左侧 Activity Bar 与待决策计数角标可见，默认处于 hierarchy 层级树模式
+    await expect(page.getByTestId("aw-activity-bar-slot")).toBeVisible();
+    await expect(page.getByTestId("sidebar-activity-bar")).toBeVisible();
+    await expect(page.getByTestId("activity-bar-mode-hierarchy")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("activity-bar-attention-badge")).toHaveText("1");
+    await expect(page.getByTestId("sidebar-filter-archived")).toHaveCount(0);
+
+    // 验证 #400 侧栏底栏在挂入 Activity Bar 后依然沉底贴合左栏下边缘
+    const footerMetrics = await page.evaluate(() => {
+      const sidebar = document.querySelector('[data-testid="aw-left-sidebar"]');
+      const footer = document.querySelector('[data-testid="sidebar-footer"]');
+      const activitySlot = document.querySelector('[data-testid="aw-activity-bar-slot"]');
+      if (!sidebar || !footer || !activitySlot) {
+        throw new Error("missing activity bar or footer");
+      }
+      const sbRect = sidebar.getBoundingClientRect();
+      const ftRect = footer.getBoundingClientRect();
+      const actRect = activitySlot.getBoundingClientRect();
+      return {
+        bottomDiff: Math.abs(ftRect.bottom - sbRect.bottom),
+        activityWidth: Math.round(actRect.width),
+        activityLeftOfSidebar: actRect.right <= sbRect.left + 1,
+      };
+    });
+    expect(footerMetrics.bottomDiff).toBeLessThanOrEqual(2);
+    expect(footerMetrics.activityWidth).toBe(42);
+    expect(footerMetrics.activityLeftOfSidebar).toBe(true);
+
+    // 2. 切换至模式 2 — 状态优先级视图（priority）
+    await page.getByTestId("activity-bar-mode-priority").click();
+    await expect(page.getByTestId("activity-bar-mode-priority")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("sidebar-priority-list")).toBeVisible();
+
+    const sectionIds = await page
+      .locator('[data-testid^="sidebar-priority-section-"]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-section")));
+    expect(sectionIds).toEqual(["needs_attention", "running", "idle_done"]);
+
+    // 优先级视图每条会话展示紧凑环境+消歧目录徽标，绝不渲染代码增删行数噪音
+    await expect(page.getByTestId("sidebar-priority-env-sess-alpha")).toBeVisible();
+    await expect(page.getByTestId("sidebar-priority-dir-sess-alpha")).toHaveText(
+      "Workspace/Auriga",
+    );
+    await expect(page.getByTestId("sidebar-priority-dir-sess-sandbox-1")).toHaveText(
+      "Sandbox/Auriga",
+    );
+    const priorityRowText = await page.getByTestId("sidebar-session-sess-alpha").innerText();
+    expect(priorityRowText).not.toMatch(/\+\d+\s*\/?\s*-\d+/);
+
+    // 折叠与展开空闲/已完成分区，并验证 4 项活跃状态筛选在 priority 模式下实时联动
+    await page.getByTestId("sidebar-priority-toggle-idle_done").click();
+    await expect(page.getByTestId("sidebar-session-sess-done-1")).toHaveCount(0);
+    await page.getByTestId("sidebar-priority-toggle-idle_done").click();
+    await expect(page.getByTestId("sidebar-session-sess-done-1")).toBeVisible();
+
+    await page.getByTestId("sidebar-filter-running").click();
+    const runningOnlySections = await page
+      .locator('[data-testid^="sidebar-priority-section-"]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-section")));
+    expect(runningOnlySections).toEqual(["running"]);
+    await page.getByTestId("sidebar-filter-all").click();
+
+    // 3. 刷新后冷启动持久化保持 priority 偏好
+    await page.reload();
+    await expect(page.getByTestId("sidebar-priority-list")).toBeVisible();
+    await expect(page.getByTestId("activity-bar-mode-priority")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // 4. 切换至模式 3 — 归档箱（archived），隐藏活跃筛选胶囊并支持右键取消归档恢复
+    await page.getByTestId("activity-bar-mode-archived").click();
+    await expect(page.getByTestId("sidebar-archived-header")).toBeVisible();
+    await expect(page.getByTestId("sidebar-status-filters")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-session-sess-archived")).toBeVisible();
+
+    await page.getByTestId("sidebar-session-menu-sess-archived").click();
+    await page.getByTestId("context-menu-unarchive").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const calls = (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_archive",
+          );
+          const last = calls[calls.length - 1]?.payload as { archived?: boolean } | undefined;
+          return last?.archived ?? null;
+        }),
+      )
+      .toBe(false);
+
+    // 停留在归档箱刷新后，冷启动自动恢复最近常用的 priority（绝不停留在低频归档箱）
+    await page.reload();
+    await expect(page.getByTestId("sidebar-priority-list")).toBeVisible();
+    await expect(page.getByTestId("activity-bar-mode-priority")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // 5. 窄视口（390x600）下收起外置固定条、在左栏抽屉内切换模式并保证零水平溢出
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.getByTestId("aw-toggle-sidebar-btn").click();
+    await expect(page.getByTestId("aw-activity-bar-slot")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-inline-mode-switcher")).toBeVisible();
+    await page.getByTestId("activity-bar-mode-hierarchy").click();
+    await expect(page.getByTestId("sidebar-node-auriga-preview")).toBeVisible();
+    await assertZeroOverflow(page);
+
     guards.assertZeroErrors();
   });
 });

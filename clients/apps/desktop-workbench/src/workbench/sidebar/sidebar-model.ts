@@ -225,7 +225,49 @@ export function getLifecycleSortPriority(status: ThreadLifecycleStatus): number 
   }
 }
 
-/** 左侧五胶囊状态筛选统计。 */
+/** 左侧活动栏视图模式：层级树 / 状态优先级 / 归档箱。 */
+export type SidebarViewMode = "hierarchy" | "priority" | "archived";
+
+/** 可持久化的活跃视图模式（冷启动仅恢复常规视图，绝不停留在低频归档箱）。 */
+export type PersistedSidebarViewMode = "hierarchy" | "priority";
+
+/** 状态优先级视图固定分区标识。 */
+export type SidebarPrioritySectionId = "needs_attention" | "running" | "idle_done";
+
+/** 视图模式 `localStorage` 持久化键名。 */
+export const SIDEBAR_VIEW_MODE_STORAGE_KEY = "auriga.workbench.sidebarViewMode";
+
+/** 从存储读取侧栏视图模式偏好（仅恢复 `hierarchy` 或 `priority`）。 */
+export function loadPersistedSidebarViewMode(
+  storage?: Pick<Storage, "getItem"> | null,
+): PersistedSidebarViewMode {
+  if (!storage) {
+    return "hierarchy";
+  }
+  try {
+    const raw = storage.getItem(SIDEBAR_VIEW_MODE_STORAGE_KEY);
+    return raw === "priority" ? "priority" : "hierarchy";
+  } catch {
+    return "hierarchy";
+  }
+}
+
+/** 持久化活跃侧栏视图模式（切入低频 `archived` 归档箱时不覆写用户常用偏好）。 */
+export function savePersistedSidebarViewMode(
+  storage: Pick<Storage, "setItem"> | null | undefined,
+  mode: SidebarViewMode,
+): void {
+  if (!storage || (mode !== "hierarchy" && mode !== "priority")) {
+    return;
+  }
+  try {
+    storage.setItem(SIDEBAR_VIEW_MODE_STORAGE_KEY, mode);
+  } catch {
+    // 忽略受限环境存储异常
+  }
+}
+
+/** 左侧状态筛选统计（供顶部单行 4 项筛选与 Activity Bar 计数消费）。 */
 export interface SidebarStatusCounts {
   readonly all: number;
   readonly blocked: number;
@@ -290,23 +332,63 @@ export interface BuildSidebarTreeInput {
   readonly maxSessionsPerDir?: number | undefined;
 }
 
-/** 统一构造三级导航树视图模型（保证计数、节点内消歧、目录置顶、状态排序与超 3 条折叠一致）。 */
-export function buildSidebarTreeModel(input: BuildSidebarTreeInput): SidebarTreeModel {
-  const maxPerDir = input.maxSessionsPerDir ?? DEFAULT_MAX_SESSIONS_PER_DIR;
-  const trimmedQuery = (input.searchQuery ?? "").trim().toLowerCase();
+export interface SidebarPrioritySessionItemView extends SidebarSessionItemView {
+  readonly nodeLabel: string;
+  readonly nodeKind: "local" | "remote";
+  readonly nodeConnected: boolean;
+  readonly directoryDisplayName: string;
+  readonly activityTimestampMs: number;
+}
 
+export interface SidebarPrioritySectionView {
+  readonly id: SidebarPrioritySectionId;
+  readonly label: string;
+  readonly count: number;
+  readonly collapsed: boolean;
+  readonly items: readonly SidebarPrioritySessionItemView[];
+}
+
+export interface SidebarPriorityModel {
+  readonly counts: SidebarStatusCounts;
+  readonly attentionCount: number;
+  readonly sections: readonly SidebarPrioritySectionView[];
+  readonly totalMatchingSessions: number;
+}
+
+export interface BuildSidebarPriorityInput {
+  readonly nodeOrder: readonly string[];
+  readonly nodesById: Readonly<Record<string, WorkbenchNodeEntry>>;
+  readonly timelinesByKey: Readonly<Record<string, SessionTimelineState>>;
+  readonly statusFilter: SidebarStatusFilter;
+  readonly nodeScope: SidebarNodeScope;
+  readonly searchQuery?: string | undefined;
+  readonly collapsedSections: Readonly<Partial<Record<SidebarPrioritySectionId, boolean>>>;
+  readonly sessionUpdatedAtMs?: Readonly<Record<string, number>> | undefined;
+}
+
+function collectScopedNodes(
+  nodeOrder: readonly string[],
+  nodesById: Readonly<Record<string, WorkbenchNodeEntry>>,
+  nodeScope: SidebarNodeScope,
+): WorkbenchNodeEntry[] {
   const scopedNodes: WorkbenchNodeEntry[] = [];
-  for (const nid of input.nodeOrder) {
-    const entry = input.nodesById[nid];
+  for (const nid of nodeOrder) {
+    const entry = nodesById[nid];
     if (!entry) {
       continue;
     }
-    if (input.nodeScope !== "all" && entry.nodeId !== input.nodeScope) {
+    if (nodeScope !== "all" && entry.nodeId !== nodeScope) {
       continue;
     }
     scopedNodes.push(entry);
   }
+  return scopedNodes;
+}
 
+function computeSidebarStatusCounts(
+  scopedNodes: readonly WorkbenchNodeEntry[],
+  timelinesByKey: Readonly<Record<string, SessionTimelineState>>,
+): SidebarStatusCounts {
   let allCount = 0;
   let approvalCount = 0;
   let questionCount = 0;
@@ -321,7 +403,7 @@ export function buildSidebarTreeModel(input: BuildSidebarTreeInput): SidebarTree
         continue;
       }
       allCount += 1;
-      const timeline = input.timelinesByKey[makeSessionKey(node.nodeId, summary.sessionId)];
+      const timeline = timelinesByKey[makeSessionKey(node.nodeId, summary.sessionId)];
       const status = computeThreadLifecycleStatus(summary, timeline);
       if (status === "approval") {
         approvalCount += 1;
@@ -335,7 +417,7 @@ export function buildSidebarTreeModel(input: BuildSidebarTreeInput): SidebarTree
     }
   }
 
-  const counts: SidebarStatusCounts = {
+  return {
     all: allCount,
     blocked: approvalCount + questionCount,
     approval: approvalCount,
@@ -344,6 +426,34 @@ export function buildSidebarTreeModel(input: BuildSidebarTreeInput): SidebarTree
     done: doneCount,
     archived: archivedCount,
   };
+}
+
+/** 提取会话最近活跃时间戳（优先使用外部传入覆盖值，其次取时间线条目最大 `createdAtMs`）。 */
+export function resolveSessionActivityTimestampMs(
+  timeline?: SessionTimelineState | null,
+  overrideMs?: number | null,
+): number {
+  if (typeof overrideMs === "number" && Number.isFinite(overrideMs) && overrideMs > 0) {
+    return overrideMs;
+  }
+  if (!timeline || timeline.mainItems.length === 0) {
+    return 0;
+  }
+  let latest = 0;
+  for (const item of timeline.mainItems) {
+    if (typeof item.createdAtMs === "number" && item.createdAtMs > latest) {
+      latest = item.createdAtMs;
+    }
+  }
+  return latest;
+}
+
+/** 统一构造三级导航树视图模型（保证计数、节点内消歧、目录置顶、状态排序与超 3 条折叠一致）。 */
+export function buildSidebarTreeModel(input: BuildSidebarTreeInput): SidebarTreeModel {
+  const maxPerDir = input.maxSessionsPerDir ?? DEFAULT_MAX_SESSIONS_PER_DIR;
+  const trimmedQuery = (input.searchQuery ?? "").trim().toLowerCase();
+  const scopedNodes = collectScopedNodes(input.nodeOrder, input.nodesById, input.nodeScope);
+  const counts = computeSidebarStatusCounts(scopedNodes, input.timelinesByKey);
 
   const nodeViews: SidebarNodeGroupView[] = [];
   let totalMatchingSessions = 0;
@@ -459,6 +569,177 @@ export function buildSidebarTreeModel(input: BuildSidebarTreeInput): SidebarTree
     counts,
     nodes: nodeViews,
     totalMatchingSessions,
+  };
+}
+
+/**
+ * 构造 T3 Code 风格扁平状态优先级视图模型（零 DOM 依赖）：
+ * 1. 待决策（置顶：`approval` 优先于 `question`，同级按最近活跃倒序）；
+ * 2. 运行中（排在下方，按最近活跃倒序）；
+ * 3. 空闲 / 已完成（沉底，按最近活跃倒序，支持分区折叠）。
+ */
+export function buildSidebarPriorityModel(
+  input: BuildSidebarPriorityInput,
+): SidebarPriorityModel {
+  const trimmedQuery = (input.searchQuery ?? "").trim().toLowerCase();
+  const scopedNodes = collectScopedNodes(input.nodeOrder, input.nodesById, input.nodeScope);
+  const counts = computeSidebarStatusCounts(scopedNodes, input.timelinesByKey);
+
+  if (input.statusFilter === "archived") {
+    return {
+      counts,
+      attentionCount: counts.blocked,
+      sections: [],
+      totalMatchingSessions: 0,
+    };
+  }
+
+  interface RawCandidate {
+    readonly node: WorkbenchNodeEntry;
+    readonly summary: SessionSummary;
+    readonly lifecycleStatus: ThreadLifecycleStatus;
+    readonly displayTitle: string;
+    readonly displayBranch: string;
+    readonly activityTimestampMs: number;
+    readonly inputOrder: number;
+  }
+
+  const candidates: RawCandidate[] = [];
+  const allDirs: string[] = [];
+  let orderSeq = 0;
+
+  for (const node of scopedNodes) {
+    for (const summary of node.sessions) {
+      const sessionKey = makeSessionKey(node.nodeId, summary.sessionId);
+      const timeline = input.timelinesByKey[sessionKey];
+      if (
+        !matchesSidebarFilter(
+          summary,
+          timeline,
+          node.nodeId,
+          input.statusFilter,
+          input.nodeScope,
+        )
+      ) {
+        continue;
+      }
+      const displayTitle = summary.title?.trim() || "未命名会话";
+      const displayBranch = summary.gitBranch?.trim() || "main";
+      if (trimmedQuery.length > 0) {
+        const haystack = [
+          displayTitle,
+          summary.workspacePath,
+          displayBranch,
+          summary.harnessId,
+          node.label,
+        ]
+          .join("\n")
+          .toLowerCase();
+        if (!haystack.includes(trimmedQuery)) {
+          continue;
+        }
+      }
+      const lifecycleStatus = computeThreadLifecycleStatus(summary, timeline);
+      const activityTimestampMs = resolveSessionActivityTimestampMs(
+        timeline,
+        input.sessionUpdatedAtMs?.[sessionKey],
+      );
+      candidates.push({
+        node,
+        summary,
+        lifecycleStatus,
+        displayTitle,
+        displayBranch,
+        activityTimestampMs,
+        inputOrder: orderSeq,
+      });
+      orderSeq += 1;
+      allDirs.push(summary.workspacePath);
+    }
+  }
+
+  // 跨节点对全部可见目录执行同名消歧，保证扁平列表中同名项目可直观区分
+  const disambiguatedDirs = disambiguateDirectoryNames(allDirs);
+
+  const needsAttentionRaw: RawCandidate[] = [];
+  const runningRaw: RawCandidate[] = [];
+  const idleDoneRaw: RawCandidate[] = [];
+
+  for (const candidate of candidates) {
+    if (candidate.lifecycleStatus === "approval" || candidate.lifecycleStatus === "question") {
+      needsAttentionRaw.push(candidate);
+    } else if (candidate.lifecycleStatus === "running") {
+      runningRaw.push(candidate);
+    } else {
+      idleDoneRaw.push(candidate);
+    }
+  }
+
+  needsAttentionRaw.sort((a, b) => {
+    const rankA = a.lifecycleStatus === "approval" ? 0 : 1;
+    const rankB = b.lifecycleStatus === "approval" ? 0 : 1;
+    if (rankA !== rankB) {
+      return rankA - rankB;
+    }
+    if (a.activityTimestampMs !== b.activityTimestampMs) {
+      return b.activityTimestampMs - a.activityTimestampMs;
+    }
+    return a.inputOrder - b.inputOrder;
+  });
+
+  const sortByRecencyDesc = (a: RawCandidate, b: RawCandidate): number => {
+    if (a.activityTimestampMs !== b.activityTimestampMs) {
+      return b.activityTimestampMs - a.activityTimestampMs;
+    }
+    return a.inputOrder - b.inputOrder;
+  };
+  runningRaw.sort(sortByRecencyDesc);
+  idleDoneRaw.sort(sortByRecencyDesc);
+
+  const toItemView = (c: RawCandidate): SidebarPrioritySessionItemView => ({
+    summary: c.summary,
+    nodeId: c.node.nodeId,
+    nodeLabel: c.node.label,
+    nodeKind: c.node.kind,
+    nodeConnected: c.node.connected,
+    lifecycleStatus: c.lifecycleStatus,
+    displayTitle: c.displayTitle,
+    displayBranch: c.displayBranch,
+    directoryDisplayName:
+      disambiguatedDirs.get(c.summary.workspacePath) ??
+      extractPathBasename(c.summary.workspacePath),
+    activityTimestampMs: c.activityTimestampMs,
+  });
+
+  const sectionSpecs: ReadonlyArray<{
+    readonly id: SidebarPrioritySectionId;
+    readonly label: string;
+    readonly list: readonly RawCandidate[];
+  }> = [
+    { id: "needs_attention", label: "待决策", list: needsAttentionRaw },
+    { id: "running", label: "运行中", list: runningRaw },
+    { id: "idle_done", label: "空闲 / 已完成", list: idleDoneRaw },
+  ];
+
+  const sections: SidebarPrioritySectionView[] = [];
+  for (const spec of sectionSpecs) {
+    if (spec.list.length === 0) {
+      continue;
+    }
+    sections.push({
+      id: spec.id,
+      label: spec.label,
+      count: spec.list.length,
+      collapsed: input.collapsedSections[spec.id] === true,
+      items: spec.list.map(toItemView),
+    });
+  }
+
+  return {
+    counts,
+    attentionCount: counts.blocked,
+    sections,
+    totalMatchingSessions: candidates.length,
   };
 }
 

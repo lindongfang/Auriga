@@ -1,19 +1,21 @@
 /**
  * 左侧栏顶部筛选头：
  * - 基于 `@kobalte/core/select` 的环境节点范围选择器（严禁原生 `<select>`）；
- * - 一键折叠/展开全部目录与顶部「新建」按钮；
- * - 紧凑折行状态筛选栏（全部 / 待介入 / 运行 / 已完成 / 已归档）。
+ * - 一键折叠/展开全部目录或状态分组与顶部「新建」按钮；
+ * - 窄视口（`<768px`）下整合进左栏抽屉的三视图模式切换条；
+ * - 单行 4 项活跃状态筛选栏（全部 / 待介入 / 运行 / 已完成），归档箱模式隐藏并展示标题提示。
  */
 
 import { Select } from "@kobalte/core/select";
 import { For, Show, createMemo } from "solid-js";
 import { Icon } from "../../components/ui/Icon.js";
 import type {
+  ActiveSidebarStatusFilter,
   SidebarNodeScope,
   SidebarStatusFilter,
   WorkbenchNodeEntry,
 } from "../workbench-store.js";
-import type { SidebarStatusCounts } from "./sidebar-model.js";
+import type { SidebarStatusCounts, SidebarViewMode } from "./sidebar-model.js";
 
 interface NodeScopeOption {
   readonly value: SidebarNodeScope;
@@ -27,11 +29,14 @@ export interface SidebarHeaderProps {
   readonly nodesById: Readonly<Record<string, WorkbenchNodeEntry>>;
   readonly nodeScope: SidebarNodeScope;
   readonly statusFilter: SidebarStatusFilter;
+  readonly viewMode?: SidebarViewMode | undefined;
+  readonly showInlineModeSwitcher?: boolean | undefined;
   readonly counts: SidebarStatusCounts;
   readonly allDirectoriesCollapsed: boolean;
   readonly canCreateSession: boolean;
   readonly onSelectNodeScope: (scope: SidebarNodeScope) => void;
-  readonly onSelectStatusFilter: (filter: SidebarStatusFilter) => void;
+  readonly onSelectStatusFilter: (filter: ActiveSidebarStatusFilter) => void;
+  readonly onSelectViewMode?: ((mode: SidebarViewMode) => void) | undefined;
   readonly onToggleCollapseAllDirectories: () => void;
   readonly onRequestNewSession: () => void;
 }
@@ -91,6 +96,17 @@ export function SidebarHeader(props: SidebarHeaderProps) {
       scopeOptions()[0]!,
   );
 
+  const activeViewMode = createMemo<SidebarViewMode>(() => props.viewMode ?? "hierarchy");
+  const isArchivedMode = createMemo(
+    () => activeViewMode() === "archived" || props.statusFilter === "archived",
+  );
+  const collapseActionLabel = createMemo(() => {
+    if (activeViewMode() === "priority") {
+      return props.allDirectoriesCollapsed ? "一键展开状态分组" : "一键折叠状态分组";
+    }
+    return props.allDirectoriesCollapsed ? "一键展开全部目录" : "一键折叠全部目录";
+  });
+
   const filterTabs = createMemo(() => [
     {
       id: "all" as const,
@@ -111,11 +127,6 @@ export function SidebarHeader(props: SidebarHeaderProps) {
       id: "done" as const,
       label: `已完成 ${props.counts.done}`,
       dotClass: "is-done",
-    },
-    {
-      id: "archived" as const,
-      label: props.counts.archived > 0 ? `已归档 ${props.counts.archived}` : "已归档",
-      dotClass: "",
     },
   ]);
 
@@ -201,8 +212,8 @@ export function SidebarHeader(props: SidebarHeaderProps) {
           type="button"
           class="aw-sidebar-icon-btn"
           data-testid="sidebar-toggle-collapse-all"
-          title={props.allDirectoriesCollapsed ? "一键展开全部目录" : "一键折叠全部目录"}
-          aria-label={props.allDirectoriesCollapsed ? "一键展开全部目录" : "一键折叠全部目录"}
+          title={collapseActionLabel()}
+          aria-label={collapseActionLabel()}
           onClick={() => props.onToggleCollapseAllDirectories()}
         >
           <Icon
@@ -224,33 +235,110 @@ export function SidebarHeader(props: SidebarHeaderProps) {
         </button>
       </div>
 
-      <div
-        class="aw-sidebar-filters"
-        role="tablist"
-        aria-label="会话状态筛选"
-        data-testid="sidebar-status-filters"
+      <Show when={props.showInlineModeSwitcher && props.onSelectViewMode}>
+        {(selectMode) => (
+          <div
+            class="aw-inline-mode-switcher"
+            role="group"
+            aria-label="侧栏视图模式"
+            data-testid="sidebar-inline-mode-switcher"
+          >
+            <button
+              type="button"
+              class={
+                activeViewMode() === "hierarchy"
+                  ? "aw-inline-mode-btn is-active"
+                  : "aw-inline-mode-btn"
+              }
+              data-testid="activity-bar-mode-hierarchy"
+              aria-pressed={activeViewMode() === "hierarchy"}
+              onClick={() => selectMode()("hierarchy")}
+            >
+              <Icon name="folder-tree" size={13} />
+              <span>层级</span>
+            </button>
+            <button
+              type="button"
+              class={
+                activeViewMode() === "priority"
+                  ? "aw-inline-mode-btn is-active"
+                  : "aw-inline-mode-btn"
+              }
+              data-testid="activity-bar-mode-priority"
+              aria-pressed={activeViewMode() === "priority"}
+              onClick={() => selectMode()("priority")}
+            >
+              <Icon name="activity" size={13} />
+              <span>状态</span>
+              <Show when={props.counts.blocked > 0}>
+                <span
+                  class="aw-inline-mode-badge"
+                  data-testid="activity-bar-attention-badge"
+                >
+                  {props.counts.blocked > 99 ? "99+" : props.counts.blocked}
+                </span>
+              </Show>
+            </button>
+            <button
+              type="button"
+              class={
+                activeViewMode() === "archived"
+                  ? "aw-inline-mode-btn is-active"
+                  : "aw-inline-mode-btn"
+              }
+              data-testid="activity-bar-mode-archived"
+              aria-pressed={activeViewMode() === "archived"}
+              onClick={() => selectMode()("archived")}
+            >
+              <Icon name="archive" size={13} />
+              <span>归档</span>
+            </button>
+          </div>
+        )}
+      </Show>
+
+      <Show
+        when={!isArchivedMode()}
+        fallback={
+          <div class="aw-sidebar-archived-bar" data-testid="sidebar-archived-header">
+            <span class="aw-sidebar-archived-title">
+              <Icon name="archive" size={13} />
+              <span>已归档会话</span>
+            </span>
+            <span class="aw-sidebar-archived-count" data-testid="sidebar-archived-count">
+              {props.counts.archived}
+            </span>
+          </div>
+        }
       >
-        <For each={filterTabs()}>
-          {(tab) => {
-            const isActive = () => props.statusFilter === tab.id;
-            return (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={isActive()}
-                class={isActive() ? "aw-filter-pill is-active" : "aw-filter-pill"}
-                data-testid={`sidebar-filter-${tab.id}`}
-                onClick={() => props.onSelectStatusFilter(tab.id)}
-              >
-                <Show when={tab.dotClass}>
-                  {(dot) => <span class={`aw-status-dot ${dot()}`} />}
-                </Show>
-                <span>{tab.label}</span>
-              </button>
-            );
-          }}
-        </For>
-      </div>
+        <div
+          class="aw-sidebar-filters"
+          role="tablist"
+          aria-label="会话状态筛选"
+          data-testid="sidebar-status-filters"
+        >
+          <For each={filterTabs()}>
+            {(tab) => {
+              const isActive = () => props.statusFilter === tab.id;
+              return (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive()}
+                  class={isActive() ? "aw-filter-pill is-active" : "aw-filter-pill"}
+                  data-testid={`sidebar-filter-${tab.id}`}
+                  onClick={() => props.onSelectStatusFilter(tab.id)}
+                >
+                  <Show when={tab.dotClass}>
+                    {(dot) => <span class={`aw-status-dot ${dot()}`} />}
+                  </Show>
+                  <span>{tab.label}</span>
+                </button>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
     </div>
   );
 }
