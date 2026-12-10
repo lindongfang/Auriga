@@ -113,6 +113,7 @@ fn run_mock_codex_app_server(args: &[String]) {
 
     let mut initialize_done = false;
     let mut initialized_notified = false;
+    let mut thread_start_call_idx: usize = 0;
     let mut thread_seq: u64 = 0;
     let mut turn_seq: u64 = 0;
     let mut thread_cwds: HashMap<String, String> = HashMap::new();
@@ -206,6 +207,47 @@ fn run_mock_codex_app_server(args: &[String]) {
                 );
             }
             "thread/start" => {
+                thread_start_call_idx += 1;
+                if let Ok(seq_raw) = env::var("AURIGA_MOCK_CODEX_THREAD_START_ERROR_SEQUENCE")
+                    && let Some(token) = seq_raw
+                        .split(',')
+                        .nth(thread_start_call_idx - 1)
+                        .map(str::trim)
+                {
+                    match token {
+                        "401" => {
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "id": req_id,
+                                    "error": { "code": 401, "message": "401 unauthorized sk-codex-risk-secret-401" }
+                                }),
+                            );
+                            continue;
+                        }
+                        "403" => {
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "id": req_id,
+                                    "error": { "code": 403, "message": "HTTP 403 Forbidden sk-codex-risk-secret-403" }
+                                }),
+                            );
+                            continue;
+                        }
+                        "429" => {
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "id": req_id,
+                                    "error": { "code": 429, "message": "rate limit exceeded sk-codex-risk-secret-429" }
+                                }),
+                            );
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
                 if mode == "error_on_thread_start" {
                     write_frame(
                         &stdout,
@@ -216,7 +258,18 @@ fn run_mock_codex_app_server(args: &[String]) {
                     );
                     continue;
                 }
-                thread_seq += 1;
+                thread_seq =
+                    if let Some(seq_path) = env::var_os("AURIGA_MOCK_CODEX_THREAD_SEQ_FILE") {
+                        let next = fs::read_to_string(&seq_path)
+                            .ok()
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                            .unwrap_or(thread_seq)
+                            + 1;
+                        let _ = fs::write(&seq_path, next.to_string());
+                        next
+                    } else {
+                        thread_seq + 1
+                    };
                 let root_id = format!("codex-raw-root-{thread_seq}");
                 let req_cwd = msg["params"]["cwd"].as_str().unwrap_or("").to_owned();
                 thread_cwds.insert(root_id.clone(), req_cwd);
@@ -504,6 +557,29 @@ fn run_mock_codex_app_server(args: &[String]) {
                             }
                         }),
                     );
+                } else if mode == "superset_e2e" {
+                    write_frame(
+                        &stdout,
+                        &json!({
+                            "id": req_id,
+                            "result": {
+                                "data": [
+                                    {
+                                        "id": "gpt-5.4",
+                                        "model": "gpt-5.4",
+                                        "isDefault": true,
+                                        "defaultReasoningEffort": "high",
+                                        "supportedReasoningEfforts": [
+                                            { "reasoningEffort": "low" },
+                                            { "reasoningEffort": "medium" },
+                                            { "reasoningEffort": "high" }
+                                        ]
+                                    }
+                                ],
+                                "nextCursor": null
+                            }
+                        }),
+                    );
                 } else {
                     write_frame(
                         &stdout,
@@ -538,6 +614,36 @@ fn run_mock_codex_app_server(args: &[String]) {
                 }
                 if mode == "turn_start_hang" {
                     std::thread::sleep(Duration::from_secs(10));
+                    continue;
+                }
+                if prompt_text.contains("[MOCK_RPC_401]") {
+                    write_frame(
+                        &stdout,
+                        &json!({
+                            "id": req_id,
+                            "error": { "code": 401, "message": "401 unauthorized sk-codex-risk-secret-rpc-401" }
+                        }),
+                    );
+                    continue;
+                }
+                if prompt_text.contains("[MOCK_RPC_403]") {
+                    write_frame(
+                        &stdout,
+                        &json!({
+                            "id": req_id,
+                            "error": { "code": 403, "message": "HTTP 403 PolicyRestricted sk-codex-risk-secret-rpc-403" }
+                        }),
+                    );
+                    continue;
+                }
+                if prompt_text.contains("[MOCK_RPC_429]") {
+                    write_frame(
+                        &stdout,
+                        &json!({
+                            "id": req_id,
+                            "error": { "code": -32002, "message": "insufficient_quota sk-codex-risk-secret-rpc-429" }
+                        }),
+                    );
                     continue;
                 }
                 write_frame(
@@ -1412,6 +1518,66 @@ fn run_mock_codex_app_server(args: &[String]) {
                         );
                     }
                     _ => {
+                        if prompt_text.contains("[MOCK_TURN_FAILED_401]") {
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "method": "turn/completed",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turn": {
+                                            "id": turn_id,
+                                            "status": "failed",
+                                            "error": {
+                                                "message": "401 unauthorized sk-codex-risk-secret-turn-401"
+                                            }
+                                        }
+                                    }
+                                }),
+                            );
+                            continue;
+                        }
+                        if prompt_text.contains("[MOCK_TURN_FAILED_403]") {
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "method": "turn/completed",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turn": {
+                                            "id": turn_id,
+                                            "status": "failed",
+                                            "error": {
+                                                "message": "request rejected",
+                                                "additionalDetails": "403 PolicyRestricted sk-codex-risk-secret-turn-403"
+                                            }
+                                        }
+                                    }
+                                }),
+                            );
+                            continue;
+                        }
+                        if prompt_text.contains("[MOCK_ERROR_NOTIF_429]") {
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "method": "error",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "willRetry": false,
+                                        "error": {
+                                            "message": "upstream failure",
+                                            "codexErrorInfo": {
+                                                "code": "usageLimitExceeded",
+                                                "token": "sk-codex-risk-secret-notif-429"
+                                            }
+                                        }
+                                    }
+                                }),
+                            );
+                            continue;
+                        }
                         let emit_big_diff = env::var("AURIGA_MOCK_EMIT_BIG_DIFF_ON_TURN")
                             .is_ok_and(|v| {
                                 v.split(',')

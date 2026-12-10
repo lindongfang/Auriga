@@ -172,19 +172,23 @@ impl DriverError {
     #[must_use]
     pub fn classify_text(text: &str) -> DriverErrorHint {
         let lower = text.to_ascii_lowercase();
-        if contains_any(
-            &lower,
-            &[
-                "policy",
-                "suspended",
-                "banned",
-                "tos",
-                "terms of service",
-                "account disabled",
-                "策略",
-                "封禁",
-            ],
-        ) {
+        if contains_http_status_token(&lower, "403")
+            || contains_any(
+                &lower,
+                &[
+                    "policy",
+                    "suspended",
+                    "banned",
+                    "tos",
+                    "terms of service",
+                    "account disabled",
+                    "forbidden",
+                    "restricted",
+                    "策略",
+                    "封禁",
+                ],
+            )
+        {
             return DriverErrorHint::PolicyRestricted;
         }
         if contains_any(
@@ -192,6 +196,9 @@ impl DriverError {
             &[
                 "quota",
                 "insufficient_quota",
+                "usage_limit",
+                "usagelimit",
+                "resource_exhausted",
                 "billing",
                 "credit",
                 "配额",
@@ -222,6 +229,8 @@ impl DriverError {
                 "auth",
                 "token expired",
                 "login required",
+                "not logged in",
+                "authentication required",
                 "401",
                 "鉴权",
                 "未认证",
@@ -412,5 +421,23 @@ mod tests {
         };
         assert_eq!(plain.risk_hint(), DriverErrorHint::None);
         assert!(!plain.to_string().contains("secret"));
+
+        // 补充 403 / usageLimit / not logged in 文本归类与非状态码数字防误判断言。
+        assert_eq!(
+            DriverError::classify_text("HTTP 403 Forbidden sk-secret"),
+            DriverErrorHint::PolicyRestricted
+        );
+        assert_eq!(
+            DriverError::classify_text("usageLimitExceeded for workspace"),
+            DriverErrorHint::QuotaExceeded
+        );
+        assert_eq!(
+            DriverError::classify_text("User is not logged in"),
+            DriverErrorHint::AuthInvalid
+        );
+        assert_eq!(
+            DriverError::classify_text("listening on port 1403"),
+            DriverErrorHint::None
+        );
     }
 }

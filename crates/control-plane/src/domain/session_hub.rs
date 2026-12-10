@@ -538,7 +538,7 @@ pub struct CursorSubscription {
     pub events: mpsc::Receiver<SessionStreamEvent>,
 }
 
-/// 会话跨空闲卸载内存配置快照（严格隔离“仅用于展示的底层观测态”与“用户尚未落定的显式覆写态”，D2）。
+/// 会话跨空闲卸载内存配置快照（严格隔离“仅用于展示的底层观测态”、“尚未落定的显式覆写态”与“仅句柄内存生效需跨 `resume` 保持的显式覆写态”，D2）。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionConfigSnapshot {
     /// 底层观测或已生效落定的模型标识（仅用于界面展示，绝不在 `resume` 时作为显式覆写回传）。
@@ -549,24 +549,30 @@ pub struct SessionConfigSnapshot {
     pub pending_override_model: Option<String>,
     /// 仅由用户在建态非默认项或冷态 `session_config_update` 提交、尚未落定到底层的显式权限模式覆写。
     pub pending_override_permission_mode: Option<String>,
+    /// 仅由运行期 `session_config_update` 显式切换、且底层协议无独立持久配置 RPC 时需跨 `resume` 保持的模型覆写。
+    pub retained_override_model: Option<String>,
+    /// 仅由运行期 `session_config_update` 显式切换、且底层协议无独立持久配置 RPC 时需跨 `resume` 保持的权限模式覆写。
+    pub retained_override_permission_mode: Option<String>,
     /// 最近一次发现或同步的会话级驱动能力。
     pub capabilities: Option<HarnessCapabilities>,
 }
 
 impl SessionConfigSnapshot {
-    /// 返回当前面向界面展示的模型标识（优先待下发显式覆写，否则取底层观测态）。
+    /// 返回当前面向界面展示的模型标识（优先待下发显式覆写，其次运行期保留覆写，否则取底层观测态）。
     #[must_use]
     pub fn display_model(&self) -> Option<&str> {
         self.pending_override_model
             .as_deref()
+            .or(self.retained_override_model.as_deref())
             .or(self.observed_model.as_deref())
     }
 
-    /// 返回当前面向界面展示的权限模式标识（优先待下发显式覆写，否则取底层观测态）。
+    /// 返回当前面向界面展示的权限模式标识（优先待下发显式覆写，其次运行期保留覆写，否则取底层观测态）。
     #[must_use]
     pub fn display_permission_mode(&self) -> Option<&str> {
         self.pending_override_permission_mode
             .as_deref()
+            .or(self.retained_override_permission_mode.as_deref())
             .or(self.observed_permission_mode.as_deref())
     }
 }
@@ -662,6 +668,9 @@ enum ActorCommand {
     },
     TryLruEvict {
         reply: oneshot::Sender<bool>,
+    },
+    ClearRetainedConfigOverrides {
+        reply: oneshot::Sender<()>,
     },
     DeleteShutdown {
         reply: oneshot::Sender<()>,
@@ -913,6 +922,18 @@ impl SessionActorHandle {
         reply_rx.await.ok()
     }
 
+    async fn clear_retained_config_overrides(&self) {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .tx
+            .send(ActorCommand::ClearRetainedConfigOverrides { reply: reply_tx })
+            .await
+            .is_ok()
+        {
+            let _ = reply_rx.await;
+        }
+    }
+
     async fn delete_shutdown(&self) {
         let (reply_tx, reply_rx) = oneshot::channel();
         if self
@@ -1145,6 +1166,8 @@ struct ActorContext {
     observed_permission_mode: Option<String>,
     pending_override_model: Option<String>,
     pending_override_permission_mode: Option<String>,
+    retained_override_model: Option<String>,
+    retained_override_permission_mode: Option<String>,
     idle_warning: Option<TurnIdleWarningPayload>,
     sequencer: SessionEventSequencer,
     anchor_created_at_ms: HashMap<u64, i64>,
@@ -1200,12 +1223,14 @@ impl ActorContext {
     fn effective_display_model(&self) -> Option<&str> {
         self.pending_override_model
             .as_deref()
+            .or(self.retained_override_model.as_deref())
             .or(self.observed_model.as_deref())
     }
 
     fn effective_display_permission_mode(&self) -> Option<&str> {
         self.pending_override_permission_mode
             .as_deref()
+            .or(self.retained_override_permission_mode.as_deref())
             .or(self.observed_permission_mode.as_deref())
     }
 
@@ -1424,10 +1449,20 @@ impl ActorContext {
         let is_resume = self.native_session_id.is_some();
         let eff_model: Option<String> = target_model
             .map(str::to_owned)
-            .or_else(|| self.pending_override_model.clone());
+            .or_else(|| self.pending_override_model.clone())
+            .or_else(|| {
+                is_resume
+                    .then(|| self.retained_override_model.clone())
+                    .flatten()
+            });
         let eff_mode: Option<String> = target_permission_mode
             .map(str::to_owned)
-            .or_else(|| self.pending_override_permission_mode.clone());
+            .or_else(|| self.pending_override_permission_mode.clone())
+            .or_else(|| {
+                is_resume
+                    .then(|| self.retained_override_permission_mode.clone())
+                    .flatten()
+            });
         let has_target_config = eff_model.is_some() || eff_mode.is_some();
 
         let (opened, initial_config_applied) = if let Some(native_id) = &self.native_session_id {
@@ -1520,12 +1555,18 @@ impl ActorContext {
             self.native_session_id = Some(new_native_id);
         }
         self.capabilities = effective_caps;
-        // 显式待下发配置已在本次建连/恢复落定，立即清零以防止后续 resume 二次覆写回环（D2）。
+        // 显式待下发配置已在本次建连/恢复落定，立即清零以防止持久会话二次覆写回环（D2）；
+        // 若驱动仅在句柄内存维护回合级覆写（如 Codex），仅将本次实际显式下发过的维度保留至 retained_override_*。
+        let retain_on_resume =
+            applied_via_set_config && opened.handle.requires_runtime_config_reapply_on_resume();
         self.pending_override_model = None;
         self.pending_override_permission_mode = None;
 
         if let Some(explicit_model) = eff_model {
-            self.observed_model = Some(explicit_model);
+            self.observed_model = Some(explicit_model.clone());
+            if retain_on_resume {
+                self.retained_override_model = Some(explicit_model);
+            }
         } else if is_resume {
             if let Some(native_model) = opened.initial_model {
                 self.observed_model = Some(native_model);
@@ -1540,7 +1581,10 @@ impl ActorContext {
         }
 
         if let Some(explicit_mode) = eff_mode {
-            self.observed_permission_mode = Some(explicit_mode);
+            self.observed_permission_mode = Some(explicit_mode.clone());
+            if retain_on_resume {
+                self.retained_override_permission_mode = Some(explicit_mode);
+            }
         } else if is_resume {
             if let Some(native_mode) = opened.initial_permission_mode {
                 self.observed_permission_mode = Some(native_mode);
@@ -1570,6 +1614,8 @@ impl ActorContext {
             observed_permission_mode: self.observed_permission_mode.clone(),
             pending_override_model: self.pending_override_model.clone(),
             pending_override_permission_mode: self.pending_override_permission_mode.clone(),
+            retained_override_model: self.retained_override_model.clone(),
+            retained_override_permission_mode: self.retained_override_permission_mode.clone(),
             capabilities: Some(self.capabilities.clone()),
         };
         if let Ok(mut guard) = self.session_configs.lock() {
@@ -3149,13 +3195,20 @@ impl ActorContext {
             handle
                 .set_session_config(patch.model.as_deref(), patch.permission_mode.as_deref())
                 .await?;
+            let retain_on_resume = handle.requires_runtime_config_reapply_on_resume();
             if let Some(model_id) = patch.model {
-                self.observed_model = Some(model_id);
+                self.observed_model = Some(model_id.clone());
                 self.pending_override_model = None;
+                if retain_on_resume {
+                    self.retained_override_model = Some(model_id);
+                }
             }
             if let Some(mode_id) = patch.permission_mode {
-                self.observed_permission_mode = Some(mode_id);
+                self.observed_permission_mode = Some(mode_id.clone());
                 self.pending_override_permission_mode = None;
+                if retain_on_resume {
+                    self.retained_override_permission_mode = Some(mode_id);
+                }
             }
         } else if !applied_on_open {
             // 冷态尚未建连：记录为待首次唤醒一次性下发的显式覆写，唤醒落定后即清零。
@@ -3319,6 +3372,14 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
                 return false;
             }
             let _ = reply.send(false);
+            true
+        }
+        ActorCommand::ClearRetainedConfigOverrides { reply } => {
+            ctx.pending_override_model = None;
+            ctx.pending_override_permission_mode = None;
+            ctx.retained_override_model = None;
+            ctx.retained_override_permission_mode = None;
+            let _ = reply.send(());
             true
         }
         ActorCommand::DeleteShutdown { reply } => {
@@ -3667,9 +3728,24 @@ impl SessionHub {
         &self.attention
     }
 
-    /// 原子清除指定会话的待关注摘要状态（供冷会话硬删除与会话归档路径使用）。
+    /// 原子清除指定会话的待关注摘要状态（供冷会话硬删除路径使用）。
     pub fn clear_session_attention(&self, session_id: &str) {
         self.attention.clear_session_attention(session_id);
+    }
+
+    /// 在会话归档后无破坏性清理活跃 Actor 内保留覆写与内存配置缓存并清除待关注状态（绝不关闭既有流订阅）。
+    pub async fn clear_archived_session_runtime(&self, session_id: &str) {
+        let handle = {
+            let guard = self.actors.lock().await;
+            guard.get(session_id).cloned()
+        };
+        if let Some(handle) = handle {
+            handle.clear_retained_config_overrides().await;
+        }
+        if let Ok(mut configs) = self.session_configs.lock() {
+            configs.remove(session_id);
+        }
+        self.clear_session_attention(session_id);
     }
 
     /// 读取指定活跃会话当前在内存中的时间线代际（若活跃）。
@@ -4235,6 +4311,8 @@ impl SessionHub {
                 observed_permission_mode: None,
                 pending_override_model: pending_model,
                 pending_override_permission_mode: pending_mode,
+                retained_override_model: None,
+                retained_override_permission_mode: None,
                 capabilities: Some(capabilities.clone()),
             };
             if let Ok(mut guard) = self.session_configs.lock() {
@@ -5112,6 +5190,8 @@ impl SessionHub {
             observed_permission_mode,
             pending_override_model,
             pending_override_permission_mode,
+            retained_override_model,
+            retained_override_permission_mode,
         ) = match saved_cfg {
             Some(snap) => (
                 snap.capabilities.unwrap_or(capabilities),
@@ -5119,14 +5199,18 @@ impl SessionHub {
                 snap.observed_permission_mode,
                 snap.pending_override_model,
                 snap.pending_override_permission_mode,
+                snap.retained_override_model,
+                snap.retained_override_permission_mode,
             ),
-            None => (capabilities, None, None, None, None),
+            None => (capabilities, None, None, None, None, None, None),
         };
         let initial_display_model = pending_override_model
             .clone()
+            .or_else(|| retained_override_model.clone())
             .or_else(|| observed_model.clone());
         let initial_display_permission_mode = pending_override_permission_mode
             .clone()
+            .or_else(|| retained_override_permission_mode.clone())
             .or_else(|| observed_permission_mode.clone());
         let standard_idle_timeout = match native_lifecycle {
             HarnessNativeLifecycle::SessionProcess => self
@@ -5164,6 +5248,8 @@ impl SessionHub {
             observed_permission_mode,
             pending_override_model,
             pending_override_permission_mode,
+            retained_override_model,
+            retained_override_permission_mode,
             idle_warning: None,
             sequencer,
             anchor_created_at_ms: HashMap::new(),

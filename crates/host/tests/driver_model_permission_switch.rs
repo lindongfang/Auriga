@@ -280,10 +280,11 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
     )
     .with_data_dir(&tmp.sub("data"));
 
-    // 1. Codex 冷态零子进程诚实能力（无静态模型名单兜底，仅含受控 3 档原生权限与 effort 支持）。
+    // 1. Codex 冷态零子进程诚实能力（无静态模型名单兜底，冷态未拉取 model/list 前不伪造推理强度）。
     let cold_codex_caps: HarnessCapabilities = adapter.capabilities("codex").await;
     assert_eq!(cold_codex_caps.driver_track, DriverTrackWire::Native);
-    assert!(cold_codex_caps.supports_effort);
+    assert!(!cold_codex_caps.supports_effort);
+    assert!(cold_codex_caps.supported_efforts.is_empty());
     assert!(cold_codex_caps.models.is_empty());
     assert!(cold_codex_caps.default_model.is_none());
     assert_eq!(cold_codex_caps.permission_modes.len(), 3);
@@ -331,9 +332,10 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
         .as_ref()
         .expect("codex session_capabilities");
     assert_eq!(opened_codex_caps.models, vec!["gpt-5.4", "gpt-5.4-mini"]);
+    assert!(opened_codex_caps.supports_effort);
     assert_eq!(
         opened_codex_caps.supported_efforts,
-        vec!["low", "medium", "high", "xhigh"]
+        vec!["low", "medium", "high"]
     );
     assert_eq!(
         adapter.capabilities("codex").await.models,
@@ -382,10 +384,10 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
         })
         .await
         .expect("restart codex session");
-    assert_eq!(
-        adapter.capabilities("codex").await.models,
-        vec!["gpt-5.4", "codex-b03-preview"]
-    );
+    let reopened_caps = adapter.capabilities("codex").await;
+    assert_eq!(reopened_caps.models, vec!["gpt-5.4", "codex-b03-preview"]);
+    assert!(reopened_caps.supports_effort);
+    assert_eq!(reopened_caps.supported_efforts, vec!["high", "medium"]);
     reopened_codex
         .handle
         .shutdown()
@@ -417,8 +419,8 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
     assert_eq!(fallback_caps.driver_track, DriverTrackWire::Native);
     assert!(fallback_caps.models.is_empty());
     assert!(fallback_caps.default_model.is_none());
-    assert_eq!(fallback_caps.permission_modes.len(), 3);
-    assert!(fallback_caps.supports_effort);
+    assert!(!fallback_caps.supports_effort);
+    assert!(fallback_caps.supported_efforts.is_empty());
     opened_fallback
         .handle
         .shutdown()
@@ -1225,10 +1227,16 @@ async fn acp_044_real_codex_capabilities_and_model_list_probe() {
         Duration::from_secs(20),
     )
     .with_data_dir(&tmp.sub("data"));
-    let caps = adapter.capabilities("codex").await;
+    let runtime_configs = adapter.snapshot_runtime_configs().await;
+    let caps = runtime_configs
+        .into_iter()
+        .find(|item| item.harness_id == "codex")
+        .map(|item| item.capabilities)
+        .unwrap_or(adapter.capabilities("codex").await);
     assert_eq!(caps.driver_track, DriverTrackWire::Native);
     assert!(!caps.models.is_empty());
     assert!(caps.supports_effort);
+    assert!(!caps.supported_efforts.is_empty());
     assert_eq!(caps.permission_modes.len(), 3);
     assert!(
         caps.permission_modes

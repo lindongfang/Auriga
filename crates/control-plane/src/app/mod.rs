@@ -334,6 +334,12 @@ impl ControlPlaneApp {
         &self.trust
     }
 
+    /// 返回当前应用挂载的会话监督枢纽引用。
+    #[must_use]
+    pub const fn session_hub(&self) -> &Arc<SessionHub> {
+        &self.session_hub
+    }
+
     #[cfg(test)]
     pub(crate) fn begin_deleting_session_for_test(
         &self,
@@ -2151,7 +2157,8 @@ impl ControlPlaneApp {
         self.session_hub.notify_watch_updated();
         if updated.archived {
             self.session_hub
-                .clear_session_attention(&updated.session_id);
+                .clear_archived_session_runtime(&updated.session_id)
+                .await;
         }
         Ok(SessionArchivedResult {
             session_id: updated.session_id,

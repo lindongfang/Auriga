@@ -190,11 +190,24 @@ fn normalize_initial_session_config(
 struct CodexDiscoveredModels {
     models: Vec<String>,
     default_model: Option<String>,
+    supported_efforts: Vec<String>,
+}
+
+fn validate_codex_reasoning_effort(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_CODEX_MODEL_LEN
+        || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
 }
 
 fn extract_codex_models_from_list(res: &ModelListResult) -> Option<CodexDiscoveredModels> {
     let mut models = Vec::new();
     let mut default_model = None;
+    let mut supported_efforts = Vec::new();
     for entry in &res.data {
         if entry.hidden == Some(true) {
             continue;
@@ -208,6 +221,20 @@ fn extract_codex_models_from_list(res: &ModelListResult) -> Option<CodexDiscover
         if !models.iter().any(|existing| existing == model_id) {
             models.push(model_id.to_owned());
         }
+        if let Some(options) = &entry.supported_reasoning_efforts {
+            for option in options {
+                if let Some(effort_id) = option
+                    .reasoning_effort
+                    .as_deref()
+                    .and_then(validate_codex_reasoning_effort)
+                    && !supported_efforts
+                        .iter()
+                        .any(|existing| existing == &effort_id)
+                {
+                    supported_efforts.push(effort_id);
+                }
+            }
+        }
     }
     if models.is_empty() {
         return None;
@@ -218,6 +245,7 @@ fn extract_codex_models_from_list(res: &ModelListResult) -> Option<CodexDiscover
     Some(CodexDiscoveredModels {
         models,
         default_model,
+        supported_efforts,
     })
 }
 
@@ -1707,15 +1735,15 @@ impl CodexAppServerBackend {
                 .clone()
                 .unwrap_or_else(|| DEFAULT_CODEX_PERMISSION_MODE.to_owned()),
         );
+        let supported_efforts = cached
+            .as_ref()
+            .map(|found| found.supported_efforts.clone())
+            .unwrap_or_default();
+        let supports_effort = !supported_efforts.is_empty();
         HarnessCapabilities {
             driver_track: DriverTrackWire::Native,
-            supports_effort: true,
-            supported_efforts: vec![
-                "low".to_owned(),
-                "medium".to_owned(),
-                "high".to_owned(),
-                "xhigh".to_owned(),
-            ],
+            supports_effort,
+            supported_efforts,
             supports_steer: true,
             supports_fork: true,
             supports_revert: true,
@@ -2805,7 +2833,7 @@ impl From<DriverError> for PumpFailure {
     fn from(err: DriverError) -> Self {
         Self {
             category: map_codex_driver_error(&err),
-            message: err.to_string(),
+            message: redact_sensitive_text(&err.to_string()),
         }
     }
 }
@@ -3349,9 +3377,9 @@ impl CodexSessionPump {
                                     .error
                                     .as_ref()
                                     .map_or((DriverErrorHint::None, "Codex 回合执行失败"), sanitize_turn_error_message);
-                                let _ = hint;
                                 return Err(PumpFailure {
-                                    category: ContractErrorCategory::InternalUnavailable,
+                                    category: map_codex_error_hint(hint)
+                                        .unwrap_or(ContractErrorCategory::InternalUnavailable),
                                     message: msg.to_owned(),
                                 });
                             }
@@ -3368,9 +3396,10 @@ impl CodexSessionPump {
                     } = &notif
                         && thread_id == &self.route.raw_root_id
                     {
-                        let (_hint, msg) = sanitize_turn_error_message(error);
+                        let (hint, msg) = sanitize_turn_error_message(error);
                         return Err(PumpFailure {
-                            category: ContractErrorCategory::InternalUnavailable,
+                            category: map_codex_error_hint(hint)
+                                .unwrap_or(ContractErrorCategory::InternalUnavailable),
                             message: msg.to_owned(),
                         });
                     }
@@ -4019,13 +4048,10 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
             let normalized_model = match model {
-                Some(raw) => {
-                    let trimmed = raw.trim();
-                    if trimmed.is_empty() {
-                        return Err(ContractErrorCategory::InvalidRequest);
-                    }
-                    Some(trimmed.to_owned())
-                }
+                Some(raw) => Some(
+                    validate_codex_config_model(&raw)
+                        .ok_or(ContractErrorCategory::InvalidRequest)?,
+                ),
                 None => None,
             };
             let normalized_mode = match permission_mode {
@@ -4050,6 +4076,10 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
             }
             Ok(())
         })
+    }
+
+    fn requires_runtime_config_reapply_on_resume(&self) -> bool {
+        true
     }
 
     fn steer<'a>(
@@ -4535,13 +4565,23 @@ fn map_codex_turn_plan(
     PlanChecklistPayload { title, items }
 }
 
+const fn map_codex_error_hint(hint: DriverErrorHint) -> Option<ContractErrorCategory> {
+    match hint {
+        DriverErrorHint::AuthInvalid => Some(ContractErrorCategory::HarnessAuthRequired),
+        DriverErrorHint::PolicyRestricted => Some(ContractErrorCategory::HarnessTosRestricted),
+        DriverErrorHint::RateLimited | DriverErrorHint::QuotaExceeded => {
+            Some(ContractErrorCategory::HarnessQuotaExhausted)
+        }
+        DriverErrorHint::None => None,
+    }
+}
+
 fn map_codex_driver_error(err: &DriverError) -> ContractErrorCategory {
     if err.is_active_turn_not_steerable() {
         return ContractErrorCategory::InvalidRequest;
     }
     match err {
         DriverError::CapabilityUnsupported { .. } => ContractErrorCategory::CapabilityUnsupported,
-        DriverError::ProtocolIncompatible { .. } => ContractErrorCategory::ProtocolIncompatible,
         DriverError::InvalidPayload { .. } | DriverError::LineTooLarge { .. } => {
             ContractErrorCategory::InvalidRequest
         }
@@ -4549,11 +4589,17 @@ fn map_codex_driver_error(err: &DriverError) -> ContractErrorCategory {
             code: -32600 | -32602,
             ..
         } => ContractErrorCategory::InvalidRequest,
-        DriverError::ProcessSpawnFailed { .. }
-        | DriverError::TransportClosed { .. }
-        | DriverError::Timeout { .. }
-        | DriverError::JsonRpcError { .. }
-        | DriverError::ShutdownFailed { .. } => ContractErrorCategory::InternalUnavailable,
+        _ => {
+            if let Some(category) = map_codex_error_hint(err.risk_hint()) {
+                return category;
+            }
+            match err {
+                DriverError::ProtocolIncompatible { .. } => {
+                    ContractErrorCategory::ProtocolIncompatible
+                }
+                _ => ContractErrorCategory::InternalUnavailable,
+            }
+        }
     }
 }
 
@@ -4761,6 +4807,10 @@ mod tests {
             caps.default_model.is_none(),
             "冷态未拉取 model/list 且无 config.toml 时 default_model 必须为 None"
         );
+        assert!(
+            !caps.supports_effort && caps.supported_efforts.is_empty(),
+            "冷态未拉取 model/list 前绝不硬编码伪造推理强度档位"
+        );
 
         let raw_ro = RawValue::from_string(r#""readOnly""#.to_owned()).expect("ro");
         let raw_ww_obj =
@@ -4960,6 +5010,7 @@ mod tests {
             *guard = Some(CodexDiscoveredModels {
                 models: vec!["gpt-5.4".to_owned()],
                 default_model: Some("gpt-5.4".to_owned()),
+                supported_efforts: vec!["medium".to_owned(), "high".to_owned()],
             });
         }
 
@@ -5306,6 +5357,7 @@ sandbox_mode = " danger-full-access " # profile sandbox override
         let discovered = CodexDiscoveredModels {
             models: vec!["gpt-5.4".to_owned(), "gpt-5.4-mini".to_owned()],
             default_model: Some("gpt-5.4".to_owned()),
+            supported_efforts: vec!["low".to_owned(), "high".to_owned()],
         };
 
         // 命中已发现模型时不重复插入，仅切换 default_model。
@@ -5335,5 +5387,164 @@ sandbox_mode = " danger-full-access " # profile sandbox override
         let (models_empty, def_empty) = merge_codex_models(None, None);
         assert!(models_empty.is_empty());
         assert!(def_empty.is_none());
+    }
+
+    #[test]
+    fn map_codex_driver_error_and_hint_classify_auth_policy_quota_preserving_non_risk() {
+        assert_eq!(
+            map_codex_error_hint(DriverErrorHint::AuthInvalid),
+            Some(ContractErrorCategory::HarnessAuthRequired)
+        );
+        assert_eq!(
+            map_codex_error_hint(DriverErrorHint::PolicyRestricted),
+            Some(ContractErrorCategory::HarnessTosRestricted)
+        );
+        assert_eq!(
+            map_codex_error_hint(DriverErrorHint::RateLimited),
+            Some(ContractErrorCategory::HarnessQuotaExhausted)
+        );
+        assert_eq!(
+            map_codex_error_hint(DriverErrorHint::QuotaExceeded),
+            Some(ContractErrorCategory::HarnessQuotaExhausted)
+        );
+        assert_eq!(map_codex_error_hint(DriverErrorHint::None), None);
+
+        assert_eq!(
+            map_codex_driver_error(&DriverError::JsonRpcError {
+                code: 401,
+                message: "unauthorized".to_owned(),
+            }),
+            ContractErrorCategory::HarnessAuthRequired
+        );
+        assert_eq!(
+            map_codex_driver_error(&DriverError::JsonRpcError {
+                code: 403,
+                message: "forbidden".to_owned(),
+            }),
+            ContractErrorCategory::HarnessTosRestricted
+        );
+        assert_eq!(
+            map_codex_driver_error(&DriverError::JsonRpcError {
+                code: 429,
+                message: "rate limit".to_owned(),
+            }),
+            ContractErrorCategory::HarnessQuotaExhausted
+        );
+        assert_eq!(
+            map_codex_driver_error(&DriverError::JsonRpcError {
+                code: -32002,
+                message: "insufficient_quota".to_owned(),
+            }),
+            ContractErrorCategory::HarnessQuotaExhausted
+        );
+        assert_eq!(
+            map_codex_driver_error(&DriverError::JsonRpcError {
+                code: -32602,
+                message: "invalid params".to_owned(),
+            }),
+            ContractErrorCategory::InvalidRequest
+        );
+        assert_eq!(
+            map_codex_driver_error(&DriverError::ProtocolIncompatible {
+                detail: "version mismatch".to_owned(),
+            }),
+            ContractErrorCategory::ProtocolIncompatible
+        );
+        assert_eq!(
+            map_codex_driver_error(&DriverError::Timeout {
+                operation: "turn/start",
+            }),
+            ContractErrorCategory::InternalUnavailable
+        );
+    }
+
+    #[test]
+    fn extract_codex_models_from_list_aggregates_real_efforts_and_handles_empty() {
+        use auriga_harness_driver::{CodexModelEntry, CodexReasoningEffortOption};
+
+        let hidden_model = CodexModelEntry {
+            id: Some("hidden-x".to_owned()),
+            hidden: Some(true),
+            supported_reasoning_efforts: Some(vec![CodexReasoningEffortOption {
+                reasoning_effort: Some("xhigh".to_owned()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+
+        let model_a = CodexModelEntry {
+            id: Some("gpt-5.4".to_owned()),
+            is_default: Some(true),
+            supported_reasoning_efforts: Some(vec![
+                CodexReasoningEffortOption {
+                    reasoning_effort: Some(" minimal ".to_owned()),
+                    ..Default::default()
+                },
+                CodexReasoningEffortOption {
+                    reasoning_effort: Some("high".to_owned()),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        };
+
+        let model_b = CodexModelEntry {
+            id: Some("gpt-5.4-mini".to_owned()),
+            supported_reasoning_efforts: Some(vec![
+                CodexReasoningEffortOption {
+                    reasoning_effort: Some("high".to_owned()),
+                    ..Default::default()
+                },
+                CodexReasoningEffortOption {
+                    reasoning_effort: Some("turbo".to_owned()),
+                    ..Default::default()
+                },
+                CodexReasoningEffortOption {
+                    reasoning_effort: Some("   ".to_owned()),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        };
+
+        let list = ModelListResult {
+            data: vec![hidden_model, model_a, model_b],
+            ..Default::default()
+        };
+        let discovered = extract_codex_models_from_list(&list).expect("discovered");
+        assert_eq!(discovered.models, vec!["gpt-5.4", "gpt-5.4-mini"]);
+        assert_eq!(
+            discovered.supported_efforts,
+            vec!["minimal", "high", "turbo"]
+        );
+
+        let backend =
+            CodexAppServerBackend::new(Arc::new(RwLock::new(HarnessRegistryConfig::new())));
+        backend.store_discovered_models(discovered);
+        let caps = backend.capabilities();
+        assert!(caps.supports_effort);
+        assert_eq!(caps.supported_efforts, vec!["minimal", "high", "turbo"]);
+
+        // 全部模型均未声明推理强度时，必须如实置 supports_effort = false 且 supported_efforts = []。
+        let plain_model = CodexModelEntry {
+            id: Some("gpt-plain".to_owned()),
+            ..Default::default()
+        };
+        let plain_discovered = extract_codex_models_from_list(&ModelListResult {
+            data: vec![plain_model],
+            ..Default::default()
+        })
+        .expect("plain discovered");
+        assert!(plain_discovered.supported_efforts.is_empty());
+        backend.store_discovered_models(plain_discovered);
+        let plain_caps = backend.capabilities();
+        assert!(!plain_caps.supports_effort);
+        assert!(plain_caps.supported_efforts.is_empty());
+
+        // 世代刷新后回到诚实空态。
+        backend.bump_harness_generation("codex");
+        let cold_after_bump = backend.capabilities();
+        assert!(!cold_after_bump.supports_effort);
+        assert!(cold_after_bump.supported_efforts.is_empty());
     }
 }
