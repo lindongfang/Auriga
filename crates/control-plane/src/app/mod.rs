@@ -47,9 +47,9 @@ use crate::domain::attention::{AttentionSnapshot, AttentionTransition};
 use crate::domain::hpke_digest::seal_attention_digest_envelope_sec1;
 use crate::domain::ops::{TwoTierIdempotencyService, normalize_session_title};
 use crate::domain::session_hub::{
-    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionConfigSnapshot, SessionCreateError,
-    SessionHub, SessionLiveSummary, SessionResourcePolicy, WorkspaceCanonicalizer,
-    default_workspace_canonicalizer,
+    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY,
+    SessionConfigSnapshot, SessionCreateError, SessionHub, SessionLiveSummary,
+    SessionResourcePolicy, WorkspaceCanonicalizer, default_workspace_canonicalizer,
 };
 use crate::domain::trust::{
     ClientReadToken, ConnectionGrant, DEFAULT_MIN_PAIRING_TTL_SECONDS, DEFAULT_PAIRING_TTL_SECONDS,
@@ -94,8 +94,12 @@ pub struct AppConfig {
     pub node_id: String,
     /// 会话生命周期与输入队列策略。
     pub policy: SessionResourcePolicy,
-    /// 测试或宿主可控的空闲卸载周期覆写（`None` 时按 `policy.idle_reclaim_seconds`）。
+    /// 测试或宿主可控的 `SessionProcess` 空闲卸载周期覆写（`None` 时按 `policy.idle_reclaim_seconds`）。
     pub idle_reclaim_override: Option<Duration>,
+    /// 测试或宿主可控的 `SharedServer` 单会话空闲卸载周期覆写（`None` 时按 2 小时，当 `policy.idle_reclaim_seconds == 0` 时关闭）。
+    pub shared_server_idle_reclaim_override: Option<Duration>,
+    /// `SharedServer` 形态最近活跃热线程 LRU 容量上限（默认 8）。
+    pub shared_server_hot_lru_capacity: usize,
     /// 工作区路径规范化回调（默认采用纯词法归一，宿主装配时注入跨平台物理路径规范化）。
     pub workspace_canonicalizer: WorkspaceCanonicalizer,
     /// 在线一致性备份封包宿主窄端口（默认占位拒绝，宿主装配时注入真实 `backup::create_online_backup`）。
@@ -134,6 +138,8 @@ impl AppConfig {
             node_id: node_id.into(),
             policy: SessionResourcePolicy::standard(),
             idle_reclaim_override: None,
+            shared_server_idle_reclaim_override: None,
+            shared_server_hot_lru_capacity: DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY,
             workspace_canonicalizer: default_workspace_canonicalizer(),
             host_backup_port: Arc::new(NoopHostBackupPort),
             replay_ring_capacity: DEFAULT_REPLAY_RING_CAPACITY,
@@ -254,6 +260,8 @@ impl ControlPlaneApp {
                 Arc::clone(&harness_port),
             )
             .with_idle_reclaim_override(config.idle_reclaim_override)
+            .with_shared_server_idle_reclaim_override(config.shared_server_idle_reclaim_override)
+            .with_shared_server_hot_lru_capacity(config.shared_server_hot_lru_capacity)
             .with_workspace_canonicalizer(Arc::clone(&config.workspace_canonicalizer))
             .with_blob_lease(Arc::clone(&blob_lease))
             .with_worktree_port(Arc::clone(&config.worktree_port)),
@@ -805,12 +813,12 @@ impl ControlPlaneApp {
                 "更新本地 Harness 运行配置失败",
             ),
             CommandPayload::HarnessConfigRemove(params) => map_outcome(
-                self.harness_config_remove(admin, &params),
+                self.harness_config_remove(admin, params).await,
                 CommandResponse::HarnessConfigRemove,
                 "移除本地 Harness 集成配置失败",
             ),
             CommandPayload::HarnessReloadEnv(params) => map_outcome(
-                self.harness_reload_env(admin, &params),
+                self.harness_reload_env(admin, params).await,
                 CommandResponse::HarnessReloadEnv,
                 "重载本机登录环境失败",
             ),
@@ -913,7 +921,7 @@ impl ControlPlaneApp {
             return Err(ContractErrorCategory::Unauthorized);
         }
         let mut harnesses = self.harness_port.list_harness_configs().await?;
-        let mut available_catalog: Vec<auriga_contract::HarnessCatalogEntry> = Vec::new();
+        let mut available_catalog = self.harness_port.list_harness_catalog().await?;
         // 失败关闭：无本机管理令牌（如 RemoteClient）一律抹除宿主机本地物理路径与自定义启动参数。
         if grant.admin_token().is_none() {
             for item in &mut harnesses {
@@ -948,40 +956,52 @@ impl ControlPlaneApp {
         self.harness_port.update_harness_config(params).await
     }
 
-    /// 按需移除本地声明式 Harness 集成项占位路由（需持 [`LocalAdminToken`]，待宿主插件注册表接入后实装）。
+    /// 按需移除本地声明式 Harness 集成项（需持 [`LocalAdminToken`]）。
     ///
     /// # Errors
     ///
-    /// `harness_id` 空白时返回 [`ContractErrorCategory::InvalidRequest`]；当前占位阶段返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-    pub fn harness_config_remove(
+    /// `harness_id` 空白时返回 [`ContractErrorCategory::InvalidRequest`]；底层适配器未实现时返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    pub async fn harness_config_remove(
         &self,
         _admin: &LocalAdminToken,
-        params: &HarnessConfigRemoveParams,
+        params: HarnessConfigRemoveParams,
     ) -> Result<HarnessConfigRemoveResult, ContractErrorCategory> {
-        if params.harness_id.trim().is_empty() {
+        let trimmed = params.harness_id.trim();
+        if trimmed.is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
-        Err(ContractErrorCategory::CapabilityUnsupported)
+        self.harness_port
+            .remove_harness_config(HarnessConfigRemoveParams {
+                harness_id: trimmed.to_owned(),
+            })
+            .await
     }
 
-    /// 显式重载本机登录环境并平滑换代驱动占位路由（需持 [`LocalAdminToken`]，待宿主接入后实装）。
+    /// 显式重载本机登录环境并平滑换代受影响驱动（需持 [`LocalAdminToken`]，D9）。
     ///
     /// # Errors
     ///
-    /// 指定了空白 `harness_id` 时返回 [`ContractErrorCategory::InvalidRequest`]；当前占位阶段返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-    pub fn harness_reload_env(
+    /// 指定了空白 `harness_id` 时返回 [`ContractErrorCategory::InvalidRequest`]；底层适配器未实现时返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    pub async fn harness_reload_env(
         &self,
         _admin: &LocalAdminToken,
-        params: &HarnessReloadEnvParams,
+        params: HarnessReloadEnvParams,
     ) -> Result<HarnessReloadEnvResult, ContractErrorCategory> {
-        if params
-            .harness_id
-            .as_deref()
-            .is_some_and(|id| id.trim().is_empty())
-        {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        Err(ContractErrorCategory::CapabilityUnsupported)
+        let normalized_id = match params.harness_id {
+            Some(id) => {
+                let trimmed = id.trim();
+                if trimmed.is_empty() {
+                    return Err(ContractErrorCategory::InvalidRequest);
+                }
+                Some(trimmed.to_owned())
+            }
+            None => None,
+        };
+        self.harness_port
+            .reload_env(HarnessReloadEnvParams {
+                harness_id: normalized_id,
+            })
+            .await
     }
 
     /// 查询已配对与已撤销设备列表及启动篡改计数（需持 [`LocalAdminToken`]）。
@@ -2863,11 +2883,11 @@ fn build_session_summary(
         .unwrap_or_default();
     let model = live
         .and_then(|l| l.model.clone())
-        .or_else(|| cfg_snap.and_then(|c| c.display_model.clone()))
+        .or_else(|| cfg_snap.and_then(|c| c.display_model().map(str::to_owned)))
         .or_else(|| capabilities.default_model.clone());
     let permission_mode = live
         .and_then(|l| l.permission_mode.clone())
-        .or_else(|| cfg_snap.and_then(|c| c.display_permission_mode.clone()))
+        .or_else(|| cfg_snap.and_then(|c| c.display_permission_mode().map(str::to_owned)))
         .or_else(|| capabilities.default_permission_mode.clone());
     SessionSummary {
         session_id: record.session_id,
@@ -2886,7 +2906,7 @@ fn build_session_summary(
         is_worktree: record.is_worktree,
         worktree_path: record.worktree_path,
         worktree_cleaned: record.worktree_cleaned,
-        idle_warning: None,
+        idle_warning: live.and_then(|l| l.idle_warning),
     }
 }
 

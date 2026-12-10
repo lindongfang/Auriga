@@ -10,13 +10,50 @@ use std::sync::Arc;
 
 use auriga_contract::{
     ContractErrorCategory, DeltaMergeMode, ElicitationQuestionAnswerWire, ElicitationQuestionWire,
-    FileDiffChangeKind, HarnessCapabilities, HarnessConfigUpdateParams, HarnessRuntimeConfigItem,
-    PlanChecklistPayload, ReviewTargetWire, TimelineItemKind, TurnUsagePayload,
+    FileDiffChangeKind, HarnessCapabilities, HarnessCatalogEntry, HarnessConfigRemoveParams,
+    HarnessConfigRemoveResult, HarnessConfigUpdateParams, HarnessReloadEnvParams,
+    HarnessReloadEnvResult, HarnessRuntimeConfigItem, PlanChecklistPayload, ReviewTargetWire,
+    TimelineItemKind, TurnIdleWarningPayload, TurnUsagePayload,
 };
 use tokio::sync::{mpsc, oneshot};
 
 /// 对象安全的装箱异步返回类型（避免额外引入第三方宏依赖）。
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// 下行 Harness 进程生命周期形态（用于控制面分流空闲保活策略，D4 / D7）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum HarnessNativeLifecycle {
+    /// 保守默认语义：1 个活跃会话对应 1 个独立受管子进程组（默认空闲 30 分钟卸载）。
+    #[default]
+    SessionProcess,
+    /// 节点级长驻共享服务进程模型（维持最近活跃 8 条热线程 LRU + 单会话 2 小时静默温和卸载）。
+    SharedServer,
+}
+
+/// 建连阶段一次性透传给底层 Harness 的显式初始配置（D2）。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HarnessInitialSessionConfig {
+    /// 显式选择的初始模型标识（缺省或等于默认项时为 `None`）。
+    pub model: Option<String>,
+    /// 显式选择的初始受控权限模式（缺省或等于默认项时为 `None`）。
+    pub permission_mode: Option<String>,
+}
+
+impl HarnessInitialSessionConfig {
+    /// 判断是否未显式指定任何初始配置。
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.model.is_none() && self.permission_mode.is_none()
+    }
+}
+
+/// 通过 `start_session_with_config` 建立下行会话的结果封装。
+pub struct StartedHarnessSession {
+    /// 打开的下行受管会话资源集合。
+    pub session: OpenedHarnessSession,
+    /// 底层驱动是否已在建连阶段消费并落定 `HarnessInitialSessionConfig`（为 `true` 时控制面不再重复调用 `set_session_config`）。
+    pub initial_config_applied: bool,
+}
 
 /// 受管 Harness 实例连接健康状态摘要。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -247,6 +284,13 @@ pub enum HarnessStreamEvent {
         /// 任务规划清单结构化快照。
         payload: PlanChecklistPayload,
     },
+    /// 活跃回合长时间静默无新输出时的内存态软提示（D8，不写入持久化快照）。
+    TurnIdleWarning {
+        /// 静默提醒载荷。
+        warning: TurnIdleWarningPayload,
+    },
+    /// 活跃回合静默软提示已消退（收到新输出或挂起等待用户裁决）。
+    TurnIdleWarningCleared,
     /// 当前轮次运行正常或取消结束。
     TurnFinished {
         /// 结束原因描述（如 `"end_turn"` / `"cancelled"`）。
@@ -638,11 +682,31 @@ pub trait HarnessPort: Send + Sync {
         connection_id: &str,
     ) -> Result<HarnessConnectionHealth, ContractErrorCategory>;
 
+    /// 查询目标 Harness 在当前节点上的进程生命周期形态（保守默认 [`HarnessNativeLifecycle::SessionProcess`]）。
+    fn native_lifecycle(&self, _harness_id: &str) -> BoxFuture<'_, HarnessNativeLifecycle> {
+        Box::pin(async { HarnessNativeLifecycle::SessionProcess })
+    }
+
     /// 在目标工作区拉起并新建一个下行 ACP 会话。
     fn start_session(
         &self,
         spec: HarnessLaunchSpec,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>>;
+
+    /// 在目标工作区拉起并新建下行会话，并按需在建连阶段一次性透传显式初始配置（D2）。
+    fn start_session_with_config(
+        &self,
+        spec: HarnessLaunchSpec,
+        _initial_config: HarnessInitialSessionConfig,
+    ) -> BoxFuture<'_, Result<StartedHarnessSession, ContractErrorCategory>> {
+        Box::pin(async move {
+            let session = self.start_session(spec).await?;
+            Ok(StartedHarnessSession {
+                session,
+                initial_config_applied: false,
+            })
+        })
+    }
 
     /// 在目标工作区拉起并按既有 `native_session_id` 恢复一个下行 ACP 会话。
     fn resume_session(
@@ -685,11 +749,34 @@ pub trait HarnessPort: Send + Sync {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
 
+    /// 列出本机可按需添加的 Harness 目录条目。
+    fn list_harness_catalog(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<HarnessCatalogEntry>, ContractErrorCategory>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// 更新指定 Harness 本地配置（启用开关与自定义原生路径）。
     fn update_harness_config(
         &self,
         _params: HarnessConfigUpdateParams,
     ) -> BoxFuture<'_, Result<HarnessRuntimeConfigItem, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 按需移除本地声明式 Harness 集成项。
+    fn remove_harness_config(
+        &self,
+        _params: HarnessConfigRemoveParams,
+    ) -> BoxFuture<'_, Result<HarnessConfigRemoveResult, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 显式重载本机登录环境并平滑换代受影响驱动（D9）。
+    fn reload_env(
+        &self,
+        _params: HarnessReloadEnvParams,
+    ) -> BoxFuture<'_, Result<HarnessReloadEnvResult, ContractErrorCategory>> {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
 

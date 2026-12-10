@@ -309,7 +309,7 @@ async fn wait_turn_done_with_initial(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sess_014_default_policy_disabled_and_active_protection_e2e() {
-    assert_eq!(SessionResourcePolicy::standard().idle_reclaim_seconds, 600);
+    assert_eq!(SessionResourcePolicy::standard().idle_reclaim_seconds, 1800);
 
     let tmp = TempTestDir::new("sess014");
     let data_dir = tmp.sub("data");

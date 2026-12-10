@@ -1010,17 +1010,28 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
         cfg_res.permission_mode.as_deref(),
         Some("danger-full-access")
     );
-    let bad_cfg_err = local_client
+    let bad_model_err = local_client
         .send_command(
             CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
                 session_id: local_main.session_id.clone(),
-                model: Some("invalid-model-xyz".to_owned()),
+                model: Some("bad\nmodel-xyz".to_owned()),
                 permission_mode: None,
             }),
             Duration::from_secs(5),
         )
-        .expect_err("invalid model must fail");
-    assert!(!bad_cfg_err.is_empty());
+        .expect_err("control char model must fail");
+    assert!(!bad_model_err.is_empty());
+    let bad_mode_err = local_client
+        .send_command(
+            CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                session_id: local_main.session_id.clone(),
+                model: None,
+                permission_mode: Some("invalid-mode-xyz".to_owned()),
+            }),
+            Duration::from_secs(5),
+        )
+        .expect_err("out-of-range permission mode must fail");
+    assert!(!bad_mode_err.is_empty());
 
     // 4. PlanChecklist 实时推送与 session_history_page 回放一致。
     local_client

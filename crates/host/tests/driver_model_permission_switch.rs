@@ -1513,8 +1513,68 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
 
     let wire_after_custom = std::fs::read_to_string(&codex_log).expect("read codex log");
     assert!(
-        wire_after_custom.contains(&format!("\"model\":\"{custom_model}\"")),
-        "显式选择自定义模型时必须正确下发给 Codex：{wire_after_custom}"
+        wire_after_custom
+            .matches("\"model\":null,\"sandboxPolicy\"")
+            .count()
+            >= 2
+            && !wire_after_custom.contains(&format!("\"model\":\"{custom_model}\"")),
+        "传入等于本机默认模型的配置时应归一为零覆写：{wire_after_custom}"
+    );
+
+    // 3b. 显式传入非默认自定义模型时，控制面不做静态白名单拦截并真实透传下发给 Codex。
+    let explicit_override_model = "custom/explicit-override-357";
+    let CommandResponse::SessionCreate(explicit_sess) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("Explicit Non-Default Custom".to_owned()),
+            model: Some(explicit_override_model.to_owned()),
+            permission_mode: Some("workspace-write".to_owned()),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("create explicit non-default custom model session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    let CommandResponse::SessionList(list_after_explicit) = client
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: false,
+        }))
+        .await
+        .expect("list sessions")
+    else {
+        panic!("expected SessionList");
+    };
+    let explicit_row = list_after_explicit
+        .sessions
+        .iter()
+        .find(|s| s.session_id == explicit_sess.session_id)
+        .expect("explicit custom session row");
+    assert_eq!(explicit_row.model.as_deref(), Some(explicit_override_model));
+    assert!(
+        client
+            .subscribe_cursor("sub-explicit-custom", &explicit_sess.session_id, None)
+            .await
+            .is_none()
+    );
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: explicit_sess.session_id.clone(),
+            text: "hello explicit custom".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("explicit custom prompt");
+    wait_turn_end(&mut client, &explicit_sess.session_id).await;
+
+    let wire_after_explicit = std::fs::read_to_string(&codex_log).expect("read codex log");
+    assert!(
+        wire_after_explicit.contains(&format!("\"model\":\"{explicit_override_model}\"")),
+        "显式选择非默认自定义模型时必须正确下发给 Codex：{wire_after_explicit}"
     );
 
     drop(client);
@@ -1887,27 +1947,24 @@ async fn issue_355_integrated_session_create_flow_across_dir_browse_codex_permis
         "model: None must preserve local Codex config without overriding wire model: {wire_log}"
     );
 
-    let unsupported_model_err = owner
+    let invalid_model_err = owner
         .send_command(CommandPayload::SessionCreate(SessionCreateParams {
             workspace_path: alpha_canonical_path,
             harness_id: "codex".to_owned(),
-            title: Some("Unsupported Model".to_owned()),
-            model: Some("definitely-unsupported-model-355".to_owned()),
+            title: Some("Invalid Control Char Model".to_owned()),
+            model: Some("bad\nmodel-355".to_owned()),
             permission_mode: Some("read-only".to_owned()),
             use_worktree: None,
             base_branch: None,
             new_branch: None,
         }))
         .await
-        .expect_err("unsupported model must fail");
-    assert_eq!(
-        unsupported_model_err.0,
-        ContractErrorCategory::InvalidRequest
-    );
+        .expect_err("control char model must fail");
+    assert_eq!(invalid_model_err.0, ContractErrorCategory::InvalidRequest);
     assert!(
-        unsupported_model_err.1.contains("所选模型不受当前驱动支持"),
-        "expected detailed unsupported model error, got: {}",
-        unsupported_model_err.1
+        invalid_model_err.1.contains("非法控制字符"),
+        "expected detailed invalid control char model error, got: {}",
+        invalid_model_err.1
     );
 
     drop(owner);
