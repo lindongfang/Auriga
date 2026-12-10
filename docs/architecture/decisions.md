@@ -383,7 +383,7 @@
 - **背景**：随着 Auriga 作为个人统一 Harness 控制面持续通过 Vibe Coding 演进，开发过程中容易出现“贴心补默认值”“私加 CLI 调优参数（如 `-c thread_unload_delay_secs=5`）倒逼卸载”“内置静态假模型名单兜底”“建连期或运行期暗中滑轨至通用 ACP”以及“看门狗长静默强杀健康进程或共享守护取消株连同进程健康会话”等问题。上述倾向会直接破坏原生 Harness 流程、打碎 Harness 本地线程缓存与大模型 Prompt Cache（KV Cache）。
 - **决策**：
   1. **确立独立权威专题文档 [Harness 管控原则](harness.md)**：沉淀总纲（「纯控制面与可观测桥接：外围治理、内核零侵入」）、六大核心理念（零干预原生流程、缓存一等公民、常规回合零覆写与 Observed/Override 物理分离、严禁私加非入口参数与暗改环境、能力驱动与诚实边界、外围与内核职责清晰二分）及五条 Vibe Coding 防跑偏原则。
-  2. **收敛核心管控硬不变量**：废除私加非入口参数与静态假模型名单；对开放标识（如 `model`）仅做基础安全语法校验，把合法性最终裁决权交还底层 Harness；配置更新须显式区分「未变更」与「重置为原生默认」，确保 `resume / load` 恢复仅更新 UI 观测态而绝不回环覆写；静态选路实行绝对二分，缺原生可执行文件直接报错引导而严禁暗中滑轨；活跃回合长静默仅发纯内存态软提示不强杀，且 `SharedServer` 单会话取消超期绝不株连同守护其他健康会话。
+  2. **收敛核心管控硬不变量**：废除私加非入口参数与静态假模型名单；对开放标识（如 `model`）仅做基础安全语法校验，把合法性最终裁决权交还底层 Harness；严格隔离观测态与显式覆写态，确保建态与常规回合未改项零覆写、`resume / load` 恢复仅更新 UI 观测态而绝不回环覆写；静态选路实行绝对二分，缺原生可执行文件直接报错引导而严禁暗中滑轨；活跃回合长静默仅发纯内存态软提示不强杀，且 `SharedServer` 单会话取消超期绝不株连同守护其他健康会话。
   3. **全链路接入 OpenSpec 门禁与校验器**：在 `AGENTS.md`、`openspec/config.yaml`、`openspec/role/{coder,tester,reviewer}.md`、Schema 模板及 `testing/suites/verify-suite.mjs` 全链路挂载 `[Lens-Harness]` 专项审查靶点与真实线缆级零覆写校验要求；同时保持 `docs/governance/pitfalls.md` 至 `docs/governance/hard-rules.md` 的三次复发晋升机制独立纯净。
   4. **过渡期分阶段推进**：本轮仅落地架构宪法与治理门禁，暂不改动 `crates/` 与 `clients/` 业务代码；后续以 `docs/architecture/harness.md` 为标尺执行全仓冲突扫描并拆分为独立 OpenSpec 变更分批对齐，待实现与长期规格闭环后推进本 ADR 至 `已实现`。
 - **影响**：
