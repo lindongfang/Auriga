@@ -334,6 +334,12 @@ impl HarnessRuntimeStore {
         }
     }
 
+    /// 返回绑定的宿主 `data_dir`（纯内存存储返回 `None`）。
+    #[must_use]
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.config_path.as_deref().and_then(Path::parent)
+    }
+
     /// 返回是否已完成既有配置加载或冷启动自动发现。
     #[must_use]
     pub fn is_initialized(&self) -> bool {

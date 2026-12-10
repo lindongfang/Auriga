@@ -129,7 +129,7 @@ pub trait HarnessDriverBackend: Send + Sync {
         self.capabilities_for(harness_id)
     }
 
-    /// 按需刷新节点级共享服务驱动的可发现能力（如 `model/list`），标准会话独占驱动默认空操作。
+    /// 按需刷新驱动的可发现能力（原生共享守护如 `model/list`，标准 ACP 后端通过受控中立空目录零落盘 `initialize` 按需单飞前置探测并缓存；其他未覆写后端默认空操作）。
     fn refresh_capabilities<'a>(
         &'a self,
         _harness_id: &'a str,

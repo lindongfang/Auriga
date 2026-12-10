@@ -424,6 +424,12 @@ impl HostHarnessAdapter {
         }
     }
 
+    /// 配置标准 ACP 前置能力探测失败后的世代冷却窗口时长（默认 30 秒，供端到端测试缩时）。
+    pub fn set_acp_capability_probe_failure_cooldown(&self, cooldown: Duration) {
+        self.acp_backend
+            .set_capability_probe_failure_cooldown(cooldown);
+    }
+
     /// 注入宿主本地 `Blob` 持久化目录（用于已转正附件块的只读加载与分级透传）。
     #[must_use]
     pub fn with_blobs_dir(mut self, blobs_dir: PathBuf) -> Self {

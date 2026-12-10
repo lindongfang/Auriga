@@ -379,8 +379,8 @@
 
 ## ADR-0028 Harness 管控六大核心理念、五条防跑偏原则与 [Lens-Harness] 审查靶点
 
-- **状态**：已实现（2026-12-10，D1–D11 主体已随 `#421–#429` 与 `#428` 验收归档落地闭环；标准 ACP 按需前置能力探测与缓存由 `#460` 专项跟进，Codex `401/403/429` 错误分类透传、运行期覆写跨空闲卸载保持及动态 `supported_efforts` 聚合由 `#461` 专项跟进）
-- **修订**：2026-12-10 完成全仓代码与长期规格 D1–D11 主体收口（清退 `DriverTrack::Auto`、`AURIGA_CODEX_DRIVER`、`AURIGA_CODEX_ACP_CMD`、`DEFAULT_CODEX_MODELS`、`-c thread_unload_delay_secs=5`；落地通用 ACP 默认引擎 + `DriverPluginRegistry`、冷启动按需发现与声明式 `customArgs` 防注入、分级保活 `1800s`/`7200s+LRU(8)`/守护 `1800s` 休眠、`TurnIdleWatchdog` 600s 内存软提示不强杀、审批 `availableDecisions` 原文盲透传、`<data_dir>/runtime/codex-attachments/` 30s 延迟清理与持锁启动扫孤儿、`harness_reload_env` 与白名单平滑换代）；并在 [Harness 管控原则](harness.md) 第 2、5 条确立「看历史零唤醒、禁开机全量拉起风暴；新建会话与驱动配置按需单飞前置探测并缓存真实能力与模型列表」目标口径（具体源码跟进边界见 `#460`、`#461`）。
+- **状态**：已实现（2026-12-10，D1–D11 主体已随 `#421–#429` 与 `#428` 验收归档落地闭环；标准 ACP 按需单飞前置能力探测与缓存已由 `#460` 落地闭环，Codex `401/403/429` 错误分类透传、运行期覆写跨空闲卸载保持及动态 `supported_efforts` 聚合由 `#461` 专项跟进）
+- **修订**：2026-12-10 完成全仓代码与长期规格 D1–D11 主体收口（清退 `DriverTrack::Auto`、`AURIGA_CODEX_DRIVER`、`AURIGA_CODEX_ACP_CMD`、`DEFAULT_CODEX_MODELS`、`-c thread_unload_delay_secs=5`；落地通用 ACP 默认引擎 + `DriverPluginRegistry`、冷启动按需发现与声明式 `customArgs` 防注入、分级保活 `1800s`/`7200s+LRU(8)`/守护 `1800s` 休眠、`TurnIdleWatchdog` 600s 内存软提示不强杀、审批 `availableDecisions` 原文盲透传、`<data_dir>/runtime/codex-attachments/` 30s 延迟清理与持锁启动扫孤儿、`harness_reload_env` 与白名单平滑换代）；并在 [Harness 管控原则](harness.md) 第 2、5 条确立「看历史零唤醒、禁开机全量拉起风暴；新建会话与驱动配置按需单飞前置探测并缓存真实能力与模型列表」目标口径；同日 `#460` 完成通用标准 ACP 后端（`AcpBackend`）按需单飞 `initialize` 前置探测缓存、`30s` 世代冷却、`<data_dir>/runtime/acp-probe-cwd` 受控中立空目录、停机即时回收、白名单世代失效与同世代非降级合并落地（Codex 细节增强继续由 `#461` 跟进）。
 - **背景**：随着 Auriga 作为个人统一 Harness 控制面持续通过 Vibe Coding 演进，开发过程中容易出现“贴心补默认值”“私加 CLI 调优参数（如 `-c thread_unload_delay_secs=5`）倒逼卸载”“内置静态假模型名单兜底”“建连期或运行期暗中滑轨至通用 ACP”以及“看门狗长静默强杀健康进程或共享守护取消株连同进程健康会话”等问题。上述倾向会直接破坏原生 Harness 流程、打碎 Harness 本地线程缓存与大模型 Prompt Cache（KV Cache）。
 - **决策**：
   1. **确立独立权威专题文档 [Harness 管控原则](harness.md)**：沉淀总纲（「纯控制面与可观测桥接：外围治理、内核零侵入」）、六大核心理念（零干预原生流程、缓存一等公民、常规回合零覆写与 Observed/Override 物理分离、严禁私加非入口参数与暗改环境、能力驱动与诚实边界、外围与内核职责清晰二分）及五条 Vibe Coding 防跑偏原则。
