@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::io::IsTerminal as _;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
@@ -1344,6 +1344,54 @@ fn run_storage_compact(opts: &CliOptions) -> ExitCode {
     }
 }
 
+/// 在线备份前将普通相对路径按调用者工作目录归一化，同时保留 `~`、控制字符与目录等非法特征交由控制面拦截。
+fn lexically_normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normalized.pop();
+                }
+                Some(Component::RootDir) => {}
+                _ => normalized.push(component.as_os_str()),
+            },
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                normalized.push(component.as_os_str());
+            }
+        }
+    }
+    normalized
+}
+
+fn resolve_online_backup_output_path(output_path: &Path, base_dir: Option<&Path>) -> String {
+    let raw = output_path.to_string_lossy();
+    if raw.chars().any(char::is_control) {
+        return raw.into_owned();
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('~')
+        || trimmed.ends_with('/')
+        || trimmed.ends_with('\\')
+        || trimmed == "."
+        || trimmed == ".."
+    {
+        return trimmed.to_owned();
+    }
+    let candidate = Path::new(trimmed);
+    if candidate.is_absolute() {
+        return trimmed.to_owned();
+    }
+    if let Some(base) = base_dir.filter(|dir| dir.is_absolute()) {
+        return lexically_normalize_path(&base.join(candidate))
+            .to_string_lossy()
+            .into_owned();
+    }
+    trimmed.to_owned()
+}
+
 fn run_backup_create(opts: &CliOptions) -> ExitCode {
     let Some(output_path) = opts.output.as_ref() else {
         eprintln!("{CLI_NAME}: 缺少 --output 参数");
@@ -1360,7 +1408,8 @@ fn run_backup_create(opts: &CliOptions) -> ExitCode {
         eprintln!("{CLI_NAME}: 无法计算本机通道端点");
         return ExitCode::from(1);
     };
-    let out_str = output_path.to_string_lossy().into_owned();
+    let cwd = env::current_dir().ok();
+    let out_str = resolve_online_backup_output_path(output_path, cwd.as_deref());
     let result = match execute_local_admin_rpc_detailed(
         &endpoint,
         CommandPayload::HostBackupCreate(HostBackupCreateParams {
@@ -2284,5 +2333,101 @@ mod tests {
         );
         assert!(help_text().contains("probe"));
         assert!(help_text().contains("--allow-non-loopback"));
+    }
+
+    #[test]
+    fn resolves_online_backup_output_path_preserving_guards() {
+        let base_dir = std::env::temp_dir().join("auri-cli-cwd");
+
+        let rel_dot =
+            resolve_online_backup_output_path(Path::new("./a.auribak"), Some(base_dir.as_path()));
+        assert_eq!(
+            PathBuf::from(&rel_dot),
+            lexically_normalize_path(&base_dir.join("a.auribak"))
+        );
+        assert!(Path::new(&rel_dot).is_absolute());
+
+        let rel_plain =
+            resolve_online_backup_output_path(Path::new("out.auribak"), Some(base_dir.as_path()));
+        assert_eq!(PathBuf::from(&rel_plain), base_dir.join("out.auribak"));
+
+        let rel_parent = resolve_online_backup_output_path(
+            Path::new("../sub/a.auribak"),
+            Some(base_dir.as_path()),
+        );
+        assert_eq!(
+            PathBuf::from(&rel_parent),
+            lexically_normalize_path(&base_dir.join("../sub/a.auribak"))
+        );
+        assert!(Path::new(&rel_parent).is_absolute());
+        assert!(
+            !rel_parent.contains(".."),
+            "归一化后不应残留父目录引用: {rel_parent}"
+        );
+
+        let excessive_parent = resolve_online_backup_output_path(
+            Path::new("../../../../../../../../../../out.auribak"),
+            Some(base_dir.as_path()),
+        );
+        assert!(Path::new(&excessive_parent).is_absolute());
+        assert!(
+            !excessive_parent.contains(".."),
+            "越过根目录的多余父目录引用必须停留在根目录: {excessive_parent}"
+        );
+
+        let abs_target = base_dir.join("exact.auribak");
+        let padded_abs = format!("  {}  ", abs_target.display());
+        assert_eq!(
+            resolve_online_backup_output_path(Path::new(&padded_abs), Some(base_dir.as_path())),
+            abs_target.to_string_lossy()
+        );
+
+        for guarded in [
+            "~",
+            "~/a.auribak",
+            "~\\a.auribak",
+            "  ~/a.auribak  ",
+            "",
+            "   ",
+            "./dir/",
+            "dir\\",
+            ".",
+            "..",
+            "bad\0.auribak",
+            "bad\n.auribak",
+            "bad\r.auribak",
+        ] {
+            let resolved =
+                resolve_online_backup_output_path(Path::new(guarded), Some(base_dir.as_path()));
+            assert_eq!(
+                resolved,
+                guarded.trim_matches(|c| c == ' '
+                    && !guarded.contains('\0')
+                    && !guarded.contains('\n')
+                    && !guarded.contains('\r'))
+            );
+            assert!(
+                !Path::new(&resolved).is_absolute(),
+                "受控非法输入绝不可被归一化为绝对路径: {guarded:?} -> {resolved:?}"
+            );
+        }
+
+        // base_dir 缺失时安全降级返回裁剪后路径，不 panic
+        assert_eq!(
+            resolve_online_backup_output_path(Path::new("./fallback.auribak"), None),
+            "./fallback.auribak"
+        );
+
+        #[cfg(windows)]
+        {
+            let drive_rel = resolve_online_backup_output_path(
+                Path::new("C:foo.auribak"),
+                Some(base_dir.as_path()),
+            );
+            assert!(
+                !Path::new(&drive_rel).is_absolute(),
+                "Windows 盘符相对路径绝不可被误转为物理绝对路径: {drive_rel}"
+            );
+        }
     }
 }

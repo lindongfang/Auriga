@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -2549,17 +2550,15 @@ impl ControlPlaneApp {
     ///
     /// # Errors
     ///
-    /// 目标路径空白、自覆写冲突或写盘失败返回对应 [`ContractErrorCategory`]。
+    /// 目标路径非物理绝对路径（含相对路径、`~` 开头未展开路径、控制字符、空白或尾部目录斜杠）、
+    /// 自覆写冲突或写盘失败时返回对应 [`ContractErrorCategory`]。
     pub async fn host_backup_create(
         &self,
         _admin: &LocalAdminToken,
         params: HostBackupCreateParams,
     ) -> Result<HostBackupCreatedResult, ContractErrorCategory> {
-        if params.output_path.trim().is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
+        let output_path = validate_host_backup_output_path(&params.output_path)?.to_owned();
         let port = Arc::clone(&self.config.host_backup_port);
-        let output_path = params.output_path;
         spawn_blocking(move || port.create_consistent_backup(&output_path))
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
@@ -2915,6 +2914,26 @@ fn build_session_summary(
         worktree_cleaned: record.worktree_cleaned,
         idle_warning: live.and_then(|l| l.idle_warning),
     }
+}
+
+/// 校验 `host_backup_create` 输出路径必须为包含文件名的合法物理绝对路径，拦截控制字符、`~` 与相对路径。
+fn validate_host_backup_output_path(raw: &str) -> Result<&str, ContractErrorCategory> {
+    if raw.chars().any(char::is_control) {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('~')
+        || trimmed.ends_with('/')
+        || trimmed.ends_with('\\')
+    {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    Ok(trimmed)
 }
 
 fn current_unix_ms() -> i64 {
