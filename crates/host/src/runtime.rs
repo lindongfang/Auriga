@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use auriga_contract::codec::{FrameCodecError, encode_frame_bytes};
 use auriga_contract::{
-    ClientFrame, ContractErrorCategory, HostDoctorSummary, KeyProtectionLevel,
+    ClientFrame, ContractErrorCategory, HostDoctorSummary, HostLogLevel, KeyProtectionLevel,
     MAX_CONTROL_FRAME_BYTES, ServerFrame,
 };
 use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
@@ -66,6 +66,7 @@ use crate::keyvault_adapter::{
     PlatformNodeKeySigner, build_keyvault_policy, is_keyring_available, map_key_protection_level,
     resolve_allow_linux_keyfile_fallback,
 };
+use crate::logging::{EffectiveLogLevelSummary, recorded_effective_log_level_summary};
 use crate::login_env::LoginEnvProvider;
 use crate::remote_gateway_adapter::HostRemoteGatewayController;
 use crate::snapshot_adapter::{
@@ -134,6 +135,8 @@ pub struct HeadlessHostConfig {
     pub native_harness_dir_overrides: Option<Vec<(String, PathBuf)>>,
     /// 可选进程内确定性模拟探针驱动覆写（`auri probe` 与联调测试专用，生产保持 `None`）。
     pub probe_harness: Option<Arc<dyn HarnessPort>>,
+    /// 宿主生效日志级别脱敏摘要（默认读取已记录的全局日志初始化结果，支持显式注入与测试隔离）。
+    pub log_level_summary: EffectiveLogLevelSummary,
 }
 
 impl fmt::Debug for HeadlessHostConfig {
@@ -157,6 +160,7 @@ impl fmt::Debug for HeadlessHostConfig {
                 &self.keyvault_isolated_namespace.as_ref().map(|_| "[SET]"),
             )
             .field("has_probe_harness", &self.probe_harness.is_some())
+            .field("log_level_summary", &self.log_level_summary)
             .finish_non_exhaustive()
     }
 }
@@ -199,6 +203,7 @@ impl HeadlessHostConfig {
             auto_compact_interval_override: None,
             native_harness_dir_overrides: None,
             probe_harness: None,
+            log_level_summary: recorded_effective_log_level_summary(),
         }
     }
 }
@@ -1145,6 +1150,7 @@ struct HostRuntimeAssemblyInputs<'a> {
     storage_policy: StorageOpsConfig,
     auto_compact_interval_override: Option<Duration>,
     native_harness_dir_overrides: Option<&'a [(String, PathBuf)]>,
+    log_level_summary: EffectiveLogLevelSummary,
 }
 
 impl<'a> HostRuntimeAssemblyInputs<'a> {
@@ -1171,6 +1177,7 @@ impl<'a> HostRuntimeAssemblyInputs<'a> {
             storage_policy: config.storage_policy.clamped(),
             auto_compact_interval_override: config.auto_compact_interval_override,
             native_harness_dir_overrides: config.native_harness_dir_overrides.as_deref(),
+            log_level_summary: config.log_level_summary,
         }
     }
 }
@@ -1336,6 +1343,7 @@ fn assemble_control_plane_runtime(
         remote_gateway_port,
         inputs.min_pairing_ttl_seconds,
         Arc::clone(&harness_adapter),
+        inputs.log_level_summary,
     );
     app_cfg.worktree_port = worktree_port;
     let rec_port: Arc<dyn SnapshotRecoverySource> = recovery_adapter;
@@ -1421,6 +1429,7 @@ fn build_app_config(
     remote_gateway_port: Arc<dyn RemoteGatewayPort>,
     min_pairing_ttl_seconds: Option<u32>,
     harness_adapter: Arc<HostHarnessAdapter>,
+    log_level_summary: EffectiveLogLevelSummary,
 ) -> AppConfig {
     let mut app_cfg = AppConfig::new(node_id);
     app_cfg.policy = policy;
@@ -1434,6 +1443,10 @@ fn build_app_config(
         app_cfg.min_pairing_ttl_seconds = min_ttl;
     }
     app_cfg.workspace_canonicalizer = Arc::new(canonicalize_host_workspace_dir);
+    let effective_log_level: HostLogLevel = log_level_summary.effective_log_level;
+    let log_level_elevated = log_level_summary.log_level_elevated;
+    app_cfg.effective_log_level = effective_log_level;
+    app_cfg.log_level_elevated = log_level_elevated;
     let keyring_available = is_keyring_available(key_protection);
     let key_degraded = matches!(key_protection, KeyProtectionLevel::DegradedKeyFile);
     app_cfg.doctor_probe = Arc::new(move || {
@@ -1456,6 +1469,8 @@ fn build_app_config(
                 identity_fingerprint: Some(fp),
                 trust_tampered_count: trust_gate.tampered_record_count(),
                 harnesses,
+                effective_log_level,
+                log_level_elevated,
             }
         })
     });

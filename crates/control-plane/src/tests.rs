@@ -2609,6 +2609,8 @@ mod runtime_tests {
                     identity_fingerprint: None,
                     trust_tampered_count: 0,
                     harnesses: Vec::new(),
+                    effective_log_level: auriga_contract::HostLogLevel::Info,
+                    log_level_elevated: false,
                 }
             })
         });
@@ -2642,9 +2644,79 @@ mod runtime_tests {
             } => {
                 assert_eq!(summary.os, "test-os");
                 assert_eq!(summary.path_entries_count, 17);
+                assert_eq!(
+                    summary.effective_log_level,
+                    auriga_contract::HostLogLevel::Info
+                );
+                assert!(!summary.log_level_elevated);
             }
-            other => unreachable!("异步 HostDoctor 必须返回更新后摘要：{other:?}"),
+            other => panic!("预期 HostDoctor 成功，实际为：{other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn host_status_watch_and_doctor_reflect_elevated_log_level_config() {
+        let store = Arc::new(InMemoryControlStore::default());
+        let trust = Arc::new(TrustGate::new(
+            0xC2,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let mut cfg = AppConfig::new("elevated-log-node");
+        cfg.effective_log_level = auriga_contract::HostLogLevel::Debug;
+        cfg.log_level_elevated = true;
+        let app = Arc::new(ControlPlaneApp::new(
+            cfg,
+            trust,
+            store,
+            Arc::new(StaticRecovery(super::fresh_session())),
+            Arc::new(BlockingGateSnapshotSink::new(Arc::new(AtomicBool::new(
+                false,
+            )))),
+            Arc::new(FakeHarnessPort::new(FakeMode::EmitAndFinish { count: 0 })),
+        ));
+        let grant = app
+            .trust()
+            .admit_local(
+                &HelloFrame::current(auriga_contract::ClientKind::LocalAdminCli),
+                &LocalPeerEvidence::OsPeerCredential(super::owner()),
+            )
+            .unwrap_or_else(|e| unreachable!("管理员准入失败：{e:?}"));
+
+        let status = app
+            .host_status(grant.admin_token().expect("admin token"))
+            .await
+            .expect("host_status");
+        assert_eq!(
+            status.effective_log_level,
+            auriga_contract::HostLogLevel::Debug
+        );
+        assert!(status.log_level_elevated);
+
+        let watch = app
+            .read_watch_snapshot(&grant, auriga_contract::WatchTopic::HostStatus)
+            .await
+            .expect("watch host_status");
+        match watch {
+            auriga_contract::WatchState::HostStatus(snap) => {
+                assert_eq!(
+                    snap.effective_log_level,
+                    auriga_contract::HostLogLevel::Debug
+                );
+                assert!(snap.log_level_elevated);
+            }
+            other => panic!("预期 WatchState::HostStatus，实际：{other:?}"),
+        }
+
+        let doctor = app
+            .host_doctor(grant.admin_token().expect("admin token"))
+            .await
+            .expect("host_doctor");
+        assert_eq!(
+            doctor.effective_log_level,
+            auriga_contract::HostLogLevel::Debug
+        );
+        assert!(doctor.log_level_elevated);
     }
 
     #[tokio::test]

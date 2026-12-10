@@ -21,18 +21,18 @@ use auriga_contract::{
     HarnessConfigUpdateParams, HarnessReloadEnvParams, HarnessReloadEnvResult,
     HarnessRuntimeConfigItem, HostBackupCreateParams, HostBackupCreatedResult,
     HostCreateDirectoryParams, HostCreateDirectoryResult, HostDoctorSummary,
-    HostListDirectoriesParams, HostListDirectoriesResult, HostStatusSnapshot, KeyProtectionLevel,
-    PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary, PairingRequestDecideParams,
-    PairingRequestDecidedResult, PairingRequestsListResult, PushTargetRegisterParams,
-    PushTargetRegisteredResult, PushTargetUnregisteredResult, RemoteEnableParams,
-    RemoteGatewayStatusResult, RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole,
-    SessionArchiveParams, SessionArchivedResult, SessionCancelParams, SessionConfigUpdateParams,
-    SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult,
-    SessionForkParams, SessionForkedResult, SessionHistoryPageParams, SessionHistoryPageResult,
-    SessionListParams, SessionListResult, SessionPromptAcceptedResult, SessionPromptParams,
-    SessionRenameParams, SessionRevertParams, SessionRevertedResult, SessionReviewParams,
-    SessionReviewStartedResult, SessionSteerParams, SessionSteeredResult,
-    SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
+    HostListDirectoriesParams, HostListDirectoriesResult, HostLogLevel, HostStatusSnapshot,
+    KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
+    PairingRequestDecideParams, PairingRequestDecidedResult, PairingRequestsListResult,
+    PushTargetRegisterParams, PushTargetRegisteredResult, PushTargetUnregisteredResult,
+    RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
+    RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams, SessionArchivedResult,
+    SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams, SessionCreatedResult,
+    SessionDeleteHardParams, SessionDeletedResult, SessionForkParams, SessionForkedResult,
+    SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams, SessionListResult,
+    SessionPromptAcceptedResult, SessionPromptParams, SessionRenameParams, SessionRevertParams,
+    SessionRevertedResult, SessionReviewParams, SessionReviewStartedResult, SessionSteerParams,
+    SessionSteeredResult, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
     StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
     TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic, WorkspaceFilesListParams,
     WorkspaceFilesListResult, WorkspaceReadFileParams, WorkspaceReadFileResult,
@@ -128,6 +128,10 @@ pub struct AppConfig {
     pub storage_maintenance_port: Arc<dyn StorageMaintenancePort>,
     /// 无 Shell Git Worktree 隔离管理端口（默认占位拒绝，兼容 `C-01`）。
     pub worktree_port: Arc<dyn WorktreePort>,
+    /// 当前宿主生效的最大日志级别（严格枚举化，缺省为 `HostLogLevel::Info`）。
+    pub effective_log_level: HostLogLevel,
+    /// 当前宿主日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。
+    pub log_level_elevated: bool,
 }
 
 impl AppConfig {
@@ -163,12 +167,16 @@ impl AppConfig {
                         identity_fingerprint: None,
                         trust_tampered_count: 0,
                         harnesses: Vec::new(),
+                        effective_log_level: HostLogLevel::Info,
+                        log_level_elevated: false,
                     }
                 })
             }),
             node_key_signer: None,
             storage_maintenance_port: Arc::new(NoopStorageMaintenancePort),
             worktree_port: Arc::new(UnsupportedWorktreePort),
+            effective_log_level: HostLogLevel::Info,
+            log_level_elevated: false,
         }
     }
 }
@@ -876,6 +884,9 @@ impl ControlPlaneApp {
             trust_tampered_count: self.trust.tampered_record_count(),
             remote_listen_addr: remote_snap.listen_addr,
             remote_tls_spki_fingerprint: remote_snap.tls_spki_fingerprint,
+            effective_log_level: self.config.effective_log_level,
+            log_level_elevated: self.config.log_level_elevated
+                || self.config.effective_log_level.is_elevated(),
         }
     }
 
@@ -907,6 +918,14 @@ impl ControlPlaneApp {
         summary.trust_tampered_count = summary
             .trust_tampered_count
             .max(self.trust.tampered_record_count());
+        if self.config.effective_log_level != HostLogLevel::Info
+            && summary.effective_log_level == HostLogLevel::Info
+            && !summary.log_level_elevated
+        {
+            summary.effective_log_level = self.config.effective_log_level;
+            summary.log_level_elevated = self.config.log_level_elevated;
+        }
+        summary.log_level_elevated |= summary.effective_log_level.is_elevated();
         Ok(summary)
     }
 

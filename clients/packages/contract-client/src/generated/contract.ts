@@ -68,6 +68,11 @@ export type RemotePeerRole = "client" | "notifier" | "unknown";
 export type KeyProtectionLevel = "hardware_non_exportable" | "os_protected_user_store" | "degraded_key_file" | "unknown";
 
 /**
+ * 宿主当前生效的最大日志级别枚举（严格脱敏摘要，严禁携带原始 `RUST_LOG` 任意文本）。
+ */
+export type HostLogLevel = "off" | "error" | "warn" | "info" | "debug" | "trace" | "unknown";
+
+/**
  * 远程网关 TLS 证书供应模式（安全兜底枚举：未知值一律收口至 `Unknown`）。
  */
 export type RemoteTlsProvisioningModeWire = "self_signed_spki_pinned" | "custom_certificate" | "unknown";
@@ -1615,7 +1620,15 @@ remoteListenAddr?: string | null,
 /**
  * 当前活跃远程 TLS 叶证书 SPKI SHA-256 指纹（仅远程网关开启时提供，向后兼容旧版样本）。
  */
-remoteTlsSpkiFingerprint?: string | null, };
+remoteTlsSpkiFingerprint?: string | null,
+/**
+ * 当前宿主生效的最大日志级别（严格枚举化，缺省为 `Info`，向后兼容旧版样本）。
+ */
+effectiveLogLevel: HostLogLevel,
+/**
+ * 当前宿主日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。
+ */
+logLevelElevated: boolean, };
 
 /**
  * 简单受理型指令统一确认载荷。
@@ -1827,7 +1840,15 @@ trustTamperedCount: number,
 /**
  * 内置 Harness（`codex`/`pi`/`agy`）的脱敏诊断与能力明细（向后兼容旧版样本）。
  */
-harnesses: Array<HarnessDoctorEntry>, };
+harnesses: Array<HarnessDoctorEntry>,
+/**
+ * 当前宿主生效的最大日志级别（严格枚举化，缺省为 `Info`，向后兼容旧版样本）。
+ */
+effectiveLogLevel: HostLogLevel,
+/**
+ * 当前宿主日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。
+ */
+logLevelElevated: boolean, };
 
 /**
  * `device_list` 查询已配对设备列表响应载荷。
