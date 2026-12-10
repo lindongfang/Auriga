@@ -25,7 +25,6 @@ use auriga_harness_driver::{
     connect_codex_app_server,
 };
 use auriga_host::harness_adapter::drivers::codex_app_server_backend::resolve_codex_native_command;
-use auriga_host::harness_adapter::spi::DriverTrack;
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter};
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_host::login_env::LoginEnvProvider;
@@ -264,11 +263,10 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
     .expect("write initial codex models");
 
     let mut reg = HarnessRegistryConfig::new();
-    reg.register_native(
+    reg.register(
         "codex",
         mock_codex_spec("b03_caps", &codex_log, Some(&codex_models_file), false),
     );
-    reg.set_track_hint("codex", DriverTrack::Native);
     reg.register("agy-init", mock_acp_spec("agy", &agy_init_log, true));
     reg.register("agy", mock_acp_spec("agy", &agy_session_log, false));
     reg.register("pi", mock_acp_spec("pi", &pi_log, false));
@@ -346,7 +344,7 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
         .await
         .expect("shutdown codex");
 
-    // 3. 更新模型文件并调用 `set_native_command`（触发 `bump_harness_generation`）验证缓存失效与再次刷新。
+    // 3. 更新模型文件并调用 `set_command`（触发 `bump_harness_generation`）验证缓存失效与再次刷新。
     std::fs::write(
         &codex_models_file,
         serde_json::json!([
@@ -369,7 +367,7 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
         adapter.capabilities("codex").await.models,
         vec!["gpt-5.4", "gpt-5.4-mini"]
     );
-    adapter.set_native_command(
+    adapter.set_command(
         "codex",
         mock_codex_spec("b03_caps", &codex_log, Some(&codex_models_file), false),
     );
@@ -395,11 +393,10 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
 
     // 4. 独立 `HostHarnessAdapter` 验证 Codex `model/list` 返回 `-32601` 时安全降级到静态基线。
     let mut fallback_reg = HarnessRegistryConfig::new();
-    fallback_reg.register_native(
+    fallback_reg.register(
         "codex",
         mock_codex_spec("model_list_unsupported", &codex_fallback_log, None, false),
     );
-    fallback_reg.set_track_hint("codex", DriverTrack::Native);
     let fallback_adapter = HostHarnessAdapter::with_env_provider_and_timeout(
         Arc::clone(&proc_reg),
         fallback_reg,
@@ -569,8 +566,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
     let pi_log = tmp.sub("pi-switch.log");
 
     let mut reg = HarnessRegistryConfig::new();
-    reg.register_native("codex", mock_codex_spec("b03_caps", &codex_log, None, true));
-    reg.set_track_hint("codex", DriverTrack::Native);
+    reg.register("codex", mock_codex_spec("b03_caps", &codex_log, None, true));
     reg.register("agy", mock_acp_spec("agy", &agy_log, true));
     reg.register(
         "agy-unsup",
@@ -1380,7 +1376,7 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
     );
 
     let mut reg = HarnessRegistryConfig::new();
-    reg.register_native(
+    reg.register(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),
@@ -1388,7 +1384,6 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
             env_overrides: env,
         },
     );
-    reg.set_track_hint("codex", DriverTrack::Native);
 
     let host = HeadlessHost::start_with_device_verifier(
         build_host_config(&tmp, reg),
@@ -1585,7 +1580,7 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
     // 4. model_list_unsupported 降级场景：list_harness_configs 安全降级为本机模型 + 默认基线且冷却期不反复拉起。
     let fallback_log = tmp.sub("codex-fallback.log");
     let mut fallback_reg = HarnessRegistryConfig::new();
-    fallback_reg.register_native(
+    fallback_reg.register(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),
@@ -1607,7 +1602,6 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
             ]),
         },
     );
-    fallback_reg.set_track_hint("codex", DriverTrack::Native);
     let fallback_adapter = HostHarnessAdapter::with_env_provider_and_timeout(
         ManagedProcessRegistry::new(),
         fallback_reg,
@@ -1699,8 +1693,7 @@ async fn issue_355_integrated_session_create_flow_across_dir_browse_codex_permis
     );
 
     let mut reg = HarnessRegistryConfig::new();
-    reg.register_native("codex", codex_spec);
-    reg.set_track_hint("codex", DriverTrack::Native);
+    reg.register("codex", codex_spec);
 
     let host = HeadlessHost::start_with_device_verifier(
         build_host_config(&tmp, reg),
@@ -1999,8 +1992,7 @@ async fn issue_389_codex_local_config_sandbox_mode_and_native_permission_alignme
     );
 
     let mut reg = HarnessRegistryConfig::new();
-    reg.register_native("codex", codex_spec);
-    reg.set_track_hint("codex", DriverTrack::Native);
+    reg.register("codex", codex_spec);
 
     let mut host_cfg = build_host_config(&tmp, reg.clone());
     host_cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(

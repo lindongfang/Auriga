@@ -57,11 +57,12 @@ use crate::harness_adapter::blob_bridge::{
     build_codex_turn_inputs_with_attachments,
 };
 use crate::harness_adapter::descriptor::{
-    NativeLifecycle, descriptor_for, find_preferred_binary_in_env,
+    CodexDescriptor, HarnessDescriptor, NativeLifecycle, descriptor_for,
+    find_preferred_binary_in_env,
 };
 use crate::harness_adapter::spi::{
-    DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, driver_questions_to_wire,
-    harness_decision_to_driver,
+    DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, HarnessDriverPlugin,
+    driver_questions_to_wire, harness_decision_to_driver,
 };
 use crate::harness_adapter::watchdog::TurnIdleWatchdog;
 use crate::harness_guardrails::HarnessRuntimeStore;
@@ -199,7 +200,7 @@ fn resolve_codex_config_toml_path(
     harness_id: &str,
     env_snap: &LoginEnvSnapshot,
 ) -> Option<PathBuf> {
-    if let Some(spec) = commands.get_native(harness_id)
+    if let Some(spec) = commands.get(harness_id)
         && let Some(codex_home) = lookup_env_value(&spec.env_overrides, "CODEX_HOME")
     {
         return Some(PathBuf::from(codex_home).join("config.toml"));
@@ -661,7 +662,7 @@ pub fn resolve_codex_native_command(
     harness_id: &str,
     login_env: &LoginEnvSnapshot,
 ) -> Option<crate::harness_adapter::HarnessCommandSpec> {
-    if let Some(mut spec) = commands.get_native(harness_id).cloned() {
+    if let Some(mut spec) = commands.get(harness_id).cloned() {
         if spec.program.components().count() <= 1
             && let Some(raw_name) = spec.program.to_str()
             && let Some(resolved) = find_preferred_binary_in_env(raw_name, login_env)
@@ -671,7 +672,7 @@ pub fn resolve_codex_native_command(
         return Some(spec);
     }
     descriptor_for(harness_id)
-        .detect_native_command(commands, login_env)
+        .detect_command(commands, login_env)
         .ok()
         .flatten()
 }
@@ -1732,7 +1733,7 @@ impl CodexAppServerBackend {
             .commands
             .read()
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        descriptor_for(harness_id).resolve_native_command(&guard, env_snap, runtime_store)
+        descriptor_for(harness_id).resolve_command(&guard, env_snap, runtime_store)
     }
 
     /// 对原生 `codex app-server` 执行一次受控 `initialize` / `initialized` 独立短握手探针。
@@ -4223,6 +4224,38 @@ fn map_codex_driver_error(err: &DriverError) -> ContractErrorCategory {
     }
 }
 
+/// Codex 原生逻辑插件封装：向 [`crate::harness_adapter::spi::DriverPluginRegistry`] 挂载 [`CodexDescriptor`] 与 [`CodexAppServerBackend`]。
+pub struct CodexDriverPlugin {
+    descriptor: CodexDescriptor,
+    backend: Arc<CodexAppServerBackend>,
+}
+
+impl CodexDriverPlugin {
+    /// 构造默认 Codex 原生逻辑插件实例。
+    #[must_use]
+    pub fn new(commands: Arc<std::sync::RwLock<HarnessRegistryConfig>>) -> Self {
+        Self {
+            descriptor: CodexDescriptor,
+            backend: Arc::new(CodexAppServerBackend::new(commands)),
+        }
+    }
+}
+
+impl HarnessDriverPlugin for CodexDriverPlugin {
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn harness_id(&self) -> &str {
+        self.descriptor.harness_id()
+    }
+
+    fn descriptor(&self) -> &dyn HarnessDescriptor {
+        &self.descriptor
+    }
+
+    fn backend(&self) -> Arc<dyn HarnessDriverBackend> {
+        Arc::clone(&self.backend) as Arc<dyn HarnessDriverBackend>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4723,7 +4756,7 @@ sandbox_mode = " danger-full-access " # profile sandbox override
             PathBuf::from("/custom/codex-home").join("config.toml")
         );
 
-        reg.register_native(
+        reg.register(
             "codex",
             crate::harness_adapter::HarnessCommandSpec {
                 program: PathBuf::from("codex"),

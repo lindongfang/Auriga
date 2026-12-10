@@ -4,7 +4,8 @@
 //! - 默认协议轨道为 [`DriverTrack::StandardAcp`]；
 //! - 默认原生生命周期为 [`NativeLifecycle::SessionProcess`]（1 个活跃会话独占 1 个受管进程组）；
 //! - 默认空启动参数，按 `AURIGA_<UPPER>_ACP_CMD` / `ARGS` 约定推导环境变量名；
-//! - 统一封装 `custom_program -> 显式注册/环境变量 -> 登录环境 PATH` 解析优先级，并在 Windows 下强制拦截 `.cmd`/`.bat` 批处理且防止其遮蔽 `.exe`。
+//! - 统一封装 `custom_program -> 显式注册/环境变量 -> 登录环境 PATH` 解析优先级，支持用户显式 `customArgs` 参数透传，
+//!   并在 Windows 下强制拦截 `.cmd`/`.bat` 批处理且防止其遮蔽 `.exe`。
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -17,7 +18,9 @@ use crate::harness_adapter::spi::DriverTrack;
 use crate::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, parse_env_args};
 #[cfg(windows)]
 use crate::harness_guardrails::is_windows_batch_extension;
-use crate::harness_guardrails::{HarnessRuntimeStore, validate_configured_program_path};
+use crate::harness_guardrails::{
+    HarnessRuntimeStore, validate_configured_program_path, validate_custom_args,
+};
 
 /// 原生协议轨道进程生命周期模型。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -37,8 +40,13 @@ pub trait HarnessDescriptor: Send + Sync {
     /// 返回目标 Harness 的稳定小写标识符（如 `"codex"`、`"agy"`、`"pi"`）。
     fn harness_id(&self) -> &str;
 
-    /// 返回该 Harness 的默认协议轨道偏好（保守默认 [`DriverTrack::StandardAcp`]）。
-    fn preferred_track(&self) -> DriverTrack {
+    /// 返回面向界面展示的简明名称（默认回退为 `harness_id`）。
+    fn display_name(&self) -> &str {
+        self.harness_id()
+    }
+
+    /// 返回该 Harness 所属协议轨道分类（保守默认 [`DriverTrack::StandardAcp`]）。
+    fn driver_track(&self) -> DriverTrack {
         DriverTrack::StandardAcp
     }
 
@@ -47,45 +55,25 @@ pub trait HarnessDescriptor: Send + Sync {
         NativeLifecycle::SessionProcess
     }
 
-    /// 返回通过标准 ACP 协议拉起时附加的默认子命令参数（默认空参数列表）。
-    fn default_acp_args(&self) -> Vec<OsString> {
+    /// 返回建立协议通信所需的最小默认子命令参数（默认空参数列表）。
+    fn default_args(&self) -> Vec<OsString> {
         Vec::new()
     }
 
-    /// 返回通过厂商原生协议拉起时附加的默认子命令参数（默认空参数列表）。
-    fn default_native_args(&self) -> Vec<OsString> {
-        Vec::new()
-    }
-
-    /// 返回覆盖标准 ACP 可执行文件路径的环境变量名（默认 `AURIGA_<UPPER>_ACP_CMD`）。
-    fn acp_cmd_env_var(&self) -> String {
+    /// 返回覆盖可执行文件路径的环境变量名（默认 `AURIGA_<UPPER>_ACP_CMD`）。
+    fn cmd_env_var(&self) -> String {
         format!(
             "AURIGA_{}_ACP_CMD",
             ascii_upper_env_segment(self.harness_id())
         )
     }
 
-    /// 返回覆盖标准 ACP 启动参数的环境变量名（默认 `AURIGA_<UPPER>_ACP_ARGS`）。
-    fn acp_args_env_var(&self) -> String {
+    /// 返回覆盖启动参数的环境变量名（默认 `AURIGA_<UPPER>_ACP_ARGS`）。
+    fn args_env_var(&self) -> String {
         format!(
             "AURIGA_{}_ACP_ARGS",
             ascii_upper_env_segment(self.harness_id())
         )
-    }
-
-    /// 返回覆盖原生协议可执行文件路径的可选环境变量名（默认 `None`）。
-    fn native_cmd_env_var(&self) -> Option<&'static str> {
-        None
-    }
-
-    /// 返回覆盖原生协议启动参数的可选环境变量名（默认 `None`）。
-    fn native_args_env_var(&self) -> Option<&'static str> {
-        None
-    }
-
-    /// 返回显式覆盖驱动轨道的可选环境变量名（默认 `None`）。
-    fn driver_track_env_var(&self) -> Option<&'static str> {
-        None
     }
 
     /// 指示标准 ACP 路由是否允许兼容旧版 `subagent_delegated` 通知（默认 `true`）。
@@ -100,15 +88,16 @@ pub trait HarnessDescriptor: Send + Sync {
         lookup: &dyn Fn(&str) -> Option<String>,
     ) {
         let id = self.harness_id();
-        let acp_cmd_key = self.acp_cmd_env_var();
-        if let Some(cmd) = lookup(&acp_cmd_key) {
+        let cmd_key = self.cmd_env_var();
+        if let Some(cmd) = lookup(&cmd_key) {
             let trimmed = cmd.trim();
             if !trimmed.is_empty() {
-                let acp_args_key = self.acp_args_env_var();
-                let args = match lookup(&acp_args_key) {
-                    Some(raw) => parse_env_args(Some(&raw)),
-                    None => self.default_acp_args(),
-                };
+                let args_key = self.args_env_var();
+                let mut args = lookup(&args_key)
+                    .map_or_else(|| self.default_args(), |raw| parse_env_args(Some(&raw)));
+                if args.is_empty() && lookup(&args_key).is_none() {
+                    args = self.default_args();
+                }
                 cfg.register(
                     id,
                     HarnessCommandSpec {
@@ -119,38 +108,6 @@ pub trait HarnessDescriptor: Send + Sync {
                 );
             }
         }
-
-        if let Some(native_cmd_key) = self.native_cmd_env_var()
-            && let Some(cmd) = lookup(native_cmd_key)
-        {
-            let trimmed = cmd.trim();
-            if !trimmed.is_empty() {
-                let mut args = self
-                    .native_args_env_var()
-                    .and_then(lookup)
-                    .map(|raw| parse_env_args(Some(&raw)))
-                    .unwrap_or_default();
-                if args.is_empty() {
-                    args = self.default_native_args();
-                }
-                cfg.register_native(
-                    id,
-                    HarnessCommandSpec {
-                        program: PathBuf::from(trimmed),
-                        args,
-                        env_overrides: BTreeMap::new(),
-                    },
-                );
-            }
-        }
-
-        if let Some(track_key) = self.driver_track_env_var()
-            && let Some(raw_track) = lookup(track_key)
-            && let Some(track) = parse_driver_track_value(&raw_track)
-            && track != DriverTrack::Auto
-        {
-            cfg.set_track_hint(id, track);
-        }
     }
 
     /// 在生效登录环境 `PATH` 中静态探测直接可执行二进制（Windows 严格跳过 `.cmd`/`.bat` 并防遮蔽原生 `.exe`）。
@@ -158,81 +115,17 @@ pub trait HarnessDescriptor: Send + Sync {
         find_preferred_binary_in_env(self.harness_id(), login_env)
     }
 
-    /// 探测标准 ACP 轨道已注册或 `PATH` 中存在的命令规格（不检查 `enabled` 开关，供诊断展示）。
+    /// 探测已注册或 `PATH` 中存在的命令规格（不检查 `enabled` 开关，供冷启动发现与诊断展示）。
     ///
     /// # Errors
     ///
     /// 显式注册路径含非法控制字符或属 Windows `.cmd`/`.bat` 批处理时返回 [`ContractErrorCategory::InvalidRequest`]。
-    fn detect_acp_command(
+    fn detect_command(
         &self,
         commands: &HarnessRegistryConfig,
         login_env: &LoginEnvSnapshot,
     ) -> Result<Option<HarnessCommandSpec>, ContractErrorCategory> {
-        if let Some(mut cmd) = commands.get(self.harness_id()).cloned() {
-            let raw = cmd.program.to_string_lossy().into_owned();
-            let _ = validate_configured_program_path(&raw)?;
-            if cmd.program.components().count() <= 1
-                && let Some(raw_name) = cmd.program.to_str()
-                && let Some(resolved) = find_preferred_binary_in_env(raw_name, login_env)
-            {
-                cmd.program = resolved;
-            }
-            return Ok(Some(cmd));
-        }
-        if let Some(detected) = self.detect_binary_in_env(login_env) {
-            return Ok(Some(HarnessCommandSpec {
-                program: detected,
-                args: self.default_acp_args(),
-                env_overrides: BTreeMap::new(),
-            }));
-        }
-        Ok(None)
-    }
-
-    /// 解析标准 ACP 轨道最终启动命令规格（按 `enabled -> custom_program -> commands/env -> PATH` 优先级）。
-    ///
-    /// # Errors
-    ///
-    /// 驱动禁用或未发现可用命令时返回 [`ContractErrorCategory::CapabilityUnsupported`]；
-    /// 显式路径非法或属 Windows `.cmd`/`.bat` 时返回 [`ContractErrorCategory::InvalidRequest`]。
-    fn resolve_acp_command(
-        &self,
-        commands: &HarnessRegistryConfig,
-        login_env: &LoginEnvSnapshot,
-        runtime_store: &HarnessRuntimeStore,
-    ) -> Result<HarnessCommandSpec, ContractErrorCategory> {
-        let entry = runtime_store.get_or_default(self.harness_id());
-        if !entry.enabled {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
-        if let Some(ref custom) = entry.custom_program {
-            let program = validate_configured_program_path(custom)?;
-            let registered = commands.get(self.harness_id());
-            let args = registered.map_or_else(|| self.default_acp_args(), |r| r.args.clone());
-            let env_overrides = registered
-                .map(|r| r.env_overrides.clone())
-                .unwrap_or_default();
-            return Ok(HarnessCommandSpec {
-                program,
-                args,
-                env_overrides,
-            });
-        }
-        self.detect_acp_command(commands, login_env)?
-            .ok_or(ContractErrorCategory::CapabilityUnsupported)
-    }
-
-    /// 探测厂商原生轨道已注册或 `PATH` 中存在的命令规格（不检查 `enabled` 开关，供选路与诊断使用）。
-    ///
-    /// # Errors
-    ///
-    /// 显式注册路径含非法控制字符或属 Windows `.cmd`/`.bat` 批处理时返回 [`ContractErrorCategory::InvalidRequest`]。
-    fn detect_native_command(
-        &self,
-        commands: &HarnessRegistryConfig,
-        login_env: &LoginEnvSnapshot,
-    ) -> Result<Option<HarnessCommandSpec>, ContractErrorCategory> {
-        if let Some(mut spec) = commands.get_native(self.harness_id()).cloned() {
+        if let Some(mut spec) = commands.get(self.harness_id()).cloned() {
             let raw = spec.program.to_string_lossy().into_owned();
             let _ = validate_configured_program_path(&raw)?;
             if spec.program.components().count() <= 1
@@ -243,25 +136,23 @@ pub trait HarnessDescriptor: Send + Sync {
             }
             return Ok(Some(spec));
         }
-        if self.preferred_track() == DriverTrack::Native
-            && let Some(detected) = self.detect_binary_in_env(login_env)
-        {
+        if let Some(detected) = self.detect_binary_in_env(login_env) {
             return Ok(Some(HarnessCommandSpec {
                 program: detected,
-                args: self.default_native_args(),
+                args: self.default_args(),
                 env_overrides: BTreeMap::new(),
             }));
         }
         Ok(None)
     }
 
-    /// 解析厂商原生轨道最终启动命令规格（按 `enabled -> custom_program -> commands/env -> PATH` 优先级）。
+    /// 解析最终启动命令规格（按 `enabled -> custom_program -> commands/env -> PATH` 优先级，并安全装配 `custom_args`）。
     ///
     /// # Errors
     ///
-    /// 驱动禁用或未发现原生命令时返回 [`ContractErrorCategory::CapabilityUnsupported`]；
-    /// 显式路径非法或属 Windows `.cmd`/`.bat` 时返回 [`ContractErrorCategory::InvalidRequest`]。
-    fn resolve_native_command(
+    /// 驱动禁用或未发现可用命令时返回 [`ContractErrorCategory::CapabilityUnsupported`]；
+    /// 显式路径或 `custom_args` 非法、或属 Windows `.cmd`/`.bat` 时返回 [`ContractErrorCategory::InvalidRequest`]。
+    fn resolve_command(
         &self,
         commands: &HarnessRegistryConfig,
         login_env: &LoginEnvSnapshot,
@@ -271,27 +162,65 @@ pub trait HarnessDescriptor: Send + Sync {
         if !entry.enabled {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
-        if let Some(ref custom) = entry.custom_program {
+        let validated_custom_args = match entry.custom_args.as_deref() {
+            Some(args) => Some(validate_custom_args(args)?),
+            None => None,
+        };
+
+        let mut spec = if let Some(ref custom) = entry.custom_program {
             let program = validate_configured_program_path(custom)?;
-            let registered = commands.get_native(self.harness_id());
-            let args = registered
-                .and_then(|r| (!r.args.is_empty()).then(|| r.args.clone()))
-                .unwrap_or_else(|| self.default_native_args());
+            let registered = commands.get(self.harness_id());
+            let args = match registered {
+                Some(r) => {
+                    if self.driver_track() == DriverTrack::Native && r.args.is_empty() {
+                        self.default_args()
+                    } else {
+                        r.args.clone()
+                    }
+                }
+                None => self.default_args(),
+            };
             let env_overrides = registered
                 .map(|r| r.env_overrides.clone())
                 .unwrap_or_default();
-            return Ok(HarnessCommandSpec {
+            HarnessCommandSpec {
                 program,
                 args,
                 env_overrides,
-            });
+            }
+        } else {
+            self.detect_command(commands, login_env)?
+                .ok_or(ContractErrorCategory::CapabilityUnsupported)?
+        };
+
+        if let Some(user_args) = validated_custom_args {
+            // 对原生插件仅在用户显式提供非空参数时覆盖；声明式 ACP 允许空切片显式清空默认参数。
+            if !(self.driver_track() == DriverTrack::Native && user_args.is_empty()) {
+                spec.args = user_args.into_iter().map(OsString::from).collect();
+            }
         }
-        self.detect_native_command(commands, login_env)?
-            .ok_or(ContractErrorCategory::CapabilityUnsupported)
+
+        Ok(spec)
     }
 }
 
-/// 内置 Codex 描述符：偏好原生 `codex app-server` 轨道与工作区共享服务生命周期。
+impl dyn HarnessDescriptor + '_ {
+    /// 兼容桥接：供不改动边界内的 `acp_backend` 复用统一 `resolve_command`（含 `custom_args` 装配）。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`HarnessDescriptor::resolve_command`]。
+    pub(crate) fn resolve_acp_command(
+        &self,
+        commands: &HarnessRegistryConfig,
+        login_env: &LoginEnvSnapshot,
+        runtime_store: &HarnessRuntimeStore,
+    ) -> Result<HarnessCommandSpec, ContractErrorCategory> {
+        self.resolve_command(commands, login_env, runtime_store)
+    }
+}
+
+/// 内置 Codex 描述符：原生 `codex app-server --stdio` 插件轨道与工作区共享服务生命周期。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CodexDescriptor;
 
@@ -302,7 +231,12 @@ impl HarnessDescriptor for CodexDescriptor {
         "codex"
     }
 
-    fn preferred_track(&self) -> DriverTrack {
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn display_name(&self) -> &str {
+        "Codex"
+    }
+
+    fn driver_track(&self) -> DriverTrack {
         DriverTrack::Native
     }
 
@@ -310,20 +244,16 @@ impl HarnessDescriptor for CodexDescriptor {
         NativeLifecycle::SharedServer
     }
 
-    fn default_native_args(&self) -> Vec<OsString> {
+    fn default_args(&self) -> Vec<OsString> {
         vec![OsString::from("app-server"), OsString::from("--stdio")]
     }
 
-    fn native_cmd_env_var(&self) -> Option<&'static str> {
-        Some("AURIGA_CODEX_APP_SERVER_CMD")
+    fn cmd_env_var(&self) -> String {
+        "AURIGA_CODEX_APP_SERVER_CMD".to_owned()
     }
 
-    fn native_args_env_var(&self) -> Option<&'static str> {
-        Some("AURIGA_CODEX_APP_SERVER_ARGS")
-    }
-
-    fn driver_track_env_var(&self) -> Option<&'static str> {
-        Some("AURIGA_CODEX_DRIVER")
+    fn args_env_var(&self) -> String {
+        "AURIGA_CODEX_APP_SERVER_ARGS".to_owned()
     }
 
     fn allows_legacy_acp_subagents(&self) -> bool {
@@ -341,7 +271,12 @@ impl HarnessDescriptor for AgyDescriptor {
         "agy"
     }
 
-    fn default_acp_args(&self) -> Vec<OsString> {
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn display_name(&self) -> &str {
+        "Antigravity"
+    }
+
+    fn default_args(&self) -> Vec<OsString> {
         vec![OsString::from("acp")]
     }
 }
@@ -355,9 +290,14 @@ impl HarnessDescriptor for PiDescriptor {
     fn harness_id(&self) -> &str {
         "pi"
     }
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn display_name(&self) -> &str {
+        "Pi"
+    }
 }
 
-/// 面向未知或动态测试 Harness ID（如 `"mock"`）的通用默认描述符，100% 沿用保守默认行为。
+/// 面向未知或自定义声明式 ACP 工具（如 `"claude-acp"`、`"mock"`）的通用默认描述符，100% 沿用保守默认行为。
 #[derive(Clone, Debug)]
 pub struct GenericAcpDescriptor(String);
 
@@ -379,7 +319,7 @@ static CODEX_DESCRIPTOR: CodexDescriptor = CodexDescriptor;
 static PI_DESCRIPTOR: PiDescriptor = PiDescriptor;
 static AGY_DESCRIPTOR: AgyDescriptor = AgyDescriptor;
 
-/// 按稳定顺序返回全仓内置描述符切片（供注册表组装与诊断枚举复用）。
+/// 按稳定顺序返回全仓内置目录描述符切片（供冷启动发现、目录展示与诊断枚举复用）。
 #[must_use]
 pub fn builtin_descriptors() -> [&'static dyn HarnessDescriptor; 3] {
     [&CODEX_DESCRIPTOR, &PI_DESCRIPTOR, &AGY_DESCRIPTOR]
@@ -408,15 +348,6 @@ fn ascii_upper_env_segment(harness_id: &str) -> String {
             }
         })
         .collect()
-}
-
-pub(crate) fn parse_driver_track_value(raw: &str) -> Option<DriverTrack> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "auto" => Some(DriverTrack::Auto),
-        "acp" | "standard-acp" | "codex-acp" => Some(DriverTrack::StandardAcp),
-        "native" | "app-server" | "codex-app-server" => Some(DriverTrack::Native),
-        _ => None,
-    }
 }
 
 /// 在给定 `LoginEnvSnapshot` 的 `PATH` 中检索原生直接可执行文件路径。
@@ -516,50 +447,47 @@ mod tests {
     fn conservative_defaults_and_builtin_descriptors_match_contract() {
         let pi = descriptor_for("pi");
         assert_eq!(pi.harness_id(), "pi");
-        assert_eq!(pi.preferred_track(), DriverTrack::StandardAcp);
+        assert_eq!(pi.display_name(), "Pi");
+        assert_eq!(pi.driver_track(), DriverTrack::StandardAcp);
         assert_eq!(pi.native_lifecycle(), NativeLifecycle::SessionProcess);
-        assert!(pi.default_acp_args().is_empty());
-        assert!(pi.default_native_args().is_empty());
-        assert_eq!(pi.acp_cmd_env_var(), "AURIGA_PI_ACP_CMD");
-        assert_eq!(pi.acp_args_env_var(), "AURIGA_PI_ACP_ARGS");
-        assert!(pi.native_cmd_env_var().is_none());
-        assert!(pi.driver_track_env_var().is_none());
+        assert!(pi.default_args().is_empty());
+        assert_eq!(pi.cmd_env_var(), "AURIGA_PI_ACP_CMD");
+        assert_eq!(pi.args_env_var(), "AURIGA_PI_ACP_ARGS");
         assert!(pi.allows_legacy_acp_subagents());
 
         let agy = descriptor_for("agy");
         assert_eq!(agy.harness_id(), "agy");
-        assert_eq!(agy.preferred_track(), DriverTrack::StandardAcp);
+        assert_eq!(agy.display_name(), "Antigravity");
+        assert_eq!(agy.driver_track(), DriverTrack::StandardAcp);
         assert_eq!(agy.native_lifecycle(), NativeLifecycle::SessionProcess);
-        assert_eq!(agy.default_acp_args(), vec![OsString::from("acp")]);
+        assert_eq!(agy.default_args(), vec![OsString::from("acp")]);
         assert!(agy.allows_legacy_acp_subagents());
 
         let codex = descriptor_for("codex");
         assert_eq!(codex.harness_id(), "codex");
-        assert_eq!(codex.preferred_track(), DriverTrack::Native);
+        assert_eq!(codex.display_name(), "Codex");
+        assert_eq!(codex.driver_track(), DriverTrack::Native);
         assert_eq!(codex.native_lifecycle(), NativeLifecycle::SharedServer);
-        assert!(codex.default_acp_args().is_empty());
         assert_eq!(
-            codex.default_native_args(),
+            codex.default_args(),
             vec![OsString::from("app-server"), OsString::from("--stdio")]
         );
-        assert_eq!(
-            codex.native_cmd_env_var(),
-            Some("AURIGA_CODEX_APP_SERVER_CMD")
-        );
-        assert_eq!(codex.driver_track_env_var(), Some("AURIGA_CODEX_DRIVER"));
+        assert_eq!(codex.cmd_env_var(), "AURIGA_CODEX_APP_SERVER_CMD");
+        assert_eq!(codex.args_env_var(), "AURIGA_CODEX_APP_SERVER_ARGS");
         assert!(!codex.allows_legacy_acp_subagents());
 
         let custom = descriptor_for("mock-ext");
         assert_eq!(custom.harness_id(), "mock-ext");
-        assert_eq!(custom.preferred_track(), DriverTrack::StandardAcp);
+        assert_eq!(custom.display_name(), "mock-ext");
+        assert_eq!(custom.driver_track(), DriverTrack::StandardAcp);
         assert_eq!(custom.native_lifecycle(), NativeLifecycle::SessionProcess);
-        assert!(custom.default_acp_args().is_empty());
-        assert_eq!(custom.acp_cmd_env_var(), "AURIGA_MOCK_EXT_ACP_CMD");
+        assert!(custom.default_args().is_empty());
+        assert_eq!(custom.cmd_env_var(), "AURIGA_MOCK_EXT_ACP_CMD");
     }
 
     #[test]
     #[allow(clippy::too_many_lines)]
-    fn command_resolution_priority_enabled_gate_and_windows_batch_rejection() {
+    fn command_resolution_priority_custom_args_and_windows_batch_rejection() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -604,7 +532,7 @@ mod tests {
         // 1) 无显式配置 -> PATH 探测命中（并跳过前置 .cmd/.bat），附加 ["acp"]。
         let empty_cfg = HarnessRegistryConfig::new();
         let from_path = agy
-            .resolve_acp_command(&empty_cfg, &login_env, &store)
+            .resolve_command(&empty_cfg, &login_env, &store)
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(from_path.program, expected_hit);
         assert_eq!(from_path.args, vec![OsString::from("acp")]);
@@ -614,12 +542,12 @@ mod tests {
         let env_cfg =
             HarnessRegistryConfig::from_lookup(|k| env_map.get(k).map(|v| (*v).to_owned()));
         let from_env = agy
-            .resolve_acp_command(&env_cfg, &login_env, &store)
+            .resolve_command(&env_cfg, &login_env, &store)
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(from_env.program, PathBuf::from("/env/agy-override"));
         assert_eq!(from_env.args, vec![OsString::from("acp")]);
 
-        // 3) custom_program 优先级高于环境变量与 PATH。
+        // 3) custom_program 与 custom_args 优先级高于环境变量与 PATH 默认参数。
         let custom_path = dir_second.join("custom-agy-bin");
         let _ = store
             .update(&HarnessConfigUpdateParams {
@@ -628,17 +556,40 @@ mod tests {
                 custom_program: Some(custom_path.to_string_lossy().into_owned()),
                 default_permission_mode: None,
                 display_name: None,
-                custom_args: None,
+                custom_args: Some(vec!["--experimental-acp".to_owned(), "--stdio".to_owned()]),
                 source: None,
             })
             .unwrap_or_else(|e| panic!("{e:?}"));
         let from_custom = agy
-            .resolve_acp_command(&env_cfg, &login_env, &store)
+            .resolve_command(&env_cfg, &login_env, &store)
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(from_custom.program, custom_path);
-        assert_eq!(from_custom.args, vec![OsString::from("acp")]);
+        assert_eq!(
+            from_custom.args,
+            vec![
+                OsString::from("--experimental-acp"),
+                OsString::from("--stdio")
+            ]
+        );
 
-        // 4) enabled = false 时直接返回 CapabilityUnsupported。
+        // 4) 声明式 ACP 支持显式清空 custom_args = Some([]) 覆盖默认参数。
+        let _ = store
+            .update(&HarnessConfigUpdateParams {
+                harness_id: "agy".to_owned(),
+                enabled: true,
+                custom_program: Some(custom_path.to_string_lossy().into_owned()),
+                default_permission_mode: None,
+                display_name: None,
+                custom_args: Some(Vec::new()),
+                source: None,
+            })
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let cleared_args = agy
+            .resolve_command(&env_cfg, &login_env, &store)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(cleared_args.args.is_empty());
+
+        // 5) enabled = false 时直接返回 CapabilityUnsupported。
         let _ = store
             .update(&HarnessConfigUpdateParams {
                 harness_id: "agy".to_owned(),
@@ -651,11 +602,11 @@ mod tests {
             })
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(
-            agy.resolve_acp_command(&env_cfg, &login_env, &store).err(),
+            agy.resolve_command(&env_cfg, &login_env, &store).err(),
             Some(ContractErrorCategory::CapabilityUnsupported)
         );
 
-        // 5) Windows 下纯 .cmd 目录不误报找到，且显式 .cmd 注册返回 InvalidRequest。
+        // 6) Windows 下纯 .cmd 目录不误报找到，且显式 .cmd 注册返回 InvalidRequest。
         #[cfg(windows)]
         {
             let batch_only_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::from([(
@@ -674,12 +625,22 @@ mod tests {
                 },
             );
             assert_eq!(
-                agy.detect_acp_command(&batch_cfg, &batch_only_env).err(),
+                agy.detect_command(&batch_cfg, &batch_only_env).err(),
                 Some(ContractErrorCategory::InvalidRequest)
             );
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_codex_dual_track_env_vars_are_ignored() {
+        let env_map = HashMap::from([
+            ("AURIGA_CODEX_ACP_CMD", "/legacy/codex-acp"),
+            ("AURIGA_CODEX_DRIVER", "acp"),
+        ]);
+        let cfg = HarnessRegistryConfig::from_lookup(|k| env_map.get(k).map(|v| (*v).to_owned()));
+        assert!(cfg.get("codex").is_none());
     }
 
     #[test]

@@ -684,14 +684,14 @@ async fn acp_int_03_routes_delegated_permission_in_the_session_new_batch() {
         ),
         (
             "AURIGA_MOCK_ACP_V2_ADJACENT_CHILD",
-            "codex",
+            "mock-v2",
             "acp-subagent:startup-child",
         ),
     ] {
         let mut f = Fixture::open_harness(mode, Duration::from_secs(4), harness_id).await;
         f.prompt("delegated-child-activity").await;
         f.expect_adjacent_child_activity(delegation_id).await;
-        if harness_id == "codex" {
+        if harness_id == "mock-v2" {
             f.expect_standard_child_terminal().await;
             let turn = f
                 .expect_text(&["assistant-part-1", "assistant-part-2"])
@@ -708,7 +708,8 @@ async fn acp_int_03_routes_delegated_permission_in_the_session_new_batch() {
 
 #[tokio::test]
 async fn acp_int_03_cancels_unowned_permissions_on_wire_without_a_root_card() {
-    let mut f = Fixture::open_harness("AURIGA_MOCK_ACP_V2", Duration::from_secs(4), "codex").await;
+    let mut f =
+        Fixture::open_harness("AURIGA_MOCK_ACP_V2", Duration::from_secs(4), "mock-v2").await;
     f.prompt("foreign-permission").await;
     let deadline = Instant::now() + WAIT;
     let mut text = String::new();

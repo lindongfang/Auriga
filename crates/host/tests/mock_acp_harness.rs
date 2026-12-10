@@ -1251,15 +1251,6 @@ fn mock_expect_foreign_cancellations(
     line_rx: &mpsc::Receiver<String>,
     sid: &str,
 ) {
-    emit_delegation_update(
-        stdout,
-        sid,
-        "foreign-delegation",
-        Some("child-session"),
-        Some(sid),
-        "Foreign Child",
-        "running",
-    );
     v2_update(
         stdout,
         "unowned-parent",

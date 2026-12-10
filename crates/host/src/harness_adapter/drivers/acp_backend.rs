@@ -2659,7 +2659,7 @@ mod tests {
         use auriga_platform::process::ManagedProcessRegistry;
         let reg = ManagedProcessRegistry::new();
         let adapter = HostHarnessAdapter::new(Arc::clone(&reg), HarnessRegistryConfig::new());
-        assert_eq!(adapter.turn_idle_timeout(), Duration::from_secs(300));
+        assert_eq!(adapter.turn_idle_timeout(), Duration::from_secs(600));
         assert!(adapter.approval_timeout().is_none());
 
         let clamped = adapter

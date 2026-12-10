@@ -9,22 +9,31 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
     ContractErrorCategory, DeltaMergeMode, DriverTrackWire, ElicitationOptionWire,
-    ElicitationQuestionWire, HarnessCapabilities, HarnessConfigUpdateParams,
-    HarnessPermissionModeWire, HarnessRuntimeConfigItem, PlanChecklistItem,
-    PlanChecklistItemStatus, PlanChecklistPayload, ReviewTargetWire, SubagentStatus,
-    TimelineItemKind,
+    ElicitationQuestionWire, HarnessCapabilities, HarnessCatalogEntry, HarnessConfigRemoveParams,
+    HarnessConfigRemoveResult, HarnessConfigUpdateParams, HarnessIntegrationSource,
+    HarnessPermissionModeWire, HarnessReloadEnvParams, HarnessReloadEnvResult,
+    HarnessRuntimeConfigItem, PlanChecklistItem, PlanChecklistItemStatus, PlanChecklistPayload,
+    ReviewTargetWire, SubagentStatus, TimelineItemKind,
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, ExternalSessionEntry,
     ExternalSessionPage, HarnessAvailabilityError, HarnessConnectionHealth,
-    HarnessElicitationDecision, HarnessElicitationRequest, HarnessLaunchSpec,
-    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest, HarnessPort,
-    HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+    HarnessElicitationDecision, HarnessElicitationRequest, HarnessInitialSessionConfig,
+    HarnessLaunchSpec, HarnessNativeLifecycle, HarnessPermissionDecision, HarnessPermissionOption,
+    HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+    OpenedHarnessSession, StartedHarnessSession,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
+
+use crate::harness_guardrails::{
+    normalize_custom_program, normalize_default_permission_mode, normalize_display_name,
+    validate_configured_program_path, validate_custom_args, validate_default_permission_mode,
+    validate_harness_id,
+};
 
 /// 探针驱动下强制触发 `CapabilityUnsupported` 的预留 Harness 标识（`DAEM-028` 负向验证专用）。
 pub const PROBE_UNSUPPORTED_HARNESS_ID: &str = "unsupported-harness";
@@ -56,6 +65,8 @@ const PROBE_EVENT_CHANNEL_CAPACITY: usize = 1024;
 /// 进程内确定性模拟协议探针驱动。
 pub struct ProbeHarnessPort {
     session_counter: AtomicU64,
+    env_revision: AtomicU64,
+    configs: Mutex<Vec<HarnessRuntimeConfigItem>>,
 }
 
 impl Default for ProbeHarnessPort {
@@ -67,9 +78,11 @@ impl Default for ProbeHarnessPort {
 impl ProbeHarnessPort {
     /// 构造默认探针驱动实例。
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             session_counter: AtomicU64::new(0),
+            env_revision: AtomicU64::new(1),
+            configs: Mutex::new(Self::build_runtime_configs()),
         }
     }
 
@@ -79,7 +92,37 @@ impl ProbeHarnessPort {
         if harness_id == PROBE_UNSUPPORTED_HARNESS_ID {
             return HarnessCapabilities::default();
         }
-        if harness_id == "pi" {
+        if harness_id == "codex" {
+            return HarnessCapabilities {
+                driver_track: DriverTrackWire::Native,
+                supports_effort: true,
+                supported_efforts: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+                supports_steer: true,
+                supports_fork: true,
+                supports_revert: true,
+                supports_review: true,
+                supports_structured_diff: true,
+                supports_usage_telemetry: true,
+                models: vec!["gpt-5.3-codex".to_owned(), "gpt-5.4-codex".to_owned()],
+                default_model: Some("gpt-5.3-codex".to_owned()),
+                permission_modes: vec![
+                    HarnessPermissionModeWire {
+                        id: "workspace-write".to_owned(),
+                        label: "workspace-write".to_owned(),
+                        description: Some("标准开发读写与命令审批".to_owned()),
+                        dangerous: false,
+                    },
+                    HarnessPermissionModeWire {
+                        id: "danger-full-access".to_owned(),
+                        label: "danger-full-access".to_owned(),
+                        description: Some("跳过破坏性操作拦截提示".to_owned()),
+                        dangerous: true,
+                    },
+                ],
+                default_permission_mode: Some("workspace-write".to_owned()),
+            };
+        }
+        if harness_id == "pi" || harness_id == "agy" {
             return HarnessCapabilities {
                 driver_track: DriverTrackWire::StandardAcp,
                 supports_effort: false,
@@ -90,39 +133,26 @@ impl ProbeHarnessPort {
                 supports_review: false,
                 supports_structured_diff: false,
                 supports_usage_telemetry: false,
-                models: vec!["pi-default".to_owned()],
-                default_model: Some("pi-default".to_owned()),
+                models: vec![format!("{harness_id}-default")],
+                default_model: Some(format!("{harness_id}-default")),
                 permission_modes: Vec::new(),
                 default_permission_mode: None,
             };
         }
         HarnessCapabilities {
-            driver_track: DriverTrackWire::Native,
-            supports_effort: true,
-            supported_efforts: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
-            supports_steer: true,
-            supports_fork: true,
-            supports_revert: true,
-            supports_review: true,
-            supports_structured_diff: true,
-            supports_usage_telemetry: true,
-            models: vec!["gpt-5.3-codex".to_owned(), "gpt-5.4-codex".to_owned()],
-            default_model: Some("gpt-5.3-codex".to_owned()),
-            permission_modes: vec![
-                HarnessPermissionModeWire {
-                    id: "workspace-write".to_owned(),
-                    label: "workspace-write".to_owned(),
-                    description: Some("标准开发读写与命令审批".to_owned()),
-                    dangerous: false,
-                },
-                HarnessPermissionModeWire {
-                    id: "danger-full-access".to_owned(),
-                    label: "danger-full-access".to_owned(),
-                    description: Some("跳过破坏性操作拦截提示".to_owned()),
-                    dangerous: true,
-                },
-            ],
-            default_permission_mode: Some("workspace-write".to_owned()),
+            driver_track: DriverTrackWire::StandardAcp,
+            supports_effort: false,
+            supported_efforts: Vec::new(),
+            supports_steer: false,
+            supports_fork: false,
+            supports_revert: false,
+            supports_review: false,
+            supports_structured_diff: false,
+            supports_usage_telemetry: false,
+            models: Vec::new(),
+            default_model: None,
+            permission_modes: Vec::new(),
+            default_permission_mode: None,
         }
     }
 
@@ -135,9 +165,9 @@ impl ProbeHarnessPort {
                 detected_program: Some("probe://deterministic-codex".to_owned()),
                 default_permission_mode: None,
                 capabilities: Self::probe_capabilities("codex"),
-                display_name: None,
+                display_name: Some("Codex".to_owned()),
                 custom_args: Vec::new(),
-                source: None,
+                source: Some(HarnessIntegrationSource::BuiltinPlugin),
                 removable: false,
             },
             HarnessRuntimeConfigItem {
@@ -147,10 +177,10 @@ impl ProbeHarnessPort {
                 detected_program: Some("probe://deterministic-pi".to_owned()),
                 default_permission_mode: None,
                 capabilities: Self::probe_capabilities("pi"),
-                display_name: None,
+                display_name: Some("Pi".to_owned()),
                 custom_args: Vec::new(),
-                source: None,
-                removable: false,
+                source: Some(HarnessIntegrationSource::DeclarativeAcp),
+                removable: true,
             },
         ]
     }
@@ -176,6 +206,15 @@ impl HarnessPort for ProbeHarnessPort {
         _connection_id: &str,
     ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
         Ok(HarnessConnectionHealth::Ready)
+    }
+
+    fn native_lifecycle(&self, harness_id: &str) -> BoxFuture<'_, HarnessNativeLifecycle> {
+        let lifecycle = if harness_id.trim() == "codex" {
+            HarnessNativeLifecycle::SharedServer
+        } else {
+            HarnessNativeLifecycle::SessionProcess
+        };
+        Box::pin(async move { lifecycle })
     }
 
     fn capabilities(&self, harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
@@ -238,6 +277,54 @@ impl HarnessPort for ProbeHarnessPort {
                 session_capabilities: Some(caps),
                 initial_model,
                 initial_permission_mode,
+            })
+        })
+    }
+
+    fn start_session_with_config(
+        &self,
+        spec: HarnessLaunchSpec,
+        initial_config: HarnessInitialSessionConfig,
+    ) -> BoxFuture<'_, Result<StartedHarnessSession, ContractErrorCategory>> {
+        if spec.harness_id == PROBE_UNSUPPORTED_HARNESS_ID {
+            return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+        }
+        let seq = self.session_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let caps = Self::probe_capabilities(&spec.harness_id);
+        let is_native = caps.driver_track == DriverTrackWire::Native;
+        Box::pin(async move {
+            let (tx, rx) = mpsc::channel(PROBE_EVENT_CHANNEL_CAPACITY);
+            let initial_model = if is_native {
+                initial_config.model.or_else(|| caps.default_model.clone())
+            } else {
+                caps.default_model.clone()
+            };
+            let initial_permission_mode = if is_native {
+                initial_config
+                    .permission_mode
+                    .or_else(|| caps.default_permission_mode.clone())
+            } else {
+                caps.default_permission_mode.clone()
+            };
+            let handle: Arc<dyn HarnessSessionHandle> = Arc::new(ProbeHarnessSession {
+                capabilities: caps.clone(),
+                model: Mutex::new(initial_model.clone()),
+                permission_mode: Mutex::new(initial_permission_mode.clone()),
+                turn_counter: AtomicU64::new(0),
+                active_turn: Mutex::new(None),
+                shutdown: Arc::new(AtomicBool::new(false)),
+                events_tx: tx,
+            });
+            Ok(StartedHarnessSession {
+                session: OpenedHarnessSession {
+                    native_session_id: Some(format!("probe-native-{seq}")),
+                    handle,
+                    events: rx,
+                    session_capabilities: Some(caps),
+                    initial_model,
+                    initial_permission_mode,
+                },
+                initial_config_applied: is_native,
             })
         })
     }
@@ -361,38 +448,221 @@ impl HarnessPort for ProbeHarnessPort {
     fn list_harness_configs(
         &self,
     ) -> BoxFuture<'_, Result<Vec<HarnessRuntimeConfigItem>, ContractErrorCategory>> {
-        let items = Self::build_runtime_configs();
+        let items = self
+            .configs
+            .lock()
+            .map_or_else(|_| Self::build_runtime_configs(), |guard| guard.clone());
         Box::pin(async move { Ok(items) })
+    }
+
+    fn list_harness_catalog(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<HarnessCatalogEntry>, ContractErrorCategory>> {
+        let integrated_ids: Vec<String> = self
+            .configs
+            .lock()
+            .map(|guard| guard.iter().map(|i| i.harness_id.clone()).collect())
+            .unwrap_or_default();
+        let catalog = vec![
+            HarnessCatalogEntry {
+                harness_id: "codex".to_owned(),
+                display_name: "Codex".to_owned(),
+                driver_track: DriverTrackWire::Native,
+                default_args: vec!["app-server".to_owned(), "--stdio".to_owned()],
+                detected_program: Some("probe://deterministic-codex".to_owned()),
+                installed: true,
+                integrated: integrated_ids.iter().any(|id| id == "codex"),
+            },
+            HarnessCatalogEntry {
+                harness_id: "pi".to_owned(),
+                display_name: "Pi".to_owned(),
+                driver_track: DriverTrackWire::StandardAcp,
+                default_args: Vec::new(),
+                detected_program: Some("probe://deterministic-pi".to_owned()),
+                installed: true,
+                integrated: integrated_ids.iter().any(|id| id == "pi"),
+            },
+            HarnessCatalogEntry {
+                harness_id: "agy".to_owned(),
+                display_name: "Antigravity".to_owned(),
+                driver_track: DriverTrackWire::StandardAcp,
+                default_args: vec!["acp".to_owned()],
+                detected_program: None,
+                installed: false,
+                integrated: integrated_ids.iter().any(|id| id == "agy"),
+            },
+        ];
+        Box::pin(async move { Ok(catalog) })
     }
 
     fn update_harness_config(
         &self,
         params: HarnessConfigUpdateParams,
     ) -> BoxFuture<'_, Result<HarnessRuntimeConfigItem, ContractErrorCategory>> {
-        if params.harness_id == PROBE_UNSUPPORTED_HARNESS_ID {
+        if params.harness_id.trim() == PROBE_UNSUPPORTED_HARNESS_ID {
             return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
         }
-        let items = Self::build_runtime_configs();
-        let Some(mut target) = items
-            .into_iter()
-            .find(|item| item.harness_id == params.harness_id)
-        else {
-            return Box::pin(async { Err(ContractErrorCategory::InvalidRequest) });
+        let hid = match validate_harness_id(&params.harness_id) {
+            Ok(id) => id,
+            Err(err) => return Box::pin(async move { Err(err) }),
         };
-        let normalized_perm = crate::harness_guardrails::normalize_default_permission_mode(
-            params.default_permission_mode.as_deref(),
-        );
-        if let Err(err) = crate::harness_guardrails::validate_default_permission_mode(
-            normalized_perm.as_deref(),
-            &target.capabilities,
-        ) {
+        if hid == "codex"
+            && matches!(
+                params.source,
+                Some(HarnessIntegrationSource::DeclarativeAcp)
+            )
+        {
+            return Box::pin(async { Err(ContractErrorCategory::InvalidRequest) });
+        }
+        let normalized_program = normalize_custom_program(params.custom_program.as_deref());
+        if let Some(ref prog) = normalized_program
+            && let Err(err) = validate_configured_program_path(prog)
+        {
             return Box::pin(async move { Err(err) });
         }
-        target.enabled = params.enabled;
-        target.custom_program =
-            crate::harness_guardrails::normalize_custom_program(params.custom_program.as_deref());
-        target.default_permission_mode = normalized_perm;
-        Box::pin(async move { Ok(target) })
+        let validated_args = match params.custom_args.as_deref() {
+            Some(args) => match validate_custom_args(args) {
+                Ok(v) => Some(v),
+                Err(err) => return Box::pin(async move { Err(err) }),
+            },
+            None => None,
+        };
+        let has_display_name = params.display_name.is_some();
+        let normalized_display_name = if has_display_name {
+            match normalize_display_name(params.display_name.as_deref()) {
+                Ok(v) => v,
+                Err(err) => return Box::pin(async move { Err(err) }),
+            }
+        } else {
+            None
+        };
+        if matches!(params.source, Some(HarnessIntegrationSource::Unknown)) {
+            return Box::pin(async { Err(ContractErrorCategory::InvalidRequest) });
+        }
+
+        let caps = Self::probe_capabilities(&hid);
+        let normalized_perm =
+            normalize_default_permission_mode(params.default_permission_mode.as_deref());
+        if let Err(err) = validate_default_permission_mode(normalized_perm.as_deref(), &caps) {
+            return Box::pin(async move { Err(err) });
+        }
+
+        let Ok(mut guard) = self.configs.lock() else {
+            return Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) });
+        };
+        if let Some(existing) = guard.iter_mut().find(|item| item.harness_id == hid) {
+            existing.enabled = params.enabled;
+            existing.custom_program = normalized_program;
+            existing.default_permission_mode = normalized_perm;
+            if has_display_name {
+                existing.display_name = normalized_display_name;
+            }
+            if let Some(args) = validated_args {
+                existing.custom_args = args;
+            }
+            if let Some(source) = params.source {
+                existing.source = Some(source);
+            }
+            let updated = existing.clone();
+            return Box::pin(async move { Ok(updated) });
+        }
+
+        let is_builtin_plugin = hid == "codex";
+        let item = HarnessRuntimeConfigItem {
+            harness_id: hid.clone(),
+            enabled: params.enabled,
+            custom_program: normalized_program,
+            detected_program: None,
+            default_permission_mode: normalized_perm,
+            capabilities: caps,
+            display_name: normalized_display_name.or(Some(hid)),
+            custom_args: validated_args.unwrap_or_default(),
+            source: params.source.or(Some(if is_builtin_plugin {
+                HarnessIntegrationSource::BuiltinPlugin
+            } else {
+                HarnessIntegrationSource::DeclarativeAcp
+            })),
+            removable: !is_builtin_plugin,
+        };
+        guard.push(item.clone());
+        Box::pin(async move { Ok(item) })
+    }
+
+    fn remove_harness_config(
+        &self,
+        params: HarnessConfigRemoveParams,
+    ) -> BoxFuture<'_, Result<HarnessConfigRemoveResult, ContractErrorCategory>> {
+        let hid = match validate_harness_id(&params.harness_id) {
+            Ok(id) => id,
+            Err(err) => return Box::pin(async move { Err(err) }),
+        };
+        let Ok(mut guard) = self.configs.lock() else {
+            return Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) });
+        };
+        let Some(pos) = guard.iter().position(|item| item.harness_id == hid) else {
+            return Box::pin(async move {
+                Ok(HarnessConfigRemoveResult {
+                    harness_id: hid,
+                    removed: false,
+                })
+            });
+        };
+        if !guard[pos].removable {
+            return Box::pin(async move {
+                Ok(HarnessConfigRemoveResult {
+                    harness_id: hid,
+                    removed: false,
+                })
+            });
+        }
+        guard.remove(pos);
+        Box::pin(async move {
+            Ok(HarnessConfigRemoveResult {
+                harness_id: hid,
+                removed: true,
+            })
+        })
+    }
+
+    fn reload_env(
+        &self,
+        params: HarnessReloadEnvParams,
+    ) -> BoxFuture<'_, Result<HarnessReloadEnvResult, ContractErrorCategory>> {
+        let target_id = match params.harness_id.as_deref() {
+            Some(raw) => match validate_harness_id(raw) {
+                Ok(id) => Some(id),
+                Err(err) => return Box::pin(async move { Err(err) }),
+            },
+            None => None,
+        };
+        let env_revision = self.env_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let reloaded_harness_ids = self
+            .configs
+            .lock()
+            .map(|guard| match target_id {
+                Some(ref target) => guard
+                    .iter()
+                    .filter(|item| item.harness_id == *target && item.enabled)
+                    .map(|item| item.harness_id.clone())
+                    .collect(),
+                None => guard
+                    .iter()
+                    .filter(|item| item.enabled)
+                    .map(|item| item.harness_id.clone())
+                    .collect(),
+            })
+            .unwrap_or_default();
+        let reloaded_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        Box::pin(async move {
+            Ok(HarnessReloadEnvResult {
+                env_revision,
+                path_entries_count: 1,
+                reloaded_harness_ids,
+                reloaded_at_ms,
+            })
+        })
     }
 }
 
@@ -1602,6 +1872,94 @@ mod tests {
         assert_eq!(
             finished_count, 1,
             "Elicitation 与 cancel() 并发竞态下严格只允许发射 1 次 TurnFinished"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_stubs_align_with_catalog_custom_args_remove_and_reload_env() {
+        let port = ProbeHarnessPort::new();
+        assert_eq!(
+            port.native_lifecycle("codex").await,
+            HarnessNativeLifecycle::SharedServer
+        );
+        assert_eq!(
+            port.native_lifecycle("pi").await,
+            HarnessNativeLifecycle::SessionProcess
+        );
+
+        let catalog = port.list_harness_catalog().await.expect("catalog");
+        assert!(
+            catalog
+                .iter()
+                .any(|e| e.harness_id == "codex" && e.integrated)
+        );
+        assert!(
+            catalog
+                .iter()
+                .any(|e| e.harness_id == "agy" && !e.integrated)
+        );
+
+        let added = port
+            .update_harness_config(HarnessConfigUpdateParams {
+                harness_id: "claude-acp".to_owned(),
+                enabled: true,
+                custom_program: Some("/opt/claude-acp".to_owned()),
+                default_permission_mode: None,
+                display_name: Some("Claude ACP".to_owned()),
+                custom_args: Some(vec!["--acp".to_owned()]),
+                source: Some(HarnessIntegrationSource::DeclarativeAcp),
+            })
+            .await
+            .expect("add declarative");
+        assert_eq!(added.custom_args, vec!["--acp"]);
+        assert_eq!(added.display_name.as_deref(), Some("Claude ACP"));
+        assert_eq!(added.source, Some(HarnessIntegrationSource::DeclarativeAcp));
+        assert!(added.removable);
+
+        let reload = port
+            .reload_env(HarnessReloadEnvParams { harness_id: None })
+            .await
+            .expect("reload_env");
+        assert_eq!(reload.env_revision, 2);
+        assert!(
+            reload
+                .reloaded_harness_ids
+                .contains(&"claude-acp".to_owned())
+        );
+
+        let removed = port
+            .remove_harness_config(HarnessConfigRemoveParams {
+                harness_id: "claude-acp".to_owned(),
+            })
+            .await
+            .expect("remove");
+        assert!(removed.removed);
+        let codex_remove = port
+            .remove_harness_config(HarnessConfigRemoveParams {
+                harness_id: "codex".to_owned(),
+            })
+            .await
+            .expect("codex remove");
+        assert!(!codex_remove.removed);
+
+        let started = port
+            .start_session_with_config(
+                HarnessLaunchSpec {
+                    harness_id: "codex".to_owned(),
+                    workspace_path: ".".to_owned(),
+                    root_session_id: None,
+                },
+                HarnessInitialSessionConfig {
+                    model: Some("gpt-5.4-codex".to_owned()),
+                    permission_mode: Some("danger-full-access".to_owned()),
+                },
+            )
+            .await
+            .expect("start_session_with_config");
+        assert!(started.initial_config_applied);
+        assert_eq!(
+            started.session.initial_model.as_deref(),
+            Some("gpt-5.4-codex")
         );
     }
 }

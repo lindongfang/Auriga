@@ -151,7 +151,7 @@ async fn acp_042_codex_native_plan_checklist_end_to_end_subagent_and_redaction()
     );
 
     let mut registry = HarnessRegistryConfig::new();
-    registry.register_native(
+    registry.register(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),
@@ -367,7 +367,7 @@ async fn acp_042_codex_unbound_turn_plan_updated_never_resets_watchdog() {
         "plan_checklist_unbound_watchdog".to_owned(),
     );
     let mut registry = HarnessRegistryConfig::new();
-    registry.register_native(
+    registry.register(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),

@@ -1,5 +1,6 @@
-//! L3 宿主多驱动静态选路、跨轨原生会话隔离与异步后端服务接口（SPI）。
+//! L3 宿主多驱动静态二分选路、跨轨原生会话隔离与逻辑插件注册 SPI。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +10,8 @@ use auriga_contract::{
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth,
-    HarnessElicitationDecision, HarnessLaunchSpec, OpenedHarnessSession,
+    HarnessElicitationDecision, HarnessInitialSessionConfig, HarnessLaunchSpec,
+    OpenedHarnessSession, StartedHarnessSession,
 };
 use auriga_harness_driver::{
     DriverElicitationAnswer, DriverElicitationDecision, DriverElicitationQuestion,
@@ -19,19 +21,17 @@ use auriga_platform::process::ManagedProcessRegistry;
 use tokio_util::sync::CancellationToken;
 
 use crate::harness_adapter::blob_bridge::{AttachmentAccessGuard, BlobPromptBudget};
-use crate::harness_adapter::descriptor::NativeLifecycle;
+use crate::harness_adapter::descriptor::{HarnessDescriptor, NativeLifecycle};
 use crate::harness_guardrails::HarnessRuntimeStore;
 use crate::login_env::LoginEnvProvider;
 
-/// 下行受管 Harness 运行轨道策略。
+/// 下行受管 Harness 静态协议轨道（物理清退 `Auto` 模糊轨道）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DriverTrack {
-    /// 打开或恢复会话时按注册后端静态定轨（绝不在运行期出错后静默切换轨道）。
+    /// 通用标准 ACP（v1/v2）默认引擎轨道。
     #[default]
-    Auto,
-    /// 标准 ACP（v1/v2）协议轨道。
     StandardAcp,
-    /// 厂商原生协议方言轨道（如 Codex `app-server` / Pi `rpc`）。
+    /// 通过 [`DriverPluginRegistry`] 注册的厂商原生协议方言插件轨道。
     Native,
 }
 
@@ -73,7 +73,6 @@ pub fn validate_native_session_track_isolation(
                 return Err(ContractErrorCategory::CapabilityUnsupported);
             }
         }
-        DriverTrack::Auto => {}
     }
     Ok(())
 }
@@ -188,6 +187,24 @@ pub trait HarnessDriverBackend: Send + Sync {
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>>;
 
+    /// 拉起并新建下行会话，并在建连阶段按需一次性消费显式初始配置（D2）。
+    ///
+    /// 默认退回 `start_session` 并返回 `initial_config_applied: false`，供原生插件按需覆写。
+    fn start_session_with_config(
+        &self,
+        spec: HarnessLaunchSpec,
+        _initial_config: HarnessInitialSessionConfig,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<StartedHarnessSession, ContractErrorCategory>> {
+        Box::pin(async move {
+            let session = self.start_session(spec, runtime).await?;
+            Ok(StartedHarnessSession {
+                session,
+                initial_config_applied: false,
+            })
+        })
+    }
+
     /// 拉起并恢复既有原生下行会话。
     fn resume_session(
         &self,
@@ -244,6 +261,132 @@ pub trait HarnessDriverBackend: Send + Sync {
     /// 停机阶段异步排空该后端持有的连接池与后台资源（默认空操作）。
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
+    }
+}
+
+/// 逻辑驱动插件抽象：将原生驱动的标识、声明式描述符与后端实例打包挂载至 [`DriverPluginRegistry`]。
+pub trait HarnessDriverPlugin: Send + Sync {
+    /// 目标插件稳定的小写标识（如 `"codex"`）。
+    fn harness_id(&self) -> &str;
+
+    /// 面向界面展示的简明名称。
+    fn display_name(&self) -> &str {
+        self.descriptor().display_name()
+    }
+
+    /// 返回该插件声明的 [`HarnessDescriptor`]。
+    fn descriptor(&self) -> &dyn HarnessDescriptor;
+
+    /// 返回该插件承载的异步后端实例。
+    fn backend(&self) -> Arc<dyn HarnessDriverBackend>;
+}
+
+/// 面向静态描述符与任意后端实例的通用逻辑插件封装（便于扩展与测试注册）。
+pub struct StaticDriverPlugin {
+    descriptor: Arc<dyn HarnessDescriptor>,
+    backend: Arc<dyn HarnessDriverBackend>,
+}
+
+impl StaticDriverPlugin {
+    /// 使用描述符与后端实例构造逻辑插件。
+    #[must_use]
+    pub fn new(
+        descriptor: Arc<dyn HarnessDescriptor>,
+        backend: Arc<dyn HarnessDriverBackend>,
+    ) -> Self {
+        Self {
+            descriptor,
+            backend,
+        }
+    }
+}
+
+impl HarnessDriverPlugin for StaticDriverPlugin {
+    fn harness_id(&self) -> &str {
+        self.descriptor.harness_id()
+    }
+
+    fn descriptor(&self) -> &dyn HarnessDescriptor {
+        self.descriptor.as_ref()
+    }
+
+    fn backend(&self) -> Arc<dyn HarnessDriverBackend> {
+        Arc::clone(&self.backend)
+    }
+}
+
+/// 宿主逻辑驱动插件注册中心（取代历史硬编码与双轨路由表，路线 1）。
+#[derive(Default)]
+pub struct DriverPluginRegistry {
+    plugins: BTreeMap<String, Arc<dyn HarnessDriverPlugin>>,
+}
+
+impl DriverPluginRegistry {
+    /// 创建空的逻辑插件注册中心。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 注册或覆盖指定 `harness_id` 对应的逻辑驱动插件。
+    pub fn register(&mut self, plugin: Arc<dyn HarnessDriverPlugin>) {
+        let id = plugin.harness_id().trim().to_owned();
+        if !id.is_empty() {
+            self.plugins.insert(id, plugin);
+        }
+    }
+
+    /// 使用指定 `harness_id`（可用于测试多别名共享同一后端实例）注册逻辑插件。
+    pub fn register_for_id(
+        &mut self,
+        harness_id: impl Into<String>,
+        plugin: Arc<dyn HarnessDriverPlugin>,
+    ) {
+        let id = harness_id.into();
+        let trimmed = id.trim();
+        if !trimmed.is_empty() {
+            self.plugins.insert(trimmed.to_owned(), plugin);
+        }
+    }
+
+    /// 判断目标 `harness_id` 是否已作为内置/注册插件挂载。
+    #[must_use]
+    pub fn contains(&self, harness_id: &str) -> bool {
+        self.plugins.contains_key(harness_id.trim())
+    }
+
+    /// 按 `harness_id` 检索已注册插件。
+    #[must_use]
+    pub fn get(&self, harness_id: &str) -> Option<&Arc<dyn HarnessDriverPlugin>> {
+        self.plugins.get(harness_id.trim())
+    }
+
+    /// 按 `harness_id` 同步查表获取对应异步后端实例。
+    #[must_use]
+    pub fn backend_for(&self, harness_id: &str) -> Option<Arc<dyn HarnessDriverBackend>> {
+        self.get(harness_id).map(|plugin| plugin.backend())
+    }
+
+    /// 按稳定字典序返回全部已注册插件标识。
+    #[must_use]
+    pub fn plugin_ids(&self) -> Vec<String> {
+        self.plugins.keys().cloned().collect()
+    }
+
+    /// 按指针去重返回当前注册的独立后端实例列表（用于停机排空与同步取消）。
+    #[must_use]
+    pub fn unique_backends(&self) -> Vec<Arc<dyn HarnessDriverBackend>> {
+        let mut unique: Vec<Arc<dyn HarnessDriverBackend>> = Vec::with_capacity(self.plugins.len());
+        for plugin in self.plugins.values() {
+            let backend = plugin.backend();
+            if !unique
+                .iter()
+                .any(|existing| Arc::ptr_eq(existing, &backend))
+            {
+                unique.push(backend);
+            }
+        }
+        unique
     }
 }
 

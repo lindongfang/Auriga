@@ -1673,7 +1673,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
         "AURIGA_MOCK_PID_LOG".to_owned(),
         acp_pid_log.display().to_string(),
     )]));
-    reg.register_native(
+    reg.register(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),

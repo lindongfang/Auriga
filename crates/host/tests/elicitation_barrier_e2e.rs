@@ -81,7 +81,7 @@ fn mock_codex_registry(env_overrides: BTreeMap<String, String>) -> HarnessRegist
     let mut full_env = env_overrides;
     full_env.insert("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned());
     let mut cfg = HarnessRegistryConfig::new();
-    cfg.register_native(
+    cfg.register(
         "codex",
         HarnessCommandSpec {
             program: find_mock_codex_exe(),
