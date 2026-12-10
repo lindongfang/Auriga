@@ -69,7 +69,7 @@ cargo run -p auriga-host --bin auri -- stop --data-dir ./tmp-auri/data
 | [Cargo.toml](Cargo.toml) / `crates/` | 7-Crate Rust 后端工作区（契约、三平台原语、ACP 驱动、展示快照、控制面、远程网关与 `auriga-host` / `auri`） |
 | [clients/](clients/package.json) | 2-Package 桌面前端工作区（`@auriga/contract-client` 协议客户端内核与 `@auriga/desktop-workbench` SolidJS 工作台） |
 | `assets/brand/` | 品牌矢量标志与桌面图标矢量源文件 |
-| `docs/architecture/` | 架构权威文档：[总体架构](docs/architecture/overview.md)、[后端模块](docs/architecture/modules.md)、[前端架构](docs/architecture/frontend.md)、[平台与生命周期](docs/architecture/platform.md)、[客户端协议](docs/architecture/protocol.md)、[安全模型](docs/architecture/security.md)、[运行基线](docs/architecture/operations.md) 与 [ADR 决策](docs/architecture/decisions.md) |
+| `docs/architecture/` | 架构权威文档：[总体架构](docs/architecture/overview.md)、[后端模块](docs/architecture/modules.md)、[Harness 管控](docs/architecture/harness.md)、[前端架构](docs/architecture/frontend.md)、[平台与生命周期](docs/architecture/platform.md)、[客户端协议](docs/architecture/protocol.md)、[安全模型](docs/architecture/security.md)、[运行基线](docs/architecture/operations.md) 与 [ADR 决策](docs/architecture/decisions.md) |
 | `docs/test/` | 专项验收手册（真实 Codex 双轨实机验收、桌面工作台 AI 探索与视觉验收） |
 | `docs/governance/` | 研发复盘与审查治理（[强制硬规则](docs/governance/hard-rules.md)、[踩坑观察池](docs/governance/pitfalls.md)） |
 | [docs/roadmap.md](docs/roadmap.md) | 演进路线图、当前工程基线与性能实测汇总 |

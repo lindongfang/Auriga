@@ -124,15 +124,14 @@ textarea:focus-visible,
 }
 
 .aw-brand-badge {
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
+  width: 26px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
-  color: var(--accent);
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
   flex-shrink: 0;
 }
 

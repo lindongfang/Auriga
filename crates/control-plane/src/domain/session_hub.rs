@@ -17,7 +17,7 @@ use auriga_contract::{
     SessionPromptAcceptedResult, SessionRevertedResult, SessionReviewStartedResult,
     SessionSteeredResult, StreamLaggedNotice, StreamResumeCursor, SubagentDelegationPayload,
     SubagentStatus, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
-    UserPromptStatus,
+    TurnIdleWarningPayload, UserPromptStatus,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -40,8 +40,9 @@ use crate::ports::control_store::{
 };
 use crate::ports::harness::{
     HarnessAvailabilityError, HarnessElicitationDecision, HarnessElicitationRequest,
-    HarnessFileDiffItem, HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
-    HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+    HarnessFileDiffItem, HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessNativeLifecycle,
+    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest, HarnessPort,
+    HarnessSessionHandle, HarnessStreamEvent, StartedHarnessSession,
 };
 use crate::ports::snapshot::{
     NoopSnapshotReadSource, SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource,
@@ -72,8 +73,14 @@ pub const MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES: usize = 512;
 /// 单个 `PlanChecklistPayload` JSON 序列化最大字节上限（`16 KiB`），防击穿控制帧预算。
 pub const MAX_PLAN_CHECKLIST_PAYLOAD_BYTES: usize = 16 * 1024;
 
-/// 人工交互主会话连续无活动自动卸载底层进程的默认阈值（10 分钟，`0` 表示关闭自动空闲卸载）。
-pub const DEFAULT_IDLE_RECLAIM_SECONDS: u64 = 10 * 60;
+/// 人工交互主会话（`SessionProcess` 形态）连续无活动自动卸载底层进程的默认阈值（30 分钟，`0` 表示关闭自动空闲卸载）。
+pub const DEFAULT_IDLE_RECLAIM_SECONDS: u64 = 30 * 60;
+
+/// 节点级长驻共享服务形态（`SharedServer`）单会话彻底静默后温和退订卸载的默认阈值（2 小时）。
+pub const DEFAULT_SHARED_SERVER_IDLE_RECLAIM_SECONDS: u64 = 2 * 60 * 60;
+
+/// 节点级长驻共享服务形态（`SharedServer`）默认维持常驻保热的最近活跃会话 LRU 容量上限。
+pub const DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY: usize = 8;
 
 /// 单个主会话共享输入队列的默认最大等待槽位数。
 pub const MAX_QUEUED_INPUTS_PER_SESSION: usize = 3;
@@ -531,19 +538,37 @@ pub struct CursorSubscription {
     pub events: mpsc::Receiver<SessionStreamEvent>,
 }
 
-/// 会话跨空闲卸载内存配置快照（区分展示用生效值与用户显式配置覆盖值）。
+/// 会话跨空闲卸载内存配置快照（严格隔离“仅用于展示的底层观测态”与“用户尚未落定的显式覆写态”，D2）。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionConfigSnapshot {
-    /// 当前用于展示的模型标识（含 `opened.initial_model` 回填，绝不用于自动下发 `set_session_config`）。
-    pub display_model: Option<String>,
-    /// 当前用于展示的权限模式标识（含 `opened.initial_permission_mode` 回填）。
-    pub display_permission_mode: Option<String>,
-    /// 用户经 `session_config_update` 显式配置过的模型覆盖值（仅此值在重连/唤醒时自动下发）。
-    pub configured_model: Option<String>,
-    /// 用户经 `session_config_update` 显式配置过的权限模式覆盖值（仅此值在重连/唤醒时自动下发）。
-    pub configured_permission_mode: Option<String>,
+    /// 底层观测或已生效落定的模型标识（仅用于界面展示，绝不在 `resume` 时作为显式覆写回传）。
+    pub observed_model: Option<String>,
+    /// 底层观测或已生效落定的权限模式标识（仅用于界面展示，绝不在 `resume` 时作为显式覆写回传）。
+    pub observed_permission_mode: Option<String>,
+    /// 仅由用户在建态非默认项或冷态 `session_config_update` 提交、尚未落定到底层的显式模型覆写。
+    pub pending_override_model: Option<String>,
+    /// 仅由用户在建态非默认项或冷态 `session_config_update` 提交、尚未落定到底层的显式权限模式覆写。
+    pub pending_override_permission_mode: Option<String>,
     /// 最近一次发现或同步的会话级驱动能力。
     pub capabilities: Option<HarnessCapabilities>,
+}
+
+impl SessionConfigSnapshot {
+    /// 返回当前面向界面展示的模型标识（优先待下发显式覆写，否则取底层观测态）。
+    #[must_use]
+    pub fn display_model(&self) -> Option<&str> {
+        self.pending_override_model
+            .as_deref()
+            .or(self.observed_model.as_deref())
+    }
+
+    /// 返回当前面向界面展示的权限模式标识（优先待下发显式覆写，否则取底层观测态）。
+    #[must_use]
+    pub fn display_permission_mode(&self) -> Option<&str> {
+        self.pending_override_permission_mode
+            .as_deref()
+            .or(self.observed_permission_mode.as_deref())
+    }
 }
 
 /// 单个活跃会话在控制面内存中的实时运行摘要快照。
@@ -563,6 +588,8 @@ pub struct SessionLiveSummary {
     pub permission_mode: Option<String>,
     /// 当前会话最新能力清单。
     pub capabilities: Option<HarnessCapabilities>,
+    /// 活跃回合长时间静默无新输出时的内存态软提示（不落 `transcript.db`）。
+    pub idle_warning: Option<TurnIdleWarningPayload>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -633,6 +660,9 @@ enum ActorCommand {
     TryIdleShutdown {
         reply: oneshot::Sender<bool>,
     },
+    TryLruEvict {
+        reply: oneshot::Sender<bool>,
+    },
     DeleteShutdown {
         reply: oneshot::Sender<()>,
     },
@@ -644,6 +674,8 @@ enum ActorCommand {
 #[derive(Clone)]
 struct SessionActorHandle {
     actor_instance_id: u64,
+    harness_id: String,
+    native_lifecycle: HarnessNativeLifecycle,
     canonical_workspace_path: String,
     tx: mpsc::Sender<ActorCommand>,
     exit_done: watch::Receiver<bool>,
@@ -868,6 +900,19 @@ impl SessionActorHandle {
         reply_rx.await.ok()
     }
 
+    async fn try_lru_evict(&self) -> Option<bool> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .tx
+            .send(ActorCommand::TryLruEvict { reply: reply_tx })
+            .await
+            .is_err()
+        {
+            return None;
+        }
+        reply_rx.await.ok()
+    }
+
     async fn delete_shutdown(&self) {
         let (reply_tx, reply_rx) = oneshot::channel();
         if self
@@ -1029,17 +1074,78 @@ impl DispatchPromptError {
     }
 }
 
+#[derive(Default)]
+struct SharedServerLruTracker {
+    by_harness: HashMap<String, VecDeque<String>>,
+}
+
+impl SharedServerLruTracker {
+    fn touch(&mut self, harness_id: &str, session_id: &str) {
+        let queue = self.by_harness.entry(harness_id.to_owned()).or_default();
+        if let Some(pos) = queue.iter().position(|id| id == session_id) {
+            queue.remove(pos);
+        }
+        queue.push_back(session_id.to_owned());
+    }
+
+    fn remove(&mut self, harness_id: &str, session_id: &str) {
+        if let Some(queue) = self.by_harness.get_mut(harness_id) {
+            if let Some(pos) = queue.iter().position(|id| id == session_id) {
+                queue.remove(pos);
+            }
+            if queue.is_empty() {
+                self.by_harness.remove(harness_id);
+            }
+        }
+    }
+
+    fn remove_session_anywhere(&mut self, session_id: &str) {
+        let empty_harnesses: Vec<String> = self
+            .by_harness
+            .iter_mut()
+            .filter_map(|(hid, queue)| {
+                if let Some(pos) = queue.iter().position(|id| id == session_id) {
+                    queue.remove(pos);
+                }
+                queue.is_empty().then(|| hid.clone())
+            })
+            .collect();
+        for hid in empty_harnesses {
+            self.by_harness.remove(&hid);
+        }
+    }
+
+    fn len_for(&self, harness_id: &str) -> usize {
+        self.by_harness.get(harness_id).map_or(0, VecDeque::len)
+    }
+
+    fn candidates_oldest_first(&self, harness_id: &str, keep_session_id: &str) -> Vec<String> {
+        self.by_harness.get(harness_id).map_or_else(Vec::new, |q| {
+            q.iter()
+                .filter(|id| id.as_str() != keep_session_id)
+                .cloned()
+                .collect()
+        })
+    }
+
+    fn clear(&mut self) {
+        self.by_harness.clear();
+    }
+}
+
 struct ActorContext {
     actor_instance_id: u64,
     session_id: String,
     workspace_path: String,
     harness_id: String,
+    native_lifecycle: HarnessNativeLifecycle,
     native_session_id: Option<String>,
     capabilities: HarnessCapabilities,
-    display_model: Option<String>,
-    display_permission_mode: Option<String>,
-    configured_model: Option<String>,
-    configured_permission_mode: Option<String>,
+    observed_model: Option<String>,
+    observed_permission_mode: Option<String>,
+    pending_override_model: Option<String>,
+    pending_override_permission_mode: Option<String>,
+    idle_warning: Option<TurnIdleWarningPayload>,
     sequencer: SessionEventSequencer,
     anchor_created_at_ms: HashMap<u64, i64>,
     allocator: Arc<TimelineGenerationAllocator>,
@@ -1074,6 +1180,7 @@ struct ActorContext {
     harness_port: Arc<dyn HarnessPort>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
+    shared_server_lru: Arc<Mutex<SharedServerLruTracker>>,
     watch_tx: Arc<watch::Sender<u64>>,
     attention: Arc<AttentionTracker>,
 }
@@ -1083,6 +1190,27 @@ impl ActorContext {
         self.last_activity = tokio::time::Instant::now();
         self.idle_notice_pending = false;
         self.idle_backoff_until = None;
+        if self.native_lifecycle == HarnessNativeLifecycle::SharedServer
+            && let Ok(mut guard) = self.shared_server_lru.lock()
+        {
+            guard.touch(&self.harness_id, &self.session_id);
+        }
+    }
+
+    fn effective_display_model(&self) -> Option<&str> {
+        self.pending_override_model
+            .as_deref()
+            .or(self.observed_model.as_deref())
+    }
+
+    fn effective_display_permission_mode(&self) -> Option<&str> {
+        self.pending_override_permission_mode
+            .as_deref()
+            .or(self.observed_permission_mode.as_deref())
+    }
+
+    fn clear_idle_warning(&mut self) -> bool {
+        self.idle_warning.take().is_some()
     }
 
     const fn active_idle_timeout(&self) -> Option<Duration> {
@@ -1265,8 +1393,8 @@ impl ActorContext {
     async fn ensure_harness_ready(
         &mut self,
     ) -> Result<Arc<dyn HarnessSessionHandle>, ContractErrorCategory> {
-        let target_model = self.configured_model.clone();
-        let target_permission_mode = self.configured_permission_mode.clone();
+        let target_model = self.pending_override_model.clone();
+        let target_permission_mode = self.pending_override_permission_mode.clone();
         let (handle, _) = self
             .ensure_harness_ready_with_target_config(
                 target_model.as_deref(),
@@ -1277,6 +1405,7 @@ impl ActorContext {
         Ok(handle)
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn ensure_harness_ready_with_target_config(
         &mut self,
         target_model: Option<&str>,
@@ -1292,12 +1421,34 @@ impl ActorContext {
             workspace_path: self.workspace_path.clone(),
             root_session_id: Some(self.session_id.clone()),
         };
-        let opened = if let Some(native_id) = &self.native_session_id {
-            self.harness_port
+        let is_resume = self.native_session_id.is_some();
+        let eff_model: Option<String> = target_model
+            .map(str::to_owned)
+            .or_else(|| self.pending_override_model.clone());
+        let eff_mode: Option<String> = target_permission_mode
+            .map(str::to_owned)
+            .or_else(|| self.pending_override_permission_mode.clone());
+        let has_target_config = eff_model.is_some() || eff_mode.is_some();
+
+        let (opened, initial_config_applied) = if let Some(native_id) = &self.native_session_id {
+            let opened = self
+                .harness_port
                 .resume_session(spec, native_id.clone())
-                .await?
+                .await?;
+            (opened, false)
         } else {
-            self.harness_port.start_session(spec).await?
+            let initial_cfg = HarnessInitialSessionConfig {
+                model: eff_model.clone(),
+                permission_mode: eff_mode.clone(),
+            };
+            let StartedHarnessSession {
+                session,
+                initial_config_applied,
+            } = self
+                .harness_port
+                .start_session_with_config(spec, initial_cfg)
+                .await?;
+            (session, initial_config_applied)
         };
 
         let effective_caps = if let Some(caps) = opened.session_capabilities.clone() {
@@ -1308,14 +1459,14 @@ impl ActorContext {
             self.capabilities.clone()
         };
 
-        let has_target_config = target_model.is_some() || target_permission_mode.is_some();
-        if has_target_config {
-            // 创建期未探测能力的 StandardAcp 会话，必须在绑定 native_session_id 前完成握手能力复核。
+        let mut applied_via_set_config = false;
+        if has_target_config && !initial_config_applied {
+            // 创建期未探测能力的 StandardAcp 会话，必须在绑定 native_session_id 前完成权限模式复核。
             if (is_unprobed_standard_acp(&self.capabilities)
                 || opened.session_capabilities.is_some())
                 && let Err(err) = validate_configured_against_capabilities(
-                    target_model,
-                    target_permission_mode,
+                    eff_model.as_deref(),
+                    eff_mode.as_deref(),
                     &effective_caps,
                 )
             {
@@ -1325,12 +1476,24 @@ impl ActorContext {
             // 先于持久绑定 native_session_id 下发显式配置，失败立即原子回收受管进程句柄。
             if let Err(err) = opened
                 .handle
-                .set_session_config(target_model, target_permission_mode)
+                .set_session_config(eff_model.as_deref(), eff_mode.as_deref())
                 .await
             {
                 let _ = opened.handle.shutdown().await;
                 return Err(err);
             }
+            applied_via_set_config = true;
+        } else if has_target_config
+            && (is_unprobed_standard_acp(&self.capabilities)
+                || opened.session_capabilities.is_some())
+            && let Err(err) = validate_configured_against_capabilities(
+                eff_model.as_deref(),
+                eff_mode.as_deref(),
+                &effective_caps,
+            )
+        {
+            let _ = opened.handle.shutdown().await;
+            return Err(err);
         }
 
         let mut bound_native_id: Option<String> = None;
@@ -1357,13 +1520,36 @@ impl ActorContext {
             self.native_session_id = Some(new_native_id);
         }
         self.capabilities = effective_caps;
-        if self.display_model.is_none() && target_model.is_none() {
-            self.display_model = opened
+        // 显式待下发配置已在本次建连/恢复落定，立即清零以防止后续 resume 二次覆写回环（D2）。
+        self.pending_override_model = None;
+        self.pending_override_permission_mode = None;
+
+        if let Some(explicit_model) = eff_model {
+            self.observed_model = Some(explicit_model);
+        } else if is_resume {
+            if let Some(native_model) = opened.initial_model {
+                self.observed_model = Some(native_model);
+            } else if self.observed_model.is_none() {
+                self.observed_model
+                    .clone_from(&self.capabilities.default_model);
+            }
+        } else if self.observed_model.is_none() {
+            self.observed_model = opened
                 .initial_model
                 .or_else(|| self.capabilities.default_model.clone());
         }
-        if self.display_permission_mode.is_none() && target_permission_mode.is_none() {
-            self.display_permission_mode = opened
+
+        if let Some(explicit_mode) = eff_mode {
+            self.observed_permission_mode = Some(explicit_mode);
+        } else if is_resume {
+            if let Some(native_mode) = opened.initial_permission_mode {
+                self.observed_permission_mode = Some(native_mode);
+            } else if self.observed_permission_mode.is_none() {
+                self.observed_permission_mode
+                    .clone_from(&self.capabilities.default_permission_mode);
+            }
+        } else if self.observed_permission_mode.is_none() {
+            self.observed_permission_mode = opened
                 .initial_permission_mode
                 .or_else(|| self.capabilities.default_permission_mode.clone());
         }
@@ -1375,15 +1561,15 @@ impl ActorContext {
             self.persist_session_config_snapshot();
             self.sync_live_state_and_bump_watch();
         }
-        Ok((handle, has_target_config))
+        Ok((handle, applied_via_set_config || initial_config_applied))
     }
 
     fn persist_session_config_snapshot(&self) {
         let snap = SessionConfigSnapshot {
-            display_model: self.display_model.clone(),
-            display_permission_mode: self.display_permission_mode.clone(),
-            configured_model: self.configured_model.clone(),
-            configured_permission_mode: self.configured_permission_mode.clone(),
+            observed_model: self.observed_model.clone(),
+            observed_permission_mode: self.observed_permission_mode.clone(),
+            pending_override_model: self.pending_override_model.clone(),
+            pending_override_permission_mode: self.pending_override_permission_mode.clone(),
             capabilities: Some(self.capabilities.clone()),
         };
         if let Ok(mut guard) = self.session_configs.lock() {
@@ -1397,9 +1583,10 @@ impl ActorContext {
             is_running: self.active_run_id.is_some(),
             pending_approvals: u32::try_from(self.pending_approvals.len()).unwrap_or(u32::MAX),
             queued_inputs: u32::try_from(self.queued_prompts.len()).unwrap_or(u32::MAX),
-            model: self.display_model.clone(),
-            permission_mode: self.display_permission_mode.clone(),
+            model: self.effective_display_model().map(str::to_owned),
+            permission_mode: self.effective_display_permission_mode().map(str::to_owned),
             capabilities: Some(self.capabilities.clone()),
+            idle_warning: self.idle_warning,
         };
         if let Ok(mut guard) = self.live_summaries.lock() {
             let can_write = match guard.get(&self.session_id) {
@@ -1491,6 +1678,24 @@ impl ActorContext {
         }
     }
 
+    async fn refresh_cold_capabilities_if_needed<F>(
+        &mut self,
+        has_capability: F,
+    ) -> Result<(), ContractErrorCategory>
+    where
+        F: Fn(&HarnessCapabilities) -> bool,
+    {
+        if has_capability(&self.capabilities) || self.harness.is_some() {
+            return Ok(());
+        }
+        let refreshed = self.harness_port.capabilities(&self.harness_id).await;
+        self.capabilities = refreshed;
+        if !has_capability(&self.capabilities) {
+            let _ = self.ensure_harness_ready().await?;
+        }
+        Ok(())
+    }
+
     async fn handle_prompt(
         &mut self,
         text: String,
@@ -1502,25 +1707,30 @@ impl ActorContext {
         if text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
-        if let Some(ref raw_effort) = effort {
-            let trimmed = raw_effort.trim();
-            if trimmed.is_empty() {
-                return Err(ContractErrorCategory::InvalidRequest);
+        let norm_effort = match effort {
+            Some(raw_effort) => {
+                let trimmed = raw_effort.trim();
+                if trimmed.is_empty() {
+                    return Err(ContractErrorCategory::InvalidRequest);
+                }
+                self.refresh_cold_capabilities_if_needed(|c| c.supports_effort)
+                    .await?;
+                if !self.capabilities.supports_effort {
+                    return Err(ContractErrorCategory::CapabilityUnsupported);
+                }
+                if !self.capabilities.supported_efforts.is_empty()
+                    && !self
+                        .capabilities
+                        .supported_efforts
+                        .iter()
+                        .any(|allowed| allowed == trimmed)
+                {
+                    return Err(ContractErrorCategory::InvalidRequest);
+                }
+                Some(trimmed.to_owned())
             }
-            if !self.capabilities.supports_effort {
-                return Err(ContractErrorCategory::CapabilityUnsupported);
-            }
-            if !self.capabilities.supported_efforts.is_empty()
-                && !self
-                    .capabilities
-                    .supported_efforts
-                    .iter()
-                    .any(|allowed| allowed == trimmed)
-            {
-                return Err(ContractErrorCategory::InvalidRequest);
-            }
-        }
-        let norm_effort = effort.map(|s| s.trim().to_owned());
+            None => None,
+        };
         if self.active_run_id.is_some() {
             if self.queued_prompts.len() >= self.max_queued_inputs {
                 return Err(ContractErrorCategory::InvalidRequest);
@@ -1613,6 +1823,7 @@ impl ActorContext {
         );
 
         self.active_run_id = Some(run_id.to_owned());
+        self.clear_idle_warning();
         self.sync_live_state_and_bump_watch();
         if let Err(err) = handle
             .prompt_with_effort(&text, &attachment_blob_ids, effort.as_deref())
@@ -1676,6 +1887,7 @@ impl ActorContext {
             },
             DeltaMergeMode::Replace,
         );
+        self.clear_idle_warning();
         self.sync_live_state_and_bump_watch();
         Ok(SessionSteeredResult {
             session_id: self.session_id.clone(),
@@ -1775,9 +1987,6 @@ impl ActorContext {
         target: ReviewTargetWire,
     ) -> Result<SessionReviewStartedResult, ContractErrorCategory> {
         self.touch_activity();
-        if !self.capabilities.supports_review {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
         if self.active_run_id.is_some()
             || !self.queued_prompts.is_empty()
             || !self.pending_approvals.is_empty()
@@ -1796,6 +2005,11 @@ impl ActorContext {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
             _ => {}
+        }
+        self.refresh_cold_capabilities_if_needed(|c| c.supports_review)
+            .await?;
+        if !self.capabilities.supports_review {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
         }
         let handle = self.ensure_harness_ready().await?;
         if !self.is_dirty {
@@ -2199,6 +2413,7 @@ impl ActorContext {
 
     async fn handle_cancel(&mut self) -> Result<(), ContractErrorCategory> {
         self.touch_activity();
+        self.clear_idle_warning();
         self.fail_close_pending_approvals();
         self.fail_close_pending_elicitations();
         self.drain_queued_prompts_as_cancelled();
@@ -2224,6 +2439,9 @@ impl ActorContext {
                         &native_turn_id,
                     );
                 }
+                if self.clear_idle_warning() {
+                    self.sync_live_state_and_bump_watch();
+                }
             }
             HarnessStreamEvent::Delta {
                 item_key,
@@ -2241,6 +2459,9 @@ impl ActorContext {
                     merge_mode,
                     text_delta,
                 );
+                if self.clear_idle_warning() {
+                    self.sync_live_state_and_bump_watch();
+                }
             }
             HarnessStreamEvent::FileDiff {
                 item_key,
@@ -2250,6 +2471,9 @@ impl ActorContext {
             } => {
                 self.handle_harness_file_diff(item_key, item_id, files, is_complete)
                     .await;
+                if self.clear_idle_warning() {
+                    self.sync_live_state_and_bump_watch();
+                }
             }
             HarnessStreamEvent::TurnUsage { usage } => {
                 let turn_index = self.turn_index;
@@ -2274,6 +2498,9 @@ impl ActorContext {
                     },
                     DeltaMergeMode::Replace,
                 );
+                if self.clear_idle_warning() {
+                    self.sync_live_state_and_bump_watch();
+                }
             }
             HarnessStreamEvent::PlanChecklist {
                 subagent_session_id,
@@ -2313,6 +2540,9 @@ impl ActorContext {
                     },
                     DeltaMergeMode::Replace,
                 );
+                if self.clear_idle_warning() {
+                    self.sync_live_state_and_bump_watch();
+                }
             }
             HarnessStreamEvent::SubagentDelegated {
                 delegation_id,
@@ -2330,14 +2560,21 @@ impl ActorContext {
                     title,
                     status,
                 );
+                if self.clear_idle_warning() {
+                    self.sync_live_state_and_bump_watch();
+                }
             }
             HarnessStreamEvent::SubagentTurnFinished {
                 subagent_session_id,
                 stop_reason,
             } => {
+                if self.clear_idle_warning() {
+                    self.sync_live_state_and_bump_watch();
+                }
                 self.handle_subagent_turn_finished(&subagent_session_id, &stop_reason);
             }
             HarnessStreamEvent::PermissionRequested(req) => {
+                self.clear_idle_warning();
                 self.handle_permission_requested(req);
             }
             HarnessStreamEvent::PermissionCancelled { approval_id } => {
@@ -2349,6 +2586,7 @@ impl ActorContext {
                 }
             }
             HarnessStreamEvent::ElicitationRequested(req) => {
+                self.clear_idle_warning();
                 self.handle_elicitation_requested(req);
             }
             HarnessStreamEvent::ElicitationCancelled { elicitation_id } => {
@@ -2359,10 +2597,27 @@ impl ActorContext {
                     self.sync_live_state_and_bump_watch();
                 }
             }
+            HarnessStreamEvent::TurnIdleWarning { warning } => {
+                if self.active_run_id.is_some()
+                    && self.pending_approvals.is_empty()
+                    && self.elicitations.is_empty()
+                    && self.idle_warning != Some(warning)
+                {
+                    self.idle_warning = Some(warning);
+                    self.sync_live_state_and_bump_watch();
+                }
+            }
+            HarnessStreamEvent::TurnIdleWarningCleared => {
+                if self.clear_idle_warning() {
+                    self.sync_live_state_and_bump_watch();
+                }
+            }
             HarnessStreamEvent::TurnFinished { stop_reason } => {
+                self.clear_idle_warning();
                 self.handle_harness_turn_finished(&stop_reason).await;
             }
             HarnessStreamEvent::Failed { category, message } => {
+                self.clear_idle_warning();
                 self.current_turn_native_id = None;
                 self.fail_close_pending_approvals_for_failure();
                 self.fail_close_pending_elicitations_for_failure();
@@ -2814,6 +3069,7 @@ impl ActorContext {
         }
         self.harness_events = None;
         self.active_run_id = None;
+        self.clear_idle_warning();
         self.is_dirty = false;
         if let Ok(mut guard) = self.live_summaries.lock()
             && guard
@@ -2828,6 +3084,27 @@ impl ActorContext {
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
 
+    async fn handle_inspect_for_fork(
+        &mut self,
+    ) -> Result<(String, HarnessCapabilities), ContractErrorCategory> {
+        if self.active_run_id.is_some()
+            || !self.queued_prompts.is_empty()
+            || !self.pending_approvals.is_empty()
+            || !self.elicitations.is_empty()
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let Some(native_id) = self.native_session_id.clone() else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+        self.refresh_cold_capabilities_if_needed(|c| c.supports_fork)
+            .await?;
+        if !self.capabilities.supports_fork {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
+        Ok((native_id, self.capabilities.clone()))
+    }
+
     async fn handle_update_config(
         &mut self,
         params: SessionConfigUpdateParams,
@@ -2836,24 +3113,23 @@ impl ActorContext {
 
         let mut applied_on_open = false;
         if self.harness.is_none() {
-            let missing_models = syntax.model.is_some() && self.capabilities.models.is_empty();
+            // D3 移除静态模型白名单后，仅当显式请求权限模式且本地尚无权限枚举时才需按需刷新/唤醒校验。
             let missing_permission_modes =
                 syntax.permission_mode.is_some() && self.capabilities.permission_modes.is_empty();
-            if missing_models || missing_permission_modes {
+            if missing_permission_modes {
                 let refreshed = self.harness_port.capabilities(&self.harness_id).await;
                 self.capabilities = refreshed;
-                let still_missing = (syntax.model.is_some() && self.capabilities.models.is_empty())
-                    || (syntax.permission_mode.is_some()
-                        && self.capabilities.permission_modes.is_empty());
+                let still_missing = syntax.permission_mode.is_some()
+                    && self.capabilities.permission_modes.is_empty();
                 if still_missing && self.capabilities.driver_track == DriverTrackWire::StandardAcp {
                     let eff_model = syntax
                         .model
                         .clone()
-                        .or_else(|| self.configured_model.clone());
+                        .or_else(|| self.pending_override_model.clone());
                     let eff_mode = syntax
                         .permission_mode
                         .clone()
-                        .or_else(|| self.configured_permission_mode.clone());
+                        .or_else(|| self.pending_override_permission_mode.clone());
                     // 跳过建连中间 Watch 脉冲并在成功下发合并目标配置后免除二次重复 RPC。
                     let (_, applied) = self
                         .ensure_harness_ready_with_target_config(
@@ -2873,15 +3149,22 @@ impl ActorContext {
             handle
                 .set_session_config(patch.model.as_deref(), patch.permission_mode.as_deref())
                 .await?;
-        }
-
-        if let Some(model_id) = patch.model {
-            self.configured_model = Some(model_id.clone());
-            self.display_model = Some(model_id);
-        }
-        if let Some(mode_id) = patch.permission_mode {
-            self.configured_permission_mode = Some(mode_id.clone());
-            self.display_permission_mode = Some(mode_id);
+            if let Some(model_id) = patch.model {
+                self.observed_model = Some(model_id);
+                self.pending_override_model = None;
+            }
+            if let Some(mode_id) = patch.permission_mode {
+                self.observed_permission_mode = Some(mode_id);
+                self.pending_override_permission_mode = None;
+            }
+        } else if !applied_on_open {
+            // 冷态尚未建连：记录为待首次唤醒一次性下发的显式覆写，唤醒落定后即清零。
+            if let Some(model_id) = patch.model {
+                self.pending_override_model = Some(model_id);
+            }
+            if let Some(mode_id) = patch.permission_mode {
+                self.pending_override_permission_mode = Some(mode_id);
+            }
         }
         self.persist_session_config_snapshot();
         self.touch_activity();
@@ -2890,6 +3173,7 @@ impl ActorContext {
     }
 
     async fn handle_shutdown(&mut self) {
+        self.clear_idle_warning();
         if self.active_run_id.is_some() {
             self.active_run_id = None;
             self.advance_turn_past_active();
@@ -2971,19 +3255,7 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             true
         }
         ActorCommand::InspectForFork { reply } => {
-            let res = if !ctx.capabilities.supports_fork {
-                Err(ContractErrorCategory::CapabilityUnsupported)
-            } else if ctx.active_run_id.is_some()
-                || !ctx.queued_prompts.is_empty()
-                || !ctx.pending_approvals.is_empty()
-                || !ctx.elicitations.is_empty()
-            {
-                Err(ContractErrorCategory::InvalidRequest)
-            } else if let Some(native_id) = ctx.native_session_id.clone() {
-                Ok((native_id, ctx.capabilities.clone()))
-            } else {
-                Err(ContractErrorCategory::InvalidRequest)
-            };
+            let res = ctx.handle_inspect_for_fork().await;
             let _ = reply.send(res);
             true
         }
@@ -3037,6 +3309,15 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             }
             ctx.idle_notice_pending = false;
             ctx.idle_backoff_until = None;
+            let _ = reply.send(false);
+            true
+        }
+        ActorCommand::TryLruEvict { reply } => {
+            if ctx.is_idle_for_reclaim() {
+                ctx.handle_shutdown().await;
+                let _ = reply.send(true);
+                return false;
+            }
             let _ = reply.send(false);
             true
         }
@@ -3156,6 +3437,7 @@ async fn run_idle_coordinator_step(
     idle_rx: &mut mpsc::Receiver<(String, u64)>,
     actors_weak: &Weak<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
     summaries_weak: &Weak<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
+    lru_weak: &Weak<Mutex<SharedServerLruTracker>>,
     watch_weak: &Weak<watch::Sender<u64>>,
     cancel: &CancellationToken,
 ) -> bool {
@@ -3195,6 +3477,12 @@ async fn run_idle_coordinator_step(
         };
         if let Some(old_handle) = removed {
             let old_inst = old_handle.actor_instance_id;
+            if old_handle.native_lifecycle == HarnessNativeLifecycle::SharedServer
+                && let Some(lru) = lru_weak.upgrade()
+                && let Ok(mut g) = lru.lock()
+            {
+                g.remove(&old_handle.harness_id, &session_id);
+            }
             old_handle.wait_exit().await;
             if let Some(summaries) = summaries_weak.upgrade()
                 && let Ok(mut g) = summaries.lock()
@@ -3215,6 +3503,7 @@ async fn run_idle_coordinator(
     mut idle_rx: mpsc::Receiver<(String, u64)>,
     actors_weak: Weak<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
     summaries_weak: Weak<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
+    lru_weak: Weak<Mutex<SharedServerLruTracker>>,
     watch_weak: Weak<watch::Sender<u64>>,
     cancel: CancellationToken,
 ) {
@@ -3222,6 +3511,7 @@ async fn run_idle_coordinator(
         &mut idle_rx,
         &actors_weak,
         &summaries_weak,
+        &lru_weak,
         &watch_weak,
         &cancel,
     )
@@ -3234,6 +3524,8 @@ pub struct SessionHub {
     allocator: Arc<TimelineGenerationAllocator>,
     policy: SessionResourcePolicy,
     idle_reclaim_override: Option<Duration>,
+    shared_server_idle_reclaim_override: Option<Duration>,
+    shared_server_hot_lru_capacity: usize,
     workspace_canonicalizer: WorkspaceCanonicalizer,
     replay_ring_capacity: usize,
     replay_ring_max_bytes: usize,
@@ -3251,6 +3543,7 @@ pub struct SessionHub {
     cleaning_workspaces: Arc<Mutex<HashSet<String>>>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
+    shared_server_lru: Arc<Mutex<SharedServerLruTracker>>,
     watch_tx: Arc<watch::Sender<u64>>,
     attention: Arc<AttentionTracker>,
     idle_tx: mpsc::Sender<(String, u64)>,
@@ -3281,6 +3574,8 @@ impl SessionHub {
             allocator: Arc::new(TimelineGenerationAllocator::new(host_boot_id)),
             policy: policy.sanitized(),
             idle_reclaim_override: None,
+            shared_server_idle_reclaim_override: None,
+            shared_server_hot_lru_capacity: DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY,
             workspace_canonicalizer: default_workspace_canonicalizer(),
             replay_ring_capacity: replay_ring_capacity.max(1),
             replay_ring_max_bytes: DEFAULT_REPLAY_RING_MAX_BYTES,
@@ -3298,6 +3593,7 @@ impl SessionHub {
             cleaning_workspaces: Arc::new(Mutex::new(HashSet::new())),
             live_summaries,
             session_configs: Arc::new(Mutex::new(HashMap::new())),
+            shared_server_lru: Arc::new(Mutex::new(SharedServerLruTracker::default())),
             watch_tx,
             attention: Arc::new(AttentionTracker::new()),
             idle_tx,
@@ -3308,10 +3604,27 @@ impl SessionHub {
         hub
     }
 
-    /// 配置空闲自动卸载时间覆写（主要供测试加速验证）。
+    /// 配置 `SessionProcess` 形态空闲自动卸载时间覆写（主要供测试加速验证）。
     #[must_use]
     pub fn with_idle_reclaim_override(mut self, override_dur: Option<Duration>) -> Self {
         self.idle_reclaim_override = override_dur;
+        self
+    }
+
+    /// 配置 `SharedServer` 形态单会话空闲自动卸载时间覆写（主要供测试加速验证）。
+    #[must_use]
+    pub fn with_shared_server_idle_reclaim_override(
+        mut self,
+        override_dur: Option<Duration>,
+    ) -> Self {
+        self.shared_server_idle_reclaim_override = override_dur;
+        self
+    }
+
+    /// 配置 `SharedServer` 形态最近活跃热线程 LRU 容量上限（至少为 1，默认 8）。
+    #[must_use]
+    pub fn with_shared_server_hot_lru_capacity(mut self, capacity: usize) -> Self {
+        self.shared_server_hot_lru_capacity = capacity.max(1);
         self
     }
 
@@ -3404,12 +3717,14 @@ impl SessionHub {
         if let Some(idle_rx) = rx {
             let actors_weak = Arc::downgrade(&self.actors);
             let summaries_weak = Arc::downgrade(&self.live_summaries);
+            let lru_weak = Arc::downgrade(&self.shared_server_lru);
             let watch_weak = Arc::downgrade(&self.watch_tx);
             let child_cancel = self.shutdown_token.child_token();
             rt.spawn(run_idle_coordinator(
                 idle_rx,
                 actors_weak,
                 summaries_weak,
+                lru_weak,
                 watch_weak,
                 child_cancel,
             ));
@@ -3559,6 +3874,11 @@ impl SessionHub {
         let count = target_handles.len();
         for (sid, handle) in target_handles {
             let old_inst = handle.actor_instance_id;
+            if handle.native_lifecycle == HarnessNativeLifecycle::SharedServer
+                && let Ok(mut lru) = self.shared_server_lru.lock()
+            {
+                lru.remove(&handle.harness_id, &sid);
+            }
             handle.shutdown().await;
             if let Ok(mut summaries) = self.live_summaries.lock()
                 && summaries
@@ -3582,6 +3902,11 @@ impl SessionHub {
         };
         if let Some(handle) = removed {
             let old_inst = handle.actor_instance_id;
+            if handle.native_lifecycle == HarnessNativeLifecycle::SharedServer
+                && let Ok(mut lru) = self.shared_server_lru.lock()
+            {
+                lru.remove(&handle.harness_id, session_id);
+            }
             handle.delete_shutdown().await;
             if let Ok(mut summaries) = self.live_summaries.lock()
                 && summaries
@@ -3590,8 +3915,13 @@ impl SessionHub {
             {
                 summaries.remove(session_id);
             }
-        } else if let Ok(mut summaries) = self.live_summaries.lock() {
-            summaries.remove(session_id);
+        } else {
+            if let Ok(mut lru) = self.shared_server_lru.lock() {
+                lru.remove_session_anywhere(session_id);
+            }
+            if let Ok(mut summaries) = self.live_summaries.lock() {
+                summaries.remove(session_id);
+            }
         }
         if let Ok(mut configs) = self.session_configs.lock() {
             configs.remove(session_id);
@@ -3892,12 +4222,19 @@ impl SessionHub {
             Some(caps) => caps,
             None => self.harness_port.capabilities(&harness_id).await,
         };
-        if initial_cfg.model.is_some() || initial_cfg.permission_mode.is_some() {
+        // D2：等于默认值的初始配置归一为 None，避免首连或首轮发送冗余覆写参数。
+        let pending_model = initial_cfg
+            .model
+            .filter(|m| capabilities.default_model.as_deref() != Some(m.as_str()));
+        let pending_mode = initial_cfg
+            .permission_mode
+            .filter(|pm| capabilities.default_permission_mode.as_deref() != Some(pm.as_str()));
+        if pending_model.is_some() || pending_mode.is_some() {
             let snap = SessionConfigSnapshot {
-                display_model: initial_cfg.model.clone(),
-                display_permission_mode: initial_cfg.permission_mode.clone(),
-                configured_model: initial_cfg.model,
-                configured_permission_mode: initial_cfg.permission_mode,
+                observed_model: None,
+                observed_permission_mode: None,
+                pending_override_model: pending_model,
+                pending_override_permission_mode: pending_mode,
                 capabilities: Some(capabilities.clone()),
             };
             if let Ok(mut guard) = self.session_configs.lock() {
@@ -4539,6 +4876,11 @@ impl SessionHub {
         };
         if let Some(handle) = removed {
             let old_inst = handle.actor_instance_id;
+            if handle.native_lifecycle == HarnessNativeLifecycle::SharedServer
+                && let Ok(mut lru) = self.shared_server_lru.lock()
+            {
+                lru.remove(&handle.harness_id, session_id);
+            }
             handle.shutdown().await;
             if let Ok(mut summaries) = self.live_summaries.lock()
                 && summaries
@@ -4558,6 +4900,9 @@ impl SessionHub {
             let mut guard = self.actors.lock().await;
             guard.drain().map(|(_, h)| h).collect()
         };
+        if let Ok(mut lru) = self.shared_server_lru.lock() {
+            lru.clear();
+        }
         for handle in handles {
             handle.shutdown().await;
         }
@@ -4626,6 +4971,11 @@ impl SessionHub {
             let mut guard = self.actors.lock().await;
             if let Some(handle) = guard.get(session_id) {
                 if !handle.tx.is_closed() {
+                    if handle.native_lifecycle == HarnessNativeLifecycle::SharedServer
+                        && let Ok(mut lru) = self.shared_server_lru.lock()
+                    {
+                        lru.touch(&handle.harness_id, session_id);
+                    }
                     return Ok(handle.clone());
                 }
                 guard.remove(session_id)
@@ -4706,6 +5056,11 @@ impl SessionHub {
             }
             if let Some(existing) = g.get(&record.session_id) {
                 if !existing.tx.is_closed() {
+                    if existing.native_lifecycle == HarnessNativeLifecycle::SharedServer
+                        && let Ok(mut lru) = self.shared_server_lru.lock()
+                    {
+                        lru.touch(&existing.harness_id, &record.session_id);
+                    }
                     return Ok(existing.clone());
                 }
                 let stale = g.remove(&record.session_id);
@@ -4721,6 +5076,7 @@ impl SessionHub {
         let (sequencer, initial_gen, resumed_next_turn) =
             self.load_recovery_for_record(&record.session_id).await?;
         let capabilities = self.harness_port.capabilities(&record.harness_id).await;
+        let native_lifecycle = self.harness_port.native_lifecycle(&record.harness_id).await;
         let snapshot_read: Arc<dyn SnapshotReadSource> = self.snapshot_read.read().map_or_else(
             |_| Arc::new(NoopSnapshotReadSource) as Arc<dyn SnapshotReadSource>,
             |g| Arc::clone(&*g),
@@ -4752,19 +5108,45 @@ impl SessionHub {
             .and_then(|g| g.get(&record.session_id).cloned());
         let (
             capabilities,
-            display_model,
-            display_permission_mode,
-            configured_model,
-            configured_permission_mode,
+            observed_model,
+            observed_permission_mode,
+            pending_override_model,
+            pending_override_permission_mode,
         ) = match saved_cfg {
             Some(snap) => (
                 snap.capabilities.unwrap_or(capabilities),
-                snap.display_model,
-                snap.display_permission_mode,
-                snap.configured_model,
-                snap.configured_permission_mode,
+                snap.observed_model,
+                snap.observed_permission_mode,
+                snap.pending_override_model,
+                snap.pending_override_permission_mode,
             ),
             None => (capabilities, None, None, None, None),
+        };
+        let initial_display_model = pending_override_model
+            .clone()
+            .or_else(|| observed_model.clone());
+        let initial_display_permission_mode = pending_override_permission_mode
+            .clone()
+            .or_else(|| observed_permission_mode.clone());
+        let standard_idle_timeout = match native_lifecycle {
+            HarnessNativeLifecycle::SessionProcess => self
+                .policy
+                .effective_idle_timeout(self.idle_reclaim_override),
+            HarnessNativeLifecycle::SharedServer => {
+                if let Some(override_dur) = self.shared_server_idle_reclaim_override {
+                    if override_dur.is_zero() {
+                        None
+                    } else {
+                        Some(override_dur)
+                    }
+                } else if self.policy.idle_reclaim_seconds == 0 {
+                    None
+                } else {
+                    Some(Duration::from_secs(
+                        DEFAULT_SHARED_SERVER_IDLE_RECLAIM_SECONDS,
+                    ))
+                }
+            }
         };
 
         let actor_instance_id = self.next_actor_instance_id.fetch_add(1, Ordering::Relaxed);
@@ -4774,13 +5156,15 @@ impl SessionHub {
             actor_instance_id,
             session_id: record.session_id.clone(),
             workspace_path: workspace_path.clone(),
-            harness_id: record.harness_id,
+            harness_id: record.harness_id.clone(),
+            native_lifecycle,
             native_session_id: record.native_session_id,
             capabilities: capabilities.clone(),
-            display_model: display_model.clone(),
-            display_permission_mode: display_permission_mode.clone(),
-            configured_model,
-            configured_permission_mode,
+            observed_model,
+            observed_permission_mode,
+            pending_override_model,
+            pending_override_permission_mode,
+            idle_warning: None,
             sequencer,
             anchor_created_at_ms: HashMap::new(),
             allocator: Arc::clone(&self.allocator),
@@ -4805,9 +5189,7 @@ impl SessionHub {
             prompt_seq: u64::from(resumed_next_turn),
             is_dirty: false,
             last_activity: tokio::time::Instant::now(),
-            standard_idle_timeout: self
-                .policy
-                .effective_idle_timeout(self.idle_reclaim_override),
+            standard_idle_timeout,
             idle_notice_pending: false,
             idle_backoff_until: None,
             idle_tx: self.idle_tx.clone(),
@@ -4817,6 +5199,7 @@ impl SessionHub {
             harness_port: Arc::clone(&self.harness_port),
             live_summaries: Arc::clone(&self.live_summaries),
             session_configs: Arc::clone(&self.session_configs),
+            shared_server_lru: Arc::clone(&self.shared_server_lru),
             watch_tx: Arc::clone(&self.watch_tx),
             attention: Arc::clone(&self.attention),
         };
@@ -4830,9 +5213,10 @@ impl SessionHub {
                         is_running: false,
                         pending_approvals: 0,
                         queued_inputs: 0,
-                        model: display_model,
-                        permission_mode: display_permission_mode,
+                        model: initial_display_model,
+                        permission_mode: initial_display_permission_mode,
                         capabilities: Some(capabilities),
+                        idle_warning: None,
                     },
                 ),
             );
@@ -4841,15 +5225,93 @@ impl SessionHub {
         let join = tokio::spawn(run_session_actor(ctx, rx, child_cancel, exit_tx));
         let handle = SessionActorHandle {
             actor_instance_id,
+            harness_id: record.harness_id.clone(),
+            native_lifecycle,
             canonical_workspace_path: workspace_path,
             tx,
             exit_done,
             join: Arc::new(Mutex::new(Some(join))),
         };
-        guard.insert(record.session_id, handle.clone());
+        let session_id = record.session_id;
+        guard.insert(session_id.clone(), handle.clone());
+        if native_lifecycle == HarnessNativeLifecycle::SharedServer
+            && let Ok(mut lru) = self.shared_server_lru.lock()
+        {
+            lru.touch(&record.harness_id, &session_id);
+        }
         drop(guard);
+        if native_lifecycle == HarnessNativeLifecycle::SharedServer {
+            self.evict_shared_server_lru_if_needed(&record.harness_id, &session_id)
+                .await;
+        }
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
         Ok(handle)
+    }
+
+    async fn evict_shared_server_lru_if_needed(&self, harness_id: &str, keep_session_id: &str) {
+        let capacity = self.shared_server_hot_lru_capacity.max(1);
+        let candidates = {
+            let Ok(lru) = self.shared_server_lru.lock() else {
+                return;
+            };
+            if lru.len_for(harness_id) <= capacity {
+                return;
+            }
+            lru.candidates_oldest_first(harness_id, keep_session_id)
+        };
+
+        for candidate_sid in candidates {
+            let over_capacity = self
+                .shared_server_lru
+                .lock()
+                .is_ok_and(|lru| lru.len_for(harness_id) > capacity);
+            if !over_capacity {
+                break;
+            }
+            let target = {
+                let guard = self.actors.lock().await;
+                guard
+                    .get(&candidate_sid)
+                    .filter(|h| {
+                        h.harness_id == harness_id
+                            && h.native_lifecycle == HarnessNativeLifecycle::SharedServer
+                    })
+                    .cloned()
+            };
+            let Some(handle) = target else {
+                if let Ok(mut lru) = self.shared_server_lru.lock() {
+                    lru.remove(harness_id, &candidate_sid);
+                }
+                continue;
+            };
+            let expected_inst = handle.actor_instance_id;
+            if handle.try_lru_evict().await == Some(true) {
+                let removed = {
+                    let mut guard = self.actors.lock().await;
+                    if guard
+                        .get(&candidate_sid)
+                        .is_some_and(|h| h.actor_instance_id == expected_inst)
+                    {
+                        guard.remove(&candidate_sid)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(old_handle) = removed {
+                    if let Ok(mut lru) = self.shared_server_lru.lock() {
+                        lru.remove(harness_id, &candidate_sid);
+                    }
+                    old_handle.wait_exit().await;
+                    if let Ok(mut summaries) = self.live_summaries.lock()
+                        && summaries
+                            .get(&candidate_sid)
+                            .is_some_and(|(inst, _)| *inst == expected_inst)
+                    {
+                        summaries.remove(&candidate_sid);
+                    }
+                }
+            }
+        }
     }
 }
 
