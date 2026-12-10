@@ -174,6 +174,8 @@ describe("WP2 workbench permissions, reconnect state & mock scope parser", () =>
       remoteGatewayEnabled: false,
       keyProtection: "os_protected_user_store",
       trustTamperedCount: 0,
+      effectiveLogLevel: "info",
+      logLevelElevated: false,
     });
 
     store.resetForReconnect();

@@ -22,7 +22,7 @@
 
 ### Requirement: `auri` 管理与应急命令行及环境诊断
 
-`auri` 命令行工具 MUST 仅暴露管理与应急子命令组（`daemon`、`status`、`stop`、`doctor`、`storage` 等），严禁提供会话创建、提示词输入、流式查看或权限审批入口；`auri daemon start`（默认经平台分离原语后台拉起无头宿主并经本机通道以 `LocalAdmin` 探测就绪，或经 `--foreground` 在前台直接运行宿主主循环）、`auri status` 与 `auri stop` MUST 通过本机 Owner 通道以 `LocalAdmin` 权限与无头宿主通信；`auri doctor` MUST 在本机离线或在线状态下汇总操作系统与架构、数据与日志目录就绪状态、锁状态、本机通道地址、生效检索 `PATH` 目录数、目标 Harness 可执行文件探测状态以及纯只读节点存储账单与软水位提示（不含环境变量值、密钥正文或自动改写/新建存储文件）。
+`auri` 命令行工具 MUST 仅暴露管理与应急子命令组（`daemon`、`status`、`stop`、`doctor`、`storage` 等），严禁提供会话交互入口；`auri daemon start`（`--foreground` 或后台拉起）、`auri status` 与 `auri stop` MUST 经本机通道以 `LocalAdmin` 通信；`auri status` 与 `auri doctor` MUST 可见展示当前生效日志级别（`effectiveLogLevel`）与调高状态（`logLevelElevated`），高于默认 `info` 时附带风险提示；`auri doctor` MUST 在离线/在线输出环境、锁状态、通道地址、`PATH` 目录数、Harness 探测与只读存储账单（零密钥/原始 `RUST_LOG`/写库）。
 
 #### Scenario: 通过 `auri` 启停查询无头宿主并输出脱敏诊断
 
@@ -36,7 +36,7 @@
 
 ### Requirement: 结构化轮转脱敏日志与全链路敏感信息零泄漏
 
-宿主运行时 MUST 初始化结构化日志并写入平台标准日志目录（按单文件大小与保留天数轮转，无头模式同步输出至标准错误）；所有私钥、签名断言、能力令牌与环境变量密钥载体在任何日志级别或错误输出中 MUST 统一输出脱敏占位符，提示词正文、工具参数内容与敏感文件路径在默认日志、公开错误及 `auri doctor` 诊断输出中 MUST 严禁出现。
+宿主运行时 MUST 初始化结构化日志并写入平台标准日志目录（按单文件大小与保留天数轮转，无头模式同步输出至标准错误）；解析过滤规则时 MUST 提取严格闭合枚举化的最大生效级别（`effectiveLogLevel`）与是否高于默认 `info` 的调高状态（`logLevelElevated`），严禁回显或透传原始 `RUST_LOG` 字符串与模块目标名；私钥、签名断言、能力令牌与环境变量密钥载体 MUST 统一输出脱敏占位符，提示词正文、工具参数与敏感路径在默认日志、公开错误及 `auri doctor` 输出中 MUST 严禁出现。
 
 #### Scenario: 轮转日志与诊断输出的敏感样本零泄漏断言
 

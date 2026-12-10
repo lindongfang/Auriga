@@ -2308,6 +2308,8 @@ export function createMockWorkbenchTransport(
               identityFingerprint: mockIdentityFp,
               keyProtection: "os_protected_user_store",
               trustTamperedCount: tamperedRecordCount,
+              effectiveLogLevel: "info",
+              logLevelElevated: false,
             },
           },
         });
@@ -4139,6 +4141,8 @@ export function createMockWorkbenchTransport(
             identityFingerprint: mockIdentityFp,
             keyProtection: "os_protected_user_store",
             trustTamperedCount: tamperedRecordCount,
+            effectiveLogLevel: "info",
+            logLevelElevated: false,
           },
         });
         return;
@@ -4157,6 +4161,8 @@ export function createMockWorkbenchTransport(
             keyDegraded: false,
             trustTamperedCount: 0,
             harnesses: buildDoctorHarnesses(),
+            effectiveLogLevel: "info",
+            logLevelElevated: false,
           },
         });
         return;

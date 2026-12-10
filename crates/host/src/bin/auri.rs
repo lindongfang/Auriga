@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 
 use auriga_contract::{
     ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse, EmptyCommandParams,
-    HarnessDoctorEntry, HelloFrame, HostBackupCreateParams, KeyProtectionLevel, RemoteEnableParams,
-    RemotePairingCodeParams, RemotePeerRole, ServerFrame, StorageCompactColdParams,
-    StorageCompactColdResult, StorageStatsResult,
+    HarnessDoctorEntry, HelloFrame, HostBackupCreateParams, HostLogLevel, KeyProtectionLevel,
+    RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole, ServerFrame,
+    StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult,
 };
 use auriga_host::{
     CLI_NAME, DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, LocalAdminRpcError,
@@ -30,7 +30,10 @@ use auriga_host::{
         build_keyvault_policy, is_keyring_available, map_key_protection_level,
         resolve_allow_linux_keyfile_fallback,
     },
-    logging::{RotatingLogConfig, init_host_logging, redact_sensitive_text},
+    logging::{
+        EffectiveLogLevelSummary, RotatingLogConfig, init_host_logging, redact_sensitive_text,
+        resolve_log_filter_and_summary,
+    },
     login_env::LoginEnvProvider,
     probe_harness::ProbeHarnessPort,
     remote_cli::{self, format_tls_mode},
@@ -349,7 +352,8 @@ fn run_daemon_start(opts: &CliOptions) -> ExitCode {
 }
 
 fn run_daemon_foreground(paths: HostPaths, cli_allow_linux_keyfile_fallback: bool) -> ExitCode {
-    let _log_writer = init_host_logging(RotatingLogConfig::for_dir(&paths.log_dir), true, None);
+    let log_writer = init_host_logging(RotatingLogConfig::for_dir(&paths.log_dir), true, None);
+    let log_level_summary = log_writer.log_level_summary();
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -366,6 +370,7 @@ fn run_daemon_foreground(paths: HostPaths, cli_allow_linux_keyfile_fallback: boo
             resolve_allow_linux_keyfile_fallback(&paths.data_dir, cli_allow_linux_keyfile_fallback);
         let mut cfg = HeadlessHostConfig::for_paths(paths);
         cfg.allow_linux_keyfile_fallback = allow_fallback;
+        cfg.log_level_summary = log_level_summary;
         let host = match HeadlessHost::start(cfg) {
             Ok(h) => h,
             Err(err) => {
@@ -652,7 +657,14 @@ fn run_probe(opts: &CliOptions) -> ExitCode {
 
     let log_writer =
         init_host_logging(RotatingLogConfig::for_dir(&dirs.paths.log_dir), false, None);
-    let result = run_probe_runtime(&dirs, listen_addr, opts.ttl, opts.advertise_url.clone());
+    let log_level_summary = log_writer.log_level_summary();
+    let result = run_probe_runtime(
+        &dirs,
+        listen_addr,
+        opts.ttl,
+        opts.advertise_url.clone(),
+        log_level_summary,
+    );
     log_writer.close_and_disable();
 
     let cleanup_res = dirs.cleanup();
@@ -678,6 +690,7 @@ fn run_probe_runtime(
     listen_addr: String,
     ttl: Option<u32>,
     advertise_url: Option<String>,
+    log_level_summary: EffectiveLogLevelSummary,
 ) -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -698,6 +711,7 @@ fn run_probe_runtime(
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         )));
         cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
+        cfg.log_level_summary = log_level_summary;
 
         let host = HeadlessHost::start(cfg).map_err(|err| format!("启动探针宿主失败：{err}"))?;
         let bootstrap =
@@ -860,14 +874,24 @@ fn run_status(opts: &CliOptions) -> ExitCode {
                     println!("{text}");
                 }
             } else {
+                let log_level_elevated =
+                    snap.log_level_elevated || snap.effective_log_level.is_elevated();
                 println!(
-                    "nodeId={} version={} protocol={} activeSessions={} remoteGateway={}",
+                    "nodeId={} version={} protocol={} activeSessions={} remoteGateway={} logLevel={} logLevelElevated={}",
                     snap.node_id,
                     snap.product_version,
                     snap.protocol_version,
                     snap.active_sessions,
-                    snap.remote_gateway_enabled
+                    snap.remote_gateway_enabled,
+                    snap.effective_log_level.as_str(),
+                    log_level_elevated
                 );
+                if log_level_elevated {
+                    println!(
+                        "warning: 宿主当前日志级别已调高至 {}（高于默认 info），可能记录更多运行细节并增加磁盘写入，排障完成后请恢复默认级别并重启宿主。",
+                        snap.effective_log_level.as_str()
+                    );
+                }
             }
             ExitCode::SUCCESS
         }
@@ -945,6 +969,8 @@ struct DoctorReportJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     identity_fingerprint: Option<String>,
     trust_tampered_count: u32,
+    effective_log_level: HostLogLevel,
+    log_level_elevated: bool,
     harness_probes: BTreeMap<String, HarnessProbeJson>,
     harnesses: Vec<HarnessDoctorEntry>,
     storage: StorageStatsResult,
@@ -957,6 +983,7 @@ struct DoctorStatusProbe {
     key_degraded: bool,
     identity_fingerprint: Option<String>,
     trust_tampered_count: u32,
+    online_log_level: Option<(HostLogLevel, bool)>,
     online_harnesses: Option<Vec<HarnessDoctorEntry>>,
     storage: StorageStatsResult,
 }
@@ -1005,6 +1032,10 @@ fn probe_doctor_status(
             key_degraded: online.key_degraded,
             identity_fingerprint: online.identity_fingerprint,
             trust_tampered_count: online.trust_tampered_count,
+            online_log_level: Some((
+                online.effective_log_level,
+                online.log_level_elevated || online.effective_log_level.is_elevated(),
+            )),
             online_harnesses: Some(online.harnesses),
             storage,
         };
@@ -1028,6 +1059,7 @@ fn probe_doctor_status(
                 key_degraded: matches!(level, KeyProtectionLevel::DegradedKeyFile),
                 identity_fingerprint: Some(key.metadata().fingerprint_sha256.clone()),
                 trust_tampered_count: tampered,
+                online_log_level: None,
                 online_harnesses: None,
                 storage,
             }
@@ -1039,6 +1071,7 @@ fn probe_doctor_status(
             key_degraded: false,
             identity_fingerprint: None,
             trust_tampered_count: 0,
+            online_log_level: None,
             online_harnesses: None,
             storage,
         },
@@ -1105,9 +1138,17 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         key_degraded,
         identity_fingerprint,
         trust_tampered_count,
+        online_log_level,
         online_harnesses,
         storage,
     } = probe_doctor_status(&paths, opts.allow_linux_keyfile_fallback);
+    let (effective_log_level, log_level_elevated) =
+        if let Some((level, elevated)) = online_log_level {
+            (level, elevated || level.is_elevated())
+        } else {
+            let summary = resolve_log_filter_and_summary(None).1;
+            (summary.effective_log_level, summary.log_level_elevated)
+        };
 
     // 离线纯本地环境快照探测：仅检查 PATH 目录项和可执行文件存在性，绝不拉起外部进程且不输出环境变量值。
     let env_snap = LoginEnvSnapshot::from_filtered_map(env::vars().collect());
@@ -1154,6 +1195,8 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         key_degraded,
         identity_fingerprint,
         trust_tampered_count,
+        effective_log_level,
+        log_level_elevated,
         harness_probes,
         harnesses,
         storage,
@@ -1171,7 +1214,7 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
 
 fn print_doctor_report_text(report: &DoctorReportJson) {
     println!(
-        "os={} arch={} dataDirOk={} lockActive={} keyringAvailable={} keyProtection={:?} keyDegraded={} tamperedCount={} endpoint={} pathEntries={} storageManagedBytes={} diskAvailableBytes={} softWarnings={}",
+        "os={} arch={} dataDirOk={} lockActive={} keyringAvailable={} keyProtection={:?} keyDegraded={} tamperedCount={} logLevel={} logLevelElevated={} endpoint={} pathEntries={} storageManagedBytes={} diskAvailableBytes={} softWarnings={}",
         report.os,
         report.arch,
         report.data_dir_ok,
@@ -1180,6 +1223,8 @@ fn print_doctor_report_text(report: &DoctorReportJson) {
         report.key_protection,
         report.key_degraded,
         report.trust_tampered_count,
+        report.effective_log_level.as_str(),
+        report.log_level_elevated,
         report.local_endpoint,
         report.path_entries_count,
         report.storage.auriga_managed_total_bytes,
@@ -1189,6 +1234,12 @@ fn print_doctor_report_text(report: &DoctorReportJson) {
             .map_or_else(|| "none".to_owned(), |v| v.to_string()),
         report.storage.soft_warnings.len()
     );
+    if report.log_level_elevated {
+        println!(
+            "warning: 当前日志级别已调高至 {}（高于默认 info），可能记录更多运行细节并增加磁盘写入。",
+            report.effective_log_level.as_str()
+        );
+    }
     for item in &report.harnesses {
         println!(
             "harness={} enabled={} binaryFound={} acpProbeOk={}",

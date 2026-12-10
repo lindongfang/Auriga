@@ -2081,6 +2081,44 @@
           }
         }
       }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-status-elevated",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_status",
+          "data": {
+            "nodeId": "node_01",
+            "protocolVersion": 1,
+            "productVersion": "0.1.0",
+            "activeSessions": 1,
+            "remoteGatewayEnabled": false,
+            "effectiveLogLevel": "debug",
+            "logLevelElevated": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-doctor-elevated",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_doctor",
+          "data": {
+            "os": "windows",
+            "arch": "x86_64",
+            "dataDirOk": true,
+            "pathEntriesCount": 12,
+            "keyringAvailable": true,
+            "effectiveLogLevel": "debug",
+            "logLevelElevated": true
+          }
+        }
+      }
     }
   ]
 }

@@ -169,6 +169,8 @@ describe("DESK-007 前端 TauriFrameTransport 预握手复用与原始字节附�
             remoteGatewayEnabled: false,
             keyProtection: "os_protected_user_store",
             trustTamperedCount: 0,
+            effectiveLogLevel: "info",
+            logLevelElevated: false,
           },
         },
       },
@@ -206,6 +208,8 @@ describe("DESK-007 前端 TauriFrameTransport 预握手复用与原始字节附�
               remoteGatewayEnabled: false,
               keyProtection: "os_protected_user_store",
               trustTamperedCount: 0,
+              effectiveLogLevel: "info",
+              logLevelElevated: false,
             },
           },
         });

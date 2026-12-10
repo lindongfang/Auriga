@@ -119,6 +119,18 @@ const ALLOWED_DOCTOR_KEYS = new Set<string>([
   "identityFingerprint",
   "trustTamperedCount",
   "harnesses",
+  "effectiveLogLevel",
+  "logLevelElevated",
+]);
+
+const ALLOWED_LOG_LEVELS = new Set<string>([
+  "off",
+  "error",
+  "warn",
+  "info",
+  "debug",
+  "trace",
+  "unknown",
 ]);
 
 const ALLOWED_HARNESS_DOCTOR_KEYS = new Set<string>([
@@ -171,6 +183,17 @@ export function validateDoctorRedaction(summary: HostDoctorSummary): readonly st
   if (!Number.isInteger(summary.pathEntriesCount) || summary.pathEntriesCount < 0) {
     issues.push("诊断字段 pathEntriesCount 必须为非负整数");
   }
+  if (rawRecord.effectiveLogLevel !== undefined) {
+    if (
+      typeof rawRecord.effectiveLogLevel !== "string" ||
+      !ALLOWED_LOG_LEVELS.has(rawRecord.effectiveLogLevel)
+    ) {
+      issues.push("诊断字段 effectiveLogLevel 必须为允许的日志级别枚举值");
+    }
+  }
+  if (rawRecord.logLevelElevated !== undefined && typeof rawRecord.logLevelElevated !== "boolean") {
+    issues.push("诊断字段 logLevelElevated 必须为布尔值");
+  }
   if (rawRecord.harnesses !== undefined) {
     if (!Array.isArray(rawRecord.harnesses)) {
       issues.push("诊断字段 harnesses 必须为数组");
@@ -216,12 +239,16 @@ export function validateDoctorRedaction(summary: HostDoctorSummary): readonly st
 
 /** 将 `host_doctor` 诊断摘要格式化为可读脱敏文本。 */
 export function formatDoctorReportText(summary: HostDoctorSummary): string {
+  const logLevel = summary.effectiveLogLevel ?? "info";
+  const logElevated =
+    Boolean(summary.logLevelElevated) || logLevel === "debug" || logLevel === "trace";
   const lines = [
     `OS: ${summary.os}`,
     `Arch: ${summary.arch}`,
     `DataDir: ${summary.dataDirOk ? "OK" : "Unavailable"}`,
     `PATH Entries: ${summary.pathEntriesCount}`,
     `Keyring: ${summary.keyringAvailable ? "Available" : "Unavailable"}`,
+    `Log Level: ${logLevel}${logElevated ? " (elevated)" : ""}`,
   ];
   const harnesses = summary.harnesses ?? [];
   for (const h of harnesses) {

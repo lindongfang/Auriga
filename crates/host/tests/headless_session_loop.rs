@@ -13,14 +13,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
     AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
-    ContractErrorCategory, DisconnectReason, HelloFrame, ServerFrame, SessionCancelParams,
-    SessionCreateParams, SessionPromptParams, StreamResumeCursor, SubscriptionTarget,
-    TimelineItemKind, WatchTopic,
+    ContractErrorCategory, DisconnectReason, EmptyCommandParams, HelloFrame, HostLogLevel,
+    ServerFrame, SessionCancelParams, SessionCreateParams, SessionPromptParams, StreamResumeCursor,
+    SubscriptionTarget, TimelineItemKind, WatchState, WatchTopic,
     codec::{read_frame, write_frame},
 };
 use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_host::logging::{
-    RotatingLogConfig, RotatingLogWriter, init_host_logging, redact_sensitive_text,
+    EffectiveLogLevelSummary, RotatingLogConfig, RotatingLogWriter, init_host_logging,
+    redact_sensitive_text,
 };
 use auriga_host::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
 use auriga_platform::HostPaths;
@@ -1905,4 +1906,320 @@ async fn daem_025_real_agy_acp_e2e() {
             "antigravity-cli",
         ],
     );
+}
+
+#[test]
+fn issue_471_auri_daemon_exposes_effective_log_level_and_never_leaks_rust_log() {
+    struct DaemonStopGuard {
+        auri: PathBuf,
+        data_dir: PathBuf,
+    }
+    impl Drop for DaemonStopGuard {
+        fn drop(&mut self) {
+            let _ = Command::new(&self.auri)
+                .args([
+                    "stop",
+                    "--data-dir",
+                    self.data_dir.to_string_lossy().as_ref(),
+                ])
+                .output();
+        }
+    }
+
+    let auri = auri_bin_path();
+
+    // 1. 默认 info 启动：auri status / auri doctor 均报告 effectiveLogLevel=info, logLevelElevated=false
+    {
+        let tmp = TempTestDir::new("log-level-default-info");
+        let data_dir = tmp.sub("data");
+        let log_dir = tmp.sub("logs");
+        let _guard = DaemonStopGuard {
+            auri: auri.clone(),
+            data_dir: data_dir.clone(),
+        };
+
+        let start = Command::new(&auri)
+            .args([
+                "daemon",
+                "start",
+                "--allow-linux-keyfile-fallback",
+                "--data-dir",
+                data_dir.to_string_lossy().as_ref(),
+                "--log-dir",
+                log_dir.to_string_lossy().as_ref(),
+            ])
+            .env_remove("RUST_LOG")
+            .output()
+            .expect("start default info daemon");
+        assert!(
+            start.status.success(),
+            "默认 info 启动失败: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+
+        let status_json = Command::new(&auri)
+            .args([
+                "status",
+                "--json",
+                "--data-dir",
+                data_dir.to_string_lossy().as_ref(),
+            ])
+            .env_remove("RUST_LOG")
+            .output()
+            .expect("auri status --json");
+        assert!(status_json.status.success());
+        let status_val: Value =
+            serde_json::from_slice(&status_json.stdout).expect("parse status json");
+        assert_eq!(
+            status_val["effectiveLogLevel"],
+            Value::String("info".to_owned())
+        );
+        assert_eq!(status_val["logLevelElevated"], Value::Bool(false));
+
+        let status_txt = Command::new(&auri)
+            .args(["status", "--data-dir", data_dir.to_string_lossy().as_ref()])
+            .env_remove("RUST_LOG")
+            .output()
+            .expect("auri status text");
+        assert!(status_txt.status.success());
+        let status_txt_str = String::from_utf8_lossy(&status_txt.stdout);
+        assert!(status_txt_str.contains("logLevel=info logLevelElevated=false"));
+        assert!(!status_txt_str.contains("warning:"));
+
+        let doc_json = Command::new(&auri)
+            .args([
+                "doctor",
+                "--json",
+                "--data-dir",
+                data_dir.to_string_lossy().as_ref(),
+                "--log-dir",
+                log_dir.to_string_lossy().as_ref(),
+            ])
+            .env_remove("RUST_LOG")
+            .output()
+            .expect("auri doctor --json");
+        assert!(doc_json.status.success());
+        let doc_val: Value = serde_json::from_slice(&doc_json.stdout).expect("parse doctor json");
+        assert_eq!(
+            doc_val["effectiveLogLevel"],
+            Value::String("info".to_owned())
+        );
+        assert_eq!(doc_val["logLevelElevated"], Value::Bool(false));
+
+        let stop = Command::new(&auri)
+            .args(["stop", "--data-dir", data_dir.to_string_lossy().as_ref()])
+            .output()
+            .expect("auri stop");
+        assert!(stop.status.success());
+    }
+
+    // 2. 开启模块级 debug/trace（含敏感哨兵模块名）：CLI 在无 RUST_LOG 环境中观测到调高状态，且原始规则绝不泄漏
+    {
+        let tmp = TempTestDir::new("log-level-elevated-trace");
+        let data_dir = tmp.sub("data");
+        let log_dir = tmp.sub("logs");
+        let _guard = DaemonStopGuard {
+            auri: auri.clone(),
+            data_dir: data_dir.clone(),
+        };
+        let raw_rust_log = "info,auriga_host=debug,secret_sentinel_sk_998877=trace";
+
+        let start = Command::new(&auri)
+            .args([
+                "daemon",
+                "start",
+                "--allow-linux-keyfile-fallback",
+                "--data-dir",
+                data_dir.to_string_lossy().as_ref(),
+                "--log-dir",
+                log_dir.to_string_lossy().as_ref(),
+            ])
+            .env("RUST_LOG", raw_rust_log)
+            .output()
+            .expect("start elevated daemon");
+        assert!(
+            start.status.success(),
+            "调高日志级别启动失败: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+
+        let status_json = Command::new(&auri)
+            .args([
+                "status",
+                "--json",
+                "--data-dir",
+                data_dir.to_string_lossy().as_ref(),
+            ])
+            .env_remove("RUST_LOG")
+            .output()
+            .expect("auri status --json (elevated)");
+        assert!(status_json.status.success());
+        let status_raw = String::from_utf8_lossy(&status_json.stdout);
+        assert!(!status_raw.contains("secret_sentinel_sk_998877"));
+        assert!(!status_raw.contains(raw_rust_log));
+        let status_val: Value = serde_json::from_str(&status_raw).expect("parse status json");
+        assert_eq!(
+            status_val["effectiveLogLevel"],
+            Value::String("trace".to_owned())
+        );
+        assert_eq!(status_val["logLevelElevated"], Value::Bool(true));
+
+        let status_txt = Command::new(&auri)
+            .args(["status", "--data-dir", data_dir.to_string_lossy().as_ref()])
+            .env_remove("RUST_LOG")
+            .output()
+            .expect("auri status text (elevated)");
+        assert!(status_txt.status.success());
+        let status_txt_str = String::from_utf8_lossy(&status_txt.stdout);
+        assert!(status_txt_str.contains("logLevel=trace logLevelElevated=true"));
+        assert!(status_txt_str.contains("warning:"));
+        assert!(!status_txt_str.contains("secret_sentinel_sk_998877"));
+
+        let doc_json = Command::new(&auri)
+            .args([
+                "doctor",
+                "--json",
+                "--data-dir",
+                data_dir.to_string_lossy().as_ref(),
+                "--log-dir",
+                log_dir.to_string_lossy().as_ref(),
+            ])
+            .env_remove("RUST_LOG")
+            .output()
+            .expect("auri doctor --json (elevated)");
+        assert!(doc_json.status.success());
+        let doc_raw = String::from_utf8_lossy(&doc_json.stdout);
+        assert!(!doc_raw.contains("secret_sentinel_sk_998877"));
+        assert!(!doc_raw.contains(raw_rust_log));
+        let doc_val: Value = serde_json::from_str(&doc_raw).expect("parse doctor json");
+        assert_eq!(
+            doc_val["effectiveLogLevel"],
+            Value::String("trace".to_owned())
+        );
+        assert_eq!(doc_val["logLevelElevated"], Value::Bool(true));
+
+        let doc_txt = Command::new(&auri)
+            .args([
+                "doctor",
+                "--data-dir",
+                data_dir.to_string_lossy().as_ref(),
+                "--log-dir",
+                log_dir.to_string_lossy().as_ref(),
+            ])
+            .env_remove("RUST_LOG")
+            .output()
+            .expect("auri doctor text (elevated)");
+        assert!(doc_txt.status.success());
+        let doc_txt_str = String::from_utf8_lossy(&doc_txt.stdout);
+        assert!(doc_txt_str.contains("logLevel=trace logLevelElevated=true"));
+        assert!(doc_txt_str.contains("warning:"));
+        assert!(!doc_txt_str.contains("secret_sentinel_sk_998877"));
+
+        let stop = Command::new(&auri)
+            .args(["stop", "--data-dir", data_dir.to_string_lossy().as_ref()])
+            .output()
+            .expect("auri stop");
+        assert!(stop.status.success());
+
+        // 停机后的离线状态下，携带含敏感哨兵的 RUST_LOG 运行 auri doctor --json，验证脱敏与级别提取闭环
+        let offline_doc = Command::new(&auri)
+            .args([
+                "doctor",
+                "--json",
+                "--data-dir",
+                data_dir.to_string_lossy().as_ref(),
+                "--log-dir",
+                log_dir.to_string_lossy().as_ref(),
+            ])
+            .env("RUST_LOG", "info,offline_secret_sk_776655=debug")
+            .output()
+            .expect("offline auri doctor --json");
+        assert!(offline_doc.status.success());
+        let offline_raw = String::from_utf8_lossy(&offline_doc.stdout);
+        let offline_err = String::from_utf8_lossy(&offline_doc.stderr);
+        assert!(!offline_raw.contains("offline_secret_sk_776655"));
+        assert!(!offline_err.contains("offline_secret_sk_776655"));
+        let offline_val: Value = serde_json::from_str(&offline_raw).expect("offline doctor json");
+        assert_eq!(offline_val["lockActive"], Value::Bool(false));
+        assert_eq!(
+            offline_val["effectiveLogLevel"],
+            Value::String("debug".to_owned())
+        );
+        assert_eq!(offline_val["logLevelElevated"], Value::Bool(true));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn issue_471_in_process_host_status_watch_and_doctor_expose_log_level() {
+    for (summary, expected_level, expected_elevated) in [
+        (
+            EffectiveLogLevelSummary::from_level(HostLogLevel::Info),
+            HostLogLevel::Info,
+            false,
+        ),
+        (
+            EffectiveLogLevelSummary::from_level(HostLogLevel::Debug),
+            HostLogLevel::Debug,
+            true,
+        ),
+    ] {
+        let tmp = TempTestDir::new("inproc-log-level");
+        let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).expect("paths");
+        let mut cfg = HeadlessHostConfig::for_paths(paths);
+        cfg.bind_local_ipc = false;
+        cfg.keyvault_prefer_hardware = false;
+        cfg.allow_linux_keyfile_fallback = true;
+        cfg.log_level_summary = summary;
+        let host = HeadlessHost::start(cfg).expect("start host");
+
+        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+        match client
+            .send_command_with_id(
+                "req-status",
+                CommandPayload::HostStatus(EmptyCommandParams {}),
+            )
+            .await
+            .expect("host_status")
+        {
+            CommandResponse::HostStatus(snap) => {
+                assert_eq!(snap.effective_log_level, expected_level);
+                assert_eq!(snap.log_level_elevated, expected_elevated);
+            }
+            other => panic!("非预期 HostStatus 响应: {other:?}"),
+        }
+
+        match client
+            .send_command_with_id(
+                "req-doctor",
+                CommandPayload::HostDoctor(EmptyCommandParams {}),
+            )
+            .await
+            .expect("host_doctor")
+        {
+            CommandResponse::HostDoctor(doc) => {
+                assert_eq!(doc.effective_log_level, expected_level);
+                assert_eq!(doc.log_level_elevated, expected_elevated);
+            }
+            other => panic!("非预期 HostDoctor 响应: {other:?}"),
+        }
+
+        let watch_frame = client
+            .subscribe_watch("sub-host-status", WatchTopic::HostStatus)
+            .await
+            .expect("subscribe watch host_status");
+        match watch_frame {
+            ServerFrame::WatchUpdate {
+                state: WatchState::HostStatus(snap),
+                ..
+            } => {
+                assert_eq!(snap.effective_log_level, expected_level);
+                assert_eq!(snap.log_level_elevated, expected_elevated);
+            }
+            other => panic!("非预期 WatchUpdate 响应: {other:?}"),
+        }
+
+        drop(client);
+        host.shutdown().await;
+    }
 }

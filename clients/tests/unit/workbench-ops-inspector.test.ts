@@ -181,9 +181,26 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
       keyProtection: "os_protected_user_store",
       keyDegraded: false,
       trustTamperedCount: 0,
+      effectiveLogLevel: "info",
+      logLevelElevated: false,
     };
     expect(validateDoctorRedaction(cleanDoc)).toEqual([]);
     expect(formatDoctorReportText(cleanDoc)).toContain("PATH Entries: 9");
+    expect(formatDoctorReportText(cleanDoc)).toContain("Log Level: info");
+
+    const elevatedDoc: HostDoctorSummary = {
+      ...cleanDoc,
+      effectiveLogLevel: "debug",
+      logLevelElevated: true,
+    };
+    expect(validateDoctorRedaction(elevatedDoc)).toEqual([]);
+    expect(formatDoctorReportText(elevatedDoc)).toContain("Log Level: debug (elevated)");
+
+    const rawLogLeakDoc = {
+      ...cleanDoc,
+      effectiveLogLevel: "auriga_host=debug,sk-secret",
+    } as unknown as HostDoctorSummary;
+    expect(validateDoctorRedaction(rawLogLeakDoc).length).toBeGreaterThan(0);
 
     const dirtyDoc = {
       ...cleanDoc,
