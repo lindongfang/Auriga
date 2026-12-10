@@ -111,11 +111,20 @@ pub fn validate_capabilities_json(raw: &str) -> Result<(), String> {
                 "capabilities 禁止回流已移除的启动模式权限 `{perm}`"
             ));
         }
+        if *perm == "core:window:allow-destroy" {
+            return Err(format!("capabilities 禁止绕过关窗守卫的销毁权限 `{perm}`"));
+        }
     }
 
     for required in [
         "core:event:allow-listen",
         "core:event:allow-unlisten",
+        "core:window:allow-start-dragging",
+        "core:window:allow-internal-toggle-maximize",
+        "core:window:allow-is-maximized",
+        "core:window:allow-minimize",
+        "core:window:allow-toggle-maximize",
+        "core:window:allow-close",
         "allow-desktop-bootstrap-state",
         "allow-desktop-send-frame",
         "allow-desktop-stage-ephemeral-blob",

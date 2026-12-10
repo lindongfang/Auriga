@@ -108,6 +108,32 @@ export const ICON_DEFINITIONS = {
   },
 
   // 壳层与导航
+  "window-minimize": {
+    viewBox: "0 0 12 12",
+    defaultStrokeWidth: 1.2,
+    primitives: [{ kind: "path", d: "M2 6h8" }],
+  },
+  "window-maximize": {
+    viewBox: "0 0 12 12",
+    defaultStrokeWidth: 1.2,
+    primitives: [{ kind: "rect", x: 2, y: 2, width: 8, height: 8 }],
+  },
+  "window-restore": {
+    viewBox: "0 0 12 12",
+    defaultStrokeWidth: 1.2,
+    primitives: [
+      { kind: "path", d: "M2 4.5h6v5.5H2Z" },
+      { kind: "path", d: "M4 4.5V2.5h6v5.5H8" },
+    ],
+  },
+  "window-close": {
+    viewBox: "0 0 12 12",
+    defaultStrokeWidth: 1.2,
+    primitives: [
+      { kind: "path", d: "M2.5 2.5L9.5 9.5" },
+      { kind: "path", d: "M9.5 2.5L2.5 9.5" },
+    ],
+  },
   "panel-left": {
     viewBox: "0 0 24 24",
     primitives: [
