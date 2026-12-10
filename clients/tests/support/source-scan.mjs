@@ -44,6 +44,32 @@ export const FORBIDDEN_NATIVE_SELECT = Object.freeze([
   { name: "native <select>", re: /<select(?:\s|>)/i },
 ]);
 
+/** 前端生产代码禁止硬编码具体厂商模型名候选列表（严禁充当冷态兜底名单）。 */
+export const FORBIDDEN_HARDCODED_MODELS = Object.freeze([
+  {
+    name: "hardcoded OpenAI GPT model",
+    re: /["'`]gpt-(?:[345](?:\.\d+)?|4o)(?:-[a-z0-9._-]+)?["'`]/i,
+  },
+  {
+    name: "hardcoded OpenAI o-series model",
+    re: /["'`]o[134](?:-(?:mini|pro|preview|high))?["'`]/,
+  },
+  {
+    name: "hardcoded Anthropic Claude model",
+    re: /["'`]claude-(?:sonnet|opus|haiku|[34](?:\.\d+)?)(?:-[a-z0-9._-]+)?["'`]/i,
+  },
+  {
+    name: "hardcoded Google Gemini model",
+    re: /["'`]gemini-(?:[123](?:\.\d+)?|pro|flash|ultra)(?:-[a-z0-9._-]+)?["'`]/i,
+  },
+]);
+
+/** 判断路径是否属于桌面工作台 Mock / 开发预览夹具文件（严禁误跳过生产组件如 ExternalPreviewList）。 */
+export function isDesktopPreviewOrMockFixture(filePath) {
+  const norm = normalize(filePath).split(sep).join("/");
+  return /(?:^|\/)mock-transport\.ts$/.test(norm) || /(?:^|\/)[^/]*(?:Preview|PreviewApp)\.tsx$/.test(norm);
+}
+
 /**
  * 去除 JS/TS 源码中的注释，保留字符串字面量与换行（便于按行号报告）。
  */

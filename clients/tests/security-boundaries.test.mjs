@@ -4,6 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
+  FORBIDDEN_HARDCODED_MODELS,
   FORBIDDEN_HTML_SINKS,
   FORBIDDEN_NATIVE_SELECT,
   FORBIDDEN_TAURI_MARKERS,
@@ -11,6 +12,7 @@ import {
   displayPath,
   findViolations,
   findWorkbenchLayerViolations,
+  isDesktopPreviewOrMockFixture,
   listSourceFiles,
   loadWorkspaces,
 } from "./support/source-scan.mjs";
@@ -161,4 +163,77 @@ test("工作区包依赖方向：共享包不得依赖应用，应用之间互�
     }
   }
   assert.deepEqual(violations, [], `发现违反单向依赖的工作区引用：\n${violations.join("\n")}`);
+});
+
+test("扫描器自检：能拦截生产代码中硬编码厂商模型名，忽略注释且精确区分预览夹具", () => {
+  const negativeCases = [
+    ['const FALLBACK = ["gpt-5-codex", "o3"];', ["hardcoded OpenAI GPT model", "hardcoded OpenAI o-series model"]],
+    ['const m = "gpt-5.4";', ["hardcoded OpenAI GPT model"]],
+    ["const c = ['claude-sonnet-4', 'claude-haiku-3.5'];", ["hardcoded Anthropic Claude model"]],
+    ['const g = "gemini-2.5-pro";', ["hardcoded Google Gemini model"]],
+    ["const o = `o4-mini`;", ["hardcoded OpenAI o-series model"]],
+  ];
+  for (const [source, expectedRules] of negativeCases) {
+    const actual = [...new Set(findViolations(source, FORBIDDEN_HARDCODED_MODELS).map((hit) => hit.rule))];
+    assert.deepEqual(actual, expectedRules, `负向样例应命中规则：${source}`);
+  }
+
+  const benignCases = [
+    '// 示例模型 "gpt-5-codex"、"claude-sonnet-4"、"o3"',
+    '/* "gemini-2.5-pro" "o4-mini" */ const ok = 1;',
+    'const harnessIds = ["codex", "agy", "pi", "claude-code"];',
+    'const hero3 = "hello3"; const models = (caps) => caps.models;',
+  ];
+  for (const source of benignCases) {
+    assert.deepEqual(
+      findViolations(source, FORBIDDEN_HARDCODED_MODELS),
+      [],
+      `正向样例不应误报：${source}`,
+    );
+  }
+
+  assert.equal(isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/mock-transport.ts"), true);
+  assert.equal(
+    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/composer/ComposerPreview.tsx"),
+    true,
+  );
+  assert.equal(
+    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/settings/SettingsCenterPreview.tsx"),
+    true,
+  );
+  assert.equal(
+    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/sidebar/SidebarPreviewApp.tsx"),
+    true,
+  );
+  assert.equal(
+    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/components/ExternalPreviewList.tsx"),
+    false,
+  );
+  assert.equal(
+    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/components/external-preview-model.ts"),
+    false,
+  );
+  assert.equal(
+    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/settings/HarnessesTab.tsx"),
+    false,
+  );
+});
+
+test("前端生产源码禁止硬编码具体厂商模型名候选列表", () => {
+  const violations = [];
+  let scannedCount = 0;
+
+  for (const name of [CONTRACT_PKG, DESKTOP_APP]) {
+    const ws = workspaces.get(name);
+    for (const file of listSourceFiles(join(ws.dir, "src"))) {
+      if (name === DESKTOP_APP && isDesktopPreviewOrMockFixture(file)) continue;
+      scannedCount += 1;
+      for (const hit of findViolations(readFileSync(file, "utf8"), FORBIDDEN_HARDCODED_MODELS, file)) {
+        violations.push(`${displayPath(file)}:${hit.line} ${hit.rule}`);
+      }
+    }
+  }
+
+  assert.ok(scannedCount > 10, `预期扫描前端生产文件数 > 10，实际为 ${scannedCount}`);
+  assert.deepEqual(violations, [], `发现前端生产源码硬编码厂商模型名：\n${violations.join("\n")}`);
 });
