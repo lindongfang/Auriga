@@ -33,56 +33,271 @@ pub enum CommandDurability {
     Ephemeral,
 }
 
+/// 控制面命令对连接身份授权范围的最小鉴权要求（单一权威表，与 `ControlPlaneApp::dispatch_command` 严格对齐）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandAuthRequirement {
+    /// 仅限持有 `LocalAdminToken` 的本机所有者或本机管理 CLI。
+    LocalAdminOnly,
+    /// 需要会话只读权限（`SessionReadToken`）。
+    SessionRead,
+    /// 持有会话只读权限或本机管理权限之一即可。
+    SessionReadOrLocalAdmin,
+    /// 需要会话写入权限（`SessionWriteToken`）。
+    SessionWrite,
+    /// 持有会话写入权限或本机管理权限之一即可。
+    SessionWriteOrLocalAdmin,
+    /// 仅限远程已配对客户端自助执行。
+    RemoteClientOnly,
+}
+
+/// 控制面命令的稳定操作元数据（操作名、幂等持久级别与鉴权属性）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommandOperationMeta {
+    /// 线缆协议 `action` 稳定标识。
+    pub action: &'static str,
+    /// 幂等记录存储持久级别。
+    pub durability: CommandDurability,
+    /// 该指令的授权边界属性。
+    pub auth: CommandAuthRequirement,
+}
+
+/// 由强类型指令静态返回统一的操作元数据（名称、幂等持久级别与鉴权属性）。
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub const fn command_operation_meta(command: &CommandPayload) -> CommandOperationMeta {
+    match command {
+        CommandPayload::HostStatus(_) => CommandOperationMeta {
+            action: "host_status",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::HostShutdown(_) => CommandOperationMeta {
+            action: "host_shutdown",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::HostDoctor(_) => CommandOperationMeta {
+            action: "host_doctor",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::HostBackupCreate(_) => CommandOperationMeta {
+            action: "host_backup_create",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::DeviceList(_) => CommandOperationMeta {
+            action: "device_list",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::DeviceApprove(_) => CommandOperationMeta {
+            action: "device_approve",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::DeviceRevoke(_) => CommandOperationMeta {
+            action: "device_revoke",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::RemoteStatus(_) => CommandOperationMeta {
+            action: "remote_status",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::RemoteEnable(_) => CommandOperationMeta {
+            action: "remote_enable",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::RemoteDisable(_) => CommandOperationMeta {
+            action: "remote_disable",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::RemotePairingCode(_) => CommandOperationMeta {
+            action: "remote_pairing_code",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::PairingRequestsList(_) => CommandOperationMeta {
+            action: "pairing_requests_list",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::PairingRequestDecide(_) => CommandOperationMeta {
+            action: "pairing_request_decide",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::HarnessConfigList(_) => CommandOperationMeta {
+            action: "harness_config_list",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionReadOrLocalAdmin,
+        },
+        CommandPayload::HarnessConfigUpdate(_) => CommandOperationMeta {
+            action: "harness_config_update",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::HarnessConfigRemove(_) => CommandOperationMeta {
+            action: "harness_config_remove",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::HarnessReloadEnv(_) => CommandOperationMeta {
+            action: "harness_reload_env",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalAdminOnly,
+        },
+        CommandPayload::StorageStats(_) => CommandOperationMeta {
+            action: "storage_stats",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionReadOrLocalAdmin,
+        },
+        CommandPayload::StorageCompactCold(_) => CommandOperationMeta {
+            action: "storage_compact_cold",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionWriteOrLocalAdmin,
+        },
+        CommandPayload::PushTargetRegister(_) => CommandOperationMeta {
+            action: "push_target_register",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::RemoteClientOnly,
+        },
+        CommandPayload::PushTargetUnregister(_) => CommandOperationMeta {
+            action: "push_target_unregister",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::RemoteClientOnly,
+        },
+        CommandPayload::SessionHistoryPage(_) => CommandOperationMeta {
+            action: "session_history_page",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionRead,
+        },
+        CommandPayload::SessionSubagentsList(_) => CommandOperationMeta {
+            action: "session_subagents_list",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionRead,
+        },
+        CommandPayload::SessionList(_) => CommandOperationMeta {
+            action: "session_list",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionRead,
+        },
+        CommandPayload::ExternalSessionsList(_) => CommandOperationMeta {
+            action: "external_sessions_list",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionRead,
+        },
+        CommandPayload::ExternalSessionPreview(_) => CommandOperationMeta {
+            action: "external_session_preview",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionRead,
+        },
+        CommandPayload::WorkspaceFilesList(_) => CommandOperationMeta {
+            action: "workspace_files_list",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionRead,
+        },
+        CommandPayload::WorkspaceReadFile(_) => CommandOperationMeta {
+            action: "workspace_read_file",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionRead,
+        },
+        CommandPayload::SessionCreate(_) => CommandOperationMeta {
+            action: "session_create",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::SessionRename(_) => CommandOperationMeta {
+            action: "session_rename",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::SessionConfigUpdate(_) => CommandOperationMeta {
+            action: "session_config_update",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::SessionPrompt(_) => CommandOperationMeta {
+            action: "session_prompt",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::SessionCancel(_) => CommandOperationMeta {
+            action: "session_cancel",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::SessionSteer(_) => CommandOperationMeta {
+            action: "session_steer",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::SessionFork(_) => CommandOperationMeta {
+            action: "session_fork",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::SessionRevert(_) => CommandOperationMeta {
+            action: "session_revert",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::SessionReview(_) => CommandOperationMeta {
+            action: "session_review",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::ApprovalDecide(_) => CommandOperationMeta {
+            action: "approval_decide",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::ElicitationRespond(_) => CommandOperationMeta {
+            action: "elicitation_respond",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::BlobLeaseRelease(_) => CommandOperationMeta {
+            action: "blob_lease_release",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::HostListDirectories(_) => CommandOperationMeta {
+            action: "host_list_directories",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::HostCreateDirectory(_) => CommandOperationMeta {
+            action: "host_create_directory",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::SessionArchive(_) => CommandOperationMeta {
+            action: "session_archive",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::SessionDeleteHard(_) => CommandOperationMeta {
+            action: "session_delete_hard",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::ExternalSessionPrompt(_) => CommandOperationMeta {
+            action: "external_session_prompt",
+            durability: CommandDurability::Persistent,
+            auth: CommandAuthRequirement::SessionWrite,
+        },
+    }
+}
+
 /// 由强类型指令静态判定幂等存储级别（客户端不可声明或降级）。
 #[must_use]
 pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
-    match command {
-        CommandPayload::SessionCreate(_)
-        | CommandPayload::SessionRename(_)
-        | CommandPayload::SessionConfigUpdate(_)
-        | CommandPayload::SessionPrompt(_)
-        | CommandPayload::SessionCancel(_)
-        | CommandPayload::SessionSteer(_)
-        | CommandPayload::SessionFork(_)
-        | CommandPayload::SessionRevert(_)
-        | CommandPayload::SessionReview(_)
-        | CommandPayload::ApprovalDecide(_)
-        | CommandPayload::ElicitationRespond(_)
-        | CommandPayload::SessionArchive(_)
-        | CommandPayload::SessionDeleteHard(_)
-        | CommandPayload::ExternalSessionPrompt(_)
-        | CommandPayload::DeviceApprove(_)
-        | CommandPayload::DeviceRevoke(_)
-        | CommandPayload::PairingRequestDecide(_)
-        | CommandPayload::PushTargetRegister(_)
-        | CommandPayload::PushTargetUnregister(_) => CommandDurability::Persistent,
-        CommandPayload::HostStatus(_)
-        | CommandPayload::HostShutdown(_)
-        | CommandPayload::HostDoctor(_)
-        | CommandPayload::BlobLeaseRelease(_)
-        | CommandPayload::WorkspaceFilesList(_)
-        | CommandPayload::WorkspaceReadFile(_)
-        | CommandPayload::HostListDirectories(_)
-        | CommandPayload::HostCreateDirectory(_)
-        | CommandPayload::SessionHistoryPage(_)
-        | CommandPayload::SessionSubagentsList(_)
-        | CommandPayload::SessionList(_)
-        | CommandPayload::ExternalSessionsList(_)
-        | CommandPayload::ExternalSessionPreview(_)
-        | CommandPayload::HostBackupCreate(_)
-        | CommandPayload::DeviceList(_)
-        | CommandPayload::RemoteStatus(_)
-        | CommandPayload::RemoteEnable(_)
-        | CommandPayload::RemoteDisable(_)
-        | CommandPayload::RemotePairingCode(_)
-        | CommandPayload::PairingRequestsList(_)
-        | CommandPayload::HarnessConfigList(_)
-        | CommandPayload::HarnessConfigUpdate(_)
-        | CommandPayload::HarnessConfigRemove(_)
-        | CommandPayload::HarnessReloadEnv(_)
-        | CommandPayload::StorageStats(_)
-        | CommandPayload::StorageCompactCold(_) => CommandDurability::Ephemeral,
-    }
+    command_operation_meta(command).durability
 }
 
 /// 使用 `serde_json` 规范序列化强类型指令后计算 SHA-256 十六进制指纹。

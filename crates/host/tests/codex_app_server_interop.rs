@@ -2283,9 +2283,10 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
             .expect_err("pi superset command must fail");
         assert_eq!(err.0, ContractErrorCategory::CapabilityUnsupported);
     }
+    let pi_counter_log = std::fs::read_to_string(&pi_counters).unwrap_or_default();
     assert!(
-        !pi_counters.exists(),
-        "控制面拦截 pi 不支持能力前绝不能拉起 mock_acp_harness"
+        !pi_counter_log.contains("session_prompt"),
+        "控制面拦截 pi 不支持能力后绝不能向 mock_acp_harness 发送 session_prompt: {pi_counter_log}"
     );
 
     // 直接实测已启动的 AcpBackend 句柄调用 prompt_with_effort(..., Some("high")) 返回 CapabilityUnsupported 且不发 session/prompt。

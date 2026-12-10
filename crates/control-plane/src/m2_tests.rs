@@ -4469,10 +4469,10 @@ mod m2_3_tests {
     async fn sess_014_default_idle_policy_disabled_and_active_protection() {
         let standard = SessionResourcePolicy::standard();
         assert_eq!(standard.idle_reclaim_seconds, DEFAULT_IDLE_RECLAIM_SECONDS);
-        assert_eq!(DEFAULT_IDLE_RECLAIM_SECONDS, 600);
+        assert_eq!(DEFAULT_IDLE_RECLAIM_SECONDS, 1800);
         assert_eq!(
             standard.effective_idle_timeout(None),
-            Some(Duration::from_secs(600))
+            Some(Duration::from_mins(30))
         );
         let disabled = SessionResourcePolicy {
             idle_reclaim_seconds: 0,
