@@ -202,10 +202,11 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     expect(metrics.commandCount).toBeGreaterThanOrEqual(0);
     expect(metrics.commands.some((c) => c.action === "session_prompt")).toBe(false);
 
-    // 显式提交后才派发 session_prompt
+    // 显式提交后才派发 session_prompt，且未主动改选推理强度时默认透传 effort: null（严防隐式回填 "medium"）
     await page.getByTestId("composer-send-btn").click();
     metrics = await readPreviewMetrics(page);
     expect(metrics.lastCommand?.action).toBe("session_prompt");
+    expect(metrics.lastCommand?.summary).toMatchObject({ effort: null });
 
     // 6. 离线节点内嵌横幅（位于 .awc-surface 顶缘）、全控件锁控与点击立即重连恢复
     await page.getByTestId("preview-scenario-offline").click();
@@ -317,13 +318,19 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     expect(metrics.lastCommand?.action).toBe("session_prompt");
     expect(String(metrics.lastCommand?.summary["text"] ?? "")).toContain("@src/app.ts");
 
-    // 3. 手打 @path:L1-L5 提取与 Monorepo 同名文件 @index.ts 歧义保留
-    await input.fill("请看 @src/app.ts:L1-L5 和 @index.ts");
+    // 3. 手打 @path:L1-L5 提取与多行代码缩进纯净保留（含 @index.ts 歧义保留与原始语序/缩进无损）
+    const multilineDraft = [
+      "请看 @src/app.ts:L1-L5 和 @index.ts",
+      "  if (ready) {",
+      "    run();",
+      "  }",
+    ].join("\n");
+    await input.fill(multilineDraft);
     await page.getByTestId("composer-send-btn").click();
     metrics = await readPreviewMetrics(page);
     const handTypedText = String(metrics.lastCommand?.summary["text"] ?? "");
-    expect(handTypedText).toContain("@src/app.ts:L1-L5");
-    expect(handTypedText).toContain("和 @index.ts");
+    expect(handTypedText).toContain("[引用工作区文件: @src/app.ts:L1-L5]");
+    expect(handTypedText).toContain(multilineDraft);
 
     // 4. 附件 16 MiB 上限校验、合法文件与粘贴截图、单点释放租约 === 1 与纯图片发送
     const fileInput = page.getByTestId("composer-file-input");
@@ -387,7 +394,7 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     metrics = await readPreviewMetrics(page);
     expect(metrics.lastCommand).toMatchObject({
       action: "external_session_prompt",
-      summary: { mode: "send_and_adopt", text: "接管并分析" },
+      summary: { mode: "send_and_adopt", text: "接管并分析", effort: null },
     });
 
     // 6. 活跃回合：无选区 Ctrl+C 安全门控、内嵌只读队列、Enter 入队、IME 保护与 supportsSteer + effort 透传
@@ -467,6 +474,18 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     expect(metrics.lastCommand).toMatchObject({
       action: "session_steer",
       summary: { effort: "high" },
+    });
+
+    // 切回「默认」推理强度选项后再次发送，effort 重新恢复 null 透传
+    await page.getByTestId("composer-effort-trigger").click();
+    await page.getByTestId("composer-effort-option-__default__").click();
+    await page.getByTestId("preview-turn-idle").click();
+    await input.fill("切回默认推理强度");
+    await page.getByTestId("composer-send-btn").click();
+    metrics = await readPreviewMetrics(page);
+    expect(metrics.lastCommand).toMatchObject({
+      action: "session_prompt",
+      summary: { effort: null },
     });
 
     await page.getByTestId("preview-scenario-agy").click();

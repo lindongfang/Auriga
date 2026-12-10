@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import type { HarnessCapabilities, PairedDeviceSummary } from "@auriga/contract-client";
+import { createMockWorkbenchTransport } from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
 import * as opsHelpers from "../../apps/desktop-workbench/src/workbench/ops-helpers.js";
 import * as settingsHelpers from "../../apps/desktop-workbench/src/workbench/settings/settings-helpers.js";
 import {
@@ -10,22 +11,27 @@ import {
   READING_WIDTH_OPTIONS,
   SETTINGS_TABS,
   applyReadingWidthCssVariable,
+  buildHarnessToggleUpdatePayload,
   describeSettingsDeviceRevokePrompt,
   formatDesensitizedPushBindingSummary,
+  formatHarnessReloadSummary,
   getAllowedGrantRoles,
   hasPairingCodePrefix,
   loadPersistedReadingWidth,
   normalizeChatDisplayMode,
   normalizeReadingWidthPx,
+  parseCustomArgsInput,
   parseFailClosedPairingCode,
   resolveEffectivePermissionModeForHarness,
   resolveEffectiveSettingsScope,
+  resolveHarnessEnvReloadPolicy,
   resolveHarnessesTabActivePermissionMode,
   resolveHarnessesTabSubmittedPermissionMode,
   resolveOfficialHarnessInstallHint,
   resolveSettingsCapabilities,
   savePersistedReadingWidth,
   validateCustomProgramPath,
+  validateDeclarativeHarnessId,
   validateHarnessDefaultPermissionMode,
   validatePairingGrantRole,
   validatePhysicalAbsoluteBackupPath,
@@ -762,6 +768,111 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       statusFilter: "all",
       nodeScope: "local",
       changed: false,
+    });
+  });
+
+  test("Issue #427 (D1/D9): 环境重载本机隔离策略、声明式集成校验与 mock 端到端指令", async () => {
+    expect(
+      resolveHarnessEnvReloadPolicy({ grantedScope: "local_owner", targetNodeKind: "local" }),
+    ).toEqual({ allowed: true, reason: null });
+    expect(
+      resolveHarnessEnvReloadPolicy({ grantedScope: "local_admin", targetNodeKind: "local" }),
+    ).toEqual({ allowed: true, reason: null });
+    expect(
+      resolveHarnessEnvReloadPolicy({ grantedScope: "local_owner", targetNodeKind: "remote" }),
+    ).toEqual({ allowed: false, reason: "仅支持在本机节点重载环境" });
+    expect(
+      resolveHarnessEnvReloadPolicy({ grantedScope: "remote_client", targetNodeKind: "local" }),
+    ).toEqual({ allowed: false, reason: "仅支持在本机节点重载环境" });
+
+    expect(validateDeclarativeHarnessId("custom-acp", ["codex"]).ok).toBe(true);
+    expect(validateDeclarativeHarnessId("codex", ["codex"]).ok).toBe(false);
+    expect(validateDeclarativeHarnessId("bad id;rm", []).ok).toBe(false);
+    expect(validateDeclarativeHarnessId("../hack", []).ok).toBe(false);
+
+    expect(parseCustomArgsInput('--acp --label "my agent"')).toEqual({
+      ok: true,
+      args: ["--acp", "--label", "my agent"],
+    });
+    expect(parseCustomArgsInput('unclosed "quote').ok).toBe(false);
+    expect(parseCustomArgsInput("bad\nline").ok).toBe(false);
+
+    const summary = formatHarnessReloadSummary({
+      envRevision: 3,
+      pathEntriesCount: 18,
+      reloadedHarnessIds: ["codex", "pi"],
+      reloadedAtMs: 1_765_000_000_000,
+    });
+    expect(summary).toContain("修订 #3");
+    expect(summary).toContain("18 项系统路径");
+    expect(summary).toContain("2 个驱动");
+    expect(summary).not.toMatch(/PATH=|TOKEN|SECRET/i);
+
+    const mock = createMockWorkbenchTransport("local_owner", { multinode: true });
+    await mock.transport.handshake({
+      protocolVersion: 1,
+      productVersion: "0.1.0",
+      clientKind: "local_workbench",
+      features: ["cursor_stream", "sessions_summary"],
+    });
+
+    const list1 = await mock.transport.sendCommand("r1", "harness_config_list", {});
+    expect(list1.availableCatalog?.some((c) => c.harnessId === "claude-code" && !c.integrated)).toBe(
+      true,
+    );
+
+    const added = await mock.transport.sendCommand("r2", "harness_config_update", {
+      harnessId: "my-agent",
+      enabled: true,
+      customProgram: null,
+      defaultPermissionMode: null,
+      displayName: "My Agent",
+      customArgs: ["--acp"],
+      source: "declarative_acp",
+    });
+    expect(added.removable).toBe(true);
+    expect(added.source).toBe("declarative_acp");
+
+    const reloadRes = await mock.transport.sendCommand("r3", "harness_reload_env", {});
+    expect(reloadRes.envRevision).toBeGreaterThanOrEqual(2);
+    expect(reloadRes.reloadedHarnessIds).toContain("my-agent");
+
+    const removed = await mock.transport.sendCommand("r4", "harness_config_remove", {
+      harnessId: "my-agent",
+    });
+    expect(removed.removed).toBe(true);
+
+    // 切换驱动启停开关仅提交已保存配置，绝不携带未保存草稿
+    const togglePayload = buildHarnessToggleUpdatePayload({
+      harnessId: "codex",
+      enabled: true,
+      customProgram: "/usr/local/bin/codex-saved",
+      detectedProgram: "/usr/bin/codex",
+      defaultPermissionMode: "read-only",
+      capabilities: {
+        driverTrack: "native",
+        supportsEffort: true,
+        supportedEfforts: ["low", "medium", "high"],
+        supportsSteer: true,
+        supportsFork: true,
+        supportsRevert: true,
+        supportsReview: true,
+        supportsStructuredDiff: true,
+        supportsUsageTelemetry: true,
+        models: ["gpt-5-codex"],
+        defaultModel: "gpt-5-codex",
+        permissionModes: [
+          { id: "read-only", label: "只读", description: null, dangerous: false },
+          { id: "workspace-write", label: "工作区写入", description: null, dangerous: false },
+        ],
+        defaultPermissionMode: "workspace-write",
+      },
+    });
+    expect(togglePayload).toEqual({
+      harnessId: "codex",
+      enabled: false,
+      customProgram: "/usr/local/bin/codex-saved",
+      defaultPermissionMode: "read-only",
     });
   });
 });

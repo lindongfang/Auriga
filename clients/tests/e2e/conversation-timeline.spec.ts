@@ -683,4 +683,80 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
 
     guards.assertZeroErrors();
   });
+
+  test("Issue #427 (D10a): 6+ 项乱序审批卡按 kind 统一排位、默认中文补齐、超长省略与「更多允许」收纳双视口零溢出", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?conversation-preview=1");
+
+    const overflowCard = page.getByTestId("approval-card-appr-overflow-6");
+    await expect(overflowCard).toBeVisible();
+    await overflowCard.scrollIntoViewIfNeeded();
+
+    const optionsRow = overflowCard.getByTestId("approval-options-appr-overflow-6");
+    await expect(optionsRow).toBeVisible();
+
+    // 验证主栏按钮严格排位：allow_once -> 更多允许 (3) ▾ -> 未知 kind -> reject_once -> reject_always -> 取消本轮
+    const rowButtons = await optionsRow.locator("button").evaluateAll((els) =>
+      els.map((el) => ({
+        testId: el.getAttribute("data-testid") ?? "",
+        tone: el.getAttribute("data-approval-tone") ?? "",
+        text: (el.textContent ?? "").trim(),
+        title: el.getAttribute("title") ?? "",
+      })),
+    );
+    expect(rowButtons.map((b) => b.testId)).toEqual([
+      "approval-option-appr-overflow-6-allow_single_long",
+      "approval-more-allow-appr-overflow-6",
+      "approval-option-appr-overflow-6-custom_fallback_opt",
+      "approval-option-appr-overflow-6-reject_single",
+      "approval-option-appr-overflow-6-reject_forever",
+      "approval-cancel-appr-overflow-6",
+    ]);
+    expect(rowButtons[0]?.tone).toBe("allow_once");
+    expect(rowButtons[0]?.title).toContain(
+      "仅本次允许执行当前远程推送命令并记录到审计日志中以便后续核对",
+    );
+    expect(rowButtons[1]?.text).toContain("更多允许 (3)");
+    expect(rowButtons[2]?.tone).toBe("neutral");
+    expect(rowButtons[2]?.text).toBe("仅查看参数详情");
+    // 空 label 按 kind 自动补中文默认文案
+    expect(rowButtons[3]?.text).toBe("本次拒绝");
+    expect(rowButtons[4]?.text).toBe("永久拒绝");
+    expect(rowButtons[5]?.text).toBe("取消本轮");
+
+    // 桌面 1280x800 展开「更多允许 ▾」前与展开后均零溢出，且 3 个 allow_always 变体全部保留不截断
+    await assertZeroOverflow(page);
+    await page.getByTestId("approval-more-allow-appr-overflow-6").click();
+    const moreMenu = overflowCard.getByTestId("approval-more-allow-menu-appr-overflow-6");
+    await expect(moreMenu).toBeVisible();
+    const menuIds = await moreMenu
+      .locator("button")
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-testid") ?? ""));
+    expect(menuIds).toEqual([
+      "approval-option-appr-overflow-6-always_prefix_git",
+      "approval-option-appr-overflow-6-always_exact_push",
+      "approval-option-appr-overflow-6-always_session",
+    ]);
+    await assertZeroOverflow(page);
+
+    // 390x600 窄视口下超长按钮与展开菜单均零水平溢出
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.waitForTimeout(80);
+    await assertZeroOverflow(page);
+
+    // 点击收纳菜单内一项完成裁决，确认状态冻结且菜单收起
+    await page.getByTestId("approval-option-appr-overflow-6-always_exact_push").click();
+    await expect(page.getByTestId("approval-status-appr-overflow-6")).toContainText("已裁决");
+    await expect(page.getByTestId("approval-status-appr-overflow-6")).toContainText(
+      "始终允许此推送命令",
+    );
+    await expect(overflowCard.getByTestId("approval-options-appr-overflow-6")).toHaveCount(0);
+    await expect(moreMenu).toHaveCount(0);
+
+    await assertZeroOverflow(page);
+    guards.assertZeroErrors();
+  });
 });

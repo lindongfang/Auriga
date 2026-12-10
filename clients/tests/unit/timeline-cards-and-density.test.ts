@@ -667,4 +667,29 @@ describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型
       }
     }
   });
+
+  it("Issue #427 (D10a): resolveApprovalSelectedLabel 缺失 label 时按 kind 补中文默认文案", async () => {
+    const { resolveApprovalSelectedLabel } = await import(
+      "../../apps/desktop-workbench/src/components/timeline/ApprovalCard.js"
+    );
+    expect(
+      resolveApprovalSelectedLabel({
+        approvalId: "ap-1",
+        toolCallId: "tc-1",
+        toolName: "exec_command",
+        status: "approved",
+        selectedOptionId: "allow_once",
+        options: [
+          {
+            optionId: "allow_once",
+            optionIdRawJson: '"allow_once"',
+            label: null,
+            kind: "allow_once",
+            rawJson: "{}",
+          },
+        ],
+        subagentSessionId: null,
+      }),
+    ).toBe("仅本次允许");
+  });
 });

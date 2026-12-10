@@ -619,7 +619,7 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
         </div>
       </header>
 
-      {/* 顶栏下方全局提示/熔断告警横幅插槽（单次求值） */}
+      {/* 顶栏下方全局提示/状态告警横幅插槽（单次求值） */}
       <Show when={"topBanner" in bodyProps.shellProps}>
         <SingleRenderSlot
           content={bodyProps.shellProps.topBanner}

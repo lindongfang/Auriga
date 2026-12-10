@@ -15,11 +15,15 @@ import type {
 import { DriverIcon, Icon } from "../../components/ui/Icon.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
 import {
-  EXTERNAL_QUERY_HARNESS_IDS,
   filterUnadoptedExternalSessions,
   formatCanonicalHarnessName,
   type DirectoryExternalBrowserState,
 } from "./sidebar-model.js";
+
+export interface ExternalQueryHarnessOption {
+  readonly harnessId: string;
+  readonly displayName?: string | null | undefined;
+}
 
 export interface DirectoryExternalSessionsProps {
   readonly open: boolean;
@@ -30,6 +34,7 @@ export interface DirectoryExternalSessionsProps {
   readonly displayName: string;
   readonly connected: boolean;
   readonly canRead: boolean;
+  readonly availableHarnesses?: readonly ExternalQueryHarnessOption[] | undefined;
   readonly browser: DirectoryExternalBrowserState;
   readonly nodeSessions: readonly SessionSummary[];
   readonly activeExternalKey: string | null;
@@ -52,7 +57,16 @@ export function DirectoryExternalSessions(props: DirectoryExternalSessionsProps)
     ),
   );
 
-  const canQuery = () => props.connected && props.canRead;
+  const availableHarnesses = createMemo<readonly ExternalQueryHarnessOption[]>(
+    () => props.availableHarnesses ?? [],
+  );
+  const hasAvailableHarnesses = createMemo(() => availableHarnesses().length > 0);
+  const activeHarnessLabel = createMemo(() => {
+    const matched = availableHarnesses().find((h) => h.harnessId === props.browser.harnessId);
+    return matched?.displayName?.trim() || formatCanonicalHarnessName(props.browser.harnessId);
+  });
+
+  const canQuery = () => props.connected && props.canRead && hasAvailableHarnesses();
 
   useEscapeHandler(() =>
     props.open
@@ -115,9 +129,11 @@ export function DirectoryExternalSessions(props: DirectoryExternalSessionsProps)
 
               <div class="aw-ext-toolbar">
                 <div class="aw-ext-driver-pills">
-                  <For each={EXTERNAL_QUERY_HARNESS_IDS}>
-                    {(hid) => {
-                      const isSelected = () => props.browser.harnessId === hid;
+                  <For each={availableHarnesses()}>
+                    {(item) => {
+                      const isSelected = () => props.browser.harnessId === item.harnessId;
+                      const label = () =>
+                        item.displayName?.trim() || formatCanonicalHarnessName(item.harnessId);
                       return (
                         <button
                           type="button"
@@ -126,13 +142,13 @@ export function DirectoryExternalSessions(props: DirectoryExternalSessionsProps)
                               ? "aw-ext-driver-pill is-active"
                               : "aw-ext-driver-pill"
                           }
-                          data-testid={`dir-external-driver-${props.dirKey}-${hid}`}
+                          data-testid={`dir-external-driver-${props.dirKey}-${item.harnessId}`}
                           aria-pressed={isSelected()}
                           disabled={!canQuery()}
-                          onClick={() => props.onQueryHarness(hid, null, false)}
+                          onClick={() => props.onQueryHarness(item.harnessId, null, false)}
                         >
-                          <DriverIcon providerId={hid} size={12} />
-                          <span>{formatCanonicalHarnessName(hid)}</span>
+                          <DriverIcon providerId={item.harnessId} size={12} />
+                          <span>{label()}</span>
                         </button>
                       );
                     }}
@@ -157,7 +173,17 @@ export function DirectoryExternalSessions(props: DirectoryExternalSessionsProps)
                 </button>
               </div>
 
-              <Show when={!canQuery()}>
+              <Show when={!hasAvailableHarnesses()}>
+                <div
+                  class="aw-ext-status-box is-warn"
+                  data-testid={`dir-external-no-harness-${props.dirKey}`}
+                >
+                  <Icon name="info" size={13} />
+                  <span>当前环境节点尚未启用可用 Harness 驱动，请先在「设置 → Harness」添加或启用驱动。</span>
+                </div>
+              </Show>
+
+              <Show when={hasAvailableHarnesses() && (!props.connected || !props.canRead)}>
                 <div
                   class="aw-ext-status-box is-warn"
                   data-testid={`dir-external-unavailable-${props.dirKey}`}
@@ -179,7 +205,7 @@ export function DirectoryExternalSessions(props: DirectoryExternalSessionsProps)
                   >
                     <Icon name="loader-2" size={13} spin />
                     <span>
-                      正在读取 {formatCanonicalHarnessName(props.browser.harnessId)} 历史会话…
+                      正在读取 {activeHarnessLabel()} 历史会话…
                     </span>
                   </div>
                 </Show>
@@ -224,7 +250,7 @@ export function DirectoryExternalSessions(props: DirectoryExternalSessionsProps)
                         data-testid={`dir-external-empty-${props.dirKey}`}
                       >
                         <span>
-                          该目录下未发现 {formatCanonicalHarnessName(props.browser.harnessId)} 未导入的历史会话
+                          该目录下未发现 {activeHarnessLabel()} 未导入的历史会话
                         </span>
                       </div>
                     }

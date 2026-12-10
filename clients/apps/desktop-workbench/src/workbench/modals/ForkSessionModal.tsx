@@ -8,11 +8,10 @@
 
 import { Dialog } from "@kobalte/core/dialog";
 import { For, Show, createEffect, createMemo, createSignal, on, untrack } from "solid-js";
-import type { SessionSummary } from "@auriga/contract-client";
+import type { HarnessRuntimeConfigItem, SessionSummary } from "@auriga/contract-client";
 import { DriverIcon, Icon } from "../../components/ui/Icon.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
 import {
-  EXTERNAL_QUERY_HARNESS_IDS,
   formatCanonicalHarnessName,
   normalizeDirectoryPath,
 } from "../sidebar/sidebar-model.js";
@@ -21,6 +20,7 @@ import {
   buildDefaultForkTitle,
   formatForkWorktreePreviewPath,
   resolveForkExecutionMode,
+  resolveNodeHarnessOptions,
   suggestForkBranchName,
   validateForkBranchName,
 } from "./session-modals-model.js";
@@ -49,15 +49,19 @@ export interface ForkSessionModalProps {
   readonly sourceSession: SessionSummary | null;
   readonly initialHarnessId?: string | null | undefined;
   readonly nodesById: Readonly<Record<string, WorkbenchNodeEntry>>;
+  readonly harnessConfigsByNode?:
+    | Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>>
+    | undefined;
   readonly isExternalPreviewLocked: boolean;
   readonly busy?: boolean | undefined;
   readonly onClose: () => void;
   readonly onProbeNode?: ((nodeId: string) => void | Promise<void>) | undefined;
+  readonly onOpenHarnessSettings?: (() => void) | undefined;
   readonly onSubmit: (payload: ForkSessionSubmitPayload) => void | Promise<void>;
 }
 
 export function ForkSessionModal(props: ForkSessionModalProps) {
-  const [targetHarnessId, setTargetHarnessId] = createSignal("codex");
+  const [targetHarnessId, setTargetHarnessId] = createSignal("");
   const [branchName, setBranchName] = createSignal("");
   const [branchCustomized, setBranchCustomized] = createSignal(false);
   const [title, setTitle] = createSignal("");
@@ -67,6 +71,20 @@ export function ForkSessionModal(props: ForkSessionModalProps) {
   );
 
   const isNodeOnline = createMemo(() => sourceNode()?.connected === true);
+
+  const nodeHarnessResolution = createMemo(() =>
+    resolveNodeHarnessOptions(
+      props.nodeId ?? "",
+      sourceNode(),
+      props.harnessConfigsByNode,
+      targetHarnessId(),
+    ),
+  );
+  const enabledHarnessOptions = createMemo(() => nodeHarnessResolution().options);
+  const harnessLabelFor = (hid: string): string => {
+    const matched = enabledHarnessOptions().find((opt) => opt.harnessId === hid);
+    return matched?.displayName?.trim() || formatCanonicalHarnessName(hid);
+  };
 
   const existingBranchesInSameDir = createMemo<string[]>(() => {
     const node = sourceNode();
@@ -114,22 +132,30 @@ export function ForkSessionModal(props: ForkSessionModalProps) {
           if (!src) {
             return;
           }
-          const initialHarness = preferredHarness?.trim() || src.harnessId || "codex";
+          const optionsResolution = resolveNodeHarnessOptions(
+            props.nodeId ?? "",
+            sourceNode(),
+            props.harnessConfigsByNode,
+            preferredHarness?.trim() || src.harnessId,
+          );
+          const initialHarness = optionsResolution.defaultHarnessId ?? "";
           setTargetHarnessId(initialHarness);
           setBranchCustomized(false);
           const suggestion = suggestForkBranchName(
             src.gitBranch?.trim() || src.workspacePath,
-            initialHarness,
+            initialHarness || src.harnessId,
             existingBranchesInSameDir(),
           );
           setBranchName(suggestion);
           setTitle(
-            buildDefaultForkTitle(
-              src.title,
-              src.harnessId,
-              initialHarness,
-              formatCanonicalHarnessName(initialHarness),
-            ),
+            initialHarness
+              ? buildDefaultForkTitle(
+                  src.title,
+                  src.harnessId,
+                  initialHarness,
+                  harnessLabelFor(initialHarness),
+                )
+              : "",
           );
         });
       },
@@ -163,10 +189,15 @@ export function ForkSessionModal(props: ForkSessionModalProps) {
     ),
   );
 
+  const hasSelectedHarness = createMemo(() =>
+    enabledHarnessOptions().some((opt) => opt.harnessId === targetHarnessId()),
+  );
+
   const canSubmit = createMemo(
     () =>
       !props.busy &&
       isNodeOnline() &&
+      hasSelectedHarness() &&
       resolution().mode !== "locked_external_preview" &&
       branchValidation().valid,
   );
@@ -191,7 +222,7 @@ export function ForkSessionModal(props: ForkSessionModalProps) {
         src.title,
         src.harnessId,
         nextHarness,
-        formatCanonicalHarnessName(nextHarness),
+        harnessLabelFor(nextHarness),
       ),
     );
   };
@@ -339,24 +370,49 @@ export function ForkSessionModal(props: ForkSessionModalProps) {
 
                 <div class="aw-modal-field">
                   <span class="aw-modal-label">目标 Harness</span>
-                  <div class="aw-modal-chips">
-                    <For each={EXTERNAL_QUERY_HARNESS_IDS}>
-                      {(hid) => {
-                        const active = () => targetHarnessId() === hid;
-                        return (
-                          <button
-                            type="button"
-                            class={active() ? "aw-modal-chip is-active" : "aw-modal-chip"}
-                            data-testid={`fork-harness-${hid}`}
-                            onClick={() => handleHarnessSwitch(hid)}
-                          >
-                            <DriverIcon providerId={hid} size={13} />
-                            <span>{formatCanonicalHarnessName(hid)}</span>
-                          </button>
-                        );
-                      }}
-                    </For>
-                  </div>
+                  <Show
+                    when={enabledHarnessOptions().length > 0}
+                    fallback={
+                      <div class="aw-modal-alert is-warn" data-testid="fork-no-harness-alert">
+                        <div class="aw-modal-alert-main">
+                          <Icon name="info" size={14} />
+                          <span>当前环境节点尚未启用可用 Harness 驱动，请先在设置中集成并启用至少一个驱动。</span>
+                        </div>
+                        <Show when={props.onOpenHarnessSettings}>
+                          {(openSettings) => (
+                            <button
+                              type="button"
+                              class="aw-modal-inline-action"
+                              data-testid="fork-open-harness-settings-btn"
+                              onClick={() => openSettings()()}
+                            >
+                              前往设置
+                            </button>
+                          )}
+                        </Show>
+                      </div>
+                    }
+                  >
+                    <div class="aw-modal-chips">
+                      <For each={enabledHarnessOptions()}>
+                        {(opt) => {
+                          const active = () => targetHarnessId() === opt.harnessId;
+                          const label = () => opt.displayName?.trim() || formatCanonicalHarnessName(opt.harnessId);
+                          return (
+                            <button
+                              type="button"
+                              class={active() ? "aw-modal-chip is-active" : "aw-modal-chip"}
+                              data-testid={`fork-harness-${opt.harnessId}`}
+                              onClick={() => handleHarnessSwitch(opt.harnessId)}
+                            >
+                              <DriverIcon providerId={opt.harnessId} size={13} />
+                              <span>{label()}</span>
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </Show>
                   <span class="aw-modal-hint" data-testid="fork-mode-description">
                     {resolution().reason}
                   </span>

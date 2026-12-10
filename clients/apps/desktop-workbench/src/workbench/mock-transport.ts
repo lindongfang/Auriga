@@ -21,7 +21,9 @@ import {
   type ExternalPreviewItem,
   type FileDiffPayload,
   type HarnessCapabilities,
+  type HarnessCatalogEntry,
   type HarnessDoctorEntry,
+  type HarnessIntegrationSource,
   type HarnessRuntimeConfigItem,
   type HostCreateDirectoryResult,
   type HostDirectoryEntryWire,
@@ -40,6 +42,7 @@ import {
   type TimelineDelta,
   type TimelineGenerationToken,
   type TimelineHistoryItem,
+  type TurnIdleWarningPayload,
   type TurnUsagePayload,
   type WelcomeFrame,
   type WorkspaceFileChangeKind,
@@ -108,6 +111,22 @@ export interface MockHostTestHandle {
   ): void;
   addMockRemoteNode(snap: RemoteNodeSnapshot, sessions?: readonly SessionSummary[]): void;
   pushPairedDevicesWatchSnapshot(devices: readonly PairedDeviceSummary[]): void;
+  setSessionIdleWarning(
+    sessionId: string,
+    warning: TurnIdleWarningPayload | null,
+    options?: { readonly isRunning?: boolean | undefined },
+  ): void;
+  setHarnessCapabilitiesOverride(
+    harnessId: string,
+    patch: Partial<HarnessCapabilities>,
+    nodeId?: string,
+  ): void;
+  injectApprovalCard(
+    sessionId: string,
+    itemKey: string,
+    approvalCard: ApprovalCardPayload,
+    text?: string,
+  ): void;
   injectPushGovernanceFixture(): {
     readonly secretHpkePubkey: string;
     readonly secretPushTargetId: string;
@@ -332,7 +351,61 @@ export function createMockWorkbenchTransport(
     customProgram: string | null;
     detectedProgram: string | null;
     defaultPermissionMode: string | null;
+    displayName: string | null;
+    customArgs: string[];
+    source: HarnessIntegrationSource;
+    removable: boolean;
+    capabilitiesOverride?: Partial<HarnessCapabilities> | null;
   }
+
+  let mockEnvRevision = 1;
+
+  const catalogTemplates = new Map<string, Omit<HarnessCatalogEntry, "integrated">>([
+    [
+      "codex",
+      {
+        harnessId: "codex",
+        displayName: "Codex",
+        driverTrack: "native",
+        defaultArgs: [],
+        detectedProgram: "D:/Tools/codex.exe",
+        installed: true,
+      },
+    ],
+    [
+      "pi",
+      {
+        harnessId: "pi",
+        displayName: "Pi",
+        driverTrack: "standard_acp",
+        defaultArgs: [],
+        detectedProgram: "D:/Tools/pi.exe",
+        installed: true,
+      },
+    ],
+    [
+      "agy",
+      {
+        harnessId: "agy",
+        displayName: "Antigravity (agy)",
+        driverTrack: "standard_acp",
+        defaultArgs: [],
+        detectedProgram: "C:/Program Files/Antigravity/agy.exe",
+        installed: true,
+      },
+    ],
+    [
+      "claude-code",
+      {
+        harnessId: "claude-code",
+        displayName: "Claude Code",
+        driverTrack: "standard_acp",
+        defaultArgs: ["--acp"],
+        detectedProgram: "D:/Tools/claude.exe",
+        installed: true,
+      },
+    ],
+  ]);
 
   const harnessStates = new Map<string, MockHarnessState>([
     [
@@ -342,6 +415,10 @@ export function createMockWorkbenchTransport(
         customProgram: null,
         detectedProgram: "D:/Tools/codex.exe",
         defaultPermissionMode: null,
+        displayName: "Codex",
+        customArgs: [],
+        source: "builtin_plugin",
+        removable: false,
       },
     ],
     [
@@ -351,6 +428,10 @@ export function createMockWorkbenchTransport(
         customProgram: null,
         detectedProgram: "D:/Tools/pi.exe",
         defaultPermissionMode: null,
+        displayName: "Pi",
+        customArgs: [],
+        source: "builtin_plugin",
+        removable: false,
       },
     ],
     [
@@ -360,6 +441,10 @@ export function createMockWorkbenchTransport(
         customProgram: null,
         detectedProgram: "C:/Program Files/Antigravity/agy.exe",
         defaultPermissionMode: null,
+        displayName: "Antigravity (agy)",
+        customArgs: [],
+        source: "builtin_plugin",
+        removable: false,
       },
     ],
   ]);
@@ -449,14 +534,40 @@ export function createMockWorkbenchTransport(
     };
   };
 
+  const resolveCapabilitiesWithOverride = (
+    harnessId: string,
+    st?: MockHarnessState,
+  ): HarnessCapabilities => {
+    const base = mockCapabilitiesFor(harnessId);
+    const patch = st?.capabilitiesOverride;
+    if (!patch) {
+      return base;
+    }
+    return {
+      ...base,
+      ...patch,
+    };
+  };
+
   const toRuntimeItem = (harnessId: string, st: MockHarnessState): HarnessRuntimeConfigItem => ({
     harnessId,
     enabled: st.enabled,
     customProgram: st.customProgram,
     detectedProgram: st.detectedProgram,
     defaultPermissionMode: st.defaultPermissionMode,
-    capabilities: mockCapabilitiesFor(harnessId),
+    capabilities: resolveCapabilitiesWithOverride(harnessId, st),
+    displayName: st.displayName,
+    customArgs: [...st.customArgs],
+    source: st.source,
+    removable: st.removable,
   });
+
+  const buildAvailableCatalog = (redactPaths: boolean): HarnessCatalogEntry[] =>
+    [...catalogTemplates.values()].map((tpl) => ({
+      ...tpl,
+      detectedProgram: redactPaths ? null : (tpl.detectedProgram ?? null),
+      integrated: harnessStates.has(tpl.harnessId),
+    }));
 
   const buildDoctorHarnesses = (): HarnessDoctorEntry[] =>
     ["codex", "pi", "agy"].map((id) => {
@@ -4647,20 +4758,17 @@ export function createMockWorkbenchTransport(
           return;
         }
         const redactPaths = !hasAdminScope();
-        const harnesses = ["codex", "pi", "agy"]
-          .map((id) => {
-            const st = harnessStates.get(id);
-            if (!st) return null;
-            const item = toRuntimeItem(id, st);
-            return redactPaths
-              ? { ...item, customProgram: null, detectedProgram: null }
-              : item;
-          })
-          .filter((x): x is HarnessRuntimeConfigItem => x !== null);
+        const harnesses = [...harnessStates.entries()].map(([id, st]) => {
+          const item = toRuntimeItem(id, st);
+          return redactPaths
+            ? { ...item, customProgram: null, detectedProgram: null, customArgs: [] }
+            : item;
+        });
         respondOk(requestId, {
           action: "harness_config_list",
           data: {
             harnesses,
+            availableCatalog: buildAvailableCatalog(redactPaths),
           },
         });
         return;
@@ -4670,15 +4778,14 @@ export function createMockWorkbenchTransport(
         if (!requireAdmin()) return;
         const p = command.payload;
         const hid = p.harnessId.trim();
-        const existing = harnessStates.get(hid);
-        if (!existing) {
+        if (!hid || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(hid)) {
           emitFrame({
             type: "command_result",
             requestId,
             outcome: {
               status: "err",
               category: "invalid_request",
-              message: `未知 Harness：${hid}`,
+              message: `非法 Harness 标识：${hid}`,
             },
           });
           return;
@@ -4709,9 +4816,21 @@ export function createMockWorkbenchTransport(
           });
           return;
         }
+        const existing = harnessStates.get(hid);
+        const catalogTpl = catalogTemplates.get(hid);
+        const targetState: MockHarnessState = existing ?? {
+          enabled: p.enabled,
+          customProgram: customTrim,
+          detectedProgram: catalogTpl?.detectedProgram ?? null,
+          defaultPermissionMode: null,
+          displayName: p.displayName?.trim() || catalogTpl?.displayName || hid,
+          customArgs: p.customArgs ? [...p.customArgs] : [...(catalogTpl?.defaultArgs ?? [])],
+          source: p.source ?? (catalogTpl ? "builtin_plugin" : "declarative_acp"),
+          removable: true,
+        };
         const permTrim = permRaw?.trim() || null;
         if (permTrim) {
-          const caps = mockCapabilitiesFor(hid);
+          const caps = resolveCapabilitiesWithOverride(hid, targetState);
           if (!caps.permissionModes.some((m) => m.id === permTrim)) {
             emitFrame({
               type: "command_result",
@@ -4725,12 +4844,70 @@ export function createMockWorkbenchTransport(
             return;
           }
         }
-        existing.enabled = p.enabled;
-        existing.customProgram = customTrim;
-        existing.defaultPermissionMode = permTrim;
+        targetState.enabled = p.enabled;
+        targetState.customProgram = customTrim;
+        targetState.defaultPermissionMode = permTrim;
+        if (p.displayName !== undefined) {
+          targetState.displayName = p.displayName?.trim() || targetState.displayName || hid;
+        }
+        if (p.customArgs !== undefined && p.customArgs !== null) {
+          targetState.customArgs = [...p.customArgs];
+        }
+        if (p.source !== undefined && p.source !== null) {
+          targetState.source = p.source;
+        }
+        if (!existing) {
+          harnessStates.set(hid, targetState);
+        }
         respondOk(requestId, {
           action: "harness_config_update",
-          data: toRuntimeItem(hid, existing),
+          data: toRuntimeItem(hid, targetState),
+        });
+        return;
+      }
+
+      case "harness_config_remove": {
+        if (!requireAdmin()) return;
+        const hid = command.payload.harnessId.trim();
+        const existing = harnessStates.get(hid);
+        if (!existing || !existing.removable) {
+          respondOk(requestId, {
+            action: "harness_config_remove",
+            data: {
+              harnessId: hid,
+              removed: false,
+            },
+          });
+          return;
+        }
+        harnessStates.delete(hid);
+        respondOk(requestId, {
+          action: "harness_config_remove",
+          data: {
+            harnessId: hid,
+            removed: true,
+          },
+        });
+        return;
+      }
+
+      case "harness_reload_env": {
+        if (!requireAdmin()) return;
+        mockEnvRevision += 1;
+        const targetId = command.payload.harnessId?.trim();
+        const reloadedIds = targetId
+          ? (harnessStates.has(targetId) ? [targetId] : [])
+          : [...harnessStates.entries()]
+              .filter(([, st]) => st.enabled)
+              .map(([id]) => id);
+        respondOk(requestId, {
+          action: "harness_reload_env",
+          data: {
+            envRevision: mockEnvRevision,
+            pathEntriesCount: 14,
+            reloadedHarnessIds: reloadedIds,
+            reloadedAtMs: Date.now(),
+          },
         });
         return;
       }
@@ -5184,6 +5361,55 @@ export function createMockWorkbenchTransport(
     setSessionsSummary: (nextSessions) => {
       sessions = [...nextSessions];
       broadcastSessionsSummary();
+    },
+    setSessionIdleWarning: (sessionId, warning, opts) => {
+      sessions = sessions.map((s) =>
+        s.sessionId === sessionId
+          ? {
+              ...s,
+              isRunning: opts?.isRunning !== undefined ? opts.isRunning : warning !== null ? true : s.isRunning,
+              idleWarning: warning,
+            }
+          : s,
+      );
+      broadcastSessionsSummary();
+    },
+    setHarnessCapabilitiesOverride: (harnessId, patch, targetNodeId) => {
+      if (targetNodeId) {
+        const list = remoteHarnessConfigsByNode.get(targetNodeId);
+        if (list) {
+          remoteHarnessConfigsByNode.set(
+            targetNodeId,
+            list.map((item) =>
+              item.harnessId === harnessId
+                ? { ...item, capabilities: { ...item.capabilities, ...patch } }
+                : item,
+            ),
+          );
+        }
+        return;
+      }
+      const st = harnessStates.get(harnessId);
+      if (st) {
+        st.capabilitiesOverride = { ...(st.capabilitiesOverride ?? {}), ...patch };
+      }
+    },
+    injectApprovalCard: (sessionId, itemKey, approvalCard, text) => {
+      const anchor = ++nextAnchorSeq;
+      emitStreamDelta(
+        sessionId,
+        {
+          itemKey,
+          kind: "approval_card",
+          turnIndex: 3,
+          isComplete: approvalCard.status !== "pending",
+          textDelta: text ?? approvalCard.toolName,
+          subagentSessionId: approvalCard.subagentSessionId ?? null,
+          approvalCard,
+        },
+        "replace",
+        anchor,
+      );
     },
     triggerCloseGuardWarning: (summary) => {
       for (const listener of closeGuardListeners) {

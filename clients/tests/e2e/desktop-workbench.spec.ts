@@ -1329,7 +1329,8 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("sidebar-header-new-session").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
     await expect(page.getByTestId("new-session-harness-codex")).toHaveCount(0);
-    await expect(page.getByTestId("new-session-harness-agy")).toHaveClass(/is-active/);
+    await expect(page.getByTestId("new-session-harness-pi")).toHaveClass(/is-active/);
+    await expect(page.getByTestId("new-session-harness-agy")).toBeVisible();
     await page.getByTestId("new-session-cancel").click();
 
     await page.getByTestId("sidebar-open-settings").click();
@@ -1777,6 +1778,8 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
 
     // 11.7 390x600 窄视口防溢出
     await page.setViewportSize({ width: 390, height: 600 });
+    await expect(page.getByTestId("aw-left-sidebar")).toHaveCount(0);
+    await expect(page.getByTestId("aw-toggle-right-btn")).toHaveCount(0);
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();
   });
@@ -2108,6 +2111,197 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
 
     await page.setViewportSize({ width: 390, height: 600 });
     await expect(page.getByTestId("aw-left-sidebar")).toHaveCount(0);
+    await assertShellBoundsAndInvariants(page);
+
+    guards.assertZeroErrors();
+  });
+
+  test("Issue #427 (P3-FE1): 空模型隐藏与缺省透传、按需集成与本机环境重载（远端保护）、10 分钟静默轻提示保活消退", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?multinode=1");
+    await expect(page.getByTestId("sidebar-header-new-session")).toBeVisible();
+
+    // 1. D2 / D3：空模型列表时自然隐藏模型下拉框且不渲染伪默认；未改选权限模式透传 null；改选后切回默认仍传 null
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.setHarnessCapabilitiesOverride("codex", {
+        models: [],
+        defaultModel: null,
+      });
+    });
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-model-field")).toHaveCount(0);
+    await expect(page.getByTestId("new-session-permission-trigger")).toContainText(
+      "workspace-write",
+    );
+    await page.getByTestId("new-session-title-input").fill("Empty Model Default Perm");
+    await page.getByTestId("new-session-dir-input").fill("D:/Workspace/Auriga");
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+
+    const emptyModelCreatePayload = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return [...calls].reverse().find((c) => c.action === "session_create")?.payload as
+        | Record<string, unknown>
+        | undefined;
+    });
+    expect(emptyModelCreatePayload?.model).toBeNull();
+    expect(emptyModelCreatePayload?.permissionMode).toBeNull();
+
+    // 恢复模型列表后重新打开弹窗：动态呈现模型下拉；将权限模式改选后再切回默认 workspace-write 仍透传 null
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.setHarnessCapabilitiesOverride("codex", {
+        models: ["gpt-5-codex", "o3"],
+        defaultModel: "gpt-5-codex",
+      });
+    });
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("new-session-model-field")).toBeVisible();
+    await page.getByTestId("new-session-permission-trigger").click();
+    await page.getByTestId("new-session-permission-option-read-only").click();
+    await page.getByTestId("new-session-permission-trigger").click();
+    await page.getByTestId("new-session-permission-option-workspace-write").click();
+    await page.getByTestId("new-session-title-input").fill("Revert Perm To Default");
+    await page.getByTestId("new-session-dir-input").fill("D:/Workspace/Auriga");
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+
+    const revertedPermPayload = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return [...calls].reverse().find((c) => c.action === "session_create")?.payload as
+        | Record<string, unknown>
+        | undefined;
+    });
+    expect(revertedPermPayload?.model).toBeNull();
+    expect(revertedPermPayload?.permissionMode).toBeNull();
+
+    // 2. D8 / D4：10 分钟静默轻提示展示、零 D4 手动释放按钮、切会话保活、断连重连保活、收到新输出自动消退与一键中断
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.setSessionIdleWarning(
+        "sess-beta",
+        { idleSecs: 605, triggeredAtMs: Date.now() - 5000 },
+        { isRunning: true },
+      );
+    });
+    await page.getByTestId("sidebar-session-select-sess-beta").click();
+    await expect(page.getByTestId("turn-idle-warning-bar")).toBeVisible();
+    await expect(page.getByTestId("turn-idle-warning-text")).toContainText(
+      "已 10 分钟无新输出",
+    );
+    await expect(page.getByTestId("turn-idle-warning-cancel")).toBeVisible();
+    await expect(page.locator('button:has-text("释放占用"), button:has-text("释放热线程")')).toHaveCount(
+      0,
+    );
+
+    // 切往 sess-alpha 再切回 sess-beta：轻提示保活
+    await page.getByTestId("sidebar-session-select-sess-alpha").click();
+    await expect(page.getByTestId("turn-idle-warning-bar")).toHaveCount(0);
+    await page.getByTestId("sidebar-session-select-sess-beta").click();
+    await expect(page.getByTestId("turn-idle-warning-bar")).toBeVisible();
+
+    // 触发本机断连并重连后切回 sess-beta：轻提示跨重连依然保活
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.triggerHostDisconnect("mock network drop");
+    });
+    await expect(page.getByTestId("composer-reconnect-btn")).toBeVisible();
+    await page.getByTestId("composer-reconnect-btn").click();
+    await expect(page.getByTestId("composer-reconnect-btn")).toHaveCount(0);
+    await page.getByTestId("sidebar-session-select-sess-beta").click();
+    await expect(page.getByTestId("turn-idle-warning-bar")).toBeVisible();
+
+    // 推送新输出：轻提示自动消退
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.pushDeltaItem("sess-beta", "idle-wake-1", "新输出已到达");
+    });
+    await expect(page.getByTestId("turn-idle-warning-bar")).toHaveCount(0);
+
+    // 再次触发静默预警并点击「中断」按钮触发 session_cancel
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.setSessionIdleWarning(
+        "sess-beta",
+        { idleSecs: 615, triggeredAtMs: Date.now() },
+        { isRunning: true },
+      );
+    });
+    await expect(page.getByTestId("turn-idle-warning-bar")).toBeVisible();
+    await page.getByTestId("turn-idle-warning-cancel").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_cancel",
+          ).length,
+        ),
+      )
+      .toBeGreaterThanOrEqual(1);
+
+    // 3. D1 / D9：设置页按需添加/移除集成、本机「重载环境并平滑重启」调用 harness_reload_env，切至远程节点时隐藏按钮并提示仅本机可用
+    await page.getByTestId("sidebar-open-settings").click();
+    await expect(page.getByTestId("settings-modal")).toBeVisible();
+    await page.getByTestId("settings-nav-harnesses").click();
+    await expect(page.getByTestId("settings-tab-harnesses")).toBeVisible();
+
+    // 本机环境重载入口
+    await expect(page.getByTestId("harness-reload-env-btn")).toBeVisible();
+    await page.getByTestId("harness-reload-env-btn").click();
+    await expect(page.getByTestId("harness-reload-env-result")).toBeVisible();
+    await expect(page.getByTestId("harness-reload-env-result")).toContainText("环境已重载");
+
+    // 按需添加目录驱动并支持移除
+    await expect(page.getByTestId("harness-catalog-add-claude-code")).toBeVisible();
+    await page.getByTestId("harness-catalog-add-claude-code").click();
+    await expect(page.getByTestId("harness-card-claude-code")).toBeVisible();
+    await page.getByTestId("harness-expand-claude-code").click();
+    await expect(page.getByTestId("harness-remove-claude-code")).toBeVisible();
+    await page.getByTestId("harness-remove-claude-code").click();
+    await expect(page.getByTestId("harness-card-claude-code")).toHaveCount(0);
+
+    // 4. 在本机节点输入框填写未保存自定义路径草稿后直接切换启停开关，验证绝不顺带提交未保存草稿
+    if ((await page.getByTestId("harness-custom-program-codex").count()) === 0) {
+      await page.getByTestId("harness-expand-codex").click();
+    }
+    await page.getByTestId("harness-custom-program-codex").fill("/tmp/unsaved-codex-draft");
+    await page.getByTestId("harness-toggle-codex").click();
+    const toggleWithoutDraftPayload = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return [...calls].reverse().find((c) => c.action === "harness_config_update")?.payload as
+        | Record<string, unknown>
+        | undefined;
+    });
+    expect(toggleWithoutDraftPayload?.harnessId).toBe("codex");
+    expect(toggleWithoutDraftPayload?.enabled).toBe(false);
+    expect(toggleWithoutDraftPayload?.customProgram).toBeNull();
+    // 恢复启用
+    await page.getByTestId("harness-toggle-codex").click();
+
+    // 切换至远程节点视图：隐藏环境重载按钮并给出简洁中文说明
+    const reloadCallsBeforeRemote = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "harness_reload_env",
+      ).length,
+    );
+    await page.getByTestId("harness-node-tab-remote-gpu-1").click();
+    await expect(page.getByTestId("harness-reload-env-btn")).toHaveCount(0);
+    await expect(page.getByTestId("harness-reload-env-remote-notice")).toContainText(
+      "仅支持在本机节点重载环境",
+    );
+    const reloadCallsAfterRemote = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "harness_reload_env",
+      ).length,
+    );
+    expect(reloadCallsAfterRemote).toBe(reloadCallsBeforeRemote);
+
+    // 双视口零溢出
+    await assertShellBoundsAndInvariants(page);
+    await page.getByTestId("settings-close-btn").click();
+    await page.setViewportSize({ width: 390, height: 600 });
+    await expect(page.getByTestId("aw-left-sidebar")).toHaveCount(0);
+    await expect(page.getByTestId("aw-toggle-right-btn")).toHaveCount(0);
     await assertShellBoundsAndInvariants(page);
 
     guards.assertZeroErrors();

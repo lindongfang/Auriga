@@ -27,6 +27,14 @@ export function formatTimelineItemRawJson(item: ProjectedTimelineItem): string {
     subagentSessionId: item.subagentSessionId ?? null,
     delegation: item.delegation ?? null,
     approvalCard: item.approvalCard ?? null,
+    elicitationCard: item.elicitationCard ?? null,
+    fileDiff: item.fileDiff ?? null,
+    planChecklist: item.planChecklist ?? null,
+    turnUsage: item.turnUsage ?? null,
+    promptStatus: item.promptStatus ?? null,
+    compactedAtMs: item.compactedAtMs ?? null,
+    createdAtMs: item.createdAtMs ?? null,
+    payloadRawBytes: item.payloadRawBytes ?? null,
     text: item.text,
   };
   return JSON.stringify(normalized, null, 2);
@@ -36,15 +44,24 @@ export function formatTimelineItemRawJson(item: ProjectedTimelineItem): string {
 export function summarizeTimelineItemInspector(
   item: ProjectedTimelineItem,
 ): TimelineInspectorSummary {
+  const nullableFields: readonly unknown[] = [
+    item.subagentSessionId,
+    item.delegation,
+    item.approvalCard,
+    item.elicitationCard,
+    item.fileDiff,
+    item.planChecklist,
+    item.turnUsage,
+    item.promptStatus,
+    item.compactedAtMs,
+    item.createdAtMs,
+    item.payloadRawBytes,
+  ];
   let fieldCount = 7;
-  if (item.subagentSessionId !== null && item.subagentSessionId !== undefined) {
-    fieldCount += 1;
-  }
-  if (item.delegation !== null && item.delegation !== undefined) {
-    fieldCount += 1;
-  }
-  if (item.approvalCard !== null && item.approvalCard !== undefined) {
-    fieldCount += 1;
+  for (const field of nullableFields) {
+    if (field !== null && field !== undefined) {
+      fieldCount += 1;
+    }
   }
   return {
     key: item.itemKey,

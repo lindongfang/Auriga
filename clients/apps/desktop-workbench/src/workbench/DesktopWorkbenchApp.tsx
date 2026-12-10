@@ -30,6 +30,8 @@ import {
   type FileDiffEntry,
   type FileDiffPayload,
   type HarnessCapabilities,
+  type HarnessCatalogEntry,
+  type HarnessReloadEnvResult,
   type HarnessRuntimeConfigItem,
   type HostBackupCreatedResult,
   type HostDoctorSummary,
@@ -130,6 +132,7 @@ import {
   resolveEffectiveSettingsScope,
   resolveSettingsCapabilities,
   savePersistedReadingWidth,
+  type HarnessConfigUpdateInput,
   type ReadingWidthPx,
   type SettingsEnvironmentNode,
   type SettingsTabId,
@@ -258,7 +261,15 @@ export function DesktopWorkbenchApp() {
   const [harnessConfigsByNode, setHarnessConfigsByNode] = createSignal<
     Readonly<Record<string, readonly HarnessRuntimeConfigItem[]>>
   >({});
+  const [harnessCatalogByNode, setHarnessCatalogByNode] = createSignal<
+    Readonly<Record<string, readonly HarnessCatalogEntry[]>>
+  >({});
+  const [activeHarnessNodeId, setActiveHarnessNodeId] = createSignal("");
   const [harnessBusy, setHarnessBusy] = createSignal(false);
+  const [reloadEnvBusy, setReloadEnvBusy] = createSignal(false);
+  const [reloadEnvResult, setReloadEnvResult] =
+    createSignal<HarnessReloadEnvResult | null>(null);
+  const [reloadEnvError, setReloadEnvError] = createSignal<string | null>(null);
   const [activeStorageNodeId, setActiveStorageNodeId] = createSignal("");
   const [doctorReport, setDoctorReport] = createSignal<HostDoctorSummary | null>(null);
   const [doctorBusy, setDoctorBusy] = createSignal(false);
@@ -481,22 +492,49 @@ export function DesktopWorkbenchApp() {
     deriveSubagentInspectorEntries(activeTimeline(), selectedSummary()),
   );
 
-  const localHarnessConfigs = createMemo<readonly HarnessRuntimeConfigItem[]>(() => {
-    const localId = store.state.localNodeId;
-    return localId ? (harnessConfigsByNode()[localId] ?? []) : [];
+  const activeHarnessTargetNodeId = createMemo(
+    () => activeHarnessNodeId() || store.state.localNodeId || store.state.activeNodeId || "",
+  );
+
+  const activeNodeHarnessConfigs = createMemo<readonly HarnessRuntimeConfigItem[]>(() => {
+    const targetId = activeHarnessTargetNodeId();
+    return targetId ? (harnessConfigsByNode()[targetId] ?? []) : [];
   });
 
-  const setNodeHarnessConfigs = (nodeId: string, items: readonly HarnessRuntimeConfigItem[]) => {
+  const activeNodeHarnessCatalog = createMemo<readonly HarnessCatalogEntry[]>(() => {
+    const targetId = activeHarnessTargetNodeId();
+    return targetId ? (harnessCatalogByNode()[targetId] ?? []) : [];
+  });
+
+  const setNodeHarnessConfigs = (
+    nodeId: string,
+    items: readonly HarnessRuntimeConfigItem[],
+    catalog?: readonly HarnessCatalogEntry[],
+  ) => {
     if (!nodeId) return;
     setHarnessConfigsByNode((prev) => ({
       ...prev,
       [nodeId]: items,
     }));
+    if (catalog !== undefined) {
+      setHarnessCatalogByNode((prev) => ({
+        ...prev,
+        [nodeId]: catalog,
+      }));
+    }
   };
 
   const clearNodeHarnessConfigs = (nodeId: string) => {
     if (!nodeId) return;
     setHarnessConfigsByNode((prev) => {
+      if (!(nodeId in prev)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+    setHarnessCatalogByNode((prev) => {
       if (!(nodeId in prev)) {
         return prev;
       }
@@ -519,7 +557,7 @@ export function DesktopWorkbenchApp() {
       .sendCommand(nextRequestId(), "harness_config_list", {})
       .then((res) => {
         if (mounted) {
-          setNodeHarnessConfigs(nid, res.harnesses);
+          setNodeHarnessConfigs(nid, res.harnesses, res.availableCatalog ?? []);
         }
       })
       .catch(() => {});
@@ -532,25 +570,12 @@ export function DesktopWorkbenchApp() {
       store.state.nodeId ||
       store.state.localNodeId;
     const list = targetNodeId ? (harnessConfigsByNode()[targetNodeId] ?? []) : [];
-    if (list.length > 0) {
-      return list
-        .filter((h) => h.enabled)
-        .map((h) => ({
-          harnessId: h.harnessId,
-          defaultModel: h.capabilities.defaultModel ?? null,
-        }));
-    }
-    const targetNodeSessions = targetNodeId
-      ? (store.state.nodesById[targetNodeId]?.sessions ?? [])
-      : [];
-    const fallbackDefaultModel = (hid: string): string | null =>
-      targetNodeSessions.find((s) => s.harnessId === hid && s.capabilities)?.capabilities
-        ?.defaultModel ?? null;
-    return [
-      { harnessId: "codex", defaultModel: fallbackDefaultModel("codex") },
-      { harnessId: "agy", defaultModel: fallbackDefaultModel("agy") },
-      { harnessId: "pi", defaultModel: fallbackDefaultModel("pi") },
-    ];
+    return list
+      .filter((h) => h.enabled)
+      .map((h) => ({
+        harnessId: h.harnessId,
+        defaultModel: h.capabilities.defaultModel ?? null,
+      }));
   });
 
   const activeCapabilities = createMemo<HarnessCapabilities>(() => {
@@ -768,7 +793,11 @@ export function DesktopWorkbenchApp() {
         store.setHostStatus(statusSnap, store.state.localNodeId);
       }
       if (harnessList && store.state.localNodeId) {
-        setNodeHarnessConfigs(store.state.localNodeId, harnessList.harnesses);
+        setNodeHarnessConfigs(
+          store.state.localNodeId,
+          harnessList.harnesses,
+          harnessList.availableCatalog ?? [],
+        );
       }
       if (gwStatus) {
         setGatewayStatus(gwStatus);
@@ -980,7 +1009,11 @@ export function DesktopWorkbenchApp() {
         ]);
         if (!mounted || !remoteRuntimes.has(snap.nodeId)) return;
         if (harnessList) {
-          setNodeHarnessConfigs(snap.nodeId, harnessList.harnesses);
+          setNodeHarnessConfigs(
+            snap.nodeId,
+            harnessList.harnesses,
+            harnessList.availableCatalog ?? [],
+          );
         }
         store.setSessions(list.sessions, snap.nodeId);
         const existingNode = store.state.nodesById[snap.nodeId];
@@ -1031,6 +1064,9 @@ export function DesktopWorkbenchApp() {
     if (!activeStorageNodeId()) {
       setActiveStorageNodeId(welcome.nodeId);
     }
+    if (!activeHarnessNodeId()) {
+      setActiveHarnessNodeId(welcome.nodeId);
+    }
     const scope = welcome.grantedScope;
 
     if (canReadSessions(scope) || canManageHost(scope)) {
@@ -1061,7 +1097,11 @@ export function DesktopWorkbenchApp() {
           .sendCommand(nextRequestId(), "harness_config_list", {})
           .then((harnessList) => {
             if (mounted) {
-              setNodeHarnessConfigs(welcome.nodeId, harnessList.harnesses);
+              setNodeHarnessConfigs(
+                welcome.nodeId,
+                harnessList.harnesses,
+                harnessList.availableCatalog ?? [],
+              );
             }
           })
           .catch(() => {});
@@ -2175,12 +2215,7 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  const handleUpdateHarnessConfig = async (input: {
-    readonly harnessId: string;
-    readonly enabled: boolean;
-    readonly customProgram: string | null;
-    readonly defaultPermissionMode: string | null;
-  }) => {
+  const handleUpdateHarnessConfig = async (input: HarnessConfigUpdateInput) => {
     const t = localTransport();
     if (!t || !canManage()) return;
     setHarnessBusy(true);
@@ -2190,6 +2225,11 @@ export function DesktopWorkbenchApp() {
         enabled: input.enabled,
         customProgram: input.customProgram,
         defaultPermissionMode: input.defaultPermissionMode,
+        ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
+        ...(input.customArgs !== undefined
+          ? { customArgs: input.customArgs ? [...input.customArgs] : null }
+          : {}),
+        ...(input.source !== undefined ? { source: input.source } : {}),
       });
       const localId = store.state.localNodeId;
       if (localId) {
@@ -2203,11 +2243,57 @@ export function DesktopWorkbenchApp() {
             [localId]: nextList,
           };
         });
+        refreshNodeHarnessConfigs(localId);
       }
     } catch (err) {
       store.setStatusBanner(err instanceof Error ? err.message : String(err));
     } finally {
       setHarnessBusy(false);
+    }
+  };
+
+  const handleRemoveHarnessConfig = async (harnessId: string) => {
+    const t = localTransport();
+    if (!t || !canManage()) return;
+    setHarnessBusy(true);
+    try {
+      await t.sendCommand(nextRequestId(), "harness_config_remove", { harnessId });
+      const localId = store.state.localNodeId;
+      if (localId) {
+        refreshNodeHarnessConfigs(localId);
+      }
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setHarnessBusy(false);
+    }
+  };
+
+  const handleReloadHarnessEnv = async () => {
+    const t = localTransport();
+    const localId = store.state.localNodeId;
+    const targetId = activeHarnessTargetNodeId();
+    if (!t || !canManage() || !localId || targetId !== localId || reloadEnvBusy()) {
+      return;
+    }
+    setReloadEnvBusy(true);
+    setReloadEnvError(null);
+    try {
+      const res = await t.sendCommand(nextRequestId(), "harness_reload_env", {});
+      if (!mounted) return;
+      setReloadEnvResult(res);
+      const list = await t.sendCommand(nextRequestId(), "harness_config_list", {});
+      if (mounted) {
+        setNodeHarnessConfigs(localId, list.harnesses, list.availableCatalog ?? []);
+      }
+    } catch (err) {
+      if (mounted) {
+        setReloadEnvError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (mounted) {
+        setReloadEnvBusy(false);
+      }
     }
   };
 
@@ -2502,6 +2588,7 @@ export function DesktopWorkbenchApp() {
                 onCopyCode={(code) => copyTextToClipboard(code)}
                 onCopyMessage={(item) => copyTextToClipboard(item.text)}
                 onCopyText={(text) => copyTextToClipboard(text)}
+                onCancelRun={handleCancelRun}
                 onUnarchiveSession={handleUnarchiveSelectedSession}
                 onQuickStarter={(prompt) =>
                   void handleSendPrompt({
@@ -2936,10 +3023,19 @@ export function DesktopWorkbenchApp() {
             sourceSession={forkTarget()?.session ?? null}
             initialHarnessId={forkTarget()?.initialHarnessId}
             nodesById={store.state.nodesById}
+            harnessConfigsByNode={harnessConfigsByNode()}
             isExternalPreviewLocked={store.state.externalPreviewThread !== null}
             busy={sessionModalBusy()}
             onClose={() => setForkTarget(null)}
             onProbeNode={handleProbeNode}
+            onOpenHarnessSettings={
+              canManage()
+                ? () => {
+                    setForkTarget(null);
+                    openSettingsAt("harnesses");
+                  }
+                : undefined
+            }
             onSubmit={handleForkSubmit}
           />
 
@@ -3052,8 +3148,17 @@ export function DesktopWorkbenchApp() {
             gatewayError={gatewayError()}
             pendingPairingRequests={pendingPairingRequests()}
             pairedDevices={pairedDevices()}
-            harnesses={localHarnessConfigs()}
+            harnesses={activeNodeHarnessConfigs()}
+            availableCatalog={activeNodeHarnessCatalog()}
+            activeHarnessNodeId={activeHarnessTargetNodeId()}
+            onSelectHarnessNode={(nid) => {
+              setActiveHarnessNodeId(nid);
+              refreshNodeHarnessConfigs(nid);
+            }}
             harnessBusy={harnessBusy()}
+            reloadEnvBusy={reloadEnvBusy()}
+            reloadEnvResult={reloadEnvResult()}
+            reloadEnvError={reloadEnvError()}
             focusHarnessId={focusHarnessId()}
             defaultWorktree={defaultWorktree()}
             theme={theme()}
@@ -3081,6 +3186,8 @@ export function DesktopWorkbenchApp() {
             onDecidePairingRequest={handleDecidePairingRequest}
             onRevokeDevice={handleRevokeDevice}
             onUpdateHarnessConfig={handleUpdateHarnessConfig}
+            onRemoveHarnessConfig={handleRemoveHarnessConfig}
+            onReloadHarnessEnv={handleReloadHarnessEnv}
             onToggleDefaultWorktree={setDefaultWorktree}
             onChangeTheme={(next) => setTheme(normalizeThemeScheme(next))}
             onChangeDensity={setDisplayMode}

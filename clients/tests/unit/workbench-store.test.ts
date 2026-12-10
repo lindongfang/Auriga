@@ -1351,4 +1351,78 @@ describe("WKBN-022: 状态机闭环、筛选防跳台、复合键草稿/租约�
     expect(finalItem?.text).toBe("hello world!");
     expect(finalItem?.isComplete).toBe(true);
   });
+
+  it("Issue #427 (D8): idleWarning 切会话/拉历史保活，收到新流式输出自动清除，Watch 更新为 null 同步清除", () => {
+    const store = createWorkbenchStore();
+    store.setConnected("local-node", "local_owner");
+    store.setSessions(
+      [
+        makeSummary("sess-warn", {
+          generation: GEN1,
+          isRunning: true,
+          idleWarning: { idleSecs: 600, triggeredAtMs: 1_765_000_000_000 },
+        }),
+        makeSummary("sess-other", { generation: GEN1 }),
+      ],
+      "local-node",
+    );
+    store.selectSession("sess-warn", "local-node");
+    expect(store.state.sessions.find((s) => s.sessionId === "sess-warn")?.idleWarning?.idleSecs).toBe(
+      600,
+    );
+
+    // 切往另一会话再切回，并合并历史快照页：idleWarning 必须保持存活
+    store.selectSession("sess-other", "local-node");
+    store.selectSession("sess-warn", "local-node");
+    store.mergeHistoryPage("local-node", {
+      sessionId: "sess-warn",
+      generation: GEN1,
+      subagentSessionId: null,
+      items: [],
+      hasWriteGap: false,
+      nextCursorTurn: null,
+      totalTurns: 1,
+      persistedWatermarkSeq: 1,
+    });
+    expect(store.state.sessions.find((s) => s.sessionId === "sess-warn")?.idleWarning?.idleSecs).toBe(
+      600,
+    );
+
+    // 收到新的实时流式文本增量：自动消退清除 idleWarning
+    store.mergeStreamDelta("local-node", {
+      streamId: "sess-warn",
+      stamp: { generation: GEN1, eventSeq: 2, anchorSeq: 2 },
+      mergeMode: "append",
+      coalesced: false,
+      delta: {
+        itemKey: "asst-new-1",
+        kind: "assistant_message",
+        turnIndex: 0,
+        isComplete: false,
+        textDelta: "继续输出中…",
+        subagentSessionId: null,
+      },
+    });
+    expect(store.state.sessions.find((s) => s.sessionId === "sess-warn")?.idleWarning).toBeNull();
+    expect(
+      store.state.nodesById["local-node"]?.sessions.find((s) => s.sessionId === "sess-warn")
+        ?.idleWarning,
+    ).toBeNull();
+
+    // 重新由 Watch 下发预警，随后 Watch 将字段省略（null/undefined）时 reconcile 正常同步清除
+    store.setSessions(
+      [
+        makeSummary("sess-warn", {
+          generation: GEN1,
+          isRunning: true,
+          idleWarning: { idleSecs: 620, triggeredAtMs: 1_765_000_010_000 },
+        }),
+      ],
+      "local-node",
+    );
+    expect(store.state.sessions[0]?.idleWarning?.idleSecs).toBe(620);
+
+    store.setSessions([makeSummary("sess-warn", { generation: GEN1, isRunning: false })], "local-node");
+    expect(store.state.sessions[0]?.idleWarning).toBeNull();
+  });
 });

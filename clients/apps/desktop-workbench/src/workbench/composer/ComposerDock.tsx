@@ -482,6 +482,7 @@ export function ComposerDock(props: ComposerDockProps) {
       cleanedText: extracted.cleanedText,
       mentions: finalMentions,
       attachments: props.attachments,
+      requireNonEmptyText: props.isExternalPreview,
     });
 
     if (!outbound.text && outbound.attachmentBlobIds.length === 0) {
@@ -835,10 +836,20 @@ export function ComposerDock(props: ComposerDockProps) {
                 }}
                 onChangeEffort={(nextEffort) => {
                   if (isEditingLocked()) return;
-                  setSelectedEffortByScope((prev) => ({
-                    ...prev,
-                    [props.scopeKey]: nextEffort,
-                  }));
+                  setSelectedEffortByScope((prev) => {
+                    if (nextEffort === null) {
+                      if (!Object.prototype.hasOwnProperty.call(prev, props.scopeKey)) {
+                        return prev;
+                      }
+                      const next = { ...prev };
+                      delete next[props.scopeKey];
+                      return next;
+                    }
+                    return {
+                      ...prev,
+                      [props.scopeKey]: nextEffort,
+                    };
+                  });
                 }}
                 onChangePermissionMode={(nextPermId) => {
                   if (isEditingLocked()) return;

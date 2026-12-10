@@ -29,6 +29,7 @@ import {
   collectUnloadedSubagentIds,
   computePrependedScrollTop,
   deriveConversationHeaderStatus,
+  deriveTurnIdleWarningView,
   summarizeWorkspaceTopology,
   type PendingAttentionItem,
 } from "./conversation-model.js";
@@ -79,6 +80,7 @@ export interface ConversationCanvasProps {
   readonly onCopyMessage?: ((item: ProjectedTimelineItem) => void) | undefined;
   readonly onCopyText?: ((text: string) => void) | undefined;
   readonly onUnarchiveSession?: (() => Promise<void> | void) | undefined;
+  readonly onCancelRun?: (() => Promise<void> | void) | undefined;
   readonly onQuickStarter?: ((prompt: string) => Promise<void> | void) | undefined;
   readonly hasOverlayDock?: boolean | undefined;
   readonly dockHeightPx?: number | undefined;
@@ -95,6 +97,7 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
     null,
   );
   const [showScrollBottom, setShowScrollBottom] = createSignal(false);
+  const [cancellingIdleRun, setCancellingIdleRun] = createSignal(false);
 
   let scrollViewportRef: HTMLDivElement | undefined;
   let highlightTimer: ReturnType<typeof setTimeout> | null = null;
@@ -125,6 +128,10 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
 
   const attentionSummary = createMemo(() =>
     buildPendingAttentionSummary(props.timeline, subagentIndexList()),
+  );
+
+  const idleWarningView = createMemo(() =>
+    deriveTurnIdleWarningView(props.session, props.timeline, pendingGates()),
   );
 
   const topology = createMemo(() =>
@@ -371,6 +378,18 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
         props.onQuickStarter,
     );
 
+  const handleCancelFromIdleWarning = async () => {
+    if (!props.onCancelRun || cancellingIdleRun()) {
+      return;
+    }
+    setCancellingIdleRun(true);
+    try {
+      await props.onCancelRun();
+    } finally {
+      setCancellingIdleRun(false);
+    }
+  };
+
   return (
     <section
       class="conv-canvas"
@@ -538,6 +557,38 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
                   onCopyMessage={props.onCopyMessage}
                 />
               </Show>
+            )}
+          </Show>
+
+          <Show when={idleWarningView()}>
+            {(warning) => (
+              <div
+                class="conv-idle-warning-bar"
+                role="status"
+                data-testid="turn-idle-warning-bar"
+                data-idle-secs={warning().idleSecs}
+              >
+                <div class="conv-idle-warning-left">
+                  <Icon name="history" size={14} class="conv-idle-warning-icon" />
+                  <span
+                    class="conv-idle-warning-text"
+                    data-testid="turn-idle-warning-text"
+                  >
+                    {warning().message}
+                  </span>
+                </div>
+                <Show when={props.canInteract && props.nodeConnected && props.onCancelRun}>
+                  <button
+                    type="button"
+                    class="desktop-button tl-btn-compact conv-idle-warning-cancel"
+                    data-testid="turn-idle-warning-cancel"
+                    disabled={cancellingIdleRun()}
+                    onClick={() => void handleCancelFromIdleWarning()}
+                  >
+                    {cancellingIdleRun() ? "中断中…" : "中断"}
+                  </button>
+                </Show>
+              </div>
             )}
           </Show>
         </div>

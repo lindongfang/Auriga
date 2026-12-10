@@ -338,6 +338,16 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
     return node ? canReadSessions(node.grantedScope) : false;
   });
 
+  const resolveExternalHarnessesForNode = (nodeId: string) => {
+    const configs = nodeId ? (props.harnessConfigsByNode?.[nodeId] ?? []) : [];
+    return configs
+      .filter((cfg) => cfg.enabled)
+      .map((cfg) => ({
+        harnessId: cfg.harnessId,
+        displayName: cfg.displayName ?? null,
+      }));
+  };
+
   const handleOpenExternalModal = (target: {
     readonly nodeId: string;
     readonly dirKey: string;
@@ -352,9 +362,20 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
     ) {
       return;
     }
+    const available = resolveExternalHarnessesForNode(target.nodeId);
+    if (available.length === 0) {
+      setExternalModalTarget(target);
+      return;
+    }
     const existingBrowser = externalBrowsers()[target.dirKey];
     const harnessId =
-      existingBrowser?.harnessId ?? (target.defaultHarnessId || "codex");
+      (existingBrowser && available.some((h) => h.harnessId === existingBrowser.harnessId)
+        ? existingBrowser.harnessId
+        : null) ??
+      (target.defaultHarnessId && available.some((h) => h.harnessId === target.defaultHarnessId)
+        ? target.defaultHarnessId
+        : null) ??
+      available[0]!.harnessId;
     setExternalModalTarget(target);
     void handleQueryExternalHarness(
       target.nodeId,
@@ -933,11 +954,15 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
         displayName={externalModalTarget()?.displayName ?? ""}
         connected={externalModalConnected()}
         canRead={externalModalCanRead()}
+        availableHarnesses={resolveExternalHarnessesForNode(externalModalTarget()?.nodeId ?? "")}
         browser={
           externalModalTarget()
             ? (externalBrowsers()[externalModalTarget()!.dirKey] ??
-                createClosedDirectoryExternalState(externalModalTarget()!.defaultHarnessId))
-            : createClosedDirectoryExternalState("codex")
+                createClosedDirectoryExternalState(
+                  resolveExternalHarnessesForNode(externalModalTarget()!.nodeId)[0]?.harnessId ??
+                    externalModalTarget()!.defaultHarnessId,
+                ))
+            : createClosedDirectoryExternalState("")
         }
         nodeSessions={externalModalNode()?.sessions ?? []}
         activeExternalKey={props.externalPreviewThread?.key ?? null}

@@ -11,6 +11,8 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import type {
   AccessScope,
   HarnessCapabilities,
+  HarnessCatalogEntry,
+  HarnessReloadEnvResult,
   HarnessRuntimeConfigItem,
   HostBackupCreatedResult,
   HostDoctorSummary,
@@ -45,6 +47,7 @@ import {
   type WorkspaceOpenViewMode,
 } from "../modals/command-center-model.js";
 import type { SettingsEnvironmentNode } from "./EnvironmentsTab.js";
+import type { HarnessConfigUpdateInput } from "./HarnessesTab.js";
 import { SettingsModal } from "./SettingsModal.js";
 import {
   DEFAULT_READING_WIDTH_PX,
@@ -223,7 +226,13 @@ export function SettingsCenterPreview() {
   } | null>(null);
 
   const [harnesses, setHarnesses] = createSignal<readonly HarnessRuntimeConfigItem[]>([]);
+  const [availableCatalog, setAvailableCatalog] = createSignal<readonly HarnessCatalogEntry[]>([]);
+  const [activeHarnessNodeId, setActiveHarnessNodeId] = createSignal("auriga-preview");
   const [harnessBusy, setHarnessBusy] = createSignal(false);
+  const [reloadEnvBusy, setReloadEnvBusy] = createSignal(false);
+  const [reloadEnvResult, setReloadEnvResult] =
+    createSignal<HarnessReloadEnvResult | null>(null);
+  const [reloadEnvError, setReloadEnvError] = createSignal<string | null>(null);
   const [simulateMissingPiPath, setSimulateMissingPiPath] = createSignal(false);
 
   const [activeStorageNodeId, setActiveStorageNodeId] = createSignal("auriga-preview");
@@ -266,11 +275,13 @@ export function SettingsCenterPreview() {
       setPendingPairingRequests(pending.requests);
       setPairedDevices(devs.devices);
       setHarnesses(harnessList.harnesses);
+      setAvailableCatalog(harnessList.availableCatalog ?? []);
     } else {
       setGatewayStatus(null);
       setPendingPairingRequests([]);
       setPairedDevices([]);
       setHarnesses([]);
+      setAvailableCatalog([]);
     }
 
     if (caps.canAccessStorage) {
@@ -517,12 +528,7 @@ export function SettingsCenterPreview() {
     }
   };
 
-  const handleUpdateHarnessConfig = async (input: {
-    readonly harnessId: string;
-    readonly enabled: boolean;
-    readonly customProgram: string | null;
-    readonly defaultPermissionMode: string | null;
-  }) => {
+  const handleUpdateHarnessConfig = async (input: HarnessConfigUpdateInput) => {
     if (!activeTransport) return;
     setHarnessBusy(true);
     try {
@@ -531,13 +537,50 @@ export function SettingsCenterPreview() {
         enabled: input.enabled,
         customProgram: input.customProgram,
         defaultPermissionMode: input.defaultPermissionMode,
+        ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
+        ...(input.customArgs !== undefined
+          ? { customArgs: input.customArgs ? [...input.customArgs] : null }
+          : {}),
+        ...(input.source !== undefined ? { source: input.source } : {}),
       });
-      setHarnesses((prev) =>
-        prev.map((h) => (h.harnessId === updated.harnessId ? updated : h)),
-      );
+      const listRes = await activeTransport.sendCommand(nextReqId(), "harness_config_list", {});
+      setHarnesses(listRes.harnesses);
+      setAvailableCatalog(listRes.availableCatalog ?? []);
       appendAction(`harness_config_update:${updated.harnessId}:${updated.enabled}`);
     } finally {
       setHarnessBusy(false);
+    }
+  };
+
+  const handleRemoveHarnessConfig = async (harnessId: string) => {
+    if (!activeTransport) return;
+    setHarnessBusy(true);
+    try {
+      await activeTransport.sendCommand(nextReqId(), "harness_config_remove", { harnessId });
+      const listRes = await activeTransport.sendCommand(nextReqId(), "harness_config_list", {});
+      setHarnesses(listRes.harnesses);
+      setAvailableCatalog(listRes.availableCatalog ?? []);
+      appendAction(`harness_config_remove:${harnessId}`);
+    } finally {
+      setHarnessBusy(false);
+    }
+  };
+
+  const handleReloadHarnessEnv = async () => {
+    if (!activeTransport || reloadEnvBusy()) return;
+    setReloadEnvBusy(true);
+    setReloadEnvError(null);
+    try {
+      const res = await activeTransport.sendCommand(nextReqId(), "harness_reload_env", {});
+      setReloadEnvResult(res);
+      const listRes = await activeTransport.sendCommand(nextReqId(), "harness_config_list", {});
+      setHarnesses(listRes.harnesses);
+      setAvailableCatalog(listRes.availableCatalog ?? []);
+      appendAction(`harness_reload_env:rev-${res.envRevision}`);
+    } catch (err) {
+      setReloadEnvError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReloadEnvBusy(false);
     }
   };
 
@@ -822,7 +865,13 @@ export function SettingsCenterPreview() {
             pendingPairingRequests={pendingPairingRequests()}
             pairedDevices={pairedDevices()}
             harnesses={displayHarnesses()}
+            availableCatalog={availableCatalog()}
+            activeHarnessNodeId={activeHarnessNodeId()}
+            onSelectHarnessNode={(nid) => setActiveHarnessNodeId(nid)}
             harnessBusy={harnessBusy()}
+            reloadEnvBusy={reloadEnvBusy()}
+            reloadEnvResult={reloadEnvResult()}
+            reloadEnvError={reloadEnvError()}
             focusHarnessId={focusHarnessId()}
             defaultWorktree={defaultWorktree()}
             theme={theme()}
@@ -847,6 +896,8 @@ export function SettingsCenterPreview() {
             onDecidePairingRequest={handleDecidePairingRequest}
             onRevokeDevice={handleRevokeDevice}
             onUpdateHarnessConfig={handleUpdateHarnessConfig}
+            onRemoveHarnessConfig={handleRemoveHarnessConfig}
+            onReloadHarnessEnv={handleReloadHarnessEnv}
             onToggleDefaultWorktree={(next) => setDefaultWorktree(next)}
             onChangeTheme={(next) => setTheme(next)}
             onChangeDensity={(next) => setDensity(next)}
