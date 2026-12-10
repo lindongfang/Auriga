@@ -61,6 +61,9 @@ const ALLOWED_NA_REASONS = new Set([
   'isolated-internal-module',
 ]);
 const REVIEW_LENS_RE = /\[Lens-(?:Platform|Contract|Security|Frontend|Governance|Harness)\]/;
+const LENS_HARNESS_RE = /\[Lens-Harness\]/;
+const HARNESS_DRIVER_SPEC_RE = /^(?:acp-driver|harness-[a-z0-9-]+|[a-z0-9-]+-driver)$/;
+const HARNESS_OUTBOUND_TABLE_HEADING_RE = /^(#{2,4})\s+.*(?:出站启动参数|线缆\s*JSON).*$/gm;
 const ALLOWED_FINDING_SEVERITIES = new Set(['blocker', 'major', 'minor']);
 const ALLOWED_FINDING_STATUSES = new Set([
   'open',
@@ -198,6 +201,40 @@ function parseMarkdownTables(sectionText) {
   }
   if (current.length > 0) tables.push(current);
   return tables;
+}
+
+function hasValidHarnessOutboundTable(designRaw) {
+  const cleaned = stripCommentsAndFences(designRaw);
+  const headings = [...cleaned.matchAll(/^(#{1,6})\s+(.+)$/gm)].map(m => ({
+    level: m[1].length,
+    titleLine: m[0],
+    start: m.index,
+    bodyStart: m.index + m[0].length,
+  }));
+
+  for (let i = 0; i < headings.length; i += 1) {
+    const h = headings[i];
+    if (h.level < 2 || h.level > 4) continue;
+    if (!HARNESS_OUTBOUND_TABLE_HEADING_RE.test(h.titleLine)) {
+      HARNESS_OUTBOUND_TABLE_HEADING_RE.lastIndex = 0;
+      continue;
+    }
+    HARNESS_OUTBOUND_TABLE_HEADING_RE.lastIndex = 0;
+
+    let end = cleaned.length;
+    for (let j = i + 1; j < headings.length; j += 1) {
+      if (headings[j].level <= h.level) {
+        end = headings[j].start;
+        break;
+      }
+    }
+    const sectionBody = cleaned.slice(h.bodyStart, end);
+    const tables = parseMarkdownTables(sectionBody);
+    if (tables.some(t => t.length >= 3 && isSeparatorRow(t[1]))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function validateMarkdownRelativeLinks(relPath, check) {
@@ -1304,6 +1341,7 @@ function validateChange(changeName, explicitMode, check, stats, collisionContext
 
   const deltaSpecMap = new Map();
   const allDeltaScenarios = new Set();
+  const touchedDriverCapSet = new Set();
   let modCapSet = new Set();
   let hasAnyRemovedSection = false;
 
@@ -1327,6 +1365,9 @@ function validateChange(changeName, explicitMode, check, stats, collisionContext
     const newCapSet = new Set(newCaps);
     modCapSet = new Set(modCaps);
     const declaredCaps = new Set([...newCaps, ...modCaps]);
+    for (const cap of declaredCaps) {
+      if (HARNESS_DRIVER_SPEC_RE.test(cap)) touchedDriverCapSet.add(cap);
+    }
     check(declaredCaps.size > 0, `${proposalPath}: Capabilities 未声明任何有效扁平 kebab-case 能力路径`);
 
     for (const cap of newCapSet) {
@@ -1379,6 +1420,7 @@ function validateChange(changeName, explicitMode, check, stats, collisionContext
 
         const relSpec = `specs/${diskCap}/spec.md`;
         const fullSpec = `${changeDir}/${relSpec}`;
+        if (HARNESS_DRIVER_SPEC_RE.test(diskCap)) touchedDriverCapSet.add(diskCap);
         check(declaredCaps.has(diskCap), `${fullSpec}: 未在 proposal.md Capabilities 中声明`);
         if (exists(fullSpec)) {
           if (!LEGACY_HYGIENE_EXEMPT_CHANGES.has(changeName)) {
@@ -1562,7 +1604,9 @@ function validateChange(changeName, explicitMode, check, stats, collisionContext
     );
     if (reviewTable) {
       const reviewRows = reviewTable.slice(2);
+      const touchedDriverCaps = [...touchedDriverCapSet].sort();
       let preCodePassed = false;
+      let bindsLensHarness = false;
       for (let rIdx = 0; rIdx < reviewRows.length; rIdx += 1) {
         const row = reviewRows[rIdx];
         check(row.length === 6, `${planPath}: "## Code Review" 行列数不为 6 (${row[0] ?? ''})`);
@@ -1570,10 +1614,18 @@ function validateChange(changeName, explicitMode, check, stats, collisionContext
         const focusVal = (row[2] ?? '').trim();
         const statusVal = (row[4] ?? '').trim();
         const snapshotVal = (row[5] ?? '').trim();
+        const hasLensHarness = LENS_HARNESS_RE.test(focusVal);
+        if (hasLensHarness) bindsLensHarness = true;
         check(
           REVIEW_LENS_RE.test(focusVal),
           `${planPath}: "## Code Review" 第 3 列 Review Focus 必须显式绑定至少一个专项靶点标签 [Lens-Platform | Lens-Contract | Lens-Security | Lens-Frontend | Lens-Governance | Lens-Harness]（当前行: "${gateVal}"）`,
         );
+        if (touchedDriverCaps.length > 0) {
+          check(
+            hasLensHarness,
+            `${planPath}: 增量 specs/ 触及下行驱动规格 (${touchedDriverCaps.join(', ')})，"## Code Review" 第 3 列 Review Focus 必须显式绑定 [Lens-Harness]（当前行: "${gateVal}"）`,
+          );
+        }
         check(
           /^(?:pending|passed|blocked)\b/i.test(statusVal),
           `${planPath}: "## Code Review" 第 5 列 Status 必须以 pending / passed / blocked 开头（当前为 "${statusVal}"）`,
@@ -1630,6 +1682,13 @@ function validateChange(changeName, explicitMode, check, stats, collisionContext
             );
           }
         }
+      }
+
+      if (bindsLensHarness && exists(designPath)) {
+        check(
+          hasValidHarnessOutboundTable(read(designPath)),
+          `${designPath}: plan.md 已绑定 [Lens-Harness]，design.md 必须包含「出站启动参数与线缆 JSON 对照表」章节及有效 Markdown 对照表（参考 openspec/schemas/spec-driven/templates/design.md）`,
+        );
       }
     }
   }

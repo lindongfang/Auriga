@@ -23,7 +23,7 @@
 - 编码前补齐任务所需的设计与验收依据；产品规则放在对应设计或规格中，不在 README、本文件和代码注释中维护重复的权威定义。
 - 严格遵守 [workspace_dependency_rules.rs](crates/host/tests/workspace_dependency_rules.rs) 守护的工作区单向依赖门禁与 [后端模块职责](docs/architecture/modules.md) 的模块/存储隔离边界（目录保持 `crates/<短名>`、包名统一冠以 `auriga-*` 前缀，前端包名统一为 `@auriga/*`，见 [ADR-0018](docs/architecture/decisions.md)；双轨数据库物理分置且仅驻留宿主本地、远程端零会话落库、`auriga-remote-gateway` 传递闭包仅依赖 `auriga-contract`、三平台系统调用与下行驱动隔离按路线图收口，禁止新增反向或跨层耦合）。
 - 严格维护控制面准入与会话串行安全边界（详见 [安全与威胁模型](docs/architecture/security.md) 与 [客户端协议](docs/architecture/protocol.md)）：所有客户端通道统一经 `auriga-control-plane` 的 `ingress` 入口完成首帧 `Hello` 握手；能力令牌与连接授权（`ConnectionGrant`）严格限定仅由 `domain::trust` 子模块签发（`pub(in crate::domain::trust)`，不得绕过 `TrustGate`、缩小编译期防伪造边界或违反内部单向目录门禁），远程权限范围只取自信任账本登记而不取自客户端自报；主子会话树共享唯一 `SessionActor` 串行定序与裁决。
-- 严格遵守 [Harness 管控原则](docs/architecture/harness.md)（[ADR-0028](docs/architecture/decisions.md)）的六大核心理念与五条 Vibe Coding 防跑偏原则：零干预原生流程、保护 Harness 与模型 Prompt Cache、物理分离观测态（Observed）与显式覆写态（Override）确保常规建会话与 `turn/start` 零覆写（未改项一律 `null`/省略，恢复不回环）、严禁私加非入口 CLI 参数或暗改环境、严禁静态假模型名单与暗中滑轨、长静默只发内存态软提示不强杀且共享守护取消不株连。
+- 严格遵守 [Harness 管控原则](docs/architecture/harness.md)（[ADR-0028](docs/architecture/decisions.md)）的六大核心理念、五条 Vibe Coding 防跑偏原则与 [harness_governance_rules.rs](crates/host/tests/harness_governance_rules.rs) 守护的 CI 静态硬护栏：零干预原生流程、保护 Harness 与模型 Prompt Cache、物理分离观测态（Observed）与显式覆写态（Override）确保常规建会话与 `turn/start` 零覆写（未改项一律 `null`/省略，恢复不回环）、严禁私加非入口 CLI 参数或暗改环境、能力与模型列表坚持按需无副作用单飞前置探测并缓存（零冷启动拉起风暴、严禁静态假模型名单与暗中滑轨）、长静默只发内存态软提示不强杀且共享守护取消不株连。
 - 保留标准 ACP 规定的语义、结构化内容和必要原始扩展字段。未知或不支持的能力按协议明确处理，不能静默丢弃、降为文本或虚报支持。
 - Rust 正常运行路径不用 `unwrap`/`expect` 或无说明的 `panic`；库边界使用有语义的错误类型。
 - 异步任务和外部进程必须有所有者、取消路径和确定性关闭顺序；外部子进程严禁经 Shell 字符串拼接拉起，必须按 [平台与生命周期](docs/architecture/platform.md) 绑定并回收受管进程组。
