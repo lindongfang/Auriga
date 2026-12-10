@@ -9,7 +9,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP2 固定本地分支受测集成 `commit SHA`，由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行执行 `ACP-057`/`ACP-058` 实测、全量回归与 `[Lens-Harness]` `[Lens-Platform]` 两步收敛检视；完成判据：门禁 `passed`、阻断问题全闭环且摘要回填 `plan.md`。
+- [x] 2.1 WP2 固定本地分支受测集成 `commit SHA`，由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行执行 `ACP-057`/`ACP-058` 实测、全量回归与 `[Lens-Harness]` `[Lens-Platform]` 两步收敛检视；完成判据：门禁 `passed`、阻断问题全闭环且摘要回填 `plan.md`。
 
 ## Workflow follow-up
 

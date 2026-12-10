@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（6 份产物与方案用例审阅） | 独立 `reviewer`（不继承起草/编码对话） | `[Lens-Harness]` `[Lens-Platform]`：核查增量规格、出站参数与线缆零覆写对照表、单飞与世代锁并发语义、`<data_dir>/runtime/acp-probe-cwd` 跨平台空目录清理、停机取消进程组回收、`ACP-057`/`ACP-058` 断言真实性与无假阳性 | `verify-suite.mjs --change standard-acp-ondemand-probe-460` 与 `npm run check:spec` 通过且无有效 `blocker`/`major` | passed | `R1 (e11734f0) 0 findings / approved`：已对照 `mod.rs`、`session_hub.rs`、`connection.rs`、`process.rs` 核验放行 |
-| 集成交付门禁（绑定受测集成 Commit SHA） | 独立 `reviewer`（不继承开发对话）与独立 `tester` | `[Lens-Harness]` `[Lens-Platform]`：核查受测 `commit SHA` `git diff`（仅改写范围内文件）、并发锁序与取消回收、中立空目录与非降级合并、Red Check 与 `ACP-057`/`ACP-058` 实测证据真实性 | 独立 `tester` 必需用例全绿且审查两步收敛 `passed` | pending | 待锁定 WP1 受测集成 `commit SHA` 后执行 |
+| 集成交付门禁（绑定受测集成 Commit SHA） | 独立 `reviewer`（不继承开发对话）与独立 `tester` | `[Lens-Harness]` `[Lens-Platform]`：核查受测 `commit SHA` `git diff`（仅改写范围内文件）、并发锁序与取消回收、中立空目录与非降级合并、Red Check 与 `ACP-057`/`ACP-058` 实测证据真实性 | 独立 `tester` 必需用例全绿且审查两步收敛 `passed` | passed | `R1 (097ef1f4 @ 9f879dd6) 0 findings / approved`；独立 `tester` (`180d65e0 @ 9f879dd6`) `PASS` |
 
 ## Main E2E
 
@@ -74,14 +74,14 @@ alternative_checks:
 
 ## Verification Results
 
-- 受测版本：待 WP1 提交干净受测集成 `commit SHA` 后回填
-- 执行者与环境：待 WP2 独立 `tester` 与 `reviewer` 执行后回填（原始日志存 `testing/runs/standard-acp-ondemand-probe-460/`）
-- 验证命令及退出码：待执行
+- 受测版本：`9f879dd674eba9339edf071ad82bc7752594ff75`（分支 `issue460_implementation`）
+- 执行者与环境：独立 `tester`（`180d65e0`）与独立 `reviewer`（`097ef1f4`）；Windows（`$env:CARGO_BUILD_JOBS="2"; $env:CARGO_TARGET_DIR="D:\Application\Rust\target-issue460"`）；原始日志存 `testing/runs/standard-acp-ondemand-probe-460/`
+- 验证命令及退出码：`acp_backend` lib（10 passed, exit 0）、`driver_model_permission_switch`（7 passed / 3 ignored L6, exit 0）、`codex_app_server_interop` `acp_040`（1 passed, exit 0）、`harness_governance_rules`（7 passed, exit 0）、`workspace_dependency_rules`（8 passed, exit 0）、`verify-suite.mjs --change standard-acp-ondemand-probe-460`（exit 0）、`npm run check:spec`（exit 0）、`npm run check:web`（12+173+86 passed, exit 0）、`npm run check:rust`（fmt/clippy/lib/bins/tests/doctests 全绿, exit 0）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| ACP-057 | pending | pending | not-run | 待 WP1 完成后由独立 `tester` 实测 |
-| ACP-058 | pending | pending | not-run | 待 WP1 完成后由独立 `tester` 实测 |
+| ACP-057 | 独立 `tester` (`180d65e0`) | `9f879dd674eba9339edf071ad82bc7752594ff75` | passed | `acp_backend` 单测 2 条 + `driver_model_permission_switch::acp_057_*` 跨进程全过：并发单飞 1 次 `initialize`、`<data_dir>/runtime/acp-probe-cwd` 及纯内存 `Drop` 清理、冷却与白名单换代失效、停机取消即时归零、首轮线缆零覆写、零凭据泄漏 |
+| ACP-058 | 独立 `tester` (`180d65e0`) | `9f879dd674eba9339edf071ad82bc7752594ff75` | passed | `driver_model_permission_switch::acp_058_*` 跨进程全过：前两次 `harness_config_list` 零 `session/new`、0 Token `resume_session_only` 立即同步 `SessionsSummary` Watch、未改零覆写与单维切换、同世代空 `initialize` 非降级合并、停机 PID 归零 |
 
-- 未执行项与已知限制：待执行
-- 问题关闭依据：none
+- 未执行项与已知限制：`driver_model_permission_switch` 中既有 3 条需本机真实外部 CLI 与登录态的 `acp_044_real_*` L6 探针在默认测试集中按 `#[ignore]` 跳过（未改动且与本次 Mock 跨进程验收正交）
+- 问题关闭依据：none（Gate 1 与 Gate 2 均 R1 `0 findings / approved`）
