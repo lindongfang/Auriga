@@ -27,7 +27,7 @@
 #### Scenario: `auriga-blob` 严格 `Origin` 校验、分片读取、非安全格式降级与上行旁路
 
 - **WHEN** 分别模拟来自三平台主窗口的合法 `Range` 分片请求、对 SVG/HTML 样本的请求、缺失或伪造 `Origin` 与非主窗口的越权请求、外部 URL 导航尝试，以及经桌面壳本机附件旁路写入临时附件并释放租约时
-- **THEN** 合法分片请求 MUST 返回 `206` 与完整 `Content-Range` 及全部三项安全响应头，非安全格式 MUST 强制以 `text/plain` 或 `application/octet-stream` 下发而不执行内嵌脚本，越权或缺失 `Origin` 请求 MUST 返回 `403` 且不泄漏内容，外部导航 MUST 被拦截，本机上行临时附件 MUST 写入本地存储并返回受租约保护的 `blobId`；且 `capabilities/main.json` 严格仅开放 `"main"` 窗口所需的最小核心事件与当前有效桌面命令白名单，零包含任意 Shell、文件系统、对话框插件权限或已废弃的启动模式权限
+- **THEN** 合法分片请求 MUST 返回 `206` 与完整 `Content-Range` 及全部三项安全响应头，非安全格式 MUST 强制以 `text/plain` 或 `application/octet-stream` 下发而不执行内嵌脚本，越权或缺失 `Origin` 请求 MUST 返回 `403` 且不泄漏内容，外部导航 MUST 被拦截，本机上行临时附件 MUST 写入本地存储并返回受租约保护的 `blobId`；且 `capabilities/main.json` 严格仅开放 `"main"` 窗口所需的最小核心事件、最小窗口拖拽/控制权限（`start-dragging`、`internal-toggle-maximize`、`is-maximized`、`minimize`、`toggle-maximize`、`close`，严禁放行 `core:window:allow-destroy`）与当前有效桌面命令白名单，零包含任意 Shell、文件系统、对话框插件权限或已废弃的启动模式权限
 
 #### Scenario: 桌面壳双向控制帧事件推送与预握手复用
 

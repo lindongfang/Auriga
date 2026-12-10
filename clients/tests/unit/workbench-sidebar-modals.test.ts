@@ -15,8 +15,10 @@ import type {
 } from "@auriga/contract-client";
 import { createWorkbenchStore, type WorkbenchNodeEntry } from "../../apps/desktop-workbench/src/workbench/workbench-store.js";
 import {
+  SIDEBAR_VIEW_MODE_STORAGE_KEY,
   applyExternalQueryError,
   applyExternalQuerySuccess,
+  buildSidebarPriorityModel,
   buildSidebarTreeModel,
   canBrowseDirectoryExternalSessions,
   clampContextMenuPosition,
@@ -24,10 +26,12 @@ import {
   disambiguateDirectoryNames,
   extractPathBasename,
   filterUnadoptedExternalSessions,
+  loadPersistedSidebarViewMode,
   mergeExternalSessionPage,
   middleTruncatePath,
   resolveDirectoryExternalDisabledReason,
   resolveSidebarFooterAlert,
+  savePersistedSidebarViewMode,
   shouldRenderSidebarNodeGroup,
   splitPathSegments,
 } from "../../apps/desktop-workbench/src/workbench/sidebar/sidebar-model.js";
@@ -126,7 +130,7 @@ describe("F-03 侧栏跨平台路径、同名消歧、三级树分组与防竞�
     expect(middleTruncatePath("/very/long/root/workspace/folder/Auriga", 24)).toContain("…");
   });
 
-  test("WKBN-028: 三级树精确计算五胶囊计数、目录置顶、状态优先级排序与超 3 条折叠", () => {
+  test("WKBN-028: 三级树精确计算状态筛选计数、目录置顶、状态优先级排序与超 3 条折叠", () => {
     const store = createWorkbenchStore();
     store.setConnected("local-1", "local_owner");
     store.setSessions([
@@ -214,6 +218,248 @@ describe("F-03 侧栏跨平台路径、同名消歧、三级树分组与防竞�
     });
     expect(searchedTree.totalMatchingSessions).toBe(2);
     expect(searchedTree.nodes[0]!.directories[0]!.hiddenCount).toBe(0);
+  });
+
+  test("Issue #455: buildSidebarPriorityModel 状态分区排序、跨节点目录消歧、筛选联动、归档分流与模式持久化", () => {
+    const store = createWorkbenchStore();
+    store.setConnected("local-1", "local_owner", "本机工作站");
+    store.upsertRemoteNodeSnapshot({
+      nodeId: "remote-1",
+      label: "远程 GPU",
+      url: "https://10.0.0.2:48443",
+      spkiSha256: "a".repeat(64),
+      spkiGroupedFingerprint: "aaaa aaaa",
+      status: "connected",
+      disconnectCategory: null,
+      errorMessage: null,
+      grantedScope: "remote_client",
+      acceptedFeatures: ["sessions_summary"],
+      addedAtMs: 1000,
+      autoReconnectAttempts: 0,
+      connectionGeneration: 1,
+      pingSentCount: 0,
+    });
+
+    store.setSessions(
+      [
+        makeSession({
+          sessionId: "s-done-old",
+          workspacePath: "D:/Workspace/Auriga",
+          title: "较早完成",
+        }),
+        makeSession({
+          sessionId: "s-run-new",
+          workspacePath: "D:/Workspace/Auriga",
+          title: "最新运行中",
+          isRunning: true,
+        }),
+        makeSession({
+          sessionId: "s-appr-1",
+          workspacePath: "D:/Sandbox/Auriga",
+          title: "待审批任务",
+          pendingApprovals: 1,
+        }),
+        makeSession({
+          sessionId: "s-arch-hidden",
+          workspacePath: "D:/Workspace/Auriga",
+          title: "归档冷会话",
+          archived: true,
+        }),
+      ],
+      "local-1",
+    );
+
+    store.setSessions(
+      [
+        makeSession({
+          sessionId: "s-quest-1",
+          workspacePath: "/home/dev/Auriga",
+          title: "待提问任务",
+        }),
+        makeSession({
+          sessionId: "s-run-old",
+          workspacePath: "/home/dev/OtherRepo",
+          title: "较早运行中",
+          isRunning: true,
+        }),
+        makeSession({
+          sessionId: "s-done-new",
+          workspacePath: "/home/dev/Auriga",
+          title: "最近完成",
+        }),
+      ],
+      "remote-1",
+    );
+
+    // 通过时间线注入结构化待提问及最近活跃时间戳
+    store.mergeHistoryPage("remote-1", {
+      sessionId: "s-quest-1",
+      generation: GEN,
+      subagentSessionId: null,
+      persistedWatermarkSeq: 1,
+      hasWriteGap: false,
+      nextCursorTurn: null,
+      items: [
+        {
+          stamp: { generation: GEN, eventSeq: 1, anchorSeq: 1 },
+          turnIndex: 0,
+          itemKey: "elicit:q1",
+          kind: "elicitation_card",
+          mergeMode: "replace",
+          isComplete: false,
+          text: "请选择分支策略",
+          subagentSessionId: null,
+          createdAtMs: 5000,
+          elicitationCard: {
+            elicitationId: "q1",
+            title: "配置",
+            prompt: "请选择分支策略",
+            status: "pending",
+            questions: [
+              {
+                id: "q-1",
+                prompt: "目标",
+                multiSelect: false,
+                allowCustomInput: false,
+                options: [{ id: "opt1", label: "main" }],
+              },
+            ],
+            answers: [],
+          },
+        },
+      ],
+    });
+    store.mergeHistoryPage("local-1", {
+      sessionId: "s-done-old",
+      generation: GEN,
+      subagentSessionId: null,
+      persistedWatermarkSeq: 1,
+      hasWriteGap: false,
+      nextCursorTurn: null,
+      items: [
+        {
+          stamp: { generation: GEN, eventSeq: 1, anchorSeq: 1 },
+          turnIndex: 0,
+          itemKey: "m-old",
+          kind: "assistant_message",
+          mergeMode: "replace",
+          isComplete: true,
+          text: "ok",
+          subagentSessionId: null,
+          createdAtMs: 1000,
+        },
+      ],
+    });
+    store.mergeHistoryPage("remote-1", {
+      sessionId: "s-done-new",
+      generation: GEN,
+      subagentSessionId: null,
+      persistedWatermarkSeq: 1,
+      hasWriteGap: false,
+      nextCursorTurn: null,
+      items: [
+        {
+          stamp: { generation: GEN, eventSeq: 1, anchorSeq: 1 },
+          turnIndex: 0,
+          itemKey: "m-new",
+          kind: "assistant_message",
+          mergeMode: "replace",
+          isComplete: true,
+          text: "ok",
+          subagentSessionId: null,
+          createdAtMs: 4000,
+        },
+      ],
+    });
+
+    const fullPriority = buildSidebarPriorityModel({
+      nodeOrder: store.state.nodeOrder,
+      nodesById: store.state.nodesById,
+      timelinesByKey: store.state.timelinesByKey,
+      statusFilter: "all",
+      nodeScope: "all",
+      collapsedSections: { idle_done: true },
+      sessionUpdatedAtMs: {
+        "local-1::s-run-new": 9000,
+        "remote-1::s-run-old": 3000,
+      },
+    });
+
+    expect(fullPriority.attentionCount).toBe(2);
+    expect(fullPriority.counts).toEqual({
+      all: 6,
+      blocked: 2,
+      approval: 1,
+      question: 1,
+      running: 2,
+      done: 2,
+      archived: 1,
+    });
+    expect(fullPriority.sections.map((s) => s.id)).toEqual([
+      "needs_attention",
+      "running",
+      "idle_done",
+    ]);
+
+    // 待决策：approval 优先于 question
+    expect(fullPriority.sections[0]!.items.map((i) => i.summary.sessionId)).toEqual([
+      "s-appr-1",
+      "s-quest-1",
+    ]);
+    // 运行中：按最近活跃倒序
+    expect(fullPriority.sections[1]!.items.map((i) => i.summary.sessionId)).toEqual([
+      "s-run-new",
+      "s-run-old",
+    ]);
+    // 空闲/已完成：沉底且支持折叠、按最近活跃倒序
+    expect(fullPriority.sections[2]!.collapsed).toBe(true);
+    expect(fullPriority.sections[2]!.items.map((i) => i.summary.sessionId)).toEqual([
+      "s-done-new",
+      "s-done-old",
+    ]);
+    // 已归档不会混入优先级视图
+    const allPriorityIds = fullPriority.sections.flatMap((s) =>
+      s.items.map((i) => i.summary.sessionId),
+    );
+    expect(allPriorityIds).not.toContain("s-arch-hidden");
+
+    // 跨节点同名目录消歧
+    const apprItem = fullPriority.sections[0]!.items[0]!;
+    const questItem = fullPriority.sections[0]!.items[1]!;
+    const runOldItem = fullPriority.sections[1]!.items[1]!;
+    expect(apprItem.directoryDisplayName).toBe("Sandbox/Auriga");
+    expect(questItem.directoryDisplayName).toBe("dev/Auriga");
+    expect(runOldItem.directoryDisplayName).toBe("OtherRepo");
+
+    // 节点范围 + 状态筛选联动
+    const remoteRunning = buildSidebarPriorityModel({
+      nodeOrder: store.state.nodeOrder,
+      nodesById: store.state.nodesById,
+      timelinesByKey: store.state.timelinesByKey,
+      statusFilter: "running",
+      nodeScope: "remote-1",
+      collapsedSections: {},
+    });
+    expect(remoteRunning.sections.map((s) => s.id)).toEqual(["running"]);
+    expect(remoteRunning.sections[0]!.items.map((i) => i.summary.sessionId)).toEqual([
+      "s-run-old",
+    ]);
+
+    // localStorage 持久化：冷启动不保留归档箱视图，切入归档箱不覆写常用视图
+    const backing = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        backing.set(k, v);
+      },
+    };
+    expect(loadPersistedSidebarViewMode(fakeStorage)).toBe("hierarchy");
+    savePersistedSidebarViewMode(fakeStorage, "priority");
+    expect(loadPersistedSidebarViewMode(fakeStorage)).toBe("priority");
+    savePersistedSidebarViewMode(fakeStorage, "archived");
+    expect(backing.get(SIDEBAR_VIEW_MODE_STORAGE_KEY)).toBe("priority");
+    backing.set(SIDEBAR_VIEW_MODE_STORAGE_KEY, "archived");
+    expect(loadPersistedSidebarViewMode(fakeStorage)).toBe("hierarchy");
   });
 
   test("WKBN-029: 外部会话分页合并去重、过滤已接管条目与上下文菜单坐标视口钳位", () => {

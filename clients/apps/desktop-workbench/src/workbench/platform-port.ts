@@ -6,6 +6,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   BLOB_URI_SCHEME,
   PROTOCOL_VERSION,
@@ -167,6 +168,11 @@ export interface NonTauriBridgeTestControl {
         endInclusive: number,
       ) => Promise<BlobRangeChunk | null>)
     | undefined;
+  readonly onIsWindowMaximized?: (() => boolean | Promise<boolean>) | undefined;
+  readonly onMinimizeWindow?: (() => void | Promise<void>) | undefined;
+  readonly onToggleMaximizeWindow?: (() => void | Promise<void>) | undefined;
+  readonly onRequestCloseWindow?: (() => void | Promise<void>) | undefined;
+  readonly subscribeWindowResized?: ((handler: () => void) => () => void) | undefined;
 }
 
 export interface DesktopBridgePort extends HostPlatformPort {
@@ -175,6 +181,11 @@ export interface DesktopBridgePort extends HostPlatformPort {
   queryCloseGuard(): Promise<CloseGuardSummary>;
   onCloseGuardActive(handler: (summary: CloseGuardSummary) => void): Promise<() => void>;
   confirmCloseWindow(): Promise<void>;
+  isWindowMaximized(): Promise<boolean>;
+  minimizeWindow(): Promise<void>;
+  toggleMaximizeWindow(): Promise<void>;
+  requestCloseWindow(): Promise<void>;
+  onWindowResized(handler: () => void): Promise<() => void>;
   reconnectHost(): Promise<DesktopBootstrapState>;
   sendFrame(frame: ClientFrame): Promise<void>;
   onServerFrame(handler: (frame: ServerFrame) => void): Promise<() => void>;
@@ -303,6 +314,42 @@ export function createDesktopBridgePort(
         return;
       }
       await invoke<void>("desktop_confirm_close_window");
+    },
+    async isWindowMaximized(): Promise<boolean> {
+      if (!tauriRuntime) {
+        return Boolean(await testControl?.onIsWindowMaximized?.());
+      }
+      return getCurrentWindow().isMaximized();
+    },
+    async minimizeWindow(): Promise<void> {
+      if (!tauriRuntime) {
+        await testControl?.onMinimizeWindow?.();
+        return;
+      }
+      await getCurrentWindow().minimize();
+    },
+    async toggleMaximizeWindow(): Promise<void> {
+      if (!tauriRuntime) {
+        await testControl?.onToggleMaximizeWindow?.();
+        return;
+      }
+      await getCurrentWindow().toggleMaximize();
+    },
+    async requestCloseWindow(): Promise<void> {
+      if (!tauriRuntime) {
+        await testControl?.onRequestCloseWindow?.();
+        return;
+      }
+      // 严禁调用 destroy()，确保经由原生 CloseRequested 走完 CloseGuard 关窗守卫
+      await getCurrentWindow().close();
+    },
+    async onWindowResized(handler: () => void): Promise<() => void> {
+      if (!tauriRuntime) {
+        return testControl?.subscribeWindowResized?.(handler) ?? (() => {});
+      }
+      return getCurrentWindow().onResized(() => {
+        handler();
+      });
     },
     async reconnectHost(): Promise<DesktopBootstrapState> {
       if (!tauriRuntime) {

@@ -16,6 +16,7 @@ import type {
   SessionTimelineState,
 } from "@auriga/contract-client";
 import { DriverIcon, Icon } from "../../components/ui/Icon.js";
+import { useShellLayout } from "../layout/layout-context.js";
 import {
   canReadSessions,
   canWriteSessions,
@@ -38,6 +39,7 @@ import { SidebarHeader } from "./SidebarHeader.js";
 import {
   applyExternalQueryError,
   applyExternalQuerySuccess,
+  buildSidebarPriorityModel,
   buildSidebarTreeModel,
   canBrowseDirectoryExternalSessions,
   createClosedDirectoryExternalState,
@@ -47,6 +49,10 @@ import {
   resolveSidebarFooterAlert,
   shouldRenderSidebarNodeGroup,
   type DirectoryExternalBrowserState,
+  type SidebarPrioritySectionId,
+  type SidebarPrioritySessionItemView,
+  type SidebarSessionItemView,
+  type SidebarViewMode,
 } from "./sidebar-model.js";
 
 export interface WorkbenchSidebarProps {
@@ -58,6 +64,7 @@ export interface WorkbenchSidebarProps {
   readonly timelinesByKey: Readonly<Record<string, SessionTimelineState>>;
   readonly statusFilter: SidebarStatusFilter;
   readonly nodeScope: SidebarNodeScope;
+  readonly viewMode?: SidebarViewMode | undefined;
   readonly probingNodeIds?: ReadonlySet<string> | undefined;
   readonly enabledDriverCount?: number | undefined;
   readonly harnessConfigsByNode?:
@@ -66,6 +73,7 @@ export interface WorkbenchSidebarProps {
   readonly adoptedNativeIds?: ReadonlySet<string> | undefined;
   readonly onSelectNodeScope: (scope: SidebarNodeScope) => void;
   readonly onSelectStatusFilter: (filter: SidebarStatusFilter) => void;
+  readonly onSelectViewMode?: ((mode: SidebarViewMode) => void) | undefined;
   readonly onSelectSession: (nodeId: string, sessionId: string) => void;
   readonly onProbeNode: (nodeId: string) => void | Promise<void>;
   readonly onRequestNewSession: (presetNodeId?: string, presetDir?: string) => void;
@@ -121,8 +129,12 @@ function statusPillMeta(
 }
 
 export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
+  const shellLayout = useShellLayout();
   const [collapsedNodes, setCollapsedNodes] = createSignal<Record<string, boolean>>({});
   const [collapsedDirs, setCollapsedDirs] = createSignal<Record<string, boolean>>({});
+  const [collapsedPrioritySections, setCollapsedPrioritySections] = createSignal<
+    Partial<Record<SidebarPrioritySectionId, boolean>>
+  >({});
   const [pinnedDirs, setPinnedDirs] = createSignal<Record<string, boolean>>({});
   const [expandedDirMore, setExpandedDirMore] = createSignal<Record<string, boolean>>({});
   const [externalBrowsers, setExternalBrowsers] = createSignal<
@@ -243,12 +255,23 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
     });
   };
 
+  const effectiveViewMode = createMemo<SidebarViewMode>(() => {
+    if (props.viewMode) {
+      return props.viewMode;
+    }
+    return props.statusFilter === "archived" ? "archived" : "hierarchy";
+  });
+
+  const effectiveTreeStatusFilter = createMemo<SidebarStatusFilter>(() =>
+    effectiveViewMode() === "archived" ? "archived" : props.statusFilter,
+  );
+
   const treeModel = createMemo(() =>
     buildSidebarTreeModel({
       nodeOrder: props.nodeOrder,
       nodesById: props.nodesById,
       timelinesByKey: props.timelinesByKey,
-      statusFilter: props.statusFilter,
+      statusFilter: effectiveTreeStatusFilter(),
       nodeScope: props.nodeScope,
       collapsedNodes: collapsedNodes(),
       collapsedDirs: collapsedDirs(),
@@ -257,10 +280,35 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
     }),
   );
 
+  const priorityModel = createMemo(() =>
+    buildSidebarPriorityModel({
+      nodeOrder: props.nodeOrder,
+      nodesById: props.nodesById,
+      timelinesByKey: props.timelinesByKey,
+      statusFilter: props.statusFilter,
+      nodeScope: props.nodeScope,
+      collapsedSections: collapsedPrioritySections(),
+    }),
+  );
+
+  const headerCounts = createMemo(() =>
+    effectiveViewMode() === "priority" ? priorityModel().counts : treeModel().counts,
+  );
+
   const allDirectoriesCollapsed = createMemo(() => {
+    if (effectiveViewMode() === "priority") {
+      const sections = priorityModel().sections;
+      return sections.length > 0 && sections.every((s) => s.collapsed);
+    }
     const dirs = treeModel().nodes.flatMap((n) => n.directories);
     return dirs.length > 0 && dirs.every((d) => d.collapsed);
   });
+
+  const showInlineModeSwitcher = createMemo(
+    () =>
+      props.onSelectViewMode !== undefined &&
+      (!shellLayout.hasExternalActivityBar() || shellLayout.isNarrow()),
+  );
 
   const canCreateAnySession = createMemo(() => {
     if (props.nodeOrder.length === 0) {
@@ -396,6 +444,21 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
   };
 
   const handleToggleCollapseAll = () => {
+    if (effectiveViewMode() === "priority") {
+      const sections = priorityModel().sections;
+      if (sections.length === 0) {
+        return;
+      }
+      const shouldCollapse = !allDirectoriesCollapsed();
+      setCollapsedPrioritySections((prev) => {
+        const next: Partial<Record<SidebarPrioritySectionId, boolean>> = { ...prev };
+        for (const sec of sections) {
+          next[sec.id] = shouldCollapse;
+        }
+        return next;
+      });
+      return;
+    }
     const dirs = treeModel().nodes.flatMap((n) => n.directories);
     if (dirs.length === 0) {
       return;
@@ -413,18 +476,138 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
     }
   };
 
+  const renderSessionRow = (
+    item: SidebarSessionItemView,
+    priorityItem?: SidebarPrioritySessionItemView,
+  ) => {
+    const isActive = () =>
+      !props.externalPreviewThread &&
+      props.activeNodeId === item.nodeId &&
+      props.selectedSessionId === item.summary.sessionId;
+    return (
+      <div
+        class={isActive() ? "aw-thread-row is-active" : "aw-thread-row"}
+        data-testid={`sidebar-session-${item.summary.sessionId}`}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setDirContextMenuTarget(null);
+          setContextMenuTarget({
+            nodeId: item.nodeId,
+            session: item.summary,
+            x: e.clientX,
+            y: e.clientY,
+          });
+        }}
+      >
+        <button
+          type="button"
+          class="aw-thread-select-btn"
+          data-testid={`sidebar-session-select-${item.summary.sessionId}`}
+          onClick={() => props.onSelectSession(item.nodeId, item.summary.sessionId)}
+        >
+          <div class="aw-thread-main-line">
+            <span
+              class={statusDotClass(item.lifecycleStatus)}
+              data-status={item.lifecycleStatus}
+            />
+            <span class="aw-thread-title">{item.displayTitle}</span>
+            <Show when={statusPillMeta(item.lifecycleStatus)}>
+              {(pill) => (
+                <span
+                  class={pill().className}
+                  data-testid={`sidebar-session-status-pill-${item.summary.sessionId}`}
+                  data-status={item.lifecycleStatus}
+                >
+                  {pill().label}
+                </span>
+              )}
+            </Show>
+          </div>
+          <div class="aw-thread-meta-line">
+            <span class="aw-thread-branch">
+              <Icon name="git-branch" size={11} />
+              <span class="aw-thread-branch-text">{item.displayBranch}</span>
+            </span>
+            <span class="aw-thread-driver">
+              <DriverIcon providerId={item.summary.harnessId} size={11} />
+              <span>{formatCanonicalHarnessName(item.summary.harnessId)}</span>
+            </span>
+          </div>
+          <Show when={priorityItem}>
+            {(meta) => (
+              <div class="aw-thread-context-line">
+                <span
+                  class="aw-thread-env-badge"
+                  data-testid={`sidebar-priority-env-${item.summary.sessionId}`}
+                  title={meta().nodeLabel}
+                >
+                  <span
+                    class={
+                      !meta().nodeConnected
+                        ? "aw-status-dot is-offline"
+                        : meta().nodeKind === "remote"
+                          ? "aw-status-dot is-remote"
+                          : "aw-status-dot is-online"
+                    }
+                  />
+                  <span class="aw-thread-context-text">{meta().nodeLabel}</span>
+                </span>
+                <span
+                  class="aw-thread-dir-badge"
+                  data-testid={`sidebar-priority-dir-${item.summary.sessionId}`}
+                  title={item.summary.workspacePath}
+                >
+                  <Icon name="folder" size={10} />
+                  <span class="aw-thread-context-text">{meta().directoryDisplayName}</span>
+                </span>
+              </div>
+            )}
+          </Show>
+        </button>
+
+        <button
+          type="button"
+          class="aw-thread-menu-btn"
+          data-testid={`sidebar-session-menu-${item.summary.sessionId}`}
+          title="更多操作"
+          aria-label={`打开 ${item.displayTitle} 操作菜单`}
+          onClick={(e) => {
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            setDirContextMenuTarget(null);
+            setContextMenuTarget({
+              nodeId: item.nodeId,
+              session: item.summary,
+              x: rect.right - 160,
+              y: rect.bottom + 4,
+            });
+          }}
+        >
+          <Icon name="more-horizontal" size={13} />
+        </button>
+      </div>
+    );
+  };
+
   return (
-    <div class="aw-sidebar-root" data-testid="workbench-sidebar">
+    <div
+      class="aw-sidebar-root"
+      data-testid="workbench-sidebar"
+      data-view-mode={effectiveViewMode()}
+    >
       <SidebarHeader
         nodeOrder={props.nodeOrder}
         nodesById={props.nodesById}
         nodeScope={props.nodeScope}
         statusFilter={props.statusFilter}
-        counts={treeModel().counts}
+        viewMode={effectiveViewMode()}
+        showInlineModeSwitcher={showInlineModeSwitcher()}
+        counts={headerCounts()}
         allDirectoriesCollapsed={allDirectoriesCollapsed()}
         canCreateSession={canCreateAnySession()}
         onSelectNodeScope={(scope) => props.onSelectNodeScope(scope)}
         onSelectStatusFilter={(filter) => props.onSelectStatusFilter(filter)}
+        onSelectViewMode={props.onSelectViewMode}
         onToggleCollapseAllDirectories={handleToggleCollapseAll}
         onRequestNewSession={() =>
           props.onRequestNewSession(
@@ -459,27 +642,91 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
           }
         >
           <Show
-            when={treeModel().nodes.some((n) =>
-              shouldRenderSidebarNodeGroup(n, props.statusFilter),
-            )}
+            when={effectiveViewMode() !== "priority"}
             fallback={
-              <div class="aw-sidebar-empty" data-testid="sidebar-empty-filtered">
-                {props.statusFilter === "archived"
-                  ? "暂无已归档会话"
-                  : "当前筛选条件下暂无会话"}
-              </div>
+              <Show
+                when={priorityModel().sections.length > 0}
+                fallback={
+                  <div class="aw-sidebar-empty" data-testid="sidebar-empty-filtered">
+                    当前筛选条件下暂无会话
+                  </div>
+                }
+              >
+                <div class="aw-priority-list" data-testid="sidebar-priority-list">
+                  <For each={priorityModel().sections}>
+                    {(section) => (
+                      <section
+                        class="aw-priority-section"
+                        data-testid={`sidebar-priority-section-${section.id}`}
+                        data-section={section.id}
+                      >
+                        <button
+                          type="button"
+                          class="aw-priority-section-header"
+                          data-testid={`sidebar-priority-toggle-${section.id}`}
+                          aria-expanded={!section.collapsed}
+                          onClick={() =>
+                            setCollapsedPrioritySections((prev) => ({
+                              ...prev,
+                              [section.id]: !prev[section.id],
+                            }))
+                          }
+                        >
+                          <span class="aw-priority-section-title">
+                            <Icon
+                              name={section.collapsed ? "chevron-right" : "chevron-down"}
+                              size={12}
+                            />
+                            <span>{section.label}</span>
+                          </span>
+                          <span
+                            class={
+                              section.id === "needs_attention"
+                                ? "aw-priority-count is-attention"
+                                : "aw-priority-count"
+                            }
+                            data-testid={`sidebar-priority-count-${section.id}`}
+                          >
+                            {section.count}
+                          </span>
+                        </button>
+
+                        <Show when={!section.collapsed}>
+                          <div class="aw-priority-items">
+                            <For each={section.items}>
+                              {(item) => renderSessionRow(item, item)}
+                            </For>
+                          </div>
+                        </Show>
+                      </section>
+                    )}
+                  </For>
+                </div>
+              </Show>
             }
           >
-            <For each={treeModel().nodes}>
-              {(nodeGroup) => {
-                const isProbing = () =>
-                  props.probingNodeIds?.has(nodeGroup.nodeId) === true;
-                const canWriteNode = () => canWriteSessions(nodeGroup.grantedScope);
-                const visibleNodeWhenEmpty = () =>
-                  shouldRenderSidebarNodeGroup(nodeGroup, props.statusFilter);
+            <Show
+              when={treeModel().nodes.some((n) =>
+                shouldRenderSidebarNodeGroup(n, effectiveTreeStatusFilter()),
+              )}
+              fallback={
+                <div class="aw-sidebar-empty" data-testid="sidebar-empty-filtered">
+                  {effectiveViewMode() === "archived"
+                    ? "暂无已归档会话"
+                    : "当前筛选条件下暂无会话"}
+                </div>
+              }
+            >
+              <For each={treeModel().nodes}>
+                {(nodeGroup) => {
+                  const isProbing = () =>
+                    props.probingNodeIds?.has(nodeGroup.nodeId) === true;
+                  const canWriteNode = () => canWriteSessions(nodeGroup.grantedScope);
+                  const visibleNodeWhenEmpty = () =>
+                    shouldRenderSidebarNodeGroup(nodeGroup, effectiveTreeStatusFilter());
 
-                return (
-                  <Show when={visibleNodeWhenEmpty()}>
+                  return (
+                    <Show when={visibleNodeWhenEmpty()}>
                     <section
                       class={
                         nodeGroup.connected
@@ -702,106 +949,7 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                                     <Show when={!dirGroup.collapsed}>
                                       <div class="aw-dir-children">
                                         <For each={dirGroup.visibleSessions}>
-                                          {(item) => {
-                                            const isActive = () =>
-                                              !props.externalPreviewThread &&
-                                              props.activeNodeId === item.nodeId &&
-                                              props.selectedSessionId === item.summary.sessionId;
-                                            return (
-                                              <div
-                                                class={
-                                                  isActive()
-                                                    ? "aw-thread-row is-active"
-                                                    : "aw-thread-row"
-                                                }
-                                                data-testid={`sidebar-session-${item.summary.sessionId}`}
-                                                onContextMenu={(e) => {
-                                                  e.preventDefault();
-                                                  setDirContextMenuTarget(null);
-                                                  setContextMenuTarget({
-                                                    nodeId: item.nodeId,
-                                                    session: item.summary,
-                                                    x: e.clientX,
-                                                    y: e.clientY,
-                                                  });
-                                                }}
-                                              >
-                                                <button
-                                                  type="button"
-                                                  class="aw-thread-select-btn"
-                                                  data-testid={`sidebar-session-select-${item.summary.sessionId}`}
-                                                  onClick={() =>
-                                                    props.onSelectSession(
-                                                      item.nodeId,
-                                                      item.summary.sessionId,
-                                                    )
-                                                  }
-                                                >
-                                                  <div class="aw-thread-main-line">
-                                                    <span
-                                                      class={statusDotClass(item.lifecycleStatus)}
-                                                      data-status={item.lifecycleStatus}
-                                                    />
-                                                    <span class="aw-thread-title">
-                                                      {item.displayTitle}
-                                                    </span>
-                                                    <Show when={statusPillMeta(item.lifecycleStatus)}>
-                                                      {(pill) => (
-                                                        <span
-                                                          class={pill().className}
-                                                          data-testid={`sidebar-session-status-pill-${item.summary.sessionId}`}
-                                                          data-status={item.lifecycleStatus}
-                                                        >
-                                                          {pill().label}
-                                                        </span>
-                                                      )}
-                                                    </Show>
-                                                  </div>
-                                                  <div class="aw-thread-meta-line">
-                                                    <span class="aw-thread-branch">
-                                                      <Icon name="git-branch" size={11} />
-                                                      <span class="aw-thread-branch-text">
-                                                        {item.displayBranch}
-                                                      </span>
-                                                    </span>
-                                                    <span class="aw-thread-driver">
-                                                      <DriverIcon
-                                                        providerId={item.summary.harnessId}
-                                                        size={11}
-                                                      />
-                                                      <span>
-                                                        {formatCanonicalHarnessName(
-                                                          item.summary.harnessId,
-                                                        )}
-                                                      </span>
-                                                    </span>
-                                                  </div>
-                                                </button>
-
-                                                <button
-                                                  type="button"
-                                                  class="aw-thread-menu-btn"
-                                                  data-testid={`sidebar-session-menu-${item.summary.sessionId}`}
-                                                  title="更多操作"
-                                                  aria-label={`打开 ${item.displayTitle} 操作菜单`}
-                                                  onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    const rect =
-                                                      e.currentTarget.getBoundingClientRect();
-                                                    setDirContextMenuTarget(null);
-                                                    setContextMenuTarget({
-                                                      nodeId: item.nodeId,
-                                                      session: item.summary,
-                                                      x: rect.right - 160,
-                                                      y: rect.bottom + 4,
-                                                    });
-                                                  }}
-                                                >
-                                                  <Icon name="more-horizontal" size={13} />
-                                                </button>
-                                              </div>
-                                            );
-                                          }}
+                                          {(item) => renderSessionRow(item)}
                                         </For>
 
                                         <Show when={dirGroup.hiddenCount > 0}>
@@ -858,6 +1006,7 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
                 );
               }}
             </For>
+            </Show>
           </Show>
         </Show>
       </div>

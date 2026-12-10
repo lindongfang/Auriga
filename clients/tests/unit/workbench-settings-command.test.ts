@@ -41,6 +41,7 @@ import {
   filterCommandCenterItems,
   isBinaryWorkspaceFile,
   resolveJumpSessionSidebarFilter,
+  resolveJumpSessionViewMode,
   stepCommandSelection,
   type CommandCenterSessionEntry,
   type CommandCenterWorkspaceFile,
@@ -769,6 +770,29 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       nodeScope: "local",
       changed: false,
     });
+
+    // Activity Bar 视图模式跨归档联动
+    expect(
+      resolveJumpSessionViewMode({
+        currentViewMode: "priority",
+        preferredActiveViewMode: "priority",
+        targetArchived: true,
+      }),
+    ).toBe("archived");
+    expect(
+      resolveJumpSessionViewMode({
+        currentViewMode: "archived",
+        preferredActiveViewMode: "priority",
+        targetArchived: false,
+      }),
+    ).toBe("priority");
+    expect(
+      resolveJumpSessionViewMode({
+        currentViewMode: "hierarchy",
+        preferredActiveViewMode: "hierarchy",
+        targetArchived: false,
+      }),
+    ).toBe("hierarchy");
   });
 
   test("Issue #427 (D1/D9): 环境重载本机隔离策略、声明式集成校验与 mock 端到端指令", async () => {

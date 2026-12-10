@@ -880,12 +880,28 @@ fn desk_004_desktop_shell_csp_capabilities_and_navigation_guards() {
         )
         .is_err()
     );
-    let all_perms = r#""core:event:allow-listen","core:event:allow-unlisten","allow-desktop-bootstrap-state","allow-desktop-send-frame","allow-desktop-stage-ephemeral-blob","allow-desktop-query-close-guard","allow-desktop-pick-directory","allow-desktop-confirm-close-window","allow-desktop-reconnect-host","allow-desktop-remote-send-frame","allow-desktop-remote-nodes-list","allow-desktop-preview-pairing-code","allow-desktop-submit-pairing","allow-desktop-poll-pairing","allow-desktop-connect-remote-node","allow-desktop-disconnect-remote-node","allow-desktop-remove-remote-node","allow-desktop-probe-remote-connections","allow-desktop-inspect-tls-cert""#;
+    let all_perms = r#""core:event:allow-listen","core:event:allow-unlisten","core:window:allow-start-dragging","core:window:allow-internal-toggle-maximize","core:window:allow-is-maximized","core:window:allow-minimize","core:window:allow-toggle-maximize","core:window:allow-close","allow-desktop-bootstrap-state","allow-desktop-send-frame","allow-desktop-stage-ephemeral-blob","allow-desktop-query-close-guard","allow-desktop-pick-directory","allow-desktop-confirm-close-window","allow-desktop-reconnect-host","allow-desktop-remote-send-frame","allow-desktop-remote-nodes-list","allow-desktop-preview-pairing-code","allow-desktop-submit-pairing","allow-desktop-poll-pairing","allow-desktop-connect-remote-node","allow-desktop-disconnect-remote-node","allow-desktop-remove-remote-node","allow-desktop-probe-remote-connections","allow-desktop-inspect-tls-cert""#;
     assert!(
         validate_capabilities_json(&format!(
             r#"{{"windows":["main"],"permissions":[{all_perms},"dialog:allow-open"]}}"#
         ))
         .is_err()
+    );
+    assert!(
+        validate_capabilities_json(&format!(
+            r#"{{"windows":["main"],"permissions":[{all_perms},"core:window:allow-destroy"]}}"#
+        ))
+        .is_err(),
+        "validate_capabilities_json 必须拒绝绕过 CloseGuard 的 core:window:allow-destroy"
+    );
+    let missing_internal_toggle =
+        all_perms.replace(r#","core:window:allow-internal-toggle-maximize""#, "");
+    assert!(
+        validate_capabilities_json(&format!(
+            r#"{{"windows":["main"],"permissions":[{missing_internal_toggle}]}}"#
+        ))
+        .is_err(),
+        "validate_capabilities_json 必须校验 core:window:allow-internal-toggle-maximize 存在"
     );
     for removed_perm in [
         "allow-desktop-select-startup-mode",

@@ -96,6 +96,7 @@ import { CommandCenterModal } from "./modals/CommandCenterModal.js";
 import {
   isBinaryWorkspaceFile,
   resolveJumpSessionSidebarFilter,
+  resolveJumpSessionViewMode,
   type CommandCenterSessionEntry,
   type CommandCenterWorkspaceFile,
 } from "./modals/command-center-model.js";
@@ -137,7 +138,14 @@ import {
   type SettingsEnvironmentNode,
   type SettingsTabId,
 } from "./settings/index.js";
-import { WorkbenchSidebar } from "./sidebar/index.js";
+import {
+  SidebarActivityBar,
+  WorkbenchSidebar,
+  buildSidebarPriorityModel,
+  loadPersistedSidebarViewMode,
+  savePersistedSidebarViewMode,
+  type SidebarViewMode,
+} from "./sidebar/index.js";
 import {
   createTauriFrameTransport,
   createTauriRemoteNodeChannel,
@@ -286,6 +294,10 @@ export function DesktopWorkbenchApp() {
   const [rightPanelOpen, setRightPanelOpen] = createSignal(
     typeof window !== "undefined" ? window.innerWidth >= 1140 : true,
   );
+  const [leftSidebarOpen, setLeftSidebarOpen] = createSignal(
+    typeof window !== "undefined" ? window.innerWidth >= 768 : true,
+  );
+  const [windowMaximized, setWindowMaximized] = createSignal(false);
   const [recentWorkspacesByNode, setRecentWorkspacesByNode] =
     createSignal<NodeRecentWorkspacesMap>(loadNodeRecentWorkspaces(storagePort));
 
@@ -364,6 +376,7 @@ export function DesktopWorkbenchApp() {
         .catch(() => {});
     },
   });
+  store.setSidebarViewMode(loadPersistedSidebarViewMode(storagePort));
 
   const escapeStack = createEscapeStack();
   const dummyPlatformTag = () => platform();
@@ -703,6 +716,17 @@ export function DesktopWorkbenchApp() {
       })),
   );
 
+  const sidebarActivityMetrics = createMemo(() =>
+    buildSidebarPriorityModel({
+      nodeOrder: store.state.nodeOrder,
+      nodesById: store.state.nodesById,
+      timelinesByKey: store.state.timelinesByKey,
+      statusFilter: "all",
+      nodeScope: store.state.sidebarNodeScope,
+      collapsedSections: {},
+    }),
+  );
+
   const activeStorageStats = createMemo(() => {
     const targetId = activeStorageNodeId() || store.state.activeNodeId || store.state.nodeId;
     return targetId ? (store.state.nodesById[targetId]?.storageStats ?? null) : null;
@@ -713,6 +737,7 @@ export function DesktopWorkbenchApp() {
   let unsubPairedDevicesWatch: (() => void) | null = null;
   let unsubCloseGuard: (() => void) | null = null;
   let unsubRemoteNodeState: (() => void) | null = null;
+  let unsubWindowResized: (() => void) | null = null;
   let activeStream: ManagedStreamSubscription | null = null;
   let disposeTransportHandle: (() => void) | null = null;
 
@@ -1197,6 +1222,31 @@ export function DesktopWorkbenchApp() {
 
     const init = async () => {
       try {
+        if (bridge.isTauriRuntime) {
+          void bridge
+            .isWindowMaximized()
+            .then((max) => {
+              if (alive) {
+                setWindowMaximized(max);
+              }
+            })
+            .catch(() => {});
+          unsubWindowResized = await bridge.onWindowResized(() => {
+            void bridge
+              .isWindowMaximized()
+              .then((max) => {
+                if (alive) {
+                  setWindowMaximized(max);
+                }
+              })
+              .catch(() => {});
+          });
+          if (!alive) {
+            unsubWindowResized?.();
+            unsubWindowResized = null;
+            return;
+          }
+        }
         unsubCloseGuard = await bridge.onCloseGuardActive((summary) => {
           if (alive) {
             setCloseGuardSummary(summary);
@@ -1214,6 +1264,8 @@ export function DesktopWorkbenchApp() {
           unsubCloseGuard = null;
           unsubRemoteNodeState?.();
           unsubRemoteNodeState = null;
+          unsubWindowResized?.();
+          unsubWindowResized = null;
           return;
         }
         const boot = await bridge.bootstrap();
@@ -1244,6 +1296,7 @@ export function DesktopWorkbenchApp() {
       unsubPairedDevicesWatch?.();
       unsubCloseGuard?.();
       unsubRemoteNodeState?.();
+      unsubWindowResized?.();
       disposeTransportHandle?.();
       for (const rId of [...remoteRuntimes.keys()]) {
         teardownRemoteRuntime(rId);
@@ -1363,6 +1416,20 @@ export function DesktopWorkbenchApp() {
     const prevArchived = store.state.includeArchived;
     store.applySidebarFilter(filter, store.state.sidebarNodeScope);
     if (filter === "archived" && !prevArchived) {
+      store.setIncludeArchived(true);
+      for (const nid of store.state.nodeOrder) {
+        void refreshSessionsForNode(nid, true).catch(() => {});
+      }
+    }
+  };
+
+  const handleSelectSidebarViewMode = (mode: SidebarViewMode) => {
+    const prevArchived = store.state.includeArchived;
+    store.setSidebarViewMode(mode);
+    if (mode === "hierarchy" || mode === "priority") {
+      savePersistedSidebarViewMode(storagePort, mode);
+    }
+    if (mode === "archived" && !prevArchived) {
       store.setIncludeArchived(true);
       for (const nid of store.state.nodeOrder) {
         void refreshSessionsForNode(nid, true).catch(() => {});
@@ -2827,6 +2894,27 @@ export function DesktopWorkbenchApp() {
       theme={theme()}
       grantedScope={settingsScope()}
       escapeStack={escapeStack}
+      windowControls={
+        bridge.isTauriRuntime && platform() === "tauri-windows"
+          ? {
+              maximized: windowMaximized(),
+              onMinimize: () => void bridge.minimizeWindow().catch(() => {}),
+              onToggleMaximize: () =>
+                void bridge
+                  .toggleMaximizeWindow()
+                  .then(() => bridge.isWindowMaximized())
+                  .then((max) => {
+                    if (mounted) {
+                      setWindowMaximized(max);
+                    }
+                  })
+                  .catch(() => {}),
+              onClose: () => void bridge.requestCloseWindow().catch(() => {}),
+            }
+          : undefined
+      }
+      leftOpen={leftSidebarOpen()}
+      onLeftOpenChange={setLeftSidebarOpen}
       rightOpen={rightPanelOpen()}
       onRightOpenChange={setRightPanelOpen}
       onOpenCommandPalette={() => {
@@ -2889,6 +2977,15 @@ export function DesktopWorkbenchApp() {
           </div>
         </div>
       }
+      activityBar={
+        <SidebarActivityBar
+          viewMode={store.state.sidebarViewMode}
+          attentionCount={sidebarActivityMetrics().attentionCount}
+          archivedCount={sidebarActivityMetrics().counts.archived}
+          onSelectViewMode={handleSelectSidebarViewMode}
+          onEnsureSidebarOpen={() => setLeftSidebarOpen(true)}
+        />
+      }
       sidebar={
         <WorkbenchSidebar
           nodeOrder={store.state.nodeOrder}
@@ -2899,6 +2996,7 @@ export function DesktopWorkbenchApp() {
           timelinesByKey={store.state.timelinesByKey}
           statusFilter={store.state.sidebarStatusFilter}
           nodeScope={store.state.sidebarNodeScope}
+          viewMode={store.state.sidebarViewMode}
           probingNodeIds={probingNodeIds()}
           harnessConfigsByNode={harnessConfigsByNode()}
           adoptedNativeIds={adoptedNativeIds()}
@@ -2908,6 +3006,7 @@ export function DesktopWorkbenchApp() {
             }
           }}
           onSelectStatusFilter={handleSelectStatusFilter}
+          onSelectViewMode={handleSelectSidebarViewMode}
           onSelectSession={handleSelectSession}
           onProbeNode={(nid) => void handleProbeNode(nid)}
           onRequestNewSession={(presetNodeId, presetDir) =>
@@ -3230,6 +3329,14 @@ export function DesktopWorkbenchApp() {
               if (input.archived && !store.state.includeArchived) {
                 store.setIncludeArchived(true);
                 void refreshSessionsForNode(input.nodeId, true);
+              }
+              const targetViewMode = resolveJumpSessionViewMode({
+                currentViewMode: store.state.sidebarViewMode,
+                preferredActiveViewMode: store.state.preferredActiveViewMode,
+                targetArchived: input.archived,
+              });
+              if (targetViewMode !== store.state.sidebarViewMode) {
+                handleSelectSidebarViewMode(targetViewMode);
               }
               const nextFilter = resolveJumpSessionSidebarFilter({
                 currentStatusFilter: store.state.sidebarStatusFilter,

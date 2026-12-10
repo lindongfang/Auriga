@@ -32,6 +32,7 @@ import {
 import type { CloseGuardSummary } from "../platform-port.js";
 import { EscapeStackProvider } from "./escape-context.js";
 import { createEscapeStack, type EscapeStackController } from "./escape-stack.js";
+import { ShellLayoutContext } from "./layout-context.js";
 import {
   LEFT_SIDEBAR_DEFAULT_WIDTH,
   LEFT_SIDEBAR_MAX_WIDTH,
@@ -63,6 +64,14 @@ export interface ShellRawInspectorSlotProps {
   readonly onClose: () => void;
 }
 
+/** Windows 无边框单顶栏窗口控制三键配置。 */
+export interface ShellWindowControlsProps {
+  readonly maximized: boolean;
+  readonly onMinimize: () => void;
+  readonly onToggleMaximize: () => void;
+  readonly onClose: () => void;
+}
+
 /** `WorkbenchShell` 组件外部插槽与受控状态接口。 */
 export interface WorkbenchShellProps {
   readonly platform: DesktopPlatformTag;
@@ -73,6 +82,7 @@ export interface WorkbenchShellProps {
 
   /** 三栏与外围标准插槽。 */
   readonly topBanner?: JSX.Element | undefined;
+  readonly activityBar?: JSX.Element | undefined;
   readonly sidebar?: JSX.Element | undefined;
   readonly main: JSX.Element;
   readonly rightPanel?: JSX.Element | undefined;
@@ -81,6 +91,9 @@ export interface WorkbenchShellProps {
 
   /** 可选显式开关：用于外层已传递 `rightPanel` 属性但动态禁用右栏入口的场景（不触发 getter）。 */
   readonly hasRightPanel?: boolean | undefined;
+
+  /** Windows 无边框单顶栏自绘窗口三键（仅在 Windows 桌面运行时传入）。 */
+  readonly windowControls?: ShellWindowControlsProps | undefined;
 
   /** 可选受控宽度与开关状态（省略时由壳层内部自持）。 */
   readonly leftOpen?: boolean | undefined;
@@ -257,7 +270,7 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
     }
   };
 
-  // 使用属性存在性检测与显式开关判定右栏可用性，严禁提前读取 `rightPanel` getter 引发幽灵实例化
+  // 使用属性存在性检测与显式开关判定右栏及活动栏可用性，严禁提前读取插槽 getter 引发幽灵实例化
   const hasRightPaneSlot = createMemo(() => {
     if (bodyProps.shellProps.hasRightPanel !== undefined) {
       return bodyProps.shellProps.hasRightPanel;
@@ -267,6 +280,7 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
       "rightPanel" in bodyProps.shellProps
     );
   });
+  const hasActivityBarSlot = createMemo(() => "activityBar" in bodyProps.shellProps);
 
   // 同步文档根节点平台与三套主题属性
   createEffect(() => {
@@ -543,102 +557,163 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
   );
 
   return (
-    <div
-      class={draggingSide() ? "aw-shell aw-resizing-panes" : "aw-shell"}
-      data-testid={bodyProps.shellProps.testId ?? "workbench-shell"}
-      data-viewport-mode={viewportMode()}
-      data-restricted-scope={isRestricted() ? "remote_notifier" : "false"}
+    <ShellLayoutContext.Provider
+      value={{
+        isNarrow,
+        hasExternalActivityBar: () =>
+          hasActivityBarSlot() && !isNarrow() && !isRestricted(),
+      }}
     >
-      {/* 无边框平台中立拖拽顶栏（仅保留左栏开关、品牌标识、⌘K 搜索触发器、右栏开关 ⌘J） */}
-      <header class="aw-topbar" data-tauri-drag-region="" data-testid="aw-topbar">
-        <div class="aw-topbar-left" data-tauri-drag-region="">
-          <Show when={!isRestricted()}>
-            <button
-              type="button"
-              class="aw-icon-btn"
-              title="折叠/展开左侧边栏"
-              aria-label="折叠/展开左侧边栏"
-              aria-pressed={leftOpen()}
-              data-testid="aw-toggle-sidebar-btn"
-              onClick={() => setLeftOpen(!leftOpen())}
-            >
-              <Icon name="panel-left" size={16} />
-            </button>
-          </Show>
-          <div class="aw-brand-group" data-tauri-drag-region="">
-            <span class="aw-brand-badge">
-              <Icon name="auriga-brand" size={26} />
-            </span>
-            <span class="aw-brand-name">Auriga</span>
-          </div>
-        </div>
-
-        <div class="aw-topbar-center" data-tauri-drag-region="">
-          <Show when={!isRestricted()}>
-            <button
-              type="button"
-              class="aw-cmd-trigger"
-              title="打开全局命令与搜索面板"
-              data-testid="aw-open-cmd-btn"
-              onClick={() => {
-                stack.dismissTier("floating_menu");
-                bodyProps.shellProps.onOpenCommandPalette?.();
-              }}
-            >
-              <span class="aw-cmd-trigger-text">
-                <Icon name="search" size={14} />
-                <span class="aw-cmd-trigger-label">
-                  {bodyProps.shellProps.commandPlaceholder ??
-                    "搜索项目会话、工作区文件或输入命令..."}
-                </span>
-              </span>
-              <kbd class="aw-kbd" data-testid="aw-cmd-kbd">
-                {cmdShortcutLabel()}
-              </kbd>
-            </button>
-          </Show>
-        </div>
-
-        <div class="aw-topbar-right" data-tauri-drag-region="">
-          <Show when={!isRestricted() && !isNarrow() && hasRightPaneSlot()}>
-            <button
-              type="button"
-              class="aw-icon-btn"
-              title="切换右侧代码与子代理面板"
-              aria-label="切换右侧代码与子代理面板"
-              aria-pressed={rightOpen()}
-              data-testid="aw-toggle-right-btn"
-              onClick={() => setRightOpen(!rightOpen())}
-            >
-              <Icon name="panel-right" size={16} />
-              <kbd class="aw-kbd aw-kbd-right" data-testid="aw-right-kbd">
-                {rightShortcutLabel()}
-              </kbd>
-            </button>
-          </Show>
-        </div>
-      </header>
-
-      {/* 顶栏下方全局提示/状态告警横幅插槽（单次求值） */}
-      <Show when={"topBanner" in bodyProps.shellProps}>
-        <SingleRenderSlot
-          content={bodyProps.shellProps.topBanner}
-          class="aw-top-banner-slot"
-          testId="aw-top-banner-slot"
-        />
-      </Show>
-
-      {/* RemoteNotifier 受限视图分流 vs 常规三栏工作区 */}
-      <Show
-        when={!isRestricted()}
-        fallback={
-          <section class="aw-restricted-view" data-testid="aw-remote-notifier-view">
-            <RestrictedViewSlot content={bodyProps.shellProps.restrictedView} />
-          </section>
-        }
+      <div
+        class={draggingSide() ? "aw-shell aw-resizing-panes" : "aw-shell"}
+        data-testid={bodyProps.shellProps.testId ?? "workbench-shell"}
+        data-viewport-mode={viewportMode()}
+        data-restricted-scope={isRestricted() ? "remote_notifier" : "false"}
       >
-        <div class="aw-workspace" data-testid="aw-workspace">
-          {/* 窄视口左栏抽屉实色半透明遮罩 */}
+        {/* 无边框平台中立拖拽顶栏（仅保留左栏开关、品牌标识、⌘K 搜索触发器、右栏开关 ⌘J 与 Windows 自绘窗口三键） */}
+        <header class="aw-topbar" data-tauri-drag-region="" data-testid="aw-topbar">
+          <div class="aw-topbar-left" data-tauri-drag-region="">
+            <Show when={!isRestricted()}>
+              <button
+                type="button"
+                class="aw-icon-btn"
+                title="折叠/展开左侧边栏"
+                aria-label="折叠/展开左侧边栏"
+                aria-pressed={leftOpen()}
+                data-testid="aw-toggle-sidebar-btn"
+                onClick={() => setLeftOpen(!leftOpen())}
+              >
+                <Icon name="panel-left" size={16} />
+              </button>
+            </Show>
+            <div class="aw-brand-group" data-tauri-drag-region="deep">
+              <span class="aw-brand-badge">
+                <Icon name="auriga-brand" size={26} />
+              </span>
+              <span class="aw-brand-name">Auriga</span>
+            </div>
+          </div>
+
+          <div class="aw-topbar-center" data-tauri-drag-region="">
+            <Show when={!isRestricted()}>
+              <button
+                type="button"
+                class="aw-cmd-trigger"
+                title="打开全局命令与搜索面板"
+                data-testid="aw-open-cmd-btn"
+                onClick={() => {
+                  stack.dismissTier("floating_menu");
+                  bodyProps.shellProps.onOpenCommandPalette?.();
+                }}
+              >
+                <span class="aw-cmd-trigger-text">
+                  <Icon name="search" size={14} />
+                  <span class="aw-cmd-trigger-label">
+                    {bodyProps.shellProps.commandPlaceholder ??
+                      "搜索项目会话、工作区文件或输入命令..."}
+                  </span>
+                </span>
+                <kbd class="aw-kbd" data-testid="aw-cmd-kbd">
+                  {cmdShortcutLabel()}
+                </kbd>
+              </button>
+            </Show>
+          </div>
+
+          <div class="aw-topbar-right" data-tauri-drag-region="">
+            <Show when={!isRestricted() && !isNarrow() && hasRightPaneSlot()}>
+              <button
+                type="button"
+                class="aw-icon-btn"
+                title="切换右侧代码与子代理面板"
+                aria-label="切换右侧代码与子代理面板"
+                aria-pressed={rightOpen()}
+                data-testid="aw-toggle-right-btn"
+                onClick={() => setRightOpen(!rightOpen())}
+              >
+                <Icon name="panel-right" size={16} />
+                <kbd class="aw-kbd aw-kbd-right" data-testid="aw-right-kbd">
+                  {rightShortcutLabel()}
+                </kbd>
+              </button>
+            </Show>
+          </div>
+
+          <Show when={bodyProps.shellProps.windowControls}>
+            {(ctrl) => (
+              <div
+                class="aw-window-controls"
+                data-tauri-drag-region="false"
+                data-no-drag=""
+                data-testid="aw-window-controls"
+              >
+                <button
+                  type="button"
+                  class="aw-win-ctrl-btn"
+                  data-testid="aw-win-minimize-btn"
+                  aria-label="最小化窗口"
+                  title="最小化"
+                  onClick={() => ctrl().onMinimize()}
+                >
+                  <Icon name="window-minimize" size={12} />
+                </button>
+                <button
+                  type="button"
+                  class="aw-win-ctrl-btn"
+                  data-testid="aw-win-maximize-btn"
+                  aria-label={ctrl().maximized ? "还原窗口" : "最大化窗口"}
+                  title={ctrl().maximized ? "还原" : "最大化"}
+                  onClick={() => ctrl().onToggleMaximize()}
+                >
+                  <Icon
+                    name={ctrl().maximized ? "window-restore" : "window-maximize"}
+                    size={12}
+                  />
+                </button>
+                <button
+                  type="button"
+                  class="aw-win-ctrl-btn is-close"
+                  data-testid="aw-win-close-btn"
+                  aria-label="关闭窗口"
+                  title="关闭"
+                  onClick={() => ctrl().onClose()}
+                >
+                  <Icon name="window-close" size={12} />
+                </button>
+              </div>
+            )}
+          </Show>
+        </header>
+
+        {/* 顶栏下方全局提示/状态告警横幅插槽（单次求值） */}
+        <Show when={"topBanner" in bodyProps.shellProps}>
+          <SingleRenderSlot
+            content={bodyProps.shellProps.topBanner}
+            class="aw-top-banner-slot"
+            testId="aw-top-banner-slot"
+          />
+        </Show>
+
+        {/* RemoteNotifier 受限视图分流 vs 常规三栏工作区 */}
+        <Show
+          when={!isRestricted()}
+          fallback={
+            <section class="aw-restricted-view" data-testid="aw-remote-notifier-view">
+              <RestrictedViewSlot content={bodyProps.shellProps.restrictedView} />
+            </section>
+          }
+        >
+          <div class="aw-workspace" data-testid="aw-workspace">
+            {/* 宽屏/中屏最左侧垂直活动栏插槽（<768px 窄视口收起外置固定条，改在左栏抽屉内部切换） */}
+            <Show when={!isNarrow() && hasActivityBarSlot()}>
+              <SingleRenderSlot
+                content={bodyProps.shellProps.activityBar}
+                class="aw-activity-bar-slot"
+                testId="aw-activity-bar-slot"
+              />
+            </Show>
+
+            {/* 窄视口左栏抽屉实色半透明遮罩 */}
           <Show when={isNarrow() && leftOpen()}>
             <div
               class="aw-sidebar-backdrop"
@@ -755,7 +830,8 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
           />
         )}
       </Show>
-    </div>
+      </div>
+    </ShellLayoutContext.Provider>
   );
 }
 

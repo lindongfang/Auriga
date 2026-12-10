@@ -40,9 +40,15 @@ export {
   type ViewportMode,
 } from "./layout-model.js";
 export {
+  ShellLayoutContext,
+  useShellLayout,
+  type ShellLayoutContextValue,
+} from "./layout-context.js";
+export {
   WorkbenchShell,
   type ShellCloseGuardSlotProps,
   type ShellRawInspectorSlotProps,
+  type ShellWindowControlsProps,
   type WorkbenchShellProps,
 } from "./WorkbenchShell.js";
 export { WorkbenchShellPreview } from "./WorkbenchShellPreview.js";

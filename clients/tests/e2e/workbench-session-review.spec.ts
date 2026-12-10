@@ -243,12 +243,13 @@ test.describe("WKBN-044: Codex 超集 session_review 原生内联代码审查双
     await expect(page.getByTestId("external-preview-canvas")).toHaveCount(0);
 
     // 3. 已归档会话（sess-archived）：入口严格隐藏
-    await page.getByTestId("sidebar-filter-archived").click();
+    await page.getByTestId("activity-bar-mode-archived").click();
     await page.getByTestId("sidebar-session-select-sess-archived").click();
     await expect(page.getByTestId("conv-archived-banner")).toBeVisible();
     await expect(page.getByTestId("inspector-code-review-btn")).toHaveCount(0);
 
     // 切回全部分组并选中 sess-alpha，触发节点断连（离线节点）：入口严格隐藏
+    await page.getByTestId("activity-bar-mode-hierarchy").click();
     await page.getByTestId("sidebar-filter-all").click();
     await page.getByTestId("sidebar-session-select-sess-alpha").click();
     await expect(page.getByTestId("inspector-code-review-btn")).toBeVisible();

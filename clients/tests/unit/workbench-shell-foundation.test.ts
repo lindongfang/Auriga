@@ -387,6 +387,10 @@ describe("F-01 受控单色 SVG 图标库与源码/样式静态红线扫描", ()
     expect(ICON_NAMES).toContain("driver-pi");
     expect(ICON_NAMES).toContain("panel-left");
     expect(ICON_NAMES).toContain("panel-right");
+    expect(ICON_NAMES).toContain("window-minimize");
+    expect(ICON_NAMES).toContain("window-maximize");
+    expect(ICON_NAMES).toContain("window-restore");
+    expect(ICON_NAMES).toContain("window-close");
 
     for (const name of ICON_NAMES) {
       const def = ICON_DEFINITIONS[name];
@@ -423,6 +427,9 @@ describe("F-01 受控单色 SVG 图标库与源码/样式静态红线扫描", ()
       // 去除 CSS 块注释后严禁出现 backdrop-filter
       const cssContent = readFileSync(cssPath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
       expect(cssContent).not.toMatch(/backdrop-filter\s*:/i);
+      if (cssName === "shell.css" || cssName === "sidebar.css") {
+        expect(cssContent, `${cssName} 禁止硬编码十六进制色值`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+      }
 
       // app.tsx 必须按顺序导入全部 7 个分模块样式
       const importToken = `./styles/${cssName}`;

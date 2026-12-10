@@ -94,8 +94,17 @@ export interface WorkbenchStoreOptions {
 /** 会话生命周期聚合状态（严格优先级：`approval -> question -> running -> done -> idle`）。 */
 export type ThreadLifecycleStatus = "approval" | "question" | "running" | "done" | "idle";
 
-/** 侧栏会话状态筛选胶囊。 */
-export type SidebarStatusFilter = "all" | "blocked" | "running" | "done" | "archived";
+/** 侧栏活跃状态筛选（单行 4 项：全部 / 待介入 / 运行 / 已完成）。 */
+export type ActiveSidebarStatusFilter = "all" | "blocked" | "running" | "done";
+
+/** 侧栏会话状态筛选（含归档箱内部使用的 `"archived"`）。 */
+export type SidebarStatusFilter = ActiveSidebarStatusFilter | "archived";
+
+/** 侧栏左活动栏视图模式（层级树 / 状态优先级 / 归档箱）。 */
+export type WorkbenchSidebarViewMode = "hierarchy" | "priority" | "archived";
+
+/** 可持久化的常用活跃视图模式（冷启动不恢复低频归档箱）。 */
+export type WorkbenchPreferredViewMode = "hierarchy" | "priority";
 
 /** 侧栏节点范围筛选。 */
 export type SidebarNodeScope = "all" | (string & {});
@@ -184,6 +193,9 @@ export interface WorkbenchStoreState {
   sessions: SessionSummary[];
   includeArchived: boolean;
   selectedSessionId: string | null;
+  sidebarViewMode: WorkbenchSidebarViewMode;
+  preferredActiveViewMode: WorkbenchPreferredViewMode;
+  lastActiveStatusFilter: ActiveSidebarStatusFilter;
   sidebarStatusFilter: SidebarStatusFilter;
   sidebarNodeScope: SidebarNodeScope;
   pinnedSessionKey: string | null;
@@ -473,6 +485,9 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     sessions: [],
     includeArchived: false,
     selectedSessionId: null,
+    sidebarViewMode: "hierarchy",
+    preferredActiveViewMode: "hierarchy",
+    lastActiveStatusFilter: "all",
     sidebarStatusFilter: "all",
     sidebarNodeScope: "all",
     pinnedSessionKey: null,
@@ -993,7 +1008,15 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
   ) => {
     const targetFilter = nextStatusFilter ?? state.sidebarStatusFilter;
     const targetScope = nextNodeScope ?? state.sidebarNodeScope;
+    const nextViewMode: WorkbenchSidebarViewMode =
+      targetFilter === "archived"
+        ? "archived"
+        : state.sidebarViewMode === "archived"
+          ? state.preferredActiveViewMode
+          : state.sidebarViewMode;
     setState({
+      sidebarViewMode: nextViewMode,
+      ...(targetFilter !== "archived" ? { lastActiveStatusFilter: targetFilter } : {}),
       sidebarStatusFilter: targetFilter,
       sidebarNodeScope: targetScope,
     });
@@ -1585,6 +1608,27 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     setIncludeArchived,
     selectSession,
     applySidebarFilter,
+    setSidebarViewMode(mode: WorkbenchSidebarViewMode) {
+      if (mode === "archived") {
+        const preservedActiveFilter =
+          state.sidebarStatusFilter !== "archived"
+            ? state.sidebarStatusFilter
+            : state.lastActiveStatusFilter;
+        setState({
+          sidebarViewMode: "archived",
+          lastActiveStatusFilter: preservedActiveFilter,
+        });
+        applySidebarFilter("archived", state.sidebarNodeScope);
+        return;
+      }
+      setState({
+        sidebarViewMode: mode,
+        preferredActiveViewMode: mode,
+      });
+      if (state.sidebarStatusFilter === "archived") {
+        applySidebarFilter(state.lastActiveStatusFilter, state.sidebarNodeScope);
+      }
+    },
     setLoadingHistory,
     setStatusBanner,
     mergeHistoryPage,

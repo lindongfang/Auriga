@@ -803,13 +803,23 @@ fn build_desktop_tauri_app(
                 *guard = Some(app_handle.clone());
             }
             pool_for_setup.set_event_emitter(Arc::new(TauriRemoteEventEmitter { app: app_handle }));
-            WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-                .title("Auriga Workbench")
-                .inner_size(1180.0, 760.0)
-                .data_directory(profile_dir.clone())
-                .on_navigation(|url| is_allowed_navigation_url(MAIN_ORIGIN, url.as_str()))
-                .on_new_window(|_, _| NewWindowResponse::Deny)
-                .build()?;
+            let builder = WebviewWindowBuilder::new(
+                app,
+                MAIN_WINDOW_LABEL,
+                WebviewUrl::App("index.html".into()),
+            )
+            .title("Auriga Workbench")
+            .inner_size(1180.0, 760.0)
+            .data_directory(profile_dir.clone())
+            .on_navigation(|url| is_allowed_navigation_url(MAIN_ORIGIN, url.as_str()))
+            .on_new_window(|_, _| NewWindowResponse::Deny);
+            #[cfg(target_os = "windows")]
+            let builder = builder.decorations(false).shadow(true);
+            #[cfg(target_os = "macos")]
+            let builder = builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true);
+            builder.build()?;
             Ok(())
         })
         .build(tauri::generate_context!())

@@ -218,6 +218,7 @@ export function WorkbenchShellPreview() {
     typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
   const initialScope = params?.get("scope") ?? "local_owner";
   const initialRawOpen = params?.get("raw") === "1";
+  const enableWinControlsPreview = params?.get("winControls") === "1";
 
   let rightInitCount = 0;
   let rightMountCount = 0;
@@ -251,6 +252,8 @@ export function WorkbenchShellPreview() {
   const [closeGuardOutcome, setCloseGuardOutcome] = createSignal<string | null>(null);
   const [rawInspectorOpen, setRawInspectorOpen] = createSignal(initialRawOpen);
   const [cmdOpenCount, setCmdOpenCount] = createSignal(0);
+  const [winMaximized, setWinMaximized] = createSignal(false);
+  const [winActionLog, setWinActionLog] = createSignal<string>("none");
   const [sidebarSelectVal, setSidebarSelectVal] = createSignal("alpha");
   const [modalSelectVal, setModalSelectVal] = createSignal("alpha");
 
@@ -261,6 +264,19 @@ export function WorkbenchShellPreview() {
       platform={platform()}
       theme={theme()}
       grantedScope={grantedScope()}
+      windowControls={
+        enableWinControlsPreview && platform() === "tauri-windows"
+          ? {
+              maximized: winMaximized(),
+              onMinimize: () => setWinActionLog("minimize"),
+              onToggleMaximize: () => {
+                setWinMaximized((v) => !v);
+                setWinActionLog((prev) => (prev === "maximize" ? "restore" : "maximize"));
+              },
+              onClose: () => setWinActionLog("close"),
+            }
+          : undefined
+      }
       onOpenCommandPalette={() => {
         setCmdOpenCount((c) => c + 1);
         setModalOpen(true);
@@ -336,6 +352,11 @@ export function WorkbenchShellPreview() {
             <span class="tl-meta-muted" data-testid="preview-cmd-count">
               cmd={cmdOpenCount()}
             </span>
+            <Show when={enableWinControlsPreview}>
+              <span class="tl-meta-muted" data-testid="preview-win-ctrl-action">
+                {winActionLog()}
+              </span>
+            </Show>
           </div>
 
           <div style={{ display: "flex", "flex-wrap": "wrap", gap: "8px" }}>

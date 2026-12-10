@@ -15,7 +15,12 @@ import {
   type CanonicalThemeScheme,
   type DesktopPlatformTag,
 } from "../../styles/theme.js";
-import type { SidebarNodeScope, SidebarStatusFilter } from "../workbench-store.js";
+import type {
+  SidebarNodeScope,
+  SidebarStatusFilter,
+  WorkbenchPreferredViewMode,
+  WorkbenchSidebarViewMode,
+} from "../workbench-store.js";
 import {
   CHAT_DISPLAY_DENSITIES,
   SETTINGS_TABS,
@@ -332,6 +337,25 @@ export function resolveJumpSessionSidebarFilter(
       statusFilter !== input.currentStatusFilter ||
       nodeScope !== input.currentNodeScope,
   };
+}
+
+/**
+ * 经 `⌘K` 跨会话跳转时计算目标侧栏活动视图模式：
+ * - 跳转 `[已归档]` 会话自动切入 Activity Bar 归档箱视图（`"archived"`）；
+ * - 从归档箱跳回常规活跃会话时恢复用户偏好的 `"hierarchy"` 或 `"priority"` 视图。
+ */
+export function resolveJumpSessionViewMode(input: {
+  readonly currentViewMode: WorkbenchSidebarViewMode;
+  readonly preferredActiveViewMode: WorkbenchPreferredViewMode;
+  readonly targetArchived: boolean;
+}): WorkbenchSidebarViewMode {
+  if (input.targetArchived) {
+    return "archived";
+  }
+  if (input.currentViewMode === "archived") {
+    return input.preferredActiveViewMode;
+  }
+  return input.currentViewMode;
 }
 
 /** 按关键字实时过滤命令条目（大小写不敏感匹配标题与副标题）。 */
