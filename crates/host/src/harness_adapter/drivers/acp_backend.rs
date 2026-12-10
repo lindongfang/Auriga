@@ -53,7 +53,9 @@ use crate::harness_adapter::spi::{
     DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, driver_questions_to_wire,
     harness_decision_to_driver,
 };
-use crate::harness_adapter::watchdog::TurnIdleWatchdog;
+use crate::harness_adapter::watchdog::{
+    TurnIdleWatchdog, WatchdogDeadlineOutcome, WatchdogWarningTransition,
+};
 use crate::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use crate::harness_guardrails::{
     HarnessRuntimeStore, map_risk_signal_to_category, safe_risk_notice,
@@ -441,14 +443,8 @@ impl HarnessDriverBackend for AcpBackend {
                     &created.extra,
                 ));
             let caps = self.record_discovered_capabilities(&spec.harness_id, &discovered);
-            let initial_model = discovered
-                .default_model
-                .clone()
-                .or_else(|| caps.default_model.clone());
-            let initial_permission_mode = discovered
-                .default_mode
-                .clone()
-                .or_else(|| caps.default_permission_mode.clone());
+            let initial_model = caps.default_model.clone();
+            let initial_permission_mode = caps.default_permission_mode.clone();
             let route = established_route(&conn, &native_root).await?;
             Ok(wrap_opened_session(
                 conn,
@@ -522,14 +518,8 @@ impl HarnessDriverBackend for AcpBackend {
                     &resumed_payload.extra,
                 ));
             let caps = self.record_discovered_capabilities(&spec.harness_id, &discovered);
-            let initial_model = discovered
-                .default_model
-                .clone()
-                .or_else(|| caps.default_model.clone());
-            let initial_permission_mode = discovered
-                .default_mode
-                .clone()
-                .or_else(|| caps.default_permission_mode.clone());
+            let initial_model = caps.default_model.clone();
+            let initial_permission_mode = caps.default_permission_mode.clone();
             let route = established_route(&conn, &native_root).await?;
             activity.foreground_active &= route.id == native_session_id;
             Ok(wrap_opened_session(
@@ -833,13 +823,18 @@ fn is_dangerous_acp_mode(mode_id: &str) -> bool {
 }
 
 fn build_acp_capabilities(discovered: &AcpDiscoveredSessionConfig) -> HarnessCapabilities {
-    let models = discovered.models.clone();
+    let mut models = discovered.models.clone();
     let default_model = discovered
         .default_model
-        .as_ref()
-        .filter(|dm| models.iter().any(|m| m == *dm))
-        .cloned()
-        .or_else(|| models.first().cloned());
+        .as_deref()
+        .map(str::trim)
+        .filter(|dm| !dm.is_empty())
+        .map(str::to_owned);
+    if let Some(ref dm) = default_model
+        && !models.iter().any(|m| m == dm)
+    {
+        models.push(dm.clone());
+    }
 
     let permission_modes: Vec<HarnessPermissionModeWire> = discovered
         .modes
@@ -853,10 +848,11 @@ fn build_acp_capabilities(discovered: &AcpDiscoveredSessionConfig) -> HarnessCap
         .collect();
     let default_permission_mode = discovered
         .default_mode
-        .as_ref()
-        .filter(|dm| permission_modes.iter().any(|m| &m.id == *dm))
-        .cloned()
-        .or_else(|| permission_modes.first().map(|m| m.id.clone()));
+        .as_deref()
+        .map(str::trim)
+        .filter(|dm| !dm.is_empty())
+        .filter(|dm| permission_modes.iter().any(|m| m.id == *dm))
+        .map(str::to_owned);
 
     HarnessCapabilities {
         driver_track: DriverTrackWire::StandardAcp,
@@ -1411,6 +1407,34 @@ impl AcpSessionPump {
         }
     }
 
+    async fn emit_warning_cleared_if_needed(&self, transition: WatchdogWarningTransition) -> bool {
+        if transition == WatchdogWarningTransition::Cleared {
+            self.send_event(HarnessStreamEvent::TurnIdleWarningCleared)
+                .await
+        } else {
+            true
+        }
+    }
+
+    async fn handle_watchdog_deadline(
+        &self,
+        watchdog: &mut TurnIdleWatchdog,
+    ) -> Result<bool, AcpDriverError> {
+        match watchdog.on_deadline_elapsed() {
+            WatchdogDeadlineOutcome::SoftIdleWarning(warning) => {
+                tracing::debug!(
+                    idle_secs = warning.idle_secs,
+                    "acp_turn_idle_warning_emitted"
+                );
+                Ok(self
+                    .send_event(HarnessStreamEvent::TurnIdleWarning { warning })
+                    .await)
+            }
+            WatchdogDeadlineOutcome::FatalApprovalTimeout(err) => Err(err),
+            WatchdogDeadlineOutcome::Noop => Ok(true),
+        }
+    }
+
     async fn drain_foreground(
         &mut self,
         preceding: Vec<HarnessStreamEvent>,
@@ -1440,7 +1464,12 @@ impl AcpSessionPump {
                     let update = update.ok_or_else(|| self.conn.transport_error())?;
                     let mapped = self.map_update_with_ownership(&update, None)?;
                     if mapped.owned {
-                        watchdog.reset_on_activity();
+                        if !self
+                            .emit_warning_cleared_if_needed(watchdog.reset_on_activity())
+                            .await
+                        {
+                            return Ok(false);
+                        }
                         idle_sleep.as_mut().reset(watchdog.sleep_deadline());
                     }
                     for event in mapped.events.into_iter().flatten() {
@@ -1453,7 +1482,12 @@ impl AcpSessionPump {
                     match changed {
                         Ok(()) => {
                             let count = *self.pending_permissions_rx.borrow_and_update();
-                            watchdog.sync_pending_approvals(count);
+                            if !self
+                                .emit_warning_cleared_if_needed(watchdog.sync_pending_approvals(count))
+                                .await
+                            {
+                                return Ok(false);
+                            }
                             idle_sleep.as_mut().reset(watchdog.sleep_deadline());
                         }
                         Err(_) => watch_open = false,
@@ -1483,11 +1517,10 @@ impl AcpSessionPump {
                         operation: "ACP 软取消宽限期超时，已强杀受管进程组",
                     });
                 }
-                () = &mut idle_sleep, if !watchdog.is_suspended() => {
-                    if watchdog.is_suspended() {
-                        continue;
+                () = &mut idle_sleep, if watchdog.is_timer_armed() => {
+                    if !self.handle_watchdog_deadline(&mut watchdog).await? {
+                        return Ok(false);
                     }
-                    return Err(watchdog.timeout_error(true));
                 }
             }
         }
@@ -1532,7 +1565,9 @@ impl AcpSessionPump {
                             .await;
                     };
                     if self.observe_with_ownership(&update, v2.as_mut()).await? {
-                        watchdog.reset_on_activity();
+                        let _ = self
+                            .emit_warning_cleared_if_needed(watchdog.reset_on_activity())
+                            .await;
                         idle_sleep.as_mut().reset(watchdog.sleep_deadline());
                     }
                 }
@@ -1540,7 +1575,9 @@ impl AcpSessionPump {
                     match changed {
                         Ok(()) => {
                             let count = *self.pending_permissions_rx.borrow_and_update();
-                            watchdog.sync_pending_approvals(count);
+                            let _ = self
+                                .emit_warning_cleared_if_needed(watchdog.sync_pending_approvals(count))
+                                .await;
                             idle_sleep.as_mut().reset(watchdog.sleep_deadline());
                         }
                         Err(_) => watch_open = false,
@@ -1580,11 +1617,8 @@ impl AcpSessionPump {
                     }
                     idle_sleep.as_mut().reset(watchdog.sleep_deadline());
                 }
-                () = &mut idle_sleep, if !watchdog.is_suspended() => {
-                    if watchdog.is_suspended() {
-                        continue;
-                    }
-                    return Err(watchdog.timeout_error(false));
+                () = &mut idle_sleep, if watchdog.is_timer_armed() => {
+                    let _ = self.handle_watchdog_deadline(&mut watchdog).await?;
                 }
             }
             if let Some(stop_reason) = v2
@@ -1659,18 +1693,24 @@ impl AcpSessionPump {
                     .retain(|id, _| id == &inserted.message_id);
                 turn.unconfirmed_message_bytes = turn.message_stops.keys().map(String::len).sum();
                 turn.inserted_id = Some(inserted.message_id);
-                watchdog.reset_on_activity();
+                let _ = self
+                    .emit_warning_cleared_if_needed(watchdog.reset_on_activity())
+                    .await;
             }
             Err(AcpDriverError::JsonRpcError { code: -32800, .. }) if v2.is_some() => {
                 if let Some(turn) = v2 {
                     turn.cancelled_before_insertion = true;
                 }
-                watchdog.reset_on_activity();
+                let _ = self
+                    .emit_warning_cleared_if_needed(watchdog.reset_on_activity())
+                    .await;
             }
             Err(err) => return Err(err),
         }
         if saw_owned {
-            watchdog.reset_on_activity();
+            let _ = self
+                .emit_warning_cleared_if_needed(watchdog.reset_on_activity())
+                .await;
         }
         Ok(None)
     }
@@ -2919,5 +2959,83 @@ mod tests {
                 other => panic!("预期 {update_kind} 回退为 ReasoningBlock，实际：{other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn d2_d3_build_acp_capabilities_honest_defaults_and_custom_default_model() {
+        use auriga_harness_driver::AcpSessionModeOption;
+
+        // 1. 对端未声明 default_model / default_mode 时严格保持 None（不拿第 1 项冒充默认）。
+        let undeclared = AcpDiscoveredSessionConfig {
+            models: vec!["model-a".to_owned(), "model-b".to_owned()],
+            default_model: None,
+            modes: vec![
+                AcpSessionModeOption {
+                    id: "ask".to_owned(),
+                    label: "Ask".to_owned(),
+                    description: None,
+                },
+                AcpSessionModeOption {
+                    id: "edit".to_owned(),
+                    label: "Edit".to_owned(),
+                    description: None,
+                },
+            ],
+            default_mode: None,
+        };
+        let caps_undeclared = build_acp_capabilities(&undeclared);
+        assert_eq!(caps_undeclared.models, vec!["model-a", "model-b"]);
+        assert_eq!(caps_undeclared.default_model, None);
+        assert_eq!(caps_undeclared.default_permission_mode, None);
+
+        // 2. 对端声明了未在候选数组中的本机自定义 default_model 时，保留 default_model 并补入 models。
+        let custom_default = AcpDiscoveredSessionConfig {
+            models: vec!["model-a".to_owned(), "model-b".to_owned()],
+            default_model: Some("  custom-local-model  ".to_owned()),
+            modes: vec![AcpSessionModeOption {
+                id: "edit".to_owned(),
+                label: "Edit".to_owned(),
+                description: None,
+            }],
+            default_mode: Some("  edit  ".to_owned()),
+        };
+        let caps_custom = build_acp_capabilities(&custom_default);
+        assert_eq!(
+            caps_custom.default_model.as_deref(),
+            Some("custom-local-model")
+        );
+        assert_eq!(
+            caps_custom.models,
+            vec!["model-a", "model-b", "custom-local-model"]
+        );
+        assert_eq!(caps_custom.default_permission_mode.as_deref(), Some("edit"));
+
+        // 3. models 为空但声明了 default_model 时也自动补入 models。
+        let only_default = AcpDiscoveredSessionConfig {
+            models: Vec::new(),
+            default_model: Some("solo-local-model".to_owned()),
+            modes: Vec::new(),
+            default_mode: Some("   ".to_owned()),
+        };
+        let caps_solo = build_acp_capabilities(&only_default);
+        assert_eq!(caps_solo.models, vec!["solo-local-model"]);
+        assert_eq!(caps_solo.default_model.as_deref(), Some("solo-local-model"));
+        assert_eq!(caps_solo.default_permission_mode, None);
+
+        // 4. default_model 已在 models 中时不重复添加；未知 default_mode 保持 None。
+        let existing_default = AcpDiscoveredSessionConfig {
+            models: vec!["model-a".to_owned(), "model-b".to_owned()],
+            default_model: Some("model-b".to_owned()),
+            modes: vec![AcpSessionModeOption {
+                id: "ask".to_owned(),
+                label: "Ask".to_owned(),
+                description: None,
+            }],
+            default_mode: Some("unknown-mode".to_owned()),
+        };
+        let caps_existing = build_acp_capabilities(&existing_default);
+        assert_eq!(caps_existing.models, vec!["model-a", "model-b"]);
+        assert_eq!(caps_existing.default_model.as_deref(), Some("model-b"));
+        assert_eq!(caps_existing.default_permission_mode, None);
     }
 }
