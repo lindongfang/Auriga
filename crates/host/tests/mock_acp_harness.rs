@@ -521,18 +521,13 @@ fn run_mock_acp_stdio(pi_compat_mode: bool) {
     let mut stdout = std::io::stdout();
     let mut seq = 0u64;
     let mut active_session = String::new();
-    let prompt_backlog = env::var_os("AURIGA_MOCK_ACP_V2_PROMPT_BACKLOG").is_some();
-    let adjacent_permission = env::var_os("AURIGA_MOCK_ACP_V2_ADJACENT_PERMISSION").is_some();
-    let tree_v2 = env::var_os("AURIGA_MOCK_ACP_V2_ADJACENT_CHILD").is_some();
-    let adjacent_child = tree_v2 || env::var_os("AURIGA_MOCK_ACP_V1_ADJACENT_CHILD").is_some();
-    let v2 = !pi_compat_mode
-        && (prompt_backlog
-            || adjacent_permission
-            || tree_v2
-            || env::var_os("AURIGA_MOCK_ACP_V2").is_some());
+    let new_session_flags = MockNewSessionFlags::from_env(pi_compat_mode);
+    let v2 = new_session_flags.v2;
     let replay = env::var_os("AURIGA_MOCK_ACP_REPLAY").is_some();
     let b03_profile = env::var("AURIGA_MOCK_ACP_B03_PROFILE").ok();
     let wire_log_path = env::var_os("AURIGA_MOCK_ACP_WIRE_LOG").map(PathBuf::from);
+    let probe_log_path = env::var_os("AURIGA_MOCK_ACP_PROBE_LOG").map(PathBuf::from);
+    record_probe_spawn_event(probe_log_path.as_deref());
     let mut initialized = false;
     let mut prompt_seq = 0u64;
     let mut autonomous_active = false;
@@ -544,36 +539,30 @@ fn run_mock_acp_stdio(pi_compat_mode: bool) {
         };
         let method = msg["method"].as_str().unwrap_or("");
         record_b03_wire(wire_log_path.as_deref(), method, &msg["params"]);
+        record_probe_rpc_event(probe_log_path.as_deref(), method, &msg["params"]);
         let id = msg.get("id");
 
         match method {
-            "initialize" => {
-                record_counter_event("initialize");
-                assert!(!initialized, "initialize must only be sent once");
-                initialized = true;
-                let mut result = mock_init(&msg["params"], v2, replay, pi_compat_mode);
-                if env::var_os("AURIGA_MOCK_ACP_CAPS_IN_INIT").is_some() {
-                    merge_b03_fields(&mut result, b03_profile.as_deref());
-                }
-                mock_result(&mut stdout, id, &result);
-            }
-            "session/new" => {
-                handle_mock_session_new(
-                    &msg,
-                    id,
-                    &mut seq,
-                    &mut active_session,
-                    &mut stdout,
-                    initialized,
-                    MockNewSessionFlags {
-                        v2,
-                        adjacent_child,
-                        prompt_backlog,
-                        adjacent_permission,
-                    },
-                    b03_profile.as_deref(),
-                );
-            }
+            "initialize" => handle_mock_initialize(
+                &msg["params"],
+                id,
+                &mut stdout,
+                v2,
+                replay,
+                pi_compat_mode,
+                b03_profile.as_deref(),
+                &mut initialized,
+            ),
+            "session/new" => handle_mock_session_new(
+                &msg,
+                id,
+                &mut seq,
+                &mut active_session,
+                &mut stdout,
+                initialized,
+                new_session_flags,
+                b03_profile.as_deref(),
+            ),
             "session/set_mode" | "session/set_model" if b03_profile.is_some() => {
                 handle_b03_session_config_rpc(&mut stdout, id, method, b03_profile.as_deref());
             }
@@ -757,6 +746,26 @@ struct MockNewSessionFlags {
     adjacent_permission: bool,
 }
 
+impl MockNewSessionFlags {
+    fn from_env(pi_compat_mode: bool) -> Self {
+        let prompt_backlog = env::var_os("AURIGA_MOCK_ACP_V2_PROMPT_BACKLOG").is_some();
+        let adjacent_permission = env::var_os("AURIGA_MOCK_ACP_V2_ADJACENT_PERMISSION").is_some();
+        let tree_v2 = env::var_os("AURIGA_MOCK_ACP_V2_ADJACENT_CHILD").is_some();
+        let adjacent_child = tree_v2 || env::var_os("AURIGA_MOCK_ACP_V1_ADJACENT_CHILD").is_some();
+        let v2 = !pi_compat_mode
+            && (prompt_backlog
+                || adjacent_permission
+                || tree_v2
+                || env::var_os("AURIGA_MOCK_ACP_V2").is_some());
+        Self {
+            v2,
+            adjacent_child,
+            prompt_backlog,
+            adjacent_permission,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_mock_session_new(
     msg: &Value,
@@ -799,12 +808,118 @@ fn handle_mock_session_new(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn handle_mock_initialize(
+    params: &Value,
+    id: Option<&Value>,
+    stdout: &mut impl Write,
+    v2: bool,
+    replay: bool,
+    pi_compat_mode: bool,
+    b03_profile: Option<&str>,
+    initialized: &mut bool,
+) {
+    record_counter_event("initialize");
+    assert!(!*initialized, "initialize must only be sent once");
+    *initialized = true;
+    if let Ok(delay_raw) = env::var("AURIGA_MOCK_ACP_INIT_DELAY_MS")
+        && let Ok(delay_ms) = delay_raw.trim().parse::<u64>()
+        && delay_ms > 0
+    {
+        std::thread::sleep(Duration::from_millis(delay_ms));
+    }
+    if let Ok(fail_mode) = env::var("AURIGA_MOCK_ACP_INIT_FAIL") {
+        let mode = fail_mode.trim();
+        if !mode.is_empty() {
+            if mode.eq_ignore_ascii_case("exit") {
+                let mut stderr = std::io::stderr();
+                let _ = writeln!(stderr, "mock initialize forced exit");
+                let _ = stderr.flush();
+                std::process::exit(1);
+            }
+            write_json(
+                stdout,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32000, "message": "mock initialize error" }
+                }),
+            );
+            return;
+        }
+    }
+    let mut result = mock_init(params, v2, replay, pi_compat_mode);
+    if env::var_os("AURIGA_MOCK_ACP_CAPS_IN_INIT").is_some() {
+        merge_b03_fields(&mut result, b03_profile);
+    }
+    merge_dynamic_models_file(&mut result);
+    mock_result(stdout, id, &result);
+}
+
 fn record_b03_wire(wire_log_path: Option<&std::path::Path>, method: &str, params: &Value) {
     if let Some(lp) = wire_log_path
         && !method.is_empty()
         && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(lp)
     {
         let _ = writeln!(f, "RPC:{method}:{params}");
+    }
+}
+
+fn record_probe_spawn_event(probe_log_path: Option<&std::path::Path>) {
+    let Some(lp) = probe_log_path else {
+        return;
+    };
+    let cwd = env::current_dir()
+        .ok()
+        .map(|p| {
+            auriga_platform::paths::canonicalize_workspace_path(&p)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default();
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(lp) {
+        let entry = serde_json::json!({
+            "event": "spawn",
+            "pid": std::process::id(),
+            "cwd": cwd,
+        });
+        let _ = writeln!(f, "{entry}");
+    }
+}
+
+fn record_probe_rpc_event(probe_log_path: Option<&std::path::Path>, method: &str, params: &Value) {
+    let Some(lp) = probe_log_path else {
+        return;
+    };
+    if method.is_empty() {
+        return;
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(lp) {
+        let entry = serde_json::json!({
+            "event": "rpc",
+            "pid": std::process::id(),
+            "method": method,
+            "params": params,
+        });
+        let _ = writeln!(f, "{entry}");
+    }
+}
+
+fn merge_dynamic_models_file(result: &mut Value) {
+    let Some(path) = env::var_os("AURIGA_MOCK_ACP_DYNAMIC_MODELS_FILE") else {
+        return;
+    };
+    let Ok(raw) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(Value::Object(extra_obj)) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    if let Some(obj) = result.as_object_mut() {
+        for (k, v) in extra_obj {
+            obj.insert(k, v);
+        }
     }
 }
 

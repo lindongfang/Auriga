@@ -2035,6 +2035,10 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         !log_file.exists(),
         "不开启探针的 HostDoctor 绝不能拉起子进程"
     );
+    assert!(
+        !pi_counters.exists(),
+        "不开启探针的 HostDoctor 绝不能拉起标准 ACP 子进程"
+    );
 
     let CommandResponse::HarnessConfigList(cfg_list) = admin
         .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
@@ -2074,9 +2078,10 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         DriverTrackWire::StandardAcp
     );
     assert!(!pi_cfg.capabilities.supports_steer);
-    assert!(
-        !pi_counters.exists(),
-        "标准 ACP 能力探测与列表绝不能拉起下行子进程"
+    assert_eq!(
+        support::read_mock_counters(&pi_counters),
+        vec!["initialize".to_owned()],
+        "HarnessConfigList 对标准 ACP 仅允许按需单飞前置 initialize 探测（严禁调用 session/new 或 session/prompt）"
     );
 
     let mut doctor_probe_reg = HarnessRegistryConfig::new();

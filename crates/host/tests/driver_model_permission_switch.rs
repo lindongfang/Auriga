@@ -2201,3 +2201,1155 @@ async fn issue_389_codex_local_config_sandbox_mode_and_native_permission_alignme
     assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[DECOY_OPENAI_KEY, decoy_toml_secret]);
     assert_dir_zero_secret_occurrences(&tmp.sub("data"), &[DECOY_OPENAI_KEY, decoy_toml_secret]);
 }
+
+#[derive(Debug, Clone)]
+struct ProbeLogEntry {
+    event: String,
+    pid: u32,
+    cwd: Option<String>,
+    method: Option<String>,
+    params: Value,
+}
+
+fn read_probe_log(path: &Path) -> Vec<ProbeLogEntry> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .map(|val| ProbeLogEntry {
+            event: val["event"].as_str().unwrap_or_default().to_owned(),
+            pid: u32::try_from(val["pid"].as_u64().unwrap_or(0)).unwrap_or(0),
+            cwd: val["cwd"].as_str().map(str::to_owned),
+            method: val["method"].as_str().map(str::to_owned),
+            params: val["params"].clone(),
+        })
+        .collect()
+}
+
+fn build_probe_acp_spec(
+    probe_log: &Path,
+    profile: Option<&str>,
+    caps_in_init: bool,
+    delay_ms: Option<u64>,
+    init_fail: Option<&str>,
+    dynamic_models_file: Option<&Path>,
+) -> HarnessCommandSpec {
+    let mut env = BTreeMap::new();
+    env.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
+    env.insert(
+        "AURIGA_MOCK_ACP_PROBE_LOG".to_owned(),
+        probe_log.to_string_lossy().into_owned(),
+    );
+    if let Some(p) = profile {
+        env.insert("AURIGA_MOCK_ACP_B03_PROFILE".to_owned(), p.to_owned());
+    }
+    if caps_in_init {
+        env.insert("AURIGA_MOCK_ACP_CAPS_IN_INIT".to_owned(), "1".to_owned());
+    }
+    if let Some(ms) = delay_ms {
+        env.insert("AURIGA_MOCK_ACP_INIT_DELAY_MS".to_owned(), ms.to_string());
+    }
+    if let Some(fail) = init_fail {
+        env.insert("AURIGA_MOCK_ACP_INIT_FAIL".to_owned(), fail.to_owned());
+    }
+    if let Some(mf) = dynamic_models_file {
+        env.insert(
+            "AURIGA_MOCK_ACP_DYNAMIC_MODELS_FILE".to_owned(),
+            mf.to_string_lossy().into_owned(),
+        );
+    }
+    HarnessCommandSpec {
+        program: find_mock_acp_exe(),
+        args: Vec::new(),
+        env_overrides: env,
+    }
+}
+
+fn assert_no_managed_or_recorded_pids_alive(
+    host: &HeadlessHost,
+    recorded_pids: &[u32],
+    stage: &str,
+) {
+    let live = live_os_process_ids().expect("enumerate OS processes");
+    let leaked_managed: Vec<u32> = live
+        .iter()
+        .copied()
+        .filter(|&pid| host.process_registry().is_pid_managed(pid))
+        .collect();
+    assert!(
+        leaked_managed.is_empty(),
+        "{stage}: OS 进程表仍残留受管进程：{leaked_managed:?}"
+    );
+    let leaked_recorded: Vec<u32> = recorded_pids
+        .iter()
+        .copied()
+        .filter(|pid| *pid > 0 && live.contains(pid))
+        .collect();
+    assert!(
+        leaked_recorded.is_empty(),
+        "{stage}: 探测子进程尚未退出：{leaked_recorded:?}"
+    );
+}
+
+fn write_preseeded_harness_config(data_dir: &Path, json: &Value) {
+    std::fs::create_dir_all(data_dir).expect("create data_dir");
+    std::fs::write(
+        data_dir.join("harness-config.json"),
+        serde_json::to_string_pretty(json).expect("serialize harness-config"),
+    )
+    .expect("write harness-config.json");
+}
+
+async fn wait_sessions_summary_with_caps(
+    client: &mut InProcessProtocolClient,
+    session_id: &str,
+    expected_model: Option<&str>,
+    expected_mode: Option<&str>,
+    min_model_count: usize,
+    min_permission_mode_count: usize,
+) {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        let Some(frame) = client.next_frame(rem).await else {
+            break;
+        };
+        if let ServerFrame::WatchUpdate {
+            state: WatchState::SessionsSummary(rows),
+            ..
+        } = frame
+            && let Some(row) = rows.iter().find(|r| r.session_id == session_id)
+            && row.model.as_deref() == expected_model
+            && row.permission_mode.as_deref() == expected_mode
+            && row.capabilities.models.len() >= min_model_count
+            && row.capabilities.permission_modes.len() >= min_permission_mode_count
+        {
+            return;
+        }
+    }
+    panic!(
+        "timed out waiting for SessionsSummary({session_id}) -> model={expected_model:?}, mode={expected_mode:?}, min_model_count={min_model_count}, min_permission_mode_count={min_permission_mode_count}"
+    );
+}
+
+#[tokio::test]
+async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_override() {
+    use auriga_contract::{EmptyCommandParams, HarnessReloadEnvParams};
+    use auriga_platform::paths::canonicalize_workspace_path;
+
+    let tmp = TempTestDir::new("acp-057");
+    let _log_guard = install_test_logger(&tmp);
+    let data_dir = tmp.sub("data");
+    let ws = tmp.sub("workspace");
+    std::fs::create_dir_all(&ws).expect("create workspace");
+
+    let agy_probe_log = tmp.sub("agy-probe.jsonl");
+    let pi_disabled_log = tmp.sub("pi-disabled-probe.jsonl");
+    let agy_fail_log = tmp.sub("agy-fail-probe.jsonl");
+    let agy_timeout_log = tmp.sub("agy-timeout-probe.jsonl");
+    let agy_models_file = tmp.sub("agy-init-models.json");
+
+    std::fs::write(
+        &agy_models_file,
+        serde_json::json!({
+            "models": {
+                "currentModelId": "gemini-3.1-pro",
+                "availableModels": [
+                    { "modelId": "gemini-3.1-pro", "name": "Gemini 3.1 Pro" },
+                    { "modelId": "gemini-3.1-flash", "name": "Gemini 3.1 Flash" }
+                ]
+            },
+            "modes": {
+                "currentModeId": "edit",
+                "availableModes": [
+                    { "id": "plan", "name": "Plan Mode" },
+                    { "id": "edit", "name": "Edit Mode" },
+                    { "id": "bypass-all", "name": "Bypass All" }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .expect("write agy dynamic models");
+
+    // 预置启用驱动（agy）、停用驱动（pi-disabled）与缺失二进制驱动（missing-acp）。
+    write_preseeded_harness_config(
+        &data_dir,
+        &serde_json::json!({
+            "version": 1,
+            "entries": {
+                "agy": { "enabled": true },
+                "pi": { "enabled": false },
+                "missing-acp": {
+                    "enabled": true,
+                    "customProgram": tmp.sub("nonexistent-acp-bin").to_string_lossy()
+                },
+                "agy-fail": { "enabled": true },
+                "agy-timeout": { "enabled": true }
+            }
+        }),
+    );
+
+    let mut reg = HarnessRegistryConfig::new();
+    reg.register(
+        "agy",
+        build_probe_acp_spec(
+            &agy_probe_log,
+            None,
+            false,
+            Some(120),
+            None,
+            Some(&agy_models_file),
+        ),
+    );
+    reg.register(
+        "pi",
+        build_probe_acp_spec(&pi_disabled_log, Some("pi"), true, None, None, None),
+    );
+    reg.register(
+        "agy-fail",
+        build_probe_acp_spec(&agy_fail_log, None, false, None, Some("rpc_error"), None),
+    );
+    reg.register(
+        "agy-timeout",
+        build_probe_acp_spec(&agy_timeout_log, None, false, Some(6000), None, None),
+    );
+
+    let mut cfg = build_host_config(&tmp, reg);
+    // 单次探测超时受限于 min(request_timeout, 5s)，设为 2s 为慢平台子进程启动留足裕度，同时使 6000ms 桩稳定超时。
+    cfg.harness_request_timeout = Duration::from_secs(2);
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start HeadlessHost");
+
+    // === 1. 按需单飞并发探测、受控中立空目录与进程归零 ===
+    let mut client1 = InProcessProtocolClient::connect_local_owner(&host).await;
+    let mut client2 = InProcessProtocolClient::connect_local_owner(&host).await;
+    let mut client3 = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    let (res1, res2, res3) = tokio::join!(
+        client1.send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {})),
+        client2.send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {})),
+        client3.send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {})),
+    );
+    let CommandResponse::HarnessConfigList(list1) = res1.expect("list1") else {
+        panic!("expected HarnessConfigList 1");
+    };
+    let CommandResponse::HarnessConfigList(list2) = res2.expect("list2") else {
+        panic!("expected HarnessConfigList 2");
+    };
+    let CommandResponse::HarnessConfigList(list3) = res3.expect("list3") else {
+        panic!("expected HarnessConfigList 3");
+    };
+
+    for list in [&list1, &list2, &list3] {
+        let agy_item = list
+            .harnesses
+            .iter()
+            .find(|h| h.harness_id == "agy")
+            .expect("agy item");
+        assert_eq!(
+            agy_item.capabilities.driver_track,
+            DriverTrackWire::StandardAcp
+        );
+        assert!(!agy_item.capabilities.supports_effort);
+        assert!(agy_item.capabilities.supported_efforts.is_empty());
+        assert_eq!(
+            agy_item.capabilities.models,
+            vec!["gemini-3.1-pro", "gemini-3.1-flash"]
+        );
+        assert_eq!(
+            agy_item.capabilities.default_model.as_deref(),
+            Some("gemini-3.1-pro")
+        );
+        assert_eq!(
+            agy_item.capabilities.default_permission_mode.as_deref(),
+            Some("edit")
+        );
+        assert_eq!(agy_item.capabilities.permission_modes.len(), 3);
+    }
+
+    assert!(
+        !pi_disabled_log.exists(),
+        "停用驱动 pi 在列表刷新时严禁拉起子进程"
+    );
+
+    let agy_events_1 = read_probe_log(&agy_probe_log);
+    let spawns_1: Vec<&ProbeLogEntry> =
+        agy_events_1.iter().filter(|e| e.event == "spawn").collect();
+    assert_eq!(
+        spawns_1.len(),
+        1,
+        "并发 3 次 HarnessConfigList 必须 Singleflight 合并为严格 1 次拉起：{agy_events_1:?}"
+    );
+    let expected_probe_cwd =
+        canonicalize_workspace_path(&data_dir.join("runtime").join("acp-probe-cwd"))
+            .expect("expected probe cwd")
+            .to_string_lossy()
+            .into_owned();
+    assert_eq!(
+        spawns_1[0].cwd.as_deref(),
+        Some(expected_probe_cwd.as_str()),
+        "探针 cwd 必须精确绑定宿主机 <data_dir>/runtime/acp-probe-cwd"
+    );
+    let rpcs_1: Vec<&str> = agy_events_1
+        .iter()
+        .filter(|e| e.event == "rpc")
+        .filter_map(|e| e.method.as_deref())
+        .collect();
+    assert_eq!(rpcs_1, vec!["initialize"], "探测阶段严禁调用 session/new");
+    let mut pids_1: Vec<u32> = spawns_1.iter().map(|e| e.pid).collect();
+
+    let fail_spawns_1 = read_probe_log(&agy_fail_log)
+        .iter()
+        .filter(|e| e.event == "spawn")
+        .count();
+    assert_eq!(
+        fail_spawns_1, 1,
+        "agy-fail 并发列表刷新也必须单飞合并为 1 次"
+    );
+    let timeout_spawns_1 = read_probe_log(&agy_timeout_log)
+        .iter()
+        .filter(|e| e.event == "spawn")
+        .count();
+    assert_eq!(
+        timeout_spawns_1, 1,
+        "agy-timeout 并发列表刷新也必须单飞合并为 1 次"
+    );
+    pids_1.extend(
+        read_probe_log(&agy_timeout_log)
+            .into_iter()
+            .filter(|e| e.event == "spawn")
+            .map(|e| e.pid),
+    );
+    assert_no_managed_or_recorded_pids_alive(&host, &pids_1, "单飞与超时探测回收后");
+
+    // === 2. 命中缓存与非白名单字段变更零重探 ===
+    let _ = client1
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list cache hit");
+    let CommandResponse::HarnessConfigUpdate(updated_non_wl) = client1
+        .send_command(CommandPayload::HarnessConfigUpdate(
+            HarnessConfigUpdateParams {
+                harness_id: "agy".to_owned(),
+                enabled: true,
+                custom_program: None,
+                default_permission_mode: Some("edit".to_owned()),
+                display_name: Some("Agy Display Updated".to_owned()),
+                custom_args: None,
+                source: None,
+            },
+        ))
+        .await
+        .expect("update non-whitelist fields")
+    else {
+        panic!("expected HarnessConfigUpdate");
+    };
+    assert_eq!(
+        updated_non_wl.display_name.as_deref(),
+        Some("Agy Display Updated")
+    );
+    assert_eq!(
+        updated_non_wl.default_permission_mode.as_deref(),
+        Some("edit")
+    );
+    let _ = client1
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list after non-whitelist update");
+    let agy_spawns_after_non_wl = read_probe_log(&agy_probe_log)
+        .iter()
+        .filter(|e| e.event == "spawn")
+        .count();
+    assert_eq!(
+        agy_spawns_after_non_wl, 1,
+        "缓存命中及仅改 displayName/defaultPermissionMode 后必须保持 0 新增拉起"
+    );
+
+    // === 3. 失败/超时冷却窗、冷却过期重探与白名单换代失效 ===
+    // 3a. 冷却期内连续刷新，agy-fail 与 agy-timeout 均保持 0 新增拉起。
+    let _ = client1
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list within cooldown");
+    assert_eq!(
+        read_probe_log(&agy_fail_log)
+            .iter()
+            .filter(|e| e.event == "spawn")
+            .count(),
+        1,
+        "失败冷却期内不得重复拉起 agy-fail"
+    );
+    assert_eq!(
+        read_probe_log(&agy_timeout_log)
+            .iter()
+            .filter(|e| e.event == "spawn")
+            .count(),
+        1,
+        "超时冷却期内不得重复拉起 agy-timeout"
+    );
+
+    // 3b. 缩时冷却至 200ms 并等待越过冷却窗后刷新，验证恢复重探。
+    host.harness_adapter()
+        .set_acp_capability_probe_failure_cooldown(Duration::from_millis(200));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let _ = client1
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list after cooldown expiry");
+    // 立即恢复长冷却，保证后续 3c/3d 白名单换代校验期间严格处于冷却期内。
+    host.harness_adapter()
+        .set_acp_capability_probe_failure_cooldown(Duration::from_secs(30));
+    assert_eq!(
+        read_probe_log(&agy_fail_log)
+            .iter()
+            .filter(|e| e.event == "spawn")
+            .count(),
+        2,
+        "冷却过期后 agy-fail 应重新发起探测"
+    );
+    assert_eq!(
+        read_probe_log(&agy_timeout_log)
+            .iter()
+            .filter(|e| e.event == "spawn")
+            .count(),
+        2,
+        "冷却过期后 agy-timeout 应重新发起探测"
+    );
+
+    // 3c. 仍在冷却期内，通过 customArgs 修改触发白名单换代失效，立即重新探测。
+    let _ = client1
+        .send_command(CommandPayload::HarnessConfigUpdate(
+            HarnessConfigUpdateParams {
+                harness_id: "agy-fail".to_owned(),
+                enabled: true,
+                custom_program: None,
+                default_permission_mode: None,
+                display_name: None,
+                custom_args: Some(vec!["acp".to_owned(), "--tag=v2".to_owned()]),
+                source: None,
+            },
+        ))
+        .await
+        .expect("update custom_args for agy-fail");
+    let _ = client1
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list immediately after customArgs bump");
+    assert_eq!(
+        read_probe_log(&agy_fail_log)
+            .iter()
+            .filter(|e| e.event == "spawn")
+            .count(),
+        3,
+        "修改 customArgs 必须立即驱逐失败冷却并在下次刷新重探"
+    );
+
+    // 3d. 仍在冷却期内，对照停用再启用触发换代失效，立即重新探测。
+    let _ = client1
+        .send_command(CommandPayload::HarnessConfigUpdate(
+            HarnessConfigUpdateParams {
+                harness_id: "agy-fail".to_owned(),
+                enabled: false,
+                custom_program: None,
+                default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
+            },
+        ))
+        .await
+        .expect("disable agy-fail");
+    let _ = client1
+        .send_command(CommandPayload::HarnessConfigUpdate(
+            HarnessConfigUpdateParams {
+                harness_id: "agy-fail".to_owned(),
+                enabled: true,
+                custom_program: None,
+                default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
+            },
+        ))
+        .await
+        .expect("re-enable agy-fail");
+    let _ = client1
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list immediately after disable/enable");
+    assert_eq!(
+        read_probe_log(&agy_fail_log)
+            .iter()
+            .filter(|e| e.event == "spawn")
+            .count(),
+        4,
+        "停用再启用必须清除冷却并在下次刷新重探"
+    );
+
+    // 3e. 更新 agy 动态模型文件，分别通过 customProgram 修改与 harness_reload_env 验证换代重探拿到最新能力。
+    std::fs::write(
+        &agy_models_file,
+        serde_json::json!({
+            "models": {
+                "currentModelId": "gemini-3.1-ultra",
+                "availableModels": [
+                    { "modelId": "gemini-3.1-pro", "name": "Gemini 3.1 Pro" },
+                    { "modelId": "gemini-3.1-ultra", "name": "Gemini 3.1 Ultra" }
+                ]
+            },
+            "modes": {
+                "currentModeId": "edit",
+                "availableModes": [
+                    { "id": "plan", "name": "Plan Mode" },
+                    { "id": "edit", "name": "Edit Mode" }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .expect("update agy dynamic models v2");
+
+    let _ = client1
+        .send_command(CommandPayload::HarnessConfigUpdate(
+            HarnessConfigUpdateParams {
+                harness_id: "agy".to_owned(),
+                enabled: true,
+                custom_program: Some(find_mock_acp_exe().to_string_lossy().into_owned()),
+                default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
+            },
+        ))
+        .await
+        .expect("update agy customProgram");
+    let CommandResponse::HarnessConfigList(list_after_prog) = client1
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list after customProgram")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let agy_after_prog = list_after_prog
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "agy")
+        .expect("agy after customProgram");
+    assert_eq!(
+        agy_after_prog.capabilities.models,
+        vec!["gemini-3.1-pro", "gemini-3.1-ultra"]
+    );
+    assert_eq!(
+        agy_after_prog.capabilities.default_model.as_deref(),
+        Some("gemini-3.1-ultra")
+    );
+
+    // 再更新模型文件并通过 harness_reload_env 换代，验证重探拿到 v3 模型列表。
+    std::fs::write(
+        &agy_models_file,
+        serde_json::json!({
+            "models": {
+                "currentModelId": "gemini-3.1-pro",
+                "availableModels": [
+                    { "modelId": "gemini-3.1-pro", "name": "Gemini 3.1 Pro" },
+                    { "modelId": "gemini-3.1-flash", "name": "Gemini 3.1 Flash" },
+                    { "modelId": "gemini-3.1-ultra", "name": "Gemini 3.1 Ultra" }
+                ]
+            },
+            "modes": {
+                "currentModeId": "edit",
+                "availableModes": [
+                    { "id": "plan", "name": "Plan Mode" },
+                    { "id": "edit", "name": "Edit Mode" },
+                    { "id": "bypass-all", "name": "Bypass All" }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .expect("update agy dynamic models v3");
+    let CommandResponse::HarnessReloadEnv(reloaded) = client1
+        .send_command(CommandPayload::HarnessReloadEnv(HarnessReloadEnvParams {
+            harness_id: Some("agy".to_owned()),
+        }))
+        .await
+        .expect("reload_env agy")
+    else {
+        panic!("expected HarnessReloadEnv");
+    };
+    assert!(reloaded.reloaded_harness_ids.iter().any(|id| id == "agy"));
+    let CommandResponse::HarnessConfigList(list_after_reload) = client1
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list after reload_env")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let agy_after_reload = list_after_reload
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "agy")
+        .expect("agy after reload_env");
+    assert_eq!(
+        agy_after_reload.capabilities.models,
+        vec!["gemini-3.1-pro", "gemini-3.1-flash", "gemini-3.1-ultra"]
+    );
+    assert_eq!(
+        agy_after_reload.capabilities.default_model.as_deref(),
+        Some("gemini-3.1-pro")
+    );
+
+    // === 5. 默认配置建会话零覆写线缆断言 ===
+    let spawn_count_before_create = read_probe_log(&agy_probe_log)
+        .iter()
+        .filter(|e| e.event == "spawn")
+        .count();
+
+    // 5a. 使用 (model: None, permission_mode: None) 建会话并发送首轮消息。
+    let CommandResponse::SessionCreate(created_none) = client1
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "agy".to_owned(),
+            title: Some("ACP-057 Default None".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("create default none session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    assert_eq!(
+        read_probe_log(&agy_probe_log)
+            .iter()
+            .filter(|e| e.event == "spawn")
+            .count(),
+        spawn_count_before_create,
+        "session_create 必须保持零子进程"
+    );
+    assert!(
+        client1
+            .subscribe_cursor("sub-057-none", &created_none.session_id, None)
+            .await
+            .is_none()
+    );
+    client1
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created_none.session_id.clone(),
+            text: "turn-default-none".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt default none");
+    wait_turn_end(&mut client1, &created_none.session_id).await;
+
+    // 5b. 传入探测到的相同默认值建会话并发送首轮消息。
+    let CommandResponse::SessionCreate(created_same) = client1
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "agy".to_owned(),
+            title: Some("ACP-057 Same Default".to_owned()),
+            model: Some("gemini-3.1-pro".to_owned()),
+            permission_mode: Some("edit".to_owned()),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("create same default session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    assert!(
+        client1
+            .subscribe_cursor("sub-057-same", &created_same.session_id, None)
+            .await
+            .is_none()
+    );
+    client1
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created_same.session_id.clone(),
+            text: "turn-same-default".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt same default");
+    wait_turn_end(&mut client1, &created_same.session_id).await;
+
+    let agy_all_events = read_probe_log(&agy_probe_log);
+    let set_model_count = agy_all_events
+        .iter()
+        .filter(|e| e.event == "rpc" && e.method.as_deref() == Some("session/set_model"))
+        .count();
+    let set_mode_count = agy_all_events
+        .iter()
+        .filter(|e| e.event == "rpc" && e.method.as_deref() == Some("session/set_mode"))
+        .count();
+    assert_eq!(
+        set_model_count, 0,
+        "以 None 或探测默认模型建会话发送首轮时严禁下发 session/set_model：{agy_all_events:?}"
+    );
+    assert_eq!(
+        set_mode_count, 0,
+        "以 None 或探测默认权限模式建会话发送首轮时严禁下发 session/set_mode：{agy_all_events:?}"
+    );
+
+    drop(client1);
+    drop(client2);
+    drop(client3);
+    host.shutdown().await;
+    let all_agy_pids: Vec<u32> = agy_all_events
+        .into_iter()
+        .filter(|e| e.event == "spawn")
+        .map(|e| e.pid)
+        .collect();
+    assert_no_managed_or_recorded_pids_alive(&host, &all_agy_pids, "ACP-057 主宿主停机后");
+
+    // === 4. 停机取消立即中止阻塞探测并回收受管进程树 ===
+    let tmp_hang = TempTestDir::new("acp-057-hang");
+    let hang_data = tmp_hang.sub("data");
+    let hang_log = tmp_hang.sub("agy-hang-probe.jsonl");
+    write_preseeded_harness_config(
+        &hang_data,
+        &serde_json::json!({
+            "version": 1,
+            "entries": { "agy": { "enabled": true } }
+        }),
+    );
+    let mut hang_reg = HarnessRegistryConfig::new();
+    hang_reg.register(
+        "agy",
+        build_probe_acp_spec(&hang_log, None, false, Some(60_000), None, None),
+    );
+    let mut hang_cfg = build_host_config(&tmp_hang, hang_reg);
+    hang_cfg.harness_request_timeout = Duration::from_secs(10);
+    let hang_host = Arc::new(
+        HeadlessHost::start_with_device_verifier(hang_cfg, Box::new(AcceptMatchingTestJws))
+            .expect("start hang HeadlessHost"),
+    );
+    let mut hang_client = InProcessProtocolClient::connect_local_owner(&hang_host).await;
+    let list_task = tokio::spawn(async move {
+        let _ = hang_client
+            .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+            .await;
+    });
+
+    // 等待挂起探针子进程启动并进入 initialize 阻塞。
+    let wait_spawn_deadline = Instant::now() + WAIT;
+    let hang_pids: Vec<u32> = loop {
+        let spawns: Vec<u32> = read_probe_log(&hang_log)
+            .into_iter()
+            .filter(|e| e.event == "spawn")
+            .map(|e| e.pid)
+            .collect();
+        if !spawns.is_empty() {
+            break spawns;
+        }
+        assert!(Instant::now() < wait_spawn_deadline, "等待挂起探针拉起超时");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    tokio::time::timeout(Duration::from_secs(3), hang_host.shutdown())
+        .await
+        .expect("停机取消必须立即中止挂起探测而不阻塞 5s/10s 超时");
+    let _ = tokio::time::timeout(Duration::from_secs(2), list_task).await;
+    assert_no_managed_or_recorded_pids_alive(&hang_host, &hang_pids, "ACP-057 停机取消后");
+
+    assert_dir_zero_secret_occurrences(
+        &tmp.sub("logs"),
+        &[
+            DECOY_OPENAI_KEY,
+            DECOY_OPENAI_URL,
+            DECOY_ANTHROPIC_KEY,
+            DECOY_GEMINI_KEY,
+        ],
+    );
+    assert_dir_zero_secret_occurrences(
+        &data_dir,
+        &[
+            DECOY_OPENAI_KEY,
+            DECOY_OPENAI_URL,
+            DECOY_ANTHROPIC_KEY,
+            DECOY_GEMINI_KEY,
+        ],
+    );
+}
+
+#[tokio::test]
+async fn acp_058_session_new_only_acp_zero_token_connect_sync_and_non_degrading() {
+    use auriga_contract::EmptyCommandParams;
+    use auriga_platform::paths::canonicalize_workspace_path;
+
+    let tmp = TempTestDir::new("acp-058");
+    let _log_guard = install_test_logger(&tmp);
+    let data_dir = tmp.sub("data");
+    let ws = tmp.sub("workspace");
+    std::fs::create_dir_all(&ws).expect("create workspace");
+    let probe_log = tmp.sub("agy-058-probe.jsonl");
+
+    write_preseeded_harness_config(
+        &data_dir,
+        &serde_json::json!({
+            "version": 1,
+            "entries": { "agy": { "enabled": true } }
+        }),
+    );
+
+    // 配置 initialize 不声明任何模型/模式，仅在 session/new 返回候选集与默认项的标准 ACP 驱动。
+    let mut reg = HarnessRegistryConfig::new();
+    reg.register(
+        "agy",
+        build_probe_acp_spec(&probe_log, Some("agy"), false, None, None, None),
+    );
+    let host = HeadlessHost::start_with_device_verifier(
+        build_host_config(&tmp, reg),
+        Box::new(AcceptMatchingTestJws),
+    )
+    .expect("start HeadlessHost");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let mut watch_client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // === 1. 前置两次 harness_config_list：第 1 次仅 1 次 initialize，第 2 次命中空缓存零拉起 ===
+    let CommandResponse::HarnessConfigList(list1) = client
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list1")
+    else {
+        panic!("expected HarnessConfigList 1");
+    };
+    let agy1 = list1
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "agy")
+        .expect("agy 1");
+    assert!(agy1.capabilities.models.is_empty());
+    assert!(agy1.capabilities.permission_modes.is_empty());
+    assert!(!agy1.capabilities.supports_effort);
+
+    let CommandResponse::HarnessConfigList(_list2) = client
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list2")
+    else {
+        panic!("expected HarnessConfigList 2");
+    };
+
+    let events_1 = read_probe_log(&probe_log);
+    let spawns_1: Vec<&ProbeLogEntry> = events_1.iter().filter(|e| e.event == "spawn").collect();
+    assert_eq!(
+        spawns_1.len(),
+        1,
+        "第 2 次必须命中空缓存零拉起：{events_1:?}"
+    );
+    let expected_probe_cwd =
+        canonicalize_workspace_path(&data_dir.join("runtime").join("acp-probe-cwd"))
+            .expect("expected probe cwd")
+            .to_string_lossy()
+            .into_owned();
+    assert_eq!(
+        spawns_1[0].cwd.as_deref(),
+        Some(expected_probe_cwd.as_str())
+    );
+    let rpcs_1: Vec<&str> = events_1
+        .iter()
+        .filter(|e| e.event == "rpc")
+        .filter_map(|e| e.method.as_deref())
+        .collect();
+    assert_eq!(rpcs_1, vec!["initialize"], "前置探测严禁调用 session/new");
+
+    // === 2. SessionsSummary 订阅、session_create 零子进程与 session_resume 0 Token 建连同步 ===
+    let initial_watch = watch_client
+        .subscribe_watch("watch-058", WatchTopic::SessionsSummary)
+        .await
+        .expect("initial SessionsSummary");
+    assert!(matches!(
+        initial_watch,
+        ServerFrame::WatchUpdate {
+            state: WatchState::SessionsSummary(_),
+            ..
+        }
+    ));
+
+    let CommandResponse::SessionCreate(created_a) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "agy".to_owned(),
+            title: Some("ACP-058 Session A".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("create session A")
+    else {
+        panic!("expected SessionCreate A");
+    };
+    assert_eq!(
+        read_probe_log(&probe_log)
+            .iter()
+            .filter(|e| e.event == "spawn")
+            .count(),
+        1,
+        "session_create 必须保持 0 子进程"
+    );
+
+    // 通过控制面 resume_session_only 仅建连（0 轮 session/prompt），同步能力与观测默认值。
+    host.app()
+        .session_hub()
+        .resume_session_only(&created_a.session_id)
+        .await
+        .expect("resume_session_only A");
+    wait_sessions_summary_with_caps(
+        &mut watch_client,
+        &created_a.session_id,
+        Some("gemini-3.1-pro"),
+        Some("edit"),
+        2,
+        3,
+    )
+    .await;
+
+    let events_after_resume = read_probe_log(&probe_log);
+    assert_eq!(
+        events_after_resume
+            .iter()
+            .filter(|e| e.event == "rpc" && e.method.as_deref() == Some("session/prompt"))
+            .count(),
+        0,
+        "0 Token 建连同步前不得发送任何 session/prompt"
+    );
+    let spawns_after_resume: Vec<u32> = events_after_resume
+        .iter()
+        .filter(|e| e.event == "spawn")
+        .map(|e| e.pid)
+        .collect();
+    assert_eq!(spawns_after_resume.len(), 2);
+    let pid_a = spawns_after_resume[1];
+
+    // === 3. 会话 A 未改配置首轮零覆写 vs 会话 B 显式单维切换 ===
+    assert!(
+        client
+            .subscribe_cursor("sub-058-a", &created_a.session_id, None)
+            .await
+            .is_none()
+    );
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created_a.session_id.clone(),
+            text: "turn-a-zero-override".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt A");
+    wait_turn_end(&mut client, &created_a.session_id).await;
+
+    let events_a: Vec<ProbeLogEntry> = read_probe_log(&probe_log)
+        .into_iter()
+        .filter(|e| e.pid == pid_a && e.event == "rpc")
+        .collect();
+    assert_eq!(
+        events_a
+            .iter()
+            .filter(|e| e.method.as_deref() == Some("session/set_model"))
+            .count(),
+        0,
+        "会话 A 未改配置首轮严禁发送 session/set_model：{events_a:?}"
+    );
+    assert_eq!(
+        events_a
+            .iter()
+            .filter(|e| e.method.as_deref() == Some("session/set_mode"))
+            .count(),
+        0,
+        "会话 A 未改配置首轮严禁发送 session/set_mode：{events_a:?}"
+    );
+
+    // 会话 B：建连后、首轮前显式调用 session_config_update 仅切换 model。
+    let CommandResponse::SessionCreate(created_b) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "agy".to_owned(),
+            title: Some("ACP-058 Session B".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("create session B")
+    else {
+        panic!("expected SessionCreate B");
+    };
+    host.app()
+        .session_hub()
+        .resume_session_only(&created_b.session_id)
+        .await
+        .expect("resume_session_only B");
+    wait_sessions_summary_with_caps(
+        &mut watch_client,
+        &created_b.session_id,
+        Some("gemini-3.1-pro"),
+        Some("edit"),
+        2,
+        3,
+    )
+    .await;
+
+    let spawns_after_b: Vec<u32> = read_probe_log(&probe_log)
+        .into_iter()
+        .filter(|e| e.event == "spawn")
+        .map(|e| e.pid)
+        .collect();
+    assert_eq!(spawns_after_b.len(), 3);
+    let pid_b = spawns_after_b[2];
+
+    let _ = client
+        .send_command(CommandPayload::SessionConfigUpdate(
+            SessionConfigUpdateParams {
+                session_id: created_b.session_id.clone(),
+                model: Some("gemini-3.1-flash".to_owned()),
+                permission_mode: None,
+            },
+        ))
+        .await
+        .expect("update session B model only");
+    wait_sessions_summary_with_caps(
+        &mut watch_client,
+        &created_b.session_id,
+        Some("gemini-3.1-flash"),
+        Some("edit"),
+        2,
+        3,
+    )
+    .await;
+
+    assert!(
+        client
+            .subscribe_cursor("sub-058-b", &created_b.session_id, None)
+            .await
+            .is_none()
+    );
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created_b.session_id.clone(),
+            text: "turn-b-single-dim".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt B");
+    wait_turn_end(&mut client, &created_b.session_id).await;
+
+    let events_b: Vec<ProbeLogEntry> = read_probe_log(&probe_log)
+        .into_iter()
+        .filter(|e| e.pid == pid_b && e.event == "rpc")
+        .collect();
+    let set_model_b: Vec<&ProbeLogEntry> = events_b
+        .iter()
+        .filter(|e| e.method.as_deref() == Some("session/set_model"))
+        .collect();
+    assert_eq!(set_model_b.len(), 1, "会话 B 仅下发 1 次 session/set_model");
+    assert_eq!(set_model_b[0].params["modelId"], "gemini-3.1-flash");
+    assert_eq!(
+        events_b
+            .iter()
+            .filter(|e| e.method.as_deref() == Some("session/set_mode"))
+            .count(),
+        0,
+        "会话 B 未修改 permissionMode 严禁下发 session/set_mode：{events_b:?}"
+    );
+
+    // === 4. 同世代空 initialize 诊断探针非降级保护与停机清理 ===
+    let _ = host
+        .harness_adapter()
+        .probe_single_acp_handshake_for_doctor("agy")
+        .await
+        .expect("doctor probe handshake");
+
+    let all_spawns: Vec<ProbeLogEntry> = read_probe_log(&probe_log)
+        .into_iter()
+        .filter(|e| e.event == "spawn")
+        .collect();
+    assert_eq!(all_spawns.len(), 4);
+    let doctor_spawn = &all_spawns[3];
+    assert_eq!(
+        doctor_spawn.cwd.as_deref(),
+        Some(expected_probe_cwd.as_str()),
+        "doctor 探针也必须使用受控中立空目录"
+    );
+    let doctor_rpcs: Vec<String> = read_probe_log(&probe_log)
+        .into_iter()
+        .filter(|e| e.pid == doctor_spawn.pid && e.event == "rpc")
+        .filter_map(|e| e.method)
+        .collect();
+    assert_eq!(doctor_rpcs, vec!["initialize"]);
+
+    let CommandResponse::HarnessConfigList(list_after_doctor) = client
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list after doctor")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let agy_after_doctor = list_after_doctor
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "agy")
+        .expect("agy after doctor");
+    assert_eq!(
+        agy_after_doctor.capabilities.models,
+        vec!["gemini-3.1-pro", "gemini-3.1-flash"],
+        "同世代空 initialize 探针严禁降级覆盖已由 session/new 发现的 models"
+    );
+    assert_eq!(
+        agy_after_doctor.capabilities.default_model.as_deref(),
+        Some("gemini-3.1-pro")
+    );
+    assert_eq!(agy_after_doctor.capabilities.permission_modes.len(), 3);
+    assert_eq!(
+        agy_after_doctor
+            .capabilities
+            .default_permission_mode
+            .as_deref(),
+        Some("edit")
+    );
+    let direct_caps = host.harness_adapter().capabilities("agy").await;
+    assert_eq!(direct_caps, agy_after_doctor.capabilities);
+
+    drop(client);
+    drop(watch_client);
+    host.shutdown().await;
+    let all_pids: Vec<u32> = all_spawns.into_iter().map(|e| e.pid).collect();
+    assert_no_managed_or_recorded_pids_alive(&host, &all_pids, "ACP-058 停机后");
+
+    assert_dir_zero_secret_occurrences(
+        &tmp.sub("logs"),
+        &[
+            DECOY_OPENAI_KEY,
+            DECOY_OPENAI_URL,
+            DECOY_ANTHROPIC_KEY,
+            DECOY_GEMINI_KEY,
+        ],
+    );
+    assert_dir_zero_secret_occurrences(
+        &data_dir,
+        &[
+            DECOY_OPENAI_KEY,
+            DECOY_OPENAI_URL,
+            DECOY_ANTHROPIC_KEY,
+            DECOY_GEMINI_KEY,
+        ],
+    );
+}
