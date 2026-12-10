@@ -45,6 +45,7 @@ function renderPrimitive(primitive: SvgPrimitive) {
           <path
             d={p().d}
             fill={p().fill ?? "none"}
+            fill-rule={p().fillRule}
             stroke-width={p().strokeWidth}
             stroke-linejoin={p().strokeLinejoin ?? "round"}
           />
