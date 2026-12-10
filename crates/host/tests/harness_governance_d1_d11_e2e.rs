@@ -189,6 +189,26 @@ async fn send_prompt_and_collect_with_cursor(
     panic!("等待会话 {sid} 回合结束超时，当前已收集文本：{out:?}");
 }
 
+fn assert_dir_has_non_empty_logs_and_zero_secrets(log_dir: &Path, forbidden_secrets: &[&str]) {
+    let has_non_empty_log = fs::read_dir(log_dir)
+        .expect("read log_dir")
+        .flatten()
+        .any(|entry| {
+            let path = entry.path();
+            path.is_file() && fs::metadata(&path).is_ok_and(|m| m.len() > 0)
+        });
+    assert!(
+        has_non_empty_log,
+        "日志目录 {} 必须包含至少一个非空日志文件，禁止空目录假阳性",
+        log_dir.display()
+    );
+    assert_dir_zero_secret_occurrences(log_dir, forbidden_secrets);
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|win| win == needle)
+}
+
 fn extract_swap_pid(text: &str) -> String {
     text.split("swap-pid=")
         .nth(1)
@@ -241,7 +261,18 @@ async fn d1_plugin_routing_declarative_acp_and_anti_injection_e2e() {
     let codex_meta = tmp.sub("codex-meta.log");
     let dump_file = tmp.sub("custom-acp-env-dump.json");
 
-    let (mut cfg, ws, _logs) = base_host_config(&tmp, "main");
+    let (mut cfg, ws, log_dir) = base_host_config(&tmp, "main");
+    let control_db_path = cfg.paths.control_db.clone();
+    let harness_cfg_path = cfg.paths.data_dir.join("harness-config.json");
+    let _log_guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(RotatingLogWriter::new(
+                RotatingLogConfig::for_dir(&log_dir),
+                false,
+            ))
+            .with_ansi(false)
+            .finish(),
+    );
     let mock_codex_exe = find_mock_codex_exe().to_string_lossy().into_owned();
     let missing_acp_exe = tmp.sub("missing-codex-acp").to_string_lossy().into_owned();
     cfg.harness_registry = HarnessRegistryConfig::from_lookup(|k| match k {
@@ -294,7 +325,7 @@ async fn d1_plugin_routing_declarative_acp_and_anti_injection_e2e() {
     let custom_args = vec![
         "acp".to_owned(),
         "--flag-a".to_owned(),
-        "val with spaces".to_owned(),
+        "val with spaces CUSTOM_ARG_SENTINEL".to_owned(),
     ];
     let CommandResponse::HarnessConfigUpdate(added_item) = owner
         .send_command(CommandPayload::HarnessConfigUpdate(
@@ -353,7 +384,7 @@ async fn d1_plugin_routing_declarative_acp_and_anti_injection_e2e() {
         assert_eq!(err.0, ContractErrorCategory::InvalidRequest);
     }
 
-    for bad_arg in ["ok\nrm -rf /", "ok\0nul"] {
+    for bad_arg in ["ok\nSECRET_ARG_INJECT", "ok\0nul"] {
         let err = owner
             .send_command(CommandPayload::HarnessConfigUpdate(
                 HarnessConfigUpdateParams {
@@ -473,6 +504,15 @@ async fn d1_plugin_routing_declarative_acp_and_anti_injection_e2e() {
     drop(remote);
     drop(owner);
     host.shutdown().await;
+    assert_dir_has_non_empty_logs_and_zero_secrets(
+        &log_dir,
+        &["CUSTOM_ARG_SENTINEL", "SECRET_ARG_INJECT"],
+    );
+    let persisted_cfg = fs::read_to_string(&harness_cfg_path).unwrap_or_default();
+    assert!(!persisted_cfg.contains("custom-acp"));
+    assert!(!persisted_cfg.contains("SECRET_ARG_INJECT"));
+    let db_bytes = fs::read(&control_db_path).expect("read control.db");
+    assert!(!contains_subslice(&db_bytes, b"SECRET_ARG_INJECT"));
 
     // 6) 缺失 codex 二进制时绝不滑轨至 ACP，即使环境中注入废弃的 AURIGA_CODEX_ACP_CMD。
     let tmp_miss = TempTestDir::new("d1-missing-codex");
@@ -984,7 +1024,7 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
     drop(client_lru);
     host_lru.shutdown().await;
 
-    // 3) D7 + D5：同宿主内 SessionProcess 先卸载（150ms），SharedServer 延后卸载（600ms），全空置后守护休眠（950ms）。
+    // 3) D7 + D5：同宿主内 SessionProcess 先卸载（250ms），SharedServer 延后卸载（2500ms），全空置后守护休眠（350ms）。
     let tmp_diff = TempTestDir::new("d7-tiered-diff");
     let diff_wire = tmp_diff.sub("diff-wire.jsonl");
     let (mut cfg_diff, ws_diff, _) = base_host_config(&tmp_diff, "diff");
@@ -1506,6 +1546,15 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
     let data_dir_b = cfg_b.paths.data_dir.clone();
     let blobs_dir_b = cfg_b.paths.blobs_dir.clone();
 
+    let log_guard_b = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(RotatingLogWriter::new(
+                RotatingLogConfig::for_dir(&log_b),
+                false,
+            ))
+            .with_ansi(false)
+            .finish(),
+    );
     let host_b = HeadlessHost::start(cfg_b).expect("start host B");
     // 保留较长清理延迟（30s 默认），确保在实例 A 启动扫孤儿时，实例 B 的临时 localImage 处于真实活跃期。
     host_b
@@ -1530,7 +1579,7 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
             &grant_b,
             big_id.clone(),
             "image/png".to_owned(),
-            big_png,
+            big_png.clone(),
             i64::MAX / 2,
         )
         .await
@@ -1570,8 +1619,9 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
     );
     assert!(staged_b.starts_with(data_dir_b.join("runtime").join("codex-attachments")));
     assert!(staged_b.is_file(), "实例 B 的活跃 localImage 应已落盘");
+    drop(log_guard_b);
 
-    // 在实例 A 的 runtime/codex-attachments 下预置只读孤儿残渣与 blobs 正本。
+    // 在实例 A 的 runtime/codex-attachments 下预置只读孤儿残渣、外部诱饵与 blobs 正本。
     let (cfg_a, _ws_a, log_a) = base_host_config(&tmp, "inst-a");
     let attach_dir_a = cfg_a
         .paths
@@ -1588,11 +1638,21 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
     ro_perms.set_readonly(true);
     fs::set_permissions(&orphan_file, ro_perms).expect("set readonly orphan");
 
+    let outside_dir = tmp.sub("outside-target");
+    fs::create_dir_all(&outside_dir).expect("mkdir outside_dir");
+    let outside_file = outside_dir.join("keep.txt");
+    fs::write(&outside_file, b"keep-me-intact").expect("write outside_file");
+    let decoy_link = attach_dir_a.join("symlink-decoy");
+    #[cfg(unix)]
+    let _ = std::os::unix::fs::symlink(&outside_dir, &decoy_link);
+    #[cfg(windows)]
+    let _ = std::os::windows::fs::symlink_dir(&outside_dir, &decoy_link);
+
     let blob_orig_a = blob_file_path(&cfg_a.paths.blobs_dir, "00d11a0000000001").expect("blob A");
     fs::create_dir_all(blob_orig_a.parent().expect("parent")).expect("mkdir blob A");
     fs::write(&blob_orig_a, b"authentic-blob-a").expect("write blob A");
 
-    let _log_guard = tracing::subscriber::set_default(
+    let log_guard_a = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_writer(RotatingLogWriter::new(
                 RotatingLogConfig::for_dir(&log_a),
@@ -1602,11 +1662,16 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
             .finish(),
     );
 
-    // 启动实例 A（持 host.lock），必须清空自身孤儿，同时完好保留自身 blobs 正本与实例 B 活跃临时图。
+    // 启动实例 A（持 host.lock），必须清空自身孤儿，不跟随诱饵误删外部文件，同时完好保留自身 blobs 正本与实例 B 活跃临时图。
     let host_a = HeadlessHost::start(cfg_a).expect("start host A");
     assert!(
         !orphan_file.exists() && !orphan_sub.exists(),
         "实例 A 启动持锁后必须清空自身 codex-attachments 孤儿残渣"
+    );
+    assert_eq!(
+        fs::read_to_string(&outside_file).expect("read outside_file"),
+        "keep-me-intact",
+        "启动清扫绝不可跟随符号链接误删外部目标"
     );
     assert!(
         blob_orig_a.is_file(),
@@ -1617,15 +1682,78 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
         "实例 A 启动清扫绝不可误删并发实例 B 的活跃 localImage 临时副本"
     );
     assert!(blob_orig_b.is_file());
+    drop(log_guard_a);
 
-    // 停机并将 B 的延迟清理缩时验证正常释放。
+    // 切换实例 B 为短延迟清理窗口并运行第 2 轮大图回合，实测回合终结后延迟异步删除 temp 文件并保留 blobs 正本。
+    let _log_guard_b2 = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(RotatingLogWriter::new(
+                RotatingLogConfig::for_dir(&log_b),
+                false,
+            ))
+            .with_ansi(false)
+            .finish(),
+    );
     host_b
         .harness_adapter()
-        .set_local_image_cleanup_delay(Duration::from_millis(50));
+        .set_local_image_cleanup_delay(Duration::from_millis(80));
+    let sid_b2 = create_session(&mut client_b, &ws_b, "codex", None, None).await;
+    let big_id_2 = "00d11b0000000002".to_owned();
+    host_b
+        .stage_ephemeral_blob_for_grant(
+            &grant_b,
+            big_id_2.clone(),
+            "image/png".to_owned(),
+            big_png,
+            i64::MAX / 2,
+        )
+        .await
+        .expect("stage big png B2");
+    let blob_orig_b2 = blob_file_path(&blobs_dir_b, &big_id_2).expect("orig blob B2");
+    client_b
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_b2.clone(),
+            text: "SECRET_PROMPT_D11_B".to_owned(),
+            attachment_blob_ids: vec![big_id_2],
+            effort: None,
+        }))
+        .await
+        .expect("prompt B2");
+    let deadline_b2 = Instant::now() + WAIT;
+    while Instant::now() < deadline_b2 {
+        let frame = client_b.next_frame(Duration::from_secs(2)).await;
+        if let Some(ServerFrame::StreamDelta { frame: d, .. }) = frame
+            && d.stream_id == sid_b2
+            && d.delta.item_key.ends_with(":turn_end")
+        {
+            break;
+        }
+    }
+    let wire_b_text_2 = fs::read_to_string(&wire_b).expect("read wire B2");
+    let turn_line_b2 = wire_b_text_2
+        .lines()
+        .rfind(|l| l.contains("\"method\":\"turn/start\""))
+        .expect("turn/start B2");
+    let turn_val_b2: Value = serde_json::from_str(turn_line_b2).expect("parse turn/start B2");
+    let staged_b2 = PathBuf::from(
+        turn_val_b2["params"]["input"][1]["path"]
+            .as_str()
+            .expect("staged localImage path B2"),
+    );
+    let clean_dl = Instant::now() + WAIT;
+    while Instant::now() < clean_dl && staged_b2.exists() {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(
+        !staged_b2.exists(),
+        "回合终结超过延迟窗口后受控临时 localImage 副本必须自动删除"
+    );
+    assert!(blob_orig_b2.is_file(), "延迟清理绝不可误删 blobs 正本");
+
     drop(client_b);
     host_a.shutdown().await;
     host_b.shutdown().await;
 
-    assert_dir_zero_secret_occurrences(&log_a, &["SECRET_PROMPT_D11_B"]);
-    assert_dir_zero_secret_occurrences(&log_b, &["SECRET_PROMPT_D11_B"]);
+    assert_dir_has_non_empty_logs_and_zero_secrets(&log_a, &["SECRET_PROMPT_D11_B"]);
+    assert_dir_has_non_empty_logs_and_zero_secrets(&log_b, &["SECRET_PROMPT_D11_B"]);
 }

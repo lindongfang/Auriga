@@ -27,7 +27,7 @@ cargo test -p auriga-host --locked --test m2_subagent_pi_e2e -- --ignored --exac
 
 ```sh
 cargo test -p auriga-host --locked --test m2_subagent_pi_e2e -- --ignored --exact acp_009_real_pi_acp_probe
-cargo test -p auriga-host --locked --test agy_acp_guardrails -- --ignored --exact daem_025_real_agy_acp_e2e
+cargo test -p auriga-host --locked --test headless_session_loop -- --ignored --exact daem_025_real_agy_acp_e2e
 ```
 
 用例在隔离临时数据、日志和工作区内经 `LocalOwner` 协议通道提交无工具提示，核对 ACP 协商、助手增量与唯一回合终态，停机后通过操作系统进程列表核对适配器及子进程已彻底退出。日常三平台全量回归使用仓库内的确定性跨进程桩 `mock_acp_harness` 与 `mock_codex_app_server`（见 `crates/host/tests/standard_acp_interop.rs`、`codex_app_server_interop.rs` 与 `harness_governance_d1_d11_e2e.rs`）。
