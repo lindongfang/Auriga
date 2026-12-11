@@ -76,6 +76,9 @@ pub(crate) fn extract_observed_sandbox_mode(raw: Option<&RawValue>) -> Option<St
 pub(crate) fn normalize_initial_session_config(
     initial: &HarnessInitialSessionConfig,
 ) -> Result<(Option<String>, Option<String>), ContractErrorCategory> {
+    if !initial.session_options.is_empty() {
+        return Err(ContractErrorCategory::CapabilityUnsupported);
+    }
     let model = match initial.model.as_deref() {
         Some(raw) => {
             Some(validate_codex_config_model(raw).ok_or(ContractErrorCategory::InvalidRequest)?)

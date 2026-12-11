@@ -123,6 +123,7 @@ async fn create_session(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session")
@@ -160,6 +161,7 @@ async fn send_prompt_and_collect_with_cursor(
             text: text.to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("send prompt");
@@ -541,6 +543,7 @@ async fn d1_plugin_routing_declarative_acp_and_anti_injection_e2e() {
             text: "must fail without sliding to acp".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect_err("missing codex binary must fail without sliding to ACP");
@@ -770,6 +773,7 @@ async fn d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect_err("control char in model must fail");
@@ -792,6 +796,7 @@ async fn d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2
                 session_id: sid_custom.clone(),
                 model: Some("custom/switched-2026".to_owned()),
                 permission_mode: None,
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -813,6 +818,7 @@ async fn d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2
                 session_id: sid_acp.clone(),
                 model: Some("custom/acp-model-2026".to_owned()),
                 permission_mode: None,
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -945,6 +951,7 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
             text: "hold_in_flight".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("send hold_in_flight");
@@ -1178,6 +1185,7 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
             text: "d8-mid-turn-resume-gate".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("send d8-mid-turn-resume-gate");
@@ -1382,6 +1390,7 @@ async fn d9_whitelist_generation_swap_and_reload_env_local_only_e2e() {
             text: "hold_in_flight".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("hold gen1");
@@ -1614,6 +1623,7 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
             text: "SECRET_PROMPT_D11_B".to_owned(),
             attachment_blob_ids: vec![big_id],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt B");
@@ -1764,6 +1774,7 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
             text: "SECRET_PROMPT_D11_B".to_owned(),
             attachment_blob_ids: vec![big_id_2],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt B2");

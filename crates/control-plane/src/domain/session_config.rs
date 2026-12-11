@@ -1,7 +1,10 @@
 //! 会话级模型与受控权限模式配置校验辅助模块（SESS-025、SESS-033）。
 
+use std::collections::BTreeMap;
+
 use auriga_contract::{
     ContractErrorCategory, DriverTrackWire, HarnessCapabilities, SessionConfigUpdateParams,
+    SessionOptionScopeWire,
 };
 
 /// 会话级模型标识最大允许 Unicode 字符数。
@@ -10,16 +13,29 @@ pub const MAX_SESSION_MODEL_CHARS: usize = 256;
 /// 会话级模型标识最大允许 UTF-8 字节数（`O(1)` 体积防御上限）。
 pub const MAX_SESSION_MODEL_BYTES: usize = 512;
 
+/// 单次提交/会话允许携带的声明式扩展选项最大条目数。
+pub const SESSION_OPTIONS_MAX_ENTRIES: usize = 32;
+
+/// 声明式扩展选项键名最大字节长度。
+pub const SESSION_OPTION_KEY_MAX_BYTES: usize = 64;
+
+/// 声明式扩展选项取值最大字节长度。
+pub const SESSION_OPTION_VALUE_MAX_BYTES: usize = 512;
+
+const RESERVED_OPTION_KEYS: [&str; 4] = ["model", "permissionMode", "permission_mode", "effort"];
+
 /// 经语法与权威能力校验后的归一化会话配置补丁。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct NormalizedSessionConfigPatch {
     /// 待更新的目标模型标识（未请求更新时为 `None`）。
     pub model: Option<String>,
     /// 待更新的目标权限模式标识（未请求更新时为 `None`）。
     pub permission_mode: Option<String>,
+    /// 经语法、作用域与能力校验通过的扩展会话选项集合（`scope == "session"`）。
+    pub session_options: BTreeMap<String, String>,
 }
 
-/// 会话模型与权限模式配置的细粒度校验错误（不含未脱敏参数值）。
+/// 会话模型、权限模式与扩展选项配置的细粒度校验错误（不含未脱敏参数值）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionConfigValidationError {
     /// 会话标识为空白字符串。
@@ -36,6 +52,16 @@ pub enum SessionConfigValidationError {
     PermissionModeUnsupported,
     /// 所选权限模式不在当前驱动支持的候选列表中。
     PermissionModeOutOfRange,
+    /// 扩展选项数量超出上限（`> 32` 项）。
+    TooManySessionOptions,
+    /// 扩展选项键名或取值非法（空白、控制字符、字节超限或碰撞核心保留键）。
+    InvalidSessionOption,
+    /// 扩展选项未在当前驱动声明或作用域属于未知枚举。
+    SessionOptionUnsupported,
+    /// 扩展选项作用域与调用阶段不匹配（如 `turn` 选项传给 `session`）。
+    SessionOptionScopeMismatch,
+    /// 扩展选项取值不在声明候选项集合中。
+    SessionOptionValueOutOfRange,
 }
 
 impl SessionConfigValidationError {
@@ -43,13 +69,19 @@ impl SessionConfigValidationError {
     #[must_use]
     pub const fn category(self) -> ContractErrorCategory {
         match self {
-            Self::PermissionModeUnsupported => ContractErrorCategory::CapabilityUnsupported,
+            Self::PermissionModeUnsupported | Self::SessionOptionUnsupported => {
+                ContractErrorCategory::CapabilityUnsupported
+            }
             Self::EmptySessionId
             | Self::EmptyPatch
             | Self::BlankModel
             | Self::InvalidModel
             | Self::BlankPermissionMode
-            | Self::PermissionModeOutOfRange => ContractErrorCategory::InvalidRequest,
+            | Self::PermissionModeOutOfRange
+            | Self::TooManySessionOptions
+            | Self::InvalidSessionOption
+            | Self::SessionOptionScopeMismatch
+            | Self::SessionOptionValueOutOfRange => ContractErrorCategory::InvalidRequest,
         }
     }
 
@@ -58,12 +90,17 @@ impl SessionConfigValidationError {
     pub const fn public_message(self) -> &'static str {
         match self {
             Self::EmptySessionId => "会话标识不能为空",
-            Self::EmptyPatch => "未指定需要更新的模型或权限模式",
+            Self::EmptyPatch => "未指定需要更新的模型、权限模式或扩展选项",
             Self::BlankModel => "所选模型标识不能为空白",
             Self::InvalidModel => "所选模型标识包含非法控制字符或超过长度上限",
             Self::BlankPermissionMode => "所选权限模式标识不能为空白",
             Self::PermissionModeUnsupported => "当前驱动不支持指定权限模式",
             Self::PermissionModeOutOfRange => "所选权限模式不受当前驱动支持",
+            Self::TooManySessionOptions => "扩展选项条目数量超出上限",
+            Self::InvalidSessionOption => "扩展选项键值格式非法、超限或碰撞核心保留键",
+            Self::SessionOptionUnsupported => "当前驱动未声明支持请求的扩展选项",
+            Self::SessionOptionScopeMismatch => "扩展选项作用域与当前接口不匹配",
+            Self::SessionOptionValueOutOfRange => "扩展选项取值不在驱动声明的候选列表中",
         }
     }
 }
@@ -110,10 +147,102 @@ fn normalize_optional_value(
     }
 }
 
+fn is_valid_option_key_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-' | '/')
+}
+
+/// 仅执行扩展选项语法、数量、字节上限与保留键隔离检查（不依赖驱动能力清单）。
+///
+/// # Errors
+///
+/// 条目数超限、键值格式越界、含控制字符或碰撞保留键返回对应 [`SessionConfigValidationError`]。
+pub fn validate_options_syntax_detailed(
+    options: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, SessionConfigValidationError> {
+    if options.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    if options.len() > SESSION_OPTIONS_MAX_ENTRIES {
+        return Err(SessionConfigValidationError::TooManySessionOptions);
+    }
+    let mut normalized = BTreeMap::new();
+    for (raw_key, raw_val) in options {
+        if raw_key.is_empty()
+            || raw_key.trim() != raw_key
+            || raw_key.len() > SESSION_OPTION_KEY_MAX_BYTES
+            || raw_key.chars().any(char::is_control)
+            || !raw_key.chars().all(is_valid_option_key_char)
+            || RESERVED_OPTION_KEYS.contains(&raw_key.as_str())
+        {
+            return Err(SessionConfigValidationError::InvalidSessionOption);
+        }
+        if raw_val.chars().any(char::is_control) {
+            return Err(SessionConfigValidationError::InvalidSessionOption);
+        }
+        let trimmed_val = raw_val.trim();
+        if trimmed_val.is_empty() || trimmed_val.len() > SESSION_OPTION_VALUE_MAX_BYTES {
+            return Err(SessionConfigValidationError::InvalidSessionOption);
+        }
+        normalized.insert(raw_key.clone(), trimmed_val.to_owned());
+    }
+    Ok(normalized)
+}
+
+/// 对照驱动 `option_descriptors` 校验作用域、候选枚举并可选在建态剥离等于 `default_value` 的值。
+///
+/// # Errors
+///
+/// 未声明键与 `Unknown` 作用域返回 `SessionOptionUnsupported`；作用域错配、候选值越界或语法非法返回对应错误。
+pub fn validate_options_for_scope_detailed(
+    options: &BTreeMap<String, String>,
+    expected_scope: SessionOptionScopeWire,
+    caps: &HarnessCapabilities,
+    strip_defaults: bool,
+) -> Result<BTreeMap<String, String>, SessionConfigValidationError> {
+    let syntax_ok = validate_options_syntax_detailed(options)?;
+    if syntax_ok.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut out = BTreeMap::new();
+    for (key, val) in syntax_ok {
+        let Some(desc) = caps.option_descriptors.iter().find(|d| d.key == key) else {
+            return Err(SessionConfigValidationError::SessionOptionUnsupported);
+        };
+        if desc.scope == SessionOptionScopeWire::Unknown {
+            return Err(SessionConfigValidationError::SessionOptionUnsupported);
+        }
+        if desc.scope != expected_scope {
+            return Err(SessionConfigValidationError::SessionOptionScopeMismatch);
+        }
+        if !desc.choices.is_empty() && !desc.choices.iter().any(|c| c.value == val) {
+            return Err(SessionConfigValidationError::SessionOptionValueOutOfRange);
+        }
+        if strip_defaults && desc.default_value.as_deref() == Some(val.as_str()) {
+            continue;
+        }
+        out.insert(key, val);
+    }
+    Ok(out)
+}
+
+/// 校验并归一化单轮 `turnOptions`（语法、保留键、能力宣言、`Turn` 作用域及枚举值）。
+///
+/// # Errors
+///
+/// 未声明键及未知作用域返回 `CapabilityUnsupported`；语法、保留键、错配作用域或枚举越界返回 `InvalidRequest`。
+pub fn validate_turn_options(
+    turn_options: &BTreeMap<String, String>,
+    caps: &HarnessCapabilities,
+) -> Result<BTreeMap<String, String>, ContractErrorCategory> {
+    validate_options_for_scope_detailed(turn_options, SessionOptionScopeWire::Turn, caps, true)
+        .map_err(SessionConfigValidationError::category)
+}
+
 /// 判断给定驱动能力快照是否属于“尚未经历任何 ACP 握手探测的标准 ACP 冷态基线”。
 ///
-/// 仅当轨道为 [`DriverTrackWire::StandardAcp`] 且模型/权限列表及默认值全为空时返回 `true`，
-/// 允许创建期在不拉起子进程的前提下先行登记语法合法的初始配置，待首轮唤醒握手后复核。
+/// 仅当轨道为 [`DriverTrackWire::StandardAcp`] 且模型/权限列表、默认值与扩展能力声明全为空/未交互时返回 `true`，
+/// 允许创建期在不拉起子进程的前提下先行登记语法合法的模型或权限初始配置，待首轮唤醒握手后复核；
+/// 注意声明式扩展选项仍须显式声明，不在此豁免范围内。
 #[must_use]
 pub fn is_unprobed_standard_acp(caps: &HarnessCapabilities) -> bool {
     caps.driver_track == DriverTrackWire::StandardAcp
@@ -121,20 +250,26 @@ pub fn is_unprobed_standard_acp(caps: &HarnessCapabilities) -> bool {
         && caps.permission_modes.is_empty()
         && caps.default_model.is_none()
         && caps.default_permission_mode.is_none()
+        && caps.option_descriptors.is_empty()
+        && !caps.supports_interactive_approval
+        && !caps.supports_elicitation
 }
 
-/// 仅执行基础输入语法检查（空白 ID、全空载荷、空白字段值），不依赖驱动能力枚举。
+/// 仅执行基础输入语法检查（空白 ID、全空载荷、空白字段值与扩展选项限额/保留键），不依赖驱动能力枚举。
 ///
 /// # Errors
 ///
-/// 当 `session_id` 为空、两个字段同时为 `None` 或任一传入字段为空白串时返回 [`ContractErrorCategory::InvalidRequest`]。
+/// 当 `session_id` 为空、所有维度皆为空或任一字段语法非法时返回 [`ContractErrorCategory::InvalidRequest`]。
 pub fn validate_session_config_syntax(
     params: &SessionConfigUpdateParams,
 ) -> Result<NormalizedSessionConfigPatch, ContractErrorCategory> {
     if params.session_id.trim().is_empty() {
         return Err(SessionConfigValidationError::EmptySessionId.category());
     }
-    if params.model.is_none() && params.permission_mode.is_none() {
+    if params.model.is_none()
+        && params.permission_mode.is_none()
+        && params.session_options.is_empty()
+    {
         return Err(SessionConfigValidationError::EmptyPatch.category());
     }
     let model = normalize_optional_model(params.model.as_deref())
@@ -144,9 +279,12 @@ pub fn validate_session_config_syntax(
         SessionConfigValidationError::BlankPermissionMode,
     )
     .map_err(SessionConfigValidationError::category)?;
+    let session_options = validate_options_syntax_detailed(&params.session_options)
+        .map_err(SessionConfigValidationError::category)?;
     Ok(NormalizedSessionConfigPatch {
         model,
         permission_mode,
+        session_options,
     })
 }
 
@@ -211,13 +349,62 @@ pub fn validate_session_config_update(
     params: &SessionConfigUpdateParams,
     caps: &HarnessCapabilities,
 ) -> Result<NormalizedSessionConfigPatch, ContractErrorCategory> {
-    let patch = validate_session_config_syntax(params)?;
+    let mut patch = validate_session_config_syntax(params)?;
     validate_configured_against_capabilities(
         patch.model.as_deref(),
         patch.permission_mode.as_deref(),
         caps,
     )?;
+    patch.session_options = validate_options_for_scope_detailed(
+        &patch.session_options,
+        SessionOptionScopeWire::Session,
+        caps,
+        false,
+    )
+    .map_err(SessionConfigValidationError::category)?;
     Ok(patch)
+}
+
+/// 在 `session_create` 阶段执行零子进程初始配置（含扩展 `session_options`）前置校验与归一化（细粒度错误版）。
+///
+/// 注意：`session_options` 不受 `is_unprobed_standard_acp` 豁免，未在 `caps.option_descriptors` 中声明的键一律立即
+/// 返回 [`SessionConfigValidationError::SessionOptionUnsupported`]；与描述符 `default_value` 一致的值将自动剥离保持零覆写。
+///
+/// # Errors
+///
+/// 语法、保留键、作用域或枚举越界返回对应错误；未声明扩展选项或明确不支持的权限维度返回对应不支持错误。
+pub fn validate_initial_session_config_with_options_detailed(
+    model: Option<&str>,
+    permission_mode: Option<&str>,
+    session_options: &BTreeMap<String, String>,
+    caps: &HarnessCapabilities,
+) -> Result<NormalizedSessionConfigPatch, SessionConfigValidationError> {
+    let norm_model = normalize_optional_model(model)?;
+    let norm_mode = normalize_optional_value(
+        permission_mode,
+        SessionConfigValidationError::BlankPermissionMode,
+    )?;
+    let norm_options = validate_options_for_scope_detailed(
+        session_options,
+        SessionOptionScopeWire::Session,
+        caps,
+        true,
+    )?;
+    if norm_model.is_none() && norm_mode.is_none() && norm_options.is_empty() {
+        return Ok(NormalizedSessionConfigPatch::default());
+    }
+    if (norm_model.is_some() || norm_mode.is_some()) && !is_unprobed_standard_acp(caps) {
+        validate_configured_against_capabilities_detailed(
+            norm_model.as_deref(),
+            norm_mode.as_deref(),
+            caps,
+        )?;
+    }
+    Ok(NormalizedSessionConfigPatch {
+        model: norm_model,
+        permission_mode: norm_mode,
+        session_options: norm_options,
+    })
 }
 
 /// 在 `session_create` 阶段执行零子进程初始 `model` 与 `permission_mode` 前置校验并归一化（细粒度错误版）。
@@ -231,28 +418,12 @@ pub fn validate_initial_session_config_detailed(
     permission_mode: Option<&str>,
     caps: &HarnessCapabilities,
 ) -> Result<NormalizedSessionConfigPatch, SessionConfigValidationError> {
-    let norm_model = normalize_optional_model(model)?;
-    let norm_mode = normalize_optional_value(
+    validate_initial_session_config_with_options_detailed(
+        model,
         permission_mode,
-        SessionConfigValidationError::BlankPermissionMode,
-    )?;
-    if norm_model.is_none() && norm_mode.is_none() {
-        return Ok(NormalizedSessionConfigPatch {
-            model: None,
-            permission_mode: None,
-        });
-    }
-    if !is_unprobed_standard_acp(caps) {
-        validate_configured_against_capabilities_detailed(
-            norm_model.as_deref(),
-            norm_mode.as_deref(),
-            caps,
-        )?;
-    }
-    Ok(NormalizedSessionConfigPatch {
-        model: norm_model,
-        permission_mode: norm_mode,
-    })
+        &BTreeMap::new(),
+        caps,
+    )
 }
 
 /// 在 `session_create` 阶段执行零子进程初始 `model` 与 `permission_mode` 前置校验并归一化。
@@ -319,6 +490,7 @@ mod tests {
                 session_id: "sess-1".to_owned(),
                 model: Some(" gpt-5.4-mini ".to_owned()),
                 permission_mode: Some(" read-only ".to_owned()),
+                session_options: BTreeMap::new(),
             },
             &caps,
         )
@@ -328,6 +500,7 @@ mod tests {
             NormalizedSessionConfigPatch {
                 model: Some("gpt-5.4-mini".to_owned()),
                 permission_mode: Some("read-only".to_owned()),
+                ..NormalizedSessionConfigPatch::default()
             }
         );
 
@@ -337,21 +510,25 @@ mod tests {
                 session_id: "   ".to_owned(),
                 model: Some("gpt-5.4".to_owned()),
                 permission_mode: None,
+                session_options: BTreeMap::new(),
             },
             SessionConfigUpdateParams {
                 session_id: "sess-1".to_owned(),
                 model: None,
                 permission_mode: None,
+                session_options: BTreeMap::new(),
             },
             SessionConfigUpdateParams {
                 session_id: "sess-1".to_owned(),
                 model: Some("  ".to_owned()),
                 permission_mode: None,
+                session_options: BTreeMap::new(),
             },
             SessionConfigUpdateParams {
                 session_id: "sess-1".to_owned(),
                 model: None,
                 permission_mode: Some(String::new()),
+                session_options: BTreeMap::new(),
             },
         ] {
             assert_eq!(
@@ -368,12 +545,14 @@ mod tests {
                     session_id: "sess-1".to_owned(),
                     model: Some("custom/my-model-2026".to_owned()),
                     permission_mode: None,
+                    session_options: BTreeMap::new(),
                 },
                 &caps,
             ),
             Ok(NormalizedSessionConfigPatch {
                 model: Some("custom/my-model-2026".to_owned()),
                 permission_mode: None,
+                ..NormalizedSessionConfigPatch::default()
             })
         );
         for bad_model in [
@@ -389,6 +568,7 @@ mod tests {
                         session_id: "sess-1".to_owned(),
                         model: Some(bad_model.to_owned()),
                         permission_mode: None,
+                        session_options: BTreeMap::new(),
                     },
                     &caps,
                 ),
@@ -402,6 +582,7 @@ mod tests {
                     session_id: "sess-1".to_owned(),
                     model: None,
                     permission_mode: Some("--dangerously-skip-permissions".to_owned()),
+                    session_options: BTreeMap::new(),
                 },
                 &caps,
             ),
@@ -422,6 +603,7 @@ mod tests {
                     session_id: "sess-pi".to_owned(),
                     model: None,
                     permission_mode: Some("read-only".to_owned()),
+                    session_options: BTreeMap::new(),
                 },
                 &pi_caps,
             ),
@@ -433,12 +615,14 @@ mod tests {
                     session_id: "sess-empty".to_owned(),
                     model: Some("gpt-5.4".to_owned()),
                     permission_mode: None,
+                    session_options: BTreeMap::new(),
                 },
                 &HarnessCapabilities::default(),
             ),
             Ok(NormalizedSessionConfigPatch {
                 model: Some("gpt-5.4".to_owned()),
                 permission_mode: None,
+                ..NormalizedSessionConfigPatch::default()
             })
         );
     }
@@ -453,6 +637,7 @@ mod tests {
             Ok(NormalizedSessionConfigPatch {
                 model: None,
                 permission_mode: None,
+                ..NormalizedSessionConfigPatch::default()
             })
         );
 
@@ -486,6 +671,7 @@ mod tests {
             Ok(NormalizedSessionConfigPatch {
                 model: Some("gpt-5.4-mini".to_owned()),
                 permission_mode: Some("read-only".to_owned()),
+                ..NormalizedSessionConfigPatch::default()
             })
         );
         assert_eq!(
@@ -493,6 +679,7 @@ mod tests {
             Ok(NormalizedSessionConfigPatch {
                 model: Some("custom/unlisted-model".to_owned()),
                 permission_mode: None,
+                ..NormalizedSessionConfigPatch::default()
             })
         );
         assert_eq!(
@@ -513,10 +700,22 @@ mod tests {
             Ok(NormalizedSessionConfigPatch {
                 model: Some("gpt-5.4".to_owned()),
                 permission_mode: None,
+                ..NormalizedSessionConfigPatch::default()
             })
         );
 
-        // 4. 已完成过握手发现的标准 ACP（如 Pi 有模型无权限模式）：不再视作未探测。
+        // 4. 已完成过握手发现或尚未探测的 StandardAcp 均独立覆盖于标准 ACP 矩阵测试。
+    }
+
+    #[test]
+    fn validates_initial_session_config_standard_acp_matrix() {
+        let unprobed_acp = HarnessCapabilities {
+            driver_track: DriverTrackWire::StandardAcp,
+            ..HarnessCapabilities::default()
+        };
+        assert!(is_unprobed_standard_acp(&unprobed_acp));
+
+        // 已完成过握手发现的标准 ACP（如 Pi 有模型无权限模式）：不再视作未探测。
         let probed_pi = HarnessCapabilities {
             driver_track: DriverTrackWire::StandardAcp,
             models: vec!["claude-sonnet-4".to_owned()],
@@ -530,6 +729,7 @@ mod tests {
             Ok(NormalizedSessionConfigPatch {
                 model: Some("claude-sonnet-4".to_owned()),
                 permission_mode: None,
+                ..NormalizedSessionConfigPatch::default()
             })
         );
         assert_eq!(
@@ -537,6 +737,7 @@ mod tests {
             Ok(NormalizedSessionConfigPatch {
                 model: Some("custom-acp-model".to_owned()),
                 permission_mode: None,
+                ..NormalizedSessionConfigPatch::default()
             })
         );
         assert_eq!(
@@ -544,7 +745,7 @@ mod tests {
             Err(ContractErrorCategory::CapabilityUnsupported)
         );
 
-        // 5. 未探测过的 StandardAcp 先行放行语法合法配置待唤醒复核。
+        // 未探测过的 StandardAcp 先行放行语法合法配置待唤醒复核。
         assert_eq!(
             validate_initial_session_config(
                 Some("  gemini-2.5-pro "),
@@ -554,6 +755,7 @@ mod tests {
             Ok(NormalizedSessionConfigPatch {
                 model: Some("gemini-2.5-pro".to_owned()),
                 permission_mode: Some("ask".to_owned()),
+                ..NormalizedSessionConfigPatch::default()
             })
         );
     }
@@ -578,6 +780,7 @@ mod tests {
             Ok(NormalizedSessionConfigPatch {
                 model: Some("custom/model".to_owned()),
                 permission_mode: None,
+                ..NormalizedSessionConfigPatch::default()
             })
         );
         assert_eq!(
@@ -591,6 +794,7 @@ mod tests {
             Ok(NormalizedSessionConfigPatch {
                 model: Some("gpt-5.4".to_owned()),
                 permission_mode: None,
+                ..NormalizedSessionConfigPatch::default()
             })
         );
         assert_eq!(
@@ -611,6 +815,7 @@ mod tests {
             Ok(NormalizedSessionConfigPatch {
                 model: None,
                 permission_mode: Some("workspace-write".to_owned()),
+                ..NormalizedSessionConfigPatch::default()
             })
         );
 
@@ -620,6 +825,7 @@ mod tests {
             Ok(NormalizedSessionConfigPatch {
                 model: Some("custom/my-codex".to_owned()),
                 permission_mode: None,
+                ..NormalizedSessionConfigPatch::default()
             })
         );
         assert_eq!(
@@ -631,7 +837,242 @@ mod tests {
             Ok(NormalizedSessionConfigPatch {
                 model: Some("unregistered-custom-model".to_owned()),
                 permission_mode: None,
+                ..NormalizedSessionConfigPatch::default()
             })
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn sess_040_extensible_session_and_turn_options_validation_boundaries() {
+        use auriga_contract::{SessionOptionChoiceWire, SessionOptionDescriptorWire};
+
+        let mut caps = sample_caps();
+        caps.option_descriptors = vec![
+            SessionOptionDescriptorWire {
+                key: "thinking_budget".to_owned(),
+                label: "思考预算".to_owned(),
+                scope: SessionOptionScopeWire::Session,
+                description: None,
+                choices: vec![
+                    SessionOptionChoiceWire {
+                        value: "low".to_owned(),
+                        label: "低".to_owned(),
+                        description: None,
+                    },
+                    SessionOptionChoiceWire {
+                        value: "balanced".to_owned(),
+                        label: "均衡".to_owned(),
+                        description: None,
+                    },
+                    SessionOptionChoiceWire {
+                        value: "high".to_owned(),
+                        label: "高".to_owned(),
+                        description: None,
+                    },
+                ],
+                default_value: Some("balanced".to_owned()),
+            },
+            SessionOptionDescriptorWire {
+                key: "turn_tag".to_owned(),
+                label: "单轮标记".to_owned(),
+                scope: SessionOptionScopeWire::Turn,
+                description: None,
+                choices: vec![],
+                default_value: None,
+            },
+            SessionOptionDescriptorWire {
+                key: "future_x".to_owned(),
+                label: "未来作用域".to_owned(),
+                scope: SessionOptionScopeWire::Unknown,
+                description: None,
+                choices: vec![],
+                default_value: None,
+            },
+        ];
+
+        // 1. 32 条边界合法，33 条超限报错
+        let mut exact_32 = BTreeMap::new();
+        let mut caps_32 = caps.clone();
+        for i in 0..SESSION_OPTIONS_MAX_ENTRIES {
+            let key = format!("opt_{i}");
+            caps_32
+                .option_descriptors
+                .push(SessionOptionDescriptorWire {
+                    key: key.clone(),
+                    label: key.clone(),
+                    scope: SessionOptionScopeWire::Session,
+                    description: None,
+                    choices: vec![],
+                    default_value: None,
+                });
+            exact_32.insert(key, "ok".to_owned());
+        }
+        assert!(
+            validate_options_for_scope_detailed(
+                &exact_32,
+                SessionOptionScopeWire::Session,
+                &caps_32,
+                false,
+            )
+            .is_ok()
+        );
+        let mut over_33 = exact_32;
+        over_33.insert("opt_32".to_owned(), "over".to_owned());
+        assert_eq!(
+            validate_options_syntax_detailed(&over_33),
+            Err(SessionConfigValidationError::TooManySessionOptions)
+        );
+
+        // 2. 键字节 64 边界 / 65 超限，值 512 边界 / 513 超限，空白与控制字符，合法字符集合
+        let key_64 = "k".repeat(SESSION_OPTION_KEY_MAX_BYTES);
+        let key_65 = "k".repeat(SESSION_OPTION_KEY_MAX_BYTES + 1);
+        let val_512 = "v".repeat(SESSION_OPTION_VALUE_MAX_BYTES);
+        let val_513 = "v".repeat(SESSION_OPTION_VALUE_MAX_BYTES + 1);
+        let mut ok_boundary = BTreeMap::new();
+        ok_boundary.insert(key_64, val_512);
+        assert!(validate_options_syntax_detailed(&ok_boundary).is_ok());
+
+        for bad_pair in [
+            ("", "ok"),
+            ("   ", "ok"),
+            (" bad", "ok"),
+            ("bad ", "ok"),
+            ("bad key", "ok"),
+            ("bad=key", "ok"),
+            ("bad\nkey", "ok"),
+            (key_65.as_str(), "ok"),
+            ("thinking_budget", ""),
+            ("thinking_budget", "   "),
+            ("thinking_budget", "a\nb"),
+            ("thinking_budget", "a\0b"),
+            ("thinking_budget", "a\x1bb"),
+            ("thinking_budget", val_513.as_str()),
+        ] {
+            let mut m = BTreeMap::new();
+            m.insert(bad_pair.0.to_owned(), bad_pair.1.to_owned());
+            assert_eq!(
+                validate_options_syntax_detailed(&m),
+                Err(SessionConfigValidationError::InvalidSessionOption)
+            );
+        }
+
+        // 3. 四大保留键拦截防碰撞
+        for reserved in ["model", "permissionMode", "permission_mode", "effort"] {
+            let mut m = BTreeMap::new();
+            m.insert(reserved.to_owned(), "val".to_owned());
+            assert_eq!(
+                validate_options_syntax_detailed(&m),
+                Err(SessionConfigValidationError::InvalidSessionOption)
+            );
+        }
+
+        // 4. 未声明键 & Unknown 作用域返回 CapabilityUnsupported（即使冷态未探测 ACP 也不豁免）
+        let unprobed_acp = HarnessCapabilities {
+            driver_track: DriverTrackWire::StandardAcp,
+            ..HarnessCapabilities::default()
+        };
+        let mut undeclared = BTreeMap::new();
+        undeclared.insert("nonexistent_opt".to_owned(), "v".to_owned());
+        assert_eq!(
+            validate_initial_session_config_with_options_detailed(
+                None,
+                None,
+                &undeclared,
+                &unprobed_acp
+            )
+            .map_err(SessionConfigValidationError::category),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            validate_turn_options(&undeclared, &caps),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        let mut unknown_scope = BTreeMap::new();
+        unknown_scope.insert("future_x".to_owned(), "v".to_owned());
+        assert_eq!(
+            validate_options_for_scope_detailed(
+                &unknown_scope,
+                SessionOptionScopeWire::Session,
+                &caps,
+                false,
+            ),
+            Err(SessionConfigValidationError::SessionOptionUnsupported)
+        );
+
+        // 5. 作用域错配 & 候选枚举越界 -> InvalidRequest
+        let mut turn_in_session = BTreeMap::new();
+        turn_in_session.insert("turn_tag".to_owned(), "fast".to_owned());
+        assert_eq!(
+            validate_session_config_update(
+                &SessionConfigUpdateParams {
+                    session_id: "s1".to_owned(),
+                    model: None,
+                    permission_mode: None,
+                    session_options: turn_in_session,
+                },
+                &caps,
+            ),
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+
+        let mut session_in_turn = BTreeMap::new();
+        session_in_turn.insert("thinking_budget".to_owned(), "high".to_owned());
+        assert_eq!(
+            validate_turn_options(&session_in_turn, &caps),
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+
+        let mut bad_choice = BTreeMap::new();
+        bad_choice.insert("thinking_budget".to_owned(), "ultra".to_owned());
+        assert_eq!(
+            validate_session_config_update(
+                &SessionConfigUpdateParams {
+                    session_id: "s1".to_owned(),
+                    model: None,
+                    permission_mode: None,
+                    session_options: bad_choice,
+                },
+                &caps,
+            ),
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+
+        // 6. 创建态 equal-to-default 剥离为空；运行期显式设值（带首尾空白裁剪）精确透传
+        let mut create_default = BTreeMap::new();
+        create_default.insert("thinking_budget".to_owned(), " balanced ".to_owned());
+        let create_norm = validate_initial_session_config_with_options_detailed(
+            None,
+            None,
+            &create_default,
+            &caps,
+        )
+        .expect("default value should strip cleanly");
+        assert!(create_norm.session_options.is_empty());
+
+        let mut create_override = BTreeMap::new();
+        create_override.insert("thinking_budget".to_owned(), " high ".to_owned());
+        let create_override_norm = validate_initial_session_config_with_options_detailed(
+            None,
+            None,
+            &create_override,
+            &caps,
+        )
+        .expect("non-default override");
+        assert_eq!(
+            create_override_norm
+                .session_options
+                .get("thinking_budget")
+                .map(String::as_str),
+            Some("high")
+        );
+
+        let mut turn_valid = BTreeMap::new();
+        turn_valid.insert("turn_tag".to_owned(), " fast-lane ".to_owned());
+        let turn_norm = validate_turn_options(&turn_valid, &caps).expect("valid turn option");
+        assert_eq!(
+            turn_norm.get("turn_tag").map(String::as_str),
+            Some("fast-lane")
         );
     }
 }

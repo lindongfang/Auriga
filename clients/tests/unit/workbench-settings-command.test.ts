@@ -265,6 +265,12 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       supportsReview: true,
       supportsStructuredDiff: true,
       supportsUsageTelemetry: true,
+      supportsInteractiveApproval: true,
+      supportsElicitation: true,
+      supportsNativeResume: true,
+      supportsExternalSessions: true,
+      supportsExternalPreview: true,
+      supportsImageAttachments: true,
       models: ["gpt-5-codex"],
       defaultModel: "gpt-5-codex",
       permissionModes: [
@@ -273,6 +279,7 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
         { id: "danger-full-access", label: "danger-full-access", description: "", dangerous: true },
       ],
       defaultPermissionMode: "workspace-write",
+      optionDescriptors: [],
     };
 
     // 1. 驱动配置优先于驱动自身默认，显式配置高危档位亦可准确回填；未配置时回退驱动自身默认
@@ -883,6 +890,12 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
         supportsReview: true,
         supportsStructuredDiff: true,
         supportsUsageTelemetry: true,
+        supportsInteractiveApproval: true,
+        supportsElicitation: true,
+        supportsNativeResume: true,
+        supportsExternalSessions: true,
+        supportsExternalPreview: true,
+        supportsImageAttachments: true,
         models: ["gpt-5-codex"],
         defaultModel: "gpt-5-codex",
         permissionModes: [
@@ -890,6 +903,7 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
           { id: "workspace-write", label: "工作区写入", description: null, dangerous: false },
         ],
         defaultPermissionMode: "workspace-write",
+        optionDescriptors: [],
       },
     });
     expect(togglePayload).toEqual({

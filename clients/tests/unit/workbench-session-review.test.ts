@@ -41,8 +41,15 @@ function makeCaps(supportsReview: boolean): HarnessCapabilities {
     supportsReview,
     supportsStructuredDiff: supportsReview,
     supportsUsageTelemetry: supportsReview,
+    supportsInteractiveApproval: true,
+    supportsElicitation: true,
+    supportsNativeResume: supportsReview,
+    supportsExternalSessions: supportsReview,
+    supportsExternalPreview: supportsReview,
+    supportsImageAttachments: supportsReview,
     models: ["gpt-5-codex"],
     permissionModes: [],
+    optionDescriptors: [],
   };
 }
 

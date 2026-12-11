@@ -67,10 +67,17 @@ function makeCaps(supportsFork: boolean): HarnessCapabilities {
     supportsReview: supportsFork,
     supportsStructuredDiff: true,
     supportsUsageTelemetry: true,
+    supportsInteractiveApproval: true,
+    supportsElicitation: true,
+    supportsNativeResume: supportsFork,
+    supportsExternalSessions: supportsFork,
+    supportsExternalPreview: supportsFork,
+    supportsImageAttachments: supportsFork,
     models: [],
     permissionModes: [],
     defaultModel: null,
     defaultPermissionMode: null,
+    optionDescriptors: [],
   };
 }
 

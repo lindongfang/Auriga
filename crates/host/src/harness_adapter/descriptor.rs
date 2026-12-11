@@ -271,21 +271,96 @@ impl HarnessDescriptor for GenericAcpDescriptor {
 
 static PI_DESCRIPTOR: PiDescriptor = PiDescriptor;
 static AGY_DESCRIPTOR: AgyDescriptor = AgyDescriptor;
+static BUILTIN_DECLARATIVE_DESCRIPTORS: [&'static dyn HarnessDescriptor; 2] =
+    [&PI_DESCRIPTOR, &AGY_DESCRIPTOR];
+
+struct BorrowedDescriptor(&'static dyn HarnessDescriptor);
+
+impl HarnessDescriptor for BorrowedDescriptor {
+    fn harness_id(&self) -> &str {
+        self.0.harness_id()
+    }
+
+    fn display_name(&self) -> &str {
+        self.0.display_name()
+    }
+
+    fn driver_track(&self) -> DriverTrack {
+        self.0.driver_track()
+    }
+
+    fn native_lifecycle(&self) -> NativeLifecycle {
+        self.0.native_lifecycle()
+    }
+
+    fn default_args(&self) -> Vec<OsString> {
+        self.0.default_args()
+    }
+
+    fn cmd_env_var(&self) -> String {
+        self.0.cmd_env_var()
+    }
+
+    fn args_env_var(&self) -> String {
+        self.0.args_env_var()
+    }
+
+    fn allows_legacy_acp_subagents(&self) -> bool {
+        self.0.allows_legacy_acp_subagents()
+    }
+
+    fn native_storage_dir_spec(&self) -> Option<(&'static str, &'static str)> {
+        self.0.native_storage_dir_spec()
+    }
+
+    fn register_from_lookup(
+        &self,
+        cfg: &mut HarnessRegistryConfig,
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) {
+        self.0.register_from_lookup(cfg, lookup);
+    }
+
+    fn detect_binary_in_env(&self, login_env: &LoginEnvSnapshot) -> Option<PathBuf> {
+        self.0.detect_binary_in_env(login_env)
+    }
+
+    fn detect_command(
+        &self,
+        commands: &HarnessRegistryConfig,
+        login_env: &LoginEnvSnapshot,
+    ) -> Result<Option<HarnessCommandSpec>, ContractErrorCategory> {
+        self.0.detect_command(commands, login_env)
+    }
+
+    fn resolve_command(
+        &self,
+        commands: &HarnessRegistryConfig,
+        login_env: &LoginEnvSnapshot,
+        runtime_store: &HarnessRuntimeStore,
+    ) -> Result<HarnessCommandSpec, ContractErrorCategory> {
+        self.0.resolve_command(commands, login_env, runtime_store)
+    }
+}
 
 /// 按稳定顺序返回内置声明式 ACP 目录描述符切片（原生插件描述符由插件注册表提供）。
 #[must_use]
 pub fn declarative_builtin_descriptors() -> [&'static dyn HarnessDescriptor; 2] {
-    [&PI_DESCRIPTOR, &AGY_DESCRIPTOR]
+    BUILTIN_DECLARATIVE_DESCRIPTORS
 }
 
 /// 按 `harness_id` 检索声明式或通用保守默认 [`HarnessDescriptor`]。
 #[must_use]
 pub fn declarative_descriptor_for(harness_id: &str) -> Box<dyn HarnessDescriptor> {
-    match harness_id.trim() {
-        "pi" => Box::new(PiDescriptor),
-        "agy" => Box::new(AgyDescriptor),
-        other => Box::new(GenericAcpDescriptor::new(other)),
-    }
+    let trimmed = harness_id.trim();
+    BUILTIN_DECLARATIVE_DESCRIPTORS
+        .iter()
+        .copied()
+        .find(|desc| desc.harness_id() == trimmed)
+        .map_or_else(
+            || Box::new(GenericAcpDescriptor::new(trimmed)) as Box<dyn HarnessDescriptor>,
+            |desc| Box::new(BorrowedDescriptor(desc)) as Box<dyn HarnessDescriptor>,
+        )
 }
 
 fn ascii_upper_env_segment(harness_id: &str) -> String {
@@ -827,5 +902,34 @@ mod tests {
         assert_eq!(agy.detect_binary_in_env(&shadowed_env), Some(native_exe));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn acp_062_declarative_builtin_descriptors_single_source_consistency() {
+        let builtins = declarative_builtin_descriptors();
+        assert!(!builtins.is_empty());
+        for desc in builtins {
+            let resolved = declarative_descriptor_for(desc.harness_id());
+            assert_eq!(resolved.harness_id(), desc.harness_id());
+            assert_eq!(resolved.display_name(), desc.display_name());
+            assert_eq!(resolved.default_args(), desc.default_args());
+            assert_eq!(resolved.driver_track(), desc.driver_track());
+            assert_eq!(resolved.native_lifecycle(), desc.native_lifecycle());
+            assert_eq!(
+                resolved.native_storage_dir_spec(),
+                desc.native_storage_dir_spec()
+            );
+            assert_eq!(resolved.cmd_env_var(), desc.cmd_env_var());
+            assert_eq!(resolved.args_env_var(), desc.args_env_var());
+            assert_eq!(
+                resolved.allows_legacy_acp_subagents(),
+                desc.allows_legacy_acp_subagents()
+            );
+        }
+        let custom = declarative_descriptor_for("  unknown-acp-cli  ");
+        assert_eq!(custom.harness_id(), "unknown-acp-cli");
+        assert_eq!(custom.display_name(), "unknown-acp-cli");
+        assert!(custom.default_args().is_empty());
+        assert_eq!(custom.native_storage_dir_spec(), None);
     }
 }

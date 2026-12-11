@@ -334,6 +334,12 @@ impl CodexAppServerConnection {
         self.io.transport.pid()
     }
 
+    /// 非阻塞检查底层 `codex app-server` 传输管道与主子进程是否仍存活。
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        self.io.transport.is_alive()
+    }
+
     /// 订阅当前在途合法反向权限审批数量变化（供看门狗挂起/有限超时同步）。
     #[must_use]
     pub fn subscribe_pending_approvals(&self) -> watch::Receiver<usize> {

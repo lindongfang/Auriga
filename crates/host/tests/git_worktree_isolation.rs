@@ -223,6 +223,7 @@ async fn sess_027_git_worktree_create_auto_branch_fork_conflict_and_restart_pers
             use_worktree: Some(true),
             base_branch: Some("main".to_owned()),
             new_branch: Some("feat/b04-main".to_owned()),
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create explicit worktree session")
@@ -252,6 +253,7 @@ async fn sess_027_git_worktree_create_auto_branch_fork_conflict_and_restart_pers
             use_worktree: Some(true),
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create auto-branch worktree session")
@@ -278,6 +280,7 @@ async fn sess_027_git_worktree_create_auto_branch_fork_conflict_and_restart_pers
             text: "bind native thread".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt explicit_wt");
@@ -308,6 +311,7 @@ async fn sess_027_git_worktree_create_auto_branch_fork_conflict_and_restart_pers
             use_worktree: Some(true),
             base_branch: Some("main".to_owned()),
             new_branch: Some("feat/b04-main".to_owned()),
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect_err("duplicate branch must fail");
@@ -394,6 +398,7 @@ async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_h
             use_worktree: Some(false),
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create plain session")
@@ -431,6 +436,7 @@ async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_h
             use_worktree: Some(true),
             base_branch: Some("main".to_owned()),
             new_branch: Some("feat/b04-arch".to_owned()),
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create wt_arch")
@@ -451,6 +457,7 @@ async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_h
             text: "turn 1".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt wt_arch");
@@ -606,6 +613,7 @@ async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_h
             use_worktree: Some(true),
             base_branch: Some("main".to_owned()),
             new_branch: Some("feat/b04-hard".to_owned()),
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create wt_hard")
@@ -626,6 +634,7 @@ async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_h
             text: "turn hard".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt wt_hard");
@@ -756,6 +765,7 @@ async fn issue359_host_session_create_surfaces_granular_error_messages() {
                 use_worktree: use_wt,
                 base_branch,
                 new_branch,
+                session_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect_err("expected session_create failure");

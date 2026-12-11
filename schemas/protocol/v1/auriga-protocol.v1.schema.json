@@ -2764,7 +2764,7 @@
       "type": "object"
     },
     "ExternalSessionPromptParams": {
-      "description": "`external_session_prompt` 外部原生会话自动登记与恢复/提示参数。",
+      "description": "`external_session_prompt` 外部原生会话自动登记与恢复/提示参数。\n`external_session_prompt` 在外部原生会话中直接继续发送提示词或唤醒同步（首次操作自动登记，自定义 `Debug` 脱敏路径/正文与扩展选项）。",
       "properties": {
         "attachmentBlobIds": {
           "default": [],
@@ -2802,6 +2802,13 @@
             "string",
             "null"
           ]
+        },
+        "turnOptions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "可选单轮次扩展选项键值对（`scope == \"turn\"`，不支持或未声明键将被显式拒绝）。",
+          "type": "object"
         },
         "workspacePath": {
           "description": "目标工作区路径。",
@@ -3015,6 +3022,14 @@
           },
           "type": "array"
         },
+        "optionDescriptors": {
+          "default": [],
+          "description": "当前驱动声明的可扩展会话或轮次选项描述列表（不含一等核心维度，向后兼容默认空列表）。",
+          "items": {
+            "$ref": "#/$defs/SessionOptionDescriptorWire"
+          },
+          "type": "array"
+        },
         "permissionModes": {
           "default": [],
           "description": "当前驱动权威上报的候选权限模式列表（空列表表示该驱动不支持运行时切换权限模式）。",
@@ -3036,9 +3051,39 @@
           "description": "是否支持在提问时显式传递推理强度档位 `effort`。",
           "type": "boolean"
         },
+        "supportsElicitation": {
+          "default": false,
+          "description": "是否支持下行发起反向结构化表单或网页授权询问（`elicitation` / 提问卡）。",
+          "type": "boolean"
+        },
+        "supportsExternalPreview": {
+          "default": false,
+          "description": "是否支持外部原生会话时间线只读预览。",
+          "type": "boolean"
+        },
+        "supportsExternalSessions": {
+          "default": false,
+          "description": "是否支持同工作区外部原生会话目录只读列举。",
+          "type": "boolean"
+        },
         "supportsFork": {
           "default": false,
           "description": "是否支持从既有原生线程派生独立子分支会话 `session_fork`。",
+          "type": "boolean"
+        },
+        "supportsImageAttachments": {
+          "default": false,
+          "description": "是否支持向驱动下发视觉图像附件载荷。",
+          "type": "boolean"
+        },
+        "supportsInteractiveApproval": {
+          "default": false,
+          "description": "是否支持运行时结构化交互审批（如工具执行放行或拒绝）。",
+          "type": "boolean"
+        },
+        "supportsNativeResume": {
+          "default": false,
+          "description": "是否支持跨卸载或重启后复用原生会话恢复执行（`resume` / `load`）。",
           "type": "boolean"
         },
         "supportsRevert": {
@@ -3256,10 +3301,17 @@
           "default": {
             "driverTrack": "unknown",
             "models": [],
+            "optionDescriptors": [],
             "permissionModes": [],
             "supportedEfforts": [],
             "supportsEffort": false,
+            "supportsElicitation": false,
+            "supportsExternalPreview": false,
+            "supportsExternalSessions": false,
             "supportsFork": false,
+            "supportsImageAttachments": false,
+            "supportsInteractiveApproval": false,
+            "supportsNativeResume": false,
             "supportsRevert": false,
             "supportsReview": false,
             "supportsSteer": false,
@@ -3392,10 +3444,17 @@
           "default": {
             "driverTrack": "unknown",
             "models": [],
+            "optionDescriptors": [],
             "permissionModes": [],
             "supportedEfforts": [],
             "supportsEffort": false,
+            "supportsElicitation": false,
+            "supportsExternalPreview": false,
+            "supportsExternalSessions": false,
             "supportsFork": false,
+            "supportsImageAttachments": false,
+            "supportsInteractiveApproval": false,
+            "supportsNativeResume": false,
             "supportsRevert": false,
             "supportsReview": false,
             "supportsSteer": false,
@@ -4834,7 +4893,7 @@
       "type": "object"
     },
     "SessionConfigUpdateParams": {
-      "description": "`session_config_update` 更新会话运行期模型或权限模式参数。",
+      "description": "`session_config_update` 更新会话运行期模型、权限模式或扩展会话选项参数（自定义 `Debug` 隐匿扩展选项值原文）。",
       "properties": {
         "model": {
           "description": "可选目标模型标识（省略表示保持当前模型不变）。",
@@ -4853,6 +4912,13 @@
         "sessionId": {
           "description": "目标会话标识。",
           "type": "string"
+        },
+        "sessionOptions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "可选声明式扩展会话选项键值对（`scope == \"session\"`，受控白名单与尺寸上限约束）。",
+          "type": "object"
         }
       },
       "required": [
@@ -4895,6 +4961,13 @@
             "null"
           ]
         },
+        "sessionOptions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "可选声明式扩展会话选项键值对（`scope == \"session\"`，受控白名单与尺寸上限约束）。",
+          "type": "object"
+        },
         "title": {
           "description": "可选会话标题。",
           "type": [
@@ -4928,10 +5001,17 @@
           "default": {
             "driverTrack": "unknown",
             "models": [],
+            "optionDescriptors": [],
             "permissionModes": [],
             "supportedEfforts": [],
             "supportsEffort": false,
+            "supportsElicitation": false,
+            "supportsExternalPreview": false,
+            "supportsExternalSessions": false,
             "supportsFork": false,
+            "supportsImageAttachments": false,
+            "supportsInteractiveApproval": false,
+            "supportsNativeResume": false,
             "supportsRevert": false,
             "supportsReview": false,
             "supportsSteer": false,
@@ -5206,6 +5286,90 @@
       ],
       "type": "object"
     },
+    "SessionOptionChoiceWire": {
+      "description": "声明式扩展选项的单个枚举候选项描述。",
+      "properties": {
+        "description": {
+          "description": "可选详细说明。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "面向界面的显示名称。",
+          "type": "string"
+        },
+        "value": {
+          "description": "选项取值标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ],
+      "type": "object"
+    },
+    "SessionOptionDescriptorWire": {
+      "description": "驱动声明的受控可扩展会话或轮次选项描述元数据。",
+      "properties": {
+        "choices": {
+          "default": [],
+          "description": "允许的候选项列表；空列表表示接受受控非空自由文本。",
+          "items": {
+            "$ref": "#/$defs/SessionOptionChoiceWire"
+          },
+          "type": "array"
+        },
+        "defaultValue": {
+          "description": "驱动声明的默认值（创建入参相等时控制面归一省略，保持零隐式覆写）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "description": "可选补充说明文本。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "选项稳定键名（禁止与核心一等保留键冲突）。",
+          "type": "string"
+        },
+        "label": {
+          "description": "面向界面的可读名称。",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/SessionOptionScopeWire",
+          "description": "该选项生效作用域（`session` 或 `turn`）。"
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "scope"
+      ],
+      "type": "object"
+    },
+    "SessionOptionScopeWire": {
+      "anyOf": [
+        {
+          "enum": [
+            "session",
+            "turn"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "SessionPromptAcceptedResult": {
       "description": "`session_prompt` 成功响应载荷。",
       "properties": {
@@ -5225,7 +5389,7 @@
       "type": "object"
     },
     "SessionPromptParams": {
-      "description": "`session_prompt` 指令参数。",
+      "description": "`session_prompt` 指令参数（自定义 `Debug` 强制脱敏隐匿提示正文与扩展选项值原文）。",
       "properties": {
         "attachmentBlobIds": {
           "description": "经大载荷旁路预先上传的临时 Blob 标识列表。",
@@ -5248,6 +5412,13 @@
         "text": {
           "description": "提示词正文。",
           "type": "string"
+        },
+        "turnOptions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "可选单轮次扩展选项键值对（`scope == \"turn\"`，不支持或未声明键将被显式拒绝）。",
+          "type": "object"
         }
       },
       "required": [
@@ -5494,10 +5665,17 @@
           "default": {
             "driverTrack": "unknown",
             "models": [],
+            "optionDescriptors": [],
             "permissionModes": [],
             "supportedEfforts": [],
             "supportsEffort": false,
+            "supportsElicitation": false,
+            "supportsExternalPreview": false,
+            "supportsExternalSessions": false,
             "supportsFork": false,
+            "supportsImageAttachments": false,
+            "supportsInteractiveApproval": false,
+            "supportsNativeResume": false,
             "supportsRevert": false,
             "supportsReview": false,
             "supportsSteer": false,
@@ -5571,6 +5749,13 @@
         "sessionId": {
           "description": "会话标识。",
           "type": "string"
+        },
+        "sessionOptions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "当前会话已生效的扩展会话选项快照（向后兼容旧版样本默认空映射）。",
+          "type": "object"
         },
         "title": {
           "description": "可选会话展示标题。",

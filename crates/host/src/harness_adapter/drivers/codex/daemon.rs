@@ -10,8 +10,8 @@ use std::time::Duration;
 use auriga_contract::{ContractErrorCategory, DriverTrackWire, HarnessCapabilities};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionEntry, ExternalSessionPage,
-    HarnessConnectionHealth, HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessStreamEvent,
-    OpenedHarnessSession, StartedHarnessSession,
+    HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessStreamEvent, OpenedHarnessSession,
+    StartedHarnessSession,
 };
 use auriga_harness_driver::{
     CodexAppServerConnection, CodexAppServerLaunchConfig, CodexApprovalDecision,
@@ -41,7 +41,6 @@ use crate::harness_adapter::topology::shared_server::MAX_SHARED_DAEMON_IDLE_SLEE
 use crate::harness_adapter::topology::shared_server::{
     DEFAULT_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT, SharedServerDaemon,
     normalize_shared_daemon_idle_sleep_timeout, parse_shared_daemon_idle_sleep_timeout_env,
-    shared_server_connection_health,
 };
 use crate::harness_adapter::{
     AliasedDescriptor, DriverTrack, HarnessRegistryConfig, NativeLifecycle,
@@ -407,7 +406,7 @@ impl SharedCodexDaemon {
         self.idle_config_notify.notify_waiters();
     }
 
-    fn is_shutting_down(&self) -> bool {
+    pub(crate) fn is_shutting_down(&self) -> bool {
         self.shutdown_cancel.is_cancelled() || self.inner.lock().map_or(true, |g| g.shutting_down)
     }
 
@@ -988,10 +987,6 @@ impl SharedServerDaemon for SharedCodexDaemon {
         Self::idle_sleep_timeout(self)
     }
 
-    fn is_shutting_down(&self) -> bool {
-        Self::is_shutting_down(self)
-    }
-
     fn cancel_now(&self) {
         Self::cancel_now(self);
     }
@@ -1186,10 +1181,17 @@ impl CodexAppServerBackend {
             supports_review: true,
             supports_structured_diff: true,
             supports_usage_telemetry: true,
+            supports_interactive_approval: true,
+            supports_elicitation: true,
+            supports_native_resume: true,
+            supports_external_sessions: true,
+            supports_external_preview: true,
+            supports_image_attachments: true,
             models,
             default_model,
             permission_modes: codex_permission_modes(),
             default_permission_mode,
+            option_descriptors: Vec::new(),
         }
     }
 
@@ -1509,13 +1511,6 @@ impl HarnessDriverBackend for CodexAppServerBackend {
 
     fn native_lifecycle(&self) -> Option<NativeLifecycle> {
         Some(NativeLifecycle::SharedServer)
-    }
-
-    fn connection_health(
-        &self,
-        _connection_id: &str,
-    ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-        Ok(shared_server_connection_health(self.daemon.as_ref()))
     }
 
     fn bump_harness_generation(&self, harness_id: &str) {

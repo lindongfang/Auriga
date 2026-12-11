@@ -736,6 +736,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     let CommandResponse::SessionCreate(local_main) = local_client
         .send_command(
             CommandPayload::SessionCreate(SessionCreateParams {
+                session_options: std::collections::BTreeMap::new(),
                 workspace_path: local_ws.display().to_string(),
                 harness_id: "codex".to_owned(),
                 title: Some("LocalMain".to_owned()),
@@ -757,6 +758,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
         &remote_node_id,
         "rem-create-1",
         CommandPayload::SessionCreate(SessionCreateParams {
+            session_options: std::collections::BTreeMap::new(),
             workspace_path: remote_ws.display().to_string(),
             harness_id: "codex".to_owned(),
             title: Some("RemoteSession".to_owned()),
@@ -847,6 +849,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     let CommandResponse::SessionCreate(wt_root) = local_client
         .send_command(
             CommandPayload::SessionCreate(SessionCreateParams {
+                session_options: std::collections::BTreeMap::new(),
                 workspace_path: local_ws.display().to_string(),
                 harness_id: "codex".to_owned(),
                 title: Some("WorktreeRoot".to_owned()),
@@ -887,6 +890,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     let _ = local_client
         .send_command(
             CommandPayload::SessionPrompt(SessionPromptParams {
+                turn_options: std::collections::BTreeMap::new(),
                 session_id: wt_root.session_id.clone(),
                 text: "seed worktree native session".to_owned(),
                 attachment_blob_ids: Vec::new(),
@@ -995,6 +999,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     let CommandResponse::SessionConfigUpdate(cfg_res) = local_client
         .send_command(
             CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                session_options: std::collections::BTreeMap::new(),
                 session_id: local_main.session_id.clone(),
                 model: Some("gpt-5.4-codex".to_owned()),
                 permission_mode: Some("danger-full-access".to_owned()),
@@ -1013,6 +1018,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     let bad_model_err = local_client
         .send_command(
             CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                session_options: std::collections::BTreeMap::new(),
                 session_id: local_main.session_id.clone(),
                 model: Some("bad\nmodel-xyz".to_owned()),
                 permission_mode: None,
@@ -1024,6 +1030,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     let bad_mode_err = local_client
         .send_command(
             CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                session_options: std::collections::BTreeMap::new(),
                 session_id: local_main.session_id.clone(),
                 model: None,
                 permission_mode: Some("invalid-mode-xyz".to_owned()),
@@ -1046,6 +1053,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     let _ = local_client
         .send_command(
             CommandPayload::SessionPrompt(SessionPromptParams {
+                turn_options: std::collections::BTreeMap::new(),
                 session_id: local_main.session_id.clone(),
                 text: format!("run {PROBE_TRIGGER_PLAN_CHECKLIST}"),
                 attachment_blob_ids: Vec::new(),
@@ -1124,6 +1132,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     let _ = local_client
         .send_command(
             CommandPayload::SessionPrompt(SessionPromptParams {
+                turn_options: std::collections::BTreeMap::new(),
                 session_id: local_main.session_id.clone(),
                 text: format!("run {PROBE_TRIGGER_ELICITATION}"),
                 attachment_blob_ids: Vec::new(),
@@ -1242,6 +1251,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     let _ = local_client
         .send_command(
             CommandPayload::SessionPrompt(SessionPromptParams {
+                turn_options: std::collections::BTreeMap::new(),
                 session_id: local_main.session_id.clone(),
                 text: format!("cancel {PROBE_TRIGGER_ELICITATION}"),
                 attachment_blob_ids: Vec::new(),
@@ -1309,6 +1319,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     let _ = local_client
         .send_command(
             CommandPayload::SessionPrompt(SessionPromptParams {
+                turn_options: std::collections::BTreeMap::new(),
                 session_id: local_main.session_id.clone(),
                 text: format!("run {PROBE_TRIGGER_STEER}"),
                 attachment_blob_ids: Vec::new(),
@@ -1723,6 +1734,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
     let CommandResponse::SessionCreate(codex_sess) = owner
         .send_command(
             CommandPayload::SessionCreate(SessionCreateParams {
+                session_options: std::collections::BTreeMap::new(),
                 workspace_path: workspace.display().to_string(),
                 harness_id: "codex".to_owned(),
                 title: Some("RealCodexPoolCheck".to_owned()),
@@ -1741,6 +1753,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
     let _ = owner
         .send_command(
             CommandPayload::SessionPrompt(SessionPromptParams {
+                turn_options: std::collections::BTreeMap::new(),
                 session_id: codex_sess.session_id.clone(),
                 text: "codex pool sanity".to_owned(),
                 attachment_blob_ids: Vec::new(),
@@ -1797,6 +1810,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
         let CommandResponse::SessionCreate(s) = owner
             .send_command(
                 CommandPayload::SessionCreate(SessionCreateParams {
+                    session_options: std::collections::BTreeMap::new(),
                     workspace_path: workspace.display().to_string(),
                     harness_id: "mock".to_owned(),
                     title: Some(format!("SlowPool-{idx}")),
@@ -1815,6 +1829,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
         let _ = owner
             .send_command(
                 CommandPayload::SessionPrompt(SessionPromptParams {
+                    turn_options: std::collections::BTreeMap::new(),
                     session_id: s.session_id.clone(),
                     text: format!("[SLOW_CANCEL] slow pool task {idx}"),
                     attachment_blob_ids: Vec::new(),
@@ -1866,6 +1881,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
         let CommandResponse::SessionCreate(s) = owner
             .send_command(
                 CommandPayload::SessionCreate(SessionCreateParams {
+                    session_options: std::collections::BTreeMap::new(),
                     workspace_path: workspace.display().to_string(),
                     harness_id: "mock".to_owned(),
                     title: Some(format!("SlowPool-{idx}")),
@@ -1884,6 +1900,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
         let _ = owner
             .send_command(
                 CommandPayload::SessionPrompt(SessionPromptParams {
+                    turn_options: std::collections::BTreeMap::new(),
                     session_id: s.session_id.clone(),
                     text: format!("[SLOW_CANCEL] slow pool task {idx}"),
                     attachment_blob_ids: Vec::new(),

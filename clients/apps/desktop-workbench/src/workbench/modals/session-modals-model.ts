@@ -127,7 +127,7 @@ export interface NodeHarnessResolution {
   readonly options: readonly ResolvedNodeHarnessOption[];
   /** 是否存在该节点的权威配置且全部驱动均为 `enabled === false`。 */
   readonly allDisabled: boolean;
-  /** 推荐默认选中的驱动（优先保留合法当前项，其次 `"codex"`，再顺延首个启用项，全禁用为 `null`）。 */
+  /** 推荐默认选中的驱动（优先保留合法当前项，其次顺延首个启用项，全禁用为 `null`）。 */
   readonly defaultHarnessId: string | null;
 }
 
@@ -360,7 +360,7 @@ export function suggestForkBranchName(
       .trim()
       .split(":")[0]
       ?.toLowerCase()
-      .replace(/[^a-z0-9-]+/g, "") || "codex";
+      .replace(/[^a-z0-9-]+/g, "") || "agent";
 
   const rawBase = sourceBranchOrDir.trim() || extractPathBasename(sourceBranchOrDir) || "work";
   let slug = rawBase

@@ -687,6 +687,34 @@
           "elicitationId": "el-url-1"
         }
       }
+    },
+    {
+      "type": "command",
+      "requestId": "req-session-cfg-opts",
+      "command": {
+        "action": "session_config_update",
+        "payload": {
+          "sessionId": "sess-opts-1",
+          "sessionOptions": {
+            "thinking_budget": "low"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-session-prompt-opts",
+      "command": {
+        "action": "session_prompt",
+        "payload": {
+          "sessionId": "sess-opts-1",
+          "text": "请继续",
+          "attachmentBlobIds": [],
+          "turnOptions": {
+            "turn_note": "fast-pass"
+          }
+        }
+      }
     }
   ],
   "serverFrames": [
@@ -2171,6 +2199,70 @@
             "logLevelElevated": true
           }
         }
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-sessions-opts",
+      "revision": 99,
+      "state": {
+        "topic": "sessions_summary",
+        "snapshot": [
+          {
+            "sessionId": "sess-opts-1",
+            "workspacePath": "D:/repo",
+            "harnessId": "custom-acp",
+            "title": "扩展选项会话",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "isRunning": false,
+            "pendingApprovals": 0,
+            "queuedInputs": 0,
+            "archived": false,
+            "capabilities": {
+              "driverTrack": "standard_acp",
+              "supportsEffort": false,
+              "supportedEfforts": [],
+              "supportsSteer": false,
+              "supportsFork": false,
+              "supportsRevert": false,
+              "supportsReview": false,
+              "supportsStructuredDiff": false,
+              "supportsUsageTelemetry": false,
+              "models": ["model-a"],
+              "defaultModel": "model-a",
+              "permissionModes": [],
+              "supportsInteractiveApproval": true,
+              "supportsElicitation": true,
+              "supportsNativeResume": true,
+              "supportsExternalSessions": true,
+              "supportsExternalPreview": false,
+              "supportsImageAttachments": true,
+              "optionDescriptors": [
+                {
+                  "key": "thinking_budget",
+                  "label": "思考预算",
+                  "scope": "session",
+                  "description": "会话推演上限",
+                  "choices": [
+                    { "value": "low", "label": "低" },
+                    { "value": "high", "label": "高", "description": "深度分析" }
+                  ],
+                  "defaultValue": "low"
+                },
+                {
+                  "key": "turn_note",
+                  "label": "单轮标签",
+                  "scope": "turn",
+                  "choices": []
+                }
+              ]
+            },
+            "model": "model-a",
+            "sessionOptions": {
+              "thinking_budget": "high"
+            }
+          }
+        ]
       }
     }
   ]

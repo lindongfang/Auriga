@@ -937,4 +937,44 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
 
     guards.assertZeroErrors();
   });
+
+  test("WKBN-049: 外部会话弹窗非阻断能力标识显隐且未声明驱动仍可点击切换", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?sidebar-preview=1");
+
+    const dirKey = "auriga-preview::D:/Workspace/Auriga";
+    await expect(page.getByTestId(`sidebar-dir-menu-${dirKey}`)).toBeVisible();
+    await page.getByTestId(`sidebar-dir-menu-${dirKey}`).click();
+    await page.getByTestId("dir-context-menu-browse-external").click();
+    await expect(page.getByTestId("modal-external-sessions")).toBeVisible();
+
+    // 已声明 supportsExternalSessions=true 的 Codex 不展示未声明角标
+    const codexPill = page.getByTestId(`dir-external-driver-${dirKey}-codex`);
+    await expect(codexPill).toHaveAttribute("data-capability-supported", "true");
+    await expect(
+      page.getByTestId(`dir-external-driver-unsupported-${dirKey}-codex`),
+    ).toHaveCount(0);
+
+    // 未声明支持外部列表的 Pi 展示非阻断轻量标识，但按钮依然启用且可点击触发真实查询报错
+    const piPill = page.getByTestId(`dir-external-driver-${dirKey}-pi`);
+    await expect(piPill).toBeEnabled();
+    await expect(piPill).toHaveAttribute("data-capability-supported", "false");
+    await expect(
+      page.getByTestId(`dir-external-driver-unsupported-${dirKey}-pi`),
+    ).toContainText("未声明支持");
+
+    await piPill.click();
+    await expect(page.getByTestId(`dir-external-cap-hint-${dirKey}`)).toBeVisible();
+    await expect(page.getByTestId(`dir-external-unsupported-${dirKey}`)).toBeVisible();
+
+    // 切回已声明驱动恢复正常外部列表并隐藏未声明提示
+    await codexPill.click();
+    await expect(page.getByTestId(`dir-external-cap-hint-${dirKey}`)).toHaveCount(0);
+    await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
+
+    guards.assertZeroErrors();
+  });
 });

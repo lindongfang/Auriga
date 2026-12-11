@@ -349,6 +349,7 @@ async fn daem_002_local_owner_ipc_rejects_workbench_spoof_and_receives_goodbye()
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             },
         )
@@ -454,6 +455,7 @@ async fn daem_002_in_process_session_loop_cancel_and_clean_resume() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
     {
@@ -474,6 +476,7 @@ async fn daem_002_in_process_session_loop_cancel_and_clean_resume() {
             text: "hello streaming".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt ack");
@@ -517,6 +520,7 @@ async fn daem_002_in_process_session_loop_cancel_and_clean_resume() {
             text: "[SLOW_CANCEL] long task".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("slow prompt ack");
@@ -562,6 +566,7 @@ async fn daem_002_in_process_session_loop_cancel_and_clean_resume() {
             text: "resumed turn".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("resumed prompt ack");
@@ -658,6 +663,7 @@ async fn daem_003_log_rotation_and_zero_secret_leakage() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
     {
@@ -673,6 +679,7 @@ async fn daem_003_log_rotation_and_zero_secret_leakage() {
                 .to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt");
@@ -731,6 +738,7 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }))
             .await
         {
@@ -749,6 +757,7 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
                 text: "[BURST:3200]".to_owned(),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("burst prompt");
@@ -841,6 +850,7 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }))
             .await
         {
@@ -855,6 +865,7 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
                 text: "[HANG_GRANDCHILD]".to_owned(),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("hang prompt");
@@ -1026,6 +1037,7 @@ async fn daem_005_hard_kill_dirty_recovery_and_deep_path() {
             text: "confirm clean generation".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt b");
@@ -1247,6 +1259,7 @@ async fn daem_006_stream_samples(client: &mut InProcessProtocolClient, session_i
                 text: format!("[MEASURE_CHUNK]{seq}"),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("start measured prompt");
@@ -1322,6 +1335,7 @@ async fn daem_006_release_performance_and_resource_baseline() {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }))
             .await
         else {
@@ -1339,6 +1353,7 @@ async fn daem_006_release_performance_and_resource_baseline() {
                 text: "[HANG_GRANDCHILD]".to_owned(),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("start hanging prompt");
@@ -1399,6 +1414,7 @@ async fn start_acp_probe(
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }),
         })
         .await?;
@@ -1434,6 +1450,7 @@ async fn start_acp_probe(
                 text: prompt.to_owned(),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         })
         .await?;

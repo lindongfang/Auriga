@@ -235,6 +235,7 @@ async fn create_session_and_sub(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("session_create")
@@ -345,6 +346,7 @@ async fn sess_014_default_policy_disabled_and_active_protection_e2e() {
             text: "quick".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt");
@@ -376,6 +378,7 @@ async fn sess_014_default_policy_disabled_and_active_protection_e2e() {
             text: "[SLOW_HOLD] keep alive".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("hold prompt");
@@ -437,6 +440,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             text: "s1-turn0".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("s1 turn 0");
@@ -464,6 +468,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             text: "s1-turn1".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("s1 turn 1");
@@ -489,6 +494,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             text: "s2-turn0".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("s2 turn 0");
@@ -520,6 +526,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             text: "s2-turn1".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("s2 turn 1");
@@ -553,6 +560,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             text: "s3-turn0".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("s3 turn 0");
@@ -595,6 +603,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             text: "s3-turn1".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("s3 turn 1");
@@ -1046,6 +1055,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
                 text: Some("hello takeover".to_owned()),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -1066,6 +1076,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
                 text: Some("second takeover".to_owned()),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -1103,6 +1114,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             text: "trigger start_session".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt triggers start_session");
@@ -1363,6 +1375,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                     text: None,
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 },
             ))
             .await
@@ -1385,6 +1398,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                     text,
                     attachment_blob_ids: blobs,
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 },
             ))
             .await
@@ -1409,6 +1423,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 text: None,
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -1432,6 +1447,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 text: Some("fail blob".to_owned()),
                 attachment_blob_ids: vec!["non-existent-blob".to_owned()],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -1473,6 +1489,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 text: Some("continue here".to_owned()),
                 attachment_blob_ids: vec!["blob-ext-sess-b-0001".to_owned()],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -1497,6 +1514,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 text: Some("second msg".to_owned()),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         )
         .await
@@ -1517,6 +1535,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 text: Some("second msg".to_owned()),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         )
         .await
@@ -1589,6 +1608,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 text: Some("fail-rollback-msg".to_owned()),
                 attachment_blob_ids: vec!["blob-ext-rollback-01".to_owned()],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -1694,6 +1714,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 text: Some("second msg".to_owned()),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         )
         .await
@@ -1787,6 +1808,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
                 text: payload,
                 attachment_blob_ids: blobs,
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("fill prompt A");
@@ -1800,6 +1822,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             text: "[PERM_ASK] run write".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("perm prompt A");
@@ -1833,6 +1856,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             text: "[SUBAGENT_TREE] spawn child".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("subagent tree A");
@@ -1869,6 +1893,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             text: "keep session B".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt B");
@@ -1943,6 +1968,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             text: "[PERM_ASK] race pending approval".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("race perm prompt A");
@@ -1963,6 +1989,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             text: "queued-before-delete".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("queued prompt A");
@@ -2007,6 +2034,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             text: "after-delete-B".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt B after delete");
@@ -2160,6 +2188,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             text: "bind-native-c".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt c");
@@ -2216,6 +2245,7 @@ async fn daem_010_auri_backup_create_verify_online_offline_and_tamper_e2e() {
             text: "[BURST:15] transcript must be excluded".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt");
@@ -2639,6 +2669,7 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
             text: "persist me".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt");
@@ -3006,6 +3037,7 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
                 text: format!("baseline-turn-{idx}"),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("baseline prompt");
@@ -3062,6 +3094,7 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
                 text: format!("b-turn0-{idx}"),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("b prompt 0");
@@ -3085,6 +3118,7 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
                 text: format!("b-turn1-{idx}"),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("b prompt 1");

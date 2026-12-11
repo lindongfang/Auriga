@@ -227,6 +227,7 @@ async fn create_session_rpc(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }),
     })
     .await
@@ -281,6 +282,7 @@ async fn send_prompt_rpc(
             text: text.to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
     })
     .await
@@ -441,6 +443,7 @@ fn run_ipc_workbench_probe() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }),
     })
     .expect("encode create");
@@ -941,13 +944,15 @@ fn handle_b03_session_config_rpc(
     method: &str,
     profile: Option<&str>,
 ) {
-    if method == "session/set_mode" && profile == Some("agy_unsupported_set") {
+    if (method == "session/set_mode" && profile == Some("agy_unsupported_set"))
+        || (method == "session/set_model" && profile == Some("agy_partial_model_fail"))
+    {
         write_json(
             stdout,
             &serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "error": { "code": -32601, "message": "Method not found: session/set_mode" }
+                "error": { "code": -32601, "message": format!("Method rejected: {method}") }
             }),
         );
     } else {
@@ -957,7 +962,7 @@ fn handle_b03_session_config_rpc(
 
 fn b03_acp_session_config_fields(profile: &str) -> Value {
     match profile {
-        "agy" | "agy_unsupported_set" => serde_json::json!({
+        "agy" | "agy_unsupported_set" | "agy_partial_model_fail" => serde_json::json!({
             "models": {
                 "currentModelId": "gemini-3.1-pro",
                 "availableModels": [
@@ -1278,20 +1283,32 @@ fn mock_initialize_result(params: &Value, v2: bool, replay: bool) -> Value {
     let custom_prompt_caps = env::var("AURIGA_MOCK_PROMPT_CAPS_JSON")
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let list_sessions = env::var("AURIGA_MOCK_ACP_LIST_SESSIONS").is_ok_and(|v| v == "1");
     if v2 {
         assert!(params["info"]["name"].is_string());
         assert!(params["info"]["version"].is_string());
         assert!(params.get("clientInfo").is_none());
         assert!(params.get("clientCapabilities").is_none());
-        let mut capabilities = serde_json::json!({ "session": {} });
+        let mut session_obj = serde_json::Map::new();
+        if list_sessions {
+            session_obj.insert("list".to_owned(), serde_json::json!({}));
+        }
+        let mut capabilities = serde_json::json!({ "session": Value::Object(session_obj) });
         if let Some(prompt_caps) = custom_prompt_caps {
             capabilities["promptCapabilities"] = prompt_caps;
         }
         return serde_json::json!({ "protocolVersion": 2, "info": info, "capabilities": capabilities });
     }
     let mut capabilities = serde_json::json!({ "loadSession": true });
+    let mut session_caps = serde_json::Map::new();
     if !replay {
-        capabilities["sessionCapabilities"] = serde_json::json!({ "resume": {} });
+        session_caps.insert("resume".to_owned(), serde_json::json!({}));
+    }
+    if list_sessions {
+        session_caps.insert("list".to_owned(), serde_json::json!({}));
+    }
+    if !session_caps.is_empty() {
+        capabilities["sessionCapabilities"] = Value::Object(session_caps);
     }
     if let Some(prompt_caps) = custom_prompt_caps {
         capabilities["promptCapabilities"] = prompt_caps;

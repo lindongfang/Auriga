@@ -46,8 +46,15 @@ const EMPTY_CAPS: HarnessCapabilities = {
   supportsReview: false,
   supportsStructuredDiff: false,
   supportsUsageTelemetry: false,
+  supportsInteractiveApproval: false,
+  supportsElicitation: false,
+  supportsNativeResume: false,
+  supportsExternalSessions: false,
+  supportsExternalPreview: false,
+  supportsImageAttachments: false,
   models: [],
   permissionModes: [],
+  optionDescriptors: [],
 };
 
 function makeSummary(

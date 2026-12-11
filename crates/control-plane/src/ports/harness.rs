@@ -4,6 +4,7 @@
 //! - 生产环境由顶层 `auriga-host` 将 `auriga-harness-driver` 适配注入；
 //! - 控制面单元与并发测试注入确定性的假 Harness，可复现验证时序不变量。
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -30,20 +31,78 @@ pub enum HarnessNativeLifecycle {
     SharedServer,
 }
 
-/// 建连阶段一次性透传给底层 Harness 的显式初始配置（D2）。
+/// 会话初始与运行期选项补丁（涵盖模型、权限模式及作用域受控的扩展会话选项，遵循 Observed/Override 物理隔离）。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct HarnessInitialSessionConfig {
-    /// 显式选择的初始模型标识（缺省或等于默认项时为 `None`）。
+pub struct SessionOptionPatch {
+    /// 显式选择的初始或目标模型标识（缺省或等于默认项时为 `None`）。
     pub model: Option<String>,
-    /// 显式选择的初始受控权限模式（缺省或等于默认项时为 `None`）。
+    /// 显式选择的初始或目标受控权限模式（缺省或等于默认项时为 `None`）。
     pub permission_mode: Option<String>,
+    /// 经控制面能力与语法白名单放行的会话级扩展选项集合（`scope == "session"`）。
+    pub session_options: BTreeMap<String, String>,
 }
 
-impl HarnessInitialSessionConfig {
-    /// 判断是否未显式指定任何初始配置。
+impl SessionOptionPatch {
+    /// 判断补丁是否全空（零覆写不变量）。
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.model.is_none() && self.permission_mode.is_none()
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none() && self.permission_mode.is_none() && self.session_options.is_empty()
+    }
+}
+
+/// 建连阶段一次性透传给底层 Harness 的显式初始配置（D2）。
+pub type HarnessInitialSessionConfig = SessionOptionPatch;
+
+/// 单轮次提问选项载荷（`effort` 与作用域限为 `turn` 的受控扩展选项）。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TurnPromptOptions {
+    /// 可选推理强度档位覆写（不支持该能力的轨道须显式拒绝）。
+    pub effort: Option<String>,
+    /// 仅当轮有效的受控扩展选项（`scope == "turn"`，不支持或未声明键须显式拒绝）。
+    pub turn_options: BTreeMap<String, String>,
+}
+
+/// 下发 [`SessionOptionPatch`] 失败时的结构化错误（携带局部步成功已生效切片，防前后端状态漂移）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionConfigApplyError {
+    /// 顶层协议错误分类。
+    pub category: ContractErrorCategory,
+    /// 在多步配置过程中失败前已被底层会话实际接受的切片（例如 ACP `set_mode` 成功而 `set_model` 失败）。
+    pub applied_patch: SessionOptionPatch,
+}
+
+impl SessionConfigApplyError {
+    /// 构造无局部成功切片的配置错误。
+    #[must_use]
+    pub fn new(category: ContractErrorCategory) -> Self {
+        Self {
+            category,
+            applied_patch: SessionOptionPatch::default(),
+        }
+    }
+
+    /// 构造携带局部已生效配置切片的错误（供 `SessionActor` 同步状态并广播）。
+    #[must_use]
+    pub const fn with_applied_patch(
+        category: ContractErrorCategory,
+        applied_patch: SessionOptionPatch,
+    ) -> Self {
+        Self {
+            category,
+            applied_patch,
+        }
+    }
+
+    /// 构造 `CapabilityUnsupported` 快捷错误。
+    #[must_use]
+    pub fn unsupported() -> Self {
+        Self::new(ContractErrorCategory::CapabilityUnsupported)
+    }
+}
+
+impl From<ContractErrorCategory> for SessionConfigApplyError {
+    fn from(category: ContractErrorCategory) -> Self {
+        Self::new(category)
     }
 }
 
@@ -365,6 +424,30 @@ pub trait HarnessSessionHandle: Send + Sync {
         self.prompt(text, attachment_blob_ids)
     }
 
+    /// 向已绑定原生会话提交新一轮提示词及完整单轮选项（`effort` 与 `turn_options`）。
+    ///
+    /// 若 `turn_options` 非空且具体句柄未显式消费处理，默认明确返回 [`ContractErrorCategory::CapabilityUnsupported`]，
+    /// 严禁静默丢弃扩展选项。
+    fn prompt_with_options<'a>(
+        &'a self,
+        text: &'a str,
+        attachment_blob_ids: &'a [String],
+        options: &'a TurnPromptOptions,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        if !options.turn_options.is_empty() {
+            return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+        }
+        self.prompt_with_effort(text, attachment_blob_ids, options.effort.as_deref())
+    }
+
+    /// 实时查询当前活跃会话句柄底层通信通道与受管主进程树是否健康可用。
+    ///
+    /// 由真实 `AcpHarnessSessionHandle` / `CodexHarnessSessionHandle` 覆写直查传输存活态；
+    /// 测试占位桩保守默认返回 [`HarnessConnectionHealth::Ready`]。
+    fn connection_health(&self) -> HarnessConnectionHealth {
+        HarnessConnectionHealth::Ready
+    }
+
     /// 向当前正在运行的活跃原生回合注入实时插话纠偏（`turn/steer`），返回被接受的原生回合 ID。
     fn steer<'a>(
         &'a self,
@@ -392,12 +475,12 @@ pub trait HarnessSessionHandle: Send + Sync {
     }
 
     /// 运行期动态更新当前活跃会话的模型或受控执行权限模式。
+    /// 更新已绑定原生会话的模型、权限模式或可扩展会话选项（默认返回不支持；支持多步降级同步返回已生效切片）。
     fn set_session_config<'a>(
         &'a self,
-        _model: Option<&'a str>,
-        _permission_mode: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+        _patch: &'a SessionOptionPatch,
+    ) -> BoxFuture<'a, Result<(), SessionConfigApplyError>> {
+        Box::pin(async { Err(SessionConfigApplyError::unsupported()) })
     }
 
     /// 声明运行期 `set_session_config` 写入的覆写是否仅驻留于当前会话句柄内存、
@@ -430,6 +513,8 @@ pub struct OpenedHarnessSession {
     pub initial_model: Option<String>,
     /// 对端在新建或恢复响应中汇报的初始权限模式（仅供展示，不自动下发 `set_session_config`）。
     pub initial_permission_mode: Option<String>,
+    /// 对端在新建或恢复响应中汇报的初始只读扩展选项快照（仅供展示，不自动下发 `set_session_config`）。
+    pub initial_session_options: BTreeMap<String, String>,
 }
 
 /// 领域中性的外部原生会话摘要条目（来自标准 ACP `session/list`）。
@@ -718,16 +803,6 @@ pub trait HarnessPort: Send + Sync {
     ) -> BoxFuture<'a, Result<(), HarnessAvailabilityError>> {
         Box::pin(async { Ok(()) })
     }
-
-    /// 查询指定 Harness 连接实例当前的运行健康状态。
-    ///
-    /// # Errors
-    ///
-    /// 连接标识不存在或底层驱动不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
-    fn connection_health(
-        &self,
-        connection_id: &str,
-    ) -> Result<HarnessConnectionHealth, ContractErrorCategory>;
 
     /// 查询目标 Harness 在当前节点上的进程生命周期形态（保守默认 [`HarnessNativeLifecycle::SessionProcess`]）。
     fn native_lifecycle(&self, _harness_id: &str) -> BoxFuture<'_, HarnessNativeLifecycle> {

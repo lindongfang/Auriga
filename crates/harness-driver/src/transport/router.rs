@@ -189,6 +189,13 @@ impl StdinWriterQueue {
         }
     }
 
+    /// 非阻塞检查写队列是否已关闭。
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        let (lock, _) = &*self.inner;
+        lock.lock().is_ok_and(|state| state.closed)
+    }
+
     /// 在专有写线程阻塞弹出下一行待发送报文。
     #[must_use]
     pub fn pop_blocking(&self) -> Option<Vec<u8>> {

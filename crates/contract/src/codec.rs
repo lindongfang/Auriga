@@ -155,6 +155,7 @@ mod tests {
                 text: String::new(),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         };
         let base_len = serde_json::to_vec(&probe).map_or(0, |v| v.len());
@@ -166,6 +167,7 @@ mod tests {
                 text: "a".repeat(padding_len),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         };
         let encoded = encode_frame_bytes(&max_frame);
@@ -184,6 +186,7 @@ mod tests {
                 text: "a".repeat(padding_len + 1),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         };
         assert!(matches!(

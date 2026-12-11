@@ -468,6 +468,12 @@ export function createMockWorkbenchTransport(
         supportsReview: true,
         supportsStructuredDiff: true,
         supportsUsageTelemetry: true,
+        supportsInteractiveApproval: true,
+        supportsElicitation: true,
+        supportsNativeResume: true,
+        supportsExternalSessions: true,
+        supportsExternalPreview: true,
+        supportsImageAttachments: true,
         models: ["gpt-5-codex", "gpt-5.1-codex-mini", "o3"],
         defaultModel: "gpt-5-codex",
         permissionModes: [
@@ -491,6 +497,7 @@ export function createMockWorkbenchTransport(
           },
         ],
         defaultPermissionMode: "workspace-write",
+        optionDescriptors: [],
       };
     }
     if (normalized === "agy") {
@@ -504,6 +511,12 @@ export function createMockWorkbenchTransport(
         supportsReview: false,
         supportsStructuredDiff: false,
         supportsUsageTelemetry: false,
+        supportsInteractiveApproval: true,
+        supportsElicitation: true,
+        supportsNativeResume: true,
+        supportsExternalSessions: true,
+        supportsExternalPreview: true,
+        supportsImageAttachments: false,
         models: ["gemini-2.5-pro", "gemini-2.5-flash"],
         defaultModel: "gemini-2.5-pro",
         permissionModes: [
@@ -521,6 +534,7 @@ export function createMockWorkbenchTransport(
           },
         ],
         defaultPermissionMode: "ask",
+        optionDescriptors: [],
       };
     }
     return {
@@ -533,10 +547,17 @@ export function createMockWorkbenchTransport(
       supportsReview: false,
       supportsStructuredDiff: false,
       supportsUsageTelemetry: false,
+      supportsInteractiveApproval: true,
+      supportsElicitation: true,
+      supportsNativeResume: false,
+      supportsExternalSessions: false,
+      supportsExternalPreview: false,
+      supportsImageAttachments: false,
       models: ["claude-sonnet-4", "claude-haiku-3.5"],
       defaultModel: "claude-sonnet-4",
       permissionModes: [],
       defaultPermissionMode: null,
+      optionDescriptors: [],
     };
   };
 
@@ -834,6 +855,12 @@ export function createMockWorkbenchTransport(
       supportsReview: false,
       supportsStructuredDiff: false,
       supportsUsageTelemetry: false,
+      supportsInteractiveApproval: true,
+      supportsElicitation: true,
+      supportsNativeResume: true,
+      supportsExternalSessions: true,
+      supportsExternalPreview: true,
+      supportsImageAttachments: true,
       models: ["gpu-codex-v2", "gpu-codex-mini"],
       defaultModel: "gpu-codex-v2",
       permissionModes: [
@@ -851,6 +878,7 @@ export function createMockWorkbenchTransport(
         },
       ],
       defaultPermissionMode: "remote-supervised",
+      optionDescriptors: [],
     };
     const remoteGpuPiCaps: HarnessCapabilities = {
       driverTrack: "standard_acp",
@@ -862,10 +890,17 @@ export function createMockWorkbenchTransport(
       supportsReview: false,
       supportsStructuredDiff: false,
       supportsUsageTelemetry: false,
+      supportsInteractiveApproval: true,
+      supportsElicitation: true,
+      supportsNativeResume: false,
+      supportsExternalSessions: false,
+      supportsExternalPreview: false,
+      supportsImageAttachments: false,
       models: ["gpu-pi-reasoner"],
       defaultModel: "gpu-pi-reasoner",
       permissionModes: [],
       defaultPermissionMode: null,
+      optionDescriptors: [],
     };
     const remoteGpuAgyCaps: HarnessCapabilities = {
       driverTrack: "standard_acp",
@@ -877,10 +912,17 @@ export function createMockWorkbenchTransport(
       supportsReview: false,
       supportsStructuredDiff: false,
       supportsUsageTelemetry: false,
+      supportsInteractiveApproval: false,
+      supportsElicitation: false,
+      supportsNativeResume: false,
+      supportsExternalSessions: false,
+      supportsExternalPreview: false,
+      supportsImageAttachments: false,
       models: [],
       defaultModel: null,
       permissionModes: [],
       defaultPermissionMode: null,
+      optionDescriptors: [],
     };
     remoteHarnessConfigsByNode.set("remote-gpu-1", [
       {

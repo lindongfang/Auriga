@@ -12,6 +12,7 @@ import type {
   WorkspaceFileEntryWire,
 } from "@auriga/contract-client";
 import { MAX_EPHEMERAL_BLOB_BYTES } from "../platform-port.js";
+import { formatHarnessDisplayName } from "../../components/harness-presentation.js";
 import type {
   PendingAttachmentChip,
   WorkspaceMentionChip,
@@ -151,11 +152,7 @@ const EFFORT_METADATA: Record<string, { readonly label: string; readonly descrip
 
 /** 将内部驱动标识格式化为面向用户展示的标准名称。 */
 export function canonicalHarnessLabel(harnessId: string | null | undefined): string {
-  const base = String(harnessId ?? "").split(":")[0]?.trim().toLowerCase() ?? "";
-  if (base === "codex") return "Codex";
-  if (base === "agy" || base === "antigravity") return "Antigravity";
-  if (base === "pi") return "Pi";
-  return harnessId?.trim() || "未绑定驱动";
+  return formatHarnessDisplayName(harnessId, { emptyFallback: "未绑定驱动" });
 }
 
 /** 获取推理强度档位的展示文案（未知档位按原样透传）。 */
@@ -596,12 +593,63 @@ export function buildOutboundPromptPayload(args: {
   return { text: "", attachmentBlobIds };
 }
 
-/** 校验待上传文件是否符合非空及 `16 MiB` 单文件硬上限约束。 */
+const COMPOSER_DOCUMENT_ACCEPT = ".pdf,.log,.txt,.json,.csv,.md";
+const IMAGE_FILE_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".bmp",
+  ".svg",
+  ".ico",
+  ".avif",
+  ".heic",
+  ".heif",
+]);
+
+/** 判断待附带文件是否属于图像类别（按 MIME 前缀或常见图片扩展名识别）。 */
+export function isImageAttachmentFile(file: {
+  readonly name?: string | null | undefined;
+  readonly type?: string | null | undefined;
+}): boolean {
+  const mime = file.type?.trim().toLowerCase() ?? "";
+  if (mime.startsWith("image/")) {
+    return true;
+  }
+  const cleanName = file.name?.trim().toLowerCase() ?? "";
+  const dotIdx = cleanName.lastIndexOf(".");
+  if (dotIdx < 0) {
+    return false;
+  }
+  return IMAGE_FILE_EXTENSIONS.has(cleanName.slice(dotIdx));
+}
+
+/** 依据 `supportsImageAttachments` 动态生成 `<input type="file" accept>` 白名单。 */
+export function composerFileAccept(supportsImageAttachments: boolean): string {
+  return supportsImageAttachments
+    ? `image/*,${COMPOSER_DOCUMENT_ACCEPT}`
+    : COMPOSER_DOCUMENT_ACCEPT;
+}
+
+/** 校验待上传文件是否符合驱动图片能力约束、非空及 `16 MiB` 单文件硬上限约束。 */
 export function validateAttachmentFile(
-  file: { readonly name: string; readonly size: number },
+  file: { readonly name: string; readonly size: number; readonly type?: string | null | undefined },
   maxBytes: number = MAX_EPHEMERAL_BLOB_BYTES,
+  capabilities?: Pick<HarnessCapabilities, "supportsImageAttachments"> | null | undefined,
 ): { readonly ok: true } | { readonly ok: false; readonly message: string } {
   const cleanName = file.name.trim() || "未命名文件";
+  if (
+    capabilities !== undefined &&
+    capabilities !== null &&
+    !capabilities.supportsImageAttachments &&
+    isImageAttachmentFile(file)
+  ) {
+    return {
+      ok: false,
+      message: `当前驱动不支持图片附件（已拦截 ${cleanName}），请改用 .txt / .md / .pdf 等文档附件`,
+    };
+  }
   if (!Number.isFinite(file.size) || file.size <= 0) {
     return {
       ok: false,

@@ -424,6 +424,8 @@ pub struct AcpNegotiatedInfo {
     pub supports_load_session: bool,
     /// 服务端是否显式声明支持 `session/resume`。
     pub supports_resume_session: bool,
+    /// 服务端是否显式声明支持 `session/list`（对应控制面外部原生会话列举能力）。
+    pub supports_list_sessions: bool,
 }
 
 /// 对端在 `initialize` 中协商声明的 `promptCapabilities` 只读能力摘要。

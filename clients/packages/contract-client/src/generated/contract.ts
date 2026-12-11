@@ -183,7 +183,86 @@ permissionModes: Array<HarnessPermissionModeWire>,
 /**
  * 当前驱动建议的默认权限模式标识（向后兼容旧版样本默认为 `None`）。
  */
-defaultPermissionMode?: string | null, };
+defaultPermissionMode?: string | null,
+/**
+ * 是否支持运行时结构化交互审批（如工具执行放行或拒绝）。
+ */
+supportsInteractiveApproval: boolean,
+/**
+ * 是否支持下行发起反向结构化表单或网页授权询问（`elicitation` / 提问卡）。
+ */
+supportsElicitation: boolean,
+/**
+ * 是否支持跨卸载或重启后复用原生会话恢复执行（`resume` / `load`）。
+ */
+supportsNativeResume: boolean,
+/**
+ * 是否支持同工作区外部原生会话目录只读列举。
+ */
+supportsExternalSessions: boolean,
+/**
+ * 是否支持外部原生会话时间线只读预览。
+ */
+supportsExternalPreview: boolean,
+/**
+ * 是否支持向驱动下发视觉图像附件载荷。
+ */
+supportsImageAttachments: boolean,
+/**
+ * 当前驱动声明的可扩展会话或轮次选项描述列表（不含一等核心维度，向后兼容默认空列表）。
+ */
+optionDescriptors: Array<SessionOptionDescriptorWire>, };
+
+/**
+ * 声明式扩展选项的作用域分类（前向兼容开放枚举）。
+ */
+export type SessionOptionScopeWire = "session" | "turn" | "unknown";
+
+/**
+ * 声明式扩展选项的单个枚举候选项描述。
+ */
+export type SessionOptionChoiceWire = {
+/**
+ * 选项取值标识。
+ */
+value: string,
+/**
+ * 面向界面的显示名称。
+ */
+label: string,
+/**
+ * 可选详细说明。
+ */
+description?: string | null, };
+
+/**
+ * 驱动声明的受控可扩展会话或轮次选项描述元数据。
+ */
+export type SessionOptionDescriptorWire = {
+/**
+ * 选项稳定键名（禁止与核心一等保留键冲突）。
+ */
+key: string,
+/**
+ * 面向界面的可读名称。
+ */
+label: string,
+/**
+ * 该选项生效作用域（`session` 或 `turn`）。
+ */
+scope: SessionOptionScopeWire,
+/**
+ * 可选补充说明文本。
+ */
+description?: string | null,
+/**
+ * 允许的候选项列表；空列表表示接受受控非空自由文本。
+ */
+choices: Array<SessionOptionChoiceWire>,
+/**
+ * 驱动声明的默认值（创建入参相等时控制面归一省略，保持零隐式覆写）。
+ */
+defaultValue?: string | null, };
 
 /**
  * 宿主下发 `Goodbye` 主动断开连接时的闭合原因枚举。
@@ -1017,7 +1096,11 @@ baseBranch?: string | null,
 /**
  * 启用 Worktree 时要新建的隔离分支名称。
  */
-newBranch?: string | null, };
+newBranch?: string | null,
+/**
+ * 可选声明式扩展会话选项键值对（`scope == "session"`，受控白名单与尺寸上限约束）。
+ */
+sessionOptions?: Record<string, string>, };
 
 /**
  * `session_rename` 指令参数（自定义 `Debug` 强制脱敏隐匿标题原文）。
@@ -1033,7 +1116,7 @@ sessionId: string,
 title: string | null, };
 
 /**
- * `session_config_update` 更新会话运行期模型或权限模式参数。
+ * `session_config_update` 更新会话运行期模型、权限模式或扩展会话选项参数（自定义 `Debug` 隐匿扩展选项值原文）。
  */
 export type SessionConfigUpdateParams = {
 /**
@@ -1047,10 +1130,14 @@ model?: string | null,
 /**
  * 可选目标执行权限模式标识（省略表示保持当前模式不变）。
  */
-permissionMode?: string | null, };
+permissionMode?: string | null,
+/**
+ * 可选声明式扩展会话选项键值对（`scope == "session"`，受控白名单与尺寸上限约束）。
+ */
+sessionOptions?: Record<string, string>, };
 
 /**
- * `session_prompt` 指令参数。
+ * `session_prompt` 指令参数（自定义 `Debug` 强制脱敏隐匿提示正文与扩展选项值原文）。
  */
 export type SessionPromptParams = {
 /**
@@ -1068,7 +1155,11 @@ attachmentBlobIds: Array<string>,
 /**
  * 可选推理强度档位覆写（不支持该能力的轨道将显式拒绝而非静默丢弃）。
  */
-effort?: string | null, };
+effort?: string | null,
+/**
+ * 可选单轮次扩展选项键值对（`scope == "turn"`，不支持或未声明键将被显式拒绝）。
+ */
+turnOptions?: Record<string, string>, };
 
 /**
  * `session_steer` 活跃回合实时插话纠偏参数。
@@ -1428,6 +1519,7 @@ nativeSessionId: string, };
 
 /**
  * `external_session_prompt` 外部原生会话自动登记与恢复/提示参数。
+ * `external_session_prompt` 在外部原生会话中直接继续发送提示词或唤醒同步（首次操作自动登记，自定义 `Debug` 脱敏路径/正文与扩展选项）。
  */
 export type ExternalSessionPromptParams = {
 /**
@@ -1457,7 +1549,11 @@ attachmentBlobIds: Array<string>,
 /**
  * 可选推理强度档位覆写（不支持该能力的轨道将显式拒绝而非静默丢弃）。
  */
-effort?: string | null, };
+effort?: string | null,
+/**
+ * 可选单轮次扩展选项键值对（`scope == "turn"`，不支持或未声明键将被显式拒绝）。
+ */
+turnOptions?: Record<string, string>, };
 
 /**
  * `host_backup_create` 宿主在线一致性备份创建参数（仅本机管理/所有者授权可用）。
@@ -2701,7 +2797,11 @@ worktreeCleaned: boolean,
 /**
  * 活跃回合长时间静默无新输出时的软提示状态（收到任意新输出或回合终结时自动清除为 `None`，向后兼容旧版样本）。
  */
-idleWarning?: TurnIdleWarningPayload | null, };
+idleWarning?: TurnIdleWarningPayload | null,
+/**
+ * 当前会话已生效的扩展会话选项快照（向后兼容旧版样本默认空映射）。
+ */
+sessionOptions?: Record<string, string>, };
 
 /**
  * `session_list` 会话列表查询响应载荷。

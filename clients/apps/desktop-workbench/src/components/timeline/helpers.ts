@@ -18,6 +18,7 @@ import {
   type TurnUsagePayload,
 } from "@auriga/contract-client";
 import type { ChatDisplayMode } from "./density.js";
+import { formatHarnessDisplayName } from "../harness-presentation.js";
 
 /** 单次按 HTTP Range 拉取大输出的分片上限（64 KiB）与浏览器内存安全展示总上限（256 KiB）。 */
 export const BLOB_CHUNK_BYTES = 64 * 1024;
@@ -790,21 +791,7 @@ export function createApprovalSubmitGuard(): ApprovalSubmitGuard {
 export function formatCanonicalHarnessName(
   providerId: string | null | undefined,
 ): string {
-  const raw = providerId?.trim() ?? "";
-  if (!raw) {
-    return "助手";
-  }
-  const base = raw.split(":")[0]?.trim().toLowerCase() ?? "";
-  if (base === "codex") {
-    return "Codex";
-  }
-  if (base === "agy" || base === "antigravity") {
-    return "Antigravity";
-  }
-  if (base === "pi") {
-    return "Pi";
-  }
-  return raw;
+  return formatHarnessDisplayName(providerId, { emptyFallback: "助手" });
 }
 
 /** 从用户消息中安全提取的工作区文件引用芯片结构。 */
@@ -1009,17 +996,7 @@ export function resolveSubagentStatusPresentation(
 
 /** 将驱动标识规整为简洁可读的中文/品牌展示名。 */
 export function resolveSubagentDriverLabel(driverId: string): string {
-  const lower = driverId.toLowerCase();
-  if (lower.includes("agy") || lower.includes("antigravity")) {
-    return "Antigravity";
-  }
-  if (lower.includes("pi")) {
-    return "Pi";
-  }
-  if (lower.includes("codex")) {
-    return "Codex";
-  }
-  return driverId;
+  return formatHarnessDisplayName(driverId, { matchContains: true });
 }
 
 /** 提取子 Agent 最新一条非空对话文本并压缩为单行摘要，缺失时回退默认文案。 */

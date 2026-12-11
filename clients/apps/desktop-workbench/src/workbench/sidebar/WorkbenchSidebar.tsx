@@ -393,6 +393,7 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
       .map((cfg) => ({
         harnessId: cfg.harnessId,
         displayName: cfg.displayName ?? null,
+        supportsExternalSessions: cfg.capabilities.supportsExternalSessions,
       }));
   };
 
@@ -1076,7 +1077,10 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
             dirKey: target.dirKey,
             workspacePath: target.workspacePath,
             displayName: target.displayName,
-            defaultHarnessId: firstInDir?.harnessId ?? "codex",
+            defaultHarnessId:
+              firstInDir?.harnessId ??
+              resolveExternalHarnessesForNode(target.nodeId)[0]?.harnessId ??
+              "",
           });
         }}
         onNewSession={(nid, wsPath) => props.onRequestNewSession(nid, wsPath)}

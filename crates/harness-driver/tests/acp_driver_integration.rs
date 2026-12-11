@@ -1227,12 +1227,15 @@ fn test_acp_002_version_negotiation() {
     let info = c2.negotiated_info();
     assert!(info.supports_resume_session);
     assert!(!info.supports_load_session);
+    assert!(!info.supports_list_sessions);
+    assert!(c2.is_alive());
     assert_eq!(
         info.agent_info.expect("v2 implementation info").extra["x_large"].get(),
         "900719925474099312345"
     );
     assert_eq!(result.extra["x_trace"].get(), "900719925474099312345");
     rt.block_on(c2.shutdown()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!c2.is_alive());
 
     let (c1, _) = rt
         .block_on(connect_acp(
@@ -1240,6 +1243,7 @@ fn test_acp_002_version_negotiation() {
             AcpLaunchConfig::new(mock_spec("v1_fallback", None)),
         ))
         .unwrap_or_else(|e| panic!("v1 回退握手失败：{e}"));
+    assert!(c1.is_alive());
     assert_eq!(c1.protocol_generation(), AcpProtocolGeneration::V1);
     let result = c1.initialize_result();
     assert_eq!(result.protocol_version, 1);
@@ -1257,6 +1261,7 @@ fn test_acp_002_version_negotiation() {
     );
     assert_eq!(result.extra["x_trace"].get(), "900719925474099312345");
     rt.block_on(c1.shutdown()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!c1.is_alive());
 
     let root = unique_temp_dir("acp002");
     assert!(fs::create_dir_all(&root).is_ok());

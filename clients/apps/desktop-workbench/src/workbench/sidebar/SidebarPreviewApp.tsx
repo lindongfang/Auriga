@@ -81,10 +81,17 @@ function buildMockCapabilities(harnessId: string): HarnessCapabilities {
     supportsReview: isCodex,
     supportsStructuredDiff: true,
     supportsUsageTelemetry: true,
+    supportsInteractiveApproval: true,
+    supportsElicitation: true,
+    supportsNativeResume: true,
+    supportsExternalSessions: isCodex || harnessId === "agy",
+    supportsExternalPreview: isCodex || harnessId === "agy",
+    supportsImageAttachments: isCodex,
     models: [],
     permissionModes: [],
     defaultModel: null,
     defaultPermissionMode: null,
+    optionDescriptors: [],
   };
 }
 

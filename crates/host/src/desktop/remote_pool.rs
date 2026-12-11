@@ -551,7 +551,7 @@ struct PairingSessionEntry {
 
 #[derive(Debug)]
 enum NodeCommandControl {
-    SendFrame(ClientFrame),
+    SendFrame(Box<ClientFrame>),
     ProbeNow,
 }
 
@@ -1530,7 +1530,7 @@ impl RemoteNodePool {
                 .map(|a| a.cmd_tx.clone())
                 .ok_or_else(|| format!("远程节点 {node_id} 通道不可用"))?
         };
-        tx.try_send(NodeCommandControl::SendFrame(frame))
+        tx.try_send(NodeCommandControl::SendFrame(Box::new(frame)))
             .map_err(|err| format!("发送远程控制帧失败：{err}"))
     }
 
@@ -2618,7 +2618,7 @@ async fn handle_ws_outbound_cmd(
 ) -> Result<bool, (RemoteDisconnectCategory, String, bool)> {
     match maybe_cmd {
         Some(NodeCommandControl::SendFrame(frame)) => {
-            if let Ok(json) = serde_json::to_string(&frame)
+            if let Ok(json) = serde_json::to_string(frame.as_ref())
                 && ws.send(Message::Text(json.into())).await.is_err()
             {
                 return Err((

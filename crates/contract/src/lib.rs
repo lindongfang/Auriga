@@ -7,6 +7,7 @@
 
 pub mod codec;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU64;
 
@@ -398,6 +399,77 @@ pub struct HarnessCapabilities {
     /// 当前驱动建议的默认权限模式标识（向后兼容旧版样本默认为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_permission_mode: Option<String>,
+    /// 是否支持运行时结构化交互审批（如工具执行放行或拒绝）。
+    #[serde(default)]
+    pub supports_interactive_approval: bool,
+    /// 是否支持下行发起反向结构化表单或网页授权询问（`elicitation` / 提问卡）。
+    #[serde(default)]
+    pub supports_elicitation: bool,
+    /// 是否支持跨卸载或重启后复用原生会话恢复执行（`resume` / `load`）。
+    #[serde(default)]
+    pub supports_native_resume: bool,
+    /// 是否支持同工作区外部原生会话目录只读列举。
+    #[serde(default)]
+    pub supports_external_sessions: bool,
+    /// 是否支持外部原生会话时间线只读预览。
+    #[serde(default)]
+    pub supports_external_preview: bool,
+    /// 是否支持向驱动下发视觉图像附件载荷。
+    #[serde(default)]
+    pub supports_image_attachments: bool,
+    /// 当前驱动声明的可扩展会话或轮次选项描述列表（不含一等核心维度，向后兼容默认空列表）。
+    #[serde(default)]
+    pub option_descriptors: Vec<SessionOptionDescriptorWire>,
+}
+
+/// 声明式扩展选项的作用域分类（前向兼容开放枚举）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SessionOptionScopeWire {
+    /// 会话级持久选项（随 `session_create` / `session_config_update` 设置并跨轮保持）。
+    Session,
+    /// 单轮次临时选项（仅随 `session_prompt` / `external_session_prompt` 当轮下发）。
+    Turn,
+    /// 未知未来作用域（前向兼容安全兜底，控制面拒收写入）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 声明式扩展选项的单个枚举候选项描述。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionOptionChoiceWire {
+    /// 选项取值标识。
+    pub value: String,
+    /// 面向界面的显示名称。
+    pub label: String,
+    /// 可选详细说明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// 驱动声明的受控可扩展会话或轮次选项描述元数据。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionOptionDescriptorWire {
+    /// 选项稳定键名（禁止与核心一等保留键冲突）。
+    pub key: String,
+    /// 面向界面的可读名称。
+    pub label: String,
+    /// 该选项生效作用域（`session` 或 `turn`）。
+    pub scope: SessionOptionScopeWire,
+    /// 可选补充说明文本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 允许的候选项列表；空列表表示接受受控非空自由文本。
+    #[serde(default)]
+    pub choices: Vec<SessionOptionChoiceWire>,
+    /// 驱动声明的默认值（创建入参相等时控制面归一省略，保持零隐式覆写）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<String>,
 }
 
 /// 宿主下发 `Goodbye` 主动断开连接时的闭合原因枚举。
@@ -859,6 +931,10 @@ pub struct SessionCreateParams {
     /// 启用 Worktree 时要新建的隔离分支名称。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_branch: Option<String>,
+    /// 可选声明式扩展会话选项键值对（`scope == "session"`，受控白名单与尺寸上限约束）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(type = "Record<string, string>", optional))]
+    pub session_options: BTreeMap<String, String>,
 }
 
 impl fmt::Debug for SessionCreateParams {
@@ -872,6 +948,10 @@ impl fmt::Debug for SessionCreateParams {
             .field("use_worktree", &self.use_worktree)
             .field("base_branch", &self.base_branch)
             .field("new_branch", &self.new_branch)
+            .field(
+                "session_options",
+                &format!("[REDACTED; {} entries]", self.session_options.len()),
+            )
             .finish()
     }
 }
@@ -897,8 +977,8 @@ impl fmt::Debug for SessionRenameParams {
     }
 }
 
-/// `session_config_update` 更新会话运行期模型或权限模式参数。
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// `session_config_update` 更新会话运行期模型、权限模式或扩展会话选项参数（自定义 `Debug` 隐匿扩展选项值原文）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionConfigUpdateParams {
@@ -910,10 +990,28 @@ pub struct SessionConfigUpdateParams {
     /// 可选目标执行权限模式标识（省略表示保持当前模式不变）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// 可选声明式扩展会话选项键值对（`scope == "session"`，受控白名单与尺寸上限约束）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(type = "Record<string, string>", optional))]
+    pub session_options: BTreeMap<String, String>,
 }
 
-/// `session_prompt` 指令参数。
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+impl fmt::Debug for SessionConfigUpdateParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionConfigUpdateParams")
+            .field("session_id", &self.session_id)
+            .field("model", &self.model)
+            .field("permission_mode", &self.permission_mode)
+            .field(
+                "session_options",
+                &format!("[REDACTED; {} entries]", self.session_options.len()),
+            )
+            .finish()
+    }
+}
+
+/// `session_prompt` 指令参数（自定义 `Debug` 强制脱敏隐匿提示正文与扩展选项值原文）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPromptParams {
@@ -926,6 +1024,25 @@ pub struct SessionPromptParams {
     /// 可选推理强度档位覆写（不支持该能力的轨道将显式拒绝而非静默丢弃）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// 可选单轮次扩展选项键值对（`scope == "turn"`，不支持或未声明键将被显式拒绝）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(type = "Record<string, string>", optional))]
+    pub turn_options: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for SessionPromptParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionPromptParams")
+            .field("session_id", &self.session_id)
+            .field("text", &"[REDACTED]")
+            .field("attachment_blob_ids", &self.attachment_blob_ids)
+            .field("effort", &self.effort)
+            .field(
+                "turn_options",
+                &format!("[REDACTED; {} entries]", self.turn_options.len()),
+            )
+            .finish()
+    }
 }
 
 /// `session_steer` 活跃回合实时插话纠偏参数。
@@ -2117,7 +2234,8 @@ pub struct ExternalSessionPreviewParams {
 }
 
 /// `external_session_prompt` 外部原生会话自动登记与恢复/提示参数。
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// `external_session_prompt` 在外部原生会话中直接继续发送提示词或唤醒同步（首次操作自动登记，自定义 `Debug` 脱敏路径/正文与扩展选项）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalSessionPromptParams {
@@ -2139,6 +2257,28 @@ pub struct ExternalSessionPromptParams {
     /// 可选推理强度档位覆写（不支持该能力的轨道将显式拒绝而非静默丢弃）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// 可选单轮次扩展选项键值对（`scope == "turn"`，不支持或未声明键将被显式拒绝）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(type = "Record<string, string>", optional))]
+    pub turn_options: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for ExternalSessionPromptParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExternalSessionPromptParams")
+            .field("workspace_path", &"[REDACTED]")
+            .field("harness_id", &self.harness_id)
+            .field("native_session_id", &self.native_session_id)
+            .field("title", &self.title.as_ref().map(|_| "[REDACTED]"))
+            .field("text", &self.text.as_ref().map(|_| "[REDACTED]"))
+            .field("attachment_blob_ids", &self.attachment_blob_ids)
+            .field("effort", &self.effort)
+            .field(
+                "turn_options",
+                &format!("[REDACTED; {} entries]", self.turn_options.len()),
+            )
+            .finish()
+    }
 }
 
 /// `host_backup_create` 宿主在线一致性备份创建参数（仅本机管理/所有者授权可用）。
@@ -3520,6 +3660,10 @@ pub struct SessionSummary {
     /// 活跃回合长时间静默无新输出时的软提示状态（收到任意新输出或回合终结时自动清除为 `None`，向后兼容旧版样本）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_warning: Option<TurnIdleWarningPayload>,
+    /// 当前会话已生效的扩展会话选项快照（向后兼容旧版样本默认空映射）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(type = "Record<string, string>", optional))]
+    pub session_options: BTreeMap<String, String>,
 }
 
 impl fmt::Debug for SessionSummary {
@@ -3545,6 +3689,10 @@ impl fmt::Debug for SessionSummary {
             )
             .field("worktree_cleaned", &self.worktree_cleaned)
             .field("idle_warning", &self.idle_warning)
+            .field(
+                "session_options",
+                &format!("[REDACTED; {} entries]", self.session_options.len()),
+            )
             .finish()
     }
 }
@@ -4015,6 +4163,7 @@ mod tests {
                     text: "hello".to_owned(),
                     attachment_blob_ids: vec!["blob-1".to_owned()],
                     effort: None,
+                    turn_options: BTreeMap::new(),
                 }),
             },
             ClientFrame::Subscribe {
@@ -4221,6 +4370,7 @@ mod tests {
                     worktree_path: None,
                     worktree_cleaned: false,
                     idle_warning: None,
+                    session_options: BTreeMap::new(),
                 }]),
             },
             ServerFrame::WatchUpdate {
@@ -4261,12 +4411,14 @@ mod tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: BTreeMap::new(),
             }),
             CommandPayload::SessionPrompt(SessionPromptParams {
                 session_id: "s1".to_owned(),
                 text: "go".to_owned(),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: BTreeMap::new(),
             }),
             CommandPayload::SessionCancel(SessionCancelParams {
                 session_id: "s1".to_owned(),
@@ -4734,6 +4886,7 @@ mod tests {
                 text: None,
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: BTreeMap::new(),
             }),
             CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
                 workspace_path: "D:/repo".to_owned(),
@@ -4743,6 +4896,7 @@ mod tests {
                 text: Some("continue".to_owned()),
                 attachment_blob_ids: vec!["blob-ext-1".to_owned()],
                 effort: None,
+                turn_options: BTreeMap::new(),
             }),
             CommandPayload::HostBackupCreate(HostBackupCreateParams {
                 output_path: "D:/tmp/node.aurigabak".to_owned(),
@@ -4789,6 +4943,7 @@ mod tests {
                     worktree_path: None,
                     worktree_cleaned: false,
                     idle_warning: None,
+                    session_options: BTreeMap::new(),
                 }],
             }),
             CommandResponse::SessionArchive(SessionArchivedResult {
@@ -6039,6 +6194,7 @@ mod tests {
                 dangerous: false,
             }],
             default_permission_mode: Some("workspace-write".to_owned()),
+            ..HarnessCapabilities::default()
         };
         let summary = SessionSummary {
             session_id: "sess-sup-1".to_owned(),
@@ -6058,6 +6214,7 @@ mod tests {
             worktree_path: None,
             worktree_cleaned: false,
             idle_warning: None,
+            session_options: BTreeMap::new(),
         };
         let created = SessionCreatedResult {
             session_id: "sess-sup-1".to_owned(),
@@ -6085,6 +6242,7 @@ mod tests {
                 text: "analyze".to_owned(),
                 attachment_blob_ids: vec![],
                 effort: Some("high".to_owned()),
+                turn_options: BTreeMap::new(),
             }),
             CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
                 workspace_path: "D:/repo".to_owned(),
@@ -6094,6 +6252,7 @@ mod tests {
                 text: Some("go".to_owned()),
                 attachment_blob_ids: vec![],
                 effort: Some("medium".to_owned()),
+                turn_options: BTreeMap::new(),
             }),
             CommandPayload::SessionSteer(SessionSteerParams {
                 session_id: "sess-sup-1".to_owned(),
@@ -6484,6 +6643,7 @@ mod tests {
                 },
             ],
             default_permission_mode: Some("workspace-write".to_owned()),
+            ..HarnessCapabilities::default()
         };
 
         let summary_full = SessionSummary {
@@ -6504,6 +6664,7 @@ mod tests {
             worktree_path: Some("/secret/worktree/dir_SENTINEL".to_owned()),
             worktree_cleaned: false,
             idle_warning: None,
+            session_options: BTreeMap::new(),
         };
 
         // 脱敏 Debug 校验：绝不泄露物理工作区路径、worktree 路径与标题原文。
@@ -6524,6 +6685,7 @@ mod tests {
             use_worktree: Some(true),
             base_branch: Some("main".to_owned()),
             new_branch: Some("feat/wt-1".to_owned()),
+            session_options: BTreeMap::new(),
         };
         let create_dbg = format!("{create_full:?}");
         assert!(!create_dbg.contains("path_SENTINEL"));
@@ -6555,6 +6717,7 @@ mod tests {
                 session_id: "sess-c01".to_owned(),
                 model: Some("o4-mini".to_owned()),
                 permission_mode: Some("workspace-write".to_owned()),
+                session_options: BTreeMap::new(),
             }),
             CommandPayload::SessionFork(SessionForkParams {
                 session_id: "sess-c01".to_owned(),
@@ -7147,6 +7310,7 @@ mod tests {
             worktree_path: Some("/secret/wt_SENTINEL".to_owned()),
             worktree_cleaned: false,
             idle_warning: Some(warning),
+            session_options: BTreeMap::new(),
         };
         let watch_warning_frame = ServerFrame::WatchUpdate {
             subscription_id: "sub-idle".to_owned(),
@@ -7620,6 +7784,212 @@ mod tests {
         assert_eq!(future_status.effective_log_level, HostLogLevel::Unknown);
         assert!(!future_status.log_level_elevated);
     }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn prot_046_capabilities_boundaries_and_session_options_contract() {
+        let caps = HarnessCapabilities {
+            driver_track: DriverTrackWire::Native,
+            supports_effort: true,
+            supported_efforts: vec!["low".to_owned(), "high".to_owned()],
+            supports_steer: true,
+            supports_fork: true,
+            supports_revert: true,
+            supports_review: true,
+            supports_structured_diff: true,
+            supports_usage_telemetry: true,
+            models: vec!["m-1".to_owned()],
+            default_model: Some("m-1".to_owned()),
+            permission_modes: vec![],
+            default_permission_mode: None,
+            supports_interactive_approval: true,
+            supports_elicitation: true,
+            supports_native_resume: true,
+            supports_external_sessions: true,
+            supports_external_preview: true,
+            supports_image_attachments: true,
+            option_descriptors: vec![
+                SessionOptionDescriptorWire {
+                    key: "thinking_budget".to_owned(),
+                    label: "思考预算".to_owned(),
+                    scope: SessionOptionScopeWire::Session,
+                    description: Some("控制推演配额".to_owned()),
+                    choices: vec![
+                        SessionOptionChoiceWire {
+                            value: "low".to_owned(),
+                            label: "低".to_owned(),
+                            description: None,
+                        },
+                        SessionOptionChoiceWire {
+                            value: "high".to_owned(),
+                            label: "高".to_owned(),
+                            description: Some("深度分析".to_owned()),
+                        },
+                    ],
+                    default_value: Some("low".to_owned()),
+                },
+                SessionOptionDescriptorWire {
+                    key: "turn_tag".to_owned(),
+                    label: "单轮标记".to_owned(),
+                    scope: SessionOptionScopeWire::Turn,
+                    description: None,
+                    choices: vec![],
+                    default_value: None,
+                },
+            ],
+        };
+
+        let caps_json = serde_json::to_string(&caps).expect("序列化完整 HarnessCapabilities");
+        let caps_decoded: HarnessCapabilities =
+            serde_json::from_str(&caps_json).expect("反序列化完整 HarnessCapabilities");
+        assert_eq!(caps_decoded, caps);
+
+        // 省略所有新增字段的旧版 v1 JSON 样本向后兼容且 6 布尔位默认 false
+        let legacy_caps: HarnessCapabilities = serde_json::from_str(
+            r#"{"driverTrack":"standard_acp","supportsEffort":false,"supportedEfforts":[],"supportsSteer":false,"supportsFork":false,"supportsRevert":false,"supportsReview":false,"supportsStructuredDiff":false,"supportsUsageTelemetry":false,"models":[],"permissionModes":[]}"#,
+        )
+        .expect("旧版 HarnessCapabilities 兼容解析");
+        assert!(!legacy_caps.supports_interactive_approval);
+        assert!(!legacy_caps.supports_elicitation);
+        assert!(!legacy_caps.supports_native_resume);
+        assert!(!legacy_caps.supports_external_sessions);
+        assert!(!legacy_caps.supports_external_preview);
+        assert!(!legacy_caps.supports_image_attachments);
+        assert!(legacy_caps.option_descriptors.is_empty());
+
+        // 开放枚举 SessionOptionScopeWire 未知作用域降级为 Unknown
+        let future_desc: SessionOptionDescriptorWire = serde_json::from_str(
+            r#"{"key":"x_opt","label":"未知作用域","scope":"future_scope_v2","choices":[]}"#,
+        )
+        .expect("未知作用域描述解析");
+        assert_eq!(future_desc.scope, SessionOptionScopeWire::Unknown);
+
+        let mut sess_opts = BTreeMap::new();
+        sess_opts.insert(
+            "thinking_budget".to_owned(),
+            "SECRET_OPTION_TOKEN_498_SESS".to_owned(),
+        );
+        let mut turn_opts = BTreeMap::new();
+        turn_opts.insert(
+            "turn_tag".to_owned(),
+            "SECRET_OPTION_TOKEN_498_TURN".to_owned(),
+        );
+
+        let create = SessionCreateParams {
+            workspace_path: "/ws/secret_path".to_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("secret_title".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: sess_opts.clone(),
+        };
+        let update = SessionConfigUpdateParams {
+            session_id: "s-1".to_owned(),
+            model: None,
+            permission_mode: None,
+            session_options: sess_opts.clone(),
+        };
+        let prompt = SessionPromptParams {
+            session_id: "s-1".to_owned(),
+            text: "SECRET_PROMPT_BODY_498".to_owned(),
+            attachment_blob_ids: vec![],
+            effort: None,
+            turn_options: turn_opts.clone(),
+        };
+        let ext_prompt = ExternalSessionPromptParams {
+            workspace_path: "/ws/secret_path".to_owned(),
+            harness_id: "codex".to_owned(),
+            native_session_id: "nat-1".to_owned(),
+            title: Some("secret_title".to_owned()),
+            text: Some("SECRET_EXT_PROMPT_498".to_owned()),
+            attachment_blob_ids: vec![],
+            effort: None,
+            turn_options: turn_opts,
+        };
+        let summary = SessionSummary {
+            session_id: "s-1".to_owned(),
+            workspace_path: "/ws/secret_path".to_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("secret_title".to_owned()),
+            generation: g1(),
+            is_running: false,
+            pending_approvals: 0,
+            queued_inputs: 0,
+            archived: false,
+            capabilities: caps,
+            model: None,
+            permission_mode: None,
+            git_branch: None,
+            is_worktree: false,
+            worktree_path: None,
+            worktree_cleaned: false,
+            idle_warning: None,
+            session_options: sess_opts,
+        };
+
+        for dbg in [
+            format!("{create:?}"),
+            format!("{update:?}"),
+            format!("{prompt:?}"),
+            format!("{ext_prompt:?}"),
+            format!("{summary:?}"),
+        ] {
+            assert!(!dbg.contains("SECRET_OPTION_TOKEN_498"));
+            assert!(!dbg.contains("SECRET_PROMPT_BODY_498"));
+            assert!(!dbg.contains("SECRET_EXT_PROMPT_498"));
+            assert!(dbg.contains("[REDACTED; 1 entries]"));
+        }
+
+        // 空 sessionOptions/turnOptions 序列化时省略，旧版 JSON 缺失对应键可反序列化为空映射
+        let empty_create = SessionCreateParams {
+            workspace_path: "/ws/a".to_owned(),
+            harness_id: "codex".to_owned(),
+            title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: BTreeMap::new(),
+        };
+        let empty_create_json = serde_json::to_value(&empty_create).expect("序列化空创建参数");
+        assert!(empty_create_json.get("sessionOptions").is_none());
+
+        let legacy_prompt: SessionPromptParams =
+            serde_json::from_str(r#"{"sessionId":"s1","text":"hi","attachmentBlobIds":[]}"#)
+                .expect("旧版 SessionPromptParams 反序列化");
+        assert!(legacy_prompt.turn_options.is_empty());
+
+        let empty_prompt_json = serde_json::to_value(&legacy_prompt).expect("序列化空 turnOptions");
+        assert!(empty_prompt_json.get("turnOptions").is_none());
+
+        // codec 往返校验
+        let frame = ClientFrame::Command {
+            request_id: "req-498".to_owned(),
+            command: CommandPayload::SessionConfigUpdate(update),
+        };
+        let encoded = crate::codec::encode_frame_bytes(&frame).expect("编码带 sessionOptions 的帧");
+        let decoded: ClientFrame = crate::codec::read_frame(&mut std::io::Cursor::new(&encoded))
+            .expect("解码带 sessionOptions 的帧");
+        assert_eq!(decoded, frame);
+
+        // 显式 null 拒收校验（F-PRE-01）
+        let null_err = serde_json::from_str::<SessionConfigUpdateParams>(
+            r#"{"sessionId":"s1","sessionOptions":null}"#,
+        );
+        assert!(null_err.is_err(), "显式 null 不得误解为 BTreeMap");
+
+        // crates/contract/Cargo.toml 零新增外部运行时依赖
+        let manifest = std::fs::read_to_string(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+        )
+        .expect("读取 crates/contract/Cargo.toml");
+        assert!(!manifest.contains("tokio"));
+        assert!(!manifest.contains("reqwest"));
+    }
 }
 
 /// TypeScript 契约生成与漂移门禁。
@@ -7725,6 +8095,9 @@ mod ts_bindings {
         push_decl::<HarnessIntegrationSource>(cfg, out);
         push_decl::<HarnessPermissionModeWire>(cfg, out);
         push_decl::<HarnessCapabilities>(cfg, out);
+        push_decl::<SessionOptionScopeWire>(cfg, out);
+        push_decl::<SessionOptionChoiceWire>(cfg, out);
+        push_decl::<SessionOptionDescriptorWire>(cfg, out);
         push_decl::<DisconnectReason>(cfg, out);
         push_decl::<SubscriptionCloseReason>(cfg, out);
         push_decl::<WatchTopic>(cfg, out);
@@ -8123,10 +8496,15 @@ mod json_schema {
         ["add", "delete", "update"]
     );
     impl_open_enum_json_schema!(UserPromptStatus, "UserPromptStatus", ["cancelled_queued"]);
+    impl_open_enum_json_schema!(
+        SessionOptionScopeWire,
+        "SessionOptionScopeWire",
+        ["session", "turn"]
+    );
 
     #[derive(schemars::JsonSchema)]
     #[serde(untagged)]
-    #[allow(dead_code)]
+    #[allow(dead_code, clippy::large_enum_variant)]
     enum AurigaProtocolV1 {
         ClientFrame(ClientFrame),
         ServerFrame(Box<ServerFrame>),

@@ -620,6 +620,7 @@ async fn assert_daem027_notifier_unauthorized_boundaries(
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }),
         ),
         (
@@ -800,6 +801,7 @@ async fn assert_daem027_silent_burst(peers: &mut Daem027Sessions<'_>, ws_dir: &P
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create s1")
@@ -823,6 +825,7 @@ async fn assert_daem027_silent_burst(peers: &mut Daem027Sessions<'_>, ws_dir: &P
             text: "[BURST:20]AURIGA_M5_PROMPT_SECRET_991122".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("burst prompt");
@@ -906,6 +909,7 @@ async fn assert_daem027_perm_ask_race_and_fail_run(
             text: "[PERM_ASK]".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("perm ask prompt");
@@ -982,6 +986,7 @@ async fn assert_daem027_perm_ask_race_and_fail_run(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create s2")
@@ -995,6 +1000,7 @@ async fn assert_daem027_perm_ask_race_and_fail_run(
             text: "[FAIL_RUN]".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await;
     let envs_fail = recv_attention_envelopes(peers.ws_primary_relay, Duration::from_secs(5)).await;
@@ -1024,6 +1030,7 @@ async fn assert_daem027_cascade_revoke_and_goodbye(
             text: "[PERM_ASK]".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("perm ask after revoke client-a");

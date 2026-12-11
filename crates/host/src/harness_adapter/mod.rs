@@ -27,8 +27,8 @@ use auriga_contract::{
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessAvailabilityError,
-    HarnessConnectionHealth, HarnessInitialSessionConfig, HarnessLaunchSpec,
-    HarnessNativeLifecycle, HarnessPort, OpenedHarnessSession, StartedHarnessSession,
+    HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessNativeLifecycle, HarnessPort,
+    OpenedHarnessSession, StartedHarnessSession,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
@@ -1207,17 +1207,6 @@ impl HarnessPort for HostHarnessAdapter {
         })
     }
 
-    fn connection_health(
-        &self,
-        connection_id: &str,
-    ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-        if self.effective_shutdown_token().is_cancelled() {
-            return Ok(HarnessConnectionHealth::Disconnected);
-        }
-        self.select_backend(connection_id)
-            .connection_health(connection_id)
-    }
-
     fn native_lifecycle(&self, harness_id: &str) -> BoxFuture<'_, HarnessNativeLifecycle> {
         let lifecycle = match self.inspect_native_lifecycle(harness_id) {
             NativeLifecycle::SharedServer => HarnessNativeLifecycle::SharedServer,
@@ -1605,12 +1594,10 @@ mod tests {
         last_initial_config: std::sync::Mutex<Option<HarnessInitialSessionConfig>>,
         generation_bumps: AtomicUsize,
         probe_calls: AtomicUsize,
-        health_calls: AtomicUsize,
         cancel_calls: AtomicUsize,
         shutdown_calls: AtomicUsize,
         probe_summary: Option<&'static str>,
         lifecycle: Option<NativeLifecycle>,
-        health: HarnessConnectionHealth,
         fail_with: Option<ContractErrorCategory>,
         initial_config_applied: bool,
         shut_down: AtomicBool,
@@ -1625,12 +1612,10 @@ mod tests {
                 last_initial_config: std::sync::Mutex::new(None),
                 generation_bumps: AtomicUsize::new(0),
                 probe_calls: AtomicUsize::new(0),
-                health_calls: AtomicUsize::new(0),
                 cancel_calls: AtomicUsize::new(0),
                 shutdown_calls: AtomicUsize::new(0),
                 probe_summary: Some("stub-native 1.0"),
                 lifecycle: None,
-                health: HarnessConnectionHealth::Ready,
                 fail_with,
                 initial_config_applied: false,
                 shut_down: AtomicBool::new(false),
@@ -1645,14 +1630,6 @@ mod tests {
 
         fn native_lifecycle(&self) -> Option<NativeLifecycle> {
             self.lifecycle
-        }
-
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            self.health_calls.fetch_add(1, Ordering::Relaxed);
-            Ok(self.health)
         }
 
         fn bump_harness_generation(&self, _harness_id: &str) {
@@ -1698,6 +1675,7 @@ mod tests {
                     session_capabilities: None,
                     initial_model: None,
                     initial_permission_mode: None,
+                    initial_session_options: BTreeMap::new(),
                 })
             })
         }
@@ -1742,6 +1720,7 @@ mod tests {
                     session_capabilities: None,
                     initial_model: None,
                     initial_permission_mode: None,
+                    initial_session_options: BTreeMap::new(),
                 })
             })
         }
@@ -1957,6 +1936,7 @@ mod tests {
                 HarnessInitialSessionConfig {
                     model: Some("gpt-5.4".to_owned()),
                     permission_mode: Some("read-only".to_owned()),
+                    session_options: BTreeMap::new(),
                 },
             )
             .await
@@ -2073,7 +2053,6 @@ mod tests {
 
         let mut custom_stub = StubBackend::new(DriverTrack::Native, None);
         custom_stub.lifecycle = Some(NativeLifecycle::SharedServer);
-        custom_stub.health = HarnessConnectionHealth::Disconnected;
         custom_stub.probe_summary = Some("custom-native 2.4.0");
         let custom = Arc::new(custom_stub);
         let shared_backend: Arc<dyn HarnessDriverBackend> = custom.clone();
@@ -2152,14 +2131,7 @@ mod tests {
             Some(ContractErrorCategory::CapabilityUnsupported)
         );
 
-        // 3) connection_health 与 inspect_native_lifecycle 正确消费后端 SPI 与描述符元数据。
-        assert_eq!(
-            adapter
-                .connection_health("custom-native")
-                .expect("native health"),
-            HarnessConnectionHealth::Disconnected
-        );
-        assert_eq!(custom.health_calls.load(Ordering::Relaxed), 1);
+        // 3) inspect_native_lifecycle 正确消费后端 SPI 与描述符元数据。
         assert_eq!(
             adapter.inspect_native_lifecycle("custom-native"),
             NativeLifecycle::SharedServer

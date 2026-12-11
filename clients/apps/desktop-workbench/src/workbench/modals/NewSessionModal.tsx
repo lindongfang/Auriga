@@ -80,7 +80,7 @@ const BASE_BRANCH_OPTIONS = ["main", "develop", "master"] as const;
 export function NewSessionModal(props: NewSessionModalProps) {
   const [selectedNodeId, setSelectedNodeId] = createSignal("");
   const [workspacePath, setWorkspacePath] = createSignal("");
-  const [harnessId, setHarnessId] = createSignal("codex");
+  const [harnessId, setHarnessId] = createSignal("");
   const [title, setTitle] = createSignal("");
   const [selectedModel, setSelectedModel] = createSignal<string | null>(null);
   const [modelTouched, setModelTouched] = createSignal(false);

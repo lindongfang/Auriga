@@ -12,6 +12,7 @@ import { MAX_EPHEMERAL_BLOB_BYTES } from "../../apps/desktop-workbench/src/workb
 import {
   buildOutboundPromptPayload,
   canonicalHarnessLabel,
+  composerFileAccept,
   computePlanBarSummary,
   detectAtMentionTrigger,
   extractInlineHandTypedRefs,
@@ -21,6 +22,7 @@ import {
   formatEffortMeta,
   hasComposerPayload,
   isBinaryWorkspaceFile,
+  isImageAttachmentFile,
   mergeMentionChips,
   middleTruncateWorkspacePath,
   parseWorkspaceRefSpec,
@@ -34,6 +36,11 @@ import {
   validateAttachmentFile,
   type WorkspaceFileCandidate,
 } from "../../apps/desktop-workbench/src/workbench/composer/composer-model.js";
+import {
+  FALLBACK_EMPTY_HARNESS_CAPABILITIES,
+  formatHarnessDisplayName,
+  selectFirstEnabledHarnessId,
+} from "../../apps/desktop-workbench/src/components/harness-presentation.js";
 
 const APP_ROOT = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -55,6 +62,12 @@ function makeCaps(overrides: Partial<HarnessCapabilities> = {}): HarnessCapabili
     supportsReview: true,
     supportsStructuredDiff: true,
     supportsUsageTelemetry: true,
+    supportsInteractiveApproval: true,
+    supportsElicitation: true,
+    supportsNativeResume: true,
+    supportsExternalSessions: true,
+    supportsExternalPreview: true,
+    supportsImageAttachments: true,
     models: ["gpt-5-codex", "o3"],
     defaultModel: "gpt-5-codex",
     permissionModes: [
@@ -62,6 +75,7 @@ function makeCaps(overrides: Partial<HarnessCapabilities> = {}): HarnessCapabili
       { id: "danger-full-access", label: "完全放行", description: "高危放行", dangerous: true },
     ],
     defaultPermissionMode: "read-only",
+    optionDescriptors: [],
     ...overrides,
   };
 }
@@ -695,5 +709,81 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
       title: "任务清单",
       subtitle: "重构会话状态机",
     });
+  });
+
+  it("WKBN-048: supportsImageAttachments 动态剔除 image/* 并拦截图片附件同时放行文档附件", () => {
+    expect(composerFileAccept(true)).toContain("image/*");
+    expect(composerFileAccept(true)).toContain(".txt");
+    expect(composerFileAccept(false)).not.toContain("image/*");
+    expect(composerFileAccept(false)).toContain(".txt");
+    expect(composerFileAccept(false)).toContain(".md");
+
+    expect(isImageAttachmentFile({ name: "shot.png", type: "image/png" })).toBe(true);
+    expect(isImageAttachmentFile({ name: "photo.JPG", type: "" })).toBe(true);
+    expect(isImageAttachmentFile({ name: "notes.txt", type: "text/plain" })).toBe(false);
+
+    const noImgCaps = makeCaps({ supportsImageAttachments: false });
+    const imgCaps = makeCaps({ supportsImageAttachments: true });
+
+    const imgRejected = validateAttachmentFile(
+      { name: "diagram.png", size: 128, type: "image/png" },
+      MAX_EPHEMERAL_BLOB_BYTES,
+      noImgCaps,
+    );
+    expect(imgRejected.ok).toBe(false);
+    if (!imgRejected.ok) {
+      expect(imgRejected.message).toContain("不支持图片");
+    }
+
+    const txtAllowed = validateAttachmentFile(
+      { name: "notes.txt", size: 128, type: "text/plain" },
+      MAX_EPHEMERAL_BLOB_BYTES,
+      noImgCaps,
+    );
+    expect(txtAllowed).toEqual({ ok: true });
+
+    const imgAllowed = validateAttachmentFile(
+      { name: "diagram.png", size: 128, type: "image/png" },
+      MAX_EPHEMERAL_BLOB_BYTES,
+      imgCaps,
+    );
+    expect(imgAllowed).toEqual({ ok: true });
+  });
+
+  it("WKBN-050: 共享驱动展示助手、保守零能力回退与业务源码清除 codex 硬编码特判", () => {
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsInteractiveApproval).toBe(false);
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsImageAttachments).toBe(false);
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.optionDescriptors).toEqual([]);
+
+    expect(
+      formatHarnessDisplayName("custom-acp-cli", { displayName: "Custom ACP" }),
+    ).toBe("Custom ACP");
+    expect(formatHarnessDisplayName("custom-acp-cli")).toBe("custom-acp-cli");
+    expect(formatHarnessDisplayName("", { emptyFallback: "助手" })).toBe("助手");
+
+    expect(
+      selectFirstEnabledHarnessId([
+        { harnessId: "disabled-first", enabled: false },
+        { harnessId: "claude-acp", enabled: true },
+        { harnessId: "codex", enabled: true },
+      ]),
+    ).toBe("claude-acp");
+
+    const nonIconProdFiles = [
+      "src/workbench/DesktopWorkbenchApp.tsx",
+      "src/workbench/composer/ComposerDock.tsx",
+      "src/workbench/composer/composer-model.ts",
+      "src/workbench/sidebar/WorkbenchSidebar.tsx",
+      "src/workbench/sidebar/DirectoryExternalSessions.tsx",
+      "src/workbench/sidebar/sidebar-model.ts",
+      "src/workbench/inspector/InspectorPanel.tsx",
+      "src/workbench/inspector/inspector-model.ts",
+      "src/workbench/modals/NewSessionModal.tsx",
+      "src/workbench/modals/session-modals-model.ts",
+    ];
+    for (const rel of nonIconProdFiles) {
+      const content = readFileSync(join(APP_ROOT, rel), "utf8");
+      expect(content, `${rel} 不得保留非图标 "codex" 字符串硬编码`).not.toMatch(/["']codex["']/);
+    }
   });
 });

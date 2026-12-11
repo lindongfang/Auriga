@@ -151,6 +151,7 @@ impl Fixture {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("create session through host")
@@ -185,6 +186,7 @@ impl Fixture {
             text: text.to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         });
         self.client
             .send_command(command)
@@ -628,6 +630,7 @@ async fn acp_int_02_autonomous_cancel_cannot_finish_the_next_local_turn() {
                 text: NEXT_PROMPT.to_owned(),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -1952,6 +1955,7 @@ impl AttachmentHostHarness {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("create session")
@@ -2007,6 +2011,7 @@ impl AttachmentHostHarness {
                 text: text.to_owned(),
                 attachment_blob_ids: blob_ids,
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await;
         match res {
@@ -2463,6 +2468,7 @@ async fn verify_acp028_finite_approval_timeout() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session")
@@ -2483,6 +2489,7 @@ async fn verify_acp028_finite_approval_timeout() {
             text: "approval-timeout".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt approval-timeout");
@@ -2543,6 +2550,7 @@ async fn verify_acp028_nonblocking_two_phase_soft_cancel() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create hang session")
@@ -2562,6 +2570,7 @@ async fn verify_acp028_nonblocking_two_phase_soft_cancel() {
             text: "soft-cancel-hang".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt soft-cancel-hang");
@@ -2661,6 +2670,7 @@ async fn verify_acp028_cancel_kill_and_recover(
             text: "recovered-after-hang".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("recover new turn after force kill");
@@ -2731,6 +2741,7 @@ async fn acp_030_cross_session_attachment_guard_e2e() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session B")
@@ -2785,6 +2796,7 @@ async fn acp_030_cross_session_attachment_guard_e2e() {
                 text: "cross-session-via-control-plane".to_owned(),
                 attachment_blob_ids: vec![blob_b.to_owned()],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .err()
@@ -2902,6 +2914,7 @@ async fn verify_standard_acp_restore_zero_loopback(use_load_fallback: bool) {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session")
@@ -2923,6 +2936,7 @@ async fn verify_standard_acp_restore_zero_loopback(use_load_fallback: bool) {
             text: "turn-1-before-unload".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("turn 1 prompt");
@@ -3002,6 +3016,7 @@ async fn verify_standard_acp_restore_zero_loopback(use_load_fallback: bool) {
             text: "turn-2-after-restore".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("turn 2 prompt");

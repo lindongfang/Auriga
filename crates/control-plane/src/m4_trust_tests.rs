@@ -29,9 +29,7 @@ use crate::ingress::{ConnectionRegistry, IngressPeerAuth, serve_connection};
 use crate::ports::control_store::{
     ControlStore, ControlStoreError, InMemoryControlStore, PairedDeviceRecord, PairedDeviceWrite,
 };
-use crate::ports::harness::{
-    BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, OpenedHarnessSession,
-};
+use crate::ports::harness::{BoxFuture, HarnessLaunchSpec, HarnessPort, OpenedHarnessSession};
 use crate::ports::snapshot::{
     SessionDirtyState, SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
 };
@@ -122,13 +120,6 @@ impl SnapshotWriteSink for NoopWriteSink {
 
 struct DummyHarness;
 impl HarnessPort for DummyHarness {
-    fn connection_health(
-        &self,
-        _connection_id: &str,
-    ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-        Err(ContractErrorCategory::InternalUnavailable)
-    }
-
     fn start_session(
         &self,
         _spec: HarnessLaunchSpec,
@@ -3554,13 +3545,6 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
     }
 
     impl HarnessPort for TestManualHarness {
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(HarnessConnectionHealth::Ready)
-        }
-
         fn start_session(
             &self,
             _spec: HarnessLaunchSpec,
@@ -3578,6 +3562,7 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
                     session_capabilities: None,
                     initial_model: None,
                     initial_permission_mode: None,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -3893,6 +3878,7 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
         )
         .await
@@ -3905,6 +3891,7 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
             text: "AURIGA_SECRET_PROMPT_DO_NOT_LEAK".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         },
     )
     .await
@@ -3947,6 +3934,7 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
             text: "trigger approvals".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         },
     )
     .await
@@ -4072,6 +4060,7 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
         )
         .await

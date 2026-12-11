@@ -89,6 +89,7 @@ async fn sess_020_host_real_store_cancel_shutdown_recovery_and_hard_delete() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session")
@@ -107,6 +108,7 @@ async fn sess_020_host_real_store_cancel_shutdown_recovery_and_hard_delete() {
             text: "[PERM_ASK] hold turn 0".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("active prompt");
@@ -133,6 +135,7 @@ async fn sess_020_host_real_store_cancel_shutdown_recovery_and_hard_delete() {
             text: "queued-real-Q1".to_owned(),
             attachment_blob_ids: vec![blob_q1.to_owned()],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("queue Q1");
@@ -142,6 +145,7 @@ async fn sess_020_host_real_store_cancel_shutdown_recovery_and_hard_delete() {
             text: "queued-real-Q2".to_owned(),
             attachment_blob_ids: vec![blob_q2.to_owned()],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("queue Q2");
@@ -186,6 +190,7 @@ async fn sess_020_host_real_store_cancel_shutdown_recovery_and_hard_delete() {
             text: "[PERM_ASK] hold before shutdown".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("active before shutdown");
@@ -196,6 +201,7 @@ async fn sess_020_host_real_store_cancel_shutdown_recovery_and_hard_delete() {
             text: "queued-before-shutdown-Q3".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("queue Q3");
@@ -341,6 +347,7 @@ async fn sess_021_host_real_store_full_queue_and_wakeup_failure_no_orphan_blobs(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session")
@@ -356,6 +363,7 @@ async fn sess_021_host_real_store_full_queue_and_wakeup_failure_no_orphan_blobs(
             text: "[PERM_ASK] hold for queue cap".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("active prompt");
@@ -382,6 +390,7 @@ async fn sess_021_host_real_store_full_queue_and_wakeup_failure_no_orphan_blobs(
             text: "queued-ok".to_owned(),
             attachment_blob_ids: vec![blob_ok.to_owned()],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("queue ok");
@@ -393,6 +402,7 @@ async fn sess_021_host_real_store_full_queue_and_wakeup_failure_no_orphan_blobs(
             text: "queued-overflow".to_owned(),
             attachment_blob_ids: vec![blob_full.to_owned()],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect_err("full queue must fail");
@@ -443,6 +453,7 @@ async fn sess_021_host_real_store_full_queue_and_wakeup_failure_no_orphan_blobs(
                 text: Some("should fail on resume".to_owned()),
                 attachment_blob_ids: vec![blob_ext.to_owned()],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
