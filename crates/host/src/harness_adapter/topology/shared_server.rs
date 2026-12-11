@@ -1,0 +1,105 @@
+//! 节点级共享守护进程（`SharedServer`）拓扑参数归一化与窄生命周期契约。
+//!
+//! 具体单驱动多路复用守护实现保留在对应驱动模块内（遵循“三次法则”，待第二个
+//! 共享守护原生驱动接入后再按真实共性提升通用多路池）；本模块负责解耦宿主配置与
+//! 共享守护驱动之间的空置休眠阈值归一化规则。
+
+use std::time::Duration;
+
+use crate::harness_adapter::spi::SharedDaemonIdleSleepOverride;
+
+/// 共享守护全路由空置自动休眠默认阈值（30 分钟 / 1800 秒）。
+pub(crate) const DEFAULT_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT: Duration = Duration::from_mins(30);
+/// 防止 `tokio::time::sleep` 内部 `Instant::now() + dur` 溢出 panic 的安全上界（30 天）。
+pub(crate) const MAX_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT: Duration = Duration::from_hours(720);
+
+/// 归一化空置休眠阈值：`None` 与零时长表示关闭自动休眠，正值钳制至安全上界。
+#[must_use]
+pub(crate) fn normalize_shared_daemon_idle_sleep_timeout(
+    timeout: Option<Duration>,
+) -> Option<Duration> {
+    match timeout {
+        None => None,
+        Some(d) if d.is_zero() => None,
+        Some(d) => Some(d.min(MAX_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT)),
+    }
+}
+
+/// 从环境变量字符串解析空置休眠阈值（缺失/空白/非法值安全回退默认 1800s，`"0"` 关闭）。
+#[must_use]
+pub(crate) fn parse_shared_daemon_idle_sleep_timeout_env(raw: Option<&str>) -> Option<Duration> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Some(DEFAULT_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT);
+    };
+    let Ok(secs) = raw.parse::<u64>() else {
+        return Some(DEFAULT_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT);
+    };
+    normalize_shared_daemon_idle_sleep_timeout(Some(Duration::from_secs(secs)))
+}
+
+/// 依据 [`SharedDaemonIdleSleepOverride`] 与当前生效阈值计算覆盖后的新阈值（`Inherit` 保持原值不变）。
+#[must_use]
+pub(crate) fn resolve_shared_daemon_idle_sleep_override(
+    override_policy: SharedDaemonIdleSleepOverride,
+    current: Option<Duration>,
+) -> Option<Duration> {
+    match override_policy {
+        SharedDaemonIdleSleepOverride::Inherit => current,
+        SharedDaemonIdleSleepOverride::After(duration) => {
+            normalize_shared_daemon_idle_sleep_timeout(Some(duration))
+        }
+        SharedDaemonIdleSleepOverride::Disabled => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_clamps_and_resolves_shared_server_idle_sleep_overrides() {
+        assert_eq!(normalize_shared_daemon_idle_sleep_timeout(None), None);
+        assert_eq!(
+            normalize_shared_daemon_idle_sleep_timeout(Some(Duration::ZERO)),
+            None
+        );
+        assert_eq!(
+            normalize_shared_daemon_idle_sleep_timeout(Some(Duration::from_hours(2000))),
+            Some(MAX_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT)
+        );
+        assert_eq!(
+            parse_shared_daemon_idle_sleep_timeout_env(None),
+            Some(DEFAULT_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT)
+        );
+        assert_eq!(
+            parse_shared_daemon_idle_sleep_timeout_env(Some("bad")),
+            Some(DEFAULT_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT)
+        );
+        assert_eq!(parse_shared_daemon_idle_sleep_timeout_env(Some("0")), None);
+        assert_eq!(
+            parse_shared_daemon_idle_sleep_timeout_env(Some("45")),
+            Some(Duration::from_secs(45))
+        );
+        assert_eq!(
+            resolve_shared_daemon_idle_sleep_override(
+                SharedDaemonIdleSleepOverride::Inherit,
+                Some(Duration::from_secs(99))
+            ),
+            Some(Duration::from_secs(99))
+        );
+        assert_eq!(
+            resolve_shared_daemon_idle_sleep_override(
+                SharedDaemonIdleSleepOverride::After(Duration::ZERO),
+                Some(Duration::from_secs(99))
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_shared_daemon_idle_sleep_override(
+                SharedDaemonIdleSleepOverride::Disabled,
+                Some(Duration::from_secs(99))
+            ),
+            None
+        );
+    }
+}

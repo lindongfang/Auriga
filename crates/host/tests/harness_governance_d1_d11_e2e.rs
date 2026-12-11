@@ -32,11 +32,12 @@ use auriga_control_plane::domain::session_hub::{
 };
 use auriga_control_plane::domain::trust::LocalPeerEvidence;
 use auriga_host::harness_adapter::{
-    DEFAULT_TURN_IDLE_TIMEOUT, HarnessCommandSpec, HarnessRegistryConfig,
+    DEFAULT_TURN_IDLE_TIMEOUT, HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter,
+    PluginHostOptions,
 };
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_host::login_env::LoginEnvProvider;
-use auriga_host::{HeadlessHost, HeadlessHostConfig};
+use auriga_host::{HeadlessHost, HeadlessHostConfig, SharedDaemonIdleSleepOverride};
 use auriga_platform::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
@@ -881,9 +882,18 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
     assert_eq!(DEFAULT_SHARED_SERVER_IDLE_RECLAIM_SECONDS, 7200);
     assert_eq!(DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY, 8);
     assert_eq!(cfg_def.policy.idle_reclaim_seconds, 1800);
+    assert_eq!(
+        cfg_def.shared_daemon_idle_sleep_timeout,
+        SharedDaemonIdleSleepOverride::Inherit
+    );
     if std::env::var_os("AURIGA_CODEX_DAEMON_IDLE_SLEEP_SECS").is_none() {
+        let probe_adapter =
+            HostHarnessAdapter::new(ManagedProcessRegistry::new(), HarnessRegistryConfig::new())
+                .with_plugin_host_options(PluginHostOptions {
+                    shared_daemon_idle_sleep_timeout: cfg_def.shared_daemon_idle_sleep_timeout,
+                });
         assert_eq!(
-            cfg_def.codex_daemon_idle_sleep_timeout,
+            probe_adapter.shared_daemon_idle_sleep_timeout("codex"),
             Some(Duration::from_mins(30))
         );
     }
@@ -918,7 +928,8 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
     );
     cfg_lru.harness_registry = reg_lru;
     cfg_lru.shared_server_idle_reclaim_override = Some(Duration::from_secs(60));
-    cfg_lru.codex_daemon_idle_sleep_timeout = Some(Duration::from_secs(60));
+    cfg_lru.shared_daemon_idle_sleep_timeout =
+        SharedDaemonIdleSleepOverride::After(Duration::from_secs(60));
 
     let host_lru = HeadlessHost::start(cfg_lru).expect("start lru host");
     let mut client_lru = InProcessProtocolClient::connect_local_owner(&host_lru).await;
@@ -1061,7 +1072,8 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
     cfg_diff.harness_registry = reg_diff;
     cfg_diff.idle_reclaim_override = Some(Duration::from_millis(250));
     cfg_diff.shared_server_idle_reclaim_override = Some(Duration::from_millis(2500));
-    cfg_diff.codex_daemon_idle_sleep_timeout = Some(Duration::from_millis(350));
+    cfg_diff.shared_daemon_idle_sleep_timeout =
+        SharedDaemonIdleSleepOverride::After(Duration::from_millis(350));
 
     let host_diff = HeadlessHost::start(cfg_diff).expect("start diff host");
     let mut client_diff = InProcessProtocolClient::connect_local_owner(&host_diff).await;

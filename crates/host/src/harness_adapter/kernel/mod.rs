@@ -1,0 +1,9 @@
+//! 协议中立的 L3 会话共享内核构件（通过组合供各驱动方言复用）。
+//!
+//! 本层严禁反向依赖具体协议驱动实现（`drivers/*`）。
+
+pub mod approvals;
+pub mod attachments;
+pub mod lifecycle;
+pub mod subagents;
+pub mod watchdog;

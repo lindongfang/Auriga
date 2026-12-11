@@ -62,6 +62,19 @@ pub const PROBE_LAG_DELTA_COUNT: usize = 560;
 /// 探针内置通道容量（须足够容纳 `560` 帧不阻塞，确保重放环确定性淘汰早期序号）。
 const PROBE_EVENT_CHANNEL_CAPACITY: usize = 1024;
 
+// harness-governance:allow-probe-fixtures-start
+/// 确定性离线探针内置原生活动样例标识。
+const PROBE_FIXTURE_NATIVE_HARNESS_ID: &str = "codex";
+/// 确定性离线探针内置原生样例展示名。
+const PROBE_FIXTURE_NATIVE_DISPLAY_NAME: &str = "Codex";
+/// 确定性离线探针内置原生样例虚拟程序路径。
+const PROBE_FIXTURE_NATIVE_PROGRAM: &str = "probe://deterministic-codex";
+/// 确定性离线探针内置原生样例虚拟模型列表。
+const PROBE_FIXTURE_NATIVE_MODELS: &[&str] = &["gpt-5.3-codex", "gpt-5.4-codex"];
+/// 确定性离线探针内置原生样例默认模型。
+const PROBE_FIXTURE_NATIVE_DEFAULT_MODEL: &str = "gpt-5.3-codex";
+// harness-governance:allow-probe-fixtures-end
+
 /// 进程内确定性模拟协议探针驱动。
 pub struct ProbeHarnessPort {
     session_counter: AtomicU64,
@@ -92,7 +105,7 @@ impl ProbeHarnessPort {
         if harness_id == PROBE_UNSUPPORTED_HARNESS_ID {
             return HarnessCapabilities::default();
         }
-        if harness_id == "codex" {
+        if harness_id == PROBE_FIXTURE_NATIVE_HARNESS_ID {
             return HarnessCapabilities {
                 driver_track: DriverTrackWire::Native,
                 supports_effort: true,
@@ -103,8 +116,11 @@ impl ProbeHarnessPort {
                 supports_review: true,
                 supports_structured_diff: true,
                 supports_usage_telemetry: true,
-                models: vec!["gpt-5.3-codex".to_owned(), "gpt-5.4-codex".to_owned()],
-                default_model: Some("gpt-5.3-codex".to_owned()),
+                models: PROBE_FIXTURE_NATIVE_MODELS
+                    .iter()
+                    .map(|m| (*m).to_owned())
+                    .collect(),
+                default_model: Some(PROBE_FIXTURE_NATIVE_DEFAULT_MODEL.to_owned()),
                 permission_modes: vec![
                     HarnessPermissionModeWire {
                         id: "workspace-write".to_owned(),
@@ -159,13 +175,13 @@ impl ProbeHarnessPort {
     fn build_runtime_configs() -> Vec<HarnessRuntimeConfigItem> {
         vec![
             HarnessRuntimeConfigItem {
-                harness_id: "codex".to_owned(),
+                harness_id: PROBE_FIXTURE_NATIVE_HARNESS_ID.to_owned(),
                 enabled: true,
-                custom_program: Some("probe://deterministic-codex".to_owned()),
-                detected_program: Some("probe://deterministic-codex".to_owned()),
+                custom_program: Some(PROBE_FIXTURE_NATIVE_PROGRAM.to_owned()),
+                detected_program: Some(PROBE_FIXTURE_NATIVE_PROGRAM.to_owned()),
                 default_permission_mode: None,
-                capabilities: Self::probe_capabilities("codex"),
-                display_name: Some("Codex".to_owned()),
+                capabilities: Self::probe_capabilities(PROBE_FIXTURE_NATIVE_HARNESS_ID),
+                display_name: Some(PROBE_FIXTURE_NATIVE_DISPLAY_NAME.to_owned()),
                 custom_args: Vec::new(),
                 source: Some(HarnessIntegrationSource::BuiltinPlugin),
                 removable: false,
@@ -209,7 +225,7 @@ impl HarnessPort for ProbeHarnessPort {
     }
 
     fn native_lifecycle(&self, harness_id: &str) -> BoxFuture<'_, HarnessNativeLifecycle> {
-        let lifecycle = if harness_id.trim() == "codex" {
+        let lifecycle = if harness_id.trim() == PROBE_FIXTURE_NATIVE_HARNESS_ID {
             HarnessNativeLifecycle::SharedServer
         } else {
             HarnessNativeLifecycle::SessionProcess
@@ -465,13 +481,15 @@ impl HarnessPort for ProbeHarnessPort {
             .unwrap_or_default();
         let catalog = vec![
             HarnessCatalogEntry {
-                harness_id: "codex".to_owned(),
-                display_name: "Codex".to_owned(),
+                harness_id: PROBE_FIXTURE_NATIVE_HARNESS_ID.to_owned(),
+                display_name: PROBE_FIXTURE_NATIVE_DISPLAY_NAME.to_owned(),
                 driver_track: DriverTrackWire::Native,
                 default_args: vec!["app-server".to_owned(), "--stdio".to_owned()],
-                detected_program: Some("probe://deterministic-codex".to_owned()),
+                detected_program: Some(PROBE_FIXTURE_NATIVE_PROGRAM.to_owned()),
                 installed: true,
-                integrated: integrated_ids.iter().any(|id| id == "codex"),
+                integrated: integrated_ids
+                    .iter()
+                    .any(|id| id == PROBE_FIXTURE_NATIVE_HARNESS_ID),
             },
             HarnessCatalogEntry {
                 harness_id: "pi".to_owned(),
@@ -506,7 +524,8 @@ impl HarnessPort for ProbeHarnessPort {
             Ok(id) => id,
             Err(err) => return Box::pin(async move { Err(err) }),
         };
-        if hid == "codex"
+        let builtin_plugin_ids = crate::harness_adapter::drivers::builtin_plugin_ids();
+        if builtin_plugin_ids.iter().any(|id| id == &hid)
             && matches!(
                 params.source,
                 Some(HarnessIntegrationSource::DeclarativeAcp)
@@ -567,7 +586,9 @@ impl HarnessPort for ProbeHarnessPort {
             return Box::pin(async move { Ok(updated) });
         }
 
-        let is_builtin_plugin = hid == "codex";
+        let is_builtin_plugin = crate::harness_adapter::drivers::builtin_plugin_ids()
+            .iter()
+            .any(|id| id == &hid);
         let item = HarnessRuntimeConfigItem {
             harness_id: hid.clone(),
             enabled: params.enabled,

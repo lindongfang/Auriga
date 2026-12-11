@@ -1,27 +1,20 @@
 //! L3 宿主多驱动静态二分选路、跨轨原生会话隔离与逻辑插件注册 SPI。
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use auriga_contract::{
-    ContractErrorCategory, ElicitationOptionWire, ElicitationQuestionWire, HarnessCapabilities,
-};
+use auriga_contract::{ContractErrorCategory, HarnessCapabilities};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth,
-    HarnessElicitationDecision, HarnessInitialSessionConfig, HarnessLaunchSpec,
-    OpenedHarnessSession, StartedHarnessSession,
-};
-use auriga_harness_driver::{
-    DriverElicitationAnswer, DriverElicitationDecision, DriverElicitationQuestion,
+    HarnessInitialSessionConfig, HarnessLaunchSpec, OpenedHarnessSession, StartedHarnessSession,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
 use tokio_util::sync::CancellationToken;
 
-use crate::harness_adapter::blob_bridge::{AttachmentAccessGuard, BlobPromptBudget};
 use crate::harness_adapter::descriptor::{HarnessDescriptor, NativeLifecycle};
+use crate::harness_adapter::kernel::attachments::{AttachmentAccessGuard, BlobPromptBudget};
 use crate::harness_guardrails::HarnessRuntimeStore;
 use crate::login_env::LoginEnvProvider;
 
@@ -35,31 +28,28 @@ pub enum DriverTrack {
     Native,
 }
 
-/// 跨轨保留前缀清单（若传入明显属于他轨的原生会话 ID，必须前置拦截返回 `CapabilityUnsupported`）。
-const NATIVE_TRACK_PREFIXES: &[&str] = &[
-    "auriga-native:",
-    "codex-thread:",
-    "pi-rpc:",
-    "claude-stream:",
-];
+/// 跨轨未插件化保留前缀清单（若传入明显属于未插件化或保留轨道的原生会话 ID，必须前置拦截返回 `CapabilityUnsupported`）。
+const RESERVED_FOREIGN_NATIVE_PREFIXES: &[&str] = &["auriga-native:", "pi-rpc:", "claude-stream:"];
 const STANDARD_ACP_TRACK_PREFIXES: &[&str] = &["acp:"];
 
-/// 校验给定原生会话标识是否与目标驱动轨道隔离兼容。
+/// 校验给定原生会话标识是否与目标驱动轨道（含动态已注册插件声明前缀）隔离兼容。
 ///
 /// 严禁把 A 轨生成的保留前缀原生会话标识盲传给 B 轨恢复、预览或删除。
 ///
 /// # Errors
 ///
 /// 当检测到明显跨轨保留前缀时返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-pub fn validate_native_session_track_isolation(
+pub fn validate_native_session_track_isolation_with_prefixes(
     track: DriverTrack,
     native_session_id: &str,
+    registered_native_prefixes: &[&str],
 ) -> Result<(), ContractErrorCategory> {
     let trimmed = native_session_id.trim();
     match track {
         DriverTrack::StandardAcp => {
-            if NATIVE_TRACK_PREFIXES
+            if registered_native_prefixes
                 .iter()
+                .chain(RESERVED_FOREIGN_NATIVE_PREFIXES.iter())
                 .any(|prefix| trimmed.starts_with(prefix))
             {
                 return Err(ContractErrorCategory::CapabilityUnsupported);
@@ -75,6 +65,32 @@ pub fn validate_native_session_track_isolation(
         }
     }
     Ok(())
+}
+
+/// 宿主持有 `host.lock` 后触发插件一次性启动准备的只读上下文。
+#[derive(Clone, Copy, Debug)]
+pub struct HostStartContext<'a> {
+    /// 宿主实例独占的数据根目录（例如用于清扫崩溃残留的运行时临时副本）。
+    pub data_dir: &'a Path,
+}
+
+/// 共享守护全路由空置自动休眠覆盖策略（用于替代含糊的嵌套 `Option`）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SharedDaemonIdleSleepOverride {
+    /// 未提供外部覆盖，由插件自行读取其环境变量及默认策略。
+    #[default]
+    Inherit,
+    /// 外部显式覆盖为空置指定时长后休眠（零时长在归一化阶段等价关闭）。
+    After(Duration),
+    /// 外部显式关闭自动休眠。
+    Disabled,
+}
+
+/// 宿主运行时向插件下发的通用可选选项（零厂商专属字段）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PluginHostOptions {
+    /// 共享守护全路由空置自动休眠阈值覆盖策略。
+    pub shared_daemon_idle_sleep_timeout: SharedDaemonIdleSleepOverride,
 }
 
 /// 门面向下行驱动后端透传的运行期配置快照。
@@ -267,9 +283,9 @@ pub trait HarnessDriverBackend: Send + Sync {
     }
 }
 
-/// 逻辑驱动插件抽象：将原生驱动的标识、声明式描述符与后端实例打包挂载至 [`DriverPluginRegistry`]。
+/// 逻辑驱动插件抽象：将原生驱动的标识、声明式描述符与后端实例打包挂载至 [`crate::harness_adapter::registry::DriverPluginRegistry`]。
 pub trait HarnessDriverPlugin: Send + Sync {
-    /// 目标插件稳定的小写标识（如 `"codex"`）。
+    /// 目标插件稳定的小写标识（例如对应所实现的原生 CLI 标识）。
     fn harness_id(&self) -> &str;
 
     /// 面向界面展示的简明名称。
@@ -282,12 +298,24 @@ pub trait HarnessDriverPlugin: Send + Sync {
 
     /// 返回该插件承载的异步后端实例。
     fn backend(&self) -> Arc<dyn HarnessDriverBackend>;
+
+    /// 本原生轨道签发会话 ID 的保留前缀，用于跨轨隔离校验。
+    fn native_session_prefix(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// 宿主成功获取独占 `host.lock` 且尚未装配活跃会话时执行的一次性启动清理钩子。
+    fn on_host_start(&self, _ctx: &HostStartContext<'_>) {}
+
+    /// 在构建或更新适配器阶段下发通用宿主选项（非共享守护插件直接忽略）。
+    fn apply_host_options(&self, _opts: &PluginHostOptions) {}
 }
 
 /// 面向静态描述符与任意后端实例的通用逻辑插件封装（便于扩展与测试注册）。
 pub struct StaticDriverPlugin {
     descriptor: Arc<dyn HarnessDescriptor>,
     backend: Arc<dyn HarnessDriverBackend>,
+    native_session_prefix: Option<&'static str>,
 }
 
 impl StaticDriverPlugin {
@@ -300,7 +328,15 @@ impl StaticDriverPlugin {
         Self {
             descriptor,
             backend,
+            native_session_prefix: None,
         }
+    }
+
+    /// 附加该插件签发原生会话 ID 的保留前缀（用于覆盖注册时保留跨轨隔离契约）。
+    #[must_use]
+    pub const fn with_native_session_prefix(mut self, prefix: Option<&'static str>) -> Self {
+        self.native_session_prefix = prefix;
+        self
     }
 }
 
@@ -316,128 +352,8 @@ impl HarnessDriverPlugin for StaticDriverPlugin {
     fn backend(&self) -> Arc<dyn HarnessDriverBackend> {
         Arc::clone(&self.backend)
     }
-}
 
-/// 宿主逻辑驱动插件注册中心（取代历史硬编码与双轨路由表，路线 1）。
-#[derive(Default)]
-pub struct DriverPluginRegistry {
-    plugins: BTreeMap<String, Arc<dyn HarnessDriverPlugin>>,
-}
-
-impl DriverPluginRegistry {
-    /// 创建空的逻辑插件注册中心。
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 注册或覆盖指定 `harness_id` 对应的逻辑驱动插件。
-    pub fn register(&mut self, plugin: Arc<dyn HarnessDriverPlugin>) {
-        let id = plugin.harness_id().trim().to_owned();
-        if !id.is_empty() {
-            self.plugins.insert(id, plugin);
-        }
-    }
-
-    /// 使用指定 `harness_id`（可用于测试多别名共享同一后端实例）注册逻辑插件。
-    pub fn register_for_id(
-        &mut self,
-        harness_id: impl Into<String>,
-        plugin: Arc<dyn HarnessDriverPlugin>,
-    ) {
-        let id = harness_id.into();
-        let trimmed = id.trim();
-        if !trimmed.is_empty() {
-            self.plugins.insert(trimmed.to_owned(), plugin);
-        }
-    }
-
-    /// 判断目标 `harness_id` 是否已作为内置/注册插件挂载。
-    #[must_use]
-    pub fn contains(&self, harness_id: &str) -> bool {
-        self.plugins.contains_key(harness_id.trim())
-    }
-
-    /// 按 `harness_id` 检索已注册插件。
-    #[must_use]
-    pub fn get(&self, harness_id: &str) -> Option<&Arc<dyn HarnessDriverPlugin>> {
-        self.plugins.get(harness_id.trim())
-    }
-
-    /// 按 `harness_id` 同步查表获取对应异步后端实例。
-    #[must_use]
-    pub fn backend_for(&self, harness_id: &str) -> Option<Arc<dyn HarnessDriverBackend>> {
-        self.get(harness_id).map(|plugin| plugin.backend())
-    }
-
-    /// 按稳定字典序返回全部已注册插件标识。
-    #[must_use]
-    pub fn plugin_ids(&self) -> Vec<String> {
-        self.plugins.keys().cloned().collect()
-    }
-
-    /// 按指针去重返回当前注册的独立后端实例列表（用于停机排空与同步取消）。
-    #[must_use]
-    pub fn unique_backends(&self) -> Vec<Arc<dyn HarnessDriverBackend>> {
-        let mut unique: Vec<Arc<dyn HarnessDriverBackend>> = Vec::with_capacity(self.plugins.len());
-        for plugin in self.plugins.values() {
-            let backend = plugin.backend();
-            if !unique
-                .iter()
-                .any(|existing| Arc::ptr_eq(existing, &backend))
-            {
-                unique.push(backend);
-            }
-        }
-        unique
-    }
-}
-
-/// 将驱动层归一化提问子题集合转换为上行契约 [`ElicitationQuestionWire`] 列表。
-#[must_use]
-pub fn driver_questions_to_wire(
-    questions: &[DriverElicitationQuestion],
-) -> Vec<ElicitationQuestionWire> {
-    questions
-        .iter()
-        .map(|q| ElicitationQuestionWire {
-            id: q.id.clone(),
-            short_stem: q.short_stem.clone(),
-            prompt: q.prompt.clone(),
-            multi_select: q.multi_select,
-            options: q
-                .options
-                .iter()
-                .map(|opt| ElicitationOptionWire {
-                    id: opt.id.clone(),
-                    label: opt.label.clone(),
-                    description: opt.description.clone(),
-                    recommended: opt.recommended,
-                })
-                .collect(),
-        })
-        .collect()
-}
-
-/// 将控制面回传的 [`HarnessElicitationDecision`] 转换为驱动层决策模型。
-#[must_use]
-pub fn harness_decision_to_driver(
-    decision: HarnessElicitationDecision,
-) -> DriverElicitationDecision {
-    match decision {
-        HarnessElicitationDecision::Submit {
-            answers,
-            custom_note,
-        } => DriverElicitationDecision::Submit {
-            answers: answers
-                .into_iter()
-                .map(|ans| DriverElicitationAnswer {
-                    question_id: ans.question_id,
-                    selected_option_ids: ans.selected_option_ids,
-                })
-                .collect(),
-            custom_note,
-        },
-        HarnessElicitationDecision::Cancelled => DriverElicitationDecision::Cancelled,
+    fn native_session_prefix(&self) -> Option<&'static str> {
+        self.native_session_prefix
     }
 }

@@ -18,10 +18,10 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::elicitation::{
-    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationRequest,
-    DriverElicitationDecision, PendingReverseKind, build_acp_elicitation_response_value,
-    parse_acp_elicitation_params,
+use crate::elicitation::DriverElicitationDecision;
+use crate::engines::acp::elicitation::{
+    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationRequest, PendingReverseKind,
+    build_acp_elicitation_response_value, parse_acp_elicitation_params,
 };
 use crate::engines::acp::protocol::{
     AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams, AcpPermissionRequest,

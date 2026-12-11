@@ -24,7 +24,7 @@ use auriga_harness_driver::{
     CodexServerNotification, ModelListParams, ThreadStartParams, TurnStartParams, connect_acp,
     connect_codex_app_server,
 };
-use auriga_host::harness_adapter::drivers::codex_app_server_backend::resolve_codex_native_command;
+use auriga_host::harness_adapter::drivers::codex::resolve_codex_native_command;
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter};
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_host::login_env::LoginEnvProvider;

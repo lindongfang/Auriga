@@ -27,10 +27,12 @@ use auriga_harness_driver::{
     ThreadForkParams, ThreadReadParams, ThreadRevertParams, ThreadStartParams, TurnStartParams,
     connect_codex_app_server,
 };
-use auriga_host::harness_adapter::blob_bridge::{AttachmentAccessGuard, TranscriptAttachmentGuard};
-use auriga_host::harness_adapter::drivers::codex_app_server_backend::{
+use auriga_host::harness_adapter::drivers::codex::{
     CODEX_NATIVE_SESSION_PREFIX, decode_codex_native_id, encode_codex_native_id,
     resolve_codex_native_command,
+};
+use auriga_host::harness_adapter::kernel::attachments::{
+    AttachmentAccessGuard, TranscriptAttachmentGuard,
 };
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter};
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
@@ -4644,7 +4646,8 @@ async fn verify_acp055_headless_host_idle_reclaim_sleep_and_transparent_resume()
     // 控制面空闲 150ms 卸载会话（保留 native_session_id），随后共享守护空置 200ms 自动休眠退出。
     cfg.idle_reclaim_override = Some(Duration::from_millis(150));
     cfg.shared_server_idle_reclaim_override = Some(Duration::from_millis(150));
-    cfg.codex_daemon_idle_sleep_timeout = Some(Duration::from_millis(200));
+    cfg.shared_daemon_idle_sleep_timeout =
+        auriga_host::SharedDaemonIdleSleepOverride::After(Duration::from_millis(200));
 
     let host = HeadlessHost::start(cfg).expect("start acp055 host");
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
@@ -5386,7 +5389,8 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
     );
     cfg.idle_reclaim_override = Some(Duration::from_millis(140));
     cfg.shared_server_idle_reclaim_override = Some(Duration::from_millis(140));
-    cfg.codex_daemon_idle_sleep_timeout = Some(Duration::from_millis(200));
+    cfg.shared_daemon_idle_sleep_timeout =
+        auriga_host::SharedDaemonIdleSleepOverride::After(Duration::from_millis(200));
 
     let host = HeadlessHost::start(cfg).expect("start retain host");
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;

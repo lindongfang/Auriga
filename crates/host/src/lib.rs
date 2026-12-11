@@ -32,6 +32,7 @@ pub mod worktree_adapter;
 
 pub use blob_adapter::HostBlobLeaseAdapter;
 pub use blob_read::{BlobReadOutcome, MAX_BLOB_RESPONSE_BYTES, read_blob_range_from_dir};
+pub use harness_adapter::SharedDaemonIdleSleepOverride;
 pub use remote_gateway_adapter::{
     HostRemoteBackend, HostRemoteGatewayController, PlatformTlsIdentitySigner,
 };

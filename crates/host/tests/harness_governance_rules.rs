@@ -18,13 +18,13 @@ use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessLaunchSpec, HarnessPort,
     OpenedHarnessSession,
 };
-use auriga_host::harness_adapter::descriptor::builtin_descriptors;
-use auriga_host::harness_adapter::drivers::acp_backend::AcpBackend;
-use auriga_host::harness_adapter::drivers::codex_app_server_backend::CodexDriverPlugin;
-use auriga_host::harness_adapter::spi::{
-    DriverPluginRegistry, DriverRuntimeConfig, DriverTrack, HarnessDriverBackend,
+use auriga_host::harness_adapter::drivers::{
+    acp::AcpBackend, builtin_catalog_descriptors, builtin_plugin_registry, codex::CodexDriverPlugin,
 };
-use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter};
+use auriga_host::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
+use auriga_host::harness_adapter::{
+    DriverPluginRegistry, HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter,
+};
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
 
@@ -579,7 +579,7 @@ impl HarnessDriverBackend for MissingBinaryNativeBackend {
 async fn builtin_descriptors_and_default_registry_only_use_minimal_protocol_args() {
     let mut violations = Vec::new();
 
-    for desc in builtin_descriptors() {
+    for desc in builtin_catalog_descriptors() {
         let args: Vec<String> = desc
             .default_args()
             .into_iter()
@@ -882,5 +882,741 @@ async fn native_plugin_missing_binary_errors_without_falling_back_to_acp() {
         mock_backend.calls(),
         1,
         "已注册原生插件必须 100% 静态直达并透传错误，严禁二次滑轨至 AcpBackend"
+    );
+}
+
+#[derive(Clone, Debug)]
+struct NativePluginLiteralRule {
+    id: String,
+    session_prefix: Option<String>,
+    upper_env_prefix: String,
+    storage_env_var: Option<String>,
+    storage_dir_name: Option<String>,
+}
+
+fn collect_registered_native_plugin_literal_rules() -> Vec<NativePluginLiteralRule> {
+    let commands = Arc::new(RwLock::new(HarnessRegistryConfig::new()));
+    let registry = builtin_plugin_registry(commands);
+    registry
+        .unique_plugins()
+        .into_iter()
+        .map(|plugin| {
+            let id = plugin.harness_id().trim().to_owned();
+            let upper_env_prefix = format!("AURIGA_{}_", id.to_ascii_uppercase());
+            let session_prefix = plugin.native_session_prefix().map(str::to_owned);
+            let (storage_env_var, storage_dir_name) = plugin
+                .descriptor()
+                .native_storage_dir_spec()
+                .map_or((None, None), |(env_var, dir_name)| {
+                    (Some(env_var.to_owned()), Some(dir_name.to_owned()))
+                });
+            NativePluginLiteralRule {
+                id,
+                session_prefix,
+                upper_env_prefix,
+                storage_env_var,
+                storage_dir_name,
+            }
+        })
+        .collect()
+}
+
+const ALLOW_PROBE_FIXTURES_START: &str = "// harness-governance:allow-probe-fixtures-start";
+const ALLOW_PROBE_FIXTURES_END: &str = "// harness-governance:allow-probe-fixtures-end";
+const PROBE_HARNESS_REL_PATH: &str = "crates/host/src/probe_harness.rs";
+
+/// 在剥离注释前处理 `probe_harness.rs` 成对夹具豁免标记并校验非法/未闭合/跨文件伪造标记。
+fn preprocess_probe_fixture_markers(rel_path: &str, source: &str) -> (String, Vec<String>) {
+    let is_probe_harness = rel_path == PROBE_HARNESS_REL_PATH;
+    let mut violations = Vec::new();
+    let mut masked_lines = Vec::new();
+    let mut in_block = false;
+
+    for (idx, line) in source.split('\n').enumerate() {
+        let line_no = idx + 1;
+        let trimmed = line.trim();
+        let has_cr = line.ends_with('\r');
+        let push_blank = |out: &mut Vec<String>| {
+            out.push(if has_cr {
+                "\r".to_owned()
+            } else {
+                String::new()
+            });
+        };
+
+        if trimmed == ALLOW_PROBE_FIXTURES_START {
+            if !is_probe_harness {
+                violations.push(format!(
+                    "{rel_path}:{line_no}: 仅 {PROBE_HARNESS_REL_PATH} 允许声明 {ALLOW_PROBE_FIXTURES_START}"
+                ));
+            } else if in_block {
+                violations.push(format!(
+                    "{rel_path}:{line_no}: 禁止嵌套重复声明 {ALLOW_PROBE_FIXTURES_START}"
+                ));
+            } else {
+                in_block = true;
+            }
+            push_blank(&mut masked_lines);
+            continue;
+        }
+        if trimmed == ALLOW_PROBE_FIXTURES_END {
+            if !is_probe_harness {
+                violations.push(format!(
+                    "{rel_path}:{line_no}: 仅 {PROBE_HARNESS_REL_PATH} 允许声明 {ALLOW_PROBE_FIXTURES_END}"
+                ));
+            } else if !in_block {
+                violations.push(format!(
+                    "{rel_path}:{line_no}: 发现未配对的孤立 {ALLOW_PROBE_FIXTURES_END}"
+                ));
+            } else {
+                in_block = false;
+            }
+            push_blank(&mut masked_lines);
+            continue;
+        }
+        if trimmed.starts_with("//") && trimmed.contains("allow-probe-fixtures") {
+            violations.push(format!(
+                "{rel_path}:{line_no}: 发现非法或变体的 allow-probe-fixtures 豁免注释标记"
+            ));
+        }
+
+        if in_block && is_probe_harness {
+            push_blank(&mut masked_lines);
+        } else {
+            masked_lines.push(line.to_owned());
+        }
+    }
+
+    if in_block {
+        violations.push(format!(
+            "{rel_path}: {ALLOW_PROBE_FIXTURES_START} 缺少配对的闭合标记 {ALLOW_PROBE_FIXTURES_END}"
+        ));
+    }
+
+    (masked_lines.join("\n"), violations)
+}
+
+fn contains_storage_dir_literal(trimmed: &str, dir_name: &str) -> bool {
+    trimmed == dir_name
+        || trimmed.contains(&format!("/{dir_name}"))
+        || trimmed.contains(&format!("\\{dir_name}"))
+        || trimmed.contains(&format!("{dir_name}/"))
+        || trimmed.contains(&format!("{dir_name}\\"))
+}
+
+fn scan_native_plugin_literals_source(
+    rel_path: &str,
+    source: &str,
+    rules: &[NativePluginLiteralRule],
+) -> Vec<String> {
+    let (masked_source, mut violations) = preprocess_probe_fixture_markers(rel_path, source);
+    let no_comments = strip_rust_comments(&masked_source);
+    let prod_only = strip_cfg_test_items(&no_comments);
+
+    for (line, lit) in extract_rust_string_literals(&prod_only) {
+        let trimmed = lit.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        for rule in rules {
+            let owned_dir_prefix = format!("crates/host/src/harness_adapter/drivers/{}/", rule.id);
+            if rel_path.starts_with(&owned_dir_prefix) {
+                continue;
+            }
+            if trimmed.eq_ignore_ascii_case(&rule.id) {
+                violations.push(format!(
+                    "{rel_path}:{line}: 非插件所属模块禁止硬编码已注册原生插件 ID 字面量 {trimmed:?}"
+                ));
+            }
+            if let Some(ref prefix) = rule.session_prefix
+                && trimmed.contains(prefix)
+            {
+                violations.push(format!(
+                    "{rel_path}:{line}: 非插件所属模块禁止硬编码原生会话前缀字面量 {trimmed:?}"
+                ));
+            }
+            if trimmed.contains(&rule.upper_env_prefix) {
+                violations.push(format!(
+                    "{rel_path}:{line}: 非插件所属模块禁止硬编码原生插件环境变量前缀 {trimmed:?}"
+                ));
+            }
+            if let Some(ref env_var) = rule.storage_env_var
+                && trimmed.contains(env_var)
+            {
+                violations.push(format!(
+                    "{rel_path}:{line}: 非插件所属模块禁止硬编码原生存储环境变量 {trimmed:?}"
+                ));
+            }
+            if let Some(ref dir_name) = rule.storage_dir_name
+                && contains_storage_dir_literal(trimmed, dir_name)
+            {
+                violations.push(format!(
+                    "{rel_path}:{line}: 非插件所属模块禁止硬编码原生存储目录 {trimmed:?}"
+                ));
+            }
+        }
+    }
+
+    violations
+}
+
+#[test]
+fn host_sources_isolate_registered_native_plugin_literals() {
+    let rules = collect_registered_native_plugin_literal_rules();
+    assert!(
+        !rules.is_empty(),
+        "builtin_plugin_registry 不应为空，确保原生插件字面量隔离规则不退化"
+    );
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    collect_rust_files(&repo_root.join("crates/host/src"), &mut files);
+    assert!(
+        files.len() >= 15,
+        "预期扫描 crates/host/src/ 生产源码数 >= 15，实际为 {}",
+        files.len()
+    );
+
+    let mut violations = Vec::new();
+    for path in files {
+        let rel_path = path
+            .strip_prefix(&repo_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("无法读取源码文件 {rel_path}: {err}"));
+        violations.extend(scan_native_plugin_literals_source(
+            &rel_path, &source, &rules,
+        ));
+    }
+
+    assert!(
+        violations.is_empty(),
+        "发现违反原生插件字面量隔离红线（零业务模块白名单）的生产源码：\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn native_plugin_literal_guard_self_check_enforces_rules_and_markers() {
+    let rules = collect_registered_native_plugin_literal_rules();
+
+    let benign_generic = r#"
+        // 注释里的 "codex" / "codex-thread:" / CODEX_HOME 不应报警
+        pub fn helper() -> &'static str {
+            "standard-acp"
+        }
+        #[cfg(test)]
+        mod tests {
+            fn test_helper() {
+                let _ = ("codex", "codex-thread:1", "AURIGA_CODEX_APP_SERVER_CMD", "CODEX_HOME", ".codex");
+            }
+        }
+    "#;
+    assert!(
+        scan_native_plugin_literals_source("crates/host/src/runtime.rs", benign_generic, &rules)
+            .is_empty()
+    );
+
+    let benign_probe_block = r#"
+        // harness-governance:allow-probe-fixtures-start
+        const FIXTURE: &str = "codex";
+        const FIXTURE_ENV: &str = "CODEX_HOME";
+        // harness-governance:allow-probe-fixtures-end
+        pub fn ok() -> &'static str { "probe" }
+    "#;
+    assert!(
+        scan_native_plugin_literals_source(PROBE_HARNESS_REL_PATH, benign_probe_block, &rules)
+            .is_empty()
+    );
+
+    let benign_owned_driver = r#"
+        pub const PREFIX: &str = "codex-thread:";
+        pub const DIR: &str = ".codex";
+    "#;
+    assert!(
+        scan_native_plugin_literals_source(
+            "crates/host/src/harness_adapter/drivers/codex/plugin.rs",
+            benign_owned_driver,
+            &rules,
+        )
+        .is_empty()
+    );
+
+    for bad_code in [
+        r#"fn bad() { let _ = "codex"; }"#,
+        r#"fn bad() { let _ = "codex-thread:abc"; }"#,
+        r#"fn bad() { let _ = "AURIGA_CODEX_APP_SERVER_CMD"; }"#,
+        r#"fn bad() { let _ = "CODEX_HOME"; }"#,
+        r#"fn bad() { let _ = ".codex"; }"#,
+    ] {
+        let hits =
+            scan_native_plugin_literals_source("crates/host/src/runtime.rs", bad_code, &rules);
+        assert!(
+            !hits.is_empty(),
+            "负向自检失败：应当拦截业务模块注入的原生字面量 -> {bad_code}"
+        );
+    }
+
+    // 伪造/未闭合/孤立/嵌套/跨文件豁免标记均须拦截
+    assert!(
+        !scan_native_plugin_literals_source(
+            "crates/host/src/runtime.rs",
+            "// harness-governance:allow-probe-fixtures-start\nlet _ = \"codex\";\n// harness-governance:allow-probe-fixtures-end",
+            &rules,
+        )
+        .is_empty(),
+        "非 probe_harness.rs 文件严禁使用 allow-probe-fixtures 标记"
+    );
+    assert!(
+        !scan_native_plugin_literals_source(
+            PROBE_HARNESS_REL_PATH,
+            "// harness-governance:allow-probe-fixtures-start\nconst X: &str = \"x\";",
+            &rules,
+        )
+        .is_empty(),
+        "未闭合 allow-probe-fixtures-start 必须报错"
+    );
+    assert!(
+        !scan_native_plugin_literals_source(
+            PROBE_HARNESS_REL_PATH,
+            "// harness-governance:allow-probe-fixtures-end\nfn x() {}",
+            &rules,
+        )
+        .is_empty(),
+        "孤立 allow-probe-fixtures-end 必须报错"
+    );
+    assert!(
+        !scan_native_plugin_literals_source(
+            PROBE_HARNESS_REL_PATH,
+            "// harness-governance:allow-probe-fixtures-start\n// harness-governance:allow-probe-fixtures-start\n// harness-governance:allow-probe-fixtures-end",
+            &rules,
+        )
+        .is_empty(),
+        "嵌套 allow-probe-fixtures-start 必须报错"
+    );
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CrossImportLayer {
+    Drivers,
+    Engines,
+}
+
+impl CrossImportLayer {
+    fn root_rel(self) -> &'static str {
+        match self {
+            Self::Drivers => "crates/host/src/harness_adapter/drivers",
+            Self::Engines => "crates/harness-driver/src/engines",
+        }
+    }
+
+    fn layer_ident(self) -> &'static str {
+        match self {
+            Self::Drivers => "drivers",
+            Self::Engines => "engines",
+        }
+    }
+
+    fn crate_prefix(self) -> &'static [&'static str] {
+        match self {
+            Self::Drivers => &["crate", "harness_adapter", "drivers"],
+            Self::Engines => &["crate", "engines"],
+        }
+    }
+}
+
+/// 遮蔽生产源码中的字符串与字符字面量（保留 `\n` 行号），避免字符串内伪路径误触发静态导入扫描。
+fn mask_rust_literals(prod_code: &str) -> String {
+    let chars: Vec<char> = prod_code.chars().collect();
+    let mut out = String::with_capacity(prod_code.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        if let Some((prefix_len, hashes)) = match_raw_string_start(&chars, i) {
+            let (end, _) = scan_raw_string(&chars, i, prefix_len, hashes);
+            push_masked(&mut out, &chars, i, end);
+            i = end;
+            continue;
+        }
+        if let Some(prefix_len) = match_quoted_string_start(&chars, i) {
+            let (end, _) = scan_quoted_string(&chars, i, prefix_len);
+            push_masked(&mut out, &chars, i, end);
+            i = end;
+            continue;
+        }
+        if let Some(end) = match_char_literal_end(&chars, i) {
+            push_masked(&mut out, &chars, i, end);
+            i = end;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
+struct PathToken {
+    line: usize,
+    text: String,
+}
+
+fn tokenize_path_tokens(masked_code: &str) -> Vec<PathToken> {
+    let chars: Vec<char> = masked_code.chars().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    let mut line = 1usize;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\n' {
+            line += 1;
+            i += 1;
+            continue;
+        }
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if ch == ':' && chars.get(i + 1).copied() == Some(':') {
+            tokens.push(PathToken {
+                line,
+                text: "::".to_owned(),
+            });
+            i += 2;
+            continue;
+        }
+        if matches!(ch, '{' | '}' | ',' | ';' | '(' | ')' | '[' | ']') {
+            tokens.push(PathToken {
+                line,
+                text: ch.to_string(),
+            });
+            i += 1;
+            continue;
+        }
+        if is_ident_continue(ch) {
+            let start = i;
+            i += 1;
+            while i < chars.len() && is_ident_continue(chars[i]) {
+                i += 1;
+            }
+            let ident: String = chars[start..i].iter().collect();
+            tokens.push(PathToken { line, text: ident });
+            continue;
+        }
+        tokens.push(PathToken {
+            line,
+            text: ch.to_string(),
+        });
+        i += 1;
+    }
+    tokens
+}
+
+/// 从 `tokens[pos..]` 递归展开形如 `a::b::{c, d::e}` 的路径组合并交由 `visit` 检查每条完整路径。
+fn visit_expanded_path_group<F>(
+    tokens: &[PathToken],
+    mut pos: usize,
+    prefix: &[String],
+    visit: &mut F,
+) -> usize
+where
+    F: FnMut(usize, &[String]),
+{
+    loop {
+        while pos < tokens.len() && tokens[pos].text == "," {
+            pos += 1;
+        }
+        if pos >= tokens.len() || tokens[pos].text == "}" {
+            break;
+        }
+        let mut branch = prefix.to_vec();
+        let mut start_line = tokens[pos].line;
+        loop {
+            if pos >= tokens.len() {
+                break;
+            }
+            let tok = &tokens[pos];
+            if tok.text == "{" {
+                pos = visit_expanded_path_group(tokens, pos + 1, &branch, visit);
+                if pos < tokens.len() && tokens[pos].text == "}" {
+                    pos += 1;
+                }
+                branch.clear();
+                break;
+            }
+            if matches!(tok.text.as_str(), "," | "}" | ";") {
+                break;
+            }
+            if tok.text == "::" {
+                pos += 1;
+                continue;
+            }
+            if tok.text == "*" {
+                branch.push("*".to_owned());
+                pos += 1;
+                break;
+            }
+            if tok.text.chars().all(is_ident_continue) {
+                if branch.len() == prefix.len() {
+                    start_line = tok.line;
+                }
+                branch.push(tok.text.clone());
+                pos += 1;
+                if pos < tokens.len() && tokens[pos].text == "::" {
+                    pos += 1;
+                    continue;
+                }
+                if pos + 1 < tokens.len() && tokens[pos].text == "as" {
+                    pos += 2;
+                    if pos < tokens.len() && tokens[pos].text.chars().all(is_ident_continue) {
+                        pos += 1;
+                    }
+                }
+                break;
+            }
+            break;
+        }
+        if branch.len() > prefix.len() {
+            visit(start_line, &branch);
+        }
+        if pos < tokens.len() && tokens[pos].text == "," {
+            pos += 1;
+        } else {
+            break;
+        }
+    }
+    pos
+}
+
+/// 抽取源码中全部带 `::` 或 `{}` 的路径组并校验跨目录引用。
+fn scan_cross_import_source(
+    rel_in_layer: &str,
+    owner: &str,
+    layer: CrossImportLayer,
+    peers: &[String],
+    source: &str,
+) -> Vec<String> {
+    let no_comments = strip_rust_comments(source);
+    let prod_only = strip_cfg_test_items(&no_comments);
+    let masked = mask_rust_literals(&prod_only);
+    let tokens = tokenize_path_tokens(&masked);
+
+    // 计算当前文件相对层根所需的 `super::` 个数（owner/mod.rs=1, owner/x.rs=2, owner/sub/x.rs=3）
+    let parts: Vec<&str> = rel_in_layer.split('/').collect();
+    let supers_to_root = if parts.last() == Some(&"mod.rs") {
+        parts.len().saturating_sub(1).max(1)
+    } else {
+        parts.len()
+    };
+
+    let mut violations = Vec::new();
+    let mut check_path = |line: usize, segs: &[String]| {
+        if segs.is_empty() {
+            return;
+        }
+        let target_peer: Option<&str> = if segs.len() > layer.crate_prefix().len()
+            && segs
+                .iter()
+                .take(layer.crate_prefix().len())
+                .map(String::as_str)
+                .eq(layer.crate_prefix().iter().copied())
+        {
+            Some(segs[layer.crate_prefix().len()].as_str())
+        } else if segs.len() >= 2 && segs[0] == layer.layer_ident() {
+            Some(segs[1].as_str())
+        } else if segs.len() > supers_to_root
+            && segs.iter().take(supers_to_root).all(|s| s == "super")
+        {
+            Some(segs[supers_to_root].as_str())
+        } else {
+            None
+        };
+
+        if let Some(target) = target_peer
+            && target != owner
+            && peers.iter().any(|p| p == target)
+        {
+            violations.push(format!(
+                "{}/{rel_in_layer}:{line}: 禁止 `{owner}` 跨目录引用同层 `{target}`（路径：{}）",
+                layer.root_rel(),
+                segs.join("::")
+            ));
+        }
+    };
+
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let is_path_head = tokens[i].text.chars().all(is_ident_continue)
+            && tokens.get(i + 1).is_some_and(|t| t.text == "::");
+        if is_path_head {
+            let next_i = visit_expanded_path_group(&tokens, i, &[], &mut check_path);
+            i = next_i.max(i + 1);
+            continue;
+        }
+        i += 1;
+    }
+
+    violations
+}
+
+fn scan_layer_no_cross_imports(repo_root: &Path, layer: CrossImportLayer) -> Vec<String> {
+    let layer_dir = repo_root.join(layer.root_rel());
+    let entries = std::fs::read_dir(&layer_dir)
+        .unwrap_or_else(|err| panic!("无法读取层目录 {}: {err}", layer_dir.display()));
+    let mut peers = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir()
+            && let Some(name) = path.file_name().and_then(|s| s.to_str())
+            && name != "tests"
+        {
+            peers.push(name.to_owned());
+        }
+    }
+    peers.sort();
+    assert!(
+        peers.len() >= 2,
+        "预期 {} 至少包含 2 个驱动/引擎子目录，实际为 {peers:?}",
+        layer.root_rel()
+    );
+
+    let mut violations = Vec::new();
+    for owner in &peers {
+        let mut files = Vec::new();
+        collect_rust_files(&layer_dir.join(owner), &mut files);
+        assert!(
+            !files.is_empty(),
+            "驱动/引擎子目录 {}/{owner} 不应为空",
+            layer.root_rel()
+        );
+        for path in files {
+            let rel_in_layer = path
+                .strip_prefix(&layer_dir)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let source = std::fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("无法读取 {rel_in_layer}: {err}"));
+            violations.extend(scan_cross_import_source(
+                &rel_in_layer,
+                owner,
+                layer,
+                &peers,
+                &source,
+            ));
+        }
+    }
+    violations
+}
+
+#[test]
+fn drivers_and_engines_never_cross_import() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut violations = scan_layer_no_cross_imports(&repo_root, CrossImportLayer::Drivers);
+    violations.extend(scan_layer_no_cross_imports(
+        &repo_root,
+        CrossImportLayer::Engines,
+    ));
+    assert!(
+        violations.is_empty(),
+        "发现驱动/引擎同层跨目录横向互引违例：\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn cross_import_guard_self_check_detects_all_forms() {
+    let driver_peers = vec!["acp".to_owned(), "codex".to_owned()];
+    let engine_peers = vec!["acp".to_owned(), "codex_app_server".to_owned()];
+
+    // 正向：同目录内 super:: / 跨注释与字符串中的路径均放行
+    let benign_driver = r#"
+        // use super::super::acp::AcpBackend;
+        use super::session::NativeThreadRoute;
+        use crate::harness_adapter::drivers::codex::CodexDescriptor;
+        pub fn note() -> &'static str { "super::super::acp::AcpBackend" }
+        #[cfg(test)]
+        mod tests { use super::super::super::acp::AcpBackend; }
+    "#;
+    assert!(
+        scan_cross_import_source(
+            "codex/daemon.rs",
+            "codex",
+            CrossImportLayer::Drivers,
+            &driver_peers,
+            benign_driver,
+        )
+        .is_empty()
+    );
+
+    // 负向 1：mod.rs 单层 super::<y>
+    assert!(
+        !scan_cross_import_source(
+            "codex/mod.rs",
+            "codex",
+            CrossImportLayer::Drivers,
+            &driver_peers,
+            "use super::acp::AcpBackend;",
+        )
+        .is_empty(),
+        "mod.rs 单层 super::<y> 必须拦截"
+    );
+
+    // 负向 2：子文件 super::super::<y>（含花括号分组 use）
+    assert!(
+        !scan_cross_import_source(
+            "codex/daemon.rs",
+            "codex",
+            CrossImportLayer::Drivers,
+            &driver_peers,
+            "use super::super::{codex::CodexDescriptor, acp::AcpBackend};",
+        )
+        .is_empty(),
+        "子文件 super::super::{{..., <y>}} 分组必须拦截"
+    );
+
+    // 负向 3：drivers::<y> 与 engines::<y>
+    assert!(
+        !scan_cross_import_source(
+            "acp/backend.rs",
+            "acp",
+            CrossImportLayer::Drivers,
+            &driver_peers,
+            "let _ = drivers::codex::CODEX_NATIVE_SESSION_PREFIX;",
+        )
+        .is_empty()
+    );
+    assert!(
+        !scan_cross_import_source(
+            "acp/mod.rs",
+            "acp",
+            CrossImportLayer::Engines,
+            &engine_peers,
+            "use super::codex_app_server::CodexMultiplexClient;",
+        )
+        .is_empty()
+    );
+
+    // 负向 4：完整 crate:: 路径（drivers 与 engines 两层）
+    assert!(
+        !scan_cross_import_source(
+            "acp/session.rs",
+            "acp",
+            CrossImportLayer::Drivers,
+            &driver_peers,
+            "use crate::harness_adapter::drivers::codex::CodexDriverPlugin;",
+        )
+        .is_empty()
+    );
+    assert!(
+        !scan_cross_import_source(
+            "codex_app_server/connection.rs",
+            "codex_app_server",
+            CrossImportLayer::Engines,
+            &engine_peers,
+            "use crate::engines::acp::AcpConnection;",
+        )
+        .is_empty()
     );
 }

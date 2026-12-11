@@ -58,10 +58,10 @@ use crate::backup::HostBackupService;
 use crate::blob_adapter::HostBlobLeaseAdapter;
 use crate::blob_ingress::{blob_ingress_endpoint_for_data_dir, spawn_blob_ingress_accept_thread};
 use crate::control_store::{ControlStoreConfig, ControlStoreInitError, SqliteControlStore};
-use crate::harness_adapter::drivers::codex_app_server_backend::{
-    ENV_CODEX_DAEMON_IDLE_SLEEP_SECS, parse_codex_idle_sleep_timeout_env,
+use crate::harness_adapter::{
+    HarnessRegistryConfig, HostHarnessAdapter, HostStartContext, PluginHostOptions,
+    SharedDaemonIdleSleepOverride,
 };
-use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
 use crate::keyvault_adapter::{
     PlatformNodeKeySigner, build_keyvault_policy, is_keyring_available, map_key_protection_level,
     resolve_allow_linux_keyfile_fallback,
@@ -98,8 +98,8 @@ pub struct HeadlessHostConfig {
     pub harness_approval_timeout: Option<Duration>,
     /// 本地软取消后等待子进程收敛的后台异步强杀宽限期（默认 10 秒）。
     pub harness_soft_cancel_grace_timeout: Duration,
-    /// `SharedCodexDaemon` 全路由空置自动休眠阈值（`None` 或零时长关闭，默认解析 `AURIGA_CODEX_DAEMON_IDLE_SLEEP_SECS` 或 `1800s`）。
-    pub codex_daemon_idle_sleep_timeout: Option<Duration>,
+    /// 共享守护全路由空置自动休眠覆盖策略（默认 `Inherit` 由插件自行读取各自环境变量）。
+    pub shared_daemon_idle_sleep_timeout: SharedDaemonIdleSleepOverride,
     /// 是否监听本机 Owner IPC 端点（测试可关闭或开启）。
     pub bind_local_ipc: bool,
     /// 孤儿过期临时 `Blob` 周期回收间隔（默认 60 秒）。
@@ -143,8 +143,8 @@ impl fmt::Debug for HeadlessHostConfig {
             .field("node_id", &self.node_id)
             .field("policy", &self.policy)
             .field(
-                "codex_daemon_idle_sleep_timeout",
-                &self.codex_daemon_idle_sleep_timeout,
+                "shared_daemon_idle_sleep_timeout",
+                &self.shared_daemon_idle_sleep_timeout,
             )
             .field("bind_local_ipc", &self.bind_local_ipc)
             .field("keyvault_prefer_hardware", &self.keyvault_prefer_hardware)
@@ -177,11 +177,7 @@ impl HeadlessHostConfig {
             harness_turn_idle_timeout: Duration::from_secs(600),
             harness_approval_timeout: None,
             harness_soft_cancel_grace_timeout: Duration::from_secs(10),
-            codex_daemon_idle_sleep_timeout: parse_codex_idle_sleep_timeout_env(
-                std::env::var(ENV_CODEX_DAEMON_IDLE_SLEEP_SECS)
-                    .ok()
-                    .as_deref(),
-            ),
+            shared_daemon_idle_sleep_timeout: SharedDaemonIdleSleepOverride::Inherit,
             bind_local_ipc: true,
             ephemeral_blob_purge_interval: Duration::from_secs(60),
             idle_maintenance_interval: Duration::from_secs(300),
@@ -316,11 +312,15 @@ impl HeadlessHost {
             config.harness_turn_idle_timeout,
             config.harness_approval_timeout,
             config.harness_soft_cancel_grace_timeout,
-            config.codex_daemon_idle_sleep_timeout,
+            config.shared_daemon_idle_sleep_timeout,
             &config.paths.blobs_dir,
             &config.paths.data_dir,
             persist.transcript_store.clone(),
         );
+        // 宿主持有独占 DirectoryLock 且尚未装配控制面/活跃会话前，触发插件一次性启动清理钩子。
+        harness_adapter.notify_host_started(&HostStartContext {
+            data_dir: &config.paths.data_dir,
+        });
 
         let assembly_inputs = HostRuntimeAssemblyInputs::from_config(
             &config,
@@ -960,7 +960,6 @@ fn init_host_persistence(
     config.paths.prepare_storage_dirs()?;
     let meta = endpoint.as_display_path();
     let dir_lock = DirectoryLock::try_acquire(&config.paths.lock_file, Some(&meta))?;
-    crate::harness_adapter::blob_bridge::sweep_orphan_codex_attachments(&config.paths.data_dir);
 
     // 先加载或初始化平台 P-256 节点身份密钥：Linux 无可用密钥环且未显式允许降级时立即拒启，避免在空目录留库。
     let kv_policy = build_keyvault_policy(
@@ -1193,7 +1192,7 @@ fn build_harness_and_env(
     turn_idle_timeout: Duration,
     approval_timeout: Option<Duration>,
     soft_cancel_grace_timeout: Duration,
-    codex_idle_sleep_timeout: Option<Duration>,
+    shared_daemon_idle_sleep_timeout: SharedDaemonIdleSleepOverride,
     blobs_dir: &Path,
     data_dir: &Path,
     transcript_store: Option<Arc<TranscriptStore>>,
@@ -1215,7 +1214,9 @@ fn build_harness_and_env(
     .with_turn_idle_timeout(turn_idle_timeout)
     .with_approval_timeout(approval_timeout)
     .with_soft_cancel_grace_timeout(soft_cancel_grace_timeout)
-    .with_shared_daemon_idle_sleep_timeout(codex_idle_sleep_timeout)
+    .with_plugin_host_options(PluginHostOptions {
+        shared_daemon_idle_sleep_timeout,
+    })
     .with_blobs_dir(blobs_dir.to_path_buf());
     if let Some(store) = transcript_store {
         adapter = adapter.with_transcript_store(store);
@@ -2016,7 +2017,7 @@ mod tests {
             HostPaths::from_data_dir(root.join("data-b"), root.join("logs-b")).expect("paths_b");
 
         let orphan_dir =
-            crate::harness_adapter::blob_bridge::codex_attachments_runtime_dir_for_data_dir(
+            crate::harness_adapter::drivers::codex::attachments::codex_attachments_runtime_dir_for_data_dir(
                 &paths_a.data_dir,
             )
             .join("s-crashed-1");
@@ -2028,7 +2029,7 @@ mod tests {
         std::fs::set_permissions(&orphan_file, perms).expect("set ro");
 
         let peer_dir =
-            crate::harness_adapter::blob_bridge::codex_attachments_runtime_dir_for_data_dir(
+            crate::harness_adapter::drivers::codex::attachments::codex_attachments_runtime_dir_for_data_dir(
                 &paths_b.data_dir,
             )
             .join("s-peer-1");
