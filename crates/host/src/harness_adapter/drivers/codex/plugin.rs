@@ -1,11 +1,12 @@
 //! Codex 原生逻辑驱动插件注册入口与宿主启动/配置同步钩子。
 
+use std::ffi::OsString;
 use std::sync::Arc;
 
 use crate::harness_adapter::HarnessRegistryConfig;
-use crate::harness_adapter::descriptor::HarnessDescriptor;
+use crate::harness_adapter::descriptor::{HarnessDescriptor, NativeLifecycle};
 use crate::harness_adapter::spi::{
-    HarnessDriverBackend, HarnessDriverPlugin, HostStartContext, PluginHostOptions,
+    DriverTrack, HarnessDriverBackend, HarnessDriverPlugin, HostStartContext, PluginHostOptions,
     SharedDaemonIdleSleepOverride,
 };
 use crate::harness_adapter::topology::shared_server::resolve_shared_daemon_idle_sleep_override;
@@ -16,9 +17,114 @@ use super::daemon::{
 };
 use super::descriptor::CodexDescriptor;
 
-/// Codex 原生逻辑插件封装：向 [`crate::harness_adapter::registry::DriverPluginRegistry`] 挂载 [`CodexDescriptor`] 与 [`CodexAppServerBackend`]。
+fn ascii_upper_env_segment(harness_id: &str) -> String {
+    harness_id
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// 绑定特定 `harness_id` 的 Codex 原生描述符（保留 Codex 协议特性并按实例标识解析命令与环境变量）。
+#[derive(Clone, Debug)]
+pub(crate) struct CodexBoundDescriptor {
+    harness_id: String,
+    display_name: String,
+}
+
+impl CodexBoundDescriptor {
+    /// 构造绑定目标 `harness_id` 的 Codex 描述符；空白或 `"codex"` 将归一化复用默认 [`CodexDescriptor`] 元数据。
+    #[must_use]
+    pub(crate) fn new(harness_id: impl Into<String>) -> Self {
+        let raw = harness_id.into();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == CodexDescriptor.harness_id() {
+            Self {
+                harness_id: CodexDescriptor.harness_id().to_owned(),
+                display_name: CodexDescriptor.display_name().to_owned(),
+            }
+        } else {
+            Self {
+                harness_id: trimmed.to_owned(),
+                display_name: trimmed.to_owned(),
+            }
+        }
+    }
+
+    fn is_default_codex_id(&self) -> bool {
+        self.harness_id == CodexDescriptor.harness_id()
+    }
+}
+
+impl HarnessDescriptor for CodexBoundDescriptor {
+    fn harness_id(&self) -> &str {
+        &self.harness_id
+    }
+
+    fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    fn driver_track(&self) -> DriverTrack {
+        CodexDescriptor.driver_track()
+    }
+
+    fn native_lifecycle(&self) -> NativeLifecycle {
+        CodexDescriptor.native_lifecycle()
+    }
+
+    fn default_args(&self) -> Vec<OsString> {
+        CodexDescriptor.default_args()
+    }
+
+    fn cmd_env_var(&self) -> String {
+        if self.is_default_codex_id() {
+            CodexDescriptor.cmd_env_var()
+        } else {
+            format!(
+                "AURIGA_{}_APP_SERVER_CMD",
+                ascii_upper_env_segment(&self.harness_id)
+            )
+        }
+    }
+
+    fn args_env_var(&self) -> String {
+        if self.is_default_codex_id() {
+            CodexDescriptor.args_env_var()
+        } else {
+            format!(
+                "AURIGA_{}_APP_SERVER_ARGS",
+                ascii_upper_env_segment(&self.harness_id)
+            )
+        }
+    }
+
+    fn allows_legacy_acp_subagents(&self) -> bool {
+        CodexDescriptor.allows_legacy_acp_subagents()
+    }
+
+    fn native_storage_dir_spec(&self) -> Option<(&'static str, &'static str)> {
+        CodexDescriptor.native_storage_dir_spec()
+    }
+}
+
+/// Codex 原生逻辑插件封装：向 [`crate::harness_adapter::registry::DriverPluginRegistry`] 挂载描述符与 [`CodexAppServerBackend`]。
+///
+/// # 多别名隔离契约
+///
+/// - 通过 `DriverPluginRegistry::register_for_id` / `HostHarnessAdapter::register_plugin_for_id`
+///   共享同一 `CodexDriverPlugin` 实例的多个别名，将共享同一个共享守护进程世代与模型发现缓存；
+/// - 若不同别名需要指向不同可执行文件或维护独立守护状态与缓存，应分别构造并注册独立的
+///   `CodexDriverPlugin` 实例（例如调用 [`Self::with_harness_id`] 或 [`Self::with_descriptor`]），
+///   以避免跨别名进程与模型缓存串台。
 pub struct CodexDriverPlugin {
-    descriptor: CodexDescriptor,
+    descriptor: Arc<dyn HarnessDescriptor>,
     backend: Arc<CodexAppServerBackend>,
 }
 
@@ -29,31 +135,61 @@ impl CodexDriverPlugin {
         Self::from_env_lookup(commands, &|key| std::env::var(key).ok())
     }
 
-    /// 使用纯注入环境变量读取回调构造 Codex 原生逻辑插件实例（便于并发无竞态单测）。
+    /// 使用纯注入环境变量读取回调构造默认 Codex 原生逻辑插件实例（便于并发无竞态单测）。
     #[must_use]
     pub fn from_env_lookup(
         commands: Arc<std::sync::RwLock<HarnessRegistryConfig>>,
         lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Self {
-        let backend = Arc::new(CodexAppServerBackend::new(commands));
+        Self::with_descriptor_and_env_lookup(commands, Arc::new(CodexDescriptor), lookup)
+    }
+
+    /// 构造绑定指定 `harness_id` 的独立 Codex 原生逻辑插件实例（独占后端守护进程与模型发现缓存）。
+    #[must_use]
+    pub fn with_harness_id(
+        commands: Arc<std::sync::RwLock<HarnessRegistryConfig>>,
+        harness_id: impl Into<String>,
+    ) -> Self {
+        Self::with_descriptor(commands, Arc::new(CodexBoundDescriptor::new(harness_id)))
+    }
+
+    /// 使用自定义描述符构造独立的 Codex 原生逻辑插件实例（读取标准环境变量配置休眠阈值）。
+    #[must_use]
+    pub fn with_descriptor(
+        commands: Arc<std::sync::RwLock<HarnessRegistryConfig>>,
+        descriptor: Arc<dyn HarnessDescriptor>,
+    ) -> Self {
+        Self::with_descriptor_and_env_lookup(commands, descriptor, &|key| std::env::var(key).ok())
+    }
+
+    /// 使用自定义描述符与环境变量读取回调构造独立的 Codex 原生逻辑插件实例。
+    #[must_use]
+    pub fn with_descriptor_and_env_lookup(
+        commands: Arc<std::sync::RwLock<HarnessRegistryConfig>>,
+        descriptor: Arc<dyn HarnessDescriptor>,
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Self {
+        let backend = Arc::new(CodexAppServerBackend::with_descriptor(
+            commands,
+            Arc::clone(&descriptor),
+        ));
         let raw_env = lookup(ENV_CODEX_DAEMON_IDLE_SLEEP_SECS);
         let timeout = parse_codex_idle_sleep_timeout_env(raw_env.as_deref());
         backend.set_idle_sleep_timeout(timeout);
         Self {
-            descriptor: CodexDescriptor,
+            descriptor,
             backend,
         }
     }
 }
 
 impl HarnessDriverPlugin for CodexDriverPlugin {
-    #[allow(clippy::unnecessary_literal_bound)]
     fn harness_id(&self) -> &str {
         self.descriptor.harness_id()
     }
 
     fn descriptor(&self) -> &dyn HarnessDescriptor {
-        &self.descriptor
+        self.descriptor.as_ref()
     }
 
     fn backend(&self) -> Arc<dyn HarnessDriverBackend> {
@@ -175,5 +311,86 @@ mod tests {
             shared_daemon_idle_sleep_timeout: SharedDaemonIdleSleepOverride::Disabled,
         });
         assert_eq!(p_custom.backend().shared_daemon_idle_sleep_timeout(), None);
+    }
+
+    #[test]
+    fn codex_driver_plugin_custom_harness_id_and_descriptor_constructors() {
+        #[derive(Debug)]
+        struct CustomTestDescriptor;
+
+        impl HarnessDescriptor for CustomTestDescriptor {
+            #[allow(clippy::unnecessary_literal_bound)]
+            fn harness_id(&self) -> &str {
+                "codex-custom-desc"
+            }
+
+            #[allow(clippy::unnecessary_literal_bound)]
+            fn display_name(&self) -> &str {
+                "Codex Custom Desc"
+            }
+
+            fn driver_track(&self) -> DriverTrack {
+                DriverTrack::Native
+            }
+
+            fn native_lifecycle(&self) -> NativeLifecycle {
+                NativeLifecycle::SharedServer
+            }
+
+            fn default_args(&self) -> Vec<OsString> {
+                vec![OsString::from("app-server"), OsString::from("--stdio")]
+            }
+
+            fn native_storage_dir_spec(&self) -> Option<(&'static str, &'static str)> {
+                Some(("CUSTOM_CODEX_HOME", ".custom-codex"))
+            }
+        }
+
+        let commands = Arc::new(RwLock::new(HarnessRegistryConfig::new()));
+        let staging = CodexDriverPlugin::with_harness_id(Arc::clone(&commands), " codex-staging ");
+        assert_eq!(staging.harness_id(), "codex-staging");
+        assert_eq!(staging.display_name(), "codex-staging");
+        assert_eq!(staging.descriptor().driver_track(), DriverTrack::Native);
+        assert_eq!(
+            staging.descriptor().native_lifecycle(),
+            NativeLifecycle::SharedServer
+        );
+        assert_eq!(
+            staging.descriptor().default_args(),
+            vec![OsString::from("app-server"), OsString::from("--stdio")]
+        );
+        assert_eq!(
+            staging.descriptor().cmd_env_var(),
+            "AURIGA_CODEX_STAGING_APP_SERVER_CMD"
+        );
+        assert_eq!(
+            staging.descriptor().args_env_var(),
+            "AURIGA_CODEX_STAGING_APP_SERVER_ARGS"
+        );
+        assert_eq!(
+            staging.descriptor().native_storage_dir_spec(),
+            Some(("CODEX_HOME", ".codex"))
+        );
+        assert!(!staging.descriptor().allows_legacy_acp_subagents());
+        assert_eq!(staging.native_session_prefix(), Some("codex-thread:"));
+
+        // 空白 ID 归一化回退默认 CodexDescriptor 元数据，但仍为独立后端实例。
+        let fallback = CodexDriverPlugin::with_harness_id(Arc::clone(&commands), "   ");
+        assert_eq!(fallback.harness_id(), "codex");
+        assert_eq!(fallback.display_name(), "Codex");
+        assert_eq!(
+            fallback.descriptor().cmd_env_var(),
+            "AURIGA_CODEX_APP_SERVER_CMD"
+        );
+        assert!(!Arc::ptr_eq(&staging.backend(), &fallback.backend()));
+
+        let custom = CodexDriverPlugin::with_descriptor(commands, Arc::new(CustomTestDescriptor));
+        assert_eq!(custom.harness_id(), "codex-custom-desc");
+        assert_eq!(custom.display_name(), "Codex Custom Desc");
+        assert_eq!(
+            custom.descriptor().native_storage_dir_spec(),
+            Some(("CUSTOM_CODEX_HOME", ".custom-codex"))
+        );
+        assert!(!Arc::ptr_eq(&staging.backend(), &custom.backend()));
     }
 }
