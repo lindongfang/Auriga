@@ -164,6 +164,51 @@ pub enum KeyProtectionLevel {
     Unknown,
 }
 
+/// 宿主当前生效的最大日志级别枚举（严格脱敏摘要，严禁携带原始 `RUST_LOG` 任意文本）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum HostLogLevel {
+    /// 关闭所有日志输出。
+    Off,
+    /// 仅错误级日志。
+    Error,
+    /// 警告及以上级别。
+    Warn,
+    /// 默认运行级别（常规信息及以上）。
+    #[default]
+    Info,
+    /// 调高至调试级。
+    Debug,
+    /// 调高至追踪级。
+    Trace,
+    /// 未知日志级别（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+impl HostLogLevel {
+    /// 返回该日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。
+    #[must_use]
+    pub const fn is_elevated(self) -> bool {
+        matches!(self, Self::Debug | Self::Trace)
+    }
+
+    /// 返回规范化小写字符串表示，用于脱敏 CLI 文本与日志展示。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// 远程网关 TLS 证书供应模式（安全兜底枚举：未知值一律收口至 `Unknown`）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1128,6 +1173,61 @@ impl fmt::Debug for PlanChecklistPayload {
     }
 }
 
+/// 结构化提问模式（非安全敏感开放枚举，保留 `Unknown` 兜底；缺省兼容旧版为 `Form`）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ElicitationMode {
+    /// 传统多子题表单提问。
+    #[default]
+    Form,
+    /// 外部受控网页 OAuth 授权确认（`mode: "url"`）。
+    Url,
+    /// 未知未来提问模式（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 外部受控网页授权确认卡脱敏展示元数据（物理不含完整 URL、查询参数与片段）。
+///
+/// 自定义 `Debug` 隐匿 `message` 文案。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationUrlAuthWire {
+    /// 已校验协议（仅 `"https"` 或 `"http"`）。
+    pub scheme: String,
+    /// 脱敏源站（如 `"https://auth.example.com"`）。
+    pub display_origin: String,
+    /// 高区分度目标主机（含非默认端口，供防钓鱼核对）。
+    pub display_host: String,
+    /// 截断脱敏路径（不含 `?query` 与 `#fragment`）。
+    pub display_path: String,
+    /// 原链接是否携带敏感查询参数（提示仅本机打开时传递）。
+    #[serde(default)]
+    pub has_query_params: bool,
+    /// 对端附带的可选提示说明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// 本机是否已至少一次触发打开系统浏览器。
+    #[serde(default)]
+    pub browser_opened: bool,
+}
+
+impl fmt::Debug for ElicitationUrlAuthWire {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ElicitationUrlAuthWire")
+            .field("scheme", &self.scheme)
+            .field("display_origin", &self.display_origin)
+            .field("display_host", &self.display_host)
+            .field("display_path", &self.display_path)
+            .field("has_query_params", &self.has_query_params)
+            .field("message", &self.message.as_ref().map(|_| "[REDACTED]"))
+            .field("browser_opened", &self.browser_opened)
+            .finish()
+    }
+}
+
 /// 多子题结构化提问卡生命周期状态（非安全敏感开放枚举，保留 `Unknown` 兜底）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1254,9 +1354,12 @@ impl fmt::Debug for ElicitationAnswerSnapshot {
 pub struct ElicitationCardPayload {
     /// 提问卡唯一标识。
     pub elicitation_id: String,
+    /// 提问模式（省略时向后兼容为 `Form`）。
+    #[serde(default)]
+    pub mode: ElicitationMode,
     /// 当前提问卡状态。
     pub status: ElicitationCardStatus,
-    /// 1..N 个子问题列表。
+    /// 1..N 个子问题列表（`Url` 模式下为空）。
     pub questions: Vec<ElicitationQuestionWire>,
     /// 卡片级受控自定义补充文本开关。
     #[serde(default)]
@@ -1267,17 +1370,22 @@ pub struct ElicitationCardPayload {
     /// 提交后冻结回显的回答快照（未提交或跳过时为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submitted_answer: Option<ElicitationAnswerSnapshot>,
+    /// 可选外部受控网页授权展示元数据（仅 `mode == Url` 时携带，不含完整 URL 查询参数）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_auth: Option<ElicitationUrlAuthWire>,
 }
 
 impl fmt::Debug for ElicitationCardPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ElicitationCardPayload")
             .field("elicitation_id", &self.elicitation_id)
+            .field("mode", &self.mode)
             .field("status", &self.status)
             .field("questions", &self.questions)
             .field("allow_custom_input", &self.allow_custom_input)
             .field("subagent_session_id", &self.subagent_session_id)
             .field("submitted_answer", &self.submitted_answer)
+            .field("url_auth", &self.url_auth)
             .finish()
     }
 }
@@ -1300,7 +1408,9 @@ pub enum ElicitationDecisionInput {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         custom_note: Option<String>,
     },
-    /// 显式跳过该结构化提问卡。
+    /// 确认已完成本机浏览器外部网页授权（仅本机 `LocalOwner` 对 `Url` 模式卡片有效）。
+    UrlAuthCompleted,
+    /// 显式跳过该结构化提问卡或取消外部授权。
     Cancelled,
 }
 
@@ -1315,6 +1425,7 @@ impl fmt::Debug for ElicitationDecisionInput {
                 .field("answers", answers)
                 .field("custom_note", &custom_note.as_ref().map(|_| "[REDACTED]"))
                 .finish(),
+            Self::UrlAuthCompleted => f.write_str("UrlAuthCompleted"),
             Self::Cancelled => f.write_str("Cancelled"),
         }
     }
@@ -1354,6 +1465,76 @@ pub struct ElicitationRespondedResult {
     pub elicitation_id: String,
     /// 裁决生效后的卡片状态（`Submitted` 或 `Cancelled`）。
     pub status: ElicitationCardStatus,
+}
+
+/// `elicitation_open_url` 指令参数（仅限本机 `LocalOwner` 触发拉起系统默认浏览器）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationOpenUrlParams {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 待决 `Url` 模式授权卡标识。
+    pub elicitation_id: String,
+}
+
+/// `elicitation_open_url` 成功响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationOpenUrlResult {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 授权卡标识。
+    pub elicitation_id: String,
+    /// 本次是否成功拉起系统默认浏览器。
+    pub opened: bool,
+}
+
+/// 只读诊断提示卡语义分类（非安全敏感开放枚举，保留 `Unknown` 兜底）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticNoticeKind {
+    /// 底层发起了暂不支持的反向 `ServerRequest`（已回复 `-32601` 保持连接不断流）。
+    UnsupportedReverseRequest,
+    /// 已拦截存在安全风险的外部网页授权链接（已 fail-close 取消，零原 URL 透传）。
+    BlockedExternalUrlAuth,
+    /// 未知未来诊断提示类别（前向兼容兜底）。
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// 时间线只读诊断提示卡载荷（自定义 `Debug` 隐匿 `summary` 文本）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticNoticePayload {
+    /// 诊断提示稳定标识。
+    pub notice_id: String,
+    /// 诊断分类。
+    pub kind: DiagnosticNoticeKind,
+    /// 净化后的底层方法名（仅 `UnsupportedReverseRequest` 携带）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// 脱敏后的面向用户只读说明。
+    pub summary: String,
+    /// 可选归属子 Agent 会话标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_session_id: Option<String>,
+}
+
+impl fmt::Debug for DiagnosticNoticePayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiagnosticNoticePayload")
+            .field("notice_id", &self.notice_id)
+            .field("kind", &self.kind)
+            .field("method", &self.method)
+            .field("summary", &"[REDACTED]")
+            .field("subagent_session_id", &self.subagent_session_id)
+            .finish()
+    }
 }
 
 /// 工作区文件变更状态分类（非安全敏感开放枚举，保留 `Unknown` 兜底）。
@@ -1824,6 +2005,9 @@ pub struct TimelineHistoryItem {
     /// 可选多子题结构化提问卡载荷（仅 `ElicitationCard` 条目携带）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elicitation_card: Option<ElicitationCardPayload>,
+    /// 可选只读诊断提示卡载荷（仅 `DiagnosticNotice` 条目携带）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic_notice: Option<DiagnosticNoticePayload>,
 }
 
 /// `session_history_page` 只读历史分页查询参数（零进程拉起）。
@@ -2419,8 +2603,10 @@ pub enum CommandPayload {
     SessionCancel(SessionCancelParams),
     /// 对待决权限审批提交唯一裁决。
     ApprovalDecide(ApprovalDecideParams),
-    /// 对待决多子题结构化提问卡提交回答或显式跳过。
+    /// 对待决多子题结构化提问卡或网页授权确认卡提交回答、完成确认或显式跳过。
     ElicitationRespond(ElicitationRespondParams),
+    /// 触发本机默认浏览器打开待决 `Url` 模式外部授权链接（仅本机 `LocalOwner` 可用）。
+    ElicitationOpenUrl(ElicitationOpenUrlParams),
     /// 显式释放未转正的临时上传 `Blob` 租约。
     BlobLeaseRelease(BlobLeaseReleaseParams),
     /// 只读查询会话关联工作区的文件树与 Git 变更统计列表（零进程拉起）。
@@ -2523,6 +2709,12 @@ pub struct HostStatusSnapshot {
     /// 当前活跃远程 TLS 叶证书 SPKI SHA-256 指纹（仅远程网关开启时提供，向后兼容旧版样本）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_tls_spki_fingerprint: Option<String>,
+    /// 当前宿主生效的最大日志级别（严格枚举化，缺省为 `Info`，向后兼容旧版样本）。
+    #[serde(default)]
+    pub effective_log_level: HostLogLevel,
+    /// 当前宿主日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。
+    #[serde(default)]
+    pub log_level_elevated: bool,
 }
 
 /// 简单受理型指令统一确认载荷。
@@ -2637,6 +2829,7 @@ pub struct HarnessConfigListResult {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct HostDoctorSummary {
     /// 操作系统名称。
     pub os: String,
@@ -2663,6 +2856,12 @@ pub struct HostDoctorSummary {
     /// 内置 Harness（`codex`/`pi`/`agy`）的脱敏诊断与能力明细（向后兼容旧版样本）。
     #[serde(default)]
     pub harnesses: Vec<HarnessDoctorEntry>,
+    /// 当前宿主生效的最大日志级别（严格枚举化，缺省为 `Info`，向后兼容旧版样本）。
+    #[serde(default)]
+    pub effective_log_level: HostLogLevel,
+    /// 当前宿主日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。
+    #[serde(default)]
+    pub log_level_elevated: bool,
 }
 
 /// `session_create` 成功响应载荷。
@@ -3109,6 +3308,8 @@ pub enum CommandResponse {
     ApprovalDecide(ApprovalDecidedResult),
     /// `elicitation_respond` 响应。
     ElicitationRespond(ElicitationRespondedResult),
+    /// `elicitation_open_url` 响应。
+    ElicitationOpenUrl(ElicitationOpenUrlResult),
     /// `blob_lease_release` 响应。
     BlobLeaseRelease(EmptyCommandAck),
     /// `workspace_files_list` 只读工作区文件列表响应。
@@ -3388,6 +3589,8 @@ pub enum TimelineItemKind {
     PlanChecklist,
     /// 多子题结构化提问卡条目。
     ElicitationCard,
+    /// 只读诊断提示卡条目（如未知反向请求透明提示或危险授权链接拦截提示）。
+    DiagnosticNotice,
     /// 未知未来时间线条目类型（前向兼容兜底）。
     #[serde(other)]
     Unknown,
@@ -3564,6 +3767,9 @@ pub struct TimelineDelta {
     /// 可选多子题结构化提问卡载荷（非提问卡条目省略序列化，兼容旧版缺失时默认为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elicitation_card: Option<ElicitationCardPayload>,
+    /// 可选只读诊断提示卡载荷（非诊断提示条目省略序列化，兼容旧版缺失时默认为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic_notice: Option<DiagnosticNoticePayload>,
     /// 该时间线条目首次创建时的宿主本地时钟时间戳（Unix 毫秒；兼容旧版缺失时默认为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at_ms: Option<i64>,
@@ -3868,6 +4074,8 @@ mod tests {
             trust_tampered_count: 0,
             remote_listen_addr: None,
             remote_tls_spki_fingerprint: None,
+            effective_log_level: HostLogLevel::Info,
+            log_level_elevated: false,
         };
         let server_frames = vec![
             ServerFrame::Welcome {
@@ -3913,6 +4121,7 @@ mod tests {
                         prompt_status: None,
                         plan_checklist: None,
                         elicitation_card: None,
+                        diagnostic_notice: None,
                         created_at_ms: None,
                     },
                 },
@@ -3968,6 +4177,8 @@ mod tests {
             trust_tampered_count: 0,
             remote_listen_addr: None,
             remote_tls_spki_fingerprint: None,
+            effective_log_level: HostLogLevel::Info,
+            log_level_elevated: false,
         };
         let watch_frames = vec![
             ServerFrame::WatchUpdate {
@@ -4093,6 +4304,8 @@ mod tests {
                 trust_tampered_count: 0,
                 remote_listen_addr: None,
                 remote_tls_spki_fingerprint: None,
+                effective_log_level: HostLogLevel::Info,
+                log_level_elevated: false,
             }),
             CommandResponse::HostShutdown(EmptyCommandAck { accepted: true }),
             CommandResponse::HostDoctor(HostDoctorSummary {
@@ -4106,6 +4319,8 @@ mod tests {
                 identity_fingerprint: None,
                 trust_tampered_count: 0,
                 harnesses: Vec::new(),
+                effective_log_level: HostLogLevel::Info,
+                log_level_elevated: false,
             }),
             CommandResponse::SessionCreate(SessionCreatedResult {
                 session_id: "s1".to_owned(),
@@ -4189,6 +4404,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         };
         let pending_json = serde_json::to_string(&pending_delta).unwrap_or_default();
@@ -4219,6 +4435,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         };
         let complete_json = serde_json::to_string(&complete_delta).unwrap_or_default();
@@ -4330,6 +4547,7 @@ mod tests {
                     prompt_status: None,
                     plan_checklist: None,
                     elicitation_card: None,
+                    diagnostic_notice: None,
                     created_at_ms: None,
                 },
             },
@@ -4363,6 +4581,7 @@ mod tests {
                     prompt_status: None,
                     plan_checklist: None,
                     elicitation_card: None,
+                    diagnostic_notice: None,
                     created_at_ms: None,
                 },
             },
@@ -4411,6 +4630,7 @@ mod tests {
                     prompt_status: None,
                     plan_checklist: None,
                     elicitation_card: None,
+                    diagnostic_notice: None,
                 }],
                 next_cursor_turn: Some(1),
                 persisted_watermark_seq: 1,
@@ -5623,6 +5843,8 @@ mod tests {
                 version_summary: Some("agy 2.0".to_owned()),
                 capabilities: HarnessCapabilities::default(),
             }],
+            effective_log_level: HostLogLevel::Info,
+            log_level_elevated: false,
         };
         let responses = vec![
             (
@@ -5721,6 +5943,7 @@ mod tests {
             prompt_status: Some(UserPromptStatus::CancelledQueued),
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         };
         let delta_val = serde_json::to_value(&cancelled_delta).unwrap_or_default();
@@ -5765,6 +5988,7 @@ mod tests {
             prompt_status: Some(UserPromptStatus::CancelledQueued),
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
         };
         let hist_json = serde_json::to_string(&history_item).unwrap_or_default();
         assert!(hist_json.contains(r#""promptStatus":"cancelled_queued""#));
@@ -6039,6 +6263,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         };
         let usage_delta = TimelineDelta {
@@ -6055,6 +6280,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         };
         let history_item = TimelineHistoryItem {
@@ -6076,6 +6302,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
         };
         assert_eq!(
             serde_json::from_str::<TimelineDelta>(
@@ -6116,6 +6343,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         };
         let plain_json = serde_json::to_string(&plain_delta).unwrap_or_default();
@@ -6482,6 +6710,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: Some(checklist.clone()),
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         };
         let checklist_history = TimelineHistoryItem {
@@ -6503,6 +6732,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: Some(checklist.clone()),
             elicitation_card: None,
+            diagnostic_notice: None,
         };
         let checklist_dbg = format!("{checklist_delta:?} {checklist_history:?}");
         assert!(!checklist_dbg.contains("计划标题_SENTINEL"));
@@ -6538,6 +6768,7 @@ mod tests {
         // 2. ElicitationCard 与 elicitation_respond 编解码、闭合枚举失败关闭及脱敏
         let pending_card = ElicitationCardPayload {
             elicitation_id: "el-1".to_owned(),
+            mode: ElicitationMode::Form,
             status: ElicitationCardStatus::Pending,
             questions: vec![ElicitationQuestionWire {
                 id: "q-1".to_owned(),
@@ -6554,6 +6785,7 @@ mod tests {
             allow_custom_input: true,
             subagent_session_id: Some("sub-c02".to_owned()),
             submitted_answer: None,
+            url_auth: None,
         };
         let submitted_card = ElicitationCardPayload {
             status: ElicitationCardStatus::Submitted,
@@ -6580,6 +6812,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: Some(submitted_card.clone()),
+            diagnostic_notice: None,
             created_at_ms: None,
         };
         let card_history = TimelineHistoryItem {
@@ -6601,6 +6834,7 @@ mod tests {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: Some(submitted_card),
+            diagnostic_notice: None,
         };
         let card_dbg = format!("{pending_card:?} {card_delta:?} {card_history:?}");
         for sentinel in [
@@ -7158,6 +7392,234 @@ mod tests {
             .is_err()
         );
     }
+
+    #[test]
+    fn d10b_url_auth_contract_compat_and_redaction() {
+        let url_card = ElicitationCardPayload {
+            elicitation_id: "el-url-1".to_owned(),
+            mode: ElicitationMode::Url,
+            status: ElicitationCardStatus::Pending,
+            questions: vec![],
+            allow_custom_input: false,
+            subagent_session_id: None,
+            submitted_answer: None,
+            url_auth: Some(ElicitationUrlAuthWire {
+                scheme: "https".to_owned(),
+                display_origin: "https://auth.example.com".to_owned(),
+                display_host: "auth.example.com".to_owned(),
+                display_path: "/oauth/authorize".to_owned(),
+                has_query_params: true,
+                message: Some("URL_MESSAGE_SENTINEL".to_owned()),
+                browser_opened: true,
+            }),
+        };
+        let url_dbg = format!("{url_card:?}");
+        assert!(!url_dbg.contains("URL_MESSAGE_SENTINEL"));
+        assert!(url_dbg.contains("auth.example.com"));
+        assert!(url_dbg.contains("[REDACTED]"));
+
+        // 旧版无 mode / urlAuth 的 ElicitationCardPayload 默认回退为 Form 与 None。
+        let legacy_card: ElicitationCardPayload =
+            serde_json::from_str(r#"{"elicitationId":"el-old","status":"pending","questions":[]}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_card.mode, ElicitationMode::Form);
+        assert_eq!(legacy_card.url_auth, None);
+
+        // 未知 ElicitationMode / DiagnosticNoticeKind 降级为 Unknown；ElicitationDecisionInput 保持闭合。
+        let future_mode: ElicitationMode =
+            serde_json::from_str(r#""future_mode""#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_mode, ElicitationMode::Unknown);
+        let future_diag_kind: DiagnosticNoticeKind =
+            serde_json::from_str(r#""future_diag""#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_diag_kind, DiagnosticNoticeKind::Unknown);
+        assert_eq!(
+            serde_json::from_str::<ElicitationDecisionInput>(r#"{"kind":"url_auth_completed"}"#)
+                .ok(),
+            Some(ElicitationDecisionInput::UrlAuthCompleted)
+        );
+        assert!(
+            serde_json::from_str::<ElicitationDecisionInput>(r#"{"kind":"unknown_action"}"#)
+                .is_err()
+        );
+
+        let open_cmd = CommandPayload::ElicitationOpenUrl(ElicitationOpenUrlParams {
+            session_id: "sess-1".to_owned(),
+            elicitation_id: "el-url-1".to_owned(),
+        });
+        let open_resp = CommandResponse::ElicitationOpenUrl(ElicitationOpenUrlResult {
+            session_id: "sess-1".to_owned(),
+            elicitation_id: "el-url-1".to_owned(),
+            opened: true,
+        });
+        assert_eq!(
+            serde_json::from_str::<CommandPayload>(
+                &serde_json::to_string(&open_cmd).unwrap_or_default()
+            )
+            .ok(),
+            Some(open_cmd)
+        );
+        assert_eq!(
+            serde_json::from_str::<CommandResponse>(
+                &serde_json::to_string(&open_resp).unwrap_or_default()
+            )
+            .ok(),
+            Some(open_resp)
+        );
+    }
+
+    #[test]
+    fn d10b_diagnostic_notice_contract_compat_and_redaction() {
+        let notice = DiagnosticNoticePayload {
+            notice_id: "diag-1".to_owned(),
+            kind: DiagnosticNoticeKind::UnsupportedReverseRequest,
+            method: Some("experimental/futurePrompt".to_owned()),
+            summary: "SUMMARY_SENTINEL".to_owned(),
+            subagent_session_id: None,
+        };
+        let notice_dbg = format!("{notice:?}");
+        assert!(!notice_dbg.contains("SUMMARY_SENTINEL"));
+        assert!(notice_dbg.contains("experimental/futurePrompt"));
+        assert!(notice_dbg.contains("[REDACTED]"));
+
+        let diag_delta = TimelineDelta {
+            item_key: "diag:diag-1".to_owned(),
+            kind: TimelineItemKind::DiagnosticNotice,
+            turn_index: 1,
+            is_complete: true,
+            text_delta: Some("notice".to_owned()),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
+            diagnostic_notice: Some(notice.clone()),
+            created_at_ms: None,
+        };
+        let diag_history = TimelineHistoryItem {
+            stamp: stamp1(),
+            turn_index: 1,
+            item_key: "diag:diag-1".to_owned(),
+            kind: TimelineItemKind::DiagnosticNotice,
+            merge_mode: DeltaMergeMode::Replace,
+            is_complete: true,
+            text: "notice".to_owned(),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            compacted_at_ms: None,
+            created_at_ms: None,
+            payload_raw_bytes: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
+            diagnostic_notice: Some(notice),
+        };
+        assert_eq!(
+            serde_json::from_str::<TimelineDelta>(
+                &serde_json::to_string(&diag_delta).unwrap_or_default()
+            )
+            .ok(),
+            Some(diag_delta)
+        );
+        assert_eq!(
+            serde_json::from_str::<TimelineHistoryItem>(
+                &serde_json::to_string(&diag_history).unwrap_or_default()
+            )
+            .ok(),
+            Some(diag_history)
+        );
+    }
+
+    #[test]
+    fn host_log_level_roundtrip_legacy_compat_and_unknown_fallback() {
+        assert!(!HostLogLevel::Off.is_elevated());
+        assert!(!HostLogLevel::Error.is_elevated());
+        assert!(!HostLogLevel::Warn.is_elevated());
+        assert!(!HostLogLevel::Info.is_elevated());
+        assert!(HostLogLevel::Debug.is_elevated());
+        assert!(HostLogLevel::Trace.is_elevated());
+        assert!(!HostLogLevel::Unknown.is_elevated());
+
+        for (level, expected_str) in [
+            (HostLogLevel::Off, "off"),
+            (HostLogLevel::Error, "error"),
+            (HostLogLevel::Warn, "warn"),
+            (HostLogLevel::Info, "info"),
+            (HostLogLevel::Debug, "debug"),
+            (HostLogLevel::Trace, "trace"),
+        ] {
+            assert_eq!(level.as_str(), expected_str);
+            let status = HostStatusSnapshot {
+                node_id: "node-log".to_owned(),
+                protocol_version: PROTOCOL_VERSION,
+                product_version: PRODUCT_VERSION.to_owned(),
+                active_sessions: 1,
+                remote_gateway_enabled: false,
+                identity_fingerprint: None,
+                key_protection: KeyProtectionLevel::Unknown,
+                trust_tampered_count: 0,
+                remote_listen_addr: None,
+                remote_tls_spki_fingerprint: None,
+                effective_log_level: level,
+                log_level_elevated: level.is_elevated(),
+            };
+            let json_val = serde_json::to_value(&status).expect("序列化 HostStatusSnapshot");
+            assert_eq!(json_val["effectiveLogLevel"], expected_str);
+            assert_eq!(json_val["logLevelElevated"], level.is_elevated());
+            let decoded_status: HostStatusSnapshot =
+                serde_json::from_value(json_val).expect("反序列化 HostStatusSnapshot");
+            assert_eq!(decoded_status, status);
+
+            let doctor = HostDoctorSummary {
+                os: "linux".to_owned(),
+                arch: "x86_64".to_owned(),
+                data_dir_ok: true,
+                path_entries_count: 4,
+                keyring_available: true,
+                key_protection: KeyProtectionLevel::OsProtectedUserStore,
+                key_degraded: false,
+                identity_fingerprint: None,
+                trust_tampered_count: 0,
+                harnesses: Vec::new(),
+                effective_log_level: level,
+                log_level_elevated: level.is_elevated(),
+            };
+            let doc_val = serde_json::to_value(&doctor).expect("序列化 HostDoctorSummary");
+            assert_eq!(doc_val["effectiveLogLevel"], expected_str);
+            assert_eq!(doc_val["logLevelElevated"], level.is_elevated());
+            let decoded_doc: HostDoctorSummary =
+                serde_json::from_value(doc_val).expect("反序列化 HostDoctorSummary");
+            assert_eq!(decoded_doc, doctor);
+        }
+
+        // 省略新字段的旧版 JSON 样本默认解析为 Info / false。
+        let legacy_status: HostStatusSnapshot = serde_json::from_str(
+            r#"{"nodeId":"n1","protocolVersion":1,"productVersion":"0.1.0","activeSessions":0,"remoteGatewayEnabled":false}"#,
+        )
+        .expect("旧版 HostStatusSnapshot 兼容解析");
+        assert_eq!(legacy_status.effective_log_level, HostLogLevel::Info);
+        assert!(!legacy_status.log_level_elevated);
+
+        let legacy_doctor: HostDoctorSummary = serde_json::from_str(
+            r#"{"os":"windows","arch":"x86_64","dataDirOk":true,"pathEntriesCount":5,"keyringAvailable":true}"#,
+        )
+        .expect("旧版 HostDoctorSummary 兼容解析");
+        assert_eq!(legacy_doctor.effective_log_level, HostLogLevel::Info);
+        assert!(!legacy_doctor.log_level_elevated);
+
+        // 未知日志级别字符串前向兼容收口至 Unknown。
+        let future_status: HostStatusSnapshot = serde_json::from_str(
+            r#"{"nodeId":"n1","protocolVersion":1,"productVersion":"0.1.0","activeSessions":0,"remoteGatewayEnabled":false,"effectiveLogLevel":"future_verbose","logLevelElevated":false}"#,
+        )
+        .expect("未知日志级别应收口至 Unknown");
+        assert_eq!(future_status.effective_log_level, HostLogLevel::Unknown);
+        assert!(!future_status.log_level_elevated);
+    }
 }
 
 /// TypeScript 契约生成与漂移门禁。
@@ -7253,6 +7715,7 @@ mod ts_bindings {
         push_decl::<ClientKind>(cfg, out);
         push_decl::<RemotePeerRole>(cfg, out);
         push_decl::<KeyProtectionLevel>(cfg, out);
+        push_decl::<HostLogLevel>(cfg, out);
         push_decl::<RemoteTlsProvisioningModeWire>(cfg, out);
         push_decl::<PairingRequestStatusWire>(cfg, out);
         push_decl::<DeltaMergeMode>(cfg, out);
@@ -7277,12 +7740,16 @@ mod ts_bindings {
         push_decl::<PlanChecklistItemStatus>(cfg, out);
         push_decl::<PlanChecklistItem>(cfg, out);
         push_decl::<PlanChecklistPayload>(cfg, out);
+        push_decl::<ElicitationMode>(cfg, out);
+        push_decl::<ElicitationUrlAuthWire>(cfg, out);
         push_decl::<ElicitationCardStatus>(cfg, out);
         push_decl::<ElicitationOptionWire>(cfg, out);
         push_decl::<ElicitationQuestionWire>(cfg, out);
         push_decl::<ElicitationQuestionAnswerWire>(cfg, out);
         push_decl::<ElicitationAnswerSnapshot>(cfg, out);
         push_decl::<ElicitationCardPayload>(cfg, out);
+        push_decl::<DiagnosticNoticeKind>(cfg, out);
+        push_decl::<DiagnosticNoticePayload>(cfg, out);
         push_decl::<FileDiffChangeKind>(cfg, out);
         push_decl::<FileDiffEntry>(cfg, out);
         push_decl::<FileDiffPayload>(cfg, out);
@@ -7300,6 +7767,7 @@ mod ts_bindings {
         push_decl::<AttentionDigestPlaintext>(cfg, out);
     }
 
+    #[allow(clippy::too_many_lines)]
     fn push_ts_rpc_and_frame_decls(cfg: &Config, out: &mut String) {
         push_decl::<EmptyCommandParams>(cfg, out);
         push_decl::<SessionCreateParams>(cfg, out);
@@ -7316,6 +7784,7 @@ mod ts_bindings {
         push_decl::<ApprovalDecideParams>(cfg, out);
         push_decl::<ElicitationDecisionInput>(cfg, out);
         push_decl::<ElicitationRespondParams>(cfg, out);
+        push_decl::<ElicitationOpenUrlParams>(cfg, out);
         push_decl::<BlobLeaseReleaseParams>(cfg, out);
         push_decl::<WorkspaceFileChangeKind>(cfg, out);
         push_decl::<WorkspaceFilesListParams>(cfg, out);
@@ -7373,6 +7842,7 @@ mod ts_bindings {
         push_decl::<SessionReviewStartedResult>(cfg, out);
         push_decl::<ApprovalDecidedResult>(cfg, out);
         push_decl::<ElicitationRespondedResult>(cfg, out);
+        push_decl::<ElicitationOpenUrlResult>(cfg, out);
         push_decl::<WorkspaceFileEntryWire>(cfg, out);
         push_decl::<WorkspaceFilesListResult>(cfg, out);
         push_decl::<WorkspaceReadFileResult>(cfg, out);
@@ -7522,6 +7992,11 @@ mod json_schema {
         ]
     );
     impl_open_enum_json_schema!(
+        HostLogLevel,
+        "HostLogLevel",
+        ["off", "error", "warn", "info", "debug", "trace"]
+    );
+    impl_open_enum_json_schema!(
         RemoteTlsProvisioningModeWire,
         "RemoteTlsProvisioningModeWire",
         ["self_signed_spki_pinned", "custom_certificate"]
@@ -7607,13 +8082,20 @@ mod json_schema {
             "file_diff",
             "turn_usage",
             "plan_checklist",
-            "elicitation_card"
+            "elicitation_card",
+            "diagnostic_notice"
         ]
     );
     impl_open_enum_json_schema!(
         PlanChecklistItemStatus,
         "PlanChecklistItemStatus",
         ["pending", "in_progress", "completed"]
+    );
+    impl_open_enum_json_schema!(ElicitationMode, "ElicitationMode", ["form", "url"]);
+    impl_open_enum_json_schema!(
+        DiagnosticNoticeKind,
+        "DiagnosticNoticeKind",
+        ["unsupported_reverse_request", "blocked_external_url_auth"]
     );
     impl_open_enum_json_schema!(
         ElicitationCardStatus,
@@ -7979,8 +8461,8 @@ mod json_schema {
             .expect("CommandPayload 必须为 oneOf/anyOf 判别联合");
         assert_eq!(
             cmd_branches.len(),
-            45,
-            "CommandPayload 必须覆盖全部 45 个指令变体"
+            46,
+            "CommandPayload 必须覆盖全部 46 个指令变体"
         );
         let cmd_resp_schema = defs
             .get("CommandResponse")
@@ -7992,8 +8474,8 @@ mod json_schema {
             .expect("CommandResponse 必须为 oneOf/anyOf 判别联合");
         assert_eq!(
             resp_branches.len(),
-            45,
-            "CommandResponse 必须覆盖全部 45 个响应变体"
+            46,
+            "CommandResponse 必须覆盖全部 46 个响应变体"
         );
         for required_def in [
             "HelloFrame",

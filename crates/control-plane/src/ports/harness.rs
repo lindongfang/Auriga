@@ -10,10 +10,10 @@ use std::sync::Arc;
 
 use auriga_contract::{
     ContractErrorCategory, DeltaMergeMode, ElicitationQuestionAnswerWire, ElicitationQuestionWire,
-    FileDiffChangeKind, HarnessCapabilities, HarnessCatalogEntry, HarnessConfigRemoveParams,
-    HarnessConfigRemoveResult, HarnessConfigUpdateParams, HarnessReloadEnvParams,
-    HarnessReloadEnvResult, HarnessRuntimeConfigItem, PlanChecklistPayload, ReviewTargetWire,
-    TimelineItemKind, TurnIdleWarningPayload, TurnUsagePayload,
+    ElicitationUrlAuthWire, FileDiffChangeKind, HarnessCapabilities, HarnessCatalogEntry,
+    HarnessConfigRemoveParams, HarnessConfigRemoveResult, HarnessConfigUpdateParams,
+    HarnessReloadEnvParams, HarnessReloadEnvResult, HarnessRuntimeConfigItem, PlanChecklistPayload,
+    ReviewTargetWire, TimelineItemKind, TurnIdleWarningPayload, TurnUsagePayload,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -131,6 +131,8 @@ pub enum HarnessElicitationDecision {
         /// 可选卡片级自由文本补充说明。
         custom_note: Option<String>,
     },
+    /// 用户已在系统浏览器中完成外部 URL 授权流程。
+    UrlAuthCompleted,
     /// 用户主动跳过、对端取消、断连或停机触发的失败关闭取消裁决。
     Cancelled,
 }
@@ -146,21 +148,42 @@ impl std::fmt::Debug for HarnessElicitationDecision {
                 .field("answers", answers)
                 .field("custom_note", &custom_note.as_ref().map(|_| "[REDACTED]"))
                 .finish(),
+            Self::UrlAuthCompleted => f.write_str("UrlAuthCompleted"),
             Self::Cancelled => f.write_str("Cancelled"),
         }
     }
 }
 
-/// 下行 Harness 发起的结构化提问反向请求（自定义 `Debug` 隐匿题干与选项文本）。
+/// 下行 Harness 发起的 `url` 模式外部认证请求载荷（自定义 `Debug` 隐匿完整原始 URL）。
+#[derive(Clone, Eq, PartialEq)]
+pub struct HarnessElicitationUrlAuth {
+    /// 仅包含脱敏展示字段与状态的线缆载体。
+    pub wire: ElicitationUrlAuthWire,
+    /// 仅在控制面宿主内存中流转、供本地默认浏览器安全打开的已验证完整外部 URL。
+    pub raw_url: String,
+}
+
+impl std::fmt::Debug for HarnessElicitationUrlAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HarnessElicitationUrlAuth")
+            .field("wire", &self.wire)
+            .field("raw_url_bytes", &self.raw_url.len())
+            .finish()
+    }
+}
+
+/// 下行 Harness 发起的结构化提问反向请求（自定义 `Debug` 隐匿题干、选项文本与原始 URL）。
 pub struct HarnessElicitationRequest {
     /// 宿主生成的唯一结构化提问标识。
     pub elicitation_id: String,
     /// 可选来源子 Agent 会话标识（根主会话请求为 `None`）。
     pub subagent_session_id: Option<String>,
-    /// 归一化后的 `1..N` 子问题列表。
+    /// 归一化后的 `1..N` 子问题列表（`url` 模式下为空向量）。
     pub questions: Vec<ElicitationQuestionWire>,
     /// 是否允许卡片级自定义补充说明。
     pub allow_custom_input: bool,
+    /// 可选外部 `url` 模式网页授权载荷（仅驻留宿主内存并携带脱敏展示信息）。
+    pub url_auth: Option<HarnessElicitationUrlAuth>,
     /// 一次性提问结果回传通道。
     pub responder: oneshot::Sender<HarnessElicitationDecision>,
     /// 驱动将本地裁决提交到下行响应队列时回传 `true`。
@@ -174,6 +197,7 @@ impl std::fmt::Debug for HarnessElicitationRequest {
             .field("subagent_session_id", &self.subagent_session_id)
             .field("questions_len", &self.questions.len())
             .field("allow_custom_input", &self.allow_custom_input)
+            .field("has_url_auth", &self.url_auth.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -260,6 +284,20 @@ pub enum HarnessStreamEvent {
     ElicitationCancelled {
         /// 宿主生成的提问标识。
         elicitation_id: String,
+    },
+    /// 下行 Harness 发起了控制面尚未支持的未知反向请求（驱动已直接回送 JSON-RPC `-32601`）。
+    UnsupportedReverseRequest {
+        /// 可选来源子 Agent 会话标识。
+        subagent_session_id: Option<String>,
+        /// 经驱动脱敏与截断后的只读请求方法名。
+        method: String,
+    },
+    /// 下行 Harness 发起了被 Fail-Close 拦截的无效或高风险外部认证 URL 请求。
+    BlockedExternalUrlAuth {
+        /// 可选来源子 Agent 会话标识。
+        subagent_session_id: Option<String>,
+        /// 不含原始 URL 的安全拦截原因摘要。
+        summary: String,
     },
     /// 结构化文件变更补丁更新（原始条目由控制面统一裁剪预览与 `df-` 只读旁路）。
     FileDiff {

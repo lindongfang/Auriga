@@ -33,6 +33,7 @@ use crate::harness_adapter::kernel::lifecycle::PumpFailure;
 use crate::harness_adapter::spi::DriverRuntimeConfig;
 use crate::logging::redact_sensitive_text;
 
+use super::daemon::encode_codex_native_id;
 use super::session::NativeThreadRoute;
 
 pub(crate) static NEXT_CODEX_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -197,6 +198,34 @@ pub(crate) fn build_codex_thread_route_config(
         route_lock,
         publication_timeout,
     ));
+
+    let unk_route = Arc::clone(route_lock);
+    let unk_events = events_tx.downgrade();
+    cfg.unknown_reverse_request_observer = Some(Arc::new(move |notice| {
+        let subagent_session_id = match notice.native_session_id.as_deref().map(str::trim) {
+            None | Some("") => Some(None),
+            Some(tid) => {
+                let Some(route) = unk_route.get() else {
+                    return;
+                };
+                if route.raw_root_id == tid {
+                    Some(None)
+                } else if route.owns_subagent(tid) {
+                    Some(Some(encode_codex_native_id(tid)))
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(sub) = subagent_session_id
+            && let Some(tx) = unk_events.upgrade()
+        {
+            let _ = tx.try_send(HarnessStreamEvent::UnsupportedReverseRequest {
+                subagent_session_id: sub,
+                method: notice.method,
+            });
+        }
+    }));
 
     cfg
 }
@@ -375,6 +404,7 @@ pub(crate) async fn forward_codex_user_input(
         subagent_session_id,
         questions: wire_questions,
         allow_custom_input: req.allow_custom_input,
+        url_auth: None,
         responder,
         response_committed: committed_rx,
     });

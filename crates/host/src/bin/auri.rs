@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::io::IsTerminal as _;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 
 use auriga_contract::{
     ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse, EmptyCommandParams,
-    HarnessDoctorEntry, HelloFrame, HostBackupCreateParams, KeyProtectionLevel, RemoteEnableParams,
-    RemotePairingCodeParams, RemotePeerRole, ServerFrame, StorageCompactColdParams,
-    StorageCompactColdResult, StorageStatsResult,
+    HarnessDoctorEntry, HelloFrame, HostBackupCreateParams, HostLogLevel, KeyProtectionLevel,
+    RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole, ServerFrame,
+    StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult,
 };
 use auriga_host::{
     CLI_NAME, DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, LocalAdminRpcError,
@@ -30,7 +30,10 @@ use auriga_host::{
         build_keyvault_policy, is_keyring_available, map_key_protection_level,
         resolve_allow_linux_keyfile_fallback,
     },
-    logging::{RotatingLogConfig, init_host_logging, redact_sensitive_text},
+    logging::{
+        EffectiveLogLevelSummary, RotatingLogConfig, init_host_logging, redact_sensitive_text,
+        resolve_log_filter_and_summary,
+    },
     login_env::LoginEnvProvider,
     probe_harness::ProbeHarnessPort,
     remote_cli::{self, format_tls_mode},
@@ -349,7 +352,8 @@ fn run_daemon_start(opts: &CliOptions) -> ExitCode {
 }
 
 fn run_daemon_foreground(paths: HostPaths, cli_allow_linux_keyfile_fallback: bool) -> ExitCode {
-    let _log_writer = init_host_logging(RotatingLogConfig::for_dir(&paths.log_dir), true, None);
+    let log_writer = init_host_logging(RotatingLogConfig::for_dir(&paths.log_dir), true, None);
+    let log_level_summary = log_writer.log_level_summary();
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -366,6 +370,7 @@ fn run_daemon_foreground(paths: HostPaths, cli_allow_linux_keyfile_fallback: boo
             resolve_allow_linux_keyfile_fallback(&paths.data_dir, cli_allow_linux_keyfile_fallback);
         let mut cfg = HeadlessHostConfig::for_paths(paths);
         cfg.allow_linux_keyfile_fallback = allow_fallback;
+        cfg.log_level_summary = log_level_summary;
         let host = match HeadlessHost::start(cfg) {
             Ok(h) => h,
             Err(err) => {
@@ -652,7 +657,14 @@ fn run_probe(opts: &CliOptions) -> ExitCode {
 
     let log_writer =
         init_host_logging(RotatingLogConfig::for_dir(&dirs.paths.log_dir), false, None);
-    let result = run_probe_runtime(&dirs, listen_addr, opts.ttl, opts.advertise_url.clone());
+    let log_level_summary = log_writer.log_level_summary();
+    let result = run_probe_runtime(
+        &dirs,
+        listen_addr,
+        opts.ttl,
+        opts.advertise_url.clone(),
+        log_level_summary,
+    );
     log_writer.close_and_disable();
 
     let cleanup_res = dirs.cleanup();
@@ -678,6 +690,7 @@ fn run_probe_runtime(
     listen_addr: String,
     ttl: Option<u32>,
     advertise_url: Option<String>,
+    log_level_summary: EffectiveLogLevelSummary,
 ) -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -698,6 +711,7 @@ fn run_probe_runtime(
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         )));
         cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
+        cfg.log_level_summary = log_level_summary;
 
         let host = HeadlessHost::start(cfg).map_err(|err| format!("启动探针宿主失败：{err}"))?;
         let bootstrap =
@@ -860,14 +874,24 @@ fn run_status(opts: &CliOptions) -> ExitCode {
                     println!("{text}");
                 }
             } else {
+                let log_level_elevated =
+                    snap.log_level_elevated || snap.effective_log_level.is_elevated();
                 println!(
-                    "nodeId={} version={} protocol={} activeSessions={} remoteGateway={}",
+                    "nodeId={} version={} protocol={} activeSessions={} remoteGateway={} logLevel={} logLevelElevated={}",
                     snap.node_id,
                     snap.product_version,
                     snap.protocol_version,
                     snap.active_sessions,
-                    snap.remote_gateway_enabled
+                    snap.remote_gateway_enabled,
+                    snap.effective_log_level.as_str(),
+                    log_level_elevated
                 );
+                if log_level_elevated {
+                    println!(
+                        "warning: 宿主当前日志级别已调高至 {}（高于默认 info），可能记录更多运行细节并增加磁盘写入，排障完成后请恢复默认级别并重启宿主。",
+                        snap.effective_log_level.as_str()
+                    );
+                }
             }
             ExitCode::SUCCESS
         }
@@ -945,6 +969,8 @@ struct DoctorReportJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     identity_fingerprint: Option<String>,
     trust_tampered_count: u32,
+    effective_log_level: HostLogLevel,
+    log_level_elevated: bool,
     harness_probes: BTreeMap<String, HarnessProbeJson>,
     harnesses: Vec<HarnessDoctorEntry>,
     storage: StorageStatsResult,
@@ -957,6 +983,7 @@ struct DoctorStatusProbe {
     key_degraded: bool,
     identity_fingerprint: Option<String>,
     trust_tampered_count: u32,
+    online_log_level: Option<(HostLogLevel, bool)>,
     online_harnesses: Option<Vec<HarnessDoctorEntry>>,
     storage: StorageStatsResult,
 }
@@ -1005,6 +1032,10 @@ fn probe_doctor_status(
             key_degraded: online.key_degraded,
             identity_fingerprint: online.identity_fingerprint,
             trust_tampered_count: online.trust_tampered_count,
+            online_log_level: Some((
+                online.effective_log_level,
+                online.log_level_elevated || online.effective_log_level.is_elevated(),
+            )),
             online_harnesses: Some(online.harnesses),
             storage,
         };
@@ -1028,6 +1059,7 @@ fn probe_doctor_status(
                 key_degraded: matches!(level, KeyProtectionLevel::DegradedKeyFile),
                 identity_fingerprint: Some(key.metadata().fingerprint_sha256.clone()),
                 trust_tampered_count: tampered,
+                online_log_level: None,
                 online_harnesses: None,
                 storage,
             }
@@ -1039,6 +1071,7 @@ fn probe_doctor_status(
             key_degraded: false,
             identity_fingerprint: None,
             trust_tampered_count: 0,
+            online_log_level: None,
             online_harnesses: None,
             storage,
         },
@@ -1105,9 +1138,17 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         key_degraded,
         identity_fingerprint,
         trust_tampered_count,
+        online_log_level,
         online_harnesses,
         storage,
     } = probe_doctor_status(&paths, opts.allow_linux_keyfile_fallback);
+    let (effective_log_level, log_level_elevated) =
+        if let Some((level, elevated)) = online_log_level {
+            (level, elevated || level.is_elevated())
+        } else {
+            let summary = resolve_log_filter_and_summary(None).1;
+            (summary.effective_log_level, summary.log_level_elevated)
+        };
 
     // 离线纯本地环境快照探测：仅检查 PATH 目录项和可执行文件存在性，绝不拉起外部进程且不输出环境变量值。
     let env_snap = LoginEnvSnapshot::from_filtered_map(env::vars().collect());
@@ -1154,6 +1195,8 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         key_degraded,
         identity_fingerprint,
         trust_tampered_count,
+        effective_log_level,
+        log_level_elevated,
         harness_probes,
         harnesses,
         storage,
@@ -1171,7 +1214,7 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
 
 fn print_doctor_report_text(report: &DoctorReportJson) {
     println!(
-        "os={} arch={} dataDirOk={} lockActive={} keyringAvailable={} keyProtection={:?} keyDegraded={} tamperedCount={} endpoint={} pathEntries={} storageManagedBytes={} diskAvailableBytes={} softWarnings={}",
+        "os={} arch={} dataDirOk={} lockActive={} keyringAvailable={} keyProtection={:?} keyDegraded={} tamperedCount={} logLevel={} logLevelElevated={} endpoint={} pathEntries={} storageManagedBytes={} diskAvailableBytes={} softWarnings={}",
         report.os,
         report.arch,
         report.data_dir_ok,
@@ -1180,6 +1223,8 @@ fn print_doctor_report_text(report: &DoctorReportJson) {
         report.key_protection,
         report.key_degraded,
         report.trust_tampered_count,
+        report.effective_log_level.as_str(),
+        report.log_level_elevated,
         report.local_endpoint,
         report.path_entries_count,
         report.storage.auriga_managed_total_bytes,
@@ -1189,6 +1234,12 @@ fn print_doctor_report_text(report: &DoctorReportJson) {
             .map_or_else(|| "none".to_owned(), |v| v.to_string()),
         report.storage.soft_warnings.len()
     );
+    if report.log_level_elevated {
+        println!(
+            "warning: 当前日志级别已调高至 {}（高于默认 info），可能记录更多运行细节并增加磁盘写入。",
+            report.effective_log_level.as_str()
+        );
+    }
     for item in &report.harnesses {
         println!(
             "harness={} enabled={} binaryFound={} acpProbeOk={}",
@@ -1344,6 +1395,54 @@ fn run_storage_compact(opts: &CliOptions) -> ExitCode {
     }
 }
 
+/// 在线备份前将普通相对路径按调用者工作目录归一化，同时保留 `~`、控制字符与目录等非法特征交由控制面拦截。
+fn lexically_normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normalized.pop();
+                }
+                Some(Component::RootDir) => {}
+                _ => normalized.push(component.as_os_str()),
+            },
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                normalized.push(component.as_os_str());
+            }
+        }
+    }
+    normalized
+}
+
+fn resolve_online_backup_output_path(output_path: &Path, base_dir: Option<&Path>) -> String {
+    let raw = output_path.to_string_lossy();
+    if raw.chars().any(char::is_control) {
+        return raw.into_owned();
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('~')
+        || trimmed.ends_with('/')
+        || trimmed.ends_with('\\')
+        || trimmed == "."
+        || trimmed == ".."
+    {
+        return trimmed.to_owned();
+    }
+    let candidate = Path::new(trimmed);
+    if candidate.is_absolute() {
+        return trimmed.to_owned();
+    }
+    if let Some(base) = base_dir.filter(|dir| dir.is_absolute()) {
+        return lexically_normalize_path(&base.join(candidate))
+            .to_string_lossy()
+            .into_owned();
+    }
+    trimmed.to_owned()
+}
+
 fn run_backup_create(opts: &CliOptions) -> ExitCode {
     let Some(output_path) = opts.output.as_ref() else {
         eprintln!("{CLI_NAME}: 缺少 --output 参数");
@@ -1360,7 +1459,8 @@ fn run_backup_create(opts: &CliOptions) -> ExitCode {
         eprintln!("{CLI_NAME}: 无法计算本机通道端点");
         return ExitCode::from(1);
     };
-    let out_str = output_path.to_string_lossy().into_owned();
+    let cwd = env::current_dir().ok();
+    let out_str = resolve_online_backup_output_path(output_path, cwd.as_deref());
     let result = match execute_local_admin_rpc_detailed(
         &endpoint,
         CommandPayload::HostBackupCreate(HostBackupCreateParams {
@@ -2284,5 +2384,101 @@ mod tests {
         );
         assert!(help_text().contains("probe"));
         assert!(help_text().contains("--allow-non-loopback"));
+    }
+
+    #[test]
+    fn resolves_online_backup_output_path_preserving_guards() {
+        let base_dir = std::env::temp_dir().join("auri-cli-cwd");
+
+        let rel_dot =
+            resolve_online_backup_output_path(Path::new("./a.auribak"), Some(base_dir.as_path()));
+        assert_eq!(
+            PathBuf::from(&rel_dot),
+            lexically_normalize_path(&base_dir.join("a.auribak"))
+        );
+        assert!(Path::new(&rel_dot).is_absolute());
+
+        let rel_plain =
+            resolve_online_backup_output_path(Path::new("out.auribak"), Some(base_dir.as_path()));
+        assert_eq!(PathBuf::from(&rel_plain), base_dir.join("out.auribak"));
+
+        let rel_parent = resolve_online_backup_output_path(
+            Path::new("../sub/a.auribak"),
+            Some(base_dir.as_path()),
+        );
+        assert_eq!(
+            PathBuf::from(&rel_parent),
+            lexically_normalize_path(&base_dir.join("../sub/a.auribak"))
+        );
+        assert!(Path::new(&rel_parent).is_absolute());
+        assert!(
+            !rel_parent.contains(".."),
+            "归一化后不应残留父目录引用: {rel_parent}"
+        );
+
+        let excessive_parent = resolve_online_backup_output_path(
+            Path::new("../../../../../../../../../../out.auribak"),
+            Some(base_dir.as_path()),
+        );
+        assert!(Path::new(&excessive_parent).is_absolute());
+        assert!(
+            !excessive_parent.contains(".."),
+            "越过根目录的多余父目录引用必须停留在根目录: {excessive_parent}"
+        );
+
+        let abs_target = base_dir.join("exact.auribak");
+        let padded_abs = format!("  {}  ", abs_target.display());
+        assert_eq!(
+            resolve_online_backup_output_path(Path::new(&padded_abs), Some(base_dir.as_path())),
+            abs_target.to_string_lossy()
+        );
+
+        for guarded in [
+            "~",
+            "~/a.auribak",
+            "~\\a.auribak",
+            "  ~/a.auribak  ",
+            "",
+            "   ",
+            "./dir/",
+            "dir\\",
+            ".",
+            "..",
+            "bad\0.auribak",
+            "bad\n.auribak",
+            "bad\r.auribak",
+        ] {
+            let resolved =
+                resolve_online_backup_output_path(Path::new(guarded), Some(base_dir.as_path()));
+            assert_eq!(
+                resolved,
+                guarded.trim_matches(|c| c == ' '
+                    && !guarded.contains('\0')
+                    && !guarded.contains('\n')
+                    && !guarded.contains('\r'))
+            );
+            assert!(
+                !Path::new(&resolved).is_absolute(),
+                "受控非法输入绝不可被归一化为绝对路径: {guarded:?} -> {resolved:?}"
+            );
+        }
+
+        // base_dir 缺失时安全降级返回裁剪后路径，不 panic
+        assert_eq!(
+            resolve_online_backup_output_path(Path::new("./fallback.auribak"), None),
+            "./fallback.auribak"
+        );
+
+        #[cfg(windows)]
+        {
+            let drive_rel = resolve_online_backup_output_path(
+                Path::new("C:foo.auribak"),
+                Some(base_dir.as_path()),
+            );
+            assert!(
+                !Path::new(&drive_rel).is_absolute(),
+                "Windows 盘符相对路径绝不可被误转为物理绝对路径: {drive_rel}"
+            );
+        }
     }
 }

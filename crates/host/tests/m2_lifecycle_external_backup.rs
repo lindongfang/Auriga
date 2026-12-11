@@ -2361,6 +2361,82 @@ async fn daem_010_auri_backup_create_verify_online_offline_and_tamper_e2e() {
     assert!(res_sibling.is_ok(), "同级前缀合法备份文件名不得被误拒");
     assert!(sibling_prefix_bak.exists());
 
+    // 控制面入口强制拦截相对路径、~ 开头未展开路径与控制字符：
+    let bad_abs_nul = format!("{}\0bad.aurigabk", tmp.sub("ctrl").display());
+    let bad_abs_nl = format!("{}\nbad.aurigabk", tmp.sub("ctrl").display());
+    for invalid_rpc_path in [
+        "./rel.auribak".to_owned(),
+        "out.bak".to_owned(),
+        "~/a.auribak".to_owned(),
+        "~\\a.auribak".to_owned(),
+        "C:foo.auribak".to_owned(),
+        bad_abs_nul,
+        bad_abs_nl,
+    ] {
+        let rpc_err = owner
+            .send_command(CommandPayload::HostBackupCreate(HostBackupCreateParams {
+                output_path: invalid_rpc_path.clone(),
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            rpc_err.0,
+            ContractErrorCategory::InvalidRequest,
+            "控制面必须拦截非法路径: {invalid_rpc_path:?}"
+        );
+    }
+
+    // CLI 在线调用相对路径时按 CLI 当前工作目录归一化为物理绝对路径；~ 开头路径仍被拒绝且不建字面 `~` 目录：
+    let cli_cwd = tmp.sub("cli_cwd");
+    fs::create_dir_all(&cli_cwd).expect("cli cwd");
+    let out_online_rel = Command::new(&auri)
+        .current_dir(&cli_cwd)
+        .args([
+            "backup",
+            "create",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+            "--log-dir",
+            log_dir.to_string_lossy().as_ref(),
+            "--output",
+            "./rel_online.aurigabk",
+        ])
+        .output()
+        .expect("online relative backup create");
+    assert!(
+        out_online_rel.status.success(),
+        "在线 CLI 相对路径备份应兼容成功: {}",
+        String::from_utf8_lossy(&out_online_rel.stderr)
+    );
+    let online_rel_bak = cli_cwd.join("rel_online.aurigabk");
+    assert!(online_rel_bak.is_file());
+    let verified_online_rel =
+        auriga_host::backup::verify_backup(&online_rel_bak).expect("verify online rel backup");
+    assert!(verified_online_rel.manifest.excludes_transcript_db);
+
+    let out_online_tilde = Command::new(&auri)
+        .current_dir(&cli_cwd)
+        .args([
+            "backup",
+            "create",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+            "--log-dir",
+            log_dir.to_string_lossy().as_ref(),
+            "--output",
+            "~/tilde_online.aurigabk",
+        ])
+        .output()
+        .expect("online tilde backup create");
+    assert!(
+        !out_online_tilde.status.success(),
+        "在线 CLI 传入 ~/... 必须被拒绝"
+    );
+    assert!(
+        !cli_cwd.join("~").exists(),
+        "绝不可在当前目录创建字面 `~` 目录"
+    );
+
     // 优雅停机后验证离线备份（含空目录拒绝隐式建库）：
     drop(rem_cli);
     drop(rem_notif);
@@ -2390,6 +2466,30 @@ async fn daem_010_auri_backup_create_verify_online_offline_and_tamper_e2e() {
         .output()
         .expect("verify offline");
     assert!(out_verify_off.status.success());
+
+    // 离线模式下 CLI 相对路径同样基于 CLI 当前工作目录正常导出并验包通过：
+    let out_offline_rel = Command::new(&auri)
+        .current_dir(&cli_cwd)
+        .args([
+            "backup",
+            "create",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+            "--output",
+            "./rel_offline.aurigabk",
+        ])
+        .output()
+        .expect("offline relative backup create");
+    assert!(
+        out_offline_rel.status.success(),
+        "离线 CLI 相对路径备份应兼容成功: {}",
+        String::from_utf8_lossy(&out_offline_rel.stderr)
+    );
+    let offline_rel_bak = cli_cwd.join("rel_offline.aurigabk");
+    assert!(offline_rel_bak.is_file());
+    let verified_offline_rel =
+        auriga_host::backup::verify_backup(&offline_rel_bak).expect("verify offline rel backup");
+    assert!(verified_offline_rel.manifest.excludes_transcript_db);
 
     let empty_dir = tmp.sub("empty-data");
     fs::create_dir_all(&empty_dir).expect("empty dir");

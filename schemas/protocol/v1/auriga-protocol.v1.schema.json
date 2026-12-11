@@ -556,7 +556,7 @@
           "type": "object"
         },
         {
-          "description": "对待决多子题结构化提问卡提交回答或显式跳过。",
+          "description": "对待决多子题结构化提问卡或网页授权确认卡提交回答、完成确认或显式跳过。",
           "properties": {
             "action": {
               "const": "elicitation_respond",
@@ -564,6 +564,23 @@
             },
             "payload": {
               "$ref": "#/$defs/ElicitationRespondParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "触发本机默认浏览器打开待决 `Url` 模式外部授权链接（仅本机 `LocalOwner` 可用）。",
+          "properties": {
+            "action": {
+              "const": "elicitation_open_url",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/ElicitationOpenUrlParams"
             }
           },
           "required": [
@@ -1343,6 +1360,23 @@
           "type": "object"
         },
         {
+          "description": "`elicitation_open_url` 响应。",
+          "properties": {
+            "action": {
+              "const": "elicitation_open_url",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/ElicitationOpenUrlResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
           "description": "`blob_lease_release` 响应。",
           "properties": {
             "action": {
@@ -2110,6 +2144,57 @@
       ],
       "type": "object"
     },
+    "DiagnosticNoticeKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "unsupported_reverse_request",
+            "blocked_external_url_auth"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "DiagnosticNoticePayload": {
+      "description": "时间线只读诊断提示卡载荷（自定义 `Debug` 隐匿 `summary` 文本）。",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/DiagnosticNoticeKind",
+          "description": "诊断分类。"
+        },
+        "method": {
+          "description": "净化后的底层方法名（仅 `UnsupportedReverseRequest` 携带）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "noticeId": {
+          "description": "诊断提示稳定标识。",
+          "type": "string"
+        },
+        "subagentSessionId": {
+          "description": "可选归属子 Agent 会话标识。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "脱敏后的面向用户只读说明。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "noticeId",
+        "kind",
+        "summary"
+      ],
+      "type": "object"
+    },
     "DisconnectReason": {
       "anyOf": [
         {
@@ -2176,8 +2261,13 @@
           "description": "提问卡唯一标识。",
           "type": "string"
         },
+        "mode": {
+          "$ref": "#/$defs/ElicitationMode",
+          "default": "form",
+          "description": "提问模式（省略时向后兼容为 `Form`）。"
+        },
         "questions": {
-          "description": "1..N 个子问题列表。",
+          "description": "1..N 个子问题列表（`Url` 模式下为空）。",
           "items": {
             "$ref": "#/$defs/ElicitationQuestionWire"
           },
@@ -2204,6 +2294,17 @@
             }
           ],
           "description": "提交后冻结回显的回答快照（未提交或跳过时为 `None`）。"
+        },
+        "urlAuth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ElicitationUrlAuthWire"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选外部受控网页授权展示元数据（仅 `mode == Url` 时携带，不含完整 URL 查询参数）。"
         }
       },
       "required": [
@@ -2260,7 +2361,20 @@
           "type": "object"
         },
         {
-          "description": "显式跳过该结构化提问卡。",
+          "description": "确认已完成本机浏览器外部网页授权（仅本机 `LocalOwner` 对 `Url` 模式卡片有效）。",
+          "properties": {
+            "kind": {
+              "const": "url_auth_completed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "显式跳过该结构化提问卡或取消外部授权。",
           "properties": {
             "kind": {
               "const": "cancelled",
@@ -2273,6 +2387,61 @@
           "type": "object"
         }
       ]
+    },
+    "ElicitationMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "form",
+            "url"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ElicitationOpenUrlParams": {
+      "description": "`elicitation_open_url` 指令参数（仅限本机 `LocalOwner` 触发拉起系统默认浏览器）。",
+      "properties": {
+        "elicitationId": {
+          "description": "待决 `Url` 模式授权卡标识。",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "elicitationId"
+      ],
+      "type": "object"
+    },
+    "ElicitationOpenUrlResult": {
+      "description": "`elicitation_open_url` 成功响应载荷。",
+      "properties": {
+        "elicitationId": {
+          "description": "授权卡标识。",
+          "type": "string"
+        },
+        "opened": {
+          "description": "本次是否成功拉起系统默认浏览器。",
+          "type": "boolean"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "elicitationId",
+        "opened"
+      ],
+      "type": "object"
     },
     "ElicitationOptionWire": {
       "description": "结构化提问单个候选选项（自定义 `Debug` 隐匿 `label` 与 `description`）。",
@@ -2406,6 +2575,51 @@
         "sessionId",
         "elicitationId",
         "status"
+      ],
+      "type": "object"
+    },
+    "ElicitationUrlAuthWire": {
+      "description": "外部受控网页授权确认卡脱敏展示元数据（物理不含完整 URL、查询参数与片段）。\n\n自定义 `Debug` 隐匿 `message` 文案。",
+      "properties": {
+        "browserOpened": {
+          "default": false,
+          "description": "本机是否已至少一次触发打开系统浏览器。",
+          "type": "boolean"
+        },
+        "displayHost": {
+          "description": "高区分度目标主机（含非默认端口，供防钓鱼核对）。",
+          "type": "string"
+        },
+        "displayOrigin": {
+          "description": "脱敏源站（如 `\"https://auth.example.com\"`）。",
+          "type": "string"
+        },
+        "displayPath": {
+          "description": "截断脱敏路径（不含 `?query` 与 `#fragment`）。",
+          "type": "string"
+        },
+        "hasQueryParams": {
+          "default": false,
+          "description": "原链接是否携带敏感查询参数（提示仅本机打开时传递）。",
+          "type": "boolean"
+        },
+        "message": {
+          "description": "对端附带的可选提示说明。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scheme": {
+          "description": "已校验协议（仅 `\"https\"` 或 `\"http\"`）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scheme",
+        "displayOrigin",
+        "displayHost",
+        "displayPath"
       ],
       "type": "object"
     },
@@ -3418,6 +3632,11 @@
           "description": "宿主应用数据目录与独占锁检查是否就绪。",
           "type": "boolean"
         },
+        "effectiveLogLevel": {
+          "$ref": "#/$defs/HostLogLevel",
+          "default": "info",
+          "description": "当前宿主生效的最大日志级别（严格枚举化，缺省为 `Info`，向后兼容旧版样本）。"
+        },
         "harnesses": {
           "default": [],
           "description": "内置 Harness（`codex`/`pi`/`agy`）的脱敏诊断与能力明细（向后兼容旧版样本）。",
@@ -3445,6 +3664,11 @@
         },
         "keyringAvailable": {
           "description": "操作系统密钥环/安全硬件是否可用。",
+          "type": "boolean"
+        },
+        "logLevelElevated": {
+          "default": false,
+          "description": "当前宿主日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。",
           "type": "boolean"
         },
         "os": {
@@ -3537,6 +3761,24 @@
       ],
       "type": "object"
     },
+    "HostLogLevel": {
+      "anyOf": [
+        {
+          "enum": [
+            "off",
+            "error",
+            "warn",
+            "info",
+            "debug",
+            "trace"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "HostStatusSnapshot": {
       "description": "宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。",
       "properties": {
@@ -3545,6 +3787,11 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "effectiveLogLevel": {
+          "$ref": "#/$defs/HostLogLevel",
+          "default": "info",
+          "description": "当前宿主生效的最大日志级别（严格枚举化，缺省为 `Info`，向后兼容旧版样本）。"
         },
         "identityFingerprint": {
           "description": "节点身份 SPKI 公钥 SHA-256 指纹（可选，向后兼容旧版样本）。",
@@ -3557,6 +3804,11 @@
           "$ref": "#/$defs/KeyProtectionLevel",
           "default": "unknown",
           "description": "节点身份私钥保护级别（缺省为 `Unknown`）。"
+        },
+        "logLevelElevated": {
+          "default": false,
+          "description": "当前宿主日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。",
+          "type": "boolean"
         },
         "nodeId": {
           "description": "宿主权威节点标识。",
@@ -5916,6 +6168,17 @@
           ],
           "description": "可选派生子 Agent 委派元数据载荷（仅 `SubagentDelegation` 条目携带，兼容旧版省略）。"
         },
+        "diagnosticNotice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiagnosticNoticePayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选只读诊断提示卡载荷（非诊断提示条目省略序列化，兼容旧版缺失时默认为 `None`）。"
+        },
         "elicitationCard": {
           "anyOf": [
             {
@@ -6082,6 +6345,17 @@
           ],
           "description": "可选委派卡片载荷（仅 `SubagentDelegation` 条目携带）。"
         },
+        "diagnosticNotice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiagnosticNoticePayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选只读诊断提示卡载荷（仅 `DiagnosticNotice` 条目携带）。"
+        },
         "elicitationCard": {
           "anyOf": [
             {
@@ -6208,7 +6482,8 @@
             "file_diff",
             "turn_usage",
             "plan_checklist",
-            "elicitation_card"
+            "elicitation_card",
+            "diagnostic_notice"
           ],
           "type": "string"
         },

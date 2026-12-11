@@ -45,6 +45,7 @@ const SAMPLE_TIMELINE_ITEM: ProjectedTimelineItem = {
   payloadRawBytes: null,
   planChecklist: null,
   elicitationCard: null,
+  diagnosticNotice: null,
 };
 
 declare global {

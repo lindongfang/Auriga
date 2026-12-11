@@ -907,6 +907,7 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
                         prompt_status: None,
                         plan_checklist: None,
                         elicitation_card: None,
+                        diagnostic_notice: None,
                         created_at_ms: None,
                     },
                 });
@@ -939,6 +940,7 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
         });
@@ -962,6 +964,7 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
         });

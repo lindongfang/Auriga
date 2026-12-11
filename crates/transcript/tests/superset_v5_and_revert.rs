@@ -225,6 +225,7 @@ fn trns_022_v5_schema_migration_diff_usage_roundtrip_and_df_blob_cas() {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         },
     });
@@ -246,6 +247,7 @@ fn trns_022_v5_schema_migration_diff_usage_roundtrip_and_df_blob_cas() {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         },
     });
@@ -419,6 +421,7 @@ fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         },
     });
@@ -467,6 +470,7 @@ fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         },
     });
@@ -504,6 +508,7 @@ fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         },
     });
@@ -591,6 +596,7 @@ fn v5_to_v6_migration_and_created_at_ms_immutability_across_updates_and_revert()
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         })
         .unwrap_or_default();
@@ -716,6 +722,7 @@ fn v5_to_v6_migration_and_created_at_ms_immutability_across_updates_and_revert()
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: Some(first_ts),
         },
     });
@@ -746,6 +753,7 @@ fn v5_to_v6_migration_and_created_at_ms_immutability_across_updates_and_revert()
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: Some(first_ts + 99_000),
         },
     });
@@ -772,6 +780,7 @@ fn v5_to_v6_migration_and_created_at_ms_immutability_across_updates_and_revert()
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: Some(first_ts + 120_000),
         },
     });

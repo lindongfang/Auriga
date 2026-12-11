@@ -1458,6 +1458,8 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
                 trust_tampered_count: 0,
                 remote_listen_addr: None,
                 remote_tls_spki_fingerprint: None,
+                effective_log_level: auriga_contract::HostLogLevel::Info,
+                log_level_elevated: false,
             }),
         },
         ServerFrame::StreamDelta {
@@ -1481,6 +1483,7 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
                     prompt_status: None,
                     plan_checklist: None,
                     elicitation_card: None,
+                    diagnostic_notice: None,
                     created_at_ms: None,
                 },
             },

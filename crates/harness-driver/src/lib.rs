@@ -12,15 +12,17 @@ pub mod transport;
 
 pub use elicitation::{
     DriverElicitationAnswer, DriverElicitationDecision, DriverElicitationOption,
-    DriverElicitationQuestion, InvalidElicitationParams,
+    DriverElicitationQuestion, InvalidElicitationParams, UnknownReverseRequestNotice,
+    UnknownReverseRequestObserver, sanitize_reverse_method_name,
 };
 pub use engines::acp::connection::{
     AcpConnection, AcpElicitationCallback, AcpElicitationRouter, AcpLaunchConfig,
     PermissionCallback, PermissionRouter, SessionEstablishedObserver, UpdateObserver, connect_acp,
 };
 pub use engines::acp::elicitation::{
-    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationRequest, AcpExplicitOptionWire,
-    AcpExplicitQuestionWire, build_acp_elicitation_response_value, parse_acp_elicitation_params,
+    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationPayload, AcpElicitationRequest,
+    AcpExplicitOptionWire, AcpExplicitQuestionWire, BlockedUrlAuthNotice, BlockedUrlAuthObserver,
+    build_acp_elicitation_response_value, parse_acp_elicitation_params,
 };
 pub use engines::acp::protocol::{
     AcpDiscoveredSessionConfig, AcpListedSession, AcpNegotiatedInfo, AcpPermissionDecision,

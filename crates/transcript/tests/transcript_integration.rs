@@ -67,6 +67,7 @@ fn make_entry(
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         },
     }
@@ -1025,6 +1026,7 @@ fn legacy_v1_schema_backfills_missing_columns_and_persists_approval_card() {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         },
     });
@@ -1115,6 +1117,7 @@ fn trns_008_v2_schema_migration_and_downgrade_protection() {
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         })
         .unwrap_or_default();
@@ -1557,6 +1560,7 @@ fn make_scoped_entry(
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         },
     }

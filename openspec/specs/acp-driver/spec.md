@@ -292,3 +292,17 @@ Codex 原生后端 MUST 按需懒启动全节点唯一常驻守护进程组，�
 
 - **WHEN** 针对 `initialize` 不声明 `models`/`modes`、仅在 `session/new` 扩展字段返回候选集与默认项的标准 ACP 驱动依次执行：（1）首次调用两次 `harness_config_list`；（2）订阅 `SessionsSummary` 后执行 `session_create`（零子进程）并通过 `session_resume` 仅建立底层会话（不发送任何 `session/prompt`）；（3）不修改配置直接发送首轮 `session/prompt`，以及另建会话在首轮发送前显式执行 `session_config_update` 切换后发送首轮消息；以及（4）在同世代下对已发现非空能力的该驱动调用仅返回空 `initialize` 的 `probe_single_acp_handshake_for_doctor` 后再次查询 `harness_config_list` 时
 - **THEN** 场景（1）第 1 次 `harness_config_list` 仅发起 `1` 次 `initialize` 握手且零 `session/new`，第 2 次命中缓存零拉起；场景（2）在 `0` 轮 `session/prompt`（0 模型 Token 消耗）下 `SessionsSummary` Watch MUST 立即同步非空 `capabilities` 与只读观测态 `model` / `permissionMode`；场景（3）未改配置的首轮 `session/prompt` MUST 保持零 `session/set_model`/`session/set_mode` 覆写，显式 `session_config_update` 后仅下发用户显式改动项；场景（4）同世代空 `initialize` 探针 MUST NOT 降级清除已由 `session/new` 发现的真实 `models` 与 `permissionModes`
+
+### Requirement: 标准 ACP URL 模式网页授权协商校验与双轨未知反向请求观察上报
+
+标准 ACP 仅在会话连接 `initialize` 声明 `{"elicitation":{"form":{},"url":{}}}`（冷探测零声明）；`mode: "url"` MUST 校验白名单（仅 `https://` 与 loopback `http://`），合法上报道出 `HarnessElicitationUrlAuth` 等待确认回写，非法立即回写 `{"action":"cancel"}` 并触发 `BlockedExternalUrlAuth`；ACP 与 Codex 未知反向请求 MUST 保持 `-32601` 不阻塞并触发脱敏 `UnsupportedReverseRequest` 观察。
+
+#### Scenario: 标准 ACP url 模式网页授权能力协商、严格 URL 白名单校验与危险协议失败关闭
+
+- **WHEN** 对比无交互路由的标准 ACP 冷探测 `initialize` 与带 `elicitation_router` 会话建连的 `initialize` 请求载荷，并在会话回合内依次下发合法 `https://` / loopback `http://localhost` 与非法 `javascript:` / 非 loopback `http://` / 含 `@` userinfo 的 `elicitation/create { mode: "url" }`，对合法请求分别提交网页授权完成确认与取消时
+- **THEN** 会话建连 `initialize` MUST 声明 `{"elicitation":{"form":{},"url":{}}}`（冷探测保持无 `elicitation.url`）；合法 `mode: "url"` 请求 MUST 归一化为 `HarnessElicitationRequest`（含 `mode: Url` 与脱敏摘要字段）且确认/取消后向子进程写入 `{"action":"accept"}` / `{"action":"cancel"}`；全部非法 URL MUST 被失败关闭立即回复 `{"action":"cancel"}`（零递增待决计数）并同步触发携带安全分类摘要的 `BlockedExternalUrlAuth` 观察事件，完整敏感 URL 零出现在任何 `Debug` 或日志中
+
+#### Scenario: 标准 ACP 与 Codex App Server（单会话与 Mux）未知反向请求 `-32601` 不阻塞并触发脱敏诊断观察
+
+- **WHEN** 标准 ACP 子进程与 Codex App Server 子进程（分别覆盖单会话与多工作区 `Mux` 并发共享守护）在会话回合中发出未识别的 JSON-RPC 反向请求方法（含控制字符或敏感参数载荷）时
+- **THEN** 双方驱动 MUST 不阻塞该连接或其余并发 `Mux` 槽位，持续立即向子进程回复 JSON-RPC `-32601 Method not found` 并完成同一回合与后续输出；同时 MUST 清洗方法名控制字符、丢弃未知请求原始载荷并触发仅包含所属会话路由与清洗后方法名的 `UnsupportedReverseRequest` 观察回调（`Mux` 多槽位零串台）

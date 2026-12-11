@@ -477,6 +477,12 @@ export function DesktopWorkbenchApp() {
 
   const canRead = createMemo(() => canReadSessions(store.state.grantedScope));
   const canWrite = createMemo(() => canWriteSessions(store.state.grantedScope));
+  const isLocalOwnerActive = createMemo(() => {
+    const activeId = store.state.activeNodeId;
+    const localId = store.state.localNodeId;
+    const isLocalNode = !activeId || (Boolean(localId) && activeId === localId);
+    return isLocalNode && store.state.grantedScope === "local_owner";
+  });
   const canManage = createMemo(() => canManageHost(settingsScope()));
   const settingsCaps = createMemo(() => resolveSettingsCapabilities(settingsScope()));
 
@@ -1847,6 +1853,16 @@ export function DesktopWorkbenchApp() {
     });
   };
 
+  const handleOpenElicitationUrl = async (elicitationId: string) => {
+    const t = activeTransport();
+    const sid = store.state.selectedSessionId;
+    if (!t || !sid || !isLocalOwnerActive()) return;
+    await t.sendCommand(nextRequestId(), "elicitation_open_url", {
+      sessionId: sid,
+      elicitationId,
+    });
+  };
+
   const handleRevertMessage = async (item: ProjectedTimelineItem, nextText: string) => {
     const t = activeTransport();
     const sid = store.state.selectedSessionId;
@@ -2628,6 +2644,7 @@ export function DesktopWorkbenchApp() {
                 timeline={activeTimeline()}
                 subagentIndex={activeTimeline()?.subagentIndex}
                 canInteract={canWrite()}
+                isLocalOwner={isLocalOwnerActive()}
                 canUnarchive={canWrite()}
                 displayMode={displayMode()}
                 loadingOlder={loadingOlder()}
@@ -2646,6 +2663,7 @@ export function DesktopWorkbenchApp() {
                 onLoadMoreSubagent={handleLoadMoreSubagent}
                 onDecideApproval={handleDecideApproval}
                 onRespondElicitation={handleRespondElicitation}
+                onOpenElicitationUrl={handleOpenElicitationUrl}
                 loadBlobRange={loadBlobRange}
                 onInspectRaw={(item) => setInspectedItem(item)}
                 onOpenFileDiff={(entry, payload) => void openSnapshotCodeModal(entry, payload, null)}
@@ -3214,6 +3232,7 @@ export function DesktopWorkbenchApp() {
             subagentTimelines={activeTimeline()?.subagentTimelines ?? {}}
             pendingGates={pendingGates()}
             canInteract={canWrite()}
+            isLocalOwner={isLocalOwnerActive()}
             displayMode={displayMode()}
             loadBlobRange={loadBlobRange}
             onSelectSubagent={(id) => {
@@ -3228,6 +3247,7 @@ export function DesktopWorkbenchApp() {
             onChangeDisplayMode={setDisplayMode}
             onDecideApproval={handleDecideApproval}
             onRespondElicitation={handleRespondElicitation}
+            onOpenElicitationUrl={handleOpenElicitationUrl}
             onExpandSubagent={handleExpandSubagent}
             onLoadMoreSubagent={handleLoadMoreSubagent}
             onInspectRaw={(item) => setInspectedItem(item)}

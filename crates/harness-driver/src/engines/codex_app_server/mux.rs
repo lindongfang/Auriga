@@ -21,13 +21,16 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::elicitation::DriverElicitationDecision;
+use crate::elicitation::{
+    DriverElicitationDecision, UnknownReverseRequestNotice, UnknownReverseRequestObserver,
+    sanitize_reverse_method_name,
+};
 use crate::engines::codex_app_server::connection::{
     CodexAppServerConnection, CodexApprovalCallback, CodexApprovalRouter,
     CodexConnectionCoreConfig, CodexInboundDispatcher, CodexNotificationObserver,
     CodexThreadEstablishedObserver, CodexUserInputCallback, CodexUserInputRouter,
-    connect_codex_app_server_with_dispatcher, parse_approval_params, send_approval_response,
-    send_error_response, send_user_input_response,
+    connect_codex_app_server_with_dispatcher, extract_codex_thread_id, parse_approval_params,
+    send_approval_response, send_error_response, send_user_input_response,
 };
 use crate::engines::codex_app_server::elicitation::{
     CodexUserInputParamsWire, CodexUserInputRequest, build_codex_user_input_response_value,
@@ -103,6 +106,8 @@ pub struct CodexThreadRouteConfig {
     pub notification_observer: Option<CodexNotificationObserver>,
     /// 读线程根 `threadId` 原子登记完成后的同步通知观察器（在锁外同步触发）。
     pub thread_established_observer: Option<CodexThreadEstablishedObserver>,
+    /// 本会话收到未知反向 `ServerRequest`（已回写 `-32601`）时的同步诊断观察器（在锁外触发）。
+    pub unknown_reverse_request_observer: Option<UnknownReverseRequestObserver>,
 }
 
 impl Default for CodexThreadRouteConfig {
@@ -115,6 +120,7 @@ impl Default for CodexThreadRouteConfig {
             user_input_router: None,
             notification_observer: None,
             thread_established_observer: None,
+            unknown_reverse_request_observer: None,
         }
     }
 }
@@ -678,6 +684,7 @@ pub(crate) struct MuxSessionSlot {
     user_input_router: Option<CodexUserInputRouter>,
     notification_observer: Option<CodexNotificationObserver>,
     thread_established_observer: Option<CodexThreadEstablishedObserver>,
+    unknown_reverse_request_observer: Option<UnknownReverseRequestObserver>,
 }
 
 impl MuxSessionSlot {
@@ -789,6 +796,7 @@ impl MuxRouterCore {
             user_input_router: config.user_input_router,
             notification_observer: config.notification_observer,
             thread_established_observer: config.thread_established_observer,
+            unknown_reverse_request_observer: config.unknown_reverse_request_observer,
         });
         (slot, rx)
     }
@@ -1250,6 +1258,15 @@ impl CodexInboundDispatcher for MuxInboundDispatcher {
                     JSONRPC_METHOD_NOT_FOUND,
                     "method not supported by Auriga client",
                 );
+                if let Some(tid) = extract_codex_thread_id(params)
+                    && let Some(slot) = self.core.lookup_active_slot(&tid)
+                    && let Some(observer) = &slot.unknown_reverse_request_observer
+                {
+                    observer(UnknownReverseRequestNotice {
+                        method: sanitize_reverse_method_name(method),
+                        native_session_id: Some(tid),
+                    });
+                }
                 return;
             }
         };
@@ -1819,6 +1836,92 @@ mod tests {
         );
         assert!(rx_e.recv().await.is_none());
         assert!(rx_f.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn mux_routes_unknown_server_request_to_owning_slot_without_cross_leak() {
+        let core = Arc::new(MuxRouterCore::new());
+        let stdin_queue = StdinWriterQueue::new(32);
+        let conn_cancel = CancellationToken::new();
+        let mut dispatcher = MuxInboundDispatcher {
+            runtime_handle: Handle::current(),
+            stdin_queue: stdin_queue.clone(),
+            conn_cancel: conn_cancel.clone(),
+            core: Arc::clone(&core),
+        };
+
+        let first_notices = Arc::new(Mutex::new(Vec::new()));
+        let second_notices = Arc::new(Mutex::new(Vec::new()));
+        let first_observer = Arc::clone(&first_notices);
+        let second_observer = Arc::clone(&second_notices);
+
+        let (_ha, _rxa) = make_handle_for_test(
+            &core,
+            &stdin_queue,
+            &conn_cancel,
+            "thr_unk_a",
+            CodexThreadRouteConfig {
+                unknown_reverse_request_observer: Some(Arc::new(move |notice| {
+                    if let Ok(mut guard) = first_observer.lock() {
+                        guard.push(notice);
+                    }
+                })),
+                ..CodexThreadRouteConfig::default()
+            },
+        );
+        let (_hb, _rxb) = make_handle_for_test(
+            &core,
+            &stdin_queue,
+            &conn_cancel,
+            "thr_unk_b",
+            CodexThreadRouteConfig {
+                unknown_reverse_request_observer: Some(Arc::new(move |notice| {
+                    if let Ok(mut guard) = second_observer.lock() {
+                        guard.push(notice);
+                    }
+                })),
+                ..CodexThreadRouteConfig::default()
+            },
+        );
+
+        let raw_id = RawValue::from_string("91".to_owned()).expect("id");
+        let params = RawValue::from_string(
+            r#"{"threadId":"thr_unk_a","secret":"DO_NOT_LEAK_PAYLOAD"}"#.to_owned(),
+        )
+        .expect("params");
+        dispatcher.on_server_request(
+            raw_id,
+            RpcCorrelationId::U64(91),
+            "experimental/newInteraction",
+            Some(params.as_ref()),
+        );
+
+        let rogue_id = RawValue::from_string("92".to_owned()).expect("id2");
+        let rogue_params =
+            RawValue::from_string(r#"{"threadId":"thr_rogue"}"#.to_owned()).expect("p2");
+        dispatcher.on_server_request(
+            rogue_id,
+            RpcCorrelationId::U64(92),
+            "experimental/rogueMethod",
+            Some(rogue_params.as_ref()),
+        );
+
+        let replies = pop_n_json_lines(&stdin_queue, 2);
+        assert_eq!(replies[0]["id"], 91);
+        assert_eq!(replies[0]["error"]["code"], JSONRPC_METHOD_NOT_FOUND);
+        assert_eq!(replies[1]["id"], 92);
+        assert_eq!(replies[1]["error"]["code"], JSONRPC_METHOD_NOT_FOUND);
+
+        let first_captured = first_notices.lock().expect("lock first").clone();
+        let second_captured = second_notices.lock().expect("lock second").clone();
+        assert_eq!(
+            first_captured,
+            vec![UnknownReverseRequestNotice {
+                method: "experimental/newInteraction".to_owned(),
+                native_session_id: Some("thr_unk_a".to_owned()),
+            }]
+        );
+        assert!(second_captured.is_empty());
     }
 
     async fn futures_pending() {

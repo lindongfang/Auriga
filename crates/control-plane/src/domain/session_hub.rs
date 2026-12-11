@@ -9,15 +9,16 @@ use std::time::Duration;
 
 use auriga_contract::{
     ApprovalCardPayload, ApprovalCardStatus, ApprovalDecidedResult, ContractErrorCategory,
-    CursorStreamFrame, DeltaMergeMode, DriverTrackWire, ElicitationCardStatus,
-    ElicitationDecisionInput, ElicitationRespondParams, ElicitationRespondedResult, FileDiffEntry,
-    FileDiffPayload, HarnessCapabilities, MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput,
-    PermissionOptionWire, PlanChecklistItem, PlanChecklistItemStatus, PlanChecklistPayload,
-    ReviewTargetWire, SessionConfigUpdateParams, SessionCreatedResult, SessionForkedResult,
-    SessionPromptAcceptedResult, SessionRevertedResult, SessionReviewStartedResult,
-    SessionSteeredResult, StreamLaggedNotice, StreamResumeCursor, SubagentDelegationPayload,
-    SubagentStatus, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
-    TurnIdleWarningPayload, UserPromptStatus,
+    CursorStreamFrame, DeltaMergeMode, DiagnosticNoticeKind, DiagnosticNoticePayload,
+    DriverTrackWire, ElicitationCardStatus, ElicitationDecisionInput, ElicitationMode,
+    ElicitationOpenUrlParams, ElicitationOpenUrlResult, ElicitationRespondParams,
+    ElicitationRespondedResult, FileDiffEntry, FileDiffPayload, HarnessCapabilities,
+    MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput, PermissionOptionWire, PlanChecklistItem,
+    PlanChecklistItemStatus, PlanChecklistPayload, ReviewTargetWire, SessionConfigUpdateParams,
+    SessionCreatedResult, SessionForkedResult, SessionPromptAcceptedResult, SessionRevertedResult,
+    SessionReviewStartedResult, SessionSteeredResult, StreamLaggedNotice, StreamResumeCursor,
+    SubagentDelegationPayload, SubagentStatus, TimelineDelta, TimelineEventStamp,
+    TimelineGeneration, TimelineItemKind, TurnIdleWarningPayload, UserPromptStatus,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -34,6 +35,7 @@ use crate::domain::session_config::{
     validate_session_config_syntax, validate_session_config_update,
 };
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort};
+use crate::ports::browser::{ExternalBrowserPort, UnsupportedExternalBrowserPort};
 use crate::ports::control_store::{
     ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
     ControlStoreError, SessionRecord, WorkspaceRecord,
@@ -651,7 +653,12 @@ enum ActorCommand {
     ElicitationRespond {
         elicitation_id: String,
         decision: ElicitationDecisionInput,
+        is_local_owner: bool,
         reply: oneshot::Sender<Result<ElicitationRespondedResult, ContractErrorCategory>>,
+    },
+    ElicitationOpenUrl {
+        elicitation_id: String,
+        reply: oneshot::Sender<Result<ElicitationOpenUrlResult, ContractErrorCategory>>,
     },
     Cancel {
         reply: oneshot::Sender<Result<(), ContractErrorCategory>>,
@@ -879,12 +886,33 @@ impl SessionActorHandle {
         &self,
         elicitation_id: String,
         decision: ElicitationDecisionInput,
+        is_local_owner: bool,
     ) -> Result<ElicitationRespondedResult, ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ActorCommand::ElicitationRespond {
                 elicitation_id,
                 decision,
+                is_local_owner,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(res)) => Ok(res),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
+    }
+
+    async fn elicitation_open_url(
+        &self,
+        elicitation_id: String,
+    ) -> Result<ElicitationOpenUrlResult, ActorCallError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ActorCommand::ElicitationOpenUrl {
+                elicitation_id,
                 reply: reply_tx,
             })
             .await
@@ -1188,6 +1216,7 @@ struct ActorContext {
     approval_audit_finalizer: Option<JoinHandle<()>>,
     stop_approval_audit: CancellationToken,
     next_run_seq: u64,
+    next_diagnostic_notice_seq: u64,
     turn_index: u32,
     reserved_turns_after_active: u32,
     prompt_seq: u64,
@@ -1201,6 +1230,7 @@ struct ActorContext {
     snapshot_sink: Arc<dyn SnapshotWriteSink>,
     blob_lease: Arc<dyn BlobLeasePort>,
     harness_port: Arc<dyn HarnessPort>,
+    external_browser_port: Arc<dyn ExternalBrowserPort>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
     shared_server_lru: Arc<Mutex<SharedServerLruTracker>>,
@@ -1717,6 +1747,7 @@ impl ActorContext {
                     prompt_status: Some(UserPromptStatus::CancelledQueued),
                     plan_checklist: None,
                     elicitation_card: None,
+                    diagnostic_notice: None,
                     created_at_ms: None,
                 },
                 DeltaMergeMode::Replace,
@@ -1863,6 +1894,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
             DeltaMergeMode::Replace,
@@ -1929,6 +1961,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
             DeltaMergeMode::Replace,
@@ -2101,6 +2134,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
             DeltaMergeMode::Replace,
@@ -2216,6 +2250,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
             DeltaMergeMode::Replace,
@@ -2237,10 +2272,11 @@ impl ActorContext {
         &mut self,
         elicitation_id: String,
         decision: ElicitationDecisionInput,
+        is_local_owner: bool,
     ) -> Result<ElicitationRespondedResult, ContractErrorCategory> {
-        let validated = self
-            .elicitations
-            .prepare_decision(&elicitation_id, decision)?;
+        let validated =
+            self.elicitations
+                .prepare_decision(&elicitation_id, decision, is_local_owner)?;
         let Some(pending) = self.elicitations.take_for_resolution(&elicitation_id) else {
             return Err(ContractErrorCategory::InternalUnavailable);
         };
@@ -2255,9 +2291,11 @@ impl ActorContext {
         };
         let (item_key, delta) = build_elicitation_timeline_delta(
             &pending.elicitation_id,
+            pending.mode,
             pending.subagent_session_id,
             pending.questions,
             pending.allow_custom_input,
+            pending.url_auth_wire,
             status,
             submitted_answer,
             pending.turn_index,
@@ -2274,6 +2312,81 @@ impl ActorContext {
             elicitation_id: pending.elicitation_id,
             status,
         })
+    }
+
+    async fn handle_elicitation_open_url(
+        &mut self,
+        elicitation_id: String,
+    ) -> Result<ElicitationOpenUrlResult, ContractErrorCategory> {
+        let raw_url = self.elicitations.pending_url_for_open(&elicitation_id)?;
+        let browser = Arc::clone(&self.external_browser_port);
+        let bridge = tokio::task::spawn_blocking(move || browser.open_external_url(&raw_url));
+        match tokio::time::timeout(Duration::from_secs(5), bridge).await {
+            Ok(Ok(Ok(()))) => {
+                if let Some((item_key, delta)) =
+                    self.elicitations.mark_url_browser_opened(&elicitation_id)
+                {
+                    self.emit_delta(Some(&item_key), delta, DeltaMergeMode::Replace);
+                }
+                self.sync_live_state_and_bump_watch();
+                self.touch_activity();
+                Ok(ElicitationOpenUrlResult {
+                    session_id: self.session_id.clone(),
+                    elicitation_id,
+                    opened: true,
+                })
+            }
+            Ok(Ok(Err(err))) => Err(err),
+            Ok(Err(_)) | Err(_) => Err(ContractErrorCategory::InternalUnavailable),
+        }
+    }
+
+    fn emit_diagnostic_notice(
+        &mut self,
+        kind: DiagnosticNoticeKind,
+        method: Option<String>,
+        summary: String,
+        subagent_session_id: Option<String>,
+    ) {
+        let norm_sub = subagent_session_id.filter(|s| !s.trim().is_empty());
+        let seq = self.next_diagnostic_notice_seq;
+        self.next_diagnostic_notice_seq = self.next_diagnostic_notice_seq.saturating_add(1);
+        let notice_id = format!("diag-{seq}");
+        let (turn_index, scoped_key) = if let Some(ref sub) = norm_sub {
+            let sub_turn = *self.subagent_turns.get(sub).unwrap_or(&0);
+            (sub_turn, format!("sub:{sub}:t{sub_turn}:diag:{seq}"))
+        } else {
+            let root_turn = self.turn_index;
+            (root_turn, format!("t{root_turn}:diag:{seq}"))
+        };
+        let payload = DiagnosticNoticePayload {
+            notice_id,
+            kind,
+            method,
+            summary,
+            subagent_session_id: norm_sub.clone(),
+        };
+        self.emit_delta(
+            Some(&scoped_key),
+            TimelineDelta {
+                item_key: scoped_key.clone(),
+                kind: TimelineItemKind::DiagnosticNotice,
+                turn_index,
+                is_complete: true,
+                text_delta: None,
+                subagent_session_id: norm_sub,
+                delegation: None,
+                approval_card: None,
+                file_diff: None,
+                turn_usage: None,
+                prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
+                diagnostic_notice: Some(payload),
+                created_at_ms: None,
+            },
+            DeltaMergeMode::Replace,
+        );
     }
 
     fn fail_close_single_pending(&mut self, pending: PendingApproval) {
@@ -2304,6 +2417,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
             DeltaMergeMode::Replace,
@@ -2413,9 +2527,11 @@ impl ActorContext {
             .send(HarnessElicitationDecision::Cancelled);
         let (item_key, delta) = build_elicitation_timeline_delta(
             &pending.elicitation_id,
+            pending.mode,
             pending.subagent_session_id,
             pending.questions,
             pending.allow_custom_input,
+            pending.url_auth_wire,
             ElicitationCardStatus::Cancelled,
             None,
             pending.turn_index,
@@ -2540,6 +2656,7 @@ impl ActorContext {
                         prompt_status: None,
                         plan_checklist: None,
                         elicitation_card: None,
+                        diagnostic_notice: None,
                         created_at_ms: None,
                     },
                     DeltaMergeMode::Replace,
@@ -2582,6 +2699,7 @@ impl ActorContext {
                         prompt_status: None,
                         plan_checklist: Some(bounded),
                         elicitation_card: None,
+                        diagnostic_notice: None,
                         created_at_ms: None,
                     },
                     DeltaMergeMode::Replace,
@@ -2642,6 +2760,35 @@ impl ActorContext {
                         .resolve_pending_elicitation(&self.session_id, &elicitation_id);
                     self.sync_live_state_and_bump_watch();
                 }
+            }
+            HarnessStreamEvent::UnsupportedReverseRequest {
+                subagent_session_id,
+                method,
+            } => {
+                if self.clear_idle_warning() {
+                    self.sync_live_state_and_bump_watch();
+                }
+                self.emit_diagnostic_notice(
+                    DiagnosticNoticeKind::UnsupportedReverseRequest,
+                    Some(method),
+                    "底层 Harness 发起了当前尚未支持的反向交互请求，已返回未实现（-32601）且未中断当前会话。"
+                        .to_owned(),
+                    subagent_session_id,
+                );
+            }
+            HarnessStreamEvent::BlockedExternalUrlAuth {
+                subagent_session_id,
+                summary,
+            } => {
+                if self.clear_idle_warning() {
+                    self.sync_live_state_and_bump_watch();
+                }
+                self.emit_diagnostic_notice(
+                    DiagnosticNoticeKind::BlockedExternalUrlAuth,
+                    Some("elicitation/create".to_owned()),
+                    summary,
+                    subagent_session_id,
+                );
             }
             HarnessStreamEvent::TurnIdleWarning { warning } => {
                 if self.active_run_id.is_some()
@@ -2752,6 +2899,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
             DeltaMergeMode::Replace,
@@ -2784,6 +2932,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
             DeltaMergeMode::Append,
@@ -2858,6 +3007,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
             merge_mode,
@@ -2923,6 +3073,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
             DeltaMergeMode::Replace,
@@ -2957,6 +3108,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
             DeltaMergeMode::Append,
@@ -3000,6 +3152,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
             DeltaMergeMode::Replace,
@@ -3028,11 +3181,21 @@ impl ActorContext {
         let turn_index = norm_sub.as_ref().map_or(self.turn_index, |sub| {
             *self.subagent_turns.get(sub).unwrap_or(&0)
         });
+        let (mode, url_auth_wire, raw_auth_url) = match req.url_auth {
+            Some(url_auth) => (
+                ElicitationMode::Url,
+                Some(url_auth.wire),
+                Some(url_auth.raw_url),
+            ),
+            None => (ElicitationMode::Form, None, None),
+        };
         let (item_key, delta) = build_elicitation_timeline_delta(
             &req.elicitation_id,
+            mode,
             norm_sub.clone(),
             req.questions.clone(),
             req.allow_custom_input,
+            url_auth_wire.clone(),
             ElicitationCardStatus::Pending,
             None,
             turn_index,
@@ -3041,9 +3204,12 @@ impl ActorContext {
         let elicitation_id = req.elicitation_id.clone();
         self.elicitations.insert(PendingElicitation {
             elicitation_id: req.elicitation_id,
+            mode,
             subagent_session_id: norm_sub,
             questions: req.questions,
             allow_custom_input: req.allow_custom_input,
+            url_auth_wire,
+            raw_auth_url,
             responder: req.responder,
             response_committed: req.response_committed,
             turn_index,
@@ -3072,6 +3238,7 @@ impl ActorContext {
                 prompt_status: None,
                 plan_checklist: None,
                 elicitation_card: None,
+                diagnostic_notice: None,
                 created_at_ms: None,
             },
             DeltaMergeMode::Replace,
@@ -3328,11 +3495,20 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
         ActorCommand::ElicitationRespond {
             elicitation_id,
             decision,
+            is_local_owner,
             reply,
         } => {
             let res = ctx
-                .handle_elicitation_respond(elicitation_id, decision)
+                .handle_elicitation_respond(elicitation_id, decision, is_local_owner)
                 .await;
+            let _ = reply.send(res);
+            true
+        }
+        ActorCommand::ElicitationOpenUrl {
+            elicitation_id,
+            reply,
+        } => {
+            let res = ctx.handle_elicitation_open_url(elicitation_id).await;
             let _ = reply.send(res);
             true
         }
@@ -3597,6 +3773,7 @@ pub struct SessionHub {
     blob_lease: Arc<dyn BlobLeasePort>,
     harness_port: Arc<dyn HarnessPort>,
     worktree_port: Arc<dyn WorktreePort>,
+    external_browser_port: Arc<dyn ExternalBrowserPort>,
     next_session_seq: AtomicU64,
     next_actor_instance_id: AtomicU64,
     actors: Arc<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
@@ -3647,6 +3824,7 @@ impl SessionHub {
             blob_lease: Arc::new(NoopBlobLeasePort),
             harness_port,
             worktree_port: Arc::new(UnsupportedWorktreePort),
+            external_browser_port: Arc::new(UnsupportedExternalBrowserPort),
             next_session_seq: AtomicU64::new(1),
             next_actor_instance_id: AtomicU64::new(1),
             actors,
@@ -3714,6 +3892,16 @@ impl SessionHub {
     #[must_use]
     pub fn with_worktree_port(mut self, worktree_port: Arc<dyn WorktreePort>) -> Self {
         self.worktree_port = worktree_port;
+        self
+    }
+
+    /// 注入受控系统默认浏览器拉起窄端口。
+    #[must_use]
+    pub fn with_external_browser_port(
+        mut self,
+        external_browser_port: Arc<dyn ExternalBrowserPort>,
+    ) -> Self {
+        self.external_browser_port = external_browser_port;
         self
     }
 
@@ -4879,6 +5067,7 @@ impl SessionHub {
     pub async fn respond_elicitation(
         &self,
         params: ElicitationRespondParams,
+        is_local_owner: bool,
     ) -> Result<ElicitationRespondedResult, ContractErrorCategory> {
         let session_id = params.session_id.trim();
         let elicitation_id = params.elicitation_id.trim();
@@ -4887,7 +5076,11 @@ impl SessionHub {
         }
         let handle = self.get_or_recover_actor(session_id).await?;
         match handle
-            .elicitation_respond(params.elicitation_id.clone(), params.decision.clone())
+            .elicitation_respond(
+                params.elicitation_id.clone(),
+                params.decision.clone(),
+                is_local_owner,
+            )
             .await
         {
             Ok(res) => Ok(res),
@@ -4895,7 +5088,39 @@ impl SessionHub {
             Err(ActorCallError::ActorClosed) => {
                 let recovered = self.get_or_recover_actor(session_id).await?;
                 recovered
-                    .elicitation_respond(params.elicitation_id, params.decision)
+                    .elicitation_respond(params.elicitation_id, params.decision, is_local_owner)
+                    .await
+                    .map_err(ActorCallError::into_contract_error)
+            }
+        }
+    }
+
+    /// 仅限本机桌面所有者拉起本地默认浏览器打开待决 `url` 模式外部认证链接。
+    ///
+    /// # Errors
+    ///
+    /// 会话或提问卡不存在/非待决 `url` 模式时返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// 宿主未装配或浏览器拉起失败返回对应 [`ContractErrorCategory`]。
+    pub async fn open_elicitation_url(
+        &self,
+        params: ElicitationOpenUrlParams,
+    ) -> Result<ElicitationOpenUrlResult, ContractErrorCategory> {
+        let session_id = params.session_id.trim();
+        let elicitation_id = params.elicitation_id.trim();
+        if session_id.is_empty() || elicitation_id.is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let handle = self.get_or_recover_actor(session_id).await?;
+        match handle
+            .elicitation_open_url(params.elicitation_id.clone())
+            .await
+        {
+            Ok(res) => Ok(res),
+            Err(ActorCallError::Command(cat)) => Err(cat),
+            Err(ActorCallError::ActorClosed) => {
+                let recovered = self.get_or_recover_actor(session_id).await?;
+                recovered
+                    .elicitation_open_url(params.elicitation_id)
                     .await
                     .map_err(ActorCallError::into_contract_error)
             }
@@ -5270,6 +5495,7 @@ impl SessionHub {
             approval_audit_finalizer: None,
             stop_approval_audit: CancellationToken::new(),
             next_run_seq: u64::from(resumed_next_turn),
+            next_diagnostic_notice_seq: 1,
             turn_index: resumed_next_turn,
             reserved_turns_after_active: 0,
             prompt_seq: u64::from(resumed_next_turn),
@@ -5283,6 +5509,7 @@ impl SessionHub {
             snapshot_sink: Arc::clone(&self.snapshot_sink),
             blob_lease: Arc::clone(&self.blob_lease),
             harness_port: Arc::clone(&self.harness_port),
+            external_browser_port: Arc::clone(&self.external_browser_port),
             live_summaries: Arc::clone(&self.live_summaries),
             session_configs: Arc::clone(&self.session_configs),
             shared_server_lru: Arc::clone(&self.shared_server_lru),

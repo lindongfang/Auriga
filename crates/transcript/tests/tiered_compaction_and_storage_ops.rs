@@ -83,6 +83,7 @@ fn make_entry(
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         },
     }
@@ -104,6 +105,7 @@ fn seed_v1_db(db_path: &Path, gen_token: &str) {
         prompt_status: None,
         plan_checklist: None,
         elicitation_card: None,
+        diagnostic_notice: None,
         created_at_ms: None,
     })
     .unwrap_or_default();
@@ -177,6 +179,7 @@ fn seed_v2_db(db_path: &Path, gen_token: &str) {
         prompt_status: None,
         plan_checklist: None,
         elicitation_card: None,
+        diagnostic_notice: None,
         created_at_ms: None,
     })
     .unwrap_or_default();
@@ -270,6 +273,7 @@ fn seed_v3_db(db_path: &Path, gen_token: &str) {
         prompt_status: None,
         plan_checklist: None,
         elicitation_card: None,
+        diagnostic_notice: None,
         created_at_ms: None,
     })
     .unwrap_or_default();

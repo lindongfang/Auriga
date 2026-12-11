@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::sync::Arc;
 
 /// 归一化后的结构化提问单个候选项（自定义 `Debug` 隐匿 `label` 与 `description`）。
 #[derive(Clone, Eq, PartialEq)]
@@ -94,6 +95,8 @@ pub enum DriverElicitationDecision {
         /// 可选卡片级自由文本补充说明。
         custom_note: Option<String>,
     },
+    /// 确认已完成本机浏览器外部网页授权。
+    UrlAuthCompleted,
     /// 取消或跳过本次提问。
     Cancelled,
 }
@@ -109,10 +112,42 @@ impl fmt::Debug for DriverElicitationDecision {
                 .field("answers", answers)
                 .field("custom_note", &custom_note.as_ref().map(|_| "[REDACTED]"))
                 .finish(),
+            Self::UrlAuthCompleted => f.write_str("UrlAuthCompleted"),
             Self::Cancelled => f.write_str("Cancelled"),
         }
     }
 }
+
+/// 净化反向 `ServerRequest` 方法名（仅保留安全可打印 ASCII 非空白字符并限制 128 字节）。
+#[must_use]
+pub fn sanitize_reverse_method_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(128));
+    for ch in raw.trim().chars() {
+        if ch.is_ascii() && (0x21..=0x7E).contains(&(ch as u32)) {
+            if out.len() >= 128 {
+                break;
+            }
+            out.push(ch);
+        }
+    }
+    if out.is_empty() {
+        "unknown".to_owned()
+    } else {
+        out
+    }
+}
+
+/// 双轨未知反向 `ServerRequest`（已回复 `-32601`）的脱敏诊断通知。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnknownReverseRequestNotice {
+    /// 净化后的请求方法名（不含参数载荷）。
+    pub method: String,
+    /// 可选来源原生会话或线程标识（用于精准路由到所属会话时间线）。
+    pub native_session_id: Option<String>,
+}
+
+/// 读线程观察到未知反向请求（已立即回复 `-32601`）的同步回调（必须迅速返回）。
+pub type UnknownReverseRequestObserver = Arc<dyn Fn(UnknownReverseRequestNotice) + Send + Sync>;
 
 /// 反向结构化提问入站参数校验失败的语义错误。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -189,5 +224,14 @@ mod tests {
         ] {
             assert!(!dbg.contains(secret), "Debug 泄漏敏感内容 {secret}: {dbg}");
         }
+    }
+
+    #[test]
+    fn sanitize_reverse_method_name_filters_control_chars_and_falls_back() {
+        assert_eq!(
+            sanitize_reverse_method_name("  experimental/future\nPrompt\t"),
+            "experimental/futurePrompt"
+        );
+        assert_eq!(sanitize_reverse_method_name("\u{0007}\n "), "unknown");
     }
 }

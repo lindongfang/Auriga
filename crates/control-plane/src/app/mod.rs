@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +14,8 @@ use auriga_contract::{
     AccessScope, ApprovalDecideParams, ApprovalDecidedResult, AttentionDigestEnvelope,
     AttentionUrgency, BlobLeaseReleaseParams, CommandOutcome, CommandPayload, CommandResponse,
     ContractErrorCategory, DeviceApproveParams, DeviceListResult, DeviceRevokeParams,
-    DeviceRevokeResult, ElicitationRespondParams, ElicitationRespondedResult, EmptyCommandAck,
+    DeviceRevokeResult, ElicitationOpenUrlParams, ElicitationOpenUrlResult,
+    ElicitationRespondParams, ElicitationRespondedResult, EmptyCommandAck,
     ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
     ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
     ExternalSessionsListParams, ExternalSessionsListResult, HarnessCapabilities,
@@ -21,18 +23,18 @@ use auriga_contract::{
     HarnessConfigUpdateParams, HarnessReloadEnvParams, HarnessReloadEnvResult,
     HarnessRuntimeConfigItem, HostBackupCreateParams, HostBackupCreatedResult,
     HostCreateDirectoryParams, HostCreateDirectoryResult, HostDoctorSummary,
-    HostListDirectoriesParams, HostListDirectoriesResult, HostStatusSnapshot, KeyProtectionLevel,
-    PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary, PairingRequestDecideParams,
-    PairingRequestDecidedResult, PairingRequestsListResult, PushTargetRegisterParams,
-    PushTargetRegisteredResult, PushTargetUnregisteredResult, RemoteEnableParams,
-    RemoteGatewayStatusResult, RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole,
-    SessionArchiveParams, SessionArchivedResult, SessionCancelParams, SessionConfigUpdateParams,
-    SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult,
-    SessionForkParams, SessionForkedResult, SessionHistoryPageParams, SessionHistoryPageResult,
-    SessionListParams, SessionListResult, SessionPromptAcceptedResult, SessionPromptParams,
-    SessionRenameParams, SessionRevertParams, SessionRevertedResult, SessionReviewParams,
-    SessionReviewStartedResult, SessionSteerParams, SessionSteeredResult,
-    SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
+    HostListDirectoriesParams, HostListDirectoriesResult, HostLogLevel, HostStatusSnapshot,
+    KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
+    PairingRequestDecideParams, PairingRequestDecidedResult, PairingRequestsListResult,
+    PushTargetRegisterParams, PushTargetRegisteredResult, PushTargetUnregisteredResult,
+    RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
+    RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams, SessionArchivedResult,
+    SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams, SessionCreatedResult,
+    SessionDeleteHardParams, SessionDeletedResult, SessionForkParams, SessionForkedResult,
+    SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams, SessionListResult,
+    SessionPromptAcceptedResult, SessionPromptParams, SessionRenameParams, SessionRevertParams,
+    SessionRevertedResult, SessionReviewParams, SessionReviewStartedResult, SessionSteerParams,
+    SessionSteeredResult, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
     StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
     TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic, WorkspaceFilesListParams,
     WorkspaceFilesListResult, WorkspaceReadFileParams, WorkspaceReadFileResult,
@@ -60,6 +62,7 @@ use crate::domain::trust::{
     sign_trust_record,
 };
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort, StagedBlobInfo};
+use crate::ports::browser::{ExternalBrowserPort, UnsupportedExternalBrowserPort};
 use crate::ports::control_store::{
     ControlStore, ControlStoreError, HostBackupPort, NoopHostBackupPort, PairedDeviceWrite,
     PushTargetRecord, SessionRecord,
@@ -128,6 +131,12 @@ pub struct AppConfig {
     pub storage_maintenance_port: Arc<dyn StorageMaintenancePort>,
     /// 无 Shell Git Worktree 隔离管理端口（默认占位拒绝，兼容 `C-01`）。
     pub worktree_port: Arc<dyn WorktreePort>,
+    /// 受控系统默认浏览器拉起端口（默认占位拒绝，由宿主通过 `auriga-platform` 注入）。
+    pub external_browser_port: Arc<dyn ExternalBrowserPort>,
+    /// 当前宿主生效的最大日志级别（严格枚举化，缺省为 `HostLogLevel::Info`）。
+    pub effective_log_level: HostLogLevel,
+    /// 当前宿主日志级别是否高于默认 `info`（即开启了 `debug` 或 `trace` 级别）。
+    pub log_level_elevated: bool,
 }
 
 impl AppConfig {
@@ -163,12 +172,17 @@ impl AppConfig {
                         identity_fingerprint: None,
                         trust_tampered_count: 0,
                         harnesses: Vec::new(),
+                        effective_log_level: HostLogLevel::Info,
+                        log_level_elevated: false,
                     }
                 })
             }),
             node_key_signer: None,
             storage_maintenance_port: Arc::new(NoopStorageMaintenancePort),
             worktree_port: Arc::new(UnsupportedWorktreePort),
+            external_browser_port: Arc::new(UnsupportedExternalBrowserPort),
+            effective_log_level: HostLogLevel::Info,
+            log_level_elevated: false,
         }
     }
 }
@@ -264,7 +278,8 @@ impl ControlPlaneApp {
             .with_shared_server_hot_lru_capacity(config.shared_server_hot_lru_capacity)
             .with_workspace_canonicalizer(Arc::clone(&config.workspace_canonicalizer))
             .with_blob_lease(Arc::clone(&blob_lease))
-            .with_worktree_port(Arc::clone(&config.worktree_port)),
+            .with_worktree_port(Arc::clone(&config.worktree_port))
+            .with_external_browser_port(Arc::clone(&config.external_browser_port)),
         );
         Self {
             config,
@@ -457,6 +472,16 @@ impl ControlPlaneApp {
             CommandPayload::StorageStats(_) | CommandPayload::StorageCompactCold(_) => {
                 self.dispatch_storage_command(grant, command).await
             }
+            CommandPayload::ElicitationOpenUrl(params) => {
+                if grant.owner_token().is_none() {
+                    return unauthorized_outcome("仅本机桌面所有者可执行外部网页授权跳转");
+                }
+                map_outcome(
+                    self.session_hub.open_elicitation_url(params).await,
+                    CommandResponse::ElicitationOpenUrl,
+                    "打开外部授权页面失败",
+                )
+            }
         }
     }
 
@@ -531,7 +556,8 @@ impl ControlPlaneApp {
                 "权限审批裁决被拒绝",
             ),
             CommandPayload::ElicitationRespond(params) => map_outcome(
-                self.elicitation_respond(write, params).await,
+                self.elicitation_respond(write, grant.owner_token().is_some(), params)
+                    .await,
                 CommandResponse::ElicitationRespond,
                 "提交结构化提问裁决失败",
             ),
@@ -876,6 +902,9 @@ impl ControlPlaneApp {
             trust_tampered_count: self.trust.tampered_record_count(),
             remote_listen_addr: remote_snap.listen_addr,
             remote_tls_spki_fingerprint: remote_snap.tls_spki_fingerprint,
+            effective_log_level: self.config.effective_log_level,
+            log_level_elevated: self.config.log_level_elevated
+                || self.config.effective_log_level.is_elevated(),
         }
     }
 
@@ -907,6 +936,14 @@ impl ControlPlaneApp {
         summary.trust_tampered_count = summary
             .trust_tampered_count
             .max(self.trust.tampered_record_count());
+        if self.config.effective_log_level != HostLogLevel::Info
+            && summary.effective_log_level == HostLogLevel::Info
+            && !summary.log_level_elevated
+        {
+            summary.effective_log_level = self.config.effective_log_level;
+            summary.log_level_elevated = self.config.log_level_elevated;
+        }
+        summary.log_level_elevated |= summary.effective_log_level.is_elevated();
         Ok(summary)
     }
 
@@ -1722,17 +1759,37 @@ impl ControlPlaneApp {
             .await
     }
 
-    /// 对指定会话下待决的多子题结构化提问卡执行单次串行裁决（需持 [`SessionWriteToken`]）。
+    /// 对指定会话下待决的结构化提问或外部网页授权卡执行单次串行裁决（需持 [`SessionWriteToken`]；`url` 模式还要求为本机桌面所有者）。
     ///
     /// # Errors
     ///
-    /// 会话不存在、提问卡已决/不存在或答案不合规时返回 [`ContractErrorCategory::InvalidRequest`]。
+    /// 会话不存在、提问卡已决/不存在或答案不合规时返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// 非本机所有者裁决 `url` 模式提问卡时返回 [`ContractErrorCategory::Unauthorized`]。
     pub async fn elicitation_respond(
         &self,
         _write: &SessionWriteToken,
+        is_local_owner: bool,
         params: ElicitationRespondParams,
     ) -> Result<ElicitationRespondedResult, ContractErrorCategory> {
-        self.session_hub.respond_elicitation(params).await
+        self.session_hub
+            .respond_elicitation(params, is_local_owner)
+            .await
+    }
+
+    /// 仅限本机桌面所有者触发以系统默认浏览器打开待决 `url` 模式外部认证链接。
+    ///
+    /// # Errors
+    ///
+    /// 非本机所有者应在上游鉴权拦截至 [`ContractErrorCategory::Unauthorized`]；
+    /// 会话不存在、提问卡非待决 `url` 模式返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// 宿主未装配或系统浏览器拉起失败返回对应 [`ContractErrorCategory`]。
+    pub async fn elicitation_open_url(
+        &self,
+        owner: &crate::domain::trust::LocalOwnerToken,
+        params: ElicitationOpenUrlParams,
+    ) -> Result<ElicitationOpenUrlResult, ContractErrorCategory> {
+        let _ = owner;
+        self.session_hub.open_elicitation_url(params).await
     }
 
     /// 只读查询目标会话对应的已登记工作区规范物理路径（同时拦截空会话、不存在会话与并发硬删除会话）。
@@ -2549,17 +2606,15 @@ impl ControlPlaneApp {
     ///
     /// # Errors
     ///
-    /// 目标路径空白、自覆写冲突或写盘失败返回对应 [`ContractErrorCategory`]。
+    /// 目标路径非物理绝对路径（含相对路径、`~` 开头未展开路径、控制字符、空白或尾部目录斜杠）、
+    /// 自覆写冲突或写盘失败时返回对应 [`ContractErrorCategory`]。
     pub async fn host_backup_create(
         &self,
         _admin: &LocalAdminToken,
         params: HostBackupCreateParams,
     ) -> Result<HostBackupCreatedResult, ContractErrorCategory> {
-        if params.output_path.trim().is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
+        let output_path = validate_host_backup_output_path(&params.output_path)?.to_owned();
         let port = Arc::clone(&self.config.host_backup_port);
-        let output_path = params.output_path;
         spawn_blocking(move || port.create_consistent_backup(&output_path))
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
@@ -2915,6 +2970,26 @@ fn build_session_summary(
         worktree_cleaned: record.worktree_cleaned,
         idle_warning: live.and_then(|l| l.idle_warning),
     }
+}
+
+/// 校验 `host_backup_create` 输出路径必须为包含文件名的合法物理绝对路径，拦截控制字符、`~` 与相对路径。
+fn validate_host_backup_output_path(raw: &str) -> Result<&str, ContractErrorCategory> {
+    if raw.chars().any(char::is_control) {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('~')
+        || trimmed.ends_with('/')
+        || trimmed.ends_with('\\')
+    {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    Ok(trimmed)
 }
 
 fn current_unix_ms() -> i64 {

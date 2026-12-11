@@ -16,15 +16,20 @@ import {
   type ContractErrorCategory,
   type DeviceListResult,
   type DeviceRevokeResult,
+  type DiagnosticNoticeKind,
+  type DiagnosticNoticePayload,
   type DriverTrackWire,
   type ElicitationAnswerSnapshot,
   type ElicitationCardPayload,
   type ElicitationCardStatus,
   type ElicitationDecisionInput,
+  type ElicitationMode,
+  type ElicitationOpenUrlResult,
   type ElicitationOptionWire,
   type ElicitationQuestionAnswerWire,
   type ElicitationQuestionWire,
   type ElicitationRespondedResult,
+  type ElicitationUrlAuthWire,
   type EmptyCommandAck,
   type ExternalSessionPreviewResult,
   type ExternalSessionPromptResult,
@@ -44,6 +49,7 @@ import {
   type HostBackupCreatedResult,
   type HostCreateDirectoryResult,
   type HostDoctorSummary,
+  type HostLogLevel,
   type HostStatusSnapshot,
   type KeyProtectionLevel,
   type NativeHarnessStorageRef,
@@ -389,6 +395,14 @@ export async function verifyStrongCommandAndWatchTypes(
   const warningKind: StorageSoftWarningKind = firstWarning?.kind ?? "unknown";
   const watermarkSeq: number = histPageFull.persistedWatermarkSeq;
   const isFirstSessArchived: boolean | undefined = sessList.sessions[0]?.archived;
+  const snapLogLevel: HostLogLevel = hostStatus.effectiveLogLevel;
+  const snapLogElevated: boolean = hostStatus.logLevelElevated;
+  const docLogLevel: HostLogLevel = doctorSummary.effectiveLogLevel;
+  const docLogElevated: boolean = doctorSummary.logLevelElevated;
+  void snapLogLevel;
+  void snapLogElevated;
+  void docLogLevel;
+  void docLogElevated;
   void hostStatus;
   void histCompactedAt;
   void histRawBytes;
@@ -474,6 +488,11 @@ export async function verifyStrongCommandAndWatchTypes(
   // @ts-expect-error host_status 响应为 HostStatusSnapshot，不能赋值给 SessionCreatedResult
   const wrongRes: SessionCreatedResult = await port.sendCommand("req-bad-res", "host_status", {});
   void wrongRes;
+
+  // 负向断言 2b：HostLogLevel 仅接受闭合枚举字符串。
+  // @ts-expect-error 严禁将任意原始 RUST_LOG 字符串赋值给 HostLogLevel
+  const badLogLevel: HostLogLevel = "auriga_host=debug,sk-secret";
+  void badLogLevel;
 
   // 负向断言 3：subscribeWatch 严禁传入未知降级值 "unknown"。
   // @ts-expect-error KnownWatchTopic 已排除 "unknown"
@@ -912,6 +931,7 @@ export async function verifyStrongCommandAndWatchTypes(
   };
   const elicitCard: ElicitationCardPayload = {
     elicitationId: "el-1",
+    mode: "form",
     status: "submitted",
     questions: [elicitQuestion],
     allowCustomInput: true,
@@ -1179,4 +1199,91 @@ export async function verifyStrongCommandAndWatchTypes(
 
   // @ts-expect-error PROT-044：harness_config_remove 必须提供必填 harnessId
   await port.sendCommand("req-bad-remove-missing-id", "harness_config_remove", {});
+
+  // PROT-045：D10b URL 模式网页授权、elicitation_open_url（46 变体）与 DiagnosticNotice 正负向断言
+  const urlMode: ElicitationMode = "url";
+  const urlAuthWire: ElicitationUrlAuthWire = {
+    scheme: "https",
+    displayOrigin: "https://oauth.example.com",
+    displayHost: "oauth.example.com",
+    displayPath: "/authorize",
+    hasQueryParams: true,
+    message: "请打开系统浏览器完成网页登录",
+    browserOpened: false,
+  };
+  const openUrlRes: ElicitationOpenUrlResult = await port.sendCommand(
+    "req-d10b-open-url",
+    "elicitation_open_url",
+    {
+      sessionId: created.sessionId,
+      elicitationId: "el-url-1",
+    },
+  );
+  const urlCompletedDecision: ElicitationDecisionInput = { kind: "url_auth_completed" };
+  const urlRespondRes: ElicitationRespondedResult = await port.sendCommand(
+    "req-d10b-url-respond",
+    "elicitation_respond",
+    {
+      sessionId: created.sessionId,
+      elicitationId: "el-url-1",
+      decision: urlCompletedDecision,
+    },
+  );
+  const diagKind: DiagnosticNoticeKind = "unsupported_reverse_request";
+  const diagPayload: DiagnosticNoticePayload = {
+    noticeId: "diag-1",
+    kind: diagKind,
+    method: "experimental/futureInteraction",
+    summary: "已返回 -32601，未中断会话",
+    subagentSessionId: null,
+  };
+  const urlCardSample: ElicitationCardPayload = {
+    elicitationId: "el-url-1",
+    mode: urlMode,
+    status: "pending",
+    allowCustomInput: false,
+    subagentSessionId: null,
+    submittedAnswer: null,
+    questions: [],
+    urlAuth: urlAuthWire,
+  };
+  const diagDeltaSample: TimelineDelta = {
+    itemKey: "t1:diag:1",
+    kind: "diagnostic_notice",
+    turnIndex: 1,
+    isComplete: true,
+    textDelta: null,
+    subagentSessionId: null,
+    diagnosticNotice: diagPayload,
+  };
+  void openUrlRes;
+  void urlRespondRes;
+  void urlCardSample;
+  void diagDeltaSample;
+
+  // @ts-expect-error PROT-045：elicitation_open_url 必须提供 elicitationId
+  await port.sendCommand("req-d10b-missing-elicit", "elicitation_open_url", {
+    sessionId: created.sessionId,
+  });
+
+  const badUrlAuthWire: ElicitationUrlAuthWire = {
+    ...urlAuthWire,
+    // @ts-expect-error PROT-045：ElicitationUrlAuthWire 禁止暴露任何 rawUrl 原文字段
+    rawUrl: "https://oauth.example.com/authorize?code=SECRET",
+  };
+  void badUrlAuthWire;
+
+  const badUrlCompleted: ElicitationDecisionInput = {
+    kind: "url_auth_completed",
+    // @ts-expect-error PROT-045：url_auth_completed 不得携带 answers 字段
+    answers: [],
+  };
+  void badUrlCompleted;
+
+  // @ts-expect-error PROT-045：DiagnosticNoticePayload 缺少必填 noticeId
+  const badDiagNotice: DiagnosticNoticePayload = {
+    kind: "blocked_external_url_auth",
+    summary: "拦截危险链接",
+  };
+  void badDiagNotice;
 }

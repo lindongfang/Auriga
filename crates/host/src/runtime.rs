@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use auriga_contract::codec::{FrameCodecError, encode_frame_bytes};
 use auriga_contract::{
-    ClientFrame, ContractErrorCategory, HostDoctorSummary, KeyProtectionLevel,
+    ClientFrame, ContractErrorCategory, HostDoctorSummary, HostLogLevel, KeyProtectionLevel,
     MAX_CONTROL_FRAME_BYTES, ServerFrame,
 };
 use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
@@ -29,6 +29,7 @@ use auriga_control_plane::ingress::{
     ConnectionRegistry, IngressPeerAuth, open_in_process_channel, serve_connection,
 };
 use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
+use auriga_control_plane::ports::browser::ExternalBrowserPort;
 use auriga_control_plane::ports::control_store::{ControlStore, HostBackupPort};
 use auriga_control_plane::ports::harness::HarnessPort;
 use auriga_control_plane::ports::remote_gateway::RemoteGatewayPort;
@@ -37,6 +38,7 @@ use auriga_control_plane::ports::snapshot::{
 };
 use auriga_control_plane::ports::workspace::WorkspaceFsPort;
 use auriga_platform::HostPaths;
+use auriga_platform::browser::{open_external_url, validate_external_auth_url};
 use auriga_platform::error::PlatformError;
 use auriga_platform::ipc::{
     LocalOwnerEndpoint, LocalOwnerListener, LocalOwnerStream, LocalPeerIdentity,
@@ -66,6 +68,7 @@ use crate::keyvault_adapter::{
     PlatformNodeKeySigner, build_keyvault_policy, is_keyring_available, map_key_protection_level,
     resolve_allow_linux_keyfile_fallback,
 };
+use crate::logging::{EffectiveLogLevelSummary, recorded_effective_log_level_summary};
 use crate::login_env::LoginEnvProvider;
 use crate::remote_gateway_adapter::HostRemoteGatewayController;
 use crate::snapshot_adapter::{
@@ -134,6 +137,10 @@ pub struct HeadlessHostConfig {
     pub native_harness_dir_overrides: Option<Vec<(String, PathBuf)>>,
     /// 可选进程内确定性模拟探针驱动覆写（`auri probe` 与联调测试专用，生产保持 `None`）。
     pub probe_harness: Option<Arc<dyn HarnessPort>>,
+    /// 可选外部默认浏览器安全打开端口覆写（默认 `None` 时装配 `PlatformExternalBrowserAdapter`）。
+    pub external_browser_port: Option<Arc<dyn ExternalBrowserPort>>,
+    /// 宿主生效日志级别脱敏摘要（默认读取已记录的全局日志初始化结果，支持显式注入与测试隔离）。
+    pub log_level_summary: EffectiveLogLevelSummary,
 }
 
 impl fmt::Debug for HeadlessHostConfig {
@@ -157,6 +164,11 @@ impl fmt::Debug for HeadlessHostConfig {
                 &self.keyvault_isolated_namespace.as_ref().map(|_| "[SET]"),
             )
             .field("has_probe_harness", &self.probe_harness.is_some())
+            .field(
+                "has_external_browser_port",
+                &self.external_browser_port.is_some(),
+            )
+            .field("log_level_summary", &self.log_level_summary)
             .finish_non_exhaustive()
     }
 }
@@ -195,6 +207,8 @@ impl HeadlessHostConfig {
             auto_compact_interval_override: None,
             native_harness_dir_overrides: None,
             probe_harness: None,
+            external_browser_port: None,
+            log_level_summary: recorded_effective_log_level_summary(),
         }
     }
 }
@@ -1144,6 +1158,8 @@ struct HostRuntimeAssemblyInputs<'a> {
     storage_policy: StorageOpsConfig,
     auto_compact_interval_override: Option<Duration>,
     native_harness_dir_overrides: Option<&'a [(String, PathBuf)]>,
+    external_browser_port: Option<&'a Arc<dyn ExternalBrowserPort>>,
+    log_level_summary: EffectiveLogLevelSummary,
 }
 
 impl<'a> HostRuntimeAssemblyInputs<'a> {
@@ -1170,7 +1186,35 @@ impl<'a> HostRuntimeAssemblyInputs<'a> {
             storage_policy: config.storage_policy.clamped(),
             auto_compact_interval_override: config.auto_compact_interval_override,
             native_harness_dir_overrides: config.native_harness_dir_overrides.as_deref(),
+            external_browser_port: config.external_browser_port.as_ref(),
+            log_level_summary: config.log_level_summary,
         }
+    }
+}
+
+#[derive(Debug, Default)]
+struct PlatformExternalBrowserAdapter;
+
+fn resolve_external_browser_port(
+    override_port: Option<&Arc<dyn ExternalBrowserPort>>,
+) -> Arc<dyn ExternalBrowserPort> {
+    override_port
+        .cloned()
+        .unwrap_or_else(|| Arc::new(PlatformExternalBrowserAdapter))
+}
+
+impl ExternalBrowserPort for PlatformExternalBrowserAdapter {
+    fn open_external_url(&self, raw_url: &str) -> Result<(), ContractErrorCategory> {
+        let validated = validate_external_auth_url(raw_url)
+            .map_err(|_| ContractErrorCategory::InvalidRequest)?;
+        open_external_url(&validated).map_err(|err| {
+            warn!(
+                category = "external_browser",
+                error = %err,
+                "拉起系统默认浏览器打开外部授权链接失败"
+            );
+            ContractErrorCategory::InternalUnavailable
+        })
     }
 }
 
@@ -1337,8 +1381,10 @@ fn assemble_control_plane_runtime(
         remote_gateway_port,
         inputs.min_pairing_ttl_seconds,
         Arc::clone(&harness_adapter),
+        inputs.log_level_summary,
     );
     app_cfg.worktree_port = worktree_port;
+    app_cfg.external_browser_port = resolve_external_browser_port(inputs.external_browser_port);
     let rec_port: Arc<dyn SnapshotRecoverySource> = recovery_adapter;
     let read_port: Arc<dyn SnapshotReadSource> = snapshot_read_adapter;
     let sink_port: Arc<dyn SnapshotWriteSink> = snapshot_write_adapter;
@@ -1422,6 +1468,7 @@ fn build_app_config(
     remote_gateway_port: Arc<dyn RemoteGatewayPort>,
     min_pairing_ttl_seconds: Option<u32>,
     harness_adapter: Arc<HostHarnessAdapter>,
+    log_level_summary: EffectiveLogLevelSummary,
 ) -> AppConfig {
     let mut app_cfg = AppConfig::new(node_id);
     app_cfg.policy = policy;
@@ -1435,6 +1482,10 @@ fn build_app_config(
         app_cfg.min_pairing_ttl_seconds = min_ttl;
     }
     app_cfg.workspace_canonicalizer = Arc::new(canonicalize_host_workspace_dir);
+    let effective_log_level: HostLogLevel = log_level_summary.effective_log_level;
+    let log_level_elevated = log_level_summary.log_level_elevated;
+    app_cfg.effective_log_level = effective_log_level;
+    app_cfg.log_level_elevated = log_level_elevated;
     let keyring_available = is_keyring_available(key_protection);
     let key_degraded = matches!(key_protection, KeyProtectionLevel::DegradedKeyFile);
     app_cfg.doctor_probe = Arc::new(move || {
@@ -1457,6 +1508,8 @@ fn build_app_config(
                 identity_fingerprint: Some(fp),
                 trust_tampered_count: trust_gate.tampered_record_count(),
                 harnesses,
+                effective_log_level,
+                log_level_elevated,
             }
         })
     });

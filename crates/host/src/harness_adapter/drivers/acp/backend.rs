@@ -1,8 +1,8 @@
 //! 标准 ACP 下行驱动后端入口、`Singleflight` 能力前置探测与会话生命周期装配。
 
 use super::approvals::{
-    build_acp_elicitation_router, cancelled_permission, forward_permission_request,
-    map_driver_error,
+    attach_acp_diagnostic_observers, build_acp_elicitation_router, cancelled_permission,
+    forward_permission_request, map_driver_error,
 };
 use super::preview::{PreviewScopeTracker, drain_update_rx_nonblocking, run_preview_load_loop};
 use super::session::{NativeSessionRoute, wrap_opened_session};
@@ -369,9 +369,11 @@ impl AcpBackend {
         });
         cfg.elicitation_router = Some(build_acp_elicitation_router(
             Arc::clone(&native_root),
-            events_tx,
+            events_tx.clone(),
             publication_timeout,
         ));
+        cfg.announce_elicitation_url = true;
+        attach_acp_diagnostic_observers(&mut cfg, &native_root, &events_tx);
         cfg.permission_router = Some(Arc::new(move |req| {
             let session_id = &req.session_id;
             if session_id.trim().is_empty() {

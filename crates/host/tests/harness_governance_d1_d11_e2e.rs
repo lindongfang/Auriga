@@ -734,8 +734,8 @@ async fn d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2
         ("USERPROFILE", empty_home.to_string_lossy().into_owned()),
         ("HOME", empty_home.to_string_lossy().into_owned()),
     ]))));
-    cfg.idle_reclaim_override = Some(Duration::from_millis(120));
-    cfg.shared_server_idle_reclaim_override = Some(Duration::from_millis(120));
+    cfg.idle_reclaim_override = Some(Duration::from_millis(1200));
+    cfg.shared_server_idle_reclaim_override = Some(Duration::from_millis(1200));
 
     let host = HeadlessHost::start(cfg).expect("start d2d3 host");
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;

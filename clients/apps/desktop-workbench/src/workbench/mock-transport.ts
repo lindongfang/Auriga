@@ -127,6 +127,12 @@ export interface MockHostTestHandle {
     approvalCard: ApprovalCardPayload,
     text?: string,
   ): void;
+  injectUrlElicitationCard(
+    sessionId: string,
+    itemKey: string,
+    elicitationCard: ElicitationCardPayload,
+    text?: string,
+  ): void;
   injectPushGovernanceFixture(): {
     readonly secretHpkePubkey: string;
     readonly secretPushTargetId: string;
@@ -1270,6 +1276,7 @@ export function createMockWorkbenchTransport(
 
   const sampleElicitationFixture: ElicitationCardPayload = {
     elicitationId: "elicit-alpha-1",
+    mode: "form",
     status: "pending",
     allowCustomInput: true,
     subagentSessionId: null,
@@ -1700,6 +1707,7 @@ export function createMockWorkbenchTransport(
 
   const showcaseElicitationMultiFixture: ElicitationCardPayload = {
     elicitationId: "elicit-showcase-multi",
+    mode: "form",
     status: "pending",
     allowCustomInput: true,
     subagentSessionId: null,
@@ -1731,6 +1739,7 @@ export function createMockWorkbenchTransport(
 
   const showcaseElicitationSkipFixture: ElicitationCardPayload = {
     elicitationId: "elicit-showcase-skip",
+    mode: "form",
     status: "pending",
     allowCustomInput: false,
     subagentSessionId: null,
@@ -2308,6 +2317,8 @@ export function createMockWorkbenchTransport(
               identityFingerprint: mockIdentityFp,
               keyProtection: "os_protected_user_store",
               trustTamperedCount: tamperedRecordCount,
+              effectiveLogLevel: "info",
+              logLevelElevated: false,
             },
           },
         });
@@ -2884,6 +2895,7 @@ export function createMockWorkbenchTransport(
     readonly isRemote?: boolean | undefined;
     readonly canRead: () => boolean;
     readonly canWrite: () => boolean;
+    readonly isLocalOwner: () => boolean;
     readonly getSessions: () => SessionSummary[];
     readonly setSessions: (next: SessionSummary[]) => void;
     readonly broadcastSessionsSummary: () => void;
@@ -2931,6 +2943,21 @@ export function createMockWorkbenchTransport(
         };
         items[i] = updated;
         return updated;
+      }
+    }
+    return null;
+  };
+
+  const findElicitationCardInItems = (
+    items: readonly TimelineHistoryItem[],
+    elicitationId: string,
+  ): TimelineHistoryItem | null => {
+    for (const it of items) {
+      if (
+        it.kind === "elicitation_card" &&
+        it.elicitationCard?.elicitationId === elicitationId
+      ) {
+        return it;
       }
     }
     return null;
@@ -3662,11 +3689,16 @@ export function createMockWorkbenchTransport(
           return true;
         }
         const p = command.payload;
-        if (p.decision.kind !== "submit" && p.decision.kind !== "cancelled") {
+        if (
+          p.decision.kind !== "submit" &&
+          p.decision.kind !== "url_auth_completed" &&
+          p.decision.kind !== "cancelled"
+        ) {
           ch.respondErr(requestId, "invalid_request", "无效的结构化提问裁决类型");
           return true;
         }
-        const nextStatus = p.decision.kind === "submit" ? "submitted" : "cancelled";
+        const nextStatus =
+          p.decision.kind === "cancelled" ? "cancelled" : "submitted";
         const submittedAnswer =
           p.decision.kind === "submit"
             ? {
@@ -3677,6 +3709,33 @@ export function createMockWorkbenchTransport(
                 customNote: p.decision.customNote ?? null,
               }
             : null;
+        let existing: TimelineHistoryItem | null = null;
+        for (const page of ch.getHistoryPages(p.sessionId)) {
+          existing = findElicitationCardInItems(page, p.elicitationId);
+          if (existing) break;
+        }
+        if (!existing) {
+          existing =
+            findElicitationCardInItems(sub1Page0, p.elicitationId) ??
+            findElicitationCardInItems(nestedSubPage0, p.elicitationId) ??
+            findElicitationCardInItems(subShowcaseRunningPage0, p.elicitationId);
+        }
+        if (!existing || !existing.elicitationCard) {
+          ch.respondErr(
+            requestId,
+            "invalid_request",
+            `未找到结构化提问卡：${p.elicitationId}`,
+          );
+          return true;
+        }
+        if (existing.elicitationCard.mode === "url" && !ch.isLocalOwner()) {
+          ch.respondErr(
+            requestId,
+            "unauthorized",
+            "仅宿主机本机桌面所有者可裁决外部网页授权请求",
+          );
+          return true;
+        }
         const seq = ++eventSeqCounter;
         let matched: TimelineHistoryItem | null = null;
         for (const page of ch.getHistoryPages(p.sessionId)) {
@@ -3725,6 +3784,68 @@ export function createMockWorkbenchTransport(
             sessionId: p.sessionId,
             elicitationId: p.elicitationId,
             status: nextStatus,
+          },
+        });
+        return true;
+      }
+
+      case "elicitation_open_url": {
+        if (!ch.isLocalOwner()) {
+          ch.respondErr(requestId, "unauthorized", "仅本机桌面所有者可执行外部网页授权跳转");
+          return true;
+        }
+        const p = command.payload;
+        const seq = ++eventSeqCounter;
+        let matched: TimelineHistoryItem | null = null;
+        for (const page of ch.getHistoryPages(p.sessionId)) {
+          for (let i = 0; i < page.length; i += 1) {
+            const it = page[i];
+            if (
+              it?.kind === "elicitation_card" &&
+              it.elicitationCard?.elicitationId === p.elicitationId &&
+              it.elicitationCard.mode === "url" &&
+              it.elicitationCard.status === "pending" &&
+              it.elicitationCard.urlAuth
+            ) {
+              const updated: TimelineHistoryItem = {
+                ...it,
+                stamp: { ...it.stamp, eventSeq: seq },
+                elicitationCard: {
+                  ...it.elicitationCard,
+                  urlAuth: { ...it.elicitationCard.urlAuth, browserOpened: true },
+                },
+              };
+              page[i] = updated;
+              matched = updated;
+              break;
+            }
+          }
+          if (matched) break;
+        }
+        if (!matched || !matched.elicitationCard) {
+          ch.respondErr(requestId, "invalid_request", `未找到待决外部授权卡：${p.elicitationId}`);
+          return true;
+        }
+        ch.emitDelta(
+          p.sessionId,
+          {
+            itemKey: matched.itemKey,
+            kind: "elicitation_card",
+            turnIndex: matched.turnIndex,
+            isComplete: false,
+            textDelta: null,
+            subagentSessionId: matched.subagentSessionId ?? null,
+            elicitationCard: matched.elicitationCard,
+          },
+          "replace",
+          matched.stamp.anchorSeq,
+        );
+        ch.respondOk(requestId, {
+          action: "elicitation_open_url",
+          data: {
+            sessionId: p.sessionId,
+            elicitationId: p.elicitationId,
+            opened: true,
           },
         });
         return true;
@@ -4025,6 +4146,7 @@ export function createMockWorkbenchTransport(
   const localChannelContext: MockNodeCommandChannel = {
     canRead: hasReadScope,
     canWrite: hasWriteScope,
+    isLocalOwner: () => grantedScope === "local_owner",
     getSessions: () => sessions,
     setSessions: (next) => {
       sessions = next;
@@ -4139,6 +4261,8 @@ export function createMockWorkbenchTransport(
             identityFingerprint: mockIdentityFp,
             keyProtection: "os_protected_user_store",
             trustTamperedCount: tamperedRecordCount,
+            effectiveLogLevel: "info",
+            logLevelElevated: false,
           },
         });
         return;
@@ -4157,6 +4281,8 @@ export function createMockWorkbenchTransport(
             keyDegraded: false,
             trustTamperedCount: 0,
             harnesses: buildDoctorHarnesses(),
+            effectiveLogLevel: "info",
+            logLevelElevated: false,
           },
         });
         return;
@@ -5411,6 +5537,51 @@ export function createMockWorkbenchTransport(
         anchor,
       );
     },
+    injectUrlElicitationCard: (sessionId, itemKey, elicitationCard, text) => {
+      const anchor = ++nextAnchorSeq;
+      const sess = sessions.find((s) => s.sessionId === sessionId);
+      const generation = sess?.generation ?? GEN_ALPHA;
+      const item: TimelineHistoryItem = {
+        stamp: {
+          generation,
+          eventSeq: eventSeqCounter + 1,
+          anchorSeq: anchor,
+        },
+        turnIndex: 3,
+        itemKey,
+        kind: "elicitation_card",
+        mergeMode: "replace",
+        isComplete: elicitationCard.status !== "pending",
+        text: text ?? elicitationCard.urlAuth?.message ?? "",
+        subagentSessionId: elicitationCard.subagentSessionId ?? null,
+        elicitationCard,
+      };
+      const pages = mainHistoryBySession.get(sessionId);
+      if (!pages || pages.length === 0) {
+        mainHistoryBySession.set(sessionId, [[item]]);
+      } else {
+        const latestPage = pages[pages.length - 1];
+        if (latestPage) {
+          latestPage.push(item);
+        } else {
+          pages.push([item]);
+        }
+      }
+      emitStreamDelta(
+        sessionId,
+        {
+          itemKey,
+          kind: "elicitation_card",
+          turnIndex: 3,
+          isComplete: elicitationCard.status !== "pending",
+          textDelta: text ?? elicitationCard.urlAuth?.message ?? null,
+          subagentSessionId: elicitationCard.subagentSessionId ?? null,
+          elicitationCard,
+        },
+        "replace",
+        anchor,
+      );
+    },
     triggerCloseGuardWarning: (summary) => {
       for (const listener of closeGuardListeners) {
         listener(summary);
@@ -5527,6 +5698,7 @@ export function createMockWorkbenchTransport(
           isRemote: true,
           canRead: () => canReadRemote,
           canWrite: () => canWriteRemote,
+          isLocalOwner: () => false,
           getSessions: () => remoteSessionsByNode.get(targetNodeId) ?? [],
           setSessions: (next) => {
             remoteSessionsByNode.set(targetNodeId, next);

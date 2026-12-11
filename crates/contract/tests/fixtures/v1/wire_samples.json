@@ -676,6 +676,17 @@
           "harnessId": "custom-claude-acp"
         }
       }
+    },
+    {
+      "type": "command",
+      "requestId": "req-elicitation-open-url",
+      "command": {
+        "action": "elicitation_open_url",
+        "payload": {
+          "sessionId": "sess-1",
+          "elicitationId": "el-url-1"
+        }
+      }
     }
   ],
   "serverFrames": [
@@ -2078,6 +2089,86 @@
           "data": {
             "harnessId": "custom-claude-acp",
             "removed": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-elicitation-open-url",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "elicitation_open_url",
+          "data": {
+            "sessionId": "sess-1",
+            "elicitationId": "el-url-1",
+            "opened": true
+          }
+        }
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-1",
+      "frame": {
+        "streamId": "sess-1",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 42,
+          "anchorSeq": 42
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "t1:diag:1",
+          "kind": "diagnostic_notice",
+          "turnIndex": 1,
+          "isComplete": true,
+          "textDelta": null,
+          "diagnosticNotice": {
+            "noticeId": "diag-1",
+            "kind": "unsupported_reverse_request",
+            "method": "experimental/futureInteraction",
+            "summary": "底层 Harness 发起了当前尚未支持的反向交互请求，已返回未实现（-32601）且未中断当前会话。"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-status-elevated",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_status",
+          "data": {
+            "nodeId": "node_01",
+            "protocolVersion": 1,
+            "productVersion": "0.1.0",
+            "activeSessions": 1,
+            "remoteGatewayEnabled": false,
+            "effectiveLogLevel": "debug",
+            "logLevelElevated": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-doctor-elevated",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_doctor",
+          "data": {
+            "os": "windows",
+            "arch": "x86_64",
+            "dataDirOk": true,
+            "pathEntriesCount": 12,
+            "keyringAvailable": true,
+            "effectiveLogLevel": "debug",
+            "logLevelElevated": true
           }
         }
       }
