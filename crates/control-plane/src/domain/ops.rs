@@ -36,6 +36,8 @@ pub enum CommandDurability {
 /// 控制面命令对连接身份授权范围的最小鉴权要求（单一权威表，与 `ControlPlaneApp::dispatch_command` 严格对齐）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandAuthRequirement {
+    /// 仅限持有 `LocalOwnerToken` 的本机桌面所有者。
+    LocalOwnerOnly,
     /// 仅限持有 `LocalAdminToken` 的本机所有者或本机管理 CLI。
     LocalAdminOnly,
     /// 需要会话只读权限（`SessionReadToken`）。
@@ -260,6 +262,11 @@ pub const fn command_operation_meta(command: &CommandPayload) -> CommandOperatio
             action: "elicitation_respond",
             durability: CommandDurability::Persistent,
             auth: CommandAuthRequirement::SessionWrite,
+        },
+        CommandPayload::ElicitationOpenUrl(_) => CommandOperationMeta {
+            action: "elicitation_open_url",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::LocalOwnerOnly,
         },
         CommandPayload::BlobLeaseRelease(_) => CommandOperationMeta {
             action: "blob_lease_release",

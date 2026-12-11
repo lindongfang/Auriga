@@ -57,6 +57,7 @@ impl<T> fmt::Display for Redacted<T> {
 #[must_use]
 pub fn redact_sensitive_text(input: &str) -> String {
     let mut out = redact_pem_private_keys(input);
+    out = redact_url_queries(&out);
     out = redact_bearer_tokens(&out);
     for prefix in [
         "sk-ant-",
@@ -74,7 +75,11 @@ pub fn redact_sensitive_text(input: &str) -> String {
     ] {
         out = redact_prefixed_token(&out, prefix);
     }
-    for key_eq in [
+    redact_known_kv_secrets(&out)
+}
+
+fn redact_known_kv_secrets(input: &str) -> String {
+    const REDACT_KV_KEYS: &[&str] = &[
         "api_key=",
         "API_KEY=",
         "token=",
@@ -130,10 +135,113 @@ pub fn redact_sensitive_text(input: &str) -> String {
         "hpke_private_key:",
         "hpkePrivateKey=",
         "hpke_private_key=",
-    ] {
+        "code=",
+        "access_token=",
+        "accessToken=",
+        "refresh_token=",
+        "refreshToken=",
+        "id_token=",
+        "idToken=",
+        "client_secret=",
+        "clientSecret=",
+        "state=",
+        "code_verifier=",
+        "codeVerifier=",
+        "code_challenge=",
+        "codeChallenge=",
+        "session_token=",
+        "sessionToken=",
+        "\"code\":",
+        "\"access_token\":",
+        "\"accessToken\":",
+        "\"refresh_token\":",
+        "\"refreshToken\":",
+        "\"id_token\":",
+        "\"idToken\":",
+        "\"client_secret\":",
+        "\"clientSecret\":",
+        "\"code_verifier\":",
+        "\"codeVerifier\":",
+        "\"code_challenge\":",
+        "\"codeChallenge\":",
+        "\"session_token\":",
+        "\"sessionToken\":",
+    ];
+    let mut out = input.to_owned();
+    for key_eq in REDACT_KV_KEYS {
         out = redact_kv_secret(&out, key_eq);
     }
     out
+}
+
+fn redact_url_queries(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let mut result = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    while pos < input.len() {
+        let next_https = lower[pos..].find("https://").map(|o| pos + o);
+        let next_http = lower[pos..].find("http://").map(|o| pos + o);
+        let next = match (next_https, next_http) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some(start) = next else {
+            result.push_str(&input[pos..]);
+            break;
+        };
+        result.push_str(&input[pos..start]);
+        let rest = &input[start..];
+        let scheme_len = if lower[start..].starts_with("https://") {
+            "https://".len()
+        } else {
+            "http://".len()
+        };
+        let url_len = rest
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | ',')
+            })
+            .unwrap_or(rest.len());
+        let url_slice = &rest[..url_len];
+        let after_scheme = &url_slice[scheme_len..];
+        let authority_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        let sanitized_prefix_end = if let Some(at_rel) = authority.find('@') {
+            result.push_str(&url_slice[..scheme_len]);
+            result.push_str("[REDACTED_USERINFO]@");
+            scheme_len + at_rel + 1
+        } else {
+            0
+        };
+        let tail = &url_slice[sanitized_prefix_end..];
+        match (tail.find('?'), tail.find('#')) {
+            (Some(q_idx), Some(h_idx)) => {
+                let cut = q_idx.min(h_idx);
+                result.push_str(&tail[..cut]);
+                result.push_str(if cut == q_idx {
+                    "?[REDACTED_QUERY]"
+                } else {
+                    "#[REDACTED_FRAGMENT]"
+                });
+            }
+            (Some(q_idx), None) => {
+                result.push_str(&tail[..q_idx]);
+                result.push_str("?[REDACTED_QUERY]");
+            }
+            (None, Some(h_idx)) => {
+                result.push_str(&tail[..h_idx]);
+                result.push_str("#[REDACTED_FRAGMENT]");
+            }
+            (None, None) => {
+                result.push_str(tail);
+            }
+        }
+        pos = start + url_len;
+    }
+    result
 }
 
 fn redact_pem_private_keys(input: &str) -> String {
@@ -797,6 +905,30 @@ mod tests {
             assert!(w.write_all(b"after dir removed\n").is_ok());
         }
         assert!(!dir.exists(), "禁用后写入不得重新创建日志目录");
+    }
+
+    #[test]
+    fn redacts_oauth_url_queries_and_kv_params_without_breaking_paths() {
+        let raw = "opening https://user:pass@auth.example.com/oauth/authorize?code=SECRET_CODE_123&state=SECRET_STATE#frag and code=BARE_CODE&access_token=TOK_XYZ {\"client_secret\":\"CS_HIDDEN\"} path=D:/Auriga/repo/src/main.rs";
+        let redacted = redact_sensitive_text(raw);
+        for leaked in [
+            "user:pass@",
+            "SECRET_CODE_123",
+            "SECRET_STATE",
+            "#frag",
+            "BARE_CODE",
+            "TOK_XYZ",
+            "CS_HIDDEN",
+        ] {
+            assert!(
+                !redacted.contains(leaked),
+                "must redact {leaked}: {redacted}"
+            );
+        }
+        assert!(redacted.contains(
+            "https://[REDACTED_USERINFO]@auth.example.com/oauth/authorize?[REDACTED_QUERY]"
+        ));
+        assert!(redacted.contains("path=D:/Auriga/repo/src/main.rs"));
     }
 
     #[test]

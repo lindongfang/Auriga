@@ -19,7 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::elicitation::{
     CodexUserInputParamsWire, CodexUserInputRequest, DriverElicitationDecision,
+    UnknownReverseRequestNotice, UnknownReverseRequestObserver,
     build_codex_user_input_response_value, parse_codex_user_input_params,
+    sanitize_reverse_method_name,
 };
 use crate::engines::codex_app_server::protocol::{
     ApprovalDecisionResponseBody, CODEX_APP_SERVER_PROTOCOL_CLIENT_NAME, CodexAppServerCodec,
@@ -100,6 +102,8 @@ pub struct CodexAppServerLaunchConfig {
     pub user_input_handler: Option<CodexUserInputCallback>,
     /// 读线程反向结构化提问路由选择器（先于任何看门狗登记执行线程归属判定）。
     pub user_input_router: Option<CodexUserInputRouter>,
+    /// 收到未知反向 `ServerRequest`（已回写 `-32601`）的只读诊断观察器。
+    pub unknown_reverse_request_observer: Option<UnknownReverseRequestObserver>,
     /// 客户端版本号（透传至 `initialize.params.clientInfo.version`）。
     pub client_version: String,
     /// 是否请求开启实验 API（默认 `false`）。
@@ -125,6 +129,7 @@ impl CodexAppServerLaunchConfig {
             approval_router: None,
             user_input_handler: None,
             user_input_router: None,
+            unknown_reverse_request_observer: None,
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             experimental_api: false,
         }
@@ -239,6 +244,7 @@ pub async fn connect_codex_app_server(
     let approval_router = config.approval_router;
     let user_input_handler = config.user_input_handler;
     let user_input_router = config.user_input_router;
+    let unknown_reverse_request_observer = config.unknown_reverse_request_observer;
 
     let core_config = CodexConnectionCoreConfig {
         spec: config.spec,
@@ -264,6 +270,7 @@ pub async fn connect_codex_app_server(
             approval_router,
             user_input_handler,
             user_input_router,
+            unknown_reverse_request_observer,
         },
     )
     .await?;
@@ -892,6 +899,7 @@ struct SingleSessionDispatcher {
     approval_router: Option<CodexApprovalRouter>,
     user_input_handler: Option<CodexUserInputCallback>,
     user_input_router: Option<CodexUserInputRouter>,
+    unknown_reverse_request_observer: Option<UnknownReverseRequestObserver>,
 }
 
 impl CodexInboundDispatcher for SingleSessionDispatcher {
@@ -1086,6 +1094,23 @@ pub(crate) fn parse_approval_params(
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexThreadIdProbe<'a> {
+    #[serde(borrow, default)]
+    thread_id: Option<&'a str>,
+}
+
+pub(crate) fn extract_codex_thread_id(params: Option<&RawValue>) -> Option<String> {
+    let raw = params?;
+    let parsed: CodexThreadIdProbe<'_> = serde_json::from_str(raw.get()).ok()?;
+    parsed
+        .thread_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 fn handle_single_session_server_request(
     raw_id: Box<RawValue>,
     id: RpcCorrelationId,
@@ -1107,6 +1132,12 @@ fn handle_single_session_server_request(
                 JSONRPC_METHOD_NOT_FOUND,
                 "method not supported by Auriga client",
             );
+            if let Some(observer) = &ctx.unknown_reverse_request_observer {
+                observer(UnknownReverseRequestNotice {
+                    method: sanitize_reverse_method_name(method),
+                    native_session_id: extract_codex_thread_id(params),
+                });
+            }
             return;
         }
     };
@@ -1870,5 +1901,54 @@ mod tests {
 
         queue.close();
         assert!(queue.pop_blocking().is_none());
+    }
+
+    #[tokio::test]
+    async fn single_session_unknown_server_request_replies_32601_and_observes_sanitized_method() {
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&recorded);
+        let (notification_tx, _notification_rx) = mpsc::channel(4);
+        let mut dispatcher = SingleSessionDispatcher {
+            runtime_handle: Handle::current(),
+            pending_permissions: Arc::new(PendingPermissionRegistry::default()),
+            stdin_queue: StdinWriterQueue::new(16),
+            conn_cancel: CancellationToken::new(),
+            notification_tx,
+            approval_handler: None,
+            notification_observer: None,
+            approval_router: None,
+            user_input_handler: None,
+            user_input_router: None,
+            unknown_reverse_request_observer: Some(Arc::new(move |notice| {
+                if let Ok(mut guard) = sink.lock() {
+                    guard.push(notice);
+                }
+            })),
+        };
+        let raw_id = RawValue::from_string("701".to_owned()).expect("id");
+        let params = RawValue::from_string(
+            r#"{"threadId":"thr_single_unk","secret":"SHOULD_NOT_BE_RECORDED"}"#.to_owned(),
+        )
+        .expect("params");
+        dispatcher.on_server_request(
+            raw_id,
+            RpcCorrelationId::U64(701),
+            "experimental/\r\nsingleUnknown",
+            Some(params.as_ref()),
+        );
+
+        let reply_bytes = dispatcher.stdin_queue.pop_blocking().expect("reply");
+        let reply: serde_json::Value = serde_json::from_slice(&reply_bytes).expect("json");
+        assert_eq!(reply["id"], 701);
+        assert_eq!(reply["error"]["code"], JSONRPC_METHOD_NOT_FOUND);
+
+        let items = recorded.lock().expect("lock").clone();
+        assert_eq!(
+            items,
+            vec![UnknownReverseRequestNotice {
+                method: "experimental/singleUnknown".to_owned(),
+                native_session_id: Some("thr_single_unk".to_owned()),
+            }]
+        );
     }
 }

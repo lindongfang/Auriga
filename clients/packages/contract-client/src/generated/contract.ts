@@ -267,7 +267,7 @@ export type TimelineEventStamp = { generation: TimelineGenerationToken, eventSeq
 /**
  * 会话时间线条目原子类型枚举（跨桌面工作台与外部移动端共享的单一真源）。
  */
-export type TimelineItemKind = "user_prompt" | "assistant_message" | "reasoning_block" | "tool_call" | "subagent_delegation" | "approval_card" | "file_diff" | "turn_usage" | "plan_checklist" | "elicitation_card" | "unknown";
+export type TimelineItemKind = "user_prompt" | "assistant_message" | "reasoning_block" | "tool_call" | "subagent_delegation" | "approval_card" | "file_diff" | "turn_usage" | "plan_checklist" | "elicitation_card" | "diagnostic_notice" | "unknown";
 
 /**
  * 用户提示词生命周期状态（非安全敏感前向兼容枚举）。
@@ -373,6 +373,46 @@ title?: string | null,
 items: Array<PlanChecklistItem>, };
 
 /**
+ * 结构化提问模式（非安全敏感开放枚举，保留 `Unknown` 兜底；缺省兼容旧版为 `Form`）。
+ */
+export type ElicitationMode = "form" | "url" | "unknown";
+
+/**
+ * 外部受控网页授权确认卡脱敏展示元数据（物理不含完整 URL、查询参数与片段）。
+ *
+ * 自定义 `Debug` 隐匿 `message` 文案。
+ */
+export type ElicitationUrlAuthWire = {
+/**
+ * 已校验协议（仅 `"https"` 或 `"http"`）。
+ */
+scheme: string,
+/**
+ * 脱敏源站（如 `"https://auth.example.com"`）。
+ */
+displayOrigin: string,
+/**
+ * 高区分度目标主机（含非默认端口，供防钓鱼核对）。
+ */
+displayHost: string,
+/**
+ * 截断脱敏路径（不含 `?query` 与 `#fragment`）。
+ */
+displayPath: string,
+/**
+ * 原链接是否携带敏感查询参数（提示仅本机打开时传递）。
+ */
+hasQueryParams: boolean,
+/**
+ * 对端附带的可选提示说明。
+ */
+message?: string | null,
+/**
+ * 本机是否已至少一次触发打开系统浏览器。
+ */
+browserOpened: boolean, };
+
+/**
  * 多子题结构化提问卡生命周期状态（非安全敏感开放枚举，保留 `Unknown` 兜底）。
  */
 export type ElicitationCardStatus = "pending" | "submitted" | "cancelled" | "unknown";
@@ -458,11 +498,15 @@ export type ElicitationCardPayload = {
  */
 elicitationId: string,
 /**
+ * 提问模式（省略时向后兼容为 `Form`）。
+ */
+mode: ElicitationMode,
+/**
  * 当前提问卡状态。
  */
 status: ElicitationCardStatus,
 /**
- * 1..N 个子问题列表。
+ * 1..N 个子问题列表（`Url` 模式下为空）。
  */
 questions: Array<ElicitationQuestionWire>,
 /**
@@ -476,7 +520,41 @@ subagentSessionId?: string | null,
 /**
  * 提交后冻结回显的回答快照（未提交或跳过时为 `None`）。
  */
-submittedAnswer?: ElicitationAnswerSnapshot | null, };
+submittedAnswer?: ElicitationAnswerSnapshot | null,
+/**
+ * 可选外部受控网页授权展示元数据（仅 `mode == Url` 时携带，不含完整 URL 查询参数）。
+ */
+urlAuth?: ElicitationUrlAuthWire | null, };
+
+/**
+ * 只读诊断提示卡语义分类（非安全敏感开放枚举，保留 `Unknown` 兜底）。
+ */
+export type DiagnosticNoticeKind = "unsupported_reverse_request" | "blocked_external_url_auth" | "unknown";
+
+/**
+ * 时间线只读诊断提示卡载荷（自定义 `Debug` 隐匿 `summary` 文本）。
+ */
+export type DiagnosticNoticePayload = {
+/**
+ * 诊断提示稳定标识。
+ */
+noticeId: string,
+/**
+ * 诊断分类。
+ */
+kind: DiagnosticNoticeKind,
+/**
+ * 净化后的底层方法名（仅 `UnsupportedReverseRequest` 携带）。
+ */
+method?: string | null,
+/**
+ * 脱敏后的面向用户只读说明。
+ */
+summary: string,
+/**
+ * 可选归属子 Agent 会话标识。
+ */
+subagentSessionId?: string | null, };
 
 /**
  * 结构化文件变更类型（保留 `Unknown` 前向兼容兜底）。
@@ -736,7 +814,11 @@ planChecklist?: PlanChecklistPayload | null,
 /**
  * 可选多子题结构化提问卡载荷（仅 `ElicitationCard` 条目携带）。
  */
-elicitationCard?: ElicitationCardPayload | null, };
+elicitationCard?: ElicitationCardPayload | null,
+/**
+ * 可选只读诊断提示卡载荷（仅 `DiagnosticNotice` 条目携带）。
+ */
+diagnosticNotice?: DiagnosticNoticePayload | null, };
 
 /**
  * 单条结构化对话时间线条目投影模型（单一真源）。
@@ -819,6 +901,10 @@ planChecklist?: PlanChecklistPayload | null,
  * 可选多子题结构化提问卡载荷（非提问卡条目省略序列化，兼容旧版缺失时默认为 `None`）。
  */
 elicitationCard?: ElicitationCardPayload | null,
+/**
+ * 可选只读诊断提示卡载荷（非诊断提示条目省略序列化，兼容旧版缺失时默认为 `None`）。
+ */
+diagnosticNotice?: DiagnosticNoticePayload | null,
 /**
  * 该时间线条目首次创建时的宿主本地时钟时间戳（Unix 毫秒；兼容旧版缺失时默认为 `None`）。
  */
@@ -1119,7 +1205,7 @@ answers: Array<ElicitationQuestionAnswerWire>,
 /**
  * 可选卡片级自由文本补充说明。
  */
-customNote?: string | null, } | { "kind": "cancelled" };
+customNote?: string | null, } | { "kind": "url_auth_completed" } | { "kind": "cancelled" };
 
 /**
  * `elicitation_respond` 指令参数（自定义 `Debug` 委托脱敏 `decision`）。
@@ -1137,6 +1223,19 @@ elicitationId: string,
  * 提交的回答或跳过裁决。
  */
 decision: ElicitationDecisionInput, };
+
+/**
+ * `elicitation_open_url` 指令参数（仅限本机 `LocalOwner` 触发拉起系统默认浏览器）。
+ */
+export type ElicitationOpenUrlParams = {
+/**
+ * 目标会话标识。
+ */
+sessionId: string,
+/**
+ * 待决 `Url` 模式授权卡标识。
+ */
+elicitationId: string, };
 
 /**
  * `blob_lease_release` 指令参数。
@@ -1575,7 +1674,7 @@ truncated: boolean, };
 /**
  * 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
  */
-export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_rename", "payload": SessionRenameParams } | { "action": "session_config_update", "payload": SessionConfigUpdateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "elicitation_respond", "payload": ElicitationRespondParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "workspace_files_list", "payload": WorkspaceFilesListParams } | { "action": "workspace_read_file", "payload": WorkspaceReadFileParams } | { "action": "host_list_directories", "payload": HostListDirectoriesParams } | { "action": "host_create_directory", "payload": HostCreateDirectoryParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams } | { "action": "device_list", "payload": EmptyCommandParams } | { "action": "device_approve", "payload": DeviceApproveParams } | { "action": "device_revoke", "payload": DeviceRevokeParams } | { "action": "remote_status", "payload": EmptyCommandParams } | { "action": "remote_enable", "payload": RemoteEnableParams } | { "action": "remote_disable", "payload": EmptyCommandParams } | { "action": "remote_pairing_code", "payload": RemotePairingCodeParams } | { "action": "pairing_requests_list", "payload": EmptyCommandParams } | { "action": "pairing_request_decide", "payload": PairingRequestDecideParams } | { "action": "push_target_register", "payload": PushTargetRegisterParams } | { "action": "push_target_unregister", "payload": EmptyCommandParams } | { "action": "harness_config_list", "payload": EmptyCommandParams } | { "action": "harness_config_update", "payload": HarnessConfigUpdateParams } | { "action": "harness_config_remove", "payload": HarnessConfigRemoveParams } | { "action": "harness_reload_env", "payload": HarnessReloadEnvParams } | { "action": "storage_stats", "payload": EmptyCommandParams } | { "action": "storage_compact_cold", "payload": StorageCompactColdParams } | { "action": "session_steer", "payload": SessionSteerParams } | { "action": "session_fork", "payload": SessionForkParams } | { "action": "session_revert", "payload": SessionRevertParams } | { "action": "session_review", "payload": SessionReviewParams };
+export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_rename", "payload": SessionRenameParams } | { "action": "session_config_update", "payload": SessionConfigUpdateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "elicitation_respond", "payload": ElicitationRespondParams } | { "action": "elicitation_open_url", "payload": ElicitationOpenUrlParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "workspace_files_list", "payload": WorkspaceFilesListParams } | { "action": "workspace_read_file", "payload": WorkspaceReadFileParams } | { "action": "host_list_directories", "payload": HostListDirectoriesParams } | { "action": "host_create_directory", "payload": HostCreateDirectoryParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams } | { "action": "device_list", "payload": EmptyCommandParams } | { "action": "device_approve", "payload": DeviceApproveParams } | { "action": "device_revoke", "payload": DeviceRevokeParams } | { "action": "remote_status", "payload": EmptyCommandParams } | { "action": "remote_enable", "payload": RemoteEnableParams } | { "action": "remote_disable", "payload": EmptyCommandParams } | { "action": "remote_pairing_code", "payload": RemotePairingCodeParams } | { "action": "pairing_requests_list", "payload": EmptyCommandParams } | { "action": "pairing_request_decide", "payload": PairingRequestDecideParams } | { "action": "push_target_register", "payload": PushTargetRegisterParams } | { "action": "push_target_unregister", "payload": EmptyCommandParams } | { "action": "harness_config_list", "payload": EmptyCommandParams } | { "action": "harness_config_update", "payload": HarnessConfigUpdateParams } | { "action": "harness_config_remove", "payload": HarnessConfigRemoveParams } | { "action": "harness_reload_env", "payload": HarnessReloadEnvParams } | { "action": "storage_stats", "payload": EmptyCommandParams } | { "action": "storage_compact_cold", "payload": StorageCompactColdParams } | { "action": "session_steer", "payload": SessionSteerParams } | { "action": "session_fork", "payload": SessionForkParams } | { "action": "session_revert", "payload": SessionRevertParams } | { "action": "session_review", "payload": SessionReviewParams };
 
 /**
  * 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -2298,6 +2397,23 @@ elicitationId: string,
 status: ElicitationCardStatus, };
 
 /**
+ * `elicitation_open_url` 成功响应载荷。
+ */
+export type ElicitationOpenUrlResult = {
+/**
+ * 目标会话标识。
+ */
+sessionId: string,
+/**
+ * 授权卡标识。
+ */
+elicitationId: string,
+/**
+ * 本次是否成功拉起系统默认浏览器。
+ */
+opened: boolean, };
+
+/**
  * 工作区文件清单单文件条目（自定义 `Debug` 隐匿相对路径 `path`）。
  */
 export type WorkspaceFileEntryWire = {
@@ -2763,7 +2879,7 @@ byteLen: number, };
 /**
  * 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
  */
-export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_rename", "data": SessionSummary } | { "action": "session_config_update", "data": SessionSummary } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "elicitation_respond", "data": ElicitationRespondedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "workspace_files_list", "data": WorkspaceFilesListResult } | { "action": "workspace_read_file", "data": WorkspaceReadFileResult } | { "action": "host_list_directories", "data": HostListDirectoriesResult } | { "action": "host_create_directory", "data": HostCreateDirectoryResult } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult } | { "action": "remote_status", "data": RemoteGatewayStatusResult } | { "action": "remote_enable", "data": RemoteGatewayStatusResult } | { "action": "remote_disable", "data": RemoteGatewayStatusResult } | { "action": "remote_pairing_code", "data": RemotePairingCodeResult } | { "action": "pairing_requests_list", "data": PairingRequestsListResult } | { "action": "pairing_request_decide", "data": PairingRequestDecidedResult } | { "action": "push_target_register", "data": PushTargetRegisteredResult } | { "action": "push_target_unregister", "data": PushTargetUnregisteredResult } | { "action": "harness_config_list", "data": HarnessConfigListResult } | { "action": "harness_config_update", "data": HarnessRuntimeConfigItem } | { "action": "harness_config_remove", "data": HarnessConfigRemoveResult } | { "action": "harness_reload_env", "data": HarnessReloadEnvResult } | { "action": "storage_stats", "data": StorageStatsResult } | { "action": "storage_compact_cold", "data": StorageCompactColdResult } | { "action": "session_steer", "data": SessionSteeredResult } | { "action": "session_fork", "data": SessionForkedResult } | { "action": "session_revert", "data": SessionRevertedResult } | { "action": "session_review", "data": SessionReviewStartedResult };
+export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_rename", "data": SessionSummary } | { "action": "session_config_update", "data": SessionSummary } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "elicitation_respond", "data": ElicitationRespondedResult } | { "action": "elicitation_open_url", "data": ElicitationOpenUrlResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "workspace_files_list", "data": WorkspaceFilesListResult } | { "action": "workspace_read_file", "data": WorkspaceReadFileResult } | { "action": "host_list_directories", "data": HostListDirectoriesResult } | { "action": "host_create_directory", "data": HostCreateDirectoryResult } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult } | { "action": "remote_status", "data": RemoteGatewayStatusResult } | { "action": "remote_enable", "data": RemoteGatewayStatusResult } | { "action": "remote_disable", "data": RemoteGatewayStatusResult } | { "action": "remote_pairing_code", "data": RemotePairingCodeResult } | { "action": "pairing_requests_list", "data": PairingRequestsListResult } | { "action": "pairing_request_decide", "data": PairingRequestDecidedResult } | { "action": "push_target_register", "data": PushTargetRegisteredResult } | { "action": "push_target_unregister", "data": PushTargetUnregisteredResult } | { "action": "harness_config_list", "data": HarnessConfigListResult } | { "action": "harness_config_update", "data": HarnessRuntimeConfigItem } | { "action": "harness_config_remove", "data": HarnessConfigRemoveResult } | { "action": "harness_reload_env", "data": HarnessReloadEnvResult } | { "action": "storage_stats", "data": StorageStatsResult } | { "action": "storage_compact_cold", "data": StorageCompactColdResult } | { "action": "session_steer", "data": SessionSteeredResult } | { "action": "session_fork", "data": SessionForkedResult } | { "action": "session_revert", "data": SessionRevertedResult } | { "action": "session_review", "data": SessionReviewStartedResult };
 
 /**
  * 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。

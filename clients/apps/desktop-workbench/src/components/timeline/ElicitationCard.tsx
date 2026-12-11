@@ -18,6 +18,7 @@ import {
   confirmCurrentElicitationQuestion,
   createInitialElicitationDraft,
   getElicitationProgress,
+  isUrlAuthElicitation,
   navigateElicitationQuestion,
   resolveElicitationFooterPlan,
   toggleElicitationOption,
@@ -29,10 +30,12 @@ export interface ElicitationCardProps {
   readonly itemKey: string;
   readonly elicitation: ElicitationCardPayload;
   readonly canInteract: boolean;
+  readonly isLocalOwner?: boolean | undefined;
   readonly showIcons?: boolean | undefined;
   readonly onRespond?:
     | ((elicitationId: string, decision: ElicitationDecisionInput) => Promise<void>)
     | undefined;
+  readonly onOpenUrl?: ((elicitationId: string) => Promise<void>) | undefined;
   readonly onJumpToSubagent?: ((subagentSessionId: string) => void) | undefined;
 }
 
@@ -70,6 +73,11 @@ export function ElicitationCard(props: ElicitationCardProps) {
 
   const isPending = () => props.elicitation.status === "pending";
   const isCancelled = () => props.elicitation.status === "cancelled";
+  const isUrlMode = () =>
+    isUrlAuthElicitation(props.elicitation) && Boolean(props.elicitation.urlAuth);
+  const [openingUrl, setOpeningUrl] = createSignal(false);
+  const canOperateUrlAuth = () =>
+    Boolean(isPending() && props.canInteract && props.isLocalOwner === true);
   const totalQuestions = () => props.elicitation.questions.length;
   const progress = createMemo(() =>
     getElicitationProgress(props.elicitation, draft()),
@@ -140,6 +148,21 @@ export function ElicitationCard(props: ElicitationCardProps) {
     void submitDecision(decision);
   };
 
+  const handleOpenExternalBrowser = async () => {
+    if (!canOperateUrlAuth() || !props.onOpenUrl || openingUrl()) {
+      return;
+    }
+    setOpeningUrl(true);
+    setErrorMsg(null);
+    try {
+      await props.onOpenUrl(props.elicitation.elicitationId);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOpeningUrl(false);
+    }
+  };
+
   const resolveOptionLabels = (
     q: ElicitationQuestionWire,
     selectedIds: readonly string[],
@@ -181,10 +204,174 @@ export function ElicitationCard(props: ElicitationCardProps) {
 
   return (
     <section
-      class="tl-card tl-card-elicitation"
+      class={
+        isUrlMode()
+          ? "tl-card tl-card-elicitation tl-card-elicitation-url"
+          : "tl-card tl-card-elicitation"
+      }
       data-testid={`elicitation-card-${props.elicitation.elicitationId}`}
       data-elicitation-status={props.elicitation.status}
+      data-elicitation-mode={isUrlMode() ? "url" : "form"}
     >
+      <Show
+        when={!isUrlMode()}
+        fallback={
+          <Show when={props.elicitation.urlAuth}>
+            {(urlAuth) => (
+              <div
+                class="tl-elicit-url-card"
+                data-testid={`elicitation-url-panel-${props.elicitation.elicitationId}`}
+              >
+                <header class="tl-card-header tl-elicit-header">
+                  <div class="tl-elicit-title-row">
+                    <Show when={props.showIcons}>
+                      <Icon
+                        name={isCancelled() ? "shield-x" : "shield-alert"}
+                        size={15}
+                      />
+                    </Show>
+                    <strong class="tl-elicit-title">外部网页安全授权确认</strong>
+                    <span
+                      class="tl-elicit-status-pill"
+                      data-testid={`elicitation-status-${props.elicitation.elicitationId}`}
+                    >
+                      {isPending()
+                        ? "待本机确认"
+                        : isCancelled()
+                          ? "已取消授权"
+                          : "已完成授权"}
+                    </span>
+                    <Show when={props.elicitation.subagentSessionId}>
+                      {(subId) => (
+                        <span class="tl-subagent-tag">子会话: {subId()}</span>
+                      )}
+                    </Show>
+                  </div>
+                  <Show when={props.elicitation.subagentSessionId && props.onJumpToSubagent}>
+                    <button
+                      type="button"
+                      class="desktop-button tl-btn-compact"
+                      onClick={() => {
+                        const subId = props.elicitation.subagentSessionId;
+                        if (subId) props.onJumpToSubagent?.(subId);
+                      }}
+                    >
+                      查看子会话
+                    </button>
+                  </Show>
+                </header>
+
+                <Show when={urlAuth().message}>
+                  {(msg) => (
+                    <p class="tl-elicit-url-message selectable-content">{msg()}</p>
+                  )}
+                </Show>
+
+                <div class="tl-elicit-url-target" role="region" aria-label="外部授权目标主机信息">
+                  <div class="tl-elicit-url-target-row">
+                    <span class="tl-elicit-url-label">目标主机</span>
+                    <strong
+                      class="tl-elicit-url-host selectable-content"
+                      data-testid={`elicitation-url-host-${props.elicitation.elicitationId}`}
+                    >
+                      {urlAuth().displayHost}
+                    </strong>
+                    <span class="tl-elicit-url-scheme">{urlAuth().scheme}</span>
+                  </div>
+                  <div class="tl-elicit-url-meta-row">
+                    <span class="tl-elicit-url-label">规范源站</span>
+                    <code class="tl-elicit-url-code">{urlAuth().displayOrigin}</code>
+                  </div>
+                  <div class="tl-elicit-url-meta-row">
+                    <span class="tl-elicit-url-label">授权路径</span>
+                    <code class="tl-elicit-url-code">
+                      {urlAuth().displayPath}
+                      {urlAuth().hasQueryParams ? "（含认证查询参数，已在宿主机隔离保护）" : ""}
+                    </code>
+                  </div>
+                </div>
+
+                <Show when={isPending()}>
+                  <Show
+                    when={props.isLocalOwner === true && props.canInteract}
+                    fallback={
+                      <div
+                        class="tl-elicit-url-readonly-banner"
+                        role="status"
+                        data-testid={`elicitation-url-readonly-${props.elicitation.elicitationId}`}
+                      >
+                        <Show when={props.showIcons}>
+                          <Icon name="shield-alert" size={14} />
+                        </Show>
+                        <span>
+                          {props.isLocalOwner === false
+                            ? "该外部网页授权仅限在宿主机本地桌面端操作，当前非本地桌面所有者连接只读展示。"
+                            : "当前会话处于只读受限模式，无法触发外部网页授权。"}
+                        </span>
+                      </div>
+                    }
+                  >
+                    <div class="tl-elicit-url-security-tip">
+                      请先核对上方目标主机与路径确认可信后再打开系统默认浏览器；切勿轻信不明外部站点授权请求。
+                    </div>
+                    <Show when={urlAuth().browserOpened}>
+                      <div
+                        class="tl-elicit-url-opened-flag"
+                        data-testid={`elicitation-url-opened-${props.elicitation.elicitationId}`}
+                      >
+                        已在宿主机默认浏览器打开授权页，完成后请点击“我已完成授权”。
+                      </div>
+                    </Show>
+                    <Show when={errorMsg()}>
+                      {(err) => <div class="tl-elicit-error">{err()}</div>}
+                    </Show>
+                    <footer class="tl-elicit-url-actions">
+                      <button
+                        type="button"
+                        class="desktop-button tl-btn-compact tl-elicit-btn-cancel"
+                        data-testid={`elicitation-url-cancel-${props.elicitation.elicitationId}`}
+                        disabled={submitting() || openingUrl() || !props.onRespond}
+                        onClick={() => void submitDecision({ kind: "cancelled" })}
+                      >
+                        取消授权
+                      </button>
+                      <button
+                        type="button"
+                        class="desktop-button tl-btn-compact"
+                        data-testid={`elicitation-open-url-${props.elicitation.elicitationId}`}
+                        disabled={submitting() || openingUrl() || !props.onOpenUrl}
+                        onClick={() => void handleOpenExternalBrowser()}
+                      >
+                        <Show when={props.showIcons}>
+                          <Icon name="arrow-up-right" size={13} />
+                        </Show>
+                        <span>
+                          {openingUrl()
+                            ? "正在打开浏览器…"
+                            : urlAuth().browserOpened
+                              ? "重新打开浏览器授权"
+                              : "打开浏览器授权"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        class="desktop-button tl-btn-compact tl-elicit-btn-submit-primary"
+                        data-testid={`elicitation-url-complete-${props.elicitation.elicitationId}`}
+                        disabled={submitting() || !props.onRespond}
+                        onClick={() =>
+                          void submitDecision({ kind: "url_auth_completed" })
+                        }
+                      >
+                        {submitting() ? "确认提交中…" : "我已完成授权"}
+                      </button>
+                    </footer>
+                  </Show>
+                </Show>
+              </div>
+            )}
+          </Show>
+        }
+      >
       <Show
         when={isPending()}
         fallback={
@@ -790,6 +977,7 @@ export function ElicitationCard(props: ElicitationCardProps) {
             </div>
           </footer>
         </div>
+      </Show>
       </Show>
     </section>
   );

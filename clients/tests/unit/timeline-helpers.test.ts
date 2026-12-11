@@ -460,6 +460,7 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
         kind: "elicitation_card",
         elicitationCard: {
           elicitationId: "e",
+          mode: "form",
           status: "pending",
           allowCustomInput: false,
           subagentSessionId: null,

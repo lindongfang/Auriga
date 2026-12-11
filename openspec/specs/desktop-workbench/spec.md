@@ -366,3 +366,12 @@
 
 - **WHEN** 在 Vitest 单元测试与 Playwright `chromium` / `webkit` 双内核（含 `1280×800` 与 `390×600` 视口）中依次验证：① `validateNewDirectoryName` 对合法名、空白、`.`/`..`、`/`/`\`、控制字符、非法符号、尾随点/空格及 Windows 保留设备名的拦截结果，`normalizeCreateDirectoryErrorMessage` 错误映射，以及 `mock-transport` 对 `local_owner`/`remote_client` 创建、重名冲突、只读目录拒写与 `remote_notifier` 拒绝的行为；② 在 `/?multinode=1` 打开 `NewSessionModal` 并唤起 `DirectoryBrowserModal`，分别在本机节点（`C:/Users/mock/projects`）与远程在线节点（`/home/remote-dev/projects` 及只读目录 `/srv/readonly`）触发「新建文件夹」：校验非法名拦截、按 `Esc` 仅收起新建输入条不关弹窗、在只读目录触发无写权限提示、合法创建后列表更新、重复创建同一名称报错及通过「直接选中」或「进入目录 + 选择当前目录」回填路径并提交创建会话时
 - **THEN** 纯模型校验与 Mock 权限/冲突单测 MUST 全部通过；双内核下本机与远程节点均 MUST 正常展开内联创建条、遵守嵌套 `Escape` 焦点栈逐层收起顺序、准确展示脱敏中文错误并在创建成功后刷新目录与回填新建路径完成会话创建，且宽/窄双视口下零横向/垂直溢出、零原生 `<select>`、零 `innerHTML` 与零控制台报错
+
+### Requirement: 桌面工作台 URL 模式网页授权安全确认卡与未知反向请求只读诊断提示卡
+
+桌面工作台 `ElicitationCard` 在 `mode === "url"` 时 MUST 仅消费脱敏 `urlAuth`：仅本机 `local_owner` 显示打开系统浏览器（`elicitation_open_url`）、完成授权与取消按钮，远程节点 MUST 仅展示本机授权只读引导且零按钮；`DiagnosticNoticeCard` MUST 纯声明式只读渲染诊断通知，严禁使用 `innerHTML`。
+
+#### Scenario: 本机 URL 网页授权确认交互、远程只读引导隔离与 DiagnosticNoticeCard 只读防 XSS 渲染
+
+- **WHEN** 在 Vitest 单元测试与前端规范检查中验证：① `ElicitationCard` 在 `local_owner` 与 `remote_client` 作用域分别渲染携带 `mode: "url"` 与 `urlAuth` 的卡片（覆盖触发 `elicitation_open_url`、提交 `url_auth_completed` 与 `cancelled` 及远程拒权）；② `DiagnosticNoticeCard` 与时间线投影层接收 `UnsupportedReverseRequest` 与 `BlockedExternalUrlAuth` 并经历史分页/流式合并渲染；③ 对桌面包执行静态检查、安全边界检查与 Playwright 双内核回归时
+- **THEN** 本机 `local_owner` 场景下 MUST 依次通过 `elicitation_open_url` 与 `elicitation_respond` 闭环交互且卡片仅展示脱敏来源摘要与状态引导；远程节点（`remote_client`/`remote_notifier`/`local_admin`）下 `mode: "url"` 卡片 MUST 彻底隐藏打开浏览器与完成确认按钮，仅展示本机只读操作引导；`DiagnosticNoticeCard` MUST 纯声明式只读安全转义渲染诊断摘要（零 `innerHTML`、零交互操作指令）；全部类型检查、`eslint-plugin-solid`、安全边界检查及 Playwright 双内核套件 MUST 全绿通过

@@ -11,12 +11,14 @@ pub mod error;
 pub mod transport;
 
 pub use elicitation::{
-    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationRequest, AcpExplicitOptionWire,
-    AcpExplicitQuestionWire, CodexUserInputOptionWire, CodexUserInputParamsWire,
-    CodexUserInputQuestionWire, CodexUserInputRequest, DriverElicitationAnswer,
-    DriverElicitationDecision, DriverElicitationOption, DriverElicitationQuestion,
-    build_acp_elicitation_response_value, build_codex_user_input_response_value,
-    parse_acp_elicitation_params, parse_codex_user_input_params,
+    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationPayload, AcpElicitationRequest,
+    AcpExplicitOptionWire, AcpExplicitQuestionWire, BlockedUrlAuthNotice, BlockedUrlAuthObserver,
+    CodexUserInputOptionWire, CodexUserInputParamsWire, CodexUserInputQuestionWire,
+    CodexUserInputRequest, DriverElicitationAnswer, DriverElicitationDecision,
+    DriverElicitationOption, DriverElicitationQuestion, UnknownReverseRequestNotice,
+    UnknownReverseRequestObserver, build_acp_elicitation_response_value,
+    build_codex_user_input_response_value, parse_acp_elicitation_params,
+    parse_codex_user_input_params, sanitize_reverse_method_name,
 };
 pub use engines::acp::connection::{
     AcpConnection, AcpElicitationCallback, AcpElicitationRouter, AcpLaunchConfig,

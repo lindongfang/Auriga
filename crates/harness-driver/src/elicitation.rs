@@ -5,7 +5,11 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
+use auriga_platform::browser::{
+    ExternalAuthUrlError, ValidatedExternalAuthUrl, validate_external_auth_url,
+};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use tokio::sync::oneshot;
@@ -100,6 +104,8 @@ pub enum DriverElicitationDecision {
         /// 可选卡片级自由文本补充说明。
         custom_note: Option<String>,
     },
+    /// 确认已完成本机浏览器外部网页授权。
+    UrlAuthCompleted,
     /// 取消或跳过本次提问。
     Cancelled,
 }
@@ -115,10 +121,54 @@ impl fmt::Debug for DriverElicitationDecision {
                 .field("answers", answers)
                 .field("custom_note", &custom_note.as_ref().map(|_| "[REDACTED]"))
                 .finish(),
+            Self::UrlAuthCompleted => f.write_str("UrlAuthCompleted"),
             Self::Cancelled => f.write_str("Cancelled"),
         }
     }
 }
+
+/// 净化反向 `ServerRequest` 方法名（仅保留安全可打印 ASCII 非空白字符并限制 128 字节）。
+#[must_use]
+pub fn sanitize_reverse_method_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(128));
+    for ch in raw.trim().chars() {
+        if ch.is_ascii() && (0x21..=0x7E).contains(&(ch as u32)) {
+            if out.len() >= 128 {
+                break;
+            }
+            out.push(ch);
+        }
+    }
+    if out.is_empty() {
+        "unknown".to_owned()
+    } else {
+        out
+    }
+}
+
+/// 双轨未知反向 `ServerRequest`（已回复 `-32601`）的脱敏诊断通知。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnknownReverseRequestNotice {
+    /// 净化后的请求方法名（不含参数载荷）。
+    pub method: String,
+    /// 可选来源原生会话或线程标识（用于精准路由到所属会话时间线）。
+    pub native_session_id: Option<String>,
+}
+
+/// ACP `mode: "url"` 危险/非法链接被 fail-close 拦截后的脱敏诊断通知（零原 URL）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BlockedUrlAuthNotice {
+    /// 脱敏拦截原因枚举。
+    pub reason: ExternalAuthUrlError,
+    /// 可选来源原生会话标识。
+    pub native_session_id: Option<String>,
+}
+
+/// 读线程观察到未知反向请求（已立即回复 `-32601`）的同步回调（必须迅速返回）。
+pub type UnknownReverseRequestObserver = Arc<dyn Fn(UnknownReverseRequestNotice) + Send + Sync>;
+
+/// 读线程拦截到非法 `mode: "url"` 授权请求（已立即回复取消）的同步回调（必须迅速返回）。
+pub type BlockedUrlAuthObserver = Arc<dyn Fn(BlockedUrlAuthNotice) + Send + Sync>;
 
 /// ACP 显式扩展选项线结构（自定义 `Debug` 隐匿 `label` 与 `description`）。
 #[derive(Clone, Eq, PartialEq, Deserialize)]
@@ -193,16 +243,22 @@ impl fmt::Debug for AcpExplicitQuestionWire {
     }
 }
 
-/// ACP `elicitation/create` 入站参数线模型（自定义 `Debug` 隐匿全部用户可见内容）。
+/// ACP `elicitation/create` 入站参数线模型（自定义 `Debug` 隐匿全部用户可见内容与完整 URL）。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpElicitationParams {
     /// 目标原生 ACP 会话标识。
     #[serde(default)]
     pub session_id: String,
-    /// 提问模式（省略或 `"form"` 时有效；`"url"` 等非表单模式将安全失败关闭）。
+    /// 提问模式（省略或 `"form"` 时为表单提问，`"url"` 时进入受控外部网页授权校验）。
     #[serde(default)]
     pub mode: Option<String>,
+    /// 外部受控授权目标 URL（仅 `mode == "url"` 时使用，自定义 `Debug` 严格脱敏）。
+    #[serde(default)]
+    pub url: Option<String>,
+    /// 可选上游提问关联标识。
+    #[serde(default)]
+    pub elicitation_id: Option<String>,
     /// 顶层提示说明文案。
     #[serde(default)]
     pub message: Option<String>,
@@ -228,6 +284,8 @@ impl Clone for AcpElicitationParams {
         Self {
             session_id: self.session_id.clone(),
             mode: self.mode.clone(),
+            url: self.url.clone(),
+            elicitation_id: self.elicitation_id.clone(),
             message: self.message.clone(),
             requested_schema: self.requested_schema.clone(),
             questions: self.questions.clone(),
@@ -242,6 +300,8 @@ impl PartialEq for AcpElicitationParams {
     fn eq(&self, other: &Self) -> bool {
         self.session_id == other.session_id
             && self.mode == other.mode
+            && self.url == other.url
+            && self.elicitation_id == other.elicitation_id
             && self.message == other.message
             && self.requested_schema == other.requested_schema
             && self.questions == other.questions
@@ -258,6 +318,8 @@ impl fmt::Debug for AcpElicitationParams {
         f.debug_struct("AcpElicitationParams")
             .field("session_id", &self.session_id)
             .field("mode", &self.mode)
+            .field("url", &self.url.as_ref().map(|_| "[REDACTED]"))
+            .field("elicitation_id", &self.elicitation_id)
             .field("message", &self.message.as_ref().map(|_| "[REDACTED]"))
             .field(
                 "has_requested_schema",
@@ -295,7 +357,21 @@ pub enum AcpElicitationParseOutcome {
         /// 是否允许卡片级自定义补充说明。
         allow_custom_input: bool,
     },
-    /// 非表单模式（如 `"url"`），必须立即安全回复 `{"action":"cancel"}` 且不污染看门狗。
+    /// 合法受控 `mode: "url"` 外部网页授权请求。
+    UrlAuth {
+        /// 已通过严格安全白名单校验的外部授权 URL（自定义 `Debug` 脱敏）。
+        validated_url: ValidatedExternalAuthUrl,
+        /// 可选提示说明文案。
+        message: Option<String>,
+        /// 可选上游关联标识。
+        upstream_elicitation_id: Option<String>,
+    },
+    /// 非法或危险协议 `mode: "url"` 请求，必须立即回复取消并上报脱敏拦截通知。
+    BlockedUrlAuth {
+        /// 脱敏拦截原因。
+        reason: ExternalAuthUrlError,
+    },
+    /// 其他未支持的提问模式，必须立即安全回复 `{"action":"cancel"}` 且不污染看门狗。
     UnsupportedMode,
 }
 
@@ -303,7 +379,7 @@ pub enum AcpElicitationParseOutcome {
 ///
 /// # Errors
 ///
-/// 当缺少有效 `sessionId`、JSON 结构非法、或既无有效 `questions`/`requestedSchema` 又无非空 `message` 时返回 [`InvalidElicitationParams`]（驱动应回复 `-32602`）。
+/// 当缺少有效 `sessionId`、JSON 结构非法、或表单模式既无有效 `questions`/`requestedSchema` 又无非空 `message` 时返回 [`InvalidElicitationParams`]（驱动应回复 `-32602`）。
 pub fn parse_acp_elicitation_params(
     raw: &RawValue,
 ) -> Result<(AcpElicitationParams, AcpElicitationParseOutcome), InvalidElicitationParams> {
@@ -314,6 +390,10 @@ pub fn parse_acp_elicitation_params(
     }
     if let Some(mode) = params.mode.as_deref() {
         let norm_mode = mode.trim();
+        if norm_mode == "url" {
+            let outcome = parse_acp_url_mode(&params);
+            return Ok((params, outcome));
+        }
         if !norm_mode.is_empty() && norm_mode != "form" {
             return Ok((params, AcpElicitationParseOutcome::UnsupportedMode));
         }
@@ -324,49 +404,8 @@ pub fn parse_acp_elicitation_params(
         .as_ref()
         .filter(|questions| !questions.is_empty())
     {
-        let mut out = Vec::with_capacity(explicit_questions.len());
-        let mut used_q_ids = HashSet::new();
-        for (idx, q) in explicit_questions.iter().enumerate() {
-            let prompt = q
-                .prompt
-                .as_deref()
-                .or(q.question.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or(InvalidElicitationParams)?
-                .to_owned();
-            let base_id =
-                q.id.as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map_or_else(|| format!("q_{}", idx + 1), str::to_owned);
-            let q_id = allocate_unique_id(&base_id, &mut used_q_ids);
-            let options = normalize_explicit_options(&q.options);
-            out.push(DriverElicitationQuestion {
-                id: q_id,
-                short_stem: q
-                    .short_stem
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned),
-                prompt,
-                multi_select: q.multi_select,
-                is_free_text_only: options.is_empty(),
-                options,
-                is_other: false,
-            });
-        }
-        let allow_custom_input = params
-            .allow_custom_input
-            .unwrap_or_else(|| out.iter().any(|q| q.options.is_empty()));
-        return Ok((
-            params,
-            AcpElicitationParseOutcome::Normalized {
-                questions: out,
-                allow_custom_input,
-            },
-        ));
+        let outcome = normalize_explicit_questions(explicit_questions, params.allow_custom_input)?;
+        return Ok((params, outcome));
     }
 
     if let Some(schema) = params.requested_schema.as_ref()
@@ -409,6 +448,77 @@ pub fn parse_acp_elicitation_params(
     }
 
     Err(InvalidElicitationParams)
+}
+
+fn normalize_explicit_questions(
+    explicit_questions: &[AcpExplicitQuestionWire],
+    allow_custom_override: Option<bool>,
+) -> Result<AcpElicitationParseOutcome, InvalidElicitationParams> {
+    let mut out = Vec::with_capacity(explicit_questions.len());
+    let mut used_q_ids = HashSet::new();
+    for (idx, q) in explicit_questions.iter().enumerate() {
+        let prompt = q
+            .prompt
+            .as_deref()
+            .or(q.question.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or(InvalidElicitationParams)?
+            .to_owned();
+        let base_id =
+            q.id.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| format!("q_{}", idx + 1), str::to_owned);
+        let q_id = allocate_unique_id(&base_id, &mut used_q_ids);
+        let options = normalize_explicit_options(&q.options);
+        out.push(DriverElicitationQuestion {
+            id: q_id,
+            short_stem: q
+                .short_stem
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            prompt,
+            multi_select: q.multi_select,
+            is_free_text_only: options.is_empty(),
+            options,
+            is_other: false,
+        });
+    }
+    let allow_custom_input =
+        allow_custom_override.unwrap_or_else(|| out.iter().any(|q| q.options.is_empty()));
+    Ok(AcpElicitationParseOutcome::Normalized {
+        questions: out,
+        allow_custom_input,
+    })
+}
+
+fn parse_acp_url_mode(params: &AcpElicitationParams) -> AcpElicitationParseOutcome {
+    let raw_url = params.url.as_deref().unwrap_or("");
+    match validate_external_auth_url(raw_url) {
+        Ok(validated_url) => {
+            let message = params
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let upstream_elicitation_id = params
+                .elicitation_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            AcpElicitationParseOutcome::UrlAuth {
+                validated_url,
+                message,
+                upstream_elicitation_id,
+            }
+        }
+        Err(reason) => AcpElicitationParseOutcome::BlockedUrlAuth { reason },
+    }
 }
 
 fn allocate_unique_id(base: &str, used: &mut HashSet<String>) -> String {
@@ -696,57 +806,58 @@ pub fn build_acp_elicitation_response_value(
     questions: &[DriverElicitationQuestion],
     decision: &DriverElicitationDecision,
 ) -> Value {
-    let DriverElicitationDecision::Submit {
-        answers,
-        custom_note,
-    } = decision
-    else {
-        return json!({ "action": "cancel" });
-    };
+    match decision {
+        DriverElicitationDecision::Cancelled => json!({ "action": "cancel" }),
+        DriverElicitationDecision::UrlAuthCompleted => json!({ "action": "accept" }),
+        DriverElicitationDecision::Submit {
+            answers,
+            custom_note,
+        } => {
+            let mut content = serde_json::Map::new();
+            let trimmed_note = custom_note
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let mut note_consumed_by_free_text = false;
 
-    let mut content = serde_json::Map::new();
-    let trimmed_note = custom_note
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let mut note_consumed_by_free_text = false;
+            for q in questions {
+                let selected_ids = answers
+                    .iter()
+                    .find(|a| a.question_id == q.id)
+                    .map_or(&[][..], |a| a.selected_option_ids.as_slice());
 
-    for q in questions {
-        let selected_ids = answers
-            .iter()
-            .find(|a| a.question_id == q.id)
-            .map_or(&[][..], |a| a.selected_option_ids.as_slice());
+                if q.is_free_text_only && q.options.is_empty() {
+                    if let Some(note) = trimmed_note {
+                        content.insert(q.id.clone(), Value::String(note.to_owned()));
+                        note_consumed_by_free_text = true;
+                    }
+                    continue;
+                }
 
-        if q.is_free_text_only && q.options.is_empty() {
-            if let Some(note) = trimmed_note {
-                content.insert(q.id.clone(), Value::String(note.to_owned()));
-                note_consumed_by_free_text = true;
+                if q.multi_select {
+                    let arr: Vec<Value> = selected_ids
+                        .iter()
+                        .map(|sel_id| resolve_acp_option_value(q, sel_id))
+                        .collect();
+                    content.insert(q.id.clone(), Value::Array(arr));
+                } else if let Some(first_id) = selected_ids.first() {
+                    content.insert(q.id.clone(), resolve_acp_option_value(q, first_id));
+                }
             }
-            continue;
-        }
 
-        if q.multi_select {
-            let arr: Vec<Value> = selected_ids
-                .iter()
-                .map(|sel_id| resolve_acp_option_value(q, sel_id))
-                .collect();
-            content.insert(q.id.clone(), Value::Array(arr));
-        } else if let Some(first_id) = selected_ids.first() {
-            content.insert(q.id.clone(), resolve_acp_option_value(q, first_id));
+            if let Some(note) = trimmed_note
+                && !note_consumed_by_free_text
+                && !content.contains_key("customNote")
+            {
+                content.insert("customNote".to_owned(), Value::String(note.to_owned()));
+            }
+
+            json!({
+                "action": "accept",
+                "content": Value::Object(content),
+            })
         }
     }
-
-    if let Some(note) = trimmed_note
-        && !note_consumed_by_free_text
-        && !content.contains_key("customNote")
-    {
-        content.insert("customNote".to_owned(), Value::String(note.to_owned()));
-    }
-
-    json!({
-        "action": "accept",
-        "content": Value::Object(content),
-    })
 }
 
 fn resolve_acp_option_value(question: &DriverElicitationQuestion, selected_id: &str) -> Value {
@@ -759,16 +870,60 @@ fn resolve_acp_option_value(question: &DriverElicitationQuestion, selected_id: &
     Value::String(selected_id.to_owned())
 }
 
+/// 归一化后的 ACP `elicitation/create` 请求载荷（区分表单提问与受控外部网页授权）。
+#[derive(Clone, Eq, PartialEq)]
+pub enum AcpElicitationPayload {
+    /// 标准或扩展多子题表单提问。
+    Form {
+        /// 归一化后的 `1..N` 子问题列表。
+        questions: Vec<DriverElicitationQuestion>,
+        /// 卡片级受控自定义补充文本开关。
+        allow_custom_input: bool,
+    },
+    /// 外部受控网页授权确认请求。
+    UrlAuth {
+        /// 已通过严格白名单校验的外部授权 URL（`Debug` 脱敏）。
+        validated_url: ValidatedExternalAuthUrl,
+        /// 可选提示文案（`Debug` 隐匿）。
+        message: Option<String>,
+        /// 可选上游提问关联标识。
+        upstream_elicitation_id: Option<String>,
+    },
+}
+
+impl fmt::Debug for AcpElicitationPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Form {
+                questions,
+                allow_custom_input,
+            } => f
+                .debug_struct("Form")
+                .field("questions", questions)
+                .field("allow_custom_input", allow_custom_input)
+                .finish(),
+            Self::UrlAuth {
+                validated_url,
+                message,
+                upstream_elicitation_id,
+            } => f
+                .debug_struct("UrlAuth")
+                .field("validated_url", validated_url)
+                .field("message", &message.as_ref().map(|_| "[REDACTED]"))
+                .field("upstream_elicitation_id", upstream_elicitation_id)
+                .finish(),
+        }
+    }
+}
+
 /// 向上层回调提交的 ACP `elicitation/create` 反向请求。
 pub struct AcpElicitationRequest {
     /// 对端 JSON-RPC 请求 ID。
     pub request_id: JsonRpcId,
     /// 原始请求参数（脱敏 `Debug`）。
     pub params: AcpElicitationParams,
-    /// 归一化后的 `1..N` 子问题列表。
-    pub questions: Vec<DriverElicitationQuestion>,
-    /// 卡片级受控自定义补充文本开关。
-    pub allow_custom_input: bool,
+    /// 归一化载荷（表单多子题或受控外部网页授权）。
+    pub payload: AcpElicitationPayload,
     /// 观察当前反向请求的取消信号（对端 `$/cancel_request` 或连接停机触发）。
     pub cancellation: CancellationToken,
     /// 当编码响应成功写入 `stdin` 发送队列后回传 `true`，取消或写失败回传 `false`。
@@ -1217,13 +1372,71 @@ mod tests {
             json!({
                 "sessionId": "sess-url",
                 "mode": "url",
-                "url": "https://example.com/auth"
+                "url": "https://example.com/oauth?code=SECRET_CODE_999&state=ABC",
+                "message": "ELICIT_URL_MSG_SENTINEL",
+                "elicitationId": "el-up-1"
             })
             .to_string(),
         )
         .expect("raw");
-        let (_, url_outcome) = parse_acp_elicitation_params(&url_raw).expect("parse url");
-        assert_eq!(url_outcome, AcpElicitationParseOutcome::UnsupportedMode);
+        let (url_params, url_outcome) = parse_acp_elicitation_params(&url_raw).expect("parse url");
+        let AcpElicitationParseOutcome::UrlAuth {
+            validated_url,
+            message,
+            upstream_elicitation_id,
+        } = url_outcome
+        else {
+            panic!("expected UrlAuth");
+        };
+        assert_eq!(validated_url.display_host(), "example.com");
+        assert!(validated_url.has_query_params());
+        assert_eq!(message.as_deref(), Some("ELICIT_URL_MSG_SENTINEL"));
+        assert_eq!(upstream_elicitation_id.as_deref(), Some("el-up-1"));
+        let dbg = format!("{url_params:?} {validated_url:?}");
+        assert!(!dbg.contains("SECRET_CODE_999"));
+        assert!(!dbg.contains("ELICIT_URL_MSG_SENTINEL"));
+        assert_eq!(
+            build_acp_elicitation_response_value(&[], &DriverElicitationDecision::UrlAuthCompleted),
+            json!({ "action": "accept" })
+        );
+        assert_eq!(
+            build_acp_elicitation_response_value(&[], &DriverElicitationDecision::Cancelled),
+            json!({ "action": "cancel" })
+        );
+
+        let bad_url_raw = RawValue::from_string(
+            json!({
+                "sessionId": "sess-bad-url",
+                "mode": "url",
+                "url": "javascript:alert(1)"
+            })
+            .to_string(),
+        )
+        .expect("raw");
+        let (_, bad_outcome) = parse_acp_elicitation_params(&bad_url_raw).expect("blocked url");
+        assert_eq!(
+            bad_outcome,
+            AcpElicitationParseOutcome::BlockedUrlAuth {
+                reason: ExternalAuthUrlError::UnsupportedScheme
+            }
+        );
+
+        let other_mode_raw = RawValue::from_string(
+            json!({
+                "sessionId": "sess-other",
+                "mode": "future_custom_mode"
+            })
+            .to_string(),
+        )
+        .expect("raw");
+        let (_, other_outcome) = parse_acp_elicitation_params(&other_mode_raw).expect("other mode");
+        assert_eq!(other_outcome, AcpElicitationParseOutcome::UnsupportedMode);
+
+        assert_eq!(
+            sanitize_reverse_method_name("  experimental/future\nPrompt\t"),
+            "experimental/futurePrompt"
+        );
+        assert_eq!(sanitize_reverse_method_name("\u{0007}\n "), "unknown");
 
         let empty_raw = RawValue::from_string(
             json!({

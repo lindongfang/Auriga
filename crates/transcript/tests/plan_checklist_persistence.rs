@@ -47,6 +47,7 @@ fn checklist_delta(
         prompt_status: None,
         plan_checklist: Some(payload),
         elicitation_card: None,
+        diagnostic_notice: None,
         created_at_ms: None,
     }
 }
@@ -266,6 +267,7 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         },
     });
@@ -295,6 +297,7 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         },
     });
@@ -331,6 +334,7 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
             prompt_status: None,
             plan_checklist: None,
             elicitation_card: None,
+            diagnostic_notice: None,
             created_at_ms: None,
         },
     });

@@ -17,6 +17,7 @@ import {
   type AccessScope,
   type ApprovalCardPayload,
   type CursorStreamFrame,
+  type DiagnosticNoticePayload,
   type ElicitationCardPayload,
   type ExternalPreviewItem,
   type FileDiffPayload,
@@ -161,6 +162,7 @@ interface MutableTimelineItem {
   payloadRawBytes: number | null;
   planChecklist: PlanChecklistPayload | null;
   elicitationCard: ElicitationCardPayload | null;
+  diagnosticNotice: DiagnosticNoticePayload | null;
 }
 
 /** `createStore` 内部使用的可变会话时间线模型（与 `SessionTimelineState` 结构兼容）。 */
@@ -1311,6 +1313,9 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
             }
             if (frame.delta.elicitationCard != null) {
               itemDraft.elicitationCard = frame.delta.elicitationCard;
+            }
+            if (frame.delta.diagnosticNotice != null) {
+              itemDraft.diagnosticNotice = frame.delta.diagnosticNotice;
             }
             if (itemDraft.createdAtMs === null && frame.delta.createdAtMs != null) {
               itemDraft.createdAtMs = frame.delta.createdAtMs;

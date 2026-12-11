@@ -12,8 +12,9 @@ use std::fmt;
 
 use auriga_contract::{
     ContractErrorCategory, ElicitationAnswerSnapshot, ElicitationCardPayload,
-    ElicitationCardStatus, ElicitationDecisionInput, ElicitationQuestionAnswerWire,
-    ElicitationQuestionWire, TimelineDelta, TimelineItemKind,
+    ElicitationCardStatus, ElicitationDecisionInput, ElicitationMode,
+    ElicitationQuestionAnswerWire, ElicitationQuestionWire, ElicitationUrlAuthWire, TimelineDelta,
+    TimelineItemKind,
 };
 use tokio::sync::oneshot;
 
@@ -24,16 +25,22 @@ pub const MAX_ELICITATION_CUSTOM_NOTE_BYTES: usize = 16 * 1024;
 /// 单会话保留的已决提问卡防重放标识上限。
 const MAX_RESOLVED_ELICITATION_IDS: usize = 256;
 
-/// 挂起等待授权客户端裁决的单条结构化提问记录（自定义 `Debug` 隐匿 `questions` 正文）。
+/// 挂起等待授权客户端裁决的单条结构化提问记录（自定义 `Debug` 隐匿 `questions` 正文与原始 `raw_auth_url`）。
 pub struct PendingElicitation {
     /// 宿主生成的提问卡标识。
     pub elicitation_id: String,
+    /// 交互模式（表单提问或外部 URL 网页授权）。
+    pub mode: ElicitationMode,
     /// 可选归属子 Agent 会话标识（根主会话请求为 `None`）。
     pub subagent_session_id: Option<String>,
-    /// 1..N 子问题定义。
+    /// 1..N 子问题定义（`Url` 模式下为空）。
     pub questions: Vec<ElicitationQuestionWire>,
     /// 是否允许卡片级受控补充文本。
     pub allow_custom_input: bool,
+    /// 可选外部 URL 授权脱敏展示载荷（线缆共享信息，绝不含原始 URL）。
+    pub url_auth_wire: Option<ElicitationUrlAuthWire>,
+    /// 仅驻留控制面宿主内存用于打开本地默认浏览器的已验证完整外部 URL。
+    pub raw_auth_url: Option<String>,
     /// 一次性驱动回传通道。
     pub responder: oneshot::Sender<HarnessElicitationDecision>,
     /// 驱动提交响应回执接收端。
@@ -46,9 +53,12 @@ impl fmt::Debug for PendingElicitation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PendingElicitation")
             .field("elicitation_id", &self.elicitation_id)
+            .field("mode", &self.mode)
             .field("subagent_session_id", &self.subagent_session_id)
             .field("questions_len", &self.questions.len())
             .field("allow_custom_input", &self.allow_custom_input)
+            .field("url_auth_wire", &self.url_auth_wire)
+            .field("has_raw_auth_url", &self.raw_auth_url.is_some())
             .field("turn_index", &self.turn_index)
             .finish_non_exhaustive()
     }
@@ -68,23 +78,50 @@ pub struct ValidatedElicitationDecision {
 ///
 /// # Errors
 ///
-/// 当待决问题为空、答案不满足必答与单/多选约束、`custom_note` 超过限额或在 `allow_custom_input == false` 下携带非空补充说明时返回 [`ContractErrorCategory::InvalidRequest`] 且绝不消费待决提问。
+/// - 若 `mode == ElicitationMode::Url` 且调用方不是本机所有者（`!is_local_owner`），返回 [`ContractErrorCategory::Unauthorized`]；
+/// - 当待决问题为空、决策变体与模式不匹配、答案不满足必答与单/多选约束、`custom_note` 超过限额或在 `allow_custom_input == false` 下携带非空补充说明时返回 [`ContractErrorCategory::InvalidRequest`] 且绝不消费待决提问。
 pub fn validate_and_normalize_decision(
     pending: &PendingElicitation,
     decision: ElicitationDecisionInput,
+    is_local_owner: bool,
 ) -> Result<ValidatedElicitationDecision, ContractErrorCategory> {
-    let ElicitationDecisionInput::Submit {
-        answers,
-        custom_note,
-    } = decision
-    else {
-        return Ok(ValidatedElicitationDecision {
+    if pending.mode == ElicitationMode::Url && !is_local_owner {
+        return Err(ContractErrorCategory::Unauthorized);
+    }
+
+    match decision {
+        ElicitationDecisionInput::Cancelled => Ok(ValidatedElicitationDecision {
             harness_decision: HarnessElicitationDecision::Cancelled,
             target_status: ElicitationCardStatus::Cancelled,
             submitted_answer: None,
-        });
-    };
+        }),
+        ElicitationDecisionInput::UrlAuthCompleted => {
+            if pending.mode != ElicitationMode::Url {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            Ok(ValidatedElicitationDecision {
+                harness_decision: HarnessElicitationDecision::UrlAuthCompleted,
+                target_status: ElicitationCardStatus::Submitted,
+                submitted_answer: None,
+            })
+        }
+        ElicitationDecisionInput::Submit {
+            answers,
+            custom_note,
+        } => {
+            if pending.mode != ElicitationMode::Form {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            validate_form_submission(pending, answers, custom_note)
+        }
+    }
+}
 
+fn validate_form_submission(
+    pending: &PendingElicitation,
+    answers: Vec<ElicitationQuestionAnswerWire>,
+    custom_note: Option<String>,
+) -> Result<ValidatedElicitationDecision, ContractErrorCategory> {
     if pending.questions.is_empty() {
         return Err(ContractErrorCategory::InvalidRequest);
     }
@@ -176,11 +213,14 @@ pub fn validate_and_normalize_decision(
 
 /// 构建对应 `TimelineItemKind::ElicitationCard` 的规范化时间线增量及稳定条目键。
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn build_elicitation_timeline_delta(
     elicitation_id: &str,
+    mode: ElicitationMode,
     subagent_session_id: Option<String>,
     questions: Vec<ElicitationQuestionWire>,
     allow_custom_input: bool,
+    url_auth: Option<ElicitationUrlAuthWire>,
     status: ElicitationCardStatus,
     submitted_answer: Option<ElicitationAnswerSnapshot>,
     turn_index: u32,
@@ -189,11 +229,13 @@ pub fn build_elicitation_timeline_delta(
     let is_complete = status != ElicitationCardStatus::Pending;
     let card = ElicitationCardPayload {
         elicitation_id: elicitation_id.to_owned(),
+        mode,
         status,
         questions,
         allow_custom_input,
         subagent_session_id: subagent_session_id.clone(),
         submitted_answer,
+        url_auth,
     };
     let delta = TimelineDelta {
         item_key: item_key.clone(),
@@ -209,6 +251,7 @@ pub fn build_elicitation_timeline_delta(
         prompt_status: None,
         plan_checklist: None,
         elicitation_card: Some(card),
+        diagnostic_notice: None,
         created_at_ms: None,
     };
     (item_key, delta)
@@ -246,17 +289,19 @@ impl ElicitationTracker {
         self.pending.insert(pending.elicitation_id.clone(), pending);
     }
 
-    /// 在消费前先校验提问处于待决态、通道未关闭且用户输入合法。
+    /// 在消费前先校验提问处于待决态、通道未关闭、调用权限满足且用户输入合法。
     ///
     /// 若校验失败，待决提问完好保留（不消费）。
     ///
     /// # Errors
     ///
-    /// 当 `elicitation_id` 无效、已消费、通道已关闭或用户输入未通过校验时返回 [`ContractErrorCategory::InvalidRequest`]。
+    /// 当 `elicitation_id` 无效、已消费、通道已关闭或用户输入未通过校验时返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// 当 `url` 模式提问被非本机所有者提交裁决时返回 [`ContractErrorCategory::Unauthorized`]。
     pub fn prepare_decision(
         &self,
         elicitation_id: &str,
         decision: ElicitationDecisionInput,
+        is_local_owner: bool,
     ) -> Result<ValidatedElicitationDecision, ContractErrorCategory> {
         let trimmed = elicitation_id.trim();
         if trimmed.is_empty() || self.resolved_set.contains(trimmed) {
@@ -269,7 +314,60 @@ impl ElicitationTracker {
         else {
             return Err(ContractErrorCategory::InvalidRequest);
         };
-        validate_and_normalize_decision(pending, decision)
+        validate_and_normalize_decision(pending, decision, is_local_owner)
+    }
+
+    /// 查找仍待决的 `url` 模式授权原始 URL（仅在通道未关闭且为 `Url` 模式时返回）。
+    ///
+    /// # Errors
+    ///
+    /// 当 `elicitation_id` 无效、已决、通道已关闭、非 `Url` 模式或缺失原始 URL 时返回 [`ContractErrorCategory::InvalidRequest`]。
+    pub fn pending_url_for_open(
+        &self,
+        elicitation_id: &str,
+    ) -> Result<String, ContractErrorCategory> {
+        let trimmed = elicitation_id.trim();
+        if trimmed.is_empty() || self.resolved_set.contains(trimmed) {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let Some(pending) = self
+            .pending
+            .get(trimmed)
+            .filter(|entry| !entry.responder.is_closed() && entry.mode == ElicitationMode::Url)
+        else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+        pending
+            .raw_auth_url
+            .clone()
+            .filter(|url| !url.trim().is_empty())
+            .ok_or(ContractErrorCategory::InvalidRequest)
+    }
+
+    /// 若目标 `url` 模式提问仍待决，将脱敏线缆状态的 `browser_opened` 标记为 `true` 并构造原位更新增量。
+    pub fn mark_url_browser_opened(
+        &mut self,
+        elicitation_id: &str,
+    ) -> Option<(String, TimelineDelta)> {
+        let trimmed = elicitation_id.trim();
+        let entry = self.pending.get_mut(trimmed)?;
+        if entry.mode != ElicitationMode::Url {
+            return None;
+        }
+        if let Some(ref mut wire) = entry.url_auth_wire {
+            wire.browser_opened = true;
+        }
+        Some(build_elicitation_timeline_delta(
+            &entry.elicitation_id,
+            entry.mode,
+            entry.subagent_session_id.clone(),
+            entry.questions.clone(),
+            entry.allow_custom_input,
+            entry.url_auth_wire.clone(),
+            ElicitationCardStatus::Pending,
+            None,
+            entry.turn_index,
+        ))
     }
 
     /// 从待决表中单次消费并移出目标提问记录，同时写入有界已决防冲突集合。
@@ -394,9 +492,12 @@ mod tests {
         let (ctx, crx) = oneshot::channel();
         let pending = PendingElicitation {
             elicitation_id: id.to_owned(),
+            mode: ElicitationMode::Form,
             subagent_session_id: subagent_session_id.map(str::to_owned),
             questions: sample_questions(),
             allow_custom_input,
+            url_auth_wire: None,
+            raw_auth_url: None,
             responder: tx,
             response_committed: crx,
             turn_index: 1,
@@ -445,6 +546,7 @@ mod tests {
                             answers,
                             custom_note: note,
                         },
+                        true,
                     )
                     .err(),
                 Some(ContractErrorCategory::InvalidRequest)
@@ -510,6 +612,7 @@ mod tests {
                             answers: bad_ans,
                             custom_note: None,
                         },
+                        true,
                     )
                     .err(),
                 Some(ContractErrorCategory::InvalidRequest)
@@ -532,6 +635,7 @@ mod tests {
                     ],
                     custom_note: Some("   \t ".to_owned()),
                 },
+                true,
             )
             .expect("valid after whitespace note normalized to None");
         assert_eq!(valid.target_status, ElicitationCardStatus::Submitted);
@@ -557,6 +661,7 @@ mod tests {
                         answers: Vec::new(),
                         custom_note: Some("x".repeat(MAX_ELICITATION_CUSTOM_NOTE_BYTES + 1)),
                     },
+                    true,
                 )
                 .err(),
             Some(ContractErrorCategory::InvalidRequest)
@@ -568,6 +673,7 @@ mod tests {
                     answers: Vec::new(),
                     custom_note: Some("  custom fallback  ".to_owned()),
                 },
+                true,
             )
             .expect("note only valid");
         assert_eq!(
@@ -596,9 +702,94 @@ mod tests {
         assert!(tracker.is_empty());
         assert_eq!(
             tracker
-                .prepare_decision("el-root", ElicitationDecisionInput::Cancelled)
+                .prepare_decision("el-root", ElicitationDecisionInput::Cancelled, true)
                 .err(),
             Some(ContractErrorCategory::InvalidRequest)
         );
+    }
+
+    #[test]
+    fn url_mode_enforces_local_owner_redacts_debug_and_tracks_browser_opened() {
+        let mut tracker = ElicitationTracker::new();
+        let (tx, _rx) = oneshot::channel();
+        let (_ctx, crx) = oneshot::channel();
+        let secret_url = "https://auth.example.com/authorize?code=SECRET_OAUTH_TOKEN";
+        let pending = PendingElicitation {
+            elicitation_id: "el-url-1".to_owned(),
+            mode: ElicitationMode::Url,
+            subagent_session_id: None,
+            questions: Vec::new(),
+            allow_custom_input: false,
+            url_auth_wire: Some(ElicitationUrlAuthWire {
+                scheme: "https".to_owned(),
+                display_origin: "https://auth.example.com".to_owned(),
+                display_host: "auth.example.com".to_owned(),
+                display_path: "/authorize".to_owned(),
+                has_query_params: true,
+                message: Some("请在浏览器中授权".to_owned()),
+                browser_opened: false,
+            }),
+            raw_auth_url: Some(secret_url.to_owned()),
+            responder: tx,
+            response_committed: crx,
+            turn_index: 2,
+        };
+        let dbg = format!("{pending:?}");
+        assert!(!dbg.contains("SECRET_OAUTH_TOKEN"));
+        assert!(!dbg.contains(secret_url));
+        tracker.insert(pending);
+
+        // 非本机所有者对 url 模式提交完成或取消均被 Unauthorized 拒绝且不消费
+        for decision in [
+            ElicitationDecisionInput::UrlAuthCompleted,
+            ElicitationDecisionInput::Cancelled,
+        ] {
+            assert_eq!(
+                tracker.prepare_decision("el-url-1", decision, false).err(),
+                Some(ContractErrorCategory::Unauthorized)
+            );
+        }
+        assert_eq!(tracker.len(), 1);
+
+        // 本机所有者可获取待打开原始 URL 并更新 browser_opened 状态
+        assert_eq!(
+            tracker.pending_url_for_open("el-url-1").expect("url"),
+            secret_url
+        );
+        let (_, opened_delta) = tracker
+            .mark_url_browser_opened("el-url-1")
+            .expect("opened delta");
+        assert!(
+            opened_delta
+                .elicitation_card
+                .as_ref()
+                .and_then(|c| c.url_auth.as_ref())
+                .is_some_and(|u| u.browser_opened)
+        );
+
+        // url 模式拒绝 Submit 表单答案
+        assert_eq!(
+            tracker
+                .prepare_decision(
+                    "el-url-1",
+                    ElicitationDecisionInput::Submit {
+                        answers: Vec::new(),
+                        custom_note: None,
+                    },
+                    true,
+                )
+                .err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+
+        // 本机所有者可提交 UrlAuthCompleted
+        let ok = tracker
+            .prepare_decision("el-url-1", ElicitationDecisionInput::UrlAuthCompleted, true)
+            .expect("url auth completed");
+        assert_eq!(
+            ok.harness_decision,
+            HarnessElicitationDecision::UrlAuthCompleted
+        );
+        assert_eq!(ok.target_status, ElicitationCardStatus::Submitted);
     }
 }
