@@ -22,9 +22,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-/// 内置已知 Harness 标识顺序列表。
-pub const BUILTIN_HARNESS_IDS: &[&str] = &["codex", "pi", "agy"];
-
 /// 本地 Harness 运行配置文件名（位于宿主 `data_dir` 下，不进入跨机 `control.db` 备份）。
 pub const HARNESS_CONFIG_FILE_NAME: &str = "harness-config.json";
 
@@ -411,16 +408,16 @@ impl HarnessRuntimeStore {
         self.get(harness_id).unwrap_or_default()
     }
 
-    /// 返回按稳定顺序排列的当前已集成 `harness_id`（内置目录标识在前、自定义标识在后）。
+    /// 返回按稳定顺序排列的当前已集成 `harness_id`（优先遵循传入目录顺序，其余按字典序追加）。
     #[must_use]
-    pub fn integrated_harness_ids(&self) -> Vec<String> {
+    pub fn integrated_harness_ids_in_order(&self, preferred_order: &[String]) -> Vec<String> {
         let Ok(guard) = self.state.read() else {
             return Vec::new();
         };
         let mut ids = Vec::with_capacity(guard.entries.len());
-        for &builtin in BUILTIN_HARNESS_IDS {
-            if guard.entries.contains_key(builtin) {
-                ids.push(builtin.to_owned());
+        for preferred in preferred_order {
+            if guard.entries.contains_key(preferred) && !ids.iter().any(|e| e == preferred) {
+                ids.push(preferred.clone());
             }
         }
         for key in guard.entries.keys() {
@@ -431,10 +428,10 @@ impl HarnessRuntimeStore {
         ids
     }
 
-    /// 返回按稳定顺序排列的全部已集成 `harness_id`（[`Self::integrated_harness_ids`] 别名）。
+    /// 返回按稳定顺序排列的全部已集成 `harness_id`（[`Self::integrated_harness_ids_in_order`] 别名）。
     #[must_use]
-    pub fn ordered_harness_ids(&self) -> Vec<String> {
-        self.integrated_harness_ids()
+    pub fn ordered_harness_ids_in_order(&self, preferred_order: &[String]) -> Vec<String> {
+        self.integrated_harness_ids_in_order(preferred_order)
     }
 
     /// 校验并原子更新指定 Harness 运行配置（持久化配置与声明式集成元数据）。
@@ -1052,7 +1049,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
         let store = HarnessRuntimeStore::load_for_data_dir(&dir);
         assert!(!store.is_initialized());
-        assert!(store.integrated_harness_ids().is_empty());
+        assert!(store.integrated_harness_ids_in_order(&[]).is_empty());
 
         let candidates = vec!["codex".to_owned(), "pi".to_owned(), "agy".to_owned()];
         store.ensure_cold_start_discovered(&candidates, |id| {
@@ -1064,7 +1061,10 @@ mod tests {
             })
         });
         assert!(store.is_initialized());
-        assert_eq!(store.integrated_harness_ids(), vec!["codex".to_owned()]);
+        assert_eq!(
+            store.integrated_harness_ids_in_order(&candidates),
+            vec!["codex".to_owned()]
+        );
         // 二次调用不得覆写或重复注入
         store.ensure_cold_start_discovered(&candidates, |id| {
             Some((
@@ -1072,7 +1072,10 @@ mod tests {
                 HarnessIntegrationSource::DeclarativeAcp,
             ))
         });
-        assert_eq!(store.integrated_harness_ids(), vec!["codex".to_owned()]);
+        assert_eq!(
+            store.integrated_harness_ids_in_order(&candidates),
+            vec!["codex".to_owned()]
+        );
 
         // 4) 热添加声明式驱动 + 保留未改 custom_args + 移除
         let added = store

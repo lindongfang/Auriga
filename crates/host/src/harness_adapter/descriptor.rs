@@ -81,6 +81,11 @@ pub trait HarnessDescriptor: Send + Sync {
         true
     }
 
+    /// 返回外部原生目录参考体积扫描规格 `(环境变量名, 默认用户家目录相对子目录)`（无原生独立目录则返回 `None`）。
+    fn native_storage_dir_spec(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
     /// 从环境变量键值读取回调自动装配该描述符的注册表条目（无竞态测试共用）。
     fn register_from_lookup(
         &self,
@@ -204,63 +209,6 @@ pub trait HarnessDescriptor: Send + Sync {
     }
 }
 
-impl dyn HarnessDescriptor + '_ {
-    /// 兼容桥接：供不改动边界内的 `acp_backend` 复用统一 `resolve_command`（含 `custom_args` 装配）。
-    ///
-    /// # Errors
-    ///
-    /// 同 [`HarnessDescriptor::resolve_command`]。
-    pub(crate) fn resolve_acp_command(
-        &self,
-        commands: &HarnessRegistryConfig,
-        login_env: &LoginEnvSnapshot,
-        runtime_store: &HarnessRuntimeStore,
-    ) -> Result<HarnessCommandSpec, ContractErrorCategory> {
-        self.resolve_command(commands, login_env, runtime_store)
-    }
-}
-
-/// 内置 Codex 描述符：原生 `codex app-server --stdio` 插件轨道与工作区共享服务生命周期。
-#[derive(Clone, Copy, Debug, Default)]
-pub struct CodexDescriptor;
-
-impl HarnessDescriptor for CodexDescriptor {
-    // trait 签名为兼容动态描述符返回 &str，此处保持生命周期签名一致。
-    #[allow(clippy::unnecessary_literal_bound)]
-    fn harness_id(&self) -> &str {
-        "codex"
-    }
-
-    #[allow(clippy::unnecessary_literal_bound)]
-    fn display_name(&self) -> &str {
-        "Codex"
-    }
-
-    fn driver_track(&self) -> DriverTrack {
-        DriverTrack::Native
-    }
-
-    fn native_lifecycle(&self) -> NativeLifecycle {
-        NativeLifecycle::SharedServer
-    }
-
-    fn default_args(&self) -> Vec<OsString> {
-        vec![OsString::from("app-server"), OsString::from("--stdio")]
-    }
-
-    fn cmd_env_var(&self) -> String {
-        "AURIGA_CODEX_APP_SERVER_CMD".to_owned()
-    }
-
-    fn args_env_var(&self) -> String {
-        "AURIGA_CODEX_APP_SERVER_ARGS".to_owned()
-    }
-
-    fn allows_legacy_acp_subagents(&self) -> bool {
-        false
-    }
-}
-
 /// 内置 Google Antigravity (`agy`) 描述符：标准 ACP 轨道、单会话独占进程，默认附加 `["acp"]` 子命令。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AgyDescriptor;
@@ -295,6 +243,10 @@ impl HarnessDescriptor for PiDescriptor {
     fn display_name(&self) -> &str {
         "Pi"
     }
+
+    fn native_storage_dir_spec(&self) -> Option<(&'static str, &'static str)> {
+        Some(("PI_CODING_AGENT_DIR", ".pi"))
+    }
 }
 
 /// 面向未知或自定义声明式 ACP 工具（如 `"claude-acp"`、`"mock"`）的通用默认描述符，100% 沿用保守默认行为。
@@ -315,21 +267,19 @@ impl HarnessDescriptor for GenericAcpDescriptor {
     }
 }
 
-static CODEX_DESCRIPTOR: CodexDescriptor = CodexDescriptor;
 static PI_DESCRIPTOR: PiDescriptor = PiDescriptor;
 static AGY_DESCRIPTOR: AgyDescriptor = AgyDescriptor;
 
-/// 按稳定顺序返回全仓内置目录描述符切片（供冷启动发现、目录展示与诊断枚举复用）。
+/// 按稳定顺序返回内置声明式 ACP 目录描述符切片（原生插件描述符由插件注册表提供）。
 #[must_use]
-pub fn builtin_descriptors() -> [&'static dyn HarnessDescriptor; 3] {
-    [&CODEX_DESCRIPTOR, &PI_DESCRIPTOR, &AGY_DESCRIPTOR]
+pub fn declarative_builtin_descriptors() -> [&'static dyn HarnessDescriptor; 2] {
+    [&PI_DESCRIPTOR, &AGY_DESCRIPTOR]
 }
 
-/// 按 `harness_id` 检索内置或通用保守默认 [`HarnessDescriptor`]。
+/// 按 `harness_id` 检索声明式或通用保守默认 [`HarnessDescriptor`]。
 #[must_use]
-pub fn descriptor_for(harness_id: &str) -> Box<dyn HarnessDescriptor> {
+pub fn declarative_descriptor_for(harness_id: &str) -> Box<dyn HarnessDescriptor> {
     match harness_id.trim() {
-        "codex" => Box::new(CodexDescriptor),
         "pi" => Box::new(PiDescriptor),
         "agy" => Box::new(AgyDescriptor),
         other => Box::new(GenericAcpDescriptor::new(other)),
@@ -444,8 +394,8 @@ mod tests {
     }
 
     #[test]
-    fn conservative_defaults_and_builtin_descriptors_match_contract() {
-        let pi = descriptor_for("pi");
+    fn conservative_defaults_and_declarative_descriptors_match_contract() {
+        let pi = declarative_descriptor_for("pi");
         assert_eq!(pi.harness_id(), "pi");
         assert_eq!(pi.display_name(), "Pi");
         assert_eq!(pi.driver_track(), DriverTrack::StandardAcp);
@@ -454,35 +404,28 @@ mod tests {
         assert_eq!(pi.cmd_env_var(), "AURIGA_PI_ACP_CMD");
         assert_eq!(pi.args_env_var(), "AURIGA_PI_ACP_ARGS");
         assert!(pi.allows_legacy_acp_subagents());
+        assert_eq!(
+            pi.native_storage_dir_spec(),
+            Some(("PI_CODING_AGENT_DIR", ".pi"))
+        );
 
-        let agy = descriptor_for("agy");
+        let agy = declarative_descriptor_for("agy");
         assert_eq!(agy.harness_id(), "agy");
         assert_eq!(agy.display_name(), "Antigravity");
         assert_eq!(agy.driver_track(), DriverTrack::StandardAcp);
         assert_eq!(agy.native_lifecycle(), NativeLifecycle::SessionProcess);
         assert_eq!(agy.default_args(), vec![OsString::from("acp")]);
         assert!(agy.allows_legacy_acp_subagents());
+        assert_eq!(agy.native_storage_dir_spec(), None);
 
-        let codex = descriptor_for("codex");
-        assert_eq!(codex.harness_id(), "codex");
-        assert_eq!(codex.display_name(), "Codex");
-        assert_eq!(codex.driver_track(), DriverTrack::Native);
-        assert_eq!(codex.native_lifecycle(), NativeLifecycle::SharedServer);
-        assert_eq!(
-            codex.default_args(),
-            vec![OsString::from("app-server"), OsString::from("--stdio")]
-        );
-        assert_eq!(codex.cmd_env_var(), "AURIGA_CODEX_APP_SERVER_CMD");
-        assert_eq!(codex.args_env_var(), "AURIGA_CODEX_APP_SERVER_ARGS");
-        assert!(!codex.allows_legacy_acp_subagents());
-
-        let custom = descriptor_for("mock-ext");
+        let custom = declarative_descriptor_for("mock-ext");
         assert_eq!(custom.harness_id(), "mock-ext");
         assert_eq!(custom.display_name(), "mock-ext");
         assert_eq!(custom.driver_track(), DriverTrack::StandardAcp);
         assert_eq!(custom.native_lifecycle(), NativeLifecycle::SessionProcess);
         assert!(custom.default_args().is_empty());
         assert_eq!(custom.cmd_env_var(), "AURIGA_MOCK_EXT_ACP_CMD");
+        assert_eq!(custom.native_storage_dir_spec(), None);
     }
 
     #[test]

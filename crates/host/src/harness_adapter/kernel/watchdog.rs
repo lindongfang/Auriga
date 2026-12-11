@@ -228,19 +228,6 @@ impl TurnIdleWatchdog {
             triggered_at_ms,
         })
     }
-
-    /// 生成对应的超时错误（供尚未迁移至软提示的 `codex_app_server_backend` 暂用，待 `#426` 迁移后清理）。
-    #[must_use]
-    pub const fn timeout_error(&self, is_drain_foreground: bool) -> DriverError {
-        let operation = if self.pending_approvals > 0 && self.approval_timeout.is_some() {
-            "ACP 权限审批超时"
-        } else if is_drain_foreground {
-            "ACP 上一轮前台空闲超时"
-        } else {
-            "ACP 回合空闲超时"
-        };
-        DriverError::Timeout { operation }
-    }
 }
 
 fn current_unix_ms() -> i64 {

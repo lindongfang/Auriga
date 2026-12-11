@@ -21,8 +21,10 @@ use auriga_contract::{
 };
 use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_host::harness_adapter::descriptor::{
-    NativeLifecycle, builtin_descriptors, descriptor_for,
+    HarnessDescriptor, NativeLifecycle, declarative_descriptor_for,
 };
+use auriga_host::harness_adapter::drivers::builtin_catalog_descriptors;
+use auriga_host::harness_adapter::drivers::codex::CodexDescriptor;
 use auriga_host::harness_adapter::spi::DriverTrack;
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use auriga_host::harness_guardrails::HARNESS_CONFIG_FILE_NAME;
@@ -423,27 +425,28 @@ async fn connect_remote_notifier(host: &HeadlessHost, device_id: &str) -> InProc
 #[tokio::test]
 async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_tree() {
     // 1. 验证声明式 HarnessDescriptor 默认契约、内置描述符与 AURIGA_*_ACP_CMD/ARGS 推导
-    let builtins = builtin_descriptors();
+    let builtins = builtin_catalog_descriptors();
     assert_eq!(builtins.len(), 3);
-    assert_eq!(descriptor_for("codex").driver_track(), DriverTrack::Native);
+    let codex_desc = CodexDescriptor;
+    assert_eq!(codex_desc.driver_track(), DriverTrack::Native);
+    assert_eq!(codex_desc.native_lifecycle(), NativeLifecycle::SharedServer);
     assert_eq!(
-        descriptor_for("codex").native_lifecycle(),
-        NativeLifecycle::SharedServer
-    );
-    assert_eq!(
-        descriptor_for("pi").driver_track(),
+        declarative_descriptor_for("pi").driver_track(),
         DriverTrack::StandardAcp
     );
     assert_eq!(
-        descriptor_for("pi").native_lifecycle(),
+        declarative_descriptor_for("pi").native_lifecycle(),
         NativeLifecycle::SessionProcess
     );
-    assert!(descriptor_for("pi").default_args().is_empty());
+    assert!(declarative_descriptor_for("pi").default_args().is_empty());
     assert_eq!(
-        descriptor_for("agy").default_args(),
+        declarative_descriptor_for("agy").default_args(),
         vec![OsString::from("acp")]
     );
-    assert_eq!(descriptor_for("mock").cmd_env_var(), "AURIGA_MOCK_ACP_CMD");
+    assert_eq!(
+        declarative_descriptor_for("mock").cmd_env_var(),
+        "AURIGA_MOCK_ACP_CMD"
+    );
 
     let reg_default = HarnessRegistryConfig::from_lookup(|k| match k {
         "AURIGA_AGY_ACP_CMD" => Some(" /usr/local/bin/agy ".to_owned()),
@@ -548,7 +551,7 @@ async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_
             cmd_dir.to_string_lossy().into_owned(),
         )]));
         assert_eq!(
-            descriptor_for("agy").detect_binary_in_env(&batch_only_snap),
+            declarative_descriptor_for("agy").detect_binary_in_env(&batch_only_snap),
             None,
             "纯 .cmd 目录不得误报发现原生可执行文件"
         );
@@ -562,7 +565,7 @@ async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_
             shadowed_path,
         )]));
         assert_eq!(
-            descriptor_for("agy").detect_binary_in_env(&shadowed_snap),
+            declarative_descriptor_for("agy").detect_binary_in_env(&shadowed_snap),
             Some(agy_exe_path),
             "前置 .cmd 不得遮蔽后序目录中的原生 .exe"
         );

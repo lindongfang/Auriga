@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use auriga_contract::{
     ApprovalCardPayload, ApprovalCardStatus, ClientFrame, ClientKind, CommandPayload,
     CommandResponse, ContractErrorCategory, CursorStreamFrame, HelloFrame, PermissionDecisionInput,
-    ServerFrame, SessionCancelParams, SessionCreateParams, SessionPromptParams, TimelineDelta,
-    TimelineItemKind, TurnIdleWarningPayload, WatchState, WatchTopic,
+    ServerFrame, SessionCancelParams, SessionCreateParams, SessionListParams, SessionPromptParams,
+    StreamResumeCursor, TimelineDelta, TimelineItemKind, TurnIdleWarningPayload, WatchState,
+    WatchTopic,
 };
 use auriga_control_plane::domain::trust::LocalPeerEvidence;
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
@@ -23,7 +24,10 @@ use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::Value;
-use support::{InProcessProtocolClient, TempTestDir, mock_harness_registry, read_mock_counters};
+use support::{
+    InProcessProtocolClient, TempTestDir, live_os_process_ids, mock_harness_registry,
+    read_mock_counters,
+};
 
 type Delta = CursorStreamFrame<TimelineDelta>;
 const SUBSCRIPTION: &str = "interop-cursor";
@@ -2840,4 +2844,266 @@ async fn verify_acp030_direct_adapter_guard(h_all: &AttachmentHostHarness, extra
         .shutdown()
         .await
         .expect("shutdown direct session A");
+}
+
+#[allow(clippy::too_many_lines)]
+async fn verify_standard_acp_restore_zero_loopback(use_load_fallback: bool) {
+    let tag = if use_load_fallback {
+        "acp-load-zero-loopback"
+    } else {
+        "acp-resume-zero-loopback"
+    };
+    let tmp = TempTestDir::new(tag);
+    let workspace = tmp.sub("workspace");
+    std::fs::create_dir_all(&workspace).expect("create workspace");
+    let wire_log = tmp.sub("wire.log");
+    let pid_log = tmp.sub("pids.log");
+    let counters_file = tmp.sub("counters");
+    let restore_extra_file = tmp.sub("restore-extra.json");
+
+    let paths =
+        HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).expect("isolated host paths");
+    let mut env = BTreeMap::from([
+        ("AURIGA_MOCK_ACP_B03_PROFILE".to_owned(), "agy".to_owned()),
+        (
+            "AURIGA_MOCK_ACP_WIRE_LOG".to_owned(),
+            wire_log.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_PID_LOG".to_owned(),
+            pid_log.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_COUNTERS_FILE".to_owned(),
+            counters_file.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_ACP_RESTORE_EXTRA_FILE".to_owned(),
+            restore_extra_file.to_string_lossy().into_owned(),
+        ),
+    ]);
+    if use_load_fallback {
+        env.insert("AURIGA_MOCK_UNSUPPORTED_RESUME".to_owned(), "1".to_owned());
+    }
+
+    let mut config = HeadlessHostConfig::for_paths(paths);
+    config.keyvault_prefer_hardware = false;
+    config.harness_registry = mock_harness_registry(env);
+    let host = HeadlessHost::start(config).expect("start restore interop host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    let CommandResponse::SessionCreate(created) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            harness_id: "mock".to_owned(),
+            title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("create session")
+    else {
+        panic!("expected SessionCreate response");
+    };
+    let sid = created.session_id;
+    assert!(
+        client
+            .subscribe_cursor("restore-sub-1", &sid, None)
+            .await
+            .is_none()
+    );
+
+    // 首轮常规对话：确认 session/new 返回的初始 Observed 态。
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "turn-1-before-unload".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("turn 1 prompt");
+
+    let mut last_cursor = None;
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        if let Some(ServerFrame::StreamDelta { frame, .. }) =
+            client.next_frame(Duration::from_secs(4)).await
+        {
+            last_cursor = Some(frame.stamp);
+            if terminal(&frame.delta) {
+                break;
+            }
+        }
+    }
+    let resume_cursor = last_cursor.expect("first turn terminal delta");
+
+    let CommandResponse::SessionList(list_before) = client
+        .send_command(CommandPayload::SessionList(SessionListParams::default()))
+        .await
+        .expect("session list before unload")
+    else {
+        panic!("expected SessionList");
+    };
+    let summary_before = list_before
+        .sessions
+        .iter()
+        .find(|s| s.session_id == sid)
+        .expect("session summary before unload");
+    assert_eq!(summary_before.model.as_deref(), Some("gemini-3.1-pro"));
+    assert_eq!(summary_before.permission_mode.as_deref(), Some("edit"));
+
+    // 卸载会话并让模拟对端在 session/resume / session/load 返回新的 Observed 配置。
+    host.app().unload_session(&sid).await;
+    let updated_restore_extra = serde_json::json!({
+        "models": {
+            "currentModelId": "gemini-3.1-flash",
+            "availableModels": [
+                { "modelId": "gemini-3.1-pro", "name": "Gemini 3.1 Pro" },
+                { "modelId": "gemini-3.1-flash", "name": "Gemini 3.1 Flash" }
+            ]
+        },
+        "modes": {
+            "currentModeId": "plan",
+            "availableModes": [
+                { "id": "plan", "name": "Plan Mode" },
+                { "id": "edit", "name": "Edit Mode" }
+            ]
+        }
+    });
+    std::fs::write(
+        &restore_extra_file,
+        serde_json::to_vec(&updated_restore_extra).expect("encode restore extra"),
+    )
+    .expect("write restore extra");
+
+    let mut client2 = InProcessProtocolClient::connect_local_owner(&host).await;
+    assert!(
+        client2
+            .subscribe_cursor(
+                "restore-sub-2",
+                &sid,
+                Some(StreamResumeCursor {
+                    generation: resume_cursor.generation(),
+                    last_event_seq: resume_cursor.event_seq().get(),
+                }),
+            )
+            .await
+            .is_none()
+    );
+
+    // 恢复后的首轮常规会话：只读/无覆写下触发 resume_session 并运行常规 session/prompt。
+    client2
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "turn-2-after-restore".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("turn 2 prompt");
+
+    let deadline2 = Instant::now() + WAIT;
+    let mut restored_done = false;
+    while Instant::now() < deadline2 {
+        if let Some(ServerFrame::StreamDelta { frame, .. }) =
+            client2.next_frame(Duration::from_secs(4)).await
+            && terminal(&frame.delta)
+        {
+            restored_done = true;
+            break;
+        }
+    }
+    assert!(restored_done, "restored turn must reach terminal");
+
+    // 1. 验证上行 Observed 状态已被恢复响应单向刷新为最新值。
+    let CommandResponse::SessionList(list_after) = client2
+        .send_command(CommandPayload::SessionList(SessionListParams::default()))
+        .await
+        .expect("session list after restore")
+    else {
+        panic!("expected SessionList after restore");
+    };
+    let summary_after = list_after
+        .sessions
+        .iter()
+        .find(|s| s.session_id == sid)
+        .expect("session summary after restore");
+    assert_eq!(summary_after.model.as_deref(), Some("gemini-3.1-flash"));
+    assert_eq!(summary_after.permission_mode.as_deref(), Some("plan"));
+
+    // 2. 验证线缆 RPC 日志：包含 session/resume（及降级 session/load），且绝无回环 set_model/set_mode。
+    let wire_text = std::fs::read_to_string(&wire_log).expect("read wire log");
+    assert!(
+        wire_text.contains("RPC:session/resume:"),
+        "必须经 session/resume 尝试恢复：{wire_text}"
+    );
+    if use_load_fallback {
+        assert!(
+            wire_text.contains("RPC:session/load:"),
+            "resume 返回 -32601 时必须自动降级为 session/load：{wire_text}"
+        );
+    }
+    assert!(
+        !wire_text.contains("RPC:session/set_model:"),
+        "resume/load 恢复后次轮绝不能发送回环 session/set_model：{wire_text}"
+    );
+    assert!(
+        !wire_text.contains("RPC:session/set_mode:"),
+        "resume/load 恢复后次轮绝不能发送回环 session/set_mode：{wire_text}"
+    );
+
+    let counters = read_mock_counters(&counters_file);
+    if use_load_fallback {
+        assert_eq!(
+            counters,
+            [
+                "initialize",
+                "session_new",
+                "session_prompt",
+                "initialize",
+                "session_load",
+                "session_prompt",
+            ]
+        );
+    } else {
+        assert_eq!(
+            counters,
+            [
+                "initialize",
+                "session_new",
+                "session_prompt",
+                "initialize",
+                "session_resume",
+                "session_prompt",
+            ]
+        );
+    }
+
+    drop(client);
+    drop(client2);
+    host.shutdown().await;
+
+    // 3. 验证受管 mock ACP 进程树已全部退出归零。
+    let pids: Vec<u32> = std::fs::read_to_string(&pid_log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.trim().parse::<u32>().ok())
+        .collect();
+    assert!(!pids.is_empty(), "应记录至少两个受管子进程 PID");
+    let live = live_os_process_ids().expect("enumerate OS processes");
+    let leaked: Vec<u32> = pids.into_iter().filter(|pid| live.contains(pid)).collect();
+    assert!(
+        leaked.is_empty(),
+        "shutdown 后受管子进程树应彻底清零，残留：{leaked:?}"
+    );
+}
+
+#[tokio::test]
+async fn acp_resume_and_load_refresh_observed_without_loopback_override() {
+    verify_standard_acp_restore_zero_loopback(false).await;
+    verify_standard_acp_restore_zero_loopback(true).await;
 }

@@ -15,7 +15,8 @@ use serde_json::value::RawValue;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE, DriverError, DriverErrorHint};
+use crate::engines::codex_app_server::error::ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE;
+use crate::error::{DriverError, DriverErrorHint};
 use crate::transport::framing::MAX_FRAME_BYTES;
 use crate::transport::router::{RpcCorrelationId, WireDialect, WireEnvelopeCodec};
 

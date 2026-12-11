@@ -18,10 +18,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::elicitation::{
-    CodexUserInputParamsWire, CodexUserInputRequest, DriverElicitationDecision,
-    UnknownReverseRequestNotice, UnknownReverseRequestObserver,
-    build_codex_user_input_response_value, parse_codex_user_input_params,
+    DriverElicitationDecision, UnknownReverseRequestNotice, UnknownReverseRequestObserver,
     sanitize_reverse_method_name,
+};
+use crate::engines::codex_app_server::elicitation::{
+    CodexUserInputParamsWire, CodexUserInputRequest, build_codex_user_input_response_value,
+    parse_codex_user_input_params,
 };
 use crate::engines::codex_app_server::protocol::{
     ApprovalDecisionResponseBody, CODEX_APP_SERVER_PROTOCOL_CLIENT_NAME, CodexAppServerCodec,
@@ -1534,10 +1536,12 @@ mod tests {
     fn acp_039_superset_wire_notifications_redaction_and_error_mapping() {
         use std::collections::BTreeMap;
 
+        use crate::engines::codex_app_server::error::{
+            ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE, is_codex_active_turn_not_steerable,
+        };
         use crate::engines::codex_app_server::protocol::{
             CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget,
         };
-        use crate::error::ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE;
 
         // 1. 请求与响应编解码覆盖 effort / turn/steer / thread/fork / thread/revert / review/start
         let steer_req = TurnSteerParams {
@@ -1683,7 +1687,7 @@ mod tests {
             Some(raw_err_data.as_ref()),
             "turn/steer",
         );
-        assert!(steerable_err.is_active_turn_not_steerable());
+        assert!(is_codex_active_turn_not_steerable(&steerable_err));
         assert_eq!(
             steerable_err,
             DriverError::JsonRpcError {

@@ -1298,6 +1298,23 @@ fn mock_initialize_result(params: &Value, v2: bool, replay: bool) -> Value {
     serde_json::json!({ "protocolVersion": 1, "agentInfo": info, "agentCapabilities": capabilities })
 }
 
+fn merge_restore_extra_file(result: &mut Value) {
+    let Some(path) = env::var_os("AURIGA_MOCK_ACP_RESTORE_EXTRA_FILE") else {
+        return;
+    };
+    let Ok(raw) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(Value::Object(extra_obj)) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    if let Some(obj) = result.as_object_mut() {
+        for (k, v) in extra_obj {
+            obj.insert(k, v);
+        }
+    }
+}
+
 fn mock_restore(
     stdout: &mut impl Write,
     method: &str,
@@ -1339,7 +1356,8 @@ fn mock_restore(
     {
         let _ = writeln!(f, "resume:{sid}");
     }
-    let result = serde_json::json!({});
+    let mut result = serde_json::json!({});
+    merge_restore_extra_file(&mut result);
     if load && replay {
         mock_adjacent_child(stdout, id, &result, sid, v2);
         true

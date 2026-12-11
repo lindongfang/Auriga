@@ -310,7 +310,7 @@
 ## ADR-0023 非对称混合双轨控制面与多方言驱动底座
 
 - **状态**：已接受（2026-12-05，随 `harness-transport-and-multi-driver-spi` 实施）
-- **修订**：其中“风控熔断/并发信号量与独立 `ShortTtlReadPool`”部分已被 [ADR-0026](#adr-0026-纯粹对接原则与双生命周期-harnessdescriptor-标准接入规范) 取代并清理（`read_pool.rs` 已物理移除）；7-Crate 单向依赖边界、`Native` / `StandardAcp` 模型与跨轨隔离规则继续有效；另经 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 进一步收口：`DriverTrack::Auto` 已物理清退，L3 演进为「通用 ACP 默认引擎 + `DriverPluginRegistry` 逻辑插件注册中心」（新增 `descriptor.rs` 与 `drivers/codex_app_server_backend.rs`）与静态绝对二分选路（命中已注册原生插件 100% 走原生，缺可执行文件直接报错引导，建连与运行期均严禁暗中滑轨至通用 ACP）；`TurnIdleWatchdog` 演进为默认 10 分钟（`600s`）纯内存态静默软提示（绝不强杀健康进程，审批/提问挂起暂停计时，仅显式有限 `approval_timeout` 触发失败），且 `SharedServer` 单会话取消超期仅注销自身路由绝不株连同守护健康会话。
+- **修订**：其中“风控熔断/并发信号量与独立 `ShortTtlReadPool`”部分已被 [ADR-0026](#adr-0026-纯粹对接原则与双生命周期-harnessdescriptor-标准接入规范) 取代并清理（`read_pool.rs` 已物理移除）；7-Crate 单向依赖边界、`Native` / `StandardAcp` 模型与跨轨隔离规则继续有效；另经 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 进一步收口：`DriverTrack::Auto` 已物理清退，L3 演进为「通用 ACP 默认引擎 + `DriverPluginRegistry` 逻辑插件注册中心」与静态绝对二分选路；2026-12-11 由 [ADR-0029](#adr-0029-多驱动插件化-spi-与-l2l3-方言内核拓扑分层治理) 将原 `watchdog.rs` / `blob_bridge.rs` / `drivers/{acp_backend,codex_app_server_backend}.rs` 进一步拆分为 `registry.rs`、`kernel/`、`topology/` 与独立不可横引的 `drivers/{acp,codex}/`。
 - **背景**：在既有的单向 7-Crate 架构下，`crates/harness-driver` 与 `crates/host/src/harness_adapter.rs` 仍与单一标准 ACP 深度耦合，无法隔离新协议状态机演化风险（如后续直连 `codex app-server`、`pi --mode rpc`、`claude stream-json` 及 `agy acp` 并发/风控守卫），也尚未完整收口看门狗审批有限超时、非阻塞软取消兜底、ANSI 免疫委托预筛以及基于 `session_blob_refs` 的附件归属强校验。按治理规范须在不新增第 8 个 Crate 且零修改 `auriga-contract` 线上契约的前提下确立多协议 L1/L2/L3 边界。
 - **决策**：
   1. **保持 7-Crate 单向依赖铁律，纵向切分四层职责**：不新增任何 Crate。L1 进程与 JSONL 传输底座（`crates/harness-driver/src/transport/{spawner,framing,router}`）与 L2 横向平铺协议方言引擎（`crates/harness-driver/src/engines/acp/` 等）仅依赖 `auriga-platform` 且零依赖 `auriga-contract`；错误模型去 ACP 命名化为 `DriverError`（附风控/鉴权提示 `DriverErrorHint`，保留 `AcpDriverError` 兼容别名）。
@@ -347,7 +347,7 @@
 ## ADR-0026 纯粹对接原则与双生命周期 HarnessDescriptor 标准接入规范
 
 - **状态**：已实现（2026-12-07）
-- **修订**：2026-12-08 对齐真实源码与长期规格中的 `NativeLifecycle::{SharedServer, SessionProcess}` 枚举变体命名；后续演进在 `CLN-01`（41 类指令）基础上已演进至 **46 类指令**（增补 `host_list_directories`、`host_create_directory`、`harness_config_remove`、`harness_reload_env`、`elicitation_open_url`）；2026-12-09/10 由 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 进一步收紧 Harness 管控不变量并已落地收口：废除私加 `-c` 等非入口参数与静态假模型名单、物理分离 Observed/Override 实现新建与常规回合零覆写（含不自动回填覆写默认值、`resume`/`load` 不回环）、分级温和保活升级为 `SessionProcess = 1800s` / `SharedServer = 7200s` + `LRU(8)`（共享守护全空置默认 `1800s` 休眠）、下行选路升级为通用 ACP 默认引擎 + `DriverPluginRegistry` 逻辑插件注册中心、长静默仅软提示不强杀及 `SharedServer` 取消零株连。
+- **修订**：2026-12-08 对齐真实源码与长期规格中的 `NativeLifecycle::{SharedServer, SessionProcess}` 枚举变体命名；后续演进在 `CLN-01`（41 类指令）基础上已演进至 **46 类指令**（增补 `host_list_directories`、`host_create_directory`、`harness_config_remove`、`harness_reload_env`、`elicitation_open_url`）；2026-12-09/10 由 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 进一步收紧 Harness 管控不变量并已落地收口：废除私加 `-c` 等非入口参数与静态假模型名单、物理分离 Observed/Override 实现新建与常规回合零覆写（含不自动回填覆写默认值、`resume`/`load` 不回环）、分级温和保活升级为 `SessionProcess = 1800s` / `SharedServer = 7200s` + `LRU(8)`（共享守护全空置默认 `1800s` 休眠）、下行选路升级为通用 ACP 默认引擎 + `DriverPluginRegistry` 逻辑插件注册中心、长静默仅软提示不强杀及 `SharedServer` 取消零株连；2026-12-11 由 [ADR-0029](#adr-0029-多驱动插件化-spi-与-l2l3-方言内核拓扑分层治理) 将 `HarnessDescriptor` 的原生存储目录采集规格（`native_storage_dir_spec()`）、插件生命周期钩子与 `declarative_descriptor_for` 声明式边界进一步收口至自描述插件唯一事实来源。
 - **背景**：在演进主线合并多方言驱动底座后，早期面向受限实验场景设计的服务端并发进程数门控（`host_concurrency_update`）、跨会话风控熔断锁死（`harness_circuit_reset` / `HarnessCircuitOpen`）、后端只读连接池及客户端 `session_prewarm` 后台预热引入了跨多层协议契约、状态机与 UI 的冗余耦合，且客户端新建会话时尚未与后端声明的 `HarnessCapabilities`（模型与权限档位）全链路对齐。为遵循 Auriga“仅作纯协议控制面与可观测桥接”的纯粹对接定位并沉淀可复用的标准接入规范，须对协议、控制面、宿主、前端及文档做一次原子清退与定型。
 - **决策**：
   1. **纯粹对接原则与物理清退范围**：
@@ -380,7 +380,7 @@
 ## ADR-0028 Harness 管控六大核心理念、五条防跑偏原则与 [Lens-Harness] 审查靶点
 
 - **状态**：已实现（2026-12-11，D1–D11 主体已随 `#421–#429` 与 `#428` 验收归档落地闭环；全部 Follow-up——`#460` 标准 ACP 按需单飞前置探测与缓存、`#461` Codex 风控分类透传/运行期覆写跨卸载保持/动态 `supported_efforts`、`#462` Harness 管控 CI 静态硬护栏与错题本闭环、`#420` ACP `url` 模式网页授权安全确认卡与未知反向请求只读诊断提示——均已于 `main` 闭环落地归档，Track-P3 `#419` 完成全量收口）
-- **修订**：2026-12-10 完成全仓代码与长期规格 D1–D11 主体收口（清退 `DriverTrack::Auto`、`AURIGA_CODEX_DRIVER`、`AURIGA_CODEX_ACP_CMD`、`DEFAULT_CODEX_MODELS`、`-c thread_unload_delay_secs=5`；落地通用 ACP 默认引擎 + `DriverPluginRegistry`、冷启动按需发现与声明式 `customArgs` 防注入、分级保活 `1800s`/`7200s+LRU(8)`/守护 `1800s` 休眠、`TurnIdleWatchdog` 600s 内存软提示不强杀、审批 `availableDecisions` 原文盲透传、`<data_dir>/runtime/codex-attachments/` 30s 延迟清理与持锁启动扫孤儿、`harness_reload_env` 与白名单平滑换代）；并在 [Harness 管控原则](harness.md) 第 2、5 条确立「看历史零唤醒、禁开机全量拉起风暴；新建会话与驱动配置按需单飞前置探测并缓存真实能力与模型列表」目标口径；同日 `#460` 完成通用标准 ACP 后端（`AcpBackend`）按需单飞 `initialize` 前置探测缓存、`30s` 世代冷却、`<data_dir>/runtime/acp-probe-cwd` 受控中立空目录、停机即时回收、白名单世代失效与同世代非降级合并落地；2026-12-11 随着 `#461`（Codex 细节增强）、`#462`（静态硬护栏）与 `#420`（ACP `url` 模式与只读诊断提示）合入归档，Track-P3（`#419`）全部完成收口。
+- **修订**：2026-12-10 完成全仓代码与长期规格 D1–D11 主体收口（清退 `DriverTrack::Auto`、`AURIGA_CODEX_DRIVER`、`AURIGA_CODEX_ACP_CMD`、`DEFAULT_CODEX_MODELS`、`-c thread_unload_delay_secs=5`；落地通用 ACP 默认引擎 + `DriverPluginRegistry`、冷启动按需发现与声明式 `customArgs` 防注入、分级保活 `1800s`/`7200s+LRU(8)`/守护 `1800s` 休眠、`TurnIdleWatchdog` 600s 内存软提示不强杀、审批 `availableDecisions` 原文盲透传、`<data_dir>/runtime/codex-attachments/` 30s 延迟清理与持锁启动扫孤儿、`harness_reload_env` 与白名单平滑换代）；并在 [Harness 管控原则](harness.md) 第 2、5 条确立「看历史零唤醒、禁开机全量拉起风暴；新建会话与驱动配置按需单飞前置探测并缓存真实能力与模型列表」目标口径；同日 `#460` 完成通用标准 ACP 后端（`AcpBackend`）按需单飞 `initialize` 前置探测缓存、`30s` 世代冷却、`<data_dir>/runtime/acp-probe-cwd` 受控中立空目录、停机即时回收、白名单世代失效与同世代非降级合并落地；2026-12-11 随着 `#461`（Codex 细节增强）、`#462`（静态硬护栏）与 `#420`（ACP `url` 模式与只读诊断提示）合入归档，Track-P3（`#419`）全部完成收口；同日由 [ADR-0029](#adr-0029-多驱动插件化-spi-与-l2l3-方言内核拓扑分层治理) 将 L3 插件注册表、自描述钩子、共享内核与拓扑边界的静检硬护栏正式纳入 CI 架构守卫。
 - **背景**：随着 Auriga 作为个人统一 Harness 控制面持续通过 Vibe Coding 演进，开发过程中容易出现“贴心补默认值”“私加 CLI 调优参数（如 `-c thread_unload_delay_secs=5`）倒逼卸载”“内置静态假模型名单兜底”“建连期或运行期暗中滑轨至通用 ACP”以及“看门狗长静默强杀健康进程或共享守护取消株连同进程健康会话”等问题。上述倾向会直接破坏原生 Harness 流程、打碎 Harness 本地线程缓存与大模型 Prompt Cache（KV Cache）。
 - **决策**：
   1. **确立独立权威专题文档 [Harness 管控原则](harness.md)**：沉淀总纲（「纯控制面与可观测桥接：外围治理、内核零侵入」）、六大核心理念（零干预原生流程、缓存一等公民、常规回合零覆写与 Observed/Override 物理分离、严禁私加非入口参数与暗改环境、能力驱动与诚实边界、外围与内核职责清晰二分）及五条 Vibe Coding 防跑偏原则。
@@ -390,3 +390,25 @@
 - **影响**：
   - 全仓新增唯一权威文档 [docs/architecture/harness.md](harness.md)，并在 `overview.md`、`README.md`、`AGENTS.md` 与 OpenSpec 流程产物建立一致挂载与机器靶点校验；
   - 后续任何涉及下行 Harness 交互的 OpenSpec 变更须绑定 `[Lens-Harness]`，附带出站启动参数与线缆 JSON 对照表并覆盖常规回合零覆写线缆断言；存量代码冲突待后续专项变更逐项收口。
+
+## ADR-0029 多驱动插件化 SPI 与 L2/L3 方言、内核、拓扑分层治理
+
+- **状态**：已采纳（2026-12-11，随 `multi-driver-plugin-architecture` 重构落地）
+- **背景**：在 [ADR-0023](#adr-0023-非对称混合双轨控制面与多方言驱动底座) 至 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 的持续演进后，`crates/harness-driver` 顶层 `elicitation.rs`/`error.rs` 仍残留特定厂商方言结构体与判定逻辑；同时 `crates/host` 共享模块（`runtime.rs`、`storage_ops.rs`、`descriptor.rs`、`spi.rs`、`harness_guardrails.rs`、`probe_harness.rs`、`harness_adapter/mod.rs`）中分散了原生插件字面量清单、`sweep_orphan_codex_attachments`、`codex_daemon_idle_sleep_timeout` 与 `"codex-thread:"` 等特判，且 `acp_backend.rs`（~3.5k 行）与 `codex_app_server_backend.rs`（~5.7k 行）与 `blob_bridge.rs` 耦合了看门狗、子会话登记、附件校验与进程生命周期胶水，难以在不触碰宿主共享代码的前提下稳健接入更多原生驱动（如未来的 `pi --mode rpc` 或 `claude stream-json`）。
+- **决策**：
+  1. **L2 协议方言物理隔离**：将协议方言线型、解析与错误特征分别收口至 `crates/harness-driver/src/engines/{acp,codex_app_server}/{elicitation.rs,error.rs}`（`src/elicitation.rs` 与 `src/error.rs` 仅保留协议中立通用模型与 `lib.rs` 对外兼容重导出），禁止方言专属结构回流共用契约层。
+  2. **L3 自描述插件注册表唯一事实来源（Single Source of Truth）**：
+     - 独立 `harness_adapter/registry.rs` 承载 `DriverPluginRegistry`，由 `drivers::builtin_plugin_registry()` 与 `builtin_catalog_descriptors()` 唯一驱动目录顺序、动态跨轨前缀集合与 `HarnessRuntimeStore::ordered_harness_ids_in_order`；移除 `harness_guardrails.rs` 中的 `BUILTIN_HARNESS_IDS`，将 `descriptor.rs` 收窄为声明式 ACP 工厂 `declarative_builtin_descriptors()` / `declarative_descriptor_for()`；
+     - 在 `HarnessDriverPlugin` 新增 `native_session_prefix()`、`on_host_start(&HostStartContext)` 与 `apply_host_options(&PluginHostOptions)`，在 `HarnessDescriptor` 新增 `native_storage_dir_spec()` 驱动 `storage_ops.rs`；宿主启动配置采用三态枚举 `SharedDaemonIdleSleepOverride::{Inherit, After(Duration), Disabled}`，驱动自行通过 `from_env_lookup` 无竞态解析环境变量，且 `runtime.rs` 与 `storage_ops.rs` 保持零插件字面量与零直接驱动导入。
+  3. **协议中立内核构件 + 轻量拓扑组合边界（遵循“三次法则”）**：
+     - 抽取纯组合层 `harness_adapter/kernel/{watchdog,approvals,subagents,attachments,lifecycle}.rs` 与 `harness_adapter/topology/{session_process,shared_server}.rs`，彻底物理删除 `blob_bridge.rs`、`watchdog.rs` 与单文件 `acp_backend.rs`/`codex_app_server_backend.rs`，拆为互不横引的 `drivers/acp/` 与 `drivers/codex/` 多子模块目录；
+     - **取舍（闭包 helper vs. 泛型大模板/大 Trait）**：`topology/session_process.rs` 仅提供 `ResolvedSessionLaunch` 与 3 个接收闭包的普通 `pub(crate)` 函数（`resolve_session_launch`、`open_session_or_close`、`run_ephemeral_session_op`）消除单会话建连与短命操作重复停机回收胶水，避免引入 `ProcessTopology` 大 Trait；同样，`SharedCodexDaemon` 与 `AcpSessionPump` / `CodexSessionPump` 暂保持各自独立非泛型实现，待第二个同类共享守护原生驱动接入时再按真实共性抽取泛型 `SharedServer<D>` / `SessionPump<D>`。
+  4. **CI 静态硬护栏守护物理隔离**：在 `crates/host/tests/harness_governance_rules.rs` 永久强制执行两条静态扫描（均附正负向注入自检）：
+     - `host_sources_isolate_registered_native_plugin_literals`（零业务模块白名单，基于动态 `builtin_plugin_registry` 派生的字面量全仓扫描，仅豁免所属 `drivers/<id>/**` 与 `probe_harness.rs` 成对起止标记夹具区）；
+     - `drivers_and_engines_never_cross_import`（拦截 `drivers/<x>` 与 `engines/<x>` 同层跨目录互引）。
+- **影响**：
+  - 全仓保持既有 7-Crate 单向依赖拓扑与 `auriga-contract` 零变更；
+  - **新增原生下行驱动最小触点清单（New Native Driver Checklist）**：
+    1. **L2 引擎（`crates/harness-driver/src/engines/<id>/`）**：实现纯下行 JSONL/RPC 状态机、`elicitation.rs`、`error.rs` 及编解码/多路复用单测，在 `crates/harness-driver/src/lib.rs` 导出公开类型；
+    2. **L3 插件与后端（`crates/host/src/harness_adapter/drivers/<id>/`）**：拆层实现 `HarnessDescriptor`（含 `native_storage_dir_spec()`）、`HarnessDriverBackend`（组合复用 `kernel/*` 与 `topology/*`）与 `HarnessDriverPlugin`（声明 `native_session_prefix()`，按需实现 `from_env_lookup`、`on_host_start`、`apply_host_options`），并同步补充跨进程模拟桩集成测试；
+    3. **单点注册（`crates/host/src/harness_adapter/drivers/mod.rs`）**：声明 `pub mod <id>;` 并在 `builtin_plugin_registry()` 注册唯一 `Arc<dyn HarnessDriverPlugin>` 实例——宿主共享层（`runtime.rs`、`storage_ops.rs`、`spi.rs`、`harness_guardrails.rs`、`harness_adapter/mod.rs`、`probe_harness.rs`）**零修改**，且前述两项 CI 静态硬护栏自动生效护航。

@@ -4,6 +4,8 @@
 //! `HeaderlessJsonRpc` 方言路由与 `PendingPermissionRegistry`）并保持零依赖 `auriga-contract`。
 
 pub mod connection;
+pub mod elicitation;
+pub mod error;
 pub mod mux;
 pub mod protocol;
 
@@ -12,6 +14,11 @@ pub use connection::{
     CodexApprovalRouter, CodexNotificationObserver, CodexThreadEstablishedObserver,
     CodexUserInputCallback, CodexUserInputRouter, connect_codex_app_server,
 };
+pub use elicitation::{
+    CodexUserInputOptionWire, CodexUserInputParamsWire, CodexUserInputQuestionWire,
+    CodexUserInputRequest, build_codex_user_input_response_value, parse_codex_user_input_params,
+};
+pub use error::{ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE, is_codex_active_turn_not_steerable};
 pub use mux::{
     CodexMultiplexClient, CodexMultiplexConfig, CodexThreadRouteConfig, CodexThreadRouteHandle,
     DEFAULT_MUX_EVENT_CHANNEL_CAPACITY, MIN_MUX_EVENT_CHANNEL_CAPACITY,

@@ -22,9 +22,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::elicitation::{
-    CodexUserInputRequest, DriverElicitationDecision, UnknownReverseRequestNotice,
-    UnknownReverseRequestObserver, build_codex_user_input_response_value,
-    parse_codex_user_input_params, sanitize_reverse_method_name,
+    DriverElicitationDecision, UnknownReverseRequestNotice, UnknownReverseRequestObserver,
+    sanitize_reverse_method_name,
 };
 use crate::engines::codex_app_server::connection::{
     CodexAppServerConnection, CodexApprovalCallback, CodexApprovalRouter,
@@ -32,6 +31,10 @@ use crate::engines::codex_app_server::connection::{
     CodexThreadEstablishedObserver, CodexUserInputCallback, CodexUserInputRouter,
     connect_codex_app_server_with_dispatcher, extract_codex_thread_id, parse_approval_params,
     send_approval_response, send_error_response, send_user_input_response,
+};
+use crate::engines::codex_app_server::elicitation::{
+    CodexUserInputParamsWire, CodexUserInputRequest, build_codex_user_input_response_value,
+    parse_codex_user_input_params,
 };
 use crate::engines::codex_app_server::protocol::{
     CodexApprovalDecision, CodexApprovalKind, CodexApprovalMeta, CodexApprovalRequest,
@@ -718,7 +721,7 @@ impl MuxSessionSlot {
 
     fn resolve_user_input_callback(
         &self,
-        wire: &crate::elicitation::CodexUserInputParamsWire,
+        wire: &CodexUserInputParamsWire,
     ) -> Option<CodexUserInputCallback> {
         if let Some(router_cb) = &self.user_input_router {
             router_cb(wire)

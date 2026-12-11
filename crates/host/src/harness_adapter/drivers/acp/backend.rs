@@ -1,0 +1,1320 @@
+//! 标准 ACP 下行驱动后端入口、`Singleflight` 能力前置探测与会话生命周期装配。
+
+use super::approvals::{
+    attach_acp_diagnostic_observers, build_acp_elicitation_router, cancelled_permission,
+    forward_permission_request, map_driver_error,
+};
+use super::preview::{PreviewScopeTracker, drain_update_rx_nonblocking, run_preview_load_loop};
+use super::session::{NativeSessionRoute, wrap_opened_session};
+use crate::harness_adapter::HarnessRegistryConfig;
+use crate::harness_adapter::descriptor::declarative_descriptor_for;
+use crate::harness_adapter::kernel::approvals::wait_subagent_publication_ready;
+use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
+use crate::harness_adapter::topology::session_process::{
+    open_session_or_close, resolve_session_launch, run_ephemeral_session_op,
+};
+use crate::harness_guardrails::{SingleflightGroup, SingleflightRole, await_singleflight_follower};
+use crate::logging::redact_sensitive_text;
+use auriga_contract::{
+    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessPermissionModeWire,
+};
+use auriga_control_plane::ports::harness::{
+    BoxFuture, ExternalPreviewBudget, ExternalPreviewResult, ExternalSessionEntry,
+    ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec, HarnessStreamEvent,
+    OpenedHarnessSession,
+};
+use auriga_harness_driver::{
+    AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpLaunchConfig,
+    AcpPermissionDecision, AcpPermissionRequest, AcpProtocolGeneration, AcpUpdateEvent,
+    PermissionCallback, PermissionDecisionOutcome, SessionDeleteParams, SessionListParams,
+    SessionLoadParams, SessionNewParams, SessionResumeParams, connect_acp,
+};
+use auriga_platform::paths::canonicalize_workspace_path;
+use auriga_platform::process::ManagedProcessSpec;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+static NEXT_FALLBACK_PROBE_CWD_SEQ: AtomicU64 = AtomicU64::new(1);
+
+const DEFAULT_CAPABILITY_PROBE_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
+/// 标准 ACP 单次前置能力探测握手超时上限（5 秒）。
+const CAPABILITY_PROBE_TIMEOUT_CAP: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, Default)]
+struct AcpHarnessProbeState {
+    generation: u64,
+    cached: Option<HarnessCapabilities>,
+    probed_in_generation: bool,
+    last_failure_at: Option<Instant>,
+}
+
+/// 标准 ACP（v1/v2）协议下行后端实现。
+pub struct AcpBackend {
+    commands: Arc<RwLock<HarnessRegistryConfig>>,
+    probe_states: Arc<RwLock<HashMap<String, AcpHarnessProbeState>>>,
+    probe_singleflight: Arc<SingleflightGroup<(String, u64), ()>>,
+    probe_failure_cooldown: Arc<Mutex<Duration>>,
+    fallback_probe_cwd: OnceLock<PathBuf>,
+}
+
+impl Drop for AcpBackend {
+    fn drop(&mut self) {
+        if let Some(dir) = self.fallback_probe_cwd.get() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+impl AcpBackend {
+    /// 创建共享命令注册表的标准 ACP 后端。
+    #[must_use]
+    pub fn new(commands: Arc<RwLock<HarnessRegistryConfig>>) -> Self {
+        Self {
+            commands,
+            probe_states: Arc::new(RwLock::new(HashMap::new())),
+            probe_singleflight: Arc::new(SingleflightGroup::new()),
+            probe_failure_cooldown: Arc::new(Mutex::new(DEFAULT_CAPABILITY_PROBE_FAILURE_COOLDOWN)),
+            fallback_probe_cwd: OnceLock::new(),
+        }
+    }
+
+    /// 配置标准 ACP 前置能力探测失败后的世代冷却窗口时长（仅测试缩时使用）。
+    pub(crate) fn set_capability_probe_failure_cooldown(&self, cooldown: Duration) {
+        if let Ok(mut guard) = self.probe_failure_cooldown.lock() {
+            *guard = cooldown;
+        }
+    }
+
+    fn probe_cooldown_duration(&self) -> Duration {
+        self.probe_failure_cooldown
+            .lock()
+            .map_or(DEFAULT_CAPABILITY_PROBE_FAILURE_COOLDOWN, |guard| *guard)
+    }
+
+    fn current_generation(&self, harness_id: &str) -> u64 {
+        let trimmed = harness_id.trim();
+        self.probe_states
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(trimmed).map(|state| state.generation))
+            .unwrap_or(0)
+    }
+
+    fn record_discovered_capabilities_for_gen(
+        &self,
+        harness_id: &str,
+        expected_gen: u64,
+        discovered: &AcpDiscoveredSessionConfig,
+        mark_probed: bool,
+    ) -> HarnessCapabilities {
+        let trimmed = harness_id.trim();
+        let incoming = build_acp_capabilities(discovered);
+        if let Ok(mut guard) = self.probe_states.write() {
+            let entry = guard.entry(trimmed.to_owned()).or_default();
+            if entry.generation == expected_gen {
+                let merged = merge_capabilities_preserving_richer(entry.cached.as_ref(), incoming);
+                entry.cached = Some(merged.clone());
+                if mark_probed {
+                    entry.probed_in_generation = true;
+                }
+                entry.last_failure_at = None;
+                return merged;
+            }
+        }
+        incoming
+    }
+
+    fn record_probe_failure_for_gen(&self, harness_id: &str, expected_gen: u64) {
+        let trimmed = harness_id.trim();
+        if let Ok(mut guard) = self.probe_states.write() {
+            let entry = guard.entry(trimmed.to_owned()).or_default();
+            if entry.generation == expected_gen && !entry.probed_in_generation {
+                entry.last_failure_at = Some(Instant::now());
+            }
+        }
+    }
+
+    /// 解析或创建受控中立空目录（`<data_dir>/runtime/acp-probe-cwd`，纯内存模式回退隔离临时目录）。
+    fn resolve_or_create_probe_cwd(&self, runtime: &DriverRuntimeConfig) -> PathBuf {
+        let probe_dir = runtime
+            .blobs_dir
+            .as_deref()
+            .map(absolutize_with_current_dir)
+            .and_then(|abs_blobs| {
+                abs_blobs
+                    .parent()
+                    .map(|data_dir| data_dir.join("runtime").join("acp-probe-cwd"))
+            })
+            .or_else(|| {
+                runtime
+                    .runtime_store
+                    .data_dir()
+                    .map(absolutize_with_current_dir)
+                    .map(|data_dir| data_dir.join("runtime").join("acp-probe-cwd"))
+            })
+            .unwrap_or_else(|| {
+                self.fallback_probe_cwd
+                    .get_or_init(allocate_fallback_probe_cwd)
+                    .clone()
+            });
+        let _ = std::fs::create_dir_all(&probe_dir);
+        canonicalize_workspace_path(&probe_dir)
+            .unwrap_or_else(|_| probe_dir.canonicalize().unwrap_or(probe_dir))
+    }
+
+    fn probe_status_for(&self, harness_id: &str) -> Option<(u64, bool)> {
+        let cooldown = self.probe_cooldown_duration();
+        let now = Instant::now();
+        let guard = self.probe_states.read().ok()?;
+        if let Some(state) = guard.get(harness_id) {
+            let skip = state.probed_in_generation || is_in_probe_cooldown(state, cooldown, now);
+            Some((state.generation, skip))
+        } else {
+            Some((0, false))
+        }
+    }
+
+    async fn execute_singleflight_capability_probe(
+        &self,
+        harness_id: &str,
+        expected_gen: u64,
+        runtime: &DriverRuntimeConfig,
+    ) -> Result<(), ContractErrorCategory> {
+        let probe_cwd = self.resolve_or_create_probe_cwd(runtime);
+        let spec = HarnessLaunchSpec {
+            harness_id: harness_id.to_owned(),
+            workspace_path: probe_cwd.to_string_lossy().into_owned(),
+            root_session_id: None,
+        };
+        let mut cfg = match tokio::select! {
+            biased;
+            () = runtime.shutdown_token.cancelled() => return Ok(()),
+            res = self.build_short_lived_launch_config(&spec, runtime) => res,
+        } {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                tracing::debug!(harness_id, generation = expected_gen, error_category = ?err, "acp_capability_probe_config_failed");
+                self.record_probe_failure_for_gen(harness_id, expected_gen);
+                return Err(err);
+            }
+        };
+        cfg.request_timeout = runtime.request_timeout.min(CAPABILITY_PROBE_TIMEOUT_CAP);
+        let registry = Arc::clone(&runtime.registry);
+        let res = run_ephemeral_session_op(
+            &runtime.shutdown_token,
+            || async move {
+                connect_acp(registry, cfg)
+                    .await
+                    .map(|(conn, _)| Arc::new(conn))
+                    .map_err(|err| map_driver_error(&err))
+            },
+            |conn| {
+                Box::pin(async move {
+                    Ok(AcpDiscoveredSessionConfig::from_initialize(
+                        conn.initialize_result(),
+                    ))
+                })
+            },
+            |conn| async move {
+                let _ = close_connection(&conn).await;
+            },
+        )
+        .await;
+        match res {
+            Ok(init_cfg) => {
+                let _ = self.record_discovered_capabilities_for_gen(
+                    harness_id,
+                    expected_gen,
+                    &init_cfg,
+                    true,
+                );
+                Ok(())
+            }
+            Err(_) if runtime.shutdown_token.is_cancelled() => Ok(()),
+            Err(category) => {
+                tracing::debug!(harness_id, generation = expected_gen, error_category = ?category, "acp_capability_probe_failed");
+                self.record_probe_failure_for_gen(harness_id, expected_gen);
+                Err(category)
+            }
+        }
+    }
+
+    async fn probe_single_acp_handshake(
+        &self,
+        harness_id: &str,
+        runtime: &DriverRuntimeConfig,
+    ) -> Result<Option<String>, ContractErrorCategory> {
+        if runtime.shutdown_token.is_cancelled() {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+        let expected_gen = self.current_generation(harness_id);
+        let probe_cwd = self.resolve_or_create_probe_cwd(runtime);
+        let spec = HarnessLaunchSpec {
+            harness_id: harness_id.to_owned(),
+            workspace_path: probe_cwd.to_string_lossy().into_owned(),
+            root_session_id: None,
+        };
+        let mut cfg = tokio::select! {
+            biased;
+            () = runtime.shutdown_token.cancelled() => return Err(ContractErrorCategory::InternalUnavailable),
+            res = self.build_short_lived_launch_config(&spec, runtime) => res?,
+        };
+        cfg.request_timeout = runtime.request_timeout.min(CAPABILITY_PROBE_TIMEOUT_CAP);
+        let registry = Arc::clone(&runtime.registry);
+        let (init_cfg, version_summary) = run_ephemeral_session_op(
+            &runtime.shutdown_token,
+            || async move {
+                connect_acp(registry, cfg)
+                    .await
+                    .map(|(conn, _)| Arc::new(conn))
+                    .map_err(|err| map_driver_error(&err))
+            },
+            |conn| {
+                Box::pin(async move {
+                    Ok((
+                        AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result()),
+                        extract_agent_version_summary(conn),
+                    ))
+                })
+            },
+            |conn| async move {
+                let _ = close_connection(&conn).await;
+            },
+        )
+        .await?;
+        let _ =
+            self.record_discovered_capabilities_for_gen(harness_id, expected_gen, &init_cfg, true);
+        Ok(version_summary)
+    }
+
+    async fn build_base_launch_config(
+        &self,
+        spec: &HarnessLaunchSpec,
+        runtime: &DriverRuntimeConfig,
+    ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
+        let descriptor = declarative_descriptor_for(&spec.harness_id);
+        let launch = resolve_session_launch(descriptor.as_ref(), &self.commands, runtime).await?;
+        let mut proc_spec = ManagedProcessSpec::new(&launch.command.program);
+        proc_spec.args.clone_from(&launch.command.args);
+        proc_spec.cwd = Some(PathBuf::from(&spec.workspace_path));
+        proc_spec.base_env = launch.login_env.as_env_map().clone();
+        proc_spec
+            .env_overrides
+            .clone_from(&launch.command.env_overrides);
+        proc_spec.inherit_parent_env = false;
+
+        let mut cfg = AcpLaunchConfig::new(proc_spec);
+        cfg.request_timeout = runtime.request_timeout;
+        Ok(cfg)
+    }
+
+    async fn build_launch_config(
+        &self,
+        spec: &HarnessLaunchSpec,
+        runtime: &DriverRuntimeConfig,
+        events_tx: mpsc::Sender<HarnessStreamEvent>,
+        native_root: Arc<OnceLock<NativeSessionRoute>>,
+    ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
+        let mut cfg = self.build_base_launch_config(spec, runtime).await?;
+        let allow_legacy_subagents =
+            declarative_descriptor_for(&spec.harness_id).allows_legacy_acp_subagents();
+        let established_root = Arc::clone(&native_root);
+        cfg.session_established_observer = Some(Arc::new(move |id, generation| {
+            established_root.get_or_init(|| {
+                NativeSessionRoute::new(id.to_owned(), generation, allow_legacy_subagents)
+            });
+        }));
+        let update_root = native_root.clone();
+        cfg.update_observer = Some(Arc::new(move |event| {
+            if let Some(root) = update_root.get() {
+                root.observe_delegation(event);
+            }
+        }));
+        let root_events = events_tx.clone();
+        let root_callback: PermissionCallback = Arc::new(move |req| {
+            let events_tx = root_events.clone();
+            Box::pin(async move { forward_permission_request(req, events_tx, None).await })
+        });
+        let child_root = Arc::clone(&native_root);
+        let child_events = events_tx.clone();
+        // 避免测试或外部配置缩短 RPC request_timeout 时误取消子代理审批/提问发布屏障。
+        let publication_timeout = runtime.request_timeout.max(Duration::from_secs(2));
+        let child_callback: PermissionCallback = Arc::new(move |req| {
+            let events_tx = child_events.clone();
+            let child_root = Arc::clone(&child_root);
+            Box::pin(async move {
+                let published = child_root
+                    .get()
+                    .and_then(|root| root.subagent_publication(&req.params.session_id));
+                // The driver also cancels this wait on peer cancellation or connection shutdown.
+                if !wait_subagent_publication_ready(
+                    published,
+                    publication_timeout,
+                    &CancellationToken::new(),
+                )
+                .await
+                {
+                    return cancelled_permission();
+                }
+                let subagent_session_id = req.params.session_id.clone();
+                forward_permission_request(req, events_tx, Some(subagent_session_id)).await
+            })
+        });
+        cfg.elicitation_router = Some(build_acp_elicitation_router(
+            Arc::clone(&native_root),
+            events_tx.clone(),
+            publication_timeout,
+        ));
+        cfg.announce_elicitation_url = true;
+        attach_acp_diagnostic_observers(&mut cfg, &native_root, &events_tx);
+        cfg.permission_router = Some(Arc::new(move |req| {
+            let session_id = &req.session_id;
+            if session_id.trim().is_empty() {
+                return None;
+            }
+            let root = native_root.get()?;
+            if root.id == *session_id {
+                Some(Arc::clone(&root_callback))
+            } else if root.owns_subagent(session_id) {
+                Some(Arc::clone(&child_callback))
+            } else {
+                None
+            }
+        }));
+        Ok(cfg)
+    }
+
+    async fn build_short_lived_launch_config(
+        &self,
+        spec: &HarnessLaunchSpec,
+        runtime: &DriverRuntimeConfig,
+    ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
+        let mut cfg = self.build_base_launch_config(spec, runtime).await?;
+        cfg.permission_handler = Some(Arc::new(|_req: AcpPermissionRequest| {
+            Box::pin(async {
+                AcpPermissionDecision {
+                    outcome: PermissionDecisionOutcome::Cancelled,
+                    extra: BTreeMap::new(),
+                }
+            })
+        }));
+        Ok(cfg)
+    }
+}
+
+impl HarnessDriverBackend for AcpBackend {
+    fn track(&self) -> DriverTrack {
+        DriverTrack::StandardAcp
+    }
+
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            driver_track: DriverTrackWire::StandardAcp,
+            ..HarnessCapabilities::default()
+        }
+    }
+
+    fn capabilities_for(&self, harness_id: &str) -> HarnessCapabilities {
+        let trimmed = harness_id.trim();
+        if let Ok(guard) = self.probe_states.read()
+            && let Some(state) = guard.get(trimmed)
+            && let Some(ref caps) = state.cached
+        {
+            return caps.clone();
+        }
+        self.capabilities()
+    }
+
+    fn refresh_capabilities<'a>(
+        &'a self,
+        harness_id: &'a str,
+        runtime: &'a DriverRuntimeConfig,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let harness_id = harness_id.trim();
+            if harness_id.is_empty() || runtime.shutdown_token.is_cancelled() {
+                return;
+            }
+            let Some((expected_gen, should_skip)) = self.probe_status_for(harness_id) else {
+                return;
+            };
+            if should_skip {
+                return;
+            }
+
+            let leader = match self
+                .probe_singleflight
+                .enter((harness_id.to_owned(), expected_gen))
+            {
+                SingleflightRole::Leader(guard) => guard,
+                SingleflightRole::Follower(rx) => {
+                    let _ = await_singleflight_follower(rx, &runtime.shutdown_token).await;
+                    return;
+                }
+            };
+
+            let double_check_skip = self
+                .probe_status_for(harness_id)
+                .is_none_or(|(gen_now, skip)| gen_now != expected_gen || skip);
+            if double_check_skip {
+                let _ = leader.finish(Ok(()));
+                return;
+            }
+
+            let outcome = self
+                .execute_singleflight_capability_probe(harness_id, expected_gen, runtime)
+                .await;
+            let _ = leader.finish(outcome);
+        })
+    }
+
+    fn connection_health(
+        &self,
+        _connection_id: &str,
+    ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+        Ok(HarnessConnectionHealth::Ready)
+    }
+
+    fn bump_harness_generation(&self, harness_id: &str) {
+        let trimmed = harness_id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.probe_states.write() {
+            let entry = guard.entry(trimmed.to_owned()).or_default();
+            entry.generation = entry.generation.saturating_add(1);
+            entry.cached = None;
+            entry.probed_in_generation = false;
+            entry.last_failure_at = None;
+        }
+    }
+
+    fn probe_handshake<'a>(
+        &'a self,
+        harness_id: &'a str,
+        runtime: &'a DriverRuntimeConfig,
+    ) -> BoxFuture<'a, Result<Option<String>, ContractErrorCategory>> {
+        Box::pin(async move { self.probe_single_acp_handshake(harness_id, runtime).await })
+    }
+
+    fn start_session(
+        &self,
+        spec: HarnessLaunchSpec,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        let registry = Arc::clone(&runtime.registry);
+        let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
+        let native_root = Arc::new(OnceLock::new());
+        let expected_gen = self.current_generation(&spec.harness_id);
+        Box::pin(async move {
+            let cfg = self
+                .build_launch_config(&spec, &runtime, events_tx.clone(), Arc::clone(&native_root))
+                .await?;
+            let workspace_path = spec.workspace_path.clone();
+            let init_native_root = Arc::clone(&native_root);
+            let ((conn, update_rx), (created, route)) = open_session_or_close(
+                &runtime.shutdown_token,
+                || async move {
+                    connect_acp(registry, cfg)
+                        .await
+                        .map(|(conn, update_rx)| (Arc::new(conn), update_rx))
+                        .map_err(|err| map_driver_error(&err))
+                },
+                |(conn, _)| {
+                    Box::pin(async move {
+                        let created = conn
+                            .session_new(&SessionNewParams {
+                                cwd: workspace_path,
+                                mcp_servers: None,
+                                extra: BTreeMap::new(),
+                            })
+                            .await
+                            .map_err(|err| map_driver_error(&err))?;
+                        let route = established_route(conn, &init_native_root).await?;
+                        Ok((created, route))
+                    })
+                },
+                |(conn, _)| async move {
+                    let _ = close_connection(&conn).await;
+                },
+            )
+            .await?;
+            let discovered = AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result())
+                .merge_with(&AcpDiscoveredSessionConfig::from_session_extra(
+                    &created.extra,
+                ));
+            let caps = self.record_discovered_capabilities_for_gen(
+                &spec.harness_id,
+                expected_gen,
+                &discovered,
+                true,
+            );
+            let initial_model = caps.default_model.clone();
+            let initial_permission_mode = caps.default_permission_mode.clone();
+            Ok(wrap_opened_session(
+                conn,
+                route,
+                update_rx,
+                events_tx,
+                events_rx,
+                spec.root_session_id,
+                runtime.turn_idle_timeout,
+                runtime.approval_timeout,
+                runtime.soft_cancel_grace_timeout,
+                runtime.blobs_dir,
+                runtime.attachment_guard,
+                runtime.attachment_budget,
+                InitialActivity::default(),
+                Some(caps),
+                initial_model,
+                initial_permission_mode,
+            ))
+        })
+    }
+
+    fn resume_session(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        let registry = Arc::clone(&runtime.registry);
+        let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
+        let native_root = Arc::new(OnceLock::new());
+        let expected_gen = self.current_generation(&spec.harness_id);
+        Box::pin(async move {
+            let cfg = self
+                .build_launch_config(&spec, &runtime, events_tx.clone(), Arc::clone(&native_root))
+                .await?;
+            let workspace_path = spec.workspace_path.clone();
+            let restore_session_id = native_session_id.clone();
+            let init_native_root = Arc::clone(&native_root);
+            let ((conn, update_rx), (mut activity, resumed_payload, route)) =
+                open_session_or_close(
+                    &runtime.shutdown_token,
+                    || async move {
+                        connect_acp(registry, cfg)
+                            .await
+                            .map(|(conn, update_rx)| (Arc::new(conn), update_rx))
+                            .map_err(|err| map_driver_error(&err))
+                    },
+                    |(conn, update_rx)| {
+                        Box::pin(async move {
+                            let restore = async {
+                                match conn
+                                    .session_resume(&SessionResumeParams {
+                                        session_id: restore_session_id.clone(),
+                                        cwd: workspace_path.clone(),
+                                        extra: BTreeMap::new(),
+                                    })
+                                    .await
+                                {
+                                    Err(AcpDriverError::CapabilityUnsupported { .. }) => {
+                                        conn.session_load(&SessionLoadParams {
+                                            session_id: restore_session_id.clone(),
+                                            cwd: workspace_path,
+                                            extra: BTreeMap::new(),
+                                        })
+                                        .await
+                                    }
+                                    result => result,
+                                }
+                            };
+                            let (activity, resumed_payload) = drain_restore_updates(
+                                conn,
+                                &restore_session_id,
+                                update_rx,
+                                restore,
+                            )
+                            .await
+                            .map_err(|err| map_driver_error(&err))?;
+                            let route = established_route(conn, &init_native_root).await?;
+                            Ok((activity, resumed_payload, route))
+                        })
+                    },
+                    |(conn, _)| async move {
+                        let _ = close_connection(&conn).await;
+                    },
+                )
+                .await?;
+            let discovered = AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result())
+                .merge_with(&AcpDiscoveredSessionConfig::from_session_extra(
+                    &resumed_payload.extra,
+                ));
+            let caps = self.record_discovered_capabilities_for_gen(
+                &spec.harness_id,
+                expected_gen,
+                &discovered,
+                true,
+            );
+            let initial_model = caps.default_model.clone();
+            let initial_permission_mode = caps.default_permission_mode.clone();
+            activity.foreground_active &= route.id == native_session_id;
+            Ok(wrap_opened_session(
+                conn,
+                route,
+                update_rx,
+                events_tx,
+                events_rx,
+                spec.root_session_id,
+                runtime.turn_idle_timeout,
+                runtime.approval_timeout,
+                runtime.soft_cancel_grace_timeout,
+                runtime.blobs_dir,
+                runtime.attachment_guard,
+                runtime.attachment_budget,
+                activity,
+                Some(caps),
+                initial_model,
+                initial_permission_mode,
+            ))
+        })
+    }
+
+    fn list_external_sessions(
+        &self,
+        spec: HarnessLaunchSpec,
+        cursor: Option<String>,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
+        Box::pin(async move {
+            let list_params = SessionListParams {
+                cwd: spec.workspace_path.clone(),
+                cursor,
+                extra: BTreeMap::new(),
+            };
+            let cfg = self
+                .build_short_lived_launch_config(&spec, &runtime)
+                .await?;
+            let registry = Arc::clone(&runtime.registry);
+            let listed = run_ephemeral_session_op(
+                &runtime.shutdown_token,
+                || async move {
+                    connect_acp(registry, cfg)
+                        .await
+                        .map_err(|err| map_driver_error(&err))
+                },
+                |(conn, update_rx)| {
+                    Box::pin(async move {
+                        let rpc_res = conn.session_list(&list_params).await;
+                        let _ = drain_update_rx_nonblocking(update_rx, |_| {});
+                        rpc_res.map_err(|err| map_driver_error(&err))
+                    })
+                },
+                |(conn, _)| async move {
+                    let _ = close_connection(&conn).await;
+                },
+            )
+            .await?;
+            let sessions = listed
+                .sessions
+                .into_iter()
+                .map(|s| ExternalSessionEntry {
+                    native_session_id: s.session_id,
+                    workspace_path: s.cwd.unwrap_or_else(|| spec.workspace_path.clone()),
+                    title: s.title,
+                    updated_at: s.updated_at,
+                })
+                .collect();
+            Ok(ExternalSessionPage {
+                sessions,
+                next_cursor: listed.next_cursor,
+            })
+        })
+    }
+
+    fn preview_external_session(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
+        Box::pin(async move {
+            let mut tracker = PreviewScopeTracker::new(native_session_id.clone());
+            let mut seq_counter = 0_u64;
+            let mut collector = ExternalPreviewBudget::new();
+            let load_params = SessionLoadParams {
+                session_id: native_session_id,
+                cwd: spec.workspace_path.clone(),
+                extra: BTreeMap::new(),
+            };
+            let cfg = self
+                .build_short_lived_launch_config(&spec, &runtime)
+                .await?;
+            let registry = Arc::clone(&runtime.registry);
+            let op_shutdown = runtime.shutdown_token.clone();
+            run_ephemeral_session_op(
+                &runtime.shutdown_token,
+                || async move {
+                    connect_acp(registry, cfg)
+                        .await
+                        .map_err(|err| map_driver_error(&err))
+                },
+                |(conn, update_rx)| {
+                    Box::pin(async move {
+                        let (load_res, _) = run_preview_load_loop(
+                            conn,
+                            update_rx,
+                            &load_params,
+                            &op_shutdown,
+                            &mut tracker,
+                            &mut seq_counter,
+                            &mut collector,
+                        )
+                        .await;
+                        load_res.map_err(|err| map_driver_error(&err))?;
+                        Ok(collector.finish())
+                    })
+                },
+                |(conn, _)| async move {
+                    let _ = close_connection(&conn).await;
+                },
+            )
+            .await
+        })
+    }
+
+    fn delete_native_session(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
+        let registry = Arc::clone(&runtime.registry);
+        Box::pin(async move {
+            let cfg = self
+                .build_short_lived_launch_config(&spec, &runtime)
+                .await?;
+            let deleted = run_ephemeral_session_op(
+                &runtime.shutdown_token,
+                || async move {
+                    connect_acp(registry, cfg)
+                        .await
+                        .map(|(conn, _)| conn)
+                        .map_err(|err| map_driver_error(&err))
+                },
+                |conn| {
+                    Box::pin(async move {
+                        conn.session_delete(&SessionDeleteParams {
+                            session_id: native_session_id,
+                            extra: BTreeMap::new(),
+                        })
+                        .await
+                        .map_err(|err| map_driver_error(&err))
+                    })
+                },
+                |conn| async move {
+                    let _ = close_connection(&conn).await;
+                },
+            )
+            .await?;
+            Ok(deleted.deleted.unwrap_or(true))
+        })
+    }
+}
+
+pub(crate) async fn established_route(
+    conn: &AcpConnection,
+    native_root: &OnceLock<NativeSessionRoute>,
+) -> Result<NativeSessionRoute, ContractErrorCategory> {
+    if let Some(route) = native_root.get() {
+        return Ok(route.clone());
+    }
+    close_connection(conn).await;
+    Err(ContractErrorCategory::InternalUnavailable)
+}
+
+#[derive(Default)]
+pub(crate) struct InitialActivity {
+    pub(crate) foreground_active: bool,
+    pub(crate) first_live_update: Option<AcpUpdateEvent>,
+}
+
+// 原生重放用于恢复 Harness 上下文，界面历史已由 Auriga 展示快照承接。
+pub(crate) async fn drain_restore_updates<T>(
+    conn: &AcpConnection,
+    native_session_id: &str,
+    updates: &mut mpsc::Receiver<AcpUpdateEvent>,
+    restore: impl Future<Output = Result<T, AcpDriverError>>,
+) -> Result<(InitialActivity, T), AcpDriverError> {
+    tokio::pin!(restore);
+    let is_v2 = conn.protocol_generation() == AcpProtocolGeneration::V2;
+    let mut activity = InitialActivity::default();
+    let mut drain_replay = |event: AcpUpdateEvent| {
+        if event.after_session_established {
+            activity.first_live_update = Some(event);
+            return false;
+        }
+        if is_v2
+            && event.session_id == native_session_id
+            && let Ok(update) = serde_json::from_str::<Value>(event.update.get())
+            && update.get("sessionUpdate").and_then(Value::as_str) == Some("state_update")
+        {
+            match update.get("state").and_then(Value::as_str) {
+                Some("running" | "requires_action") => activity.foreground_active = true,
+                Some("idle") => activity.foreground_active = false,
+                _ => {}
+            }
+        }
+        true
+    };
+    let restored_value = loop {
+        tokio::select! {
+            biased;
+            result = &mut restore => {
+                let value = result?;
+                while let Ok(event) = updates.try_recv() {
+                    if !drain_replay(event) {
+                        break;
+                    }
+                }
+                break value;
+            }
+            event = updates.recv() => {
+                let event = event.ok_or_else(|| conn.transport_error())?;
+                if !drain_replay(event) {
+                    break (&mut restore).await?;
+                }
+            }
+        }
+    };
+    Ok((activity, restored_value))
+}
+
+pub(crate) fn is_dangerous_acp_mode(mode_id: &str) -> bool {
+    let lower = mode_id.to_ascii_lowercase();
+    lower.contains("bypass")
+        || lower.contains("yolo")
+        || lower.contains("danger")
+        || lower.contains("full-access")
+        || lower.contains("full_access")
+}
+
+pub(crate) fn absolutize_with_current_dir(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+pub(crate) fn allocate_fallback_probe_cwd() -> PathBuf {
+    let seq = NEXT_FALLBACK_PROBE_CWD_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("auriga-acp-probe-cwd-{}-{seq}", std::process::id()))
+}
+
+fn is_in_probe_cooldown(state: &AcpHarnessProbeState, cooldown: Duration, now: Instant) -> bool {
+    if cooldown.is_zero() {
+        return false;
+    }
+    state
+        .last_failure_at
+        .is_some_and(|failed_at| now.saturating_duration_since(failed_at) < cooldown)
+}
+
+pub(crate) fn extract_agent_version_summary(conn: &AcpConnection) -> Option<String> {
+    let info = conn.negotiated_info();
+    info.agent_info.and_then(|agent| {
+        let name = agent
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let ver = agent
+            .version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (name, ver) {
+            (Some(n), Some(v)) => Some(redact_sensitive_text(&format!("{n} {v}"))),
+            (Some(n), None) => Some(redact_sensitive_text(n)),
+            (None, Some(v)) => Some(redact_sensitive_text(v)),
+            (None, None) => None,
+        }
+    })
+}
+
+/// 同世代非降级合并能力集：当新探测 `models` 或 `permission_modes` 为空时保留同世代既有非空发现。
+pub(crate) fn merge_capabilities_preserving_richer(
+    existing: Option<&HarnessCapabilities>,
+    mut incoming: HarnessCapabilities,
+) -> HarnessCapabilities {
+    let Some(prev) = existing else {
+        return incoming;
+    };
+    if incoming.models.is_empty() && !prev.models.is_empty() {
+        incoming.models.clone_from(&prev.models);
+        if incoming.default_model.is_none() {
+            incoming.default_model.clone_from(&prev.default_model);
+        }
+    } else if incoming.default_model.is_none()
+        && let Some(ref prev_dm) = prev.default_model
+        && incoming.models.iter().any(|m| m == prev_dm)
+    {
+        incoming.default_model = Some(prev_dm.clone());
+    }
+    if incoming.permission_modes.is_empty() && !prev.permission_modes.is_empty() {
+        incoming.permission_modes.clone_from(&prev.permission_modes);
+        if incoming.default_permission_mode.is_none() {
+            incoming
+                .default_permission_mode
+                .clone_from(&prev.default_permission_mode);
+        }
+    } else if incoming.default_permission_mode.is_none()
+        && let Some(ref prev_dpm) = prev.default_permission_mode
+        && incoming.permission_modes.iter().any(|m| m.id == *prev_dpm)
+    {
+        incoming.default_permission_mode = Some(prev_dpm.clone());
+    }
+    incoming
+}
+
+pub(crate) fn build_acp_capabilities(
+    discovered: &AcpDiscoveredSessionConfig,
+) -> HarnessCapabilities {
+    let mut models = discovered.models.clone();
+    let default_model = discovered
+        .default_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|dm| !dm.is_empty())
+        .map(str::to_owned);
+    if let Some(ref dm) = default_model
+        && !models.iter().any(|m| m == dm)
+    {
+        models.push(dm.clone());
+    }
+
+    let permission_modes: Vec<HarnessPermissionModeWire> = discovered
+        .modes
+        .iter()
+        .map(|mode| HarnessPermissionModeWire {
+            id: mode.id.clone(),
+            label: mode.label.clone(),
+            description: mode.description.clone(),
+            dangerous: is_dangerous_acp_mode(&mode.id),
+        })
+        .collect();
+    let default_permission_mode = discovered
+        .default_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|dm| !dm.is_empty())
+        .filter(|dm| permission_modes.iter().any(|m| m.id == *dm))
+        .map(str::to_owned);
+
+    HarnessCapabilities {
+        driver_track: DriverTrackWire::StandardAcp,
+        supports_effort: false,
+        supported_efforts: Vec::new(),
+        models,
+        default_model,
+        permission_modes,
+        default_permission_mode,
+        ..HarnessCapabilities::default()
+    }
+}
+
+pub(crate) async fn close_connection(conn: &AcpConnection) -> bool {
+    if conn.shutdown().await.is_err() {
+        tracing::warn!("acp_shutdown_failed");
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness_guardrails::HarnessRuntimeStore;
+    #[test]
+    fn adapter_turn_idle_timeout_clamps_zero_and_sets_defaults() {
+        use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
+        use auriga_platform::process::ManagedProcessRegistry;
+        let reg = ManagedProcessRegistry::new();
+        let adapter = HostHarnessAdapter::new(Arc::clone(&reg), HarnessRegistryConfig::new());
+        assert_eq!(adapter.turn_idle_timeout(), Duration::from_secs(600));
+        assert!(adapter.approval_timeout().is_none());
+
+        let clamped = adapter
+            .with_turn_idle_timeout(Duration::ZERO)
+            .with_suspend_timeout_during_approval(false);
+        assert_eq!(clamped.turn_idle_timeout(), Duration::from_millis(1));
+        assert_eq!(clamped.approval_timeout(), Some(Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn d2_d3_build_acp_capabilities_honest_defaults_and_custom_default_model() {
+        use auriga_harness_driver::AcpSessionModeOption;
+
+        // 1. 对端未声明 default_model / default_mode 时严格保持 None（不拿第 1 项冒充默认）。
+        let undeclared = AcpDiscoveredSessionConfig {
+            models: vec!["model-a".to_owned(), "model-b".to_owned()],
+            default_model: None,
+            modes: vec![
+                AcpSessionModeOption {
+                    id: "ask".to_owned(),
+                    label: "Ask".to_owned(),
+                    description: None,
+                },
+                AcpSessionModeOption {
+                    id: "edit".to_owned(),
+                    label: "Edit".to_owned(),
+                    description: None,
+                },
+            ],
+            default_mode: None,
+        };
+        let caps_undeclared = build_acp_capabilities(&undeclared);
+        assert_eq!(caps_undeclared.models, vec!["model-a", "model-b"]);
+        assert_eq!(caps_undeclared.default_model, None);
+        assert_eq!(caps_undeclared.default_permission_mode, None);
+
+        // 2. 对端声明了未在候选数组中的本机自定义 default_model 时，保留 default_model 并补入 models。
+        let custom_default = AcpDiscoveredSessionConfig {
+            models: vec!["model-a".to_owned(), "model-b".to_owned()],
+            default_model: Some("  custom-local-model  ".to_owned()),
+            modes: vec![AcpSessionModeOption {
+                id: "edit".to_owned(),
+                label: "Edit".to_owned(),
+                description: None,
+            }],
+            default_mode: Some("  edit  ".to_owned()),
+        };
+        let caps_custom = build_acp_capabilities(&custom_default);
+        assert_eq!(
+            caps_custom.default_model.as_deref(),
+            Some("custom-local-model")
+        );
+        assert_eq!(
+            caps_custom.models,
+            vec!["model-a", "model-b", "custom-local-model"]
+        );
+        assert_eq!(caps_custom.default_permission_mode.as_deref(), Some("edit"));
+
+        // 3. models 为空但声明了 default_model 时也自动补入 models。
+        let only_default = AcpDiscoveredSessionConfig {
+            models: Vec::new(),
+            default_model: Some("solo-local-model".to_owned()),
+            modes: Vec::new(),
+            default_mode: Some("   ".to_owned()),
+        };
+        let caps_solo = build_acp_capabilities(&only_default);
+        assert_eq!(caps_solo.models, vec!["solo-local-model"]);
+        assert_eq!(caps_solo.default_model.as_deref(), Some("solo-local-model"));
+        assert_eq!(caps_solo.default_permission_mode, None);
+
+        // 4. default_model 已在 models 中时不重复添加；未知 default_mode 保持 None。
+        let existing_default = AcpDiscoveredSessionConfig {
+            models: vec!["model-a".to_owned(), "model-b".to_owned()],
+            default_model: Some("model-b".to_owned()),
+            modes: vec![AcpSessionModeOption {
+                id: "ask".to_owned(),
+                label: "Ask".to_owned(),
+                description: None,
+            }],
+            default_mode: Some("unknown-mode".to_owned()),
+        };
+        let caps_existing = build_acp_capabilities(&existing_default);
+        assert_eq!(caps_existing.models, vec!["model-a", "model-b"]);
+        assert_eq!(caps_existing.default_model.as_deref(), Some("model-b"));
+        assert_eq!(caps_existing.default_permission_mode, None);
+    }
+
+    fn test_runtime_config(
+        blobs_dir: Option<PathBuf>,
+        data_dir: Option<&Path>,
+    ) -> DriverRuntimeConfig {
+        use crate::harness_adapter::kernel::attachments::BlobPromptBudget;
+        use crate::login_env::LoginEnvProvider;
+        use auriga_platform::env::LoginEnvSnapshot;
+        use auriga_platform::process::ManagedProcessRegistry;
+
+        let store = match data_dir {
+            Some(dir) => Arc::new(HarnessRuntimeStore::load_for_data_dir(dir)),
+            None => Arc::new(HarnessRuntimeStore::in_memory()),
+        };
+        DriverRuntimeConfig {
+            registry: ManagedProcessRegistry::new(),
+            login_env: Arc::new(LoginEnvProvider::ready(
+                LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            )),
+            request_timeout: Duration::from_secs(10),
+            turn_idle_timeout: Duration::from_secs(600),
+            approval_timeout: None,
+            soft_cancel_grace_timeout: Duration::from_secs(5),
+            blobs_dir,
+            attachment_guard: None,
+            attachment_budget: BlobPromptBudget::ACP_DEFAULT,
+            runtime_store: store,
+            shutdown_token: CancellationToken::new(),
+        }
+    }
+
+    #[test]
+    fn acp_057_probe_cwd_resolution_and_in_memory_drop_cleanup() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "auriga-acp-probe-unit-{}-{nanos}",
+            std::process::id()
+        ));
+        let data_a = root.join("data-a");
+        let data_b = root.join("data-b");
+        let blobs_a = data_a.join("blobs");
+
+        let backend = AcpBackend::new(Arc::new(RwLock::new(HarnessRegistryConfig::new())));
+        assert_eq!(
+            backend.probe_cooldown_duration(),
+            Duration::from_secs(30),
+            "默认失败冷却窗口必须为 30 秒"
+        );
+        assert_eq!(CAPABILITY_PROBE_TIMEOUT_CAP, Duration::from_secs(5));
+
+        // 1. 优先 blobs_dir 父目录推导 <data_dir>/runtime/acp-probe-cwd。
+        let rt_blobs = test_runtime_config(Some(blobs_a), Some(&data_b));
+        let cwd_from_blobs = backend.resolve_or_create_probe_cwd(&rt_blobs);
+        assert!(cwd_from_blobs.exists());
+        assert_eq!(
+            cwd_from_blobs,
+            canonicalize_workspace_path(&data_a.join("runtime").join("acp-probe-cwd"))
+                .expect("canonical probe cwd from blobs")
+        );
+
+        // 2. blobs_dir 为空时，退回 runtime_store.data_dir() 推导 <data_dir>/runtime/acp-probe-cwd。
+        let rt_data_only = test_runtime_config(None, Some(&data_b));
+        let cwd_from_store = backend.resolve_or_create_probe_cwd(&rt_data_only);
+        assert!(cwd_from_store.exists());
+        assert_eq!(
+            cwd_from_store,
+            canonicalize_workspace_path(&data_b.join("runtime").join("acp-probe-cwd"))
+                .expect("canonical probe cwd from store")
+        );
+
+        // 3. 均空时使用纯内存隔离临时目录，并在 AcpBackend::drop 时自动清理。
+        let rt_in_memory = test_runtime_config(None, None);
+        let fallback_cwd = backend.resolve_or_create_probe_cwd(&rt_in_memory);
+        let raw_fallback = backend
+            .fallback_probe_cwd
+            .get()
+            .expect("fallback dir initialized")
+            .clone();
+        assert!(fallback_cwd.exists());
+        assert!(raw_fallback.exists());
+        assert_ne!(
+            fallback_cwd,
+            canonicalize_workspace_path(&std::env::current_dir().expect("cwd"))
+                .unwrap_or_else(|_| std::env::current_dir().expect("cwd"))
+        );
+        drop(backend);
+        assert!(
+            !raw_fallback.exists(),
+            "AcpBackend::drop 必须清理纯内存兜底探针目录：{raw_fallback:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn acp_057_generation_isolation_cooldown_and_non_degrading_merge() {
+        use auriga_harness_driver::AcpSessionModeOption;
+
+        let backend = AcpBackend::new(Arc::new(RwLock::new(HarnessRegistryConfig::new())));
+        let richer = AcpDiscoveredSessionConfig {
+            models: vec!["model-1".to_owned(), "model-2".to_owned()],
+            default_model: Some("model-1".to_owned()),
+            modes: vec![AcpSessionModeOption {
+                id: "edit".to_owned(),
+                label: "Edit".to_owned(),
+                description: None,
+            }],
+            default_mode: Some("edit".to_owned()),
+        };
+
+        // 1. 失败冷却写入与过期验证，以及已探测/旧世代防误冷却。
+        backend.set_capability_probe_failure_cooldown(Duration::from_millis(40));
+        backend.record_probe_failure_for_gen("agy", 0);
+        {
+            let guard = backend.probe_states.read().expect("read");
+            let state = guard.get("agy").expect("state");
+            assert!(is_in_probe_cooldown(
+                state,
+                Duration::from_millis(40),
+                Instant::now()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        {
+            let guard = backend.probe_states.read().expect("read");
+            let state = guard.get("agy").expect("state");
+            assert!(!is_in_probe_cooldown(
+                state,
+                Duration::from_millis(40),
+                Instant::now()
+            ));
+        }
+
+        // 2. 同世代先写入非空能力，随后空 initialize 探针不得降级覆写，且不会误记冷却。
+        let merged1 = backend.record_discovered_capabilities_for_gen("agy", 0, &richer, true);
+        assert_eq!(merged1.models, vec!["model-1", "model-2"]);
+        let empty = AcpDiscoveredSessionConfig::default();
+        let merged2 = backend.record_discovered_capabilities_for_gen("agy", 0, &empty, true);
+        assert_eq!(merged2.models, vec!["model-1", "model-2"]);
+        assert_eq!(merged2.default_model.as_deref(), Some("model-1"));
+        assert_eq!(merged2.permission_modes.len(), 1);
+        assert_eq!(merged2.default_permission_mode.as_deref(), Some("edit"));
+
+        // 已探测成功的世代不得被迟到失败记录写入冷却。
+        backend.record_probe_failure_for_gen("agy", 0);
+        assert!(
+            backend
+                .probe_states
+                .read()
+                .expect("read")
+                .get("agy")
+                .expect("state")
+                .last_failure_at
+                .is_none()
+        );
+
+        // 3. bump_harness_generation 递增世代、驱逐缓存与冷却，且拒绝旧世代回写污染。
+        backend.record_probe_failure_for_gen("agy-fail", 0);
+        backend.bump_harness_generation("agy-fail");
+        {
+            let guard = backend.probe_states.read().expect("read");
+            let state = guard.get("agy-fail").expect("state");
+            assert_eq!(state.generation, 1);
+            assert!(state.last_failure_at.is_none());
+            assert!(!state.probed_in_generation);
+            assert!(state.cached.is_none());
+        }
+        backend.bump_harness_generation("agy");
+        assert!(backend.capabilities_for("agy").models.is_empty());
+        let _ = backend.record_discovered_capabilities_for_gen("agy", 0, &richer, true);
+        assert!(
+            backend.capabilities_for("agy").models.is_empty(),
+            "旧世代 0 的结果不得污染新世代 1 缓存"
+        );
+        // 旧世代 0 失败也不得冷却新世代 1。
+        backend.record_probe_failure_for_gen("agy", 0);
+        assert!(
+            backend
+                .probe_states
+                .read()
+                .expect("read")
+                .get("agy")
+                .expect("state")
+                .last_failure_at
+                .is_none()
+        );
+    }
+}

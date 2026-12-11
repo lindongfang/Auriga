@@ -389,16 +389,26 @@ fn resolve_env_override_dir(var_name: &str) -> Option<PathBuf> {
     })
 }
 
-/// 采集已知外部 Harness（`codex` / `pi`）原生目录的只读有界参考体积。
+/// 由内置驱动描述符元数据动态采集外部 Harness 原生目录的只读有界参考体积。
 #[must_use]
 pub fn collect_native_harness_storage_refs() -> Vec<NativeHarnessStorageRef> {
     let home = resolve_user_home_dir();
-    let codex_dir =
-        resolve_env_override_dir("CODEX_HOME").or_else(|| home.as_ref().map(|h| h.join(".codex")));
-    let pi_dir = resolve_env_override_dir("PI_CODING_AGENT_DIR")
-        .or_else(|| home.as_ref().map(|h| h.join(".pi")));
+    let descriptors = crate::harness_adapter::drivers::builtin_catalog_descriptors();
+    let owned_entries: Vec<(String, Option<PathBuf>)> = descriptors
+        .iter()
+        .filter_map(|desc| {
+            let (env_var, subdir) = desc.native_storage_dir_spec()?;
+            let dir =
+                resolve_env_override_dir(env_var).or_else(|| home.as_ref().map(|h| h.join(subdir)));
+            Some((desc.harness_id().to_owned(), dir))
+        })
+        .collect();
+    let borrowed: Vec<(&str, Option<PathBuf>)> = owned_entries
+        .iter()
+        .map(|(id, dir)| (id.as_str(), dir.clone()))
+        .collect();
 
-    collect_native_harness_storage_refs_for(&[("codex", codex_dir), ("pi", pi_dir)])
+    collect_native_harness_storage_refs_for(&borrowed)
 }
 
 /// 基于显式路径列表执行有界原生目录扫描（便于并发单测隔离环境）。
@@ -975,5 +985,18 @@ low_disk_gib = 0
         assert!(t_many);
         assert_eq!(c_many, 10);
         assert_eq!(b_many, 10);
+    }
+
+    #[test]
+    fn builtin_catalog_descriptors_drive_native_storage_dir_specs() {
+        let descriptors = crate::harness_adapter::drivers::builtin_catalog_descriptors();
+        let specs: Vec<(&str, (&str, &str))> = descriptors
+            .iter()
+            .filter_map(|d| d.native_storage_dir_spec().map(|s| (d.harness_id(), s)))
+            .collect();
+        // 注意：按注册表与目录顺序精确衍生，不再在 storage_ops 中硬编码厂商清单。
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].1, ("CODEX_HOME", ".codex"));
+        assert_eq!(specs[1], ("pi", ("PI_CODING_AGENT_DIR", ".pi")));
     }
 }

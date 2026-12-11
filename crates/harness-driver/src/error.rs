@@ -36,10 +36,6 @@ impl AcpRiskSignal {
     }
 }
 
-/// 识别出的 Codex `activeTurnNotSteerable` 静态安全错误信息常量（零自由文本泄漏）。
-pub const ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE: &str =
-    "Codex App Server active turn is not steerable (activeTurnNotSteerable)";
-
 /// 协议中立的下行驱动错误风险/鉴权分类提示（供上层单次风控/鉴权错误脱敏分类消费）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DriverErrorHint {
@@ -109,15 +105,6 @@ pub enum DriverError {
 }
 
 impl DriverError {
-    /// 是否属于 Codex 服务端返回的“当前活跃回合不可插话”（`activeTurnNotSteerable`）业务拒绝错误。
-    #[must_use]
-    pub fn is_active_turn_not_steerable(&self) -> bool {
-        matches!(
-            self,
-            Self::JsonRpcError { message, .. } if message == ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE
-        )
-    }
-
     /// 提取错误中归类后的白名单风控/鉴权信号（若有）。
     #[must_use]
     pub fn risk_signal(&self) -> Option<AcpRiskSignal> {

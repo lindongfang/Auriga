@@ -11,18 +11,18 @@ pub mod error;
 pub mod transport;
 
 pub use elicitation::{
-    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationPayload, AcpElicitationRequest,
-    AcpExplicitOptionWire, AcpExplicitQuestionWire, BlockedUrlAuthNotice, BlockedUrlAuthObserver,
-    CodexUserInputOptionWire, CodexUserInputParamsWire, CodexUserInputQuestionWire,
-    CodexUserInputRequest, DriverElicitationAnswer, DriverElicitationDecision,
-    DriverElicitationOption, DriverElicitationQuestion, UnknownReverseRequestNotice,
-    UnknownReverseRequestObserver, build_acp_elicitation_response_value,
-    build_codex_user_input_response_value, parse_acp_elicitation_params,
-    parse_codex_user_input_params, sanitize_reverse_method_name,
+    DriverElicitationAnswer, DriverElicitationDecision, DriverElicitationOption,
+    DriverElicitationQuestion, InvalidElicitationParams, UnknownReverseRequestNotice,
+    UnknownReverseRequestObserver, sanitize_reverse_method_name,
 };
 pub use engines::acp::connection::{
     AcpConnection, AcpElicitationCallback, AcpElicitationRouter, AcpLaunchConfig,
     PermissionCallback, PermissionRouter, SessionEstablishedObserver, UpdateObserver, connect_acp,
+};
+pub use engines::acp::elicitation::{
+    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationPayload, AcpElicitationRequest,
+    AcpExplicitOptionWire, AcpExplicitQuestionWire, BlockedUrlAuthNotice, BlockedUrlAuthObserver,
+    build_acp_elicitation_response_value, parse_acp_elicitation_params,
 };
 pub use engines::acp::protocol::{
     AcpDiscoveredSessionConfig, AcpListedSession, AcpNegotiatedInfo, AcpPermissionDecision,
@@ -35,6 +35,11 @@ pub use engines::acp::protocol::{
     SessionSetModelParams, SessionSetModelResult, StandardAcpCodec, clone_extra_map,
 };
 pub use engines::acp::{connection, protocol};
+pub use engines::codex_app_server::{
+    ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE, CodexUserInputOptionWire, CodexUserInputParamsWire,
+    CodexUserInputQuestionWire, CodexUserInputRequest, build_codex_user_input_response_value,
+    is_codex_active_turn_not_steerable, parse_codex_user_input_params,
+};
 pub use engines::codex_app_server::{
     CODEX_APP_SERVER_PROTOCOL_CLIENT_NAME, CodexAppServerCodec, CodexAppServerConnection,
     CodexAppServerLaunchConfig, CodexApprovalCallback, CodexApprovalDecision, CodexApprovalKind,
@@ -58,10 +63,7 @@ pub use engines::codex_app_server::{
     connect_codex_app_server, connect_codex_multiplex_client, sanitize_codex_rpc_error,
     sanitize_codex_rpc_error_with_data, sanitize_turn_error_message,
 };
-pub use error::{
-    ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE, AcpDriverError, AcpRiskSignal, DriverError,
-    DriverErrorHint,
-};
+pub use error::{AcpDriverError, AcpRiskSignal, DriverError, DriverErrorHint};
 
 /// 受管子进程沙箱的隔离与回收约束配置。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

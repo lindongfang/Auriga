@@ -19,11 +19,13 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::elicitation::{
-    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationPayload, AcpElicitationRequest,
-    BlockedUrlAuthNotice, BlockedUrlAuthObserver, DriverElicitationDecision, PendingReverseKind,
-    UnknownReverseRequestNotice, UnknownReverseRequestObserver,
-    build_acp_elicitation_response_value, parse_acp_elicitation_params,
+    DriverElicitationDecision, UnknownReverseRequestNotice, UnknownReverseRequestObserver,
     sanitize_reverse_method_name,
+};
+use crate::engines::acp::elicitation::{
+    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationPayload, AcpElicitationRequest,
+    BlockedUrlAuthNotice, BlockedUrlAuthObserver, PendingReverseKind,
+    build_acp_elicitation_response_value, parse_acp_elicitation_params,
 };
 use crate::engines::acp::protocol::{
     AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams, AcpPermissionRequest,
