@@ -62,15 +62,36 @@ pub const DEFAULT_TURN_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 /// 本地软取消后默认等待受管进程优雅收口的宽限期。
 const DEFAULT_SOFT_CANCEL_GRACE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// 单个已知 Harness 的可执行路径、固定参数及可选覆写环境变量配置。
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// 单个已知 Harness 的可执行路径、固定入口前缀、驱动参数及可选覆写环境变量配置。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HarnessCommandSpec {
-    /// Harness 可执行文件路径（直接以 `Command::new` 拉起，禁止 Shell 字符串拼接）。
+    /// Harness 可执行文件路径（直接以 `Command::new` / `CreateProcessW` 拉起，禁止 Shell 字符串拼接）。
     pub program: PathBuf,
-    /// 启动附带参数列表。
+    /// 不可被 `customArgs` 覆盖的固定入口前缀（如经 `.cmd` shim 静态解析出的 Node 标志与入口 JS 脚本）。
+    pub fixed_prefix_args: Vec<OsString>,
+    /// 启动附带驱动参数列表（可被 `customArgs` 覆写）。
     pub args: Vec<OsString>,
+    /// 面向展示与 `doctor` 诊断的原始命令路径（命中 `.cmd` shim 时保留 `.cmd` 路径；原生直连为 `None`）。
+    pub display_program: Option<PathBuf>,
     /// 测试或诊断覆写环境变量（严禁打印至日志）。
     pub env_overrides: BTreeMap<String, String>,
+}
+
+impl HarnessCommandSpec {
+    /// 按序拼接固定入口前缀与有效驱动参数，供进程拉起原语直接透传。
+    #[must_use]
+    pub fn effective_args(&self) -> Vec<OsString> {
+        let mut out = Vec::with_capacity(self.fixed_prefix_args.len() + self.args.len());
+        out.extend(self.fixed_prefix_args.iter().cloned());
+        out.extend(self.args.iter().cloned());
+        out
+    }
+
+    /// 返回面向配置展示与诊断的原始程序路径（优先保留 `.cmd` shim 原始路径）。
+    #[must_use]
+    pub fn display_program_path(&self) -> &Path {
+        self.display_program.as_deref().unwrap_or(&self.program)
+    }
 }
 
 /// 宿主可配置 Harness 统一命令注册表（按 `harness_id` 单表索引，清退双轨命令表）。
@@ -897,7 +918,7 @@ impl HostHarnessAdapter {
             .with_descriptor(harness_id, |desc| desc.detect_command(&guard, env_snap))
             .ok()
             .flatten()?;
-        Some(spec.program.to_string_lossy().into_owned())
+        Some(spec.display_program_path().to_string_lossy().into_owned())
     }
 
     fn resolve_binary_for_doctor(
@@ -913,7 +934,10 @@ impl HostHarnessAdapter {
             desc.resolve_command(&guard, env_snap, &store)
         });
         match resolved {
-            Ok(cmd) => (true, Some(cmd.program.to_string_lossy().into_owned())),
+            Ok(cmd) => (
+                true,
+                Some(cmd.display_program_path().to_string_lossy().into_owned()),
+            ),
             Err(_) => (false, None),
         }
     }
@@ -1024,9 +1048,9 @@ impl HarnessPort for HostHarnessAdapter {
             {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
+            let initial_env = self.login_env.get_or_capture().await;
             if !self.runtime_store().is_initialized() {
-                let env_snap = self.login_env.get_or_capture().await;
-                self.ensure_cold_start_discovered(&env_snap);
+                self.ensure_cold_start_discovered(&initial_env);
             }
 
             let store = self.runtime_store();
@@ -1039,8 +1063,11 @@ impl HarnessPort for HostHarnessAdapter {
                     .or_else(|| Some(self.default_source_for(&hid))),
                 ..params
             };
-            let entry =
-                store.update_with_capabilities(&normalized_params, &current_capabilities)?;
+            let entry = store.update_with_capabilities_in_env(
+                &normalized_params,
+                &current_capabilities,
+                &initial_env,
+            )?;
 
             // D9 精准白名单换代：仅当可执行路径变化、custom_args 变化或停用驱动时触发平滑换代。
             let should_bump_generation = prev.custom_program != entry.custom_program
@@ -1910,6 +1937,7 @@ mod tests {
                 program: PathBuf::from("/mock/custom-native"),
                 args: Vec::new(),
                 env_overrides: BTreeMap::new(),
+                ..HarnessCommandSpec::default()
             },
         );
         let _ = adapter
@@ -2184,6 +2212,7 @@ mod tests {
                 program: PathBuf::from("mock-acp"),
                 args: Vec::new(),
                 env_overrides: BTreeMap::new(),
+                ..HarnessCommandSpec::default()
             },
         );
         let adapter = HostHarnessAdapter::with_env_provider_and_timeout(

@@ -72,6 +72,7 @@ fn dual_mock_registry(codex_env: BTreeMap<String, String>) -> HarnessRegistryCon
             program: find_mock_codex_exe(),
             args: Vec::new(),
             env_overrides: full_codex_env,
+            ..HarnessCommandSpec::default()
         },
     );
 
@@ -83,6 +84,7 @@ fn dual_mock_registry(codex_env: BTreeMap<String, String>) -> HarnessRegistryCon
             program: find_mock_acp_exe(),
             args: Vec::new(),
             env_overrides: acp_env,
+            ..HarnessCommandSpec::default()
         },
     );
     cfg

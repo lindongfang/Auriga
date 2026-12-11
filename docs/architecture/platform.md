@@ -16,6 +16,10 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 | **本地网络与路由变动只读监听（`net_watch`）** | `NotifyIpInterfaceChange` + `NotifyRouteChange2`（退出严格先 `CancelMibChangeNotify2` 再停防抖线程与释放上下文，半初始化失败即撤销） | `PF_ROUTE` 原始监控套接字 + `pipe` + `fcntl(FD_CLOEXEC / O_NONBLOCK)` + `poll` | `AF_NETLINK` (`RTMGRP_LINK \| RTMGRP_IPV4_IFADDR \| ...`) + `pipe2` + `poll` |
 
 - 拉起受管 Harness 子进程时严禁经过 Shell 字符串拼接，采用可执行文件绝对路径与显式 `stdio` 句柄白名单直接拉起，并清除指向本机 Owner 通道的环境变量（见 [ADR-0005](decisions.md)）。
+- **Windows 两阶段可执行发现与受限 npm `.cmd` shim 静态解析**：Windows 保持无 Shell 红线，严禁经 `cmd.exe` 或 PowerShell 拉起任意 `.cmd`/`.bat`/`.ps1` 或 POSIX `#!/bin/sh` 脚本；针对全球主流 Node.js CLI 在 Windows npm 全局目录仅生成 `<tool>.cmd` 与同目录无扩展名 `#!/bin/sh` 脚本的场景，[`crates/platform`](../../crates/platform/src/cmd_shim.rs) 实施两阶段确定性发现与静态解包：
+  1. **第一阶段全 `PATH` 原生二进制优先**：对不含扩展名的命令名，第一轮扫描全量 `PATH` 仅匹配原生 `.exe` / `.com`（移除空扩展名盲目命中），确保同目录 POSIX `#!/bin/sh` 脚本永不被误命中，且后序 `PATH` 中的原生 `.exe` 永不被前序 `.cmd` 遮蔽；
+  2. **第二阶段受限 `.cmd` shim 静态解析**：仅当全量 `PATH` 未命中原生 `.exe` / `.com` 时，第二轮扫描 `PATH` 中首个 `<tool>.cmd`（及显式配置的 `.cmd`）执行只读静态解析（`<= 4 KiB` 上限、白名单标准现代/旧版 `cmd-shim` 模板、可选静态安全 Node 运行时标志、双端物理 `canonicalize` 兼容 `nvm-windows`/`fnm` Junction 并严格校验入口位于 shim 同目录或受控 `node_modules` 子树内、扩展名限定 `.js`/`.mjs`/`.cjs`）；
+  3. **固定前缀分离与展示保留**：`node.exe` 优先定位 shim 同目录其次生效 `LoginEnvSnapshot` 的 `PATH`，`HarnessCommandSpec` 物理分离 `fixed_prefix_args`（Node 标志 + 规范化 JS 入口）与可被 `customArgs` 覆写的 `args`，始终无 Shell 直启 `node.exe` 并绑定 Job Object，同时保留原始 `.cmd` 路径供配置展示与 `auri doctor` 诊断；任意非标准 `.cmd`、可疑语法、越界逃逸、缺失原生 `node.exe` 及一切 `.bat`/`.ps1` 一律 Fail-Close 拦截。
 - **登录环境 `PATH` 安全快照采集**：针对 macOS / Linux 下桌面双击启动或服务模式不加载用户 `.zshrc` / `.bashrc` 导致工具链（如 Homebrew、`cargo`、`node`、`pnpm`、`mise`）缺失的问题，`crates/platform` 在宿主启动后台异步预热（3 秒有界超时，不阻塞本机通道冷启动）及本机显式触发 `harness_reload_env` 重载时，以非拼接参数安全调用用户登录 Shell（先输出哨兵标记，Linux 通过 `/usr/bin/env -0`、macOS 通过 `/usr/bin/awk` 遍历 `ENVIRON` 输出 NUL 分隔变量，避开 macOS BSD `env` 不支持 `-0`）采集基础环境快照；常规读取零阻塞命中快照，拉起 Harness 时采用无 Shell 直接 `exec` 注入并支持启动配置按项覆盖（见 [ADR-0017](decisions.md)、[ADR-0028](decisions.md)）。
 - **工作区路径规范化**：`crates/platform` 统一封装三平台物理路径规范化规则（消除 Windows 盘符大小写与 `\\?\` 扩展长路径前缀差异，解析 macOS `/var` → `/private/var` 等系统级符号链接），确保工作区注册与外部原生会话按同一物理目录准确归组。
 

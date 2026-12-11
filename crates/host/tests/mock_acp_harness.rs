@@ -103,6 +103,7 @@ fn run_crash_worker() {
                 program: mock_exe,
                 args: Vec::new(),
                 env_overrides: envs,
+                ..HarnessCommandSpec::default()
             },
         );
         let paths = HostPaths::from_data_dir(&data_dir, data_dir.join("logs")).expect("paths");

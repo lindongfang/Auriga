@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
 use crate::harness_adapter::BlobPromptBudget;
-use crate::harness_adapter::descriptor::{HarnessDescriptor, find_preferred_binary_in_env};
+use crate::harness_adapter::descriptor::{HarnessDescriptor, apply_resolved_executable};
 use crate::harness_adapter::spi::{DriverRuntimeConfig, HarnessDriverBackend};
 #[cfg(test)]
 use crate::harness_adapter::topology::shared_server::MAX_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT as MAX_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT;
@@ -40,7 +40,7 @@ use crate::harness_adapter::topology::shared_server::{
     parse_shared_daemon_idle_sleep_timeout_env,
 };
 use crate::harness_adapter::{DriverTrack, HarnessRegistryConfig, NativeLifecycle};
-use crate::harness_guardrails::HarnessRuntimeStore;
+use crate::harness_guardrails::{HarnessRuntimeStore, resolve_configured_program_in_env};
 use crate::logging::redact_sensitive_text;
 
 use super::CODEX_NATIVE_SESSION_PREFIX;
@@ -104,12 +104,9 @@ pub fn resolve_codex_native_command(
     login_env: &LoginEnvSnapshot,
 ) -> Option<crate::harness_adapter::HarnessCommandSpec> {
     if let Some(mut spec) = commands.get(harness_id).cloned() {
-        if spec.program.components().count() <= 1
-            && let Some(raw_name) = spec.program.to_str()
-            && let Some(resolved) = find_preferred_binary_in_env(raw_name, login_env)
-        {
-            spec.program = resolved;
-        }
+        let raw = spec.program.to_string_lossy().into_owned();
+        let resolved = resolve_configured_program_in_env(&raw, login_env).ok()?;
+        apply_resolved_executable(&mut spec, resolved);
         return Some(spec);
     }
     CodexDescriptor
@@ -1199,7 +1196,7 @@ impl CodexAppServerBackend {
             .resolve_or_create_empty_cwd(runtime.blobs_dir.as_deref())?;
 
         let mut proc_spec = ManagedProcessSpec::new(&cmd.program);
-        proc_spec.args.clone_from(&cmd.args);
+        proc_spec.args = cmd.effective_args();
         proc_spec.cwd = Some(empty_cwd);
         proc_spec.base_env = env_snap.as_env_map().clone();
         proc_spec.env_overrides.clone_from(&cmd.env_overrides);
@@ -1815,6 +1812,7 @@ mod tests {
                     OsString::from("--custom-flag"),
                 ],
                 env_overrides: BTreeMap::new(),
+                ..crate::harness_adapter::HarnessCommandSpec::default()
             },
         );
         let backend = CodexAppServerBackend::new(Arc::new(RwLock::new(reg)));

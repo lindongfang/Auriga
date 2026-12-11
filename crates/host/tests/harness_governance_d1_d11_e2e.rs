@@ -711,6 +711,7 @@ async fn d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2
                     empty_home.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     reg.register(
@@ -726,6 +727,7 @@ async fn d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2
                     acp_wire.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     cfg.harness_registry = reg;
@@ -924,6 +926,7 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
                     lru_meta.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     cfg_lru.harness_registry = reg_lru;
@@ -1056,6 +1059,7 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
                     diff_wire.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     reg_diff.register(
@@ -1067,6 +1071,7 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
                 "AURIGA_HOST_TEST_MOCK_ACP".to_owned(),
                 "1".to_owned(),
             )]),
+            ..HarnessCommandSpec::default()
         },
     );
     cfg_diff.harness_registry = reg_diff;
@@ -1152,6 +1157,7 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
                     gate_dir.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     cfg.harness_registry = reg;
@@ -1338,6 +1344,7 @@ async fn d9_whitelist_generation_swap_and_reload_env_local_only_e2e() {
                     swap_wire.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     cfg_swap.harness_registry = reg_swap;
@@ -1475,6 +1482,7 @@ async fn d9_whitelist_generation_swap_and_reload_env_local_only_e2e() {
             program: find_mock_acp_exe(),
             args: Vec::new(),
             env_overrides: BTreeMap::new(),
+            ..HarnessCommandSpec::default()
         },
     );
     cfg_rel.harness_registry = reg_rel;
@@ -1552,6 +1560,7 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
                     wire_b.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     cfg_b.harness_registry = reg_b;

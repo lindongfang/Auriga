@@ -864,6 +864,7 @@ async fn native_plugin_missing_binary_errors_without_falling_back_to_acp() {
             program: PathBuf::from("fake-acp-binary"),
             args: Vec::new(),
             env_overrides: BTreeMap::new(),
+            ..HarnessCommandSpec::default()
         },
     );
     let custom_err = adapter

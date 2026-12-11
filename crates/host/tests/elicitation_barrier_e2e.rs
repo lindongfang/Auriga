@@ -90,6 +90,7 @@ fn mock_codex_registry(env_overrides: BTreeMap<String, String>) -> HarnessRegist
             program: find_mock_codex_exe(),
             args: Vec::new(),
             env_overrides: full_env,
+            ..HarnessCommandSpec::default()
         },
     );
     cfg
