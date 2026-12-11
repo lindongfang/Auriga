@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { HarnessCapabilities, SessionTimelineState, TimelineGenerationToken } from "@auriga/contract-client";
@@ -7,7 +7,11 @@ import {
   FORBIDDEN_HTML_SINKS,
   FORBIDDEN_NATIVE_SELECT,
   findViolations,
+  isDesktopPreviewOrMockFixture,
+  listSourceFiles,
+  stripJsComments,
 } from "../support/source-scan.mjs";
+import { createMockWorkbenchTransport } from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
 import { MAX_EPHEMERAL_BLOB_BYTES } from "../../apps/desktop-workbench/src/workbench/platform-port.js";
 import {
   buildOutboundPromptPayload,
@@ -750,10 +754,19 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     expect(imgAllowed).toEqual({ ok: true });
   });
 
-  it("WKBN-050: 共享驱动展示助手、保守零能力回退与业务源码清除 codex 硬编码特判", () => {
+  it("WKBN-050: 共享驱动展示助手、保守零能力回退与全非图标业务源码彻底清除 codex 硬编码特判", () => {
+    // 1. FALLBACK_EMPTY_HARNESS_CAPABILITIES 全部 7 项新增边界字段保守闭合为 false / []
     expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsInteractiveApproval).toBe(false);
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsElicitation).toBe(false);
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsNativeResume).toBe(false);
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsExternalSessions).toBe(false);
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsExternalPreview).toBe(false);
     expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsImageAttachments).toBe(false);
     expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.optionDescriptors).toEqual([]);
+
+    // 2. Mock 预设与展示辅助函数对齐自定义驱动（zero-codex 模式）
+    const mockCustom = createMockWorkbenchTransport("local_owner", { customDriversOnly: true });
+    expect(mockCustom.transport).toBeDefined();
 
     expect(
       formatHarnessDisplayName("custom-acp-cli", { displayName: "Custom ACP" }),
@@ -765,25 +778,44 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
       selectFirstEnabledHarnessId([
         { harnessId: "disabled-first", enabled: false },
         { harnessId: "claude-acp", enabled: true },
-        { harnessId: "codex", enabled: true },
+        { harnessId: "custom-agent", enabled: true },
       ]),
     ).toBe("claude-acp");
 
-    const nonIconProdFiles = [
-      "src/workbench/DesktopWorkbenchApp.tsx",
-      "src/workbench/composer/ComposerDock.tsx",
-      "src/workbench/composer/composer-model.ts",
-      "src/workbench/sidebar/WorkbenchSidebar.tsx",
-      "src/workbench/sidebar/DirectoryExternalSessions.tsx",
-      "src/workbench/sidebar/sidebar-model.ts",
-      "src/workbench/inspector/InspectorPanel.tsx",
-      "src/workbench/inspector/inspector-model.ts",
-      "src/workbench/modals/NewSessionModal.tsx",
-      "src/workbench/modals/session-modals-model.ts",
-    ];
-    for (const rel of nonIconProdFiles) {
-      const content = readFileSync(join(APP_ROOT, rel), "utf8");
-      expect(content, `${rel} 不得保留非图标 "codex" 字符串硬编码`).not.toMatch(/["']codex["']/);
+    // 3. 递归扫描 clients/apps/desktop-workbench/src/ 全部生产源文件，仅豁免品牌图标表、官方只读 metadata 字典与注释/测试夹具
+    const srcRoot = join(APP_ROOT, "src");
+    const prodFiles = listSourceFiles(srcRoot);
+    expect(prodFiles.length).toBeGreaterThan(25);
+
+    const leakedCodexRefs: string[] = [];
+    for (const fullPath of prodFiles) {
+      const rel = relative(APP_ROOT, fullPath).split(sep).join("/");
+      if (isDesktopPreviewOrMockFixture(fullPath)) continue;
+      if (rel === "src/components/ui/icon-paths.ts") continue;
+
+      let code = stripJsComments(readFileSync(fullPath, "utf8"));
+      if (rel === "src/components/harness-presentation.ts") {
+        code = code.replace(
+          /const CANONICAL_HARNESS_LABELS[\s\S]*?\n\};\r?\n?/,
+          "",
+        );
+      } else if (rel === "src/workbench/settings/settings-helpers.ts") {
+        code = code.replace(
+          /export const OFFICIAL_HARNESS_INSTALL_HINTS[\s\S]*?\n\};\r?\n?/,
+          "",
+        );
+      }
+
+      const lines = code.split(/\r?\n/);
+      lines.forEach((lineText, idx) => {
+        if (/codex/i.test(lineText)) {
+          leakedCodexRefs.push(`${rel}:${idx + 1}: ${lineText.trim()}`);
+        }
+      });
     }
+    expect(
+      leakedCodexRefs,
+      `生产非图标源码禁止残留任何 Codex 硬编码特判或默认假定：\n${leakedCodexRefs.join("\n")}`,
+    ).toEqual([]);
   });
 });

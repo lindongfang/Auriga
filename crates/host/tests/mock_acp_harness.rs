@@ -568,7 +568,13 @@ fn run_mock_acp_stdio(pi_compat_mode: bool) {
                 b03_profile.as_deref(),
             ),
             "session/set_mode" | "session/set_model" if b03_profile.is_some() => {
-                handle_b03_session_config_rpc(&mut stdout, id, method, b03_profile.as_deref());
+                handle_b03_session_config_rpc(
+                    &msg,
+                    &mut stdout,
+                    id,
+                    method,
+                    b03_profile.as_deref(),
+                );
             }
             "session/resume" | "session/load" => {
                 restored_child_pending = dispatch_mock_session_restore(
@@ -939,6 +945,7 @@ fn merge_b03_fields(result: &mut Value, profile: Option<&str>) {
 }
 
 fn handle_b03_session_config_rpc(
+    msg: &Value,
     stdout: &mut impl Write,
     id: Option<&Value>,
     method: &str,
@@ -956,6 +963,20 @@ fn handle_b03_session_config_rpc(
             }),
         );
     } else {
+        if method == "session/set_mode"
+            && let Some(persist_path) = env::var_os("AURIGA_MOCK_ACP_PERSIST_MODE_FILE")
+            && let Some(mode_id) = msg["params"]["modeId"].as_str()
+            && let Some(prof) = profile
+        {
+            let mut state_val = b03_acp_session_config_fields(prof);
+            if let Some(modes_obj) = state_val.get_mut("modes").and_then(Value::as_object_mut) {
+                modes_obj.insert(
+                    "currentModeId".to_owned(),
+                    Value::String(mode_id.to_owned()),
+                );
+            }
+            let _ = fs::write(persist_path, state_val.to_string());
+        }
         mock_result(stdout, id, &serde_json::json!({ "ok": true }));
     }
 }
@@ -1299,7 +1320,8 @@ fn mock_initialize_result(params: &Value, v2: bool, replay: bool) -> Value {
         }
         return serde_json::json!({ "protocolVersion": 2, "info": info, "capabilities": capabilities });
     }
-    let mut capabilities = serde_json::json!({ "loadSession": true });
+    let no_load = env::var("AURIGA_MOCK_ACP_NO_LOAD_SESSION").is_ok_and(|v| v == "1");
+    let mut capabilities = serde_json::json!({ "loadSession": !no_load });
     let mut session_caps = serde_json::Map::new();
     if !replay {
         session_caps.insert("resume".to_owned(), serde_json::json!({}));

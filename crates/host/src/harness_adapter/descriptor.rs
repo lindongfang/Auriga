@@ -907,7 +907,9 @@ mod tests {
     #[test]
     fn acp_062_declarative_builtin_descriptors_single_source_consistency() {
         let builtins = declarative_builtin_descriptors();
-        assert!(!builtins.is_empty());
+        let builtin_ids: Vec<&str> = builtins.iter().map(|d| d.harness_id()).collect();
+        assert!(builtin_ids.contains(&"pi"));
+        assert!(builtin_ids.contains(&"agy"));
         for desc in builtins {
             let resolved = declarative_descriptor_for(desc.harness_id());
             assert_eq!(resolved.harness_id(), desc.harness_id());

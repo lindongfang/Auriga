@@ -16097,9 +16097,31 @@ mod p3_cp1_issue424_tests {
         }
 
         // 2. 非默认值进入初始配置与 turnOptions 透传；卸载后再 prompt(无选项) 不产生二轮 set_session_config。
+        assert_sess_040_custom_override_and_resume(&app, &owner, &state).await;
+
+        // 3. 拒绝未声明驱动与作用域错误，以及冷态未探测/未声明会话上的非法或未声明 turnOptions 前置零唤醒拦截。
+        let calls_before_cold = state.start_with_config_calls.lock().expect("starts").len();
+        let sid_cold_plain =
+            create_session_id(&app, &owner, "s40-cold-plain", "plain-acp", None, None).await;
+        assert_sess_040_option_rejections(&app, &owner, &sid_default, &sid_cold_plain).await;
+        assert_eq!(
+            state.start_with_config_calls.lock().expect("starts").len(),
+            calls_before_cold,
+            "冷态非法或未声明 turnOptions 必须前置直拒，绝不唤醒底层子进程"
+        );
+        app.shutdown_sessions().await;
+    }
+
+    async fn assert_sess_040_custom_override_and_resume(
+        app: &ControlPlaneApp,
+        owner: &crate::domain::trust::ConnectionGrant,
+        state: &Cp1TestHarnessState,
+    ) {
+        use std::collections::BTreeMap;
+
         let sid_custom = create_session_with_options(
-            &app,
-            &owner,
+            app,
+            owner,
             "s40-create-custom",
             "rich-acp",
             None,
@@ -16109,8 +16131,8 @@ mod p3_cp1_issue424_tests {
         .await;
         assert!(matches!(
             prompt_with_turn_options(
-                &app,
-                &owner,
+                app,
+                owner,
                 "s40-prompt-deep",
                 &sid_custom,
                 "deep think",
@@ -16134,8 +16156,8 @@ mod p3_cp1_issue424_tests {
         app.unload_session(&sid_custom).await;
         assert!(matches!(
             prompt_with_turn_options(
-                &app,
-                &owner,
+                app,
+                owner,
                 "s40-prompt-resumed",
                 &sid_custom,
                 "after resume",
@@ -16145,16 +16167,13 @@ mod p3_cp1_issue424_tests {
             CommandOutcome::Ok { .. }
         ));
         assert_eq!(state.set_config_calls.load(Ordering::SeqCst), 0);
-
-        // 3. 拒绝未声明驱动与作用域错误，前置拦截零副作用。
-        assert_sess_040_option_rejections(&app, &owner, &sid_default).await;
-        app.shutdown_sessions().await;
     }
 
     async fn assert_sess_040_option_rejections(
         app: &ControlPlaneApp,
         owner: &crate::domain::trust::ConnectionGrant,
         sid_default: &str,
+        sid_cold_plain: &str,
     ) {
         use std::collections::BTreeMap;
 
@@ -16213,6 +16232,38 @@ mod p3_cp1_issue424_tests {
         .await;
         assert!(matches!(
             bad_undeclared,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+        let cold_reserved = prompt_with_turn_options(
+            app,
+            owner,
+            "s40-cold-reserved",
+            sid_cold_plain,
+            "reserved cold",
+            BTreeMap::from([("model".to_owned(), "spoof".to_owned())]),
+        )
+        .await;
+        assert!(matches!(
+            cold_reserved,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+        let cold_undeclared = prompt_with_turn_options(
+            app,
+            owner,
+            "s40-cold-undeclared",
+            sid_cold_plain,
+            "undeclared cold",
+            BTreeMap::from([("unknown_cold".to_owned(), "x".to_owned())]),
+        )
+        .await;
+        assert!(matches!(
+            cold_undeclared,
             CommandOutcome::Err {
                 category: ContractErrorCategory::CapabilityUnsupported,
                 ..
@@ -16346,6 +16397,68 @@ mod p3_cp1_issue424_tests {
         ));
 
         assert_partial_watch_and_list_sync(&app, &owner, &mut watch_rx, rev_before, &sid).await;
+        assert_sess_041_full_fail_and_resume_consistency(&app, &owner, &state, &mut watch_rx, &sid)
+            .await;
         app.shutdown_sessions().await;
+    }
+
+    async fn assert_sess_041_full_fail_and_resume_consistency(
+        app: &ControlPlaneApp,
+        owner: &crate::domain::trust::ConnectionGrant,
+        state: &Cp1TestHarnessState,
+        watch_rx: &mut tokio::sync::watch::Receiver<u64>,
+        sid: &str,
+    ) {
+        use std::collections::BTreeMap;
+
+        // 空 applied_patch 全失败对照组：原 model / permissionMode / sessionOptions 不发生任何漂移。
+        *state.partial_set_config_error.lock().expect("inject full") =
+            Some(crate::ports::harness::SessionConfigApplyError::new(
+                ContractErrorCategory::CapabilityUnsupported,
+            ));
+        let full_fail = app
+            .execute_idempotent_command(
+                owner,
+                "s41-full-fail",
+                CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                    session_id: sid.to_owned(),
+                    model: Some("m-v2".to_owned()),
+                    permission_mode: Some("read-only".to_owned()),
+                    session_options: BTreeMap::new(),
+                }),
+            )
+            .await;
+        assert!(matches!(
+            full_fail,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+
+        // 卸载后执行 resume（无选项 prompt）：同步 mock 远端已局部落地的持久化态，保持 workspace-write + strict，不触发二次 set_session_config 覆写。
+        *state.opened_initial_mode.lock().expect("pm") = Some("workspace-write".to_owned());
+        *state.opened_initial_session_options.lock().expect("opts") =
+            BTreeMap::from([("sandbox_tier".to_owned(), "strict".to_owned())]);
+        app.unload_session(sid).await;
+        let rev_before_resume = *watch_rx.borrow_and_update();
+        let sets_before_resume = state.set_config_calls.load(Ordering::SeqCst);
+        assert!(matches!(
+            prompt_with_turn_options(
+                app,
+                owner,
+                "s41-resume",
+                sid,
+                "resume check",
+                BTreeMap::new()
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert_eq!(
+            state.set_config_calls.load(Ordering::SeqCst),
+            sets_before_resume
+        );
+        assert_partial_watch_and_list_sync(app, owner, watch_rx, rev_before_resume, sid).await;
     }
 }

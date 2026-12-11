@@ -435,8 +435,9 @@
      - **`auriga-proc-spawner` 常驻 4 OS 线程池（取代无界按需线程生成）**：将异步进程启动工坊收敛为 4 条永不退出的固定命名 OS 线程加有界队列，在控制瞬时拉起风暴同时永久护住 Linux `PR_SET_PDEATHSIG` 绑定在恒定存活线程上的安全性不变量。
   3. **局部 Config 落地同步（`SessionConfigApplyError { category, applied_patch }`）**：
      - `set_session_config(&self, patch: &SessionOptionPatch) -> BoxFuture<'_, Result<(), SessionConfigApplyError>>` 要求所有驱动在发往远端前最先拒收未声明的非空扩展选项（返回 `CapabilityUnsupported`）；若多维度顺序应用期间先步已落盘而后续步失败，通过 `applied_patch` 将已生效切片及时合入 `SessionActor` 内存快照并即时广播 `SessionsSummary` Watch，同步返回真实错误分类。
-  4. **单数据源与前端去硬编码**：
+  4. **单数据源、按需演进门禁与前端去硬编码**：
      - `descriptor.rs` 提取 `BUILTIN_DECLARATIVE_DESCRIPTORS` 静态单数据源同时驱动 `declarative_builtin_descriptors()` 与 `declarative_descriptor_for()`；
+     - **按需扩展边界门禁（严禁空骨架提前引入）**：明确将 `NativeLifecycle::TurnProcess` 枚举扩展及非 stdio/HTTP-SSE 服务传输（如服务式进程或持久化远端传输）列为「按需演进扩展点」，在无真实接入驱动落地前严禁在控制面或 `host` 引入未使用的空壳结构体或占位代码（`YAGNI`）；
      - 桌面前端集中导出 `FALLBACK_EMPTY_HARNESS_CAPABILITIES`、`formatHarnessDisplayName` 与 `selectFirstEnabledHarnessId`，清除全部非图标 `"codex"` 硬编码特判与全能回退，在 `ComposerDock` 按 `supportsImageAttachments` 前置拒图放行文档，并在 `DirectoryExternalSessions` 通过非阻断能力标识显隐护住未声明驱动的按需尝试行为。
 - **影响**：
   - 全仓现有 7-Crate 架构依赖拓扑及 `auriga-contract` 对外向后兼容性零破坏（未知/旧端省略新字段安全反序列化）；

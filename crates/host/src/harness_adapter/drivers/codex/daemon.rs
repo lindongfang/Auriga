@@ -2365,4 +2365,23 @@ mod tests {
         assert!(weak.upgrade().is_none(), "Arc 释放后 Weak 必须立即失效");
         cfg_notify.notify_waiters();
     }
+
+    #[test]
+    fn build_codex_capabilities_populates_all_six_boundary_flags_and_empty_descriptors() {
+        let backend =
+            CodexAppServerBackend::new(Arc::new(RwLock::new(HarnessRegistryConfig::new())));
+        let caps = backend.build_codex_capabilities(&CodexLocalConfigDefaults {
+            model: Some("gpt-5.4-codex".to_owned()),
+            sandbox_mode: Some("read-only".to_owned()),
+        });
+        assert_eq!(caps.driver_track, DriverTrackWire::Native);
+        assert!(caps.supports_interactive_approval);
+        assert!(caps.supports_elicitation);
+        assert!(caps.supports_native_resume);
+        assert!(caps.supports_external_sessions);
+        assert!(caps.supports_external_preview);
+        assert!(caps.supports_image_attachments);
+        assert!(caps.option_descriptors.is_empty());
+        assert_eq!(caps.default_permission_mode.as_deref(), Some("read-only"));
+    }
 }

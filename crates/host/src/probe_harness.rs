@@ -1741,6 +1741,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn probe_six_boundary_flags_and_options_rejected() {
+        let port = ProbeHarnessPort::new();
+        let codex_caps = port.capabilities("codex").await;
+        assert!(codex_caps.supports_interactive_approval);
+        assert!(codex_caps.supports_elicitation);
+        assert!(codex_caps.supports_native_resume);
+        assert!(codex_caps.supports_external_sessions);
+        assert!(codex_caps.supports_external_preview);
+        assert!(codex_caps.supports_image_attachments);
+        assert!(codex_caps.option_descriptors.is_empty());
+
+        let pi_caps = port.capabilities("pi").await;
+        assert!(pi_caps.supports_interactive_approval);
+        assert!(pi_caps.supports_elicitation);
+        assert!(!pi_caps.supports_native_resume);
+        assert!(!pi_caps.supports_external_sessions);
+        assert!(!pi_caps.supports_external_preview);
+        assert!(!pi_caps.supports_image_attachments);
+        assert!(pi_caps.option_descriptors.is_empty());
+
+        let opened = port
+            .start_session(HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ".".to_owned(),
+                root_session_id: None,
+            })
+            .await
+            .expect("open codex probe session");
+        assert_eq!(
+            opened
+                .handle
+                .set_session_config(&SessionOptionPatch {
+                    session_options: std::collections::BTreeMap::from([(
+                        "undeclared_opt".to_owned(),
+                        "1".to_owned()
+                    )]),
+                    ..SessionOptionPatch::default()
+                })
+                .await,
+            Err(SessionConfigApplyError::unsupported())
+        );
+        assert_eq!(
+            opened
+                .handle
+                .prompt_with_options(
+                    "hi",
+                    &[],
+                    &TurnPromptOptions {
+                        effort: None,
+                        turn_options: std::collections::BTreeMap::from([(
+                            "undeclared_turn".to_owned(),
+                            "1".to_owned()
+                        )]),
+                    }
+                )
+                .await,
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+    }
+
+    #[tokio::test]
     async fn probe_plan_and_elicitation_scenarios() {
         let port = ProbeHarnessPort::new();
         let mut opened = port

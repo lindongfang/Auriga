@@ -34,7 +34,8 @@ use crate::domain::session_config::{
     SessionConfigValidationError, is_unprobed_standard_acp,
     validate_configured_against_capabilities,
     validate_initial_session_config_with_options_detailed, validate_options_for_scope_detailed,
-    validate_session_config_syntax, validate_session_config_update, validate_turn_options,
+    validate_options_syntax_detailed, validate_session_config_syntax,
+    validate_session_config_update, validate_turn_options,
 };
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort};
 use crate::ports::browser::{ExternalBrowserPort, UnsupportedExternalBrowserPort};
@@ -1946,8 +1947,12 @@ impl ActorContext {
         let norm_turn_options = if options.turn_options.is_empty() {
             BTreeMap::new()
         } else {
-            self.refresh_cold_capabilities_if_needed(|c| !c.option_descriptors.is_empty())
-                .await?;
+            // 非法语法/保留键/超限先行拦截，未声明扩展选项仅刷能力快照而绝不盲目唤醒冷态子进程。
+            validate_options_syntax_detailed(&options.turn_options)
+                .map_err(SessionConfigValidationError::category)?;
+            if self.harness.is_none() && self.capabilities.option_descriptors.is_empty() {
+                self.capabilities = self.harness_port.capabilities(&self.harness_id).await;
+            }
             validate_turn_options(&options.turn_options, &self.capabilities)?
         };
         let norm_options = TurnPromptOptions {

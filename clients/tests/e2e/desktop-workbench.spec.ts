@@ -2332,4 +2332,95 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
 
     guards.assertZeroErrors();
   });
+
+  test("WKBN-050: 纯自定义驱动（零 Codex）全工作台、四大弹窗、检视区与双视口布局验收", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?customDriversOnly=1");
+
+    await expect(page.getByTestId("workbench-shell")).toBeVisible();
+    await expect(page.getByTestId("sidebar-session-sess-alpha")).toBeVisible();
+    await expect(page.getByTestId("sidebar-session-sess-beta")).toBeVisible();
+    await expect(page.getByTestId("workbench-shell")).not.toContainText(/codex/i);
+
+    // 1. NewSessionModal：列出自定义驱动、零 Codex 选项并正确按首个启用自定义驱动创建会话
+    const dirKey = "auriga-preview::D:/Workspace/Auriga";
+    await page.getByTestId(`sidebar-dir-menu-${dirKey}`).click();
+    await page.getByTestId("dir-context-menu-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await expect(page.getByTestId("new-session-harness-custom-acp")).toBeVisible();
+    await expect(page.getByTestId("new-session-harness-acme-agent")).toBeVisible();
+    await expect(page.getByTestId("new-session-harness-codex")).toHaveCount(0);
+    await expect(page.getByTestId("modal-new-session")).not.toContainText(/codex/i);
+
+    await page.getByTestId("new-session-title-input").fill("自定义驱动新会话");
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    const createPayload = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return [...calls].reverse().find((c) => c.action === "session_create")?.payload as
+        | { harnessId?: string }
+        | undefined;
+    });
+    expect(createPayload?.harnessId).toBe("custom-acp");
+
+    // 2. 检视面板：自定义支持审查的新建空闲会话不得展示硬编码 Codex 文案
+    const reviewBtn = page.getByTestId("inspector-code-review-btn");
+    await expect(reviewBtn).toBeVisible();
+    await expect(reviewBtn).toHaveAttribute(
+      "title",
+      "启动原生内联代码审查（session_review）",
+    );
+    await page.getByTestId("sidebar-session-select-sess-alpha").click();
+
+    // 3. ForkSessionModal：建议分支按自定义驱动泛化生成且无 Codex 备选
+    await page.getByTestId("sidebar-session-menu-sess-alpha").click();
+    await page.getByTestId("context-menu-fork").click();
+    await expect(page.getByTestId("modal-fork-session")).toBeVisible();
+    await expect(page.getByTestId("fork-harness-custom-acp")).toBeVisible();
+    await expect(page.getByTestId("fork-harness-codex")).toHaveCount(0);
+    await expect(page.getByTestId("fork-branch-input")).toHaveValue(/custom-acp-f1$/);
+    await expect(page.getByTestId("modal-fork-session")).not.toContainText(/codex/i);
+    await page.getByTestId("modal-fork-close").click();
+
+    // 4. DirectoryExternalSessions + ExternalPreviewList：自定义驱动按能力切换与只读预览闭环
+    await openExternalSessionsModal(page, dirKey);
+    await expect(page.getByTestId(`dir-external-driver-${dirKey}-custom-acp`)).toHaveAttribute(
+      "data-capability-supported",
+      "true",
+    );
+    const acmeExtPill = page.getByTestId(`dir-external-driver-${dirKey}-acme-agent`);
+    await expect(acmeExtPill).toHaveAttribute("data-capability-supported", "false");
+    await acmeExtPill.click();
+    await expect(page.getByTestId(`dir-external-cap-hint-${dirKey}`)).toContainText(
+      "Acme Agent 未声明支持外部历史列表",
+    );
+    await page.getByTestId(`dir-external-driver-${dirKey}-custom-acp`).click();
+    await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
+    await page.getByTestId("dir-external-item-ext-nat-xss").click();
+    await expect(page.getByTestId("external-preview-header")).toBeVisible();
+    await expect(page.getByTestId("external-preview-header")).not.toContainText(/codex/i);
+    await page.getByTestId("leave-external-preview-btn").click();
+
+    // 5. HarnessesTab（无 focusHarnessId 时自动展开首个启用自定义驱动，零 Codex 卡片）
+    await page.getByTestId("sidebar-open-settings").click();
+    await page.getByTestId("settings-nav-harnesses").click();
+    await expect(page.getByTestId("harness-card-codex")).toHaveCount(0);
+    await expect(page.getByTestId("harness-card-custom-acp")).toBeVisible();
+    await expect(page.getByTestId("harness-card-acme-agent")).toBeVisible();
+    await expect(page.getByTestId("harness-config-panel-custom-acp")).toBeVisible();
+    await expect(page.getByTestId("settings-modal")).not.toContainText(/codex/i);
+    await assertShellBoundsAndInvariants(page);
+    await page.getByTestId("settings-close-btn").click();
+
+    // 6. 390x600 窄视口开合侧栏并校验零横向溢出
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.getByTestId("aw-toggle-sidebar-btn").click();
+    await expect(page.getByTestId("aw-left-sidebar")).toBeVisible();
+    await assertShellBoundsAndInvariants(page);
+
+    guards.assertZeroErrors();
+  });
 });

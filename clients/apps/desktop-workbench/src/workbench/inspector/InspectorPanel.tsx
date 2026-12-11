@@ -400,7 +400,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                   title={
                     props.codeReviewDisabled && props.codeReviewDisabledReason
                       ? props.codeReviewDisabledReason
-                      : "启动 Codex 原生内联代码审查（session_review）"
+                      : "启动原生内联代码审查（session_review）"
                   }
                   onClick={() => props.onOpenCodeReview?.()}
                 >

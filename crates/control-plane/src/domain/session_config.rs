@@ -1075,4 +1075,46 @@ mod tests {
             Some("fast-lane")
         );
     }
+
+    #[test]
+    fn sess_040_multibyte_utf8_option_byte_bounds() {
+        // 键名限制为 ASCII 标识符字符且按字节精确卡 64B vs 65B；值允许多字节 UTF-8 且按 UTF-8 字节精确卡 512B vs 513B。
+        let ascii_key_64 = "k".repeat(64);
+        let ascii_key_65 = "k".repeat(65);
+        assert_eq!(
+            validate_options_syntax_detailed(&BTreeMap::from([(
+                ascii_key_64.clone(),
+                "v".to_owned()
+            )])),
+            Ok(BTreeMap::from([(ascii_key_64, "v".to_owned())]))
+        );
+        assert_eq!(
+            validate_options_syntax_detailed(&BTreeMap::from([(ascii_key_65, "v".to_owned())])),
+            Err(SessionConfigValidationError::InvalidSessionOption)
+        );
+        assert_eq!(
+            validate_options_syntax_detailed(&BTreeMap::from([(
+                "中文键".to_owned(),
+                "v".to_owned()
+            )])),
+            Err(SessionConfigValidationError::InvalidSessionOption)
+        );
+
+        // "值" 为 3 字节 UTF-8 字符：170 * 3 + 2 = 512 字节放行，170 * 3 + 3 = 513 字节拦截。
+        let utf8_val_512 = format!("{}ab", "值".repeat(170));
+        let utf8_val_513 = format!("{}abc", "值".repeat(170));
+        assert_eq!(utf8_val_512.len(), 512);
+        assert_eq!(utf8_val_513.len(), 513);
+        assert_eq!(
+            validate_options_syntax_detailed(&BTreeMap::from([(
+                "k".to_owned(),
+                utf8_val_512.clone()
+            )])),
+            Ok(BTreeMap::from([("k".to_owned(), utf8_val_512)]))
+        );
+        assert_eq!(
+            validate_options_syntax_detailed(&BTreeMap::from([("k".to_owned(), utf8_val_513)])),
+            Err(SessionConfigValidationError::InvalidSessionOption)
+        );
+    }
 }

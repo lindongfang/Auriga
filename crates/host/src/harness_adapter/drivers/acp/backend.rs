@@ -1056,8 +1056,42 @@ mod tests {
         assert!(caps_negotiated.supports_external_sessions);
         assert!(caps_negotiated.supports_external_preview);
         assert!(caps_negotiated.supports_image_attachments);
+    }
 
-        // 2. 对端声明了未在候选数组中的本机自定义 default_model 时，保留 default_model 并补入 models。
+    #[test]
+    fn acp_061_build_acp_capabilities_disables_absent_features() {
+        let minimal = AcpDiscoveredSessionConfig {
+            models: vec!["model-a".to_owned()],
+            default_model: None,
+            modes: Vec::new(),
+            default_mode: None,
+        };
+        let restricted_negotiated = AcpNegotiatedInfo {
+            protocol_generation: AcpProtocolGeneration::V1,
+            agent_info: None,
+            supports_load_session: false,
+            supports_resume_session: false,
+            supports_list_sessions: false,
+        };
+        let no_img_prompt = AcpPromptCapabilities {
+            image: false,
+            ..AcpPromptCapabilities::default()
+        };
+        let caps_restricted =
+            build_acp_capabilities(&minimal, Some((restricted_negotiated, no_img_prompt)));
+        assert!(caps_restricted.supports_interactive_approval);
+        assert!(caps_restricted.supports_elicitation);
+        assert!(!caps_restricted.supports_native_resume);
+        assert!(!caps_restricted.supports_external_sessions);
+        assert!(!caps_restricted.supports_external_preview);
+        assert!(!caps_restricted.supports_image_attachments);
+        assert!(caps_restricted.option_descriptors.is_empty());
+    }
+
+    #[test]
+    fn d2_d3_build_acp_capabilities_preserves_custom_default_model() {
+        use auriga_harness_driver::AcpSessionModeOption;
+
         let custom_default = AcpDiscoveredSessionConfig {
             models: vec!["model-a".to_owned(), "model-b".to_owned()],
             default_model: Some("  custom-local-model  ".to_owned()),

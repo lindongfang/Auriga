@@ -277,6 +277,7 @@ export interface MockWorkbenchOptions {
   readonly remoteHarnessListFail?: boolean | undefined;
   readonly tamperedRecordCount?: number | undefined;
   readonly showcase?: boolean | undefined;
+  readonly customDriversOnly?: boolean | undefined;
 }
 
 export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOptions {
@@ -285,6 +286,7 @@ export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOpt
   const remoteEmptySessions = params.get("remoteEmptySessions") === "1";
   const remoteHarnessListFail = params.get("remoteHarnessListFail") === "1";
   const showcase = params.get("showcase") === "1";
+  const customDriversOnly = params.get("customDriversOnly") === "1";
   const rawTamper = Number(params.get("tamperCount") ?? "0");
   const tamperedRecordCount = Number.isFinite(rawTamper) && rawTamper > 0 ? Math.floor(rawTamper) : 0;
   return {
@@ -293,6 +295,7 @@ export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOpt
     remoteHarnessListFail,
     tamperedRecordCount,
     showcase,
+    customDriversOnly,
   };
 }
 
@@ -366,97 +369,203 @@ export function createMockWorkbenchTransport(
 
   let mockEnvRevision = 1;
 
-  const catalogTemplates = new Map<string, Omit<HarnessCatalogEntry, "integrated">>([
-    [
-      "codex",
-      {
-        harnessId: "codex",
-        displayName: "Codex",
-        driverTrack: "native",
-        defaultArgs: [],
-        detectedProgram: "D:/Tools/codex.exe",
-        installed: true,
-      },
-    ],
-    [
-      "pi",
-      {
-        harnessId: "pi",
-        displayName: "Pi",
-        driverTrack: "standard_acp",
-        defaultArgs: [],
-        detectedProgram: "D:/Tools/pi.exe",
-        installed: true,
-      },
-    ],
-    [
-      "agy",
-      {
-        harnessId: "agy",
-        displayName: "Antigravity (agy)",
-        driverTrack: "standard_acp",
-        defaultArgs: [],
-        detectedProgram: "C:/Program Files/Antigravity/agy.exe",
-        installed: true,
-      },
-    ],
-    [
-      "claude-code",
-      {
-        harnessId: "claude-code",
-        displayName: "Claude Code",
-        driverTrack: "standard_acp",
-        defaultArgs: ["--acp"],
-        detectedProgram: "D:/Tools/claude.exe",
-        installed: true,
-      },
-    ],
-  ]);
+  const catalogTemplates = new Map<string, Omit<HarnessCatalogEntry, "integrated">>(
+    options.customDriversOnly
+      ? [
+          [
+            "custom-acp",
+            {
+              harnessId: "custom-acp",
+              displayName: "Custom ACP",
+              driverTrack: "standard_acp",
+              defaultArgs: ["--acp"],
+              detectedProgram: "D:/Tools/custom-acp.exe",
+              installed: true,
+            },
+          ],
+          [
+            "acme-agent",
+            {
+              harnessId: "acme-agent",
+              displayName: "Acme Agent",
+              driverTrack: "standard_acp",
+              defaultArgs: [],
+              detectedProgram: "D:/Tools/acme-agent.exe",
+              installed: true,
+            },
+          ],
+          [
+            "zen-agent",
+            {
+              harnessId: "zen-agent",
+              displayName: "Zen Agent",
+              driverTrack: "standard_acp",
+              defaultArgs: ["--stdio"],
+              detectedProgram: "D:/Tools/zen-agent.exe",
+              installed: true,
+            },
+          ],
+        ]
+      : [
+          [
+            "codex",
+            {
+              harnessId: "codex",
+              displayName: "Codex",
+              driverTrack: "native",
+              defaultArgs: [],
+              detectedProgram: "D:/Tools/codex.exe",
+              installed: true,
+            },
+          ],
+          [
+            "pi",
+            {
+              harnessId: "pi",
+              displayName: "Pi",
+              driverTrack: "standard_acp",
+              defaultArgs: [],
+              detectedProgram: "D:/Tools/pi.exe",
+              installed: true,
+            },
+          ],
+          [
+            "agy",
+            {
+              harnessId: "agy",
+              displayName: "Antigravity (agy)",
+              driverTrack: "standard_acp",
+              defaultArgs: [],
+              detectedProgram: "C:/Program Files/Antigravity/agy.exe",
+              installed: true,
+            },
+          ],
+          [
+            "claude-code",
+            {
+              harnessId: "claude-code",
+              displayName: "Claude Code",
+              driverTrack: "standard_acp",
+              defaultArgs: ["--acp"],
+              detectedProgram: "D:/Tools/claude.exe",
+              installed: true,
+            },
+          ],
+        ],
+  );
 
-  const harnessStates = new Map<string, MockHarnessState>([
-    [
-      "codex",
-      {
-        enabled: true,
-        customProgram: null,
-        detectedProgram: "D:/Tools/codex.exe",
-        defaultPermissionMode: null,
-        displayName: "Codex",
-        customArgs: [],
-        source: "builtin_plugin",
-        removable: false,
-      },
-    ],
-    [
-      "pi",
-      {
-        enabled: true,
-        customProgram: null,
-        detectedProgram: "D:/Tools/pi.exe",
-        defaultPermissionMode: null,
-        displayName: "Pi",
-        customArgs: [],
-        source: "builtin_plugin",
-        removable: false,
-      },
-    ],
-    [
-      "agy",
-      {
-        enabled: true,
-        customProgram: null,
-        detectedProgram: "C:/Program Files/Antigravity/agy.exe",
-        defaultPermissionMode: null,
-        displayName: "Antigravity (agy)",
-        customArgs: [],
-        source: "builtin_plugin",
-        removable: false,
-      },
-    ],
-  ]);
+  const harnessStates = new Map<string, MockHarnessState>(
+    options.customDriversOnly
+      ? [
+          [
+            "custom-acp",
+            {
+              enabled: true,
+              customProgram: null,
+              detectedProgram: "D:/Tools/custom-acp.exe",
+              defaultPermissionMode: null,
+              displayName: "Custom ACP",
+              customArgs: ["--acp"],
+              source: "declarative_acp",
+              removable: true,
+            },
+          ],
+          [
+            "acme-agent",
+            {
+              enabled: true,
+              customProgram: null,
+              detectedProgram: "D:/Tools/acme-agent.exe",
+              defaultPermissionMode: null,
+              displayName: "Acme Agent",
+              customArgs: [],
+              source: "declarative_acp",
+              removable: true,
+            },
+          ],
+        ]
+      : [
+          [
+            "codex",
+            {
+              enabled: true,
+              customProgram: null,
+              detectedProgram: "D:/Tools/codex.exe",
+              defaultPermissionMode: null,
+              displayName: "Codex",
+              customArgs: [],
+              source: "builtin_plugin",
+              removable: false,
+            },
+          ],
+          [
+            "pi",
+            {
+              enabled: true,
+              customProgram: null,
+              detectedProgram: "D:/Tools/pi.exe",
+              defaultPermissionMode: null,
+              displayName: "Pi",
+              customArgs: [],
+              source: "builtin_plugin",
+              removable: false,
+            },
+          ],
+          [
+            "agy",
+            {
+              enabled: true,
+              customProgram: null,
+              detectedProgram: "C:/Program Files/Antigravity/agy.exe",
+              defaultPermissionMode: null,
+              displayName: "Antigravity (agy)",
+              customArgs: [],
+              source: "builtin_plugin",
+              removable: false,
+            },
+          ],
+        ],
+  );
 
   const mockCapabilitiesFor = (harnessId: string): HarnessCapabilities => {
     const normalized = harnessId.trim().toLowerCase();
+    if (normalized === "custom-acp") {
+      return {
+        driverTrack: "standard_acp",
+        supportsEffort: true,
+        supportedEfforts: ["low", "medium", "high"],
+        supportsSteer: true,
+        supportsFork: true,
+        supportsRevert: false,
+        supportsReview: true,
+        supportsStructuredDiff: true,
+        supportsUsageTelemetry: true,
+        supportsInteractiveApproval: true,
+        supportsElicitation: true,
+        supportsNativeResume: true,
+        supportsExternalSessions: true,
+        supportsExternalPreview: true,
+        supportsImageAttachments: true,
+        models: ["custom-pro", "custom-mini"],
+        defaultModel: "custom-pro",
+        permissionModes: [
+          {
+            id: "ask",
+            label: "受控审批",
+            description: "执行变更前人工确认",
+            dangerous: false,
+          },
+          {
+            id: "auto",
+            label: "自动编辑",
+            description: "允许自动修改工作区",
+            dangerous: false,
+          },
+        ],
+        defaultPermissionMode: "ask",
+        optionDescriptors: [],
+      };
+    }
     if (normalized === "codex") {
       return {
         driverTrack: "native",
@@ -597,8 +706,7 @@ export function createMockWorkbenchTransport(
     }));
 
   const buildDoctorHarnesses = (): HarnessDoctorEntry[] =>
-    ["codex", "pi", "agy"].map((id) => {
-      const st = harnessStates.get(id)!;
+    [...harnessStates.entries()].map(([id, st]) => {
       const resolvedBin = st.customProgram ?? st.detectedProgram;
       return {
         harnessId: id,
@@ -684,22 +792,32 @@ export function createMockWorkbenchTransport(
     blobsEphemeralBytes: 131_072,
     aurigaManagedTotalBytes: 13_369_344,
     diskAvailableBytes: 2_147_483_648,
-    nativeHarnessDirs: [
-      {
-        harnessId: "codex",
-        displayPath: "C:\\Users\\demo\\.codex",
-        byteLen: 4_194_304,
-        fileCount: 42,
-        truncated: false,
-      },
-      {
-        harnessId: "pi",
-        displayPath: "C:\\Users\\demo\\.pi",
-        byteLen: 1_048_576,
-        fileCount: 15,
-        truncated: false,
-      },
-    ],
+    nativeHarnessDirs: options.customDriversOnly
+      ? [
+          {
+            harnessId: "custom-acp",
+            displayPath: "C:\\Users\\demo\\.custom-acp",
+            byteLen: 2_097_152,
+            fileCount: 18,
+            truncated: false,
+          },
+        ]
+      : [
+          {
+            harnessId: "codex",
+            displayPath: "C:\\Users\\demo\\.codex",
+            byteLen: 4_194_304,
+            fileCount: 42,
+            truncated: false,
+          },
+          {
+            harnessId: "pi",
+            displayPath: "C:\\Users\\demo\\.pi",
+            byteLen: 1_048_576,
+            fileCount: 15,
+            truncated: false,
+          },
+        ],
     softWarnings: [
       {
         kind: "disk_low_space",
@@ -1012,19 +1130,25 @@ export function createMockWorkbenchTransport(
   const hasAdminScope = () => grantedScope === "local_owner" || grantedScope === "local_admin";
   const hasNotifierScope = () => grantedScope === "remote_notifier";
 
+  const primaryHarness = options.customDriversOnly ? "custom-acp" : "codex";
+  const secondaryHarness = options.customDriversOnly ? "acme-agent" : "pi";
+  const primaryModel = options.customDriversOnly ? "custom-pro" : "gpt-5-codex";
+  const primaryPerm = options.customDriversOnly ? "ask" : "workspace-write";
+  const primaryReadonlyPerm = options.customDriversOnly ? "ask" : "read-only";
+
   let externalSessions: ExternalNativeSessionSummary[] = [
     {
       nativeSessionId: "ext-nat-alpha",
       workspacePath: "D:/Workspace/Auriga",
-      harnessId: "codex",
-      title: "已登记外部 Codex 会话",
+      harnessId: primaryHarness,
+      title: options.customDriversOnly ? "已登记外部 Custom ACP 会话" : "已登记外部 Codex 会话",
       updatedAt: "2026-12-03T10:00:00Z",
       registeredSessionId: "sess-alpha",
     },
     {
       nativeSessionId: "ext-nat-xss",
       workspacePath: "D:/Workspace/Auriga",
-      harnessId: "codex",
+      harnessId: primaryHarness,
       title: '<script>window.__aurigaXss=10</script>外部 XSS 原生标题',
       updatedAt: "2026-12-03T11:00:00Z",
       registeredSessionId: null,
@@ -1032,7 +1156,7 @@ export function createMockWorkbenchTransport(
     {
       nativeSessionId: "ext-nat-page2",
       workspacePath: "D:/Workspace/Auriga",
-      harnessId: "codex",
+      harnessId: primaryHarness,
       title: "第二页外部原生历史会话",
       updatedAt: "2026-12-03T12:00:00Z",
       registeredSessionId: null,
@@ -1167,16 +1291,16 @@ export function createMockWorkbenchTransport(
     {
       sessionId: "sess-alpha",
       workspacePath: "D:/Workspace/Auriga",
-      harnessId: "codex",
+      harnessId: primaryHarness,
       title: "Alpha 工作台集成会话",
       generation: GEN_ALPHA,
       isRunning: false,
       pendingApprovals: 4,
       queuedInputs: 0,
       archived: false,
-      capabilities: mockCapabilitiesFor("codex"),
-      model: "gpt-5-codex",
-      permissionMode: "workspace-write",
+      capabilities: mockCapabilitiesFor(primaryHarness),
+      model: primaryModel,
+      permissionMode: primaryPerm,
       gitBranch: "main",
       isWorktree: false,
       worktreeCleaned: false,
@@ -1184,14 +1308,14 @@ export function createMockWorkbenchTransport(
     {
       sessionId: "sess-beta",
       workspacePath: "D:/Workspace/Docs",
-      harnessId: "pi",
+      harnessId: secondaryHarness,
       title: "Beta 历史只读排查",
       generation: GEN_BETA,
       isRunning: false,
       pendingApprovals: 0,
       queuedInputs: 0,
       archived: false,
-      capabilities: mockCapabilitiesFor("pi"),
+      capabilities: mockCapabilitiesFor(secondaryHarness),
       model: "claude-sonnet-4",
       permissionMode: null,
       gitBranch: "main",
@@ -1201,16 +1325,16 @@ export function createMockWorkbenchTransport(
     {
       sessionId: "sess-archived",
       workspacePath: "D:/Workspace/Legacy",
-      harnessId: "codex",
+      harnessId: primaryHarness,
       title: "已归档旧会话",
       generation: GEN_ARCHIVED,
       isRunning: false,
       pendingApprovals: 0,
       queuedInputs: 0,
       archived: true,
-      capabilities: mockCapabilitiesFor("codex"),
-      model: "gpt-5-codex",
-      permissionMode: "read-only",
+      capabilities: mockCapabilitiesFor(primaryHarness),
+      model: primaryModel,
+      permissionMode: primaryReadonlyPerm,
       gitBranch: "legacy",
       isWorktree: false,
       worktreeCleaned: false,

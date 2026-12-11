@@ -16,6 +16,7 @@ import type {
   HarnessRuntimeConfigItem,
 } from "@auriga/contract-client";
 import { DriverIcon, Icon } from "../../components/ui/Icon.js";
+import { selectFirstEnabledHarnessId } from "../../components/harness-presentation.js";
 import type { SettingsEnvironmentNode } from "./EnvironmentsTab.js";
 import {
   type HarnessConfigUpdateInput,
@@ -54,7 +55,11 @@ export interface HarnessesTabProps {
 
 export function HarnessesTab(props: HarnessesTabProps) {
   const [expandedHarnessId, setExpandedHarnessId] = createSignal<string | null>(
-    untrack(() => props.focusHarnessId ?? "codex"),
+    untrack(
+      () =>
+        props.focusHarnessId ??
+        (selectFirstEnabledHarnessId(props.harnesses) || props.harnesses[0]?.harnessId || null),
+    ),
   );
   const [programDrafts, setProgramDrafts] = createSignal<Record<string, string>>({});
   const [argsDrafts, setArgsDrafts] = createSignal<Record<string, string>>({});
@@ -502,7 +507,7 @@ export function HarnessesTab(props: HarnessesTabProps) {
                       <input
                         type="text"
                         class="aw-settings-input aw-settings-input-mono"
-                        placeholder="例如 C:\tools\codex.exe 或 /usr/local/bin/agy"
+                        placeholder="例如 C:\tools\agent.exe 或 /usr/local/bin/agent"
                         data-testid={`harness-custom-program-${item.harnessId}`}
                         disabled={!isLocalEditable() || props.busy}
                         value={getDraftProgram(item)}

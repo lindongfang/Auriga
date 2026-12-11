@@ -105,7 +105,7 @@ export function ForkSessionModal(props: ForkSessionModalProps) {
   const suggestedBranch = createMemo(() => {
     const src = props.sourceSession;
     if (!src) {
-      return "fork/work-codex-f1";
+      return "fork/work-agent-f1";
     }
     return suggestForkBranchName(
       src.gitBranch?.trim() || src.workspacePath,

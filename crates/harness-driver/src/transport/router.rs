@@ -822,4 +822,13 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn stdin_writer_queue_is_closed_tracks_close_state() {
+        let q = StdinWriterQueue::new(4);
+        assert!(!q.is_closed());
+        q.close();
+        assert!(q.is_closed());
+        assert!(q.push_line(b"{}".to_vec()).is_err());
+    }
 }

@@ -363,9 +363,16 @@ export function suggestForkBranchName(
       .replace(/[^a-z0-9-]+/g, "") || "agent";
 
   const rawBase = sourceBranchOrDir.trim() || extractPathBasename(sourceBranchOrDir) || "work";
-  let slug = rawBase
-    .replace(/^(feat|fix|chore|refactor|docs|test|fork|wt|relay)\//i, "")
-    .replace(/-(codex|agy|pi)-f\d+$/i, "")
+  const withoutPrefix = rawBase.replace(
+    /^(feat|fix|chore|refactor|docs|test|fork|wt|relay)\//i,
+    "",
+  );
+  const isAlreadyForkBranch = /^fork\//i.test(rawBase);
+  const escapedProv = prov.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let slug = withoutPrefix
+    .replace(new RegExp(`-${escapedProv}-f\\d+$`, "i"), "")
+    .replace(/-agent-f\d+$/i, "")
+    .replace(isAlreadyForkBranch ? /-[a-z0-9]+-f\d+$/i : /-f\d+$/i, "")
     .replace(/-f\d+$/i, "")
     .replace(/[^a-zA-Z0-9._-]+/g, "-")
     .replace(/-+/g, "-")

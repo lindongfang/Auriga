@@ -5886,3 +5886,144 @@ async fn issue461_codex_dynamic_supported_efforts_and_honest_empty_state() {
     drop(client);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn acp_061_codex_boundary_flags_and_undeclared_options_rejected() {
+    let tmp = TempTestDir::new("codex-061-opts");
+    let wire_log = tmp.sub("codex-061-wire.jsonl");
+    let (cfg, ws) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([
+            ("AURIGA_MOCK_CODEX_MODE".to_owned(), "b03_caps".to_owned()),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_log.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(5),
+        Duration::from_secs(6),
+        None,
+        Duration::from_millis(500),
+    );
+    let host = HeadlessHost::start(cfg).expect("start Host for codex options check");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 1. 核对 HarnessConfigList 返回 Codex 完整 6 个能力边界位与空 option_descriptors。
+    let CommandResponse::HarnessConfigList(cfg_list) = client
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("harness_config_list")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let codex_cfg = cfg_list
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("codex item");
+    assert!(codex_cfg.capabilities.supports_interactive_approval);
+    assert!(codex_cfg.capabilities.supports_elicitation);
+    assert!(codex_cfg.capabilities.supports_native_resume);
+    assert!(codex_cfg.capabilities.supports_external_sessions);
+    assert!(codex_cfg.capabilities.supports_external_preview);
+    assert!(codex_cfg.capabilities.supports_image_attachments);
+    assert!(codex_cfg.capabilities.option_descriptors.is_empty());
+
+    // 2. 控制面针对 Codex 前置拒绝未声明的 sessionOptions 与 turnOptions（含冷态不触发 thread/start 或新增受管进程）。
+    let pids_before_cold = managed_pids_in(host.process_registry());
+    let create_err = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: BTreeMap::from([("undeclared_opt".to_owned(), "1".to_owned())]),
+        }))
+        .await
+        .expect_err("codex must reject undeclared session_options");
+    assert_eq!(create_err.0, ContractErrorCategory::CapabilityUnsupported);
+
+    let sid = create_codex_session(&mut client, &ws).await;
+    let upd_err = client
+        .send_command(CommandPayload::SessionConfigUpdate(
+            SessionConfigUpdateParams {
+                session_id: sid.clone(),
+                model: None,
+                permission_mode: None,
+                session_options: BTreeMap::from([("undeclared_opt".to_owned(), "2".to_owned())]),
+            },
+        ))
+        .await
+        .expect_err("codex cold SessionConfigUpdate must reject undeclared session_options");
+    assert_eq!(upd_err.0, ContractErrorCategory::CapabilityUnsupported);
+
+    let prompt_err = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid,
+            text: "should not wake daemon".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+            turn_options: BTreeMap::from([("undeclared_turn".to_owned(), "3".to_owned())]),
+        }))
+        .await
+        .expect_err("codex cold SessionPrompt must reject undeclared turn_options");
+    assert_eq!(prompt_err.0, ContractErrorCategory::CapabilityUnsupported);
+    assert_eq!(
+        managed_pids_in(host.process_registry()),
+        pids_before_cold,
+        "冷态拦截未声明 Codex 扩展选项绝不能新增受管进程"
+    );
+    let wire_before_direct = std::fs::read_to_string(&wire_log).unwrap_or_default();
+    assert!(
+        !wire_before_direct.contains("\"thread/start\"")
+            && !wire_before_direct.contains("\"turn/start\""),
+        "冷态前置拦截未声明扩展选项绝不能触发 thread/start 或 turn/start：{wire_before_direct}"
+    );
+
+    // 3. 直调 CodexHarnessSessionHandle 兜底防线同样拒绝非空扩展选项。
+    assert_codex_direct_handle_rejects_options(&host, &ws).await;
+
+    drop(client);
+    host.shutdown().await;
+}
+
+async fn assert_codex_direct_handle_rejects_options(host: &HeadlessHost, ws: &std::path::Path) {
+    let opened = host
+        .harness_adapter()
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws.to_string_lossy().into_owned(),
+            root_session_id: None,
+        })
+        .await
+        .expect("direct start codex");
+    assert_eq!(
+        opened
+            .handle
+            .set_session_config(&auriga_control_plane::ports::harness::SessionOptionPatch {
+                session_options: BTreeMap::from([("undeclared_opt".to_owned(), "v".to_owned())]),
+                ..auriga_control_plane::ports::harness::SessionOptionPatch::default()
+            })
+            .await,
+        Err(auriga_control_plane::ports::harness::SessionConfigApplyError::unsupported())
+    );
+    assert_eq!(
+        opened
+            .handle
+            .prompt_with_options(
+                "direct",
+                &[],
+                &auriga_control_plane::ports::harness::TurnPromptOptions {
+                    effort: None,
+                    turn_options: BTreeMap::from([("undeclared_turn".to_owned(), "v".to_owned())]),
+                },
+            )
+            .await,
+        Err(ContractErrorCategory::CapabilityUnsupported)
+    );
+    let _ = opened.handle.shutdown().await;
+}

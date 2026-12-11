@@ -3451,7 +3451,22 @@ async fn acp_061_handshake_capabilities_sync_and_undeclared_options_rejected() {
     assert!(agy_item.capabilities.supports_image_attachments);
     assert!(agy_item.capabilities.option_descriptors.is_empty());
 
-    // 2. 控制面前置拒绝标准 ACP 未声明的 sessionOptions（SessionCreate / SessionConfigUpdate）与 turnOptions（SessionPrompt）。
+    // 2. 控制面前置拒绝标准 ACP 未声明的 sessionOptions（SessionCreate / SessionConfigUpdate）与 turnOptions（SessionPrompt），
+    //    且冷态发往未唤醒会话的非法或未声明选项必须零唤醒（不新增子进程、不发 session/new）。
+    assert_acp_061_cold_rejections(&mut client, &probe_log, &ws).await;
+
+    // 3. 标准 ACP 句柄底层直调兜底防线同样拒收未声明选项。
+    assert_acp_direct_handle_rejects_options(&host, &ws).await;
+
+    drop(client);
+    host.shutdown().await;
+}
+
+async fn assert_acp_061_cold_rejections(
+    client: &mut InProcessProtocolClient,
+    probe_log: &Path,
+    ws: &Path,
+) {
     let create_err = client
         .send_command(CommandPayload::SessionCreate(SessionCreateParams {
             workspace_path: ws.to_string_lossy().into_owned(),
@@ -3469,6 +3484,11 @@ async fn acp_061_handshake_capabilities_sync_and_undeclared_options_rejected() {
         create_err,
         Err((ContractErrorCategory::CapabilityUnsupported, _))
     ));
+
+    let spawns_before_cold = read_probe_log(probe_log)
+        .iter()
+        .filter(|e| e.event == "spawn")
+        .count();
 
     let CommandResponse::SessionCreate(created) = client
         .send_command(CommandPayload::SessionCreate(SessionCreateParams {
@@ -3517,7 +3537,26 @@ async fn acp_061_handshake_capabilities_sync_and_undeclared_options_rejected() {
         Err((ContractErrorCategory::CapabilityUnsupported, _))
     ));
 
-    // 3. 标准 ACP 句柄底层直调兜底防线同样拒收未声明选项。
+    let probe_after_cold = read_probe_log(probe_log);
+    assert_eq!(
+        probe_after_cold
+            .iter()
+            .filter(|e| e.event == "spawn")
+            .count(),
+        spawns_before_cold,
+        "冷态拒绝未声明 sessionOptions/turnOptions 绝不能唤醒子进程"
+    );
+    assert_eq!(
+        probe_after_cold
+            .iter()
+            .filter(|e| e.method.as_deref() == Some("session/new"))
+            .count(),
+        0,
+        "冷态前置拒收绝不能触发 session/new 绑定原生会话"
+    );
+}
+
+async fn assert_acp_direct_handle_rejects_options(host: &HeadlessHost, ws: &Path) {
     let direct_opened = host
         .harness_adapter()
         .start_session(HarnessLaunchSpec {
@@ -3551,9 +3590,87 @@ async fn acp_061_handshake_capabilities_sync_and_undeclared_options_rejected() {
         Err(ContractErrorCategory::CapabilityUnsupported)
     );
     let _ = direct_opened.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn acp_061_minimal_handshake_disables_image_list_and_resume_flags() {
+    let tmp = TempTestDir::new("acp-061-minimal-caps");
+    let _logger = install_test_logger(&tmp);
+    let ws = tmp.sub("ws");
+    std::fs::create_dir_all(&ws).expect("mkdir ws");
+    let probe_log = tmp.sub("acp-061-min-probe.jsonl");
+
+    // 显式关闭 image、list 与 load/resume，验证诚实映射为 false，而审批/询问保持 true。
+    let mut spec = build_probe_acp_spec(&probe_log, Some("agy"), false, None, None, None);
+    spec.env_overrides.insert(
+        "AURIGA_MOCK_PROMPT_CAPS_JSON".to_owned(),
+        r#"{"image":false,"embeddedContext":false}"#.to_owned(),
+    );
+    spec.env_overrides
+        .insert("AURIGA_MOCK_ACP_LIST_SESSIONS".to_owned(), "0".to_owned());
+    spec.env_overrides
+        .insert("AURIGA_MOCK_ACP_NO_LOAD_SESSION".to_owned(), "1".to_owned());
+    spec.env_overrides
+        .insert("AURIGA_MOCK_ACP_REPLAY".to_owned(), "1".to_owned());
+
+    let mut reg = HarnessRegistryConfig::new();
+    reg.register("agy", spec);
+    let host = HeadlessHost::start_with_device_verifier(
+        build_host_config(&tmp, reg),
+        Box::new(AcceptMatchingTestJws),
+    )
+    .expect("start HeadlessHost");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    let CommandResponse::HarnessConfigList(list_res) = client
+        .send_command(CommandPayload::HarnessConfigList(
+            auriga_contract::EmptyCommandParams {},
+        ))
+        .await
+        .expect("HarnessConfigList")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let agy_item = list_res
+        .harnesses
+        .iter()
+        .find(|item| item.harness_id == "agy")
+        .expect("agy item");
+    assert!(agy_item.capabilities.supports_interactive_approval);
+    assert!(agy_item.capabilities.supports_elicitation);
+    assert!(!agy_item.capabilities.supports_native_resume);
+    assert!(!agy_item.capabilities.supports_external_sessions);
+    assert!(!agy_item.capabilities.supports_external_preview);
+    assert!(!agy_item.capabilities.supports_image_attachments);
+    assert!(agy_item.capabilities.option_descriptors.is_empty());
 
     drop(client);
     host.shutdown().await;
+}
+
+async fn assert_acp_direct_handle_partial_apply(host: &HeadlessHost, ws: &Path) {
+    let opened = host
+        .harness_adapter()
+        .start_session(HarnessLaunchSpec {
+            harness_id: "agy".to_owned(),
+            workspace_path: ws.to_string_lossy().into_owned(),
+            root_session_id: None,
+        })
+        .await
+        .expect("direct start ACP for partial check");
+    let err = opened
+        .handle
+        .set_session_config(&SessionOptionPatch {
+            model: Some("gemini-3.1-flash".to_owned()),
+            permission_mode: Some("plan".to_owned()),
+            session_options: BTreeMap::new(),
+        })
+        .await
+        .expect_err("expected partial failure from AcpHarnessSessionHandle");
+    assert_eq!(err.applied_patch.model, None);
+    assert_eq!(err.applied_patch.permission_mode.as_deref(), Some("plan"));
+    assert!(err.applied_patch.session_options.is_empty());
+    let _ = opened.handle.shutdown().await;
 }
 
 #[tokio::test]
@@ -3564,26 +3681,34 @@ async fn sess_041_acp_partial_config_error_syncs_watch_and_summary_cross_process
     std::fs::create_dir_all(&ws).expect("mkdir ws");
     let probe_log = tmp.sub("sess-041-probe.jsonl");
 
-    let mut reg = HarnessRegistryConfig::new();
-    reg.register(
-        "agy",
-        build_probe_acp_spec(
-            &probe_log,
-            Some("agy_partial_model_fail"),
-            true,
-            None,
-            None,
-            None,
-        ),
+    let persist_mode_file = tmp.sub("sess-041-mode-state.json");
+    let mut agy_spec = build_probe_acp_spec(
+        &probe_log,
+        Some("agy_partial_model_fail"),
+        true,
+        None,
+        None,
+        None,
     );
+    agy_spec.env_overrides.insert(
+        "AURIGA_MOCK_ACP_PERSIST_MODE_FILE".to_owned(),
+        persist_mode_file.to_string_lossy().into_owned(),
+    );
+    agy_spec.env_overrides.insert(
+        "AURIGA_MOCK_ACP_RESTORE_EXTRA_FILE".to_owned(),
+        persist_mode_file.to_string_lossy().into_owned(),
+    );
+    let mut reg = HarnessRegistryConfig::new();
+    reg.register("agy", agy_spec.clone());
     let host = HeadlessHost::start_with_device_verifier(
         build_host_config(&tmp, reg),
         Box::new(AcceptMatchingTestJws),
     )
     .expect("start HeadlessHost");
+    assert_acp_direct_handle_partial_apply(&host, &ws).await;
+
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
     let mut watch_client = InProcessProtocolClient::connect_local_owner(&host).await;
-
     let initial_watch = watch_client
         .subscribe_watch("watch-sess-041", WatchTopic::SessionsSummary)
         .await
@@ -3596,6 +3721,26 @@ async fn sess_041_acp_partial_config_error_syncs_watch_and_summary_cross_process
         }
     ));
 
+    let sid = run_sess_041_partial_and_full_fail_checks(&mut client, &mut watch_client, &ws).await;
+
+    drop(client);
+    drop(watch_client);
+    host.shutdown().await;
+
+    let persisted_mode_json = std::fs::read_to_string(&persist_mode_file)
+        .expect("AURIGA_MOCK_ACP_PERSIST_MODE_FILE must be written on set_mode");
+    assert!(
+        persisted_mode_json.contains("\"plan\""),
+        "persist_mode_file should record plan mode: {persisted_mode_json}"
+    );
+    verify_sess_041_restart_resume(&tmp, agy_spec, &probe_log, &sid).await;
+}
+
+async fn run_sess_041_partial_and_full_fail_checks(
+    client: &mut InProcessProtocolClient,
+    watch_client: &mut InProcessProtocolClient,
+    ws: &Path,
+) -> String {
     let CommandResponse::SessionCreate(created) = client
         .send_command(CommandPayload::SessionCreate(SessionCreateParams {
             workspace_path: ws.to_string_lossy().into_owned(),
@@ -3626,9 +3771,9 @@ async fn sess_041_acp_partial_config_error_syncs_watch_and_summary_cross_process
         }))
         .await
         .expect("warmup prompt");
-    wait_turn_end(&mut client, &created.session_id).await;
+    wait_turn_end(client, &created.session_id).await;
     wait_sessions_summary(
-        &mut watch_client,
+        watch_client,
         &created.session_id,
         Some("gemini-3.1-pro"),
         Some("edit"),
@@ -3650,14 +3795,29 @@ async fn sess_041_acp_partial_config_error_syncs_watch_and_summary_cross_process
         upd_res.is_err(),
         "partial failure must return error outcome"
     );
-
     wait_sessions_summary(
-        &mut watch_client,
+        watch_client,
         &created.session_id,
         Some("gemini-3.1-pro"),
         Some("plan"),
     )
     .await;
+
+    // 空 applied_patch 全失败对照：仅改将被拒绝的模型，确认已有 plan 与 gemini-3.1-pro 不漂移。
+    let full_fail_res = client
+        .send_command(CommandPayload::SessionConfigUpdate(
+            SessionConfigUpdateParams {
+                session_id: created.session_id.clone(),
+                model: Some("gemini-3.1-flash".to_owned()),
+                permission_mode: None,
+                session_options: std::collections::BTreeMap::new(),
+            },
+        ))
+        .await;
+    assert!(
+        full_fail_res.is_err(),
+        "full failure must return error outcome"
+    );
 
     let CommandResponse::SessionList(list_res) = client
         .send_command(CommandPayload::SessionList(SessionListParams {
@@ -3675,8 +3835,75 @@ async fn sess_041_acp_partial_config_error_syncs_watch_and_summary_cross_process
         .expect("summary row");
     assert_eq!(row.permission_mode.as_deref(), Some("plan"));
     assert_eq!(row.model.as_deref(), Some("gemini-3.1-pro"));
+    created.session_id
+}
 
-    drop(client);
-    drop(watch_client);
-    host.shutdown().await;
+async fn verify_sess_041_restart_resume(
+    tmp: &TempTestDir,
+    agy_spec: HarnessCommandSpec,
+    probe_log: &Path,
+    session_id: &str,
+) {
+    let entries_before = read_probe_log(probe_log).len();
+    let mut reg_restart = HarnessRegistryConfig::new();
+    reg_restart.register("agy", agy_spec);
+    let host_restarted = HeadlessHost::start_with_device_verifier(
+        build_host_config(tmp, reg_restart),
+        Box::new(AcceptMatchingTestJws),
+    )
+    .expect("restart HeadlessHost");
+    let mut client2 = InProcessProtocolClient::connect_local_owner(&host_restarted).await;
+    let _ = client2
+        .subscribe_cursor("sub-041-r", session_id, None)
+        .await;
+    client2
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: session_id.to_owned(),
+            text: "after restart".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+            turn_options: std::collections::BTreeMap::new(),
+        }))
+        .await
+        .expect("resume prompt after restart");
+    wait_turn_end(&mut client2, session_id).await;
+
+    let CommandResponse::SessionList(list_after) = client2
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: false,
+        }))
+        .await
+        .expect("SessionList after restart")
+    else {
+        panic!("expected SessionList");
+    };
+    let row_after = list_after
+        .sessions
+        .iter()
+        .find(|s| s.session_id == session_id)
+        .expect("summary row after restart");
+    assert_eq!(
+        row_after.permission_mode.as_deref(),
+        Some("plan"),
+        "probe_log after restart:\n{:?}",
+        read_probe_log(probe_log)
+            .into_iter()
+            .skip(entries_before)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(row_after.model.as_deref(), Some("gemini-3.1-pro"));
+    let post_restart_methods: Vec<String> = read_probe_log(probe_log)
+        .into_iter()
+        .skip(entries_before)
+        .filter_map(|e| e.method)
+        .collect();
+    assert!(
+        !post_restart_methods
+            .iter()
+            .any(|m| m == "session/set_model" || m == "session/set_mode"),
+        "部分失败恢复后禁止触发二次 set_model/set_mode 覆写回环：{post_restart_methods:?}"
+    );
+
+    drop(client2);
+    host_restarted.shutdown().await;
 }
