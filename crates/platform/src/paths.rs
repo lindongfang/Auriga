@@ -415,7 +415,7 @@ pub fn list_host_root_dirs() -> Vec<PathBuf> {
 }
 
 #[cfg(any(windows, test))]
-fn normalize_windows_canonical_path(canonical: &Path) -> PathBuf {
+pub(crate) fn normalize_windows_canonical_path(canonical: &Path) -> PathBuf {
     let raw = canonical.to_string_lossy();
     let stripped = if let Some(unc_tail) = raw.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc_tail}")

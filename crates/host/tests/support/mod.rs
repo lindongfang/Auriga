@@ -161,6 +161,7 @@ pub fn mock_harness_registry(mut env_overrides: BTreeMap<String, String>) -> Har
             program: find_mock_acp_exe(),
             args: Vec::new(),
             env_overrides,
+            ..HarnessCommandSpec::default()
         },
     );
     cfg

@@ -18,6 +18,13 @@ use auriga_contract::{
     HarnessIntegrationSource, HarnessRuntimeConfigItem,
 };
 use auriga_harness_driver::AcpRiskSignal;
+use auriga_platform::cmd_shim::{ResolvedExecutable, discover_executable_in_env};
+#[cfg(windows)]
+use auriga_platform::cmd_shim::{
+    has_suspicious_windows_path_syntax, is_windows_cmd_extension,
+    is_windows_forbidden_script_extension, resolve_windows_cmd_program_in_env,
+};
+use auriga_platform::env::LoginEnvSnapshot;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -142,42 +149,110 @@ pub fn validate_default_permission_mode(
 /// 判断路径是否属于 Windows 批处理包装脚本（`.cmd` / `.bat`，不区分大小写）。
 #[must_use]
 pub fn is_windows_batch_extension(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+    auriga_platform::cmd_shim::is_windows_batch_extension(path)
 }
 
-/// 在严格无 Shell 红线下校验显式配置的可执行路径（Windows 拒斥 `.cmd`/`.bat` 及控制字符）。
+/// 在给定登录环境快照下解析并校验显式配置的可执行路径（兼容受限 npm `.cmd` shim 静态解析，严拒 `.bat`/`.ps1` 与控制字符）。
 ///
 /// # Errors
 ///
-/// 路径包含控制字符或属于 Windows `.cmd`/`.bat` 批处理包装脚本时返回 [`ContractErrorCategory::InvalidRequest`]。
-pub fn validate_configured_program_path(raw: &str) -> Result<PathBuf, ContractErrorCategory> {
+/// 路径为空、含控制字符、存在可疑语法、属于 Windows `.bat`/`.ps1`，或 `.cmd` 未通过受限 npm shim 静态解析时
+/// 返回 [`ContractErrorCategory::InvalidRequest`]。
+pub fn resolve_configured_program_in_env(
+    raw: &str,
+    login_env: &LoginEnvSnapshot,
+) -> Result<ResolvedExecutable, ContractErrorCategory> {
     let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('\0')
-        || trimmed.contains('\n')
-        || trimmed.contains('\r')
-    {
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return Err(ContractErrorCategory::InvalidRequest);
     }
     let path = PathBuf::from(trimmed);
+
     #[cfg(windows)]
-    if is_windows_batch_extension(&path) {
-        return Err(ContractErrorCategory::InvalidRequest);
+    {
+        if has_suspicious_windows_path_syntax(trimmed)
+            || is_windows_forbidden_script_extension(&path)
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if is_windows_cmd_extension(&path) {
+            return resolve_windows_cmd_program_in_env(&path, login_env)
+                .map_err(|_| ContractErrorCategory::InvalidRequest);
+        }
+        if path.components().count() <= 1
+            && let Some(resolved) = discover_executable_in_env(trimmed, login_env)
+        {
+            return Ok(resolved);
+        }
+        Ok(ResolvedExecutable::direct(path))
     }
-    Ok(path)
+
+    #[cfg(not(windows))]
+    {
+        if path.components().count() <= 1
+            && let Some(resolved) = discover_executable_in_env(trimmed, login_env)
+        {
+            return Ok(resolved);
+        }
+        Ok(ResolvedExecutable::direct(path))
+    }
 }
 
-/// 过滤自动探测命中的路径（Windows 下过滤 `.cmd`/`.bat` 确保 `doctor` 与无 Shell 原语一致）。
+/// 在给定登录环境快照下校验显式配置的可执行路径，合法时保留用户输入路径供持久化。
+///
+/// # Errors
+///
+/// 路径非法、属于 `.bat`/`.ps1` 或 `.cmd` 未通过受限静态解析时返回 [`ContractErrorCategory::InvalidRequest`]。
+pub fn validate_configured_program_path_in_env(
+    raw: &str,
+    login_env: &LoginEnvSnapshot,
+) -> Result<PathBuf, ContractErrorCategory> {
+    let _ = resolve_configured_program_in_env(raw, login_env)?;
+    Ok(PathBuf::from(raw.trim()))
+}
+
+/// 在严格无 Shell 红线下校验显式配置的可执行路径（空环境版本；Windows 拒斥未就绪或非标准 `.cmd`/`.bat`/`.ps1` 及控制字符）。
+///
+/// # Errors
+///
+/// 路径包含控制字符或属于不可解析的 Windows `.cmd`/`.bat`/`.ps1` 时返回 [`ContractErrorCategory::InvalidRequest`]。
+pub fn validate_configured_program_path(raw: &str) -> Result<PathBuf, ContractErrorCategory> {
+    let empty_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::new());
+    validate_configured_program_path_in_env(raw, &empty_env)
+}
+
+/// 在给定登录环境快照下过滤自动探测命中的路径（Windows 仅放行原生二进制或通过静态解析的 npm `.cmd` shim）。
 #[must_use]
-pub fn filter_detected_binary_path(candidate: Option<PathBuf>) -> Option<PathBuf> {
+pub fn filter_detected_binary_path_in_env(
+    candidate: Option<PathBuf>,
+    login_env: &LoginEnvSnapshot,
+) -> Option<PathBuf> {
     let path = candidate?;
     #[cfg(windows)]
-    if is_windows_batch_extension(&path) {
-        return None;
+    {
+        if path
+            .to_str()
+            .is_some_and(has_suspicious_windows_path_syntax)
+            || is_windows_forbidden_script_extension(&path)
+        {
+            return None;
+        }
+        if is_windows_cmd_extension(&path) {
+            return resolve_windows_cmd_program_in_env(&path, login_env)
+                .ok()
+                .map(|resolved| resolved.display_path().to_path_buf());
+        }
     }
+    #[cfg(not(windows))]
+    let _ = login_env;
     Some(path)
+}
+
+/// 过滤自动探测命中的路径（空环境版本，确保与无 Shell 原语一致）。
+#[must_use]
+pub fn filter_detected_binary_path(candidate: Option<PathBuf>) -> Option<PathBuf> {
+    let empty_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::new());
+    filter_detected_binary_path_in_env(candidate, &empty_env)
 }
 
 /// 单个 Harness 的本地持久化运行配置（含按需声明式集成元数据与启动参数）。
@@ -434,21 +509,35 @@ impl HarnessRuntimeStore {
         self.integrated_harness_ids_in_order(preferred_order)
     }
 
-    /// 校验并原子更新指定 Harness 运行配置（持久化配置与声明式集成元数据）。
+    /// 校验并原子更新指定 Harness 运行配置（空登录环境快照版本）。
     ///
     /// # Errors
     ///
-    /// `harness_id` 非法、路径含非法控制字符或属 Windows `.cmd`/`.bat`、或参数/显示名非法时
-    /// 返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// `harness_id` 非法、路径含非法控制字符或属不可静态解析的 Windows `.cmd`/`.bat`/`.ps1`、
+    /// 或参数/显示名非法时返回 [`ContractErrorCategory::InvalidRequest`]；
     /// 持久化写盘失败时返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub fn update(
         &self,
         params: &HarnessConfigUpdateParams,
     ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
-        self.apply_update(params, None)
+        let empty_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::new());
+        self.apply_update(params, None, &empty_env)
     }
 
-    /// 结合目标驱动真实能力声明校验并原子更新指定 Harness 运行配置。
+    /// 结合生效登录环境快照校验并原子更新指定 Harness 运行配置。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::update`]。
+    pub fn update_in_env(
+        &self,
+        params: &HarnessConfigUpdateParams,
+        login_env: &LoginEnvSnapshot,
+    ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
+        self.apply_update(params, None, login_env)
+    }
+
+    /// 结合目标驱动真实能力声明校验并原子更新指定 Harness 运行配置（空登录环境快照版本）。
     ///
     /// # Errors
     ///
@@ -460,7 +549,22 @@ impl HarnessRuntimeStore {
         params: &HarnessConfigUpdateParams,
         capabilities: &HarnessCapabilities,
     ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
-        self.apply_update(params, Some(capabilities))
+        let empty_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::new());
+        self.apply_update(params, Some(capabilities), &empty_env)
+    }
+
+    /// 结合目标驱动真实能力声明与生效登录环境快照校验并原子更新指定 Harness 运行配置。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::update_with_capabilities`]。
+    pub fn update_with_capabilities_in_env(
+        &self,
+        params: &HarnessConfigUpdateParams,
+        capabilities: &HarnessCapabilities,
+        login_env: &LoginEnvSnapshot,
+    ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
+        self.apply_update(params, Some(capabilities), login_env)
     }
 
     /// 按需移除指定 Harness 集成项并同步原子落盘（若原本存在则返回 `true`）。
@@ -490,11 +594,12 @@ impl HarnessRuntimeStore {
         &self,
         params: &HarnessConfigUpdateParams,
         capabilities: Option<&HarnessCapabilities>,
+        login_env: &LoginEnvSnapshot,
     ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
         let harness_id = validate_harness_id(&params.harness_id)?;
         let normalized_program = normalize_custom_program(params.custom_program.as_deref());
         if let Some(ref prog) = normalized_program {
-            let _ = validate_configured_program_path(prog)?;
+            let _ = validate_configured_program_path_in_env(prog, login_env)?;
         }
         let normalized_permission_mode =
             normalize_default_permission_mode(params.default_permission_mode.as_deref());
@@ -1167,5 +1272,77 @@ mod tests {
             ContractErrorCategory::HarnessQuotaExhausted
         );
         assert!(safe_risk_notice(AcpRiskSignal::TosRestricted).contains("403/ToS"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_guardrails_accept_valid_npm_cmd_shim_and_reject_malformed_or_forbidden_scripts() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "auriga-guardrails-cmd-shim-{}-{stamp}",
+            std::process::id()
+        ));
+        let npm_dir = root.join("npm global");
+        let node_dir = root.join("nodejs");
+        let entry_js = npm_dir.join("node_modules/pi/cli.js");
+        let valid_cmd = npm_dir.join("pi.cmd");
+        let bad_cmd = npm_dir.join("evil.cmd");
+        let bad_bat = npm_dir.join("evil.bat");
+        let bad_ps1 = npm_dir.join("evil.ps1");
+        let node_exe = node_dir.join("node.exe");
+
+        std::fs::create_dir_all(entry_js.parent().unwrap_or(&npm_dir))
+            .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir_all(&node_dir).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&entry_js, b"console.log(1);").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&node_exe, b"node").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(
+            &valid_cmd,
+            "@ECHO off\r\nSETLOCAL\r\nSET \"dp0=%~dp0\"\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\"%_prog%\" \"%dp0%\\node_modules\\pi\\cli.js\" %*\r\nENDLOCAL\r\n",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&bad_cmd, b"@echo off\necho evil\n").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&bad_bat, b"@echo off\nexit /b 0\n").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&bad_ps1, b"node cli.js").unwrap_or_else(|e| panic!("{e}"));
+
+        let login_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::from([(
+            "PATH".to_owned(),
+            std::env::join_paths([&npm_dir, &node_dir])
+                .unwrap_or_else(|e| panic!("{e}"))
+                .to_string_lossy()
+                .into_owned(),
+        )]));
+
+        assert_eq!(
+            validate_configured_program_path_in_env(&valid_cmd.to_string_lossy(), &login_env),
+            Ok(valid_cmd.clone())
+        );
+        assert_eq!(
+            filter_detected_binary_path_in_env(Some(valid_cmd.clone()), &login_env),
+            Some(valid_cmd)
+        );
+
+        for invalid in [
+            bad_cmd.to_string_lossy().into_owned(),
+            bad_bat.to_string_lossy().into_owned(),
+            bad_ps1.to_string_lossy().into_owned(),
+            format!("{}.", npm_dir.join("pi.cmd").display()),
+            format!("{}:stream", node_exe.display()),
+        ] {
+            assert_eq!(
+                validate_configured_program_path_in_env(&invalid, &login_env),
+                Err(ContractErrorCategory::InvalidRequest),
+                "必须拒绝非法显式路径：{invalid}"
+            );
+            assert_eq!(
+                filter_detected_binary_path_in_env(Some(PathBuf::from(&invalid)), &login_env),
+                None,
+                "必须过滤非法探测路径：{invalid}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -25,7 +25,7 @@ use auriga_host::{
     device_cli::{self, DeviceApproveRequest},
     execute_local_admin_rpc, execute_local_admin_rpc_detailed, format_cli_version,
     harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter},
-    harness_guardrails::filter_detected_binary_path,
+    harness_guardrails::filter_detected_binary_path_in_env,
     keyvault_adapter::{
         build_keyvault_policy, is_keyring_available, map_key_protection_level,
         resolve_allow_linux_keyfile_fallback,
@@ -1170,7 +1170,7 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
     let probe = env_snap.probe_paths(&target_bins);
     let mut harness_probes = BTreeMap::new();
     for (bin, maybe_path) in probe.binaries {
-        let filtered = filter_detected_binary_path(maybe_path);
+        let filtered = filter_detected_binary_path_in_env(maybe_path, &env_snap);
         harness_probes.insert(
             bin,
             HarnessProbeJson {

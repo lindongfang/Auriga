@@ -125,6 +125,7 @@ fn mock_codex_spec(
         program: find_mock_codex_exe(),
         args: Vec::new(),
         env_overrides: env,
+        ..HarnessCommandSpec::default()
     }
 }
 
@@ -143,6 +144,7 @@ fn mock_acp_spec(profile: &str, wire_log: &Path, caps_in_init: bool) -> HarnessC
         program: find_mock_acp_exe(),
         args: Vec::new(),
         env_overrides: env,
+        ..HarnessCommandSpec::default()
     }
 }
 
@@ -1133,6 +1135,7 @@ async fn acp_044_real_codex_capabilities_and_model_list_probe() {
     let resolved = resolve_codex_native_command(&reg, "codex", &login_env)
         .expect("ACP-044(codex) 前提缺失：未找到可执行 codex 二进制");
     let login_status = std::process::Command::new(&resolved.program)
+        .args(&resolved.fixed_prefix_args)
         .args(["login", "status"])
         .output()
         .expect("ACP-044(codex) 执行 codex login status 失败");
@@ -1144,7 +1147,7 @@ async fn acp_044_real_codex_capabilities_and_model_list_probe() {
 
     // 1. 直接验证真实 `model/list` 与 `turn/start` 携带模型及沙箱参数。
     let mut proc_spec = ManagedProcessSpec::new(&resolved.program);
-    proc_spec.args.clone_from(&resolved.args);
+    proc_spec.args = resolved.effective_args();
     proc_spec.cwd = Some(ws.clone());
     proc_spec.base_env = login_env.as_env_map().clone();
     proc_spec.env_overrides.clone_from(&resolved.env_overrides);
@@ -1408,6 +1411,7 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
             program: find_mock_codex_exe(),
             args: Vec::new(),
             env_overrides: env,
+            ..HarnessCommandSpec::default()
         },
     );
 
@@ -1626,6 +1630,7 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
                     codex_home.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     let fallback_adapter = HostHarnessAdapter::with_env_provider_and_timeout(
@@ -2264,6 +2269,7 @@ fn build_probe_acp_spec(
         program: find_mock_acp_exe(),
         args: Vec::new(),
         env_overrides: env,
+        ..HarnessCommandSpec::default()
     }
 }
 

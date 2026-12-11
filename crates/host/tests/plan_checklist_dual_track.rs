@@ -157,6 +157,7 @@ async fn acp_042_codex_native_plan_checklist_end_to_end_subagent_and_redaction()
             program: find_mock_codex_exe(),
             args: Vec::new(),
             env_overrides,
+            ..HarnessCommandSpec::default()
         },
     );
     let (cfg, workspace) = build_host_config(&tmp, registry, Duration::from_secs(8));
@@ -374,6 +375,7 @@ async fn acp_042_codex_unbound_turn_plan_updated_never_resets_watchdog() {
             program: find_mock_codex_exe(),
             args: Vec::new(),
             env_overrides,
+            ..HarnessCommandSpec::default()
         },
     );
     let (cfg, workspace) = build_host_config(&tmp, registry, Duration::from_millis(250));
@@ -490,6 +492,7 @@ async fn acp_042_standard_acp_plan_and_plan_update_end_to_end_and_fallback() {
             program: find_mock_acp_exe(),
             args: Vec::new(),
             env_overrides,
+            ..HarnessCommandSpec::default()
         },
     );
     let (cfg, workspace) = build_host_config(&tmp, registry, Duration::from_secs(8));
