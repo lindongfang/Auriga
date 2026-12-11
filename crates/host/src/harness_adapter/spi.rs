@@ -32,34 +32,60 @@ pub enum DriverTrack {
 const RESERVED_FOREIGN_NATIVE_PREFIXES: &[&str] = &["auriga-native:", "pi-rpc:", "claude-stream:"];
 const STANDARD_ACP_TRACK_PREFIXES: &[&str] = &["acp:"];
 
-/// 校验给定原生会话标识是否与目标驱动轨道（含动态已注册插件声明前缀）隔离兼容。
+/// 校验给定原生会话标识是否与目标驱动轨道、目标插件自身前缀及全部已注册原生插件声明前缀隔离兼容。
 ///
-/// 严禁把 A 轨生成的保留前缀原生会话标识盲传给 B 轨恢复、预览或删除。
+/// 采用**最长前缀匹配优先（Longest-Prefix Match）**判定会话 ID 归属：
+/// - 若目标轨道为 [`DriverTrack::StandardAcp`]，命中任意已注册原生前缀或保留未插件化原生前缀一律拒绝；
+/// - 若目标轨道为 [`DriverTrack::Native`]，只要命中已知前缀（`acp:`、保留前缀或已注册原生前缀）且不等于
+///   `target_native_prefix`，一律拒绝；无任何已知前缀的裸原生 ID 放行交由目标驱动自行校验。
 ///
 /// # Errors
 ///
-/// 当检测到明显跨轨保留前缀时返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+/// 当检测到跨轨或跨原生插件保留前缀时返回 [`ContractErrorCategory::CapabilityUnsupported`]。
 pub fn validate_native_session_track_isolation_with_prefixes(
     track: DriverTrack,
     native_session_id: &str,
+    target_native_prefix: Option<&str>,
     registered_native_prefixes: &[&str],
 ) -> Result<(), ContractErrorCategory> {
     let trimmed = native_session_id.trim();
+    let normalized_target = target_native_prefix
+        .map(str::trim)
+        .filter(|prefix| !prefix.is_empty());
+    let extra_target = match track {
+        DriverTrack::Native => normalized_target,
+        DriverTrack::StandardAcp => None,
+    };
+
+    let matched = STANDARD_ACP_TRACK_PREFIXES
+        .iter()
+        .copied()
+        .chain(RESERVED_FOREIGN_NATIVE_PREFIXES.iter().copied())
+        .chain(registered_native_prefixes.iter().copied())
+        .chain(extra_target)
+        .map(str::trim)
+        .filter(|prefix| !prefix.is_empty() && trimmed.starts_with(prefix))
+        .max_by_key(|prefix| prefix.len());
+
+    let Some(matched_prefix) = matched else {
+        return Ok(());
+    };
+
     match track {
         DriverTrack::StandardAcp => {
             if registered_native_prefixes
                 .iter()
-                .chain(RESERVED_FOREIGN_NATIVE_PREFIXES.iter())
-                .any(|prefix| trimmed.starts_with(prefix))
+                .copied()
+                .chain(RESERVED_FOREIGN_NATIVE_PREFIXES.iter().copied())
+                .map(str::trim)
+                .filter(|prefix| !prefix.is_empty())
+                .any(|prefix| prefix == matched_prefix)
             {
                 return Err(ContractErrorCategory::CapabilityUnsupported);
             }
         }
         DriverTrack::Native => {
-            if STANDARD_ACP_TRACK_PREFIXES
-                .iter()
-                .any(|prefix| trimmed.starts_with(prefix))
-            {
+            if Some(matched_prefix) != normalized_target {
                 return Err(ContractErrorCategory::CapabilityUnsupported);
             }
         }
@@ -355,5 +381,200 @@ impl HarnessDriverPlugin for StaticDriverPlugin {
 
     fn native_session_prefix(&self) -> Option<&'static str> {
         self.native_session_prefix
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn validate_native_session_track_isolation_longest_prefix_matrix() {
+        let prefixes = ["foo:", "foo-ext:", "foo:ext:", "pi:", " ", ""];
+
+        // 1) StandardAcp 放行 acp:、裸 ID 与带空白前缀忽略项，拒绝一切原生已注册/保留前缀。
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::StandardAcp,
+                "acp:sess-1",
+                Some("foo:"),
+                &prefixes,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::StandardAcp,
+                "raw-session-123",
+                None,
+                &prefixes,
+            ),
+            Ok(())
+        );
+        for foreign in [
+            "foo:1",
+            "foo-ext:1",
+            "foo:ext:1",
+            "pi:1",
+            "auriga-native:1",
+            "pi-rpc:1",
+            "claude-stream:1",
+            "  pi-rpc:padded  ",
+        ] {
+            assert_eq!(
+                validate_native_session_track_isolation_with_prefixes(
+                    DriverTrack::StandardAcp,
+                    foreign,
+                    None,
+                    &prefixes,
+                ),
+                Err(ContractErrorCategory::CapabilityUnsupported),
+                "StandardAcp 应拒绝 {foreign:?}"
+            );
+        }
+
+        // 等长冲突：若恶意插件声明了 acp: 前缀，StandardAcp 必须 fail-closed 拦截。
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::StandardAcp,
+                "acp:collision",
+                None,
+                &["acp:"],
+            ),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+
+        // 2) Native 仅放行匹配自身最长前缀或无已知前缀的裸 ID，严格拦截跨插件/保留/acp 前缀。
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "  foo:thread-1  ",
+                Some("foo:"),
+                &prefixes,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "foo-ext:thread-2",
+                Some("foo-ext:"),
+                &prefixes,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "foo:ext:thread-3",
+                Some("foo:ext:"),
+                &prefixes,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "bare-thread-id",
+                None,
+                &prefixes,
+            ),
+            Ok(())
+        );
+
+        // 即使调用方漏传自身前缀到 registered_native_prefixes，也不得被更短异源前缀误拦。
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "foo:ext:only-target",
+                Some("foo:ext:"),
+                &["foo:"],
+            ),
+            Ok(())
+        );
+
+        // 严格前缀子串包含场景双向拦截。
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "foo-ext:thread-1",
+                Some("foo:"),
+                &prefixes,
+            ),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "foo:ext:thread-1",
+                Some("foo:"),
+                &prefixes,
+            ),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "foo:thread-1",
+                Some("foo:ext:"),
+                &prefixes,
+            ),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "pi-rpc:thread-1",
+                Some("pi:"),
+                &prefixes,
+            ),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "acp:sess-1",
+                Some("foo:"),
+                &prefixes,
+            ),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "acp:custom:1",
+                Some("acp:custom:"),
+                &["acp:custom:"],
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "acp:plain-1",
+                Some("acp:custom:"),
+                &["acp:custom:"],
+            ),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "claude-stream:1",
+                None,
+                &prefixes,
+            ),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "auriga-native:1",
+                Some("   "),
+                &prefixes,
+            ),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
     }
 }

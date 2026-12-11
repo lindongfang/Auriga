@@ -61,6 +61,8 @@ use crate::login_env::LoginEnvProvider;
 pub const DEFAULT_TURN_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 /// 本地软取消后默认等待受管进程优雅收口的宽限期。
 const DEFAULT_SOFT_CANCEL_GRACE_TIMEOUT: Duration = Duration::from_secs(10);
+/// 能力探测与诊断握手有界并发上限（避免多慢 CLI 线性串行卡顿及冷启动拉起风暴）。
+const MAX_CONCURRENT_HARNESS_PROBES: usize = 4;
 
 /// 单个已知 Harness 的可执行路径、固定入口前缀、驱动参数及可选覆写环境变量配置。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -182,6 +184,113 @@ fn current_unix_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// 保序有界并发执行辅助函数：限制同时在途任务数不超过 `max_concurrency`，
+/// 保留原始条目索引顺序，并在 `shutdown_token` 取消时立即中止未完成任务且不再派发剩余项。
+async fn run_bounded_ordered<T, R, F, Fut>(
+    items: Vec<T>,
+    max_concurrency: usize,
+    shutdown_token: &CancellationToken,
+    mut make_future: F,
+) -> Vec<Option<R>>
+where
+    R: Send + 'static,
+    F: FnMut(T) -> Fut,
+    Fut: std::future::Future<Output = R> + Send + 'static,
+{
+    let total = items.len();
+    let mut results: Vec<Option<R>> = std::iter::repeat_with(|| None).take(total).collect();
+    if total == 0 || shutdown_token.is_cancelled() {
+        return results;
+    }
+
+    let limit = max_concurrency.max(1);
+    let mut iter = items.into_iter().enumerate();
+    let mut join_set: tokio::task::JoinSet<(usize, R)> = tokio::task::JoinSet::new();
+
+    loop {
+        while join_set.len() < limit && !shutdown_token.is_cancelled() {
+            let Some((idx, item)) = iter.next() else {
+                break;
+            };
+            let fut = make_future(item);
+            join_set.spawn(async move { (idx, fut.await) });
+        }
+
+        if join_set.is_empty() {
+            break;
+        }
+
+        tokio::select! {
+            biased;
+            () = shutdown_token.cancelled() => {
+                join_set.abort_all();
+                while join_set.join_next().await.is_some() {}
+                break;
+            }
+            joined = join_set.join_next() => {
+                match joined {
+                    Some(Ok((idx, value))) => {
+                        if let Some(slot) = results.get_mut(idx) {
+                            *slot = Some(value);
+                        }
+                    }
+                    Some(Err(_)) => {}
+                    None => break,
+                }
+            }
+        }
+    }
+
+    results
+}
+
+/// 将共享插件描述符按实际生效的 `harness_id` 别名动态绑定，
+/// 使 `cmd_env_var`/`args_env_var`/`detect_command`/`resolve_command` 按别名独立查表与探测。
+pub(crate) struct AliasedDescriptor<'a> {
+    inner: &'a dyn HarnessDescriptor,
+    effective_id: &'a str,
+}
+
+impl<'a> AliasedDescriptor<'a> {
+    #[must_use]
+    pub(crate) const fn new(inner: &'a dyn HarnessDescriptor, effective_id: &'a str) -> Self {
+        Self {
+            inner,
+            effective_id,
+        }
+    }
+}
+
+impl HarnessDescriptor for AliasedDescriptor<'_> {
+    fn harness_id(&self) -> &str {
+        self.effective_id
+    }
+
+    fn display_name(&self) -> &str {
+        self.inner.display_name()
+    }
+
+    fn driver_track(&self) -> DriverTrack {
+        self.inner.driver_track()
+    }
+
+    fn native_lifecycle(&self) -> NativeLifecycle {
+        self.inner.native_lifecycle()
+    }
+
+    fn default_args(&self) -> Vec<OsString> {
+        self.inner.default_args()
+    }
+
+    fn allows_legacy_acp_subagents(&self) -> bool {
+        self.inner.allows_legacy_acp_subagents()
+    }
+
+    fn native_storage_dir_spec(&self) -> Option<(&'static str, &'static str)> {
+        self.inner.native_storage_dir_spec()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -422,20 +531,20 @@ impl HostHarnessAdapter {
             .unwrap_or_default()
     }
 
-    fn registered_native_prefixes(&self) -> Vec<&'static str> {
-        self.plugin_registry
-            .read()
-            .map(|guard| guard.registered_native_prefixes())
-            .unwrap_or_default()
-    }
-
     fn with_descriptor<R>(
         &self,
         harness_id: &str,
         f: impl FnOnce(&dyn HarnessDescriptor) -> R,
     ) -> R {
-        if let Some(plugin) = self.registered_plugin(harness_id) {
-            f(plugin.descriptor())
+        let trimmed = harness_id.trim();
+        if let Some(plugin) = self.registered_plugin(trimmed) {
+            let desc = plugin.descriptor();
+            if !trimmed.is_empty() && desc.harness_id().trim() != trimmed {
+                let aliased = AliasedDescriptor::new(desc, trimmed);
+                f(&aliased)
+            } else {
+                f(desc)
+            }
         } else {
             let desc = declarative_descriptor_for(harness_id);
             f(desc.as_ref())
@@ -655,6 +764,12 @@ impl HostHarnessAdapter {
         &self.registry
     }
 
+    /// 返回宿主共享的命令注册表句柄（供构造自定义逻辑驱动插件共享；动态修改命令请统一经 [`Self::set_command`] 触发换代）。
+    #[must_use]
+    pub fn shared_commands(&self) -> Arc<RwLock<HarnessRegistryConfig>> {
+        Arc::clone(&self.commands)
+    }
+
     /// 动态更新指定 Harness 可执行命令配置（仅用于测试或运行时热更新配置）。
     pub fn set_command(&self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
         let harness_id = harness_id.into();
@@ -763,24 +878,43 @@ impl HostHarnessAdapter {
         });
     }
 
-    /// 采集当前已集成 Harness 的运行配置、自动探测路径与能力视图（按需发现 + 零强塞未安装项）。
+    /// 采集当前已集成 Harness 的运行配置、自动探测路径与能力视图（按需发现 + 零强塞未安装项，有界并发能力探测）。
     pub async fn snapshot_runtime_configs(&self) -> Vec<HarnessRuntimeConfigItem> {
         let env_snap = self.login_env.get_or_capture().await;
         self.ensure_cold_start_discovered(&env_snap);
         let store = self.runtime_store();
         let ids = store.ordered_harness_ids_in_order(&self.catalog_harness_ids());
-        let mut items = Vec::with_capacity(ids.len());
+        let shutdown_token = self.effective_shutdown_token();
+
+        let mut prepared = Vec::with_capacity(ids.len());
+        let mut probe_targets = Vec::new();
         for id in ids {
             let entry = store.get_or_default(&id);
             let detected = self.detect_program_for_inspect(&id, &env_snap);
             if entry.enabled
-                && !self.effective_shutdown_token().is_cancelled()
+                && !shutdown_token.is_cancelled()
                 && (detected.is_some() || self.resolve_binary_for_doctor(&id, &env_snap).0)
             {
                 let backend = self.select_backend(&id);
-                let runtime = self.runtime_config();
-                backend.refresh_capabilities(&id, &runtime).await;
+                let mut runtime = self.runtime_config();
+                runtime.shutdown_token = shutdown_token.clone();
+                probe_targets.push((id.clone(), backend, runtime));
             }
+            prepared.push((id, entry, detected));
+        }
+
+        let _ = run_bounded_ordered(
+            probe_targets,
+            MAX_CONCURRENT_HARNESS_PROBES,
+            &shutdown_token,
+            |(id, backend, runtime)| async move {
+                backend.refresh_capabilities(&id, &runtime).await;
+            },
+        )
+        .await;
+
+        let mut items = Vec::with_capacity(prepared.len());
+        for (id, entry, detected) in prepared {
             let capabilities = self.inspect_capabilities_with_env(&id, &env_snap);
             let fallback_name = self.with_descriptor(&id, |desc| desc.display_name().to_owned());
             let is_plugin = self.is_registered_plugin(&id);
@@ -836,32 +970,63 @@ impl HostHarnessAdapter {
         out
     }
 
-    /// 采集用于 `HostDoctor` / `auri doctor` 的脱敏 Harness 诊断条目（可选执行有界 `--probe-acp` 握手）。
+    /// 采集用于 `HostDoctor` / `auri doctor` 的脱敏 Harness 诊断条目（可选执行有界并发 `--probe-acp` 握手）。
     pub async fn inspect_harness_doctor_entries(&self, probe_acp: bool) -> Vec<HarnessDoctorEntry> {
         let env_snap = self.login_env.get_or_capture().await;
         self.ensure_cold_start_discovered(&env_snap);
         let store = self.runtime_store();
         let ids = self.doctor_harness_ids();
-        let mut out = Vec::with_capacity(ids.len());
+        let shutdown_token = self.effective_shutdown_token();
+
+        let mut prepared = Vec::with_capacity(ids.len());
+        let mut probe_targets = Vec::new();
         for id in ids {
             let entry = store.get_or_default(&id);
             let (binary_found, binary_path) = self.resolve_binary_for_doctor(&id, &env_snap);
-            let mut acp_probe_ok = None;
-            let mut version_summary = None;
+            let probe_slot = if probe_acp && entry.enabled && binary_found {
+                let slot = probe_targets.len();
+                let backend = self.select_backend(&id);
+                let mut runtime = self.runtime_config();
+                runtime.shutdown_token = shutdown_token.clone();
+                probe_targets.push((id.clone(), backend, runtime));
+                Some(slot)
+            } else {
+                None
+            };
+            prepared.push((id, entry.enabled, binary_found, binary_path, probe_slot));
+        }
 
-            if probe_acp && entry.enabled && binary_found {
-                if let Ok(ver) = self.probe_single_acp_handshake(&id).await {
-                    acp_probe_ok = Some(true);
-                    version_summary = ver;
-                } else {
-                    acp_probe_ok = Some(false);
-                }
-            }
+        let mut probe_results = if probe_targets.is_empty() {
+            Vec::new()
+        } else {
+            run_bounded_ordered(
+                probe_targets,
+                MAX_CONCURRENT_HARNESS_PROBES,
+                &shutdown_token,
+                |(id, backend, runtime)| async move {
+                    if runtime.shutdown_token.is_cancelled() {
+                        return Err(ContractErrorCategory::InternalUnavailable);
+                    }
+                    backend.probe_handshake(&id, &runtime).await
+                },
+            )
+            .await
+        };
+
+        let mut out = Vec::with_capacity(prepared.len());
+        for (id, enabled, binary_found, binary_path, probe_slot) in prepared {
+            let (acp_probe_ok, version_summary) = match probe_slot {
+                None => (None, None),
+                Some(slot_idx) => match probe_results.get_mut(slot_idx).and_then(Option::take) {
+                    Some(Ok(ver)) => (Some(true), ver),
+                    Some(Err(_)) | None => (Some(false), None),
+                },
+            };
 
             let capabilities = self.inspect_capabilities_with_env(&id, &env_snap);
             out.push(HarnessDoctorEntry {
                 harness_id: id,
-                enabled: entry.enabled,
+                enabled,
                 binary_found,
                 binary_path,
                 acp_probe_ok,
@@ -982,6 +1147,38 @@ impl HostHarnessAdapter {
             return backend;
         }
         Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>
+    }
+
+    /// 在单次读锁内原子读取目标后端、目标插件原生会话前缀与全量已注册原生前缀并执行最长前缀隔离校验。
+    fn select_backend_and_validate_native_session(
+        &self,
+        harness_id: &str,
+        native_session_id: &str,
+    ) -> Result<Arc<dyn HarnessDriverBackend>, ContractErrorCategory> {
+        let trimmed = harness_id.trim();
+        let (backend, target_prefix, registered_prefixes) = {
+            let guard = self
+                .plugin_registry
+                .read()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            let (backend, target_prefix) = if let Some(plugin) = guard.get(trimmed) {
+                (plugin.backend(), plugin.native_session_prefix())
+            } else {
+                (
+                    Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>,
+                    None,
+                )
+            };
+            let prefixes = guard.registered_native_prefixes();
+            (backend, target_prefix, prefixes)
+        };
+        validate_native_session_track_isolation_with_prefixes(
+            backend.track(),
+            native_session_id,
+            target_prefix,
+            &registered_prefixes,
+        )?;
+        Ok(backend)
     }
 }
 
@@ -1222,13 +1419,8 @@ impl HarnessPort for HostHarnessAdapter {
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
             self.ensure_enabled(&spec.harness_id)?;
-            let backend = self.select_backend(&spec.harness_id);
-            let prefixes = self.registered_native_prefixes();
-            validate_native_session_track_isolation_with_prefixes(
-                backend.track(),
-                &native_session_id,
-                &prefixes,
-            )?;
+            let backend = self
+                .select_backend_and_validate_native_session(&spec.harness_id, &native_session_id)?;
             let runtime = self.runtime_config();
             backend
                 .resume_session(spec, native_session_id, runtime)
@@ -1274,13 +1466,8 @@ impl HarnessPort for HostHarnessAdapter {
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
             self.ensure_enabled(&spec.harness_id)?;
-            let backend = self.select_backend(&spec.harness_id);
-            let prefixes = self.registered_native_prefixes();
-            validate_native_session_track_isolation_with_prefixes(
-                backend.track(),
-                &native_session_id,
-                &prefixes,
-            )?;
+            let backend = self
+                .select_backend_and_validate_native_session(&spec.harness_id, &native_session_id)?;
             let ws_key = canonicalize_workspace_key(&spec.workspace_path);
             let key = (spec.harness_id.clone(), ws_key, native_session_id.clone());
             let leader = match self.preview_singleflight.enter(key) {
@@ -1310,13 +1497,8 @@ impl HarnessPort for HostHarnessAdapter {
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
             self.ensure_enabled(&spec.harness_id)?;
-            let backend = self.select_backend(&spec.harness_id);
-            let prefixes = self.registered_native_prefixes();
-            validate_native_session_track_isolation_with_prefixes(
-                backend.track(),
-                &native_session_id,
-                &prefixes,
-            )?;
+            let backend = self
+                .select_backend_and_validate_native_session(&spec.harness_id, &native_session_id)?;
             let runtime = self.runtime_config();
             backend
                 .delete_native_session(spec, native_session_id, runtime)
@@ -1342,12 +1524,9 @@ impl HarnessPort for HostHarnessAdapter {
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
             self.ensure_enabled(&spec.harness_id)?;
-            let backend = self.select_backend(&spec.harness_id);
-            let prefixes = self.registered_native_prefixes();
-            validate_native_session_track_isolation_with_prefixes(
-                backend.track(),
+            let backend = self.select_backend_and_validate_native_session(
+                &spec.harness_id,
                 &source_native_session_id,
-                &prefixes,
             )?;
             let runtime = self.runtime_config();
             backend
@@ -1370,13 +1549,8 @@ impl HarnessPort for HostHarnessAdapter {
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
             self.ensure_enabled(&spec.harness_id)?;
-            let backend = self.select_backend(&spec.harness_id);
-            let prefixes = self.registered_native_prefixes();
-            validate_native_session_track_isolation_with_prefixes(
-                backend.track(),
-                &native_session_id,
-                &prefixes,
-            )?;
+            let backend = self
+                .select_backend_and_validate_native_session(&spec.harness_id, &native_session_id)?;
             let runtime = self.runtime_config();
             backend
                 .revert_thread(spec, native_session_id, before_native_turn_id, runtime)

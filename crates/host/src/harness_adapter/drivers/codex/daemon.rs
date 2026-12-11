@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
 use crate::harness_adapter::BlobPromptBudget;
-use crate::harness_adapter::descriptor::{HarnessDescriptor, apply_resolved_executable};
+use crate::harness_adapter::descriptor::HarnessDescriptor;
 use crate::harness_adapter::spi::{DriverRuntimeConfig, HarnessDriverBackend};
 #[cfg(test)]
 use crate::harness_adapter::topology::shared_server::MAX_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT as MAX_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT;
@@ -39,8 +39,10 @@ use crate::harness_adapter::topology::shared_server::{
     DEFAULT_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT, normalize_shared_daemon_idle_sleep_timeout,
     parse_shared_daemon_idle_sleep_timeout_env,
 };
-use crate::harness_adapter::{DriverTrack, HarnessRegistryConfig, NativeLifecycle};
-use crate::harness_guardrails::{HarnessRuntimeStore, resolve_configured_program_in_env};
+use crate::harness_adapter::{
+    AliasedDescriptor, DriverTrack, HarnessRegistryConfig, NativeLifecycle,
+};
+use crate::harness_guardrails::HarnessRuntimeStore;
 use crate::logging::redact_sensitive_text;
 
 use super::CODEX_NATIVE_SESSION_PREFIX;
@@ -48,8 +50,8 @@ use super::approvals::{build_codex_thread_route_config, map_codex_driver_error};
 use super::attachments::DEFAULT_LOCAL_IMAGE_CLEANUP_DELAY;
 use super::config_toml::{
     CodexDiscoveredModels, CodexLocalConfigDefaults, codex_permission_modes,
-    extract_codex_models_from_list, extract_observed_sandbox_mode, merge_codex_models,
-    normalize_initial_session_config, read_codex_local_config_defaults,
+    extract_codex_models_from_list, extract_observed_sandbox_mode, lookup_env_value,
+    merge_codex_models, normalize_initial_session_config, read_codex_local_config_defaults,
     resolve_codex_config_toml_path,
 };
 use super::descriptor::CodexDescriptor;
@@ -96,23 +98,52 @@ pub fn decode_codex_native_id(native_session_id: &str) -> &str {
         .unwrap_or(trimmed)
 }
 
-/// 依据登录环境与显式注册表静态解析可执行的 Codex 原生启动配置（Windows 优先解析 `.exe`）。
+fn resolve_config_toml_path_for_spec(
+    commands: &HarnessRegistryConfig,
+    harness_id: &str,
+    env_snap: &LoginEnvSnapshot,
+    home_env_key: &str,
+    rel_dir: &str,
+) -> Option<PathBuf> {
+    if let Some(spec) = commands.get(harness_id)
+        && let Some(custom_home) = lookup_env_value(&spec.env_overrides, home_env_key)
+    {
+        return Some(PathBuf::from(custom_home).join("config.toml"));
+    }
+    let env_map = env_snap.as_env_map();
+    if let Some(custom_home) = lookup_env_value(env_map, home_env_key) {
+        return Some(PathBuf::from(custom_home).join("config.toml"));
+    }
+    #[cfg(windows)]
+    let home =
+        lookup_env_value(env_map, "USERPROFILE").or_else(|| lookup_env_value(env_map, "HOME"));
+    #[cfg(not(windows))]
+    let home = lookup_env_value(env_map, "HOME");
+    home.map(|dir| PathBuf::from(dir).join(rel_dir).join("config.toml"))
+}
+
+/// 依据登录环境与显式注册表静态解析可执行的 Codex 原生启动配置（按动态 `harness_id` 查表与探测，Windows 优先解析 `.exe`）。
 #[must_use]
 pub fn resolve_codex_native_command(
     commands: &HarnessRegistryConfig,
     harness_id: &str,
     login_env: &LoginEnvSnapshot,
 ) -> Option<crate::harness_adapter::HarnessCommandSpec> {
-    if let Some(mut spec) = commands.get(harness_id).cloned() {
-        let raw = spec.program.to_string_lossy().into_owned();
-        let resolved = resolve_configured_program_in_env(&raw, login_env).ok()?;
-        apply_resolved_executable(&mut spec, resolved);
-        return Some(spec);
+    let trimmed = harness_id.trim();
+    if trimmed.is_empty() {
+        return None;
     }
-    CodexDescriptor
-        .detect_command(commands, login_env)
-        .ok()
-        .flatten()
+    if trimmed == CodexDescriptor.harness_id() {
+        CodexDescriptor
+            .detect_command(commands, login_env)
+            .ok()
+            .flatten()
+    } else {
+        AliasedDescriptor::new(&CodexDescriptor, trimmed)
+            .detect_command(commands, login_env)
+            .ok()
+            .flatten()
+    }
 }
 
 /// 依据 `blobs_dir` 解析守护进程中立空目录 `<data_dir>/runtime/codex-empty-cwd`（含相对路径兜底）。
@@ -954,8 +985,16 @@ pub(crate) async fn drain_instance(
 }
 
 /// 原生 `codex app-server` 协议节点级共享守护下行后端实现。
+///
+/// # 多别名隔离契约
+///
+/// - 通过 `DriverPluginRegistry::register_for_id` 共享同一后端实例的多个别名共享同一个
+///   `SharedCodexDaemon` 世代与 `discovered_models` 缓存；
+/// - 若不同别名需要指向不同可执行文件或维护独立守护状态，应构造并注册独立的
+///   [`super::plugin::CodexDriverPlugin`] / `CodexAppServerBackend` 实例。
 pub struct CodexAppServerBackend {
     commands: Arc<RwLock<HarnessRegistryConfig>>,
+    descriptor: Arc<dyn HarnessDescriptor>,
     daemon: Arc<SharedCodexDaemon>,
     discovered_models: Arc<RwLock<Option<CodexDiscoveredModels>>>,
     model_refresh_lock: Arc<tokio::sync::Mutex<()>>,
@@ -964,11 +1003,33 @@ pub struct CodexAppServerBackend {
 }
 
 impl CodexAppServerBackend {
-    /// 创建共享命令注册表的原生 Codex App Server 后端。
+    /// 创建绑定默认 [`CodexDescriptor`] 与共享命令注册表的原生 Codex App Server 后端。
     #[must_use]
     pub fn new(commands: Arc<RwLock<HarnessRegistryConfig>>) -> Self {
+        Self::with_descriptor(commands, Arc::new(CodexDescriptor))
+    }
+
+    /// 创建绑定指定 `harness_id` 的独立原生 Codex App Server 后端。
+    #[must_use]
+    pub fn with_harness_id(
+        commands: Arc<RwLock<HarnessRegistryConfig>>,
+        harness_id: impl Into<String>,
+    ) -> Self {
+        Self::with_descriptor(
+            commands,
+            Arc::new(super::plugin::CodexBoundDescriptor::new(harness_id)),
+        )
+    }
+
+    /// 创建绑定自定义描述符与共享命令注册表的原生 Codex App Server 后端。
+    #[must_use]
+    pub fn with_descriptor(
+        commands: Arc<RwLock<HarnessRegistryConfig>>,
+        descriptor: Arc<dyn HarnessDescriptor>,
+    ) -> Self {
         Self {
             commands,
+            descriptor,
             daemon: Arc::new(SharedCodexDaemon::new()),
             discovered_models: Arc::new(RwLock::new(None)),
             model_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -1080,12 +1141,18 @@ impl CodexAppServerBackend {
         harness_id: &str,
         env_snap: &LoginEnvSnapshot,
     ) -> CodexLocalConfigDefaults {
-        let Some(path) = self
-            .commands
-            .read()
-            .ok()
-            .and_then(|guard| resolve_codex_config_toml_path(&guard, harness_id, env_snap))
-        else {
+        let Some((home_env_key, rel_dir)) = self.descriptor.native_storage_dir_spec() else {
+            return CodexLocalConfigDefaults::default();
+        };
+        let Ok(guard) = self.commands.read() else {
+            return CodexLocalConfigDefaults::default();
+        };
+        let path = if home_env_key == "CODEX_HOME" && rel_dir == ".codex" {
+            resolve_codex_config_toml_path(&guard, harness_id, env_snap)
+        } else {
+            resolve_config_toml_path_for_spec(&guard, harness_id, env_snap, home_env_key, rel_dir)
+        };
+        let Some(path) = path else {
             return CodexLocalConfigDefaults::default();
         };
         read_codex_local_config_defaults(&path)
@@ -1137,15 +1204,28 @@ impl CodexAppServerBackend {
     /// Harness 被禁用、未命中原生命令、或路径校验失败时返回 [`ContractErrorCategory`]。
     pub(crate) fn resolve_native_command_spec(
         &self,
-        _harness_id: &str,
+        harness_id: &str,
         env_snap: &LoginEnvSnapshot,
         runtime_store: &HarnessRuntimeStore,
     ) -> Result<crate::harness_adapter::HarnessCommandSpec, ContractErrorCategory> {
+        let trimmed = harness_id.trim();
+        if trimmed.is_empty() {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
         let guard = self
             .commands
             .read()
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        CodexDescriptor.resolve_command(&guard, env_snap, runtime_store)
+        if self.descriptor.harness_id().trim() == trimmed {
+            self.descriptor
+                .resolve_command(&guard, env_snap, runtime_store)
+        } else {
+            AliasedDescriptor::new(self.descriptor.as_ref(), trimmed).resolve_command(
+                &guard,
+                env_snap,
+                runtime_store,
+            )
+        }
     }
 
     /// 对原生 `codex app-server` 执行一次受控 `initialize` / `initialized` 独立短握手探针。
@@ -1386,7 +1466,8 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         runtime: &'a DriverRuntimeConfig,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if harness_id.trim() != "codex"
+            let harness_id = harness_id.trim();
+            if harness_id.is_empty()
                 || runtime.shutdown_token.is_cancelled()
                 || self.daemon.is_shutting_down()
             {
@@ -1453,7 +1534,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
     }
 
     fn bump_harness_generation(&self, harness_id: &str) {
-        if harness_id.trim() != "codex" {
+        if harness_id.trim().is_empty() {
             return;
         }
         self.daemon.bump_codex_generation();
@@ -1890,21 +1971,23 @@ mod tests {
     }
 
     #[test]
-    fn bump_harness_generation_ignores_non_codex_and_increments_codex() {
+    fn bump_harness_generation_accepts_dynamic_ids_and_ignores_blank() {
         let backend =
             CodexAppServerBackend::new(Arc::new(RwLock::new(HarnessRegistryConfig::new())));
+        let seed_models = || CodexDiscoveredModels {
+            models: vec!["gpt-5.4".to_owned()],
+            default_model: Some("gpt-5.4".to_owned()),
+            supported_efforts: vec!["medium".to_owned(), "high".to_owned()],
+        };
         {
             let mut guard = backend.discovered_models.write().expect("write models");
-            *guard = Some(CodexDiscoveredModels {
-                models: vec!["gpt-5.4".to_owned()],
-                default_model: Some("gpt-5.4".to_owned()),
-                supported_efforts: vec!["medium".to_owned(), "high".to_owned()],
-            });
+            *guard = Some(seed_models());
         }
+        backend.record_model_discovery_failure(0);
 
-        // 变更非 codex harness 不得递增 codex 世代或清空缓存。
-        backend.bump_harness_generation("agy");
-        backend.bump_harness_generation("pi");
+        // 空白 ID 不得递增世代、清空模型缓存或清除冷却记录。
+        backend.bump_harness_generation("");
+        backend.bump_harness_generation("   ");
         assert_eq!(
             backend
                 .daemon
@@ -1921,9 +2004,10 @@ mod tests {
                 .expect("read models")
                 .is_some()
         );
+        assert!(backend.is_in_model_discovery_cooldown(0));
 
-        // 变更 codex 递增世代并清空模型缓存。
-        backend.bump_harness_generation("codex");
+        // 默认 ID 与动态别名均正常递增世代并清空模型缓存与冷却记录。
+        backend.bump_harness_generation("codex-alias");
         assert_eq!(
             backend
                 .daemon
@@ -1940,6 +2024,234 @@ mod tests {
                 .expect("read models")
                 .is_none()
         );
+        assert!(
+            backend
+                .last_model_discovery_failure
+                .lock()
+                .expect("lock failure")
+                .is_none()
+        );
+
+        {
+            let mut guard = backend.discovered_models.write().expect("write models");
+            *guard = Some(seed_models());
+        }
+        backend.bump_harness_generation("codex");
+        assert_eq!(
+            backend
+                .daemon
+                .inner
+                .lock()
+                .expect("lock")
+                .command_generation,
+            2
+        );
+        assert!(
+            backend
+                .discovered_models
+                .read()
+                .expect("read models")
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn resolve_codex_command_and_local_config_respect_dynamic_harness_id_and_descriptor() {
+        use auriga_contract::HarnessConfigUpdateParams;
+        use std::ffi::OsString;
+
+        #[derive(Debug)]
+        struct CustomStorageDescriptor {
+            id: &'static str,
+            spec: Option<(&'static str, &'static str)>,
+        }
+
+        impl HarnessDescriptor for CustomStorageDescriptor {
+            fn harness_id(&self) -> &str {
+                self.id
+            }
+
+            fn driver_track(&self) -> DriverTrack {
+                DriverTrack::Native
+            }
+
+            fn native_lifecycle(&self) -> NativeLifecycle {
+                NativeLifecycle::SharedServer
+            }
+
+            fn default_args(&self) -> Vec<OsString> {
+                vec![OsString::from("app-server"), OsString::from("--stdio")]
+            }
+
+            fn native_storage_dir_spec(&self) -> Option<(&'static str, &'static str)> {
+                self.spec
+            }
+        }
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!("auriga-cdx-alias-unit-{nanos}"));
+        let bin_dir = root.join("bin");
+        let custom_home = root.join("custom-home");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        std::fs::create_dir_all(&custom_home).expect("mkdir custom_home");
+
+        #[cfg(windows)]
+        let (codex_bin, alias_bin) = (bin_dir.join("codex.exe"), bin_dir.join("codex-path.exe"));
+        #[cfg(not(windows))]
+        let (codex_bin, alias_bin) = (bin_dir.join("codex"), bin_dir.join("codex-path"));
+        std::fs::write(&codex_bin, b"dummy").expect("write codex");
+        std::fs::write(&alias_bin, b"dummy").expect("write alias");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&codex_bin, std::fs::Permissions::from_mode(0o755));
+            let _ = std::fs::set_permissions(&alias_bin, std::fs::Permissions::from_mode(0o755));
+        }
+
+        std::fs::write(
+            custom_home.join("config.toml"),
+            "model = \"custom-home-model\"\nsandbox_mode = \"read-only\"\n",
+        )
+        .expect("write config.toml");
+
+        let mut env_map = BTreeMap::new();
+        env_map.insert("PATH".to_owned(), bin_dir.to_string_lossy().into_owned());
+        env_map.insert(
+            "ALT_CODEX_HOME".to_owned(),
+            custom_home.to_string_lossy().into_owned(),
+        );
+        let login_env = LoginEnvSnapshot::from_filtered_map(env_map);
+
+        let mut reg = HarnessRegistryConfig::new();
+        reg.register(
+            "codex",
+            crate::harness_adapter::HarnessCommandSpec {
+                program: PathBuf::from("/explicit/default-codex"),
+                args: vec![OsString::from("app-server")],
+                env_overrides: BTreeMap::new(),
+                ..crate::harness_adapter::HarnessCommandSpec::default()
+            },
+        );
+        reg.register(
+            "codex-alias",
+            crate::harness_adapter::HarnessCommandSpec {
+                program: PathBuf::from("/explicit/alias-codex"),
+                args: vec![OsString::from("app-server"), OsString::from("--alias")],
+                env_overrides: BTreeMap::new(),
+                ..crate::harness_adapter::HarnessCommandSpec::default()
+            },
+        );
+
+        // 1) resolve_codex_native_command 按动态 harness_id 查表与 PATH，绝不回退 "codex"。
+        assert_eq!(resolve_codex_native_command(&reg, "   ", &login_env), None);
+        assert_eq!(
+            resolve_codex_native_command(&reg, "codex-alias", &login_env)
+                .expect("alias spec")
+                .program,
+            PathBuf::from("/explicit/alias-codex")
+        );
+        let from_path =
+            resolve_codex_native_command(&reg, "codex-path", &login_env).expect("path alias spec");
+        assert_eq!(from_path.program, alias_bin);
+        assert_eq!(
+            from_path.args,
+            vec![OsString::from("app-server"), OsString::from("--stdio")]
+        );
+        assert_eq!(
+            resolve_codex_native_command(&reg, "codex-missing", &login_env),
+            None,
+            "未配置的别名绝不能静默回退到默认 codex 命令"
+        );
+
+        // 2) resolve_native_command_spec 严格按入参 harness_id 读取 commands 与 runtime_store。
+        let reg_arc = Arc::new(RwLock::new(reg));
+        let backend = CodexAppServerBackend::with_harness_id(Arc::clone(&reg_arc), "codex-alias");
+        let store = HarnessRuntimeStore::in_memory();
+        let resolved_alias = backend
+            .resolve_native_command_spec("codex-alias", &login_env, &store)
+            .expect("resolve alias");
+        assert_eq!(
+            resolved_alias.program,
+            PathBuf::from("/explicit/alias-codex")
+        );
+        assert_eq!(
+            backend
+                .resolve_native_command_spec("codex-missing", &login_env, &store)
+                .err(),
+            Some(ContractErrorCategory::CapabilityUnsupported)
+        );
+
+        let _ = store.update(&HarnessConfigUpdateParams {
+            harness_id: "codex-alias".to_owned(),
+            enabled: true,
+            custom_program: Some("/override/alias-bin".to_owned()),
+            default_permission_mode: None,
+            display_name: None,
+            custom_args: None,
+            source: None,
+        });
+        let resolved_override = backend
+            .resolve_native_command_spec("codex-alias", &login_env, &store)
+            .expect("resolve custom_program");
+        assert_eq!(
+            resolved_override.program,
+            PathBuf::from("/override/alias-bin")
+        );
+
+        let _ = store.update(&HarnessConfigUpdateParams {
+            harness_id: "codex-alias".to_owned(),
+            enabled: false,
+            custom_program: None,
+            default_permission_mode: None,
+            display_name: None,
+            custom_args: None,
+            source: None,
+        });
+        assert_eq!(
+            backend
+                .resolve_native_command_spec("codex-alias", &login_env, &store)
+                .err(),
+            Some(ContractErrorCategory::CapabilityUnsupported)
+        );
+
+        // 3) resolve_local_config_defaults 支持自定义 native_storage_dir_spec 与 None。
+        let custom_storage_backend = CodexAppServerBackend::with_descriptor(
+            Arc::clone(&reg_arc),
+            Arc::new(CustomStorageDescriptor {
+                id: "codex-custom-store",
+                spec: Some(("ALT_CODEX_HOME", ".alt-codex")),
+            }),
+        );
+        let custom_caps =
+            custom_storage_backend.capabilities_with_env("codex-custom-store", &login_env);
+        assert_eq!(
+            custom_caps.default_model.as_deref(),
+            Some("custom-home-model")
+        );
+        assert_eq!(
+            custom_caps.default_permission_mode.as_deref(),
+            Some("read-only")
+        );
+
+        let no_storage_backend = CodexAppServerBackend::with_descriptor(
+            reg_arc,
+            Arc::new(CustomStorageDescriptor {
+                id: "codex-no-store",
+                spec: None,
+            }),
+        );
+        let no_storage_caps =
+            no_storage_backend.capabilities_with_env("codex-no-store", &login_env);
+        assert!(no_storage_caps.default_model.is_none());
+        assert_eq!(
+            no_storage_caps.default_permission_mode.as_deref(),
+            Some(DEFAULT_CODEX_PERMISSION_MODE)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
