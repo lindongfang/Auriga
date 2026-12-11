@@ -9,11 +9,11 @@ use super::session::{NativeSessionRoute, wrap_opened_session};
 use crate::harness_adapter::HarnessRegistryConfig;
 use crate::harness_adapter::descriptor::declarative_descriptor_for;
 use crate::harness_adapter::kernel::approvals::wait_subagent_publication_ready;
+use crate::harness_adapter::kernel::probe_cache::{CapabilityProbeCache, ProbeOutcome};
 use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
 use crate::harness_adapter::topology::session_process::{
     open_session_or_close, resolve_session_launch, run_ephemeral_session_op,
 };
-use crate::harness_guardrails::{SingleflightGroup, SingleflightRole, await_singleflight_follower};
 use crate::logging::redact_sensitive_text;
 use auriga_contract::{
     ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessPermissionModeWire,
@@ -32,35 +32,24 @@ use auriga_harness_driver::{
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessSpec;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 static NEXT_FALLBACK_PROBE_CWD_SEQ: AtomicU64 = AtomicU64::new(1);
 
-const DEFAULT_CAPABILITY_PROBE_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
 /// 标准 ACP 单次前置能力探测握手超时上限（5 秒）。
 const CAPABILITY_PROBE_TIMEOUT_CAP: Duration = Duration::from_secs(5);
-
-#[derive(Clone, Debug, Default)]
-struct AcpHarnessProbeState {
-    generation: u64,
-    cached: Option<HarnessCapabilities>,
-    probed_in_generation: bool,
-    last_failure_at: Option<Instant>,
-}
 
 /// 标准 ACP（v1/v2）协议下行后端实现。
 pub struct AcpBackend {
     commands: Arc<RwLock<HarnessRegistryConfig>>,
-    probe_states: Arc<RwLock<HashMap<String, AcpHarnessProbeState>>>,
-    probe_singleflight: Arc<SingleflightGroup<(String, u64), ()>>,
-    probe_failure_cooldown: Arc<Mutex<Duration>>,
+    probe_cache: CapabilityProbeCache<String, HarnessCapabilities>,
     fallback_probe_cwd: OnceLock<PathBuf>,
 }
 
@@ -78,33 +67,26 @@ impl AcpBackend {
     pub fn new(commands: Arc<RwLock<HarnessRegistryConfig>>) -> Self {
         Self {
             commands,
-            probe_states: Arc::new(RwLock::new(HashMap::new())),
-            probe_singleflight: Arc::new(SingleflightGroup::new()),
-            probe_failure_cooldown: Arc::new(Mutex::new(DEFAULT_CAPABILITY_PROBE_FAILURE_COOLDOWN)),
+            probe_cache: CapabilityProbeCache::with_default_cooldown(
+                merge_capabilities_preserving_richer,
+            ),
             fallback_probe_cwd: OnceLock::new(),
         }
     }
 
     /// 配置标准 ACP 前置能力探测失败后的世代冷却窗口时长（仅测试缩时使用）。
     pub(crate) fn set_capability_probe_failure_cooldown(&self, cooldown: Duration) {
-        if let Ok(mut guard) = self.probe_failure_cooldown.lock() {
-            *guard = cooldown;
-        }
+        self.probe_cache.set_failure_cooldown(cooldown);
     }
 
+    #[cfg(test)]
     fn probe_cooldown_duration(&self) -> Duration {
-        self.probe_failure_cooldown
-            .lock()
-            .map_or(DEFAULT_CAPABILITY_PROBE_FAILURE_COOLDOWN, |guard| *guard)
+        self.probe_cache.failure_cooldown()
     }
 
     fn current_generation(&self, harness_id: &str) -> u64 {
-        let trimmed = harness_id.trim();
-        self.probe_states
-            .read()
-            .ok()
-            .and_then(|guard| guard.get(trimmed).map(|state| state.generation))
-            .unwrap_or(0)
+        self.probe_cache
+            .current_generation(&harness_id.trim().to_owned())
     }
 
     fn record_discovered_capabilities_for_gen(
@@ -114,31 +96,19 @@ impl AcpBackend {
         discovered: &AcpDiscoveredSessionConfig,
         mark_probed: bool,
     ) -> HarnessCapabilities {
-        let trimmed = harness_id.trim();
         let incoming = build_acp_capabilities(discovered);
-        if let Ok(mut guard) = self.probe_states.write() {
-            let entry = guard.entry(trimmed.to_owned()).or_default();
-            if entry.generation == expected_gen {
-                let merged = merge_capabilities_preserving_richer(entry.cached.as_ref(), incoming);
-                entry.cached = Some(merged.clone());
-                if mark_probed {
-                    entry.probed_in_generation = true;
-                }
-                entry.last_failure_at = None;
-                return merged;
-            }
-        }
-        incoming
+        self.probe_cache.record_value_for_generation(
+            harness_id.trim().to_owned(),
+            expected_gen,
+            incoming,
+            mark_probed,
+        )
     }
 
+    #[cfg(test)]
     fn record_probe_failure_for_gen(&self, harness_id: &str, expected_gen: u64) {
-        let trimmed = harness_id.trim();
-        if let Ok(mut guard) = self.probe_states.write() {
-            let entry = guard.entry(trimmed.to_owned()).or_default();
-            if entry.generation == expected_gen && !entry.probed_in_generation {
-                entry.last_failure_at = Some(Instant::now());
-            }
-        }
+        self.probe_cache
+            .record_failure_for_generation(harness_id.trim().to_owned(), expected_gen);
     }
 
     /// 解析或创建受控中立空目录（`<data_dir>/runtime/acp-probe-cwd`，纯内存模式回退隔离临时目录）。
@@ -169,24 +139,12 @@ impl AcpBackend {
             .unwrap_or_else(|_| probe_dir.canonicalize().unwrap_or(probe_dir))
     }
 
-    fn probe_status_for(&self, harness_id: &str) -> Option<(u64, bool)> {
-        let cooldown = self.probe_cooldown_duration();
-        let now = Instant::now();
-        let guard = self.probe_states.read().ok()?;
-        if let Some(state) = guard.get(harness_id) {
-            let skip = state.probed_in_generation || is_in_probe_cooldown(state, cooldown, now);
-            Some((state.generation, skip))
-        } else {
-            Some((0, false))
-        }
-    }
-
     async fn execute_singleflight_capability_probe(
         &self,
         harness_id: &str,
         expected_gen: u64,
         runtime: &DriverRuntimeConfig,
-    ) -> Result<(), ContractErrorCategory> {
+    ) -> ProbeOutcome<HarnessCapabilities> {
         let probe_cwd = self.resolve_or_create_probe_cwd(runtime);
         let spec = HarnessLaunchSpec {
             harness_id: harness_id.to_owned(),
@@ -195,14 +153,13 @@ impl AcpBackend {
         };
         let mut cfg = match tokio::select! {
             biased;
-            () = runtime.shutdown_token.cancelled() => return Ok(()),
+            () = runtime.shutdown_token.cancelled() => return ProbeOutcome::Cancelled,
             res = self.build_short_lived_launch_config(&spec, runtime) => res,
         } {
             Ok(cfg) => cfg,
             Err(err) => {
                 tracing::debug!(harness_id, generation = expected_gen, error_category = ?err, "acp_capability_probe_config_failed");
-                self.record_probe_failure_for_gen(harness_id, expected_gen);
-                return Err(err);
+                return ProbeOutcome::Failed(err);
             }
         };
         cfg.request_timeout = runtime.request_timeout.min(CAPABILITY_PROBE_TIMEOUT_CAP);
@@ -228,20 +185,11 @@ impl AcpBackend {
         )
         .await;
         match res {
-            Ok(init_cfg) => {
-                let _ = self.record_discovered_capabilities_for_gen(
-                    harness_id,
-                    expected_gen,
-                    &init_cfg,
-                    true,
-                );
-                Ok(())
-            }
-            Err(_) if runtime.shutdown_token.is_cancelled() => Ok(()),
+            Ok(init_cfg) => ProbeOutcome::Ready(build_acp_capabilities(&init_cfg)),
+            Err(_) if runtime.shutdown_token.is_cancelled() => ProbeOutcome::Cancelled,
             Err(category) => {
                 tracing::debug!(harness_id, generation = expected_gen, error_category = ?category, "acp_capability_probe_failed");
-                self.record_probe_failure_for_gen(harness_id, expected_gen);
-                Err(category)
+                ProbeOutcome::Failed(category)
             }
         }
     }
@@ -422,14 +370,9 @@ impl HarnessDriverBackend for AcpBackend {
     }
 
     fn capabilities_for(&self, harness_id: &str) -> HarnessCapabilities {
-        let trimmed = harness_id.trim();
-        if let Ok(guard) = self.probe_states.read()
-            && let Some(state) = guard.get(trimmed)
-            && let Some(ref caps) = state.cached
-        {
-            return caps.clone();
-        }
-        self.capabilities()
+        self.probe_cache
+            .get(&harness_id.trim().to_owned())
+            .unwrap_or_else(|| self.capabilities())
     }
 
     fn refresh_capabilities<'a>(
@@ -442,36 +385,19 @@ impl HarnessDriverBackend for AcpBackend {
             if harness_id.is_empty() || runtime.shutdown_token.is_cancelled() {
                 return;
             }
-            let Some((expected_gen, should_skip)) = self.probe_status_for(harness_id) else {
-                return;
-            };
-            if should_skip {
-                return;
-            }
-
-            let leader = match self
-                .probe_singleflight
-                .enter((harness_id.to_owned(), expected_gen))
-            {
-                SingleflightRole::Leader(guard) => guard,
-                SingleflightRole::Follower(rx) => {
-                    let _ = await_singleflight_follower(rx, &runtime.shutdown_token).await;
-                    return;
-                }
-            };
-
-            let double_check_skip = self
-                .probe_status_for(harness_id)
-                .is_none_or(|(gen_now, skip)| gen_now != expected_gen || skip);
-            if double_check_skip {
-                let _ = leader.finish(Ok(()));
-                return;
-            }
-
-            let outcome = self
-                .execute_singleflight_capability_probe(harness_id, expected_gen, runtime)
+            self.probe_cache
+                .refresh(
+                    harness_id.to_owned(),
+                    &runtime.shutdown_token,
+                    |expected_gen| {
+                        self.execute_singleflight_capability_probe(
+                            harness_id,
+                            expected_gen,
+                            runtime,
+                        )
+                    },
+                )
                 .await;
-            let _ = leader.finish(outcome);
         })
     }
 
@@ -487,13 +413,7 @@ impl HarnessDriverBackend for AcpBackend {
         if trimmed.is_empty() {
             return;
         }
-        if let Ok(mut guard) = self.probe_states.write() {
-            let entry = guard.entry(trimmed.to_owned()).or_default();
-            entry.generation = entry.generation.saturating_add(1);
-            entry.cached = None;
-            entry.probed_in_generation = false;
-            entry.last_failure_at = None;
-        }
+        let _ = self.probe_cache.bump_generation(trimmed.to_owned());
     }
 
     fn probe_handshake<'a>(
@@ -912,15 +832,6 @@ pub(crate) fn allocate_fallback_probe_cwd() -> PathBuf {
     std::env::temp_dir().join(format!("auriga-acp-probe-cwd-{}-{seq}", std::process::id()))
 }
 
-fn is_in_probe_cooldown(state: &AcpHarnessProbeState, cooldown: Duration, now: Instant) -> bool {
-    if cooldown.is_zero() {
-        return false;
-    }
-    state
-        .last_failure_at
-        .is_some_and(|failed_at| now.saturating_duration_since(failed_at) < cooldown)
-}
-
 pub(crate) fn extract_agent_version_summary(conn: &AcpConnection) -> Option<String> {
     let info = conn.negotiated_info();
     info.agent_info.and_then(|agent| {
@@ -1229,6 +1140,7 @@ mod tests {
     #[test]
     fn acp_057_generation_isolation_cooldown_and_non_degrading_merge() {
         use auriga_harness_driver::AcpSessionModeOption;
+        use std::time::Instant;
 
         let backend = AcpBackend::new(Arc::new(RwLock::new(HarnessRegistryConfig::new())));
         let richer = AcpDiscoveredSessionConfig {
@@ -1245,25 +1157,10 @@ mod tests {
         // 1. 失败冷却写入与过期验证，以及已探测/旧世代防误冷却。
         backend.set_capability_probe_failure_cooldown(Duration::from_millis(40));
         backend.record_probe_failure_for_gen("agy", 0);
-        {
-            let guard = backend.probe_states.read().expect("read");
-            let state = guard.get("agy").expect("state");
-            assert!(is_in_probe_cooldown(
-                state,
-                Duration::from_millis(40),
-                Instant::now()
-            ));
-        }
+        let key = "agy".to_owned();
+        assert!(backend.probe_cache.is_in_cooldown(&key, Instant::now()));
         std::thread::sleep(Duration::from_millis(60));
-        {
-            let guard = backend.probe_states.read().expect("read");
-            let state = guard.get("agy").expect("state");
-            assert!(!is_in_probe_cooldown(
-                state,
-                Duration::from_millis(40),
-                Instant::now()
-            ));
-        }
+        assert!(!backend.probe_cache.is_in_cooldown(&key, Instant::now()));
 
         // 2. 同世代先写入非空能力，随后空 initialize 探针不得降级覆写，且不会误记冷却。
         let merged1 = backend.record_discovered_capabilities_for_gen("agy", 0, &richer, true);
@@ -1277,28 +1174,17 @@ mod tests {
 
         // 已探测成功的世代不得被迟到失败记录写入冷却。
         backend.record_probe_failure_for_gen("agy", 0);
-        assert!(
-            backend
-                .probe_states
-                .read()
-                .expect("read")
-                .get("agy")
-                .expect("state")
-                .last_failure_at
-                .is_none()
-        );
+        assert!(!backend.probe_cache.has_failure_recorded(&key));
 
         // 3. bump_harness_generation 递增世代、驱逐缓存与冷却，且拒绝旧世代回写污染。
         backend.record_probe_failure_for_gen("agy-fail", 0);
         backend.bump_harness_generation("agy-fail");
-        {
-            let guard = backend.probe_states.read().expect("read");
-            let state = guard.get("agy-fail").expect("state");
-            assert_eq!(state.generation, 1);
-            assert!(state.last_failure_at.is_none());
-            assert!(!state.probed_in_generation);
-            assert!(state.cached.is_none());
-        }
+        let fail_key = "agy-fail".to_owned();
+        assert_eq!(backend.probe_cache.current_generation(&fail_key), 1);
+        assert!(!backend.probe_cache.has_failure_recorded(&fail_key));
+        assert!(!backend.probe_cache.is_probed(&fail_key));
+        assert!(backend.probe_cache.get(&fail_key).is_none());
+
         backend.bump_harness_generation("agy");
         assert!(backend.capabilities_for("agy").models.is_empty());
         let _ = backend.record_discovered_capabilities_for_gen("agy", 0, &richer, true);
@@ -1308,15 +1194,6 @@ mod tests {
         );
         // 旧世代 0 失败也不得冷却新世代 1。
         backend.record_probe_failure_for_gen("agy", 0);
-        assert!(
-            backend
-                .probe_states
-                .read()
-                .expect("read")
-                .get("agy")
-                .expect("state")
-                .last_failure_at
-                .is_none()
-        );
+        assert!(!backend.probe_cache.has_failure_recorded(&key));
     }
 }

@@ -28,10 +28,18 @@ use auriga_host::harness_adapter::{
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
 
-/// 默认启动参数协议通信最小入口白名单（严禁私加 `-c` / `--config` / `--model` / `--sandbox` 等覆写标志）。
-const ALLOWED_DEFAULT_PROTOCOL_ARGS: &[&str] = &["app-server", "--stdio", "acp", "--acp", "stdio"];
+/// 无需附加取值的协议通信最小入口开关白名单。
+const ALLOWED_STANDALONE_PROTOCOL_ARGS: &[&str] =
+    &["app-server", "--stdio", "acp", "--acp", "stdio"];
 
-/// 禁止出现在默认启动参数或生产驱动源码字符串字面量中的配置覆写/调优标志。
+/// 需精确配对取值的纯协议通信格式开关白名单（绝不宽泛放行任意 `--key=value`）。
+const ALLOWED_PROTOCOL_FLAG_VALUES: &[(&str, &[&str])] = &[
+    ("--input-format", &["stream-json"]),
+    ("--output-format", &["stream-json"]),
+    ("--mode", &["rpc"]),
+];
+
+/// 禁止出现在默认启动参数或生产驱动源码字符串字面量中的配置/提示词/权限覆写标志（全小写匹配）。
 const FORBIDDEN_CONFIG_FLAG_EXACT: &[&str] = &[
     "-c",
     "--config",
@@ -41,45 +49,87 @@ const FORBIDDEN_CONFIG_FLAG_EXACT: &[&str] = &[
     "-s",
     "--approval-policy",
     "--ask-for-approval",
+    "--system-prompt",
+    "--append-system-prompt",
+    "--permission-mode",
+    "--dangerously-skip-permissions",
+    "--allowedtools",
+    "--disallowedtools",
+    "--allowed-tools",
+    "--disallowed-tools",
+    "--mcp-config",
+    "--approval-mode",
+    "--yolo",
 ];
 
-const FORBIDDEN_CONFIG_FLAG_PREFIXES: &[&str] = &[
-    "-c=",
-    "--config=",
-    "--model=",
-    "-m=",
-    "--sandbox=",
-    "-s=",
-    "--approval-policy=",
-    "--ask-for-approval=",
-];
+fn is_forbidden_config_flag(lower: &str) -> bool {
+    FORBIDDEN_CONFIG_FLAG_EXACT.iter().any(|flag| {
+        lower == *flag
+            || (lower.starts_with(flag) && lower.as_bytes().get(flag.len()) == Some(&b'='))
+    }) || (lower.starts_with("-c") && lower.contains('='))
+        || lower.contains("thread_unload_delay")
+}
 
-/// 校验单个 Harness 的默认启动参数是否严格限于最小协议通信入口白名单。
+/// 校验单个 Harness 的默认启动参数是否严格限于精确协议通信入口开关与取值白名单。
 fn validate_default_args(harness_id: &str, args: &[String]) -> Vec<String> {
     let mut violations = Vec::new();
-    for arg in args {
+    let mut i = 0_usize;
+    while i < args.len() {
+        let arg = &args[i];
         let trimmed = arg.trim();
         let lower = trimmed.to_ascii_lowercase();
-        let is_explicit_forbidden = FORBIDDEN_CONFIG_FLAG_EXACT.contains(&lower.as_str())
-            || FORBIDDEN_CONFIG_FLAG_PREFIXES
-                .iter()
-                .any(|prefix| lower.starts_with(prefix))
-            || (lower.starts_with("-c") && lower.contains('='))
-            || lower.contains("thread_unload_delay")
-            || trimmed.contains('=');
 
-        if is_explicit_forbidden {
+        if is_forbidden_config_flag(&lower) {
             violations.push(format!(
-                "{harness_id}: 默认启动参数禁止包含配置覆写或调优标志 {arg:?}"
+                "{harness_id}: 默认启动参数禁止包含配置/提示词/权限覆写或调优标志 {arg:?}"
             ));
+            i += 1;
             continue;
         }
 
-        if !ALLOWED_DEFAULT_PROTOCOL_ARGS.contains(&trimmed) {
+        if let Some((flag, value)) = trimmed.split_once('=') {
+            let allowed = ALLOWED_PROTOCOL_FLAG_VALUES
+                .iter()
+                .any(|(k, vals)| *k == flag && vals.contains(&value));
+            if !allowed {
+                violations.push(format!(
+                    "{harness_id}: 默认启动参数禁止包含未授权键值对 {arg:?}"
+                ));
+            }
+            i += 1;
+            continue;
+        }
+
+        if let Some((_, allowed_vals)) = ALLOWED_PROTOCOL_FLAG_VALUES
+            .iter()
+            .find(|(k, _)| *k == trimmed)
+        {
+            match args.get(i + 1).map(|next| next.trim()) {
+                Some(next_val) if allowed_vals.contains(&next_val) => {
+                    i += 2;
+                }
+                Some(next_val) => {
+                    violations.push(format!(
+                        "{harness_id}: 协议开关 {trimmed:?} 后不允许出现取值 {next_val:?}（仅允许 {allowed_vals:?}）"
+                    ));
+                    i += 2;
+                }
+                None => {
+                    violations.push(format!(
+                        "{harness_id}: 协议开关 {trimmed:?} 缺少必需取值（仅允许 {allowed_vals:?}）"
+                    ));
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        if !ALLOWED_STANDALONE_PROTOCOL_ARGS.contains(&trimmed) {
             violations.push(format!(
-                "{harness_id}: 默认启动参数 {arg:?} 不在协议最小入口白名单 {ALLOWED_DEFAULT_PROTOCOL_ARGS:?} 中"
+                "{harness_id}: 默认启动参数 {arg:?} 不在协议最小入口白名单 {ALLOWED_STANDALONE_PROTOCOL_ARGS:?} 中"
             ));
         }
+        i += 1;
     }
     violations
 }
@@ -458,14 +508,9 @@ fn scan_production_rust_source(rel_path: &str, source: &str) -> Vec<String> {
             ));
             continue;
         }
-        let has_forbidden_flag = FORBIDDEN_CONFIG_FLAG_EXACT.contains(&lower.as_str())
-            || FORBIDDEN_CONFIG_FLAG_PREFIXES
-                .iter()
-                .any(|prefix| lower.starts_with(prefix))
-            || (lower.starts_with("-c") && lower.contains('='));
-        if has_forbidden_flag {
+        if is_forbidden_config_flag(&lower) {
             violations.push(format!(
-                "{rel_path}:{line}: 生产代码禁止硬编码 CLI 配置覆写标志 {trimmed:?}"
+                "{rel_path}:{line}: 生产代码禁止硬编码 CLI 配置/提示词/权限覆写标志 {trimmed:?}"
             ));
         }
     }
@@ -636,6 +681,30 @@ fn default_args_guard_self_check_accepts_minimal_and_rejects_unsolicited_flags()
     assert!(
         validate_default_args("codex", &["app-server".to_owned(), "--stdio".to_owned()]).is_empty()
     );
+    assert!(
+        validate_default_args(
+            "claude-stream",
+            &[
+                "--input-format".to_owned(),
+                "stream-json".to_owned(),
+                "--output-format".to_owned(),
+                "stream-json".to_owned(),
+            ]
+        )
+        .is_empty()
+    );
+    assert!(
+        validate_default_args(
+            "claude-stream-eq",
+            &[
+                "--input-format=stream-json".to_owned(),
+                "--output-format=stream-json".to_owned(),
+            ]
+        )
+        .is_empty()
+    );
+    assert!(validate_default_args("pi-rpc", &["--mode".to_owned(), "rpc".to_owned()]).is_empty());
+    assert!(validate_default_args("pi-rpc-eq", &["--mode=rpc".to_owned()]).is_empty());
 
     let rejected_cases = [
         vec![
@@ -651,6 +720,44 @@ fn default_args_guard_self_check_accepts_minimal_and_rejects_unsolicited_flags()
         vec!["app-server".to_owned(), "--config=model=gpt-5".to_owned()],
         vec!["acp".to_owned(), "--model".to_owned(), "gpt-5".to_owned()],
         vec!["acp".to_owned(), "--sandbox=danger-full-access".to_owned()],
+        vec![
+            "--input-format=stream-json".to_owned(),
+            "--system-prompt".to_owned(),
+            "override".to_owned(),
+        ],
+        vec![
+            "--input-format=stream-json".to_owned(),
+            "--append-system-prompt=extra".to_owned(),
+        ],
+        vec![
+            "--input-format=stream-json".to_owned(),
+            "--permission-mode".to_owned(),
+            "bypassPermissions".to_owned(),
+        ],
+        vec![
+            "--input-format=stream-json".to_owned(),
+            "--dangerously-skip-permissions".to_owned(),
+        ],
+        vec!["--allowedTools".to_owned(), "Bash".to_owned()],
+        vec!["--allowedTools=Bash".to_owned()],
+        vec!["--disallowedTools=Write".to_owned()],
+        vec!["--allowed-tools=Bash".to_owned()],
+        vec!["--disallowed-tools=Write".to_owned()],
+        vec!["--mcp-config=/tmp/mcp.json".to_owned()],
+        vec!["--approval-mode=auto_edit".to_owned()],
+        vec!["--yolo".to_owned()],
+        vec!["--YOLO=true".to_owned()],
+        vec!["--foo=bar".to_owned()],
+        vec!["--input-format=text".to_owned()],
+        vec!["--output-format=json".to_owned()],
+        vec!["--mode=interactive".to_owned()],
+        vec!["--input-format=rpc".to_owned()],
+        vec!["--mode".to_owned(), "stream-json".to_owned()],
+        vec!["--input-format".to_owned()],
+        vec!["--output-format".to_owned()],
+        vec!["--mode".to_owned()],
+        vec!["stream-json".to_owned()],
+        vec!["rpc".to_owned()],
     ];
 
     for bad_args in rejected_cases {
@@ -701,11 +808,21 @@ fn production_driver_sources_contain_no_unsolicited_tuning_flags() {
 #[test]
 fn rust_source_scanner_self_check_ignores_comments_and_cfg_test_and_catches_injections() {
     let benign_source = r##"
-        // 严禁私加 -c thread_unload_delay_secs=5 或 --config
-        /* 外层注释 /* 嵌套块注释 --model --sandbox thread_unload_delay_secs=0 */ */
+        // 严禁私加 -c thread_unload_delay_secs=5、--config 或 --dangerously-skip-permissions
+        /* 外层注释 /* 嵌套块注释 --model --sandbox --system-prompt thread_unload_delay_secs=0 */ */
         pub fn build_args<'a>(hint: &'a str) -> Vec<&'a str> {
             let _label = "config_path";
-            vec!["app-server", "--stdio", hint]
+            let _fmt = "--output-format=stream-json";
+            let _mode = "--mode=rpc";
+            vec![
+                "app-server",
+                "--stdio",
+                "--input-format",
+                "stream-json",
+                "--mode",
+                "rpc",
+                hint,
+            ]
         }
 
         #[cfg(test)]
@@ -716,14 +833,14 @@ fn rust_source_scanner_self_check_ignores_comments_and_cfg_test_and_catches_inje
                 let raw = r#"{"exec":["-c","thread_unload_delay_secs=5"]}"#;
                 let brace = '{';
                 assert!(raw.contains(brace));
-                assert!(!["--model", "--sandbox"].is_empty());
+                assert!(!["--model", "--sandbox", "--yolo"].is_empty());
             }
         }
     "##;
     let benign_hits = scan_production_rust_source("virtual/benign.rs", benign_source);
     assert!(
         benign_hits.is_empty(),
-        "正向自检失败：注释与 #[cfg(test)] 不应触发误报：{benign_hits:?}"
+        "正向自检失败：注释、#[cfg(test)] 与纯协议入口开关不应触发误报：{benign_hits:?}"
     );
 
     let bad_samples = [
@@ -733,6 +850,19 @@ fn rust_source_scanner_self_check_ignores_comments_and_cfg_test_and_catches_inje
         r#"fn bad() { let s = "--model"; let _ = s; }"#,
         r#"fn bad() { let s = "--sandbox=workspace-write"; let _ = s; }"#,
         r#"fn bad() { let s = "-cthread_unload_delay_secs=1"; let _ = s; }"#,
+        r#"fn bad() { let s = "--system-prompt"; let _ = s; }"#,
+        r#"fn bad() { let s = "--append-system-prompt=foo"; let _ = s; }"#,
+        r#"fn bad() { let s = "--permission-mode=bypass"; let _ = s; }"#,
+        r#"fn bad() { let s = "--dangerously-skip-permissions"; let _ = s; }"#,
+        r#"fn bad() { let s = "--allowedTools"; let _ = s; }"#,
+        r#"fn bad() { let s = "--allowedTools=Bash"; let _ = s; }"#,
+        r#"fn bad() { let s = "--disallowedTools"; let _ = s; }"#,
+        r#"fn bad() { let s = "--allowed-tools=Bash"; let _ = s; }"#,
+        r#"fn bad() { let s = "--disallowed-tools"; let _ = s; }"#,
+        r#"fn bad() { let s = "--mcp-config"; let _ = s; }"#,
+        r#"fn bad() { let s = "--approval-mode=yolo"; let _ = s; }"#,
+        r#"fn bad() { let s = "--yolo"; let _ = s; }"#,
+        r#"fn bad() { let s = "--YOLO=1"; let _ = s; }"#,
     ];
     for sample in bad_samples {
         let hits = scan_production_rust_source("virtual/bad.rs", sample);

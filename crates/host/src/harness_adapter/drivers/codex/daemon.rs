@@ -5,7 +5,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use auriga_contract::{ContractErrorCategory, DriverTrackWire, HarnessCapabilities};
 use auriga_control_plane::ports::harness::{
@@ -32,12 +32,16 @@ use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 use crate::harness_adapter::BlobPromptBudget;
 use crate::harness_adapter::descriptor::HarnessDescriptor;
+use crate::harness_adapter::kernel::probe_cache::{
+    CapabilityProbeCache, DEFAULT_PROBE_FAILURE_COOLDOWN, ProbeOutcome,
+};
 use crate::harness_adapter::spi::{DriverRuntimeConfig, HarnessDriverBackend};
 #[cfg(test)]
 use crate::harness_adapter::topology::shared_server::MAX_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT as MAX_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT;
 use crate::harness_adapter::topology::shared_server::{
-    DEFAULT_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT, normalize_shared_daemon_idle_sleep_timeout,
-    parse_shared_daemon_idle_sleep_timeout_env,
+    DEFAULT_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT, SharedServerDaemon,
+    normalize_shared_daemon_idle_sleep_timeout, parse_shared_daemon_idle_sleep_timeout_env,
+    shared_server_connection_health,
 };
 use crate::harness_adapter::{
     AliasedDescriptor, DriverTrack, HarnessRegistryConfig, NativeLifecycle,
@@ -59,7 +63,7 @@ use super::session::{NativeThreadRoute, wrap_opened_codex_session};
 
 pub(crate) const DEFAULT_CODEX_PERMISSION_MODE: &str = "workspace-write";
 pub(crate) const DEFAULT_UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(3);
-pub(crate) const MODEL_DISCOVERY_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
+pub(crate) const MODEL_DISCOVERY_FAILURE_COOLDOWN: Duration = DEFAULT_PROBE_FAILURE_COOLDOWN;
 /// `SharedCodexDaemon` 全路由空置自动休眠默认阈值（30 分钟）。
 pub(crate) const DEFAULT_CODEX_DAEMON_IDLE_SLEEP_TIMEOUT: Duration =
     DEFAULT_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT;
@@ -382,10 +386,6 @@ impl SharedCodexDaemon {
 
     fn idle_sleep_timeout(&self) -> Option<Duration> {
         self.inner.lock().ok().and_then(|g| g.idle_sleep_timeout)
-    }
-
-    fn current_generation(&self) -> u64 {
-        self.inner.lock().map_or(0, |g| g.command_generation)
     }
 
     fn set_idle_sleep_timeout(self: &Arc<Self>, timeout: Option<Duration>) {
@@ -983,21 +983,33 @@ pub(crate) async fn drain_instance(
     }
 }
 
+impl SharedServerDaemon for SharedCodexDaemon {
+    fn idle_sleep_timeout(&self) -> Option<Duration> {
+        Self::idle_sleep_timeout(self)
+    }
+
+    fn is_shutting_down(&self) -> bool {
+        Self::is_shutting_down(self)
+    }
+
+    fn cancel_now(&self) {
+        Self::cancel_now(self);
+    }
+}
+
 /// 原生 `codex app-server` 协议节点级共享守护下行后端实现。
 ///
 /// # 多别名隔离契约
 ///
 /// - 通过 `DriverPluginRegistry::register_for_id` 共享同一后端实例的多个别名共享同一个
-///   `SharedCodexDaemon` 世代与 `discovered_models` 缓存；
+///   `SharedCodexDaemon` 世代与 `model_cache` 缓存；
 /// - 若不同别名需要指向不同可执行文件或维护独立守护状态，应构造并注册独立的
 ///   [`super::plugin::CodexDriverPlugin`] / `CodexAppServerBackend` 实例。
 pub struct CodexAppServerBackend {
     commands: Arc<RwLock<HarnessRegistryConfig>>,
     descriptor: Arc<dyn HarnessDescriptor>,
     daemon: Arc<SharedCodexDaemon>,
-    discovered_models: Arc<RwLock<Option<CodexDiscoveredModels>>>,
-    model_refresh_lock: Arc<tokio::sync::Mutex<()>>,
-    last_model_discovery_failure: Arc<Mutex<Option<(u64, Instant)>>>,
+    model_cache: CapabilityProbeCache<(), CodexDiscoveredModels>,
 }
 
 impl CodexAppServerBackend {
@@ -1029,9 +1041,10 @@ impl CodexAppServerBackend {
             commands,
             descriptor,
             daemon: Arc::new(SharedCodexDaemon::new()),
-            discovered_models: Arc::new(RwLock::new(None)),
-            model_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
-            last_model_discovery_failure: Arc::new(Mutex::new(None)),
+            model_cache: CapabilityProbeCache::new(
+                MODEL_DISCOVERY_FAILURE_COOLDOWN,
+                |_existing, incoming| incoming,
+            ),
         }
     }
 
@@ -1043,13 +1056,15 @@ impl CodexAppServerBackend {
     /// 查询当前生效的全路由空置自动休眠阈值（`None` 表示已关闭）。
     #[must_use]
     pub fn idle_sleep_timeout(&self) -> Option<Duration> {
-        self.daemon.idle_sleep_timeout()
+        let daemon: &dyn SharedServerDaemon = self.daemon.as_ref();
+        daemon.idle_sleep_timeout()
     }
     async fn refresh_discovered_models_nonblocking(
         &self,
         client: &CodexMultiplexClient,
         runtime: &DriverRuntimeConfig,
     ) -> Result<(), ContractErrorCategory> {
+        let expected_gen = self.model_cache.current_generation(&());
         let timeout = runtime.request_timeout.min(Duration::from_secs(2));
         let params = ModelListParams::default();
         let outcome = tokio::select! {
@@ -1062,7 +1077,7 @@ impl CodexAppServerBackend {
         if let Ok(Ok(page)) = outcome
             && let Some(discovered) = extract_codex_models_from_list(&page)
         {
-            self.store_discovered_models(discovered);
+            self.store_discovered_models_for_gen(expected_gen, discovered);
         }
         Ok(())
     }
@@ -1072,6 +1087,7 @@ impl CodexAppServerBackend {
         conn: &CodexAppServerConnection,
         runtime: &DriverRuntimeConfig,
     ) -> Result<(), ContractErrorCategory> {
+        let expected_gen = self.model_cache.current_generation(&());
         let timeout = runtime.request_timeout.min(Duration::from_secs(2));
         let params = ModelListParams::default();
         let outcome = tokio::select! {
@@ -1084,40 +1100,40 @@ impl CodexAppServerBackend {
         if let Ok(Ok(page)) = outcome
             && let Some(discovered) = extract_codex_models_from_list(&page)
         {
-            self.store_discovered_models(discovered);
+            self.store_discovered_models_for_gen(expected_gen, discovered);
         }
         Ok(())
     }
 
+    fn store_discovered_models_for_gen(
+        &self,
+        expected_gen: u64,
+        discovered: CodexDiscoveredModels,
+    ) {
+        let mark_probed = !discovered.models.is_empty();
+        let _ =
+            self.model_cache
+                .record_value_for_generation((), expected_gen, discovered, mark_probed);
+    }
+
+    #[cfg(test)]
     pub(super) fn store_discovered_models(&self, discovered: CodexDiscoveredModels) {
-        if let Ok(mut guard) = self.discovered_models.write() {
-            *guard = Some(discovered);
-        }
-        if let Ok(mut guard) = self.last_model_discovery_failure.lock() {
-            *guard = None;
-        }
+        let current_gen = self.model_cache.current_generation(&());
+        self.store_discovered_models_for_gen(current_gen, discovered);
     }
 
-    fn has_discovered_models(&self) -> bool {
-        self.discovered_models
-            .read()
-            .is_ok_and(|guard| guard.as_ref().is_some_and(|m| !m.models.is_empty()))
-    }
-
+    #[cfg(test)]
     fn is_in_model_discovery_cooldown(&self, current_gen: u64) -> bool {
-        self.last_model_discovery_failure
-            .lock()
-            .ok()
-            .and_then(|guard| *guard)
-            .is_some_and(|(failed_gen, failed_at)| {
-                failed_gen == current_gen && failed_at.elapsed() < MODEL_DISCOVERY_FAILURE_COOLDOWN
-            })
+        self.model_cache.current_generation(&()) == current_gen
+            && self
+                .model_cache
+                .is_in_cooldown(&(), std::time::Instant::now())
     }
 
+    #[cfg(test)]
     fn record_model_discovery_failure(&self, failed_gen: u64) {
-        if let Ok(mut guard) = self.last_model_discovery_failure.lock() {
-            *guard = Some((failed_gen, Instant::now()));
-        }
+        self.model_cache
+            .record_failure_for_generation((), failed_gen);
     }
 
     fn resolve_local_config_defaults(
@@ -1146,11 +1162,7 @@ impl CodexAppServerBackend {
         &self,
         local_config: &CodexLocalConfigDefaults,
     ) -> HarnessCapabilities {
-        let cached = self
-            .discovered_models
-            .read()
-            .ok()
-            .and_then(|guard| guard.clone());
+        let cached = self.model_cache.get(&());
         let (models, default_model) =
             merge_codex_models(cached.as_ref(), local_config.model.clone());
         let default_permission_mode = Some(
@@ -1461,50 +1473,36 @@ impl HarnessDriverBackend for CodexAppServerBackend {
             {
                 return;
             }
-            if self.has_discovered_models() {
-                return;
-            }
-            let current_gen = self.daemon.current_generation();
-            if self.is_in_model_discovery_cooldown(current_gen) {
-                return;
-            }
-
-            let _refresh_guard = tokio::select! {
+            let daemon_cancel = &self.daemon.shutdown_cancel;
+            tokio::select! {
                 biased;
-                () = runtime.shutdown_token.cancelled() => return,
-                () = self.daemon.shutdown_cancel.cancelled() => return,
-                guard = self.model_refresh_lock.lock() => guard,
-            };
-
-            if self.has_discovered_models() {
-                return;
-            }
-            let gen_now = self.daemon.current_generation();
-            if self.is_in_model_discovery_cooldown(gen_now) {
-                return;
-            }
-
-            let timeout = runtime.request_timeout.min(Duration::from_secs(2));
-            let outcome = tokio::select! {
-                biased;
-                () = runtime.shutdown_token.cancelled() => return,
-                () = self.daemon.shutdown_cancel.cancelled() => return,
-                res = self.run_with_shared_instance(harness_id, runtime, |inst| async move {
-                    tokio::time::timeout(timeout, inst.client.model_list(&ModelListParams::default()))
-                        .await
-                        .unwrap_or(Err(DriverError::TransportClosed {
-                            hint: DriverErrorHint::None,
-                            stderr_summary: None,
-                        }))
-                }) => res,
-            };
-
-            if let Ok((_inst, _lease, page)) = outcome
-                && let Some(discovered) = extract_codex_models_from_list(&page)
-            {
-                self.store_discovered_models(discovered);
-            } else {
-                self.record_model_discovery_failure(gen_now);
+                () = daemon_cancel.cancelled() => {},
+                () = self.model_cache.refresh((), &runtime.shutdown_token, |_expected_gen| async move {
+                    let timeout = runtime.request_timeout.min(Duration::from_secs(2));
+                    let outcome = tokio::select! {
+                        biased;
+                        () = runtime.shutdown_token.cancelled() => return ProbeOutcome::Cancelled,
+                        () = self.daemon.shutdown_cancel.cancelled() => return ProbeOutcome::Cancelled,
+                        res = self.run_with_shared_instance(harness_id, runtime, |inst| async move {
+                            tokio::time::timeout(timeout, inst.client.model_list(&ModelListParams::default()))
+                                .await
+                                .unwrap_or(Err(DriverError::TransportClosed {
+                                    hint: DriverErrorHint::None,
+                                    stderr_summary: None,
+                                }))
+                        }) => res,
+                    };
+                    if runtime.shutdown_token.is_cancelled() || self.daemon.is_shutting_down() {
+                        return ProbeOutcome::Cancelled;
+                    }
+                    if let Ok((_inst, _lease, page)) = outcome
+                        && let Some(discovered) = extract_codex_models_from_list(&page)
+                    {
+                        ProbeOutcome::Ready(discovered)
+                    } else {
+                        ProbeOutcome::Failed(ContractErrorCategory::InternalUnavailable)
+                    }
+                }) => {},
             }
         })
     }
@@ -1517,11 +1515,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         &self,
         _connection_id: &str,
     ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-        if self.daemon.is_shutting_down() {
-            Ok(HarnessConnectionHealth::Disconnected)
-        } else {
-            Ok(HarnessConnectionHealth::Ready)
-        }
+        Ok(shared_server_connection_health(self.daemon.as_ref()))
     }
 
     fn bump_harness_generation(&self, harness_id: &str) {
@@ -1529,12 +1523,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
             return;
         }
         self.daemon.bump_codex_generation();
-        if let Ok(mut guard) = self.discovered_models.write() {
-            *guard = None;
-        }
-        if let Ok(mut guard) = self.last_model_discovery_failure.lock() {
-            *guard = None;
-        }
+        let _ = self.model_cache.bump_generation(());
     }
 
     fn probe_handshake<'a>(
@@ -1549,7 +1538,8 @@ impl HarnessDriverBackend for CodexAppServerBackend {
     }
 
     fn cancel_now(&self) {
-        self.daemon.cancel_now();
+        let daemon: &dyn SharedServerDaemon = self.daemon.as_ref();
+        daemon.cancel_now();
     }
 
     fn set_shared_daemon_idle_sleep_timeout(&self, timeout: Option<Duration>) {
@@ -1972,13 +1962,8 @@ mod tests {
             default_model: Some("gpt-5.4".to_owned()),
             supported_efforts: vec!["medium".to_owned(), "high".to_owned()],
         };
-        {
-            let mut guard = backend.discovered_models.write().expect("write models");
-            *guard = Some(seed_models());
-        }
+        // 1. 失败冷却写入后，空白 ID 不得递增世代或清除冷却，非空白 ID 正常递增并清空冷却。
         backend.record_model_discovery_failure(0);
-
-        // 空白 ID 不得递增世代、清空模型缓存或清除冷却记录。
         backend.bump_harness_generation("");
         backend.bump_harness_generation("   ");
         assert_eq!(
@@ -1990,16 +1975,8 @@ mod tests {
                 .command_generation,
             0
         );
-        assert!(
-            backend
-                .discovered_models
-                .read()
-                .expect("read models")
-                .is_some()
-        );
         assert!(backend.is_in_model_discovery_cooldown(0));
 
-        // 默认 ID 与动态别名均正常递增世代并清空模型缓存与冷却记录。
         backend.bump_harness_generation("codex-alias");
         assert_eq!(
             backend
@@ -2010,25 +1987,23 @@ mod tests {
                 .command_generation,
             1
         );
-        assert!(
-            backend
-                .discovered_models
-                .read()
-                .expect("read models")
-                .is_none()
-        );
-        assert!(
-            backend
-                .last_model_discovery_failure
-                .lock()
-                .expect("lock failure")
-                .is_none()
-        );
+        assert!(!backend.model_cache.has_failure_recorded(&()));
 
-        {
-            let mut guard = backend.discovered_models.write().expect("write models");
-            *guard = Some(seed_models());
-        }
+        // 2. 已缓存模型后，空白 ID 不得清空模型缓存，非空白 ID 正常递增世代并驱逐缓存。
+        backend.store_discovered_models(seed_models());
+        backend.bump_harness_generation("");
+        backend.bump_harness_generation("   ");
+        assert_eq!(
+            backend
+                .daemon
+                .inner
+                .lock()
+                .expect("lock")
+                .command_generation,
+            1
+        );
+        assert!(backend.model_cache.get(&()).is_some());
+
         backend.bump_harness_generation("codex");
         assert_eq!(
             backend
@@ -2039,13 +2014,7 @@ mod tests {
                 .command_generation,
             2
         );
-        assert!(
-            backend
-                .discovered_models
-                .read()
-                .expect("read models")
-                .is_none()
-        );
+        assert!(backend.model_cache.get(&()).is_none());
     }
 
     #[test]

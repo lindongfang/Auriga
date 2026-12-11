@@ -1,16 +1,11 @@
 //! `codex app-server` 受管进程异步连接引擎、双阶段握手与多 `threadId` 路由调度。
 
-use std::fs::File;
 use std::future::Future;
-use std::io::{Read, Write};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::sync::Arc;
 use std::time::Duration;
 
-use auriga_platform::process::{
-    ManagedProcessGroup, ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio,
-};
+use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use tokio::runtime::Handle;
@@ -41,12 +36,12 @@ use crate::engines::codex_app_server::protocol::{
     sanitize_codex_rpc_error_with_data,
 };
 use crate::error::DriverError;
-use crate::transport::framing::read_jsonl_stream;
 use crate::transport::router::{
     OnResponseSync, PendingPermissionGuard, PendingPermissionRegistry, RpcCorrelationId, RpcRouter,
-    RpcTimeout, StdinWriterQueue, WireEnvelopeCodec,
+    RpcTimeout, StdinWriterQueue, WireDialect, WireEnvelopeCodec,
 };
-use crate::transport::spawner::spawn_managed_process_async;
+use crate::transport::rpc::RpcTransport;
+use crate::transport::runtime::{StdioPipeConfig, StdioPipeHandler};
 
 /// 有界输入写队列容量。
 const STDIN_QUEUE_CAPACITY: usize = 256;
@@ -162,34 +157,23 @@ pub struct CodexAppServerConnection {
 
 struct CodexConnectionIo {
     request_timeout: Duration,
-    shutdown_grace_timeout: Duration,
-    shutdown_force_timeout: Duration,
-    router: Arc<RpcRouter>,
+    transport: RpcTransport,
     thread_established_observer: Option<CodexThreadEstablishedObserver>,
-    state: Mutex<Option<LiveResources>>,
 }
 
-struct LiveResources {
-    group: ManagedProcessGroup,
-    writer_thread: JoinHandle<()>,
-    stdout_thread: JoinHandle<()>,
-    stderr_thread: Option<JoinHandle<()>>,
+struct CodexPipeHandler<D> {
+    router: Arc<RpcRouter>,
+    dispatcher: D,
 }
 
-impl LiveResources {
-    fn terminate_and_join(self, force: Duration) -> Result<(), DriverError> {
-        let mut group = self.group;
-        group
-            .terminate_and_wait(force)
-            .map_err(|err| DriverError::ShutdownFailed {
-                reason: err.to_string(),
-            })?;
-        let _ = self.writer_thread.join();
-        let _ = self.stdout_thread.join();
-        if let Some(thread) = self.stderr_thread {
-            let _ = thread.join();
-        }
-        Ok(())
+impl<D: CodexInboundDispatcher> StdioPipeHandler for CodexPipeHandler<D> {
+    fn on_frame(&mut self, frame: &[u8]) -> Result<(), DriverError> {
+        let msg = CodexAppServerCodec::parse_line(frame)?;
+        dispatch_incoming_message(msg, &self.router, &mut self.dispatcher)
+    }
+
+    fn on_closed(&mut self, error: &DriverError) {
+        self.dispatcher.on_transport_closed(error);
     }
 }
 
@@ -292,52 +276,24 @@ where
     config.spec.stdout = ProcessStdio::Piped;
     config.spec.stderr = ProcessStdio::Piped;
 
-    let mut spawned = spawn_managed_process_async(registry, config.spec).await?;
-    let Some(stdin_file) = spawned.stdin.take() else {
-        let mut group = spawned.group;
-        let _ = group.terminate_and_wait(config.shutdown_force_timeout);
-        return Err(DriverError::ProcessSpawnFailed {
-            reason: "未返回受管 Codex App Server 进程 stdin 写端".to_owned(),
-        });
-    };
-    let Some(stdout_file) = spawned.stdout.take() else {
-        drop(stdin_file);
-        let mut group = spawned.group;
-        let _ = group.terminate_and_wait(config.shutdown_force_timeout);
-        return Err(DriverError::ProcessSpawnFailed {
-            reason: "未返回受管 Codex App Server 进程 stdout 读端".to_owned(),
-        });
-    };
-    let stderr_file = spawned.stderr.take();
+    let mut pipe_cfg =
+        StdioPipeConfig::new(config.spec, WireDialect::HeaderlessJsonRpc, "auriga-codex");
+    pipe_cfg.stdin_queue_capacity = STDIN_QUEUE_CAPACITY;
+    pipe_cfg.allow_blank_lines = CodexAppServerCodec::ALLOW_BLANK_LINES;
+    pipe_cfg.shutdown_grace_timeout = config.shutdown_grace_timeout;
+    pipe_cfg.shutdown_force_timeout = config.shutdown_force_timeout;
+    pipe_cfg.drop_force_timeout = config.shutdown_force_timeout;
 
-    let runtime_handle = Handle::current();
-    let cancel = CancellationToken::new();
-    let router = Arc::new(RpcRouter::new(STDIN_QUEUE_CAPACITY, cancel));
-    let dispatcher = build_dispatcher(runtime_handle, Arc::clone(&router));
-
-    let stderr_thread = stderr_file
-        .map(|f| spawn_stderr_reader_thread(f, Arc::clone(&router)))
-        .transpose()?;
-    let stdout_thread = spawn_stdout_reader_thread(stdout_file, Arc::clone(&router), dispatcher)?;
-
-    let writer_thread = spawn_stdin_writer_thread(
-        stdin_file,
-        router.stdin_queue().clone(),
-        router.cancel_token().clone(),
-    )?;
+    let transport = RpcTransport::spawn(registry, pipe_cfg, |runtime_handle, router| {
+        let dispatcher = build_dispatcher(runtime_handle, Arc::clone(&router));
+        CodexPipeHandler { router, dispatcher }
+    })
+    .await?;
 
     let io = CodexConnectionIo {
         request_timeout: config.request_timeout,
-        shutdown_grace_timeout: config.shutdown_grace_timeout,
-        shutdown_force_timeout: config.shutdown_force_timeout,
-        router,
+        transport,
         thread_established_observer: config.thread_established_observer,
-        state: Mutex::new(Some(LiveResources {
-            group: spawned.group,
-            writer_thread,
-            stdout_thread,
-            stderr_thread,
-        })),
     };
 
     let init_params = CodexInitializeParams {
@@ -375,27 +331,23 @@ impl CodexAppServerConnection {
     /// 返回当前存活受管 `codex app-server` 根子进程的操作系统 PID（停机回收后返回 `None`）。
     #[must_use]
     pub fn pid(&self) -> Option<u32> {
-        self.io
-            .state
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|live| live.group.pid()))
+        self.io.transport.pid()
     }
 
     /// 订阅当前在途合法反向权限审批数量变化（供看门狗挂起/有限超时同步）。
     #[must_use]
     pub fn subscribe_pending_approvals(&self) -> watch::Receiver<usize> {
-        self.io.router.subscribe_pending_permissions()
+        self.io.transport.subscribe_pending_permissions()
     }
 
     /// 返回当前锁存的传输或分帧错误。
     #[must_use]
     pub fn transport_error(&self) -> DriverError {
-        self.io.router.transport_error()
+        self.io.transport.transport_error()
     }
 
     pub(crate) fn router(&self) -> &Arc<RpcRouter> {
-        &self.io.router
+        self.io.transport.router()
     }
 
     /// 发起 `thread/start` 并通过读线程钩子在响应瞬间原子绑定原生根 `threadId`。
@@ -790,10 +742,7 @@ impl CodexConnectionIo {
                 limit: MAX_CODEX_LINE_BYTES,
             });
         }
-        self.router
-            .stdin_queue()
-            .push_line(bytes)
-            .map_err(|_| self.router.transport_error())
+        self.transport.send_line(bytes)
     }
 
     fn send_fire_and_forget_request<P: Serialize>(
@@ -801,10 +750,11 @@ impl CodexConnectionIo {
         method: &'static str,
         params: &P,
     ) -> Result<(), DriverError> {
-        if self.router.cancel_token().is_cancelled() {
-            return Err(self.router.transport_error());
+        let router = self.transport.router();
+        if router.cancel_token().is_cancelled() {
+            return Err(self.transport.transport_error());
         }
-        let id = self.router.next_u64_id();
+        let id = router.next_u64_id();
         let msg = OutgoingCodexRequest { id, method, params };
         let bytes = serde_json::to_vec(&msg).map_err(|_| DriverError::InvalidPayload {
             context: "序列化 Codex 非阻塞请求失败",
@@ -814,10 +764,7 @@ impl CodexConnectionIo {
                 limit: MAX_CODEX_LINE_BYTES,
             });
         }
-        self.router
-            .stdin_queue()
-            .push_line(bytes)
-            .map_err(|_| self.router.transport_error())
+        self.transport.send_line(bytes)
     }
 
     async fn call_rpc<P: Serialize + Sync>(
@@ -827,12 +774,13 @@ impl CodexConnectionIo {
         timeout: RpcTimeout,
         on_response_sync: Option<OnResponseSync>,
     ) -> Result<Box<RawValue>, DriverError> {
-        let id = self.router.next_u64_id();
+        let router = self.transport.router();
+        let id = router.next_u64_id();
         let msg = OutgoingCodexRequest { id, method, params };
         let bytes = serde_json::to_vec(&msg).map_err(|_| DriverError::InvalidPayload {
             context: "序列化 Codex 请求失败",
         })?;
-        let pending = self.router.enqueue_rpc(
+        let pending = router.enqueue_rpc(
             RpcCorrelationId::U64(id),
             method,
             bytes,
@@ -843,49 +791,7 @@ impl CodexConnectionIo {
     }
 
     async fn shutdown(&self) -> Result<(), DriverError> {
-        self.router.cancel_token().cancel();
-        self.router.stdin_queue().close();
-        self.router.fail_pending();
-
-        let resources = {
-            let Ok(mut guard) = self.state.lock() else {
-                return Ok(());
-            };
-            guard.take()
-        };
-        let Some(mut resources) = resources else {
-            return Ok(());
-        };
-
-        let grace = self.shutdown_grace_timeout;
-        let force = self.shutdown_force_timeout;
-        tokio::task::spawn_blocking(move || {
-            let start = std::time::Instant::now();
-            while start.elapsed() < grace {
-                if let Ok(Some(_)) = resources.group.try_wait() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            resources.terminate_and_join(force)
-        })
-        .await
-        .map_err(|err| DriverError::ShutdownFailed {
-            reason: err.to_string(),
-        })?
-    }
-}
-
-impl Drop for CodexConnectionIo {
-    fn drop(&mut self) {
-        self.router.cancel_token().cancel();
-        self.router.stdin_queue().close();
-        self.router.fail_pending();
-        if let Ok(mut guard) = self.state.lock()
-            && let Some(resources) = guard.take()
-        {
-            let _ = resources.terminate_and_join(self.shutdown_force_timeout);
-        }
+        self.transport.shutdown().await
     }
 }
 
@@ -929,85 +835,6 @@ impl CodexInboundDispatcher for SingleSessionDispatcher {
     }
 
     fn on_transport_closed(&mut self, _error: &DriverError) {}
-}
-
-fn spawn_stdin_writer_thread(
-    mut stdin_file: File,
-    queue: StdinWriterQueue,
-    cancel: CancellationToken,
-) -> Result<JoinHandle<()>, DriverError> {
-    std::thread::Builder::new()
-        .name("auriga-codex-stdin".to_owned())
-        .spawn(move || {
-            while let Some(line) = queue.pop_blocking() {
-                if cancel.is_cancelled() {
-                    break;
-                }
-                if stdin_file.write_all(&line).is_err() || stdin_file.flush().is_err() {
-                    break;
-                }
-            }
-            drop(stdin_file);
-        })
-        .map_err(|err| DriverError::ProcessSpawnFailed {
-            reason: format!("创建 Codex App Server stdin 写线程失败：{err}"),
-        })
-}
-
-fn spawn_stderr_reader_thread(
-    mut stderr_file: File,
-    router: Arc<RpcRouter>,
-) -> Result<JoinHandle<()>, DriverError> {
-    std::thread::Builder::new()
-        .name("auriga-codex-stderr".to_owned())
-        .spawn(move || {
-            let mut buf = [0_u8; 4096];
-            loop {
-                match stderr_file.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => router.push_stderr_chunk(&buf[..n]),
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
-            }
-            router.mark_stderr_done();
-        })
-        .map_err(|err| DriverError::ProcessSpawnFailed {
-            reason: format!("创建 Codex App Server stderr 读线程失败：{err}"),
-        })
-}
-
-fn spawn_stdout_reader_thread<D: CodexInboundDispatcher>(
-    mut stdout_file: File,
-    router: Arc<RpcRouter>,
-    mut dispatcher: D,
-) -> Result<JoinHandle<()>, DriverError> {
-    std::thread::Builder::new()
-        .name("auriga-codex-stdout".to_owned())
-        .spawn(move || {
-            let cancel = router.cancel_token().clone();
-            let outcome = read_jsonl_stream(
-                &mut stdout_file,
-                &cancel,
-                CodexAppServerCodec::ALLOW_BLANK_LINES,
-                |frame| {
-                    let msg = CodexAppServerCodec::parse_line(frame)?;
-                    dispatch_incoming_message(msg, &router, &mut dispatcher)
-                },
-            );
-            if let Err(err) = outcome {
-                router.set_fatal_error(err);
-                cancel.cancel();
-            }
-            router.wait_stderr_drained();
-            router.stdin_queue().close();
-            router.fail_pending();
-            let closed_err = router.transport_error();
-            dispatcher.on_transport_closed(&closed_err);
-        })
-        .map_err(|err| DriverError::ProcessSpawnFailed {
-            reason: format!("创建 Codex App Server stdout 读线程失败：{err}"),
-        })
 }
 
 fn dispatch_incoming_message<D: CodexInboundDispatcher>(

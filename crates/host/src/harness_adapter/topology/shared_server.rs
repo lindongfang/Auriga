@@ -1,10 +1,13 @@
 //! 节点级共享守护进程（`SharedServer`）拓扑参数归一化与窄生命周期契约。
 //!
-//! 具体单驱动多路复用守护实现保留在对应驱动模块内（遵循“三次法则”，待第二个
-//! 共享守护原生驱动接入后再按真实共性提升通用多路池）；本模块负责解耦宿主配置与
-//! 共享守护驱动之间的空置休眠阈值归一化规则。
+//! 严格遵循“三次法则”：单飞建连、代际热切、`Draining` 排空与空置休眠协程在第二个
+//! 共享守护原生驱动落地前继续保留在各驱动内部（避免过早过度泛型化）；本模块沉淀
+//! 共享守护与宿主之间的最小共性契约（[`SharedServerDaemon`]、空置休眠阈值归一化与
+//! 健康状态映射），待出现第二个真实共享守护驱动时再按真实共性提取通用多路守护池。
 
 use std::time::Duration;
+
+use auriga_control_plane::ports::harness::HarnessConnectionHealth;
 
 use crate::harness_adapter::spi::SharedDaemonIdleSleepOverride;
 
@@ -12,6 +15,30 @@ use crate::harness_adapter::spi::SharedDaemonIdleSleepOverride;
 pub(crate) const DEFAULT_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT: Duration = Duration::from_mins(30);
 /// 防止 `tokio::time::sleep` 内部 `Instant::now() + dur` 溢出 panic 的安全上界（30 天）。
 pub(crate) const MAX_SHARED_DAEMON_IDLE_SLEEP_TIMEOUT: Duration = Duration::from_hours(720);
+
+/// 节点级共享守护进程对外暴露的最小控制与健康观测契约。
+pub(crate) trait SharedServerDaemon: Send + Sync {
+    /// 返回当前生效的全路由空置自动休眠阈值（`None` 表示已关闭）。
+    fn idle_sleep_timeout(&self) -> Option<Duration>;
+
+    /// 判断守护进程是否已进入不可逆停机取消状态。
+    fn is_shutting_down(&self) -> bool;
+
+    /// 立即触发守护取消（仅中止在途建连与停机广播）。
+    fn cancel_now(&self);
+}
+
+/// 将 [`SharedServerDaemon`] 的停机状态映射为统一 [`HarnessConnectionHealth`]。
+#[must_use]
+pub(crate) fn shared_server_connection_health(
+    daemon: &dyn SharedServerDaemon,
+) -> HarnessConnectionHealth {
+    if daemon.is_shutting_down() {
+        HarnessConnectionHealth::Disconnected
+    } else {
+        HarnessConnectionHealth::Ready
+    }
+}
 
 /// 归一化空置休眠阈值：`None` 与零时长表示关闭自动休眠，正值钳制至安全上界。
 #[must_use]
