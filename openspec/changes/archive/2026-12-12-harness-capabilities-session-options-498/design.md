@@ -2,7 +2,7 @@
 
 ## Context
 
-`auriga` 在 Wave A/B 已建立 `Observed vs Override` 物理隔离、`DriverPluginRegistry` 静态绝对二分选路、`auriga-harness-driver` 传输运行时及通用 ACP / Codex 双轨适配，详细基线参见 [proposal.md](proposal.md)、[后端模块职责](../../../docs/architecture/modules.md) 与 [Harness 管控原则](../../../docs/architecture/harness.md)。本次推进 Wave C 收口工作（Issue `#498`），重点补齐能力边界矩阵、受控可扩展选项契约、真实句柄健康度与部分成功态对齐、并发进程拉起池及前端去硬编码。
+`auriga` 在 Wave A/B 已建立 `Observed vs Override` 物理隔离、`DriverPluginRegistry` 静态绝对二分选路、`auriga-harness-driver` 传输运行时及通用 ACP / Codex 双轨适配，详细基线参见 [proposal.md](proposal.md)、[后端模块职责](../../../../docs/architecture/modules.md) 与 [Harness 管控原则](../../../../docs/architecture/harness.md)。本次推进 Wave C 收口工作（Issue `#498`），重点补齐能力边界矩阵、受控可扩展选项契约、真实句柄健康度与部分成功态对齐、并发进程拉起池及前端去硬编码。
 
 ## Goals / Non-Goals
 

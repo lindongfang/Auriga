@@ -8,7 +8,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP4 锁定本地分支唯一受测集成 `commit SHA`，委派不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成集成验收与交付检视；完成判据：全部必需用例全绿（运行日志存入 `testing/runs/harness-capabilities-session-options-498/`）、`Code Review` 两道门禁均标为 `passed`、全部有效问题闭环且精简摘要回填至 `plan.md`。
+- [x] 2.1 WP4 锁定本地分支唯一受测集成 `commit SHA`，委派不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成集成验收与交付检视；完成判据：全部必需用例全绿（运行日志存入 `testing/runs/harness-capabilities-session-options-498/`）、`Code Review` 两道门禁均标为 `passed`、全部有效问题闭环且精简摘要回填至 `plan.md`。
 
 ## Workflow follow-up
 
