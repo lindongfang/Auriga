@@ -1157,6 +1157,8 @@ mod tests {
             attachment_budget: BlobPromptBudget::ACP_DEFAULT,
             runtime_store: store,
             shutdown_token: CancellationToken::new(),
+            staged_attachment_cleanup_delay:
+                crate::harness_adapter::kernel::attachments::DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
         }
     }
 

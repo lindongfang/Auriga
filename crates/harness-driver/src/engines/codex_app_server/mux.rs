@@ -46,7 +46,7 @@ use crate::engines::codex_app_server::protocol::{
     ThreadUnsubscribeResult, TurnInterruptParams, TurnStartParams, TurnStartResult,
     TurnSteerParams, TurnSteerResult,
 };
-use crate::error::DriverError;
+use crate::error::{DriverError, DriverErrorHint};
 use crate::transport::router::{PendingPermissionRegistry, RpcCorrelationId, StdinWriterQueue};
 
 /// 单根会话通知通道默认容量（兼顾高频流式增量突发与内存安全边界）。
@@ -489,6 +489,7 @@ impl CodexMultiplexClient {
         self.inner
             .core
             .fail_all_routes(&DriverError::TransportClosed {
+                hint: DriverErrorHint::None,
                 stderr_summary: None,
             });
         self.inner.conn.shutdown().await
@@ -993,6 +994,7 @@ impl MuxRouterCore {
                 stdin_queue,
                 conn_cancel,
                 Some(DriverError::TransportClosed {
+                    hint: DriverErrorHint::None,
                     stderr_summary: Some(
                         "Codex 会话通知缓冲区溢出，已隔离关闭该会话路由".to_owned(),
                     ),

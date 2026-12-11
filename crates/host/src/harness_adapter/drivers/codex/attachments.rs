@@ -1,23 +1,20 @@
-//! Codex `localImage` 只读临时目录隔离、预算校验与宿主机启动孤儿清扫。
+//! Codex `localImage` 只读临时目录构建、预算校验与旧版 `codex-attachments/` 兼容清扫。
 //!
-//! 复用 `kernel::attachments` 的协议中立安全校验原语，避免任何 Codex 专属逻辑外溢到共享层。
+//! 统一复用 `kernel::attachments::StagedAttachmentManager` 与协议中立校验原语，
+//! 仅保留旧版 `runtime/codex-attachments/` 残留目录的启动兼容清扫逻辑。
 
-use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use auriga_contract::ContractErrorCategory;
 #[cfg(test)]
 use auriga_harness_driver::MAX_CODEX_LINE_BYTES;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::value::RawValue;
-use tokio_util::sync::CancellationToken;
 
 use crate::harness_adapter::kernel::attachments::{
-    AttachmentAccessGuard, BlobPromptBudget, build_text_prompt_block, read_bounded_inline_bytes,
-    to_raw_value_block, validate_and_open_claimed_attachment,
+    AttachmentAccessGuard, BlobPromptBudget, StagedAttachmentManager, build_text_prompt_block,
+    read_bounded_inline_bytes, sweep_orphan_directory_contents, to_raw_value_block,
+    validate_and_open_claimed_attachment,
 };
 
 pub(crate) fn validate_codex_turn_start_frame_len(
@@ -54,67 +51,26 @@ pub(crate) fn validate_codex_turn_start_frame_len(
     Ok(bytes.len())
 }
 
-static NEXT_TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+/// 宿主机 `<data_dir>/runtime/` 下旧版 Codex `localImage` 临时目录名（仅用于升级兼容清扫）。
+pub(crate) const LEGACY_CODEX_ATTACHMENTS_RUNTIME_SUBDIR: &str = "codex-attachments";
 
-/// 宿主机 `<data_dir>/runtime/` 下受 `host.lock` 独占保护的 Codex `localImage` 临时目录名。
-pub(crate) const CODEX_ATTACHMENTS_RUNTIME_SUBDIR: &str = "codex-attachments";
-
-/// 回合终结后延迟清理 `localImage` 只读临时副本的默认等待时长（30 秒）。
-pub(crate) const DEFAULT_LOCAL_IMAGE_CLEANUP_DELAY: Duration = Duration::from_secs(30);
-
-/// 解析指定 `data_dir` 独占的 Codex `localImage` 运行时临时根目录。
+/// 解析指定 `data_dir` 下旧版 Codex `localImage` 运行时临时根目录（仅用于兼容清扫与测试对照）。
 #[must_use]
-pub(crate) fn codex_attachments_runtime_dir_for_data_dir(data_dir: &Path) -> PathBuf {
+pub(crate) fn legacy_codex_attachments_runtime_dir_for_data_dir(data_dir: &Path) -> PathBuf {
     data_dir
         .join("runtime")
-        .join(CODEX_ATTACHMENTS_RUNTIME_SUBDIR)
+        .join(LEGACY_CODEX_ATTACHMENTS_RUNTIME_SUBDIR)
 }
 
-/// 依据 `blobs_dir` 解析 `<data_dir>/runtime/codex-attachments` 根目录（含相对路径兜底）。
-#[must_use]
-pub(crate) fn resolve_codex_attachments_root_from_blobs(
-    blobs_dir: Option<&Path>,
-) -> Option<PathBuf> {
-    let blobs = blobs_dir?;
-    let abs_blobs = if blobs.is_absolute() {
-        blobs.to_path_buf()
-    } else {
-        std::env::current_dir().ok()?.join(blobs)
-    };
-    let data_dir = abs_blobs.parent().filter(|p| !p.as_os_str().is_empty())?;
-    Some(codex_attachments_runtime_dir_for_data_dir(data_dir))
-}
-
-/// 在宿主机持有 `host.lock` 启动时安全清空当前实例 `<data_dir>/runtime/codex-attachments/` 下的崩溃孤儿残渣。
+/// 在宿主机持有 `host.lock` 启动时兼容清空当前实例旧版 `<data_dir>/runtime/codex-attachments/` 遗留孤儿残渣。
 ///
 /// 绝不跟随符号链接，绝不触碰 `blobs/` 正本或其他 `--data-dir` 并发实例目录。
-pub(crate) fn sweep_orphan_codex_attachments(data_dir: &Path) {
-    let root = codex_attachments_runtime_dir_for_data_dir(data_dir);
-    let Ok(meta) = std::fs::symlink_metadata(&root) else {
-        return;
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+pub(crate) fn sweep_legacy_orphan_codex_attachments(data_dir: &Path) {
+    let runtime_dir = data_dir.join("runtime");
+    if std::fs::symlink_metadata(&runtime_dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(&root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        if ft.is_dir() {
-            clear_readonly_recursive(&path);
-            let _ = std::fs::remove_dir_all(&path);
-        } else {
-            clear_readonly_file(&path);
-            let _ = std::fs::remove_file(&path);
-        }
-    }
+    sweep_orphan_directory_contents(&legacy_codex_attachments_runtime_dir_for_data_dir(data_dir));
 }
 
 /// 构造 `turn/start` 或 `turn/steer` 所需的输入块与本回合新生成的受控临时图路径列表。
@@ -122,225 +78,6 @@ pub(crate) fn sweep_orphan_codex_attachments(data_dir: &Path) {
 pub(crate) struct CodexTurnInputs {
     pub inputs: Vec<Box<RawValue>>,
     pub staged_local_images: Vec<PathBuf>,
-}
-
-/// 会话独占的受控 `localImage` 只读临时目录守卫（隔离 `<data_dir>/runtime/codex-attachments/`）。
-#[derive(Debug, Default)]
-pub(crate) struct CodexAttachmentTempDir {
-    base_root: Option<PathBuf>,
-    dir: Mutex<Option<PathBuf>>,
-    next_file_seq: AtomicU64,
-}
-
-impl CodexAttachmentTempDir {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn for_data_dir(data_dir: &Path) -> Self {
-        Self {
-            base_root: Some(codex_attachments_runtime_dir_for_data_dir(data_dir)),
-            dir: Mutex::new(None),
-            next_file_seq: AtomicU64::new(1),
-        }
-    }
-
-    pub(crate) fn for_blobs_dir(blobs_dir: Option<&Path>) -> Self {
-        Self {
-            base_root: resolve_codex_attachments_root_from_blobs(blobs_dir),
-            dir: Mutex::new(None),
-            next_file_seq: AtomicU64::new(1),
-        }
-    }
-
-    fn ensure_dir(&self) -> Result<PathBuf, ContractErrorCategory> {
-        let mut guard = self
-            .dir
-            .lock()
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        if let Some(existing) = guard.as_ref() {
-            return Ok(existing.clone());
-        }
-        let pid = std::process::id();
-        let seq = NEXT_TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = if let Some(base_root) = &self.base_root {
-            std::fs::create_dir_all(base_root)
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(base_root, std::fs::Permissions::from_mode(0o700));
-            }
-            base_root.join(format!("s-{pid}-{seq}-{nanos}"))
-        } else {
-            std::env::temp_dir().join(format!("auriga-codex-attachments-{pid}-{seq}-{nanos}"))
-        };
-        std::fs::create_dir_all(&dir).map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-        }
-        *guard = Some(dir.clone());
-        Ok(dir)
-    }
-
-    /// 流式复制大图附件到受控临时目录，写完立即关闭写句柄并置只读，防止重复附加覆盖冲突与 OOM。
-    pub(crate) fn stage_readonly_image(
-        &self,
-        src_file: &mut std::fs::File,
-        blob_id: &str,
-        ext: &str,
-    ) -> Result<PathBuf, ContractErrorCategory> {
-        let dir = self.ensure_dir()?;
-        let file_seq = self.next_file_seq.fetch_add(1, Ordering::Relaxed);
-        let dst_path = dir.join(format!("{file_seq}-{blob_id}.{ext}"));
-
-        src_file
-            .seek(SeekFrom::Start(0))
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        {
-            let mut dst = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&dst_path)
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-            std::io::copy(src_file, &mut dst)
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-            dst.flush()
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        }
-        let mut perms = std::fs::metadata(&dst_path)
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .permissions();
-        perms.set_readonly(true);
-        std::fs::set_permissions(&dst_path, perms)
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        Ok(dst_path)
-    }
-
-    /// 解只读并安全删除属于当前会话子目录的指定临时图文件（绝不触碰 `blobs` 正本）。
-    ///
-    /// 若偶发遇到句柄仍被占用的删除失败，则静默忽略，交由会话卸载 `cleanup()` 兜底回收。
-    pub(crate) fn remove_staged_files(&self, paths: &[PathBuf]) {
-        if paths.is_empty() {
-            return;
-        }
-        let session_dir = {
-            let Ok(guard) = self.dir.lock() else {
-                return;
-            };
-            guard.clone()
-        };
-        let Some(session_dir) = session_dir else {
-            return;
-        };
-        for path in paths {
-            if !path.starts_with(&session_dir) {
-                continue;
-            }
-            let Ok(meta) = std::fs::symlink_metadata(path) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() || meta.is_dir() {
-                continue;
-            }
-            let mut perms = meta.permissions();
-            if perms.readonly() {
-                #[allow(clippy::permissions_set_readonly_false)]
-                perms.set_readonly(false);
-                let _ = std::fs::set_permissions(path, perms);
-            }
-            let _ = std::fs::remove_file(path);
-        }
-    }
-
-    /// 回合终结后延迟指定时长清理本回合产生的只读临时图副本；会话提前关闭时由 `cancel` 取消并交由 `cleanup()` 兜底。
-    pub(crate) fn schedule_turn_files_cleanup(
-        self: &Arc<Self>,
-        paths: Vec<PathBuf>,
-        delay: Duration,
-        cancel: CancellationToken,
-    ) -> Option<tokio::task::JoinHandle<()>> {
-        if paths.is_empty() {
-            return None;
-        }
-        let temp_dir = Arc::clone(self);
-        Some(tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => return,
-                () = tokio::time::sleep(delay) => {}
-            }
-            if cancel.is_cancelled() {
-                return;
-            }
-            let _ = tokio::task::spawn_blocking(move || {
-                temp_dir.remove_staged_files(&paths);
-            })
-            .await;
-        }))
-    }
-
-    /// 清除所有只读临时文件并删除会话独占临时子目录（绝不删除公共 `codex-attachments` 父目录）。
-    pub(crate) fn cleanup(&self) {
-        let dir = {
-            let Ok(mut guard) = self.dir.lock() else {
-                return;
-            };
-            guard.take()
-        };
-        if let Some(path) = dir
-            && path.exists()
-        {
-            clear_readonly_recursive(&path);
-            let _ = std::fs::remove_dir_all(&path);
-        }
-    }
-}
-
-impl Drop for CodexAttachmentTempDir {
-    fn drop(&mut self) {
-        self.cleanup();
-    }
-}
-
-fn clear_readonly_file(path: &Path) {
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return;
-        }
-        let mut perms = meta.permissions();
-        if perms.readonly() {
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(path, perms);
-        }
-    }
-}
-
-fn clear_readonly_recursive(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            clear_readonly_recursive(&path);
-        }
-        let mut perms = meta.permissions();
-        if perms.readonly() {
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(&path, perms);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -364,7 +101,7 @@ fn build_single_codex_attachment_item(
     blob_id: &str,
     blobs_dir: &Path,
     access_guard: &dyn AttachmentAccessGuard,
-    temp_dir: &CodexAttachmentTempDir,
+    temp_dir: &StagedAttachmentManager,
     single_inline_limit: u64,
     remaining_frame_budget: usize,
     staged_local_images: &mut Vec<PathBuf>,
@@ -395,7 +132,7 @@ fn build_single_codex_attachment_item(
         if let Some(inlined) = inline_candidate {
             return Ok(inlined);
         }
-        let staged_path = temp_dir.stage_readonly_image(&mut file, blob_id, ext)?;
+        let staged_path = temp_dir.stage_readonly_file(&mut file, blob_id, ext)?;
         staged_local_images.push(staged_path.clone());
         let item = to_raw_value_block(&serde_json::json!({
             "type": "localImage",
@@ -436,7 +173,7 @@ pub(crate) fn build_codex_turn_inputs_with_attachments(
     attachment_blob_ids: &[String],
     blobs_dir: Option<&Path>,
     access_guard: Option<&dyn AttachmentAccessGuard>,
-    temp_dir: &CodexAttachmentTempDir,
+    temp_dir: &StagedAttachmentManager,
     budget: BlobPromptBudget,
 ) -> Result<CodexTurnInputs, ContractErrorCategory> {
     let text_block = build_text_prompt_block(text)?;
@@ -508,10 +245,17 @@ pub(crate) fn build_codex_turn_inputs_with_attachments(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
     use auriga_transcript::{TranscriptStore, TranscriptStoreConfig, blob_file_path};
     use serde_json::Value;
+    use tokio_util::sync::CancellationToken;
 
-    use crate::harness_adapter::kernel::attachments::TranscriptAttachmentGuard;
+    use crate::harness_adapter::kernel::attachments::{
+        TranscriptAttachmentGuard, staged_attachments_dir_for_harness,
+        sweep_orphan_staged_attachments,
+    };
 
     use super::*;
 
@@ -572,7 +316,7 @@ mod tests {
             )
             .expect("claim blobs");
 
-        let temp_dir = CodexAttachmentTempDir::for_blobs_dir(Some(&blobs_dir));
+        let temp_dir = StagedAttachmentManager::for_blobs_dir(Some(&blobs_dir), "codex");
         let budget = codex_default_budget().with_total_inline_bytes(512);
         let built = build_codex_turn_inputs_with_attachments(
             "thr-1",
@@ -608,8 +352,8 @@ mod tests {
         assert_eq!(parsed[3]["type"], "localImage");
         let p2 = PathBuf::from(parsed[2]["path"].as_str().expect("path 2"));
         let p3 = PathBuf::from(parsed[3]["path"].as_str().expect("path 3"));
-        assert!(p2.starts_with(codex_attachments_runtime_dir_for_data_dir(&root)));
-        assert!(p3.starts_with(codex_attachments_runtime_dir_for_data_dir(&root)));
+        assert!(p2.starts_with(staged_attachments_dir_for_harness(&root, "codex")));
+        assert!(p3.starts_with(staged_attachments_dir_for_harness(&root, "codex")));
         assert_ne!(p2, p3);
         assert!(p2.is_file());
         assert!(p3.is_file());
@@ -638,7 +382,7 @@ mod tests {
         blobs_dir: &Path,
         guard: &TranscriptAttachmentGuard,
         store: &TranscriptStore,
-        temp_dir: &CodexAttachmentTempDir,
+        temp_dir: &StagedAttachmentManager,
         readonly_file: &Path,
     ) {
         let svg_built = build_codex_turn_inputs_with_attachments(
@@ -733,7 +477,7 @@ mod tests {
         assert!(blob_orig.is_file());
 
         // 1. 回合级延迟清理在缩时到期后解只读删副本，且绝不动 blobs 正本。
-        let temp_dir_a = Arc::new(CodexAttachmentTempDir::for_data_dir(&root_a));
+        let temp_dir_a = Arc::new(StagedAttachmentManager::for_data_dir(&root_a, "codex"));
         let built = build_codex_turn_inputs_with_attachments(
             "thr-1",
             Some("sess-a"),
@@ -747,7 +491,7 @@ mod tests {
         .expect("build inputs");
         assert_eq!(built.staged_local_images.len(), 1);
         let staged_file = built.staged_local_images[0].clone();
-        assert!(staged_file.starts_with(codex_attachments_runtime_dir_for_data_dir(&root_a)));
+        assert!(staged_file.starts_with(staged_attachments_dir_for_harness(&root_a, "codex")));
         assert!(staged_file.is_file());
         assert!(
             std::fs::metadata(&staged_file)
@@ -768,8 +512,8 @@ mod tests {
         assert!(!staged_file.exists(), "延迟清理到期后临时图必须被删除");
         assert!(blob_orig.is_file(), "延迟清理绝不能动 blobs 正本");
 
-        // 2. 启动扫孤儿仅清空实例 A 的 runtime/codex-attachments/，绝不误删实例 B 或 A 的 blobs 正本。
-        let att_a = codex_attachments_runtime_dir_for_data_dir(&root_a);
+        // 2. 启动扫孤儿清空实例 A 的新版 staged-attachments/ 与旧版 codex-attachments/，绝不误删实例 B 或 A 的 blobs 正本。
+        let att_a = staged_attachments_dir_for_harness(&root_a, "codex");
         let orphan_sub = att_a.join("s-dead-1");
         std::fs::create_dir_all(&orphan_sub).expect("orphan_sub");
         let orphan_file = orphan_sub.join("1-dead.png");
@@ -778,17 +522,41 @@ mod tests {
         perms.set_readonly(true);
         std::fs::set_permissions(&orphan_file, perms).expect("set ro");
 
-        let att_b = codex_attachments_runtime_dir_for_data_dir(&root_b);
+        let legacy_att_a = legacy_codex_attachments_runtime_dir_for_data_dir(&root_a);
+        let legacy_orphan_sub = legacy_att_a.join("s-legacy-dead-1");
+        std::fs::create_dir_all(&legacy_orphan_sub).expect("legacy_orphan_sub");
+        let legacy_orphan_file = legacy_orphan_sub.join("1-legacy.png");
+        std::fs::write(&legacy_orphan_file, b"legacy-orphan").expect("write legacy orphan");
+        let mut legacy_perms = std::fs::metadata(&legacy_orphan_file)
+            .expect("legacy meta")
+            .permissions();
+        legacy_perms.set_readonly(true);
+        std::fs::set_permissions(&legacy_orphan_file, legacy_perms).expect("set legacy ro");
+
+        let att_b = staged_attachments_dir_for_harness(&root_b, "codex");
         let live_b_sub = att_b.join("s-live-1");
         std::fs::create_dir_all(&live_b_sub).expect("live_b_sub");
         let live_b_file = live_b_sub.join("1-live.png");
         std::fs::write(&live_b_file, b"live-b").expect("write live_b");
 
-        sweep_orphan_codex_attachments(&root_a);
+        let legacy_att_b = legacy_codex_attachments_runtime_dir_for_data_dir(&root_b);
+        let legacy_live_b_sub = legacy_att_b.join("s-legacy-live-1");
+        std::fs::create_dir_all(&legacy_live_b_sub).expect("legacy_live_b_sub");
+        let legacy_live_b_file = legacy_live_b_sub.join("1-legacy-live.png");
+        std::fs::write(&legacy_live_b_file, b"legacy-live-b").expect("write legacy live_b");
+
+        sweep_orphan_staged_attachments(&root_a);
+        sweep_legacy_orphan_codex_attachments(&root_a);
         assert!(!orphan_file.exists());
         assert!(!orphan_sub.exists());
+        assert!(!legacy_orphan_file.exists());
+        assert!(!legacy_orphan_sub.exists());
         assert!(blob_orig.is_file(), "扫孤儿绝不能动实例 A 的 blobs 正本");
         assert!(live_b_file.is_file(), "扫孤儿绝不能误删并发实例 B 的文件");
+        assert!(
+            legacy_live_b_file.is_file(),
+            "旧版兼容清扫绝不能误删并发实例 B 的旧版目录文件"
+        );
 
         let _ = store_a.shutdown();
         drop(temp_dir_a);

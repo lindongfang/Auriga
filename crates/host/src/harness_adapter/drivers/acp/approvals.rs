@@ -4,7 +4,7 @@ use super::session::NativeSessionRoute;
 use crate::harness_adapter::kernel::approvals::{
     driver_questions_to_wire, harness_decision_to_driver, wait_subagent_publication_ready,
 };
-use crate::harness_guardrails::map_risk_signal_to_category;
+use crate::harness_guardrails::map_error_hint_to_category;
 use crate::logging::redact_sensitive_text;
 use auriga_contract::{ContractErrorCategory, ElicitationUrlAuthWire};
 use auriga_control_plane::ports::harness::{
@@ -376,9 +376,6 @@ pub(crate) async fn forward_elicitation_request(
 }
 
 pub(crate) fn map_driver_error(err: &AcpDriverError) -> ContractErrorCategory {
-    if let Some(signal) = err.risk_signal() {
-        return map_risk_signal_to_category(signal);
-    }
     match err {
         AcpDriverError::CapabilityUnsupported { .. } => {
             ContractErrorCategory::CapabilityUnsupported
@@ -391,6 +388,7 @@ pub(crate) fn map_driver_error(err: &AcpDriverError) -> ContractErrorCategory {
         | AcpDriverError::TransportClosed { .. }
         | AcpDriverError::Timeout { .. }
         | AcpDriverError::JsonRpcError { .. }
-        | AcpDriverError::ShutdownFailed { .. } => ContractErrorCategory::InternalUnavailable,
+        | AcpDriverError::ShutdownFailed { .. } => map_error_hint_to_category(err.risk_hint())
+            .unwrap_or(ContractErrorCategory::InternalUnavailable),
     }
 }

@@ -11,7 +11,7 @@ use serde_json::value::RawValue;
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{DriverError, classify_acp_risk_signal};
+use crate::error::{DriverError, DriverErrorHint};
 use crate::transport::framing::MAX_FRAME_BYTES;
 
 /// 有界 `stderr` 尾缓冲最大保留字节数（`4 KiB`）。
@@ -124,15 +124,8 @@ impl RpcTimeout {
     }
 }
 
-/// `stdout` 同步读线程内维护的连接同步状态（供读线程同步回调读取与原子切换）。
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ReaderSyncState {
-    /// 是否已在读线程确认完成首条有效原生会话建立/恢复响应。
-    pub after_session_established: bool,
-}
-
-/// 响应到达 `stdout` 同步读线程时立即触发的原子完成钩子。
-pub type OnResponseSync = Box<dyn FnOnce(&RawValue, &mut ReaderSyncState) + Send>;
+/// 响应到达 `stdout` 同步读线程时立即触发的协议中立原子完成钩子。
+pub type OnResponseSync = Box<dyn FnOnce(&RawValue) + Send>;
 
 /// 带显式关闭标志的有界同步写队列（避免阻塞 Tokio worker 及 `shutdown()` `join()` 死锁）。
 #[derive(Clone)]
@@ -172,11 +165,13 @@ impl StdinWriterQueue {
         let (lock, cv) = &*self.inner;
         let Ok(mut state) = lock.lock() else {
             return Err(DriverError::TransportClosed {
+                hint: DriverErrorHint::None,
                 stderr_summary: None,
             });
         };
         if state.closed || state.queue.len() >= state.max_capacity {
             return Err(DriverError::TransportClosed {
+                hint: DriverErrorHint::None,
                 stderr_summary: None,
             });
         }
@@ -511,20 +506,24 @@ impl RpcRouter {
         }
     }
 
-    fn stderr_risk_summary(&self) -> Option<String> {
+    fn stderr_risk_diagnosis(&self) -> (DriverErrorHint, Option<String>) {
         if !self.stderr_seen.load(Ordering::Relaxed) {
-            return None;
+            return (DriverErrorHint::None, None);
         }
         let text = self.stderr_tail.lock().ok().map(|tail| {
             let bytes: Vec<u8> = tail.iter().copied().collect();
             String::from_utf8_lossy(&bytes).into_owned()
         });
-        if let Some(raw) = text.as_deref()
-            && let Some(signal) = classify_acp_risk_signal(None, raw)
-        {
-            return Some(signal.safe_label().to_owned());
+        if let Some(raw) = text.as_deref() {
+            let hint = DriverError::classify_text(raw);
+            if let Some(label) = hint.safe_label() {
+                return (hint, Some(label.to_owned()));
+            }
         }
-        Some("Harness 在 stderr 上输出了诊断".to_owned())
+        (
+            DriverErrorHint::None,
+            Some("Harness 在 stderr 上输出了诊断".to_owned()),
+        )
     }
 
     /// 锁存首个致命传输/分帧错误。
@@ -535,12 +534,13 @@ impl RpcRouter {
     /// 返回当前锁存的传输错误或默认通道关闭错误。
     #[must_use]
     pub fn transport_error(&self) -> DriverError {
-        self.fatal_error
-            .get()
-            .cloned()
-            .unwrap_or_else(|| DriverError::TransportClosed {
-                stderr_summary: self.stderr_risk_summary(),
-            })
+        self.fatal_error.get().cloned().unwrap_or_else(|| {
+            let (hint, stderr_summary) = self.stderr_risk_diagnosis();
+            DriverError::TransportClosed {
+                hint,
+                stderr_summary,
+            }
+        })
     }
 
     /// 将已序列化报文加入待决映射与写队列（在入队前先执行单行硬上限校验）。
@@ -596,7 +596,6 @@ impl RpcRouter {
         &self,
         id: &RpcCorrelationId,
         outcome: Result<Box<RawValue>, (i64, String, &'static str)>,
-        sync_state: Option<&mut ReaderSyncState>,
         map_error: F,
     ) where
         F: FnOnce(i64, String, &'static str) -> DriverError,
@@ -612,8 +611,8 @@ impl RpcRouter {
         };
         let mapped = match outcome {
             Ok(raw) => {
-                if let (Some(hook), Some(state)) = (entry.on_response_sync, sync_state) {
-                    hook(&raw, state);
+                if let Some(hook) = entry.on_response_sync {
+                    hook(&raw);
                 }
                 Ok(raw)
             }
@@ -664,7 +663,8 @@ mod tests {
     #[tokio::test]
     async fn router_supports_u64_str_ids_sync_hook_and_bounded_vs_unbounded_timeouts() {
         let router = Arc::new(RpcRouter::new(16, CancellationToken::new()));
-        let mut sync_state = ReaderSyncState::default();
+        let sync_flag = Arc::new(AtomicBool::new(false));
+        let sync_flag_hook = Arc::clone(&sync_flag);
 
         let p_u64 = router
             .enqueue_rpc(
@@ -672,9 +672,9 @@ mod tests {
                 "session/new",
                 b"{}".to_vec(),
                 RpcTimeout::Bounded(Duration::from_secs(2)),
-                Some(Box::new(|raw, state| {
+                Some(Box::new(move |raw| {
                     if raw.get().contains("s1") {
-                        state.after_session_established = true;
+                        sync_flag_hook.store(true, Ordering::Release);
                     }
                 })),
             )
@@ -690,16 +690,14 @@ mod tests {
             .expect("enqueue str");
 
         let raw_s1 = RawValue::from_string("{\"sessionId\":\"s1\"}".to_owned()).expect("raw");
-        router.complete_response(
-            &RpcCorrelationId::U64(1),
-            Ok(raw_s1),
-            Some(&mut sync_state),
-            |c, m, _| DriverError::JsonRpcError {
+        router.complete_response(&RpcCorrelationId::U64(1), Ok(raw_s1), |c, m, _| {
+            DriverError::JsonRpcError {
                 code: c,
+                hint: DriverErrorHint::None,
                 message: m,
-            },
-        );
-        assert!(sync_state.after_session_established);
+            }
+        });
+        assert!(sync_flag.load(Ordering::Acquire));
         let res_u64 = p_u64.wait().await.expect("wait u64");
         assert!(res_u64.get().contains("s1"));
 
@@ -709,9 +707,9 @@ mod tests {
         router.complete_response(
             &RpcCorrelationId::from("req-str-1"),
             Ok(raw_ok),
-            Some(&mut sync_state),
             |c, m, _| DriverError::JsonRpcError {
                 code: c,
+                hint: DriverErrorHint::None,
                 message: m,
             },
         );
@@ -732,6 +730,42 @@ mod tests {
             Some(DriverError::Timeout {
                 operation: "bounded_op"
             })
+        );
+    }
+
+    #[test]
+    fn router_stderr_diagnosis_populates_structured_hint_and_blocks_false_positives() {
+        let router_tos = RpcRouter::new(8, CancellationToken::new());
+        router_tos.push_stderr_chunk(b"HTTP 403 Terms of Service restricted SYN_SECRET_ROUTER");
+        let err_tos = router_tos.transport_error();
+        assert_eq!(err_tos.risk_hint(), DriverErrorHint::PolicyRestricted);
+        assert!(!err_tos.to_string().contains("SYN_SECRET_ROUTER"));
+
+        let router_rate = RpcRouter::new(8, CancellationToken::new());
+        router_rate.push_stderr_chunk(b"429 too many requests");
+        assert_eq!(
+            router_rate.transport_error().risk_hint(),
+            DriverErrorHint::RateLimited
+        );
+
+        let router_quota = RpcRouter::new(8, CancellationToken::new());
+        router_quota.push_stderr_chunk(b"insufficient_quota on account");
+        assert_eq!(
+            router_quota.transport_error().risk_hint(),
+            DriverErrorHint::QuotaExceeded
+        );
+
+        let router_benign = RpcRouter::new(8, CancellationToken::new());
+        router_benign
+            .push_stderr_chunk(b"author authority oauth listener on port=14010 at line 4290");
+        let err_benign = router_benign.transport_error();
+        assert_eq!(err_benign.risk_hint(), DriverErrorHint::None);
+        assert_eq!(
+            err_benign,
+            DriverError::TransportClosed {
+                hint: DriverErrorHint::None,
+                stderr_summary: Some("Harness 在 stderr 上输出了诊断".to_owned()),
+            }
         );
     }
 }

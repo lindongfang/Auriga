@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use auriga_harness_driver::{
     AcpDriverError, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
-    AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, AcpRiskSignal, JsonRpcId,
+    AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, DriverErrorHint, JsonRpcId,
     MAX_ACP_LINE_BYTES, PermissionCallback, PermissionDecisionOutcome, SessionCancelParams,
     SessionDeleteParams, SessionListParams, SessionLoadParams, SessionNewParams,
     SessionPromptParams, SessionResumeParams, connect_acp,
@@ -2574,7 +2574,7 @@ fn test_driver_risk_signal_stderr_drain_and_redaction() {
         }))
         .err()
         .unwrap_or_else(|| panic!("stderr_tos_exit 必须失败"));
-    assert_eq!(err1.risk_signal(), Some(AcpRiskSignal::TosRestricted));
+    assert_eq!(err1.risk_hint(), DriverErrorHint::PolicyRestricted);
     assert!(
         !err1
             .to_string()
@@ -2599,7 +2599,7 @@ fn test_driver_risk_signal_stderr_drain_and_redaction() {
         }))
         .err()
         .unwrap_or_else(|| panic!("rpc_quota_secret 必须失败"));
-    assert_eq!(err2.risk_signal(), Some(AcpRiskSignal::QuotaExhausted));
+    assert_eq!(err2.risk_hint(), DriverErrorHint::QuotaExceeded);
     assert!(!err2.to_string().contains("SYNTHETIC_SECRET_RPC_NO_PREFIX"));
     assert!(!format!("{err2:?}").contains("SYNTHETIC_SECRET_RPC_NO_PREFIX"));
     rt.block_on(conn2.shutdown())

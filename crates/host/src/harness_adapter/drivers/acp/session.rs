@@ -18,7 +18,7 @@ use crate::harness_adapter::kernel::subagents::SubagentRegistry;
 use crate::harness_adapter::kernel::watchdog::{
     TurnIdleWatchdog, WatchdogDeadlineOutcome, WatchdogWarningTransition,
 };
-use crate::harness_guardrails::{map_risk_signal_to_category, safe_risk_notice};
+use crate::harness_guardrails::safe_error_hint_notice;
 use crate::logging::redact_sensitive_text;
 use auriga_contract::{ContractErrorCategory, HarnessCapabilities, SubagentStatus};
 use auriga_control_plane::ports::harness::{
@@ -419,16 +419,17 @@ pub(crate) struct StandardSubagent {
 
 #[allow(clippy::needless_pass_by_value)]
 pub(crate) fn map_acp_driver_error_to_pump(err: AcpDriverError) -> PumpFailure {
-    if let Some(signal) = err.risk_signal() {
-        return PumpFailure::new(
-            map_risk_signal_to_category(signal),
-            safe_risk_notice(signal),
-        );
+    let category = map_driver_error(&err);
+    if matches!(
+        category,
+        ContractErrorCategory::HarnessAuthRequired
+            | ContractErrorCategory::HarnessTosRestricted
+            | ContractErrorCategory::HarnessQuotaExhausted
+    ) && let Some(notice) = safe_error_hint_notice(err.risk_hint())
+    {
+        return PumpFailure::new(category, notice);
     }
-    PumpFailure::new(
-        map_driver_error(&err),
-        redact_sensitive_text(&err.to_string()),
-    )
+    PumpFailure::new(category, redact_sensitive_text(&err.to_string()))
 }
 
 #[derive(Default)]

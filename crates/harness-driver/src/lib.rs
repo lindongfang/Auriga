@@ -63,7 +63,7 @@ pub use engines::codex_app_server::{
     connect_codex_app_server, connect_codex_multiplex_client, sanitize_codex_rpc_error,
     sanitize_codex_rpc_error_with_data, sanitize_turn_error_message,
 };
-pub use error::{AcpDriverError, AcpRiskSignal, DriverError, DriverErrorHint};
+pub use error::{AcpDriverError, DriverError, DriverErrorHint};
 
 /// 受管子进程沙箱的隔离与回收约束配置。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -5,6 +5,7 @@ use std::fs::File;
 use std::future::Future;
 use std::io::{Read, Write};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -38,11 +39,11 @@ use crate::engines::acp::protocol::{
     SessionSetModeParams, SessionSetModeResult, SessionSetModelParams, SessionSetModelResult,
     StandardAcpCodec,
 };
-use crate::error::{AcpRiskSignal, DriverError, classify_acp_risk_signal};
+use crate::error::DriverError;
 use crate::transport::framing::read_jsonl_stream;
 use crate::transport::router::{
-    OnResponseSync, PendingPermissionGuard, PendingPermissionRegistry, ReaderSyncState,
-    RpcCorrelationId, RpcRouter, RpcTimeout, StdinWriterQueue, WireEnvelopeCodec,
+    OnResponseSync, PendingPermissionGuard, PendingPermissionRegistry, RpcCorrelationId, RpcRouter,
+    RpcTimeout, StdinWriterQueue, WireEnvelopeCodec,
 };
 use crate::transport::spawner::spawn_managed_process_async;
 
@@ -167,6 +168,7 @@ struct ConnectionIo {
     router: Arc<RpcRouter>,
     session_established_observer: Option<SessionEstablishedObserver>,
     negotiated_generation: Arc<OnceLock<AcpProtocolGeneration>>,
+    after_session_established: Arc<AtomicBool>,
     state: Mutex<Option<LiveResources>>,
 }
 
@@ -229,6 +231,7 @@ pub async fn connect_acp(
     let cancel = CancellationToken::new();
     let router = Arc::new(RpcRouter::new(STDIN_QUEUE_CAPACITY, cancel));
     let negotiated_generation = Arc::new(OnceLock::new());
+    let after_session_established = Arc::new(AtomicBool::new(false));
     let (update_tx, update_rx) = mpsc::channel(config.event_channel_capacity.max(16));
 
     let announce_elicitation_form =
@@ -244,7 +247,7 @@ pub async fn connect_acp(
             runtime_handle,
             router: Arc::clone(&router),
             negotiated_generation: Arc::clone(&negotiated_generation),
-            sync_state: ReaderSyncState::default(),
+            after_session_established: Arc::clone(&after_session_established),
             pending_permissions: Arc::clone(router.pending_permissions()),
             pending_reverse_kinds: Arc::clone(&pending_reverse_kinds),
             update_tx,
@@ -271,6 +274,7 @@ pub async fn connect_acp(
         router,
         session_established_observer: config.session_established_observer,
         negotiated_generation: Arc::clone(&negotiated_generation),
+        after_session_established,
         state: Mutex::new(Some(LiveResources {
             group: spawned.group,
             writer_thread,
@@ -588,14 +592,15 @@ impl AcpConnection {
     ) -> OnResponseSync {
         let observer = self.io.session_established_observer.clone();
         let negotiated = Arc::clone(&self.io.negotiated_generation);
-        Box::new(move |raw, sync_state| {
+        let after_session_established = Arc::clone(&self.io.after_session_established);
+        Box::new(move |raw| {
             let Some(session_id) = extract_id(raw) else {
                 return;
             };
             if session_id.trim().is_empty() {
                 return;
             }
-            sync_state.after_session_established = true;
+            after_session_established.store(true, Ordering::Release);
             if let Some(obs) = observer
                 && let Some(&generation) = negotiated.get()
             {
@@ -896,7 +901,7 @@ struct StdoutDispatchContext {
     runtime_handle: Handle,
     router: Arc<RpcRouter>,
     negotiated_generation: Arc<OnceLock<AcpProtocolGeneration>>,
-    sync_state: ReaderSyncState,
+    after_session_established: Arc<AtomicBool>,
     pending_permissions: Arc<PendingPermissionRegistry<RpcCorrelationId>>,
     pending_reverse_kinds: Arc<Mutex<HashMap<RpcCorrelationId, (u64, PendingReverseKind)>>>,
     update_tx: mpsc::Sender<AcpUpdateEvent>,
@@ -946,12 +951,10 @@ fn handle_incoming_line(ctx: &mut StdoutDispatchContext, line: &[u8]) -> Result<
         IncomingRpcMessage::Response { id, outcome } => {
             let corr_id = RpcCorrelationId::from(&id);
             let mapped_outcome = outcome.map_err(|err| (err.code, err.message, "rpc"));
-            ctx.router.complete_response(
-                &corr_id,
-                mapped_outcome,
-                Some(&mut ctx.sync_state),
-                |code, msg, method| map_rpc_error(code, method, &msg),
-            );
+            ctx.router
+                .complete_response(&corr_id, mapped_outcome, |code, msg, method| {
+                    map_rpc_error(code, method, &msg)
+                });
         }
         IncomingRpcMessage::Notification { method, params } => {
             if method == "session/update" {
@@ -961,7 +964,8 @@ fn handle_incoming_line(ctx: &mut StdoutDispatchContext, line: &[u8]) -> Result<
                     .ok_or(DriverError::InvalidPayload {
                         context: "无效的 session/update 载荷",
                     })?;
-                event.after_session_established = ctx.sync_state.after_session_established;
+                event.after_session_established =
+                    ctx.after_session_established.load(Ordering::Acquire);
                 if let Some(observer) = &ctx.update_observer {
                     observer(&event);
                 }
@@ -1376,10 +1380,13 @@ fn map_rpc_error(code: i64, method: &'static str, raw_message: &str) -> DriverEr
             capability: method.to_owned(),
         };
     }
-    let message = classify_acp_risk_signal(Some(code), raw_message)
-        .map_or("对端拒绝请求", AcpRiskSignal::safe_label)
-        .to_owned();
-    DriverError::JsonRpcError { code, message }
+    let hint = DriverError::classify_code_and_text(code, raw_message);
+    let message = hint.safe_label().unwrap_or("对端拒绝请求").to_owned();
+    DriverError::JsonRpcError {
+        code,
+        hint,
+        message,
+    }
 }
 
 #[cfg(test)]

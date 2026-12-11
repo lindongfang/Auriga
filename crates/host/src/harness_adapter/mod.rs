@@ -41,7 +41,8 @@ use crate::harness_adapter::descriptor::{
 };
 use crate::harness_adapter::drivers::{builtin_catalog_descriptors, builtin_plugin_registry};
 use crate::harness_adapter::kernel::attachments::{
-    AttachmentAccessGuard, BlobPromptBudget, TranscriptAttachmentGuard,
+    AttachmentAccessGuard, BlobPromptBudget, DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
+    TranscriptAttachmentGuard, sweep_orphan_staged_attachments,
 };
 pub use crate::harness_adapter::registry::DriverPluginRegistry;
 use crate::harness_adapter::spi::{
@@ -397,6 +398,7 @@ pub struct HostHarnessAdapter {
     blobs_dir: Option<PathBuf>,
     attachment_guard: Option<Arc<dyn AttachmentAccessGuard>>,
     attachment_budget: BlobPromptBudget,
+    staged_attachment_cleanup_delay: RwLock<Duration>,
     acp_backend: Arc<crate::harness_adapter::drivers::acp::AcpBackend>,
     plugin_registry: Arc<RwLock<DriverPluginRegistry>>,
     runtime_store: RwLock<Arc<HarnessRuntimeStore>>,
@@ -459,6 +461,7 @@ impl HostHarnessAdapter {
             blobs_dir: None,
             attachment_guard: None,
             attachment_budget: BlobPromptBudget::ACP_DEFAULT,
+            staged_attachment_cleanup_delay: RwLock::new(DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY),
             acp_backend,
             plugin_registry,
             runtime_store: RwLock::new(Arc::new(HarnessRuntimeStore::in_memory())),
@@ -622,8 +625,9 @@ impl HostHarnessAdapter {
         }
     }
 
-    /// 在宿主持有 `host.lock` 且尚未装配活跃控制面会话前，触发所有已注册插件的一次性启动清理钩子。
+    /// 在宿主持有 `host.lock` 且尚未装配活跃控制面会话前，清扫协议中立暂存附件孤儿残渣并触发所有已注册插件启动清理钩子。
     pub fn notify_host_started(&self, ctx: &HostStartContext<'_>) {
+        sweep_orphan_staged_attachments(ctx.data_dir);
         for plugin in self.snapshot_unique_plugins() {
             plugin.on_host_start(ctx);
         }
@@ -662,11 +666,12 @@ impl HostHarnessAdapter {
             .and_then(|plugin| plugin.backend().shared_daemon_idle_sleep_timeout())
     }
 
-    /// 配置原生驱动按回合清理 `localImage` 临时副本的延迟时间（默认 30 秒，供端到端测试缩时）。
-    pub fn set_local_image_cleanup_delay(&self, delay: Duration) {
-        for backend in self.snapshot_plugin_backends() {
-            backend.set_local_image_cleanup_delay(delay);
-        }
+    /// 配置下行驱动按回合延迟清理暂存只读附件副本的等待时长（默认 30 秒，供端到端测试缩时）。
+    pub fn set_staged_attachment_cleanup_delay(&self, delay: Duration) {
+        *self
+            .staged_attachment_cleanup_delay
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = delay;
     }
 
     /// 配置标准 ACP 前置能力探测失败后的世代冷却窗口时长（默认 30 秒，供端到端测试缩时）。
@@ -800,6 +805,10 @@ impl HostHarnessAdapter {
             attachment_budget: self.attachment_budget,
             runtime_store: self.runtime_store(),
             shutdown_token: self.effective_shutdown_token(),
+            staged_attachment_cleanup_delay: *self
+                .staged_attachment_cleanup_delay
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
         }
     }
 

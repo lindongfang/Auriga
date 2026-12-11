@@ -5072,7 +5072,7 @@ async fn issue_426_codex_resume_observation_blind_approval_and_delayed_temp_clea
     let host_d11 = HeadlessHost::start(cfg_d11).expect("start d11 host");
     host_d11
         .harness_adapter()
-        .set_local_image_cleanup_delay(Duration::from_millis(80));
+        .set_staged_attachment_cleanup_delay(Duration::from_millis(80));
     let grant_d11 = admit_owner_grant(&host_d11);
     let mut client_d11 = InProcessProtocolClient::connect_local_owner(&host_d11).await;
     let sid_d11 = create_codex_session(&mut client_d11, &ws_d11).await;
@@ -5117,8 +5117,13 @@ async fn issue_426_codex_resume_observation_blind_approval_and_delayed_temp_clea
             .expect("staged localImage path"),
     );
     assert!(
-        staged_path.starts_with(data_dir_d11.join("runtime").join("codex-attachments")),
-        "localImage 必须位于 <data_dir>/runtime/codex-attachments/：{staged_path:?}"
+        staged_path.starts_with(
+            data_dir_d11
+                .join("runtime")
+                .join("staged-attachments")
+                .join("codex")
+        ),
+        "localImage 必须位于 <data_dir>/runtime/staged-attachments/codex/：{staged_path:?}"
     );
 
     let clean_dl = Instant::now() + Duration::from_secs(3);

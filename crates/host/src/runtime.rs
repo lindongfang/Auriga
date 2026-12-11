@@ -2070,8 +2070,9 @@ mod tests {
             HostPaths::from_data_dir(root.join("data-b"), root.join("logs-b")).expect("paths_b");
 
         let orphan_dir =
-            crate::harness_adapter::drivers::codex::attachments::codex_attachments_runtime_dir_for_data_dir(
+            crate::harness_adapter::kernel::attachments::staged_attachments_dir_for_harness(
                 &paths_a.data_dir,
+                "codex",
             )
             .join("s-crashed-1");
         std::fs::create_dir_all(&orphan_dir).expect("orphan_dir");
@@ -2081,22 +2082,67 @@ mod tests {
         perms.set_readonly(true);
         std::fs::set_permissions(&orphan_file, perms).expect("set ro");
 
+        let legacy_orphan_dir =
+            crate::harness_adapter::drivers::codex::attachments::legacy_codex_attachments_runtime_dir_for_data_dir(
+                &paths_a.data_dir,
+            )
+            .join("s-legacy-crashed-1");
+        std::fs::create_dir_all(&legacy_orphan_dir).expect("legacy_orphan_dir");
+        let legacy_orphan_file = legacy_orphan_dir.join("1-legacy-orphan.png");
+        std::fs::write(&legacy_orphan_file, b"legacy-orphan").expect("write legacy orphan");
+        let mut legacy_perms = std::fs::metadata(&legacy_orphan_file)
+            .expect("legacy meta")
+            .permissions();
+        legacy_perms.set_readonly(true);
+        std::fs::set_permissions(&legacy_orphan_file, legacy_perms).expect("set legacy ro");
+
         let peer_dir =
-            crate::harness_adapter::drivers::codex::attachments::codex_attachments_runtime_dir_for_data_dir(
+            crate::harness_adapter::kernel::attachments::staged_attachments_dir_for_harness(
                 &paths_b.data_dir,
+                "codex",
             )
             .join("s-peer-1");
         std::fs::create_dir_all(&peer_dir).expect("peer_dir");
         let peer_file = peer_dir.join("1-peer.png");
         std::fs::write(&peer_file, b"peer").expect("write peer");
 
+        let legacy_peer_dir =
+            crate::harness_adapter::drivers::codex::attachments::legacy_codex_attachments_runtime_dir_for_data_dir(
+                &paths_b.data_dir,
+            )
+            .join("s-legacy-peer-1");
+        std::fs::create_dir_all(&legacy_peer_dir).expect("legacy_peer_dir");
+        let legacy_peer_file = legacy_peer_dir.join("1-legacy-peer.png");
+        std::fs::write(&legacy_peer_file, b"legacy-peer").expect("write legacy peer");
+
         let mut cfg = HeadlessHostConfig::for_paths(paths_a);
         cfg.bind_local_ipc = false;
         cfg.keyvault_prefer_hardware = false;
         let host = HeadlessHost::start(cfg).expect("start host_a");
-        assert!(!orphan_file.exists(), "持锁启动后必须清空当前实例孤儿附件");
-        assert!(!orphan_dir.exists(), "持锁启动后必须清空当前实例孤儿子目录");
-        assert!(peer_file.is_file(), "绝不能误删另一 --data-dir 实例的附件");
+        assert!(
+            !orphan_file.exists(),
+            "持锁启动后必须清空当前实例新版孤儿附件"
+        );
+        assert!(
+            !orphan_dir.exists(),
+            "持锁启动后必须清空当前实例新版孤儿子目录"
+        );
+        assert!(
+            !legacy_orphan_file.exists(),
+            "持锁启动后必须兼容清空当前实例旧版孤儿附件"
+        );
+        assert!(
+            !legacy_orphan_dir.exists(),
+            "持锁启动后必须兼容清空当前实例旧版孤儿子目录"
+        );
+        assert!(
+            peer_file.is_file(),
+            "绝不能误删另一 --data-dir 实例的新版附件"
+        );
+        assert!(
+            legacy_peer_file.is_file(),
+            "绝不能误删另一 --data-dir 实例的旧版附件"
+        );
         host.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
     }
