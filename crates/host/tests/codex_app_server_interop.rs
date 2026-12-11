@@ -101,6 +101,7 @@ fn mock_codex_registry(env_overrides: BTreeMap<String, String>) -> HarnessRegist
             program: find_mock_codex_exe(),
             args: Vec::new(),
             env_overrides: full_env,
+            ..HarnessCommandSpec::default()
         },
     );
     cfg
@@ -522,6 +523,7 @@ async fn verify_acp035_direct_delete_and_resume(
                     wire_del_ok.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     assert!(
@@ -619,6 +621,7 @@ async fn verify_acp035_delete_fallback_matrix(
                     wire_log.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     assert!(
@@ -641,6 +644,7 @@ async fn verify_acp035_delete_fallback_matrix(
                 ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
                 ("AURIGA_MOCK_DELETE_MODE".to_owned(), "none".to_owned()),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     assert_eq!(
@@ -664,6 +668,7 @@ async fn verify_acp035_delete_fallback_matrix(
                     wire_del_err.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     assert_eq!(
@@ -1987,6 +1992,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
                     pi_counters.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     let (host_cfg, ws) = build_isolated_host_config(
@@ -2096,6 +2102,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
                 "AURIGA_HOST_TEST_MOCK_CODEX".to_owned(),
                 "1".to_owned(),
             )]),
+            ..HarnessCommandSpec::default()
         },
     );
     let probe_adapter = HostHarnessAdapter::with_env_and_timeout(
@@ -2375,6 +2382,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
                     direct_pi_counters.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     let direct_pi_adapter = HostHarnessAdapter::with_env_and_timeout(
@@ -3437,6 +3445,7 @@ async fn acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_
                     meta_override_log.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     let _ = adapter
@@ -3772,6 +3781,7 @@ async fn acp_052_draining_swap_idle_crash_silent_resume_and_shutdown_zero_proces
                 ),
                 ("AURIGA_MOCK_CODEX_GEN".to_owned(), "gen2".to_owned()),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
 
@@ -4114,6 +4124,7 @@ async fn verify_acp052_reused_transport_closed_retry_boundary() {
                     err_wire.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     let err = adapter.start_session(spec).await.err();
@@ -5778,6 +5789,7 @@ async fn issue461_codex_dynamic_supported_efforts_and_honest_empty_state() {
                     models_file.to_string_lossy().into_owned(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
     let CommandResponse::HarnessConfigList(cfg_empty) = client

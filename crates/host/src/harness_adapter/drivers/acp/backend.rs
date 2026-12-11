@@ -302,7 +302,7 @@ impl AcpBackend {
         let descriptor = declarative_descriptor_for(&spec.harness_id);
         let launch = resolve_session_launch(descriptor.as_ref(), &self.commands, runtime).await?;
         let mut proc_spec = ManagedProcessSpec::new(&launch.command.program);
-        proc_spec.args.clone_from(&launch.command.args);
+        proc_spec.args = launch.command.effective_args();
         proc_spec.cwd = Some(PathBuf::from(&spec.workspace_path));
         proc_spec.base_env = launch.login_env.as_env_map().clone();
         proc_spec

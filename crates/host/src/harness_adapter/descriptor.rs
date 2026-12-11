@@ -5,21 +5,20 @@
 //! - 默认原生生命周期为 [`NativeLifecycle::SessionProcess`]（1 个活跃会话独占 1 个受管进程组）；
 //! - 默认空启动参数，按 `AURIGA_<UPPER>_ACP_CMD` / `ARGS` 约定推导环境变量名；
 //! - 统一封装 `custom_program -> 显式注册/环境变量 -> 登录环境 PATH` 解析优先级，支持用户显式 `customArgs` 参数透传，
-//!   并在 Windows 下强制拦截 `.cmd`/`.bat` 批处理且防止其遮蔽 `.exe`。
+//!   并在 Windows 下按两阶段优先级探测（全量 `PATH` 原生 `.exe`/`.com` 优先，其次对受限 npm `.cmd` shim 静态解析并无 Shell 直启 `node.exe`）。
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use auriga_contract::ContractErrorCategory;
+use auriga_platform::cmd_shim::{ResolvedExecutable, discover_executable_in_env};
 use auriga_platform::env::LoginEnvSnapshot;
 
 use crate::harness_adapter::spi::DriverTrack;
 use crate::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, parse_env_args};
-#[cfg(windows)]
-use crate::harness_guardrails::is_windows_batch_extension;
 use crate::harness_guardrails::{
-    HarnessRuntimeStore, validate_configured_program_path, validate_custom_args,
+    HarnessRuntimeStore, resolve_configured_program_in_env, validate_custom_args,
 };
 
 /// 原生协议轨道进程生命周期模型。
@@ -109,6 +108,7 @@ pub trait HarnessDescriptor: Send + Sync {
                         program: PathBuf::from(trimmed),
                         args,
                         env_overrides: BTreeMap::new(),
+                        ..HarnessCommandSpec::default()
                     },
                 );
             }
@@ -124,7 +124,8 @@ pub trait HarnessDescriptor: Send + Sync {
     ///
     /// # Errors
     ///
-    /// 显式注册路径含非法控制字符或属 Windows `.cmd`/`.bat` 批处理时返回 [`ContractErrorCategory::InvalidRequest`]。
+    /// 显式注册路径含非法控制字符、属 Windows `.bat`/`.ps1`，或 `.cmd` 未通过受限 npm shim 静态解析时
+    /// 返回 [`ContractErrorCategory::InvalidRequest`]。
     fn detect_command(
         &self,
         commands: &HarnessRegistryConfig,
@@ -132,19 +133,16 @@ pub trait HarnessDescriptor: Send + Sync {
     ) -> Result<Option<HarnessCommandSpec>, ContractErrorCategory> {
         if let Some(mut spec) = commands.get(self.harness_id()).cloned() {
             let raw = spec.program.to_string_lossy().into_owned();
-            let _ = validate_configured_program_path(&raw)?;
-            if spec.program.components().count() <= 1
-                && let Some(raw_name) = spec.program.to_str()
-                && let Some(resolved) = find_preferred_binary_in_env(raw_name, login_env)
-            {
-                spec.program = resolved;
-            }
+            let resolved = resolve_configured_program_in_env(&raw, login_env)?;
+            apply_resolved_executable(&mut spec, resolved);
             return Ok(Some(spec));
         }
-        if let Some(detected) = self.detect_binary_in_env(login_env) {
+        if let Some(resolved) = resolve_preferred_command_in_env(self.harness_id(), login_env) {
             return Ok(Some(HarnessCommandSpec {
-                program: detected,
+                program: resolved.executable,
+                fixed_prefix_args: resolved.fixed_prefix_args,
                 args: self.default_args(),
+                display_program: resolved.display_program,
                 env_overrides: BTreeMap::new(),
             }));
         }
@@ -156,7 +154,8 @@ pub trait HarnessDescriptor: Send + Sync {
     /// # Errors
     ///
     /// 驱动禁用或未发现可用命令时返回 [`ContractErrorCategory::CapabilityUnsupported`]；
-    /// 显式路径或 `custom_args` 非法、或属 Windows `.cmd`/`.bat` 时返回 [`ContractErrorCategory::InvalidRequest`]。
+    /// 显式路径或 `custom_args` 非法、属 Windows `.bat`/`.ps1` 或 `.cmd` 未通过受限静态解析时返回
+    /// [`ContractErrorCategory::InvalidRequest`]。
     fn resolve_command(
         &self,
         commands: &HarnessRegistryConfig,
@@ -173,7 +172,7 @@ pub trait HarnessDescriptor: Send + Sync {
         };
 
         let mut spec = if let Some(ref custom) = entry.custom_program {
-            let program = validate_configured_program_path(custom)?;
+            let resolved = resolve_configured_program_in_env(custom, login_env)?;
             let registered = commands.get(self.harness_id());
             let args = match registered {
                 Some(r) => {
@@ -189,8 +188,10 @@ pub trait HarnessDescriptor: Send + Sync {
                 .map(|r| r.env_overrides.clone())
                 .unwrap_or_default();
             HarnessCommandSpec {
-                program,
+                program: resolved.executable,
+                fixed_prefix_args: resolved.fixed_prefix_args,
                 args,
+                display_program: resolved.display_program,
                 env_overrides,
             }
         } else {
@@ -200,6 +201,7 @@ pub trait HarnessDescriptor: Send + Sync {
 
         if let Some(user_args) = validated_custom_args {
             // 对原生插件仅在用户显式提供非空参数时覆盖；声明式 ACP 允许空切片显式清空默认参数。
+            // 仅覆盖驱动参数，绝不触碰 `fixed_prefix_args`（如 shim 解析出的 JS 入口前缀）。
             if !(self.driver_track() == DriverTrack::Native && user_args.is_empty()) {
                 spec.args = user_args.into_iter().map(OsString::from).collect();
             }
@@ -300,81 +302,39 @@ fn ascii_upper_env_segment(harness_id: &str) -> String {
         .collect()
 }
 
-/// 在给定 `LoginEnvSnapshot` 的 `PATH` 中检索原生直接可执行文件路径。
-///
-/// Windows 下严格仅检索 `.exe` / `.com` / 无扩展名并过滤 `.cmd`/`.bat`，防止目录中的批处理脚本
-/// 遮蔽同目录或后序 `PATH` 条目中的原生可执行文件。
+/// 在给定 `LoginEnvSnapshot` 的 `PATH` 中按两阶段优先级解析可执行目标（含受限 npm `.cmd` shim）。
 #[must_use]
-pub fn find_preferred_binary_in_env(bin: &str, login_env: &LoginEnvSnapshot) -> Option<PathBuf> {
-    let trimmed = bin.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let candidate = PathBuf::from(trimmed);
-    if candidate.components().count() > 1 {
-        #[cfg(windows)]
-        if is_windows_batch_extension(&candidate) {
-            return None;
-        }
-        return executable_file_if_valid(&candidate);
-    }
-    let path_var = login_env
-        .as_env_map()
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(_, v)| v.as_str())?;
-    let path_entries: Vec<PathBuf> = std::env::split_paths(path_var).collect();
-
-    #[cfg(windows)]
-    let exts: &[&str] = &[".exe", ".com", ""];
-    #[cfg(not(windows))]
-    let exts: &[&str] = &[""];
-
-    for dir in path_entries {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        for ext in exts {
-            let file_name = if ext.is_empty()
-                || trimmed
-                    .to_ascii_lowercase()
-                    .ends_with(&ext.to_ascii_lowercase())
-            {
-                trimmed.to_owned()
-            } else {
-                format!("{trimmed}{ext}")
-            };
-            let full = dir.join(file_name);
-            #[cfg(windows)]
-            if is_windows_batch_extension(&full) {
-                continue;
-            }
-            if let Some(hit) = executable_file_if_valid(&full) {
-                return Some(hit);
-            }
-        }
-    }
-    None
+pub fn resolve_preferred_command_in_env(
+    bin: &str,
+    login_env: &LoginEnvSnapshot,
+) -> Option<ResolvedExecutable> {
+    discover_executable_in_env(bin, login_env)
 }
 
-fn executable_file_if_valid(path: &Path) -> Option<PathBuf> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
+pub(crate) fn apply_resolved_executable(
+    spec: &mut HarnessCommandSpec,
+    resolved: ResolvedExecutable,
+) {
+    if resolved.display_program.is_some() || !resolved.fixed_prefix_args.is_empty() {
+        spec.program = resolved.executable;
+        spec.fixed_prefix_args = resolved.fixed_prefix_args;
+        spec.display_program = resolved.display_program;
+    } else {
+        spec.program = resolved.executable;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if (meta.permissions().mode() & 0o111) == 0 {
-            return None;
-        }
-    }
-    Some(path.to_path_buf())
+}
+
+/// 在给定 `LoginEnvSnapshot` 的 `PATH` 中检索可直启或静态解包展示路径（Windows 优先原生 `.exe`/`.com`，其次受限 `.cmd` shim）。
+#[must_use]
+pub fn find_preferred_binary_in_env(bin: &str, login_env: &LoginEnvSnapshot) -> Option<PathBuf> {
+    resolve_preferred_command_in_env(bin, login_env)
+        .map(|resolved| resolved.display_path().to_path_buf())
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::path::Path;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use auriga_contract::HarnessConfigUpdateParams;
@@ -565,6 +525,7 @@ mod tests {
                     program: dir_first.join("agy.cmd"),
                     args: Vec::new(),
                     env_overrides: BTreeMap::new(),
+                    ..HarnessCommandSpec::default()
                 },
             );
             assert_eq!(
@@ -595,5 +556,276 @@ mod tests {
         )]));
         let cwd_probe = GenericAcpDescriptor::new("Cargo.toml");
         assert_eq!(cwd_probe.detect_binary_in_env(&empty_seg_env), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn windows_npm_cmd_shim_resolution_preserves_prefix_across_custom_args_and_respects_exe_priority()
+     {
+        use crate::harness_adapter::drivers::codex::CodexDescriptor;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "auriga-descriptor-cmd-shim-{}-{stamp}",
+            std::process::id()
+        ));
+        let npm_dir = root.join("npm global dir");
+        let node_dir = root.join("nodejs dir");
+        let exe_dir = root.join("native exe dir");
+        std::fs::create_dir_all(npm_dir.join("node_modules/agy")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir_all(npm_dir.join("node_modules/codex"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir_all(&node_dir).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir_all(&exe_dir).unwrap_or_else(|e| panic!("{e}"));
+
+        let node_exe = node_dir.join("node.exe");
+        write_dummy_exec(&node_exe);
+        let agy_entry = npm_dir.join("node_modules/agy/cli.js");
+        let codex_entry = npm_dir.join("node_modules/codex/bin.js");
+        std::fs::write(&agy_entry, b"console.log('agy');").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&codex_entry, b"console.log('codex');").unwrap_or_else(|e| panic!("{e}"));
+
+        // 同目录放置 POSIX #!/bin/sh 无扩展名脚本与 .ps1，确保被安全跳过并解析合法 .cmd。
+        std::fs::write(npm_dir.join("agy"), b"#!/bin/sh\necho posix\n")
+            .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(npm_dir.join("agy.ps1"), b"node cli.js").unwrap_or_else(|e| panic!("{e}"));
+        let agy_cmd = npm_dir.join("agy.cmd");
+        std::fs::write(
+            &agy_cmd,
+            "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\" --no-warnings \"%dp0%\\node_modules\\agy\\cli.js\" %*\r\n",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+
+        let codex_cmd = npm_dir.join("codex.cmd");
+        std::fs::write(
+            &codex_cmd,
+            "@ECHO off\r\nSETLOCAL\r\nSET \"dp0=%~dp0\"\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\"%_prog%\" \"%dp0%\\node_modules\\codex\\bin.js\" %*\r\nENDLOCAL\r\n",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+
+        let npm_login_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::from([(
+            "PATH".to_owned(),
+            std::env::join_paths([&npm_dir, &node_dir])
+                .unwrap_or_else(|e| panic!("{e}"))
+                .to_string_lossy()
+                .into_owned(),
+        )]));
+
+        let canon_node = auriga_platform::paths::canonicalize_workspace_path(&node_exe)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let canon_agy_entry = auriga_platform::paths::canonicalize_workspace_path(&agy_entry)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let canon_codex_entry = auriga_platform::paths::canonicalize_workspace_path(&codex_entry)
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        let agy = AgyDescriptor;
+        let empty_cfg = HarnessRegistryConfig::new();
+        assert_eq!(
+            agy.detect_binary_in_env(&npm_login_env),
+            Some(agy_cmd.clone())
+        );
+
+        let detected = agy
+            .detect_command(&empty_cfg, &npm_login_env)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .expect("detect_command");
+        assert_eq!(detected.program, canon_node);
+        assert_eq!(
+            detected.fixed_prefix_args,
+            vec![
+                OsString::from("--no-warnings"),
+                canon_agy_entry.clone().into_os_string()
+            ]
+        );
+        assert_eq!(detected.args, vec![OsString::from("acp")]);
+        assert_eq!(detected.display_program, Some(agy_cmd.clone()));
+        assert_eq!(detected.display_program_path(), agy_cmd.as_path());
+
+        let store = HarnessRuntimeStore::in_memory();
+        let default_res = agy
+            .resolve_command(&empty_cfg, &npm_login_env, &store)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            default_res.effective_args(),
+            vec![
+                OsString::from("--no-warnings"),
+                canon_agy_entry.clone().into_os_string(),
+                OsString::from("acp"),
+            ]
+        );
+
+        let _ = store
+            .update_in_env(
+                &HarnessConfigUpdateParams {
+                    harness_id: "agy".to_owned(),
+                    enabled: true,
+                    custom_program: None,
+                    default_permission_mode: None,
+                    display_name: None,
+                    custom_args: Some(vec!["--stdio".to_owned(), "--custom".to_owned()]),
+                    source: None,
+                },
+                &npm_login_env,
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let custom_res = agy
+            .resolve_command(&empty_cfg, &npm_login_env, &store)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            custom_res.effective_args(),
+            vec![
+                OsString::from("--no-warnings"),
+                canon_agy_entry.clone().into_os_string(),
+                OsString::from("--stdio"),
+                OsString::from("--custom"),
+            ]
+        );
+
+        // 声明式 ACP 显式清空 custom_args = Some([]) 时绝不冲掉 fixed_prefix_args。
+        let _ = store
+            .update_in_env(
+                &HarnessConfigUpdateParams {
+                    harness_id: "agy".to_owned(),
+                    enabled: true,
+                    custom_program: Some(agy_cmd.to_string_lossy().into_owned()),
+                    default_permission_mode: None,
+                    display_name: None,
+                    custom_args: Some(Vec::new()),
+                    source: None,
+                },
+                &npm_login_env,
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let cleared_res = agy
+            .resolve_command(&empty_cfg, &npm_login_env, &store)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(cleared_res.program, canon_node);
+        assert!(cleared_res.args.is_empty());
+        assert_eq!(
+            cleared_res.effective_args(),
+            vec![
+                OsString::from("--no-warnings"),
+                canon_agy_entry.clone().into_os_string(),
+            ]
+        );
+
+        // 原生 CodexDescriptor 命中 codex.cmd 时同样保留 fixed_prefix_args。
+        let codex = CodexDescriptor;
+        let codex_store = HarnessRuntimeStore::in_memory();
+        let codex_default = codex
+            .resolve_command(&empty_cfg, &npm_login_env, &codex_store)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(codex_default.program, canon_node);
+        assert_eq!(
+            codex_default.effective_args(),
+            vec![
+                canon_codex_entry.clone().into_os_string(),
+                OsString::from("app-server"),
+                OsString::from("--stdio"),
+            ]
+        );
+        let _ = codex_store
+            .update_in_env(
+                &HarnessConfigUpdateParams {
+                    harness_id: "codex".to_owned(),
+                    enabled: true,
+                    custom_program: None,
+                    default_permission_mode: None,
+                    display_name: None,
+                    custom_args: Some(Vec::new()),
+                    source: None,
+                },
+                &npm_login_env,
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let codex_empty_override = codex
+            .resolve_command(&empty_cfg, &npm_login_env, &codex_store)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            codex_empty_override.effective_args(),
+            vec![
+                canon_codex_entry.clone().into_os_string(),
+                OsString::from("app-server"),
+                OsString::from("--stdio"),
+            ]
+        );
+        let _ = codex_store
+            .update_in_env(
+                &HarnessConfigUpdateParams {
+                    harness_id: "codex".to_owned(),
+                    enabled: true,
+                    custom_program: None,
+                    default_permission_mode: None,
+                    display_name: None,
+                    custom_args: Some(vec!["app-server".to_owned()]),
+                    source: None,
+                },
+                &npm_login_env,
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let codex_custom = codex
+            .resolve_command(&empty_cfg, &npm_login_env, &codex_store)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            codex_custom.effective_args(),
+            vec![
+                canon_codex_entry.into_os_string(),
+                OsString::from("app-server"),
+            ]
+        );
+
+        // 显式 AURIGA_AGY_ACP_CMD 指向合法 agy.cmd 生效；指向恶意 .cmd / .bat / .ps1 全部 InvalidRequest。
+        let cmd_str = agy_cmd.to_string_lossy().into_owned();
+        let env_cfg = HarnessRegistryConfig::from_lookup(|k| {
+            (k == "AURIGA_AGY_ACP_CMD").then(|| cmd_str.clone())
+        });
+        let from_env_cmd = agy
+            .detect_command(&env_cfg, &npm_login_env)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .expect("env cmd");
+        assert_eq!(from_env_cmd.program, canon_node);
+        assert_eq!(from_env_cmd.display_program, Some(agy_cmd));
+
+        let bad_cmd = root.join("evil.cmd");
+        let bad_bat = root.join("evil.bat");
+        let bad_ps1 = root.join("evil.ps1");
+        std::fs::write(&bad_cmd, b"@echo off\ncalc.exe\n").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&bad_bat, b"@echo off\nexit /b 0\n").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&bad_ps1, b"Write-Host hi").unwrap_or_else(|e| panic!("{e}"));
+        for bad in [&bad_cmd, &bad_bat, &bad_ps1] {
+            let mut bad_cfg = HarnessRegistryConfig::new();
+            bad_cfg.register(
+                "agy",
+                HarnessCommandSpec {
+                    program: bad.clone(),
+                    args: Vec::new(),
+                    env_overrides: BTreeMap::new(),
+                    ..HarnessCommandSpec::default()
+                },
+            );
+            assert_eq!(
+                agy.detect_command(&bad_cfg, &npm_login_env).err(),
+                Some(ContractErrorCategory::InvalidRequest),
+                "必须拒绝非法显式路径：{}",
+                bad.display()
+            );
+        }
+
+        // 前序合法 agy.cmd 与后序原生 agy.exe 共存时，仍优先命中原生 agy.exe。
+        let native_exe = exe_dir.join("agy.exe");
+        write_dummy_exec(&native_exe);
+        let shadowed_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::from([(
+            "PATH".to_owned(),
+            std::env::join_paths([&npm_dir, &exe_dir, &node_dir])
+                .unwrap_or_else(|e| panic!("{e}"))
+                .to_string_lossy()
+                .into_owned(),
+        )]));
+        assert_eq!(agy.detect_binary_in_env(&shadowed_env), Some(native_exe));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1260,7 +1260,7 @@ impl CodexAppServerBackend {
             .resolve_or_create_empty_cwd(runtime.blobs_dir.as_deref())?;
 
         let mut proc_spec = ManagedProcessSpec::new(&cmd.program);
-        proc_spec.args.clone_from(&cmd.args);
+        proc_spec.args = cmd.effective_args();
         proc_spec.cwd = Some(empty_cwd);
         proc_spec.base_env = env_snap.as_env_map().clone();
         proc_spec.env_overrides.clone_from(&cmd.env_overrides);
@@ -1884,6 +1884,7 @@ mod tests {
                     OsString::from("--custom-flag"),
                 ],
                 env_overrides: BTreeMap::new(),
+                ..crate::harness_adapter::HarnessCommandSpec::default()
             },
         );
         let backend = CodexAppServerBackend::new(Arc::new(RwLock::new(reg)));
@@ -2124,6 +2125,7 @@ mod tests {
                 program: PathBuf::from("/explicit/default-codex"),
                 args: vec![OsString::from("app-server")],
                 env_overrides: BTreeMap::new(),
+                ..crate::harness_adapter::HarnessCommandSpec::default()
             },
         );
         reg.register(
@@ -2132,6 +2134,7 @@ mod tests {
                 program: PathBuf::from("/explicit/alias-codex"),
                 args: vec![OsString::from("app-server"), OsString::from("--alias")],
                 env_overrides: BTreeMap::new(),
+                ..crate::harness_adapter::HarnessCommandSpec::default()
             },
         );
 

@@ -534,10 +534,14 @@ impl HarnessPort for ProbeHarnessPort {
             return Box::pin(async { Err(ContractErrorCategory::InvalidRequest) });
         }
         let normalized_program = normalize_custom_program(params.custom_program.as_deref());
-        if let Some(ref prog) = normalized_program
-            && let Err(err) = validate_configured_program_path(prog)
-        {
-            return Box::pin(async move { Err(err) });
+        if let Some(ref prog) = normalized_program {
+            if prog.starts_with("probe://") {
+                if prog.chars().any(char::is_control) {
+                    return Box::pin(async { Err(ContractErrorCategory::InvalidRequest) });
+                }
+            } else if let Err(err) = validate_configured_program_path(prog) {
+                return Box::pin(async move { Err(err) });
+            }
         }
         let validated_args = match params.custom_args.as_deref() {
             Some(args) => match validate_custom_args(args) {

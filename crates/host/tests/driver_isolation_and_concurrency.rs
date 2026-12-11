@@ -461,6 +461,7 @@ async fn codex_alias_and_isolated_instances_refresh_bump_and_singleflight_end_to
             program: mock_exe.clone(),
             args: Vec::new(),
             env_overrides: alias_env.clone(),
+            ..HarnessCommandSpec::default()
         },
     );
     adapter
@@ -500,6 +501,7 @@ async fn codex_alias_and_isolated_instances_refresh_bump_and_singleflight_end_to
             program: mock_exe.clone(),
             args: Vec::new(),
             env_overrides: isolated_env,
+            ..HarnessCommandSpec::default()
         },
     );
     adapter
@@ -581,6 +583,7 @@ async fn codex_alias_and_isolated_instances_refresh_bump_and_singleflight_end_to
             program: mock_exe,
             args: Vec::new(),
             env_overrides: alias_env,
+            ..HarnessCommandSpec::default()
         },
     );
     let alias_caps_after_bump = adapter.capabilities("codex-alias").await;
@@ -784,6 +787,7 @@ async fn register_six_slow_probe_plugins(
                 program: PathBuf::from(format!("/mock/{id}")),
                 args: Vec::new(),
                 env_overrides: BTreeMap::new(),
+                ..HarnessCommandSpec::default()
             },
         );
         adapter

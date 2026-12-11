@@ -66,6 +66,7 @@ fn build_mock_agy_registry(extra_env: BTreeMap<String, String>) -> HarnessRegist
             program: mock_exe.clone(),
             args: vec![OsString::from("acp")],
             env_overrides: agy_env,
+            ..HarnessCommandSpec::default()
         },
     );
     cfg.register(
@@ -74,6 +75,7 @@ fn build_mock_agy_registry(extra_env: BTreeMap<String, String>) -> HarnessRegist
             program: mock_exe,
             args: Vec::new(),
             env_overrides: codex_env,
+            ..HarnessCommandSpec::default()
         },
     );
     cfg
@@ -507,6 +509,7 @@ async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_
             program: mock_exe.clone(),
             args: vec![OsString::from("acp")],
             env_overrides: agy_env,
+            ..HarnessCommandSpec::default()
         },
     );
 
@@ -701,6 +704,7 @@ async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_
             program: mock_exe,
             args: vec![OsString::from("acp")],
             env_overrides: v1_env,
+            ..HarnessCommandSpec::default()
         },
     );
     let (_, ws_v1, cfg_v1) = build_isolated_host_config(
@@ -804,6 +808,7 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
             program: mock_exe,
             args: Vec::new(),
             env_overrides: shared_env,
+            ..HarnessCommandSpec::default()
         },
     );
 
@@ -1371,6 +1376,7 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
                     program: find_mock_acp_exe(),
                     args: vec![OsString::from("acp")],
                     env_overrides: next_env,
+                    ..HarnessCommandSpec::default()
                 },
             );
         }
@@ -1398,6 +1404,7 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
             program: find_mock_acp_exe(),
             args: vec![OsString::from("acp")],
             env_overrides: ok_env,
+            ..HarnessCommandSpec::default()
         },
     );
     let s_boot_next = create_test_session(&mut owner_boot, &ws_boot, "agy", "boot-ok-next").await;
@@ -1655,4 +1662,127 @@ async fn daem_024_doctor_online_offline_probe_acp_and_zero_secret_leak() {
     host.shutdown().await;
     let _ = redact_sensitive_text(&off_stdout);
     assert_dir_zero_secret_occurrences(&log_dir, &[token_sentinel]);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_host_adapter_preserves_npm_cmd_display_path_in_catalog_doctor_and_updates() {
+    use auriga_control_plane::ports::harness::HarnessPort;
+    use auriga_host::harness_adapter::HostHarnessAdapter;
+    use auriga_platform::process::ManagedProcessRegistry;
+
+    let tmp = TempTestDir::new("win-npm-adapter");
+    let npm_dir = tmp.sub("npm global");
+    let node_dir = tmp.sub("nodejs");
+    let data_dir = tmp.sub("data");
+    fs::create_dir_all(npm_dir.join("node_modules/pi")).expect("npm pi dir");
+    fs::create_dir_all(&node_dir).expect("node dir");
+    fs::create_dir_all(&data_dir).expect("data dir");
+
+    let node_exe = node_dir.join("node.exe");
+    let pi_entry = npm_dir.join("node_modules/pi/cli.js");
+    let pi_cmd = npm_dir.join("pi.cmd");
+    let pi_posix = npm_dir.join("pi");
+    let pi_ps1 = npm_dir.join("pi.ps1");
+    let evil_cmd = npm_dir.join("evil.cmd");
+    let evil_bat = npm_dir.join("evil.bat");
+    let evil_ps1 = npm_dir.join("evil.ps1");
+
+    fs::write(&node_exe, b"node").expect("write node.exe");
+    fs::write(&pi_entry, b"console.log('pi');").expect("write cli.js");
+    fs::write(&pi_posix, b"#!/bin/sh\necho posix\n").expect("write posix sh");
+    fs::write(&pi_ps1, b"node cli.js").expect("write ps1");
+    fs::write(
+        &pi_cmd,
+        "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\" --no-warnings \"%dp0%\\node_modules\\pi\\cli.js\" %*\r\n",
+    )
+    .expect("write pi.cmd");
+    fs::write(&evil_cmd, b"@echo off\ncalc.exe\n").expect("write evil.cmd");
+    fs::write(&evil_bat, b"@echo off\nexit /b 0\n").expect("write evil.bat");
+    fs::write(&evil_ps1, b"Write-Host evil").expect("write evil.ps1");
+
+    let login_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::from([(
+        "PATH".to_owned(),
+        std::env::join_paths([&npm_dir, &node_dir])
+            .expect("join paths")
+            .to_string_lossy()
+            .into_owned(),
+    )]));
+
+    let adapter = HostHarnessAdapter::with_env_provider_and_timeout(
+        ManagedProcessRegistry::new(),
+        HarnessRegistryConfig::new(),
+        Arc::new(LoginEnvProvider::ready(login_env)),
+        Duration::from_secs(5),
+    )
+    .with_data_dir(&data_dir);
+
+    let pi_cmd_str = pi_cmd.to_string_lossy().into_owned();
+    let catalog = adapter.snapshot_harness_catalog().await;
+    let pi_cat = catalog
+        .iter()
+        .find(|item| item.harness_id == "pi")
+        .expect("pi catalog entry");
+    assert!(pi_cat.installed);
+    assert!(pi_cat.integrated);
+    assert_eq!(
+        pi_cat.detected_program.as_deref(),
+        Some(pi_cmd_str.as_str())
+    );
+
+    let configs = adapter.snapshot_runtime_configs().await;
+    let pi_cfg = configs
+        .iter()
+        .find(|item| item.harness_id == "pi")
+        .expect("pi runtime config");
+    assert_eq!(
+        pi_cfg.detected_program.as_deref(),
+        Some(pi_cmd_str.as_str())
+    );
+
+    let doctor = adapter.inspect_harness_doctor_entries(false).await;
+    let pi_doc = doctor
+        .iter()
+        .find(|item| item.harness_id == "pi")
+        .expect("pi doctor entry");
+    assert!(pi_doc.binary_found);
+    assert_eq!(pi_doc.binary_path.as_deref(), Some(pi_cmd_str.as_str()));
+
+    // 显式更新为合法 .cmd 且清空 custom_args 时放行，保留固定入口前缀并继续展示原始 .cmd。
+    let updated = adapter
+        .update_harness_config(HarnessConfigUpdateParams {
+            harness_id: "pi".to_owned(),
+            enabled: true,
+            custom_program: Some(pi_cmd_str.clone()),
+            default_permission_mode: None,
+            display_name: None,
+            custom_args: Some(Vec::new()),
+            source: None,
+        })
+        .await
+        .expect("合法 npm .cmd 配置必须放行");
+    assert_eq!(updated.custom_program.as_deref(), Some(pi_cmd_str.as_str()));
+    assert_eq!(
+        updated.detected_program.as_deref(),
+        Some(pi_cmd_str.as_str())
+    );
+
+    // 非法 .cmd / .bat / .ps1 全部返回 InvalidRequest。
+    for bad in [evil_cmd, evil_bat, evil_ps1] {
+        let err = adapter
+            .update_harness_config(HarnessConfigUpdateParams {
+                harness_id: "pi".to_owned(),
+                enabled: true,
+                custom_program: Some(bad.to_string_lossy().into_owned()),
+                default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
+            })
+            .await
+            .expect_err("非法脚本必须被 Fail-Close 拦截");
+        assert_eq!(err, ContractErrorCategory::InvalidRequest);
+    }
+
+    adapter.shutdown().await;
 }

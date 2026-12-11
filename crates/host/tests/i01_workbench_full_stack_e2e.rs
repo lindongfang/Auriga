@@ -1685,6 +1685,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
                     codex_pid_file.display().to_string(),
                 ),
             ]),
+            ..HarnessCommandSpec::default()
         },
     );
 

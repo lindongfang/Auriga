@@ -7,6 +7,7 @@
 //! - `lock`：非阻塞数据目录文件独占锁与伴随运行态元数据管理；
 //! - `process`：无 Shell 受管子进程组拉起、环境变量线索自动剥离、受管进程树查询与确定性回收；
 //! - `env`：跨平台登录环境 `PATH` 安全快照采集与脱敏探测摘要；
+//! - `cmd_shim`：Windows 两阶段可执行发现与受限 npm `.cmd` shim 无 Shell 静态解析；
 //! - `fs`：跨平台只读共享删除打开原语与可用磁盘空间探测；
 //! - `ipc`：短路径本机 Owner 通道（Windows 命名管道 / Unix 短路径 UDS）与对端用户、进程树及可执行路径核验；
 //! - `keyvault`：跨三平台节点与设备 P-256 密钥保管、SPKI 指纹与权威 `nodeId` 派生、硬件优先回退及 `zeroize` 内存清零；
@@ -14,6 +15,7 @@
 //! - `worktree`：无 Shell Git Worktree 隔离管理、严格 Ref 白名单校验与受限边界清理原语。
 
 pub mod browser;
+pub mod cmd_shim;
 pub mod env;
 pub mod error;
 pub mod fs;

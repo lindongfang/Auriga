@@ -787,6 +787,7 @@ sandbox_mode = " danger-full-access " # profile sandbox override
                     "CODEX_HOME".to_owned(),
                     "/override/codex-home".to_owned(),
                 )]),
+                ..crate::harness_adapter::HarnessCommandSpec::default()
             },
         );
         let override_path = resolve_codex_config_toml_path(&reg, "codex", &env_with_codex_home)

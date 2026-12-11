@@ -6,7 +6,9 @@ use std::ffi::OsString;
 use std::fmt;
 #[cfg(unix)]
 use std::io::Read;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -312,57 +314,8 @@ pub(crate) fn parse_sentinel_nul_env(raw: &[u8]) -> Result<LoginEnvSnapshot, Pla
 }
 
 fn find_binary_in_paths(bin: &str, path_entries: &[PathBuf]) -> Option<PathBuf> {
-    let candidate_path = Path::new(bin);
-    if candidate_path.components().count() > 1 {
-        return executable_file_if_valid(candidate_path);
-    }
-
-    #[cfg(windows)]
-    let exts: Vec<String> = {
-        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
-        let mut list = vec![String::new()];
-        for ext in pathext.split(';').filter(|e| !e.trim().is_empty()) {
-            list.push(ext.trim().to_owned());
-        }
-        list
-    };
-
-    #[cfg(not(windows))]
-    let exts = [""];
-
-    for dir in path_entries {
-        for ext in &exts {
-            let file_name = if ext.is_empty()
-                || bin
-                    .to_ascii_lowercase()
-                    .ends_with(&ext.to_ascii_lowercase())
-            {
-                bin.to_owned()
-            } else {
-                format!("{bin}{ext}")
-            };
-            let full = dir.join(file_name);
-            if let Some(hit) = executable_file_if_valid(&full) {
-                return Some(hit);
-            }
-        }
-    }
-    None
-}
-
-fn executable_file_if_valid(path: &Path) -> Option<PathBuf> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if (meta.permissions().mode() & 0o111) == 0 {
-            return None;
-        }
-    }
-    Some(path.to_path_buf())
+    crate::cmd_shim::discover_executable_in_paths(bin, path_entries)
+        .map(|resolved| resolved.display_path().to_path_buf())
 }
 
 #[cfg(test)]
