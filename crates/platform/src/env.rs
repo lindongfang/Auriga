@@ -6,6 +6,8 @@ use std::ffi::OsString;
 use std::fmt;
 #[cfg(unix)]
 use std::io::Read;
+#[cfg(unix)]
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
