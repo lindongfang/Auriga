@@ -1,0 +1,982 @@
+//! issue #494 集成测试：跨原生插件最长前缀隔离、Codex 多别名解硬编码与有界并发能力探测/诊断握手。
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use auriga_contract::{
+    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessConfigUpdateParams,
+    HarnessIntegrationSource,
+};
+use auriga_control_plane::ports::harness::{
+    BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessLaunchSpec, HarnessPort,
+    HarnessSessionHandle, OpenedHarnessSession,
+};
+use auriga_host::harness_adapter::descriptor::GenericAcpDescriptor;
+use auriga_host::harness_adapter::drivers::codex::{
+    CodexDriverPlugin, resolve_codex_native_command,
+};
+use auriga_host::harness_adapter::spi::{
+    DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, HarnessDriverPlugin, StaticDriverPlugin,
+};
+use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter};
+use auriga_platform::env::LoginEnvSnapshot;
+use auriga_platform::process::ManagedProcessRegistry;
+use tokio::sync::{Barrier, mpsc};
+use tokio_util::sync::CancellationToken;
+
+struct TempTestDir(PathBuf);
+
+impl TempTestDir {
+    fn new(prefix: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempTestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn find_mock_codex_exe() -> PathBuf {
+    let cur = std::env::current_exe().expect("current_exe");
+    let deps_dir = cur.parent().expect("deps_dir");
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+
+    for entry in std::fs::read_dir(deps_dir)
+        .expect("read deps_dir")
+        .flatten()
+    {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with("mock_codex_app_server-") {
+            continue;
+        }
+        #[cfg(windows)]
+        let valid_ext = path.extension().and_then(|e| e.to_str()) == Some("exe");
+        #[cfg(not(windows))]
+        let valid_ext = path.extension().is_none();
+        if !valid_ext {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+            best = Some((mtime, path));
+        }
+    }
+
+    best.map(|(_, p)| p)
+        .expect("未在 target deps 找到 mock_codex_app_server 可执行文件")
+}
+
+struct DummySessionHandle;
+
+impl HarnessSessionHandle for DummySessionHandle {
+    fn prompt(&self, _: &str, _: &[String]) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct CountingNativeBackend {
+    resume: AtomicUsize,
+    preview: AtomicUsize,
+    delete: AtomicUsize,
+    fork: AtomicUsize,
+    revert: AtomicUsize,
+}
+
+impl CountingNativeBackend {
+    const fn new() -> Self {
+        Self {
+            resume: AtomicUsize::new(0),
+            preview: AtomicUsize::new(0),
+            delete: AtomicUsize::new(0),
+            fork: AtomicUsize::new(0),
+            revert: AtomicUsize::new(0),
+        }
+    }
+
+    fn total_calls(&self) -> usize {
+        self.resume.load(Ordering::Relaxed)
+            + self.preview.load(Ordering::Relaxed)
+            + self.delete.load(Ordering::Relaxed)
+            + self.fork.load(Ordering::Relaxed)
+            + self.revert.load(Ordering::Relaxed)
+    }
+}
+
+impl HarnessDriverBackend for CountingNativeBackend {
+    fn track(&self) -> DriverTrack {
+        DriverTrack::Native
+    }
+
+    fn start_session(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    fn resume_session(
+        &self,
+        _spec: HarnessLaunchSpec,
+        native_session_id: String,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        self.resume.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            let (_tx, rx) = mpsc::channel(1);
+            Ok(OpenedHarnessSession {
+                native_session_id: Some(native_session_id),
+                handle: Arc::new(DummySessionHandle),
+                events: rx,
+                session_capabilities: None,
+                initial_model: None,
+                initial_permission_mode: None,
+            })
+        })
+    }
+
+    fn list_external_sessions(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _cursor: Option<String>,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
+        Box::pin(async {
+            Ok(ExternalSessionPage {
+                sessions: Vec::new(),
+                next_cursor: None,
+            })
+        })
+    }
+
+    fn preview_external_session(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
+        self.preview.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async { Ok(ExternalPreviewResult::default()) })
+    }
+
+    fn delete_native_session(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
+        self.delete.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async { Ok(true) })
+    }
+
+    fn fork_thread(
+        &self,
+        _spec: HarnessLaunchSpec,
+        source_native_session_id: String,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+        self.fork.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move { Ok(format!("{source_native_session_id}-forked")) })
+    }
+
+    fn revert_thread(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+        _before_native_turn_id: String,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        self.revert.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn register_counting_native_plugin(
+    adapter: &HostHarnessAdapter,
+    harness_id: &str,
+    prefix: Option<&'static str>,
+) -> Arc<CountingNativeBackend> {
+    let backend = Arc::new(CountingNativeBackend::new());
+    let plugin: Arc<dyn HarnessDriverPlugin> = Arc::new(
+        StaticDriverPlugin::new(
+            Arc::new(GenericAcpDescriptor::new(harness_id)),
+            Arc::clone(&backend) as Arc<dyn HarnessDriverBackend>,
+        )
+        .with_native_session_prefix(prefix),
+    );
+    adapter.register_plugin(plugin);
+    backend
+}
+
+async fn assert_all_five_entry_points_blocked(
+    adapter: &HostHarnessAdapter,
+    harness_id: &str,
+    foreign_id: &str,
+) {
+    let spec = || HarnessLaunchSpec {
+        harness_id: harness_id.to_owned(),
+        workspace_path: ".".to_owned(),
+        root_session_id: Some("root-iso".to_owned()),
+    };
+    assert_eq!(
+        adapter
+            .resume_session(spec(), foreign_id.to_owned())
+            .await
+            .err(),
+        Some(ContractErrorCategory::CapabilityUnsupported),
+        "resume_session 应拦截 {harness_id} <- {foreign_id}"
+    );
+    assert_eq!(
+        adapter
+            .preview_external_session(spec(), foreign_id.to_owned())
+            .await
+            .err(),
+        Some(ContractErrorCategory::CapabilityUnsupported),
+        "preview_external_session 应拦截 {harness_id} <- {foreign_id}"
+    );
+    assert_eq!(
+        adapter
+            .delete_native_session(spec(), foreign_id.to_owned())
+            .await
+            .err(),
+        Some(ContractErrorCategory::CapabilityUnsupported),
+        "delete_native_session 应拦截 {harness_id} <- {foreign_id}"
+    );
+    assert_eq!(
+        adapter
+            .fork_thread(spec(), foreign_id.to_owned())
+            .await
+            .err(),
+        Some(ContractErrorCategory::CapabilityUnsupported),
+        "fork_thread 应拦截 {harness_id} <- {foreign_id}"
+    );
+    assert_eq!(
+        adapter
+            .revert_thread(spec(), foreign_id.to_owned(), "turn-1".to_owned())
+            .await
+            .err(),
+        Some(ContractErrorCategory::CapabilityUnsupported),
+        "revert_thread 应拦截 {harness_id} <- {foreign_id}"
+    );
+}
+
+async fn assert_all_five_entry_points_forwarded(
+    adapter: &HostHarnessAdapter,
+    harness_id: &str,
+    native_id: &str,
+) {
+    let spec = || HarnessLaunchSpec {
+        harness_id: harness_id.to_owned(),
+        workspace_path: ".".to_owned(),
+        root_session_id: Some("root-ok".to_owned()),
+    };
+    adapter
+        .resume_session(spec(), native_id.to_owned())
+        .await
+        .expect("resume_session should succeed");
+    adapter
+        .preview_external_session(spec(), native_id.to_owned())
+        .await
+        .expect("preview_external_session should succeed");
+    adapter
+        .delete_native_session(spec(), native_id.to_owned())
+        .await
+        .expect("delete_native_session should succeed");
+    adapter
+        .fork_thread(spec(), native_id.to_owned())
+        .await
+        .expect("fork_thread should succeed");
+    adapter
+        .revert_thread(spec(), native_id.to_owned(), "turn-1".to_owned())
+        .await
+        .expect("revert_thread should succeed");
+}
+
+#[tokio::test]
+async fn cross_native_plugin_longest_prefix_isolation_blocks_all_entry_points() {
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        HarnessRegistryConfig::new(),
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(2),
+    );
+
+    let foo_backend = register_counting_native_plugin(&adapter, "foo", Some("foo:"));
+    let foo_ext_backend = register_counting_native_plugin(&adapter, "foo-ext", Some("foo-ext:"));
+    let foo_sub_backend = register_counting_native_plugin(&adapter, "foo-sub", Some("foo:ext:"));
+    let pi_native_backend = register_counting_native_plugin(&adapter, "pi-native", Some("pi:"));
+    let plain_native_backend = register_counting_native_plugin(&adapter, "plain-native", None);
+
+    // 1) 跨原生插件前缀（包含子串前缀 foo: vs foo-ext: 与严格包含 foo: vs foo:ext: 及 pi: vs pi-rpc:）全部拦截。
+    for bad in [
+        "foo-ext:t1",
+        "foo:ext:t2",
+        "pi:t3",
+        "pi-rpc:t4",
+        "claude-stream:t5",
+        "auriga-native:t6",
+        "acp:t7",
+        "  foo-ext:padded  ",
+    ] {
+        assert_all_five_entry_points_blocked(&adapter, "foo", bad).await;
+    }
+    assert_eq!(foo_backend.total_calls(), 0);
+
+    for bad in ["foo:t1", "foo:ext:t2", "acp:t3", "claude-stream:t4"] {
+        assert_all_five_entry_points_blocked(&adapter, "foo-ext", bad).await;
+    }
+    assert_eq!(foo_ext_backend.total_calls(), 0);
+
+    for bad in ["foo:t1", "foo-ext:t2", "acp:t3", "pi-rpc:t4"] {
+        assert_all_five_entry_points_blocked(&adapter, "foo-sub", bad).await;
+    }
+    assert_eq!(foo_sub_backend.total_calls(), 0);
+
+    for bad in ["pi-rpc:t1", "foo:t2", "acp:t3"] {
+        assert_all_five_entry_points_blocked(&adapter, "pi-native", bad).await;
+    }
+    assert_eq!(pi_native_backend.total_calls(), 0);
+
+    for bad in ["foo:t1", "foo-ext:t2", "claude-stream:t3", "acp:t4"] {
+        assert_all_five_entry_points_blocked(&adapter, "plain-native", bad).await;
+    }
+    assert_eq!(plain_native_backend.total_calls(), 0);
+
+    // 2) StandardAcp（如 agy）拒绝一切已注册原生前缀与保留前缀。
+    for bad in [
+        "foo:t1",
+        "foo-ext:t2",
+        "foo:ext:t3",
+        "pi:t4",
+        "auriga-native:t5",
+        "pi-rpc:t6",
+        "claude-stream:t7",
+    ] {
+        assert_all_five_entry_points_blocked(&adapter, "agy", bad).await;
+    }
+
+    // 3) 各原生插件自身前缀与无已知前缀裸原生 ID 正常放行到达后端。
+    assert_all_five_entry_points_forwarded(&adapter, "foo", "foo:own-1").await;
+    assert_eq!(foo_backend.total_calls(), 5);
+
+    assert_all_five_entry_points_forwarded(&adapter, "foo-ext", "foo-ext:own-2").await;
+    assert_eq!(foo_ext_backend.total_calls(), 5);
+
+    assert_all_five_entry_points_forwarded(&adapter, "foo-sub", "foo:ext:own-3").await;
+    assert_eq!(foo_sub_backend.total_calls(), 5);
+
+    assert_all_five_entry_points_forwarded(&adapter, "pi-native", "pi:own-4").await;
+    assert_eq!(pi_native_backend.total_calls(), 5);
+
+    assert_all_five_entry_points_forwarded(&adapter, "plain-native", "raw-native-999").await;
+    assert_eq!(plain_native_backend.total_calls(), 5);
+
+    adapter.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn codex_alias_and_isolated_instances_refresh_bump_and_singleflight_end_to_end() {
+    let tmp = TempTestDir::new("codex-alias-e2e");
+    let alias_models_path = tmp.path().join("alias-models.json");
+    let isolated_models_path = tmp.path().join("isolated-models.json");
+    let meta_log_path = tmp.path().join("isolated-meta.log");
+
+    std::fs::write(
+        &alias_models_path,
+        serde_json::to_string(&serde_json::json!([{
+            "id": "codex-alias-model",
+            "model": "codex-alias-model",
+            "isDefault": true,
+            "supportedReasoningEfforts": [{ "reasoningEffort": "medium" }]
+        }]))
+        .expect("serialize alias models"),
+    )
+    .expect("write alias models");
+    std::fs::write(
+        &isolated_models_path,
+        serde_json::to_string(&serde_json::json!([{
+            "id": "codex-isolated-model",
+            "model": "codex-isolated-model",
+            "isDefault": true,
+            "supportedReasoningEfforts": [{ "reasoningEffort": "high" }]
+        }]))
+        .expect("serialize isolated models"),
+    )
+    .expect("write isolated models");
+
+    let mock_exe = find_mock_codex_exe();
+    let empty_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::new());
+    let adapter = Arc::new(HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        HarnessRegistryConfig::new(),
+        empty_env.clone(),
+        Duration::from_secs(5),
+    ));
+
+    // 1) 通过 register_plugin_for_id 注册别名 "codex-alias"（不配置默认 "codex" 命令）。
+    let alias_plugin = Arc::new(CodexDriverPlugin::new(adapter.shared_commands()));
+    adapter.register_plugin_for_id("codex-alias", alias_plugin);
+
+    let mut alias_env = BTreeMap::new();
+    alias_env.insert("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned());
+    alias_env.insert("AURIGA_MOCK_CODEX_MODE".to_owned(), "b03_caps".to_owned());
+    alias_env.insert(
+        "AURIGA_MOCK_CODEX_MODELS_FILE".to_owned(),
+        alias_models_path.to_string_lossy().into_owned(),
+    );
+    adapter.set_command(
+        "codex-alias",
+        HarnessCommandSpec {
+            program: mock_exe.clone(),
+            args: Vec::new(),
+            env_overrides: alias_env.clone(),
+        },
+    );
+    adapter
+        .update_harness_config(HarnessConfigUpdateParams {
+            harness_id: "codex-alias".to_owned(),
+            enabled: true,
+            custom_program: None,
+            default_permission_mode: None,
+            display_name: None,
+            custom_args: None,
+            source: Some(HarnessIntegrationSource::BuiltinPlugin),
+        })
+        .await
+        .expect("enable codex-alias");
+
+    // 2) 通过 with_harness_id 构造并注册独立插件实例 "codex-isolated"。
+    let isolated_plugin = Arc::new(CodexDriverPlugin::with_harness_id(
+        adapter.shared_commands(),
+        "codex-isolated",
+    ));
+    adapter.register_plugin(isolated_plugin);
+
+    let mut isolated_env = BTreeMap::new();
+    isolated_env.insert("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned());
+    isolated_env.insert("AURIGA_MOCK_CODEX_MODE".to_owned(), "b03_caps".to_owned());
+    isolated_env.insert(
+        "AURIGA_MOCK_CODEX_MODELS_FILE".to_owned(),
+        isolated_models_path.to_string_lossy().into_owned(),
+    );
+    isolated_env.insert(
+        "AURIGA_MOCK_CODEX_META_LOG".to_owned(),
+        meta_log_path.to_string_lossy().into_owned(),
+    );
+    adapter.set_command(
+        "codex-isolated",
+        HarnessCommandSpec {
+            program: mock_exe.clone(),
+            args: Vec::new(),
+            env_overrides: isolated_env,
+        },
+    );
+    adapter
+        .update_harness_config(HarnessConfigUpdateParams {
+            harness_id: "codex-isolated".to_owned(),
+            enabled: true,
+            custom_program: None,
+            default_permission_mode: None,
+            display_name: None,
+            custom_args: None,
+            source: Some(HarnessIntegrationSource::BuiltinPlugin),
+        })
+        .await
+        .expect("enable codex-isolated");
+
+    // 3) 校验 resolve_codex_native_command 按动态 harness_id 解析且未配置 ID 不回退。
+    {
+        let cmd_guard = adapter.shared_commands();
+        let reg = cmd_guard.read().expect("read commands");
+        assert_eq!(
+            resolve_codex_native_command(&reg, "codex-alias", &empty_env)
+                .expect("resolve alias")
+                .program,
+            mock_exe
+        );
+        assert_eq!(
+            resolve_codex_native_command(&reg, "codex", &empty_env),
+            None
+        );
+    }
+
+    // 4) 并发执行 snapshot_runtime_configs：两者均独立发现各自模型，且 codex-isolated 仅拉起 1 次守护进程。
+    let (items_a, items_b) = tokio::join!(
+        adapter.snapshot_runtime_configs(),
+        adapter.snapshot_runtime_configs(),
+    );
+    for items in [&items_a, &items_b] {
+        let alias_item = items
+            .iter()
+            .find(|item| item.harness_id == "codex-alias")
+            .expect("codex-alias item");
+        assert_eq!(
+            alias_item.capabilities.driver_track,
+            DriverTrackWire::Native
+        );
+        assert_eq!(
+            alias_item.capabilities.models,
+            vec!["codex-alias-model".to_owned()]
+        );
+
+        let isolated_item = items
+            .iter()
+            .find(|item| item.harness_id == "codex-isolated")
+            .expect("codex-isolated item");
+        assert_eq!(
+            isolated_item.capabilities.driver_track,
+            DriverTrackWire::Native
+        );
+        assert_eq!(
+            isolated_item.capabilities.models,
+            vec!["codex-isolated-model".to_owned()]
+        );
+    }
+
+    let meta_log = std::fs::read_to_string(&meta_log_path).expect("read meta log");
+    let spawn_count = meta_log
+        .lines()
+        .filter(|line| line.starts_with("PID="))
+        .count();
+    assert_eq!(
+        spawn_count, 1,
+        "codex-isolated 并发 snapshot_runtime_configs 应通过单飞合并仅拉起 1 次守护进程: {meta_log}"
+    );
+
+    // 5) 触发 codex-alias 换代：清空白自身模型缓存，但不影响独立实例 codex-isolated 的模型缓存。
+    adapter.set_command(
+        "codex-alias",
+        HarnessCommandSpec {
+            program: mock_exe,
+            args: Vec::new(),
+            env_overrides: alias_env,
+        },
+    );
+    let alias_caps_after_bump = adapter.capabilities("codex-alias").await;
+    assert!(
+        alias_caps_after_bump.models.is_empty(),
+        "set_command 触发 bump_harness_generation 后应清空 codex-alias 的模型发现缓存"
+    );
+    let isolated_caps_after_alias_bump = adapter.capabilities("codex-isolated").await;
+    assert_eq!(
+        isolated_caps_after_alias_bump.models,
+        vec!["codex-isolated-model".to_owned()],
+        "codex-alias 换代不得串台清空独立实例 codex-isolated 的模型发现缓存"
+    );
+
+    adapter.shutdown().await;
+}
+
+struct SlowProbeMetrics {
+    barrier_tickets: AtomicUsize,
+    barrier: Arc<Barrier>,
+    active: AtomicUsize,
+    max_active: AtomicUsize,
+    started: AtomicUsize,
+    hang_mode: bool,
+    cancel_on_fourth: Option<CancellationToken>,
+}
+
+impl SlowProbeMetrics {
+    fn new(hang_mode: bool, cancel_on_fourth: Option<CancellationToken>) -> Self {
+        Self {
+            barrier_tickets: AtomicUsize::new(0),
+            barrier: Arc::new(Barrier::new(4)),
+            active: AtomicUsize::new(0),
+            max_active: AtomicUsize::new(0),
+            started: AtomicUsize::new(0),
+            hang_mode,
+            cancel_on_fourth,
+        }
+    }
+
+    fn reset(&self) {
+        self.barrier_tickets.store(0, Ordering::Release);
+        self.active.store(0, Ordering::Release);
+        self.max_active.store(0, Ordering::Release);
+        self.started.store(0, Ordering::Release);
+    }
+
+    async fn enter_probe(&self, delay_ms: u64) {
+        struct ActiveGuard<'a>(&'a AtomicUsize);
+        impl Drop for ActiveGuard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+
+        self.started.fetch_add(1, Ordering::AcqRel);
+        let cur = self.active.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self
+            .max_active
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |prev| {
+                (cur > prev).then_some(cur)
+            });
+        let _guard = ActiveGuard(&self.active);
+
+        let ticket = self.barrier_tickets.fetch_add(1, Ordering::AcqRel);
+        if ticket < 4 {
+            let _ = tokio::time::timeout(Duration::from_secs(3), self.barrier.wait()).await;
+            if self.hang_mode {
+                if ticket == 3
+                    && let Some(ref token) = self.cancel_on_fourth
+                {
+                    token.cancel();
+                }
+                std::future::pending::<()>().await;
+            }
+        }
+        if delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+    }
+}
+
+struct SlowProbeBackend {
+    id: String,
+    delay_ms: u64,
+    metrics: Arc<SlowProbeMetrics>,
+    refreshed: AtomicBool,
+}
+
+impl HarnessDriverBackend for SlowProbeBackend {
+    fn track(&self) -> DriverTrack {
+        DriverTrack::Native
+    }
+
+    fn capabilities_for(&self, _harness_id: &str) -> HarnessCapabilities {
+        let models = if self.refreshed.load(Ordering::Acquire) {
+            vec![format!("model-{}", self.id)]
+        } else {
+            Vec::new()
+        };
+        HarnessCapabilities {
+            driver_track: DriverTrackWire::Native,
+            models,
+            ..HarnessCapabilities::default()
+        }
+    }
+
+    fn refresh_capabilities<'a>(
+        &'a self,
+        _harness_id: &'a str,
+        runtime: &'a DriverRuntimeConfig,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if runtime.shutdown_token.is_cancelled() {
+                return;
+            }
+            self.metrics.enter_probe(self.delay_ms).await;
+            self.refreshed.store(true, Ordering::Release);
+        })
+    }
+
+    fn probe_handshake<'a>(
+        &'a self,
+        _harness_id: &'a str,
+        runtime: &'a DriverRuntimeConfig,
+    ) -> BoxFuture<'a, Result<Option<String>, ContractErrorCategory>> {
+        Box::pin(async move {
+            if runtime.shutdown_token.is_cancelled() {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            self.metrics.enter_probe(self.delay_ms).await;
+            Ok(Some(format!("ver-{}", self.id)))
+        })
+    }
+
+    fn start_session(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    fn resume_session(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    fn list_external_sessions(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _cursor: Option<String>,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    fn preview_external_session(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    fn delete_native_session(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+}
+
+async fn register_six_slow_probe_plugins(
+    adapter: &HostHarnessAdapter,
+    metrics: &Arc<SlowProbeMetrics>,
+) {
+    let delays_ms = [60_u64, 45, 30, 15, 20, 5];
+    for (idx, delay_ms) in delays_ms.into_iter().enumerate() {
+        let id = format!("slow-{idx}");
+        let backend: Arc<dyn HarnessDriverBackend> = Arc::new(SlowProbeBackend {
+            id: id.clone(),
+            delay_ms,
+            metrics: Arc::clone(metrics),
+            refreshed: AtomicBool::new(false),
+        });
+        adapter.register_plugin(Arc::new(StaticDriverPlugin::new(
+            Arc::new(GenericAcpDescriptor::new(&id)),
+            backend,
+        )));
+        adapter.set_command(
+            &id,
+            HarnessCommandSpec {
+                program: PathBuf::from(format!("/mock/{id}")),
+                args: Vec::new(),
+                env_overrides: BTreeMap::new(),
+            },
+        );
+        adapter
+            .update_harness_config(HarnessConfigUpdateParams {
+                harness_id: id,
+                enabled: true,
+                custom_program: None,
+                default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: Some(HarnessIntegrationSource::BuiltinPlugin),
+            })
+            .await
+            .expect("enable slow probe plugin");
+    }
+}
+
+#[tokio::test]
+async fn bounded_concurrent_capability_refresh_and_doctor_probe_preserve_order_and_bound() {
+    let metrics = Arc::new(SlowProbeMetrics::new(false, None));
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        HarnessRegistryConfig::new(),
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(2),
+    );
+    register_six_slow_probe_plugins(&adapter, &metrics).await;
+
+    let expected_ids: Vec<String> = (0..6).map(|idx| format!("slow-{idx}")).collect();
+
+    // 1) snapshot_runtime_configs 有界并发上限 4 且输出严格保序。
+    let configs = adapter.snapshot_runtime_configs().await;
+    assert_eq!(metrics.started.load(Ordering::Acquire), 6);
+    assert_eq!(
+        metrics.max_active.load(Ordering::Acquire),
+        4,
+        "snapshot_runtime_configs 应以最大并发 4 并发探测"
+    );
+    let slow_configs: Vec<_> = configs
+        .iter()
+        .filter(|item| item.harness_id.starts_with("slow-"))
+        .collect();
+    assert_eq!(
+        slow_configs
+            .iter()
+            .map(|item| item.harness_id.clone())
+            .collect::<Vec<_>>(),
+        expected_ids
+    );
+    for (idx, item) in slow_configs.iter().enumerate() {
+        assert_eq!(item.capabilities.models, vec![format!("model-slow-{idx}")]);
+    }
+
+    // 2) inspect_harness_doctor_entries(true) 有界并发上限 4 且输出严格保序。
+    metrics.reset();
+    let doctor_entries = adapter.inspect_harness_doctor_entries(true).await;
+    assert_eq!(metrics.started.load(Ordering::Acquire), 6);
+    assert_eq!(
+        metrics.max_active.load(Ordering::Acquire),
+        4,
+        "inspect_harness_doctor_entries(true) 应以最大并发 4 并发握手"
+    );
+    let slow_doctor: Vec<_> = doctor_entries
+        .iter()
+        .filter(|entry| entry.harness_id.starts_with("slow-"))
+        .collect();
+    assert_eq!(
+        slow_doctor
+            .iter()
+            .map(|entry| entry.harness_id.clone())
+            .collect::<Vec<_>>(),
+        expected_ids
+    );
+    for (idx, entry) in slow_doctor.iter().enumerate() {
+        assert_eq!(entry.acp_probe_ok, Some(true));
+        assert_eq!(
+            entry.version_summary.as_deref(),
+            Some(format!("ver-slow-{idx}").as_str())
+        );
+    }
+
+    adapter.shutdown().await;
+}
+
+#[tokio::test]
+async fn bounded_concurrent_probes_short_circuit_on_pre_and_in_flight_shutdown() {
+    let expected_ids: Vec<String> = (0..6).map(|idx| format!("slow-{idx}")).collect();
+
+    // 1) 预取消：探针一次也不应启动，且条目顺序稳定。
+    let pre_token = CancellationToken::new();
+    let pre_metrics = Arc::new(SlowProbeMetrics::new(false, None));
+    let pre_adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        HarnessRegistryConfig::new(),
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(2),
+    )
+    .with_shutdown_token(pre_token.clone());
+    register_six_slow_probe_plugins(&pre_adapter, &pre_metrics).await;
+    pre_token.cancel();
+
+    let pre_configs = pre_adapter.snapshot_runtime_configs().await;
+    assert_eq!(pre_metrics.started.load(Ordering::Acquire), 0);
+    assert_eq!(
+        pre_configs
+            .iter()
+            .filter(|item| item.harness_id.starts_with("slow-"))
+            .map(|item| item.harness_id.clone())
+            .collect::<Vec<_>>(),
+        expected_ids
+    );
+
+    let pre_doctor = pre_adapter.inspect_harness_doctor_entries(true).await;
+    assert_eq!(pre_metrics.started.load(Ordering::Acquire), 0);
+    let pre_slow_doctor: Vec<_> = pre_doctor
+        .iter()
+        .filter(|entry| entry.harness_id.starts_with("slow-"))
+        .collect();
+    assert_eq!(
+        pre_slow_doctor
+            .iter()
+            .map(|entry| entry.harness_id.clone())
+            .collect::<Vec<_>>(),
+        expected_ids
+    );
+    for entry in pre_slow_doctor {
+        assert_eq!(entry.acp_probe_ok, Some(false));
+        assert!(entry.version_summary.is_none());
+    }
+    pre_adapter.shutdown().await;
+
+    // 2) 运行中取消（snapshot_runtime_configs）：前 4 个到达 Barrier(4) 后触发取消并立即中止，第 5/6 个不派发。
+    let mid_cfg_token = CancellationToken::new();
+    let mid_cfg_metrics = Arc::new(SlowProbeMetrics::new(true, Some(mid_cfg_token.clone())));
+    let mid_cfg_adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        HarnessRegistryConfig::new(),
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(2),
+    )
+    .with_shutdown_token(mid_cfg_token);
+    register_six_slow_probe_plugins(&mid_cfg_adapter, &mid_cfg_metrics).await;
+
+    let mid_configs = tokio::time::timeout(
+        Duration::from_secs(1),
+        mid_cfg_adapter.snapshot_runtime_configs(),
+    )
+    .await
+    .expect("snapshot_runtime_configs 应在取消后 1 秒内短路返回");
+    assert_eq!(mid_cfg_metrics.started.load(Ordering::Acquire), 4);
+    assert_eq!(
+        mid_configs
+            .iter()
+            .filter(|item| item.harness_id.starts_with("slow-"))
+            .map(|item| item.harness_id.clone())
+            .collect::<Vec<_>>(),
+        expected_ids
+    );
+    mid_cfg_adapter.shutdown().await;
+
+    // 3) 运行中取消（inspect_harness_doctor_entries(true)）：同样 1 秒内短路返回，第 5/6 个不派发且全部记为失败。
+    let mid_doc_token = CancellationToken::new();
+    let mid_doc_metrics = Arc::new(SlowProbeMetrics::new(true, Some(mid_doc_token.clone())));
+    let mid_doc_adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        HarnessRegistryConfig::new(),
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(2),
+    )
+    .with_shutdown_token(mid_doc_token);
+    register_six_slow_probe_plugins(&mid_doc_adapter, &mid_doc_metrics).await;
+
+    let mid_doctor = tokio::time::timeout(
+        Duration::from_secs(1),
+        mid_doc_adapter.inspect_harness_doctor_entries(true),
+    )
+    .await
+    .expect("inspect_harness_doctor_entries 应在取消后 1 秒内短路返回");
+    assert_eq!(mid_doc_metrics.started.load(Ordering::Acquire), 4);
+    let mid_slow_doctor: Vec<_> = mid_doctor
+        .iter()
+        .filter(|entry| entry.harness_id.starts_with("slow-"))
+        .collect();
+    assert_eq!(
+        mid_slow_doctor
+            .iter()
+            .map(|entry| entry.harness_id.clone())
+            .collect::<Vec<_>>(),
+        expected_ids
+    );
+    for entry in mid_slow_doctor {
+        assert_eq!(entry.acp_probe_ok, Some(false));
+        assert!(entry.version_summary.is_none());
+    }
+    mid_doc_adapter.shutdown().await;
+}
