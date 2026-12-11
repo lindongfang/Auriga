@@ -74,6 +74,9 @@ import {
   type SessionForkedResult,
   type SessionHistoryPageResult,
   type SessionListResult,
+  type SessionOptionChoiceWire,
+  type SessionOptionDescriptorWire,
+  type SessionOptionScopeWire,
   type SessionRevertedResult,
   type SessionReviewStartedResult,
   type SessionSteeredResult,
@@ -1286,4 +1289,148 @@ export async function verifyStrongCommandAndWatchTypes(
     summary: "拦截危险链接",
   };
   void badDiagNotice;
+
+  // PROT-047：6 项能力边界位、optionDescriptors 与 sessionOptions / turnOptions 正负向类型断言
+  const scopeSession: SessionOptionScopeWire = "session";
+  const scopeTurn: SessionOptionScopeWire = "turn";
+  const scopeUnknown: SessionOptionScopeWire = "unknown";
+  const choiceWire: SessionOptionChoiceWire = {
+    value: "balanced",
+    label: "均衡",
+    description: "标准配额",
+  };
+  const descriptorWire: SessionOptionDescriptorWire = {
+    key: "thinking_budget",
+    label: "思考预算",
+    scope: scopeSession,
+    description: "控制推理上限",
+    choices: [choiceWire],
+    defaultValue: "balanced",
+  };
+  const richCapabilities: HarnessCapabilities = {
+    driverTrack: "standard_acp",
+    supportsEffort: false,
+    supportedEfforts: [],
+    supportsSteer: false,
+    supportsFork: false,
+    supportsRevert: false,
+    supportsReview: false,
+    supportsStructuredDiff: false,
+    supportsUsageTelemetry: false,
+    models: ["m1"],
+    defaultModel: "m1",
+    permissionModes: [],
+    defaultPermissionMode: null,
+    supportsInteractiveApproval: true,
+    supportsElicitation: true,
+    supportsNativeResume: true,
+    supportsExternalSessions: true,
+    supportsExternalPreview: false,
+    supportsImageAttachments: true,
+    optionDescriptors: [descriptorWire],
+  };
+  const imgSupport: boolean = richCapabilities.supportsImageAttachments;
+  const optScopeTurn: SessionOptionScopeWire = scopeTurn;
+  const optScopeUnknown: SessionOptionScopeWire = scopeUnknown;
+
+  await port.sendCommand("req-opt-create", "session_create", {
+    workspacePath: "D:/repo",
+    harnessId: "custom-acp",
+    title: null,
+    sessionOptions: { thinking_budget: "balanced" },
+  });
+  await port.sendCommand("req-opt-update", "session_config_update", {
+    sessionId: created.sessionId,
+    sessionOptions: { thinking_budget: "high" },
+  });
+  await port.sendCommand("req-opt-prompt", "session_prompt", {
+    sessionId: created.sessionId,
+    text: "你好",
+    attachmentBlobIds: [],
+    turnOptions: { turn_tag: "fast" },
+  });
+  await port.sendCommand("req-opt-ext-prompt", "external_session_prompt", {
+    workspacePath: "D:/repo",
+    harnessId: "custom-acp",
+    nativeSessionId: "nat-1",
+    attachmentBlobIds: [],
+    turnOptions: { turn_tag: "fast" },
+  });
+
+  const optSummary: SessionSummary = {
+    sessionId: created.sessionId,
+    workspacePath: "D:/repo",
+    harnessId: "custom-acp",
+    title: null,
+    generation: created.generation,
+    isRunning: false,
+    pendingApprovals: 0,
+    queuedInputs: 0,
+    archived: false,
+    capabilities: richCapabilities,
+    isWorktree: false,
+    worktreeCleaned: false,
+    sessionOptions: { thinking_budget: "balanced" },
+  };
+  const readSummaryOpts: Record<string, string> | undefined = optSummary.sessionOptions;
+
+  // 向后兼容省略新增 sessionOptions / turnOptions
+  const legacyCompatSummary: SessionSummary = {
+    sessionId: created.sessionId,
+    workspacePath: "D:/repo",
+    harnessId: "custom-acp",
+    title: null,
+    generation: created.generation,
+    isRunning: false,
+    pendingApprovals: 0,
+    queuedInputs: 0,
+    archived: false,
+    capabilities: richCapabilities,
+    isWorktree: false,
+    worktreeCleaned: false,
+  };
+  void imgSupport;
+  void optScopeTurn;
+  void optScopeUnknown;
+  void readSummaryOpts;
+  void legacyCompatSummary;
+
+  await port.sendCommand("req-opt-null-sess", "session_config_update", {
+    sessionId: created.sessionId,
+    // @ts-expect-error PROT-047（F-PRE-01）：sessionOptions 禁止传入显式 null
+    sessionOptions: null,
+  });
+
+  await port.sendCommand("req-opt-null-turn", "session_prompt", {
+    sessionId: created.sessionId,
+    text: "hello",
+    attachmentBlobIds: [],
+    // @ts-expect-error PROT-047（F-PRE-01）：turnOptions 禁止传入显式 null
+    turnOptions: null,
+  });
+
+  await port.sendCommand("req-opt-num-sess", "session_create", {
+    workspacePath: "D:/repo",
+    harnessId: "custom-acp",
+    title: null,
+    // @ts-expect-error PROT-047：sessionOptions 值必须为 string，禁止数字/布尔
+    sessionOptions: { thinking_budget: 123 },
+  });
+
+  await port.sendCommand("req-opt-bool-turn", "session_prompt", {
+    sessionId: created.sessionId,
+    text: "hello",
+    attachmentBlobIds: [],
+    // @ts-expect-error PROT-047：turnOptions 值必须为 string，禁止布尔值
+    turnOptions: { trace: true },
+  });
+
+  const badScopeDescriptor: SessionOptionDescriptorWire = {
+    key: "bad",
+    label: "坏作用域",
+    // @ts-expect-error PROT-047：SessionOptionDescriptorWire.scope 禁止非枚举字符串
+    scope: "invalid_scope_value",
+    choices: [],
+  };
+  void badScopeDescriptor;
 }

@@ -208,6 +208,7 @@ async fn create_and_subscribe_session(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("SessionCreate")
@@ -230,6 +231,7 @@ async fn send_prompt(client: &mut InProcessProtocolClient, session_id: &str, tex
             text: text.to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("SessionPrompt");

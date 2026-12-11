@@ -22,7 +22,8 @@ use crate::harness_guardrails::safe_error_hint_notice;
 use crate::logging::redact_sensitive_text;
 use auriga_contract::{ContractErrorCategory, HarnessCapabilities, SubagentStatus};
 use auriga_control_plane::ports::harness::{
-    BoxFuture, HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+    BoxFuture, HarnessConnectionHealth, HarnessSessionHandle, HarnessStreamEvent,
+    OpenedHarnessSession, SessionConfigApplyError, SessionOptionPatch, TurnPromptOptions,
 };
 use auriga_harness_driver::{
     AcpConnection, AcpDriverError, AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration,
@@ -206,6 +207,7 @@ pub(crate) fn wrap_opened_session(
         session_capabilities,
         initial_model,
         initial_permission_mode,
+        initial_session_options: BTreeMap::new(),
     }
 }
 
@@ -294,22 +296,48 @@ impl HarnessSessionHandle for AcpHarnessSessionHandle {
         })
     }
 
+    fn prompt_with_options<'a>(
+        &'a self,
+        text: &'a str,
+        attachment_blob_ids: &'a [String],
+        options: &'a TurnPromptOptions,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        if !options.turn_options.is_empty() {
+            return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+        }
+        self.prompt_with_effort(text, attachment_blob_ids, options.effort.as_deref())
+    }
+
+    fn connection_health(&self) -> HarnessConnectionHealth {
+        if !self.stop.is_cancelled() && self.conn.is_alive() {
+            HarnessConnectionHealth::Ready
+        } else {
+            HarnessConnectionHealth::Disconnected
+        }
+    }
+
     fn set_session_config<'a>(
         &'a self,
-        model: Option<&'a str>,
-        permission_mode: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
-        let model = model.map(str::to_owned);
-        let permission_mode = permission_mode.map(str::to_owned);
+        patch: &'a SessionOptionPatch,
+    ) -> BoxFuture<'a, Result<(), SessionConfigApplyError>> {
+        if !patch.session_options.is_empty() {
+            return Box::pin(async { Err(SessionConfigApplyError::unsupported()) });
+        }
+        let model = patch.model.clone();
+        let permission_mode = patch.permission_mode.clone();
         Box::pin(async move {
             if model.is_none() && permission_mode.is_none() {
-                return Err(ContractErrorCategory::InvalidRequest);
+                return Err(SessionConfigApplyError::new(
+                    ContractErrorCategory::InvalidRequest,
+                ));
             }
             let normalized_mode = match permission_mode {
                 Some(raw) => {
                     let trimmed = raw.trim();
                     if trimmed.is_empty() {
-                        return Err(ContractErrorCategory::InvalidRequest);
+                        return Err(SessionConfigApplyError::new(
+                            ContractErrorCategory::InvalidRequest,
+                        ));
                     }
                     Some(trimmed.to_owned())
                 }
@@ -319,21 +347,25 @@ impl HarnessSessionHandle for AcpHarnessSessionHandle {
                 Some(raw) => {
                     let trimmed = raw.trim();
                     if trimmed.is_empty() {
-                        return Err(ContractErrorCategory::InvalidRequest);
+                        return Err(SessionConfigApplyError::new(
+                            ContractErrorCategory::InvalidRequest,
+                        ));
                     }
                     Some(trimmed.to_owned())
                 }
                 None => None,
             };
+            let mut applied_patch = SessionOptionPatch::default();
             if let Some(mode_id) = normalized_mode {
                 self.conn
                     .session_set_mode(&SessionSetModeParams {
                         session_id: self.native_session_id.clone(),
-                        mode_id,
+                        mode_id: mode_id.clone(),
                         extra: BTreeMap::new(),
                     })
                     .await
-                    .map_err(|err| map_driver_error(&err))?;
+                    .map_err(|err| SessionConfigApplyError::new(map_driver_error(&err)))?;
+                applied_patch.permission_mode = Some(mode_id);
             }
             if let Some(model_id) = normalized_model {
                 self.conn
@@ -343,7 +375,12 @@ impl HarnessSessionHandle for AcpHarnessSessionHandle {
                         extra: BTreeMap::new(),
                     })
                     .await
-                    .map_err(|err| map_driver_error(&err))?;
+                    .map_err(|err| {
+                        SessionConfigApplyError::with_applied_patch(
+                            map_driver_error(&err),
+                            applied_patch,
+                        )
+                    })?;
             }
             Ok(())
         })

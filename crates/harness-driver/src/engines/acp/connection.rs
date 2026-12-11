@@ -299,7 +299,14 @@ impl AcpConnection {
             agent_info,
             supports_load_session: self.session_capabilities.load,
             supports_resume_session: self.session_capabilities.resume,
+            supports_list_sessions: self.session_capabilities.list,
         }
+    }
+
+    /// 非阻塞检查当前 ACP 连接通道与受管子进程是否仍存活。
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        self.io.transport.is_alive()
     }
 
     /// 返回导致更新流关闭的传输错误。
@@ -704,6 +711,11 @@ impl ConnectionIo {
 struct SessionCapabilities {
     load: bool,
     resume: bool,
+    list: bool,
+}
+
+fn parses_session_cap_enabled(raw: Option<&RawValue>) -> bool {
+    raw.is_some_and(|v| v.get() == "true" || is_raw_object(v))
 }
 
 impl SessionCapabilities {
@@ -717,10 +729,25 @@ impl SessionCapabilities {
             return Self::default();
         };
 
+        let list_from_caps = claims.list_sessions.is_some_and(|raw| raw.get() == "true")
+            || parses_session_cap_enabled(
+                claims
+                    .session_capabilities
+                    .and_then(|raw| serde_json::from_str::<V1SessionClaims<'_>>(raw.get()).ok())
+                    .and_then(|session| session.list),
+            )
+            || parses_session_cap_enabled(
+                claims
+                    .session
+                    .and_then(|raw| serde_json::from_str::<V1SessionClaims<'_>>(raw.get()).ok())
+                    .and_then(|session| session.list),
+            );
+
         if generation == AcpProtocolGeneration::V2 && canonical.is_some() {
             return Self {
                 load: false,
                 resume: claims.session.is_some_and(is_raw_object),
+                list: list_from_caps,
             };
         }
 
@@ -736,6 +763,7 @@ impl SessionCapabilities {
         Self {
             load: claims.load_session.is_some_and(|raw| raw.get() == "true"),
             resume,
+            list: list_from_caps,
         }
     }
 }
@@ -748,6 +776,8 @@ struct SessionClaims<'a> {
     #[serde(borrow)]
     resume_session: Option<&'a RawValue>,
     #[serde(borrow)]
+    list_sessions: Option<&'a RawValue>,
+    #[serde(borrow)]
     session_capabilities: Option<&'a RawValue>,
     #[serde(borrow)]
     session: Option<&'a RawValue>,
@@ -757,6 +787,8 @@ struct SessionClaims<'a> {
 struct V1SessionClaims<'a> {
     #[serde(borrow)]
     resume: Option<&'a RawValue>,
+    #[serde(borrow)]
+    list: Option<&'a RawValue>,
 }
 
 fn is_raw_object(raw: &RawValue) -> bool {
@@ -1286,5 +1318,60 @@ mod tests {
         registry.clear_all();
         assert!(t_new.is_cancelled());
         assert_eq!(*rx.borrow_and_update(), 0);
+    }
+
+    #[test]
+    fn acp_061_session_capabilities_parses_list_and_preserves_v2_load_invariant() {
+        let make_init = |caps_json: Option<&str>, v1_caps_json: Option<&str>| InitializeResult {
+            protocol_version: 2,
+            agent_info: None,
+            agent_capabilities: caps_json
+                .map(|s| serde_json::value::RawValue::from_string(s.to_owned()).expect("raw")),
+            extra: v1_caps_json
+                .map(|v1| {
+                    let mut map = std::collections::BTreeMap::new();
+                    map.insert(
+                        "agentCapabilities".to_owned(),
+                        serde_json::value::RawValue::from_string(v1.to_owned()).expect("raw"),
+                    );
+                    map
+                })
+                .unwrap_or_default(),
+        };
+
+        // 1. v2 capabilities: {"session": {}} 维持 load == false, resume == true, list == false
+        let v2_empty = make_init(Some(r#"{"session":{}}"#), None);
+        let caps = SessionCapabilities::from_initialize(AcpProtocolGeneration::V2, &v2_empty);
+        assert!(!caps.load);
+        assert!(caps.resume);
+        assert!(!caps.list);
+
+        // 2. v2 capabilities: {"session": {"list": {}}} 与 listSessions 均解析出 list == true
+        let v2_list_obj = make_init(Some(r#"{"session":{"list":{}}}"#), None);
+        let caps = SessionCapabilities::from_initialize(AcpProtocolGeneration::V2, &v2_list_obj);
+        assert!(!caps.load);
+        assert!(caps.resume);
+        assert!(caps.list);
+
+        let v2_list_bool = make_init(Some(r#"{"listSessions":true,"session":{}}"#), None);
+        let caps = SessionCapabilities::from_initialize(AcpProtocolGeneration::V2, &v2_list_bool);
+        assert!(caps.list);
+
+        // 3. v1 agentCapabilities: loadSession + sessionCapabilities.{resume,list}
+        let v1_rich = make_init(
+            None,
+            Some(r#"{"loadSession":true,"sessionCapabilities":{"resume":{},"list":{}}}"#),
+        );
+        let caps = SessionCapabilities::from_initialize(AcpProtocolGeneration::V1, &v1_rich);
+        assert!(caps.load);
+        assert!(caps.resume);
+        assert!(caps.list);
+
+        // 4. 省略能力字段保守全 false
+        let omitted = make_init(None, None);
+        let caps = SessionCapabilities::from_initialize(AcpProtocolGeneration::V2, &omitted);
+        assert!(!caps.load);
+        assert!(!caps.resume);
+        assert!(!caps.list);
     }
 }

@@ -12,6 +12,7 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { WorkspaceFileChangeKind, WorkspaceFileEntryWire } from "@auriga/contract-client";
 import { DriverIcon, Icon } from "../../components/ui/index.js";
+import { formatHarnessDisplayName } from "../../components/harness-presentation.js";
 import { normalizeFileChangeKind } from "../../components/code/diff-engine.js";
 import {
   buildWorkspaceFileTree,
@@ -52,11 +53,7 @@ export interface InspectorPanelProps {
 }
 
 function resolveDriverLabel(driverId: string): string {
-  const lower = driverId.toLowerCase();
-  if (lower.includes("agy") || lower.includes("antigravity")) return "Antigravity";
-  if (lower.includes("pi")) return "Pi";
-  if (lower.includes("codex")) return "Codex";
-  return driverId;
+  return formatHarnessDisplayName(driverId, { matchContains: true });
 }
 
 function changeColor(kind: "added" | "modified" | "deleted" | null): string {
@@ -403,7 +400,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                   title={
                     props.codeReviewDisabled && props.codeReviewDisabledReason
                       ? props.codeReviewDisabledReason
-                      : "启动 Codex 原生内联代码审查（session_review）"
+                      : "启动原生内联代码审查（session_review）"
                   }
                   onClick={() => props.onOpenCodeReview?.()}
                 >

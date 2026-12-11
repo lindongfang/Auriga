@@ -10,6 +10,7 @@
   "include": [
     "src/main.ts",
     "src/styles/**/*.ts",
+    "src/components/harness-presentation.ts",
     "src/components/timeline/*.ts",
     "src/components/ui/icon-paths.ts",
     "src/workbench/shell.ts",

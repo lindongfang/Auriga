@@ -189,6 +189,13 @@ impl StdinWriterQueue {
         }
     }
 
+    /// 非阻塞检查写队列是否已关闭。
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        let (lock, _) = &*self.inner;
+        lock.lock().is_ok_and(|state| state.closed)
+    }
+
     /// 在专有写线程阻塞弹出下一行待发送报文。
     #[must_use]
     pub fn pop_blocking(&self) -> Option<Vec<u8>> {
@@ -814,5 +821,14 @@ mod tests {
                 stderr_summary: Some("Harness 在 stderr 上输出了诊断".to_owned()),
             }
         );
+    }
+
+    #[test]
+    fn stdin_writer_queue_is_closed_tracks_close_state() {
+        let q = StdinWriterQueue::new(4);
+        assert!(!q.is_closed());
+        q.close();
+        assert!(q.is_closed());
+        assert!(q.push_line(b"{}".to_vec()).is_err());
     }
 }

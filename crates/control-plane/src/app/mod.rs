@@ -48,6 +48,7 @@ use tokio_util::sync::CancellationToken;
 use crate::domain::attention::{AttentionSnapshot, AttentionTransition};
 use crate::domain::hpke_digest::seal_attention_digest_envelope_sec1;
 use crate::domain::ops::{TwoTierIdempotencyService, normalize_session_title};
+use crate::domain::session_config::validate_turn_options;
 use crate::domain::session_hub::{
     CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY,
     SessionConfigSnapshot, SessionCreateError, SessionHub, SessionLiveSummary,
@@ -67,7 +68,9 @@ use crate::ports::control_store::{
     ControlStore, ControlStoreError, HostBackupPort, NoopHostBackupPort, PairedDeviceWrite,
     PushTargetRecord, SessionRecord,
 };
-use crate::ports::harness::{ExternalPreviewBudget, HarnessLaunchSpec, HarnessPort};
+use crate::ports::harness::{
+    ExternalPreviewBudget, HarnessLaunchSpec, HarnessPort, TurnPromptOptions,
+};
 use crate::ports::remote_gateway::{
     DisabledRemoteGatewayPort, RemoteEnableRequest, RemoteGatewayPort, RemoteGatewayStatusSnapshot,
 };
@@ -1528,12 +1531,13 @@ impl ControlPlaneApp {
         params: SessionCreateParams,
     ) -> Result<SessionCreatedResult, SessionCreateError> {
         self.session_hub
-            .create_session_with_options_detailed(
+            .create_session_with_patch_detailed(
                 params.workspace_path,
                 params.harness_id,
                 params.title,
                 params.model,
                 params.permission_mode,
+                params.session_options,
                 params.use_worktree,
                 params.base_branch,
                 params.new_branch,
@@ -1642,11 +1646,14 @@ impl ControlPlaneApp {
         }
         // 临时 Blob 认领统一收口至 SessionActor 串行边界内，避免队满或唤醒失败产生孤儿转正。
         self.session_hub
-            .prompt_session_with_effort(
+            .prompt_session_with_options(
                 &params.session_id,
                 params.text,
                 params.attachment_blob_ids,
-                params.effort,
+                TurnPromptOptions {
+                    effort: params.effort,
+                    turn_options: params.turn_options,
+                },
                 grant.client_id().to_owned(),
             )
             .await
@@ -2537,9 +2544,19 @@ impl ControlPlaneApp {
             if text.trim().is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
-        } else if !params.attachment_blob_ids.is_empty() {
+        } else if !params.attachment_blob_ids.is_empty()
+            || params.effort.is_some()
+            || !params.turn_options.is_empty()
+        {
             return Err(ContractErrorCategory::InvalidRequest);
         }
+
+        let turn_options = if params.turn_options.is_empty() {
+            std::collections::BTreeMap::new()
+        } else {
+            let caps = self.harness_port.capabilities(&params.harness_id).await;
+            validate_turn_options(&params.turn_options, &caps)?
+        };
 
         let reg = self
             .session_hub
@@ -2563,11 +2580,14 @@ impl ControlPlaneApp {
                         // 临时 Blob 认领统一交由 SessionActor 在唤醒就绪与队列校验后串行执行。
                         let accepted = self
                             .session_hub
-                            .prompt_session_with_effort(
+                            .prompt_session_with_options(
                                 &sid,
                                 text,
                                 params.attachment_blob_ids,
-                                params.effort,
+                                TurnPromptOptions {
+                                    effort: params.effort,
+                                    turn_options,
+                                },
                                 grant.client_id().to_owned(),
                             )
                             .await?;
@@ -2951,6 +2971,10 @@ fn build_session_summary(
         .and_then(|l| l.permission_mode.clone())
         .or_else(|| cfg_snap.and_then(|c| c.display_permission_mode().map(str::to_owned)))
         .or_else(|| capabilities.default_permission_mode.clone());
+    let session_options = live
+        .map(|l| l.session_options.clone())
+        .or_else(|| cfg_snap.map(SessionConfigSnapshot::display_session_options))
+        .unwrap_or_default();
     SessionSummary {
         session_id: record.session_id,
         workspace_path,
@@ -2964,6 +2988,7 @@ fn build_session_summary(
         capabilities,
         model,
         permission_mode,
+        session_options,
         git_branch: record.git_branch,
         is_worktree: record.is_worktree,
         worktree_path: record.worktree_path,

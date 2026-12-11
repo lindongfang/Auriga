@@ -102,6 +102,12 @@ impl RpcTransport {
         self.runtime.pid()
     }
 
+    /// 检查底层传输管道与受管子进程句柄是否仍处于活跃可用状态。
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        self.runtime.is_alive()
+    }
+
     /// 校验出站帧并投入写入队列。
     ///
     /// # Errors

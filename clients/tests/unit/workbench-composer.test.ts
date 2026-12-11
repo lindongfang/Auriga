@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { HarnessCapabilities, SessionTimelineState, TimelineGenerationToken } from "@auriga/contract-client";
@@ -7,11 +7,16 @@ import {
   FORBIDDEN_HTML_SINKS,
   FORBIDDEN_NATIVE_SELECT,
   findViolations,
+  isDesktopPreviewOrMockFixture,
+  listSourceFiles,
+  stripJsComments,
 } from "../support/source-scan.mjs";
+import { createMockWorkbenchTransport } from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
 import { MAX_EPHEMERAL_BLOB_BYTES } from "../../apps/desktop-workbench/src/workbench/platform-port.js";
 import {
   buildOutboundPromptPayload,
   canonicalHarnessLabel,
+  composerFileAccept,
   computePlanBarSummary,
   detectAtMentionTrigger,
   extractInlineHandTypedRefs,
@@ -21,6 +26,7 @@ import {
   formatEffortMeta,
   hasComposerPayload,
   isBinaryWorkspaceFile,
+  isImageAttachmentFile,
   mergeMentionChips,
   middleTruncateWorkspacePath,
   parseWorkspaceRefSpec,
@@ -34,6 +40,11 @@ import {
   validateAttachmentFile,
   type WorkspaceFileCandidate,
 } from "../../apps/desktop-workbench/src/workbench/composer/composer-model.js";
+import {
+  FALLBACK_EMPTY_HARNESS_CAPABILITIES,
+  formatHarnessDisplayName,
+  selectFirstEnabledHarnessId,
+} from "../../apps/desktop-workbench/src/components/harness-presentation.js";
 
 const APP_ROOT = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -55,6 +66,12 @@ function makeCaps(overrides: Partial<HarnessCapabilities> = {}): HarnessCapabili
     supportsReview: true,
     supportsStructuredDiff: true,
     supportsUsageTelemetry: true,
+    supportsInteractiveApproval: true,
+    supportsElicitation: true,
+    supportsNativeResume: true,
+    supportsExternalSessions: true,
+    supportsExternalPreview: true,
+    supportsImageAttachments: true,
     models: ["gpt-5-codex", "o3"],
     defaultModel: "gpt-5-codex",
     permissionModes: [
@@ -62,6 +79,7 @@ function makeCaps(overrides: Partial<HarnessCapabilities> = {}): HarnessCapabili
       { id: "danger-full-access", label: "完全放行", description: "高危放行", dangerous: true },
     ],
     defaultPermissionMode: "read-only",
+    optionDescriptors: [],
     ...overrides,
   };
 }
@@ -695,5 +713,109 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
       title: "任务清单",
       subtitle: "重构会话状态机",
     });
+  });
+
+  it("WKBN-048: supportsImageAttachments 动态剔除 image/* 并拦截图片附件同时放行文档附件", () => {
+    expect(composerFileAccept(true)).toContain("image/*");
+    expect(composerFileAccept(true)).toContain(".txt");
+    expect(composerFileAccept(false)).not.toContain("image/*");
+    expect(composerFileAccept(false)).toContain(".txt");
+    expect(composerFileAccept(false)).toContain(".md");
+
+    expect(isImageAttachmentFile({ name: "shot.png", type: "image/png" })).toBe(true);
+    expect(isImageAttachmentFile({ name: "photo.JPG", type: "" })).toBe(true);
+    expect(isImageAttachmentFile({ name: "notes.txt", type: "text/plain" })).toBe(false);
+
+    const noImgCaps = makeCaps({ supportsImageAttachments: false });
+    const imgCaps = makeCaps({ supportsImageAttachments: true });
+
+    const imgRejected = validateAttachmentFile(
+      { name: "diagram.png", size: 128, type: "image/png" },
+      MAX_EPHEMERAL_BLOB_BYTES,
+      noImgCaps,
+    );
+    expect(imgRejected.ok).toBe(false);
+    if (!imgRejected.ok) {
+      expect(imgRejected.message).toContain("不支持图片");
+    }
+
+    const txtAllowed = validateAttachmentFile(
+      { name: "notes.txt", size: 128, type: "text/plain" },
+      MAX_EPHEMERAL_BLOB_BYTES,
+      noImgCaps,
+    );
+    expect(txtAllowed).toEqual({ ok: true });
+
+    const imgAllowed = validateAttachmentFile(
+      { name: "diagram.png", size: 128, type: "image/png" },
+      MAX_EPHEMERAL_BLOB_BYTES,
+      imgCaps,
+    );
+    expect(imgAllowed).toEqual({ ok: true });
+  });
+
+  it("WKBN-050: 共享驱动展示助手、保守零能力回退与全非图标业务源码彻底清除 codex 硬编码特判", () => {
+    // 1. FALLBACK_EMPTY_HARNESS_CAPABILITIES 全部 7 项新增边界字段保守闭合为 false / []
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsInteractiveApproval).toBe(false);
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsElicitation).toBe(false);
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsNativeResume).toBe(false);
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsExternalSessions).toBe(false);
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsExternalPreview).toBe(false);
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.supportsImageAttachments).toBe(false);
+    expect(FALLBACK_EMPTY_HARNESS_CAPABILITIES.optionDescriptors).toEqual([]);
+
+    // 2. Mock 预设与展示辅助函数对齐自定义驱动（zero-codex 模式）
+    const mockCustom = createMockWorkbenchTransport("local_owner", { customDriversOnly: true });
+    expect(mockCustom.transport).toBeDefined();
+
+    expect(
+      formatHarnessDisplayName("custom-acp-cli", { displayName: "Custom ACP" }),
+    ).toBe("Custom ACP");
+    expect(formatHarnessDisplayName("custom-acp-cli")).toBe("custom-acp-cli");
+    expect(formatHarnessDisplayName("", { emptyFallback: "助手" })).toBe("助手");
+
+    expect(
+      selectFirstEnabledHarnessId([
+        { harnessId: "disabled-first", enabled: false },
+        { harnessId: "claude-acp", enabled: true },
+        { harnessId: "custom-agent", enabled: true },
+      ]),
+    ).toBe("claude-acp");
+
+    // 3. 递归扫描 clients/apps/desktop-workbench/src/ 全部生产源文件，仅豁免品牌图标表、官方只读 metadata 字典与注释/测试夹具
+    const srcRoot = join(APP_ROOT, "src");
+    const prodFiles = listSourceFiles(srcRoot);
+    expect(prodFiles.length).toBeGreaterThan(25);
+
+    const leakedCodexRefs: string[] = [];
+    for (const fullPath of prodFiles) {
+      const rel = relative(APP_ROOT, fullPath).split(sep).join("/");
+      if (isDesktopPreviewOrMockFixture(fullPath)) continue;
+      if (rel === "src/components/ui/icon-paths.ts") continue;
+
+      let code = stripJsComments(readFileSync(fullPath, "utf8"));
+      if (rel === "src/components/harness-presentation.ts") {
+        code = code.replace(
+          /const CANONICAL_HARNESS_LABELS[\s\S]*?\n\};\r?\n?/,
+          "",
+        );
+      } else if (rel === "src/workbench/settings/settings-helpers.ts") {
+        code = code.replace(
+          /export const OFFICIAL_HARNESS_INSTALL_HINTS[\s\S]*?\n\};\r?\n?/,
+          "",
+        );
+      }
+
+      const lines = code.split(/\r?\n/);
+      lines.forEach((lineText, idx) => {
+        if (/codex/i.test(lineText)) {
+          leakedCodexRefs.push(`${rel}:${idx + 1}: ${lineText.trim()}`);
+        }
+      });
+    }
+    expect(
+      leakedCodexRefs,
+      `生产非图标源码禁止残留任何 Codex 硬编码特判或默认假定：\n${leakedCodexRefs.join("\n")}`,
+    ).toEqual([]);
   });
 });

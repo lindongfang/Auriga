@@ -68,10 +68,17 @@ const PREVIEW_CAPS: HarnessCapabilities = {
   supportsReview: true,
   supportsStructuredDiff: true,
   supportsUsageTelemetry: true,
+  supportsInteractiveApproval: true,
+  supportsElicitation: true,
+  supportsNativeResume: true,
+  supportsExternalSessions: true,
+  supportsExternalPreview: true,
+  supportsImageAttachments: true,
   models: ["gpt-5.4"],
   defaultModel: "gpt-5.4",
   permissionModes: [],
   defaultPermissionMode: null,
+  optionDescriptors: [],
 };
 
 const PREVIEW_SESSIONS: readonly CommandCenterSessionEntry[] = [

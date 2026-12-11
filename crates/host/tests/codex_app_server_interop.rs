@@ -164,6 +164,7 @@ async fn create_codex_session(client: &mut InProcessProtocolClient, workspace: &
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create codex session")
@@ -253,6 +254,7 @@ async fn verify_acp034_hang_reap_and_reject() {
             text: "trigger lazy connect".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect_err("handshake hang must timeout");
@@ -306,6 +308,7 @@ async fn verify_acp034_hang_reap_and_reject() {
             text: "trigger reject".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect_err("handshake reject");
@@ -373,6 +376,7 @@ async fn verify_acp034_oversize_and_headerless_roundtrip() {
             text: "check headerless".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt ok");
@@ -718,6 +722,7 @@ async fn verify_acp035_adjacent_approval_isolation() {
             text: "trigger adjacent approval".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt adj");
@@ -793,6 +798,7 @@ async fn verify_acp036_interrupt_reuse() {
             text: "turn 1".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt 1");
@@ -824,6 +830,7 @@ async fn verify_acp036_interrupt_reuse() {
             text: "turn 2".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt 2");
@@ -867,6 +874,7 @@ async fn verify_acp036_grace_kill() {
             text: "hang".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt hang");
@@ -955,6 +963,7 @@ async fn send_text_prompt(client: &mut InProcessProtocolClient, session_id: &str
             text: text.to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("send text prompt");
@@ -1104,6 +1113,7 @@ async fn verify_acp036_noise_rejection() {
             text: "noise".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt noise");
@@ -1172,6 +1182,7 @@ async fn verify_acp036_approval_matrix() {
             text: "approve matrix".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt appr");
@@ -1266,6 +1277,7 @@ async fn verify_acp036_collab_suspend() {
             text: "spawn subagent".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt collab");
@@ -1360,6 +1372,7 @@ async fn verify_acp036_finite_approval_timeout() {
             text: "approval timeout".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt appr timeout");
@@ -1414,6 +1427,7 @@ async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session b")
@@ -1432,6 +1446,7 @@ async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
             text: "deliver attachments".to_owned(),
             attachment_blob_ids: vec![id_small, id_big, id_txt, id_svg],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("deliver valid attachments");
@@ -1643,6 +1658,7 @@ async fn stage_and_verify_acp037_guards(
                 text: "bad".to_owned(),
                 attachment_blob_ids: vec![bad.clone()],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect_err("bad attachment must be rejected by control plane");
@@ -1902,6 +1918,7 @@ async fn acp_038_real_codex_app_server_turn_probe() {
             text: format!("Reply with exactly one word: OK. Reference: {sentinel}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("submit real turn");
@@ -2134,6 +2151,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("session_create")
@@ -2155,6 +2173,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
             text: "inspect lib".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: Some("high".to_owned()),
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt with effort");
@@ -2239,6 +2258,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
             text: "forge df blob".to_owned(),
             attachment_blob_ids: vec![df_blob_id],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await;
     assert!(matches!(
@@ -2298,6 +2318,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create pi session")
@@ -2310,6 +2331,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
             text: "should reject effort".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: Some("high".to_owned()),
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect_err("pi effort prompt must reject");
@@ -2328,6 +2350,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
                 text: Some("ext effort".to_owned()),
                 attachment_blob_ids: Vec::new(),
                 effort: Some("medium".to_owned()),
+                turn_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -2453,6 +2476,7 @@ async fn verify_steer_not_steerable_preserves_active_stream() {
             text: "long steer test".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt");
@@ -2548,6 +2572,7 @@ async fn sess_020_021_022_fork_revert_filesystem_unchanged_and_no_rollback_fallb
             text: "turn zero".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt 0");
@@ -2560,6 +2585,7 @@ async fn sess_020_021_022_fork_revert_filesystem_unchanged_and_no_rollback_fallb
             text: "turn one".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt 1");
@@ -2614,6 +2640,7 @@ async fn sess_020_021_022_fork_revert_filesystem_unchanged_and_no_rollback_fallb
             text: "turn one regenerated".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt regenerated turn 1");
@@ -2718,6 +2745,7 @@ async fn sess_020_021_022_fork_revert_filesystem_unchanged_and_no_rollback_fallb
             text: "post-revert resumed turn".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt after cold revert");
@@ -2760,6 +2788,7 @@ async fn sess_020_021_022_fork_revert_filesystem_unchanged_and_no_rollback_fallb
             text: "turn zero".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt");
@@ -2984,6 +3013,7 @@ async fn acp_041_real_codex_superset_host_e2e_probe() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create real codex session")
@@ -3007,6 +3037,7 @@ async fn acp_041_real_codex_superset_host_e2e_probe() {
             text: format!("Reply with exactly one word: OK. Ref: {secret_sentinel}"),
             attachment_blob_ids: Vec::new(),
             effort: Some("low".to_owned()),
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("real host prompt effort=low");
@@ -3306,6 +3337,7 @@ async fn acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_
                 text: "multi_concurrent".to_owned(),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("prompt multi_concurrent");
@@ -3558,6 +3590,7 @@ async fn acp_051_worktree_unsubscribe_and_delete_while_shared_daemon_alive() {
             text: "healthy-1".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt healthy");
@@ -3578,6 +3611,7 @@ async fn acp_051_worktree_unsubscribe_and_delete_while_shared_daemon_alive() {
                 use_worktree: Some(true),
                 base_branch: Some("main".to_owned()),
                 new_branch: Some(branch.to_owned()),
+                session_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("create wt session")
@@ -3597,6 +3631,7 @@ async fn acp_051_worktree_unsubscribe_and_delete_while_shared_daemon_alive() {
                 text: format!("wt-turn-{branch}"),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("prompt wt");
@@ -3649,6 +3684,7 @@ async fn acp_051_worktree_unsubscribe_and_delete_while_shared_daemon_alive() {
             text: "healthy-after-wt-delete".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt healthy after delete");
@@ -3744,6 +3780,7 @@ async fn acp_052_draining_swap_idle_crash_silent_resume_and_shutdown_zero_proces
             text: "hold_in_flight".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt hold");
@@ -3792,6 +3829,7 @@ async fn acp_052_draining_swap_idle_crash_silent_resume_and_shutdown_zero_proces
             text: "new_gen_turn".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt new");
@@ -3902,6 +3940,7 @@ async fn verify_acp052_active_turn_crash_fails() {
             text: "hang".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt hang");
@@ -3965,6 +4004,7 @@ async fn verify_acp052_idle_crash_silent_and_transparent_resume() {
             text: "turn-before-crash".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt before crash");
@@ -4009,6 +4049,7 @@ async fn verify_acp052_idle_crash_silent_and_transparent_resume() {
             text: "turn-after-crash".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt after crash");
@@ -4262,6 +4303,7 @@ async fn acp_053_real_codex_shared_daemon_probe() {
             use_worktree: Some(true),
             base_branch: Some("main".to_owned()),
             new_branch: Some("feat/acp053-real".to_owned()),
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create real wt session")
@@ -4284,6 +4326,7 @@ async fn acp_053_real_codex_shared_daemon_probe() {
                 text: format!("Reply with exactly one word: OK. Ref: {secret_sentinel}"),
                 attachment_blob_ids: Vec::new(),
                 effort: Some("low".to_owned()),
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("real shared prompt");
@@ -4360,6 +4403,7 @@ async fn acp_053_real_codex_shared_daemon_probe() {
             text: "Reply OK again.".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: Some("low".to_owned()),
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("follow-up on ws_main");
@@ -4670,6 +4714,7 @@ async fn verify_acp055_headless_host_idle_reclaim_sleep_and_transparent_resume()
             text: "turn-before-idle-sleep".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt 1");
@@ -4723,6 +4768,7 @@ async fn verify_acp055_headless_host_idle_reclaim_sleep_and_transparent_resume()
             text: "turn-after-idle-sleep".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt 2 after sleep");
@@ -5099,6 +5145,7 @@ async fn issue_426_codex_resume_observation_blind_approval_and_delayed_temp_clea
             text: "check delayed localImage cleanup".to_owned(),
             attachment_blob_ids: vec![big_id],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt d11");
@@ -5171,6 +5218,7 @@ async fn issue461_codex_risk_errors_transparent_redaction_and_zero_circuit_break
                 text: "trigger thread start error".to_owned(),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect_err("thread/start risk error must bubble");
@@ -5186,6 +5234,7 @@ async fn issue461_codex_risk_errors_transparent_redaction_and_zero_circuit_break
             text: "healthy after thread_start errors".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("subsequent healthy session must pass");
@@ -5210,6 +5259,7 @@ async fn issue461_codex_risk_errors_transparent_redaction_and_zero_circuit_break
                 text: format!("test {marker}"),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect_err("turn/start risk rpc error must bubble");
@@ -5249,6 +5299,7 @@ async fn issue461_codex_risk_errors_transparent_redaction_and_zero_circuit_break
                 text: format!("stream {marker}"),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect("accepted before stream failure");
@@ -5319,6 +5370,7 @@ async fn issue461_codex_risk_errors_transparent_redaction_and_zero_circuit_break
             text: "healthy after stream failures".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("healthy after stream failures");
@@ -5419,6 +5471,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
             text: "turn-1-baseline".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt 1");
@@ -5441,6 +5494,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
                 session_id: sid_model.clone(),
                 model: Some("gpt-5.4-mini".to_owned()),
                 permission_mode: None,
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -5472,6 +5526,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
             text: "turn-2-after-sleep".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt 2 after sleep");
@@ -5486,6 +5541,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
             text: "mode-turn-1".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("mode prompt 1");
@@ -5496,6 +5552,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
                 session_id: sid_mode.clone(),
                 model: None,
                 permission_mode: Some("read-only".to_owned()),
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -5519,6 +5576,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
             text: "mode-turn-2".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("mode prompt 2");
@@ -5532,6 +5590,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
             text: "clean-turn-1".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("clean prompt 1");
@@ -5554,6 +5613,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
             text: "clean-turn-2".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("clean prompt 2");
@@ -5621,6 +5681,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
             text: "turn-after-archive-reset".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt after unarchive");
@@ -5741,6 +5802,7 @@ async fn issue461_codex_dynamic_supported_efforts_and_honest_empty_state() {
             text: "should reject unlisted effort".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: Some("xhigh".to_owned()),
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect_err("xhigh not in supported_efforts must return InvalidRequest");
@@ -5752,6 +5814,7 @@ async fn issue461_codex_dynamic_supported_efforts_and_honest_empty_state() {
             text: "accept custom effort".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: Some("turbo".to_owned()),
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("custom supported effort must pass");
@@ -5814,6 +5877,7 @@ async fn issue461_codex_dynamic_supported_efforts_and_honest_empty_state() {
             text: "reject effort when unsupported".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: Some("low".to_owned()),
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect_err("effort must be rejected as CapabilityUnsupported when empty");
@@ -5821,4 +5885,145 @@ async fn issue461_codex_dynamic_supported_efforts_and_honest_empty_state() {
 
     drop(client);
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn acp_061_codex_boundary_flags_and_undeclared_options_rejected() {
+    let tmp = TempTestDir::new("codex-061-opts");
+    let wire_log = tmp.sub("codex-061-wire.jsonl");
+    let (cfg, ws) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([
+            ("AURIGA_MOCK_CODEX_MODE".to_owned(), "b03_caps".to_owned()),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_log.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(5),
+        Duration::from_secs(6),
+        None,
+        Duration::from_millis(500),
+    );
+    let host = HeadlessHost::start(cfg).expect("start Host for codex options check");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 1. 核对 HarnessConfigList 返回 Codex 完整 6 个能力边界位与空 option_descriptors。
+    let CommandResponse::HarnessConfigList(cfg_list) = client
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("harness_config_list")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let codex_cfg = cfg_list
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("codex item");
+    assert!(codex_cfg.capabilities.supports_interactive_approval);
+    assert!(codex_cfg.capabilities.supports_elicitation);
+    assert!(codex_cfg.capabilities.supports_native_resume);
+    assert!(codex_cfg.capabilities.supports_external_sessions);
+    assert!(codex_cfg.capabilities.supports_external_preview);
+    assert!(codex_cfg.capabilities.supports_image_attachments);
+    assert!(codex_cfg.capabilities.option_descriptors.is_empty());
+
+    // 2. 控制面针对 Codex 前置拒绝未声明的 sessionOptions 与 turnOptions（含冷态不触发 thread/start 或新增受管进程）。
+    let pids_before_cold = managed_pids_in(host.process_registry());
+    let create_err = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: BTreeMap::from([("undeclared_opt".to_owned(), "1".to_owned())]),
+        }))
+        .await
+        .expect_err("codex must reject undeclared session_options");
+    assert_eq!(create_err.0, ContractErrorCategory::CapabilityUnsupported);
+
+    let sid = create_codex_session(&mut client, &ws).await;
+    let upd_err = client
+        .send_command(CommandPayload::SessionConfigUpdate(
+            SessionConfigUpdateParams {
+                session_id: sid.clone(),
+                model: None,
+                permission_mode: None,
+                session_options: BTreeMap::from([("undeclared_opt".to_owned(), "2".to_owned())]),
+            },
+        ))
+        .await
+        .expect_err("codex cold SessionConfigUpdate must reject undeclared session_options");
+    assert_eq!(upd_err.0, ContractErrorCategory::CapabilityUnsupported);
+
+    let prompt_err = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid,
+            text: "should not wake daemon".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+            turn_options: BTreeMap::from([("undeclared_turn".to_owned(), "3".to_owned())]),
+        }))
+        .await
+        .expect_err("codex cold SessionPrompt must reject undeclared turn_options");
+    assert_eq!(prompt_err.0, ContractErrorCategory::CapabilityUnsupported);
+    assert_eq!(
+        managed_pids_in(host.process_registry()),
+        pids_before_cold,
+        "冷态拦截未声明 Codex 扩展选项绝不能新增受管进程"
+    );
+    let wire_before_direct = std::fs::read_to_string(&wire_log).unwrap_or_default();
+    assert!(
+        !wire_before_direct.contains("\"thread/start\"")
+            && !wire_before_direct.contains("\"turn/start\""),
+        "冷态前置拦截未声明扩展选项绝不能触发 thread/start 或 turn/start：{wire_before_direct}"
+    );
+
+    // 3. 直调 CodexHarnessSessionHandle 兜底防线同样拒绝非空扩展选项。
+    assert_codex_direct_handle_rejects_options(&host, &ws).await;
+
+    drop(client);
+    host.shutdown().await;
+}
+
+async fn assert_codex_direct_handle_rejects_options(host: &HeadlessHost, ws: &std::path::Path) {
+    let opened = host
+        .harness_adapter()
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws.to_string_lossy().into_owned(),
+            root_session_id: None,
+        })
+        .await
+        .expect("direct start codex");
+    assert_eq!(
+        opened
+            .handle
+            .set_session_config(&auriga_control_plane::ports::harness::SessionOptionPatch {
+                session_options: BTreeMap::from([("undeclared_opt".to_owned(), "v".to_owned())]),
+                ..auriga_control_plane::ports::harness::SessionOptionPatch::default()
+            })
+            .await,
+        Err(auriga_control_plane::ports::harness::SessionConfigApplyError::unsupported())
+    );
+    assert_eq!(
+        opened
+            .handle
+            .prompt_with_options(
+                "direct",
+                &[],
+                &auriga_control_plane::ports::harness::TurnPromptOptions {
+                    effort: None,
+                    turn_options: BTreeMap::from([("undeclared_turn".to_owned(), "v".to_owned())]),
+                },
+            )
+            .await,
+        Err(ContractErrorCategory::CapabilityUnsupported)
+    );
+    let _ = opened.handle.shutdown().await;
 }

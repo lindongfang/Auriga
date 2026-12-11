@@ -1097,6 +1097,16 @@
   font-weight: 600;
 }
 
+.aw-ext-driver-cap-badge {
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  background: var(--bg-surface);
+}
+
 .aw-ext-modal-list {
   flex: 1 1 auto;
   min-width: 0;

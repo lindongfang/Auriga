@@ -10,6 +10,7 @@ import type {
   SessionTimelineState,
 } from "@auriga/contract-client";
 import { makeSessionKey } from "@auriga/contract-client";
+import { formatHarnessDisplayName } from "../../components/harness-presentation.js";
 import {
   canReadSessions,
   computeThreadLifecycleStatus,
@@ -25,16 +26,7 @@ export const DEFAULT_MAX_SESSIONS_PER_DIR = 3;
 
 /** 规范化显示驱动名称。 */
 export function formatCanonicalHarnessName(harnessId: string): string {
-  switch (harnessId.trim().toLowerCase()) {
-    case "codex":
-      return "Codex";
-    case "agy":
-      return "Antigravity";
-    case "pi":
-      return "Pi";
-    default:
-      return harnessId;
-  }
+  return formatHarnessDisplayName(harnessId);
 }
 
 /** 分解跨平台路径（支持 Windows `\`、盘符 `C:\`、UNC `\\wsl$\...` 与 POSIX `/`、`~`）。 */
@@ -836,7 +828,7 @@ export interface DirectoryExternalBrowserState {
 
 /** 创建收起态的目录外部会话初始状态（默认不扫描）。 */
 export function createClosedDirectoryExternalState(
-  defaultHarnessId = "codex",
+  defaultHarnessId = "",
 ): DirectoryExternalBrowserState {
   return {
     open: false,

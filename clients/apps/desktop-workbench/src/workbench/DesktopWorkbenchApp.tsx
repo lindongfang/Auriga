@@ -53,6 +53,7 @@ import {
   type WorkspaceFileEntryWire,
 } from "@auriga/contract-client";
 import { ExternalPreviewList } from "../components/ExternalPreviewList.js";
+import { FALLBACK_EMPTY_HARNESS_CAPABILITIES } from "../components/harness-presentation.js";
 import type { CodeLineSelectionRange } from "../components/code/index.js";
 import type { ChatDisplayMode } from "../components/timeline/density.js";
 import type { BlobRangeLoader } from "../components/timeline/helpers.js";
@@ -171,21 +172,7 @@ function copyTextToClipboard(text: string): void {
   }
 }
 
-const FALLBACK_HARNESS_CAPABILITIES: HarnessCapabilities = {
-  driverTrack: "standard_acp",
-  supportsEffort: false,
-  supportedEfforts: [],
-  supportsSteer: false,
-  supportsFork: false,
-  supportsRevert: false,
-  supportsReview: false,
-  supportsStructuredDiff: false,
-  supportsUsageTelemetry: false,
-  models: [],
-  defaultModel: null,
-  permissionModes: [],
-  defaultPermissionMode: null,
-};
+const FALLBACK_HARNESS_CAPABILITIES: HarnessCapabilities = FALLBACK_EMPTY_HARNESS_CAPABILITIES;
 
 export function DesktopWorkbenchApp() {
   const [platform, setPlatform] = createSignal<DesktopPlatformTag>(detectBrowserDefaultPlatform());
@@ -2767,7 +2754,8 @@ export function DesktopWorkbenchApp() {
               harnessId={
                 store.state.externalPreviewThread?.harnessId ??
                 selectedSummary()?.harnessId ??
-                "codex"
+                enabledHarnesses()[0]?.harnessId ??
+                ""
               }
               capabilities={activeCapabilities()}
               enabledHarnesses={enabledHarnesses()}

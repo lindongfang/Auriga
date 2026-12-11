@@ -241,6 +241,7 @@ async fn daem_021_auri_doctor_online_offline_storage_stats_redaction_and_rejects
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session")
@@ -254,6 +255,7 @@ async fn daem_021_auri_doctor_online_offline_storage_stats_redaction_and_rejects
             text: format!("请处理秘文 {prompt_secret}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt session");
@@ -738,6 +740,7 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create live")
@@ -751,6 +754,7 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
             text: "keep active".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt live");
@@ -1007,6 +1011,7 @@ async fn daem_023_rbac_redaction_symlink_loop_protection_and_auri_storage_lock_b
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session")

@@ -11,8 +11,8 @@ use auriga_contract::{
     HarnessIntegrationSource,
 };
 use auriga_control_plane::ports::harness::{
-    BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessLaunchSpec, HarnessPort,
-    HarnessSessionHandle, OpenedHarnessSession,
+    BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth,
+    HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, OpenedHarnessSession,
 };
 use auriga_host::harness_adapter::descriptor::GenericAcpDescriptor;
 use auriga_host::harness_adapter::drivers::codex::{
@@ -161,6 +161,7 @@ impl HarnessDriverBackend for CountingNativeBackend {
                 session_capabilities: None,
                 initial_model: None,
                 initial_permission_mode: None,
+                initial_session_options: std::collections::BTreeMap::new(),
             })
         })
     }
@@ -983,4 +984,198 @@ async fn bounded_concurrent_probes_short_circuit_on_pre_and_in_flight_shutdown()
         assert!(entry.version_summary.is_none());
     }
     mid_doc_adapter.shutdown().await;
+}
+
+fn find_mock_acp_exe_local() -> PathBuf {
+    let cur = std::env::current_exe().expect("current_exe");
+    let deps_dir = cur.parent().expect("deps_dir");
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+    for entry in std::fs::read_dir(deps_dir)
+        .expect("read deps_dir")
+        .flatten()
+    {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("mock_acp_harness-")
+        {
+            continue;
+        }
+        #[cfg(windows)]
+        let valid_ext = path.extension().and_then(|e| e.to_str()) == Some("exe");
+        #[cfg(not(windows))]
+        let valid_ext = path.extension().is_none();
+        if !valid_ext {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+            best = Some((mtime, path));
+        }
+    }
+    best.map(|(_, p)| p)
+        .expect("未在 target deps 找到 mock_acp_harness 可执行文件")
+}
+
+fn kill_process_for_test_local(pid: u32) {
+    #[cfg(windows)]
+    let status = std::process::Command::new("taskkill.exe")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .status()
+        .expect("taskkill");
+    #[cfg(unix)]
+    let status = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .expect("kill -9");
+    assert!(status.success(), "kill pid {pid} failed: {status}");
+}
+
+struct HealthKillProbeSpec<'a> {
+    ws: &'a std::path::Path,
+    harness_id: &'a str,
+    program: PathBuf,
+    env_overrides: BTreeMap<String, String>,
+    source: HarnessIntegrationSource,
+    session_label: &'a str,
+    failure_msg: &'a str,
+}
+
+async fn assert_driver_session_health_drops_on_kill(
+    spec: HealthKillProbeSpec<'_>,
+    read_pid: impl FnOnce() -> u32,
+) {
+    let reg = ManagedProcessRegistry::new();
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        reg,
+        HarnessRegistryConfig::new(),
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(5),
+    );
+    adapter.set_command(
+        spec.harness_id,
+        HarnessCommandSpec {
+            program: spec.program,
+            args: Vec::new(),
+            env_overrides: spec.env_overrides,
+            ..HarnessCommandSpec::default()
+        },
+    );
+    adapter
+        .update_harness_config(HarnessConfigUpdateParams {
+            harness_id: spec.harness_id.to_owned(),
+            enabled: true,
+            custom_program: None,
+            default_permission_mode: None,
+            display_name: None,
+            custom_args: None,
+            source: Some(spec.source),
+        })
+        .await
+        .expect("enable harness");
+
+    let opened = adapter
+        .start_session(HarnessLaunchSpec {
+            harness_id: spec.harness_id.to_owned(),
+            workspace_path: spec.ws.to_string_lossy().into_owned(),
+            root_session_id: Some(spec.session_label.to_owned()),
+        })
+        .await
+        .expect("start session");
+    assert_eq!(
+        opened.handle.connection_health(),
+        HarnessConnectionHealth::Ready
+    );
+
+    kill_process_for_test_local(read_pid());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < deadline
+        && opened.handle.connection_health() != HarnessConnectionHealth::Disconnected
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        opened.handle.connection_health(),
+        HarnessConnectionHealth::Disconnected,
+        "{}",
+        spec.failure_msg
+    );
+    let _ = opened.handle.shutdown().await;
+    adapter.shutdown().await;
+}
+
+#[tokio::test]
+async fn acp_060_session_handle_connection_health_transitions_ready_to_disconnected_cross_process()
+{
+    let tmp = TempTestDir::new("acp-060-conn-health");
+    let acp_ws = tmp.path().join("acp-ws");
+    let codex_ws = tmp.path().join("codex-ws");
+    std::fs::create_dir_all(&acp_ws).expect("mkdir acp_ws");
+    std::fs::create_dir_all(&codex_ws).expect("mkdir codex_ws");
+    let probe_log = tmp.path().join("acp-probe.jsonl");
+    let codex_pid_file = tmp.path().join("codex.pid");
+
+    // 1. 标准 ACP 会话：建立时为 Ready；强杀子进程使管道断连后，在同一活跃句柄实时变为 Disconnected 且无提前 reap 误杀。
+    let mut acp_env = BTreeMap::new();
+    acp_env.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
+    acp_env.insert(
+        "AURIGA_MOCK_ACP_PROBE_LOG".to_owned(),
+        probe_log.to_string_lossy().into_owned(),
+    );
+    assert_driver_session_health_drops_on_kill(
+        HealthKillProbeSpec {
+            ws: &acp_ws,
+            harness_id: "acp-health-probe",
+            program: find_mock_acp_exe_local(),
+            env_overrides: acp_env,
+            source: HarnessIntegrationSource::DeclarativeAcp,
+            session_label: "sess-acp-health",
+            failure_msg: "标准 ACP 通道断连后必须由 Ready 转为 Disconnected",
+        },
+        || {
+            std::fs::read_to_string(&probe_log)
+                .expect("read probe log")
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter_map(|val| val.get("pid").and_then(serde_json::Value::as_u64))
+                .find_map(|pid| u32::try_from(pid).ok())
+                .expect("acp child pid")
+        },
+    )
+    .await;
+
+    // 2. Codex 共享守护会话：建立时 Ready；强杀底层共享守护后，活跃路由句柄精准转为 Disconnected。
+    let mut codex_env = BTreeMap::new();
+    codex_env.insert("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned());
+    codex_env.insert("AURIGA_MOCK_CODEX_MODE".to_owned(), "b03_caps".to_owned());
+    codex_env.insert(
+        "AURIGA_MOCK_CODEX_PID_FILE".to_owned(),
+        codex_pid_file.to_string_lossy().into_owned(),
+    );
+    assert_driver_session_health_drops_on_kill(
+        HealthKillProbeSpec {
+            ws: &codex_ws,
+            harness_id: "codex",
+            program: find_mock_codex_exe(),
+            env_overrides: codex_env,
+            source: HarnessIntegrationSource::BuiltinPlugin,
+            session_label: "sess-codex-health",
+            failure_msg: "Codex 共享守护断连后活动会话句柄必须由 Ready 转为 Disconnected",
+        },
+        || {
+            std::fs::read_to_string(&codex_pid_file)
+                .expect("read codex pid")
+                .trim()
+                .parse()
+                .expect("parse codex pid")
+        },
+    )
+    .await;
 }

@@ -43,9 +43,9 @@ use crate::ports::control_store::{
     WorkspaceRecord,
 };
 use crate::ports::harness::{
-    BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision,
-    HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
-    HarnessStreamEvent, OpenedHarnessSession,
+    BoxFuture, HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
+    HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+    OpenedHarnessSession,
 };
 use crate::ports::snapshot::{
     NoopSnapshotWriteSink, SnapshotReadSource, SnapshotRecoverySource, SnapshotRecoveryState,
@@ -559,13 +559,6 @@ impl InteractiveHarnessPort {
 }
 
 impl HarnessPort for InteractiveHarnessPort {
-    fn connection_health(
-        &self,
-        _connection_id: &str,
-    ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-        Ok(HarnessConnectionHealth::Ready)
-    }
-
     fn start_session(
         &self,
         _spec: HarnessLaunchSpec,
@@ -608,6 +601,7 @@ impl HarnessPort for InteractiveHarnessPort {
                 session_capabilities: None,
                 initial_model: None,
                 initial_permission_mode: None,
+                initial_session_options: std::collections::BTreeMap::new(),
             })
         })
     }
@@ -989,6 +983,7 @@ async fn create_session_via_client(
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -1125,6 +1120,7 @@ async fn sess_007_two_tier_idempotency_concurrent_coalescing_and_client_isolatio
         use_worktree: None,
         base_branch: None,
         new_branch: None,
+        session_options: std::collections::BTreeMap::new(),
     });
     let _ = local_tx
         .send(ClientFrame::Command {
@@ -1161,6 +1157,7 @@ async fn sess_007_two_tier_idempotency_concurrent_coalescing_and_client_isolatio
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -1185,6 +1182,7 @@ async fn sess_007_two_tier_idempotency_concurrent_coalescing_and_client_isolatio
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -1243,6 +1241,7 @@ async fn sess_007_two_tier_idempotency_concurrent_coalescing_and_client_isolatio
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -1272,6 +1271,7 @@ async fn sess_007_two_tier_idempotency_concurrent_coalescing_and_client_isolatio
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -1471,6 +1471,7 @@ async fn sess_009_multi_client_shared_input_queue_and_monotonic_watch_updates() 
                     text: txt.to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -1625,6 +1626,7 @@ async fn sess_010_blob_lease_port_validation_claim_and_zero_conn_cleanup() {
                     text: "should fail".to_owned(),
                     attachment_blob_ids: vec![bad_blob.to_owned()],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -1647,6 +1649,7 @@ async fn sess_010_blob_lease_port_validation_claim_and_zero_conn_cleanup() {
                 text: "with valid blob".to_owned(),
                 attachment_blob_ids: vec![blob_valid.to_owned()],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -1779,6 +1782,7 @@ async fn appr_001_strict_permission_passthrough_forged_rejection_and_first_wins_
                 text: "run tool".to_owned(),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -1962,6 +1966,7 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
                     text: "trigger".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -2071,6 +2076,7 @@ async fn acp_015_uncommitted_reply_closes_card_without_applied_selection() {
                 text: "trigger permission".to_owned(),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -2161,6 +2167,7 @@ async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leak
                 text: format!("{prompt_secret} {tool_secret}"),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -2511,13 +2518,6 @@ impl ManualHarnessPort {
 }
 
 impl HarnessPort for ManualHarnessPort {
-    fn connection_health(
-        &self,
-        _connection_id: &str,
-    ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-        Ok(HarnessConnectionHealth::Ready)
-    }
-
     fn start_session(
         &self,
         _spec: HarnessLaunchSpec,
@@ -2539,6 +2539,7 @@ impl HarnessPort for ManualHarnessPort {
                 session_capabilities: None,
                 initial_model: None,
                 initial_permission_mode: None,
+                initial_session_options: std::collections::BTreeMap::new(),
             })
         })
     }
@@ -2639,6 +2640,7 @@ async fn create_and_subscribe_manual(client: &mut TestClient, sub_id: &str) -> S
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -2675,6 +2677,7 @@ async fn sess_011_single_actor_subagent_tree_normalization_and_interleaved_coale
                 text: "spawn-tree".to_owned(),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -2935,6 +2938,7 @@ async fn sess_012_cancel_fails_whole_tree_while_subagent_finish_isolates_sibling
                 text: "tree-approvals".to_owned(),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -3356,6 +3360,7 @@ async fn appr_004_subagent_approval_0ms_serial_decision_and_audit() {
                 text: "sub-approval-0ms".to_owned(),
                 attachment_blob_ids: vec![],
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         })
         .await;
@@ -3484,9 +3489,9 @@ mod m2_3_tests {
     };
     use crate::ports::harness::{
         BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, ExternalSessionEntry,
-        ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision,
-        HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
-        HarnessStreamEvent, OpenedHarnessSession,
+        ExternalSessionPage, HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
+        HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+        OpenedHarnessSession,
     };
     use crate::ports::snapshot::{
         SessionDirtyState, SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWatermark,
@@ -3810,13 +3815,6 @@ mod m2_3_tests {
     }
 
     impl HarnessPort for M23HarnessPort {
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(HarnessConnectionHealth::Ready)
-        }
-
         fn start_session(
             &self,
             _spec: HarnessLaunchSpec,
@@ -3842,6 +3840,7 @@ mod m2_3_tests {
                     session_capabilities: None,
                     initial_model: None,
                     initial_permission_mode: None,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -3868,6 +3867,7 @@ mod m2_3_tests {
                     session_capabilities: None,
                     initial_model: None,
                     initial_permission_mode: None,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -4245,6 +4245,7 @@ mod m2_3_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -4317,6 +4318,7 @@ mod m2_3_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -4495,6 +4497,7 @@ mod m2_3_tests {
                     text: "hold".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -4510,6 +4513,7 @@ mod m2_3_tests {
                     text: "queued".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -4676,6 +4680,7 @@ mod m2_3_tests {
                     text: "turn-zero".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -4721,6 +4726,7 @@ mod m2_3_tests {
                     text: "turn-one".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -4796,6 +4802,7 @@ mod m2_3_tests {
                     text: "b-turn-0".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -4851,6 +4858,7 @@ mod m2_3_tests {
                     text: "b-turn-1".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -4901,6 +4909,7 @@ mod m2_3_tests {
                     text: "should-not-retry".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -4961,6 +4970,7 @@ mod m2_3_tests {
                             text: format!("msg-{i}"),
                             attachment_blob_ids: vec![],
                             effort: None,
+                            turn_options: std::collections::BTreeMap::new(),
                         }),
                     })
                     .await;
@@ -5201,6 +5211,7 @@ mod m2_3_tests {
                         text: None,
                         attachment_blob_ids: vec![],
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 })
                 .await;
@@ -5229,6 +5240,7 @@ mod m2_3_tests {
                         text,
                         attachment_blob_ids: blobs,
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 })
                 .await;
@@ -5253,6 +5265,7 @@ mod m2_3_tests {
                     text: None,
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -5278,6 +5291,7 @@ mod m2_3_tests {
                     text: Some("fail blob".to_owned()),
                     attachment_blob_ids: vec!["missing-blob".to_owned()],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -5307,6 +5321,7 @@ mod m2_3_tests {
                     text: Some("hello 1".to_owned()),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -5332,6 +5347,7 @@ mod m2_3_tests {
                     text: Some("hello 2".to_owned()),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -5533,6 +5549,7 @@ mod m2_3_tests {
                     text: "make-native".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -5569,6 +5586,7 @@ mod m2_3_tests {
                     text: "ghost".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -5607,6 +5625,7 @@ mod m2_3_tests {
                     text: "still-alive".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;

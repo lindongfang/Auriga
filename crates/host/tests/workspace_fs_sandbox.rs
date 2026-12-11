@@ -87,6 +87,7 @@ async fn create_workspace_session(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await;
     match resp {
@@ -1270,6 +1271,7 @@ async fn daem_032_adaptive_inline_vs_ws_blob_shared_read_isolation_gc_and_zero_l
             text: "attempt hijack ws blob".to_owned(),
             attachment_blob_ids: vec![curr_blob_id.clone()],
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await;
     assert!(
@@ -1550,6 +1552,7 @@ async fn host_list_directories_supports_local_remote_tilde_and_blocks_notifier_a
                     use_worktree: Some(false),
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }))
                 .await
                 .expect("session_create with tilde")
@@ -1797,6 +1800,7 @@ async fn host_create_directory_supports_local_remote_tilde_validation_conflict_a
             use_worktree: Some(false),
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("session_create on newly created dir")

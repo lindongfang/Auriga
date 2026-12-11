@@ -178,6 +178,7 @@ async fn daem_013_async_prewarm_never_blocks_local_ipc_and_deduplicates_capture(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }),
     );
 
@@ -201,6 +202,7 @@ async fn daem_013_async_prewarm_never_blocks_local_ipc_and_deduplicates_capture(
                 text: "hello prewarm".to_owned(),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }),
         )
         .await;
@@ -623,6 +625,7 @@ async fn daem_014_trusted_desktop_allowlist_spoof_rejection_and_managed_child_is
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             }),
         )
         .await;

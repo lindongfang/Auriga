@@ -97,6 +97,12 @@ const NO_EFFORT_CAPABILITIES: HarnessCapabilities = {
   supportsReview: false,
   supportsStructuredDiff: false,
   supportsUsageTelemetry: false,
+  supportsInteractiveApproval: true,
+  supportsElicitation: true,
+  supportsNativeResume: false,
+  supportsExternalSessions: false,
+  supportsExternalPreview: false,
+  supportsImageAttachments: false,
   models: ["acp-default-model", "acp-fast-model"],
   defaultModel: "acp-default-model",
   permissionModes: [
@@ -114,6 +120,7 @@ const NO_EFFORT_CAPABILITIES: HarnessCapabilities = {
     },
   ],
   defaultPermissionMode: "ask",
+  optionDescriptors: [],
 };
 
 const ENABLED_HARNESSES: readonly EnabledHarnessOption[] = [
@@ -269,6 +276,12 @@ export function ComposerPreview() {
           supportsReview: false,
           supportsStructuredDiff: false,
           supportsUsageTelemetry: false,
+          supportsInteractiveApproval: true,
+          supportsElicitation: true,
+          supportsNativeResume: true,
+          supportsExternalSessions: true,
+          supportsExternalPreview: true,
+          supportsImageAttachments: false,
           models: ["gemini-2.5-pro", "gemini-2.5-flash"],
           defaultModel: "gemini-2.5-pro",
           permissionModes: [
@@ -286,6 +299,7 @@ export function ComposerPreview() {
             },
           ],
           defaultPermissionMode: "ask",
+          optionDescriptors: [],
         },
         model: "gemini-2.5-pro",
         permissionMode: "ask",

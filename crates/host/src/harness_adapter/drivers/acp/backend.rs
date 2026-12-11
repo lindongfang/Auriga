@@ -20,14 +20,13 @@ use auriga_contract::{
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewResult, ExternalSessionEntry,
-    ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec, HarnessStreamEvent,
-    OpenedHarnessSession,
+    ExternalSessionPage, HarnessLaunchSpec, HarnessStreamEvent, OpenedHarnessSession,
 };
 use auriga_harness_driver::{
-    AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpLaunchConfig,
-    AcpPermissionDecision, AcpPermissionRequest, AcpProtocolGeneration, AcpUpdateEvent,
-    PermissionCallback, PermissionDecisionOutcome, SessionDeleteParams, SessionListParams,
-    SessionLoadParams, SessionNewParams, SessionResumeParams, connect_acp,
+    AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpLaunchConfig, AcpNegotiatedInfo,
+    AcpPermissionDecision, AcpPermissionRequest, AcpPromptCapabilities, AcpProtocolGeneration,
+    AcpUpdateEvent, PermissionCallback, PermissionDecisionOutcome, SessionDeleteParams,
+    SessionListParams, SessionLoadParams, SessionNewParams, SessionResumeParams, connect_acp,
 };
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessSpec;
@@ -94,9 +93,10 @@ impl AcpBackend {
         harness_id: &str,
         expected_gen: u64,
         discovered: &AcpDiscoveredSessionConfig,
+        negotiated: Option<(AcpNegotiatedInfo, AcpPromptCapabilities)>,
         mark_probed: bool,
     ) -> HarnessCapabilities {
-        let incoming = build_acp_capabilities(discovered);
+        let incoming = build_acp_capabilities(discovered, negotiated);
         self.probe_cache.record_value_for_generation(
             harness_id.trim().to_owned(),
             expected_gen,
@@ -174,8 +174,11 @@ impl AcpBackend {
             },
             |conn| {
                 Box::pin(async move {
-                    Ok(AcpDiscoveredSessionConfig::from_initialize(
-                        conn.initialize_result(),
+                    let discovered =
+                        AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result());
+                    Ok(build_acp_capabilities(
+                        &discovered,
+                        Some((conn.negotiated_info(), conn.prompt_capabilities())),
                     ))
                 })
             },
@@ -185,7 +188,7 @@ impl AcpBackend {
         )
         .await;
         match res {
-            Ok(init_cfg) => ProbeOutcome::Ready(build_acp_capabilities(&init_cfg)),
+            Ok(caps) => ProbeOutcome::Ready(caps),
             Err(_) if runtime.shutdown_token.is_cancelled() => ProbeOutcome::Cancelled,
             Err(category) => {
                 tracing::debug!(harness_id, generation = expected_gen, error_category = ?category, "acp_capability_probe_failed");
@@ -216,7 +219,7 @@ impl AcpBackend {
         };
         cfg.request_timeout = runtime.request_timeout.min(CAPABILITY_PROBE_TIMEOUT_CAP);
         let registry = Arc::clone(&runtime.registry);
-        let (init_cfg, version_summary) = run_ephemeral_session_op(
+        let (caps, version_summary) = run_ephemeral_session_op(
             &runtime.shutdown_token,
             || async move {
                 connect_acp(registry, cfg)
@@ -226,8 +229,13 @@ impl AcpBackend {
             },
             |conn| {
                 Box::pin(async move {
+                    let discovered =
+                        AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result());
                     Ok((
-                        AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result()),
+                        build_acp_capabilities(
+                            &discovered,
+                            Some((conn.negotiated_info(), conn.prompt_capabilities())),
+                        ),
                         extract_agent_version_summary(conn),
                     ))
                 })
@@ -237,8 +245,12 @@ impl AcpBackend {
             },
         )
         .await?;
-        let _ =
-            self.record_discovered_capabilities_for_gen(harness_id, expected_gen, &init_cfg, true);
+        let _ = self.probe_cache.record_value_for_generation(
+            harness_id.trim().to_owned(),
+            expected_gen,
+            caps,
+            true,
+        );
         Ok(version_summary)
     }
 
@@ -401,13 +413,6 @@ impl HarnessDriverBackend for AcpBackend {
         })
     }
 
-    fn connection_health(
-        &self,
-        _connection_id: &str,
-    ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-        Ok(HarnessConnectionHealth::Ready)
-    }
-
     fn bump_harness_generation(&self, harness_id: &str) {
         let trimmed = harness_id.trim();
         if trimmed.is_empty() {
@@ -474,6 +479,7 @@ impl HarnessDriverBackend for AcpBackend {
                 &spec.harness_id,
                 expected_gen,
                 &discovered,
+                Some((conn.negotiated_info(), conn.prompt_capabilities())),
                 true,
             );
             let initial_model = caps.default_model.clone();
@@ -572,6 +578,7 @@ impl HarnessDriverBackend for AcpBackend {
                 &spec.harness_id,
                 expected_gen,
                 &discovered,
+                Some((conn.negotiated_info(), conn.prompt_capabilities())),
                 true,
             );
             let initial_model = caps.default_model.clone();
@@ -886,11 +893,23 @@ pub(crate) fn merge_capabilities_preserving_richer(
     {
         incoming.default_permission_mode = Some(prev_dpm.clone());
     }
+    incoming.supports_interactive_approval |= prev.supports_interactive_approval;
+    incoming.supports_elicitation |= prev.supports_elicitation;
+    incoming.supports_native_resume |= prev.supports_native_resume;
+    incoming.supports_external_sessions |= prev.supports_external_sessions;
+    incoming.supports_external_preview |= prev.supports_external_preview;
+    incoming.supports_image_attachments |= prev.supports_image_attachments;
+    if incoming.option_descriptors.is_empty() && !prev.option_descriptors.is_empty() {
+        incoming
+            .option_descriptors
+            .clone_from(&prev.option_descriptors);
+    }
     incoming
 }
 
 pub(crate) fn build_acp_capabilities(
     discovered: &AcpDiscoveredSessionConfig,
+    negotiated: Option<(AcpNegotiatedInfo, AcpPromptCapabilities)>,
 ) -> HarnessCapabilities {
     let mut models = discovered.models.clone();
     let default_model = discovered
@@ -923,14 +942,40 @@ pub(crate) fn build_acp_capabilities(
         .filter(|dm| permission_modes.iter().any(|m| m.id == *dm))
         .map(str::to_owned);
 
+    let (
+        supports_interactive_approval,
+        supports_elicitation,
+        supports_native_resume,
+        supports_external_sessions,
+        supports_external_preview,
+        supports_image_attachments,
+    ) = match negotiated {
+        Some((info, prompt_caps)) => (
+            true,
+            true,
+            info.supports_resume_session || info.supports_load_session,
+            info.supports_list_sessions,
+            info.supports_load_session,
+            prompt_caps.image,
+        ),
+        None => (false, false, false, false, false, false),
+    };
+
     HarnessCapabilities {
         driver_track: DriverTrackWire::StandardAcp,
         supports_effort: false,
         supported_efforts: Vec::new(),
+        supports_interactive_approval,
+        supports_elicitation,
+        supports_native_resume,
+        supports_external_sessions,
+        supports_external_preview,
+        supports_image_attachments,
         models,
         default_model,
         permission_modes,
         default_permission_mode,
+        option_descriptors: Vec::new(),
         ..HarnessCapabilities::default()
     }
 }
@@ -985,12 +1030,68 @@ mod tests {
             ],
             default_mode: None,
         };
-        let caps_undeclared = build_acp_capabilities(&undeclared);
+        let caps_undeclared = build_acp_capabilities(&undeclared, None);
         assert_eq!(caps_undeclared.models, vec!["model-a", "model-b"]);
         assert_eq!(caps_undeclared.default_model, None);
         assert_eq!(caps_undeclared.default_permission_mode, None);
+        assert!(!caps_undeclared.supports_interactive_approval);
+        assert!(!caps_undeclared.supports_image_attachments);
 
-        // 2. 对端声明了未在候选数组中的本机自定义 default_model 时，保留 default_model 并补入 models。
+        let full_negotiated = AcpNegotiatedInfo {
+            protocol_generation: AcpProtocolGeneration::V2,
+            agent_info: None,
+            supports_load_session: true,
+            supports_resume_session: false,
+            supports_list_sessions: true,
+        };
+        let img_prompt = AcpPromptCapabilities {
+            image: true,
+            ..AcpPromptCapabilities::default()
+        };
+        let caps_negotiated =
+            build_acp_capabilities(&undeclared, Some((full_negotiated, img_prompt)));
+        assert!(caps_negotiated.supports_interactive_approval);
+        assert!(caps_negotiated.supports_elicitation);
+        assert!(caps_negotiated.supports_native_resume);
+        assert!(caps_negotiated.supports_external_sessions);
+        assert!(caps_negotiated.supports_external_preview);
+        assert!(caps_negotiated.supports_image_attachments);
+    }
+
+    #[test]
+    fn acp_061_build_acp_capabilities_disables_absent_features() {
+        let minimal = AcpDiscoveredSessionConfig {
+            models: vec!["model-a".to_owned()],
+            default_model: None,
+            modes: Vec::new(),
+            default_mode: None,
+        };
+        let restricted_negotiated = AcpNegotiatedInfo {
+            protocol_generation: AcpProtocolGeneration::V1,
+            agent_info: None,
+            supports_load_session: false,
+            supports_resume_session: false,
+            supports_list_sessions: false,
+        };
+        let no_img_prompt = AcpPromptCapabilities {
+            image: false,
+            ..AcpPromptCapabilities::default()
+        };
+        let caps_restricted =
+            build_acp_capabilities(&minimal, Some((restricted_negotiated, no_img_prompt)));
+        assert!(caps_restricted.supports_interactive_approval);
+        assert!(caps_restricted.supports_elicitation);
+        assert!(!caps_restricted.supports_native_resume);
+        assert!(!caps_restricted.supports_external_sessions);
+        assert!(!caps_restricted.supports_external_preview);
+        assert!(!caps_restricted.supports_image_attachments);
+        assert!(caps_restricted.option_descriptors.is_empty());
+    }
+
+    #[test]
+    fn d2_d3_build_acp_capabilities_preserves_custom_default_model() {
+        use auriga_harness_driver::AcpSessionModeOption;
+
         let custom_default = AcpDiscoveredSessionConfig {
             models: vec!["model-a".to_owned(), "model-b".to_owned()],
             default_model: Some("  custom-local-model  ".to_owned()),
@@ -1001,7 +1102,7 @@ mod tests {
             }],
             default_mode: Some("  edit  ".to_owned()),
         };
-        let caps_custom = build_acp_capabilities(&custom_default);
+        let caps_custom = build_acp_capabilities(&custom_default, None);
         assert_eq!(
             caps_custom.default_model.as_deref(),
             Some("custom-local-model")
@@ -1019,7 +1120,7 @@ mod tests {
             modes: Vec::new(),
             default_mode: Some("   ".to_owned()),
         };
-        let caps_solo = build_acp_capabilities(&only_default);
+        let caps_solo = build_acp_capabilities(&only_default, None);
         assert_eq!(caps_solo.models, vec!["solo-local-model"]);
         assert_eq!(caps_solo.default_model.as_deref(), Some("solo-local-model"));
         assert_eq!(caps_solo.default_permission_mode, None);
@@ -1035,7 +1136,7 @@ mod tests {
             }],
             default_mode: Some("unknown-mode".to_owned()),
         };
-        let caps_existing = build_acp_capabilities(&existing_default);
+        let caps_existing = build_acp_capabilities(&existing_default, None);
         assert_eq!(caps_existing.models, vec!["model-a", "model-b"]);
         assert_eq!(caps_existing.default_model.as_deref(), Some("model-b"));
         assert_eq!(caps_existing.default_permission_mode, None);
@@ -1163,10 +1264,10 @@ mod tests {
         assert!(!backend.probe_cache.is_in_cooldown(&key, Instant::now()));
 
         // 2. 同世代先写入非空能力，随后空 initialize 探针不得降级覆写，且不会误记冷却。
-        let merged1 = backend.record_discovered_capabilities_for_gen("agy", 0, &richer, true);
+        let merged1 = backend.record_discovered_capabilities_for_gen("agy", 0, &richer, None, true);
         assert_eq!(merged1.models, vec!["model-1", "model-2"]);
         let empty = AcpDiscoveredSessionConfig::default();
-        let merged2 = backend.record_discovered_capabilities_for_gen("agy", 0, &empty, true);
+        let merged2 = backend.record_discovered_capabilities_for_gen("agy", 0, &empty, None, true);
         assert_eq!(merged2.models, vec!["model-1", "model-2"]);
         assert_eq!(merged2.default_model.as_deref(), Some("model-1"));
         assert_eq!(merged2.permission_modes.len(), 1);
@@ -1187,7 +1288,7 @@ mod tests {
 
         backend.bump_harness_generation("agy");
         assert!(backend.capabilities_for("agy").models.is_empty());
-        let _ = backend.record_discovered_capabilities_for_gen("agy", 0, &richer, true);
+        let _ = backend.record_discovered_capabilities_for_gen("agy", 0, &richer, None, true);
         assert!(
             backend.capabilities_for("agy").models.is_empty(),
             "旧世代 0 的结果不得污染新世代 1 缓存"

@@ -18,7 +18,9 @@ use auriga_contract::{
     SessionListParams, SessionPromptParams, TimelineDelta, WatchState, WatchTopic,
 };
 use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
-use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort};
+use auriga_control_plane::ports::harness::{
+    HarnessLaunchSpec, HarnessPort, SessionConfigApplyError, SessionOptionPatch, TurnPromptOptions,
+};
 use auriga_harness_driver::{
     AcpDiscoveredSessionConfig, AcpLaunchConfig, CodexAppServerLaunchConfig,
     CodexServerNotification, ModelListParams, ThreadStartParams, TurnStartParams, connect_acp,
@@ -612,6 +614,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create codex session")
@@ -633,6 +636,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 session_id: codex_sid.clone(),
                 model: Some("gpt-5.4-mini".to_owned()),
                 permission_mode: Some("read-only".to_owned()),
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -657,6 +661,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
             text: "turn-1".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("codex prompt 1");
@@ -669,6 +674,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 session_id: codex_sid.clone(),
                 model: Some("codex-b03-preview".to_owned()),
                 permission_mode: Some("danger-full-access".to_owned()),
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -692,6 +698,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
             text: "turn-2".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("codex prompt 2");
@@ -704,6 +711,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 session_id: codex_sid.clone(),
                 model: None,
                 permission_mode: Some("workspace-write".to_owned()),
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -714,6 +722,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
             text: "turn-3".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("codex prompt 3");
@@ -894,6 +903,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create agy session")
@@ -913,6 +923,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
             text: "warm-up".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("agy prompt 1");
@@ -924,6 +935,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 session_id: agy_sid.clone(),
                 model: Some("gemini-3.1-flash".to_owned()),
                 permission_mode: Some("bypass-all".to_owned()),
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -954,6 +966,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create agy-unsup session")
@@ -973,6 +986,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
             text: "warm".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("agy-unsup prompt");
@@ -985,6 +999,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 session_id: agy_u_sid.clone(),
                 model: Some("gemini-3.1-flash".to_owned()),
                 permission_mode: None,
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -997,6 +1012,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 session_id: agy_u_sid.clone(),
                 model: None,
                 permission_mode: Some("plan".to_owned()),
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -1030,6 +1046,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create pi session")
@@ -1049,6 +1066,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
             text: "warm-pi".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("pi warm prompt");
@@ -1060,6 +1078,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 session_id: pi_sid.clone(),
                 model: None,
                 permission_mode: Some("plan".to_owned()),
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -1071,6 +1090,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
                 session_id: pi_sid.clone(),
                 model: Some("claude-opus-4".to_owned()),
                 permission_mode: None,
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -1457,6 +1477,7 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create default session")
@@ -1475,6 +1496,7 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
             text: "hello default".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("default prompt");
@@ -1498,6 +1520,7 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create explicit custom model session")
@@ -1531,6 +1554,7 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
             text: "hello custom".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("custom prompt");
@@ -1558,6 +1582,7 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create explicit non-default custom model session")
@@ -1591,6 +1616,7 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
             text: "hello explicit custom".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("explicit custom prompt");
@@ -1808,6 +1834,7 @@ async fn issue_355_integrated_session_create_flow_across_dir_browse_codex_permis
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect_err("missing tilde directory must fail");
@@ -1917,6 +1944,7 @@ async fn issue_355_integrated_session_create_flow_across_dir_browse_codex_permis
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create integrated session")
@@ -1952,6 +1980,7 @@ async fn issue_355_integrated_session_create_flow_across_dir_browse_codex_permis
             text: "hello integrated".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("send prompt");
@@ -1974,6 +2003,7 @@ async fn issue_355_integrated_session_create_flow_across_dir_browse_codex_permis
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect_err("control char model must fail");
@@ -2073,6 +2103,7 @@ async fn issue_389_codex_local_config_sandbox_mode_and_native_permission_alignme
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session")
@@ -2091,6 +2122,7 @@ async fn issue_389_codex_local_config_sandbox_mode_and_native_permission_alignme
             text: "turn-default".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt default");
@@ -2119,6 +2151,7 @@ async fn issue_389_codex_local_config_sandbox_mode_and_native_permission_alignme
                 session_id: created.session_id.clone(),
                 model: None,
                 permission_mode: Some("read-only".to_owned()),
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -2129,6 +2162,7 @@ async fn issue_389_codex_local_config_sandbox_mode_and_native_permission_alignme
             text: "turn-explicit".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt explicit");
@@ -2825,6 +2859,7 @@ async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_over
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create default none session")
@@ -2851,6 +2886,7 @@ async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_over
             text: "turn-default-none".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt default none");
@@ -2867,6 +2903,7 @@ async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_over
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create same default session")
@@ -2885,6 +2922,7 @@ async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_over
             text: "turn-same-default".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt same default");
@@ -3094,6 +3132,7 @@ async fn acp_058_session_new_only_acp_zero_token_connect_sync_and_non_degrading(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session A")
@@ -3155,6 +3194,7 @@ async fn acp_058_session_new_only_acp_zero_token_connect_sync_and_non_degrading(
             text: "turn-a-zero-override".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt A");
@@ -3192,6 +3232,7 @@ async fn acp_058_session_new_only_acp_zero_token_connect_sync_and_non_degrading(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session B")
@@ -3227,6 +3268,7 @@ async fn acp_058_session_new_only_acp_zero_token_connect_sync_and_non_degrading(
                 session_id: created_b.session_id.clone(),
                 model: Some("gemini-3.1-flash".to_owned()),
                 permission_mode: None,
+                session_options: std::collections::BTreeMap::new(),
             },
         ))
         .await
@@ -3253,6 +3295,7 @@ async fn acp_058_session_new_only_acp_zero_token_connect_sync_and_non_degrading(
             text: "turn-b-single-dim".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt B");
@@ -3358,4 +3401,509 @@ async fn acp_058_session_new_only_acp_zero_token_connect_sync_and_non_degrading(
             DECOY_GEMINI_KEY,
         ],
     );
+}
+
+#[tokio::test]
+async fn acp_061_handshake_capabilities_sync_and_undeclared_options_rejected() {
+    let tmp = TempTestDir::new("acp-061-caps-options");
+    let _logger = install_test_logger(&tmp);
+    let ws = tmp.sub("ws");
+    std::fs::create_dir_all(&ws).expect("mkdir ws");
+    let probe_log = tmp.sub("acp-061-probe.jsonl");
+
+    let mut spec = build_probe_acp_spec(&probe_log, Some("agy"), true, None, None, None);
+    spec.env_overrides.insert(
+        "AURIGA_MOCK_PROMPT_CAPS_JSON".to_owned(),
+        r#"{"image":true,"embeddedContext":false}"#.to_owned(),
+    );
+    spec.env_overrides
+        .insert("AURIGA_MOCK_ACP_LIST_SESSIONS".to_owned(), "1".to_owned());
+
+    let mut reg = HarnessRegistryConfig::new();
+    reg.register("agy", spec);
+    let host = HeadlessHost::start_with_device_verifier(
+        build_host_config(&tmp, reg),
+        Box::new(AcceptMatchingTestJws),
+    )
+    .expect("start HeadlessHost");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 1. 前置能力单飞探测同步 6 个新布尔位且保持 option_descriptors 为空。
+    let CommandResponse::HarnessConfigList(list_res) = client
+        .send_command(CommandPayload::HarnessConfigList(
+            auriga_contract::EmptyCommandParams {},
+        ))
+        .await
+        .expect("HarnessConfigList")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let agy_item = list_res
+        .harnesses
+        .iter()
+        .find(|item| item.harness_id == "agy")
+        .expect("agy item");
+    assert!(agy_item.capabilities.supports_interactive_approval);
+    assert!(agy_item.capabilities.supports_elicitation);
+    assert!(agy_item.capabilities.supports_native_resume);
+    assert!(agy_item.capabilities.supports_external_sessions);
+    assert!(agy_item.capabilities.supports_external_preview);
+    assert!(agy_item.capabilities.supports_image_attachments);
+    assert!(agy_item.capabilities.option_descriptors.is_empty());
+
+    // 2. 控制面前置拒绝标准 ACP 未声明的 sessionOptions（SessionCreate / SessionConfigUpdate）与 turnOptions（SessionPrompt），
+    //    且冷态发往未唤醒会话的非法或未声明选项必须零唤醒（不新增子进程、不发 session/new）。
+    assert_acp_061_cold_rejections(&mut client, &probe_log, &ws).await;
+
+    // 3. 标准 ACP 句柄底层直调兜底防线同样拒收未声明选项。
+    assert_acp_direct_handle_rejects_options(&host, &ws).await;
+
+    drop(client);
+    host.shutdown().await;
+}
+
+async fn assert_acp_061_cold_rejections(
+    client: &mut InProcessProtocolClient,
+    probe_log: &Path,
+    ws: &Path,
+) {
+    let create_err = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "agy".to_owned(),
+            title: Some("ACP-061 Rejected".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: BTreeMap::from([("undeclared_opt".to_owned(), "x".to_owned())]),
+        }))
+        .await;
+    assert!(matches!(
+        create_err,
+        Err((ContractErrorCategory::CapabilityUnsupported, _))
+    ));
+
+    let spawns_before_cold = read_probe_log(probe_log)
+        .iter()
+        .filter(|e| e.event == "spawn")
+        .count();
+
+    let CommandResponse::SessionCreate(created) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "agy".to_owned(),
+            title: Some("ACP-061 Valid".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
+        }))
+        .await
+        .expect("create valid session")
+    else {
+        panic!("expected SessionCreate");
+    };
+
+    let upd_err = client
+        .send_command(CommandPayload::SessionConfigUpdate(
+            SessionConfigUpdateParams {
+                session_id: created.session_id.clone(),
+                model: None,
+                permission_mode: None,
+                session_options: BTreeMap::from([("undeclared_opt".to_owned(), "y".to_owned())]),
+            },
+        ))
+        .await;
+    assert!(matches!(
+        upd_err,
+        Err((ContractErrorCategory::CapabilityUnsupported, _))
+    ));
+
+    let prompt_err = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: "turn option fail".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+            turn_options: BTreeMap::from([("undeclared_turn".to_owned(), "z".to_owned())]),
+        }))
+        .await;
+    assert!(matches!(
+        prompt_err,
+        Err((ContractErrorCategory::CapabilityUnsupported, _))
+    ));
+
+    let probe_after_cold = read_probe_log(probe_log);
+    assert_eq!(
+        probe_after_cold
+            .iter()
+            .filter(|e| e.event == "spawn")
+            .count(),
+        spawns_before_cold,
+        "冷态拒绝未声明 sessionOptions/turnOptions 绝不能唤醒子进程"
+    );
+    assert_eq!(
+        probe_after_cold
+            .iter()
+            .filter(|e| e.method.as_deref() == Some("session/new"))
+            .count(),
+        0,
+        "冷态前置拒收绝不能触发 session/new 绑定原生会话"
+    );
+}
+
+async fn assert_acp_direct_handle_rejects_options(host: &HeadlessHost, ws: &Path) {
+    let direct_opened = host
+        .harness_adapter()
+        .start_session(HarnessLaunchSpec {
+            harness_id: "agy".to_owned(),
+            workspace_path: ws.to_string_lossy().into_owned(),
+            root_session_id: None,
+        })
+        .await
+        .expect("direct start ACP session");
+    let direct_set_err = direct_opened
+        .handle
+        .set_session_config(&SessionOptionPatch {
+            session_options: BTreeMap::from([("undeclared_opt".to_owned(), "v".to_owned())]),
+            ..SessionOptionPatch::default()
+        })
+        .await;
+    assert_eq!(direct_set_err, Err(SessionConfigApplyError::unsupported()));
+    let direct_prompt_err = direct_opened
+        .handle
+        .prompt_with_options(
+            "hi",
+            &[],
+            &TurnPromptOptions {
+                effort: None,
+                turn_options: BTreeMap::from([("undeclared_turn".to_owned(), "v".to_owned())]),
+            },
+        )
+        .await;
+    assert_eq!(
+        direct_prompt_err,
+        Err(ContractErrorCategory::CapabilityUnsupported)
+    );
+    let _ = direct_opened.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn acp_061_minimal_handshake_disables_image_list_and_resume_flags() {
+    let tmp = TempTestDir::new("acp-061-minimal-caps");
+    let _logger = install_test_logger(&tmp);
+    let ws = tmp.sub("ws");
+    std::fs::create_dir_all(&ws).expect("mkdir ws");
+    let probe_log = tmp.sub("acp-061-min-probe.jsonl");
+
+    // 显式关闭 image、list 与 load/resume，验证诚实映射为 false，而审批/询问保持 true。
+    let mut spec = build_probe_acp_spec(&probe_log, Some("agy"), false, None, None, None);
+    spec.env_overrides.insert(
+        "AURIGA_MOCK_PROMPT_CAPS_JSON".to_owned(),
+        r#"{"image":false,"embeddedContext":false}"#.to_owned(),
+    );
+    spec.env_overrides
+        .insert("AURIGA_MOCK_ACP_LIST_SESSIONS".to_owned(), "0".to_owned());
+    spec.env_overrides
+        .insert("AURIGA_MOCK_ACP_NO_LOAD_SESSION".to_owned(), "1".to_owned());
+    spec.env_overrides
+        .insert("AURIGA_MOCK_ACP_REPLAY".to_owned(), "1".to_owned());
+
+    let mut reg = HarnessRegistryConfig::new();
+    reg.register("agy", spec);
+    let host = HeadlessHost::start_with_device_verifier(
+        build_host_config(&tmp, reg),
+        Box::new(AcceptMatchingTestJws),
+    )
+    .expect("start HeadlessHost");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    let CommandResponse::HarnessConfigList(list_res) = client
+        .send_command(CommandPayload::HarnessConfigList(
+            auriga_contract::EmptyCommandParams {},
+        ))
+        .await
+        .expect("HarnessConfigList")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    let agy_item = list_res
+        .harnesses
+        .iter()
+        .find(|item| item.harness_id == "agy")
+        .expect("agy item");
+    assert!(agy_item.capabilities.supports_interactive_approval);
+    assert!(agy_item.capabilities.supports_elicitation);
+    assert!(!agy_item.capabilities.supports_native_resume);
+    assert!(!agy_item.capabilities.supports_external_sessions);
+    assert!(!agy_item.capabilities.supports_external_preview);
+    assert!(!agy_item.capabilities.supports_image_attachments);
+    assert!(agy_item.capabilities.option_descriptors.is_empty());
+
+    drop(client);
+    host.shutdown().await;
+}
+
+async fn assert_acp_direct_handle_partial_apply(host: &HeadlessHost, ws: &Path) {
+    let opened = host
+        .harness_adapter()
+        .start_session(HarnessLaunchSpec {
+            harness_id: "agy".to_owned(),
+            workspace_path: ws.to_string_lossy().into_owned(),
+            root_session_id: None,
+        })
+        .await
+        .expect("direct start ACP for partial check");
+    let err = opened
+        .handle
+        .set_session_config(&SessionOptionPatch {
+            model: Some("gemini-3.1-flash".to_owned()),
+            permission_mode: Some("plan".to_owned()),
+            session_options: BTreeMap::new(),
+        })
+        .await
+        .expect_err("expected partial failure from AcpHarnessSessionHandle");
+    assert_eq!(err.applied_patch.model, None);
+    assert_eq!(err.applied_patch.permission_mode.as_deref(), Some("plan"));
+    assert!(err.applied_patch.session_options.is_empty());
+    let _ = opened.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn sess_041_acp_partial_config_error_syncs_watch_and_summary_cross_process() {
+    let tmp = TempTestDir::new("sess-041-partial-sync");
+    let _logger = install_test_logger(&tmp);
+    let ws = tmp.sub("ws");
+    std::fs::create_dir_all(&ws).expect("mkdir ws");
+    let probe_log = tmp.sub("sess-041-probe.jsonl");
+
+    let persist_mode_file = tmp.sub("sess-041-mode-state.json");
+    let mut agy_spec = build_probe_acp_spec(
+        &probe_log,
+        Some("agy_partial_model_fail"),
+        true,
+        None,
+        None,
+        None,
+    );
+    agy_spec.env_overrides.insert(
+        "AURIGA_MOCK_ACP_PERSIST_MODE_FILE".to_owned(),
+        persist_mode_file.to_string_lossy().into_owned(),
+    );
+    agy_spec.env_overrides.insert(
+        "AURIGA_MOCK_ACP_RESTORE_EXTRA_FILE".to_owned(),
+        persist_mode_file.to_string_lossy().into_owned(),
+    );
+    let mut reg = HarnessRegistryConfig::new();
+    reg.register("agy", agy_spec.clone());
+    let host = HeadlessHost::start_with_device_verifier(
+        build_host_config(&tmp, reg),
+        Box::new(AcceptMatchingTestJws),
+    )
+    .expect("start HeadlessHost");
+    assert_acp_direct_handle_partial_apply(&host, &ws).await;
+
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let mut watch_client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let initial_watch = watch_client
+        .subscribe_watch("watch-sess-041", WatchTopic::SessionsSummary)
+        .await
+        .expect("subscribe watch");
+    assert!(matches!(
+        initial_watch,
+        ServerFrame::WatchUpdate {
+            state: WatchState::SessionsSummary(_),
+            ..
+        }
+    ));
+
+    let sid = run_sess_041_partial_and_full_fail_checks(&mut client, &mut watch_client, &ws).await;
+
+    drop(client);
+    drop(watch_client);
+    host.shutdown().await;
+
+    let persisted_mode_json = std::fs::read_to_string(&persist_mode_file)
+        .expect("AURIGA_MOCK_ACP_PERSIST_MODE_FILE must be written on set_mode");
+    assert!(
+        persisted_mode_json.contains("\"plan\""),
+        "persist_mode_file should record plan mode: {persisted_mode_json}"
+    );
+    verify_sess_041_restart_resume(&tmp, agy_spec, &probe_log, &sid).await;
+}
+
+async fn run_sess_041_partial_and_full_fail_checks(
+    client: &mut InProcessProtocolClient,
+    watch_client: &mut InProcessProtocolClient,
+    ws: &Path,
+) -> String {
+    let CommandResponse::SessionCreate(created) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "agy".to_owned(),
+            title: Some("SESS-041 Partial".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
+        }))
+        .await
+        .expect("create session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    let _ = client
+        .subscribe_cursor("sub-041", &created.session_id, None)
+        .await;
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: "warmup".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+            turn_options: std::collections::BTreeMap::new(),
+        }))
+        .await
+        .expect("warmup prompt");
+    wait_turn_end(client, &created.session_id).await;
+    wait_sessions_summary(
+        watch_client,
+        &created.session_id,
+        Some("gemini-3.1-pro"),
+        Some("edit"),
+    )
+    .await;
+
+    // 同时切 permission_mode="plan"(成功) 与 model="gemini-3.1-flash"(对端拒绝)，整条命令返回错误但已落地权限模式即时推送 Watch & SessionList。
+    let upd_res = client
+        .send_command(CommandPayload::SessionConfigUpdate(
+            SessionConfigUpdateParams {
+                session_id: created.session_id.clone(),
+                model: Some("gemini-3.1-flash".to_owned()),
+                permission_mode: Some("plan".to_owned()),
+                session_options: std::collections::BTreeMap::new(),
+            },
+        ))
+        .await;
+    assert!(
+        upd_res.is_err(),
+        "partial failure must return error outcome"
+    );
+    wait_sessions_summary(
+        watch_client,
+        &created.session_id,
+        Some("gemini-3.1-pro"),
+        Some("plan"),
+    )
+    .await;
+
+    // 空 applied_patch 全失败对照：仅改将被拒绝的模型，确认已有 plan 与 gemini-3.1-pro 不漂移。
+    let full_fail_res = client
+        .send_command(CommandPayload::SessionConfigUpdate(
+            SessionConfigUpdateParams {
+                session_id: created.session_id.clone(),
+                model: Some("gemini-3.1-flash".to_owned()),
+                permission_mode: None,
+                session_options: std::collections::BTreeMap::new(),
+            },
+        ))
+        .await;
+    assert!(
+        full_fail_res.is_err(),
+        "full failure must return error outcome"
+    );
+
+    let CommandResponse::SessionList(list_res) = client
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: false,
+        }))
+        .await
+        .expect("SessionList")
+    else {
+        panic!("expected SessionList");
+    };
+    let row = list_res
+        .sessions
+        .iter()
+        .find(|s| s.session_id == created.session_id)
+        .expect("summary row");
+    assert_eq!(row.permission_mode.as_deref(), Some("plan"));
+    assert_eq!(row.model.as_deref(), Some("gemini-3.1-pro"));
+    created.session_id
+}
+
+async fn verify_sess_041_restart_resume(
+    tmp: &TempTestDir,
+    agy_spec: HarnessCommandSpec,
+    probe_log: &Path,
+    session_id: &str,
+) {
+    let entries_before = read_probe_log(probe_log).len();
+    let mut reg_restart = HarnessRegistryConfig::new();
+    reg_restart.register("agy", agy_spec);
+    let host_restarted = HeadlessHost::start_with_device_verifier(
+        build_host_config(tmp, reg_restart),
+        Box::new(AcceptMatchingTestJws),
+    )
+    .expect("restart HeadlessHost");
+    let mut client2 = InProcessProtocolClient::connect_local_owner(&host_restarted).await;
+    let _ = client2
+        .subscribe_cursor("sub-041-r", session_id, None)
+        .await;
+    client2
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: session_id.to_owned(),
+            text: "after restart".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+            turn_options: std::collections::BTreeMap::new(),
+        }))
+        .await
+        .expect("resume prompt after restart");
+    wait_turn_end(&mut client2, session_id).await;
+
+    let CommandResponse::SessionList(list_after) = client2
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: false,
+        }))
+        .await
+        .expect("SessionList after restart")
+    else {
+        panic!("expected SessionList");
+    };
+    let row_after = list_after
+        .sessions
+        .iter()
+        .find(|s| s.session_id == session_id)
+        .expect("summary row after restart");
+    assert_eq!(
+        row_after.permission_mode.as_deref(),
+        Some("plan"),
+        "probe_log after restart:\n{:?}",
+        read_probe_log(probe_log)
+            .into_iter()
+            .skip(entries_before)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(row_after.model.as_deref(), Some("gemini-3.1-pro"));
+    let post_restart_methods: Vec<String> = read_probe_log(probe_log)
+        .into_iter()
+        .skip(entries_before)
+        .filter_map(|e| e.method)
+        .collect();
+    assert!(
+        !post_restart_methods
+            .iter()
+            .any(|m| m == "session/set_model" || m == "session/set_mode"),
+        "部分失败恢复后禁止触发二次 set_model/set_mode 覆写回环：{post_restart_methods:?}"
+    );
+
+    drop(client2);
+    host_restarted.shutdown().await;
 }

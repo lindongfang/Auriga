@@ -25,7 +25,8 @@ use auriga_control_plane::ports::harness::{
     HarnessElicitationDecision, HarnessElicitationRequest, HarnessInitialSessionConfig,
     HarnessLaunchSpec, HarnessNativeLifecycle, HarnessPermissionDecision, HarnessPermissionOption,
     HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
-    OpenedHarnessSession, StartedHarnessSession,
+    OpenedHarnessSession, SessionConfigApplyError, SessionOptionPatch, StartedHarnessSession,
+    TurnPromptOptions,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 
@@ -116,6 +117,12 @@ impl ProbeHarnessPort {
                 supports_review: true,
                 supports_structured_diff: true,
                 supports_usage_telemetry: true,
+                supports_interactive_approval: true,
+                supports_elicitation: true,
+                supports_native_resume: true,
+                supports_external_sessions: true,
+                supports_external_preview: true,
+                supports_image_attachments: true,
                 models: PROBE_FIXTURE_NATIVE_MODELS
                     .iter()
                     .map(|m| (*m).to_owned())
@@ -136,6 +143,7 @@ impl ProbeHarnessPort {
                     },
                 ],
                 default_permission_mode: Some("workspace-write".to_owned()),
+                option_descriptors: Vec::new(),
             };
         }
         if harness_id == "pi" || harness_id == "agy" {
@@ -149,26 +157,18 @@ impl ProbeHarnessPort {
                 supports_review: false,
                 supports_structured_diff: false,
                 supports_usage_telemetry: false,
+                supports_interactive_approval: true,
+                supports_elicitation: true,
                 models: vec![format!("{harness_id}-default")],
                 default_model: Some(format!("{harness_id}-default")),
                 permission_modes: Vec::new(),
                 default_permission_mode: None,
+                ..HarnessCapabilities::default()
             };
         }
         HarnessCapabilities {
             driver_track: DriverTrackWire::StandardAcp,
-            supports_effort: false,
-            supported_efforts: Vec::new(),
-            supports_steer: false,
-            supports_fork: false,
-            supports_revert: false,
-            supports_review: false,
-            supports_structured_diff: false,
-            supports_usage_telemetry: false,
-            models: Vec::new(),
-            default_model: None,
-            permission_modes: Vec::new(),
-            default_permission_mode: None,
+            ..HarnessCapabilities::default()
         }
     }
 
@@ -215,13 +215,6 @@ impl HarnessPort for ProbeHarnessPort {
                 Ok(())
             }
         })
-    }
-
-    fn connection_health(
-        &self,
-        _connection_id: &str,
-    ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-        Ok(HarnessConnectionHealth::Ready)
     }
 
     fn native_lifecycle(&self, harness_id: &str) -> BoxFuture<'_, HarnessNativeLifecycle> {
@@ -293,6 +286,7 @@ impl HarnessPort for ProbeHarnessPort {
                 session_capabilities: Some(caps),
                 initial_model,
                 initial_permission_mode,
+                initial_session_options: std::collections::BTreeMap::new(),
             })
         })
     }
@@ -302,7 +296,9 @@ impl HarnessPort for ProbeHarnessPort {
         spec: HarnessLaunchSpec,
         initial_config: HarnessInitialSessionConfig,
     ) -> BoxFuture<'_, Result<StartedHarnessSession, ContractErrorCategory>> {
-        if spec.harness_id == PROBE_UNSUPPORTED_HARNESS_ID {
+        if spec.harness_id == PROBE_UNSUPPORTED_HARNESS_ID
+            || !initial_config.session_options.is_empty()
+        {
             return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
         }
         let seq = self.session_counter.fetch_add(1, Ordering::Relaxed) + 1;
@@ -339,6 +335,7 @@ impl HarnessPort for ProbeHarnessPort {
                     session_capabilities: Some(caps),
                     initial_model,
                     initial_permission_mode,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 },
                 initial_config_applied: is_native,
             })
@@ -374,6 +371,7 @@ impl HarnessPort for ProbeHarnessPort {
                 session_capabilities: Some(caps),
                 initial_model,
                 initial_permission_mode,
+                initial_session_options: std::collections::BTreeMap::new(),
             })
         })
     }
@@ -1401,6 +1399,26 @@ impl HarnessSessionHandle for ProbeHarnessSession {
         Box::pin(async { Ok(()) })
     }
 
+    fn prompt_with_options<'a>(
+        &'a self,
+        text: &'a str,
+        attachment_blob_ids: &'a [String],
+        options: &'a TurnPromptOptions,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        if !options.turn_options.is_empty() {
+            return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+        }
+        self.prompt_with_effort(text, attachment_blob_ids, options.effort.as_deref())
+    }
+
+    fn connection_health(&self) -> HarnessConnectionHealth {
+        if self.shutdown.load(Ordering::Acquire) {
+            HarnessConnectionHealth::Disconnected
+        } else {
+            HarnessConnectionHealth::Ready
+        }
+    }
+
     fn steer<'a>(
         &'a self,
         text: &'a str,
@@ -1476,13 +1494,21 @@ impl HarnessSessionHandle for ProbeHarnessSession {
 
     fn set_session_config<'a>(
         &'a self,
-        model: Option<&'a str>,
-        permission_mode: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        patch: &'a SessionOptionPatch,
+    ) -> BoxFuture<'a, Result<(), SessionConfigApplyError>> {
+        if !patch.session_options.is_empty() {
+            return Box::pin(async { Err(SessionConfigApplyError::unsupported()) });
+        }
+        let model = patch.model.as_deref();
+        let permission_mode = patch.permission_mode.as_deref();
         if let Some(m) = model
             && !self.capabilities.models.iter().any(|allowed| allowed == m)
         {
-            return Box::pin(async { Err(ContractErrorCategory::InvalidRequest) });
+            return Box::pin(async {
+                Err(SessionConfigApplyError::new(
+                    ContractErrorCategory::InvalidRequest,
+                ))
+            });
         }
         if let Some(pm) = permission_mode
             && !self
@@ -1491,7 +1517,11 @@ impl HarnessSessionHandle for ProbeHarnessSession {
                 .iter()
                 .any(|allowed| allowed.id == pm)
         {
-            return Box::pin(async { Err(ContractErrorCategory::InvalidRequest) });
+            return Box::pin(async {
+                Err(SessionConfigApplyError::new(
+                    ContractErrorCategory::InvalidRequest,
+                ))
+            });
         }
         if let Some(m) = model
             && let Ok(mut guard) = self.model.lock()
@@ -1661,21 +1691,35 @@ mod tests {
         assert_eq!(
             opened
                 .handle
-                .set_session_config(Some("invalid-model-xyz"), None)
+                .set_session_config(&SessionOptionPatch {
+                    model: Some("invalid-model-xyz".to_owned()),
+                    ..SessionOptionPatch::default()
+                })
                 .await,
-            Err(ContractErrorCategory::InvalidRequest)
+            Err(SessionConfigApplyError::new(
+                ContractErrorCategory::InvalidRequest
+            ))
         );
         assert_eq!(
             opened
                 .handle
-                .set_session_config(None, Some("invalid-perm-xyz"))
+                .set_session_config(&SessionOptionPatch {
+                    permission_mode: Some("invalid-perm-xyz".to_owned()),
+                    ..SessionOptionPatch::default()
+                })
                 .await,
-            Err(ContractErrorCategory::InvalidRequest)
+            Err(SessionConfigApplyError::new(
+                ContractErrorCategory::InvalidRequest
+            ))
         );
 
         opened
             .handle
-            .set_session_config(Some("gpt-5.4-codex"), Some("danger-full-access"))
+            .set_session_config(&SessionOptionPatch {
+                model: Some("gpt-5.4-codex".to_owned()),
+                permission_mode: Some("danger-full-access".to_owned()),
+                ..SessionOptionPatch::default()
+            })
             .await
             .expect("set_session_config");
 
@@ -1691,6 +1735,67 @@ mod tests {
             pi_opened
                 .handle
                 .prompt_with_effort("hello", &[], Some("high"))
+                .await,
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_six_boundary_flags_and_options_rejected() {
+        let port = ProbeHarnessPort::new();
+        let codex_caps = port.capabilities("codex").await;
+        assert!(codex_caps.supports_interactive_approval);
+        assert!(codex_caps.supports_elicitation);
+        assert!(codex_caps.supports_native_resume);
+        assert!(codex_caps.supports_external_sessions);
+        assert!(codex_caps.supports_external_preview);
+        assert!(codex_caps.supports_image_attachments);
+        assert!(codex_caps.option_descriptors.is_empty());
+
+        let pi_caps = port.capabilities("pi").await;
+        assert!(pi_caps.supports_interactive_approval);
+        assert!(pi_caps.supports_elicitation);
+        assert!(!pi_caps.supports_native_resume);
+        assert!(!pi_caps.supports_external_sessions);
+        assert!(!pi_caps.supports_external_preview);
+        assert!(!pi_caps.supports_image_attachments);
+        assert!(pi_caps.option_descriptors.is_empty());
+
+        let opened = port
+            .start_session(HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ".".to_owned(),
+                root_session_id: None,
+            })
+            .await
+            .expect("open codex probe session");
+        assert_eq!(
+            opened
+                .handle
+                .set_session_config(&SessionOptionPatch {
+                    session_options: std::collections::BTreeMap::from([(
+                        "undeclared_opt".to_owned(),
+                        "1".to_owned()
+                    )]),
+                    ..SessionOptionPatch::default()
+                })
+                .await,
+            Err(SessionConfigApplyError::unsupported())
+        );
+        assert_eq!(
+            opened
+                .handle
+                .prompt_with_options(
+                    "hi",
+                    &[],
+                    &TurnPromptOptions {
+                        effort: None,
+                        turn_options: std::collections::BTreeMap::from([(
+                            "undeclared_turn".to_owned(),
+                            "1".to_owned()
+                        )]),
+                    }
+                )
                 .await,
             Err(ContractErrorCategory::CapabilityUnsupported)
         );
@@ -1981,6 +2086,7 @@ mod tests {
                 HarnessInitialSessionConfig {
                     model: Some("gpt-5.4-codex".to_owned()),
                     permission_mode: Some("danger-full-access".to_owned()),
+                    ..HarnessInitialSessionConfig::default()
                 },
             )
             .await

@@ -586,4 +586,61 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
 
     guards.assertZeroErrors();
   });
+
+  test("WKBN-048: supportsImageAttachments 动态门控文件选择 accept 与图片上传/粘贴拦截并放行文档", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+
+    await page.goto("/?composer-preview=1");
+    await expect(page.getByTestId("composer-preview-page")).toHaveAttribute("data-ready", "true");
+
+    const fileInput = page.getByTestId("composer-file-input");
+
+    // 1. 支持图片的 Codex 会话：accept 包含 image/*
+    await expect(fileInput).toHaveAttribute("accept", /image\/\*/);
+
+    // 2. 切换为不支持图片的 AGY 会话：accept 自动剔除 image/*，保留文档类型
+    await page.getByTestId("preview-scenario-agy").click();
+    await expect(fileInput).not.toHaveAttribute("accept", /image\/\*/);
+    await expect(fileInput).toHaveAttribute("accept", /\.txt/);
+
+    const cmdBeforeImg = (await readPreviewMetrics(page)).commandCount;
+
+    // 2a. 直接通过文件选择传入 .png 图片：触发明确提示且绝不上传建立芯片
+    await fileInput.setInputFiles({
+      name: "blocked-shot.png",
+      mimeType: "image/png",
+      buffer: Buffer.from("png-bytes", "utf8"),
+    });
+    await expect(page.getByTestId("composer-inline-error")).toContainText("不支持图片附件");
+    await expect(page.locator('[data-testid^="composer-attachment-chip-"]')).toHaveCount(0);
+    expect((await readPreviewMetrics(page)).commandCount).toBe(cmdBeforeImg);
+
+    // 2b. 通过粘贴板传入截图：同样被前置报错拦截
+    await page.getByTestId("composer-input").evaluate((el) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(["png-bytes"], "pasted.png", { type: "image/png" }));
+      el.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt,
+        }),
+      );
+    });
+    await expect(page.getByTestId("composer-inline-error")).toContainText("不支持图片附件");
+    await expect(page.locator('[data-testid^="composer-attachment-chip-"]')).toHaveCount(0);
+
+    // 3. 同一不支持图片会话上传 .txt 文档：成功放行并生成附件芯片
+    await fileInput.setInputFiles({
+      name: "spec-notes.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("allowed document text", "utf8"),
+    });
+    await expect(page.locator('[data-testid^="composer-attachment-chip-"]')).toHaveCount(1);
+    await expect(page.getByTestId("composer-inline-error")).toHaveCount(0);
+
+    guards.assertZeroErrors();
+  });
 });

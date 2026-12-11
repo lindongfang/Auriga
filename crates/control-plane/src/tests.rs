@@ -1071,8 +1071,8 @@ mod runtime_tests {
     };
     use crate::ports::control_store::{ControlStore, InMemoryControlStore};
     use crate::ports::harness::{
-        BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
-        HarnessStreamEvent, OpenedHarnessSession,
+        BoxFuture, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+        OpenedHarnessSession,
     };
     use crate::ports::snapshot::{
         SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
@@ -1271,13 +1271,6 @@ mod runtime_tests {
     }
 
     impl HarnessPort for FakeHarnessPort {
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(HarnessConnectionHealth::Ready)
-        }
-
         fn start_session(
             &self,
             _spec: HarnessLaunchSpec,
@@ -1302,6 +1295,7 @@ mod runtime_tests {
                     initial_model: None,
 
                     initial_permission_mode: None,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -1331,6 +1325,7 @@ mod runtime_tests {
                     initial_model: None,
 
                     initial_permission_mode: None,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -1471,6 +1466,7 @@ mod runtime_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             ),
             (
@@ -1480,6 +1476,7 @@ mod runtime_tests {
                     text: "hi".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             ),
             (
@@ -1635,6 +1632,7 @@ mod runtime_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -1657,6 +1655,7 @@ mod runtime_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -1705,6 +1704,7 @@ mod runtime_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -1872,6 +1872,7 @@ mod runtime_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -1947,6 +1948,7 @@ mod runtime_tests {
                         text: format!("msg {i}"),
                         attachment_blob_ids: vec![],
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 })
                 .await;
@@ -1960,6 +1962,7 @@ mod runtime_tests {
                     text: "overflow".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -2025,6 +2028,7 @@ mod runtime_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -2056,6 +2060,7 @@ mod runtime_tests {
                     text: "run1".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -2323,6 +2328,7 @@ mod runtime_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -2385,6 +2391,7 @@ mod runtime_tests {
                     text: "stream".to_owned(),
                     attachment_blob_ids: vec![],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             })
             .await;
@@ -2722,8 +2729,8 @@ mod runtime_tests {
     #[tokio::test]
     async fn harness_config_commands_enforce_scope_and_redact_remote_paths() {
         use crate::ports::harness::{
-            ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec,
-            HarnessPort, OpenedHarnessSession,
+            ExternalPreviewResult, ExternalSessionPage, HarnessLaunchSpec, HarnessPort,
+            OpenedHarnessSession,
         };
         use auriga_contract::{
             DriverTrackWire, HarnessCapabilities, HarnessConfigUpdateParams,
@@ -2768,6 +2775,7 @@ mod runtime_tests {
                                 dangerous: false,
                             }],
                             default_permission_mode: Some("supervised".to_owned()),
+                            ..HarnessCapabilities::default()
                         },
                         display_name: Some("Codex".to_owned()),
                         custom_args: vec!["--secret-arg-SENTINEL".to_owned()],
@@ -2791,13 +2799,6 @@ mod runtime_tests {
         }
 
         impl HarnessPort for ConfigMockPort {
-            fn connection_health(
-                &self,
-                connection_id: &str,
-            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-                self.inner.connection_health(connection_id)
-            }
-
             fn start_session(
                 &self,
                 spec: HarnessLaunchSpec,
@@ -3163,8 +3164,8 @@ mod runtime_tests {
     async fn queued_prompt_dispatch_failure_clears_remaining_queue_and_syncs_attention() {
         use crate::domain::session_hub::{SessionHub, SessionResourcePolicy};
         use crate::ports::harness::{
-            HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
-            HarnessStreamEvent, OpenedHarnessSession,
+            HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+            OpenedHarnessSession,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::Notify;
@@ -3220,13 +3221,6 @@ mod runtime_tests {
         }
 
         impl HarnessPort for QueueFailPort {
-            fn connection_health(
-                &self,
-                _connection_id: &str,
-            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-                Ok(HarnessConnectionHealth::Ready)
-            }
-
             fn start_session(
                 &self,
                 _spec: HarnessLaunchSpec,
@@ -3252,6 +3246,7 @@ mod runtime_tests {
                         initial_model: None,
 
                         initial_permission_mode: None,
+                        initial_session_options: std::collections::BTreeMap::new(),
                     })
                 })
             }
@@ -3338,8 +3333,8 @@ mod runtime_tests {
         use crate::domain::session_hub::{SessionHub, SessionStreamEvent};
         use crate::ports::blob::{BlobLeasePort, InMemoryBlobLeasePort};
         use crate::ports::harness::{
-            HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
-            HarnessStreamEvent, OpenedHarnessSession,
+            HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+            OpenedHarnessSession,
         };
         use auriga_contract::{
             ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
@@ -3473,13 +3468,6 @@ mod runtime_tests {
         }
 
         impl HarnessPort for ScriptedPort {
-            fn connection_health(
-                &self,
-                _connection_id: &str,
-            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-                Ok(HarnessConnectionHealth::Ready)
-            }
-
             fn start_session(
                 &self,
                 spec: HarnessLaunchSpec,
@@ -3514,6 +3502,7 @@ mod runtime_tests {
                         initial_model: None,
 
                         initial_permission_mode: None,
+                        initial_session_options: std::collections::BTreeMap::new(),
                     })
                 })
             }
@@ -3548,6 +3537,7 @@ mod runtime_tests {
                         use_worktree: None,
                         base_branch: None,
                         new_branch: None,
+                        session_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await
@@ -3608,6 +3598,7 @@ mod runtime_tests {
                     text: "active-0".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -3621,6 +3612,7 @@ mod runtime_tests {
                         text: txt.to_owned(),
                         attachment_blob_ids: Vec::new(),
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await;
@@ -3690,6 +3682,7 @@ mod runtime_tests {
                     text: "next-P3".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -3744,6 +3737,7 @@ mod runtime_tests {
                         text: "lead".to_owned(),
                         attachment_blob_ids: Vec::new(),
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await;
@@ -3761,6 +3755,7 @@ mod runtime_tests {
                             text: q.to_owned(),
                             attachment_blob_ids: Vec::new(),
                             effort: None,
+                            turn_options: std::collections::BTreeMap::new(),
                         }),
                     )
                     .await;
@@ -3830,6 +3825,7 @@ mod runtime_tests {
                         text: "lead-ae".to_owned(),
                         attachment_blob_ids: Vec::new(),
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await;
@@ -3843,6 +3839,7 @@ mod runtime_tests {
                             text: q.to_owned(),
                             attachment_blob_ids: Vec::new(),
                             effort: None,
+                            turn_options: std::collections::BTreeMap::new(),
                         }),
                     )
                     .await;
@@ -3903,6 +3900,7 @@ mod runtime_tests {
                     text: "lead-sd".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -3915,6 +3913,7 @@ mod runtime_tests {
                     text: "SD-Q1".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -3942,12 +3941,12 @@ mod runtime_tests {
         use crate::domain::session_hub::SessionResourcePolicy;
         use crate::ports::blob::{BlobLeasePort, InMemoryBlobLeasePort, StagedBlobInfo};
         use crate::ports::harness::{
-            HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
-            HarnessStreamEvent, OpenedHarnessSession,
+            HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+            OpenedHarnessSession,
         };
         use auriga_contract::{
             ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
-            ExternalSessionPromptParams, SessionCreateParams, SessionPromptParams,
+            SessionCreateParams, SessionPromptParams,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::Mutex as TokioMutex;
@@ -4049,12 +4048,6 @@ mod runtime_tests {
             last_tx: Arc<TokioMutex<Option<mpsc::Sender<HarnessStreamEvent>>>>,
         }
         impl HarnessPort for FaultHarnessPort {
-            fn connection_health(
-                &self,
-                _connection_id: &str,
-            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-                Ok(HarnessConnectionHealth::Ready)
-            }
             fn start_session(
                 &self,
                 _spec: HarnessLaunchSpec,
@@ -4080,6 +4073,7 @@ mod runtime_tests {
                         initial_model: None,
 
                         initial_permission_mode: None,
+                        initial_session_options: std::collections::BTreeMap::new(),
                     })
                 })
             }
@@ -4163,6 +4157,7 @@ mod runtime_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -4183,6 +4178,7 @@ mod runtime_tests {
                     text: "   ".to_owned(),
                     attachment_blob_ids: vec!["0210000000000001".to_owned()],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -4204,6 +4200,7 @@ mod runtime_tests {
                     text: "hi".to_owned(),
                     attachment_blob_ids: vec!["0210000000000003".to_owned()],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -4223,15 +4220,18 @@ mod runtime_tests {
             .execute_idempotent_command(
                 &grant,
                 "ext21-fail",
-                CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
-                    workspace_path: env!("CARGO_MANIFEST_DIR").to_owned(),
-                    harness_id: "mock".to_owned(),
-                    native_session_id: "ext-nat-21".to_owned(),
-                    title: None,
-                    text: Some("resume-fail".to_owned()),
-                    attachment_blob_ids: vec!["0210000000000004".to_owned()],
-                    effort: None,
-                }),
+                CommandPayload::ExternalSessionPrompt(
+                    auriga_contract::ExternalSessionPromptParams {
+                        workspace_path: env!("CARGO_MANIFEST_DIR").to_owned(),
+                        harness_id: "mock".to_owned(),
+                        native_session_id: "ext-nat-21".to_owned(),
+                        title: None,
+                        text: Some("resume-fail".to_owned()),
+                        attachment_blob_ids: vec!["0210000000000004".to_owned()],
+                        effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
+                    },
+                ),
             )
             .await;
         assert!(matches!(
@@ -4266,6 +4266,7 @@ mod runtime_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -4284,6 +4285,7 @@ mod runtime_tests {
                     text: "active".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -4296,6 +4298,7 @@ mod runtime_tests {
                     text: "q1".to_owned(),
                     attachment_blob_ids: vec!["0210000000000005".to_owned()],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -4311,6 +4314,7 @@ mod runtime_tests {
                     text: "qfull".to_owned(),
                     attachment_blob_ids: vec!["0210000000000006".to_owned()],
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -4449,8 +4453,8 @@ mod runtime_tests {
     #[tokio::test]
     async fn control_plane_external_session_preview_enforces_frame_budget_fallback() {
         use crate::ports::harness::{
-            BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, HarnessConnectionHealth,
-            HarnessLaunchSpec, HarnessPort, OpenedHarnessSession,
+            BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, HarnessLaunchSpec, HarnessPort,
+            OpenedHarnessSession,
         };
         use auriga_contract::{
             ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
@@ -4461,13 +4465,6 @@ mod runtime_tests {
         struct OversizedPreviewPort;
 
         impl HarnessPort for OversizedPreviewPort {
-            fn connection_health(
-                &self,
-                _connection_id: &str,
-            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-                Ok(HarnessConnectionHealth::Ready)
-            }
-
             fn start_session(
                 &self,
                 _spec: HarnessLaunchSpec,
@@ -4588,8 +4585,8 @@ mod superset_control_tests {
     use crate::ports::blob::{BlobLeasePort, StagedBlobInfo};
     use crate::ports::control_store::InMemoryControlStore;
     use crate::ports::harness::{
-        BoxFuture, HarnessConnectionHealth, HarnessFileDiffItem, HarnessLaunchSpec, HarnessPort,
-        HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+        BoxFuture, HarnessFileDiffItem, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
+        HarnessStreamEvent, OpenedHarnessSession,
     };
     use crate::ports::snapshot::{
         RevertSnapshotResult, SnapshotReadSource, SnapshotRecoverySource, SnapshotRecoveryState,
@@ -5019,13 +5016,6 @@ mod superset_control_tests {
     }
 
     impl HarnessPort for SupersetFakeHarnessPort {
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(HarnessConnectionHealth::Ready)
-        }
-
         fn start_session(
             &self,
             _spec: HarnessLaunchSpec,
@@ -5051,6 +5041,7 @@ mod superset_control_tests {
                     initial_model: None,
 
                     initial_permission_mode: None,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -5081,6 +5072,7 @@ mod superset_control_tests {
                     initial_model: None,
 
                     initial_permission_mode: None,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -5189,6 +5181,7 @@ mod superset_control_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -5217,6 +5210,7 @@ mod superset_control_tests {
                     text: "refactor cleanly".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: Some("high".to_owned()),
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -5283,6 +5277,7 @@ mod superset_control_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -5320,6 +5315,7 @@ mod superset_control_tests {
                     text: "long running".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -5624,6 +5620,7 @@ mod superset_control_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -5651,6 +5648,7 @@ mod superset_control_tests {
                     text: "notifier prompt".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: Some("high".to_owned()),
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -5671,6 +5669,7 @@ mod superset_control_tests {
                     text: "remote active prompt".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: Some("medium".to_owned()),
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -5891,8 +5890,7 @@ mod c01_contract_stubs_tests {
     use crate::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind, TrustGate};
     use crate::ports::control_store::InMemoryControlStore;
     use crate::ports::harness::{
-        BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
-        OpenedHarnessSession,
+        BoxFuture, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, OpenedHarnessSession,
     };
     use crate::ports::snapshot::{
         SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
@@ -5901,13 +5899,6 @@ mod c01_contract_stubs_tests {
     struct DefaultStubHarnessPort;
 
     impl HarnessPort for DefaultStubHarnessPort {
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(HarnessConnectionHealth::Ready)
-        }
-
         fn start_session(
             &self,
             _spec: HarnessLaunchSpec,
@@ -5992,6 +5983,7 @@ mod c01_contract_stubs_tests {
                     session_id: "s1".to_owned(),
                     model: Some("gpt-5.4".to_owned()),
                     permission_mode: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }
             )),
             CommandDurability::Persistent
@@ -6001,9 +5993,13 @@ mod c01_contract_stubs_tests {
         let dummy_handle = DummySessionHandle;
         assert_eq!(
             dummy_handle
-                .set_session_config(Some("gpt-5.4"), Some("workspace-write"))
+                .set_session_config(&crate::ports::harness::SessionOptionPatch {
+                    model: Some("gpt-5.4".to_owned()),
+                    permission_mode: Some("workspace-write".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
+                })
                 .await,
-            Err(ContractErrorCategory::CapabilityUnsupported)
+            Err(crate::ports::harness::SessionConfigApplyError::unsupported())
         );
 
         // 3. 建立四类连接角色。
@@ -6079,6 +6075,7 @@ mod c01_contract_stubs_tests {
             session_id: "s-any".to_owned(),
             model: Some("gpt-5.4".to_owned()),
             permission_mode: Some("workspace-write".to_owned()),
+            session_options: std::collections::BTreeMap::new(),
         });
         for (idx, cmd, expected_authorized_err) in [
             (0, rename_cmd, ContractErrorCategory::InvalidRequest),
@@ -6138,6 +6135,7 @@ mod c01_contract_stubs_tests {
                     use_worktree: Some(false),
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -6159,6 +6157,7 @@ mod c01_contract_stubs_tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             SessionCreateParams {
                 workspace_path: "D:/repo-c01".to_owned(),
@@ -6169,6 +6168,7 @@ mod c01_contract_stubs_tests {
                 use_worktree: Some(true),
                 base_branch: Some("main".to_owned()),
                 new_branch: Some("feat/wt".to_owned()),
+                session_options: std::collections::BTreeMap::new(),
             },
         ]
         .into_iter()
@@ -6214,6 +6214,7 @@ mod c01_contract_stubs_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -6570,9 +6571,7 @@ mod b01_session_rename_tests {
     };
     use crate::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind, TrustGate};
     use crate::ports::control_store::{ControlStore, InMemoryControlStore};
-    use crate::ports::harness::{
-        BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, OpenedHarnessSession,
-    };
+    use crate::ports::harness::{BoxFuture, HarnessLaunchSpec, HarnessPort, OpenedHarnessSession};
     use crate::ports::snapshot::{
         SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
     };
@@ -6583,13 +6582,6 @@ mod b01_session_rename_tests {
     }
 
     impl HarnessPort for CountingZeroProcessHarnessPort {
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(HarnessConnectionHealth::Ready)
-        }
-
         fn start_session(
             &self,
             _spec: HarnessLaunchSpec,
@@ -6786,6 +6778,7 @@ mod b01_session_rename_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -6809,6 +6802,7 @@ mod b01_session_rename_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -7089,8 +7083,8 @@ mod b01_session_rename_tests {
     async fn acp_042_session_actor_plan_checklist_sequencing_and_subagent_isolation() {
         use crate::domain::session_hub::{SessionHub, SessionResourcePolicy, SessionStreamEvent};
         use crate::ports::harness::{
-            HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
-            HarnessStreamEvent, OpenedHarnessSession,
+            HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+            OpenedHarnessSession,
         };
         use auriga_contract::{
             DeltaMergeMode, PlanChecklistItem, PlanChecklistItemStatus, PlanChecklistPayload,
@@ -7233,12 +7227,6 @@ mod b01_session_rename_tests {
 
         struct PlanPort;
         impl HarnessPort for PlanPort {
-            fn connection_health(
-                &self,
-                _connection_id: &str,
-            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-                Ok(HarnessConnectionHealth::Ready)
-            }
             fn start_session(
                 &self,
                 _spec: HarnessLaunchSpec,
@@ -7259,6 +7247,7 @@ mod b01_session_rename_tests {
                         session_capabilities: None,
                         initial_model: None,
                         initial_permission_mode: None,
+                        initial_session_options: std::collections::BTreeMap::new(),
                     })
                 })
             }
@@ -7390,8 +7379,8 @@ mod worktree_control_plane_tests {
         ControlStore, ControlStoreError, InMemoryControlStore, SessionRecord, WorkspaceRecord,
     };
     use crate::ports::harness::{
-        BoxFuture, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort,
-        HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+        BoxFuture, ExternalSessionPage, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
+        HarnessStreamEvent, OpenedHarnessSession,
     };
     use crate::ports::snapshot::{
         SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
@@ -7461,13 +7450,6 @@ mod worktree_control_plane_tests {
     }
 
     impl HarnessPort for MockWtHarness {
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(HarnessConnectionHealth::Ready)
-        }
-
         fn start_session(
             &self,
             _spec: HarnessLaunchSpec,
@@ -7490,6 +7472,7 @@ mod worktree_control_plane_tests {
                     initial_model: None,
 
                     initial_permission_mode: None,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -7517,6 +7500,7 @@ mod worktree_control_plane_tests {
                     initial_model: None,
 
                     initial_permission_mode: None,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -7790,6 +7774,7 @@ mod worktree_control_plane_tests {
                     use_worktree: Some(true),
                     base_branch: None,
                     new_branch: Some(String::new()),
+                    session_options: std::collections::BTreeMap::new(),
                 },
             ),
             (
@@ -7803,6 +7788,7 @@ mod worktree_control_plane_tests {
                     use_worktree: Some(true),
                     base_branch: Some("   ".to_owned()),
                     new_branch: Some("feat/x".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 },
             ),
             (
@@ -7816,6 +7802,7 @@ mod worktree_control_plane_tests {
                     use_worktree: Some(false),
                     base_branch: None,
                     new_branch: Some("feat/x".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 },
             ),
         ] {
@@ -7847,6 +7834,7 @@ mod worktree_control_plane_tests {
                     use_worktree: Some(true),
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -7865,6 +7853,7 @@ mod worktree_control_plane_tests {
                     text: "wake".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -8081,6 +8070,7 @@ mod worktree_control_plane_tests {
                     use_worktree: Some(false),
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -8126,6 +8116,7 @@ mod worktree_control_plane_tests {
                     use_worktree: Some(true),
                     base_branch: None,
                     new_branch: Some("feat/wt-arch-gate".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -8165,6 +8156,7 @@ mod worktree_control_plane_tests {
                     text: "hi".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -8225,8 +8217,8 @@ mod sess_025_026_config_update_tests {
     use crate::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind, TrustGate};
     use crate::ports::control_store::InMemoryControlStore;
     use crate::ports::harness::{
-        BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
-        HarnessStreamEvent, OpenedHarnessSession,
+        BoxFuture, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+        OpenedHarnessSession,
     };
     use crate::ports::snapshot::{
         SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
@@ -8281,16 +8273,15 @@ mod sess_025_026_config_update_tests {
 
         fn set_session_config<'a>(
             &'a self,
-            model: Option<&'a str>,
-            permission_mode: Option<&'a str>,
-        ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+            patch: &'a crate::ports::harness::SessionOptionPatch,
+        ) -> BoxFuture<'a, Result<(), crate::ports::harness::SessionConfigApplyError>> {
             self.state.set_config_calls.fetch_add(1, Ordering::SeqCst);
-            let m = model.map(str::to_owned);
-            let pm = permission_mode.map(str::to_owned);
+            let m = patch.model.clone();
+            let pm = patch.permission_mode.clone();
             let state = Arc::clone(&self.state);
             Box::pin(async move {
                 if let Some(err) = state.fail_set_config_with.lock().ok().and_then(|g| *g) {
-                    return Err(err);
+                    return Err(crate::ports::harness::SessionConfigApplyError::new(err));
                 }
                 if let Ok(mut applied) = state.applied_configs.lock() {
                     applied.push((m, pm));
@@ -8310,13 +8301,6 @@ mod sess_025_026_config_update_tests {
     }
 
     impl HarnessPort for ConfigurableStubHarnessPort {
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(HarnessConnectionHealth::Ready)
-        }
-
         fn capabilities(&self, harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
             let caps = self
                 .state
@@ -8361,6 +8345,7 @@ mod sess_025_026_config_update_tests {
                     session_capabilities,
                     initial_model,
                     initial_permission_mode,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -8399,6 +8384,7 @@ mod sess_025_026_config_update_tests {
                     session_capabilities,
                     initial_model,
                     initial_permission_mode,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -8567,6 +8553,7 @@ mod sess_025_026_config_update_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -8589,6 +8576,7 @@ mod sess_025_026_config_update_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -8604,6 +8592,7 @@ mod sess_025_026_config_update_tests {
             session_id: codex_sid.clone(),
             model: Some("gpt-5.4-mini".to_owned()),
             permission_mode: Some("read-only".to_owned()),
+            session_options: std::collections::BTreeMap::new(),
         });
         for (tag, grant) in [("adm", &admin_grant), ("not", &notifier_grant)] {
             assert!(matches!(
@@ -8624,31 +8613,37 @@ mod sess_025_026_config_update_tests {
                 session_id: "   ".to_owned(),
                 model: Some("gpt-5.4".to_owned()),
                 permission_mode: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             SessionConfigUpdateParams {
                 session_id: codex_sid.clone(),
                 model: None,
                 permission_mode: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             SessionConfigUpdateParams {
                 session_id: codex_sid.clone(),
                 model: Some("  ".to_owned()),
                 permission_mode: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             SessionConfigUpdateParams {
                 session_id: "nonexistent-sid".to_owned(),
                 model: Some("gpt-5.4".to_owned()),
                 permission_mode: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             SessionConfigUpdateParams {
                 session_id: codex_sid.clone(),
                 model: Some("bad\nmodel".to_owned()),
                 permission_mode: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             SessionConfigUpdateParams {
                 session_id: codex_sid.clone(),
                 model: None,
                 permission_mode: Some("--yolo".to_owned()),
+                session_options: std::collections::BTreeMap::new(),
             },
         ]
         .into_iter()
@@ -8678,6 +8673,7 @@ mod sess_025_026_config_update_tests {
                     session_id: pi_sid.clone(),
                     model: None,
                     permission_mode: Some("read-only".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -8709,6 +8705,7 @@ mod sess_025_026_config_update_tests {
                     session_id: pi_sid,
                     model: Some("claude-sonnet-4".to_owned()),
                     permission_mode: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -8728,6 +8725,7 @@ mod sess_025_026_config_update_tests {
                     text: "hello".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -8755,6 +8753,7 @@ mod sess_025_026_config_update_tests {
                     session_id: codex_sid.clone(),
                     model: Some("gpt-5.4".to_owned()),
                     permission_mode: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -8773,6 +8772,7 @@ mod sess_025_026_config_update_tests {
                     session_id: codex_sid,
                     model: Some("gpt-5.4".to_owned()),
                     permission_mode: Some("danger-full-access".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -8857,6 +8857,7 @@ mod sess_025_026_config_update_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -8877,6 +8878,7 @@ mod sess_025_026_config_update_tests {
                     text: "p1".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -8892,6 +8894,7 @@ mod sess_025_026_config_update_tests {
                     session_id: codex_sid.clone(),
                     model: Some("gpt-5.4-mini".to_owned()),
                     permission_mode: Some("read-only".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -8932,6 +8935,7 @@ mod sess_025_026_config_update_tests {
                     session_id: codex_sid.clone(),
                     model: Some("gpt-5.4-mini".to_owned()),
                     permission_mode: Some("read-only".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -8997,6 +9001,7 @@ mod sess_025_026_config_update_tests {
                     text: "resume-observe-native".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -9038,6 +9043,7 @@ mod sess_025_026_config_update_tests {
                     session_id: codex_sid.clone(),
                     model: Some("gpt-5.4-mini".to_owned()),
                     permission_mode: Some("read-only".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -9056,6 +9062,7 @@ mod sess_025_026_config_update_tests {
                     text: "must-not-run".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -9082,6 +9089,7 @@ mod sess_025_026_config_update_tests {
                     text: "run-with-restored-cfg".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -9130,6 +9138,7 @@ mod sess_025_026_config_update_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -9153,6 +9162,7 @@ mod sess_025_026_config_update_tests {
                     text: "hi".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -9168,6 +9178,7 @@ mod sess_025_026_config_update_tests {
                     text: "hi-again".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -9320,13 +9331,6 @@ mod b06_elicitation_tests {
     }
 
     impl HarnessPort for ScriptedElicitationPort {
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<crate::ports::harness::HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(crate::ports::harness::HarnessConnectionHealth::Ready)
-        }
-
         fn start_session(
             &self,
             _spec: HarnessLaunchSpec,
@@ -9340,6 +9344,7 @@ mod b06_elicitation_tests {
                     session_capabilities: None,
                     initial_model: None,
                     initial_permission_mode: None,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -9358,6 +9363,7 @@ mod b06_elicitation_tests {
                     session_capabilities: None,
                     initial_model: None,
                     initial_permission_mode: None,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -9467,6 +9473,7 @@ mod b06_elicitation_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -9488,6 +9495,7 @@ mod b06_elicitation_tests {
                     text: "请提问".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -9782,6 +9790,7 @@ mod b06_elicitation_tests {
                     text: "第二轮".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -9899,9 +9908,7 @@ mod b07_workspace_fs_tests {
     use crate::ports::control_store::{
         ControlStore, InMemoryControlStore, SessionRecord, WorkspaceRecord,
     };
-    use crate::ports::harness::{
-        BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, OpenedHarnessSession,
-    };
+    use crate::ports::harness::{BoxFuture, HarnessLaunchSpec, HarnessPort, OpenedHarnessSession};
     use crate::ports::snapshot::{
         SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
     };
@@ -9938,13 +9945,6 @@ mod b07_workspace_fs_tests {
     struct StubHarnessPort;
 
     impl HarnessPort for StubHarnessPort {
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(HarnessConnectionHealth::Ready)
-        }
-
         fn start_session(
             &self,
             _spec: HarnessLaunchSpec,
@@ -10780,8 +10780,8 @@ mod cp01_session_init_config_tests {
         StoreReadiness, TrustRecordSignFn, WorkspaceRecord,
     };
     use crate::ports::harness::{
-        BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
-        HarnessStreamEvent, OpenedHarnessSession,
+        BoxFuture, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+        OpenedHarnessSession,
     };
     use crate::ports::snapshot::{
         SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
@@ -11154,16 +11154,15 @@ mod cp01_session_init_config_tests {
 
         fn set_session_config<'a>(
             &'a self,
-            model: Option<&'a str>,
-            permission_mode: Option<&'a str>,
-        ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+            patch: &'a crate::ports::harness::SessionOptionPatch,
+        ) -> BoxFuture<'a, Result<(), crate::ports::harness::SessionConfigApplyError>> {
             self.state.set_config_calls.fetch_add(1, Ordering::SeqCst);
-            let m = model.map(str::to_owned);
-            let pm = permission_mode.map(str::to_owned);
+            let m = patch.model.clone();
+            let pm = patch.permission_mode.clone();
             let state = Arc::clone(&self.state);
             Box::pin(async move {
                 if let Some(err) = state.fail_set_config_with.lock().ok().and_then(|g| *g) {
-                    return Err(err);
+                    return Err(crate::ports::harness::SessionConfigApplyError::new(err));
                 }
                 if let Ok(mut applied) = state.applied_configs.lock() {
                     applied.push((m, pm));
@@ -11183,13 +11182,6 @@ mod cp01_session_init_config_tests {
     }
 
     impl HarnessPort for Cp01StubHarnessPort {
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(HarnessConnectionHealth::Ready)
-        }
-
         fn capabilities(&self, harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
             let caps = self
                 .state
@@ -11240,6 +11232,7 @@ mod cp01_session_init_config_tests {
                     session_capabilities,
                     initial_model,
                     initial_permission_mode,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -11278,6 +11271,7 @@ mod cp01_session_init_config_tests {
                     session_capabilities,
                     initial_model,
                     initial_permission_mode,
+                    initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
         }
@@ -11656,6 +11650,7 @@ mod cp01_session_init_config_tests {
             use_worktree: Some(true),
             base_branch: None,
             new_branch: Some("feat/unauth".to_owned()),
+            session_options: std::collections::BTreeMap::new(),
         });
         assert!(matches!(
             admin.command("s33-unauth-adm", unauth_cmd.clone()).await,
@@ -11688,6 +11683,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: Some(true),
                     base_branch: None,
                     new_branch: Some("feat/bad-1".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 },
                 ContractErrorCategory::InvalidRequest,
             ),
@@ -11702,6 +11698,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 },
                 ContractErrorCategory::InvalidRequest,
             ),
@@ -11716,6 +11713,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: Some(true),
                     base_branch: None,
                     new_branch: Some("feat/bad-2".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 },
                 ContractErrorCategory::InvalidRequest,
             ),
@@ -11730,6 +11728,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 },
                 ContractErrorCategory::InvalidRequest,
             ),
@@ -11744,6 +11743,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: Some(true),
                     base_branch: None,
                     new_branch: Some("feat/bad-3".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 },
                 ContractErrorCategory::CapabilityUnsupported,
             ),
@@ -11758,6 +11758,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 },
                 ContractErrorCategory::CapabilityUnsupported,
             ),
@@ -11785,6 +11786,7 @@ mod cp01_session_init_config_tests {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         });
         let first_codex_outcome = owner
             .command("s33-ok-codex", codex_create_cmd.clone())
@@ -11819,6 +11821,7 @@ mod cp01_session_init_config_tests {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         });
         let agy_sid = match remote.command("s33-ok-agy", agy_create_cmd).await {
             CommandOutcome::Ok {
@@ -11935,6 +11938,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -12003,6 +12007,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -12021,6 +12026,7 @@ mod cp01_session_init_config_tests {
                         text: "hello".to_owned(),
                         attachment_blob_ids: Vec::new(),
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await,
@@ -12064,6 +12070,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -12085,6 +12092,7 @@ mod cp01_session_init_config_tests {
                         text: "must-fail".to_owned(),
                         attachment_blob_ids: Vec::new(),
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await,
@@ -12124,6 +12132,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -12144,6 +12153,7 @@ mod cp01_session_init_config_tests {
                         text: "must-fail-oob".to_owned(),
                         attachment_blob_ids: Vec::new(),
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await,
@@ -12191,6 +12201,7 @@ mod cp01_session_init_config_tests {
                     session_id: badmodel_sid.clone(),
                     model: None,
                     permission_mode: Some("ask".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await;
@@ -12242,6 +12253,7 @@ mod cp01_session_init_config_tests {
                         text: "now-works".to_owned(),
                         attachment_blob_ids: Vec::new(),
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await,
@@ -12267,6 +12279,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -12287,6 +12300,7 @@ mod cp01_session_init_config_tests {
                         text: "must-not-run".to_owned(),
                         attachment_blob_ids: Vec::new(),
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await,
@@ -12366,6 +12380,7 @@ mod cp01_session_init_config_tests {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         });
         for (tag, g) in [("adm", &admin_grant), ("not", &notifier_grant)] {
             assert!(matches!(
@@ -12392,6 +12407,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -12413,6 +12429,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -12519,13 +12536,6 @@ mod cp01_session_init_config_tests {
                     .and_then(|m| m.get(harness_id).copied())
                     .unwrap_or(Ok(()));
                 Box::pin(async move { res })
-            }
-
-            fn connection_health(
-                &self,
-                _connection_id: &str,
-            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-                Ok(HarnessConnectionHealth::Ready)
             }
 
             fn capabilities(&self, harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
@@ -12912,6 +12922,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InvalidRequest,
             "Harness 驱动标识不能为空"
@@ -12926,6 +12937,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InvalidRequest,
             "工作区目录路径不能为空"
@@ -12940,6 +12952,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InvalidRequest,
             "目标工作区目录不存在"
@@ -12954,6 +12967,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InvalidRequest,
             "不是有效目录"
@@ -12968,6 +12982,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InvalidRequest,
             "权限不足"
@@ -13006,6 +13021,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: Some(true),
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 },
                 cat,
                 substr
@@ -13024,6 +13040,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InvalidRequest,
             "所选模型标识不能为空白"
@@ -13038,6 +13055,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InvalidRequest,
             "所选权限模式标识不能为空白"
@@ -13052,6 +13070,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InvalidRequest,
             "所选模型标识包含非法控制字符或超过长度上限"
@@ -13066,6 +13085,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InvalidRequest,
             "所选权限模式不受当前驱动支持"
@@ -13080,6 +13100,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::CapabilityUnsupported,
             "当前驱动不支持指定权限模式"
@@ -13097,6 +13118,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: Some(true),
                 base_branch: Some("   ".to_owned()),
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InvalidRequest,
             "基准分支名称不能为空白"
@@ -13111,6 +13133,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: Some(true),
                 base_branch: None,
                 new_branch: Some("  ".to_owned()),
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InvalidRequest,
             "目标新建分支名称不能为空白"
@@ -13125,6 +13148,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: Some(false),
                 base_branch: Some("main".to_owned()),
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InvalidRequest,
             "未启用 Git Worktree 隔离时不能指定基准分支或目标分支"
@@ -13172,6 +13196,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: Some(true),
                     base_branch: Some("main".to_owned()),
                     new_branch: Some("feat/test".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 },
                 cat,
                 substr
@@ -13192,6 +13217,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InternalUnavailable,
             "控制面存储不可用"
@@ -13208,6 +13234,7 @@ mod cp01_session_init_config_tests {
                 use_worktree: None,
                 base_branch: None,
                 new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
             },
             ContractErrorCategory::InvalidRequest,
             "记录冲突"
@@ -13255,6 +13282,7 @@ mod cp01_session_init_config_tests {
                     use_worktree: Some(true),
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -13303,7 +13331,7 @@ mod p3_cp1_issue424_tests {
     use crate::ingress::session::{ConnectionRegistry, IngressPeerAuth, serve_connection};
     use crate::ports::control_store::InMemoryControlStore;
     use crate::ports::harness::{
-        BoxFuture, HarnessConnectionHealth, HarnessElicitationDecision, HarnessElicitationRequest,
+        BoxFuture, HarnessElicitationDecision, HarnessElicitationRequest,
         HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessNativeLifecycle,
         HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest, HarnessPort,
         HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession, StartedHarnessSession,
@@ -13351,9 +13379,12 @@ mod p3_cp1_issue424_tests {
         resume_calls: AtomicUsize,
         set_config_calls: AtomicUsize,
         set_config_payloads: Mutex<Vec<(Option<String>, Option<String>)>>,
+        set_config_option_payloads: Mutex<Vec<crate::ports::harness::SessionOptionPatch>>,
+        partial_set_config_error: Mutex<Option<crate::ports::harness::SessionConfigApplyError>>,
         reapply_on_resume: AtomicBool,
         shutdown_calls: AtomicUsize,
         effort_prompts: Mutex<Vec<Option<String>>>,
+        turn_option_prompts: Mutex<Vec<std::collections::BTreeMap<String, String>>>,
         review_calls: AtomicUsize,
         fork_calls: AtomicUsize,
         reload_env_calls: Mutex<Vec<Option<String>>>,
@@ -13361,6 +13392,7 @@ mod p3_cp1_issue424_tests {
         auto_finish_turns: AtomicBool,
         opened_initial_model: Mutex<Option<String>>,
         opened_initial_mode: Mutex<Option<String>>,
+        opened_initial_session_options: Mutex<std::collections::BTreeMap<String, String>>,
         opened_session_caps: Mutex<Option<HarnessCapabilities>>,
         event_senders: Mutex<Vec<mpsc::Sender<HarnessStreamEvent>>>,
     }
@@ -13375,9 +13407,12 @@ mod p3_cp1_issue424_tests {
                 resume_calls: AtomicUsize::new(0),
                 set_config_calls: AtomicUsize::new(0),
                 set_config_payloads: Mutex::new(Vec::new()),
+                set_config_option_payloads: Mutex::new(Vec::new()),
+                partial_set_config_error: Mutex::new(None),
                 reapply_on_resume: AtomicBool::new(false),
                 shutdown_calls: AtomicUsize::new(0),
                 effort_prompts: Mutex::new(Vec::new()),
+                turn_option_prompts: Mutex::new(Vec::new()),
                 review_calls: AtomicUsize::new(0),
                 fork_calls: AtomicUsize::new(0),
                 reload_env_calls: Mutex::new(Vec::new()),
@@ -13385,6 +13420,7 @@ mod p3_cp1_issue424_tests {
                 auto_finish_turns: AtomicBool::new(true),
                 opened_initial_model: Mutex::new(None),
                 opened_initial_mode: Mutex::new(None),
+                opened_initial_session_options: Mutex::new(std::collections::BTreeMap::new()),
                 opened_session_caps: Mutex::new(None),
                 event_senders: Mutex::new(Vec::new()),
             }
@@ -13433,6 +13469,18 @@ mod p3_cp1_issue424_tests {
             })
         }
 
+        fn prompt_with_options<'a>(
+            &'a self,
+            text: &'a str,
+            attachment_blob_ids: &'a [String],
+            options: &'a crate::ports::harness::TurnPromptOptions,
+        ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+            if let Ok(mut turns) = self.state.turn_option_prompts.lock() {
+                turns.push(options.turn_options.clone());
+            }
+            self.prompt_with_effort(text, attachment_blob_ids, options.effort.as_deref())
+        }
+
         fn start_review(
             &self,
             _target: ReviewTargetWire,
@@ -13451,14 +13499,27 @@ mod p3_cp1_issue424_tests {
 
         fn set_session_config<'a>(
             &'a self,
-            model: Option<&'a str>,
-            permission_mode: Option<&'a str>,
-        ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+            patch: &'a crate::ports::harness::SessionOptionPatch,
+        ) -> BoxFuture<'a, Result<(), crate::ports::harness::SessionConfigApplyError>> {
             self.state.set_config_calls.fetch_add(1, Ordering::SeqCst);
             if let Ok(mut payloads) = self.state.set_config_payloads.lock() {
-                payloads.push((model.map(str::to_owned), permission_mode.map(str::to_owned)));
+                payloads.push((patch.model.clone(), patch.permission_mode.clone()));
             }
-            Box::pin(async { Ok(()) })
+            if let Ok(mut patches) = self.state.set_config_option_payloads.lock() {
+                patches.push(patch.clone());
+            }
+            let injected = self
+                .state
+                .partial_set_config_error
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
+            Box::pin(async move {
+                if let Some(err) = injected {
+                    return Err(err);
+                }
+                Ok(())
+            })
         }
 
         fn requires_runtime_config_reapply_on_resume(&self) -> bool {
@@ -13497,13 +13558,6 @@ mod p3_cp1_issue424_tests {
                 .and_then(|m| m.get(harness_id).copied())
                 .unwrap_or(HarnessNativeLifecycle::SessionProcess);
             Box::pin(async move { lc })
-        }
-
-        fn connection_health(
-            &self,
-            _connection_id: &str,
-        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-            Ok(HarnessConnectionHealth::Ready)
         }
 
         fn capabilities(&self, harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
@@ -13553,6 +13607,13 @@ mod p3_cp1_issue424_tests {
                 .lock()
                 .ok()
                 .and_then(|g| g.clone());
+            let initial_session_options = self
+                .state
+                .opened_initial_session_options
+                .lock()
+                .ok()
+                .map(|g| g.clone())
+                .unwrap_or_default();
             let session_capabilities = self
                 .state
                 .opened_session_caps
@@ -13574,6 +13635,7 @@ mod p3_cp1_issue424_tests {
                         session_capabilities,
                         initial_model,
                         initial_permission_mode,
+                        initial_session_options,
                     },
                     initial_config_applied: applied,
                 })
@@ -13602,6 +13664,13 @@ mod p3_cp1_issue424_tests {
                 .lock()
                 .ok()
                 .and_then(|g| g.clone());
+            let initial_session_options = self
+                .state
+                .opened_initial_session_options
+                .lock()
+                .ok()
+                .map(|g| g.clone())
+                .unwrap_or_default();
             let session_capabilities = self
                 .state
                 .opened_session_caps
@@ -13620,6 +13689,7 @@ mod p3_cp1_issue424_tests {
                     session_capabilities,
                     initial_model,
                     initial_permission_mode,
+                    initial_session_options,
                 })
             })
         }
@@ -13731,6 +13801,7 @@ mod p3_cp1_issue424_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -13785,6 +13856,7 @@ mod p3_cp1_issue424_tests {
                     session_id: sid1.clone(),
                     model: Some("anthropic/claude-opus-custom".to_owned()),
                     permission_mode: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -13817,6 +13889,7 @@ mod p3_cp1_issue424_tests {
                         use_worktree: None,
                         base_branch: None,
                         new_branch: None,
+                        session_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await,
@@ -13833,6 +13906,7 @@ mod p3_cp1_issue424_tests {
                         session_id: sid2.clone(),
                         model: Some(bad.to_owned()),
                         permission_mode: None,
+                        session_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await,
@@ -13852,6 +13926,7 @@ mod p3_cp1_issue424_tests {
                     session_id: sid1,
                     model: None,
                     permission_mode: Some("--dangerously-skip-permissions".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -13868,6 +13943,7 @@ mod p3_cp1_issue424_tests {
                     session_id: sid2,
                     model: None,
                     permission_mode: Some("read-only".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -13914,6 +13990,7 @@ mod p3_cp1_issue424_tests {
                     text: "hello".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -13946,6 +14023,7 @@ mod p3_cp1_issue424_tests {
                         text: format!("turn-{turn}"),
                         attachment_blob_ids: Vec::new(),
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await,
@@ -13960,6 +14038,7 @@ mod p3_cp1_issue424_tests {
                 HarnessInitialSessionConfig {
                     model: Some("custom/o4-pro".to_owned()),
                     permission_mode: Some("read-only".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 }
             );
         }
@@ -13978,6 +14057,7 @@ mod p3_cp1_issue424_tests {
                     text: "after-resume-1".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -14018,6 +14098,7 @@ mod p3_cp1_issue424_tests {
                     text: "next-turn".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -14034,6 +14115,7 @@ mod p3_cp1_issue424_tests {
                     text: "after-resume-2".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -14144,6 +14226,7 @@ mod p3_cp1_issue424_tests {
                         text: "long-running".to_owned(),
                         attachment_blob_ids: Vec::new(),
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await,
@@ -14343,6 +14426,7 @@ mod p3_cp1_issue424_tests {
                     text: "deep think".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -14662,6 +14746,7 @@ mod p3_cp1_issue424_tests {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         });
         assert_eq!(
             command_operation_meta(&create_cmd).durability,
@@ -14847,6 +14932,7 @@ mod p3_cp1_issue424_tests {
                     text: "use high effort".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: Some(" high ".to_owned()),
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -14873,6 +14959,7 @@ mod p3_cp1_issue424_tests {
                     text: "bad effort".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: Some("ultra".to_owned()),
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -15024,6 +15111,7 @@ mod p3_cp1_issue424_tests {
                         text: "hello".to_owned(),
                         attachment_blob_ids: Vec::new(),
                         effort: Some("high".to_owned()),
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await,
@@ -15118,6 +15206,7 @@ mod p3_cp1_issue424_tests {
                     text: "init".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -15131,6 +15220,7 @@ mod p3_cp1_issue424_tests {
                     session_id: sid_changed.clone(),
                     model: Some("gpt-5.4-mini".to_owned()),
                     permission_mode: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -15151,6 +15241,7 @@ mod p3_cp1_issue424_tests {
                     text: "after-unload".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -15198,6 +15289,7 @@ mod p3_cp1_issue424_tests {
                     text: "init".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -15214,6 +15306,7 @@ mod p3_cp1_issue424_tests {
                     text: "after-clean-unload".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -15269,6 +15362,7 @@ mod p3_cp1_issue424_tests {
                     text: "after-unarchive".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -15288,6 +15382,7 @@ mod p3_cp1_issue424_tests {
                     session_id: sid_clean.clone(),
                     model: Some("gpt-5.4-mini".to_owned()),
                     permission_mode: Some("read-only".to_owned()),
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -15410,6 +15505,7 @@ mod p3_cp1_issue424_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -15433,6 +15529,7 @@ mod p3_cp1_issue424_tests {
                     text: "auth".to_owned(),
                     attachment_blob_ids: Vec::new(),
                     effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await,
@@ -15666,6 +15763,7 @@ mod p3_cp1_issue424_tests {
                     use_worktree: None,
                     base_branch: None,
                     new_branch: None,
+                    session_options: std::collections::BTreeMap::new(),
                 }),
             )
             .await
@@ -15693,6 +15791,7 @@ mod p3_cp1_issue424_tests {
                         text: "auth".to_owned(),
                         attachment_blob_ids: Vec::new(),
                         effort: None,
+                        turn_options: std::collections::BTreeMap::new(),
                     }),
                 )
                 .await,
@@ -15796,5 +15895,570 @@ mod p3_cp1_issue424_tests {
             HarnessElicitationDecision::UrlAuthCompleted
         );
         unsupported_app.shutdown_sessions().await;
+    }
+
+    fn option_descriptor_fixture(
+        key: &str,
+        scope: auriga_contract::SessionOptionScopeWire,
+        choices: &[(&str, &str)],
+        default_value: &str,
+    ) -> auriga_contract::SessionOptionDescriptorWire {
+        auriga_contract::SessionOptionDescriptorWire {
+            key: key.to_owned(),
+            label: key.to_owned(),
+            description: None,
+            scope,
+            choices: choices
+                .iter()
+                .map(|(value, label)| auriga_contract::SessionOptionChoiceWire {
+                    value: (*value).to_owned(),
+                    label: (*label).to_owned(),
+                    description: None,
+                })
+                .collect(),
+            default_value: Some(default_value.to_owned()),
+        }
+    }
+
+    fn rich_acp_caps_fixture() -> HarnessCapabilities {
+        use auriga_contract::SessionOptionScopeWire;
+
+        HarnessCapabilities {
+            models: vec!["claude-sonnet".to_owned()],
+            default_model: Some("claude-sonnet".to_owned()),
+            permission_modes: vec![HarnessPermissionModeWire {
+                id: "read-only".to_owned(),
+                label: "只读".to_owned(),
+                description: None,
+                dangerous: false,
+            }],
+            default_permission_mode: Some("read-only".to_owned()),
+            option_descriptors: vec![
+                option_descriptor_fixture(
+                    "context_window",
+                    SessionOptionScopeWire::Session,
+                    &[("200k", "200k"), ("1m", "1M")],
+                    "200k",
+                ),
+                option_descriptor_fixture(
+                    "thinking_mode",
+                    SessionOptionScopeWire::Turn,
+                    &[("balanced", "Balanced"), ("deep", "Deep")],
+                    "balanced",
+                ),
+            ],
+            ..HarnessCapabilities::default()
+        }
+    }
+
+    fn partial_fail_caps_fixture() -> HarnessCapabilities {
+        use auriga_contract::SessionOptionScopeWire;
+
+        HarnessCapabilities {
+            models: vec!["m-v1".to_owned(), "m-v2".to_owned()],
+            default_model: Some("m-v1".to_owned()),
+            permission_modes: vec![
+                HarnessPermissionModeWire {
+                    id: "read-only".to_owned(),
+                    label: "只读".to_owned(),
+                    description: None,
+                    dangerous: false,
+                },
+                HarnessPermissionModeWire {
+                    id: "workspace-write".to_owned(),
+                    label: "工作区可写".to_owned(),
+                    description: None,
+                    dangerous: false,
+                },
+            ],
+            default_permission_mode: Some("read-only".to_owned()),
+            option_descriptors: vec![option_descriptor_fixture(
+                "sandbox_tier",
+                SessionOptionScopeWire::Session,
+                &[("std", "Std"), ("strict", "Strict")],
+                "std",
+            )],
+            ..HarnessCapabilities::default()
+        }
+    }
+
+    async fn create_session_with_options(
+        app: &ControlPlaneApp,
+        owner: &crate::domain::trust::ConnectionGrant,
+        idempotency_key: &str,
+        harness_id: &str,
+        model: Option<&str>,
+        permission_mode: Option<&str>,
+        session_options: std::collections::BTreeMap<String, String>,
+    ) -> String {
+        match app
+            .execute_idempotent_command(
+                owner,
+                idempotency_key,
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: harness_id.to_owned(),
+                    title: None,
+                    model: model.map(str::to_owned),
+                    permission_mode: permission_mode.map(str::to_owned),
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                    session_options,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => panic!("create session failed: {other:?}"),
+        }
+    }
+
+    async fn prompt_with_turn_options(
+        app: &ControlPlaneApp,
+        owner: &crate::domain::trust::ConnectionGrant,
+        idempotency_key: &str,
+        session_id: &str,
+        text: &str,
+        turn_options: std::collections::BTreeMap<String, String>,
+    ) -> CommandOutcome {
+        app.execute_idempotent_command(
+            owner,
+            idempotency_key,
+            CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: session_id.to_owned(),
+                text: text.to_owned(),
+                attachment_blob_ids: Vec::new(),
+                effort: None,
+                turn_options,
+            }),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn sess_040_session_and_turn_options_validation_default_stripping_and_zero_override_e2e()
+    {
+        use std::collections::BTreeMap;
+
+        let state = Arc::new(Cp1TestHarnessState::default());
+        state
+            .caps_by_harness
+            .lock()
+            .expect("caps")
+            .insert("rich-acp".to_owned(), rich_acp_caps_fixture());
+        state
+            .caps_by_harness
+            .lock()
+            .expect("caps")
+            .insert("plain-acp".to_owned(), HarnessCapabilities::default());
+
+        let (app, trust) = build_424_app(
+            AppConfig::new("node-sess-040"),
+            Arc::clone(&state),
+            Arc::new(CountingSnapshotSink::default()),
+        );
+        let owner = owner_grant(&trust);
+
+        // 1. 传入与 defaultValue 相等的 session_options/turn_options 时均被控制面剥离，实现零覆写。
+        let sid_default = create_session_with_options(
+            &app,
+            &owner,
+            "s40-create-default",
+            "rich-acp",
+            Some("claude-sonnet"),
+            Some("read-only"),
+            BTreeMap::from([("context_window".to_owned(), "200k".to_owned())]),
+        )
+        .await;
+        assert!(matches!(
+            prompt_with_turn_options(
+                &app,
+                &owner,
+                "s40-prompt-default-turn",
+                &sid_default,
+                "hello",
+                BTreeMap::from([("thinking_mode".to_owned(), "balanced".to_owned())]),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        {
+            let calls = state.start_with_config_calls.lock().expect("starts");
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].1.model.is_none());
+            assert!(calls[0].1.permission_mode.is_none());
+            assert!(calls[0].1.session_options.is_empty());
+            let turns = state.turn_option_prompts.lock().expect("turns");
+            assert_eq!(turns.len(), 1);
+            assert!(turns[0].is_empty());
+        }
+
+        // 2. 非默认值进入初始配置与 turnOptions 透传；卸载后再 prompt(无选项) 不产生二轮 set_session_config。
+        assert_sess_040_custom_override_and_resume(&app, &owner, &state).await;
+
+        // 3. 拒绝未声明驱动与作用域错误，以及冷态未探测/未声明会话上的非法或未声明 turnOptions 前置零唤醒拦截。
+        let calls_before_cold = state.start_with_config_calls.lock().expect("starts").len();
+        let sid_cold_plain =
+            create_session_id(&app, &owner, "s40-cold-plain", "plain-acp", None, None).await;
+        assert_sess_040_option_rejections(&app, &owner, &sid_default, &sid_cold_plain).await;
+        assert_eq!(
+            state.start_with_config_calls.lock().expect("starts").len(),
+            calls_before_cold,
+            "冷态非法或未声明 turnOptions 必须前置直拒，绝不唤醒底层子进程"
+        );
+        app.shutdown_sessions().await;
+    }
+
+    async fn assert_sess_040_custom_override_and_resume(
+        app: &ControlPlaneApp,
+        owner: &crate::domain::trust::ConnectionGrant,
+        state: &Cp1TestHarnessState,
+    ) {
+        use std::collections::BTreeMap;
+
+        let sid_custom = create_session_with_options(
+            app,
+            owner,
+            "s40-create-custom",
+            "rich-acp",
+            None,
+            None,
+            BTreeMap::from([("context_window".to_owned(), "1m".to_owned())]),
+        )
+        .await;
+        assert!(matches!(
+            prompt_with_turn_options(
+                app,
+                owner,
+                "s40-prompt-deep",
+                &sid_custom,
+                "deep think",
+                BTreeMap::from([("thinking_mode".to_owned(), "deep".to_owned())]),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        {
+            let calls = state.start_with_config_calls.lock().expect("starts");
+            assert_eq!(
+                calls[1].1.session_options,
+                BTreeMap::from([("context_window".to_owned(), "1m".to_owned())])
+            );
+            let turns = state.turn_option_prompts.lock().expect("turns");
+            assert_eq!(
+                turns.last().expect("deep turn"),
+                &BTreeMap::from([("thinking_mode".to_owned(), "deep".to_owned())])
+            );
+        }
+        app.unload_session(&sid_custom).await;
+        assert!(matches!(
+            prompt_with_turn_options(
+                app,
+                owner,
+                "s40-prompt-resumed",
+                &sid_custom,
+                "after resume",
+                BTreeMap::new(),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert_eq!(state.set_config_calls.load(Ordering::SeqCst), 0);
+    }
+
+    async fn assert_sess_040_option_rejections(
+        app: &ControlPlaneApp,
+        owner: &crate::domain::trust::ConnectionGrant,
+        sid_default: &str,
+        sid_cold_plain: &str,
+    ) {
+        use std::collections::BTreeMap;
+
+        let bad_ext = app
+            .execute_idempotent_command(
+                owner,
+                "s40-bad-ext-turn",
+                CommandPayload::ExternalSessionPrompt(
+                    auriga_contract::ExternalSessionPromptParams {
+                        workspace_path: "D:/repo".to_owned(),
+                        harness_id: "plain-acp".to_owned(),
+                        native_session_id: "nat-ext-40".to_owned(),
+                        title: None,
+                        text: Some("probe".to_owned()),
+                        attachment_blob_ids: Vec::new(),
+                        effort: None,
+                        turn_options: BTreeMap::from([(
+                            "thinking_mode".to_owned(),
+                            "deep".to_owned(),
+                        )]),
+                    },
+                ),
+            )
+            .await;
+        assert!(matches!(
+            bad_ext,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+        let bad_scope = prompt_with_turn_options(
+            app,
+            owner,
+            "s40-bad-scope",
+            sid_default,
+            "wrong scope",
+            BTreeMap::from([("context_window".to_owned(), "1m".to_owned())]),
+        )
+        .await;
+        assert!(matches!(
+            bad_scope,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+        let bad_undeclared = prompt_with_turn_options(
+            app,
+            owner,
+            "s40-bad-undeclared",
+            sid_default,
+            "undeclared opt",
+            BTreeMap::from([("unknown_turn_key".to_owned(), "v".to_owned())]),
+        )
+        .await;
+        assert!(matches!(
+            bad_undeclared,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+        let cold_reserved = prompt_with_turn_options(
+            app,
+            owner,
+            "s40-cold-reserved",
+            sid_cold_plain,
+            "reserved cold",
+            BTreeMap::from([("model".to_owned(), "spoof".to_owned())]),
+        )
+        .await;
+        assert!(matches!(
+            cold_reserved,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+        let cold_undeclared = prompt_with_turn_options(
+            app,
+            owner,
+            "s40-cold-undeclared",
+            sid_cold_plain,
+            "undeclared cold",
+            BTreeMap::from([("unknown_cold".to_owned(), "x".to_owned())]),
+        )
+        .await;
+        assert!(matches!(
+            cold_undeclared,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+    }
+
+    async fn assert_partial_watch_and_list_sync(
+        app: &ControlPlaneApp,
+        owner: &crate::domain::trust::ConnectionGrant,
+        watch_rx: &mut tokio::sync::watch::Receiver<u64>,
+        rev_before: u64,
+        session_id: &str,
+    ) {
+        let mut saw_partial = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            if *watch_rx.borrow_and_update() > rev_before
+                && let WatchState::SessionsSummary(items) = app
+                    .read_watch_snapshot(owner, WatchTopic::SessionsSummary)
+                    .await
+                    .expect("watch read")
+                && let Some(sum) = items.iter().find(|s| s.session_id == session_id)
+                && sum.permission_mode.as_deref() == Some("workspace-write")
+            {
+                assert_eq!(sum.model.as_deref(), Some("m-v1"));
+                assert_eq!(
+                    sum.session_options.get("sandbox_tier").map(String::as_str),
+                    Some("strict")
+                );
+                saw_partial = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            saw_partial,
+            "局部生效字段未及时推送到 SessionsSummary Watch"
+        );
+
+        let CommandOutcome::Ok {
+            response: CommandResponse::SessionList(list),
+        } = app
+            .execute_idempotent_command(
+                owner,
+                "s41-list",
+                CommandPayload::SessionList(SessionListParams {
+                    include_archived: false,
+                }),
+            )
+            .await
+        else {
+            panic!("expected SessionList");
+        };
+        let sum = list
+            .sessions
+            .iter()
+            .find(|s| s.session_id == session_id)
+            .expect("summary");
+        assert_eq!(sum.model.as_deref(), Some("m-v1"));
+        assert_eq!(sum.permission_mode.as_deref(), Some("workspace-write"));
+        assert_eq!(
+            sum.session_options.get("sandbox_tier").map(String::as_str),
+            Some("strict")
+        );
+    }
+
+    #[tokio::test]
+    async fn sess_041_partial_config_apply_error_syncs_applied_patch_snapshot_and_watch() {
+        use std::collections::BTreeMap;
+
+        let state = Arc::new(Cp1TestHarnessState::default());
+        state
+            .caps_by_harness
+            .lock()
+            .expect("caps")
+            .insert("acp-partial".to_owned(), partial_fail_caps_fixture());
+        *state.opened_initial_model.lock().expect("m") = Some("m-v1".to_owned());
+        *state.opened_initial_mode.lock().expect("pm") = Some("read-only".to_owned());
+
+        let (app, trust) = build_424_app(
+            AppConfig::new("node-sess-041"),
+            Arc::clone(&state),
+            Arc::new(CountingSnapshotSink::default()),
+        );
+        let owner = owner_grant(&trust);
+        let sid = create_session_id(&app, &owner, "s41-create", "acp-partial", None, None).await;
+        assert!(matches!(
+            prompt_with_turn_options(&app, &owner, "s41-warmup", &sid, "warmup", BTreeMap::new())
+                .await,
+            CommandOutcome::Ok { .. }
+        ));
+
+        let mut watch_rx = app.subscribe_watch_revisions();
+        let rev_before = *watch_rx.borrow_and_update();
+        *state.partial_set_config_error.lock().expect("inject") = Some(
+            crate::ports::harness::SessionConfigApplyError::with_applied_patch(
+                ContractErrorCategory::CapabilityUnsupported,
+                crate::ports::harness::SessionOptionPatch {
+                    model: None,
+                    permission_mode: Some("workspace-write".to_owned()),
+                    session_options: BTreeMap::from([(
+                        "sandbox_tier".to_owned(),
+                        "strict".to_owned(),
+                    )]),
+                },
+            ),
+        );
+
+        let upd = app
+            .execute_idempotent_command(
+                &owner,
+                "s41-partial-upd",
+                CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                    session_id: sid.clone(),
+                    model: Some("m-v2".to_owned()),
+                    permission_mode: Some("workspace-write".to_owned()),
+                    session_options: BTreeMap::from([(
+                        "sandbox_tier".to_owned(),
+                        "strict".to_owned(),
+                    )]),
+                }),
+            )
+            .await;
+        assert!(matches!(
+            upd,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+
+        assert_partial_watch_and_list_sync(&app, &owner, &mut watch_rx, rev_before, &sid).await;
+        assert_sess_041_full_fail_and_resume_consistency(&app, &owner, &state, &mut watch_rx, &sid)
+            .await;
+        app.shutdown_sessions().await;
+    }
+
+    async fn assert_sess_041_full_fail_and_resume_consistency(
+        app: &ControlPlaneApp,
+        owner: &crate::domain::trust::ConnectionGrant,
+        state: &Cp1TestHarnessState,
+        watch_rx: &mut tokio::sync::watch::Receiver<u64>,
+        sid: &str,
+    ) {
+        use std::collections::BTreeMap;
+
+        // 空 applied_patch 全失败对照组：原 model / permissionMode / sessionOptions 不发生任何漂移。
+        *state.partial_set_config_error.lock().expect("inject full") =
+            Some(crate::ports::harness::SessionConfigApplyError::new(
+                ContractErrorCategory::CapabilityUnsupported,
+            ));
+        let full_fail = app
+            .execute_idempotent_command(
+                owner,
+                "s41-full-fail",
+                CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                    session_id: sid.to_owned(),
+                    model: Some("m-v2".to_owned()),
+                    permission_mode: Some("read-only".to_owned()),
+                    session_options: BTreeMap::new(),
+                }),
+            )
+            .await;
+        assert!(matches!(
+            full_fail,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+
+        // 卸载后执行 resume（无选项 prompt）：同步 mock 远端已局部落地的持久化态，保持 workspace-write + strict，不触发二次 set_session_config 覆写。
+        *state.opened_initial_mode.lock().expect("pm") = Some("workspace-write".to_owned());
+        *state.opened_initial_session_options.lock().expect("opts") =
+            BTreeMap::from([("sandbox_tier".to_owned(), "strict".to_owned())]);
+        app.unload_session(sid).await;
+        let rev_before_resume = *watch_rx.borrow_and_update();
+        let sets_before_resume = state.set_config_calls.load(Ordering::SeqCst);
+        assert!(matches!(
+            prompt_with_turn_options(
+                app,
+                owner,
+                "s41-resume",
+                sid,
+                "resume check",
+                BTreeMap::new()
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert_eq!(
+            state.set_config_calls.load(Ordering::SeqCst),
+            sets_before_resume
+        );
+        assert_partial_watch_and_list_sync(app, owner, watch_rx, rev_before_resume, sid).await;
     }
 }

@@ -567,6 +567,12 @@ impl CodexThreadRouteHandle {
         !self.slot.closed.load(Ordering::Acquire)
     }
 
+    /// 非阻塞联合检查本路由槽位与共享底层连接是否仍处于活跃可用状态。
+    #[must_use]
+    pub fn is_connection_alive(&self) -> bool {
+        self.is_registered() && !self.conn_cancel.is_cancelled() && !self.stdin_queue.is_closed()
+    }
+
     /// 若本会话因底层传输断流、超 `4 MiB` 帧、畸形载荷或慢消费溢出而被动终止，返回对应 [`DriverError`]。
     #[must_use]
     pub fn transport_error(&self) -> Option<DriverError> {

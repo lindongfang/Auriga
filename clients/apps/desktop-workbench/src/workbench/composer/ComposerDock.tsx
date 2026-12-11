@@ -29,6 +29,7 @@ import { ComposerStatusStack, ComposerSurfaceBanners } from "./ComposerStatusSta
 import { DriverForkPopover } from "./DriverForkPopover.js";
 import {
   buildOutboundPromptPayload,
+  composerFileAccept,
   detectAtMentionTrigger,
   extractInlineHandTypedRefs,
   filterEligibleAtFiles,
@@ -400,7 +401,7 @@ export function ComposerDock(props: ComposerDockProps) {
     }
     setInlineError(null);
     for (const file of rawFiles) {
-      const check = validateAttachmentFile(file);
+      const check = validateAttachmentFile(file, undefined, props.capabilities);
       if (!check.ok) {
         setInlineError(check.message);
         continue;
@@ -899,7 +900,7 @@ export function ComposerDock(props: ComposerDockProps) {
                   type="file"
                   multiple
                   disabled={isEditingLocked()}
-                  accept="image/*,.pdf,.log,.txt,.json,.csv,.md"
+                  accept={composerFileAccept(props.capabilities.supportsImageAttachments)}
                   class="awc-hidden-file-input"
                   data-testid="composer-file-input"
                   onChange={(e) => {
@@ -913,7 +914,11 @@ export function ComposerDock(props: ComposerDockProps) {
                   <div class="awc-popover" data-testid="composer-attachment-popover">
                     <div class="awc-popover-head">
                       <div class="awc-popover-title-row">
-                        <span>上传本地附件或粘贴截图（上限 16 MiB）</span>
+                        <span>
+                          {props.capabilities.supportsImageAttachments
+                            ? "上传本地附件或粘贴截图（上限 16 MiB）"
+                            : "上传本地文档附件（当前驱动不支持图片，上限 16 MiB）"}
+                        </span>
                       </div>
                     </div>
                     <div class="awc-popover-list">
@@ -928,7 +933,11 @@ export function ComposerDock(props: ComposerDockProps) {
                       >
                         <span class="awc-popover-item-main">
                           <Icon name="upload" size={14} class="awc-chip-ref-icon" />
-                          <span class="awc-popover-item-title">从本机选择图片 / 文件...</span>
+                          <span class="awc-popover-item-title">
+                            {props.capabilities.supportsImageAttachments
+                              ? "从本机选择图片 / 文件..."
+                              : "从本机选择文档附件..."}
+                          </span>
                         </span>
                       </button>
                     </div>

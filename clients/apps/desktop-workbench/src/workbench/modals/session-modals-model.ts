@@ -127,7 +127,7 @@ export interface NodeHarnessResolution {
   readonly options: readonly ResolvedNodeHarnessOption[];
   /** 是否存在该节点的权威配置且全部驱动均为 `enabled === false`。 */
   readonly allDisabled: boolean;
-  /** 推荐默认选中的驱动（优先保留合法当前项，其次 `"codex"`，再顺延首个启用项，全禁用为 `null`）。 */
+  /** 推荐默认选中的驱动（优先保留合法当前项，其次顺延首个启用项，全禁用为 `null`）。 */
   readonly defaultHarnessId: string | null;
 }
 
@@ -360,12 +360,19 @@ export function suggestForkBranchName(
       .trim()
       .split(":")[0]
       ?.toLowerCase()
-      .replace(/[^a-z0-9-]+/g, "") || "codex";
+      .replace(/[^a-z0-9-]+/g, "") || "agent";
 
   const rawBase = sourceBranchOrDir.trim() || extractPathBasename(sourceBranchOrDir) || "work";
-  let slug = rawBase
-    .replace(/^(feat|fix|chore|refactor|docs|test|fork|wt|relay)\//i, "")
-    .replace(/-(codex|agy|pi)-f\d+$/i, "")
+  const withoutPrefix = rawBase.replace(
+    /^(feat|fix|chore|refactor|docs|test|fork|wt|relay)\//i,
+    "",
+  );
+  const isAlreadyForkBranch = /^fork\//i.test(rawBase);
+  const escapedProv = prov.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let slug = withoutPrefix
+    .replace(new RegExp(`-${escapedProv}-f\\d+$`, "i"), "")
+    .replace(/-agent-f\d+$/i, "")
+    .replace(isAlreadyForkBranch ? /-[a-z0-9]+-f\d+$/i : /-f\d+$/i, "")
     .replace(/-f\d+$/i, "")
     .replace(/[^a-zA-Z0-9._-]+/g, "-")
     .replace(/-+/g, "-")

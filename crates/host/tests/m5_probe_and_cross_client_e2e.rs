@@ -767,6 +767,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }),
     )
     .await
@@ -793,6 +794,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: "hello probe world".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
         &mut buf,
     )
@@ -815,6 +817,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: format!("run {PROBE_TRIGGER_SUBAGENT_APPROVAL}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
         &mut buf,
     )
@@ -850,6 +853,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: format!("reject check {PROBE_TRIGGER_SUBAGENT_APPROVAL}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
         &mut buf,
     )
@@ -886,6 +890,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: format!("cancel check {PROBE_TRIGGER_SUBAGENT_APPROVAL}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
         &mut buf,
     )
@@ -914,6 +919,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: format!("trigger {PROBE_TRIGGER_FAIL}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
         &mut buf,
     )
@@ -970,6 +976,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: format!("trigger {PROBE_TRIGGER_LAG}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
     )
     .await
@@ -1083,6 +1090,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: "after lag catchup ok".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
         &mut buf_post_lag,
     )
@@ -1161,6 +1169,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: Some("continue external".to_owned()),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
     )
     .await
@@ -1297,6 +1306,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             session_id: created.session_id.clone(),
             model: Some("gpt-5.4-codex".to_owned()),
             permission_mode: Some("danger-full-access".to_owned()),
+            session_options: std::collections::BTreeMap::new(),
         }),
     )
     .await
@@ -1316,6 +1326,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             session_id: created.session_id.clone(),
             model: Some("nonexistent-model".to_owned()),
             permission_mode: None,
+            session_options: std::collections::BTreeMap::new(),
         }),
     )
     .await
@@ -1334,6 +1345,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }),
     )
     .await
@@ -1348,6 +1360,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: "pi with effort".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: Some("high".to_owned()),
+            turn_options: std::collections::BTreeMap::new(),
         }),
     )
     .await
@@ -1380,6 +1393,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: format!("run {PROBE_TRIGGER_PLAN_CHECKLIST}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
         &mut plan_buf,
     )
@@ -1450,6 +1464,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: format!("run {PROBE_TRIGGER_ELICITATION}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
         &mut elicit_buf,
     )
@@ -1551,6 +1566,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: format!("cancel {PROBE_TRIGGER_ELICITATION}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
         &mut elicit_cancel_buf,
     )
@@ -1599,6 +1615,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: format!("abort {PROBE_TRIGGER_ELICITATION}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
         &mut elicit_abort_buf,
     )
@@ -1660,6 +1677,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             text: format!("run {PROBE_TRIGGER_STEER}"),
             attachment_blob_ids: Vec::new(),
             effort: Some("high".to_owned()),
+            turn_options: std::collections::BTreeMap::new(),
         }),
         &mut steer_buf,
     )
@@ -1941,6 +1959,7 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("session create")
@@ -1955,6 +1974,7 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             text: owner_secret_prompt.to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("owner prompt");
@@ -1966,6 +1986,7 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             text: client_secret_prompt.to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
     )
     .await
@@ -1994,6 +2015,7 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             text: format!("need review {PROBE_TRIGGER_SUBAGENT_APPROVAL}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("subagent prompt");
@@ -2097,6 +2119,7 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             text: format!("daem029 lag {PROBE_TRIGGER_LAG}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("daem029 lag prompt");
@@ -2189,6 +2212,7 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             text: format!("trigger {PROBE_TRIGGER_FAIL}"),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }),
     )
     .await

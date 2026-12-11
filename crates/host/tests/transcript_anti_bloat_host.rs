@@ -634,6 +634,7 @@ async fn create_active_mock_session(owner: &mut InProcessProtocolClient, ws: &Pa
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session")
@@ -647,6 +648,7 @@ async fn create_active_mock_session(owner: &mut InProcessProtocolClient, ws: &Pa
             text: "hello idle maintenance".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("prompt")

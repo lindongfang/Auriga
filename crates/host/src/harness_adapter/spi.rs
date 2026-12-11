@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use auriga_contract::{ContractErrorCategory, HarnessCapabilities};
 use auriga_control_plane::ports::harness::{
-    BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth,
-    HarnessInitialSessionConfig, HarnessLaunchSpec, OpenedHarnessSession, StartedHarnessSession,
+    BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessInitialSessionConfig,
+    HarnessLaunchSpec, OpenedHarnessSession, StartedHarnessSession,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
@@ -180,18 +180,6 @@ pub trait HarnessDriverBackend: Send + Sync {
         _runtime: &'a DriverRuntimeConfig,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async {})
-    }
-
-    /// 查询指定连接实例的健康状态（保守默认返回 [`HarnessConnectionHealth::Ready`]）。
-    ///
-    /// # Errors
-    ///
-    /// 无法查询时返回 [`ContractErrorCategory::InternalUnavailable`]。
-    fn connection_health(
-        &self,
-        _connection_id: &str,
-    ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-        Ok(HarnessConnectionHealth::Ready)
     }
 
     /// 返回该后端显式声明的原生进程生命周期模型（默认 `None`，由对应 [`HarnessDescriptor::native_lifecycle`] 决定）。

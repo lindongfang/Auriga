@@ -15,10 +15,11 @@ use auriga_contract::{
     ElicitationRespondedResult, FileDiffEntry, FileDiffPayload, HarnessCapabilities,
     MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput, PermissionOptionWire, PlanChecklistItem,
     PlanChecklistItemStatus, PlanChecklistPayload, ReviewTargetWire, SessionConfigUpdateParams,
-    SessionCreatedResult, SessionForkedResult, SessionPromptAcceptedResult, SessionRevertedResult,
-    SessionReviewStartedResult, SessionSteeredResult, StreamLaggedNotice, StreamResumeCursor,
-    SubagentDelegationPayload, SubagentStatus, TimelineDelta, TimelineEventStamp,
-    TimelineGeneration, TimelineItemKind, TurnIdleWarningPayload, UserPromptStatus,
+    SessionCreatedResult, SessionForkedResult, SessionOptionScopeWire, SessionPromptAcceptedResult,
+    SessionRevertedResult, SessionReviewStartedResult, SessionSteeredResult, StreamLaggedNotice,
+    StreamResumeCursor, SubagentDelegationPayload, SubagentStatus, TimelineDelta,
+    TimelineEventStamp, TimelineGeneration, TimelineItemKind, TurnIdleWarningPayload,
+    UserPromptStatus,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -31,8 +32,10 @@ use crate::domain::elicitation::{
 };
 use crate::domain::session_config::{
     SessionConfigValidationError, is_unprobed_standard_acp,
-    validate_configured_against_capabilities, validate_initial_session_config_detailed,
-    validate_session_config_syntax, validate_session_config_update,
+    validate_configured_against_capabilities,
+    validate_initial_session_config_with_options_detailed, validate_options_for_scope_detailed,
+    validate_options_syntax_detailed, validate_session_config_syntax,
+    validate_session_config_update, validate_turn_options,
 };
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort};
 use crate::ports::browser::{ExternalBrowserPort, UnsupportedExternalBrowserPort};
@@ -44,7 +47,8 @@ use crate::ports::harness::{
     HarnessAvailabilityError, HarnessElicitationDecision, HarnessElicitationRequest,
     HarnessFileDiffItem, HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessNativeLifecycle,
     HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest, HarnessPort,
-    HarnessSessionHandle, HarnessStreamEvent, StartedHarnessSession,
+    HarnessSessionHandle, HarnessStreamEvent, SessionOptionPatch, StartedHarnessSession,
+    TurnPromptOptions,
 };
 use crate::ports::snapshot::{
     NoopSnapshotReadSource, SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource,
@@ -540,6 +544,21 @@ pub struct CursorSubscription {
     pub events: mpsc::Receiver<SessionStreamEvent>,
 }
 
+fn merge_display_session_options(
+    observed: &BTreeMap<String, String>,
+    retained: &BTreeMap<String, String>,
+    pending: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut merged = observed.clone();
+    for (k, v) in retained {
+        merged.insert(k.clone(), v.clone());
+    }
+    for (k, v) in pending {
+        merged.insert(k.clone(), v.clone());
+    }
+    merged
+}
+
 /// 会话跨空闲卸载内存配置快照（严格隔离“仅用于展示的底层观测态”、“尚未落定的显式覆写态”与“仅句柄内存生效需跨 `resume` 保持的显式覆写态”，D2）。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionConfigSnapshot {
@@ -547,14 +566,20 @@ pub struct SessionConfigSnapshot {
     pub observed_model: Option<String>,
     /// 底层观测或已生效落定的权限模式标识（仅用于界面展示，绝不在 `resume` 时作为显式覆写回传）。
     pub observed_permission_mode: Option<String>,
+    /// 底层观测或已生效落定的扩展会话选项集合（仅用于展示，绝不在 `resume` 时作为覆写回传）。
+    pub observed_session_options: BTreeMap<String, String>,
     /// 仅由用户在建态非默认项或冷态 `session_config_update` 提交、尚未落定到底层的显式模型覆写。
     pub pending_override_model: Option<String>,
     /// 仅由用户在建态非默认项或冷态 `session_config_update` 提交、尚未落定到底层的显式权限模式覆写。
     pub pending_override_permission_mode: Option<String>,
+    /// 仅由用户在建态非默认项或冷态 `session_config_update` 提交、尚未落定到底层的扩展会话选项覆写。
+    pub pending_override_session_options: BTreeMap<String, String>,
     /// 仅由运行期 `session_config_update` 显式切换、且底层协议无独立持久配置 RPC 时需跨 `resume` 保持的模型覆写。
     pub retained_override_model: Option<String>,
     /// 仅由运行期 `session_config_update` 显式切换、且底层协议无独立持久配置 RPC 时需跨 `resume` 保持的权限模式覆写。
     pub retained_override_permission_mode: Option<String>,
+    /// 仅由运行期显式切换、且底层无持久 RPC 时需跨 `resume` 保持的扩展会话选项覆写。
+    pub retained_override_session_options: BTreeMap<String, String>,
     /// 最近一次发现或同步的会话级驱动能力。
     pub capabilities: Option<HarnessCapabilities>,
 }
@@ -577,6 +602,16 @@ impl SessionConfigSnapshot {
             .or(self.retained_override_permission_mode.as_deref())
             .or(self.observed_permission_mode.as_deref())
     }
+
+    /// 返回当前面向界面展示的扩展会话选项集合。
+    #[must_use]
+    pub fn display_session_options(&self) -> BTreeMap<String, String> {
+        merge_display_session_options(
+            &self.observed_session_options,
+            &self.retained_override_session_options,
+            &self.pending_override_session_options,
+        )
+    }
 }
 
 /// 单个活跃会话在控制面内存中的实时运行摘要快照。
@@ -594,6 +629,8 @@ pub struct SessionLiveSummary {
     pub model: Option<String>,
     /// 当前展示生效的权限模式标识。
     pub permission_mode: Option<String>,
+    /// 当前展示生效的扩展会话选项集合。
+    pub session_options: BTreeMap<String, String>,
     /// 当前会话最新能力清单。
     pub capabilities: Option<HarnessCapabilities>,
     /// 活跃回合长时间静默无新输出时的内存态软提示（不落 `transcript.db`）。
@@ -619,7 +656,7 @@ enum ActorCommand {
     Prompt {
         text: String,
         attachment_blob_ids: Vec<String>,
-        effort: Option<String>,
+        options: TurnPromptOptions,
         submitted_by: String,
         reply: oneshot::Sender<Result<SessionPromptAcceptedResult, ContractErrorCategory>>,
     },
@@ -699,11 +736,11 @@ struct SessionActorHandle {
 }
 
 impl SessionActorHandle {
-    async fn prompt(
+    async fn prompt_with_options(
         &self,
         text: String,
         attachment_blob_ids: Vec<String>,
-        effort: Option<String>,
+        options: TurnPromptOptions,
         submitted_by: String,
     ) -> Result<SessionPromptAcceptedResult, ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
@@ -711,7 +748,7 @@ impl SessionActorHandle {
             .send(ActorCommand::Prompt {
                 text,
                 attachment_blob_ids,
-                effort,
+                options,
                 submitted_by,
                 reply: reply_tx,
             })
@@ -1105,7 +1142,7 @@ struct QueuedPrompt {
     run_id: String,
     text: String,
     attachment_blob_ids: Vec<String>,
-    effort: Option<String>,
+    options: TurnPromptOptions,
     _submitted_by: String,
 }
 
@@ -1192,10 +1229,13 @@ struct ActorContext {
     capabilities: HarnessCapabilities,
     observed_model: Option<String>,
     observed_permission_mode: Option<String>,
+    observed_session_options: BTreeMap<String, String>,
     pending_override_model: Option<String>,
     pending_override_permission_mode: Option<String>,
+    pending_override_session_options: BTreeMap<String, String>,
     retained_override_model: Option<String>,
     retained_override_permission_mode: Option<String>,
+    retained_override_session_options: BTreeMap<String, String>,
     idle_warning: Option<TurnIdleWarningPayload>,
     sequencer: SessionEventSequencer,
     anchor_created_at_ms: HashMap<u64, i64>,
@@ -1262,6 +1302,39 @@ impl ActorContext {
             .as_deref()
             .or(self.retained_override_permission_mode.as_deref())
             .or(self.observed_permission_mode.as_deref())
+    }
+
+    fn effective_display_session_options(&self) -> BTreeMap<String, String> {
+        merge_display_session_options(
+            &self.observed_session_options,
+            &self.retained_override_session_options,
+            &self.pending_override_session_options,
+        )
+    }
+
+    fn record_applied_config_patch(&mut self, patch: SessionOptionPatch, retain_on_resume: bool) {
+        if let Some(model_id) = patch.model {
+            self.observed_model = Some(model_id.clone());
+            self.pending_override_model = None;
+            if retain_on_resume {
+                self.retained_override_model = Some(model_id);
+            }
+        }
+        if let Some(mode_id) = patch.permission_mode {
+            self.observed_permission_mode = Some(mode_id.clone());
+            self.pending_override_permission_mode = None;
+            if retain_on_resume {
+                self.retained_override_permission_mode = Some(mode_id);
+            }
+        }
+        for (key, value) in patch.session_options {
+            self.observed_session_options
+                .insert(key.clone(), value.clone());
+            self.pending_override_session_options.remove(&key);
+            if retain_on_resume {
+                self.retained_override_session_options.insert(key, value);
+            }
+        }
     }
 
     fn clear_idle_warning(&mut self) -> bool {
@@ -1448,14 +1521,13 @@ impl ActorContext {
     async fn ensure_harness_ready(
         &mut self,
     ) -> Result<Arc<dyn HarnessSessionHandle>, ContractErrorCategory> {
-        let target_model = self.pending_override_model.clone();
-        let target_permission_mode = self.pending_override_permission_mode.clone();
+        let target_patch = SessionOptionPatch {
+            model: self.pending_override_model.clone(),
+            permission_mode: self.pending_override_permission_mode.clone(),
+            session_options: self.pending_override_session_options.clone(),
+        };
         let (handle, _) = self
-            .ensure_harness_ready_with_target_config(
-                target_model.as_deref(),
-                target_permission_mode.as_deref(),
-                true,
-            )
+            .ensure_harness_ready_with_target_config(target_patch, true)
             .await?;
         Ok(handle)
     }
@@ -1463,8 +1535,7 @@ impl ActorContext {
     #[allow(clippy::too_many_lines)]
     async fn ensure_harness_ready_with_target_config(
         &mut self,
-        target_model: Option<&str>,
-        target_permission_mode: Option<&str>,
+        target_patch: SessionOptionPatch,
         emit_watch_snapshot: bool,
     ) -> Result<(Arc<dyn HarnessSessionHandle>, bool), ContractErrorCategory> {
         if let Some(existing) = &self.harness {
@@ -1477,23 +1548,34 @@ impl ActorContext {
             root_session_id: Some(self.session_id.clone()),
         };
         let is_resume = self.native_session_id.is_some();
-        let eff_model: Option<String> = target_model
-            .map(str::to_owned)
+        let eff_model: Option<String> = target_patch
+            .model
             .or_else(|| self.pending_override_model.clone())
             .or_else(|| {
                 is_resume
                     .then(|| self.retained_override_model.clone())
                     .flatten()
             });
-        let eff_mode: Option<String> = target_permission_mode
-            .map(str::to_owned)
+        let eff_mode: Option<String> = target_patch
+            .permission_mode
             .or_else(|| self.pending_override_permission_mode.clone())
             .or_else(|| {
                 is_resume
                     .then(|| self.retained_override_permission_mode.clone())
                     .flatten()
             });
-        let has_target_config = eff_model.is_some() || eff_mode.is_some();
+        let mut eff_session_options = BTreeMap::new();
+        if is_resume {
+            eff_session_options.extend(self.retained_override_session_options.clone());
+        }
+        for (k, v) in &self.pending_override_session_options {
+            eff_session_options.insert(k.clone(), v.clone());
+        }
+        for (k, v) in target_patch.session_options {
+            eff_session_options.insert(k, v);
+        }
+        let has_target_config =
+            eff_model.is_some() || eff_mode.is_some() || !eff_session_options.is_empty();
 
         let (opened, initial_config_applied) = if let Some(native_id) = &self.native_session_id {
             let opened = self
@@ -1505,6 +1587,7 @@ impl ActorContext {
             let initial_cfg = HarnessInitialSessionConfig {
                 model: eff_model.clone(),
                 permission_mode: eff_mode.clone(),
+                session_options: eff_session_options.clone(),
             };
             let StartedHarnessSession {
                 session,
@@ -1526,7 +1609,6 @@ impl ActorContext {
 
         let mut applied_via_set_config = false;
         if has_target_config && !initial_config_applied {
-            // 创建期未探测能力的 StandardAcp 会话，必须在绑定 native_session_id 前完成权限模式复核。
             if (is_unprobed_standard_acp(&self.capabilities)
                 || opened.session_capabilities.is_some())
                 && let Err(err) = validate_configured_against_capabilities(
@@ -1538,27 +1620,59 @@ impl ActorContext {
                 let _ = opened.handle.shutdown().await;
                 return Err(err);
             }
+            if !eff_session_options.is_empty()
+                && let Err(err) = validate_options_for_scope_detailed(
+                    &eff_session_options,
+                    SessionOptionScopeWire::Session,
+                    &effective_caps,
+                    false,
+                )
+            {
+                let _ = opened.handle.shutdown().await;
+                return Err(err.category());
+            }
+            let target_set_patch = SessionOptionPatch {
+                model: eff_model.clone(),
+                permission_mode: eff_mode.clone(),
+                session_options: eff_session_options.clone(),
+            };
             // 先于持久绑定 native_session_id 下发显式配置，失败立即原子回收受管进程句柄。
-            if let Err(err) = opened
-                .handle
-                .set_session_config(eff_model.as_deref(), eff_mode.as_deref())
-                .await
+            if let Err(apply_err) = opened.handle.set_session_config(&target_set_patch).await {
+                if is_resume
+                    && !apply_err.applied_patch.is_empty()
+                    && !opened.handle.requires_runtime_config_reapply_on_resume()
+                {
+                    self.record_applied_config_patch(apply_err.applied_patch, false);
+                    self.persist_session_config_snapshot();
+                    self.sync_live_state_and_bump_watch();
+                }
+                let _ = opened.handle.shutdown().await;
+                return Err(apply_err.category);
+            }
+            applied_via_set_config = true;
+        } else if has_target_config {
+            if (is_unprobed_standard_acp(&self.capabilities)
+                || opened.session_capabilities.is_some())
+                && let Err(err) = validate_configured_against_capabilities(
+                    eff_model.as_deref(),
+                    eff_mode.as_deref(),
+                    &effective_caps,
+                )
             {
                 let _ = opened.handle.shutdown().await;
                 return Err(err);
             }
-            applied_via_set_config = true;
-        } else if has_target_config
-            && (is_unprobed_standard_acp(&self.capabilities)
-                || opened.session_capabilities.is_some())
-            && let Err(err) = validate_configured_against_capabilities(
-                eff_model.as_deref(),
-                eff_mode.as_deref(),
-                &effective_caps,
-            )
-        {
-            let _ = opened.handle.shutdown().await;
-            return Err(err);
+            if !eff_session_options.is_empty()
+                && let Err(err) = validate_options_for_scope_detailed(
+                    &eff_session_options,
+                    SessionOptionScopeWire::Session,
+                    &effective_caps,
+                    false,
+                )
+            {
+                let _ = opened.handle.shutdown().await;
+                return Err(err.category());
+            }
         }
 
         let mut bound_native_id: Option<String> = None;
@@ -1628,6 +1742,24 @@ impl ActorContext {
                 .or_else(|| self.capabilities.default_permission_mode.clone());
         }
 
+        self.pending_override_session_options.clear();
+        if !eff_session_options.is_empty() {
+            for (k, v) in eff_session_options {
+                self.observed_session_options.insert(k.clone(), v.clone());
+                if retain_on_resume {
+                    self.retained_override_session_options.insert(k, v);
+                }
+            }
+        } else if is_resume {
+            if !opened.initial_session_options.is_empty() {
+                self.observed_session_options = opened.initial_session_options;
+            }
+        } else if self.observed_session_options.is_empty()
+            && !opened.initial_session_options.is_empty()
+        {
+            self.observed_session_options = opened.initial_session_options;
+        }
+
         let handle = Arc::clone(&opened.handle);
         self.harness = Some(opened.handle);
         self.harness_events = Some(opened.events);
@@ -1642,10 +1774,13 @@ impl ActorContext {
         let snap = SessionConfigSnapshot {
             observed_model: self.observed_model.clone(),
             observed_permission_mode: self.observed_permission_mode.clone(),
+            observed_session_options: self.observed_session_options.clone(),
             pending_override_model: self.pending_override_model.clone(),
             pending_override_permission_mode: self.pending_override_permission_mode.clone(),
+            pending_override_session_options: self.pending_override_session_options.clone(),
             retained_override_model: self.retained_override_model.clone(),
             retained_override_permission_mode: self.retained_override_permission_mode.clone(),
+            retained_override_session_options: self.retained_override_session_options.clone(),
             capabilities: Some(self.capabilities.clone()),
         };
         if let Ok(mut guard) = self.session_configs.lock() {
@@ -1661,6 +1796,7 @@ impl ActorContext {
             queued_inputs: u32::try_from(self.queued_prompts.len()).unwrap_or(u32::MAX),
             model: self.effective_display_model().map(str::to_owned),
             permission_mode: self.effective_display_permission_mode().map(str::to_owned),
+            session_options: self.effective_display_session_options(),
             capabilities: Some(self.capabilities.clone()),
             idle_warning: self.idle_warning,
         };
@@ -1777,14 +1913,14 @@ impl ActorContext {
         &mut self,
         text: String,
         attachment_blob_ids: Vec<String>,
-        effort: Option<String>,
+        options: TurnPromptOptions,
         submitted_by: String,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
         self.touch_activity();
         if text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
-        let norm_effort = match effort {
+        let norm_effort = match options.effort {
             Some(raw_effort) => {
                 let trimmed = raw_effort.trim();
                 if trimmed.is_empty() {
@@ -1808,6 +1944,21 @@ impl ActorContext {
             }
             None => None,
         };
+        let norm_turn_options = if options.turn_options.is_empty() {
+            BTreeMap::new()
+        } else {
+            // 非法语法/保留键/超限先行拦截，未声明扩展选项仅刷能力快照而绝不盲目唤醒冷态子进程。
+            validate_options_syntax_detailed(&options.turn_options)
+                .map_err(SessionConfigValidationError::category)?;
+            if self.harness.is_none() && self.capabilities.option_descriptors.is_empty() {
+                self.capabilities = self.harness_port.capabilities(&self.harness_id).await;
+            }
+            validate_turn_options(&options.turn_options, &self.capabilities)?
+        };
+        let norm_options = TurnPromptOptions {
+            effort: norm_effort,
+            turn_options: norm_turn_options,
+        };
         if self.active_run_id.is_some() {
             if self.queued_prompts.len() >= self.max_queued_inputs {
                 return Err(ContractErrorCategory::InvalidRequest);
@@ -1822,7 +1973,7 @@ impl ActorContext {
                 run_id: run_id.clone(),
                 text,
                 attachment_blob_ids,
-                effort: norm_effort,
+                options: norm_options,
                 _submitted_by: submitted_by,
             });
             self.sync_live_state_and_bump_watch();
@@ -1839,7 +1990,7 @@ impl ActorContext {
             &run_id,
             text,
             attachment_blob_ids,
-            norm_effort,
+            norm_options,
             Some(&submitted_by),
         )
         .await
@@ -1856,7 +2007,7 @@ impl ActorContext {
         run_id: &str,
         text: String,
         attachment_blob_ids: Vec<String>,
-        effort: Option<String>,
+        options: TurnPromptOptions,
         claim_owner: Option<&str>,
     ) -> Result<(), DispatchPromptError> {
         // 先确保驱动与原生会话就绪，再认领附件，防止唤醒失败产生孤儿脏标或孤儿持久 Blob。
@@ -1904,7 +2055,7 @@ impl ActorContext {
         self.clear_idle_warning();
         self.sync_live_state_and_bump_watch();
         if let Err(err) = handle
-            .prompt_with_effort(&text, &attachment_blob_ids, effort.as_deref())
+            .prompt_with_options(&text, &attachment_blob_ids, &options)
             .await
         {
             self.active_run_id = None;
@@ -2947,7 +3098,7 @@ impl ActorContext {
                     &next.run_id,
                     next.text,
                     next.attachment_blob_ids,
-                    next.effort,
+                    next.options,
                     None,
                 )
                 .await
@@ -3326,14 +3477,26 @@ impl ActorContext {
 
         let mut applied_on_open = false;
         if self.harness.is_none() {
-            // D3 移除静态模型白名单后，仅当显式请求权限模式且本地尚无权限枚举时才需按需刷新/唤醒校验。
+            // D3 移除静态模型白名单后，仅当显式请求权限模式且本地尚无权限枚举，或携带扩展选项且本地尚无声明时按需刷新能力快照。
             let missing_permission_modes =
                 syntax.permission_mode.is_some() && self.capabilities.permission_modes.is_empty();
-            if missing_permission_modes {
+            let missing_option_descriptors = !syntax.session_options.is_empty()
+                && self.capabilities.option_descriptors.is_empty();
+            if missing_permission_modes || missing_option_descriptors {
                 let refreshed = self.harness_port.capabilities(&self.harness_id).await;
                 self.capabilities = refreshed;
                 let still_missing = syntax.permission_mode.is_some()
                     && self.capabilities.permission_modes.is_empty();
+                // 扩展选项严格先校验能力白名单，不因未声明键盲目唤醒标准 ACP 子进程。
+                if !syntax.session_options.is_empty() {
+                    let _ = validate_options_for_scope_detailed(
+                        &syntax.session_options,
+                        SessionOptionScopeWire::Session,
+                        &self.capabilities,
+                        false,
+                    )
+                    .map_err(SessionConfigValidationError::category)?;
+                }
                 if still_missing && self.capabilities.driver_track == DriverTrackWire::StandardAcp {
                     let eff_model = syntax
                         .model
@@ -3343,11 +3506,16 @@ impl ActorContext {
                         .permission_mode
                         .clone()
                         .or_else(|| self.pending_override_permission_mode.clone());
+                    let mut eff_opts = self.pending_override_session_options.clone();
+                    eff_opts.extend(syntax.session_options.clone());
                     // 跳过建连中间 Watch 脉冲并在成功下发合并目标配置后免除二次重复 RPC。
                     let (_, applied) = self
                         .ensure_harness_ready_with_target_config(
-                            eff_model.as_deref(),
-                            eff_mode.as_deref(),
+                            SessionOptionPatch {
+                                model: eff_model,
+                                permission_mode: eff_mode,
+                                session_options: eff_opts,
+                            },
                             false,
                         )
                         .await?;
@@ -3359,22 +3527,24 @@ impl ActorContext {
         let patch = validate_session_config_update(&params, &self.capabilities)?;
 
         if !applied_on_open && let Some(handle) = self.harness.as_ref().map(Arc::clone) {
-            handle
-                .set_session_config(patch.model.as_deref(), patch.permission_mode.as_deref())
-                .await?;
+            let target_patch = SessionOptionPatch {
+                model: patch.model,
+                permission_mode: patch.permission_mode,
+                session_options: patch.session_options,
+            };
             let retain_on_resume = handle.requires_runtime_config_reapply_on_resume();
-            if let Some(model_id) = patch.model {
-                self.observed_model = Some(model_id.clone());
-                self.pending_override_model = None;
-                if retain_on_resume {
-                    self.retained_override_model = Some(model_id);
+            match handle.set_session_config(&target_patch).await {
+                Ok(()) => {
+                    self.record_applied_config_patch(target_patch, retain_on_resume);
                 }
-            }
-            if let Some(mode_id) = patch.permission_mode {
-                self.observed_permission_mode = Some(mode_id.clone());
-                self.pending_override_permission_mode = None;
-                if retain_on_resume {
-                    self.retained_override_permission_mode = Some(mode_id);
+                Err(apply_err) => {
+                    if !apply_err.applied_patch.is_empty() {
+                        self.record_applied_config_patch(apply_err.applied_patch, retain_on_resume);
+                        self.persist_session_config_snapshot();
+                        self.touch_activity();
+                        self.sync_live_state_and_bump_watch();
+                    }
+                    return Err(apply_err.category);
                 }
             }
         } else if !applied_on_open {
@@ -3385,6 +3555,8 @@ impl ActorContext {
             if let Some(mode_id) = patch.permission_mode {
                 self.pending_override_permission_mode = Some(mode_id);
             }
+            self.pending_override_session_options
+                .extend(patch.session_options);
         }
         self.persist_session_config_snapshot();
         self.touch_activity();
@@ -3437,12 +3609,12 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
         ActorCommand::Prompt {
             text,
             attachment_blob_ids,
-            effort,
+            options,
             submitted_by,
             reply,
         } => {
             let res = ctx
-                .handle_prompt(text, attachment_blob_ids, effort, submitted_by)
+                .handle_prompt(text, attachment_blob_ids, options, submitted_by)
                 .await;
             let _ = reply.send(res);
             true
@@ -3553,8 +3725,10 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
         ActorCommand::ClearRetainedConfigOverrides { reply } => {
             ctx.pending_override_model = None;
             ctx.pending_override_permission_mode = None;
+            ctx.pending_override_session_options.clear();
             ctx.retained_override_model = None;
             ctx.retained_override_permission_mode = None;
+            ctx.retained_override_session_options.clear();
             let _ = reply.send(());
             true
         }
@@ -4325,6 +4499,38 @@ impl SessionHub {
         base_branch: Option<String>,
         new_branch: Option<String>,
     ) -> Result<SessionCreatedResult, SessionCreateError> {
+        self.create_session_with_patch_detailed(
+            workspace_path,
+            harness_id,
+            title,
+            model,
+            permission_mode,
+            BTreeMap::new(),
+            use_worktree,
+            base_branch,
+            new_branch,
+        )
+        .await
+    }
+
+    /// 在 `ControlStore` 登记工作区并创建主会话记录（完整支持扩展 `session_options`）。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::create_session_with_options_detailed`]。
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub async fn create_session_with_patch_detailed(
+        &self,
+        workspace_path: String,
+        harness_id: String,
+        title: Option<String>,
+        model: Option<String>,
+        permission_mode: Option<String>,
+        session_options: BTreeMap<String, String>,
+        use_worktree: Option<bool>,
+        base_branch: Option<String>,
+        new_branch: Option<String>,
+    ) -> Result<SessionCreatedResult, SessionCreateError> {
         if harness_id.trim().is_empty() {
             return Err(SessionCreateError::EmptyHarnessId);
         }
@@ -4364,21 +4570,28 @@ impl SessionHub {
             .await
             .map_err(SessionCreateError::HarnessUnavailable)?;
 
-        let has_explicit_init_cfg = model.is_some() || permission_mode.is_some();
+        let has_explicit_init_cfg =
+            model.is_some() || permission_mode.is_some() || !session_options.is_empty();
         let mut cached_caps: Option<HarnessCapabilities> = None;
         let initial_cfg = if has_explicit_init_cfg {
             let caps = self.harness_port.capabilities(&harness_id).await;
-            let patch = validate_initial_session_config_detailed(
+            let patch = validate_initial_session_config_with_options_detailed(
                 model.as_deref(),
                 permission_mode.as_deref(),
+                &session_options,
                 &caps,
             )
             .map_err(SessionCreateError::InitialConfig)?;
             cached_caps = Some(caps);
             patch
         } else {
-            validate_initial_session_config_detailed(None, None, &HarnessCapabilities::default())
-                .map_err(SessionCreateError::InitialConfig)?
+            validate_initial_session_config_with_options_detailed(
+                None,
+                None,
+                &BTreeMap::new(),
+                &HarnessCapabilities::default(),
+            )
+            .map_err(SessionCreateError::InitialConfig)?
         };
 
         let seq = self.next_session_seq.fetch_add(1, Ordering::Relaxed);
@@ -4493,14 +4706,19 @@ impl SessionHub {
         let pending_mode = initial_cfg
             .permission_mode
             .filter(|pm| capabilities.default_permission_mode.as_deref() != Some(pm.as_str()));
-        if pending_model.is_some() || pending_mode.is_some() {
+        let pending_session_options = initial_cfg.session_options;
+        if pending_model.is_some() || pending_mode.is_some() || !pending_session_options.is_empty()
+        {
             let snap = SessionConfigSnapshot {
                 observed_model: None,
                 observed_permission_mode: None,
+                observed_session_options: BTreeMap::new(),
                 pending_override_model: pending_model,
                 pending_override_permission_mode: pending_mode,
+                pending_override_session_options: pending_session_options,
                 retained_override_model: None,
                 retained_override_permission_mode: None,
+                retained_override_session_options: BTreeMap::new(),
                 capabilities: Some(capabilities.clone()),
             };
             if let Ok(mut guard) = self.session_configs.lock() {
@@ -4694,12 +4912,38 @@ impl SessionHub {
         effort: Option<String>,
         submitted_by: String,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
+        self.prompt_session_with_options(
+            session_id,
+            text,
+            attachment_blob_ids,
+            TurnPromptOptions {
+                effort,
+                turn_options: BTreeMap::new(),
+            },
+            submitted_by,
+        )
+        .await
+    }
+
+    /// 携带完整 [`TurnPromptOptions`]（含单轮受控扩展选项）向指定主会话派发提示词及已认领附件列表。
+    ///
+    /// # Errors
+    ///
+    /// 会话不存在、参数/`effort`/`turn_options` 非法或不支持或下行驱动失败时返回 [`ContractErrorCategory`]。
+    pub async fn prompt_session_with_options(
+        &self,
+        session_id: &str,
+        text: String,
+        attachment_blob_ids: Vec<String>,
+        options: TurnPromptOptions,
+        submitted_by: String,
+    ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
         let handle = self.get_or_recover_actor(session_id).await?;
         match handle
-            .prompt(
+            .prompt_with_options(
                 text.clone(),
                 attachment_blob_ids.clone(),
-                effort.clone(),
+                options.clone(),
                 submitted_by.clone(),
             )
             .await
@@ -4709,7 +4953,7 @@ impl SessionHub {
             Err(ActorCallError::ActorClosed) => {
                 let recovered = self.get_or_recover_actor(session_id).await?;
                 recovered
-                    .prompt(text, attachment_blob_ids, effort, submitted_by)
+                    .prompt_with_options(text, attachment_blob_ids, options, submitted_by)
                     .await
                     .map_err(ActorCallError::into_contract_error)
             }
@@ -5413,21 +5657,38 @@ impl SessionHub {
             capabilities,
             observed_model,
             observed_permission_mode,
+            observed_session_options,
             pending_override_model,
             pending_override_permission_mode,
+            pending_override_session_options,
             retained_override_model,
             retained_override_permission_mode,
+            retained_override_session_options,
         ) = match saved_cfg {
             Some(snap) => (
                 snap.capabilities.unwrap_or(capabilities),
                 snap.observed_model,
                 snap.observed_permission_mode,
+                snap.observed_session_options,
                 snap.pending_override_model,
                 snap.pending_override_permission_mode,
+                snap.pending_override_session_options,
                 snap.retained_override_model,
                 snap.retained_override_permission_mode,
+                snap.retained_override_session_options,
             ),
-            None => (capabilities, None, None, None, None, None, None),
+            None => (
+                capabilities,
+                None,
+                None,
+                BTreeMap::new(),
+                None,
+                None,
+                BTreeMap::new(),
+                None,
+                None,
+                BTreeMap::new(),
+            ),
         };
         let initial_display_model = pending_override_model
             .clone()
@@ -5437,6 +5698,11 @@ impl SessionHub {
             .clone()
             .or_else(|| retained_override_permission_mode.clone())
             .or_else(|| observed_permission_mode.clone());
+        let initial_display_session_options = merge_display_session_options(
+            &observed_session_options,
+            &retained_override_session_options,
+            &pending_override_session_options,
+        );
         let standard_idle_timeout = match native_lifecycle {
             HarnessNativeLifecycle::SessionProcess => self
                 .policy
@@ -5471,10 +5737,13 @@ impl SessionHub {
             capabilities: capabilities.clone(),
             observed_model,
             observed_permission_mode,
+            observed_session_options,
             pending_override_model,
             pending_override_permission_mode,
+            pending_override_session_options,
             retained_override_model,
             retained_override_permission_mode,
+            retained_override_session_options,
             idle_warning: None,
             sequencer,
             anchor_created_at_ms: HashMap::new(),
@@ -5528,6 +5797,7 @@ impl SessionHub {
                         queued_inputs: 0,
                         model: initial_display_model,
                         permission_mode: initial_display_permission_mode,
+                        session_options: initial_display_session_options,
                         capabilities: Some(capabilities),
                         idle_warning: None,
                     },

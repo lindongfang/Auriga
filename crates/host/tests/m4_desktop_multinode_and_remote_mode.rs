@@ -562,6 +562,7 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
         ClientFrame::Command {
             request_id: "req-a-create".to_owned(),
             command: CommandPayload::SessionCreate(SessionCreateParams {
+                session_options: std::collections::BTreeMap::new(),
                 workspace_path: ws_a.display().to_string(),
                 harness_id: "mock".to_owned(),
                 title: Some("RemoteA-Session".to_owned()),
@@ -579,6 +580,7 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
         ClientFrame::Command {
             request_id: "req-b-create".to_owned(),
             command: CommandPayload::SessionCreate(SessionCreateParams {
+                session_options: std::collections::BTreeMap::new(),
                 workspace_path: ws_b.display().to_string(),
                 harness_id: "mock".to_owned(),
                 title: Some("RemoteB-Session".to_owned()),

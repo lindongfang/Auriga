@@ -412,3 +412,33 @@
     1. **L2 引擎（`crates/harness-driver/src/engines/<id>/`）**：实现纯下行 JSONL/RPC 状态机、`elicitation.rs`、`error.rs` 及编解码/多路复用单测，在 `crates/harness-driver/src/lib.rs` 导出公开类型；
     2. **L3 插件与后端（`crates/host/src/harness_adapter/drivers/<id>/`）**：拆层实现 `HarnessDescriptor`（含 `native_storage_dir_spec()`）、`HarnessDriverBackend`（组合复用 `kernel/*` 与 `topology/*`）与 `HarnessDriverPlugin`（声明 `native_session_prefix()`，按需实现 `from_env_lookup`、`on_host_start`、`apply_host_options`），并同步补充跨进程模拟桩集成测试；
     3. **单点注册（`crates/host/src/harness_adapter/drivers/mod.rs`）**：声明 `pub mod <id>;` 并在 `builtin_plugin_registry()` 注册唯一 `Arc<dyn HarnessDriverPlugin>` 实例——宿主共享层（`runtime.rs`、`storage_ops.rs`、`spi.rs`、`harness_guardrails.rs`、`harness_adapter/mod.rs`、`probe_harness.rs`）**零修改**，且前述两项 CI 静态硬护栏自动生效护航。
+
+---
+
+## ADR-0030 驱动能力六位细化声明、扩展会话/单轮选项模型与存活探针下沉
+
+- **状态**：已实现（2026-12-12，Issue #498）
+- **背景与问题**：
+  - 既有 `HarnessCapabilities` 仅暴露模型、权限模式及 `effort/steer/fork/revert/review/diff/usage` 等高层特性，对交互审批（`interactive_approval`）、结构化询问（`elicitation`）、原生恢复（`native_resume`）、外部会话列举/只读预览（`external_sessions` / `external_preview`）以及图像附件（`image_attachments`）缺乏显式能力真值位，且面向未来异构驱动的可发现扩展选项（如 thinking budget、reasoning tokens、context window 等）缺少开放声明载体；
+  - `HarnessPort::connection_health(&self, connection_id: &str)` 错误地以连接字符串路由到静态后端，导致始终返回固定 `Ready`，无法感知底层 stdio 管道、多路路由句柄或共享守护进程断连崩溃；
+  - 控制面 `set_session_config` 仅返回单一 `ContractErrorCategory`，当标准 ACP `session/set_mode` 成功而紧随的 `session/set_model` 失败时，控制面无法得知已局部落地的维度，导致内存展示与 `SessionsSummary` Watch 出现虚高或漂移；
+  - 异步进程派发与声明式描述符多处 `match` 分支均需在不破坏 POSIX 线程模型及 `Single Source of Truth` 的前提下收口。
+- **核心决策**：
+  1. **契约平滑演进（保持 46 变体枚举封闭）**：
+     - 在 `HarnessCapabilities` 增设 6 个 `#[serde(default)]` 细粒度布尔位及 `option_descriptors: Vec<SessionOptionDescriptorWire>`（含开放 `SessionOptionScopeWire::{Session, Turn, Unknown}`、`choices`、`default_value`）；
+     - `SessionCreateParams`、`SessionConfigUpdateParams`、`SessionSummary` 增设 `#[serde(default)] session_options: BTreeMap<String, String>`；`SessionPromptParams` 与 `ExternalSessionPromptParams` 增设 `#[serde(default)] turn_options: BTreeMap<String, String>`。遵循 TS `exactOptionalPropertyTypes: true` 约束，可选字典在 TS 生成时映射为 `sessionOptions?: Record<string, string>`（不含 `| null`），并保持 `Debug` 输出脱敏计数值与 `32 条 / 64B 键 / 512B 值` 及四大保留键冲突强拦截；
+     - 控制面对等于 `defaultValue` 的初始选项与单轮 `turnOptions` 执行自动剥离，保障常规操作与原生恢复绝对零隐式覆写；冷态未探测标准 ACP 绝不豁免未声明扩展选项。
+  2. **存活探针下沉句柄 & POSIX 防提前 Reap 取舍**：
+     - 彻底废弃 `HarnessPort` / `HarnessDriverBackend` 上的 `connection_health(&str)`，将其下沉至活跃句柄 `HarnessSessionHandle::connection_health(&self) -> HarnessConnectionHealth`；
+     - ACP 句柄联合校验停机令牌与底层 `StdioPipeRuntime::is_alive()`（`stdin` 关闭标志 + 无侧效/无 reap `exit` 状态）；Codex 句柄联合校验会话停机、共享守护停机、当前 `SharedDaemonInstance::is_shutdown_started()` 及 `CodexThreadRouteHandle::is_connection_alive()`；
+     - **取舍（非阻塞 EOF / 管道存活判定 vs. Unix `try_wait()`）**：在 Linux / macOS 上，`is_alive` 严格禁止调用 `ManagedProcessGroup::try_wait()` 提前 reap 子进程组长 PID，以避免在 `terminate_inner` 前触发操作系统复用 PGID 引发群组误杀不变量破坏；
+     - **`auriga-proc-spawner` 常驻 4 OS 线程池（取代无界按需线程生成）**：将异步进程启动工坊收敛为 4 条永不退出的固定命名 OS 线程加有界队列，在控制瞬时拉起风暴同时永久护住 Linux `PR_SET_PDEATHSIG` 绑定在恒定存活线程上的安全性不变量。
+  3. **局部 Config 落地同步（`SessionConfigApplyError { category, applied_patch }`）**：
+     - `set_session_config(&self, patch: &SessionOptionPatch) -> BoxFuture<'_, Result<(), SessionConfigApplyError>>` 要求所有驱动在发往远端前最先拒收未声明的非空扩展选项（返回 `CapabilityUnsupported`）；若多维度顺序应用期间先步已落盘而后续步失败，通过 `applied_patch` 将已生效切片及时合入 `SessionActor` 内存快照并即时广播 `SessionsSummary` Watch，同步返回真实错误分类。
+  4. **单数据源、按需演进门禁与前端去硬编码**：
+     - `descriptor.rs` 提取 `BUILTIN_DECLARATIVE_DESCRIPTORS` 静态单数据源同时驱动 `declarative_builtin_descriptors()` 与 `declarative_descriptor_for()`；
+     - **按需扩展边界门禁（严禁空骨架提前引入）**：明确将 `NativeLifecycle::TurnProcess` 枚举扩展及非 stdio/HTTP-SSE 服务传输（如服务式进程或持久化远端传输）列为「按需演进扩展点」，在无真实接入驱动落地前严禁在控制面或 `host` 引入未使用的空壳结构体或占位代码（`YAGNI`）；
+     - 桌面前端集中导出 `FALLBACK_EMPTY_HARNESS_CAPABILITIES`、`formatHarnessDisplayName` 与 `selectFirstEnabledHarnessId`，清除全部非图标 `"codex"` 硬编码特判与全能回退，在 `ComposerDock` 按 `supportsImageAttachments` 前置拒图放行文档，并在 `DirectoryExternalSessions` 通过非阻断能力标识显隐护住未声明驱动的按需尝试行为。
+- **影响**：
+  - 全仓现有 7-Crate 架构依赖拓扑及 `auriga-contract` 对外向后兼容性零破坏（未知/旧端省略新字段安全反序列化）；
+  - 客户端 `DesktopWorkbenchApp` 对尚未就绪或离线节点严格遵循最小权限展示（默认门控保守全 `false`），彻底杜绝在无后端授权时虚亮高阶交互按钮。

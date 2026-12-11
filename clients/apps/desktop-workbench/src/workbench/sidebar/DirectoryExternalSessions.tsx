@@ -23,6 +23,7 @@ import {
 export interface ExternalQueryHarnessOption {
   readonly harnessId: string;
   readonly displayName?: string | null | undefined;
+  readonly supportsExternalSessions?: boolean | undefined;
 }
 
 export interface DirectoryExternalSessionsProps {
@@ -67,6 +68,9 @@ export function DirectoryExternalSessions(props: DirectoryExternalSessionsProps)
   });
 
   const canQuery = () => props.connected && props.canRead && hasAvailableHarnesses();
+  const activeHarnessOption = createMemo(() =>
+    availableHarnesses().find((h) => h.harnessId === props.browser.harnessId),
+  );
 
   useEscapeHandler(() =>
     props.open
@@ -134,6 +138,7 @@ export function DirectoryExternalSessions(props: DirectoryExternalSessionsProps)
                       const isSelected = () => props.browser.harnessId === item.harnessId;
                       const label = () =>
                         item.displayName?.trim() || formatCanonicalHarnessName(item.harnessId);
+                      const isDeclaredUnsupported = () => item.supportsExternalSessions === false;
                       return (
                         <button
                           type="button"
@@ -143,12 +148,26 @@ export function DirectoryExternalSessions(props: DirectoryExternalSessionsProps)
                               : "aw-ext-driver-pill"
                           }
                           data-testid={`dir-external-driver-${props.dirKey}-${item.harnessId}`}
+                          data-capability-supported={isDeclaredUnsupported() ? "false" : "true"}
+                          title={
+                            isDeclaredUnsupported()
+                              ? "该驱动未声明支持外部历史会话列举，点击仍可按需尝试探测"
+                              : undefined
+                          }
                           aria-pressed={isSelected()}
                           disabled={!canQuery()}
                           onClick={() => props.onQueryHarness(item.harnessId, null, false)}
                         >
                           <DriverIcon providerId={item.harnessId} size={12} />
                           <span>{label()}</span>
+                          <Show when={isDeclaredUnsupported()}>
+                            <span
+                              class="aw-ext-driver-cap-badge"
+                              data-testid={`dir-external-driver-unsupported-${props.dirKey}-${item.harnessId}`}
+                            >
+                              未声明支持
+                            </span>
+                          </Show>
                         </button>
                       );
                     }}
@@ -172,6 +191,25 @@ export function DirectoryExternalSessions(props: DirectoryExternalSessionsProps)
                   <span>刷新</span>
                 </button>
               </div>
+
+              <Show
+                when={
+                  hasAvailableHarnesses() &&
+                  props.connected &&
+                  props.canRead &&
+                  activeHarnessOption()?.supportsExternalSessions === false
+                }
+              >
+                <div
+                  class="aw-ext-status-box"
+                  data-testid={`dir-external-cap-hint-${props.dirKey}`}
+                >
+                  <Icon name="info" size={13} />
+                  <span>
+                    {activeHarnessLabel()} 未声明支持外部历史列表，仍可点击上方按钮或刷新尝试按需探测。
+                  </span>
+                </div>
+              </Show>
 
               <Show when={!hasAvailableHarnesses()}>
                 <div

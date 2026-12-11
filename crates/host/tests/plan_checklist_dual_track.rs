@@ -174,6 +174,7 @@ async fn acp_042_codex_native_plan_checklist_end_to_end_subagent_and_redaction()
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
     else {
@@ -190,6 +191,7 @@ async fn acp_042_codex_native_plan_checklist_end_to_end_subagent_and_redaction()
                 text: prompt.to_owned(),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
         else {
@@ -398,6 +400,7 @@ async fn acp_042_codex_unbound_turn_plan_updated_never_resets_watchdog() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
     else {
@@ -411,6 +414,7 @@ async fn acp_042_codex_unbound_turn_plan_updated_never_resets_watchdog() {
             text: "trigger-unbound-watchdog".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
     else {
@@ -509,6 +513,7 @@ async fn acp_042_standard_acp_plan_and_plan_update_end_to_end_and_fallback() {
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
     else {
@@ -525,6 +530,7 @@ async fn acp_042_standard_acp_plan_and_plan_update_end_to_end_and_fallback() {
                 text: prompt.to_owned(),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
         else {

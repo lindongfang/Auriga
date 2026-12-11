@@ -214,6 +214,7 @@ async fn run_prompt_until_terminal(
             text: text.to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await?;
 
@@ -303,6 +304,7 @@ async fn create_test_session(
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create session")
@@ -324,6 +326,7 @@ async fn start_busy_perm_session(
             text: "[PERM_ASK] hold-busy".to_owned(),
             attachment_blob_ids: Vec::new(),
             effort: None,
+            turn_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("start busy perm prompt");
@@ -634,6 +637,7 @@ async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create agy v2 session");
@@ -724,6 +728,7 @@ async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect("create v1 session");
@@ -872,6 +877,7 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
             use_worktree: None,
             base_branch: None,
             new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
         }))
         .await
         .expect_err("disabled harness session_create must fail");
@@ -890,6 +896,7 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
                 text: "disabled prompt".to_owned(),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect_err("disabled prompt must fail")
@@ -1388,6 +1395,7 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
                 text: "trigger boot stderr".to_owned(),
                 attachment_blob_ids: Vec::new(),
                 effort: None,
+                turn_options: std::collections::BTreeMap::new(),
             }))
             .await
             .expect_err("启动瞬态 stderr 必须返回精确风控分类");

@@ -7,8 +7,6 @@
 
 use std::time::Duration;
 
-use auriga_control_plane::ports::harness::HarnessConnectionHealth;
-
 use crate::harness_adapter::spi::SharedDaemonIdleSleepOverride;
 
 /// 共享守护全路由空置自动休眠默认阈值（30 分钟 / 1800 秒）。
@@ -21,23 +19,8 @@ pub(crate) trait SharedServerDaemon: Send + Sync {
     /// 返回当前生效的全路由空置自动休眠阈值（`None` 表示已关闭）。
     fn idle_sleep_timeout(&self) -> Option<Duration>;
 
-    /// 判断守护进程是否已进入不可逆停机取消状态。
-    fn is_shutting_down(&self) -> bool;
-
     /// 立即触发守护取消（仅中止在途建连与停机广播）。
     fn cancel_now(&self);
-}
-
-/// 将 [`SharedServerDaemon`] 的停机状态映射为统一 [`HarnessConnectionHealth`]。
-#[must_use]
-pub(crate) fn shared_server_connection_health(
-    daemon: &dyn SharedServerDaemon,
-) -> HarnessConnectionHealth {
-    if daemon.is_shutting_down() {
-        HarnessConnectionHealth::Disconnected
-    } else {
-        HarnessConnectionHealth::Ready
-    }
 }
 
 /// 归一化空置休眠阈值：`None` 与零时长表示关闭自动休眠，正值钳制至安全上界。

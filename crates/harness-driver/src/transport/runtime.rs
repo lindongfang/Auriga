@@ -452,6 +452,14 @@ impl StdioPipeRuntime {
             .and_then(|guard| guard.as_ref().map(|live| live.group.pid()))
     }
 
+    /// 检查底层管道通道与受管进程句柄是否仍处于未停机、未关闭活跃态（非阻塞且零进程收割）。
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        !self.cancel.is_cancelled()
+            && !self.stdin_queue.is_closed()
+            && self.state.lock().is_ok_and(|guard| guard.is_some())
+    }
+
     /// 校验出站帧长度与换行边界后投入写队列。
     ///
     /// # Errors

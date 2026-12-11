@@ -6,6 +6,7 @@
 
 import type { TimelineItemKind } from "@auriga/contract-client";
 import type { IconName } from "./ui/icon-paths.js";
+import { formatHarnessDisplayName } from "./harness-presentation.js";
 
 /** 外部预览正文渲染形态：消息与思考类走受控 Markdown，工具/变更/用量/未知事件走等宽代码块。 */
 export type ExternalPreviewRenderMode = "markdown" | "code";
@@ -200,19 +201,8 @@ export function resolveExternalPreviewActionState(
 
 /** 规范化外部原生会话所属驱动的展示名称。 */
 export function formatExternalPreviewDriverLabel(harnessId: string): string {
-  const normalized = harnessId.trim().toLowerCase();
-  switch (normalized) {
-    case "codex":
-      return "Codex";
-    case "agy":
-      return "AGY";
-    case "pi":
-      return "Pi";
-    case "claude":
-      return "Claude";
-    default: {
-      const trimmed = harnessId.trim();
-      return trimmed.length > 0 ? trimmed : "外部驱动";
-    }
-  }
+  return formatHarnessDisplayName(harnessId, {
+    emptyFallback: "外部驱动",
+    aliases: { agy: "AGY" },
+  });
 }

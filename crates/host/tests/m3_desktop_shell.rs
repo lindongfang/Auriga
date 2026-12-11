@@ -138,6 +138,7 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
     let created = client_1
         .send_command(
             CommandPayload::SessionCreate(SessionCreateParams {
+                session_options: std::collections::BTreeMap::new(),
                 workspace_path: workspace.display().to_string(),
                 harness_id: "mock".to_owned(),
                 title: Some("close-guard-session".to_owned()),
@@ -166,6 +167,7 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
     let _prompt = client_1
         .send_command(
             CommandPayload::SessionPrompt(SessionPromptParams {
+                turn_options: std::collections::BTreeMap::new(),
                 session_id: session_id.clone(),
                 text: "[SLOW_CANCEL] guard active check".to_owned(),
                 attachment_blob_ids: Vec::new(),
@@ -331,6 +333,7 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
     client_2
         .send_command(
             CommandPayload::SessionPrompt(SessionPromptParams {
+                turn_options: std::collections::BTreeMap::new(),
                 session_id: session_id.clone(),
                 text: "[PERM_ASK] approval-guard".to_owned(),
                 attachment_blob_ids: Vec::new(),
@@ -437,6 +440,7 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
     );
     let ref_after_release = client_2.send_command(
         CommandPayload::SessionPrompt(SessionPromptParams {
+            turn_options: std::collections::BTreeMap::new(),
             session_id,
             text: "attach released blob".to_owned(),
             attachment_blob_ids: vec!["desk002-blob-000001".to_owned()],
@@ -1675,6 +1679,7 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
         .send_frame(ClientFrame::Command {
             request_id: "desk7-fe-create".to_owned(),
             command: CommandPayload::SessionCreate(SessionCreateParams {
+                session_options: std::collections::BTreeMap::new(),
                 workspace_path: workspace.display().to_string(),
                 harness_id: "mock".to_owned(),
                 title: Some("desk007-stream".to_owned()),
@@ -1733,6 +1738,7 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
         .send_frame(ClientFrame::Command {
             request_id: "desk7-fe-prompt".to_owned(),
             command: CommandPayload::SessionPrompt(SessionPromptParams {
+                turn_options: std::collections::BTreeMap::new(),
                 session_id: created_session_id.clone(),
                 text: "desk007 hello".to_owned(),
                 attachment_blob_ids: Vec::new(),
@@ -2165,6 +2171,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
         .current()
         .send_command(
             CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
+                turn_options: std::collections::BTreeMap::new(),
                 workspace_path: ws_str.clone(),
                 harness_id: "mock".to_owned(),
                 native_session_id: "ext-nat-1".to_owned(),
@@ -2289,6 +2296,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
         .current()
         .send_command(
             CommandPayload::SessionCreate(SessionCreateParams {
+                session_options: std::collections::BTreeMap::new(),
                 workspace_path: ws_str.clone(),
                 harness_id: "mock".to_owned(),
                 title: Some("desk8-close-guard".to_owned()),
@@ -2318,6 +2326,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
         .current()
         .send_command(
             CommandPayload::SessionPrompt(SessionPromptParams {
+                turn_options: std::collections::BTreeMap::new(),
                 session_id: slow_created.session_id.clone(),
                 text: "[SLOW_CANCEL] close guard test".to_owned(),
                 attachment_blob_ids: Vec::new(),
@@ -2412,6 +2421,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
         .current()
         .send_command(
             CommandPayload::SessionPrompt(SessionPromptParams {
+                turn_options: std::collections::BTreeMap::new(),
                 session_id: slow_created.session_id.clone(),
                 text: "[PERM_ASK] desk8 approval guard".to_owned(),
                 attachment_blob_ids: Vec::new(),
@@ -2614,6 +2624,7 @@ async fn run_desk_009_real_attached_pipe_e2e(harness_id: &str, env_key: &str, cm
     let created = match client
         .send_command(
             CommandPayload::SessionCreate(SessionCreateParams {
+                session_options: std::collections::BTreeMap::new(),
                 workspace_path: workspace.display().to_string(),
                 harness_id: harness_id.to_owned(),
                 title: Some(format!("desk009-real-{harness_id}")),
@@ -2643,6 +2654,7 @@ async fn run_desk_009_real_attached_pipe_e2e(harness_id: &str, env_key: &str, cm
     let _prompt = client
         .send_command(
             CommandPayload::SessionPrompt(SessionPromptParams {
+                turn_options: std::collections::BTreeMap::new(),
                 session_id: created.session_id,
                 text: "Reply with OK only.".to_owned(),
                 attachment_blob_ids: Vec::new(),

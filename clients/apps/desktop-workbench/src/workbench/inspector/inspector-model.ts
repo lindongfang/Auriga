@@ -732,7 +732,7 @@ export function deriveSubagentInspectorEntries(
   }
 
   const gates = collectSessionTreePendingGates(timeline);
-  const driverId = session?.harnessId ?? "codex";
+  const driverId = session?.harnessId ?? "";
   const modelLabel = session?.model?.trim() || "auto";
 
   return [...mergedById.values()]
