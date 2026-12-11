@@ -1,18 +1,13 @@
 //! ACP 受管进程异步连接引擎、三线程同步管道桥接与防 OOM 换行读取。
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
 use std::future::Future;
-use std::io::{Read, Write};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
-use auriga_platform::process::{
-    ManagedProcessGroup, ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio,
-};
+use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio::runtime::Handle;
@@ -40,12 +35,12 @@ use crate::engines::acp::protocol::{
     StandardAcpCodec,
 };
 use crate::error::DriverError;
-use crate::transport::framing::read_jsonl_stream;
 use crate::transport::router::{
     OnResponseSync, PendingPermissionGuard, PendingPermissionRegistry, RpcCorrelationId, RpcRouter,
-    RpcTimeout, StdinWriterQueue, WireEnvelopeCodec,
+    RpcTimeout, StdinWriterQueue, WireDialect, WireEnvelopeCodec,
 };
-use crate::transport::spawner::spawn_managed_process_async;
+use crate::transport::rpc::RpcTransport;
+use crate::transport::runtime::{StdioPipeConfig, StdioPipeHandler};
 
 /// 有界输入写队列最大帧数。
 const STDIN_QUEUE_CAPACITY: usize = 256;
@@ -163,37 +158,10 @@ pub struct AcpConnection {
 
 struct ConnectionIo {
     request_timeout: Duration,
-    shutdown_grace_timeout: Duration,
-    shutdown_force_timeout: Duration,
-    router: Arc<RpcRouter>,
+    transport: RpcTransport,
     session_established_observer: Option<SessionEstablishedObserver>,
     negotiated_generation: Arc<OnceLock<AcpProtocolGeneration>>,
     after_session_established: Arc<AtomicBool>,
-    state: Mutex<Option<LiveResources>>,
-}
-
-struct LiveResources {
-    group: ManagedProcessGroup,
-    writer_thread: JoinHandle<()>,
-    stdout_thread: JoinHandle<()>,
-    stderr_thread: Option<JoinHandle<()>>,
-}
-
-impl LiveResources {
-    fn terminate_and_join(mut self, force: Duration) -> Result<(), DriverError> {
-        // If the process tree did not exit, its pipes may still hold the I/O threads open.
-        self.group
-            .terminate_and_wait(force)
-            .map_err(|err| DriverError::ShutdownFailed {
-                reason: err.to_string(),
-            })?;
-        let _ = self.writer_thread.join();
-        let _ = self.stdout_thread.join();
-        if let Some(thread) = self.stderr_thread {
-            let _ = thread.join();
-        }
-        Ok(())
-    }
 }
 
 /// 启动并建立一条完成 `initialize` 协商的 ACP 连接及流式更新接收端。
@@ -209,27 +177,6 @@ pub async fn connect_acp(
     config.spec.stdout = ProcessStdio::Piped;
     config.spec.stderr = ProcessStdio::Piped;
 
-    let mut spawned = spawn_managed_process_async(registry, config.spec).await?;
-    let Some(stdin_file) = spawned.stdin.take() else {
-        let mut group = spawned.group;
-        let _ = group.terminate_and_wait(config.shutdown_force_timeout);
-        return Err(DriverError::ProcessSpawnFailed {
-            reason: "未返回受管进程 stdin 管道写端".to_owned(),
-        });
-    };
-    let Some(stdout_file) = spawned.stdout.take() else {
-        drop(stdin_file);
-        let mut group = spawned.group;
-        let _ = group.terminate_and_wait(config.shutdown_force_timeout);
-        return Err(DriverError::ProcessSpawnFailed {
-            reason: "未返回受管进程 stdout 管道读端".to_owned(),
-        });
-    };
-    let stderr_file = spawned.stderr.take();
-
-    let runtime_handle = Handle::current();
-    let cancel = CancellationToken::new();
-    let router = Arc::new(RpcRouter::new(STDIN_QUEUE_CAPACITY, cancel));
     let negotiated_generation = Arc::new(OnceLock::new());
     let after_session_established = Arc::new(AtomicBool::new(false));
     let (update_tx, update_rx) = mpsc::channel(config.event_channel_capacity.max(16));
@@ -238,49 +185,52 @@ pub async fn connect_acp(
         config.elicitation_handler.is_some() || config.elicitation_router.is_some();
     let announce_elicitation_url = announce_elicitation_form && config.announce_elicitation_url;
     let pending_reverse_kinds = Arc::new(Mutex::new(HashMap::new()));
-    let stderr_thread = stderr_file
-        .map(|f| spawn_stderr_reader_thread(f, Arc::clone(&router)))
-        .transpose()?;
-    let stdout_thread = spawn_stdout_reader_thread(
-        stdout_file,
+
+    let mut pipe_cfg = StdioPipeConfig::new(config.spec, WireDialect::StandardJsonRpc2, "acp");
+    pipe_cfg.stdin_queue_capacity = STDIN_QUEUE_CAPACITY;
+    pipe_cfg.allow_blank_lines = StandardAcpCodec::ALLOW_BLANK_LINES;
+    pipe_cfg.shutdown_grace_timeout = config.shutdown_grace_timeout;
+    pipe_cfg.shutdown_force_timeout = config.shutdown_force_timeout;
+    pipe_cfg.drop_force_timeout = Duration::from_millis(500);
+
+    let permission_handler = config.permission_handler;
+    let update_observer = config.update_observer;
+    let permission_router = config.permission_router;
+    let elicitation_handler = config.elicitation_handler;
+    let elicitation_router = config.elicitation_router;
+    let unknown_reverse_request_observer = config.unknown_reverse_request_observer;
+    let blocked_url_auth_observer = config.blocked_url_auth_observer;
+    let ctx_generation = Arc::clone(&negotiated_generation);
+    let ctx_established = Arc::clone(&after_session_established);
+
+    let transport = RpcTransport::spawn(registry, pipe_cfg, |runtime_handle, router| {
+        let pending_permissions = Arc::clone(router.pending_permissions());
         StdoutDispatchContext {
             runtime_handle,
-            router: Arc::clone(&router),
-            negotiated_generation: Arc::clone(&negotiated_generation),
-            after_session_established: Arc::clone(&after_session_established),
-            pending_permissions: Arc::clone(router.pending_permissions()),
-            pending_reverse_kinds: Arc::clone(&pending_reverse_kinds),
+            router,
+            negotiated_generation: ctx_generation,
+            after_session_established: ctx_established,
+            pending_permissions,
+            pending_reverse_kinds,
             update_tx,
-            permission_handler: config.permission_handler,
-            update_observer: config.update_observer,
-            permission_router: config.permission_router,
-            elicitation_handler: config.elicitation_handler,
-            elicitation_router: config.elicitation_router,
+            permission_handler,
+            update_observer,
+            permission_router,
+            elicitation_handler,
+            elicitation_router,
             announce_elicitation_url,
-            unknown_reverse_request_observer: config.unknown_reverse_request_observer,
-            blocked_url_auth_observer: config.blocked_url_auth_observer,
-        },
-    )?;
+            unknown_reverse_request_observer,
+            blocked_url_auth_observer,
+        }
+    })
+    .await?;
 
-    let writer_thread = spawn_stdin_writer_thread(
-        stdin_file,
-        router.stdin_queue().clone(),
-        router.cancel_token().clone(),
-    )?;
     let io = ConnectionIo {
         request_timeout: config.request_timeout,
-        shutdown_grace_timeout: config.shutdown_grace_timeout,
-        shutdown_force_timeout: config.shutdown_force_timeout,
-        router,
+        transport,
         session_established_observer: config.session_established_observer,
         negotiated_generation: Arc::clone(&negotiated_generation),
         after_session_established,
-        state: Mutex::new(Some(LiveResources {
-            group: spawned.group,
-            writer_thread,
-            stdout_thread,
-            stderr_thread,
-        })),
     };
 
     match io
@@ -332,7 +282,7 @@ impl AcpConnection {
     /// 订阅当前在途待决反向权限审批数量（与待决映射表同锁同步更新）。
     #[must_use]
     pub fn subscribe_pending_permissions(&self) -> watch::Receiver<usize> {
-        self.io.router.subscribe_pending_permissions()
+        self.io.transport.subscribe_pending_permissions()
     }
 
     /// 返回对端实现信息及实际协商的会话能力。
@@ -355,14 +305,13 @@ impl AcpConnection {
     /// 返回导致更新流关闭的传输错误。
     #[must_use]
     pub fn transport_error(&self) -> DriverError {
-        self.io.router.transport_error()
+        self.io.transport.transport_error()
     }
 
     /// 返回受管主进程的操作系统 PID（若连接尚未关闭）。
     #[must_use]
     pub fn pid(&self) -> Option<u32> {
-        let guard = self.io.state.lock().ok()?;
-        guard.as_ref().map(|live| live.group.pid())
+        self.io.transport.pid()
     }
 
     /// 创建新 ACP 会话（`session/new`）。
@@ -580,7 +529,7 @@ impl AcpConnection {
             context: "序列化 session/cancel 通知失败",
         })?;
         self.io
-            .router
+            .transport
             .stdin_queue()
             .push_line(bytes)
             .map_err(|_| self.transport_error())
@@ -721,7 +670,8 @@ impl ConnectionIo {
         timeout: RpcTimeout,
         on_response_sync: Option<OnResponseSync>,
     ) -> Result<crate::transport::router::PendingRpc<'_>, DriverError> {
-        let id = self.router.next_u64_id();
+        let router = self.transport.router();
+        let id = router.next_u64_id();
         let req = OutgoingRpcRequest {
             jsonrpc: "2.0",
             id,
@@ -736,7 +686,7 @@ impl ConnectionIo {
                 limit: MAX_ACP_LINE_BYTES,
             });
         }
-        self.router.enqueue_rpc(
+        router.enqueue_rpc(
             RpcCorrelationId::U64(id),
             method,
             bytes,
@@ -746,47 +696,7 @@ impl ConnectionIo {
     }
 
     async fn shutdown(&self) -> Result<(), DriverError> {
-        self.router.cancel_token().cancel();
-        self.router.stdin_queue().close();
-        self.router.fail_pending();
-
-        let taken = {
-            let Ok(mut guard) = self.state.lock() else {
-                return Ok(());
-            };
-            guard.take()
-        };
-        let Some(mut live) = taken else {
-            return Ok(());
-        };
-
-        let grace = self.shutdown_grace_timeout;
-        let force = self.shutdown_force_timeout;
-        let res = tokio::task::spawn_blocking(move || {
-            let _ = live.group.wait_timeout(grace);
-            live.terminate_and_join(force)
-        })
-        .await;
-
-        match res {
-            Ok(inner) => inner,
-            Err(err) => Err(DriverError::ShutdownFailed {
-                reason: format!("回收任务异常退出：{err}"),
-            }),
-        }
-    }
-}
-
-impl Drop for ConnectionIo {
-    fn drop(&mut self) {
-        self.router.cancel_token().cancel();
-        self.router.stdin_queue().close();
-        self.router.fail_pending();
-        if let Ok(mut guard) = self.state.lock()
-            && let Some(live) = guard.take()
-        {
-            let _ = live.terminate_and_join(Duration::from_millis(500));
-        }
+        self.transport.shutdown().await
     }
 }
 
@@ -853,50 +763,6 @@ fn is_raw_object(raw: &RawValue) -> bool {
     raw.get().starts_with('{')
 }
 
-fn spawn_stdin_writer_thread(
-    mut stdin_file: File,
-    stdin_queue: StdinWriterQueue,
-    cancel: CancellationToken,
-) -> Result<JoinHandle<()>, DriverError> {
-    std::thread::Builder::new()
-        .name("acp-stdin-writer".to_owned())
-        .spawn(move || {
-            while let Some(line) = stdin_queue.pop_blocking() {
-                if stdin_file.write_all(&line).is_err() || stdin_file.flush().is_err() {
-                    cancel.cancel();
-                    break;
-                }
-            }
-            drop(stdin_file);
-        })
-        .map_err(|err| DriverError::ProcessSpawnFailed {
-            reason: format!("无法创建 stdin 写线程：{err}"),
-        })
-}
-
-fn spawn_stderr_reader_thread(
-    mut stderr_file: File,
-    router: Arc<RpcRouter>,
-) -> Result<JoinHandle<()>, DriverError> {
-    std::thread::Builder::new()
-        .name("acp-stderr-reader".to_owned())
-        .spawn(move || {
-            let mut buf = [0_u8; 4096];
-            loop {
-                match stderr_file.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => router.push_stderr_chunk(&buf[..n]),
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
-            }
-            router.mark_stderr_done();
-        })
-        .map_err(|err| DriverError::ProcessSpawnFailed {
-            reason: format!("无法创建 stderr 读线程：{err}"),
-        })
-}
-
 struct StdoutDispatchContext {
     runtime_handle: Handle,
     router: Arc<RpcRouter>,
@@ -915,34 +781,16 @@ struct StdoutDispatchContext {
     blocked_url_auth_observer: Option<BlockedUrlAuthObserver>,
 }
 
-fn spawn_stdout_reader_thread(
-    mut stdout_file: File,
-    mut ctx: StdoutDispatchContext,
-) -> Result<JoinHandle<()>, DriverError> {
-    std::thread::Builder::new()
-        .name("acp-stdout-reader".to_owned())
-        .spawn(move || {
-            let cancel = ctx.router.cancel_token().clone();
-            let stream_res = read_jsonl_stream(
-                &mut stdout_file,
-                &cancel,
-                StandardAcpCodec::ALLOW_BLANK_LINES,
-                |line| handle_incoming_line(&mut ctx, line),
-            );
-            if let Err(err) = stream_res {
-                ctx.router.set_fatal_error(err);
-            }
-            ctx.router.cancel_token().cancel();
-            ctx.router.stdin_queue().close();
-            ctx.router.wait_stderr_drained();
-            if let Ok(mut kinds) = ctx.pending_reverse_kinds.lock() {
-                kinds.clear();
-            }
-            ctx.router.fail_pending();
-        })
-        .map_err(|err| DriverError::ProcessSpawnFailed {
-            reason: format!("无法创建 stdout 读线程：{err}"),
-        })
+impl StdioPipeHandler for StdoutDispatchContext {
+    fn on_frame(&mut self, frame: &[u8]) -> Result<(), DriverError> {
+        handle_incoming_line(self, frame)
+    }
+
+    fn on_closed(&mut self, _error: &DriverError) {
+        if let Ok(mut kinds) = self.pending_reverse_kinds.lock() {
+            kinds.clear();
+        }
+    }
 }
 
 fn handle_incoming_line(ctx: &mut StdoutDispatchContext, line: &[u8]) -> Result<(), DriverError> {

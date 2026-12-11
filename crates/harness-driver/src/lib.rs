@@ -64,6 +64,22 @@ pub use engines::codex_app_server::{
     sanitize_codex_rpc_error_with_data, sanitize_turn_error_message,
 };
 pub use error::{AcpDriverError, DriverError, DriverErrorHint};
+pub use transport::event_stream::{
+    DEFAULT_EVENT_CHANNEL_CAPACITY, DEFAULT_REVERSE_REQUEST_CHANNEL_CAPACITY, EventStreamConfig,
+    EventStreamTransport, RawTaggedFrameClassifier, ReverseControlPermit, ReverseControlResponder,
+    TaggedClassification, TaggedFrameClassifier, TaggedInboundFrame,
+};
+pub use transport::router::{
+    CorrelationTable, OnCorrelationSync, OnResponseSync, PendingCorrelation,
+    PendingPermissionGuard, PendingPermissionRegistry, PendingRpc, RpcCorrelationId, RpcRouter,
+    RpcTimeout, StdinWriterQueue, WireDialect, WireEnvelopeCodec,
+};
+pub use transport::rpc::RpcTransport;
+pub use transport::runtime::{
+    DEFAULT_DROP_FORCE_TIMEOUT, DEFAULT_STDIN_QUEUE_CAPACITY, MAX_STDERR_TAIL_BYTES,
+    STDERR_DRAIN_WAIT_MAX, StdioPipeConfig, StdioPipeContext, StdioPipeHandler, StdioPipeRuntime,
+    TransportDiagnostics,
+};
 
 /// 受管子进程沙箱的隔离与回收约束配置。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

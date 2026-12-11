@@ -3,8 +3,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::hash::Hash;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use serde_json::value::RawValue;
@@ -13,11 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{DriverError, DriverErrorHint};
 use crate::transport::framing::MAX_FRAME_BYTES;
-
-/// 有界 `stderr` 尾缓冲最大保留字节数（`4 KiB`）。
-const MAX_STDERR_TAIL_BYTES: usize = 4096;
-/// `stdout` EOF 后等待 `stderr` 排空的有限最大窗口（`50 ms`）。
-const STDERR_DRAIN_WAIT_MAX: Duration = Duration::from_millis(50);
+use crate::transport::runtime::{StdioPipeContext, TransportDiagnostics, validate_outgoing_frame};
 
 /// L1 传输支持的 JSONL 线格式方言策略类别。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -126,6 +122,9 @@ impl RpcTimeout {
 
 /// 响应到达 `stdout` 同步读线程时立即触发的协议中立原子完成钩子。
 pub type OnResponseSync = Box<dyn FnOnce(&RawValue) + Send>;
+
+/// 泛化关联响应到达 `stdout` 同步读线程时触发的原子完成钩子。
+pub type OnCorrelationSync<T> = Box<dyn FnOnce(&T) + Send>;
 
 /// 带显式关闭标志的有界同步写队列（避免阻塞 Tokio worker 及 `shutdown()` `join()` 死锁）。
 #[derive(Clone)]
@@ -356,81 +355,69 @@ impl<K: Clone + Eq + Hash> Drop for PendingPermissionGuard<K> {
     }
 }
 
-type RpcRawResult = Result<Box<RawValue>, DriverError>;
-
-struct PendingRpcEntry {
-    method: &'static str,
-    tx: oneshot::Sender<RpcRawResult>,
-    on_response_sync: Option<OnResponseSync>,
+struct PendingCorrelationEntry<T> {
+    operation: &'static str,
+    tx: oneshot::Sender<Result<T, DriverError>>,
+    on_response_sync: Option<OnCorrelationSync<T>>,
 }
 
-/// 挂起中的单次 RPC 等待句柄（`Drop` 时自动清理未收口槽位）。
-pub struct PendingRpc<'a> {
+/// 挂起中的单次关联等待句柄（`Drop` 时自动清理未收口槽位）。
+pub struct PendingCorrelation<'a, T> {
     id: RpcCorrelationId,
-    router: &'a RpcRouter,
-    rx: oneshot::Receiver<RpcRawResult>,
+    table: &'a CorrelationTable<T>,
+    rx: oneshot::Receiver<Result<T, DriverError>>,
     deadline: Option<tokio::time::Instant>,
-    method: &'static str,
+    operation: &'static str,
 }
 
-impl PendingRpc<'_> {
+impl<T> PendingCorrelation<'_, T> {
     /// 等待响应返回，按 [`RpcTimeout`] 决定是否应用截止计时。
     ///
     /// # Errors
     ///
     /// 超时、传输关闭或对端返回协议错误时返回 [`DriverError`]。
-    pub async fn wait(mut self) -> Result<Box<RawValue>, DriverError> {
+    pub async fn wait(mut self) -> Result<T, DriverError> {
         match self.deadline {
             Some(deadline) => match tokio::time::timeout_at(deadline, &mut self.rx).await {
                 Ok(Ok(outcome)) => outcome,
-                Ok(Err(_)) => Err(self.router.transport_error()),
+                Ok(Err(_)) => Err(self.table.diagnostics.transport_error()),
                 Err(_) => Err(DriverError::Timeout {
-                    operation: self.method,
+                    operation: self.operation,
                 }),
             },
             None => match (&mut self.rx).await {
                 Ok(outcome) => outcome,
-                Err(_) => Err(self.router.transport_error()),
+                Err(_) => Err(self.table.diagnostics.transport_error()),
             },
         }
     }
 }
 
-impl Drop for PendingRpc<'_> {
+impl<T> Drop for PendingCorrelation<'_, T> {
     fn drop(&mut self) {
-        if let Ok(mut map) = self.router.pending.lock() {
+        if let Ok(mut map) = self.table.pending.lock() {
             map.remove(&self.id);
         }
     }
 }
 
-/// 连接级通用 JSONL RPC 路由器（管理待决表、错误锁存、写队列与在途反向请求计数）。
-pub struct RpcRouter {
+/// 线格式无关的请求-响应关联表（供 JSON-RPC 与流式控制方言复用）。
+pub struct CorrelationTable<T> {
     next_id: AtomicU64,
-    pending: Mutex<HashMap<RpcCorrelationId, PendingRpcEntry>>,
-    pending_permissions: Arc<PendingPermissionRegistry<RpcCorrelationId>>,
-    fatal_error: OnceLock<DriverError>,
-    stderr_seen: AtomicBool,
-    stderr_done: AtomicBool,
-    stderr_tail: Mutex<VecDeque<u8>>,
-    stdin_queue: StdinWriterQueue,
+    pending: Mutex<HashMap<RpcCorrelationId, PendingCorrelationEntry<T>>>,
     cancel: CancellationToken,
+    diagnostics: Arc<TransportDiagnostics>,
 }
 
-impl RpcRouter {
-    /// 构建传输路由器。
+impl<T> CorrelationTable<T> {
+    /// 构造绑定连接取消令牌与传输诊断的关联表。
     #[must_use]
-    pub fn new(stdin_capacity: usize, cancel: CancellationToken) -> Self {
+    pub fn new(cancel: CancellationToken, diagnostics: Arc<TransportDiagnostics>) -> Self {
         Self {
             next_id: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
-            pending_permissions: Arc::new(PendingPermissionRegistry::default()),
-            fatal_error: OnceLock::new(),
-            stderr_seen: AtomicBool::new(false),
-            stderr_done: AtomicBool::new(false),
-            stderr_tail: Mutex::new(VecDeque::new()),
-            stdin_queue: StdinWriterQueue::new(stdin_capacity),
             cancel,
+            diagnostics,
         }
     }
 
@@ -438,6 +425,149 @@ impl RpcRouter {
     #[must_use]
     pub fn next_u64_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// 查询当前是否仍有挂起等待中的关联请求。
+    #[must_use]
+    pub fn has_pending(&self) -> bool {
+        self.pending.lock().is_ok_and(|pending| !pending.is_empty())
+    }
+
+    /// 在持锁状态下原子校验重号/取消并执行入队闭包，成功后登记待决槽位。
+    ///
+    /// # Errors
+    ///
+    /// 重复在途 ID 返回 [`DriverError::InvalidPayload`]；取消或入队闭包失败返回对应 [`DriverError`]。
+    pub fn register_and_enqueue(
+        &self,
+        id: RpcCorrelationId,
+        operation: &'static str,
+        timeout: RpcTimeout,
+        on_response_sync: Option<OnCorrelationSync<T>>,
+        enqueue: impl FnOnce() -> Result<(), DriverError>,
+    ) -> Result<PendingCorrelation<'_, T>, DriverError> {
+        let (tx, rx) = oneshot::channel();
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| self.diagnostics.transport_error())?;
+        if self.cancel.is_cancelled() {
+            return Err(self.diagnostics.transport_error());
+        }
+        if pending.contains_key(&id) {
+            return Err(DriverError::InvalidPayload {
+                context: "重复的出站 RPC 关联标识",
+            });
+        }
+        enqueue()?;
+        pending.insert(
+            id.clone(),
+            PendingCorrelationEntry {
+                operation,
+                tx,
+                on_response_sync,
+            },
+        );
+        Ok(PendingCorrelation {
+            id,
+            table: self,
+            rx,
+            deadline: timeout.into_deadline(),
+            operation,
+        })
+    }
+
+    /// 在同步读线程收到入站结果时提取待决条目、触发 `on_response_sync` 并交付映射后的结果。
+    pub fn complete_with<E>(
+        &self,
+        id: &RpcCorrelationId,
+        outcome: Result<T, E>,
+        map_error: impl FnOnce(E, &'static str) -> DriverError,
+    ) -> bool {
+        let entry = {
+            let Ok(mut map) = self.pending.lock() else {
+                return false;
+            };
+            map.remove(id)
+        };
+        let Some(entry) = entry else {
+            return false;
+        };
+        let mapped = match outcome {
+            Ok(value) => {
+                if let Some(hook) = entry.on_response_sync {
+                    hook(&value);
+                }
+                Ok(value)
+            }
+            Err(err) => Err(map_error(err, entry.operation)),
+        };
+        let _ = entry.tx.send(mapped);
+        true
+    }
+
+    /// 在同步读线程收到标准 [`DriverError`] 结果时直接完成待决条目。
+    pub fn complete(&self, id: &RpcCorrelationId, outcome: Result<T, DriverError>) -> bool {
+        self.complete_with(id, outcome, |err, _| err)
+    }
+
+    /// 以指定错误排空并拒绝全部待决关联请求。
+    pub fn fail_all(&self, error: &DriverError) {
+        let Ok(mut pending) = self.pending.lock() else {
+            return;
+        };
+        if !pending.is_empty() {
+            for (_, entry) in pending.drain() {
+                let _ = entry.tx.send(Err(error.clone()));
+            }
+        }
+    }
+}
+
+/// 挂起中的单次 JSON-RPC 等待句柄（`Drop` 时自动清理未收口槽位）。
+pub type PendingRpc<'a> = PendingCorrelation<'a, Box<RawValue>>;
+
+/// 连接级通用 JSONL RPC 路由器（组合请求关联表、错误诊断、写队列与在途反向请求计数）。
+pub struct RpcRouter {
+    correlations: CorrelationTable<Box<RawValue>>,
+    pending_permissions: Arc<PendingPermissionRegistry<RpcCorrelationId>>,
+    diagnostics: Arc<TransportDiagnostics>,
+    stdin_queue: StdinWriterQueue,
+    cancel: CancellationToken,
+}
+
+impl RpcRouter {
+    /// 构建传输路由器（独立创建诊断容器与关联表）。
+    #[must_use]
+    pub fn new(stdin_capacity: usize, cancel: CancellationToken) -> Self {
+        let diagnostics = Arc::new(TransportDiagnostics::new());
+        Self {
+            correlations: CorrelationTable::new(cancel.clone(), Arc::clone(&diagnostics)),
+            pending_permissions: Arc::new(PendingPermissionRegistry::default()),
+            diagnostics,
+            stdin_queue: StdinWriterQueue::new(stdin_capacity),
+            cancel,
+        }
+    }
+
+    /// 基于 [`StdioPipeContext`] 共享底层管道写队列、取消令牌与传输诊断构建传输路由器。
+    #[must_use]
+    pub fn from_pipe_context(ctx: &StdioPipeContext) -> Self {
+        let cancel = ctx.cancel_token().clone();
+        let diagnostics = Arc::clone(ctx.diagnostics());
+        Self {
+            correlations: CorrelationTable::new(cancel.clone(), Arc::clone(&diagnostics)),
+            pending_permissions: Arc::new(PendingPermissionRegistry::default()),
+            diagnostics,
+            stdin_queue: ctx.stdin_queue().clone(),
+            cancel,
+        }
+    }
+
+    /// 分配下一个单调递增的无符号整数关联键（零堆分配）。
+    #[must_use]
+    pub fn next_u64_id(&self) -> u64 {
+        self.correlations.next_u64_id()
     }
 
     /// 返回绑定写队列句柄。
@@ -450,6 +580,12 @@ impl RpcRouter {
     #[must_use]
     pub fn cancel_token(&self) -> &CancellationToken {
         &self.cancel
+    }
+
+    /// 返回关联的传输诊断状态容器。
+    #[must_use]
+    pub fn diagnostics(&self) -> &Arc<TransportDiagnostics> {
+        &self.diagnostics
     }
 
     /// 返回在途反向请求注册表。
@@ -466,81 +602,33 @@ impl RpcRouter {
 
     /// 标记标准错误流曾收到输出。
     pub fn mark_stderr_seen(&self) {
-        self.stderr_seen.store(true, Ordering::Relaxed);
+        self.diagnostics.mark_stderr_seen();
     }
 
     /// 写入标准错误输出尾部有界缓冲区（最多保留末尾 4 KiB），用于脱敏风控信号识别。
     pub fn push_stderr_chunk(&self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        self.stderr_seen.store(true, Ordering::Relaxed);
-        let Ok(mut tail) = self.stderr_tail.lock() else {
-            return;
-        };
-        if bytes.len() >= MAX_STDERR_TAIL_BYTES {
-            tail.clear();
-            tail.extend(&bytes[bytes.len() - MAX_STDERR_TAIL_BYTES..]);
-            return;
-        }
-        let overflow = (tail.len() + bytes.len()).saturating_sub(MAX_STDERR_TAIL_BYTES);
-        for _ in 0..overflow {
-            let _ = tail.pop_front();
-        }
-        tail.extend(bytes);
+        self.diagnostics.push_stderr_chunk(bytes);
     }
 
     /// 标记 `stderr` 读线程已完成 EOF 排空。
     pub fn mark_stderr_done(&self) {
-        self.stderr_done.store(true, Ordering::Release);
+        self.diagnostics.mark_stderr_done();
     }
 
     /// 在 `stdout` 读线程结束前按有界窗口等待 `stderr` 读线程排空，避免瞬态风控报文竞争丢失。
     pub fn wait_stderr_drained(&self) {
-        let deadline = std::time::Instant::now() + STDERR_DRAIN_WAIT_MAX;
-        while !self.stderr_done.load(Ordering::Acquire) {
-            if std::time::Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    fn stderr_risk_diagnosis(&self) -> (DriverErrorHint, Option<String>) {
-        if !self.stderr_seen.load(Ordering::Relaxed) {
-            return (DriverErrorHint::None, None);
-        }
-        let text = self.stderr_tail.lock().ok().map(|tail| {
-            let bytes: Vec<u8> = tail.iter().copied().collect();
-            String::from_utf8_lossy(&bytes).into_owned()
-        });
-        if let Some(raw) = text.as_deref() {
-            let hint = DriverError::classify_text(raw);
-            if let Some(label) = hint.safe_label() {
-                return (hint, Some(label.to_owned()));
-            }
-        }
-        (
-            DriverErrorHint::None,
-            Some("Harness 在 stderr 上输出了诊断".to_owned()),
-        )
+        self.diagnostics.wait_stderr_drained();
     }
 
     /// 锁存首个致命传输/分帧错误。
     pub fn set_fatal_error(&self, err: DriverError) {
-        let _ = self.fatal_error.set(err);
+        self.diagnostics.set_fatal_error(err);
     }
 
     /// 返回当前锁存的传输错误或默认通道关闭错误。
     #[must_use]
     pub fn transport_error(&self) -> DriverError {
-        self.fatal_error.get().cloned().unwrap_or_else(|| {
-            let (hint, stderr_summary) = self.stderr_risk_diagnosis();
-            DriverError::TransportClosed {
-                hint,
-                stderr_summary,
-            }
-        })
+        self.diagnostics.transport_error()
     }
 
     /// 将已序列化报文加入待决映射与写队列（在入队前先执行单行硬上限校验）。
@@ -556,39 +644,16 @@ impl RpcRouter {
         timeout: RpcTimeout,
         on_response_sync: Option<OnResponseSync>,
     ) -> Result<PendingRpc<'_>, DriverError> {
-        if bytes.len() > MAX_FRAME_BYTES {
-            return Err(DriverError::LineTooLarge {
-                limit: MAX_FRAME_BYTES,
-            });
-        }
-        let (tx, rx) = oneshot::channel();
-        let mut pending = self.pending.lock().map_err(|_| self.transport_error())?;
-        if self.cancel.is_cancelled() {
-            return Err(self.transport_error());
-        }
-        if pending.contains_key(&id) {
-            return Err(DriverError::InvalidPayload {
-                context: "重复的出站 RPC 关联标识",
-            });
-        }
-        self.stdin_queue
-            .push_line(bytes)
-            .map_err(|_| self.transport_error())?;
-        pending.insert(
-            id.clone(),
-            PendingRpcEntry {
-                method,
-                tx,
-                on_response_sync,
-            },
-        );
-        Ok(PendingRpc {
-            id,
-            router: self,
-            rx,
-            deadline: timeout.into_deadline(),
-            method,
-        })
+        validate_outgoing_frame(&bytes, MAX_FRAME_BYTES)?;
+        #[allow(clippy::borrowed_box)]
+        let mapped_hook: Option<OnCorrelationSync<Box<RawValue>>> = on_response_sync
+            .map(|hook| Box::new(move |raw: &Box<RawValue>| hook(raw.as_ref())) as _);
+        self.correlations
+            .register_and_enqueue(id, method, timeout, mapped_hook, || {
+                self.stdin_queue
+                    .push_line(bytes)
+                    .map_err(|_| self.transport_error())
+            })
     }
 
     /// 在同步读线程收到入站响应时提取待决条目、触发 `on_response_sync` 并交付结果。
@@ -600,38 +665,19 @@ impl RpcRouter {
     ) where
         F: FnOnce(i64, String, &'static str) -> DriverError,
     {
-        let entry = {
-            let Ok(mut map) = self.pending.lock() else {
-                return;
-            };
-            map.remove(id)
-        };
-        let Some(entry) = entry else {
-            return;
-        };
-        let mapped = match outcome {
-            Ok(raw) => {
-                if let Some(hook) = entry.on_response_sync {
-                    hook(&raw);
-                }
-                Ok(raw)
-            }
-            Err((code, msg, _)) => Err(map_error(code, msg, entry.method)),
-        };
-        let _ = entry.tx.send(mapped);
+        let _ = self
+            .correlations
+            .complete_with(id, outcome, |(code, msg, _), method| {
+                map_error(code, msg, method)
+            });
     }
 
     /// 在连接关闭或异常中断时排空所有待决请求与待决反向审批。
     pub fn fail_pending(&self) {
         self.pending_permissions.clear_all();
-        let Ok(mut pending) = self.pending.lock() else {
-            return;
-        };
-        if !pending.is_empty() {
+        if self.correlations.has_pending() {
             let error = self.transport_error();
-            for (_, entry) in pending.drain() {
-                let _ = entry.tx.send(Err(error.clone()));
-            }
+            self.correlations.fail_all(&error);
         }
     }
 }
@@ -640,6 +686,7 @@ impl RpcRouter {
 mod tests {
     use super::*;
     use crate::engines::acp::protocol::StandardAcpCodec;
+    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn dialect_blank_line_policy_and_standard_codec_reject_blank() {

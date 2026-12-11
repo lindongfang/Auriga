@@ -24,5 +24,9 @@ harness = false
 name = "codex_app_server_mux"
 harness = false
 
+[[test]]
+name = "event_stream_transport"
+harness = false
+
 [lints]
 workspace = true

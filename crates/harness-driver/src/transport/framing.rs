@@ -105,14 +105,15 @@ impl JsonlFrameReader {
     }
 }
 
-/// 阻塞循环读取字节流直至 EOF、取消或出错，逐帧回调 `on_frame`。
+/// 阻塞循环读取字节流（显式单帧字节上限）直至 EOF、取消或出错，逐帧回调 `on_frame`。
 ///
 /// # Errors
 ///
 /// 出现半截 EOF、超限帧或 `on_frame` 致命错误时返回 [`DriverError`]。
-pub fn read_jsonl_stream<R: Read, F>(
+pub fn read_jsonl_stream_with_limit<R: Read, F>(
     reader: &mut R,
     cancel: &CancellationToken,
+    max_frame_bytes: usize,
     allow_blank_lines: bool,
     mut on_frame: F,
 ) -> Result<(), DriverError>
@@ -120,7 +121,8 @@ where
     F: FnMut(&[u8]) -> Result<(), DriverError>,
 {
     let mut chunk = [0_u8; STDOUT_READ_CHUNK_BYTES];
-    let mut framer = JsonlFrameReader::new(allow_blank_lines);
+    let limit = max_frame_bytes.clamp(1, MAX_FRAME_BYTES);
+    let mut framer = JsonlFrameReader::with_limit(limit, allow_blank_lines);
 
     loop {
         if cancel.is_cancelled() {
@@ -139,6 +141,23 @@ where
         };
         framer.feed_chunk(&chunk[..n], &mut on_frame)?;
     }
+}
+
+/// 阻塞循环读取字节流直至 EOF、取消或出错，逐帧回调 `on_frame`。
+///
+/// # Errors
+///
+/// 出现半截 EOF、超限帧或 `on_frame` 致命错误时返回 [`DriverError`]。
+pub fn read_jsonl_stream<R: Read, F>(
+    reader: &mut R,
+    cancel: &CancellationToken,
+    allow_blank_lines: bool,
+    on_frame: F,
+) -> Result<(), DriverError>
+where
+    F: FnMut(&[u8]) -> Result<(), DriverError>,
+{
+    read_jsonl_stream_with_limit(reader, cancel, MAX_FRAME_BYTES, allow_blank_lines, on_frame)
 }
 
 #[cfg(test)]
