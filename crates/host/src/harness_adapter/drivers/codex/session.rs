@@ -24,19 +24,22 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::harness_adapter::kernel::attachments::{AttachmentAccessGuard, BlobPromptBudget};
+use crate::harness_adapter::kernel::attachments::{
+    AttachmentAccessGuard, BlobPromptBudget, StagedAttachmentManager,
+};
 use crate::harness_adapter::kernel::lifecycle::PumpFailure;
 use crate::harness_adapter::kernel::subagents::SubagentRegistry;
 use crate::harness_adapter::kernel::watchdog::{
     TurnIdleWatchdog, WatchdogDeadlineOutcome, WatchdogWarningTransition,
 };
 use crate::harness_adapter::spi::DriverRuntimeConfig;
+use crate::harness_guardrails::map_error_hint_to_category;
 
 use super::approvals::{
-    map_codex_driver_error, map_codex_driver_error_to_pump, map_codex_error_hint,
-    map_codex_patch_change, map_codex_token_usage, map_codex_turn_plan, map_review_target_to_codex,
+    map_codex_driver_error, map_codex_driver_error_to_pump, map_codex_patch_change,
+    map_codex_token_usage, map_codex_turn_plan, map_review_target_to_codex,
 };
-use super::attachments::{CodexAttachmentTempDir, build_codex_turn_inputs_with_attachments};
+use super::attachments::build_codex_turn_inputs_with_attachments;
 use super::config_toml::{resolve_codex_turn_policy, validate_codex_config_model};
 use super::daemon::{
     DEFAULT_UNSUBSCRIBE_TIMEOUT, DaemonOpLease, SharedCodexDaemon, SharedDaemonInstance,
@@ -175,9 +178,9 @@ pub(crate) struct CodexSessionPump {
     turn_idle_timeout: Duration,
     approval_timeout: Option<Duration>,
     soft_cancel_grace_timeout: Duration,
-    local_image_cleanup_delay: Duration,
+    staged_attachment_cleanup_delay: Duration,
     skip_unsubscribe: Arc<AtomicBool>,
-    temp_dir: Arc<CodexAttachmentTempDir>,
+    temp_dir: Arc<StagedAttachmentManager>,
     active_turn_staged_images: Arc<Mutex<Vec<PathBuf>>>,
     cleanup_cancel: CancellationToken,
     cleanup_tasks: Vec<JoinHandle<()>>,
@@ -194,9 +197,9 @@ pub(crate) struct CodexHarnessSessionHandle {
     blobs_dir: Option<PathBuf>,
     attachment_guard: Option<Arc<dyn AttachmentAccessGuard>>,
     attachment_budget: BlobPromptBudget,
-    temp_dir: Arc<CodexAttachmentTempDir>,
+    temp_dir: Arc<StagedAttachmentManager>,
     active_turn_staged_images: Arc<Mutex<Vec<PathBuf>>>,
-    local_image_cleanup_delay: Duration,
+    staged_attachment_cleanup_delay: Duration,
     prompts: mpsc::Sender<QueuedTurnRequest>,
     submission: Arc<Mutex<PromptSubmission>>,
     active_turn_id: Arc<Mutex<Option<String>>>,
@@ -218,8 +221,8 @@ pub(crate) fn wrap_opened_codex_session(
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     events_rx: mpsc::Receiver<HarnessStreamEvent>,
     root_session_id: Option<String>,
+    harness_id: &str,
     runtime: DriverRuntimeConfig,
-    local_image_cleanup_delay: Duration,
     session_capabilities: Option<HarnessCapabilities>,
     initial_model: Option<String>,
     initial_permission_mode: Option<String>,
@@ -235,9 +238,11 @@ pub(crate) fn wrap_opened_codex_session(
     let submission = Arc::new(Mutex::new(PromptSubmission::Idle));
     let active_turn_id = Arc::new(Mutex::new(None));
     let (soft_cancel_tx, soft_cancel_rx) = watch::channel(0_u64);
-    let temp_dir = Arc::new(CodexAttachmentTempDir::for_blobs_dir(
+    let temp_dir = Arc::new(StagedAttachmentManager::for_blobs_dir(
         runtime.blobs_dir.as_deref(),
+        harness_id,
     ));
+    let staged_attachment_cleanup_delay = runtime.staged_attachment_cleanup_delay;
     let active_turn_staged_images = Arc::new(Mutex::new(Vec::new()));
     let runtime_config = Arc::new(Mutex::new(CodexSessionRuntimeConfig::default()));
     let skip_unsubscribe = Arc::new(AtomicBool::new(false));
@@ -257,7 +262,7 @@ pub(crate) fn wrap_opened_codex_session(
         turn_idle_timeout: runtime.turn_idle_timeout,
         approval_timeout: runtime.approval_timeout,
         soft_cancel_grace_timeout: runtime.soft_cancel_grace_timeout,
-        local_image_cleanup_delay,
+        staged_attachment_cleanup_delay,
         skip_unsubscribe: Arc::clone(&skip_unsubscribe),
         temp_dir: Arc::clone(&temp_dir),
         active_turn_staged_images: Arc::clone(&active_turn_staged_images),
@@ -284,7 +289,7 @@ pub(crate) fn wrap_opened_codex_session(
             attachment_budget: runtime.attachment_budget,
             temp_dir,
             active_turn_staged_images,
-            local_image_cleanup_delay,
+            staged_attachment_cleanup_delay,
             prompts: prompts_tx,
             submission,
             active_turn_id,
@@ -321,7 +326,8 @@ pub(crate) fn is_slot_overflow_isolation_error(err: &DriverError) -> bool {
     matches!(
         err,
         DriverError::TransportClosed {
-            stderr_summary: Some(summary)
+            stderr_summary: Some(summary),
+            ..
         } if summary.contains("缓冲区溢出")
     )
 }
@@ -382,7 +388,7 @@ impl CodexSessionPump {
         self.cleanup_tasks.retain(|h| !h.is_finished());
         if let Some(handle) = self.temp_dir.schedule_turn_files_cleanup(
             paths,
-            self.local_image_cleanup_delay,
+            self.staged_attachment_cleanup_delay,
             self.cleanup_cancel.clone(),
         ) {
             self.cleanup_tasks.push(handle);
@@ -672,7 +678,7 @@ impl CodexSessionPump {
                                     .as_ref()
                                     .map_or((DriverErrorHint::None, "Codex 回合执行失败"), sanitize_turn_error_message);
                                 return Err(PumpFailure {
-                                    category: map_codex_error_hint(hint)
+                                    category: map_error_hint_to_category(hint)
                                         .unwrap_or(ContractErrorCategory::InternalUnavailable),
                                     message: msg.to_owned(),
                                 });
@@ -692,7 +698,7 @@ impl CodexSessionPump {
                     {
                         let (hint, msg) = sanitize_turn_error_message(error);
                         return Err(PumpFailure {
-                            category: map_codex_error_hint(hint)
+                            category: map_error_hint_to_category(hint)
                                 .unwrap_or(ContractErrorCategory::InternalUnavailable),
                             message: msg.to_owned(),
                         });
@@ -1393,7 +1399,7 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
         let temp_dir = Arc::clone(&self.temp_dir);
         let active_turn_staged_images = Arc::clone(&self.active_turn_staged_images);
         let active_turn_id = Arc::clone(&self.active_turn_id);
-        let local_image_cleanup_delay = self.local_image_cleanup_delay;
+        let staged_attachment_cleanup_delay = self.staged_attachment_cleanup_delay;
         let stop = self.stop.clone();
         let instance = Arc::clone(&self.instance);
         Box::pin(async move {
@@ -1437,7 +1443,7 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                         } else {
                             let _ = cleanup_dir.schedule_turn_files_cleanup(
                                 built.staged_local_images,
-                                local_image_cleanup_delay,
+                                staged_attachment_cleanup_delay,
                                 stop,
                             );
                         }

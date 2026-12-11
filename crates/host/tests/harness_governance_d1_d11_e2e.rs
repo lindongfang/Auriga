@@ -1571,7 +1571,7 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
     // 保留较长清理延迟（30s 默认），确保在实例 A 启动扫孤儿时，实例 B 的临时 localImage 处于真实活跃期。
     host_b
         .harness_adapter()
-        .set_local_image_cleanup_delay(Duration::from_secs(30));
+        .set_staged_attachment_cleanup_delay(Duration::from_secs(30));
 
     let grant_b = host_b
         .trust_gate()
@@ -1629,17 +1629,25 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
             .as_str()
             .expect("staged localImage path B"),
     );
-    assert!(staged_b.starts_with(data_dir_b.join("runtime").join("codex-attachments")));
+    assert!(
+        staged_b.starts_with(
+            data_dir_b
+                .join("runtime")
+                .join("staged-attachments")
+                .join("codex")
+        )
+    );
     assert!(staged_b.is_file(), "实例 B 的活跃 localImage 应已落盘");
     drop(log_guard_b);
 
-    // 在实例 A 的 runtime/codex-attachments 下预置只读孤儿残渣、外部诱饵与 blobs 正本。
+    // 在实例 A 的新版 staged-attachments/codex 与旧版 runtime/codex-attachments 下预置只读孤儿残渣、外部诱饵与 blobs 正本。
     let (cfg_a, _ws_a, log_a) = base_host_config(&tmp, "inst-a");
     let attach_dir_a = cfg_a
         .paths
         .data_dir
         .join("runtime")
-        .join("codex-attachments");
+        .join("staged-attachments")
+        .join("codex");
     let orphan_sub = attach_dir_a.join("crashed-orphan-session");
     fs::create_dir_all(&orphan_sub).expect("mkdir orphan A");
     let orphan_file = orphan_sub.join("orphan.png");
@@ -1649,6 +1657,21 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
         .permissions();
     ro_perms.set_readonly(true);
     fs::set_permissions(&orphan_file, ro_perms).expect("set readonly orphan");
+
+    let legacy_attach_dir_a = cfg_a
+        .paths
+        .data_dir
+        .join("runtime")
+        .join("codex-attachments");
+    let legacy_orphan_sub = legacy_attach_dir_a.join("legacy-orphan-session");
+    fs::create_dir_all(&legacy_orphan_sub).expect("mkdir legacy orphan A");
+    let legacy_orphan_file = legacy_orphan_sub.join("legacy.png");
+    fs::write(&legacy_orphan_file, b"stale-legacy-png").expect("write legacy orphan file");
+    let mut legacy_ro_perms = fs::metadata(&legacy_orphan_file)
+        .expect("meta legacy orphan")
+        .permissions();
+    legacy_ro_perms.set_readonly(true);
+    fs::set_permissions(&legacy_orphan_file, legacy_ro_perms).expect("set readonly legacy orphan");
 
     let outside_dir = tmp.sub("outside-target");
     fs::create_dir_all(&outside_dir).expect("mkdir outside_dir");
@@ -1674,11 +1697,15 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
             .finish(),
     );
 
-    // 启动实例 A（持 host.lock），必须清空自身孤儿，不跟随诱饵误删外部文件，同时完好保留自身 blobs 正本与实例 B 活跃临时图。
+    // 启动实例 A（持 host.lock），必须清空自身新旧孤儿，不跟随诱饵误删外部文件，同时完好保留自身 blobs 正本与实例 B 活跃临时图。
     let host_a = HeadlessHost::start(cfg_a).expect("start host A");
     assert!(
         !orphan_file.exists() && !orphan_sub.exists(),
-        "实例 A 启动持锁后必须清空自身 codex-attachments 孤儿残渣"
+        "实例 A 启动持锁后必须清空自身 staged-attachments 孤儿残渣"
+    );
+    assert!(
+        !legacy_orphan_file.exists() && !legacy_orphan_sub.exists(),
+        "实例 A 启动持锁后必须兼容清空自身旧版 codex-attachments 孤儿残渣"
     );
     assert_eq!(
         fs::read_to_string(&outside_file).expect("read outside_file"),
@@ -1708,7 +1735,7 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
     );
     host_b
         .harness_adapter()
-        .set_local_image_cleanup_delay(Duration::from_millis(80));
+        .set_staged_attachment_cleanup_delay(Duration::from_millis(80));
     let sid_b2 = create_session(&mut client_b, &ws_b, "codex", None, None).await;
     let big_id_2 = "00d11b0000000002".to_owned();
     host_b

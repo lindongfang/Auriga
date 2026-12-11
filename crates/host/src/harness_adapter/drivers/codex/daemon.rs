@@ -15,9 +15,9 @@ use auriga_control_plane::ports::harness::{
 };
 use auriga_harness_driver::{
     CodexAppServerConnection, CodexAppServerLaunchConfig, CodexApprovalDecision,
-    CodexMultiplexClient, CodexMultiplexConfig, DriverError, ModelListParams, ThreadArchiveParams,
-    ThreadDeleteParams, ThreadForkParams, ThreadListParams, ThreadReadParams, ThreadResumeParams,
-    ThreadRevertParams, ThreadStartParams, connect_codex_app_server,
+    CodexMultiplexClient, CodexMultiplexConfig, DriverError, DriverErrorHint, ModelListParams,
+    ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams, ThreadListParams, ThreadReadParams,
+    ThreadResumeParams, ThreadRevertParams, ThreadStartParams, connect_codex_app_server,
     connect_codex_multiplex_client,
 };
 use auriga_platform::env::LoginEnvSnapshot;
@@ -47,7 +47,6 @@ use crate::logging::redact_sensitive_text;
 
 use super::CODEX_NATIVE_SESSION_PREFIX;
 use super::approvals::{build_codex_thread_route_config, map_codex_driver_error};
-use super::attachments::DEFAULT_LOCAL_IMAGE_CLEANUP_DELAY;
 use super::config_toml::{
     CodexDiscoveredModels, CodexLocalConfigDefaults, codex_permission_modes,
     extract_codex_models_from_list, extract_observed_sandbox_mode, lookup_env_value,
@@ -999,7 +998,6 @@ pub struct CodexAppServerBackend {
     discovered_models: Arc<RwLock<Option<CodexDiscoveredModels>>>,
     model_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     last_model_discovery_failure: Arc<Mutex<Option<(u64, Instant)>>>,
-    local_image_cleanup_delay: Arc<Mutex<Duration>>,
 }
 
 impl CodexAppServerBackend {
@@ -1034,21 +1032,7 @@ impl CodexAppServerBackend {
             discovered_models: Arc::new(RwLock::new(None)),
             model_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             last_model_discovery_failure: Arc::new(Mutex::new(None)),
-            local_image_cleanup_delay: Arc::new(Mutex::new(DEFAULT_LOCAL_IMAGE_CLEANUP_DELAY)),
         }
-    }
-
-    /// 配置回合结束后清理 `localImage` 临时副本的延迟时间（默认 30 秒，测试可缩时）。
-    pub(crate) fn set_local_image_cleanup_delay(&self, delay: Duration) {
-        if let Ok(mut guard) = self.local_image_cleanup_delay.lock() {
-            *guard = delay;
-        }
-    }
-
-    fn current_local_image_cleanup_delay(&self) -> Duration {
-        self.local_image_cleanup_delay
-            .lock()
-            .map_or(DEFAULT_LOCAL_IMAGE_CLEANUP_DELAY, |g| *g)
     }
 
     /// 配置共享守护全路由空置自动休眠阈值（`None` 或 `Duration::ZERO` 关闭自动休眠）。
@@ -1418,7 +1402,11 @@ impl CodexAppServerBackend {
         let initial_permission_mode = observed_sandbox
             .or(start_sandbox)
             .or_else(|| caps.default_permission_mode.clone());
-        let cleanup_delay = self.current_local_image_cleanup_delay();
+        let effective_harness_id = if spec.harness_id.trim().is_empty() {
+            self.descriptor.harness_id()
+        } else {
+            spec.harness_id.trim()
+        };
 
         let session = wrap_opened_codex_session(
             Arc::clone(&self.daemon),
@@ -1429,8 +1417,8 @@ impl CodexAppServerBackend {
             events_tx,
             events_rx,
             spec.root_session_id,
+            effective_harness_id,
             runtime,
-            cleanup_delay,
             Some(caps),
             initial_model,
             initial_permission_mode,
@@ -1504,7 +1492,10 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 res = self.run_with_shared_instance(harness_id, runtime, |inst| async move {
                     tokio::time::timeout(timeout, inst.client.model_list(&ModelListParams::default()))
                         .await
-                        .unwrap_or(Err(DriverError::TransportClosed { stderr_summary: None }))
+                        .unwrap_or(Err(DriverError::TransportClosed {
+                            hint: DriverErrorHint::None,
+                            stderr_summary: None,
+                        }))
                 }) => res,
             };
 
@@ -1567,10 +1558,6 @@ impl HarnessDriverBackend for CodexAppServerBackend {
 
     fn shared_daemon_idle_sleep_timeout(&self) -> Option<Duration> {
         self.idle_sleep_timeout()
-    }
-
-    fn set_local_image_cleanup_delay(&self, delay: Duration) {
-        CodexAppServerBackend::set_local_image_cleanup_delay(self, delay);
     }
 
     fn start_session(
@@ -1675,7 +1662,11 @@ impl HarnessDriverBackend for CodexAppServerBackend {
             let initial_model = active_res_model.or_else(|| caps.default_model.clone());
             let initial_permission_mode =
                 observed_sandbox.or_else(|| caps.default_permission_mode.clone());
-            let cleanup_delay = self.current_local_image_cleanup_delay();
+            let effective_harness_id = if spec.harness_id.trim().is_empty() {
+                self.descriptor.harness_id()
+            } else {
+                spec.harness_id.trim()
+            };
             Ok(wrap_opened_codex_session(
                 Arc::clone(&self.daemon),
                 instance,
@@ -1685,8 +1676,8 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 events_tx,
                 events_rx,
                 spec.root_session_id,
+                effective_harness_id,
                 runtime,
-                cleanup_delay,
                 Some(caps),
                 initial_model,
                 initial_permission_mode,
@@ -1912,6 +1903,8 @@ mod tests {
             ),
             runtime_store: Arc::new(HarnessRuntimeStore::in_memory()),
             shutdown_token: CancellationToken::new(),
+            staged_attachment_cleanup_delay:
+                crate::harness_adapter::kernel::attachments::DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
         };
 
         let proc_spec = backend

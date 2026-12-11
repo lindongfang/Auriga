@@ -2847,6 +2847,7 @@ pub fn sanitize_codex_rpc_error_with_data(
     if data_steerable_reject || raw_message.contains("activeTurnNotSteerable") {
         return DriverError::JsonRpcError {
             code,
+            hint: DriverErrorHint::None,
             message: ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE.to_owned(),
         };
     }
@@ -2860,6 +2861,7 @@ pub fn sanitize_codex_rpc_error_with_data(
     };
     DriverError::JsonRpcError {
         code,
+        hint,
         message: safe_message.to_owned(),
     }
 }

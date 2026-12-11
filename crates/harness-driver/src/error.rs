@@ -1,40 +1,6 @@
-//! 多协议下行驱动脱敏错误模型、风控分类提示与兼容别名。
+//! 多协议下行驱动脱敏错误模型、结构化风控分类提示与兼容别名。
 
 use std::fmt;
-
-/// 下行错误或 stderr 摘要中识别出的脱敏风控/鉴权信号分类（严禁保存原始自由文本）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AcpRiskSignal {
-    /// 401 / 未认证 / 未登录语义。
-    AuthRequired,
-    /// 403 / Terms of Service / 账号受限语义。
-    TosRestricted,
-    /// 429 / 配额耗尽 / 速率限制语义。
-    QuotaExhausted,
-}
-
-impl AcpRiskSignal {
-    /// 返回仅含归一化安全语义的白名单描述文本（严禁携带任何自由文本或凭据）。
-    #[must_use]
-    pub const fn safe_label(self) -> &'static str {
-        match self {
-            Self::AuthRequired => "检测到未认证错误 (401)",
-            Self::TosRestricted => "检测到条款或账号限制 (403/ToS)",
-            Self::QuotaExhausted => "检测到配额或速率限制 (429)",
-        }
-    }
-
-    /// 从归一化安全描述文本反推风控信号。
-    #[must_use]
-    pub fn from_safe_label(label: &str) -> Option<Self> {
-        match label {
-            "检测到未认证错误 (401)" => Some(Self::AuthRequired),
-            "检测到条款或账号限制 (403/ToS)" => Some(Self::TosRestricted),
-            "检测到配额或速率限制 (429)" => Some(Self::QuotaExhausted),
-            _ => None,
-        }
-    }
-}
 
 /// 协议中立的下行驱动错误风险/鉴权分类提示（供上层单次风控/鉴权错误脱敏分类消费）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -50,6 +16,20 @@ pub enum DriverErrorHint {
     QuotaExceeded,
     /// 对端触发账户、合规或策略封禁限制（如 policy / suspended / banned）。
     PolicyRestricted,
+}
+
+impl DriverErrorHint {
+    /// 返回仅用于脱敏展示的归一化安全描述文本（单向输出，严禁反向解析语义）。
+    #[must_use]
+    pub const fn safe_label(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::AuthInvalid => Some("检测到未认证错误 (401)"),
+            Self::PolicyRestricted => Some("检测到条款或账号限制 (403/ToS)"),
+            Self::RateLimited => Some("检测到速率限制 (429)"),
+            Self::QuotaExceeded => Some("检测到配额耗尽"),
+        }
+    }
 }
 
 /// 多协议下行驱动脱敏错误（所有公开展示严禁暴露提示词正文、工具参数或环境变量密钥）。
@@ -77,6 +57,8 @@ pub enum DriverError {
     },
     /// 底层管道已断开、写入队列关闭或子进程意外退出。
     TransportClosed {
+        /// 结构化风控/鉴权分类提示（仅在扫描瞬态原始诊断文本时生成）。
+        hint: DriverErrorHint,
         /// 可选脱敏 `stderr` 末尾摘要。
         stderr_summary: Option<String>,
     },
@@ -89,6 +71,8 @@ pub enum DriverError {
     JsonRpcError {
         /// 错误码。
         code: i64,
+        /// 结构化风控/鉴权分类提示（不依赖 `message` 文案反推）。
+        hint: DriverErrorHint,
         /// 脱敏错误描述。
         message: String,
     },
@@ -105,26 +89,11 @@ pub enum DriverError {
 }
 
 impl DriverError {
-    /// 提取错误中归类后的白名单风控/鉴权信号（若有）。
-    #[must_use]
-    pub fn risk_signal(&self) -> Option<AcpRiskSignal> {
-        match self {
-            Self::JsonRpcError { message, .. } => AcpRiskSignal::from_safe_label(message),
-            Self::TransportClosed {
-                stderr_summary: Some(summary),
-            } => AcpRiskSignal::from_safe_label(summary),
-            _ => None,
-        }
-    }
-
-    /// 提取协议中立的风控、限流或鉴权分类提示（不破坏原有错误变体与脱敏展示）。
+    /// 提取协议中立的风控、限流或鉴权分类提示（`JsonRpcError` / `TransportClosed` 直接消费结构化字段，不反推展示文本）。
     #[must_use]
     pub fn risk_hint(&self) -> DriverErrorHint {
         match self {
-            Self::JsonRpcError { code, message } => Self::classify_code_and_text(*code, message),
-            Self::TransportClosed {
-                stderr_summary: Some(summary),
-            } => Self::classify_text(summary),
+            Self::JsonRpcError { hint, .. } | Self::TransportClosed { hint, .. } => *hint,
             Self::ProcessSpawnFailed { reason } | Self::ProtocolIncompatible { detail: reason } => {
                 Self::classify_text(reason)
             }
@@ -132,17 +101,24 @@ impl DriverError {
         }
     }
 
-    /// 依据对端数字错误码与脱敏提示文本推导风控分类。
+    /// 依据对端数字错误码与原始提示文本推导风控分类（原始文本用完即丢弃）。
     #[must_use]
     pub fn classify_code_and_text(code: i64, text: &str) -> DriverErrorHint {
+        if code == -32601 {
+            return DriverErrorHint::None;
+        }
         if matches!(code, 401 | -32001) {
             return DriverErrorHint::AuthInvalid;
         }
-        if matches!(code, 429 | -32029) {
-            return DriverErrorHint::RateLimited;
-        }
         if matches!(code, 402 | -32002) {
             return DriverErrorHint::QuotaExceeded;
+        }
+        if matches!(code, 429 | -32029) {
+            return if Self::classify_text(text) == DriverErrorHint::QuotaExceeded {
+                DriverErrorHint::QuotaExceeded
+            } else {
+                DriverErrorHint::RateLimited
+            };
         }
         if code == 403 {
             let text_hint = Self::classify_text(text);
@@ -155,18 +131,18 @@ impl DriverError {
         Self::classify_text(text)
     }
 
-    /// 依据脱敏诊断文本推导风控分类（大小写不敏感）。
+    /// 依据瞬态诊断文本推导风控分类（大小写不敏感，并对状态码与短词强制词边界校验）。
     #[must_use]
     pub fn classify_text(text: &str) -> DriverErrorHint {
         let lower = text.to_ascii_lowercase();
         if contains_http_status_token(&lower, "403")
+            || contains_ascii_token_boundary(&lower, "tos")
             || contains_any(
                 &lower,
                 &[
                     "policy",
                     "suspended",
                     "banned",
-                    "tos",
                     "terms of service",
                     "account disabled",
                     "forbidden",
@@ -184,6 +160,7 @@ impl DriverError {
                 "quota",
                 "insufficient_quota",
                 "usage_limit",
+                "usage limit",
                 "usagelimit",
                 "resource_exhausted",
                 "billing",
@@ -194,100 +171,59 @@ impl DriverError {
         ) {
             return DriverErrorHint::QuotaExceeded;
         }
-        if contains_any(
-            &lower,
-            &[
-                "rate limit",
-                "rate_limit",
-                "ratelimit",
-                "too many requests",
-                "429",
-                "限流",
-            ],
-        ) {
+        if contains_http_status_token(&lower, "429")
+            || contains_any(
+                &lower,
+                &[
+                    "rate limit",
+                    "rate_limit",
+                    "ratelimit",
+                    "too many requests",
+                    "限流",
+                ],
+            )
+        {
             return DriverErrorHint::RateLimited;
         }
-        if contains_any(
-            &lower,
-            &[
-                "unauthorized",
-                "unauthenticated",
-                "invalid_api_key",
-                "auth",
-                "token expired",
-                "login required",
-                "not logged in",
-                "authentication required",
-                "401",
-                "鉴权",
-                "未认证",
-            ],
-        ) {
+        if contains_http_status_token(&lower, "401")
+            || contains_any(
+                &lower,
+                &[
+                    "unauthorized",
+                    "unauthenticated",
+                    "authentication required",
+                    "authentication failed",
+                    "auth required",
+                    "auth_required",
+                    "auth invalid",
+                    "invalid_api_key",
+                    "invalid api key",
+                    "token expired",
+                    "login required",
+                    "not logged in",
+                    "鉴权",
+                    "未认证",
+                ],
+            )
+        {
             return DriverErrorHint::AuthInvalid;
         }
         DriverErrorHint::None
     }
 }
 
-/// 对下行错误码与瞬时原始文本进行内存态风控/鉴权信号分类，原始文本用完即丢弃。
-#[must_use]
-pub(crate) fn classify_acp_risk_signal(code: Option<i64>, raw_text: &str) -> Option<AcpRiskSignal> {
-    if code == Some(-32601) {
-        return None;
-    }
-    if code == Some(401) {
-        return Some(AcpRiskSignal::AuthRequired);
-    }
-    if code == Some(403) {
-        return Some(AcpRiskSignal::TosRestricted);
-    }
-    if code == Some(429) {
-        return Some(AcpRiskSignal::QuotaExhausted);
-    }
-
-    let lower = raw_text.to_ascii_lowercase();
-    if contains_http_status_token(&lower, "403")
-        || lower.contains("terms of service")
-        || lower.contains("tos restricted")
-        || lower.contains("tos_restricted")
-        || lower.contains("account suspended")
-        || lower.contains("account disabled")
-        || lower.contains("restricted")
-        || lower.contains("suspended")
-        || lower.contains("forbidden")
-    {
-        return Some(AcpRiskSignal::TosRestricted);
-    }
-    if contains_http_status_token(&lower, "401")
-        || lower.contains("unauthorized")
-        || lower.contains("unauthenticated")
-        || lower.contains("not logged in")
-        || lower.contains("auth required")
-        || lower.contains("authentication required")
-    {
-        return Some(AcpRiskSignal::AuthRequired);
-    }
-    if contains_http_status_token(&lower, "429")
-        || lower.contains("quota")
-        || lower.contains("rate limit")
-        || lower.contains("rate_limit")
-        || lower.contains("too many requests")
-        || lower.contains("resource_exhausted")
-        || lower.contains("exhausted")
-    {
-        return Some(AcpRiskSignal::QuotaExhausted);
-    }
-    None
+fn contains_http_status_token(lower: &str, code: &str) -> bool {
+    contains_ascii_token_boundary(lower, code)
 }
 
-fn contains_http_status_token(lower: &str, code: &str) -> bool {
+fn contains_ascii_token_boundary(lower: &str, token: &str) -> bool {
     let bytes = lower.as_bytes();
-    let needle = code.as_bytes();
+    let needle = token.as_bytes();
     if bytes.len() < needle.len() {
         return false;
     }
     let mut start = 0_usize;
-    while let Some(rel) = lower[start..].find(code) {
+    while let Some(rel) = lower[start..].find(token) {
         let idx = start + rel;
         let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
         let right_idx = idx + needle.len();
@@ -319,7 +255,7 @@ impl fmt::Display for DriverError {
             Self::LineTooLarge { limit } => {
                 write!(f, "单行报文超过安全上限（{limit} 字节），已拒绝并断开")
             }
-            Self::TransportClosed { stderr_summary } => {
+            Self::TransportClosed { stderr_summary, .. } => {
                 if let Some(summary) = stderr_summary
                     && !summary.is_empty()
                 {
@@ -329,7 +265,7 @@ impl fmt::Display for DriverError {
                 }
             }
             Self::Timeout { operation } => write!(f, "操作超时：{operation}"),
-            Self::JsonRpcError { code, message } => {
+            Self::JsonRpcError { code, message, .. } => {
                 write!(f, "对端返回错误（code={code}）：{message}")
             }
             Self::InvalidPayload { context } => write!(f, "报文载荷无效：{context}"),
@@ -348,68 +284,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn risk_signal_classification_excludes_32601_and_leaks_zero_secret_text() {
+    fn classify_code_and_text_distinguishes_variants_excludes_32601_and_prevents_false_positives() {
         assert_eq!(
-            classify_acp_risk_signal(None, "401 Unauthorized SYN_SECRET_ALPHA"),
-            Some(AcpRiskSignal::AuthRequired)
+            DriverError::classify_code_and_text(-32601, "Method not found: quota"),
+            DriverErrorHint::None
         );
         assert_eq!(
-            classify_acp_risk_signal(None, "403 Terms of Service restricted SYN_SECRET_BETA"),
-            Some(AcpRiskSignal::TosRestricted)
+            DriverError::classify_code_and_text(401, "unauthorized SYN_SECRET_ALPHA"),
+            DriverErrorHint::AuthInvalid
         );
         assert_eq!(
-            classify_acp_risk_signal(Some(429), "Quota exhausted SYN_SECRET_GAMMA"),
-            Some(AcpRiskSignal::QuotaExhausted)
+            DriverError::classify_code_and_text(
+                403,
+                "403 Terms of Service restricted SYN_SECRET_BETA"
+            ),
+            DriverErrorHint::PolicyRestricted
         );
         assert_eq!(
-            classify_acp_risk_signal(Some(-32601), "Method not found: quota"),
-            None
+            DriverError::classify_code_and_text(429, "too many requests"),
+            DriverErrorHint::RateLimited
         );
-        // 避免子串 401/403/429 误匹配普通数字。
-        assert_eq!(classify_acp_risk_signal(None, "port=14010 ok"), None);
-
-        let err = AcpDriverError::TransportClosed {
-            stderr_summary: Some(AcpRiskSignal::TosRestricted.safe_label().to_owned()),
-        };
-        assert_eq!(err.risk_signal(), Some(AcpRiskSignal::TosRestricted));
-        let disp = err.to_string();
-        assert!(!disp.contains("SYN_SECRET"));
-    }
-
-    #[test]
-    fn risk_hint_classifies_auth_rate_quota_policy_and_preserves_alias() {
-        let auth: AcpDriverError = DriverError::JsonRpcError {
-            code: 401,
-            message: "对端拒绝请求".to_owned(),
-        };
-        assert_eq!(auth.risk_hint(), DriverErrorHint::AuthInvalid);
-        assert!(matches!(auth, AcpDriverError::JsonRpcError { .. }));
-
-        let rate = DriverError::JsonRpcError {
-            code: 429,
-            message: "too many requests".to_owned(),
-        };
-        assert_eq!(rate.risk_hint(), DriverErrorHint::RateLimited);
-
-        let quota = DriverError::JsonRpcError {
-            code: -32002,
-            message: "quota".to_owned(),
-        };
-        assert_eq!(quota.risk_hint(), DriverErrorHint::QuotaExceeded);
-
-        let policy = DriverError::JsonRpcError {
-            code: 403,
-            message: "policy suspended".to_owned(),
-        };
-        assert_eq!(policy.risk_hint(), DriverErrorHint::PolicyRestricted);
-
-        let plain = DriverError::Timeout {
-            operation: "initialize",
-        };
-        assert_eq!(plain.risk_hint(), DriverErrorHint::None);
-        assert!(!plain.to_string().contains("secret"));
-
-        // 补充 403 / usageLimit / not logged in 文本归类与非状态码数字防误判断言。
+        assert_eq!(
+            DriverError::classify_code_and_text(429, "Quota exhausted SYN_SECRET_GAMMA"),
+            DriverErrorHint::QuotaExceeded
+        );
+        assert_eq!(
+            DriverError::classify_code_and_text(-32002, "billing"),
+            DriverErrorHint::QuotaExceeded
+        );
         assert_eq!(
             DriverError::classify_text("HTTP 403 Forbidden sk-secret"),
             DriverErrorHint::PolicyRestricted
@@ -423,8 +325,80 @@ mod tests {
             DriverErrorHint::AuthInvalid
         );
         assert_eq!(
-            DriverError::classify_text("listening on port 1403"),
-            DriverErrorHint::None
+            DriverError::classify_text("ToS violation detected"),
+            DriverErrorHint::PolicyRestricted
         );
+
+        // 严格词边界防误报负例：含子串 auth / 401 / 429 / 403 / tos 的常规诊断绝不误判。
+        for benign in [
+            "author",
+            "authority",
+            "oauth",
+            "port=14010 ok",
+            "127.0.0.1:14010",
+            "line 4290",
+            "4290",
+            "listening on port 1403",
+            "centos photos protos",
+            "/home/author/oauth-app/main.rs:4290",
+        ] {
+            assert_eq!(
+                DriverError::classify_text(benign),
+                DriverErrorHint::None,
+                "常规诊断文本不应误触发风控分类：{benign:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn risk_hint_reads_structured_field_without_reverse_parsing_display_text() {
+        let auth: AcpDriverError = DriverError::JsonRpcError {
+            code: 401,
+            hint: DriverErrorHint::AuthInvalid,
+            message: "对端拒绝请求".to_owned(),
+        };
+        assert_eq!(auth.risk_hint(), DriverErrorHint::AuthInvalid);
+        assert!(matches!(auth, AcpDriverError::JsonRpcError { .. }));
+
+        let rate = DriverError::JsonRpcError {
+            code: 429,
+            hint: DriverErrorHint::RateLimited,
+            message: "neutral display message".to_owned(),
+        };
+        assert_eq!(rate.risk_hint(), DriverErrorHint::RateLimited);
+
+        let quota = DriverError::JsonRpcError {
+            code: -32002,
+            hint: DriverErrorHint::QuotaExceeded,
+            message: "neutral quota message".to_owned(),
+        };
+        assert_eq!(quota.risk_hint(), DriverErrorHint::QuotaExceeded);
+
+        let policy = DriverError::TransportClosed {
+            hint: DriverErrorHint::PolicyRestricted,
+            stderr_summary: Some("自定义安全展示文本".to_owned()),
+        };
+        assert_eq!(policy.risk_hint(), DriverErrorHint::PolicyRestricted);
+        assert!(!policy.to_string().contains("SYN_SECRET"));
+
+        // 即使展示文本中包含关键词，当结构化 hint 为 None 时也绝不反推。
+        let no_reverse_rpc = DriverError::JsonRpcError {
+            code: 401,
+            hint: DriverErrorHint::None,
+            message: "unauthorized 429 quota".to_owned(),
+        };
+        assert_eq!(no_reverse_rpc.risk_hint(), DriverErrorHint::None);
+
+        let no_reverse_closed = DriverError::TransportClosed {
+            hint: DriverErrorHint::None,
+            stderr_summary: Some("401 unauthorized 429 rate limit".to_owned()),
+        };
+        assert_eq!(no_reverse_closed.risk_hint(), DriverErrorHint::None);
+
+        let plain = DriverError::Timeout {
+            operation: "initialize",
+        };
+        assert_eq!(plain.risk_hint(), DriverErrorHint::None);
+        assert!(!plain.to_string().contains("secret"));
     }
 }

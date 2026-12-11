@@ -19,7 +19,7 @@ use auriga_harness_driver::{
     CodexApprovalRequest, CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget,
     CodexThreadRouteConfig, CodexThreadTokenUsage, CodexTokenUsageBreakdown, CodexTurnPlanStep,
     CodexTurnPlanStepStatus, CodexUserInputCallback, CodexUserInputParamsWire,
-    CodexUserInputRequest, DriverElicitationDecision, DriverError, DriverErrorHint,
+    CodexUserInputRequest, DriverElicitationDecision, DriverError,
     is_codex_active_turn_not_steerable,
 };
 use serde_json::value::RawValue;
@@ -31,6 +31,7 @@ use crate::harness_adapter::kernel::approvals::{
 };
 use crate::harness_adapter::kernel::lifecycle::PumpFailure;
 use crate::harness_adapter::spi::DriverRuntimeConfig;
+use crate::harness_guardrails::{map_error_hint_to_category, safe_error_hint_notice};
 use crate::logging::redact_sensitive_text;
 
 use super::daemon::encode_codex_native_id;
@@ -231,10 +232,17 @@ pub(crate) fn build_codex_thread_route_config(
 }
 
 pub(crate) fn map_codex_driver_error_to_pump(err: &DriverError) -> PumpFailure {
-    PumpFailure::new(
-        map_codex_driver_error(err),
-        redact_sensitive_text(&err.to_string()),
-    )
+    let category = map_codex_driver_error(err);
+    if matches!(
+        category,
+        ContractErrorCategory::HarnessAuthRequired
+            | ContractErrorCategory::HarnessTosRestricted
+            | ContractErrorCategory::HarnessQuotaExhausted
+    ) && let Some(notice) = safe_error_hint_notice(err.risk_hint())
+    {
+        return PumpFailure::new(category, notice);
+    }
+    PumpFailure::new(category, redact_sensitive_text(&err.to_string()))
 }
 
 pub(crate) async fn forward_codex_approval(
@@ -525,17 +533,6 @@ pub(crate) fn map_codex_turn_plan(
     PlanChecklistPayload { title, items }
 }
 
-pub(crate) const fn map_codex_error_hint(hint: DriverErrorHint) -> Option<ContractErrorCategory> {
-    match hint {
-        DriverErrorHint::AuthInvalid => Some(ContractErrorCategory::HarnessAuthRequired),
-        DriverErrorHint::PolicyRestricted => Some(ContractErrorCategory::HarnessTosRestricted),
-        DriverErrorHint::RateLimited | DriverErrorHint::QuotaExceeded => {
-            Some(ContractErrorCategory::HarnessQuotaExhausted)
-        }
-        DriverErrorHint::None => None,
-    }
-}
-
 pub(crate) fn map_codex_driver_error(err: &DriverError) -> ContractErrorCategory {
     if is_codex_active_turn_not_steerable(err) {
         return ContractErrorCategory::InvalidRequest;
@@ -550,7 +547,7 @@ pub(crate) fn map_codex_driver_error(err: &DriverError) -> ContractErrorCategory
             ..
         } => ContractErrorCategory::InvalidRequest,
         _ => {
-            if let Some(category) = map_codex_error_hint(err.risk_hint()) {
+            if let Some(category) = map_error_hint_to_category(err.risk_hint()) {
                 return category;
             }
             match err {
@@ -565,7 +562,7 @@ pub(crate) fn map_codex_driver_error(err: &DriverError) -> ContractErrorCategory
 
 #[cfg(test)]
 mod tests {
-    use auriga_harness_driver::DriverError;
+    use auriga_harness_driver::{DriverError, DriverErrorHint};
 
     use super::*;
 
@@ -704,54 +701,77 @@ mod tests {
     #[test]
     fn map_codex_driver_error_and_hint_classify_auth_policy_quota_preserving_non_risk() {
         assert_eq!(
-            map_codex_error_hint(DriverErrorHint::AuthInvalid),
+            map_error_hint_to_category(DriverErrorHint::AuthInvalid),
             Some(ContractErrorCategory::HarnessAuthRequired)
         );
         assert_eq!(
-            map_codex_error_hint(DriverErrorHint::PolicyRestricted),
+            map_error_hint_to_category(DriverErrorHint::PolicyRestricted),
             Some(ContractErrorCategory::HarnessTosRestricted)
         );
         assert_eq!(
-            map_codex_error_hint(DriverErrorHint::RateLimited),
+            map_error_hint_to_category(DriverErrorHint::RateLimited),
             Some(ContractErrorCategory::HarnessQuotaExhausted)
         );
         assert_eq!(
-            map_codex_error_hint(DriverErrorHint::QuotaExceeded),
+            map_error_hint_to_category(DriverErrorHint::QuotaExceeded),
             Some(ContractErrorCategory::HarnessQuotaExhausted)
         );
-        assert_eq!(map_codex_error_hint(DriverErrorHint::None), None);
+        assert_eq!(map_error_hint_to_category(DriverErrorHint::None), None);
 
         assert_eq!(
             map_codex_driver_error(&DriverError::JsonRpcError {
                 code: 401,
-                message: "unauthorized".to_owned(),
+                hint: DriverErrorHint::AuthInvalid,
+                message: "neutral".to_owned(),
             }),
             ContractErrorCategory::HarnessAuthRequired
         );
         assert_eq!(
             map_codex_driver_error(&DriverError::JsonRpcError {
                 code: 403,
-                message: "forbidden".to_owned(),
+                hint: DriverErrorHint::PolicyRestricted,
+                message: "neutral".to_owned(),
             }),
             ContractErrorCategory::HarnessTosRestricted
         );
+        let rate_err = DriverError::JsonRpcError {
+            code: 429,
+            hint: DriverErrorHint::RateLimited,
+            message: "neutral".to_owned(),
+        };
         assert_eq!(
-            map_codex_driver_error(&DriverError::JsonRpcError {
-                code: 429,
-                message: "rate limit".to_owned(),
-            }),
+            map_codex_driver_error(&rate_err),
             ContractErrorCategory::HarnessQuotaExhausted
         );
+        let quota_err = DriverError::JsonRpcError {
+            code: -32002,
+            hint: DriverErrorHint::QuotaExceeded,
+            message: "neutral".to_owned(),
+        };
         assert_eq!(
-            map_codex_driver_error(&DriverError::JsonRpcError {
-                code: -32002,
-                message: "insufficient_quota".to_owned(),
-            }),
+            map_codex_driver_error(&quota_err),
             ContractErrorCategory::HarnessQuotaExhausted
         );
+        // 严格依赖结构化 hint，不从 message 反推。
+        assert_eq!(
+            map_codex_driver_error(&DriverError::JsonRpcError {
+                code: 401,
+                hint: DriverErrorHint::None,
+                message: "unauthorized 429 quota".to_owned(),
+            }),
+            ContractErrorCategory::InternalUnavailable
+        );
+        // 精准区分 RateLimited 与 QuotaExceeded 脱敏提示文案。
+        let rate_pump = map_codex_driver_error_to_pump(&rate_err);
+        let quota_pump = map_codex_driver_error_to_pump(&quota_err);
+        assert_ne!(rate_pump.message, quota_pump.message);
+        assert!(rate_pump.message.contains("速率") && rate_pump.message.contains("稍后重试"));
+        assert!(quota_pump.message.contains("配额") && quota_pump.message.contains("核查账户"));
+
         assert_eq!(
             map_codex_driver_error(&DriverError::JsonRpcError {
                 code: -32602,
+                hint: DriverErrorHint::None,
                 message: "invalid params".to_owned(),
             }),
             ContractErrorCategory::InvalidRequest

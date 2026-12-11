@@ -17,7 +17,7 @@ use auriga_contract::{
     ContractErrorCategory, HarnessCapabilities, HarnessConfigUpdateParams,
     HarnessIntegrationSource, HarnessRuntimeConfigItem,
 };
-use auriga_harness_driver::AcpRiskSignal;
+use auriga_harness_driver::DriverErrorHint;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -727,23 +727,30 @@ pub async fn await_singleflight_follower<V: Clone>(
     }
 }
 
-/// 将下行风控/鉴权信号映射为单次返回的公开 [`ContractErrorCategory`]（零跨会话锁死）。
+/// 将协议中立的下行风控/鉴权提示映射为单次返回的公开 [`ContractErrorCategory`]（零跨会话锁死）。
 #[must_use]
-pub const fn map_risk_signal_to_category(signal: AcpRiskSignal) -> ContractErrorCategory {
-    match signal {
-        AcpRiskSignal::AuthRequired => ContractErrorCategory::HarnessAuthRequired,
-        AcpRiskSignal::TosRestricted => ContractErrorCategory::HarnessTosRestricted,
-        AcpRiskSignal::QuotaExhausted => ContractErrorCategory::HarnessQuotaExhausted,
+pub const fn map_error_hint_to_category(hint: DriverErrorHint) -> Option<ContractErrorCategory> {
+    match hint {
+        DriverErrorHint::AuthInvalid => Some(ContractErrorCategory::HarnessAuthRequired),
+        DriverErrorHint::PolicyRestricted => Some(ContractErrorCategory::HarnessTosRestricted),
+        DriverErrorHint::RateLimited | DriverErrorHint::QuotaExceeded => {
+            Some(ContractErrorCategory::HarnessQuotaExhausted)
+        }
+        DriverErrorHint::None => None,
     }
 }
 
-/// 返回针对单次风控或鉴权信号的安全白名单说明文案（严禁包含原始错误正文或秘文）。
+/// 返回针对单次风控或鉴权提示的安全白名单说明文案（严禁包含原始错误正文或秘文）。
 #[must_use]
-pub const fn safe_risk_notice(signal: AcpRiskSignal) -> &'static str {
-    match signal {
-        AcpRiskSignal::AuthRequired => "检测到未认证错误 (401)，请确认本机官方 CLI 已完成登录认证",
-        AcpRiskSignal::TosRestricted => "检测到条款或账号限制 (403/ToS)，请核查账号状态",
-        AcpRiskSignal::QuotaExhausted => "检测到配额或速率限制 (429)，请稍后重试",
+pub const fn safe_error_hint_notice(hint: DriverErrorHint) -> Option<&'static str> {
+    match hint {
+        DriverErrorHint::AuthInvalid => {
+            Some("检测到未认证错误 (401)，请确认本机官方 CLI 已完成登录认证")
+        }
+        DriverErrorHint::PolicyRestricted => Some("检测到条款或账号限制 (403/ToS)，请核查账号状态"),
+        DriverErrorHint::RateLimited => Some("检测到速率受限 (429)，请稍后重试"),
+        DriverErrorHint::QuotaExceeded => Some("检测到配额或额度耗尽，请核查账户状态"),
+        DriverErrorHint::None => None,
     }
 }
 
@@ -1155,17 +1162,33 @@ mod tests {
         });
 
         assert_eq!(
-            map_risk_signal_to_category(AcpRiskSignal::AuthRequired),
-            ContractErrorCategory::HarnessAuthRequired
+            map_error_hint_to_category(DriverErrorHint::AuthInvalid),
+            Some(ContractErrorCategory::HarnessAuthRequired)
         );
         assert_eq!(
-            map_risk_signal_to_category(AcpRiskSignal::TosRestricted),
-            ContractErrorCategory::HarnessTosRestricted
+            map_error_hint_to_category(DriverErrorHint::PolicyRestricted),
+            Some(ContractErrorCategory::HarnessTosRestricted)
         );
         assert_eq!(
-            map_risk_signal_to_category(AcpRiskSignal::QuotaExhausted),
-            ContractErrorCategory::HarnessQuotaExhausted
+            map_error_hint_to_category(DriverErrorHint::RateLimited),
+            Some(ContractErrorCategory::HarnessQuotaExhausted)
         );
-        assert!(safe_risk_notice(AcpRiskSignal::TosRestricted).contains("403/ToS"));
+        assert_eq!(
+            map_error_hint_to_category(DriverErrorHint::QuotaExceeded),
+            Some(ContractErrorCategory::HarnessQuotaExhausted)
+        );
+        assert_eq!(map_error_hint_to_category(DriverErrorHint::None), None);
+        assert!(
+            safe_error_hint_notice(DriverErrorHint::PolicyRestricted)
+                .is_some_and(|s| s.contains("403/ToS"))
+        );
+        let rate_notice =
+            safe_error_hint_notice(DriverErrorHint::RateLimited).expect("rate limit notice");
+        let quota_notice =
+            safe_error_hint_notice(DriverErrorHint::QuotaExceeded).expect("quota notice");
+        assert_ne!(rate_notice, quota_notice);
+        assert!(rate_notice.contains("速率") && rate_notice.contains("稍后重试"));
+        assert!(quota_notice.contains("配额") && quota_notice.contains("核查账户"));
+        assert_eq!(safe_error_hint_notice(DriverErrorHint::None), None);
     }
 }

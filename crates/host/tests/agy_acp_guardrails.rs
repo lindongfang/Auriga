@@ -1244,7 +1244,7 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
     let raw_secret_403 = "ANTIGRAVITY_RAW_SECRET_403_UNPREFIXED";
     let raw_secret_429 = "ANTIGRAVITY_RAW_SECRET_429_UNPREFIXED";
 
-    // 1. 触发 401 / 403 ToS / 429：均当次脱敏返回（校验安全提示标签），全程无需任何重置即立即允许后续新建与外部只读查询
+    // 1. 触发 401 / 403 ToS / 429 速率受限 / 配额耗尽：均当次脱敏返回（校验精准安全提示），全程无需任何重置即立即允许后续新建与外部只读查询
     for (idx, (prompt_cmd, expected_notice_tag)) in [
         (
             format!("[RPC_ERR:401:Unauthorized {raw_secret_401}]"),
@@ -1255,8 +1255,12 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
             "(403/ToS)",
         ),
         (
-            format!("[RPC_ERR:429:Quota exhausted rate limit {raw_secret_429}]"),
-            "(429)",
+            format!("[RPC_ERR:429:Too many requests rate limit {raw_secret_429}]"),
+            "速率受限 (429)",
+        ),
+        (
+            format!("[RPC_ERR:429:Quota exhausted {raw_secret_429}]"),
+            "配额或额度耗尽",
         ),
     ]
     .into_iter()

@@ -8,7 +8,9 @@ use auriga_contract::{PlanChecklistItemStatus, SubagentStatus, TimelineItemKind}
 use auriga_control_plane::ports::harness::{
     ExternalPreviewBudget, ExternalPreviewEntry, HarnessStreamEvent,
 };
-use auriga_harness_driver::{AcpConnection, AcpDriverError, AcpUpdateEvent, SessionLoadParams};
+use auriga_harness_driver::{
+    AcpConnection, AcpDriverError, AcpUpdateEvent, DriverErrorHint, SessionLoadParams,
+};
 use serde_json::Value;
 use std::collections::HashSet;
 use tokio::sync::mpsc;
@@ -36,7 +38,10 @@ pub(crate) async fn run_preview_load_loop(
                 biased;
                 () = shutdown_token.cancelled() => {
                     shutdown_cancelled = true;
-                    break Err(AcpDriverError::TransportClosed { stderr_summary: None });
+                    break Err(AcpDriverError::TransportClosed {
+                        hint: DriverErrorHint::None,
+                        stderr_summary: None,
+                    });
                 }
                 res = &mut load_fut => break res,
                 maybe_u = update_rx.recv(), if rx_open => {

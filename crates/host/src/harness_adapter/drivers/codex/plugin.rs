@@ -201,7 +201,11 @@ impl HarnessDriverPlugin for CodexDriverPlugin {
     }
 
     fn on_host_start(&self, ctx: &HostStartContext<'_>) {
-        super::attachments::sweep_orphan_codex_attachments(ctx.data_dir);
+        crate::harness_adapter::kernel::attachments::sweep_orphan_staged_attachments_for_harness(
+            ctx.data_dir,
+            self.harness_id(),
+        );
+        super::attachments::sweep_legacy_orphan_codex_attachments(ctx.data_dir);
     }
 
     fn apply_host_options(&self, opts: &PluginHostOptions) {

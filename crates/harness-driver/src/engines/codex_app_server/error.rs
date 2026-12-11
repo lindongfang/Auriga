@@ -21,17 +21,20 @@ pub fn is_codex_active_turn_not_steerable(err: &DriverError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::DriverErrorHint;
 
     #[test]
     fn identifies_codex_active_turn_not_steerable_error() {
         let steerable = DriverError::JsonRpcError {
             code: -32000,
+            hint: DriverErrorHint::None,
             message: ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE.to_owned(),
         };
         assert!(is_codex_active_turn_not_steerable(&steerable));
 
         let other = DriverError::JsonRpcError {
             code: -32000,
+            hint: DriverErrorHint::None,
             message: "other error".to_owned(),
         };
         assert!(!is_codex_active_turn_not_steerable(&other));

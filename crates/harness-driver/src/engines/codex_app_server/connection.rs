@@ -43,8 +43,8 @@ use crate::engines::codex_app_server::protocol::{
 use crate::error::DriverError;
 use crate::transport::framing::read_jsonl_stream;
 use crate::transport::router::{
-    OnResponseSync, PendingPermissionGuard, PendingPermissionRegistry, ReaderSyncState,
-    RpcCorrelationId, RpcRouter, RpcTimeout, StdinWriterQueue, WireEnvelopeCodec,
+    OnResponseSync, PendingPermissionGuard, PendingPermissionRegistry, RpcCorrelationId, RpcRouter,
+    RpcTimeout, StdinWriterQueue, WireEnvelopeCodec,
 };
 use crate::transport::spawner::spawn_managed_process_async;
 
@@ -754,8 +754,7 @@ impl CodexConnectionIo {
         R: serde::de::DeserializeOwned,
     {
         let observer = self.thread_established_observer.clone();
-        let sync_hook: OnResponseSync = Box::new(move |raw, state| {
-            state.after_session_established = true;
+        let sync_hook: OnResponseSync = Box::new(move |raw| {
             let parsed_id = serde_json::from_str::<ThreadIdOnlyProbe>(raw.get())
                 .ok()
                 .map(|probe| probe.thread.id.trim().to_owned())
@@ -987,14 +986,13 @@ fn spawn_stdout_reader_thread<D: CodexInboundDispatcher>(
         .name("auriga-codex-stdout".to_owned())
         .spawn(move || {
             let cancel = router.cancel_token().clone();
-            let mut sync_state = ReaderSyncState::default();
             let outcome = read_jsonl_stream(
                 &mut stdout_file,
                 &cancel,
                 CodexAppServerCodec::ALLOW_BLANK_LINES,
                 |frame| {
                     let msg = CodexAppServerCodec::parse_line(frame)?;
-                    dispatch_incoming_message(msg, &router, &mut sync_state, &mut dispatcher)
+                    dispatch_incoming_message(msg, &router, &mut dispatcher)
                 },
             );
             if let Err(err) = outcome {
@@ -1015,12 +1013,11 @@ fn spawn_stdout_reader_thread<D: CodexInboundDispatcher>(
 fn dispatch_incoming_message<D: CodexInboundDispatcher>(
     msg: IncomingCodexMessage,
     router: &RpcRouter,
-    sync_state: &mut ReaderSyncState,
     dispatcher: &mut D,
 ) -> Result<(), DriverError> {
     match msg {
         IncomingCodexMessage::Response { id, result } => {
-            router.complete_response(&id, Ok(result), Some(sync_state), |code, msg, op| {
+            router.complete_response(&id, Ok(result), |code, msg, op| {
                 sanitize_codex_rpc_error(code, &msg, op)
             });
             Ok(())
@@ -1030,7 +1027,6 @@ fn dispatch_incoming_message<D: CodexInboundDispatcher>(
             router.complete_response(
                 &id,
                 Err((error.code, error.message, "codex_rpc")),
-                Some(sync_state),
                 move |code, msg, op| {
                     sanitize_codex_rpc_error_with_data(code, &msg, error_data.as_deref(), op)
                 },
@@ -1692,6 +1688,7 @@ mod tests {
             steerable_err,
             DriverError::JsonRpcError {
                 code: -32000,
+                hint: DriverErrorHint::None,
                 message: ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE.to_owned()
             }
         );

@@ -144,6 +144,8 @@ pub struct DriverRuntimeConfig {
     pub runtime_store: Arc<HarnessRuntimeStore>,
     /// 宿主停机取消令牌。
     pub shutdown_token: CancellationToken,
+    /// 按回合延迟清理暂存只读附件副本的等待时长（默认 30 秒）。
+    pub staged_attachment_cleanup_delay: Duration,
 }
 
 /// 多协议下行驱动统一异步后端 SPI（由 `HostHarnessAdapter` 门面静态选路调度）。
@@ -221,9 +223,6 @@ pub trait HarnessDriverBackend: Send + Sync {
     fn shared_daemon_idle_sleep_timeout(&self) -> Option<Duration> {
         None
     }
-
-    /// 配置按回合清理 `localImage` 临时副本的延迟时间（默认 30 秒，仅测试或调优使用）。
-    fn set_local_image_cleanup_delay(&self, _delay: Duration) {}
 
     /// 拉起并新建下行会话。
     fn start_session(
