@@ -34,7 +34,7 @@ use auriga_host::harness_adapter::drivers::codex::{
     resolve_codex_native_command,
 };
 use auriga_host::harness_adapter::kernel::attachments::{
-    AttachmentAccessGuard, TranscriptAttachmentGuard,
+    AttachmentAccessGuard, TranscriptAttachmentGuard, staged_attachments_dir_for_harness,
 };
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter};
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
@@ -1397,7 +1397,7 @@ async fn verify_acp036_finite_approval_timeout() {
 #[tokio::test]
 async fn staged_attachment_protocol_finish_and_cancel_keep_separate_grace_windows() {
     let tmp = TempTestDir::new("codex-519-protocol");
-    let (host, workspace) = staged_attachment_test_host(&tmp);
+    let (host, workspace) = staged_attachment_test_host(&tmp, WAIT);
     let delay = Duration::from_secs(1);
     host.harness_adapter()
         .set_staged_attachment_cleanup_delay(delay);
@@ -1470,7 +1470,11 @@ async fn staged_attachment_protocol_finish_and_cancel_keep_separate_grace_window
     );
     for (blob, fill) in [(first_blob, b'A'), (second_blob, b'B')] {
         let permanent = blob_file_path(&host.paths().blobs_dir, blob).expect("permanent blob path");
-        assert!(std::fs::read(permanent).expect("permanent bytes") == attachment_png(fill));
+        let permanent_bytes = std::fs::read(permanent).expect("permanent bytes");
+        assert!(
+            permanent_bytes.eq(&attachment_png(fill)),
+            "permanent attachment changed"
+        );
     }
     host.shutdown().await;
 }
@@ -1478,7 +1482,7 @@ async fn staged_attachment_protocol_finish_and_cancel_keep_separate_grace_window
 #[tokio::test]
 async fn staged_attachment_late_steer_response_uses_its_own_cleanup() {
     let tmp = TempTestDir::new("codex-519-late-steer");
-    let (host, workspace) = staged_attachment_test_host(&tmp);
+    let (host, workspace) = staged_attachment_test_host(&tmp, WAIT);
     let delay = Duration::from_millis(750);
     host.harness_adapter()
         .set_staged_attachment_cleanup_delay(delay);
@@ -1535,11 +1539,11 @@ async fn staged_attachment_late_steer_response_uses_its_own_cleanup() {
 
     let next_turn = start_attachment_turn(
         &mut opened,
-        "attachment-hold",
+        "attachment-hold-after-first",
         std::slice::from_ref(&next_blob),
     )
     .await;
-    let next = attachment_wire_request(&tmp, "turn/start", "attachment-hold").await;
+    let next = attachment_wire_request(&tmp, "turn/start", "attachment-hold-after-first").await;
     let next_path = attachment_wire_path(&next);
     assert_ne!(next_turn, first_turn);
     let late_released = Instant::now();
@@ -1552,6 +1556,9 @@ async fn staged_attachment_late_steer_response_uses_its_own_cleanup() {
         late_released.elapsed() >= delay,
         "late steer grace ended early"
     );
+    assert_staged_attachment(&host, &next_path, &next_blob);
+    replay_previous_attachment_finish(&tmp, &mut opened, &next_turn).await;
+    tokio::time::sleep(delay + Duration::from_millis(100)).await;
     assert_staged_attachment(&host, &next_path, &next_blob);
     opened
         .handle
@@ -1569,6 +1576,22 @@ async fn staged_attachment_late_steer_response_uses_its_own_cleanup() {
         .await
         .expect("close direct session");
     host.shutdown().await;
+}
+
+async fn replay_previous_attachment_finish(
+    tmp: &TempTestDir,
+    opened: &mut OpenedHarnessSession,
+    active_turn: &str,
+) {
+    release_attachment_gate(tmp, "repeat", active_turn);
+    read_attachment_event(opened, |event| {
+        matches!(
+            event,
+            HarnessStreamEvent::Delta { text_delta: Some(text), .. }
+                if text == "duplicate-turn-finish-sent"
+        )
+    })
+    .await;
 }
 
 async fn check_attachment_steer_rejected_and_late_while_idle(
@@ -1607,10 +1630,63 @@ async fn check_attachment_steer_rejected_and_late_while_idle(
 }
 
 #[tokio::test]
+async fn staged_attachment_steer_timeout_keeps_file_until_turn_finishes() {
+    let tmp = TempTestDir::new("codex-519-steer-timeout");
+    let (host, workspace) = staged_attachment_test_host(&tmp, Duration::from_secs(2));
+    let delay = Duration::from_millis(750);
+    host.harness_adapter()
+        .set_staged_attachment_cleanup_delay(delay);
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let session = create_codex_session(&mut client, &workspace).await;
+    let blob = "0005190000000031".to_owned();
+    host.transcript_store()
+        .expect("store")
+        .put_blob(
+            &blob,
+            Some(&session),
+            "image/png",
+            &attachment_png(b'T'),
+            None,
+        )
+        .expect("persist steer attachment");
+    let mut opened = start_direct_attachment_session(&host, &workspace, Some(session)).await;
+    let turn = start_attachment_turn(&mut opened, "attachment-turn-with-timeout", &[]).await;
+
+    let text = "attachment-steer-timeout";
+    let steer = spawn_attachment_steer(&opened, text, blob.clone(), turn.clone());
+    let request = attachment_wire_request(&tmp, "turn/steer", text).await;
+    assert_eq!(request["params"]["expectedTurnId"], turn);
+    let path = attachment_wire_path(&request);
+    assert_staged_attachment(&host, &path, &blob);
+    assert_eq!(
+        steer.await.expect("steer task"),
+        Err(ContractErrorCategory::InternalUnavailable)
+    );
+    tokio::time::sleep(delay + Duration::from_millis(100)).await;
+    assert_staged_attachment(&host, &path, &blob);
+
+    let released = Instant::now();
+    release_attachment_gate(&tmp, "finish", &turn);
+    expect_attachment_turn_finished(&mut opened, "end_turn").await;
+    assert_staged_attachment(&host, &path, &blob);
+    wait_for_attachment_removal(&path, WAIT).await;
+    assert!(
+        released.elapsed() >= delay,
+        "timed-out steer grace ended early"
+    );
+    opened
+        .handle
+        .shutdown()
+        .await
+        .expect("close attachment session");
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn staged_attachment_shutdown_and_disconnect_drain_pending_turns() {
     for active_prompt in ["attachment-hold", "attachment-disconnect"] {
         let tmp = TempTestDir::new(active_prompt);
-        let (host, workspace) = staged_attachment_test_host(&tmp);
+        let (host, workspace) = staged_attachment_test_host(&tmp, WAIT);
         let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
         let session = create_codex_session(&mut client, &workspace).await;
         let blob = "0005190000000021".to_owned();
@@ -1673,7 +1749,8 @@ async fn staged_attachment_shutdown_and_disconnect_drain_pending_turns() {
         .await;
         let permanent =
             blob_file_path(&host.paths().blobs_dir, &blob).expect("permanent blob path");
-        assert!(std::fs::read(permanent).expect("permanent bytes") == png);
+        let permanent_bytes = std::fs::read(permanent).expect("permanent bytes");
+        assert!(permanent_bytes.eq(&png), "permanent attachment changed");
     }
 }
 
@@ -1735,7 +1812,10 @@ async fn send_attachment_prompt(
         .expect("submit protocol attachment prompt");
 }
 
-fn staged_attachment_test_host(tmp: &TempTestDir) -> (HeadlessHost, PathBuf) {
+fn staged_attachment_test_host(
+    tmp: &TempTestDir,
+    request_timeout: Duration,
+) -> (HeadlessHost, PathBuf) {
     let gates = tmp.sub("gates");
     std::fs::create_dir_all(&gates).expect("attachment gates");
     let (config, workspace) = build_isolated_host_config(
@@ -1754,7 +1834,7 @@ fn staged_attachment_test_host(tmp: &TempTestDir) -> (HeadlessHost, PathBuf) {
                 gates.to_string_lossy().into_owned(),
             ),
         ])),
-        WAIT,
+        request_timeout,
         Duration::from_secs(20),
         None,
         Duration::from_secs(1),
@@ -1902,9 +1982,11 @@ fn assert_staged_attachment(host: &HeadlessHost, path: &Path, blob: &str) {
             .readonly()
     );
     let original = blob_file_path(&host.paths().blobs_dir, blob).expect("permanent blob path");
+    let staged_bytes = std::fs::read(path).expect("staged bytes");
+    let original_bytes = std::fs::read(original).expect("permanent blob bytes");
     assert!(
-        std::fs::read(path).expect("staged bytes")
-            == std::fs::read(original).expect("permanent blob bytes")
+        staged_bytes.eq(&original_bytes),
+        "staged attachment differs from the Blob"
     );
 }
 
@@ -1915,7 +1997,7 @@ async fn wait_for_attachment_removal(path: &Path, timeout: Duration) {
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("attachment path still exists: {path:?}"));
+    .unwrap_or_else(|_| panic!("attachment path still exists: {}", path.display()));
 }
 
 #[tokio::test]
@@ -1981,6 +2063,7 @@ async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
     assert!(reason.delta.item_key.ends_with(":turn_end"));
 
     let wire_text = std::fs::read_to_string(&wire_log).expect("read wire");
+    assert!(!wire_text.contains("bad-after-staging-first-attachment"));
     let turn_start_line = wire_text
         .lines()
         .rfind(|l| l.contains("\"method\":\"turn/start\"") && l.contains("deliver attachments"))
@@ -2009,9 +2092,11 @@ async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
         !temp_parent.exists(),
         "停机后受控临时目录 {temp_parent:?} 必须被彻底删除"
     );
+    let original_bytes = std::fs::read(workspace_original).expect("workspace original");
+    let permanent_bytes = std::fs::read(permanent).expect("permanent attachment");
     assert!(
-        std::fs::read(workspace_original).expect("workspace original")
-            == std::fs::read(permanent).expect("permanent attachment")
+        original_bytes.eq(&permanent_bytes),
+        "workspace original or permanent attachment changed"
     );
     assert_dir_zero_secret_occurrences(
         &tmp.sub("logs"),
@@ -2205,7 +2290,7 @@ async fn stage_and_verify_acp037_guards(
         .await
         .expect("open direct adapter session for guard check");
     for bad in [
-        id_b,
+        id_b.clone(),
         id_ephem,
         "tz-1234567890abcdef".to_owned(),
         "cm-1234567890abcdef".to_owned(),
@@ -2222,6 +2307,7 @@ async fn stage_and_verify_acp037_guards(
             "direct bad={bad}"
         );
     }
+    assert_partial_attachment_rollback(host, &opened_direct, sid_a, id_b).await;
     opened_direct
         .handle
         .prompt("healthy-after-bad-direct", &[])
@@ -2234,6 +2320,54 @@ async fn stage_and_verify_acp037_guards(
         .expect("shutdown direct guard session");
 
     (id_small, id_big, id_txt, id_svg)
+}
+
+async fn assert_partial_attachment_rollback(
+    host: &HeadlessHost,
+    opened: &OpenedHarnessSession,
+    session: &str,
+    unowned_blob: String,
+) {
+    let rollback_blob = "00a5000000000034".to_owned();
+    host.transcript_store()
+        .expect("store")
+        .put_blob(
+            &rollback_blob,
+            Some(session),
+            "image/png",
+            &attachment_png(b'R'),
+            None,
+        )
+        .expect("permanent attachment used for rollback check");
+    let staging_root = staged_attachments_dir_for_harness(&host.paths().data_dir, "codex");
+    assert!(
+        !staging_root.exists(),
+        "earlier rejected inputs did not stage attachments"
+    );
+    assert_eq!(
+        opened
+            .handle
+            .prompt(
+                "bad-after-staging-first-attachment",
+                &[rollback_blob, unowned_blob]
+            )
+            .await,
+        Err(ContractErrorCategory::InvalidRequest)
+    );
+    let mut staged_sessions =
+        std::fs::read_dir(staging_root).expect("the valid first attachment staged in this root");
+    let staged_session = staged_sessions
+        .next()
+        .expect("staged session")
+        .expect("staged entry");
+    assert!(staged_sessions.next().is_none());
+    assert!(
+        std::fs::read_dir(staged_session.path())
+            .expect("session staging directory")
+            .next()
+            .is_none(),
+        "the first localImage must be rolled back immediately"
+    );
 }
 
 #[tokio::test]

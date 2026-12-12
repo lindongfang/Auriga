@@ -586,12 +586,12 @@ impl CodexSessionPump {
                 .client
                 .turn_interrupt_nonblocking(&TurnInterruptParams {
                     thread_id: self.route.raw_root_id.clone(),
-                    turn_id: started_turn_id,
+                    turn_id: started_turn_id.clone(),
                     extra: BTreeMap::new(),
                 });
         }
 
-        let turn_outcome = self.await_turn(stop).await;
+        let turn_outcome = self.await_turn(stop, &started_turn_id).await;
         let finished_turn = self
             .active_turn
             .lock()
@@ -609,7 +609,11 @@ impl CodexSessionPump {
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn await_turn(&mut self, stop: &CancellationToken) -> Result<String, PumpFailure> {
+    async fn await_turn(
+        &mut self,
+        stop: &CancellationToken,
+        expected_turn_id: &str,
+    ) -> Result<String, PumpFailure> {
         let initial_pending = *self.pending_permissions_rx.borrow_and_update();
         let mut watchdog = TurnIdleWatchdog::new(
             self.turn_idle_timeout,
@@ -667,6 +671,7 @@ impl CodexSessionPump {
 
                     if let CodexServerNotification::TurnCompleted { thread_id, turn } = &notif
                         && thread_id == &self.route.raw_root_id
+                        && turn.id == expected_turn_id
                     {
                         match turn.status {
                             CodexTurnStatus::Completed => return Ok("end_turn".to_owned()),
@@ -682,9 +687,8 @@ impl CodexSessionPump {
                                     message: msg.to_owned(),
                                 });
                             }
-                            CodexTurnStatus::InProgress | CodexTurnStatus::Unknown => {
-                                return Ok("end_turn".to_owned());
-                            }
+                            CodexTurnStatus::Unknown => return Ok("end_turn".to_owned()),
+                            CodexTurnStatus::InProgress => {}
                         }
                     }
                     if let CodexServerNotification::Error {
@@ -1445,25 +1449,26 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                     extra: BTreeMap::new(),
                 })
                 .await;
-            match res {
-                Ok(ok_res) => {
-                    {
-                        let mut turn = active_turn
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if let Some(turn) = turn.as_mut().filter(|turn| turn.id == expected_turn_id)
-                        {
-                            turn.staged_images.append(&mut built.staged_local_images);
-                        }
+            if matches!(
+                &res,
+                Err(DriverError::JsonRpcError { .. } | DriverError::CapabilityUnsupported { .. })
+            ) {
+                attachment_cleanup.discard(built.staged_local_images).await;
+            } else {
+                // A missing or undecodable receipt can follow a delivered request.
+                // Treat that batch as potentially in use by the expected turn.
+                {
+                    let mut turn = active_turn
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(turn) = turn.as_mut().filter(|turn| turn.id == expected_turn_id) {
+                        turn.staged_images.append(&mut built.staged_local_images);
                     }
-                    attachment_cleanup.schedule_turn(built.staged_local_images);
-                    Ok(ok_res.turn_id)
                 }
-                Err(err) => {
-                    attachment_cleanup.discard(built.staged_local_images).await;
-                    Err(map_codex_driver_error(&err))
-                }
+                attachment_cleanup.schedule_turn(built.staged_local_images);
             }
+            res.map(|response| response.turn_id)
+                .map_err(|err| map_codex_driver_error(&err))
         })
     }
 

@@ -34,7 +34,7 @@ WP1 的组件与会话接线和 WP2 的受管替身测试写入不同文件，�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Harness] 回合归属和零覆写。[Lens-Platform] 断连、占用与退出。[Lens-Security] 目录边界和 Blob 保全 | PV1 通过，方案与用例无未决高危问题 | passed | `51928363` 方案基线。R1 -> R2 (clean-pass)。复核双测试过滤、回合归属发布顺序及三项绑定 Lens 的 P0 边界，新增高危 0 项。修订后 PV1 两项通过 |
-| 集成交付门禁 | 独立 tester 和 reviewer | [Lens-Harness] 真实接线与线缆。[Lens-Platform] 定序、任务排空与有界重试。[Lens-Security] 安全清扫与诊断脱敏 | 同一干净提交的必需用例通过，问题闭环 | pending | 待交接提交 |
+| 集成交付门禁 | 独立 tester 和 reviewer | [Lens-Harness] 真实接线与线缆。[Lens-Platform] 定序、任务排空与有界重试。[Lens-Security] 安全清扫与诊断脱敏 | 同一干净提交的必需用例通过，问题闭环 | pending | R1 审阅 `db4e84df`，三项问题整改后复验 |
 
 ## Main E2E
 
@@ -58,6 +58,9 @@ mode: required
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | R1-519-01 | 编码前 R1 | major | `51928363`（方案基线） | 两条 Cargo 命令在参数分隔符之前传入多个过滤名，测试无法启动 | 方案工作区 | closed | R1 验证四个过滤名称存在，双过滤均只选中指定两项 |
 | R1-519-02 | 编码前 R1 | major | `51928363`（方案基线） | 若先发布回合开始再安装归属，即时成功的追加附件可能提前清理 | 方案工作区 | closed | R1 核对发布前登记及即时追加跨宽限仍保留的验收断言 |
+| DEL-519-R1-01 | 交付 R1 | major | `db4e84df` | 已送达但回执超时的追加输入被误当作明确拒绝，附件提前清理 | 交付修复提交 | open | 暂停受管替身的回执并验证文件在活跃期与终态后的寿命 |
+| DEL-519-R1-02 | 交付 R1 | major | `db4e84df` | 构造失败的同步回滚删除未纳入关停同步边界 | 交付修复提交 | open | Windows 占用回滚与关闭并发，加真实多附件非法回归 |
+| DEL-519-R1-03 | 交付 R1 | major | `db4e84df` | 同一线程的旧回合终态可提早清理当前回合 | 交付修复提交 | open | 下一回合活跃时从受管替身重发旧终态 |
 
 ## Verification Results
 

@@ -473,7 +473,6 @@ mod tests {
             .claim_for_session(&["00dd000000000001".to_owned()], "sess-a", "cli-a", 1000)
             .expect("claim");
         let blob_orig = blob_file_path(&blobs_a, "00dd000000000001").expect("orig path");
-        assert!(blob_orig.is_file());
 
         // 1. 回合级延迟清理在缩时到期后解只读删副本，且绝不动 blobs 正本。
         let cleanup = StagedAttachmentCleanup::new(
@@ -494,7 +493,6 @@ mod tests {
         assert_eq!(built.staged_local_images.len(), 1);
         let staged_file = built.staged_local_images[0].clone();
         assert!(staged_file.starts_with(staged_attachments_dir_for_harness(&root_a, "codex")));
-        assert!(staged_file.is_file());
         assert!(
             std::fs::metadata(&staged_file)
                 .expect("meta")

@@ -24,7 +24,7 @@ pub const STAGED_ATTACHMENTS_RUNTIME_SUBDIR: &str = "staged-attachments";
 /// 回合终结后延迟清理暂存只读附件副本的默认等待时长（30 秒）。
 pub const DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY: Duration = Duration::from_secs(30);
 
-const CLEANUP_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+const CLEANUP_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 const CLEANUP_ATTEMPTS: usize = 3;
 
 static NEXT_STAGED_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -358,13 +358,12 @@ impl StagedAttachmentManager {
         if paths.is_empty() {
             return;
         }
-        let session_dir = {
-            let Ok(guard) = self.dir.lock() else {
-                return;
-            };
-            guard.clone()
+        // Inline rollback from the staging worker uses this same lease as scheduled deletion.
+        // Keep it until the file operations finish so directory teardown waits for both paths.
+        let Ok(guard) = self.dir.lock() else {
+            return;
         };
-        let Some(session_dir) = session_dir else {
+        let Some(session_dir) = guard.as_ref() else {
             return;
         };
         let mut remaining: Vec<_> = paths
@@ -372,7 +371,7 @@ impl StagedAttachmentManager {
             .filter(|path| path.parent() == Some(session_dir.as_path()))
             .collect();
         retry_cleanup(|| {
-            if !std::fs::symlink_metadata(&session_dir).is_ok_and(|meta| meta.is_dir()) {
+            if !std::fs::symlink_metadata(session_dir).is_ok_and(|meta| meta.is_dir()) {
                 return true;
             }
             remaining.retain(|path| !remove_staged_file(path));
@@ -1078,6 +1077,62 @@ mod tests {
             });
             assert_eq!(attempts, success_at.min(CLEANUP_ATTEMPTS));
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn staged_attachment_shutdown_waits_for_inflight_rollback() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let temp = StagedTestRoot::new();
+        let source = temp.path().join("source.png");
+        std::fs::write(&source, b"source").expect("source");
+        let mut input = std::fs::File::open(&source).expect("read source");
+        let cleanup = Arc::new(StagedAttachmentCleanup::new(
+            StagedAttachmentManager::for_data_dir(temp.path(), "mock-driver"),
+            DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
+        ));
+        let staged = cleanup
+            .manager()
+            .stage_readonly_file(&mut input, "blob", "png")
+            .expect("stage");
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0b011)
+            .open(&staged)
+            .expect("deny FILE_SHARE_DELETE");
+
+        let rollback = Arc::clone(&cleanup);
+        let path = staged.clone();
+        let rollback =
+            tokio::task::spawn_blocking(move || rollback.manager().remove_staged_files(&[path]));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while std::fs::metadata(&staged)
+                .expect("held file")
+                .permissions()
+                .readonly()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("rollback reached its first delete attempt");
+        assert!(
+            cleanup.manager().dir.try_lock().is_err(),
+            "the deletion retry must retain the directory lease"
+        );
+
+        let closing = Arc::clone(&cleanup);
+        let shutdown = tokio::spawn(async move { closing.shutdown().await });
+        cleanup.closing.cancelled().await;
+        assert!(!shutdown.is_finished());
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(2), shutdown)
+            .await
+            .expect("shutdown completes after the in-flight rollback")
+            .expect("join shutdown");
+        rollback.await.expect("join rollback");
+        assert!(!staged.parent().expect("session directory").exists());
     }
 
     #[cfg(windows)]

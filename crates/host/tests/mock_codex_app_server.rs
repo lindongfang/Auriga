@@ -133,37 +133,60 @@ fn after_attachment_gate(name: String, action: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !gate.is_file() {
-            assert!(Instant::now() < deadline, "gate not released: {gate:?}");
+            assert!(
+                Instant::now() < deadline,
+                "gate not released: {}",
+                gate.display()
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         action();
     });
 }
 
-fn run_staged_attachment_turn(
-    stdout: &StdoutWriter,
-    thread_id: String,
-    turn_id: String,
-    text: &str,
-) {
+fn complete_staged_attachment_turn(stdout: &StdoutWriter, thread_id: &str, turn_id: &str) {
+    write_frame(
+        stdout,
+        &json!({
+            "method": "turn/completed",
+            "params": {
+                "threadId": thread_id,
+                "turn": { "id": turn_id, "status": "completed" }
+            }
+        }),
+    );
+}
+
+fn run_staged_attachment_turn(stdout: &StdoutWriter, thread_id: String, turn_seq: u64, text: &str) {
+    let turn_id = format!("turn-{turn_seq}");
     match text {
         "attachment-cancel" | "attachment-hold" => {}
+        "attachment-hold-after-first" => {
+            let stdout = Arc::clone(stdout);
+            let previous_turn = format!("turn-{}", turn_seq - 1);
+            after_attachment_gate(format!("repeat-{turn_id}"), move || {
+                complete_staged_attachment_turn(&stdout, &thread_id, &previous_turn);
+                write_frame(
+                    &stdout,
+                    &json!({
+                        "method": "item/agentMessage/delta",
+                        "params": {
+                            "threadId": thread_id,
+                            "turnId": turn_id,
+                            "itemId": "duplicate-turn-finish-marker",
+                            "delta": "duplicate-turn-finish-sent"
+                        }
+                    }),
+                );
+            });
+        }
         "attachment-disconnect" => {
             after_attachment_gate(format!("disconnect-{turn_id}"), || std::process::exit(1));
         }
         _ => {
             let stdout = Arc::clone(stdout);
             after_attachment_gate(format!("finish-{turn_id}"), move || {
-                write_frame(
-                    &stdout,
-                    &json!({
-                        "method": "turn/completed",
-                        "params": {
-                            "threadId": thread_id,
-                            "turn": { "id": turn_id, "status": "completed" }
-                        }
-                    }),
-                );
+                complete_staged_attachment_turn(&stdout, &thread_id, &turn_id);
             });
         }
     }
@@ -171,10 +194,13 @@ fn run_staged_attachment_turn(
 
 fn reply_to_staged_attachment_steer(
     stdout: &StdoutWriter,
-    request_id: Value,
+    request_id: &Value,
     turn_id: &str,
     text: &str,
 ) {
+    if text == "attachment-steer-timeout" {
+        return;
+    }
     let (response, gate) = if text == "attachment-steer-rejected" {
         (
             json!({
@@ -784,7 +810,7 @@ fn run_mock_codex_app_server(args: &[String]) {
 
                 match mode.as_str() {
                     "staged_attachment_lifecycle" => {
-                        run_staged_attachment_turn(&stdout, tid, turn_id, &prompt_text);
+                        run_staged_attachment_turn(&stdout, tid, turn_seq, &prompt_text);
                     }
                     "shared_multi_tenant" => {
                         let cwd_val = thread_cwds.get(&tid).cloned().unwrap_or_default();
@@ -1826,7 +1852,7 @@ fn run_mock_codex_app_server(args: &[String]) {
                 if mode == "staged_attachment_lifecycle" {
                     reply_to_staged_attachment_steer(
                         &stdout,
-                        req_id,
+                        &req_id,
                         &expected,
                         &extract_prompt_text(&msg),
                     );
