@@ -33,9 +33,8 @@ function snapshot(value) {
   const config = value.configOptions !== undefined && !rows ? 'invalid'
     : !rows?.length ? 'missing' : rows.length > 1 ? 'ambiguous'
     : valid(values, b) ? classify(b) : 'invalid'
-  const agree = typeof a === 'string' && typeof b === 'string' ? a === b : null
-  const safe = agree === true && a === 'default' && rows.length === 1 &&
-    valid(ids, a) && valid(values, b) && ids.includes('plan') && values.includes('plan') &&
+  const agree = rows?.length === 1 && valid(ids, a) && valid(values, b) ? a === b : null
+  const safe = agree === true && a === 'default' && ids.includes('plan') &&
     ids.length === values.length && ids.every(id => values.includes(id))
   return { mode, config, agree, safe, modes: ids?.length ?? 0, choices: values?.length ?? 0 }
 }

@@ -433,7 +433,8 @@ impl Sample {
         {
             return Err("wire mismatch");
         }
-        if response["agree"] != true || raw_matches != Some(true) {
+        if response["agree"] != true || response["config"] != observed || raw_matches != Some(true)
+        {
             return Err("ambiguous response or projection mismatch");
         }
         Ok(())
@@ -510,6 +511,32 @@ async fn controlled() -> Check {
         let sample = Sample::new(Path::new(name), route, history)?;
         sample.run().await?;
         let events = sample.events()?;
+        if name == "fixture-fallback" {
+            let sequence: Vec<_> = events
+                .iter()
+                .filter(|e| e["event"] == "request" || e["event"] == "error")
+                .map(|e| {
+                    (
+                        e["event"].as_str(),
+                        e["op"].as_str(),
+                        e["fallback"].as_bool(),
+                    )
+                })
+                .collect();
+            let request = |op| (Some("request"), Some(op), None);
+            assert_eq!(
+                sequence,
+                [
+                    request("init"),
+                    request("new"),
+                    request("set"),
+                    request("init"),
+                    request("resume"),
+                    (Some("error"), Some("resume"), Some(true)),
+                    request("load")
+                ]
+            );
+        }
         assert_eq!(
             events.iter().filter(|e| e["event"] == "update").count(),
             updates
@@ -519,6 +546,25 @@ async fn controlled() -> Check {
                 .iter()
                 .any(|e| e["mode"] == expected && e["config"] == expected && e["echoed"] == false)
         );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn ambiguous_restore_is_not_agreement() -> Check {
+    for (name, expected) in [
+        ("fixture-restore-duplicate", "ambiguous"),
+        ("fixture-restore-invalid", "invalid"),
+    ] {
+        let sample = Sample::new(Path::new(name), Route::Resume, false)?;
+        assert_eq!(
+            sample.run().await,
+            Err("ambiguous response or projection mismatch")
+        );
+        assert!(sample.events()?.iter().any(|e| e["event"] == "resume"
+            && e["mode"] == "default"
+            && e["config"] == expected
+            && e["agree"].is_null()));
     }
     Ok(())
 }

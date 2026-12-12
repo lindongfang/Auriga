@@ -4,14 +4,20 @@ const [scenario, ...args] = process.argv.slice(2)
 if (args.length !== 1 || args[0] !== 'acp') process.exit(1)
 const sid = 'SECRET_SENTINEL'
 const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
-function state(current) {
+function state(current, restoring = false) {
   const ids = ['default', 'plan']
   const row = { category: 'mode', id: 'mode', type: 'select',
     options: ids.map(value => ({ value, name: value })), currentValue: current }
   if (scenario === 'fixture-conflict') row.currentValue = 'plan'
+  const configOptions = [row]
+  if (scenario === 'fixture-duplicate') configOptions.push(row)
+  if (restoring && scenario === 'fixture-restore-duplicate')
+    configOptions.push({ ...row, currentValue: 'plan' })
+  if (restoring && scenario === 'fixture-restore-invalid')
+    row.options = row.options.filter(o => o.value !== current)
   return {
     modes: { availableModes: ids.map(id => ({ id, name: id })), currentModeId: current },
-    configOptions: scenario === 'fixture-missing' ? undefined : scenario === 'fixture-duplicate' ? [row, row] : [row],
+    configOptions: scenario === 'fixture-missing' ? undefined : configOptions,
   }
 }
 for await (const line of createInterface({ input: process.stdin })) {
@@ -47,7 +53,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (params.sessionId !== sid) process.exit(4)
       if (scenario === 'fixture-fallback' && method === 'session/resume')
         send({ id, error: { code: -32601, message: 'unsupported' } })
-      else respond(state(scenario === 'fixture-keep' ? 'plan' : 'default'))
+      else respond(state(scenario === 'fixture-keep' ? 'plan' : 'default', true))
       break
     default: process.exit(5)
   }
