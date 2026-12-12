@@ -7,7 +7,8 @@ use std::time::Duration;
 use auriga_contract::{ContractErrorCategory, HarnessCapabilities};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessInitialSessionConfig,
-    HarnessLaunchSpec, OpenedHarnessSession, SessionCapabilities, StartedHarnessSession,
+    HarnessLaunchSpec, OpenedHarnessSession, RecoveryError, SessionCapabilities,
+    StartedHarnessSession,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
@@ -263,6 +264,20 @@ pub trait HarnessDriverBackend: Send + Sync {
         _runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 保留恢复方法是否已耗尽的证据。旧实现只返回类别，不能据此判定上下文已失效。
+    fn resume_session_detailed(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, RecoveryError>> {
+        Box::pin(async move {
+            self.resume_session(spec, native_session_id, runtime)
+                .await
+                .map_err(RecoveryError::Failed)
+        })
     }
 
     /// 只读列举指定工作区下的外部原生会话分页。默认返回 [`ContractErrorCategory::CapabilityUnsupported`]。

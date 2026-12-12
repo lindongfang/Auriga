@@ -850,6 +850,13 @@ fn handle_mock_initialize(
     {
         std::thread::sleep(Duration::from_millis(delay_ms));
     }
+    if env::var_os("AURIGA_MOCK_ACP_INIT_UNSUPPORTED").is_some() {
+        write_json(
+            stdout,
+            &serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"SYN_RECOVERY_PRIVATE"}}),
+        );
+        return;
+    }
     if let Ok(fail_mode) = env::var("AURIGA_MOCK_ACP_INIT_FAIL") {
         let mode = fail_mode.trim();
         if !mode.is_empty() {
@@ -1340,7 +1347,7 @@ fn mock_initialize_result(params: &Value, v2: bool, replay: bool) -> Value {
     let no_load = env::var("AURIGA_MOCK_ACP_NO_LOAD_SESSION").is_ok_and(|v| v == "1");
     let mut capabilities = serde_json::json!({ "loadSession": !no_load });
     let mut session_caps = serde_json::Map::new();
-    if !replay {
+    if !replay && env::var_os("AURIGA_MOCK_ACP_NO_RESUME_SESSION").is_none() {
         session_caps.insert("resume".to_owned(), serde_json::json!({}));
     }
     if list_sessions {
@@ -1382,6 +1389,28 @@ fn mock_restore(
 ) -> bool {
     let load = method == "session/load";
     let id = msg.get("id");
+    if let Some(path) = env::var_os("AURIGA_MOCK_RESTORE_FAULT")
+        && let Ok(fault) = std::fs::read_to_string(path)
+        && (!load || fault == "both")
+    {
+        record_counter_event(if load { "load_failed" } else { "resume_failed" });
+        if fault == "timeout" {
+            // 保持连接可用但不回复本次方法，直到宿主主动关闭。
+            return false;
+        }
+        if fault == "disconnect" {
+            std::process::exit(0);
+        }
+        let code = fault.parse::<i64>().unwrap_or(-32601);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": { "code": code, "message": "SYN_RECOVERY_PRIVATE" }
+            }),
+        );
+        return false;
+    }
     if !load && replay {
         write_json(
             stdout,

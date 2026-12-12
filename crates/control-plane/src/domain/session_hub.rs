@@ -8,7 +8,7 @@ pub use supervision::{DeletingSessionGuard, WorkspaceCleaningGuard};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -50,8 +50,8 @@ use crate::ports::harness::{
     HarnessAvailabilityError, HarnessElicitationDecision, HarnessElicitationRequest,
     HarnessFileDiffItem, HarnessLaunchSpec, HarnessNativeLifecycle, HarnessPermissionDecision,
     HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
-    HarnessStreamEvent, OpenedHarnessSession, PermissionModeSource, SessionCapabilities,
-    SessionOptionPatch, StartedHarnessSession, TurnPromptOptions,
+    HarnessStreamEvent, OpenedHarnessSession, PermissionModeSource, RecoveryError,
+    SessionCapabilities, SessionOptionPatch, StartedHarnessSession, TurnPromptOptions,
 };
 use crate::ports::snapshot::{
     NoopSnapshotReadSource, SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource,
@@ -641,9 +641,30 @@ pub struct SessionLiveSummary {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ActorCallError {
+pub(crate) enum PromptError {
+    Other(ContractErrorCategory),
+    Recovery(RecoveryError),
+}
+
+impl From<ContractErrorCategory> for PromptError {
+    fn from(category: ContractErrorCategory) -> Self {
+        Self::Other(category)
+    }
+}
+
+impl From<PromptError> for ContractErrorCategory {
+    fn from(error: PromptError) -> Self {
+        match error {
+            PromptError::Other(category) => category,
+            PromptError::Recovery(error) => error.category(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ActorCallError<E = ContractErrorCategory> {
     ActorClosed,
-    Command(ContractErrorCategory),
+    Command(E),
 }
 
 impl ActorCallError {
@@ -655,13 +676,23 @@ impl ActorCallError {
     }
 }
 
+impl ActorCallError<PromptError> {
+    fn into_prompt_error(self) -> PromptError {
+        match self {
+            Self::ActorClosed => ContractErrorCategory::InternalUnavailable.into(),
+            Self::Command(error) => error,
+        }
+    }
+}
+
 enum ActorCommand {
     Prompt {
+        started: Arc<AtomicBool>,
         text: String,
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
         submitted_by: String,
-        reply: oneshot::Sender<Result<SessionPromptAcceptedResult, ContractErrorCategory>>,
+        reply: oneshot::Sender<Result<SessionPromptAcceptedResult, PromptError>>,
     },
     Steer {
         text: String,
@@ -709,7 +740,8 @@ enum ActorCommand {
         reply: oneshot::Sender<Result<CursorSubscription, ContractErrorCategory>>,
     },
     ResumeOnly {
-        reply: oneshot::Sender<Result<TimelineGeneration, ContractErrorCategory>>,
+        started: Arc<AtomicBool>,
+        reply: oneshot::Sender<Result<TimelineGeneration, PromptError>>,
     },
     TryIdleShutdown {
         reply: oneshot::Sender<()>,
@@ -743,7 +775,8 @@ impl SessionActorHandle {
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
         submitted_by: String,
-    ) -> Result<SessionPromptAcceptedResult, ActorCallError> {
+    ) -> Result<SessionPromptAcceptedResult, ActorCallError<PromptError>> {
+        let started = Arc::new(AtomicBool::new(false));
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ActorCommand::Prompt {
@@ -751,6 +784,7 @@ impl SessionActorHandle {
                 attachment_blob_ids,
                 options,
                 submitted_by,
+                started: Arc::clone(&started),
                 reply: reply_tx,
             })
             .await
@@ -758,7 +792,11 @@ impl SessionActorHandle {
         match reply_rx.await {
             Ok(Ok(res)) => Ok(res),
             Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+            // 回收可能丢弃邮箱中未处理的命令。仅在执行体尚未接手时允许重新投递。
+            Err(_) if !started.load(Ordering::Acquire) => Err(ActorCallError::ActorClosed),
+            Err(_) => Err(ActorCallError::Command(
+                ContractErrorCategory::InternalUnavailable.into(),
+            )),
         }
     }
 
@@ -912,16 +950,24 @@ impl SessionActorHandle {
         }
     }
 
-    async fn resume_only(&self) -> Result<TimelineGeneration, ActorCallError> {
+    async fn resume_only(&self) -> Result<TimelineGeneration, ActorCallError<PromptError>> {
+        let started = Arc::new(AtomicBool::new(false));
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
-            .send(ActorCommand::ResumeOnly { reply: reply_tx })
+            .send(ActorCommand::ResumeOnly {
+                started: Arc::clone(&started),
+                reply: reply_tx,
+            })
             .await
             .map_err(|_| ActorCallError::ActorClosed)?;
         match reply_rx.await {
             Ok(Ok(generation)) => Ok(generation),
             Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+            // 回收可能丢弃邮箱中未处理的命令。仅在执行体尚未接手时允许重新投递。
+            Err(_) if !started.load(Ordering::Acquire) => Err(ActorCallError::ActorClosed),
+            Err(_) => Err(ActorCallError::Command(
+                ContractErrorCategory::InternalUnavailable.into(),
+            )),
         }
     }
 
@@ -1140,14 +1186,15 @@ struct QueuedPrompt {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DispatchPromptError {
-    BeforeUserPrompt(ContractErrorCategory),
+    BeforeUserPrompt(PromptError),
     AfterUserPrompt(ContractErrorCategory),
 }
 
 impl DispatchPromptError {
-    const fn into_category(self) -> ContractErrorCategory {
+    fn into_prompt_error(self) -> PromptError {
         match self {
-            Self::BeforeUserPrompt(cat) | Self::AfterUserPrompt(cat) => cat,
+            Self::BeforeUserPrompt(error) => error,
+            Self::AfterUserPrompt(category) => category.into(),
         }
     }
 }
@@ -1472,9 +1519,7 @@ impl ActorContext {
         }
     }
 
-    async fn ensure_harness_ready(
-        &mut self,
-    ) -> Result<Arc<dyn HarnessSessionHandle>, ContractErrorCategory> {
+    async fn ensure_harness_ready(&mut self) -> Result<Arc<dyn HarnessSessionHandle>, PromptError> {
         if let Some(existing) = &self.harness {
             return Ok(Arc::clone(existing));
         }
@@ -1492,7 +1537,7 @@ impl ActorContext {
         &mut self,
         target_patch: SessionOptionPatch,
         snapshot: SessionCapabilities,
-    ) -> Result<Arc<dyn HarnessSessionHandle>, ContractErrorCategory> {
+    ) -> Result<Arc<dyn HarnessSessionHandle>, PromptError> {
         let native_id = self.native_session_id.clone();
         let is_resume = native_id.is_some();
         let plan = HarnessOpenConfig::new(
@@ -1516,7 +1561,10 @@ impl ActorContext {
         };
         let (mut opened, initial_config_applied) = if let Some(native_id) = native_id {
             (
-                self.harness_port.resume_session(spec, native_id).await?,
+                self.harness_port
+                    .resume_session_detailed(spec, native_id)
+                    .await
+                    .map_err(PromptError::Recovery)?,
                 false,
             )
         } else {
@@ -1546,7 +1594,7 @@ impl ActorContext {
             Ok(config) => Ok(self.install_harness(opened, config, is_resume)),
             Err(category) => {
                 let _ = opened.handle.shutdown().await;
-                Err(category)
+                Err(category.into())
             }
         }
     }
@@ -1769,7 +1817,7 @@ impl ActorContext {
     async fn refresh_cold_capabilities_if_needed<F>(
         &mut self,
         has_capability: F,
-    ) -> Result<(), ContractErrorCategory>
+    ) -> Result<(), PromptError>
     where
         F: Fn(&HarnessCapabilities) -> bool,
     {
@@ -1789,21 +1837,21 @@ impl ActorContext {
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
         submitted_by: String,
-    ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
+    ) -> Result<SessionPromptAcceptedResult, PromptError> {
         self.reset_idle_timer();
         if text.trim().is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
+            return Err(ContractErrorCategory::InvalidRequest.into());
         }
         let norm_effort = match options.effort {
             Some(raw_effort) => {
                 let trimmed = raw_effort.trim();
                 if trimmed.is_empty() {
-                    return Err(ContractErrorCategory::InvalidRequest);
+                    return Err(ContractErrorCategory::InvalidRequest.into());
                 }
                 self.refresh_cold_capabilities_if_needed(|c| c.supports_effort)
                     .await?;
                 if !self.capabilities.supports_effort {
-                    return Err(ContractErrorCategory::CapabilityUnsupported);
+                    return Err(ContractErrorCategory::CapabilityUnsupported.into());
                 }
                 if !self.capabilities.supported_efforts.is_empty()
                     && !self
@@ -1812,7 +1860,7 @@ impl ActorContext {
                         .iter()
                         .any(|allowed| allowed == trimmed)
                 {
-                    return Err(ContractErrorCategory::InvalidRequest);
+                    return Err(ContractErrorCategory::InvalidRequest.into());
                 }
                 Some(trimmed.to_owned())
             }
@@ -1835,7 +1883,7 @@ impl ActorContext {
         };
         if self.active_run_id.is_some() {
             if self.queued_prompts.len() >= self.max_queued_inputs {
-                return Err(ContractErrorCategory::InvalidRequest);
+                return Err(ContractErrorCategory::InvalidRequest.into());
             }
             // 先校验队列空位再原子认领，避免队满拒绝产生持久孤儿附件。
             self.claim_prompt_attachments(&attachment_blob_ids, &submitted_by)
@@ -1868,7 +1916,7 @@ impl ActorContext {
             Some(&submitted_by),
         )
         .await
-        .map_err(DispatchPromptError::into_category)?;
+        .map_err(DispatchPromptError::into_prompt_error)?;
 
         Ok(SessionPromptAcceptedResult {
             session_id: self.session_id.clone(),
@@ -1892,7 +1940,7 @@ impl ActorContext {
         if let Some(owner) = claim_owner {
             self.claim_prompt_attachments(&attachment_blob_ids, owner)
                 .await
-                .map_err(DispatchPromptError::BeforeUserPrompt)?;
+                .map_err(|category| DispatchPromptError::BeforeUserPrompt(category.into()))?;
         }
         if !self.is_dirty {
             self.snapshot_sink.mark_session_active(&self.session_id);
@@ -2986,7 +3034,7 @@ impl ActorContext {
                     DispatchPromptError::BeforeUserPrompt(cat) => {
                         self.queued_prompts.push_front(fallback);
                         self.drain_queued_prompts_as_cancelled();
-                        self.emit_failed_delta(cat, "派发排队提示词失败".to_owned());
+                        self.emit_failed_delta(cat.into(), "派发排队提示词失败".to_owned());
                         self.turn_index = self.turn_index.saturating_add(1);
                     }
                     DispatchPromptError::AfterUserPrompt(cat) => {
@@ -3276,7 +3324,7 @@ impl ActorContext {
         self.active_run_id = None;
     }
 
-    async fn handle_resume_only(&mut self) -> Result<TimelineGeneration, ContractErrorCategory> {
+    async fn handle_resume_only(&mut self) -> Result<TimelineGeneration, PromptError> {
         self.reset_idle_timer();
         let _ = self.ensure_harness_ready().await?;
         Ok(self.sequencer.generation())
@@ -3477,12 +3525,14 @@ fn to_wire_options(options: &[HarnessPermissionOption]) -> Vec<PermissionOptionW
 async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bool {
     match cmd {
         ActorCommand::Prompt {
+            started,
             text,
             attachment_blob_ids,
             options,
             submitted_by,
             reply,
         } => {
+            started.store(true, Ordering::Release);
             let res = ctx
                 .handle_prompt(text, attachment_blob_ids, options, submitted_by)
                 .await;
@@ -3575,7 +3625,8 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             let _ = reply.send(Ok(sub));
             true
         }
-        ActorCommand::ResumeOnly { reply } => {
+        ActorCommand::ResumeOnly { started, reply } => {
+            started.store(true, Ordering::Release);
             let res = ctx.handle_resume_only().await;
             let _ = reply.send(res);
             true
@@ -4475,6 +4526,15 @@ impl SessionHub {
         &self,
         session_id: &str,
     ) -> Result<TimelineGeneration, ContractErrorCategory> {
+        self.resume_session_only_detailed(session_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub(crate) async fn resume_session_only_detailed(
+        &self,
+        session_id: &str,
+    ) -> Result<TimelineGeneration, PromptError> {
         let handle = self.get_or_recover_actor(session_id).await?;
         match handle.resume_only().await {
             Ok(generation) => Ok(generation),
@@ -4484,7 +4544,7 @@ impl SessionHub {
                 recovered
                     .resume_only()
                     .await
-                    .map_err(ActorCallError::into_contract_error)
+                    .map_err(ActorCallError::into_prompt_error)
             }
         }
     }
@@ -4544,6 +4604,25 @@ impl SessionHub {
         options: TurnPromptOptions,
         submitted_by: String,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
+        self.prompt_session_with_options_detailed(
+            session_id,
+            text,
+            attachment_blob_ids,
+            options,
+            submitted_by,
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    pub(crate) async fn prompt_session_with_options_detailed(
+        &self,
+        session_id: &str,
+        text: String,
+        attachment_blob_ids: Vec<String>,
+        options: TurnPromptOptions,
+        submitted_by: String,
+    ) -> Result<SessionPromptAcceptedResult, PromptError> {
         let handle = self.get_or_recover_actor(session_id).await?;
         match handle
             .prompt_with_options(
@@ -4561,7 +4640,7 @@ impl SessionHub {
                 recovered
                     .prompt_with_options(text, attachment_blob_ids, options, submitted_by)
                     .await
-                    .map_err(ActorCallError::into_contract_error)
+                    .map_err(ActorCallError::into_prompt_error)
             }
         }
     }
@@ -5401,5 +5480,51 @@ mod plan_checklist_unit_tests {
             .len();
         assert!(escaped_len <= MAX_PLAN_CHECKLIST_PAYLOAD_BYTES);
         assert!(escaped_bounded.items.len() < MAX_PLAN_CHECKLIST_ITEMS);
+    }
+}
+
+#[cfg(test)]
+mod prompt_delivery_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sess_071_lost_reply_is_not_an_unsent_prompt() {
+        let (tx, mut inbox) = mpsc::channel(1);
+        let handle = SessionActorHandle {
+            actor_instance_id: 1,
+            harness_id: "mock".into(),
+            canonical_workspace_path: String::new(),
+            attaching: None,
+            tx,
+            exit_done: watch::channel(false).1,
+            join: Arc::new(Mutex::new(None)),
+        };
+        let send = || {
+            handle.prompt_with_options(
+                "prompt".into(),
+                vec![],
+                TurnPromptOptions::default(),
+                "owner".into(),
+            )
+        };
+        let (result, ()) = tokio::join!(send(), async {
+            let Some(ActorCommand::Prompt { reply, started, .. }) = inbox.recv().await else {
+                panic!("missing input")
+            };
+            started.store(true, Ordering::Release);
+            drop(reply);
+        });
+        assert_eq!(
+            result.err(),
+            Some(ActorCallError::Command(PromptError::Other(
+                ContractErrorCategory::InternalUnavailable
+            )))
+        );
+        let (pending, ()) = tokio::join!(send(), async {
+            drop(inbox.recv().await);
+        });
+        assert_eq!(pending.err(), Some(ActorCallError::ActorClosed));
+        drop(inbox);
+        assert_eq!(send().await.err(), Some(ActorCallError::ActorClosed));
     }
 }

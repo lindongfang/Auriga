@@ -28,7 +28,8 @@ use auriga_contract::{
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessAvailabilityError,
     HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessNativeLifecycle, HarnessPort,
-    OpenedHarnessSession, PermissionModeSource, SessionCapabilities, StartedHarnessSession,
+    OpenedHarnessSession, PermissionModeSource, RecoveryError, SessionCapabilities,
+    StartedHarnessSession,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
@@ -1521,8 +1522,20 @@ impl HarnessPort for HostHarnessAdapter {
         native_session_id: String,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         Box::pin(async move {
+            self.resume_session_detailed(spec, native_session_id)
+                .await
+                .map_err(RecoveryError::category)
+        })
+    }
+
+    fn resume_session_detailed(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, RecoveryError>> {
+        Box::pin(async move {
             if self.effective_shutdown_token().is_cancelled() {
-                return Err(ContractErrorCategory::InternalUnavailable);
+                return Err(ContractErrorCategory::InternalUnavailable.into());
             }
             self.ensure_enabled(&spec.harness_id)?;
             let route =
@@ -1530,7 +1543,7 @@ impl HarnessPort for HostHarnessAdapter {
             let runtime = self.runtime_config(route.descriptor);
             route
                 .backend
-                .resume_session(spec, native_session_id, runtime)
+                .resume_session_detailed(spec, native_session_id, runtime)
                 .await
         })
     }
