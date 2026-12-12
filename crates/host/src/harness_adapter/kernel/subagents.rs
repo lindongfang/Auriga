@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
+use auriga_control_plane::ports::harness::HarnessStreamEvent;
 use tokio::sync::watch;
 
 /// 单个子 Agent 路由登记条目（含上行发布屏障与方言专属元数据 `M`）。
@@ -56,6 +57,26 @@ impl<M> SubagentRegistry<M> {
     #[must_use]
     pub(crate) fn publication_sender(&self, id: &str) -> Option<watch::Sender<bool>> {
         Some(self.entries.read().ok()?.get(id)?.published.clone())
+    }
+
+    /// Open the publication barrier only after the event has entered the stream.
+    pub(crate) async fn publish_event(
+        &self,
+        event: HarnessStreamEvent,
+        enqueue: impl AsyncFnOnce(HarnessStreamEvent) -> bool,
+    ) -> bool {
+        let publication = match &event {
+            HarnessStreamEvent::SubagentDelegated {
+                subagent_session_id,
+                ..
+            } => self.publication_sender(subagent_session_id),
+            _ => None,
+        };
+        let sent = enqueue(event).await;
+        if sent && let Some(published) = publication {
+            published.send_replace(true);
+        }
+        sent
     }
 
     /// 以只读回调检视目标子 Agent 的方言专属元数据。

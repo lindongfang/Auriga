@@ -2121,44 +2121,79 @@ mod tests {
             _spec: HarnessLaunchSpec,
             _runtime: DriverRuntimeConfig,
         ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
-            Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+            panic!("optional operations must not start a session");
         }
+    }
 
-        fn resume_session(
-            &self,
-            _spec: HarnessLaunchSpec,
-            _native_session_id: String,
-            _runtime: DriverRuntimeConfig,
-        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
-            Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
-        }
+    #[tokio::test]
+    async fn optional_session_operations_are_rejected_by_minimal_backend() {
+        let adapter = HostHarnessAdapter::with_env_and_timeout(
+            ManagedProcessRegistry::new(),
+            HarnessRegistryConfig::new(),
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            Duration::from_secs(2),
+        )
+        .expect("driver catalog");
+        let runtime = adapter.runtime_config(Arc::new(CustomPluginDescriptor {
+            harness_id: "minimal-native".to_owned(),
+            lifecycle: NativeLifecycle::SessionProcess,
+        }));
+        let registry_before = format!("{:?}", runtime.registry);
+        let backend: &dyn HarnessDriverBackend = &MinimalNativeBackend;
+        let spec = HarnessLaunchSpec {
+            harness_id: "minimal-native".to_owned(),
+            workspace_path: std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            root_session_id: Some("root-session".to_owned()),
+        };
+        let native_id = "native-session".to_owned();
+        let unsupported = ContractErrorCategory::CapabilityUnsupported;
 
-        fn list_external_sessions(
-            &self,
-            _spec: HarnessLaunchSpec,
-            _cursor: Option<String>,
-            _runtime: DriverRuntimeConfig,
-        ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
-            Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
-        }
-
-        fn preview_external_session(
-            &self,
-            _spec: HarnessLaunchSpec,
-            _native_session_id: String,
-            _runtime: DriverRuntimeConfig,
-        ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
-            Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
-        }
-
-        fn delete_native_session(
-            &self,
-            _spec: HarnessLaunchSpec,
-            _native_session_id: String,
-            _runtime: DriverRuntimeConfig,
-        ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
-            Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
-        }
+        assert_eq!(backend.capabilities(), HarnessCapabilities::default());
+        assert_eq!(
+            backend
+                .resume_session(spec.clone(), native_id.clone(), runtime.clone())
+                .await
+                .err(),
+            Some(unsupported)
+        );
+        assert_eq!(
+            backend
+                .list_external_sessions(spec.clone(), Some("next-page".to_owned()), runtime.clone())
+                .await,
+            Err(unsupported)
+        );
+        assert_eq!(
+            backend
+                .preview_external_session(spec.clone(), native_id.clone(), runtime.clone())
+                .await,
+            Err(unsupported)
+        );
+        assert_eq!(
+            backend
+                .delete_native_session(spec.clone(), native_id.clone(), runtime.clone())
+                .await,
+            Err(unsupported)
+        );
+        assert_eq!(
+            backend
+                .fork_thread(spec.clone(), native_id.clone(), runtime.clone())
+                .await,
+            Err(unsupported)
+        );
+        assert_eq!(
+            backend
+                .revert_thread(spec, native_id, "native-turn".to_owned(), runtime.clone())
+                .await,
+            Err(unsupported)
+        );
+        assert_eq!(
+            format!("{:?}", runtime.registry),
+            registry_before,
+            "optional operations must not register a managed process"
+        );
     }
 
     #[test]

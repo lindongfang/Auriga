@@ -58,11 +58,13 @@ mode: required
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | HRI-R1-01 | R1 reviewer | major | `51928363` | 已连接宿主的诊断错误需要在 CLI 中保留 | 规划修订 | closed | R1 复核设计及 ACP-068，R2 通过 |
-| HRI-R1-02 | R1 reviewer | major | `51928363` | 旧客户端默认添加需要同锁检查及提交，且不得覆盖启动参数 | 规划修订 | closed | R1 复核设计及 ACP-079，R2 通过 |
-| HRI-INT-R1-01 | 集成 R1 reviewer | major | 提交前工作区 | 首次显式添加须落盘原先只在内存中发现的内置项 | `4ee17231` | closed | R1 增量复核持久化顺序与 ACP-079 回归，R2 通过 |
-| HRI-INT-R1-02 | 集成 R1 reviewer | major | 提交前工作区 | 显式探测的路径、能力和握手结果须来自同一配置 | `4ee17231` | closed | R1 增量复核本地探测快照和 ACP-068/078 回归，R2 通过 |
+| HRI-R1-02 | R1 reviewer | major | `51928363` | 旧客户端默认添加需要同锁检查及提交，且不得覆盖启动参数 | 规划修订 | closed | R1 复核设计及 ACP-083，R2 通过 |
+| HRI-INT-R1-01 | 集成 R1 reviewer | major | 提交前工作区 | 首次显式添加须落盘原先只在内存中发现的内置项 | `4ee17231` | closed | R1 增量复核持久化顺序与 ACP-083 回归，R2 通过 |
+| HRI-INT-R1-02 | 集成 R1 reviewer | major | 提交前工作区 | 显式探测的路径、能力和握手结果须来自同一配置 | `4ee17231` | closed | R1 增量复核本地探测快照和 ACP-068、ACP-082 回归，R2 通过 |
 
 ## Verification Results
+
+- 同步主线 `442172ff` 时，新用例由 ACP-078 至 ACP-082 顺延为 ACP-082 至 ACP-086。下表中的受测提交和原始证据仍对应原验收，变更仅涉及用例编号。
 
 - 基线 `51928363` 的既有中毒锁用例确认普通创建当时继续派发。修复后同一故障的回归要求显式错误、派发次数不增加以及已接管后端成功排空。
 - Windows 开发检查中，规格、Rust 格式、宿主与控制面 Clippy 及 8 项工作区依赖边界测试均通过。
@@ -71,11 +73,11 @@ mode: required
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | ACP-068 | 独立 tester | `4ee17231` | passed | 目录错误、装配失败和已连接 CLI 错误传播，故障调用未派发 |
-| ACP-078 | 独立 tester | `4ee17231` | passed | 四类来源和轨道断言。补测中普通在线行来自宿主，显式探测行的不同路径和成功握手均来自 CLI |
-| ACP-079 | 独立 tester | `4ee17231` | passed | 来源保护、远程权限、契约零漂移及实收 agy 参数。补测在无重新发现的重启中确认初次显式添加持久化 |
-| ACP-080 | 独立 tester | `4ee17231` | passed | 原生不可用零 ACP 派发及跨轨前缀拦截 |
-| ACP-081 | 独立 tester | `4ee17231` | passed | 双轨启动参数、常规回合零覆写和恢复不回写收敛 |
-| ACP-082 | 独立 tester | `4ee17231` | passed | 隔离 `CODEX_HOME` 的真实 Codex 生命周期探针 |
-| ACP-082 | 独立 tester | `4ee17231` | not-run | Pi 未找到可验证的标准 ACP stdio 入口，agy 缺少独立运行环境，认证模型回合缺少独立凭据 |
+| ACP-082 | 独立 tester | `4ee17231` | passed | 四类来源和轨道断言。补测中普通在线行来自宿主，显式探测行的不同路径和成功握手均来自 CLI |
+| ACP-083 | 独立 tester | `4ee17231` | passed | 来源保护、远程权限、契约零漂移及实收 agy 参数。补测在无重新发现的重启中确认初次显式添加持久化 |
+| ACP-084 | 独立 tester | `4ee17231` | passed | 原生不可用零 ACP 派发及跨轨前缀拦截 |
+| ACP-085 | 独立 tester | `4ee17231` | passed | 双轨启动参数、常规回合零覆写和恢复不回写收敛 |
+| ACP-086 | 独立 tester | `4ee17231` | passed | 隔离 `CODEX_HOME` 的真实 Codex 生命周期探针 |
+| ACP-086 | 独立 tester | `4ee17231` | not-run | Pi 未找到可验证的标准 ACP stdio 入口，agy 缺少独立运行环境，认证模型回合缺少独立凭据 |
 
 - macOS、Linux 与桌面端测试本轮未执行。桌面工作台相关改动留给前端重构。

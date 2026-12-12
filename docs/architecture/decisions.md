@@ -403,6 +403,7 @@
   3. **协议中立内核构件 + 轻量拓扑组合边界（遵循“三次法则”）**：
      - 抽取纯组合层 `harness_adapter/kernel/{watchdog,approvals,subagents,attachments,lifecycle}.rs` 与 `harness_adapter/topology/{session_process,shared_server}.rs`，彻底物理删除 `blob_bridge.rs`、`watchdog.rs` 与单文件 `acp_backend.rs`/`codex_app_server_backend.rs`，拆为互不横引的 `drivers/acp/` 与 `drivers/codex/` 多子模块目录；
      - **取舍（闭包 helper vs. 泛型大模板/大 Trait）**：`topology/session_process.rs` 仅提供 `ResolvedSessionLaunch` 与 3 个接收闭包的普通 `pub(crate)` 函数（`resolve_session_launch`、`open_session_or_close`、`run_ephemeral_session_op`）消除单会话建连与短命操作重复停机回收胶水，避免引入 `ProcessTopology` 大 Trait；同样，`SharedCodexDaemon` 与 `AcpSessionPump` / `CodexSessionPump` 暂保持各自独立非泛型实现，待第二个同类共享守护原生驱动接入时再按真实共性抽取泛型 `SharedServer<D>` / `SessionPump<D>`。
+     - **活跃回合等待边界（[#518](https://github.com/lindongfang/Auriga/issues/518)）**：`kernel/turn_wait.rs` 统一静默提示、待决交互和软取消宽限等待，超期时调用驱动提供的窄回调。`kernel/subagents.rs` 在委派事件成功入队后打开发布屏障。ACP 继续负责前台排空、v2 关联窗口及独占进程组回收，Codex 继续负责线程定序及超期会话的路由注销。协议终态与计时器同时就绪时，由各驱动按现有优先级选择。
   4. **CI 静态硬护栏守护物理隔离**：在 `crates/host/tests/harness_governance_rules.rs` 永久强制执行两条静态扫描（均附正负向注入自检）：
      - `host_sources_isolate_registered_native_plugin_literals`（零业务模块白名单，基于动态 `builtin_plugin_registry` 派生的字面量全仓扫描，仅豁免所属 `drivers/<id>/**` 与 `probe_harness.rs` 成对起止标记夹具区）；
      - `drivers_and_engines_never_cross_import`（拦截 `drivers/<x>` 与 `engines/<x>` 同层跨目录互引）。

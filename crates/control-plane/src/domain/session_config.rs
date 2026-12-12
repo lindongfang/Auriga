@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ports::harness::PermissionModeSource;
+use crate::ports::harness::{PermissionModeSource, SessionOptionPatch};
 use auriga_contract::{
     ContractErrorCategory, HarnessCapabilities, SessionConfigUpdateParams, SessionOptionScopeWire,
 };
@@ -33,6 +33,100 @@ pub struct NormalizedSessionConfigPatch {
     pub permission_mode: Option<String>,
     /// 经语法、作用域与能力校验通过的扩展会话选项集合（`scope == "session"`）。
     pub session_options: BTreeMap<String, String>,
+}
+
+impl From<NormalizedSessionConfigPatch> for SessionOptionPatch {
+    fn from(patch: NormalizedSessionConfigPatch) -> Self {
+        Self {
+            model: patch.model,
+            permission_mode: patch.permission_mode,
+            session_options: patch.session_options,
+        }
+    }
+}
+
+/// 仅由显式覆写构成的建连计划。恢复时才提供已有的保留覆写。
+pub(super) struct HarnessOpenConfig {
+    patch: SessionOptionPatch,
+    is_resume: bool,
+    explicit_permission_update: bool,
+    permission_source: PermissionModeSource,
+}
+
+pub(super) struct ValidatedHarnessConfig {
+    pub(super) patch: SessionOptionPatch,
+    pub(super) capabilities: HarnessCapabilities,
+    pub(super) apply_after_open: bool,
+}
+
+impl HarnessOpenConfig {
+    pub(super) fn new(
+        target: SessionOptionPatch,
+        pending: SessionOptionPatch,
+        retained: Option<SessionOptionPatch>,
+        permission_source: PermissionModeSource,
+    ) -> Self {
+        let is_resume = retained.is_some();
+        let explicit_permission_update = target.permission_mode.is_some();
+        let mut patch = retained.unwrap_or_default();
+        patch.model = target.model.or(pending.model).or(patch.model);
+        patch.permission_mode = target
+            .permission_mode
+            .or(pending.permission_mode)
+            .or(patch.permission_mode);
+        patch.session_options.extend(pending.session_options);
+        patch.session_options.extend(target.session_options);
+        Self {
+            patch,
+            is_resume,
+            explicit_permission_update,
+            permission_source,
+        }
+    }
+
+    fn defer_config(&self) -> bool {
+        self.permission_source != PermissionModeSource::Static
+            && self.patch.permission_mode.is_some()
+    }
+
+    pub(super) fn initial_patch(&self) -> SessionOptionPatch {
+        if self.defer_config() {
+            SessionOptionPatch::default()
+        } else {
+            self.patch.clone()
+        }
+    }
+
+    pub(super) fn validate_opened(
+        mut self,
+        mut cold_capabilities: HarnessCapabilities,
+        opened_capabilities: Option<HarnessCapabilities>,
+        initial_config_applied: bool,
+    ) -> Result<ValidatedHarnessConfig, ContractErrorCategory> {
+        let capabilities = opened_capabilities.unwrap_or_else(|| {
+            if self.permission_source != PermissionModeSource::Static {
+                cold_capabilities.permission_modes.clear();
+                cold_capabilities.default_permission_mode = None;
+            }
+            cold_capabilities
+        });
+        validate_session_override_patch(&mut self.patch, &capabilities)?;
+
+        let defer_config = self.defer_config();
+        if defer_config
+            && !self.is_resume
+            && !self.explicit_permission_update
+            && self.patch.permission_mode == capabilities.default_permission_mode
+        {
+            self.patch.permission_mode = None;
+        }
+        let apply_after_open = (defer_config || !initial_config_applied) && !self.patch.is_empty();
+        Ok(ValidatedHarnessConfig {
+            patch: self.patch,
+            capabilities,
+            apply_after_open,
+        })
+    }
 }
 
 /// 会话模型、权限模式与扩展选项配置的细粒度校验错误（不含未脱敏参数值）。
@@ -333,19 +427,42 @@ pub fn validate_session_config_update(
     caps: &HarnessCapabilities,
 ) -> Result<NormalizedSessionConfigPatch, ContractErrorCategory> {
     let mut patch = validate_session_config_syntax(params)?;
-    validate_configured_against_capabilities(
+    patch.session_options = validate_session_config_values(
         patch.model.as_deref(),
         patch.permission_mode.as_deref(),
+        &patch.session_options,
         caps,
     )?;
-    patch.session_options = validate_options_for_scope_detailed(
+    Ok(patch)
+}
+
+pub(super) fn validate_session_override_patch(
+    patch: &mut SessionOptionPatch,
+    caps: &HarnessCapabilities,
+) -> Result<(), ContractErrorCategory> {
+    patch.session_options = validate_session_config_values(
+        patch.model.as_deref(),
+        patch.permission_mode.as_deref(),
         &patch.session_options,
+        caps,
+    )?;
+    Ok(())
+}
+
+fn validate_session_config_values(
+    model: Option<&str>,
+    permission_mode: Option<&str>,
+    session_options: &BTreeMap<String, String>,
+    caps: &HarnessCapabilities,
+) -> Result<BTreeMap<String, String>, ContractErrorCategory> {
+    validate_configured_against_capabilities(model, permission_mode, caps)?;
+    validate_options_for_scope_detailed(
+        session_options,
         SessionOptionScopeWire::Session,
         caps,
         false,
     )
-    .map_err(SessionConfigValidationError::category)?;
-    Ok(patch)
+    .map_err(SessionConfigValidationError::category)
 }
 
 /// 在 `session_create` 阶段执行零子进程初始配置（含扩展 `session_options`）前置校验与归一化（细粒度错误版）。
@@ -466,6 +583,139 @@ mod tests {
             ],
             default_permission_mode: Some("workspace-write".to_owned()),
             ..HarnessCapabilities::default()
+        }
+    }
+
+    #[test]
+    fn sess_063_open_config_merges_only_explicit_overrides() {
+        let target = SessionOptionPatch {
+            model: Some("custom/model".into()),
+            session_options: BTreeMap::from([("shared".into(), "target".into())]),
+            ..SessionOptionPatch::default()
+        };
+        let pending = SessionOptionPatch {
+            model: Some("pending-model".into()),
+            permission_mode: Some("read-only".into()),
+            session_options: BTreeMap::from([
+                ("shared".into(), "pending".into()),
+                ("pending-only".into(), "pending".into()),
+            ]),
+        };
+        let retained = SessionOptionPatch {
+            model: Some("retained-model".into()),
+            permission_mode: Some("workspace-write".into()),
+            session_options: BTreeMap::from([
+                ("shared".into(), "retained".into()),
+                ("retained-only".into(), "retained".into()),
+            ]),
+        };
+        for is_resume in [false, true] {
+            let patch = HarnessOpenConfig::new(
+                target.clone(),
+                pending.clone(),
+                is_resume.then(|| retained.clone()),
+                PermissionModeSource::Static,
+            )
+            .patch;
+            assert_eq!(patch.model.as_deref(), Some("custom/model"));
+            assert_eq!(patch.permission_mode.as_deref(), Some("read-only"));
+            assert_eq!(patch.session_options["shared"], "target");
+            assert_eq!(patch.session_options["pending-only"], "pending");
+            assert_eq!(
+                patch.session_options.contains_key("retained-only"),
+                is_resume
+            );
+        }
+        let replay = HarnessOpenConfig::new(
+            SessionOptionPatch::default(),
+            SessionOptionPatch::default(),
+            Some(retained.clone()),
+            PermissionModeSource::Static,
+        );
+        assert_eq!(replay.patch, retained);
+    }
+
+    #[test]
+    fn sess_063_open_config_requires_current_dynamic_permission_evidence() {
+        let caps = sample_caps();
+        for source in [
+            PermissionModeSource::Pending,
+            PermissionModeSource::Confirmed,
+            PermissionModeSource::Static,
+        ] {
+            let plan = || {
+                HarnessOpenConfig::new(
+                    SessionOptionPatch::default(),
+                    SessionOptionPatch {
+                        model: Some("custom/model".into()),
+                        permission_mode: Some("read-only".into()),
+                        ..SessionOptionPatch::default()
+                    },
+                    None,
+                    source,
+                )
+            };
+            let dynamic = source != PermissionModeSource::Static;
+            assert_eq!(plan().initial_patch().is_empty(), dynamic);
+            let without_evidence = plan().validate_opened(caps.clone(), None, true);
+            if dynamic {
+                assert_eq!(
+                    without_evidence.err(),
+                    Some(ContractErrorCategory::CapabilityUnsupported)
+                );
+            } else {
+                assert!(!without_evidence.expect("static fallback").apply_after_open);
+            }
+            let mut narrowed = caps.clone();
+            narrowed
+                .permission_modes
+                .retain(|mode| mode.id != "read-only");
+            assert_eq!(
+                plan()
+                    .validate_opened(caps.clone(), Some(narrowed), true)
+                    .err(),
+                Some(ContractErrorCategory::InvalidRequest)
+            );
+            let validated = plan()
+                .validate_opened(caps.clone(), Some(caps.clone()), true)
+                .expect("current evidence");
+            assert_eq!(validated.apply_after_open, dynamic);
+            assert_eq!(validated.patch.model.as_deref(), Some("custom/model"));
+            assert_eq!(
+                validated.patch.permission_mode.as_deref(),
+                Some("read-only")
+            );
+        }
+    }
+
+    #[test]
+    fn sess_063_open_config_only_elides_a_deferred_creation_default() {
+        let caps = sample_caps();
+        let selected_default = SessionOptionPatch {
+            permission_mode: caps.default_permission_mode.clone(),
+            ..SessionOptionPatch::default()
+        };
+        for (is_resume, explicit, apply_after_open) in [
+            (false, false, false),
+            (false, true, true),
+            (true, false, true),
+        ] {
+            let target = if explicit {
+                selected_default.clone()
+            } else {
+                SessionOptionPatch::default()
+            };
+            let plan = HarnessOpenConfig::new(
+                target,
+                selected_default.clone(),
+                is_resume.then(SessionOptionPatch::default),
+                PermissionModeSource::Confirmed,
+            );
+            let resolved = plan
+                .validate_opened(caps.clone(), Some(caps.clone()), false)
+                .expect("discovered default");
+            assert_eq!(resolved.apply_after_open, apply_after_open);
+            assert_eq!(resolved.patch.is_empty(), !apply_after_open);
         }
     }
 
