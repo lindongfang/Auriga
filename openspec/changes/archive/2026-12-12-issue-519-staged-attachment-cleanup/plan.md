@@ -34,7 +34,7 @@ WP1 的组件与会话接线和 WP2 的受管替身测试写入不同文件，�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Harness] 回合归属和零覆写。[Lens-Platform] 断连、占用与退出。[Lens-Security] 目录边界和 Blob 保全 | PV1 通过，方案与用例无未决高危问题 | passed | `51928363` 方案基线。R1 -> R2 (clean-pass)。复核双测试过滤、回合归属发布顺序及三项绑定 Lens 的 P0 边界，新增高危 0 项。修订后 PV1 两项通过 |
-| 集成交付门禁 | 独立 tester 和 reviewer | [Lens-Harness] 真实接线与线缆。[Lens-Platform] 定序、任务排空与有界重试。[Lens-Security] 安全清扫与诊断脱敏 | 同一干净提交的必需用例通过，问题闭环 | pending | R1 审阅 `db4e84df`，三项问题整改后复验 |
+| 集成交付门禁 | 独立 tester 和 reviewer | [Lens-Harness] 真实接线与线缆。[Lens-Platform] 定序、任务排空与有界重试。[Lens-Security] 安全清扫与诊断脱敏 | 同一干净提交的必需用例通过，问题闭环 | passed | R1 -> R2 同会话局部收口。独立 tester 与 reviewer 绑定 `559658f53fc538e3f5cddd62ea4c008e0bcb5371`，19 项通过，三项问题关闭，0 项未决高危 |
 
 ## Main E2E
 
@@ -58,10 +58,25 @@ mode: required
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | R1-519-01 | 编码前 R1 | major | `51928363`（方案基线） | 两条 Cargo 命令在参数分隔符之前传入多个过滤名，测试无法启动 | 方案工作区 | closed | R1 验证四个过滤名称存在，双过滤均只选中指定两项 |
 | R1-519-02 | 编码前 R1 | major | `51928363`（方案基线） | 若先发布回合开始再安装归属，即时成功的追加附件可能提前清理 | 方案工作区 | closed | R1 核对发布前登记及即时追加跨宽限仍保留的验收断言 |
-| DEL-519-R1-01 | 交付 R1 | major | `db4e84df` | 已送达但回执超时的追加输入被误当作明确拒绝，附件提前清理 | 交付修复提交 | open | 暂停受管替身的回执并验证文件在活跃期与终态后的寿命 |
-| DEL-519-R1-02 | 交付 R1 | major | `db4e84df` | 构造失败的同步回滚删除未纳入关停同步边界 | 交付修复提交 | open | Windows 占用回滚与关闭并发，加真实多附件非法回归 |
-| DEL-519-R1-03 | 交付 R1 | major | `db4e84df` | 同一线程的旧回合终态可提早清理当前回合 | 交付修复提交 | open | 下一回合活跃时从受管替身重发旧终态 |
+| DEL-519-R1-01 | 交付 R1 | major | `db4e84df` | 已送达但回执超时的追加输入被误当作明确拒绝，附件提前清理 | `c840df01` | closed | R1 与独立 tester 核验回执超时后的活跃期、终态宽限及原错误 |
+| DEL-519-R1-02 | 交付 R1 | major | `db4e84df` | 构造失败的同步回滚删除未纳入关停同步边界 | `c840df01` | closed | R1 与独立 tester 核验 Windows 占用回滚与关停并发、部分暂存失败零下行 |
+| DEL-519-R1-03 | 交付 R1 与 R2 局部复核 | major | `db4e84df`、`c840df01` | 同一线程的旧回合结束或不可重试错误可提早清理当前回合 | `c840df01`、`559658f5` | closed | R2 与独立 tester 核验 B 收到旧结束和旧错误后跨宽限仍可读，当前回合真实错误继续分类并脱敏 |
 
 ## Verification Results
 
-待记录受测提交和独立验收实测结果。
+2026-12-12 在 Windows 使用 Rust 1.98.1 和 Node.js 22.20.0。独立 tester 与 reviewer 针对同一干净提交 `559658f53fc538e3f5cddd62ea4c008e0bcb5371` 完成验收。原始证据存于 `testing/runs/issue-519-staged-attachment-cleanup/`。
+
+- 旧主干实测当前回合无法独立回收迟到插话副本。中间提交分别复现回执超时提前删除、重复完成提前删除与旧不可重试错误中断当前回合。见 `red.log`、`red-r1.log` 和 `error-red.log`。最终版定向复测全部通过。
+- Windows 全仓 `npm run check:rust` 和 `npm run build:rust` 均退出 0，覆盖格式、全特性 Clippy、单元与集成测试、架构和协议门禁、文档测试及编译。依赖审查 `cargo deny --all-features --locked --offline check` 通过。见 `rust-gate.log`、`build-gate.log`、`deny.log`。
+- 桌面静态检查及 180 项前端单测通过，前端产物完成构建。默认 4173 端口已有服务，使用本地临时配置改用 45119，Chromium 与 WebKit 各 47 项通过。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| STAGE-001 | 独立 tester | `559658f5` | passed | 生产默认宽限 30 秒，缩时验证只读、副本隔离、空批次和重复删除 |
+| STAGE-002 | 独立 tester | `559658f5` | passed | 正常和取消终态、即时和迟到回执、明确拒绝、回执超时、旧结束和旧错误 |
+| STAGE-003 | 独立 tester | `559658f5` | passed | 停机、断连、真实 Windows 文件占用、回滚排空、兄弟会话与进程回收 |
+| STAGE-004 | 独立 tester | `559658f5` | passed | 持锁清扫新旧目录并隔离另一实例。Windows 无法创建测试链接，链接子项记 `not-run` |
+| STAGE-005 | 独立 tester | `559658f5` | passed | 原件与 Blob 对照、归属及部分暂存回滚、实收附件结构、标准 ACP 零暂存 |
+| STAGE-006 | 独立 tester | `559658f5` | passed | 两轨实收启动参数、普通回合零覆写、原生恢复和 ACP 恢复无回写 |
+
+独立逐例与 #461 补充回归合计 19 项通过，见 `acceptance-r2-build.log` 与 `acceptance-r2-windows.log`。调用实际宿主、驱动和磁盘，对端为受管 stdio 替身。真实第三方 Harness、Linux 和 macOS 未执行。

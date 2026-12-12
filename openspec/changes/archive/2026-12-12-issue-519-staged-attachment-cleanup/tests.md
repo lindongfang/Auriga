@@ -10,7 +10,7 @@
 
 | 当前增量路径 | Requirement | Scenario | 用例 |
 | --- | --- | --- | --- |
-| specs/acp-driver/spec.md | Codex 原生附件安全透传（image Data URL 与受控临时 localImage） | 小图 Data URL、大图受控临时 localImage 清理与主动载荷拦截 | STAGE-005、STAGE-006 |
+| specs/acp-driver/spec.md | Codex 原生附件安全透传（image Data URL 与受控临时 localImage） | 小图 Data URL、大图受控临时 localImage 清理与主动载荷拦截 | ACP-037、STAGE-005、STAGE-006 |
 | specs/acp-driver/spec.md | Codex 原生附件安全透传（image Data URL 与受控临时 localImage） | 正常终态、取消与连续回合的副本隔离 | STAGE-001、STAGE-002 |
 | specs/acp-driver/spec.md | Codex 原生附件安全透传（image Data URL 与受控临时 localImage） | 会话退出、有界回收与宿主持锁启动清扫 | STAGE-003、STAGE-004 |
 
@@ -55,3 +55,9 @@
 - 用例级别：L5
 - 操作步骤：运行 `cargo test -p auriga-host --locked --test harness_governance_d1_d11_e2e -- d1_plugin_routing_declarative_acp_and_anti_injection_e2e d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2e`、`cargo test -p auriga-host --locked --test codex_app_server_interop issue_426_codex_resume_observation_blind_approval_and_delayed_temp_cleanup_e2e` 和 `cargo test -p auriga-host --locked --test standard_acp_interop acp_resume_and_load_refresh_observed_without_loopback_override`。核对受管子进程实收参数和 JSON 请求顺序，含 Codex 原生 `thread/start`、`turn/start`、`thread/resume` 及标准 ACP `session/resume` 与回退到 `session/load` 后的第二轮提示。用替身回传不同的观测配置，以检查实际出站字段与提示内容。
 - 预期结果：Codex 启动参数严格为 `app-server --stdio`，标准 ACP 仅用现有入口与显式配置的参数。常规建会话与回合的未改字段为 `null` 或省略。恢复沿用原线程或会话 ID，观测值没有回写到 `thread/resume`、随后 `turn/start` 或 ACP 恢复与提示请求。线上提示内容及结构化附件与既有契约一致，保持原生提示组装和缓存边界。
+
+### ACP-037 原生附件安全透传
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-host --locked --test codex_app_server_interop acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e`。在隔离数据目录收集 Codex 收到的文本、内联图片和暂存图片，随后断开会话。验证合法大图之后追加非法附件所触发的部分构造失败。
+- 预期结果：出站保留 text、image Data URL 与 localImage { path }。合法 UTF-8 主动文本可作为文本处理。大图只读暂存在 runtime/staged-attachments/codex/，清理后永久附件和工作区原件仍逐字节一致。越权、未转正及内部标识在下行前拒绝，已经暂存的副本同步回滚，健康会话继续运行。

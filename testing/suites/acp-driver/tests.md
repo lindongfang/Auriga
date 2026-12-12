@@ -1,11 +1,13 @@
 # acp-driver 长期验收套件
 
 - 对应长期规格：openspec/specs/acp-driver/spec.md
-- Stable IDs: ACP-001, ACP-002, ACP-003, ACP-004, ACP-005, ACP-006, ACP-007, ACP-008, ACP-009, ACP-010, ACP-011, ACP-012, ACP-013, ACP-014, ACP-015, ACP-016, ACP-017, ACP-018, ACP-019, ACP-020, ACP-021, ACP-022, ACP-023, ACP-024, ACP-025, ACP-026, ACP-027, ACP-028, ACP-029, ACP-030, ACP-031, ACP-032, ACP-033, ACP-034, ACP-035, ACP-036, ACP-037, ACP-038, ACP-039, ACP-040, ACP-041, ACP-042, ACP-043, ACP-044, ACP-045, ACP-046, ACP-049, ACP-050, ACP-051, ACP-052, ACP-053, ACP-054, ACP-055, ACP-056, ACP-057, ACP-058, ACP-059, ACP-060, ACP-061, ACP-062, ACP-063, ACP-064, ACP-065, ACP-066, ACP-067, ACP-068, ACP-069, ACP-070, ACP-071, ACP-072, ACP-073, ACP-074, ACP-075, ACP-076, ACP-077
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-turn-watchdog-and-attachments/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-codex-app-server-driver/tests.md, openspec/changes/archive/2026-12-05-harness-transport-and-multi-driver-spi/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-host-global-concurrency-pool/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-07-codex-shared-daemon-ha02/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-codex-shared-daemon-idle-sleep/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-10-standard-acp-ondemand-probe-460/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-fix-codex-subagent-diagnostics-516/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-acp-session-capabilities/tests.md, openspec/changes/archive/2026-12-12-reject-driver-plugin-registration-conflicts/tests.md, openspec/changes/archive/2026-12-12-unify-reverse-request-receipts-517/tests.md
+- Stable IDs: ACP-001, ACP-002, ACP-003, ACP-004, ACP-005, ACP-006, ACP-007, ACP-008, ACP-009, ACP-010, ACP-011, ACP-012, ACP-013, ACP-014, ACP-015, ACP-016, ACP-017, ACP-018, ACP-019, ACP-020, ACP-021, ACP-022, ACP-023, ACP-024, ACP-025, ACP-026, ACP-027, ACP-028, ACP-029, ACP-030, ACP-031, ACP-032, ACP-033, ACP-034, ACP-035, ACP-036, ACP-037, ACP-038, ACP-039, ACP-040, ACP-041, ACP-042, ACP-043, ACP-044, ACP-045, ACP-046, ACP-049, ACP-050, ACP-051, ACP-052, ACP-053, ACP-054, ACP-055, ACP-056, ACP-057, ACP-058, ACP-059, ACP-060, ACP-061, ACP-062, ACP-063, ACP-064, ACP-065, ACP-066, ACP-067, ACP-068, ACP-069, ACP-070, ACP-071, ACP-072, ACP-073, ACP-074, ACP-075, ACP-076, ACP-077, STAGE-001, STAGE-002, STAGE-003, STAGE-004, STAGE-005, STAGE-006
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-turn-watchdog-and-attachments/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-codex-app-server-driver/tests.md, openspec/changes/archive/2026-12-05-harness-transport-and-multi-driver-spi/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-host-global-concurrency-pool/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-07-codex-shared-daemon-ha02/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-codex-shared-daemon-idle-sleep/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-10-standard-acp-ondemand-probe-460/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-fix-codex-subagent-diagnostics-516/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-acp-session-capabilities/tests.md, openspec/changes/archive/2026-12-12-issue-519-staged-attachment-cleanup/tests.md, openspec/changes/archive/2026-12-12-reject-driver-plugin-registration-conflicts/tests.md, openspec/changes/archive/2026-12-12-unify-reverse-request-receipts-517/tests.md
 - [ACP-063 至 ACP-069 共用执行条件与测试边界](../../../openspec/changes/archive/2026-12-12-reject-driver-plugin-registration-conflicts/tests.md#共用执行条件与真实边界)
 - [ACP-070 至 ACP-072 共用执行条件与测试边界](../../../openspec/changes/archive/2026-12-12-fix-codex-subagent-diagnostics-516/tests.md#共用执行条件与真实边界)
 - [ACP-073 至 ACP-077 共用执行条件与测试边界](../../../openspec/changes/archive/2026-12-12-unify-reverse-request-receipts-517/tests.md#共用执行条件与真实边界)
+
+- [STAGE-001 至 STAGE-006 共用执行条件与真实边界](../../../openspec/changes/archive/2026-12-12-issue-519-staged-attachment-cleanup/tests.md#共用执行条件与真实边界)
 
 ## 需求关联
 
@@ -34,7 +36,9 @@
 | openspec/specs/acp-driver/spec.md | Codex App Server 原生协议驱动与无帧头 JSONL 分帧握手 | 无帧头 JSONL、双阶段握手与未知扩展/枚举前向容错 | ACP-034 |
 | openspec/specs/acp-driver/spec.md | Codex 原生线程生命周期、无重放同步预览与降级删除 | 原生会话创建/恢复、无重放预览与 delete 优先降级 archive | ACP-035、ACP-054 |
 | openspec/specs/acp-driver/spec.md | Codex 原生回合、无损中断保活、动态审批盲透传与子智能体委派树 | turn/interrupt 保活复用、宽限期强杀、四态审批与子智能体多路路由 | ACP-036 |
-| openspec/specs/acp-driver/spec.md | Codex 原生附件安全透传（image Data URL 与受控临时 localImage） | 小图 Data URL、大图受控临时 localImage 清理与主动载荷拦截 | ACP-037 |
+| openspec/specs/acp-driver/spec.md | Codex 原生附件安全透传（image Data URL 与受控临时 localImage） | 小图 Data URL、大图受控临时 localImage 清理与主动载荷拦截 | ACP-037、STAGE-005、STAGE-006 |
+| openspec/specs/acp-driver/spec.md | Codex 原生附件安全透传（image Data URL 与受控临时 localImage） | 正常终态、取消与连续回合的副本隔离 | STAGE-001、STAGE-002 |
+| openspec/specs/acp-driver/spec.md | Codex 原生附件安全透传（image Data URL 与受控临时 localImage） | 会话退出、有界回收与宿主持锁启动清扫 | STAGE-003、STAGE-004 |
 | openspec/specs/acp-driver/spec.md | DriverPluginRegistry 绝对二分选路与零暗中滑轨 | Auto 默认优先原生、环境变量回退 ACP 与禁止运行期静默切轨 | ACP-038、ACP-056 |
 | openspec/specs/acp-driver/spec.md | Codex App Server 原生超集协议指令与遥测通知解析 | 原生超集 RPC 线格式往返、`-32601` 精确映射与遥测通知容错脱敏 | ACP-039、ACP-041 |
 | openspec/specs/acp-driver/spec.md | 双轨静态能力矩阵、严格不虚报不静默丢弃与 `DriverRegistry` 接入范式 | 能力声明诚实性、不支持能力显式拒绝与双轨选路能力一致 | ACP-040、ACP-041 |
@@ -291,11 +295,11 @@
 - 操作步骤：在 `crates/host/tests/codex_app_server_interop.rs` 中配置缩时超时参数（`request_timeout = 300ms`、`turn_idle_timeout = 800ms`、`soft_cancel_grace_timeout = 250ms`），在真实 `HeadlessHost` + `SessionActor` + `CodexAppServerBackend` 中执行五组验证：① **启动纯洁性、常规零覆写、活跃重置与 600s 软提示不强杀**：核对启动参数仅 `["app-server", "--stdio"]` 与 `turn/start` 未改维度 `null`/省略；分别验证 `turn/start` 响应超时、合法根增量跨单窗口重置看门狗、未绑定外部噪声静默跨越 `turn_idle_timeout` 时发射 `TurnIdleWarning` 而不强杀守护（随后新增量即刻发射 `TurnIdleWarningCleared` 并正常完结）；② **`turn/interrupt` 非阻塞保活复用**：提交长回合后调用 `cancel()`，Mock 桩在 `80ms` 内返回 `turn/completed(status: "interrupted")`，核验同 PID 复用完成第二轮；③ **单会话软取消跨越宽限期绝不株连共享守护**：在同共享守护 `daemon_pid` 上同时跑故障会话 `s_hung` 与健康活跃会话 `s_healthy`，让 `s_hung` 忽略 `turn/interrupt` 直至跨越 `soft_cancel_grace_timeout`，随后观测 `s_hung` 终态、`daemon_pid` 状态与存活、`s_healthy` 后续继续接收增量直至自然完结，以及在同进程紧接新建第三条会话 `s_after` 正常执行；④ **`availableDecisions` 盲透传、缺省兜底、`serverRequest/resolved`、越权/未知方法与 `approval_timeout` 三元组**：覆盖携带自定义规则对象与超 `2^53` 大整数的 `availableDecisions` 盲透传回写、缺失 `availableDecisions` 回退 4 项、`serverRequest/resolved` 撤回、`approval_timeout = None` 长挂起归零重起算与 `Some(250ms)` 超时、未绑定 `threadId` 越权审批与未知 `ServerRequest`；⑤ **`collabAgentToolCall` 子智能体多路路由与发布栅栏**：在同批帧推送 `collabAgentToolCall` 后紧跟子 `threadId` 增量与反向审批，随后子终态与根 `turn/completed`。
 - 预期结果：① 启动零私加参数、常规回合零覆写；合法增量重置看门狗并精确投影时间线；静默超期仅发内存态 `TurnIdleWarning` 并保持健康共享守护存活（新输出立即发射 `TurnIdleWarningCleared`）；② `cancel()` 毫秒级非阻塞返回，宽限内收敛后同 PID 复用；③ `s_hung` 跨越 `soft_cancel_grace_timeout` 时仅注销剥离 `s_hung` 路由并上报 `Failed`，**绝不将健康共享守护标记为 `Draining` 或强杀同进程其他健康会话**（`daemon_pid` 保持同一存活 PID，`s_healthy` 无损完成且新会话 `s_after` 正常复用同 PID）；④ 带 `availableDecisions` 时零丢项投影并按原始决策 JSON 与大整数字面量词法盲透传回写，缺失时安全回退 4 项（`accept`/`acceptForSession`/`decline`/`cancel`），未绑定直回 `cancel`，未知 `ServerRequest` 回 `-32601`；⑤ `collabAgentToolCall` 严格按发布栅栏先发 `SubagentDelegated` 再放行子增量/子审批，子终态不提前结束根回合。
 
-### ACP-037 原生附件安全透传（`image` Data URL、`<data_dir>/runtime/codex-attachments/` 延迟 30s 清理与主动载荷拦截）
+### ACP-037 原生附件安全透传
 
-- 用例级别：L4/L5（Windows/macOS/Linux）
-- 操作步骤：在 `crates/host/src/harness_adapter/blob_bridge.rs` 单测与 `crates/host/tests/codex_app_server_interop.rs` 集成测试中配置隔离 `--data-dir`、`blobs_dir`、`transcript.db`、`AttachmentAccessGuard` 与缩时 `local_image_cleanup_delay`（同时检查默认常量为 `Duration::from_secs(30)`），执行四组核验：① **归属强校验与越权拦截**：在会话 A 中提交会话 B 已转正附件 `blob_B`、未转正临时 Blob、`tz-*`、`cm-*`、路径穿越 `../` 与不存在 Blob ID，每次被拒后紧接在会话 A 发送正常文本回合；② **预算内小图 `image` Data URL 与合法 UTF-8 文本**：提交预算内 PNG/JPEG/GIF/WebP 小图（验证魔数嗅探）与合法 UTF-8 文本，检查 `turn/start` `params.input`；③ **超预算大图 `<data_dir>/runtime/codex-attachments/` 30s 延迟清理与 `blobs/` 正本保全**：提交超内联预算的大光栅图，检查生成的 `localImage { path }` 位置、只读属性及工作区/`std::env::temp_dir()` 零污染，并分别测试（a）回合正常结束等待缩时清理窗口届满；（b）会话异常中断或句柄 `Drop`；（c）核对 `blobs/` 下原始图片文件完好无损；④ **主动载荷防伪装与超限拒绝**：提交伪造扩展名的 SVG/HTML/XML 主动载荷、非 UTF-8 二进制及超限文本，核验错误、日志脱敏与健康会话延续。
-- 预期结果：① 缺失守卫返回 `InternalUnavailable`，越权/未转正/`tz-*`/`cm-*`/穿越/不存在 Blob 在读盘与写管道前返回 `InvalidRequest` 且原连接保持健康；② 预算内小图下发 `image` Data URL，合法文本下发 `text` 项（零泄漏本机绝对路径），单行帧 `< 4 MiB`；③ 超预算大图仅落地在宿主机 `<data_dir>/runtime/codex-attachments/` 只读副本并以 `localImage { path }` 下发（工作区与系统 `temp_dir()` 零污染），默认值精确为 `30s`；回合结束延迟到期或异常关闭后受控临时文件与子目录彻底解只读删除归零，且 `blobs/` 原始正本 100% 完好留存；④ SVG/HTML/XML 绝不伪装为图像下发，错误与日志零泄漏附件正文或路径。
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-host --locked --test codex_app_server_interop acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e`。在隔离数据目录收集 Codex 收到的文本、内联图片和暂存图片，随后断开会话。验证合法大图之后追加非法附件所触发的部分构造失败。
+- 预期结果：出站保留 text、image Data URL 与 localImage { path }。合法 UTF-8 主动文本可作为文本处理。大图只读暂存在 runtime/staged-attachments/codex/，清理后永久附件和工作区原件仍逐字节一致。越权、未转正及内部标识在下行前拒绝，已经暂存的副本同步回滚，健康会话继续运行。
 
 ### ACP-038 `DriverPluginRegistry` 绝对二分选路、禁止暗中滑轨、跨轨隔离、依赖门禁与真实 `codex app-server` L6 探针
 
@@ -534,3 +538,43 @@
 - 用例级别：L5
 - 操作步骤：运行 `cargo test -p auriga-host --locked --test agy_acp_guardrails --test harness_governance_d1_d11_e2e --test standard_acp_interop --test codex_app_server_interop --test elicitation_barrier_e2e -- acp_031_ d1_plugin_routing d2_d3_empty_model acp_resume_and_load issue_426_ acp_045_ d10b_url_mode codex_subagent_diagnostic --test-threads=1`。逐项核对实收启动参数、两轮请求间的原生恢复、子代理交互与未知方法诊断。
 - 预期结果：默认 agy 仅 `acp`，Codex 仅 `app-server --stdio`，显式参数原样保留。新建和常规 `session/prompt`、`turn/start` 未改项均省略或为 `null`。`thread/resume`、`session/resume` 及回退 `session/load` 的观测值只刷新展示，下一轮无配置回写、额外设置或历史注入，用户输入不变。审批和提问保留原生选项、动作和答案，Codex 未知规则与超大整数原样回写。子审批和提问在委派后归属原子代理，未知方法仅回原 ID 的 `-32601`，诊断归属保持，展示、日志和审计不泄露敏感哨兵。
+
+### STAGE-001 默认宽限、到期清理和重复清理
+
+- 用例级别：L3
+- 操作步骤：运行 `cargo test -p auriga-host --locked --lib staged_attachment`。核对宿主默认装配向生产清理组件传入 30 秒。用缩短时钟或有明确检查点的短延迟安排两批副本，分别覆盖相同 Blob 的两个副本、空批次和重复提交同一副本。同步确认批次登记，在各自到期前和第一批到期后分别检查磁盘。读取工作区原件和永久 Blob 的内容作对照。
+- 预期结果：默认值为 30 秒。截止前副本保持可读及只读，第一批到期后只移除第一批的副本，第二批到自己的截止点才清理。空批次结束无任务，重复清理缺失副本可正常完成。工作区原件、永久 Blob 内容和暂存公共父目录均保留。
+
+### STAGE-002 生产回合终态、取消和迟到插话
+
+- 用例级别：L5
+- 操作步骤：在 `codex_app_server_interop` 中缩短清理窗口。通过宿主命令提交带超预算光栅图的回合 A 和 B，等 A 正常终结，再让 B 发送现有 `turn/interrupt` 并收到取消终态。使用不同的测试文件，逐次核对各自终态前、窗口内和到期后的 `localImage` 路径。经生产 `HarnessPort` 会话句柄等待 `prompt` 成功及 `TurnStarted`，对当前回合发送带附件的 `turn/steer`，立即放行成功回执。保持回合活跃并跨过一个缩时窗口后检查插话副本，再放行终态并检查其完整宽限。另开一组会话，由受管替身记录 A 的 `turn/steer` 请求并扣住成功回执，依次放行 A 终态、B 启动、A 的回执。控制 B 继续活跃，跨过 A 迟到批次的期限后再结束 B。再验证无后续活跃回合时迟到成功，以及 `turn/steer` 拒绝时对已创建副本的回收。
+- 预期结果：普通和取消回合副本都从对应终态起经历完整宽限，继续读取文件有效，随后各自清理。当前回合即时成功的插话副本在整个活跃期保持可读，包括成功回执已超过一个缩时窗口的时点，终态后经过完整宽限才清理。`turn/steer` 线上保留 A 的 `expectedTurnId` 和 `localImage { path }`，绑定 A 的迟到副本单独等待宽限并在 B 仍活跃时清理。B 的文件持续可用至自身窗口结束。无后续回合时迟到副本同样有界回收，拒绝回执维持原错误语义且清理已创建副本，健康会话仍可继续。
+- 在 A 的迟到插话用例中，B 活跃后重复发送同一线程中 A 的终态，再发送标记为不可重试的 A 回合错误通知。跨过一个缩时窗口后确认 B 继续活跃且暂存副本仍可读，待 B 收到自己的终态后再回收。
+- 运行 `staged_attachment_steer_timeout_keeps_file_until_turn_finishes`。确认受管替身已实收带 `localImage` 的插话，扣住回执直到接口返回原有的 `InternalUnavailable`。保持回合活跃并跨过一个缩时窗口，副本仍可读。放行该回合终态后，副本经过完整宽限才回收。
+
+### STAGE-003 停机、断连、文件占用与任务排空
+
+- 用例级别：L5
+- 操作步骤：在共享清理组件测试用屏障点名一项尚在等待和一项已经进入文件删除的任务，触发关闭，记录关闭前后任务登记、完成与删除调用。生产集成分别通过会话或宿主停机、受管 Codex 子进程断开触发同一收尾入口。保持默认 30 秒等待项尚未到期，并验证关闭同时到达的迟到回执或暂存请求。文件删除占用分别在重试窗口内释放和持续至重试预算耗尽，采集重试次数、退出耗时及残留路径，再释放持续占用并冷启动。确认会话停机时另一条健康共享会话仍可使用。
+- 预期结果：关闭取消仍在等待的计时并等候已开始的清理，完整排空发生在 30 秒宽限到期前。关闭后任务登记和会话目录创建均停止，任务计数归零，释放屏障后的退出及持续占用情形均在固定重试与关闭预算内结束。短占用解除后目录回收，长占用仅保留受控残渣并在释放后由下一次持锁启动清扫。共享守护中的健康会话不受单会话停止影响，宿主停机后本例受管进程全部回收。
+- Windows 上运行 `staged_attachment_shutdown_waits_for_inflight_rollback`。用拒绝共享删除的真实句柄阻塞构造失败后的同步回滚，在回滚持有会话目录锁时发起关闭。确认关闭等待回滚，释放句柄后回滚与关闭在预算内完成且暂存目录消失。
+
+### STAGE-004 冷启动只清扫本实例受控孤儿
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-host --locked --test harness_governance_d1_d11_e2e d11_startup_orphan_sweep_and_multi_instance_isolation_e2e` 与 `cargo test -p auriga-host --locked --lib sweep_orphan_staged_attachments`。让实例 B 持有真实驱动发出的活跃 `localImage`，在实例 A 的 `runtime/staged-attachments/codex/` 与旧版 `runtime/codex-attachments/` 预置只读孤儿。用符号链接指向受控目录外的测试文件，并先确认链接创建成功以计入该断言。启动 A，核对 A、B、工作区原件、永久 Blob 和链接目标的磁盘内容。
+- 预期结果：A 持 `host.lock` 启动后清除自身两个受控根目录内的孤儿。链接目标、工作区原件、A 和 B 的永久 Blob 以及 B 的活跃副本内容保持原样。平台不具备建立测试符号链接的能力时，该子项记 `not-run`。
+
+### STAGE-005 附件归属、线缆形状与标准 ACP 直传
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-host --locked --test codex_app_server_interop acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e` 和 `cargo test -p auriga-host --locked --test standard_acp_interop -- acp_025_4b_staged_attachments_tiering_active_payloads_and_budget_e2e acp_030_cross_session_attachment_guard_e2e`。核对 Codex 子进程实收的文本、小图和大图输入项，检查大图临时副本路径、唯一文件名、安全扩展名、只读权限和内容。对照跨会话、未转正、保留前缀及伪造图像的输入，确认下行记录和后续健康回合。标准 ACP 分别触发内联、资源链接和明确拒绝，核对 `session/prompt` 请求及数据目录。
+- 预期结果：Codex 下行保持 `text`、`image` Data URL 和 `localImage { path }` 结构。大图只读副本和源内容逐字节相同，位于本实例受控暂存根目录，清理后原件和永久 Blob 内容仍一致。主动文本不以图像项下发，符合现有纯文本规则时按 `text` 传递。归属校验或保留前缀拒绝项无额外下行请求。标准 ACP 保持 `image`、`resource` 或 `resource_link` 的能力分级和归属限制，运行期间不产生回合暂存副本。
+- 在同一批次先提交会产生暂存副本的已授权大图，随后放入越权附件使构造失败。确认上行保持现有拒绝语义，已暂存的副本全部回滚，子进程收到的回合请求数保持原样。
+
+### STAGE-006 启动参数、常规回合零覆写与原生恢复
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-host --locked --test harness_governance_d1_d11_e2e -- d1_plugin_routing_declarative_acp_and_anti_injection_e2e d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2e`、`cargo test -p auriga-host --locked --test codex_app_server_interop issue_426_codex_resume_observation_blind_approval_and_delayed_temp_cleanup_e2e` 和 `cargo test -p auriga-host --locked --test standard_acp_interop acp_resume_and_load_refresh_observed_without_loopback_override`。核对受管子进程实收参数和 JSON 请求顺序，含 Codex 原生 `thread/start`、`turn/start`、`thread/resume` 及标准 ACP `session/resume` 与回退到 `session/load` 后的第二轮提示。用替身回传不同的观测配置，以检查实际出站字段与提示内容。
+- 预期结果：Codex 启动参数严格为 `app-server --stdio`，标准 ACP 仅用现有入口与显式配置的参数。常规建会话与回合的未改字段为 `null` 或省略。恢复沿用原线程或会话 ID，观测值没有回写到 `thread/resume`、随后 `turn/start` 或 ACP 恢复与提示请求。线上提示内容及结构化附件与既有契约一致，保持原生提示组装和缓存边界。
