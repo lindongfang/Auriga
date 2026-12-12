@@ -1,13 +1,14 @@
 # acp-driver 长期验收套件
 
 - 对应长期规格：openspec/specs/acp-driver/spec.md
-- Stable IDs: ACP-001, ACP-002, ACP-003, ACP-004, ACP-005, ACP-006, ACP-007, ACP-008, ACP-009, ACP-010, ACP-011, ACP-012, ACP-013, ACP-014, ACP-015, ACP-016, ACP-017, ACP-018, ACP-019, ACP-020, ACP-021, ACP-022, ACP-023, ACP-024, ACP-025, ACP-026, ACP-027, ACP-028, ACP-029, ACP-030, ACP-031, ACP-032, ACP-033, ACP-034, ACP-035, ACP-036, ACP-037, ACP-038, ACP-039, ACP-040, ACP-041, ACP-042, ACP-043, ACP-044, ACP-045, ACP-046, ACP-049, ACP-050, ACP-051, ACP-052, ACP-053, ACP-054, ACP-055, ACP-056, ACP-057, ACP-058, ACP-059, ACP-060, ACP-061, ACP-062, ACP-063, ACP-064, ACP-065, ACP-066, ACP-067, ACP-068, ACP-069, ACP-070, ACP-071, ACP-072, ACP-073, ACP-074, ACP-075, ACP-076, ACP-077, ACP-078, ACP-079, ACP-080, ACP-081, ACP-082, ACP-083, ACP-084, ACP-085, ACP-086, STAGE-001, STAGE-002, STAGE-003, STAGE-004, STAGE-005, STAGE-006, ACPMAT-001, ACPMAT-002, ACPMAT-003, ACPMAT-004
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-turn-watchdog-and-attachments/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-codex-app-server-driver/tests.md, openspec/changes/archive/2026-12-05-harness-transport-and-multi-driver-spi/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-host-global-concurrency-pool/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-07-codex-shared-daemon-ha02/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-codex-shared-daemon-idle-sleep/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-10-standard-acp-ondemand-probe-460/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-add-optional-driver-defaults/tests.md, openspec/changes/archive/2026-12-12-fix-codex-subagent-diagnostics-516/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-acp-session-capabilities/tests.md, openspec/changes/archive/2026-12-12-issue-519-staged-attachment-cleanup/tests.md, openspec/changes/archive/2026-12-12-reject-driver-plugin-registration-conflicts/tests.md, openspec/changes/archive/2026-12-12-separate-harness-integration-routing/tests.md, openspec/changes/archive/2026-12-12-unify-reverse-request-receipts-517/tests.md, openspec/changes/archive/2026-12-12-verify-real-acp-matrix-529/tests.md
+- Stable IDs: ACP-001, ACP-002, ACP-003, ACP-004, ACP-005, ACP-006, ACP-007, ACP-008, ACP-009, ACP-010, ACP-011, ACP-012, ACP-013, ACP-014, ACP-015, ACP-016, ACP-017, ACP-018, ACP-019, ACP-020, ACP-021, ACP-022, ACP-023, ACP-024, ACP-025, ACP-026, ACP-027, ACP-028, ACP-029, ACP-030, ACP-031, ACP-032, ACP-033, ACP-034, ACP-035, ACP-036, ACP-037, ACP-038, ACP-039, ACP-040, ACP-041, ACP-042, ACP-043, ACP-044, ACP-045, ACP-046, ACP-049, ACP-050, ACP-051, ACP-052, ACP-053, ACP-054, ACP-055, ACP-056, ACP-057, ACP-058, ACP-059, ACP-060, ACP-061, ACP-062, ACP-063, ACP-064, ACP-065, ACP-066, ACP-067, ACP-068, ACP-069, ACP-070, ACP-071, ACP-072, ACP-073, ACP-074, ACP-075, ACP-076, ACP-077, ACP-078, ACP-079, ACP-080, ACP-081, ACP-082, ACP-083, ACP-084, ACP-085, ACP-086, ACP-087, ACP-088, ACP-089, STAGE-001, STAGE-002, STAGE-003, STAGE-004, STAGE-005, STAGE-006, ACPMAT-001, ACPMAT-002, ACPMAT-003, ACPMAT-004
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-turn-watchdog-and-attachments/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-codex-app-server-driver/tests.md, openspec/changes/archive/2026-12-05-harness-transport-and-multi-driver-spi/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-host-global-concurrency-pool/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-07-codex-shared-daemon-ha02/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-codex-shared-daemon-idle-sleep/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-10-standard-acp-ondemand-probe-460/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-add-optional-driver-defaults/tests.md, openspec/changes/archive/2026-12-12-fix-codex-subagent-diagnostics-516/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-acp-session-capabilities/tests.md, openspec/changes/archive/2026-12-12-issue-519-staged-attachment-cleanup/tests.md, openspec/changes/archive/2026-12-12-reject-driver-plugin-registration-conflicts/tests.md, openspec/changes/archive/2026-12-12-separate-harness-integration-routing/tests.md, openspec/changes/archive/2026-12-12-unify-reverse-request-receipts-517/tests.md, openspec/changes/archive/2026-12-12-verify-codex-probe-idle/tests.md, openspec/changes/archive/2026-12-12-verify-real-acp-matrix-529/tests.md
 - [ACP-063 至 ACP-069 共用执行条件与测试边界](../../../openspec/changes/archive/2026-12-12-reject-driver-plugin-registration-conflicts/tests.md#共用执行条件与真实边界)
 - [ACP-070 至 ACP-072 共用执行条件与测试边界](../../../openspec/changes/archive/2026-12-12-fix-codex-subagent-diagnostics-516/tests.md#共用执行条件与真实边界)
 - [ACP-073 至 ACP-077 共用执行条件与测试边界](../../../openspec/changes/archive/2026-12-12-unify-reverse-request-receipts-517/tests.md#共用执行条件与真实边界)
 - [ACP-078 至 ACP-081 共用执行条件与真实边界](../../../openspec/changes/archive/2026-12-12-add-optional-driver-defaults/tests.md#共用执行条件与真实边界)
 - [ACP-068、ACP-082 至 ACP-086 共用执行条件与测试边界](../../../openspec/changes/archive/2026-12-12-separate-harness-integration-routing/tests.md#共用执行条件与真实边界)
+- [ACP-087 至 ACP-089 共用执行条件与真实边界](../../../openspec/changes/archive/2026-12-12-verify-codex-probe-idle/tests.md#共用执行条件与真实边界)
 
 - [STAGE-001 至 STAGE-006 共用执行条件与真实边界](../../../openspec/changes/archive/2026-12-12-issue-519-staged-attachment-cleanup/tests.md#共用执行条件与真实边界)
 
@@ -75,6 +76,9 @@
 | openspec/specs/acp-driver/spec.md | Harness 轨道与集成来源独立解析 | 目录诊断探测和会话操作采用一致驱动 | ACP-082、ACP-085、ACP-086、ACPMAT-001、ACPMAT-003 |
 | openspec/specs/acp-driver/spec.md | Harness 轨道与集成来源独立解析 | 本机集成配置按可信来源保护 | ACP-083 |
 | openspec/specs/acp-driver/spec.md | Harness 轨道与集成来源独立解析 | 目录不可读或驱动轨道冲突时失败关闭 | ACP-068、ACP-084 |
+| openspec/specs/acp-driver/spec.md | Codex 能力探测的共享守护空置回收 | 仅探测且始终没有会话 | ACP-087 |
+| openspec/specs/acp-driver/spec.md | Codex 能力探测的共享守护空置回收 | 到期前活动与停机 | ACP-088 |
+| openspec/specs/acp-driver/spec.md | Codex 能力探测的共享守护空置回收 | 健康连接上的探测失败、超时或取消 | ACP-089 |
 
 ## Cases
 
@@ -601,6 +605,24 @@
 - 用例级别：L6
 - 操作步骤：有隔离环境和适用凭据时，运行 `codex_app_server_interop` 的 `acp_038_real_codex_app_server_lifecycle_probe`，用 `-- --ignored` 执行。对可直接启动且支持 ACP 的 Pi 和 agy，以相同方式运行 `driver_model_permission_switch` 的 `acp_044_real_pi_acp_probe` 或 `acp_044_real_agy_acp_probe`，并通过宿主 `host_doctor` 或 `auri doctor --probe-acp` 进行真实连接。对已授权的独立 Codex 登录可另运行 `acp_038_real_codex_app_server_turn_probe` 验证真实回合，单独记录结果。只操作本次创建的会话并回收其资源。
 - 预期结果：真实 Codex 通过宿主原生轨完成握手、新建、列举与只读请求，产生 `codex-thread:` ID。实际可用的 Pi 和 agy 在宿主诊断以标准 ACP 完成握手，诊断能力轨道为 `standard_acp`，报告按工具分别记录。若运行认证 Codex 回合，则有模型输出和可只读预览的本次会话。无合格环境的子项各自记 `not-run`。
+
+### ACP-087 零会话并发列表、缓存与空置回收
+
+- 用例级别：L5
+- 操作步骤：从宿主协议入口并发列出同代就绪的 Codex 配置。阻塞首个 `model/list` 超过 T，在请求超时前放行，待全部返回后再次列表。核对宿主会话、启动与请求记录，观察释放后 T 内和到期后的状态。
+- 预期结果：仅启动一次，工作目录为受控中立目录，参数恰为 `app-server --stdio`。只收到各一次 `initialize`、`initialized`、`model/list`，各列表均返回夹具模型，无线程、宿主会话或回合。在途及释放后未满 T 时原进程存活，满 T 后进程树自动归零。
+
+### ACP-088 到期前真实活动、路由保活与停机
+
+- 用例级别：L5
+- 操作步骤：探测成功后分别在 T 内发起只读请求并核实收到 `thread/list`，或建立并保持会话路由超过 T 后关闭路由。另测禁用自动休眠后空置超过 T 再停机，以及 `model/list` 已发未回时停机。
+- 预期结果：只读请求成功，原 PID 越过首次到期点，重新空置后按完整 T 回收。活跃路由保持可用，释放前无误杀或重启。禁用休眠时持续驻留。两组停机均有界结束，在途任务收束，进程树归零。
+
+### ACP-089 探测出错、局部超时和调用方取消
+
+- 用例级别：L5
+- 操作步骤：分别令 `model/list` 返回协议错误、保持静默、收到请求后取消并等待适配器列表任务结束。静默组先用 `thread/list` 预热健康连接，底层请求预算大于探测的两秒上限。错误与超时后立即再次列表检查冷却。另以活跃会话作对照，核对探测失败后原路由可用。
+- 预期结果：各组只启动一次，失败和超时无重放，冷却内不再请求，不虚报模型。取消确实发生在请求发出后。无其他路由时，操作结束后原 PID 保留至空置满 T，随后进程树自动归零。有路由时不连带中断，释放后按同一规则回收。
 
 ### STAGE-001 默认宽限、到期清理和重复清理
 

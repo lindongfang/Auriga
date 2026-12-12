@@ -1,5 +1,7 @@
 //! 原生 `codex app-server`（`stdio` v2）确定性集成验收套件与本机真实 L6 探针（覆盖 `ACP-034`..`ACP-038`）。
 
+#[path = "codex_app_server_interop/probe_idle.rs"]
+mod probe_idle;
 mod support;
 
 use std::collections::BTreeMap;
