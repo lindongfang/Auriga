@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -122,6 +122,21 @@ fn maybe_crash_once_after_turn() {
     if !marker_path.exists() {
         let _ = fs::write(&marker_path, format!("{}", std::process::id()));
         std::process::exit(1);
+    }
+}
+
+fn wait_for_first_turn_response_release() {
+    let Some(gate) = env::var_os("AURIGA_MOCK_CODEX_TURN_START_GATE_FILE").map(PathBuf::from)
+    else {
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !gate.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "no release for first turn response"
+        );
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -681,6 +696,9 @@ fn run_mock_codex_app_server(args: &[String]) {
                         }),
                     );
                     continue;
+                }
+                if mode == "soft_cancel_reuse" && turn_seq == 1 {
+                    wait_for_first_turn_response_release();
                 }
                 write_frame(
                     &stdout,

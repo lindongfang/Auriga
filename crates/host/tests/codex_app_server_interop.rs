@@ -21,7 +21,7 @@ use auriga_contract::{
 };
 use auriga_control_plane::domain::trust::{ConnectionGrant, LocalPeerEvidence, OsUserId};
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
-use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort};
+use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort, HarnessStreamEvent};
 use auriga_harness_driver::{
     CodexAppServerLaunchConfig, CodexServerNotification, DriverError, ThreadDeleteParams,
     ThreadForkParams, ThreadReadParams, ThreadRevertParams, ThreadStartParams, TurnStartParams,
@@ -843,6 +843,127 @@ async fn verify_acp036_interrupt_reuse() {
         .collect();
     assert!(text2.contains("reused-pid="));
     host_reuse.shutdown().await;
+}
+
+#[tokio::test]
+async fn turn_control_codex_cancel_while_turn_start_response_is_held() {
+    let tmp = TempTestDir::new("codex-turn-control-cancel-pending-start");
+    let workspace = tmp.sub("workspace");
+    std::fs::create_dir_all(&workspace).expect("create mock workspace");
+    let wire_log = tmp.sub("wire.jsonl");
+    let gate_file = tmp.sub("release-start-response");
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "soft_cancel_reuse".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_log.to_string_lossy().into_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_TURN_START_GATE_FILE".to_owned(),
+                gate_file.to_string_lossy().into_owned(),
+            ),
+        ])),
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        WAIT,
+    )
+    .expect("driver catalog");
+    let mut opened = adapter
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            root_session_id: Some("cancel-pending-start".to_owned()),
+        })
+        .await
+        .expect("start native session");
+
+    let pending_prompt = opened.handle.prompt("cancel this turn", &[]);
+    tokio::pin!(pending_prompt);
+    let observe_submission = async {
+        loop {
+            if std::fs::read_to_string(&wire_log)
+                .is_ok_and(|wire| wire.contains("\"method\":\"turn/start\""))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        result = &mut pending_prompt => panic!("turn/start returned before release: {result:?}"),
+        observed = tokio::time::timeout(WAIT, observe_submission) => {
+            observed.expect("mock must receive turn/start before cancellation");
+        }
+    }
+    opened.handle.cancel().await.expect("cancel pending start");
+    std::fs::write(&gate_file, []).expect("release start response");
+    pending_prompt.await.expect("turn start acknowledged");
+
+    let next_terminal = async |events: &mut tokio::sync::mpsc::Receiver<HarnessStreamEvent>| {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                match events.recv().await.expect("session must remain open") {
+                    HarnessStreamEvent::TurnFinished { stop_reason } => return stop_reason,
+                    HarnessStreamEvent::Failed { category, .. } => {
+                        panic!("turn failed: {category:?}")
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("receive native turn terminal")
+    };
+    assert_eq!(next_terminal(&mut opened.events).await, "cancelled");
+    opened
+        .handle
+        .prompt("follow-up turn", &[])
+        .await
+        .expect("start follow-up");
+    assert_eq!(next_terminal(&mut opened.events).await, "end_turn");
+    opened
+        .handle
+        .shutdown()
+        .await
+        .expect("shutdown native session");
+    adapter.shutdown().await;
+    while let Ok(event) = opened.events.try_recv() {
+        assert!(!matches!(
+            event,
+            HarnessStreamEvent::TurnFinished { .. } | HarnessStreamEvent::Failed { .. }
+        ));
+    }
+    assert_pending_cancel_turn_wire(&wire_log);
+}
+
+fn assert_pending_cancel_turn_wire(wire_log: &Path) {
+    let wire = std::fs::read_to_string(wire_log).expect("read wire log");
+    let turn_frames: Vec<Value> = wire
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|frame| {
+            matches!(
+                frame["method"].as_str(),
+                Some("turn/start" | "turn/interrupt")
+            )
+        })
+        .collect();
+    let [first, interrupt, follow_up] = turn_frames.as_slice() else {
+        panic!("expected two turn starts and one interrupt: {turn_frames:?}");
+    };
+    assert_eq!(first["method"], "turn/start");
+    assert_eq!(first["params"]["input"][0]["text"], "cancel this turn");
+    assert_eq!(interrupt["method"], "turn/interrupt");
+    assert_eq!(interrupt["params"]["turnId"], "turn-1");
+    assert_eq!(interrupt["params"]["threadId"], first["params"]["threadId"]);
+    assert_eq!(follow_up["method"], "turn/start");
+    assert_eq!(follow_up["params"]["input"][0]["text"], "follow-up turn");
+    assert_eq!(follow_up["params"]["threadId"], first["params"]["threadId"]);
 }
 
 async fn verify_acp036_grace_kill() {

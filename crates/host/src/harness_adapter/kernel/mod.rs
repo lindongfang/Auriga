@@ -7,4 +7,5 @@ pub mod attachments;
 pub mod lifecycle;
 pub mod probe_cache;
 pub mod subagents;
+pub mod turn_wait;
 pub mod watchdog;

@@ -16,8 +16,8 @@ use crate::harness_adapter::kernel::lifecycle::{
     PumpFailure, close_pump_task_with_grace, send_stream_event_or_cancel,
 };
 use crate::harness_adapter::kernel::subagents::SubagentRegistry;
-use crate::harness_adapter::kernel::watchdog::{
-    TurnIdleWatchdog, WatchdogDeadlineOutcome, WatchdogWarningTransition,
+use crate::harness_adapter::kernel::turn_wait::{
+    ActiveTurnWatchdog, TurnWaitSignal, TurnWaitSignals,
 };
 use crate::harness_guardrails::safe_error_hint_notice;
 use crate::logging::redact_sensitive_text;
@@ -70,9 +70,24 @@ impl NativeSessionRoute {
     pub(crate) fn subagent_publication(&self, id: &str) -> Option<watch::Receiver<bool>> {
         self.subagents.publication_receiver(id)
     }
+    #[cfg(test)]
     pub(crate) fn subagent_publisher(&self, id: &str) -> Option<watch::Sender<bool>> {
         self.subagents.publication_sender(id)
     }
+
+    async fn publish_event(
+        &self,
+        permit: mpsc::Permit<'_, HarnessStreamEvent>,
+        event: HarnessStreamEvent,
+    ) {
+        self.subagents
+            .publish_event(event, async move |event| {
+                permit.send(event);
+                true
+            })
+            .await;
+    }
+
     #[cfg(test)]
     pub(crate) fn subagent_count(&self) -> usize {
         self.subagents.len()
@@ -532,6 +547,49 @@ impl V2Turn {
     }
 }
 
+enum AcpActivity {
+    Update(Option<AcpUpdateEvent>),
+    Control(TurnWaitSignal<AcpDriverError>),
+}
+
+async fn next_acp_activity(
+    updates: &mut mpsc::Receiver<AcpUpdateEvent>,
+    control: impl Future<Output = TurnWaitSignal<AcpDriverError>>,
+) -> AcpActivity {
+    tokio::select! {
+        biased;
+        update = updates.recv() => AcpActivity::Update(update),
+        signal = control => AcpActivity::Control(signal),
+    }
+}
+
+enum AcpTurnInput {
+    Activity(AcpActivity),
+    PromptResponse(Result<AcpPromptResponse, AcpDriverError>),
+    IdleDeadline,
+}
+
+async fn next_acp_turn_input(
+    activity: impl Future<Output = AcpActivity>,
+    response: impl Future<Output = Result<AcpPromptResponse, AcpDriverError>>,
+    waiting_response: bool,
+    idle: impl Future<Output = ()>,
+) -> AcpTurnInput {
+    tokio::select! {
+        biased;
+        activity = activity => AcpTurnInput::Activity(activity),
+        response = response, if waiting_response => AcpTurnInput::PromptResponse(response),
+        () = idle => AcpTurnInput::IdleDeadline,
+    }
+}
+
+fn soft_cancel_timeout(log_message: &str) -> AcpDriverError {
+    tracing::warn!("{log_message}");
+    AcpDriverError::Timeout {
+        operation: "ACP 软取消宽限期超时，已强杀受管进程组",
+    }
+}
+
 impl AcpSessionPump {
     async fn run(
         mut self,
@@ -558,7 +616,7 @@ impl AcpSessionPump {
                 permit = events_tx.reserve(), if pending.iter().any(Option::is_some) => {
                     let Ok(permit) = permit else { return Ok(()); };
                     if let Some(event) = pending.iter_mut().find_map(Option::take) {
-                        self.publish_event(permit, event);
+                        self.route.publish_event(permit, event).await;
                     }
                 }
                 prompt = prompts.recv() => match prompt {
@@ -686,54 +744,8 @@ impl AcpSessionPump {
         let Ok(permit) = self.events_tx.reserve().await else {
             return false;
         };
-        self.publish_event(permit, event);
+        self.route.publish_event(permit, event).await;
         true
-    }
-
-    fn publish_event(
-        &self,
-        permit: mpsc::Permit<'_, HarnessStreamEvent>,
-        event: HarnessStreamEvent,
-    ) {
-        let publication = match &event {
-            HarnessStreamEvent::SubagentDelegated {
-                subagent_session_id,
-                ..
-            } => self.route.subagent_publisher(subagent_session_id),
-            _ => None,
-        };
-        permit.send(event);
-        if let Some(published) = publication {
-            published.send_replace(true);
-        }
-    }
-
-    async fn emit_warning_cleared_if_needed(&self, transition: WatchdogWarningTransition) -> bool {
-        if transition == WatchdogWarningTransition::Cleared {
-            self.send_event(HarnessStreamEvent::TurnIdleWarningCleared)
-                .await
-        } else {
-            true
-        }
-    }
-
-    async fn handle_watchdog_deadline(
-        &self,
-        watchdog: &mut TurnIdleWatchdog,
-    ) -> Result<bool, AcpDriverError> {
-        match watchdog.on_deadline_elapsed() {
-            WatchdogDeadlineOutcome::SoftIdleWarning(warning) => {
-                tracing::debug!(
-                    idle_secs = warning.idle_secs,
-                    "acp_turn_idle_warning_emitted"
-                );
-                Ok(self
-                    .send_event(HarnessStreamEvent::TurnIdleWarning { warning })
-                    .await)
-            }
-            WatchdogDeadlineOutcome::FatalApprovalTimeout(err) => Err(err),
-            WatchdogDeadlineOutcome::Noop => Ok(true),
-        }
     }
 
     async fn drain_foreground(
@@ -743,35 +755,47 @@ impl AcpSessionPump {
         if !self.forward_preceding(preceding).await {
             return Ok(false);
         }
-        let initial_pending = *self.pending_permissions_rx.borrow_and_update();
-        let mut watchdog = TurnIdleWatchdog::new(
+        let mut watchdog = ActiveTurnWatchdog::new(
             self.turn_idle_timeout,
             self.approval_timeout,
-            initial_pending,
+            &mut self.pending_permissions_rx,
         );
-        let idle_sleep = tokio::time::sleep_until(watchdog.sleep_deadline());
-        tokio::pin!(idle_sleep);
-        let mut watch_open = true;
-        let mut grace_deadline = (*self.soft_cancel_rx.borrow_and_update()
-            != self.soft_cancel_baseline)
-            .then(|| tokio::time::Instant::now() + self.soft_cancel_grace_timeout);
-        let mut soft_cancel_open = true;
+        let mut signals = TurnWaitSignals::new(
+            self.soft_cancel_baseline,
+            self.soft_cancel_grace_timeout,
+            &mut self.soft_cancel_rx,
+        );
 
         // 即使被本地取消，延迟中的新提示词也需等待旧前台活动回到 idle；期间受看门狗与软取消宽限期控制。
         while self.foreground_active {
-            tokio::select! {
+            let activity = tokio::select! {
                 biased;
-                update = self.update_rx.recv() => {
+                activity = next_acp_activity(
+                    &mut self.update_rx,
+                    signals.next(&mut self.pending_permissions_rx, &mut self.soft_cancel_rx, || {
+                        soft_cancel_timeout("acp_soft_cancel_grace_expired_in_drain")
+                    }),
+                ) => activity,
+                () = watchdog.wait() => {
+                    if !watchdog
+                        .emit_deadline("acp_turn_idle_warning_emitted", async |event| self.send_event(event).await)
+                        .await?
+                    {
+                        return Ok(false);
+                    }
+                    continue;
+                }
+            };
+            match activity {
+                AcpActivity::Update(update) => {
                     let update = update.ok_or_else(|| self.conn.transport_error())?;
                     let mapped = self.map_update_with_ownership(&update, None)?;
-                    if mapped.owned {
-                        if !self
-                            .emit_warning_cleared_if_needed(watchdog.reset_on_activity())
+                    if mapped.owned
+                        && !watchdog
+                            .activity(async |event| self.send_event(event).await)
                             .await
-                        {
-                            return Ok(false);
-                        }
-                        idle_sleep.as_mut().reset(watchdog.sleep_deadline());
+                    {
+                        return Ok(false);
                     }
                     for event in mapped.events.into_iter().flatten() {
                         if !self.send_event(event).await {
@@ -779,50 +803,16 @@ impl AcpSessionPump {
                         }
                     }
                 }
-                changed = self.pending_permissions_rx.changed(), if watch_open => {
-                    match changed {
-                        Ok(()) => {
-                            let count = *self.pending_permissions_rx.borrow_and_update();
-                            if !self
-                                .emit_warning_cleared_if_needed(watchdog.sync_pending_approvals(count))
-                                .await
-                            {
-                                return Ok(false);
-                            }
-                            idle_sleep.as_mut().reset(watchdog.sleep_deadline());
-                        }
-                        Err(_) => watch_open = false,
-                    }
-                }
-                changed = self.soft_cancel_rx.changed(), if grace_deadline.is_none() && soft_cancel_open => {
-                    match changed {
-                        Ok(()) => {
-                            if *self.soft_cancel_rx.borrow_and_update() != self.soft_cancel_baseline {
-                                grace_deadline = Some(
-                                    tokio::time::Instant::now() + self.soft_cancel_grace_timeout,
-                                );
-                            }
-                        }
-                        Err(_) => soft_cancel_open = false,
-                    }
-                }
-                () = async {
-                    if let Some(deadline) = grace_deadline {
-                        tokio::time::sleep_until(deadline).await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                }, if grace_deadline.is_some() => {
-                    tracing::warn!("acp_soft_cancel_grace_expired_in_drain");
-                    return Err(AcpDriverError::Timeout {
-                        operation: "ACP 软取消宽限期超时，已强杀受管进程组",
-                    });
-                }
-                () = &mut idle_sleep, if watchdog.is_timer_armed() => {
-                    if !self.handle_watchdog_deadline(&mut watchdog).await? {
+                AcpActivity::Control(TurnWaitSignal::PendingInteractions(count)) => {
+                    if !watchdog
+                        .pending_interactions(count, async |event| self.send_event(event).await)
+                        .await
+                    {
                         return Ok(false);
                     }
                 }
+                AcpActivity::Control(TurnWaitSignal::WatchChanged) => {}
+                AcpActivity::Control(TurnWaitSignal::CancelExpired(error)) => return Err(error),
             }
         }
         self.soft_cancel_baseline = *self.soft_cancel_rx.borrow_and_update();
@@ -837,24 +827,34 @@ impl AcpSessionPump {
         let mut v2 =
             (self.conn.protocol_generation() == AcpProtocolGeneration::V2).then(V2Turn::default);
         let mut waiting_response = true;
-        let initial_pending = *self.pending_permissions_rx.borrow_and_update();
-        let mut watchdog = TurnIdleWatchdog::new(
+        let mut watchdog = ActiveTurnWatchdog::new(
             self.turn_idle_timeout,
             self.approval_timeout,
-            initial_pending,
+            &mut self.pending_permissions_rx,
         );
-        let idle_sleep = tokio::time::sleep_until(watchdog.sleep_deadline());
-        tokio::pin!(idle_sleep);
-        let mut watch_open = true;
-        let mut grace_deadline = (*self.soft_cancel_rx.borrow_and_update()
-            != self.soft_cancel_baseline)
-            .then(|| tokio::time::Instant::now() + self.soft_cancel_grace_timeout);
-        let mut soft_cancel_open = true;
+        let mut signals = TurnWaitSignals::new(
+            self.soft_cancel_baseline,
+            self.soft_cancel_grace_timeout,
+            &mut self.soft_cancel_rx,
+        );
 
         loop {
-            tokio::select! {
-                biased;
-                update = self.update_rx.recv() => {
+            let input = next_acp_turn_input(
+                next_acp_activity(
+                    &mut self.update_rx,
+                    signals.next(
+                        &mut self.pending_permissions_rx,
+                        &mut self.soft_cancel_rx,
+                        || soft_cancel_timeout("acp_soft_cancel_grace_expired_in_turn"),
+                    ),
+                ),
+                response.as_mut(),
+                waiting_response,
+                watchdog.wait(),
+            )
+            .await;
+            match input {
+                AcpTurnInput::Activity(AcpActivity::Update(update)) => {
                     let Some(update) = update else {
                         return self
                             .finish_turn_on_update_eof(
@@ -866,49 +866,25 @@ impl AcpSessionPump {
                             .await;
                     };
                     if self.observe_with_ownership(&update, v2.as_mut()).await? {
-                        let _ = self
-                            .emit_warning_cleared_if_needed(watchdog.reset_on_activity())
+                        let _ = watchdog
+                            .activity(async |event| self.send_event(event).await)
                             .await;
-                        idle_sleep.as_mut().reset(watchdog.sleep_deadline());
                     }
                 }
-                changed = self.pending_permissions_rx.changed(), if watch_open => {
-                    match changed {
-                        Ok(()) => {
-                            let count = *self.pending_permissions_rx.borrow_and_update();
-                            let _ = self
-                                .emit_warning_cleared_if_needed(watchdog.sync_pending_approvals(count))
-                                .await;
-                            idle_sleep.as_mut().reset(watchdog.sleep_deadline());
-                        }
-                        Err(_) => watch_open = false,
-                    }
+                AcpTurnInput::Activity(AcpActivity::Control(
+                    TurnWaitSignal::PendingInteractions(count),
+                )) => {
+                    let _ = watchdog
+                        .pending_interactions(count, async |event| self.send_event(event).await)
+                        .await;
                 }
-                changed = self.soft_cancel_rx.changed(), if grace_deadline.is_none() && soft_cancel_open => {
-                    match changed {
-                        Ok(()) => {
-                            if *self.soft_cancel_rx.borrow_and_update() != self.soft_cancel_baseline {
-                                grace_deadline = Some(
-                                    tokio::time::Instant::now() + self.soft_cancel_grace_timeout,
-                                );
-                            }
-                        }
-                        Err(_) => soft_cancel_open = false,
-                    }
+                AcpTurnInput::Activity(AcpActivity::Control(TurnWaitSignal::WatchChanged)) => {}
+                AcpTurnInput::Activity(AcpActivity::Control(TurnWaitSignal::CancelExpired(
+                    error,
+                ))) => {
+                    return Err(error);
                 }
-                () = async {
-                    if let Some(deadline) = grace_deadline {
-                        tokio::time::sleep_until(deadline).await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                }, if grace_deadline.is_some() => {
-                    tracing::warn!("acp_soft_cancel_grace_expired_in_turn");
-                    return Err(AcpDriverError::Timeout {
-                        operation: "ACP 软取消宽限期超时，已强杀受管进程组",
-                    });
-                }
-                result = &mut response, if waiting_response => {
+                AcpTurnInput::PromptResponse(result) => {
                     waiting_response = false;
                     if let Some(stop_reason) = self
                         .handle_prompt_response(result, v2.as_mut(), &mut watchdog)
@@ -916,10 +892,13 @@ impl AcpSessionPump {
                     {
                         return Ok(stop_reason);
                     }
-                    idle_sleep.as_mut().reset(watchdog.sleep_deadline());
                 }
-                () = &mut idle_sleep, if watchdog.is_timer_armed() => {
-                    let _ = self.handle_watchdog_deadline(&mut watchdog).await?;
+                AcpTurnInput::IdleDeadline => {
+                    let _ = watchdog
+                        .emit_deadline("acp_turn_idle_warning_emitted", async |event| {
+                            self.send_event(event).await
+                        })
+                        .await?;
                 }
             }
             if let Some(stop_reason) = v2
@@ -941,7 +920,7 @@ impl AcpSessionPump {
             &mut impl Future<Output = Result<AcpPromptResponse, AcpDriverError>>,
         >,
         mut v2: Option<&mut V2Turn>,
-        watchdog: &mut TurnIdleWatchdog,
+        watchdog: &mut ActiveTurnWatchdog,
     ) -> Result<String, AcpDriverError> {
         if waiting_response {
             let result = response.await;
@@ -968,7 +947,7 @@ impl AcpSessionPump {
         &mut self,
         result: Result<AcpPromptResponse, AcpDriverError>,
         mut v2: Option<&mut V2Turn>,
-        watchdog: &mut TurnIdleWatchdog,
+        watchdog: &mut ActiveTurnWatchdog,
     ) -> Result<Option<String>, AcpDriverError> {
         let mut saw_owned = false;
         for _ in 0..self.update_rx.len() {
@@ -994,23 +973,23 @@ impl AcpSessionPump {
                     .retain(|id, _| id == &inserted.message_id);
                 turn.unconfirmed_message_bytes = turn.message_stops.keys().map(String::len).sum();
                 turn.inserted_id = Some(inserted.message_id);
-                let _ = self
-                    .emit_warning_cleared_if_needed(watchdog.reset_on_activity())
+                let _ = watchdog
+                    .activity(async |event| self.send_event(event).await)
                     .await;
             }
             Err(AcpDriverError::JsonRpcError { code: -32800, .. }) if v2.is_some() => {
                 if let Some(turn) = v2 {
                     turn.cancelled_before_insertion = true;
                 }
-                let _ = self
-                    .emit_warning_cleared_if_needed(watchdog.reset_on_activity())
+                let _ = watchdog
+                    .activity(async |event| self.send_event(event).await)
                     .await;
             }
             Err(err) => return Err(err),
         }
         if saw_owned {
-            let _ = self
-                .emit_warning_cleared_if_needed(watchdog.reset_on_activity())
+            let _ = watchdog
+                .activity(async |event| self.send_event(event).await)
                 .await;
         }
         Ok(None)
@@ -1238,6 +1217,87 @@ mod tests {
     use super::*;
     use crate::harness_adapter::HarnessRegistryConfig;
     use std::ffi::OsString;
+    use std::future::{pending, ready};
+
+    #[tokio::test]
+    async fn turn_control_acp_prioritizes_updates_then_grace_then_v1_response() {
+        let (updates, mut rx) = mpsc::channel(1);
+        let grace = || ready(TurnWaitSignal::CancelExpired(soft_cancel_timeout("test")));
+        updates
+            .try_send(update_event(
+                "root",
+                r#"{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}"#,
+            ))
+            .expect("queue v2 idle");
+
+        // Both active v2 and foreground drain poll this same activity selector first.
+        assert!(matches!(
+            next_acp_activity(&mut rx, grace()).await,
+            AcpActivity::Update(Some(update)) if update.session_id == "root"
+        ));
+
+        let terminal = AcpPromptResponse::Finished(
+            serde_json::from_str(r#"{"stopReason":"end_turn"}"#).expect("v1 terminal response"),
+        );
+        let response = ready(Ok(terminal));
+        tokio::pin!(response);
+        assert!(matches!(
+            next_acp_turn_input(
+                next_acp_activity(&mut rx, grace()),
+                response.as_mut(),
+                true,
+                pending(),
+            )
+            .await,
+            AcpTurnInput::Activity(AcpActivity::Control(TurnWaitSignal::CancelExpired(_)))
+        ));
+        assert!(matches!(
+            next_acp_turn_input(
+                next_acp_activity(&mut rx, pending()), response.as_mut(), true, ready(()),
+            ).await,
+            AcpTurnInput::PromptResponse(Ok(AcpPromptResponse::Finished(outcome)))
+                if outcome.stop_reason == "end_turn"
+        ));
+        drop(updates);
+        assert!(matches!(
+            next_acp_activity(&mut rx, grace()).await,
+            AcpActivity::Update(None)
+        ));
+    }
+
+    #[tokio::test]
+    async fn turn_control_acp_publication_is_visible_to_late_subscribers() {
+        let route = NativeSessionRoute::new("root".to_owned(), AcpProtocolGeneration::V2, true);
+        route.observe_delegation(&update_event(
+            "root",
+            r#"{"sessionUpdate":"subagent_update","sessionId":"child","state":{"state":"running"}}"#,
+        ));
+        let (tx, mut rx) = mpsc::channel(1);
+        route
+            .publish_event(
+                tx.reserve().await.expect("available queue permit"),
+                HarnessStreamEvent::SubagentDelegated {
+                    delegation_id: "delegation".to_owned(),
+                    subagent_session_id: "child".to_owned(),
+                    parent_session_id: "root".to_owned(),
+                    parent_tool_call_id: None,
+                    title: "child".to_owned(),
+                    status: SubagentStatus::Running,
+                },
+            )
+            .await;
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(HarnessStreamEvent::SubagentDelegated { subagent_session_id, .. })
+                if subagent_session_id == "child"
+        ));
+        assert!(
+            *route
+                .subagent_publication("child")
+                .expect("registered child")
+                .borrow()
+        );
+    }
 
     #[test]
     fn agy_registry_priority_and_unbounded_subagent_delegation() {
