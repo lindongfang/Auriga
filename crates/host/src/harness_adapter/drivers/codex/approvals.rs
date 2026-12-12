@@ -34,7 +34,6 @@ use crate::harness_adapter::spi::DriverRuntimeConfig;
 use crate::harness_guardrails::{map_error_hint_to_category, safe_error_hint_notice};
 use crate::logging::redact_sensitive_text;
 
-use super::daemon::encode_codex_native_id;
 use super::session::NativeThreadRoute;
 
 pub(crate) static NEXT_CODEX_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -212,7 +211,7 @@ pub(crate) fn build_codex_thread_route_config(
                 if route.raw_root_id == tid {
                     Some(None)
                 } else if route.owns_subagent(tid) {
-                    Some(Some(encode_codex_native_id(tid)))
+                    Some(Some(tid.to_owned()))
                 } else {
                     None
                 }
@@ -565,6 +564,75 @@ mod tests {
     use auriga_harness_driver::{DriverError, DriverErrorHint};
 
     use super::*;
+
+    #[test]
+    fn codex_subagent_diagnostic_routes_before_delegation_publication() {
+        use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
+        use auriga_harness_driver::{
+            CodexServerNotification, CodexThreadItem, CollabAgentTool, CollabAgentToolCallStatus,
+            UnknownReverseRequestNotice,
+        };
+        use auriga_platform::process::ManagedProcessRegistry;
+
+        let adapter =
+            HostHarnessAdapter::new(ManagedProcessRegistry::new(), HarnessRegistryConfig::new())
+                .expect("register built-in drivers");
+        let (tx, mut rx) = mpsc::channel(8);
+        let route = Arc::new(OnceLock::new());
+        let cfg = build_codex_thread_route_config(&adapter.runtime_config(), &tx, &route);
+        cfg.thread_established_observer.expect("bind root")("root");
+        cfg.notification_observer.expect("register children")(
+            &CodexServerNotification::ItemStarted {
+                thread_id: "root".into(),
+                turn_id: "turn".into(),
+                item: CodexThreadItem::CollabAgentToolCall {
+                    id: "spawn".into(),
+                    tool: CollabAgentTool::SpawnAgent,
+                    status: CollabAgentToolCallStatus::InProgress,
+                    sender_thread_id: "root".into(),
+                    receiver_thread_ids: vec!["child-a".into(), "child-b".into()],
+                    prompt: None,
+                    agents_states: std::collections::BTreeMap::new(),
+                },
+            },
+        );
+        let route = route.get().expect("root route");
+        let published = ["child-a", "child-b"]
+            .map(|id| route.subagent_publication(id).expect("registered child"));
+        assert!(published.iter().all(|signal| !*signal.borrow()));
+
+        let observe = cfg.unknown_reverse_request_observer.expect("diagnostics");
+        for (thread, method) in [
+            ("child-a", "first"),
+            ("foreign", "unbound"),
+            ("child-b", "second"),
+            ("root", "parent"),
+            ("child-a", "third"),
+        ] {
+            observe(UnknownReverseRequestNotice {
+                native_session_id: Some(thread.into()),
+                method: method.into(),
+            });
+        }
+        for (expected_method, expected_child) in [
+            ("first", Some("child-a")),
+            ("second", Some("child-b")),
+            ("parent", None),
+            ("third", Some("child-a")),
+        ] {
+            let HarnessStreamEvent::UnsupportedReverseRequest {
+                subagent_session_id,
+                method,
+            } = rx.try_recv().expect("immediate diagnostic")
+            else {
+                panic!("unknown request must only emit a diagnostic");
+            };
+            assert_eq!(method, expected_method);
+            assert_eq!(subagent_session_id.as_deref(), expected_child);
+        }
+        assert!(rx.is_empty());
+        assert!(published.iter().all(|signal| !*signal.borrow()));
+    }
 
     #[tokio::test]
     async fn forward_codex_approval_blind_passthrough_preserves_unknown_rules_and_redacts() {

@@ -43,6 +43,7 @@ const ACP_AFTER_PERM_SECRET: &str = "AURIGA_E2E_AFTER_ELICIT_SECRET";
 const ACP_HANG_SECRET: &str = "AURIGA_E2E_ELICIT_SECRET_HANG";
 const CODEX_OPT_SECRET: &str = "AURIGA_E2E_CODEX_SECRET_OPT";
 const CODEX_SUSPEND_SECRET: &str = "AURIGA_E2E_CODEX_SECRET_SUSPEND";
+const CODEX_UNKNOWN_SECRET: &str = "AURIGA_E2E_CODEX_UNKNOWN_SECRET";
 const E2E_NOTE_SECRET: &str = "AURIGA_E2E_ELICIT_SECRET_CUSTOM_NOTE_904";
 
 fn find_mock_codex_exe() -> PathBuf {
@@ -1751,17 +1752,157 @@ async fn d10b_unknown_reverse_request_acp_and_codex_diagnostic_notice() {
         cx_notice.method.as_deref(),
         Some("experimental/futureInteraction")
     );
-    assert!(
-        !cx_notice
-            .summary
-            .contains("AURIGA_E2E_CODEX_UNKNOWN_SECRET")
-    );
+    assert!(!cx_notice.summary.contains(CODEX_UNKNOWN_SECRET));
     assert!(cx_texts.concat().contains("codex-unknown-reverse:-32601"));
     drop(cx_client);
     cx_host.shutdown().await;
-    assert_dir_zero_secret_occurrences(&tmp_cx.sub("logs"), &["AURIGA_E2E_CODEX_UNKNOWN_SECRET"]);
-    assert_data_dbs_zero_secret_occurrences(
-        &tmp_cx.sub("data"),
-        &["AURIGA_E2E_CODEX_UNKNOWN_SECRET"],
+    assert_dir_zero_secret_occurrences(&tmp_cx.sub("logs"), &[CODEX_UNKNOWN_SECRET]);
+    assert_data_dbs_zero_secret_occurrences(&tmp_cx.sub("data"), &[CODEX_UNKNOWN_SECRET]);
+}
+
+fn assert_subagent_diagnostic_wire(path: &Path) {
+    let wire = fs::read_to_string(path).expect("Codex stdin");
+    assert!(!wire.contains(CODEX_UNKNOWN_SECRET));
+    let frames: Vec<Value> = wire
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).expect("request or reply"))
+        .collect();
+    for method in ["thread/start", "turn/start"] {
+        let frame = frames
+            .iter()
+            .find(|f| f["method"] == method)
+            .expect("start");
+        for key in [
+            "model",
+            "effort",
+            "sandbox",
+            "sandboxPolicy",
+            "approvalPolicy",
+        ] {
+            assert!(frame["params"][key].is_null(), "unexpected {method} {key}");
+        }
+    }
+    let reply = |id: &str| {
+        let mut matches = frames.iter().filter(|f| f["id"] == id);
+        let frame = matches.next().expect("missing reverse request reply");
+        assert!(matches.next().is_none(), "duplicate reply for {id}");
+        frame
+    };
+    for id in ["first", "foreign", "second", "parent", "third"] {
+        let frame = reply(id);
+        assert_eq!(frame["error"]["code"], -32601);
+        assert!(frame.get("result").is_none());
+    }
+    assert_eq!(reply("child-approval")["result"]["decision"], "cancel");
+    assert_eq!(
+        reply("child-question")["result"]["answers"],
+        serde_json::json!({})
     );
+}
+
+#[tokio::test]
+async fn codex_subagent_diagnostic_matches_delegation_approval_and_question() {
+    let tmp = TempTestDir::new("codex-subagent-diagnostics");
+    let _logger = install_test_logger(&tmp);
+    let wire = tmp.sub("codex.log");
+    let registry = mock_codex_registry(BTreeMap::from([
+        (
+            "AURIGA_MOCK_CODEX_MODE".into(),
+            "subagent_diagnostics".into(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_LOG".into(),
+            wire.to_string_lossy().into_owned(),
+        ),
+    ]));
+    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_secs(10));
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start Codex host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_and_subscribe_session(&mut client, &ws, "codex", "sub-diag").await;
+    send_prompt(&mut client, &sid, "child diagnostics").await;
+    assert_subagent_diagnostic_stream(&mut client, &sid).await;
+    drop(client);
+    host.shutdown().await;
+    assert_subagent_diagnostic_wire(&wire);
+    assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[CODEX_UNKNOWN_SECRET]);
+    let data = tmp.sub("data");
+    assert!(data.join("control.db").is_file() && data.join("transcript.db").is_file());
+    assert_data_dbs_zero_secret_occurrences(&data, &[CODEX_UNKNOWN_SECRET]);
+}
+
+async fn assert_subagent_diagnostic_stream(client: &mut InProcessProtocolClient, sid: &str) {
+    let mut children = Vec::new();
+    let mut expected = BTreeMap::from([
+        ("future/first", Some("child-a")),
+        ("future/second", Some("child-b")),
+        ("future/parent", None),
+        ("future/third", Some("child-a")),
+    ]);
+    let mut interactions = Vec::new();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let next = client
+            .next_frame(deadline.saturating_duration_since(Instant::now()))
+            .await;
+        let ServerFrame::StreamDelta { frame, .. } = next.expect("expected root turn end") else {
+            continue;
+        };
+        assert_eq!(frame.stream_id, sid);
+        let delta = frame.delta;
+        assert!(
+            !serde_json::to_string(&delta)
+                .expect("delta")
+                .contains(CODEX_UNKNOWN_SECRET)
+        );
+        let child = delta.subagent_session_id.as_deref();
+        if let Some(delegation) = delta.delegation {
+            children.push(delegation.subagent_session_id);
+        }
+        if let Some(notice) = delta.diagnostic_notice {
+            assert_eq!(notice.kind, DiagnosticNoticeKind::UnsupportedReverseRequest);
+            let method = notice.method.as_deref().expect("sanitized method");
+            let owner = expected
+                .remove(method)
+                .expect("unexpected or duplicate diagnostic");
+            assert_eq!(child, owner, "{method}");
+            assert_eq!(notice.subagent_session_id.as_deref(), owner);
+        }
+        if let Some(card) = delta.approval_card
+            && card.status == ApprovalCardStatus::Pending
+        {
+            assert!(children.iter().any(|id| id == "child-a"));
+            assert_eq!(child, Some("child-a"));
+            assert_eq!(card.subagent_session_id.as_deref(), child);
+            interactions.push("approval");
+            client
+                .approval_decide(sid, &card.approval_id, PermissionDecisionInput::Cancelled)
+                .await
+                .expect("cancel child approval");
+        }
+        if let Some(card) = delta.elicitation_card
+            && card.status == ElicitationCardStatus::Pending
+        {
+            assert!(children.iter().any(|id| id == "child-a"));
+            assert_eq!(child, Some("child-a"));
+            assert_eq!(card.subagent_session_id.as_deref(), child);
+            interactions.push("question");
+            respond_elicitation(
+                client,
+                sid,
+                &card.elicitation_id,
+                ElicitationDecisionInput::Cancelled,
+            )
+            .await
+            .expect("cancel child question");
+        }
+        assert!(!delta.item_key.ends_with(":error"));
+        if child.is_none() && delta.item_key.ends_with(":turn_end") {
+            break;
+        }
+    }
+    assert_eq!(children, ["child-a", "child-b"]);
+    assert!(expected.is_empty(), "missing diagnostics: {expected:?}");
+    assert_eq!(interactions, ["approval", "question"]);
 }
