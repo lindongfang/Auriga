@@ -66,7 +66,8 @@ flowchart BT
   3. **领域核心层（`src/domain/`，三大子域）**：
      - **`domain::trust`（信任、能力令牌与连接授权）**：维护唯一准入闸门 `TrustGate`，按对端证据或配对信任账本核验身份并推进认证代际；通过 `pub(in crate::domain::trust)` 编译器可见性边界**唯一签发**不可复制、不可伪造的五类能力令牌（`ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`、`LocalAdminToken`、`NotifierWatchToken`）与闭合连接授权凭证 `ConnectionGrant`（由 `compile_fail` 文档测试与单向目录门禁双重守护，同 Crate 的 `ingress` 等模块亦无法自行拼装授权）。
      - **`domain::session_hub`（会话树串行中枢）**：监督所有活跃会话树；每棵根主会话及其派生的整棵子 Agent 树共驻唯一顺序无重入的 `SessionActor`，独占不可克隆的 `SessionEventSequencer` 与宿主级不透明代际分配器，内存同步路由子会话审批、串行处理多端免顶号输入入队与审批先到唯一裁决，维护有界内存回放环、纯内存态长静默软提示（`idleWarning` 不落 `transcript.db`）以及按驱动原生形态分流的温和空闲卸载（`SessionProcess` 默认 `1800s`，`SharedServer` 默认 `7200s` 且保持最近活跃 `LRU(8)` 常驻保热）；协同子域 `domain::session_config`（开放模型基础安全语法校验、能力驱动权限模式校验与 Observed/Override 物理隔离）、`domain::elicitation`（多子题结构化提问单次裁决屏障）与 `domain::attention` / `hpke_digest`（未决待介入聚合与 HPKE 密文摘要）。
-       - 私有子模块 `session_hub::supervision` 按根会话协调创建、冷恢复、驻留和退出。监督表仅在查找、预留、发布与失效时短暂加锁，存储和驱动读取在锁外进行。同根请求共享一次恢复，最后一位等待者离开时释放预留。卸载保留可接续的关闭操作直至旧实例退出，硬删除、工作区清理和停机使相应的旧预留失效。
+       - 私有子模块 `session_hub::supervision` 按根会话协调创建、冷恢复、驻留和退出。监督表在查找、预留、发布、绑定更新与退出裁决时短暂加锁，存储和驱动调用在锁外进行。同根请求共享一次恢复，最后一位等待者离开时释放预留。卸载保留可接续的关闭操作直至旧实例退出，硬删除、工作区清理和停机使相应的旧预留失效。
+       - 共享守护的热队列按驱动记录已安装的原生绑定，独立于本地执行体和宿主操作租约。执行体收到回收通知后，在监督表内复核本次绑定、活动顺序、容量和忙闲状态。纯只读执行体按同一实例的在途挂接与订阅接收端存活，最后退订时由执行体复核退出。具体策略见[会话执行规格](../../openspec/specs/session-execution/spec.md)。
      - **`domain::ops`（运维治理）**：执行按 `(clientId, requestId)` 隔离的两级有界命令幂等（持久副作用同事务落 `control.db`，瞬态协调落内存有界 LRU）、不含敏感正文的最小安全审计，以及 `control.db` 一致性备份与跨机身份重置恢复规则（见 [ADR-0016](decisions.md)）。
   4. **基础设施窄端口层（`src/ports/`）**：定义纯抽象特征——`ports::control_store::ControlStore`（`control.db` 单写线程类型化事务端口）、`ports::snapshot::SnapshotRecoverySource`（启动/唤醒时读取快照水位与脏标记端口）与 `ports::harness::HarnessPort`（下行 Harness 会话驱动端口）；领域与编排代码零直接 SQL 与零进程 I/O，支持纯内存确定性并发测试。
 

@@ -11,7 +11,7 @@
 
 mod support;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,11 +19,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use auriga_contract::{
-    AccessScope, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
-    DriverTrackWire, EmptyCommandParams, HarnessConfigListResult, HarnessConfigRemoveParams,
-    HarnessConfigUpdateParams, HarnessIntegrationSource, HarnessReloadEnvParams,
-    HarnessRuntimeConfigItem, HelloFrame, PermissionDecisionInput, ServerFrame,
-    SessionConfigUpdateParams, SessionCreateParams, SessionPromptParams, StreamResumeCursor,
+    AccessScope, ClientFrame, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
+    DriverTrackWire, EmptyCommandParams, ExternalSessionsListParams, HarnessConfigListResult,
+    HarnessConfigRemoveParams, HarnessConfigUpdateParams, HarnessIntegrationSource,
+    HarnessReloadEnvParams, HarnessRuntimeConfigItem, HelloFrame, PermissionDecisionInput,
+    ServerFrame, SessionConfigUpdateParams, SessionCreateParams, SessionListParams,
+    SessionPromptParams, StreamResumeCursor, SubscriptionCloseReason, SubscriptionTarget,
     WatchState, WatchTopic,
 };
 use auriga_control_plane::domain::session_hub::{
@@ -31,6 +32,7 @@ use auriga_control_plane::domain::session_hub::{
     DEFAULT_SHARED_SERVER_IDLE_RECLAIM_SECONDS,
 };
 use auriga_control_plane::domain::trust::LocalPeerEvidence;
+use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_host::harness_adapter::{
     DEFAULT_TURN_IDLE_TIMEOUT, HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter,
     PluginHostOptions,
@@ -40,9 +42,10 @@ use auriga_host::login_env::LoginEnvProvider;
 use auriga_host::{HeadlessHost, HeadlessHostConfig, SharedDaemonIdleSleepOverride};
 use auriga_platform::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
+use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessRegistry;
 use auriga_transcript::{TurnPageDirection, blob_file_path};
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::{
     AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, admit_remote_client_grant,
     assert_dir_zero_secret_occurrences, find_mock_acp_exe, live_os_process_ids,
@@ -1047,6 +1050,179 @@ async fn d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2
     host.shutdown().await;
 }
 
+// 生产宿主和驱动，受管协议替身。实收参数、请求和进程身份仅证明本地交互。
+fn register_tiered_codex(cfg: &mut HeadlessHostConfig, wire: &Path, meta: &Path, delayed: bool) {
+    // 只指定可执行文件，走生产默认入口参数解析。
+    cfg.harness_registry = HarnessRegistryConfig::from_lookup(|key| {
+        (key == "AURIGA_CODEX_APP_SERVER_CMD").then(|| find_mock_codex_exe().display().to_string())
+    })
+    .expect("Codex registry");
+    cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(build_env_snapshot([
+        ("AURIGA_HOST_TEST_MOCK_CODEX", "1".to_owned()),
+        ("AURIGA_MOCK_CODEX_MODE", "shared_draining_swap".to_owned()),
+        ("AURIGA_MOCK_CODEX_LOG", wire.display().to_string()),
+        ("AURIGA_MOCK_CODEX_META_LOG", meta.display().to_string()),
+        (
+            "AURIGA_MOCK_UNSUBSCRIBE_MODE",
+            if delayed { "hang" } else { "ok" }.to_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_RESUME_OBSERVED_MODEL",
+            "observed-after-resume".to_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_RESUME_OBSERVED_SANDBOX",
+            "readOnly".to_owned(),
+        ),
+    ]))));
+}
+
+fn codex_launches(meta: &Path) -> Vec<u32> {
+    let log = fs::read_to_string(meta).expect("Codex launch log");
+    let pids: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("PID="))
+        .map(|pid| pid.parse().expect("Codex PID"))
+        .collect();
+    let args = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("ARGS="))
+        .map(|raw| serde_json::from_str::<Value>(raw).expect("Codex argv"))
+        .collect::<Vec<_>>();
+    assert_eq!(args, vec![json!(["app-server", "--stdio"]); pids.len()]);
+    pids
+}
+
+fn thread_id(host: &HeadlessHost, sid: &str) -> String {
+    let native = host
+        .control_store()
+        .get_session(sid)
+        .expect("session lookup")
+        .and_then(|record| record.native_session_id)
+        .expect("bound native thread");
+    native
+        .strip_prefix("codex-thread:")
+        .expect("Codex native ID")
+        .to_owned()
+}
+
+fn codex_requests(wire: &Path) -> Vec<Value> {
+    fs::read_to_string(wire)
+        .expect("Codex wire")
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).expect("Codex RPC"))
+        .collect()
+}
+
+async fn wait_unsubscribed(wire: &Path, expected: &str) {
+    let marker = format!("UNSUBSCRIBED={expected}");
+    tokio::time::timeout(WAIT, async {
+        while !fs::read_to_string(wire)
+            .expect("wire")
+            .lines()
+            .any(|line| line == marker)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("expected native unsubscribe");
+}
+
+async fn wait_for_process_release(host: &HeadlessHost, pid: u32) {
+    tokio::time::timeout(WAIT, async {
+        while host.process_registry().is_pid_managed(pid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("managed process did not exit");
+}
+
+// 同一次成功建连后，启动回合与注销另一根的相对顺序不固定。两者都必须在建连之后。
+fn assert_codex_turn(
+    calls: &[Value],
+    open: Option<(&str, Value)>,
+    thread: &str,
+    text: &str,
+    evicted: Option<&str>,
+) {
+    let mut requests = calls.iter().filter(|rpc| {
+        !matches!(
+            rpc["method"].as_str(),
+            Some("initialize" | "initialized" | "model/list")
+        )
+    });
+    let check = |rpc: &Value, method: &str, expected: &Value| {
+        assert_eq!(rpc["method"], method);
+        let mut body = rpc["params"].clone();
+        body.as_object_mut()
+            .expect("params object")
+            .retain(|_, value| !value.is_null());
+        assert!(
+            &body == expected,
+            "{method} 的线程、工作目录、输入或覆写项不符合预期"
+        );
+    };
+    if let Some((method, body)) = open {
+        check(requests.next().expect("native open"), method, &body);
+    }
+    let mut turn = Some(json!({"threadId": thread, "input": [{"type": "text", "text": text}]}));
+    let mut target = evicted;
+    for rpc in requests {
+        if rpc["method"] == "thread/unsubscribe" {
+            let id = target.take().expect("unexpected or duplicate eviction");
+            assert_eq!(rpc["params"], json!({"threadId": id}));
+        } else {
+            check(
+                rpc,
+                "turn/start",
+                &turn.take().expect("unexpected additional RPC"),
+            );
+        }
+    }
+    assert!(
+        turn.is_none() && target.is_none(),
+        "missing turn or eviction"
+    );
+}
+
+async fn browse(
+    client: &mut InProcessProtocolClient,
+    subscription: &str,
+    sid: &str,
+    cursor: Option<StreamResumeCursor>,
+    wire: &Path,
+    expected_calls: usize,
+) {
+    client
+        .send_raw(ClientFrame::Subscribe {
+            subscription_id: subscription.to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: sid.to_owned(),
+                resume_cursor: cursor,
+            },
+        })
+        .await;
+    // 同连接的状态请求在游标安装后处理。不能把短窗口内没收到帧当作已挂接。
+    active_session_count(client).await;
+    assert_eq!(codex_requests(wire).len(), expected_calls, "browse");
+}
+
+async fn leave(client: &mut InProcessProtocolClient, subscription: &str) {
+    client
+        .send_raw(ClientFrame::Unsubscribe {
+            subscription_id: subscription.to_owned(),
+        })
+        .await;
+    assert!(
+        matches!(client.next_frame(WAIT).await, Some(ServerFrame::SubscriptionClosed {
+        subscription_id, reason: SubscriptionCloseReason::Unsubscribed,
+    }) if subscription_id == subscription)
+    );
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e() {
@@ -1079,31 +1255,9 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
     let lru_wire = tmp_lru.sub("lru-wire.jsonl");
     let lru_meta = tmp_lru.sub("lru-meta.log");
     let (mut cfg_lru, ws_lru, _) = base_host_config(&tmp_lru, "lru");
-    let mut reg_lru = HarnessRegistryConfig::new();
-    reg_lru.register(
-        "codex",
-        HarnessCommandSpec {
-            program: find_mock_codex_exe(),
-            args: Vec::new(),
-            env_overrides: BTreeMap::from([
-                ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
-                (
-                    "AURIGA_MOCK_CODEX_MODE".to_owned(),
-                    "shared_draining_swap".to_owned(),
-                ),
-                (
-                    "AURIGA_MOCK_CODEX_LOG".to_owned(),
-                    lru_wire.to_string_lossy().into_owned(),
-                ),
-                (
-                    "AURIGA_MOCK_CODEX_META_LOG".to_owned(),
-                    lru_meta.to_string_lossy().into_owned(),
-                ),
-            ]),
-            ..HarnessCommandSpec::default()
-        },
-    );
-    cfg_lru.harness_registry = reg_lru;
+    register_tiered_codex(&mut cfg_lru, &lru_wire, &lru_meta, true);
+    cfg_lru.harness_request_timeout = Duration::from_secs(2);
+    let operation_timeout = cfg_lru.harness_request_timeout;
     cfg_lru.shared_server_idle_reclaim_override = Some(Duration::from_secs(60));
     cfg_lru.shared_daemon_idle_sleep_timeout =
         SharedDaemonIdleSleepOverride::After(Duration::from_secs(60));
@@ -1113,6 +1267,7 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
 
     // 先起 1 个保持在途运行态（带待决审批）的会话 s_busy，确保绝不被 LRU 淘汰。
     let sid_busy = create_session(&mut client_lru, &ws_lru, "codex", None, None).await;
+    assert!(!lru_meta.exists() && !lru_wire.exists());
     client_lru
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: sid_busy.clone(),
@@ -1136,58 +1291,149 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
         }
     };
 
-    // 顺序创建并完成 9 条空闲会话（> LRU 8）。
-    let mut idle_sids = Vec::with_capacity(9);
-    let mut first_pid: Option<String> = None;
-    let mut first_cursor: Option<StreamResumeCursor> = None;
+    let cwd = canonicalize_workspace_path(&ws_lru).expect("workspace");
+    let start = || Some(("thread/start", json!({"cwd": cwd})));
+    let busy_thread = thread_id(&host_lru, &sid_busy);
+    let initial = codex_requests(&lru_wire);
+    assert_codex_turn(&initial, start(), &busy_thread, "hold_in_flight", None);
+    let launches = codex_launches(&lru_meta);
+    let &[pid] = launches.as_slice() else {
+        panic!("expected one shared process")
+    };
+    let mut processed = initial.len();
+    let mut idle: Vec<(String, String, StreamResumeCursor)> = Vec::with_capacity(9);
     for idx in 0..9 {
         let sid = create_session(&mut client_lru, &ws_lru, "codex", None, None).await;
-        let (out, cursor) =
-            send_prompt_and_collect_with_cursor(&mut client_lru, &sid, &format!("lru-idle-{idx}"))
-                .await;
-        let pid = extract_swap_pid(&out);
-        if idx == 0 {
-            first_pid = Some(pid);
-            first_cursor = Some(cursor);
+        active_session_count(&mut client_lru).await;
+        assert_eq!(
+            codex_requests(&lru_wire).len(),
+            processed,
+            "create s{}",
+            idx + 1
+        );
+        let text = format!("lru-idle-{idx}");
+        let began = Instant::now();
+        let (out, cursor) = send_prompt_and_collect_with_cursor(&mut client_lru, &sid, &text).await;
+        assert_eq!(extract_swap_pid(&out), pid.to_string());
+        let thread = thread_id(&host_lru, &sid);
+        assert!(thread != busy_thread && idle.iter().all(|(_, id, _)| *id != thread));
+        let evicted = (idx >= 7).then(|| idle[idx - 7].1.as_str());
+        if let Some(old) = evicted {
+            wait_unsubscribed(&lru_wire, old).await;
         }
-        idle_sids.push(sid);
+        let calls = codex_requests(&lru_wire);
+        assert_codex_turn(&calls[processed..], start(), &thread, &text, evicted);
+        processed = calls.len();
+        if idx == 7 {
+            // 替身已收到 s1 的注销，延迟 10 秒回复。在生产注销租约到期前完成一次短查询。
+            client_lru
+                .send_command(CommandPayload::ExternalSessionsList(
+                    ExternalSessionsListParams {
+                        harness_id: "codex".to_owned(),
+                        workspace_path: ws_lru.display().to_string(),
+                        cursor: None,
+                    },
+                ))
+                .await
+                .expect("list while unsubscribe is pending");
+            assert!(began.elapsed() < operation_timeout, "查询未与注销租约重叠");
+            let calls = codex_requests(&lru_wire);
+            assert_eq!(calls.len(), processed + 1);
+            assert_eq!(calls[processed]["method"], "thread/list");
+            processed = calls.len();
+        }
+        idle.push((sid, thread, cursor));
     }
-    let first_pid = first_pid.expect("first_pid");
-    let first_cursor = first_cursor.expect("first_cursor");
-
-    // 等待最老空闲会话收到 thread/unsubscribe 卸载（总活跃容量上限 8：1 个 busy + 7 个最近热空闲 = 8，共淘汰 2 条）。
     wait_active_sessions_eq(&mut client_lru, 8).await;
-    let wire_after_lru = fs::read_to_string(&lru_wire).expect("read lru wire");
-    let unsub_count = wire_after_lru
-        .lines()
-        .filter(|l| l.starts_with("UNSUBSCRIBED="))
-        .count();
-    assert_eq!(
-        unsub_count, 2,
-        "超出 LRU(8) 总容量后应恰好退订 2 条最老空闲会话"
-    );
+    assert!(live_os_process_ids().expect("live pids").contains(&pid));
+    // 查看 s1 和仍热的 s3，逐次退订。再通过断连释放一次纯只读执行体。
+    let mut reader = InProcessProtocolClient::connect_local_owner(&host_lru).await;
+    let (s1, first_thread, first_cursor) = &idle[0];
+    let (s3, oldest_thread, oldest_cursor) = &idle[2];
+    browse(&mut reader, "cold", s1, None, &lru_wire, processed).await;
+    browse(
+        &mut reader,
+        "hot",
+        s3,
+        Some(*oldest_cursor),
+        &lru_wire,
+        processed,
+    )
+    .await;
+    for sub in ["hot", "cold"] {
+        leave(&mut reader, sub).await;
+        assert_eq!(
+            codex_requests(&lru_wire).len(),
+            processed,
+            "unsubscribe {sub}"
+        );
+    }
+    wait_active_sessions_eq(&mut client_lru, 8).await;
+    browse(
+        &mut reader,
+        "disconnect",
+        s1,
+        Some(*first_cursor),
+        &lru_wire,
+        processed,
+    )
+    .await;
+    assert_eq!(active_session_count(&mut reader).await, 9);
+    drop(reader);
+    wait_active_sessions_eq(&mut client_lru, 8).await;
+    assert_eq!(codex_requests(&lru_wire).len(), processed, "disconnect");
 
-    let meta_after_lru = fs::read_to_string(&lru_meta).expect("read lru meta");
-    let pids: HashSet<&str> = meta_after_lru
-        .lines()
-        .filter_map(|l| l.strip_prefix("PID="))
-        .collect();
-    assert_eq!(pids.len(), 1, "LRU 淘汰期间唯一共享守护 PID 必须保持存活");
-
-    // 对已被淘汰的最老会话 idle_sids[0] 重新订阅流游标后再发消息，应透明 thread/resume 唤醒并复用同 PID。
-    assert!(
-        client_lru
-            .subscribe_cursor(
-                &format!("sub-wake-{}", idle_sids[0]),
-                &idle_sids[0],
-                Some(first_cursor),
-            )
-            .await
-            .is_none()
+    browse(
+        &mut client_lru,
+        "wake",
+        s1,
+        Some(*first_cursor),
+        &lru_wire,
+        processed,
+    )
+    .await;
+    let (out, next) =
+        send_prompt_and_collect_with_cursor(&mut client_lru, s1, "wake-after-lru").await;
+    assert_eq!(next.generation, first_cursor.generation);
+    assert!(next.last_event_seq > first_cursor.last_event_seq);
+    assert_eq!(extract_swap_pid(&out), pid.to_string());
+    wait_unsubscribed(&lru_wire, oldest_thread).await;
+    let calls = codex_requests(&lru_wire);
+    assert_codex_turn(
+        &calls[processed..],
+        Some((
+            "thread/resume",
+            json!({"threadId": first_thread, "cwd": cwd}),
+        )),
+        first_thread,
+        "wake-after-lru",
+        Some(oldest_thread),
     );
-    let wake_out =
-        send_prompt_and_collect_text(&mut client_lru, &idle_sids[0], "wake-after-lru").await;
-    assert_eq!(extract_swap_pid(&wake_out), first_pid);
+    let CommandResponse::SessionList(list) = client_lru
+        .send_command(CommandPayload::SessionList(SessionListParams::default()))
+        .await
+        .expect("session list")
+    else {
+        panic!("expected session list")
+    };
+    let resumed = list
+        .sessions
+        .iter()
+        .find(|s| s.session_id == *s1)
+        .expect("s1");
+    assert_eq!(resumed.model.as_deref(), Some("observed-after-resume"));
+    assert_eq!(resumed.permission_mode.as_deref(), Some("read-only"));
+
+    let (s4, healthy, _) = &idle[3];
+    let out = send_prompt_and_collect_text(&mut client_lru, s4, "healthy").await;
+    assert_eq!(extract_swap_pid(&out), pid.to_string());
+    assert_codex_turn(
+        &codex_requests(&lru_wire)[calls.len()..],
+        None,
+        healthy,
+        "healthy",
+        None,
+    );
 
     // 释放 s_busy 审批并正常完结。
     let decided = client_lru
@@ -1210,46 +1456,38 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
             break;
         }
     }
+    assert_eq!(codex_launches(&lru_meta), [pid]);
+    assert!(host_lru.process_registry().is_pid_managed(pid));
     drop(client_lru);
     host_lru.shutdown().await;
+    assert!(
+        !live_os_process_ids()
+            .expect("after LRU shutdown")
+            .contains(&pid)
+    );
 
     // 3) D7 + D5：同宿主内 SessionProcess 先卸载（250ms），SharedServer 延后卸载（2500ms），全空置后守护休眠（350ms）。
     let tmp_diff = TempTestDir::new("d7-tiered-diff");
     let diff_wire = tmp_diff.sub("diff-wire.jsonl");
+    let diff_meta = tmp_diff.sub("diff-meta.log");
+    let acp_dump = tmp_diff.sub("acp-argv.json");
     let (mut cfg_diff, ws_diff, _) = base_host_config(&tmp_diff, "diff");
-    let mut reg_diff = HarnessRegistryConfig::new();
-    reg_diff.register(
-        "codex",
+    register_tiered_codex(&mut cfg_diff, &diff_wire, &diff_meta, false);
+    cfg_diff.harness_registry.register(
+        "mock",
         HarnessCommandSpec {
-            program: find_mock_codex_exe(),
+            program: find_mock_acp_exe(),
             args: Vec::new(),
             env_overrides: BTreeMap::from([
-                ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
+                ("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned()),
                 (
-                    "AURIGA_MOCK_CODEX_MODE".to_owned(),
-                    "shared_multi_tenant".to_owned(),
-                ),
-                (
-                    "AURIGA_MOCK_CODEX_LOG".to_owned(),
-                    diff_wire.to_string_lossy().into_owned(),
+                    "AURIGA_MOCK_ENV_DUMP_FILE".to_owned(),
+                    acp_dump.display().to_string(),
                 ),
             ]),
             ..HarnessCommandSpec::default()
         },
     );
-    reg_diff.register(
-        "mock",
-        HarnessCommandSpec {
-            program: find_mock_acp_exe(),
-            args: Vec::new(),
-            env_overrides: BTreeMap::from([(
-                "AURIGA_HOST_TEST_MOCK_ACP".to_owned(),
-                "1".to_owned(),
-            )]),
-            ..HarnessCommandSpec::default()
-        },
-    );
-    cfg_diff.harness_registry = reg_diff;
     cfg_diff.idle_reclaim_override = Some(Duration::from_millis(250));
     cfg_diff.shared_server_idle_reclaim_override = Some(Duration::from_millis(2500));
     cfg_diff.shared_daemon_idle_sleep_timeout =
@@ -1258,52 +1496,91 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
     let host_diff = HeadlessHost::start(cfg_diff).expect("start diff host");
     let mut client_diff = InProcessProtocolClient::connect_local_owner(&host_diff).await;
     let sid_codex = create_session(&mut client_diff, &ws_diff, "codex", None, None).await;
-    let (_, codex_diff_cursor) =
+    let started = Instant::now();
+    let (reply, codex_diff_cursor) =
         send_prompt_and_collect_with_cursor(&mut client_diff, &sid_codex, "codex-diff").await;
+    let original = thread_id(&host_diff, &sid_codex);
+    let old_pid = extract_swap_pid(&reply)
+        .parse::<u32>()
+        .expect("original PID");
+    assert_eq!(codex_launches(&diff_meta), [old_pid]);
+    let cwd = canonicalize_workspace_path(&ws_diff).expect("workspace");
+    let first_turn = codex_requests(&diff_wire);
+    assert_codex_turn(
+        &first_turn,
+        Some(("thread/start", json!({"cwd": cwd}))),
+        &original,
+        "codex-diff",
+        None,
+    );
     let sid_acp = create_session(&mut client_diff, &ws_diff, "mock", None, None).await;
     let _ = send_prompt_and_collect_text(&mut client_diff, &sid_acp, "acp-diff").await;
+    let acp: Value =
+        serde_json::from_slice(&fs::read(acp_dump).expect("ACP launch")).expect("ACP argv");
+    assert_eq!(acp["args"], json!([]));
+    let acp_pid = u32::try_from(acp["pid"].as_u64().expect("ACP PID")).expect("valid pid");
 
-    // SessionProcess(mock, 250ms) 先于 SharedServer(codex, 2500ms) 卸载，active_sessions 先降至 1。
+    // 先验证独立进程已退出，而共享线程仍在。
     wait_active_sessions_eq(&mut client_diff, 1).await;
+    wait_for_process_release(&host_diff, acp_pid).await;
+    assert!(host_diff.process_registry().is_pid_managed(old_pid));
+    assert_eq!(codex_requests(&diff_wire).len(), first_turn.len());
 
-    // 随后 SharedServer 到期卸载，且全路由空置越过 350ms 休眠阈值后受管守护 PID 退出归零。
+    // 共享线程只注销一次，随后才进入守护空置期。
+    wait_unsubscribed(&diff_wire, &original).await;
+    assert!(host_diff.process_registry().is_pid_managed(old_pid));
     wait_active_sessions_eq(&mut client_diff, 0).await;
-    let sleep_dl = Instant::now() + Duration::from_secs(4);
-    while Instant::now() < sleep_dl {
-        let live = live_os_process_ids().unwrap_or_default();
-        if !live
-            .iter()
-            .any(|&pid| host_diff.process_registry().is_pid_managed(pid))
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(40)).await;
-    }
-    let live_now = live_os_process_ids().unwrap_or_default();
+    wait_for_process_release(&host_diff, old_pid).await;
+    assert!(started.elapsed() >= Duration::from_millis(2500 + 350));
+    let live = live_os_process_ids().expect("after idle sleep");
+    assert!(!live.contains(&old_pid) && !live.contains(&acp_pid));
     assert!(
-        !live_now
+        !live
             .iter()
-            .any(|&pid| host_diff.process_registry().is_pid_managed(pid)),
-        "全路由空置越过休眠阈值后共享守护必须自动退出休眠"
+            .any(|&id| host_diff.process_registry().is_pid_managed(id))
+    );
+    let asleep = codex_requests(&diff_wire);
+    assert_eq!(asleep.len(), first_turn.len() + 1);
+    assert_eq!(asleep[first_turn.len()]["method"], "thread/unsubscribe");
+    assert_eq!(
+        asleep[first_turn.len()]["params"],
+        json!({"threadId": original})
     );
 
-    // 休眠后重新订阅流游标并再次发消息，可无感拉起并通过 thread/resume 恢复。
-    assert!(
-        client_diff
-            .subscribe_cursor(
-                &format!("sub-sleep-wake-{sid_codex}"),
-                &sid_codex,
-                Some(codex_diff_cursor),
-            )
-            .await
-            .is_none()
+    browse(
+        &mut client_diff,
+        "sleep-wake",
+        &sid_codex,
+        Some(codex_diff_cursor),
+        &diff_wire,
+        asleep.len(),
+    )
+    .await;
+    assert_eq!(codex_launches(&diff_meta), [old_pid]);
+    let (reply, resumed) =
+        send_prompt_and_collect_with_cursor(&mut client_diff, &sid_codex, "after-sleep-resume")
+            .await;
+    assert_eq!(resumed.generation, codex_diff_cursor.generation);
+    assert!(resumed.last_event_seq > codex_diff_cursor.last_event_seq);
+    let new_pid = extract_swap_pid(&reply)
+        .parse::<u32>()
+        .expect("resumed PID");
+    assert_eq!(codex_launches(&diff_meta), [old_pid, new_pid]);
+    assert!(host_diff.process_registry().is_pid_managed(new_pid));
+    assert_codex_turn(
+        &codex_requests(&diff_wire)[asleep.len()..],
+        Some(("thread/resume", json!({"threadId": original, "cwd": cwd}))),
+        &original,
+        "after-sleep-resume",
+        None,
     );
-    let resume_out =
-        send_prompt_and_collect_text(&mut client_diff, &sid_codex, "after-sleep-resume").await;
-    assert!(resume_out.contains("pid="));
-
     drop(client_diff);
     host_diff.shutdown().await;
+    assert!(
+        !live_os_process_ids()
+            .expect("after tiered shutdown")
+            .contains(&new_pid)
+    );
 }
 
 #[tokio::test]

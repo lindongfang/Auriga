@@ -14433,6 +14433,8 @@ mod cp01_session_init_config_tests {
 }
 
 mod p3_cp1_issue424_tests {
+    mod cold_subscription_limits;
+
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -15325,6 +15327,22 @@ mod p3_cp1_issue424_tests {
             .await;
             sids.push(sid);
         }
+        let hub = app_lru.session_hub();
+        assert_eq!(app_lru.active_session_count().await, 10);
+        assert!(hub.hot_order("codex").is_empty());
+        let mut changes = hub.subscribe_watch_revisions();
+        for sid in &sids {
+            hub.resume_session_only(sid).await.unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while hub.live_summaries().len() > 8 {
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(hub.hot_order("codex"), sids[2..]);
+        assert_eq!(state_lru.shutdown_calls.load(Ordering::SeqCst), 2);
         assert_eq!(app_lru.active_session_count().await, 8);
 
         let CommandOutcome::Ok {
@@ -15354,7 +15372,7 @@ mod p3_cp1_issue424_tests {
             assert!(active_gen_is_live(sid), "expected {sid} hot in LRU(8)");
         }
 
-        // 让当前最旧热线程 sids[2] 保持活跃运行中（关闭自动 turn end），新建 sids[10] 时须跳过 sids[2] 改淘汰 sids[3]。
+        // 让 sids[2] 进入运行态。单纯新建保持原顺序，实际建连才淘汰 sids[3]。
         state_lru.auto_finish_turns.store(false, Ordering::SeqCst);
         assert!(matches!(
             app_lru
@@ -15374,6 +15392,17 @@ mod p3_cp1_issue424_tests {
         ));
         let sid_10 =
             create_session_id(&app_lru, &owner_lru, "lru-mk-10", "codex", None, None).await;
+        assert_eq!(state_lru.shutdown_calls.load(Ordering::SeqCst), 2);
+        assert!(!hub.lru_contains(&sid_10));
+        hub.resume_session_only(&sid_10).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while hub.live_summaries().contains_key(&sids[3]) {
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(state_lru.shutdown_calls.load(Ordering::SeqCst), 3);
         assert_eq!(app_lru.active_session_count().await, 8);
         let CommandOutcome::Ok {
             response: CommandResponse::SessionList(list_lru_2),
