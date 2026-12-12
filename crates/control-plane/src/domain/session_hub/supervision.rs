@@ -24,7 +24,8 @@ pub(super) struct Supervisor(Mutex<Registry>);
 #[derive(Default)]
 struct Registry {
     roots: HashMap<String, Root>,
-    deleting: HashSet<String>,
+    deleting: HashMap<String, usize>,
+    config_updates: HashMap<String, Weak<ConfigUpdate>>,
     cleaning: HashSet<String>,
     stopped: bool,
     #[cfg(test)]
@@ -52,6 +53,7 @@ struct Loading {
 enum Owner {
     Creator {
         revoked: bool,
+        clear_config: bool,
     },
     Readers {
         count: usize,
@@ -105,7 +107,59 @@ impl Drop for Reservation {
     }
 }
 
+// 同根配置写入从读归档状态前到邮箱执行时共享身份。归档摘掉弱引用，
+// 使尚未执行的旧请求失效，包括跨恢复和邮箱关闭后重试的请求。
+pub(super) struct ConfigUpdate {
+    supervisor: Weak<Supervisor>,
+    sid: String,
+}
+
+impl ConfigUpdate {
+    fn matches(&self, table: &Registry) -> bool {
+        table
+            .config_updates
+            .get(&self.sid)
+            .is_some_and(|current| std::ptr::eq(current.as_ptr(), self))
+    }
+
+    pub(super) fn is_current(&self) -> bool {
+        self.supervisor
+            .upgrade()
+            .is_some_and(|supervisor| self.matches(&supervisor.lock()))
+    }
+}
+
+impl Drop for ConfigUpdate {
+    fn drop(&mut self) {
+        if let Some(supervisor) = self.supervisor.upgrade() {
+            let mut table = supervisor.lock();
+            if self.matches(&table) {
+                table.config_updates.remove(&self.sid);
+            }
+        }
+    }
+}
+
 impl Supervisor {
+    pub(super) fn begin_config_update(
+        self: &Arc<Self>,
+        sid: &str,
+    ) -> Result<Arc<ConfigUpdate>, ContractErrorCategory> {
+        let mut table = self.lock();
+        table.check(sid)?;
+        if let Some(update) = table.config_updates.get(sid).and_then(Weak::upgrade) {
+            return Ok(update);
+        }
+        let update = Arc::new(ConfigUpdate {
+            supervisor: Arc::downgrade(self),
+            sid: sid.to_owned(),
+        });
+        table
+            .config_updates
+            .insert(sid.to_owned(), Arc::downgrade(&update));
+        Ok(update)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Registry> {
         match self.0.lock() {
             Ok(registry) => registry,
@@ -123,7 +177,7 @@ impl Registry {
         if self.stopped {
             return Err(ContractErrorCategory::InternalUnavailable);
         }
-        if sid.trim().is_empty() || self.deleting.contains(sid) {
+        if sid.trim().is_empty() || self.deleting.contains_key(sid) {
             return Err(ContractErrorCategory::InvalidRequest);
         }
         Ok(())
@@ -148,13 +202,18 @@ impl Registry {
             .ok_or(ContractErrorCategory::InvalidRequest)
     }
 
-    fn validate(&self, sid: &str, instance: u64, path: &str) -> Result<(), ContractErrorCategory> {
+    fn validate(
+        &self,
+        sid: &str,
+        instance: u64,
+        path: &str,
+    ) -> Result<&Owner, ContractErrorCategory> {
         self.check(sid)?;
         let Some(Root::Loading(slot)) = self.roots.get(sid) else {
             return Err(ContractErrorCategory::InvalidRequest);
         };
         if slot.instance != instance
-            || matches!(slot.owner, Owner::Creator { revoked: true })
+            || matches!(slot.owner, Owner::Creator { revoked: true, .. })
             || slot.invalidated.is_cancelled()
             || self.cleaning.contains(path)
             || slot.overlapping_cleanup.contains(path)
@@ -162,7 +221,7 @@ impl Registry {
         {
             return Err(ContractErrorCategory::InvalidRequest);
         }
-        Ok(())
+        Ok(&slot.owner)
     }
 
     fn invalidate(&mut self, sid: &str) -> Option<CancellationToken> {
@@ -171,7 +230,7 @@ impl Registry {
         };
         let signal = slot.invalidated.clone();
         // 写库后可能还需补偿。创建者保持排他权直到守卫析构。
-        if let Owner::Creator { revoked } = &mut slot.owner {
+        if let Owner::Creator { revoked, .. } = &mut slot.owner {
             *revoked = true;
         } else {
             self.roots.remove(sid);
@@ -207,7 +266,13 @@ pub struct DeletingSessionGuard {
 
 impl Drop for DeletingSessionGuard {
     fn drop(&mut self) {
-        self.supervisor.lock().deleting.remove(&self.session_id);
+        let mut table = self.supervisor.lock();
+        if let Some(count) = table.deleting.get_mut(&self.session_id) {
+            *count -= 1;
+            if *count == 0 {
+                table.deleting.remove(&self.session_id);
+            }
+        }
     }
 }
 
@@ -352,6 +417,17 @@ impl SessionHub {
 
     /// 清除已归档会话的显式覆写，不关闭活动订阅。
     pub async fn clear_archived_session_runtime(&self, session_id: &str) {
+        {
+            let mut table = self.supervisor.lock();
+            table.config_updates.remove(session_id);
+            if let Some(Root::Loading(Loading {
+                owner: Owner::Creator { clear_config, .. },
+                ..
+            })) = table.roots.get_mut(session_id)
+            {
+                *clear_config = true;
+            }
+        }
         let mut cleared = None;
         loop {
             let action = {
@@ -403,11 +479,24 @@ impl SessionHub {
         &self,
         session_id: &str,
     ) -> Result<DeletingSessionGuard, ContractErrorCategory> {
+        self.guard_deletion(session_id, false)
+    }
+
+    // 只有创建失败的补偿可与触发失效的外部硬删重叠。两者都结束后才恢复准入。
+    pub(super) fn guard_deletion(
+        &self,
+        session_id: &str,
+        rollback: bool,
+    ) -> Result<DeletingSessionGuard, ContractErrorCategory> {
         let cancel = {
             let mut table = self.supervisor.lock();
-            if session_id.trim().is_empty() || !table.deleting.insert(session_id.to_owned()) {
+            if session_id.trim().is_empty()
+                || (!rollback && table.deleting.contains_key(session_id))
+            {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
+            *table.deleting.entry(session_id.to_owned()).or_default() += 1;
+            table.config_updates.remove(session_id);
             table.invalidate(session_id)
         };
         if let Some(cancel) = cancel {
@@ -427,7 +516,7 @@ impl SessionHub {
         if table.stopped {
             return Err(ContractErrorCategory::InternalUnavailable);
         }
-        Ok(table.deleting.contains(session_id))
+        Ok(table.deleting.contains_key(session_id))
     }
 
     /// 在工作区清理开始时撤销匹配的预留。
@@ -599,7 +688,10 @@ impl SessionHub {
                 path: Some(path.to_owned()),
                 overlapping_cleanup: HashSet::new(),
                 invalidated: reservation.invalidated.clone(),
-                owner: Owner::Creator { revoked: false },
+                owner: Owner::Creator {
+                    revoked: false,
+                    clear_config: false,
+                },
             }),
         );
         Ok(reservation)
@@ -783,12 +875,20 @@ impl SessionHub {
         config: Option<SessionConfigSnapshot>,
     ) -> ActorResult {
         let mut table = self.supervisor.lock();
-        table.validate(
+        let owner = table.validate(
             &reservation.sid,
             reservation.instance,
             &prepared.workspace_path,
         )?;
-        if let Some(config) = config {
+        if let Some(config) = config
+            && matches!(
+                owner,
+                Owner::Creator {
+                    clear_config: false,
+                    ..
+                }
+            )
+        {
             self.session_configs
                 .lock()
                 .map_err(|_| ContractErrorCategory::InternalUnavailable)?
@@ -819,16 +919,18 @@ impl SessionHub {
         record: SessionRecord,
         path: String,
         config: Option<SessionConfigSnapshot>,
-    ) -> ActorResult {
+    ) -> Result<TimelineGeneration, ContractErrorCategory> {
         self.ensure_idle_coordinator_started();
         let prepared = tokio::select! {
             biased;
             () = reservation.invalidated.cancelled() => return Err(self.interrupted()),
             result = self.prepare(reservation,Some((record,path))) => result?,
         };
+        // 发布即完成创建。淘汰别的根期间本实例可能已正常卸载，不能再据旧邮箱回滚。
+        let generation = prepared.initial_gen;
         let handle = self.publish(reservation, prepared, config)?;
         self.after_publish(&reservation.sid, &handle).await;
-        Ok(handle)
+        Ok(generation)
     }
 
     pub(super) async fn get_or_recover_actor(&self, session_id: &str) -> ActorResult {
@@ -967,6 +1069,21 @@ pub(super) async fn run_idle_coordinator(
     {}
 }
 
+impl Registry {
+    fn hot_count(&self, lru: &SharedServerLruTracker, harness_id: &str) -> usize {
+        // 关闭中的实例仍保留退出凭据和 LRU 位置，但不再占用驻留配额。
+        lru.by_harness
+            .get(harness_id)
+            .into_iter()
+            .flatten()
+            .filter(|sid| {
+                self.live(sid)
+                    .is_some_and(|handle| handle.harness_id == harness_id && !handle.tx.is_closed())
+            })
+            .count()
+    }
+}
+
 impl SessionHub {
     async fn evict_shared_server_lru_if_needed(
         &self,
@@ -980,7 +1097,7 @@ impl SessionHub {
             let Ok(lru) = self.shared_server_lru.lock() else {
                 return;
             };
-            if lru.len_for(harness_id) <= capacity {
+            if table.hot_count(&lru, harness_id) <= capacity {
                 return;
             }
             // 候选快照同时固定实例，防止等待前一个淘汰回执时同 ID 已被重建。
@@ -995,15 +1112,14 @@ impl SessionHub {
         };
 
         for (candidate_sid, candidate_instance) in candidates {
-            let over_capacity = self
-                .shared_server_lru
-                .lock()
-                .is_ok_and(|lru| lru.len_for(harness_id) > capacity);
-            if !over_capacity {
-                break;
-            }
             let target = {
                 let table = self.supervisor.lock();
+                let Ok(lru) = self.shared_server_lru.lock() else {
+                    return;
+                };
+                if table.hot_count(&lru, harness_id) <= capacity {
+                    break;
+                }
                 if table
                     .live(keep_session_id)
                     .is_none_or(|h| h.actor_instance_id != keep_instance)

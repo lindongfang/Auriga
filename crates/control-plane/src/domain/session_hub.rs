@@ -2,8 +2,8 @@
 
 mod supervision;
 
+use supervision::{ConfigUpdate, Prepared, Supervisor, run_idle_coordinator};
 pub use supervision::{DeletingSessionGuard, WorkspaceCleaningGuard};
-use supervision::{Prepared, Supervisor, run_idle_coordinator};
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
@@ -680,6 +680,7 @@ enum ActorCommand {
     },
     UpdateConfig {
         params: SessionConfigUpdateParams,
+        update: Arc<ConfigUpdate>,
         reply: oneshot::Sender<Result<(), ContractErrorCategory>>,
     },
     InspectForFork {
@@ -825,11 +826,16 @@ impl SessionActorHandle {
         }
     }
 
-    async fn update_config(&self, params: SessionConfigUpdateParams) -> Result<(), ActorCallError> {
+    async fn update_config(
+        &self,
+        params: SessionConfigUpdateParams,
+        update: Arc<ConfigUpdate>,
+    ) -> Result<(), ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ActorCommand::UpdateConfig {
                 params,
+                update,
                 reply: reply_tx,
             })
             .await
@@ -1204,10 +1210,6 @@ impl SharedServerLruTracker {
         for hid in empty_harnesses {
             self.by_harness.remove(&hid);
         }
-    }
-
-    fn len_for(&self, harness_id: &str) -> usize {
-        self.by_harness.get(harness_id).map_or(0, VecDeque::len)
     }
 
     fn candidates_oldest_first(&self, harness_id: &str, keep_session_id: &str) -> Vec<String> {
@@ -3646,8 +3648,16 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             let _ = reply.send(res);
             true
         }
-        ActorCommand::UpdateConfig { params, reply } => {
-            let res = ctx.handle_update_config(params).await;
+        ActorCommand::UpdateConfig {
+            params,
+            update,
+            reply,
+        } => {
+            let res = if update.is_current() {
+                ctx.handle_update_config(params).await
+            } else {
+                Err(ContractErrorCategory::InvalidRequest)
+            };
             let _ = reply.send(res);
             true
         }
@@ -4442,11 +4452,11 @@ impl SessionHub {
         } else {
             None
         };
-        let handle = match self
+        let generation = match self
             .initialize_created(&reservation, stored, bound_ws_path, config)
             .await
         {
-            Ok(h) => h,
+            Ok(generation) => generation,
             Err(err) => {
                 self.rollback_new_session(&session_id).await;
                 if let Some(ref wt_path) = created_wt_cleanup_path {
@@ -4455,22 +4465,10 @@ impl SessionHub {
                 return Err(SessionCreateError::ActorInitFailed(err));
             }
         };
-        let sub = match handle.subscribe(None).await {
-            Ok(s) => s,
-            Err(err) => {
-                self.rollback_new_session(&session_id).await;
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
-                }
-                return Err(SessionCreateError::ActorSubscribeFailed(
-                    err.into_contract_error(),
-                ));
-            }
-        };
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
         Ok(SessionCreatedResult {
             session_id,
-            generation: sub.generation,
+            generation,
             capabilities,
         })
     }
@@ -4567,17 +4565,22 @@ impl SessionHub {
 
     /// 首次自动登记外部会话后若后续校验或唤醒失败，回滚刚创建的孤儿会话记录及内存状态。
     pub async fn rollback_new_session(&self, session_id: &str) {
-        let _delete_guard = self.begin_deleting_session(session_id).ok();
+        let Ok(guard) = self.guard_deletion(session_id, true) else {
+            return;
+        };
         self.delete_active_session(session_id).await;
         let sink = Arc::clone(&self.snapshot_sink);
-        let sid_snap = session_id.to_owned();
-        let snap_bridge = tokio::task::spawn_blocking(move || sink.delete_session_hard(&sid_snap));
-        let _ = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, snap_bridge).await;
         let store = Arc::clone(&self.control_store);
         let sid = session_id.to_owned();
-        let bridge = tokio::task::spawn_blocking(move || store.delete_session_hard(&sid));
-        let _ = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge).await;
-        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+        let watch = self.watch_tx.clone();
+        // 等待方取消或超时时，已提交的阻塞写仍持有删除权，直到两次补偿都返回。
+        let bridge = tokio::task::spawn_blocking(move || {
+            let _ = sink.delete_session_hard(&sid);
+            let _ = store.delete_session_hard(&sid);
+            drop(guard);
+            watch.send_modify(|rev| *rev = rev.wrapping_add(1));
+        });
+        let _ = tokio::time::timeout(STORE_BRIDGE_TIMEOUT * 2, bridge).await;
     }
 
     /// 仅唤醒/确认已绑定原生会话的恢复能力（不发送新提示词）。
@@ -4920,11 +4923,11 @@ impl SessionHub {
             }
         };
 
-        let new_handle = match self
+        let generation = match self
             .initialize_created(&reservation, stored, target_ws_path, None)
             .await
         {
-            Ok(h) => h,
+            Ok(generation) => generation,
             Err(err) => {
                 self.rollback_new_session(&forked_session_id).await;
                 if let Some(ref wt_path) = created_wt_cleanup_path {
@@ -4933,22 +4936,12 @@ impl SessionHub {
                 return Err(err);
             }
         };
-        let sub = match new_handle.subscribe(None).await {
-            Ok(s) => s,
-            Err(err) => {
-                self.rollback_new_session(&forked_session_id).await;
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
-                }
-                return Err(err.into_contract_error());
-            }
-        };
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
 
         Ok(SessionForkedResult {
             source_session_id: source_session_id.to_owned(),
             forked_session_id,
-            generation: sub.generation,
+            generation,
         })
     }
 
@@ -5158,9 +5151,7 @@ impl SessionHub {
         params: SessionConfigUpdateParams,
     ) -> Result<(), ContractErrorCategory> {
         let _ = validate_session_config_syntax(&params)?;
-        if self.is_deleting_session(&params.session_id)? {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
+        let update = self.supervisor.begin_config_update(&params.session_id)?;
         let store = Arc::clone(&self.control_store);
         let sid = params.session_id.clone();
         let record = tokio::time::timeout(
@@ -5179,13 +5170,16 @@ impl SessionHub {
         }
 
         let handle = self.get_or_recover_actor(&params.session_id).await?;
-        match handle.update_config(params.clone()).await {
+        match handle
+            .update_config(params.clone(), Arc::clone(&update))
+            .await
+        {
             Ok(()) => Ok(()),
             Err(ActorCallError::Command(cat)) => Err(cat),
             Err(ActorCallError::ActorClosed) => {
                 let recovered = self.get_or_recover_actor(&params.session_id).await?;
                 recovered
-                    .update_config(params)
+                    .update_config(params, update)
                     .await
                     .map_err(ActorCallError::into_contract_error)
             }

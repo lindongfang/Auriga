@@ -845,7 +845,29 @@ async fn d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2
         .filter_map(|l| l.strip_prefix("OBSERVED_THREAD_START_CONFIG="))
         .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
         .collect();
-    assert!(thread_obs.len() >= 2);
+    assert_eq!(thread_obs.len(), 2);
+    // 核对真实线缆顺序和线程身份，防止丢失绑定后另起线程也通过零覆写断言。
+    let calls: Vec<Value> = wire_text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|call| {
+            matches!(
+                call["method"].as_str(),
+                Some("thread/resume" | "turn/start")
+            )
+        })
+        .collect();
+    let [first, .., resume, last] = calls.as_slice() else {
+        panic!("missing initial turn, resume or final turn");
+    };
+    assert_eq!(first["method"], "turn/start");
+    let original = first["params"]["threadId"]
+        .as_str()
+        .expect("first turn thread");
+    assert_eq!(resume["method"], "thread/resume");
+    assert_eq!(resume["params"]["threadId"], original);
+    assert_eq!(last["method"], "turn/start");
+    assert_eq!(last["params"]["threadId"], original);
     assert!(thread_obs[0]["model"].is_null());
     assert!(thread_obs[0]["sandbox"].is_null());
     assert!(thread_obs[0]["approvalPolicy"].is_null());

@@ -13,8 +13,8 @@
 | ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
 | --- | --- | --- | --- | --- | --- | --- |
 | WP1 | SC1、SC2 与 SC3 的正常恢复，跨根隔离及同根合并 | 无 | coder | `crates/control-plane/src/domain/session_hub.rs`、`crates/control-plane/src/domain/session_hub/`、`crates/control-plane/src/m2_tests.rs` 及其测试子模块、`docs/architecture/modules.md` | 可复现的屏障回归、私有监督表、共享准备和唯一发布、模块职责 | PV1，覆盖 SESS-042 至 SESS-044、SESS-049 |
-| WP2 | SC2、SC3，创建与退出、旧结果失效 | WP1 | coder | WP1 路径及 `crates/control-plane/src/tests.rs` | 创建与派生预留、硬删与工作区清理失效、退出协调、停机关闭准入、竞态回归与职责说明 | PV1 至 PV5，覆盖 SESS-045 至 SESS-048、SESS-050，重跑 WP1 |
-| WP3 | SC1 至 SC4，集成交付 | WP2 | 独立 tester、reviewer 与主执行者 | `testing/runs/isolate-root-session-recovery/`、本变更 `plan.md` 和 `tasks.md` | 同一提交的验收、检视、问题闭环与结果摘要 | PV0 至 PV5，逐项核验 SESS-042 至 SESS-050 |
+| WP2 | SC2、SC3，创建与退出、旧结果失效 | WP1 | coder | WP1 路径及 `crates/control-plane/src/tests.rs`、`crates/host/tests/harness_governance_d1_d11_e2e.rs` | 创建与派生预留、硬删与工作区清理失效、退出协调、停机关闭准入、竞态回归与职责说明 | PV1 至 PV5，覆盖 SESS-045 至 SESS-048、SESS-050，重跑 WP1 |
+| WP3 | SC1 至 SC4，集成交付 | WP2 | 独立 tester、reviewer 与主执行者 | `testing/runs/isolate-root-session-recovery/`、本变更 `tests.md`、`plan.md` 和 `tasks.md` | 同一提交的验收、检视、问题闭环与结果摘要 | PV0 至 PV5，逐项核验 SESS-042 至 SESS-050 |
 
 ## Merge Order
 
@@ -42,7 +42,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Security] 主子串行、唯一发布、取消和过期结果隔离。[Lens-Harness] 保活和退出归属、恢复零隐式覆写、屏障与线缆断言 | PV0 通过，六份产物经独立审阅，无未关闭阻断项，按仓库规则完成必要的 R2 | passed | R1 -> R2 (clean-pass)。基线 `85b85bac`，PV0 通过。R1 审阅六份产物，增量复核并关闭 RSR-01。独立 R2 对照归档入口、配置写回、退出与恢复路径复核修订方案和 SESS-047，并核对准入、主子唯一邮箱、共享守护隔离和恢复零隐式覆写。无新增 blocker 或 major。 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Security] 真实代码与回归对照、等待者和实例退出、审批唯一性。[Lens-Harness] 下行参数、单会话取消和跨根隔离 | 同一提交独立验收与检视通过，阻断问题闭环 | pending | 尚未提交实现 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Security] 真实代码与回归对照、等待者和实例退出、审批唯一性。[Lens-Harness] 下行参数、单会话取消和跨根隔离 | 同一提交独立验收与检视通过，阻断问题闭环 | blocked | R1 与 tester 独立核查干净提交 `0b739c8e`，发现 RSR-02 至 RSR-05，待原提出者复核和独立 R2 |
 
 ## Main E2E
 
@@ -66,12 +66,17 @@ PV3 和 PV4 使用本机协议客户端经 `Hello`、真实宿主和控制面访
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | RSR-01 | 编码前 R1 [Lens-Harness] | major | pre-code R1，基线 `85b85bac` | 初版归档先删缓存再向邮箱请求清理。在途配置更新此时完成会重新写入保留覆写（`session_hub.rs` 第 3536、3561 行），原邮箱命令仅清执行体字段（第 3725 行）。卸载后恢复会重新下发已撤销的配置。 | pre-code R1 修订，`design.md` 与 SESS-047 | closed | R1 复核了先等邮箱或排空、再核验实例并清缓存的顺序。SESS-047 用驱动应答屏障固定交错，核对实际恢复、旧配置零重发及未归档对照。实现待集成验收。 |
+| RSR-02 | 集成 R1 [Lens-Security] | major | `0b739c8e` | 新建或派生发布后仍向旧邮箱订阅，等待淘汰时目标重建会误触按 ID 回滚。返回发布代际，去掉临时订阅。 | 待提交 | open | SESS-045 发布后重建 |
+| RSR-03 | 集成 R1 [Lens-Harness] | major | `0b739c8e` | 归档清理后，装配中的初始配置和等待恢复的旧更新会重新写入。取消发布初始配置，按身份撤销迟到写入。 | 待提交 | open | SESS-045、SESS-047 的归档与对照组 |
+| RSR-04 | 集成 R1 [Lens-Harness] | major | `0b739c8e` | 退出项仍计入容量，其他根被多淘汰。两次容量判定均只计有效驻留实例。 | 待提交 | open | SESS-047 退出期间保留 B 原订阅 |
+| RSR-05 | 集成 tester | major | `0b739c8e` | 调用方取消后回滚写仍在执行，同根能读到待删除记录。让同步删除任务持有守卫并覆盖与硬删重叠的情形。 | 待提交 | open | SESS-045 取消补偿 |
 
 ## Verification Results
 
-- 受测集成提交尚未生成，独立验收未执行。
+- 首轮独立验收和检视针对 `0b739c8ed06a74ec346f3f6dae9f9a6fa113cde8`。PV0 至 PV5 的既有定向检查通过，追加诊断两次复现 RSR-05。扩充 SESS-045、SESS-047 后，在原生产代码上 5 项新回归全部失败。受管 Codex 协议替身补充断言恢复方法和前后线程身份。
 - Windows 基线 `85b85bac` 的诊断探针在 A 放行前未等到 B、C 完成，放行后同一批请求成功。现有控制面 109 项、文档测试 14 项、依赖与治理 19 项及 PV3、PV4 的 6 项宿主回归通过。硬删除进程存活检查因沙箱限制首次失败，沙箱外复核通过。此处只记录基线，不能代替修复验收。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| SESS-042 至 SESS-050 | 独立 tester | 尚无 | not-run | 等待受测实现 |
+| SESS-042 至 SESS-044、SESS-046、SESS-048 至 SESS-050 | 独立 tester | `0b739c8e` | passed | 屏障、取消、错误重试、删除、停机、定序及 19 项治理和 6 项宿主回归通过 |
+| SESS-045、SESS-047 | 独立 tester | `0b739c8e` | blocked | 原断言通过，取消补偿追加诊断失败。待复测新增交错及回归 |

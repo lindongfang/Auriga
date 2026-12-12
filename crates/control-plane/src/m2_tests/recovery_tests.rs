@@ -456,3 +456,35 @@ async fn sess_046_completed_delete_or_cleanup_invalidates_late_reads_only_for_ta
         assert_eq!(f.harness.resume_calls.load(Ordering::SeqCst), 0);
     }
 }
+
+#[tokio::test]
+async fn sess_047_archive_during_cold_recovery_rejects_pending_model_update() {
+    let f = Fixture::new(&["a"]);
+    let hub = &f.hub;
+    let mut barrier = f.snapshots.reads.pause("a");
+    let update = hub.update_session_config(auriga_contract::SessionConfigUpdateParams {
+        session_id: "a".into(),
+        model: Some("custom-before-archive".into()),
+        permission_mode: None,
+        session_options: std::collections::BTreeMap::new(),
+    });
+    let archive = async {
+        barrier.wait().await;
+        // 更新已读到未归档记录，冷恢复尚未发布可接收清理命令的执行体。
+        assert!(f.store.session_reads.count("a") > 0);
+        assert!(hub.active_instance("a").is_none());
+        f.store.set_session_archived("a", true, 2).unwrap();
+        let cleared = timeout(DEADLINE, hub.clear_archived_session_runtime("a")).await;
+        barrier.open().await;
+        cleared
+    };
+    let (result, cleared) = tokio::join!(update, archive);
+    let configs = hub.session_configs();
+    let summaries = hub.live_summaries();
+    hub.shutdown_all().await;
+
+    cleared.expect("archive cleanup must finish before cold recovery resumes");
+    assert_eq!(result, Err(ContractErrorCategory::InvalidRequest));
+    assert!(!configs.contains_key("a"));
+    assert!(summaries.get("a").is_none_or(|s| s.model.is_none()));
+}

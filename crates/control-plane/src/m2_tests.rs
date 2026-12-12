@@ -2564,6 +2564,8 @@ struct ManualHarnessPort {
     supports_revert: bool,
     supports_fork: bool,
     lifecycle: crate::ports::harness::HarnessNativeLifecycle,
+    default_model: Option<String>,
+    initial_models: Mutex<Vec<Option<String>>>,
     start_calls: AtomicUsize,
     resume_calls: AtomicUsize,
     last_events_tx: Mutex<Option<mpsc::Sender<HarnessStreamEvent>>>,
@@ -2576,6 +2578,8 @@ impl ManualHarnessPort {
             supports_revert: false,
             supports_fork: false,
             lifecycle: crate::ports::harness::HarnessNativeLifecycle::default(),
+            default_model: None,
+            initial_models: Mutex::default(),
             start_calls: AtomicUsize::new(0),
             resume_calls: AtomicUsize::new(0),
             last_events_tx: Mutex::new(None),
@@ -2600,6 +2604,7 @@ impl HarnessPort for ManualHarnessPort {
             auriga_contract::HarnessCapabilities {
                 supports_revert: self.supports_revert,
                 supports_fork: self.supports_fork,
+                default_model: self.default_model.clone(),
                 ..Default::default()
             }
         })
@@ -2610,6 +2615,22 @@ impl HarnessPort for ManualHarnessPort {
         _harness_id: &str,
     ) -> BoxFuture<'_, crate::ports::harness::HarnessNativeLifecycle> {
         Box::pin(async move { self.lifecycle })
+    }
+
+    fn start_session_with_config(
+        &self,
+        spec: HarnessLaunchSpec,
+        initial: crate::ports::harness::HarnessInitialSessionConfig,
+    ) -> BoxFuture<'_, Result<crate::ports::harness::StartedHarnessSession, ContractErrorCategory>>
+    {
+        let applied = initial.model.is_some() && self.default_model.is_some();
+        self.initial_models.lock().unwrap().push(initial.model);
+        Box::pin(async move {
+            Ok(crate::ports::harness::StartedHarnessSession {
+                session: self.start_session(spec).await?,
+                initial_config_applied: applied,
+            })
+        })
     }
 
     fn fork_thread(

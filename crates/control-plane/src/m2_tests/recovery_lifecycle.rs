@@ -2,7 +2,9 @@
 use super::m2_3_tests::M23MemorySnapshot;
 use super::recovery_tests::{Barrier, ReadProbe, seed_root};
 use super::*;
-use crate::domain::session_hub::{CursorSubscription, SessionHub, SessionStreamEvent};
+use crate::domain::session_hub::{
+    CursorSubscription, DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY, SessionHub, SessionStreamEvent,
+};
 use crate::ports::harness::HarnessNativeLifecycle;
 use crate::ports::snapshot::{SessionDirtyState, SnapshotWatermark};
 use crate::ports::worktree::{WorktreeCreateRequest, WorktreePort, WorktreePrepared};
@@ -41,6 +43,12 @@ pub(super) struct LifecycleHooks {
 }
 
 impl LifecycleHooks {
+    fn pause_assembly(&self) -> oneshot::Receiver<(SessionRecord, Barrier)> {
+        let (tx, rx) = oneshot::channel();
+        *self.next.lock().unwrap() = Some(NextCreate::PauseAssembly(tx));
+        rx
+    }
+
     pub(super) fn create_session(
         &self,
         inner: &InMemoryControlStore,
@@ -154,6 +162,14 @@ async fn exercise<F: Future<Output = ()> + Send + 'static>(
     roots: &[&str],
     test: impl FnOnce(Fixture) -> F,
 ) {
+    exercise_with_capacity(roots, DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY, test).await;
+}
+
+async fn exercise_with_capacity<F: Future<Output = ()> + Send + 'static>(
+    roots: &[&str],
+    capacity: usize,
+    test: impl FnOnce(Fixture) -> F,
+) {
     let store = Arc::new(FaultyControlStore::new());
     for sid in roots {
         seed_root(&store, sid);
@@ -161,6 +177,7 @@ async fn exercise<F: Future<Output = ()> + Send + 'static>(
     let harness = Arc::new(ManualHarnessPort {
         supports_fork: true,
         lifecycle: HarnessNativeLifecycle::SharedServer,
+        default_model: Some("native-default".into()),
         ..ManualHarnessPort::new()
     });
     let trees = Arc::new(Worktrees::default());
@@ -175,7 +192,8 @@ async fn exercise<F: Future<Output = ()> + Send + 'static>(
             snapshots.memory.clone(),
             harness.clone(),
         )
-        .with_worktree_port(trees.clone()),
+        .with_worktree_port(trees.clone())
+        .with_shared_server_hot_lru_capacity(capacity),
     );
     let case = test(Fixture {
         hub: hub.clone(),
@@ -227,11 +245,14 @@ impl Fixture {
     }
 }
 
-async fn create_target(hub: Arc<SessionHub>, fork: bool) -> Result<String, ContractErrorCategory> {
+async fn create_target(
+    hub: Arc<SessionHub>,
+    fork: bool,
+) -> Result<(String, TimelineGeneration), ContractErrorCategory> {
     if fork {
         hub.fork_session_with_worktree("source", Some(true), None, None)
             .await
-            .map(|r| r.forked_session_id)
+            .map(|r| (r.forked_session_id, r.generation))
     } else {
         hub.create_session_with_worktree(
             "/repo/source".into(),
@@ -242,7 +263,7 @@ async fn create_target(hub: Arc<SessionHub>, fork: bool) -> Result<String, Contr
             None,
         )
         .await
-        .map(|r| r.session_id)
+        .map(|r| (r.session_id, r.generation))
     }
 }
 
@@ -260,8 +281,7 @@ async fn sess_045_create_and_fork_keep_exclusive_reservation_until_publish_or_co
             exercise(&["source"], move |f| async move {
                 let source = f.prepare_source().await;
                 let hooks = &f.store.lifecycle;
-                let (tx, rx) = oneshot::channel();
-                *hooks.next.lock().unwrap() = Some(NextCreate::PauseAssembly(tx));
+                let rx = hooks.pause_assembly();
                 let mut tasks = JoinSet::new();
                 let creator = tasks.spawn(create_target(f.hub.clone(), fork));
                 let (record, mut assembly) = rx.await.unwrap();
@@ -278,7 +298,10 @@ async fn sess_045_create_and_fork_keep_exclusive_reservation_until_publish_or_co
                 match finish {
                     Finish::Publish => {
                         assembly.open().await;
-                        assert_eq!(tasks.join_next().await.unwrap().unwrap().unwrap(), *sid);
+                        let (created, generation) =
+                            tasks.join_next().await.unwrap().unwrap().unwrap();
+                        assert_eq!(created, *sid);
+                        assert_eq!(f.hub.session_generation(sid), Some(generation));
                         let target = f.hub.active_instance(sid).unwrap();
                         f.hub.ensure_session_ready(sid).await.unwrap();
                         f.hub.subscribe_session(sid, None).await.unwrap();
@@ -329,6 +352,56 @@ async fn sess_045_create_and_fork_keep_exclusive_reservation_until_publish_or_co
 }
 
 #[tokio::test]
+async fn sess_045_cancelled_creator_cannot_expose_record_awaiting_rollback_delete() {
+    for (fork, overlap) in [(false, false), (true, false), (false, true), (true, true)] {
+        exercise(&["source"], move |f| async move {
+            let source = f.prepare_source().await;
+            let hooks = &f.store.lifecycle;
+            let written = hooks.pause_assembly();
+            let mut tasks = JoinSet::new();
+            let creator = tasks.spawn(create_target(f.hub.clone(), fork));
+            let (record, mut assembly) = written.await.unwrap();
+            let sid = &record.session_id;
+            assembly.wait().await;
+            let mut rollback = hooks.deletes.pause(sid);
+            let mut external = Some(f.hub.begin_deleting_session(sid).unwrap());
+            if !overlap {
+                drop(external.take());
+            }
+            assembly.open().await;
+            rollback.wait().await;
+            creator.abort();
+            assert!(tasks.join_next().await.unwrap().unwrap_err().is_cancelled());
+            drop(external);
+            assert!(f.hub.begin_deleting_session(sid).is_err());
+            assert!(f.store.inner.get_session(sid).unwrap().is_some());
+            let retry = f.hub.ensure_session_ready(sid).await;
+            let during = f.hub.active_instance(sid);
+
+            // 屏障刚放行时，阻塞线程仍可能还未执行内存库删除。
+            rollback.open().await;
+            while f.store.inner.get_session(sid).unwrap().is_some()
+                || f.hub.is_deleting_session(sid).unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+            let after = f.hub.ensure_session_ready(sid).await;
+            assert_eq!(retry, Err(InvalidRequest));
+            assert_eq!(during, None);
+            assert_eq!(after, Err(InvalidRequest));
+            assert_eq!(hooks.deletes.count(sid), 1);
+            assert_eq!(f.snapshots.reads.count(sid), 1);
+            assert_eq!(f.hub.active_instance(sid), None);
+            assert!(!f.hub.live_summaries().contains_key(sid));
+            assert!(!f.hub.lru_contains(sid));
+            assert_eq!(f.hub.active_instance("source"), Some(source));
+            assert_eq!(f.hub.active_session_count().await, 1);
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn sess_045_create_and_fork_store_conflict_preserves_existing_record() {
     for fork in [false, true] {
         exercise(&["source"], move |f| async move {
@@ -352,6 +425,129 @@ async fn sess_045_create_and_fork_store_conflict_preserves_existing_record() {
             assert_eq!(f.hub.active_instance(sid), None);
             f.hub.ensure_session_ready(sid).await.unwrap();
             assert_eq!(f.hub.active_instance("source"), Some(source));
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn sess_045_creator_finishing_lru_eviction_cannot_roll_back_rebuilt_root() {
+    for fork in [false, true] {
+        exercise_with_capacity(&["source"], 1, move |f| async move {
+            let hub = &f.hub;
+            f.prepare_source().await;
+            hub.resume_session_only("source").await.unwrap();
+            let (evicting, resume) = f.harness.calls.shutdowns.pause("source");
+            let written = f.store.lifecycle.pause_assembly();
+            let mut creator = JoinSet::new();
+            creator.spawn(create_target(hub.clone(), fork));
+            let (record, mut assembly) = written.await.unwrap();
+            let sid = &record.session_id;
+            assembly.wait().await;
+            assembly.open().await;
+            evicting.await.unwrap();
+            let published = hub.active_instance(sid).unwrap();
+            let initial = hub.session_generation(sid).unwrap();
+            hub.unload_session(sid).await;
+
+            // 重建者也可能等待同一个淘汰回执。独立订阅验证新实例已可接收命令。
+            let mut watch = hub.subscribe_watch_revisions();
+            let mut recovery = JoinSet::new();
+            let next = hub.clone();
+            let target = sid.clone();
+            recovery.spawn(async move { next.ensure_session_ready(&target).await });
+            while hub.active_instance(sid).is_none() {
+                watch.changed().await.unwrap();
+            }
+            let rebuilt = hub.active_instance(sid).unwrap();
+            assert_ne!(rebuilt, published);
+            let mut sub = hub.subscribe_session(sid, None).await.unwrap();
+            assert_ne!(sub.generation, initial);
+            resume.send(()).unwrap();
+            let result = creator.join_next().await.unwrap().unwrap();
+            recovery.join_next().await.unwrap().unwrap().unwrap();
+            assert_eq!(result, Ok((sid.clone(), initial)));
+            assert_eq!(hub.active_instance(sid), Some(rebuilt));
+            assert_eq!(hub.session_generation(sid), Some(sub.generation));
+            assert!(hub.lru_contains(sid));
+            assert_eq!(f.store.lifecycle.deletes.count(sid), 0);
+            assert_eq!(f.store.inner.get_session(sid).unwrap().as_ref(), Some(&record));
+            assert!(f.trees.0.lock().unwrap().is_empty());
+            f.prompt(sid).await.unwrap();
+            assert!(matches!(
+                sub.events.recv().await,
+                Some(SessionStreamEvent::Delta(frame))
+                    if frame.stamp.generation() == sub.generation && frame.delta.kind == TimelineItemKind::UserPrompt
+            ));
+        }).await;
+    }
+}
+
+#[tokio::test]
+async fn sess_045_archive_during_assembly_discards_initial_override_before_publish() {
+    for archive in [false, true] {
+        exercise(&[], move |f| async move {
+            let written = f.store.lifecycle.pause_assembly();
+            let mut creator = JoinSet::new();
+            let hub = f.hub.clone();
+            creator.spawn(async move {
+                hub.create_session_with_options(
+                    "/repo/new".into(),
+                    "codex".into(),
+                    None,
+                    Some("chosen".into()),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+            });
+            let (record, mut assembly) = written.await.unwrap();
+            let sid = &record.session_id;
+            assembly.wait().await;
+            assert!(!f.hub.session_configs().contains_key(sid));
+            if archive {
+                f.store
+                    .set_session_archived(sid, true, record.updated_at_ms + 1)
+                    .unwrap();
+                f.hub.clear_archived_session_runtime(sid).await;
+            }
+            assembly.open().await;
+            let created = creator.join_next().await.unwrap().unwrap().unwrap();
+            assert_eq!(created.session_id, *sid);
+            assert_eq!(
+                created.capabilities.default_model.as_deref(),
+                Some("native-default")
+            );
+            let expected = (!archive).then_some("chosen");
+            let configs = f.hub.session_configs();
+            assert_eq!(
+                configs
+                    .get(sid)
+                    .and_then(|c| c.pending_override_model.as_deref()),
+                expected
+            );
+            assert!(
+                configs
+                    .get(sid)
+                    .is_none_or(|c| c.retained_override_model.is_none())
+            );
+            assert_eq!(f.hub.live_summaries()[sid].model.as_deref(), expected);
+            if archive {
+                f.store
+                    .set_session_archived(sid, false, record.updated_at_ms + 2)
+                    .unwrap();
+            }
+            f.prompt(sid).await.unwrap();
+            assert_eq!(
+                *f.harness.initial_models.lock().unwrap(),
+                [expected.map(str::to_owned)]
+            );
+            assert_eq!(
+                f.hub.live_summaries()[sid].model.as_deref(),
+                expected.or(Some("native-default"))
+            );
         })
         .await;
     }
@@ -408,6 +604,43 @@ async fn sess_047_late_snapshot_after_unload_cannot_replace_rebuilt_actor() {
         assert_eq!(f.snapshots.reads.count("a"), 2);
         assert_resumed_prompt(&f, sub, latest).await;
         assert_eq!(*f.harness.calls.prompts.lock().unwrap(), ["a"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sess_047_unloading_root_does_not_evict_idle_subscriber_from_shared_server() {
+    exercise_with_capacity(&["a", "b", "c"], 2, |f| async move {
+        let hub = &f.hub;
+        f.prompt("a").await.unwrap();
+        let mut sub = hub.subscribe_session("b", None).await.unwrap();
+        let idle = hub.active_instance("b").unwrap();
+        let (closing, resume) = f.harness.calls.shutdowns.pause("a");
+        let mut tasks = JoinSet::new();
+        let unloading = hub.clone();
+        tasks.spawn(async move { unloading.unload_session("a").await });
+        closing.await.unwrap();
+
+        hub.ensure_session_ready("c").await.unwrap();
+        let added = hub.active_instance("c").unwrap();
+        let check_residents = || {
+            assert_eq!(hub.active_instance("b"), Some(idle));
+            assert_eq!(hub.active_instance("c"), Some(added));
+            assert!(hub.lru_contains("b") && hub.lru_contains("c"));
+            assert!(!sub.events.is_closed());
+        };
+        check_residents();
+        resume.send(()).unwrap();
+        tasks.join_next().await.unwrap().unwrap();
+        check_residents();
+        assert_eq!(hub.active_session_count().await, 2);
+        assert!(!hub.lru_contains("a"));
+        f.prompt("b").await.unwrap();
+        assert!(
+            matches!(sub.events.recv().await, Some(SessionStreamEvent::Delta(frame))
+            if frame.stamp.generation() == sub.generation)
+        );
+        assert_eq!(f.snapshots.reads.count("b"), 1);
     })
     .await;
 }
