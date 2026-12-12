@@ -44,7 +44,7 @@ impl<V> Default for ProbeEntryState<V> {
     }
 }
 
-type MergeFn<V> = Box<dyn Fn(Option<&V>, V) -> V + Send + Sync>;
+type MergeFn<V> = Box<dyn Fn(Option<V>, V) -> V + Send + Sync>;
 
 /// 泛型能力探测缓存：统一封装按 key 世代递增失效、`(K, u64)` Singleflight 单飞、
 /// 失败冷却窗口与自定义同世代值合并策略。
@@ -68,7 +68,7 @@ where
     #[must_use]
     pub(crate) fn new<M>(failure_cooldown: Duration, merge_fn: M) -> Self
     where
-        M: Fn(Option<&V>, V) -> V + Send + Sync + 'static,
+        M: Fn(Option<V>, V) -> V + Send + Sync + 'static,
     {
         Self {
             states: RwLock::new(HashMap::new()),
@@ -82,7 +82,7 @@ where
     #[must_use]
     pub(crate) fn with_default_cooldown<M>(merge_fn: M) -> Self
     where
-        M: Fn(Option<&V>, V) -> V + Send + Sync + 'static,
+        M: Fn(Option<V>, V) -> V + Send + Sync + 'static,
     {
         Self::new(DEFAULT_PROBE_FAILURE_COOLDOWN, merge_fn)
     }
@@ -173,7 +173,8 @@ where
         if entry.generation != expected_gen {
             return false;
         }
-        entry.cached = Some((self.merge_fn)(entry.cached.as_ref(), incoming));
+        // 交出旧值，允许合并函数复用当前世代的工作区索引，避免每次新建复制整表。
+        entry.cached = Some((self.merge_fn)(entry.cached.take(), incoming));
         entry.probed_in_generation |= mark_probed;
         entry.last_failure_at = None;
         true
@@ -292,14 +293,14 @@ mod tests {
     }
 
     fn non_degrading_merge(
-        existing: Option<&SampleValue>,
+        existing: Option<SampleValue>,
         mut incoming: SampleValue,
     ) -> SampleValue {
         let Some(prev) = existing else {
             return incoming;
         };
         if incoming.items.is_empty() && !prev.items.is_empty() {
-            incoming.items.clone_from(&prev.items);
+            incoming.items = prev.items;
         }
         if incoming.note.is_none() {
             incoming.note = prev.note;

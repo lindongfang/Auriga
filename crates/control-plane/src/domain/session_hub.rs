@@ -15,16 +15,15 @@ use std::time::Duration;
 use auriga_contract::{
     ApprovalCardPayload, ApprovalCardStatus, ApprovalDecidedResult, ContractErrorCategory,
     CursorStreamFrame, DeltaMergeMode, DiagnosticNoticeKind, DiagnosticNoticePayload,
-    DriverTrackWire, ElicitationCardStatus, ElicitationDecisionInput, ElicitationMode,
-    ElicitationOpenUrlParams, ElicitationOpenUrlResult, ElicitationRespondParams,
-    ElicitationRespondedResult, FileDiffEntry, FileDiffPayload, HarnessCapabilities,
-    MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput, PermissionOptionWire, PlanChecklistItem,
-    PlanChecklistItemStatus, PlanChecklistPayload, ReviewTargetWire, SessionConfigUpdateParams,
-    SessionCreatedResult, SessionForkedResult, SessionOptionScopeWire, SessionPromptAcceptedResult,
-    SessionRevertedResult, SessionReviewStartedResult, SessionSteeredResult, StreamLaggedNotice,
-    StreamResumeCursor, SubagentDelegationPayload, SubagentStatus, TimelineDelta,
-    TimelineEventStamp, TimelineGeneration, TimelineItemKind, TurnIdleWarningPayload,
-    UserPromptStatus,
+    ElicitationCardStatus, ElicitationDecisionInput, ElicitationMode, ElicitationOpenUrlParams,
+    ElicitationOpenUrlResult, ElicitationRespondParams, ElicitationRespondedResult, FileDiffEntry,
+    FileDiffPayload, HarnessCapabilities, MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput,
+    PermissionOptionWire, PlanChecklistItem, PlanChecklistItemStatus, PlanChecklistPayload,
+    ReviewTargetWire, SessionConfigUpdateParams, SessionCreatedResult, SessionForkedResult,
+    SessionOptionScopeWire, SessionPromptAcceptedResult, SessionRevertedResult,
+    SessionReviewStartedResult, SessionSteeredResult, StreamLaggedNotice, StreamResumeCursor,
+    SubagentDelegationPayload, SubagentStatus, TimelineDelta, TimelineEventStamp,
+    TimelineGeneration, TimelineItemKind, TurnIdleWarningPayload, UserPromptStatus,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -36,9 +35,8 @@ use crate::domain::elicitation::{
     ElicitationTracker, PendingElicitation, build_elicitation_timeline_delta,
 };
 use crate::domain::session_config::{
-    SessionConfigValidationError, is_unprobed_standard_acp,
-    validate_configured_against_capabilities,
-    validate_initial_session_config_with_options_detailed, validate_options_for_scope_detailed,
+    SessionConfigValidationError, validate_configured_against_capabilities,
+    validate_initial_session_config_with_source, validate_options_for_scope_detailed,
     validate_options_syntax_detailed, validate_session_config_syntax,
     validate_session_config_update, validate_turn_options,
 };
@@ -52,8 +50,8 @@ use crate::ports::harness::{
     HarnessAvailabilityError, HarnessElicitationDecision, HarnessElicitationRequest,
     HarnessFileDiffItem, HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessNativeLifecycle,
     HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest, HarnessPort,
-    HarnessSessionHandle, HarnessStreamEvent, SessionOptionPatch, StartedHarnessSession,
-    TurnPromptOptions,
+    HarnessSessionHandle, HarnessStreamEvent, PermissionModeSource, SessionCapabilities,
+    SessionOptionPatch, StartedHarnessSession, TurnPromptOptions,
 };
 use crate::ports::snapshot::{
     NoopSnapshotReadSource, SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource,
@@ -1528,13 +1526,8 @@ impl ActorContext {
     async fn ensure_harness_ready(
         &mut self,
     ) -> Result<Arc<dyn HarnessSessionHandle>, ContractErrorCategory> {
-        let target_patch = SessionOptionPatch {
-            model: self.pending_override_model.clone(),
-            permission_mode: self.pending_override_permission_mode.clone(),
-            session_options: self.pending_override_session_options.clone(),
-        };
         let (handle, _) = self
-            .ensure_harness_ready_with_target_config(target_patch, true)
+            .ensure_harness_ready_with_target_config(SessionOptionPatch::default(), true)
             .await?;
         Ok(handle)
     }
@@ -1563,7 +1556,8 @@ impl ActorContext {
                     .then(|| self.retained_override_model.clone())
                     .flatten()
             });
-        let eff_mode: Option<String> = target_patch
+        let explicit_mode_update = target_patch.permission_mode.is_some();
+        let mut eff_mode: Option<String> = target_patch
             .permission_mode
             .or_else(|| self.pending_override_permission_mode.clone())
             .or_else(|| {
@@ -1581,8 +1575,10 @@ impl ActorContext {
         for (k, v) in target_patch.session_options {
             eff_session_options.insert(k, v);
         }
-        let has_target_config =
-            eff_model.is_some() || eff_mode.is_some() || !eff_session_options.is_empty();
+        // 已知的工作区候选只负责前置校验，不授权新连接提前消费权限。
+        let snapshot = self.cold_session_capabilities().await;
+        let dynamic = snapshot.permission_source != PermissionModeSource::Static;
+        let defer_config = dynamic && eff_mode.is_some();
 
         let (opened, initial_config_applied) = if let Some(native_id) = &self.native_session_id {
             let opened = self
@@ -1591,10 +1587,15 @@ impl ActorContext {
                 .await?;
             (opened, false)
         } else {
-            let initial_cfg = HarnessInitialSessionConfig {
-                model: eff_model.clone(),
-                permission_mode: eff_mode.clone(),
-                session_options: eff_session_options.clone(),
+            // 启动端只返回整份配置是否已应用。待复核时整份延后，避免部分消费或重复下发。
+            let initial_cfg = if defer_config {
+                HarnessInitialSessionConfig::default()
+            } else {
+                HarnessInitialSessionConfig {
+                    model: eff_model.clone(),
+                    permission_mode: eff_mode.clone(),
+                    session_options: eff_session_options.clone(),
+                }
             };
             let StartedHarnessSession {
                 session,
@@ -1603,41 +1604,50 @@ impl ActorContext {
                 .harness_port
                 .start_session_with_config(spec, initial_cfg)
                 .await?;
-            (session, initial_config_applied)
+            (session, initial_config_applied && !defer_config)
         };
 
-        let effective_caps = if let Some(caps) = opened.session_capabilities.clone() {
-            caps
-        } else if is_unprobed_standard_acp(&self.capabilities) {
-            self.harness_port.capabilities(&self.harness_id).await
-        } else {
-            self.capabilities.clone()
+        let effective_caps = match opened.session_capabilities {
+            Some(caps) => caps,
+            None if dynamic => {
+                // 没有本连接快照时清除历史权限，后续活跃更新也不能借用目录声明。
+                let mut caps = snapshot.capabilities;
+                caps.permission_modes.clear();
+                caps.default_permission_mode = None;
+                caps
+            }
+            None => snapshot.capabilities,
         };
-
+        if let Err(err) = validate_configured_against_capabilities(
+            eff_model.as_deref(),
+            eff_mode.as_deref(),
+            &effective_caps,
+        ) {
+            let _ = opened.handle.shutdown().await;
+            return Err(err);
+        }
+        if !eff_session_options.is_empty()
+            && let Err(err) = validate_options_for_scope_detailed(
+                &eff_session_options,
+                SessionOptionScopeWire::Session,
+                &effective_caps,
+                false,
+            )
+        {
+            let _ = opened.handle.shutdown().await;
+            return Err(err.category());
+        }
+        if defer_config
+            && !is_resume
+            && !explicit_mode_update
+            && eff_mode == effective_caps.default_permission_mode
+        {
+            eff_mode = None;
+        }
         let mut applied_via_set_config = false;
-        if has_target_config && !initial_config_applied {
-            if (is_unprobed_standard_acp(&self.capabilities)
-                || opened.session_capabilities.is_some())
-                && let Err(err) = validate_configured_against_capabilities(
-                    eff_model.as_deref(),
-                    eff_mode.as_deref(),
-                    &effective_caps,
-                )
-            {
-                let _ = opened.handle.shutdown().await;
-                return Err(err);
-            }
-            if !eff_session_options.is_empty()
-                && let Err(err) = validate_options_for_scope_detailed(
-                    &eff_session_options,
-                    SessionOptionScopeWire::Session,
-                    &effective_caps,
-                    false,
-                )
-            {
-                let _ = opened.handle.shutdown().await;
-                return Err(err.category());
-            }
+        if !initial_config_applied
+            && (eff_model.is_some() || eff_mode.is_some() || !eff_session_options.is_empty())
+        {
             let target_set_patch = SessionOptionPatch {
                 model: eff_model.clone(),
                 permission_mode: eff_mode.clone(),
@@ -1657,29 +1667,6 @@ impl ActorContext {
                 return Err(apply_err.category);
             }
             applied_via_set_config = true;
-        } else if has_target_config {
-            if (is_unprobed_standard_acp(&self.capabilities)
-                || opened.session_capabilities.is_some())
-                && let Err(err) = validate_configured_against_capabilities(
-                    eff_model.as_deref(),
-                    eff_mode.as_deref(),
-                    &effective_caps,
-                )
-            {
-                let _ = opened.handle.shutdown().await;
-                return Err(err);
-            }
-            if !eff_session_options.is_empty()
-                && let Err(err) = validate_options_for_scope_detailed(
-                    &eff_session_options,
-                    SessionOptionScopeWire::Session,
-                    &effective_caps,
-                    false,
-                )
-            {
-                let _ = opened.handle.shutdown().await;
-                return Err(err.category());
-            }
         }
 
         let mut bound_native_id: Option<String> = None;
@@ -1908,8 +1895,7 @@ impl ActorContext {
         if has_capability(&self.capabilities) || self.harness.is_some() {
             return Ok(());
         }
-        let refreshed = self.harness_port.capabilities(&self.harness_id).await;
-        self.capabilities = refreshed;
+        self.capabilities = self.cold_session_capabilities().await.capabilities;
         if !has_capability(&self.capabilities) {
             let _ = self.ensure_harness_ready().await?;
         }
@@ -1958,7 +1944,7 @@ impl ActorContext {
             validate_options_syntax_detailed(&options.turn_options)
                 .map_err(SessionConfigValidationError::category)?;
             if self.harness.is_none() && self.capabilities.option_descriptors.is_empty() {
-                self.capabilities = self.harness_port.capabilities(&self.harness_id).await;
+                self.capabilities = self.cold_session_capabilities().await.capabilities;
             }
             validate_turn_options(&options.turn_options, &self.capabilities)?
         };
@@ -3476,6 +3462,18 @@ impl ActorContext {
         Ok((native_id, self.capabilities.clone()))
     }
 
+    async fn cold_session_capabilities(&self) -> SessionCapabilities {
+        // 已绑定的原生会话需由恢复响应确认，不能套用同一目录的新建结论。
+        self.harness_port
+            .session_capabilities(
+                &self.harness_id,
+                self.native_session_id
+                    .is_none()
+                    .then_some(self.workspace_path.as_str()),
+            )
+            .await
+    }
+
     async fn handle_update_config(
         &mut self,
         params: SessionConfigUpdateParams,
@@ -3483,51 +3481,34 @@ impl ActorContext {
         let syntax = validate_session_config_syntax(&params)?;
 
         let mut applied_on_open = false;
-        if self.harness.is_none() {
-            // D3 移除静态模型白名单后，仅当显式请求权限模式且本地尚无权限枚举，或携带扩展选项且本地尚无声明时按需刷新能力快照。
-            let missing_permission_modes =
-                syntax.permission_mode.is_some() && self.capabilities.permission_modes.is_empty();
-            let missing_option_descriptors = !syntax.session_options.is_empty()
-                && self.capabilities.option_descriptors.is_empty();
-            if missing_permission_modes || missing_option_descriptors {
-                let refreshed = self.harness_port.capabilities(&self.harness_id).await;
-                self.capabilities = refreshed;
-                let still_missing = syntax.permission_mode.is_some()
-                    && self.capabilities.permission_modes.is_empty();
-                // 扩展选项严格先校验能力白名单，不因未声明键盲目唤醒标准 ACP 子进程。
-                if !syntax.session_options.is_empty() {
-                    let _ = validate_options_for_scope_detailed(
-                        &syntax.session_options,
-                        SessionOptionScopeWire::Session,
-                        &self.capabilities,
+        if self.harness.is_none()
+            && (syntax.permission_mode.is_some() || !syntax.session_options.is_empty())
+        {
+            let snapshot = self.cold_session_capabilities().await;
+            validate_options_for_scope_detailed(
+                &syntax.session_options,
+                SessionOptionScopeWire::Session,
+                &snapshot.capabilities,
+                false,
+            )
+            .map_err(SessionConfigValidationError::category)?;
+            if syntax.permission_mode.is_some()
+                && snapshot.permission_source == PermissionModeSource::Pending
+            {
+                // 建连时合并待下发项，成功后仅发布最终快照。
+                let (_, applied) = self
+                    .ensure_harness_ready_with_target_config(
+                        SessionOptionPatch {
+                            model: syntax.model,
+                            permission_mode: syntax.permission_mode,
+                            session_options: syntax.session_options,
+                        },
                         false,
                     )
-                    .map_err(SessionConfigValidationError::category)?;
-                }
-                if still_missing && self.capabilities.driver_track == DriverTrackWire::StandardAcp {
-                    let eff_model = syntax
-                        .model
-                        .clone()
-                        .or_else(|| self.pending_override_model.clone());
-                    let eff_mode = syntax
-                        .permission_mode
-                        .clone()
-                        .or_else(|| self.pending_override_permission_mode.clone());
-                    let mut eff_opts = self.pending_override_session_options.clone();
-                    eff_opts.extend(syntax.session_options.clone());
-                    // 跳过建连中间 Watch 脉冲并在成功下发合并目标配置后免除二次重复 RPC。
-                    let (_, applied) = self
-                        .ensure_harness_ready_with_target_config(
-                            SessionOptionPatch {
-                                model: eff_model,
-                                permission_mode: eff_mode,
-                                session_options: eff_opts,
-                            },
-                            false,
-                        )
-                        .await?;
-                    applied_on_open = applied;
-                }
+                    .await?;
+                applied_on_open = applied;
+            } else {
+                self.capabilities = snapshot.capabilities;
             }
         }
 
@@ -4314,29 +4295,25 @@ impl SessionHub {
             .await
             .map_err(SessionCreateError::HarnessUnavailable)?;
 
-        let has_explicit_init_cfg =
-            model.is_some() || permission_mode.is_some() || !session_options.is_empty();
-        let mut cached_caps: Option<HarnessCapabilities> = None;
-        let initial_cfg = if has_explicit_init_cfg {
-            let caps = self.harness_port.capabilities(&harness_id).await;
-            let patch = validate_initial_session_config_with_options_detailed(
-                model.as_deref(),
-                permission_mode.as_deref(),
-                &session_options,
-                &caps,
+        // 新工作树的实际路径尚未确定，不得继承源工作区的权限结论。
+        let SessionCapabilities {
+            capabilities,
+            permission_source,
+        } = self
+            .harness_port
+            .session_capabilities(
+                &harness_id,
+                (!wants_worktree).then_some(canonical_ws.as_str()),
             )
-            .map_err(SessionCreateError::InitialConfig)?;
-            cached_caps = Some(caps);
-            patch
-        } else {
-            validate_initial_session_config_with_options_detailed(
-                None,
-                None,
-                &BTreeMap::new(),
-                &HarnessCapabilities::default(),
-            )
-            .map_err(SessionCreateError::InitialConfig)?
-        };
+            .await;
+        let initial_cfg = validate_initial_session_config_with_source(
+            model.as_deref(),
+            permission_mode.as_deref(),
+            &session_options,
+            &capabilities,
+            permission_source,
+        )
+        .map_err(SessionCreateError::InitialConfig)?;
 
         let seq = self.next_session_seq.fetch_add(1, Ordering::Relaxed);
         let now_ms = current_unix_ms();
@@ -4448,17 +4425,14 @@ impl SessionHub {
             }
         };
 
-        let capabilities = match cached_caps {
-            Some(caps) => caps,
-            None => self.harness_port.capabilities(&harness_id).await,
-        };
-        // D2：等于默认值的初始配置归一为 None，避免首连或首轮发送冗余覆写参数。
+        // 动态驱动的历史默认值仅用于展示，必须等本连接确认后才能剥离显式权限请求。
         let pending_model = initial_cfg
             .model
             .filter(|m| capabilities.default_model.as_deref() != Some(m.as_str()));
-        let pending_mode = initial_cfg
-            .permission_mode
-            .filter(|pm| capabilities.default_permission_mode.as_deref() != Some(pm.as_str()));
+        let pending_mode = initial_cfg.permission_mode.filter(|pm| {
+            permission_source != PermissionModeSource::Static
+                || capabilities.default_permission_mode.as_deref() != Some(pm.as_str())
+        });
         let pending_session_options = initial_cfg.session_options;
         let config = if pending_model.is_some()
             || pending_mode.is_some()

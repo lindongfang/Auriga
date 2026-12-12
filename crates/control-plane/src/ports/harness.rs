@@ -507,7 +507,7 @@ pub struct OpenedHarnessSession {
     pub handle: Arc<dyn HarnessSessionHandle>,
     /// 下行流式更新事件接收端。
     pub events: mpsc::Receiver<HarnessStreamEvent>,
-    /// 建连或恢复握手阶段实际发现的协议能力清单（缺失时沿用适配器静态能力）。
+    /// 本次连接实际发现的能力。动态权限请求必须由此快照确认，缺失时仅静态声明可兜底。
     pub session_capabilities: Option<HarnessCapabilities>,
     /// 对端在新建或恢复响应中汇报的初始模型（仅供展示，不自动下发 `set_session_config`）。
     pub initial_model: Option<String>,
@@ -794,6 +794,25 @@ impl HarnessAvailabilityError {
     }
 }
 
+/// 权限枚举的权威来源，与线协议上的能力展示字段分离。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PermissionModeSource {
+    /// 端口自身的声明已完整，允许打开结果省略快照。
+    Static,
+    /// 需等本次连接发现，暂不对照枚举或默认项。
+    Pending,
+    /// 当前范围已可前置校验（含空枚举），下发前仍必须由本次连接复核。
+    Confirmed,
+}
+
+/// 创建或冷态配置时的只读快照，工作区未知时不得沿用其他工作区的结论。
+pub struct SessionCapabilities {
+    /// 当前范围内可用的能力声明。
+    pub capabilities: HarnessCapabilities,
+    /// 权限模式的校验依据。
+    pub permission_source: PermissionModeSource,
+}
+
 /// 控制面向下行 ACP 驱动发起调度的依赖反转端口。
 pub trait HarnessPort: Send + Sync {
     /// 在 `session_create` 阶段执行零子进程的目标 Harness 可用性前置校验。
@@ -905,6 +924,21 @@ pub trait HarnessPort: Send + Sync {
     /// 异步查询指定 Harness 协议轨道与原生高阶能力声明清单。
     fn capabilities(&self, _harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
         Box::pin(async { HarnessCapabilities::default() })
+    }
+
+    /// 零探测读取创建期快照。工作区为规范路径，新工作树尚待分配时为 `None`。
+    /// 既有静态端口沿用自身的能力声明，建连才能发现权限的驱动应显式覆写。
+    fn session_capabilities<'a>(
+        &'a self,
+        harness_id: &'a str,
+        _workspace: Option<&'a str>,
+    ) -> BoxFuture<'a, SessionCapabilities> {
+        Box::pin(async move {
+            SessionCapabilities {
+                capabilities: self.capabilities(harness_id).await,
+                permission_source: PermissionModeSource::Static,
+            }
+        })
     }
 
     /// 通过短连接请求从指定原生线程派生独立新原生线程（返回新 `native_session_id`）。

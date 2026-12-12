@@ -7,7 +7,7 @@ use std::time::Duration;
 use auriga_contract::{ContractErrorCategory, HarnessCapabilities};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessInitialSessionConfig,
-    HarnessLaunchSpec, OpenedHarnessSession, StartedHarnessSession,
+    HarnessLaunchSpec, OpenedHarnessSession, SessionCapabilities, StartedHarnessSession,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
@@ -173,6 +173,16 @@ pub trait HarnessDriverBackend: Send + Sync {
         _env_snap: &LoginEnvSnapshot,
     ) -> HarnessCapabilities {
         self.capabilities_for(harness_id)
+    }
+
+    /// 动态驱动从缓存读取工作区的新建能力，不启动探针。
+    /// 返回 `None` 的后端由适配器沿用含登录环境的静态能力查询。
+    fn session_capabilities_for(
+        &self,
+        _harness_id: &str,
+        _workspace: Option<&str>,
+    ) -> Option<SessionCapabilities> {
+        None
     }
 
     /// 按需刷新驱动的可发现能力（原生共享守护如 `model/list`，标准 ACP 后端通过受控中立空目录零落盘 `initialize` 按需单飞前置探测并缓存；其他未覆写后端默认空操作）。

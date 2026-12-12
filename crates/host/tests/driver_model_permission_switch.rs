@@ -3411,6 +3411,326 @@ async fn acp_058_session_new_only_acp_zero_token_connect_sync_and_non_degrading(
     );
 }
 
+async fn create_with_mode(
+    client: &mut InProcessProtocolClient,
+    ws: &Path,
+    mode: Option<&str>,
+) -> Result<String, ContractErrorCategory> {
+    let CommandResponse::SessionCreate(created) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "agy".to_owned(),
+            title: None,
+            model: None,
+            permission_mode: mode.map(str::to_owned),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: BTreeMap::new(),
+        }))
+        .await
+        .map_err(|(category, _)| category)?
+    else {
+        panic!("expected SessionCreate");
+    };
+    Ok(created.session_id)
+}
+
+async fn saved_permission_after_handshake(client: &mut InProcessProtocolClient) -> Option<String> {
+    let CommandResponse::HarnessConfigList(list) = client
+        .send_command(CommandPayload::HarnessConfigList(
+            auriga_contract::EmptyCommandParams {},
+        ))
+        .await
+        .expect("catalog")
+    else {
+        panic!("catalog")
+    };
+    let entry = list
+        .harnesses
+        .into_iter()
+        .find(|h| h.harness_id == "agy")
+        .expect("agy");
+    assert!(entry.capabilities.supports_interactive_approval);
+    assert!(entry.capabilities.permission_modes.is_empty());
+    entry.default_permission_mode
+}
+
+#[tokio::test]
+async fn sess_058_saved_permission_is_checked_only_after_session_new() {
+    for mode in [Some("plan"), Some("edit"), None] {
+        let tmp = TempTestDir::new("sess-058");
+        let ws = tmp.sub("ws");
+        std::fs::create_dir_all(&ws).expect("workspace");
+        write_preseeded_harness_config(
+            &tmp.sub("data"),
+            &serde_json::json!({
+                "version": 1, "entries": { "agy": { "enabled": true, "defaultPermissionMode": mode } }
+            }),
+        );
+        let log = tmp.sub("probe.jsonl");
+        let mut registry = HarnessRegistryConfig::new();
+        registry.register(
+            "agy",
+            build_probe_acp_spec(&log, Some("agy"), false, None, None, None),
+        );
+        let host = HeadlessHost::start_with_device_verifier(
+            build_host_config(&tmp, registry),
+            Box::new(AcceptMatchingTestJws),
+        )
+        .expect("start host");
+        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+        let mut watch = InProcessProtocolClient::connect_local_owner(&host).await;
+        watch
+            .subscribe_watch("w52", WatchTopic::SessionsSummary)
+            .await
+            .expect("watch");
+        let saved = saved_permission_after_handshake(&mut client).await;
+        assert_eq!(saved.as_deref(), mode);
+        assert_eq!(saved_permission_after_handshake(&mut client).await, saved);
+        let probe = read_probe_log(&log);
+        assert_eq!(probe.len(), 2);
+        assert_eq!(probe[0].arg_count, Some(0));
+        assert_eq!(probe[1].method.as_deref(), Some("initialize"));
+        assert_no_managed_or_recorded_pids_alive(&host, &[probe[0].pid], "after initialize");
+        let sid = create_with_mode(&mut client, &ws, saved.as_deref())
+            .await
+            .expect("register saved mode");
+        assert_eq!(read_probe_log(&log).len(), 2);
+        assert_eq!(
+            host.app()
+                .session_hub()
+                .session_configs()
+                .get(&sid)
+                .and_then(|s| s.pending_override_permission_mode.as_deref()),
+            mode
+        );
+        assert!(client.subscribe_cursor("s52", &sid, None).await.is_none());
+        for _ in 0..2 {
+            acp_061_prompt(&mut client, &sid, None).await.expect("turn");
+        }
+        let expected = mode.or(Some("edit"));
+        wait_sessions_summary_with_caps(&mut watch, &sid, Some("gemini-3.1-pro"), expected, 2, 3)
+            .await;
+        let configs = host.app().session_hub().session_configs();
+        assert_eq!(configs[&sid].observed_permission_mode.as_deref(), expected);
+        assert!(configs[&sid].pending_override_permission_mode.is_none());
+        let wire = read_probe_log(&log);
+        assert_eq!(wire[2].arg_count, Some(0));
+        let rpc = &wire[3..];
+        assert!(rpc.iter().all(|e| e.pid == wire[2].pid));
+        let mut methods = vec!["initialize", "session/new"];
+        if mode == Some("plan") {
+            methods.push("session/set_mode");
+            assert_eq!(rpc[2].params["modeId"], "plan");
+            assert_eq!(
+                rpc[2].params["sessionId"],
+                format!("mock-native-{}-1", wire[2].pid)
+            );
+        }
+        methods.extend(["session/prompt", "session/prompt"]);
+        assert_eq!(
+            rpc.iter()
+                .map(|e| e.method.as_deref().expect("rpc"))
+                .collect::<Vec<_>>(),
+            methods
+        );
+        drop(client);
+        drop(watch);
+        host.shutdown().await;
+        assert_no_managed_or_recorded_pids_alive(&host, &[wire[2].pid], "SESS-058");
+    }
+}
+
+fn permission_host(tmp: &TempTestDir, profile: &str) -> HeadlessHost {
+    let mut registry = HarnessRegistryConfig::new();
+    registry.register(
+        "agy",
+        build_probe_acp_spec(
+            Path::new("wire.jsonl"),
+            Some(profile),
+            false,
+            None,
+            None,
+            Some(Path::new("init.json")),
+        ),
+    );
+    HeadlessHost::start_with_device_verifier(
+        build_host_config(tmp, registry),
+        Box::new(AcceptMatchingTestJws),
+    )
+    .expect("start host")
+}
+
+#[tokio::test]
+async fn sess_059_open_rejection_closes_process_and_confirms_scope() {
+    use ContractErrorCategory::{CapabilityUnsupported, InvalidRequest};
+    use serde_json::json;
+    for (profile, init, expected, sent) in [
+        ("pi", json!({}), CapabilityUnsupported, false),
+        (
+            "custom",
+            json!({"modes":["edit"], "defaultMode":"edit"}),
+            InvalidRequest,
+            false,
+        ),
+        (
+            "agy_unsupported_set",
+            json!({}),
+            CapabilityUnsupported,
+            true,
+        ),
+    ] {
+        let tmp = TempTestDir::new("sess-059");
+        let ws = tmp.sub("ws");
+        write_handshake(&ws, json!({}), init);
+        let host = permission_host(&tmp, profile);
+        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+        let sid = create_with_mode(&mut client, &ws, Some("plan"))
+            .await
+            .expect("register");
+        assert_eq!(acp_061_prompt(&mut client, &sid, None).await, Err(expected));
+        let wire = read_probe_log(&ws.join("wire.jsonl"));
+        let mut methods = vec!["initialize", "session/new"];
+        if sent {
+            methods.push("session/set_mode");
+            assert_eq!(wire[3].params["modeId"], "plan");
+        }
+        assert_eq!(
+            wire.iter()
+                .filter_map(|e| e.method.as_deref())
+                .collect::<Vec<_>>(),
+            methods
+        );
+        assert_eq!(wire[0].arg_count, Some(0));
+        assert_no_managed_or_recorded_pids_alive(&host, &[wire[0].pid], "rejected connection");
+        let hub = host.app().session_hub();
+        assert_eq!(hub.live_summaries().len(), 1);
+        assert_eq!(
+            hub.session_configs()[&sid]
+                .pending_override_permission_mode
+                .as_deref(),
+            Some("plan")
+        );
+        if !sent {
+            assert_eq!(
+                create_with_mode(&mut client, &ws.join("."), Some("plan")).await,
+                Err(expected)
+            );
+            assert_eq!(hub.live_summaries().len(), 1);
+        }
+        create_with_mode(&mut client, &ws, None)
+            .await
+            .expect("unconfigured");
+        assert_eq!(read_probe_log(&ws.join("wire.jsonl")).len(), wire.len());
+        drop(client);
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn sess_061_workspace_and_generation_isolate_create_permissions() {
+    use serde_json::json;
+    let tmp = TempTestDir::new("sess-061");
+    let a = tmp.sub("a");
+    let b = tmp.sub("b");
+    let c = tmp.sub("c");
+    write_handshake(&a, json!({}), json!({}));
+    for (ws, default) in [(&b, "edit"), (&c, "plan")] {
+        write_handshake(
+            ws,
+            json!({}),
+            json!({"modes":["plan", "edit"], "defaultMode":default}),
+        );
+    }
+    let host = permission_host(&tmp, "custom");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    for ws in [&a, &b] {
+        let sid = create_with_mode(&mut client, ws, None)
+            .await
+            .expect("new scope");
+        assert!(
+            client
+                .subscribe_cursor(&format!("sub-{sid}"), &sid, None)
+                .await
+                .is_none()
+        );
+        acp_061_prompt(&mut client, &sid, None)
+            .await
+            .expect("first connection");
+    }
+    let catalog = acp_061_catalog(&mut client).await;
+    assert_eq!(catalog.default_permission_mode.as_deref(), Some("edit"));
+    assert_eq!(
+        create_with_mode(&mut client, &a, Some("plan")).await,
+        Err(ContractErrorCategory::CapabilityUnsupported)
+    );
+    for (ws, requested) in [(&c, "edit"), (&b, "plan")] {
+        let sid = create_with_mode(&mut client, ws, Some(requested))
+            .await
+            .expect("other workspace");
+        assert!(
+            client
+                .subscribe_cursor(&format!("sub-{sid}"), &sid, None)
+                .await
+                .is_none()
+        );
+        acp_061_prompt(&mut client, &sid, None)
+            .await
+            .expect("apply");
+        let wire = read_probe_log(&ws.join("wire.jsonl"));
+        let sets: Vec<_> = wire
+            .iter()
+            .filter(|e| e.method.as_deref() == Some("session/set_mode"))
+            .collect();
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].params["modeId"], requested);
+        assert_eq!(sets[0].pid, wire.last().expect("prompt").pid);
+    }
+    write_handshake(
+        &a,
+        json!({}),
+        json!({"modes":["plan","edit"], "defaultMode":"edit"}),
+    );
+    client
+        .send_command(CommandPayload::HarnessReloadEnv(
+            auriga_contract::HarnessReloadEnvParams {
+                harness_id: Some("agy".to_owned()),
+            },
+        ))
+        .await
+        .expect("change generation");
+    let sid = create_with_mode(&mut client, &a, Some("plan"))
+        .await
+        .expect("previous empty expired");
+    assert!(
+        client
+            .subscribe_cursor("new-gen", &sid, None)
+            .await
+            .is_none()
+    );
+    acp_061_prompt(&mut client, &sid, None)
+        .await
+        .expect("new generation");
+    assert_eq!(
+        read_probe_log(&a.join("wire.jsonl"))
+            .iter()
+            .filter(|e| e.method.as_deref() == Some("session/set_mode"))
+            .count(),
+        1
+    );
+    drop(client);
+    host.shutdown().await;
+    let pids = [&a, &b, &c]
+        .into_iter()
+        .flat_map(|ws| read_probe_log(&ws.join("wire.jsonl")))
+        .filter(|e| e.event == "spawn")
+        .map(|e| e.pid)
+        .collect::<Vec<_>>();
+    assert_eq!(pids.len(), 5);
+    assert_no_managed_or_recorded_pids_alive(&host, &pids, "SESS-061");
+}
+
 // 夹具相对路径由各进程在自身 cwd 解析。同一注册、同一世代，无需重载配置。
 fn acp_061_host(tmp: &TempTestDir) -> HeadlessHost {
     let mut spec = build_probe_acp_spec(
@@ -3441,24 +3761,9 @@ fn write_handshake(ws: &Path, features: Value, mut config: Value) {
 }
 
 async fn create_acp_061_session(client: &mut InProcessProtocolClient, ws: &Path) -> String {
-    let CommandResponse::SessionCreate(created) = client
-        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
-            workspace_path: ws.to_string_lossy().into_owned(),
-            harness_id: "agy".to_owned(),
-            title: None,
-            model: None,
-            permission_mode: None,
-            use_worktree: None,
-            base_branch: None,
-            new_branch: None,
-            session_options: BTreeMap::new(),
-        }))
+    create_with_mode(client, ws, None)
         .await
         .expect("create session")
-    else {
-        panic!("expected SessionCreate");
-    };
-    created.session_id
 }
 
 async fn acp_061_summary(
