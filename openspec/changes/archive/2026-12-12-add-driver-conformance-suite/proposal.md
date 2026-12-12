@@ -26,7 +26,7 @@
 
 ### Modified Capabilities
 
-无。纯测试和工程验证变更采用 `skip_specs: true`，沿用 [acp-driver](../../specs/acp-driver/spec.md) 和 [session-execution](../../specs/session-execution/spec.md) 长期契约。
+无。纯测试和工程验证变更采用 `skip_specs: true`，沿用 [acp-driver](../../../specs/acp-driver/spec.md) 和 [session-execution](../../../specs/session-execution/spec.md) 长期契约。
 
 ## Impact
 
@@ -34,4 +34,4 @@
 
 ## Exploration
 
-[#505](https://github.com/lindongfang/Auriga/issues/505) 将本单列为可独立推进的驱动验收。基于当前两个受管夹具和 [Harness 管控原则](../../../docs/architecture/harness.md) 选择从宿主适配器观察真实下行交互。复核 [术语表](../../../docs/glossary.md)，沿用既有术语和架构决策，无新增产品决策。
+[#505](https://github.com/lindongfang/Auriga/issues/505) 将本单列为可独立推进的驱动验收。基于当前两个受管夹具和 [Harness 管控原则](../../../../docs/architecture/harness.md) 选择从宿主适配器观察真实下行交互。复核 [术语表](../../../../docs/glossary.md)，沿用既有术语和架构决策，无新增产品决策。

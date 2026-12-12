@@ -14,7 +14,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | WP1 | SC1、SC2，公共操作与偏差判定 | 无 | coder | `crates/host/tests/driver_conformance.rs`、`crates/host/tests/driver_conformance/`、`crates/host/tests/support/mod.rs`、`crates/host/tests/codex_app_server_interop.rs`、`crates/host/tests/mock_acp_harness.rs` | 双轨受管夹具与共用断言、虚报负例、测试模块说明 | PV1、PV2 |
 | WP2 | SC3、SC4，三平台结果与扩展指引 | WP1 | coder | `crates/host/tests/driver_conformance.rs`、`docs/test/driver-conformance.md`、`docs/test/codex-dual-track-verification.md` | 默认 CI 可见的结果、接入与复验步骤 | PV1、PV3、PV4 |
-| WP3 | 同一提交独立验收和交付检视 | WP1、WP2 | tester、reviewer | `openspec/changes/add-driver-conformance-suite/plan.md`、`openspec/changes/add-driver-conformance-suite/tasks.md` | 测试摘要与审查结论 | PV1–PV4 |
+| WP3 | 同一提交独立验收和交付检视 | WP1、WP2 | tester、reviewer | `openspec/changes/archive/2026-12-12-add-driver-conformance-suite/plan.md`、`openspec/changes/archive/2026-12-12-add-driver-conformance-suite/tasks.md` | 测试摘要与审查结论 | PV1–PV4 |
 
 ## Merge Order
 
@@ -39,8 +39,8 @@
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 | 独立 reviewer | [Lens-Harness] 能力分支、线缆原文与零覆写 [Lens-Platform] 进程隔离回收 [Lens-Governance] CI 与负控可信度 | PV4 通过，方案与用例无有效未关闭高危项，按规则收敛 | passed | R1 单轮通过，0 findings。基线 `462626e2` 上的 `skip_specs` 方案与 DCONF-001 至 007 已对照长期契约、双轨适配器和受管夹具复核。确认恢复负控区分实收拒绝与缺帧、审批原文及取消可观测、进程归属与退出可交叉核验，三平台 CI 入口覆盖。PV4 通过，执行结果待集成验收。 |
-| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Harness] 实收请求及回执 [Lens-Platform] 取消不株连、退出 [Lens-Governance] 增量、报告与扩展边界 | 同一干净提交独立验收与检视通过，高危项闭环 | pending | 待提交 |
+| 编码前门禁 | 独立 reviewer | [Lens-Harness] 能力分支、线缆原文与零覆写 [Lens-Platform] 进程隔离回收 [Lens-Governance] CI 与负控可信度 | PV4 通过，方案与用例无有效未关闭高危项，按规则收敛 | passed | R1 单轮通过，0 findings。基线 `462626e2` 上的 `skip_specs` 方案与 DCONF-001 至 007 已对照长期契约、双轨适配器和受管夹具复核。确认恢复负控区分实收拒绝与缺帧、审批原文及取消可观测、进程归属与退出可交叉核验，三平台 CI 入口覆盖。PV4 通过。 |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Harness] 实收请求及回执 [Lens-Platform] 取消不株连、退出 [Lens-Governance] 增量、报告与扩展边界 | 同一干净提交独立验收与检视通过，高危项闭环 | passed | `c057d8642ecde9e5dd28c1b3b8b8b58b3eda78cb`。R1 reviewer 0 findings，tester 提出的 DCONF-T01 已在 `4946ad3b` 经原提出者复核关闭。reviewer 核对文档增量后维持通过 |
 
 ## Main E2E
 
@@ -65,7 +65,21 @@ alternative_checks:
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| DCONF-T01 | R1 tester | minor | `c057d864` | 接入说明中 ACP-077、ACP-085 与定向过滤词对应错误 | `4946ad3b` | closed | 原 tester 对照长期套件核实编号、注册步骤与 8 组过滤词，记录于 `testing/runs/add-driver-conformance-suite/tester-doc-recheck.log` |
 
 ## Verification Results
 
-Windows 基线 `462626e2` 已通过 PV2 中的 9 项专项和 PV3 的 22 项静态规则。新套件尚未验收。
+- 受测提交 `c057d8642ecde9e5dd28c1b3b8b8b58b3eda78cb`，本地 Windows，Rust 1.98.1。独立 tester 和 reviewer 以同一干净提交验收和检视。仅在说明修正 `4946ad3b` 后复核受影响的文档。
+- 受管测试使用工作树内 `--target-dir target` 隔离共享编译目录。PV1、PV2、PV3、PV4 均退出 0。独立执行日志见 `testing/runs/add-driver-conformance-suite/tester-pv*.log`。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| DCONF-001、DCONF-002 | tester | `c057d864` | passed | 轨道隔离、ACP 两种恢复及明确拒绝、Codex 原线程恢复、参数和恢复前后请求均符合预期 |
+| DCONF-003 | tester | `c057d864` | passed | 受控对端声明支持，实收两次不同的恢复请求，公共比较器识别出声明与拒绝的偏差 |
+| DCONF-004、DCONF-005 | tester | `c057d864` | passed | 数字与未知决策原文、回执、显式取消、会话隔离通过。每轮 7 项中逐个核对 14 个进程均已退出且不再受管 |
+| DCONF-006 Windows | tester、主执行者 | `c057d864` | passed | 受控套件在默认与全特性下均为 7/7，默认捕获下可见 7 条报告。工作区全特性首次链接遇到 LNK1104，重试通过 |
+| DCONF-006 macOS、Linux | tester | `c057d864` | not-run | 已核对三平台 CI 自动发现路径。本机只有 Windows，未推送触发远端运行 |
+| DCONF-006 真实 CLI | tester | `c057d864` | not-run | 本单仅运行受控夹具。实机按 ACP-044、ACP-086 和 #529 独立留证 |
+| DCONF-007 | tester | `c057d864`、`4946ad3b` | passed | 治理 14 项、依赖 8 项、格式与 Clippy 通过，接入说明经增量复核 |
+
+另有 PV2 既有专项 11 项和审批专项 3 项通过。主执行者构建桌面资源后运行 `cargo test --workspace --tests --all-features --locked --target-dir target -- --test-threads=2`，43 组共 683 项通过、0 项失败、20 项按配置忽略，退出 0。详见 `testing/runs/add-driver-conformance-suite/windows-workspace-retry.log`。以上定向结果包含在工作区测试中，不重复累加。

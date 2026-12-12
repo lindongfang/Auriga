@@ -7,7 +7,7 @@
 
 ## 2. 集成交付
 
-- [ ] 2.1 WP3 固定干净提交，独立 tester 与 reviewer 验收检视通过，问题闭环并回填验证摘要及未执行原因。
+- [x] 2.1 WP3 固定干净提交，独立 tester 与 reviewer 验收检视通过，问题闭环并回填验证摘要及未执行原因。
 
 ## Workflow follow-up
 
