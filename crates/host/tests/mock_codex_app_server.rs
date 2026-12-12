@@ -55,6 +55,42 @@ fn write_raw_line(stdout: &StdoutWriter, raw: &str) {
     }
 }
 
+fn send_subagent_diagnostics(stdout: &StdoutWriter, root: &str, turn: &str) {
+    write_frame(
+        stdout,
+        &json!({
+            "method": "item/started",
+            "params": { "threadId": root, "turnId": turn, "item": {
+                "type": "collabAgentToolCall", "id": "spawn", "tool": "spawnAgent",
+                "status": "inProgress", "senderThreadId": root,
+                "receiverThreadIds": ["child-a", "child-b"]
+            }}
+        }),
+    );
+    for (id, thread) in [
+        ("first", "child-a"),
+        ("foreign", "unregistered"),
+        ("second", "child-b"),
+        ("parent", root),
+        ("third", "child-a"),
+    ] {
+        write_frame(
+            stdout,
+            &json!({
+                "id": id, "method": format!("future/\n{id}"),
+                "params": { "threadId": thread, "secret": "AURIGA_E2E_CODEX_UNKNOWN_SECRET" }
+            }),
+        );
+    }
+    write_frame(
+        stdout,
+        &json!({
+            "id": "child-approval", "method": "item/commandExecution/requestApproval",
+            "params": { "threadId": "child-a", "turnId": "child-turn", "itemId": "cmd", "startedAtMs": 1 }
+        }),
+    );
+}
+
 fn spawn_grandchild_if_configured() {
     if env::var_os("AURIGA_GRANDCHILD_PID_FILE").is_none() {
         return;
@@ -1057,6 +1093,7 @@ fn run_mock_codex_app_server(args: &[String]) {
                         );
                         write_raw_line(&stdout, &raw_line);
                     }
+                    "subagent_diagnostics" => send_subagent_diagnostics(&stdout, &tid, &turn_id),
                     "collab_subagent" => {
                         let child_id = "codex-child-thread-1";
                         write_frame(
@@ -2058,6 +2095,28 @@ fn run_mock_codex_app_server(args: &[String]) {
                             "method": "turn/completed",
                             "params": {
                                 "threadId": "codex-raw-root-1",
+                                "turn": { "id": format!("turn-{turn_seq}"), "status": "completed" }
+                            }
+                        }),
+                    );
+                } else if mode == "subagent_diagnostics" && resp_id == "child-approval" {
+                    write_frame(
+                        &stdout,
+                        &json!({
+                            "id": "child-question", "method": "item/tool/requestUserInput",
+                            "params": {
+                                "threadId": "child-a", "turnId": "child-turn", "itemId": "ask",
+                                "questions": [{ "id": "q", "question": "Continue?",
+                                    "options": [{ "id": "no", "label": "No" }] }]
+                            }
+                        }),
+                    );
+                } else if mode == "subagent_diagnostics" && resp_id == "child-question" {
+                    write_frame(
+                        &stdout,
+                        &json!({
+                            "method": "turn/completed",
+                            "params": { "threadId": "codex-raw-root-1",
                                 "turn": { "id": format!("turn-{turn_seq}"), "status": "completed" }
                             }
                         }),
