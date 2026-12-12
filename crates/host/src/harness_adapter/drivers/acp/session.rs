@@ -75,6 +75,18 @@ impl NativeSessionRoute {
         self.subagents.publication_sender(id)
     }
 
+    async fn send_event(
+        &self,
+        events: &mpsc::Sender<HarnessStreamEvent>,
+        event: HarnessStreamEvent,
+    ) -> bool {
+        let Ok(permit) = events.reserve().await else {
+            return false;
+        };
+        self.publish_event(permit, event).await;
+        true
+    }
+
     async fn publish_event(
         &self,
         permit: mpsc::Permit<'_, HarnessStreamEvent>,
@@ -741,11 +753,7 @@ impl AcpSessionPump {
     }
 
     async fn send_event(&self, event: HarnessStreamEvent) -> bool {
-        let Ok(permit) = self.events_tx.reserve().await else {
-            return false;
-        };
-        self.route.publish_event(permit, event).await;
-        true
+        self.route.send_event(&self.events_tx, event).await
     }
 
     async fn drain_foreground(
@@ -1273,19 +1281,15 @@ mod tests {
             r#"{"sessionUpdate":"subagent_update","sessionId":"child","state":{"state":"running"}}"#,
         ));
         let (tx, mut rx) = mpsc::channel(1);
-        route
-            .publish_event(
-                tx.reserve().await.expect("available queue permit"),
-                HarnessStreamEvent::SubagentDelegated {
-                    delegation_id: "delegation".to_owned(),
-                    subagent_session_id: "child".to_owned(),
-                    parent_session_id: "root".to_owned(),
-                    parent_tool_call_id: None,
-                    title: "child".to_owned(),
-                    status: SubagentStatus::Running,
-                },
-            )
-            .await;
+        let delegated = |child: &str| HarnessStreamEvent::SubagentDelegated {
+            delegation_id: "delegation".to_owned(),
+            subagent_session_id: child.to_owned(),
+            parent_session_id: "root".to_owned(),
+            parent_tool_call_id: None,
+            title: "child".to_owned(),
+            status: SubagentStatus::Running,
+        };
+        assert!(route.send_event(&tx, delegated("child")).await);
         assert!(matches!(
             rx.try_recv(),
             Ok(HarnessStreamEvent::SubagentDelegated { subagent_session_id, .. })
@@ -1294,6 +1298,19 @@ mod tests {
         assert!(
             *route
                 .subagent_publication("child")
+                .expect("registered child")
+                .borrow()
+        );
+
+        route.observe_delegation(&update_event(
+            "root",
+            r#"{"sessionUpdate":"subagent_update","sessionId":"other","state":{"state":"running"}}"#,
+        ));
+        drop(rx);
+        assert!(!route.send_event(&tx, delegated("other")).await);
+        assert!(
+            !*route
+                .subagent_publication("other")
                 .expect("registered child")
                 .borrow()
         );

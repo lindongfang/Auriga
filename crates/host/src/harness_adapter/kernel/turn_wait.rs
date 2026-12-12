@@ -263,6 +263,7 @@ mod tests {
             .grace_deadline
             .expect("last unseen cancel arms grace");
         assert!(deadline >= before_cancel + grace);
+        assert!(deadline <= Instant::now() + grace);
         signals.observe_cancel(7, deadline - Duration::from_secs(1));
         assert_eq!(signals.grace_deadline, Some(deadline));
         tokio::select! {

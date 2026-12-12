@@ -125,16 +125,50 @@ fn maybe_crash_once_after_turn() {
     }
 }
 
+fn release_late_fault_notifications(stdout: &StdoutWriter, thread_id: &str, turn_id: &str) {
+    let gate = env::var_os("AURIGA_MOCK_CODEX_LATE_FAULT_GATE_FILE")
+        .map(PathBuf::from)
+        .expect("late-fault gate path");
+    wait_for_mock_gate(&gate);
+    write_frame(
+        stdout,
+        &json!({
+            "method": "item/agentMessage/delta",
+            "params": {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "itemId": "late-fault-message",
+                "delta": "late-fault-after-timeout"
+            }
+        }),
+    );
+    write_frame(
+        stdout,
+        &json!({
+            "method": "turn/completed",
+            "params": {
+                "threadId": thread_id,
+                "turn": { "id": turn_id, "status": "interrupted" }
+            }
+        }),
+    );
+}
+
 fn wait_for_first_turn_response_release() {
     let Some(gate) = env::var_os("AURIGA_MOCK_CODEX_TURN_START_GATE_FILE").map(PathBuf::from)
     else {
         return;
     };
+    wait_for_mock_gate(&gate);
+}
+
+fn wait_for_mock_gate(gate: &std::path::Path) {
     let deadline = Instant::now() + Duration::from_secs(8);
     while !gate.exists() {
         assert!(
             Instant::now() < deadline,
-            "no release for first turn response"
+            "mock gate was never released: {}",
+            gate.display()
         );
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -170,7 +204,7 @@ fn run_mock_codex_app_server(args: &[String]) {
     let mut thread_cwds: HashMap<String, String> = HashMap::new();
     let mut pending_multi_requests: HashMap<String, (String, String, String)> = HashMap::new();
     let mut pending_swap_requests: HashMap<String, (String, String)> = HashMap::new();
-    let mut fault_hanging_threads: HashMap<String, bool> = HashMap::new();
+    let mut fault_hanging_threads: HashMap<String, String> = HashMap::new();
 
     while let Some(Ok(raw_line)) = lines.next() {
         let trimmed = raw_line.trim();
@@ -862,15 +896,27 @@ fn run_mock_codex_app_server(args: &[String]) {
                     }
                     "shared_cancel_isolation" => {
                         if prompt_text.contains("hang_fault") {
-                            fault_hanging_threads.insert(tid.clone(), true);
+                            fault_hanging_threads.insert(tid.clone(), turn_id.clone());
                             spawn_grandchild_if_configured();
                         } else if prompt_text.contains("healthy_stream") {
                             let out = Arc::clone(&stdout);
                             let tid_bg = tid.clone();
                             let turn_bg = turn_id.clone();
+                            let (fault_thread, fault_turn) = fault_hanging_threads
+                                .iter()
+                                .next()
+                                .expect("fault turn must be running before the healthy turn");
+                            let (fault_thread, fault_turn) =
+                                (fault_thread.clone(), fault_turn.clone());
                             std::thread::spawn(move || {
                                 for step in 0..8 {
-                                    std::thread::sleep(Duration::from_millis(60));
+                                    if step == 4 {
+                                        release_late_fault_notifications(
+                                            &out,
+                                            &fault_thread,
+                                            &fault_turn,
+                                        );
+                                    }
                                     write_frame(
                                         &out,
                                         &json!({
@@ -987,7 +1033,7 @@ fn run_mock_codex_app_server(args: &[String]) {
                         });
                     }
                     "hang_ignore_interrupt" => {
-                        fault_hanging_threads.insert(tid.clone(), true);
+                        fault_hanging_threads.insert(tid.clone(), turn_id.clone());
                         spawn_grandchild_if_configured();
                     }
                     "soft_cancel_reuse" => {
@@ -1726,9 +1772,7 @@ fn run_mock_codex_app_server(args: &[String]) {
                 let tid = msg["params"]["threadId"]
                     .as_str()
                     .unwrap_or("codex-raw-root-1");
-                if mode == "hang_ignore_interrupt"
-                    || fault_hanging_threads.get(tid).copied().unwrap_or(false)
-                {
+                if mode == "hang_ignore_interrupt" || fault_hanging_threads.contains_key(tid) {
                     continue;
                 }
                 let turn_id = msg["params"]["turnId"].as_str().unwrap_or("turn-1");

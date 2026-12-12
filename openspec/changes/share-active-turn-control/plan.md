@@ -55,6 +55,9 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| ATC-R1-001 | R1 reviewer | major | `b92e2329` | 原夹具未发送超期会话的迟到帧，健康会话仅校验首尾增量 | 待交接 | open | 待独立复验 |
+| ATC-R1-002 | R1 reviewer | minor | `b92e2329` | 取消宽限计算只验证截止下界 | 待交接 | open | 待独立复验 |
+| ATC-R1-003 | R1 reviewer | minor | `b92e2329` | ACP 发布单测缺少接收端先关闭时的发布屏障反例 | 待交接 | open | 待独立复验 |
 
 ## Verification Results
 
