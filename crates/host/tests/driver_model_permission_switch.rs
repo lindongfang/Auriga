@@ -179,7 +179,7 @@ fn is_turn_terminal(delta: &TimelineDelta) -> bool {
         && (delta.item_key.ends_with(":turn_end") || delta.item_key.ends_with(":error"))
 }
 
-async fn wait_turn_end(client: &mut InProcessProtocolClient, session_id: &str) {
+async fn wait_turn_end(client: &mut InProcessProtocolClient, session_id: &str) -> TimelineDelta {
     let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
         let rem = deadline.saturating_duration_since(Instant::now());
@@ -190,7 +190,7 @@ async fn wait_turn_end(client: &mut InProcessProtocolClient, session_id: &str) {
             && d.stream_id == session_id
             && is_turn_terminal(&d.delta)
         {
-            return;
+            return d.delta;
         }
     }
     panic!("timed out waiting for turn terminal frame on session {session_id}");
@@ -2251,6 +2251,7 @@ async fn issue_389_codex_local_config_sandbox_mode_and_native_permission_alignme
 struct ProbeLogEntry {
     event: String,
     pid: u32,
+    arg_count: Option<u64>,
     cwd: Option<String>,
     method: Option<String>,
     params: Value,
@@ -2266,6 +2267,7 @@ fn read_probe_log(path: &Path) -> Vec<ProbeLogEntry> {
         .map(|val| ProbeLogEntry {
             event: val["event"].as_str().unwrap_or_default().to_owned(),
             pid: u32::try_from(val["pid"].as_u64().unwrap_or(0)).unwrap_or(0),
+            arg_count: val["argCount"].as_u64(),
             cwd: val["cwd"].as_str().map(str::to_owned),
             method: val["method"].as_str().map(str::to_owned),
             params: val["params"].clone(),
@@ -3407,6 +3409,480 @@ async fn acp_058_session_new_only_acp_zero_token_connect_sync_and_non_degrading(
             DECOY_GEMINI_KEY,
         ],
     );
+}
+
+// 夹具相对路径由各进程在自身 cwd 解析。同一注册、同一世代，无需重载配置。
+fn acp_061_host(tmp: &TempTestDir) -> HeadlessHost {
+    let mut spec = build_probe_acp_spec(
+        Path::new("wire.jsonl"),
+        None,
+        false,
+        None,
+        None,
+        Some(Path::new("init.json")),
+    );
+    spec.env_overrides.insert(
+        "AURIGA_MOCK_ACP_RESTORE_EXTRA_FILE".to_owned(),
+        "restore.json".to_owned(),
+    );
+    let mut registry = HarnessRegistryConfig::new();
+    registry.register("agy", spec);
+    HeadlessHost::start_with_device_verifier(
+        build_host_config(tmp, registry),
+        Box::new(AcceptMatchingTestJws),
+    )
+    .expect("start host")
+}
+
+fn write_handshake(ws: &Path, features: Value, mut config: Value) {
+    std::fs::create_dir_all(ws).expect("workspace");
+    config["agentCapabilities"] = features;
+    std::fs::write(ws.join("init.json"), config.to_string()).expect("write handshake");
+}
+
+async fn create_acp_061_session(client: &mut InProcessProtocolClient, ws: &Path) -> String {
+    let CommandResponse::SessionCreate(created) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "agy".to_owned(),
+            title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: BTreeMap::new(),
+        }))
+        .await
+        .expect("create session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    created.session_id
+}
+
+async fn acp_061_summary(
+    host: &HeadlessHost,
+    client: &mut InProcessProtocolClient,
+    sid: &str,
+) -> HarnessCapabilities {
+    let CommandResponse::SessionList(list) = client
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: false,
+        }))
+        .await
+        .expect("session list")
+    else {
+        panic!("expected SessionList");
+    };
+    let row = list
+        .sessions
+        .into_iter()
+        .find(|s| s.session_id == sid)
+        .expect("session summary");
+    let configs = host.app().session_hub().session_configs();
+    let snapshot = &configs[sid];
+    assert_eq!(snapshot.capabilities.as_ref(), Some(&row.capabilities));
+    assert_eq!(snapshot.observed_model, row.model);
+    assert_eq!(snapshot.observed_permission_mode, row.permission_mode);
+    assert_eq!(row.model, row.capabilities.default_model);
+    assert_eq!(
+        row.permission_mode,
+        row.capabilities.default_permission_mode
+    );
+    assert!(snapshot.pending_override_model.is_none());
+    assert!(snapshot.pending_override_permission_mode.is_none());
+    assert!(snapshot.retained_override_model.is_none());
+    assert!(snapshot.retained_override_permission_mode.is_none());
+    assert!(snapshot.pending_override_session_options.is_empty());
+    assert!(snapshot.retained_override_session_options.is_empty());
+    row.capabilities
+}
+
+async fn acp_061_catalog(client: &mut InProcessProtocolClient) -> HarnessCapabilities {
+    let CommandResponse::HarnessConfigList(list) = client
+        .send_command(CommandPayload::HarnessConfigList(
+            auriga_contract::EmptyCommandParams {},
+        ))
+        .await
+        .expect("catalog")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    list.harnesses
+        .into_iter()
+        .find(|h| h.harness_id == "agy")
+        .expect("agy")
+        .capabilities
+}
+
+// 按工作区分开记录，避免并发进程写入同一日志。只检查最近一次启动的实际请求。
+fn acp_061_wire(ws: &Path, methods: &[&str]) -> Vec<ProbeLogEntry> {
+    let mut log = read_probe_log(&ws.join("wire.jsonl"));
+    let start = log.iter().rposition(|e| e.event == "spawn").expect("spawn");
+    let rpc = log.split_off(start + 1);
+    let spawn = &log[start];
+    assert_eq!(spawn.arg_count, Some(0));
+    assert_eq!(
+        rpc.iter()
+            .filter_map(|e| e.method.as_deref())
+            .collect::<Vec<_>>(),
+        methods
+    );
+    for event in &rpc {
+        assert_eq!(event.pid, spawn.pid);
+        for key in [
+            "model",
+            "modelId",
+            "mode",
+            "modeId",
+            "permissionMode",
+            "configOptions",
+        ] {
+            assert!(
+                event.params[key].is_null(),
+                "unexpected {key} on {:?}",
+                event.method
+            );
+        }
+    }
+    rpc
+}
+
+async fn acp_061_prompt(
+    client: &mut InProcessProtocolClient,
+    sid: &str,
+    attachment: Option<String>,
+) -> Result<(), ContractErrorCategory> {
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.to_owned(),
+            text: "isolation".to_owned(),
+            attachment_blob_ids: attachment.into_iter().collect(),
+            effort: None,
+            turn_options: BTreeMap::new(),
+        }))
+        .await
+        .map_err(|(category, _)| category)?;
+    let terminal = wait_turn_end(client, sid).await;
+    assert!(
+        terminal.item_key.ends_with(":turn_end"),
+        "expected successful turn"
+    );
+    Ok(())
+}
+
+async fn acp_061_check_image(
+    host: &HeadlessHost,
+    client: &mut InProcessProtocolClient,
+    sid: &str,
+    ws: &Path,
+    supports_image: bool,
+) -> String {
+    let grant = host
+        .trust_gate()
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .expect("local owner");
+    let blob = if supports_image {
+        "b00000000000000001"
+    } else {
+        "b00000000000000002"
+    }
+    .to_owned();
+    host.stage_ephemeral_blob_for_grant(
+        &grant,
+        blob.clone(),
+        "image/png".to_owned(),
+        b"\x89PNG\r\n\x1a\n".to_vec(),
+        i64::MAX / 2,
+    )
+    .await
+    .expect("stage image");
+    assert!(
+        client
+            .subscribe_cursor(&format!("timeline-{sid}"), sid, None)
+            .await
+            .is_none()
+    );
+    acp_061_prompt(client, sid, None)
+        .await
+        .expect("default first turn");
+    let result = acp_061_prompt(client, sid, Some(blob)).await;
+    let mut methods = vec!["initialize", "session/new", "session/prompt"];
+    if supports_image {
+        result.expect("image prompt");
+        methods.push("session/prompt");
+    } else {
+        assert_eq!(result, Err(ContractErrorCategory::CapabilityUnsupported));
+    }
+    let rpc = acp_061_wire(ws, &methods);
+    if supports_image {
+        assert_eq!(rpc[3].params["prompt"][1]["type"], "image");
+    }
+    rpc[2].params["sessionId"]
+        .as_str()
+        .expect("native id")
+        .to_owned()
+}
+
+#[derive(Clone, Copy)]
+enum AcpProfile {
+    Full,
+    Restricted,
+    ResumeOnly,
+    LoadWithImage,
+}
+
+fn assert_acp_061_features(caps: &HarnessCapabilities, profile: AcpProfile) {
+    let (image, resume, list, load) = match profile {
+        AcpProfile::Full => (true, true, true, true),
+        AcpProfile::Restricted => (false, false, false, false),
+        AcpProfile::ResumeOnly => (false, true, false, false),
+        AcpProfile::LoadWithImage => (true, false, false, true),
+    };
+    assert!(caps.supports_interactive_approval && caps.supports_elicitation);
+    assert_eq!(caps.supports_image_attachments, image);
+    assert_eq!(caps.supports_native_resume, resume || load);
+    assert_eq!(caps.supports_external_sessions, list);
+    assert_eq!(caps.supports_external_preview, load);
+}
+
+fn assert_acp_061_config(
+    caps: &HarnessCapabilities,
+    models: &[&str],
+    permissions: &[&str],
+    defaults: Option<(&str, &str)>,
+) {
+    assert_eq!(caps.models, models);
+    assert_eq!(
+        caps.permission_modes
+            .iter()
+            .map(|mode| mode.id.as_str())
+            .collect::<Vec<_>>(),
+        permissions
+    );
+    assert_eq!(caps.default_model.as_deref(), defaults.map(|v| v.0));
+    assert_eq!(
+        caps.default_permission_mode.as_deref(),
+        defaults.map(|v| v.1)
+    );
+}
+
+#[derive(Clone, Copy)]
+enum ConnectOrder {
+    RichFirst,
+    RestrictedFirst,
+    Concurrent,
+}
+
+#[tokio::test]
+async fn acp_061_same_generation_session_isolation() {
+    check_acp_061_pair(ConnectOrder::RichFirst, serde_json::json!({})).await;
+}
+
+#[tokio::test]
+async fn acp_061_overlapping_candidates_do_not_imply_defaults() {
+    check_acp_061_pair(
+        ConnectOrder::RichFirst,
+        serde_json::json!({
+            "models": ["model-a"], "modes": ["edit"]
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn acp_061_reverse_and_concurrent_session_isolation() {
+    for order in [ConnectOrder::RestrictedFirst, ConnectOrder::Concurrent] {
+        check_acp_061_pair(
+            order,
+            serde_json::json!({
+                "models": ["model-b"], "defaultModel": "model-b",
+                "modes": ["plan"], "defaultMode": "plan"
+            }),
+        )
+        .await;
+    }
+}
+
+async fn check_acp_061_pair(order: ConnectOrder, b_config: Value) {
+    use serde_json::json;
+
+    let tmp = TempTestDir::new("acp-061-isolation");
+    let _logger = install_test_logger(&tmp);
+    let a = tmp.sub("a");
+    let b = tmp.sub("b");
+    write_handshake(
+        &a,
+        json!({
+            "loadSession": true, "resumeSession": true, "listSessions": true,
+            "promptCapabilities": {"image": true}
+        }),
+        json!({
+            "models": ["model-a"], "defaultModel": "model-a",
+            "modes": ["edit"], "defaultMode": "edit"
+        }),
+    );
+    let b_empty = b_config.get("models").is_none();
+    write_handshake(
+        &b,
+        json!({
+            "loadSession": false, "resumeSession": false, "listSessions": false,
+            "promptCapabilities": {"image": false, "resourceLink": false}
+        }),
+        b_config,
+    );
+    let host = acp_061_host(&tmp);
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let hub = host.app().session_hub();
+    let _ = acp_061_catalog(&mut client).await;
+    let probe_dir = tmp.sub("data/runtime/acp-probe-cwd");
+    acp_061_wire(&probe_dir, &["initialize"]);
+
+    let (sid_a, sid_b) = match order {
+        ConnectOrder::RichFirst => {
+            let sid_a = create_acp_061_session(&mut client, &a).await;
+            hub.resume_session_only(&sid_a).await.expect("connect A");
+            let sid_b = create_acp_061_session(&mut client, &b).await;
+            hub.resume_session_only(&sid_b).await.expect("connect B");
+            (sid_a, sid_b)
+        }
+        ConnectOrder::RestrictedFirst => {
+            let sid_b = create_acp_061_session(&mut client, &b).await;
+            hub.resume_session_only(&sid_b).await.expect("connect B");
+            let sid_a = create_acp_061_session(&mut client, &a).await;
+            hub.resume_session_only(&sid_a).await.expect("connect A");
+            (sid_a, sid_b)
+        }
+        ConnectOrder::Concurrent => {
+            let sid_a = create_acp_061_session(&mut client, &a).await;
+            let sid_b = create_acp_061_session(&mut client, &b).await;
+            let (left, right) = tokio::join!(
+                hub.resume_session_only(&sid_a),
+                hub.resume_session_only(&sid_b)
+            );
+            left.expect("concurrent A");
+            right.expect("concurrent B");
+            (sid_a, sid_b)
+        }
+    };
+
+    let caps_a = acp_061_summary(&host, &mut client, &sid_a).await;
+    let caps_b = acp_061_summary(&host, &mut client, &sid_b).await;
+    assert_acp_061_features(&caps_a, AcpProfile::Full);
+    assert_acp_061_features(&caps_b, AcpProfile::Restricted);
+    let a_defaults = Some(("model-a", "edit"));
+    assert_acp_061_config(&caps_a, &["model-a"], &["edit"], a_defaults);
+    let catalog = acp_061_catalog(&mut client).await;
+    match order {
+        ConnectOrder::RichFirst => {
+            assert_acp_061_features(&catalog, AcpProfile::Restricted);
+            if b_empty {
+                assert_acp_061_config(&caps_b, &[], &[], None);
+                assert_acp_061_config(&catalog, &["model-a"], &["edit"], a_defaults);
+            } else {
+                assert_acp_061_config(&caps_b, &["model-a"], &["edit"], None);
+                assert_eq!(catalog, caps_b);
+            }
+        }
+        ConnectOrder::RestrictedFirst | ConnectOrder::Concurrent => {
+            assert_acp_061_config(&caps_b, &["model-b"], &["plan"], Some(("model-b", "plan")));
+            if matches!(order, ConnectOrder::RestrictedFirst) {
+                assert_eq!(catalog, caps_a);
+            } else {
+                assert!(catalog == caps_a || catalog == caps_b);
+            }
+        }
+    }
+
+    let native_a = acp_061_check_image(&host, &mut client, &sid_a, &a, true).await;
+    let native_b = acp_061_check_image(&host, &mut client, &sid_b, &b, false).await;
+    if b_empty {
+        host.app().unload_session(&sid_b).await;
+        assert_eq!(
+            hub.resume_session_only(&sid_b).await.unwrap_err(),
+            ContractErrorCategory::CapabilityUnsupported
+        );
+        acp_061_wire(&b, &["initialize"]);
+
+        // A 改为只支持 resume，恢复响应覆盖本次握手的默认项。
+        host.app().unload_session(&sid_a).await;
+        // 卸载会关闭旧 Actor 的事件流，重新订阅两个会话后再发送恢复后的首轮。
+        client = InProcessProtocolClient::connect_local_owner(&host).await;
+        assert!(
+            client
+                .subscribe_cursor("resume-a", &sid_a, None)
+                .await
+                .is_none()
+        );
+        assert!(
+            client
+                .subscribe_cursor("load-b", &sid_b, None)
+                .await
+                .is_none()
+        );
+        write_handshake(
+            &a,
+            json!({"resumeSession": true, "promptCapabilities": {"image": false}}),
+            json!({"models":["init"], "defaultModel":"init", "modes":["edit"], "defaultMode":"edit"}),
+        );
+        std::fs::write(a.join("restore.json"), json!({
+            "models":["restored"], "defaultModel":"restored", "modes":["plan"], "defaultMode":"plan"
+        }).to_string()).expect("restore response");
+        hub.resume_session_only(&sid_a).await.expect("resume A");
+        let resumed = acp_061_summary(&host, &mut client, &sid_a).await;
+        assert_acp_061_features(&resumed, AcpProfile::ResumeOnly);
+        assert_acp_061_config(
+            &resumed,
+            &["restored"],
+            &["plan"],
+            Some(("restored", "plan")),
+        );
+        acp_061_prompt(&mut client, &sid_a, None)
+            .await
+            .expect("after resume");
+        let rpc = acp_061_wire(&a, &["initialize", "session/resume", "session/prompt"]);
+        assert_eq!(rpc[1].params["sessionId"], native_a);
+
+        // B 新握手仅支持 load 和图片，仍未提供默认项，不能借用 A 的恢复值。
+        write_handshake(
+            &b,
+            json!({"loadSession": true, "promptCapabilities":{"image":true}}),
+            json!({}),
+        );
+        hub.resume_session_only(&sid_b).await.expect("load B");
+        let loaded = acp_061_summary(&host, &mut client, &sid_b).await;
+        assert_acp_061_features(&loaded, AcpProfile::LoadWithImage);
+        assert_acp_061_config(&loaded, &[], &[], None);
+        acp_061_prompt(&mut client, &sid_b, None)
+            .await
+            .expect("after load");
+        let rpc = acp_061_wire(&b, &["initialize", "session/load", "session/prompt"]);
+        assert_eq!(rpc[1].params["sessionId"], native_b);
+    }
+    drop(client);
+    host.shutdown().await;
+    let pids = [a, b, probe_dir]
+        .into_iter()
+        .flat_map(|ws| read_probe_log(&ws.join("wire.jsonl")))
+        .filter(|event| event.event == "spawn")
+        .map(|event| event.pid)
+        .collect::<Vec<_>>();
+    assert_no_managed_or_recorded_pids_alive(&host, &pids, "ACP-061");
+    for dir in ["data", "logs"] {
+        assert_dir_zero_secret_occurrences(
+            &tmp.sub(dir),
+            &[
+                DECOY_OPENAI_KEY,
+                DECOY_OPENAI_URL,
+                DECOY_ANTHROPIC_KEY,
+                DECOY_GEMINI_KEY,
+            ],
+        );
+    }
 }
 
 #[tokio::test]

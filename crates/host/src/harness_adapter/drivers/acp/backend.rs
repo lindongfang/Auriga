@@ -70,9 +70,7 @@ impl AcpBackend {
             #[cfg(test)]
             start_calls: AtomicU64::new(0),
             commands,
-            probe_cache: CapabilityProbeCache::with_default_cooldown(
-                merge_capabilities_preserving_richer,
-            ),
+            probe_cache: CapabilityProbeCache::with_default_cooldown(merge_catalog_candidates),
             fallback_probe_cwd: OnceLock::new(),
         }
     }
@@ -92,21 +90,27 @@ impl AcpBackend {
             .current_generation(&harness_id.trim().to_owned())
     }
 
-    fn record_discovered_capabilities_for_gen(
+    /// 仅将发现值的副本交给共享目录，当前会话始终使用本次协商结果。
+    fn session_capabilities(
         &self,
         harness_id: &str,
         expected_gen: u64,
-        discovered: &AcpDiscoveredSessionConfig,
-        negotiated: Option<(AcpNegotiatedInfo, AcpPromptCapabilities)>,
-        mark_probed: bool,
+        conn: &AcpConnection,
+        session_config: &AcpDiscoveredSessionConfig,
     ) -> HarnessCapabilities {
-        let incoming = build_acp_capabilities(discovered, negotiated);
+        let discovered = AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result())
+            .merge_with(session_config);
+        let caps = build_acp_capabilities(
+            &discovered,
+            Some((conn.negotiated_info(), conn.prompt_capabilities())),
+        );
         self.probe_cache.record_value_for_generation(
             harness_id.trim().to_owned(),
             expected_gen,
-            incoming,
-            mark_probed,
-        )
+            caps.clone(),
+            true,
+        );
+        caps
     }
 
     #[cfg(test)]
@@ -477,16 +481,11 @@ impl HarnessDriverBackend for AcpBackend {
                 },
             )
             .await?;
-            let discovered = AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result())
-                .merge_with(&AcpDiscoveredSessionConfig::from_session_extra(
-                    &created.extra,
-                ));
-            let caps = self.record_discovered_capabilities_for_gen(
+            let caps = self.session_capabilities(
                 &spec.harness_id,
                 expected_gen,
-                &discovered,
-                Some((conn.negotiated_info(), conn.prompt_capabilities())),
-                true,
+                &conn,
+                &AcpDiscoveredSessionConfig::from_session_extra(&created.extra),
             );
             let initial_model = caps.default_model.clone();
             let initial_permission_mode = caps.default_permission_mode.clone();
@@ -576,16 +575,11 @@ impl HarnessDriverBackend for AcpBackend {
                     },
                 )
                 .await?;
-            let discovered = AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result())
-                .merge_with(&AcpDiscoveredSessionConfig::from_session_extra(
-                    &resumed_payload.extra,
-                ));
-            let caps = self.record_discovered_capabilities_for_gen(
+            let caps = self.session_capabilities(
                 &spec.harness_id,
                 expected_gen,
-                &discovered,
-                Some((conn.negotiated_info(), conn.prompt_capabilities())),
-                true,
+                &conn,
+                &AcpDiscoveredSessionConfig::from_session_extra(&resumed_payload.extra),
             );
             let initial_model = caps.default_model.clone();
             let initial_permission_mode = caps.default_permission_mode.clone();
@@ -867,48 +861,23 @@ pub(crate) fn extract_agent_version_summary(conn: &AcpConnection) -> Option<Stri
     })
 }
 
-/// 同世代非降级合并能力集：当新探测 `models` 或 `permission_modes` 为空时保留同世代既有非空发现。
-pub(crate) fn merge_capabilities_preserving_richer(
+/// 仅目录可沿用未重新声明的候选组。能力位及新候选组的默认值跟随本次声明。
+fn merge_catalog_candidates(
     existing: Option<&HarnessCapabilities>,
     mut incoming: HarnessCapabilities,
 ) -> HarnessCapabilities {
     let Some(prev) = existing else {
         return incoming;
     };
-    if incoming.models.is_empty() && !prev.models.is_empty() {
+    if incoming.models.is_empty() {
         incoming.models.clone_from(&prev.models);
-        if incoming.default_model.is_none() {
-            incoming.default_model.clone_from(&prev.default_model);
-        }
-    } else if incoming.default_model.is_none()
-        && let Some(ref prev_dm) = prev.default_model
-        && incoming.models.iter().any(|m| m == prev_dm)
-    {
-        incoming.default_model = Some(prev_dm.clone());
+        incoming.default_model.clone_from(&prev.default_model);
     }
-    if incoming.permission_modes.is_empty() && !prev.permission_modes.is_empty() {
+    if incoming.permission_modes.is_empty() {
         incoming.permission_modes.clone_from(&prev.permission_modes);
-        if incoming.default_permission_mode.is_none() {
-            incoming
-                .default_permission_mode
-                .clone_from(&prev.default_permission_mode);
-        }
-    } else if incoming.default_permission_mode.is_none()
-        && let Some(ref prev_dpm) = prev.default_permission_mode
-        && incoming.permission_modes.iter().any(|m| m.id == *prev_dpm)
-    {
-        incoming.default_permission_mode = Some(prev_dpm.clone());
-    }
-    incoming.supports_interactive_approval |= prev.supports_interactive_approval;
-    incoming.supports_elicitation |= prev.supports_elicitation;
-    incoming.supports_native_resume |= prev.supports_native_resume;
-    incoming.supports_external_sessions |= prev.supports_external_sessions;
-    incoming.supports_external_preview |= prev.supports_external_preview;
-    incoming.supports_image_attachments |= prev.supports_image_attachments;
-    if incoming.option_descriptors.is_empty() && !prev.option_descriptors.is_empty() {
         incoming
-            .option_descriptors
-            .clone_from(&prev.option_descriptors);
+            .default_permission_mode
+            .clone_from(&prev.default_permission_mode);
     }
     incoming
 }
@@ -1271,10 +1240,22 @@ mod tests {
         assert!(!backend.probe_cache.is_in_cooldown(&key, Instant::now()));
 
         // 2. 同世代先写入非空能力，随后空 initialize 探针不得降级覆写，且不会误记冷却。
-        let merged1 = backend.record_discovered_capabilities_for_gen("agy", 0, &richer, None, true);
-        assert_eq!(merged1.models, vec!["model-1", "model-2"]);
+        let record = |discovered| {
+            backend.probe_cache.record_value_for_generation(
+                key.clone(),
+                0,
+                build_acp_capabilities(discovered, None),
+                true,
+            )
+        };
+        assert!(record(&richer));
+        assert_eq!(
+            backend.capabilities_for("agy").models,
+            vec!["model-1", "model-2"]
+        );
         let empty = AcpDiscoveredSessionConfig::default();
-        let merged2 = backend.record_discovered_capabilities_for_gen("agy", 0, &empty, None, true);
+        assert!(record(&empty));
+        let merged2 = backend.capabilities_for("agy");
         assert_eq!(merged2.models, vec!["model-1", "model-2"]);
         assert_eq!(merged2.default_model.as_deref(), Some("model-1"));
         assert_eq!(merged2.permission_modes.len(), 1);
@@ -1295,7 +1276,7 @@ mod tests {
 
         backend.bump_harness_generation("agy");
         assert!(backend.capabilities_for("agy").models.is_empty());
-        let _ = backend.record_discovered_capabilities_for_gen("agy", 0, &richer, None, true);
+        assert!(!record(&richer));
         assert!(
             backend.capabilities_for("agy").models.is_empty(),
             "旧世代 0 的结果不得污染新世代 1 缓存"

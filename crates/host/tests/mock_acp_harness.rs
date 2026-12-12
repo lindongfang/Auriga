@@ -893,6 +893,7 @@ fn record_probe_spawn_event(probe_log_path: Option<&std::path::Path>) {
             "event": "spawn",
             "pid": std::process::id(),
             "cwd": cwd,
+            "argCount": env::args_os().skip(1).count(),
         });
         let _ = writeln!(f, "{entry}");
     }
