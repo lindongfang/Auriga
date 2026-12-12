@@ -315,3 +315,32 @@ Codex 原生后端 MUST 按需懒启动全节点唯一常驻守护进程组，�
 
 - **WHEN** 在集成与单元测试中验证：（1）使活跃的 ACP 会话子进程与 Codex 共享守护/单连接通道意外退出或停机，查询对应 `HarnessSessionHandle::connection_health()`；（2）分别针对仅声明 `promptCapabilities.image == false` 且无 `list` 的标准 ACP 桩、完整声明 `image: true` + `session.list` + `loadSession` 的 ACP 桩及原生 Codex 后端执行探测与握手（覆盖冷态及建连态），并测试 ACP `set_mode` 成功而后续 `set_model` 失败与透传未声明 `session_options`/`turn_options`；（3）并发向 `auriga-proc-spawner` 提交多路包含阻塞等待/真实短生命周期子进程的启动请求，检查并发非阻塞完成与进程存活；以及（4）核验 `BUILTIN_DECLARATIVE_DESCRIPTORS` 对全部内置声明式 ID（`pi`/`agy`）与未知自定义 ID 的分派一致性时
 - **THEN** 场景（1）活跃健壮连接返回 `Ready` 且子进程退出或传输断开后即时返回 `Disconnected`；场景（2）冷态标准 ACP 全边界位保持 `false`、握手后 `supports_image_attachments` 精确跟随 `promptCapabilities.image`、`supports_external_sessions` 跟随 `session.list`（同时 ACP v2 `"session": {}` 仍维持 `!supports_load_session`）、Codex 对齐真实真值，ACP 半成功配置失败时 `SessionConfigApplyError.applied_patch.permission_mode` 准确携出已生效模式且未声明扩展选项一律返回 `CapabilityUnsupported`；场景（3）并发拉起不再受单线程排队阻塞且常驻池线程不退场；场景（4）`descriptor.rs` 双函数通过单一列表推导完全一致
+
+### Requirement: 驱动目录标识与原生会话前缀唯一归属
+
+宿主 MUST 在发布驱动目录前校验原生主 ID、显式别名和内置标准 ACP 的 ID 互不冲突。每个已声明的原生会话前缀 MUST 只属于一个插件，只有该插件的显式别名可以共用它。标识和前缀去除首尾空白后按大小写敏感的完整值比较。任一生产注册入口遇到非法声明或冲突 MUST 返回可区分的确定错误，保留原目录、路由与生命周期行为，禁止隐式覆盖、静默跳过或借测试替换入口绕行。
+
+#### Scenario: 主 ID 与内置目录冲突阻止发布
+
+- **WHEN** 主 ID 或内置标准 ACP 的 ID 为空白、插件主 ID 与其目录声明不一致、重复登记主 ID（含同一实例重登）、内置标准 ACP 重名，或按任一顺序装配同名的内置标准 ACP 和原生插件时
+- **THEN** 宿主拒绝该声明，同类冲突在正反顺序下返回相同错误类别。整批装配失败时不发布部分目录、不启动插件、不将失败的原生项转交标准 ACP，向有效目录追加失败时原条目仍可用
+
+#### Scenario: 显式别名只能指向已登记的主插件
+
+- **WHEN** 为已登记主插件增加未占用的非空别名，或尝试使用空白别名、未知主插件、别名链、已占用的主 ID、别名或内置标准 ACP 名称，以及在别名登记后用主 ID 或内置标准 ACP 抢占同名条目时
+- **THEN** 合法别名与主 ID 路由至同一插件，沿用其原生前缀。非法绑定或抢占被拒绝，重复绑定原目标也不能覆盖，原有映射保持不变
+
+#### Scenario: 保留前缀与不同插件的同前缀声明被拒绝
+
+- **WHEN** 插件显式声明空白前缀、与标准 ACP 或仍处于保留状态的前缀相同，或两个独立插件按任一顺序声明同一前缀时
+- **THEN** 宿主区分空白、保留与所有者冲突。即使两个插件共享后端也拒绝后一个声明，首个插件保留唯一归属，被拒 ID 和未生效的前缀均不产生新占用。未声明前缀的插件可正常注册
+
+#### Scenario: 合法嵌套前缀保持最长匹配与跨轨隔离
+
+- **WHEN** 按任一顺序登记长短嵌套的合法原生前缀，再以主 ID、别名、其他原生插件或标准 ACP 请求带有这些前缀的会话，或传入没有已知前缀的裸会话 ID 时
+- **THEN** 命中最长前缀的原生插件及其别名可以接收该请求，其他插件和标准 ACP 在转发前返回 `CapabilityUnsupported`。标准 ACP 的自有标识仍与原生轨道隔离，裸 ID 仍交目标驱动校验
+
+#### Scenario: 共享后端的生命周期操作按实例去重
+
+- **WHEN** 同一插件具有多个显式别名，另有不同前缀的独立插件共享其后端，并存在独立后端时
+- **THEN** 各插件的启动与选项钩子在每次通知中各执行一次，同一次取消或停机中各后端实例只收到一次相应操作。失败的注册不增加任何钩子、取消或排空调用

@@ -40,9 +40,9 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Harness] 注册顺序、前缀归属、别名与共享后端、出站约束。[Lens-Security] 测试替换隔离、错误脱敏与失败后不可绕行 | PV1 通过，六份产物与 #506 一致，高危问题按规程收敛 | passed | R1 独立审阅 `85b85bac` 上的六份产物，PV1 通过。对照注册表、内置工厂、适配器和集成测试核对双向冲突、五入口分流、实例去重、替身隔离、脱敏传播与恢复报文。增量复核 ACP-063 的空白主 ID 夹具及 ACP-068 的锁失效拒写、原路由和排空计数，符合设计。0 findings，R1 通过。 |
-| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Harness] 核查真实分流、钩子与后端计数、恢复不回环。[Lens-Security] 检查失败路径、生产可见性、日志与复现证据 | 同一干净提交的必需用例通过，问题闭环 | pending | 尚未产生受测集成提交 |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Harness] 核查真实分流、钩子与后端计数、恢复不回环。[Lens-Security] 检查失败路径、生产可见性、日志与复现证据 | 同一干净提交的必需用例通过，问题闭环 | passed | R1 独立检视 `fee30e00` 通过，0 findings，无需 R2。核对基线差异与两条旧实现失败断言，确认五入口同一快照选路、通知与排空去重、真实收发参数与恢复请求、写锁异常、单测替换可见性及脱敏传播。独立 tester 对同一干净提交逐例验收通过，复测与限制见下。 |
 
-两道门禁遵循 [检视规程](../../role/reviewer.md)。首轮有有效 blocker 或 major 时先由原检视者复核关闭，再由全新会话执行唯一一次 R2 收敛审。
+两道门禁遵循 [检视规程](../../../role/reviewer.md)。首轮有有效 blocker 或 major 时先由原检视者复核关闭，再由全新会话执行唯一一次 R2 收敛审。
 
 ## Main E2E
 
@@ -67,4 +67,23 @@ ACP-069 使用隔离目录内的真实无头宿主、本机协议客户端与受
 
 ## Verification Results
 
-目前为编码前规划，尚无受测集成提交。ACP-063 至 ACP-069、PV2–PV4 均为 `not-run`，等待实现后由独立执行者验收。
+2026-12-12，独立 tester 和 R1 reviewer 分别核验本地分支 `codex/issue-506-driver-registration` 的同一干净提交 `fee30e00deffc792704c70d2f04ea0ae70a1a1b6`。Windows 10.0.26300，Rust 1.98.1，Node 22.20.0，Playwright 1.65.2。下列 PV 编号对应上表命令，原始证据保存在 `testing/runs/reject-driver-plugin-registration-conflicts/`。
+
+- PV1 两项均退出 0。7 个用例覆盖 5 个新增场景。
+- PV2 在旧实现运行 `cargo test --locked -p auriga-host --lib registration_conflict` 退出 101。首项对象被替换、第二个同前缀主项进入目录，分别触发断言失败（`red.log`）。独立复验库 126 项与 CLI 6 项全通过，正常库和二进制检查通过，两条命令均退出 0。
+- PV3 两个受管测试对端编译成功。独立首轮 66 通过、2 失败、5 忽略，退出 101，最后的依赖规则目标未运行。T506-01 为 `acp_025_4a` 关闭连接返回 `InternalUnavailable`，T506-02 为 `acp_028` 收到审批超时通知但耗时达到 2800 毫秒上限。首轮与高并发浏览器测试重叠，原因未证实。
+- 浏览器结束后，独立 tester 对同一二进制运行 `cargo test --locked -p auriga-host --test standard_acp_interop -- acp_025_4a acp_028 --test-threads=1`（2/2）和 `cargo test --locked -p auriga-host --test standard_acp_interop --test workspace_dependency_rules -- --test-threads=2`（23+8），均退出 0。七目标去重合计 76 通过，5 个真实 Codex 探针忽略。见 `gate-test-pv3.log`、`gate-test-pv3-focused.log` 与 `gate-test-pv3-retest.log`。两项复测记录未确认产品缺陷，无修复提交或待关闭问题。
+- PV4 首次 `npm run check` 遇到 WebKit 设置页超时，重跑时默认端口被占用。分项检查中，前端静态检查、12 项边界测试、180 项单测通过。以临时配置在独立端口运行 `npm --prefix clients run test:e2e -- --config .tmp/issue506.playwright.config.ts --workers 4`，Chromium 和 WebKit 各 47 项一次通过。`npm run check:rust` 与 `npm run build:rust` 均退出 0。见 `browsers-506.log`、`check-rust.log`、`build-confirm.log`。
+- 默认端口释放后，受测提交以 `CI=1` 重跑 `npm run check` 退出 0。浏览器 84 项首次通过，10 项超时后自动重试通过。Rust 按目标去重后 637 通过、20 忽略，含两项异常的再次通过，见 `gate-check.log`。`git diff --check` 与 `git status --short` 均退出 0，交接和独立验收结束时工作树干净。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| ACP-063 | 独立 tester | `fee30e00` | passed | 空白与不一致声明、双向重名、首次对象身份、目录顺序与宿主实例隔离。 |
+| ACP-064 | 独立 tester | `fee30e00` | passed | 显式别名指向原主项，拒绝链式绑定、重绑与双向占名，重试无残留。 |
+| ACP-065 | 独立 tester | `fee30e00` | passed | 保留值、空白与异主同前缀被拒绝，覆盖共享后端和第二个 Codex 实例。 |
+| ACP-066 | 独立 tester | `fee30e00` | passed | 正反序嵌套前缀均选最长匹配，恢复、预览、删除、派生和回退在错轨时不调用后端。 |
+| ACP-067 | 独立 tester | `fee30e00` | passed | 逐次核对主插件通知、共享与独立后端的取消及排空，失败插件调用数为零。 |
+| ACP-068 | 独立 tester | `fee30e00` | passed | 正常库拒绝抢占，写锁失效仍保持原路由与排空。通过局部工厂冲突、错误映射测试和源码追踪核对启动、离线诊断、统计与探针的失败传播。 |
+| ACP-069 | 独立 tester | `fee30e00` | passed | 缓存单测对同代并发探测计数一次，集成测试核对进程数、模型与换代隔离。检查 Codex 与标准 ACP 测试对端实收参数及新建、恢复、后续回合的 JSON，未见额外覆写。 |
+
+仅验证 Windows 上的真实宿主和受管协议测试对端。macOS、Linux、真实厂商与模型、硬件密钥、发布性能及外部供应链检查为 `not-run`。未变更依赖，不以测试对端结果代替厂商实机验收。已核对踩坑观察池，无满三次待晋升项。

@@ -1,8 +1,9 @@
 # acp-driver 长期验收套件
 
 - 对应长期规格：openspec/specs/acp-driver/spec.md
-- Stable IDs: ACP-001, ACP-002, ACP-003, ACP-004, ACP-005, ACP-006, ACP-007, ACP-008, ACP-009, ACP-010, ACP-011, ACP-012, ACP-013, ACP-014, ACP-015, ACP-016, ACP-017, ACP-018, ACP-019, ACP-020, ACP-021, ACP-022, ACP-023, ACP-024, ACP-025, ACP-026, ACP-027, ACP-028, ACP-029, ACP-030, ACP-031, ACP-032, ACP-033, ACP-034, ACP-035, ACP-036, ACP-037, ACP-038, ACP-039, ACP-040, ACP-041, ACP-042, ACP-043, ACP-044, ACP-045, ACP-046, ACP-049, ACP-050, ACP-051, ACP-052, ACP-053, ACP-054, ACP-055, ACP-056, ACP-057, ACP-058, ACP-059, ACP-060, ACP-061, ACP-062
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-turn-watchdog-and-attachments/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-codex-app-server-driver/tests.md, openspec/changes/archive/2026-12-05-harness-transport-and-multi-driver-spi/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-host-global-concurrency-pool/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-07-codex-shared-daemon-ha02/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-codex-shared-daemon-idle-sleep/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-10-standard-acp-ondemand-probe-460/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md
+- Stable IDs: ACP-001, ACP-002, ACP-003, ACP-004, ACP-005, ACP-006, ACP-007, ACP-008, ACP-009, ACP-010, ACP-011, ACP-012, ACP-013, ACP-014, ACP-015, ACP-016, ACP-017, ACP-018, ACP-019, ACP-020, ACP-021, ACP-022, ACP-023, ACP-024, ACP-025, ACP-026, ACP-027, ACP-028, ACP-029, ACP-030, ACP-031, ACP-032, ACP-033, ACP-034, ACP-035, ACP-036, ACP-037, ACP-038, ACP-039, ACP-040, ACP-041, ACP-042, ACP-043, ACP-044, ACP-045, ACP-046, ACP-049, ACP-050, ACP-051, ACP-052, ACP-053, ACP-054, ACP-055, ACP-056, ACP-057, ACP-058, ACP-059, ACP-060, ACP-061, ACP-062, ACP-063, ACP-064, ACP-065, ACP-066, ACP-067, ACP-068, ACP-069
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-turn-watchdog-and-attachments/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-codex-app-server-driver/tests.md, openspec/changes/archive/2026-12-05-harness-transport-and-multi-driver-spi/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-host-global-concurrency-pool/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-07-codex-shared-daemon-ha02/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-codex-shared-daemon-idle-sleep/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-10-standard-acp-ondemand-probe-460/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-reject-driver-plugin-registration-conflicts/tests.md
+- [ACP-063 至 ACP-069 共用执行条件与测试边界](../../../openspec/changes/archive/2026-12-12-reject-driver-plugin-registration-conflicts/tests.md#共用执行条件与真实边界)
 
 ## 需求关联
 
@@ -47,6 +48,11 @@
 | openspec/specs/acp-driver/spec.md | 标准 ACP URL 模式网页授权协商校验与双轨未知反向请求观察上报 | 标准 ACP url 模式网页授权能力协商、严格 URL 白名单校验与危险协议失败关闭 | ACP-059 |
 | openspec/specs/acp-driver/spec.md | 标准 ACP URL 模式网页授权协商校验与双轨未知反向请求观察上报 | 标准 ACP 与 Codex App Server（单会话与 Mux）未知反向请求 `-32601` 不阻塞并触发脱敏诊断观察 | ACP-059 |
 | openspec/specs/acp-driver/spec.md | 实时连接健康度下沉、ACP 握手能力矩针对齐、部分成功回报、常驻并发拉起池与声明式内置单一列表收敛 | 实时断连健康度观测、ACP 握手画像与部分成功回传、并发进程拉起池及内置描述符单一真源检验 | ACP-060、ACP-061、ACP-062 |
+| openspec/specs/acp-driver/spec.md | 驱动目录标识与原生会话前缀唯一归属 | 主 ID 与内置目录冲突阻止发布 | ACP-063、ACP-068 |
+| openspec/specs/acp-driver/spec.md | 驱动目录标识与原生会话前缀唯一归属 | 显式别名只能指向已登记的主插件 | ACP-064、ACP-068、ACP-069 |
+| openspec/specs/acp-driver/spec.md | 驱动目录标识与原生会话前缀唯一归属 | 保留前缀与不同插件的同前缀声明被拒绝 | ACP-065、ACP-068 |
+| openspec/specs/acp-driver/spec.md | 驱动目录标识与原生会话前缀唯一归属 | 合法嵌套前缀保持最长匹配与跨轨隔离 | ACP-066、ACP-069 |
+| openspec/specs/acp-driver/spec.md | 驱动目录标识与原生会话前缀唯一归属 | 共享后端的生命周期操作按实例去重 | ACP-067 |
 
 ## Cases
 
@@ -419,3 +425,45 @@
 - 用例级别：L1/L3
 - 操作步骤：在仓库根目录执行 `cargo test -p auriga-host --lib descriptor::tests --locked`、`cargo test -p auriga-host --test workspace_dependency_rules --test harness_governance_rules --locked` 及 `npm run check:spec`：① **单一列表推导核验**：检查 `crates/host/src/harness_adapter/descriptor.rs` 中 `BUILTIN_DECLARATIVE_DESCRIPTORS` 唯一静态数组同时驱动 `declarative_builtin_descriptors()` 与 `declarative_descriptor_for()`，测试传入 `"pi"`、`"agy"`、带空白 `" agy "` 及未知自定义 ID（如 `"claude-acp"`）的分派一致性；② **工作区与 Harness 静态护栏**：运行 `workspace_dependency_rules` 与 `harness_governance_rules`，验证 7-Crate 单向依赖拓扑（`auriga-control-plane` 与 `auriga-transcript` 互不依赖、`auriga-harness-driver` 零依赖 `auriga-contract`、`auriga-remote-gateway` 传递闭包仅含 `auriga-contract`）、冷态零静态假模型名单、最小启动参数、生产代码无未授权调优标志、原生插件字面量隔离及驱动零交叉导入；③ **文档红线与全仓规格门禁**：核查 `docs/architecture/decisions.md` 已登记 `ADR-0030`（明确 `NativeLifecycle::TurnProcess` 与非 stdio 服务传输按需演进门禁，不提前引入空骨架）且 `docs/architecture/harness.md` 已增补本地混合配置文件窄白名单只读与严禁整树反序列化或触碰凭据字段红线；执行 `npm run check:spec`。
 - 预期结果：① `descriptor.rs` 双入口由单一数组推导 100% 一致，内置与未知自定义描述符分派准确；② `workspace_dependency_rules` 与 `harness_governance_rules` 全部测试通过；③ `ADR-0030` 与 `harness.md` 窄白名单红线完整清晰，`npm run check:spec` 退出码 `0`。
+
+### ACP-063 主 ID 与内置工厂的双向冲突
+
+- 用例级别：L3
+- 操作步骤：运行注册表及内置工厂单测。用 `harness_id()` 直接返回纯空白的测试插件验证空白主 ID，避免使用会将空白还原为 `codex` 的 `CodexDriverPlugin::with_harness_id`。另测空白描述符 ID、空白内置 ACP ID 和主 ID 与描述符不符的插件。重复登记同一实例，再分别交换同名原生、同名 ACP、原生与 ACP 的声明顺序，含带首尾空白的键。对比仅大小写不同的合法项及两个独立宿主的默认目录。
+- 预期结果：空白报 `EmptyId`，不符报 `DescriptorIdMismatch`，原生重登报 `DuplicateId`，涉及内置 ACP 的重名均报 `BuiltinIdConflict`。名称校验优先于前缀，互换顺序不改错误类别。合法项去首尾空白并区分大小写。默认目录依次为 `codex`、`pi`、`agy`，自定义项追加，原生 ID 列表排除 ACP。不同宿主不共享命令表或后端。
+
+### ACP-064 别名指向、抢占与重绑
+
+- 用例级别：L3/L4
+- 操作步骤：运行注册表及适配器单测。给已登记的主项加两个别名，含首尾空白。分别以空白键、空白目标、未知目标、ACP 目标、别名目标重试。以主 ID、已有别名和内置 ACP 名称作别名，再反向用主 ID 或 ACP 抢占别名。覆盖同目标重绑及改绑另一主项。
+- 预期结果：合法别名在有序 ID 和目录中各出现一次，查得同一插件与后端，前缀只出现一次。空白报 `EmptyId`，非主项目标报 `UnknownPrimary`，占用 ACP 名称双向均报 `BuiltinIdConflict`，其余名称冲突报 `AliasConflict`。原绑定保持有效，失败时未占用的键仍可合法绑定。
+
+### ACP-065 前缀独占与失败后的重试
+
+- 用例级别：L3/L4
+- 操作步骤：运行单测及 `driver_isolation_and_concurrency`。分别声明空白、带空白的 `acp:`、`auriga-native:`、`pi-rpc:`、`claude-stream:`。两个异名插件分别用独立和共享后端，以正反序声明 `foo:` 与 ` foo: `。另登记第二个真实 Codex 插件实例并使用不同主 ID。对照 `None`、`Foo:` 和 `acp:custom:`。换前缀重试被拒 ID，再为新 ID 使用先前因重名被拒的空闲前缀。
+- 预期结果：显式空白报 `EmptyPrefix`，保留完整值报 `ReservedPrefix`，异主同前缀一律报 `PrefixConflict`，含 `codex-thread:`。原所有者唯一，后端相同也不能豁免。无前缀、大小写不同及合法嵌套均允许，两次合法重试均成功。
+
+### ACP-066 最长前缀与五个会话入口
+
+- 用例级别：L5
+- 操作步骤：运行 `driver_isolation_and_concurrency` 的 `cross_native_plugin` 测试及 `spi` 隔离单测。正反序注册 `foo:`、`foo:ext:`，增加别名和无前缀插件，再尝试冲突注册。分别向主项、别名、其他原生插件和标准 ACP 发起恢复、预览、删除、派生、回退，覆盖长短前缀、`acp:`、保留原生前缀和裸 ID。
+- 预期结果：每个入口均仅向最长匹配的主项或其别名转发一次。跨插件、跨轨和未认领保留前缀在转发前返回 `CapabilityUnsupported`，目标计数不变且无进程拉起。标准 ACP 自有标识在本轨通过隔离检查，裸 ID 留给目标驱动校验。追加失败不改变分流。
+
+### ACP-067 按插件通知、按后端取消与排空
+
+- 用例级别：L5
+- 操作步骤：运行适配器单测。主项 A 有两个别名，B 使用不同前缀并与 A 共用后端，C 使用独立后端。追加一个携带独立计数器的冲突插件。逐次调用 `apply_plugin_host_options`、`notify_host_started`、`cancel_shared_daemon_now` 和异步 `shutdown`，核对每项增量。
+- 预期结果：每次选项或启动通知 A、B、C 各收到一次。每次取消和排空中共享后端与独立后端各收到一次。别名不增加调用，失败项全部计数为零，注册失败本身不触发换代、钩子或下行请求。
+
+### ACP-068 生产入口无替换通道与装配错误传播
+
+- 用例级别：L1/L3/L4
+- 操作步骤：执行 `cargo test --locked -p auriga-host --lib --bin auri` 和 `harness_governance_rules`。用正常库的集成测试核对公开建表、`register_plugin`、`register_native_backend`、`register_alias` 拒绝占用已有名称。检查生产导出、命令热更新及单测私有替身。在单测中先登记一个原生计数后端并调用一次 `start_session`，再模拟注册表写锁失效并尝试追加插件。以原 ID 再调用一次 `start_session`，随后执行 `cancel_shared_daemon_now` 和异步 `shutdown`。用局部工厂冲突结果验证失败映射，追踪 ID 和描述符缓存、环境配置、适配器、宿主启动、离线 `doctor`、存储统计与探针的调用链。
+- 预期结果：公开建表已保护内置 ACP 名称，无空表默认构造、任意 ID 挂载或替换开关可绕过检查。仅私有 `#[cfg(test)]` 可替换已登记后端并保留描述符、前缀与别名。写锁失效时追加报 `RegistryUnavailable`。原生后端的建会话计数从 1 增至 2，既有 ID 仍路由到原生插件，标准 ACP 的建会话计数保持为 0。原后端取消与排空计数各为 1。缓存不返回残缺结果，装配失败在选项、启动通知和控制面接管前中止，零探测、零回退。宿主返回脱敏 `HostStartError::Runtime`，命令行启动与离线诊断报告失败，统计和探针返回本地错误或 `InternalUnavailable`。错误不带原始 ID、命令或环境值。命令表仍允许更新。
+
+### ACP-069 别名缓存隔离与双轨线缆回归
+
+- 用例级别：L5
+- 操作步骤：运行 `driver_isolation_and_concurrency` 的 `codex_alias`、`harness_governance_d1_d11_e2e` 的 `d1_plugin` 和 `d2_d3`、`agy_acp_guardrails` 的 `acp_031`、`codex_app_server_interop` 的 `issue_426`、`standard_acp_interop` 的 `acp_resume_and_load`。仅给显式别名配置命令，与同一适配器内独立前缀的探测后端并发请求能力，再更新命令。检查受管进程实收参数与新建、常规回合、恢复及下一轮的实收 JSON。
+- 预期结果：按请求 ID 解析命令，并发同代探测只执行一次，换代与缓存互不串用。默认 Codex 参数仅 `app-server --stdio`，agy 仅 `acp`，用户显式参数原样传递。无额外启动标志或暗改环境。默认 `thread/start`、`session/new` 除必要工作区等字段外无配置覆写，常规 `turn/start`、`session/prompt` 未改模型、权限、推理强度与工作区均省略或为 `null`。`thread/resume`、`session/resume` 及不支持时的 `session/load` 只更新观测值，后续一轮无配置回写、额外设置请求或展示快照回灌。
