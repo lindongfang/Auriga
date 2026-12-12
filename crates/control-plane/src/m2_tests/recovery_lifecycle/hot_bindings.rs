@@ -505,3 +505,57 @@ async fn sess_066_concurrent_opens_reclaim_only_the_excess_and_isolate_drivers()
     })
     .await;
 }
+
+#[tokio::test]
+async fn sess_070_legacy_failure_preserves_phase_without_declaring_exhaustion() {
+    use crate::domain::session_hub::PromptError;
+    use crate::ports::harness::{RecoveryError, TurnPromptOptions};
+    use ContractErrorCategory::CapabilityUnsupported;
+    exercise_with_capacity(&["hot", "fresh", "cold"], 1, |f| async move {
+        f.hub.resume_session_only("hot").await.unwrap();
+        f.store
+            .bind_native_session_id("cold", "native-cold", 2)
+            .unwrap();
+        let mut history = f.hub.subscribe_session("cold", None).await.unwrap();
+        for (sid, expected) in [
+            ("fresh", PromptError::Other(CapabilityUnsupported)),
+            (
+                "cold",
+                PromptError::Recovery(RecoveryError::Failed(CapabilityUnsupported)),
+            ),
+            (
+                "cold",
+                PromptError::Recovery(RecoveryError::Failed(InternalUnavailable)),
+            ),
+        ] {
+            let category = ContractErrorCategory::from(expected);
+            *f.harness.next_open.lock().unwrap() =
+                Some(Box::new(move |_| Box::pin(async move { Err(category) })));
+            let result = f
+                .hub
+                .prompt_session_with_options_detailed(
+                    sid,
+                    "run".into(),
+                    vec![],
+                    TurnPromptOptions::default(),
+                    "owner".into(),
+                )
+                .await;
+            assert_eq!(result.err(), Some(expected));
+            assert_eq!(f.hub.hot_order("codex"), ["hot"]);
+            assert!(f.shutdowns().is_empty());
+        }
+        assert_eq!(f.harness.resume_calls.load(Ordering::SeqCst), 2);
+        f.prompt("cold").await.unwrap();
+        let Some(SessionStreamEvent::Delta(first)) = history.events.recv().await else {
+            panic!("expected first accepted input")
+        };
+        assert_eq!(first.delta.kind, TimelineItemKind::UserPrompt);
+        assert_eq!(first.delta.turn_index, 0);
+        assert_eq!(f.harness.resume_calls.load(Ordering::SeqCst), 3);
+        f.wait_for(|| !f.hub.live_summaries().contains_key("hot"))
+            .await;
+        assert_eq!(f.shutdowns(), ["hot"]);
+    })
+    .await;
+}

@@ -53,29 +53,30 @@ pub(crate) async fn resolve_session_launch(
 /// # Errors
 ///
 /// `connect` / `init` 失败返回对应类别，被 `shutdown` 取消时返回 [`ContractErrorCategory::InternalUnavailable`]。
-pub(crate) async fn open_session_or_close<C, T, CFut, ClFut>(
+pub(crate) async fn open_session_or_close<C, T, CFut, ClFut, E>(
     shutdown: &CancellationToken,
     connect: impl FnOnce() -> CFut,
-    init: impl for<'a> FnOnce(&'a mut C) -> BoxFuture<'a, Result<T, ContractErrorCategory>>,
+    init: impl for<'a> FnOnce(&'a mut C) -> BoxFuture<'a, Result<T, E>>,
     close: impl FnOnce(C) -> ClFut,
-) -> Result<(C, T), ContractErrorCategory>
+) -> Result<(C, T), E>
 where
+    E: From<ContractErrorCategory>,
     CFut: std::future::Future<Output = Result<C, ContractErrorCategory>>,
     ClFut: std::future::Future<Output = ()>,
 {
     if shutdown.is_cancelled() {
-        return Err(ContractErrorCategory::InternalUnavailable);
+        return Err(ContractErrorCategory::InternalUnavailable.into());
     }
     let mut conn = tokio::select! {
         biased;
-        () = shutdown.cancelled() => return Err(ContractErrorCategory::InternalUnavailable),
+        () = shutdown.cancelled() => return Err(ContractErrorCategory::InternalUnavailable.into()),
         res = connect() => res?,
     };
     let init_res = {
         let init_fut = init(&mut conn);
         tokio::select! {
             biased;
-            () = shutdown.cancelled() => Err(ContractErrorCategory::InternalUnavailable),
+            () = shutdown.cancelled() => Err(ContractErrorCategory::InternalUnavailable.into()),
             res = init_fut => res,
         }
     };
@@ -188,7 +189,7 @@ mod tests {
                 Box::pin(async move {
                     cancel_trigger.cancel();
                     futures_pending().await;
-                    Ok::<u32, _>(1)
+                    Ok::<u32, ContractErrorCategory>(1)
                 })
             },
             |c| async move {

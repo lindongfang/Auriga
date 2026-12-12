@@ -63,7 +63,7 @@ mode: required
 
 ## Verification Results
 
-未生成受测集成提交。Windows 基线仅自测 recovery_lifecycle 23 项、driver_conformance 7 项及 d4_d5_d7_ 1 项通过，均为受控环境。
+开发自测（Windows x86_64，隔离替身）。修复前 sess_070_no_recovery_after_restart 的恢复类别正确但回执仅为「提交提示词失败」，修复后精确提示、历史水位、附件和调用计数通过。投递边界修复前 SESS-015 在空闲关闭窗口丢失尚未接手的请求，区分接手状态后并发回归及 SESS-071 丢回执反例通过。原始证据见 `testing/runs/enforce-session-recovery/` 内 red、green、pv1、pv1-rerun、wp3-last 日志。PV1、PV2、PV3、SESS-050 配置零回写、Release 内存基线及定向 Clippy 已通过。独立结论另列。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |

@@ -813,6 +813,32 @@ pub struct SessionCapabilities {
     pub permission_source: PermissionModeSource,
 }
 
+/// 此次原生恢复的失败证据。仅方法已耗尽时允许提示用户新建。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecoveryError {
+    /// 当前连接没有可用的原生恢复方法。
+    MethodsUnavailable,
+    /// 其他故障或只有错误类别，不能推断为永久失效。
+    Failed(ContractErrorCategory),
+}
+
+impl RecoveryError {
+    /// 兼容只消费错误类别的调用方。
+    #[must_use]
+    pub const fn category(self) -> ContractErrorCategory {
+        match self {
+            Self::MethodsUnavailable => ContractErrorCategory::CapabilityUnsupported,
+            Self::Failed(category) => category,
+        }
+    }
+}
+
+impl From<ContractErrorCategory> for RecoveryError {
+    fn from(category: ContractErrorCategory) -> Self {
+        Self::Failed(category)
+    }
+}
+
 /// 控制面向下行 ACP 驱动发起调度的依赖反转端口。
 pub trait HarnessPort: Send + Sync {
     /// 在 `session_create` 阶段执行零子进程的目标 Harness 可用性前置校验。
@@ -857,6 +883,19 @@ pub trait HarnessPort: Send + Sync {
         _native_session_id: String,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 保留恢复方法是否已耗尽的证据。旧实现只返回类别，不能据此判定上下文已失效。
+    fn resume_session_detailed(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, RecoveryError>> {
+        Box::pin(async move {
+            self.resume_session(spec, native_session_id)
+                .await
+                .map_err(RecoveryError::Failed)
+        })
     }
 
     /// 通过短生命周期只读连接枚举指定工作区下的外部原生会话（不落库，返回后立即回收进程）。
