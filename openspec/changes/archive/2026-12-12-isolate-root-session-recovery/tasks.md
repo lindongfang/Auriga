@@ -15,7 +15,7 @@
 
 ## 3. 集成交付
 
-- [ ] 3.1 WP3 由独立 tester 与 reviewer 针对同一受测提交并行验收和检视，确认必需用例通过、阻断项闭环并在 `plan.md` 回填证据后勾选。
+- [x] 3.1 WP3 由独立 tester 与 reviewer 针对同一受测提交并行验收和检视，确认必需用例通过、阻断项闭环并在 `plan.md` 回填证据后勾选。
 
 ## Workflow follow-up
 
