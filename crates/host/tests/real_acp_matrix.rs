@@ -7,12 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use auriga_contract::{
-    ContractErrorCategory, DriverTrackWire, HarnessConfigUpdateParams, HarnessIntegrationSource,
-    TimelineItemKind,
+    ContractErrorCategory, DeltaMergeMode, DriverTrackWire, HarnessConfigUpdateParams,
+    HarnessIntegrationSource, TimelineItemKind,
 };
 use auriga_control_plane::ports::harness::{
-    HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessStreamEvent,
-    OpenedHarnessSession, SessionOptionPatch,
+    ExternalPreviewEntry, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort,
+    HarnessStreamEvent, OpenedHarnessSession, SessionOptionPatch,
 };
 use auriga_harness_driver::{
     AcpDiscoveredSessionConfig, AcpLaunchConfig, SessionNewParams, connect_acp,
@@ -213,6 +213,42 @@ impl Turn {
     }
 }
 
+// 按首次出现的顺序保存各条助手消息，替换只影响同一条目，不能跨条目拼出预期词。
+#[derive(Default)]
+struct Reply(Vec<(String, String)>);
+
+impl Reply {
+    fn update(&mut self, key: String, mode: DeltaMergeMode, chunk: Option<&str>) -> Check {
+        let value = if let Some((_, value)) = self.0.iter_mut().find(|(k, _)| k == &key) {
+            value
+        } else {
+            if self.0.len() >= 64 || key.len() > 4096 {
+                return Err("unexpected message count or key length");
+            }
+            self.0.push((key, String::new()));
+            &mut self.0.last_mut().expect("inserted message").1
+        };
+        if mode == DeltaMergeMode::Replace {
+            value.clear();
+        }
+        let chunk = chunk.unwrap_or_default();
+        if value.len() + chunk.len() > 4096 {
+            return Err("unexpectedly long reply");
+        }
+        value.push_str(chunk);
+        Ok(())
+    }
+
+    fn last_text(&self) -> &str {
+        self.0
+            .iter()
+            .rev()
+            .map(|(_, text)| text.trim())
+            .find(|text| !text.is_empty())
+            .unwrap_or_default()
+    }
+}
+
 async fn turn(session: &mut OpenedHarnessSession, kind: Turn) -> Check {
     let (text, blobs) = match kind {
         Turn::First => ("Without using tools, reply with only OK.", vec![]),
@@ -231,21 +267,20 @@ async fn turn(session: &mut OpenedHarnessSession, kind: Turn) -> Check {
             println!("{kind:?} prompt={err:?}");
             "prompt failed"
         })?;
-        let mut output = String::new();
+        let mut reply = Reply::default();
         let mut cancel_sent = false;
         while let Some(event) = session.events.recv().await {
             match event {
                 HarnessStreamEvent::Delta {
                     subagent_session_id: None,
                     kind: TimelineItemKind::AssistantMessage,
-                    text_delta: Some(chunk),
+                    item_key,
+                    merge_mode,
+                    text_delta,
                     ..
                 } => {
-                    if output.len() + chunk.len() > 4096 {
-                        return Err("unexpectedly long reply");
-                    }
-                    output.push_str(&chunk);
-                    if kind == Turn::Cancel && !cancel_sent && !output.trim().is_empty() {
+                    reply.update(item_key, merge_mode, text_delta.as_deref())?;
+                    if kind == Turn::Cancel && !cancel_sent && !reply.last_text().is_empty() {
                         session
                             .handle
                             .cancel()
@@ -255,7 +290,7 @@ async fn turn(session: &mut OpenedHarnessSession, kind: Turn) -> Check {
                     }
                 }
                 HarnessStreamEvent::TurnFinished { stop_reason } => {
-                    kind.check(&output, cancel_sent, &stop_reason)?;
+                    kind.check(reply.last_text(), cancel_sent, &stop_reason)?;
                     if cancel_sent
                         && session.handle.connection_health() != HarnessConnectionHealth::Ready
                     {
@@ -382,6 +417,17 @@ fn optional<T>(
     }
 }
 
+fn first_reply(item: &ExternalPreviewEntry) -> bool {
+    item.kind == TimelineItemKind::AssistantMessage
+        && item.subagent_session_id.is_none()
+        && item
+            .text
+            .trim()
+            .lines()
+            .next_back()
+            .is_some_and(|line| line.trim().eq_ignore_ascii_case("OK"))
+}
+
 async fn lifecycle(adapter: &HostHarnessAdapter, spec: HarnessLaunchSpec) -> Check {
     let mut session = adapter.start_session(spec.clone()).await.map_err(|err| {
         println!("new error={err:?}");
@@ -427,17 +473,13 @@ async fn lifecycle(adapter: &HostHarnessAdapter, spec: HarnessLaunchSpec) -> Che
     )
     .and_then(|preview| {
         if let Some(preview) = preview {
-            let history = preview.items.iter().any(|item| {
-                item.kind == TimelineItemKind::AssistantMessage
-                    && item.subagent_session_id.is_none()
-                    && !item.text.trim().is_empty()
-            });
+            let history = preview.items.iter().any(first_reply);
             println!(
-                "preview entries={} assistant={history}",
+                "preview entries={} first_reply={history}",
                 preview.items.len()
             );
             if !history && enabled("AURIGA_MATRIX_TURNS") {
-                return Err("missing assistant history");
+                return Err("first reply not found in preview");
             }
         }
         Ok(())
@@ -587,6 +629,33 @@ async fn real_acp_matrix() -> Check {
 }
 
 #[test]
+fn reply_keeps_message_boundaries_and_replaces_snapshots() -> Check {
+    use DeltaMergeMode::{Append, Replace};
+    let mut reply = Reply::default();
+    reply.update("a".into(), Append, Some("O"))?;
+    reply.update("a".into(), Replace, Some("K"))?;
+    assert!(
+        Turn::First
+            .check(reply.last_text(), false, "end_turn")
+            .is_err()
+    );
+    reply.update("a".into(), Replace, Some("O"))?;
+    reply.update("a".into(), Replace, Some("OK"))?;
+    Turn::First.check(reply.last_text(), false, "end_turn")?;
+    reply.update("a".into(), Replace, Some("O"))?;
+    reply.update("b".into(), Append, Some("K"))?;
+    assert!(
+        Turn::First
+            .check(reply.last_text(), false, "end_turn")
+            .is_err()
+    );
+    reply.update("a".into(), Append, Some("K"))?;
+    assert_eq!(reply.last_text(), "K");
+    reply.update("b".into(), Replace, None)?;
+    Turn::First.check(reply.last_text(), false, "end_turn")
+}
+
+#[test]
 fn turn_evidence_requires_the_expected_terminal_and_output() {
     assert!(Turn::Cancel.check("1", true, "cancelled").is_ok());
     assert!(Turn::Cancel.check("1", true, "end_turn").is_err());
@@ -602,6 +671,24 @@ fn turn_evidence_requires_the_expected_terminal_and_output() {
     assert!(Turn::Continue.check("READY", false, "end_turn").is_ok());
     assert!(Turn::Image.check("ok", false, "end_turn").is_err());
     assert!(Turn::Image.check("Blue", false, "end_turn").is_ok());
+}
+
+#[test]
+fn preview_requires_the_root_reply() {
+    let mut item = ExternalPreviewEntry {
+        kind: TimelineItemKind::AssistantMessage,
+        text: "startup".to_owned(),
+        is_complete: true,
+        subagent_session_id: None,
+    };
+    assert!(!first_reply(&item));
+    item.text.push_str("\nOK");
+    assert!(first_reply(&item));
+    item.subagent_session_id = Some("child".to_owned());
+    assert!(!first_reply(&item));
+    item.subagent_session_id = None;
+    item.kind = TimelineItemKind::UserPrompt;
+    assert!(!first_reply(&item));
 }
 
 #[test]

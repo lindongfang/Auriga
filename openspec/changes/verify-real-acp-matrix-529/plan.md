@@ -38,7 +38,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Harness] [Lens-Platform] [Lens-Security] [Lens-Contract] [Lens-Governance] 真实边界、隔离、零覆写 | 两项规范校验通过且高危清零 | passed | R1，基线 `462626e2` 与本变更规划（`skip_specs: true`），两项规范校验已通过。对照 #529、宿主端口与 ACP-085 用例核实样本去重、实机与受控证据分列、恢复零覆写、隔离关停与脱敏要求，0 findings。实机结果留待集成验收。 |
-| 集成交付门禁 | 独立 reviewer、tester | [Lens-Harness] [Lens-Platform] [Lens-Security] [Lens-Contract] [Lens-Governance] 真实断言、关停与脱敏 | 同提交独立验证，逐项披露限制，阻断问题闭环 | pending | 待集成 |
+| 集成交付门禁 | 独立 reviewer、tester | [Lens-Harness] [Lens-Platform] [Lens-Security] [Lens-Contract] [Lens-Governance] 真实断言、关停与脱敏 | 同提交独立验证，逐项披露限制，阻断问题闭环 | blocked | R1 对 `f43af189` 提出两项，待原审查者复核与 R2 收敛审 |
 
 ## Main E2E
 
@@ -60,6 +60,8 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| ACPMAT-R1-01 | R1 reviewer | blocker | `f43af189` | 直接拼接会把替换和跨条目增量误判成目标应答 | 待复核 | open | 复验追加、替换、不同消息隔离及实机结果 |
+| ACPMAT-R1-02 | R1 reviewer | minor | `f43af189` | 单有启动说明不足以证明预览找回首轮 | 待复核 | open | 复验根助手首轮标记及启动说明负例 |
 
 ## Verification Results
 
