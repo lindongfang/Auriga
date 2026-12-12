@@ -25,7 +25,7 @@ export default defineConfig({
     command: "npx vite preview --host 127.0.0.1 --port 4173 --strictPort",
     cwd: "./apps/desktop-workbench",
     url: "http://127.0.0.1:4173",
-    reuseExistingServer: !process.env["CI"],
+    reuseExistingServer: false,
     timeout: 30_000,
   }, {
     command: "npx vite preview --config vite.vue.config.ts --host 127.0.0.1 --port 4174 --strictPort",

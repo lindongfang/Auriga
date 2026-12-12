@@ -26,6 +26,8 @@ test("SFC blocks, scripts and styles report the offending line", () => {
     '<script setup lang="ts">watch(local, update)</script>\n<style>p{color:var(--text)}</style>\n<style scoped>p{margin:0}</style>';
   const check = (source) => inspectSources(new Map([[file, source]]));
   assert.deepEqual(check(valid), []);
+  assert.ok(check(valid.replace("<p>", '<p :inner-h-t-m-l.camel="value">')).includes(file + ":1 innerHTML compiled binding"));
+  assert.deepEqual(inspectSources(new Map([["vue/ui/x.css", "/* color:#abc */"]])), []);
   for (const [before, after, reason] of [
     ["<p>", '<p v-html="value">', "1 v-html"], ["<p>", '<p :innerHTML="value">', "1 innerHTML"],
     ["export default {}", "x.innerHTML=y", "2 innerHTML"], ["watch(local, update)", "x.outerHTML=y", "3 outerHTML"],
@@ -34,6 +36,8 @@ test("SFC blocks, scripts and styles report the offending line", () => {
   ]) assert.ok(check(valid.replace(before, after)).includes(file + ":" + reason), reason);
   for (const [file, source, reason] of [
     ["vue/ui/a.css", "p{color:#abc}", "style"], ["vue/models/a.ts", "watch(x,()=>invoke())", "watch command"],
+    ["vue/ui/a.css", "p{color:red}", "style"],
+    ["vue/models/a.ts", "import {watch as observe} from 'vue'; observe(x,f,{deep:true})", "deep watch"],
     ["vue/models/a.ts", "el.innerHTML=x", "innerHTML"], ["vue/models/a.ts", "watch(x,f,{deep:true})", "deep watch"],
   ]) assert.deepEqual(inspectSources(new Map([[file, source]])), [file + ":1 " + reason]);
 });
@@ -49,7 +53,8 @@ test("resolved imports, re-exports, types, dynamic paths, CSS and cycles", () =>
     ["vue/dev/main.ts", "import './mock-transport'"], ["vue/dev/mock-transport.ts", ""],
     ["src/view.tsx", ""], ["src/state.ts", ""], ["src/style.css", ""], ["vue/ui/base.css", ""],
   ]);
-  assert.deepEqual(inspectSources(graph), []);
+  const ports = new Map([["vue/backend/api/index.ts", new Set(["start"])]]);
+  assert.deepEqual(inspectSources(graph, ports), []);
   for (const [name, source, reason] of [
     ["features/a/index.ts", "import '@/features/b/private'", "private feature"],
     ["models/index.ts", "import type {Transport} from '@auriga/contract-client'", "contract"],
@@ -57,6 +62,11 @@ test("resolved imports, re-exports, types, dynamic paths, CSS and cycles", () =>
     ["features/a/index.ts", "import '@/backend/api'", "layer"],
     ["features/a/index.ts", "import('@tauri-apps/api/core')", "host"],
     ["actions/index.ts", "import {command} from '@/backend/api'", "raw port"],
+    ["actions/index.ts", "import * as api from '@/backend/api'; api.command()", "raw port"],
+    ["actions/index.ts", "import('@/backend/api').then(api=>api.command())", "raw port"],
+    ["actions/index.ts", "import {run} from '@/backend/api'", "raw port"],
+    ["backend/api/index.ts", "export {command as start} from './raw'", "raw port"],
+    ["features/a/index.ts", "type T = typeof import('@/backend/api')", "layer"],
     ["services/index.ts", "import '@tauri-apps/api/core'", "host"],
     ["backend/index.ts", "import '@/models'", "layer"],
     ["backend/index.ts", "import 'vue'", "framework"], ["backend/index.ts", "import 'pinia'", "framework"],
@@ -70,7 +80,7 @@ test("resolved imports, re-exports, types, dynamic paths, CSS and cycles", () =>
     ["../src/state.ts", "import '../vue/dev/main'", "framework"],
   ]) {
     const path = name.startsWith("../") ? name.slice(3) : "vue/" + name;
-    const errors = inspectSources(new Map(graph).set(path, source));
+    const errors = inspectSources(new Map(graph).set(path, source), ports);
     assert.ok(errors.some((error) => error.startsWith(path + ":1 " + reason)), name + " " + errors);
   }
 });

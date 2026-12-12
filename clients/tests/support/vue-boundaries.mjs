@@ -1,5 +1,6 @@
 import { dirname, posix } from "node:path";
-import { parse } from "vue/compiler-sfc";
+import { compileTemplate, parse } from "vue/compiler-sfc";
+import postcss from "postcss";
 import ts from "typescript";
 import { FORBIDDEN_HTML_SINKS, FORBIDDEN_NATIVE_SELECT, findViolations } from "./source-scan.mjs";
 
@@ -20,7 +21,7 @@ const exportsOfContract = new Set(["HelloFrame", "CommandPayload", "SessionTimel
 const layer = (path) => path.startsWith("vue/app/runtime/") ? "runtime"
   : path.split("/")[1]?.replace(/^(main.ts|App.vue)$/, "app");
 
-function checkEdge(file, spec, symbols, files, report) {
+function checkEdge(file, spec, symbols, files, ports, report) {
   const old = file.startsWith("src/");
   const from = layer(file);
   if (/^(solid-js|@kobalte\/)/.test(spec)) {
@@ -59,13 +60,14 @@ function checkEdge(file, spec, symbols, files, report) {
   if (from !== "dev" && from !== to && !allowed[from]?.includes(to)) report("layer " + to);
   if (from === "actions" && ["backend", "services"].includes(to) &&
       (!/^vue\/(backend\/api|services\/platform)\/index\.ts$/.test(target) ||
-       symbols.some(({ name }) => /command|transport|invoke/i.test(name)))) report("raw port");
+       !symbols.length || symbols.some(({ name }) => !ports.get(target)?.has(name)))) report("raw port");
   if (to === "features" && file.split("/")[2] !== target.split("/")[2] &&
       !/^vue\/features\/[^/]+\/index\.ts$/.test(target)) report("private feature");
   return target;
 }
 
-export function inspectSources(files) {
+// 真实受限接口接入时逐项登记。当前仅隔离测试图提供模拟接口。
+export function inspectSources(files, ports = new Map()) {
   const problems = [];
   const graph = new Map();
   for (const [file, source] of files) {
@@ -74,25 +76,48 @@ export function inspectSources(files) {
     function block(text, kind, start = 1) {
       const report = (message, line = 1) => problems.push(file + ":" + (start + line - 1) + " " + message);
       function edge(spec, symbols, line) {
-        const target = checkEdge(file, spec, symbols, files, (reason) => report(reason, line));
+        const target = checkEdge(file, spec, symbols, files, ports, (reason) => report(reason, line));
         if (target) edges.push({ target, line: start + line - 1 });
       }
       if (kind === "style") {
-        for (const [i, line] of text.split("\n").entries()) {
-          if (file.startsWith("vue/") && file !== "vue/ui/theme.css" &&
-              /:deep\(|::v-deep|#[a-f\d]{3,8}\b|\b(?:rgb|hsl|oklch)a?\(|z-index\s*:\s*-?\d/i.test(line))
-            report("style", i + 1);
-          for (const match of line.matchAll(/@import\s+(?:url\()?["']([^"']+)/g)) edge(match[1], [], i + 1);
-        }
+        const css = postcss.parse(text, { from: file });
+        css.walkAtRules("import", (rule) => {
+          const spec = rule.params.match(/^(?:url\()?["']?([^"')\s]+)/)?.[1];
+          if (spec) edge(spec, [], rule.source.start.line);
+        });
+        if (!file.startsWith("vue/") || file === "vue/ui/theme.css") return;
+        css.walkRules((rule) => {
+          if (/:deep\(|::v-deep/.test(rule.selector)) report("style", rule.source.start.line);
+        });
+        css.walkDecls(({ prop, value, source }) => {
+          const color = /^(?:color|background(?:-color)?|.*-color|fill|stroke)$/i.test(prop);
+          if (/#[a-f\d]{3,8}\b|\b(?:rgb|hsl|oklch)a?\(/i.test(value) ||
+              (color && !/^(?:var\(|currentColor$|transparent$|inherit$|none$)/i.test(value)) ||
+              (prop === "z-index" && !value.startsWith("var("))) report("style", source.start.line);
+        });
         return;
       }
       if (!file.startsWith("src/")) {
         const rules = [...FORBIDDEN_HTML_SINKS, ...FORBIDDEN_NATIVE_SELECT, { name: "v-html", re: /\bv-html\b/i }];
         for (const { line, rule } of findViolations(text, rules, file)) report(rule, line);
       }
-      if (kind === "template") return;
+      if (kind === "template") {
+        const compiled = compileTemplate({ source: text, filename: file, id: "scan" });
+        if (compiled.errors.length) report("template parse");
+        for (const hit of findViolations(compiled.code, FORBIDDEN_HTML_SINKS)) {
+          if (!text.includes(hit.rule)) report(hit.rule + " compiled binding");
+        }
+        return;
+      }
       const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true,
         file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+      const watchers = new Set(["watch", "watchEffect"]);
+      for (const node of ast.statements) {
+        if (!ts.isImportDeclaration(node) || node.moduleSpecifier.text !== "vue") continue;
+        for (const item of node.importClause?.namedBindings?.elements || []) {
+          if (watchers.has(item.propertyName?.text)) watchers.add(item.name.text);
+        }
+      }
       function visit(node) {
         const line = () => ast.getLineAndCharacterOfPosition(node.getStart()).line + 1;
         if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
@@ -103,6 +128,11 @@ export function inspectSources(files) {
           }));
           if (clause.name) symbols.push({ name: "default" });
           if (node.moduleSpecifier) edge(node.moduleSpecifier.text, symbols, line());
+          if (file === "vue/backend/api/index.ts" && ts.isExportDeclaration(node) &&
+              (!symbols.length || symbols.some(({ name }) => /command|invoke|transport/i.test(name)))) report("raw port", line());
+        }
+        if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+          edge(node.argument.literal.text, [], line());
         }
         if (ts.isCallExpression(node)) {
           const fn = node.expression.getText();
@@ -111,7 +141,7 @@ export function inspectSources(files) {
             if (arg && ts.isStringLiteralLike(arg)) edge(arg.text, [], line());
             else if (file.startsWith("vue/")) report("dynamic", line());
           }
-          if (file.startsWith("vue/") && /^(?:Vue\.)?watch(?:Effect)?$/.test(fn)) {
+          if (file.startsWith("vue/") && watchers.has(fn.split(".").at(-1))) {
             if (/deep\s*:\s*(true|\d+)/.test(node.getText())) report("deep watch", line());
             if (/\b(?:dispatch|invoke|sendCommand|command)\s*\(/.test(node.getText())) report("watch command", line());
           }

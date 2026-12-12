@@ -72,6 +72,11 @@ jobs:
           npm ci
           npm ci --prefix clients
           npm run build:web
+      - name: macOS 双入口与双内核回归
+        if: matrix.os == 'macos-latest'
+        run: |
+          npx --prefix clients playwright install chromium webkit
+          npm run check:web
       - name: 预取全目标 Rust 锁文件依赖
         run: cargo fetch --locked
       - name: 校验默认无头 auri 二进制零 GUI 依赖
