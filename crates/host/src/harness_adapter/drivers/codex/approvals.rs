@@ -10,25 +10,19 @@ use auriga_contract::{
     PlanChecklistPayload, ReviewTargetWire, TokenUsageBreakdownWire, TurnUsagePayload,
 };
 use auriga_control_plane::ports::harness::{
-    HarnessElicitationDecision, HarnessElicitationRequest, HarnessFileDiffItem,
-    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest,
-    HarnessStreamEvent,
+    HarnessFileDiffItem, HarnessPermissionDecision, HarnessPermissionOption, HarnessStreamEvent,
 };
 use auriga_harness_driver::{
-    CodexApprovalCallback, CodexApprovalDecision, CodexApprovalKind, CodexApprovalMeta,
-    CodexApprovalRequest, CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget,
-    CodexThreadRouteConfig, CodexThreadTokenUsage, CodexTokenUsageBreakdown, CodexTurnPlanStep,
-    CodexTurnPlanStepStatus, CodexUserInputCallback, CodexUserInputParamsWire,
-    CodexUserInputRequest, DriverElicitationDecision, DriverError,
+    CodexApprovalDecision, CodexApprovalKind, CodexApprovalRequest, CodexApprovalRouter,
+    CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget, CodexThreadRouteConfig,
+    CodexThreadTokenUsage, CodexTokenUsageBreakdown, CodexTurnPlanStep, CodexTurnPlanStepStatus,
+    CodexUserInputRequest, CodexUserInputRouter, DriverElicitationDecision, DriverError,
     is_codex_active_turn_not_steerable,
 };
 use serde_json::value::RawValue;
-use tokio::sync::{mpsc, oneshot};
-use tokio_util::sync::CancellationToken;
+use tokio::sync::mpsc;
 
-use crate::harness_adapter::kernel::approvals::{
-    driver_questions_to_wire, harness_decision_to_driver, wait_subagent_publication_ready,
-};
+use crate::harness_adapter::kernel::approvals::{ReverseTarget, driver_questions_to_wire};
 use crate::harness_adapter::kernel::lifecycle::PumpFailure;
 use crate::harness_adapter::spi::DriverRuntimeConfig;
 use crate::harness_guardrails::{map_error_hint_to_category, safe_error_hint_notice};
@@ -39,77 +33,38 @@ use super::session::NativeThreadRoute;
 pub(crate) static NEXT_CODEX_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 pub(crate) static NEXT_CODEX_ELICITATION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
-pub(crate) async fn wait_subagent_publication_and_upgrade(
-    route_lock: &OnceLock<NativeThreadRoute>,
-    weak_events: &mpsc::WeakSender<HarnessStreamEvent>,
-    thread_id: &str,
-    publication_timeout: Duration,
-) -> Option<mpsc::Sender<HarnessStreamEvent>> {
-    let published = route_lock.get()?.subagent_publication(thread_id);
-    if !wait_subagent_publication_ready(published, publication_timeout, &CancellationToken::new())
-        .await
-    {
-        return None;
-    }
-    weak_events.upgrade()
+fn reverse_target(
+    route: &NativeThreadRoute,
+    events: &mpsc::WeakSender<HarnessStreamEvent>,
+    id: &str,
+    timeout: Duration,
+) -> Option<ReverseTarget> {
+    let id = if id.trim() == route.raw_root_id {
+        &route.raw_root_id
+    } else {
+        id
+    };
+    route.reverse_requests.target(
+        events,
+        &route.raw_root_id,
+        id,
+        || route.subagent_publication(id),
+        timeout,
+    )
 }
-
-pub(crate) type CodexApprovalRouter =
-    Arc<dyn Fn(&CodexApprovalMeta) -> Option<CodexApprovalCallback> + Send + Sync>;
-pub(crate) type CodexUserInputRouter =
-    Arc<dyn Fn(&CodexUserInputParamsWire) -> Option<CodexUserInputCallback> + Send + Sync>;
 
 pub(crate) fn build_codex_approval_router(
     events_tx: &mpsc::Sender<HarnessStreamEvent>,
     route_lock: &Arc<OnceLock<NativeThreadRoute>>,
     publication_timeout: Duration,
 ) -> CodexApprovalRouter {
-    let root_events = events_tx.downgrade();
-    let root_callback: CodexApprovalCallback = Arc::new(move |req| {
-        let weak_events = root_events.clone();
-        Box::pin(async move {
-            let Some(events_tx) = weak_events.upgrade() else {
-                return CodexApprovalDecision::Cancel;
-            };
-            forward_codex_approval(req, events_tx, None).await
-        })
-    });
-
-    let child_route = Arc::clone(route_lock);
-    let child_events = events_tx.downgrade();
-    let child_callback: CodexApprovalCallback = Arc::new(move |req| {
-        let weak_events = child_events.clone();
-        let child_route = Arc::clone(&child_route);
-        Box::pin(async move {
-            let Some(events_tx) = wait_subagent_publication_and_upgrade(
-                &child_route,
-                &weak_events,
-                &req.meta.thread_id,
-                publication_timeout,
-            )
-            .await
-            else {
-                return CodexApprovalDecision::Cancel;
-            };
-            let subagent_id = req.meta.thread_id.clone();
-            forward_codex_approval(req, events_tx, Some(subagent_id)).await
-        })
-    });
-
-    let appr_router_route = Arc::clone(route_lock);
-    Arc::new(move |meta: &CodexApprovalMeta| {
-        let thread_id = meta.thread_id.trim();
-        if thread_id.is_empty() {
-            return None;
-        }
-        let route = appr_router_route.get()?;
-        if route.raw_root_id == thread_id {
-            Some(Arc::clone(&root_callback))
-        } else if route.owns_subagent(thread_id) {
-            Some(Arc::clone(&child_callback))
-        } else {
-            None
-        }
+    let events = events_tx.downgrade();
+    let route = Arc::clone(route_lock);
+    Arc::new(move |meta| {
+        let target = reverse_target(route.get()?, &events, &meta.thread_id, publication_timeout)?;
+        Some(Arc::new(move |req| {
+            Box::pin(forward_codex_approval(req, target.clone()))
+        }))
     })
 }
 
@@ -118,52 +73,13 @@ pub(crate) fn build_codex_user_input_router(
     route_lock: &Arc<OnceLock<NativeThreadRoute>>,
     publication_timeout: Duration,
 ) -> CodexUserInputRouter {
-    let elicit_root_events = events_tx.downgrade();
-    let elicit_root_cb: CodexUserInputCallback = Arc::new(move |req| {
-        let weak_events = elicit_root_events.clone();
-        Box::pin(async move {
-            let Some(events_tx) = weak_events.upgrade() else {
-                return DriverElicitationDecision::Cancelled;
-            };
-            forward_codex_user_input(req, events_tx, None).await
-        })
-    });
-
-    let elicit_child_route = Arc::clone(route_lock);
-    let elicit_child_events = events_tx.downgrade();
-    let elicit_child_cb: CodexUserInputCallback = Arc::new(move |req| {
-        let weak_events = elicit_child_events.clone();
-        let child_route = Arc::clone(&elicit_child_route);
-        Box::pin(async move {
-            let Some(events_tx) = wait_subagent_publication_and_upgrade(
-                &child_route,
-                &weak_events,
-                &req.thread_id,
-                publication_timeout,
-            )
-            .await
-            else {
-                return DriverElicitationDecision::Cancelled;
-            };
-            let subagent_id = req.thread_id.clone();
-            forward_codex_user_input(req, events_tx, Some(subagent_id)).await
-        })
-    });
-
-    let elicit_router_route = Arc::clone(route_lock);
-    Arc::new(move |wire: &CodexUserInputParamsWire| {
-        let thread_id = wire.thread_id.trim();
-        if thread_id.is_empty() {
-            return None;
-        }
-        let route = elicit_router_route.get()?;
-        if route.raw_root_id == thread_id {
-            Some(Arc::clone(&elicit_root_cb))
-        } else if route.owns_subagent(thread_id) {
-            Some(Arc::clone(&elicit_child_cb))
-        } else {
-            None
-        }
+    let events = events_tx.downgrade();
+    let route = Arc::clone(route_lock);
+    Arc::new(move |wire| {
+        let target = reverse_target(route.get()?, &events, &wire.thread_id, publication_timeout)?;
+        Some(Arc::new(move |req| {
+            Box::pin(forward_codex_user_input(req, target.clone()))
+        }))
     })
 }
 
@@ -246,8 +162,7 @@ pub(crate) fn map_codex_driver_error_to_pump(err: &DriverError) -> PumpFailure {
 
 pub(crate) async fn forward_codex_approval(
     mut req: CodexApprovalRequest,
-    events_tx: mpsc::Sender<HarnessStreamEvent>,
-    subagent_session_id: Option<String>,
+    target: ReverseTarget,
 ) -> CodexApprovalDecision {
     let seq = NEXT_CODEX_APPROVAL_ID_SEQ.fetch_add(1, Ordering::Relaxed);
     let approval_id = format!("appr_codex_{seq}");
@@ -263,33 +178,18 @@ pub(crate) async fn forward_codex_approval(
         _ => (standard_codex_approval_options(), None),
     };
 
-    let (responder, resp_rx) = oneshot::channel::<HarnessPermissionDecision>();
-    let (committed_tx, committed_rx) = oneshot::channel();
-    let event = HarnessStreamEvent::PermissionRequested(HarnessPermissionRequest {
-        approval_id: approval_id.clone(),
-        subagent_session_id,
-        tool_call_id: req.meta.item_id,
-        tool_name,
-        options,
-        responder,
-        response_committed: committed_rx,
-    });
-    if events_tx.send(event).await.is_err() {
-        return CodexApprovalDecision::Cancel;
-    }
-
-    tokio::spawn(async move {
-        let committed = req.response_committed.await.unwrap_or(false);
-        let _ = committed_tx.send(committed);
-        if !committed {
-            let _ = events_tx
-                .send(HarnessStreamEvent::PermissionCancelled { approval_id })
-                .await;
-        }
-    });
-
-    match resp_rx.await {
-        Ok(HarnessPermissionDecision::Selected { option_id_raw_json }) => {
+    let decision = target
+        .permission(
+            req.cancellation,
+            req.response_committed,
+            approval_id,
+            req.meta.item_id,
+            tool_name,
+            options,
+        )
+        .await;
+    match decision {
+        Some(HarnessPermissionDecision::Selected { option_id_raw_json }) => {
             if let Some(mut table) = decision_table {
                 let Some(short_id) = parse_approval_option_id_key(&option_id_raw_json) else {
                     return CodexApprovalDecision::Cancel;
@@ -302,7 +202,7 @@ pub(crate) async fn forward_codex_approval(
                 CodexApprovalDecision::from_raw_json_or_id(&option_id_raw_json)
             }
         }
-        Ok(HarnessPermissionDecision::Cancelled) | Err(_) => CodexApprovalDecision::Cancel,
+        Some(HarnessPermissionDecision::Cancelled) | None => CodexApprovalDecision::Cancel,
     }
 }
 
@@ -397,42 +297,22 @@ pub(crate) fn build_blind_passthrough_codex_approval_options(
 
 pub(crate) async fn forward_codex_user_input(
     req: CodexUserInputRequest,
-    events_tx: mpsc::Sender<HarnessStreamEvent>,
-    subagent_session_id: Option<String>,
+    target: ReverseTarget,
 ) -> DriverElicitationDecision {
     let seq = NEXT_CODEX_ELICITATION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
     let elicitation_id = format!("elicit_codex_{seq}");
     let wire_questions = driver_questions_to_wire(&req.questions);
 
-    let (responder, resp_rx) = oneshot::channel::<HarnessElicitationDecision>();
-    let (committed_tx, committed_rx) = oneshot::channel();
-    let event = HarnessStreamEvent::ElicitationRequested(HarnessElicitationRequest {
-        elicitation_id: elicitation_id.clone(),
-        subagent_session_id,
-        questions: wire_questions,
-        allow_custom_input: req.allow_custom_input,
-        url_auth: None,
-        responder,
-        response_committed: committed_rx,
-    });
-    if events_tx.send(event).await.is_err() {
-        return DriverElicitationDecision::Cancelled;
-    }
-
-    tokio::spawn(async move {
-        let committed = req.response_committed.await.unwrap_or(false);
-        let _ = committed_tx.send(committed);
-        if !committed {
-            let _ = events_tx
-                .send(HarnessStreamEvent::ElicitationCancelled { elicitation_id })
-                .await;
-        }
-    });
-
-    match resp_rx.await {
-        Ok(decision) => harness_decision_to_driver(decision),
-        Err(_) => DriverElicitationDecision::Cancelled,
-    }
+    target
+        .elicitation(
+            req.cancellation,
+            req.response_committed,
+            elicitation_id,
+            wire_questions,
+            req.allow_custom_input,
+            None,
+        )
+        .await
 }
 
 pub(crate) fn standard_codex_approval_options() -> Vec<HarnessPermissionOption> {
@@ -561,7 +441,9 @@ pub(crate) fn map_codex_driver_error(err: &DriverError) -> ContractErrorCategory
 
 #[cfg(test)]
 mod tests {
-    use auriga_harness_driver::{DriverError, DriverErrorHint};
+    use auriga_harness_driver::{CodexApprovalMeta, DriverError, DriverErrorHint};
+    use tokio::sync::oneshot;
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
 
@@ -679,8 +561,9 @@ mod tests {
             response_committed: committed_rx,
         };
 
-        let driver_task =
-            tokio::spawn(async move { forward_codex_approval(req, events_tx, None).await });
+        let route = Arc::new(OnceLock::from(NativeThreadRoute::new("thr-1".into())));
+        let router = build_codex_approval_router(&events_tx, &route, Duration::from_secs(2));
+        let driver_task = tokio::spawn(router(&req.meta).expect("approval")(req));
 
         let Some(HarnessStreamEvent::PermissionRequested(perm_req)) = events_rx.recv().await else {
             panic!("expected PermissionRequested");
@@ -721,6 +604,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reverse_receipt_cancel_while_waiting_for_queue_capacity() {
+        use auriga_harness_driver::transport::router::RpcCorrelationId;
+
+        let (events, mut rx) = mpsc::channel(1);
+        events
+            .try_send(HarnessStreamEvent::TurnIdleWarningCleared)
+            .expect("fill");
+        let route = Arc::new(OnceLock::from(NativeThreadRoute::new("root".into())));
+        let router = build_codex_approval_router(&events, &route, Duration::from_secs(2));
+        let (_commit, response_committed) = oneshot::channel();
+        let cancellation = CancellationToken::new();
+        let req = CodexApprovalRequest {
+            meta: CodexApprovalMeta {
+                raw_id: RawValue::from_string("73".into()).expect("id"),
+                correlation_id: RpcCorrelationId::U64(73),
+                kind: CodexApprovalKind::FileChange,
+                thread_id: "root".into(),
+                turn_id: "turn".into(),
+                item_id: "item".into(),
+                reason: None,
+                available_decisions: None,
+            },
+            cancellation: cancellation.clone(),
+            response_committed,
+        };
+        let mut pending = router(&req.meta).expect("root callback")(req);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("must wait for capacity"),
+            () = std::future::ready(()) => {}
+        }
+        cancellation.cancel();
+        let decision = tokio::time::timeout(Duration::from_secs(1), pending)
+            .await
+            .expect("cancellation must release blocked request");
+        assert_eq!(decision, CodexApprovalDecision::Cancel);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(HarnessStreamEvent::TurnIdleWarningCleared)
+        ));
+        assert!(rx.is_empty());
+    }
+
+    #[tokio::test]
     async fn forward_codex_approval_legacy_none_falls_back_to_standard_options() {
         use auriga_harness_driver::transport::router::RpcCorrelationId;
 
@@ -741,8 +668,9 @@ mod tests {
             cancellation: CancellationToken::new(),
             response_committed: lc_rx,
         };
-        let legacy_task =
-            tokio::spawn(async move { forward_codex_approval(legacy_req, legacy_tx, None).await });
+        let route = Arc::new(OnceLock::from(NativeThreadRoute::new("thr-1".into())));
+        let router = build_codex_approval_router(&legacy_tx, &route, Duration::from_secs(2));
+        let legacy_task = tokio::spawn(router(&legacy_req.meta).expect("approval")(legacy_req));
         let Some(HarnessStreamEvent::PermissionRequested(legacy_perm)) = legacy_rx.recv().await
         else {
             panic!("expected legacy PermissionRequested");

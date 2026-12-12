@@ -2,6 +2,8 @@
 
 pub mod acp;
 pub mod codex;
+#[cfg(test)]
+mod reverse_receipt_tests;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
