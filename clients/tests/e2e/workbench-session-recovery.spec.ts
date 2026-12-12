@@ -242,7 +242,9 @@ for (const width of [1280, 390]) {
       await expect(input).toHaveValue("different");
       await select(page, "sess-beta");
       await expect(input).toHaveValue("edited");
-      await expect(page.getByTestId("composer-inline-error")).toContainText("核对历史");
+      await expect(page.getByTestId("composer-inline-error")).toHaveText(
+        "发送结果尚未确认，请先核对历史再决定是否重试。",
+      );
       await bounds(page);
       await sidebar(page);
       await page.getByTestId("sidebar-dir-menu-auriga-preview::D:/Workspace/Auriga").click();
