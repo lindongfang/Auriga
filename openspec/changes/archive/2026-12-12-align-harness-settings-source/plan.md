@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Frontend] [Lens-Contract] 来源与可选字段、只读保护 | verify-suite 与 check:spec 通过且高危闭环 | passed | R1 独立审查六产物，双校验通过，无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Frontend] [Lens-Contract] 请求真实性、双内核、移除守卫 | 独立验收通过且高危闭环 | pending | WP1 受测提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Frontend] [Lens-Contract] 请求真实性、双内核、移除守卫 | 独立验收通过且高危闭环 | passed | R1 独立检视零发现，独立验收通过，受测 cc289d1daf6b080b25ad33d49d0c481547aa3347 |
 
 ## Main E2E
 
@@ -59,4 +59,13 @@ mode: required
 
 ## Verification Results
 
-尚未执行，日志目录 `testing/runs/align-harness-settings-source/`。
+受测 `cc289d1daf6b080b25ad33d49d0c481547aa3347`，Windows，Node 22.20.0，Playwright 1.65.2。独立 tester 的 PV1、PV2 均退出 0，独立 reviewer R1 无发现。开发自测另通过全前端单测 182 项。修复前 Chromium 在 agy 目录请求捕获多余来源和推荐参数，修复后通过。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| WHS-001 | tester | cc289d1daf6b080b25ad33d49d0c481547aa3347 | passed | 目录字段省略与自定义校验 |
+| WHS-002 | tester | cc289d1daf6b080b25ad33d49d0c481547aa3347 | passed | 同轨来源、旧节点与移除矩阵，定向单测 16/16 |
+| WHS-003 | tester | cc289d1daf6b080b25ad33d49d0c481547aa3347 | passed | 两内核添加、保存、显式清空与移除 |
+| WHS-004 | tester | cc289d1daf6b080b25ad33d49d0c481547aa3347 | passed | 两种远程身份零管理命令，含回归共 10/10 |
+
+独立验收首次 4173 端口冲突，切换 45173 后完成并回收。日志在 `testing/runs/align-harness-settings-source/accept/`。另由开发者双内核展开远端 Pi 检查只读。真实浏览器使用模拟宿主，未跑真实 Harness 下行。无待关闭问题。

@@ -2,7 +2,7 @@
 
 ## Context
 
-见 [提案](proposal.md) 与 [宿主解析](../archive/2026-12-12-separate-harness-integration-routing/design.md)。目录只给轨道及推荐参数，运行项提供可选来源和移除标志，空参数和 false 可省略。
+见 [提案](proposal.md) 与 [宿主解析](../2026-12-12-separate-harness-integration-routing/design.md)。目录只给轨道及推荐参数，运行项提供可选来源和移除标志，空参数和 false 可省略。
 
 ## Goals / Non-Goals
 
