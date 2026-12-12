@@ -1,7 +1,11 @@
 //! M2-1 & M2-2 控制面多端协同、主子会话树、零进程历史分页、严格权限审批与 Blob 租约单测。
 //!
-//! 覆盖：`CSTR-006`（内存存储）、`SESS-007`~`SESS-013`、`APPR-001`~`APPR-004`。
+//! 覆盖：`CSTR-006`（内存存储）、`SESS-007`~`SESS-013`、`SESS-042`~`SESS-049`、`APPR-001`~`APPR-004`。
 #![allow(clippy::too_many_lines)]
+
+mod recovery_lifecycle;
+mod recovery_tests;
+mod recovery_watermark;
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -70,6 +74,10 @@ impl SnapshotRecoverySource for UnavailableRecovery {
 
 struct FaultyControlStore {
     inner: InMemoryControlStore,
+    session_reads: recovery_tests::ReadProbe,
+    workspace_reads: recovery_tests::ReadProbe,
+    fail_session_read: AtomicBool,
+    lifecycle: recovery_lifecycle::LifecycleHooks,
     fail_idempotency_check: AtomicBool,
     fail_idempotency_write_once: AtomicBool,
     fail_approval_audit: AtomicBool,
@@ -83,6 +91,10 @@ impl FaultyControlStore {
     fn new() -> Self {
         Self {
             inner: InMemoryControlStore::new(),
+            session_reads: recovery_tests::ReadProbe::default(),
+            workspace_reads: recovery_tests::ReadProbe::default(),
+            fail_session_read: AtomicBool::new(false),
+            lifecycle: recovery_lifecycle::LifecycleHooks::default(),
             fail_idempotency_check: AtomicBool::new(false),
             fail_idempotency_write_once: AtomicBool::new(false),
             fail_approval_audit: AtomicBool::new(false),
@@ -110,7 +122,9 @@ impl ControlStore for FaultyControlStore {
         &self,
         workspace_id: &str,
     ) -> Result<Option<WorkspaceRecord>, ControlStoreError> {
-        self.inner.get_workspace(workspace_id)
+        let result = self.inner.get_workspace(workspace_id);
+        self.workspace_reads.read(workspace_id);
+        result
     }
 
     fn list_workspaces(&self) -> Result<Vec<WorkspaceRecord>, ControlStoreError> {
@@ -118,11 +132,19 @@ impl ControlStore for FaultyControlStore {
     }
 
     fn create_session(&self, record: SessionRecord) -> Result<SessionRecord, ControlStoreError> {
-        self.inner.create_session(record)
+        self.lifecycle.create_session(&self.inner, record)
     }
 
     fn get_session(&self, session_id: &str) -> Result<Option<SessionRecord>, ControlStoreError> {
-        self.inner.get_session(session_id)
+        let result = if self.fail_session_read.load(Ordering::SeqCst) {
+            Err(ControlStoreError::Unavailable(
+                "injected read failure".into(),
+            ))
+        } else {
+            self.inner.get_session(session_id)
+        };
+        self.session_reads.read(session_id);
+        result
     }
 
     fn list_sessions(
@@ -251,7 +273,7 @@ impl ControlStore for FaultyControlStore {
     }
 
     fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError> {
-        self.inner.delete_session_hard(session_id)
+        self.lifecycle.delete_session_hard(&self.inner, session_id)
     }
 
     fn find_session_by_native_id(
@@ -2367,6 +2389,9 @@ impl SnapshotWriteSink for RecordingSnapshotSink {
 }
 
 struct StubSnapshotReadSource {
+    anchors: Vec<(u32, String)>,
+    anchor_reads: Mutex<Vec<(String, TimelineGeneration)>>,
+    fail_anchors: bool,
     history_calls: AtomicUsize,
     subagents_calls: AtomicUsize,
     recorded_turns_per_page: Mutex<Vec<u16>>,
@@ -2375,6 +2400,9 @@ struct StubSnapshotReadSource {
 impl StubSnapshotReadSource {
     fn new() -> Self {
         Self {
+            anchors: Vec::new(),
+            anchor_reads: Mutex::default(),
+            fail_anchors: false,
             history_calls: AtomicUsize::new(0),
             subagents_calls: AtomicUsize::new(0),
             recorded_turns_per_page: Mutex::new(Vec::new()),
@@ -2383,6 +2411,22 @@ impl StubSnapshotReadSource {
 }
 
 impl SnapshotReadSource for StubSnapshotReadSource {
+    fn list_turn_anchors(
+        &self,
+        sid: &str,
+        generation: TimelineGeneration,
+    ) -> Result<Vec<(u32, String)>, ContractErrorCategory> {
+        self.anchor_reads
+            .lock()
+            .unwrap()
+            .push((sid.to_owned(), generation));
+        if self.fail_anchors {
+            Err(ContractErrorCategory::InternalUnavailable)
+        } else {
+            Ok(self.anchors.clone())
+        }
+    }
+
     fn query_history_page(
         &self,
         root_session_id: &str,
@@ -2461,9 +2505,18 @@ impl SnapshotReadSource for StubSnapshotReadSource {
     }
 }
 
+#[derive(Default)]
+struct ManualCalls {
+    prompts: Mutex<Vec<String>>,
+    cancels: Mutex<Vec<String>>,
+    reverts: Mutex<Vec<String>>,
+    shutdowns: recovery_lifecycle::ShutdownProbe,
+}
+
 struct ManualHarnessSession {
     events_tx: mpsc::Sender<HarnessStreamEvent>,
-    cancelled: AtomicBool,
+    root: String,
+    calls: Arc<ManualCalls>,
 }
 
 impl HarnessSessionHandle for ManualHarnessSession {
@@ -2472,11 +2525,12 @@ impl HarnessSessionHandle for ManualHarnessSession {
         _text: &str,
         _attachment_blob_ids: &[String],
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        self.calls.prompts.lock().unwrap().push(self.root.clone());
         Box::pin(async { Ok(()) })
     }
 
     fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-        self.cancelled.store(true, Ordering::SeqCst);
+        self.calls.cancels.lock().unwrap().push(self.root.clone());
         let tx = self.events_tx.clone();
         Box::pin(async move {
             let _ = tx
@@ -2488,12 +2542,28 @@ impl HarnessSessionHandle for ManualHarnessSession {
         })
     }
 
-    fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+    fn revert_thread<'a>(
+        &'a self,
+        before_native_turn_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        self.calls
+            .reverts
+            .lock()
+            .unwrap()
+            .push(before_native_turn_id.to_owned());
         Box::pin(async { Ok(()) })
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        self.calls.shutdowns.shutdown(&self.root)
     }
 }
 
 struct ManualHarnessPort {
+    calls: Arc<ManualCalls>,
+    supports_revert: bool,
+    supports_fork: bool,
+    lifecycle: crate::ports::harness::HarnessNativeLifecycle,
     start_calls: AtomicUsize,
     resume_calls: AtomicUsize,
     last_events_tx: Mutex<Option<mpsc::Sender<HarnessStreamEvent>>>,
@@ -2502,6 +2572,10 @@ struct ManualHarnessPort {
 impl ManualHarnessPort {
     fn new() -> Self {
         Self {
+            calls: Arc::default(),
+            supports_revert: false,
+            supports_fork: false,
+            lifecycle: crate::ports::harness::HarnessNativeLifecycle::default(),
             start_calls: AtomicUsize::new(0),
             resume_calls: AtomicUsize::new(0),
             last_events_tx: Mutex::new(None),
@@ -2518,10 +2592,53 @@ impl ManualHarnessPort {
 }
 
 impl HarnessPort for ManualHarnessPort {
-    fn start_session(
+    fn capabilities(
+        &self,
+        _harness_id: &str,
+    ) -> BoxFuture<'_, auriga_contract::HarnessCapabilities> {
+        Box::pin(async move {
+            auriga_contract::HarnessCapabilities {
+                supports_revert: self.supports_revert,
+                supports_fork: self.supports_fork,
+                ..Default::default()
+            }
+        })
+    }
+
+    fn native_lifecycle(
+        &self,
+        _harness_id: &str,
+    ) -> BoxFuture<'_, crate::ports::harness::HarnessNativeLifecycle> {
+        Box::pin(async move { self.lifecycle })
+    }
+
+    fn fork_thread(
         &self,
         _spec: HarnessLaunchSpec,
+        source: String,
+    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+        Box::pin(async move { Ok(format!("fork-{source}")) })
+    }
+
+    fn revert_thread(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+        before_native_turn_id: String,
+    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        self.calls
+            .reverts
+            .lock()
+            .unwrap()
+            .push(before_native_turn_id);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn start_session(
+        &self,
+        spec: HarnessLaunchSpec,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        let calls = self.calls.clone();
         let idx = self.start_calls.fetch_add(1, Ordering::SeqCst) + 1;
         let slot = &self.last_events_tx;
         let (tx, rx) = mpsc::channel(256);
@@ -2533,7 +2650,8 @@ impl HarnessPort for ManualHarnessPort {
                 native_session_id: Some(format!("native-root-{idx}")),
                 handle: Arc::new(ManualHarnessSession {
                     events_tx: tx,
-                    cancelled: AtomicBool::new(false),
+                    root: spec.root_session_id.unwrap_or_default(),
+                    calls,
                 }),
                 events: rx,
                 session_capabilities: None,
@@ -3518,7 +3636,7 @@ mod m2_3_tests {
     }
 
     #[derive(Default)]
-    struct M23MemorySnapshot {
+    pub(super) struct M23MemorySnapshot {
         state: Mutex<MemorySnapshotState>,
     }
 

@@ -1,0 +1,77 @@
+# Plan — 隔离根会话冷恢复（#533）
+
+## Execution Model
+
+基线为 `85b85bac`。主执行者协调方案，独立 tester 编写[用例](tests.md)。编码前由独立 reviewer 在结构校验通过后审阅六份产物。通过后由 coder 在本地功能分支实施、自测并提交。集成交付由不继承开发对话的独立 tester 和 reviewer 针对同一干净提交并行验收与检视。
+
+## Parallel Assessment
+
+监督表、恢复和退出共享同一组状态转换。先固定跨根失败证据，再接入按根的恢复与生命周期裁决，避免两个实现同时修改同一个会话中枢。独立验收和检视只在集成版本固定后并行进行。
+
+## Work Packages
+
+| ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
+| --- | --- | --- | --- | --- | --- | --- |
+| WP1 | SC1、SC2 与 SC3 的正常恢复，跨根隔离及同根合并 | 无 | coder | `crates/control-plane/src/domain/session_hub.rs`、`crates/control-plane/src/domain/session_hub/`、`crates/control-plane/src/m2_tests.rs` 及其测试子模块、`docs/architecture/modules.md` | 可复现的屏障回归、私有监督表、共享准备和唯一发布、模块职责 | PV1，覆盖 SESS-042 至 SESS-044、SESS-049 |
+| WP2 | SC2、SC3，创建与退出、旧结果失效 | WP1 | coder | WP1 路径及 `crates/control-plane/src/tests.rs` | 创建与派生预留、硬删与工作区清理失效、退出协调、停机关闭准入、竞态回归与职责说明 | PV1 至 PV5，覆盖 SESS-045 至 SESS-048、SESS-050，重跑 WP1 |
+| WP3 | SC1 至 SC4，集成交付 | WP2 | 独立 tester、reviewer 与主执行者 | `testing/runs/isolate-root-session-recovery/`、本变更 `plan.md` 和 `tasks.md` | 同一提交的验收、检视、问题闭环与结果摘要 | PV0 至 PV5，逐项核验 SESS-042 至 SESS-050 |
+
+## Merge Order
+
+| Order | Work Package | Reason | Re-verify After Merge |
+| --- | --- | --- | --- |
+| 1 | WP1 | 先让旧实现确实在 A 的屏障前阻断 B、C，再改锁范围 | PV1，核对实际命中与前后顺序 |
+| 2 | WP2 | 依赖 WP1 的预留身份和同步发布，交接前完成所有代码与测试改动 | PV0 至 PV5 |
+| 3 | WP3 | 固定单一受测提交，验收和检视互相独立 | 修复后按影响面增量复验，纯文档收尾重跑 PV0 |
+
+## Project Verify
+
+全部命令从仓库根运行。对每个筛选命令核对执行的用例名和数量。可用 `--target-dir target` 使同一工作区的测试与受管替身使用相同的构建目录。
+
+| Check ID | Command / Working Directory | Scope / Pass Criteria |
+| --- | --- | --- |
+| PV0 | `node testing/suites/verify-suite.mjs --change isolate-root-session-recovery`、`npm run check:spec` | 六份产物、覆盖表、套件和链接校验通过 |
+| PV1 | `cargo test -p auriga-control-plane --locked -- --test-threads=2` | SESS-042 至 SESS-049 全部断言通过，含失败前后对照。既有定序、空闲、工作树、取消、硬删与审批回归无退化 |
+| PV2 | `cargo test -p auriga-host --locked --test workspace_dependency_rules --test harness_governance_rules` | SESS-050 依赖方向、双库隔离和驱动治理均通过 |
+| PV3 | `cargo test -p auriga-host --locked --no-run --test mock_acp_harness --test mock_codex_app_server` 后按 SESS-050 执行两个线缆测试命令 | 三个治理场景和一个标准 ACP 恢复场景均实际执行，进程参数、零隐式覆写、缓存和取消边界保持 |
+| PV4 | `cargo test -p auriga-host --locked --test m2_lifecycle_external_backup -- sess_015_idle_reclaim_transparent_resume sess_018_archive_hard_delete --test-threads=1` | 复用 PV3 的替身。SESS-046、SESS-047、SESS-049 相关的透明恢复、硬删除与进程隔离回归通过 |
+| PV5 | `cargo fmt --all --check`、`cargo clippy -p auriga-control-plane --all-targets --locked -- -D warnings`、`git diff --check` | 格式、静态检查和实际差异无误。完整工程检查沿用 `npm run check` 与 `npm run build:rust`，按实际执行范围记录 |
+
+## Code Review
+
+| Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
+| --- | --- | --- | --- | --- | --- |
+| 编码前门禁 | 独立 reviewer | [Lens-Security] 主子串行、唯一发布、取消和过期结果隔离。[Lens-Harness] 保活和退出归属、恢复零隐式覆写、屏障与线缆断言 | PV0 通过，六份产物经独立审阅，无未关闭阻断项，按仓库规则完成必要的 R2 | passed | R1 -> R2 (clean-pass)。基线 `85b85bac`，PV0 通过。R1 审阅六份产物，增量复核并关闭 RSR-01。独立 R2 对照归档入口、配置写回、退出与恢复路径复核修订方案和 SESS-047，并核对准入、主子唯一邮箱、共享守护隔离和恢复零隐式覆写。无新增 blocker 或 major。 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Security] 真实代码与回归对照、等待者和实例退出、审批唯一性。[Lens-Harness] 下行参数、单会话取消和跨根隔离 | 同一提交独立验收与检视通过，阻断问题闭环 | pending | 尚未提交实现 |
+
+## Main E2E
+
+```yaml
+mode: required
+```
+
+PV3 和 PV4 使用本机协议客户端经 `Hello`、真实宿主和控制面访问隔离数据库及受管协议替身，核对进程、线缆、订阅终态与水位，结束后回收进程和临时目录。跨根完成顺序由 PV1 在生产会话中枢的可控端口上直接验证。协议替身不代表真实模型验收。
+
+## Risks
+
+- 使用单连接串行派发或持有测试替身的全局锁，都会掩盖监督表的真实等待关系。不同根使用独立请求，先确认读端进入、再验证其他根完成，失败路径也放行并回收。
+- Windows 下 `tasklist` 受限会令进程存活断言失真。核对查询权限，必要时在有权限的隔离环境重跑，不移除断言。
+
+## Handoff
+
+交接本目录六份产物、[仓库流程](../../config.yaml)、基线和 `git rev-parse HEAD` 返回的受测提交，确认工作区干净。所有自动化验收代码随开发任务提交，集成任务保持未勾选。原始日志仅存 `testing/runs/isolate-root-session-recovery/`。修复按稳定 ID 交原提出者复核，门禁通过后仅做文档收尾与归档。
+
+## Findings
+
+| ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| RSR-01 | 编码前 R1 [Lens-Harness] | major | pre-code R1，基线 `85b85bac` | 初版归档先删缓存再向邮箱请求清理。在途配置更新此时完成会重新写入保留覆写（`session_hub.rs` 第 3536、3561 行），原邮箱命令仅清执行体字段（第 3725 行）。卸载后恢复会重新下发已撤销的配置。 | pre-code R1 修订，`design.md` 与 SESS-047 | closed | R1 复核了先等邮箱或排空、再核验实例并清缓存的顺序。SESS-047 用驱动应答屏障固定交错，核对实际恢复、旧配置零重发及未归档对照。实现待集成验收。 |
+
+## Verification Results
+
+- 受测集成提交尚未生成，独立验收未执行。
+- Windows 基线 `85b85bac` 的诊断探针在 A 放行前未等到 B、C 完成，放行后同一批请求成功。现有控制面 109 项、文档测试 14 项、依赖与治理 19 项及 PV3、PV4 的 6 项宿主回归通过。硬删除进程存活检查因沙箱限制首次失败，沙箱外复核通过。此处只记录基线，不能代替修复验收。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| SESS-042 至 SESS-050 | 独立 tester | 尚无 | not-run | 等待受测实现 |
