@@ -13380,6 +13380,7 @@ mod p3_cp1_issue424_tests {
         set_config_calls: AtomicUsize,
         set_config_payloads: Mutex<Vec<(Option<String>, Option<String>)>>,
         set_config_option_payloads: Mutex<Vec<crate::ports::harness::SessionOptionPatch>>,
+        pause_config_reply: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
         partial_set_config_error: Mutex<Option<crate::ports::harness::SessionConfigApplyError>>,
         reapply_on_resume: AtomicBool,
         shutdown_calls: AtomicUsize,
@@ -13408,6 +13409,7 @@ mod p3_cp1_issue424_tests {
                 set_config_calls: AtomicUsize::new(0),
                 set_config_payloads: Mutex::new(Vec::new()),
                 set_config_option_payloads: Mutex::new(Vec::new()),
+                pause_config_reply: Mutex::new(None),
                 partial_set_config_error: Mutex::new(None),
                 reapply_on_resume: AtomicBool::new(false),
                 shutdown_calls: AtomicUsize::new(0),
@@ -13508,6 +13510,7 @@ mod p3_cp1_issue424_tests {
             if let Ok(mut patches) = self.state.set_config_option_payloads.lock() {
                 patches.push(patch.clone());
             }
+            let pause = self.state.pause_config_reply.lock().unwrap().take();
             let injected = self
                 .state
                 .partial_set_config_error
@@ -13517,6 +13520,10 @@ mod p3_cp1_issue424_tests {
             Box::pin(async move {
                 if let Some(err) = injected {
                     return Err(err);
+                }
+                if let Some((entered, release)) = pause {
+                    let _ = entered.send(());
+                    let _ = release.await;
                 }
                 Ok(())
             })
@@ -15155,6 +15162,109 @@ mod p3_cp1_issue424_tests {
             }
         ));
         unsup_app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn sess_047_archive_waits_for_inflight_config_and_resume_uses_observed_model() {
+        let state = Arc::new(Cp1TestHarnessState::default());
+        state.reapply_on_resume.store(true, Ordering::SeqCst);
+        let mut caps = codex_like_caps();
+        caps.models.push("gpt-5.4-mini".into());
+        state
+            .caps_by_harness
+            .lock()
+            .unwrap()
+            .insert("codex".into(), caps);
+        let (app, trust) = build_424_app(
+            AppConfig::new("archive-config"),
+            state.clone(),
+            Arc::new(CountingSnapshotSink::default()),
+        );
+        let owner = owner_grant(&trust);
+        let sid = create_session_id(&app, &owner, "new", "codex", None, None).await;
+        let hub = app.session_hub();
+        hub.prompt_session(&sid, "first".into(), vec![], "owner".into())
+            .await
+            .unwrap();
+        let instance = hub.active_instance(&sid).unwrap();
+        assert!(state.set_config_payloads.lock().unwrap().is_empty());
+
+        let (entered, received) = oneshot::channel();
+        let (release, blocked) = oneshot::channel();
+        *state.pause_config_reply.lock().unwrap() = Some((entered, blocked));
+        let update = hub.update_session_config(SessionConfigUpdateParams {
+            session_id: sid.clone(),
+            model: Some("gpt-5.4-mini".into()),
+            permission_mode: None,
+            session_options: std::collections::BTreeMap::new(),
+        });
+        let archive = |archived| {
+            app.session_archive(
+                owner.write_token().unwrap(),
+                SessionArchiveParams {
+                    session_id: sid.clone(),
+                    archived,
+                    cleanup_worktree: false,
+                },
+            )
+        };
+        let overlap = async {
+            received.await.unwrap();
+            let mut revisions = app.subscribe_watch_revisions();
+            let cleanup = archive(true);
+            tokio::pin!(cleanup);
+            // 唯一执行体正等驱动回执。归档写库后通知 Watch，同一次轮询会继续
+            // 投递清理命令并等待邮箱回复，返回 Pending 后本任务才可放行驱动。
+            tokio::select! {
+                biased;
+                result = &mut cleanup => panic!("archive returned before config reply: {result:?}"),
+                changed = revisions.changed() => changed.unwrap(),
+            }
+            assert_eq!(hub.active_instance(&sid), Some(instance));
+            assert_eq!(
+                *state.set_config_payloads.lock().unwrap(),
+                [(Some("gpt-5.4-mini".into()), None)]
+            );
+            release.send(()).unwrap();
+            cleanup.await
+        };
+        let (updated, archived) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(update, overlap)
+        })
+        .await
+        .expect("update and archive finish");
+        updated.unwrap();
+        assert!(archived.unwrap().archived);
+        assert!(!hub.session_configs().contains_key(&sid));
+        assert_eq!(hub.active_instance(&sid), Some(instance));
+
+        assert!(!archive(false).await.unwrap().archived);
+        app.unload_session(&sid).await;
+        assert_eq!(state.resume_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(state.set_config_calls.load(Ordering::SeqCst), 1);
+        *state.opened_initial_model.lock().unwrap() = Some("gpt-5.4".into());
+        hub.prompt_session(&sid, "after archive".into(), vec![], "owner".into())
+            .await
+            .unwrap();
+        assert_ne!(hub.active_instance(&sid).unwrap(), instance);
+        assert_eq!(state.resume_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(state.set_config_calls.load(Ordering::SeqCst), 1);
+        let summaries = app
+            .session_list(
+                owner.read_token().unwrap(),
+                SessionListParams {
+                    include_archived: false,
+                },
+            )
+            .await
+            .unwrap();
+        let summary = summaries
+            .sessions
+            .iter()
+            .find(|s| s.session_id == sid)
+            .unwrap();
+        assert_eq!(summary.model.as_deref(), Some("gpt-5.4"));
+        app.shutdown_sessions().await;
     }
 
     #[tokio::test]

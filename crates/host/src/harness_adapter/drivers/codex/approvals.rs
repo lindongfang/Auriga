@@ -575,7 +575,8 @@ mod tests {
         use auriga_platform::process::ManagedProcessRegistry;
 
         let adapter =
-            HostHarnessAdapter::new(ManagedProcessRegistry::new(), HarnessRegistryConfig::new());
+            HostHarnessAdapter::new(ManagedProcessRegistry::new(), HarnessRegistryConfig::new())
+                .expect("register built-in drivers");
         let (tx, mut rx) = mpsc::channel(8);
         let route = Arc::new(OnceLock::new());
         let cfg = build_codex_thread_route_config(&adapter.runtime_config(), &tx, &route);

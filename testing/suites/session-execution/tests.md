@@ -1,8 +1,8 @@
 # session-execution 长期验收套件
 
 - 对应长期规格：openspec/specs/session-execution/spec.md
-- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010, SESS-011, SESS-012, SESS-013, SESS-014, SESS-015, SESS-016, SESS-017, SESS-018, DAEM-012, SESS-020, SESS-021, SESS-022, SESS-023, SESS-024, SESS-025, SESS-026, SESS-027, SESS-028, SESS-029, SESS-030, SESS-031, SESS-032, SESS-033, SESS-034, SESS-035, SESS-036, SESS-037, SESS-038, SESS-039, SESS-040, SESS-041
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-prewarm-and-read-warmer/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-control-session-rename-b01/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md
+- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010, SESS-011, SESS-012, SESS-013, SESS-014, SESS-015, SESS-016, SESS-017, SESS-018, DAEM-012, SESS-020, SESS-021, SESS-022, SESS-023, SESS-024, SESS-025, SESS-026, SESS-027, SESS-028, SESS-029, SESS-030, SESS-031, SESS-032, SESS-033, SESS-034, SESS-035, SESS-036, SESS-037, SESS-038, SESS-039, SESS-040, SESS-041, SESS-042, SESS-043, SESS-044, SESS-045, SESS-046, SESS-047, SESS-048, SESS-049, SESS-050
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-prewarm-and-read-warmer/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-control-session-rename-b01/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-root-session-recovery/tests.md
 
 ## 需求关联
 
@@ -38,6 +38,12 @@
 | openspec/specs/session-execution/spec.md | URL 模式网页授权仅限本机拥有者操作、完整 URL 仅驻留宿主内存与只读诊断卡片投射 | URL 模式授权仅限 LocalOwner 打开系统浏览器与完成确认，完整 URL 零落库零日志零外发 | SESS-039 |
 | openspec/specs/session-execution/spec.md | URL 模式网页授权仅限本机拥有者操作、完整 URL 仅驻留宿主内存与只读诊断卡片投射 | 未知反向请求与拦截危险 URL 投射为只读 DiagnosticNotice 卡片且不污染 AttentionTracker | SESS-039 |
 | openspec/specs/session-execution/spec.md | 可扩展会话与轮次选项的控制面安全/能力强校验、零覆写边界及部分成功状态同步 | 扩展选项语法/保留键/作用域/未声明能力校验、默认值零覆写及 ACP 部分成功同步闭环 | SESS-040、SESS-041 |
+| openspec/specs/session-execution/spec.md | 不同根会话独立恢复与同根唯一发布 | 独立根在慢恢复期间继续服务 | SESS-042 |
+| openspec/specs/session-execution/spec.md | 不同根会话独立恢复与同根唯一发布 | 同根合并、等待者取消与失败重试 | SESS-043、SESS-044 |
+| openspec/specs/session-execution/spec.md | 不同根会话独立恢复与同根唯一发布 | 创建和派生中的会话不可提前使用 | SESS-045 |
+| openspec/specs/session-execution/spec.md | 不同根会话独立恢复与同根唯一发布 | 硬删除与工作区清理使在途恢复失效 | SESS-046 |
+| openspec/specs/session-execution/spec.md | 不同根会话独立恢复与同根唯一发布 | 卸载重建与停机隔离旧实例 | SESS-047、SESS-048、SESS-050 |
+| openspec/specs/session-execution/spec.md | 不同根会话独立恢复与同根唯一发布 | 正常恢复保持定序和审批归属 | SESS-049、SESS-050 |
 
 ## Cases
 
@@ -286,3 +292,57 @@
 - 用例级别：L4/L5（Windows/macOS/Linux）
 - 操作步骤：在 `crates/control-plane`（可控 `FakeHarnessPort`）与 `crates/host` 跨进程集成测试（真实 `HeadlessHost` + `SqliteControlStore` + `mock_acp_harness` + 独立 `InProcessProtocolClient`）中执行：① 通过 `LocalOwner` 连接创建并唤醒一个支持多权限模式（如 `"default"` -> `"edit"`）与模型的活跃 ACP 会话（记录初始 `observed_model = "m-init"`、`observed_permission_mode = "default"`），并挂接第二条观察连接订阅 `WatchTopic::SessionsSummary`；② 发起单次 `CommandPayload::SessionConfigUpdate` 同时传入可成功的 `permissionMode: Some("edit")` 与会被底层 `mock_acp_harness` 拒绝失败的 `model: Some("rejected-model")`（或另测空 `applied_patch` 的全失败对照）；③ 在收到 `CommandOutcome::Err` 后，分别检视主连接与观察连接收到的实时 `SessionsSummary` 广播、调用 `session_list` 查询控制库持久化快照，并执行缩时空闲卸载或重启后再次执行 `resume` 与 `session_list`（核查后续回合不回环且状态始终与底层子进程真实状态一致），最后停机清理全部进程树与临时目录。
 - 预期结果：① `session_config_update` 向调用方精确返回 `CommandOutcome::Err`（绝不将局部失败伪报为成功）；② 尽管整体命令返回错误，因 `SessionConfigApplyError.applied_patch` 准确携带 `permission_mode: Some("edit")`，`SessionActor` 立即将内存快照、控制面持久化记录与 `SessionsSummary` 实时广播同步推进为 `permissionMode: "edit"` 而 `model` 保持 `"m-init"`，消除控制面/前端与底层 ACP 进程的状态撕裂；③ 全失败（空 `applied_patch`）对照组保持原模型与原模式不变；重启或 `resume` 后 `session_list` 状态与底层真实状态保持一致且不触发额外覆写回环。
+
+### SESS-042 一个根的快照读取不阻塞其他根
+
+- 用例级别：L5
+- 操作步骤：使 A、C 处于已登记且已卸载状态，B 已驻留并有驱动确认接收的在途回合。仅阻塞 A 的 `recovery_state`。确认 A 到达后，调用 B 的 `ensure_session_ready`、`subscribe_session` 和 `cancel_session`，同时恢复 C。记录各操作结果和驱动收到的取消目标，再放行 A。
+- 预期结果：放行前 B 就绪、订阅建立、取消成功，驱动仅收到一次针对 B 当前运行的取消，C 完成独立读取并可用。此时 A 的读仍在途，未发布或计入活跃数。放行后 A 也恢复成功。仅能读取缓存摘要不能证明 B 可用。
+
+### SESS-043 同根共用一次恢复，等待者可独立取消
+
+- 用例级别：L5
+- 操作步骤：暂停首个请求的控制记录读取，确认同根另两个就绪或订阅请求已登记。分别测试全部保留、取消首个后放行、取消所有请求并在旧读返回前重新请求。每次取消均等待对应任务退出。第三组先完成新轮，再返回旧数据。
+- 预期结果：前两组每轮只读一份控制记录、一份快照并发布一次，保留的请求全部成功且指向同一实例。第三组最后一人离开即释放预留，新轮独立成功，旧轮零发布且不清除新实例。最终均无挂起等待者，活动实例仅一个。
+
+### SESS-044 同轮共享控制库错误，快照不可用仍按原规则恢复
+
+- 用例级别：L5
+- 操作步骤：在同根多个请求加入后，分别让本轮控制记录读取返回不存在和存储不可用。恢复正常记录后立即重试。另用有效记录配合 `SnapshotRecoveryState::unavailable()`，并以带干净水位、仅锚点读取失败的会话作对照。
+- 预期结果：两组控制库失败各只读取一次，所有当轮请求分别得到 `InvalidRequest` 和 `InternalUnavailable`，未发布执行体或摘要，重试可成功。快照不可用时分配新代际，从零水位开始。仅锚点读取失败时续接干净水位，未加载的原生锚点不可用于回退。
+
+### SESS-045 新建与派生的目标根在初始化完成前不可用
+
+- 用例级别：L5
+- 操作步骤：分别执行新建和 Fork（派生），在目标记录已可读、装配未完成时暂停。对目标 ID 查就绪、订阅、发输入，比较活跃数、实时摘要和端口计数。放行后验证可用性。另测装配中取消创建方、写入报告已有记录冲突，以及初始化失效后的补偿。将补偿暂停在控制库实际删除前，分别保留创建方或取消并等待其退出。删除放行前尝试同根恢复，放行后确认记录已消失，再查实例和就绪状态。另将共享守护的热会话容量设为 1，目标发布后阻塞原有空闲会话的淘汰回执，在创建方返回前卸载并重建目标、订阅新实例，放行回执后发送输入。最后以显式非默认模型新建会话，暂停装配，完成归档及配置清理后再放行，解除归档并发送首轮输入，与未归档组对照。
+- 预期结果：装配及失败补偿期间其他请求被拒绝，没有旁路恢复、输入下发、目标摘要或活跃数增量。正常完成仅发布一个目标实例，派生源记录不受影响。失效时按既有规则仅补偿本次创建的记录和工作树，冲突不删除既有记录。取消或收尾后无永久预留。控制库删除尚在途时，即使创建方已取消也不得发布目标，删除后无实例或摘要且就绪查询失败。淘汰回执迟到时，创建方仍返回首次发布的 ID 和代际，不删除目标记录或工作树，新实例、代际、订阅和热会话登记仍有效。装配期间已归档的会话不再缓存或显示原显式模型，首轮不下发该模型，摘要反映驱动默认值。未归档组仍按选择的模型启动。
+
+### SESS-046 硬删和工作区清理结束后拒绝旧恢复
+
+- 用例级别：L5
+- 操作步骤：在目标快照读取已进入后，分别执行硬删和匹配规范路径的工作区清理，待守卫释放后才返回旧数据。清理另测路径尚未绑定时的两种顺序，先登记清理再发起恢复，或先暂停工作区记录读取再登记清理，均在路径返回前结束清理。清理期间并发恢复另一工作区的根。复跑 `sess_018` 在线硬删回归。
+- 预期结果：命中删除或清理的旧请求均返回 `InvalidRequest`，旧结果不能发布、恢复实时摘要、触发驱动绑定或增加活跃数。另一工作区正常恢复。已在线会话硬删仍向订阅者发送 `Deleted` 终态。
+
+### SESS-047 卸载重建隔离旧恢复、退出中的实例与归档前的覆写
+
+- 用例级别：L5
+- 操作步骤：暂停冷恢复，卸载该根，使用不同水位重建同根，最后返回旧读并检查新实例身份及订阅。另对有待刷出数据的驻留实例发起卸载，在已转入退出中、关闭命令尚未发出时取消卸载任务并确认退出。发起同根恢复，等到驱动收到关闭请求后暂停，检查此时的读取和发布次数，再放行驱动。结合现有空闲和最近最少使用（LRU）淘汰回归，将同一共享守护的热会话容量设为 2，令 A、B 驻留且 B 空闲。卸载 A 并暂停其驱动关闭，在放行前恢复 C，比较 A 退出前后 B、C 的实例和热会话登记。另让显式模型更新读到未归档记录，阻塞该根冷恢复的快照读取，完成归档和配置清理后才放行旧更新。对已建连的驻留会话，复用 `codex_runtime_config_reapply_retains_only_changed_dimension_and_clears_on_archive_delete` 的驱动和未归档对照。显式切换到非默认模型，在驱动收到 `set_session_config` 后阻塞其成功应答。启动归档，用屏障确认该实例的归档清理已登记，再放行应答，等待更新和归档清理结束。检查配置缓存，解除归档、卸载、重建后发送一轮普通输入，让原生恢复返回默认模型，分段核对配置调用。
+- 预期结果：旧恢复返回 `InvalidRequest`，迟到的结果、通知或清理不会覆盖或移除新句柄、实时摘要和 LRU 项。首个卸载任务取消后由后继请求推进关闭，旧驱动只关闭一次。旧实例刷出干净水位并退出前不得提前读取和发布，随后从最新水位恢复，只有一个可接收输入的实例。退出中的 A 不再占用热会话名额，C 在 A 放行前恢复，B 不被淘汰，A 退出不影响 B、C。仍在等冷恢复的旧配置更新返回 `InvalidRequest`，不会将显式模型写回缓存或摘要。已建连归档组的原更新确实到达驱动且应答成功，清理结束后缓存中没有旧覆写。重建后确认实际发生原生恢复，未重发旧配置，摘要反映新观测值。未归档对照仍只重放显式切换的模型。
+
+### SESS-048 停机唤醒等待者并排空正在退出的实例
+
+- 用例级别：L5
+- 操作步骤：让多个请求等待 A 的受阻快照读，B 已驻留，C 正处于卸载且驱动尚未关闭。调用 `shutdown_all`，确认已关闭准入后再请求恢复。记录 A 各请求返回与 C 退出、停机完成的顺序，放行 C，最后放行 A 的旧读取并再次请求恢复。
+- 预期结果：A 的在途请求无需等待快照放行即收到 `InternalUnavailable`，停机开始后的恢复也收到同类错误。停机等待 B、C 排空退出，既有待决审批按原规则关闭。迟到读取和后续请求均不能发布，最终活跃数为零且无实时摘要或遗留等待者。
+
+### SESS-049 干净水位续接、主子交错与首次有效裁决
+
+- 用例级别：L5
+- 操作步骤：预置无写入缺口的干净代际 G、非零末事件序号 N、下一轮索引 T 和原生轮次锚点。并发唤醒同根并订阅，发两个输入，保持首轮运行并交错注入主会话和子会话事件、子会话审批。先提交不存在的选项，再对同一审批并发提交两个有效裁决，驱动确认收妥。完成两轮，核对快照写入、驱动调用、审批卡与审计，并通过支持回退的驱动验证旧锚点映射。
+- 预期结果：主动回退前始终沿用 G，写入端首个新事件为 N+1，后续按同一序列递增。第二个输入在第一轮完结后才派发，两轮索引依次为 T、T+1。旧锚点精确命中原生轮次。主子事件共用唯一根邮箱，审批无需另查子会话路由。无效选项不消费审批，随后仅一个有效裁决生效，另一个被拒绝，仅一次下行应答和一条最终审计，审批卡及审计的子会话 ID 一致。
+
+### SESS-050 控制面准入、依赖和 Harness 实际线缆回归
+
+- 用例级别：L3/L5/L6
+- 操作步骤：核对控制面全套中的分层、信任、`sess_002`、`sess_003` 和审批用例。运行 `cargo test -p auriga-host --locked --test workspace_dependency_rules --test harness_governance_rules`。用 `cargo test -p auriga-host --locked --no-run --test mock_acp_harness --test mock_codex_app_server` 构建同提交协议替身，再运行 `cargo test -p auriga-host --locked --test harness_governance_d1_d11_e2e -- d1_plugin_routing d2_d3_ d4_d5_d7_ --test-threads=1` 与 `cargo test -p auriga-host --locked --test standard_acp_interop acp_resume_and_load_refresh_observed_without_loopback_override`。检查协议客户端经宿主、控制面和真实驱动发往子进程的启动实参与线缆 JSON。
+- 预期结果：准入、依赖和治理检查通过，未授权请求不能进入会话邮箱。默认 Codex 仅带 `app-server --stdio`，声明式 ACP 逐项保留显式参数，无额外调优标志。常规 `thread/start`、`turn/start` 的未改项为 `null` 或省略，显式修改仅影响对应维度。`thread/resume` 后的观测值不会成为下轮覆写，ACP 的 `session/resume` 及降级到 `session/load` 两条路径均实际执行，观测值更新且后续不回发 `session/set_model` 或 `session/set_mode`。共享守护的淘汰与独立进程的卸载保持原有边界。

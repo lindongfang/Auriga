@@ -182,10 +182,13 @@ mod tests {
             store,
             Arc::new(HostSnapshotRecoveryAdapter::unavailable()),
             Arc::new(HostSnapshotWriteAdapter::unavailable()),
-            Arc::new(HostHarnessAdapter::new(
-                ManagedProcessRegistry::new(),
-                HarnessRegistryConfig::default(),
-            )),
+            Arc::new(
+                HostHarnessAdapter::new(
+                    ManagedProcessRegistry::new(),
+                    HarnessRegistryConfig::default(),
+                )
+                .expect("driver catalog"),
+            ),
         ));
         (app, ConnectionRegistry::new())
     }

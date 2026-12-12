@@ -100,7 +100,7 @@ fn base_host_config(tmp: &TempTestDir, tag: &str) -> (HeadlessHostConfig, PathBu
     let workspace = tmp.sub(&format!("{tag}-ws"));
     fs::create_dir_all(&workspace).expect("create workspace");
     let paths = HostPaths::from_data_dir(&data_dir, &log_dir).expect("host paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.bind_local_ipc = false;
     (cfg, workspace, log_dir)
@@ -283,7 +283,8 @@ async fn d1_plugin_routing_declarative_acp_and_anti_injection_e2e() {
         "AURIGA_CODEX_DRIVER" => Some("acp".to_owned()),
         "AURIGA_CODEX_ACP_CMD" => Some(missing_acp_exe.clone()),
         _ => None,
-    });
+    })
+    .expect("driver catalog");
     cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(build_env_snapshot([
         ("AURIGA_HOST_TEST_MOCK_CODEX", "1".to_owned()),
         ("AURIGA_MOCK_CODEX_MODE", "normal".to_owned()),
@@ -526,7 +527,8 @@ async fn d1_plugin_routing_declarative_acp_and_anti_injection_e2e() {
         } else {
             None
         }
-    });
+    })
+    .expect("driver catalog");
     cfg_miss.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(build_env_snapshot([
         (
             "PATH",
@@ -845,7 +847,29 @@ async fn d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2
         .filter_map(|l| l.strip_prefix("OBSERVED_THREAD_START_CONFIG="))
         .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
         .collect();
-    assert!(thread_obs.len() >= 2);
+    assert_eq!(thread_obs.len(), 2);
+    // 核对真实线缆顺序和线程身份，防止丢失绑定后另起线程也通过零覆写断言。
+    let calls: Vec<Value> = wire_text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|call| {
+            matches!(
+                call["method"].as_str(),
+                Some("thread/resume" | "turn/start")
+            )
+        })
+        .collect();
+    let [first, .., resume, last] = calls.as_slice() else {
+        panic!("missing initial turn, resume or final turn");
+    };
+    assert_eq!(first["method"], "turn/start");
+    let original = first["params"]["threadId"]
+        .as_str()
+        .expect("first turn thread");
+    assert_eq!(resume["method"], "thread/resume");
+    assert_eq!(resume["params"]["threadId"], original);
+    assert_eq!(last["method"], "turn/start");
+    assert_eq!(last["params"]["threadId"], original);
     assert!(thread_obs[0]["model"].is_null());
     assert!(thread_obs[0]["sandbox"].is_null());
     assert!(thread_obs[0]["approvalPolicy"].is_null());
@@ -897,6 +921,7 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
     if std::env::var_os("AURIGA_CODEX_DAEMON_IDLE_SLEEP_SECS").is_none() {
         let probe_adapter =
             HostHarnessAdapter::new(ManagedProcessRegistry::new(), HarnessRegistryConfig::new())
+                .expect("driver catalog")
                 .with_plugin_host_options(PluginHostOptions {
                     shared_daemon_idle_sleep_timeout: cfg_def.shared_daemon_idle_sleep_timeout,
                 });

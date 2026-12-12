@@ -518,7 +518,8 @@ mod tests {
         // 2) 环境变量注册覆盖 PATH。
         let env_map = HashMap::from([("AURIGA_AGY_ACP_CMD", "/env/agy-override")]);
         let env_cfg =
-            HarnessRegistryConfig::from_lookup(|k| env_map.get(k).map(|v| (*v).to_owned()));
+            HarnessRegistryConfig::from_lookup(|k| env_map.get(k).map(|v| (*v).to_owned()))
+                .expect("driver catalog");
         let from_env = agy
             .resolve_command(&env_cfg, &login_env, &store)
             .unwrap_or_else(|e| panic!("{e:?}"));
@@ -618,7 +619,8 @@ mod tests {
             ("AURIGA_CODEX_ACP_CMD", "/legacy/codex-acp"),
             ("AURIGA_CODEX_DRIVER", "acp"),
         ]);
-        let cfg = HarnessRegistryConfig::from_lookup(|k| env_map.get(k).map(|v| (*v).to_owned()));
+        let cfg = HarnessRegistryConfig::from_lookup(|k| env_map.get(k).map(|v| (*v).to_owned()))
+            .expect("driver catalog");
         assert!(cfg.get("codex").is_none());
     }
 
@@ -856,7 +858,8 @@ mod tests {
         let cmd_str = agy_cmd.to_string_lossy().into_owned();
         let env_cfg = HarnessRegistryConfig::from_lookup(|k| {
             (k == "AURIGA_AGY_ACP_CMD").then(|| cmd_str.clone())
-        });
+        })
+        .expect("driver catalog");
         let from_env_cmd = agy
             .detect_command(&env_cfg, &npm_login_env)
             .unwrap_or_else(|e| panic!("{e:?}"))

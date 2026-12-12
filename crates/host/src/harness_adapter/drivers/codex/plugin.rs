@@ -118,11 +118,8 @@ impl HarnessDescriptor for CodexBoundDescriptor {
 ///
 /// # 多别名隔离契约
 ///
-/// - 通过 `DriverPluginRegistry::register_for_id` / `HostHarnessAdapter::register_plugin_for_id`
-///   共享同一 `CodexDriverPlugin` 实例的多个别名，将共享同一个共享守护进程世代与模型发现缓存；
-/// - 若不同别名需要指向不同可执行文件或维护独立守护状态与缓存，应分别构造并注册独立的
-///   `CodexDriverPlugin` 实例（例如调用 [`Self::with_harness_id`] 或 [`Self::with_descriptor`]），
-///   以避免跨别名进程与模型缓存串台。
+/// 显式别名引用已登记主插件，共享守护世代与模型缓存。独立实例拥有独立后端，
+/// 但相同原生会话前缀只能在不同目录中分别登记。
 pub struct CodexDriverPlugin {
     descriptor: Arc<dyn HarnessDescriptor>,
     backend: Arc<CodexAppServerBackend>,

@@ -44,7 +44,7 @@ use crate::harness_adapter::kernel::attachments::{
     AttachmentAccessGuard, BlobPromptBudget, DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
     TranscriptAttachmentGuard, sweep_orphan_staged_attachments,
 };
-pub use crate::harness_adapter::registry::DriverPluginRegistry;
+pub use crate::harness_adapter::registry::{DriverPluginRegistry, RegistrationError};
 use crate::harness_adapter::spi::{
     DriverRuntimeConfig, HarnessDriverBackend, HarnessDriverPlugin, StaticDriverPlugin,
     validate_native_session_track_isolation_with_prefixes,
@@ -111,22 +111,26 @@ impl HarnessRegistryConfig {
     }
 
     /// 从标准环境变量构建默认注册表（由全部内置 [`HarnessDescriptor`] 统一装配）。
-    #[must_use]
-    pub fn from_env() -> Self {
+    ///
+    /// # Errors
+    /// 内置驱动目录不合法时拒绝装配。
+    pub fn from_env() -> Result<Self, RegistrationError> {
         Self::from_lookup(|k| std::env::var(k).ok())
     }
 
     /// 基于给定键值读取回调构建注册表（内部及无竞态测试共用）。
-    #[must_use]
-    pub fn from_lookup<F>(lookup: F) -> Self
+    ///
+    /// # Errors
+    /// 内置驱动目录不合法时拒绝装配。
+    pub fn from_lookup<F>(lookup: F) -> Result<Self, RegistrationError>
     where
         F: Fn(&str) -> Option<String>,
     {
         let mut cfg = Self::new();
-        for desc in builtin_catalog_descriptors() {
+        for desc in builtin_catalog_descriptors()? {
             desc.register_from_lookup(&mut cfg, &lookup);
         }
-        cfg
+        Ok(cfg)
     }
 
     /// 登记或覆盖指定 `harness_id` 的可执行启动配置。
@@ -400,7 +404,8 @@ pub struct HostHarnessAdapter {
     attachment_budget: BlobPromptBudget,
     staged_attachment_cleanup_delay: RwLock<Duration>,
     acp_backend: Arc<crate::harness_adapter::drivers::acp::AcpBackend>,
-    plugin_registry: Arc<RwLock<DriverPluginRegistry>>,
+    plugin_registry: RwLock<DriverPluginRegistry>,
+    builtin_ids: Vec<String>,
     runtime_store: RwLock<Arc<HarnessRuntimeStore>>,
     default_shutdown_token: RwLock<CancellationToken>,
     shutdown_override: OnceLock<CancellationToken>,
@@ -410,8 +415,13 @@ pub struct HostHarnessAdapter {
 
 impl HostHarnessAdapter {
     /// 构造默认宿主下行适配器（托管异步登录环境变量提供器，默认请求超时 30 秒、回合空闲看门狗 600 秒）。
-    #[must_use]
-    pub fn new(registry: Arc<ManagedProcessRegistry>, commands: HarnessRegistryConfig) -> Self {
+    ///
+    /// # Errors
+    /// 内置驱动目录不合法时拒绝装配。
+    pub fn new(
+        registry: Arc<ManagedProcessRegistry>,
+        commands: HarnessRegistryConfig,
+    ) -> Result<Self, RegistrationError> {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let login_env = Arc::new(LoginEnvProvider::managed(
             Arc::clone(&registry),
@@ -422,13 +432,15 @@ impl HostHarnessAdapter {
     }
 
     /// 以显式环境快照和请求超时构造适配器（便于加速集成测试）。
-    #[must_use]
+    ///
+    /// # Errors
+    /// 内置驱动目录不合法时拒绝装配。
     pub fn with_env_and_timeout(
         registry: Arc<ManagedProcessRegistry>,
         commands: HarnessRegistryConfig,
         login_env: LoginEnvSnapshot,
         request_timeout: Duration,
-    ) -> Self {
+    ) -> Result<Self, RegistrationError> {
         Self::with_env_provider_and_timeout(
             registry,
             commands,
@@ -438,19 +450,26 @@ impl HostHarnessAdapter {
     }
 
     /// 以共享异步 [`LoginEnvProvider`] 与请求超时构造适配器（供冷启动后台预热使用）。
-    #[must_use]
+    ///
+    /// # Errors
+    /// 内置驱动目录不合法时拒绝装配。
     pub fn with_env_provider_and_timeout(
         registry: Arc<ManagedProcessRegistry>,
         commands: HarnessRegistryConfig,
         login_env: Arc<LoginEnvProvider>,
         request_timeout: Duration,
-    ) -> Self {
+    ) -> Result<Self, RegistrationError> {
         let commands = Arc::new(RwLock::new(commands));
         let acp_backend = Arc::new(crate::harness_adapter::drivers::acp::AcpBackend::new(
             Arc::clone(&commands),
         ));
-        let plugin_registry = Arc::new(RwLock::new(builtin_plugin_registry(Arc::clone(&commands))));
-        Self {
+        let plugin_registry = RwLock::new(builtin_plugin_registry(Arc::clone(&commands))?);
+        let builtin_ids = builtin_catalog_descriptors()?
+            .iter()
+            .map(|d| d.harness_id().trim().to_owned())
+            .collect();
+        Ok(Self {
+            builtin_ids,
             registry,
             commands,
             login_env,
@@ -469,7 +488,7 @@ impl HostHarnessAdapter {
             shutdown_override: OnceLock::new(),
             list_singleflight: Arc::new(SingleflightGroup::new()),
             preview_singleflight: Arc::new(SingleflightGroup::new()),
-        }
+        })
     }
 
     /// 绑定宿主 `data_dir` 加载 `harness-config.json`（保留老用户存量配置；全新冷启动保持待发现状态）。
@@ -507,31 +526,27 @@ impl HostHarnessAdapter {
         )
     }
 
-    fn is_registered_plugin(&self, harness_id: &str) -> bool {
+    // 注册在最后一步单次提交。写锁中毒后禁止再写，保留已提交的原生路由和排空对象。
+    fn plugins(&self) -> std::sync::RwLockReadGuard<'_, DriverPluginRegistry> {
         self.plugin_registry
             .read()
-            .is_ok_and(|guard| guard.contains(harness_id))
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn is_registered_plugin(&self, harness_id: &str) -> bool {
+        self.plugins().contains(harness_id)
     }
 
     fn registered_plugin(&self, harness_id: &str) -> Option<Arc<dyn HarnessDriverPlugin>> {
-        self.plugin_registry
-            .read()
-            .ok()
-            .and_then(|guard| guard.get(harness_id).cloned())
+        self.plugins().get(harness_id).cloned()
     }
 
     fn snapshot_plugin_backends(&self) -> Vec<Arc<dyn HarnessDriverBackend>> {
-        self.plugin_registry
-            .read()
-            .map(|guard| guard.unique_backends())
-            .unwrap_or_default()
+        self.plugins().unique_backends()
     }
 
     fn snapshot_unique_plugins(&self) -> Vec<Arc<dyn HarnessDriverPlugin>> {
-        self.plugin_registry
-            .read()
-            .map(|guard| guard.unique_plugins())
-            .unwrap_or_default()
+        self.plugins().unique_plugins()
     }
 
     fn with_descriptor<R>(
@@ -708,59 +723,53 @@ impl HostHarnessAdapter {
         self
     }
 
-    /// 向 [`DriverPluginRegistry`] 注册一个逻辑驱动插件。
-    pub fn register_plugin(&self, plugin: Arc<dyn HarnessDriverPlugin>) {
-        if let Ok(mut guard) = self.plugin_registry.write() {
-            guard.register(plugin);
-        }
-    }
-
-    /// 使用指定 `harness_id` 注册逻辑驱动插件实例（供多别名共享后端与测试替身使用）。
-    pub fn register_plugin_for_id(
+    /// 登记新的原生主插件，已登记的名称不能被替换。
+    ///
+    /// # Errors
+    /// 注册表不可写或插件声明冲突时返回注册错误。
+    pub fn register_plugin(
         &self,
-        harness_id: impl Into<String>,
         plugin: Arc<dyn HarnessDriverPlugin>,
-    ) {
-        if let Ok(mut guard) = self.plugin_registry.write() {
-            guard.register_for_id(harness_id, plugin);
-        }
+    ) -> Result<(), RegistrationError> {
+        self.plugin_registry
+            .write()
+            .map_err(|_| RegistrationError::RegistryUnavailable)?
+            .register(plugin)
     }
 
-    /// 注册一个原生协议轨道后端实现（内部封装为 [`StaticDriverPlugin`] 挂载至 [`DriverPluginRegistry`]）。
+    /// 将新别名绑定到已有主插件，共享前缀、后端和生命周期。
+    ///
+    /// # Errors
+    /// 注册表不可写、名称被占用或目标不是主插件时拒绝绑定。
+    pub fn register_alias(&self, alias: &str, primary_id: &str) -> Result<(), RegistrationError> {
+        self.plugin_registry
+            .write()
+            .map_err(|_| RegistrationError::RegistryUnavailable)?
+            .register_alias(alias, primary_id)
+    }
+
+    /// 为无专属会话前缀的新主项登记后端。
+    ///
+    /// # Errors
+    /// 注册表不可写、名称为空或已占用时拒绝登记。
     pub fn register_native_backend(
         &self,
         harness_id: impl Into<String>,
         backend: Arc<dyn HarnessDriverBackend>,
-    ) {
-        let id = harness_id.into();
-        let trimmed = id.trim().to_owned();
-        if trimmed.is_empty() {
-            return;
-        }
-        let existing = self.registered_plugin(&trimmed);
-        let lifecycle = backend.native_lifecycle().unwrap_or_else(|| {
-            existing.as_ref().map_or_else(
-                || declarative_descriptor_for(&trimmed).native_lifecycle(),
-                |plugin| plugin.descriptor().native_lifecycle(),
-            )
+    ) -> Result<(), RegistrationError> {
+        let desc = Arc::new(CustomPluginDescriptor {
+            harness_id: harness_id.into().trim().to_owned(),
+            lifecycle: backend.native_lifecycle().unwrap_or_default(),
         });
-        let (desc, inherited_prefix): (Arc<dyn HarnessDescriptor>, Option<&'static str>) =
-            if let Some(existing_plugin) = existing {
-                let prefix = existing_plugin.native_session_prefix();
-                (Arc::new(PluginDescriptorProxy(existing_plugin)), prefix)
-            } else {
-                (
-                    Arc::new(CustomPluginDescriptor {
-                        harness_id: trimmed.clone(),
-                        lifecycle,
-                    }),
-                    None,
-                )
-            };
-        let plugin = Arc::new(
-            StaticDriverPlugin::new(desc, backend).with_native_session_prefix(inherited_prefix),
-        );
-        self.register_plugin_for_id(trimmed, plugin);
+        self.register_plugin(Arc::new(StaticDriverPlugin::new(desc, backend)))
+    }
+
+    #[cfg(test)]
+    fn replace_backend_for_test(&self, id: &str, backend: Arc<dyn HarnessDriverBackend>) {
+        self.plugin_registry
+            .write()
+            .expect("test registry")
+            .replace_backend_for_test(id, backend);
     }
 
     /// 返回关联的受管进程树注册表。
@@ -822,15 +831,10 @@ impl HostHarnessAdapter {
     /// 收集目录候选 ID（内置目录 + 已注册逻辑插件，去重并保持内置优先顺序）。
     #[must_use]
     pub fn catalog_harness_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = builtin_catalog_descriptors()
-            .into_iter()
-            .map(|d| d.harness_id().to_owned())
-            .collect();
-        if let Ok(guard) = self.plugin_registry.read() {
-            for plugin_id in guard.plugin_ids() {
-                if !ids.iter().any(|existing| existing == &plugin_id) {
-                    ids.push(plugin_id);
-                }
+        let mut ids = self.builtin_ids.clone();
+        for plugin_id in self.plugins().plugin_ids() {
+            if !ids.contains(&plugin_id) {
+                ids.push(plugin_id);
             }
         }
         ids
@@ -1150,9 +1154,7 @@ impl HostHarnessAdapter {
     /// 严禁在建连或运行期出错后暗中滑轨降级。
     fn select_backend(&self, harness_id: &str) -> Arc<dyn HarnessDriverBackend> {
         let trimmed = harness_id.trim();
-        if let Ok(guard) = self.plugin_registry.read()
-            && let Some(backend) = guard.backend_for(trimmed)
-        {
+        if let Some(backend) = self.plugins().backend_for(trimmed) {
             return backend;
         }
         Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>
@@ -1170,8 +1172,8 @@ impl HostHarnessAdapter {
                 .plugin_registry
                 .read()
                 .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-            let (backend, target_prefix) = if let Some(plugin) = guard.get(trimmed) {
-                (plugin.backend(), plugin.native_session_prefix())
+            let (backend, target_prefix) = if let Some((plugin, prefix)) = guard.resolve(trimmed) {
+                (plugin.backend(), prefix)
             } else {
                 (
                     Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>,
@@ -1348,11 +1350,9 @@ impl HarnessPort for HostHarnessAdapter {
             } else {
                 let mut candidates =
                     store.ordered_harness_ids_in_order(&self.catalog_harness_ids());
-                if let Ok(guard) = self.plugin_registry.read() {
-                    for plugin_id in guard.plugin_ids() {
-                        if !candidates.iter().any(|existing| existing == &plugin_id) {
-                            candidates.push(plugin_id);
-                        }
+                for plugin_id in self.plugins().plugin_ids() {
+                    if !candidates.contains(&plugin_id) {
+                        candidates.push(plugin_id);
                     }
                 }
                 for hid in candidates {
@@ -1767,6 +1767,133 @@ mod tests {
         }
     }
 
+    fn test_adapter() -> HostHarnessAdapter {
+        HostHarnessAdapter::with_env_and_timeout(
+            ManagedProcessRegistry::new(),
+            HarnessRegistryConfig::new(),
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            Duration::from_secs(2),
+        )
+        .expect("driver catalog")
+    }
+
+    #[tokio::test]
+    async fn poisoned_registry_rejects_writes_but_preserves_native_routes_and_shutdown() {
+        let adapter = test_adapter();
+        let backend = Arc::new(StubBackend::new(DriverTrack::Native, None));
+        adapter
+            .register_native_backend("original", backend.clone())
+            .unwrap();
+        let spec = || HarnessLaunchSpec {
+            harness_id: "original".to_owned(),
+            workspace_path: ".".to_owned(),
+            root_session_id: None,
+        };
+        adapter.start_session(spec()).await.unwrap();
+        assert_eq!(backend.calls.load(Ordering::Relaxed), 1);
+        let ids = adapter.catalog_harness_ids();
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = adapter.plugin_registry.write().unwrap();
+            panic!("simulate interrupted registration");
+        }));
+        assert!(poisoned.is_err());
+        assert_eq!(
+            adapter.register_native_backend("new", backend.clone()),
+            Err(RegistrationError::RegistryUnavailable)
+        );
+        assert_eq!(
+            adapter.register_alias("new", "original"),
+            Err(RegistrationError::RegistryUnavailable)
+        );
+        assert_eq!(adapter.catalog_harness_ids(), ids);
+        adapter.start_session(spec()).await.unwrap();
+        assert_eq!(backend.calls.load(Ordering::Relaxed), 2);
+        assert_eq!(adapter.acp_backend.start_calls.load(Ordering::Relaxed), 0);
+        adapter.cancel_shared_daemon_now();
+        adapter.shutdown().await;
+        assert_eq!(backend.cancel_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(backend.shutdown_calls.load(Ordering::Relaxed), 1);
+    }
+
+    struct CountingPlugin {
+        descriptor: CustomPluginDescriptor,
+        prefix: &'static str,
+        backend: Arc<StubBackend>,
+        starts: AtomicUsize,
+        options: AtomicUsize,
+    }
+
+    impl HarnessDriverPlugin for CountingPlugin {
+        fn harness_id(&self) -> &str {
+            self.descriptor.harness_id()
+        }
+        fn descriptor(&self) -> &dyn HarnessDescriptor {
+            &self.descriptor
+        }
+        fn backend(&self) -> Arc<dyn HarnessDriverBackend> {
+            self.backend.clone()
+        }
+        fn native_session_prefix(&self) -> Option<&'static str> {
+            Some(self.prefix)
+        }
+        fn on_host_start(&self, _: &HostStartContext<'_>) {
+            self.starts.fetch_add(1, Ordering::Relaxed);
+        }
+        fn apply_host_options(&self, _: &PluginHostOptions) {
+            self.options.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[tokio::test]
+    async fn aliases_notify_each_plugin_and_drain_each_backend_once() {
+        let adapter = test_adapter();
+        let backend = || Arc::new(StubBackend::new(DriverTrack::Native, None));
+        let plugin = |id: &str, prefix: &'static str, backend: Arc<StubBackend>| {
+            Arc::new(CountingPlugin {
+                descriptor: CustomPluginDescriptor {
+                    harness_id: id.to_owned(),
+                    lifecycle: NativeLifecycle::SharedServer,
+                },
+                prefix,
+                backend,
+                starts: AtomicUsize::new(0),
+                options: AtomicUsize::new(0),
+            })
+        };
+        let first = plugin("one", "one:", backend());
+        let shared = plugin("two", "two:", Arc::clone(&first.backend));
+        let independent = plugin("three", "three:", backend());
+        let rejected = plugin("four", "one:", backend());
+        for item in [&first, &shared, &independent] {
+            adapter.register_plugin(item.clone()).unwrap();
+        }
+        adapter.register_alias("alias-a", "one").unwrap();
+        adapter.register_alias("alias-b", "one").unwrap();
+        assert_eq!(
+            adapter.register_plugin(rejected.clone()),
+            Err(RegistrationError::PrefixConflict)
+        );
+
+        let root = std::env::temp_dir().join(format!(
+            "auriga-hooks-{}-{}",
+            std::process::id(),
+            current_unix_millis()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        adapter.apply_plugin_host_options(&PluginHostOptions::default());
+        adapter.notify_host_started(&HostStartContext { data_dir: &root });
+        std::fs::remove_dir(&root).unwrap();
+        adapter.cancel_shared_daemon_now();
+        adapter.shutdown().await;
+        for (item, count) in [(&first, 1), (&shared, 1), (&independent, 1), (&rejected, 0)] {
+            assert_eq!(item.starts.load(Ordering::Relaxed), count);
+            assert_eq!(item.options.load(Ordering::Relaxed), count);
+            assert_eq!(item.backend.cancel_calls.load(Ordering::Relaxed), count);
+            assert_eq!(item.backend.shutdown_calls.load(Ordering::Relaxed), count);
+            assert_eq!(item.backend.generation_bumps.load(Ordering::Relaxed), 0);
+        }
+    }
+
     struct MinimalNativeBackend;
 
     impl HarnessDriverBackend for MinimalNativeBackend {
@@ -1827,7 +1954,8 @@ mod tests {
             HarnessRegistryConfig::new(),
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
             Duration::from_secs(2),
-        );
+        )
+        .expect("driver catalog");
         assert_eq!(adapter.turn_idle_timeout(), Duration::from_secs(600));
     }
 
@@ -1839,13 +1967,14 @@ mod tests {
             HarnessRegistryConfig::new(),
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
             Duration::from_secs(2),
-        );
+        )
+        .expect("driver catalog");
 
         let native_failing = Arc::new(StubBackend::new(
             DriverTrack::Native,
             Some(ContractErrorCategory::InternalUnavailable),
         ));
-        adapter.register_native_backend(
+        adapter.replace_backend_for_test(
             "codex",
             Arc::clone(&native_failing) as Arc<dyn HarnessDriverBackend>,
         );
@@ -1906,7 +2035,8 @@ mod tests {
             HarnessRegistryConfig::new(),
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
             Duration::from_secs(2),
-        );
+        )
+        .expect("driver catalog");
 
         assert_eq!(
             adapter.native_lifecycle("codex").await,
@@ -1921,7 +2051,7 @@ mod tests {
         custom_stub.lifecycle = Some(NativeLifecycle::SharedServer);
         custom_stub.initial_config_applied = true;
         let custom_arc = Arc::new(custom_stub);
-        adapter.register_native_backend(
+        adapter.replace_backend_for_test(
             "codex",
             Arc::clone(&custom_arc) as Arc<dyn HarnessDriverBackend>,
         );
@@ -1963,7 +2093,8 @@ mod tests {
         map.insert("AURIGA_CODEX_ACP_CMD", "/legacy/codex-acp");
         map.insert("AURIGA_CODEX_DRIVER", "acp");
         map.insert("AURIGA_AGY_ACP_CMD", "/mock/agy");
-        let cfg = HarnessRegistryConfig::from_lookup(|k| map.get(k).map(|v| (*v).to_owned()));
+        let cfg = HarnessRegistryConfig::from_lookup(|k| map.get(k).map(|v| (*v).to_owned()))
+            .expect("driver catalog");
         assert!(cfg.get("codex").is_none());
         assert_eq!(
             cfg.get("agy").map(|s| s.program.as_path()),
@@ -1976,7 +2107,8 @@ mod tests {
             cfg,
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
             Duration::from_secs(2),
-        );
+        )
+        .expect("driver catalog");
         assert_eq!(adapter.select_backend("codex").track(), DriverTrack::Native);
         assert_eq!(
             adapter.select_backend("agy").track(),
@@ -2004,7 +2136,8 @@ mod tests {
             HarnessRegistryConfig::new(),
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
             Duration::from_secs(2),
-        );
+        )
+        .expect("driver catalog");
         if std::env::var_os("AURIGA_CODEX_DAEMON_IDLE_SLEEP_SECS").is_none() {
             assert_eq!(
                 adapter.shared_daemon_idle_sleep_timeout("codex"),
@@ -2049,16 +2182,23 @@ mod tests {
             HarnessRegistryConfig::new(),
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
             Duration::from_secs(2),
-        );
+        )
+        .expect("driver catalog");
 
         let mut custom_stub = StubBackend::new(DriverTrack::Native, None);
         custom_stub.lifecycle = Some(NativeLifecycle::SharedServer);
         custom_stub.probe_summary = Some("custom-native 2.4.0");
         let custom = Arc::new(custom_stub);
         let shared_backend: Arc<dyn HarnessDriverBackend> = custom.clone();
-        adapter.register_native_backend("custom-native", Arc::clone(&shared_backend));
-        adapter.register_native_backend("custom-native-alias", shared_backend);
-        adapter.register_native_backend("minimal-native", Arc::new(MinimalNativeBackend));
+        adapter
+            .register_native_backend("custom-native", Arc::clone(&shared_backend))
+            .unwrap();
+        adapter
+            .register_alias("custom-native-alias", "custom-native")
+            .unwrap();
+        adapter
+            .register_native_backend("minimal-native", Arc::new(MinimalNativeBackend))
+            .unwrap();
 
         // 1) 幂等保存（未改路径与 args）零世代递增；修改 custom_program / custom_args 或停用才精确换代。
         let _ = adapter
@@ -2201,10 +2341,11 @@ mod tests {
             env_provider,
             Duration::from_secs(2),
         )
+        .expect("driver catalog")
         .with_data_dir(&data_dir);
 
         let codex_stub = Arc::new(StubBackend::new(DriverTrack::Native, None));
-        adapter.register_native_backend(
+        adapter.replace_backend_for_test(
             "codex",
             Arc::clone(&codex_stub) as Arc<dyn HarnessDriverBackend>,
         );
@@ -2375,7 +2516,8 @@ mod tests {
             cfg,
             Arc::clone(&slow_env),
             Duration::from_secs(2),
-        );
+        )
+        .expect("driver catalog");
 
         let started = std::time::Instant::now();
         let caps = adapter.capabilities("mock").await;
@@ -2404,7 +2546,8 @@ mod tests {
             HarnessRegistryConfig::new(),
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
             Duration::from_secs(2),
-        );
+        )
+        .expect("driver catalog");
 
         // 1) 注册字典序早于 "pi"/"agy" 的自定义插件，目录仍保持内置目录 ["codex", "pi", "agy"] 在前。
         let custom_backend = Arc::new(StubBackend::new(
@@ -2418,7 +2561,7 @@ mod tests {
             )
             .with_native_session_prefix(Some("aaa-native:")),
         );
-        adapter.register_plugin(custom_plugin);
+        adapter.register_plugin(custom_plugin).unwrap();
 
         assert_eq!(
             adapter.catalog_harness_ids(),
@@ -2446,12 +2589,22 @@ mod tests {
             Some(ContractErrorCategory::CapabilityUnsupported)
         );
 
-        // 3) 覆盖注册内置原生插件后仍继承原 native_session_prefix 并继续拦截跨轨前缀。
+        // 3) 仅在单测替换内置原生插件后端后仍继承原 native_session_prefix 并继续拦截跨轨前缀。
         let override_stub = Arc::new(StubBackend::new(
             DriverTrack::Native,
             Some(ContractErrorCategory::InternalUnavailable),
         ));
-        adapter.register_native_backend("codex", override_stub);
+        adapter
+            .register_alias("alias-for-replacement", "codex")
+            .unwrap();
+        adapter.replace_backend_for_test("codex", override_stub.clone());
+        let alias = adapter.registered_plugin("alias-for-replacement").unwrap();
+        assert_eq!(alias.descriptor().harness_id(), "codex");
+        assert_eq!(alias.native_session_prefix(), Some("codex-thread:"));
+        assert!(Arc::ptr_eq(
+            &alias.backend(),
+            &(override_stub as Arc<dyn HarnessDriverBackend>)
+        ));
         assert_eq!(
             adapter
                 .resume_session(
@@ -2477,6 +2630,7 @@ mod tests {
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
             Duration::from_secs(2),
         )
+        .expect("driver catalog")
         .with_plugin_host_options(PluginHostOptions {
             shared_daemon_idle_sleep_timeout: SharedDaemonIdleSleepOverride::After(
                 Duration::from_secs(90),

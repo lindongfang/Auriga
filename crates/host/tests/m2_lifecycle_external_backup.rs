@@ -177,7 +177,7 @@ fn start_e2e_host_with_options(
     options: E2eHostOptions,
 ) -> HeadlessHost {
     let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("host paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = registry;
     cfg.policy = options.policy;

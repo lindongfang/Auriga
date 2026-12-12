@@ -105,7 +105,7 @@ fn build_isolated_host_config(
     let workspace = tmp.sub("workspace");
     fs::create_dir_all(&workspace).expect("create workspace");
     let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).expect("host paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.bind_local_ipc = false;
     cfg.harness_registry = registry;

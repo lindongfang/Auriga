@@ -117,7 +117,7 @@ fn sign_device_es256_jws(
 }
 
 fn new_host_config(paths: HostPaths) -> HeadlessHostConfig {
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = mock_harness_registry(BTreeMap::new());
     cfg.trusted_desktop_executables = Some(Vec::new());

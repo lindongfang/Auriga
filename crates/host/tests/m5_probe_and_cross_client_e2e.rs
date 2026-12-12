@@ -1808,7 +1808,7 @@ async fn setup_daem029_host(
         false,
         None,
     );
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.allow_linux_keyfile_fallback = true;
     cfg.keyvault_isolated_namespace = Some("m5-2-daem029-test".to_owned());

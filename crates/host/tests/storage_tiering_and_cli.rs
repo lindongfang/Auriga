@@ -53,7 +53,7 @@ fn current_unix_ms() -> i64 {
 }
 
 fn build_test_config(paths: HostPaths, ns: &str) -> HeadlessHostConfig {
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.allow_linux_keyfile_fallback = true;
     cfg.keyvault_isolated_namespace = Some(ns.to_owned());

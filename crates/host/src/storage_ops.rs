@@ -32,6 +32,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use crate::DEFAULT_CONFIG_FILE;
 use crate::control_store::{ControlStoreConfig, SqliteControlStore};
+use crate::harness_adapter::RegistrationError;
 use crate::logging::redact_sensitive_text;
 
 /// 已知外部 Harness 原生目录遍历最大目录深度上限。
@@ -390,10 +391,14 @@ fn resolve_env_override_dir(var_name: &str) -> Option<PathBuf> {
 }
 
 /// 由内置驱动描述符元数据动态采集外部 Harness 原生目录的只读有界参考体积。
-#[must_use]
-pub fn collect_native_harness_storage_refs() -> Vec<NativeHarnessStorageRef> {
+///
+/// # Errors
+///
+/// 内置驱动目录装配失败时返回注册错误，避免漏计原生目录。
+pub fn collect_native_harness_storage_refs()
+-> Result<Vec<NativeHarnessStorageRef>, RegistrationError> {
+    let descriptors = crate::harness_adapter::drivers::builtin_catalog_descriptors()?;
     let home = resolve_user_home_dir();
-    let descriptors = crate::harness_adapter::drivers::builtin_catalog_descriptors();
     let owned_entries: Vec<(String, Option<PathBuf>)> = descriptors
         .iter()
         .filter_map(|desc| {
@@ -408,7 +413,7 @@ pub fn collect_native_harness_storage_refs() -> Vec<NativeHarnessStorageRef> {
         .map(|(id, dir)| (id.as_str(), dir.clone()))
         .collect();
 
-    collect_native_harness_storage_refs_for(&borrowed)
+    Ok(collect_native_harness_storage_refs_for(&borrowed))
 }
 
 /// 基于显式路径列表执行有界原生目录扫描（便于并发单测隔离环境）。
@@ -463,7 +468,7 @@ fn assemble_storage_stats_result(
     policy: &StorageOpsConfig,
     ts_stats: TranscriptStorageStats,
     native_dir_overrides: Option<&[(String, PathBuf)]>,
-) -> StorageStatsResult {
+) -> Result<StorageStatsResult, RegistrationError> {
     let control_db_bytes = file_len_or_zero(&paths.control_db)
         .saturating_add(file_len_or_zero(&wal_sidecar_path(&paths.control_db)));
     let auriga_managed_total_bytes = control_db_bytes
@@ -478,7 +483,7 @@ fn assemble_storage_stats_result(
             .collect();
         collect_native_harness_storage_refs_for(&pairs)
     } else {
-        collect_native_harness_storage_refs()
+        collect_native_harness_storage_refs()?
     };
     let soft_warnings = compute_soft_warnings(
         auriga_managed_total_bytes,
@@ -487,7 +492,7 @@ fn assemble_storage_stats_result(
         policy.low_disk_gib,
     );
 
-    StorageStatsResult {
+    Ok(StorageStatsResult {
         control_db_bytes,
         transcript_db_bytes: ts_stats.transcript_db_bytes,
         transcript_wal_bytes: ts_stats.transcript_wal_bytes,
@@ -511,7 +516,7 @@ fn assemble_storage_stats_result(
         eligible_settled_subagents: ts_stats.eligible_settled_subagents,
         already_compacted_items: ts_stats.already_compacted_items,
         auto_compact_enabled: policy.auto_compact_enabled,
-    }
+    })
 }
 
 fn map_compaction_report(report: ColdCompactionReport) -> StorageCompactColdResult {
@@ -614,12 +619,13 @@ impl StorageMaintenancePort for HostStorageMaintenanceAdapter {
             )
             .unwrap_or_default(),
         };
-        Ok(assemble_storage_stats_result(
+        assemble_storage_stats_result(
             &self.paths,
             &self.policy,
             ts_stats,
             self.native_harness_dir_overrides.as_deref(),
-        ))
+        )
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)
     }
 
     fn compact_cold_history(
@@ -653,7 +659,7 @@ impl StorageMaintenancePort for HostStorageMaintenanceAdapter {
 ///
 /// # Errors
 ///
-/// 当 `transcript.db` 版本高于当前支持版本或结构损坏时返回脱敏错误说明；
+/// 当内置驱动目录装配失败或 `transcript.db` 版本过高、结构损坏时返回脱敏错误说明。
 /// 若数据库文件尚不存在，则安全返回全零快照统计并附带卷余量与软水位提示。
 pub fn collect_storage_stats_readonly(
     paths: &HostPaths,
@@ -670,9 +676,8 @@ pub fn collect_storage_stats_readonly(
     )
     .map_err(|err| redact_sensitive_text(&format!("只读读取展示快照存储账单失败：{err}")))?;
 
-    Ok(assemble_storage_stats_result(
-        paths, &clamped, ts_stats, None,
-    ))
+    assemble_storage_stats_result(paths, &clamped, ts_stats, None)
+        .map_err(|err| format!("驱动目录装配失败：{err}"))
 }
 
 /// 离线无守护状态下抢占目录独占锁并执行无损 L1 冷态过程折叠，完成后有序关库并释放锁。
@@ -989,7 +994,8 @@ low_disk_gib = 0
 
     #[test]
     fn builtin_catalog_descriptors_drive_native_storage_dir_specs() {
-        let descriptors = crate::harness_adapter::drivers::builtin_catalog_descriptors();
+        let descriptors = crate::harness_adapter::drivers::builtin_catalog_descriptors()
+            .expect("valid builtin catalog");
         let specs: Vec<(&str, (&str, &str))> = descriptors
             .iter()
             .filter_map(|d| d.native_storage_dir_spec().map(|s| (d.harness_id(), s)))

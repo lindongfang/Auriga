@@ -1239,7 +1239,8 @@ mod tests {
         let cfg = HarnessRegistryConfig::from_lookup(|k| match k {
             "AURIGA_AGY_ACP_CMD" => Some("/opt/google/agy".to_owned()),
             _ => None,
-        });
+        })
+        .expect("driver catalog");
         let spec = cfg.get("agy").expect("agy registered");
         assert_eq!(spec.program, PathBuf::from("/opt/google/agy"));
         assert_eq!(spec.args, vec![OsString::from("acp")]);
@@ -1248,7 +1249,8 @@ mod tests {
             "AURIGA_AGY_ACP_CMD" => Some("/opt/google/agy".to_owned()),
             "AURIGA_AGY_ACP_ARGS" => Some("--flag1 --flag2".to_owned()),
             _ => None,
-        });
+        })
+        .expect("driver catalog");
         assert_eq!(
             cfg_custom_args.get("agy").expect("agy").args,
             vec![OsString::from("--flag1"), OsString::from("--flag2")]
