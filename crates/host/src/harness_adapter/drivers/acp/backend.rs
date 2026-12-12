@@ -21,6 +21,7 @@ use auriga_contract::{
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewResult, ExternalSessionEntry,
     ExternalSessionPage, HarnessLaunchSpec, HarnessStreamEvent, OpenedHarnessSession,
+    PermissionModeSource, SessionCapabilities,
 };
 use auriga_harness_driver::{
     AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpLaunchConfig, AcpNegotiatedInfo,
@@ -45,12 +46,56 @@ static NEXT_FALLBACK_PROBE_CWD_SEQ: AtomicU64 = AtomicU64::new(1);
 /// 标准 ACP 单次前置能力探测握手超时上限（5 秒）。
 const CAPABILITY_PROBE_TIMEOUT_CAP: Duration = Duration::from_secs(5);
 
+/// 共享目录仅供展示。权限确认只取同世代、同规范工作区最近一次成功的新建协商。
+#[derive(Clone)]
+struct AcpDiscovery {
+    catalog: HarnessCapabilities,
+    permissions: Arc<BTreeMap<String, WorkspacePermissions>>,
+}
+
+#[derive(Clone)]
+struct WorkspacePermissions {
+    modes: Vec<HarnessPermissionModeWire>,
+    default: Option<String>,
+}
+
+impl AcpDiscovery {
+    fn new(catalog: HarnessCapabilities, created_in: Option<&str>) -> Self {
+        let mut permissions = BTreeMap::new();
+        if let Some(workspace) = created_in {
+            permissions.insert(
+                workspace.to_owned(),
+                WorkspacePermissions {
+                    modes: catalog.permission_modes.clone(),
+                    default: catalog.default_permission_mode.clone(),
+                },
+            );
+        }
+        Self {
+            catalog,
+            permissions: Arc::new(permissions),
+        }
+    }
+
+    fn merge(previous: Option<Self>, mut incoming: Self) -> Self {
+        if let Some(prev) = previous {
+            incoming.catalog = merge_catalog_candidates(&prev.catalog, incoming.catalog);
+            let mut permissions = prev.permissions;
+            if !incoming.permissions.is_empty() {
+                Arc::make_mut(&mut permissions).extend(Arc::unwrap_or_clone(incoming.permissions));
+            }
+            incoming.permissions = permissions;
+        }
+        incoming
+    }
+}
+
 /// 标准 ACP（v1/v2）协议下行后端实现。
 pub struct AcpBackend {
     #[cfg(test)]
     pub(in crate::harness_adapter) start_calls: AtomicU64,
     commands: Arc<RwLock<HarnessRegistryConfig>>,
-    probe_cache: CapabilityProbeCache<String, HarnessCapabilities>,
+    probe_cache: CapabilityProbeCache<String, AcpDiscovery>,
     fallback_probe_cwd: OnceLock<PathBuf>,
 }
 
@@ -70,7 +115,7 @@ impl AcpBackend {
             #[cfg(test)]
             start_calls: AtomicU64::new(0),
             commands,
-            probe_cache: CapabilityProbeCache::with_default_cooldown(merge_catalog_candidates),
+            probe_cache: CapabilityProbeCache::with_default_cooldown(AcpDiscovery::merge),
             fallback_probe_cwd: OnceLock::new(),
         }
     }
@@ -95,6 +140,7 @@ impl AcpBackend {
         &self,
         harness_id: &str,
         expected_gen: u64,
+        created_in: Option<&str>,
         conn: &AcpConnection,
         session_config: &AcpDiscoveredSessionConfig,
     ) -> HarnessCapabilities {
@@ -107,7 +153,7 @@ impl AcpBackend {
         self.probe_cache.record_value_for_generation(
             harness_id.trim().to_owned(),
             expected_gen,
-            caps.clone(),
+            AcpDiscovery::new(caps.clone(), created_in),
             true,
         );
         caps
@@ -152,7 +198,7 @@ impl AcpBackend {
         harness_id: &str,
         expected_gen: u64,
         runtime: &DriverRuntimeConfig,
-    ) -> ProbeOutcome<HarnessCapabilities> {
+    ) -> ProbeOutcome<AcpDiscovery> {
         let probe_cwd = self.resolve_or_create_probe_cwd(runtime);
         let spec = HarnessLaunchSpec {
             harness_id: harness_id.to_owned(),
@@ -196,7 +242,7 @@ impl AcpBackend {
         )
         .await;
         match res {
-            Ok(caps) => ProbeOutcome::Ready(caps),
+            Ok(caps) => ProbeOutcome::Ready(AcpDiscovery::new(caps, None)),
             Err(_) if runtime.shutdown_token.is_cancelled() => ProbeOutcome::Cancelled,
             Err(category) => {
                 tracing::debug!(harness_id, generation = expected_gen, error_category = ?category, "acp_capability_probe_failed");
@@ -256,7 +302,7 @@ impl AcpBackend {
         let _ = self.probe_cache.record_value_for_generation(
             harness_id.trim().to_owned(),
             expected_gen,
-            caps,
+            AcpDiscovery::new(caps, None),
             true,
         );
         Ok(version_summary)
@@ -392,7 +438,34 @@ impl HarnessDriverBackend for AcpBackend {
     fn capabilities_for(&self, harness_id: &str) -> HarnessCapabilities {
         self.probe_cache
             .get(&harness_id.trim().to_owned())
-            .unwrap_or_else(|| self.capabilities())
+            .map_or_else(|| self.capabilities(), |entry| entry.catalog)
+    }
+
+    fn session_capabilities_for(
+        &self,
+        harness_id: &str,
+        workspace: Option<&str>,
+    ) -> Option<SessionCapabilities> {
+        let entry = self.probe_cache.get(&harness_id.trim().to_owned());
+        let mut capabilities = self.capabilities();
+        let mut permission_source = PermissionModeSource::Pending;
+        if let Some(entry) = entry {
+            capabilities = entry.catalog;
+            if let Some(known) = workspace.and_then(|ws| entry.permissions.get(ws)) {
+                capabilities.permission_modes.clone_from(&known.modes);
+                capabilities
+                    .default_permission_mode
+                    .clone_from(&known.default);
+                permission_source = PermissionModeSource::Confirmed;
+            } else {
+                capabilities.permission_modes.clear();
+                capabilities.default_permission_mode = None;
+            }
+        }
+        Some(SessionCapabilities {
+            capabilities,
+            permission_source,
+        })
     }
 
     fn refresh_capabilities<'a>(
@@ -484,6 +557,7 @@ impl HarnessDriverBackend for AcpBackend {
             let caps = self.session_capabilities(
                 &spec.harness_id,
                 expected_gen,
+                Some(&spec.workspace_path),
                 &conn,
                 &AcpDiscoveredSessionConfig::from_session_extra(&created.extra),
             );
@@ -578,6 +652,7 @@ impl HarnessDriverBackend for AcpBackend {
             let caps = self.session_capabilities(
                 &spec.harness_id,
                 expected_gen,
+                None,
                 &conn,
                 &AcpDiscoveredSessionConfig::from_session_extra(&resumed_payload.extra),
             );
@@ -863,12 +938,9 @@ pub(crate) fn extract_agent_version_summary(conn: &AcpConnection) -> Option<Stri
 
 /// 仅目录可沿用未重新声明的候选组。能力位及新候选组的默认值跟随本次声明。
 fn merge_catalog_candidates(
-    existing: Option<&HarnessCapabilities>,
+    prev: &HarnessCapabilities,
     mut incoming: HarnessCapabilities,
 ) -> HarnessCapabilities {
-    let Some(prev) = existing else {
-        return incoming;
-    };
     if incoming.models.is_empty() {
         incoming.models.clone_from(&prev.models);
         incoming.default_model.clone_from(&prev.default_model);
@@ -1215,6 +1287,82 @@ mod tests {
     }
 
     #[test]
+    fn sess_055_new_permissions_follow_workspace_and_reject_late_generation() {
+        let backend = AcpBackend::new(Arc::new(RwLock::new(HarnessRegistryConfig::new())));
+        let record = |generation, workspace, supported| {
+            let mut caps = backend.capabilities();
+            if supported {
+                caps.permission_modes.push(HarnessPermissionModeWire {
+                    id: "edit".into(),
+                    label: "Edit".into(),
+                    description: None,
+                    dangerous: false,
+                });
+                caps.default_permission_mode = Some("edit".into());
+            }
+            backend.probe_cache.record_value_for_generation(
+                "driver".into(),
+                generation,
+                AcpDiscovery::new(caps, workspace),
+                true,
+            )
+        };
+        let snapshot =
+            |id: &str, ws: Option<&str>| backend.session_capabilities_for(id, ws).expect("dynamic");
+        let permissions = |workspace| snapshot("driver", workspace);
+        let a = Some("a");
+        let b = Some("b");
+        assert!(record(0, a, false));
+        assert!(record(0, b, true));
+        // 恢复或探针只更新目录，不应把原工作区的新建结论抹除。
+        assert!(record(0, None, true));
+        assert!(record(0, None, false));
+        backend.record_probe_failure_for_gen("driver", 0);
+        assert_eq!(
+            permissions(a).permission_source,
+            PermissionModeSource::Confirmed
+        );
+        assert!(permissions(a).capabilities.permission_modes.is_empty());
+        assert_eq!(
+            permissions(b)
+                .capabilities
+                .default_permission_mode
+                .as_deref(),
+            Some("edit")
+        );
+        for unknown in [
+            snapshot("another", a),
+            permissions(None),
+            permissions(Some("c")),
+        ] {
+            assert_eq!(unknown.permission_source, PermissionModeSource::Pending);
+            assert!(unknown.capabilities.permission_modes.is_empty());
+            assert!(unknown.capabilities.default_permission_mode.is_none());
+        }
+        backend.bump_harness_generation("driver");
+        assert_eq!(
+            permissions(a).permission_source,
+            PermissionModeSource::Pending
+        );
+        assert!(record(1, a, true));
+        assert!(!record(0, a, false));
+        assert_eq!(
+            permissions(a)
+                .capabilities
+                .default_permission_mode
+                .as_deref(),
+            Some("edit")
+        );
+        assert_eq!(
+            permissions(b).permission_source,
+            PermissionModeSource::Pending
+        );
+        assert!(record(1, a, false));
+        assert!(permissions(a).capabilities.permission_modes.is_empty());
+        assert_eq!(backend.capabilities_for("driver").permission_modes.len(), 1);
+    }
+
+    #[test]
     fn acp_057_generation_isolation_cooldown_and_non_degrading_merge() {
         use auriga_harness_driver::AcpSessionModeOption;
         use std::time::Instant;
@@ -1244,7 +1392,7 @@ mod tests {
             backend.probe_cache.record_value_for_generation(
                 key.clone(),
                 0,
-                build_acp_capabilities(discovered, None),
+                AcpDiscovery::new(build_acp_capabilities(discovered, None), None),
                 true,
             )
         };

@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::ports::harness::PermissionModeSource;
 use auriga_contract::{
-    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, SessionConfigUpdateParams,
-    SessionOptionScopeWire,
+    ContractErrorCategory, HarnessCapabilities, SessionConfigUpdateParams, SessionOptionScopeWire,
 };
 
 /// 会话级模型标识最大允许 Unicode 字符数。
@@ -238,23 +238,6 @@ pub fn validate_turn_options(
         .map_err(SessionConfigValidationError::category)
 }
 
-/// 判断给定驱动能力快照是否属于“尚未经历任何 ACP 握手探测的标准 ACP 冷态基线”。
-///
-/// 仅当轨道为 [`DriverTrackWire::StandardAcp`] 且模型/权限列表、默认值与扩展能力声明全为空/未交互时返回 `true`，
-/// 允许创建期在不拉起子进程的前提下先行登记语法合法的模型或权限初始配置，待首轮唤醒握手后复核；
-/// 注意声明式扩展选项仍须显式声明，不在此豁免范围内。
-#[must_use]
-pub fn is_unprobed_standard_acp(caps: &HarnessCapabilities) -> bool {
-    caps.driver_track == DriverTrackWire::StandardAcp
-        && caps.models.is_empty()
-        && caps.permission_modes.is_empty()
-        && caps.default_model.is_none()
-        && caps.default_permission_mode.is_none()
-        && caps.option_descriptors.is_empty()
-        && !caps.supports_interactive_approval
-        && !caps.supports_elicitation
-}
-
 /// 仅执行基础输入语法检查（空白 ID、全空载荷、空白字段值与扩展选项限额/保留键），不依赖驱动能力枚举。
 ///
 /// # Errors
@@ -367,7 +350,7 @@ pub fn validate_session_config_update(
 
 /// 在 `session_create` 阶段执行零子进程初始配置（含扩展 `session_options`）前置校验与归一化（细粒度错误版）。
 ///
-/// 注意：`session_options` 不受 `is_unprobed_standard_acp` 豁免，未在 `caps.option_descriptors` 中声明的键一律立即
+/// 未在 `caps.option_descriptors` 中声明的键一律立即
 /// 返回 [`SessionConfigValidationError::SessionOptionUnsupported`]；与描述符 `default_value` 一致的值将自动剥离保持零覆写。
 ///
 /// # Errors
@@ -378,6 +361,23 @@ pub fn validate_initial_session_config_with_options_detailed(
     permission_mode: Option<&str>,
     session_options: &BTreeMap<String, String>,
     caps: &HarnessCapabilities,
+) -> Result<NormalizedSessionConfigPatch, SessionConfigValidationError> {
+    validate_initial_session_config_with_source(
+        model,
+        permission_mode,
+        session_options,
+        caps,
+        PermissionModeSource::Static,
+    )
+}
+
+/// 仅待建连的权限枚举可延后裁决，参数语法与扩展声明始终前置校验。
+pub(crate) fn validate_initial_session_config_with_source(
+    model: Option<&str>,
+    permission_mode: Option<&str>,
+    session_options: &BTreeMap<String, String>,
+    caps: &HarnessCapabilities,
+    source: PermissionModeSource,
 ) -> Result<NormalizedSessionConfigPatch, SessionConfigValidationError> {
     let norm_model = normalize_optional_model(model)?;
     let norm_mode = normalize_optional_value(
@@ -390,15 +390,8 @@ pub fn validate_initial_session_config_with_options_detailed(
         caps,
         true,
     )?;
-    if norm_model.is_none() && norm_mode.is_none() && norm_options.is_empty() {
-        return Ok(NormalizedSessionConfigPatch::default());
-    }
-    if (norm_model.is_some() || norm_mode.is_some()) && !is_unprobed_standard_acp(caps) {
-        validate_configured_against_capabilities_detailed(
-            norm_model.as_deref(),
-            norm_mode.as_deref(),
-            caps,
-        )?;
+    if source != PermissionModeSource::Pending {
+        validate_configured_against_capabilities_detailed(None, norm_mode.as_deref(), caps)?;
     }
     Ok(NormalizedSessionConfigPatch {
         model: norm_model,
@@ -431,10 +424,7 @@ pub fn validate_initial_session_config_detailed(
 /// 规则如下：
 /// 1. 两字段均为 `None` 时直接返回空补丁，保持缺省创建兼容；
 /// 2. 任一传入字段裁剪后为空白串，或 `model` 包含控制字符/超长，优先返回 [`ContractErrorCategory::InvalidRequest`]；
-/// 3. 模型维度不做控制面静态白名单拦截，交由底层 Harness 最终裁决；若驱动已具备已知权限能力
-///    （`Native`、`Unknown` 兜底或已完成过握手发现的 `StandardAcp`），立即对照 `permission_modes` 校验
-///    （空枚举返回 `CapabilityUnsupported`，越界返回 `InvalidRequest`）；
-/// 4. 仅当目标驱动处于尚未握手探测的 `StandardAcp` 冷态基线时，先行放行语法合法权限模式待首轮唤醒复核。
+/// 3. 模型不设白名单，权限按给定的权威能力校验（空枚举不支持，越界拒绝）。
 ///
 /// # Errors
 ///
@@ -646,10 +636,6 @@ mod tests {
             driver_track: DriverTrackWire::StandardAcp,
             ..HarnessCapabilities::default()
         };
-        assert!(is_unprobed_standard_acp(&unprobed_acp));
-        assert!(!is_unprobed_standard_acp(&HarnessCapabilities::default()));
-        assert!(!is_unprobed_standard_acp(&caps));
-
         for cap_case in [&caps, &unprobed_acp, &HarnessCapabilities::default()] {
             assert_eq!(
                 validate_initial_session_config(Some("  \t "), None, cap_case),
@@ -713,9 +699,6 @@ mod tests {
             driver_track: DriverTrackWire::StandardAcp,
             ..HarnessCapabilities::default()
         };
-        assert!(is_unprobed_standard_acp(&unprobed_acp));
-
-        // 已完成过握手发现的标准 ACP（如 Pi 有模型无权限模式）：不再视作未探测。
         let probed_pi = HarnessCapabilities {
             driver_track: DriverTrackWire::StandardAcp,
             models: vec!["claude-sonnet-4".to_owned()],
@@ -723,7 +706,6 @@ mod tests {
             permission_modes: Vec::new(),
             ..HarnessCapabilities::default()
         };
-        assert!(!is_unprobed_standard_acp(&probed_pi));
         assert_eq!(
             validate_initial_session_config(Some(" claude-sonnet-4 "), None, &probed_pi),
             Ok(NormalizedSessionConfigPatch {
@@ -745,12 +727,29 @@ mod tests {
             Err(ContractErrorCategory::CapabilityUnsupported)
         );
 
-        // 未探测过的 StandardAcp 先行放行语法合法配置待唤醒复核。
+        // 同一份握手快照只因来源不同，分别待连接确认或明确不支持。
+        for source in [
+            PermissionModeSource::Static,
+            PermissionModeSource::Confirmed,
+        ] {
+            assert_eq!(
+                validate_initial_session_config_with_source(
+                    None,
+                    Some("ask"),
+                    &BTreeMap::new(),
+                    &unprobed_acp,
+                    source,
+                ),
+                Err(SessionConfigValidationError::PermissionModeUnsupported)
+            );
+        }
         assert_eq!(
-            validate_initial_session_config(
+            validate_initial_session_config_with_source(
                 Some("  gemini-2.5-pro "),
                 Some(" ask "),
+                &BTreeMap::new(),
                 &unprobed_acp,
+                PermissionModeSource::Pending,
             ),
             Ok(NormalizedSessionConfigPatch {
                 model: Some("gemini-2.5-pro".to_owned()),
@@ -975,11 +974,12 @@ mod tests {
         let mut undeclared = BTreeMap::new();
         undeclared.insert("nonexistent_opt".to_owned(), "v".to_owned());
         assert_eq!(
-            validate_initial_session_config_with_options_detailed(
+            validate_initial_session_config_with_source(
                 None,
-                None,
+                Some("plan"),
                 &undeclared,
-                &unprobed_acp
+                &unprobed_acp,
+                PermissionModeSource::Pending,
             )
             .map_err(SessionConfigValidationError::category),
             Err(ContractErrorCategory::CapabilityUnsupported)

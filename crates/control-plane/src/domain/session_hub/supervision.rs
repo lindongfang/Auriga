@@ -831,7 +831,16 @@ impl SessionHub {
                 0
             };
 
-            let capabilities = harness.capabilities(&record.harness_id).await;
+            let capabilities = harness
+                .session_capabilities(
+                    &record.harness_id,
+                    record
+                        .native_session_id
+                        .is_none()
+                        .then_some(workspace_path.as_str()),
+                )
+                .await
+                .capabilities;
             let native_lifecycle = harness.native_lifecycle(&record.harness_id).await;
             let sid_anchors = record.session_id.clone();
             let loaded_anchors = tokio::time::timeout(

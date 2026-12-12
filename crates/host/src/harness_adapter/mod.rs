@@ -28,7 +28,7 @@ use auriga_contract::{
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessAvailabilityError,
     HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessNativeLifecycle, HarnessPort,
-    OpenedHarnessSession, StartedHarnessSession,
+    OpenedHarnessSession, PermissionModeSource, SessionCapabilities, StartedHarnessSession,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
@@ -1139,6 +1139,15 @@ impl HostHarnessAdapter {
 
     async fn inspect_capabilities(&self, harness_id: &str) -> HarnessCapabilities {
         let backend = self.select_backend(harness_id);
+        self.inspect_backend_capabilities(harness_id, backend.as_ref())
+            .await
+    }
+
+    async fn inspect_backend_capabilities(
+        &self,
+        harness_id: &str,
+        backend: &dyn HarnessDriverBackend,
+    ) -> HarnessCapabilities {
         if let Some(env_snap) = self.login_env.cached_snapshot() {
             return backend.capabilities_with_env(harness_id, &env_snap);
         }
@@ -1507,6 +1516,25 @@ impl HarnessPort for HostHarnessAdapter {
     fn capabilities(&self, harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
         let harness_id = harness_id.to_owned();
         Box::pin(async move { self.inspect_capabilities(&harness_id).await })
+    }
+
+    fn session_capabilities<'a>(
+        &'a self,
+        harness_id: &'a str,
+        workspace: Option<&'a str>,
+    ) -> BoxFuture<'a, SessionCapabilities> {
+        Box::pin(async move {
+            let backend = self.select_backend(harness_id);
+            if let Some(snapshot) = backend.session_capabilities_for(harness_id, workspace) {
+                return snapshot;
+            }
+            SessionCapabilities {
+                capabilities: self
+                    .inspect_backend_capabilities(harness_id, backend.as_ref())
+                    .await,
+                permission_source: PermissionModeSource::Static,
+            }
+        })
     }
 
     fn fork_thread(
