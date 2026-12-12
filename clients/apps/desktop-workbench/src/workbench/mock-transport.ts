@@ -126,6 +126,7 @@ export interface MockHostTestHandle {
     warning: TurnIdleWarningPayload | null,
     options?: { readonly isRunning?: boolean | undefined },
   ): void;
+  markHarnessUnintegrated(harnessId: string): void;
   setHarnessCapabilitiesOverride(
     harnessId: string,
     patch: Partial<HarnessCapabilities>,
@@ -448,7 +449,7 @@ export function createMockWorkbenchTransport(
               harnessId: "agy",
               displayName: "Antigravity (agy)",
               driverTrack: "standard_acp",
-              defaultArgs: [],
+              defaultArgs: ["acp"],
               detectedProgram: "C:/Program Files/Antigravity/agy.exe",
               installed: true,
             },
@@ -538,6 +539,10 @@ export function createMockWorkbenchTransport(
             },
           ],
         ],
+  );
+
+  const builtinIds = new Set(
+    [...harnessStates].filter(([, state]) => state.source === "builtin_plugin").map(([id]) => id),
   );
 
   const mockCapabilitiesFor = (harnessId: string): HarnessCapabilities => {
@@ -5135,15 +5140,25 @@ export function createMockWorkbenchTransport(
         }
         const existing = harnessStates.get(hid);
         const catalogTpl = catalogTemplates.get(hid);
+        const builtin = builtinIds.has(hid);
+        const source = builtin ? "builtin_plugin" : "declarative_acp";
+        if (p.source != null && p.source !== source) {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: { status: "err", category: "invalid_request", message: "集成来源不匹配" },
+          });
+          return;
+        }
         const targetState: MockHarnessState = existing ?? {
           enabled: p.enabled,
           customProgram: customTrim,
           detectedProgram: catalogTpl?.detectedProgram ?? null,
           defaultPermissionMode: null,
           displayName: p.displayName?.trim() || catalogTpl?.displayName || hid,
-          customArgs: p.customArgs ? [...p.customArgs] : [...(catalogTpl?.defaultArgs ?? [])],
-          source: p.source ?? (catalogTpl ? "builtin_plugin" : "declarative_acp"),
-          removable: true,
+          customArgs: [],
+          source,
+          removable: !builtin,
         };
         const permTrim = permRaw?.trim() || null;
         if (permTrim) {
@@ -5169,9 +5184,6 @@ export function createMockWorkbenchTransport(
         }
         if (p.customArgs !== undefined && p.customArgs !== null) {
           targetState.customArgs = [...p.customArgs];
-        }
-        if (p.source !== undefined && p.source !== null) {
-          targetState.source = p.source;
         }
         if (!existing) {
           harnessStates.set(hid, targetState);
@@ -5698,6 +5710,9 @@ export function createMockWorkbenchTransport(
           : s,
       );
       broadcastSessionsSummary();
+    },
+    markHarnessUnintegrated: (harnessId) => {
+      harnessStates.delete(harnessId);
     },
     setHarnessCapabilitiesOverride: (harnessId, patch, targetNodeId) => {
       if (targetNodeId) {

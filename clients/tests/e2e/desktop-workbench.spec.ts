@@ -2142,6 +2142,88 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     guards.assertZeroErrors();
   });
 
+  test("#508 WHS-003 配置来源和显式启动参数", async ({ page }) => {
+    const guards = attachErrorGuards(page);
+    await installMockBlobRoutes(page);
+    await page.goto("/?multinode=1");
+    const byId = (id: string) => page.getByTestId(id);
+    await expect(byId("sidebar-open-settings")).toBeVisible();
+    await page.evaluate(() => window.__aurigaMockHost!.markHarnessUnintegrated("agy"));
+    await byId("sidebar-open-settings").click();
+    await byId("settings-nav-harnesses").click();
+    const updates = () => page.evaluate(() =>
+      window.__aurigaMockHost!.getCommandCalls()
+        .filter((call) => call.action === "harness_config_update")
+        .map((call) => call.payload),
+    );
+    await byId("harness-catalog-add-agy").click();
+    await expect(byId("harness-card-agy")).toBeVisible();
+    expect(await updates()).toEqual([{
+      harnessId: "agy", enabled: true, displayName: "Antigravity (agy)",
+      customProgram: null, defaultPermissionMode: null,
+    }]);
+    await byId("harness-expand-agy").click();
+    await expect(byId("harness-card-agy")).not.toContainText("自定义接入");
+    await expect(byId("harness-remove-agy")).toHaveCount(0);
+    const args = byId("harness-custom-args-agy");
+    await expect(args).toHaveValue("");
+    const save = byId("harness-save-program-agy");
+    await save.click();
+    await expect.poll(updates).toHaveLength(2);
+    expect((await updates())[1]).not.toHaveProperty("customArgs");
+    await args.fill("acp --verbose");
+    await save.click();
+    await expect.poll(updates).toHaveLength(3);
+    expect((await updates())[2]).toMatchObject({ customArgs: ["acp", "--verbose"] });
+    await expect(args).toHaveValue("acp --verbose");
+    await args.fill("");
+    await save.click();
+    await expect.poll(updates).toHaveLength(4);
+    expect((await updates())[3]).toMatchObject({ customArgs: [] });
+    await byId("harness-expand-pi").click();
+    await expect(byId("harness-custom-args-pi")).toBeEditable();
+    await expect(byId("harness-remove-pi")).toHaveCount(0);
+
+    const add = byId("harness-add-custom-toggle");
+    await add.click();
+    await byId("harness-add-id-input").fill("demo-agent");
+    await add.click();
+    await expect(byId("harness-add-custom-form")).toHaveCount(0);
+    expect(await updates()).toHaveLength(4);
+    await add.click();
+    await byId("harness-add-id-input").fill("demo-agent");
+    await byId("harness-add-args-input").fill("--stdio");
+    await byId("harness-add-submit-btn").click();
+    await expect(byId("harness-card-demo-agent")).toContainText("自定义接入");
+    expect((await updates())[4]).toMatchObject({
+      harnessId: "demo-agent", source: "declarative_acp", customArgs: ["--stdio"],
+    });
+    await byId("harness-expand-demo-agent").click();
+    await byId("harness-remove-demo-agent").click();
+    await expect(byId("harness-card-demo-agent")).toHaveCount(0);
+    expect(await page.evaluate(() => window.__aurigaMockHost!.getCommandCalls()
+      .filter((call) => call.action === "harness_config_remove")
+      .map((call) => call.payload))).toEqual([{ harnessId: "demo-agent" }]);
+    guards.assertZeroErrors();
+  });
+
+  for (const scope of ["remote_client", "remote_notifier"]) {
+    test(`#508 WHS-004 ${scope} 无本机管理入口`, async ({ page }) => {
+      const guards = attachErrorGuards(page);
+      await installMockBlobRoutes(page);
+      await page.goto(`/?scope=${scope}`);
+      await page.getByTestId(scope === "remote_client"
+        ? "sidebar-open-settings" : "restricted-open-settings-btn").click();
+      await expect(page.getByTestId("settings-modal")).toBeVisible();
+      await expect(page.getByTestId("settings-nav-harnesses")).toHaveCount(0);
+      await expect(page.getByTestId("settings-tab-harnesses")).toHaveCount(0);
+      expect(await page.evaluate(() => window.__aurigaMockHost!.getCommandCalls()
+        .filter((call) => ["harness_config_update", "harness_config_remove", "harness_reload_env"]
+          .includes(call.action)))).toEqual([]);
+      guards.assertZeroErrors();
+    });
+  }
+
   test("Issue #427 (P3-FE1): 空模型隐藏与缺省透传、按需集成与本机环境重载（远端保护）、10 分钟静默轻提示保活消退", async ({
     page,
   }) => {
@@ -2312,6 +2394,9 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     );
     await page.getByTestId("harness-node-tab-remote-gpu-1").click();
     await expect(page.getByTestId("harness-reload-env-btn")).toHaveCount(0);
+    await expect(page.getByTestId("harness-catalog-section")).toHaveCount(0);
+    await expect(page.getByTestId("harness-add-custom-toggle")).toHaveCount(0);
+    await expect(page.locator('[data-testid^="harness-remove-"], [data-testid^="harness-save-program-"], [data-testid^="harness-custom-args-"]')).toHaveCount(0);
     await expect(page.getByTestId("harness-reload-env-remote-notice")).toContainText(
       "仅支持在本机节点重载环境",
     );

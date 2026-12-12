@@ -1,8 +1,8 @@
 # desktop-workbench 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-workbench/spec.md
-- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WKBN-051, WKBN-052, WKBN-053, WKBN-054
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md
+- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -66,6 +66,9 @@
 | openspec/specs/desktop-workbench/spec.md | 目录浏览弹窗统一「新建文件夹」交互、前端预校验与嵌套焦点栈保护 | 新建文件夹纯模型校验、Mock 权限/冲突处理与双内核本机/远程创建交互闭环 | WKBN-045 |
 | openspec/specs/desktop-workbench/spec.md | 桌面工作台 URL 模式网页授权安全确认卡与未知反向请求只读诊断提示卡 | 本机 URL 网页授权确认交互、远程只读引导隔离与 DiagnosticNoticeCard 只读防 XSS 渲染 | WKBN-047 |
 | openspec/specs/desktop-workbench/spec.md | 桌面工作台接入图像/外部会话能力边界并清除非图标领域硬编码 `"codex"` 特判 | 图像附件能力边界前端拦截、外部会话能力提示及全组件去 `"codex"` 特判验证 | WKBN-048、WKBN-049、WKBN-050 |
+| openspec/specs/desktop-workbench/spec.md | Harness 设置按宿主来源、参数与移除权限分别呈现 | 添加目录项与自定义接入 | WHS-001、WHS-003 |
+| openspec/specs/desktop-workbench/spec.md | Harness 设置按宿主来源、参数与移除权限分别呈现 | 相同轨道的不同来源与旧节点 | WHS-002、WHS-003 |
+| openspec/specs/desktop-workbench/spec.md | Harness 设置按宿主来源、参数与移除权限分别呈现 | 远端节点无配置入口 | WHS-004 |
 | openspec/specs/desktop-workbench/spec.md | 原生恢复风险提示与原会话输入保护 | 新建与会话状态按已有证据说明有效期 | WKBN-051、WKBN-053 |
 | openspec/specs/desktop-workbench/spec.md | 原生恢复风险提示与原会话输入保护 | 直接发送失败保留草稿并按本次结果提示 | WKBN-052、WKBN-053 |
 | openspec/specs/desktop-workbench/spec.md | 原生恢复风险提示与原会话输入保护 | 切换与重连隔离恢复反馈 | WKBN-052、WKBN-054 |
@@ -359,6 +362,30 @@
 - 用例级别：L1/L3/L5（Windows 本地全量 + 三平台 CI）
 - 操作步骤：在仓库根目录执行完整前端检查与全仓三连检门禁：① **无 `"codex"` 自定义驱动全工作台 Playwright 双内核 E2E**：在 Playwright `chromium`（Blink）与 `webkit`（WebKit）下针对仅配置自定义驱动（不含 `"codex"`，覆盖 `NewSessionModal`、`ForkSessionModal`、`InspectorPanel`、`ExternalPreviewList`、`HarnessesTab`、`WorkbenchSidebar` 与 `DesktopWorkbenchApp` 主壳）执行交互验证——打开新建会话弹窗检查默认选中驱动、打开 Fork 弹窗检查分支建议、检查右侧检查器与设置中心 Harness 标签页焦点选中项及外部预览展示名称，测量 `1280×800` 与 `390×600` 双视口零双轴溢出、零原生 `<select>`、零 `innerHTML` 与零脚本/控制台报错；② **全仓三连检最终收口**：在仓库根目录依次执行 `npm run check:spec`、`npm run check:web`（`tsc --build`、`tsc --noEmit`、`eslint .` 启用 `eslint-plugin-solid`、`workspace-boundaries.test.mjs`、`security-boundaries.test.mjs`、Vitest 全部单测、Vite 生产构建及 Playwright 双内核全部 `*.spec.ts` 套件）与 `npm run check:rust`（包含前端构建、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` 与全工作区 lib/bin/integration/doc 测试），将原始执行日志存入被忽略目录 `testing/runs/harness-capabilities-session-options-498/`。
 - 预期结果：① 仅配置非 `"codex"` 自定义驱动时，工作台全部弹窗、检视器、外部预览与设置页默认选用首个可用启用驱动并自然泛化展示名与分支建议，绝不误回退或渲染硬编码 `"codex"` 文案，双视口双内核零溢出、零原生 `<select>`、零 `innerHTML`、零 `console.error` / `pageerror`；② `npm run check:spec`、`npm run check:web` 与 `npm run check:rust` 全部退出码 `0`（全绿通过）。
+
+### WHS-001 目录请求与自定义校验
+
+- 用例级别：L5
+- 操作步骤：为原生和标准 ACP 目录项分别构造添加请求，覆盖非空推荐参数和无参数。对自定义表单校验已有 ID、目录保留 ID、非法 ID 和合法参数。
+- 预期结果：两种轨道均保留 ID、显示名、启用、空路径和空权限模式，请求对象无 `source`、`customArgs` 键。重名和非法 ID 被拒绝，合法参数保序。
+
+### WHS-002 来源、参数和移除资格独立判定
+
+- 用例级别：L5
+- 操作步骤：对同为标准 ACP 的内置 Pi 和声明式项分别省略参数，再测试原生无参数、仅有非空参数、缺少来源及移除字段的旧回包。交叉测试内置误报可移除、声明式可移除及禁用移除。
+- 预期结果：仅声明式显示自定义标记。标准 ACP、声明式或带非空参数时提供参数编辑，原生无参数及缺少全部判断依据时隐藏。内置即使收到 true 也受保护，非内置须明确 `removable: true` 才具备移除资格，缺省不授权。
+
+### WHS-003 本机设置实际操作和出站命令
+
+- 用例级别：L6
+- 操作步骤：两内核分别打开本机设置，从目录添加内置标准 ACP 项，展开卡片，普通保存、修改参数再清空保存。取消自定义添加后重新打开，提交合法 ID 与参数，再移除自定义项。逐步读取命令记录和回显。
+- 预期结果：目录更新省略来源和参数，内置卡片无自定义标记及移除入口。参数可编辑，普通保存省略 `customArgs`，修改后传入对应数组，显式清空传空数组。取消无写入，自定义提交包含 `declarative_acp` 和输入参数，回显自定义标记，移除命令仅指向获授权的自定义 ID。
+
+### WHS-004 远程与通知端配置隔离
+
+- 用例级别：L6
+- 操作步骤：两内核分别以远程客户端和通知端进入工作台，检查可达设置入口及标签，并比较交互前后的模拟宿主命令记录。
+- 预期结果：两种身份均无法进入本机 Harness 管理，无新增 `harness_config_update`、`harness_config_remove` 或 `harness_reload_env`。
 
 ### WKBN-051 当前会话证据与取消新建
 

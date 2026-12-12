@@ -802,6 +802,58 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     ).toBe("hierarchy");
   });
 
+  test("#508 WHS-001 目录推荐值不转成显式配置", () => {
+    for (const driverTrack of ["native", "standard_acp"] as const) {
+      for (const defaultArgs of [[], ["acp"]]) {
+        expect(settingsHelpers.buildCatalogAddPayload({
+          harnessId: "sample", displayName: "Sample", driverTrack, defaultArgs,
+          installed: false, integrated: false,
+        })).toStrictEqual({
+          harnessId: "sample", displayName: "Sample", enabled: true,
+          customProgram: null, defaultPermissionMode: null,
+        });
+      }
+    }
+    for (const id of ["pi", "agy", "../bad"]) {
+      expect(validateDeclarativeHarnessId(id, ["pi", "agy"]).ok).toBe(false);
+    }
+    expect(parseCustomArgsInput('--label "my agent" --stdio')).toEqual({
+      ok: true, args: ["--label", "my agent", "--stdio"],
+    });
+  });
+
+  test("#508 WHS-002 旧节点缺省字段与同轨不同来源", async () => {
+    const mock = createMockWorkbenchTransport("local_owner");
+    await mock.transport.handshake({
+      protocolVersion: 1, productVersion: "0.1.0", clientKind: "local_workbench",
+      features: ["cursor_stream", "sessions_summary"],
+    });
+    const { harnesses } = await mock.transport.sendCommand("list", "harness_config_list", {});
+    const pi = harnesses.find((item) => item.harnessId === "pi")!;
+    const legacy = { harnessId: "old", enabled: true, capabilities: {
+      ...pi.capabilities, driverTrack: "unknown" as const,
+    } };
+    const fields = settingsHelpers.resolveHarnessConfigFields;
+    const hidden = { isCustom: false, showArgsField: false, canRemove: false };
+    expect(fields(legacy)).toEqual(hidden);
+    expect(fields({ ...legacy, source: "unknown" })).toEqual(hidden);
+    expect(fields({ ...legacy, source: null, customArgs: ["--stdio"] }))
+      .toEqual({ ...hidden, showArgsField: true });
+    expect(fields(harnesses.find((item) => item.harnessId === "codex")!)).toEqual(hidden);
+    expect(fields({ ...pi, removable: true })).toEqual({ ...hidden, showArgsField: true });
+    expect(fields({ ...legacy, capabilities: pi.capabilities })).toEqual({
+      ...hidden, showArgsField: true,
+    });
+    for (const removable of [true, false]) {
+      expect(fields({ ...pi, source: "declarative_acp", removable })).toEqual({
+        isCustom: true, showArgsField: true, canRemove: removable,
+      });
+    }
+    expect(fields({ ...legacy, source: "declarative_acp" })).toEqual({
+      isCustom: true, showArgsField: true, canRemove: false,
+    });
+  });
+
   test("Issue #427 (D1/D9): 环境重载本机隔离策略、声明式集成校验与 mock 端到端指令", async () => {
     expect(
       resolveHarnessEnvReloadPolicy({ grantedScope: "local_owner", targetNodeKind: "local" }),

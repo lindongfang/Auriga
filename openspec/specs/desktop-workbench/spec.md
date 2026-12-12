@@ -385,6 +385,25 @@
 - **WHEN** 在 Vitest 单元测试与 Playwright 双内核 E2E 中运行：（1）在选中驱动声明 `supportsImageAttachments: false`（但允许文档附件）与 `supportsImageAttachments: true` 两种状态下分别触发图片选择/粘贴及普通文本文件选择；（2）打开目录外部会话弹窗校验支持与不支持 `supportsExternalSessions`/`supportsExternalPreview` 驱动的能力标记及 `WKBN-029` 切换降级兼容；（3）仅配置自定义驱动（不含 `"codex"`）打开新建弹窗、派生分支弹窗、检查器、外部预览及设置页，并运行前端类型/Lint/安全静态检查时
 - **THEN** 场景（1）`supportsImageAttachments: false` 下 `<input accept>` 不包含 `image/*` 且选择/粘贴图片立即提示不支持并阻止上传（文档附件不受影响），`true` 时完整支持图片发送；场景（2）能力标签清晰反映外部列举/预览支持状态且既有降级查看流程保持可达；场景（3）非 `"codex"` 环境下默认选用首个可用驱动且展示/分支命名自然泛化，Vitest、`eslint-plugin-solid`、`tsc`、前端安全护栏与 Playwright Chromium/WebKit 双内核套件全绿通过
 
+### Requirement: Harness 设置按宿主来源、参数与移除权限分别呈现
+
+工作台 MUST 只在本机可管理节点提供配置操作，协议轨道不得决定集成来源或授予移除权限。
+
+#### Scenario: 添加目录项与自定义接入
+
+- **WHEN** 本机管理员从目录添加原生或标准 ACP 项，或通过自定义表单添加
+- **THEN** 目录请求 MUST 省略 `source` 与 `customArgs`，由宿主解析来源及默认参数；自定义请求 MUST 明示 `declarative_acp` 并保留验证后的参数
+
+#### Scenario: 相同轨道的不同来源与旧节点
+
+- **WHEN** 查看或编辑内置、声明式或缺少可选字段的旧节点条目
+- **THEN** 仅声明式来源 MUST 显示自定义标记；标准 ACP、声明式或已有非空参数的项 MUST 能编辑启动参数，未修改参数时 MUST 省略参数覆写；仅明确可移除且非内置的项可移除，缺省不可移除
+
+#### Scenario: 远端节点无配置入口
+
+- **WHEN** 远程客户端或通知端查看设置
+- **THEN** 工作台 MUST 隐藏本机管理入口，不发送配置写入、移除或环境重载命令
+
 ### Requirement: 原生恢复风险提示与原会话输入保护
 
 工作台 MUST 区分恢复能力声明、本次执行结果与历史可读性。工作台 MUST NOT 自动重发、自动新建、迁移草稿或因恢复提示新增探测、预热与权限入口。
