@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Frontend] 尺寸及状态 [Lens-Security] 预览隔离 | PV1 通过且高危闭环 | passed | R1 基于 3fa1aa89 与变更六份产物，PV1 通过。对照原型迁移决定、工作台及桌面壳规格复核断点、逐层还焦、复合键、订阅释放与双入口隔离用例，0 findings。 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Frontend] 操作与释放 [Lens-Security] 数据与生产隔离 [Lens-Platform] 双内核 | 同版本独立验收及审查通过 | pending | 待开发提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Frontend] 操作与释放 [Lens-Security] 数据与生产隔离 [Lens-Platform] 双内核 | 同版本独立验收及审查通过 | passed | 5e2b76f271fbff0749294aca72ebe05af5c2ccf9，R1 -> R2 (clean-pass)，原提出者增量销单，独立测试通过 |
 
 ## Main E2E
 
@@ -56,13 +56,20 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| VWSH-R1-01 | reviewer | major | 7d7c1196 | Shell 可直接写 Store，示例数据与复合键归属越界 | — | open | 待回归 |
-| VWSH-R1-02 | reviewer | major | 7d7c1196 | 抽屉及搜索还焦、遮罩后 Tab 错误 | — | open | 待回归 |
-| VWSH-R1-03 | reviewer | major | 7d7c1196 | 宽窗关闭协作面板后侵入 Windows 安全区 | — | open | 待回归 |
-| VWSH-F01 | tester | major | 7d7c1196 | 从导航轨或任务入口关闭抽屉还焦错误 | — | open | 待回归 |
+| VWSH-R1-01 | reviewer | major | 7d7c1196 | Shell 可直接写 Store，示例数据与复合键归属越界 | 5e2b76f2 | closed | 原提出者复核通过 |
+| VWSH-R1-02 | reviewer | major | 7d7c1196 | 抽屉及搜索还焦、遮罩后 Tab 错误 | 5e2b76f2 | closed | 原提出者复核通过 |
+| VWSH-R1-03 | reviewer | major | 7d7c1196 | 宽窗关闭协作面板后侵入 Windows 安全区 | 5e2b76f2 | closed | 原提出者复核通过 |
+| VWSH-F01 | tester | major | 7d7c1196 | 从导航轨或任务入口关闭抽屉还焦错误 | 5e2b76f2 | closed | 原提出者复核通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| VWSH-001 | tester | — | not-run | 待执行 |
+| VWSH-001 | tester | 5e2b76f271fbff0749294aca72ebe05af5c2ccf9 | passed | 三主题对照、断点两侧和窗控避让通过 |
+| VWSH-002 | tester | 5e2b76f271fbff0749294aca72ebe05af5c2ccf9 | passed | 拖拽、取消、键盘及恢复通过 |
+| VWSH-003 | tester | 5e2b76f271fbff0749294aca72ebe05af5c2ccf9 | passed | 768×600 双入口原样复现后已正确还焦，遮罩 Tab 和组合输入通过 |
+| VWSH-004 | tester | 5e2b76f271fbff0749294aca72ebe05af5c2ccf9 | passed | 跨节点草稿、示例消息和协作区切换通过 |
+| VWSH-005 | tester | 5e2b76f271fbff0749294aca72ebe05af5c2ccf9 | passed | 双窗口隔离、重复释放、迟到事件及页面销毁通过 |
+| VWSH-006 | tester | 5e2b76f271fbff0749294aca72ebe05af5c2ccf9 | passed | 双入口与网络、宿主、存储拦截探针通过 |
+
+独立 tester 在 Windows 对 7d7c1196 全量执行 188 项单测和 134 项双内核回归，补测发现 VWSH-F01。5e2b76f2 针对变更范围重跑 Vue 双内核 22 项、生命周期 1 项、边界 5 项及独立还焦复验。主会话在同一修复提交全量重跑，188 项单测和 136 项双内核回归通过。详见 `testing/runs/preview-vue-workbench-shell/`。未验证真实 IME、macOS/Linux 原生窗口与真实宿主。

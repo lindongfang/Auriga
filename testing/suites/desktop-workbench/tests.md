@@ -1,8 +1,8 @@
 # desktop-workbench 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-workbench/spec.md
-- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md
+- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054, VWSH-001, VWSH-002, VWSH-003, VWSH-004, VWSH-005, VWSH-006
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md, openspec/changes/archive/2026-12-13-preview-vue-workbench-shell/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -13,6 +13,8 @@
 - **产物存储边界**：原始测试运行日志、耗时采样与双内核失败截图统一保存于被 `.gitignore` 忽略的 `testing/runs/m3-client-kernel-and-workbench/`、`testing/runs/m3-workbench-ops-and-verification/`、`testing/runs/m4-desktop-multinode-and-remote-mode/`、`testing/runs/workbench-integration-i01/` 与 `testing/runs/workbench-simplify-fe01/` 目录（本文档仅以行内反引号文本提及，禁止写入 Markdown 超链接或执行结果）。
 
 - **WKBN-051 至 WKBN-054** 使用独立端口、临时数据和合成消息。L5 用受控回执驱动工作台逻辑。L6 沿用 `clients/tests/e2e/desktop-workbench.spec.ts` 的正式根入口 `/` 与模拟宿主，在 Chromium、WebKit 各跑 1280×800、390×600 两种视口。每组重置模拟状态，记录发往宿主的命令、目标、次数和页面异常，结束时关闭浏览器上下文与本次启动的服务。真实验证浏览器交互与前端命令边界，未覆盖真实宿主回收、工具恢复或网络故障。缺项记 `not-run`，日志存 `testing/runs/workbench-session-recovery/`。
+
+- Vue 独立预览使用本次构建的合成数据与独立浏览器上下文。平台参数仅验证样式，未运行的原生及真实链路单列。详见 [Vue 验证指南](../../guides/vue-workbench.md)。
 
 ## 需求关联
 
@@ -72,6 +74,9 @@
 | openspec/specs/desktop-workbench/spec.md | 原生恢复风险提示与原会话输入保护 | 新建与会话状态按已有证据说明有效期 | WKBN-051、WKBN-053 |
 | openspec/specs/desktop-workbench/spec.md | 原生恢复风险提示与原会话输入保护 | 直接发送失败保留草稿并按本次结果提示 | WKBN-052、WKBN-053 |
 | openspec/specs/desktop-workbench/spec.md | 原生恢复风险提示与原会话输入保护 | 切换与重连隔离恢复反馈 | WKBN-052、WKBN-054 |
+| openspec/specs/desktop-workbench/spec.md | 独立 Vue 五区工作台预览 | 三主题与五区响应式布局 | VWSH-001、VWSH-006 |
+| openspec/specs/desktop-workbench/spec.md | 独立 Vue 五区工作台预览 | 调宽与逐层返回 | VWSH-002、VWSH-003 |
+| openspec/specs/desktop-workbench/spec.md | 独立 Vue 五区工作台预览 | 示例会话与窗口资源隔离 | VWSH-004、VWSH-005、VWSH-006 |
 
 ## Cases
 
@@ -410,3 +415,39 @@
 - 用例级别：L6
 - 操作步骤：按共用矩阵准备两个节点的同 ID 会话及同节点另一会话，分别输入不同草稿。发送未决时切换再返回，模拟本机断线、首次重连失败和再次成功，编辑新输入后投递旧连接回执。另测远程短暂掉线与主动断开、移除节点、删除会话，检查附件租约。浏览历史及外部只读预览后退出。
 - 预期结果：反馈和草稿仅属于原节点原会话。断线解除未决状态，保留短暂掉线期间的草稿，离线禁止发送，结果不明时提醒核对历史。重连恢复订阅，无重发、新建或失效判定，旧回执不影响新输入。主动清理后已释放租约不复活。历史读取无工具启动命令，外部预览可进退，无普通会话恢复提示或新增权限入口。重连控件和提示可见可操作，无横向溢出或未处理异常。
+
+### VWSH-001 三主题、五区断点与平台安全区
+
+- 用例级别：L5
+- 操作步骤：双内核打开 `/vue.html`，分别不传偏好、传有效深色偏好，轮换三主题并读取计算色值。以 1440×900 和 390×600 对照 `docs/prototypes/auriga_agent.html`，保持主题、缩放和示例场景一致，记录区域、排版和控件差异。逐一测量 1141/1140/1139、810/809/808、769/768/767、641/640/639 像素宽度下各区位置、可见性和抽屉初态。切换 Windows、macOS、Linux 标记，检查四边安全区和边缘控件命中。
+- 预期结果：示例标识可见。首次默认 Daylight，有效偏好优先，Obsidian、Slate、Daylight 切换时面板实色随之改变。宽窗依次为左轨 48、会话栏 264、主对话占余宽、协作区 340、右轨 40。宽度低于 1140 时协作区、低于 809 时会话栏转为默认关闭的抽屉。低于 768 时两轨为 42 和 36，低于 640 时右轨隐藏，协作入口仍可操作。各平台控件避让安全区，根及外壳无双轴溢出，无页面与控制台错误。
+
+### VWSH-002 双侧调宽、取消与恢复
+
+- 用例级别：L5
+- 操作步骤：在 1440 像素宽窗用指针分别拖动两处分隔条至下限、上限和中间值，再聚焦每处分隔条按左右键并记录宽度。拖动中发送 pointercancel 后继续移动。将窗口缩至 1140、809、390，再恢复原宽。
+- 预期结果：两侧均可双向调节，左栏不小于 240、协作区不小于 260，空间允许时主区至少 480。取消后移动不再调宽。转抽屉后对应分隔条不可见且不可聚焦，缩窗只约束实际宽度，恢复原宽后两侧回到各自最后有效偏好。
+
+### VWSH-003 抽屉互斥、组合输入与焦点返回
+
+- 用例级别：L5
+- 操作步骤：390×600 下依次打开会话和协作抽屉，验证互斥。回到会话抽屉打开搜索，输入查询，中文组合输入期间派发带 isComposing 的 Esc，组合结束后逐次按三次 Esc，每步核对查询、浮层和活动元素。再打开浮层并跨断点使触发者隐藏，关闭后用 Tab 巡检。
+- 预期结果：两抽屉不同时展开。组合期间不清空或关闭。之后第一键只清空，第二键只关闭搜索并还焦搜索入口，第三键关闭抽屉并还焦开启按钮。触发者失效时焦点回到可见导航。隐藏区域不进入焦点序列，键盘焦点可见。
+
+### VWSH-004 跨节点同名会话、后台更新与协作切换
+
+- 用例级别：L5
+- 操作步骤：在窗口模型准备 A/1、A/2、B/1 三个节点与会话组合，各写不同草稿。打开 B/1 时向 A/1 投递模拟消息。切换文件、任务、子代理页、主题和抽屉，再切回各会话。仅向 A/2 发送含 HTML 标签的示例文本，核对各时间线与草稿。双内核通过实际界面复测选择、编辑、切页和发送。
+- 预期结果：后台事件只更新 A/1，当前仍为 B/1。协作页可见内容随选择切换，主题与抽屉不丢选择和输入。三个草稿互不覆盖，发送仅向 A/2 追加一次本地文本，无标签执行，其他会话消息与输入不变。
+
+### VWSH-005 窗口级订阅释放与迟到事件
+
+- 用例级别：L5
+- 操作步骤：从绑定外记录全局监听和模拟端口订阅基线。创建两个独立窗口实例，对其中一个投递消息，保留回调。搜索或编辑未结束时卸载该实例，调用旧回调并派发按键。验证另一实例仍可用，释放后重复挂载、更新、释放三轮。
+- 预期结果：在用窗口每个事件只响应一次，实例之间不共享选择与草稿。卸载后迟到消息和按键不能更新旧模型或污染新实例，仍存活的窗口可独立更新。全部释放后监听和订阅逐轮回到基线。
+
+### VWSH-006 双入口回归及真实通信与持久化隔离
+
+- 用例级别：L5
+- 操作步骤：检查 Tauri 构建目录与 Vue 依赖图。双内核实测旧版 `/` 与独立 `/vue.html?picker` 的既有搜索选择、关闭、重开与卸载回归。沿用 `clients/tests/e2e/vue-preview.spec.ts` 的独立探针，先验证能捕获网络、WebSocket、宿主调用及存储写入。新上下文中只放行预览页面及本次静态资源，预置存储哨兵，从工作台加载至切换主题、搜索、切会话、发送、刷新全程记录。
+- 预期结果：Tauri 继续使用 `dist/web`，旧版首次默认 Obsidian 与三栏保持，独立搜索仍可操作并正确释放。Vue 默认进入示例工作台，构建图不引入真实宿主桥。探针正控均被捕获，正常预览无业务网络、套接字、宿主调用或持久化写入，哨兵未变，刷新不恢复本轮编辑。
