@@ -72,7 +72,17 @@ export type MockReconnectOutcome =
   | { readonly ok: true }
   | { readonly ok: false; readonly message: string };
 
+type MockPromptError = {
+  category: "capability_unsupported" | "internal_unavailable";
+  message: string;
+  hold?: boolean;
+};
+
 export interface MockHostTestHandle {
+  getSessionsSummary(): readonly SessionSummary[];
+  failNextPrompt(error: MockPromptError): void;
+  holdNextPromptSuccess(): void;
+  releasePrompt(): void;
   getCommandCalls(): readonly RecordedCommandCall[];
   getFrameTrace(): readonly string[];
   getReleasedBlobIds(): readonly string[];
@@ -342,6 +352,9 @@ export function createMockWorkbenchTransport(
   let confirmCloseWindowCalls = 0;
   let reconnectHostCalls = 0;
   let externalListUnsupported = false;
+  let nextPromptError: MockPromptError | undefined;
+  let holdSuccess = false;
+  let heldPrompt: (() => void) | undefined;
   let nextReconnectOutcome: MockReconnectOutcome = { ok: true };
   let probeRemoteConnectionsCalls = 0;
   let pairingSubmitCalls = 0;
@@ -4664,6 +4677,14 @@ export function createMockWorkbenchTransport(
 
       case "session_prompt": {
         if (!requireWrite()) return;
+        if (nextPromptError) {
+          const { category, message, hold } = nextPromptError;
+          nextPromptError = undefined;
+          const reject = () => localChannelContext.respondErr(requestId, category, message);
+          if (hold) heldPrompt = reject;
+          else reject();
+          return;
+        }
         const p = command.payload;
         const existing = sessions.find((s) => s.sessionId === p.sessionId);
         const wasRunning = existing?.isRunning ?? false;
@@ -4686,10 +4707,14 @@ export function createMockWorkbenchTransport(
             : s,
         );
         broadcastSessionsSummary();
-        respondOk(requestId, {
-          action: "session_prompt",
-          data: { sessionId: p.sessionId, runId: `run-${++eventSeqCounter}` },
-        });
+        const result = { sessionId: p.sessionId, runId: `run-${++eventSeqCounter}` };
+        const acknowledge = () => respondOk(requestId, { action: "session_prompt", data: result });
+        if (holdSuccess) {
+          holdSuccess = false;
+          heldPrompt = acknowledge;
+        } else {
+          acknowledge();
+        }
         if (wasRunning) {
           // 运行中排队提示词在真正派发前不得提前占坑时间线。
           const queued = queuedPromptsBySession.get(p.sessionId) ?? [];
@@ -5295,6 +5320,7 @@ export function createMockWorkbenchTransport(
               });
               return;
             }
+            frameTrace.push("subscribe:watch:" + topic);
             watchSubscriptions.set(frame.subscriptionId, topic);
             queueMicrotask(() => {
               if (topic === "sessions_summary") {
@@ -5413,6 +5439,13 @@ export function createMockWorkbenchTransport(
   const transport = createChannelTransport();
 
   const host: MockHostTestHandle = {
+    getSessionsSummary: () => structuredClone(sessions),
+    failNextPrompt: (error) => { nextPromptError = error; },
+    holdNextPromptSuccess: () => { holdSuccess = true; },
+    releasePrompt: () => {
+      heldPrompt?.();
+      heldPrompt = undefined;
+    },
     getCommandCalls: () => [...commandCalls],
     getFrameTrace: () => [...frameTrace],
     getReleasedBlobIds: () => [...releasedBlobIds],

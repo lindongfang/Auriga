@@ -54,6 +54,10 @@ export interface OutboundComposerPrompt {
 export interface ComposerDockProps {
   /** 用于识别会话切换并复位局部浮层/折叠状态的复合键。 */
   readonly scopeKey: string;
+  readonly recoveryNotice?: string | null;
+  readonly promptPending?: boolean;
+  readonly promptError?: string | null;
+  readonly onDismissPromptError?: () => void;
   readonly nodeId: string;
   readonly sessionId: string | null;
   readonly platform: DesktopPlatformTag;
@@ -182,7 +186,7 @@ export function ComposerDock(props: ComposerDockProps) {
       canWrite: props.canWrite,
     }),
   );
-  const isEditingLocked = createMemo(() => lockState().isLocked);
+  const isEditingLocked = createMemo(() => lockState().isLocked || props.promptPending === true);
   const isBlockedWithoutRunning = createMemo(
     () => !props.isExternalPreview && props.blockedOnUser && !props.isRunning,
   );
@@ -400,7 +404,9 @@ export function ComposerDock(props: ComposerDockProps) {
       return;
     }
     setInlineError(null);
+    const scopeKey = props.scopeKey;
     for (const file of rawFiles) {
+      if (scopeKey !== props.scopeKey || isEditingLocked()) return;
       const check = validateAttachmentFile(file, undefined, props.capabilities);
       if (!check.ok) {
         setInlineError(check.message);
@@ -409,6 +415,7 @@ export function ComposerDock(props: ComposerDockProps) {
       try {
         await props.onUploadAttachment(file);
       } catch (err) {
+        if (scopeKey !== props.scopeKey) return;
         setInlineError(err instanceof Error ? err.message : String(err));
       }
     }
@@ -459,6 +466,7 @@ export function ComposerDock(props: ComposerDockProps) {
       !props.nodeConnected ||
       !props.canWrite ||
       submitting() ||
+      props.promptPending ||
       !hasDraft()
     ) {
       return;
@@ -494,7 +502,9 @@ export function ComposerDock(props: ComposerDockProps) {
       ? gateState().effectiveEffort
       : null;
 
-    setSubmitting(true);
+    const steering = props.activeTurn && mode === "steer" && gateState().supportsSteer;
+    const tracked = props.promptPending !== undefined && !props.isExternalPreview && !steering;
+    if (!tracked) setSubmitting(true);
     try {
       if (props.isExternalPreview) {
         await props.onSendExternal({
@@ -504,7 +514,7 @@ export function ComposerDock(props: ComposerDockProps) {
         });
         return;
       }
-      if (props.activeTurn && mode === "steer" && gateState().supportsSteer) {
+      if (steering) {
         await props.onSteerPrompt({
           text: outbound.text,
           attachmentBlobIds: outbound.attachmentBlobIds,
@@ -520,7 +530,7 @@ export function ComposerDock(props: ComposerDockProps) {
     } catch (err) {
       setInlineError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSubmitting(false);
+      if (!tracked) setSubmitting(false);
     }
   };
 
@@ -781,7 +791,10 @@ export function ComposerDock(props: ComposerDockProps) {
             />
           </div>
 
-          <Show when={inlineError()}>
+          <Show when={props.recoveryNotice && !props.promptError}>
+            <div class="awc-recovery" data-testid="session-recovery">{props.recoveryNotice}</div>
+          </Show>
+          <Show when={props.promptError || inlineError()}>
             {(msg) => (
               <div class="awc-inline-error" role="alert" data-testid="composer-inline-error">
                 <span class="awc-inline-error-text">{msg()}</span>
@@ -789,7 +802,7 @@ export function ComposerDock(props: ComposerDockProps) {
                   type="button"
                   class="awc-inline-error-close"
                   aria-label="关闭错误提示"
-                  onClick={() => setInlineError(null)}
+                  onClick={() => props.promptError ? props.onDismissPromptError?.() : setInlineError(null)}
                 >
                   <Icon name="x" size={12} />
                 </button>
@@ -957,7 +970,7 @@ export function ComposerDock(props: ComposerDockProps) {
               isExternalPreview={props.isExternalPreview}
               hasDraft={hasDraft()}
               supportsSteer={gateState().supportsSteer}
-              busy={submitting()}
+              busy={submitting() || Boolean(props.promptPending)}
               onUnarchive={() => {
                 setInlineError(null);
                 setSubmitting(true);

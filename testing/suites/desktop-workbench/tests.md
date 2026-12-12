@@ -1,8 +1,8 @@
 # desktop-workbench 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-workbench/spec.md
-- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md
+- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -11,6 +11,8 @@
   - `@auriga/desktop-workbench` `.tsx` 组件与工作台真实 DOM 渲染及交互回归在本地 Playwright `chromium`（Blink）与 `webkit`（WebKit）双内核下运行，由受控内存 Mock 传输层与可注入 `HostPlatformPort` / `DesktopBridgePort`（将大载荷 `Range` 读取映射至同源 HTTP 桩 `/__mock_blobs/<blobId>?nodeId=<nodeId>` 交 `page.route` 返回 `206`，浏览器侧 `loadBlobText` 通过原生 `fetch` + `response.arrayBuffer()` + `AbortSignal` 分片拼接解码）驱动确定性状态；同时在 `clients/` 下运行全量静态门禁（`tsc`、`eslint-plugin-solid`、`workspace-boundaries.test.mjs`、`security-boundaries.test.mjs`，核验 4 个旧面板物理清退零死引用）及 `/?smoke=1` 与 6 套独立预览路由回归（原旧工作台 `/` E2E 映射由 `WKBN-038`/`WKBN-039` 接替）。
 - **物理设备与三平台真机真实边界**：当前仅拥有 Windows 物理设备，Windows 本地负责完整桌面前端双内核（`chromium` + `webkit`）及 Rust 本机校验，Linux（`ubuntu-latest` 配合 `xvfb-run`）与 macOS（`macos-latest`）编译、无头/桌面特征分离测试与双内核 CI 门禁依赖 GitHub Actions 三平台矩阵执行；Linux/macOS 真机桌面视觉外观与商用代码签名在缺乏物理设备或签名凭据时于 `plan.md` 如实记为 `not-run`，严禁降级为 `LX` 或凭推断代签。
 - **产物存储边界**：原始测试运行日志、耗时采样与双内核失败截图统一保存于被 `.gitignore` 忽略的 `testing/runs/m3-client-kernel-and-workbench/`、`testing/runs/m3-workbench-ops-and-verification/`、`testing/runs/m4-desktop-multinode-and-remote-mode/`、`testing/runs/workbench-integration-i01/` 与 `testing/runs/workbench-simplify-fe01/` 目录（本文档仅以行内反引号文本提及，禁止写入 Markdown 超链接或执行结果）。
+
+- **WKBN-051 至 WKBN-054** 使用独立端口、临时数据和合成消息。L5 用受控回执驱动工作台逻辑。L6 沿用 `clients/tests/e2e/desktop-workbench.spec.ts` 的正式根入口 `/` 与模拟宿主，在 Chromium、WebKit 各跑 1280×800、390×600 两种视口。每组重置模拟状态，记录发往宿主的命令、目标、次数和页面异常，结束时关闭浏览器上下文与本次启动的服务。真实验证浏览器交互与前端命令边界，未覆盖真实宿主回收、工具恢复或网络故障。缺项记 `not-run`，日志存 `testing/runs/workbench-session-recovery/`。
 
 ## 需求关联
 
@@ -67,6 +69,9 @@
 | openspec/specs/desktop-workbench/spec.md | Harness 设置按宿主来源、参数与移除权限分别呈现 | 添加目录项与自定义接入 | WHS-001、WHS-003 |
 | openspec/specs/desktop-workbench/spec.md | Harness 设置按宿主来源、参数与移除权限分别呈现 | 相同轨道的不同来源与旧节点 | WHS-002、WHS-003 |
 | openspec/specs/desktop-workbench/spec.md | Harness 设置按宿主来源、参数与移除权限分别呈现 | 远端节点无配置入口 | WHS-004 |
+| openspec/specs/desktop-workbench/spec.md | 原生恢复风险提示与原会话输入保护 | 新建与会话状态按已有证据说明有效期 | WKBN-051、WKBN-053 |
+| openspec/specs/desktop-workbench/spec.md | 原生恢复风险提示与原会话输入保护 | 直接发送失败保留草稿并按本次结果提示 | WKBN-052、WKBN-053 |
+| openspec/specs/desktop-workbench/spec.md | 原生恢复风险提示与原会话输入保护 | 切换与重连隔离恢复反馈 | WKBN-052、WKBN-054 |
 
 ## Cases
 
@@ -381,3 +386,27 @@
 - 用例级别：L6
 - 操作步骤：两内核分别以远程客户端和通知端进入工作台，检查可达设置入口及标签，并比较交互前后的模拟宿主命令记录。
 - 预期结果：两种身份均无法进入本机 Harness 管理，无新增 `harness_config_update`、`harness_config_remove` 或 `harness_reload_env`。
+
+### WKBN-051 当前会话证据与取消新建
+
+- 用例级别：L5
+- 操作步骤：打开新建弹窗后取消。令目录和同工具另一会话声明支持恢复，当前摘要依次缺少能力、声明 `supportsNativeResume=false`、明确为真，再切回缺失。交叉设置有历史、运行中、已归档等条件。对可写且能力未知的新会话尝试首次发送。
+- 预期结果：确认新建前可见临时上下文的有效期、空闲回收或退出风险和历史仍可查看的说明，取消不创建会话。仅当前明确为真时说明工具支持恢复，不保证本次成功。其余显示未知与条件式风险，不断言临时或已失效。正常首次发送可达，原有归档限制不变，提示不触发探测或预热。
+
+### WKBN-052 直接输入的回执、重复提交与草稿归属
+
+- 用例级别：L5
+- 操作步骤：以文字和有效附件发起直接发送，延迟回执，尝试重复提交、编辑和移除附件。分别返回同属 `capability_unsupported` 的上下文结束与其他能力错误、暂时不可用、账号限制、非契约异常。再测试手动重试成功、非输入坞调用成功、原草稿版本已变更及作用域清理后迟到的成功和失败回执。
+- 预期结果：未决期间同一输入仅发一次且不可改动。失败保留文字和有效引用，按本次脱敏消息分别给出手动新建、稍后重试或账号指引，不按类别或关键词锁定。结果不明时提醒先核对历史，不断言未发送，非契约异常不暴露原始内容。仅匹配原请求与草稿版本的直接发送成功消费相应输入并清除反馈，其他来源和过期回执不清空新草稿或重建已清理状态。
+
+### WKBN-053 双内核宽窄屏下手动重试与手动新建
+
+- 用例级别：L6
+- 操作步骤：按共用矩阵打开新建弹窗并取消，依次查看能力缺失、为假和为真的会话。直接发送，模拟暂时失败并附带长串与 HTML 标记，检查输入区后主动重试成功。另一次返回明确上下文已结束的宿主指引，浏览旧历史后手动新建并切回。
+- 预期结果：新建与状态符合 WKBN-051。错误按纯文本换行，无标记生成的元素。首次失败后无额外发送，手动重试仅增加一次发送，成功清除对应草稿和错误。结束提示引导手动新建，旧历史和失败草稿可回看，新建命令仅在确认时增加一次，新会话无旧草稿或自动输入。弹窗与输入区无横向溢出或遮挡，键盘焦点可达，无未处理异常。
+
+### WKBN-054 双内核宽窄屏下断线重连与跨节点隔离
+
+- 用例级别：L6
+- 操作步骤：按共用矩阵准备两个节点的同 ID 会话及同节点另一会话，分别输入不同草稿。发送未决时切换再返回，模拟本机断线、首次重连失败和再次成功，编辑新输入后投递旧连接回执。另测远程短暂掉线与主动断开、移除节点、删除会话，检查附件租约。浏览历史及外部只读预览后退出。
+- 预期结果：反馈和草稿仅属于原节点原会话。断线解除未决状态，保留短暂掉线期间的草稿，离线禁止发送，结果不明时提醒核对历史。重连恢复订阅，无重发、新建或失效判定，旧回执不影响新输入。主动清理后已释放租约不复活。历史读取无工具启动命令，外部预览可进退，无普通会话恢复提示或新增权限入口。重连控件和提示可见可操作，无横向溢出或未处理异常。

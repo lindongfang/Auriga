@@ -44,6 +44,7 @@ export interface InspectorPanelProps {
   readonly onOpenCodeReview?: (() => void) | undefined;
   readonly onRefreshFiles: () => void;
   readonly onOpenFile: (path: string) => void;
+  readonly composerBusy?: boolean | undefined;
   readonly onAttachFileMention: (
     path: string,
     changeKind: WorkspaceFileChangeKind | null,
@@ -77,6 +78,7 @@ interface TreeBranchProps {
   readonly selectedFilePath: string | null;
   readonly onToggleDir: (dirPath: string) => void;
   readonly onOpenFile: (path: string) => void;
+  readonly composerBusy?: boolean | undefined;
   readonly onAttachFileMention: (
     path: string,
     changeKind: WorkspaceFileChangeKind | null,
@@ -126,6 +128,7 @@ function InspectorFileTreeBranch(props: TreeBranchProps) {
                   <button
                     type="button"
                     class="insp-at-btn"
+                    disabled={props.composerBusy}
                     data-testid={`inspector-file-at-${file.path}`}
                     title={`将 @${file.path} 加入输入框引用`}
                     onClick={(e) => {
@@ -212,6 +215,7 @@ function InspectorFileTreeBranch(props: TreeBranchProps) {
                     selectedFilePath={props.selectedFilePath}
                     onToggleDir={props.onToggleDir}
                     onOpenFile={props.onOpenFile}
+                    composerBusy={props.composerBusy}
                     onAttachFileMention={props.onAttachFileMention}
                   />
                 </Show>
@@ -484,6 +488,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                   selectedFilePath={props.selectedFilePath ?? null}
                   onToggleDir={handleToggleDir}
                   onOpenFile={props.onOpenFile}
+                  composerBusy={props.composerBusy}
                   onAttachFileMention={props.onAttachFileMention}
                 />
               </div>
