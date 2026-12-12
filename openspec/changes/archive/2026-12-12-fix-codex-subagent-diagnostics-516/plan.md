@@ -37,7 +37,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Harness] 根与子标识、发布屏障 [Lens-Security] 来源与脱敏 [Lens-Contract] 只读诊断及错误回包 | PV1 通过且六份产物无未关闭高危问题 | passed | R1 一轮通过，0 findings。基线 `85b85bac`，核对 #516 原文与六份产物，复跑单变更校验并核实全仓规范日志。已对照多路路由的 `-32601` 与脱敏、委派登记和发布、时间线子 ID 及 ACP-063 至 ACP-065 的断言与既有测试入口。 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 恢复零覆写、双子回归 [Lens-Security] 不串台、不自动允许 [Lens-Contract] 诊断内容和线缆 | 同一干净提交独立验收和检视通过，阻断问题闭环 | pending | 待提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 恢复零覆写、双子回归 [Lens-Security] 不串台、不自动允许 [Lens-Contract] 诊断内容和线缆 | 同一干净提交独立验收和检视通过，阻断问题闭环 | passed | `930ec63a573ca7a871fbf5c695a5e11b93929c62`，R1 一轮通过，0 findings。检视确认仅调整已登记子线程映射，核对修复前后断言、发布屏障、唯一回错、脱敏和零覆写。独立 tester 复验 11/11。 |
 
 ## Main E2E
 
@@ -68,3 +68,8 @@ ACP-064 经本机协议客户端、宿主、共享守护路由、受管 Codex �
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| ACP-063 | 独立 tester | `930ec63a` | passed | 1/1，未发布时两个子线程和根共 4 条诊断，未登记来源无事件，发布信号未改变。 |
+| ACP-064 | 独立 tester | `930ec63a` | passed | 1/1，5 个未知请求各回一次 `-32601`，4 条诊断内外层归属正确，A 的审批与提问各一次并显式取消。流、回包、日志、双库脱敏与零覆写通过。 |
+| ACP-065 | 独立 tester | `930ec63a` | passed | 9/9，根编码、恢复、跨轨拒绝及原有交互通过。首次沙箱进程枚举受限，原命令在沙箱外通过，模拟进程归零。 |
+
+独立验收使用 Windows 本地隔离目录与受管模拟进程，执行前后工作树干净，记录见 `tester-*.log`。两道门禁无待关闭问题。

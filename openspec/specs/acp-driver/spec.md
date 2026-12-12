@@ -315,3 +315,17 @@ Codex 原生后端 MUST 按需懒启动全节点唯一常驻守护进程组，�
 
 - **WHEN** 在集成与单元测试中验证：（1）使活跃的 ACP 会话子进程与 Codex 共享守护/单连接通道意外退出或停机，查询对应 `HarnessSessionHandle::connection_health()`；（2）分别针对仅声明 `promptCapabilities.image == false` 且无 `list` 的标准 ACP 桩、完整声明 `image: true` + `session.list` + `loadSession` 的 ACP 桩及原生 Codex 后端执行探测与握手（覆盖冷态及建连态），并测试 ACP `set_mode` 成功而后续 `set_model` 失败与透传未声明 `session_options`/`turn_options`；（3）并发向 `auriga-proc-spawner` 提交多路包含阻塞等待/真实短生命周期子进程的启动请求，检查并发非阻塞完成与进程存活；以及（4）核验 `BUILTIN_DECLARATIVE_DESCRIPTORS` 对全部内置声明式 ID（`pi`/`agy`）与未知自定义 ID 的分派一致性时
 - **THEN** 场景（1）活跃健壮连接返回 `Ready` 且子进程退出或传输断开后即时返回 `Disconnected`；场景（2）冷态标准 ACP 全边界位保持 `false`、握手后 `supports_image_attachments` 精确跟随 `promptCapabilities.image`、`supports_external_sessions` 跟随 `session.list`（同时 ACP v2 `"session": {}` 仍维持 `!supports_load_session`）、Codex 对齐真实真值，ACP 半成功配置失败时 `SessionConfigApplyError.applied_patch.permission_mode` 准确携出已生效模式且未声明扩展选项一律返回 `CapabilityUnsupported`；场景（3）并发拉起不再受单线程排队阻塞且常驻池线程不退场；场景（4）`descriptor.rs` 双函数通过单一列表推导完全一致
+
+### Requirement: Codex 子线程未知反向请求的诊断归属
+
+Codex 未知反向请求的只读诊断 MUST 仅归属请求来源。已登记子线程的诊断 MUST 沿用委派、审批和提问使用的同一原始子线程标识，不得附加根会话原生标识的 `codex-thread:` 前缀。
+
+#### Scenario: 两个子线程与根线程交错发送未知请求
+
+- **WHEN** 同一 Codex 会话树的两个子线程交错发出未知请求，其中一个子线程还发出审批和提问，根线程与未登记线程也分别发送未知请求时
+- **THEN** 每条子线程诊断 MUST 与对应委派的子标识一致，审批和提问使用同一子标识。根线程诊断 MUST 不带子标识，未登记线程的请求 MUST 不在本会话产生诊断或交互。根会话的原生标识及其恢复语义保持不变。
+
+#### Scenario: 委派已登记但尚未发布时收到未知请求
+
+- **WHEN** 合法委派已登记，委派事件尚未发布，子线程就发来带敏感参数的未知反向请求时
+- **THEN** 该请求 MUST 仍按原请求标识回复 `-32601`，只读诊断无需等待委派发布即可按原始子标识上报。诊断 MUST 仅透传清洗后的方法名和所属路由，不得泄漏请求参数、额外产生审批或提问、自动允许请求或提前放行待发布的交互。

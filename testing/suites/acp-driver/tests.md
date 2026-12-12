@@ -1,8 +1,8 @@
 # acp-driver 长期验收套件
 
 - 对应长期规格：openspec/specs/acp-driver/spec.md
-- Stable IDs: ACP-001, ACP-002, ACP-003, ACP-004, ACP-005, ACP-006, ACP-007, ACP-008, ACP-009, ACP-010, ACP-011, ACP-012, ACP-013, ACP-014, ACP-015, ACP-016, ACP-017, ACP-018, ACP-019, ACP-020, ACP-021, ACP-022, ACP-023, ACP-024, ACP-025, ACP-026, ACP-027, ACP-028, ACP-029, ACP-030, ACP-031, ACP-032, ACP-033, ACP-034, ACP-035, ACP-036, ACP-037, ACP-038, ACP-039, ACP-040, ACP-041, ACP-042, ACP-043, ACP-044, ACP-045, ACP-046, ACP-049, ACP-050, ACP-051, ACP-052, ACP-053, ACP-054, ACP-055, ACP-056, ACP-057, ACP-058, ACP-059, ACP-060, ACP-061, ACP-062
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-turn-watchdog-and-attachments/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-codex-app-server-driver/tests.md, openspec/changes/archive/2026-12-05-harness-transport-and-multi-driver-spi/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-host-global-concurrency-pool/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-07-codex-shared-daemon-ha02/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-codex-shared-daemon-idle-sleep/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-10-standard-acp-ondemand-probe-460/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md
+- Stable IDs: ACP-001, ACP-002, ACP-003, ACP-004, ACP-005, ACP-006, ACP-007, ACP-008, ACP-009, ACP-010, ACP-011, ACP-012, ACP-013, ACP-014, ACP-015, ACP-016, ACP-017, ACP-018, ACP-019, ACP-020, ACP-021, ACP-022, ACP-023, ACP-024, ACP-025, ACP-026, ACP-027, ACP-028, ACP-029, ACP-030, ACP-031, ACP-032, ACP-033, ACP-034, ACP-035, ACP-036, ACP-037, ACP-038, ACP-039, ACP-040, ACP-041, ACP-042, ACP-043, ACP-044, ACP-045, ACP-046, ACP-049, ACP-050, ACP-051, ACP-052, ACP-053, ACP-054, ACP-055, ACP-056, ACP-057, ACP-058, ACP-059, ACP-060, ACP-061, ACP-062, ACP-063, ACP-064, ACP-065
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-turn-watchdog-and-attachments/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-codex-app-server-driver/tests.md, openspec/changes/archive/2026-12-05-harness-transport-and-multi-driver-spi/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-host-global-concurrency-pool/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-07-codex-shared-daemon-ha02/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-codex-shared-daemon-idle-sleep/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-10-standard-acp-ondemand-probe-460/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-fix-codex-subagent-diagnostics-516/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md
 
 ## 需求关联
 
@@ -47,6 +47,8 @@
 | openspec/specs/acp-driver/spec.md | 标准 ACP URL 模式网页授权协商校验与双轨未知反向请求观察上报 | 标准 ACP url 模式网页授权能力协商、严格 URL 白名单校验与危险协议失败关闭 | ACP-059 |
 | openspec/specs/acp-driver/spec.md | 标准 ACP URL 模式网页授权协商校验与双轨未知反向请求观察上报 | 标准 ACP 与 Codex App Server（单会话与 Mux）未知反向请求 `-32601` 不阻塞并触发脱敏诊断观察 | ACP-059 |
 | openspec/specs/acp-driver/spec.md | 实时连接健康度下沉、ACP 握手能力矩针对齐、部分成功回报、常驻并发拉起池与声明式内置单一列表收敛 | 实时断连健康度观测、ACP 握手画像与部分成功回传、并发进程拉起池及内置描述符单一真源检验 | ACP-060、ACP-061、ACP-062 |
+| openspec/specs/acp-driver/spec.md | Codex 子线程未知反向请求的诊断归属 | 两个子线程与根线程交错发送未知请求 | ACP-063、ACP-064、ACP-065 |
+| openspec/specs/acp-driver/spec.md | Codex 子线程未知反向请求的诊断归属 | 委派已登记但尚未发布时收到未知请求 | ACP-063、ACP-064 |
 
 ## Cases
 
@@ -419,3 +421,21 @@
 - 用例级别：L1/L3
 - 操作步骤：在仓库根目录执行 `cargo test -p auriga-host --lib descriptor::tests --locked`、`cargo test -p auriga-host --test workspace_dependency_rules --test harness_governance_rules --locked` 及 `npm run check:spec`：① **单一列表推导核验**：检查 `crates/host/src/harness_adapter/descriptor.rs` 中 `BUILTIN_DECLARATIVE_DESCRIPTORS` 唯一静态数组同时驱动 `declarative_builtin_descriptors()` 与 `declarative_descriptor_for()`，测试传入 `"pi"`、`"agy"`、带空白 `" agy "` 及未知自定义 ID（如 `"claude-acp"`）的分派一致性；② **工作区与 Harness 静态护栏**：运行 `workspace_dependency_rules` 与 `harness_governance_rules`，验证 7-Crate 单向依赖拓扑（`auriga-control-plane` 与 `auriga-transcript` 互不依赖、`auriga-harness-driver` 零依赖 `auriga-contract`、`auriga-remote-gateway` 传递闭包仅含 `auriga-contract`）、冷态零静态假模型名单、最小启动参数、生产代码无未授权调优标志、原生插件字面量隔离及驱动零交叉导入；③ **文档红线与全仓规格门禁**：核查 `docs/architecture/decisions.md` 已登记 `ADR-0030`（明确 `NativeLifecycle::TurnProcess` 与非 stdio 服务传输按需演进门禁，不提前引入空骨架）且 `docs/architecture/harness.md` 已增补本地混合配置文件窄白名单只读与严禁整树反序列化或触碰凭据字段红线；执行 `npm run check:spec`。
 - 预期结果：① `descriptor.rs` 双入口由单一数组推导 100% 一致，内置与未知自定义描述符分派准确；② `workspace_dependency_rules` 与 `harness_governance_rules` 全部测试通过；③ `ADR-0030` 与 `harness.md` 窄白名单红线完整清晰，`npm run check:spec` 退出码 `0`。
+
+### ACP-063 已登记未发布时的子线程诊断与来源隔离
+
+- 用例级别：L3
+- 操作步骤：运行 `cargo test -p auriga-host --locked --lib codex_subagent_diagnostic`。经 `build_codex_thread_route_config` 的建连与通知回调登记根和两个合法子线程 A、B。保持委派未发布，交错调用未知请求回调，给 A、B、根与未登记线程各用不同方法名。立即从容量充足的事件队列读取全部结果，前后核对两条发布信号。
+- 预期结果：无需等待发布即可逐方法匹配到 A、B 原始子 ID 和根的 `None`，未登记来源无事件。队列中只有 `UnsupportedReverseRequest`，两条发布信号始终为假。使用修复前的映射时，应在子 ID 多出 `codex-thread:` 的断言处失败。
+
+### ACP-064 双子交错请求的真实线缆响应与只读诊断
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-host --locked --test elicitation_barrier_e2e codex_subagent_diagnostic`。令 `mock_codex_app_server` 在同一常规回合连续发送 A、B 委派及交错的子、根、未登记线程未知请求，使用不同请求 ID 和可区分的方法名，包含控制字符和参数内的敏感哨兵。另给 A 发送一次审批和一次提问，由客户端显式裁决。收集流事件至回合结束，按方法名比对归属，按请求 ID 核对管道响应，停机后扫描宿主日志和双库。
+- 预期结果：两条委派各自的原始子 ID 与对应诊断的外层 `TimelineDelta` 及内层 `diagnostic_notice` 一致，A 的审批、提问也使用 A。交互须在委派发布后出现，诊断与委派的先后不限。根诊断无子 ID，未登记线程无诊断或交互。每个未知请求仅回一次原 ID 的 `-32601`，无 `result`、自动允许或额外待决卡片，回合正常完成。诊断方法名已清洗，流事件、回包、日志和双库均无哨兵。`thread/start`、`turn/start` 原始 JSON 中未改的模型、推理强度、沙箱和审批策略均省略或为 `null`。
+
+### ACP-065 根会话恢复、跨轨拒绝及原有交互回归
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-host --locked --test codex_app_server_interop --test elicitation_barrier_e2e --test harness_governance_d1_d11_e2e --test standard_acp_interop -- acp_035_ acp_036_ acp_038_dual_track acp_046_ acp_055_ d10b_unknown_reverse d1_plugin_routing d2_d3_empty_model acp_resume_and_load --test-threads=1`。核对现有原生生命周期、交互取消、休眠恢复、跨轨拒绝、诊断和线缆断言。
+- 预期结果：根原生 ID 保留单个 `codex-thread:` 前缀，休眠后从历史记录恢复至原始根线程，跨轨 ID 被拒绝。子审批和提问的发布及取消行为保持，根未知请求仍回 `-32601` 且不泄露参数。内置 Codex 启动参数仅为 `["app-server","--stdio"]`，常规建连和回合无隐式覆写，`thread/resume` 后的下一轮不回填观测配置，标准 ACP 的 `session/resume` 和 `session/load` 恢复均不补发设置命令。
