@@ -1727,6 +1727,14 @@
     .chat-meta-line {
       grid-column: 2 / -1;
       min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .chat-resume-hint {
+      flex-shrink: 0;
+      font-size: 11px;
+      color: var(--text-muted);
     }
     .chat-topology-pill {
       height: 24px;
@@ -2078,18 +2086,6 @@
       gap: 7px;
       min-width: 0;
     }
-    .idle-stop-btn {
-      height: 24px;
-      padding: 0 9px;
-      border-radius: 5px;
-      border: 1px solid var(--border-strong);
-      background: var(--bg-chrome);
-      color: var(--text-primary);
-      font-size: 11px;
-      font-weight: 550;
-      flex-shrink: 0;
-    }
-    .idle-stop-btn:hover { background: var(--bg-surface-hover); }
 
     /* Timeline Scroll Area */
     .timeline-wrap {
@@ -3164,7 +3160,11 @@
       gap: 4px;
       transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
     }
-    .composer-queue-btn:hover {
+    .composer-queue-btn:disabled {
+      opacity: .5;
+      cursor: not-allowed;
+    }
+    .composer-queue-btn:hover:not(:disabled) {
       background: var(--bg-surface-hover);
       border-color: var(--border-strong);
       color: var(--text-primary);
@@ -3526,7 +3526,11 @@
       border-color: var(--border-strong);
       color: var(--text-primary);
     }
+    .composer-select-btn small { font-size: 10px; opacity: .8; }
+    .composer-select-btn:disabled { cursor: default; }
+    .composer-select-btn + .composer-select-btn { padding-inline: 5px; }
     .composer-select-wrap {
+      max-width: 100%;
       position: relative;
       display: inline-flex;
       flex-shrink: 0;
@@ -3557,13 +3561,6 @@
       background: var(--accent-soft);
       color: var(--text-primary);
       font-weight: 600;
-    }
-    .composer-select-btn .override-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--accent);
-      flex-shrink: 0;
     }
     .composer-select-btn.is-danger {
       border-color: var(--amber-border);
@@ -6662,8 +6659,9 @@
     const AURIGA_BRAND_SVG = `<svg viewBox="0 0 512 512" width="18" height="18" fill="none" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M256.7 47.4L265.1 61.2L304 130.1L320.9 158.5L343.5 199.1L378.7 259.9L486 448.6L484.8 449.2L380.4 449.1L378.9 447.6L365.6 422.2L358.3 410L346.9 395.2L333.5 382.6L333.3 381.6L343.9 369.1L347.9 372.3L361.5 385.7L369.5 395.8L377.7 408L389.5 429L452.4 429.3L452.7 428.3L256.7 85.8L254.3 88.5L219.8 148.4L78.7 394.8L79.2 395.7L103.5 383.2L131.9 371.1L162.3 361.5L163.3 360.8L206.8 287.3L208 285.4L209 285.2L212.7 294.4L217.2 302.5L209.3 316.7L186.6 354.3L213 349.9L227.2 348.8L253.6 348.7L270.8 350.1L271.9 351.2L280.2 368.4L277.9 368.9L255.6 367L230.3 367.3L203.9 370.1L175.5 375.6L166.1 390.8L133.3 447.6L131.9 449.2L26.4 449L26 448.6L27.1 446.5L104.9 311.7L155.9 221.4L169.8 198.1L243.2 69.3L254.4 50ZM251.6 158.2L256 179.8L256.7 192.7L261.7 186.2L273.9 174.2L291.1 160.2L291.6 160.6L292.5 163.6L294.4 177.8L294.5 186.9L293.4 196L289.7 208.2L314.7 234.6L314 253.9L314.9 258.9L332 300.5L345.6 335L343.4 353.2L342 359.3L326.6 377.4L325.6 377.9L292.1 377.6L279.4 351.2L282 349.7L296.2 345.6L297.7 347.2L303.6 360.3L307.4 360.8L321.6 360.7L323.8 358.3L325.8 354.3L328 337L324.9 327.9L297.9 263L298 242.7L277.5 220.4L271.4 213.3L271.1 212.3L283.5 179.8L283.5 178.8L283 178.5L269.2 195L257.7 207.5L256.7 207.5L254.6 204.4L253.6 204.2L251.6 207.2L234.3 215.3L231.9 222.4L230.9 230.5L230.7 278.2L231 280.2L232.7 284.3L238.4 291.8L244.5 297L253.6 303L262.7 307.8L268.8 310.2L271.9 312.2L299.7 341.1L299.2 341.7L292.1 344.5L283 347.6L282.3 347.2L260.7 325.9L257.7 323.8L240.4 315L233.3 310.1L228.3 305.8L223.2 300.3L218.9 294.4L215.7 287.3L213.9 280.2L213.4 274.1L213.4 231.5L213.9 225.5L216.3 214.3L220.1 204.4L223.2 201.6L226.2 200.1L224.4 199.1L223.9 198.1L224 195L225 191L228.9 181.8L233.3 175.2L238.4 169.3L247.5 161ZM227.2 199.5L241.8 193L244.1 174.7L243.5 174.3L238.1 181.8L226.7 199.1ZM60.9 428.8L122.8 429L148.6 384.7L148.1 383.7L124.8 392.4L101.5 403.4L81.2 414.6L71.1 420.8L60.9 428.1Z"/></svg>`;
 
     function harnessIcon(id, large = false) {
-      const name = escapeHtml(harnessName(id));
-      return `<span class="harness-icon${large ? ' large' : ''}" role="img" title="${name}" aria-label="${name}">${harnessSvg(id, large ? 16 : 13)}</span>`;
+      const name = id ? escapeHtml(harnessName(id)) : '智能体';
+      const size = large ? 16 : 13;
+      return `<span class="harness-icon${large ? ' large' : ''}" role="img" title="${name}" aria-label="${name}">${id ? harnessSvg(id, size) : icon('bot', size)}</span>`;
     }
 
     function harnessSvg(id, size) {
@@ -6852,13 +6850,6 @@
     // =========================================================================
     // USAGE ANALYTICS MOCK LEDGER (14 Days · Per-Provider Isolation · Per-Harness)
     // =========================================================================
-    const HARNESS_USAGE_CAPABILITIES = [
-      { id: 'codex', supportsTelemetry: true },
-      { id: 'agy', supportsTelemetry: true },
-      { id: 'claude-code', supportsTelemetry: true },
-      { id: 'pi', supportsTelemetry: false }
-    ];
-
     // 同一模型不同供应商（provider）作为独立维度绝不合并：
     // 例如 gpt-5.4 分别经过 openai (OpenAI 官方) 与 openrouter (OpenRouter 中转)；
     // claude-sonnet-4.5 分别经过 anthropic (Anthropic 官方) 与 openrouter (OpenRouter 中转)。
@@ -7302,6 +7293,7 @@
           },
           {
             harnessId: 'gemini-cli',
+            demoProgramAfterReload: '/usr/local/bin/gemini',
             displayName: 'Gemini CLI',
             defaultArgs: ['--experimental-acp'],
             detectedProgram: null,
@@ -7328,8 +7320,6 @@
             version: '0.18.0',
             customProgram: '',
             customArgs: '',
-            defaultPermissionMode: null,
-            probedCaps: { probed: true, modelCount: 3, features: ['effort', 'fork', 'review'] },
             installCommand: 'npm install -g @openai/codex && codex login',
             installSummary: 'OpenAI 官方终端编码代理'
           },
@@ -7341,8 +7331,6 @@
             version: '2.0.4',
             customProgram: '',
             customArgs: '',
-            defaultPermissionMode: null,
-            probedCaps: { probed: true, modelCount: 2, features: ['fork'] },
             installCommand: 'agy --version  # 请通过 Antigravity 桌面端 Command Palette 安装 CLI 到 PATH',
             installSummary: 'Google Antigravity 命令行代理'
           },
@@ -7354,8 +7342,6 @@
             version: '0.9.3',
             customProgram: '',
             customArgs: '',
-            defaultPermissionMode: null,
-            probedCaps: { probed: false, modelCount: 0, features: [] },
             installCommand: 'npm install -g @mariozechner/pi-coding-agent && pi --version',
             installSummary: '轻量多模型终端编码代理'
           }
@@ -7492,6 +7478,7 @@
 
       // Right Collaboration Stage State
       activeStageFilePath: null,
+      activeSnapshot: null,
       activeStageSubagentId: null,
       fileViewModeByPath: {},
       fileWrapLines: false,
@@ -7542,7 +7529,7 @@
         { id: 'local-mac', uid: 'a91c5e07', kind: 'local', name: 'Jack-MacBook', status: 'connected', harnesses: ['codex', 'agy', 'pi'] },
         { id: 'gpu-prod-01', uid: '7f3a9c21', kind: 'remote', name: 'gpu-node', status: 'connected', harnesses: ['agy', 'codex'] },
         { id: 'gpu-prod-02', uid: 'b21e44d0', kind: 'remote', name: 'gpu-node', status: 'connecting', harnesses: ['codex'] },
-        { id: 'edge-jetson-02', uid: '5d08e6ab', kind: 'remote', name: 'edge-jetson', status: 'disconnected', disconnectReason: '网络不可达：TLS 握手超时（已自动重试 3 次）', harnesses: ['pi'] }
+        { id: 'edge-jetson-02', uid: '5d08e6ab', kind: 'remote', name: 'edge-jetson', status: 'disconnected', disconnectReason: '网络不可达：TLS 握手超时', harnesses: ['pi'] }
       ],
 
       threads: [
@@ -7554,7 +7541,8 @@
           branch: 'feat/five-zone-stage',
           topology: 'Worktree',
           provider: 'codex',
-          model: 'gpt-5.4',
+          capabilities: { supportsNativeResume: true },
+          model: 'gpt-5.4', effort: 'high', permissionMode: 'auto',
           title: '工作台五栏舞台布局与协议对齐',
           preview: '3 个子代理已汇报 · 待确认重连策略',
           time: '11:27',
@@ -8194,29 +8182,32 @@
     // =========================================================================
     // 新建会话：模拟数据与表单辅助函数
     // =========================================================================
-    /** 驱动能力声明（对应 HarnessCapabilities）：未声明候选集的驱动不展示模型 / 权限选择。 */
+    // 以下均为模拟探测样例。未报告的值保持未知，候选项不参与默认值计算。
     const HARNESS_CAPS = {
       codex: {
-        supportsRevert: true, supportsFork: true, supportsTurnFork: true, supportsReview: true,
+        supportsRevert: true, forkLevel: 'turn', supportsReview: true, supportsTelemetry: true,
+        supportsNativeResume: true,
         nativeCommands: [
-          { id: 'review', desc: '插入代码审查指令，可审查未提交变更或对比分支' },
-          { id: 'compact', desc: '压缩当前会话上下文以释放窗口空间' }
+          { id: 'compact', desc: '原生上下文压缩 · 仅展示入口，原型不执行' }
         ],
         models: ['gpt-5.4', 'gpt-5.4-mini', 'gpt-5.3-codex'], defaultModel: 'gpt-5.4',
+        supportsImageAttachments: true,
         supportedEfforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium',
         permissionModes: [{ id: 'read-only', label: '只读' }, { id: 'auto', label: '自动' }, { id: 'full-access', label: '完全访问', dangerous: true }],
         defaultPermissionMode: 'auto'
       },
       agy: {
-        supportsRevert: false, supportsFork: false, supportsTurnFork: false, supportsReview: false,
+        supportsNativeResume: false,
+        forkLevel: 'none', supportsTelemetry: true,
         nativeCommands: [],
-        models: ['gemini-3.1-pro', 'gemini-3-flash'], defaultModel: 'gemini-3.1-pro',
-        supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
+        supportsImageAttachments: false,
+        models: ['gemini-3.1-pro', 'gemini-3-flash'], defaultModel: null,
+        supportedEfforts: ['low', 'medium', 'high'], defaultEffort: null,
         permissionModes: [{ id: 'default', label: '逐步确认' }, { id: 'auto-edit', label: '自动编辑' }, { id: 'yolo', label: '全自动', dangerous: true }],
-        defaultPermissionMode: 'default'
+        defaultPermissionMode: null
       },
       'claude-code': {
-        supportsRevert: false, supportsFork: true, supportsTurnFork: false, supportsReview: false,
+        forkLevel: 'session', supportsTelemetry: true,
         nativeCommands: [],
         models: ['claude-sonnet-4-5', 'claude-opus-4-1'], defaultModel: 'claude-sonnet-4-5',
         supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
@@ -8224,13 +8215,107 @@
         defaultPermissionMode: 'default'
       },
       pi: {
-        supportsRevert: false, supportsFork: true, supportsTurnFork: false, supportsReview: false,
+        forkLevel: 'session',
         nativeCommands: [],
         models: [], defaultModel: null, supportedEfforts: [], defaultEffort: null, permissionModes: [], defaultPermissionMode: null
       }
     };
 
+    // forkLevel 为原型的三档能力样例，不从模型、驱动名或历史消息推断。
+    const FORK_LABELS = { none: '不支持', session: '会话级', turn: '轮次级' };
+    const HARNESS_USAGE_CAPABILITIES = Object.entries(HARNESS_CAPS)
+      .map(([id, caps]) => ({ id, supportsTelemetry: caps.supportsTelemetry }));
+    const EMPTY_CAPS = { models: [], permissionModes: [], supportedEfforts: [], nativeCommands: [], forkLevel: 'none' };
+
+    function effectiveCaps(nodeId, harnessId) {
+      const node = state.nodes.find(n => n.id === nodeId);
+      if (!node?.harnesses.includes(harnessId)) return { ...EMPTY_CAPS, disabled: true };
+      const sample = Object.hasOwn(HARNESS_CAPS, harnessId) ? HARNESS_CAPS[harnessId] : null;
+      return sample ? { ...EMPTY_CAPS, ...sample, reported: true } : EMPTY_CAPS;
+    }
+
+    function threadCaps(thread) {
+      const caps = effectiveCaps(thread.nodeId, thread.provider);
+      return caps.disabled ? caps : { ...caps, ...thread.capabilities };
+    }
+
+    function capabilityLabels(caps) {
+      if (caps.disabled) return ['已停用'];
+      if (!caps.reported) return ['能力未报告'];
+      return [
+        modelListHint(caps) || '模型 ' + caps.models.length,
+        'Fork · ' + FORK_LABELS[caps.forkLevel],
+        caps.supportedEfforts.length && '推理强度',
+        caps.supportsImageAttachments && '图片',
+        caps.supportsRevert && '历史回退',
+        caps.supportsReview && '原生审查',
+        ...caps.nativeCommands.map(cmd => '/' + cmd.id)
+      ].filter(Boolean);
+    }
+
     const EFFORT_LABELS = { low: '低', medium: '中', high: '高', xhigh: '极高' };
+
+    // 可用 ?models=loading|failed|unreported 或 ?send=failed|unknown|resume-failed 演示异常状态。
+    const demo = new URLSearchParams(location.search);
+    // ?external=1 从外部预览样例开始，沿用输入框模拟首次接管直发。
+    if (demo.get('external') === '1') {
+      state.activeThreadId = 'th-glossary';
+      activeThread().externalPreview = true;
+    }
+    function modelListHint(caps) {
+      if (caps.disabled) return '驱动已停用';
+      const status = demo.get('models') || caps.modelStatus;
+      if (status === 'loading') return '模型加载中…';
+      if (status === 'failed') return '模型探测失败';
+      return status === 'unreported' || !caps.models?.length ? '模型列表未报告' : '';
+    }
+
+    function configFields(t, caps) {
+      const hint = modelListHint(caps);
+      return {
+        model: { label: '模型', observed: t.model, fallback: caps.defaultModel, hint,
+          options: hint ? [] : caps.models.map(id => ({ id, label: id })) },
+        effort: { label: '推理强度', iconName: 'sliders', observed: t.effort, fallback: caps.defaultEffort,
+          options: (caps.supportedEfforts || []).map(id => ({ id, label: EFFORT_LABELS[id] || id })) },
+        permissionMode: { label: '权限模式', iconName: 'shield', observed: t.permissionMode,
+          fallback: caps.defaultPermissionMode, options: caps.permissionModes || [] }
+      };
+    }
+
+    function renderConfigSelector(key, field, overrides) {
+      const { label, iconName, observed, fallback, options, hint } = field;
+      const native = observed ?? fallback;
+      const changed = overrides[key] != null;
+      const value = overrides[key] ?? native;
+      if (!options.length && !hint && !value) return '';
+      const describe = id => options.find(o => o.id === id)?.label || (key === 'effort' && EFFORT_LABELS[id]) || id || '原生默认';
+      const source = observed ? '当前观测' : fallback ? '报告的默认值' : '当前值未报告';
+      const status = changed ? '已覆写' : '跟随原生';
+      const detail = `${label} · ${source}：${describe(native)} · ${status}${changed ? '（模拟请求，尚未确认）' : ''}`;
+      const menu = 'composer-' + (key === 'permissionMode' ? 'perm' : key);
+      const open = state.openPopover === menu;
+      const dangerous = options.find(o => o.id === value)?.dangerous;
+      return `
+        <div class="composer-select-wrap">
+          <button type="button" class="composer-select-btn ${dangerous ? 'is-danger' : changed ? 'is-overridden' : ''} ${open ? 'open' : ''}"
+            data-toggle-popover="${menu}" aria-haspopup="listbox" aria-expanded="${open}" ${options.length ? '' : 'disabled'}
+            title="${escapeHtml(detail)}" aria-label="${escapeHtml(label + ' · ' + describe(value) + ' · ' + status)}">
+            ${iconName ? icon(iconName, 12) : ''}
+            <span class="truncate">${escapeHtml(hint && !value ? hint : describe(value))}${dangerous ? ' · 高危' : ''}</span>
+            <small>${hint && value ? hint : status}</small>
+            ${options.length ? icon('chevron-down', 11) : ''}
+          </button>
+          ${changed ? `<button type="button" class="composer-select-btn" data-set-composer-param="${key}:" title="${label}恢复跟随原生" aria-label="${label}恢复跟随原生">${icon('rotate-ccw', 12)}</button>` : ''}
+          ${open ? `<div class="popover composer-select-menu" data-workbench-popover="openPopover" role="listbox" aria-label="${label}">
+            <div class="composer-select-head">${escapeHtml(source + ' · ' + describe(native))}</div>
+            ${options.map(o => `
+              <button type="button" role="option" aria-selected="${value === o.id}" class="pop-item ${value === o.id ? 'active' : ''} ${o.dangerous ? 'is-danger' : ''}" data-set-composer-param="${key}:${escapeHtml(o.id)}">
+                <span class="truncate">${escapeHtml(o.label)}${o.dangerous ? ' · 高危' : ''}</span>
+                ${value === o.id ? icon('check', 13) : ''}
+              </button>`).join('')}
+          </div>` : ''}
+        </div>`;
+    }
 
     const WORKSPACE_SKILLS = [
       { id: 'openspec-propose', desc: '创建新 OpenSpec 变更提案、设计与任务清单' },
@@ -8274,7 +8359,7 @@
         nodeId, directory, openMenu: null, dirTyped: false,
         useWorktree: preset.useWorktree != null ? Boolean(preset.useWorktree) : Boolean(state.settings && state.settings.defaultWorktree),
         baseBranch: preset.baseBranch || null, newBranch: '',
-        harnessId: null, model: null, modelTouched: false, permissionMode: null, permTouched: false,
+        harnessId: null, overrides: {},
         title: '', error: null
       };
       syncNsWorktree();
@@ -8439,7 +8524,7 @@
       }
       if (String(hv.program ?? '').trim() !== (item.customProgram || '')) return true;
       if (String(hv.argsText ?? '').trim() !== (item.customArgs || '')) return true;
-      if ((hv.defaultPermissionMode || null) !== (item.defaultPermissionMode || null)) return true;
+      if ((hv.defaultPermissionMode || null) !== (item.permissionsByNode?.[hv.nodeId] || null)) return true;
       return false;
     }
 
@@ -8698,18 +8783,15 @@
       resetNsHarnessParams();
     }
 
-    /** 切换驱动后模型与权限回到驱动默认项，并清除「用户已改选」标记。 */
+    // 新建时只保留显式选择。设置页保存的初始权限也是用户主动指定的。
     function resetNsHarnessParams() {
       const f = state.nsForm;
-      const caps = HARNESS_CAPS[f.harnessId];
-      const hCfg = state.settings?.harnesses?.find(h => h.id === f.harnessId);
-      const configuredPerm = hCfg?.defaultPermissionMode && caps?.permissionModes?.some(p => p.id === hCfg.defaultPermissionMode)
-        ? hCfg.defaultPermissionMode
-        : null;
-      f.model = caps ? (caps.defaultModel || caps.models[0] || null) : null;
-      f.modelTouched = false;
-      f.permissionMode = caps ? (configuredPerm || caps.defaultPermissionMode) : null;
-      f.permTouched = Boolean(configuredPerm && configuredPerm !== caps.defaultPermissionMode);
+      const caps = effectiveCaps(f.nodeId, f.harnessId);
+      const saved = state.settings.harnesses.find(h => h.id === f.harnessId)?.permissionsByNode?.[f.nodeId];
+      f.overrides = {};
+      if (saved && saved !== caps?.defaultPermissionMode && caps?.permissionModes.some(p => p.id === saved)) {
+        f.overrides.permissionMode = saved;
+      }
     }
 
     /** 目录变化后校正 Worktree 状态：非 Git 目录自动关闭并重置基线分支。 */
@@ -9063,7 +9145,7 @@
     function nsBlockReason() {
       const f = state.nsForm;
       if (!f || !f.nodeId) return '没有已连接的节点，无法创建';
-      if (!f.harnessId) return '无可用驱动，无法创建';
+      if (!f.harnessId || effectiveCaps(f.nodeId, f.harnessId).disabled) return '无可用驱动，无法创建';
       return null;
     }
 
@@ -9329,12 +9411,26 @@
     }
 
     /** 判断当前是否处于右侧宽幅文件审阅态 */
+    // 模拟数据在轮次形成时固定文件内容。缺失的历史版本不能回退到实时文件。
+    function snapshotChanges(files) {
+      return files.map(file => ({ ...file, snapshot: structuredClone(WORKSPACE_FILES[file.path] ?? null) }));
+    }
+    for (const thread of state.threads) {
+      for (const event of thread.events) {
+        if (event.fileChanges) event.fileChanges = snapshotChanges(event.fileChanges);
+      }
+    }
+
+    function stageFile(path) {
+      return state.activeSnapshot ? state.activeSnapshot.snapshot : WORKSPACE_FILES[path];
+    }
+
     function isStageFileViewerOpen() {
       return Boolean(
         state.stageOpen
         && state.stageSection === 'files'
         && state.activeStageFilePath
-        && WORKSPACE_FILES[state.activeStageFilePath]
+        && stageFile(state.activeStageFilePath)
       );
     }
 
@@ -9429,15 +9525,15 @@
       return null;
     }
 
-    function openFileInStage(path, highlightRange = null, preferredMode = null) {
+    function openFileInStage(path, highlightRange = null, preferredMode = null, history = null) {
       const t = activeThread();
       const nodeObj = t ? state.nodes.find(n => n.id === t.nodeId) : null;
-      if (nodeObj && nodeObj.status === 'disconnected') {
+      if (!history && nodeObj && nodeObj.status === 'disconnected') {
         showToast('远程节点已断开，无法读取工作区文件');
         return;
       }
-      const f = WORKSPACE_FILES[path];
-      if (!f) { showToast(`未找到工作区文件：${path}`); return; }
+      const f = history ? history.snapshot : WORKSPACE_FILES[path];
+      if (!f) { showToast(history ? '本轮没有可用的历史快照' : `未找到工作区文件：${path}`); return; }
       const alreadyViewing = isStageFileViewerOpen();
       if (!alreadyViewing) {
         state.fileReturnState = {
@@ -9461,7 +9557,7 @@
       } else if (!state.fileViewModeByPath[path]) {
         state.fileViewModeByPath[path] = (!f.binary && isFileChanged(f)) ? 'split' : 'source';
       }
-      if (state.activeStageFilePath !== path) {
+      if (state.activeStageFilePath !== path || history !== state.activeSnapshot) {
         state.lineSelection = { path: null, anchor: null, start: null, end: null };
         state.fileHunkCursor = 0;
         state.fileSearchIdx = 0;
@@ -9469,6 +9565,7 @@
       setStageOpen(true);
       state.stageSection = 'files';
       state.activeStageFilePath = path;
+      state.activeSnapshot = history;
       state.activeStageFileRange = highlightRange && highlightRange.start
         ? { start: Math.min(highlightRange.start, highlightRange.end || highlightRange.start), end: Math.max(highlightRange.start, highlightRange.end || highlightRange.start) }
         : null;
@@ -9582,10 +9679,25 @@
       return state.queuedByThread[t.id]?.length ? '停止本轮并取消待发送消息' : '停止本轮';
     }
 
+    const QUEUE_LIMIT = 3;
+    function queueFull(t) {
+      return (state.queuedByThread[t.id]?.length || 0) >= QUEUE_LIMIT;
+    }
+
+    function hasComposerDraft(id) {
+      return Boolean(state.draftsByThread[id] || state.mentionsByThread[id]?.length
+        || state.attachmentsByThread[id]?.length);
+    }
+
     function syncComposerAction() {
       const button = document.getElementById('composer-primary-btn');
-      if (!button) return;
       const t = activeThread();
+      const blocked = hasComposerDraft(t.id);
+      for (const withdraw of document.querySelectorAll('[data-withdraw-queued]')) {
+        withdraw.disabled = blocked;
+        withdraw.title = blocked ? '输入框中已有草稿，请先发送或清空后再撤回。' : '撤回至输入框继续编辑';
+      }
+      if (!button) return;
       const hasContent = Boolean(state.draftsByThread[t.id]?.trim()
         || state.mentionsByThread[t.id]?.length
         || state.attachmentsByThread[t.id]?.length);
@@ -9593,10 +9705,11 @@
       const stop = running && !hasContent;
       button.dataset.action = stop ? 'stop-run' : 'send-prompt';
       button.classList.toggle('stop', stop);
-      button.disabled = !running && !hasContent;
-      const label = stop ? stopRunLabel(t) : '发送消息';
+      const full = !stop && queueFull(t);
+      button.disabled = full || (!running && !hasContent);
+      const label = stop ? stopRunLabel(t) : full ? '宿主队列已满，草稿已保留' : running ? '加入宿主队列' : '发送消息';
       button.setAttribute('aria-label', label);
-      button.title = stop
+      button.title = full ? label : stop
         ? `${label}（Ctrl + C）`
         : running ? '发送消息（Enter），本轮结束后按顺序发送' : '发送消息（Enter）';
     }
@@ -9611,6 +9724,7 @@
     function closeFileViewer(options = { stayInFiles: false }) {
       const ret = state.fileReturnState;
       state.activeStageFilePath = null;
+      state.activeSnapshot = null;
       state.activeStageFileRange = null;
       state.fileReturnState = null;
       if (!options.stayInFiles && ret) {
@@ -9684,6 +9798,11 @@
       const MAX_BYTES = 16 * 1024 * 1024;
       const validFiles = [];
       let rejectedCount = 0;
+      const imagesAllowed = threadCaps(activeThread()).supportsImageAttachments;
+      if (!imagesAllowed && files.some(isImageFile)) {
+        showToast('当前驱动未声明图片能力，请移除图片后再添加');
+        return;
+      }
       files.forEach(f => {
         if ((f.size || 0) > MAX_BYTES) rejectedCount += 1;
         else validFiles.push(f);
@@ -9702,9 +9821,9 @@
         }
         return {
           id: `att-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-          name: f.name || 'clipboard-image.png',
+          name: f.name || (isImg ? 'clipboard-image.png' : 'attachment'),
           sizeLabel: formatFileSize(f.size || 0),
-          isImage: isImg && isSafeImagePreviewUrl(previewUrl),
+          isImage: isImg,
           previewUrl: isImg && isSafeImagePreviewUrl(previewUrl) ? previewUrl : null
         };
       });
@@ -9733,7 +9852,7 @@
         });
       }
       const cur = activeThread();
-      const caps = (cur && HARNESS_CAPS[cur.provider]) || {};
+      const caps = threadCaps(cur);
       const nativeItems = (caps.nativeCommands || [])
         .filter(cmd => !q || cmd.id.toLowerCase().includes(q) || cmd.desc.toLowerCase().includes(q))
         .map(cmd => ({ key: cmd.id, label: `/${cmd.id}`, sub: cmd.desc, group: 'native' }));
@@ -9858,8 +9977,25 @@
       renderComposerTriggerPopover();
     }
 
+    function nativeCommandHint(t, id) {
+      if (!id) return '';
+      const declared = threadCaps(t).nativeCommands?.find(cmd => cmd.id === id);
+      if (id === 'compact') return declared
+        ? '仅展示 Harness 原生 Compact 入口，原型不执行压缩'
+        : '当前驱动未报告原生 Compact 能力';
+      return declared ? `/${id} 是原生命令，原型仅展示入口，不执行命令` : '';
+    }
+
     function applyComposerTriggerPick(kind, value) {
       const t = activeThread();
+      const hint = kind === 'slash' && nativeCommandHint(t, value);
+      if (hint) {
+        state.composerTrigger = null;
+        renderComposerTriggerPopover();
+        showToast(hint);
+        document.getElementById('composer-textarea')?.focus();
+        return;
+      }
       const textarea = document.getElementById('composer-textarea');
       const trig = state.composerTrigger;
       const raw = textarea ? textarea.value : (state.draftsByThread[t.id] || '');
@@ -9879,7 +10015,7 @@
         }
       } else if (kind === 'slash') {
         const inserted = `/${value} `;
-        nextText = raw ? `${raw.trimEnd()} ${inserted}` : inserted;
+        nextText = raw ? `${raw} ${inserted}` : inserted;
         nextCaret = nextText.length;
       }
       state.draftsByThread[t.id] = nextText;
@@ -10049,7 +10185,7 @@
       locationObserver.disconnect();
       const modelTip = t => {
         const requested = state.overridesByThread[t.id]?.model;
-        return requested ? `所选模型：${requested}` : `模型：${t.model || '驱动默认'}`;
+        return requested ? `所选模型：${requested}（已覆写，待确认）` : `模型：${t.model || '跟随原生'}`;
       };
       const el = document.getElementById('zone-sidebar');
       const shellApp = document.getElementById('app');
@@ -10149,7 +10285,7 @@
           t.title,
           `驱动：${harnessName(t.provider)}`,
           `目录：${t.directory}`,
-          `分支：${t.branch}${isWt ? (t.worktreeCleaned ? '（工作树已在归档时清理，恢复会话不会恢复该目录）' : '（工作树隔离目录仍保留）') : ''}`,
+          `分支：${t.branch}${isWt ? (t.worktreeCleaned ? '（工作树已在归档时清理，取消归档不会重建该目录）' : '（工作树隔离目录仍保留）') : ''}`,
           `归档时间：${d.getFullYear()}-${dateLabel} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`,
           modelTip(t)
         ].join('\n');
@@ -10502,7 +10638,7 @@
           </button>
           <div style="height:1px;background:var(--border-hairline);margin:4px 0;"></div>
           <button class="pop-item" role="menuitem" tabindex="-1" data-toggle-archive="${t.id}" style="${!t.archived ? 'color:var(--amber);' : 'color:var(--emerald);'}">
-            <span class="pop-item-label">${icon(t.archived ? 'rotate-ccw' : 'archive', 13)} ${t.archived ? '恢复会话' : '归档'}</span>
+            <span class="pop-item-label">${icon(t.archived ? 'rotate-ccw' : 'archive', 13)} ${t.archived ? '取消归档' : '归档'}</span>
           </button>
           <button class="pop-item" role="menuitem" tabindex="-1" data-request-delete="${t.id}" style="color:var(--danger-text);">
             <span class="pop-item-label">${icon('trash', 13)} 永久删除</span>
@@ -10534,9 +10670,10 @@
             <span class="pop-item-label">${icon('plus', 13)} 在此目录新建会话</span>
           </button>
           <div style="height:1px;background:var(--border-hairline);margin:4px 0;"></div>
-          <button class="pop-item" role="menuitem" tabindex="-1" data-browse-external="${escapeHtml(dk)}" ${isNodeConnected(dk.split('::')[0]) ? '' : 'disabled aria-disabled="true" style="opacity:.45;cursor:not-allowed;"'}>
-            <span class="pop-item-label">${icon('folder', 13)} 导入会话</span>
+          <button class="pop-item" role="menuitem" disabled title="原型不支持外部接管。直接发送需非空正文，纯附件请先无正文接管，再在会话中发送。">
+            <span class="pop-item-label">${icon('folder', 13)} 导入会话（原型未开放）</span>
           </button>
+          <div class="st-row-sub" style="padding:4px 10px;max-width:220px">外部接管直发需要正文。仅发附件时，请先接管，再发送附件。</div>
         </div>`;
     }
 
@@ -10554,15 +10691,23 @@
     }
 
     function canForkAt(caps, event, lastCompleted) {
-      return Boolean(caps?.supportsFork && isAssistantComplete(event)
-        && (caps.supportsTurnFork || event === lastCompleted));
+      return isAssistantComplete(event) && (caps.forkLevel === 'turn'
+        || (caps.forkLevel === 'session' && event === lastCompleted));
     }
 
-    function forkUnavailableReason(thread) {
+    function busyReason(thread) {
       const pending = thread.events.find(isPendingGate);
-      if (pending?.type === 'question') return '请先回答待处理的问题';
-      if (pending?.type === 'approval') return '请先完成待处理的审批';
-      return thread.status === 'running' ? '本轮结束后可使用 Fork' : '';
+      if (pending?.type === 'question' || thread.status === 'question') return '请先回答待处理的问题';
+      if (pending?.type === 'approval' || thread.status === 'approval') return '请先完成待处理的审批';
+      if (state.queuedByThread[thread.id]?.length) return '请等待宿主队列清空';
+      return thread.status === 'running' ? '请等待本轮结束' : '';
+    }
+
+    function revertBlockedReason(t) {
+      if (!threadCaps(t).supportsRevert || t.archived || t.externalPreview || isNotifierOnly() || !isNodeConnected(t.nodeId)) {
+        return '当前会话无法回退';
+      }
+      return busyReason(t);
     }
 
     function summarizeReadOnlyTools(tools) {
@@ -10744,10 +10889,7 @@
       const diffStats = resolveThreadDiffStats(t);
       const cacheMetrics = computeSessionCacheMetrics(t);
       const activeModeMeta = getDisplayModeMeta(state.displayMode);
-      const caps = HARNESS_CAPS[t.provider] || {
-        supportsRevert: false, supportsFork: false, supportsTurnFork: false,
-        models: [], defaultModel: null, supportedEfforts: [], permissionModes: [], defaultPermissionMode: null
-      };
+      const caps = threadCaps(t);
 
       // Pending Gate Detection for single top attention bar & idle soft warning
       const pendingGates = t.events.filter(isPendingGate);
@@ -10770,13 +10912,12 @@
           </div>
         </div>` : '';
 
-      const idleWarningHtml = (t.status === 'running' && t.idleWarning) ? `
+      const idleWarningHtml = (t.status === 'running' && t.idleWarning && !pendingGate) ? `
         <div class="idle-warning-bar" role="status">
           <div class="idle-warning-left">
             ${icon('clock', 13)}
-            <span class="truncate">约 ${Math.max(1, Math.round(Number(t.idleWarning.idleSecs || 600) / 60))} 分钟没有新输出</span>
+            <span>约 ${Math.max(1, Math.round(t.idleWarning.idleSecs / 60))} 分钟没有新输出，仍在等待，可继续操作</span>
           </div>
-          <button type="button" class="idle-stop-btn" data-action="stop-run" title="${stopRunLabel(t)}">${stopRunLabel(t)}</button>
         </div>` : '';
 
       const topologyTagLabel = t.topology === 'Worktree' ? '独立工作树' : '原目录';
@@ -10874,7 +11015,8 @@
       };
 
       const lastCompletedAssistant = t.events.findLast(isAssistantComplete);
-      const forkBlockedReason = forkUnavailableReason(t);
+      const forkBlockedReason = busyReason(t);
+      const revertReason = revertBlockedReason(t);
 
       const renderEvent = ev => {
         if (ev.type === 'user') {
@@ -10898,10 +11040,10 @@
           const canRefillCancelled = isCancelled && !t.archived && !nodeOffline && !isNotifierOnly();
           const stamp = renderMessageTime(ev);
           const isEditingThis = Boolean(state.editingMsg && state.editingMsg.threadId === t.id && state.editingMsg.eventId === ev.id);
-          const canRevert = !isCancelled && Boolean(caps.supportsRevert) && !t.archived && !nodeOffline;
+          const showRevert = !isCancelled && caps.supportsRevert && !t.archived && !t.externalPreview && !nodeOffline;
           const bodyOrEditor = isEditingThis ? `
             <div class="msg-revert-editor">
-              <textarea id="msg-revert-textarea" class="msg-revert-textarea">${escapeHtml(state.editingMsg.draft)}</textarea>
+              <textarea id="msg-revert-textarea" class="msg-revert-textarea"></textarea>
               ${state.editingMsg.confirming ? `
                 <div class="msg-revert-warn">
                   ${icon('alert-triangle', 14)}
@@ -10909,18 +11051,18 @@
                 </div>
                 <div class="msg-revert-foot">
                   <button type="button" class="btn-secondary" data-revert-cancel="1">返回编辑</button>
-                  <button type="button" class="btn-primary" data-revert-confirm="1">确认重新发送</button>
+                  <button type="button" class="btn-primary" data-revert-confirm="1" ${revertReason ? 'disabled' : ''} title="${revertReason}">确认重新发送</button>
                 </div>
               ` : `
                 <div class="msg-revert-foot">
                   <button type="button" class="btn-secondary" data-revert-cancel="1">取消</button>
-                  <button type="button" class="btn-primary" data-revert-ask="1">下一步</button>
+                  <button type="button" class="btn-primary" data-revert-ask="1" ${revertReason ? 'disabled' : ''} title="${revertReason}">下一步</button>
                 </div>
               `}
             </div>` : `
             ${imgsHtml}
             ${refsHtml}
-            <div>${formatInlineText(ev.text)}</div>`;
+            ${ev.text ? `<div style="white-space:pre-wrap">${escapeHtml(ev.text)}</div>` : ''}`;
           return `
             <div class="msg-row is-user" data-msg-context="${escapeHtml(ev.id)}">
               <div class="msg-col is-user${isEditingThis ? ' is-editing' : ''}">
@@ -10937,7 +11079,7 @@
                     ${stamp ? `<span class="msg-meta mono">${stamp}</span>` : ''}
                     <span class="msg-action-btns">
                       <button type="button" class="msg-action-btn" data-copy-text="${escapeHtml(ev.text)}" data-rail-tip="复制" data-rail-side="right" aria-label="复制">${icon('copy', 13)}</button>
-                      ${canRevert ? `<button type="button" class="msg-action-btn" data-revert-msg="${escapeHtml(ev.id)}" title="回退该轮对话并重新编辑（不改动磁盘文件）">${icon('edit', 12)} 编辑</button>` : ''}
+                      ${showRevert ? `<button type="button" class="msg-action-btn" data-revert-msg="${escapeHtml(ev.id)}" ${revertReason ? 'disabled' : ''} title="${revertReason || '回退该轮对话并重新编辑（不改动磁盘文件）'}">${icon('edit', 12)} 编辑</button>` : ''}
                     </span>
                   </div>
                 `}
@@ -11072,9 +11214,9 @@
           const modelTag = ev.model || t.model;
           const stamp = renderMessageTime(ev);
           const isComplete = isAssistantComplete(ev);
-          const showFork = !t.archived && !nodeOffline && canForkAt(caps, ev, lastCompletedAssistant);
+          const showFork = !t.archived && !t.externalPreview && !nodeOffline && canForkAt(caps, ev, lastCompletedAssistant);
           const forkTitle = forkBlockedReason
-            || (caps.supportsTurnFork ? '从此处创建新会话' : '从当前会话末尾创建新会话');
+            || (caps.forkLevel === 'turn' ? '从此处创建新会话' : '从当前会话末尾创建新会话');
           return `
             <div class="msg-row is-assistant" data-msg-context="${escapeHtml(ev.id)}">
               <div class="msg-col is-assistant">
@@ -11265,10 +11407,10 @@
       const queueStackHtml = (!t.archived && queuedList.length) ? `
         <div class="composer-queue-stack" aria-label="待发送消息">
           <div class="composer-queue-head">
-            <span>待发送（${queuedList.length}）</span>
+            <span role="status">宿主队列 · ${queuedList.length}/${QUEUE_LIMIT} · ${queueFull(t) ? '队列已满，草稿已保留' : '本轮结束后依次发送'}</span>
           </div>
           ${queuedList.map((q, idx) => {
-            const summary = [q.text.trim(), ...(q.refs || []).map(r => '@' + r.split('/').pop()), ...(q.attachments || []).map(a => a.name)]
+            const summary = [q.text, ...(q.refs || []).map(r => '@' + r.split('/').pop()), ...(q.attachments || []).map(a => a.name)]
               .filter(Boolean).join(' · ');
             return `
             <div class="composer-queue-item">
@@ -11278,7 +11420,7 @@
                 <span class="truncate">${escapeHtml(summary)}</span>
               </div>
               <div class="composer-queue-actions">
-                <button type="button" class="composer-queue-btn" data-withdraw-queued="${escapeHtml(q.id)}" title="撤回至输入框继续编辑">${icon('rotate-ccw', 11)} 撤回</button>
+                <button type="button" class="composer-queue-btn" data-withdraw-queued="${escapeHtml(q.id)}">${icon('rotate-ccw', 11)} 撤回</button>
                 <button type="button" class="composer-queue-drop" data-drop-queued="${escapeHtml(q.id)}" title="移除待发送消息" aria-label="移除待发送消息">${icon('x', 12)}</button>
               </div>
             </div>`;
@@ -11307,82 +11449,8 @@
         }
       });
 
-      const hasModelOverride = ov.model != null;
-      const observedDefaultModel = t.model || caps.defaultModel || '';
-      const currentModel = hasModelOverride ? ov.model : observedDefaultModel;
-      const modelOptions = caps.models.length
-        ? (caps.models.includes(currentModel) || !currentModel ? caps.models : [currentModel, ...caps.models])
-        : [];
-      const modelSelectorHtml = modelOptions.length ? `
-        <div class="composer-select-wrap">
-          <button type="button" class="composer-select-btn ${hasModelOverride ? 'is-overridden' : ''} ${state.openPopover === 'composer-model' ? 'open' : ''}" data-toggle-popover="composer-model" aria-haspopup="listbox" aria-expanded="${state.openPopover === 'composer-model'}" title="${hasModelOverride ? '所选模型（模拟请求，驱动未确认）' : '切换模型'}">
-            ${hasModelOverride ? '<span class="override-dot" aria-hidden="true"></span>' : ''}
-            <span class="mono">${escapeHtml(currentModel || '默认模型')}</span>
-            ${icon('chevron-down', 11)}
-          </button>
-          ${state.openPopover === 'composer-model' ? `
-            <div class="popover composer-select-menu" data-workbench-popover="openPopover" role="listbox" aria-label="选择模型">
-              <div class="composer-select-head">
-                <span>${escapeHtml(harnessName(t.provider))} 可用模型</span>
-              </div>
-              ${modelOptions.map(m => `
-                <button type="button" role="option" aria-selected="${currentModel === m}" class="pop-item ${currentModel === m ? 'active' : ''}" data-set-composer-param="model:${escapeHtml(m)}">
-                  <span class="mono truncate">${escapeHtml(m)}</span>
-                  ${currentModel === m ? icon('check', 13) : ''}
-                </button>
-              `).join('')}
-            </div>` : ''}
-        </div>` : '';
-
-      const hasEffortOverride = ov.effort != null;
-      const observedDefaultEffort = caps.defaultEffort || (caps.supportedEfforts || [])[0] || '';
-      const activeEffort = hasEffortOverride ? ov.effort : observedDefaultEffort;
-      const effortLabel = activeEffort ? (EFFORT_LABELS[activeEffort] || activeEffort) : '';
-      const effortSelectorHtml = (caps.supportedEfforts && caps.supportedEfforts.length && activeEffort) ? `
-        <div class="composer-select-wrap">
-          <button type="button" class="composer-select-btn ${hasEffortOverride ? 'is-overridden' : ''} ${state.openPopover === 'composer-effort' ? 'open' : ''}" data-toggle-popover="composer-effort" aria-haspopup="listbox" aria-expanded="${state.openPopover === 'composer-effort'}" title="思考强度">
-            ${hasEffortOverride ? '<span class="override-dot" aria-hidden="true"></span>' : icon('sliders', 12)}
-            <span>${escapeHtml(effortLabel)}</span>
-            ${icon('chevron-down', 11)}
-          </button>
-          ${state.openPopover === 'composer-effort' ? `
-            <div class="popover composer-select-menu" data-workbench-popover="openPopover" role="listbox" aria-label="选择思考强度">
-              <div class="composer-select-head">
-                <span>思考强度</span>
-              </div>
-              ${caps.supportedEfforts.map(ef => `
-                <button type="button" role="option" aria-selected="${activeEffort === ef}" class="pop-item ${activeEffort === ef ? 'active' : ''}" data-set-composer-param="effort:${escapeHtml(ef)}">
-                  <span>${escapeHtml(EFFORT_LABELS[ef] || ef)}</span>
-                  ${activeEffort === ef ? icon('check', 13) : ''}
-                </button>
-              `).join('')}
-            </div>` : ''}
-        </div>` : '';
-
-      const hasPermOverride = ov.permissionMode != null;
-      const permId = hasPermOverride ? ov.permissionMode : caps.defaultPermissionMode;
-      const activePerm = (caps.permissionModes || []).find(p => p.id === permId);
-      const permHint = hasPermOverride ? '所选权限（模拟请求，驱动未确认）' : '权限模式（驱动默认）';
-      const permSelectorHtml = (caps.permissionModes && caps.permissionModes.length && activePerm) ? `
-        <div class="composer-select-wrap">
-          <button type="button" class="composer-select-btn ${activePerm.dangerous ? 'is-danger' : (hasPermOverride ? 'is-overridden' : '')} ${state.openPopover === 'composer-perm' ? 'open' : ''}" data-toggle-popover="composer-perm" aria-haspopup="listbox" aria-expanded="${state.openPopover === 'composer-perm'}" title="${permHint}">
-            ${hasPermOverride && !activePerm.dangerous ? '<span class="override-dot" aria-hidden="true"></span>' : icon('shield', 12)}
-            <span>${escapeHtml(activePerm.label)}${activePerm.dangerous ? ' · 高危' : ''}${hasPermOverride ? ' · 待确认' : ''}</span>
-            ${icon('chevron-down', 11)}
-          </button>
-          ${state.openPopover === 'composer-perm' ? `
-            <div class="popover composer-select-menu" data-workbench-popover="openPopover" role="listbox" aria-label="选择权限模式">
-              <div class="composer-select-head">
-                <span>${permHint}</span>
-              </div>
-              ${caps.permissionModes.map(pm => `
-                <button type="button" role="option" aria-selected="${activePerm.id === pm.id}" class="pop-item ${activePerm.id === pm.id ? 'active' : ''} ${pm.dangerous ? 'is-danger' : ''}" data-set-composer-param="permissionMode:${escapeHtml(pm.id)}">
-                  <span>${escapeHtml(pm.label)}${pm.dangerous ? ' · 高危' : ''}</span>
-                  ${activePerm.id === pm.id ? icon('check', 13) : ''}
-                </button>
-              `).join('')}
-            </div>` : ''}
-        </div>` : '';
+      const fields = configFields(t, caps);
+      const selectors = Object.entries(fields).map(([key, field]) => renderConfigSelector(key, field, ov)).join('');
       const draft = state.draftsByThread[t.id] || '';
 
       const msgMenuEv = state.msgMenu ? (t.events || []).find(x => x.id === state.msgMenu.eventId) : null;
@@ -11420,6 +11488,7 @@
                     </span>` : ''}
                   ${icon('chevron-down', 11)}
                 </button>
+                <span class="chat-resume-hint" title="取消归档只改变归档状态，能否续聊以实际发送结果为准">${t.capabilities?.supportsNativeResume === true ? '支持原生续聊' : '原生上下文可能无法恢复'}</span>
               </div>
             </div>
           </div>
@@ -11467,9 +11536,9 @@
                 ${icon('lock', 14)}
                 <span class="truncate">会话已归档（只读）</span>
               </div>
-              <button type="button" class="btn-primary" style="flex-shrink:0;" data-unarchive-resume="${t.id}">
+              <button type="button" class="btn-primary" style="flex-shrink:0;" data-unarchive="${t.id}">
                 ${icon('rotate-ccw', 12)}
-                <span>恢复会话</span>
+                <span>取消归档</span>
               </button>
             </div>
           ` : nodeOffline ? `
@@ -11485,21 +11554,21 @@
             </div>
           ` : `
             ${queueStackHtml}
+            ${t.externalPreview ? '<div class="chat-cache-note">外部会话预览 · 发送后将模拟接管，请填写消息正文。</div>' : ''}
+            ${t.sendFeedback ? `<div class="chat-cache-note" role="status">${escapeHtml(t.sendFeedback)}</div>` : ''}
             <div class="composer-box">
               <div id="composer-trigger-popover"></div>
-              <input id="composer-file-input" type="file" multiple accept="image/*,.pdf,.log,.txt,.json,.csv,.md" class="hidden" />
+              <input id="composer-file-input" type="file" multiple accept="${caps.supportsImageAttachments ? 'image/*,' : ''}.pdf,.log,.txt,.json,.csv,.md" class="hidden" />
               ${chipItems.length ? `<div class="composer-chips">${chipItems.join('')}</div>` : ''}
               ${pendingGate ? `<div id="composer-gate-feedback" class="composer-gate-feedback" role="status" data-message="${needsAnswer ? '请先回答问题' : '请先处理审批'}，草稿已保留"></div>` : ''}
-              <textarea id="composer-textarea" class="composer-textarea" rows="1" aria-label="消息草稿" ${pendingGate ? 'aria-describedby="composer-gate-feedback"' : ''} placeholder="输入消息，@ 引用文件，/ 选择指令或技能">${escapeHtml(draft)}</textarea>
+              <textarea id="composer-textarea" class="composer-textarea" rows="1" aria-label="消息草稿" ${pendingGate ? 'aria-describedby="composer-gate-feedback"' : ''} placeholder="输入消息，@ 引用文件，/ 选择指令或技能"></textarea>
               <div class="composer-toolbar">
                 <div class="composer-left-tools">
-                  <button type="button" class="composer-plus-btn" data-action="pick-local-file" title="添加本地文件或图片（支持粘贴截图，单文件 ≤ 16 MiB）" aria-label="添加本地文件或图片">${icon('plus', 15)}</button>
-                  ${modelSelectorHtml}
-                  ${effortSelectorHtml}
-                  ${permSelectorHtml}
+                  <button type="button" class="composer-plus-btn" data-action="pick-local-file" title="添加本地文件${caps.supportsImageAttachments ? '或图片' : '（不支持图片）'} · 单文件 ≤ 16 MiB" aria-label="添加本地文件${caps.supportsImageAttachments ? '或图片' : ''}">${icon('plus', 15)}</button>
+                  ${selectors}
                 </div>
                 <div class="composer-right-actions">
-                  ${renderContextUsage(t, currentModel !== observedDefaultModel)}
+                  ${renderContextUsage(t, ov.model != null)}
                   ${pendingGate ? `
                     <button type="button" class="composer-gate-hint" data-locate-gate="${escapeHtml(pendingGate.id)}" aria-label="${needsAnswer ? '定位问题，回答后可发送' : '定位审批，处理后可发送'}" title="${needsAnswer ? '定位问题，回答后可发送' : '定位审批，处理后可发送'}">
                       ${icon('lock', 12)} <span>${needsAnswer ? '回答后可发送' : '处理审批后可发送'}</span>
@@ -11513,6 +11582,11 @@
           `}
         </div>
       `;
+      // HTML 解析会吃掉 textarea 起始换行，重绘后直接还原原始值。
+      const composerInput = el.querySelector('#composer-textarea');
+      const editInput = el.querySelector('#msg-revert-textarea');
+      if (composerInput) composerInput.value = draft;
+      if (editInput) editInput.value = state.editingMsg.draft;
       bindHoverFocusTooltip(el.querySelector('.chat-cache'));
       bindHoverFocusTooltip(el.querySelector('.composer-context'));
       syncComposerAction();
@@ -11580,7 +11654,7 @@
       const expanded = !single && Boolean(state.expandedTurnFiles[event.id]);
       const title = single ? `本轮变更 · ${files[0].path.split('/').pop()}` : `本轮变更 · ${files.length} 个文件`;
       const action = single
-        ? `data-open-file="${escapeHtml(files[0].path)}" title="点击查看 ${escapeHtml(files[0].path)}"`
+        ? `data-open-file="${escapeHtml(files[0].path)}" data-history="${escapeHtml(event.id)}" title="查看本轮只读快照"`
         : `data-toggle-turn-files="${escapeHtml(event.id)}" aria-expanded="${expanded}"`;
       return `
         <div>
@@ -11593,12 +11667,12 @@
             </span>
             <span class="tl-file-action">${single ? '查看 ›' : expanded ? '收起' : '展开'}</span>
           </button>
-          ${expanded ? `<div class="tl-file-list">${files.map(renderTurnFileItem).join('')}</div>` : ''}
+          ${expanded ? `<div class="tl-file-list">${files.map(file => renderTurnFileItem(file, event.id)).join('')}</div>` : ''}
         </div>`;
     }
 
-    function renderTurnFileItem(file) {
-      const entry = WORKSPACE_FILES[file.path];
+    function renderTurnFileItem(file, eventId) {
+      const entry = file.snapshot;
       const kind = entry ? fileChangeKind(entry) : 'modified';
       const cls = kind === 'added' ? 'is-added' : kind === 'deleted' ? 'is-deleted' : 'is-modified';
       const parts = file.path.split('/');
@@ -11606,7 +11680,7 @@
       const dir = parts.join('/');
       const path = escapeHtml(file.path);
       return `
-        <button type="button" class="tl-file-item ${cls}" data-open-file="${path}" title="点击查看 ${path}">
+        <button type="button" class="tl-file-item ${cls}" data-open-file="${path}" data-history="${escapeHtml(eventId)}" title="查看本轮只读快照 · ${path}">
           <span class="tl-file-item-left">
             <span class="tl-file-item-icon">${icon('file', 14)}</span>
             <span class="tl-file-item-name">${escapeHtml(name)}</span>
@@ -11756,7 +11830,7 @@
           || document.querySelector('.popover, #file-stage-search-input')) return;
 
       const t = activeThread();
-      if (files && !isNodeConnected(t.nodeId)) return;
+      if (files && (!isNodeConnected(t.nodeId) || isStageFileViewerOpen() && state.activeSnapshot)) return;
       const visiblePaths = nodes => nodes.flatMap(node =>
         node.kind === 'file' ? [node.path] : node.collapsed ? [] : visiblePaths(node.children));
       const keys = files
@@ -11803,7 +11877,7 @@
       if (isStageFileViewerOpen()) {
         const filePath = state.activeStageFilePath;
         const nameStart = filePath.lastIndexOf('/') + 1;
-        const f = WORKSPACE_FILES[filePath];
+        const f = stageFile(filePath);
         const hasDiff = isFileChanged(f);
         const savedMode = state.fileViewModeByPath[filePath];
         const viewMode = f.binary ? 'binary' : (savedMode === 'source' || savedMode === 'split' ? savedMode : (hasDiff ? 'split' : 'source'));
@@ -11841,6 +11915,7 @@
                 <span class="file-stage-path" title="${escapeHtml(filePath)}"><span class="file-stage-dir truncate">${escapeHtml(filePath.slice(0, nameStart))}</span><span class="file-stage-name truncate">${escapeHtml(filePath.slice(nameStart))}</span></span>
                 <button type="button" class="file-copy-path-btn" data-copy-text="${escapeHtml(filePath)}" title="复制文件路径" aria-label="复制文件路径">${icon('copy', 12)}</button>
               </div>
+              <span class="file-ro-hint">${state.activeSnapshot ? '历史快照 · 只读' : '实时文件'}</span>
               ${tailBadgeHtml}
             </div>
             <div class="file-stage-actions">
@@ -11961,6 +12036,7 @@
               <div class="stage-filter-tabs" role="tablist" aria-label="文件筛选">
                 <button type="button" role="tab" aria-selected="${state.stageFileFilter === 'all'}" class="stage-filter-btn ${state.stageFileFilter === 'all' ? 'active' : ''}" data-stage-file-filter="all">全部</button>
                 <button type="button" role="tab" aria-selected="${state.stageFileFilter === 'changed'}" class="stage-filter-btn ${state.stageFileFilter === 'changed' ? 'active' : ''}" data-stage-file-filter="changed">变更</button>
+              ${renderReviewButton(t)}
               </div>
               <button type="button" class="stage-refresh-btn" data-action="refresh-ws" title="刷新文件列表" aria-label="刷新文件列表">${icon('refresh', 13)}</button>
             </div>
@@ -12036,8 +12112,8 @@
           protocol: 'auriga-client-v1',
           nodeId: t.nodeId,
           sessionId: t.id,
-          harness: { id: t.provider, observedModel: t.model, explicitOverride: state.overridesByThread[t.id] || null },
-          promptCacheProtected: true,
+          harness: { id: t.provider, observed: { model: t.model ?? null, effort: t.effort ?? null, permissionMode: t.permissionMode ?? null }, explicitOverride: state.overridesByThread[t.id] || null },
+          simulated: true,
           subagentCount: subs.length,
           eventsCount: t.events.length,
           ...(focusedEv ? { inspectedEvent: focusedEv } : {})
@@ -12116,7 +12192,7 @@
 
     /** 将会话任务数据统一归一化为对齐真实契约 PlanChecklistPayload 的只读结构 */
     function resolveThreadPlanChecklist(t) {
-      if (!t || t.provider === 'pi') return { title: null, items: [] };
+      if (!t) return { title: null, items: [] };
       const normalizeStatus = (raw) => {
         if (raw === 'completed' || raw === 'done') return 'completed';
         if (raw === 'in_progress' || raw === 'inprogress' || raw === 'running' || raw === 'active') return 'in_progress';
@@ -12244,7 +12320,7 @@
         ? `${path}:L${sel.start}${sel.end > sel.start ? `-L${sel.end}` : ''}`
         : null;
       const copyLines = fileCopyLines(f);
-      const canQuoteToChat = !activeThread().archived && !isNotifierOnly();
+      const canQuoteToChat = !state.activeSnapshot && !activeThread().archived && !isNotifierOnly();
       const canQuoteWhole = kind !== 'deleted' && canQuoteToChat;
       return selectionRangeSpec ? `
         <div class="code-stage-footer has-selection" role="region" aria-label="已选代码行操作">
@@ -12282,7 +12358,7 @@
         button.parentElement.classList.toggle('selected', picked);
       }
       const template = document.createElement('template');
-      template.innerHTML = renderFileStageFooter(path, WORKSPACE_FILES[path]);
+      template.innerHTML = renderFileStageFooter(path, stageFile(path));
       const nextFooter = template.content.firstElementChild;
       footer.className = nextFooter.className;
       footer.toggleAttribute('aria-label', selected.path === path);
@@ -12571,7 +12647,7 @@
       const st = subagentStatusMeta(sa.status);
       const titleText = sa.title || sa.name || '未命名委派任务';
       const turnLabel = `第 ${sa.parentTurnIndex || 1} 轮`;
-      const provider = sa.provider || (thread && thread.provider) || 'codex';
+      const provider = sa.provider || thread?.provider;
       return `
         <div class="sub-detail-wrap">
           <div class="sub-detail-card">
@@ -12983,7 +13059,7 @@
         const hv = st.harnessView;
         const item = st.harnesses.find(h => h.id === hv.id);
         if (!item) { st.harnessView = null; return renderSettingsHarnesses(); }
-        const capsObj = HARNESS_CAPS[item.id] || { models: [], defaultModel: null, permissionModes: [], defaultPermissionMode: null };
+        const capsObj = effectiveCaps(targetNode.id, item.id);
         const permModes = capsObj.permissionModes || [];
         const nativeDefaultPermId = permModes.some(p => p.id === capsObj.defaultPermissionMode) ? capsObj.defaultPermissionMode : null;
         const effectivePermId = hv.defaultPermissionMode || nativeDefaultPermId;
@@ -12994,7 +13070,6 @@
           : '';
         const permBtnBadgeCls = currentPermObj && currentPermObj.id !== nativeDefaultPermId && currentPermObj.dangerous ? 'danger' : '';
         const dirty = isHarnessEditDirty(hv, item);
-        const pc = item.probedCaps || { probed: false, modelCount: 0, features: [] };
         return `
           <div class="st-pane-inner" data-testid="settings-harness-subview">
             <div class="st-subhead">
@@ -13024,13 +13099,16 @@
                 <div class="st-row-sub">仅支持二进制可执行文件，不支持 .cmd / .bat 脚本。</div>
               </div>
               <div class="st-row-col">
-                <div class="st-row-title">附加启动参数</div>
-                <input id="st-harness-args" class="st-input mono" value="${escapeHtml(hv.argsText)}" placeholder="选填，多个参数以空格分隔" />
+                <div class="st-row-title">协议入口参数 · 只读</div>
+                <div class="st-row-sub mono">${escapeHtml(item.entryArgs || '由驱动提供')}</div>
+                <div class="st-row-title">用户自定义参数</div>
+                <input id="st-harness-args" class="st-input mono" value="${escapeHtml(hv.argsText)}" placeholder="选填，留空不追加参数" ${item.source === 'builtin' ? 'disabled' : ''} />
+                <div class="st-row-sub">${item.source === 'builtin' ? '内置驱动仅使用协议入口。' : '仅追加显式填写的参数，不重复填写协议入口。'}</div>
               </div>
               <div class="st-row">
                 <div class="st-row-main">
                   <div class="st-row-title">默认权限</div>
-                  <div class="st-row-sub">新建会话时的初始权限。</div>
+                  <div class="st-row-sub">仅用于本机该驱动的新会话，不影响远程节点。</div>
                 </div>
                 ${permModes.length ? renderSettingsDropdown('harness-perm', permLabel, permModes.map(pm => {
                   const isNativeDef = pm.id === nativeDefaultPermId;
@@ -13049,13 +13127,10 @@
               <div class="st-row" data-testid="harness-probed-caps">
                 <div class="st-row-main">
                   <div class="st-row-title">驱动能力</div>
-                  <div class="st-row-sub">${pc.probed ? '基于最近一次探测或运行记录。' : '首次使用时自动探测。'}</div>
+                  <div class="st-row-sub">本机模拟能力 · 与会话和输入区共用</div>
                 </div>
                 <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
-                  ${pc.probed ? `
-                    <span class="st-badge ok">模型 ${pc.modelCount}</span>
-                    ${pc.features.map(f => `<span class="st-badge muted mono">${escapeHtml(f)}</span>`).join('')}
-                  ` : `<span class="st-badge muted">未探测</span>`}
+                  ${capabilityLabels(capsObj).map(label => `<span class="st-badge muted">${escapeHtml(label)}</span>`).join('')}
                 </div>
               </div>
               ${hv.error ? `
@@ -13167,8 +13242,9 @@
                   <input id="st-add-program" class="st-input mono" value="${escapeHtml(hv.program)}" placeholder="选填，留空从系统 PATH 查找" />
                 </div>
                 <div class="st-row-col">
-                  <div class="st-row-title">附加启动参数</div>
-                  <input id="st-add-args" class="st-input mono" value="${escapeHtml(hv.argsText)}" placeholder="选填，如 --acp" />
+                  <div class="st-row-title">用户自定义参数</div>
+                  <input id="st-add-args" class="st-input mono" value="${escapeHtml(hv.argsText)}" placeholder="选填，留空不追加参数" />
+                  <div class="st-row-sub">协议入口由驱动提供，此处只填写需要追加的参数。</div>
                 </div>
                 ${hv.error ? `
                   <div class="st-row-col">
@@ -13211,7 +13287,9 @@
             ${st.harnesses.map(h => {
               const ready = Boolean(h.readyByNode[targetNode.id]);
               const enabled = targetNode.harnesses.includes(h.id);
-              const hasOverride = Boolean(h.customProgram || h.customArgs || h.defaultPermissionMode);
+              const savedPermission = h.permissionsByNode?.[targetNode.id];
+              const permission = effectiveCaps(targetNode.id, h.id).permissionModes.find(pm => pm.id === savedPermission);
+              const hasOverride = Boolean(h.customProgram || h.customArgs || savedPermission);
               return `
                 <div class="st-row">
                   <div class="st-row-main">
@@ -13222,7 +13300,7 @@
                       <span class="st-badge muted">${h.source === 'custom' ? '自定义 ACP' : '内置'}</span>
                       ${hasOverride ? '<span class="st-badge accent">已自定义</span>' : ''}
                     </div>
-                    <div class="st-row-sub">${(() => { if (!h.defaultPermissionMode) return escapeHtml(h.installSummary || ''); const pm = (HARNESS_CAPS[h.id]?.permissionModes || []).find(x => x.id === h.defaultPermissionMode); return `默认权限：${escapeHtml(pm ? pm.label : h.defaultPermissionMode)}`; })()}</div>
+                    <div class="st-row-sub">${permission ? `本机默认权限：${escapeHtml(permission.label)}` : escapeHtml(h.installSummary || '')}</div>
                   </div>
                   <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
                     ${renderSettingsSwitch('toggle-harness', enabled, { extraAttr: `data-st-id="${escapeHtml(h.id)}"`, label: `启停 ${h.displayName}` })}
@@ -13970,7 +14048,7 @@
       const q = (rawQuery || '').trim().toLowerCase();
       const items = [];
       const t = activeThread();
-      const caps = HARNESS_CAPS[t.provider] || {};
+      const review = reviewAvailability(t);
 
       // 1. 快捷动作与原生指令
       const stageKeywords = { files: '变更树', plan: '步骤清单', subagents: '协同面板' };
@@ -13984,10 +14062,10 @@
         { id: 'act-theme', group: '快捷动作', label: '切换外观主题', badge: '主题', attr: 'data-action="cycle-theme"' },
         { id: 'act-raw', group: '快捷动作', label: '查看会话原始数据', badge: 'ACP JSON', attr: 'data-open-raw="1"' }
       ];
-      if (caps.supportsReview && !t.archived) {
+      if (review) {
         quickActions.splice(1, 0, {
-          id: 'act-review', group: '快捷动作', label: '插入审查指令 /review', badge: '原生指令',
-          keywords: `发起 ${harnessName(t.provider).toLowerCase()} 原生代码审查 发起代码审查`, attr: 'data-cmd-slash="review"'
+          id: 'act-review', group: '快捷动作', label: '发起原生代码审查', badge: review.reason || '原生操作',
+          keywords: 'review 审查', attr: `data-action="open-review" ${review.reason ? 'disabled' : ''}`
         });
       }
       quickActions.forEach(a => {
@@ -14119,6 +14197,43 @@
         .filter(control => control.tabIndex >= 0 && canFocusModalControl(control));
     }
 
+    function reviewAvailability(t) {
+      if (!threadCaps(t).supportsReview || t.archived || t.externalPreview ||
+          isNotifierOnly() || !isNodeConnected(t.nodeId)) return null;
+      const reason = state.editingMsg ? '请先结束消息编辑' : busyReason(t);
+      return { reason };
+    }
+
+    function renderReviewButton(t) {
+      const review = reviewAvailability(t);
+      return review ? `<button class="stage-filter-btn" data-action="open-review" title="${review.reason || '发起原生代码审查'}" ${review.reason ? 'disabled' : ''}>代码审查</button>` : '';
+    }
+
+    const reviewTargets = {
+      uncommittedChanges: ['未提交变更'],
+      baseBranch: ['基准分支', 'branch'],
+      commit: ['提交哈希', 'sha'],
+      custom: ['自定义审查指令', 'instructions']
+    };
+
+    function renderReviewDialog() {
+      const { type } = state.review;
+      const [label, field] = reviewTargets[type];
+      return `<div class="modal-mask" data-close-modal="mask">
+        <div class="modal-card" role="dialog" aria-modal="true" aria-label="原生代码审查" style="max-width:460px">
+          <div class="modal-body">
+            <strong>原生代码审查</strong>
+            <div class="st-row-sub">模拟原生操作，保留当前消息草稿，不会调用真实驱动。</div>
+            ${Object.entries(reviewTargets).map(([id, [name]]) => `
+              <button class="pop-item ${type === id ? 'active' : ''}" data-action="review-target" data-target="${id}" aria-pressed="${type === id}" ${type === id ? 'data-modal-initial-focus' : ''}>${name}${type === id ? icon('check', 14) : ''}</button>`).join('')}
+            ${field ? `<textarea class="st-input" id="review-value" aria-label="${label}" placeholder="请输入${label}" required></textarea>` : ''}
+            <div class="st-row"><button class="btn-secondary" data-close-modal="1">取消</button>
+              <button class="btn-primary" data-action="submit-review">发起审查</button></div>
+          </div>
+        </div>
+      </div>`;
+    }
+
     function renderModal(preferredFocus = document.activeElement) {
       if (isNotifierOnly()) {
         state.previewImage = null;
@@ -14213,6 +14328,8 @@
         if (state.settings.activeTab === 'devices' && state.settings.devices.issued) {
           ensurePairingCountdown();
         }
+      } else if (state.activeModal === 'review') {
+        root.innerHTML = renderReviewDialog();
       } else if (state.activeModal === 'cmd') {
         root.innerHTML = `
           <div class="modal-mask" data-close-modal="mask">
@@ -14232,7 +14349,10 @@
         const node = state.nodes.find(n => n.id === f.nodeId) || null;
         const isLocalTarget = Boolean(node && node.kind === 'local');
         const dirMeta = getDirMeta(f.nodeId, f.directory);
-        const caps = HARNESS_CAPS[f.harnessId] || null;
+        const caps = f.harnessId ? effectiveCaps(f.nodeId, f.harnessId) : null;
+        const model = f.overrides.model ?? caps?.defaultModel;
+        const permission = f.overrides.permissionMode ?? caps?.defaultPermissionMode;
+        const follow = kind => `<button type="button" class="pop-item" role="option" aria-selected="false" data-ns-pick="${kind}" data-ns-value="">跟随原生</button>`;
         const harnessList = node ? node.harnesses : [];
         const blockReason = nsBlockReason();
         // 重新渲染前记录弹窗内容滚动位置，避免交互后跳回顶部（窄屏尤其明显）
@@ -14271,14 +14391,14 @@
               <span class="ns-item-main">${harnessInner(id)}</span>
             </button>`).join('');
         } else if (f.openMenu === 'model' && caps) {
-          menuItems = caps.models.map(m => `
-            <button type="button" role="option" aria-selected="${m === f.model}" class="pop-item ${m === f.model ? 'active' : ''}" data-ns-pick="model" data-ns-value="${escapeHtml(m)}">
+          menuItems = follow('model') + caps.models.map(m => `
+            <button type="button" role="option" aria-selected="${m === model}" class="pop-item ${m === model ? 'active' : ''}" data-ns-pick="model" data-ns-value="${escapeHtml(m)}">
               <span class="ns-item-main mono">${escapeHtml(m)}</span>
               ${m === caps.defaultModel ? tag('驱动默认') : ''}
             </button>`).join('');
         } else if (f.openMenu === 'perm' && caps) {
-          menuItems = caps.permissionModes.map(p => `
-            <button type="button" role="option" aria-selected="${p.id === f.permissionMode}" class="pop-item ${p.id === f.permissionMode ? 'active' : ''}" data-ns-pick="perm" data-ns-value="${escapeHtml(p.id)}">
+          menuItems = follow('perm') + caps.permissionModes.map(p => `
+            <button type="button" role="option" aria-selected="${p.id === permission}" class="pop-item ${p.id === permission ? 'active' : ''}" data-ns-pick="perm" data-ns-value="${escapeHtml(p.id)}">
               <span class="ns-item-main">${escapeHtml(p.label)}</span>
               ${p.id === caps.defaultPermissionMode ? tag('驱动默认') : ''}
               ${p.dangerous ? tag('高危', 'danger') : ''}
@@ -14338,16 +14458,17 @@
             </div>`;
 
         // 模型和权限模式仅在 Harness 提供选项时展示。
-        const permObj = caps ? caps.permissionModes.find(p => p.id === f.permissionMode) : null;
-        const modelField = caps && caps.models.length ? `
+        const permObj = caps?.permissionModes.find(p => p.id === permission);
+        const modelField = caps && modelListHint(caps)
+          ? `<div class="ns-hint">${modelListHint(caps)} · 跟随原生</div>` : caps ? `
           <div>
             ${label('模型', 'ns-model')}
-            ${trigger('model', `<span class="mono truncate">${escapeHtml(f.model || '')}</span>${f.model === caps.defaultModel ? tag('驱动默认') : ''}`)}
+            ${trigger('model', `<span class="mono truncate">${escapeHtml(model || '原生默认')}</span>${tag(f.overrides.model ? '已覆写' : '跟随原生')}`)}
           </div>` : '';
         const permField = caps && caps.permissionModes.length ? `
           <div>
             ${label('权限模式', 'ns-perm')}
-            ${trigger('perm', `<span class="truncate">${escapeHtml(permObj ? permObj.label : '请选择权限模式')}</span>${permObj && permObj.id === caps.defaultPermissionMode ? tag('驱动默认') : ''}${permObj && permObj.dangerous ? tag('高危', 'danger') : ''}`, { cls: permObj && permObj.dangerous ? 'is-danger' : '' })}
+            ${trigger('perm', `<span class="truncate">${escapeHtml(permObj?.label || '原生默认')}</span>${tag(f.overrides.permissionMode ? '已覆写' : '跟随原生')}${permObj?.dangerous ? tag('高危', 'danger') : ''}`, { cls: permObj?.dangerous ? 'is-danger' : '' })}
           </div>` : '';
         const runParamsHtml = modelField || permField ? `
           <div>
@@ -14396,6 +14517,9 @@
                 <div>
                   ${label('驱动', 'ns-harness', true)}
                   ${harnessHtml}
+                  ${caps?.supportsNativeResume === false
+                    ? '<div class="ns-hint warn">临时会话 · 仅在原生上下文存续期间可续聊，回收或退出后可能需要新建会话。</div>'
+                    : caps?.supportsNativeResume === true ? '<div class="ns-hint">支持原生续聊</div>' : ''}
                 </div>
                 ${runParamsHtml}
                 ${f.error ? `<div class="ns-hint error">${icon('shield', 11)}<span>${escapeHtml(f.error)}</span></div>` : ''}
@@ -15233,6 +15357,16 @@
     // INTERACTION & EVENT DELEGATION
     // =========================================================================
 
+    function setThreadArchived(thread, archived) {
+      thread.archived = archived;
+      if (archived) {
+        thread.pinned = false;
+        thread.archivedAt = new Date(PROTOTYPE_NOW).toISOString();
+      } else {
+        delete thread.archivedAt;
+      }
+    }
+
     function fillComposer({ text = '', refs = [], attachments = [] }) {
       const id = activeThread().id;
       const current = state.draftsByThread[id] || '';
@@ -15244,6 +15378,10 @@
       state.mentionsByThread[id] = [...new Set([...mentions, ...refs])];
       const existing = state.attachmentsByThread[id] || [];
       state.attachmentsByThread[id] = [...existing, ...attachments.filter(a => !existing.some(b => b.id === a.id))];
+      focusUpdatedComposer();
+    }
+
+    function focusUpdatedComposer() {
       state.composerTrigger = null;
       renderChat();
       const input = document.getElementById('composer-textarea');
@@ -15284,36 +15422,75 @@
       showToast(t.preview);
     }
 
-    function sendUserPrompt() {
-      const textarea = document.getElementById('composer-textarea');
-      const t = activeThread();
-      if (t.archived || isNotifierOnly()) return;
-      const nodeObj = state.nodes.find(n => n.id === t.nodeId);
-      if (!nodeObj || nodeObj.status !== 'connected') {
+    function validatePrompt(t, { text, refs = [], attachments = [] }) {
+      if (t.archived || isNotifierOnly()) return false;
+      if (!isNodeConnected(t.nodeId)) {
         showToast('目标节点当前未连接，请先重连节点');
-        return;
+        return false;
       }
-      const text = textarea?.value ?? state.draftsByThread[t.id] ?? '';
-      const mentions = state.mentionsByThread[t.id] || [];
-      const attachments = state.attachmentsByThread[t.id] || [];
-      if (!text.trim() && !mentions.length && !attachments.length) return;
+      if (!text.trim() && (t.externalPreview || (!refs.length && !attachments.length))) {
+        showToast(t.externalPreview ? '外部接管直发需要正文，请先接管再单独发送附件或引用' : '请输入消息内容');
+        return false;
+      }
       if (t.events.some(isPendingGate)) {
         const feedback = document.getElementById('composer-gate-feedback');
         if (feedback) feedback.textContent = feedback.dataset.message;
-        return;
+        return false;
       }
+      if (queueFull(t)) {
+        showToast('宿主队列已满，草稿已保留');
+        return false;
+      }
+      const command = text.trimStart().match(/^\/(\S+)/)?.[1];
+      const hint = nativeCommandHint(t, command);
+      if (hint) {
+        showToast(hint);
+        return false;
+      }
+      if (attachments.some(a => a.isImage) && !threadCaps(t).supportsImageAttachments) {
+        showToast('当前驱动不支持图片，草稿已保留');
+        return false;
+      }
+      return true;
+    }
 
-      // 队列保留原始草稿，只在实际发送时为无正文的消息补充说明。
-      const message = { text, refs: mentions, attachments };
+    const mockSendFeedback = new Map([
+      ['failed', '模拟发送失败 · 宿主明确拒绝，草稿已保留，可稍后重试。'],
+      ['unknown', '模拟发送结果未知 · 草稿已保留，请先核对会话历史，避免重复发送。'],
+      ['resume-failed', '模拟原生恢复失败 · 原生上下文已被回收，无法续聊。历史和草稿已保留，请手动新建会话。']
+    ]);
+
+    function acceptMockPrompt(t) {
+      // 模拟宿主一次性回执。失败或结果未知时保留整个草稿，绝不自动重试。
+      const feedback = mockSendFeedback.get(demo.get('send'));
+      if (!t.demoReceiptShown && feedback) {
+        t.demoReceiptShown = true;
+        t.sendFeedback = feedback;
+        renderChat();
+        return false;
+      }
+      t.sendFeedback = null;
+      return true;
+    }
+
+    function sendUserPrompt() {
+      const t = activeThread();
+      const message = {
+        text: document.getElementById('composer-textarea')?.value ?? state.draftsByThread[t.id] ?? '',
+        refs: state.mentionsByThread[t.id] || [],
+        attachments: state.attachmentsByThread[t.id] || []
+      };
+      if (!validatePrompt(t, message) || !acceptMockPrompt(t)) return;
+      if (t.externalPreview) t.externalPreview = false;
       state.draftsByThread[t.id] = '';
       state.mentionsByThread[t.id] = [];
       state.attachmentsByThread[t.id] = [];
       state.composerTrigger = null;
-      if (t.status === 'running') {
+      if (t.status === 'running' || state.queuedByThread[t.id]?.length) {
         const queue = state.queuedByThread[t.id] ??= [];
         queue.push({ id: 'q-' + Date.now(), ...message });
         renderChat();
-        showToast('消息已排队，将在本轮结束后发送');
+        showToast(`已加入宿主队列 · ${queue.length}/${QUEUE_LIMIT}`);
         return;
       }
       startMockReply(t, message);
@@ -15321,45 +15498,48 @@
       scrollTimelineBottom();
     }
 
-    function startMockReply(t, message) {
+    function startMockReply(t, message, operation = null) {
       const now = new Date();
       const stamp = now.toISOString();
-      t.events.push({
+      if (!operation) t.events.push({
         id: 'ev-u-' + Date.now(),
         type: 'user',
         dateLabel: '今天',
         timestamp: stamp,
         refs: message.refs,
         attachments: message.attachments,
-        text: message.text.trim() || (message.attachments?.some(isImageAttachment)
-          ? '请查看随附的图片。'
-          : message.attachments?.length ? '请查看随附的本地文件。' : '请审阅引用的代码区间。')
+        text: message.text
       });
       t.status = 'running';
       t.idleWarning = null;
-      t.preview = `${harnessName(t.provider)} 正在处理消息…`;
+      t.preview = operation ? '正在模拟原生审查…' : `${harnessName(t.provider)} 正在处理消息…`;
       t.replyTimer = setTimeout(() => {
         delete t.replyTimer;
-        const ovModel = (state.overridesByThread[t.id] || {}).model || t.model;
         t.events.push({
           id: 'ev-a-' + Date.now(),
           type: 'assistant',
           dateLabel: '今天',
           timestamp: new Date().toISOString(),
           duration: '0.6s',
-          model: ovModel,
+          model: t.model,
           readOnlyTools: ['read_file DesktopWorkbenchApp.tsx (L1-40)'],
           readOnlyDur: '0.18s',
-          text: '已完成分析，相关改动可在右侧查看。',
-          fileChanges: [{ path: 'clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx', add: 42, del: 10 }]
+          operation,
+          text: operation ? `模拟原生审查已完成 · ${reviewTargets[operation.params.target.type][0]}（示例结果）` : '模拟分析已完成，示例改动可在右侧查看。',
+          fileChanges: snapshotChanges([{ path: 'clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx', add: 42, del: 10 }])
         });
-        t.status = 'done';
-        t.preview = '已更新，可在右侧查看变更';
-        const next = state.queuedByThread[t.id]?.shift();
-        if (next) startMockReply(t, next);
-        renderAfterReply(t);
+        t.preview = operation ? '模拟原生审查已完成' : '模拟分析已完成';
+        finishMockTurn(t);
       }, 650);
     }
+
+    function finishMockTurn(t) {
+      t.status = 'done';
+      const next = state.queuedByThread[t.id]?.shift();
+      if (next) startMockReply(t, next);
+      renderAfterReply(t);
+    }
+
     function renderAfterReply(thread) {
       // 模拟回复可能晚于会话切换；回看历史时保留读者所在位置。
       const sc = document.getElementById('timeline-scroll');
@@ -15433,7 +15613,7 @@
         openNsDirHistory();
         return;
       }
-      const btn = e.target.closest('[data-action], [data-rail], [data-status-filter], [data-node-scope], [data-toggle-popover], [data-toggle-node], [data-toggle-dir], [data-pin-dir], [data-open-dir-menu], [data-browse-external], [data-probe-node], [data-save-local-name], [data-st-action], [data-open-settings-tab], [data-usage-view], [data-usage-range], [data-usage-menu], [data-usage-pick], [data-usage-metric], [data-usage-sort], [data-usage-series], [data-usage-day], [data-usage-day-focus], [data-usage-clear-focus], [data-usage-reset-filters], [data-toggle-stream-sec], [data-toggle-stream-date], [data-toggle-archive-node], [data-toggle-archive-dir], [data-request-delete-dir], [data-confirm-delete-dir], [data-new-at-node], [data-new-at-dir], [data-toggle-pin], [data-open-session-menu], [data-open-rename], [data-confirm-rename], [data-toggle-archive], [data-unarchive-resume], [data-request-delete], [data-confirm-delete], [data-jump-thread], [data-ns-menu], [data-ns-pick], [data-ns-browse], [data-ns-toggle-worktree], [data-ns-harness-settings], [data-ns-db-close], [data-ns-db-go], [data-ns-db-pick], [data-ns-db-jump], [data-ns-db-create], [data-ns-db-create-cancel], [data-ns-db-create-confirm], [data-ns-db-select], [data-select-thread], [data-right-rail], [data-stage-section], [data-stage-file-filter], [data-toggle-stage-dir], [data-stage-back], [data-exit-file-view], [data-open-file], [data-set-file-view], [data-file-hunk-step], [data-file-search-step], [data-expand-diff-fold], [data-tree-quote-file], [data-copy-selected-lines], [data-copy-file-full], [data-toggle-turn-files], [data-open-subagent], [data-open-raw], [data-density], [data-pick-line], [data-quote-selection], [data-clear-lines], [data-quote-file], [data-open-ref], [data-rm-mention], [data-rm-attachment], [data-preview-image-att], [data-preview-msg-image], [data-close-preview], [data-pick-at-file], [data-pick-skill], [data-set-composer-param], [data-toggle-ro], [data-toggle-tool], [data-toggle-thinking], [data-toggle-compact], [data-scroll-bottom], [data-gate-nav], [data-refill-cancelled], [data-revert-msg], [data-revert-cancel], [data-revert-ask], [data-revert-confirm], [data-withdraw-queued], [data-drop-queued], [data-fork-msg], [data-msg-raw], [data-q-step], [data-q-pick], [data-q-toggle-all], [data-q-submit], [data-q-skip], [data-approve], [data-toggle-approval-more], [data-locate-gate], [data-cmd-slash], [data-copy-text], [data-close-modal], [data-set-theme], [data-create-session]');
+      const btn = e.target.closest('[data-action], [data-rail], [data-status-filter], [data-node-scope], [data-toggle-popover], [data-toggle-node], [data-toggle-dir], [data-pin-dir], [data-open-dir-menu], [data-probe-node], [data-save-local-name], [data-st-action], [data-open-settings-tab], [data-usage-view], [data-usage-range], [data-usage-menu], [data-usage-pick], [data-usage-metric], [data-usage-sort], [data-usage-series], [data-usage-day], [data-usage-day-focus], [data-usage-clear-focus], [data-usage-reset-filters], [data-toggle-stream-sec], [data-toggle-stream-date], [data-toggle-archive-node], [data-toggle-archive-dir], [data-request-delete-dir], [data-confirm-delete-dir], [data-new-at-node], [data-new-at-dir], [data-toggle-pin], [data-open-session-menu], [data-open-rename], [data-confirm-rename], [data-toggle-archive], [data-unarchive], [data-request-delete], [data-confirm-delete], [data-jump-thread], [data-ns-menu], [data-ns-pick], [data-ns-browse], [data-ns-toggle-worktree], [data-ns-harness-settings], [data-ns-db-close], [data-ns-db-go], [data-ns-db-pick], [data-ns-db-jump], [data-ns-db-create], [data-ns-db-create-cancel], [data-ns-db-create-confirm], [data-ns-db-select], [data-select-thread], [data-right-rail], [data-stage-section], [data-stage-file-filter], [data-toggle-stage-dir], [data-stage-back], [data-exit-file-view], [data-open-file], [data-set-file-view], [data-file-hunk-step], [data-file-search-step], [data-expand-diff-fold], [data-tree-quote-file], [data-copy-selected-lines], [data-copy-file-full], [data-toggle-turn-files], [data-open-subagent], [data-open-raw], [data-density], [data-pick-line], [data-quote-selection], [data-clear-lines], [data-quote-file], [data-open-ref], [data-rm-mention], [data-rm-attachment], [data-preview-image-att], [data-preview-msg-image], [data-close-preview], [data-pick-at-file], [data-pick-skill], [data-set-composer-param], [data-toggle-ro], [data-toggle-tool], [data-toggle-thinking], [data-toggle-compact], [data-scroll-bottom], [data-gate-nav], [data-refill-cancelled], [data-revert-msg], [data-revert-cancel], [data-revert-ask], [data-revert-confirm], [data-withdraw-queued], [data-drop-queued], [data-fork-msg], [data-msg-raw], [data-q-step], [data-q-pick], [data-q-toggle-all], [data-q-submit], [data-q-skip], [data-approve], [data-toggle-approval-more], [data-locate-gate], [data-copy-text], [data-close-modal], [data-set-theme], [data-create-session]');
 
       if (!btn) {
         if (state.usage.openMenu) {
@@ -15462,7 +15642,7 @@
         state.activeModal = null;
         renderModal();
         modalTrigger = document.activeElement;
-        if (state.mainView === 'usage' && btn.matches('[data-open-file], [data-open-raw], [data-cmd-slash]')) {
+        if (state.mainView === 'usage' && btn.matches('[data-open-file], [data-open-raw], [data-action="open-review"]')) {
           state.mainView = 'chat';
           renderAll();
         }
@@ -15653,12 +15833,6 @@
         return;
       }
 
-      if (btn.hasAttribute('data-browse-external')) {
-        e.stopPropagation();
-        closeWorkbenchPopover('dirMenu', true);
-        showToast('原型暂不支持浏览或导入外部会话');
-        return;
-      }
 
       if (btn.hasAttribute('data-open-dir-menu')) {
         e.stopPropagation();
@@ -15785,12 +15959,11 @@
         } else if (kind === 'harness') {
           f.harnessId = value;
           resetNsHarnessParams();
-        } else if (kind === 'model') {
-          f.model = value;
-          f.modelTouched = true;
-        } else if (kind === 'perm') {
-          f.permissionMode = value;
-          f.permTouched = true;
+        } else if (kind === 'model' || kind === 'perm') {
+          const key = kind === 'model' ? 'model' : 'permissionMode';
+          const field = configFields({}, effectiveCaps(f.nodeId, f.harnessId))[key];
+          if (!value || value === field.fallback) delete f.overrides[key];
+          else if (field.options.some(o => o.id === value)) f.overrides[key] = value;
         } else if (kind === 'branch') {
           f.baseBranch = value;
         } else if (kind === 'dir') {
@@ -16103,10 +16276,10 @@
           case 'reload-harness-env': {
             if (!st.reloadDemoTriggered) {
               st.reloadDemoTriggered = true;
-              const gem = st.availableCatalog.find(c => c.harnessId === 'gemini-cli');
-              if (gem) {
-                gem.installed = true;
-                gem.detectedProgram = '/usr/local/bin/gemini';
+              for (const item of st.availableCatalog) {
+                if (!item.demoProgramAfterReload) continue;
+                item.installed = true;
+                item.detectedProgram = item.demoProgramAfterReload;
               }
             }
             st.newCatalogDetected = countInstalledUnaddedCatalog();
@@ -16132,16 +16305,19 @@
             return;
           }
           case 'open-harness-edit': {
+            const localNode = state.nodes.find(n => n.kind === 'local');
+            if (!localNode) return;
             const hid = btn.getAttribute('data-st-id');
             const item = st.harnesses.find(h => h.id === hid);
             if (!item) return;
             st.harnessView = {
               mode: 'edit',
               id: item.id,
+              nodeId: localNode.id,
               displayName: item.displayName,
               program: item.customProgram || '',
               argsText: item.customArgs || '',
-              defaultPermissionMode: item.defaultPermissionMode || null,
+              defaultPermissionMode: item.permissionsByNode?.[localNode.id] || null,
               error: null
             };
             renderModal();
@@ -16183,13 +16359,11 @@
               readyByNode: { 'local-mac': true },
               version: '目录探测',
               customProgram: '',
-              customArgs: (entry.defaultArgs || []).join(' '),
-              defaultPermissionMode: null,
-              probedCaps: { probed: false, modelCount: 0, features: [] },
+              entryArgs: (entry.defaultArgs || []).join(' '),
+              customArgs: '',
               installCommand: entry.installCommand,
               installSummary: entry.summary
             });
-            HARNESS_CAPS[entry.harnessId] = HARNESS_CAPS[entry.harnessId] || { models: [], defaultModel: null, permissionModes: [], defaultPermissionMode: null };
             const localNode = state.nodes.find(n => n.kind === 'local');
             if (localNode && !localNode.harnesses.includes(entry.harnessId)) {
               localNode.harnesses.push(entry.harnessId);
@@ -16208,7 +16382,8 @@
           case 'set-harness-perm': {
             if (st.harnessView && st.harnessView.mode === 'edit') {
               const v = btn.getAttribute('data-st-value') || null;
-              const capsObj = HARNESS_CAPS[st.harnessView.id] || {};
+              const capsObj = effectiveCaps(st.harnessView.nodeId, st.harnessView.id);
+              if (v && !capsObj.permissionModes.some(pm => pm.id === v)) return;
               st.harnessView.defaultPermissionMode = (v && v !== capsObj.defaultPermissionMode) ? v : null;
               renderModal();
             }
@@ -16245,7 +16420,10 @@
             }
             item.customProgram = check.value;
             item.customArgs = String(argsInput || '').trim();
-            item.defaultPermissionMode = st.harnessView.defaultPermissionMode || null;
+            const { nodeId, defaultPermissionMode } = st.harnessView;
+            item.permissionsByNode ??= {};
+            if (defaultPermissionMode) item.permissionsByNode[nodeId] = defaultPermissionMode;
+            else delete item.permissionsByNode[nodeId];
             st.harnessView = null;
             renderAll();
             showToast(`已保存 ${item.displayName} 配置`);
@@ -16283,12 +16461,9 @@
               version: 'ACP',
               customProgram: check.value,
               customArgs: rawArgs,
-              defaultPermissionMode: null,
-              probedCaps: { probed: false, modelCount: 0, features: [] },
               installCommand: `${check.value || rawId} --version`,
               installSummary: '自定义 ACP 驱动，首次使用时检测可用功能'
             });
-            HARNESS_CAPS[rawId] = { models: [], defaultModel: null, permissionModes: [], defaultPermissionMode: null };
             const localNode = state.nodes.find(n => n.kind === 'local');
             if (localNode && !localNode.harnesses.includes(rawId)) {
               localNode.harnesses.push(rawId);
@@ -16631,7 +16806,8 @@
               showToast('已移除远程节点连接');
             } else if (cf.kind === 'remove-harness') {
               st.harnesses = st.harnesses.filter(h => h.id !== cf.payload);
-              state.nodes.forEach(n => { n.harnesses = n.harnesses.filter(h => h !== cf.payload); });
+              const local = state.nodes.find(n => n.kind === 'local');
+              if (local) local.harnesses = local.harnesses.filter(h => h !== cf.payload);
               st.harnessView = null;
               renderAll();
               showToast('已移除自定义 ACP 驱动');
@@ -16765,11 +16941,7 @@
         const tid = btn.getAttribute('data-toggle-archive');
         const target = state.threads.find(x => x.id === tid);
         if (target) {
-          target.archived = !target.archived;
-          if (target.archived) target.pinned = false;
-          // 归档时记录归档时间（归档视图会话排序依据），恢复时清除
-          if (target.archived) target.archivedAt = new Date(PROTOTYPE_NOW).toISOString();
-          else delete target.archivedAt;
+          setThreadArchived(target, !target.archived);
           state.sessionMenu = null;
           if (target.archived && state.activeThreadId === target.id && state.railMode !== 'archived') {
             const fallback = state.threads.find(x => !x.archived);
@@ -16782,17 +16954,16 @@
             }
           }
           renderAll();
-          showToast(target.archived ? `已归档：${toastSessionName(target.title)}` : `已恢复会话：${toastSessionName(target.title)}`);
+          showToast(target.archived ? `已归档：${toastSessionName(target.title)}` : `已取消归档：${toastSessionName(target.title)}`);
         }
         return;
       }
 
-      if (btn.hasAttribute('data-unarchive-resume')) {
-        const tid = btn.getAttribute('data-unarchive-resume');
+      if (btn.hasAttribute('data-unarchive')) {
+        const tid = btn.getAttribute('data-unarchive');
         const target = state.threads.find(x => x.id === tid);
         if (target) {
-          target.archived = false;
-          target.preview = '已从归档快照恢复 · 等待新指令';
+          setThreadArchived(target, false);
           state.activeThreadId = target.id;
           state.railMode = state.lastWorkRailMode || 'tree';
           state.sidebarOpen = true;
@@ -16895,6 +17066,7 @@
           state.fileReturnState = null;
           if (window.innerWidth < STAGE_DOCK_MIN) state.stageOpen = false;
           state.activeStageFilePath = null;
+          state.activeSnapshot = null;
           state.activeStageSubagentId = null;
           if (state.stageSection === 'raw') state.stageSection = 'plan';
           renderAll();
@@ -16913,6 +17085,7 @@
         state.editingMsg = null;
         state.pendingGateCursor = 0;
         state.activeStageFilePath = null;
+        state.activeSnapshot = null;
         state.activeStageFileRange = null;
         state.fileReturnState = null;
         state.activeStageSubagentId = null;
@@ -16938,6 +17111,7 @@
           if (!fromRail && nextSec === 'subagents') state.activeStageSubagentId = null;
           if (state.activeStageFilePath) {
             state.activeStageFilePath = null;
+            state.activeSnapshot = null;
             state.activeStageFileRange = null;
             if (state.autoCollapsedSidebarForFile) {
               state.sidebarOpen = true;
@@ -16996,7 +17170,10 @@
           if (parts[0] > 0) range = { start: parts[0], end: parts[1] || parts[0] };
         }
         state.openPopover = null;
-        openFileInStage(path, range, preferredMode);
+        const eventId = btn.dataset.history;
+        const history = eventId && activeThread().events.find(ev => ev.id === eventId)?.fileChanges?.find(file => file.path === path);
+        if (eventId && !history) return showToast('本轮没有可用的历史快照');
+        openFileInStage(path, range, preferredMode, history || null);
         return;
       }
 
@@ -17012,7 +17189,7 @@
 
       if (btn.hasAttribute('data-file-hunk-step')) {
         const step = Number(btn.getAttribute('data-file-hunk-step')) || 1;
-        const f = state.activeStageFilePath ? WORKSPACE_FILES[state.activeStageFilePath] : null;
+        const f = state.activeStageFilePath ? stageFile(state.activeStageFilePath) : null;
         if (f && !f.binary) {
           const diff = computeAlignedDiffModel(f.orig, f.next);
           const { hunkCount } = diff;
@@ -17056,7 +17233,7 @@
 
       if (btn.hasAttribute('data-copy-selected-lines')) {
         const p = btn.getAttribute('data-copy-selected-lines');
-        const f = WORKSPACE_FILES[p];
+        const f = stageFile(p);
         const sel = state.lineSelection;
         if (f && sel.path === p && sel.start != null) {
           const text = fileCopyLines(f).slice(Math.max(0, sel.start - 1), sel.end).join('\n');
@@ -17067,7 +17244,7 @@
 
       if (btn.hasAttribute('data-copy-file-full')) {
         const p = btn.getAttribute('data-copy-file-full');
-        const f = WORKSPACE_FILES[p];
+        const f = stageFile(p);
         if (f) {
           const lines = fileCopyLines(f);
           copyText(lines.join('\n'), f.truncated
@@ -17208,21 +17385,12 @@
         const k = raw.slice(0, sep);
         const v = raw.slice(sep + 1);
         const t = activeThread();
-        const caps = HARNESS_CAPS[t.provider] || {};
+        const caps = threadCaps(t);
         const nextOv = { ...(state.overridesByThread[t.id] || {}) };
-        if (k === 'model') {
-          const defModel = t.model || caps.defaultModel || '';
-          if (v === defModel) delete nextOv.model;
-          else nextOv.model = v;
-        } else if (k === 'effort') {
-          const defEffort = caps.defaultEffort || (caps.supportedEfforts || [])[0] || '';
-          if (v === defEffort) delete nextOv.effort;
-          else nextOv.effort = v;
-        } else if (k === 'permissionMode') {
-          const defPerm = caps.defaultPermissionMode || ((caps.permissionModes || [])[0]?.id ?? '');
-          if (v === defPerm) delete nextOv.permissionMode;
-          else nextOv.permissionMode = v;
-        }
+        const field = configFields(t, caps)[k];
+        if (!field || (v && !field.options.some(o => o.id === v))) return;
+        if (!v || v === (field.observed ?? field.fallback)) delete nextOv[k];
+        else nextOv[k] = v;
         if (Object.keys(nextOv).length) state.overridesByThread[t.id] = nextOv;
         else delete state.overridesByThread[t.id];
         state.openPopover = null;
@@ -17274,6 +17442,22 @@
         return;
       }
 
+      if (btn.matches('[data-revert-msg], [data-revert-ask], [data-revert-confirm]')) {
+        const t = activeThread();
+        const reason = revertBlockedReason(t);
+        if (reason) return showToast(reason);
+        const editing = state.editingMsg;
+        if (!btn.hasAttribute('data-revert-msg') && editing?.threadId !== t.id) return;
+        const eventId = btn.dataset.revertMsg ?? editing.eventId;
+        const original = t.events.find(ev => ev.id === eventId);
+        if (original?.type !== 'user' || original.promptStatus === 'cancelled_queued') return;
+        if (btn.hasAttribute('data-revert-confirm') && !editing.confirming) return;
+        if (!btn.hasAttribute('data-revert-msg')) {
+          if (!validatePrompt(t, { text: editing.draft, refs: original.refs, attachments: original.attachments })) return;
+          if (btn.hasAttribute('data-revert-confirm') && !acceptMockPrompt(t)) return;
+        }
+      }
+
       if (btn.hasAttribute('data-revert-msg')) {
         const evId = btn.getAttribute('data-revert-msg');
         const t = activeThread();
@@ -17301,10 +17485,6 @@
 
       if (btn.hasAttribute('data-revert-ask')) {
         if (state.editingMsg) {
-          if (!state.editingMsg.draft.trim()) {
-            showToast('请输入修改后的内容');
-            return;
-          }
           state.editingMsg.confirming = true;
           renderChat();
         }
@@ -17317,13 +17497,13 @@
         if (ed && ed.threadId === t.id) {
           const idx = (t.events || []).findIndex(x => x.id === ed.eventId);
           if (idx >= 0) {
-            const nextText = ed.draft.trim();
-            t.events[idx].text = nextText;
+            t.events[idx].text = ed.draft;
             t.events = t.events.slice(0, idx + 1);
             state.editingMsg = null;
             t.status = 'running';
             renderAll();
-            setTimeout(() => {
+            t.replyTimer = setTimeout(() => {
+              delete t.replyTimer;
               const now = new Date();
               const stamp = now.toISOString();
               t.events.push({
@@ -17332,11 +17512,10 @@
                 dateLabel: '今天',
                 timestamp: stamp,
                 duration: '0.5s',
-                model: (state.overridesByThread[t.id] || {}).model || t.model,
+                model: t.model,
                 text: `已根据修改后的消息重新回复。后续对话已回退，磁盘文件未改动。`
               });
-              t.status = 'done';
-              renderAfterReply(t);
+              finishMockTurn(t);
             }, 450);
             showToast('已回退后续对话并重新发送');
           }
@@ -17347,13 +17526,17 @@
       if (btn.hasAttribute('data-withdraw-queued') || btn.hasAttribute('data-drop-queued')) {
         const id = activeThread().id;
         const withdraw = btn.hasAttribute('data-withdraw-queued');
+        if (withdraw && hasComposerDraft(id)) return;
         const qid = withdraw ? btn.dataset.withdrawQueued : btn.dataset.dropQueued;
         const queue = state.queuedByThread[id] || [];
         const item = queue.find(q => q.id === qid);
         if (!item) return;
         state.queuedByThread[id] = queue.filter(q => q !== item);
         if (withdraw) {
-          fillComposer(item);
+          state.draftsByThread[id] = item.text ?? '';
+          state.mentionsByThread[id] = item.refs ?? [];
+          state.attachmentsByThread[id] = item.attachments ?? [];
+          focusUpdatedComposer();
           showToast('消息已放回输入框');
         } else {
           item.attachments?.forEach(releaseDraftPreview);
@@ -17367,21 +17550,20 @@
         const cur = activeThread();
         const nodeObj = state.nodes.find(n => n.id === cur.nodeId);
         const nodeOffline = !nodeObj || nodeObj.status !== 'connected';
-        if (cur.archived || nodeOffline) return;
-        const blocked = forkUnavailableReason(cur);
+        if (cur.archived || cur.externalPreview || nodeOffline) return;
+        const blocked = busyReason(cur);
         if (blocked) {
           showToast(blocked);
           return;
         }
-        const caps = HARNESS_CAPS[cur.provider] || {};
+        const caps = threadCaps(cur);
         const evId = btn.getAttribute('data-fork-msg');
         const targetIdx = cur.events.findIndex(e => e.id === evId);
         const targetEv = cur.events[targetIdx];
         if (!canForkAt(caps, targetEv, cur.events.findLast(isAssistantComplete))) return;
-        const clonedEvents = JSON.parse(JSON.stringify(cur.events.slice(0, targetIdx + 1)));
-        const clonedOlder = (!state.loadedOlderByThread[cur.id] && cur.olderEvents && cur.olderEvents.length)
-          ? JSON.parse(JSON.stringify(cur.olderEvents))
-          : undefined;
+        const atEnd = caps.forkLevel === 'session' || targetIdx === cur.events.length - 1;
+        const clonedEvents = structuredClone(atEnd ? cur.events : cur.events.slice(0, targetIdx + 1));
+        const clonedOlder = state.loadedOlderByThread[cur.id] ? undefined : structuredClone(cur.olderEvents);
 
         const newId = 'th-fork-' + Date.now();
         const baseTitle = cur.title.replace(/\s*\(Fork(?:\s+\d+)?\)\s*$/, '');
@@ -17398,24 +17580,22 @@
           branch: cur.branch,
           topology: cur.topology,
           provider: cur.provider,
-          model: cur.model,
+          model: null,
           title: forkTitle,
           preview: previewSnippet || '同目录分叉会话',
           time: '刚刚',
           status: 'done',
           pinned: false,
           archived: false,
-          turnUsages: cur.turnUsages ? JSON.parse(JSON.stringify(cur.turnUsages)) : undefined,
-          planChecklist: cur.planChecklist ? JSON.parse(JSON.stringify(cur.planChecklist)) : null,
-          planDoc: cur.planDoc ? JSON.parse(JSON.stringify(cur.planDoc)) : null,
+          // 只有会话末尾有完整的用量和计划样例，历史分叉不带入后续状态。
+          turnUsages: atEnd ? structuredClone(cur.turnUsages) : undefined,
+          planChecklist: atEnd ? structuredClone(cur.planChecklist) : null,
+          planDoc: atEnd ? structuredClone(cur.planDoc) : null,
           subagents: [],
           olderEvents: clonedOlder,
           events: clonedEvents
         };
 
-        if (state.overridesByThread[cur.id]) {
-          state.overridesByThread[newId] = JSON.parse(JSON.stringify(state.overridesByThread[cur.id]));
-        }
         if (state.loadedOlderByThread[cur.id]) {
           state.loadedOlderByThread[newId] = true;
         }
@@ -17427,7 +17607,7 @@
         state.editingMsg = null;
         renderAll();
         scrollTimelineBottom();
-        showToast(caps.supportsTurnFork ? '已从此处分叉新会话' : '已从会话末尾分叉新会话');
+        showToast(caps.forkLevel === 'turn' ? '已从此处分叉新会话' : '已从会话末尾分叉新会话');
         return;
       }
 
@@ -17528,9 +17708,42 @@
         return;
       }
 
-      if (btn.hasAttribute('data-cmd-slash')) {
-        const slashCmd = btn.getAttribute('data-cmd-slash');
-        fillComposer({ text: `/${slashCmd} ` });
+      if (btn.dataset.action === 'open-review') {
+        const t = activeThread();
+        if (reviewAvailability(t)?.reason !== '') return;
+        state.review = { sessionId: t.id, type: 'uncommittedChanges' };
+        state.activeModal = 'review';
+        renderModal(modalTrigger);
+        return;
+      }
+      if (btn.dataset.action === 'review-target') {
+        state.review.type = btn.dataset.target;
+        renderModal();
+        document.getElementById('review-value')?.focus();
+        return;
+      }
+      if (btn.dataset.action === 'submit-review') {
+        const t = activeThread();
+        const { sessionId, type } = state.review;
+        const availability = reviewAvailability(t);
+        if (t.id !== sessionId || availability?.reason !== '') {
+          showToast(availability?.reason || '当前会话无法审查');
+          return;
+        }
+        const field = reviewTargets[type][1];
+        const input = document.getElementById('review-value');
+        if (field && !input.value.trim()) {
+          input.focus();
+          showToast('请填写审查目标');
+          return;
+        }
+        const target = field ? { type, [field]: input.value } : { type };
+        const operation = { method: 'session_review', params: { sessionId, target } };
+        state.activeModal = null;
+        renderModal();
+        startMockReply(t, null, operation);
+        renderAll();
+        scrollTimelineBottom();
         return;
       }
       if (btn.hasAttribute('data-locate-gate')) {
@@ -17592,19 +17805,17 @@
           const err = validateNsBranch(newBranch, (meta && meta.branches) || []);
           if (err) { f.error = err; renderModal(); return; }
         }
-        const caps = HARNESS_CAPS[f.harnessId] || null;
         // 零覆写：未改选或等于驱动默认项时一律提交 null；基线分支等于当前分支时省略
         const params = {
           workspacePath: targetDir,
           harnessId: f.harnessId,
           title: f.title.trim() || null,
-          model: caps && f.modelTouched && f.model !== caps.defaultModel ? f.model : null,
-          permissionMode: caps && f.permTouched && f.permissionMode !== caps.defaultPermissionMode ? f.permissionMode : null,
+          model: f.overrides.model ?? null,
+          permissionMode: f.overrides.permissionMode ?? null,
           useWorktree: f.useWorktree,
           baseBranch: f.useWorktree && meta && f.baseBranch && f.baseBranch !== meta.currentBranch ? f.baseBranch : null,
           newBranch: newBranch || null
         };
-        console.info('[prototype] session_create', params);
         const dirBase = targetDir.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'workspace';
         const matchedProj = PROJECT_NAMES.find(name => name.toLowerCase() === dirBase.toLowerCase()) || 'Auriga';
         const title = params.title || `新建 ${dirBase} 会话`;
@@ -17622,7 +17833,8 @@
           branch: f.useWorktree ? (params.newBranch || `${f.harnessId}/wt-${id.slice(-4)}`) : ((meta && meta.currentBranch) || '—'),
           topology: f.useWorktree ? 'Worktree' : '原目录',
           provider: f.harnessId,
-          model: caps?.defaultModel || null,
+          capabilities: { supportsNativeResume: effectiveCaps(targetNodeId, f.harnessId).supportsNativeResume },
+          model: null,
           title,
           preview: '等待第一条消息',
           time: '刚刚',
@@ -17983,7 +18195,7 @@
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && !state.activeModal && isStageFileViewerOpen()) {
-        const f = WORKSPACE_FILES[state.activeStageFilePath];
+        const f = stageFile(state.activeStageFilePath);
         if (f && !f.binary) {
           e.preventDefault();
           state.fileSearchOpen = true;
