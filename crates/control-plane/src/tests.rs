@@ -11889,26 +11889,67 @@ mod cp01_session_init_config_tests {
     #[tokio::test]
     async fn sess_065_rejected_open_configuration_closes_without_binding() {
         use crate::ports::harness::SessionConfigApplyError;
+        use auriga_contract::{SessionOptionDescriptorWire, SessionOptionScopeWire};
 
-        for (startup_applied, invalid_open_caps) in [(true, true), (false, true), (false, false)] {
+        enum Rejection {
+            Permission,
+            Extension,
+            PartialApply,
+        }
+
+        for (startup_applied, rejection) in [
+            (true, Rejection::Permission),
+            (false, Rejection::Permission),
+            (false, Rejection::Extension),
+            (false, Rejection::PartialApply),
+        ] {
             let state = readiness_driver();
-            let expected_error = if invalid_open_caps {
-                state
-                    .opened_caps_by_harness
-                    .lock()
-                    .unwrap()
-                    .insert("driver".into(), HarnessCapabilities::default());
-                ContractErrorCategory::CapabilityUnsupported
-            } else {
-                *state.partial_set_config_error.lock().unwrap() =
-                    Some(SessionConfigApplyError::with_applied_patch(
-                        ContractErrorCategory::InvalidRequest,
-                        SessionOptionPatch {
-                            permission_mode: Some("auto".into()),
-                            ..SessionOptionPatch::default()
-                        },
-                    ));
-                ContractErrorCategory::InvalidRequest
+            let mut create = permission_request("driver", "auto");
+            let expected_error = match rejection {
+                Rejection::Permission => {
+                    state
+                        .opened_caps_by_harness
+                        .lock()
+                        .unwrap()
+                        .insert("driver".into(), HarnessCapabilities::default());
+                    ContractErrorCategory::CapabilityUnsupported
+                }
+                Rejection::Extension => {
+                    let mut catalog = full_acp_caps();
+                    catalog
+                        .option_descriptors
+                        .push(SessionOptionDescriptorWire {
+                            key: "color".into(),
+                            label: "Color".into(),
+                            scope: SessionOptionScopeWire::Session,
+                            description: None,
+                            choices: Vec::new(),
+                            default_value: None,
+                        });
+                    state
+                        .caps_by_harness
+                        .lock()
+                        .unwrap()
+                        .insert("driver".into(), catalog);
+                    state
+                        .opened_caps_by_harness
+                        .lock()
+                        .unwrap()
+                        .insert("driver".into(), full_acp_caps());
+                    create.session_options = [("color".into(), "green".into())].into();
+                    ContractErrorCategory::CapabilityUnsupported
+                }
+                Rejection::PartialApply => {
+                    *state.partial_set_config_error.lock().unwrap() =
+                        Some(SessionConfigApplyError::with_applied_patch(
+                            ContractErrorCategory::InvalidRequest,
+                            SessionOptionPatch {
+                                permission_mode: Some("auto".into()),
+                                ..SessionOptionPatch::default()
+                            },
+                        ));
+                    ContractErrorCategory::InvalidRequest
+                }
             };
             state
                 .consume_initial
@@ -11917,7 +11958,7 @@ mod cp01_session_init_config_tests {
             let sink = Arc::new(TrackingSnapshotSink::default());
             let (app, mut owner) =
                 discovery_client(state.clone(), store.clone(), sink.clone(), Arc::default()).await;
-            let sid = readiness_session(&mut owner, permission_request("driver", "auto")).await;
+            let sid = readiness_session(&mut owner, create).await;
             let hub = app.session_hub();
             let revisions = hub.subscribe_summary_revisions();
             let before = *revisions.borrow();
@@ -11932,13 +11973,14 @@ mod cp01_session_init_config_tests {
             assert_eq!(state.shutdown_calls.load(Ordering::SeqCst), 1);
             assert_eq!(
                 state.set_config_calls.load(Ordering::SeqCst),
-                usize::from(!invalid_open_caps)
+                usize::from(matches!(rejection, Rejection::PartialApply))
             );
             assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
             assert_eq!(store.bind_calls.load(Ordering::SeqCst), 0);
             assert_eq!(store.get_session(&sid).unwrap().unwrap(), row);
             assert_eq!(*revisions.borrow(), before);
             assert_eq!(hub.session_configs()[&sid], config);
+            assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
             assert!(!sink.is_dirty(&sid));
 
             state.opened_caps_by_harness.lock().unwrap().clear();
@@ -11954,17 +11996,30 @@ mod cp01_session_init_config_tests {
     async fn sess_066_failed_resume_publishes_only_persistently_applied_config() {
         use crate::ports::harness::SessionConfigApplyError;
 
-        for (runtime_only, partial) in [(false, true), (true, true), (false, false)] {
+        enum Rejection {
+            PersistentPartial,
+            RuntimePartial,
+            Apply,
+            Validation,
+        }
+
+        for rejection in [
+            Rejection::PersistentPartial,
+            Rejection::RuntimePartial,
+            Rejection::Apply,
+            Rejection::Validation,
+        ] {
             let state = readiness_driver();
-            state
-                .reapply_on_resume
-                .store(runtime_only, Ordering::SeqCst);
+            state.reapply_on_resume.store(
+                matches!(rejection, Rejection::RuntimePartial),
+                Ordering::SeqCst,
+            );
             *state.opened_initial_model.lock().unwrap() = Some("gemini-2.5-pro".into());
             *state.opened_initial_mode.lock().unwrap() = Some("ask".into());
             let store = Arc::new(SharedControlStore::default());
+            let sink = Arc::new(TrackingSnapshotSink::default());
             let (app, mut owner) =
-                discovery_client(state.clone(), store.clone(), Arc::default(), Arc::default())
-                    .await;
+                discovery_client(state.clone(), store.clone(), sink.clone(), Arc::default()).await;
             let mut create = permission_request("driver", "ask");
             create.model = None;
             let sid = readiness_session(&mut owner, create).await;
@@ -11974,38 +12029,54 @@ mod cp01_session_init_config_tests {
             assert!(bound_before.native_session_id.is_some());
             app.unload_session(&sid).await;
 
-            let update = readiness_update(&sid, Some("gemini-2.5-flash"), Some("auto"));
+            let update = CommandPayload::SessionConfigUpdate(readiness_update(
+                &sid,
+                Some("gemini-2.5-flash"),
+                Some("auto"),
+            ));
             assert!(matches!(
-                owner
-                    .command(
-                        "readiness-queue",
-                        CommandPayload::SessionConfigUpdate(update)
-                    )
-                    .await,
+                owner.command("readiness-queue", update).await,
                 CommandOutcome::Ok { .. }
             ));
             let revisions = hub.subscribe_summary_revisions();
             let rev_before = *revisions.borrow();
             let before = hub.session_configs()[&sid].clone();
             let shutdowns = state.shutdown_calls.load(Ordering::SeqCst);
-            assert_eq!(state.set_config_calls.load(Ordering::SeqCst), 0);
 
-            let applied = SessionOptionPatch {
-                permission_mode: partial.then(|| "auto".into()),
-                ..SessionOptionPatch::default()
-            };
             let error = ContractErrorCategory::CapabilityUnsupported;
-            *state.partial_set_config_error.lock().unwrap() =
-                Some(SessionConfigApplyError::with_applied_patch(error, applied));
-            assert_eq!(hub.resume_session_only(&sid).await, Err(error));
+            let rejects_before_apply = matches!(rejection, Rejection::Validation);
+            if rejects_before_apply {
+                state
+                    .opened_caps_by_harness
+                    .lock()
+                    .unwrap()
+                    .insert("driver".into(), HarnessCapabilities::default());
+            } else {
+                let applied = SessionOptionPatch {
+                    permission_mode: matches!(
+                        rejection,
+                        Rejection::PersistentPartial | Rejection::RuntimePartial
+                    )
+                    .then(|| "auto".into()),
+                    ..SessionOptionPatch::default()
+                };
+                *state.partial_set_config_error.lock().unwrap() =
+                    Some(SessionConfigApplyError::with_applied_patch(error, applied));
+            }
+            let result = owner
+                .command("readiness-resume-reject", first_permission_prompt(&sid))
+                .await;
+            assert!(matches!(result, CommandOutcome::Err { category, .. } if category == error));
             assert_eq!(state.resume_calls.load(Ordering::SeqCst), 1);
-            assert_eq!(state.set_config_calls.load(Ordering::SeqCst), 1);
+            let set_calls = usize::from(!rejects_before_apply);
+            assert_eq!(state.set_config_calls.load(Ordering::SeqCst), set_calls);
             assert_eq!(state.shutdown_calls.load(Ordering::SeqCst), shutdowns + 1);
             assert_eq!(store.bind_calls.load(Ordering::SeqCst), 1);
             assert_eq!(store.get_session(&sid).unwrap().unwrap(), bound_before);
             assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
 
-            let persists = partial && !runtime_only;
+            let persists = matches!(rejection, Rejection::PersistentPartial);
             let mut expected = before;
             if persists {
                 expected.observed_permission_mode = Some("auto".into());
@@ -12015,9 +12086,10 @@ mod cp01_session_init_config_tests {
             assert_eq!(hub.session_configs()[&sid], expected);
             assert_eq!(*revisions.borrow(), rev_before + u64::from(persists));
 
+            state.opened_caps_by_harness.lock().unwrap().clear();
             hub.resume_session_only(&sid).await.unwrap();
             assert_eq!(state.resume_calls.load(Ordering::SeqCst), 2);
-            assert_eq!(state.set_config_calls.load(Ordering::SeqCst), 2);
+            assert_eq!(state.set_config_calls.load(Ordering::SeqCst), set_calls + 1);
             assert_eq!(store.bind_calls.load(Ordering::SeqCst), 2);
             assert_eq!(
                 *state.applied_configs.lock().unwrap(),
@@ -12036,6 +12108,7 @@ mod cp01_session_init_config_tests {
         AfterOpen,
         Resume,
         ColdUpdate,
+        ColdResumeUpdate,
     }
 
     async fn bind_readiness_attempt(
@@ -12044,7 +12117,10 @@ mod cp01_session_init_config_tests {
         sid: &str,
         request_id: &str,
     ) -> Result<(), ContractErrorCategory> {
-        let payload = if matches!(path, ReadinessBindPath::ColdUpdate) {
+        let payload = if matches!(
+            path,
+            ReadinessBindPath::ColdUpdate | ReadinessBindPath::ColdResumeUpdate
+        ) {
             CommandPayload::SessionConfigUpdate(readiness_update(sid, None, Some("ask")))
         } else {
             first_permission_prompt(sid)
@@ -12059,8 +12135,14 @@ mod cp01_session_init_config_tests {
     async fn verify_binding_publication(path: ReadinessBindPath, reject: bool) {
         let state = readiness_driver();
         let mut create = permission_request("driver", "auto");
-        let resume = matches!(path, ReadinessBindPath::Resume);
-        let cold_update = matches!(path, ReadinessBindPath::ColdUpdate);
+        let resume = matches!(
+            path,
+            ReadinessBindPath::Resume | ReadinessBindPath::ColdResumeUpdate
+        );
+        let cold_update = matches!(
+            path,
+            ReadinessBindPath::ColdUpdate | ReadinessBindPath::ColdResumeUpdate
+        );
         state.consume_initial.store(
             matches!(
                 path,
@@ -12149,6 +12231,12 @@ mod cp01_session_init_config_tests {
                     .await
                     .unwrap()
                     .unwrap();
+                if resume {
+                    assert_eq!(
+                        row_before.native_session_id.as_deref(),
+                        Some(binding_id.as_str())
+                    );
+                }
                 let followup = hub.resume_session_only(&sid);
                 tokio::pin!(followup);
                 if !reject {
@@ -12159,9 +12247,9 @@ mod cp01_session_init_config_tests {
                     .await;
                 }
                 let initial = match path {
-                    ReadinessBindPath::Resume | ReadinessBindPath::ColdUpdate => {
-                        SessionOptionPatch::default()
-                    }
+                    ReadinessBindPath::Resume
+                    | ReadinessBindPath::ColdUpdate
+                    | ReadinessBindPath::ColdResumeUpdate => SessionOptionPatch::default(),
                     ReadinessBindPath::StartupApplied | ReadinessBindPath::AfterOpen => {
                         SessionOptionPatch {
                             model: Some("custom/valid".into()),
@@ -12177,7 +12265,7 @@ mod cp01_session_init_config_tests {
                         Some((Some("custom/valid".into()), Some("auto".into())))
                     }
                     ReadinessBindPath::Resume => Some((Some("custom/valid".into()), None)),
-                    ReadinessBindPath::ColdUpdate => {
+                    ReadinessBindPath::ColdUpdate | ReadinessBindPath::ColdResumeUpdate => {
                         Some((Some("custom/valid".into()), Some("ask".into())))
                     }
                 };
@@ -12277,6 +12365,7 @@ mod cp01_session_init_config_tests {
             ReadinessBindPath::AfterOpen,
             ReadinessBindPath::Resume,
             ReadinessBindPath::ColdUpdate,
+            ReadinessBindPath::ColdResumeUpdate,
         ] {
             verify_binding_publication(path, false).await;
             verify_binding_publication(path, true).await;
