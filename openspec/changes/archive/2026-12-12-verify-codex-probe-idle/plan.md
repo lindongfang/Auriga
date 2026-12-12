@@ -33,7 +33,7 @@ WP1 先在原生产代码执行，WP2 合并后重跑，WP3 绑定干净的同�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Platform] 进程树与时序证据 [Lens-Harness] 缓存、在途租约和零覆写 | PV1 通过且无未决高危 | passed | R1 对照基线 `462626e2` 审阅六份产物，PV1 通过。请求屏障、追加式日志和停机前进程表核对可区分租约保活、重启与自动回收。已核对探测超时与断管分支及恢复线缆回归，未发现阻断或重大问题。 |
-| 集成交付门禁 | 独立 tester、reviewer | [Lens-Platform] 真实进程退出 [Lens-Harness] 失败复现、断管重试与路由保护 | 同提交用例通过且问题闭环 | pending | 待锁定 |
+| 集成交付门禁 | 独立 tester、reviewer | [Lens-Platform] 真实进程退出 [Lens-Harness] 失败复现、断管重试与路由保护 | 同提交用例通过且问题闭环 | passed | 双方绑定干净提交 `a25336a483c4ddd531fb2e8e1b4ce2b739744c6a`。独立验收 12/12 通过，R1 核对基线失败、进程树及真实断管重试，0 项发现。 |
 
 ## Main E2E
 
@@ -49,7 +49,7 @@ mode: required
 
 ## Handoff
 
-本地受测提交中开发项完成、交付项待验。原始日志在 `testing/runs/verify-codex-probe-idle/`，受跟踪文件保持干净。
+受测提交只勾选开发项，独立验收与检视前后工作树干净。原始日志在 `testing/runs/verify-codex-probe-idle/`。
 
 ## Findings
 
@@ -58,4 +58,17 @@ mode: required
 
 ## Verification Results
 
-待集成验收。
+Windows 受测提交 `a25336a483c4ddd531fb2e8e1b4ce2b739744c6a`。基线实测 7 项通过、1 项失败。复用健康守护时，静默探测触发两次启动和两次模型请求，见 `red-suite.log`。修复后独立 tester 实跑 8 项新增测试与 4 项既有回归，退出码 0，见 `independent-windows.log`。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| ACP-087 | tester | `a25336a4` | passed | 三个客户端合并为一次探测，阻塞 900ms 越过 800ms 阈值，缓存命中、零会话、停机前整树退出 |
+| ACP-088 | tester | `a25336a4` | passed | 只读请求重置计时，活跃路由完成回合，关闭休眠和在途探测分别验证停机回收 |
+| ACP-089 | tester | `a25336a4` | passed | 协议错误、超时、取消释放租约，健康守护只启动一次，未影响其他路由 |
+
+单变更与全仓规范校验、101 个宿主适配器单测、格式、Clippy、差异检查及 `npm run build:rust` 通过。全仓门禁分项复验如下。
+
+- `npm run check` 在 WebKit 阶段有 9 项超时，前端静态检查和 180 个单测通过。用 `npm --prefix clients run test:e2e -- --workers=3` 重跑全部双内核测试，94/94 通过。
+- `npm run check:rust` 中本次 8 项在全特性构建下全部通过，随后 `workspace_fs_sandbox` 的 DAEM-031 超过 4 秒限制。保留原阈值串行复跑该套件，5/5 通过。补跑剩余平台、网关、会话存储测试和全仓文档测试，退出码均为 0。详见 `rust-check.log`、`sandbox-retest.log`、`rust-remainder.log` 和 `rust-doc.log`。
+
+使用真实 Windows 宿主和受管标准输入输出替身。macOS、Linux 和真实外部模型未执行。
