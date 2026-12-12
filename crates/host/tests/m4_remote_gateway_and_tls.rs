@@ -20,7 +20,8 @@ use auriga_contract::{
     EmptyCommandParams, HelloFrame, PairingRequestDecideParams, PairingRequestStatusWire,
     PermissionDecisionInput, RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole,
     RemoteTlsProvisioningModeWire, ServerFrame, SessionCreateParams, SessionListParams,
-    SessionPromptParams, SubscriptionTarget, TimelineItemKind,
+    SessionPromptParams, SessionRenameParams, SubscriptionTarget, TimelineItemKind, WatchState,
+    WatchTopic, read_frame, write_frame,
 };
 use auriga_control_plane::ports::control_store::ControlStore as _;
 use auriga_host::device_cli::{
@@ -35,7 +36,7 @@ use auriga_host::{
     HeadlessHost, HeadlessHostConfig, LocalAdminRpcError, execute_local_admin_rpc_detailed,
 };
 use auriga_platform::HostPaths;
-use auriga_platform::ipc::LocalOwnerEndpoint;
+use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::keyvault::KeyVaultPolicy;
 use auriga_remote_gateway::{
     RemoteGatewayConfig, RemotePairingPollOutcome, RemotePairingSubmitOutcome,
@@ -919,6 +920,199 @@ async fn rmtg_002_wss_context_auth_role_caps_heartbeat_and_mock_acp_e2e() {
     // 5. 静音无 Pong 心跳超时必收 Goodbye(HeartbeatTimeout)
     assert_silent_ws_heartbeat_timeout(addr, &spki, &client_sign, host.node_id(), now_s).await;
 
+    host.shutdown().await;
+}
+
+fn read_owner_frame(ipc: &mut LocalOwnerStream) -> ServerFrame {
+    struct TimedReader<'a>(&'a mut LocalOwnerStream);
+
+    impl std::io::Read for TimedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0
+                .read_with_timeout(buf, Duration::from_secs(5))?
+                .ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+        }
+    }
+
+    tokio::task::block_in_place(|| read_frame(&mut TimedReader(ipc)).expect("IPC frame"))
+}
+
+fn check_owner_summary(ipc: &mut LocalOwnerStream, revision: u64, title: &str) -> WatchState {
+    let update = read_owner_frame(ipc);
+    let request_id = format!("list-{revision}");
+    write_frame(
+        ipc,
+        &ClientFrame::Command {
+            request_id: request_id.clone(),
+            command: CommandPayload::SessionList(SessionListParams::default()),
+        },
+    )
+    .unwrap();
+    let ServerFrame::CommandResult {
+        request_id: result_id,
+        outcome:
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionList(list),
+            },
+    } = read_owner_frame(ipc)
+    else {
+        panic!("expected session list");
+    };
+    assert_eq!(result_id, request_id);
+    assert_eq!(list.sessions.len(), 1);
+    assert_eq!(list.sessions[0].title.as_deref(), Some(title));
+    let state = WatchState::SessionsSummary(list.sessions);
+    assert_eq!(
+        update,
+        ServerFrame::WatchUpdate {
+            subscription_id: "local".into(),
+            revision,
+            state: state.clone(),
+        }
+    );
+    state
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn issue_532_watch_summary_over_owner_ipc_and_wss() {
+    const WAIT: Duration = Duration::from_secs(5);
+    let tmp = TempTestDir::new("watch532");
+    let mut cfg = new_host_config(build_test_paths(&tmp), "watch532");
+    cfg.trusted_desktop_executables = Some(vec![std::env::current_exe().unwrap()]);
+    let host = HeadlessHost::start(cfg).unwrap();
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let (addr, spki, _) = enable_gateway_via_owner(&mut owner, RemoteEnableParams::default()).await;
+    let (key, public, _) = generate_p256_device_material(53);
+    approve_device_via_owner(&mut owner, "watch-client", RemotePeerRole::Client, &public).await;
+
+    let workspace = tmp.sub("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let CommandResponse::SessionCreate(created) = owner
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            harness_id: "mock".into(),
+            title: Some("first".into()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: BTreeMap::new(),
+        }))
+        .await
+        .unwrap()
+    else {
+        panic!("expected session creation");
+    };
+    let rename = |title: &str| {
+        CommandPayload::SessionRename(SessionRenameParams {
+            session_id: created.session_id.clone(),
+            title: Some(title.into()),
+        })
+    };
+    let subscribe = |id: &str| ClientFrame::Subscribe {
+        subscription_id: id.into(),
+        target: SubscriptionTarget::Watch {
+            topic: WatchTopic::SessionsSummary,
+        },
+    };
+
+    let mut ipc = LocalOwnerStream::connect(host.endpoint()).unwrap();
+    write_frame(
+        &mut ipc,
+        &ClientFrame::Hello {
+            hello: HelloFrame::current(ClientKind::LocalWorkbench),
+            device_assertion: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(read_owner_frame(&mut ipc), ServerFrame::Welcome { welcome }
+        if welcome.granted_scope == AccessScope::LocalOwner)
+    );
+    write_frame(&mut ipc, &subscribe("local")).unwrap();
+    let first = check_owner_summary(&mut ipc, 1, "first");
+
+    let connect = async |jti: &str| {
+        let mut ws = connect_remote_wss(addr, &spki).await.unwrap();
+        let now = current_unix_secs();
+        ws_send_frame(
+            &mut ws,
+            &ClientFrame::Hello {
+                hello: HelloFrame::current(ClientKind::RemoteSessionClient),
+                device_assertion: Some(DeviceAssertion {
+                    device_id: "watch-client".into(),
+                    compact_jws: sign_device_es256_jws(
+                        &key,
+                        "watch-client",
+                        host.node_id(),
+                        &spki,
+                        now,
+                        now + 60,
+                        jti,
+                        "ws",
+                    ),
+                }),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(ws_recv_server_frame(&mut ws, WAIT).await,
+            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == AccessScope::RemoteClient));
+        ws_send_frame(&mut ws, &subscribe("remote")).await.unwrap();
+        ws
+    };
+    let remote = |revision, state| {
+        let frame = ServerFrame::WatchUpdate {
+            subscription_id: "remote".into(),
+            revision,
+            state,
+        };
+        // WSS 与本机长度前缀协议应能承载同一份完整快照。
+        auriga_contract::encode_frame_bytes(&frame).expect("within the control frame limit");
+        frame
+    };
+    let mut ws = connect("watch-client-jti-001").await;
+    assert_eq!(
+        ws_recv_server_frame(&mut ws, WAIT).await,
+        Some(remote(1, first))
+    );
+    owner.send_command(rename("second")).await.unwrap();
+    let latest = check_owner_summary(&mut ipc, 2, "second");
+    assert_eq!(
+        ws_recv_server_frame(&mut ws, WAIT).await,
+        Some(remote(2, latest.clone()))
+    );
+    ws.close(None).await.unwrap();
+    drop(ws);
+
+    let mut ws = connect("watch-client-jti-002").await;
+    assert_eq!(
+        ws_recv_server_frame(&mut ws, WAIT).await,
+        Some(remote(1, latest))
+    );
+    owner
+        .send_command(CommandPayload::DeviceRevoke(
+            auriga_contract::DeviceRevokeParams {
+                device_id: "watch-client".into(),
+            },
+        ))
+        .await
+        .unwrap();
+    owner.send_command(rename("after-revoke")).await.unwrap();
+    assert_eq!(
+        ws_recv_server_frame(&mut ws, WAIT).await,
+        Some(ServerFrame::Goodbye {
+            reason: DisconnectReason::DeviceRevoked,
+        })
+    );
+    assert!(matches!(
+        tokio::time::timeout(WAIT, ws.next()).await.unwrap(),
+        Some(Ok(Message::Close(_))) | None
+    ));
+    check_owner_summary(&mut ipc, 3, "after-revoke");
+    drop(ipc);
     host.shutdown().await;
 }
 

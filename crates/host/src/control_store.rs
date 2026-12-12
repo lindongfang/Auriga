@@ -8,9 +8,9 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
@@ -367,6 +367,7 @@ pub struct SqliteControlStore {
     db_path: PathBuf,
     tx: Mutex<Option<SyncSender<ControlDbRequest>>>,
     writer_handle: Mutex<Option<JoinHandle<()>>>,
+    catalog_revision: Arc<AtomicU64>,
 }
 
 impl SqliteControlStore {
@@ -424,6 +425,8 @@ impl SqliteControlStore {
         let (tx, rx) = mpsc::sync_channel::<ControlDbRequest>(queue_cap);
         let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), ControlStoreInitError>>(1);
         let thread_db_path = db_path.clone();
+        let catalog_revision = Arc::new(AtomicU64::new(0));
+        let writer_revision = Arc::clone(&catalog_revision);
 
         let handle = std::thread::Builder::new()
             .name("auriga-control-writer".to_owned())
@@ -435,6 +438,7 @@ impl SqliteControlStore {
                     &owned_migrations,
                     &init_tx,
                     &rx,
+                    &writer_revision,
                 );
             })
             .map_err(ControlStoreInitError::Io)?;
@@ -444,6 +448,7 @@ impl SqliteControlStore {
                 db_path,
                 tx: Mutex::new(Some(tx)),
                 writer_handle: Mutex::new(Some(handle)),
+                catalog_revision,
             }),
             Ok(Err(err)) => {
                 let _ = handle.join();
@@ -523,6 +528,14 @@ impl Drop for SqliteControlStore {
 }
 
 impl ControlStore for SqliteControlStore {
+    fn session_catalog_revision(&self) -> Option<u64> {
+        // 与 shutdown 保持相同锁序。已停机或写线程异常退出时不能以缓存掩盖存储错误。
+        let tx = self.tx.lock().ok()?;
+        tx.as_ref()?;
+        let writer = self.writer_handle.lock().ok()?;
+        (!writer.as_ref()?.is_finished()).then(|| self.catalog_revision.load(Ordering::Acquire))
+    }
+
     fn readiness(&self) -> Result<StoreReadiness, ContractErrorCategory> {
         self.send_req(|reply| ControlDbRequest::Readiness { reply })
             .map_err(ContractErrorCategory::from)
@@ -946,6 +959,7 @@ fn writer_thread_entry(
     migrations: &[(u32, String)],
     init_tx: &mpsc::SyncSender<Result<(), ControlStoreInitError>>,
     rx: &mpsc::Receiver<ControlDbRequest>,
+    catalog_revision: &AtomicU64,
 ) {
     let mut conn = match open_exclusive_and_migrate(db_path, config, supported_version, migrations)
     {
@@ -960,6 +974,20 @@ fn writer_thread_entry(
     };
 
     while let Ok(req) = rx.recv() {
+        // 此线程串行处理两张表的全部读写。先失效，再执行写入，持新版本的读请求
+        // 必然排在本次写之后。即使调用方超时或放弃接收结果也不会漏掉失效。
+        if matches!(
+            req,
+            ControlDbRequest::RegisterWorkspace { .. }
+                | ControlDbRequest::CreateSession { .. }
+                | ControlDbRequest::UpdateSessionTitle { .. }
+                | ControlDbRequest::BindNativeSessionId { .. }
+                | ControlDbRequest::SetSessionArchived { .. }
+                | ControlDbRequest::MarkSessionWorktreeCleaned { .. }
+                | ControlDbRequest::DeleteSessionHard { .. }
+        ) {
+            catalog_revision.fetch_add(1, Ordering::Release);
+        }
         if handle_db_request(&mut conn, req) {
             break;
         }
@@ -2725,6 +2753,84 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn issue_532_session_catalog_revision_tracks_both_stores()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use auriga_control_plane::ports::control_store::InMemoryControlStore;
+
+        let dir = TempTestDir::new("catalog");
+        let sqlite =
+            SqliteControlStore::open(dir.0.join("control.db"), ControlStoreConfig::default())?;
+        let memory = InMemoryControlStore::new();
+        for store in [&memory as &dyn ControlStore, &sqlite] {
+            let revision = || store.session_catalog_revision().expect("storage is live");
+            let mut last = revision();
+            let mut assert_invalidated = || {
+                let current = revision();
+                assert_ne!(last, current);
+                last = current;
+            };
+            let workspace = store.register_workspace(WorkspaceRecord {
+                workspace_id: "ws".into(),
+                canonical_path: "/repo".into(),
+                display_name: "repo".into(),
+                created_at_ms: 1,
+            })?;
+            assert_invalidated();
+            assert_eq!(store.list_workspaces()?, [workspace]);
+            let original = store.create_session(SessionRecord {
+                session_id: "a".into(),
+                workspace_id: "ws".into(),
+                harness_id: "mock".into(),
+                native_session_id: None,
+                title: None,
+                archived: false,
+                git_branch: Some("branch".into()),
+                is_worktree: true,
+                worktree_path: Some("worktree".into()),
+                worktree_cleaned: false,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })?;
+            assert_invalidated();
+            assert_eq!(store.get_session("a")?, Some(original.clone()));
+            let second = store.create_session(SessionRecord {
+                session_id: "b".into(),
+                updated_at_ms: 3,
+                ..original
+            })?;
+            assert_invalidated();
+            store.update_session_title("a", Some("renamed".into()), 2)?;
+            assert_invalidated();
+            let rows = store.list_sessions(false)?;
+            assert_eq!(rows[0], second);
+            assert_eq!(rows[1].title.as_deref(), Some("renamed"));
+
+            store.bind_native_session_id("a", "native", 4)?;
+            assert_invalidated();
+            let rows = store.list_sessions(false)?;
+            assert_eq!(rows[0].session_id, "a");
+            assert_eq!(rows[0].native_session_id.as_deref(), Some("native"));
+            store.set_session_archived("a", true, 5)?;
+            assert_invalidated();
+            assert_eq!(store.list_sessions(false)?, std::slice::from_ref(&second));
+            store.mark_session_worktree_cleaned("a", true, 6)?;
+            assert_invalidated();
+            let all = store.list_sessions(true)?;
+            assert!(all[0].archived && all[0].worktree_cleaned);
+            assert_eq!(all[1], second);
+            assert!(store.delete_session_hard("a")?);
+            assert_invalidated();
+            assert_eq!(store.list_sessions(true)?, [second]);
+            store.get_or_init_node_identity("node", "fingerprint", 7)?;
+            assert!(store.list_paired_device_records()?.is_empty());
+            assert_eq!(revision(), last);
+        }
+        sqlite.shutdown()?;
+        assert_eq!(sqlite.session_catalog_revision(), None);
+        Ok(())
     }
 
     fn verify_cstr_007_v3_migration_and_archive_delete(store: &SqliteControlStore, dir: &Path) {

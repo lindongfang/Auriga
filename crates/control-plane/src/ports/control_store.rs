@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use auriga_contract::{ContractErrorCategory, HostBackupCreatedResult};
 
@@ -559,6 +560,14 @@ pub trait ControlStore: Send + Sync {
     /// 存储工作线程不可用或已停机时返回 [`ContractErrorCategory::InternalUnavailable`]。
     fn readiness(&self) -> Result<StoreReadiness, ContractErrorCategory>;
 
+    /// 返回当前存储实例的会话与工作区列表版本，供只读查询在本机复用。
+    ///
+    /// 任何可能改变列表内容或顺序的写入都必须在新结果可见前使旧版本失效。
+    /// 此方法不做 I/O，无法保证版本有效时返回 `None`，调用方须重新读取。
+    fn session_catalog_revision(&self) -> Option<u64> {
+        None
+    }
+
     /// 幂等登记工作区记录。
     ///
     /// - 若相同 `canonical_path` 已登记：直接返回已有工作区记录；
@@ -896,6 +905,7 @@ struct MemoryState {
 #[derive(Debug)]
 pub struct InMemoryControlStore {
     state: Mutex<MemoryState>,
+    catalog_revision: AtomicU64,
 }
 
 impl Default for InMemoryControlStore {
@@ -915,6 +925,7 @@ impl InMemoryControlStore {
     #[must_use]
     pub const fn with_schema_version(schema_version: u32) -> Self {
         Self {
+            catalog_revision: AtomicU64::new(0),
             state: Mutex::new(MemoryState {
                 schema_version,
                 workspaces_by_id: BTreeMap::new(),
@@ -932,6 +943,10 @@ impl InMemoryControlStore {
 }
 
 impl ControlStore for InMemoryControlStore {
+    fn session_catalog_revision(&self) -> Option<u64> {
+        (!self.state.is_poisoned()).then(|| self.catalog_revision.load(Ordering::Acquire))
+    }
+
     fn readiness(&self) -> Result<StoreReadiness, ContractErrorCategory> {
         let guard = self
             .state
@@ -974,6 +989,7 @@ impl ControlStore for InMemoryControlStore {
         guard
             .workspaces_by_id
             .insert(record.workspace_id.clone(), record.clone());
+        self.catalog_revision.fetch_add(1, Ordering::Release);
         Ok(record)
     }
 
@@ -1038,6 +1054,7 @@ impl ControlStore for InMemoryControlStore {
         guard
             .sessions_by_id
             .insert(record.session_id.clone(), record.clone());
+        self.catalog_revision.fetch_add(1, Ordering::Release);
         Ok(record)
     }
 
@@ -1091,6 +1108,7 @@ impl ControlStore for InMemoryControlStore {
         })?;
         row.title = title;
         row.updated_at_ms = updated_at_ms;
+        self.catalog_revision.fetch_add(1, Ordering::Release);
         Ok(row.clone())
     }
 
@@ -1136,6 +1154,7 @@ impl ControlStore for InMemoryControlStore {
         })?;
         row.native_session_id = Some(native_session_id.to_owned());
         row.updated_at_ms = updated_at_ms;
+        self.catalog_revision.fetch_add(1, Ordering::Release);
         Ok(row.clone())
     }
 
@@ -1331,6 +1350,7 @@ impl ControlStore for InMemoryControlStore {
         })?;
         row.archived = archived;
         row.updated_at_ms = updated_at_ms;
+        self.catalog_revision.fetch_add(1, Ordering::Release);
         Ok(row.clone())
     }
 
@@ -1354,6 +1374,7 @@ impl ControlStore for InMemoryControlStore {
         })?;
         row.worktree_cleaned = cleaned;
         row.updated_at_ms = updated_at_ms;
+        self.catalog_revision.fetch_add(1, Ordering::Release);
         Ok(row.clone())
     }
 
@@ -1367,7 +1388,11 @@ impl ControlStore for InMemoryControlStore {
             .state
             .lock()
             .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
-        Ok(guard.sessions_by_id.remove(session_id).is_some())
+        let deleted = guard.sessions_by_id.remove(session_id).is_some();
+        if deleted {
+            self.catalog_revision.fetch_add(1, Ordering::Release);
+        }
+        Ok(deleted)
     }
 
     fn find_session_by_native_id(

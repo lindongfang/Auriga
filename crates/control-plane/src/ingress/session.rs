@@ -13,7 +13,7 @@ use auriga_contract::{
     SubscriptionTarget, TimelineDelta, TimelineItemKind, TurnUsagePayload, WatchState, WatchTopic,
     WelcomeFrame,
 };
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::app::ControlPlaneApp;
@@ -797,33 +797,50 @@ async fn subscribe_watch(
         return;
     }
 
-    match app.read_watch_snapshot(grant, topic).await {
+    // 从首读前开始记录变化。首帧读取或排队期间的通知留给同一接收器消费。
+    let Some(revisions) = app.subscribe_topic_revisions(topic) else {
+        reject_subscription(
+            tx_frames,
+            subscription_id,
+            ContractErrorCategory::InvalidRequest,
+            "未知 Watch 主题",
+        )
+        .await;
+        return;
+    };
+    let initial = tokio::select! {
+        biased;
+        () = conn_cancel.cancelled() => return,
+        result = app.read_watch_snapshot(grant, topic) => result,
+    };
+    match initial {
         Ok(initial_state) => {
+            if !send_watch_update(
+                app,
+                grant,
+                tx_frames,
+                conn_cancel,
+                &subscription_id,
+                1,
+                &initial_state,
+            )
+            .await
+            {
+                return;
+            }
             let sub_cancel = conn_cancel.child_token();
             subscriptions.insert(subscription_id.clone(), sub_cancel.clone());
-            let _ = tx_frames
-                .send(ServerFrame::WatchUpdate {
-                    subscription_id: subscription_id.clone(),
-                    revision: 1,
-                    state: initial_state.clone(),
-                })
-                .await;
-
-            if matches!(
+            tokio::spawn(run_watch_subscription_task(
+                Arc::clone(app),
+                Arc::clone(grant),
+                subscription_id,
                 topic,
-                WatchTopic::HostStatus | WatchTopic::PairedDevices | WatchTopic::SessionsSummary
-            ) {
-                tokio::spawn(run_watch_subscription_task(
-                    Arc::clone(app),
-                    Arc::clone(grant),
-                    subscription_id,
-                    topic,
-                    initial_state,
-                    tx_frames.clone(),
-                    sub_done_tx.clone(),
-                    sub_cancel,
-                ));
-            }
+                revisions,
+                initial_state,
+                tx_frames.clone(),
+                sub_done_tx.clone(),
+                sub_cancel,
+            ));
         }
         Err(cat) => {
             reject_subscription(tx_frames, subscription_id, cat, "订阅 Watch 失败").await;
@@ -973,50 +990,85 @@ async fn run_attention_digest_subscription_task(
     let _ = sub_done_tx.try_send(subscription_id);
 }
 
+async fn send_watch_update(
+    app: &ControlPlaneApp,
+    grant: &ConnectionGrant,
+    tx: &mpsc::Sender<ServerFrame>,
+    cancel: &CancellationToken,
+    subscription_id: &str,
+    revision: u64,
+    state: &WatchState,
+) -> bool {
+    let permit = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return false,
+        result = tx.reserve() => match result {
+            Ok(permit) => permit,
+            Err(_) => return false,
+        },
+    };
+    let frame = ServerFrame::WatchUpdate {
+        subscription_id: subscription_id.to_owned(),
+        revision,
+        state: state.clone(),
+    };
+    if cancel.is_cancelled() || !app.trust().is_grant_current(grant) {
+        return false;
+    }
+    permit.send(frame);
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_watch_subscription_task(
     app: Arc<ControlPlaneApp>,
     grant: Arc<ConnectionGrant>,
     subscription_id: String,
     topic: WatchTopic,
+    mut rev_rx: watch::Receiver<u64>,
     mut last_state: WatchState,
     tx_frames: mpsc::Sender<ServerFrame>,
     sub_done_tx: mpsc::Sender<String>,
     cancel: CancellationToken,
 ) {
-    let mut rev_rx = app.subscribe_watch_revisions();
     let mut local_revision = 1_u64;
 
     loop {
         tokio::select! {
             biased;
-            () = cancel.cancelled() => break,
-            changed = rev_rx.changed() => {
-                if changed.is_err() {
+            () = cancel.cancelled() => return,
+            changed = rev_rx.changed() => if changed.is_err() { break; },
+        }
+        let next = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return,
+            result = app.read_watch_snapshot(&grant, topic) => result,
+        };
+        match next {
+            Ok(state) if state != last_state => {
+                local_revision = local_revision.saturating_add(1);
+                if !send_watch_update(
+                    &app,
+                    &grant,
+                    &tx_frames,
+                    &cancel,
+                    &subscription_id,
+                    local_revision,
+                    &state,
+                )
+                .await
+                {
                     break;
                 }
-                let Ok(next_state) = app.read_watch_snapshot(&grant, topic).await else {
-                    continue;
-                };
-                if next_state != last_state {
-                    local_revision = local_revision.saturating_add(1);
-                    if tx_frames
-                        .send(ServerFrame::WatchUpdate {
-                            subscription_id: subscription_id.clone(),
-                            revision: local_revision,
-                            state: next_state.clone(),
-                        })
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                    last_state = next_state;
-                }
+                last_state = state;
             }
+            Err(ContractErrorCategory::Unauthorized) => break,
+            _ => {}
         }
     }
-    let _ = sub_done_tx.try_send(subscription_id);
+    if !cancel.is_cancelled() {
+        let _ = sub_done_tx.try_send(subscription_id);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
