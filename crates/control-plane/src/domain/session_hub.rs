@@ -35,10 +35,10 @@ use crate::domain::elicitation::{
     ElicitationTracker, PendingElicitation, build_elicitation_timeline_delta,
 };
 use crate::domain::session_config::{
-    SessionConfigValidationError, validate_configured_against_capabilities,
+    HarnessOpenConfig, SessionConfigValidationError, ValidatedHarnessConfig,
     validate_initial_session_config_with_source, validate_options_for_scope_detailed,
     validate_options_syntax_detailed, validate_session_config_syntax,
-    validate_session_config_update, validate_turn_options,
+    validate_session_override_patch, validate_turn_options,
 };
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort};
 use crate::ports::browser::{ExternalBrowserPort, UnsupportedExternalBrowserPort};
@@ -48,9 +48,9 @@ use crate::ports::control_store::{
 };
 use crate::ports::harness::{
     HarnessAvailabilityError, HarnessElicitationDecision, HarnessElicitationRequest,
-    HarnessFileDiffItem, HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessNativeLifecycle,
-    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest, HarnessPort,
-    HarnessSessionHandle, HarnessStreamEvent, PermissionModeSource, SessionCapabilities,
+    HarnessFileDiffItem, HarnessLaunchSpec, HarnessNativeLifecycle, HarnessPermissionDecision,
+    HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
+    HarnessStreamEvent, OpenedHarnessSession, PermissionModeSource, SessionCapabilities,
     SessionOptionPatch, StartedHarnessSession, TurnPromptOptions,
 };
 use crate::ports::snapshot::{
@@ -1526,242 +1526,173 @@ impl ActorContext {
     async fn ensure_harness_ready(
         &mut self,
     ) -> Result<Arc<dyn HarnessSessionHandle>, ContractErrorCategory> {
-        let (handle, _) = self
-            .ensure_harness_ready_with_target_config(SessionOptionPatch::default(), true)
+        if let Some(existing) = &self.harness {
+            return Ok(Arc::clone(existing));
+        }
+
+        let snapshot = self.cold_session_capabilities().await;
+        let handle = self
+            .open_harness(SessionOptionPatch::default(), snapshot)
             .await?;
+        self.persist_session_config_snapshot();
+        self.sync_live_state_and_bump_watch();
         Ok(handle)
     }
 
-    #[allow(clippy::too_many_lines)]
-    async fn ensure_harness_ready_with_target_config(
+    async fn open_harness(
         &mut self,
         target_patch: SessionOptionPatch,
-        emit_watch_snapshot: bool,
-    ) -> Result<(Arc<dyn HarnessSessionHandle>, bool), ContractErrorCategory> {
-        if let Some(existing) = &self.harness {
-            return Ok((Arc::clone(existing), false));
-        }
-
+        snapshot: SessionCapabilities,
+    ) -> Result<Arc<dyn HarnessSessionHandle>, ContractErrorCategory> {
+        let native_id = self.native_session_id.clone();
+        let is_resume = native_id.is_some();
+        let plan = HarnessOpenConfig::new(
+            target_patch,
+            SessionOptionPatch {
+                model: self.pending_override_model.clone(),
+                permission_mode: self.pending_override_permission_mode.clone(),
+                session_options: self.pending_override_session_options.clone(),
+            },
+            is_resume.then(|| SessionOptionPatch {
+                model: self.retained_override_model.clone(),
+                permission_mode: self.retained_override_permission_mode.clone(),
+                session_options: self.retained_override_session_options.clone(),
+            }),
+            snapshot.permission_source,
+        );
         let spec = HarnessLaunchSpec {
             harness_id: self.harness_id.clone(),
             workspace_path: self.workspace_path.clone(),
             root_session_id: Some(self.session_id.clone()),
         };
-        let is_resume = self.native_session_id.is_some();
-        let eff_model: Option<String> = target_patch
-            .model
-            .or_else(|| self.pending_override_model.clone())
-            .or_else(|| {
-                is_resume
-                    .then(|| self.retained_override_model.clone())
-                    .flatten()
-            });
-        let explicit_mode_update = target_patch.permission_mode.is_some();
-        let mut eff_mode: Option<String> = target_patch
-            .permission_mode
-            .or_else(|| self.pending_override_permission_mode.clone())
-            .or_else(|| {
-                is_resume
-                    .then(|| self.retained_override_permission_mode.clone())
-                    .flatten()
-            });
-        let mut eff_session_options = BTreeMap::new();
-        if is_resume {
-            eff_session_options.extend(self.retained_override_session_options.clone());
-        }
-        for (k, v) in &self.pending_override_session_options {
-            eff_session_options.insert(k.clone(), v.clone());
-        }
-        for (k, v) in target_patch.session_options {
-            eff_session_options.insert(k, v);
-        }
-        // 已知的工作区候选只负责前置校验，不授权新连接提前消费权限。
-        let snapshot = self.cold_session_capabilities().await;
-        let dynamic = snapshot.permission_source != PermissionModeSource::Static;
-        let defer_config = dynamic && eff_mode.is_some();
-
-        let (opened, initial_config_applied) = if let Some(native_id) = &self.native_session_id {
-            let opened = self
-                .harness_port
-                .resume_session(spec, native_id.clone())
-                .await?;
-            (opened, false)
+        let (mut opened, initial_config_applied) = if let Some(native_id) = native_id {
+            (
+                self.harness_port.resume_session(spec, native_id).await?,
+                false,
+            )
         } else {
-            // 启动端只返回整份配置是否已应用。待复核时整份延后，避免部分消费或重复下发。
-            let initial_cfg = if defer_config {
-                HarnessInitialSessionConfig::default()
-            } else {
-                HarnessInitialSessionConfig {
-                    model: eff_model.clone(),
-                    permission_mode: eff_mode.clone(),
-                    session_options: eff_session_options.clone(),
-                }
-            };
             let StartedHarnessSession {
                 session,
                 initial_config_applied,
             } = self
                 .harness_port
-                .start_session_with_config(spec, initial_cfg)
+                .start_session_with_config(spec, plan.initial_patch())
                 .await?;
-            (session, initial_config_applied && !defer_config)
+            (session, initial_config_applied)
         };
 
-        let effective_caps = match opened.session_capabilities {
-            Some(caps) => caps,
-            None if dynamic => {
-                // 没有本连接快照时清除历史权限，后续活跃更新也不能借用目录声明。
-                let mut caps = snapshot.capabilities;
-                caps.permission_modes.clear();
-                caps.default_permission_mode = None;
-                caps
-            }
-            None => snapshot.capabilities,
+        let config = plan.validate_opened(
+            snapshot.capabilities,
+            opened.session_capabilities.take(),
+            initial_config_applied,
+        );
+        let config = match config {
+            Ok(config) => self
+                .apply_and_bind_opened_harness(&opened, &config, is_resume)
+                .await
+                .map(|()| config),
+            Err(category) => Err(category),
         };
-        if let Err(err) = validate_configured_against_capabilities(
-            eff_model.as_deref(),
-            eff_mode.as_deref(),
-            &effective_caps,
-        ) {
-            let _ = opened.handle.shutdown().await;
-            return Err(err);
-        }
-        if !eff_session_options.is_empty()
-            && let Err(err) = validate_options_for_scope_detailed(
-                &eff_session_options,
-                SessionOptionScopeWire::Session,
-                &effective_caps,
-                false,
-            )
-        {
-            let _ = opened.handle.shutdown().await;
-            return Err(err.category());
-        }
-        if defer_config
-            && !is_resume
-            && !explicit_mode_update
-            && eff_mode == effective_caps.default_permission_mode
-        {
-            eff_mode = None;
-        }
-        let mut applied_via_set_config = false;
-        if !initial_config_applied
-            && (eff_model.is_some() || eff_mode.is_some() || !eff_session_options.is_empty())
-        {
-            let target_set_patch = SessionOptionPatch {
-                model: eff_model.clone(),
-                permission_mode: eff_mode.clone(),
-                session_options: eff_session_options.clone(),
-            };
-            // 先于持久绑定 native_session_id 下发显式配置，失败立即原子回收受管进程句柄。
-            if let Err(apply_err) = opened.handle.set_session_config(&target_set_patch).await {
-                if is_resume
-                    && !apply_err.applied_patch.is_empty()
-                    && !opened.handle.requires_runtime_config_reapply_on_resume()
-                {
-                    self.record_applied_config_patch(apply_err.applied_patch, false);
-                    self.persist_session_config_snapshot();
-                    self.sync_live_state_and_bump_watch();
-                }
+        match config {
+            Ok(config) => Ok(self.install_harness(opened, config, is_resume)),
+            Err(category) => {
                 let _ = opened.handle.shutdown().await;
-                return Err(apply_err.category);
+                Err(category)
             }
-            applied_via_set_config = true;
+        }
+    }
+
+    async fn apply_and_bind_opened_harness(
+        &mut self,
+        opened: &OpenedHarnessSession,
+        config: &ValidatedHarnessConfig,
+        is_resume: bool,
+    ) -> Result<(), ContractErrorCategory> {
+        if config.apply_after_open
+            && let Err(error) = opened.handle.set_session_config(&config.patch).await
+        {
+            if is_resume
+                && !error.applied_patch.is_empty()
+                && !opened.handle.requires_runtime_config_reapply_on_resume()
+            {
+                self.record_applied_config_patch(error.applied_patch, false);
+                self.persist_session_config_snapshot();
+                self.sync_live_state_and_bump_watch();
+            }
+            return Err(error.category);
         }
 
-        let mut bound_native_id: Option<String> = None;
-        if let Some(new_native_id) = opened.native_session_id {
-            let store = Arc::clone(&self.control_store);
-            let sid = self.session_id.clone();
-            let id_to_bind = new_native_id.clone();
-            let now_ms = current_unix_ms();
-            let bind_fut = tokio::task::spawn_blocking(move || {
-                store.bind_native_session_id(&sid, &id_to_bind, now_ms)
-            });
-            let Ok(Ok(joined)) = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bind_fut).await else {
-                let _ = opened.handle.shutdown().await;
-                return Err(ContractErrorCategory::InternalUnavailable);
-            };
-            if let Err(err) = joined {
-                let _ = opened.handle.shutdown().await;
-                return Err(ContractErrorCategory::from(&err));
-            }
-            bound_native_id = Some(new_native_id);
+        if let Some(native_id) = &opened.native_session_id {
+            self.bind_opened_harness(native_id.clone()).await?;
         }
+        Ok(())
+    }
 
-        if let Some(new_native_id) = bound_native_id {
-            self.native_session_id = Some(new_native_id);
+    async fn bind_opened_harness(&self, native_id: String) -> Result<(), ContractErrorCategory> {
+        let store = Arc::clone(&self.control_store);
+        let sid = self.session_id.clone();
+        let now_ms = current_unix_ms();
+        let mut binding = tokio::task::spawn_blocking(move || {
+            store.bind_native_session_id(&sid, &native_id, now_ms)
+        });
+        match tokio::time::timeout(STORE_BRIDGE_TIMEOUT, &mut binding).await {
+            Ok(Ok(result)) => result
+                .map(|_| ())
+                .map_err(|err| ContractErrorCategory::from(&err)),
+            Ok(Err(_)) => Err(ContractErrorCategory::InternalUnavailable),
+            Err(_) => {
+                // 只取消仍在阻塞池排队的任务。已进入存储时，超时表示未收到回执。
+                binding.abort();
+                Err(ContractErrorCategory::InternalUnavailable)
+            }
         }
-        self.capabilities = effective_caps;
-        // 显式待下发配置已在本次建连/恢复落定，立即清零以防止持久会话二次覆写回环（D2）；
-        // 若驱动仅在句柄内存维护回合级覆写（如 Codex），仅将本次实际显式下发过的维度保留至 retained_override_*。
-        let retain_on_resume =
-            applied_via_set_config && opened.handle.requires_runtime_config_reapply_on_resume();
-        self.pending_override_model = None;
-        self.pending_override_permission_mode = None;
+    }
 
-        if let Some(explicit_model) = eff_model {
-            self.observed_model = Some(explicit_model.clone());
-            if retain_on_resume {
-                self.retained_override_model = Some(explicit_model);
-            }
-        } else if is_resume {
-            if let Some(native_model) = opened.initial_model {
-                self.observed_model = Some(native_model);
-            } else if self.observed_model.is_none() {
-                self.observed_model
-                    .clone_from(&self.capabilities.default_model);
-            }
-        } else if self.observed_model.is_none() {
-            self.observed_model = opened
-                .initial_model
-                .or_else(|| self.capabilities.default_model.clone());
+    fn install_harness(
+        &mut self,
+        opened: OpenedHarnessSession,
+        config: ValidatedHarnessConfig,
+        is_resume: bool,
+    ) -> Arc<dyn HarnessSessionHandle> {
+        if let Some(native_id) = opened.native_session_id {
+            self.native_session_id = Some(native_id);
         }
+        self.capabilities = config.capabilities;
 
-        if let Some(explicit_mode) = eff_mode {
-            self.observed_permission_mode = Some(explicit_mode.clone());
-            if retain_on_resume {
-                self.retained_override_permission_mode = Some(explicit_mode);
-            }
-        } else if is_resume {
-            if let Some(native_mode) = opened.initial_permission_mode {
-                self.observed_permission_mode = Some(native_mode);
-            } else if self.observed_permission_mode.is_none() {
-                self.observed_permission_mode
-                    .clone_from(&self.capabilities.default_permission_mode);
-            }
-        } else if self.observed_permission_mode.is_none() {
-            self.observed_permission_mode = opened
-                .initial_permission_mode
-                .or_else(|| self.capabilities.default_permission_mode.clone());
+        if config.patch.model.is_none() {
+            refresh_observed_config_value(
+                &mut self.observed_model,
+                opened.initial_model,
+                self.capabilities.default_model.as_deref(),
+                is_resume,
+            );
         }
-
-        self.pending_override_session_options.clear();
-        if !eff_session_options.is_empty() {
-            for (k, v) in eff_session_options {
-                self.observed_session_options.insert(k.clone(), v.clone());
-                if retain_on_resume {
-                    self.retained_override_session_options.insert(k, v);
-                }
-            }
-        } else if is_resume {
-            if !opened.initial_session_options.is_empty() {
-                self.observed_session_options = opened.initial_session_options;
-            }
-        } else if self.observed_session_options.is_empty()
+        if config.patch.permission_mode.is_none() {
+            refresh_observed_config_value(
+                &mut self.observed_permission_mode,
+                opened.initial_permission_mode,
+                self.capabilities.default_permission_mode.as_deref(),
+                is_resume,
+            );
+        }
+        if config.patch.session_options.is_empty()
+            && (is_resume || self.observed_session_options.is_empty())
             && !opened.initial_session_options.is_empty()
         {
             self.observed_session_options = opened.initial_session_options;
         }
 
+        let retain_on_resume =
+            config.apply_after_open && opened.handle.requires_runtime_config_reapply_on_resume();
+        self.record_applied_config_patch(config.patch, retain_on_resume);
+        self.pending_override_model = None;
+        self.pending_override_permission_mode = None;
+        self.pending_override_session_options.clear();
+
         let handle = Arc::clone(&opened.handle);
         self.harness = Some(opened.handle);
         self.harness_events = Some(opened.events);
-        if emit_watch_snapshot {
-            self.persist_session_config_snapshot();
-            self.sync_live_state_and_bump_watch();
-        }
-        Ok((handle, applied_via_set_config || initial_config_applied))
+        handle
     }
 
     fn persist_session_config_snapshot(&self) {
@@ -3478,65 +3409,42 @@ impl ActorContext {
         &mut self,
         params: SessionConfigUpdateParams,
     ) -> Result<(), ContractErrorCategory> {
-        let syntax = validate_session_config_syntax(&params)?;
-
-        let mut applied_on_open = false;
+        let mut patch = SessionOptionPatch::from(validate_session_config_syntax(&params)?);
         if self.harness.is_none()
-            && (syntax.permission_mode.is_some() || !syntax.session_options.is_empty())
+            && (patch.permission_mode.is_some() || !patch.session_options.is_empty())
         {
             let snapshot = self.cold_session_capabilities().await;
             validate_options_for_scope_detailed(
-                &syntax.session_options,
+                &patch.session_options,
                 SessionOptionScopeWire::Session,
                 &snapshot.capabilities,
                 false,
             )
             .map_err(SessionConfigValidationError::category)?;
-            if syntax.permission_mode.is_some()
+            if patch.permission_mode.is_some()
                 && snapshot.permission_source == PermissionModeSource::Pending
             {
-                // 建连时合并待下发项，成功后仅发布最终快照。
-                let (_, applied) = self
-                    .ensure_harness_ready_with_target_config(
-                        SessionOptionPatch {
-                            model: syntax.model,
-                            permission_mode: syntax.permission_mode,
-                            session_options: syntax.session_options,
-                        },
-                        false,
-                    )
-                    .await?;
-                applied_on_open = applied;
-            } else {
-                self.capabilities = snapshot.capabilities;
+                self.open_harness(patch, snapshot).await?;
+                self.publish_config_update();
+                return Ok(());
             }
+            self.capabilities = snapshot.capabilities;
         }
 
-        let patch = validate_session_config_update(&params, &self.capabilities)?;
-
-        if !applied_on_open && let Some(handle) = self.harness.as_ref().map(Arc::clone) {
-            let target_patch = SessionOptionPatch {
-                model: patch.model,
-                permission_mode: patch.permission_mode,
-                session_options: patch.session_options,
-            };
+        validate_session_override_patch(&mut patch, &self.capabilities)?;
+        if let Some(handle) = self.harness.as_ref().map(Arc::clone) {
             let retain_on_resume = handle.requires_runtime_config_reapply_on_resume();
-            match handle.set_session_config(&target_patch).await {
-                Ok(()) => {
-                    self.record_applied_config_patch(target_patch, retain_on_resume);
-                }
-                Err(apply_err) => {
-                    if !apply_err.applied_patch.is_empty() {
-                        self.record_applied_config_patch(apply_err.applied_patch, retain_on_resume);
-                        self.persist_session_config_snapshot();
-                        self.touch_activity();
-                        self.sync_live_state_and_bump_watch();
+            match handle.set_session_config(&patch).await {
+                Ok(()) => self.record_applied_config_patch(patch, retain_on_resume),
+                Err(error) => {
+                    if !error.applied_patch.is_empty() {
+                        self.record_applied_config_patch(error.applied_patch, retain_on_resume);
+                        self.publish_config_update();
                     }
-                    return Err(apply_err.category);
+                    return Err(error.category);
                 }
             }
-        } else if !applied_on_open {
-            // 冷态尚未建连：记录为待首次唤醒一次性下发的显式覆写，唤醒落定后即清零。
+        } else {
             if let Some(model_id) = patch.model {
                 self.pending_override_model = Some(model_id);
             }
@@ -3546,10 +3454,14 @@ impl ActorContext {
             self.pending_override_session_options
                 .extend(patch.session_options);
         }
+        self.publish_config_update();
+        Ok(())
+    }
+
+    fn publish_config_update(&mut self) {
         self.persist_session_config_snapshot();
         self.touch_activity();
         self.sync_live_state_and_bump_watch();
-        Ok(())
     }
 
     async fn handle_shutdown(&mut self) {
@@ -3575,6 +3487,19 @@ impl ActorContext {
         }
         self.sync_live_state_and_bump_watch();
         self.subscribers.clear();
+    }
+}
+
+fn refresh_observed_config_value(
+    observed: &mut Option<String>,
+    reported: Option<String>,
+    default: Option<&str>,
+    is_resume: bool,
+) {
+    if is_resume && reported.is_some() {
+        *observed = reported;
+    } else if observed.is_none() {
+        *observed = reported.or_else(|| default.map(str::to_owned));
     }
 }
 
