@@ -152,7 +152,7 @@ fn mock_acp_spec(profile: &str, wire_log: &Path, caps_in_init: bool) -> HarnessC
 
 fn build_host_config(tmp: &TempTestDir, registry: HarnessRegistryConfig) -> HeadlessHostConfig {
     let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).expect("host paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.bind_local_ipc = false;
     cfg.harness_registry = registry;
@@ -282,6 +282,7 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
         Arc::new(LoginEnvProvider::ready(decoy_login_env())),
         WAIT,
     )
+    .expect("driver catalog")
     .with_data_dir(&tmp.sub("data"));
 
     // 1. Codex 冷态零子进程诚实能力（无静态模型名单兜底，冷态未拉取 model/list 前不伪造推理强度）。
@@ -410,6 +411,7 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
         Arc::new(LoginEnvProvider::ready(decoy_login_env())),
         WAIT,
     )
+    .expect("driver catalog")
     .with_data_dir(&tmp.sub("data-fallback"));
     let opened_fallback = fallback_adapter
         .start_session(HarnessLaunchSpec {
@@ -1249,6 +1251,7 @@ async fn acp_044_real_codex_capabilities_and_model_list_probe() {
         Arc::new(LoginEnvProvider::ready(login_env)),
         Duration::from_secs(20),
     )
+    .expect("driver catalog")
     .with_data_dir(&tmp.sub("data"));
     let runtime_configs = adapter.snapshot_runtime_configs().await;
     let caps = runtime_configs
@@ -1276,7 +1279,7 @@ async fn acp_044_real_agy_acp_probe() {
     let ws = tmp.sub("workspace");
     std::fs::create_dir_all(&ws).expect("create workspace");
     let login_env = LoginEnvSnapshot::from_filtered_map(std::env::vars().collect());
-    let reg = HarnessRegistryConfig::from_env();
+    let reg = HarnessRegistryConfig::from_env().expect("driver catalog");
     let program = reg
         .get("agy")
         .map(|s| s.program.clone())
@@ -1311,6 +1314,7 @@ async fn acp_044_real_agy_acp_probe() {
         Arc::new(LoginEnvProvider::ready(login_env)),
         Duration::from_secs(15),
     )
+    .expect("driver catalog")
     .with_data_dir(&tmp.sub("data"));
     let caps = adapter.capabilities("agy").await;
     assert_eq!(caps.driver_track, DriverTrackWire::StandardAcp);
@@ -1325,7 +1329,7 @@ async fn acp_044_real_pi_acp_probe() {
     let ws = tmp.sub("workspace");
     std::fs::create_dir_all(&ws).expect("create workspace");
     let login_env = LoginEnvSnapshot::from_filtered_map(std::env::vars().collect());
-    let reg = HarnessRegistryConfig::from_env();
+    let reg = HarnessRegistryConfig::from_env().expect("driver catalog");
     let program = reg
         .get("pi")
         .map(|s| s.program.clone())
@@ -1358,6 +1362,7 @@ async fn acp_044_real_pi_acp_probe() {
         Arc::new(LoginEnvProvider::ready(login_env)),
         Duration::from_secs(15),
     )
+    .expect("driver catalog")
     .with_data_dir(&tmp.sub("data"));
     let caps = adapter.capabilities("pi").await;
     assert_eq!(caps.driver_track, DriverTrackWire::StandardAcp);
@@ -1670,6 +1675,7 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
         )),
         WAIT,
     )
+    .expect("driver catalog")
     .with_data_dir(&tmp.sub("data-fallback"));
 
     let items_first = fallback_adapter

@@ -522,8 +522,11 @@ impl HarnessPort for ProbeHarnessPort {
             Ok(id) => id,
             Err(err) => return Box::pin(async move { Err(err) }),
         };
-        let builtin_plugin_ids = crate::harness_adapter::drivers::builtin_plugin_ids();
-        if builtin_plugin_ids.iter().any(|id| id == &hid)
+        let Ok(builtin_plugin_ids) = crate::harness_adapter::drivers::builtin_plugin_ids() else {
+            return Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) });
+        };
+        let is_builtin_plugin = builtin_plugin_ids.contains(&hid);
+        if is_builtin_plugin
             && matches!(
                 params.source,
                 Some(HarnessIntegrationSource::DeclarativeAcp)
@@ -588,9 +591,6 @@ impl HarnessPort for ProbeHarnessPort {
             return Box::pin(async move { Ok(updated) });
         }
 
-        let is_builtin_plugin = crate::harness_adapter::drivers::builtin_plugin_ids()
-            .iter()
-            .any(|id| id == &hid);
         let item = HarnessRuntimeConfigItem {
             harness_id: hid.clone(),
             enabled: params.enabled,

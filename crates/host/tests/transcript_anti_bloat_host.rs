@@ -109,7 +109,7 @@ impl ServerCertVerifier for SpkiPinnedVerifier {
 }
 
 fn new_host_config(paths: HostPaths, ns: &str) -> HeadlessHostConfig {
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.allow_linux_keyfile_fallback = true;
     cfg.keyvault_isolated_namespace = Some(ns.to_owned());

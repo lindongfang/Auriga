@@ -203,7 +203,7 @@ fn init_git_repo(repo_dir: &Path) -> String {
 
 fn start_probe_host(paths: HostPaths) -> HeadlessHost {
     let self_exe = std::env::current_exe().expect("current_exe");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.allow_linux_keyfile_fallback = true;
     cfg.harness_registry = HarnessRegistryConfig::new();
@@ -1701,7 +1701,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
     );
 
     let self_exe = std::env::current_exe().expect("current_exe");
-    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.allow_linux_keyfile_fallback = true;
     cfg.harness_request_timeout = Duration::from_millis(800);

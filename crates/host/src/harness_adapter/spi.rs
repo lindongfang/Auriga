@@ -32,6 +32,12 @@ pub enum DriverTrack {
 const RESERVED_FOREIGN_NATIVE_PREFIXES: &[&str] = &["auriga-native:", "pi-rpc:", "claude-stream:"];
 const STANDARD_ACP_TRACK_PREFIXES: &[&str] = &["acp:"];
 
+/// 装配仅检查完整值相等，合法嵌套前缀仍由请求时的最长匹配裁决。
+pub(super) fn is_reserved_session_prefix(prefix: &str) -> bool {
+    STANDARD_ACP_TRACK_PREFIXES.contains(&prefix)
+        || RESERVED_FOREIGN_NATIVE_PREFIXES.contains(&prefix)
+}
+
 /// 校验给定原生会话标识是否与目标驱动轨道、目标插件自身前缀及全部已注册原生插件声明前缀隔离兼容。
 ///
 /// 采用**最长前缀匹配优先（Longest-Prefix Match）**判定会话 ID 归属：
@@ -345,7 +351,7 @@ impl StaticDriverPlugin {
         }
     }
 
-    /// 附加该插件签发原生会话 ID 的保留前缀（用于覆盖注册时保留跨轨隔离契约）。
+    /// 声明该插件独占的原生会话 ID 前缀。
     #[must_use]
     pub const fn with_native_session_prefix(mut self, prefix: Option<&'static str>) -> Self {
         self.native_session_prefix = prefix;

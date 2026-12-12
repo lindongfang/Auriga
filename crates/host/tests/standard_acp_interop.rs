@@ -120,7 +120,7 @@ impl Fixture {
                 tmp.sub("counters").to_string_lossy().into_owned(),
             ),
         ]);
-        let mut config = HeadlessHostConfig::for_paths(paths);
+        let mut config = HeadlessHostConfig::for_paths(paths).expect("host config");
         config.keyvault_prefer_hardware = false;
         config.harness_registry = mock_harness_registry(env);
         if harness_id != "mock" {
@@ -1717,7 +1717,8 @@ async fn verify_acp025_4a_unconfigured_store_rejects(
         reg.clone(),
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(4),
-    );
+    )
+    .expect("driver catalog");
     let mut opened_none = adapter_no_blobs
         .start_session(launch_spec_no_root.clone())
         .await
@@ -1754,6 +1755,7 @@ async fn verify_acp025_4a_unconfigured_store_rejects(
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(4),
     )
+    .expect("driver catalog")
     .with_blobs_dir(blobs_dir.to_path_buf());
     let opened_no_store = adapter_no_store
         .start_session(launch_spec_no_root.clone())
@@ -1781,13 +1783,10 @@ async fn verify_acp025_4a_store_guard_and_overbudget(
     db_path: &std::path::Path,
     launch_spec_no_root: HarnessLaunchSpec,
 ) {
+    let config = auriga_transcript::TranscriptStoreConfig::default();
     let store = std::sync::Arc::new(
-        auriga_transcript::TranscriptStore::open(
-            db_path,
-            blobs_dir,
-            auriga_transcript::TranscriptStoreConfig::default(),
-        )
-        .expect("open transcript store"),
+        auriga_transcript::TranscriptStore::open(db_path, blobs_dir, config)
+            .expect("open transcript store"),
     );
     let small_blob_id = "ab1234567890ok01";
     store
@@ -1809,6 +1808,7 @@ async fn verify_acp025_4a_store_guard_and_overbudget(
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(4),
     )
+    .expect("driver catalog")
     .with_blobs_dir(blobs_dir.to_path_buf())
     .with_transcript_store(std::sync::Arc::clone(&store));
 
@@ -1930,7 +1930,7 @@ impl AttachmentHostHarness {
         if let Some(caps) = prompt_caps_json {
             env.insert("AURIGA_MOCK_PROMPT_CAPS_JSON".to_owned(), caps.to_owned());
         }
-        let mut cfg = HeadlessHostConfig::for_paths(paths);
+        let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
         cfg.keyvault_prefer_hardware = false;
         cfg.harness_registry = mock_harness_registry(env);
         cfg.harness_request_timeout = Duration::from_secs(4);
@@ -2450,7 +2450,7 @@ async fn verify_acp028_finite_approval_timeout() {
             tmp.sub("counters").to_string_lossy().into_owned(),
         ),
     ]);
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = mock_harness_registry(env);
     cfg.harness_request_timeout = Duration::from_secs(4);
@@ -2532,7 +2532,7 @@ async fn verify_acp028_nonblocking_two_phase_soft_cancel() {
             tmp_hang.sub("counters").to_string_lossy().into_owned(),
         ),
     ]);
-    let mut cfg_hang = HeadlessHostConfig::for_paths(paths_hang);
+    let mut cfg_hang = HeadlessHostConfig::for_paths(paths_hang).expect("host config");
     cfg_hang.keyvault_prefer_hardware = false;
     cfg_hang.harness_registry = mock_harness_registry(env_hang);
     cfg_hang.harness_request_timeout = Duration::from_secs(4);
@@ -2898,7 +2898,7 @@ async fn verify_standard_acp_restore_zero_loopback(use_load_fallback: bool) {
         env.insert("AURIGA_MOCK_UNSUPPORTED_RESUME".to_owned(), "1".to_owned());
     }
 
-    let mut config = HeadlessHostConfig::for_paths(paths);
+    let mut config = HeadlessHostConfig::for_paths(paths).expect("host config");
     config.keyvault_prefer_hardware = false;
     config.harness_registry = mock_harness_registry(env);
     let host = HeadlessHost::start(config).expect("start restore interop host");
@@ -3050,26 +3050,44 @@ async fn verify_standard_acp_restore_zero_loopback(use_load_fallback: bool) {
     assert_eq!(summary_after.model.as_deref(), Some("gemini-3.1-flash"));
     assert_eq!(summary_after.permission_mode.as_deref(), Some("plan"));
 
-    // 2. 验证线缆 RPC 日志：包含 session/resume（及降级 session/load），且绝无回环 set_model/set_mode。
+    // 2. 检查子进程实收参数，既禁止额外设置请求，也禁止直接在恢复或提示中回写观测值。
     let wire_text = std::fs::read_to_string(&wire_log).expect("read wire log");
-    assert!(
-        wire_text.contains("RPC:session/resume:"),
-        "必须经 session/resume 尝试恢复：{wire_text}"
-    );
+    let requests: Vec<_> = wire_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("RPC:session/"))
+        .map(|line| {
+            let (method, raw) = line.split_once(':').expect("session RPC");
+            let mut params: Value = serde_json::from_str(raw).expect("session params");
+            params
+                .as_object_mut()
+                .expect("object")
+                .retain(|_, v| !v.is_null());
+            (method, params)
+        })
+        .collect();
+    assert_eq!(requests.len(), if use_load_fallback { 5 } else { 4 });
+    let cwd = requests[0].1["cwd"].as_str().expect("session cwd");
+    let native_id = requests[1].1["sessionId"].as_str().expect("native session");
+    assert!(!cwd.is_empty() && !native_id.is_empty());
+    let prompt = |text: &str| {
+        serde_json::json!({
+            "sessionId": native_id, "prompt": [{"type": "text", "text": text}]
+        })
+    };
+    let restore = serde_json::json!({"cwd": cwd, "mcpServers": [], "sessionId": native_id});
+    let mut expected = vec![
+        ("new", serde_json::json!({"cwd": cwd, "mcpServers": []})),
+        ("prompt", prompt("turn-1-before-unload")),
+        ("resume", restore.clone()),
+    ];
     if use_load_fallback {
-        assert!(
-            wire_text.contains("RPC:session/load:"),
-            "resume 返回 -32601 时必须自动降级为 session/load：{wire_text}"
-        );
+        expected.push(("load", restore));
     }
-    assert!(
-        !wire_text.contains("RPC:session/set_model:"),
-        "resume/load 恢复后次轮绝不能发送回环 session/set_model：{wire_text}"
-    );
-    assert!(
-        !wire_text.contains("RPC:session/set_mode:"),
-        "resume/load 恢复后次轮绝不能发送回环 session/set_mode：{wire_text}"
-    );
+    expected.push(("prompt", prompt("turn-2-after-restore")));
+    for ((method, params), (expected_method, body)) in requests.into_iter().zip(expected) {
+        assert_eq!(method, expected_method);
+        assert!(params == body, "session/{method} 出现额外载荷或参数不符");
+    }
 
     let counters = read_mock_counters(&counters_file);
     if use_load_fallback {

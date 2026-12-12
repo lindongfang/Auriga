@@ -1,4 +1,4 @@
-//! issue #494 集成测试：跨原生插件最长前缀隔离、Codex 多别名解硬编码与有界并发能力探测/诊断握手。
+//! #494 / #506 验证插件登记、跨轨前缀隔离、别名缓存及有界并发能力探测。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -21,7 +21,10 @@ use auriga_host::harness_adapter::drivers::codex::{
 use auriga_host::harness_adapter::spi::{
     DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, HarnessDriverPlugin, StaticDriverPlugin,
 };
-use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter};
+use auriga_host::harness_adapter::{
+    DriverPluginRegistry, HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter,
+    RegistrationError,
+};
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
 use tokio::sync::{Barrier, mpsc};
@@ -123,12 +126,14 @@ impl CountingNativeBackend {
         }
     }
 
-    fn total_calls(&self) -> usize {
-        self.resume.load(Ordering::Relaxed)
-            + self.preview.load(Ordering::Relaxed)
-            + self.delete.load(Ordering::Relaxed)
-            + self.fork.load(Ordering::Relaxed)
-            + self.revert.load(Ordering::Relaxed)
+    fn calls(&self) -> [usize; 5] {
+        [
+            self.resume.load(Ordering::Relaxed),
+            self.preview.load(Ordering::Relaxed),
+            self.delete.load(Ordering::Relaxed),
+            self.fork.load(Ordering::Relaxed),
+            self.revert.load(Ordering::Relaxed),
+        ]
     }
 }
 
@@ -228,15 +233,24 @@ fn register_counting_native_plugin(
     prefix: Option<&'static str>,
 ) -> Arc<CountingNativeBackend> {
     let backend = Arc::new(CountingNativeBackend::new());
-    let plugin: Arc<dyn HarnessDriverPlugin> = Arc::new(
+    adapter
+        .register_plugin(counting_plugin(harness_id, prefix, &backend))
+        .expect("unique native registration");
+    backend
+}
+
+fn counting_plugin(
+    harness_id: &str,
+    prefix: Option<&'static str>,
+    backend: &Arc<CountingNativeBackend>,
+) -> Arc<dyn HarnessDriverPlugin> {
+    Arc::new(
         StaticDriverPlugin::new(
             Arc::new(GenericAcpDescriptor::new(harness_id)),
-            Arc::clone(&backend) as Arc<dyn HarnessDriverBackend>,
+            Arc::clone(backend) as Arc<dyn HarnessDriverBackend>,
         )
         .with_native_session_prefix(prefix),
-    );
-    adapter.register_plugin(plugin);
-    backend
+    )
 }
 
 async fn assert_all_five_entry_points_blocked(
@@ -323,20 +337,108 @@ async fn assert_all_five_entry_points_forwarded(
         .expect("revert_thread should succeed");
 }
 
-#[tokio::test]
-async fn cross_native_plugin_longest_prefix_isolation_blocks_all_entry_points() {
-    let adapter = HostHarnessAdapter::with_env_and_timeout(
+fn builtin_adapter(timeout: Duration) -> HostHarnessAdapter {
+    HostHarnessAdapter::with_env_and_timeout(
         ManagedProcessRegistry::new(),
         HarnessRegistryConfig::new(),
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
-        Duration::from_secs(2),
-    );
+        timeout,
+    )
+    .expect("valid builtin catalog")
+}
 
-    let foo_backend = register_counting_native_plugin(&adapter, "foo", Some("foo:"));
+#[tokio::test]
+async fn public_registration_cannot_replace_builtins_or_aliases() {
+    let mut registry = DriverPluginRegistry::new().expect("reserve builtin ACP names");
+    let rejected = Arc::new(CountingNativeBackend::new());
+    assert_eq!(
+        registry.register(counting_plugin(" agy ", None, &rejected)),
+        Err(RegistrationError::BuiltinIdConflict)
+    );
+    assert!(registry.plugin_ids().is_empty());
+
+    let adapter = builtin_adapter(Duration::from_secs(5));
+    let owner = register_counting_native_plugin(&adapter, "owner", Some("owner:"));
+    adapter
+        .register_alias("owner-alias", "owner")
+        .expect("alias");
+    let before = adapter.catalog_harness_ids();
+
+    for (id, error) in [
+        (" ", RegistrationError::EmptyId),
+        (" pi ", RegistrationError::BuiltinIdConflict),
+        ("codex", RegistrationError::DuplicateId),
+        ("owner", RegistrationError::DuplicateId),
+        ("owner-alias", RegistrationError::AliasConflict),
+    ] {
+        assert_eq!(
+            adapter.register_plugin(counting_plugin(id, Some("unused:"), &rejected)),
+            Err(error)
+        );
+        assert_eq!(
+            adapter.register_native_backend(
+                id,
+                Arc::clone(&rejected) as Arc<dyn HarnessDriverBackend>
+            ),
+            Err(error)
+        );
+        assert_eq!(adapter.catalog_harness_ids(), before);
+    }
+    assert_eq!(
+        adapter.register_alias("pi", "owner"),
+        Err(RegistrationError::BuiltinIdConflict)
+    );
+    assert_eq!(
+        adapter.register_alias("codex", "owner"),
+        Err(RegistrationError::AliasConflict)
+    );
+    assert_eq!(
+        adapter.register_alias("owner-alias", "codex"),
+        Err(RegistrationError::AliasConflict)
+    );
+    assert_eq!(adapter.catalog_harness_ids(), before);
+    let retry = register_counting_native_plugin(&adapter, "retry", Some("unused:"));
+    assert_all_five_entry_points_forwarded(&adapter, "owner", "owner:one").await;
+    assert_all_five_entry_points_forwarded(&adapter, "owner-alias", "owner:two").await;
+    assert_all_five_entry_points_forwarded(&adapter, "retry", "unused:three").await;
+    assert_eq!(owner.calls(), [2; 5]);
+    assert_eq!(retry.calls(), [1; 5]);
+    assert_eq!(rejected.calls(), [0; 5]);
+    adapter.shutdown().await;
+}
+
+#[tokio::test]
+async fn cross_native_plugin_longest_prefix_isolation_blocks_all_entry_points() {
+    for longer_first in [false, true] {
+        verify_longest_prefix_isolation(longer_first).await;
+    }
+}
+
+async fn verify_longest_prefix_isolation(longer_first: bool) {
+    let adapter = builtin_adapter(Duration::from_secs(5));
+    let short = || register_counting_native_plugin(&adapter, "foo", Some("foo:"));
+    let long = || register_counting_native_plugin(&adapter, "foo-sub", Some("foo:ext:"));
+    let (foo_backend, foo_sub_backend) = if longer_first {
+        let sub = long();
+        (short(), sub)
+    } else {
+        (short(), long())
+    };
+    adapter
+        .register_alias("sub-alias", "foo-sub")
+        .expect("alias");
     let foo_ext_backend = register_counting_native_plugin(&adapter, "foo-ext", Some("foo-ext:"));
-    let foo_sub_backend = register_counting_native_plugin(&adapter, "foo-sub", Some("foo:ext:"));
     let pi_native_backend = register_counting_native_plugin(&adapter, "pi-native", Some("pi:"));
     let plain_native_backend = register_counting_native_plugin(&adapter, "plain-native", None);
+    let rejected = Arc::new(CountingNativeBackend::new());
+    let before = adapter.catalog_harness_ids();
+    for backend in [&foo_sub_backend, &rejected] {
+        assert_eq!(
+            adapter.register_plugin(counting_plugin("colliding", Some(" foo:ext: "), backend)),
+            Err(RegistrationError::PrefixConflict)
+        );
+        assert_eq!(adapter.catalog_harness_ids(), before);
+    }
 
     // 1) 跨原生插件前缀（包含子串前缀 foo: vs foo-ext: 与严格包含 foo: vs foo:ext: 及 pi: vs pi-rpc:）全部拦截。
     for bad in [
@@ -351,29 +453,69 @@ async fn cross_native_plugin_longest_prefix_isolation_blocks_all_entry_points() 
     ] {
         assert_all_five_entry_points_blocked(&adapter, "foo", bad).await;
     }
-    assert_eq!(foo_backend.total_calls(), 0);
+    assert_eq!(foo_backend.calls(), [0; 5]);
 
     for bad in ["foo:t1", "foo:ext:t2", "acp:t3", "claude-stream:t4"] {
         assert_all_five_entry_points_blocked(&adapter, "foo-ext", bad).await;
     }
-    assert_eq!(foo_ext_backend.total_calls(), 0);
+    assert_eq!(foo_ext_backend.calls(), [0; 5]);
 
     for bad in ["foo:t1", "foo-ext:t2", "acp:t3", "pi-rpc:t4"] {
         assert_all_five_entry_points_blocked(&adapter, "foo-sub", bad).await;
+        assert_all_five_entry_points_blocked(&adapter, "sub-alias", bad).await;
     }
-    assert_eq!(foo_sub_backend.total_calls(), 0);
+    assert_eq!(foo_sub_backend.calls(), [0; 5]);
 
     for bad in ["pi-rpc:t1", "foo:t2", "acp:t3"] {
         assert_all_five_entry_points_blocked(&adapter, "pi-native", bad).await;
     }
-    assert_eq!(pi_native_backend.total_calls(), 0);
+    assert_eq!(pi_native_backend.calls(), [0; 5]);
 
     for bad in ["foo:t1", "foo-ext:t2", "claude-stream:t3", "acp:t4"] {
         assert_all_five_entry_points_blocked(&adapter, "plain-native", bad).await;
     }
-    assert_eq!(plain_native_backend.total_calls(), 0);
+    assert_eq!(plain_native_backend.calls(), [0; 5]);
 
-    // 2) StandardAcp（如 agy）拒绝一切已注册原生前缀与保留前缀。
+    verify_acp_route_isolation(&adapter).await;
+
+    // 2) 各原生插件自身前缀与无已知前缀裸原生 ID 正常放行到达后端。
+    assert_all_five_entry_points_forwarded(&adapter, "foo", "foo:own-1").await;
+    assert_eq!(foo_backend.calls(), [1; 5]);
+
+    assert_all_five_entry_points_forwarded(&adapter, "foo-ext", "foo-ext:own-2").await;
+    assert_eq!(foo_ext_backend.calls(), [1; 5]);
+
+    assert_all_five_entry_points_forwarded(&adapter, "foo-sub", "foo:ext:own-3").await;
+    assert_eq!(foo_sub_backend.calls(), [1; 5]);
+    assert_all_five_entry_points_forwarded(&adapter, "sub-alias", "foo:ext:own-3").await;
+    assert_eq!(foo_sub_backend.calls(), [2; 5]);
+
+    assert_all_five_entry_points_forwarded(&adapter, "pi-native", "pi:own-4").await;
+    assert_eq!(pi_native_backend.calls(), [1; 5]);
+
+    assert_all_five_entry_points_forwarded(&adapter, "plain-native", "raw-native-999").await;
+    assert_eq!(plain_native_backend.calls(), [1; 5]);
+
+    assert_eq!(rejected.calls(), [0; 5]);
+    adapter.shutdown().await;
+}
+
+async fn verify_acp_route_isolation(adapter: &HostHarnessAdapter) {
+    // 用可用的 ACP 对端做正对照，防止缺少可执行文件也返回 CapabilityUnsupported 导致误判。
+    let tmp = TempTestDir::new("acp-route");
+    let pid_log = tmp.path().join("acp-pids.log");
+    adapter.set_command(
+        "agy",
+        HarnessCommandSpec {
+            program: find_mock_acp_exe_local(),
+            args: vec!["acp".into()],
+            env_overrides: BTreeMap::from([(
+                "AURIGA_MOCK_PID_LOG".to_owned(),
+                pid_log.to_string_lossy().into_owned(),
+            )]),
+            ..HarnessCommandSpec::default()
+        },
+    );
     for bad in [
         "foo:t1",
         "foo-ext:t2",
@@ -383,26 +525,28 @@ async fn cross_native_plugin_longest_prefix_isolation_blocks_all_entry_points() 
         "pi-rpc:t6",
         "claude-stream:t7",
     ] {
-        assert_all_five_entry_points_blocked(&adapter, "agy", bad).await;
+        assert_all_five_entry_points_blocked(adapter, "agy", bad).await;
     }
-
-    // 3) 各原生插件自身前缀与无已知前缀裸原生 ID 正常放行到达后端。
-    assert_all_five_entry_points_forwarded(&adapter, "foo", "foo:own-1").await;
-    assert_eq!(foo_backend.total_calls(), 5);
-
-    assert_all_five_entry_points_forwarded(&adapter, "foo-ext", "foo-ext:own-2").await;
-    assert_eq!(foo_ext_backend.total_calls(), 5);
-
-    assert_all_five_entry_points_forwarded(&adapter, "foo-sub", "foo:ext:own-3").await;
-    assert_eq!(foo_sub_backend.total_calls(), 5);
-
-    assert_all_five_entry_points_forwarded(&adapter, "pi-native", "pi:own-4").await;
-    assert_eq!(pi_native_backend.total_calls(), 5);
-
-    assert_all_five_entry_points_forwarded(&adapter, "plain-native", "raw-native-999").await;
-    assert_eq!(plain_native_backend.total_calls(), 5);
-
-    adapter.shutdown().await;
+    assert!(!pid_log.exists(), "错轨请求不应拉起标准 ACP");
+    let session = adapter
+        .resume_session(
+            HarnessLaunchSpec {
+                harness_id: "agy".to_owned(),
+                workspace_path: tmp.path().to_string_lossy().into_owned(),
+                root_session_id: Some("root-acp".to_owned()),
+            },
+            "acp:valid".to_owned(),
+        )
+        .await
+        .expect("resume on the ACP track");
+    session.handle.shutdown().await.expect("stop ACP");
+    assert_eq!(
+        std::fs::read_to_string(pid_log)
+            .expect("acp pid log")
+            .lines()
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -412,6 +556,7 @@ async fn codex_alias_and_isolated_instances_refresh_bump_and_singleflight_end_to
     let alias_models_path = tmp.path().join("alias-models.json");
     let isolated_models_path = tmp.path().join("isolated-models.json");
     let meta_log_path = tmp.path().join("isolated-meta.log");
+    let alias_meta_path = tmp.path().join("alias-meta.log");
 
     std::fs::write(
         &alias_models_path,
@@ -438,20 +583,28 @@ async fn codex_alias_and_isolated_instances_refresh_bump_and_singleflight_end_to
 
     let mock_exe = find_mock_codex_exe();
     let empty_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::new());
-    let adapter = Arc::new(HostHarnessAdapter::with_env_and_timeout(
-        ManagedProcessRegistry::new(),
-        HarnessRegistryConfig::new(),
-        empty_env.clone(),
-        Duration::from_secs(5),
-    ));
+    let adapter = Arc::new(
+        HostHarnessAdapter::with_env_and_timeout(
+            ManagedProcessRegistry::new(),
+            HarnessRegistryConfig::new(),
+            empty_env.clone(),
+            Duration::from_secs(5),
+        )
+        .expect("valid builtin catalog"),
+    );
 
-    // 1) 通过 register_plugin_for_id 注册别名 "codex-alias"（不配置默认 "codex" 命令）。
-    let alias_plugin = Arc::new(CodexDriverPlugin::new(adapter.shared_commands()));
-    adapter.register_plugin_for_id("codex-alias", alias_plugin);
+    // 1) 仅配置别名的命令，沿用内置主插件与同一守护后端。
+    adapter
+        .register_alias("codex-alias", "codex")
+        .expect("bind alias");
 
     let mut alias_env = BTreeMap::new();
     alias_env.insert("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned());
     alias_env.insert("AURIGA_MOCK_CODEX_MODE".to_owned(), "b03_caps".to_owned());
+    alias_env.insert(
+        "AURIGA_MOCK_CODEX_META_LOG".to_owned(),
+        alias_meta_path.to_string_lossy().into_owned(),
+    );
     alias_env.insert(
         "AURIGA_MOCK_CODEX_MODELS_FILE".to_owned(),
         alias_models_path.to_string_lossy().into_owned(),
@@ -478,12 +631,25 @@ async fn codex_alias_and_isolated_instances_refresh_bump_and_singleflight_end_to
         .await
         .expect("enable codex-alias");
 
-    // 2) 通过 with_harness_id 构造并注册独立插件实例 "codex-isolated"。
+    // 2) 独立 Codex 插件不能共用原生前缀。仅在此探测夹具中以独立前缀复用其后端。
     let isolated_plugin = Arc::new(CodexDriverPlugin::with_harness_id(
         adapter.shared_commands(),
         "codex-isolated",
     ));
-    adapter.register_plugin(isolated_plugin);
+    let probe = StaticDriverPlugin::new(
+        Arc::new(GenericAcpDescriptor::new("codex-isolated")),
+        isolated_plugin.backend(),
+    )
+    .with_native_session_prefix(Some("isolated-probe:"));
+    let before = adapter.catalog_harness_ids();
+    assert_eq!(
+        adapter.register_plugin(isolated_plugin),
+        Err(RegistrationError::PrefixConflict)
+    );
+    assert_eq!(adapter.catalog_harness_ids(), before);
+    adapter
+        .register_plugin(Arc::new(probe))
+        .expect("isolated probe");
 
     let mut isolated_env = BTreeMap::new();
     isolated_env.insert("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned());
@@ -534,7 +700,7 @@ async fn codex_alias_and_isolated_instances_refresh_bump_and_singleflight_end_to
         );
     }
 
-    // 4) 并发执行 snapshot_runtime_configs：两者均独立发现各自模型，且 codex-isolated 仅拉起 1 次守护进程。
+    // 4) 并发探测时两个后端各拉起一次守护进程，别名与主插件共享发现结果。
     let (items_a, items_b) = tokio::join!(
         adapter.snapshot_runtime_configs(),
         adapter.snapshot_runtime_configs(),
@@ -567,17 +733,20 @@ async fn codex_alias_and_isolated_instances_refresh_bump_and_singleflight_end_to
         );
     }
 
-    let meta_log = std::fs::read_to_string(&meta_log_path).expect("read meta log");
-    let spawn_count = meta_log
-        .lines()
-        .filter(|line| line.starts_with("PID="))
-        .count();
     assert_eq!(
-        spawn_count, 1,
-        "codex-isolated 并发 snapshot_runtime_configs 应通过单飞合并仅拉起 1 次守护进程: {meta_log}"
+        adapter.capabilities("codex").await.models,
+        vec!["codex-alias-model".to_owned()]
     );
+    for path in [alias_meta_path, meta_log_path] {
+        let meta = std::fs::read_to_string(&path).expect("read meta log");
+        assert_eq!(
+            meta.lines().filter(|line| line.starts_with("PID=")).count(),
+            1,
+            "{path:?}"
+        );
+    }
 
-    // 5) 触发 codex-alias 换代：清空白自身模型缓存，但不影响独立实例 codex-isolated 的模型缓存。
+    // 5) 别名换代同步清空主插件的缓存，不得影响独立实例。
     adapter.set_command(
         "codex-alias",
         HarnessCommandSpec {
@@ -592,6 +761,7 @@ async fn codex_alias_and_isolated_instances_refresh_bump_and_singleflight_end_to
         alias_caps_after_bump.models.is_empty(),
         "set_command 触发 bump_harness_generation 后应清空 codex-alias 的模型发现缓存"
     );
+    assert!(adapter.capabilities("codex").await.models.is_empty());
     let isolated_caps_after_alias_bump = adapter.capabilities("codex-isolated").await;
     assert_eq!(
         isolated_caps_after_alias_bump.models,
@@ -778,10 +948,12 @@ async fn register_six_slow_probe_plugins(
             metrics: Arc::clone(metrics),
             refreshed: AtomicBool::new(false),
         });
-        adapter.register_plugin(Arc::new(StaticDriverPlugin::new(
-            Arc::new(GenericAcpDescriptor::new(&id)),
-            backend,
-        )));
+        adapter
+            .register_plugin(Arc::new(StaticDriverPlugin::new(
+                Arc::new(GenericAcpDescriptor::new(&id)),
+                backend,
+            )))
+            .expect("register probe");
         adapter.set_command(
             &id,
             HarnessCommandSpec {
@@ -809,12 +981,7 @@ async fn register_six_slow_probe_plugins(
 #[tokio::test]
 async fn bounded_concurrent_capability_refresh_and_doctor_probe_preserve_order_and_bound() {
     let metrics = Arc::new(SlowProbeMetrics::new(false, None));
-    let adapter = HostHarnessAdapter::with_env_and_timeout(
-        ManagedProcessRegistry::new(),
-        HarnessRegistryConfig::new(),
-        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
-        Duration::from_secs(2),
-    );
+    let adapter = builtin_adapter(Duration::from_secs(2));
     register_six_slow_probe_plugins(&adapter, &metrics).await;
 
     let expected_ids: Vec<String> = (0..6).map(|idx| format!("slow-{idx}")).collect();
@@ -880,13 +1047,8 @@ async fn bounded_concurrent_probes_short_circuit_on_pre_and_in_flight_shutdown()
     // 1) 预取消：探针一次也不应启动，且条目顺序稳定。
     let pre_token = CancellationToken::new();
     let pre_metrics = Arc::new(SlowProbeMetrics::new(false, None));
-    let pre_adapter = HostHarnessAdapter::with_env_and_timeout(
-        ManagedProcessRegistry::new(),
-        HarnessRegistryConfig::new(),
-        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
-        Duration::from_secs(2),
-    )
-    .with_shutdown_token(pre_token.clone());
+    let pre_adapter =
+        builtin_adapter(Duration::from_secs(2)).with_shutdown_token(pre_token.clone());
     register_six_slow_probe_plugins(&pre_adapter, &pre_metrics).await;
     pre_token.cancel();
 
@@ -923,13 +1085,8 @@ async fn bounded_concurrent_probes_short_circuit_on_pre_and_in_flight_shutdown()
     // 2) 运行中取消（snapshot_runtime_configs）：前 4 个到达 Barrier(4) 后触发取消并立即中止，第 5/6 个不派发。
     let mid_cfg_token = CancellationToken::new();
     let mid_cfg_metrics = Arc::new(SlowProbeMetrics::new(true, Some(mid_cfg_token.clone())));
-    let mid_cfg_adapter = HostHarnessAdapter::with_env_and_timeout(
-        ManagedProcessRegistry::new(),
-        HarnessRegistryConfig::new(),
-        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
-        Duration::from_secs(2),
-    )
-    .with_shutdown_token(mid_cfg_token);
+    let mid_cfg_adapter =
+        builtin_adapter(Duration::from_secs(2)).with_shutdown_token(mid_cfg_token);
     register_six_slow_probe_plugins(&mid_cfg_adapter, &mid_cfg_metrics).await;
 
     let mid_configs = tokio::time::timeout(
@@ -952,13 +1109,8 @@ async fn bounded_concurrent_probes_short_circuit_on_pre_and_in_flight_shutdown()
     // 3) 运行中取消（inspect_harness_doctor_entries(true)）：同样 1 秒内短路返回，第 5/6 个不派发且全部记为失败。
     let mid_doc_token = CancellationToken::new();
     let mid_doc_metrics = Arc::new(SlowProbeMetrics::new(true, Some(mid_doc_token.clone())));
-    let mid_doc_adapter = HostHarnessAdapter::with_env_and_timeout(
-        ManagedProcessRegistry::new(),
-        HarnessRegistryConfig::new(),
-        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
-        Duration::from_secs(2),
-    )
-    .with_shutdown_token(mid_doc_token);
+    let mid_doc_adapter =
+        builtin_adapter(Duration::from_secs(2)).with_shutdown_token(mid_doc_token);
     register_six_slow_probe_plugins(&mid_doc_adapter, &mid_doc_metrics).await;
 
     let mid_doctor = tokio::time::timeout(
@@ -1058,7 +1210,8 @@ async fn assert_driver_session_health_drops_on_kill(
         HarnessRegistryConfig::new(),
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(5),
-    );
+    )
+    .expect("valid builtin catalog");
     adapter.set_command(
         spec.harness_id,
         HarnessCommandSpec {

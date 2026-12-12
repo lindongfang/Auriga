@@ -93,7 +93,7 @@ fn build_isolated_host_config(
     fs::create_dir_all(&log_dir).expect("log_dir");
     fs::create_dir_all(&ws).expect("workspace");
     let paths = HostPaths::from_data_dir(data_dir, &log_dir).expect("paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.bind_local_ipc = false;
     cfg.harness_registry = registry;
@@ -430,7 +430,7 @@ async fn connect_remote_notifier(host: &HeadlessHost, device_id: &str) -> InProc
 #[tokio::test]
 async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_tree() {
     // 1. 验证声明式 HarnessDescriptor 默认契约、内置描述符与 AURIGA_*_ACP_CMD/ARGS 推导
-    let builtins = builtin_catalog_descriptors();
+    let builtins = builtin_catalog_descriptors().expect("driver catalog");
     assert_eq!(builtins.len(), 3);
     let codex_desc = CodexDescriptor;
     assert_eq!(codex_desc.driver_track(), DriverTrack::Native);
@@ -456,7 +456,8 @@ async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_
     let reg_default = HarnessRegistryConfig::from_lookup(|k| match k {
         "AURIGA_AGY_ACP_CMD" => Some(" /usr/local/bin/agy ".to_owned()),
         _ => None,
-    });
+    })
+    .expect("driver catalog");
     let agy_spec = reg_default.get("agy").expect("agy registered");
     assert_eq!(agy_spec.args, vec![OsString::from("acp")]);
 
@@ -464,7 +465,8 @@ async fn acp_031_declarative_descriptors_env_passthrough_and_unbounded_subagent_
         "AURIGA_AGY_ACP_CMD" => Some("/opt/agy-custom".to_owned()),
         "AURIGA_AGY_ACP_ARGS" => Some("--acp --stdio".to_owned()),
         _ => None,
-    });
+    })
+    .expect("driver catalog");
     assert_eq!(
         reg_override.get("agy").expect("agy override").args,
         vec![OsString::from("--acp"), OsString::from("--stdio")]
@@ -1526,7 +1528,7 @@ async fn daem_024_doctor_online_offline_probe_acp_and_zero_secret_leak() {
         pid_log.to_string_lossy().into_owned(),
     );
     let paths = HostPaths::from_data_dir(data_dir.clone(), log_dir.clone()).expect("paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = build_mock_agy_registry(agy_env);
     cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(
@@ -1723,6 +1725,7 @@ async fn windows_host_adapter_preserves_npm_cmd_display_path_in_catalog_doctor_a
         Arc::new(LoginEnvProvider::ready(login_env)),
         Duration::from_secs(5),
     )
+    .expect("driver catalog")
     .with_data_dir(&data_dir);
 
     let pi_cmd_str = pi_cmd.to_string_lossy().into_owned();

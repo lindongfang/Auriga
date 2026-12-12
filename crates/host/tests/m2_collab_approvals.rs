@@ -41,7 +41,7 @@ fn start_m2_test_host(
         counters_file.to_string_lossy().into_owned(),
     );
     let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("host paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = mock_harness_registry(env_overrides);
     cfg.harness_request_timeout = Duration::from_secs(10);
