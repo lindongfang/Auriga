@@ -249,37 +249,46 @@ pub trait HarnessDriverBackend: Send + Sync {
         })
     }
 
-    /// 拉起并恢复既有原生下行会话。
+    /// 拉起并恢复既有原生下行会话。默认返回 [`ContractErrorCategory::CapabilityUnsupported`]。
     fn resume_session(
         &self,
-        spec: HarnessLaunchSpec,
-        native_session_id: String,
-        runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>>;
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
 
-    /// 只读列举指定工作区下的外部原生会话分页。
+    /// 只读列举指定工作区下的外部原生会话分页。默认返回 [`ContractErrorCategory::CapabilityUnsupported`]。
     fn list_external_sessions(
         &self,
-        spec: HarnessLaunchSpec,
-        cursor: Option<String>,
-        runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>>;
+        _spec: HarnessLaunchSpec,
+        _cursor: Option<String>,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
 
-    /// 只读加载并预览外部原生会话内容。
+    /// 只读加载并预览外部原生会话内容。默认返回 [`ContractErrorCategory::CapabilityUnsupported`]。
     fn preview_external_session(
         &self,
-        spec: HarnessLaunchSpec,
-        native_session_id: String,
-        runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>>;
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
 
-    /// 请求删除指定原生会话。
+    /// 请求删除指定原生会话。默认返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    /// `Ok(true)` 表示原生删除成功。仅归档或对端报告未删除时返回 `Ok(false)`。
     fn delete_native_session(
         &self,
-        spec: HarnessLaunchSpec,
-        native_session_id: String,
-        runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>>;
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
 
     /// 从既有原生会话派生独立子分支线程，并返回新建子线程的原生标识（默认不支持）。
     fn fork_thread(
@@ -302,7 +311,7 @@ pub trait HarnessDriverBackend: Send + Sync {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
 
-    /// 停机阶段异步排空该后端持有的连接池与后台资源（默认空操作）。
+    /// 停机阶段异步排空该后端持有的连接池与后台资源。无此类资源的后端可使用空操作默认实现。
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
