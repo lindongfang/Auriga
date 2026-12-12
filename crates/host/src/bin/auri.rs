@@ -368,10 +368,11 @@ fn run_daemon_foreground(paths: HostPaths, cli_allow_linux_keyfile_fallback: boo
     rt.block_on(async move {
         let allow_fallback =
             resolve_allow_linux_keyfile_fallback(&paths.data_dir, cli_allow_linux_keyfile_fallback);
-        let mut cfg = HeadlessHostConfig::for_paths(paths);
-        cfg.allow_linux_keyfile_fallback = allow_fallback;
-        cfg.log_level_summary = log_level_summary;
-        let host = match HeadlessHost::start(cfg) {
+        let host = match HeadlessHostConfig::for_paths(paths).and_then(|mut cfg| {
+            cfg.allow_linux_keyfile_fallback = allow_fallback;
+            cfg.log_level_summary = log_level_summary;
+            HeadlessHost::start(cfg)
+        }) {
             Ok(h) => h,
             Err(err) => {
                 eprintln!("{CLI_NAME}: {err}");
@@ -703,7 +704,8 @@ fn run_probe_runtime(
     rt.block_on(async move {
         let local_endpoint = LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
             .map_err(|err| format!("计算本机探针通道端点失败：{err}"))?;
-        let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+        let mut cfg = HeadlessHostConfig::for_paths(paths.clone())
+            .map_err(|err| format!("初始化探针宿主配置失败：{err}"))?;
         cfg.keyvault_prefer_hardware = false;
         cfg.allow_linux_keyfile_fallback = true;
         cfg.keyvault_isolated_namespace = Some(isolation_ns);
@@ -1129,6 +1131,22 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // 先检查本地驱动目录，避免在诊断及存储探测时使用部分装配的结果。
+    let env_snap = LoginEnvSnapshot::from_filtered_map(env::vars().collect());
+    let adapter = match HarnessRegistryConfig::from_env().and_then(|commands| {
+        HostHarnessAdapter::with_env_and_timeout(
+            ManagedProcessRegistry::new(),
+            commands,
+            env_snap.clone(),
+            Duration::from_secs(5),
+        )
+    }) {
+        Ok(adapter) => adapter.with_data_dir(&paths.data_dir),
+        Err(err) => {
+            eprintln!("{CLI_NAME}: 驱动目录装配失败：{err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let endpoint_str = LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
         .map_or_else(|_| String::new(), |ep| ep.as_display_path());
     let DoctorStatusProbe {
@@ -1151,16 +1169,6 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         };
 
     // 离线纯本地环境快照探测：仅检查 PATH 目录项和可执行文件存在性，绝不拉起外部进程且不输出环境变量值。
-    let env_snap = LoginEnvSnapshot::from_filtered_map(env::vars().collect());
-    let registry = ManagedProcessRegistry::new();
-    let adapter = HostHarnessAdapter::with_env_and_timeout(
-        Arc::clone(&registry),
-        HarnessRegistryConfig::from_env(),
-        env_snap.clone(),
-        Duration::from_secs(5),
-    )
-    .with_data_dir(&paths.data_dir);
-
     let default_ids = adapter.doctor_harness_ids();
     let target_bins: Vec<&str> = if opts.harness_bins.is_empty() {
         default_ids.iter().map(String::as_str).collect()

@@ -118,7 +118,7 @@ fn build_isolated_host_config(
     let workspace = tmp.sub("workspace");
     std::fs::create_dir_all(&workspace).expect("create workspace");
     let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).expect("host paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.bind_local_ipc = false;
     cfg.harness_registry = registry;
@@ -444,7 +444,8 @@ async fn verify_acp035_read_pool_sync_preview_and_delete() {
         cfg_reg,
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(3),
-    );
+    )
+    .expect("driver catalog");
 
     let spec = HarnessLaunchSpec {
         harness_id: "codex".to_owned(),
@@ -1730,7 +1731,8 @@ async fn acp_038_dual_track_routing_no_fallback_and_cross_track_isolation_e2e() 
         cfg,
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(2),
-    );
+    )
+    .expect("driver catalog");
 
     let err = adapter
         .start_session(HarnessLaunchSpec {
@@ -1950,7 +1952,8 @@ async fn acp_038_real_codex_app_server_turn_probe() {
         cleanup_reg,
         login_env,
         Duration::from_secs(15),
-    );
+    )
+    .expect("driver catalog");
     let spec = HarnessLaunchSpec {
         harness_id: "codex".to_owned(),
         workspace_path: ws.to_string_lossy().into_owned(),
@@ -2127,7 +2130,8 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         doctor_probe_reg,
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(5),
-    );
+    )
+    .expect("driver catalog");
     let probe_entries = probe_adapter.inspect_harness_doctor_entries(true).await;
     let probed_codex = probe_entries
         .iter()
@@ -2413,7 +2417,8 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         pi_reg,
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(5),
-    );
+    )
+    .expect("driver catalog");
     let opened_pi = direct_pi_adapter
         .start_session(HarnessLaunchSpec {
             harness_id: "pi".to_owned(),
@@ -3122,7 +3127,8 @@ async fn acp_041_real_codex_superset_host_e2e_probe() {
         cleanup_reg,
         login_env,
         Duration::from_secs(15),
-    );
+    )
+    .expect("driver catalog");
     let spec = HarnessLaunchSpec {
         harness_id: "codex".to_owned(),
         workspace_path: ws.to_string_lossy().into_owned(),
@@ -3520,12 +3526,15 @@ async fn acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_
         "AURIGA_MOCK_CODEX_MODE".to_owned(),
         "handshake_hang".to_owned(),
     )]));
-    let adapter_sf = Arc::new(HostHarnessAdapter::with_env_and_timeout(
-        Arc::clone(&reg_sf),
-        cfg_sf,
-        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
-        Duration::from_secs(5),
-    ));
+    let adapter_sf = Arc::new(
+        HostHarnessAdapter::with_env_and_timeout(
+            Arc::clone(&reg_sf),
+            cfg_sf,
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            Duration::from_secs(5),
+        )
+        .expect("driver catalog"),
+    );
     let spec_sf = HarnessLaunchSpec {
         harness_id: "codex".to_owned(),
         workspace_path: tmp_sf.path.to_string_lossy().into_owned(),
@@ -3722,7 +3731,8 @@ async fn acp_051_worktree_unsubscribe_and_delete_while_shared_daemon_alive() {
             cfg_u,
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
             Duration::from_millis(400),
-        );
+        )
+        .expect("driver catalog");
         let spec_u = HarnessLaunchSpec {
             harness_id: "codex".to_owned(),
             workspace_path: tmp_u.path.to_string_lossy().into_owned(),
@@ -4096,7 +4106,8 @@ async fn verify_acp052_reused_transport_closed_retry_boundary() {
         cfg_reg,
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(3),
-    );
+    )
+    .expect("driver catalog");
     let spec = HarnessLaunchSpec {
         harness_id: "codex".to_owned(),
         workspace_path: tmp.path.to_string_lossy().into_owned(),
@@ -4452,7 +4463,8 @@ async fn acp_053_real_codex_shared_daemon_probe() {
         cleanup_reg,
         login_env,
         Duration::from_secs(15),
-    );
+    )
+    .expect("driver catalog");
     let spec = HarnessLaunchSpec {
         harness_id: "codex".to_owned(),
         workspace_path: repo_dir.to_string_lossy().into_owned(),
@@ -4536,6 +4548,7 @@ async fn verify_acp055_partial_unload_keepalive_halfway_rpc_reset() {
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(4),
     )
+    .expect("driver catalog")
     .with_shared_daemon_idle_sleep_timeout(Some(Duration::from_millis(320)));
 
     let s_a = adapter
@@ -4625,6 +4638,7 @@ async fn verify_acp055_runtime_enable_idle_sleep() {
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(4),
     )
+    .expect("driver catalog")
     .with_shared_daemon_idle_sleep_timeout(None);
     let s_rt = adapter_rt
         .start_session(HarnessLaunchSpec {
@@ -4816,6 +4830,7 @@ async fn verify_acp055_expiry_boundary_concurrent_race_and_disabled_modes() {
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(4),
     )
+    .expect("driver catalog")
     .with_shared_daemon_idle_sleep_timeout(Some(Duration::from_millis(80)));
 
     let spec = HarnessLaunchSpec {
@@ -4880,6 +4895,7 @@ async fn verify_acp055_expiry_boundary_concurrent_race_and_disabled_modes() {
             LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
             Duration::from_secs(4),
         )
+        .expect("driver catalog")
         .with_shared_daemon_idle_sleep_timeout(disabled_cfg);
         assert_eq!(adapter_dis.shared_daemon_idle_sleep_timeout("codex"), None);
 
@@ -4918,10 +4934,6 @@ async fn issue_426_codex_resume_observation_blind_approval_and_delayed_temp_clea
             (
                 "AURIGA_MOCK_CODEX_LOG".to_owned(),
                 wire_resume.to_string_lossy().into_owned(),
-            ),
-            (
-                "AURIGA_MOCK_CODEX_CAPTURE_TURN_CONFIG".to_owned(),
-                "1".to_owned(),
             ),
             (
                 "AURIGA_MOCK_CODEX_RESUME_OBSERVED_MODEL".to_owned(),
@@ -4993,24 +5005,51 @@ async fn issue_426_codex_resume_observation_blind_approval_and_delayed_temp_clea
     assert_eq!(row.permission_mode.as_deref(), Some("read-only"));
 
     let resume_wire_text = std::fs::read_to_string(&wire_resume).expect("read resume wire");
-    let turn_obs: Vec<Value> = resume_wire_text
+    // 直接核对实收请求，避免仅检查测试桩筛选出的部分配置字段。
+    let requests: Vec<Value> = resume_wire_text
         .lines()
-        .filter_map(|line| line.strip_prefix("OBSERVED_TURN_CONFIG="))
-        .filter_map(|json_str| serde_json::from_str::<Value>(json_str).ok())
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str::<Value>(line).expect("Codex request"))
+        .filter(|rpc| {
+            !matches!(
+                rpc["method"].as_str(),
+                Some("initialize" | "initialized" | "model/list" | "thread/unsubscribe")
+            )
+        })
         .collect();
-    assert_eq!(turn_obs.len(), 2);
-    assert!(
-        turn_obs[1]["model"].is_null(),
-        "resume 后 turn/start model 必须零覆写"
+    assert_eq!(
+        requests
+            .iter()
+            .map(|rpc| rpc["method"].as_str().expect("method"))
+            .collect::<Vec<_>>(),
+        ["thread/start", "turn/start", "thread/resume", "turn/start"]
     );
-    assert!(
-        turn_obs[1]["approvalPolicy"].is_null(),
-        "resume 后 turn/start approvalPolicy 必须零覆写"
-    );
-    assert!(
-        turn_obs[1]["sandboxPolicy"].is_null(),
-        "resume 后 turn/start sandboxPolicy 必须零覆写"
-    );
+    let cwd = requests[0]["params"]["cwd"].as_str().expect("thread cwd");
+    let thread_id = requests[1]["params"]["threadId"]
+        .as_str()
+        .expect("thread id");
+    assert!(!cwd.is_empty() && !thread_id.is_empty());
+    let turn = |text: &str| {
+        serde_json::json!({
+            "threadId": thread_id, "input": [{"type": "text", "text": text}]
+        })
+    };
+    let expected = [
+        serde_json::json!({"cwd": cwd}),
+        turn("first_turn"),
+        serde_json::json!({"threadId": thread_id, "cwd": cwd}),
+        turn("second_after_resume"),
+    ];
+    for (mut rpc, body) in requests.into_iter().zip(expected) {
+        rpc["params"]
+            .as_object_mut()
+            .expect("object")
+            .retain(|_, v| !v.is_null());
+        assert!(
+            rpc["params"] == body,
+            "Codex 新建、恢复或回合出现额外载荷或参数不符"
+        );
+    }
     host_resume.shutdown().await;
 
     // 2) D10a: availableDecisions 含未知大整数规则对象盲透传原样回写 + 零敏感泄漏。

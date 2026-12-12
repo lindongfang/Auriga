@@ -3,7 +3,6 @@
 pub mod acp;
 pub mod codex;
 
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -15,31 +14,63 @@ use crate::harness_adapter::descriptor::{
     HarnessDescriptor, NativeLifecycle, declarative_builtin_descriptors,
 };
 use crate::harness_adapter::drivers::codex::CodexDriverPlugin;
-use crate::harness_adapter::registry::DriverPluginRegistry;
+use crate::harness_adapter::registry::{DriverPluginRegistry, RegistrationError};
 use crate::harness_adapter::spi::{DriverTrack, HarnessDriverPlugin};
 use crate::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, PluginDescriptorProxy};
 use crate::harness_guardrails::HarnessRuntimeStore;
 
-/// 装配宿主内置原生逻辑驱动插件注册中心（宿主门面通过本工厂装配，不直接硬编码具体厂商类型）。
-#[must_use]
+/// 按实际宿主的命令表创建独立后端。整批通过校验后才返回。
+///
+/// # Errors
+/// 内置名称或前缀冲突时返回对应注册错误。
 pub fn builtin_plugin_registry(
     commands: Arc<RwLock<HarnessRegistryConfig>>,
-) -> DriverPluginRegistry {
-    let mut registry = DriverPluginRegistry::new();
-    registry.register(Arc::new(CodexDriverPlugin::new(commands)));
-    registry
+) -> Result<DriverPluginRegistry, RegistrationError> {
+    DriverPluginRegistry::from_plugins([
+        Arc::new(CodexDriverPlugin::new(commands)) as Arc<dyn HarnessDriverPlugin>
+    ])
 }
 
-/// 由内置原生逻辑插件注册中心推导出全部内置插件 ID 列表（唯一事实来源）。
-#[must_use]
-pub fn builtin_plugin_ids() -> Vec<String> {
-    static BUILTIN_PLUGIN_IDS: OnceLock<Vec<String>> = OnceLock::new();
-    BUILTIN_PLUGIN_IDS
+struct BuiltinCatalog {
+    plugin_ids: Vec<String>,
+    descriptors: Vec<Arc<dyn HarnessDescriptor>>,
+}
+
+impl BuiltinCatalog {
+    fn build(registry: &DriverPluginRegistry) -> Self {
+        let mut descriptors: Vec<Arc<dyn HarnessDescriptor>> = registry
+            .unique_plugins()
+            .into_iter()
+            .map(|plugin| Arc::new(PluginDescriptorProxy(plugin)) as Arc<dyn HarnessDescriptor>)
+            .collect();
+        for descriptor in declarative_builtin_descriptors() {
+            descriptors.push(Arc::new(StaticDescriptorRef(descriptor)));
+        }
+        Self {
+            plugin_ids: registry.plugin_ids(),
+            descriptors,
+        }
+    }
+}
+
+fn builtin_catalog() -> Result<&'static BuiltinCatalog, RegistrationError> {
+    static CATALOG: OnceLock<Result<BuiltinCatalog, RegistrationError>> = OnceLock::new();
+    CATALOG
         .get_or_init(|| {
-            let dummy_commands = Arc::new(RwLock::new(HarnessRegistryConfig::new()));
-            builtin_plugin_registry(dummy_commands).plugin_ids()
+            let commands = Arc::new(RwLock::new(HarnessRegistryConfig::new()));
+            let registry = builtin_plugin_registry(commands)?;
+            Ok(BuiltinCatalog::build(&registry))
         })
-        .clone()
+        .as_ref()
+        .map_err(|error| *error)
+}
+
+/// 获取全部内置原生 ID，含显式别名。
+///
+/// # Errors
+/// 内置目录校验失败时返回注册错误。
+pub fn builtin_plugin_ids() -> Result<Vec<String>, RegistrationError> {
+    Ok(builtin_catalog()?.plugin_ids.clone())
 }
 
 struct StaticDescriptorRef(&'static dyn HarnessDescriptor);
@@ -111,29 +142,37 @@ impl HarnessDescriptor for StaticDescriptorRef {
     }
 }
 
-/// 按稳定顺序返回全仓内置目录描述符列表（已注册内置原生插件在前，其余声明式内置 ACP 在后，去重并缓存）。
-#[must_use]
-pub fn builtin_catalog_descriptors() -> Vec<Arc<dyn HarnessDescriptor>> {
-    static CATALOG_DESCRIPTORS: OnceLock<Vec<Arc<dyn HarnessDescriptor>>> = OnceLock::new();
-    CATALOG_DESCRIPTORS
-        .get_or_init(|| {
-            let dummy_commands = Arc::new(RwLock::new(HarnessRegistryConfig::new()));
-            let registry = builtin_plugin_registry(dummy_commands);
-            let mut out: Vec<Arc<dyn HarnessDescriptor>> = registry
-                .unique_plugins()
-                .into_iter()
-                .map(|plugin: Arc<dyn HarnessDriverPlugin>| {
-                    Arc::new(PluginDescriptorProxy(plugin)) as Arc<dyn HarnessDescriptor>
-                })
-                .collect();
-            let mut seen: BTreeSet<String> =
-                out.iter().map(|d| d.harness_id().to_owned()).collect();
-            for desc in declarative_builtin_descriptors() {
-                if seen.insert(desc.harness_id().to_owned()) {
-                    out.push(Arc::new(StaticDescriptorRef(desc)));
-                }
-            }
-            out
-        })
-        .clone()
+/// 返回已校验的目录描述符，原生主项在前，声明式 ACP 按原顺序追加。
+///
+/// # Errors
+/// 目录装配失败时与内置 ID 查询返回同一错误。
+pub fn builtin_catalog_descriptors() -> Result<Vec<Arc<dyn HarnessDescriptor>>, RegistrationError> {
+    Ok(builtin_catalog()?.descriptors.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validated_catalog_is_stable_but_runtime_backends_are_per_host() {
+        let catalog = builtin_catalog_descriptors().unwrap();
+        assert_eq!(
+            catalog.iter().map(|d| d.harness_id()).collect::<Vec<_>>(),
+            ["codex", "pi", "agy"]
+        );
+        let ids = builtin_plugin_ids().unwrap();
+        assert_eq!(ids, ["codex"]);
+        let build = || {
+            builtin_plugin_registry(Arc::new(RwLock::new(HarnessRegistryConfig::new()))).unwrap()
+        };
+        let first = build();
+        let second = build();
+        for id in ids {
+            assert!(!Arc::ptr_eq(
+                &first.backend_for(&id).unwrap(),
+                &second.backend_for(&id).unwrap()
+            ));
+        }
+    }
 }

@@ -126,7 +126,7 @@ fn init_real_git_repo(repo_dir: &Path) {
 
 fn start_host(data_dir: &Path, log_dir: &Path, registry: HarnessRegistryConfig) -> HeadlessHost {
     let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("host paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = registry;
     cfg.policy = SessionResourcePolicy::default();

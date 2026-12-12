@@ -624,7 +624,7 @@ impl HarnessDriverBackend for MissingBinaryNativeBackend {
 async fn builtin_descriptors_and_default_registry_only_use_minimal_protocol_args() {
     let mut violations = Vec::new();
 
-    for desc in builtin_catalog_descriptors() {
+    for desc in builtin_catalog_descriptors().expect("driver catalog") {
         let args: Vec<String> = desc
             .default_args()
             .into_iter()
@@ -634,8 +634,10 @@ async fn builtin_descriptors_and_default_registry_only_use_minimal_protocol_args
     }
 
     let commands = Arc::new(RwLock::new(HarnessRegistryConfig::new()));
-    let mut plugin_registry = DriverPluginRegistry::new();
-    plugin_registry.register(Arc::new(CodexDriverPlugin::new(Arc::clone(&commands))));
+    let mut plugin_registry = DriverPluginRegistry::new().expect("driver catalog");
+    plugin_registry
+        .register(Arc::new(CodexDriverPlugin::new(Arc::clone(&commands))))
+        .expect("register plugin");
     for plugin_id in plugin_registry.plugin_ids() {
         if let Some(plugin) = plugin_registry.get(&plugin_id) {
             let args: Vec<String> = plugin
@@ -654,7 +656,8 @@ async fn builtin_descriptors_and_default_registry_only_use_minimal_protocol_args
         HarnessRegistryConfig::new(),
         empty_env,
         Duration::from_secs(2),
-    );
+    )
+    .expect("driver catalog");
     let catalog = adapter.snapshot_harness_catalog().await;
     assert!(
         !catalog.is_empty(),
@@ -886,8 +889,10 @@ async fn cold_start_capabilities_never_return_static_fallback_models() {
         }
     }
 
-    let mut plugin_registry = DriverPluginRegistry::new();
-    plugin_registry.register(Arc::new(CodexDriverPlugin::new(Arc::clone(&commands))));
+    let mut plugin_registry = DriverPluginRegistry::new().expect("driver catalog");
+    plugin_registry
+        .register(Arc::new(CodexDriverPlugin::new(Arc::clone(&commands))))
+        .expect("register plugin");
     for plugin_id in plugin_registry.plugin_ids() {
         let backend = plugin_registry
             .backend_for(&plugin_id)
@@ -903,7 +908,8 @@ async fn cold_start_capabilities_never_return_static_fallback_models() {
         HarnessRegistryConfig::new(),
         empty_env,
         Duration::from_secs(2),
-    );
+    )
+    .expect("driver catalog");
     let doctor_entries = adapter.inspect_harness_doctor_entries(false).await;
     assert!(
         ["codex", "pi", "agy"]
@@ -947,7 +953,8 @@ async fn native_plugin_missing_binary_errors_without_falling_back_to_acp() {
         "AURIGA_CODEX_ACP_CMD" => Some("/legacy/fake-codex-acp".to_owned()),
         "AURIGA_CODEX_DRIVER" => Some("acp".to_owned()),
         _ => None,
-    });
+    })
+    .expect("driver catalog");
     assert!(
         commands.get("codex").is_none(),
         "历史双轨环境变量绝不能被读取为 codex 启动命令"
@@ -959,7 +966,8 @@ async fn native_plugin_missing_binary_errors_without_falling_back_to_acp() {
         commands,
         empty_env,
         Duration::from_secs(2),
-    );
+    )
+    .expect("driver catalog");
 
     let catalog = adapter.snapshot_harness_catalog().await;
     let codex_entry = catalog
@@ -984,10 +992,12 @@ async fn native_plugin_missing_binary_errors_without_falling_back_to_acp() {
     );
 
     let mock_backend = Arc::new(MissingBinaryNativeBackend::new());
-    adapter.register_native_backend(
-        "custom-native-plugin",
-        Arc::clone(&mock_backend) as Arc<dyn HarnessDriverBackend>,
-    );
+    adapter
+        .register_native_backend(
+            "custom-native-plugin",
+            Arc::clone(&mock_backend) as Arc<dyn HarnessDriverBackend>,
+        )
+        .expect("register plugin");
     adapter.set_command(
         "custom-native-plugin",
         HarnessCommandSpec {
@@ -1027,7 +1037,7 @@ struct NativePluginLiteralRule {
 
 fn collect_registered_native_plugin_literal_rules() -> Vec<NativePluginLiteralRule> {
     let commands = Arc::new(RwLock::new(HarnessRegistryConfig::new()));
-    let registry = builtin_plugin_registry(commands);
+    let registry = builtin_plugin_registry(commands).expect("driver catalog");
     registry
         .unique_plugins()
         .into_iter()

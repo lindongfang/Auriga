@@ -281,7 +281,7 @@ async fn daem_030_sandbox_traversal_junction_binary_size_and_rbac() {
         .expect("unix symlink inside dir");
     }
 
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.trusted_desktop_executables = Some(Vec::new());
     cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
@@ -1056,7 +1056,7 @@ async fn daem_032_adaptive_inline_vs_ws_blob_shared_read_isolation_gc_and_zero_l
     fs::remove_file(workspace.join("deleted_large.txt")).expect("remove del_large");
 
     // 启动真实 HeadlessHost（配置极短后台 purge 周期以验证真实 GC，并保持独立目录隔离）。
-    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.trusted_desktop_executables = Some(Vec::new());
     cfg.ephemeral_blob_purge_interval = Duration::from_millis(25);
@@ -1420,7 +1420,7 @@ async fn host_list_directories_supports_local_remote_tilde_and_blocks_notifier_a
         Some("debug"),
     );
 
-    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.trusted_desktop_executables = Some(Vec::new());
     cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
@@ -1697,7 +1697,7 @@ async fn host_create_directory_supports_local_remote_tilde_validation_conflict_a
         Some("debug"),
     );
 
-    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.trusted_desktop_executables = Some(Vec::new());
     cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));

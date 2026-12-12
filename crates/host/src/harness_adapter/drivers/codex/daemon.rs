@@ -996,10 +996,7 @@ impl SharedServerDaemon for SharedCodexDaemon {
 ///
 /// # 多别名隔离契约
 ///
-/// - 通过 `DriverPluginRegistry::register_for_id` 共享同一后端实例的多个别名共享同一个
-///   `SharedCodexDaemon` 世代与 `model_cache` 缓存；
-/// - 若不同别名需要指向不同可执行文件或维护独立守护状态，应构造并注册独立的
-///   [`super::plugin::CodexDriverPlugin`] / `CodexAppServerBackend` 实例。
+/// 同一主插件的显式别名共享守护世代和模型缓存，不能据别名创建独立后端。
 pub struct CodexAppServerBackend {
     commands: Arc<RwLock<HarnessRegistryConfig>>,
     descriptor: Arc<dyn HarnessDescriptor>,

@@ -50,7 +50,7 @@ fn start_e2e_host(
     registry: HarnessRegistryConfig,
 ) -> HeadlessHost {
     let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("host paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = registry;
     cfg.harness_request_timeout = Duration::from_secs(15);
@@ -754,7 +754,8 @@ async fn acp_007_008_pi_compat_versionless_and_method_not_found_isolation() {
         "AURIGA_PI_ACP_CMD" => Some(exe.to_string_lossy().into_owned()),
         "AURIGA_PI_ACP_ARGS" => Some(r#"["--role=pi-mock"]"#.to_owned()),
         _ => None,
-    });
+    })
+    .expect("driver catalog");
     let pi_spec = cfg_json.get("pi").expect("pi registered via json args");
     assert_eq!(pi_spec.args, vec![OsString::from("--role=pi-mock")]);
 
@@ -762,7 +763,8 @@ async fn acp_007_008_pi_compat_versionless_and_method_not_found_isolation() {
         "AURIGA_PI_ACP_CMD" => Some(exe.to_string_lossy().into_owned()),
         "AURIGA_PI_ACP_ARGS" => Some("--role=pi-mock --extra".to_owned()),
         _ => None,
-    });
+    })
+    .expect("driver catalog");
     assert_eq!(cfg_ws.get("pi").expect("ws args").args.len(), 2);
 
     let tmp = TempTestDir::new("m22-pi");
@@ -1087,7 +1089,8 @@ async fn acp_009_real_codex_app_server_probe() {
         } else {
             None
         }
-    });
+    })
+    .expect("driver catalog");
     let host = start_e2e_host(&tmp.sub("data"), &log_dir, registry);
     let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
     let (sid, _) = create_session_and_sub(&mut owner, &ws, "codex", "s-real-codex").await;
@@ -1111,6 +1114,7 @@ async fn acp_009_real_pi_acp_probe() {
         .unwrap_or_else(|| panic!("未配置 AURIGA_PI_ACP_CMD，拒绝假绿通过"));
     let mut proc_spec = ManagedProcessSpec::new(cmd);
     for a in HarnessRegistryConfig::from_env()
+        .expect("driver catalog")
         .get("pi")
         .map_or(&[][..], |s| s.args.as_slice())
     {

@@ -95,7 +95,7 @@ fn start_test_host(
     env_overrides: BTreeMap<String, String>,
 ) -> HeadlessHost {
     let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("host paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = mock_harness_registry(env_overrides);
     cfg.harness_request_timeout = Duration::from_secs(10);
@@ -1662,7 +1662,7 @@ async fn daem_007_real_codex_app_server_e2e() {
         Some("info,auriga_host::harness_adapter=debug"),
     );
     let paths = HostPaths::from_data_dir(tmp.sub("data"), &log_dir).expect("paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = auriga_host::harness_adapter::HarnessRegistryConfig::from_lookup(|k| {
         if k == "AURIGA_CODEX_APP_SERVER_CMD" {
@@ -1670,7 +1670,8 @@ async fn daem_007_real_codex_app_server_e2e() {
         } else {
             None
         }
-    });
+    })
+    .expect("driver catalog");
     let host = HeadlessHost::start(cfg).expect("start host");
 
     let (observation, cleanup) = observe_acp_and_shutdown(
@@ -1805,7 +1806,7 @@ async fn acp_009_real_codex_subagent_tree() {
         Some("info,auriga_host::harness_adapter=debug"),
     );
     let paths = HostPaths::from_data_dir(tmp.sub("data"), &logs).expect("paths");
-    let mut config = HeadlessHostConfig::for_paths(paths);
+    let mut config = HeadlessHostConfig::for_paths(paths).expect("host config");
     config.keyvault_prefer_hardware = false;
     config.harness_request_timeout = Duration::from_secs(75);
     config.harness_registry =
@@ -1815,7 +1816,8 @@ async fn acp_009_real_codex_subagent_tree() {
             } else {
                 None
             }
-        });
+        })
+        .expect("driver catalog");
     let host = HeadlessHost::start(config).expect("start host");
     let (observation, cleanup) = observe_acp_and_shutdown(
         &host,
@@ -1891,7 +1893,7 @@ async fn daem_025_real_agy_acp_e2e() {
         Some("info,auriga_host::harness_adapter=debug"),
     );
     let paths = HostPaths::from_data_dir(data_dir, &log_dir).expect("paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     let host = HeadlessHost::start(cfg).expect("start host");
 
@@ -2182,7 +2184,7 @@ async fn issue_471_in_process_host_status_watch_and_doctor_expose_log_level() {
     ] {
         let tmp = TempTestDir::new("inproc-log-level");
         let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).expect("paths");
-        let mut cfg = HeadlessHostConfig::for_paths(paths);
+        let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
         cfg.bind_local_ipc = false;
         cfg.keyvault_prefer_hardware = false;
         cfg.allow_linux_keyfile_fallback = true;

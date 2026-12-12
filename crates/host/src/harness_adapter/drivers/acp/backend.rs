@@ -47,6 +47,8 @@ const CAPABILITY_PROBE_TIMEOUT_CAP: Duration = Duration::from_secs(5);
 
 /// 标准 ACP（v1/v2）协议下行后端实现。
 pub struct AcpBackend {
+    #[cfg(test)]
+    pub(in crate::harness_adapter) start_calls: AtomicU64,
     commands: Arc<RwLock<HarnessRegistryConfig>>,
     probe_cache: CapabilityProbeCache<String, HarnessCapabilities>,
     fallback_probe_cwd: OnceLock<PathBuf>,
@@ -65,6 +67,8 @@ impl AcpBackend {
     #[must_use]
     pub fn new(commands: Arc<RwLock<HarnessRegistryConfig>>) -> Self {
         Self {
+            #[cfg(test)]
+            start_calls: AtomicU64::new(0),
             commands,
             probe_cache: CapabilityProbeCache::with_default_cooldown(merge_catalog_candidates),
             fallback_probe_cwd: OnceLock::new(),
@@ -438,6 +442,8 @@ impl HarnessDriverBackend for AcpBackend {
         spec: HarnessLaunchSpec,
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        #[cfg(test)]
+        self.start_calls.fetch_add(1, Ordering::Relaxed);
         let registry = Arc::clone(&runtime.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
         let native_root = Arc::new(OnceLock::new());
@@ -966,7 +972,8 @@ mod tests {
         use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
         use auriga_platform::process::ManagedProcessRegistry;
         let reg = ManagedProcessRegistry::new();
-        let adapter = HostHarnessAdapter::new(Arc::clone(&reg), HarnessRegistryConfig::new());
+        let adapter = HostHarnessAdapter::new(Arc::clone(&reg), HarnessRegistryConfig::new())
+            .expect("driver catalog");
         assert_eq!(adapter.turn_idle_timeout(), Duration::from_secs(600));
         assert!(adapter.approval_timeout().is_none());
 

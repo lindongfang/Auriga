@@ -100,7 +100,7 @@ fn base_host_config(tmp: &TempTestDir, tag: &str) -> (HeadlessHostConfig, PathBu
     let workspace = tmp.sub(&format!("{tag}-ws"));
     fs::create_dir_all(&workspace).expect("create workspace");
     let paths = HostPaths::from_data_dir(&data_dir, &log_dir).expect("host paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.bind_local_ipc = false;
     (cfg, workspace, log_dir)
@@ -283,7 +283,8 @@ async fn d1_plugin_routing_declarative_acp_and_anti_injection_e2e() {
         "AURIGA_CODEX_DRIVER" => Some("acp".to_owned()),
         "AURIGA_CODEX_ACP_CMD" => Some(missing_acp_exe.clone()),
         _ => None,
-    });
+    })
+    .expect("driver catalog");
     cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(build_env_snapshot([
         ("AURIGA_HOST_TEST_MOCK_CODEX", "1".to_owned()),
         ("AURIGA_MOCK_CODEX_MODE", "normal".to_owned()),
@@ -526,7 +527,8 @@ async fn d1_plugin_routing_declarative_acp_and_anti_injection_e2e() {
         } else {
             None
         }
-    });
+    })
+    .expect("driver catalog");
     cfg_miss.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(build_env_snapshot([
         (
             "PATH",
@@ -897,6 +899,7 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
     if std::env::var_os("AURIGA_CODEX_DAEMON_IDLE_SLEEP_SECS").is_none() {
         let probe_adapter =
             HostHarnessAdapter::new(ManagedProcessRegistry::new(), HarnessRegistryConfig::new())
+                .expect("driver catalog")
                 .with_plugin_host_options(PluginHostOptions {
                     shared_daemon_idle_sleep_timeout: cfg_def.shared_daemon_idle_sleep_timeout,
                 });

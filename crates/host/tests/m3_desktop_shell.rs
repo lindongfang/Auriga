@@ -100,7 +100,7 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
         "AURIGA_MOCK_PID_LOG".to_owned(),
         acp_pid_log.display().to_string(),
     );
-    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = mock_harness_registry(env_overrides);
     cfg.trusted_desktop_executables = Some(vec![
@@ -1257,7 +1257,7 @@ async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
     let tmp_ing = TempTestDir::new("desk005-ingress-guard");
     let (ing_paths, _) = build_test_paths(&tmp_ing);
     let self_exe = std::env::current_exe().expect("current test exe");
-    let mut cfg = HeadlessHostConfig::for_paths(ing_paths.clone());
+    let mut cfg = HeadlessHostConfig::for_paths(ing_paths.clone()).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.trusted_desktop_executables = Some(vec![
         canonicalize_workspace_path(&self_exe).unwrap_or(self_exe),
@@ -1608,7 +1608,7 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
     let tmp = TempTestDir::new("desk007-bridge");
     let (paths, workspace) = build_test_paths(&tmp);
     let self_exe = std::env::current_exe().expect("current test exe");
-    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = mock_harness_registry(BTreeMap::new());
     cfg.trusted_desktop_executables = Some(vec![
@@ -2040,7 +2040,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
 
     // 1. 外部原生会话零落库浏览与只读预览，随后停机直查双库确认零新增记录。
     {
-        let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+        let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("host config");
         cfg.keyvault_prefer_hardware = false;
         cfg.harness_registry = mock_harness_registry(env_overrides.clone());
         cfg.trusted_desktop_executables = Some(vec![trusted_self.clone()]);
@@ -2139,7 +2139,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
     }
 
     // 2. 启动宿主 + DesktopClientSlot：自动登记流式续聊、冷重读、host_doctor、host_backup_create、关窗控制与受控重连。
-    let mut cfg_b = HeadlessHostConfig::for_paths(paths.clone());
+    let mut cfg_b = HeadlessHostConfig::for_paths(paths.clone()).expect("host config");
     cfg_b.keyvault_prefer_hardware = false;
     cfg_b.harness_registry = mock_harness_registry(env_overrides.clone());
     cfg_b.trusted_desktop_executables = Some(vec![trusted_self.clone()]);
@@ -2478,7 +2478,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
     }
     assert!(slot.current().is_disconnected());
 
-    let mut cfg_c = HeadlessHostConfig::for_paths(paths.clone());
+    let mut cfg_c = HeadlessHostConfig::for_paths(paths.clone()).expect("host config");
     cfg_c.keyvault_prefer_hardware = false;
     cfg_c.harness_registry = mock_harness_registry(env_overrides);
     cfg_c.trusted_desktop_executables = Some(vec![trusted_self]);
@@ -2533,7 +2533,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
     // 2.6 host.lock 孤立占位且通道不可达时，reconnect() 必须失败且绝不私自删锁。
     let lock_tmp = TempTestDir::new("desk008-lock-slot");
     let (lock_paths, _) = build_test_paths(&lock_tmp);
-    let mut mock_host_cfg = HeadlessHostConfig::for_paths(lock_paths.clone());
+    let mut mock_host_cfg = HeadlessHostConfig::for_paths(lock_paths.clone()).expect("host config");
     mock_host_cfg.keyvault_prefer_hardware = false;
     mock_host_cfg.bind_local_ipc = false;
     let lock_ep = LocalOwnerEndpoint::for_data_dir(&lock_paths.data_dir).expect("lock ep");
@@ -2599,7 +2599,7 @@ async fn run_desk_009_real_attached_pipe_e2e(harness_id: &str, env_key: &str, cm
         .finish();
     let _log_guard = tracing::subscriber::set_default(subscriber);
 
-    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = HarnessRegistryConfig::from_lookup(|k| {
         if k == env_key {
@@ -2607,7 +2607,8 @@ async fn run_desk_009_real_attached_pipe_e2e(harness_id: &str, env_key: &str, cm
         } else {
             None
         }
-    });
+    })
+    .expect("driver catalog");
     cfg.trusted_desktop_executables = Some(vec![trusted_self]);
     let host = HeadlessHost::start(cfg)
         .unwrap_or_else(|err| panic!("start HeadlessHost for real {harness_id} failed: {err}"));

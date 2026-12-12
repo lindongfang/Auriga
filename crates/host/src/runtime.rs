@@ -62,7 +62,7 @@ use crate::blob_ingress::{blob_ingress_endpoint_for_data_dir, spawn_blob_ingress
 use crate::control_store::{ControlStoreConfig, ControlStoreInitError, SqliteControlStore};
 use crate::harness_adapter::{
     HarnessRegistryConfig, HostHarnessAdapter, HostStartContext, PluginHostOptions,
-    SharedDaemonIdleSleepOverride,
+    RegistrationError, SharedDaemonIdleSleepOverride,
 };
 use crate::keyvault_adapter::{
     PlatformNodeKeySigner, build_keyvault_policy, is_keyring_available, map_key_protection_level,
@@ -175,16 +175,19 @@ impl fmt::Debug for HeadlessHostConfig {
 
 impl HeadlessHostConfig {
     /// 构建指定路径的默认无头守护启动配置（接入三平台 P-256 密钥保管）。
-    #[must_use]
-    pub fn for_paths(paths: HostPaths) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// 内置驱动目录存在冲突时返回 [`HostStartError::Runtime`]。
+    pub fn for_paths(paths: HostPaths) -> Result<Self, HostStartError> {
         let allow_linux_keyfile_fallback =
             resolve_allow_linux_keyfile_fallback(&paths.data_dir, false);
         let storage_policy = load_storage_ops_config(&paths.data_dir);
-        Self {
+        Ok(Self {
             paths,
             node_id: String::new(),
             policy: SessionResourcePolicy::standard(),
-            harness_registry: HarnessRegistryConfig::from_env(),
+            harness_registry: HarnessRegistryConfig::from_env()?,
             harness_request_timeout: Duration::from_secs(30),
             harness_turn_idle_timeout: Duration::from_secs(600),
             harness_approval_timeout: None,
@@ -209,7 +212,7 @@ impl HeadlessHostConfig {
             probe_harness: None,
             external_browser_port: None,
             log_level_summary: recorded_effective_log_level_summary(),
-        }
+        })
     }
 }
 
@@ -245,6 +248,12 @@ impl From<auriga_platform::PlatformError> for HostStartError {
 impl From<ControlStoreInitError> for HostStartError {
     fn from(value: ControlStoreInitError) -> Self {
         Self::ControlStore(value)
+    }
+}
+
+impl From<RegistrationError> for HostStartError {
+    fn from(value: RegistrationError) -> Self {
+        Self::Runtime(format!("驱动目录装配失败：{value}"))
     }
 }
 
@@ -330,7 +339,7 @@ impl HeadlessHost {
             &config.paths.blobs_dir,
             &config.paths.data_dir,
             persist.transcript_store.clone(),
-        );
+        )?;
         // 宿主持有独占 DirectoryLock 且尚未装配控制面/活跃会话前，触发插件一次性启动清理钩子。
         harness_adapter.notify_host_started(&HostStartContext {
             data_dir: &config.paths.data_dir,
@@ -1240,7 +1249,7 @@ fn build_harness_and_env(
     blobs_dir: &Path,
     data_dir: &Path,
     transcript_store: Option<Arc<TranscriptStore>>,
-) -> (Arc<LoginEnvProvider>, Arc<HostHarnessAdapter>) {
+) -> Result<(Arc<LoginEnvProvider>, Arc<HostHarnessAdapter>), RegistrationError> {
     let login_env_provider = login_env_override.unwrap_or_else(|| {
         Arc::new(LoginEnvProvider::managed(
             Arc::clone(process_registry),
@@ -1253,7 +1262,7 @@ fn build_harness_and_env(
         harness_registry,
         Arc::clone(&login_env_provider),
         request_timeout,
-    )
+    )?
     .with_data_dir(data_dir)
     .with_turn_idle_timeout(turn_idle_timeout)
     .with_approval_timeout(approval_timeout)
@@ -1266,7 +1275,7 @@ fn build_harness_and_env(
         adapter = adapter.with_transcript_store(store);
     }
     let harness_adapter = Arc::new(adapter);
-    (login_env_provider, harness_adapter)
+    Ok((login_env_provider, harness_adapter))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1988,9 +1997,30 @@ mod tests {
     use auriga_platform::lock::DirectoryLock;
 
     use super::{
-        HeadlessHost, HeadlessHostConfig, canonicalize_host_workspace_dir, cleanup_failed_start,
-        init_host_persistence,
+        HeadlessHost, HeadlessHostConfig, HostStartError, RegistrationError,
+        canonicalize_host_workspace_dir, cleanup_failed_start, init_host_persistence,
     };
+    use crate::harness_adapter::drivers::builtin_plugin_registry;
+
+    #[test]
+    fn driver_registration_conflict_is_a_sanitized_runtime_error() {
+        let mut registry = builtin_plugin_registry(std::sync::Arc::default()).expect("builtins");
+        let plugin = registry
+            .unique_plugins()
+            .into_iter()
+            .next()
+            .expect("native plugin");
+        let plugin_id = plugin.harness_id().to_owned();
+        let err = registry
+            .register(plugin)
+            .expect_err("duplicate registration");
+        assert_eq!(err, RegistrationError::DuplicateId);
+        let HostStartError::Runtime(message) = HostStartError::from(err) else {
+            panic!("driver registration must fail during host startup");
+        };
+        assert_eq!(message, format!("驱动目录装配失败：{err}"));
+        assert!(!message.contains(&plugin_id));
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn env_cancel_flag_is_isolated_from_listener_stop_flag_and_failed_start_rolls_back() {
@@ -2003,7 +2033,7 @@ mod tests {
         ));
         let paths =
             HostPaths::from_data_dir(root.join("data"), root.join("logs")).expect("create paths");
-        let mut cfg = HeadlessHostConfig::for_paths(paths);
+        let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
         cfg.trusted_desktop_executables = Some(Vec::new());
         cfg.keyvault_prefer_hardware = false;
 
@@ -2022,7 +2052,7 @@ mod tests {
         // 校验新看门狗配置默认值。
         let paths_default = HostPaths::from_data_dir(root.join("data-def"), root.join("logs-def"))
             .expect("create paths_default");
-        let cfg_default = HeadlessHostConfig::for_paths(paths_default);
+        let cfg_default = HeadlessHostConfig::for_paths(paths_default).expect("host config");
         assert_eq!(
             cfg_default.harness_request_timeout,
             std::time::Duration::from_secs(30)
@@ -2036,7 +2066,7 @@ mod tests {
         // 校验 cleanup_failed_start 能完整取消后台令牌、置位退出标志并释放目录锁。
         let paths2 = HostPaths::from_data_dir(root.join("data2"), root.join("logs2"))
             .expect("create paths2");
-        let mut cfg2 = HeadlessHostConfig::for_paths(paths2.clone());
+        let mut cfg2 = HeadlessHostConfig::for_paths(paths2.clone()).expect("host config");
         cfg2.keyvault_prefer_hardware = false;
         let ep2 =
             auriga_platform::ipc::LocalOwnerEndpoint::for_data_dir(&paths2.data_dir).expect("ep2");
@@ -2115,7 +2145,7 @@ mod tests {
         let legacy_peer_file = legacy_peer_dir.join("1-legacy-peer.png");
         std::fs::write(&legacy_peer_file, b"legacy-peer").expect("write legacy peer");
 
-        let mut cfg = HeadlessHostConfig::for_paths(paths_a);
+        let mut cfg = HeadlessHostConfig::for_paths(paths_a).expect("host config");
         cfg.bind_local_ipc = false;
         cfg.keyvault_prefer_hardware = false;
         let host = HeadlessHost::start(cfg).expect("start host_a");

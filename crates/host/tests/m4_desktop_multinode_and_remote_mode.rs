@@ -64,7 +64,7 @@ fn build_test_paths(root: &TempTestDir, tag: &str) -> (HostPaths, PathBuf) {
 
 fn start_test_host(paths: HostPaths) -> HeadlessHost {
     let self_exe = std::env::current_exe().expect("current test exe");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = mock_harness_registry(BTreeMap::new());
     cfg.trusted_desktop_executables = Some(vec![
