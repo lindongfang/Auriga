@@ -15,9 +15,9 @@ use auriga_control_plane::ports::harness::{
 };
 use auriga_harness_driver::{
     CodexAppServerConnection, CodexAppServerLaunchConfig, CodexApprovalDecision,
-    CodexMultiplexClient, CodexMultiplexConfig, DriverError, DriverErrorHint, ModelListParams,
-    ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams, ThreadListParams, ThreadReadParams,
-    ThreadResumeParams, ThreadRevertParams, ThreadStartParams, connect_codex_app_server,
+    CodexMultiplexClient, CodexMultiplexConfig, DriverError, ModelListParams, ThreadArchiveParams,
+    ThreadDeleteParams, ThreadForkParams, ThreadListParams, ThreadReadParams, ThreadResumeParams,
+    ThreadRevertParams, ThreadStartParams, connect_codex_app_server,
     connect_codex_multiplex_client,
 };
 use auriga_platform::env::LoginEnvSnapshot;
@@ -1489,10 +1489,8 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                         res = self.run_with_shared_instance(harness_id, runtime, |inst| async move {
                             tokio::time::timeout(timeout, inst.client.model_list(&ModelListParams::default()))
                                 .await
-                                .unwrap_or(Err(DriverError::TransportClosed {
-                                    hint: DriverErrorHint::None,
-                                    stderr_summary: None,
-                                }))
+                                // 局部探测超时不代表共享连接已断开，不能触发退役重连。
+                                .unwrap_or(Err(DriverError::Timeout { operation: "model/list" }))
                         }) => res,
                     };
                     if runtime.shutdown_token.is_cancelled() || self.daemon.is_shutting_down() {
