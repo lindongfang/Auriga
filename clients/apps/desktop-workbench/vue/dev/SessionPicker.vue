@@ -9,7 +9,7 @@ interface Session {
 }
 
 const props = defineProps<{ sessions: readonly Session[]; events: EventTarget }>();
-const emit = defineEmits<{ choose: [title: string]; dismiss: [] }>();
+const emit = defineEmits<{ choose: [title: string, index: number]; dismiss: [] }>();
 const query = ref("");
 const input = ref<HTMLInputElement>();
 const results = computed(() => props.sessions.filter(({ title, project }) =>
@@ -55,9 +55,9 @@ onUnmounted(() => {
     </header>
     <h1 class="px-5 pt-4 pb-2 text-xs font-medium">最近会话</h1>
     <div class="min-h-0 overflow-y-auto px-2 pb-3">
-      <button v-for="item in results" :key="item.title"
+      <button v-for="item in results" :key="sessions.indexOf(item)"
               class="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left"
-              @click="emit('choose', item.title)">
+              @click="emit('choose', item.title, sessions.indexOf(item))">
         <MessageSquare class="shrink-0" :size="16" aria-hidden="true" />
         <span class="min-w-0 flex-1">
           <strong class="block truncate font-medium">{{ item.title }}</strong>

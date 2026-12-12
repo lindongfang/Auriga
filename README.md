@@ -40,7 +40,7 @@ npm run check
 
 - `npm run check:spec`：OpenSpec 规格、文档相对链接与测试套件结构校验
 - `npm run check:web`：双入口类型检查、单元测试、安全扫描、双顺序构建与 Chromium、WebKit 回归
-- `npm --prefix clients run dev:vue`：启动独立的 [Vue 会话搜索预览](clients/apps/desktop-workbench/vue.html)，仅使用示例数据。按 Tab 切换焦点、Enter 选择、Esc 清空或关闭
+- `npm --prefix clients run dev:vue`：打开 [Vue 五区工作台预览](clients/apps/desktop-workbench/vue.html)。按 Ctrl/⌘+K 搜索，左下角切换主题。发送和确认只更新当前页示例，刷新后重置
 - `npm --prefix clients run build:vue`：构建到桌面包的 `dist/vue-preview/`，不改变 Tauri 加载的 SolidJS 生产目录
 - `npm run check:rust`：Rust 工作区格式、Clippy、单元测试、架构依赖边界与契约漂移检查
 - `npm run build:web`：构建 `clients/` 前端产物

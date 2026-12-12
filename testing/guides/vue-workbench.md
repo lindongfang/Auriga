@@ -6,7 +6,9 @@
 
 ## 双入口与构建隔离
 
-在根目录运行 `npm --prefix clients run dev:vue` 打开 `/vue.html`。键入“消息”应只剩一项，Esc 首次清空、再次关闭，焦点回到“搜索会话”。重新打开后验证无残留查询。执行 `npm run build:web` 和 `npm --prefix clients run build:vue` 后，可在 `clients/` 中用 `npx playwright test vue-preview` 单独复测两种内核。
+在根目录运行 `npm --prefix clients run dev:vue` 打开 `/vue.html`。默认进入示例工作台。可用 `?theme=slate&platform=macos` 模拟已保存主题和平台安全区，支持 daylight、obsidian、slate 及 windows、macos、linux。缩到 390 像素，打开左侧抽屉和搜索，键入查询后逐次按 Esc，验证清空、关闭搜索、关闭抽屉与焦点恢复。
+
+单独访问 `/vue.html?picker` 可回归搜索组件，键入“消息”应只剩一项。执行 `npm run build:web` 和 `npm --prefix clients run build:vue` 后，可在 `clients/` 中用 `npx playwright test vue-` 复测两种内核。
 
 过渡期的回退基线为 `c5ebe14a`。在独立检出中按该版本的两份锁文件安装依赖，再运行 `npm run build:web`。核对 Tauri 仍读取 `dist/web`，且用户偏好与宿主数据库格式未变。不得以预览构建成功代替安装包回退测试。
 

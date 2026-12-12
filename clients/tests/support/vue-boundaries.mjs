@@ -44,6 +44,7 @@ function checkEdge(file, spec, symbols, files, ports, report) {
     return;
   }
   if (spec === "tailwindcss" && from === "ui") return;
+  if (spec === "reka-ui" && from === "ui") return;
   const path = spec.startsWith("@/") ? "vue/" + spec.slice(2)
     : posix.normalize(posix.join(dirname(file).replaceAll("\\", "/"), spec));
   const base = path.replace(/\.js$/, "");

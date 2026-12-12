@@ -42,7 +42,7 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 
 **静态防误用与内部单向分层门禁**：源码门禁与 `eslint-plugin-solid` 强制校验 `src/styles/ → src/components/timeline/ → src/workbench/` 单向导入，并将 `solid/reactivity`、`solid/no-destructure`、`solid/prefer-for`、`solid/no-innerhtml` 设为错误级阻断。 现有 `createStore` 细粒度更新和 Kobalte 控件在旧入口退役前继续维护。
 
-[Vue 工程门禁](../../architecture/frontend/coding.md#工程门禁与反例)与原有 SolidJS 检查共用 `npm run check:web`。按入口配置 [ESLint](../../../clients/eslint.config.mjs)，由 [Vue 边界检查](../../../clients/tests/support/vue-boundaries.mjs)解析单文件组件和依赖图。[双序构建](../../../clients/tests/dual-build.test.mjs)检查生产与预览产物，[双内核用例](../../../clients/tests/e2e/vue-preview.spec.ts)验证预览交互和资源释放。此入口只覆盖会话搜索示例。
+[Vue 工程门禁](../../architecture/frontend/coding.md#工程门禁与反例)与原有 SolidJS 检查共用 `npm run check:web`。按入口配置 [ESLint](../../../clients/eslint.config.mjs)，由 [Vue 边界检查](../../../clients/tests/support/vue-boundaries.mjs)解析单文件组件和依赖图。[双序构建](../../../clients/tests/dual-build.test.mjs)检查生产与预览产物，[双内核用例](../../../clients/tests/e2e/vue-preview.spec.ts)验证预览交互和资源释放。[工作台用例](../../../clients/tests/e2e/vue-workbench.spec.ts)覆盖五区布局、主题、抽屉、搜索与草稿，数据仅在当前预览窗口内有效。
 
 ## 实施顺序
 

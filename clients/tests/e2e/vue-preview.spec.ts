@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const preview = "http://127.0.0.1:4174/vue.html";
+const preview = "http://127.0.0.1:4174/vue.html?picker";
 
 function observePreview() {
   const writes: string[] = [];
@@ -8,7 +8,7 @@ function observePreview() {
   const sources = new Set<EventTarget>();
   const { addEventListener, removeEventListener } = EventTarget.prototype;
   const watched = (target: EventTarget, type: string) =>
-    (target === window && type === "keydown") || type === "reset-search";
+    (target === window && (type === "keydown" || type === "resize")) || type === "reset-search";
   EventTarget.prototype.addEventListener = function (type, fn, options) {
     if (type === "reset-search") sources.add(this);
     if (fn && watched(this, type)) active.set(fn, this);
@@ -100,6 +100,44 @@ for (const [width, height] of [[1280, 800], [390, 600]] as const) {
     expect(errors).toEqual([]);
   });
 }
+
+test("VWSH-005/006 工作台销毁释放监听且无外发或持久化", async ({ page }) => {
+  const url = preview.split("?")[0]!;
+  const blocked: string[] = [];
+  await page.addInitScript(observePreview);
+  await page.route("**/*", async (route) => {
+    const request = new URL(route.request().url());
+    if (request.href === url || (request.origin === new URL(url).origin &&
+        /^\/assets\/[\w.-]+\.(js|css|svg)$/.test(request.pathname))) return route.continue();
+    blocked.push("network");
+    await route.abort();
+  });
+  await page.routeWebSocket("**/*", (socket) => {
+    blocked.push("socket");
+    void socket.close();
+  });
+  const snapshot = () => page.evaluate(() => Reflect.get(window, "snapshot")());
+  const clean = { writes: [], saved: { preference: "keep" }, session: {} };
+  await page.goto(url);
+  await page.getByRole("button", { name: /切换主题/ }).click();
+  await page.locator("#rail-search").click();
+  await page.getByRole("button", { name: /多节点断线/ }).click();
+  const draft = page.getByRole("textbox", { name: "消息草稿" });
+  await draft.fill("仅此窗口");
+  await draft.press("Enter");
+  await expect(page.getByText("仅此窗口")).toHaveCount(1);
+  expect(await snapshot()).toMatchObject(clean);
+  await page.reload();
+  await expect(draft).toHaveValue("");
+  await expect(page.getByText("仅此窗口")).toHaveCount(0);
+  await page.locator("#rail-search").click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".workbench")).toHaveCount(0);
+  expect(await snapshot()).toEqual({ ...clean, listeners: 0 });
+  expect(blocked).toEqual([]);
+});
 
 test("搜索组件响应订阅，卸载后忽略迟到事件", async ({ page }) => {
   await page.addInitScript(observePreview);
