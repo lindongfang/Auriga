@@ -19,8 +19,9 @@ use auriga_contract::{
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewResult, ExternalSessionEntry,
     ExternalSessionPage, HarnessLaunchSpec, HarnessStreamEvent, OpenedHarnessSession,
-    PermissionModeSource, SessionCapabilities,
+    PermissionModeSource, RecoveryError, SessionCapabilities,
 };
+use auriga_harness_driver::protocol::session_modes::SessionModes;
 use auriga_harness_driver::{
     AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpLaunchConfig, AcpNegotiatedInfo,
     AcpPermissionDecision, AcpPermissionRequest, AcpPromptCapabilities, AcpProtocolGeneration,
@@ -504,7 +505,7 @@ impl HarnessDriverBackend for AcpBackend {
                             .await
                             .map_err(|err| map_driver_error(&err))?;
                         let route = established_route(conn, &init_native_root).await?;
-                        Ok((created, route))
+                        Ok::<_, ContractErrorCategory>((created, route))
                     })
                 },
                 |(conn, _)| async move {
@@ -519,6 +520,7 @@ impl HarnessDriverBackend for AcpBackend {
                 &conn,
                 &AcpDiscoveredSessionConfig::from_session_extra(&created.extra),
             );
+            let session_modes = SessionModes::observe(conn.protocol_generation(), &created.extra);
             let initial_model = caps.default_model.clone();
             let initial_permission_mode = caps.default_permission_mode.clone();
             Ok(wrap_opened_session(
@@ -535,6 +537,7 @@ impl HarnessDriverBackend for AcpBackend {
                 runtime.attachment_guard,
                 runtime.attachment_budget,
                 InitialActivity::default(),
+                session_modes,
                 Some(caps),
                 initial_model,
                 initial_permission_mode,
@@ -548,6 +551,19 @@ impl HarnessDriverBackend for AcpBackend {
         native_session_id: String,
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        Box::pin(async move {
+            self.resume_session_detailed(spec, native_session_id, runtime)
+                .await
+                .map_err(RecoveryError::category)
+        })
+    }
+
+    fn resume_session_detailed(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, RecoveryError>> {
         let registry = Arc::clone(&runtime.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
         let native_root = Arc::new(OnceLock::new());
@@ -579,7 +595,9 @@ impl HarnessDriverBackend for AcpBackend {
                                     })
                                     .await
                                 {
-                                    Err(AcpDriverError::CapabilityUnsupported { .. }) => {
+                                    Err(AcpDriverError::CapabilityUnsupported { capability })
+                                        if capability == "session/resume" =>
+                                    {
                                         conn.session_load(&SessionLoadParams {
                                             session_id: restore_session_id.clone(),
                                             cwd: workspace_path,
@@ -589,6 +607,7 @@ impl HarnessDriverBackend for AcpBackend {
                                     }
                                     result => result,
                                 }
+                                .map_err(|err| classify_restore_error(&err))
                             };
                             let (activity, resumed_payload) = drain_restore_updates(
                                 conn,
@@ -596,10 +615,9 @@ impl HarnessDriverBackend for AcpBackend {
                                 update_rx,
                                 restore,
                             )
-                            .await
-                            .map_err(|err| map_driver_error(&err))?;
+                            .await?;
                             let route = established_route(conn, &init_native_root).await?;
-                            Ok((activity, resumed_payload, route))
+                            Ok::<_, RecoveryError>((activity, resumed_payload, route))
                         })
                     },
                     |(conn, _)| async move {
@@ -614,6 +632,8 @@ impl HarnessDriverBackend for AcpBackend {
                 &conn,
                 &AcpDiscoveredSessionConfig::from_session_extra(&resumed_payload.extra),
             );
+            let session_modes =
+                SessionModes::observe(conn.protocol_generation(), &resumed_payload.extra);
             let initial_model = caps.default_model.clone();
             let initial_permission_mode = caps.default_permission_mode.clone();
             activity.foreground_active &= route.id == native_session_id;
@@ -631,6 +651,7 @@ impl HarnessDriverBackend for AcpBackend {
                 runtime.attachment_guard,
                 runtime.attachment_budget,
                 activity,
+                session_modes,
                 Some(caps),
                 initial_model,
                 initial_permission_mode,
@@ -797,13 +818,23 @@ pub(crate) struct InitialActivity {
     pub(crate) first_live_update: Option<AcpUpdateEvent>,
 }
 
+// 只消费方法调用本身的错误。握手、排空及路由失败没有方法耗尽证据。
+fn classify_restore_error(err: &AcpDriverError) -> RecoveryError {
+    match err {
+        AcpDriverError::CapabilityUnsupported { capability } if capability == "session/load" => {
+            RecoveryError::MethodsUnavailable
+        }
+        _ => RecoveryError::Failed(map_driver_error(err)),
+    }
+}
+
 // 原生重放用于恢复 Harness 上下文，界面历史已由 Auriga 展示快照承接。
 pub(crate) async fn drain_restore_updates<T>(
     conn: &AcpConnection,
     native_session_id: &str,
     updates: &mut mpsc::Receiver<AcpUpdateEvent>,
-    restore: impl Future<Output = Result<T, AcpDriverError>>,
-) -> Result<(InitialActivity, T), AcpDriverError> {
+    restore: impl Future<Output = Result<T, RecoveryError>>,
+) -> Result<(InitialActivity, T), RecoveryError> {
     tokio::pin!(restore);
     let is_v2 = conn.protocol_generation() == AcpProtocolGeneration::V2;
     let mut activity = InitialActivity::default();
@@ -838,7 +869,7 @@ pub(crate) async fn drain_restore_updates<T>(
                 break value;
             }
             event = updates.recv() => {
-                let event = event.ok_or_else(|| conn.transport_error())?;
+                let event = event.ok_or_else(|| map_driver_error(&conn.transport_error()))?;
                 if !drain_replay(event) {
                     break (&mut restore).await?;
                 }
@@ -996,6 +1027,25 @@ pub(crate) async fn close_connection(conn: &AcpConnection) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_last_unavailable_method_confirms_exhaustion() {
+        let unsupported = |name: &str| {
+            classify_restore_error(&AcpDriverError::CapabilityUnsupported {
+                capability: name.to_owned(),
+            })
+        };
+        assert_eq!(
+            unsupported("session/load"),
+            RecoveryError::MethodsUnavailable
+        );
+        for method in ["session/resume", "session/set_mode", "initialize"] {
+            assert_eq!(
+                unsupported(method),
+                RecoveryError::Failed(ContractErrorCategory::CapabilityUnsupported)
+            );
+        }
+    }
     use crate::harness_guardrails::HarnessRuntimeStore;
     use tokio_util::sync::CancellationToken;
     #[test]

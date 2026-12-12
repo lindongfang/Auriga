@@ -309,6 +309,7 @@ fn run_mock_codex_app_server(args: &[String]) {
     let unsubscribe_mode =
         env::var("AURIGA_MOCK_UNSUBSCRIBE_MODE").unwrap_or_else(|_| "ok".to_owned());
     let log_path = env::var_os("AURIGA_MOCK_CODEX_LOG").map(PathBuf::from);
+    let mut first_model_gate = env::var_os("AURIGA_MOCK_CODEX_MODEL_LIST_GATE_FILE");
     let stdin = std::io::stdin();
     let stdout: StdoutWriter = Arc::new(Mutex::new(std::io::stdout()));
     let mut lines = BufReader::new(stdin.lock()).lines();
@@ -707,6 +708,15 @@ fn run_mock_codex_app_server(args: &[String]) {
                 }
             }
             "model/list" => {
+                // 孙进程 PID 同时证明请求已抵达。每个守护只创建一次，避免后续请求覆盖 PID。
+                if let Some(gate) = first_model_gate.take() {
+                    spawn_grandchild_if_configured();
+                    wait_for_mock_gate(std::path::Path::new(&gate));
+                }
+                if mode == "model_list_silent" {
+                    // 只搁置此请求，保持连接和其他 RPC 正常。
+                    continue;
+                }
                 if mode == "b03_caps" {
                     let data = if let Some(path) = env::var_os("AURIGA_MOCK_CODEX_MODELS_FILE")
                         && let Ok(raw) = fs::read_to_string(path)

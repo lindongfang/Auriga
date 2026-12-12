@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub mod session_modes;
+
 use serde::de::{self, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

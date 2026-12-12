@@ -328,12 +328,23 @@ async fn wait_turn_done(
 fn mock_stdin() -> mpsc::Receiver<String> {
     let (line_tx, line_rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
+        // 审批回复和回合取消会被内层循环直接消费，在分发前记录一致性测试的受控输入。
+        let mut capture = env::var_os("AURIGA_MOCK_ACP_STDIN_LOG").map(|path| {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .expect("open fixture log")
+        });
         let stdin = std::io::stdin();
         let mut reader = BufReader::new(stdin.lock());
         let mut buf = String::new();
         while reader.read_line(&mut buf).unwrap_or(0) > 0 {
             let trimmed = buf.trim().to_owned();
             buf.clear();
+            if let Some(file) = &mut capture {
+                writeln!(file, "{trimmed}").expect("capture fixture request");
+            }
             if !trimmed.is_empty() && line_tx.send(trimmed).is_err() {
                 break;
             }
@@ -805,6 +816,7 @@ fn handle_mock_session_new(
     if b03_profile.is_some() {
         let mut result = serde_json::json!({ "sessionId": *active_session });
         merge_b03_fields(&mut result, b03_profile);
+        merge_session_extra_file(&mut result, "AURIGA_MOCK_ACP_NEW_EXTRA_FILE");
         mock_result(stdout, id, &result);
     } else {
         mock_new_session(
@@ -837,6 +849,13 @@ fn handle_mock_initialize(
         && delay_ms > 0
     {
         std::thread::sleep(Duration::from_millis(delay_ms));
+    }
+    if env::var_os("AURIGA_MOCK_ACP_INIT_UNSUPPORTED").is_some() {
+        write_json(
+            stdout,
+            &serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"SYN_RECOVERY_PRIVATE"}}),
+        );
+        return;
     }
     if let Ok(fail_mode) = env::var("AURIGA_MOCK_ACP_INIT_FAIL") {
         let mode = fail_mode.trim();
@@ -984,6 +1003,10 @@ fn handle_b03_session_config_rpc(
 
 fn b03_acp_session_config_fields(profile: &str) -> Value {
     match profile {
+        "config-only" => serde_json::json!({
+            "configOptions": [{"category":"mode","type":"select","id":"workflow",
+                "currentValue":"work","options":[{"value":"work"},{"value":"plan"}]}]
+        }),
         "agy" | "agy_unsupported_set" | "agy_partial_model_fail" => serde_json::json!({
             "models": {
                 "currentModelId": "gemini-3.1-pro",
@@ -1324,7 +1347,7 @@ fn mock_initialize_result(params: &Value, v2: bool, replay: bool) -> Value {
     let no_load = env::var("AURIGA_MOCK_ACP_NO_LOAD_SESSION").is_ok_and(|v| v == "1");
     let mut capabilities = serde_json::json!({ "loadSession": !no_load });
     let mut session_caps = serde_json::Map::new();
-    if !replay {
+    if !replay && env::var_os("AURIGA_MOCK_ACP_NO_RESUME_SESSION").is_none() {
         session_caps.insert("resume".to_owned(), serde_json::json!({}));
     }
     if list_sessions {
@@ -1339,8 +1362,8 @@ fn mock_initialize_result(params: &Value, v2: bool, replay: bool) -> Value {
     serde_json::json!({ "protocolVersion": 1, "agentInfo": info, "agentCapabilities": capabilities })
 }
 
-fn merge_restore_extra_file(result: &mut Value) {
-    let Some(path) = env::var_os("AURIGA_MOCK_ACP_RESTORE_EXTRA_FILE") else {
+fn merge_session_extra_file(result: &mut Value, key: &str) {
+    let Some(path) = env::var_os(key) else {
         return;
     };
     let Ok(raw) = fs::read_to_string(path) else {
@@ -1366,6 +1389,28 @@ fn mock_restore(
 ) -> bool {
     let load = method == "session/load";
     let id = msg.get("id");
+    if let Some(path) = env::var_os("AURIGA_MOCK_RESTORE_FAULT")
+        && let Ok(fault) = std::fs::read_to_string(path)
+        && (!load || fault == "both")
+    {
+        record_counter_event(if load { "load_failed" } else { "resume_failed" });
+        if fault == "timeout" {
+            // 保持连接可用但不回复本次方法，直到宿主主动关闭。
+            return false;
+        }
+        if fault == "disconnect" {
+            std::process::exit(0);
+        }
+        let code = fault.parse::<i64>().unwrap_or(-32601);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": { "code": code, "message": "SYN_RECOVERY_PRIVATE" }
+            }),
+        );
+        return false;
+    }
     if !load && replay {
         write_json(
             stdout,
@@ -1398,7 +1443,7 @@ fn mock_restore(
         let _ = writeln!(f, "resume:{sid}");
     }
     let mut result = serde_json::json!({});
-    merge_restore_extra_file(&mut result);
+    merge_session_extra_file(&mut result, "AURIGA_MOCK_ACP_RESTORE_EXTRA_FILE");
     if load && replay {
         mock_adjacent_child(stdout, id, &result, sid, v2);
         true

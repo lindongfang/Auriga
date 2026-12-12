@@ -8,8 +8,8 @@ pub use supervision::{DeletingSessionGuard, WorkspaceCleaningGuard};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use auriga_contract::{
@@ -26,7 +26,7 @@ use auriga_contract::{
     TimelineGeneration, TimelineItemKind, TurnIdleWarningPayload, UserPromptStatus,
 };
 use sha2::{Digest, Sha256};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -50,8 +50,8 @@ use crate::ports::harness::{
     HarnessAvailabilityError, HarnessElicitationDecision, HarnessElicitationRequest,
     HarnessFileDiffItem, HarnessLaunchSpec, HarnessNativeLifecycle, HarnessPermissionDecision,
     HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
-    HarnessStreamEvent, OpenedHarnessSession, PermissionModeSource, SessionCapabilities,
-    SessionOptionPatch, StartedHarnessSession, TurnPromptOptions,
+    HarnessStreamEvent, OpenedHarnessSession, PermissionModeSource, RecoveryError,
+    SessionCapabilities, SessionOptionPatch, StartedHarnessSession, TurnPromptOptions,
 };
 use crate::ports::snapshot::{
     NoopSnapshotReadSource, SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource,
@@ -641,9 +641,30 @@ pub struct SessionLiveSummary {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ActorCallError {
+pub(crate) enum PromptError {
+    Other(ContractErrorCategory),
+    Recovery(RecoveryError),
+}
+
+impl From<ContractErrorCategory> for PromptError {
+    fn from(category: ContractErrorCategory) -> Self {
+        Self::Other(category)
+    }
+}
+
+impl From<PromptError> for ContractErrorCategory {
+    fn from(error: PromptError) -> Self {
+        match error {
+            PromptError::Other(category) => category,
+            PromptError::Recovery(error) => error.category(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ActorCallError<E = ContractErrorCategory> {
     ActorClosed,
-    Command(ContractErrorCategory),
+    Command(E),
 }
 
 impl ActorCallError {
@@ -655,13 +676,23 @@ impl ActorCallError {
     }
 }
 
+impl ActorCallError<PromptError> {
+    fn into_prompt_error(self) -> PromptError {
+        match self {
+            Self::ActorClosed => ContractErrorCategory::InternalUnavailable.into(),
+            Self::Command(error) => error,
+        }
+    }
+}
+
 enum ActorCommand {
     Prompt {
+        started: Arc<AtomicBool>,
         text: String,
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
         submitted_by: String,
-        reply: oneshot::Sender<Result<SessionPromptAcceptedResult, ContractErrorCategory>>,
+        reply: oneshot::Sender<Result<SessionPromptAcceptedResult, PromptError>>,
     },
     Steer {
         text: String,
@@ -709,13 +740,11 @@ enum ActorCommand {
         reply: oneshot::Sender<Result<CursorSubscription, ContractErrorCategory>>,
     },
     ResumeOnly {
-        reply: oneshot::Sender<Result<TimelineGeneration, ContractErrorCategory>>,
+        started: Arc<AtomicBool>,
+        reply: oneshot::Sender<Result<TimelineGeneration, PromptError>>,
     },
     TryIdleShutdown {
-        reply: oneshot::Sender<bool>,
-    },
-    TryLruEvict {
-        reply: oneshot::Sender<bool>,
+        reply: oneshot::Sender<()>,
     },
     ClearRetainedConfigOverrides {
         reply: oneshot::Sender<()>,
@@ -732,8 +761,8 @@ enum ActorCommand {
 struct SessionActorHandle {
     actor_instance_id: u64,
     harness_id: String,
-    native_lifecycle: HarnessNativeLifecycle,
     canonical_workspace_path: String,
+    attaching: Option<watch::Sender<()>>,
     tx: mpsc::Sender<ActorCommand>,
     exit_done: watch::Receiver<bool>,
     join: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
@@ -746,7 +775,8 @@ impl SessionActorHandle {
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
         submitted_by: String,
-    ) -> Result<SessionPromptAcceptedResult, ActorCallError> {
+    ) -> Result<SessionPromptAcceptedResult, ActorCallError<PromptError>> {
+        let started = Arc::new(AtomicBool::new(false));
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ActorCommand::Prompt {
@@ -754,6 +784,7 @@ impl SessionActorHandle {
                 attachment_blob_ids,
                 options,
                 submitted_by,
+                started: Arc::clone(&started),
                 reply: reply_tx,
             })
             .await
@@ -761,7 +792,11 @@ impl SessionActorHandle {
         match reply_rx.await {
             Ok(Ok(res)) => Ok(res),
             Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+            // 回收可能丢弃邮箱中未处理的命令。仅在执行体尚未接手时允许重新投递。
+            Err(_) if !started.load(Ordering::Acquire) => Err(ActorCallError::ActorClosed),
+            Err(_) => Err(ActorCallError::Command(
+                ContractErrorCategory::InternalUnavailable.into(),
+            )),
         }
     }
 
@@ -915,16 +950,24 @@ impl SessionActorHandle {
         }
     }
 
-    async fn resume_only(&self) -> Result<TimelineGeneration, ActorCallError> {
+    async fn resume_only(&self) -> Result<TimelineGeneration, ActorCallError<PromptError>> {
+        let started = Arc::new(AtomicBool::new(false));
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
-            .send(ActorCommand::ResumeOnly { reply: reply_tx })
+            .send(ActorCommand::ResumeOnly {
+                started: Arc::clone(&started),
+                reply: reply_tx,
+            })
             .await
             .map_err(|_| ActorCallError::ActorClosed)?;
         match reply_rx.await {
             Ok(Ok(generation)) => Ok(generation),
             Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+            // 回收可能丢弃邮箱中未处理的命令。仅在执行体尚未接手时允许重新投递。
+            Err(_) if !started.load(Ordering::Acquire) => Err(ActorCallError::ActorClosed),
+            Err(_) => Err(ActorCallError::Command(
+                ContractErrorCategory::InternalUnavailable.into(),
+            )),
         }
     }
 
@@ -970,30 +1013,16 @@ impl SessionActorHandle {
         }
     }
 
-    async fn try_idle_shutdown(&self) -> Option<bool> {
+    async fn try_idle_shutdown(&self) {
         let (reply_tx, reply_rx) = oneshot::channel();
         if self
             .tx
             .send(ActorCommand::TryIdleShutdown { reply: reply_tx })
             .await
-            .is_err()
+            .is_ok()
         {
-            return None;
+            let _ = reply_rx.await;
         }
-        reply_rx.await.ok()
-    }
-
-    async fn try_lru_evict(&self) -> Option<bool> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        if self
-            .tx
-            .send(ActorCommand::TryLruEvict { reply: reply_tx })
-            .await
-            .is_err()
-        {
-            return None;
-        }
-        reply_rx.await.ok()
     }
 
     async fn clear_retained_config_overrides(&self) {
@@ -1157,70 +1186,16 @@ struct QueuedPrompt {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DispatchPromptError {
-    BeforeUserPrompt(ContractErrorCategory),
+    BeforeUserPrompt(PromptError),
     AfterUserPrompt(ContractErrorCategory),
 }
 
 impl DispatchPromptError {
-    const fn into_category(self) -> ContractErrorCategory {
+    fn into_prompt_error(self) -> PromptError {
         match self {
-            Self::BeforeUserPrompt(cat) | Self::AfterUserPrompt(cat) => cat,
+            Self::BeforeUserPrompt(error) => error,
+            Self::AfterUserPrompt(category) => category.into(),
         }
-    }
-}
-
-#[derive(Default)]
-struct SharedServerLruTracker {
-    by_harness: HashMap<String, VecDeque<String>>,
-}
-
-impl SharedServerLruTracker {
-    fn touch(&mut self, harness_id: &str, session_id: &str) {
-        let queue = self.by_harness.entry(harness_id.to_owned()).or_default();
-        if let Some(pos) = queue.iter().position(|id| id == session_id) {
-            queue.remove(pos);
-        }
-        queue.push_back(session_id.to_owned());
-    }
-
-    fn remove(&mut self, harness_id: &str, session_id: &str) {
-        if let Some(queue) = self.by_harness.get_mut(harness_id) {
-            if let Some(pos) = queue.iter().position(|id| id == session_id) {
-                queue.remove(pos);
-            }
-            if queue.is_empty() {
-                self.by_harness.remove(harness_id);
-            }
-        }
-    }
-
-    fn remove_session_anywhere(&mut self, session_id: &str) {
-        let empty_harnesses: Vec<String> = self
-            .by_harness
-            .iter_mut()
-            .filter_map(|(hid, queue)| {
-                if let Some(pos) = queue.iter().position(|id| id == session_id) {
-                    queue.remove(pos);
-                }
-                queue.is_empty().then(|| hid.clone())
-            })
-            .collect();
-        for hid in empty_harnesses {
-            self.by_harness.remove(&hid);
-        }
-    }
-
-    fn candidates_oldest_first(&self, harness_id: &str, keep_session_id: &str) -> Vec<String> {
-        self.by_harness.get(harness_id).map_or_else(Vec::new, |q| {
-            q.iter()
-                .filter(|id| id.as_str() != keep_session_id)
-                .cloned()
-                .collect()
-        })
-    }
-
-    fn clear(&mut self) {
-        self.by_harness.clear();
     }
 }
 
@@ -1278,21 +1253,36 @@ struct ActorContext {
     external_browser_port: Arc<dyn ExternalBrowserPort>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
-    shared_server_lru: Arc<Mutex<SharedServerLruTracker>>,
+    supervisor: Weak<Supervisor>,
+    reclaim_state: ReclaimState,
+    hot_capacity: usize,
+    hot_signal: Option<Arc<Notify>>,
+    attaching: Option<watch::Sender<()>>,
     watch_tx: Arc<SessionRevisions>,
     attention: Arc<AttentionTracker>,
 }
 
+enum ReclaimState {
+    Ready,
+    Deleting(CancellationToken),
+    Closing,
+}
+
+enum ReclaimTrigger {
+    IdleTimeout,
+    Resource,
+}
+
 impl ActorContext {
     fn touch_activity(&mut self) {
+        self.reset_idle_timer();
+        self.update_hot(true);
+    }
+
+    fn reset_idle_timer(&mut self) {
         self.last_activity = tokio::time::Instant::now();
         self.idle_notice_pending = false;
         self.idle_backoff_until = None;
-        if self.native_lifecycle == HarnessNativeLifecycle::SharedServer
-            && let Ok(mut guard) = self.shared_server_lru.lock()
-        {
-            guard.touch(&self.harness_id, &self.session_id);
-        }
     }
 
     fn effective_display_model(&self) -> Option<&str> {
@@ -1358,6 +1348,9 @@ impl ActorContext {
     }
 
     fn idle_sleep_deadline(&self) -> Option<tokio::time::Instant> {
+        if self.attaching.is_some() || !matches!(self.reclaim_state, ReclaimState::Ready) {
+            return None;
+        }
         let timeout = self.active_idle_timeout()?;
         if self.idle_notice_pending || !self.is_idle_for_reclaim() {
             return None;
@@ -1511,11 +1504,14 @@ impl ActorContext {
             }
         }
 
+        self.subscribers.retain(|_, tx| !tx.is_closed());
         if attach_live {
             self.next_sub_id = self.next_sub_id.wrapping_add(1);
             self.subscribers.insert(self.next_sub_id, tx);
         }
-        self.touch_activity();
+        if self.native_lifecycle == HarnessNativeLifecycle::SessionProcess {
+            self.touch_activity();
+        }
 
         CursorSubscription {
             generation: current_gen,
@@ -1523,9 +1519,7 @@ impl ActorContext {
         }
     }
 
-    async fn ensure_harness_ready(
-        &mut self,
-    ) -> Result<Arc<dyn HarnessSessionHandle>, ContractErrorCategory> {
+    async fn ensure_harness_ready(&mut self) -> Result<Arc<dyn HarnessSessionHandle>, PromptError> {
         if let Some(existing) = &self.harness {
             return Ok(Arc::clone(existing));
         }
@@ -1543,7 +1537,7 @@ impl ActorContext {
         &mut self,
         target_patch: SessionOptionPatch,
         snapshot: SessionCapabilities,
-    ) -> Result<Arc<dyn HarnessSessionHandle>, ContractErrorCategory> {
+    ) -> Result<Arc<dyn HarnessSessionHandle>, PromptError> {
         let native_id = self.native_session_id.clone();
         let is_resume = native_id.is_some();
         let plan = HarnessOpenConfig::new(
@@ -1567,7 +1561,10 @@ impl ActorContext {
         };
         let (mut opened, initial_config_applied) = if let Some(native_id) = native_id {
             (
-                self.harness_port.resume_session(spec, native_id).await?,
+                self.harness_port
+                    .resume_session_detailed(spec, native_id)
+                    .await
+                    .map_err(PromptError::Recovery)?,
                 false,
             )
         } else {
@@ -1597,7 +1594,7 @@ impl ActorContext {
             Ok(config) => Ok(self.install_harness(opened, config, is_resume)),
             Err(category) => {
                 let _ = opened.handle.shutdown().await;
-                Err(category)
+                Err(category.into())
             }
         }
     }
@@ -1692,6 +1689,7 @@ impl ActorContext {
         let handle = Arc::clone(&opened.handle);
         self.harness = Some(opened.handle);
         self.harness_events = Some(opened.events);
+        self.register_hot();
         handle
     }
 
@@ -1819,7 +1817,7 @@ impl ActorContext {
     async fn refresh_cold_capabilities_if_needed<F>(
         &mut self,
         has_capability: F,
-    ) -> Result<(), ContractErrorCategory>
+    ) -> Result<(), PromptError>
     where
         F: Fn(&HarnessCapabilities) -> bool,
     {
@@ -1839,21 +1837,21 @@ impl ActorContext {
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
         submitted_by: String,
-    ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
-        self.touch_activity();
+    ) -> Result<SessionPromptAcceptedResult, PromptError> {
+        self.reset_idle_timer();
         if text.trim().is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
+            return Err(ContractErrorCategory::InvalidRequest.into());
         }
         let norm_effort = match options.effort {
             Some(raw_effort) => {
                 let trimmed = raw_effort.trim();
                 if trimmed.is_empty() {
-                    return Err(ContractErrorCategory::InvalidRequest);
+                    return Err(ContractErrorCategory::InvalidRequest.into());
                 }
                 self.refresh_cold_capabilities_if_needed(|c| c.supports_effort)
                     .await?;
                 if !self.capabilities.supports_effort {
-                    return Err(ContractErrorCategory::CapabilityUnsupported);
+                    return Err(ContractErrorCategory::CapabilityUnsupported.into());
                 }
                 if !self.capabilities.supported_efforts.is_empty()
                     && !self
@@ -1862,7 +1860,7 @@ impl ActorContext {
                         .iter()
                         .any(|allowed| allowed == trimmed)
                 {
-                    return Err(ContractErrorCategory::InvalidRequest);
+                    return Err(ContractErrorCategory::InvalidRequest.into());
                 }
                 Some(trimmed.to_owned())
             }
@@ -1885,7 +1883,7 @@ impl ActorContext {
         };
         if self.active_run_id.is_some() {
             if self.queued_prompts.len() >= self.max_queued_inputs {
-                return Err(ContractErrorCategory::InvalidRequest);
+                return Err(ContractErrorCategory::InvalidRequest.into());
             }
             // 先校验队列空位再原子认领，避免队满拒绝产生持久孤儿附件。
             self.claim_prompt_attachments(&attachment_blob_ids, &submitted_by)
@@ -1907,7 +1905,7 @@ impl ActorContext {
             });
         }
 
-        self.touch_activity();
+        self.reset_idle_timer();
         self.next_run_seq = self.next_run_seq.wrapping_add(1);
         let run_id = format!("run_{}_{}", self.session_id, self.next_run_seq);
         self.dispatch_prompt_now(
@@ -1918,7 +1916,7 @@ impl ActorContext {
             Some(&submitted_by),
         )
         .await
-        .map_err(DispatchPromptError::into_category)?;
+        .map_err(DispatchPromptError::into_prompt_error)?;
 
         Ok(SessionPromptAcceptedResult {
             session_id: self.session_id.clone(),
@@ -1942,7 +1940,7 @@ impl ActorContext {
         if let Some(owner) = claim_owner {
             self.claim_prompt_attachments(&attachment_blob_ids, owner)
                 .await
-                .map_err(DispatchPromptError::BeforeUserPrompt)?;
+                .map_err(|category| DispatchPromptError::BeforeUserPrompt(category.into()))?;
         }
         if !self.is_dirty {
             self.snapshot_sink.mark_session_active(&self.session_id);
@@ -1976,6 +1974,7 @@ impl ActorContext {
         );
 
         self.active_run_id = Some(run_id.to_owned());
+        self.touch_activity();
         self.clear_idle_warning();
         self.sync_live_state_and_bump_watch();
         if let Err(err) = handle
@@ -1995,7 +1994,7 @@ impl ActorContext {
         text: String,
         attachment_blob_ids: Vec<String>,
     ) -> Result<SessionSteeredResult, ContractErrorCategory> {
-        self.touch_activity();
+        self.reset_idle_timer();
         if text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
@@ -2013,6 +2012,7 @@ impl ActorContext {
         };
 
         // 活跃期并发直发插话请求（绕开阻塞排队的提示词队列）；业务拒绝绝不终止既有流。
+        self.touch_activity();
         let accepted_turn_id = handle
             .steer(&text, &attachment_blob_ids, &expected_native_turn_id)
             .await?;
@@ -2054,7 +2054,7 @@ impl ActorContext {
         &mut self,
         before_turn_index: u32,
     ) -> Result<SessionRevertedResult, ContractErrorCategory> {
-        self.touch_activity();
+        self.reset_idle_timer();
         if self.active_run_id.is_some()
             || !self.queued_prompts.is_empty()
             || !self.pending_approvals.is_empty()
@@ -2073,6 +2073,7 @@ impl ActorContext {
         };
 
         if let Some(handle) = self.harness.as_ref().map(Arc::clone) {
+            self.touch_activity();
             handle.revert_thread(&before_native_turn_id).await?;
         } else {
             let spec = HarnessLaunchSpec {
@@ -2140,7 +2141,7 @@ impl ActorContext {
         &mut self,
         target: ReviewTargetWire,
     ) -> Result<SessionReviewStartedResult, ContractErrorCategory> {
-        self.touch_activity();
+        self.reset_idle_timer();
         if self.active_run_id.is_some()
             || !self.queued_prompts.is_empty()
             || !self.pending_approvals.is_empty()
@@ -2173,6 +2174,7 @@ impl ActorContext {
         self.next_run_seq = self.next_run_seq.wrapping_add(1);
         let run_id = format!("rev_{}_{}", self.session_id, self.next_run_seq);
         self.active_run_id = Some(run_id.clone());
+        self.touch_activity();
         self.sync_live_state_and_bump_watch();
         let review_summary = match &target {
             ReviewTargetWire::UncommittedChanges => "[代码审查] 未提交工作区改动".to_owned(),
@@ -2893,6 +2895,7 @@ impl ActorContext {
                 self.emit_failed_delta(category, message);
                 self.advance_turn_past_active();
                 self.drain_queued_prompts_as_cancelled();
+                self.release_hot();
                 self.harness = None;
                 self.harness_events = None;
                 self.sync_live_state_and_bump_watch();
@@ -3031,7 +3034,7 @@ impl ActorContext {
                     DispatchPromptError::BeforeUserPrompt(cat) => {
                         self.queued_prompts.push_front(fallback);
                         self.drain_queued_prompts_as_cancelled();
-                        self.emit_failed_delta(cat, "派发排队提示词失败".to_owned());
+                        self.emit_failed_delta(cat.into(), "派发排队提示词失败".to_owned());
                         self.turn_index = self.turn_index.saturating_add(1);
                     }
                     DispatchPromptError::AfterUserPrompt(cat) => {
@@ -3321,8 +3324,8 @@ impl ActorContext {
         self.active_run_id = None;
     }
 
-    async fn handle_resume_only(&mut self) -> Result<TimelineGeneration, ContractErrorCategory> {
-        self.touch_activity();
+    async fn handle_resume_only(&mut self) -> Result<TimelineGeneration, PromptError> {
+        self.reset_idle_timer();
         let _ = self.ensure_harness_ready().await?;
         Ok(self.sequencer.generation())
     }
@@ -3352,6 +3355,7 @@ impl ActorContext {
                 .send(HarnessElicitationDecision::Cancelled);
         }
         self.attention.clear_session_attention(&self.session_id);
+        self.release_hot();
         if let Some(handle) = self.harness.take() {
             let _ = handle.shutdown().await;
         }
@@ -3474,6 +3478,7 @@ impl ActorContext {
         self.fail_close_pending_approvals();
         self.fail_close_pending_elicitations();
         self.stop_approval_audit.cancel();
+        self.release_hot();
         if let Some(handle) = self.harness.take() {
             let _ = handle.shutdown().await;
         }
@@ -3520,12 +3525,14 @@ fn to_wire_options(options: &[HarnessPermissionOption]) -> Vec<PermissionOptionW
 async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bool {
     match cmd {
         ActorCommand::Prompt {
+            started,
             text,
             attachment_blob_ids,
             options,
             submitted_by,
             reply,
         } => {
+            started.store(true, Ordering::Release);
             let res = ctx
                 .handle_prompt(text, attachment_blob_ids, options, submitted_by)
                 .await;
@@ -3618,30 +3625,18 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             let _ = reply.send(Ok(sub));
             true
         }
-        ActorCommand::ResumeOnly { reply } => {
+        ActorCommand::ResumeOnly { started, reply } => {
+            started.store(true, Ordering::Release);
             let res = ctx.handle_resume_only().await;
             let _ = reply.send(res);
             true
         }
         ActorCommand::TryIdleShutdown { reply } => {
-            if ctx.can_idle_shutdown_now() {
-                ctx.handle_shutdown().await;
-                let _ = reply.send(true);
-                return false;
-            }
             ctx.idle_notice_pending = false;
             ctx.idle_backoff_until = None;
-            let _ = reply.send(false);
-            true
-        }
-        ActorCommand::TryLruEvict { reply } => {
-            if ctx.is_idle_for_reclaim() {
-                ctx.handle_shutdown().await;
-                let _ = reply.send(true);
-                return false;
-            }
-            let _ = reply.send(false);
-            true
+            let closed = ctx.reclaim_if_needed(ReclaimTrigger::IdleTimeout).await;
+            let _ = reply.send(());
+            !closed
         }
         ActorCommand::ClearRetainedConfigOverrides { reply } => {
             ctx.pending_override_model = None;
@@ -3674,6 +3669,8 @@ async fn run_session_actor(
 ) {
     loop {
         let has_events = ctx.harness_events.is_some();
+        let reclaim_ready = matches!(ctx.reclaim_state, ReclaimState::Ready);
+        let read_only = ctx.attaching.is_some() && ctx.is_idle_for_reclaim();
         let idle_deadline = ctx.idle_sleep_deadline();
         tokio::select! {
             biased;
@@ -3700,6 +3697,7 @@ async fn run_session_actor(
                     ctx.handle_harness_event(event).await;
                 } else {
                     ctx.harness_events = None;
+                    ctx.release_hot();
                     ctx.harness = None;
                     if ctx.active_run_id.is_some() {
                         ctx.handle_harness_event(HarnessStreamEvent::Failed {
@@ -3714,6 +3712,27 @@ async fn run_session_actor(
                 }
             }
             () = async {
+                if let ReclaimState::Deleting(released) = &ctx.reclaim_state {
+                    released.cancelled().await;
+                } else if let Some(signal) = &ctx.hot_signal {
+                    signal.notified().await;
+                } else {
+                    // 仅订阅恢复时，不依赖原生空闲阈值或后续消息来发现退订。
+                    if let Some(attaching) = &ctx.attaching {
+                        attaching.closed().await;
+                    }
+                    for sender in ctx.subscribers.values() {
+                        sender.closed().await;
+                    }
+                }
+            }, if (reclaim_ready && (read_only || ctx.hot_signal.is_some()))
+                || matches!(ctx.reclaim_state, ReclaimState::Deleting(_)) => {
+                ctx.reclaim_state = ReclaimState::Ready;
+                if ctx.reclaim_if_needed(ReclaimTrigger::Resource).await {
+                    break;
+                }
+            }
+            () = async {
                 match idle_deadline {
                     Some(deadline) => tokio::time::sleep_until(deadline).await,
                     None => std::future::pending::<()>().await,
@@ -3722,6 +3741,7 @@ async fn run_session_actor(
                 ctx.notify_idle_reclaim_due();
             }
         }
+        ctx.update_hot(false);
     }
     let _ = exit_tx.send(true);
 }
@@ -3777,7 +3797,6 @@ pub struct SessionHub {
     supervisor: Arc<Supervisor>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
-    shared_server_lru: Arc<Mutex<SharedServerLruTracker>>,
     watch_tx: Arc<SessionRevisions>,
     attention: Arc<AttentionTracker>,
     idle_tx: mpsc::Sender<(String, u64)>,
@@ -3827,7 +3846,6 @@ impl SessionHub {
             supervisor: Arc::new(Supervisor::default()),
             live_summaries,
             session_configs: Arc::new(Mutex::new(HashMap::new())),
-            shared_server_lru: Arc::new(Mutex::new(SharedServerLruTracker::default())),
             watch_tx,
             attention: Arc::new(AttentionTracker::new()),
             idle_tx,
@@ -3960,18 +3978,8 @@ impl SessionHub {
         let rx = self.idle_rx.lock().ok().and_then(|mut g| g.take());
         if let Some(idle_rx) = rx {
             let actors_weak = Arc::downgrade(&self.supervisor);
-            let summaries_weak = Arc::downgrade(&self.live_summaries);
-            let lru_weak = Arc::downgrade(&self.shared_server_lru);
-            let watch_weak = Arc::downgrade(&self.watch_tx);
             let child_cancel = self.shutdown_token.child_token();
-            rt.spawn(run_idle_coordinator(
-                idle_rx,
-                actors_weak,
-                summaries_weak,
-                lru_weak,
-                watch_weak,
-                child_cancel,
-            ));
+            rt.spawn(run_idle_coordinator(idle_rx, actors_weak, child_cancel));
         }
     }
 
@@ -4518,6 +4526,15 @@ impl SessionHub {
         &self,
         session_id: &str,
     ) -> Result<TimelineGeneration, ContractErrorCategory> {
+        self.resume_session_only_detailed(session_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub(crate) async fn resume_session_only_detailed(
+        &self,
+        session_id: &str,
+    ) -> Result<TimelineGeneration, PromptError> {
         let handle = self.get_or_recover_actor(session_id).await?;
         match handle.resume_only().await {
             Ok(generation) => Ok(generation),
@@ -4527,7 +4544,7 @@ impl SessionHub {
                 recovered
                     .resume_only()
                     .await
-                    .map_err(ActorCallError::into_contract_error)
+                    .map_err(ActorCallError::into_prompt_error)
             }
         }
     }
@@ -4587,6 +4604,25 @@ impl SessionHub {
         options: TurnPromptOptions,
         submitted_by: String,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
+        self.prompt_session_with_options_detailed(
+            session_id,
+            text,
+            attachment_blob_ids,
+            options,
+            submitted_by,
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    pub(crate) async fn prompt_session_with_options_detailed(
+        &self,
+        session_id: &str,
+        text: String,
+        attachment_blob_ids: Vec<String>,
+        options: TurnPromptOptions,
+        submitted_by: String,
+    ) -> Result<SessionPromptAcceptedResult, PromptError> {
         let handle = self.get_or_recover_actor(session_id).await?;
         match handle
             .prompt_with_options(
@@ -4604,7 +4640,7 @@ impl SessionHub {
                 recovered
                     .prompt_with_options(text, attachment_blob_ids, options, submitted_by)
                     .await
-                    .map_err(ActorCallError::into_contract_error)
+                    .map_err(ActorCallError::into_prompt_error)
             }
         }
     }
@@ -5052,12 +5088,12 @@ impl SessionHub {
         session_id: &str,
         resume_cursor: Option<StreamResumeCursor>,
     ) -> Result<CursorSubscription, ContractErrorCategory> {
-        let handle = self.get_or_recover_actor(session_id).await?;
+        let (handle, _guard) = self.resolve_actor(session_id, true).await?;
         match handle.subscribe(resume_cursor).await {
             Ok(sub) => Ok(sub),
             Err(ActorCallError::Command(cat)) => Err(cat),
             Err(ActorCallError::ActorClosed) => {
-                let recovered = self.get_or_recover_actor(session_id).await?;
+                let (recovered, _retry_guard) = self.resolve_actor(session_id, true).await?;
                 recovered
                     .subscribe(resume_cursor)
                     .await
@@ -5114,7 +5150,12 @@ impl SessionHub {
 
     /// 仅由监督表在确认预留有效后调用，所有端口读取已在锁外完成。
     #[allow(clippy::too_many_lines)]
-    fn spawn_actor(&self, prepared: Prepared, actor_instance_id: u64) -> SessionActorHandle {
+    fn spawn_actor(
+        &self,
+        prepared: Prepared,
+        actor_instance_id: u64,
+        attaching: Option<watch::Sender<()>>,
+    ) -> SessionActorHandle {
         let Prepared {
             record,
             workspace_path,
@@ -5257,7 +5298,11 @@ impl SessionHub {
             external_browser_port: Arc::clone(&self.external_browser_port),
             live_summaries: Arc::clone(&self.live_summaries),
             session_configs: Arc::clone(&self.session_configs),
-            shared_server_lru: Arc::clone(&self.shared_server_lru),
+            supervisor: Arc::downgrade(&self.supervisor),
+            reclaim_state: ReclaimState::Ready,
+            hot_capacity: self.shared_server_hot_lru_capacity,
+            hot_signal: None,
+            attaching: attaching.clone(),
             watch_tx: Arc::clone(&self.watch_tx),
             attention: Arc::clone(&self.attention),
         };
@@ -5282,22 +5327,15 @@ impl SessionHub {
         }
         let child_cancel = self.shutdown_token.child_token();
         let join = tokio::spawn(run_session_actor(ctx, rx, child_cancel, exit_tx));
-        let handle = SessionActorHandle {
+        SessionActorHandle {
             actor_instance_id,
-            harness_id: record.harness_id.clone(),
-            native_lifecycle,
+            harness_id: record.harness_id,
             canonical_workspace_path: workspace_path,
+            attaching,
             tx,
             exit_done,
             join: Arc::new(Mutex::new(Some(join))),
-        };
-        let session_id = record.session_id;
-        if native_lifecycle == HarnessNativeLifecycle::SharedServer
-            && let Ok(mut lru) = self.shared_server_lru.lock()
-        {
-            lru.touch(&record.harness_id, &session_id);
         }
-        handle
     }
 }
 
@@ -5442,5 +5480,51 @@ mod plan_checklist_unit_tests {
             .len();
         assert!(escaped_len <= MAX_PLAN_CHECKLIST_PAYLOAD_BYTES);
         assert!(escaped_bounded.items.len() < MAX_PLAN_CHECKLIST_ITEMS);
+    }
+}
+
+#[cfg(test)]
+mod prompt_delivery_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sess_071_lost_reply_is_not_an_unsent_prompt() {
+        let (tx, mut inbox) = mpsc::channel(1);
+        let handle = SessionActorHandle {
+            actor_instance_id: 1,
+            harness_id: "mock".into(),
+            canonical_workspace_path: String::new(),
+            attaching: None,
+            tx,
+            exit_done: watch::channel(false).1,
+            join: Arc::new(Mutex::new(None)),
+        };
+        let send = || {
+            handle.prompt_with_options(
+                "prompt".into(),
+                vec![],
+                TurnPromptOptions::default(),
+                "owner".into(),
+            )
+        };
+        let (result, ()) = tokio::join!(send(), async {
+            let Some(ActorCommand::Prompt { reply, started, .. }) = inbox.recv().await else {
+                panic!("missing input")
+            };
+            started.store(true, Ordering::Release);
+            drop(reply);
+        });
+        assert_eq!(
+            result.err(),
+            Some(ActorCallError::Command(PromptError::Other(
+                ContractErrorCategory::InternalUnavailable
+            )))
+        );
+        let (pending, ()) = tokio::join!(send(), async {
+            drop(inbox.recv().await);
+        });
+        assert_eq!(pending.err(), Some(ActorCallError::ActorClosed));
+        drop(inbox);
+        assert_eq!(send().await.err(), Some(ActorCallError::ActorClosed));
     }
 }

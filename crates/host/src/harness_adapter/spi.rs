@@ -7,7 +7,8 @@ use std::time::Duration;
 use auriga_contract::{ContractErrorCategory, HarnessCapabilities};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessInitialSessionConfig,
-    HarnessLaunchSpec, OpenedHarnessSession, SessionCapabilities, StartedHarnessSession,
+    HarnessLaunchSpec, OpenedHarnessSession, RecoveryError, SessionCapabilities,
+    StartedHarnessSession,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
@@ -187,7 +188,11 @@ pub trait HarnessDriverBackend: Send + Sync {
         None
     }
 
-    /// 按需刷新驱动的可发现能力（原生共享守护如 `model/list`，标准 ACP 后端通过受控中立空目录零落盘 `initialize` 按需单飞前置探测并缓存；其他未覆写后端默认空操作）。
+    /// 按需刷新可发现能力，默认空操作。同代并发探测合并并缓存结果，不创建原生线程或宿主会话。
+    ///
+    /// 标准 ACP 在中立空目录完成 `initialize` 后回收探针。共享后端可按需启动或复用守护
+    /// 执行只读请求（如 Codex 的 `model/list`），成功、失败或取消均须释放操作租约。
+    /// 无路由且无在途操作后按空置策略回收，关闭休眠时由宿主停机回收。
     fn refresh_capabilities<'a>(
         &'a self,
         _harness_id: &'a str,
@@ -259,6 +264,20 @@ pub trait HarnessDriverBackend: Send + Sync {
         _runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 保留恢复方法是否已耗尽的证据。旧实现只返回类别，不能据此判定上下文已失效。
+    fn resume_session_detailed(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, RecoveryError>> {
+        Box::pin(async move {
+            self.resume_session(spec, native_session_id, runtime)
+                .await
+                .map_err(RecoveryError::Failed)
+        })
     }
 
     /// 只读列举指定工作区下的外部原生会话分页。默认返回 [`ContractErrorCategory::CapabilityUnsupported`]。

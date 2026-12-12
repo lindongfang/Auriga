@@ -1,6 +1,6 @@
 //! M2-1 & M2-2 控制面多端协同、主子会话树、零进程历史分页、严格权限审批与 Blob 租约单测。
 //!
-//! 覆盖：`CSTR-006`（内存存储）、`SESS-007`~`SESS-013`、`SESS-042`~`SESS-049`、`APPR-001`~`APPR-004`。
+//! 覆盖：`CSTR-006`（内存存储）、`SESS-007`~`SESS-013`、`SESS-042`~`SESS-049`、`SESS-063`~`SESS-066`、`APPR-001`~`APPR-004`。
 #![allow(clippy::too_many_lines)]
 
 mod recovery_lifecycle;
@@ -2549,6 +2549,9 @@ impl SnapshotReadSource for StubSnapshotReadSource {
 #[derive(Default)]
 struct ManualCalls {
     prompts: Mutex<Vec<String>>,
+    reject_next_prompt: AtomicBool,
+    configs: Mutex<Vec<String>>,
+    pause_config: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     cancels: Mutex<Vec<String>>,
     reverts: Mutex<Vec<String>>,
     shutdowns: recovery_lifecycle::ShutdownProbe,
@@ -2561,12 +2564,33 @@ struct ManualHarnessSession {
 }
 
 impl HarnessSessionHandle for ManualHarnessSession {
+    fn set_session_config<'a>(
+        &'a self,
+        _patch: &'a crate::ports::harness::SessionOptionPatch,
+    ) -> BoxFuture<'a, Result<(), crate::ports::harness::SessionConfigApplyError>> {
+        use crate::ports::harness::SessionConfigApplyError;
+
+        self.calls.configs.lock().unwrap().push(self.root.clone());
+        let gate = self.calls.pause_config.lock().unwrap().take();
+        Box::pin(async move {
+            let Some((arrived, release)) = gate else {
+                return Err(SessionConfigApplyError::unsupported());
+            };
+            let _ = arrived.send(());
+            let _ = release.await;
+            Ok(())
+        })
+    }
+
     fn prompt(
         &self,
         _text: &str,
         _attachment_blob_ids: &[String],
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         self.calls.prompts.lock().unwrap().push(self.root.clone());
+        if self.calls.reject_next_prompt.swap(false, Ordering::SeqCst) {
+            return Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) });
+        }
         Box::pin(async { Ok(()) })
     }
 
@@ -2600,7 +2624,16 @@ impl HarnessSessionHandle for ManualHarnessSession {
     }
 }
 
+type OpenHook = Box<
+    dyn FnOnce(
+            OpenedHarnessSession,
+        ) -> BoxFuture<'static, Result<OpenedHarnessSession, ContractErrorCategory>>
+        + Send,
+>;
+
 struct ManualHarnessPort {
+    next_open: Mutex<Option<OpenHook>>,
+    permission_modes: Mutex<Vec<auriga_contract::HarnessPermissionModeWire>>,
     calls: Arc<ManualCalls>,
     supports_revert: bool,
     supports_fork: bool,
@@ -2615,6 +2648,8 @@ struct ManualHarnessPort {
 impl ManualHarnessPort {
     fn new() -> Self {
         Self {
+            next_open: Mutex::default(),
+            permission_modes: Mutex::default(),
             calls: Arc::default(),
             supports_revert: false,
             supports_fork: false,
@@ -2645,6 +2680,7 @@ impl HarnessPort for ManualHarnessPort {
             auriga_contract::HarnessCapabilities {
                 supports_revert: self.supports_revert,
                 supports_fork: self.supports_fork,
+                permission_modes: self.permission_modes.lock().unwrap().clone(),
                 default_model: self.default_model.clone(),
                 ..Default::default()
             }
@@ -2703,12 +2739,13 @@ impl HarnessPort for ManualHarnessPort {
         let calls = self.calls.clone();
         let idx = self.start_calls.fetch_add(1, Ordering::SeqCst) + 1;
         let slot = &self.last_events_tx;
+        let hook = self.next_open.lock().unwrap().take();
         let (tx, rx) = mpsc::channel(256);
         if let Ok(mut g) = slot.lock() {
             *g = Some(tx.clone());
         }
         Box::pin(async move {
-            Ok(OpenedHarnessSession {
+            let opened = OpenedHarnessSession {
                 native_session_id: Some(format!("native-root-{idx}")),
                 handle: Arc::new(ManualHarnessSession {
                     events_tx: tx,
@@ -2720,7 +2757,11 @@ impl HarnessPort for ManualHarnessPort {
                 initial_model: None,
                 initial_permission_mode: None,
                 initial_session_options: std::collections::BTreeMap::new(),
-            })
+            };
+            match hook {
+                Some(intercept) => intercept(opened).await,
+                None => Ok(opened),
+            }
         })
     }
 

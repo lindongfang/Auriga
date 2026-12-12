@@ -1,8 +1,8 @@
 # session-execution 长期验收套件
 
 - 对应长期规格：openspec/specs/session-execution/spec.md
-- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010, SESS-011, SESS-012, SESS-013, SESS-014, SESS-015, SESS-016, SESS-017, SESS-018, DAEM-012, SESS-020, SESS-021, SESS-022, SESS-023, SESS-024, SESS-025, SESS-026, SESS-027, SESS-028, SESS-029, SESS-030, SESS-031, SESS-032, SESS-033, SESS-034, SESS-035, SESS-036, SESS-037, SESS-038, SESS-039, SESS-040, SESS-041, SESS-042, SESS-043, SESS-044, SESS-045, SESS-046, SESS-047, SESS-048, SESS-049, SESS-050, SESS-051, SESS-052, SESS-053, SESS-054, SESS-055, SESS-056, SESS-057, SESS-058, SESS-059, SESS-060, SESS-061, SESS-062
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-prewarm-and-read-warmer/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-control-session-rename-b01/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-fix-watch-summary-refresh/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-root-session-recovery/tests.md, openspec/changes/archive/2026-12-12-track-permission-mode-discovery/tests.md
+- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010, SESS-011, SESS-012, SESS-013, SESS-014, SESS-015, SESS-016, SESS-017, SESS-018, DAEM-012, SESS-020, SESS-021, SESS-022, SESS-023, SESS-024, SESS-025, SESS-026, SESS-027, SESS-028, SESS-029, SESS-030, SESS-031, SESS-032, SESS-033, SESS-034, SESS-035, SESS-036, SESS-037, SESS-038, SESS-039, SESS-040, SESS-041, SESS-042, SESS-043, SESS-044, SESS-045, SESS-046, SESS-047, SESS-048, SESS-049, SESS-050, SESS-051, SESS-052, SESS-053, SESS-054, SESS-055, SESS-056, SESS-057, SESS-058, SESS-059, SESS-060, SESS-061, SESS-062, SESS-063, SESS-064, SESS-065, SESS-066, SESS-067, SESS-068, SESS-069, SESS-070, SESS-071
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-prewarm-and-read-warmer/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-control-session-rename-b01/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-fix-watch-summary-refresh/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-root-session-recovery/tests.md, openspec/changes/archive/2026-12-12-isolate-shared-server-hot-bindings/tests.md, openspec/changes/archive/2026-12-12-session-recovery-enforcement/tests.md, openspec/changes/archive/2026-12-12-track-permission-mode-discovery/tests.md
 
 ## 需求关联
 
@@ -17,7 +17,13 @@
 | openspec/specs/session-execution/spec.md | 多连接免顶号共享输入队列、动态状态推送与 Blob 租约旁路接入 | 多连接免顶号排队执行、动态 Watch 推送与非法附件拦截 | SESS-009、SESS-010 |
 | openspec/specs/session-execution/spec.md | 多连接免顶号共享输入队列、动态状态推送与 Blob 租约旁路接入 | 排队提示词在取消、前序失败、派发失败与停机时的终态留痕 | SESS-020 |
 | openspec/specs/session-execution/spec.md | 多连接免顶号共享输入队列、动态状态推送与 Blob 租约旁路接入 | `Blob` 认领收口至 `SessionActor` 杜绝队满与唤醒失败孤儿泄漏 | SESS-021 |
-| openspec/specs/session-execution/spec.md | 人工交互会话空闲静默卸载、透明唤醒与每会话内存基线 | 默认策略、并发输入防误杀、缩时自动空闲卸载与原代际无感唤醒及内存基线 | SESS-014、SESS-015、SESS-036、DAEM-012 |
+| openspec/specs/session-execution/spec.md | 人工交互会话空闲静默卸载、透明唤醒与每会话内存基线 | 默认策略、并发输入防误杀、缩时自动空闲卸载与原代际无感唤醒及内存基线 | SESS-014、SESS-015、SESS-036、SESS-067、DAEM-012 |
+| openspec/specs/session-execution/spec.md | 人工交互会话空闲静默卸载、透明唤醒与每会话内存基线 | 满容量下浏览冷会话和重看热会话 | SESS-063、SESS-064、SESS-067、SESS-036 |
+| openspec/specs/session-execution/spec.md | 人工交互会话空闲静默卸载、透明唤醒与每会话内存基线 | 绑定失败、换代与退出的容量归属 | SESS-045、SESS-047、SESS-065、SESS-067、SESS-036、SESS-071 |
+| openspec/specs/session-execution/spec.md | 人工交互会话空闲静默卸载、透明唤醒与每会话内存基线 | 超限时跳过受保护的会话 | SESS-036、SESS-066、SESS-014 |
+| openspec/specs/session-execution/spec.md | 人工交互会话空闲静默卸载、透明唤醒与每会话内存基线 | 原连接可用与恢复能力未知 | SESS-015、SESS-068 |
+| openspec/specs/session-execution/spec.md | 人工交互会话空闲静默卸载、透明唤醒与每会话内存基线 | 原生续接与加载的方法选择 | SESS-015、SESS-069 |
+| openspec/specs/session-execution/spec.md | 人工交互会话空闲静默卸载、透明唤醒与每会话内存基线 | 恢复不可用与暂时故障的区分 | SESS-069、SESS-070、SESS-071 |
 | openspec/specs/session-execution/spec.md | 活跃回合内存态静默软提示状态流转 | 10 分钟静默软提示跨重订阅保活、中途新输出消退与 `transcript.db` 零落库 | SESS-037 |
 | openspec/specs/session-execution/spec.md | 本机登录环境重载与声明式配置移除的控制面转发 | `harness_reload_env` 与 `harness_config_remove` 权鉴及真实端口转发 | SESS-038 |
 | openspec/specs/session-execution/spec.md | 外部原生会话零副作用浏览与发消息自动登记恢复 | 外部原生会话只读浏览零落库、发消息自动登记恢复与不支持能力报错 | SESS-016、SESS-017 |
@@ -130,17 +136,17 @@
 - 操作步骤：在隔离临时目录执行权限边界与跨重启只读基线两项验证：① **控制面权限、降级态与零进程隔离边界**：在 `crates/control-plane` 验证 `auriga-control-plane/Cargo.toml` 零 `auriga-transcript` 依赖；通过 `ingress::serve_connection` 以 `LocalAdmin`、`RemoteNotifier`、`LocalOwner` 连接发起 `SessionHistoryPage`（覆盖传入 `TurnPageDirectionWire::Unknown`、`subagent_session_id: Some("")`/`Some("  ")` 与未登记 `session_id`）及 `SessionSubagentsList`（覆盖 `parent_session_id: Some("")`/`Some("  ")`），确认两类指令映射为 `CommandDurability::Ephemeral` 且 `FakeHarnessPort` 的 `start_calls == 0 && resume_calls == 0`；同时验证 `HostSnapshotRecoveryAdapter::unavailable()` 降级态下调用 `SnapshotReadSource`（`SessionHistoryPage` / `SessionSubagentsList`）返回 `ContractErrorCategory::InternalUnavailable`；② **跨重启零进程首屏与 Release 200ms 基线**：作为独立 `#[ignore = "SESS-013: M2-2 Release 200ms first-screen baseline"]` 用例，先在正常 `HeadlessHost` 会话中通过 `mock_acp_harness` 生成多轮主对话、多次子 Agent 委派（含嵌套二级子委派）与多轮子对话后执行五步停机；清零 `mock_acp_harness` 进程启动计数文件并重启全新 `HeadlessHost`（在 `HeadlessHost::start` 进程初始化完成且握手就绪后，排除宿主启动期耗时），在 `cargo build --release -p auriga-host --locked` 后执行 `cargo test --release -p auriga-host -- --ignored sess_013_ --test-threads=1 --nocapture`（将原始耗时采样存入 `testing/runs/m2-subagent-tree-pi-compat/`），由 `LocalOwner`（`ClientReadToken`）测量冷重启后**首次**（未预热缓存的）`SessionHistoryPage` + `SessionSubagentsList` 协议往返延迟，并查询 `HostStatus` 与启动计数文件，结束后停机清理临时目录。
 - 预期结果：① `LocalAdmin` 与 `RemoteNotifier` 发起的 `SessionHistoryPage` / `SessionSubagentsList` 一律返回 `CommandOutcome::Err { category: ContractErrorCategory::Unauthorized, .. }`；未登记 `session_id`、空白子/父 ID 或 `TurnPageDirectionWire::Unknown` 返回 `InvalidRequest`；两类只读指令均走 `CommandDurability::Ephemeral`（零写 `control.db` `command_idempotency`），控制面 `FakeHarnessPort` 保持 `start_calls == 0 && resume_calls == 0`；`HostSnapshotRecoveryAdapter::unavailable()` 降级态返回 `InternalUnavailable`；② 跨重启命中本地有效快照时，`LocalOwner` 精确取回隔离分页的父/子历史条目与嵌套委派侧表（含正确 `has_history`），Release 模式下冷重启首次 `SessionHistoryPage` + `SessionSubagentsList` 协议往返延迟（不含 `HeadlessHost::start` 耗时）`<= 200 ms`，且同步确认 `HostStatus.active_sessions == 0`、`mock_acp_harness` 启动计数 `== 0`。
 
-### SESS-014 分级空闲阈值（`SessionProcess` `1800s` / `SharedServer` `7200s` + `LRU(8)`）、配置 `0` 禁用与四类活跃期不卸载边界
+### SESS-014 分级阈值、禁用定时卸载和整树保护
 
 - 用例级别：L3/L4/L5
-- 操作步骤：在 `crates/control-plane`（`crates/control-plane/src/m2_tests.rs` 与 `tests.rs`）及 `crates/host/tests/m2_lifecycle_external_backup.rs` 中验证分级温和保活策略边界：① **分级默认阈值常数与文档一致性校验**：断言 `DEFAULT_IDLE_RECLAIM_SECONDS == 1800`（`SessionProcess` 形态默认 `30` 分钟）、`DEFAULT_SHARED_SERVER_IDLE_RECLAIM_SECONDS == 7200`（`SharedServer` 形态默认 `2` 小时）、`DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY == 8`（`SharedServer` 热线程容量 `8`），检查 `SessionResourcePolicy::default()` 与 `docs/architecture/operations.md` 质量基线表同步对齐；② **配置为 `0` 禁用自动卸载**：分别将 `idle_reclaim_seconds` 与 `shared_server_idle_reclaim_seconds` 设为 `0` 启动 `ControlPlaneApp`，在 `SessionProcess` 与 `SharedServer` 各完成一轮 `SessionPrompt` 后静置超过短观察窗（`300ms`），核对 `SessionActor` 与底层句柄存活状态；③ **四类非空闲受保护状态不误卸载边界**：启用亚秒级 `idle_reclaim_override`（如 `120ms`）与 `shared_server_idle_reclaim_override`（如 `180ms`），分别构造四类受保护状态持续超过 `300ms`：a) `active_run_id.is_some()`；b) `pending_approvals` 非空；c) `elicitations` 非空；d) `queued_prompts` 非空；依次放行归零后等待满阈值核查 `active_session_count() == 0`，并运行 `cargo test -p auriga-host --test m2_lifecycle_external_backup --locked` 验证全绿回归。
-- 预期结果：① 默认分级保活常数严格等于 `SessionProcess = 1800s`、`SharedServer = 7200s`、`LRU = 8` 且与运维文档基线表一致；② 任一形态配置为 `0` 时绝不触发对应自动空闲卸载；③ 存在运行中 `Run`、待决权限审批、待决结构化提问或排队输入任一状态时绝不误卸载底层进程与 `SessionActor`，全部归零满阈值后方确定性卸载至 `active_session_count() == 0`，`m2_lifecycle_external_backup` 全绿。
+- 操作步骤：对照运维基线检查默认策略。两种进程分别设定时阈值为 0，首轮后观察超过 300 毫秒。再缩至 120、180 毫秒，隔离构造运行、待审批、待答提问、排队输入各自阻止回收，包含子会话及不支持恢复的工具。保持超过 300 毫秒后逐一解除，等待满阈值。另在禁用定时时制造共享容量超限。
+- 预期结果：默认独立 1800 秒、共享 7200 秒、容量 8。0 仅关闭对应定时卸载。根执行体串行复核时任一保护条件仍在就不回收，全部解除后按策略卸载，隔离组活跃数归零。无恢复能力不额外保活，回收不启动能力探测。
 
-### SESS-015 缩时空闲静默卸载、防 TOCTOU 并发 `Prompt` 抢占与原代际 `session/resume` 续轮次唤醒
+### SESS-015 缩时卸载、并发输入与干净水位续轮
 
-- 用例级别：L4/L5（Windows/macOS/Linux）
-- 操作步骤：在 `crates/control-plane`（并发竞态 Red Check）与 `crates/host/tests/m2_lifecycle_external_backup.rs`（配置 `HeadlessHostConfig.idle_reclaim_override = Some(Duration::from_millis(150))` 的真实 `HeadlessHost` + `SqliteControlStore` v4 + `TranscriptStore` v2 + `mock_acp_harness`）执行两组验证：① **缩时空闲卸载与原代际续轮次唤醒**：通过 `InProcessProtocolClient`（`LocalOwner`）创建会话并订阅 `CursorStream`，发送首轮 `SessionPrompt`（记录 `turn_index = 0`、初始 `generation = gen_0`、首轮最后序号 `last_event_seq`、模拟 ACP `start_calls` / `resume_calls` 计数及子进程 PID）；首轮完成后静置超过 `150 ms` 直至空闲卸载触发（注意空闲卸载会关闭旧订阅者），只读核查底层模拟 ACP 子进程 PID 退出归零、`transcript.db` `active_dirty_sessions` 已清脏（`SessionDirtyState::Clean`）且 `HostStatus.active_sessions == 0`；随后分别验证“先发第二轮 `SessionPrompt` 再发起新 `Subscribe(Some(StreamResumeCursor { generation: gen_0, last_event_seq }))`”以及另一会话“先发起新 `Subscribe(Some(StreamResumeCursor { generation: gen_0, last_event_seq }))` 再发 `SessionPrompt`”两条唤醒路径，核查收到的 `StreamDelta`、`turn_index`、`generation`、`mock_acp_harness` 启动/恢复计数与是否有 `StreamReset`/`StreamLagged`；② **防 TOCTOU 并发唤醒与活动刷新**：在控制面测试中于空闲定时器即将触发（`TryIdleShutdown` 与通道关闭边界）窗口内高并发交错投递 `SessionPrompt`、`SessionCancel` 或 `ApprovalDecide`，同时校验 `Prompt`/`Cancel`/`ApprovalDecide`/`TurnFinished` 对 `last_activity` 的重置刷新以及 `SessionHub` 仅在遇到 `ActorClosed` 时回退 `get_or_recover_actor` 重试一次（非 `HarnessPort::prompt` 失败误重发），最后停机清理进程树与临时目录。
-- 预期结果：① 空闲阈值到期后，宿主经 `actor_instance_id` 比对与邮箱二次复核安全关闭受管 ACP 进程组（OS 进程表 PID 归零）、清理快照脏标并卸载内存 `SessionActor`；② 再次发送 `SessionPrompt` 时宿主透明调用 `session/resume`（`resume_calls` 递增而未重新调用 `session/new`）唤醒原会话，两条唤醒路径经新 `Subscribe(resume_cursor)` 均保持同一 `gen_0` 代际（绝不产生虚假 `StreamReset`/`StreamLagged`）且新条目精确从 `turn_index = 1` 续接，零主键碰撞；③ 临界窗口并发提交的 `SessionPrompt` 均被正确受理执行，绝不因定时竞态被误杀或丢帧报错。
+- 用例级别：L4/L5/L6
+- 操作步骤：宿主独立进程阈值缩至 150 毫秒，订阅并完成第 0 轮，记录原生 ID、进程号、代际 G 和末序号 N。等卸载后分两组先输入再按 G/N 订阅、先订阅再输入，分别让本次握手仅声明 resume、仅声明 load。另用屏障交错空闲检查、邮箱关闭、发言、取消、审批裁决及回合完成，对照驱动已收到发言后返回失败的情形。
+- 预期结果：旧订阅结束，进程树退出，脏标清除，活跃数归零。仅订阅无进程增量。输入才按原 ID 恢复一次，干净无缺口时保持 G，从第 1 轮续写，无虚假重置或落后通知。新活动刷新空闲判据，旧实例不得关闭新实例。只有投递遇到执行体已关闭时才允许重新获取一次，已派发输入不重发。
 
 ### SESS-016 外部原生会话零落库浏览、零读池隔离预览、`Singleflight` 即用即关与 `external_session_prompt` 接管
 
@@ -262,11 +268,11 @@
 - 操作步骤：在隔离临时 Git 仓库与临时 `--data-dir`、`--log-dir` 中运行 `cargo test -p auriga-control-plane --locked` 与 `cargo test -p auriga-host --test git_worktree_isolation --locked`：① **分级温和保活默认值、冷会话按需建连与零旧预热/零读池核验**：确认 `SessionResourcePolicy::default()` 为 `SessionProcess = 1800s`、`SharedServer = 7200s`、`LRU = 8`（且无任何 `180s` 预热短 TTL、`prewarm_session` 或 `evict_read_warmers_for_workspace` 残留）；缩时验证冷会话按需建连并在全空闲后按各自生命周期形态温和卸载（`SharedServer` 发 `thread/unsubscribe` 不杀共享守护，`SessionProcess` 退出）；② **并发双 Worktree 创建、原生 Fork 挂载与失败回滚**：在真实 Git 仓库并发创建两个独立 Worktree 会话及一次启用 Worktree 的 `session_fork`，测试同分支/空分支名拒收与 `fork_thread` 失败回滚，核对跨重启持久化与 `worktreePath` `Debug` 脱敏；③ **防误删保护与无读池先排空清理**：分别验证 `cleanupWorktree: false`、共享兄弟会话拦截及非受管会话保护；在无共享兄弟会话且活跃 `SessionActor` 占锁窗口内（覆盖 Standard ACP 与 Codex 共享守护）执行 `session_archive(cleanupWorktree: true)` 与 `session_delete_hard(cleanupWorktree: true)`，完成后清理全部受管进程与临时仓库。
 - 预期结果：① 分级保活默认值精确为 `1800s` / `7200s` / `LRU(8)`，不存在任何预热短 TTL 或读池驱逐残留；② 并发 Worktree 与原生 Fork 各自绑定独立隔离目录（主仓库干净），持久化与 `Debug` 脱敏正常，失败补偿零孤儿目录；③ `cleanupWorktree: false`、共享兄弟会话（返 `InvalidRequest`）与非受管工作区完整保留目录；`cleanupWorktree: true` 在 `WorkspaceCleaningGuard` 保护下先排空等待 `SessionActor` 受管进程组（及 Codex `thread/unsubscribe` 与临时附件清理）后彻底删除 Worktree 目录（共享守护仍保持存活），Windows 与 Unix 均零占锁报错。
 
-### SESS-036 D4/D7 分级温和保活、`SharedServer` 热线程 `LRU(8)` 淘汰与同宿主异构并发寿命差端到端闭环
+### SESS-036 共享热绑定容量与同宿主异构进程寿命
 
-- 用例级别：L4/L5（Windows/macOS/Linux）
-- 操作步骤：在 `crates/control-plane` 单测与 `crates/host/tests/harness_governance_d1_d11_e2e.rs` 中装配真实 `HeadlessHost`（`SqliteControlStore` + `TranscriptStore` + `HostHarnessAdapter` + 并发多线程 `mock_codex_app_server` 记录 `thread/unsubscribe` 与 `thread/resume` + `mock_acp_harness`）执行三组验证：① **生产默认值与源码无阻断断言**：验证 `HeadlessHostConfig` 默认 `idle_reclaim_override == None`、`shared_server_idle_reclaim_override == None` 时，控制面严格启用 `SessionProcess = 1800s`、`SharedServer = 7200s`、`shared_server_hot_lru_capacity = 8`；② **`SharedServer` 热线程 `LRU(8)` 淘汰实测**：保持生产真实 `LRU(8)` 容量不变（设置长 `shared_server_idle_reclaim_override` 如 `60s` 排除时间卸载干扰），在同 1 个共享守护 PID 上顺序创建并完成 `9` 条独立空闲会话 `s1..s9`（同时维持第 10 条在途长运行会话 `s_busy` 挂起），观察 `mock_codex_app_server` 收到的 `thread/unsubscribe` 序列、共享守护 PID 存活状态与 `active_sessions` 计数；随后向被淘汰的最老会话 `s1` 再次提交新提示词（保持未改维度零覆写），检查是否透明触发 `thread/resume` 并按连续 `turn_index` 续聊；③ **同宿主异构并发寿命差验证**：在同一 `HeadlessHost` 缩时配置 `idle_reclaim_override = Some(150ms)`、`shared_server_idle_reclaim_override = Some(650ms)` 与 `codex_daemon_idle_sleep_timeout = Some(1000ms)`，并发创建并完成 1 条 `SessionProcess`（`mock` 标准 ACP）会话与 1 条 `SharedServer`（`codex`）会话；静置 `300ms` 后核查各自 OS 进程与 `HostStatus.active_sessions`；继续静置超过 `800ms` 与 `1200ms` 后分别核查 `codex` `thread/unsubscribe` 与守护休眠退出状态，最后停机清理。
-- 预期结果：① 默认阈值与 `LRU(8)` 容量与规格一致；② 第 9 条空闲会话激活后，最老空闲会话 `s1` 精确收到 `thread/unsubscribe` 被温和卸载（热线程数维持 `<= 8`），**在途运行会话 `s_busy` 绝不被淘汰、共享守护保持同一存活 PID**；向已淘汰 `s1` 发消息时自动经 `thread/resume` 透明唤醒（保持原代际、连续 `turn_index` 且 `turn/start` 零覆写）；③ 异构并存下，`300ms` 时 `SessionProcess` 已率先退出卸载而 `SharedServer` 会话仍保持热态；`800ms` 时 `SharedServer` 会话收到 `thread/unsubscribe` 卸载而共享守护暂存至满空置 `1000ms` 方才平滑休眠退出；停机后进程归零。
+- 用例级别：L4/L5/L6
+- 操作步骤：运行 `harness_governance_d1_d11_e2e` 的 `d4_d5_d7_` 和 SESS-063 至 SESS-067。保留一条待审批运行，依次完成 s1 至 s9。反复订阅冷 s1 和热 s3，分段退订、断连，另组令冷恢复失败。正常组暂停 s1 恢复应答再放行，继续健康兄弟会话并裁决审批。记录发布、绑定、注销次序与进程号。另组独立、共享、守护全空置阈值分别缩至 250、2500、350 毫秒，观察卸载、休眠、浏览和再输入。
+- 预期结果：忙根与 s1 至 s7 正好满额，s8、s9 成功绑定后各仅注销 s1、s2 一次。浏览、建根、短租与恢复失败不改热序或占位，最后退订释放纯只读资源。s1 原线程恢复成功后才注销 s3，原代际续轮，忙根及兄弟路由仍可用，共享进程不变。无可淘汰项时保留工作，解除保护后复查。缩时组独立先退、共享仅注销目标、守护全空置满阈值才退，浏览不拉起进程。
 
 ### SESS-037 D8 活跃回合 10 分钟内存态静默软提示跨重订阅保活、中途恢复消退与 `transcript.db` 零落库
 
@@ -319,8 +325,8 @@
 ### SESS-045 新建与派生的目标根在初始化完成前不可用
 
 - 用例级别：L5
-- 操作步骤：分别执行新建和 Fork（派生），在目标记录已可读、装配未完成时暂停。对目标 ID 查就绪、订阅、发输入，比较活跃数、实时摘要和端口计数。放行后验证可用性。另测装配中取消创建方、写入报告已有记录冲突，以及初始化失效后的补偿。将补偿暂停在控制库实际删除前，分别保留创建方或取消并等待其退出。删除放行前尝试同根恢复，放行后确认记录已消失，再查实例和就绪状态。另将共享守护的热会话容量设为 1，目标发布后阻塞原有空闲会话的淘汰回执，在创建方返回前卸载并重建目标、订阅新实例，放行回执后发送输入。最后以显式非默认模型新建会话，暂停装配，完成归档及配置清理后再放行，解除归档并发送首轮输入，与未归档组对照。
-- 预期结果：装配及失败补偿期间其他请求被拒绝，没有旁路恢复、输入下发、目标摘要或活跃数增量。正常完成仅发布一个目标实例，派生源记录不受影响。失效时按既有规则仅补偿本次创建的记录和工作树，冲突不删除既有记录。取消或收尾后无永久预留。控制库删除尚在途时，即使创建方已取消也不得发布目标，删除后无实例或摘要且就绪查询失败。淘汰回执迟到时，创建方仍返回首次发布的 ID 和代际，不删除目标记录或工作树，新实例、代际、订阅和热会话登记仍有效。装配期间已归档的会话不再缓存或显示原显式模型，首轮不下发该模型，摘要反映驱动默认值。未归档组仍按选择的模型启动。
+- 操作步骤：分别暂停新建与派生目标的装配，在记录可读时查就绪、订阅和发输入。覆盖正常放行、取消、已有记录冲突及失效补偿。暂停补偿删除，分别保留或取消创建方并尝试同根恢复。另设容量 1，源已建连。暂停目标发布后的创建方收尾，令目标实际建连触发源淘汰并阻塞关闭回执。卸载并重建目标，订阅新实例，放行迟到收尾并发输入。另在装配期间归档显式模型目标并清理配置，解除归档后与未归档组对照首轮。
+- 预期结果：装配及补偿中目标不可访问，无旁路发布、输入、摘要或活跃增量。成功仅发布一次，源记录保留。冲突不误删，失效仅补偿本次记录及工作树，取消不遗留预留，删除后无实例且就绪失败。仅发布目标不挤出源。迟到收尾仍返回首次发布的 ID 和代际，不删除目标记录或工作树。重建后的实例、代际及订阅有效，首次输入成功后仅新绑定占一份。归档组无旧模型缓存、展示或下发，摘要采用驱动默认值，未归档组保留选择。
 
 ### SESS-046 硬删和工作区清理结束后拒绝旧恢复
 
@@ -331,8 +337,8 @@
 ### SESS-047 卸载重建隔离旧恢复、退出中的实例与归档前的覆写
 
 - 用例级别：L5
-- 操作步骤：暂停冷恢复，卸载该根，使用不同水位重建同根，最后返回旧读并检查新实例身份及订阅。另对有待刷出数据的驻留实例发起卸载，在已转入退出中、关闭命令尚未发出时取消卸载任务并确认退出。发起同根恢复，等到驱动收到关闭请求后暂停，检查此时的读取和发布次数，再放行驱动。结合现有空闲和最近最少使用（LRU）淘汰回归，将同一共享守护的热会话容量设为 2，令 A、B 驻留且 B 空闲。卸载 A 并暂停其驱动关闭，在放行前恢复 C，比较 A 退出前后 B、C 的实例和热会话登记。另让显式模型更新读到未归档记录，阻塞该根冷恢复的快照读取，完成归档和配置清理后才放行旧更新。对已建连的驻留会话，复用 `codex_runtime_config_reapply_retains_only_changed_dimension_and_clears_on_archive_delete` 的驱动和未归档对照。显式切换到非默认模型，在驱动收到 `set_session_config` 后阻塞其成功应答。启动归档，用屏障确认该实例的归档清理已登记，再放行应答，等待更新和归档清理结束。检查配置缓存，解除归档、卸载、重建后发送一轮普通输入，让原生恢复返回默认模型，分段核对配置调用。
-- 预期结果：旧恢复返回 `InvalidRequest`，迟到的结果、通知或清理不会覆盖或移除新句柄、实时摘要和 LRU 项。首个卸载任务取消后由后继请求推进关闭，旧驱动只关闭一次。旧实例刷出干净水位并退出前不得提前读取和发布，随后从最新水位恢复，只有一个可接收输入的实例。退出中的 A 不再占用热会话名额，C 在 A 放行前恢复，B 不被淘汰，A 退出不影响 B、C。仍在等冷恢复的旧配置更新返回 `InvalidRequest`，不会将显式模型写回缓存或摘要。已建连归档组的原更新确实到达驱动且应答成功，清理结束后缓存中没有旧覆写。重建后确认实际发生原生恢复，未重发旧配置，摘要反映新观测值。未归档对照仍只重放显式切换的模型。
+- 操作步骤：暂停冷恢复，卸载并按不同干净水位订阅重建，返回旧读后发输入。另对有待刷数据的实例在标记退出与发送关闭之间取消卸载，再请求恢复，阻塞驱动关闭并检查读取和发布。容量 2 时让 A、B 实际建连，保持空闲 B 的订阅，暂停 A 的关闭，令 C 建连后才放行 A。另分别阻塞已读未归档记录的冷配置更新和已建连的模型设置成功应答，待归档清理登记后放行。解除归档、卸载重建并输入，同未归档对照比较配置调用。
+- 预期结果：旧读返回 `InvalidRequest`，不能改新实例、摘要或订阅。只读重建不占热名额，输入后仅有新绑定，首事件和轮次接最新水位。取消后后继请求推进关闭且仅关闭一次，刷出并退出前同根无新读或发布。A 退出中已释放名额，B、C 各占一份，B 订阅仍能收帧。旧冷更新返回 `InvalidRequest`，热更新确实成功后仍清除旧覆写。恢复实收默认模型且不回发旧配置，未归档组只重放显式模型。
 
 ### SESS-048 停机唤醒等待者并排空正在退出的实例
 
@@ -423,3 +429,57 @@
 - 用例级别：L3/L5
 - 操作步骤：运行 `driver_model_permission_switch` 的 `acp_057`、`acp_058`、`acp_061`，`agy_acp_guardrails` 的 `acp_031`，`harness_governance_d1_d11_e2e` 的 `d2_d3`，`standard_acp_interop` 的 `acp_resume_and_load` 和 `codex_app_server_interop` 的 `issue_426`。在探测挂起时取消宿主。核对契约库往返、TypeScript 与 JSON Schema 漂移检查，以及未修改配置的新建、常规两轮和恢复后首轮实收报文。
 - 预期结果：探测单飞、停机取消回收、目录保留候选及本连接隔离分别成立。启动只含必要入口和用户参数，无额外模型、权限标志或环境覆写。默认 `session/new` 与 `thread/start` 仅带必要工作区等字段，常规 `session/prompt`、`turn/start` 未改模型、权限、推理强度及工作区省略或为 `null`。`session/resume`、`session/load`、`thread/resume` 的新观测值只更新展示，后续无配置回传、额外设置请求或历史回灌。线上 `HarnessCapabilities` 与生成契约不新增发现字段，旧样本仍可读取。
+
+### SESS-063 满容量下浏览与首次输入分段计量
+
+- 用例级别：L5
+- 操作步骤：预置有原生 ID 的已卸载根 X，记录干净代际 G、末事件序号 N 和下一轮 T。同驱动依次建连并完成 A 至 H。重复订阅 X、查看 A、查摘要、回放和退订，另测断连。保留一个 X 订阅，在首次输入的恢复应答前暂停，放行并再发一轮。复跑 SESS-049 的主子交错与审批归属。
+- 预期结果：每次浏览和离开均无原生调用，热序列保持 A 至 H，重复订阅共享同根。恢复未成功前无注销，成功后仅 A 关闭，X 仅一次原生恢复、仅占一份，复用不重建。原订阅从 G、N+1、T 续接，无虚假重置或滞后。下一轮为 T+1，主子定序和首次有效审批归属不变。
+
+### SESS-064 只读订阅有界驻留与最后一个接收端退出
+
+- 用例级别：L5
+- 操作步骤：禁用定时卸载。单连接订阅 16 个不同冷根后再订第 17 个，退订后重试。两端共享同根，单独移出接收端并先后断开。分别制造恢复到挂接期间取消、回复被丢弃、游标落后无法挂接。用屏障交换最后退订与新订阅或首次输入的先后，另对照刚创建、已建连的根。
+- 预期结果：超限明确拒绝且不新建执行体，释放后可订。任一有效接收端或在途挂接仍在时不能误收，最后离开或挂接失败后无需新命令即回收纯只读实例、摘要和等待者，反复操作回到基线。落后者收到 `StreamLagged`。并发新请求可在原实例执行或关闭后重建，无双实例或重复下发。退订不误卸载创建者或已建连根。
+
+### SESS-065 安装失败、断线换代和退出按绑定归属释放
+
+- 用例级别：L5
+- 操作步骤：满额时分别注入新建或恢复失败、能力复核失败、配置同步失败和原生 ID 写入失败。对照已安装后驱动拒绝输入。分别以失败事件、事件流结束使绑定失效，同实例重连或卸载重建后再送达旧清理。对冷热根执行普通归档，另测关闭、硬删、工作树排空和停机。
+- 预期结果：安装前失败保持原错误、原顺序和容量，已打开的失败句柄仅补偿一次，无静默新建或重发。安装后拒绝不重复派发，存活绑定仍计一份。失效释放原名额，重连仅一份且可续聊，旧清理不注销新路由。普通归档不建连，原绑定和订阅保留。其余退出后目标无残留绑定或独占任务，硬删保留在线删除通知，停机全部归零。
+
+### SESS-066 受保护候选、并发超限和原生活动重排
+
+- 用例级别：L5
+- 操作步骤：分别让最早绑定受运行、排队输入、待审批或待提问保护，再触发超限。另使全部候选受保护，再解除保护且不新建。暂停候选确认，分别插入原生请求、回合事件、有效交互、换代或另一释放。并发安装两条新绑定，阻塞其中一次关闭，同时在另一驱动操作。
+- 预期结果：逐项保护生效，仅按当前原生活动顺序回收最老可淘汰者。全部受保护时允许暂时超额，无轮询或强杀，条件解除即重新裁决。活动刷新但不重复计数，旧候选失效时重选，已不超限时不再注销。并发只回收实际超额份数，每份至多一次，慢关闭不阻塞健康根，驱动间额度和顺序独立。
+
+### SESS-067 宿主分段实收报文与短期操作租约
+
+- 用例级别：L5/L6
+- 操作步骤：按 SESS-050 构建同提交替身并运行双驱动线缆回归。复用 SESS-036 两次淘汰后的满额守护，分段重订冷 s1、查看最早空闲 s3、退订或断连，最后再订 s1 并输入。通过同连接已处理请求、退订回执或连接退出隔开各段，逐段比对原生线程 ID、报文顺序和进程。另在短期操作与淘汰重叠时核对路由及租约，复跑 `daemon_op_lease_blocks_premature_drain_and_wakes_without_lost_wakeup`，续聊健康根。
+- 预期结果：浏览各段均无新增原生请求。首次输入仅一次 `thread/resume` 指向 s1 原线程及工作目录，恢复成功后才仅向 s3 发一次只含 `threadId` 的 `thread/unsubscribe`。健康根复用原进程和路由，租约不改热序或额外触发注销，释放后可排空。默认 Codex 仅 `app-server --stdio`，ACP 仅入口和显式参数，无暗加环境。常规 `thread/start`、`session/new` 除建态工作目录外未改项省略或为 `null`。`turn/start`、`session/prompt` 不覆写未改的模型、权限、沙箱、推理强度和目录。`thread/resume`、`session/resume` 和 `session/load` 均实测，观测值不回传，无多余配置请求、历史回灌或额外重启。
+
+### SESS-068 在线复用、未知证据与原驱动归属
+
+- 用例级别：L5/L6
+- 操作步骤：以无恢复能力的工具首次发送并在线续聊，间隔客户端掉线、退订及重订阅。对照普通归档前后的绑定。分别经定时卸载、主动释放原生资源、工具崩溃、宿主重启再直接输入或先读历史再输入。交叉使用旧端缺字段、冷态 false、异工作区过期缓存与本次相反握手，另设归属不明的原生 ID。
+- 预期结果：无原生上下文才首次新建，在线复用同一句柄，客户端退出或普通归档不等同释放。两类进程浏览均无原生调用。旧字段缺失或占位不能判定已结束，执行按原驱动当前证据进入 SESS-069 或 SESS-070。归属不明先拒绝，不启动候选驱动。
+
+### SESS-069 原生方法选择与恢复后零覆写
+
+- 用例级别：L5/L6
+- 操作步骤：同配置世代逐连接切换 ACP 仅 resume、仅 load、两者都有、均无及 v2 空 session 的协商样本。让优先方法成功、明确方法不支持、后备方法也不支持，另测仅有的方法不支持。Codex 走原线程恢复。让成功应答改变观测值，分未改配置和单项显式修改组续聊，核对启动实参、环境差异与完整线缆 JSON。
+- 预期结果：仅调用已声明方法，双支持优先 resume，仅其明确不支持且声明 load 时再调用 load 一次。明确均无时零恢复调用，方法耗尽按 SESS-070 处理。Codex 仅走原 thread/resume。原 ID 与工作目录正确。公共 ACP 替身无参数，Codex 仅 `app-server --stdio`，无暗改环境。session/new、thread/start、session/resume、session/load、thread/resume、session/prompt 和 turn/start 除协议必需字段和显式差量外未改项省略或为 null。模型、权限、沙箱、推理强度等观测不回传，无额外设置请求、历史或摘要回灌。成功后仅发送本次输入一次。
+
+### SESS-070 恢复失败分类、附件与主动重试
+
+- 用例级别：L5/L6
+- 操作步骤：普通发言、外部发言及仅恢复入口分别注入方法耗尽、超时、断连、鉴权、条款和额度错误。并发对照握手、更新排空、配置及阶段未知入口返回相同 CapabilityUnsupported，覆盖冷态能力刷新。错误携合成敏感标记。直接发言携临时附件，比较前后历史、水位、原 ID、脏标、附件归属、外部登记及线缆计数。首个失败回执后核对未主动请求时的调用计数，再于幂等窗口内以同键同载荷主动重试，对比确定性失败与 InternalUnavailable 的恢复次数。最后解除暂时故障，以新键主动重试。
+- 预期结果：仅确证无可用恢复方法时返回 CapabilityUnsupported 和「当前工具不支持会话恢复，原会话已结束。请新建会话继续使用，历史记录仍可查看。」超时、断连保留实际类别并提示本次恢复失败可重试。HarnessAuthRequired、HarnessTosRestricted、HarnessQuotaExhausted 分别提示登录、服务限制、额度或速率限制。无关错误不宣告结束，无跨请求串话或敏感标记泄漏。失败不自动换方法、换轨、新建、发言或重试，旧历史可读，原 ID 和干净水位不变，不标脏、不认领附件、不写新轮次，外部新登记按原规则回滚。确定性失败在幂等窗口内同键同载荷复用回执，不重复执行。InternalUnavailable 不缓存，首个请求结束后用户以同键主动重试可再次尝试恢复，未收到新请求时零自动重试。解除故障后主动重试可恢复原会话。
+
+### SESS-071 取消、迟到清理与已发送回合中断
+
+- 用例级别：L5/L6
+- 操作步骤：在候选打开和安装间触发受管取消或停机，交错旧绑定退出与同根重连。另组让对端收到输入后断流，保留排队输入，核对终态与兄弟路由。用脏水位重启并以旧游标重订，随后主动输入。
+- 预期结果：未安装候选关闭，失败不挤占名额，旧清理只释放自身，新连接只占一位。关闭、硬删除及停机不遗留相关任务。已发回合报告中断，结果未知时不声称未发送，不自动重发，待排空输入按既有失败规则逐条终结。健康兄弟可继续使用。需换代时收到 StreamReset，无历史注入或重复派发。

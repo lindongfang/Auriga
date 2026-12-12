@@ -1,4 +1,7 @@
 //! SESS-045、047、048：生产会话中枢的创建预留、卸载接续与停机。
+mod hot_bindings;
+mod read_only;
+
 use super::m2_3_tests::M23MemorySnapshot;
 use super::recovery_tests::{Barrier, ReadProbe, seed_root};
 use super::*;
@@ -170,6 +173,25 @@ async fn exercise_with_capacity<F: Future<Output = ()> + Send + 'static>(
     capacity: usize,
     test: impl FnOnce(Fixture) -> F,
 ) {
+    exercise_with_policy(roots, capacity, SessionResourcePolicy::standard(), test).await;
+}
+
+async fn exercise_with_policy<F: Future<Output = ()> + Send + 'static>(
+    roots: &[&str],
+    capacity: usize,
+    policy: SessionResourcePolicy,
+    test: impl FnOnce(Fixture) -> F,
+) {
+    exercise_with_timeout(roots, capacity, policy, None, test).await;
+}
+
+async fn exercise_with_timeout<F: Future<Output = ()> + Send + 'static>(
+    roots: &[&str],
+    capacity: usize,
+    policy: SessionResourcePolicy,
+    idle: Option<Duration>,
+    test: impl FnOnce(Fixture) -> F,
+) {
     let store = Arc::new(FaultyControlStore::new());
     for sid in roots {
         seed_root(&store, sid);
@@ -185,7 +207,7 @@ async fn exercise_with_capacity<F: Future<Output = ()> + Send + 'static>(
     let hub = Arc::new(
         SessionHub::new(
             533,
-            SessionResourcePolicy::standard(),
+            policy,
             16,
             store.clone(),
             snapshots.clone(),
@@ -193,6 +215,7 @@ async fn exercise_with_capacity<F: Future<Output = ()> + Send + 'static>(
             harness.clone(),
         )
         .with_worktree_port(trees.clone())
+        .with_shared_server_idle_reclaim_override(idle)
         .with_shared_server_hot_lru_capacity(capacity),
     );
     let case = test(Fixture {
@@ -438,6 +461,7 @@ async fn sess_045_creator_finishing_lru_eviction_cannot_roll_back_rebuilt_root()
             f.prepare_source().await;
             hub.resume_session_only("source").await.unwrap();
             let (evicting, resume) = f.harness.calls.shutdowns.pause("source");
+            let (publishing, finish_create) = hub.pause_next_publish();
             let written = f.store.lifecycle.pause_assembly();
             let mut creator = JoinSet::new();
             creator.spawn(create_target(hub.clone(), fork));
@@ -445,12 +469,19 @@ async fn sess_045_creator_finishing_lru_eviction_cannot_roll_back_rebuilt_root()
             let sid = &record.session_id;
             assembly.wait().await;
             assembly.open().await;
+            publishing.await.unwrap();
+            assert!(hub.lru_contains("source"));
+            assert!(!hub.lru_contains(sid));
+            assert!(f.harness.calls.shutdowns.calls.lock().unwrap().is_empty());
+            hub.resume_session_only(sid).await.unwrap();
             evicting.await.unwrap();
+            let bound_record = f.store.inner.get_session(sid).unwrap().unwrap();
+            assert!(bound_record.native_session_id.is_some());
             let published = hub.active_instance(sid).unwrap();
             let initial = hub.session_generation(sid).unwrap();
             hub.unload_session(sid).await;
 
-            // 重建者也可能等待同一个淘汰回执。独立订阅验证新实例已可接收命令。
+            // 源的关闭回执和首次创建返回均迟到，不能覆盖重建的目标。
             let mut watch = hub.subscribe_watch_revisions();
             let mut recovery = JoinSet::new();
             let next = hub.clone();
@@ -464,16 +495,21 @@ async fn sess_045_creator_finishing_lru_eviction_cannot_roll_back_rebuilt_root()
             let mut sub = hub.subscribe_session(sid, None).await.unwrap();
             assert_ne!(sub.generation, initial);
             resume.send(()).unwrap();
+            finish_create.send(()).unwrap();
             let result = creator.join_next().await.unwrap().unwrap();
             recovery.join_next().await.unwrap().unwrap().unwrap();
             assert_eq!(result, Ok((sid.clone(), initial)));
             assert_eq!(hub.active_instance(sid), Some(rebuilt));
             assert_eq!(hub.session_generation(sid), Some(sub.generation));
-            assert!(hub.lru_contains(sid));
+            assert!(!hub.lru_contains(sid));
             assert_eq!(f.store.lifecycle.deletes.count(sid), 0);
-            assert_eq!(f.store.inner.get_session(sid).unwrap().as_ref(), Some(&record));
+            let stored = f.store.inner.get_session(sid).unwrap().unwrap();
+            assert_eq!(stored.session_id, record.session_id);
+            assert_eq!(stored.workspace_id, record.workspace_id);
+            assert_eq!(stored, bound_record);
             assert!(f.trees.0.lock().unwrap().is_empty());
             f.prompt(sid).await.unwrap();
+            assert!(hub.lru_contains(sid));
             assert!(matches!(
                 sub.events.recv().await,
                 Some(SessionStreamEvent::Delta(frame))
@@ -561,8 +597,9 @@ async fn assert_resumed_prompt(
     assert_eq!(sub.generation, watermark.generation());
     assert_eq!(f.hub.active_session_count().await, 1);
     assert_eq!(f.hub.session_generation("a"), Some(sub.generation));
-    assert!(f.hub.lru_contains("a"));
+    assert!(!f.hub.lru_contains("a"));
     f.prompt("a").await.unwrap();
+    assert!(f.hub.lru_contains("a"));
     let Some(SessionStreamEvent::Delta(frame)) = sub.events.recv().await else {
         panic!("重建后的订阅应收到第一条用户输入");
     };
@@ -614,6 +651,7 @@ async fn sess_047_unloading_root_does_not_evict_idle_subscriber_from_shared_serv
         let hub = &f.hub;
         f.prompt("a").await.unwrap();
         let mut sub = hub.subscribe_session("b", None).await.unwrap();
+        hub.resume_session_only("b").await.unwrap();
         let idle = hub.active_instance("b").unwrap();
         let (closing, resume) = f.harness.calls.shutdowns.pause("a");
         let mut tasks = JoinSet::new();
@@ -621,7 +659,7 @@ async fn sess_047_unloading_root_does_not_evict_idle_subscriber_from_shared_serv
         tasks.spawn(async move { unloading.unload_session("a").await });
         closing.await.unwrap();
 
-        hub.ensure_session_ready("c").await.unwrap();
+        hub.resume_session_only("c").await.unwrap();
         let added = hub.active_instance("c").unwrap();
         let check_residents = || {
             assert_eq!(hub.active_instance("b"), Some(idle));

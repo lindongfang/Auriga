@@ -1,16 +1,16 @@
 //! 根会话监督表。临界区仅改变内存所有权，端口读取和邮箱交互由持有者在锁外推进。
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{MutexGuard, Weak};
 
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use super::{
-    Arc, BTreeMap, CancellationToken, ContractErrorCategory, HarnessCapabilities,
-    HarnessNativeLifecycle, HashMap, Mutex, NoopSnapshotReadSource, Ordering, STORE_BRIDGE_TIMEOUT,
-    SessionActorHandle, SessionConfigSnapshot, SessionEventSequencer, SessionHub,
-    SessionLiveSummary, SessionRecord, SessionRevisions, SharedServerLruTracker,
-    SnapshotRecoveryState, TimelineGeneration, mpsc,
+    ActorContext, Arc, BTreeMap, CancellationToken, ContractErrorCategory, HarnessCapabilities,
+    HarnessNativeLifecycle, HashMap, Mutex, NoopSnapshotReadSource, Ordering, ReclaimState,
+    ReclaimTrigger, STORE_BRIDGE_TIMEOUT, SessionActorHandle, SessionConfigSnapshot,
+    SessionEventSequencer, SessionHub, SessionLiveSummary, SessionRecord, SnapshotRecoveryState,
+    TimelineGeneration, mpsc, watch,
 };
 use crate::ports::harness::BoxFuture;
 use crate::ports::snapshot::SnapshotReadSource;
@@ -24,10 +24,18 @@ pub(super) struct Supervisor(Mutex<Registry>);
 #[derive(Default)]
 struct Registry {
     roots: HashMap<String, Root>,
-    deleting: HashMap<String, usize>,
+    hot: HashMap<String, HotQueue>,
+    deleting: HashMap<String, Deletion>,
     config_updates: HashMap<String, Weak<ConfigUpdate>>,
     cleaning: HashSet<String>,
     stopped: bool,
+    #[cfg(test)]
+    reclaim_checks: Option<(String, watch::Sender<usize>)>,
+    #[cfg(test)]
+    publish_gate: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
     #[cfg(test)]
     unload_gate: Option<(
         tokio::sync::oneshot::Sender<()>,
@@ -58,6 +66,7 @@ enum Owner {
     Readers {
         count: usize,
         work: Arc<AsyncMutex<Work>>,
+        attaching: Option<watch::Sender<()>>,
     },
 }
 
@@ -83,6 +92,7 @@ pub(super) struct Reservation {
     sid: String,
     instance: u64,
     invalidated: CancellationToken,
+    attaching: AttachGuard,
 }
 
 impl Drop for Reservation {
@@ -95,6 +105,8 @@ impl Drop for Reservation {
             return;
         }
         if let Owner::Readers { count, .. } = &mut slot.owner {
+            // 发布时按两种等待者的数量判断是否仅有订阅，取消也须在同一把锁下同步扣减。
+            drop(self.attaching.take());
             *count -= 1;
             if *count != 0 {
                 return;
@@ -258,6 +270,12 @@ impl Registry {
     }
 }
 
+#[derive(Default)]
+struct Deletion {
+    holders: usize,
+    released: CancellationToken,
+}
+
 /// 会话级硬删除守卫。释放标记不使已经撤销的恢复重新生效。
 pub struct DeletingSessionGuard {
     session_id: String,
@@ -267,9 +285,10 @@ pub struct DeletingSessionGuard {
 impl Drop for DeletingSessionGuard {
     fn drop(&mut self) {
         let mut table = self.supervisor.lock();
-        if let Some(count) = table.deleting.get_mut(&self.session_id) {
-            *count -= 1;
-            if *count == 0 {
+        if let Some(deletion) = table.deleting.get_mut(&self.session_id) {
+            deletion.holders -= 1;
+            if deletion.holders == 0 {
+                deletion.released.cancel();
                 table.deleting.remove(&self.session_id);
             }
         }
@@ -302,12 +321,32 @@ struct Closing {
 }
 
 impl Registry {
+    fn remove_hot(
+        hot: &mut HashMap<String, HotQueue>,
+        harness_id: &str,
+        matches: impl Fn(&HotEntry) -> bool,
+    ) {
+        let Some(queue) = hot.get_mut(harness_id) else {
+            return;
+        };
+        if let Some(index) = queue.entries.iter().position(matches) {
+            queue.entries.remove(index);
+            if queue.entries.is_empty() {
+                hot.remove(harness_id);
+            } else {
+                queue.notify_oldest();
+            }
+        }
+    }
+
     fn close(&mut self, sid: &str, mode: CloseMode) -> Option<Arc<Closing>> {
         let root = self.roots.get_mut(sid)?;
         match root {
             Root::Closing(exit) => Some(Arc::clone(exit)),
             Root::Loading(_) => None,
             Root::Live(handle) => {
+                // 标记退出时即归还名额，但关闭结束前仍禁止同根重建。
+                Self::remove_hot(&mut self.hot, &handle.harness_id, |entry| entry.sid == sid);
                 let target = handle.clone();
                 let exit = Arc::new(Closing {
                     handle: handle.clone(),
@@ -350,13 +389,7 @@ impl Registry {
 }
 
 impl Supervisor {
-    async fn finish(
-        &self,
-        sid: &str,
-        exit: &Arc<Closing>,
-        summaries: &Summaries,
-        lru: &Mutex<SharedServerLruTracker>,
-    ) {
+    async fn finish(&self, sid: &str, exit: &Arc<Closing>, summaries: &Summaries) {
         {
             let mut work = exit.work.lock().await;
             if let Some(close) = work.as_mut() {
@@ -364,6 +397,10 @@ impl Supervisor {
                 *work = None;
             }
         }
+        self.remove_closed(sid, exit, summaries);
+    }
+
+    fn remove_closed(&self, sid: &str, exit: &Arc<Closing>, summaries: &Summaries) {
         let mut table = self.lock();
         if !matches!(table.roots.get(sid), Some(Root::Closing(current)) if Arc::ptr_eq(current,exit))
         {
@@ -371,11 +408,6 @@ impl Supervisor {
         }
         let handle = &exit.handle;
         table.roots.remove(sid);
-        if handle.native_lifecycle == HarnessNativeLifecycle::SharedServer
-            && let Ok(mut tracker) = lru.lock()
-        {
-            tracker.remove(&handle.harness_id, sid);
-        }
         if let Ok(mut live) = summaries.lock()
             && live
                 .get(sid)
@@ -384,34 +416,12 @@ impl Supervisor {
             live.remove(sid);
         }
     }
-
-    async fn reclaimed(
-        &self,
-        sid: &str,
-        expected: u64,
-        summaries: &Summaries,
-        lru: &Mutex<SharedServerLruTracker>,
-    ) {
-        let exit = {
-            let mut table = self.lock();
-            if table
-                .live(sid)
-                .is_none_or(|h| h.actor_instance_id != expected)
-            {
-                return;
-            }
-            table.close(sid, CloseMode::AlreadyClosing)
-        };
-        if let Some(exit) = exit {
-            self.finish(sid, &exit, summaries, lru).await;
-        }
-    }
 }
 
 impl SessionHub {
     async fn finish_exit(&self, sid: &str, exit: &Arc<Closing>) {
         self.supervisor
-            .finish(sid, exit, &self.live_summaries, &self.shared_server_lru)
+            .finish(sid, exit, &self.live_summaries)
             .await;
     }
 
@@ -495,7 +505,11 @@ impl SessionHub {
             {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
-            *table.deleting.entry(session_id.to_owned()).or_default() += 1;
+            table
+                .deleting
+                .entry(session_id.to_owned())
+                .or_default()
+                .holders += 1;
             table.config_updates.remove(session_id);
             table.invalidate(session_id)
         };
@@ -595,9 +609,6 @@ impl SessionHub {
         }
         let table = self.supervisor.lock();
         if table.live(session_id).is_none() {
-            if let Ok(mut lru) = self.shared_server_lru.lock() {
-                lru.remove_session_anywhere(session_id);
-            }
             if let Ok(mut summaries) = self.live_summaries.lock() {
                 summaries.remove(session_id);
             }
@@ -641,9 +652,6 @@ impl SessionHub {
         for (sid, exit) in exits {
             self.finish_exit(&sid, &exit).await;
         }
-        if let Ok(mut lru) = self.shared_server_lru.lock() {
-            lru.clear();
-        }
         if let Ok(mut summaries) = self.live_summaries.lock() {
             summaries.clear();
         }
@@ -654,8 +662,12 @@ impl SessionHub {
     }
 }
 
+// 在监督锁内取得本实例的挂接凭据，跨过共享恢复与邮箱排队，取消即释放。
+// 旧根的等待者不能阻止同名新根退出。
+type AttachGuard = Option<watch::Receiver<()>>;
+
 enum Lookup {
-    Ready(SessionActorHandle),
+    Ready(SessionActorHandle, AttachGuard),
     WaitForExit(Arc<Closing>),
     Recover(Reservation, Arc<AsyncMutex<Work>>),
 }
@@ -667,6 +679,7 @@ impl SessionHub {
             sid: sid.to_owned(),
             instance: self.next_actor_instance_id.fetch_add(1, Ordering::Relaxed),
             invalidated: CancellationToken::new(),
+            attaching: None,
         }
     }
 
@@ -697,7 +710,7 @@ impl SessionHub {
         Ok(reservation)
     }
 
-    fn lookup(&self, sid: &str) -> Result<Lookup, ContractErrorCategory> {
+    fn lookup(&self, sid: &str, subscriber: bool) -> Result<Lookup, ContractErrorCategory> {
         let mut table = self.supervisor.lock();
         table.check(sid)?;
         if let Some(handle) = table.live(sid) {
@@ -710,18 +723,25 @@ impl SessionHub {
                     .map(Lookup::WaitForExit)
                     .ok_or(ContractErrorCategory::InternalUnavailable);
             }
-            if handle.native_lifecycle == HarnessNativeLifecycle::SharedServer
-                && let Ok(mut lru) = self.shared_server_lru.lock()
-            {
-                lru.touch(&handle.harness_id, sid);
-            }
-            return Ok(Lookup::Ready(handle.clone()));
+            return Ok(Lookup::Ready(
+                handle.clone(),
+                handle
+                    .attaching
+                    .as_ref()
+                    .filter(|_| subscriber)
+                    .map(watch::Sender::subscribe),
+            ));
         }
         if let Some(Root::Closing(exit)) = table.roots.get(sid) {
             return Ok(Lookup::WaitForExit(Arc::clone(exit)));
         }
         if let Some(Root::Loading(slot)) = table.roots.get_mut(sid) {
-            let Owner::Readers { count, work } = &mut slot.owner else {
+            let Owner::Readers {
+                count,
+                work,
+                attaching,
+            } = &mut slot.owner
+            else {
                 return Err(ContractErrorCategory::InvalidRequest);
             };
             *count += 1;
@@ -731,15 +751,21 @@ impl SessionHub {
                     sid: sid.to_owned(),
                     instance: slot.instance,
                     invalidated: slot.invalidated.clone(),
+                    attaching: subscriber.then(|| {
+                        attaching
+                            .get_or_insert_with(|| watch::channel(()).0)
+                            .subscribe()
+                    }),
                 },
                 Arc::clone(work),
             ));
         }
-        let reservation = self.reserve(sid);
+        let mut reservation = self.reserve(sid);
         let work = Arc::new(AsyncMutex::new(Work::Preparing(
             self.prepare(&reservation, None),
         )));
         let overlapping_cleanup = table.cleaning.clone();
+        let (attaching, guard) = subscriber.then(|| watch::channel(())).unzip();
         table.roots.insert(
             sid.to_owned(),
             Root::Loading(Loading {
@@ -750,9 +776,11 @@ impl SessionHub {
                 owner: Owner::Readers {
                     count: 1,
                     work: Arc::clone(&work),
+                    attaching,
                 },
             }),
         );
+        reservation.attaching = guard;
         Ok(Lookup::Recover(reservation, work))
     }
 
@@ -903,23 +931,24 @@ impl SessionHub {
                 .map_err(|_| ContractErrorCategory::InternalUnavailable)?
                 .insert(reservation.sid.clone(), config);
         }
-        let handle = self.spawn_actor(prepared, reservation.instance);
+        let attaching = match owner {
+            // 以发布时仍在等待的请求为准。发起查库的调用方可能已经取消。
+            Owner::Readers {
+                count,
+                attaching: Some(tx),
+                ..
+            } if prepared.native_lifecycle == HarnessNativeLifecycle::SharedServer
+                && *count == tx.receiver_count() =>
+            {
+                Some(tx.clone())
+            }
+            _ => None,
+        };
+        let handle = self.spawn_actor(prepared, reservation.instance, attaching);
         table
             .roots
             .insert(reservation.sid.clone(), Root::Live(handle.clone()));
         Ok(handle)
-    }
-
-    async fn after_publish(&self, sid: &str, handle: &SessionActorHandle) {
-        self.notify_watch_updated();
-        if handle.native_lifecycle == HarnessNativeLifecycle::SharedServer {
-            self.evict_shared_server_lru_if_needed(
-                &handle.harness_id,
-                sid,
-                handle.actor_instance_id,
-            )
-            .await;
-        }
     }
 
     pub(super) async fn initialize_created(
@@ -935,20 +964,40 @@ impl SessionHub {
             () = reservation.invalidated.cancelled() => return Err(self.interrupted()),
             result = self.prepare(reservation,Some((record,path))) => result?,
         };
-        // 发布即完成创建。淘汰别的根期间本实例可能已正常卸载，不能再据旧邮箱回滚。
         let generation = prepared.initial_gen;
-        let handle = self.publish(reservation, prepared, config)?;
-        self.after_publish(&reservation.sid, &handle).await;
+        self.publish(reservation, prepared, config)?;
+        self.notify_watch_updated();
+        #[cfg(test)]
+        {
+            let gate = self.supervisor.lock().publish_gate.take();
+            if let Some((arrived, release)) = gate {
+                let _ = arrived.send(());
+                let _ = release.await;
+            }
+        }
         Ok(generation)
     }
 
     pub(super) async fn get_or_recover_actor(&self, session_id: &str) -> ActorResult {
+        self.resolve_actor(session_id, false)
+            .await
+            .map(|(handle, _)| handle)
+    }
+
+    pub(super) async fn resolve_actor(
+        &self,
+        session_id: &str,
+        subscriber: bool,
+    ) -> Result<(SessionActorHandle, AttachGuard), ContractErrorCategory> {
         self.ensure_idle_coordinator_started();
         loop {
-            match self.lookup(session_id)? {
-                Lookup::Ready(handle) => return Ok(handle),
+            match self.lookup(session_id, subscriber)? {
+                Lookup::Ready(handle, guard) => return Ok((handle, guard)),
                 Lookup::WaitForExit(exit) => self.finish_exit(session_id, &exit).await,
-                Lookup::Recover(ticket, work) => return self.recover(&ticket, &work).await,
+                Lookup::Recover(mut ticket, work) => {
+                    let handle = self.recover(&ticket, &work).await?;
+                    return Ok((handle, ticket.attaching.take()));
+                }
             }
         }
     }
@@ -980,8 +1029,8 @@ impl SessionHub {
         *state = Work::Complete(result.as_ref().map(|_| ()).map_err(|err| *err));
         drop(state);
         let handle = result?;
-        self.after_publish(&ticket.sid, &handle).await;
-        self.supervisor.lock().current(ticket)
+        self.notify_watch_updated();
+        Ok(handle)
     }
 }
 
@@ -1003,10 +1052,42 @@ impl SessionHub {
             .map(|h| h.actor_instance_id)
     }
     pub(crate) fn lru_contains(&self, sid: &str) -> bool {
-        self.shared_server_lru
+        self.supervisor
             .lock()
-            .is_ok_and(|lru| lru.by_harness.values().any(|q| q.iter().any(|s| s == sid)))
+            .hot
+            .values()
+            .any(|queue| queue.entries.iter().any(|e| e.sid == sid))
     }
+
+    pub(crate) fn hot_order(&self, harness_id: &str) -> Vec<String> {
+        self.supervisor
+            .lock()
+            .hot
+            .get(harness_id)
+            .into_iter()
+            .flat_map(|q| &q.entries)
+            .map(|e| e.sid.clone())
+            .collect()
+    }
+
+    pub(crate) fn observe_reclaim(&self, sid: &str) -> watch::Receiver<usize> {
+        let (tx, rx) = watch::channel(0);
+        self.supervisor.lock().reclaim_checks = Some((sid.to_owned(), tx));
+        rx
+    }
+
+    pub(crate) fn pause_next_publish(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (arrived, observed) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        self.supervisor.lock().publish_gate = Some((arrived, wait));
+        (observed, release)
+    }
+
     pub(crate) fn pause_next_unload(
         &self,
     ) -> (
@@ -1020,143 +1101,194 @@ impl SessionHub {
     }
 }
 
-async fn run_idle_coordinator_step(
-    idle_rx: &mut mpsc::Receiver<(String, u64)>,
-    actors_weak: &Weak<Supervisor>,
-    summaries_weak: &Weak<Summaries>,
-    lru_weak: &Weak<Mutex<SharedServerLruTracker>>,
-    watch_weak: &Weak<SessionRevisions>,
-    cancel: &CancellationToken,
-) -> bool {
-    let notice = tokio::select! {
-        () = cancel.cancelled() => return false,
-        msg = idle_rx.recv() => match msg {
-            Some(m) => m,
-            None => return false,
-        }
-    };
-    let (session_id, expected_actor_id) = notice;
-    let Some(actors) = actors_weak.upgrade() else {
-        return false;
-    };
-    let candidate = actors
-        .lock()
-        .live(&session_id)
-        .filter(|h| h.actor_instance_id == expected_actor_id)
-        .cloned();
-    if let Some(handle) = candidate
-        && handle.try_idle_shutdown().await == Some(true)
-        && let (Some(summaries), Some(lru)) = (summaries_weak.upgrade(), lru_weak.upgrade())
-    {
-        actors
-            .reclaimed(&session_id, expected_actor_id, &summaries, &lru)
-            .await;
-        if let Some(watch) = watch_weak.upgrade() {
-            watch.sessions_changed();
-        }
-    }
-    true
-}
-
 pub(super) async fn run_idle_coordinator(
     mut idle_rx: mpsc::Receiver<(String, u64)>,
     actors_weak: Weak<Supervisor>,
-    summaries_weak: Weak<Summaries>,
-    lru_weak: Weak<Mutex<SharedServerLruTracker>>,
-    watch_weak: Weak<SessionRevisions>,
     cancel: CancellationToken,
 ) {
-    while run_idle_coordinator_step(
-        &mut idle_rx,
-        &actors_weak,
-        &summaries_weak,
-        &lru_weak,
-        &watch_weak,
-        &cancel,
-    )
-    .await
-    {}
-}
-
-impl Registry {
-    fn hot_count(&self, lru: &SharedServerLruTracker, harness_id: &str) -> usize {
-        // 关闭中的实例仍保留退出凭据和 LRU 位置，但不再占用驻留配额。
-        lru.by_harness
-            .get(harness_id)
-            .into_iter()
-            .flatten()
-            .filter(|sid| {
-                self.live(sid)
-                    .is_some_and(|handle| handle.harness_id == harness_id && !handle.tx.is_closed())
-            })
-            .count()
+    loop {
+        let (session_id, expected_actor_id) = tokio::select! {
+            () = cancel.cancelled() => break,
+            msg = idle_rx.recv() => match msg {
+                Some(notice) => notice,
+                None => break,
+            }
+        };
+        let Some(actors) = actors_weak.upgrade() else {
+            break;
+        };
+        let candidate = actors
+            .lock()
+            .live(&session_id)
+            .filter(|h| h.actor_instance_id == expected_actor_id)
+            .cloned();
+        if let Some(handle) = candidate {
+            handle.try_idle_shutdown().await;
+        }
     }
 }
 
-impl SessionHub {
-    async fn evict_shared_server_lru_if_needed(
-        &self,
-        harness_id: &str,
-        keep_session_id: &str,
-        keep_instance: u64,
-    ) {
-        let capacity = self.shared_server_hot_lru_capacity.max(1);
-        let candidates = {
-            let table = self.supervisor.lock();
-            let Ok(lru) = self.shared_server_lru.lock() else {
-                return;
-            };
-            if table.hot_count(&lru, harness_id) <= capacity {
-                return;
-            }
-            // 候选快照同时固定实例，防止等待前一个淘汰回执时同 ID 已被重建。
-            lru.candidates_oldest_first(harness_id, keep_session_id)
-                .into_iter()
-                .filter_map(|sid| {
-                    table
-                        .live(&sid)
-                        .map(|handle| (sid, handle.actor_instance_id))
-                })
-                .collect::<Vec<_>>()
-        };
+// 每次原生句柄安装都有独立的通知对象。通知只唤醒所属执行体，
+// 最终决定仍由它在处理完优先到达的请求和事件后按最新队列复核。
+struct HotEntry {
+    sid: String,
+    signal: Arc<Notify>,
+    idle: bool,
+}
 
-        for (candidate_sid, candidate_instance) in candidates {
-            let target = {
-                let table = self.supervisor.lock();
-                let Ok(lru) = self.shared_server_lru.lock() else {
-                    return;
-                };
-                if table.hot_count(&lru, harness_id) <= capacity {
-                    break;
-                }
-                if table
-                    .live(keep_session_id)
-                    .is_none_or(|h| h.actor_instance_id != keep_instance)
-                {
-                    return;
-                }
-                table
-                    .live(&candidate_sid)
-                    .filter(|h| {
-                        h.actor_instance_id == candidate_instance
-                            && h.harness_id == harness_id
-                            && h.native_lifecycle == HarnessNativeLifecycle::SharedServer
-                    })
-                    .cloned()
-            };
-            if let Some(handle) = target
-                && handle.try_lru_evict().await == Some(true)
-            {
-                self.supervisor
-                    .reclaimed(
-                        &candidate_sid,
-                        handle.actor_instance_id,
-                        &self.live_summaries,
-                        &self.shared_server_lru,
-                    )
-                    .await;
-                self.notify_watch_updated();
-            }
+struct HotQueue {
+    capacity: usize,
+    entries: VecDeque<HotEntry>,
+}
+
+impl HotQueue {
+    fn oldest(&self) -> Option<&HotEntry> {
+        if self.entries.len() <= self.capacity {
+            return None;
         }
+        self.entries.iter().find(|entry| entry.idle)
+    }
+
+    fn notify_oldest(&self) {
+        if let Some(target) = self.oldest() {
+            target.signal.notify_one();
+        }
+    }
+}
+
+impl ActorContext {
+    pub(super) fn register_hot(&mut self) {
+        if self.native_lifecycle != HarnessNativeLifecycle::SharedServer {
+            return;
+        }
+        self.attaching = None;
+        let Some(owner) = self.supervisor.upgrade() else {
+            return;
+        };
+        let mut table = owner.lock();
+        let Some(Root::Live(handle)) = table.roots.get_mut(&self.session_id) else {
+            return;
+        };
+        if handle.actor_instance_id != self.actor_instance_id {
+            return;
+        }
+        handle.attaching = None;
+        let queue = table
+            .hot
+            .entry(self.harness_id.clone())
+            .or_insert_with(|| HotQueue {
+                capacity: self.hot_capacity,
+                entries: VecDeque::new(),
+            });
+        let signal = Arc::new(Notify::new());
+        queue.entries.push_back(HotEntry {
+            sid: self.session_id.clone(),
+            signal: signal.clone(),
+            idle: false,
+        });
+        self.hot_signal = Some(signal);
+        queue.notify_oldest();
+    }
+
+    pub(super) fn release_hot(&mut self) {
+        let (Some(signal), Some(owner)) = (self.hot_signal.take(), self.supervisor.upgrade())
+        else {
+            return;
+        };
+        Registry::remove_hot(&mut owner.lock().hot, &self.harness_id, |entry| {
+            Arc::ptr_eq(&entry.signal, &signal)
+        });
+    }
+
+    pub(super) fn update_hot(&self, activity: bool) {
+        let Some(signal) = &self.hot_signal else {
+            return;
+        };
+        let Some(owner) = self.supervisor.upgrade() else {
+            return;
+        };
+        let mut table = owner.lock();
+        let Some(queue) = table.hot.get_mut(&self.harness_id) else {
+            return;
+        };
+        let Some(index) = queue
+            .entries
+            .iter()
+            .position(|e| Arc::ptr_eq(&e.signal, signal))
+        else {
+            return;
+        };
+        let idle = self.is_idle_for_reclaim();
+        if !activity && queue.entries[index].idle == idle {
+            return;
+        }
+        queue.entries[index].idle = idle;
+        if activity
+            && index + 1 < queue.entries.len()
+            && let Some(entry) = queue.entries.remove(index)
+        {
+            queue.entries.push_back(entry);
+        }
+        queue.notify_oldest();
+    }
+
+    // 在同一个短临界区内验证归属、确认超限并预留退出。任何等待都在锁外。
+    pub(super) async fn reclaim_if_needed(&mut self, trigger: ReclaimTrigger) -> bool {
+        if !self.is_idle_for_reclaim() {
+            return false;
+        }
+        let Some(owner) = self.supervisor.upgrade() else {
+            self.reclaim_state = ReclaimState::Closing;
+            return false;
+        };
+        let exit = {
+            let mut table = owner.lock();
+            let sid = &self.session_id;
+            #[cfg(test)]
+            if let Some((target, checks)) = &table.reclaim_checks
+                && target == sid
+            {
+                checks.send_modify(|count| *count += 1);
+            }
+            if table
+                .live(sid)
+                .is_none_or(|h| h.actor_instance_id != self.actor_instance_id)
+            {
+                // 外部已经预留退出，等待它的邮箱命令，不能反复等待已断开的接收端。
+                self.reclaim_state = ReclaimState::Closing;
+                return false;
+            }
+            if let Some(deleting) = table.deleting.get(sid) {
+                self.reclaim_state = ReclaimState::Deleting(deleting.released.clone());
+                return false;
+            }
+            if matches!(trigger, ReclaimTrigger::IdleTimeout) {
+                if !self.can_idle_shutdown_now() {
+                    return false;
+                }
+            } else if let Some(signal) = &self.hot_signal {
+                if !table
+                    .hot
+                    .get(&self.harness_id)
+                    .and_then(HotQueue::oldest)
+                    .is_some_and(|oldest| Arc::ptr_eq(&oldest.signal, signal))
+                {
+                    return false;
+                }
+            } else if self
+                .attaching
+                .as_ref()
+                .is_none_or(|guard| guard.receiver_count() != 0)
+                || self.subscribers.values().any(|tx| !tx.is_closed())
+            {
+                return false;
+            }
+            table.close(sid, CloseMode::AlreadyClosing)
+        };
+        let Some(exit) = exit else { return false };
+        self.handle_shutdown().await;
+        owner.remove_closed(&self.session_id, &exit, &self.live_summaries);
+        self.watch_tx.sessions_changed();
+        true
     }
 }
