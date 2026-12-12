@@ -6,6 +6,7 @@
 //! 2. **纯冷态零静态假模型名单**：在隔离空 `LoginEnvSnapshot`（零本机 `config.toml`、零外部握手探测）下，
 //!    全部注册后端返回的 `HarnessCapabilities` 必须保持 `models.is_empty() && default_model.is_none()`；
 //! 3. **静态绝对二分选路**：已注册原生插件在二进制缺失或返回错误时直接明确失败，绝不静默滑轨回退至 `AcpBackend`。
+//! 4. **方言隔离**：仅原生描述符生成专属目录规则。共享代码和通用 ACP 代码均受检查，驱动之间不得横向导入。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,10 +19,13 @@ use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessLaunchSpec, HarnessPort,
     OpenedHarnessSession,
 };
+use auriga_host::harness_adapter::descriptor::{GenericAcpDescriptor, HarnessDescriptor};
 use auriga_host::harness_adapter::drivers::{
     acp::AcpBackend, builtin_catalog_descriptors, builtin_plugin_registry, codex::CodexDriverPlugin,
 };
-use auriga_host::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
+use auriga_host::harness_adapter::spi::{
+    DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, HarnessDriverPlugin, StaticDriverPlugin,
+};
 use auriga_host::harness_adapter::{
     DriverPluginRegistry, HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter,
 };
@@ -1038,13 +1042,19 @@ struct NativePluginLiteralRule {
 fn collect_registered_native_plugin_literal_rules() -> Vec<NativePluginLiteralRule> {
     let commands = Arc::new(RwLock::new(HarnessRegistryConfig::new()));
     let registry = builtin_plugin_registry(commands).expect("driver catalog");
-    registry
-        .unique_plugins()
+    native_plugin_literal_rules(registry.unique_plugins())
+}
+
+fn native_plugin_literal_rules(
+    plugins: impl IntoIterator<Item = Arc<dyn HarnessDriverPlugin>>,
+) -> Vec<NativePluginLiteralRule> {
+    plugins
         .into_iter()
+        .filter(|plugin| plugin.descriptor().driver_track() == DriverTrack::Native)
         .map(|plugin| {
             let id = plugin.harness_id().trim().to_owned();
             let upper_env_prefix = format!("AURIGA_{}_", id.to_ascii_uppercase());
-            let session_prefix = plugin.native_session_prefix().map(str::to_owned);
+            let session_prefix = plugin.native_session_prefix().map(|p| p.trim().to_owned());
             let (storage_env_var, storage_dir_name) = plugin
                 .descriptor()
                 .native_storage_dir_spec()
@@ -1145,6 +1155,16 @@ fn contains_storage_dir_literal(trimmed: &str, dir_name: &str) -> bool {
         || trimmed.contains(&format!("{dir_name}\\"))
 }
 
+/// 同一起点只归最长前缀所有。字面量中其他位置仍逐次检查，避免漏掉独立的短前缀。
+fn contains_plugin_prefix(literal: &str, prefix: &str, rules: &[NativePluginLiteralRule]) -> bool {
+    literal.match_indices(prefix).any(|(offset, _)| {
+        !rules
+            .iter()
+            .filter_map(|rule| rule.session_prefix.as_deref())
+            .any(|other| other.len() > prefix.len() && literal[offset..].starts_with(other))
+    })
+}
+
 fn scan_native_plugin_literals_source(
     rel_path: &str,
     source: &str,
@@ -1170,7 +1190,7 @@ fn scan_native_plugin_literals_source(
                 ));
             }
             if let Some(ref prefix) = rule.session_prefix
-                && trimmed.contains(prefix)
+                && contains_plugin_prefix(trimmed, prefix, rules)
             {
                 violations.push(format!(
                     "{rel_path}:{line}: 非插件所属模块禁止硬编码原生会话前缀字面量 {trimmed:?}"
@@ -1235,6 +1255,106 @@ fn host_sources_isolate_registered_native_plugin_literals() {
         violations.is_empty(),
         "发现违反原生插件字面量隔离红线（零业务模块白名单）的生产源码：\n{}",
         violations.join("\n")
+    );
+}
+
+struct FixtureNativeDescriptor(&'static str);
+
+impl HarnessDescriptor for FixtureNativeDescriptor {
+    fn harness_id(&self) -> &str {
+        self.0
+    }
+
+    fn driver_track(&self) -> DriverTrack {
+        DriverTrack::Native
+    }
+}
+
+fn mixed_catalog_rules() -> Vec<NativePluginLiteralRule> {
+    let commands = Arc::new(RwLock::new(HarnessRegistryConfig::new()));
+    let mut plugins: Vec<Arc<dyn HarnessDriverPlugin>> = vec![
+        Arc::new(StaticDriverPlugin::new(
+            Arc::new(GenericAcpDescriptor::new("shared")),
+            Arc::new(AcpBackend::new(Arc::clone(&commands))),
+        )),
+        Arc::new(CodexDriverPlugin::new(commands)),
+    ];
+    for (id, prefix) in [
+        ("first", "pi-rpc:"),
+        ("nested", " pi-rpc:ext: "),
+        ("second", "claude-stream:"),
+    ] {
+        plugins.push(Arc::new(
+            StaticDriverPlugin::new(
+                Arc::new(FixtureNativeDescriptor(id)),
+                Arc::new(MissingBinaryNativeBackend::new()),
+            )
+            .with_native_session_prefix(Some(prefix)),
+        ));
+    }
+    native_plugin_literal_rules(plugins)
+}
+
+#[test]
+fn native_prefix_ownership_leaves_no_vendor_literals_in_spi() {
+    let rules = mixed_catalog_rules();
+    assert_eq!(
+        rules
+            .iter()
+            .map(|rule| rule.id.as_str())
+            .collect::<Vec<_>>(),
+        ["codex", "first", "nested", "second"]
+    );
+    let hits = scan_native_plugin_literals_source(
+        "crates/host/src/harness_adapter/spi.rs",
+        include_str!("../src/harness_adapter/spi.rs"),
+        &rules,
+    );
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+#[test]
+fn mixed_catalog_checks_shared_and_acp_sources_against_native_rules_only() {
+    let rules = mixed_catalog_rules();
+    for path in [
+        "crates/host/src/harness_adapter/spi.rs",
+        "crates/host/src/harness_adapter/drivers/mod.rs",
+        "crates/host/src/harness_adapter/drivers/acp/backend.rs",
+    ] {
+        let scan = |source: &str| scan_native_plugin_literals_source(path, source, &rules);
+        assert!(scan(r#"let _ = ("shared", "AURIGA_SHARED_ACP_CMD", "acp:session");"#).is_empty());
+        for literal in [
+            "first",
+            "pi-rpc:1",
+            "claude-stream:1",
+            "AURIGA_FIRST_CMD",
+            "CODEX_HOME",
+            ".codex",
+        ] {
+            assert!(
+                !scan(&format!("let _ = {literal:?};")).is_empty(),
+                "{path} 漏报 {literal}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_prefix_ownership_does_not_mask_a_separate_short_prefix() {
+    let rules = mixed_catalog_rules();
+    let scan = |driver, source| {
+        scan_native_plugin_literals_source(
+            &format!("crates/host/src/harness_adapter/drivers/{driver}/plugin.rs"),
+            source,
+            &rules,
+        )
+    };
+    let nested = r#"let _ = "pi-rpc:ext:1";"#;
+    assert!(scan("nested", nested).is_empty());
+    assert_eq!(scan("first", nested).len(), 1);
+    assert_eq!(
+        scan("nested", r#"let _ = "pi-rpc:ext:1 pi-rpc:2";"#).len(),
+        1
     );
 }
 

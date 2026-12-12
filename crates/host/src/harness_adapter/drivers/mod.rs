@@ -19,6 +19,10 @@ use crate::harness_adapter::spi::{DriverTrack, HarnessDriverPlugin};
 use crate::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, PluginDescriptorProxy};
 use crate::harness_guardrails::HarnessRuntimeStore;
 
+/// 尚无驱动接收的会话前缀。正式接入时在同一变更中移除对应项，
+/// 由所属插件声明前缀并在下方工厂注册。仍在清单中的值禁止直接登记。
+pub(super) const UNCLAIMED_NATIVE_PREFIXES: &[&str] = &["pi-rpc:", "claude-stream:"];
+
 /// 按实际宿主的命令表创建独立后端。整批通过校验后才返回。
 ///
 /// # Errors

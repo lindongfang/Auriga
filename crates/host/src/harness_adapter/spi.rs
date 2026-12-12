@@ -14,6 +14,7 @@ use auriga_platform::process::ManagedProcessRegistry;
 use tokio_util::sync::CancellationToken;
 
 use crate::harness_adapter::descriptor::{HarnessDescriptor, NativeLifecycle};
+use crate::harness_adapter::drivers::UNCLAIMED_NATIVE_PREFIXES;
 use crate::harness_adapter::kernel::attachments::{AttachmentAccessGuard, BlobPromptBudget};
 use crate::harness_guardrails::HarnessRuntimeStore;
 use crate::login_env::LoginEnvProvider;
@@ -28,22 +29,17 @@ pub enum DriverTrack {
     Native,
 }
 
-/// 跨轨未插件化保留前缀清单（若传入明显属于未插件化或保留轨道的原生会话 ID，必须前置拦截返回 `CapabilityUnsupported`）。
-const RESERVED_FOREIGN_NATIVE_PREFIXES: &[&str] = &["auriga-native:", "pi-rpc:", "claude-stream:"];
-const STANDARD_ACP_TRACK_PREFIXES: &[&str] = &["acp:"];
+const STANDARD_ACP_PREFIX: &str = "acp:";
+const HOST_RESERVED_PREFIX: &str = "auriga-native:";
 
 /// 装配仅检查完整值相等，合法嵌套前缀仍由请求时的最长匹配裁决。
 pub(super) fn is_reserved_session_prefix(prefix: &str) -> bool {
-    STANDARD_ACP_TRACK_PREFIXES.contains(&prefix)
-        || RESERVED_FOREIGN_NATIVE_PREFIXES.contains(&prefix)
+    matches!(prefix, STANDARD_ACP_PREFIX | HOST_RESERVED_PREFIX)
+        || UNCLAIMED_NATIVE_PREFIXES.contains(&prefix)
 }
 
-/// 校验给定原生会话标识是否与目标驱动轨道、目标插件自身前缀及全部已注册原生插件声明前缀隔离兼容。
-///
-/// 采用**最长前缀匹配优先（Longest-Prefix Match）**判定会话 ID 归属：
-/// - 若目标轨道为 [`DriverTrack::StandardAcp`]，命中任意已注册原生前缀或保留未插件化原生前缀一律拒绝；
-/// - 若目标轨道为 [`DriverTrack::Native`]，只要命中已知前缀（`acp:`、保留前缀或已注册原生前缀）且不等于
-///   `target_native_prefix`，一律拒绝；无任何已知前缀的裸原生 ID 放行交由目标驱动自行校验。
+/// 按最长匹配判定会话归属。保留或待认领的前缀没有可接收的目标，
+/// 已认领前缀只允许所属插件和别名，裸 ID 交给目标驱动校验。
 ///
 /// # Errors
 ///
@@ -54,49 +50,49 @@ pub fn validate_native_session_track_isolation_with_prefixes(
     target_native_prefix: Option<&str>,
     registered_native_prefixes: &[&str],
 ) -> Result<(), ContractErrorCategory> {
-    let trimmed = native_session_id.trim();
-    let normalized_target = target_native_prefix
+    validate_session_prefixes(
+        track,
+        native_session_id,
+        target_native_prefix,
+        registered_native_prefixes,
+        UNCLAIMED_NATIVE_PREFIXES,
+    )
+}
+
+fn validate_session_prefixes(
+    track: DriverTrack,
+    session_id: &str,
+    target: Option<&str>,
+    registered: &[&str],
+    unclaimed: &[&str],
+) -> Result<(), ContractErrorCategory> {
+    let session_id = session_id.trim();
+    let target = target
+        .filter(|_| track == DriverTrack::Native)
         .map(str::trim)
         .filter(|prefix| !prefix.is_empty());
-    let extra_target = match track {
-        DriverTrack::Native => normalized_target,
-        DriverTrack::StandardAcp => None,
-    };
-
-    let matched = STANDARD_ACP_TRACK_PREFIXES
-        .iter()
-        .copied()
-        .chain(RESERVED_FOREIGN_NATIVE_PREFIXES.iter().copied())
-        .chain(registered_native_prefixes.iter().copied())
-        .chain(extra_target)
-        .map(str::trim)
-        .filter(|prefix| !prefix.is_empty() && trimmed.starts_with(prefix))
+    let mut registered = registered.iter().copied().map(str::trim);
+    let matched = [STANDARD_ACP_PREFIX, HOST_RESERVED_PREFIX]
+        .into_iter()
+        .chain(unclaimed.iter().copied())
+        .chain(registered.clone())
+        .chain(target)
+        .filter(|prefix| !prefix.is_empty() && session_id.starts_with(prefix))
         .max_by_key(|prefix| prefix.len());
 
-    let Some(matched_prefix) = matched else {
-        return Ok(());
+    let allowed = match matched {
+        None => true,
+        Some(STANDARD_ACP_PREFIX) => {
+            track == DriverTrack::StandardAcp && !registered.any(|p| p == STANDARD_ACP_PREFIX)
+        }
+        Some(HOST_RESERVED_PREFIX) => false,
+        Some(prefix) => !unclaimed.contains(&prefix) && target == Some(prefix),
     };
-
-    match track {
-        DriverTrack::StandardAcp => {
-            if registered_native_prefixes
-                .iter()
-                .copied()
-                .chain(RESERVED_FOREIGN_NATIVE_PREFIXES.iter().copied())
-                .map(str::trim)
-                .filter(|prefix| !prefix.is_empty())
-                .any(|prefix| prefix == matched_prefix)
-            {
-                return Err(ContractErrorCategory::CapabilityUnsupported);
-            }
-        }
-        DriverTrack::Native => {
-            if Some(matched_prefix) != normalized_target {
-                return Err(ContractErrorCategory::CapabilityUnsupported);
-            }
-        }
+    if allowed {
+        Ok(())
+    } else {
+        Err(ContractErrorCategory::CapabilityUnsupported)
     }
-    Ok(())
 }
 
 /// 宿主持有 `host.lock` 后触发插件一次性启动准备的只读上下文。
@@ -380,11 +376,109 @@ impl HarnessDriverPlugin for StaticDriverPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness_adapter::drivers::builtin_plugin_registry;
+    use crate::harness_adapter::{
+        CustomPluginDescriptor, DriverPluginRegistry, HarnessRegistryConfig, RegistrationError,
+    };
+    use std::sync::RwLock;
+
+    fn builtin_registry() -> DriverPluginRegistry {
+        builtin_plugin_registry(Arc::new(RwLock::new(HarnessRegistryConfig::new()))).unwrap()
+    }
+
+    #[test]
+    fn reserved_prefix_ownership_cannot_be_claimed_by_target_alone() {
+        for prefix in UNCLAIMED_NATIVE_PREFIXES
+            .iter()
+            .copied()
+            .chain(["auriga-native:", "acp:"])
+        {
+            assert_eq!(
+                validate_native_session_track_isolation_with_prefixes(
+                    DriverTrack::Native,
+                    &format!("  {prefix}thread  "),
+                    Some(prefix),
+                    &[],
+                ),
+                Err(ContractErrorCategory::CapabilityUnsupported),
+                "{prefix}"
+            );
+        }
+    }
+
+    #[test]
+    fn prefix_ownership_transfers_from_reservation_to_registered_plugin() {
+        // 用真实插件模拟迁出，生产目录不需要为测试登记未实现的驱动。
+        let mut registry = builtin_registry();
+        let (owner, prefix) = registry.resolve("codex").unwrap();
+        let prefix = prefix.unwrap();
+        let id = format!("{prefix}session");
+        let denied = Err(ContractErrorCategory::CapabilityUnsupported);
+        for (track, target) in [
+            (DriverTrack::StandardAcp, None),
+            (DriverTrack::Native, None),
+            (DriverTrack::Native, Some("other:")),
+            (DriverTrack::Native, Some(prefix)),
+        ] {
+            assert_eq!(
+                validate_session_prefixes(track, &id, target, &["other:"], &[prefix]),
+                denied
+            );
+        }
+
+        let backend = owner.backend();
+        let plugin = |name: &str, prefix| {
+            Arc::new(
+                StaticDriverPlugin::new(
+                    Arc::new(CustomPluginDescriptor {
+                        harness_id: name.to_owned(),
+                        lifecycle: NativeLifecycle::default(),
+                    }),
+                    Arc::clone(&backend),
+                )
+                .with_native_session_prefix(Some(prefix)),
+            )
+        };
+        registry.register_alias("alias", "codex").unwrap();
+        registry.register(plugin("other", "other:")).unwrap();
+        assert_eq!(
+            registry.register(plugin("duplicate", prefix)),
+            Err(RegistrationError::PrefixConflict)
+        );
+        let registered = registry.registered_native_prefixes();
+        assert_eq!(registered.iter().filter(|&&p| p == prefix).count(), 1);
+        for (name, expected) in [("codex", Ok(())), ("alias", Ok(())), ("other", denied)] {
+            let (plugin, target) = registry.resolve(name).unwrap();
+            assert_eq!(
+                validate_native_session_track_isolation_with_prefixes(
+                    plugin.backend().track(),
+                    &id,
+                    target,
+                    &registered,
+                ),
+                expected,
+                "{name}"
+            );
+        }
+        for track in [DriverTrack::StandardAcp, DriverTrack::Native] {
+            assert_eq!(
+                validate_native_session_track_isolation_with_prefixes(
+                    track,
+                    &id,
+                    None,
+                    &registered
+                ),
+                denied
+            );
+        }
+    }
 
     #[test]
     #[allow(clippy::too_many_lines)]
     fn validate_native_session_track_isolation_longest_prefix_matrix() {
-        let prefixes = ["foo:", "foo-ext:", "foo:ext:", "pi:", " ", ""];
+        // 历史前缀即使从待认领清单迁入插件，也必须继续挡住以下错轨请求。
+        let mut prefixes = builtin_registry().registered_native_prefixes();
+        prefixes.extend(["foo:", "foo-ext:", "foo:ext:", "pi:", " ", ""]);
 
         // 1) StandardAcp 放行 acp:、裸 ID 与带空白前缀忽略项，拒绝一切原生已注册/保留前缀。
         assert_eq!(
@@ -436,6 +530,24 @@ mod tests {
                 &["acp:"],
             ),
             Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::Native,
+                "acp:collision",
+                Some("acp:"),
+                &[" acp: "],
+            ),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            validate_native_session_track_isolation_with_prefixes(
+                DriverTrack::StandardAcp,
+                "FOO:case-sensitive",
+                None,
+                &prefixes,
+            ),
+            Ok(())
         );
 
         // 2) Native 仅放行匹配自身最长前缀或无已知前缀的裸 ID，严格拦截跨插件/保留/acp 前缀。
