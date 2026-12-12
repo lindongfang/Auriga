@@ -35,4 +35,4 @@
 
 ## Exploration
 
-[#505](https://github.com/lindongfang/Auriga/issues/505) 将第二个驱动试点另列。核对 #506 注册检查、[长期规格](../../specs/acp-driver/spec.md)、[术语表](../../../docs/glossary.md) 和 [ADR-0029](../../../docs/architecture/decisions.md)，采用静态装配时迁出预留项的实现，避免未来接入时修改共享层。没有新增术语、架构决策或待用户裁决的产品变化。
+[#505](https://github.com/lindongfang/Auriga/issues/505) 将第二个驱动试点另列。核对 #506 注册检查、[长期规格](../../../specs/acp-driver/spec.md)、[术语表](../../../../docs/glossary.md) 和 [ADR-0029](../../../../docs/architecture/decisions.md)，采用静态装配时迁出预留项的实现，避免未来接入时修改共享层。没有新增术语、架构决策或待用户裁决的产品变化。

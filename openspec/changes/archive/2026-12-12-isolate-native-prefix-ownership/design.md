@@ -28,7 +28,7 @@
 
 ## 出站启动参数与线缆 JSON 对照表
 
-按 [Harness 管控原则](../../../docs/architecture/harness.md) 复核，观测值只用于展示，显式覆写只来自用户选择。
+按 [Harness 管控原则](../../../../docs/architecture/harness.md) 复核，观测值只用于展示，显式覆写只来自用户选择。
 
 | 交互阶段 | 出站启动参数 / 线缆 JSON 载荷 | 隔离与零隐式覆写核验 |
 | --- | --- | --- |
