@@ -100,3 +100,37 @@ cargo test -p auriga-host --locked --test real_acp_matrix -- --ignored --exact r
 - **配置能解决的部分**包括原生可执行路径、协议子命令、Node 脚本入口和自定义来源。普通 Pi 需要独立 ACP 适配器，登录条件仍由工具管理。
 - **通用兼容缺口**可用独立字段探针复现。agy 同时给出 `modes` 和 `configOptions`，两处均有 4 项。OpenCode 没有 `modes`，只在 `configOptions` 的 `mode` 行给出 2 项及当前值。[现有解析](../../crates/harness-driver/src/engines/acp/protocol.rs) 从 `modes` 取候选。应另行核对选项语义和对应的写请求，不能直接把所有模式映射成权限级别。agy 的模式恢复差异还需用有真实历史的会话复核，不能据此回写观测值。
 - **原生驱动评估**尚无足够依据。当前样本未证明认证限制或模式差异必须通过厂商专用驱动解决。
+
+## 5. agy 空会话恢复对照（#559，Windows，2026-12-12）
+
+**第一次可见差异出现在 agy 1.5.25 的原生恢复响应。** 在未含 #558 的 `34671b4c` 上，#529 无夹具宿主矩阵两次复现。下表使用[分段探针](../../crates/host/tests/agy_mode_restore.rs)，每行单独新建一个空会话。每次握手均为 ACP v1，声明支持两种恢复方法。新建时 `modes.currentModeId` 和 `configOptions` 中 `category=mode` 的 `currentValue` 均为 `default`，各有 4 个候选。
+
+| 路径 | 实际请求 | 关闭前两条通知 | 原生响应的两组当前值 | 驱动或宿主观测 |
+| --- | --- | --- | --- | --- |
+| 直连 ACP | `session/resume` | plan、plan | default、default | default |
+| 直连 ACP | `session/load` | plan、plan | default、default | default |
+| HostHarnessAdapter | `session/resume`，未回退 | plan、plan | default、default | default |
+
+每行仅一次 `session/set_mode`。成功回执本身没有当前值，随后依次收到 `current_mode_update` 和 `config_option_update`。两者是设置后至关闭前最后可见的模式证据。每次旧进程组退出后按原 ID 重连，响应显式返回相同 ID，仍各有 4 项。六次关闭均观测到转发器与工具从 2 个进程降至 0。全程无提示、列举、预览或恢复回写。
+
+这组样本中宿主与同次原始值一致，直接调用也能复现。证据仅限此版本的空会话，无法区分未持久化、空会话特殊处理或恢复时重置。没有读取工具内部存储。缺少独立测试凭据，完成一轮后的三条路径均为 `not-run`。macOS、Linux 未执行。#558 修改解析后可原样复跑，分别检查通知顺序、两组原始值及 `raw_matches`，尤其注意区分上游返回值变动和宿主投影偏差。
+
+### 复跑
+
+使用仓库 Node 环境和单独的 Cargo 输出目录。PowerShell 在仓库根目录执行，先核实 agy 版本、绝对入口及系统凭据隔离。探针在受管进程组内用 Node 转发标准输入输出，工具参数仅为 `acp`。每个样本独立临时目录，同一个样本重连时保留原工作区和登录环境。
+
+```powershell
+$env:AURIGA_MATRIX_ID = 'agy'
+$env:AURIGA_MATRIX_CMD = (Get-Command agy.exe).Source
+$env:AURIGA_MATRIX_ARGS = '["acp"]'
+$env:AURIGA_MATRIX_MODE = 'plan'
+$env:AURIGA_MATRIX_TEST_LOGIN = '0'
+$env:AURIGA_MATRIX_TURNS = '0'
+cargo test -p auriga-host --locked --test agy_mode_restore -- --test-threads=1
+cargo test -p auriga-host --locked --test agy_mode_restore -- --ignored --exact agy_empty --nocapture
+cargo test -p auriga-host --locked --test real_acp_matrix -- --ignored --exact real_acp_matrix --nocapture
+```
+
+第一条测试只用合成对端。第二条仅在新建双字段一致、当前为 `default`、候选集合相同且含 `plan` 时显式设置。只保留有限分类、计数和布尔值。对照 `before_close`、恢复方法、`echoed`、`matches_plan` 和 `raw_matches`。诊断成功允许恢复值与请求不同。第三条复核无夹具宿主结果，含列举与预览，单独解读。
+
+仅在已隔离的专用测试账号且获准推理时，将 `AURIGA_MATRIX_TEST_LOGIN` 和 `AURIGA_MATRIX_TURNS` 同时设为 `1`，只运行第二条并把 `agy_empty` 改为 `agy_history`。这会继承测试账号环境，三条路径各发一次可能计费的合成请求。要求最后一行回答 OK 且终态为 `end_turn`。恢复阶段不重发提示或设置。受控历史样本只验证探针。
