@@ -37,4 +37,4 @@
 
 ## Exploration
 
-核对了 [术语表](../../../docs/glossary.md)、[Harness 管控原则](../../../docs/architecture/harness.md) 与 [ACP 套件](../../../testing/suites/acp-driver/tests.md)。沿用现有术语与架构。样本随隔离环境可用性选择，优先 agy 和独立的声明式 ACP 工具。普通 Pi CLI 的 RPC 模式不能充当 Pi ACP 适配器。无新增架构决策或待确认的产品行为。
+核对了 [术语表](../../../../docs/glossary.md)、[Harness 管控原则](../../../../docs/architecture/harness.md) 与 [ACP 套件](../../../../testing/suites/acp-driver/tests.md)。沿用现有术语与架构。样本随隔离环境可用性选择，优先 agy 和独立的声明式 ACP 工具。普通 Pi CLI 的 RPC 模式不能充当 Pi ACP 适配器。无新增架构决策或待确认的产品行为。

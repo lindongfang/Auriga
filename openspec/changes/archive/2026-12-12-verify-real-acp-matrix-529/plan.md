@@ -38,7 +38,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Harness] [Lens-Platform] [Lens-Security] [Lens-Contract] [Lens-Governance] 真实边界、隔离、零覆写 | 两项规范校验通过且高危清零 | passed | R1，基线 `462626e2` 与本变更规划（`skip_specs: true`），两项规范校验已通过。对照 #529、宿主端口与 ACP-085 用例核实样本去重、实机与受控证据分列、恢复零覆写、隔离关停与脱敏要求，0 findings。实机结果留待集成验收。 |
-| 集成交付门禁 | 独立 reviewer、tester | [Lens-Harness] [Lens-Platform] [Lens-Security] [Lens-Contract] [Lens-Governance] 真实断言、关停与脱敏 | 同提交独立验证，逐项披露限制，阻断问题闭环 | blocked | R1 对 `f43af189` 提出两项，待原审查者复核与 R2 收敛审 |
+| 集成交付门禁 | 独立 reviewer、tester | [Lens-Harness] [Lens-Platform] [Lens-Security] [Lens-Contract] [Lens-Governance] 真实断言、关停与脱敏 | 同提交独立验证，逐项披露限制，阻断问题闭环 | passed | `eef268cd`，R1 两项经原审查者销单，R1 -> R2 (clean-pass)，独立 tester 增量复验通过 |
 
 ## Main E2E
 
@@ -60,9 +60,22 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| ACPMAT-R1-01 | R1 reviewer | blocker | `f43af189` | 直接拼接会把替换和跨条目增量误判成目标应答 | 待复核 | open | 复验追加、替换、不同消息隔离及实机结果 |
-| ACPMAT-R1-02 | R1 reviewer | minor | `f43af189` | 单有启动说明不足以证明预览找回首轮 | 待复核 | open | 复验根助手首轮标记及启动说明负例 |
+| ACPMAT-R1-01 | R1 reviewer | blocker | `f43af189` | 直接拼接会把替换和跨条目增量误判成目标应答 | `eef268cd` | closed | 独立 tester 复验追加、替换和跨条目隔离，R1 销单，R2 通过 |
+| ACPMAT-R1-02 | R1 reviewer | minor | `f43af189` | 单有启动说明不足以证明预览找回首轮 | `eef268cd` | closed | 首轮标记负例及两组实际预览复验，R1 销单，R2 通过 |
 
 ## Verification Results
 
-Windows 开发自测的版本、入口与操作结果见[实机矩阵](../../../docs/test/codex-dual-track-verification.md)。PV1、PV3、PV4 通过。PV2 按操作保留结果，包括 OpenCode 识图不匹配、Pi 建会话要求认证。验收对象是能否复现并如实报告这些边界，测试工具交付不代表各厂商所有能力均通过。待独立验收。
+Windows 独立验收和 R2 检视绑定干净提交 `eef268cdb0500b5c139a842dfbf14481750abd98`。修复仅涉及消息和预览断言，未受影响的检查复用首次独立验收。版本与公开入口见[实机矩阵](../../../../docs/test/codex-dual-track-verification.md)。脱敏记录位于 `testing/runs/verify-real-acp-matrix-529/tester-*.log`。门禁结论针对测试工具及报告准确性，各工具实测结果单列。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| ACPMAT-001 | 独立 tester | `f43af189` | passed | agy 与自定义 OpenCode 的非推理和独立模式字段探针各 1 例，均退出 0。agy 发现 4 个模式，OpenCode 原始 2 个而宿主 0 个。Pi 适配器握手成功 |
+| ACPMAT-001 | 独立 tester | `f43af189` | not-run | Pi 建会话返回 `HarnessAuthRequired`，探针退出 101。没有独立登录，后续真实操作未执行 |
+| ACPMAT-002 | 独立 tester | `f43af189` | failed | agy 接受显式模式，恢复空会话后当前值不匹配。恢复本身成功，进程归零 |
+| ACPMAT-002 | 独立 tester | `eef268cd` | passed | OpenCode 默认服务首轮、在途取消、列表命中、6 条预览含根助手首轮回复、同 ID 恢复和续聊、关闭归零 |
+| ACPMAT-002 | 独立 tester | `eef268cd` | failed | 同一实机探针图片应答不匹配，退出 101。未据此判定失败原因 |
+| ACPMAT-002 | 独立 tester | `eef268cd` | passed | 单列真实 Pi 加本机模拟模型，4 条预览含首轮回复、4 次请求、1 次流中断、1 次 PNG 输入，退出 0 |
+| ACPMAT-003 | 独立 tester | `f43af189` | passed | PV3 初跑 D1 路由失败，退出 101，原因未定。加 `--test-threads=2` 重跑 17/17，治理和依赖护栏 22/22，均退出 0 |
+| ACPMAT-004 | 独立 tester | `eef268cd` | passed | PV1 格式、Clippy、默认测试 4 过 2 忽略，PV4 结构、全仓规格与差异检查均退出 0，无新增泄露候选 |
+
+未执行项还有 macOS、Linux、agy 与 Pi 的真实模型回合、OpenCode 模式切换和同时缺少两种恢复能力的真实样本。无三次复发待晋升条目。
