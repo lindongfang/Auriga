@@ -26,7 +26,7 @@ cargo test -p auriga-host --locked --test workspace_dependency_rules --test harn
 
 1. 在 [夹具模块](../../crates/host/tests/driver_conformance/fixtures.rs) 实现 [Fixture](../../crates/host/tests/driver_conformance/mod.rs)。声明轨道、进程形态、异轨标识、最小启动参数、握手能力组合和审批预期。恢复方法列表留空表示不支持，仍会实际尝试恢复。声明的能力要与当前连接返回值核对。
 2. 提供隔离配置、触发输入、协议预期与进程实收记录。用 `setup` 绑定受管程序与临时环境，按需用 `prepare` 设置工作区握手。记录所有进程的 PID 和启动参数，将实收请求与回复按行写入临时目录的 `wire`。原始审批只在临时夹具内比较。若需要新的受管程序，按 [宿主测试目标](../../crates/host/Cargo.toml) 登记，复用 [公共测试支持](../../crates/host/tests/support/mod.rs) 定位程序，定向命令一并构建它。
-3. 在 [测试入口](../../crates/host/tests/driver_conformance.rs) 引入夹具并加一行 `suite!(模块名, 夹具类型);`。保留公共操作与判据，在方言专项里检验独有操作。复跑上述命令并检查新增的三项结果。
+3. 在 [公共测试模块](../../crates/host/tests/driver_conformance/mod.rs) 顶部的 `pub(super) use fixtures::{...}` 中导出夹具类型。在 [测试入口](../../crates/host/tests/driver_conformance.rs) 引入该类型并加一行 `suite!(模块名, 夹具类型);`。保留公共操作与判据，在方言专项里检验独有操作。复跑上述命令并检查新增的三项结果。
 
 **生产接入时的公共模块检查**如下。仅加入测试夹具不需要修改生产代码。
 
@@ -39,11 +39,15 @@ cargo test -p auriga-host --locked --test workspace_dependency_rules --test harn
 
 ## 保留的专项
 
-[驱动套件](../../testing/suites/acp-driver/tests.md) 与 [会话执行套件](../../testing/suites/session-execution/tests.md) 继续维护原编号。按需定向回归可在上面的第一条命令中把 `--test driver_conformance` 替换为对应目标，过滤词放在 `--` 后。
+[驱动套件](../../testing/suites/acp-driver/tests.md) 与 [会话执行套件](../../testing/suites/session-execution/tests.md) 继续维护原编号和完整步骤。下表仅列相关的定向回归子集。每个条目的第一词是测试目标，第二词是过滤词。以选路检查为例，保留两个受管程序的构建目标并运行以下命令。
+
+```sh
+cargo test -p auriga-host --locked --test mock_acp_harness --test mock_codex_app_server --test codex_app_server_interop -- acp_038_dual_track --test-threads=2
+```
 
 | 已有用例 | 宿主测试目标与过滤词 | 额外验证 |
 | --- | --- | --- |
-| ACP-027、038、084、085 | `driver_isolation_and_concurrency cross_native_plugin`、`codex_app_server_interop acp_038_dual_track` | 前缀归属与原生故障不切轨 |
+| ACP-027、ACP-038、ACP-084 | `driver_isolation_and_concurrency cross_native_plugin`、`codex_app_server_interop acp_038_dual_track` | 前缀归属与原生故障不切轨 |
 | ACP-061 | `driver_model_permission_switch acp_061` | 目录和多工作区并发握手隔离 |
-| ACP-043、081、SESS-034、062 | `standard_acp_interop acp_resume_and_load`、`codex_app_server_interop issue_426`、`harness_governance_d1_d11_e2e d2_d3` | 控制面恢复、观测刷新、显式变更 |
-| ACP-015、036、077 | `standard_acp_interop acp_015`、`codex_app_server_interop acp_036` | 审批时序、看门狗及共享守护取消边界 |
+| ACP-043、ACP-077、ACP-081、ACP-085、SESS-034、SESS-062 | `standard_acp_interop acp_resume_and_load`、`codex_app_server_interop issue_426`、`harness_governance_d1_d11_e2e d2_d3` | 控制面恢复、观测刷新、显式变更 |
+| ACP-015、ACP-036 | `standard_acp_interop acp_015`、`codex_app_server_interop acp_036` | 审批时序、看门狗及共享守护取消边界 |
