@@ -73,7 +73,7 @@ export function inspectSources(files, ports = new Map()) {
   for (const [file, source] of files) {
     const edges = [];
     graph.set(file, edges);
-    function block(text, kind, start = 1) {
+    function block(text, kind, start = 1, templateAst) {
       const report = (message, line = 1) => problems.push(file + ":" + (start + line - 1) + " " + message);
       function edge(spec, symbols, line) {
         const target = checkEdge(file, spec, symbols, files, ports, (reason) => report(reason, line));
@@ -104,8 +104,22 @@ export function inspectSources(files, ports = new Map()) {
       if (kind === "template") {
         const compiled = compileTemplate({ source: text, filename: file, id: "scan" });
         if (compiled.errors.length) report("template parse");
-        for (const hit of findViolations(compiled.code, FORBIDDEN_HTML_SINKS)) {
-          if (!text.includes(hit.rule)) report(hit.rule + " compiled binding");
+        const bindings = new Map();
+        function visitTemplate(node) {
+          for (const prop of node.props || []) {
+            if (prop.arg?.isStatic) {
+              const name = prop.arg.content.replace(/-(\w)/g, (_, c) => c.toUpperCase());
+              bindings.set(name, prop.loc.start.line - start + 1);
+            } else if (prop.arg) block(prop.arg.content, "expression", prop.arg.loc.start.line);
+            if (prop.exp) block(prop.exp.content, "expression", prop.exp.loc.start.line);
+          }
+          if (node.content?.content) block(node.content.content, "expression", node.content.loc.start.line);
+          for (const child of node.children || []) visitTemplate(child);
+        }
+        if (templateAst) visitTemplate(templateAst);
+        const hits = findViolations(compiled.code, FORBIDDEN_HTML_SINKS);
+        for (const rule of new Set(hits.map((hit) => hit.rule))) {
+          if (!text.includes(rule)) report(rule + " compiled binding", bindings.get(rule) ?? 1);
         }
         return;
       }
@@ -156,7 +170,7 @@ export function inspectSources(files, ports = new Map()) {
       for (const part of [descriptor.script, descriptor.scriptSetup, descriptor.template, ...descriptor.styles]) {
         if (!part) continue;
         if (part.src) problems.push(file + ":" + part.loc.start.line + " external block");
-        block(part.content, part.type, part.loc.start.line);
+        block(part.content, part.type, part.loc.start.line, part.ast);
       }
     } else block(source, file.endsWith(".css") ? "style" : "script");
   }

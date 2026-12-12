@@ -58,13 +58,14 @@ Windows 开发自测使用 Node 22.20.0，按 clients 锁文件重装后 npm run
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| VW-R1-01 | reviewer | major | 032e39cb | 模板属性编译后可注入 | — | open | 待增量核验 |
-| VW-R1-02 | reviewer | major | 032e39cb | 整模块可取得原始端口 | — | open | 待增量核验 |
-| VW-R1-03 | reviewer | major | 032e39cb | 组件事件未计次 | — | open | 待增量核验 |
-| VW-R1-04 | reviewer | major | 032e39cb | 旧服务可能复用 | — | open | 待增量核验 |
-| T-01 | tester | major | 032e39cb | macOS 缺少双内核检查 | — | open | 待增量核验 |
-| T-02 | tester | major | 032e39cb | 转导出和类型查询漏报 | — | open | 待增量核验 |
-| T-03 | tester | major | 032e39cb | 监听别名及颜色规则漏报 | — | open | 待增量核验 |
+| VW-R1-01 | reviewer | major | 032e39cb | 模板属性编译后可注入 | 969d734e | closed | 原提出者增量核验通过 |
+| VW-R1-02 | reviewer | major | 032e39cb | 整模块可取得原始端口 | 969d734e | closed | 原提出者增量核验通过 |
+| VW-R1-03 | reviewer | major | 032e39cb | 组件事件未计次 | 969d734e | closed | 原提出者增量核验通过 |
+| VW-R1-04 | reviewer | major | 032e39cb | 旧服务可能复用 | 969d734e | closed | 原提出者增量核验通过 |
+| T-01 | tester | major | 032e39cb | macOS 缺少双内核检查 | 969d734e | closed | 原提出者增量核验通过 |
+| T-02 | tester | major | 032e39cb | 转导出和类型查询漏报 | 969d734e | closed | 原提出者增量核验通过 |
+| T-03 | tester | major | 032e39cb | 监听别名及颜色规则漏报 | 969d734e | closed | 原提出者增量核验通过 |
+| VW-R2-01 | reviewer | major | 969d734e | 模板表达式的动态导入未进入依赖图 | — | open | 待 R2 增量核验 |
 
 ## Verification Results
 

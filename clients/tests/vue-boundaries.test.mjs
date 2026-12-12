@@ -42,6 +42,20 @@ test("SFC blocks, scripts and styles report the offending line", () => {
   ]) assert.deepEqual(inspectSources(new Map([[file, source]])), [file + ":1 " + reason]);
 });
 
+test("template expressions use the same import boundaries and original lines", () => {
+  const file = "vue/features/a/ProbeSample.vue";
+  const check = (attr) => inspectSources(new Map([
+    [file, '<template>\n<button\n ' + attr + '>demo</button></template>'],
+    ["vue/ui/index.ts", ""], ["vue/backend/api/index.ts", ""],
+  ]));
+  const click = (value) => check('@click="import(' + value + ')"');
+  assert.deepEqual(click("'@/ui'"), []);
+  assert.deepEqual(click("'@tauri-apps/api/core'"), [file + ":3 host"]);
+  assert.deepEqual(click("'@/backend/api'"), [file + ":3 layer backend"]);
+  assert.deepEqual(click("name"), [file + ":3 dynamic"]);
+  assert.deepEqual(check(':inner-h-t-m-l.camel="value"'), [file + ":3 innerHTML compiled binding"]);
+});
+
 test("resolved imports, re-exports, types, dynamic paths, CSS and cycles", () => {
   const graph = new Map([
     ["vue/features/a/index.ts", "export { b } from '@/features/b'"],
