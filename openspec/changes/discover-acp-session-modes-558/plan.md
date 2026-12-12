@@ -37,7 +37,7 @@
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 | 独立 reviewer | [Lens-Contract] 来源与未知项 [Lens-Harness] 无回写 [Lens-Security] 权限隔离 | PV4 通过、范围明确且高危项收敛 | pending | R1 独立 reviewer 审查基线 `34671b4c` 上六份产物，内部只读方案无 blocker、major 或 minor。待用户明确内部或公开范围，扩展契约须更新并重审 |
+| 编码前门禁 | 独立 reviewer | [Lens-Contract] 来源与未知项 [Lens-Harness] 无回写 [Lens-Security] 权限隔离 | PV4 通过、范围明确且高危项收敛 | passed | R1 独立 reviewer 审查基线 `34671b4c` 上六份产物，内部只读方案无 blocker、major 或 minor。用户指定按通用 ACP 能力处理。沿用内部只读方案，厂商适配另行处理，增量核对通过，零发现，无需 R2 |
 | 集成交付门禁 | 独立 reviewer | [Lens-Harness] 真实帧和回收 [Lens-Contract] 连接权威 [Lens-Security] 无越权及泄露 | 同提交独立验收与检视通过 | pending | 尚无集成提交 |
 
 ## Main E2E
