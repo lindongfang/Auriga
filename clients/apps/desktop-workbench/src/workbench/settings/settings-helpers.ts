@@ -7,6 +7,7 @@
 import type {
   AccessScope,
   HarnessCapabilities,
+  HarnessCatalogEntry,
   HarnessIntegrationSource,
   HarnessReloadEnvResult,
   HarnessRuntimeConfigItem,
@@ -677,6 +678,27 @@ export function parseCustomArgsInput(raw: string): CustomArgsParseResult {
     args.push(current);
   }
   return { ok: true, args };
+}
+
+export function buildCatalogAddPayload(entry: HarnessCatalogEntry): HarnessConfigUpdateInput {
+  // 目录推荐参数不等于用户覆写，来源和默认参数均由宿主解析。
+  return {
+    harnessId: entry.harnessId,
+    enabled: true,
+    customProgram: null,
+    defaultPermissionMode: null,
+    displayName: entry.displayName,
+  };
+}
+
+export function resolveHarnessConfigFields(item: HarnessRuntimeConfigItem) {
+  const isCustom = item.source === "declarative_acp";
+  return {
+    isCustom,
+    showArgsField: isCustom || item.capabilities.driverTrack === "standard_acp"
+      || (item.customArgs?.length ?? 0) > 0,
+    canRemove: item.removable === true && item.source !== "builtin_plugin",
+  };
 }
 
 export interface HarnessConfigUpdateInput {
