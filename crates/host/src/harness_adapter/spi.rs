@@ -187,7 +187,11 @@ pub trait HarnessDriverBackend: Send + Sync {
         None
     }
 
-    /// 按需刷新驱动的可发现能力（原生共享守护如 `model/list`，标准 ACP 后端通过受控中立空目录零落盘 `initialize` 按需单飞前置探测并缓存；其他未覆写后端默认空操作）。
+    /// 按需刷新可发现能力，默认空操作。同代并发探测合并并缓存结果，不创建原生线程或宿主会话。
+    ///
+    /// 标准 ACP 在中立空目录完成 `initialize` 后回收探针。共享后端可按需启动或复用守护
+    /// 执行只读请求（如 Codex 的 `model/list`），成功、失败或取消均须释放操作租约。
+    /// 无路由且无在途操作后按空置策略回收，关闭休眠时由宿主停机回收。
     fn refresh_capabilities<'a>(
         &'a self,
         _harness_id: &'a str,

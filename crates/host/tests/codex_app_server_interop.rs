@@ -1,5 +1,7 @@
 //! 原生 `codex app-server`（`stdio` v2）确定性集成验收套件与本机真实 L6 探针（覆盖 `ACP-034`..`ACP-038`）。
 
+#[path = "codex_app_server_interop/probe_idle.rs"]
+mod probe_idle;
 mod support;
 
 use std::collections::BTreeMap;
@@ -47,51 +49,12 @@ use auriga_transcript::blob_file_path;
 use serde_json::Value;
 use support::{
     InProcessProtocolClient, TempTestDir, assert_dir_zero_secret_occurrences, find_mock_acp_exe,
-    live_os_process_ids,
+    find_mock_codex_exe, live_os_process_ids,
 };
 
 type Delta = CursorStreamFrame<TimelineDelta>;
 const SUBSCRIPTION: &str = "codex-app-server-cursor";
 const WAIT: Duration = Duration::from_secs(8);
-
-fn find_mock_codex_exe() -> PathBuf {
-    let cur = std::env::current_exe().expect("current_exe");
-    let deps_dir = cur.parent().expect("deps_dir");
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-
-    for entry in std::fs::read_dir(deps_dir)
-        .expect("read deps_dir")
-        .flatten()
-    {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if !name_str.starts_with("mock_codex_app_server-") {
-            continue;
-        }
-        #[cfg(windows)]
-        let valid_ext = path.extension().and_then(|e| e.to_str()) == Some("exe");
-        #[cfg(not(windows))]
-        let valid_ext = path.extension().is_none();
-        if !valid_ext {
-            continue;
-        }
-        let mtime = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .unwrap_or(std::time::UNIX_EPOCH);
-        if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
-            best = Some((mtime, path));
-        }
-    }
-
-    best.map(|(_, p)| p).expect(
-        "未在 target deps 找到 mock_codex_app_server 可执行文件（请用 cargo test -p auriga-host 运行）",
-    )
-}
 
 fn mock_codex_registry(env_overrides: BTreeMap<String, String>) -> HarnessRegistryConfig {
     let mut full_env = env_overrides;
