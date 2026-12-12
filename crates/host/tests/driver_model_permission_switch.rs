@@ -3571,6 +3571,7 @@ async fn sess_059_open_rejection_closes_process_and_confirms_scope() {
     use serde_json::json;
     for (profile, init, expected, sent) in [
         ("pi", json!({}), CapabilityUnsupported, false),
+        ("config-only", json!({}), CapabilityUnsupported, false),
         (
             "custom",
             json!({"modes":["edit"], "defaultMode":"edit"}),
@@ -4696,4 +4697,340 @@ async fn verify_sess_041_restart_resume(
 
     drop(client2);
     host_restarted.shutdown().await;
+}
+
+fn isolated_mode_login(tmp: &TempTestDir) -> LoginEnvSnapshot {
+    let mut vars = BTreeMap::new();
+    for key in [
+        "PATH",
+        "SystemRoot",
+        "WINDIR",
+        "ComSpec",
+        "PATHEXT",
+        "SystemDrive",
+        "PROCESSOR_ARCHITECTURE",
+        "LANG",
+        "LC_ALL",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            vars.insert(key.to_owned(), value);
+        }
+    }
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+    ] {
+        let dir = tmp.sub(match key {
+            "USERPROFILE" => "HOME",
+            "TMP" | "TMPDIR" => "TEMP",
+            _ => key,
+        });
+        std::fs::create_dir_all(&dir).expect("isolated directory");
+        vars.insert(key.to_owned(), dir.to_string_lossy().into_owned());
+    }
+    LoginEnvSnapshot::from_filtered_map(vars)
+}
+
+#[tokio::test]
+#[ignore = "ACP-095 isolated real ACP protocol sample"]
+async fn real_acp_session_modes() {
+    use auriga_contract::HarnessIntegrationSource;
+    let tmp = TempTestDir::new("mode-sample");
+    let observations = ModeEvents::default();
+    let _guard = observations.listen();
+    let program = std::env::var("AURIGA_MATRIX_CMD").expect("matrix executable");
+    assert!(Path::new(&program).is_absolute() && Path::new(&program).is_file());
+    let id = std::env::var("AURIGA_MATRIX_ID").unwrap();
+    let (source, expected, permissions) = match id.as_str() {
+        "matrix-acp" => (HarnessIntegrationSource::DeclarativeAcp, 2, 0),
+        "agy" => (HarnessIntegrationSource::BuiltinPlugin, 4, 4),
+        _ => panic!("unknown matrix sample"),
+    };
+    let registry = ManagedProcessRegistry::new();
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(&registry),
+        HarnessRegistryConfig::new(),
+        isolated_mode_login(&tmp),
+        Duration::from_secs(45),
+    )
+    .unwrap()
+    .with_data_dir(&tmp.sub("data"));
+    adapter
+        .update_harness_config(HarnessConfigUpdateParams {
+            harness_id: id.clone(),
+            enabled: true,
+            custom_program: Some(program),
+            default_permission_mode: None,
+            display_name: None,
+            custom_args: Some(vec!["acp".into()]),
+            source: Some(source),
+        })
+        .await
+        .expect("matrix registration");
+    let ws = tmp.sub("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    let spec = HarnessLaunchSpec {
+        harness_id: id,
+        workspace_path: ws.to_string_lossy().into_owned(),
+        root_session_id: None,
+    };
+    let mut native_id: Option<String> = None;
+    let mut legacy = Vec::new();
+    for resumed in [false, true] {
+        let session = if let Some(id) = native_id.take() {
+            let restored = adapter
+                .resume_session(spec.clone(), id.clone())
+                .await
+                .unwrap();
+            let same_id = restored.native_session_id.as_ref() == Some(&id);
+            assert!(same_id, "restore changed the native session");
+            restored
+        } else {
+            adapter.start_session(spec.clone()).await.unwrap()
+        };
+        native_id = session.native_session_id.clone();
+        assert!(native_id.is_some());
+        legacy.push(
+            session
+                .session_capabilities
+                .as_ref()
+                .unwrap()
+                .permission_modes
+                .len(),
+        );
+        let before = live_os_process_ids().map(|pids| {
+            pids.into_iter()
+                .filter(|pid| registry.is_pid_managed(*pid))
+                .collect::<Vec<_>>()
+        });
+        let closed = session.handle.shutdown().await;
+        drop(session);
+        closed.unwrap();
+        let before = before.expect("process enumeration");
+        assert!(!before.is_empty());
+        assert!(
+            !live_os_process_ids()
+                .unwrap()
+                .iter()
+                .any(|p| before.contains(p) || registry.is_pid_managed(*p))
+        );
+        println!("resumed={resumed} remaining=0");
+    }
+    adapter.shutdown().await;
+    let events = observations.0.lock().unwrap();
+    println!("session_modes={events:?} permission_counts={legacy:?}");
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0], (expected, true));
+    assert_eq!(legacy[0], permissions);
+}
+
+#[derive(Clone, Default)]
+struct ModeEvents(Arc<std::sync::Mutex<Vec<(u64, bool)>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ModeEvents {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        #[derive(Default)]
+        struct Counts(Option<u64>, Option<bool>);
+        impl tracing::field::Visit for Counts {
+            fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                if field.name() == "session_mode_count" {
+                    self.0 = Some(value);
+                }
+            }
+            fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+                if field.name() == "session_mode_current" {
+                    self.1 = Some(value);
+                }
+            }
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+        }
+        let mut counts = Counts::default();
+        event.record(&mut counts);
+        if let (Some(n), Some(current)) = (counts.0, counts.1) {
+            self.0.lock().unwrap().push((n, current));
+        }
+    }
+}
+
+impl ModeEvents {
+    fn listen(&self) -> tracing::subscriber::DefaultGuard {
+        use tracing_subscriber::layer::SubscriberExt;
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(self.clone()))
+    }
+}
+
+async fn mode_probe_turn(session: &mut auriga_control_plane::ports::harness::OpenedHarnessSession) {
+    use auriga_control_plane::ports::harness::HarnessStreamEvent;
+    session.handle.prompt("ping", &[]).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            match session.events.recv().await.unwrap() {
+                HarnessStreamEvent::TurnFinished { .. } => break,
+                HarnessStreamEvent::Failed { .. } => panic!("mock turn failed"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+async fn cancel_mode_probe(ws: &Path, spec: &HarnessLaunchSpec) {
+    let wire = ws.join("cancel.jsonl");
+    let mut commands = HarnessRegistryConfig::new();
+    commands.register(
+        "agy",
+        build_probe_acp_spec(&wire, Some("config-only"), false, Some(5000), None, None),
+    );
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        commands,
+        decoy_login_env(),
+        WAIT,
+    )
+    .unwrap();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    adapter.bind_runtime_controls(shutdown.clone());
+    let stop = async {
+        tokio::time::timeout(WAIT, async {
+            while !read_probe_log(&wire)
+                .iter()
+                .any(|e| e.method.as_deref() == Some("initialize"))
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("initialize on wire");
+        shutdown.cancel();
+    };
+    let (opened, ()) = tokio::join!(adapter.start_session(spec.clone()), stop);
+    adapter.shutdown().await;
+    assert!(opened.is_err());
+    assert!(
+        !read_probe_log(&wire)
+            .iter()
+            .any(|e| e.method.as_deref() == Some("session/new"))
+    );
+}
+
+#[tokio::test]
+async fn acp_093_session_modes() {
+    let observations = ModeEvents::default();
+    let _guard = observations.listen();
+    let tmp = TempTestDir::new("modes");
+    for load in [false, true] {
+        let ws = tmp.sub(if load { "load" } else { "resume" });
+        std::fs::create_dir_all(&ws).unwrap();
+        let wire = ws.join("wire.jsonl");
+        let mut command = build_probe_acp_spec(&wire, Some("modes-only"), false, None, None, None);
+        for (key, file) in [
+            ("AURIGA_MOCK_ACP_NEW_EXTRA_FILE", "new.json"),
+            ("AURIGA_MOCK_ACP_RESTORE_EXTRA_FILE", "restore.json"),
+        ] {
+            command.env_overrides.insert(key.into(), file.into());
+        }
+        if load {
+            command
+                .env_overrides
+                .insert("AURIGA_MOCK_UNSUPPORTED_RESUME".into(), "1".into());
+        }
+        let mut registry = HarnessRegistryConfig::new();
+        registry.register("agy", command);
+        let adapter = HostHarnessAdapter::with_env_and_timeout(
+            ManagedProcessRegistry::new(),
+            registry,
+            decoy_login_env(),
+            WAIT,
+        )
+        .unwrap();
+        let spec = HarnessLaunchSpec {
+            harness_id: "agy".into(),
+            workspace_path: ws.to_string_lossy().into_owned(),
+            root_session_id: None,
+        };
+        let mut fields = serde_json::json!({"configOptions":[{"category":"mode","type":"select","id":"workflow","currentValue":"b","options":[{"value":"a"},{"value":"b"}]}]});
+        std::fs::write(ws.join("new.json"), fields.to_string()).unwrap();
+        let mut opened = adapter.start_session(spec.clone()).await.unwrap();
+        let id = opened.native_session_id.clone().unwrap();
+        assert!(opened.initial_permission_mode.is_none());
+        assert!(
+            opened
+                .session_capabilities
+                .as_ref()
+                .unwrap()
+                .permission_modes
+                .is_empty()
+        );
+        assert!(opened.initial_session_options.is_empty());
+        if !load {
+            cancel_mode_probe(&ws, &spec).await;
+        }
+        mode_probe_turn(&mut opened).await;
+        fields["modes"] =
+            serde_json::json!({"availableModes":[{"id":"legacy"}],"currentModeId":"legacy"});
+        std::fs::write(ws.join("new.json"), fields.to_string()).unwrap();
+        let other = adapter.start_session(spec.clone()).await.unwrap();
+        assert_eq!(other.initial_permission_mode.as_deref(), Some("legacy"));
+        other.handle.shutdown().await.unwrap();
+        opened.handle.shutdown().await.unwrap();
+        if load {
+            fields["configOptions"][0]["options"] =
+                serde_json::json!([{"value":"a"},{"value":"b"},{"value":"c"}]);
+            fields["configOptions"][0]["currentValue"] = serde_json::json!("c");
+            std::fs::write(ws.join("restore.json"), fields.to_string()).unwrap();
+        }
+        let mut restored = adapter.resume_session(spec, id.clone()).await.unwrap();
+        assert_eq!(restored.native_session_id.as_ref(), Some(&id));
+        mode_probe_turn(&mut restored).await;
+        restored.handle.shutdown().await.unwrap();
+        adapter.shutdown().await;
+        let events = std::mem::take(&mut *observations.0.lock().unwrap());
+        assert_eq!(
+            events,
+            [
+                (2, true),
+                (2, true),
+                if load { (3, true) } else { (0, false) }
+            ]
+        );
+        let entries = read_probe_log(&wire);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.method.as_deref() == Some("session/prompt"))
+                .count(),
+            2
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.method.as_deref() == Some("session/load"))
+                .count(),
+            usize::from(load)
+        );
+        for entry in entries {
+            if entry.event == "spawn" {
+                assert_eq!(entry.arg_count, Some(0));
+            }
+            assert!(
+                !entry
+                    .method
+                    .as_deref()
+                    .is_some_and(|m| m.starts_with("session/set_"))
+            );
+            for key in ["modeId", "configOptions", "modelId", "permissionMode"] {
+                assert!(entry.params.get(key).is_none());
+            }
+        }
+    }
 }

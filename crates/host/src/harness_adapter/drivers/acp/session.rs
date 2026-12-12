@@ -26,6 +26,7 @@ use auriga_control_plane::ports::harness::{
     BoxFuture, HarnessConnectionHealth, HarnessSessionHandle, HarnessStreamEvent,
     OpenedHarnessSession, SessionConfigApplyError, SessionOptionPatch, TurnPromptOptions,
 };
+use auriga_harness_driver::protocol::session_modes::SessionModes;
 use auriga_harness_driver::{
     AcpConnection, AcpDriverError, AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration,
     AcpUpdateEvent, MAX_ACP_LINE_BYTES, SessionCancelParams, SessionPromptParams,
@@ -169,13 +170,14 @@ pub(crate) fn wrap_opened_session(
     attachment_guard: Option<Arc<dyn AttachmentAccessGuard>>,
     attachment_budget: BlobPromptBudget,
     activity: InitialActivity,
+    session_modes: SessionModes,
     session_capabilities: Option<HarnessCapabilities>,
     initial_model: Option<String>,
     initial_permission_mode: Option<String>,
 ) -> OpenedHarnessSession {
     let requested_version = AcpProtocolGeneration::preferred_highest().as_u32();
     let selected_version = conn.protocol_generation().as_u32();
-    tracing::debug!(requested_version, selected_version, "acp_negotiated");
+
     let (prompt_tx, prompt_rx) = mpsc::channel(16);
     let submission = Arc::new(Mutex::new(PromptSubmission::Ready));
     let native_session_id = route.id.clone();
@@ -218,7 +220,8 @@ pub(crate) fn wrap_opened_session(
         }
         closed
     });
-    let handle: Arc<dyn HarnessSessionHandle> = Arc::new(AcpHarnessSessionHandle {
+    let handle = Arc::new(AcpHarnessSessionHandle {
+        session_modes,
         conn,
         native_session_id: native_session_id.clone(),
         root_session_id,
@@ -232,6 +235,14 @@ pub(crate) fn wrap_opened_session(
         attachment_budget,
         prompt_capabilities,
     });
+    let modes = handle.session_modes();
+    tracing::debug!(
+        requested_version,
+        selected_version,
+        session_mode_count = modes.choices.len(),
+        session_mode_current = modes.current.is_some(),
+        "acp_negotiated"
+    );
     OpenedHarnessSession {
         native_session_id: Some(native_session_id),
         handle,
@@ -257,6 +268,7 @@ pub(crate) enum PromptSubmission {
 }
 
 pub(crate) struct AcpHarnessSessionHandle {
+    session_modes: SessionModes,
     conn: Arc<AcpConnection>,
     native_session_id: String,
     root_session_id: Option<String>,
@@ -269,6 +281,12 @@ pub(crate) struct AcpHarnessSessionHandle {
     attachment_guard: Option<Arc<dyn AttachmentAccessGuard>>,
     attachment_budget: BlobPromptBudget,
     prompt_capabilities: AcpPromptCapabilities,
+}
+
+impl AcpHarnessSessionHandle {
+    fn session_modes(&self) -> &SessionModes {
+        &self.session_modes
+    }
 }
 
 impl Drop for AcpHarnessSessionHandle {

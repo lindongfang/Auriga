@@ -21,6 +21,7 @@ use auriga_control_plane::ports::harness::{
     ExternalSessionPage, HarnessLaunchSpec, HarnessStreamEvent, OpenedHarnessSession,
     PermissionModeSource, RecoveryError, SessionCapabilities,
 };
+use auriga_harness_driver::protocol::session_modes::SessionModes;
 use auriga_harness_driver::{
     AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpLaunchConfig, AcpNegotiatedInfo,
     AcpPermissionDecision, AcpPermissionRequest, AcpPromptCapabilities, AcpProtocolGeneration,
@@ -519,6 +520,7 @@ impl HarnessDriverBackend for AcpBackend {
                 &conn,
                 &AcpDiscoveredSessionConfig::from_session_extra(&created.extra),
             );
+            let session_modes = SessionModes::observe(conn.protocol_generation(), &created.extra);
             let initial_model = caps.default_model.clone();
             let initial_permission_mode = caps.default_permission_mode.clone();
             Ok(wrap_opened_session(
@@ -535,6 +537,7 @@ impl HarnessDriverBackend for AcpBackend {
                 runtime.attachment_guard,
                 runtime.attachment_budget,
                 InitialActivity::default(),
+                session_modes,
                 Some(caps),
                 initial_model,
                 initial_permission_mode,
@@ -629,6 +632,8 @@ impl HarnessDriverBackend for AcpBackend {
                 &conn,
                 &AcpDiscoveredSessionConfig::from_session_extra(&resumed_payload.extra),
             );
+            let session_modes =
+                SessionModes::observe(conn.protocol_generation(), &resumed_payload.extra);
             let initial_model = caps.default_model.clone();
             let initial_permission_mode = caps.default_permission_mode.clone();
             activity.foreground_active &= route.id == native_session_id;
@@ -646,6 +651,7 @@ impl HarnessDriverBackend for AcpBackend {
                 runtime.attachment_guard,
                 runtime.attachment_budget,
                 activity,
+                session_modes,
                 Some(caps),
                 initial_model,
                 initial_permission_mode,
