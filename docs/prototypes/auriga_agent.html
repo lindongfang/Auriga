@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Auriga — 统一 Harness 多舞台协同工作台原型</title>
+  <title>Auriga — 智能体协作工作台原型</title>
   <style>
     /* =========================================================================
        THREE-LAYER SEMANTIC DESIGN TOKENS (Obsidian / Slate / Daylight)
@@ -6650,10 +6650,10 @@
 
     <!-- ZONE 3: COORDINATOR CONVERSATION STREAM -->
     <section id="zone-chat" class="zone-chat" aria-label="主协调对话流"></section>
-    <div id="sash-stage" class="sash" role="separator" aria-orientation="vertical" aria-label="调整对话与舞台宽度" tabindex="0" title="拖拽或左右方向键调整舞台宽度 · 双击复位"></div>
+    <div id="sash-stage" class="sash" role="separator" aria-orientation="vertical" aria-label="调整对话与右侧面板宽度" tabindex="0" title="拖拽或左右方向键调整右侧面板宽度 · 双击复位"></div>
 
     <!-- ZONE 4: UNIFIED COLLABORATION STAGE (Files / Plan / Subagents) -->
-    <main id="zone-stage" class="zone-stage" aria-label="右侧协作舞台" tabindex="-1"></main>
+    <main id="zone-stage" class="zone-stage" aria-label="右侧面板" tabindex="-1"></main>
 
     <!-- ZONE 5: COMPACT FAR-RIGHT RAIL (Files / Plan / Subagents) -->
     <nav id="zone-right-rail" class="zone-right-rail" aria-label="右侧协作导航轨"></nav>
@@ -7470,7 +7470,7 @@
             aurigaManagedTotalBytes: 1374 * 1024 * 1024,
             diskAvailableBytes: Math.round(64.2 * 1024 * 1024 * 1024),
             softWarnings: [
-              { message: '会话历史数据库有 18.5% 的空间闲置，精简历史过程记录后预计可回收约 140 MB。' }
+              { message: '会话历史数据库有 18.5% 的空间闲置，精简过程记录后预计可回收 140 MB。' }
             ],
             eligibleArchivedSessions: 22,
             eligibleSettledSubagents: 58,
@@ -7729,7 +7729,7 @@
           provider: 'agy',
           model: 'gemini-3.1-pro',
           title: '原理图 ERC 门禁与 DNP 分表',
-          preview: '正在扫描 142 条层次化网络表...',
+          preview: '正在扫描 142 条网络…',
           time: '11:24',
           status: 'running',
           idleWarning: { idleSecs: 95 },
@@ -7806,12 +7806,13 @@
               type: 'approval',
               approvalId: 'apr-01',
               state: 'pending',
-              title: '远端请求执行 Shell 清理与服务重启',
+              title: '请求清理缓存并重启服务',
+              impact: '将删除缓存目录 cache/blobs/ 下的所有非隐藏项及其内容。删除成功后，将重启 Runner 服务。该命令未按缓存过期时间筛选。',
               command: 'rm -rf /srv/work/auriga-remote-runner/cache/blobs/* && systemctl --user restart auriga-runner.service',
               patchFile: 'crates/remote-gateway/src/ws_supervisor.rs',
               options: [
                 { id: 'allow_once', label: '允许一次', kind: 'allow_once' },
-                { id: 'allow_always', label: '本会话允许', kind: 'allow_always' },
+                { id: 'allow_always', label: '本会话内允许', kind: 'allow_always' },
                 { id: 'reject_once', label: '拒绝并继续', kind: 'reject_once' },
                 { id: 'cancel', label: '取消本轮', kind: 'reject_always' }
               ]
@@ -7924,7 +7925,7 @@
           provider: 'codex',
           model: 'gpt-5.4',
           title: 'P3-C1 客户端协议 Schema 导出对齐',
-          preview: '已归档只读快照',
+          preview: '已归档 · 只读快照',
           time: '12-09',
           status: 'done',
           pinned: false,
@@ -7948,7 +7949,7 @@
           provider: 'agy',
           model: 'gemini-3.1-pro',
           title: '电源树 PinMux 引脚约束批量校准',
-          preview: '已归档只读快照',
+          preview: '已归档 · 只读快照',
           time: '12-07',
           status: 'done',
           pinned: false,
@@ -7972,7 +7973,7 @@
           provider: 'pi',
           model: 'deepseek-v4.1',
           title: 'transcript.db 冷态 WAL 截断压测归档',
-          preview: '已归档只读快照',
+          preview: '已归档 · 只读快照',
           time: '12-04',
           status: 'done',
           pinned: false,
@@ -7986,7 +7987,7 @@
         {
           id: 'th-arch-4', nodeId: 'local-mac', project: 'Auriga', directory: '~/projects/Auriga',
           branch: 'main', topology: '原目录', provider: 'agy', model: 'gemini-3.1-pro',
-          title: '依赖许可证合规扫描', preview: '已归档只读快照', time: '11-30',
+          title: '依赖许可证合规扫描', preview: '已归档 · 只读快照', time: '11-30',
           activityAt: '2026-11-30T16:20', status: 'done', pinned: false, archived: true,
           subagents: [],
           events: [{ id: 'ev-a4-1', type: 'assistant', time: '11-30', text: '依赖许可证扫描完成，未发现准入外许可证。' }]
@@ -7999,10 +8000,10 @@
     // =========================================================================
     /** 对话过程 4 档展示模式单一真源（对齐 Issue #470：2 字短名 + 4 字副标） */
     const CHAT_DISPLAY_MODES = [
-      { id: 'expanded', shortLabel: '详尽', label: '全部展开', icon: 'unfold', desc: '默认展开所有思考与工具细节' },
-      { id: 'all', shortLabel: '标准', label: '默认视图', icon: 'layers', desc: '汇总已完成步骤，保留任务进度' },
-      { id: 'compact', shortLabel: '精简', label: '折叠步骤', icon: 'fold', desc: '连续只读与工具步骤折叠为单行摘要' },
-      { id: 'zen', shortLabel: '专注', label: '聚焦对话', icon: 'sparkles', desc: '保留对话、待办、运行和失败提示' }
+      { id: 'expanded', shortLabel: '详尽', label: '全部展开', icon: 'unfold', desc: '展开所有思考和工具调用详情' },
+      { id: 'all', shortLabel: '标准', label: '汇总步骤', icon: 'layers', desc: '汇总已完成的步骤，保留任务进度' },
+      { id: 'compact', shortLabel: '精简', label: '折叠步骤', icon: 'fold', desc: '折叠执行步骤，保留运行和失败提示' },
+      { id: 'zen', shortLabel: '专注', label: '聚焦对话', icon: 'sparkles', desc: '仅显示对话、待办和关键状态' }
     ];
 
     function getDisplayModeMeta(modeId) {
@@ -8113,7 +8114,7 @@
 
     function sessionStatusDotInfo(thread, nodeOffline) {
       if (!thread) return { cls: 'muted', label: '空闲' };
-      if (thread.archived) return { cls: 'muted', label: '已归档只读' };
+      if (thread.archived) return { cls: 'muted', label: '已归档（只读）' };
       if (thread.status === 'approval') return { cls: 'warn pulse', label: '待审批' };
       if (thread.status === 'question') return { cls: 'question pulse', label: '待回答' };
       if (thread.status === 'running') return { cls: 'online pulse', label: '运行中' };
@@ -8295,7 +8296,7 @@
       { id: 'notifications', group: '工作台', label: '通知', icon: 'bell' },
       { id: 'shortcuts', group: '工作台', label: '快捷键', icon: 'terminal' },
       { id: 'nodes', group: '运行环境', label: '节点连接', icon: 'server' },
-      { id: 'harnesses', group: '运行环境', label: 'Harness', icon: 'layers' },
+      { id: 'harnesses', group: '运行环境', label: '智能体驱动', icon: 'layers' },
       { id: 'gateway', group: '远程接入', label: '网关服务', icon: 'radio' },
       { id: 'devices', group: '远程接入', label: '信任设备', icon: 'shield' },
       { id: 'storage', group: '系统', label: '存储空间', icon: 'hard-drive' },
@@ -8308,6 +8309,10 @@
       if (raw === 'environments') return 'nodes';
       if (raw === 'policy') return 'general';
       return SETTINGS_TABS.some(t => t.id === raw) ? raw : 'general';
+    }
+
+    function isNotifierOnly() {
+      return state.settings.scope === 'remote_notifier';
     }
 
     function resolveSettingsCapabilities(scope) {
@@ -9169,6 +9174,7 @@
     const CHAT_MIN = 480;
 
     function activeShellDrawer() {
+      if (isNotifierOnly()) return null;
       const w = window.innerWidth;
       if (w < STAGE_DOCK_MIN && state.stageOpen && state.mainView === 'chat') return 'stage';
       if (w < SIDEBAR_DOCK_MIN && state.sidebarOpen) return 'sidebar';
@@ -9266,7 +9272,7 @@
         const width = widthOf();
         document.getElementById('zone-' + id).style.width = `${width}px`;
         const sash = document.getElementById('sash-' + id);
-        sash.classList.toggle('hidden', !visible);
+        sash.classList.toggle('hidden', isNotifierOnly() || !visible);
         sash.setAttribute('aria-valuemin', widthOf(0));
         sash.setAttribute('aria-valuemax', widthOf(Infinity));
         sash.setAttribute('aria-valuenow', width);
@@ -9475,6 +9481,9 @@
       }
       return { rows: pairedRows, hunkCount };
     }
+    function stopRunLabel(t) {
+      return state.queuedByThread[t.id]?.length ? '停止本轮并取消待发送消息' : '停止本轮';
+    }
 
     function syncComposerAction() {
       const button = document.getElementById('composer-primary-btn');
@@ -9488,10 +9497,11 @@
       button.dataset.action = stop ? 'stop-run' : 'send-prompt';
       button.classList.toggle('stop', stop);
       button.disabled = !running && !hasContent;
-      button.setAttribute('aria-label', stop ? '停止当前任务' : '发送消息');
+      const label = stop ? stopRunLabel(t) : '发送消息';
+      button.setAttribute('aria-label', label);
       button.title = stop
-        ? `停止当前任务${state.queuedByThread[t.id]?.length ? '并取消待发消息' : ''}（Ctrl+C）`
-        : running ? '发送消息（Enter），当前任务完成后按顺序处理' : '发送消息（Enter）';
+        ? `${label}（Ctrl + C）`
+        : running ? '发送消息（Enter），本轮结束后按顺序发送' : '发送消息（Enter）';
     }
 
     function syncComposerTextareaHeight() {
@@ -9819,17 +9829,25 @@
     // =========================================================================
     function renderRail() {
       const el = document.getElementById('zone-rail');
+      const modHint = state.settings.shortcutPlatform === 'mac' ? '⌘ + ' : 'Ctrl + ';
+      const settingsButton = `
+          <button class="rail-btn" data-action="open-settings" data-rail-side="left" data-rail-tip="设置" data-rail-kbd="${modHint}," aria-label="设置">
+            ${icon('settings', 16)}
+          </button>`;
+      if (isNotifierOnly()) {
+        el.innerHTML = `<div class="rail-spacer"></div><div class="rail-group">${settingsButton}</div>`;
+        return;
+      }
       const connections = nodeConnectionSummary();
       const { attCount, runCount } = countRailSessions(state.nodeScope);
       const collapsedCls = state.sidebarOpen ? '' : 'panel-collapsed';
 
       const chatsBadge = attCount > 0
-        ? `<span class="rail-badge" title="${attCount} 个会话等待人工介入">${attCount > 99 ? '99+' : attCount}</span>`
+        ? `<span class="rail-badge" title="${attCount} 个会话待处理">${attCount > 99 ? '99+' : attCount}</span>`
         : runCount > 0
           ? `<span class="rail-live-dot" title="${runCount} 个会话正在运行"></span>`
           : '';
 
-      const modHint = state.settings.shortcutPlatform === 'mac' ? '⌘' : 'Ctrl+';
       el.innerHTML = `
         <button class="brand-anchor" data-action="brand-click" data-rail-side="left" data-rail-tip="${connections.text}" aria-label="Auriga 连接状态，${connections.text}">
           ${AURIGA_BRAND_SVG}
@@ -9842,7 +9860,7 @@
           <button class="rail-btn ${state.railMode === 'tree' ? `active ${collapsedCls}` : ''}" role="tab" data-rail="tree" aria-selected="${state.railMode === 'tree'}" data-rail-side="left" data-rail-tip="目录视图（节点 → 目录 → 会话）" data-rail-kbd="${modHint}B" aria-label="目录">
             ${icon('folders', 17)}
           </button>
-          <button class="rail-btn ${state.railMode === 'chats' ? `active ${collapsedCls}` : ''}" role="tab" data-rail="chats" aria-selected="${state.railMode === 'chats'}" data-rail-side="left" data-rail-tip="会话视图${attCount > 0 ? `（${attCount} 待介入 · 按状态分组）` : '（按待介入 / 运行中 / 空闲分组）'}" aria-label="会话">
+          <button class="rail-btn ${state.railMode === 'chats' ? `active ${collapsedCls}` : ''}" role="tab" data-rail="chats" aria-selected="${state.railMode === 'chats'}" data-rail-side="left" data-rail-tip="会话视图${attCount > 0 ? `（${attCount} 个待处理 · 按状态分组）` : '（按待处理 / 运行中 / 空闲分组）'}" aria-label="会话">
             ${icon('messages', 17)}
             ${chatsBadge}
           </button>
@@ -9855,14 +9873,10 @@
         <div class="rail-spacer"></div>
 
         <div class="rail-group">
-          ${state.settings.scope !== 'remote_notifier' ? `
-            <button class="rail-btn ${state.mainView === 'usage' ? 'active' : ''}" data-action="toggle-usage" aria-pressed="${state.mainView === 'usage'}" data-rail-side="left" data-rail-tip="Token 用量" aria-label="用量统计">
-              ${icon('bar-chart', 16)}
-            </button>
-          ` : ''}
-          <button class="rail-btn" data-action="open-settings" data-rail-side="left" data-rail-tip="设置中心" data-rail-kbd="${modHint}," aria-label="设置">
-            ${icon('settings', 16)}
+          <button class="rail-btn ${state.mainView === 'usage' ? 'active' : ''}" data-action="toggle-usage" aria-pressed="${state.mainView === 'usage'}" data-rail-side="left" data-rail-tip="Token 用量" aria-label="用量统计">
+            ${icon('bar-chart', 16)}
           </button>
+          ${settingsButton}
         </div>
       `;
     }
@@ -9939,7 +9953,11 @@
       const el = document.getElementById('zone-sidebar');
       const shellApp = document.getElementById('app');
       if (shellApp) shellApp.classList.toggle('is-sidebar-closed', !state.sidebarOpen);
-      el.classList.toggle('hidden', !state.sidebarOpen);
+      el.classList.toggle('hidden', isNotifierOnly() || !state.sidebarOpen);
+      if (isNotifierOnly()) {
+        el.replaceChildren();
+        return;
+      }
       if (!state.sidebarOpen) return;
       const onlineNodeCount = state.nodes.filter(n => n.status === 'connected').length;
       const warnNodeCount = state.nodes.length - onlineNodeCount;
@@ -9999,7 +10017,7 @@
                   <span style="display:inline-flex;flex-shrink:0;">${icon('git-branch', 10)}</span>
                   <span class="truncate">${escapeHtml(t.branch)}</span>
                 </span>
-                <span class="tree-leaf-harness" title="Harness 驱动：${escapeHtml(harnessName(t.provider))}">
+                <span class="tree-leaf-harness" title="驱动：${escapeHtml(harnessName(t.provider))}">
                   ${harnessSvg(t.provider, 11)}
                   <span>${escapeHtml(harnessName(t.provider))}</span>
                 </span>
@@ -10026,7 +10044,7 @@
           `驱动：${harnessName(t.provider)}`,
           `节点：${nodeShortName(t.nodeId)}${isLocalNode(t.nodeId) ? '（本地）' : ''}`,
           `目录：${t.directory}`,
-          `分支：${t.branch}${t.topology === 'Worktree' ? '（Worktree）' : ''}`,
+          `分支：${t.branch}${t.topology === 'Worktree' ? '（独立工作树）' : ''}`,
           modelTip(t)
         ].join('\n');
         return `
@@ -10059,7 +10077,7 @@
           t.title,
           `驱动：${harnessName(t.provider)}`,
           `目录：${t.directory}`,
-          `分支：${t.branch}${isWt ? (t.worktreeCleaned ? '（Worktree，归档时已清理，恢复后原隔离目录不再存在）' : '（Worktree 隔离目录仍保留）') : ''}`,
+          `分支：${t.branch}${isWt ? (t.worktreeCleaned ? '（工作树已在归档时清理，恢复会话不会恢复该目录）' : '（工作树隔离目录仍保留）') : ''}`,
           `归档时间：${d.getFullYear()}-${dateLabel} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`,
           modelTip(t)
         ].join('\n');
@@ -10106,7 +10124,7 @@
         // MODE 1: 目录 — 节点 -> 目录 -> 会话 三级树（完整保留状态筛选、分支、Harness、Pin 与快捷新建）
         const counts = { all: activePool.length, attention: 0, running: 0, done: 0 };
         activePool.forEach(t => counts[sidebarGroup(t)]++);
-        const filters = { all: '全部', attention: '待介入', running: '运行', done: '空闲' };
+        const filters = { all: '全部', attention: '待处理', running: '运行中', done: '空闲' };
         modeSubbarHtml = `
           <div class="sidebar-status-tabs" role="tablist" aria-label="按会话状态筛选">
             ${Object.entries(filters).map(([key, label]) => `
@@ -10157,7 +10175,7 @@
                         <span class="tree-dir-folder">${icon('folder', 13)}</span>
                         <span class="tree-dir-label">${escapeHtml(label)}</span>
                         ${dirPinned ? `<span class="pin-indicator" title="已置顶目录">${icon('pin', 10)}</span>` : ''}
-                        ${dirAttention > 0 ? `<span class="tree-attn-badge" title="${dirAttention} 个会话待审批或待回答">${dirAttention}</span>` : ''}
+                        ${dirAttention > 0 ? `<span class="tree-attn-badge" title="${dirAttention} 个会话待处理">${dirAttention}</span>` : ''}
                       </button>
                       <div class="tree-dir-right ${state.dirMenu && state.dirMenu.dirKey === dirKey ? 'is-open' : ''}">
                         <button type="button" class="tree-quick-btn" data-new-at-dir="${escapeHtml(dirKey)}" title="在 ${escapeHtml(label)} 目录快速创建会话" aria-label="在 ${escapeHtml(label)} 目录快速创建会话">${icon('plus', 12)}</button>
@@ -10179,7 +10197,7 @@
             : !nodeCollapsed
               ? ''
               : nodeAttention > 0
-                ? `<span class="tree-attn-badge" title="${nodeAttention} 个会话待审批或待回答">${nodeAttention} 待介入</span>`
+                ? `<span class="tree-attn-badge" title="${nodeAttention} 个会话待处理">${nodeAttention} 个待处理</span>`
                 : `<span class="tree-count">${nodeThreads.length}</span>`;
           // 右侧操作：已断开 → 仅远程节点提供重连（本机断开只靠全局横幅）；连接中 → 无按钮；已连接 → 快速新建
           const rightHtml = isDisconnected
@@ -10261,7 +10279,7 @@
         };
 
         const sectionsHtml = [
-          renderStreamSection('attention', '待介入', 'warn pulse', 'is-attention', attentionList),
+          renderStreamSection('attention', '待处理', 'warn pulse', 'is-attention', attentionList),
           renderStreamSection('running', '运行中', 'online pulse', 'is-running', runningList),
           renderStreamSection('done', '空闲', 'muted', '', settledList, settledBody)
         ].filter(Boolean);
@@ -10372,8 +10390,8 @@
             <span class="sidebar-search-icon">${icon('search', 13)}</span>
             <input id="sidebar-search-input" class="sidebar-search" type="text" placeholder="${searchPlaceholder}" value="${escapeHtml(state.searchQuery)}" />
             ${state.searchQuery
-              ? `<button class="sidebar-search-clear" data-action="clear-search" title="清空搜索过滤" aria-label="清空搜索过滤">${icon('x', 12)}</button>`
-              : `<button type="button" class="sidebar-search-kbd" data-action="open-cmd" title="打开全局命令中心" aria-label="打开全局命令中心">${state.settings.shortcutPlatform === 'mac' ? '⌘K' : 'Ctrl+K'}</button>`}
+              ? `<button class="sidebar-search-clear" data-action="clear-search" title="清空搜索" aria-label="清空搜索">${icon('x', 12)}</button>`
+              : `<button type="button" class="sidebar-search-kbd" data-action="open-cmd" title="打开全局命令中心" aria-label="打开全局命令中心">${state.settings.shortcutPlatform === 'mac' ? '⌘ + K' : 'Ctrl + K'}</button>`}
           </div>
 
           ${modeSubbarHtml ? `<div class="sidebar-mode-subbar">${modeSubbarHtml}</div>` : ''}
@@ -10409,7 +10427,7 @@
             <span class="pop-item-label">${icon(t.archived ? 'rotate-ccw' : 'archive', 13)} ${t.archived ? '恢复会话' : '归档会话'}</span>
           </button>
           <button class="pop-item" data-request-delete="${t.id}" style="color:var(--rose);">
-            <span class="pop-item-label">${icon('trash', 13)} 彻底删除…</span>
+            <span class="pop-item-label">${icon('trash', 13)} 永久删除…</span>
           </button>
         </div>`;
     }
@@ -10426,7 +10444,7 @@
         return `
           <div class="popover" data-workbench-popover="dirMenu" style="position:fixed;left:${left}px;top:${top}px;width:${menuWidth}px;min-width:0;z-index:70;">
             <button class="pop-item" data-request-delete-dir="${escapeHtml(dk)}" style="color:var(--rose);">
-              <span class="pop-item-label">${icon('trash', 13)} 删除此目录归档（${count}）…</span>
+              <span class="pop-item-label">${icon('trash', 13)} 删除该目录的全部归档会话（${count}）…</span>
             </button>
           </div>`;
       }
@@ -10587,8 +10605,18 @@
     let timelineResizeObserver = null;
 
     function renderChat() {
+      if (renderedScope !== state.settings.scope) return renderAll();
       timelineResizeObserver?.disconnect();
       const el = document.getElementById('zone-chat');
+      el.setAttribute('aria-label', isNotifierOnly() ? '通知转发' : '主协调对话流');
+      if (isNotifierOnly()) {
+        el.classList.remove('hidden');
+        el.innerHTML = `<div class="stage-empty" role="status">
+          ${icon('eye-off', 18)}
+          <span>此设备仅可转发通知，无法查看或操作会话。</span>
+        </div>`;
+        return;
+      }
       if (state.mainView === 'usage') {
         el.classList.add('hidden');
         el.innerHTML = '';
@@ -10639,10 +10667,10 @@
             ${icon('clock', 13)}
             <span class="truncate">约 ${Math.max(1, Math.round(Number(t.idleWarning.idleSecs || 600) / 60))} 分钟没有新输出</span>
           </div>
-          <button type="button" class="idle-stop-btn" data-action="stop-run">中断本轮</button>
+          <button type="button" class="idle-stop-btn" data-action="stop-run" title="${stopRunLabel(t)}">${stopRunLabel(t)}</button>
         </div>` : '';
 
-      const topologyTagLabel = t.topology === 'Worktree' ? '独立 Worktree' : '原目录';
+      const topologyTagLabel = t.topology === 'Worktree' ? '独立工作树' : '原目录';
       const topologyIconName = nodeOffline ? 'wifi-off' : (nodeLocal ? 'laptop' : 'server');
       const topologyPillClass = [
         'chat-topology-pill',
@@ -10652,9 +10680,9 @@
 
       const cacheRateLabel = cacheMetrics?.warmingOnly ? '最近一轮命中率（预热）' : '连续对话命中率';
       const topologyPopover = state.openPopover === 'topology' ? `
-        <div class="popover chat-popover-card align-left" data-workbench-popover="openPopover" role="dialog" aria-modal="false" aria-label="工作区拓扑详情">
+        <div class="popover chat-popover-card align-left" data-workbench-popover="openPopover" role="dialog" aria-modal="false" aria-label="工作区详情">
           <div class="chat-pop-head">
-            <span class="chat-pop-title">工作区拓扑详情</span>
+            <span class="chat-pop-title">工作区详情</span>
             <span class="chat-pop-tag">${escapeHtml(topologyTagLabel)}</span>
           </div>
           <dl class="chat-pop-dl">
@@ -10662,7 +10690,7 @@
             <dd>${escapeHtml(nodeShortName(t.nodeId))} · ${escapeHtml(nodeStatusLabel(t.nodeId))}</dd>
             <dt>当前分支</dt>
             <dd class="mono">${escapeHtml(t.branch)}</dd>
-            <dt>物理路径</dt>
+            <dt>目录路径</dt>
             <dd class="mono">${escapeHtml(t.directory)}</dd>
             <dt>工作区变更</dt>
             <dd class="mono">${diffStats.fileCount} 个文件（<span class="stat-add">+${diffStats.add}</span> / <span class="stat-del">-${diffStats.del}</span>）</dd>
@@ -10672,7 +10700,7 @@
               <dt>会话累计复用</dt>
               <dd class="mono">${formatTokenCount(cacheMetrics.totalReusedTokens)} tok</dd>` : ''}
           </dl>
-          ${t.worktreeCleaned ? `<div class="chat-cache-note">关联独立 Worktree 已清理（仅保留本地只读快照）。</div>` : ''}
+          ${t.worktreeCleaned ? `<div class="chat-cache-note">关联工作树已清理，仅保留本地只读快照。</div>` : ''}
           <div class="chat-pop-actions">
             <button type="button" class="chat-pop-btn" data-copy-text="${escapeHtml(t.directory)}">
               ${icon('copy', 12)}
@@ -10704,7 +10732,7 @@
         </div>` : '';
 
       const densityPopover = state.openPopover === 'density' ? `
-        <div class="popover chat-density-menu" data-workbench-popover="openPopover" role="menu" aria-label="过程展示密度">
+        <div class="popover chat-density-menu" data-workbench-popover="openPopover" role="menu" aria-label="执行过程显示模式">
           ${CHAT_DISPLAY_MODES.map(m => `
             <button type="button" class="pop-item ${state.displayMode === m.id ? 'active' : ''}" data-density="${m.id}" role="menuitemradio" aria-checked="${state.displayMode === m.id}">
               ${icon(m.icon, 13)}
@@ -10755,7 +10783,7 @@
                 </button>`).join('')}
             </div>` : '';
           const isCancelled = ev.promptStatus === 'cancelled_queued';
-          const canRefillCancelled = isCancelled && !t.archived && !nodeOffline && state.settings.scope !== 'remote_notifier';
+          const canRefillCancelled = isCancelled && !t.archived && !nodeOffline && !isNotifierOnly();
           const stamp = formatEvStamp(ev);
           const isEditingThis = Boolean(state.editingMsg && state.editingMsg.threadId === t.id && state.editingMsg.eventId === ev.id);
           const canRevert = !isCancelled && Boolean(caps.supportsRevert) && !t.archived && !nodeOffline;
@@ -11090,12 +11118,14 @@
                 ${ev.patchFile ? `<button type="button" class="gate-ghost-link" data-open-file="${escapeHtml(ev.patchFile)}" data-view-mode="split"><span>查看补丁</span>${icon('chevron-right', 12)}</button>` : ''}
               </div>
               <div class="gate-body">
-                <div class="gate-context">目标节点 · ${escapeHtml(nodeShortName(t.nodeId))}${orderedOpts.some(item => item.tone === 'allow_always') ? '　“本会话允许”在当前会话内持续有效' : ''}</div>
+                <div class="gate-context">目标节点：${escapeHtml(nodeShortName(t.nodeId))}</div>
+                ${ev.impact ? `<div class="gate-context">${escapeHtml(ev.impact)}</div>` : ''}
                 <div class="gate-cmd-box">
                   <span class="gate-cmd-prompt">$</span>
                   <code class="gate-cmd-code">${escapeHtml(ev.command)}</code>
                   <button type="button" class="gate-cmd-copy" data-copy-text="${escapeHtml(ev.command)}" title="复制命令" aria-label="复制命令">${icon('copy', 12)}</button>
                 </div>
+                ${orderedOpts.some(({ opt }) => opt.id === 'allow_always') ? '<div class="gate-context">选择「本会话内允许」后，本会话内的同类操作将不再询问。</div>' : ''}
               </div>
               <div class="gate-approval-grid">
                 ${visibleOpts.map(({ opt, tone }) => {
@@ -11137,7 +11167,7 @@
               </div>
               <div class="composer-queue-actions">
                 <button type="button" class="composer-queue-btn" data-withdraw-queued="${escapeHtml(q.id)}" title="撤回至输入框继续编辑">${icon('rotate-ccw', 11)} 撤回</button>
-                <button type="button" class="composer-queue-drop" data-drop-queued="${escapeHtml(q.id)}" title="移除待发消息" aria-label="移除待发消息">${icon('x', 12)}</button>
+                <button type="button" class="composer-queue-drop" data-drop-queued="${escapeHtml(q.id)}" title="移除待发送消息" aria-label="移除待发送消息">${icon('x', 12)}</button>
               </div>
             </div>`;
           }).join('')}
@@ -11267,11 +11297,11 @@
               <div class="chat-title-line">
                 <span class="status-dot ${dotInfo.cls}" title="会话状态：${escapeHtml(dotInfo.label)}"></span>
                 <span class="chat-title" title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</span>
-                <span class="harness-pill" title="底层驱动：${escapeHtml(harnessName(t.provider))}">${harnessSvg(t.provider, 12)} ${escapeHtml(harnessName(t.provider))}</span>
-                ${t.archived ? `<span class="archive-readonly-pill">${icon('archive', 11)} 已归档只读</span>` : ''}
+                <span class="harness-pill" title="驱动：${escapeHtml(harnessName(t.provider))}">${harnessSvg(t.provider, 12)} ${escapeHtml(harnessName(t.provider))}</span>
+                ${t.archived ? `<span class="archive-readonly-pill">${icon('archive', 11)} 已归档（只读）</span>` : ''}
               </div>
               <div class="chat-meta-line">
-                <button type="button" class="${topologyPillClass}" data-toggle-popover="topology" aria-expanded="${state.openPopover === 'topology'}" title="节点 ${escapeHtml(nodeShortName(t.nodeId))} · ${escapeHtml(t.branch)}（点击查看路径与工作区拓扑）">
+                <button type="button" class="${topologyPillClass}" data-toggle-popover="topology" aria-expanded="${state.openPopover === 'topology'}" title="节点 ${escapeHtml(nodeShortName(t.nodeId))} · ${escapeHtml(t.branch)}（点击查看工作区详情）">
                   <span class="chat-node-ico">${icon(topologyIconName, 11)}</span>
                   <span class="chat-topology-label mono">${escapeHtml(nodeShortName(t.nodeId))} · ${escapeHtml(t.branch)}</span>
                   ${nodeOffline ? `<span class="chat-topology-offline-tag">断连</span>` : ''}
@@ -11289,14 +11319,14 @@
           <div class="chat-header-right">
             ${cacheIndicator}
             <div class="chat-density-wrap">
-              <button type="button" class="chat-density-btn ${state.openPopover === 'density' ? 'open' : ''}" data-toggle-popover="density" aria-expanded="${state.openPopover === 'density'}" title="过程展示密度：${escapeHtml(activeModeMeta.shortLabel)}">
+              <button type="button" class="chat-density-btn ${state.openPopover === 'density' ? 'open' : ''}" data-toggle-popover="density" aria-expanded="${state.openPopover === 'density'}" aria-label="显示模式：${escapeHtml(activeModeMeta.shortLabel)}" title="执行过程显示模式：${escapeHtml(activeModeMeta.shortLabel)}">
                 ${icon(activeModeMeta.icon, 13)}
                 <span class="chat-density-label">${escapeHtml(activeModeMeta.shortLabel)}</span>
                 ${icon('chevron-down', 11)}
               </button>
               ${densityPopover}
             </div>
-            <button type="button" class="icon-btn ${state.stageOpen ? 'active' : ''}" data-action="toggle-stage" title="${state.stageOpen ? '收起' : '展开'}右侧面板 (${state.settings.shortcutPlatform === 'mac' ? '⌘J' : 'Ctrl+J'})" aria-label="${state.stageOpen ? '收起' : '展开'}右侧面板">
+            <button type="button" class="icon-btn ${state.stageOpen ? 'active' : ''}" data-action="toggle-stage" title="${state.stageOpen ? '收起' : '展开'}右侧面板（${state.settings.shortcutPlatform === 'mac' ? '⌘ + J' : 'Ctrl + J'}）" aria-label="${state.stageOpen ? '收起' : '展开'}右侧面板">
               ${icon('panel-right', 15)}
             </button>
           </div>
@@ -11323,14 +11353,7 @@
         ${msgMenuHtml}
 
         <div class="composer-area">
-          ${state.settings.scope === 'remote_notifier' ? `
-            <div class="composer-archived-guard">
-              <div class="composer-archived-info">
-                ${icon('eye-off', 14)}
-                <span class="truncate">当前为只读通知视角</span>
-              </div>
-            </div>
-          ` : t.archived ? `
+          ${t.archived ? `
             <div class="composer-archived-guard">
               <div class="composer-archived-info">
                 ${icon('lock', 14)}
@@ -11673,7 +11696,7 @@
 
     function renderStage(precomputedDiff = null) {
       const el = document.getElementById('zone-stage');
-      if (state.mainView === 'usage' || !state.stageOpen) {
+      if (isNotifierOnly() || state.mainView === 'usage' || !state.stageOpen) {
         el.classList.remove('is-file-viewer');
         el.classList.add('hidden');
         el.innerHTML = '';
@@ -11703,7 +11726,7 @@
           : (hasDiff
               ? `<span class="ft-file-tail" style="display:inline-flex;align-items:center;gap:5px;">${renderFileChangeTail(f)}${renderDiffStatMeter(f.add, f.del)}</span>`
               : '<span class="file-ro-hint">只读</span>');
-        const modHint = state.settings.shortcutPlatform === 'mac' ? '⌘F' : 'Ctrl+F';
+        const modHint = state.settings.shortcutPlatform === 'mac' ? '⌘ + F' : 'Ctrl + F';
         const diffModel = viewMode === 'split'
           ? precomputedDiff ?? computeAlignedDiffModel(f.orig, f.next)
           : null;
@@ -11803,7 +11826,7 @@
           const hasDiff = node.hasChanges;
           const kind = node.changeKind;
           const stateCls = kind === 'deleted' ? ' is-deleted' : '';
-          const canQuote = !f.binary && kind !== 'deleted' && !t.archived && state.settings.scope !== 'remote_notifier';
+          const canQuote = !f.binary && kind !== 'deleted' && !t.archived && !isNotifierOnly();
           return `
             <div class="ft-file-row${stateCls}">
               <button type="button" class="ft-file-main" data-open-file="${escapeHtml(node.path)}" data-view-mode="${hasDiff ? 'split' : 'source'}" title="${escapeHtml(node.path)}">
@@ -11950,7 +11973,7 @@
     function renderRightRail() {
       const rail = document.getElementById('zone-right-rail');
       if (!rail) return;
-      if (state.mainView === 'usage') {
+      if (isNotifierOnly() || state.mainView === 'usage') {
         rail.classList.add('hidden');
         rail.innerHTML = '';
         return;
@@ -11975,7 +11998,7 @@
       const isPlanActive = state.stageOpen && state.stageSection === 'plan';
       const isSubActive = state.stageOpen && state.stageSection === 'subagents';
 
-      const modHint = state.settings.shortcutPlatform === 'mac' ? '⌘' : 'Ctrl+';
+      const modHint = state.settings.shortcutPlatform === 'mac' ? '⌘ + ' : 'Ctrl + ';
       rail.innerHTML = `
         <div role="tablist" aria-orientation="vertical" aria-label="右侧面板" style="display:flex;flex-direction:column;align-items:center;gap:6px;">
           <button type="button" role="tab" aria-selected="${isFilesActive}" class="rail-btn ${isFilesActive ? 'active' : ''}" data-right-rail="files" data-rail-side="right" data-rail-tip="文件" data-rail-kbd="${modHint}J" aria-label="文件">
@@ -12049,7 +12072,7 @@
         ? '全部完成 · 100%'
         : inProgressCount > 0 || doneCount > 0
           ? `执行中 · ${pct}%`
-          : '待开始';
+          : '未开始';
       const dotCls = allDone ? 'is-done' : (inProgressCount > 0 ? 'is-running' : '');
 
       const progressBarHtml = items.length <= 12
@@ -12124,7 +12147,7 @@
         ? `${path}:L${sel.start}${sel.end > sel.start ? `-L${sel.end}` : ''}`
         : null;
       const copyLines = fileCopyLines(f);
-      const canQuoteToChat = !activeThread().archived && state.settings.scope !== 'remote_notifier';
+      const canQuoteToChat = !activeThread().archived && !isNotifierOnly();
       const canQuoteWhole = kind !== 'deleted' && canQuoteToChat;
       return selectionRangeSpec ? `
         <div class="code-stage-footer has-selection" role="region" aria-label="已选代码行操作">
@@ -12553,10 +12576,10 @@
             <div class="st-card-head"><span>常规选项</span></div>
             <div class="st-row">
               <div class="st-row-main">
-                <div class="st-row-title">启用 Git Worktree</div>
+                <div class="st-row-title">启用 Git 工作树</div>
                 <div class="st-row-sub">在 Git 仓库新建会话时自动创建独立分支目录。</div>
               </div>
-              ${renderSettingsSwitch('toggle-default-worktree', st.defaultWorktree, { label: '启用 Git Worktree' })}
+              ${renderSettingsSwitch('toggle-default-worktree', st.defaultWorktree, { label: '启用 Git 工作树' })}
             </div>
             ${caps.canManageKeepAwake ? `
               <div class="st-row" data-testid="settings-keep-awake-row">
@@ -12584,7 +12607,7 @@
           <div class="st-page-head">
             <div>
               <h3 class="st-title">外观</h3>
-              <p class="st-desc">主题配色、阅读宽度与过程展示密度。</p>
+              <p class="st-desc">主题配色、阅读宽度与执行过程显示模式。</p>
             </div>
           </div>
 
@@ -12607,7 +12630,7 @@
           </div>
 
           <div class="st-card">
-            <div class="st-card-head"><span>布局与密度</span></div>
+            <div class="st-card-head"><span>布局与显示模式</span></div>
             <div class="st-row">
               <div class="st-row-main">
                 <div class="st-row-title">对话区阅读宽度</div>
@@ -12621,8 +12644,8 @@
             </div>
             <div class="st-row-col">
               <div class="st-row-main">
-                <div class="st-row-title">默认过程密度</div>
-                <div class="st-row-sub">选择默认展开哪些思考和工具步骤。</div>
+                <div class="st-row-title">执行过程显示模式</div>
+                <div class="st-row-sub">设置对话中执行过程的显示方式。显示模式仅影响对话展示，不会删除执行记录。</div>
               </div>
               <div class="st-density-grid">
                 ${densities.map(d => `
@@ -12644,11 +12667,11 @@
       const n = state.settings.notifications;
       const permGranted = n.osPermission === 'granted';
       const events = [
-        { key: 'onApproval', title: '待审批', sub: '工具或网页授权等待批准时' },
-        { key: 'onElicitation', title: '待回答', sub: '会话中有问题需要你回答时' },
-        { key: 'onCompleted', title: '回合完成', sub: '后台会话完成本轮回复时' },
-        { key: 'onFailed', title: '运行异常', sub: '会话因进程错误或异常中断时' },
-        { key: 'onIdleWarning', title: '长静默提醒', sub: '连续 10 分钟无新输出时提醒' }
+        { key: 'onApproval', title: '待审批', sub: '有操作需要你批准时' },
+        { key: 'onElicitation', title: '待回答', sub: '有问题需要你回答时' },
+        { key: 'onCompleted', title: '本轮完成', sub: '后台会话完成本轮回复时' },
+        { key: 'onFailed', title: '运行异常', sub: '会话因异常而中断时' },
+        { key: 'onIdleWarning', title: '长时间无输出', sub: '连续 10 分钟没有新输出时' }
       ];
       return `
         <div class="st-pane-inner">
@@ -12666,7 +12689,7 @@
             <div class="st-row">
               <div class="st-row-main">
                 <div class="st-row-title">桌面系统通知</div>
-                <div class="st-row-sub">点击通知可直达对应会话，摘要内容自动脱敏。</div>
+                <div class="st-row-sub">${isNotifierOnly() ? '此设备仅可转发通知，无法打开会话。' : '点击通知可直达对应会话，摘要内容自动脱敏。'}</div>
               </div>
               ${renderSettingsSwitch('toggle-notif', n.enabled, { extraAttr: 'data-st-key="enabled"', label: '桌面系统通知' })}
             </div>
@@ -12682,13 +12705,15 @@
                 <button type="button" class="btn-secondary" data-st-action="test-notif" ${!n.enabled || !permGranted ? 'disabled' : ''}>预览通知</button>
               </div>
             </div>
-            <div class="st-row">
-              <div class="st-row-main">
-                <div class="st-row-title">前台查看时免打扰</div>
-                <div class="st-row-sub">正在查看当前会话时不弹出重复提醒。</div>
+            ${isNotifierOnly() ? '' : `
+              <div class="st-row">
+                <div class="st-row-main">
+                  <div class="st-row-title">前台查看时免打扰</div>
+                  <div class="st-row-sub">正在查看当前会话时不弹出重复提醒。</div>
+                </div>
+                ${renderSettingsSwitch('toggle-notif', n.suppressWhenFocused, { extraAttr: 'data-st-key="suppressWhenFocused"', label: '前台查看时免打扰', disabled: !n.enabled })}
               </div>
-              ${renderSettingsSwitch('toggle-notif', n.suppressWhenFocused, { extraAttr: 'data-st-key="suppressWhenFocused"', label: '前台查看时免打扰', disabled: !n.enabled })}
-            </div>
+            `}
           </div>
 
           <div class="st-card ${n.enabled ? '' : 'st-disabled-block'}">
@@ -12710,19 +12735,19 @@
 
     function renderSettingsShortcuts() {
       const plat = state.settings.shortcutPlatform;
-      const mod = plat === 'mac' ? '⌘' : 'Ctrl+';
-      const navItems = [
+      const mod = plat === 'mac' ? '⌘ + ' : 'Ctrl + ';
+      const navItems = isNotifierOnly() ? [] : [
         { desc: '全局命令与快速跳转', key: `${mod}K` },
         { desc: '展开 / 收起左侧会话栏', key: `${mod}B` },
-        { desc: '展开 / 收起右侧面板', key: `${mod}J` },
-        { desc: '打开 / 关闭设置', key: `${mod},` }
+        { desc: '展开 / 收起右侧面板', key: `${mod}J` }
       ];
+      navItems.push({ desc: '打开 / 关闭设置', key: `${mod},` });
       const inputItems = [
         { desc: '引用工作区文件', key: '@' },
         { desc: '选择指令或技能', key: '/' },
         { desc: '发送消息（运行中自动排队）', key: 'Enter' },
-        { desc: '换行', key: 'Shift+Enter' },
-        { desc: '输入框为空时中断当前回合', key: 'Ctrl+C' },
+        { desc: '换行', key: 'Shift + Enter' },
+        { desc: '焦点在输入框内，且无输入内容、引用、附件或选中文字时，停止本轮', key: 'Ctrl + C' },
         { desc: '逐层关闭菜单和弹窗', key: 'Esc' }
       ];
       const stageItems = [
@@ -12745,13 +12770,13 @@
           <div class="st-page-head">
             <div>
               <h3 class="st-title">快捷键</h3>
-              <p class="st-desc">根据当前系统自动适配修饰键。</p>
+              <p class="st-desc">以下快捷键适用于当前系统。</p>
             </div>
           </div>
 
           ${renderShortcutCard('全局导航', navItems)}
-          ${renderShortcutCard('对话输入与弹窗', inputItems)}
-          ${renderShortcutCard('代码审阅与子代理', stageItems)}
+          ${isNotifierOnly() ? '' : renderShortcutCard('对话输入与弹窗', inputItems)}
+          ${isNotifierOnly() ? '' : renderShortcutCard('代码审阅与子代理', stageItems)}
         </div>`;
     }
 
@@ -12813,7 +12838,7 @@
           <div class="st-card">
             <div class="st-card-head">
               <span>远程节点</span>
-              <span class="st-badge muted">${remoteNodes.length} 个已添加</span>
+              <span class="st-badge muted">已添加 ${remoteNodes.length} 个节点</span>
             </div>
             ${remoteNodes.length === 0 ? `
               <div class="st-row">
@@ -12992,7 +13017,7 @@
                   <span class="st-badge muted">${catalogItems.length} 项可选</span>
                 </div>
                 <div class="st-row-col">
-                  <input id="st-catalog-search" class="st-input" value="${escapeHtml(hv.search || '')}" placeholder="搜索驱动名称或说明..." />
+                  <input id="st-catalog-search" class="st-input" value="${escapeHtml(hv.search || '')}" placeholder="搜索驱动名称或说明…" />
                 </div>
                 ${catalogItems.length === 0 ? `
                   <div class="st-row">
@@ -13068,11 +13093,11 @@
         <div class="st-pane-inner">
           <div class="st-page-head">
             <div>
-              <h3 class="st-title">Harness</h3>
-              <p class="st-desc">管理编码代理驱动的启停、路径与默认权限。</p>
+              <h3 class="st-title">智能体驱动</h3>
+              <p class="st-desc">管理智能体驱动（Harness）的启停、路径和默认权限。</p>
             </div>
             <div class="st-head-actions">
-              <button type="button" class="btn-secondary" data-st-action="reload-harness-env">${icon('refresh', 12)}<span>重载环境</span></button>
+              <button type="button" class="btn-secondary" data-st-action="reload-harness-env">${icon('refresh', 12)}<span>刷新环境</span></button>
               <button type="button" class="btn-primary" data-st-action="open-harness-add">
                 ${icon('plus', 12)}
                 <span>添加驱动</span>
@@ -13084,7 +13109,7 @@
           <div class="st-card">
             <div class="st-card-head">
               <span>已集成驱动 · ${escapeHtml(nodeShortName(targetNode.id))}</span>
-              <span class="st-badge muted">${st.harnessReloadedAt ? `已重载于 ${escapeHtml(st.harnessReloadedAt)}` : `已启用 ${targetNode.harnesses.length} / ${st.harnesses.length}`}</span>
+              <span class="st-badge muted">${st.harnessReloadedAt ? `${escapeHtml(st.harnessReloadedAt)}已刷新` : `已启用 ${targetNode.harnesses.length} / ${st.harnesses.length}`}</span>
             </div>
             ${st.harnesses.map(h => {
               const ready = Boolean(h.readyByNode[targetNode.id]);
@@ -13251,7 +13276,7 @@
 
           <div class="st-card">
             <div class="st-card-head">
-              <span>配对与待审请求</span>
+              <span>配对与待审批请求</span>
               <div style="display:flex;align-items:center;gap:6px;">
                 <span style="font-size:11px;font-weight:400;color:var(--text-muted);">${escapeHtml(dev.lastRefreshedAt)}</span>
                 <button type="button" class="btn-secondary" style="height:24px;padding:0 8px;" data-st-action="refresh-pending">${icon('refresh', 11)}<span>刷新</span></button>
@@ -13287,7 +13312,7 @@
             ${dev.pendingRequests.length === 0 ? `
               <div class="st-row">
                 <div class="st-row-main">
-                  <div class="st-row-title">暂无待审请求</div>
+                  <div class="st-row-title">暂无待审批请求</div>
                   <div class="st-row-sub">可点击右上角「刷新」同步最新请求。</div>
                 </div>
               </div>
@@ -13298,7 +13323,7 @@
                   <div class="st-row-main">
                     <div class="st-row-title">
                       <span>${escapeHtml(req.deviceLabel)}</span>
-                      <span class="st-badge warn">待审</span>
+                      <span class="st-badge warn">待批准</span>
                       <span class="st-badge muted">申请：${DEVICE_PERMISSIONS[req.requestedRole]}</span>
                     </div>
                     <div class="st-row-sub mono" style="font-size:11px;">${escapeHtml(req.fingerprintShort)} · ${escapeHtml(req.requestedAt)}</div>
@@ -13453,7 +13478,7 @@
 
           <div class="st-card">
             <div class="st-card-head">
-              <span>历史过程记录</span>
+              <span>过程记录</span>
               <span class="st-badge muted">${data.autoCompactEnabled ? '自动精简：已开启' : '自动精简：已关闭'}</span>
             </div>
             <div class="st-row">
@@ -13461,7 +13486,7 @@
                 <div class="st-row-title">${escapeHtml(candidateText)}</div>
                 <div class="st-row-sub">${data.lastCompactNote ? escapeHtml(data.lastCompactNote) : '精简后保留主对话和图片附件，不影响活跃会话。'}</div>
               </div>
-              <button type="button" class="btn-secondary" data-st-action="confirm-compact-storage">精简历史过程记录</button>
+              <button type="button" class="btn-secondary" data-st-action="confirm-compact-storage">精简过程记录</button>
             </div>
           </div>
         </div>`;
@@ -13528,10 +13553,10 @@
           <div class="st-page-head">
             <div>
               <h3 class="st-title">运行诊断</h3>
-              <p class="st-desc">检查本机密钥保护、驱动环境与日志状态。</p>
+              <p class="st-desc">查看密钥保护、驱动环境和日志状态的自检报告示例。</p>
             </div>
             <div class="st-head-actions">
-              <button type="button" class="btn-primary" data-st-action="run-doctor">${icon('activity', 13)}<span>运行自检</span></button>
+              <button type="button" class="btn-primary" data-st-action="run-doctor">${icon('activity', 13)}<span>更新自检示例</span></button>
             </div>
           </div>
 
@@ -13607,7 +13632,7 @@
                 </div>
                 <div class="st-row-main">
                   <div class="st-row-title" style="font-size:14px;">Auriga</div>
-                  <div class="st-row-sub">跨平台多 Harness 协同工作台</div>
+                  <div class="st-row-sub">跨平台智能体协作工作台</div>
                 </div>
               </div>
               <button type="button" class="btn-secondary" data-copy-text="${escapeHtml(summaryText)}">${icon('copy', 12)}<span>复制信息</span></button>
@@ -13706,7 +13731,7 @@
                 <div class="st-card" data-testid="pairing-result-card">
                   <div class="st-card-head">
                     <span>配对成功</span>
-                    <span class="st-badge ok">已接入</span>
+                    <span class="st-badge ok">已批准</span>
                   </div>
                   <div class="st-row-col">
                     <div class="st-row-sub">节点 <span class="mono">${escapeHtml(pd.preview.nodeId)}</span> 已加入连接列表。</div>
@@ -13716,8 +13741,8 @@
               ` : (pd.stage === 'rejected' || pd.stage === 'timeout') ? `
                 <div class="st-card" data-testid="pairing-result-card">
                   <div class="st-card-head">
-                    <span>${pd.stage === 'rejected' ? '配对已拒绝' : '等待超时'}</span>
-                    <span class="st-badge ${pd.stage === 'rejected' ? 'danger' : 'warn'}">${pd.stage === 'rejected' ? '已拒绝' : '已超时'}</span>
+                    <span>配对请求</span>
+                    <span class="st-badge ${pd.stage === 'rejected' ? 'danger' : 'warn'}">${pd.stage === 'rejected' ? '已拒绝' : '已过期'}</span>
                   </div>
                   <div class="st-row-col">
                     <div class="st-row-sub">${pd.stage === 'rejected' ? '对端已拒绝本次配对请求。' : '配对码已过期，请在对端重新签发。'}</div>
@@ -13734,7 +13759,7 @@
                   <div class="st-card" data-testid="pairing-preview-card">
                     <div class="st-card-head">
                       <span>核对连接信息</span>
-                      <span class="st-badge ok">有效 ${escapeHtml(pd.preview.expiresInLabel)}</span>
+                      <span class="st-badge ok">剩余有效时间 ${escapeHtml(pd.preview.expiresInLabel)}</span>
                     </div>
                     <div class="st-row-col">
                       ${renderPairingDetails(pd.preview)}
@@ -13911,7 +13936,7 @@
         if (!q || text.toLowerCase().includes(q)) {
           items.push({
             id: `st-${tab.id}`,
-            group: '设置中心直达',
+            group: '直达设置',
             label: text,
             badge: '设置',
             attr: `data-open-settings-tab="${escapeHtml(tab.id)}"`
@@ -13989,6 +14014,10 @@
     }
 
     function renderModal(preferredFocus = document.activeElement) {
+      if (isNotifierOnly()) {
+        state.previewImage = null;
+        if (state.activeModal !== 'settings') state.activeModal = null;
+      }
       const root = document.getElementById('modal-root');
       const app = document.getElementById('app');
       const layer = state.previewImage ? 'preview' : state.dirBrowser && state.activeModal === 'new-session'
@@ -14026,7 +14055,7 @@
       return `
         <button type="button" role="checkbox" aria-checked="${Boolean(state.deleteCleanupWorktree)}" class="ctrl-check-row ${state.deleteCleanupWorktree ? 'is-checked' : ''}" data-action="toggle-cleanup-wt">
           <span class="ctrl-check-box">${icon('check', 11)}</span>
-          <span>同时删除关联的 Git Worktree 目录</span>
+          <span>同时删除关联的 Git 工作树目录</span>
         </button>`;
     }
 
@@ -14176,7 +14205,7 @@
         // Worktree 隔离：仅 Git 仓库可用；基线分支来自宿主真实分支列表（方案 B）
         const canWorktree = Boolean(dirMeta && dirMeta.isGit);
         const wtDisabledHint = canWorktree ? '' : (dirMeta && !dirMeta.isGit
-          ? '该目录不是 Git 仓库，无法启用 Worktree 隔离'
+          ? '该目录不是 Git 仓库，无法启用工作树隔离'
           : '请先选择一个 Git 仓库目录');
         const effectiveBase = f.baseBranch || (dirMeta && dirMeta.currentBranch) || '';
         const worktreeDetail = f.useWorktree && canWorktree ? `
@@ -14194,11 +14223,11 @@
         // 仅列出目标节点已启用的 Harness。
         const harnessHtml = harnessList.length
           ? `${trigger('harness', harnessInner(f.harnessId))}
-             ${caps && !caps.models.length && !caps.permissionModes.length ? '<div class="ns-hint">模型和权限模式将沿用 Harness 配置</div>' : ''}`
+             ${caps && !caps.models.length && !caps.permissionModes.length ? '<div class="ns-hint">模型和权限模式将沿用驱动配置</div>' : ''}`
           : `
             <div class="ns-alert">
-              <span>该节点未启用 Harness，无法创建会话</span>
-              ${isLocalTarget ? '<button class="btn-secondary" data-ns-harness-settings="1">前往 Harness 设置</button>' : ''}
+              <span>该节点未启用驱动，无法创建会话</span>
+              ${isLocalTarget ? '<button class="btn-secondary" data-ns-harness-settings="1">前往驱动设置</button>' : ''}
             </div>`;
 
         // 模型和权限模式仅在 Harness 提供选项时展示。
@@ -14244,21 +14273,21 @@
                   <div class="ns-hint">${dirHint}</div>
                 </div>
                 <div>
-                  ${label('会话标题', 'new-session-title')}
+                  ${label('会话名称', 'new-session-title')}
                   <input id="new-session-title" class="sidebar-search" style="padding:0 10px;height:32px;" value="${escapeHtml(f.title)}" placeholder="留空则使用默认名称" autocomplete="off" />
                 </div>
                 <div class="ns-box">
                   <div class="ns-switch-row">
                     <div style="min-width:0;">
-                      <div style="font-size:12px;font-weight:600;">Worktree 隔离</div>
+                      <div style="font-size:12px;font-weight:600;">工作树隔离</div>
                       <div class="ns-hint" style="margin-top:2px;">${canWorktree ? '创建独立分支目录，隔离主工作区变更' : escapeHtml(wtDisabledHint)}</div>
                     </div>
-                    <button class="ns-switch ${f.useWorktree && canWorktree ? 'on' : ''}" role="switch" aria-checked="${f.useWorktree && canWorktree}" aria-label="启用 Worktree 隔离" data-ns-toggle-worktree="1" ${canWorktree ? '' : 'disabled'}></button>
+                    <button class="ns-switch ${f.useWorktree && canWorktree ? 'on' : ''}" role="switch" aria-checked="${f.useWorktree && canWorktree}" aria-label="启用工作树隔离" data-ns-toggle-worktree="1" ${canWorktree ? '' : 'disabled'}></button>
                   </div>
                   ${worktreeDetail}
                 </div>
                 <div>
-                  ${label('Harness', 'ns-harness', true)}
+                  ${label('驱动', 'ns-harness', true)}
                   ${harnessHtml}
                 </div>
                 ${runParamsHtml}
@@ -14317,18 +14346,18 @@
           <div class="modal-mask" data-close-modal="mask">
             <div class="modal-card" style="max-width:430px;">
               <div class="modal-head">
-                <span style="color:var(--rose);">删除会话</span>
-                <button class="icon-btn" data-close-modal="1">${icon('x', 15)}</button>
+                <span style="color:var(--rose);">永久删除会话？</span>
+                <button class="icon-btn" aria-label="关闭" data-close-modal="1">${icon('x', 15)}</button>
               </div>
               <div class="modal-body">
                 <div style="font-size:12.5px;color:var(--text-secondary);line-height:1.6;">
-                  确定彻底删除 <strong style="color:var(--text-primary);">「${escapeHtml(target.title)}」</strong> 吗？此操作不可恢复。
+                  将永久删除会话<strong title="${escapeHtml(target.title)}" style="color:var(--text-primary);overflow-wrap:anywhere;">「${escapeHtml(target.title)}」</strong>，此操作无法撤销。
                 </div>
                 ${target.topology === 'Worktree' ? renderWorktreeCleanupCheckbox() : ''}
               </div>
               <div class="modal-foot">
                 <button class="btn-secondary" data-close-modal="1">取消</button>
-                <button class="btn-danger" data-confirm-delete="1">确认彻底删除</button>
+                <button class="btn-danger" data-confirm-delete="1">永久删除</button>
               </div>
             </div>
           </div>`;
@@ -14344,23 +14373,25 @@
           <div class="modal-mask" data-close-modal="mask">
             <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="archive-delete-title" aria-describedby="archive-delete-scope" style="max-width:440px;">
               <div class="modal-head">
-                <span id="archive-delete-title" style="color:var(--rose);">删除此目录下的所有归档会话？</span>
+                <span id="archive-delete-title" style="color:var(--rose);">永久删除 ${items.length} 个归档会话？</span>
                 <button class="icon-btn" data-close-modal="1" aria-label="关闭">${icon('x', 15)}</button>
               </div>
               <div class="modal-body">
                 <div id="archive-delete-scope" style="font-size:12.5px;color:var(--text-secondary);line-height:1.6;overflow-wrap:anywhere;">
-                  将永久删除 <strong style="color:var(--text-primary);">${escapeHtml(nodeShortName(nid))} · ${escapeHtml(dirPath)}</strong> 下的 <strong style="color:var(--rose);">${items.length}</strong> 条归档会话。此操作不可撤销。
-                  ${hiddenCount ? `<div style="margin-top:6px;color:var(--amber-text);">其中 ${hiddenCount} 条因搜索未显示，也会被删除。</div>` : ''}
+                  <div>目标节点：<strong>${escapeHtml(nodeShortName(nid))}</strong></div>
+                  <div>目标目录：<strong>${escapeHtml(dirPath)}</strong></div>
+                  将永久删除该目录下的所有归档会话，此操作无法撤销。
+                  ${hiddenCount ? `<div style="margin-top:6px;color:var(--amber-text);">其中 ${hiddenCount} 个会话因搜索条件未显示，也将被删除。</div>` : ''}
                 </div>
                 <div class="archive-del-list">
-                  ${items.slice(0, 5).map(t => `<div class="archive-del-item"><span class="truncate">${escapeHtml(t.title)}</span><span class="mono">${fmt(t)}</span></div>`).join('')}
+                  ${items.slice(0, 5).map(t => `<div class="archive-del-item"><span class="truncate" title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</span><span class="mono">${fmt(t)}</span></div>`).join('')}
                   ${items.length > 5 ? `<div class="archive-del-more">等共 ${items.length} 个会话</div>` : ''}
                 </div>
                 ${hasLiveWt ? renderWorktreeCleanupCheckbox() : ''}
               </div>
               <div class="modal-foot">
                 <button class="btn-secondary" data-close-modal="1">取消</button>
-                <button class="btn-danger" data-confirm-delete-dir="1">删除 ${items.length} 条会话</button>
+                <button class="btn-danger" data-confirm-delete-dir="1">永久删除</button>
               </div>
             </div>
           </div>`;
@@ -14556,7 +14587,7 @@
     function renderUsage() {
       const el = document.getElementById('zone-usage');
       if (!el) return;
-      if (state.mainView !== 'usage' || state.settings.scope === 'remote_notifier') {
+      if (state.mainView !== 'usage' || isNotifierOnly()) {
         el.classList.add('hidden');
         el.innerHTML = '';
         return;
@@ -14599,7 +14630,7 @@
       const nodeFilterIcon = selectedNode
         ? `<span class="status-dot ${nodeDotClass(selectedNode.id)}" aria-hidden="true"></span>`
         : icon('server', 13);
-      const harnessFilterLabel = u.harnessId === 'all' ? '全部 Harness' : harnessName(u.harnessId);
+      const harnessFilterLabel = u.harnessId === 'all' ? '全部驱动' : harnessName(u.harnessId);
       const providers = new Map(USAGE_LEDGER_EVENTS.map(ev => [ev.provider, ev.providerLabel]));
       const providerFilterLabel = providers.get(u.providerId) || '全部供应商';
       const canResetFilters = u.rangeDays !== 14 || u.nodeId !== 'all' || u.harnessId !== 'all' || u.providerId !== 'all' || u.query !== '';
@@ -14625,9 +14656,9 @@
         </div>` : '';
 
       const harnessMenuHtml = u.openMenu === 'harness' ? `
-        <div class="st-dropdown-menu align-left" role="listbox" aria-label="选择 Harness">
+        <div class="st-dropdown-menu align-left" role="listbox" aria-label="选择驱动">
           <button type="button" role="option" aria-selected="${u.harnessId === 'all'}" class="pop-item ${u.harnessId === 'all' ? 'active' : ''}" data-usage-pick="harness" data-usage-value="all">
-            <span>全部 Harness</span>
+            <span>全部驱动</span>
             ${u.harnessId === 'all' ? icon('check', 12) : ''}
           </button>
           ${HARNESS_USAGE_CAPABILITIES.map(({ id: hid }) => `
@@ -14662,7 +14693,7 @@
       const inputPct = data.totals.total > 0 ? Math.round((inputTotal / data.totals.total) * 100) : 0;
       const outputPct = data.totals.total > 0 ? Math.max(0, 100 - inputPct) : 0;
       const groupCount = ({ children }) => {
-        if (byHarness) return `${children.size} 个 Harness`;
+        if (byHarness) return `${children.size} 个驱动`;
         if (!children.has('unknown')) return `${children.size} 家供应商`;
         return children.size === 1 ? '未知' : `${children.size - 1} 家供应商 + 未知`;
       };
@@ -14759,7 +14790,7 @@
         return row[u.sortBy];
       };
       const compareRows = (a, b) => (sortValue(a) - sortValue(b)) * (u.sortDir === 'asc' ? 1 : -1);
-      const hierarchy = byHarness ? 'Harness / 供应商 / 模型' : '供应商 / 模型';
+      const hierarchy = byHarness ? '驱动 / 供应商 / 模型' : '供应商 / 模型';
       const renderPeriodTable = period => {
         const renderValues = row => {
           const share = period.total > 0 ? (row.total / period.total * 100).toFixed(1) + '%' : '—';
@@ -14772,7 +14803,7 @@
             <td class="is-num mono">${formatTokExact(row.cachedRead)}</td>
             <td class="is-num mono">${formatTokExact(row.cacheWrite)}</td>
             <td class="is-num mono usage-hit">${calcUsageHitRate(row).toFixed(1)}%</td>
-            <td class="is-num mono" title="主会话 ${row.rootTurns} 回合，子代理 ${row.subTurns} 回合">${row.turns}</td>`;
+            <td class="is-num mono" title="主会话 ${row.rootTurns} 轮，子代理 ${row.subTurns} 轮">${row.turns}</td>`;
         };
         const renderRows = (parent, depth) => [...parent.children.values()].sort(compareRows).map(row => {
           if (row.kind === 'model') {
@@ -14821,7 +14852,7 @@
                   <th class="is-num">${sortHeader('cachedRead', '缓存命中')}</th>
                   <th class="is-num">${sortHeader('cacheWrite', '缓存写入')}</th>
                   <th class="is-num" title="缓存命中量 ÷ 总输入">${sortHeader('hitRate', '命中率')}</th>
-                  <th class="is-num">${sortHeader('turns', '回合')}</th>
+                  <th class="is-num">${sortHeader('turns', '轮数')}</th>
                 </tr>
               </thead>
               <tbody>${renderRows(period, 0)}</tbody>
@@ -14887,7 +14918,7 @@
           <section class="usage-card usage-details" aria-label="用量明细">
             <div class="usage-card-head">
               <div class="usage-card-title">
-                <span>${byHarness ? 'Harness 明细' : '供应商明细'}</span>
+                <span>${byHarness ? '驱动明细' : '供应商明细'}</span>
                 ${daily ? `<span class="usage-card-sub">${data.dailyListDesc.length} 天有记录</span>` : ''}
               </div>
               <div class="usage-detail-controls">
@@ -14940,7 +14971,7 @@
               </div>
               <div class="usage-filter-group">
                 ${renderFilter('node', '节点', nodeFilterIcon, nodeLabel, Boolean(selectedNode), nodeMenuHtml, nodeFilterHint)}
-                ${renderFilter('harness', 'Harness', icon('layers', 13), harnessFilterLabel, u.harnessId !== 'all', harnessMenuHtml)}
+                ${renderFilter('harness', '驱动', icon('layers', 13), harnessFilterLabel, u.harnessId !== 'all', harnessMenuHtml)}
                 ${renderFilter('provider', '供应商', icon('cpu', 13), providerFilterLabel, u.providerId !== 'all', providerMenuHtml)}
                 <div class="usage-search-wrap">
                   <span class="sidebar-search-icon">${icon('search', 12)}</span>
@@ -14995,7 +15026,7 @@
                 <div class="usage-kpi-value mono">${formatTok(data.totals.output)}</div>
                 <div class="usage-kpi-sub mono">
                   <span>含推理 ${formatTok(data.totals.reasoning)}</span>
-                  <span title="主会话 ${data.totals.rootTurns} 回合，子代理 ${data.totals.subTurns} 回合">· ${data.totals.turns} 回合</span>
+                  <span title="主会话 ${data.totals.rootTurns} 轮，子代理 ${data.totals.subTurns} 轮">· 共 ${data.totals.turns} 轮</span>
                 </div>
               </div>
             </section>
@@ -15006,7 +15037,7 @@
                   <span>每日用量</span>
                   <div class="st-seg" role="group" aria-label="统计维度">
                     <button type="button" class="st-seg-btn ${u.viewMode === 'model_provider' ? 'active' : ''}" data-usage-view="model_provider" aria-pressed="${u.viewMode === 'model_provider'}">按供应商</button>
-                    <button type="button" class="st-seg-btn ${u.viewMode === 'harness_model' ? 'active' : ''}" data-usage-view="harness_model" aria-pressed="${u.viewMode === 'harness_model'}">按 Harness</button>
+                    <button type="button" class="st-seg-btn ${u.viewMode === 'harness_model' ? 'active' : ''}" data-usage-view="harness_model" aria-pressed="${u.viewMode === 'harness_model'}">按驱动</button>
                   </div>
                   ${focusLabel ? `
                     <span class="st-badge accent" style="height:24px;padding-right:3px;">
@@ -15052,10 +15083,23 @@
       });
     }
 
+    let renderedScope = null;
     function renderAll() {
-      if (state.settings.scope === 'remote_notifier' && state.mainView === 'usage') {
+      if (isNotifierOnly() && renderedScope !== state.settings.scope) {
+        // 切换身份时清除上一视角的弹窗、浮层和反馈，保留会话本身及其运行状态。
         state.mainView = 'chat';
+        state.activeModal = null;
+        state.previewImage = null;
+        state.nsForm = null;
+        state.dirBrowser = null;
+        state.usage.openMenu = null;
+        resetSettingsPanels(state.settings);
+        dismissWorkbenchPopovers();
+        hideRailTooltip();
+        document.getElementById('rail-tooltip').replaceChildren();
+        document.getElementById('toast-stack').replaceChildren();
       }
+      renderedScope = state.settings.scope;
       // 输入框测高和时间线定位前先同步面板宽度与分隔线。
       syncPanelLayout();
       renderRail();
@@ -15093,6 +15137,7 @@
     }
 
     function stopActiveRun() {
+      if (isNotifierOnly()) return;
       const t = activeThread();
       if (t.status !== 'running') return;
       clearTimeout(t.replyTimer);
@@ -15117,15 +15162,15 @@
       }
       t.status = 'idle';
       t.idleWarning = null;
-      t.preview = '用户已取消当前回合';
+      t.preview = pendingQ.length ? `已取消本轮，${pendingQ.length} 条消息未发送` : '已取消本轮';
       renderAll();
-      showToast('已发送取消运行信号');
+      showToast(t.preview);
     }
 
     function sendUserPrompt() {
       const textarea = document.getElementById('composer-textarea');
       const t = activeThread();
-      if (t.archived || state.settings.scope === 'remote_notifier') return;
+      if (t.archived || isNotifierOnly()) return;
       const nodeObj = state.nodes.find(n => n.id === t.nodeId);
       if (!nodeObj || nodeObj.status !== 'connected') {
         showToast('目标节点当前未连接，请先重连节点');
@@ -15151,7 +15196,7 @@
         const queue = state.queuedByThread[t.id] ??= [];
         queue.push({ id: 'q-' + Date.now(), ...message });
         renderChat();
-        showToast('已排队，等待当前任务完成');
+        showToast('消息已排队，将在本轮结束后发送');
         return;
       }
       startMockReply(t, message);
@@ -15247,6 +15292,7 @@
     }
 
     function openCommandPalette(trigger = document.activeElement) {
+      if (isNotifierOnly()) return;
       state.cmdQuery = '';
       state.cmdActiveIdx = 0;
       state.activeModal = 'cmd';
@@ -15273,6 +15319,14 @@
           }
         }
         return;
+      }
+
+      // 通知转发设备仅响应窗口与受限设置中的操作，旧会话控件不得继续分发。
+      if (isNotifierOnly()) {
+        const shellAction = btn.matches('#zone-rail [data-action="open-settings"], #win-controls-dock [data-action="win-mock"]');
+        const settingsAction = state.activeModal === 'settings' && btn.closest('#modal-root .st-backdrop')
+          && btn.matches('[data-st-action], [data-set-theme], [data-copy-text], [data-close-modal]');
+        if (!shellAction && !settingsAction) return;
       }
 
       // 命令唤起另一弹窗时，沿用命令面板的原始入口。
@@ -15473,10 +15527,9 @@
 
       if (btn.hasAttribute('data-browse-external')) {
         e.stopPropagation();
-        const dk = btn.getAttribute('data-browse-external');
         state.dirMenu = null;
         renderSidebar();
-        showToast(`打开外部原生会话浏览弹窗：${dk.split('::')[1]}（原型占位）`);
+        showToast('原型暂不支持浏览或导入外部会话');
         return;
       }
 
@@ -15503,14 +15556,14 @@
           state.probingNodes[nid] = true;
           nodeObj.status = 'connecting';
           renderAll();
-          showToast(`正在重新连接 ${nodeShortName(nid)}...`);
+          showToast(`正在重新连接 ${nodeShortName(nid)}…`);
           setTimeout(() => {
             delete state.probingNodes[nid];
             nodeObj.status = 'connected';
             delete nodeObj.disconnectReason;
             const edgeThread = state.threads.find(x => x.nodeId === nid);
             if (edgeThread && edgeThread.preview.includes('重连中')) {
-              edgeThread.preview = '节点已恢复连接 · 待命就绪';
+              edgeThread.preview = '节点已重新连接';
             }
             renderAll();
             showToast(`${nodeShortName(nid)} 已重新连接`);
@@ -15728,6 +15781,7 @@
 
       if (btn.hasAttribute('data-st-action')) {
         const stAct = btn.getAttribute('data-st-action');
+        if (isNotifierOnly() && !['select-tab', 'set-reading-width', 'set-density', 'toggle-notif', 'test-notif'].includes(stAct)) return;
         const st = state.settings;
         const caps = resolveSettingsCapabilities(st.scope);
 
@@ -15759,7 +15813,7 @@
           case 'toggle-default-worktree': {
             st.defaultWorktree = !st.defaultWorktree;
             renderModal();
-            showToast(st.defaultWorktree ? '已开启 Git Worktree' : '已关闭 Git Worktree');
+            showToast(st.defaultWorktree ? '新会话默认使用独立工作树' : '新会话默认使用原目录');
             return;
           }
           case 'toggle-keep-awake': {
@@ -15781,7 +15835,7 @@
             state.displayMode = mode;
             renderAll();
             const meta = getDisplayModeMeta(mode);
-            showToast(`默认过程密度已设为「${meta.shortLabel} · ${meta.label}」`);
+            showToast(`已切换至「${meta.shortLabel}」模式`);
             return;
           }
           case 'toggle-notif': {
@@ -15794,7 +15848,7 @@
           }
           case 'test-notif': {
             if (st.notifications.enabled && st.notifications.osPermission === 'granted') {
-              showToast('系统通知预览：「工作台五栏舞台布局与协议对齐」有问题待回答');
+              showToast('系统通知预览：有问题待回答。');
             }
             return;
           }
@@ -16261,7 +16315,7 @@
           case 'refresh-pending': {
             st.devices.lastRefreshedAt = '刚刚（已拉取）';
             renderModal();
-            showToast('已刷新待审请求和已授权设备');
+            showToast('已刷新待审批请求和已授权设备');
             return;
           }
           case 'set-req-role': {
@@ -16338,9 +16392,9 @@
             if (!data) return;
             st.confirm = {
               kind: 'compact-storage',
-              title: '精简历史过程记录',
-              warningBanner: '精简后，部分工具输出和推理记录仅保留首尾预览。',
-              message: `将精简「${nodeShortName(nid)}」上 ${data.eligibleArchivedSessions} 个归档会话和 ${data.eligibleSettledSubagents} 个已结束的子代理中符合条件的过程记录，回收闲置空间。主对话和图片附件永久保留，活跃会话不受影响。`,
+              title: '精简过程记录？',
+              warningBanner: '部分工具输出和推理记录将仅保留开头和结尾的内容。',
+              message: `将精简「${nodeShortName(nid)}」上 ${data.eligibleArchivedSessions} 个归档会话和 ${data.eligibleSettledSubagents} 个已结束的子代理中符合条件的过程记录。主对话、图片附件和活跃会话不受影响。`,
               confirmLabel: '确认精简',
               danger: false,
               payload: nid
@@ -16399,7 +16453,7 @@
               createdAt: '刚刚生成'
             };
             renderModal();
-            showToast(`备份预览已生成，未写入文件`);
+            showToast(`已生成备份预览，未写入文件`);
             return;
           }
           case 'run-doctor': {
@@ -16410,7 +16464,7 @@
             return;
           }
           case 'copy-doctor': {
-            copyText(formatDoctorReport(st.diagnostics), '已复制脱敏自检报告');
+            copyText(formatDoctorReport(st.diagnostics), '已复制脱敏自检报告示例');
             return;
           }
           case 'cancel-confirm': {
@@ -16504,7 +16558,7 @@
                 data.lastCompactNote = `上次精简涉及 ${folded} 个会话（含子代理），回收了 ${freedPages.toLocaleString()} 个空闲页。`;
               }
               renderModal();
-              showToast('历史过程记录已精简');
+              showToast('已精简过程记录（模拟）');
             }
             return;
           }
@@ -16658,7 +16712,7 @@
         state.deleteCleanupWorktree = false;
         state.activeModal = null;
         renderAll();
-        showToast(`已永久删除 ${removed.length} 条归档会话${cleanWt ? '（含受管 Worktree）' : ''}`);
+        showToast(`已永久删除 ${removed.length} 个归档会话${cleanWt ? '及关联工作树目录' : ''}（模拟）`);
         return;
       }
 
@@ -16678,7 +16732,7 @@
           state.deleteCleanupWorktree = false;
           state.activeModal = null;
           renderAll();
-          showToast(`已彻底删除：${removed.title}${cleanWt ? '（含受管 Worktree）' : ''}`);
+          showToast(`已永久删除会话「${removed.title}」${cleanWt ? '及关联工作树目录' : ''}（模拟）`);
         }
         return;
       }
@@ -16841,7 +16895,7 @@
         const ev = t.events.find(x => x.id === evId && x.promptStatus === 'cancelled_queued');
         if (ev) {
           fillComposer(ev);
-          showToast('已填入');
+          showToast('消息已放回输入框');
         }
         return;
       }
@@ -16907,6 +16961,7 @@
         state.displayMode = btn.getAttribute('data-density');
         state.openPopover = null;
         renderChat();
+        showToast(`已切换至「${getDisplayModeMeta(state.displayMode).shortLabel}」模式`);
         return;
       }
 
@@ -17155,7 +17210,7 @@
         state.queuedByThread[id] = queue.filter(q => q !== item);
         if (withdraw) {
           fillComposer(item);
-          showToast('已撤回到输入框');
+          showToast('消息已放回输入框');
         } else {
           item.attachments?.forEach(releaseDraftPreview);
           renderChat();
@@ -17439,7 +17494,7 @@
           provider: f.harnessId,
           model: caps?.defaultModel || null,
           title,
-          preview: '新建会话 · 等待首条指令（零预热）',
+          preview: '等待第一条消息',
           time: '刚刚',
           activityAt: new Date(PROTOTYPE_NOW).toISOString(),
           status: 'idle',
@@ -17547,7 +17602,7 @@
         state.deleteCleanupWorktree = !state.deleteCleanupWorktree;
         renderModal();
       } else if (action === 'toggle-usage' || action === 'open-usage') {
-        if (state.settings.scope === 'remote_notifier') return;
+        if (isNotifierOnly()) return;
         state.mainView = action === 'toggle-usage' && state.mainView === 'usage' ? 'chat' : 'usage';
         state.openPopover = null;
         state.sessionMenu = null;
@@ -17587,12 +17642,13 @@
       } else if (action === 'brand-click') {
         showToast(nodeConnectionSummary().text);
       } else if (action === 'win-mock') {
-        showToast('原型模式：实际 Tauri 桌面壳将调用系统原生窗口控制');
+        showToast('原型暂不支持窗口控制');
       }
     });
 
     // Input & Keyboard Shortcuts
     document.addEventListener('input', (e) => {
+      if (isNotifierOnly()) return;
       if (e.target.id === 'sidebar-search-input') {
         state.searchQuery = e.target.value;
         const pos = e.target.selectionStart;
@@ -17710,6 +17766,10 @@
     });
 
     document.addEventListener('keydown', (e) => {
+      if (isNotifierOnly()) {
+        const settingsShortcut = (e.metaKey || e.ctrlKey) && e.key === ',';
+        if (!settingsShortcut && !(state.activeModal === 'settings' && ['Tab', 'Escape'].includes(e.key))) return;
+      }
       // P0-4: IME Composition Guard — never submit or trigger on Enter while CJK IME is composing
       if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) {
         return;
@@ -17977,6 +18037,7 @@
     });
 
     document.addEventListener('change', (e) => {
+      if (isNotifierOnly()) return;
       if (e.target.id === 'composer-file-input') {
         const files = Array.from(e.target.files || []);
         e.target.value = '';
@@ -17985,6 +18046,7 @@
     });
 
     document.addEventListener('dblclick', (e) => {
+      if (isNotifierOnly()) return;
       if (!state.dirBrowser) return;
       const row = e.target.closest('.ns-db-row[data-ns-db-pick]');
       if (!row || e.target.closest('[data-ns-db-go]')) return;
@@ -17996,6 +18058,7 @@
     });
 
     document.addEventListener('paste', (e) => {
+      if (isNotifierOnly()) return;
       if (e.target.id !== 'composer-textarea') return;
       const items = Array.from(e.clipboardData?.items || []);
       const files = items.filter(it => it.kind === 'file').map(it => it.getAsFile()).filter(Boolean);
@@ -18145,6 +18208,7 @@
       return { x: e.clientX, y: e.clientY };
     }
     document.addEventListener('contextmenu', (e) => {
+      if (isNotifierOnly()) return;
       const msgEl = e.target.closest('[data-msg-context]');
       if (msgEl) {
         e.preventDefault();
