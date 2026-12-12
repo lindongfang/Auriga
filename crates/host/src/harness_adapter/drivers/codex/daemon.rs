@@ -1767,7 +1767,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                                     extra: BTreeMap::new(),
                                 })
                                 .await
-                                .map(|()| true),
+                                .map(|()| false),
                             Err(err) => Err(err),
                         }
                     }
