@@ -1,14 +1,13 @@
 //! 标准 ACP 下行驱动后端入口、`Singleflight` 能力前置探测与会话生命周期装配。
 
 use super::approvals::{
-    attach_acp_diagnostic_observers, build_acp_elicitation_router, cancelled_permission,
-    forward_permission_request, map_driver_error,
+    attach_acp_diagnostic_observers, build_acp_elicitation_router, build_acp_permission_router,
+    map_driver_error,
 };
 use super::preview::{PreviewScopeTracker, drain_update_rx_nonblocking, run_preview_load_loop};
 use super::session::{NativeSessionRoute, wrap_opened_session};
 use crate::harness_adapter::HarnessRegistryConfig;
 use crate::harness_adapter::descriptor::declarative_descriptor_for;
-use crate::harness_adapter::kernel::approvals::wait_subagent_publication_ready;
 use crate::harness_adapter::kernel::probe_cache::{CapabilityProbeCache, ProbeOutcome};
 use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
 use crate::harness_adapter::topology::session_process::{
@@ -25,8 +24,8 @@ use auriga_control_plane::ports::harness::{
 use auriga_harness_driver::{
     AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpLaunchConfig, AcpNegotiatedInfo,
     AcpPermissionDecision, AcpPermissionRequest, AcpPromptCapabilities, AcpProtocolGeneration,
-    AcpUpdateEvent, PermissionCallback, PermissionDecisionOutcome, SessionDeleteParams,
-    SessionListParams, SessionLoadParams, SessionNewParams, SessionResumeParams, connect_acp,
+    AcpUpdateEvent, PermissionDecisionOutcome, SessionDeleteParams, SessionListParams,
+    SessionLoadParams, SessionNewParams, SessionResumeParams, connect_acp,
 };
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessSpec;
@@ -38,7 +37,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 
 static NEXT_FALLBACK_PROBE_CWD_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -305,57 +303,19 @@ impl AcpBackend {
                 root.observe_delegation(event);
             }
         }));
-        let root_events = events_tx.clone();
-        let root_callback: PermissionCallback = Arc::new(move |req| {
-            let events_tx = root_events.clone();
-            Box::pin(async move { forward_permission_request(req, events_tx, None).await })
-        });
-        let child_root = Arc::clone(&native_root);
-        let child_events = events_tx.clone();
-        // 避免测试或外部配置缩短 RPC request_timeout 时误取消子代理审批/提问发布屏障。
         let publication_timeout = runtime.request_timeout.max(Duration::from_secs(2));
-        let child_callback: PermissionCallback = Arc::new(move |req| {
-            let events_tx = child_events.clone();
-            let child_root = Arc::clone(&child_root);
-            Box::pin(async move {
-                let published = child_root
-                    .get()
-                    .and_then(|root| root.subagent_publication(&req.params.session_id));
-                // The driver also cancels this wait on peer cancellation or connection shutdown.
-                if !wait_subagent_publication_ready(
-                    published,
-                    publication_timeout,
-                    &CancellationToken::new(),
-                )
-                .await
-                {
-                    return cancelled_permission();
-                }
-                let subagent_session_id = req.params.session_id.clone();
-                forward_permission_request(req, events_tx, Some(subagent_session_id)).await
-            })
-        });
+        cfg.permission_router = Some(build_acp_permission_router(
+            Arc::clone(&native_root),
+            &events_tx,
+            publication_timeout,
+        ));
         cfg.elicitation_router = Some(build_acp_elicitation_router(
             Arc::clone(&native_root),
-            events_tx.clone(),
+            &events_tx,
             publication_timeout,
         ));
         cfg.announce_elicitation_url = true;
         attach_acp_diagnostic_observers(&mut cfg, &native_root, &events_tx);
-        cfg.permission_router = Some(Arc::new(move |req| {
-            let session_id = &req.session_id;
-            if session_id.trim().is_empty() {
-                return None;
-            }
-            let root = native_root.get()?;
-            if root.id == *session_id {
-                Some(Arc::clone(&root_callback))
-            } else if root.owns_subagent(session_id) {
-                Some(Arc::clone(&child_callback))
-            } else {
-                None
-            }
-        }));
         Ok(cfg)
     }
 
@@ -967,6 +927,7 @@ pub(crate) async fn close_connection(conn: &AcpConnection) -> bool {
 mod tests {
     use super::*;
     use crate::harness_guardrails::HarnessRuntimeStore;
+    use tokio_util::sync::CancellationToken;
     #[test]
     fn adapter_turn_idle_timeout_clamps_zero_and_sets_defaults() {
         use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
