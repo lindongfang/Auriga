@@ -849,12 +849,15 @@ pub trait HarnessPort: Send + Sync {
         })
     }
 
-    /// 在目标工作区拉起并按既有 `native_session_id` 恢复一个下行 ACP 会话。
+    /// 在目标工作区拉起并按既有 `native_session_id` 恢复一个下行会话。
+    /// 默认返回 [`ContractErrorCategory::CapabilityUnsupported`]。
     fn resume_session(
         &self,
-        spec: HarnessLaunchSpec,
-        native_session_id: String,
-    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>>;
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
 
     /// 通过短生命周期只读连接枚举指定工作区下的外部原生会话（不落库，返回后立即回收进程）。
     fn list_external_sessions(
@@ -874,7 +877,8 @@ pub trait HarnessPort: Send + Sync {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
 
-    /// 尽力请求下行 Harness 删除指定原生会话（`-32601` 时返回 `CapabilityUnsupported`）。
+    /// 尽力请求下行 Harness 删除指定原生会话。默认返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    /// `Ok(true)` 表示原生删除成功。仅归档或对端报告未删除时返回 `Ok(false)`。
     fn delete_native_session(
         &self,
         _spec: HarnessLaunchSpec,
@@ -958,5 +962,71 @@ pub trait HarnessPort: Send + Sync {
         _before_native_turn_id: String,
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ConversationPort;
+
+    impl HarnessPort for ConversationPort {
+        fn start_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            panic!("optional operations must not start a session");
+        }
+    }
+
+    #[tokio::test]
+    async fn optional_session_operations_are_rejected_by_minimal_port() {
+        let port: &dyn HarnessPort = &ConversationPort;
+        let spec = HarnessLaunchSpec {
+            harness_id: "minimal".to_owned(),
+            workspace_path: std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            root_session_id: Some("root-session".to_owned()),
+        };
+        let native_id = "native-session".to_owned();
+        let unsupported = ContractErrorCategory::CapabilityUnsupported;
+
+        assert_eq!(
+            port.capabilities(&spec.harness_id).await,
+            HarnessCapabilities::default()
+        );
+        assert_eq!(
+            port.resume_session(spec.clone(), native_id.clone())
+                .await
+                .err(),
+            Some(unsupported)
+        );
+        assert_eq!(
+            port.list_external_sessions(spec.clone(), Some("next-page".to_owned()))
+                .await,
+            Err(unsupported)
+        );
+        assert_eq!(
+            port.preview_external_session(spec.clone(), native_id.clone())
+                .await,
+            Err(unsupported)
+        );
+        assert_eq!(
+            port.delete_native_session(spec.clone(), native_id.clone())
+                .await,
+            Err(unsupported)
+        );
+        assert_eq!(
+            port.fork_thread(spec.clone(), native_id.clone()).await,
+            Err(unsupported)
+        );
+        assert_eq!(
+            port.revert_thread(spec, native_id, "native-turn".to_owned())
+                .await,
+            Err(unsupported)
+        );
     }
 }

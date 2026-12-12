@@ -504,7 +504,29 @@ async fn verify_acp035_read_pool_sync_preview_and_delete() {
     assert_eq!(managed_pids_in(&reg).len(), 1, "仅允许存在唯一共享守护 PID");
 
     verify_acp035_direct_delete_and_resume(&adapter, &spec, &reg, &tmp).await;
-    verify_acp035_delete_fallback_matrix(&adapter, &spec, &wire_log, &tmp).await;
+    verify_acp035_delete_fallback_matrix(&adapter, &spec, &tmp).await;
+}
+
+fn assert_native_delete_requests(wire: &str, thread_id: &str, methods: &[&str]) {
+    let requests: Vec<Value> = wire
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str::<Value>(line).expect("Codex request"))
+        .filter(|request| {
+            matches!(
+                request["method"].as_str(),
+                Some("thread/delete" | "thread/archive")
+            )
+        })
+        .collect();
+    let observed_methods: Vec<&str> = requests
+        .iter()
+        .map(|request| request["method"].as_str().expect("request method"))
+        .collect();
+    assert_eq!(observed_methods, methods);
+    for request in requests {
+        assert_eq!(request["params"]["threadId"], thread_id);
+    }
 }
 
 async fn verify_acp035_direct_delete_and_resume(
@@ -590,8 +612,7 @@ async fn verify_acp035_direct_delete_and_resume(
         "句柄卸载后共享守护 OS PID={shared_pid} 必须持续存活"
     );
     let del_ok_log = std::fs::read_to_string(&wire_del_ok).expect("del ok wire log");
-    assert!(del_ok_log.contains("\"thread/delete\""));
-    assert!(!del_ok_log.contains("\"thread/archive\""));
+    assert_native_delete_requests(&del_ok_log, "ext-thr-1", &["thread/delete"]);
     assert!(
         del_ok_log.contains("UNSUBSCRIBED=ext-thr-1"),
         "句柄停机必须向共享守护发送 thread/unsubscribe：{del_ok_log}"
@@ -606,10 +627,10 @@ async fn verify_acp035_direct_delete_and_resume(
 async fn verify_acp035_delete_fallback_matrix(
     adapter: &HostHarnessAdapter,
     spec: &HarnessLaunchSpec,
-    wire_log: &Path,
     tmp: &TempTestDir,
 ) {
     // 切为 delete_mode=archive_only 并更新命令世代以触发驱逐重建。
+    let wire_archive = tmp.sub("archive-wire.jsonl");
     adapter.set_command(
         "codex",
         HarnessCommandSpec {
@@ -623,23 +644,29 @@ async fn verify_acp035_delete_fallback_matrix(
                 ),
                 (
                     "AURIGA_MOCK_CODEX_LOG".to_owned(),
-                    wire_log.to_string_lossy().into_owned(),
+                    wire_archive.to_string_lossy().into_owned(),
                 ),
             ]),
             ..HarnessCommandSpec::default()
         },
     );
-    assert!(
-        adapter
-            .delete_native_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
-            .await
-            .expect("-32601 should fallback to thread/archive")
+    let archive_result = adapter
+        .delete_native_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
+        .await
+        .expect("-32601 should fallback to thread/archive");
+    let archive_log = std::fs::read_to_string(&wire_archive).expect("archive wire log");
+    assert_native_delete_requests(
+        &archive_log,
+        "ext-thr-1",
+        &["thread/delete", "thread/archive"],
     );
-    let recorded2 = std::fs::read_to_string(wire_log).expect("wire log 2");
-    assert!(recorded2.contains("\"thread/delete\""));
-    assert!(recorded2.contains("\"thread/archive\""));
+    assert!(
+        !archive_result,
+        "archive fallback did not delete the thread"
+    );
 
-    // 双双 -32601 => CapabilityUnsupported；非 -32601 => InternalUnavailable（绝不降级调 archive）。
+    // 双 -32601 返回 CapabilityUnsupported，非 -32601 直接传播。
+    let wire_unsupported = tmp.sub("del-unsupported-wire.jsonl");
     adapter.set_command(
         "codex",
         HarnessCommandSpec {
@@ -648,6 +675,10 @@ async fn verify_acp035_delete_fallback_matrix(
             env_overrides: BTreeMap::from([
                 ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
                 ("AURIGA_MOCK_DELETE_MODE".to_owned(), "none".to_owned()),
+                (
+                    "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                    wire_unsupported.to_string_lossy().into_owned(),
+                ),
             ]),
             ..HarnessCommandSpec::default()
         },
@@ -658,6 +689,12 @@ async fn verify_acp035_delete_fallback_matrix(
             .await
             .err(),
         Some(ContractErrorCategory::CapabilityUnsupported)
+    );
+    let unsupported_log = std::fs::read_to_string(&wire_unsupported).expect("unsupported wire log");
+    assert_native_delete_requests(
+        &unsupported_log,
+        "ext-thr-1",
+        &["thread/delete", "thread/archive"],
     );
     let wire_del_err = tmp.sub("del-err-wire.jsonl");
     adapter.set_command(
@@ -684,11 +721,7 @@ async fn verify_acp035_delete_fallback_matrix(
         Some(ContractErrorCategory::InternalUnavailable)
     );
     let del_err_log = std::fs::read_to_string(&wire_del_err).expect("del err wire log");
-    assert!(del_err_log.contains("\"thread/delete\""));
-    assert!(
-        !del_err_log.contains("\"thread/archive\""),
-        "非 -32601 权限错误绝不允许降级调用 thread/archive：{del_err_log}"
-    );
+    assert_native_delete_requests(&del_err_log, "ext-thr-1", &["thread/delete"]);
     adapter.shutdown().await;
 
     // 2) thread/start 紧邻到达的绑定根审批与未绑定越权审批原子分流。
@@ -3579,6 +3612,10 @@ async fn acp_051_worktree_unsubscribe_and_delete_while_shared_daemon_alive() {
                 "shared_multi_tenant".to_owned(),
             ),
             (
+                "AURIGA_MOCK_DELETE_MODE".to_owned(),
+                "archive_only".to_owned(),
+            ),
+            (
                 "AURIGA_MOCK_CODEX_LOG".to_owned(),
                 wire_log.to_string_lossy().into_owned(),
             ),
@@ -3668,13 +3705,26 @@ async fn acp_051_worktree_unsubscribe_and_delete_while_shared_daemon_alive() {
     assert_eq!(managed_pids_in(host.process_registry()), vec![daemon_pid]);
     assert!(live_os_process_ids().expect("live").contains(&daemon_pid));
 
-    client
+    let native_id = host
+        .control_store()
+        .get_session(&wt_hard_sid)
+        .expect("get session before hard delete")
+        .expect("session exists before hard delete")
+        .native_session_id
+        .expect("native thread ID");
+    let CommandResponse::SessionDeleteHard(deleted) = client
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
-            session_id: wt_hard_sid,
+            session_id: wt_hard_sid.clone(),
             cleanup_worktree: true,
         }))
         .await
-        .expect("hard delete cleanup worktree");
+        .expect("hard delete cleanup worktree")
+    else {
+        panic!("expected SessionDeleteHard");
+    };
+    assert_eq!(deleted.session_id, wt_hard_sid);
+    assert!(deleted.deleted);
+    assert!(deleted.native_delete_attempted);
     assert!(
         !wt_hard_dir.exists(),
         "硬删除后 Worktree 目录必须无锁死立即删除"
@@ -3705,6 +3755,15 @@ async fn acp_051_worktree_unsubscribe_and_delete_while_shared_daemon_alive() {
     assert!(post_text.contains(&format!("pid={daemon_pid};")));
 
     let wire_text = std::fs::read_to_string(&wire_log).expect("wire log");
+    assert_native_delete_requests(
+        &wire_text,
+        decode_codex_native_id(&native_id),
+        &["thread/delete", "thread/archive"],
+    );
+    assert!(
+        !deleted.native_delete_succeeded,
+        "archive fallback did not delete the native thread"
+    );
     let unsub_count = wire_text
         .lines()
         .filter(|l| l.starts_with("UNSUBSCRIBED="))
