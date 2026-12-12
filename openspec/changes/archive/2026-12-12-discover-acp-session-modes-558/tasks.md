@@ -7,7 +7,7 @@
 
 ## 2. 集成交付门禁
 
-- [ ] 2.1 WP3 固定干净集成 commit SHA，独立 tester 与 reviewer 完成验收、检视与问题闭环，PV1–PV4 结果回填计划。
+- [x] 2.1 WP3 固定干净集成 commit SHA，独立 tester 与 reviewer 完成验收、检视与问题闭环，PV1–PV4 结果回填计划。
 
 ## Workflow follow-up
 

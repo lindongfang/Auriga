@@ -11,7 +11,7 @@
 | OpenCode 1.19.6 | 0/无 | 字段缺失，0 | 2/有 | 0/无 | 0/无 |
 | agy 1.5.25 | 0/无 | 4 | 4/有 | 4/有 | 4/有 |
 
-空白临时目录，未启用登录、模式修改及推理。两者均观察到进程从 1 到 0。计数相同不能证明值相同，未验证恢复原始选项及写能力。按 [矩阵说明](../../../docs/test/codex-dual-track-verification.md) 指定经核对版本的程序绝对路径，参数 `["acp"]`，分别用 `matrix-acp`、`agy`，TEST_LOGIN 和 TURNS 均为 0，MODE 未设置。使用本工作树 target，运行 `cargo test -p auriga-host --locked --test real_acp_matrix -- --ignored --exact real_acp_new_fields --nocapture`，再把用例名换成 `real_acp_matrix`。#559 可在原始主干沿用这两条，勿将旧计数改作新观测。
+空白临时目录，未启用登录、模式修改及推理。两者均观察到进程从 1 到 0。计数相同不能证明值相同，未验证恢复原始选项及写能力。按 [矩阵说明](../../../../docs/test/codex-dual-track-verification.md) 指定经核对版本的程序绝对路径，参数 `["acp"]`，分别用 `matrix-acp`、`agy`，TEST_LOGIN 和 TURNS 均为 0，MODE 未设置。使用本工作树 target，运行 `cargo test -p auriga-host --locked --test real_acp_matrix -- --ignored --exact real_acp_new_fields --nocapture`，再把用例名换成 `real_acp_matrix`。#559 可在原始主干沿用这两条，勿将旧计数改作新观测。
 
 ## Goals / Non-Goals
 
@@ -30,7 +30,7 @@
 
 ## 出站启动参数与线缆 JSON 对照表
 
-按 [Harness 原则](../../../docs/architecture/harness.md) 检查实际进程参数与下行帧。
+按 [Harness 原则](../../../../docs/architecture/harness.md) 检查实际进程参数与下行帧。
 
 | 阶段 | 参数或 JSON | 观测与覆写 |
 | --- | --- | --- |

@@ -38,7 +38,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 来源与未知项 [Lens-Harness] 无回写 [Lens-Security] 权限隔离 | PV4 通过、范围明确且高危项收敛 | passed | R1 独立 reviewer 审查基线 `34671b4c` 上六份产物，内部只读方案无 blocker、major 或 minor。用户指定按通用 ACP 能力处理。沿用内部只读方案，厂商适配另行处理，增量核对通过，零发现，无需 R2 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 真实帧和回收 [Lens-Contract] 连接权威 [Lens-Security] 无越权及泄露 | 同提交独立验收与检视通过 | pending | 尚无集成提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 真实帧和回收 [Lens-Contract] 连接权威 [Lens-Security] 无越权及泄露 | 同提交独立验收与检视通过 | passed | 7741df638d7a9fc4041519d5041b76b4f71e13f0 独立 tester 通过，reviewer R1 零发现，无需 R2 |
 
 ## Main E2E
 
@@ -67,6 +67,11 @@ ACP-095 经宿主连接实际可执行文件，空白临时环境，禁用登录
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| ACP-090 至 ACP-095 | 独立 tester | 待集成 | not-run | 开发自测已完成，未独立验收 |
+| ACP-090 至 ACP-092 | 独立 tester | 7741df638d7a9fc4041519d5041b76b4f71e13f0 | passed | 驱动库 41 项通过，逐项核对具体值、来源和扩展 |
+| ACP-093 | 独立 tester | 7741df638d7a9fc4041519d5041b76b4f71e13f0 | passed | 宿主库 148 项、切换集成 17 项通过，4 项默认忽略。实际宿主捕获计数及当前值有无，具体值由驱动测试核对 |
+| ACP-094 | 独立 tester | 7741df638d7a9fc4041519d5041b76b4f71e13f0 | passed | 跨轨并发 14 项通过，D1 波动未复现 |
+| ACP-095 | 独立 tester | 7741df638d7a9fc4041519d5041b76b4f71e13f0 | passed | 两工具各 3 条命令均命中 1 例、退出 0。新建及同 ID 恢复 OpenCode 2 项、agy 4 项，均有当前值，权限分别 0 和 4，关闭后进程归零 |
+
+- Windows 独立复验 PV1–PV4 通过。沙箱限制进程枚举，初轮停滞进程已结束，获准扩大权限后复跑通过。证据在 	esting/runs/discover-acp-session-modes-558/independent/。未运行 macOS、Linux、实机写入、登录及推理，不推断恢复前后具体值相同。
 
 - 问题关闭依据为 none。
