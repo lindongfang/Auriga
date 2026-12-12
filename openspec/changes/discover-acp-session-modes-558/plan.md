@@ -63,10 +63,10 @@ ACP-095 经宿主连接实际可执行文件，空白临时环境，禁用登录
 
 ## Verification Results
 
-- Windows 主干采样见 design.md，原有四次测试退出 0，仅作基线。PV4 两项规划校验通过，六例仅通过结构检查。
+- Windows 主干采样见 design.md，原有四次测试退出 0，仅作基线。PV4 两项规划校验通过，六例已定义。开发自测在 testing/runs/discover-acp-session-modes-558/ 留存。ACP-090 初次断言空列表失败，补解析后驱动 41、宿主库 148、切换集成 17 项通过。跨轨并发一次 D1 日志非空断言失败，串行复跑 14 项通过。实机两个样本各三项通过，见矩阵说明。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| ACP-090 至 ACP-095 | 独立 tester | 待集成 | not-run | 未实施，未独立验收 |
+| ACP-090 至 ACP-095 | 独立 tester | 待集成 | not-run | 开发自测已完成，未独立验收 |
 
 - 问题关闭依据为 none。
