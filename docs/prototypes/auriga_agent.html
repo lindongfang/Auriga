@@ -4987,6 +4987,8 @@
 
     .toast-stack {
       position: fixed;
+      max-width: min(480px, calc(100vw - var(--rail-w) - var(--right-rail-w) - 24px));
+      overflow-wrap: anywhere;
       right: 52px;
       bottom: 18px;
       z-index: 80;
@@ -5000,8 +5002,6 @@
         top: 70px;
         bottom: auto;
         right: calc(var(--right-rail-w) + 12px);
-        max-width: calc(100vw - var(--rail-w) - var(--right-rail-w) - 24px);
-        overflow-wrap: anywhere;
       }
     }
     .toast-item {
@@ -7470,7 +7470,7 @@
             aurigaManagedTotalBytes: 1374 * 1024 * 1024,
             diskAvailableBytes: Math.round(64.2 * 1024 * 1024 * 1024),
             softWarnings: [
-              { message: '会话历史数据库有 18.5% 的空间闲置，精简过程记录后预计可回收 140 MB。' }
+              { kind: 'compact-storage', message: '会话历史数据库有 18.5% 的空间闲置，精简过程记录后预计可回收 140 MB。' }
             ],
             eligibleArchivedSessions: 22,
             eligibleSettledSubagents: 58,
@@ -8287,6 +8287,8 @@
     let stIssuedPairingSecret = null;
     let stIssuedPairingTimer = null;
     let stPendingPairingRaw = null;
+    let pairingPreviewTimer = null;
+    const pairingExpiredMessage = '配对码已过期，请在目标节点重新生成。';
 
     const SETTINGS_GROUPS = ['工作台', '运行环境', '远程接入', '系统'];
 
@@ -8528,22 +8530,18 @@
         return { ok: false, message: 'SPKI SHA-256 指纹须为完整 64 位十六进制串' };
       }
       const expMs = Number(expStr);
-      if (!Number.isFinite(expMs) || expMs <= Date.now()) {
-        return { ok: false, message: '配对码已过期或时间无效，请在目标节点重新生成' };
-      }
+      if (!Number.isSafeInteger(expMs)) return { ok: false, message: '配对码中的时间无效，请在目标节点重新生成。' };
+      if (expMs <= Date.now()) return { ok: false, message: pairingExpiredMessage };
       if (!secretPart || secretPart.length < 12) {
         return { ok: false, message: '配对凭据完整性校验失败' };
       }
-      const remainSec = Math.max(1, Math.round((expMs - Date.now()) / 1000));
-      const min = String(Math.floor(remainSec / 60)).padStart(2, '0');
-      const sec = String(remainSec % 60).padStart(2, '0');
       return {
         ok: true,
         preview: {
           nodeId,
           url,
           spkiGrouped: formatSpkiGrouped(spkiHex),
-          expiresInLabel: `${min}:${sec}`
+          expiresAtMs: expMs
         }
       };
     }
@@ -8572,6 +8570,51 @@
         lines.push(`Harness[${h.id}] (${h.source}): ${ready ? `ready · v${h.version}` : 'not detected'}`);
       });
       return lines.join('\n');
+    }
+
+    function stopPairingPreviewTimer() {
+      clearTimeout(pairingPreviewTimer);
+      pairingPreviewTimer = null;
+    }
+
+    function clearPairingPreview(error = null) {
+      stopPairingPreviewTimer();
+      stPendingPairingRaw = null;
+      const drawer = state.settings.pairingDrawer;
+      if (!drawer || drawer.stage !== 'input') return;
+      drawer.preview = null;
+      drawer.error = error;
+      document.getElementById('pairing-preview')?.remove();
+      const hint = document.getElementById('pairing-input-error');
+      if (hint) {
+        hint.textContent = error || '';
+        hint.classList.toggle('hidden', !error);
+      }
+      const submit = document.querySelector('[data-st-action="submit-pairing"]');
+      if (submit) submit.disabled = true;
+    }
+
+    function syncPairingPreviewTimer() {
+      stopPairingPreviewTimer();
+      const badge = document.getElementById('pairing-preview-time');
+      const drawer = state.settings.pairingDrawer;
+      if (!badge || !drawer?.preview || drawer.stage !== 'input') {
+        stPendingPairingRaw = null;
+        return;
+      }
+      function tick() {
+        const ms = drawer.preview.expiresAtMs - Date.now();
+        if (ms <= 0) {
+          clearPairingPreview(pairingExpiredMessage);
+          return;
+        }
+        const seconds = Math.ceil(ms / 1000);
+        const time = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+        badge.className = seconds <= 30 ? 'st-badge warn' : 'st-badge ok';
+        badge.textContent = seconds <= 30 ? `即将过期，剩余 ${time}` : `剩余有效时间 ${time}`;
+        pairingPreviewTimer = setTimeout(tick, ms - (seconds - 1) * 1000);
+      }
+      tick();
     }
 
     function stopPairingCountdown() {
@@ -8814,7 +8857,7 @@
       const bar = document.getElementById('ns-db-target-bar');
       if (bar) {
         bar.innerHTML = `
-          <span style="color:var(--text-muted);flex-shrink:0;">已选目标</span>
+          <span style="color:var(--text-muted);flex-shrink:0;">已选目录</span>
           <span class="truncate mono" style="color:var(--text-primary);font-weight:550;flex:1;" title="${escapeHtml(target)}">${escapeHtml(target)}</span>
           ${isGit ? '<span class="ns-tag">Git 仓库</span>' : ''}
         `;
@@ -8987,7 +9030,7 @@
 
             <div class="ns-db-foot">
               <div id="ns-db-target-bar" class="ns-db-target-bar">
-                <span style="color:var(--text-muted);flex-shrink:0;">已选目标</span>
+                <span style="color:var(--text-muted);flex-shrink:0;">已选目录</span>
                 <span class="truncate mono" style="color:var(--text-primary);font-weight:550;flex:1;" title="${escapeHtml(effectiveTarget)}">${escapeHtml(effectiveTarget)}</span>
                 ${targetIsGit ? '<span class="ns-tag">Git 仓库</span>' : ''}
               </div>
@@ -9119,6 +9162,11 @@
         return;
       }
       showToast(successMessage);
+    }
+
+    function toastSessionName(title) {
+      const chars = Array.from(title);
+      return chars.length > 48 ? chars.slice(0, 35).join('') + '…' + chars.slice(-12).join('') : title;
     }
 
     function showToast(text) {
@@ -10513,7 +10561,7 @@
           thread.events = [...thread.olderEvents, ...thread.events];
           state.loadedOlderByThread[thread.id] = true;
           delete status.dataset.phase;
-          status.textContent = '已到达对话开头';
+          status.textContent = '已显示全部历史消息';
           if (anchor) {
             const shift = anchor.getBoundingClientRect().top - top;
             sc.scrollTop += shift;
@@ -10748,7 +10796,7 @@
       const historyLoaded = state.loadedOlderByThread[t.id];
       const hasOlder = !historyLoaded && t.olderEvents?.length > 0;
       const historyStatus = hasOlder || historyLoaded
-        ? `<div class="timeline-history" role="status">${historyLoaded ? '已到达对话开头' : ''}</div>`
+        ? `<div class="timeline-history" role="status">${historyLoaded ? '已显示全部历史消息' : ''}</div>`
         : '';
 
       const formatEvStamp = (ev) => {
@@ -13369,6 +13417,14 @@
         </div>`;
     }
 
+    function compactTargets(data, completed = false) {
+      if (!data) return '';
+      const parts = [];
+      if (data.eligibleArchivedSessions > 0) parts.push(`${data.eligibleArchivedSessions} 个归档会话`);
+      if (data.eligibleSettledSubagents > 0) parts.push(`${data.eligibleSettledSubagents} 个${completed ? '' : '已结束的'}子代理`);
+      return parts.join('和 ');
+    }
+
     function renderSettingsStorage(caps) {
       const st = state.settings;
       const storageNodes = sortedNodes().filter(n => Boolean(st.storageByNode[n.id]));
@@ -13385,7 +13441,8 @@
       const hasWarnings = Array.isArray(data.softWarnings) && data.softWarnings.length > 0;
       const showPath = caps.canViewStorageHostPath(targetNode.id);
       const subSharePct = (data.subagentShareBps / 100).toFixed(1);
-      const candidateText = `涉及 ${data.eligibleArchivedSessions} 个归档会话和 ${data.eligibleSettledSubagents} 个已结束的子代理`;
+      const targets = compactTargets(data);
+      const candidateText = targets ? `涉及 ${targets}` : '暂无可精简的过程记录';
       const renderStorageCell = (label, value) => `
         <div class="st-meta-cell">
           <span class="st-meta-label">${escapeHtml(label)}</span>
@@ -13486,7 +13543,7 @@
                 <div class="st-row-title">${escapeHtml(candidateText)}</div>
                 <div class="st-row-sub">${data.lastCompactNote ? escapeHtml(data.lastCompactNote) : '精简后保留主对话和图片附件，不影响活跃会话。'}</div>
               </div>
-              <button type="button" class="btn-secondary" data-st-action="confirm-compact-storage">精简过程记录</button>
+              <button type="button" class="btn-secondary" data-st-action="confirm-compact-storage" ${targets ? '' : 'disabled'}>精简过程记录</button>
             </div>
           </div>
         </div>`;
@@ -13610,11 +13667,11 @@
       const localOnline = Boolean(localNode && localNode.status === 'connected');
       const meta = st.nodesMeta['local-mac'] || { desktopVersion: '0.5.2', hostVersion: '0.5.2' };
       const hostVersionLabel = !caps.isLocalAdmin
-        ? '未连接本机宿主（远程受限视角）'
+        ? '当前设备无权查看本机服务版本'
         : localOnline
           ? `v${meta.hostVersion}`
-          : '本机宿主已断开';
-      const summaryText = `Auriga Desktop v${meta.desktopVersion} | Local Host: ${hostVersionLabel} | Protocol v1 | License: Apache-2.0`;
+          : '本机服务已断开';
+      const summaryText = `Auriga Desktop v${meta.desktopVersion} | 本机服务版本：${hostVersionLabel} | Protocol v1 | License: Apache-2.0`;
       return `
         <div class="st-pane-inner">
           <div class="st-page-head">
@@ -13644,7 +13701,7 @@
                   <span class="st-meta-value mono">v${escapeHtml(meta.desktopVersion)}</span>
                 </div>
                 <div class="st-meta-cell">
-                  <span class="st-meta-label">本机宿主版本</span>
+                  <span class="st-meta-label">本机服务版本</span>
                   <span class="st-meta-value mono">${escapeHtml(hostVersionLabel)}</span>
                 </div>
                 <div class="st-meta-cell">
@@ -13754,12 +13811,12 @@
                   <div class="ns-label"><span>单次配对码</span></div>
                   <input id="st-pairing-input" type="password" autocomplete="off" class="st-input mono" placeholder="auriga-pair:v1:..." aria-label="单次配对码" />
                 </div>
-                ${pd.error ? `<div class="ns-hint error">${icon('alert-triangle', 12)}<span>${escapeHtml(pd.error)}</span></div>` : ''}
+                <div id="pairing-input-error" role="alert" class="ns-hint error ${pd.error ? '' : 'hidden'}">${escapeHtml(pd.error || '')}</div>
                 ${pd.preview ? `
-                  <div class="st-card" data-testid="pairing-preview-card">
+                  <div id="pairing-preview" class="st-card" data-testid="pairing-preview-card">
                     <div class="st-card-head">
                       <span>核对连接信息</span>
-                      <span class="st-badge ok">剩余有效时间 ${escapeHtml(pd.preview.expiresInLabel)}</span>
+                      <span id="pairing-preview-time" class="st-badge ok"></span>
                     </div>
                     <div class="st-row-col">
                       ${renderPairingDetails(pd.preview)}
@@ -14039,6 +14096,7 @@
       app.inert = Boolean(layer);
       document.getElementById('win-controls-dock').inert = Boolean(layer);
       renderModalContent();
+      syncPairingPreviewTimer();
       if (!layer) {
         restoreFocus(lastModalFocusReturn, document);
         lastModalFocusReturn = null;
@@ -15948,10 +16006,16 @@
             return;
           }
           case 'submit-pairing': {
-            if (!st.pairingDrawer || !st.pairingDrawer.preview || !stPendingPairingRaw) return;
+            const drawer = st.pairingDrawer;
+            if (drawer?.stage !== 'input' || !drawer.preview || !stPendingPairingRaw) return;
+            const checked = parseFailClosedPairingCode(stPendingPairingRaw);
+            if (!checked.ok) {
+              clearPairingPreview(checked.message);
+              return;
+            }
             st.pairingDrawer = {
               stage: 'waiting',
-              preview: st.pairingDrawer.preview,
+              preview: checked.preview,
               error: null,
               requestId: `req-2a-${String(Date.now()).slice(-6)}`
             };
@@ -16388,13 +16452,13 @@
           }
           case 'confirm-compact-storage': {
             const nid = st.storageNodeId || (state.nodes.find(n => n.kind === 'local') || state.nodes[0]).id;
-            const data = st.storageByNode[nid];
-            if (!data) return;
+            const targets = compactTargets(st.storageByNode[nid]);
+            if (!targets) return;
             st.confirm = {
               kind: 'compact-storage',
               title: '精简过程记录？',
               warningBanner: '部分工具输出和推理记录将仅保留开头和结尾的内容。',
-              message: `将精简「${nodeShortName(nid)}」上 ${data.eligibleArchivedSessions} 个归档会话和 ${data.eligibleSettledSubagents} 个已结束的子代理中符合条件的过程记录。主对话、图片附件和活跃会话不受影响。`,
+              message: `将精简「${nodeShortName(nid)}」上 ${targets}中符合条件的过程记录。主对话、图片附件和活跃会话不受影响。`,
               confirmLabel: '确认精简',
               danger: false,
               payload: nid
@@ -16545,18 +16609,25 @@
               showToast('已撤销设备信任与关联绑定');
             } else if (cf.kind === 'compact-storage') {
               const data = st.storageByNode[cf.payload];
-              if (data) {
-                const folded = data.eligibleArchivedSessions + data.eligibleSettledSubagents;
-                const freedPages = data.transcriptFreelistPages;
-                const freedBytes = Math.round(data.transcriptFreelistBytes * 0.85);
-                data.eligibleArchivedSessions = 0;
-                data.eligibleSettledSubagents = 0;
-                data.transcriptFreelistBytes = Math.max(0, data.transcriptFreelistBytes - freedBytes);
-                data.transcriptFreelistPages = 0;
-                data.transcriptDbBytes = Math.max(data.transcriptUsedBytes, data.transcriptDbBytes - freedBytes);
-                data.aurigaManagedTotalBytes = data.controlDbBytes + data.transcriptDbBytes + data.transcriptWalBytes + data.blobsTotalBytes;
-                data.lastCompactNote = `上次精简涉及 ${folded} 个会话（含子代理），回收了 ${freedPages.toLocaleString()} 个空闲页。`;
+              const completedTargets = compactTargets(data, true);
+              if (!completedTargets || cf.payload !== st.storageNodeId) {
+                renderModal();
+                return;
               }
+              // 模拟按整页回收 85% 的空闲页，所有容量均使用同一回收量。
+              const pages = data.transcriptFreelistPages;
+              const freedPages = Math.round(pages * 0.85);
+              const freedBytes = pages ? Math.round(data.transcriptFreelistBytes / pages * freedPages) : 0;
+              data.transcriptFreelistPages -= freedPages;
+              data.transcriptFreelistBytes -= freedBytes;
+              data.transcriptDbBytes -= freedBytes;
+              data.aurigaManagedTotalBytes -= freedBytes;
+              if (data.diskAvailableBytes !== null) data.diskAvailableBytes += freedBytes;
+              data.subagentShareBps = Math.round(data.subagentEventsBytes * 10000 / Math.max(1, data.transcriptDbBytes));
+              data.lastCompactNote = `上次精简了 ${completedTargets}的过程记录。`;
+              data.eligibleArchivedSessions = 0;
+              data.eligibleSettledSubagents = 0;
+              data.softWarnings = data.softWarnings.filter(w => w.kind !== 'compact-storage');
               renderModal();
               showToast('已精简过程记录（模拟）');
             }
@@ -16573,7 +16644,7 @@
           target.pinned = !target.pinned;
           state.sessionMenu = null;
           renderSidebar();
-          showToast(target.pinned ? `已置顶会话：${target.title}` : `已取消置顶：${target.title}`);
+          showToast(target.pinned ? `已置顶会话：${toastSessionName(target.title)}` : `已取消置顶：${toastSessionName(target.title)}`);
         }
         return;
       }
@@ -16612,7 +16683,7 @@
           state.activeModal = null;
           state.renameTargetId = null;
           renderAll();
-          showToast(`会话已重命名为：${nextTitle}`);
+          showToast(`会话已重命名为：${toastSessionName(nextTitle)}`);
         }
         return;
       }
@@ -16639,7 +16710,7 @@
             }
           }
           renderAll();
-          showToast(target.archived ? `已归档：${target.title}` : `已恢复会话：${target.title}`);
+          showToast(target.archived ? `已归档：${toastSessionName(target.title)}` : `已恢复会话：${toastSessionName(target.title)}`);
         }
         return;
       }
@@ -16732,7 +16803,7 @@
           state.deleteCleanupWorktree = false;
           state.activeModal = null;
           renderAll();
-          showToast(`已永久删除会话「${removed.title}」${cleanWt ? '及关联工作树目录' : ''}（模拟）`);
+          showToast(`已永久删除会话「${toastSessionName(removed.title)}」${cleanWt ? '及关联工作树目录' : ''}（模拟）`);
         }
         return;
       }
@@ -17189,7 +17260,7 @@
                 timestamp: stamp,
                 duration: '0.5s',
                 model: (state.overridesByThread[t.id] || {}).model || t.model,
-                text: `已按修改后的指令重新推理（已回退此前后续对话轮次，磁盘文件未改动）。`
+                text: `已根据修改后的消息重新回复。后续对话已回退，磁盘文件未改动。`
               });
               t.status = 'done';
               renderAfterReply(t);
@@ -17349,7 +17420,7 @@
           ev.answered = !isSkip;
           ev.skipped = isSkip;
           t.status = t.events.find(isPendingGate)?.type || 'running';
-          t.preview = isSkip ? '已跳过提问 · 继续执行中' : '已提交澄清 · 正在推进补丁';
+          t.preview = isSkip ? '已跳过本组问题' : '已提交回答';
           if (t.planChecklist && Array.isArray(t.planChecklist.items)) {
             const curItem = t.planChecklist.items.find(item => item.status === 'in_progress');
             if (curItem) curItem.status = 'completed';
@@ -17360,7 +17431,7 @@
             if (row) row.status = 'done';
           }
           renderAll();
-          showToast(isSkip ? '已跳过本组问题' : '已提交回答');
+          showToast(t.preview);
         }
         return;
       }
@@ -17513,7 +17584,7 @@
         state.collapsedNodes[targetNodeId] = false;
         state.collapsedDirs[`${targetNodeId}::${targetDir}`] = false;
         renderAll();
-        showToast(`已创建模拟会话「${title}」`);
+        showToast(`已创建模拟会话「${toastSessionName(title)}」`);
         return;
       }
 
@@ -17717,17 +17788,17 @@
         if (next) { next.focus(); next.setSelectionRange(pos, pos); }
       } else if (e.target.id === 'st-pairing-input') {
         const raw = e.target.value;
+        clearPairingPreview();
         if (hasPairingPrefix(raw)) {
           e.target.value = '';
           const res = parseFailClosedPairingCode(raw);
           if (res.ok) {
             stPendingPairingRaw = raw.trim();
-            state.settings.pairingDrawer = { preview: res.preview, error: null };
+            state.settings.pairingDrawer.preview = res.preview;
+            renderModal();
           } else {
-            stPendingPairingRaw = null;
-            state.settings.pairingDrawer = { preview: null, error: res.message };
+            clearPairingPreview(res.message);
           }
-          renderModal();
         }
       } else if (e.target.id === 'st-catalog-search' && state.settings.harnessView && state.settings.harnessView.mode === 'add') {
         state.settings.harnessView.search = e.target.value;
