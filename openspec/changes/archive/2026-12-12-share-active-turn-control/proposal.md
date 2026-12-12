@@ -33,4 +33,4 @@ ACP 和 Codex 的活跃回合都要处理静默、待决交互、软取消宽限
 
 ## Exploration
 
-对照 [ADR-0029](../../../docs/architecture/decisions.md)、[Harness 管控原则](../../../docs/architecture/harness.md) 与[领域术语表](../../../docs/glossary.md)，沿用驱动各自的等待分支和状态所有者。两轨的更新、终态与定时器先后确有不同，无须改变公开规格或新增术语。
+对照 [ADR-0029](../../../../docs/architecture/decisions.md)、[Harness 管控原则](../../../../docs/architecture/harness.md) 与[领域术语表](../../../../docs/glossary.md)，沿用驱动各自的等待分支和状态所有者。两轨的更新、终态与定时器先后确有不同，无须改变公开规格或新增术语。
