@@ -42,7 +42,7 @@
 | openspec/specs/client-protocol/spec.md | 受控宿主机目录创建强类型指令契约 | `host_create_directory` 往返编解码、路径脱敏、写令牌鉴权、细化错误透传及 43 变体跨端零漂移 | PROT-041 |
 | openspec/specs/client-protocol/spec.md | 回合静默软提示实时状态契约 | `TurnIdleWarningPayload` 与 `SessionSummary.idleWarning` 往返编解码及旧版兼容 | PROT-042 |
 | openspec/specs/client-protocol/spec.md | 本机登录环境重载与驱动平滑换代强类型指令契约 | `harness_reload_env` 往返编解码、全量脱敏、本机管理权鉴与 `Ephemeral` 占位路由 | PROT-043 |
-| openspec/specs/client-protocol/spec.md | 声明式按需集成 Harness 配置与目录契约扩展 | `HarnessCatalogEntry`、声明式配置字段与 `harness_config_remove` 往返、脱敏、旧版兼容及 45 变体跨端零漂移 | PROT-044 |
+| openspec/specs/client-protocol/spec.md | 声明式按需集成 Harness 配置与目录契约扩展 | `HarnessCatalogEntry`、声明式配置字段与 `harness_config_remove` 往返、脱敏、旧版兼容及 45 变体跨端零漂移 | PROT-044、ACP-083 |
 | openspec/specs/client-protocol/spec.md | URL 模式网页授权契约、`elicitation_open_url` 指令与只读诊断提示卡片（46 变体） | ElicitationMode::Url、elicitation_open_url 与 DiagnosticNotice 往返编解码、全脱敏与 46 变体零漂移 | PROT-045 |
 | openspec/specs/client-protocol/spec.md | 扩展驱动交互/模态能力矩阵与声明式会话/轮次选项契约 | 新增能力位与扩展选项契约的 v1 前向兼容、敏感脱敏及 46 变体零漂移导出 | PROT-046、PROT-047 |
 

@@ -2602,10 +2602,16 @@ mod runtime_tests {
             Box::new(super::FixedJwsVerifier),
         ));
         let mut cfg = AppConfig::new("async-doctor");
-        cfg.doctor_probe = Arc::new(|| {
-            Box::pin(async {
+        let probe_failed = Arc::new(AtomicBool::new(false));
+        let probe_failed_for_callback = Arc::clone(&probe_failed);
+        cfg.doctor_probe = Arc::new(move || {
+            let probe_failed = Arc::clone(&probe_failed_for_callback);
+            Box::pin(async move {
                 tokio::time::sleep(Duration::from_millis(15)).await;
-                auriga_contract::HostDoctorSummary {
+                if probe_failed.load(Ordering::Relaxed) {
+                    return Err(ContractErrorCategory::InternalUnavailable);
+                }
+                Ok(auriga_contract::HostDoctorSummary {
                     os: "test-os".to_owned(),
                     arch: "x86_64".to_owned(),
                     data_dir_ok: true,
@@ -2618,7 +2624,7 @@ mod runtime_tests {
                     harnesses: Vec::new(),
                     effective_log_level: auriga_contract::HostLogLevel::Info,
                     log_level_elevated: false,
-                }
+                })
             })
         });
         let app = Arc::new(ControlPlaneApp::new(
@@ -2659,6 +2665,21 @@ mod runtime_tests {
             }
             other => panic!("预期 HostDoctor 成功，实际为：{other:?}"),
         }
+        probe_failed.store(true, Ordering::Relaxed);
+        let outcome = app
+            .execute_idempotent_command(
+                &grant,
+                "doc-req-2",
+                CommandPayload::HostDoctor(auriga_contract::EmptyCommandParams {}),
+            )
+            .await;
+        assert!(matches!(
+            outcome,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InternalUnavailable,
+                ..
+            }
+        ));
     }
 
     #[tokio::test]

@@ -14,10 +14,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use auriga_contract::{
-    ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse, EmptyCommandParams,
-    HarnessDoctorEntry, HelloFrame, HostBackupCreateParams, HostLogLevel, KeyProtectionLevel,
-    RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole, ServerFrame,
-    StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult,
+    ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
+    ContractErrorCategory, EmptyCommandParams, HarnessDoctorEntry, HelloFrame,
+    HostBackupCreateParams, HostLogLevel, KeyProtectionLevel, RemoteEnableParams,
+    RemotePairingCodeParams, RemotePeerRole, ServerFrame, StorageCompactColdParams,
+    StorageCompactColdResult, StorageStatsResult,
 };
 use auriga_host::{
     CLI_NAME, DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, LocalAdminRpcError,
@@ -993,42 +994,31 @@ struct DoctorStatusProbe {
 fn probe_doctor_status(
     paths: &HostPaths,
     cli_allow_linux_keyfile_fallback: bool,
-) -> DoctorStatusProbe {
-    let endpoint_opt = LocalOwnerEndpoint::for_data_dir(&paths.data_dir).ok();
-    let online_doctor = endpoint_opt
-        .as_ref()
-        .and_then(|ep| {
-            execute_local_admin_rpc(
-                ep,
-                CommandPayload::HostDoctor(EmptyCommandParams {}),
-                Duration::from_secs(3),
-            )
-            .ok()
-        })
-        .and_then(|resp| match resp {
-            CommandResponse::HostDoctor(summary) => Some(summary),
-            _ => None,
-        });
-    let lock_active = online_doctor.is_some();
+) -> Result<DoctorStatusProbe, String> {
+    let endpoint = LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
+        .map_err(|_| "无法计算本机通道端点".to_owned())?;
+    let online_doctor = match execute_local_admin_rpc_detailed(
+        &endpoint,
+        CommandPayload::HostDoctor(EmptyCommandParams {}),
+        Duration::from_secs(3),
+    ) {
+        Ok(CommandResponse::HostDoctor(summary)) => Some(summary),
+        Ok(_) => return Err("收到非预期宿主诊断响应".to_owned()),
+        Err(LocalAdminRpcError::Command(message)) => return Err(redact_sensitive_text(&message)),
+        Err(LocalAdminRpcError::Connect(_)) => None,
+    };
 
     if let Some(online) = online_doctor {
-        let storage = endpoint_opt
-            .as_ref()
-            .and_then(|ep| {
-                execute_local_admin_rpc(
-                    ep,
-                    CommandPayload::StorageStats(EmptyCommandParams {}),
-                    Duration::from_secs(5),
-                )
-                .ok()
-            })
-            .and_then(|resp| match resp {
-                CommandResponse::StorageStats(stats) => Some(stats),
-                _ => None,
-            })
-            .unwrap_or_default();
-        return DoctorStatusProbe {
-            lock_active,
+        let storage = match execute_local_admin_rpc(
+            &endpoint,
+            CommandPayload::StorageStats(EmptyCommandParams {}),
+            Duration::from_secs(5),
+        ) {
+            Ok(CommandResponse::StorageStats(stats)) => stats,
+            _ => StorageStatsResult::default(),
+        };
+        return Ok(DoctorStatusProbe {
+            lock_active: true,
             keyring_available: online.keyring_available,
             key_protection: online.key_protection,
             key_degraded: online.key_degraded,
@@ -1040,7 +1030,7 @@ fn probe_doctor_status(
             )),
             online_harnesses: Some(online.harnesses),
             storage,
-        };
+        });
     }
 
     let storage_policy = load_storage_ops_config(&paths.data_dir);
@@ -1049,13 +1039,13 @@ fn probe_doctor_status(
     let allow_fallback =
         resolve_allow_linux_keyfile_fallback(&paths.data_dir, cli_allow_linux_keyfile_fallback);
     let policy = build_keyvault_policy(&paths.data_dir, true, allow_fallback, None);
-    match load_node_key_if_exists(&policy) {
+    Ok(match load_node_key_if_exists(&policy) {
         Ok(Some(key)) => {
             let level = map_key_protection_level(key.metadata().protection_level);
             let tampered = device_cli::inspect_offline_trust_tampered_count(&paths.data_dir, &key)
                 .unwrap_or(0);
             DoctorStatusProbe {
-                lock_active,
+                lock_active: false,
                 keyring_available: is_keyring_available(level),
                 key_protection: level,
                 key_degraded: matches!(level, KeyProtectionLevel::DegradedKeyFile),
@@ -1067,7 +1057,7 @@ fn probe_doctor_status(
             }
         }
         _ => DoctorStatusProbe {
-            lock_active,
+            lock_active: false,
             keyring_available: false,
             key_protection: KeyProtectionLevel::Unknown,
             key_degraded: false,
@@ -1077,50 +1067,32 @@ fn probe_doctor_status(
             online_harnesses: None,
             storage,
         },
-    }
+    })
 }
 
 fn resolve_doctor_harnesses(
     adapter: &HostHarnessAdapter,
     online_harnesses: Option<Vec<HarnessDoctorEntry>>,
     probe_acp: bool,
-) -> Vec<HarnessDoctorEntry> {
+) -> Result<Vec<HarnessDoctorEntry>, ContractErrorCategory> {
     if !probe_acp && let Some(online) = online_harnesses {
-        return online;
+        return Ok(online);
     }
 
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+    let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-    else {
-        return online_harnesses.unwrap_or_default();
-    };
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
 
-    let out = match online_harnesses {
-        None => rt.block_on(adapter.inspect_harness_doctor_entries(probe_acp)),
-        Some(mut online) => {
-            if probe_acp {
-                for entry in &mut online {
-                    if entry.enabled && entry.binary_found {
-                        match rt.block_on(
-                            adapter.probe_single_acp_handshake_for_doctor(&entry.harness_id),
-                        ) {
-                            Ok(ver) => {
-                                entry.acp_probe_ok = Some(true);
-                                entry.version_summary = ver;
-                            }
-                            Err(_) => {
-                                entry.acp_probe_ok = Some(false);
-                            }
-                        }
-                    }
-                }
+    if let Some(online) = online_harnesses {
+        for entry in online {
+            if adapter.inspect_driver_track(&entry.harness_id)? != entry.capabilities.driver_track {
+                return Err(ContractErrorCategory::InternalUnavailable);
             }
-            online
         }
-    };
-    drop(rt);
-    out
+    }
+    // 显式探测在 CLI 进程执行，报告同一进程解析的路径、能力和探测结果。
+    rt.block_on(adapter.inspect_harness_doctor_entries(probe_acp))
 }
 
 fn run_doctor(opts: &CliOptions) -> ExitCode {
@@ -1159,7 +1131,13 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         online_log_level,
         online_harnesses,
         storage,
-    } = probe_doctor_status(&paths, opts.allow_linux_keyfile_fallback);
+    } = match probe_doctor_status(&paths, opts.allow_linux_keyfile_fallback) {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("{CLI_NAME}: 查询宿主诊断失败：{error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let (effective_log_level, log_level_elevated) =
         if let Some((level, elevated)) = online_log_level {
             (level, elevated || level.is_elevated())
@@ -1168,26 +1146,22 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
             (summary.effective_log_level, summary.log_level_elevated)
         };
 
-    // 离线纯本地环境快照探测：仅检查 PATH 目录项和可执行文件存在性，绝不拉起外部进程且不输出环境变量值。
-    let default_ids = adapter.doctor_harness_ids();
+    let harnesses = match resolve_doctor_harnesses(&adapter, online_harnesses, opts.probe_acp) {
+        Ok(harnesses) => harnesses,
+        Err(category) => {
+            eprintln!("{CLI_NAME}: Harness 诊断失败（{category:?}）");
+            return ExitCode::FAILURE;
+        }
+    };
     let target_bins: Vec<&str> = if opts.harness_bins.is_empty() {
-        default_ids.iter().map(String::as_str).collect()
+        harnesses
+            .iter()
+            .map(|entry| entry.harness_id.as_str())
+            .collect()
     } else {
         opts.harness_bins.iter().map(String::as_str).collect()
     };
-    let probe = env_snap.probe_paths(&target_bins);
-    let mut harness_probes = BTreeMap::new();
-    for (bin, maybe_path) in probe.binaries {
-        let filtered = filter_detected_binary_path_in_env(maybe_path, &env_snap);
-        harness_probes.insert(
-            bin,
-            HarnessProbeJson {
-                found: filtered.is_some(),
-                path: filtered.map(|p| p.to_string_lossy().into_owned()),
-            },
-        );
-    }
-    let harnesses = resolve_doctor_harnesses(&adapter, online_harnesses, opts.probe_acp);
+    let (path_entries_count, harness_probes) = doctor_path_probes(&env_snap, &target_bins);
 
     let report = DoctorReportJson {
         os: env::consts::OS,
@@ -1197,7 +1171,7 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         log_dir: paths.log_dir.to_string_lossy().into_owned(),
         lock_active,
         local_endpoint: endpoint_str,
-        path_entries_count: probe.path_entries.len(),
+        path_entries_count,
         keyring_available,
         key_protection,
         key_degraded,
@@ -1218,6 +1192,28 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         print_doctor_report_text(&report);
     }
     ExitCode::SUCCESS
+}
+
+fn doctor_path_probes(
+    env: &LoginEnvSnapshot,
+    bins: &[&str],
+) -> (usize, BTreeMap<String, HarnessProbeJson>) {
+    let probe = env.probe_paths(bins);
+    let harnesses = probe
+        .binaries
+        .into_iter()
+        .map(|(bin, candidate)| {
+            let path = filter_detected_binary_path_in_env(candidate, env);
+            (
+                bin,
+                HarnessProbeJson {
+                    found: path.is_some(),
+                    path: path.map(|p| p.to_string_lossy().into_owned()),
+                },
+            )
+        })
+        .collect();
+    (probe.path_entries.len(), harnesses)
 }
 
 fn print_doctor_report_text(report: &DoctorReportJson) {
@@ -2041,7 +2037,7 @@ fn help_text() -> String {
            --subagent-days <N>             配合 storage compact 指定已完结子代理最小留存天数（默认 0）\n  \
            --advertise-url <URL>           配合 remote pairing-code 指定对外通告的 HTTPS 地址\n  \\
            --harness <BIN>                 配合 doctor 指定要探测的 Harness 可执行名（可重复）\n  \
-           --probe-acp                     配合 doctor 执行有界单次 ACP initialize 握手探针（即用即关）\n  \
+           --probe-acp                     使用当前 CLI 环境执行有界驱动握手探针（即用即关）\n  \
            --foreground                    配合 daemon start 在前台阻塞运行\n  \
            --allow-linux-keyfile-fallback  Linux 无可用密钥环时显式允许降级为 0600 本地密钥文件\n  \
            --json                          以结构化 JSON 格式输出诊断、设备或状态\n  \
@@ -2104,6 +2100,154 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_does_not_probe_a_different_driver_track() {
+        use auriga_contract::{DriverTrackWire, HarnessCapabilities};
+
+        let adapter = HostHarnessAdapter::with_env_and_timeout(
+            ManagedProcessRegistry::new(),
+            HarnessRegistryConfig::new(),
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            Duration::from_secs(1),
+        )
+        .expect("local driver catalog");
+        let online = HarnessDoctorEntry {
+            harness_id: "daemon-native-driver".to_owned(),
+            enabled: true,
+            binary_found: true,
+            binary_path: None,
+            acp_probe_ok: None,
+            version_summary: None,
+            capabilities: HarnessCapabilities {
+                driver_track: DriverTrackWire::Native,
+                ..HarnessCapabilities::default()
+            },
+        };
+        assert!(matches!(
+            resolve_doctor_harnesses(&adapter, Some(vec![online]), true),
+            Err(ContractErrorCategory::InternalUnavailable)
+        ));
+    }
+
+    #[test]
+    fn doctor_probe_uses_local_paths_instead_of_merging_daemon_paths() {
+        use auriga_contract::{DriverTrackWire, HarnessCapabilities};
+
+        let adapter = HostHarnessAdapter::with_env_and_timeout(
+            ManagedProcessRegistry::new(),
+            HarnessRegistryConfig::new(),
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            Duration::from_secs(1),
+        )
+        .expect("local driver catalog");
+        let daemon = HarnessDoctorEntry {
+            harness_id: "agy".to_owned(),
+            enabled: true,
+            binary_found: true,
+            binary_path: Some("daemon-binary".to_owned()),
+            acp_probe_ok: None,
+            version_summary: None,
+            capabilities: HarnessCapabilities {
+                driver_track: DriverTrackWire::StandardAcp,
+                ..HarnessCapabilities::default()
+            },
+        };
+        let ordinary =
+            resolve_doctor_harnesses(&adapter, Some(vec![daemon.clone()]), false).unwrap();
+        assert_eq!(ordinary[0], daemon);
+        let probed = resolve_doctor_harnesses(&adapter, Some(vec![daemon]), true).unwrap();
+        let local = probed
+            .iter()
+            .find(|entry| entry.harness_id == "agy")
+            .unwrap();
+        assert_eq!(
+            local.capabilities.driver_track,
+            DriverTrackWire::StandardAcp
+        );
+        assert!(!local.binary_found);
+        assert_eq!(local.binary_path, None);
+        assert_eq!(local.acp_probe_ok, None);
+    }
+
+    #[test]
+    fn doctor_surfaces_connected_host_failure() {
+        use auriga_contract::{
+            AccessScope, PROTOCOL_VERSION, WelcomeFrame, read_frame, write_frame,
+        };
+        use auriga_platform::ipc::LocalOwnerListener;
+        use std::sync::atomic::AtomicBool;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("current time")
+            .as_nanos();
+        let data_dir = env::temp_dir().join(format!("auri-doctor-{}-{unique}", std::process::id()));
+        let endpoint = LocalOwnerEndpoint::for_data_dir(&data_dir).expect("test endpoint");
+        let mut listener =
+            LocalOwnerListener::bind(endpoint.clone(), ManagedProcessRegistry::new())
+                .expect("bind test IPC");
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_stop = Arc::clone(&stop);
+        let server = thread::spawn(move || {
+            let Some((mut stream, _)) = listener
+                .accept_interruptible(&server_stop)
+                .expect("accept doctor connection")
+            else {
+                return false;
+            };
+            assert!(matches!(
+                read_frame::<_, ClientFrame>(&mut stream).expect("read hello"),
+                ClientFrame::Hello { .. }
+            ));
+            write_frame(
+                &mut stream,
+                &ServerFrame::Welcome {
+                    welcome: WelcomeFrame {
+                        node_id: "doctor-test".to_owned(),
+                        protocol_version: PROTOCOL_VERSION,
+                        product_version: "test".to_owned(),
+                        granted_scope: AccessScope::LocalAdmin,
+                        accepted_features: Vec::new(),
+                    },
+                },
+            )
+            .expect("send welcome");
+            let ClientFrame::Command {
+                request_id,
+                command: CommandPayload::HostDoctor(_),
+            } = read_frame(&mut stream).expect("read doctor command")
+            else {
+                panic!("expected HostDoctor");
+            };
+            write_frame(
+                &mut stream,
+                &ServerFrame::CommandResult {
+                    request_id,
+                    outcome: CommandOutcome::Err {
+                        category: ContractErrorCategory::InternalUnavailable,
+                        message: "驱动目录不可用".to_owned(),
+                    },
+                },
+            )
+            .expect("send doctor error");
+            true
+        });
+
+        let exit = run_doctor(&CliOptions {
+            data_dir: Some(data_dir),
+            json: true,
+            ..CliOptions::default()
+        });
+        LocalOwnerListener::wake_for_shutdown(&endpoint, &stop);
+        assert!(
+            server.join().expect("close test IPC"),
+            "sent HostDoctor error"
+        );
+        assert_eq!(exit, ExitCode::FAILURE);
+    }
 
     #[test]
     fn parses_version_help_and_daemon_commands() {

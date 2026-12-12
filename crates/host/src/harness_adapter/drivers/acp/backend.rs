@@ -7,7 +7,6 @@ use super::approvals::{
 use super::preview::{PreviewScopeTracker, drain_update_rx_nonblocking, run_preview_load_loop};
 use super::session::{NativeSessionRoute, wrap_opened_session};
 use crate::harness_adapter::HarnessRegistryConfig;
-use crate::harness_adapter::descriptor::declarative_descriptor_for;
 use crate::harness_adapter::kernel::probe_cache::{CapabilityProbeCache, ProbeOutcome};
 use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
 use crate::harness_adapter::topology::session_process::{
@@ -311,8 +310,8 @@ impl AcpBackend {
         spec: &HarnessLaunchSpec,
         runtime: &DriverRuntimeConfig,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
-        let descriptor = declarative_descriptor_for(&spec.harness_id);
-        let launch = resolve_session_launch(descriptor.as_ref(), &self.commands, runtime).await?;
+        let launch =
+            resolve_session_launch(runtime.descriptor.as_ref(), &self.commands, runtime).await?;
         let mut proc_spec = ManagedProcessSpec::new(&launch.command.program);
         proc_spec.args = launch.command.effective_args();
         proc_spec.cwd = Some(PathBuf::from(&spec.workspace_path));
@@ -335,8 +334,7 @@ impl AcpBackend {
         native_root: Arc<OnceLock<NativeSessionRoute>>,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
         let mut cfg = self.build_base_launch_config(spec, runtime).await?;
-        let allow_legacy_subagents =
-            declarative_descriptor_for(&spec.harness_id).allows_legacy_acp_subagents();
+        let allow_legacy_subagents = runtime.descriptor.allows_legacy_acp_subagents();
         let established_root = Arc::clone(&native_root);
         cfg.session_established_observer = Some(Arc::new(move |id, generation| {
             established_root.get_or_init(|| {
@@ -1155,6 +1153,7 @@ mod tests {
         blobs_dir: Option<PathBuf>,
         data_dir: Option<&Path>,
     ) -> DriverRuntimeConfig {
+        use crate::harness_adapter::descriptor::GenericAcpDescriptor;
         use crate::harness_adapter::kernel::attachments::BlobPromptBudget;
         use crate::login_env::LoginEnvProvider;
         use auriga_platform::env::LoginEnvSnapshot;
@@ -1165,6 +1164,7 @@ mod tests {
             None => Arc::new(HarnessRuntimeStore::in_memory()),
         };
         DriverRuntimeConfig {
+            descriptor: Arc::new(GenericAcpDescriptor::new("probe")),
             registry: ManagedProcessRegistry::new(),
             login_env: Arc::new(LoginEnvProvider::ready(
                 LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),

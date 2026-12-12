@@ -1505,8 +1505,8 @@ fn build_app_config(
         Box::pin(async move {
             let env = provider.get_or_capture().await;
             let path_count_u32 = u32::try_from(env.path_entries().len()).unwrap_or(u32::MAX);
-            let harnesses = adapter.inspect_harness_doctor_entries(false).await;
-            HostDoctorSummary {
+            let harnesses = adapter.inspect_harness_doctor_entries(false).await?;
+            Ok(HostDoctorSummary {
                 os: std::env::consts::OS.to_owned(),
                 arch: std::env::consts::ARCH.to_owned(),
                 data_dir_ok: true,
@@ -1519,7 +1519,7 @@ fn build_app_config(
                 harnesses,
                 effective_log_level,
                 log_level_elevated,
-            }
+            })
         })
     });
     app_cfg
