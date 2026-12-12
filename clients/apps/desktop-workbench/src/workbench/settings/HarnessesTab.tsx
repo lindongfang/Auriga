@@ -20,7 +20,9 @@ import { selectFirstEnabledHarnessId } from "../../components/harness-presentati
 import type { SettingsEnvironmentNode } from "./EnvironmentsTab.js";
 import {
   type HarnessConfigUpdateInput,
+  buildCatalogAddPayload,
   buildHarnessToggleUpdatePayload,
+  resolveHarnessConfigFields,
   formatHarnessReloadSummary,
   parseCustomArgsInput,
   resolveEffectivePermissionModeForHarness,
@@ -239,15 +241,7 @@ export function HarnessesTab(props: HarnessesTabProps) {
 
   const handleAddCatalogEntry = async (entry: HarnessCatalogEntry) => {
     if (!isLocalEditable()) return;
-    await props.onUpdateHarnessConfig({
-      harnessId: entry.harnessId,
-      enabled: true,
-      customProgram: null,
-      defaultPermissionMode: null,
-      displayName: entry.displayName,
-      customArgs: entry.defaultArgs ? [...entry.defaultArgs] : [],
-      source: entry.driverTrack === "native" ? "builtin_plugin" : "declarative_acp",
-    });
+    await props.onUpdateHarnessConfig(buildCatalogAddPayload(entry));
   };
 
   const handleAddCustomHarness = async (e: SubmitEvent) => {
@@ -399,8 +393,7 @@ export function HarnessesTab(props: HarnessesTabProps) {
             const pathErr = () => programErrors()[item.harnessId] ?? null;
             const permissionModes = () => item.capabilities.permissionModes;
             const activePerm = () => getActivePermissionMode(item);
-            const showArgsField = () =>
-              item.source === "declarative_acp" || (item.customArgs?.length ?? 0) > 0;
+            const fields = resolveHarnessConfigFields(item);
             const effectivePermMode = () => {
               const eid = resolveEffectivePermissionModeForHarness(
                 item.defaultPermissionMode,
@@ -421,7 +414,7 @@ export function HarnessesTab(props: HarnessesTabProps) {
                         <span class="aw-settings-badge" data-tone={item.enabled ? "ok" : undefined}>
                           {item.enabled ? "已启用" : "已停用"}
                         </span>
-                        <Show when={item.source === "declarative_acp"}>
+                        <Show when={fields.isCustom}>
                           <span class="aw-settings-badge">自定义接入</span>
                         </Show>
                         <Show
@@ -481,7 +474,7 @@ export function HarnessesTab(props: HarnessesTabProps) {
                 </div>
 
                 {/* 未检测到二进制时展示只读官方终端安装指引（仅本机视图，避免误导远端脱敏空路径） */}
-                <Show when={isLocalEditable() && !item.detectedProgram && item.source !== "declarative_acp"}>
+                <Show when={isLocalEditable() && !item.detectedProgram && !fields.isCustom}>
                   <div class="aw-settings-card-sub" data-testid={`harness-install-guide-${item.harnessId}`}>
                     <div class="aw-settings-row">
                       <span class="aw-settings-desc">只读官方终端安装指引（请在系统终端执行）：</span>
@@ -515,7 +508,7 @@ export function HarnessesTab(props: HarnessesTabProps) {
                       />
                     </label>
 
-                    <Show when={showArgsField()}>
+                    <Show when={isLocalEditable() && fields.showArgsField}>
                       <label style={{ display: "flex", "flex-direction": "column", gap: "6px", "font-size": "12px" }}>
                         <span>启动参数（空格分隔）</span>
                         <input
@@ -585,7 +578,7 @@ export function HarnessesTab(props: HarnessesTabProps) {
                     <Show when={isLocalEditable()}>
                       <div class="aw-settings-actions" style={{ "justify-content": "space-between" }}>
                         <div>
-                          <Show when={item.removable === true && props.onRemoveHarnessConfig}>
+                          <Show when={fields.canRemove && props.onRemoveHarnessConfig}>
                             <button
                               type="button"
                               class="aw-settings-btn aw-settings-btn-danger"
