@@ -20,7 +20,7 @@ cargo test -p auriga-host --locked --test workspace_dependency_rules --test harn
 | 审批与取消 | 选中数字 42 保留数字类型，另一次明确取消 | 用短标识选择未知决策，原始大整数和嵌套对象完整返回，另一次明确取消 |
 | 取消隔离与退出 | 仅中断目标会话，另一进程完成回合 | 仅中断目标线程，同一守护上的另一会话完成回合 |
 
-`profile=false-claim` 同时声明 resume 和 load。只有对端实收两个原生请求、驱动返回明确不支持且公共比较器识别出矛盾时，才会出现 `mismatch=detected`。普通用例遇到相同偏差会失败。每行的 `reaped` 是关闭后核过系统进程列表与受管登记的进程数。`not-run` 后附未执行原因。各平台分别留证。真实工具另按 [实机验收](codex-dual-track-verification.md) 执行，单独记录环境、结果或未运行原因。
+`profile=false-claim` 同时声明 resume 和 load。只有对端实收两个原生请求、驱动返回明确不支持且公共比较器识别出矛盾时，才会出现 `mismatch=detected`。普通用例遇到相同偏差会失败。每行的 `reaped` 是关闭后核过系统进程列表与受管登记的进程数。`not-run` 后附未执行原因。各平台分别留证。真实工具另按 [实机验收](harness-verification.md) 执行，单独记录环境、结果或未运行原因。
 
 ## 新驱动如何接入
 
@@ -39,7 +39,7 @@ cargo test -p auriga-host --locked --test workspace_dependency_rules --test harn
 
 ## 保留的专项
 
-[驱动套件](../../testing/suites/acp-driver/tests.md) 与 [会话执行套件](../../testing/suites/session-execution/tests.md) 继续维护原编号和完整步骤。下表仅列相关的定向回归子集。每个条目的第一词是测试目标，第二词是过滤词。以选路检查为例，保留两个受管程序的构建目标并运行以下命令。
+[驱动套件](../suites/acp-driver/tests.md) 与 [会话执行套件](../suites/session-execution/tests.md) 继续维护原编号和完整步骤。下表仅列相关的定向回归子集。每个条目的第一词是测试目标，第二词是过滤词。以选路检查为例，保留两个受管程序的构建目标并运行以下命令。
 
 ```sh
 cargo test -p auriga-host --locked --test mock_acp_harness --test mock_codex_app_server --test codex_app_server_interop -- acp_038_dual_track --test-threads=2

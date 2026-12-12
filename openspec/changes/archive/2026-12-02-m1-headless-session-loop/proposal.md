@@ -44,4 +44,4 @@ M1-1 与 M1-2 已先后落地三平台系统原语、统一协议帧契约、标
 - **用户明确确认的推进指令**：用户于 `2026-12-02` 明确确认 M1-1、M1-2 已合入 `main` 分支，指示继续推进 **M1-3**。
 - **本机 Codex 环境实测结论**：已检查本机存在 `codex-cli 0.172.0` 与 `~/.codex/auth.json`，`codex.exe` 当前无原生 `acp` 子命令；`origin/v2` 通过独立外部适配器 `@agentclientprotocol/codex-acp` 对接 ACP stdio，目前仓库内未安装该外部 npm 包。据此冻结方案：`HostHarnessAdapter` 支持通过通用配置拉起任何标准 ACP stdio 进程，仓库内自动化测试以确定性模拟 ACP 子进程在三平台运行，真实 Codex L6 用例独立标记 `#[ignore]` 并支持 `AURIGA_CODEX_ACP_CMD` 探测；缺失外部适配器时如实记 `not-run`。
 - **既有架构决策依据**：严格承接 `ADR-0002`、`ADR-0003`、`ADR-0004`、`ADR-0005`、`ADR-0007`（正式版发布前新增 `ServerFrame::SubscriptionRejected`）、`ADR-0008`、`ADR-0011`、`ADR-0012`、`ADR-0013`、`ADR-0015`、`ADR-0017` 与 `ADR-0018`。无需新增或修订 ADR。
-- **术语表复核**：已核对 [docs/glossary.md](../../../../docs/glossary.md) 与 [openspec/specs/](../../../../openspec/specs/) 既有 5 份长期规格，术语与能力域命名无重叠或冲突，无残余阻断性未知。
+- **术语表复核**：已核对 [docs/glossary.md](../../../../docs/architecture/glossary.md) 与 [openspec/specs/](../../../../openspec/specs/) 既有 5 份长期规格，术语与能力域命名无重叠或冲突，无残余阻断性未知。

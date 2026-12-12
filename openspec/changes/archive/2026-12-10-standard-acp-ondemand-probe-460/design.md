@@ -7,7 +7,7 @@
 ## Goals / Non-Goals
 
 **Goals:**
-- 为 `AcpBackend` 实现符合 [Harness 管控原则](../../../../docs/architecture/harness.md) 的按需单飞、世代隔离、失败冷却与零落盘 `initialize` 能力探测缓存；
+- 为 `AcpBackend` 实现符合 [Harness 管控原则](../../../../docs/architecture/backend/harness.md) 的按需单飞、世代隔离、失败冷却与零落盘 `initialize` 能力探测缓存；
 - 探针及 `doctor` 握手统一使用宿主受控中立空目录 `<data_dir>/runtime/acp-probe-cwd`（纯内存场景回退隔离临时目录并在 `AcpBackend::drop` 清理）；
 - 保护同世代内通过 `session/new` 发现的更完整能力列表不被后续空 `initialize` 探针降级覆盖；
 - 维持仅 `session/new` 返回候选集的驱动在底层建连（0 轮 `session/prompt`）时零覆写同步观测态。

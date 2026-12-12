@@ -36,4 +36,4 @@ Windows 上的 `DAEM-007` 已经使用真实 `codex-acp` 2.13.0 和本机 Codex 
 
 - 直接 stdio 对照已验证。当前请求 `protocolVersion: 2` 加 `clientInfo` 返回 `-32602` 并指出 `info`。改用 `info` 后 v2 能创建会话，响应 `messageId`，随后输出 `agent_message_chunk` 和 `state_update(idle, end_turn)`。v1 模式缺少 `mcpServers` 时创建会话返回 `-32602`，传空数组后收到模型增量及 `stopReason: end_turn`。
 - 本机 `codex login status` 返回已通过 ChatGPT 登录。Codex 自带 stdio 入口使用 App Server 协议，标准 ACP 由 `@agentclientprotocol/codex-acp` 提供。
-- 沿用 [领域术语表](../../../../docs/glossary.md) 中的会话定序和通信术语。现有模块边界足以表达此修复。
+- 沿用 [领域术语表](../../../../docs/architecture/glossary.md) 中的会话定序和通信术语。现有模块边界足以表达此修复。

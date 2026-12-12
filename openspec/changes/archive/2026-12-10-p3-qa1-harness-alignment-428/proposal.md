@@ -62,4 +62,4 @@
   - 确认 `crates/host/Cargo.toml` 未设置 `autotests = false` 且 `codex_acp_interop.rs` 未在 `[[test]]` 显式声明，重命名或新增集成测试文件无需改动 `Cargo.toml`；
   - 确认 `HeadlessHostConfig` 暴露 `policy`、`idle_reclaim_override`、`shared_server_idle_reclaim_override`、`codex_daemon_idle_sleep_timeout`、`harness_turn_idle_timeout` 与 `login_env_provider`，而 `shared_server_hot_lru_capacity` 默认常量为 `8` 未直接暴露于 `HeadlessHostConfig`，故在跨进程测试中通过轻量 `mock_codex_app_server` 创建并完成 9 条共享会话直接打满真实容量 `8` 验证 LRU 淘汰（零修改 `crates/*/src/**`）；
   - 确认 `verify-suite.mjs` 强制要求 `testing/suites/<cap>/tests.md` 本地 `### <ID>` 与归档来源 `Source definitions` 逐字一致，因此须经由本 OpenSpec 变更完整流程并在门禁通过后按原子四步归档合并（日期前缀 `2026-12-10-` 严格晚于最新归档 `2026-12-09-*`）。
-- **术语与 ADR 复核**：已复核 [领域术语表](../../../../docs/glossary.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本变更将 `ADR-0028` 推进为 `已实现（2026-12-10）` 并在 `ADR-0017`、`ADR-0023`、`ADR-0026` 顶部追加修订说明，不新增额外 ADR 文件。
+- **术语与 ADR 复核**：已复核 [领域术语表](../../../../docs/architecture/glossary.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本变更将 `ADR-0028` 推进为 `已实现（2026-12-10）` 并在 `ADR-0017`、`ADR-0023`、`ADR-0026` 顶部追加修订说明，不新增额外 ADR 文件。

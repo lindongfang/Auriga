@@ -17,7 +17,7 @@ artifacts:
         - **New Capabilities**：新增的长期系统能力，每项对应创建 `specs/<capability>/spec.md`。
         - **Modified Capabilities**：需求级行为发生变化的既有能力（先运行 `openspec list --specs` 与 `openspec show "<spec-id>" --type spec` 核对现有能力名，避免创建近似重复项），每项对应创建增量 `specs/<capability>/spec.md`；仅改内部实现时留空。
       - **Impact**：受影响的代码模块、协议契约、依赖、存储或跨变更关系。
-      - **Exploration**：探索轮次的决策分支状态与确认依据、术语表（`docs/glossary.md`）复核与按需 ADR 登记。
+      - **Exploration**：探索轮次的决策分支状态与确认依据、术语表（`docs/architecture/glossary.md`）复核与按需 ADR 登记。
 
       若本次变更无任何规格级行为增改（纯重构、工程工具或纯文档），在 `.openspec.yaml` 设置 `skip_specs: true`，不要为了凑校验凭空编造需求。
     requires: []

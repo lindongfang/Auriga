@@ -2,17 +2,17 @@
 
 本文定义 **Auriga**（CLI 命令：`auri`）的产品定位、十大核心架构原则、跨平台单节点物理运行拓扑与核心领域数据权威。已正式交付落地的产品行为以 `openspec/specs/` 长期规格为唯一权威；模块职责与各专题细则拆分至以下权威文档维护（不重复定义）：
 
-- **后端 7-Crate 模块职责与内部单向边界**：[后端模块职责](modules.md)
-- **Harness 管控原则与原生纯净不变量**：[Harness 管控原则](harness.md)
-- **桌面前端两包职责与跨 WebView 样式防线**：[前端模块与样式架构](frontend.md)
-- **三平台原语、宿主运行形态与停机顺序**：[三平台原语与宿主生命周期](platform.md)
+- **后端 7-Crate 模块职责与内部单向边界**：[后端架构](backend/overview.md)、[Rust 编码规范](backend/coding.md)
+- **Harness 管控原则与原生纯净不变量**：[Harness 管控原则](backend/harness.md)
+- **桌面前端两包职责与跨 WebView 样式防线**：[前端架构](frontend/overview.md)、[状态管理与数据流](frontend/state.md)、[编码规范](frontend/coding.md)、[设计系统](frontend/design-system.md)
+- **三平台原语、宿主运行形态与停机顺序**：[三平台原语与宿主生命周期](backend/platform.md)
 - **客户端通信协议、统一帧层与零中心推送**：[客户端协议](protocol.md)
 - **威胁模型、防自我授权与安全隔离**：[安全与威胁模型](security.md)
 - **数据结构迁移、日志脱敏与质量基线**：[运行与质量基线](operations.md)
 - **历史架构取舍依据**：[架构决策记录](decisions.md)
-- **第三方依赖准入与技术栈选型**：[技术选型与依赖合规](../dependencies.md)
-- **分阶段演进排期与里程碑**：[演进路线图](../roadmap.md)
-- **领域统一术语**：[领域术语表](../glossary.md)
+- **第三方依赖准入**：[依赖准入与许可证边界](dependencies.md)
+- **后续规划**：[前端重构](../plans/frontend-refactor/overview.md)与[待规划事项](../plans/backlog.md)
+- **领域统一术语**：[领域术语表](glossary.md)
 
 ## 1. 一页摘要与十大核心原则
 
@@ -21,22 +21,22 @@ Auriga 是面向个人使用的单节点 Harness 控制面平台，支持 **Wind
 系统采用 **「跨平台单一 Rust 原生宿主 + 单一响应式共享通信入口 + Tauri v2 桌面工作台 + 免配证书热插拔纯协议远程网关」** 形态，严格遵循以下十大核心原则：
 
 1. **一个完整节点，外部客户端解耦**：本仓库聚焦交付三平台原生宿主、桌面工作台与 `auri` 管理与应急 CLI（会话交互只在桌面工作台与已配对远程客户端中进行，支持无图形界面服务器部署，见 [ADR-0004](decisions.md)），**不内置网页伴侣端**。移动端 App 与推送中继作为独立外部项目通过公开协议接入；桌面工作台亦可作为远程客户端同时连接多个节点并汇总展示（[ADR-0006](decisions.md)）。远程网络可达性由用户自备，网络路径不替代应用层身份认证（[ADR-0009](decisions.md)）。
-2. **不重复实现模型与工具系统**：推理由 Harness 完成；Auriga 仅通过通用标准 ACP 引擎与按需原生驱动插件协商、观测与门禁其暴露的行为，零干预原生推理循环（详见 [Harness 管控原则](harness.md)）。
-3. **原生上下文由 Harness 恢复**：平台保存显式接入来源与原生会话标识（浏览外部会话只读零副作用，发消息或恢复时自动登记），调用原生 `session/resume` 或 `session/load` 恢复上下文；绝不将展示快照文本拼回 Prompt 伪造模型上下文（详见 [Harness 管控原则](harness.md)）。
+2. **不重复实现模型与工具系统**：推理由 Harness 完成；Auriga 仅通过通用标准 ACP 引擎与按需原生驱动插件协商、观测与门禁其暴露的行为，零干预原生推理循环（详见 [Harness 管控原则](backend/harness.md)）。
+3. **原生上下文归 Harness**。平台保存接入来源和原生会话标识。恢复取决于原驱动能力，禁止把历史展示文本拼回提示词。详见 [Harness 边界](backend/harness.md)。
 4. **双轨存储仅驻留宿主本地，远程客户端零落库**：核心控制面库（`control.db`）与结构化展示快照库（`transcript.db` 及 `Blob` 存储）统一置于宿主节点本地应用数据目录（排除系统云同步），两库物理分置并由各自专用单写线程实现锁与故障隔离：`control.db` 以 ACID 事务保存配置、客户端信任、有界幂等记录、审批裁决与最小审计；`transcript.db` 批量合并落盘且**永久保留用户历史对话**（仅随用户手动彻底删除硬删，见 [ADR-0017](decisions.md)），快照 I/O 异常绝不阻塞核心安全裁决；远程客户端仅在内存流式订阅与按页读取，不在本地建立镜像库。
-5. **首屏秒开与只读查看零进程开销**：打开未加载的历史会话直接读取宿主本地 `transcript.db` 零等待秒开首屏，**查看历史绝不拉起底层 Harness 进程**；若对端支持标准重放则按需校准外部 CLI 增量，无标准重放的 Harness 亦可永久保留已观测对话并如实标记边界。
-6. **整棵主子会话树共驻单一 `SessionActor` 唯一定序**：每个活跃根主会话与其派生的整棵子 Agent 会话树共享同一个非阻塞串行化执行体（`SessionActor`），内存同步路由消除 `0ms` 子会话审批竞态；由其独占签发受跨语言安全整数上限约束的 `TimelineEventStamp`（含宿主级不透明代际、单调事件序号与稳定条目锚点序号），精准隔离异常断电写入缺口并支撑跨页委派卡片还原（模块细则见 [后端模块职责](modules.md)，决策见 [ADR-0003](decisions.md)）。
-7. **多端免顶号串行协同与分级进程隔离**：受信会话端（本机 `LocalOwner` 与已配对 `RemoteClient`，持有编译期防伪造会话写令牌）无需“顶号抢锁”即可直接发送输入或提交审批，统一在根主会话唯一 `SessionActor` 邮箱内串行排队、幂等去重并执行审批先到唯一裁决（[ADR-0017](decisions.md)）。按驱动生命周期采用单会话独立进程组或节点级共享多路复用守护，且单会话取消/异常绝不株连同守护其他健康会话（详见 [Harness 管控原则](harness.md)）。
+5. **历史查看不唤醒进程**。已纳管会话从本地展示快照读取，区分已观测内容与原生记录。首屏目标见[质量基线](operations.md#3-性能与资源质量基线)。
+6. **整棵主子会话树共驻单一 `SessionActor` 唯一定序**：每个活跃根主会话与其派生的整棵子 Agent 会话树共享同一个非阻塞串行化执行体（`SessionActor`），内存同步路由消除 `0ms` 子会话审批竞态；由其独占签发受跨语言安全整数上限约束的 `TimelineEventStamp`（含宿主级不透明代际、单调事件序号与稳定条目锚点序号），精准隔离异常断电写入缺口并支撑跨页委派卡片还原（模块细则见 [后端模块职责](backend/overview.md)，决策见 [ADR-0003](decisions.md)）。
+7. **多端协同与故障隔离**。持有会话写权限的客户端无需抢占控制权。宿主统一处理幂等和审批，单会话取消不得牵连共享进程中的其他会话。详见[协议](protocol.md)与[驱动边界](backend/harness.md)。
 8. **窗口关闭或网络断开不停止任务**：桌面窗口关闭、外部客户端断连或网络切换均不中止正在运行的 `Run`、待决审批或 ACP 连接。
 9. **不确定即明确标记**：异常中断不盲目重发输入，不伪造外部副作用成功或失败，不复用失效审批；本机审批面通过纵深防线对受管 Harness 隔离（[安全与威胁模型](security.md)）。
-10. **分级温和空闲卸载与连接协议握手**：不设活跃会话名额上限；按驱动进程形态执行分级温和空闲卸载与原生透明唤醒，保护热态进程与模型缓存（[ADR-0017](decisions.md)、[ADR-0026](decisions.md)、[ADR-0028](decisions.md)，详见 [Harness 管控原则](harness.md)）。ACP 优先协商最高共同版本（v2 优先回退 v1）；客户端首帧强制执行 `Hello` 握手，协议发布后只做加法演进，主版本保持严格相等（[ADR-0007](decisions.md)）。
+10. **会话生命周期与连接独立**。不设活跃会话名额上限。宿主按驱动形态回收空闲资源，续聊遵循[会话执行规格](../../openspec/specs/session-execution/spec.md#L78)。客户端接入与版本兼容见[连接与握手](protocol.md#1-连接与握手)。
 
 ## 2. 物理运行拓扑与模块总览
 
 ```mermaid
 flowchart TB
   subgraph LocalClients["本仓库交付客户端（Windows / macOS / Linux）"]
-    DesktopUI["@auriga/desktop-workbench (SolidJS + TS)<br/>多栏工作台 | 安全消息组件 | 配对审批 | 远程开关 | 多节点会话汇总"]
+    DesktopUI["@auriga/desktop-workbench (SolidJS 现行 / Vue 3 目标)<br/>多栏工作台 | 安全消息组件 | 配对审批 | 远程开关 | 多节点会话汇总"]
     LocalCLI["auri CLI（管理与应急）<br/>无头启停 / 状态 / 配对审批 / 应急撤销 / 远程开关 / 备份 / 诊断"]
   end
 
@@ -81,9 +81,9 @@ flowchart TB
   Ingress -.-> Contract
 ```
 
-- **后端 7-Crate（`auriga-contract` / `auriga-platform` / `auriga-harness-driver` / `auriga-transcript` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-host`）各模块职责与单向依赖图**：见 [后端模块职责](modules.md)。
-- **前端 2-Package（`@auriga/contract-client` / `@auriga/desktop-workbench`）职责与样式防线**：见 [前端模块与样式架构](frontend.md)。
-- **宿主运行形态、`tokio` 任务所有权树与确定性停机顺序**：见 [三平台原语与宿主生命周期](platform.md)。
+- **后端 7-Crate（`auriga-contract` / `auriga-platform` / `auriga-harness-driver` / `auriga-transcript` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-host`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
+- **前端 2-Package（`@auriga/contract-client` / `@auriga/desktop-workbench`）职责与样式防线**：见 [前端模块与样式架构](frontend/overview.md)。
+- **宿主运行形态、`tokio` 任务所有权树与确定性停机顺序**：见 [三平台原语与宿主生命周期](backend/platform.md)。
 - **统一帧层、强类型指令、`Watch`、`CursorStream`、`Blob` 旁路与零中心推送**：见 [客户端协议](protocol.md)。
 
 ## 3. 核心领域对象与数据权威边界
@@ -93,4 +93,4 @@ flowchart TB
 | 原生会话列表、消息、工具记录、父子关系与上下文恢复 | **Harness 原生权威** | 按标准 ACP 或原生协议能力发现、重放或轻量 `resume / load` 恢复；在宿主本地 `transcript.db` 永久维护结构化展示快照与子 Agent 索引（仅随用户手动彻底删除硬删），绝不解析厂商私有文件或回灌文本上下文。 |
 | 会话时间线事件定序（`TimelineEventStamp`）与代际 | **主子会话树共享 `SessionActor` + 宿主级不透明代际分配器** | 整棵根主会话与子 Agent 树共驻同一 `SessionActor` 串行分配 `(generation, eventSeq, anchorSeq)` 并按稳定条目键原位更新；配合脏关闭与写入缺口状态决定续接或换代，优先经内存有界回放环续传。 |
 | 节点身份、客户端信任、持久命令幂等、严格审批裁决与最小审计 | **`control.db` 持久权威（宿主本地应用数据目录）** | 经 `ControlStore` 单写线程提交事务后方视为生效或向 Harness 交付（纯内存协调命令由有界 LRU 去重）；信任账本记录以节点密钥签名防离线篡改，审批裁决按先到唯一生效并记录来源通道与设备，不存敏感正文。 |
-| 活跃进程、空闲卸载与运行状态 | **运行时实时观测** | 按驱动进程形态执行分级温和空闲卸载，查看历史只读本地快照不拉起进程，未知结果如实标记，不伪装成功（详见 [Harness 管控原则](harness.md)）。 |
+| 活跃进程、空闲卸载与运行状态 | **运行时实时观测** | 按驱动进程形态执行分级温和空闲卸载，查看历史只读本地快照不拉起进程，未知结果如实标记，不伪装成功（详见 [Harness 管控原则](backend/harness.md)）。 |

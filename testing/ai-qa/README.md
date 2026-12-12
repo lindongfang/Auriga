@@ -10,12 +10,12 @@
 
 | 资产路径 | 职责 |
 | :--- | :--- |
-| [testing/ai-qa/scenarios/workbench-exploratory.md](../../testing/ai-qa/scenarios/workbench-exploratory.md) | 桌面工作台 `S1`~`S8` 高风险探索剧本与全局不变量 |
+| [testing/ai-qa/scenarios/workbench-exploratory.md](scenarios/workbench-exploratory.md) | 桌面工作台 `S1`~`S8` 高风险探索剧本与全局不变量 |
 | [.agents/skills/ai-ui-qa/SKILL.md](../../.agents/skills/ai-ui-qa/SKILL.md) | 可复用的 Playwright MCP 探索执行与多模态审图协议 |
 | [.agents/skills/design-system/SKILL.md](../../.agents/skills/design-system/SKILL.md) | 极简留白与三主题视觉审图基准 |
 | [clients/playwright.config.ts](../../clients/playwright.config.ts) | 确定性双内核 E2E 与 `vite preview` 托管配置参考 |
 | [.github/ISSUE_TEMPLATE/ai-ui-qa-bug.yml](../../.github/ISSUE_TEMPLATE/ai-ui-qa-bug.yml) | 原子化 GitHub Defect Issue 表单模板（1 根因 = 1 Issue） |
-| [testing/ai-qa/publish-issues.mjs](../../testing/ai-qa/publish-issues.mjs) | 查重、Cloudinary 自动传图、原子建单与清本地脚本 |
+| [testing/ai-qa/publish-issues.mjs](publish-issues.mjs) | 查重、Cloudinary 自动传图、原子建单与清本地脚本 |
 | `testing/ai-qa/artifacts/` | 每次验收产出的临时截图、`report.md` 与 `issues.json`（已由 `testing/ai-qa/.gitignore` 忽略，发单后可自动清空） |
 
 ---

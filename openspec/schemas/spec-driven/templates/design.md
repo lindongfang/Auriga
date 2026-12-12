@@ -22,7 +22,7 @@
 
 <!-- 按需增补章节（不适用时直接省略，无需保留空标题）：
 ## 出站启动参数与线缆 JSON 对照表
-凡涉及 Harness 启动参数、配置透传、静态选路、生命周期或下行 RPC 的变更必填（须对照 `docs/architecture/harness.md` 显式核验 Observed/Override 隔离与零隐式覆写）：
+凡涉及 Harness 启动参数、配置透传、静态选路、生命周期或下行 RPC 的变更必填（须对照 `docs/architecture/backend/harness.md` 显式核验 Observed/Override 隔离与零隐式覆写）：
 | 交互阶段 | 出站启动参数 / 线缆 JSON 载荷 | Observed / Override 隔离与零隐式覆写核验 |
 |---|---|---|
 | 子进程启动 | `["app-server", "--stdio"]`（或最小入口） | 仅含协议最小入口，严禁私加 `-c` / `--config` 等调优标志 |

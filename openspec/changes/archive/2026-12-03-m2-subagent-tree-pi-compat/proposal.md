@@ -2,7 +2,7 @@
 
 ## Why
 
-Milestone 2-1 已落地多端协同、两级幂等、严格权限审批与上行临时 `Blob` 租约旁路，但当前主会话仅能承载单线执行：缺乏主子会话树协同与 `0ms` 子审批无竞态裁决，展示快照库缺少 `session_subagents` 侧表与主/子隔离轮次分页能力，控制面缺少零进程拉起的历史只读指令，且下行 ACP 驱动尚未建立完整的 Pi Harness 无版本绑定兼容契约。为完成 [演进路线图](../../../../docs/roadmap.md) Milestone 2 承上启下的核心控制面能力，需要一次性打通从契约、ACP 驱动、`transcript.db` v2 侧表到控制面唯一根 `SessionActor` 与宿主适配的全链路闭环。
+Milestone 2-1 已落地多端协同、两级幂等、严格权限审批与上行临时 `Blob` 租约旁路，但当前主会话仅能承载单线执行：缺乏主子会话树协同与 `0ms` 子审批无竞态裁决，展示快照库缺少 `session_subagents` 侧表与主/子隔离轮次分页能力，控制面缺少零进程拉起的历史只读指令，且下行 ACP 驱动尚未建立完整的 Pi Harness 无版本绑定兼容契约。为完成 [演进路线图](https://github.com/lindongfang/Auriga/blob/1bba6602b9892d7f8780f807bef446611061b2b6/docs/roadmap.md) Milestone 2 承上启下的核心控制面能力，需要一次性打通从契约、ACP 驱动、`transcript.db` v2 侧表到控制面唯一根 `SessionActor` 与宿主适配的全链路闭环。
 
 ## Success Criteria
 
@@ -43,8 +43,8 @@ Milestone 2-1 已落地多端协同、两级幂等、严格权限审批与上行
 ## Exploration
 
 - **已确认设计依据**：
-  - 主子会话树共驻唯一根 `SessionActor`、`0ms` 子审批零跨库查表、先到唯一裁决、多子交错 `IndexedStreamCoalescer` 合并、默认不限流人工会话及 `transcript.db` 永久保留不淘汰均已在 [overview.md](../../../../docs/architecture/overview.md)、[modules.md](../../../../docs/architecture/modules.md)、[protocol.md](../../../../docs/architecture/protocol.md) 与 [ADR-0017](../../../../docs/architecture/decisions.md) 定案。
-  - `session_subagents` 侧表、父会话默认倒序 / 子会话在父步骤内正序分页、多次委派保留同一子身份不互相覆盖及 Pi 无版本绑定外部 ACP 接入约束已与 [roadmap.md](../../../../docs/roadmap.md) 及 [glossary.md](../../../../docs/glossary.md) 复核对齐。
+  - 主子会话树共驻唯一根 `SessionActor`、`0ms` 子审批零跨库查表、先到唯一裁决、多子交错 `IndexedStreamCoalescer` 合并、默认不限流人工会话及 `transcript.db` 永久保留不淘汰均已在 [overview.md](../../../../docs/architecture/overview.md)、[后端架构](../../../../docs/architecture/backend/overview.md)、[protocol.md](../../../../docs/architecture/protocol.md) 与 [ADR-0017](../../../../docs/architecture/decisions.md) 定案。
+  - `session_subagents` 侧表、父会话默认倒序 / 子会话在父步骤内正序分页、多次委派保留同一子身份不互相覆盖及 Pi 无版本绑定外部 ACP 接入约束已与 [roadmap.md](https://github.com/lindongfang/Auriga/blob/1bba6602b9892d7f8780f807bef446611061b2b6/docs/roadmap.md) 及 [glossary.md](../../../../docs/architecture/glossary.md) 复核对齐。
 - **环境与已知边界**：
   - 本机（Windows 11）已探测到 `pi.ps1` 与 `codex.exe`，但目前未配置 `AURIGA_CODEX_ACP_CMD` 或 `AURIGA_PI_ACP_CMD` 外部标准 ACP 适配器；自动化验收使用编译的确定性跨进程模拟 ACP 桩覆盖，真实 L6 探针通过可配置环境变量触发（缺失时显式 `panic!` 防假阳性并如实记 `not-run`）。
 - **新增 ADR 需求**：无（全部实现均落入既有 ADR-0001～0018 架构边界内）。

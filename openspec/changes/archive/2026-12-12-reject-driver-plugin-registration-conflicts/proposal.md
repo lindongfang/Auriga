@@ -38,4 +38,4 @@
 
 - [总单 #505](https://github.com/lindongfang/Auriga/issues/505) 与 #506 限定本次处理装配冲突。预留前缀转正式认领及静态扫描规则由 [#507](https://github.com/lindongfang/Auriga/issues/507) 处理，配置来源与移除权限、历史归属与迁移分别留给 #508、#509 和 #510。
 - 基线 `85b85bac` 的注册表测试允许共享后端的两个插件占用同一前缀，独立 Codex 实例也被用作别名。按 SC1 和 SC2 分离插件身份与后端实例，具体接口是本方案的工程取舍。
-- 已核对 [术语表](../../../../docs/glossary.md)、[架构决策 ADR-0028 至 ADR-0030](../../../../docs/architecture/decisions.md) 和 [Harness 管控原则](../../../../docs/architecture/harness.md)。沿用现有插件注册表和声明式内置列表，无新增领域术语、跨模块权威或架构决策。
+- 已核对 [术语表](../../../../docs/architecture/glossary.md)、[架构决策 ADR-0028 至 ADR-0030](../../../../docs/architecture/decisions.md) 和 [Harness 管控原则](../../../../docs/architecture/backend/harness.md)。沿用现有插件注册表和声明式内置列表，无新增领域术语、跨模块权威或架构决策。

@@ -10,7 +10,7 @@
 
 ## 验收证据
 
-- **Pi**。Windows 用两份 PR 源码构建的组合通过真实批准和拒绝。覆盖直接启动的异步子任务，审批归属已登记的子会话，子任务实际收到对应的确认结果。证据仅限配套补丁。[Auriga #256 验收记录](https://github.com/lindongfang/Auriga/pull/256) · [归档计划](../openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/plan.md) · [Pi 原生 RPC 与 ACP 收益评估](test/pi-rpc-assessment.md)
+- **Pi**。Windows 用两份 PR 源码构建的组合通过真实批准和拒绝。覆盖直接启动的异步子任务，审批归属已登记的子会话，子任务实际收到对应的确认结果。证据仅限配套补丁。[Auriga #256 验收记录](https://github.com/lindongfang/Auriga/pull/256) · [归档计划](../../openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/plan.md) · [Pi 原生 RPC 与 ACP 收益评估](pi-rpc-assessment.md)
 - **Codex**。补丁通过 2 项核心单测与 4 项 V2 集成测试，覆盖子审批取消后父等待收到停止通知。Windows 原提示词复验在出现子审批前被后端 `modelNotFound` 阻断。相同模型的独立对照中，已安装版本完成请求，补丁构建仍收到同样的错误。真实拒绝后父回合收尾仍待验证。[Codex 补丁分支](https://github.com/lindongfang/codex/tree/fix/child-approval-cancel-wait)
 
 ## 后续更新

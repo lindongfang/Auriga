@@ -40,7 +40,7 @@ Auriga 在 `ADR-0017` 移除按时间与总容量自动淘汰后，承诺在本�
 ## Impact
 
 - **受影响 Crate 与文件**：
-  - 根 [Cargo.toml](../../../../Cargo.toml)、[Cargo.lock](../../../../Cargo.lock) 及 [docs/dependencies.md](../../../../docs/dependencies.md)（登记 `zstd` 静态编译及无 `pkg-config` 约束）。
+  - 根 [Cargo.toml](../../../../Cargo.toml)、[Cargo.lock](../../../../Cargo.lock) 及 [docs/dependencies.md](../../../../docs/architecture/dependencies.md)（登记 `zstd` 静态编译及无 `pkg-config` 约束）。
   - `crates/transcript`（`Cargo.toml`、`src/schema.rs`、`src/blob.rs`、`src/store.rs`、`src/error.rs`、`src/lib.rs`）。
   - `crates/host`（`src/blob_read.rs`、`src/runtime.rs` 及相关测试）。
 - **协议与前端影响**：本变更不修改 `auriga-contract` 线上 JSON 帧格式及 `clients/` 前端代码，完全兼容现有客户端与工作区单向依赖规则。
@@ -52,5 +52,5 @@ Auriga 在 `ADR-0017` 移除按时间与总容量自动淘汰后，承诺在本�
   1. **变更粒度拆分**：将 Issue #268 拆分为 2 个递进 OpenSpec 变更——本次先实施变更 1（`WP3` + `WP2` + `WP4` 防膨胀写入与物理自愈底座），归档后再推进变更 2（`WP1` + `WP5` 分级冷态折叠、存储账单与一键瘦身入口）。
   2. **WP2 压缩选型**：确认引入 `zstd`（官方 C 源码静态编译，关闭默认特性与 `pkg-config`，验证 `cargo-deny` 放行 `MIT` / `BSD-3-Clause`），仅用于下行重型文本/JSON/日志外置载荷透明压缩；内联解码光栅图像保持原字节落盘，兼容 `206 Range` 读取与魔数嗅探。
   3. **后续变更预留对齐**：用户已确认变更 2 中 WP1 采用“显式一键瘦身 + 可选后台自动冷态折叠（默认关闭，可经 `auriga.toml` 开启并配超期天数）”，WP5 允许 `RemoteClient` 查看账单并触发一键瘦身；该部分不在本变更范围，将在变更 2 规划时同步于 `docs/architecture/decisions.md` 登记对 `ADR-0006` 的局部放宽条款。
-- **领域术语复核（[docs/glossary.md](../../../../docs/glossary.md)）**：复核“展示快照库（`transcript.db`）”等既有术语定义，本次方案严格维持其宿主本地驻留、与 `control.db` 物理分置及零进程开销只读检索语义，无术语冲突，无需修订 `docs/glossary.md`。
+- **领域术语复核（[docs/glossary.md](../../../../docs/architecture/glossary.md)）**：复核“展示快照库（`transcript.db`）”等既有术语定义，本次方案严格维持其宿主本地驻留、与 `control.db` 物理分置及零进程开销只读检索语义，无术语冲突，无需修订 `docs/glossary.md`。
 - **ADR 复核（[docs/architecture/decisions.md](../../../../docs/architecture/decisions.md)）**：承接 `ADR-0014` 与 `ADR-0017` 关于“正式版前数据结构演进与正式版后只前进迁移、永久保留用户对话历史、取消自动淘汰”之既有决策，不推翻已有架构边界，无需新增 ADR。

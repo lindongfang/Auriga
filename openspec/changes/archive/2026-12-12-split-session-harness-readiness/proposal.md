@@ -33,4 +33,4 @@
 
 ## Exploration
 
-以 `51928363` 的 #512 为基线，保留仅握手、工作区已确认和当前会话已确认的区别。对照 [Harness 管控原则](../../../../docs/architecture/harness.md) 与 [术语表](../../../../docs/glossary.md)，沿用观测态、覆写态和根会话 Actor，所需取舍均在本变更内部。
+以 `51928363` 的 #512 为基线，保留仅握手、工作区已确认和当前会话已确认的区别。对照 [Harness 管控原则](../../../../docs/architecture/backend/harness.md) 与 [术语表](../../../../docs/architecture/glossary.md)，沿用观测态、覆写态和根会话 Actor，所需取舍均在本变更内部。

@@ -1,6 +1,6 @@
 //! D1–D11 全链路跨进程端到端集成测试套件（Issue #428 / P3-QA1）。
 //!
-//! 严格遵守 `docs/architecture/harness.md` 与 `AGENTS.md`：
+//! 严格遵守 `docs/architecture/backend/harness.md` 与 `AGENTS.md`：
 //! - 零修改生产源码（纯测试与隔离夹具）；
 //! - 覆盖 D1 插件选路/冷启动 `PATH` 自动发现/老用户迁移/声明式 ACP 参数透传与防注入；
 //! - 覆盖 D2/D3 空模型冷态/自定义模型零白名单/新建与常规零覆写/`resume` 观测不回环；
