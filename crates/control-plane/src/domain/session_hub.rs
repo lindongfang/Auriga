@@ -1,10 +1,15 @@
 //! 整棵主子会话树共享 `SessionActor` 的统一事件定序器、运行期监督中枢与有界回放环。
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+mod supervision;
+
+use supervision::{ConfigUpdate, Prepared, Supervisor, run_idle_coordinator};
+pub use supervision::{DeletingSessionGuard, WorkspaceCleaningGuard};
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use auriga_contract::{
@@ -675,6 +680,7 @@ enum ActorCommand {
     },
     UpdateConfig {
         params: SessionConfigUpdateParams,
+        update: Arc<ConfigUpdate>,
         reply: oneshot::Sender<Result<(), ContractErrorCategory>>,
     },
     InspectForFork {
@@ -820,11 +826,16 @@ impl SessionActorHandle {
         }
     }
 
-    async fn update_config(&self, params: SessionConfigUpdateParams) -> Result<(), ActorCallError> {
+    async fn update_config(
+        &self,
+        params: SessionConfigUpdateParams,
+        update: Arc<ConfigUpdate>,
+    ) -> Result<(), ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ActorCommand::UpdateConfig {
                 params,
+                update,
                 reply: reply_tx,
             })
             .await
@@ -1199,10 +1210,6 @@ impl SharedServerLruTracker {
         for hid in empty_harnesses {
             self.by_harness.remove(&hid);
         }
-    }
-
-    fn len_for(&self, harness_id: &str) -> usize {
-        self.by_harness.get(harness_id).map_or(0, VecDeque::len)
     }
 
     fn candidates_oldest_first(&self, harness_id: &str, keep_session_id: &str) -> Vec<String> {
@@ -3641,8 +3648,16 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             let _ = reply.send(res);
             true
         }
-        ActorCommand::UpdateConfig { params, reply } => {
-            let res = ctx.handle_update_config(params).await;
+        ActorCommand::UpdateConfig {
+            params,
+            update,
+            reply,
+        } => {
+            let res = if update.is_current() {
+                ctx.handle_update_config(params).await
+            } else {
+                Err(ContractErrorCategory::InvalidRequest)
+            };
             let _ = reply.send(res);
             true
         }
@@ -3805,34 +3820,6 @@ async fn run_session_actor(
     let _ = exit_tx.send(true);
 }
 
-/// 会话级硬删除进行中 RAII 守卫，释放时自动从 `deleting_sessions` 集合撤回。
-pub struct DeletingSessionGuard {
-    session_id: String,
-    deleting_sessions: Arc<Mutex<HashSet<String>>>,
-}
-
-impl Drop for DeletingSessionGuard {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.deleting_sessions.lock() {
-            guard.remove(&self.session_id);
-        }
-    }
-}
-
-/// 工作区级 Worktree 清理排他 RAII 守卫，在排空与移除窗口阻断并发恢复、新建与外部接管。
-pub struct WorkspaceCleaningGuard {
-    canonical_workspace_path: String,
-    cleaning_workspaces: Arc<Mutex<HashSet<String>>>,
-}
-
-impl Drop for WorkspaceCleaningGuard {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.cleaning_workspaces.lock() {
-            guard.remove(&self.canonical_workspace_path);
-        }
-    }
-}
-
 /// 外部原生会话自动登记或复用的结果。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExternalRegistration {
@@ -3842,92 +3829,6 @@ pub struct ExternalRegistration {
     pub workspace_path: String,
     /// 是否由本次调用首次自动写入控制面登记。
     pub newly_registered: bool,
-}
-
-async fn run_idle_coordinator_step(
-    idle_rx: &mut mpsc::Receiver<(String, u64)>,
-    actors_weak: &Weak<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
-    summaries_weak: &Weak<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
-    lru_weak: &Weak<Mutex<SharedServerLruTracker>>,
-    watch_weak: &Weak<watch::Sender<u64>>,
-    cancel: &CancellationToken,
-) -> bool {
-    let notice = tokio::select! {
-        () = cancel.cancelled() => return false,
-        msg = idle_rx.recv() => match msg {
-            Some(m) => m,
-            None => return false,
-        }
-    };
-    let (session_id, expected_actor_id) = notice;
-    let Some(actors) = actors_weak.upgrade() else {
-        return false;
-    };
-    let candidate = {
-        let guard = actors.lock().await;
-        guard
-            .get(&session_id)
-            .filter(|h| h.actor_instance_id == expected_actor_id)
-            .cloned()
-    };
-    let Some(handle) = candidate else {
-        return true;
-    };
-    // 严格保持在 actors 锁外 await Actor 确认，避免与重恢复形成锁序死锁。
-    if handle.try_idle_shutdown().await == Some(true) {
-        let removed = {
-            let mut guard = actors.lock().await;
-            if guard
-                .get(&session_id)
-                .is_some_and(|h| h.actor_instance_id == expected_actor_id)
-            {
-                guard.remove(&session_id)
-            } else {
-                None
-            }
-        };
-        if let Some(old_handle) = removed {
-            let old_inst = old_handle.actor_instance_id;
-            if old_handle.native_lifecycle == HarnessNativeLifecycle::SharedServer
-                && let Some(lru) = lru_weak.upgrade()
-                && let Ok(mut g) = lru.lock()
-            {
-                g.remove(&old_handle.harness_id, &session_id);
-            }
-            old_handle.wait_exit().await;
-            if let Some(summaries) = summaries_weak.upgrade()
-                && let Ok(mut g) = summaries.lock()
-                && g.get(&session_id)
-                    .is_some_and(|(inst, _)| *inst == old_inst)
-            {
-                g.remove(&session_id);
-            }
-            if let Some(watch_tx) = watch_weak.upgrade() {
-                watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
-            }
-        }
-    }
-    true
-}
-
-async fn run_idle_coordinator(
-    mut idle_rx: mpsc::Receiver<(String, u64)>,
-    actors_weak: Weak<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
-    summaries_weak: Weak<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
-    lru_weak: Weak<Mutex<SharedServerLruTracker>>,
-    watch_weak: Weak<watch::Sender<u64>>,
-    cancel: CancellationToken,
-) {
-    while run_idle_coordinator_step(
-        &mut idle_rx,
-        &actors_weak,
-        &summaries_weak,
-        &lru_weak,
-        &watch_weak,
-        &cancel,
-    )
-    .await
-    {}
 }
 
 /// 监督并按需恢复全部单根活跃会话 `SessionActor` 的控制面运行时中枢。
@@ -3950,9 +3851,7 @@ pub struct SessionHub {
     external_browser_port: Arc<dyn ExternalBrowserPort>,
     next_session_seq: AtomicU64,
     next_actor_instance_id: AtomicU64,
-    actors: Arc<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
-    deleting_sessions: Arc<Mutex<HashSet<String>>>,
-    cleaning_workspaces: Arc<Mutex<HashSet<String>>>,
+    supervisor: Arc<Supervisor>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
     shared_server_lru: Arc<Mutex<SharedServerLruTracker>>,
@@ -3977,7 +3876,6 @@ impl SessionHub {
     ) -> Self {
         let (watch_tx, _) = watch::channel(1_u64);
         let (idle_tx, idle_rx) = mpsc::channel(IDLE_NOTICE_CHANNEL_CAPACITY);
-        let actors = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
         let live_summaries = Arc::new(Mutex::new(HashMap::new()));
         let watch_tx = Arc::new(watch_tx);
         let shutdown_token = CancellationToken::new();
@@ -4001,9 +3899,7 @@ impl SessionHub {
             external_browser_port: Arc::new(UnsupportedExternalBrowserPort),
             next_session_seq: AtomicU64::new(1),
             next_actor_instance_id: AtomicU64::new(1),
-            actors,
-            deleting_sessions: Arc::new(Mutex::new(HashSet::new())),
-            cleaning_workspaces: Arc::new(Mutex::new(HashSet::new())),
+            supervisor: Arc::new(Supervisor::default()),
             live_summaries,
             session_configs: Arc::new(Mutex::new(HashMap::new())),
             shared_server_lru: Arc::new(Mutex::new(SharedServerLruTracker::default())),
@@ -4095,21 +3991,6 @@ impl SessionHub {
         self.attention.clear_session_attention(session_id);
     }
 
-    /// 在会话归档后无破坏性清理活跃 Actor 内保留覆写与内存配置缓存并清除待关注状态（绝不关闭既有流订阅）。
-    pub async fn clear_archived_session_runtime(&self, session_id: &str) {
-        let handle = {
-            let guard = self.actors.lock().await;
-            guard.get(session_id).cloned()
-        };
-        if let Some(handle) = handle {
-            handle.clear_retained_config_overrides().await;
-        }
-        if let Ok(mut configs) = self.session_configs.lock() {
-            configs.remove(session_id);
-        }
-        self.clear_session_attention(session_id);
-    }
-
     /// 读取指定活跃会话当前在内存中的时间线代际（若活跃）。
     #[must_use]
     pub fn session_generation(&self, session_id: &str) -> Option<TimelineGeneration> {
@@ -4153,7 +4034,7 @@ impl SessionHub {
         };
         let rx = self.idle_rx.lock().ok().and_then(|mut g| g.take());
         if let Some(idle_rx) = rx {
-            let actors_weak = Arc::downgrade(&self.actors);
+            let actors_weak = Arc::downgrade(&self.supervisor);
             let summaries_weak = Arc::downgrade(&self.live_summaries);
             let lru_weak = Arc::downgrade(&self.shared_server_lru);
             let watch_weak = Arc::downgrade(&self.watch_tx);
@@ -4201,170 +4082,6 @@ impl SessionHub {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()
-    }
-
-    /// 返回当前已装配并常驻内存的活跃会话数量。
-    pub async fn active_session_count(&self) -> u32 {
-        let guard = self.actors.lock().await;
-        u32::try_from(guard.len()).unwrap_or(u32::MAX)
-    }
-
-    /// 注册正在进行的硬删除会话守卫，阻断删除窗口内并发恢复或创建幽灵 Actor。
-    ///
-    /// # Errors
-    ///
-    /// 会话标识空白或该会话已存在并发硬删除流程时返回 [`ContractErrorCategory::InvalidRequest`]。
-    pub fn begin_deleting_session(
-        &self,
-        session_id: &str,
-    ) -> Result<DeletingSessionGuard, ContractErrorCategory> {
-        if session_id.trim().is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        let mut guard = self
-            .deleting_sessions
-            .lock()
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        if !guard.insert(session_id.to_owned()) {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        Ok(DeletingSessionGuard {
-            session_id: session_id.to_owned(),
-            deleting_sessions: Arc::clone(&self.deleting_sessions),
-        })
-    }
-
-    /// 检查指定会话是否正处于并发硬删除守卫窗口内。
-    ///
-    /// # Errors
-    ///
-    /// 删除守卫锁异常时返回 [`ContractErrorCategory::InternalUnavailable`]。
-    pub(crate) fn is_deleting_session(
-        &self,
-        session_id: &str,
-    ) -> Result<bool, ContractErrorCategory> {
-        let guard = self
-            .deleting_sessions
-            .lock()
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        Ok(guard.contains(session_id))
-    }
-
-    /// 注册指定规范化工作区路径的 Worktree 清理排他守卫。
-    ///
-    /// # Errors
-    ///
-    /// 若该路径已处于并发清理中，返回 [`ContractErrorCategory::InvalidRequest`]。
-    pub fn begin_cleaning_workspace(
-        &self,
-        canonical_workspace_path: &str,
-    ) -> Result<WorkspaceCleaningGuard, ContractErrorCategory> {
-        if canonical_workspace_path.trim().is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        let mut guard = self
-            .cleaning_workspaces
-            .lock()
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        if !guard.insert(canonical_workspace_path.to_owned()) {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        Ok(WorkspaceCleaningGuard {
-            canonical_workspace_path: canonical_workspace_path.to_owned(),
-            cleaning_workspaces: Arc::clone(&self.cleaning_workspaces),
-        })
-    }
-
-    /// 查询指定规范化工作区路径是否正处于清理排空窗口。
-    ///
-    /// # Errors
-    ///
-    /// 锁中毒时返回 [`ContractErrorCategory::InternalUnavailable`]。
-    pub fn is_cleaning_workspace(
-        &self,
-        canonical_workspace_path: &str,
-    ) -> Result<bool, ContractErrorCategory> {
-        let guard = self
-            .cleaning_workspaces
-            .lock()
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        Ok(guard.contains(canonical_workspace_path))
-    }
-
-    /// 停用并等待退出绑定到指定规范化工作区路径的全部活跃 `SessionActor`（含受管进程组回收）。
-    pub async fn shutdown_actors_for_workspace(&self, canonical_workspace_path: &str) -> usize {
-        let target_handles: Vec<(String, SessionActorHandle)> = {
-            let mut guard = self.actors.lock().await;
-            let matched_ids: Vec<String> = guard
-                .iter()
-                .filter(|(_, h)| h.canonical_workspace_path == canonical_workspace_path)
-                .map(|(sid, _)| sid.clone())
-                .collect();
-            let mut removed = Vec::with_capacity(matched_ids.len());
-            for sid in matched_ids {
-                if let Some(handle) = guard.remove(&sid) {
-                    removed.push((sid, handle));
-                }
-            }
-            removed
-        };
-
-        let count = target_handles.len();
-        for (sid, handle) in target_handles {
-            let old_inst = handle.actor_instance_id;
-            if handle.native_lifecycle == HarnessNativeLifecycle::SharedServer
-                && let Ok(mut lru) = self.shared_server_lru.lock()
-            {
-                lru.remove(&handle.harness_id, &sid);
-            }
-            handle.shutdown().await;
-            if let Ok(mut summaries) = self.live_summaries.lock()
-                && summaries
-                    .get(&sid)
-                    .is_some_and(|(inst, _)| *inst == old_inst)
-            {
-                summaries.remove(&sid);
-            }
-        }
-        if count > 0 {
-            self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
-        }
-        count
-    }
-
-    /// 停用并销毁正在运行的会话 Actor（先推送 `Deleted` 关闭全部在线订阅，再停进程组）。
-    pub async fn delete_active_session(&self, session_id: &str) {
-        let removed = {
-            let mut guard = self.actors.lock().await;
-            guard.remove(session_id)
-        };
-        if let Some(handle) = removed {
-            let old_inst = handle.actor_instance_id;
-            if handle.native_lifecycle == HarnessNativeLifecycle::SharedServer
-                && let Ok(mut lru) = self.shared_server_lru.lock()
-            {
-                lru.remove(&handle.harness_id, session_id);
-            }
-            handle.delete_shutdown().await;
-            if let Ok(mut summaries) = self.live_summaries.lock()
-                && summaries
-                    .get(session_id)
-                    .is_some_and(|(inst, _)| *inst == old_inst)
-            {
-                summaries.remove(session_id);
-            }
-        } else {
-            if let Ok(mut lru) = self.shared_server_lru.lock() {
-                lru.remove_session_anywhere(session_id);
-            }
-            if let Ok(mut summaries) = self.live_summaries.lock() {
-                summaries.remove(session_id);
-            }
-        }
-        if let Ok(mut configs) = self.session_configs.lock() {
-            configs.remove(session_id);
-        }
-        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
 
     /// 确认目标会话存在并已就绪（供认领临时附件前前置验证，避免无效会话误转正）。
@@ -4638,6 +4355,15 @@ impl SessionHub {
             (canonical_ws, probed_branch, false, None, None)
         };
 
+        let reservation = match self.reserve_creation(&session_id, &bound_ws_path) {
+            Ok(ticket) => ticket,
+            Err(err) => {
+                if let Some(ref wt_path) = created_wt_cleanup_path {
+                    let _ = self.worktree_port.remove_worktree(wt_path).await;
+                }
+                return Err(SessionCreateError::ActorInitFailed(err));
+            }
+        };
         let workspace_id = format!("ws_{:016x}", fnv1a_64(bound_ws_path.as_bytes()));
         let ws_record = WorkspaceRecord {
             workspace_id: workspace_id.clone(),
@@ -4707,9 +4433,11 @@ impl SessionHub {
             .permission_mode
             .filter(|pm| capabilities.default_permission_mode.as_deref() != Some(pm.as_str()));
         let pending_session_options = initial_cfg.session_options;
-        if pending_model.is_some() || pending_mode.is_some() || !pending_session_options.is_empty()
+        let config = if pending_model.is_some()
+            || pending_mode.is_some()
+            || !pending_session_options.is_empty()
         {
-            let snap = SessionConfigSnapshot {
+            Some(SessionConfigSnapshot {
                 observed_model: None,
                 observed_permission_mode: None,
                 observed_session_options: BTreeMap::new(),
@@ -4720,13 +4448,15 @@ impl SessionHub {
                 retained_override_permission_mode: None,
                 retained_override_session_options: BTreeMap::new(),
                 capabilities: Some(capabilities.clone()),
-            };
-            if let Ok(mut guard) = self.session_configs.lock() {
-                guard.insert(session_id.clone(), snap);
-            }
-        }
-        let handle = match self.ensure_actor_for_record(stored, bound_ws_path).await {
-            Ok(h) => h,
+            })
+        } else {
+            None
+        };
+        let generation = match self
+            .initialize_created(&reservation, stored, bound_ws_path, config)
+            .await
+        {
+            Ok(generation) => generation,
             Err(err) => {
                 self.rollback_new_session(&session_id).await;
                 if let Some(ref wt_path) = created_wt_cleanup_path {
@@ -4735,22 +4465,10 @@ impl SessionHub {
                 return Err(SessionCreateError::ActorInitFailed(err));
             }
         };
-        let sub = match handle.subscribe(None).await {
-            Ok(s) => s,
-            Err(err) => {
-                self.rollback_new_session(&session_id).await;
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
-                }
-                return Err(SessionCreateError::ActorSubscribeFailed(
-                    err.into_contract_error(),
-                ));
-            }
-        };
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
         Ok(SessionCreatedResult {
             session_id,
-            generation: sub.generation,
+            generation,
             capabilities,
         })
     }
@@ -4847,17 +4565,22 @@ impl SessionHub {
 
     /// 首次自动登记外部会话后若后续校验或唤醒失败，回滚刚创建的孤儿会话记录及内存状态。
     pub async fn rollback_new_session(&self, session_id: &str) {
-        let _delete_guard = self.begin_deleting_session(session_id).ok();
+        let Ok(guard) = self.guard_deletion(session_id, true) else {
+            return;
+        };
         self.delete_active_session(session_id).await;
         let sink = Arc::clone(&self.snapshot_sink);
-        let sid_snap = session_id.to_owned();
-        let snap_bridge = tokio::task::spawn_blocking(move || sink.delete_session_hard(&sid_snap));
-        let _ = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, snap_bridge).await;
         let store = Arc::clone(&self.control_store);
         let sid = session_id.to_owned();
-        let bridge = tokio::task::spawn_blocking(move || store.delete_session_hard(&sid));
-        let _ = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge).await;
-        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+        let watch = self.watch_tx.clone();
+        // 等待方取消或超时时，已提交的阻塞写仍持有删除权，直到两次补偿都返回。
+        let bridge = tokio::task::spawn_blocking(move || {
+            let _ = sink.delete_session_hard(&sid);
+            let _ = store.delete_session_hard(&sid);
+            drop(guard);
+            watch.send_modify(|rev| *rev = rev.wrapping_add(1));
+        });
+        let _ = tokio::time::timeout(STORE_BRIDGE_TIMEOUT * 2, bridge).await;
     }
 
     /// 仅唤醒/确认已绑定原生会话的恢复能力（不发送新提示词）。
@@ -5120,6 +4843,15 @@ impl SessionHub {
             )
         };
 
+        let reservation = match self.reserve_creation(&forked_session_id, &target_ws_path) {
+            Ok(ticket) => ticket,
+            Err(err) => {
+                if let Some(ref wt_path) = created_wt_cleanup_path {
+                    let _ = self.worktree_port.remove_worktree(wt_path).await;
+                }
+                return Err(err);
+            }
+        };
         let new_native_id = match self
             .harness_port
             .fork_thread(
@@ -5191,8 +4923,11 @@ impl SessionHub {
             }
         };
 
-        let new_handle = match self.ensure_actor_for_record(stored, target_ws_path).await {
-            Ok(h) => h,
+        let generation = match self
+            .initialize_created(&reservation, stored, target_ws_path, None)
+            .await
+        {
+            Ok(generation) => generation,
             Err(err) => {
                 self.rollback_new_session(&forked_session_id).await;
                 if let Some(ref wt_path) = created_wt_cleanup_path {
@@ -5201,22 +4936,12 @@ impl SessionHub {
                 return Err(err);
             }
         };
-        let sub = match new_handle.subscribe(None).await {
-            Ok(s) => s,
-            Err(err) => {
-                self.rollback_new_session(&forked_session_id).await;
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
-                }
-                return Err(err.into_contract_error());
-            }
-        };
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
 
         Ok(SessionForkedResult {
             source_session_id: source_session_id.to_owned(),
             forked_session_id,
-            generation: sub.generation,
+            generation,
         })
     }
 
@@ -5415,53 +5140,6 @@ impl SessionHub {
         }
     }
 
-    /// 显式卸载指定空闲会话（从内存监督表移除，停机或测试构造干净冷会话恢复场景）。
-    pub async fn unload_session(&self, session_id: &str) {
-        let removed = {
-            let mut guard = self.actors.lock().await;
-            guard.remove(session_id)
-        };
-        if let Some(handle) = removed {
-            let old_inst = handle.actor_instance_id;
-            if handle.native_lifecycle == HarnessNativeLifecycle::SharedServer
-                && let Ok(mut lru) = self.shared_server_lru.lock()
-            {
-                lru.remove(&handle.harness_id, session_id);
-            }
-            handle.shutdown().await;
-            if let Ok(mut summaries) = self.live_summaries.lock()
-                && summaries
-                    .get(session_id)
-                    .is_some_and(|(inst, _)| *inst == old_inst)
-            {
-                summaries.remove(session_id);
-            }
-        }
-        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
-    }
-
-    /// 收敛全部活跃 `SessionActor` 并等待底层受管进程组全部回收完成。
-    pub async fn shutdown_all(&self) {
-        self.shutdown_token.cancel();
-        let handles: Vec<SessionActorHandle> = {
-            let mut guard = self.actors.lock().await;
-            guard.drain().map(|(_, h)| h).collect()
-        };
-        if let Ok(mut lru) = self.shared_server_lru.lock() {
-            lru.clear();
-        }
-        for handle in handles {
-            handle.shutdown().await;
-        }
-        if let Ok(mut summaries) = self.live_summaries.lock() {
-            summaries.clear();
-        }
-        if let Ok(mut configs) = self.session_configs.lock() {
-            configs.clear();
-        }
-        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
-    }
-
     /// 串行校验并更新目标会话运行期模型或受控权限模式。
     ///
     /// # Errors
@@ -5473,9 +5151,7 @@ impl SessionHub {
         params: SessionConfigUpdateParams,
     ) -> Result<(), ContractErrorCategory> {
         let _ = validate_session_config_syntax(&params)?;
-        if self.is_deleting_session(&params.session_id)? {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
+        let update = self.supervisor.begin_config_update(&params.session_id)?;
         let store = Arc::clone(&self.control_store);
         let sid = params.session_id.clone();
         let record = tokio::time::timeout(
@@ -5494,160 +5170,35 @@ impl SessionHub {
         }
 
         let handle = self.get_or_recover_actor(&params.session_id).await?;
-        match handle.update_config(params.clone()).await {
+        match handle
+            .update_config(params.clone(), Arc::clone(&update))
+            .await
+        {
             Ok(()) => Ok(()),
             Err(ActorCallError::Command(cat)) => Err(cat),
             Err(ActorCallError::ActorClosed) => {
                 let recovered = self.get_or_recover_actor(&params.session_id).await?;
                 recovered
-                    .update_config(params)
+                    .update_config(params, update)
                     .await
                     .map_err(ActorCallError::into_contract_error)
             }
         }
     }
 
-    async fn get_or_recover_actor(
-        &self,
-        session_id: &str,
-    ) -> Result<SessionActorHandle, ContractErrorCategory> {
-        if session_id.trim().is_empty() || self.is_deleting_session(session_id)? {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        let stale_handle = {
-            let mut guard = self.actors.lock().await;
-            if let Some(handle) = guard.get(session_id) {
-                if !handle.tx.is_closed() {
-                    if handle.native_lifecycle == HarnessNativeLifecycle::SharedServer
-                        && let Ok(mut lru) = self.shared_server_lru.lock()
-                    {
-                        lru.touch(&handle.harness_id, session_id);
-                    }
-                    return Ok(handle.clone());
-                }
-                guard.remove(session_id)
-            } else {
-                None
-            }
-        };
-        if let Some(dead) = stale_handle {
-            dead.wait_exit().await;
-        }
-
-        let store = Arc::clone(&self.control_store);
-        let sid = session_id.to_owned();
-        let bridge = tokio::task::spawn_blocking(
-            move || -> Result<Option<(SessionRecord, String)>, ContractErrorCategory> {
-                let session = store
-                    .get_session(&sid)
-                    .map_err(|err| ContractErrorCategory::from(&err))?;
-                let Some(session) = session else {
-                    return Ok(None);
-                };
-                let ws = store
-                    .get_workspace(&session.workspace_id)
-                    .map_err(|err| ContractErrorCategory::from(&err))?
-                    .ok_or(ContractErrorCategory::InternalUnavailable)?;
-                Ok(Some((session, ws.canonical_path)))
-            },
-        );
-        let loaded = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
-
-        let Some((record, workspace_path)) = loaded else {
-            return Err(ContractErrorCategory::InvalidRequest);
-        };
-        if self.is_cleaning_workspace(&workspace_path)? {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        self.ensure_actor_for_record(record, workspace_path).await
-    }
-
-    async fn load_recovery_for_record(
-        &self,
-        session_id: &str,
-    ) -> Result<(SessionEventSequencer, TimelineGeneration, u32), ContractErrorCategory> {
-        let recovery_src = Arc::clone(&self.snapshot_recovery);
-        let sid_for_recovery = session_id.to_owned();
-        let recovery_state =
-            tokio::task::spawn_blocking(move || recovery_src.recovery_state(&sid_for_recovery))
-                .await
-                .unwrap_or_else(|_| SnapshotRecoveryState::unavailable());
-
-        let recovered = SessionEventSequencer::recover(recovery_state, &self.allocator)
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        let initial_gen = recovered.sequencer.generation();
-        let resumed_next_turn = if recovered.resumed {
-            recovery_state
-                .watermark
-                .map_or(0, |wm| wm.next_turn_index())
-        } else {
-            0
-        };
-        Ok((recovered.sequencer, initial_gen, resumed_next_turn))
-    }
-
+    /// 仅由监督表在确认预留有效后调用，所有端口读取已在锁外完成。
     #[allow(clippy::too_many_lines)]
-    async fn ensure_actor_for_record(
-        &self,
-        record: SessionRecord,
-        workspace_path: String,
-    ) -> Result<SessionActorHandle, ContractErrorCategory> {
-        self.ensure_idle_coordinator_started();
-        let mut guard = loop {
-            let mut g = self.actors.lock().await;
-            if self.is_deleting_session(&record.session_id)? {
-                return Err(ContractErrorCategory::InvalidRequest);
-            }
-            if let Some(existing) = g.get(&record.session_id) {
-                if !existing.tx.is_closed() {
-                    if existing.native_lifecycle == HarnessNativeLifecycle::SharedServer
-                        && let Ok(mut lru) = self.shared_server_lru.lock()
-                    {
-                        lru.touch(&existing.harness_id, &record.session_id);
-                    }
-                    return Ok(existing.clone());
-                }
-                let stale = g.remove(&record.session_id);
-                drop(g);
-                if let Some(dead) = stale {
-                    dead.wait_exit().await;
-                }
-                continue;
-            }
-            break g;
-        };
-
-        let (sequencer, initial_gen, resumed_next_turn) =
-            self.load_recovery_for_record(&record.session_id).await?;
-        let capabilities = self.harness_port.capabilities(&record.harness_id).await;
-        let native_lifecycle = self.harness_port.native_lifecycle(&record.harness_id).await;
-        let snapshot_read: Arc<dyn SnapshotReadSource> = self.snapshot_read.read().map_or_else(
-            |_| Arc::new(NoopSnapshotReadSource) as Arc<dyn SnapshotReadSource>,
-            |g| Arc::clone(&*g),
-        );
-        let sid_anchors = record.session_id.clone();
-        let loaded_anchors = tokio::time::timeout(
-            STORE_BRIDGE_TIMEOUT,
-            tokio::task::spawn_blocking(move || {
-                snapshot_read.list_turn_anchors(&sid_anchors, initial_gen)
-            }),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .and_then(Result::ok)
-        .unwrap_or_default();
-        let turn_anchors: BTreeMap<u32, String> = loaded_anchors.into_iter().collect();
-
-        if self.is_deleting_session(&record.session_id)?
-            || self.is_cleaning_workspace(&workspace_path)?
-        {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-
+    fn spawn_actor(&self, prepared: Prepared, actor_instance_id: u64) -> SessionActorHandle {
+        let Prepared {
+            record,
+            workspace_path,
+            sequencer,
+            initial_gen,
+            resumed_next_turn,
+            capabilities,
+            native_lifecycle,
+            turn_anchors,
+        } = prepared;
         let saved_cfg = self
             .session_configs
             .lock()
@@ -5724,7 +5275,6 @@ impl SessionHub {
             }
         };
 
-        let actor_instance_id = self.next_actor_instance_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(SESSION_ACTOR_MAILBOX_CAPACITY);
         let (exit_tx, exit_done) = watch::channel(false);
         let ctx = ActorContext {
@@ -5816,85 +5366,12 @@ impl SessionHub {
             join: Arc::new(Mutex::new(Some(join))),
         };
         let session_id = record.session_id;
-        guard.insert(session_id.clone(), handle.clone());
         if native_lifecycle == HarnessNativeLifecycle::SharedServer
             && let Ok(mut lru) = self.shared_server_lru.lock()
         {
             lru.touch(&record.harness_id, &session_id);
         }
-        drop(guard);
-        if native_lifecycle == HarnessNativeLifecycle::SharedServer {
-            self.evict_shared_server_lru_if_needed(&record.harness_id, &session_id)
-                .await;
-        }
-        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
-        Ok(handle)
-    }
-
-    async fn evict_shared_server_lru_if_needed(&self, harness_id: &str, keep_session_id: &str) {
-        let capacity = self.shared_server_hot_lru_capacity.max(1);
-        let candidates = {
-            let Ok(lru) = self.shared_server_lru.lock() else {
-                return;
-            };
-            if lru.len_for(harness_id) <= capacity {
-                return;
-            }
-            lru.candidates_oldest_first(harness_id, keep_session_id)
-        };
-
-        for candidate_sid in candidates {
-            let over_capacity = self
-                .shared_server_lru
-                .lock()
-                .is_ok_and(|lru| lru.len_for(harness_id) > capacity);
-            if !over_capacity {
-                break;
-            }
-            let target = {
-                let guard = self.actors.lock().await;
-                guard
-                    .get(&candidate_sid)
-                    .filter(|h| {
-                        h.harness_id == harness_id
-                            && h.native_lifecycle == HarnessNativeLifecycle::SharedServer
-                    })
-                    .cloned()
-            };
-            let Some(handle) = target else {
-                if let Ok(mut lru) = self.shared_server_lru.lock() {
-                    lru.remove(harness_id, &candidate_sid);
-                }
-                continue;
-            };
-            let expected_inst = handle.actor_instance_id;
-            if handle.try_lru_evict().await == Some(true) {
-                let removed = {
-                    let mut guard = self.actors.lock().await;
-                    if guard
-                        .get(&candidate_sid)
-                        .is_some_and(|h| h.actor_instance_id == expected_inst)
-                    {
-                        guard.remove(&candidate_sid)
-                    } else {
-                        None
-                    }
-                };
-                if let Some(old_handle) = removed {
-                    if let Ok(mut lru) = self.shared_server_lru.lock() {
-                        lru.remove(harness_id, &candidate_sid);
-                    }
-                    old_handle.wait_exit().await;
-                    if let Ok(mut summaries) = self.live_summaries.lock()
-                        && summaries
-                            .get(&candidate_sid)
-                            .is_some_and(|(inst, _)| *inst == expected_inst)
-                    {
-                        summaries.remove(&candidate_sid);
-                    }
-                }
-            }
-        }
+        handle
     }
 }
 
