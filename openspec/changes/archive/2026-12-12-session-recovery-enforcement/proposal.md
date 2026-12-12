@@ -36,4 +36,4 @@
 
 ## Exploration
 
-[#515](https://github.com/lindongfang/Auriga/issues/515) 的行为确认已由 #513 的 [ADR-0032](../../../docs/architecture/decisions.md#adr-0032-会话卸载与原生恢复能力) 覆盖。已复核术语表，沿用现有会话与驱动概念。复用 category 和 message，无新增架构决策或阻断性产品问题。
+[#515](https://github.com/lindongfang/Auriga/issues/515) 的行为确认已由 #513 的 [ADR-0032](../../../../docs/architecture/decisions.md#adr-0032-会话卸载与原生恢复能力) 覆盖。已复核术语表，沿用现有会话与驱动概念。复用 category 和 message，无新增架构决策或阻断性产品问题。

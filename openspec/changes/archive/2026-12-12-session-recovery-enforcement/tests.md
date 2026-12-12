@@ -5,7 +5,7 @@
 - 在同一干净提交和独立 `CARGO_TARGET_DIR` 下隔离工作区、环境快照、双库与受管进程组。使用进程内协议客户端和标准输入输出，无需固定端口。使用合成内容、临时附件与错误标记，禁止读取私人配置。屏障和等待均设上限，成功、失败或取消均关闭宿主，核对本组进程退出后清理临时目录。脱敏记录仅存 `testing/runs/enforce-session-recovery/`。
 - 先运行 `cargo test --locked -p auriga-host --test mock_acp_harness --test mock_codex_app_server --no-run`，再运行 #528 公共回归 `cargo test --locked -p auriga-host --test driver_conformance`，核对 DCONF-001 至 DCONF-005 的实际执行与负例。按 SESS-050 复跑治理、依赖与双驱动专项，另跑 `cargo test --locked -p auriga-control-plane`、`cargo test --locked -p auriga-host --test m2_lifecycle_external_backup --test queued_prompt_lifecycle -- --test-threads=1` 及本次新增宿主专项。逐项核对名称、断言和数量，零匹配不通过。
 - L5 用受控端口注入竞态，L6 从真实协议准入经宿主、根执行体、存储和驱动至受管替身，核对对端实收、回执及持久状态。替身不证明真实工具可恢复。Windows、macOS、Linux、真实 Harness 和 Release 内存分列，缺环境、入口或独立凭据记 `not-run`。
-- 修订 [长期套件](../../../testing/suites/session-execution/tests.md) 的 SESS-014、SESS-015、SESS-036。复跑并在归档时保留原场景关联。默认策略沿用 SESS-067、DAEM-012（Release 每活跃主会话额外宿主内存均值 ≤ 5 MB），满容量浏览沿用 SESS-063、SESS-064、SESS-067，容量归属沿用 SESS-045、SESS-047、SESS-065、SESS-067，保护状态沿用 SESS-066。
+- 修订 [长期套件](../../../../testing/suites/session-execution/tests.md) 的 SESS-014、SESS-015、SESS-036。复跑并在归档时保留原场景关联。默认策略沿用 SESS-067、DAEM-012（Release 每活跃主会话额外宿主内存均值 ≤ 5 MB），满容量浏览沿用 SESS-063、SESS-064、SESS-067，容量归属沿用 SESS-045、SESS-047、SESS-065、SESS-067，保护状态沿用 SESS-066。
 
 ## 需求关联
 

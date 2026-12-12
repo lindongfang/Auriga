@@ -38,7 +38,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 阶段与旧端兼容 [Lens-Harness] 原连接证据与零覆写 [Lens-Security] 串行复核、脱敏 [Lens-Platform] 回收隔离 | 单变更和全仓规格通过，六产物高危清零，按规则必要时 R2 收敛 | passed | 34671b4c 上六产物 R1 全审及增量核对，0 findings。单变更 7 例及全仓规格通过。对照 ADR-0032、#534 与 ACP 恢复路径核查订阅隔离、热绑定计数、阶段反例、零覆写、四类保护和候选清理，实施与独立验收待执行。 |
-| 集成交付门禁 | 独立 reviewer 与 tester | [Lens-Harness] 真实线缆、路由 [Lens-Security] 附件与时序 [Lens-Contract] 命令回执 [Lens-Platform] 进程清理 | 同一干净提交验收与检视通过，高危按两步规则闭环 | pending | 未交接 |
+| 集成交付门禁 | 独立 reviewer 与 tester | [Lens-Harness] 真实线缆、路由 [Lens-Security] 附件与时序 [Lens-Contract] 命令回执 [Lens-Platform] 进程清理 | 同一干净提交验收与检视通过，高危按两步规则闭环 | passed | `dac583aed82ac1821bb3cc666c167c8776a0bca6` 独立 tester 验收通过，独立 reviewer R1 审查和增量核对无发现，无需 R2。 |
 
 ## Main E2E
 
@@ -54,6 +54,8 @@ mode: required
 
 ## Handoff
 
+实施变更名为 enforce-session-recovery，归档目录采用 session-recovery-enforcement，保证同日修订的 SESS-036 排在 isolate-shared-server-hot-bindings 之后。以下变更名及命令对应受测提交。
+
 仅交接干净受测 SHA、上述路径、tests.md 与仓库角色规则，独立按 PV1–PV4 检验。原始记录仅存 `testing/runs/enforce-session-recovery/`。
 
 ## Findings
@@ -67,4 +69,13 @@ mode: required
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| SESS-014、SESS-015、SESS-036、SESS-068 至 SESS-071 | tester | 无 | not-run | 等待集成，三平台与真实工具未验收 |
+| SESS-014 | tester | `dac583aed82ac1821bb3cc666c167c8776a0bca6` | passed | 默认、禁用与四类工作保护 |
+| SESS-015 | tester | `dac583aed82ac1821bb3cc666c167c8776a0bca6` | passed | 缩时卸载、并发投递和原代际续轮 |
+| SESS-036 | tester | `dac583aed82ac1821bb3cc666c167c8776a0bca6` | passed | 共享容量、兄弟路由与只读隔离 |
+| SESS-068 | tester | `dac583aed82ac1821bb3cc666c167c8776a0bca6` | passed | 在线复用、冷态核实与驱动归属 |
+| SESS-069 | tester | `dac583aed82ac1821bb3cc666c167c8776a0bca6` | passed | 恢复方法、一次发送与零覆写 |
+| SESS-070 | tester | `dac583aed82ac1821bb3cc666c167c8776a0bca6` | passed | 故障分类、幂等、附件及外部命令回执 |
+| SESS-071 | tester | `dac583aed82ac1821bb3cc666c167c8776a0bca6` | passed | 回执丢失、断流、队列排空、脏水位与清理分层验证 |
+| DAEM-012 | tester | `dac583aed82ac1821bb3cc666c167c8776a0bca6` | passed | Release 每会话增加 1,064,140 字节，5 条会话 259 毫秒回收 |
+
+独立验收在 Windows x86_64 以受管替身执行。PV1 178 项、PV2 7 项、PV3 24 项、SESS-050 规则与线缆 23 项、交叉回归 14 项及 Release 1 项，共 247 项通过，0 失败。PV4 通过，以上检查退出码均为 0。日志前缀 `testing/runs/enforce-session-recovery/tester-dac583-`。未穷举全部故障与释放方式组合，macOS、Linux 和真实 Harness 为 not-run。前端不在本次范围。无待关闭问题。
