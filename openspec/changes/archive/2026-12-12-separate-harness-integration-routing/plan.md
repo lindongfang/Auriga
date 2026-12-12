@@ -35,7 +35,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Harness] 固定轨道、出站纯净 [Lens-Security] 来源保护 [Lens-Contract] 线格式和兼容 | 结构检查通过且高危问题闭环 | passed | `R1 -> R2 (clean-pass)`，单变更和全仓规格校验通过 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 派发和资源清理 [Lens-Security] 失败关闭 [Lens-Contract] 远端权限及协议字段 | 同一提交上独立门禁闭环 | pending | 待集成提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 派发和资源清理 [Lens-Security] 失败关闭 [Lens-Contract] 远端权限及协议字段 | 同一提交上独立门禁闭环 | passed | `R1 -> R2 (clean-pass)`，独立 tester 和 reviewer 复核受测提交 `4ee17231`，R2 新增问题 0 项 |
 
 ## Main E2E
 
@@ -51,7 +51,7 @@ mode: required
 
 ## Handoff
 
-开发合入本地功能分支后，将受测 SHA 和用例入口交 tester 和 reviewer。
+在干净功能分支提交 `4ee172312f194cf6d048a700aec2334a1e67ad4e` 上交接独立 tester 和 reviewer。原始日志位于 `testing/runs/separate-harness-integration-routing/`。
 
 ## Findings
 
@@ -59,10 +59,23 @@ mode: required
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | HRI-R1-01 | R1 reviewer | major | `51928363` | 已连接宿主的诊断错误需要在 CLI 中保留 | 规划修订 | closed | R1 复核设计及 ACP-068，R2 通过 |
 | HRI-R1-02 | R1 reviewer | major | `51928363` | 旧客户端默认添加需要同锁检查及提交，且不得覆盖启动参数 | 规划修订 | closed | R1 复核设计及 ACP-079，R2 通过 |
-| HRI-INT-R1-01 | 集成 R1 reviewer | major | 提交前工作区 | 首次显式添加须落盘原先只在内存中发现的内置项 | 受测提交 | closed | R1 增量复核持久化顺序与 ACP-079 回归 |
-| HRI-INT-R1-02 | 集成 R1 reviewer | major | 提交前工作区 | 显式探测的路径、能力和握手结果须来自同一配置 | 受测提交 | closed | R1 增量复核本地探测快照和 ACP-068/078 回归 |
+| HRI-INT-R1-01 | 集成 R1 reviewer | major | 提交前工作区 | 首次显式添加须落盘原先只在内存中发现的内置项 | `4ee17231` | closed | R1 增量复核持久化顺序与 ACP-079 回归，R2 通过 |
+| HRI-INT-R1-02 | 集成 R1 reviewer | major | 提交前工作区 | 显式探测的路径、能力和握手结果须来自同一配置 | `4ee17231` | closed | R1 增量复核本地探测快照和 ACP-068/078 回归，R2 通过 |
 
 ## Verification Results
 
 - 基线 `51928363` 的既有中毒锁用例确认普通创建当时继续派发。修复后同一故障的回归要求显式错误、派发次数不增加以及已接管后端成功排空。
-- Windows 开发检查已通过宿主与控制面 Clippy。集成交付以独立验收的提交记录为准。
+- Windows 开发检查中，规格、Rust 格式、宿主与控制面 Clippy 及 8 项工作区依赖边界测试均通过。
+- Windows 独立 tester 在 `4ee17231` 上运行宿主库 137 项、CLI 9 项、7 个宿主集成套件 88 项、控制面 138 项、契约 37 项和文档测试 14 项，全部通过。额外通过 1 项真实 Codex 生命周期探针和 2 项隔离宿主补测。模拟驱动和宿主在结束后均退出。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| ACP-068 | 独立 tester | `4ee17231` | passed | 目录错误、装配失败和已连接 CLI 错误传播，故障调用未派发 |
+| ACP-078 | 独立 tester | `4ee17231` | passed | 四类来源和轨道断言。补测中普通在线行来自宿主，显式探测行的不同路径和成功握手均来自 CLI |
+| ACP-079 | 独立 tester | `4ee17231` | passed | 来源保护、远程权限、契约零漂移及实收 agy 参数。补测在无重新发现的重启中确认初次显式添加持久化 |
+| ACP-080 | 独立 tester | `4ee17231` | passed | 原生不可用零 ACP 派发及跨轨前缀拦截 |
+| ACP-081 | 独立 tester | `4ee17231` | passed | 双轨启动参数、常规回合零覆写和恢复不回写收敛 |
+| ACP-082 | 独立 tester | `4ee17231` | passed | 隔离 `CODEX_HOME` 的真实 Codex 生命周期探针 |
+| ACP-082 | 独立 tester | `4ee17231` | not-run | Pi 未找到可验证的标准 ACP stdio 入口，agy 缺少独立运行环境，认证模型回合缺少独立凭据 |
+
+- macOS、Linux 与桌面端测试本轮未执行。桌面工作台相关改动留给前端重构。

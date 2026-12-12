@@ -6,7 +6,7 @@
 
 ## 2. 集成交付
 
-- [ ] 2.1 WP2 由独立 tester 与 reviewer 验收同一干净提交，回填证据和限制。
+- [x] 2.1 WP2 由独立 tester 与 reviewer 验收同一干净提交，回填证据和限制。
 
 ## Workflow follow-up
 
