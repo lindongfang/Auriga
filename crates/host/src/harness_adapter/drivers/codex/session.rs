@@ -32,8 +32,8 @@ use crate::harness_adapter::kernel::attachments::{
 };
 use crate::harness_adapter::kernel::lifecycle::PumpFailure;
 use crate::harness_adapter::kernel::subagents::SubagentRegistry;
-use crate::harness_adapter::kernel::watchdog::{
-    TurnIdleWatchdog, WatchdogDeadlineOutcome, WatchdogWarningTransition,
+use crate::harness_adapter::kernel::turn_wait::{
+    ActiveTurnWatchdog, TurnWaitSignal, TurnWaitSignals,
 };
 use crate::harness_adapter::spi::DriverRuntimeConfig;
 use crate::harness_guardrails::map_error_hint_to_category;
@@ -83,6 +83,7 @@ impl NativeThreadRoute {
         self.subagents.publication_receiver(thread_id)
     }
 
+    #[cfg(test)]
     pub(crate) fn subagent_publisher(&self, thread_id: &str) -> Option<watch::Sender<bool>> {
         self.subagents.publication_sender(thread_id)
     }
@@ -93,23 +94,16 @@ impl NativeThreadRoute {
         stop: &CancellationToken,
         event: HarnessStreamEvent,
     ) -> bool {
-        let publication = match &event {
-            HarnessStreamEvent::SubagentDelegated {
-                subagent_session_id,
-                ..
-            } => self.subagent_publisher(subagent_session_id),
-            _ => None,
-        };
-        // 控制面停机时可能保留接收端并等待泵退出。可写时仍投递，满队列则允许停机打断。
-        let sent = tokio::select! {
-            biased;
-            result = events.send(event) => result.is_ok(),
-            () = stop.cancelled() => false,
-        };
-        if sent && let Some(published) = publication {
-            published.send_replace(true);
-        }
-        sent
+        self.subagents
+            .publish_event(event, async |event| {
+                // 控制面停机时可能保留接收端并等待泵退出。可写时仍投递，满队列则允许停机打断。
+                tokio::select! {
+                    biased;
+                    result = events.send(event) => result.is_ok(),
+                    () = stop.cancelled() => false,
+                }
+            })
+            .await
     }
 
     pub(crate) fn try_mark_terminal_sent(&self, thread_id: &str) -> bool {
@@ -354,6 +348,28 @@ pub(crate) fn is_slot_overflow_isolation_error(err: &DriverError) -> bool {
     )
 }
 
+enum CodexTurnInput {
+    Stop,
+    Notification(Option<CodexServerNotification>),
+    Control(TurnWaitSignal<PumpFailure>),
+    IdleDeadline,
+}
+
+async fn next_codex_turn_input(
+    stop: &CancellationToken,
+    notifications: &mut mpsc::Receiver<CodexServerNotification>,
+    control: impl Future<Output = TurnWaitSignal<PumpFailure>>,
+    idle: impl Future<Output = ()>,
+) -> CodexTurnInput {
+    tokio::select! {
+        biased;
+        () = stop.cancelled() => CodexTurnInput::Stop,
+        notification = notifications.recv() => CodexTurnInput::Notification(notification),
+        signal = control => CodexTurnInput::Control(signal),
+        () = idle => CodexTurnInput::IdleDeadline,
+    }
+}
+
 impl CodexSessionPump {
     fn current_transport_error(&self) -> DriverError {
         self.route_handle
@@ -384,36 +400,6 @@ impl CodexSessionPump {
                     message: err.message,
                 })
                 .await;
-        }
-    }
-
-    async fn emit_warning_cleared_if_needed(&self, transition: WatchdogWarningTransition) -> bool {
-        if transition == WatchdogWarningTransition::Cleared {
-            self.send_event(HarnessStreamEvent::TurnIdleWarningCleared)
-                .await
-        } else {
-            true
-        }
-    }
-
-    async fn handle_watchdog_deadline(
-        &self,
-        watchdog: &mut TurnIdleWatchdog,
-    ) -> Result<bool, PumpFailure> {
-        match watchdog.on_deadline_elapsed() {
-            WatchdogDeadlineOutcome::SoftIdleWarning(warning) => {
-                tracing::debug!(
-                    idle_secs = warning.idle_secs,
-                    "codex_turn_idle_warning_emitted"
-                );
-                Ok(self
-                    .send_event(HarnessStreamEvent::TurnIdleWarning { warning })
-                    .await)
-            }
-            WatchdogDeadlineOutcome::FatalApprovalTimeout(err) => {
-                Err(map_codex_driver_error_to_pump(&err))
-            }
-            WatchdogDeadlineOutcome::Noop => Ok(true),
         }
     }
 
@@ -614,30 +600,44 @@ impl CodexSessionPump {
         stop: &CancellationToken,
         expected_turn_id: &str,
     ) -> Result<String, PumpFailure> {
-        let initial_pending = *self.pending_permissions_rx.borrow_and_update();
-        let mut watchdog = TurnIdleWatchdog::new(
+        let mut watchdog = ActiveTurnWatchdog::new(
             self.turn_idle_timeout,
             self.approval_timeout,
-            initial_pending,
+            &mut self.pending_permissions_rx,
         );
-        let idle_sleep = tokio::time::sleep_until(watchdog.sleep_deadline());
-        tokio::pin!(idle_sleep);
-        let mut watch_open = true;
-        let mut grace_deadline = (*self.soft_cancel_rx.borrow_and_update()
-            != self.soft_cancel_baseline)
-            .then(|| tokio::time::Instant::now() + self.soft_cancel_grace_timeout);
-        let mut soft_cancel_open = true;
+        let mut signals = TurnWaitSignals::new(
+            self.soft_cancel_baseline,
+            self.soft_cancel_grace_timeout,
+            &mut self.soft_cancel_rx,
+        );
 
         loop {
-            tokio::select! {
-                biased;
-                () = stop.cancelled() => {
+            let input = next_codex_turn_input(
+                stop,
+                &mut self.notif_rx,
+                signals.next(
+                    &mut self.pending_permissions_rx,
+                    &mut self.soft_cancel_rx,
+                    || {
+                        // 单会话超期只注销本地路由，守护进程仍服务其他会话。
+                        self.skip_unsubscribe.store(true, Ordering::Release);
+                        self.route_handle.unregister();
+                        map_codex_driver_error_to_pump(&DriverError::Timeout {
+                            operation: "Codex App Server 单会话软取消宽限期超时，已注销该会话路由",
+                        })
+                    },
+                ),
+                watchdog.wait(),
+            )
+            .await;
+            match input {
+                CodexTurnInput::Stop => {
                     return Err(PumpFailure {
                         category: ContractErrorCategory::InternalUnavailable,
                         message: "Codex 会话已关闭".to_owned(),
                     });
                 }
-                notif = self.notif_rx.recv() => {
+                CodexTurnInput::Notification(notif) => {
                     let Some(notif) = notif else {
                         self.skip_unsubscribe.store(true, Ordering::Release);
                         let err = self.current_transport_error();
@@ -645,17 +645,15 @@ impl CodexSessionPump {
                         return Err(map_codex_driver_error_to_pump(&err));
                     };
                     let owned = self.route.owns_thread(notif.thread_id());
-                    if owned {
-                        if !self
-                            .emit_warning_cleared_if_needed(watchdog.reset_on_activity())
+                    if owned
+                        && !watchdog
+                            .activity(async |event| self.send_event(event).await)
                             .await
-                        {
-                            return Err(PumpFailure {
-                                category: ContractErrorCategory::InternalUnavailable,
-                                message: "控制面事件通道已关闭".to_owned(),
-                            });
-                        }
-                        idle_sleep.as_mut().reset(watchdog.sleep_deadline());
+                    {
+                        return Err(PumpFailure {
+                            category: ContractErrorCategory::InternalUnavailable,
+                            message: "控制面事件通道已关闭".to_owned(),
+                        });
                     }
 
                     // 优先向控制面交付增量，再裁决终态。
@@ -679,10 +677,10 @@ impl CodexSessionPump {
                             }
                             CodexTurnStatus::Interrupted => return Ok("cancelled".to_owned()),
                             CodexTurnStatus::Failed => {
-                                let (hint, msg) = turn
-                                    .error
-                                    .as_ref()
-                                    .map_or((DriverErrorHint::None, "Codex 回合执行失败"), sanitize_turn_error_message);
+                                let (hint, msg) = turn.error.as_ref().map_or(
+                                    (DriverErrorHint::None, "Codex 回合执行失败"),
+                                    sanitize_turn_error_message,
+                                );
                                 return Err(PumpFailure {
                                     category: map_error_hint_to_category(hint)
                                         .unwrap_or(ContractErrorCategory::InternalUnavailable),
@@ -709,53 +707,29 @@ impl CodexSessionPump {
                         });
                     }
                 }
-                changed = self.pending_permissions_rx.changed(), if watch_open => {
-                    match changed {
-                        Ok(()) => {
-                            let count = *self.pending_permissions_rx.borrow_and_update();
-                            if !self
-                                .emit_warning_cleared_if_needed(watchdog.sync_pending_approvals(count))
-                                .await
-                            {
-                                return Err(PumpFailure {
-                                    category: ContractErrorCategory::InternalUnavailable,
-                                    message: "控制面事件通道已关闭".to_owned(),
-                                });
-                            }
-                            idle_sleep.as_mut().reset(watchdog.sleep_deadline());
-                        }
-                        Err(_) => watch_open = false,
+                CodexTurnInput::Control(TurnWaitSignal::PendingInteractions(count)) => {
+                    if !watchdog
+                        .pending_interactions(count, async |event| self.send_event(event).await)
+                        .await
+                    {
+                        return Err(PumpFailure {
+                            category: ContractErrorCategory::InternalUnavailable,
+                            message: "控制面事件通道已关闭".to_owned(),
+                        });
                     }
                 }
-                changed = self.soft_cancel_rx.changed(), if grace_deadline.is_none() && soft_cancel_open => {
-                    match changed {
-                        Ok(()) => {
-                            if *self.soft_cancel_rx.borrow_and_update() != self.soft_cancel_baseline {
-                                grace_deadline = Some(
-                                    tokio::time::Instant::now() + self.soft_cancel_grace_timeout,
-                                );
-                            }
-                        }
-                        Err(_) => soft_cancel_open = false,
-                    }
+                CodexTurnInput::Control(TurnWaitSignal::WatchChanged) => {}
+                CodexTurnInput::Control(TurnWaitSignal::CancelExpired(failure)) => {
+                    return Err(failure);
                 }
-                () = async {
-                    if let Some(deadline) = grace_deadline {
-                        tokio::time::sleep_until(deadline).await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                }, if grace_deadline.is_some() => {
-                    // 单会话取消超期绝不株连共享守护（D8）：仅注销本会话自身路由并上报超时失败，
-                    // 严禁将健康的 SharedCodexDaemon 标为 Draining 或强杀同进程内其他项目会话。
-                    self.skip_unsubscribe.store(true, Ordering::Release);
-                    self.route_handle.unregister();
-                    return Err(map_codex_driver_error_to_pump(&DriverError::Timeout {
-                        operation: "Codex App Server 单会话软取消宽限期超时，已注销该会话路由",
-                    }));
-                }
-                () = &mut idle_sleep, if watchdog.is_timer_armed() => {
-                    if !self.handle_watchdog_deadline(&mut watchdog).await? {
+                CodexTurnInput::IdleDeadline => {
+                    if !watchdog
+                        .emit_deadline("codex_turn_idle_warning_emitted", async |event| {
+                            self.send_event(event).await
+                        })
+                        .await
+                        .map_err(|err| map_codex_driver_error_to_pump(&err))?
+                    {
                         return Err(PumpFailure {
                             category: ContractErrorCategory::InternalUnavailable,
                             message: "控制面事件通道已关闭".to_owned(),
@@ -1607,8 +1581,91 @@ impl Drop for CodexHarnessSessionHandle {
 #[cfg(test)]
 mod tests {
     use auriga_harness_driver::CollabAgentToolCallStatus;
+    use std::future::{pending, ready};
 
     use super::*;
+
+    #[tokio::test]
+    async fn turn_control_codex_prioritizes_stop_then_terminal_then_grace() {
+        let (notifications, mut rx) = mpsc::channel(1);
+        let stop = CancellationToken::new();
+        let terminal = || CodexServerNotification::TurnCompleted {
+            thread_id: "root".to_owned(),
+            turn: serde_json::from_str(r#"{"id":"turn","status":"interrupted"}"#)
+                .expect("native terminal"),
+        };
+        let grace = || async {
+            TurnWaitSignal::CancelExpired(PumpFailure {
+                category: ContractErrorCategory::InternalUnavailable,
+                message: "grace expiry".to_owned(),
+            })
+        };
+        notifications.try_send(terminal()).expect("queue terminal");
+        assert!(matches!(
+            next_codex_turn_input(&stop, &mut rx, grace(), ready(())).await,
+            CodexTurnInput::Notification(Some(CodexServerNotification::TurnCompleted {
+                thread_id, turn
+            })) if thread_id == "root" && turn.status == CodexTurnStatus::Interrupted
+        ));
+        assert!(matches!(
+            next_codex_turn_input(&stop, &mut rx, grace(), ready(())).await,
+            CodexTurnInput::Control(TurnWaitSignal::CancelExpired(_))
+        ));
+        notifications.try_send(terminal()).expect("queue terminal");
+        stop.cancel();
+        assert!(matches!(
+            next_codex_turn_input(&stop, &mut rx, grace(), pending()).await,
+            CodexTurnInput::Stop
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(CodexServerNotification::TurnCompleted { .. })
+        ));
+        drop(notifications);
+        assert!(matches!(
+            next_codex_turn_input(&CancellationToken::new(), &mut rx, grace(), pending()).await,
+            CodexTurnInput::Notification(None)
+        ));
+    }
+
+    #[tokio::test]
+    async fn turn_control_codex_writable_publication_wins_stop_and_closed_queue_does_not_publish() {
+        let route = NativeThreadRoute::new("root".to_owned());
+        let delegated = |child: &str| HarnessStreamEvent::SubagentDelegated {
+            delegation_id: "delegation".to_owned(),
+            subagent_session_id: child.to_owned(),
+            parent_session_id: "root".to_owned(),
+            parent_tool_call_id: None,
+            title: "child".to_owned(),
+            status: SubagentStatus::Running,
+        };
+        assert!(route.register_subagent_if_valid("root", "child"));
+        let (tx, mut rx) = mpsc::channel(1);
+        let stop = CancellationToken::new();
+        stop.cancel();
+        assert!(route.send_event(&tx, &stop, delegated("child")).await);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(HarnessStreamEvent::SubagentDelegated { subagent_session_id, .. })
+                if subagent_session_id == "child"
+        ));
+        assert!(
+            *route
+                .subagent_publication("child")
+                .expect("registered child")
+                .borrow()
+        );
+
+        assert!(route.register_subagent_if_valid("root", "other"));
+        drop(rx);
+        assert!(!route.send_event(&tx, &stop, delegated("other")).await);
+        assert!(
+            !*route
+                .subagent_publication("other")
+                .expect("registered child")
+                .borrow()
+        );
+    }
 
     #[tokio::test]
     async fn reverse_receipt_stop_releases_blocked_delegation_and_failure() {

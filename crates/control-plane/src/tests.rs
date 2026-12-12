@@ -10791,10 +10791,43 @@ mod cp01_session_init_config_tests {
     };
     use crate::ports::worktree::{WorktreeCreateRequest, WorktreePort, WorktreePrepared};
 
+    struct BindGate {
+        entered: tokio::sync::oneshot::Sender<String>,
+        release: std::sync::mpsc::Receiver<Result<(), ControlStoreError>>,
+        completed: tokio::sync::oneshot::Sender<()>,
+    }
+
+    struct PendingBind {
+        entered: tokio::sync::oneshot::Receiver<String>,
+        release: std::sync::mpsc::SyncSender<Result<(), ControlStoreError>>,
+        completed: tokio::sync::oneshot::Receiver<()>,
+    }
+
     #[derive(Default)]
     struct SharedControlStore {
         inner: InMemoryControlStore,
         create_session_calls: AtomicUsize,
+        bind_calls: AtomicUsize,
+        next_bind_gate: Mutex<Option<BindGate>>,
+    }
+
+    impl SharedControlStore {
+        fn pause_next_bind(&self) -> PendingBind {
+            let (entered_tx, entered) = tokio::sync::oneshot::channel();
+            let (release, release_rx) = std::sync::mpsc::sync_channel(1);
+            let (completed_tx, completed) = tokio::sync::oneshot::channel();
+            let old_gate = self.next_bind_gate.lock().unwrap().replace(BindGate {
+                entered: entered_tx,
+                release: release_rx,
+                completed: completed_tx,
+            });
+            assert!(old_gate.is_none());
+            PendingBind {
+                entered,
+                release,
+                completed,
+            }
+        }
     }
 
     impl ControlStore for SharedControlStore {
@@ -10858,8 +10891,19 @@ mod cp01_session_init_config_tests {
             native_session_id: &str,
             updated_at_ms: i64,
         ) -> Result<SessionRecord, ControlStoreError> {
-            self.inner
-                .bind_native_session_id(session_id, native_session_id, updated_at_ms)
+            self.bind_calls.fetch_add(1, Ordering::SeqCst);
+            let gate = self.next_bind_gate.lock().unwrap().take();
+            let bind = || {
+                self.inner
+                    .bind_native_session_id(session_id, native_session_id, updated_at_ms)
+            };
+            if let Some(gate) = gate {
+                gate.entered.send(native_session_id.to_owned()).unwrap();
+                let result = gate.release.recv().unwrap().and_then(|()| bind());
+                let _ = gate.completed.send(());
+                return result;
+            }
+            bind()
         }
 
         fn check_persistent_idempotency(
@@ -11028,6 +11072,7 @@ mod cp01_session_init_config_tests {
     #[derive(Default)]
     struct TrackingSnapshotSink {
         dirty_sessions: Mutex<HashSet<String>>,
+        appended_deltas: AtomicUsize,
     }
 
     impl TrackingSnapshotSink {
@@ -11050,6 +11095,7 @@ mod cp01_session_init_config_tests {
             _merge_mode: DeltaMergeMode,
             _delta: TimelineDelta,
         ) {
+            self.appended_deltas.fetch_add(1, Ordering::SeqCst);
         }
 
         fn flush_session_clean(&self, root_session_id: &str) {
@@ -11118,10 +11164,13 @@ mod cp01_session_init_config_tests {
         opened_initial_model: Mutex<Option<String>>,
         opened_initial_mode: Mutex<Option<String>>,
         fail_set_config_with: Mutex<Option<ContractErrorCategory>>,
+        partial_set_config_error: Mutex<Option<crate::ports::harness::SessionConfigApplyError>>,
+        reapply_on_resume: AtomicBool,
         start_calls: AtomicUsize,
         resume_calls: AtomicUsize,
         set_config_calls: AtomicUsize,
         prompt_calls: AtomicUsize,
+        observe_next_prompt: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         shutdown_calls: AtomicUsize,
         applied_configs: Mutex<Vec<(Option<String>, Option<String>)>>,
     }
@@ -11142,6 +11191,10 @@ mod cp01_session_init_config_tests {
             _attachment_blob_ids: &[String],
         ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
             self.state.prompt_calls.fetch_add(1, Ordering::SeqCst);
+            let observe = self.state.observe_next_prompt.lock().unwrap().take();
+            if let Some(observe) = observe {
+                observe();
+            }
             let tx = self.events_tx.clone();
             Box::pin(async move {
                 let _ = tx
@@ -11170,6 +11223,9 @@ mod cp01_session_init_config_tests {
                 if let Some(err) = state.fail_set_config_with.lock().ok().and_then(|g| *g) {
                     return Err(crate::ports::harness::SessionConfigApplyError::new(err));
                 }
+                if let Some(err) = state.partial_set_config_error.lock().unwrap().take() {
+                    return Err(err);
+                }
                 if let Ok(mut applied) = state.applied_configs.lock() {
                     applied.push((m, pm));
                 }
@@ -11179,6 +11235,10 @@ mod cp01_session_init_config_tests {
 
         fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
             Box::pin(async { Ok(()) })
+        }
+
+        fn requires_runtime_config_reapply_on_resume(&self) -> bool {
+            self.state.reapply_on_resume.load(Ordering::SeqCst)
         }
 
         fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
@@ -11786,6 +11846,650 @@ mod cp01_session_init_config_tests {
             effort: None,
             turn_options: std::collections::BTreeMap::new(),
         })
+    }
+
+    async fn readiness_session(
+        owner: &mut IngressTestClient,
+        params: SessionCreateParams,
+    ) -> String {
+        let CommandOutcome::Ok {
+            response: CommandResponse::SessionCreate(created),
+        } = owner
+            .command("readiness-create", CommandPayload::SessionCreate(params))
+            .await
+        else {
+            panic!("create readiness session");
+        };
+        created.session_id
+    }
+
+    fn readiness_driver() -> Arc<Cp01StubHarnessState> {
+        let state = Arc::new(Cp01StubHarnessState::default());
+        state
+            .caps_by_harness
+            .lock()
+            .unwrap()
+            .insert("driver".into(), full_acp_caps());
+        state
+    }
+
+    fn readiness_update(
+        sid: &str,
+        model: Option<&str>,
+        mode: Option<&str>,
+    ) -> SessionConfigUpdateParams {
+        SessionConfigUpdateParams {
+            session_id: sid.to_owned(),
+            model: model.map(str::to_owned),
+            permission_mode: mode.map(str::to_owned),
+            session_options: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn sess_065_rejected_open_configuration_closes_without_binding() {
+        use crate::ports::harness::SessionConfigApplyError;
+        use auriga_contract::{SessionOptionDescriptorWire, SessionOptionScopeWire};
+
+        enum Rejection {
+            Permission,
+            Extension,
+            PartialApply,
+        }
+
+        for (startup_applied, rejection) in [
+            (true, Rejection::Permission),
+            (false, Rejection::Permission),
+            (false, Rejection::Extension),
+            (false, Rejection::PartialApply),
+        ] {
+            let state = readiness_driver();
+            let mut create = permission_request("driver", "auto");
+            let expected_error = match rejection {
+                Rejection::Permission => {
+                    state
+                        .opened_caps_by_harness
+                        .lock()
+                        .unwrap()
+                        .insert("driver".into(), HarnessCapabilities::default());
+                    ContractErrorCategory::CapabilityUnsupported
+                }
+                Rejection::Extension => {
+                    let mut catalog = full_acp_caps();
+                    catalog
+                        .option_descriptors
+                        .push(SessionOptionDescriptorWire {
+                            key: "color".into(),
+                            label: "Color".into(),
+                            scope: SessionOptionScopeWire::Session,
+                            description: None,
+                            choices: Vec::new(),
+                            default_value: None,
+                        });
+                    state
+                        .caps_by_harness
+                        .lock()
+                        .unwrap()
+                        .insert("driver".into(), catalog);
+                    state
+                        .opened_caps_by_harness
+                        .lock()
+                        .unwrap()
+                        .insert("driver".into(), full_acp_caps());
+                    create.session_options = [("color".into(), "green".into())].into();
+                    ContractErrorCategory::CapabilityUnsupported
+                }
+                Rejection::PartialApply => {
+                    *state.partial_set_config_error.lock().unwrap() =
+                        Some(SessionConfigApplyError::with_applied_patch(
+                            ContractErrorCategory::InvalidRequest,
+                            SessionOptionPatch {
+                                permission_mode: Some("auto".into()),
+                                ..SessionOptionPatch::default()
+                            },
+                        ));
+                    ContractErrorCategory::InvalidRequest
+                }
+            };
+            state
+                .consume_initial
+                .store(startup_applied, Ordering::SeqCst);
+            let store = Arc::new(SharedControlStore::default());
+            let sink = Arc::new(TrackingSnapshotSink::default());
+            let (app, mut owner) =
+                discovery_client(state.clone(), store.clone(), sink.clone(), Arc::default()).await;
+            let sid = readiness_session(&mut owner, create).await;
+            let hub = app.session_hub();
+            let revisions = hub.subscribe_summary_revisions();
+            let before = *revisions.borrow();
+            let config = hub.session_configs()[&sid].clone();
+            let row = store.get_session(&sid).unwrap().unwrap();
+            let result = owner
+                .command("readiness-reject", first_permission_prompt(&sid))
+                .await;
+            assert!(
+                matches!(result, CommandOutcome::Err { category, .. } if category == expected_error)
+            );
+            assert_eq!(state.shutdown_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                state.set_config_calls.load(Ordering::SeqCst),
+                usize::from(matches!(rejection, Rejection::PartialApply))
+            );
+            assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(store.bind_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(store.get_session(&sid).unwrap().unwrap(), row);
+            assert_eq!(*revisions.borrow(), before);
+            assert_eq!(hub.session_configs()[&sid], config);
+            assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
+            assert!(!sink.is_dirty(&sid));
+
+            state.opened_caps_by_harness.lock().unwrap().clear();
+            hub.resume_session_only(&sid).await.unwrap();
+            assert_eq!(state.start_calls.load(Ordering::SeqCst), 2);
+            assert_eq!(store.bind_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(*revisions.borrow(), before + 1);
+            app.shutdown_sessions().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn sess_066_failed_resume_publishes_only_persistently_applied_config() {
+        use crate::ports::harness::SessionConfigApplyError;
+
+        enum Rejection {
+            PersistentPartial,
+            RuntimePartial,
+            Apply,
+            Validation,
+        }
+
+        for rejection in [
+            Rejection::PersistentPartial,
+            Rejection::RuntimePartial,
+            Rejection::Apply,
+            Rejection::Validation,
+        ] {
+            let state = readiness_driver();
+            state.reapply_on_resume.store(
+                matches!(rejection, Rejection::RuntimePartial),
+                Ordering::SeqCst,
+            );
+            *state.opened_initial_model.lock().unwrap() = Some("gemini-2.5-pro".into());
+            *state.opened_initial_mode.lock().unwrap() = Some("ask".into());
+            let store = Arc::new(SharedControlStore::default());
+            let sink = Arc::new(TrackingSnapshotSink::default());
+            let (app, mut owner) =
+                discovery_client(state.clone(), store.clone(), sink.clone(), Arc::default()).await;
+            let mut create = permission_request("driver", "ask");
+            create.model = None;
+            let sid = readiness_session(&mut owner, create).await;
+            let hub = app.session_hub();
+            hub.resume_session_only(&sid).await.unwrap();
+            let bound_before = store.get_session(&sid).unwrap().unwrap();
+            assert!(bound_before.native_session_id.is_some());
+            app.unload_session(&sid).await;
+
+            let update = CommandPayload::SessionConfigUpdate(readiness_update(
+                &sid,
+                Some("gemini-2.5-flash"),
+                Some("auto"),
+            ));
+            assert!(matches!(
+                owner.command("readiness-queue", update).await,
+                CommandOutcome::Ok { .. }
+            ));
+            let revisions = hub.subscribe_summary_revisions();
+            let rev_before = *revisions.borrow();
+            let before = hub.session_configs()[&sid].clone();
+            let shutdowns = state.shutdown_calls.load(Ordering::SeqCst);
+
+            let error = ContractErrorCategory::CapabilityUnsupported;
+            let rejects_before_apply = matches!(rejection, Rejection::Validation);
+            if rejects_before_apply {
+                state
+                    .opened_caps_by_harness
+                    .lock()
+                    .unwrap()
+                    .insert("driver".into(), HarnessCapabilities::default());
+            } else {
+                let applied = SessionOptionPatch {
+                    permission_mode: matches!(
+                        rejection,
+                        Rejection::PersistentPartial | Rejection::RuntimePartial
+                    )
+                    .then(|| "auto".into()),
+                    ..SessionOptionPatch::default()
+                };
+                *state.partial_set_config_error.lock().unwrap() =
+                    Some(SessionConfigApplyError::with_applied_patch(error, applied));
+            }
+            let result = owner
+                .command("readiness-resume-reject", first_permission_prompt(&sid))
+                .await;
+            assert!(matches!(result, CommandOutcome::Err { category, .. } if category == error));
+            assert_eq!(state.resume_calls.load(Ordering::SeqCst), 1);
+            let set_calls = usize::from(!rejects_before_apply);
+            assert_eq!(state.set_config_calls.load(Ordering::SeqCst), set_calls);
+            assert_eq!(state.shutdown_calls.load(Ordering::SeqCst), shutdowns + 1);
+            assert_eq!(store.bind_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(store.get_session(&sid).unwrap().unwrap(), bound_before);
+            assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
+
+            let persists = matches!(rejection, Rejection::PersistentPartial);
+            let mut expected = before;
+            if persists {
+                expected.observed_permission_mode = Some("auto".into());
+                expected.pending_override_permission_mode = None;
+                *state.opened_initial_mode.lock().unwrap() = Some("auto".into());
+            }
+            assert_eq!(hub.session_configs()[&sid], expected);
+            assert_eq!(*revisions.borrow(), rev_before + u64::from(persists));
+
+            state.opened_caps_by_harness.lock().unwrap().clear();
+            hub.resume_session_only(&sid).await.unwrap();
+            assert_eq!(state.resume_calls.load(Ordering::SeqCst), 2);
+            assert_eq!(state.set_config_calls.load(Ordering::SeqCst), set_calls + 1);
+            assert_eq!(store.bind_calls.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                *state.applied_configs.lock().unwrap(),
+                [(
+                    Some("gemini-2.5-flash".into()),
+                    (!persists).then(|| "auto".into())
+                )]
+            );
+            app.shutdown_sessions().await;
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum ReadinessBindPath {
+        StartupApplied,
+        AfterOpen,
+        Resume,
+        ColdUpdate,
+        ColdResumeUpdate,
+    }
+
+    async fn bind_readiness_attempt(
+        path: ReadinessBindPath,
+        owner: &mut IngressTestClient,
+        sid: &str,
+        request_id: &str,
+    ) -> Result<(), ContractErrorCategory> {
+        let payload = if matches!(
+            path,
+            ReadinessBindPath::ColdUpdate | ReadinessBindPath::ColdResumeUpdate
+        ) {
+            CommandPayload::SessionConfigUpdate(readiness_update(sid, None, Some("ask")))
+        } else {
+            first_permission_prompt(sid)
+        };
+        match owner.command(request_id, payload).await {
+            CommandOutcome::Ok { .. } => Ok(()),
+            CommandOutcome::Err { category, .. } => Err(category),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn verify_binding_publication(path: ReadinessBindPath, reject: bool) {
+        let state = readiness_driver();
+        let mut create = permission_request("driver", "auto");
+        let resume = matches!(
+            path,
+            ReadinessBindPath::Resume | ReadinessBindPath::ColdResumeUpdate
+        );
+        let cold_update = matches!(
+            path,
+            ReadinessBindPath::ColdUpdate | ReadinessBindPath::ColdResumeUpdate
+        );
+        state.consume_initial.store(
+            matches!(
+                path,
+                ReadinessBindPath::StartupApplied | ReadinessBindPath::ColdUpdate
+            ),
+            Ordering::SeqCst,
+        );
+        if cold_update {
+            state
+                .sources
+                .lock()
+                .unwrap()
+                .insert("driver".into(), PermissionModeSource::Pending);
+        }
+        let store = Arc::new(SharedControlStore::default());
+        let sink = Arc::new(TrackingSnapshotSink::default());
+        let (app, mut owner) =
+            discovery_client(state.clone(), store.clone(), sink.clone(), Arc::default()).await;
+        if resume {
+            create.model = None;
+            create.permission_mode = None;
+        }
+        let sid = readiness_session(&mut owner, create).await;
+        let hub = app.session_hub();
+        if resume {
+            hub.resume_session_only(&sid).await.unwrap();
+            app.unload_session(&sid).await;
+            hub.update_session_config(readiness_update(&sid, Some("custom/valid"), None))
+                .await
+                .unwrap();
+        }
+        let discovered = HarnessCapabilities {
+            supports_fork: true,
+            ..full_acp_caps()
+        };
+        state
+            .opened_caps_by_harness
+            .lock()
+            .unwrap()
+            .insert("driver".into(), discovered);
+
+        let revisions = hub.subscribe_summary_revisions();
+        let revision_before = *revisions.borrow();
+        let config_before = hub.session_configs()[&sid].clone();
+        let summary_before = hub.live_summaries()[&sid].clone();
+        let row_before = store.get_session(&sid).unwrap().unwrap();
+        let binds_before = store.bind_calls.load(Ordering::SeqCst);
+        let shutdowns_before = state.shutdown_calls.load(Ordering::SeqCst);
+        let (prompt_binding_tx, mut prompt_binding) = tokio::sync::oneshot::channel();
+        if !cold_update {
+            let app = Arc::downgrade(&app);
+            let store = store.clone();
+            let sink = sink.clone();
+            let sid = sid.clone();
+            let revisions = revisions.clone();
+            *state.observe_next_prompt.lock().unwrap() = Some(Box::new(move || {
+                let app = app.upgrade().unwrap();
+                let hub = app.session_hub();
+                let config = &hub.session_configs()[&sid];
+                let summary = &hub.live_summaries()[&sid];
+                assert_eq!(config.observed_model.as_deref(), Some("custom/valid"));
+                assert_eq!(config.pending_override_model, None);
+                assert!(summary.capabilities.as_ref().unwrap().supports_fork);
+                assert!(summary.is_running);
+                // 句柄进入提示时，连接就绪与轮次开始都已发布。
+                assert_eq!(*revisions.borrow(), revision_before + 2);
+                assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 1);
+                let bound = store
+                    .get_session(&sid)
+                    .unwrap()
+                    .unwrap()
+                    .native_session_id
+                    .unwrap();
+                prompt_binding_tx.send(bound).unwrap();
+            }));
+        }
+        let PendingBind {
+            entered,
+            release,
+            completed,
+        } = store.pause_next_bind();
+        let (result, binding_id) = tokio::join!(
+            bind_readiness_attempt(path, &mut owner, &sid, "readiness-attempt"),
+            async {
+                let binding_id = tokio::time::timeout(Duration::from_secs(3), entered)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if resume {
+                    assert_eq!(
+                        row_before.native_session_id.as_deref(),
+                        Some(binding_id.as_str())
+                    );
+                }
+                let followup = hub.resume_session_only(&sid);
+                tokio::pin!(followup);
+                if !reject {
+                    std::future::poll_fn(|cx| {
+                        assert!(std::future::Future::poll(followup.as_mut(), cx).is_pending());
+                        std::task::Poll::Ready(())
+                    })
+                    .await;
+                }
+                let initial = match path {
+                    ReadinessBindPath::Resume
+                    | ReadinessBindPath::ColdUpdate
+                    | ReadinessBindPath::ColdResumeUpdate => SessionOptionPatch::default(),
+                    ReadinessBindPath::StartupApplied | ReadinessBindPath::AfterOpen => {
+                        SessionOptionPatch {
+                            model: Some("custom/valid".into()),
+                            permission_mode: Some("auto".into()),
+                            ..SessionOptionPatch::default()
+                        }
+                    }
+                };
+                assert_eq!(*state.starts.lock().unwrap(), [initial]);
+                let applied = match path {
+                    ReadinessBindPath::StartupApplied => None,
+                    ReadinessBindPath::AfterOpen => {
+                        Some((Some("custom/valid".into()), Some("auto".into())))
+                    }
+                    ReadinessBindPath::Resume => Some((Some("custom/valid".into()), None)),
+                    ReadinessBindPath::ColdUpdate | ReadinessBindPath::ColdResumeUpdate => {
+                        Some((Some("custom/valid".into()), Some("ask".into())))
+                    }
+                };
+                assert_eq!(*state.applied_configs.lock().unwrap(), applied.as_slice());
+                assert_eq!(
+                    state.set_config_calls.load(Ordering::SeqCst),
+                    usize::from(applied.is_some())
+                );
+                assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+                assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
+                assert_eq!(store.bind_calls.load(Ordering::SeqCst), binds_before + 1);
+                assert_eq!(store.get_session(&sid).unwrap().unwrap(), row_before);
+                assert_eq!(*revisions.borrow(), revision_before);
+                assert_eq!(hub.session_configs()[&sid], config_before);
+                assert_eq!(hub.live_summaries()[&sid], summary_before);
+                let verdict = if reject {
+                    Err(ControlStoreError::InvalidInput(
+                        "test bind rejection".into(),
+                    ))
+                } else {
+                    Ok(())
+                };
+                release.send(verdict).unwrap();
+                completed.await.unwrap();
+                if !reject {
+                    followup.await.unwrap();
+                }
+                binding_id
+            }
+        );
+        if reject {
+            assert_eq!(result, Err(ContractErrorCategory::InvalidRequest));
+            assert_eq!(
+                state.shutdown_calls.load(Ordering::SeqCst),
+                shutdowns_before + 1
+            );
+            assert_eq!(store.get_session(&sid).unwrap().unwrap(), row_before);
+            assert_eq!(*revisions.borrow(), revision_before);
+            assert_eq!(hub.session_configs()[&sid], config_before);
+            assert_eq!(hub.live_summaries()[&sid], summary_before);
+            assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
+            assert!(!sink.is_dirty(&sid));
+            bind_readiness_attempt(path, &mut owner, &sid, "readiness-retry")
+                .await
+                .unwrap();
+        } else {
+            result.unwrap();
+            assert_eq!(
+                state.shutdown_calls.load(Ordering::SeqCst),
+                shutdowns_before
+            );
+        }
+        let bound = store
+            .get_session(&sid)
+            .unwrap()
+            .unwrap()
+            .native_session_id
+            .unwrap();
+        if resume || !reject {
+            assert_eq!(bound, binding_id);
+        } else {
+            assert_ne!(bound, binding_id);
+        }
+        assert_eq!(
+            state.resume_calls.load(Ordering::SeqCst),
+            if resume { 1 + usize::from(reject) } else { 0 }
+        );
+        assert_eq!(
+            store.bind_calls.load(Ordering::SeqCst),
+            binds_before + 1 + usize::from(reject)
+        );
+        if cold_update {
+            assert_eq!(*revisions.borrow(), revision_before + 1);
+            assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
+        } else {
+            assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(prompt_binding.try_recv().unwrap(), bound);
+        }
+        let config = &hub.session_configs()[&sid];
+        assert_eq!(config.observed_model.as_deref(), Some("custom/valid"));
+        assert_eq!(config.pending_override_model, None);
+        let summary = &hub.live_summaries()[&sid];
+        assert!(summary.capabilities.as_ref().unwrap().supports_fork);
+        assert_eq!(
+            summary.permission_mode.as_deref(),
+            Some(if resume || cold_update { "ask" } else { "auto" })
+        );
+        app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn sess_068_definitive_binding_receipt_precedes_readiness_publication() {
+        for path in [
+            ReadinessBindPath::StartupApplied,
+            ReadinessBindPath::AfterOpen,
+            ReadinessBindPath::Resume,
+            ReadinessBindPath::ColdUpdate,
+            ReadinessBindPath::ColdResumeUpdate,
+        ] {
+            verify_binding_publication(path, false).await;
+            verify_binding_publication(path, true).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn sess_068_late_bind_receipt_cannot_publish_the_closed_connection() {
+        let state = readiness_driver();
+        let store = Arc::new(SharedControlStore::default());
+        let sink = Arc::new(TrackingSnapshotSink::default());
+        let (app, mut owner) =
+            discovery_client(state.clone(), store.clone(), sink.clone(), Arc::default()).await;
+        let sid = readiness_session(&mut owner, permission_request("driver", "auto")).await;
+        let hub = app.session_hub();
+        let revisions = hub.subscribe_summary_revisions();
+        let before = *revisions.borrow();
+        let config_before = hub.session_configs()[&sid].clone();
+        let PendingBind {
+            entered,
+            release,
+            completed,
+        } = store.pause_next_bind();
+        let attempt = hub.prompt_session(&sid, "first".into(), Vec::new(), "owner".into());
+        tokio::pin!(attempt);
+        let native_id = tokio::select! {
+            result = &mut attempt => panic!("expected a pending binding: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(3), entered) => {
+                result.unwrap().unwrap()
+            }
+        };
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(8), attempt)
+                .await
+                .unwrap(),
+            Err(ContractErrorCategory::InternalUnavailable)
+        ));
+        assert_eq!(state.shutdown_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
+        assert_eq!(*revisions.borrow(), before);
+        assert_eq!(hub.session_configs()[&sid], config_before);
+        assert!(
+            store
+                .get_session(&sid)
+                .unwrap()
+                .unwrap()
+                .native_session_id
+                .is_none()
+        );
+
+        release.send(Ok(())).unwrap();
+        completed.await.unwrap();
+        assert_eq!(
+            store
+                .get_session(&sid)
+                .unwrap()
+                .unwrap()
+                .native_session_id
+                .as_deref(),
+            Some(native_id.as_str())
+        );
+        assert_eq!(*revisions.borrow(), before);
+        assert_eq!(hub.session_configs()[&sid], config_before);
+        app.shutdown_sessions().await;
+        assert_eq!(state.shutdown_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn sess_068_queued_bind_is_cancelled_when_receipt_times_out() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let state = readiness_driver();
+                let store = Arc::new(SharedControlStore::default());
+                let sink = Arc::new(TrackingSnapshotSink::default());
+                let (app, mut owner) =
+                    discovery_client(state.clone(), store.clone(), sink.clone(), Arc::default())
+                        .await;
+                let sid = readiness_session(&mut owner, permission_request("driver", "auto")).await;
+                let hub = app.session_hub();
+                let revisions = hub.subscribe_summary_revisions();
+                let before = *revisions.borrow();
+
+                let (entered_tx, entered) = tokio::sync::oneshot::channel();
+                let (release, release_rx) = std::sync::mpsc::sync_channel(1);
+                let hold_worker = tokio::task::spawn_blocking(move || {
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                });
+                entered.await.unwrap();
+                // 从执行体的提示入口触发，确保唯一阻塞线程只拦住绑定，不拦协议幂等读取。
+                let attempt = hub.prompt_session(&sid, "first".into(), Vec::new(), "owner".into());
+                let result = tokio::time::timeout(Duration::from_secs(8), attempt)
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    result,
+                    Err(ContractErrorCategory::InternalUnavailable)
+                ));
+                assert_eq!(state.start_calls.load(Ordering::SeqCst), 1);
+                assert_eq!(state.shutdown_calls.load(Ordering::SeqCst), 1);
+                assert_eq!(store.bind_calls.load(Ordering::SeqCst), 0);
+                assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+                assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
+                assert_eq!(*revisions.borrow(), before);
+
+                release.send(()).unwrap();
+                hold_worker.await.unwrap();
+                tokio::task::spawn_blocking(|| ()).await.unwrap();
+                assert_eq!(store.bind_calls.load(Ordering::SeqCst), 0);
+                assert!(
+                    store
+                        .get_session(&sid)
+                        .unwrap()
+                        .unwrap()
+                        .native_session_id
+                        .is_none()
+                );
+                app.shutdown_sessions().await;
+            });
     }
 
     #[tokio::test]
