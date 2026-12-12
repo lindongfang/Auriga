@@ -98,7 +98,13 @@ cargo test -p auriga-host --locked --test real_acp_matrix -- --ignored --exact r
 ### 对接判断
 
 - **配置能解决的部分**包括原生可执行路径、协议子命令、Node 脚本入口和自定义来源。普通 Pi 需要独立 ACP 适配器，登录条件仍由工具管理。
-- **通用兼容缺口**可用独立字段探针复现。agy 同时给出 `modes` 和 `configOptions`，两处均有 4 项。OpenCode 没有 `modes`，只在 `configOptions` 的 `mode` 行给出 2 项及当前值。[现有解析](../../crates/harness-driver/src/engines/acp/protocol.rs) 从 `modes` 取候选。应另行核对选项语义和对应的写请求，不能直接把所有模式映射成权限级别。agy 的模式恢复差异还需用有真实历史的会话复核，不能据此回写观测值。
+- **#558 通用模式复验**。上表为 #529 原始权限视角。保留原字段探针和宿主矩阵作为对照，沿用相同隔离条件、程序路径和 ID，另运行下列命令。新入口固定使用 `["acp"]`，不继承登录、不发提示或设置。它从宿主会话建立事件中仅提取候选数和当前值是否存在，顺序为新建、同 ID 恢复。
+
+```powershell
+cargo test -p auriga-host --locked --test driver_model_permission_switch -- --ignored --exact real_acp_session_modes --nocapture
+```
+
+Windows 下 OpenCode 1.19.6 两次都读到 2 项及当前值，原权限列表均为 0。agy 1.5.25 两次都读到 4 项及当前值，原权限列表均为 4。两工具关闭后受管进程均归零。[标准 ACP v1 解析](../../crates/harness-driver/src/engines/acp/protocol/session_modes.rs) 适用于任意同形响应。其他版本应以该连接实际返回为准。读到当前值不证明可写或恢复前后值相同，未验证有真实历史时的模式持久性。
 - **原生驱动评估**尚无足够依据。当前样本未证明认证限制或模式差异必须通过厂商专用驱动解决。
 
 ## 5. agy 空会话恢复对照（#559，Windows，2026-12-12）

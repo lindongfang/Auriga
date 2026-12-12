@@ -816,6 +816,7 @@ fn handle_mock_session_new(
     if b03_profile.is_some() {
         let mut result = serde_json::json!({ "sessionId": *active_session });
         merge_b03_fields(&mut result, b03_profile);
+        merge_session_extra_file(&mut result, "AURIGA_MOCK_ACP_NEW_EXTRA_FILE");
         mock_result(stdout, id, &result);
     } else {
         mock_new_session(
@@ -995,6 +996,10 @@ fn handle_b03_session_config_rpc(
 
 fn b03_acp_session_config_fields(profile: &str) -> Value {
     match profile {
+        "config-only" => serde_json::json!({
+            "configOptions": [{"category":"mode","type":"select","id":"workflow",
+                "currentValue":"work","options":[{"value":"work"},{"value":"plan"}]}]
+        }),
         "agy" | "agy_unsupported_set" | "agy_partial_model_fail" => serde_json::json!({
             "models": {
                 "currentModelId": "gemini-3.1-pro",
@@ -1350,8 +1355,8 @@ fn mock_initialize_result(params: &Value, v2: bool, replay: bool) -> Value {
     serde_json::json!({ "protocolVersion": 1, "agentInfo": info, "agentCapabilities": capabilities })
 }
 
-fn merge_restore_extra_file(result: &mut Value) {
-    let Some(path) = env::var_os("AURIGA_MOCK_ACP_RESTORE_EXTRA_FILE") else {
+fn merge_session_extra_file(result: &mut Value, key: &str) {
+    let Some(path) = env::var_os(key) else {
         return;
     };
     let Ok(raw) = fs::read_to_string(path) else {
@@ -1409,7 +1414,7 @@ fn mock_restore(
         let _ = writeln!(f, "resume:{sid}");
     }
     let mut result = serde_json::json!({});
-    merge_restore_extra_file(&mut result);
+    merge_session_extra_file(&mut result, "AURIGA_MOCK_ACP_RESTORE_EXTRA_FILE");
     if load && replay {
         mock_adjacent_child(stdout, id, &result, sid, v2);
         true
