@@ -35,7 +35,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Frontend] 草稿竞态 [Lens-Contract] 缺字段与错误阶段 [Lens-Security] 只读边界 | PV3 通过且高危收敛 | passed | 基线 04e5d6d1 六产物，PV3 通过，独立 reviewer R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Frontend] 双核实操与重连 [Lens-Contract] 零自动发送 [Lens-Security] 错误文本与租约 | 独立验收及高危收敛 | blocked | 06d693ce R1 两项 major 待复核 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Frontend] 双核实操与重连 [Lens-Contract] 零自动发送 [Lens-Security] 错误文本与租约 | 独立验收及高危收敛 | passed | 1e6fbf30679c8098e54c8252d45e126bd742927b，R1 -> R2 (clean-pass)，R1 两项已核销，R2 无新增发现 |
 
 ## Main E2E
 
@@ -57,9 +57,18 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| R1-01 | R1 reviewer | major | 06d693ce | 发送未决时审阅可改写草稿 | 待提交 | open | 待增量复核 |
-| R1-02 | R1 reviewer | major | 06d693ce | 缺失能力对象和重连订阅缺少负向验证 | 待提交 | open | 待增量复核 |
+| R1-01 | R1 reviewer | major | 06d693ce | 发送未决时审阅可改写草稿 | 9601ffb5 | closed | 原审阅者复核，延迟成功与选区追问通过 |
+| R1-02 | R1 reviewer | major | 06d693ce | 缺失能力对象和重连订阅缺少负向验证 | 9601ffb5、1e6fbf30 | closed | 原审阅者复核，迟到回执后精确匹配原提示 |
 
 ## Verification Results
 
-06d693ce 独立 PV1–3 命令通过，集成评审发现两项遗漏，待修复版本复验。
+受测提交 `1e6fbf30679c8098e54c8252d45e126bd742927b`。Windows 独立 tester 执行 PV1–3 均退出 0，静态检查、185 项单测、构建及双内核 14 项浏览器检查通过，未重试。构建存在大包警告。日志位于 `testing/runs/workbench-session-recovery/independent-1e6fbf30/`，端口已释放。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| WKBN-051 | tester | 1e6fbf30 | passed | 旧端缺字段或能力对象、同工具隔离、首次发送及归档保护 |
+| WKBN-052 | tester | 1e6fbf30 | passed | 草稿、附件与回执归属，双内核宽屏延迟成功与审阅追问 |
+| WKBN-053 | tester | 1e6fbf30 | passed | 双内核 1280×800、390×600，纯文本、焦点、重试与手动新建 |
+| WKBN-054 | tester | 1e6fbf30 | passed | 同矩阵重连订阅、旧回执、外部预览与删除，主动断开和移除节点仅状态存储单测 |
+
+浏览器使用模拟宿主。真实进程回收、真实网络中断与其他平台未执行。

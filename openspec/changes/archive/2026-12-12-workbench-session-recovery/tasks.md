@@ -8,7 +8,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP2 固定本地干净提交，独立 tester 与 reviewer 验收和检视通过，高危问题闭环并回填计划。
+- [x] 2.1 WP2 固定本地干净提交，独立 tester 与 reviewer 验收和检视通过，高危问题闭环并回填计划。
 
 ## Workflow follow-up
 
