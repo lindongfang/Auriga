@@ -34,4 +34,4 @@
 
 ## Exploration
 
-[总单 #505](https://github.com/lindongfang/Auriga/issues/505) 要求保持线上契约、原生恢复与零隐式覆写。[术语表](../../../docs/glossary.md) 与 [ADR-0028 至 ADR-0030](../../../docs/architecture/decisions.md) 已覆盖本次用语与边界。现有 ACP-058 要求空握手后目录仍展示已知候选及配套默认项，ACP-061 要求按握手报告能力，两者分别约束目录与具体连接。无新增架构、数据权威或权限决策。
+[总单 #505](https://github.com/lindongfang/Auriga/issues/505) 要求保持线上契约、原生恢复与零隐式覆写。[术语表](../../../../docs/glossary.md) 与 [ADR-0028 至 ADR-0030](../../../../docs/architecture/decisions.md) 已覆盖本次用语与边界。现有 ACP-058 要求空握手后目录仍展示已知候选及配套默认项，ACP-061 要求按握手报告能力，两者分别约束目录与具体连接。无新增架构、数据权威或权限决策。

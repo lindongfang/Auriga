@@ -6,7 +6,7 @@
 
 ## 2. 独立验收与交付检视
 
-- [ ] 2.1 WP2 固定干净集成提交，独立 tester 与 reviewer 分别验收和检视，阻断项闭环且结论记入 plan.md。
+- [x] 2.1 WP2 固定干净集成提交，独立 tester 与 reviewer 分别验收和检视，阻断项闭环且结论记入 plan.md。
 
 ## Workflow follow-up
 
