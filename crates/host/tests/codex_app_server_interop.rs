@@ -2084,7 +2084,6 @@ async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
     let permanent = blob_file_path(&host.paths().blobs_dir, &id_big).expect("permanent blob path");
     assert_eq!(inputs[3]["type"], "text");
     assert_eq!(inputs[4]["type"], "text");
-    assert_ne!(inputs[4]["type"], "image");
 
     let temp_parent = local_img_path.parent().expect("temp parent").to_path_buf();
     host.shutdown().await;

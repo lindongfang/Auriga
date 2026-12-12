@@ -169,6 +169,18 @@ fn run_staged_attachment_turn(stdout: &StdoutWriter, thread_id: String, turn_seq
                 write_frame(
                     &stdout,
                     &json!({
+                        "method": "error",
+                        "params": {
+                            "threadId": thread_id,
+                            "turnId": previous_turn,
+                            "willRetry": false,
+                            "error": { "message": "late fixture error from prior turn" }
+                        }
+                    }),
+                );
+                write_frame(
+                    &stdout,
+                    &json!({
                         "method": "item/agentMessage/delta",
                         "params": {
                             "threadId": thread_id,

@@ -674,7 +674,9 @@ impl CodexSessionPump {
                         && turn.id == expected_turn_id
                     {
                         match turn.status {
-                            CodexTurnStatus::Completed => return Ok("end_turn".to_owned()),
+                            CodexTurnStatus::Completed | CodexTurnStatus::Unknown => {
+                                return Ok("end_turn".to_owned());
+                            }
                             CodexTurnStatus::Interrupted => return Ok("cancelled".to_owned()),
                             CodexTurnStatus::Failed => {
                                 let (hint, msg) = turn
@@ -687,17 +689,17 @@ impl CodexSessionPump {
                                     message: msg.to_owned(),
                                 });
                             }
-                            CodexTurnStatus::Unknown => return Ok("end_turn".to_owned()),
                             CodexTurnStatus::InProgress => {}
                         }
                     }
                     if let CodexServerNotification::Error {
                         thread_id,
+                        turn_id,
                         will_retry: false,
                         error,
-                        ..
                     } = &notif
                         && thread_id == &self.route.raw_root_id
+                        && turn_id == expected_turn_id
                     {
                         let (hint, msg) = sanitize_turn_error_message(error);
                         return Err(PumpFailure {
