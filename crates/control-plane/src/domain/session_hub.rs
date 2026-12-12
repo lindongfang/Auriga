@@ -712,7 +712,7 @@ enum ActorCommand {
         reply: oneshot::Sender<Result<TimelineGeneration, ContractErrorCategory>>,
     },
     TryIdleShutdown {
-        reply: oneshot::Sender<bool>,
+        reply: oneshot::Sender<()>,
     },
     ClearRetainedConfigOverrides {
         reply: oneshot::Sender<()>,
@@ -967,17 +967,16 @@ impl SessionActorHandle {
         }
     }
 
-    async fn try_idle_shutdown(&self) -> Option<bool> {
+    async fn try_idle_shutdown(&self) {
         let (reply_tx, reply_rx) = oneshot::channel();
         if self
             .tx
             .send(ActorCommand::TryIdleShutdown { reply: reply_tx })
             .await
-            .is_err()
+            .is_ok()
         {
-            return None;
+            let _ = reply_rx.await;
         }
-        reply_rx.await.ok()
     }
 
     async fn clear_retained_config_overrides(&self) {
@@ -1208,11 +1207,23 @@ struct ActorContext {
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
     supervisor: Weak<Supervisor>,
+    reclaim_state: ReclaimState,
     hot_capacity: usize,
     hot_signal: Option<Arc<Notify>>,
     attaching: Option<watch::Sender<()>>,
     watch_tx: Arc<SessionRevisions>,
     attention: Arc<AttentionTracker>,
+}
+
+enum ReclaimState {
+    Ready,
+    Deleting(CancellationToken),
+    Closing,
+}
+
+enum ReclaimTrigger {
+    IdleTimeout,
+    Resource,
 }
 
 impl ActorContext {
@@ -1290,7 +1301,7 @@ impl ActorContext {
     }
 
     fn idle_sleep_deadline(&self) -> Option<tokio::time::Instant> {
-        if self.attaching.is_some() {
+        if self.attaching.is_some() || !matches!(self.reclaim_state, ReclaimState::Ready) {
             return None;
         }
         let timeout = self.active_idle_timeout()?;
@@ -3570,15 +3581,11 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             true
         }
         ActorCommand::TryIdleShutdown { reply } => {
-            if ctx.can_idle_shutdown_now() {
-                ctx.handle_shutdown().await;
-                let _ = reply.send(true);
-                return false;
-            }
             ctx.idle_notice_pending = false;
             ctx.idle_backoff_until = None;
-            let _ = reply.send(false);
-            true
+            let closed = ctx.reclaim_if_needed(ReclaimTrigger::IdleTimeout).await;
+            let _ = reply.send(());
+            !closed
         }
         ActorCommand::ClearRetainedConfigOverrides { reply } => {
             ctx.pending_override_model = None;
@@ -3611,7 +3618,7 @@ async fn run_session_actor(
 ) {
     loop {
         let has_events = ctx.harness_events.is_some();
-        let signal = ctx.hot_signal.clone();
+        let reclaim_ready = matches!(ctx.reclaim_state, ReclaimState::Ready);
         let read_only = ctx.attaching.is_some() && ctx.is_idle_for_reclaim();
         let idle_deadline = ctx.idle_sleep_deadline();
         tokio::select! {
@@ -3654,7 +3661,9 @@ async fn run_session_actor(
                 }
             }
             () = async {
-                if let Some(signal) = signal {
+                if let ReclaimState::Deleting(released) = &ctx.reclaim_state {
+                    released.cancelled().await;
+                } else if let Some(signal) = &ctx.hot_signal {
                     signal.notified().await;
                 } else {
                     // 仅订阅恢复时，不依赖原生空闲阈值或后续消息来发现退订。
@@ -3665,8 +3674,10 @@ async fn run_session_actor(
                         sender.closed().await;
                     }
                 }
-            }, if read_only || ctx.hot_signal.is_some() => {
-                if ctx.reclaim_if_needed().await {
+            }, if (reclaim_ready && (read_only || ctx.hot_signal.is_some()))
+                || matches!(ctx.reclaim_state, ReclaimState::Deleting(_)) => {
+                ctx.reclaim_state = ReclaimState::Ready;
+                if ctx.reclaim_if_needed(ReclaimTrigger::Resource).await {
                     break;
                 }
             }
@@ -3916,16 +3927,8 @@ impl SessionHub {
         let rx = self.idle_rx.lock().ok().and_then(|mut g| g.take());
         if let Some(idle_rx) = rx {
             let actors_weak = Arc::downgrade(&self.supervisor);
-            let summaries_weak = Arc::downgrade(&self.live_summaries);
-            let watch_weak = Arc::downgrade(&self.watch_tx);
             let child_cancel = self.shutdown_token.child_token();
-            rt.spawn(run_idle_coordinator(
-                idle_rx,
-                actors_weak,
-                summaries_weak,
-                watch_weak,
-                child_cancel,
-            ));
+            rt.spawn(run_idle_coordinator(idle_rx, actors_weak, child_cancel));
         }
     }
 
@@ -5217,6 +5220,7 @@ impl SessionHub {
             live_summaries: Arc::clone(&self.live_summaries),
             session_configs: Arc::clone(&self.session_configs),
             supervisor: Arc::downgrade(&self.supervisor),
+            reclaim_state: ReclaimState::Ready,
             hot_capacity: self.shared_server_hot_lru_capacity,
             hot_signal: None,
             attaching: attaching.clone(),

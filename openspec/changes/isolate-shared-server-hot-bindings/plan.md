@@ -66,6 +66,9 @@ mode: required
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
+| R534-01 | reviewer R1 | major | `e4569c36` | 硬删守卫生效后普通回收可能抢先关闭并漏发删除通知 | 待交接 | 待复核 | 增加容量与定时卸载各自交错删除成功或取消的回归 |
+| T534-01 | tester | major | `e4569c36` | 外部已预留退出时，最后退订使执行体反复自查 | 待交接 | 待复验 | 断开后观察另一个根正常进退期间的自查次数 |
+
 ## Verification Results
 
 尚无受测集成提交。提案中的旧版本观察仅用于定位问题。

@@ -195,6 +195,31 @@ async fn sess_064_subscription_takes_over_cancelled_recovery() {
 }
 
 #[tokio::test]
+async fn sess_064_last_disconnect_yields_to_reserved_unload() {
+    exercise_no_idle(|f| async move {
+        let hub = &f.hub;
+        let sub = hub.subscribe_session("a", None).await.unwrap();
+        let mut checks = hub.observe_reclaim("a");
+        let (closing, release) = hub.pause_next_unload();
+        let mut tasks = JoinSet::new();
+        let unloading = hub.clone();
+        tasks.spawn(async move { unloading.unload_session("a").await });
+        closing.await.unwrap();
+        drop(sub);
+        checks.changed().await.unwrap();
+        // 让其他根往返一次，已交给外部关闭的执行体不得反复唤醒自己。
+        drop(hub.subscribe_session("b", None).await.unwrap());
+        wait_for_release(hub, "b").await;
+        assert_eq!(*checks.borrow(), 1);
+        release.send(()).unwrap();
+        tasks.join_next().await.unwrap().unwrap();
+        wait_for_release(hub, "a").await;
+        assert_eq!(f.harness.start_calls.load(Ordering::SeqCst), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn sess_064_new_subscription_and_prompt_can_cross_last_disconnect() {
     exercise_no_idle(|f| async move {
         let hub = &f.hub;

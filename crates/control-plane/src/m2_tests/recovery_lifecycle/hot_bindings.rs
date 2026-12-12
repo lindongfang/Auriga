@@ -279,6 +279,49 @@ async fn sess_065_failure_and_eof_release_only_the_current_binding() {
 }
 
 #[tokio::test]
+async fn sess_065_deletion_wins_over_reclaim_and_abort_rechecks() {
+    for timer in [false, true] {
+        for commit in [false, true] {
+            exercise_with_timeout(
+                &["a", "b"],
+                1,
+                SessionResourcePolicy::standard(),
+                timer.then(|| Duration::from_millis(150)),
+                move |f| async move {
+                    let hub = &f.hub;
+                    hub.resume_session_only("a").await.unwrap();
+                    let mut sub = hub.subscribe_session("a", None).await.unwrap();
+                    let mut checks = hub.observe_reclaim("a");
+                    // 模拟删除已登记，元数据检查尚未完成。
+                    let deleting = hub.begin_deleting_session("a").unwrap();
+                    if !timer {
+                        hub.resume_session_only("b").await.unwrap();
+                    }
+                    checks.changed().await.unwrap();
+                    assert!(hub.lru_contains("a"));
+                    assert!(!sub.events.is_closed());
+                    assert!(f.shutdowns().is_empty());
+                    if commit {
+                        hub.delete_active_session("a").await;
+                        assert!(matches!(
+                            sub.events.recv().await,
+                            Some(SessionStreamEvent::Deleted)
+                        ));
+                    }
+                    drop(deleting);
+                    // 失败或取消后也必须自行复查，不靠下次建连。
+                    f.wait_for(|| !hub.live_summaries().contains_key("a")).await;
+                    assert!(sub.events.recv().await.is_none());
+                    assert_eq!(f.shutdowns(), ["a"]);
+                    assert_eq!(hub.lru_contains("b"), !timer);
+                },
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn sess_066_capacity_skips_protected_routes_and_rechecks_without_another_open() {
     exercise_with_capacity(
         &["run", "queue", "approval", "question", "idle", "e", "x"],

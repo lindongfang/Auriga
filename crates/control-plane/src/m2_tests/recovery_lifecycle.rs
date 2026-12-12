@@ -182,6 +182,16 @@ async fn exercise_with_policy<F: Future<Output = ()> + Send + 'static>(
     policy: SessionResourcePolicy,
     test: impl FnOnce(Fixture) -> F,
 ) {
+    exercise_with_timeout(roots, capacity, policy, None, test).await;
+}
+
+async fn exercise_with_timeout<F: Future<Output = ()> + Send + 'static>(
+    roots: &[&str],
+    capacity: usize,
+    policy: SessionResourcePolicy,
+    idle: Option<Duration>,
+    test: impl FnOnce(Fixture) -> F,
+) {
     let store = Arc::new(FaultyControlStore::new());
     for sid in roots {
         seed_root(&store, sid);
@@ -205,6 +215,7 @@ async fn exercise_with_policy<F: Future<Output = ()> + Send + 'static>(
             harness.clone(),
         )
         .with_worktree_port(trees.clone())
+        .with_shared_server_idle_reclaim_override(idle)
         .with_shared_server_hot_lru_capacity(capacity),
     );
     let case = test(Fixture {

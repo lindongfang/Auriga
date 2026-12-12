@@ -7,10 +7,10 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use super::{
     ActorContext, Arc, BTreeMap, CancellationToken, ContractErrorCategory, HarnessCapabilities,
-    HarnessNativeLifecycle, HashMap, Mutex, NoopSnapshotReadSource, Ordering, STORE_BRIDGE_TIMEOUT,
-    SessionActorHandle, SessionConfigSnapshot, SessionEventSequencer, SessionHub,
-    SessionLiveSummary, SessionRecord, SessionRevisions, SnapshotRecoveryState, TimelineGeneration,
-    mpsc, watch,
+    HarnessNativeLifecycle, HashMap, Mutex, NoopSnapshotReadSource, Ordering, ReclaimState,
+    ReclaimTrigger, STORE_BRIDGE_TIMEOUT, SessionActorHandle, SessionConfigSnapshot,
+    SessionEventSequencer, SessionHub, SessionLiveSummary, SessionRecord, SnapshotRecoveryState,
+    TimelineGeneration, mpsc, watch,
 };
 use crate::ports::harness::BoxFuture;
 use crate::ports::snapshot::SnapshotReadSource;
@@ -25,10 +25,12 @@ pub(super) struct Supervisor(Mutex<Registry>);
 struct Registry {
     roots: HashMap<String, Root>,
     hot: HashMap<String, HotQueue>,
-    deleting: HashMap<String, usize>,
+    deleting: HashMap<String, Deletion>,
     config_updates: HashMap<String, Weak<ConfigUpdate>>,
     cleaning: HashSet<String>,
     stopped: bool,
+    #[cfg(test)]
+    reclaim_checks: Option<(String, watch::Sender<usize>)>,
     #[cfg(test)]
     publish_gate: Option<(
         tokio::sync::oneshot::Sender<()>,
@@ -268,6 +270,12 @@ impl Registry {
     }
 }
 
+#[derive(Default)]
+struct Deletion {
+    holders: usize,
+    released: CancellationToken,
+}
+
 /// 会话级硬删除守卫。释放标记不使已经撤销的恢复重新生效。
 pub struct DeletingSessionGuard {
     session_id: String,
@@ -277,9 +285,10 @@ pub struct DeletingSessionGuard {
 impl Drop for DeletingSessionGuard {
     fn drop(&mut self) {
         let mut table = self.supervisor.lock();
-        if let Some(count) = table.deleting.get_mut(&self.session_id) {
-            *count -= 1;
-            if *count == 0 {
+        if let Some(deletion) = table.deleting.get_mut(&self.session_id) {
+            deletion.holders -= 1;
+            if deletion.holders == 0 {
+                deletion.released.cancel();
                 table.deleting.remove(&self.session_id);
             }
         }
@@ -407,22 +416,6 @@ impl Supervisor {
             live.remove(sid);
         }
     }
-
-    async fn reclaimed(&self, sid: &str, expected: u64, summaries: &Summaries) {
-        let exit = {
-            let mut table = self.lock();
-            if table
-                .live(sid)
-                .is_none_or(|h| h.actor_instance_id != expected)
-            {
-                return;
-            }
-            table.close(sid, CloseMode::AlreadyClosing)
-        };
-        if let Some(exit) = exit {
-            self.finish(sid, &exit, summaries).await;
-        }
-    }
 }
 
 impl SessionHub {
@@ -512,7 +505,11 @@ impl SessionHub {
             {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
-            *table.deleting.entry(session_id.to_owned()).or_default() += 1;
+            table
+                .deleting
+                .entry(session_id.to_owned())
+                .or_default()
+                .holders += 1;
             table.config_updates.remove(session_id);
             table.invalidate(session_id)
         };
@@ -1073,6 +1070,12 @@ impl SessionHub {
             .collect()
     }
 
+    pub(crate) fn observe_reclaim(&self, sid: &str) -> watch::Receiver<usize> {
+        let (tx, rx) = watch::channel(0);
+        self.supervisor.lock().reclaim_checks = Some((sid.to_owned(), tx));
+        rx
+    }
+
     pub(crate) fn pause_next_publish(
         &self,
     ) -> (
@@ -1098,59 +1101,31 @@ impl SessionHub {
     }
 }
 
-async fn run_idle_coordinator_step(
-    idle_rx: &mut mpsc::Receiver<(String, u64)>,
-    actors_weak: &Weak<Supervisor>,
-    summaries_weak: &Weak<Summaries>,
-    watch_weak: &Weak<SessionRevisions>,
-    cancel: &CancellationToken,
-) -> bool {
-    let notice = tokio::select! {
-        () = cancel.cancelled() => return false,
-        msg = idle_rx.recv() => match msg {
-            Some(m) => m,
-            None => return false,
-        }
-    };
-    let (session_id, expected_actor_id) = notice;
-    let Some(actors) = actors_weak.upgrade() else {
-        return false;
-    };
-    let candidate = actors
-        .lock()
-        .live(&session_id)
-        .filter(|h| h.actor_instance_id == expected_actor_id)
-        .cloned();
-    if let Some(handle) = candidate
-        && handle.try_idle_shutdown().await == Some(true)
-        && let Some(summaries) = summaries_weak.upgrade()
-    {
-        actors
-            .reclaimed(&session_id, expected_actor_id, &summaries)
-            .await;
-        if let Some(watch) = watch_weak.upgrade() {
-            watch.sessions_changed();
-        }
-    }
-    true
-}
-
 pub(super) async fn run_idle_coordinator(
     mut idle_rx: mpsc::Receiver<(String, u64)>,
     actors_weak: Weak<Supervisor>,
-    summaries_weak: Weak<Summaries>,
-    watch_weak: Weak<SessionRevisions>,
     cancel: CancellationToken,
 ) {
-    while run_idle_coordinator_step(
-        &mut idle_rx,
-        &actors_weak,
-        &summaries_weak,
-        &watch_weak,
-        &cancel,
-    )
-    .await
-    {}
+    loop {
+        let (session_id, expected_actor_id) = tokio::select! {
+            () = cancel.cancelled() => break,
+            msg = idle_rx.recv() => match msg {
+                Some(notice) => notice,
+                None => break,
+            }
+        };
+        let Some(actors) = actors_weak.upgrade() else {
+            break;
+        };
+        let candidate = actors
+            .lock()
+            .live(&session_id)
+            .filter(|h| h.actor_instance_id == expected_actor_id)
+            .cloned();
+        if let Some(handle) = candidate {
+            handle.try_idle_shutdown().await;
+        }
+    }
 }
 
 // 每次原生句柄安装都有独立的通知对象。通知只唤醒所属执行体，
@@ -1258,23 +1233,40 @@ impl ActorContext {
     }
 
     // 在同一个短临界区内验证归属、确认超限并预留退出。任何等待都在锁外。
-    pub(super) async fn reclaim_if_needed(&mut self) -> bool {
+    pub(super) async fn reclaim_if_needed(&mut self, trigger: ReclaimTrigger) -> bool {
         if !self.is_idle_for_reclaim() {
             return false;
         }
         let Some(owner) = self.supervisor.upgrade() else {
+            self.reclaim_state = ReclaimState::Closing;
             return false;
         };
         let exit = {
             let mut table = owner.lock();
             let sid = &self.session_id;
+            #[cfg(test)]
+            if let Some((target, checks)) = &table.reclaim_checks
+                && target == sid
+            {
+                checks.send_modify(|count| *count += 1);
+            }
             if table
                 .live(sid)
                 .is_none_or(|h| h.actor_instance_id != self.actor_instance_id)
             {
+                // 外部已经预留退出，等待它的邮箱命令，不能反复等待已断开的接收端。
+                self.reclaim_state = ReclaimState::Closing;
                 return false;
             }
-            if let Some(signal) = &self.hot_signal {
+            if let Some(deleting) = table.deleting.get(sid) {
+                self.reclaim_state = ReclaimState::Deleting(deleting.released.clone());
+                return false;
+            }
+            if matches!(trigger, ReclaimTrigger::IdleTimeout) {
+                if !self.can_idle_shutdown_now() {
+                    return false;
+                }
+            } else if let Some(signal) = &self.hot_signal {
                 if !table
                     .hot
                     .get(&self.harness_id)
