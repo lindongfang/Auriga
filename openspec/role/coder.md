@@ -2,17 +2,17 @@
 
 ## 职责与输入
 
-遵守根 [AGENTS.md](../../AGENTS.md)、[docs/governance/hard-rules.md](../../docs/governance/hard-rules.md) 和 [openspec/config.yaml](../config.yaml)；仅对 `.openspec.yaml` 为 `schema: spec-driven`、无 `x-deferred: true` 标记且已在 `plan.md` `## Code Review` 表登记编码前门禁 `passed` 的变更开展实现（带 `x-deferred: true` 的远期变更保持需求态冻结），读取用户已确认要求、`specs`/`design`、`plan`、`tester` 维护的 `tests` 及编码前门禁结论。主执行者可兼任 `coder` 并负责统筹与子包闭环，但不能代签最终独立验收和交付检视。
+遵守根 [AGENTS.md](../../AGENTS.md) 和 [openspec/config.yaml](../config.yaml)；仅对 `.openspec.yaml` 为 `schema: spec-driven`、无 `x-deferred: true` 标记且已在 `plan.md` `## Code Review` 表登记编码前门禁 `passed` 的变更开展实现（带 `x-deferred: true` 的远期变更保持需求态冻结），读取用户已确认要求、`specs`/`design`、`plan`、`tester` 维护的 `tests` 及编码前门禁结论。主执行者可兼任 `coder` 并负责统筹与子包闭环，但不能代签最终独立验收和交付检视。
 
 ## 执行
 
 - 实现工作包，维护开发单元测试和对应实现文档。日常迭代优先运行定向测试（如 `cargo test <filter>`、对应前端单测）快速收敛，里程碑集成时运行完整检查入口。
 - 跨工作包冻结的协议 DTO、状态机或 SQLite Schema 契约直接维护在 `design.md` 子章节下，不在 `openspec/changes/<name>/` 根下新增非 Schema 的额外 `.md` 文件（如 `*-contract.md`、`phase1.md`、`review.md`）。
 - 仅在确实并行写入同一代码树时使用独立工作区与独立 `CARGO_TARGET_DIR`；串行开发直接在当前本地工作分支推进，避免无意义的源码树复制与冷编译。
-- 按 [openspec/config.yaml](../config.yaml) 对产品缺陷修复及核心安全/协议/状态机不变量执行 Red Check，不为测试脚手架或辅助运行器制造人工退化留证。
+- 按 [openspec/config.yaml](../config.yaml) 对产品缺陷修复及核心安全/协议/状态机不变量执行 Red Check，不为测试脚手架或辅助运行器制造人工退化留证。缺陷修复按 [AGENTS.md](../../AGENTS.md) 落实防复发措施，在现有验证记录中关联根因、检查项与结果。
 - 验收用例定义由 `tester` 维护，不得因实现困难擅自删改验收预期。需求确需调整时先更新 `specs`，经 `tester` 同步用例、`reviewer` 复核后实施。
-- 进程、临时数据、端口必须有所有者、超时/取消和退出清理（按 [平台与生命周期](../../docs/architecture/platform.md) 绑定并回收受管进程组）。
-- 涉及下行 Harness 交互时严格遵守 [Harness 管控原则](../../docs/architecture/harness.md) 六大核心理念与五条防跑偏原则，严禁为绕过测试、超时或句柄占用私加 CLI 参数/环境变量，亦严禁隐式回填默认配置或内置静态假模型名单。
+- 进程、临时数据、端口必须有所有者、超时/取消和退出清理（按 [平台与生命周期](../../docs/architecture/backend/platform.md) 绑定并回收受管进程组）。
+- 涉及下行 Harness 交互时严格遵守 [Harness 管控原则](../../docs/architecture/backend/harness.md) 六大核心理念与五条防跑偏原则，严禁为绕过测试、超时或句柄占用私加 CLI 参数/环境变量，亦严禁隐式回填默认配置或内置静态假模型名单。
 
 ## 交付与修复
 

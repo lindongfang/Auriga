@@ -2,7 +2,7 @@
 
 ## Why
 
-Milestone 1 已交付三平台 7-Crate 底座与单客户端无头单会话闭环，但尚未打通多端免顶号协同、跨重启与在途指令的 `(clientId, requestId)` 两级有界幂等、连接撤销主动踢出、Harness 反向权限审批的先到唯一裁决与最小审计，以及上行大载荷临时 `Blob` 租约旁路。按 [演进路线图](../../../../docs/roadmap.md) 将 Milestone 2 拆分为 M2-1、M2-2、M2-3 推进，本变更作为 M2-1 率先补齐控制面协同、幂等、审批与临时 `Blob` 底座。
+Milestone 1 已交付三平台 7-Crate 底座与单客户端无头单会话闭环，但尚未打通多端免顶号协同、跨重启与在途指令的 `(clientId, requestId)` 两级有界幂等、连接撤销主动踢出、Harness 反向权限审批的先到唯一裁决与最小审计，以及上行大载荷临时 `Blob` 租约旁路。按 [演进路线图](https://github.com/lindongfang/Auriga/blob/1bba6602b9892d7f8780f807bef446611061b2b6/docs/roadmap.md) 将 Milestone 2 拆分为 M2-1、M2-2、M2-3 推进，本变更作为 M2-1 率先补齐控制面协同、幂等、审批与临时 `Blob` 底座。
 
 ## Success Criteria
 
@@ -37,9 +37,9 @@ Milestone 1 已交付三平台 7-Crate 底座与单客户端无头单会话闭�
 ## Impact
 
 - 影响目录：`crates/contract/`、`crates/transcript/`、`crates/control-plane/`、`crates/host/`、`clients/packages/contract-client/src/generated/contract.ts`、`clients/tests/`、`docs/dependencies.md`。
-- 依赖影响：全部复用根 [Cargo.toml](../../../../Cargo.toml) 已有锁定依赖（`sha2` / `serde_json` 接入 `auriga-control-plane` 均属根工作区已锁定版本，并随 WP2 同步登记至 [技术选型与依赖合规](../../../../docs/dependencies.md) 允许模块列表，零新增外部 Crate，不改变 7-Crate 单向依赖拓扑）。
+- 依赖影响：全部复用根 [Cargo.toml](../../../../Cargo.toml) 已有锁定依赖（`sha2` / `serde_json` 接入 `auriga-control-plane` 均属根工作区已锁定版本，并随 WP2 同步登记至 [技术选型与依赖合规](../../../../docs/architecture/dependencies.md) 允许模块列表，零新增外部 Crate，不改变 7-Crate 单向依赖拓扑）。
 
 ## Exploration
 
-- 路线图拆分与能力边界以 [演进路线图](../../../../docs/roadmap.md) 及用户确认启动 **M2-1** 为准；相关架构取舍遵循 [ADR-0001](../../../../docs/architecture/decisions.md)、[ADR-0005](../../../../docs/architecture/decisions.md)、[ADR-0007](../../../../docs/architecture/decisions.md)、[ADR-0008](../../../../docs/architecture/decisions.md)、[ADR-0011](../../../../docs/architecture/decisions.md)、[ADR-0012](../../../../docs/architecture/decisions.md)、[ADR-0013](../../../../docs/architecture/decisions.md)、[ADR-0014](../../../../docs/architecture/decisions.md) 与 [ADR-0017](../../../../docs/architecture/decisions.md)。
-- 复核 [领域术语表](../../../../docs/glossary.md)：全部术语（`Run`、主会话、授权凭证 `ConnectionGrant`、展示快照 `transcript`、`Blob`、安全失败关闭）与规范保持一致，无需新增或修改 ADR。
+- 路线图拆分与能力边界以 [演进路线图](https://github.com/lindongfang/Auriga/blob/1bba6602b9892d7f8780f807bef446611061b2b6/docs/roadmap.md) 及用户确认启动 **M2-1** 为准；相关架构取舍遵循 [ADR-0001](../../../../docs/architecture/decisions.md)、[ADR-0005](../../../../docs/architecture/decisions.md)、[ADR-0007](../../../../docs/architecture/decisions.md)、[ADR-0008](../../../../docs/architecture/decisions.md)、[ADR-0011](../../../../docs/architecture/decisions.md)、[ADR-0012](../../../../docs/architecture/decisions.md)、[ADR-0013](../../../../docs/architecture/decisions.md)、[ADR-0014](../../../../docs/architecture/decisions.md) 与 [ADR-0017](../../../../docs/architecture/decisions.md)。
+- 复核 [领域术语表](../../../../docs/architecture/glossary.md)：全部术语（`Run`、主会话、授权凭证 `ConnectionGrant`、展示快照 `transcript`、`Blob`、安全失败关闭）与规范保持一致，无需新增或修改 ADR。

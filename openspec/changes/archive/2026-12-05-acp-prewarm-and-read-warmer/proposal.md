@@ -55,5 +55,5 @@
   2. **冷会话前端预热触发时机**：新建会话挂流后自动预热 + 具写权限冷会话输入框主动聚焦（排除切换会话时的程序性自动聚焦）及首字输入时触发防抖预热；纯浏览历史保持零进程。
   3. **空预热与只读池默认 TTL**：空预热会话默认 `180s` 回收、外部只读连接池默认 `45s` 回收（均支持 `0` 禁用与测试缩时覆写）。
   4. **仓库基线同步**：已将本地 `main` 快进同步至 `origin/main`（`ea3fb365`）并清理 Batch 1 旧 worktree 与草稿目录，在干净功能分支 `feat/acp-prewarm-and-read-warmer` 上推进本变更。
-- **领域术语复核（[docs/glossary.md](../../../../docs/glossary.md)）**：复核“标准 ACP”“展示快照库”“受管 Harness”等既有定义，本次新增能力“空预热短 TTL”“只读连接池”属于既有概念的生命周期策略细化，无术语冲突，无需修改 `docs/glossary.md`。
+- **领域术语复核（[docs/glossary.md](../../../../docs/architecture/glossary.md)）**：复核“标准 ACP”“展示快照库”“受管 Harness”等既有定义，本次新增能力“空预热短 TTL”“只读连接池”属于既有概念的生命周期策略细化，无术语冲突，无需修改 `docs/glossary.md`。
 - **架构决策复核（[docs/architecture/decisions.md](../../../../docs/architecture/decisions.md)）**：继续严格遵守 `ADR-0008`（指令幂等由宿主静态判定）、`ADR-0013`（控制面单向分层与依赖反转）与 `ADR-0017`（运行期策略由宿主注入控制面监督者），未打破架构级边界，无需新增 ADR。

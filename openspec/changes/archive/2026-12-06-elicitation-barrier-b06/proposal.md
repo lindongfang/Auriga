@@ -45,4 +45,4 @@
 
 - **用户已确认需求**：通过 GitHub Issue `#306`（`[B-06]`）明确要求承接 `#300`（`C-02`）实现双轨驱动反向提问拦截、控制面单次裁决屏障、看门狗挂起协同、全路径自动 `Cancelled` 失败关闭、严格日志与审计零自由文本泄漏及零 `clients/*` 改动。
 - **代码基线核实**：工作区已基于 `origin/main`（`333fd782`）创建隔离分支 `feat/b06-elicitation`；`C-02` 契约类型与 `ingress/session.rs` `elicitation_card` 流合并逻辑已就绪；`PendingPermissionRegistry` 与 `TurnIdleWatchdog` 提供了线程安全的在途计数与挂起机制；`transcript` `payload_json` 支持零表结构迁移透传 `elicitation_card`。
-- **术语与 ADR 复核**：已核对 [领域术语表](../../../../docs/glossary.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本变更沿用既有依赖反转端口（ADR-0013）、双轨静态选路与 `SessionActor` 串行定序架构，无新增架构级决策或术语，无需新增 ADR。
+- **术语与 ADR 复核**：已核对 [领域术语表](../../../../docs/architecture/glossary.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本变更沿用既有依赖反转端口（ADR-0013）、双轨静态选路与 `SessionActor` 串行定序架构，无新增架构级决策或术语，无需新增 ADR。

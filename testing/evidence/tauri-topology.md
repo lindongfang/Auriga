@@ -2,12 +2,12 @@
 
 ## M3 拓扑裁决
 
-**继续以单一独立 `auri daemon`、桌面自动拉起并经 `AttachedOwnerPipe` 附着为 M3 首选，暂缓移除 `InProcessHost` 备选。** 三平台验证了就绪后附着、桌面重启期间的任务连续性、可执行文件路径核验和严格内容安全策略（CSP）下的附件旁路读取。自动拉起与窗口冷启动仍有未达标样本，macOS 的 WebKit 辅助进程内存也未覆盖。S1 实验原型作为 M3 的验证参考，产品验收条件见路线图。 [M3 路线图](roadmap.md#milestone-3tauri-v2-桌面工作台) · [S1 原型 PR #257](https://github.com/lindongfang/Auriga/pull/257)
+**继续以单一独立 `auri daemon`、桌面自动拉起并经 `AttachedOwnerPipe` 附着为 M3 首选，暂缓移除 `InProcessHost` 备选。** 三平台验证了就绪后附着、桌面重启期间的任务连续性、可执行文件路径核验和严格内容安全策略（CSP）下的附件旁路读取。自动拉起与窗口冷启动仍有未达标样本，macOS 的 WebKit 辅助进程内存也未覆盖。S1 实验原型作为 M3 的验证参考，产品验收条件见路线图。 [M3 路线图](https://github.com/lindongfang/Auriga/blob/1bba6602b9892d7f8780f807bef446611061b2b6/docs/roadmap.md#L71-L76) · [S1 原型 PR #257](https://github.com/lindongfang/Auriga/pull/257)
 
 ## 测量口径
 
 - 使用隔离的临时数据目录、release 构建和真实 `auri daemon`。任务连续性使用保持运行的模拟 ACP（Agent Client Protocol）子进程。窗口探针在两次桌面进程中执行，第二次附着后用 12,000 个 DOM 节点及附件样本进行关窗和重建采样。
-- 桌面从 Rust 入口开始计时。附着时延截至收到 `Welcome`，首次可交互时延截至 WebView 上报页面就绪。S1 给自动拉起与握手设定 1,000 ms 探针窗口。架构目标分别为无头宿主启动到 Owner 通道可连接 ≤ 500 ms、宿主已就绪时附着 ≤ 300 ms、桌面冷启动到可交互 ≤ 1,500 ms。表中的冷握手包含 `Hello` / `Welcome`，无法据此单独拆出 Owner 通道就绪时延。 [运行与质量基线](architecture/operations.md#3-性能与资源质量基线)
+- 桌面从 Rust 入口开始计时。附着时延截至收到 `Welcome`，首次可交互时延截至 WebView 上报页面就绪。S1 给自动拉起与握手设定 1,000 ms 探针窗口。架构目标分别为无头宿主启动到 Owner 通道可连接 ≤ 500 ms、宿主已就绪时附着 ≤ 300 ms、桌面冷启动到可交互 ≤ 1,500 ms。表中的冷握手包含 `Hello` / `Welcome`，无法据此单独拆出 Owner 通道就绪时延。 [运行与质量基线](../../docs/architecture/operations.md#3-性能与资源质量基线)
 - CI 失败后以新临时目录单独预启动守护进程，再测窗口与已就绪附着。补测保留原始失败，并使用独立 JSON。Windows CI 使用 Windows Server，Linux CI 通过 Xvfb 驱动 WebKitGTK，macOS CI 使用 arm64 Runner。表中均为单次实测或分轮列出的样本。 [实验工作流](https://github.com/lindongfang/Auriga/blob/c34121625ca2fc057a75a8508111506c126cabfb/.github/workflows/s1-tauri-probe.yml)
 
 ## A · 自动拉起、附着与桌面重启
@@ -84,5 +84,5 @@ Windows 本机关闭后下降约 468 MiB，Linux 补测下降约 353 MiB，重�
 ## 验证状态与复验条件
 
 - Windows 本机通过 `npm run check`、原型 release 构建、格式与 Clippy 检查、真实窗口探针以及预启动补测。本机原始窗口报告位于实验工作区 `target/s1-report/gui-windows.json`，本页固化用于裁决的指标。第 3 轮 CI 三平台均完成 release 构建，三项原生作业、依赖审计和 macOS GUI 通过。Windows 与 Linux GUI 作业保留自动拉起失败，两个预启动补测均通过。 [第 3 轮作业与报告](https://github.com/lindongfang/Auriga/actions/runs/47104286899)
-- 实验 GUI 使用 `tauri 2.13.0` 与构建依赖 `tauri-build 2.8.0`（均为 Apache-2.0 或 MIT），未引入 Shell 或宽泛文件系统插件。实验专用 `cargo-deny` 配置对 `cssparser`、`cssparser-macros`、`dtoa-short`、`selectors` 的特定版本允许 MPL-2.0，并逐平台检查这些包只在构建依赖侧。该审计覆盖 Rust 依赖图，正式分发的系统 WebView 与打包依赖仍需按主线政策审查。 [实验审计配置](https://github.com/lindongfang/Auriga/blob/c34121625ca2fc057a75a8508111506c126cabfb/spikes/s1-tauri-prototype/gui/audit-config.py) · [依赖准入政策](dependencies.md)
-- 重新裁决 `InProcessHost` 前，在代表性三平台桌面环境分段采集守护进程拉起、Owner 通道就绪、`Welcome` 和 WebView 首次交互时延，复验自动拉起窗口及 1.5 s / 300 ms 基线，并补采 macOS 系统托管的 WebKit 辅助进程内存。M3 产品验收同时覆盖真实 Codex / Pi 运行连续性、正式安装路径身份核验及分发依赖合规。 [M3 验收判据](roadmap.md#milestone-3tauri-v2-桌面工作台)
+- 实验 GUI 使用 `tauri 2.13.0` 与构建依赖 `tauri-build 2.8.0`（均为 Apache-2.0 或 MIT），未引入 Shell 或宽泛文件系统插件。实验专用 `cargo-deny` 配置对 `cssparser`、`cssparser-macros`、`dtoa-short`、`selectors` 的特定版本允许 MPL-2.0，并逐平台检查这些包只在构建依赖侧。该审计覆盖 Rust 依赖图，正式分发的系统 WebView 与打包依赖仍需按主线政策审查。 [实验审计配置](https://github.com/lindongfang/Auriga/blob/c34121625ca2fc057a75a8508111506c126cabfb/spikes/s1-tauri-prototype/gui/audit-config.py) · [依赖准入政策](../../docs/architecture/dependencies.md)
+- 重新裁决 `InProcessHost` 前，在代表性三平台桌面环境分段采集守护进程拉起、Owner 通道就绪、`Welcome` 和 WebView 首次交互时延，复验自动拉起窗口及 1.5 s / 300 ms 基线，并补采 macOS 系统托管的 WebKit 辅助进程内存。M3 产品验收同时覆盖真实 Codex / Pi 运行连续性、正式安装路径身份核验及分发依赖合规。 [M3 验收判据](https://github.com/lindongfang/Auriga/blob/1bba6602b9892d7f8780f807bef446611061b2b6/docs/roadmap.md#L71-L76)

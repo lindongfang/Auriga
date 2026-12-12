@@ -1,6 +1,6 @@
 # 三平台原语与宿主生命周期
 
-本文定义 Auriga 在 **Windows、macOS、Linux** 三大操作系统上的平台原语封装边界、宿主运行形态、异步任务所有权树与确定性停机顺序，以及远程网关的热插拔机制。总体结构见 [总体系统架构](overview.md)，模块边界见 [后端模块职责](modules.md)，安全边界见 [安全与威胁模型](security.md)，数据迁移与性能基线见 [运行与质量基线](operations.md)。
+本文定义 Auriga 在 **Windows、macOS、Linux** 三大操作系统上的平台原语封装边界、宿主运行形态、异步任务所有权树与确定性停机顺序，以及远程网关的热插拔机制。总体结构见 [总体系统架构](../overview.md)，模块边界见 [后端模块职责](overview.md)，安全边界见 [安全与威胁模型](../security.md)，数据迁移与性能基线见 [运行与质量基线](../operations.md)。
 
 ## 1. 三平台系统原语矩阵
 
@@ -15,28 +15,29 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 | **受管子进程回收** | `CREATE_SUSPENDED \| CREATE_NO_WINDOW`（无控制台窗口）绑定 `KILL_ON_JOB_CLOSE` 作业对象（兼作 `IsProcessInJob` 进程树身份核对） | 标准 Unix 独立进程组（`process_group(0)` + 组长未 `wait` 前 `-pgid` `SIGTERM` → `SIGKILL` + `stdin` EOF） | 标准 Unix 独立进程组（同 macOS，额外挂载 `PR_SET_PDEATHSIG(SIGTERM)` 防宿主强杀孤儿化） |
 | **本地网络与路由变动只读监听（`net_watch`）** | `NotifyIpInterfaceChange` + `NotifyRouteChange2`（退出严格先 `CancelMibChangeNotify2` 再停防抖线程与释放上下文，半初始化失败即撤销） | `PF_ROUTE` 原始监控套接字 + `pipe` + `fcntl(FD_CLOEXEC / O_NONBLOCK)` + `poll` | `AF_NETLINK` (`RTMGRP_LINK \| RTMGRP_IPV4_IFADDR \| ...`) + `pipe2` + `poll` |
 
-- 拉起受管 Harness 子进程时严禁经过 Shell 字符串拼接，采用可执行文件绝对路径与显式 `stdio` 句柄白名单直接拉起，并清除指向本机 Owner 通道的环境变量（见 [ADR-0005](decisions.md)）。
-- **Windows 两阶段可执行发现与受限 npm `.cmd` shim 静态解析**：Windows 保持无 Shell 红线，严禁经 `cmd.exe` 或 PowerShell 拉起任意 `.cmd`/`.bat`/`.ps1` 或 POSIX `#!/bin/sh` 脚本；针对全球主流 Node.js CLI 在 Windows npm 全局目录仅生成 `<tool>.cmd` 与同目录无扩展名 `#!/bin/sh` 脚本的场景，[`crates/platform`](../../crates/platform/src/cmd_shim.rs) 实施两阶段确定性发现与静态解包：
+- 拉起受管 Harness 子进程时严禁经过 Shell 字符串拼接，采用可执行文件绝对路径与显式 `stdio` 句柄白名单直接拉起，并清除指向本机 Owner 通道的环境变量（见 [ADR-0005](../decisions.md)）。
+- Windows 分离启动守护进程时，子进程使用空标准流，并阻止继承调用方的标准流句柄，避免调用方等待管道关闭。构建登录环境快照时过滤含 `=` 的伪变量名，避免把盘符工作目录等内部状态传给子进程。
+- **Windows 两阶段可执行发现与受限 npm `.cmd` shim 静态解析**：Windows 保持无 Shell 红线，严禁经 `cmd.exe` 或 PowerShell 拉起任意 `.cmd`/`.bat`/`.ps1` 或 POSIX `#!/bin/sh` 脚本；针对全球主流 Node.js CLI 在 Windows npm 全局目录仅生成 `<tool>.cmd` 与同目录无扩展名 `#!/bin/sh` 脚本的场景，[`crates/platform`](../../../crates/platform/src/cmd_shim.rs) 实施两阶段确定性发现与静态解包：
   1. **第一阶段全 `PATH` 原生二进制优先**：对不含扩展名的命令名，第一轮扫描全量 `PATH` 仅匹配原生 `.exe` / `.com`（移除空扩展名盲目命中），确保同目录 POSIX `#!/bin/sh` 脚本永不被误命中，且后序 `PATH` 中的原生 `.exe` 永不被前序 `.cmd` 遮蔽；
-  2. **第二阶段受限 `.cmd` shim 静态解析**：仅当全量 `PATH` 未命中原生 `.exe` / `.com` 时，第二轮扫描 `PATH` 中首个 `<tool>.cmd`（及显式配置的 `.cmd`）执行只读静态解析（`<= 4 KiB` 上限、白名单标准现代/旧版 `cmd-shim` 模板、可选静态安全 Node 运行时标志、双端物理 `canonicalize` 兼容 `nvm-windows`/`fnm` Junction 并严格校验入口位于 shim 同目录或受控 `node_modules` 子树内、扩展名限定 `.js`/`.mjs`/`.cjs`）；
+  2. **第二阶段受限 `.cmd` shim 静态解析**：仅当全量 `PATH` 未命中原生 `.exe` / `.com` 时，第二轮扫描 `PATH` 中首个 `<tool>.cmd`（及显式配置的 `.cmd`）执行只读静态解析（`<= 4 KiB` 上限、拒绝引号、尾点、NTFS ADS、控制字符、Shell 元字符、环境变量二次展开、UNC 前缀与危险 Node 标志，白名单标准现代/旧版 `cmd-shim` 模板、可选静态安全 Node 运行时标志、双端物理 `canonicalize` 兼容 `nvm-windows`/`fnm` Junction 并严格校验入口位于 shim 同目录或受控 `node_modules` 子树内、扩展名限定 `.js`/`.mjs`/`.cjs`）；
   3. **固定前缀分离与展示保留**：`node.exe` 优先定位 shim 同目录其次生效 `LoginEnvSnapshot` 的 `PATH`，`HarnessCommandSpec` 物理分离 `fixed_prefix_args`（Node 标志 + 规范化 JS 入口）与可被 `customArgs` 覆写的 `args`，始终无 Shell 直启 `node.exe` 并绑定 Job Object，同时保留原始 `.cmd` 路径供配置展示与 `auri doctor` 诊断；任意非标准 `.cmd`、可疑语法、越界逃逸、缺失原生 `node.exe` 及一切 `.bat`/`.ps1` 一律 Fail-Close 拦截。
-- **登录环境 `PATH` 安全快照采集**：针对 macOS / Linux 下桌面双击启动或服务模式不加载用户 `.zshrc` / `.bashrc` 导致工具链（如 Homebrew、`cargo`、`node`、`pnpm`、`mise`）缺失的问题，`crates/platform` 在宿主启动后台异步预热（3 秒有界超时，不阻塞本机通道冷启动）及本机显式触发 `harness_reload_env` 重载时，以非拼接参数安全调用用户登录 Shell（先输出哨兵标记，Linux 通过 `/usr/bin/env -0`、macOS 通过 `/usr/bin/awk` 遍历 `ENVIRON` 输出 NUL 分隔变量，避开 macOS BSD `env` 不支持 `-0`）采集基础环境快照；常规读取零阻塞命中快照，拉起 Harness 时采用无 Shell 直接 `exec` 注入并支持启动配置按项覆盖（见 [ADR-0017](decisions.md)、[ADR-0028](decisions.md)）。
+- **登录环境 `PATH` 安全快照采集**：针对 macOS / Linux 下桌面双击启动或服务模式不加载用户 `.zshrc` / `.bashrc` 导致工具链（如 Homebrew、`cargo`、`node`、`pnpm`、`mise`）缺失的问题，`crates/platform` 在宿主启动后台异步预热（3 秒有界超时，不阻塞本机通道冷启动）及本机显式触发 `harness_reload_env` 重载时，以非拼接参数安全调用用户登录 Shell（先输出哨兵标记，Linux 通过 `/usr/bin/env -0`、macOS 通过 `/usr/bin/awk` 遍历 `ENVIRON` 输出 NUL 分隔变量，避开 macOS BSD `env` 不支持 `-0`）采集基础环境快照；常规读取零阻塞命中快照，拉起 Harness 时采用无 Shell 直接 `exec` 注入并支持启动配置按项覆盖（见 [ADR-0017](../decisions.md)、[ADR-0028](../decisions.md)）。
 - **工作区路径规范化**：`crates/platform` 统一封装三平台物理路径规范化规则（消除 Windows 盘符大小写与 `\\?\` 扩展长路径前缀差异，解析 macOS `/var` → `/private/var` 等系统级符号链接），确保工作区注册与外部原生会话按同一物理目录准确归组。
 
 ## 2. 宿主运行形态与桌面接入模式
 
-桌面端在三平台上统一通过同一套协议帧编解码接入宿主（优先采用“单一独立守护进程 + 桌面始终附着”拓扑，见 [ADR-0017](decisions.md)）：
+桌面端在三平台上统一通过同一套协议帧编解码接入宿主（优先采用“单一独立守护进程 + 桌面始终附着”拓扑，见 [ADR-0017](../decisions.md)）：
 
-1. **无头守护进程与首选本地宿主形态（`auri daemon`）**：启动第一步对 `host.lock` 执行非阻塞 `try_lock_exclusive()`；抢锁成功说明无存活宿主（可安全清理残留短路径 UDS 文件），暴露本机 Owner 通道。该形态既支撑无图形界面服务器部署（会话交互由已配对远程客户端完成，本机 CLI 只做管理与应急，见 [ADR-0004](decisions.md)），也是桌面端自动拉起并附着的首选本地宿主形态，使桌面界面升级、刷新或退出均不中断后台运行中的 `Run` 与受管子进程。
+1. **无头守护进程与首选本地宿主形态（`auri daemon`）**：启动第一步对 `host.lock` 执行非阻塞 `try_lock_exclusive()`；抢锁成功说明无存活宿主（可安全清理残留短路径 UDS 文件），暴露本机 Owner 通道。该形态既支撑无图形界面服务器部署（会话交互由已配对远程客户端完成，本机 CLI 只做管理与应急，见 [ADR-0004](../decisions.md)），也是桌面端自动拉起并附着的首选本地宿主形态，使桌面界面升级、刷新或退出均不中断后台运行中的 `Run` 与受管子进程。
 2. **本机通道附着模式（`AttachedOwnerPipe`）**：桌面端检测或拉起本地守护进程后，在有界指数退避窗口（总计 `500ms~1s`，规避守护进程刚抢到锁尚未完成 Socket `listen` 的冷启动竞态）连接本机 Owner 通道，核验对端身份、桌面程序身份与首帧 `Hello` 协议版本后以 `LocalOwner` 范围附着接入（保留 `InProcessHost` 进程内宿主作为特定平台核验受限时的备选回退）。`auriga-blob` 旁路读取不与控制流混用同一条管道连接，优先由同用户桌面壳凭只读定位元数据直接按 `Range` 只读打开宿主本地 `blobs/` 文件（Windows 启用 `FILE_SHARE_READ | FILE_SHARE_DELETE`）或走专用短连接旁路，根除大载荷队头阻塞。若附着期间后台宿主意外退出，桌面端明确提示原宿主已终止并由用户确认是否重新拉起；若内核锁确认被占且退避重试后通道仍不可达，则明确报错退出，不自动删除锁文件。
-3. **桌面多节点连接池与探活**：`auri-desktop` 始终直启并附着本机宿主（详见 [ADR-0027](decisions.md) 取代原纯远程与首次模式引导），同时经 Rust 侧 `RemoteNodePool` 在内存流式连接已配对远程节点（零本地远程会话落库），并自动拦截踢出同 `nodeId` 自连回环。`RemoteNodePool` 联动 `auriga-platform::net_watch`（受限容器初始化失败自动记脱敏告警降级不阻断主程）、墙钟跳变检查（含时间回拨守卫）、IPC 主动探活与常规心跳四路单飞触发 `2s` Ping 识别半开死连接（详见 [ADR-0017](decisions.md)、[ADR-0022](decisions.md)、[ADR-0027](decisions.md)）。
+3. **桌面多节点连接池与探活**：`auri-desktop` 始终直启并附着本机宿主（详见 [ADR-0027](../decisions.md) 取代原纯远程与首次模式引导），同时经 Rust 侧 `RemoteNodePool` 在内存流式连接已配对远程节点（零本地远程会话落库），并自动拦截踢出同 `nodeId` 自连回环。`RemoteNodePool` 联动 `auriga-platform::net_watch`（受限容器初始化失败自动记脱敏告警降级不阻断主程）、墙钟跳变检查（含时间回拨守卫）、IPC 主动探活与常规心跳四路单飞触发 `2s` Ping 识别半开死连接（详见 [ADR-0017](../decisions.md)、[ADR-0022](../decisions.md)、[ADR-0027](../decisions.md)）。
 
 ## 3. 异步运行时、任务所有权与确定性停机
 
-（决策背景见 [ADR-0012](decisions.md)。）
+（决策背景见 [ADR-0012](../decisions.md)。）
 
 - **运行时与线程边界**：宿主统一采用 `tokio` 多线程异步运行时；`control.db` 与 `transcript.db` 各由一个专用系统线程独占写入，经有界通道接收请求，异步任务内严禁直接执行阻塞文件或数据库 I/O。
-- **顺序无重入 `SessionActor`**：高频模型流式输出只走内存广播与 `transcript.db` 有界缓冲，不触碰 `control.db`；仅低频人工控制指令需写入 `control.db`，此时 `SessionActor` 直接在异步任务中经 `oneshot` 等待专用写线程返回提交确认（附超时兜底），确认落盘并向 Harness 交付后再处理邮箱下一条消息，既不阻塞运行时线程，又彻底消除等待落盘窗口内的并发重入竞态；所有邮箱与连接缓冲均有界，不跨 `await` 持有标准库同步锁。
+- **等待与取消**。所有邮箱与连接缓冲均有界，不跨 `await` 持有标准库同步锁。写入确认通过异步通道返回，超时由调用侧处理。会话串行化与写入分工见[控制面](overview.md#25-auriga-control-planecratescontrol-plane)。
 - **结构化任务树与停机顺序**：所有长生命周期任务挂在宿主根任务下（分为连接受理、会话监督树、双轨存储写线程三支），每层父任务持有子任务的取消令牌与 `JoinSet`。宿主收到退出指令或系统信号时，严格按以下五步收敛：
   1. 停止网络与本机 Owner 通道的新连接受理；
   2. 向活跃连接下发停机 `Goodbye` 并排空客户端连接；
@@ -50,4 +51,4 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 
 - **纯本机模式（`LocalOnlyDisabled`）**：默认关闭，不绑定任何外部 TCP 端口；本机桌面工作台使用全部能力，CLI 使用管理与应急能力。
 - **免配证书远程开启模式（`EnabledDirectTls`）**：外部接入端（远程桌面工作台、移动端、推送中继）均为原生进程，无浏览器 CA 证书限制。宿主默认使用节点身份自动生成自签名 TLS 凭证，并在配对码中内嵌访问地址与**节点公钥指纹（SPKI SHA-256）**供对端在 TLS 握手时执行公钥指纹固定（Public Key Pinning），零外部证书配置且无公网证书过期断连风险（同时支持可选配置自定义 TLS 证书）；关闭开关则优雅排空外部连接并释放端口。
-- **网络可达性前提**：监听地址与端口可配置；Auriga 不提供中心中继或内网穿透，跨网段可达性由用户自备（局域网、VPN、Tailscale 等网络隧道或端口转发），网络隧道绝不替代应用层 SPKI 固定与设备签名准入（见 [ADR-0009](decisions.md)）。
+- **网络可达性前提**：监听地址与端口可配置；Auriga 不提供中心中继或内网穿透，跨网段可达性由用户自备（局域网、VPN、Tailscale 等网络隧道或端口转发），网络隧道绝不替代应用层 SPKI 固定与设备签名准入（见 [ADR-0009](../decisions.md)）。

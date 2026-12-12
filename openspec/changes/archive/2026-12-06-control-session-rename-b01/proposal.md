@@ -34,4 +34,4 @@
 
 - **用户已确认需求**：通过 GitHub Issue `#301`（`[B-01]`）明确承接 `#299`（`C-01`）实现 `session_rename` 持久幂等、标题空白归一化、超长校验、脱敏、`SessionWriteToken` 鉴权与 `WatchTopic::SessionsSummary` 实时广播，且严格零 `clients/*` 文件改动（2A 配对降级拆至 `#315` `B-08`）。
 - **代码基线核实**：`origin/main` 已包含 PR `#317`（`0d434d0d44c1152780f16f2d6cb2486a7ec43d20`），`ControlStore::update_session_title` 在 `InMemoryControlStore` 与 `SqliteControlStore` 中均已就绪，`SessionRenameParams` / `SessionSummary` 自定义脱敏 `Debug` 已在 `crates/contract` 就绪。
-- **术语与 ADR 复核**：已核对 [领域术语表](../../../../docs/glossary.md)（`SessionActor`、能力凭证令牌、响应式通信三原语 `Command / Watch / CursorStream`）与现有架构决策，无新增架构级决策或术语变更，无需新增 ADR。
+- **术语与 ADR 复核**：已核对 [领域术语表](../../../../docs/architecture/glossary.md)（`SessionActor`、能力凭证令牌、响应式通信三原语 `Command / Watch / CursorStream`）与现有架构决策，无新增架构级决策或术语变更，无需新增 ADR。

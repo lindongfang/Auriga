@@ -1,4 +1,4 @@
-//! Harness 管控原则（`ADR-0028` / `docs/architecture/harness.md`）源码级与冷态架构硬护栏。
+//! Harness 管控原则（`ADR-0028` / `docs/architecture/backend/harness.md`）源码级与冷态架构硬护栏。
 //!
 //! 守卫目标：
 //! 1. **最小启动参数与禁私加标志**：所有内置描述符与默认 `DriverPluginRegistry` 注册插件的默认启动参数

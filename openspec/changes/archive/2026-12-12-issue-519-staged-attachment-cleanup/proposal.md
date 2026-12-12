@@ -33,4 +33,4 @@
 
 ## Exploration
 
-[总单 #505](https://github.com/lindongfang/Auriga/issues/505) 与 #519 将范围落在宿主下行暂存治理。核对 [Harness 管控原则](../../../../docs/architecture/harness.md) 与 [术语表](../../../../docs/glossary.md)，使用现有回合、会话及 Blob 术语。无新增架构决策。
+[总单 #505](https://github.com/lindongfang/Auriga/issues/505) 与 #519 将范围落在宿主下行暂存治理。核对 [Harness 管控原则](../../../../docs/architecture/backend/harness.md) 与 [术语表](../../../../docs/architecture/glossary.md)，使用现有回合、会话及 Blob 术语。无新增架构决策。

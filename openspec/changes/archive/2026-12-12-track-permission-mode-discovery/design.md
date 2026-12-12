@@ -24,7 +24,7 @@ ACP 在现有按驱动标识分代的缓存内分开维护目录和规范工作�
 
 ### 出站启动参数与线缆 JSON 对照表
 
-按 [Harness 管控原则](../../../../docs/architecture/harness.md) 核对。
+按 [Harness 管控原则](../../../../docs/architecture/backend/harness.md) 核对。
 
 | 交互阶段 | 出站启动参数 / 线缆 JSON 载荷 | Observed / Override 隔离与零隐式覆写核验 |
 | --- | --- | --- |

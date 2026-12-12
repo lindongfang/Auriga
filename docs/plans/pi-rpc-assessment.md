@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | 原生 Pi | `@earendil-works/pi-coding-agent` 1.6.0，[RPC 帧与生命周期](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/docs/rpc.md)、[命令](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/docs/rpc-commands.md)、[扩展交互](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/docs/rpc-extension-ui.md)、[会话文件](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/session-manager.ts) | 本机安装包，直启其 CLI 入口。两版适配器也使用这一份 Pi。 |
 | 外置 ACP 适配器 | npm `pi-acp` [0.0.35](https://github.com/svkozak/pi-acp/tree/41fb17a54f4599a0ca4723887cce0f40aaea325a/src) 和 [0.0.36](https://github.com/svkozak/pi-acp/tree/0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1/src)，均用 `@agentclientprotocol/sdk` 0.26.0。核对 0.0.36 的 [Pi 拉起与请求](https://github.com/svkozak/pi-acp/blob/0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1/src/pi-rpc/process.ts)、[能力与恢复](https://github.com/svkozak/pi-acp/blob/0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1/src/acp/agent.ts)、[事件及交互](https://github.com/svkozak/pi-acp/blob/0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1/src/acp/session.ts) | 实测标准输入输出。客户端请求 v2，两版都协商为 v1。版本仅用于复现，不作为准入条件。 |
-| 仓库历史记录 | [Windows 真实模型与子会话验收](../../openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/plan.md)、[子审批补丁状态](../upstream-tracking.md) | Pi 1.6.0 + 0.0.35 有真实模型回合证据。另一个 [regadas/pi-acp 源码版本](https://github.com/regadas/pi-acp/tree/48bd03fadacb625407a48d220f6d354cefc5b134) 的 v2 子会话证据单列，不能归给上述 npm 包。 |
+| 仓库历史记录 | [Windows 真实模型与子会话验收](../../openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/plan.md)、[子审批补丁状态](upstream-tracking.md) | Pi 1.6.0 + 0.0.35 有真实模型回合证据。另一个 [regadas/pi-acp 源码版本](https://github.com/regadas/pi-acp/tree/48bd03fadacb625407a48d220f6d354cefc5b134) 的 v2 子会话证据单列，不能归给上述 npm 包。 |
 
 ### 同机对照
 
@@ -50,7 +50,7 @@ Windows 版本号 `10.0.26300`，Node.js 22.20.0。用临时客户端分别驱�
 | 用户取消 | `session/cancel` 是通知。0.0.36 在有待处理输入时还协调清队列和 `abort`。 | `abort` 停当前运行，队列仍可继续。另有 `clear_queue`、`abort_retry` 等命令。 | 普通取消已有。精细队列控制需桥接或原生，并先确定哪些排队输入属于本次取消。不能把收到取消回执当成终态。 |
 | 模型与选项 | 两版在建会话后给出 `model` 和 `thought_level`，又把推理档放入 `modes`。`session/set_mode` 在这两个适配器上实际设置推理档。 | 可查询模型、当前状态及可用推理档，显式调用 `set_model`、`set_thinking_level`。两个维度分开。 | [通用后端](../../crates/host/src/harness_adapter/drivers/acp/backend.rs)把发现的模式映射为权限模式，[会话接口](../../crates/host/src/harness_adapter/drivers/acp/session.rs)未开放任意选项。**推理档不提供权限约束**。应先验证按类别消费 ACP 配置项，避免把推理档当成权限策略。声明式参数不能改变这个语义。 |
 | 附件 | 样本声明图片，默认未声明音频或内嵌上下文。适配器会把部分资源引用拼成文本，二进制资源描述不等于内容传递。 | `prompt` 接受 `message` 与 `images[]`，没有通用文件块。 | 已验证的图片无需换轨。通用文件未证实有原生优势。沿用附件归属、类型与大小校验，缺无损表示时明确拒绝，禁止静默拼入提示。 |
-| 子代理 | 历史 v2 源码组合能登记两个不同子 ID 和独立终态。异步子审批往返只在配套补丁上验证。 | 本次只验证了根会话扩展。子执行环境若无可用交互界面，根 RPC 看不到可转发的确认。 | 配置和直连都不能凭空补出子身份或审批。需扩展经父会话转交、可靠关联并验证拒绝与批准。详见[上游处理意见](../upstream-tracking.md)。 |
+| 子代理 | 历史 v2 源码组合能登记两个不同子 ID 和独立终态。异步子审批往返只在配套补丁上验证。 | 本次只验证了根会话扩展。子执行环境若无可用交互界面，根 RPC 看不到可转发的确认。 | 配置和直连都不能凭空补出子身份或审批。需扩展经父会话转交、可靠关联并验证拒绝与批准。详见[上游处理意见](upstream-tracking.md)。 |
 
 ## 若复评通过，试点如何限定
 
@@ -59,7 +59,7 @@ Windows 版本号 `10.0.26300`，Node.js 22.20.0。用临时客户端分别驱�
 - **传输可复用**。[EventStreamTransport](../../crates/harness-driver/src/transport/event_stream.rs) 已能分别处理事件、关联响应和待答反向请求。专用引擎须实现 `TaggedFrameClassifier`，按记录类型、方法和方向分流，每条出站命令分配唯一字符串 ID。单向 UI 记录和带来源 ID 的输出仍是事件。保留原始扩展字段，未知交互安全拒绝，不能仅凭有无 ID 登记审批。
 - **回合要专门实现**。发送前就开始消费事件和反向请求，防止等待 `prompt` 回包时卡住前置对话。按独占会话定序，区分处理完成与运行开始，主动运行结合消息停止原因与 `agent_settled` 只结算一次。处理迟到、断连、超时和已取消回答。复用[回合等待逻辑](../../crates/host/src/harness_adapter/kernel/turn_wait.rs)，静默只提示，用户取消先发 `abort`，不能用传输关闭代替。
 - **拓扑可复用**。选择 [SessionProcess](../../crates/host/src/harness_adapter/topology/session_process.rs)，每个根会话一组受管进程。切换当前会话不提供并发隔离，无需共享守护、新拓扑或延迟绑定事件。关闭时先停输入、撤销待答交互并收尾，验证进程树回收。继续由唯一 `SessionActor` 串行裁决整棵会话树。
-- **启动和恢复仍有成本**。仅启动并查询状态与模型，在隔离的 Pi 目录已出现会话目录和本地状态文件，即使没有会话 JSONL。不能直接用这组命令替代[只握手的冷探测](../architecture/harness.md)。没有无副作用路径时，保留未知能力。恢复只允许从宿主可信绑定定位原生文件，校验工作区、存在性、归属和切换后 ID。缺失、冲突或被扩展取消时明确失败，禁止接收客户端任意路径、改建空会话或回灌展示快照。
+- **启动和恢复仍有成本**。仅启动并查询状态与模型，在隔离的 Pi 目录已出现会话目录和本地状态文件，即使没有会话 JSONL。不能直接用这组命令替代[只握手的冷探测](../architecture/backend/harness.md)。没有无副作用路径时，保留未知能力。恢复只允许从宿主可信绑定定位原生文件，校验工作区、存在性、归属和切换后 ID。缺失、冲突或被扩展取消时明确失败，禁止接收客户端任意路径、改建空会话或回灌展示快照。
 
 ### 并存与最小验收
 

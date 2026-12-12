@@ -43,4 +43,4 @@
 ## Exploration
 
 - **需求确认依据**：Issue #356 正文及关联父 Issue #355 明确了协议名称、字段语义、权限角色限制、UI 统一方案、清理假预设与 `~` 展开需求，且用户明确授权先合并 `origin/main` 解决冲突后执行完整归档并推送 PR。
-- **架构与命名确认**：`host_list_directories` 与既有 `workspace_files_list` / `workspace_read_file` 共用 `WorkspaceFsPort` 窄端口边界（遵循 [modules.md](../../../../docs/architecture/modules.md) 与 [workspace_dependency_rules.rs](../../../../crates/host/tests/workspace_dependency_rules.rs) 单向依赖约束），但按 Issue 权限要求在控制面经 `SessionWriteToken` 路由以拒绝 `LocalAdmin` 与 `RemoteNotifier`。
+- **架构与命名确认**：`host_list_directories` 与既有 `workspace_files_list` / `workspace_read_file` 共用 `WorkspaceFsPort` 窄端口边界（遵循 [后端架构](../../../../docs/architecture/backend/overview.md) 与 [workspace_dependency_rules.rs](../../../../crates/host/tests/workspace_dependency_rules.rs) 单向依赖约束），但按 Issue 权限要求在控制面经 `SessionWriteToken` 路由以拒绝 `LocalAdmin` 与 `RemoteNotifier`。

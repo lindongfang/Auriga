@@ -49,4 +49,4 @@
 
 - **外部权威输入依据**：依据 GitHub Issue `#299`（`[C-01]`）规格需求与下游拆分子单 `#301`（`B-01`）、`#302`（`B-02`）、`#303`（`B-03`）、`#304`（`B-04`）、`#315`（`B-08`）及 `#309`–`#314` 对契约字段、默认并发上限 `8`（区间 `1..=16`）和占位路由的明确要求；本变更范围严格限定在契约层、生成产物与控制面占位桩。
 - **兼容性与非静默约束核查**：已核查现有代码库中 `DesktopWorkbenchApp.tsx` 与 `contract-types.test.ts` 对 `session_archive` / `session_delete_hard` / `harness_config_update` 的既有调用点；已核查 `openspec/specs/client-protocol/spec.md` 现存 18 条 Requirement 与 `testing/suites/client-protocol/tests.md` 现有 `PROT-001..PROT-029` 用例编号（新增用例从 `PROT-030` 起编）。
-- **术语与 ADR 复核**：已复核 [领域术语表](../../../../docs/glossary.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本变更遵循既有 `auriga-contract` 单一真源（`ADR-0007`、`ADR-0008`、`ADR-0025`）与 `AGENTS.md` 脱敏及未知能力显式拒绝规则，无需新增术语或 ADR。
+- **术语与 ADR 复核**：已复核 [领域术语表](../../../../docs/architecture/glossary.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本变更遵循既有 `auriga-contract` 单一真源（`ADR-0007`、`ADR-0008`、`ADR-0025`）与 `AGENTS.md` 脱敏及未知能力显式拒绝规则，无需新增术语或 ADR。

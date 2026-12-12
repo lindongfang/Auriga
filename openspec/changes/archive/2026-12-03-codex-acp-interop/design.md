@@ -2,7 +2,7 @@
 
 ## Context
 
-[提案](proposal.md) 记录了真实 Windows Harness 的三项线协议差异。现有宿主按单个根会话串行交付提示词，`auriga-harness-driver` 负责 JSON-RPC 和传输，`HostHarnessAdapter` 把下行事件送入 `SessionActor`。继续沿用这三个职责边界。适用 [平台与生命周期](../../../../docs/architecture/platform.md) 的无 Shell 启动和进程树回收要求。
+[提案](proposal.md) 记录了真实 Windows Harness 的三项线协议差异。现有宿主按单个根会话串行交付提示词，`auriga-harness-driver` 负责 JSON-RPC 和传输，`HostHarnessAdapter` 把下行事件送入 `SessionActor`。继续沿用这三个职责边界。适用 [平台与生命周期](../../../../docs/architecture/backend/platform.md) 的无 Shell 启动和进程树回收要求。
 
 ## Goals / Non-Goals
 

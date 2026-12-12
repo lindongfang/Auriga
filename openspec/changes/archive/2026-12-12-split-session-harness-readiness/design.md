@@ -34,7 +34,7 @@
 
 ## 出站启动参数与线缆 JSON 对照表
 
-按 [Harness 管控原则](../../../../docs/architecture/harness.md) 核验。
+按 [Harness 管控原则](../../../../docs/architecture/backend/harness.md) 核验。
 
 | 交互阶段 | 出站启动参数 / 线缆 JSON 载荷 | 隔离与零隐式覆写核验 |
 | --- | --- | --- |

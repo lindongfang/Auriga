@@ -46,4 +46,4 @@
   - 冻结采用 **方案 A（排空终态留痕）+ `SessionActor` 内收口附件认领**（不选入队即提前写时间线，以防止与前序回合后续事件 `anchorSeq` 交错；不选方案 B 延迟认领，以确保排队文本不静默丢失且无需新增跨表排队租约锁）。
   - 冻结采用 **结构化协议可选字段 `prompt_status` + 桌面端状态徽章**（不以污染用户正文文案替代结构化状态）。
   - 冻结在隔离 worktree 中推进完整 OpenSpec 产物、编码前门禁、实现测试、独立验收检视与原子四步归档。
-- **术语与架构决策复核**：已核对 [领域术语表](../../../../docs/glossary.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本修复完全遵循既有 `SessionActor` 单一串行定序器、`TimelineEventStamp` 定序及 `BlobLeasePort` 依赖反转边界，无需新增术语或新 ADR。
+- **术语与架构决策复核**：已核对 [领域术语表](../../../../docs/architecture/glossary.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本修复完全遵循既有 `SessionActor` 单一串行定序器、`TimelineEventStamp` 定序及 `BlobLeasePort` 依赖反转边界，无需新增术语或新 ADR。

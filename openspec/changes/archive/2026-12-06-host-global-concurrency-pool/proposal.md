@@ -40,4 +40,4 @@
 
 - **用户已确认基线**：用户指定在新分支推进 [Issue #302](https://github.com/lindongfang/Auriga/issues/302)；已核实其前置依赖 `#299`（`C-01`）已通过 PR `#317` 合入 `origin/main`（commit `0d434d0d`），本分支直接基于 `origin/main` 创建。
 - **现有架构验证**：`crates/contract` 与 `crates/control-plane` 已具备 `HostConcurrencyUpdate`、`global_max_concurrent_processes`、`active_root_processes` 契约与 `HarnessPort` 窄端口默认签名（详见已归档变更 [2026-12-06-contract-workbench-c01](../2026-12-06-contract-workbench-c01/design.md)）；工作区中 `crates/control-plane/src/tests.rs` 的 `c01_contract_stubs_tests` 测试未注入真实适配器时合法值 `10` 返回 `CapabilityUnsupported`，故控制面入口仅对越界值（`< 1` 或 `> 16`）前置返回 `InvalidRequest`，合法值继续委托 `harness_port`。
-- **术语与文档复核**：已核查 [领域术语表](../../../../docs/glossary.md)、[总体系统架构](../../../../docs/architecture/overview.md) 与 [工作区依赖规则](../../../../crates/host/tests/workspace_dependency_rules.rs)，本次未引入新架构级边界或新第三方依赖，无需新增 ADR。
+- **术语与文档复核**：已核查 [领域术语表](../../../../docs/architecture/glossary.md)、[总体系统架构](../../../../docs/architecture/overview.md) 与 [工作区依赖规则](../../../../crates/host/tests/workspace_dependency_rules.rs)，本次未引入新架构级边界或新第三方依赖，无需新增 ADR。

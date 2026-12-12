@@ -15,7 +15,7 @@
 - **SC2（作用域清晰的可扩展会话选项契约与强校验）**：引入 `SessionOptionScopeWire`（`Session | Turn | Unknown`）、`SessionOptionChoiceWire`、`SessionOptionDescriptorWire`、`HarnessCapabilities.option_descriptors`、`SessionCreateParams`/`SessionConfigUpdateParams`/`SessionSummary` 的 `session_options` 以及 `SessionPromptParams`/`ExternalSessionPromptParams` 的 `turn_options`；控制面 `domain::session_config` 强制校验数量上限（`32`）、键值字节上限（键 `64B` / 值 `512B`）、保留键防冲突、控制字符拒斥、作用域隔离与能力白名单（未声明键严格返回 `CapabilityUnsupported`），且常规会话建连与 `turn` 保持零覆写不变量。
 - **SC3（修复 `connection_health` 归属、ACP 部分成功同步与常驻并发拉起池）**：移除 `HarnessPort` / `HarnessDriverBackend` 上按 `connection_id` 错调 `select_backend` 的误设计，下沉为 `HarnessSessionHandle::connection_health(&self) -> HarnessConnectionHealth` 直查真实通道与进程存活态；升级 `set_session_config` 返回 `SessionConfigApplyError { category, applied_patch }`，使 `SessionActor` 在 ACP 部分成功部分失败时推进已生效状态并广播摘要；将 `auriga-proc-spawner` 演进为 4 条永不回收 OS 线程的共享有界并发池（消除队头阻塞且保障 Linux `PR_SET_PDEATHSIG` 不误杀）。
 - **SC4（声明式内置表收敛与桌面前端接入/去特判）**：`descriptor.rs` 收敛为单一声明列表驱动推导；桌面前端在 `ComposerDock` 接入 `supportsImageAttachments` 前置限制、在外部会话入口接入能力态势标识（兼容既有 `WKBN-029` 不隐藏不支持列举的切换验证流程），并清理除品牌图标映射与测试夹具外的全部硬编码 `"codex"` 特判。
-- **SC5（架构红线与按需扩展点文档沉淀）**：在 [ADR 文档](../../../../docs/architecture/decisions.md) 新增 `ADR-0030` 明确 `TurnProcess` 与非 stdio 传输按需开启边界；在 [Harness 管控原则](../../../../docs/architecture/harness.md) 增补本地混合配置文件窄白名单字段只读、严禁整树反序列化或触碰凭据字段红线。
+- **SC5（架构红线与按需扩展点文档沉淀）**：在 [ADR 文档](../../../../docs/architecture/decisions.md) 新增 `ADR-0030` 明确 `TurnProcess` 与非 stdio 传输按需开启边界；在 [Harness 管控原则](../../../../docs/architecture/backend/harness.md) 增补本地混合配置文件窄白名单字段只读、严禁整树反序列化或触碰凭据字段红线。
 - **SC6（协议闭环与全仓三连检全绿）**：保持 `CommandPayload` 与 `CommandResponse` `46` 个闭合指令变体，`ts_bindings` 与 `json_schema` 零漂移，`verify-suite.mjs`、`npm run check:spec`、`npm run check:web` 与 `npm run check:rust` 全绿通过，前端包含 Playwright 双内核真实验收。
 
 ## What Changes
@@ -42,7 +42,7 @@
 - 受影响 Rust 模块：`crates/contract/src/lib.rs`、`crates/harness-driver/src/{transport/*, engines/{acp/*, codex_app_server/*}}`、`crates/control-plane/src/{ports/harness.rs, domain/{session_config.rs, session_hub.rs}, app/mod.rs}`、`crates/host/src/{probe_harness.rs, harness_adapter/{descriptor.rs, spi.rs, mod.rs, drivers/acp/*, drivers/codex/*}}`。
 - 受影响生成与前端资产：`clients/packages/contract-client/src/generated/contract.ts`、`schemas/protocol/v1/auriga-protocol.v1.schema.json`、`crates/contract/tests/fixtures/v1/wire_samples.json`、`clients/apps/desktop-workbench/src/**`、`clients/tests/**`。
 - 受影响测试与文档：`crates/{contract,control-plane,harness-driver,host}/tests/**`、`docs/architecture/{decisions.md, harness.md}`、`openspec/specs/**`、`testing/suites/**`。
-- 明确约束：严格遵守 [工作区依赖边界](../../../../docs/architecture/modules.md) 与 [Harness 管控原则](../../../../docs/architecture/harness.md)；不触碰 `.agents/**`、`Cargo.toml` 第三方依赖清单保持不新增外部包。
+- 明确约束：严格遵守 [工作区依赖边界](../../../../docs/architecture/backend/overview.md) 与 [Harness 管控原则](../../../../docs/architecture/backend/harness.md)；不触碰 `.agents/**`、`Cargo.toml` 第三方依赖清单保持不新增外部包。
 
 ## Exploration
 

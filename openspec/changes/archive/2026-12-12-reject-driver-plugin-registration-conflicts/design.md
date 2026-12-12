@@ -48,7 +48,7 @@
 
 ## 出站启动参数与线缆 JSON 对照表
 
-依照 [Harness 管控原则](../../../../docs/architecture/harness.md)，观测态（Observed）只反映驱动上报，显式覆写态（Override）仅来自用户选择。以下沿用既有行为。
+依照 [Harness 管控原则](../../../../docs/architecture/backend/harness.md)，观测态（Observed）只反映驱动上报，显式覆写态（Override）仅来自用户选择。以下沿用既有行为。
 
 | 交互阶段 | 出站启动参数 / 线缆 JSON 载荷 | 隔离与零隐式覆写核验 |
 | --- | --- | --- |

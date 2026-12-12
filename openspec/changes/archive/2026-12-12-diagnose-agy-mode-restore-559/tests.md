@@ -3,7 +3,7 @@
 ## 共用执行条件与真实边界
 
 - 从本工作树根目录运行，独占本树的 `CARGO_TARGET_DIR`。记录未含 #558 的干净主干基线和受测集成提交，核对每条过滤命令实际命中的用例。仅将脱敏日志存入 `testing/runs/diagnose-agy-mode-restore-559/`。
-- 按[实机指南](../../../../docs/test/codex-dual-track-verification.md)配置 `AURIGA_MATRIX_ID=agy`、`AURIGA_MATRIX_CMD` 为已核实的绝对入口、`AURIGA_MATRIX_ARGS=["acp"]`，默认 `AURIGA_MATRIX_TEST_LOGIN=0`、`AURIGA_MATRIX_TURNS=0`。每个样本隔离登录、数据、日志与工作区，受管标准输入输出无需监听端口。禁用私人配置、自动登录及授权。系统密钥库无法隔离、缺入口或缺独立凭据的相应项记 `not-run`。
+- 按[实机指南](../../../../testing/guides/harness-verification.md)配置 `AURIGA_MATRIX_ID=agy`、`AURIGA_MATRIX_CMD` 为已核实的绝对入口、`AURIGA_MATRIX_ARGS=["acp"]`，默认 `AURIGA_MATRIX_TEST_LOGIN=0`、`AURIGA_MATRIX_TURNS=0`。每个样本隔离登录、数据、日志与工作区，受管标准输入输出无需监听端口。禁用私人配置、自动登录及授权。系统密钥库无法隔离、缺入口或缺独立凭据的相应项记 `not-run`。
 - L5 用受控对端验证诊断器与实际线缆。L6 使用真实 agy，每组分别新建直连 resume、直连 load、宿主自然选路三个样本。宿主走 HostHarnessAdapter 和透明转发夹具，范围止于适配器。每个样本固定隔离目录，关闭旧连接并确认进程退出后重连，仅恢复本次原生 ID。成功、失败、超时、取消均检查关闭管道、收束任务、受管登记清空及已观测进程树退出，再清理本次临时目录。
 
 ## 需求关联

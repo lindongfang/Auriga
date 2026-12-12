@@ -1,5 +1,5 @@
 # Auriga Rust 供应链安全、许可证与依赖合规策略（由 CI checks 任务执行 `cargo deny check`）
-# 许可证策略权威依据：docs/dependencies.md 第 3 节
+# 许可证策略权威依据：docs/architecture/dependencies.md 第 3 节
 
 [graph]
 targets = [
@@ -18,7 +18,7 @@ yanked = "deny"
 ignore = []
 
 [licenses]
-# 仅允许 docs/dependencies.md 第 3 节规定的宽松开源许可证；其余未列出许可证默认拒绝。
+# 仅允许 docs/architecture/dependencies.md 第 3 节规定的宽松开源许可证；其余未列出许可证默认拒绝。
 # `Zlib`（foldhash）与 `Apache-2.0 WITH LLVM-exception`（target-lexicon）均为宽松构建/哈希工具链许可；
 # 仅有的 4 个 `MPL-2.0` 包通过下方 `[[licenses.exceptions]]` 严格锁定为 Tauri 构建期 proc-macro/codegen 依赖，
 # 并由 `workspace_dependency_rules.rs` 断言零进入全部 6 目标的运行时正常依赖闭包。

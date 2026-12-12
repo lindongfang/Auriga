@@ -46,4 +46,4 @@
 
 - **外部权威输入依据**：依据 GitHub Issue `#308`（`[F-01]`）规格边界、封板原型 [auriga_agent.html](../../../../docs/prototypes/auriga_agent.html) 及后续前端并行单 `#309`–`#314`、`#316`（`I-01`）的防冲突插槽约定；所有底座文件写范围与边界已对齐。
 - **规格与用例编号核查**：已核查 [desktop-workbench 长期规格](../../../../openspec/specs/desktop-workbench/spec.md) 现存 12 条 Requirement 与 [desktop-workbench 长期测试套件](../../../../testing/suites/desktop-workbench/tests.md) 现有 `WKBN-001..WKBN-018` 用例编号，本次新增用例从 `WKBN-019` 起编（`WKBN-019`、`WKBN-020`）。
-- **术语与 ADR 复核**：已复核 [领域术语表](../../../../docs/glossary.md)、[前端模块与样式架构](../../../../docs/architecture/frontend.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本变更遵循既有五道跨桌面 WebView 样式防线、零 `innerHTML` 与零原生 `<select>` 约束，无需新增术语或 ADR。
+- **术语与 ADR 复核**：已复核 [领域术语表](../../../../docs/architecture/glossary.md)、[前端模块与样式架构](../../../../docs/architecture/frontend/overview.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本变更遵循既有五道跨桌面 WebView 样式防线、零 `innerHTML` 与零原生 `<select>` 约束，无需新增术语或 ADR。

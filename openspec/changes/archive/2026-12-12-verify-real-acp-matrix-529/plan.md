@@ -65,7 +65,7 @@ mode: required
 
 ## Verification Results
 
-Windows 独立验收和 R2 检视绑定干净提交 `eef268cdb0500b5c139a842dfbf14481750abd98`。修复仅涉及消息和预览断言，未受影响的检查复用首次独立验收。版本与公开入口见[实机矩阵](../../../../docs/test/codex-dual-track-verification.md)。脱敏记录位于 `testing/runs/verify-real-acp-matrix-529/tester-*.log`。门禁结论针对测试工具及报告准确性，各工具实测结果单列。
+Windows 独立验收和 R2 检视绑定干净提交 `eef268cdb0500b5c139a842dfbf14481750abd98`。修复仅涉及消息和预览断言，未受影响的检查复用首次独立验收。版本与公开入口见[实机矩阵](../../../../testing/guides/harness-verification.md)。脱敏记录位于 `testing/runs/verify-real-acp-matrix-529/tester-*.log`。门禁结论针对测试工具及报告准确性，各工具实测结果单列。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |

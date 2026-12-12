@@ -2,7 +2,7 @@
 
 ## Why
 
-围绕 [Harness 管控原则](../../../../docs/architecture/harness.md) 与 [客户端协议](../../../../docs/architecture/protocol.md)，外部标准 ACP 驱动会通过 `elicitation/create { mode: "url" }` 引导用户完成 OAuth 等网页登录授权，同时标准 ACP 与 Codex App Server 在协议演进过程中可能向宿主发起尚未支持的新版反向 JSON-RPC `ServerRequest`。当前宿主仅支持 `mode: "form"` 且对未知反向请求静默回复 `-32601`，用户在前端既无法处理合规网页授权也无法获知未知反向请求已被安全拒收。本变更在守住「完整敏感 URL 绝不落库/不进日志/不入 WebView JS、仅限本机拥有者打开浏览器与裁决、`transcript.db` 零 Schema 迁移、未知反向请求持续 `-32601` 不阻塞会话」前提下，补齐端到端闭环。
+围绕 [Harness 管控原则](../../../../docs/architecture/backend/harness.md) 与 [客户端协议](../../../../docs/architecture/protocol.md)，外部标准 ACP 驱动会通过 `elicitation/create { mode: "url" }` 引导用户完成 OAuth 等网页登录授权，同时标准 ACP 与 Codex App Server 在协议演进过程中可能向宿主发起尚未支持的新版反向 JSON-RPC `ServerRequest`。当前宿主仅支持 `mode: "form"` 且对未知反向请求静默回复 `-32601`，用户在前端既无法处理合规网页授权也无法获知未知反向请求已被安全拒收。本变更在守住「完整敏感 URL 绝不落库/不进日志/不入 WebView JS、仅限本机拥有者打开浏览器与裁决、`transcript.db` 零 Schema 迁移、未知反向请求持续 `-32601` 不阻塞会话」前提下，补齐端到端闭环。
 
 ## Success Criteria
 
@@ -38,5 +38,5 @@
 
 ## Exploration
 
-- **权威输入依据**：依据 GitHub Issue `#420`（`[Follow-up][D10b]`）及主线 `#419`，参照 [总体系统架构](../../../../docs/architecture/overview.md)、[安全与威胁模型](../../../../docs/architecture/security.md)、[客户端协议](../../../../docs/architecture/protocol.md) 与 [领域术语表](../../../../docs/glossary.md) 核验安全边界与模块单向依赖。
+- **权威输入依据**：依据 GitHub Issue `#420`（`[Follow-up][D10b]`）及主线 `#419`，参照 [总体系统架构](../../../../docs/architecture/overview.md)、[安全与威胁模型](../../../../docs/architecture/security.md)、[客户端协议](../../../../docs/architecture/protocol.md) 与 [领域术语表](../../../../docs/architecture/glossary.md) 核验安全边界与模块单向依赖。
 - **关键安全与隐私边界**：完整授权 URL（可能携 OAuth `code`/`state`/`token`）一旦跨越控制面边界落库或进入 WebView JS 即扩大泄露面，因此仅允许在宿主控制面 `PendingElicitation` 内存槽位短期持有，打开系统浏览器亦通过宿主机 `ExternalBrowserPort` 仅凭 `LocalOwner` 身份触发，WebView 始终零接触完整 URL。

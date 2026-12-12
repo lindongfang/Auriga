@@ -2,7 +2,7 @@
 
 ## Context
 
-`HostHarnessAdapter` 独立查询插件、目录描述符和配置来源，通用 ACP 再次按 ID 查描述符。注册前缀与只读会话隔离以现有 [Harness 管控原则](../../../../docs/architecture/harness.md) 和 [acp-driver 规格](../../../specs/acp-driver/spec.md) 为准。
+`HostHarnessAdapter` 独立查询插件、目录描述符和配置来源，通用 ACP 再次按 ID 查描述符。注册前缀与只读会话隔离以现有 [Harness 管控原则](../../../../docs/architecture/backend/harness.md) 和 [acp-driver 规格](../../../specs/acp-driver/spec.md) 为准。
 
 ## Goals / Non-Goals
 
