@@ -21,7 +21,7 @@ use auriga_contract::{
 };
 use auriga_control_plane::domain::trust::{ConnectionGrant, LocalPeerEvidence, OsUserId};
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
-use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort};
+use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort, HarnessStreamEvent};
 use auriga_harness_driver::{
     CodexAppServerLaunchConfig, CodexServerNotification, DriverError, ThreadDeleteParams,
     ThreadForkParams, ThreadReadParams, ThreadRevertParams, ThreadStartParams, TurnStartParams,
@@ -845,6 +845,127 @@ async fn verify_acp036_interrupt_reuse() {
     host_reuse.shutdown().await;
 }
 
+#[tokio::test]
+async fn turn_control_codex_cancel_while_turn_start_response_is_held() {
+    let tmp = TempTestDir::new("codex-turn-control-cancel-pending-start");
+    let workspace = tmp.sub("workspace");
+    std::fs::create_dir_all(&workspace).expect("create mock workspace");
+    let wire_log = tmp.sub("wire.jsonl");
+    let gate_file = tmp.sub("release-start-response");
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "soft_cancel_reuse".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_log.to_string_lossy().into_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_TURN_START_GATE_FILE".to_owned(),
+                gate_file.to_string_lossy().into_owned(),
+            ),
+        ])),
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        WAIT,
+    )
+    .expect("driver catalog");
+    let mut opened = adapter
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            root_session_id: Some("cancel-pending-start".to_owned()),
+        })
+        .await
+        .expect("start native session");
+
+    let pending_prompt = opened.handle.prompt("cancel this turn", &[]);
+    tokio::pin!(pending_prompt);
+    let observe_submission = async {
+        loop {
+            if std::fs::read_to_string(&wire_log)
+                .is_ok_and(|wire| wire.contains("\"method\":\"turn/start\""))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        result = &mut pending_prompt => panic!("turn/start returned before release: {result:?}"),
+        observed = tokio::time::timeout(WAIT, observe_submission) => {
+            observed.expect("mock must receive turn/start before cancellation");
+        }
+    }
+    opened.handle.cancel().await.expect("cancel pending start");
+    std::fs::write(&gate_file, []).expect("release start response");
+    pending_prompt.await.expect("turn start acknowledged");
+
+    let next_terminal = async |events: &mut tokio::sync::mpsc::Receiver<HarnessStreamEvent>| {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                match events.recv().await.expect("session must remain open") {
+                    HarnessStreamEvent::TurnFinished { stop_reason } => return stop_reason,
+                    HarnessStreamEvent::Failed { category, .. } => {
+                        panic!("turn failed: {category:?}")
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("receive native turn terminal")
+    };
+    assert_eq!(next_terminal(&mut opened.events).await, "cancelled");
+    opened
+        .handle
+        .prompt("follow-up turn", &[])
+        .await
+        .expect("start follow-up");
+    assert_eq!(next_terminal(&mut opened.events).await, "end_turn");
+    opened
+        .handle
+        .shutdown()
+        .await
+        .expect("shutdown native session");
+    adapter.shutdown().await;
+    while let Ok(event) = opened.events.try_recv() {
+        assert!(!matches!(
+            event,
+            HarnessStreamEvent::TurnFinished { .. } | HarnessStreamEvent::Failed { .. }
+        ));
+    }
+    assert_pending_cancel_turn_wire(&wire_log);
+}
+
+fn assert_pending_cancel_turn_wire(wire_log: &Path) {
+    let wire = std::fs::read_to_string(wire_log).expect("read wire log");
+    let turn_frames: Vec<Value> = wire
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|frame| {
+            matches!(
+                frame["method"].as_str(),
+                Some("turn/start" | "turn/interrupt")
+            )
+        })
+        .collect();
+    let [first, interrupt, follow_up] = turn_frames.as_slice() else {
+        panic!("expected two turn starts and one interrupt: {turn_frames:?}");
+    };
+    assert_eq!(first["method"], "turn/start");
+    assert_eq!(first["params"]["input"][0]["text"], "cancel this turn");
+    assert_eq!(interrupt["method"], "turn/interrupt");
+    assert_eq!(interrupt["params"]["turnId"], "turn-1");
+    assert_eq!(interrupt["params"]["threadId"], first["params"]["threadId"]);
+    assert_eq!(follow_up["method"], "turn/start");
+    assert_eq!(follow_up["params"]["input"][0]["text"], "follow-up turn");
+    assert_eq!(follow_up["params"]["threadId"], first["params"]["threadId"]);
+}
+
 async fn verify_acp036_grace_kill() {
     // 2) 单会话软取消宽限期超期仅注销自身路由并上报超时，绝不株连强杀健康共享守护进程树（D8）。
     let tmp_kill = TempTestDir::new("codex-036-kill");
@@ -976,12 +1097,22 @@ async fn verify_acp036_soft_cancel_isolation_preserves_healthy_session() {
     // 严禁将健康的 SharedCodexDaemon 标为 Draining 或强杀同进程内其他健康会话（D8）。
     let tmp = TempTestDir::new("codex-036-iso");
     let gc_pid_file = tmp.sub("gc-iso.pid");
+    let daemon_pid_file = tmp.sub("daemon-iso.pid");
+    let late_fault_gate = tmp.sub("release-late-fault");
     let (cfg, ws_fault) = build_isolated_host_config(
         &tmp,
         mock_codex_registry(BTreeMap::from([
             (
                 "AURIGA_MOCK_CODEX_MODE".to_owned(),
                 "shared_cancel_isolation".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_PID_FILE".to_owned(),
+                daemon_pid_file.to_string_lossy().into_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_LATE_FAULT_GATE_FILE".to_owned(),
+                late_fault_gate.to_string_lossy().into_owned(),
             ),
             (
                 "AURIGA_GRANDCHILD_PID_FILE".to_owned(),
@@ -1005,7 +1136,9 @@ async fn verify_acp036_soft_cancel_isolation_preserves_healthy_session() {
     send_text_prompt(&mut client, &sid_healthy, "healthy_stream").await;
 
     let gc_pid = wait_pid_file_value(&gc_pid_file).await;
+    let daemon_pid = wait_pid_file_value(&daemon_pid_file).await;
     let shared_pids = managed_pids_in(host.process_registry());
+    assert!(shared_pids.contains(&daemon_pid));
     assert!(shared_pids.contains(&gc_pid));
     assert!(
         shared_pids.len() >= 2,
@@ -1020,62 +1153,33 @@ async fn verify_acp036_soft_cancel_isolation_preserves_healthy_session() {
         .await
         .expect("cancel fault");
 
-    let mut fault_failed = false;
-    let mut healthy_turn_end = false;
-    let mut healthy_text = String::new();
-    let dl = Instant::now() + WAIT;
-    while Instant::now() < dl && (!fault_failed || !healthy_turn_end) {
-        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
-            break;
-        };
-        if let ServerFrame::StreamDelta { frame: d, .. } = frame {
-            if d.stream_id == sid_fault && d.delta.item_key.ends_with(":error") {
-                fault_failed = true;
-            }
-            if d.stream_id == sid_healthy {
-                if let Some(t) = d.delta.text_delta.as_deref() {
-                    healthy_text.push_str(t);
-                }
-                if is_turn_terminal(&d.delta) {
-                    assert!(d.delta.item_key.ends_with(":turn_end"));
-                    healthy_turn_end = true;
-                }
-            }
-        }
-    }
-    assert!(fault_failed, "故障会话跨越宽限期必须报错退出");
-    assert!(healthy_turn_end, "同进程并发健康会话绝不可被误伤强杀");
-    assert!(healthy_text.contains("h0-") && healthy_text.contains("h7-"));
+    observe_interleaved_cancel(&mut client, &sid_fault, &sid_healthy, &late_fault_gate).await;
     assert!(
-        host.process_registry().is_pid_managed(gc_pid),
+        host.process_registry().is_pid_managed(gc_pid)
+            && host.process_registry().is_pid_managed(daemon_pid),
         "单会话取消超时绝不能把健康的共享守护标为 Draining 或强杀"
     );
 
     // 卸载健康会话后，共享守护依然健康可复用同进程，新会话命中同一共享守护 PID。
     client
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
-            session_id: sid_healthy,
+            session_id: sid_healthy.clone(),
             cleanup_worktree: false,
         }))
         .await
         .expect("delete healthy session");
     let sid_reused = create_codex_session(&mut client, &ws_healthy).await;
     send_text_prompt(&mut client, &sid_reused, "reuse_after_cancel_timeout").await;
-    let (reused_deltas, _, reused_term) =
-        collect_until_turn_end(&mut client, &sid_reused, WAIT).await;
-    assert!(reused_term.delta.item_key.ends_with(":turn_end"));
-    let reused_text: String = reused_deltas
-        .iter()
-        .filter_map(|d| d.delta.text_delta.as_deref())
-        .collect();
+    let reused_text =
+        observe_reuse_after_cancel(&mut client, &sid_fault, &sid_healthy, &sid_reused).await;
     let reused_pid: u32 = reused_text
         .split("iso-pid=")
         .nth(1)
         .and_then(|s| s.trim().parse().ok())
         .expect("parse iso-pid");
-    assert!(
-        shared_pids.contains(&reused_pid),
-        "单会话取消超时后共享守护不得被标为 Draining，后续新会话应继续复用同一共享进程 {shared_pids:?}，实得 {reused_pid}"
+    assert_eq!(
+        reused_pid, daemon_pid,
+        "reuse the same healthy shared daemon"
     );
 
     host.shutdown().await;
@@ -1084,6 +1188,108 @@ async fn verify_acp036_soft_cancel_isolation_preserves_healthy_session() {
         managed_pids_in(host.process_registry()).is_empty(),
         "宿主机关停后全部受管进程必须零残留"
     );
+}
+
+async fn observe_interleaved_cancel(
+    client: &mut InProcessProtocolClient,
+    sid_fault: &str,
+    sid_healthy: &str,
+    late_fault_gate: &Path,
+) {
+    let mut fault_failed = false;
+    let mut healthy_turn_end = false;
+    let mut healthy_text = String::new();
+    let mut released = false;
+    let deadline = Instant::now() + WAIT;
+    while !fault_failed || !healthy_turn_end {
+        let frame = client
+            .next_frame(deadline.saturating_duration_since(Instant::now()))
+            .await
+            .expect("fault timeout and healthy completion");
+        let ServerFrame::StreamDelta { frame: d, .. } = frame else {
+            continue;
+        };
+        assert_no_late_fault_delta(&d.delta);
+        if d.stream_id == sid_fault && is_turn_terminal(&d.delta) {
+            assert!(!fault_failed, "fault emitted a second terminal");
+            assert!(d.delta.item_key.ends_with(":error"));
+            assert!(
+                d.delta
+                    .text_delta
+                    .as_deref()
+                    .is_some_and(|text| text.contains("软取消宽限期超时")),
+                "only the soft-cancel timeout releases the late notifications"
+            );
+            fault_failed = true;
+        }
+        if d.stream_id == sid_healthy {
+            if is_turn_terminal(&d.delta) {
+                assert!(
+                    released,
+                    "healthy turn must remain active through the fault timeout"
+                );
+                assert!(d.delta.item_key.ends_with(":turn_end"));
+                healthy_turn_end = true;
+            } else if d.delta.kind == TimelineItemKind::AssistantMessage
+                && let Some(chunk) = d.delta.text_delta
+            {
+                healthy_text.push_str(&chunk);
+            }
+        }
+        // The protocol client can receive coalesced text frames under backpressure.
+        if !released && fault_failed && healthy_text == "h0-h1-h2-h3-" {
+            std::fs::write(late_fault_gate, []).expect("release late fault notifications");
+            released = true;
+        }
+    }
+    assert_eq!(healthy_text, "h0-h1-h2-h3-h4-h5-h6-h7-");
+}
+
+fn assert_no_late_fault_delta(delta: &TimelineDelta) {
+    assert!(
+        !delta
+            .text_delta
+            .as_deref()
+            .is_some_and(|text| text.contains("late-fault-after-timeout")),
+        "a late delta from the unregistered route escaped"
+    );
+}
+
+async fn observe_reuse_after_cancel(
+    client: &mut InProcessProtocolClient,
+    sid_fault: &str,
+    sid_healthy: &str,
+    sid_reused: &str,
+) -> String {
+    let deadline = Instant::now() + WAIT;
+    let mut text = String::new();
+    loop {
+        let frame = client
+            .next_frame(deadline.saturating_duration_since(Instant::now()))
+            .await
+            .expect("reused turn completion");
+        let ServerFrame::StreamDelta { frame: d, .. } = frame else {
+            continue;
+        };
+        assert_no_late_fault_delta(&d.delta);
+        if is_turn_terminal(&d.delta) {
+            assert_ne!(d.stream_id, sid_fault, "fault emitted a second terminal");
+            assert_ne!(
+                d.stream_id, sid_healthy,
+                "healthy turn emitted a second terminal"
+            );
+            if d.stream_id == sid_reused {
+                assert!(d.delta.item_key.ends_with(":turn_end"));
+                return text;
+            }
+        }
+        if d.stream_id == sid_reused
+            && d.delta.kind == TimelineItemKind::AssistantMessage
+            && let Some(chunk) = d.delta.text_delta
+        {
+            text.push_str(&chunk);
+        }
+    }
 }
 
 async fn verify_acp036_noise_rejection() {
