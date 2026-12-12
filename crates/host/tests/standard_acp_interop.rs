@@ -2306,6 +2306,14 @@ async fn verify_acp025_inline_budget_and_overframe(
         .expect("healthy after overbudget");
     h_all.wait_turn_finished().await;
     assert_eq!(h_all.read_captured_prompts().len(), 4);
+    assert!(
+        !h_all
+            .tmp
+            .sub("data space 中文")
+            .join("runtime/staged-attachments")
+            .exists(),
+        "standard ACP must keep attachments inline or refer to the permanent Blob"
+    );
 
     let log_text = std::fs::read_to_string(h_all.tmp.sub("logs space 中文").join("auriga.log"))
         .expect("read log");

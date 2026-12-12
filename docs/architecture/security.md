@@ -37,7 +37,7 @@
 ## 4. 桌面 WebView 与敏感数据防泄漏
 
 - **WebView 强隔离**：严禁使用 `innerHTML` 渲染任何不可信内容（源码扫描与 ESLint 双重阻断）；严格 CSP 禁止外部脚本与外部 `connect-src`（远程节点连接一律由 Tauri Rust 侧发起）；`auriga-blob` 强制精确校验主窗口 `Origin` 并固定返回 `nosniff` 等安全头，非安全位图一律降级为纯文本或二进制流（详见 [前端模块与样式架构](frontend.md)）。
-- **全链路脱敏与运行时附件隔离**：私钥、签名断言、能力令牌与配对码使用脱敏包装类型，默认日志、公开错误、审计记录与测试快照严禁包含提示词、工具参数/输出或文件路径；远程查询 `harness_config_list` 强制抹除宿主机本地物理路径与 `customArgs`（`Debug` 仅记 `custom_args_len`）；Codex 大图 `localImage` 临时只读副本隔离于受 `host.lock` 独占保护的 `<data_dir>/runtime/codex-attachments/` 并按回合延迟 `30s` 清理，宿主启动持锁清扫孤儿残渣且严禁跟随符号链接（详见 [运行与质量基线](operations.md)）。
+- **全链路脱敏与运行时附件隔离**：私钥、签名断言、能力令牌与配对码使用脱敏包装类型，默认日志、公开错误、审计记录与测试快照严禁包含提示词、工具参数/输出或文件路径；远程查询 `harness_config_list` 强制抹除宿主机本地物理路径与 `customArgs`（`Debug` 仅记 `custom_args_len`）；Codex 大图 `localImage` 的临时只读副本受 `host.lock` 隔离，宿主启动持锁清扫孤儿且严禁跟随符号链接（详见 [运行与质量基线](operations.md)）。
 
 ## 5. 已知局限与可选加固边界
 
