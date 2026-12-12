@@ -125,6 +125,123 @@ fn maybe_crash_once_after_turn() {
     }
 }
 
+fn after_attachment_gate(name: String, action: impl FnOnce() + Send + 'static) {
+    let gate = PathBuf::from(
+        env::var_os("AURIGA_MOCK_CODEX_ATTACHMENT_GATES").expect("attachment gates directory"),
+    )
+    .join(name);
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !gate.is_file() {
+            assert!(
+                Instant::now() < deadline,
+                "gate not released: {}",
+                gate.display()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        action();
+    });
+}
+
+fn complete_staged_attachment_turn(stdout: &StdoutWriter, thread_id: &str, turn_id: &str) {
+    write_frame(
+        stdout,
+        &json!({
+            "method": "turn/completed",
+            "params": {
+                "threadId": thread_id,
+                "turn": { "id": turn_id, "status": "completed" }
+            }
+        }),
+    );
+}
+
+fn run_staged_attachment_turn(stdout: &StdoutWriter, thread_id: String, turn_seq: u64, text: &str) {
+    let turn_id = format!("turn-{turn_seq}");
+    match text {
+        "attachment-cancel" | "attachment-hold" => {}
+        "attachment-hold-after-first" => {
+            let stdout = Arc::clone(stdout);
+            let previous_turn = format!("turn-{}", turn_seq - 1);
+            after_attachment_gate(format!("repeat-{turn_id}"), move || {
+                complete_staged_attachment_turn(&stdout, &thread_id, &previous_turn);
+                write_frame(
+                    &stdout,
+                    &json!({
+                        "method": "error",
+                        "params": {
+                            "threadId": thread_id,
+                            "turnId": previous_turn,
+                            "willRetry": false,
+                            "error": { "message": "late fixture error from prior turn" }
+                        }
+                    }),
+                );
+                write_frame(
+                    &stdout,
+                    &json!({
+                        "method": "item/agentMessage/delta",
+                        "params": {
+                            "threadId": thread_id,
+                            "turnId": turn_id,
+                            "itemId": "duplicate-turn-finish-marker",
+                            "delta": "duplicate-turn-finish-sent"
+                        }
+                    }),
+                );
+            });
+        }
+        "attachment-disconnect" => {
+            after_attachment_gate(format!("disconnect-{turn_id}"), || std::process::exit(1));
+        }
+        _ => {
+            let stdout = Arc::clone(stdout);
+            after_attachment_gate(format!("finish-{turn_id}"), move || {
+                complete_staged_attachment_turn(&stdout, &thread_id, &turn_id);
+            });
+        }
+    }
+}
+
+fn reply_to_staged_attachment_steer(
+    stdout: &StdoutWriter,
+    request_id: &Value,
+    turn_id: &str,
+    text: &str,
+) {
+    if text == "attachment-steer-timeout" {
+        return;
+    }
+    let (response, gate) = if text == "attachment-steer-rejected" {
+        (
+            json!({
+                 "id": request_id,
+                 "error": {
+                     "code": -32000,
+                     "message": "cannot steer inactive turn",
+                     "data": { "codexErrorInfo": "activeTurnNotSteerable" }
+                 }
+            }),
+            Some(format!("reject-{turn_id}")),
+        )
+    } else {
+        (
+            json!({ "id": request_id, "result": { "turnId": turn_id } }),
+            text.starts_with("attachment-steer-late")
+                .then(|| format!("steer-{turn_id}")),
+        )
+    };
+    if let Some(gate) = gate {
+        let stdout = Arc::clone(stdout);
+        after_attachment_gate(gate, move || {
+            write_frame(&stdout, &response);
+        });
+    } else {
+        write_frame(stdout, &response);
+    }
+}
+
 fn release_late_fault_notifications(stdout: &StdoutWriter, thread_id: &str, turn_id: &str) {
     let gate = env::var_os("AURIGA_MOCK_CODEX_LATE_FAULT_GATE_FILE")
         .map(PathBuf::from)
@@ -756,6 +873,9 @@ fn run_mock_codex_app_server(args: &[String]) {
                 );
 
                 match mode.as_str() {
+                    "staged_attachment_lifecycle" => {
+                        run_staged_attachment_turn(&stdout, tid, turn_seq, &prompt_text);
+                    }
                     "shared_multi_tenant" => {
                         let cwd_val = thread_cwds.get(&tid).cloned().unwrap_or_default();
                         if prompt_text.contains("multi_concurrent") {
@@ -1803,7 +1923,14 @@ fn run_mock_codex_app_server(args: &[String]) {
                     .as_str()
                     .unwrap_or("turn-1")
                     .to_owned();
-                if mode == "steer_not_steerable" {
+                if mode == "staged_attachment_lifecycle" {
+                    reply_to_staged_attachment_steer(
+                        &stdout,
+                        &req_id,
+                        &expected,
+                        &extract_prompt_text(&msg),
+                    );
+                } else if mode == "steer_not_steerable" {
                     write_frame(
                         &stdout,
                         &json!({
