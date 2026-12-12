@@ -64,6 +64,7 @@ export interface CodeSelectionAskPayload {
 }
 
 export interface CodeReviewModalProps {
+  readonly composerBusy?: boolean;
   readonly open: boolean;
   readonly nodeId: string;
   readonly sessionId: string | null;
@@ -1133,6 +1134,7 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
               <Show when={selectedRefSpec()}>
                 {(refSpec) => (
                   <CodeSelectionBar
+                    composerBusy={props.composerBusy}
                     refSpec={refSpec()}
                     lineCount={selectedLineCount()}
                     askOpen={askOpen()}
@@ -1230,7 +1232,7 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
                 type="button"
                 class="insp-capsule-btn is-primary insp-footer-btn"
                 data-testid="code-modal-attach-file-btn"
-                disabled={!activePath()}
+                disabled={!activePath() || props.composerBusy}
                 onClick={() => {
                   const fp = activePath();
                   if (!fp) return;

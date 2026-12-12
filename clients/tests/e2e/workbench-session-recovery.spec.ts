@@ -100,7 +100,19 @@ for (const width of [1280, 390]) {
       await select(page, "sess-alpha");
       await expect(error).toHaveCount(0);
       await select(page, "sess-created-2");
+      await page.evaluate(() => {
+        const host = window.__aurigaMockHost!;
+        const list = host.getSessionsSummary();
+        const created = list.find(s => s.sessionId === "sess-created-2")!;
+        const other = list.find(s => s.sessionId === "sess-alpha")!;
+        other.harnessId = created.harnessId;
+        other.capabilities.supportsNativeResume = true;
+        Reflect.deleteProperty(created, "capabilities");
+        host.setSessionsSummary(list);
+      });
+      await expect(page.getByTestId("session-recovery")).toContainText("未知");
       await input.fill("try again");
+      await expect(input).toBeFocused();
       await page.evaluate(() => window.__aurigaMockHost!.failNextPrompt({
         category: "internal_unavailable", message: "稍后重试<img src=x>" + "a".repeat(480),
       }));
@@ -113,7 +125,47 @@ for (const width of [1280, 390]) {
       await expect(input).toHaveValue("");
       await expect(error).toHaveCount(0);
       expect(await counts(page)).toEqual([3, 1, 2]);
+      await expect(page.getByTestId("session-recovery")).toContainText("未知");
+      await sidebar(page);
+      await page.getByTestId("activity-bar-mode-archived").click();
+      await page.getByTestId("sidebar-session-select-sess-archived").click();
+      await closeDrawer(page);
+      await expect(input).toBeDisabled();
+      await expect(page.getByTestId("session-recovery")).toBeVisible();
+      expect(await counts(page)).toEqual([3, 1, 2]);
     });
+
+    if (width === 1280) {
+      test("WKBN-052 delayed success prevents review edits and retains the question", async ({ page }) => {
+        const input = page.getByTestId("composer-input");
+        await page.getByTestId("composer-file-input").setInputFiles({
+          name: "draft.txt", mimeType: "text/plain", buffer: Buffer.from("fixture"),
+        });
+        const chips = page.locator('[data-testid^="composer-attachment-chip-"]');
+        await expect(chips).toHaveCount(1);
+        await page.evaluate(() => window.__aurigaMockHost!.holdNextPromptSuccess());
+        await input.fill("submitted");
+        await input.press("Enter");
+        await expect(input).toBeDisabled();
+        await expect(page.getByTestId("inspector-file-at-src/app.ts")).toBeDisabled();
+        await page.getByTestId("inspector-file-open-src/app.ts").click();
+        await expect(page.getByTestId("code-modal-attach-file-btn")).toBeDisabled();
+        await page.getByTestId("source-line-btn-1").click();
+        await expect(page.getByTestId("code-selection-attach-btn")).toBeDisabled();
+        await page.getByTestId("code-selection-ask-toggle-btn").click();
+        const question = page.getByTestId("code-selection-ask-input");
+        await question.fill("follow up");
+        const submit = page.getByTestId("code-selection-ask-submit-btn");
+        await expect(submit).toBeDisabled();
+        await page.evaluate(() => window.__aurigaMockHost!.releasePrompt());
+        await expect(input).toHaveValue("");
+        await expect(chips).toHaveCount(0);
+        await expect(question).toHaveValue("follow up");
+        await submit.click();
+        await expect(input).toHaveValue("follow up");
+        expect(await counts(page)).toEqual([1, 0, 1]);
+      });
+    }
 
     test("WKBN-054 same ID on two nodes and transient remote disconnect", async ({ page }) => {
       const input = page.getByTestId("composer-input");
@@ -175,17 +227,22 @@ for (const width of [1280, 390]) {
       await reconnect.click();
       await expect.poll(() => page.evaluate(() => window.__aurigaMockHost!.getReconnectHostCalls())).toBe(1);
       await page.evaluate(() => window.__aurigaMockHost!.setNextReconnectOutcome({ ok: true }));
+      const subscriptions = () => page.evaluate(() =>
+        ["watch:host_status", "watch:sessions_summary", "cursor_stream:sess-beta"].map(topic =>
+          window.__aurigaMockHost!.getFrameTrace().filter(entry => entry === "subscribe:" + topic).length));
+      const before = await subscriptions();
       await reconnect.click();
       await expect(reconnect).toHaveCount(0);
-      await select(page, "sess-beta");
+      await expect.poll(subscriptions).toEqual(before.map(n => n + 1));
       await expect(input).toHaveValue("pending");
       await expect(page.getByTestId("composer-inline-error")).toContainText("核对历史");
       await input.fill("edited");
-      await page.evaluate(() => window.__aurigaMockHost!.releasePromptError());
+      await page.evaluate(() => window.__aurigaMockHost!.releasePrompt());
       await select(page, "sess-alpha");
       await expect(input).toHaveValue("different");
       await select(page, "sess-beta");
       await expect(input).toHaveValue("edited");
+      await expect(page.getByTestId("composer-inline-error")).toContainText("核对历史");
       await bounds(page);
       await sidebar(page);
       await page.getByTestId("sidebar-dir-menu-auriga-preview::D:/Workspace/Auriga").click();

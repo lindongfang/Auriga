@@ -635,6 +635,7 @@ export function DesktopWorkbenchApp() {
     return "__empty__";
   });
 
+  const promptPending = createMemo(() => Boolean(store.prompts.state[activeComposerScopeKey()]?.pending));
   const currentComposerDraft = createMemo(() =>
     store.getComposerDraft(activeComposerScopeKey()),
   );
@@ -2787,7 +2788,7 @@ export function DesktopWorkbenchApp() {
               }
               recoveryNotice={store.state.externalPreviewThread || !selectedSummary()
                 ? null : recoveryNotice(selectedSummary()?.capabilities?.supportsNativeResume)}
-              promptPending={Boolean(store.prompts.state[activeComposerScopeKey()]?.pending)}
+              promptPending={promptPending()}
               promptError={store.prompts.state[activeComposerScopeKey()]?.error ?? null}
               onDismissPromptError={() => store.prompts.clear(activeComposerScopeKey())}
               draftText={currentComposerDraft().text}
@@ -3075,6 +3076,7 @@ export function DesktopWorkbenchApp() {
       hasRightPanel={hasRightPanel()}
       rightPanel={
         <InspectorPanel
+          composerBusy={promptPending()}
           sessionId={store.state.selectedSessionId}
           files={workspaceFiles()}
           filesTruncated={workspaceFilesTruncated()}
@@ -3197,6 +3199,7 @@ export function DesktopWorkbenchApp() {
           />
 
           <CodeReviewModal
+            composerBusy={promptPending()}
             open={codeModalOpen()}
             nodeId={store.state.nodeId}
             sessionId={store.state.selectedSessionId}

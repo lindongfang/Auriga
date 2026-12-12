@@ -35,7 +35,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Frontend] 草稿竞态 [Lens-Contract] 缺字段与错误阶段 [Lens-Security] 只读边界 | PV3 通过且高危收敛 | passed | 基线 04e5d6d1 六产物，PV3 通过，独立 reviewer R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Frontend] 双核实操与重连 [Lens-Contract] 零自动发送 [Lens-Security] 错误文本与租约 | 独立验收及高危收敛 | pending | 待受测提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Frontend] 双核实操与重连 [Lens-Contract] 零自动发送 [Lens-Security] 错误文本与租约 | 独立验收及高危收敛 | blocked | 06d693ce R1 两项 major 待复核 |
 
 ## Main E2E
 
@@ -57,7 +57,9 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| R1-01 | R1 reviewer | major | 06d693ce | 发送未决时审阅可改写草稿 | 待提交 | open | 待增量复核 |
+| R1-02 | R1 reviewer | major | 06d693ce | 缺失能力对象和重连订阅缺少负向验证 | 待提交 | open | 待增量复核 |
 
 ## Verification Results
 
-尚无受测提交。WKBN-051 至 WKBN-054 均为 not-run。
+06d693ce 独立 PV1–3 命令通过，集成评审发现两项遗漏，待修复版本复验。

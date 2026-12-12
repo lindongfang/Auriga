@@ -15,6 +15,7 @@ export interface CodeSelectionBarProps {
   readonly refSpec: string;
   readonly lineCount: number;
   readonly askOpen: boolean;
+  readonly composerBusy?: boolean | undefined;
   readonly onToggleAsk: (open: boolean) => void;
   readonly onCopySelection: () => void;
   readonly onAttachMention: () => void;
@@ -36,6 +37,7 @@ export function CodeSelectionBar(props: CodeSelectionBarProps) {
 
   const handleAskSubmit = (e: SubmitEvent) => {
     e.preventDefault();
+    if (props.composerBusy) return;
     const q = questionDraft().trim();
     props.onSubmitAsk(q);
     setQuestionDraft("");
@@ -78,6 +80,7 @@ export function CodeSelectionBar(props: CodeSelectionBarProps) {
           type="button"
           class="insp-capsule-btn is-primary"
           data-testid="code-selection-attach-btn"
+          disabled={props.composerBusy}
           onClick={() => props.onAttachMention()}
         >
           <Icon name="at-sign" size={12} />
@@ -115,6 +118,7 @@ export function CodeSelectionBar(props: CodeSelectionBarProps) {
             type="submit"
             class="insp-capsule-btn is-primary"
             data-testid="code-selection-ask-submit-btn"
+            disabled={props.composerBusy}
           >
             带选区填入对话
           </button>
