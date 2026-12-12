@@ -45,6 +45,10 @@ function checkEdge(file, spec, symbols, files, ports, report) {
   }
   if (spec === "tailwindcss" && from === "ui") return;
   if (spec === "reka-ui" && from === "ui") return;
+  if (spec === "reka-ui") {
+    report("ui primitive");
+    return;
+  }
   const path = spec.startsWith("@/") ? "vue/" + spec.slice(2)
     : posix.normalize(posix.join(dirname(file).replaceAll("\\", "/"), spec));
   const base = path.replace(/\.js$/, "");
@@ -57,6 +61,8 @@ function checkEdge(file, spec, symbols, files, ports, report) {
   if (target.startsWith("src/") !== old) report("framework");
   if (old) return;
   const to = layer(target);
+  if (["shell", "features"].includes(from) && to === "models" && target !== "vue/models/index.ts")
+    report("private model");
   if (from !== "dev" && /\/(dev|fixtures|__tests__|mock-transport)(\/|\.)/.test(target)) report("preview");
   if (from !== "dev" && from !== to && !allowed[from]?.includes(to)) report("layer " + to);
   if (from === "actions" && ["backend", "services"].includes(to) &&

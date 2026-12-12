@@ -1,9 +1,9 @@
-import type { Subscribe } from "../shared/entry";
+type Subscribe<T> = (receive: (event: T) => void) => () => void;
 
-export function createWindowBackend(subscribe: Subscribe) {
+export function createWindowBackend<T>(subscribe: Subscribe<T>) {
   let active = true;
   const releases = new Set<() => void>();
-  const listen: Subscribe = (receive) => {
+  const listen: Subscribe<T> = (receive) => {
     if (!active) throw new Error("窗口已关闭");
     let bound = true;
     const unsubscribe = subscribe((event) => {

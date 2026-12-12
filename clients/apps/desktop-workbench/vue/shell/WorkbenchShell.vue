@@ -4,15 +4,18 @@ import { Bot, CheckCheck, Folder, Folders, Moon, Search, Sun } from "@lucide/vue
 import { SessionTree } from "../features/sidebar";
 import { ConversationView } from "../features/conversation";
 import { StagePanel } from "../features/stage";
-import { keyOf, type Entry } from "../shared/entry";
-import { useSessions } from "../models/sessions";
+import type { Entry, Update, Workspace } from "../models";
 import SearchOverlay from "../ui/SearchOverlay.vue";
 import WorkbenchLayout from "./layout/WorkbenchLayout.vue";
 import { sizes } from "./layout/sizing";
 
-const props = defineProps<{ entries: [Entry, ...Entry[]]; initialTheme: string }>();
-const emit = defineEmits<{ send: [entry: Entry, text: string] }>();
-const sessions = useSessions();
+const props = defineProps<{
+  workspace: Workspace;
+  entries: [Entry, ...Entry[]];
+  initialTheme: string;
+  queries: { draft: (entry: Entry) => string; messages: (entry: Entry) => readonly Update[] };
+}>();
+const emit = defineEmits<{ send: [entry: Entry, text: string]; edit: [entry: Entry, text: string] }>();
 const current = ref(props.entries[0]);
 const width = ref(window.innerWidth);
 const left = ref(264);
@@ -28,7 +31,7 @@ const pages = { 文件: Folder, 任务: CheckCheck, 子代理: Bot };
 const searching = ref(false);
 const themeNames = ["daylight", "obsidian", "slate"] as const;
 const theme = ref(themeNames.find((name) => name === props.initialTheme) ?? "daylight");
-const draft = computed(() => sessions.drafts[keyOf(current.value)] ?? "");
+const draft = computed(() => props.queries.draft(current.value));
 let searchOrigin = "";
 let drawerOrigin = "";
 
@@ -38,8 +41,11 @@ function applyTheme(next: typeof theme.value) {
 }
 function focus(id: string) {
   void nextTick(() => {
-    const target = document.getElementById(id);
-    (target?.getClientRects().length ? target : document.getElementById("sidebar-toggle"))?.focus();
+    const target = id === "keyboard-origin"
+      ? document.querySelector<HTMLElement>("[data-search-origin]")
+      : document.getElementById(id);
+    target?.removeAttribute("data-search-origin");
+    (target?.getClientRects().length && !target.closest("[inert]") ? target : document.getElementById("sidebar-toggle"))?.focus();
   });
 }
 function closeDrawer() {
@@ -61,9 +67,9 @@ function toggle(side: "left" | "right", origin: string) {
     focus(side === "left" ? "session-search" : "stage-close");
   }
 }
-function changePage(name: string) {
+function changePage(name: string, origin = "stage-toggle") {
   page.value = name;
-  if (!stage.value) toggle("right", "stage-toggle");
+  if (!stage.value) toggle("right", origin);
 }
 function openSearch(origin: string) {
   searchOrigin = origin;
@@ -81,7 +87,6 @@ function choose(entry: Entry) {
 function send() {
   if (!draft.value.trim()) return;
   emit("send", current.value, draft.value);
-  sessions.edit(current.value, "");
 }
 function resize() {
   const next = window.innerWidth;
@@ -95,7 +100,10 @@ function shortcut(event: KeyboardEvent) {
   if (event.key === "Escape") closeDrawer();
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
-    openSearch(document.activeElement?.id || "rail-search");
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+      document.activeElement.setAttribute("data-search-origin", "");
+      openSearch("keyboard-origin");
+    } else openSearch("rail-search");
   }
 }
 onMounted(() => {
@@ -126,15 +134,15 @@ onUnmounted(() => {
       <SessionTree :entries="entries" :selected="current" @pick="choose" @search="openSearch('session-search')"
                    @close="toggle('left','sidebar-toggle')" />
     </template>
-    <ConversationView :entry="current" :draft="draft" :messages="sessions.messages[keyOf(current)] ?? []"
-                      @edit="sessions.edit(current, $event)" @send="send" @panel="toggle('right','stage-toggle')"
-                      @tasks="changePage('任务')" />
+    <ConversationView :entry="current" :draft="draft" :messages="queries.messages(current)"
+                      @edit="emit('edit', current, $event)" @send="send" @panel="toggle('right','stage-toggle')"
+                      @tasks="changePage('任务', 'activity-tasks')" />
     <template #stage>
-      <StagePanel :page="page" @change="changePage" @close="toggle('right','stage-toggle')" />
+      <StagePanel :workspace="workspace" :page="page" @change="changePage" @close="toggle('right','stage-toggle')" />
     </template>
     <template #right>
-      <button v-for="(icon, name) in pages" :key="name" class="icon" :aria-label="name"
-              :aria-pressed="stage && page === name" @click="changePage(name)">
+      <button v-for="(icon, name) in pages" :id="'rail-' + name" :key="name" class="icon" :aria-label="name"
+              :aria-pressed="stage && page === name" @click="changePage(name, 'rail-' + name)">
         <component :is="icon" />
       </button>
     </template>

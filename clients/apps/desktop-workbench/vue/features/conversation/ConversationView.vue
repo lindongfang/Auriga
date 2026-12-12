@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { ArrowUp, Bot, ChevronDown, GitBranch, Laptop, PanelRight, Terminal } from "@lucide/vue";
-import type { Entry, Update } from "../../shared/entry";
+import type { Entry, Update } from "../../models";
 
 const props = defineProps<{ entry: Entry; draft: string; messages: readonly Update[] }>();
 const emit = defineEmits<{ edit: [text: string]; send: []; panel: []; tasks: [] }>();
 const text = computed({ get: () => props.draft, set: (value) => emit("edit", value) });
 const log = ref<HTMLElement>();
 const question = ref<HTMLElement>();
-const original = computed(() => props.entry.id === "1" && props.entry.node === "Jack-MacBook");
+const original = computed(() => Boolean(props.entry.reference));
 const choices = [
   ["暂停并等待确认（推荐）", "仅恢复只读分析"],
   ["先核对环境差异", "等待手动排查"],
@@ -45,12 +45,12 @@ function enter(event: KeyboardEvent) {
     <span>● {{ 2 - done }} 个问题待回答</span><span>定位问题 ↓</span>
   </button>
   <div ref="log" class="scroll messages">
-    <div class="bubble"><code v-if="entry.id === '1'">＠DesktopWorkbenchApp.tsx · L9–15</code>
+    <div class="bubble"><code v-if="entry.reference">{{ entry.reference }}</code>
       <p>{{ entry.question }}</p>
     </div>
     <div class="activity">
       <Terminal /> 执行过程 <small>只读操作 4 次</small>
-      <button @click="$emit('tasks')">本轮任务 2/3 <ChevronDown /></button>
+      <button id="activity-tasks" @click="$emit('tasks')">本轮任务 2/3 <ChevronDown /></button>
       <Bot class="ml-auto" /><small>4 个子代理</small>
     </div>
     <p>{{ entry.answer }}</p>
@@ -77,8 +77,8 @@ function enter(event: KeyboardEvent) {
     <p v-for="(message,index) in messages" :key="index" :class="{ bubble: message.mine }">{{ message.text }}</p>
   </div>
   <div class="composer">
-    <code v-if="original" class="tag highlight">＠DesktopWorkbenchApp.tsx · L9–15</code>
-    <textarea v-model="text" rows="2" aria-label="消息草稿" placeholder="输入消息，在示例会话中预览…"
+    <code v-if="original" class="tag highlight">{{ entry.reference }}</code>
+    <textarea id="message-draft" v-model="text" rows="2" aria-label="消息草稿" placeholder="输入消息，在示例会话中预览…"
               @keydown.enter="enter" />
     <div class="flex items-center gap-2">
       <small class="tag">本地预览</small><small>不会发送到宿主</small>

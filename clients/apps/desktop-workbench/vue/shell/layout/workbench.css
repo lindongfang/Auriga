@@ -180,6 +180,9 @@
 .dialog-content .picker { max-height: 80dvh; }
 .compact-tabs { display: none; }
 [data-platform="tauri-windows"] .stage .bar { padding-right: calc(var(--safe-right) - var(--right) + 8px); }
+@media (min-width: 1140px) {
+  [data-platform="tauri-windows"] .stage-hidden .chat-header { padding-right: calc(var(--safe-right) - var(--right) + 8px); }
+}
 @media (max-width: 1139px) {
   [data-platform="tauri-windows"] .chat-header { padding-top: 32px; min-height: 88px; }
 }

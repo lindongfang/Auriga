@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { ChevronDown, ChevronRight, Folder, GitBranch, MessageSquare, PanelLeft, Search } from "@lucide/vue";
-import { keyOf, type Entry } from "../../shared/entry";
+import { keyOf, type Entry } from "../../models";
 
 const props = defineProps<{ entries: readonly Entry[]; selected: Entry }>();
 defineEmits<{ pick: [entry: Entry]; search: []; close: [] }>();
@@ -18,7 +18,7 @@ const nodes = computed(() => {
   });
 });
 function state(entry: Entry) {
-  return entry.id === "1" ? "待处理" : entry.id === "2" ? "运行中" : "空闲";
+  return entry.status;
 }
 function toggle(id: string) {
   if (!collapsed.value.delete(id)) collapsed.value.add(id);

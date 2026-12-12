@@ -56,6 +56,10 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VWSH-R1-01 | reviewer | major | 7d7c1196 | Shell 可直接写 Store，示例数据与复合键归属越界 | — | open | 待回归 |
+| VWSH-R1-02 | reviewer | major | 7d7c1196 | 抽屉及搜索还焦、遮罩后 Tab 错误 | — | open | 待回归 |
+| VWSH-R1-03 | reviewer | major | 7d7c1196 | 宽窗关闭协作面板后侵入 Windows 安全区 | — | open | 待回归 |
+| VWSH-F01 | tester | major | 7d7c1196 | 从导航轨或任务入口关闭抽屉还焦错误 | — | open | 待回归 |
 
 ## Verification Results
 

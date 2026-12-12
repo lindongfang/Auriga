@@ -36,6 +36,12 @@ test("VWSH-001 三主题、平台与五区临界尺寸", async ({ page }) => {
     expect(safe).toEqual(platform === "windows" ? [0,138,0,0] : platform === "macos" ? [28,0,0,72] : [0,0,0,0]);
     await button(page, "切换会话栏").click({ trial: true });
     await button(page, "关闭协作区").click({ trial: true });
+    if (platform === "windows") {
+      await button(page, "关闭协作区").click();
+      const toggle = (await button(page, "切换协作区").boundingBox())!;
+      expect(toggle.x + toggle.width).toBeLessThanOrEqual(1440 - 138);
+      await button(page, "切换协作区").click();
+    }
   }
   for (const width of [1141,1140,1139,810,809,808,769,768,767,641,640,639,390]) {
     await page.setViewportSize({ width, height: 600 });
@@ -113,6 +119,28 @@ test("VWSH-003 互斥抽屉、组合输入和逐层还焦", async ({ page }) => 
   await expect(search).toHaveCount(0);
   await input.press("Escape");
   await expect(left).toBeFocused();
+});
+
+test("VWSH-003 还焦实际触发者，遮罩下控件不参与 Tab", async ({ page }) => {
+  await page.setViewportSize({ width: 980, height: 750 });
+  await page.goto(url);
+  for (const trigger of [button(page, "文件"), page.locator("#activity-tasks")]) {
+    await trigger.click();
+    await expect(page.locator("#stage-close")).toBeFocused();
+    await expect(page.locator(".sidebar")).toHaveAttribute("inert", "");
+    await expect(page.locator(".divider")).toHaveAttribute("inert", "");
+    for (let i = 0; i < 10; i++) {
+      await page.keyboard.press("Tab");
+      expect(await page.evaluate(() => Boolean(document.activeElement?.closest(".sidebar,.divider,.chat")))).toBe(false);
+    }
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+  }
+  for (const trigger of [page.locator("#message-draft"), page.locator(".session-row").first()]) {
+    await trigger.press("Control+k");
+    await page.getByRole("textbox", { name: "搜索会话" }).press("Escape");
+    await expect(trigger).toBeFocused();
+  }
 });
 
 test("VWSH-004 跨节点草稿、切页和本地发送", async ({ page }) => {

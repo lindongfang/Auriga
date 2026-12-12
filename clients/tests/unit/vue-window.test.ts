@@ -3,7 +3,7 @@ import { createPinia } from "pinia";
 import { bindWindow } from "../../apps/desktop-workbench/vue/app/runtime/bind";
 import { useSessions } from "../../apps/desktop-workbench/vue/models/sessions";
 import { entries } from "../../apps/desktop-workbench/vue/dev/fixtures";
-import { keyOf, type Update } from "../../apps/desktop-workbench/vue/shared/entry";
+import { keyOf, type Update } from "../../apps/desktop-workbench/vue/models";
 
 describe("预览窗口", () => {
   it("按节点和会话隔离，重复释放、迟到回调不污染其他窗口", () => {

@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { keyOf, type Entry, type Update } from "../shared/entry";
+import { keyOf, type Entry, type Update } from "./index";
 
 export const useSessions = defineStore("sessions", {
   state: () => ({

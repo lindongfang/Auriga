@@ -2,18 +2,13 @@
 import { computed, ref } from "vue";
 import { Bot, CheckCircle2, ChevronDown, ChevronRight, File, Folder, Minus, Search } from "@lucide/vue";
 
-defineProps<{ page: string }>();
+import type { Workspace } from "../../models";
+
+const props = defineProps<{ page: string; workspace: Workspace }>();
 defineEmits<{ change: [page: string]; close: [] }>();
 const query = ref("");
 const folded = ref(new Set<string>());
-const folders = [
-  ["clients/apps/desktop-workbench/src", "stage/FileTree.tsx", "styles/tokens.css", "workbench/CodeReviewModal.tsx", "workbench/DesktopWorkbenchApp.tsx"],
-  ["crates/remote-gateway/src", "ws_supervisor.rs"],
-  ["docs", "architecture/frontend/overview.md", "assets/workbench-layout.png", "benchmarks/trace-dump.log"],
-  ["scripts", "erc_gate.py"],
-  ["Auriga", "Cargo.toml", "README.md"],
-] as const;
-const groups = computed(() => folders.map(([name, ...items]) => ({
+const groups = computed(() => props.workspace.folders.map(([name, ...items]) => ({
   name, files: items.filter((file) => file.toLowerCase().includes(query.value.trim().toLowerCase())),
 })).filter(({ files }) => files.length));
 function toggle(name: string) {
@@ -39,7 +34,6 @@ function toggle(name: string) {
         <div v-if="!folded.has(name)" class="group-tree">
           <div v-for="file in files" :key="file" class="tree-line"><File />
             <span class="truncate" :title="file">{{ file }}</span>
-            <small v-if="file.endsWith('css')" class="positive ml-auto">+28</small>
           </div>
         </div>
       </div>
@@ -47,14 +41,14 @@ function toggle(name: string) {
     </div>
   </template>
   <div v-else-if="page === '任务'" class="scroll p-4">
-    <h3>工作台迁移 · 2/3</h3>
-    <p v-for="task in ['验证双入口构建','对齐五区布局','接入真实会话']" :key="task" class="tree-line">
-      <CheckCircle2 v-if="task !== '接入真实会话'" class="positive" />{{ task }}
+    <h3>{{ workspace.title }}</h3>
+    <p v-for="task in workspace.tasks" :key="task.name" class="tree-line">
+      <CheckCircle2 v-if="task.complete" class="positive" />{{ task.name }}
     </p>
   </div>
   <div v-else class="scroll p-4"><h3>协作成员</h3>
-    <p v-for="name in ['布局检查','交互回归','样式审阅','协议对照']" :key="name" class="tree-line">
-      <Bot />{{ name }}<small class="ml-auto">{{ name === '交互回归' ? '运行中' : '已完成' }}</small>
+    <p v-for="{ name, state } in workspace.agents" :key="name" class="tree-line">
+      <Bot />{{ name }}<small class="ml-auto">{{ state }}</small>
     </p>
   </div>
 </template>
