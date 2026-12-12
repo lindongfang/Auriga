@@ -25,7 +25,7 @@ pub enum DriverTrack {
     /// 通用标准 ACP（v1/v2）默认引擎轨道。
     #[default]
     StandardAcp,
-    /// 通过 [`DriverPluginRegistry`] 注册的厂商原生协议方言插件轨道。
+    /// 厂商原生协议方言轨道。
     Native,
 }
 
@@ -124,6 +124,8 @@ pub struct PluginHostOptions {
 /// 门面向下行驱动后端透传的运行期配置快照。
 #[derive(Clone)]
 pub struct DriverRuntimeConfig {
+    /// 本次派发选定并校验过轨道的 Harness 描述符。
+    pub descriptor: Arc<dyn HarnessDescriptor>,
     /// 宿主受管进程树注册表。
     pub registry: Arc<ManagedProcessRegistry>,
     /// 异步登录环境变量提供器。

@@ -347,6 +347,7 @@ impl Default for PersistedHarnessConfigFile {
 struct RuntimeStoreState {
     entries: BTreeMap<String, HarnessPersistedEntry>,
     initialized: bool,
+    persisted: bool,
 }
 
 impl RuntimeStoreState {
@@ -373,6 +374,7 @@ impl HarnessRuntimeStore {
             state: RwLock::new(RuntimeStoreState {
                 entries: BTreeMap::new(),
                 initialized: false,
+                persisted: false,
             }),
         }
     }
@@ -402,6 +404,7 @@ impl HarnessRuntimeStore {
             state: RwLock::new(RuntimeStoreState {
                 entries,
                 initialized,
+                persisted: initialized,
             }),
         }
     }
@@ -522,6 +525,7 @@ impl HarnessRuntimeStore {
     ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
         let empty_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::new());
         self.apply_update(params, None, &empty_env)
+            .map(|(entry, _)| entry)
     }
 
     /// 结合生效登录环境快照校验并原子更新指定 Harness 运行配置。
@@ -535,6 +539,7 @@ impl HarnessRuntimeStore {
         login_env: &LoginEnvSnapshot,
     ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
         self.apply_update(params, None, login_env)
+            .map(|(entry, _)| entry)
     }
 
     /// 结合目标驱动真实能力声明校验并原子更新指定 Harness 运行配置（空登录环境快照版本）。
@@ -550,7 +555,7 @@ impl HarnessRuntimeStore {
         capabilities: &HarnessCapabilities,
     ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
         let empty_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::new());
-        self.apply_update(params, Some(capabilities), &empty_env)
+        self.update_with_capabilities_in_env(params, capabilities, &empty_env)
     }
 
     /// 结合目标驱动真实能力声明与生效登录环境快照校验并原子更新指定 Harness 运行配置。
@@ -564,6 +569,16 @@ impl HarnessRuntimeStore {
         capabilities: &HarnessCapabilities,
         login_env: &LoginEnvSnapshot,
     ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
+        self.update_with_generation_in_env(params, capabilities, login_env)
+            .map(|(entry, _)| entry)
+    }
+
+    pub(crate) fn update_with_generation_in_env(
+        &self,
+        params: &HarnessConfigUpdateParams,
+        capabilities: &HarnessCapabilities,
+        login_env: &LoginEnvSnapshot,
+    ) -> Result<(HarnessPersistedEntry, bool), ContractErrorCategory> {
         self.apply_update(params, Some(capabilities), login_env)
     }
 
@@ -574,20 +589,68 @@ impl HarnessRuntimeStore {
     /// `harness_id` 非法时返回 [`ContractErrorCategory::InvalidRequest`]；
     /// 持久化写盘失败时返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub fn remove(&self, harness_id: &str) -> Result<bool, ContractErrorCategory> {
+        self.remove_entry(harness_id)
+            .map(|removed| removed.is_some())
+    }
+
+    pub(crate) fn remove_entry(
+        &self,
+        harness_id: &str,
+    ) -> Result<Option<HarnessPersistedEntry>, ContractErrorCategory> {
         let valid_id = validate_harness_id(harness_id)?;
-        let (removed, snapshot) = {
-            let mut guard = self
-                .state
-                .write()
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        if !guard.entries.contains_key(&valid_id) {
             guard.initialized = true;
-            let removed = guard.entries.remove(&valid_id).is_some();
-            (removed, guard.snapshot())
+            return Ok(None);
+        }
+        let mut snapshot = guard.snapshot();
+        let removed = snapshot.entries.remove(&valid_id);
+        self.commit_snapshot(&mut guard, snapshot)?;
+        Ok(removed)
+    }
+
+    pub(crate) fn integrate_builtin_default(
+        &self,
+        harness_id: &str,
+    ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
+        let id = validate_harness_id(harness_id)?;
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        if let Some(existing) = guard.entries.get(&id) {
+            let existing = existing.clone();
+            if !guard.persisted {
+                let snapshot = guard.snapshot();
+                self.commit_snapshot(&mut guard, snapshot)?;
+            }
+            return Ok(existing);
+        }
+        let entry = HarnessPersistedEntry {
+            source: Some(HarnessIntegrationSource::BuiltinPlugin),
+            ..HarnessPersistedEntry::default()
         };
-        if removed && let Some(ref path) = self.config_path {
+        let mut snapshot = guard.snapshot();
+        snapshot.entries.insert(id, entry.clone());
+        self.commit_snapshot(&mut guard, snapshot)?;
+        Ok(entry)
+    }
+
+    fn commit_snapshot(
+        &self,
+        state: &mut RuntimeStoreState,
+        snapshot: PersistedHarnessConfigFile,
+    ) -> Result<(), ContractErrorCategory> {
+        if let Some(path) = &self.config_path {
             write_config_atomically(path, &snapshot)?;
         }
-        Ok(removed)
+        state.entries = snapshot.entries;
+        state.initialized = true;
+        state.persisted = true;
+        Ok(())
     }
 
     fn apply_update(
@@ -595,7 +658,7 @@ impl HarnessRuntimeStore {
         params: &HarnessConfigUpdateParams,
         capabilities: Option<&HarnessCapabilities>,
         login_env: &LoginEnvSnapshot,
-    ) -> Result<HarnessPersistedEntry, ContractErrorCategory> {
+    ) -> Result<(HarnessPersistedEntry, bool), ContractErrorCategory> {
         let harness_id = validate_harness_id(&params.harness_id)?;
         let normalized_program = normalize_custom_program(params.custom_program.as_deref());
         if let Some(ref prog) = normalized_program {
@@ -624,36 +687,33 @@ impl HarnessRuntimeStore {
             return Err(ContractErrorCategory::InvalidRequest);
         }
 
-        let (entry, snapshot) = {
-            let mut guard = self
-                .state
-                .write()
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-            guard.initialized = true;
-            let prev = guard.entries.get(&harness_id).cloned().unwrap_or_default();
-            let entry = HarnessPersistedEntry {
-                enabled: params.enabled,
-                custom_program: normalized_program,
-                default_permission_mode: normalized_permission_mode,
-                display_name: if has_display_name {
-                    next_display_name
-                } else {
-                    prev.display_name
-                },
-                custom_args: match next_custom_args {
-                    Some(args) => Some(args),
-                    None => prev.custom_args,
-                },
-                source: params.source.or(prev.source),
-            };
-            guard.entries.insert(harness_id, entry.clone());
-            (entry, guard.snapshot())
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let prev = guard.entries.get(&harness_id).cloned().unwrap_or_default();
+        let args_changed = next_custom_args
+            .as_ref()
+            .is_some_and(|args| Some(args) != prev.custom_args.as_ref());
+        let generation_changed = prev.custom_program != normalized_program
+            || args_changed
+            || (prev.enabled && !params.enabled);
+        let entry = HarnessPersistedEntry {
+            enabled: params.enabled,
+            custom_program: normalized_program,
+            default_permission_mode: normalized_permission_mode,
+            display_name: if has_display_name {
+                next_display_name
+            } else {
+                prev.display_name
+            },
+            custom_args: next_custom_args.or(prev.custom_args),
+            source: params.source.or(prev.source),
         };
-
-        if let Some(ref path) = self.config_path {
-            write_config_atomically(path, &snapshot)?;
-        }
-        Ok(entry)
+        let mut snapshot = guard.snapshot();
+        snapshot.entries.insert(harness_id, entry.clone());
+        self.commit_snapshot(&mut guard, snapshot)?;
+        Ok((entry, generation_changed))
     }
 }
 
@@ -886,14 +946,14 @@ pub fn build_runtime_config_item_with_meta(
     detected_program: Option<String>,
     capabilities: HarnessCapabilities,
     fallback_display_name: Option<&str>,
-    fallback_source: Option<HarnessIntegrationSource>,
+    trusted_source: Option<HarnessIntegrationSource>,
     removable: bool,
 ) -> HarnessRuntimeConfigItem {
     let display_name = entry
         .display_name
         .clone()
         .or_else(|| fallback_display_name.map(str::to_owned));
-    let source = entry.source.or(fallback_source);
+    let source = trusted_source.or(entry.source);
     HarnessRuntimeConfigItem {
         harness_id: harness_id.to_owned(),
         enabled: entry.enabled,
@@ -913,6 +973,44 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    #[test]
+    fn legacy_default_integration_preserves_explicit_config_in_both_commit_orders() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        for default_first in [true, false] {
+            let dir = std::env::temp_dir().join(format!(
+                "auri-legacy-catalog-{}-{nonce}-{default_first}",
+                std::process::id()
+            ));
+            let store = HarnessRuntimeStore::load_for_data_dir(&dir);
+            if default_first {
+                let default = store.integrate_builtin_default("agy").unwrap();
+                assert!(default.custom_args.is_none());
+            }
+            let explicit = store
+                .update(&HarnessConfigUpdateParams {
+                    harness_id: "agy".to_owned(),
+                    enabled: false,
+                    custom_program: None,
+                    default_permission_mode: None,
+                    display_name: Some("Explicit".to_owned()),
+                    custom_args: Some(vec!["acp".to_owned(), "--configured".to_owned()]),
+                    source: Some(HarnessIntegrationSource::BuiltinPlugin),
+                })
+                .unwrap();
+            assert_eq!(store.integrate_builtin_default("agy"), Ok(explicit.clone()));
+            drop(store);
+            assert_eq!(
+                HarnessRuntimeStore::load_for_data_dir(&dir).get("agy"),
+                Some(explicit)
+            );
+            std::fs::remove_file(dir.join(HARNESS_CONFIG_FILE_NAME)).unwrap();
+            std::fs::remove_dir(dir).unwrap();
+        }
+    }
 
     #[test]
     fn runtime_store_persists_only_enabled_and_custom_program_and_reads_legacy_json() {

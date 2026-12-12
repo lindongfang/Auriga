@@ -621,6 +621,20 @@ async fn d1_cold_start_path_auto_discovery_and_legacy_migration_e2e() {
         .expect("catalog contains pi");
     assert!(pi_cat.installed);
     assert!(pi_cat.integrated);
+    let pi_item = cold_list
+        .harnesses
+        .iter()
+        .find(|item| item.harness_id == "pi")
+        .expect("integrated Pi");
+    assert_eq!(
+        pi_item.source,
+        Some(HarnessIntegrationSource::BuiltinPlugin)
+    );
+    assert_eq!(
+        pi_item.capabilities.driver_track,
+        DriverTrackWire::StandardAcp
+    );
+    assert!(!pi_item.removable);
 
     drop(client_cold);
     host_cold.shutdown().await;
@@ -635,8 +649,10 @@ async fn d1_cold_start_path_auto_discovery_and_legacy_migration_e2e() {
             "agy": {
                 "enabled": false,
                 "customProgram": "/legacy/bin/agy",
+                "source": "declarative_acp",
                 "globalMaxConcurrentProcesses": 8
-            }
+            },
+            "custom-acp": { "enabled": false, "source": "builtin_plugin" }
         }
     });
     fs::write(
@@ -662,15 +678,142 @@ async fn d1_cold_start_path_auto_discovery_and_legacy_migration_e2e() {
         .collect();
     assert_eq!(
         legacy_ids,
-        vec!["agy"],
+        vec!["agy", "custom-acp"],
         "老用户存量配置不得被 PATH 自动发现强行追加或覆盖"
     );
     let agy_item: &HarnessRuntimeConfigItem = &legacy_list.harnesses[0];
     assert!(!agy_item.enabled);
     assert_eq!(agy_item.custom_program.as_deref(), Some("/legacy/bin/agy"));
+    assert_eq!(
+        agy_item.source,
+        Some(HarnessIntegrationSource::BuiltinPlugin)
+    );
+    assert!(!agy_item.removable);
+    let custom_item = &legacy_list.harnesses[1];
+    assert_eq!(
+        custom_item.source,
+        Some(HarnessIntegrationSource::DeclarativeAcp)
+    );
+    assert!(custom_item.removable);
+    assert_eq!(
+        agy_item.capabilities.driver_track,
+        custom_item.capabilities.driver_track
+    );
 
     drop(client_legacy);
     host_legacy.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn d1_plugin_legacy_catalog_add_preserves_builtin_settings_and_argv() {
+    let tmp = TempTestDir::new("d1-legacy-catalog-add");
+    let (mut cfg, ws, _) = base_host_config(&tmp, "main");
+    let args_dump = tmp.sub("argv.json");
+    let config_file = cfg.paths.data_dir.join("harness-config.json");
+    cfg.harness_registry = HarnessRegistryConfig::from_lookup(|key| match key {
+        "AURIGA_AGY_ACP_CMD" => Some(find_mock_acp_exe().to_string_lossy().into_owned()),
+        "AURIGA_AGY_ACP_ARGS" => Some("acp --configured".to_owned()),
+        _ => None,
+    })
+    .expect("driver registry");
+    cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(build_env_snapshot([
+        ("AURIGA_HOST_TEST_MOCK_ACP", "1".to_owned()),
+        (
+            "AURIGA_MOCK_ENV_DUMP_FILE",
+            args_dump.to_string_lossy().into_owned(),
+        ),
+    ]))));
+    let host = HeadlessHost::start(cfg).expect("host");
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let catalog = harness_config_list(&mut owner).await;
+    let agy = catalog
+        .available_catalog
+        .iter()
+        .find(|entry| entry.harness_id == "agy")
+        .expect("agy catalog");
+    assert!(agy.installed && agy.integrated);
+    assert!(!config_file.exists(), "automatic discovery is memory-only");
+    let legacy_add = HarnessConfigUpdateParams {
+        harness_id: agy.harness_id.clone(),
+        enabled: true,
+        custom_program: None,
+        default_permission_mode: None,
+        display_name: Some(agy.display_name.clone()),
+        custom_args: Some(agy.default_args.clone()),
+        source: Some(HarnessIntegrationSource::DeclarativeAcp),
+    };
+    let CommandResponse::HarnessConfigUpdate(item) = owner
+        .send_command(CommandPayload::HarnessConfigUpdate(legacy_add.clone()))
+        .await
+        .expect("legacy add")
+    else {
+        panic!("expected builtin config")
+    };
+    assert_eq!(item.source, Some(HarnessIntegrationSource::BuiltinPlugin));
+    assert!(!item.removable);
+    assert!(item.custom_args.is_empty());
+    let persisted: Value =
+        serde_json::from_slice(&fs::read(&config_file).expect("explicit add persisted"))
+            .expect("persisted settings JSON");
+    assert_eq!(persisted["entries"]["agy"]["source"], "builtin_plugin");
+    assert!(persisted["entries"]["agy"].get("customArgs").is_none());
+    let session = create_session(&mut owner, &ws, "agy", None, None).await;
+    assert!(
+        !send_prompt_and_collect_text(&mut owner, &session, "verify configured entry")
+            .await
+            .is_empty()
+    );
+    let dump: Value =
+        serde_json::from_slice(&fs::read(args_dump).expect("actual argv")).expect("argv JSON");
+    assert_eq!(dump["args"], serde_json::json!(["acp", "--configured"]));
+
+    let explicit = HarnessConfigUpdateParams {
+        enabled: false,
+        display_name: Some("Owner agy".to_owned()),
+        custom_args: Some(vec!["acp".to_owned(), "--owner".to_owned()]),
+        source: None,
+        ..legacy_add.clone()
+    };
+    owner
+        .send_command(CommandPayload::HarnessConfigUpdate(explicit))
+        .await
+        .expect("explicit settings");
+    let before = fs::read(&config_file).expect("config before retry");
+    let CommandResponse::HarnessConfigUpdate(retried) = owner
+        .send_command(CommandPayload::HarnessConfigUpdate(legacy_add.clone()))
+        .await
+        .expect("legacy retry")
+    else {
+        panic!("expected existing builtin config")
+    };
+    assert!(!retried.enabled);
+    assert_eq!(retried.display_name.as_deref(), Some("Owner agy"));
+    assert_eq!(retried.custom_args, ["acp", "--owner"]);
+    let forged = HarnessConfigUpdateParams {
+        display_name: Some("Spoof".to_owned()),
+        ..legacy_add
+    };
+    let err = owner
+        .send_command(CommandPayload::HarnessConfigUpdate(forged))
+        .await
+        .expect_err("declarative replacement");
+    assert_eq!(err.0, ContractErrorCategory::InvalidRequest);
+    let CommandResponse::HarnessConfigRemove(removed) = owner
+        .send_command(CommandPayload::HarnessConfigRemove(
+            HarnessConfigRemoveParams {
+                harness_id: "agy".to_owned(),
+            },
+        ))
+        .await
+        .expect("protected builtin remove")
+    else {
+        panic!("expected remove response")
+    };
+    assert!(!removed.removed);
+    assert_eq!(fs::read(&config_file).expect("config after retry"), before);
+    drop(owner);
+    host.shutdown().await;
 }
 
 #[tokio::test]

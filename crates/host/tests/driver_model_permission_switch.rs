@@ -1253,7 +1253,10 @@ async fn acp_044_real_codex_capabilities_and_model_list_probe() {
     )
     .expect("driver catalog")
     .with_data_dir(&tmp.sub("data"));
-    let runtime_configs = adapter.snapshot_runtime_configs().await;
+    let runtime_configs = adapter
+        .snapshot_runtime_configs()
+        .await
+        .expect("runtime configs");
     let caps = runtime_configs
         .into_iter()
         .find(|item| item.harness_id == "codex")

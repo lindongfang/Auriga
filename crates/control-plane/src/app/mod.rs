@@ -90,7 +90,8 @@ use crate::ports::worktree::{UnsupportedWorktreePort, WorktreePort};
 pub const DEFAULT_APP_STREAM_COALESCER_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// 异步环境诊断探针返回的 Future 类型。
-pub type DoctorProbeFuture = Pin<Box<dyn Future<Output = HostDoctorSummary> + Send>>;
+pub type DoctorProbeFuture =
+    Pin<Box<dyn Future<Output = Result<HostDoctorSummary, ContractErrorCategory>> + Send>>;
 
 /// 脱敏环境诊断异步探测回调类型。
 pub type AsyncDoctorProbe = Arc<dyn Fn() -> DoctorProbeFuture + Send + Sync>;
@@ -166,7 +167,7 @@ impl AppConfig {
             min_pairing_ttl_seconds: DEFAULT_MIN_PAIRING_TTL_SECONDS,
             doctor_probe: Arc::new(|| {
                 Box::pin(async {
-                    HostDoctorSummary {
+                    Ok(HostDoctorSummary {
                         os: std::env::consts::OS.to_owned(),
                         arch: std::env::consts::ARCH.to_owned(),
                         data_dir_ok: true,
@@ -179,7 +180,7 @@ impl AppConfig {
                         harnesses: Vec::new(),
                         effective_log_level: HostLogLevel::Info,
                         log_level_elevated: false,
-                    }
+                    })
                 })
             }),
             node_key_signer: None,
@@ -940,7 +941,7 @@ impl ControlPlaneApp {
     ///
     /// # Errors
     ///
-    /// 存储不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    /// 存储不可用时返回 [`ContractErrorCategory::InternalUnavailable`]，并透传宿主诊断错误。
     pub async fn host_doctor(
         &self,
         _admin: &LocalAdminToken,
@@ -949,7 +950,7 @@ impl ControlPlaneApp {
         spawn_blocking(move || control_store.readiness())
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
-        let mut summary = (self.config.doctor_probe)().await;
+        let mut summary = (self.config.doctor_probe)().await?;
         if let Some(signer) = &self.config.node_key_signer {
             if summary.identity_fingerprint.is_none() {
                 summary.identity_fingerprint = Some(signer.identity_fingerprint().to_owned());

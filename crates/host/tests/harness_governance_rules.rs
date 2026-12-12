@@ -662,7 +662,10 @@ async fn builtin_descriptors_and_default_registry_only_use_minimal_protocol_args
         Duration::from_secs(2),
     )
     .expect("driver catalog");
-    let catalog = adapter.snapshot_harness_catalog().await;
+    let catalog = adapter
+        .snapshot_harness_catalog()
+        .await
+        .expect("inspect catalog");
     assert!(
         !catalog.is_empty(),
         "内置 Harness 目录不应为空，防止循环断言退化"
@@ -914,7 +917,10 @@ async fn cold_start_capabilities_never_return_static_fallback_models() {
         Duration::from_secs(2),
     )
     .expect("driver catalog");
-    let doctor_entries = adapter.inspect_harness_doctor_entries(false).await;
+    let doctor_entries = adapter
+        .inspect_harness_doctor_entries(false)
+        .await
+        .expect("inspect harnesses");
     assert!(
         ["codex", "pi", "agy"]
             .iter()
@@ -973,7 +979,10 @@ async fn native_plugin_missing_binary_errors_without_falling_back_to_acp() {
     )
     .expect("driver catalog");
 
-    let catalog = adapter.snapshot_harness_catalog().await;
+    let catalog = adapter
+        .snapshot_harness_catalog()
+        .await
+        .expect("inspect catalog");
     let codex_entry = catalog
         .iter()
         .find(|entry| entry.harness_id == "codex")

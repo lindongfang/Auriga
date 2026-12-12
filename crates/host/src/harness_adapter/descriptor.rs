@@ -274,7 +274,7 @@ static AGY_DESCRIPTOR: AgyDescriptor = AgyDescriptor;
 static BUILTIN_DECLARATIVE_DESCRIPTORS: [&'static dyn HarnessDescriptor; 2] =
     [&PI_DESCRIPTOR, &AGY_DESCRIPTOR];
 
-struct BorrowedDescriptor(&'static dyn HarnessDescriptor);
+pub(super) struct BorrowedDescriptor(pub(super) &'static dyn HarnessDescriptor);
 
 impl HarnessDescriptor for BorrowedDescriptor {
     fn harness_id(&self) -> &str {

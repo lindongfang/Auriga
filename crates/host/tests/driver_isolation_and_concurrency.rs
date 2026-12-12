@@ -14,7 +14,8 @@ use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth,
     HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, OpenedHarnessSession,
 };
-use auriga_host::harness_adapter::descriptor::GenericAcpDescriptor;
+use auriga_host::harness_adapter::descriptor::{GenericAcpDescriptor, HarnessDescriptor};
+use auriga_host::harness_adapter::drivers::acp::AcpBackend;
 use auriga_host::harness_adapter::drivers::codex::{
     CodexDriverPlugin, resolve_codex_native_command,
 };
@@ -246,11 +247,43 @@ fn counting_plugin(
 ) -> Arc<dyn HarnessDriverPlugin> {
     Arc::new(
         StaticDriverPlugin::new(
-            Arc::new(GenericAcpDescriptor::new(harness_id)),
+            Arc::new(NativeFixtureDescriptor(harness_id.to_owned())),
             Arc::clone(backend) as Arc<dyn HarnessDriverBackend>,
         )
         .with_native_session_prefix(prefix),
     )
+}
+
+struct NativeFixtureDescriptor(String);
+
+impl HarnessDescriptor for NativeFixtureDescriptor {
+    fn harness_id(&self) -> &str {
+        &self.0
+    }
+
+    fn driver_track(&self) -> DriverTrack {
+        DriverTrack::Native
+    }
+}
+
+struct IsolatedCodexPlugin(Arc<CodexDriverPlugin>);
+
+impl HarnessDriverPlugin for IsolatedCodexPlugin {
+    fn harness_id(&self) -> &str {
+        self.0.harness_id()
+    }
+
+    fn descriptor(&self) -> &dyn HarnessDescriptor {
+        self.0.descriptor()
+    }
+
+    fn backend(&self) -> Arc<dyn HarnessDriverBackend> {
+        self.0.backend()
+    }
+
+    fn native_session_prefix(&self) -> Option<&'static str> {
+        Some("isolated-probe:")
+    }
 }
 
 async fn assert_all_five_entry_points_blocked(
@@ -384,6 +417,22 @@ async fn public_registration_cannot_replace_builtins_or_aliases() {
         );
         assert_eq!(adapter.catalog_harness_ids(), before);
     }
+    let rejected_descriptor = Arc::new(GenericAcpDescriptor::new("retry"));
+    assert_eq!(
+        adapter.register_plugin(Arc::new(
+            StaticDriverPlugin::new(rejected_descriptor.clone(), rejected.clone())
+                .with_native_session_prefix(Some("unused:")),
+        )),
+        Err(RegistrationError::DescriptorTrackMismatch),
+    );
+    let acp = Arc::new(AcpBackend::new(adapter.shared_commands()));
+    assert_eq!(
+        adapter.register_plugin(Arc::new(
+            StaticDriverPlugin::new(rejected_descriptor, acp)
+                .with_native_session_prefix(Some("unused:")),
+        )),
+        Err(RegistrationError::UnsupportedDriverTrack),
+    );
     assert_eq!(
         adapter.register_alias("pi", "owner"),
         Err(RegistrationError::BuiltinIdConflict)
@@ -636,11 +685,7 @@ async fn codex_alias_and_isolated_instances_refresh_bump_and_singleflight_end_to
         adapter.shared_commands(),
         "codex-isolated",
     ));
-    let probe = StaticDriverPlugin::new(
-        Arc::new(GenericAcpDescriptor::new("codex-isolated")),
-        isolated_plugin.backend(),
-    )
-    .with_native_session_prefix(Some("isolated-probe:"));
+    let probe = IsolatedCodexPlugin(Arc::clone(&isolated_plugin));
     let before = adapter.catalog_harness_ids();
     assert_eq!(
         adapter.register_plugin(isolated_plugin),
@@ -705,7 +750,10 @@ async fn codex_alias_and_isolated_instances_refresh_bump_and_singleflight_end_to
         adapter.snapshot_runtime_configs(),
         adapter.snapshot_runtime_configs(),
     );
-    for items in [&items_a, &items_b] {
+    for items in [
+        items_a.expect("first config snapshot"),
+        items_b.expect("second config snapshot"),
+    ] {
         let alias_item = items
             .iter()
             .find(|item| item.harness_id == "codex-alias")
@@ -949,10 +997,7 @@ async fn register_six_slow_probe_plugins(
             refreshed: AtomicBool::new(false),
         });
         adapter
-            .register_plugin(Arc::new(StaticDriverPlugin::new(
-                Arc::new(GenericAcpDescriptor::new(&id)),
-                backend,
-            )))
+            .register_native_backend(&id, backend)
             .expect("register probe");
         adapter.set_command(
             &id,
@@ -987,7 +1032,10 @@ async fn bounded_concurrent_capability_refresh_and_doctor_probe_preserve_order_a
     let expected_ids: Vec<String> = (0..6).map(|idx| format!("slow-{idx}")).collect();
 
     // 1) snapshot_runtime_configs 有界并发上限 4 且输出严格保序。
-    let configs = adapter.snapshot_runtime_configs().await;
+    let configs = adapter
+        .snapshot_runtime_configs()
+        .await
+        .expect("runtime configurations");
     assert_eq!(metrics.started.load(Ordering::Acquire), 6);
     assert_eq!(
         metrics.max_active.load(Ordering::Acquire),
@@ -1011,7 +1059,10 @@ async fn bounded_concurrent_capability_refresh_and_doctor_probe_preserve_order_a
 
     // 2) inspect_harness_doctor_entries(true) 有界并发上限 4 且输出严格保序。
     metrics.reset();
-    let doctor_entries = adapter.inspect_harness_doctor_entries(true).await;
+    let doctor_entries = adapter
+        .inspect_harness_doctor_entries(true)
+        .await
+        .expect("doctor entries");
     assert_eq!(metrics.started.load(Ordering::Acquire), 6);
     assert_eq!(
         metrics.max_active.load(Ordering::Acquire),
@@ -1052,7 +1103,10 @@ async fn bounded_concurrent_probes_short_circuit_on_pre_and_in_flight_shutdown()
     register_six_slow_probe_plugins(&pre_adapter, &pre_metrics).await;
     pre_token.cancel();
 
-    let pre_configs = pre_adapter.snapshot_runtime_configs().await;
+    let pre_configs = pre_adapter
+        .snapshot_runtime_configs()
+        .await
+        .expect("runtime configurations");
     assert_eq!(pre_metrics.started.load(Ordering::Acquire), 0);
     assert_eq!(
         pre_configs
@@ -1063,7 +1117,10 @@ async fn bounded_concurrent_probes_short_circuit_on_pre_and_in_flight_shutdown()
         expected_ids
     );
 
-    let pre_doctor = pre_adapter.inspect_harness_doctor_entries(true).await;
+    let pre_doctor = pre_adapter
+        .inspect_harness_doctor_entries(true)
+        .await
+        .expect("doctor entries");
     assert_eq!(pre_metrics.started.load(Ordering::Acquire), 0);
     let pre_slow_doctor: Vec<_> = pre_doctor
         .iter()
@@ -1094,7 +1151,8 @@ async fn bounded_concurrent_probes_short_circuit_on_pre_and_in_flight_shutdown()
         mid_cfg_adapter.snapshot_runtime_configs(),
     )
     .await
-    .expect("snapshot_runtime_configs 应在取消后 1 秒内短路返回");
+    .expect("snapshot_runtime_configs 应在取消后 1 秒内短路返回")
+    .expect("runtime configurations");
     assert_eq!(mid_cfg_metrics.started.load(Ordering::Acquire), 4);
     assert_eq!(
         mid_configs
@@ -1118,7 +1176,8 @@ async fn bounded_concurrent_probes_short_circuit_on_pre_and_in_flight_shutdown()
         mid_doc_adapter.inspect_harness_doctor_entries(true),
     )
     .await
-    .expect("inspect_harness_doctor_entries 应在取消后 1 秒内短路返回");
+    .expect("inspect_harness_doctor_entries 应在取消后 1 秒内短路返回")
+    .expect("doctor entries");
     assert_eq!(mid_doc_metrics.started.load(Ordering::Acquire), 4);
     let mid_slow_doctor: Vec<_> = mid_doctor
         .iter()

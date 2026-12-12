@@ -1729,7 +1729,10 @@ async fn windows_host_adapter_preserves_npm_cmd_display_path_in_catalog_doctor_a
     .with_data_dir(&data_dir);
 
     let pi_cmd_str = pi_cmd.to_string_lossy().into_owned();
-    let catalog = adapter.snapshot_harness_catalog().await;
+    let catalog = adapter
+        .snapshot_harness_catalog()
+        .await
+        .expect("inspect catalog");
     let pi_cat = catalog
         .iter()
         .find(|item| item.harness_id == "pi")
@@ -1741,7 +1744,10 @@ async fn windows_host_adapter_preserves_npm_cmd_display_path_in_catalog_doctor_a
         Some(pi_cmd_str.as_str())
     );
 
-    let configs = adapter.snapshot_runtime_configs().await;
+    let configs = adapter
+        .snapshot_runtime_configs()
+        .await
+        .expect("inspect configs");
     let pi_cfg = configs
         .iter()
         .find(|item| item.harness_id == "pi")
@@ -1751,7 +1757,10 @@ async fn windows_host_adapter_preserves_npm_cmd_display_path_in_catalog_doctor_a
         Some(pi_cmd_str.as_str())
     );
 
-    let doctor = adapter.inspect_harness_doctor_entries(false).await;
+    let doctor = adapter
+        .inspect_harness_doctor_entries(false)
+        .await
+        .expect("inspect harnesses");
     let pi_doc = doctor
         .iter()
         .find(|item| item.harness_id == "pi")

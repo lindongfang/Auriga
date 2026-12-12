@@ -3,14 +3,18 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::descriptor::declarative_builtin_descriptors;
-use super::spi::{HarnessDriverBackend, HarnessDriverPlugin, is_reserved_session_prefix};
+use super::descriptor::{HarnessDescriptor, declarative_builtin_descriptors};
+use super::spi::{
+    DriverTrack, HarnessDriverBackend, HarnessDriverPlugin, is_reserved_session_prefix,
+};
 
 /// 装配失败仅暴露错误种类，不回显插件提供的标识、路径或配置。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RegistrationError {
     EmptyId,
     DescriptorIdMismatch,
+    DescriptorTrackMismatch,
+    UnsupportedDriverTrack,
     DuplicateId,
     BuiltinIdConflict,
     AliasConflict,
@@ -35,10 +39,10 @@ enum Entry {
         prefix: Option<&'static str>,
     },
     Alias(String),
-    BuiltinAcp,
+    BuiltinAcp(&'static dyn HarnessDescriptor),
 }
 
-/// 主项与别名参与原生路由。内置 ACP 仅占名，仍走标准引擎。
+/// 主项与别名参与原生路由。内置 ACP 占用名称并提供标准引擎使用的描述符。
 pub struct DriverPluginRegistry {
     entries: BTreeMap<String, Entry>,
 }
@@ -72,24 +76,28 @@ impl DriverPluginRegistry {
             registry.register(plugin)?;
         }
         for descriptor in declarative_builtin_descriptors() {
-            registry.reserve_acp(descriptor.harness_id())?;
+            registry.reserve_acp(descriptor)?;
         }
         Ok(registry)
     }
 
-    fn reserve_acp(&mut self, id: &str) -> Result<(), RegistrationError> {
-        let id = checked_id(id)?;
+    fn reserve_acp(
+        &mut self,
+        descriptor: &'static dyn HarnessDescriptor,
+    ) -> Result<(), RegistrationError> {
+        let id = checked_id(descriptor.harness_id())?;
         if self.entries.contains_key(id) {
             return Err(RegistrationError::BuiltinIdConflict);
         }
-        self.entries.insert(id.to_owned(), Entry::BuiltinAcp);
+        self.entries
+            .insert(id.to_owned(), Entry::BuiltinAcp(descriptor));
         Ok(())
     }
 
     fn require_vacant(&self, id: &str, alias: bool) -> Result<(), RegistrationError> {
         match self.entries.get(id) {
             None => Ok(()),
-            Some(Entry::BuiltinAcp) => Err(RegistrationError::BuiltinIdConflict),
+            Some(Entry::BuiltinAcp(_)) => Err(RegistrationError::BuiltinIdConflict),
             Some(Entry::Primary { .. }) if !alias => Err(RegistrationError::DuplicateId),
             Some(_) => Err(RegistrationError::AliasConflict),
         }
@@ -98,13 +106,14 @@ impl DriverPluginRegistry {
     /// 登记独立主插件。共享后端不赋予共享前缀的权利。
     ///
     /// # Errors
-    /// 标识不一致、名称被占用或前缀非法时原表保持不变。
+    /// 标识、协议轨道或前缀声明无效，以及名称被占用时，原表保持不变。
     pub fn register(
         &mut self,
         plugin: Arc<dyn HarnessDriverPlugin>,
     ) -> Result<(), RegistrationError> {
         let id = checked_id(plugin.harness_id())?;
-        if id != checked_id(plugin.descriptor().harness_id())? {
+        let descriptor = plugin.descriptor();
+        if id != checked_id(descriptor.harness_id())? {
             return Err(RegistrationError::DescriptorIdMismatch);
         }
         self.require_vacant(id, false)?;
@@ -119,6 +128,13 @@ impl DriverPluginRegistry {
             if self.prefixes().any(|existing| existing == value) {
                 return Err(RegistrationError::PrefixConflict);
             }
+        }
+        let track = descriptor.driver_track();
+        if track != plugin.backend().track() {
+            return Err(RegistrationError::DescriptorTrackMismatch);
+        }
+        if track != DriverTrack::Native {
+            return Err(RegistrationError::UnsupportedDriverTrack);
         }
         self.entries
             .insert(id.to_owned(), Entry::Primary { plugin, prefix });
@@ -174,12 +190,24 @@ impl DriverPluginRegistry {
         self.get(harness_id).map(|plugin| plugin.backend())
     }
 
+    /// 返回目录中保留给通用标准 ACP 引擎的内置描述符。
+    #[must_use]
+    pub(super) fn builtin_acp_descriptor(
+        &self,
+        id: &str,
+    ) -> Option<&'static dyn HarnessDescriptor> {
+        match self.entries.get(id.trim())? {
+            Entry::BuiltinAcp(descriptor) => Some(*descriptor),
+            _ => None,
+        }
+    }
+
     /// 字典序列举全部原生主 ID 及其显式别名。
     #[must_use]
     pub fn plugin_ids(&self) -> Vec<String> {
         self.entries
             .iter()
-            .filter(|(_, entry)| !matches!(entry, Entry::BuiltinAcp))
+            .filter(|(_, entry)| !matches!(entry, Entry::BuiltinAcp(_)))
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -252,8 +280,17 @@ mod tests {
 
     use crate::harness_adapter::descriptor::GenericAcpDescriptor;
     use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, StaticDriverPlugin};
+    use crate::harness_adapter::{CustomPluginDescriptor, NativeLifecycle};
 
     use super::*;
+
+    struct DeclaredAcp(&'static str);
+
+    impl HarnessDescriptor for DeclaredAcp {
+        fn harness_id(&self) -> &str {
+            self.0
+        }
+    }
 
     struct DummyBackend;
 
@@ -319,7 +356,10 @@ mod tests {
     fn native(id: &str, prefix: &'static str) -> Arc<dyn HarnessDriverPlugin> {
         Arc::new(
             StaticDriverPlugin::new(
-                Arc::new(GenericAcpDescriptor::new(id)),
+                Arc::new(CustomPluginDescriptor {
+                    harness_id: id.to_owned(),
+                    lifecycle: NativeLifecycle::SessionProcess,
+                }),
                 Arc::new(DummyBackend),
             )
             .with_native_session_prefix(Some(prefix)),
@@ -358,7 +398,10 @@ mod tests {
                 let second = if shared {
                     Arc::new(
                         StaticDriverPlugin::new(
-                            Arc::new(GenericAcpDescriptor::new(b)),
+                            Arc::new(CustomPluginDescriptor {
+                                harness_id: b.to_owned(),
+                                lifecycle: NativeLifecycle::SessionProcess,
+                            }),
                             first.backend(),
                         )
                         .with_native_session_prefix(Some("shared:")),
@@ -383,7 +426,10 @@ mod tests {
     #[test]
     fn builtin_names_are_reserved_in_both_orders() {
         let mut registry = DriverPluginRegistry::new().unwrap();
-        assert_eq!(registry.reserve_acp(" "), Err(RegistrationError::EmptyId));
+        assert_eq!(
+            registry.reserve_acp(&DeclaredAcp(" ")),
+            Err(RegistrationError::EmptyId)
+        );
         for descriptor in declarative_builtin_descriptors() {
             let id = descriptor.harness_id();
             let plugin = native(&format!(" {id} "), "shared:");
@@ -396,11 +442,17 @@ mod tests {
                 Err(RegistrationError::BuiltinIdConflict)
             );
             assert_eq!(
-                registry.reserve_acp(id),
+                registry.reserve_acp(descriptor),
                 Err(RegistrationError::BuiltinIdConflict)
             );
             assert!(!registry.contains(id));
+            let registered = registry
+                .builtin_acp_descriptor(&format!(" {id} "))
+                .expect("built-in descriptor");
+            assert_eq!(registered.harness_id(), id);
+            assert_eq!(registered.driver_track(), DriverTrack::StandardAcp);
         }
+        assert!(registry.builtin_acp_descriptor("custom").is_none());
         assert!(registry.plugin_ids().is_empty());
         assert!(registry.registered_native_prefixes().is_empty());
     }
@@ -478,7 +530,7 @@ mod tests {
             Err(RegistrationError::AliasConflict)
         );
         assert_eq!(
-            registry.reserve_acp(" alt "),
+            registry.reserve_acp(&DeclaredAcp(" alt ")),
             Err(RegistrationError::BuiltinIdConflict)
         );
         registry.register_alias("free", "first").unwrap();

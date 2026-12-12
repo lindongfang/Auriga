@@ -2132,7 +2132,10 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         Duration::from_secs(5),
     )
     .expect("driver catalog");
-    let probe_entries = probe_adapter.inspect_harness_doctor_entries(true).await;
+    let probe_entries = probe_adapter
+        .inspect_harness_doctor_entries(true)
+        .await
+        .expect("inspect harnesses");
     let probed_codex = probe_entries
         .iter()
         .find(|e| e.harness_id == "codex")

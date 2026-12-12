@@ -1197,8 +1197,9 @@ impl CodexAppServerBackend {
     /// # Errors
     ///
     /// Harness 被禁用、未命中原生命令、或路径校验失败时返回 [`ContractErrorCategory`]。
-    pub(crate) fn resolve_native_command_spec(
+    fn resolve_native_command_spec(
         &self,
+        descriptor: &dyn HarnessDescriptor,
         harness_id: &str,
         env_snap: &LoginEnvSnapshot,
         runtime_store: &HarnessRuntimeStore,
@@ -1211,11 +1212,10 @@ impl CodexAppServerBackend {
             .commands
             .read()
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        if self.descriptor.harness_id().trim() == trimmed {
-            self.descriptor
-                .resolve_command(&guard, env_snap, runtime_store)
+        if descriptor.harness_id().trim() == trimmed {
+            descriptor.resolve_command(&guard, env_snap, runtime_store)
         } else {
-            AliasedDescriptor::new(self.descriptor.as_ref(), trimmed).resolve_command(
+            AliasedDescriptor::new(descriptor, trimmed).resolve_command(
                 &guard,
                 env_snap,
                 runtime_store,
@@ -1264,8 +1264,12 @@ impl CodexAppServerBackend {
         runtime: &DriverRuntimeConfig,
     ) -> Result<ManagedProcessSpec, ContractErrorCategory> {
         let env_snap = runtime.login_env.get_or_capture().await;
-        let cmd =
-            self.resolve_native_command_spec(harness_id, &env_snap, &runtime.runtime_store)?;
+        let cmd = self.resolve_native_command_spec(
+            runtime.descriptor.as_ref(),
+            harness_id,
+            &env_snap,
+            &runtime.runtime_store,
+        )?;
         let empty_cwd = self
             .daemon
             .resolve_or_create_empty_cwd(runtime.blobs_dir.as_deref())?;
@@ -1871,6 +1875,7 @@ mod tests {
         );
         let backend = CodexAppServerBackend::new(Arc::new(RwLock::new(reg)));
         let runtime = DriverRuntimeConfig {
+            descriptor: Arc::new(CodexDescriptor),
             registry: auriga_platform::process::ManagedProcessRegistry::new(),
             login_env: Arc::new(crate::login_env::LoginEnvProvider::ready(
                 LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
@@ -2125,7 +2130,12 @@ mod tests {
         let backend = CodexAppServerBackend::with_harness_id(Arc::clone(&reg_arc), "codex-alias");
         let store = HarnessRuntimeStore::in_memory();
         let resolved_alias = backend
-            .resolve_native_command_spec("codex-alias", &login_env, &store)
+            .resolve_native_command_spec(
+                backend.descriptor.as_ref(),
+                "codex-alias",
+                &login_env,
+                &store,
+            )
             .expect("resolve alias");
         assert_eq!(
             resolved_alias.program,
@@ -2133,7 +2143,12 @@ mod tests {
         );
         assert_eq!(
             backend
-                .resolve_native_command_spec("codex-missing", &login_env, &store)
+                .resolve_native_command_spec(
+                    backend.descriptor.as_ref(),
+                    "codex-missing",
+                    &login_env,
+                    &store
+                )
                 .err(),
             Some(ContractErrorCategory::CapabilityUnsupported)
         );
@@ -2148,7 +2163,12 @@ mod tests {
             source: None,
         });
         let resolved_override = backend
-            .resolve_native_command_spec("codex-alias", &login_env, &store)
+            .resolve_native_command_spec(
+                backend.descriptor.as_ref(),
+                "codex-alias",
+                &login_env,
+                &store,
+            )
             .expect("resolve custom_program");
         assert_eq!(
             resolved_override.program,
@@ -2166,7 +2186,12 @@ mod tests {
         });
         assert_eq!(
             backend
-                .resolve_native_command_spec("codex-alias", &login_env, &store)
+                .resolve_native_command_spec(
+                    backend.descriptor.as_ref(),
+                    "codex-alias",
+                    &login_env,
+                    &store
+                )
                 .err(),
             Some(ContractErrorCategory::CapabilityUnsupported)
         );

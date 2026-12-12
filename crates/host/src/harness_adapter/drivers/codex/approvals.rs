@@ -449,6 +449,7 @@ mod tests {
 
     #[test]
     fn codex_subagent_diagnostic_routes_before_delegation_publication() {
+        use crate::harness_adapter::drivers::codex::CodexDescriptor;
         use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
         use auriga_harness_driver::{
             CodexServerNotification, CodexThreadItem, CollabAgentTool, CollabAgentToolCallStatus,
@@ -461,7 +462,11 @@ mod tests {
                 .expect("register built-in drivers");
         let (tx, mut rx) = mpsc::channel(8);
         let route = Arc::new(OnceLock::new());
-        let cfg = build_codex_thread_route_config(&adapter.runtime_config(), &tx, &route);
+        let cfg = build_codex_thread_route_config(
+            &adapter.runtime_config(Arc::new(CodexDescriptor)),
+            &tx,
+            &route,
+        );
         cfg.thread_established_observer.expect("bind root")("root");
         cfg.notification_observer.expect("register children")(
             &CodexServerNotification::ItemStarted {
