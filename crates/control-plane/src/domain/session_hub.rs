@@ -4398,12 +4398,12 @@ impl SessionHub {
             }
         };
 
-        // D2：等于默认值的初始配置归一为 None，避免首连或首轮发送冗余覆写参数。
+        // 动态驱动的历史默认值仅用于展示，必须等本连接确认后才能剥离显式权限请求。
         let pending_model = initial_cfg
             .model
             .filter(|m| capabilities.default_model.as_deref() != Some(m.as_str()));
         let pending_mode = initial_cfg.permission_mode.filter(|pm| {
-            permission_source == PermissionModeSource::Pending
+            permission_source != PermissionModeSource::Static
                 || capabilities.default_permission_mode.as_deref() != Some(pm.as_str())
         });
         let pending_session_options = initial_cfg.session_options;

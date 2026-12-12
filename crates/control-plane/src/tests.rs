@@ -11778,6 +11778,111 @@ mod cp01_session_init_config_tests {
         app.shutdown_sessions().await;
     }
 
+    fn first_permission_prompt(sid: &str) -> CommandPayload {
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.to_owned(),
+            text: "first".into(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+            turn_options: std::collections::BTreeMap::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn sess_054_previous_default_is_rechecked_against_the_opened_session() {
+        use ContractErrorCategory::CapabilityUnsupported;
+
+        let mut changed = full_acp_caps();
+        changed.default_permission_mode = Some("auto".into());
+        for (opened, failure, apply) in [
+            (None, Some(CapabilityUnsupported), false),
+            (Some(probed_pi_caps()), Some(CapabilityUnsupported), false),
+            (
+                Some(native_codex_caps()),
+                Some(ContractErrorCategory::InvalidRequest),
+                false,
+            ),
+            (Some(changed), None, true),
+            (Some(full_acp_caps()), None, false),
+        ] {
+            let state = Arc::new(Cp01StubHarnessState::default());
+            let store = Arc::new(SharedControlStore::default());
+            let sink = Arc::new(TrackingSnapshotSink::default());
+            let (app, mut owner) =
+                discovery_client(state.clone(), store.clone(), sink.clone(), Arc::default()).await;
+            state
+                .sources
+                .lock()
+                .expect("source")
+                .insert("driver".into(), PermissionModeSource::Confirmed);
+            state
+                .caps_by_harness
+                .lock()
+                .expect("history")
+                .insert("driver".into(), full_acp_caps());
+            if let Some(caps) = opened {
+                state
+                    .opened_caps_by_harness
+                    .lock()
+                    .expect("connection")
+                    .insert("driver".into(), caps);
+            }
+            let mut request = permission_request("driver", "ask");
+            request.model = None;
+            let CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(created),
+            } = owner
+                .command("new", CommandPayload::SessionCreate(request))
+                .await
+            else {
+                panic!("creation")
+            };
+            let sid = created.session_id;
+            let result = owner.command("prompt", first_permission_prompt(&sid)).await;
+            if let Some(expected) = failure {
+                assert!(
+                    matches!(result, CommandOutcome::Err { category, .. } if category == expected),
+                    "must reject before prompt: {result:?}"
+                );
+                assert_eq!(state.shutdown_calls.load(Ordering::SeqCst), 1);
+                assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+                assert!(
+                    store
+                        .get_session(&sid)
+                        .expect("read")
+                        .expect("session")
+                        .native_session_id
+                        .is_none()
+                );
+                assert!(!sink.is_dirty(&sid));
+            } else {
+                assert!(matches!(result, CommandOutcome::Ok { .. }));
+                assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 1);
+                let configs = app.session_hub().session_configs();
+                assert_eq!(
+                    configs[&sid].observed_permission_mode.as_deref(),
+                    Some("ask")
+                );
+                assert!(configs[&sid].pending_override_permission_mode.is_none());
+            }
+            assert_eq!(
+                *state.starts.lock().expect("starts"),
+                [SessionOptionPatch::default()]
+            );
+            assert_eq!(
+                state.set_config_calls.load(Ordering::SeqCst),
+                usize::from(apply)
+            );
+            if apply {
+                assert_eq!(
+                    *state.applied_configs.lock().expect("applied"),
+                    [(None, Some("ask".into()))]
+                );
+            }
+            app.shutdown_sessions().await;
+        }
+    }
+
     #[tokio::test]
     async fn sess_054_missing_opened_permissions_never_use_catalog_or_history() {
         use ContractErrorCategory::{CapabilityUnsupported, InvalidRequest};
@@ -11840,18 +11945,7 @@ mod cp01_session_init_config_tests {
                 panic!("accepted by preflight")
             };
             let sid = created.session_id;
-            let result = owner
-                .command(
-                    "wake",
-                    CommandPayload::SessionPrompt(SessionPromptParams {
-                        session_id: sid.clone(),
-                        text: "wake".into(),
-                        attachment_blob_ids: Vec::new(),
-                        effort: None,
-                        turn_options: std::collections::BTreeMap::new(),
-                    }),
-                )
-                .await;
+            let result = owner.command("wake", first_permission_prompt(&sid)).await;
             let started = state.starts.lock().expect("starts").clone();
             assert_eq!(started.len(), 1);
             assert_eq!(state.set_config_calls.load(Ordering::SeqCst), 0);
