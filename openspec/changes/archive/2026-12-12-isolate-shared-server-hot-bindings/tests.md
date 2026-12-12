@@ -5,7 +5,7 @@
 - 在同一受测提交上隔离工作区、双库、日志和临时端口。成功、失败或取消后均释放屏障、断开客户端、停机并核实受管进程退出，仅清理本次临时资源。脱敏记录存入 `testing/runs/isolate-shared-server-hot-bindings/`。缺环境、凭据或入口的部分单列 `not-run`。
 - 控制面用真实会话中枢、可暂停的存储和驱动端口。分别记录根实例和订阅、每个驱动从旧到新的绑定身份、打开与关闭目标。用屏障和有界等待确认操作已处理，不能用执行体总数或短时静默证明没有原生调用。
 - 宿主链路使用真实协议客户端、`HeadlessHost`、SQLite 双库、生产驱动与受管的 `mock_codex_app_server`、`mock_acp_harness`。取证来自子进程实收参数、逐条请求及回执、系统进程表和租约测试。仅验证驱动与协议替身的交互，不能据此判定真实厂商服务、模型或缓存命中率。
-- 修订 [session-execution 套件](../../../testing/suites/session-execution/tests.md) 的 SESS-036、SESS-045、SESS-047。沿用 SESS-014、SESS-015 和 DAEM-012 验证禁用定时卸载、并发输入、独立进程恢复及 Release 每活跃主会话内存增量均值 ≤ 5 MB。按原定义回归 SESS-004、SESS-018、SESS-035、SESS-042 至 SESS-044、SESS-046、SESS-048 至 SESS-050，分别记录结果。
+- 修订 [session-execution 套件](../../../../testing/suites/session-execution/tests.md) 的 SESS-036、SESS-045、SESS-047。沿用 SESS-014、SESS-015 和 DAEM-012 验证禁用定时卸载、并发输入、独立进程恢复及 Release 每活跃主会话内存增量均值 ≤ 5 MB。按原定义回归 SESS-004、SESS-018、SESS-035、SESS-042 至 SESS-044、SESS-046、SESS-048 至 SESS-050，分别记录结果。
 
 ## 需求关联
 
