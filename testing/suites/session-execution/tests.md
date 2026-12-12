@@ -1,8 +1,8 @@
 # session-execution 长期验收套件
 
 - 对应长期规格：openspec/specs/session-execution/spec.md
-- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010, SESS-011, SESS-012, SESS-013, SESS-014, SESS-015, SESS-016, SESS-017, SESS-018, DAEM-012, SESS-020, SESS-021, SESS-022, SESS-023, SESS-024, SESS-025, SESS-026, SESS-027, SESS-028, SESS-029, SESS-030, SESS-031, SESS-032, SESS-033, SESS-034, SESS-035, SESS-036, SESS-037, SESS-038, SESS-039, SESS-040, SESS-041, SESS-042, SESS-043, SESS-044, SESS-045, SESS-046, SESS-047, SESS-048, SESS-049, SESS-050
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-prewarm-and-read-warmer/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-control-session-rename-b01/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-root-session-recovery/tests.md
+- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010, SESS-011, SESS-012, SESS-013, SESS-014, SESS-015, SESS-016, SESS-017, SESS-018, DAEM-012, SESS-020, SESS-021, SESS-022, SESS-023, SESS-024, SESS-025, SESS-026, SESS-027, SESS-028, SESS-029, SESS-030, SESS-031, SESS-032, SESS-033, SESS-034, SESS-035, SESS-036, SESS-037, SESS-038, SESS-039, SESS-040, SESS-041, SESS-042, SESS-043, SESS-044, SESS-045, SESS-046, SESS-047, SESS-048, SESS-049, SESS-050, SESS-051, SESS-052, SESS-053, SESS-054, SESS-055, SESS-056
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-prewarm-and-read-warmer/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-control-session-rename-b01/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-fix-watch-summary-refresh/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-root-session-recovery/tests.md
 
 ## 需求关联
 
@@ -44,6 +44,8 @@
 | openspec/specs/session-execution/spec.md | 不同根会话独立恢复与同根唯一发布 | 硬删除与工作区清理使在途恢复失效 | SESS-046 |
 | openspec/specs/session-execution/spec.md | 不同根会话独立恢复与同根唯一发布 | 卸载重建与停机隔离旧实例 | SESS-047、SESS-048、SESS-050 |
 | openspec/specs/session-execution/spec.md | 不同根会话独立恢复与同根唯一发布 | 正常恢复保持定序和审批归属 | SESS-049、SESS-050 |
+| openspec/specs/session-execution/spec.md | Watch 首帧交接与会话摘要查询复用 | 首帧期间唯一一次更新与慢订阅收敛 | SESS-051、SESS-052、SESS-056 |
+| openspec/specs/session-execution/spec.md | Watch 首帧交接与会话摘要查询复用 | 多观察者共享查询并保持实时状态和授权隔离 | SESS-053、SESS-054、SESS-055、SESS-056 |
 
 ## Cases
 
@@ -346,3 +348,39 @@
 - 用例级别：L3/L5/L6
 - 操作步骤：核对控制面全套中的分层、信任、`sess_002`、`sess_003` 和审批用例。运行 `cargo test -p auriga-host --locked --test workspace_dependency_rules --test harness_governance_rules`。用 `cargo test -p auriga-host --locked --no-run --test mock_acp_harness --test mock_codex_app_server` 构建同提交协议替身，再运行 `cargo test -p auriga-host --locked --test harness_governance_d1_d11_e2e -- d1_plugin_routing d2_d3_ d4_d5_d7_ --test-threads=1` 与 `cargo test -p auriga-host --locked --test standard_acp_interop acp_resume_and_load_refresh_observed_without_loopback_override`。检查协议客户端经宿主、控制面和真实驱动发往子进程的启动实参与线缆 JSON。
 - 预期结果：准入、依赖和治理检查通过，未授权请求不能进入会话邮箱。默认 Codex 仅带 `app-server --stdio`，声明式 ACP 逐项保留显式参数，无额外调优标志。常规 `thread/start`、`turn/start` 的未改项为 `null` 或省略，显式修改仅影响对应维度。`thread/resume` 后的观测值不会成为下轮覆写，ACP 的 `session/resume` 及降级到 `session/load` 两条路径均实际执行，观测值更新且后续不回发 `session/set_model` 或 `session/set_mode`。共享守护的淘汰与独立进程的卸载保持原有边界。
+
+### SESS-051 首读和首帧发送之间的唯一一次更新
+
+- 用例级别：L5
+- 操作步骤：为已授权连接分别订阅 `HostStatus`、`PairedDevices`、`SessionsSummary`。在首次读到旧值但首帧尚未完成入队时暂停，分别改变一次可见宿主状态、设备清单或会话标题。确认变化已通知，再放行首帧。另在首次摘要读取尚未返回时注入一次变化。各组均禁止补写或额外唤醒。
+- 预期结果：每组首帧修订号为 1。首帧仍为旧值时，无需下一次事件即收到修订号 2 的最新完整状态。首帧已含新值时不重复推送。旧实现可因错过唯一通知而失败。
+
+### SESS-052 慢端追上最新状态，取消与撤销切断待发帧
+
+- 用例级别：L5
+- 操作步骤：两个连接各自订阅摘要，堵住其中一个的发送通道，连续改变状态，再恢复消费。独立分组在等待发送容量期间取消订阅或连接、撤销远端设备，再释放容量。对照 `sess_008_device_revocation_repairing_and_lagged_sweep_send_goodbye`。
+- 预期结果：正常端独立前进，慢端可合并中间状态，恢复后最终内容一致。每个订阅从 1 开始，仅内容变化时逐次加 1。取消或失权后未入队的更新不得再入队，任务可退出，其他有效连接仍可用。
+
+### SESS-053 多观察者共享基础查询及分主题计量
+
+- 用例级别：L5
+- 操作步骤：准备多工作区、同时间戳和已归档记录，分别计数 `list_sessions` 与 `list_workspaces`。并发发起多个同可见范围的摘要订阅和默认列表请求，再重复读取含归档列表。分别触发设备、网关和可见会话变化，按阶段核对主题唤醒、查询增量、帧数及完整 `WatchUpdate` 的 JSON 字节数。
+- 预期结果：稳定版本内每种筛选各读两表一次，默认列表与摘要共享。设备、网关事件不唤醒摘要、不增加会话查询和摘要字节。会话变更后同筛选只补读一组，设备清单不受会话事件唤醒。各观察者仍收到自己的完整帧，记录非零字节及总量。排序为更新时间降序、同时间按 ID 升序，路径与工作区匹配，默认排除归档。
+
+### SESS-054 内存与 SQLite 目录失效及读取失败恢复
+
+- 用例级别：L5
+- 操作步骤：对内存库和临时 SQLite 库依次登记工作区、创建、改名、绑定原生 ID、归档、清理工作树和硬删，核对写前后版本和读回值。在受控存储中另测读取中途版本改变、读表失败后恢复、无版本适配器，写后重新请求列表。
+- 预期结果：影响目录的写入使旧版本失效，写后新读反映当前记录、顺序和筛选结果。并发跨版本读取不能作为新版复用。失败明确返回错误，恢复后重读成功，无版本时逐次查库。
+
+### SESS-055 缓存命中时仍应用实时状态和连接授权
+
+- 用例级别：L5
+- 操作步骤：预热后保持目录版本不变，修改内存运行态或配置，比较列表和摘要。对照同驱动多会话的实时能力、保留能力及默认能力读取次数，核对驱动启动计数。由 `LocalAdmin` 和 `RemoteNotifier` 尝试读取列表、订阅摘要。结合现有 `sess_002`、`sess_009` 和 `sess_041` 回归。
+- 预期结果：动态字段随当前状态更新，不重查两表。能力依实时、保留、驱动默认顺序生效，每次构建只对缺失的驱动各查一次默认值，查询和订阅启动驱动次数为零。越权命令与订阅均返回 `Unauthorized`，无会话数据。
+
+### SESS-056 本机管道与加密 WebSocket 跨端核验
+
+- 用例级别：L6
+- 操作步骤：启动带真实 SQLite 的 `HeadlessHost`。本机经系统管道或套接字、已配对远端经验证宿主公钥的回环 WSS 完成 `Hello`，核对 `Welcome` 授权。用限内数据订阅摘要，由另一端更新会话，比较收到的状态与列表。断开观察端后重连重订，最后撤销远端设备并再次更新。
+- 预期结果：实际通道收到可解码完整首帧和更新，订阅号正确，修订号从 1 递增，最新会话与授权列表一致。重订首帧修订号重新为 1，内容为最新状态。撤销后远端连接终止，无法获得撤销后的更新，本机仍可读取。样本帧不超过 256 KiB，不依赖截断或调高上限。

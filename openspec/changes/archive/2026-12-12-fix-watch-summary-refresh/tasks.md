@@ -8,7 +8,7 @@
 
 ## 2. 交付
 
-- [ ] 2.1 WP4 独立 tester 与 reviewer 在同一个干净提交上验收并关闭问题，回填结论。
+- [x] 2.1 WP4 独立 tester 与 reviewer 在同一个干净提交上验收并关闭问题，回填结论。
 
 ## Workflow follow-up
 
