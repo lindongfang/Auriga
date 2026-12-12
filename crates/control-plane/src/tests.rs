@@ -11072,6 +11072,7 @@ mod cp01_session_init_config_tests {
     #[derive(Default)]
     struct TrackingSnapshotSink {
         dirty_sessions: Mutex<HashSet<String>>,
+        appended_deltas: AtomicUsize,
     }
 
     impl TrackingSnapshotSink {
@@ -11094,6 +11095,7 @@ mod cp01_session_init_config_tests {
             _merge_mode: DeltaMergeMode,
             _delta: TimelineDelta,
         ) {
+            self.appended_deltas.fetch_add(1, Ordering::SeqCst);
         }
 
         fn flush_session_clean(&self, root_session_id: &str) {
@@ -11168,6 +11170,7 @@ mod cp01_session_init_config_tests {
         resume_calls: AtomicUsize,
         set_config_calls: AtomicUsize,
         prompt_calls: AtomicUsize,
+        observe_next_prompt: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         shutdown_calls: AtomicUsize,
         applied_configs: Mutex<Vec<(Option<String>, Option<String>)>>,
     }
@@ -11188,6 +11191,10 @@ mod cp01_session_init_config_tests {
             _attachment_blob_ids: &[String],
         ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
             self.state.prompt_calls.fetch_add(1, Ordering::SeqCst);
+            let observe = self.state.observe_next_prompt.lock().unwrap().take();
+            if let Some(observe) = observe {
+                observe();
+            }
             let tx = self.events_tx.clone();
             Box::pin(async move {
                 let _ = tx
@@ -12033,19 +12040,16 @@ mod cp01_session_init_config_tests {
 
     async fn bind_readiness_attempt(
         path: ReadinessBindPath,
-        app: &ControlPlaneApp,
         owner: &mut IngressTestClient,
         sid: &str,
         request_id: &str,
     ) -> Result<(), ContractErrorCategory> {
-        if !matches!(path, ReadinessBindPath::ColdUpdate) {
-            return app.session_hub().resume_session_only(sid).await.map(|_| ());
-        }
-        let update = readiness_update(sid, None, Some("ask"));
-        match owner
-            .command(request_id, CommandPayload::SessionConfigUpdate(update))
-            .await
-        {
+        let payload = if matches!(path, ReadinessBindPath::ColdUpdate) {
+            CommandPayload::SessionConfigUpdate(readiness_update(sid, None, Some("ask")))
+        } else {
+            first_permission_prompt(sid)
+        };
+        match owner.command(request_id, payload).await {
             CommandOutcome::Ok { .. } => Ok(()),
             CommandOutcome::Err { category, .. } => Err(category),
         }
@@ -12105,13 +12109,41 @@ mod cp01_session_init_config_tests {
         let row_before = store.get_session(&sid).unwrap().unwrap();
         let binds_before = store.bind_calls.load(Ordering::SeqCst);
         let shutdowns_before = state.shutdown_calls.load(Ordering::SeqCst);
+        let (prompt_binding_tx, mut prompt_binding) = tokio::sync::oneshot::channel();
+        if !cold_update {
+            let app = Arc::downgrade(&app);
+            let store = store.clone();
+            let sink = sink.clone();
+            let sid = sid.clone();
+            let revisions = revisions.clone();
+            *state.observe_next_prompt.lock().unwrap() = Some(Box::new(move || {
+                let app = app.upgrade().unwrap();
+                let hub = app.session_hub();
+                let config = &hub.session_configs()[&sid];
+                let summary = &hub.live_summaries()[&sid];
+                assert_eq!(config.observed_model.as_deref(), Some("custom/valid"));
+                assert_eq!(config.pending_override_model, None);
+                assert!(summary.capabilities.as_ref().unwrap().supports_fork);
+                assert!(summary.is_running);
+                // 句柄进入提示时，连接就绪与轮次开始都已发布。
+                assert_eq!(*revisions.borrow(), revision_before + 2);
+                assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 1);
+                let bound = store
+                    .get_session(&sid)
+                    .unwrap()
+                    .unwrap()
+                    .native_session_id
+                    .unwrap();
+                prompt_binding_tx.send(bound).unwrap();
+            }));
+        }
         let PendingBind {
             entered,
             release,
             completed,
         } = store.pause_next_bind();
         let (result, binding_id) = tokio::join!(
-            bind_readiness_attempt(path, &app, &mut owner, &sid, "readiness-attempt"),
+            bind_readiness_attempt(path, &mut owner, &sid, "readiness-attempt"),
             async {
                 let binding_id = tokio::time::timeout(Duration::from_secs(3), entered)
                     .await
@@ -12155,6 +12187,7 @@ mod cp01_session_init_config_tests {
                     usize::from(applied.is_some())
                 );
                 assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+                assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
                 assert_eq!(store.bind_calls.load(Ordering::SeqCst), binds_before + 1);
                 assert_eq!(store.get_session(&sid).unwrap().unwrap(), row_before);
                 assert_eq!(*revisions.borrow(), revision_before);
@@ -12185,8 +12218,10 @@ mod cp01_session_init_config_tests {
             assert_eq!(*revisions.borrow(), revision_before);
             assert_eq!(hub.session_configs()[&sid], config_before);
             assert_eq!(hub.live_summaries()[&sid], summary_before);
+            assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
             assert!(!sink.is_dirty(&sid));
-            bind_readiness_attempt(path, &app, &mut owner, &sid, "readiness-retry")
+            bind_readiness_attempt(path, &mut owner, &sid, "readiness-retry")
                 .await
                 .unwrap();
         } else {
@@ -12215,7 +12250,14 @@ mod cp01_session_init_config_tests {
             store.bind_calls.load(Ordering::SeqCst),
             binds_before + 1 + usize::from(reject)
         );
-        assert_eq!(*revisions.borrow(), revision_before + 1);
+        if cold_update {
+            assert_eq!(*revisions.borrow(), revision_before + 1);
+            assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
+        } else {
+            assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(prompt_binding.try_recv().unwrap(), bound);
+        }
         let config = &hub.session_configs()[&sid];
         assert_eq!(config.observed_model.as_deref(), Some("custom/valid"));
         assert_eq!(config.pending_override_model, None);
@@ -12245,8 +12287,9 @@ mod cp01_session_init_config_tests {
     async fn sess_068_late_bind_receipt_cannot_publish_the_closed_connection() {
         let state = readiness_driver();
         let store = Arc::new(SharedControlStore::default());
+        let sink = Arc::new(TrackingSnapshotSink::default());
         let (app, mut owner) =
-            discovery_client(state.clone(), store.clone(), Arc::default(), Arc::default()).await;
+            discovery_client(state.clone(), store.clone(), sink.clone(), Arc::default()).await;
         let sid = readiness_session(&mut owner, permission_request("driver", "auto")).await;
         let hub = app.session_hub();
         let revisions = hub.subscribe_summary_revisions();
@@ -12257,7 +12300,7 @@ mod cp01_session_init_config_tests {
             release,
             completed,
         } = store.pause_next_bind();
-        let attempt = hub.resume_session_only(&sid);
+        let attempt = hub.prompt_session(&sid, "first".into(), Vec::new(), "owner".into());
         tokio::pin!(attempt);
         let native_id = tokio::select! {
             result = &mut attempt => panic!("expected a pending binding: {result:?}"),
@@ -12265,14 +12308,15 @@ mod cp01_session_init_config_tests {
                 result.unwrap().unwrap()
             }
         };
-        assert_eq!(
+        assert!(matches!(
             tokio::time::timeout(Duration::from_secs(8), attempt)
                 .await
                 .unwrap(),
             Err(ContractErrorCategory::InternalUnavailable)
-        );
+        ));
         assert_eq!(state.shutdown_calls.load(Ordering::SeqCst), 1);
         assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
         assert_eq!(*revisions.borrow(), before);
         assert_eq!(hub.session_configs()[&sid], config_before);
         assert!(
@@ -12311,8 +12355,9 @@ mod cp01_session_init_config_tests {
             .block_on(async {
                 let state = readiness_driver();
                 let store = Arc::new(SharedControlStore::default());
+                let sink = Arc::new(TrackingSnapshotSink::default());
                 let (app, mut owner) =
-                    discovery_client(state.clone(), store.clone(), Arc::default(), Arc::default())
+                    discovery_client(state.clone(), store.clone(), sink.clone(), Arc::default())
                         .await;
                 let sid = readiness_session(&mut owner, permission_request("driver", "auto")).await;
                 let hub = app.session_hub();
@@ -12326,14 +12371,20 @@ mod cp01_session_init_config_tests {
                     release_rx.recv().unwrap();
                 });
                 entered.await.unwrap();
-                let result =
-                    tokio::time::timeout(Duration::from_secs(8), hub.resume_session_only(&sid))
-                        .await
-                        .unwrap();
-                assert_eq!(result, Err(ContractErrorCategory::InternalUnavailable));
+                // 从执行体的提示入口触发，确保唯一阻塞线程只拦住绑定，不拦协议幂等读取。
+                let attempt = hub.prompt_session(&sid, "first".into(), Vec::new(), "owner".into());
+                let result = tokio::time::timeout(Duration::from_secs(8), attempt)
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    result,
+                    Err(ContractErrorCategory::InternalUnavailable)
+                ));
                 assert_eq!(state.start_calls.load(Ordering::SeqCst), 1);
                 assert_eq!(state.shutdown_calls.load(Ordering::SeqCst), 1);
                 assert_eq!(store.bind_calls.load(Ordering::SeqCst), 0);
+                assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+                assert_eq!(sink.appended_deltas.load(Ordering::SeqCst), 0);
                 assert_eq!(*revisions.borrow(), before);
 
                 release.send(()).unwrap();
