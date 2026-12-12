@@ -1,5 +1,7 @@
 # 真实 Codex 原生与标准 ACP 实机验收
 
+日常三平台检查见 [跨驱动一致性测试](driver-conformance.md)。受控夹具与下列真实 CLI 分别记录验收结果。
+
 本文记录真实 Codex 原生（`codex app-server --stdio`）与通用标准 ACP 外部 Harness 的实机 L6 验收前置条件与运行命令；长期测试定义见 [ACP 驱动验收套件](../../testing/suites/acp-driver/tests.md)，管控边界见 [Harness 管控原则](../architecture/harness.md)，脱敏与诊断基线见 [运行与质量基线](../architecture/operations.md)。
 
 宿主采用「内置通用标准 ACP 默认引擎 + `DriverPluginRegistry` 逻辑插件注册中心」的静态绝对二分选路，严禁运行期静默切轨或暗中滑轨：

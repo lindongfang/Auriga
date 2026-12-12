@@ -328,12 +328,23 @@ async fn wait_turn_done(
 fn mock_stdin() -> mpsc::Receiver<String> {
     let (line_tx, line_rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
+        // 审批回复和回合取消会被内层循环直接消费，在分发前记录一致性测试的受控输入。
+        let mut capture = env::var_os("AURIGA_MOCK_ACP_STDIN_LOG").map(|path| {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .expect("open fixture log")
+        });
         let stdin = std::io::stdin();
         let mut reader = BufReader::new(stdin.lock());
         let mut buf = String::new();
         while reader.read_line(&mut buf).unwrap_or(0) > 0 {
             let trimmed = buf.trim().to_owned();
             buf.clear();
+            if let Some(file) = &mut capture {
+                writeln!(file, "{trimmed}").expect("capture fixture request");
+            }
             if !trimmed.is_empty() && line_tx.send(trimmed).is_err() {
                 break;
             }
