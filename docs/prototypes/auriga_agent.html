@@ -22,8 +22,13 @@
       --text-muted: #6c6c7e;
       --status-done-muted: #525263;
       --accent: #7c6ef6;
+      --accent-hover: #9084f8;
+      --on-accent: #0d0d10;
       --accent-soft: rgba(124, 110, 246, 0.14);
       --accent-border: rgba(124, 110, 246, 0.42);
+      --status-running-text: #b0a5fc;
+      --status-pending-text: var(--amber);
+      --shadow-composer-elevation: 0 12px 32px -12px rgba(0, 0, 0, 0.45);
       --cyan: #22d3ee;
       --cyan-soft: rgba(34, 211, 238, 0.12);
       --cyan-border: rgba(34, 211, 238, 0.35);
@@ -42,7 +47,7 @@
       --diff-add-text: #34d399;
       --diff-del-text: #fb7185;
       --line-sel-bg: rgba(124, 110, 246, 0.22);
-      --modal-mask: rgba(5, 6, 10, 0.66);
+      --modal-mask: rgba(5, 6, 10, 0.72);
       --on-amber: #111827;
       --tok-kw: #c084fc;
       --tok-str: #34d399;
@@ -68,8 +73,12 @@
       --text-muted: #64748b;
       --status-done-muted: #475569;
       --accent: #38bdf8;
+      --accent-hover: #7dd3fc;
+      --on-accent: #0f172a;
       --accent-soft: rgba(56, 189, 248, 0.15);
       --accent-border: rgba(56, 189, 248, 0.42);
+      --status-running-text: var(--accent);
+      --status-pending-text: var(--amber);
       --cyan: #2dd4bf;
       --cyan-soft: rgba(45, 212, 191, 0.13);
       --cyan-border: rgba(45, 212, 191, 0.36);
@@ -88,7 +97,7 @@
       --diff-add-text: #34d399;
       --diff-del-text: #fb7185;
       --line-sel-bg: rgba(56, 189, 248, 0.22);
-      --modal-mask: rgba(6, 11, 22, 0.68);
+      --modal-mask: rgba(6, 11, 22, 0.74);
       --on-amber: #0f172a;
       --tok-kw: #c084fc;
       --tok-str: #34d399;
@@ -114,8 +123,13 @@
       --text-muted: #64748b;
       --status-done-muted: #94a3b8;
       --accent: #5b4ee6;
+      --accent-hover: #4b3fd0;
+      --on-accent: #ffffff;
       --accent-soft: rgba(91, 78, 230, 0.10);
       --accent-border: rgba(91, 78, 230, 0.34);
+      --status-running-text: var(--accent);
+      --status-pending-text: #8a4800;
+      --shadow-composer-elevation: 0 10px 28px -10px rgba(15, 23, 42, 0.12);
       --cyan: #0284c7;
       --cyan-soft: rgba(2, 132, 199, 0.10);
       --cyan-border: rgba(2, 132, 199, 0.32);
@@ -134,7 +148,7 @@
       --diff-add-text: #059669;
       --diff-del-text: #e11d48;
       --line-sel-bg: rgba(91, 78, 230, 0.15);
-      --modal-mask: rgba(15, 23, 42, 0.36);
+      --modal-mask: rgba(15, 23, 42, 0.44);
       --on-amber: #ffffff;
       --tok-kw: #7c3aed;
       --tok-str: #059669;
@@ -145,6 +159,11 @@
       --tok-prop: #0891b2;
     }
 
+    :root {
+      --control-height: 34px;
+      --control-height-compact: 28px;
+      --control-focus-ring: 0 0 0 2px var(--accent);
+    }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
@@ -224,6 +243,75 @@
       background: var(--bg-surface-hover);
       color: var(--text-primary);
     }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--on-accent);
+      transition: background-color 140ms ease;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .btn-primary:enabled:hover { background: var(--accent-hover); }
+    }
+    .btn-icon-compact {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      width: var(--control-height-compact);
+      height: var(--control-height-compact);
+    }
+    .settings-choice {
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }
+    .settings-choice[aria-pressed="true"] {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .settings-choice-mark { color: var(--accent); }
+    .settings-choice[aria-pressed="false"] .settings-choice-mark { visibility: hidden; }
+    @media (hover: hover) and (pointer: fine) {
+      .settings-choice[aria-pressed="false"]:enabled:hover { border-color: var(--border-strong); }
+    }
+    .sidebar-archive {
+      min-height: var(--control-height);
+    }
+    .sidebar-archive[aria-pressed="true"] {
+      background: var(--accent-soft);
+      color: var(--text-primary);
+    }
+    .subagent-status,
+    .subagent-status-dot {
+      --status-label-color: var(--text-secondary);
+      --status-label-bg: var(--bg-chrome);
+      --status-label-border: var(--border-subtle);
+    }
+    .subagent-status[data-status="waiting_approval"],
+    .subagent-status-dot[data-status="waiting_approval"] {
+      --status-label-color: var(--status-pending-text);
+      --status-label-bg: var(--amber-soft);
+      --status-label-border: var(--amber-border);
+    }
+    .subagent-status[data-status="running"],
+    .subagent-status-dot[data-status="running"] {
+      --status-label-color: var(--status-running-text);
+      --status-label-bg: var(--accent-soft);
+      --status-label-border: var(--accent-border);
+    }
+    .subagent-status {
+      display: inline-flex;
+      flex-shrink: 0;
+      align-items: center;
+      padding: 2px 6px;
+      border: 1px solid var(--status-label-border);
+      border-radius: 4px;
+      background: var(--status-label-bg);
+      color: var(--status-label-color);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .subagent-status[data-status="waiting_approval"] { font-weight: 600; }
+    .subagent-status-dot { background: var(--status-label-color); }
 
     .thread-row {
       transition: background 120ms ease, border-color 120ms ease;
@@ -243,6 +331,7 @@
       z-index: 25;
       flex-shrink: 0;
       user-select: none;
+      touch-action: none;
     }
     .pane-sash::after {
       content: "";
@@ -263,6 +352,32 @@
     body.resizing-panes {
       cursor: col-resize !important;
       user-select: none !important;
+    }
+
+    #left-sidebar[hidden],
+    #right-panel[hidden],
+    #sidebar-backdrop[hidden],
+    #btn-toggle-right[hidden],
+    .pane-sash[hidden] { display: none; }
+    #left-sidebar.sidebar-drawer,
+    #right-panel.sidebar-drawer {
+      position: absolute;
+      inset-block: 0;
+      max-width: 100%;
+      z-index: 42;
+    }
+    #left-sidebar.sidebar-drawer { left: 0; }
+    #right-panel.sidebar-drawer { right: 0; }
+
+    #thread-header { container-type: inline-size; }
+    @container (max-width: 468px) {
+      #thread-header .thread-header-detail { display: none; }
+    }
+    @media (max-width: 767px) {
+      #toast-container {
+        bottom: max(1.25rem, calc(var(--composer-dock-height, 0px) + 0.5rem));
+        max-width: calc(100% - 2.5rem);
+      }
     }
 
     @keyframes pulseDot {
@@ -286,13 +401,10 @@
     .approval-flash-high { animation: approvalFlashHigh 1.1s ease-out 2; }
 
     .composer-shadow {
-      box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--border-strong);
+      box-shadow: var(--shadow-composer-elevation), 0 0 0 1px var(--border-strong);
     }
     .composer-shadow:focus-within {
-      box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.50), 0 0 0 1.5px var(--accent-border);
-    }
-    [data-theme="daylight"] .composer-shadow {
-      box-shadow: 0 10px 28px -10px rgba(15, 23, 42, 0.12), 0 0 0 1px var(--border-strong);
+      box-shadow: var(--control-focus-ring), var(--shadow-composer-elevation);
     }
 
     .popover-shadow {
@@ -304,8 +416,18 @@
 
     .modal-backdrop {
       background: var(--modal-mask);
-      backdrop-filter: blur(5px);
     }
+
+    dialog.modal-backdrop {
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      max-height: none;
+      margin: 0;
+      border: 0;
+      color: inherit;
+    }
+    dialog.modal-backdrop::backdrop { background: transparent; }
 
     .toggle-track {
       width: 34px;
@@ -365,11 +487,19 @@
       user-select: none;
     }
     .diff-bar-add {
+      background: var(--diff-add-bg);
       box-shadow: inset 3px 0 0 var(--diff-add-text);
     }
     .diff-bar-del {
       box-shadow: inset 3px 0 0 var(--diff-del-text);
     }
+    .approval-patch-line {
+      display: inline-block;
+      min-inline-size: 100%;
+      padding-inline: 0.75rem;
+    }
+    .approval-patch-line.diff-bar-add { background: var(--diff-add-bg); }
+    .approval-patch-line.diff-bar-del { background: var(--diff-del-bg); }
     .diff-bar-sel {
       background: var(--line-sel-bg) !important;
       box-shadow: inset 3px 0 0 var(--accent) !important;
@@ -377,18 +507,33 @@
     .diff-word-add {
       background: rgba(16, 185, 129, 0.28);
       border-radius: 3px;
-      padding: 0 2px;
     }
     .diff-word-del {
       background: rgba(244, 63, 94, 0.28);
       border-radius: 3px;
-      padding: 0 2px;
     }
     [data-theme="daylight"] .diff-word-add {
       background: rgba(5, 150, 105, 0.22);
     }
     [data-theme="daylight"] .diff-word-del {
       background: rgba(225, 29, 72, 0.20);
+    }
+    .file-review-header {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto;
+    }
+    .file-review-more > summary { list-style: none; }
+    .file-review-more > summary::-webkit-details-marker { display: none; }
+    .file-selection-toolbar { bottom: 0.75rem; }
+    .file-selection-toolbar[data-placement="top"] { bottom: auto; top: 3rem; }
+    @media (max-width: 699px) {
+      .file-review-header {
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 0.25rem 0.5rem;
+        padding-block: 0.25rem;
+      }
+      .file-review-toolbar { grid-area: 2 / 1 / 3 / -1; }
+      #btn-close-file-modal { grid-area: 1 / 2; }
     }
     .diff-empty-hatch {
       background-image: repeating-linear-gradient(
@@ -446,7 +591,7 @@
   <!-- PLATFORM-NEUTRAL / FRAMELESS DESKTOP TOP BAR (Tauri / Electron Drag & Control Safe Insets) -->
   <header id="app-topbar" data-tauri-drag-region class="h-10 shrink-0 surface-chrome border-b border-hairline flex items-center justify-between gap-3 z-30 select-none">
     <div id="topbar-brand-group" data-tauri-drag-region class="flex items-center gap-2 shrink-0">
-      <button id="btn-toggle-sidebar" title="折叠/展开左侧边栏" class="btn-ghost p-1.5 rounded-md text-sub">
+      <button id="btn-toggle-sidebar" title="折叠/展开左侧边栏" aria-controls="left-sidebar" aria-expanded="true" class="btn-ghost p-1.5 rounded-md text-sub">
         <i data-lucide="panel-left" class="w-4 h-4"></i>
       </button>
       <div class="flex items-center gap-2">
@@ -461,7 +606,7 @@
     </div>
 
     <div data-tauri-drag-region class="flex-1 flex items-center justify-center px-2 min-w-0">
-      <button id="btn-open-cmd" title="打开全局命令与搜索面板" class="w-full max-w-[340px] h-7 px-2.5 rounded-lg surface-card border border-hairline hover:border-strong flex items-center justify-between gap-2 t-12 text-dim hover:text-main transition-colors">
+      <button id="btn-open-cmd" title="打开全局命令与搜索面板" aria-haspopup="dialog" aria-controls="modal-cmd" class="w-full max-w-[340px] h-7 px-2.5 rounded-lg surface-card border border-hairline hover:border-strong flex items-center justify-between gap-2 t-12 text-dim hover:text-main transition-colors">
         <span class="flex items-center gap-2 truncate">
           <i data-lucide="search" class="w-3.5 h-3.5 shrink-0 text-sub"></i>
           <span class="truncate">搜索项目会话、工作区文件或输入命令...</span>
@@ -471,7 +616,7 @@
     </div>
 
     <div class="flex items-center gap-1.5 shrink-0">
-      <button id="btn-toggle-right" title="切换右侧代码与子代理面板" class="btn-ghost px-2 h-7 rounded-md text-sub hover:text-main flex items-center gap-1.5">
+      <button id="btn-toggle-right" title="切换右侧代码与子代理面板" aria-controls="right-panel" aria-expanded="true" class="btn-ghost px-2 h-7 rounded-md text-sub hover:text-main flex items-center gap-1.5">
         <i data-lucide="panel-right" class="w-4 h-4"></i>
         <kbd id="kbd-right-hint" class="hidden xl:inline font-mono-code t-11 text-dim">⌘J</kbd>
       </button>
@@ -480,7 +625,7 @@
 
   <!-- Main 3-Pane Workbench -->
   <div class="flex-1 flex min-h-0 relative overflow-hidden">
-    <div id="sidebar-backdrop" class="hidden fixed inset-0 z-20 modal-backdrop md:hidden"></div>
+    <div id="sidebar-backdrop" class="absolute inset-0 z-40 modal-backdrop" hidden></div>
 
     <!-- LEFT SIDEBAR -->
     <aside id="left-sidebar" class="shrink-0 surface-sidebar border-r border-hairline flex flex-col min-h-0 z-20 select-none" style="width: 276px;">
@@ -490,13 +635,13 @@
             <span id="node-scope-label" class="truncate flex items-center gap-1.5">全部环境</span>
             <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-dim shrink-0"></i>
           </button>
-          <button id="btn-toggle-sidebar-search" title="本地过滤会话" class="btn-ghost h-7 w-7 shrink-0 rounded-lg border border-hairline flex items-center justify-center text-dim hover:text-main">
+          <button id="btn-toggle-sidebar-search" title="本地过滤会话" class="btn-ghost btn-icon-compact rounded-lg border border-hairline text-dim hover:text-main">
             <i data-lucide="filter" class="w-3.5 h-3.5"></i>
           </button>
-          <button id="btn-collapse-all" title="全部折叠 / 展开目录" class="btn-ghost h-7 w-7 shrink-0 rounded-lg border border-hairline flex items-center justify-center text-dim hover:text-main">
+          <button id="btn-collapse-all" title="全部折叠 / 展开目录" class="btn-ghost btn-icon-compact rounded-lg border border-hairline text-dim hover:text-main">
             <i data-lucide="chevrons-down-up" class="w-3.5 h-3.5"></i>
           </button>
-          <button id="btn-new-thread" title="新建项目会话" class="h-7 px-2 shrink-0 rounded-lg flex items-center gap-1 text-white t-11 font-medium transition-opacity hover:opacity-90" style="background: var(--accent);">
+          <button id="btn-new-thread" title="新建项目会话" class="btn-primary h-7 px-2 shrink-0 rounded-lg flex items-center gap-1 t-11 font-medium">
             <i data-lucide="plus" class="w-3.5 h-3.5"></i>
             <span>新建</span>
           </button>
@@ -512,14 +657,19 @@
           </button>
         </div>
 
-        <div id="sidebar-status-filters" class="flex items-center gap-1 t-11 overflow-x-auto"></div>
+        <div id="sidebar-status-filters" role="group" aria-label="活跃会话筛选" class="flex flex-wrap items-center gap-1 t-11"></div>
       </div>
 
       <div id="sidebar-tree-container" class="flex-1 overflow-y-auto px-2 py-2 space-y-3"></div>
 
       <!-- Unified T3-Style Footer -->
       <div class="p-2 border-t border-hairline space-y-1">
-        <button id="btn-open-settings" title="打开环境节点与 Harness 配置" class="btn-ghost w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg t-12 text-sub hover:text-main">
+        <button id="btn-sidebar-archive" type="button" aria-pressed="false" aria-controls="sidebar-tree-container" class="sidebar-archive btn-ghost w-full flex items-center gap-2 px-2.5 rounded-lg t-12 text-sub hover:text-main">
+          <i data-lucide="archive" class="w-3.5 h-3.5"></i>
+          <span class="font-medium">归档箱</span>
+          <span id="sidebar-archive-count" class="ml-auto font-mono-code t-11"></span>
+        </button>
+        <button id="btn-open-settings" title="打开环境节点与 Harness 配置" aria-haspopup="dialog" aria-controls="modal-settings" class="btn-ghost w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg t-12 text-sub hover:text-main">
           <span class="flex items-center gap-2 shrink-0">
             <i data-lucide="settings" class="w-3.5 h-3.5"></i>
             <span class="font-medium">设置</span>
@@ -533,15 +683,15 @@
     </aside>
 
     <!-- LEFT SASH -->
-    <div id="sash-left" title="拖拽调整左栏宽度 · 双击复位" class="pane-sash hidden md:block"></div>
+    <div id="sash-left" title="拖拽调整左栏宽度 · 双击复位" class="pane-sash"></div>
 
     <!-- CENTER WORKSPACE -->
-    <main class="flex-1 flex flex-col min-w-0 min-h-0 surface-canvas relative">
+    <main id="workspace-conversation" class="flex-1 flex flex-col min-w-0 min-h-0 surface-canvas relative">
       <div id="thread-header" class="h-11 shrink-0 border-b border-hairline px-4 flex items-center justify-between gap-3 relative z-20"></div>
       <!-- Req 1: Single Pending Question / Approval Reminder Bar Pinned at Top of Conversation Area -->
       <div id="pending-alert-bar" class="hidden shrink-0 px-4 py-2 border-b flex items-center justify-between gap-3 t-12 select-none z-10"></div>
 
-      <div id="worktree-info-popover" class="hidden absolute left-4 top-11 w-80 rounded-xl surface-elevated popover-shadow p-3.5 z-30 t-12 space-y-2.5"></div>
+      <div id="worktree-info-popover" class="hidden absolute left-4 top-11 w-80 max-w-[calc(100%-2rem)] rounded-xl surface-elevated popover-shadow p-3.5 z-30 t-12 space-y-2.5"></div>
       <div id="chat-mode-popover" class="hidden absolute right-4 top-11 w-[min(340px,calc(100vw-2rem))] rounded-2xl surface-elevated popover-shadow p-2 z-30 t-12 select-none"></div>
 
       <!-- Rich Conversation Timeline (Todo, Question, Subagents, File Changes, Approval, Asymmetric User/Agent Actions) -->
@@ -564,12 +714,13 @@
 
           <div class="surface-composer relative rounded-2xl composer-shadow transition-all">
             <div id="at-mention-popover" class="hidden absolute bottom-full mb-2 left-0 w-[min(500px,100%)] rounded-xl surface-elevated popover-shadow overflow-hidden z-40 select-none"></div>
+            <span id="at-mention-status" role="status" class="sr-only"></span>
             <div id="composer-offline-banner" class="hidden px-3.5 py-2 border-b rounded-t-2xl flex items-center justify-between gap-2 t-12" style="background: var(--rose-soft); border-color: var(--rose-border);"></div>
             <div id="composer-queue-bar" class="hidden px-3.5 py-1.5 border-b border-hairline surface-card rounded-t-2xl space-y-1"></div>
             <div id="composer-chips" class="hidden px-3.5 pt-2.5 flex flex-wrap items-center gap-1.5"></div>
 
             <div class="px-3.5 pt-2 pb-1.5">
-              <textarea id="composer-input" rows="2" placeholder="输入指令让 Agent 编写或排查代码，输入 @ 引用项目文件，支持 Ctrl+V 粘贴截图... (Enter 发送，Shift+Enter 换行)" class="w-full resize-none bg-transparent t-14 text-main placeholder:text-dim" style="min-height: 48px; max-height: 144px; overflow-y: hidden;"></textarea>
+              <textarea id="composer-input" rows="2" aria-controls="at-mention-popover" placeholder="输入指令让 Agent 编写或排查代码，输入 @ 引用项目文件，支持 Ctrl+V 粘贴截图... (Enter 发送，Shift+Enter 换行)" class="w-full resize-none bg-transparent t-14 text-main placeholder:text-dim" style="min-height: 48px; max-height: 144px; overflow-y: hidden;"></textarea>
             </div>
 
             <div class="px-2.5 pb-2 pt-1.5 flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1.5 border-t border-hairline rounded-b-2xl select-none">
@@ -617,7 +768,7 @@
               </div>
 
               <div id="composer-action-group" class="flex items-center gap-1.5 shrink-0 ml-auto">
-                <button id="btn-send-prompt" class="h-7 px-3 rounded-lg t-12 font-medium text-white flex items-center gap-1 transition-opacity hover:opacity-90" style="background: var(--accent);">
+                <button id="btn-send-prompt" class="btn-primary h-7 px-3 rounded-lg t-12 font-medium flex items-center gap-1">
                   <span>发送</span>
                   <i data-lucide="arrow-up" class="w-3.5 h-3.5"></i>
                 </button>
@@ -629,7 +780,7 @@
     </main>
 
     <!-- RIGHT SASH -->
-    <div id="sash-right" title="拖拽调整右侧面板宽度 · 双击复位" class="pane-sash hidden md:block"></div>
+    <div id="sash-right" title="拖拽调整右侧面板宽度 · 双击复位" class="pane-sash"></div>
 
     <!-- RIGHT PANEL: Full-Height File Tree -> Click Directly Expands Highlighted Source Code -->
     <aside id="right-panel" class="shrink-0 surface-sidebar border-l border-hairline flex flex-col min-h-0 z-20" style="width: 288px;">
@@ -644,7 +795,7 @@
             <span>子 Agent</span>
           </button>
         </div>
-        <button id="btn-close-right" title="收起右侧面板" class="btn-ghost p-1 rounded text-dim">
+        <button id="btn-close-right" title="收起右侧面板" class="btn-ghost btn-icon-compact rounded-lg text-dim hover:text-main">
           <i data-lucide="x" class="w-3.5 h-3.5"></i>
         </button>
       </div>
@@ -672,18 +823,18 @@
 
   <!-- MODAL 2: PIERRE DIFFS / CURSOR-GRADE 2-PANE CODE & DIFF REVIEW WORKBENCH -->
   <div id="modal-file" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-2.5 sm:p-5">
-    <div id="modal-file-card" class="w-full max-w-[1180px] h-[min(780px,91vh)] rounded-2xl surface-elevated border border-strong shadow-2xl flex flex-col overflow-hidden"></div>
+    <div id="modal-file-card" class="w-full max-w-[1180px] h-[min(780px,91vh)] rounded-2xl surface-elevated border border-strong shadow-2xl flex flex-col overflow-clip"></div>
   </div>
 
   <!-- MODAL 3: T3 CODE-STYLE SETTINGS MODAL (Clean 2-Column Layout: Environments + Scoped Providers/Harnesses) -->
-  <div id="modal-settings" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-3 sm:p-6">
+  <dialog id="modal-settings" aria-labelledby="settings-heading" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-3 sm:p-6">
     <div class="w-full max-w-[880px] h-[min(680px,88vh)] rounded-2xl surface-elevated border border-strong shadow-2xl flex flex-col overflow-hidden">
       <div class="h-12 shrink-0 px-5 border-b border-hairline flex items-center justify-between select-none">
         <div class="flex items-center gap-2">
           <i data-lucide="settings" class="w-4 h-4" style="color: var(--accent);"></i>
-          <h2 class="t-16 font-semibold text-main">设置</h2>
+          <h2 id="settings-heading" class="t-16 font-semibold text-main">设置</h2>
         </div>
-        <button id="btn-close-settings" class="btn-ghost p-1.5 rounded-lg text-dim hover:text-main">
+        <button id="btn-close-settings" aria-label="关闭设置" autofocus class="btn-ghost p-1.5 rounded-lg text-dim hover:text-main">
           <i data-lucide="x" class="w-4 h-4"></i>
         </button>
       </div>
@@ -692,14 +843,14 @@
         <div id="settings-content" class="flex-1 flex flex-col min-h-0 overflow-y-auto"></div>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- MODAL 4: Command Center -->
-  <div id="modal-cmd" class="hidden fixed inset-0 z-50 modal-backdrop flex items-start justify-center pt-[12vh] p-4 select-none">
+  <dialog id="modal-cmd" aria-label="命令面板" class="hidden fixed inset-0 z-50 modal-backdrop flex items-start justify-center pt-[12vh] p-4 select-none">
     <div class="w-full max-w-lg rounded-2xl surface-elevated border border-strong shadow-2xl overflow-hidden">
       <div class="px-4 py-3 border-b border-hairline flex items-center gap-2.5">
         <i data-lucide="terminal" class="w-4 h-4" style="color: var(--accent);"></i>
-        <input id="cmd-input" type="text" placeholder="搜索项目会话、工作区文件或执行命令... (↑↓ 选择，Enter 执行)" class="flex-1 bg-transparent t-14 text-main placeholder:text-dim" />
+        <input id="cmd-input" type="text" aria-label="搜索命令" autofocus placeholder="搜索项目会话、工作区文件或执行命令... (↑↓ 选择，Enter 执行)" class="flex-1 min-w-0 bg-transparent t-14 text-main placeholder:text-dim" />
         <kbd class="font-mono-code t-11 px-1.5 py-0.5 rounded surface-chrome border border-hairline text-dim">ESC</kbd>
       </div>
       <div id="cmd-results" class="max-h-72 overflow-y-auto p-2 space-y-1"></div>
@@ -711,15 +862,15 @@
         <span>Auriga Command Center</span>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- MODAL 5: New Project Session / Fork Worktree Modal -->
-  <div id="modal-new-thread" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+  <dialog id="modal-new-thread" aria-labelledby="new-thread-heading" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
     <div id="modal-new-thread-card" class="w-full max-w-[540px] rounded-2xl surface-elevated border border-strong shadow-2xl overflow-hidden"></div>
-  </div>
+  </dialog>
 
   <!-- Toast Stack -->
-  <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
+  <div id="toast-container" role="status" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
   <script>
     const IS_APPLE = /Mac|iPod|iPhone|iPad/.test((navigator && navigator.platform) || '');
@@ -754,138 +905,86 @@
     const PY_TOKEN_RE = /(#.*$)|("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(import|from|def|class|return|if|elif|else|for|while|in|not|and|or|is|None|True|False|with|as|try|except|finally|raise|yield|async|await|pass|break|continue)\b|\b([A-Z][A-Za-z0-9_]*)\b|\b([a-z_][a-zA-Z0-9_]*)(?=\s*\()|\b(\d+(?:\.\d+)?)\b/gm;
     const CODE_TOKEN_RE = /(\/\/.*$|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(--[a-zA-Z0-9-]+)|(<\/?[A-Za-z][A-Za-z0-9.]*)|\b(import|from|export|default|function|return|const|let|var|async|await|if|else|for|while|match|pub|fn|struct|impl|use|mut|in|true|false|null|undefined|interface|type|enum|trait|where|let)\b|\b([A-Z][A-Za-z0-9_]*)\b|\b([a-z_][a-zA-Z0-9_]*)(?=\s*\()|\b(\d+(?:\.\d+)?(?:ms|px|s|rem|%)?)\b/gm;
 
-    function highlightSourceLine(rawLine, filePath = '') {
+    const SHELL_TOKEN_CLASSES = ['tok-str', 'tok-cmt', 'tok-prop', 'tok-kw', 'tok-num'];
+    const CSS_TOKEN_CLASSES = ['tok-cmt', 'tok-str', 'tok-prop', 'tok-num', 'tok-kw', 'tok-num'];
+    const PY_TOKEN_CLASSES = ['tok-cmt', 'tok-str', 'tok-kw', 'tok-typ', 'tok-fn', 'tok-num'];
+    const CODE_TOKEN_CLASSES = ['tok-cmt', 'tok-str', 'tok-prop', 'tok-typ', 'tok-kw', 'tok-typ', 'tok-fn', 'tok-num'];
+
+    function highlightSourceLine(rawLine, filePath = '', changeRange = null) {
       const p = String(filePath || '').toLowerCase();
+      const renderSegment = (start, end, tokenClass) => {
+        const changedStart = changeRange ? Math.max(start, changeRange.start) : end;
+        const changedEnd = changeRange ? Math.min(end, changeRange.end) : start;
+        let html = escapeHtml(rawLine.slice(start, end));
+        if (changedStart < changedEnd) {
+          html = `${escapeHtml(rawLine.slice(start, changedStart))}<span class="${changeRange.className}">${escapeHtml(rawLine.slice(changedStart, changedEnd))}</span>${escapeHtml(rawLine.slice(changedEnd, end))}`;
+        }
+        return tokenClass ? `<span class="${tokenClass}">${html}</span>` : html;
+      };
+
       if (p.endsWith('.md')) {
-        if (/^#+\s/.test(rawLine)) return `<span class="tok-kw">${escapeHtml(rawLine)}</span>`;
-        if (/^\s*-\s/.test(rawLine)) return `<span class="tok-prop">${escapeHtml(rawLine.slice(0, 2))}</span>${escapeHtml(rawLine.slice(2))}`;
+        if (/^#+\s/.test(rawLine)) return renderSegment(0, rawLine.length, 'tok-kw');
+        if (/^\s*-\s/.test(rawLine)) return renderSegment(0, 2, 'tok-prop') + renderSegment(2, rawLine.length);
       }
 
+      let tokenizer = CODE_TOKEN_RE;
+      let classes = CODE_TOKEN_CLASSES;
       if (p.endsWith('.sh') || p.endsWith('.bash') || p.endsWith('.zsh')) {
-        let out = '';
-        let lastIdx = 0;
-        SHELL_TOKEN_RE.lastIndex = 0;
-        let m;
-        while ((m = SHELL_TOKEN_RE.exec(rawLine)) !== null) {
-          if (m[2] && m.index > 0 && !/\s/.test(rawLine[m.index - 1])) {
-            // '#' inside URL/word (e.g. https://...#frag) is NOT a shell comment
-            out += escapeHtml(rawLine.slice(lastIdx, m.index + 1));
-            SHELL_TOKEN_RE.lastIndex = m.index + 1;
-            lastIdx = m.index + 1;
-            continue;
-          }
-          if (m.index > lastIdx) out += escapeHtml(rawLine.slice(lastIdx, m.index));
-          const tok = m[0];
-          if (m[1]) out += `<span class="tok-str">${escapeHtml(tok)}</span>`;
-          else if (m[2]) out += `<span class="tok-cmt">${escapeHtml(tok)}</span>`;
-          else if (m[3]) out += `<span class="tok-prop">${escapeHtml(tok)}</span>`;
-          else if (m[4]) out += `<span class="tok-kw">${escapeHtml(tok)}</span>`;
-          else if (m[5]) out += `<span class="tok-num">${escapeHtml(tok)}</span>`;
-          else out += escapeHtml(tok);
-          lastIdx = SHELL_TOKEN_RE.lastIndex;
-        }
-        if (lastIdx < rawLine.length) out += escapeHtml(rawLine.slice(lastIdx));
-        return out;
-      }
-
-      if (p.endsWith('.css')) {
-        let out = '';
-        let lastIdx = 0;
-        CSS_TOKEN_RE.lastIndex = 0;
-        let m;
-        while ((m = CSS_TOKEN_RE.exec(rawLine)) !== null) {
-          if (m.index > lastIdx) out += escapeHtml(rawLine.slice(lastIdx, m.index));
-          const tok = m[0];
-          if (m[1]) out += `<span class="tok-cmt">${escapeHtml(tok)}</span>`;
-          else if (m[2]) out += `<span class="tok-str">${escapeHtml(tok)}</span>`;
-          else if (m[3]) out += `<span class="tok-prop">${escapeHtml(tok)}</span>`;
-          else if (m[4]) out += `<span class="tok-num">${escapeHtml(tok)}</span>`;
-          else if (m[5]) out += `<span class="tok-kw">${escapeHtml(tok)}</span>`;
-          else if (m[6]) out += `<span class="tok-num">${escapeHtml(tok)}</span>`;
-          else out += escapeHtml(tok);
-          lastIdx = CSS_TOKEN_RE.lastIndex;
-        }
-        if (lastIdx < rawLine.length) out += escapeHtml(rawLine.slice(lastIdx));
-        return out;
-      }
-
-      if (p.endsWith('.py')) {
-        let out = '';
-        let lastIdx = 0;
-        PY_TOKEN_RE.lastIndex = 0;
-        let m;
-        while ((m = PY_TOKEN_RE.exec(rawLine)) !== null) {
-          if (m.index > lastIdx) out += escapeHtml(rawLine.slice(lastIdx, m.index));
-          const tok = m[0];
-          if (m[1]) out += `<span class="tok-cmt">${escapeHtml(tok)}</span>`;
-          else if (m[2]) out += `<span class="tok-str">${escapeHtml(tok)}</span>`;
-          else if (m[3]) out += `<span class="tok-kw">${escapeHtml(tok)}</span>`;
-          else if (m[4]) out += `<span class="tok-typ">${escapeHtml(tok)}</span>`;
-          else if (m[5]) out += `<span class="tok-fn">${escapeHtml(tok)}</span>`;
-          else if (m[6]) out += `<span class="tok-num">${escapeHtml(tok)}</span>`;
-          else out += escapeHtml(tok);
-          lastIdx = PY_TOKEN_RE.lastIndex;
-        }
-        if (lastIdx < rawLine.length) out += escapeHtml(rawLine.slice(lastIdx));
-        return out;
+        tokenizer = SHELL_TOKEN_RE;
+        classes = SHELL_TOKEN_CLASSES;
+      } else if (p.endsWith('.css')) {
+        tokenizer = CSS_TOKEN_RE;
+        classes = CSS_TOKEN_CLASSES;
+      } else if (p.endsWith('.py')) {
+        tokenizer = PY_TOKEN_RE;
+        classes = PY_TOKEN_CLASSES;
       }
 
       let out = '';
-      let lastIdx = 0;
-      CODE_TOKEN_RE.lastIndex = 0;
-      let m;
-      while ((m = CODE_TOKEN_RE.exec(rawLine)) !== null) {
-        if (m.index > lastIdx) out += escapeHtml(rawLine.slice(lastIdx, m.index));
-        const tok = m[0];
-        if (m[1]) out += `<span class="tok-cmt">${escapeHtml(tok)}</span>`;
-        else if (m[2]) out += `<span class="tok-str">${escapeHtml(tok)}</span>`;
-        else if (m[3]) out += `<span class="tok-prop">${escapeHtml(tok)}</span>`;
-        else if (m[4]) out += `<span class="tok-typ">${escapeHtml(tok)}</span>`;
-        else if (m[5]) out += `<span class="tok-kw">${escapeHtml(tok)}</span>`;
-        else if (m[6]) out += `<span class="tok-typ">${escapeHtml(tok)}</span>`;
-        else if (m[7]) out += `<span class="tok-fn">${escapeHtml(tok)}</span>`;
-        else if (m[8]) out += `<span class="tok-num">${escapeHtml(tok)}</span>`;
-        else out += escapeHtml(tok);
-        lastIdx = CODE_TOKEN_RE.lastIndex;
+      let last = 0;
+      tokenizer.lastIndex = 0;
+      let match;
+      while ((match = tokenizer.exec(rawLine)) !== null) {
+        if (tokenizer === SHELL_TOKEN_RE && match[2] && match.index > 0 && !/\s/.test(rawLine[match.index - 1])) {
+          // An inline # in a shell word, such as a URL fragment, starts no comment.
+          tokenizer.lastIndex = match.index + 1;
+          continue;
+        }
+        if (match.index > last) out += renderSegment(last, match.index);
+        const tokenIndex = match.findIndex((value, index) => index > 0 && value !== undefined) - 1;
+        out += renderSegment(match.index, tokenizer.lastIndex, classes[tokenIndex]);
+        last = tokenizer.lastIndex;
       }
-      if (lastIdx < rawLine.length) out += escapeHtml(rawLine.slice(lastIdx));
+      if (last < rawLine.length) out += renderSegment(last, rawLine.length);
       return out;
     }
 
     // =========================================================================
-    // PERMISSION TIERS (T3 Code Style: Plan / Supervised / Auto-accept edits / Full access)
+    // CONVERSATION DISPLAY DENSITY
     // =========================================================================
     // Req 5: T3 Code Conversation Activity & Thinking Display Modes
     const CHAT_DISPLAY_MODES = [
       {
         id: 'expanded',
-        shortLabel: '全展开',
-        label: '全展开轨迹',
-        t3Name: 'Expand all',
+        label: '全展开',
         icon: 'chevrons-up-down',
         desc: '默认展开全部思考过程、只读检索组、工具输出与子代理详情，便于完整审计决策链。'
       },
       {
         id: 'all',
-        shortLabel: '标准',
-        label: '显示全部',
-        t3Name: 'Show all',
+        label: '标准',
         icon: 'layers',
-        desc: 'T3 默认视图：展示完整过程卡片，思考过程与连续只读检索默认折叠为单行摘要。'
+        desc: '展示完整过程卡片，思考与连续只读检索默认折叠为摘要。'
       },
       {
         id: 'compact',
-        shortLabel: '精简',
-        label: '隐藏工具调用',
-        t3Name: 'Hide tool calls',
+        label: '精简',
         icon: 'minimize-2',
         desc: '将思考与常规工具调用收敛为单行「已执行 N 步工作流」折叠条，仅保留对话、变更与异常。'
       },
       {
         id: 'zen',
-        shortLabel: '专注 Zen',
-        label: '专注对话模式',
-        t3Name: 'Zen',
+        label: '专注',
         icon: 'sparkles',
         desc: '隐藏全部思考、工具与中间过渡消息，仅呈现提问与最终回复；待审批、待提问与错误始终可见。'
       }
@@ -960,29 +1059,9 @@
       }
     };
 
-    const PERMISSION_TIERS = [
-      { id: 'plan', label: '只读规划', t3Name: 'Read-only', desc: '新会话若驱动支持权限枚举，优先映射至只读规划档位', icon: 'lock', color: 'var(--text-secondary)' },
-      { id: 'ask', label: '受控监督', t3Name: 'Supervised', desc: '文件修改与敏感命令执行前均暂停并请求人工确认', icon: 'shield', color: 'var(--amber)' },
-      { id: 'auto-edit', label: '自动接受编辑', t3Name: 'Accept edits', desc: '优先映射至自动接受工作区编辑档位（敏感命令仍需审批）', icon: 'file-edit', color: 'var(--accent)' },
-      { id: 'full-auto', label: '完全访问', t3Name: 'Full access', desc: '仅在隔离 Worktree 且目标驱动暴露全放行档位时生效', icon: 'zap', color: 'var(--rose)' }
-    ];
-
     function getHarnessCapabilities(providerId) {
       const cleanId = String(providerId || 'codex').split(':')[0].toLowerCase();
       return HARNESS_CAPABILITIES[cleanId] || HARNESS_CAPABILITIES.codex;
-    }
-
-    function resolveInitialPermissionMode(providerId, prefTierId) {
-      const caps = getHarnessCapabilities(providerId);
-      if (!caps.permissionModes || !caps.permissionModes.length) return null;
-      if (caps.permissionModes.some(m => m.id === prefTierId)) return prefTierId;
-      if (prefTierId === 'plan') return caps.permissionModes[0].id;
-      if (prefTierId === 'full-auto') return caps.permissionModes[caps.permissionModes.length - 1].id;
-      if (prefTierId === 'auto-edit') {
-        const hit = caps.permissionModes.find(m => m.id === 'accept-edits' || m.id === 'workspace-write');
-        if (hit) return hit.id;
-      }
-      return caps.defaultPermissionMode || caps.permissionModes[0].id;
     }
 
     function getPermissionModeMeta(providerId, modeId) {
@@ -991,8 +1070,11 @@
       return caps.permissionModes.find(m => m.id === modeId) || caps.permissionModes.find(m => m.id === caps.defaultPermissionMode) || caps.permissionModes[0];
     }
 
-    function getTierMeta(tierId) {
-      return PERMISSION_TIERS.find(t => t.id === tierId) || PERMISSION_TIERS[1];
+    function getSavedHarnessConfig(harness) {
+      return {
+        customProgram: harness.customProgram || '',
+        defaultPermissionMode: harness.defaultPermissionMode ?? null
+      };
     }
 
     // Standard Server-Driven PermissionOptionWire Presets (#281)
@@ -1163,14 +1245,23 @@
       ]
     };
 
+    const RIGHT_DRAWER_MIN_VIEWPORT = 768;
+    const PANE_DRAWER_BREAKPOINT = 1140;
+    const MIN_CONVERSATION_WIDTH = 420;
+    const PANE_SASH_LAYOUT_WIDTH = 1; // 5px 的拖拽热区与相邻栏各重叠 2px。
+    const LEFT_PANE = { min: 240, max: 360, defaultWidth: 276 };
+    const RIGHT_PANE = { min: 240, max: 640, defaultWidth: 288 };
+    let layoutViewportWidth = window.innerWidth;
+
     const state = {
       theme: 'obsidian',
-      leftSidebarWidth: 276,
-      rightPanelWidth: 288,
+      leftSidebarWidth: LEFT_PANE.defaultWidth,
+      rightPanelWidth: RIGHT_PANE.defaultWidth,
       windowControlsPreset: 'web',
       sidebarOpen: true,
       sidebarSearchExpanded: false,
       rightPanelOpen: true,
+      openPaneDrawer: null,
       rightPanelTab: 'files',
 
       selectedTreeFilePath: 'clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx',
@@ -1348,7 +1439,6 @@
         readingWidth: 780,
         chatDisplayMode: 'all',
         autoCollapseReadOnly: true,
-        defaultPermission: 'ask',
         defaultWorktree: true
       },
 
@@ -2677,7 +2767,7 @@ systemctl --user restart auriga-runner.service`
       const container = document.getElementById('toast-container');
       const el = document.createElement('div');
       const accentColor = tone === 'success' ? 'var(--emerald)' : tone === 'warn' ? 'var(--amber)' : tone === 'error' ? 'var(--rose)' : 'var(--accent)';
-      el.className = 'pointer-events-auto px-3.5 py-2.5 rounded-xl surface-elevated border border-strong shadow-xl t-12 text-main flex items-center gap-2 transition-all duration-200 max-w-sm';
+      el.className = 'px-3.5 py-2.5 rounded-xl surface-elevated border border-strong shadow-xl t-12 text-main flex items-center gap-2 transition-all duration-200 max-w-sm';
       el.innerHTML = `<span class="w-2 h-2 rounded-full shrink-0" style="background:${accentColor};"></span><span class="leading-snug">${escapeHtml(message)}</span>`;
       container.appendChild(el);
       setTimeout(() => { el.style.opacity = '0'; el.style.transform = 'translateY(6px)'; setTimeout(() => el.remove(), 220); }, 2900);
@@ -2966,18 +3056,33 @@ systemctl --user restart auriga-runner.service`
 
 
 
-    function closeFloatingPopovers() {
-      state.nodeScopePopoverOpen = false;
-      state.providerPopoverOpen = false;
-      state.modelPopoverOpen = false;
-      state.effortPopoverOpen = false;
-      state.permissionPopoverOpen = false;
-      state.attachmentPopoverOpen = false;
-      state.worktreePopoverOpen = false;
-      state.chatModePopoverOpen = false;
-      state.sessionMenuThreadId = null;
-      state.atMentionOpen = false;
-      state.openSubagentFilesPopoverId = null;
+    const floatingPopovers = {
+      nodeScopePopoverOpen: ['#node-scope-popover', '#btn-node-scope-trigger'],
+      providerPopoverOpen: ['#provider-popover', '#select-provider'],
+      modelPopoverOpen: ['#model-popover', '#select-model'],
+      effortPopoverOpen: ['#effort-popover', '#select-effort'],
+      permissionPopoverOpen: ['#permission-popover', '#btn-permission-mode'],
+      attachmentPopoverOpen: ['#attachment-popover', '#btn-upload-attachment'],
+      worktreePopoverOpen: ['#worktree-info-popover', '#btn-worktree-mode'],
+      chatModePopoverOpen: ['#chat-mode-popover', '#btn-chat-display-mode'],
+      sessionMenuThreadId: ['#session-context-menu', '[data-open-session-menu]'],
+      atMentionOpen: ['#at-mention-popover', '#composer-input, #btn-attach-context'],
+      openSubagentFilesPopoverId: ['#subagent-files-popover', '[data-toggle-sa-files-pop]']
+    };
+
+    function closeFloatingPopovers(keepTarget = null) {
+      for (const [key, [popover, trigger]] of Object.entries(floatingPopovers)) {
+        if (!state[key] || keepTarget?.closest(`${popover}, ${trigger}`)) continue;
+        state[key] = typeof state[key] === 'boolean' ? false : null;
+        if (key === 'atMentionOpen') renderAtMentionPopover();
+        else document.querySelector(popover)?.classList.add('hidden');
+      }
+    }
+
+    function toggleFloatingPopover(key, openValue = true) {
+      const next = state[key] === openValue ? null : openValue;
+      closeFloatingPopovers();
+      if (next !== null) state[key] = next;
     }
 
     function autoResizeComposerInput() {
@@ -3063,13 +3168,13 @@ systemctl --user restart auriga-runner.service`
         thread.composerEffort = caps.defaultEffort;
       }
       if (caps.permissionModes.length > 0 && !caps.permissionModes.some(m => m.id === thread.permissionTier)) {
-        thread.permissionTier = resolveInitialPermissionMode(thread.provider, state.settings.defaultPermission);
+        thread.permissionTier = getPermissionModeMeta(thread.provider, null)?.id ?? null;
       }
 
       syncComposerInputWithThread(thread);
       state.atMentionOpen = false;
       state.atMentionStartPos = -1;
-      if (window.innerWidth < 768) state.sidebarOpen = false;
+      if (state.openPaneDrawer === 'left') state.openPaneDrawer = null;
       renderAll();
       requestAnimationFrame(() => updateScrollBottomIndicator());
     }
@@ -3082,14 +3187,13 @@ systemctl --user restart auriga-runner.service`
 
     function scrollSelectedModalLineIntoView() {
       const sel = state.fileLineSel;
-      if (!sel || sel.start === null) return;
+      const scroller = document.getElementById('file-modal-code-scroll');
+      if (!sel || sel.start === null || !scroller) return;
       requestAnimationFrame(() => {
-        const modal = document.getElementById('modal-file');
-        if (!modal || modal.classList.contains('hidden')) return;
-        const btn = modal.querySelector(`[data-select-line="${sel.side}:${sel.start}"]`);
-        if (btn && btn.scrollIntoView) {
-          btn.scrollIntoView({ block: 'center', behavior: 'auto' });
-        }
+        if (!scroller.isConnected || !state.activeFileModalPath) return;
+        const btn = scroller.querySelector(`[data-select-line="${sel.side}:${sel.start}"]`);
+        scrollFileCodeTarget(scroller, btn, { revealInline: true });
+        positionFileLineSelectionActions(scroller, btn);
       });
     }
 
@@ -3172,35 +3276,87 @@ systemctl --user restart auriga-runner.service`
       syncTimelineBottomPadding();
     }
 
-    function renderLayoutVisibility() {
-      const sidebar = document.getElementById('left-sidebar');
-      const sashLeft = document.getElementById('sash-left');
-      const rightPanel = document.getElementById('right-panel');
-      const sashRight = document.getElementById('sash-right');
-      const backdrop = document.getElementById('sidebar-backdrop');
-      const isMobile = window.innerWidth < 768;
-
-      sidebar.style.width = state.leftSidebarWidth + 'px';
-      rightPanel.style.width = state.rightPanelWidth + 'px';
-
-      if (isMobile) {
-        sidebar.classList.add('fixed', 'top-10', 'bottom-0', 'left-0');
-        sidebar.style.transform = state.sidebarOpen ? 'translateX(0)' : 'translateX(-100%)';
-        backdrop.classList.toggle('hidden', !state.sidebarOpen);
-        sashLeft.classList.add('hidden');
-        sashLeft.classList.remove('md:block');
-      } else {
-        sidebar.classList.remove('fixed', 'top-10', 'bottom-0', 'left-0');
-        sidebar.style.transform = '';
-        sidebar.classList.toggle('hidden', !state.sidebarOpen);
-        backdrop.classList.add('hidden');
-        sashLeft.classList.toggle('md:block', state.sidebarOpen);
-        sashLeft.classList.toggle('hidden', !state.sidebarOpen);
+    function getPaneLayout() {
+      const viewportWidth = window.innerWidth;
+      const isDrawer = viewportWidth < PANE_DRAWER_BREAKPOINT;
+      const canShowRight = viewportWidth >= RIGHT_DRAWER_MIN_VIEWPORT;
+      const showLeft = isDrawer ? state.openPaneDrawer === 'left' : state.sidebarOpen;
+      const showRight = canShowRight && (isDrawer ? state.openPaneDrawer === 'right' : state.rightPanelOpen);
+      if (isDrawer) {
+        return {
+          isDrawer, canShowRight, showLeft, showRight,
+          leftWidth: state.leftSidebarWidth, rightWidth: state.rightPanelWidth,
+          maxLeftWidth: LEFT_PANE.max, maxRightWidth: RIGHT_PANE.max
+        };
       }
+      const sidebarBudget = viewportWidth - MIN_CONVERSATION_WIDTH - PANE_SASH_LAYOUT_WIDTH;
+      const leftWidth = state.leftSidebarWidth;
+      const leftFootprint = showLeft ? leftWidth + PANE_SASH_LAYOUT_WIDTH : 0;
+      const maxRightWidth = Math.min(RIGHT_PANE.max, sidebarBudget - leftFootprint);
+      const rightWidth = showRight ? Math.min(state.rightPanelWidth, maxRightWidth) : 0;
+      const rightFootprint = showRight ? rightWidth + PANE_SASH_LAYOUT_WIDTH : 0;
+      const maxLeftWidth = Math.min(LEFT_PANE.max, sidebarBudget - rightFootprint);
+      return { isDrawer, canShowRight, showLeft, showRight, leftWidth, rightWidth, maxLeftWidth, maxRightWidth };
+    }
 
-      rightPanel.classList.toggle('hidden', !state.rightPanelOpen);
-      sashRight.classList.toggle('md:block', state.rightPanelOpen && !isMobile);
-      sashRight.classList.toggle('hidden', !state.rightPanelOpen || isMobile);
+    function renderLayoutVisibility() {
+      const layout = getPaneLayout();
+      const sidebar = document.getElementById('left-sidebar');
+      const rightPanel = document.getElementById('right-panel');
+      const rightToggle = document.getElementById('btn-toggle-right');
+      const drawerOpen = layout.isDrawer && (layout.showLeft || layout.showRight);
+
+      sidebar.hidden = !layout.showLeft;
+      sidebar.classList.toggle('sidebar-drawer', layout.isDrawer);
+      sidebar.style.width = `${layout.leftWidth}px`;
+      document.getElementById('btn-toggle-sidebar').setAttribute('aria-expanded', String(layout.showLeft));
+      document.getElementById('sidebar-backdrop').hidden = !drawerOpen;
+      document.getElementById('workspace-conversation').inert = drawerOpen;
+      document.getElementById('sash-left').hidden = layout.isDrawer || !layout.showLeft;
+
+      rightPanel.hidden = !layout.showRight;
+      rightPanel.classList.toggle('sidebar-drawer', layout.isDrawer);
+      rightPanel.style.width = `${layout.rightWidth}px`;
+      document.getElementById('sash-right').hidden = layout.isDrawer || !layout.showRight;
+      rightToggle.hidden = !layout.canShowRight;
+      rightToggle.setAttribute('aria-expanded', String(layout.showRight));
+    }
+
+    function togglePaneDrawer(side) {
+      if (state.openPaneDrawer === side) { closePaneDrawer(); return; }
+      state.openPaneDrawer = side;
+      renderLayoutVisibility();
+      const initialControl = side === 'left' ? 'btn-node-scope-trigger' : `rtab-${state.rightPanelTab}`;
+      document.getElementById(initialControl).focus({ preventScroll: true });
+    }
+
+    function closePaneDrawer() {
+      const side = state.openPaneDrawer;
+      if (!side) return;
+      state.openPaneDrawer = null;
+      renderLayoutVisibility();
+      document.getElementById(side === 'left' ? 'btn-toggle-sidebar' : 'btn-toggle-right').focus({ preventScroll: true });
+    }
+
+    function toggleSidebar() {
+      if (getPaneLayout().isDrawer) { togglePaneDrawer('left'); return; }
+      state.sidebarOpen = !state.sidebarOpen;
+      renderLayoutVisibility();
+    }
+
+    function toggleRightPanel() {
+      const layout = getPaneLayout();
+      if (!layout.canShowRight) return;
+      if (layout.isDrawer) { togglePaneDrawer('right'); return; }
+      state.rightPanelOpen = !state.rightPanelOpen;
+      renderLayoutVisibility();
+    }
+
+    function closeRightPanel() {
+      if (getPaneLayout().isDrawer) { closePaneDrawer(); return; }
+      state.rightPanelOpen = false;
+      renderLayoutVisibility();
+      document.getElementById('btn-toggle-right').focus({ preventScroll: true });
     }
 
     function renderSessionRowHtml(t) {
@@ -3310,25 +3466,25 @@ systemctl --user restart auriga-runner.service`
         all: activeScoped.length,
         blocked: approvalCount + questionCount,
         running: activeScoped.filter(t => t.status === 'running').length,
-        done: activeScoped.filter(t => t.status === 'done' || t.status === 'idle').length,
-        archived: archivedScoped.length
+        done: activeScoped.filter(t => t.status === 'done' || t.status === 'idle').length
       };
       const filters = [
         { id: 'all', label: `全部 ${counts.all}` },
         { id: 'approval', label: `待介入 ${counts.blocked}`, dot: approvalCount > 0 ? 'var(--amber)' : 'var(--cyan)' },
         { id: 'running', label: `运行 ${counts.running}`, dot: 'var(--accent)' },
-        { id: 'done', label: `已完成 ${counts.done}`, dot: 'var(--emerald)' },
-        { id: 'archived', label: counts.archived > 0 ? `已归档 ${counts.archived}` : '已归档' }
+        { id: 'done', label: `已完成 ${counts.done}`, dot: 'var(--emerald)' }
       ];
       document.getElementById('sidebar-status-filters').innerHTML = filters.map(f => {
-        const active = state.statusFilter === f.id || (f.id === 'blocked' && state.statusFilter === 'approval');
+        const active = state.statusFilter === f.id || (f.id === 'approval' && state.statusFilter === 'blocked');
         return `
-          <button data-status-filter="${f.id}" class="px-2 py-1 rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${active ? 'surface-card text-main border border-strong font-medium' : 'text-dim hover:text-sub border border-transparent'}">
-            ${f.dot ? `<span class="w-1.5 h-1.5 rounded-full" style="background:${f.dot};"></span>` : ''}
+          <button type="button" data-status-filter="${f.id}" aria-pressed="${active}" aria-controls="sidebar-tree-container" class="px-1.5 py-1 rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${active ? 'surface-card text-main border border-strong font-medium' : 'text-sub hover:text-main border border-transparent'}">
+            ${f.dot ? `<span class="w-1 h-1 rounded-full shrink-0" style="background:${f.dot};"></span>` : ''}
             <span>${f.label}</span>
           </button>
         `;
       }).join('');
+      document.getElementById('btn-sidebar-archive').setAttribute('aria-pressed', state.statusFilter === 'archived');
+      document.getElementById('sidebar-archive-count').textContent = archivedScoped.length || '';
 
       const q = state.searchQuery.trim().toLowerCase();
       const poolForFilter = state.statusFilter === 'archived' ? archivedScoped : activeScoped;
@@ -3349,7 +3505,7 @@ systemctl --user restart auriga-runner.service`
           <div class="p-5 text-center space-y-2.5 t-12">
             <div class="text-sub font-medium">尚未连接任何环境节点</div>
             <div class="t-11 text-dim">在宿主机执行 <code class="font-mono-code">auri remote pairing-code</code> 后粘贴配对码接入。</div>
-            <button type="button" data-open-pair-empty class="px-3 py-1.5 rounded-lg text-white t-11 font-medium" style="background: var(--accent);">粘贴配对码接入节点</button>
+            <button type="button" data-open-pair-empty class="btn-primary px-3 py-1.5 rounded-lg t-11 font-medium">粘贴配对码接入节点</button>
           </div>
         `;
         return;
@@ -3552,7 +3708,7 @@ systemctl --user restart auriga-runner.service`
               ${state.desktopStartupMode === 'remote_only' ? `
                 <button type="button" id="btn-empty-enable-local-host" class="px-3.5 py-2 rounded-xl surface-card border border-strong text-main t-12 font-medium hover-surface">开启本机宿主</button>
               ` : ''}
-              <button type="button" data-open-pair-empty class="px-4 py-2 rounded-xl text-white t-12 font-medium" style="background: var(--accent);">粘贴配对码连接远程主机</button>
+              <button type="button" data-open-pair-empty class="btn-primary px-4 py-2 rounded-xl t-12 font-medium">粘贴配对码连接远程主机</button>
             </div>
           </div>
         ` : `
@@ -3563,7 +3719,7 @@ systemctl --user restart auriga-runner.service`
             </div>
             <div class="flex items-center justify-center gap-2">
               ${state.statusFilter !== 'all' ? `<button type="button" data-status-filter="all" class="px-3.5 py-1.5 rounded-xl surface-card border border-strong t-12 text-main">返回全部会话</button>` : ''}
-              <button type="button" data-open-new-empty class="px-3.5 py-1.5 rounded-xl text-white t-12 font-medium" style="background: var(--accent);">新建项目会话</button>
+              <button type="button" data-open-new-empty class="btn-primary px-3.5 py-1.5 rounded-xl t-12 font-medium">新建项目会话</button>
             </div>
           </div>
         `;
@@ -3587,15 +3743,15 @@ systemctl --user restart auriga-runner.service`
           <div class="flex items-center gap-2 min-w-0">
             <span title="运行环境：${escapeHtml(node.name)}" class="px-2 py-0.5 rounded-md t-11 font-medium flex items-center gap-1.5 shrink-0 select-none" style="${nodePillStyle}">
               <i data-lucide="${nodeIcon}" class="w-3 h-3"></i>
-              <span>${escapeHtml(nodeLabel)}</span>
+              <span class="max-w-24 truncate">${escapeHtml(nodeLabel)}</span>
             </span>
             <span class="w-2 h-2 rounded-full shrink-0 ${st.pulse ? 'animate-pulse-dot' : ''}" style="background:${st.color};"></span>
-            <h1 class="t-14 font-semibold text-main truncate">${escapeHtml(thread.title)}</h1>
-            <button id="btn-worktree-mode" title="查看工作区拓扑详情或基于当前分支 Fork 新 Worktree" class="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md surface-card border border-hairline hover:border-strong font-mono-code t-11 text-sub hover:text-main shrink-0 select-none">
+            <h1 class="t-14 font-semibold text-main truncate" title="${escapeHtml(thread.title)}">${escapeHtml(thread.title)}</h1>
+            <button id="btn-worktree-mode" title="工作区拓扑 · ${escapeHtml(thread.branch)}" aria-label="查看工作区拓扑详情" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md surface-card border border-hairline hover:border-strong font-mono-code t-11 text-sub hover:text-main shrink-0 select-none">
               <i data-lucide="${isWt ? 'git-branch' : 'folder'}" class="w-3 h-3" style="color: ${isWt ? 'var(--accent)' : 'var(--text-muted)'};"></i>
-              <span>${escapeHtml(thread.branch)}</span>
+              <span class="thread-header-detail max-w-32 truncate">${escapeHtml(thread.branch)}</span>
               ${(thread.additions > 0 || thread.deletions > 0) ? `
-                <span class="inline-flex items-center gap-1 pl-1.5 border-l border-hairline">
+                <span class="thread-header-detail inline-flex items-center gap-1 pl-1.5 border-l border-hairline">
                   ${thread.additions > 0 ? `<span style="color:var(--diff-add-text);">+${thread.additions}</span>` : ''}
                   ${thread.deletions > 0 ? `<span style="color:var(--diff-del-text);">-${thread.deletions}</span>` : ''}
                 </span>
@@ -3609,7 +3765,7 @@ systemctl --user restart auriga-runner.service`
               return `
                 <button id="btn-chat-display-mode" title="切换对话流过程展示模式 (T3 Code 风格)" class="h-7 px-2.5 rounded-lg t-12 font-medium border flex items-center gap-1.5 transition-colors ${isNonDefault ? 'text-main' : 'surface-card border-hairline hover:border-strong text-sub hover:text-main'}" style="${isNonDefault ? 'background: var(--accent-soft); border-color: var(--accent-border); color: var(--text-primary);' : ''}">
                   <i data-lucide="${dm.icon}" class="w-3.5 h-3.5" style="color: ${isNonDefault ? 'var(--accent)' : 'var(--text-secondary)'};"></i>
-                  <span class="hidden md:inline">${escapeHtml(dm.shortLabel)}</span>
+                  <span class="thread-header-detail">${escapeHtml(dm.label)}</span>
                   <i data-lucide="chevron-down" class="w-3 h-3 text-dim"></i>
                 </button>
               `;
@@ -4009,7 +4165,7 @@ systemctl --user restart auriga-runner.service`
                         <span class="t-11 text-dim">${truncatedCount > 0 ? `后续共有 ${truncatedCount} 条关联记录，点击下一步选择回退范围` : '重发后将立即开启新轮次'}</span>
                         <div class="flex items-center gap-2">
                           <button id="btn-cancel-msg-edit" class="px-2.5 py-1 rounded-lg surface-chrome border border-hairline t-12 text-sub hover:text-main">取消</button>
-                          <button data-save-msg-edit="${ev.id}" class="px-3 py-1 rounded-lg t-12 font-medium text-white" style="background: var(--accent);">重新发送...</button>
+                          <button data-save-msg-edit="${ev.id}" class="btn-primary px-3 py-1 rounded-lg t-12 font-medium">重新发送...</button>
                         </div>
                       </div>
                     `}
@@ -4441,17 +4597,12 @@ systemctl --user restart auriga-runner.service`
               ${isSaExpanded ? `
                 <div class="p-3 border-t border-hairline surface-code grid grid-cols-1 gap-2">
                   ${subs.map(sa => {
-                    const isWait = sa.status === 'waiting_approval';
-                    const isRun = sa.status === 'running';
-                    const stCol = isWait ? 'var(--amber)' : isRun ? 'var(--accent)' : 'var(--emerald)';
-                    const stBg = isWait ? 'var(--amber-soft)' : isRun ? 'var(--accent-soft)' : 'var(--emerald-soft)';
-                    const stTxt = isWait ? '待审批' : isRun ? '运行中' : '已完成';
                     const cleanDriver = canonicalHarnessName(sa.providerId || 'codex');
                     return `
                       <button data-open-subagent-modal="${escapeHtml(sa.id)}" class="w-full p-3 rounded-xl surface-card border border-hairline hover:border-strong text-left transition-all space-y-1.5">
                         <div class="flex items-center justify-between gap-2">
                           <div class="flex items-center gap-2 min-w-0">
-                            <span class="w-2 h-2 rounded-full shrink-0 ${isWait || isRun ? 'animate-pulse-dot' : ''}" style="background:${stCol};"></span>
+                            ${renderSubagentStatus(sa.status, true)}
                             <span class="t-12 font-semibold text-main">${escapeHtml(sa.role)}</span>
                             <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded surface-chrome border border-hairline t-11 text-sub">
                               ${renderHarnessMonochromeSvg(sa.providerId || 'codex', 'w-3 h-3')}
@@ -4461,7 +4612,7 @@ systemctl --user restart auriga-runner.service`
                           </div>
                           <div class="flex items-center gap-2 shrink-0 t-11">
                             ${sa.duration ? `<span class="font-mono-code text-dim">${escapeHtml(sa.duration)}</span>` : ''}
-                            <span class="px-1.5 py-0.5 rounded font-medium" style="background:${stBg}; color:${stCol};">${stTxt}</span>
+                            ${renderSubagentStatus(sa.status)}
                             <i data-lucide="arrow-up-right" class="w-3.5 h-3.5 text-dim"></i>
                           </div>
                         </div>
@@ -4683,6 +4834,35 @@ systemctl --user restart auriga-runner.service`
       }).join('');
     }
 
+    function renderUnifiedApprovalDiff(rawDiff, filePath) {
+      let oldLines = 0;
+      let newLines = 0;
+      return rawDiff.split(/\r?\n/).map(line => {
+        const hunk = line.match(/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/);
+        if (hunk) {
+          oldLines = Number(hunk[1] ?? 1);
+          newLines = Number(hunk[2] ?? 1);
+          return `<span class="approval-patch-line diff-hunk-bar text-sub">${escapeHtml(line)}</span>`;
+        }
+
+        const sign = line[0];
+        if (sign === '+' && newLines > 0) {
+          newLines--;
+          return `<span class="approval-patch-line diff-bar-add"><span style="color:var(--diff-add-text);">+</span>${highlightSourceLine(line.slice(1), filePath)}</span>`;
+        }
+        if (sign === '-' && oldLines > 0) {
+          oldLines--;
+          return `<span class="approval-patch-line diff-bar-del"><span style="color:var(--diff-del-text);">-</span>${highlightSourceLine(line.slice(1), filePath)}</span>`;
+        }
+        if (sign === ' ' && oldLines > 0 && newLines > 0) {
+          oldLines--;
+          newLines--;
+          return `<span class="approval-patch-line"> ${highlightSourceLine(line.slice(1), filePath)}</span>`;
+        }
+        return `<span class="approval-patch-line text-sub">${escapeHtml(line)}</span>`;
+      }).join('\n');
+    }
+
     function renderApprovalPayloadBox(aprEv) {
       if (!aprEv) return '';
       const isPatch = aprEv.payloadType === 'patch';
@@ -4699,7 +4879,7 @@ systemctl --user restart auriga-runner.service`
               </span>
             </div>
             ${patchCollapsed ? '' : `
-              <pre class="p-3 font-mono-code t-12 leading-5 overflow-x-auto m-0 text-main">${escapeHtml(rawDiffText)}</pre>
+              <pre class="py-2 font-mono-code t-12 leading-5 overflow-x-auto m-0 text-main"><code class="block min-w-full w-max">${renderUnifiedApprovalDiff(rawDiffText, aprEv.filePath)}</code></pre>
             `}
           </div>
         `;
@@ -4739,7 +4919,7 @@ systemctl --user restart auriga-runner.service`
               <i data-lucide="lock" class="w-3 h-3"></i> 接管后可 Fork
             </button>
           ` : `
-            <button id="btn-fork-from-header" class="px-3 py-1.5 rounded-lg text-white font-medium t-11 flex items-center gap-1 hover:opacity-90" style="background: var(--accent);">
+            <button id="btn-fork-from-header" class="btn-primary px-3 py-1.5 rounded-lg font-medium t-11 flex items-center gap-1">
               <i data-lucide="git-fork" class="w-3.5 h-3.5"></i> Fork 新 Worktree
             </button>
           `}
@@ -5193,7 +5373,7 @@ systemctl --user restart auriga-runner.service`
               <span>加入排队</span>
             </button>
             ${caps.supports_mid_turn_steer ? `
-              <button id="btn-steer-prompt" title="向运行中的任务实时补充纠偏指令 (${MOD_LABEL}Enter)" class="h-7 px-2.5 rounded-lg t-11 font-medium text-white flex items-center gap-1 shrink-0 whitespace-nowrap hover:opacity-90" style="background: var(--accent);">
+              <button id="btn-steer-prompt" title="向运行中的任务实时补充纠偏指令 (${MOD_LABEL}Enter)" class="btn-primary h-7 px-2.5 rounded-lg t-11 font-medium flex items-center gap-1 shrink-0 whitespace-nowrap">
                 <i data-lucide="corner-down-right" class="w-3.5 h-3.5 shrink-0"></i>
                 <span>转向纠偏</span>
               </button>
@@ -5209,7 +5389,7 @@ systemctl --user restart auriga-runner.service`
         }
       } else if (thread.isExternalPreview) {
         group.innerHTML = hasDraft ? `
-          <button id="btn-send-prompt" title="发送首条消息并接管为正式会话" class="h-7 px-3 rounded-lg t-12 font-medium text-white flex items-center gap-1 transition-opacity hover:opacity-90" style="background: var(--accent);">
+          <button id="btn-send-prompt" title="发送首条消息并接管为正式会话" class="btn-primary h-7 px-3 rounded-lg t-12 font-medium flex items-center gap-1">
             <span>发送并接管</span>
             <i data-lucide="arrow-up" class="w-3.5 h-3.5"></i>
           </button>
@@ -5221,7 +5401,7 @@ systemctl --user restart auriga-runner.service`
         `;
       } else {
         group.innerHTML = `
-          <button id="btn-send-prompt" class="h-7 px-3 rounded-lg t-12 font-medium text-white flex items-center gap-1 transition-opacity hover:opacity-90" style="background: var(--accent);">
+          <button id="btn-send-prompt" class="btn-primary h-7 px-3 rounded-lg t-12 font-medium flex items-center gap-1">
             <span>发送</span>
             <i data-lucide="arrow-up" class="w-3.5 h-3.5"></i>
           </button>
@@ -5255,17 +5435,19 @@ systemctl --user restart auriga-runner.service`
 
     function renderAtMentionPopover() {
       const pop = document.getElementById('at-mention-popover');
+      const status = document.getElementById('at-mention-status');
+      const matches = state.atMentionOpen ? getFilteredAtFiles() : [];
+      const emptyMessage = state.atMentionOpen && !matches.length ? '无匹配文件' : '';
+      if (status.textContent !== emptyMessage) status.textContent = emptyMessage;
       updateScrollBottomIndicator();
       if (!state.atMentionOpen) { pop.classList.add('hidden'); return; }
-      const matches = getFilteredAtFiles();
-      if (!matches.length) { pop.classList.add('hidden'); return; }
       if (state.atMentionSelectedIndex >= matches.length) state.atMentionSelectedIndex = 0;
 
       pop.classList.remove('hidden');
       pop.innerHTML = `
-        <div class="px-3 py-1.5 border-b border-hairline surface-chrome flex items-center justify-between t-11 text-dim">
-          <span>引用工作区文件 · ↑↓ 选择 · Enter 插入</span>
-          <span class="font-mono-code">@${escapeHtml(state.atMentionQuery)}</span>
+        <div class="px-3 py-1.5 border-b border-hairline surface-chrome flex items-center justify-between gap-2 t-11 text-dim">
+          <span>${matches.length ? '引用工作区文件 · ↑↓ 选择 · Enter 插入' : '引用工作区文件'}</span>
+          <span class="font-mono-code min-w-0 truncate">@${escapeHtml(state.atMentionQuery)}</span>
         </div>
         <div class="max-h-48 overflow-y-auto p-1 space-y-0.5">
           ${matches.map((f, idx) => {
@@ -5281,7 +5463,7 @@ systemctl --user restart auriga-runner.service`
                 ${cm && (f.add || f.del) ? `<span class="font-mono-code t-11 shrink-0 flex items-center gap-1">${f.add > 0 ? `<span style="color:var(--diff-add-text);">+${f.add}</span>` : ''}${f.del > 0 ? `<span style="color:var(--diff-del-text);">-${f.del}</span>` : ''}</span>` : ''}
               </button>
             `;
-          }).join('')}
+          }).join('') || `<div class="p-4 text-center t-12 text-sub" aria-hidden="true">${emptyMessage}</div>`}
         </div>
       `;
     }
@@ -5335,7 +5517,7 @@ systemctl --user restart auriga-runner.service`
     }
 
     // Word-level intraline diff highlighter (@pierre/diffs wordAlt style!)
-    function renderWordDiffPair(oldStr, newStr, filePath, searchQuery) {
+    function getWordDiffRange(oldStr, newStr) {
       const a = String(oldStr ?? '');
       const b = String(newStr ?? '');
       let pre = 0;
@@ -5344,26 +5526,15 @@ systemctl --user restart auriga-runner.service`
       let suf = 0;
       while (suf < (minLen - pre) && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
 
-      const aMid = a.slice(pre, a.length - suf);
-      const bMid = b.slice(pre, b.length - suf);
-      if ((!aMid && !bMid) || (pre === 0 && suf === 0)) {
-        return {
-          oldHtml: applySearchHighlight(highlightSourceLine(a, filePath), a, searchQuery),
-          newHtml: applySearchHighlight(highlightSourceLine(b, filePath), b, searchQuery)
-        };
-      }
-      const head = highlightSourceLine(a.slice(0, pre), filePath);
-      const tail = highlightSourceLine(a.slice(a.length - suf), filePath);
-      const oldHtml = `${head}${aMid ? `<span class="diff-word-del">${highlightSourceLine(aMid, filePath)}</span>` : ''}${tail}`;
-      const newHtml = `${head}${bMid ? `<span class="diff-word-add">${highlightSourceLine(bMid, filePath)}</span>` : ''}${tail}`;
+      if ((pre === a.length && pre === b.length) || (pre === 0 && suf === 0)) return null;
       return {
-        oldHtml: applySearchHighlight(oldHtml, a, searchQuery),
-        newHtml: applySearchHighlight(newHtml, b, searchQuery)
+        oldRange: { start: pre, end: a.length - suf, className: 'diff-word-del' },
+        newRange: { start: pre, end: b.length - suf, className: 'diff-word-add' }
       };
     }
 
-    // Annotate paired del/add blocks with intraline word-diff HTML & fold long context runs into Hunks
-    function buildAnnotatedDiffRows(file, searchQuery) {
+    // Mark paired changes before the renderer highlights each complete source line.
+    function buildAnnotatedDiffRows(file) {
       const rawRows = computeLineDiff(file.origContent || '', file.content || '', file.changeType);
       // Pair adjacent single/matching del & add lines for word-level highlights
       let idx = 0;
@@ -5379,9 +5550,9 @@ systemctl --user restart auriga-runner.service`
           for (let k = 0; k < pairCount; k++) {
             const dRow = rawRows[delStart + k];
             const aRow = rawRows[addStart + k];
-            const wd = renderWordDiffPair(dRow.text, aRow.text, file.path, searchQuery);
-            dRow.customHtml = wd.oldHtml;
-            aRow.customHtml = wd.newHtml;
+            const range = getWordDiffRange(dRow.text, aRow.text);
+            dRow.changeRange = range?.oldRange;
+            aRow.changeRange = range?.newRange;
           }
         } else {
           idx++;
@@ -5421,7 +5592,7 @@ systemctl --user restart auriga-runner.service`
             </div>
             <div class="t-14 font-semibold text-main">该文件已在本轮删除（-${file.del || 0} 行）</div>
             <div class="t-12 text-sub max-w-md mx-auto">当前版本已移除此文件。切换至右上角 <strong>Split</strong> 对比视图即可查看被删除的完整旧源码（只读检视模式）。</div>
-            <button type="button" data-set-file-view="split" class="px-3.5 py-1.5 rounded-lg t-12 font-medium text-white" style="background: var(--accent);">切换至 Split 查看被删代码</button>
+            <button type="button" data-set-file-view="split" class="btn-primary px-3.5 py-1.5 rounded-lg t-12 font-medium">切换至 Split 查看被删代码</button>
           </div>
         `;
       }
@@ -5439,12 +5610,11 @@ systemctl --user restart auriga-runner.service`
             const isAdded = addedSet.has(ln);
             const isBlockStart = isAdded && !addedSet.has(ln - 1);
             const blockAttr = isBlockStart ? `data-diff-change-block="${srcChangeBlockIdx++}"` : '';
-            const barCls = isSelected ? 'diff-bar-sel' : (isAdded ? 'diff-bar-add' : '');
-            const rowBg = (!isSelected && isAdded) ? 'background: var(--diff-add-bg);' : '';
+            const barCls = `${isAdded ? 'diff-bar-add' : ''} ${isSelected ? 'diff-bar-sel' : ''}`;
             const codeHtml = applySearchHighlight(highlightSourceLine(line, file.path), line, sq);
             return `
-              <div ${blockAttr} class="flex items-stretch diff-table-row ${barCls}" style="${rowBg}">
-                <button type="button" data-select-line="new:${ln}" title="点击选中第 ${ln} 行 · Shift+点击区间连选" class="w-12 px-2.5 py-0.5 text-right text-dim hover:text-main diff-gutter-cell shrink-0 cursor-pointer flex items-center justify-end gap-1 group/ln">
+              <div ${blockAttr} class="flex items-stretch diff-table-row ${barCls}">
+                <button type="button" data-select-line="new:${ln}" aria-pressed="${isSelected}" title="点击选中第 ${ln} 行 · Shift+点击区间连选" class="w-12 px-2.5 py-0.5 text-right text-dim hover:text-main diff-gutter-cell shrink-0 cursor-pointer flex items-center justify-end gap-1 group/ln">
                   <span class="opacity-0 group-hover/ln:opacity-100 t-11" style="color:var(--accent);">@</span>
                   <span>${ln}</span>
                 </button>
@@ -5471,7 +5641,7 @@ systemctl --user restart auriga-runner.service`
         `;
       }
       const sq = state.fileModalSearchOpen ? state.fileModalSearchQuery : '';
-      const rows = buildAnnotatedDiffRows(file, sq);
+      const rows = buildAnnotatedDiffRows(file);
       const pairs = computeSplitDiffPairs(rows);
       const wrapCls = state.fileModalWrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre';
 
@@ -5565,13 +5735,12 @@ systemctl --user restart auriga-runner.service`
 
             const L = p.left;
             const R = p.right;
-            const selR = R && R.newLn && isModalLineSelected('new', R.newLn);
+            const selR = Boolean(R && isModalLineSelected('new', R.newLn));
             const barL = (L && L.type === 'del') ? 'diff-bar-del' : '';
-            const barR = selR ? 'diff-bar-sel' : (R && R.type === 'add' ? 'diff-bar-add' : '');
+            const barR = `${R && R.type === 'add' ? 'diff-bar-add' : ''} ${selR ? 'diff-bar-sel' : ''}`;
             const bgL = (L && L.type === 'del') ? 'background:var(--diff-del-bg);' : '';
-            const bgR = selR ? '' : (R && R.type === 'add' ? 'background:var(--diff-add-bg);' : '');
-            const htmlL = L ? (L.customHtml || applySearchHighlight(highlightSourceLine(L.text, file.path), L.text, sq)) : '';
-            const htmlR = R ? (R.customHtml || applySearchHighlight(highlightSourceLine(R.text, file.path), R.text, sq)) : '';
+            const htmlL = L ? applySearchHighlight(highlightSourceLine(L.text, file.path, L.changeRange), L.text, sq) : '';
+            const htmlR = R ? applySearchHighlight(highlightSourceLine(R.text, file.path, R.changeRange), R.text, sq) : '';
             const blockAttr = p.changeBlockIdx !== undefined ? `data-diff-change-block="${p.changeBlockIdx}"` : '';
 
             return `
@@ -5584,9 +5753,9 @@ systemctl --user restart auriga-runner.service`
                   ` : `<div class="w-10 diff-gutter-cell shrink-0"></div><div class="flex-1 py-0.5"></div>`}
                 </div>
 
-                <div class="flex items-stretch overflow-x-auto ${R ? `diff-table-row ${barR}` : 'diff-empty-hatch'}" style="${bgR}">
+                <div class="flex items-stretch overflow-x-auto ${R ? `diff-table-row ${barR}` : 'diff-empty-hatch'}">
                   ${R ? `
-                    <button type="button" data-select-line="new:${R.newLn}" title="选中新版本第 ${R.newLn} 行" class="w-10 px-1.5 py-0.5 text-right text-dim hover:text-main diff-gutter-cell shrink-0 cursor-pointer">${R.newLn}</button>
+                    <button type="button" data-select-line="new:${R.newLn}" aria-pressed="${selR}" title="选中新版本第 ${R.newLn} 行" class="w-10 px-1.5 py-0.5 text-right text-dim hover:text-main diff-gutter-cell shrink-0 cursor-pointer">${R.newLn}</button>
                     <span class="w-5 py-0.5 text-center select-none shrink-0 font-semibold" style="color:${R.type === 'add' ? 'var(--diff-add-text)' : 'var(--text-muted)'};">${R.type === 'add' ? '+' : ' '}</span>
                     <div class="pr-3 py-0.5 flex-1 text-main ${wrapCls}">${htmlR || ' '}</div>
                   ` : `<div class="w-10 diff-gutter-cell shrink-0"></div><div class="flex-1 py-0.5"></div>`}
@@ -5735,22 +5904,17 @@ systemctl --user restart auriga-runner.service`
             <span>点击查看执行轨迹</span>
           </div>
           ${subagents.map(sa => {
-            const isWait = sa.status === 'waiting_approval';
-            const isRun = sa.status === 'running';
-            const stColor = isWait ? 'var(--amber)' : isRun ? 'var(--accent)' : 'var(--status-done-muted)';
-            const stBg = isWait ? 'var(--amber-soft)' : isRun ? 'var(--accent-soft)' : 'var(--bg-chrome)';
-            const stText = isWait ? '待审批' : isRun ? '运行中' : '已完成';
             const cleanDriver = canonicalHarnessName(sa.providerId || 'codex');
             const lastMsg = sa.summary || ((sa.messages && sa.messages.length) ? sa.messages[sa.messages.length - 1].text : '');
             return `
               <button data-open-subagent-modal="${escapeHtml(sa.id)}" class="w-full px-3 py-2.5 rounded-xl surface-card border border-hairline hover:border-strong text-left transition-colors space-y-1.5">
                 <div class="flex items-center justify-between gap-2">
                   <span class="flex items-center gap-2 min-w-0">
-                    <span class="w-2 h-2 rounded-full shrink-0 ${isWait || isRun ? 'animate-pulse-dot' : ''}" style="background:${stColor};"></span>
+                    ${renderSubagentStatus(sa.status, true)}
                     <span class="font-semibold text-main truncate">${escapeHtml(sa.role)}</span>
                   </span>
                   <span class="flex items-center gap-1.5 shrink-0">
-                    <span class="px-1.5 py-0.5 rounded t-11 font-medium" style="background:${stBg}; color:${isWait || isRun ? stColor : 'var(--text-secondary)'};">${stText}</span>
+                    ${renderSubagentStatus(sa.status)}
                     <i data-lucide="arrow-up-right" class="w-3.5 h-3.5 text-dim"></i>
                   </span>
                 </div>
@@ -5772,6 +5936,16 @@ systemctl --user restart auriga-runner.service`
     // SUBAGENT & MAXIMIZED SOURCE MODALS
     // =========================================================================
     // Req 2: 2-Pane Subagent Workbench — Shell Unified with #modal-file, Conversation Unified with Main Agent!
+    function renderSubagentStatus(status, dotOnly = false) {
+      const active = status === 'waiting_approval' || status === 'running';
+      const tone = active ? status : 'done';
+      if (dotOnly) {
+        return `<span class="subagent-status-dot w-2 h-2 rounded-full shrink-0 ${active ? 'animate-pulse-dot' : ''}" data-status="${tone}" aria-hidden="true"></span>`;
+      }
+      const label = tone === 'waiting_approval' ? '待审批' : tone === 'running' ? '运行中' : '已完成';
+      return `<span class="subagent-status t-11" data-status="${tone}">${label}</span>`;
+    }
+
     function renderSubagentModal() {
       const modal = document.getElementById('modal-subagent');
       const thread = getActiveThread();
@@ -5783,11 +5957,7 @@ systemctl --user restart auriga-runner.service`
       modal.classList.remove('hidden');
 
       const saIdx = allSubs.findIndex(s => s.id === sa.id);
-      const isWait = sa.status === 'waiting_approval';
       const isRun = sa.status === 'running';
-      const stColor = isWait ? 'var(--amber)' : isRun ? 'var(--accent)' : 'var(--emerald)';
-      const stBg = isWait ? 'var(--amber-soft)' : isRun ? 'var(--accent-soft)' : 'var(--emerald-soft)';
-      const stText = isWait ? '待审批' : isRun ? '运行中' : '已完成';
       const cleanDriver = canonicalHarnessName(sa.providerId || 'codex');
       const modelLabel = sa.model || thread.model || 'auto';
       const saDisplayMode = state.subagentModalFilter || state.settings.chatDisplayMode || 'all';
@@ -5823,7 +5993,7 @@ systemctl --user restart auriga-runner.service`
               <i data-lucide="panel-left" class="w-4 h-4"></i>
             </button>
             <div class="h-4 w-px surface-card border-r border-hairline shrink-0"></div>
-            <span class="w-2 h-2 rounded-full shrink-0 ${isWait || isRun ? 'animate-pulse-dot' : ''}" style="background:${stColor};"></span>
+            ${renderSubagentStatus(sa.status, true)}
             <span class="t-13 font-semibold text-main truncate">${escapeHtml(sa.role)}</span>
             <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md surface-chrome border border-hairline t-11 text-sub shrink-0">
               ${renderHarnessMonochromeSvg(sa.providerId || 'codex', 'w-3 h-3')}
@@ -5831,7 +6001,7 @@ systemctl --user restart auriga-runner.service`
               <span class="text-dim">·</span>
               <span class="font-mono-code text-main">${escapeHtml(modelLabel)}</span>
             </span>
-            <span class="px-2 py-0.5 rounded-full t-11 font-medium shrink-0" style="background:${stBg}; color:${stColor};">${stText}</span>
+            ${renderSubagentStatus(sa.status)}
           </div>
 
           <div class="flex items-center gap-1.5 shrink-0">
@@ -5842,7 +6012,7 @@ systemctl --user restart auriga-runner.service`
                 return `
                   <button type="button" data-sa-filter="${m.id}" title="${escapeHtml(m.desc)}" class="px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors ${active ? 'surface-card text-main font-semibold border border-strong shadow-sm' : 'text-sub hover:text-main border border-transparent'}">
                     <i data-lucide="${m.icon}" class="w-3 h-3"></i>
-                    <span>${escapeHtml(m.shortLabel)}</span>
+                    <span>${escapeHtml(m.label)}</span>
                   </button>
                 `;
               }).join('')}
@@ -5876,15 +6046,12 @@ systemctl --user restart auriga-runner.service`
               <div class="flex-1 overflow-y-auto p-1.5 space-y-1">
                 ${allSubs.map(item => {
                   const active = item.id === sa.id;
-                  const iWait = item.status === 'waiting_approval';
-                  const iRun = item.status === 'running';
-                  const dotCol = iWait ? 'var(--amber)' : iRun ? 'var(--accent)' : 'var(--emerald)';
                   const dName = canonicalHarnessName(item.providerId || 'codex');
                   return `
                     <button type="button" data-modal-pick-subagent="${escapeHtml(item.id)}" class="w-full p-2.5 rounded-xl text-left transition-all space-y-1 border ${active ? 'surface-card border-strong shadow-sm' : 'btn-ghost border-transparent'}" style="${active ? 'box-shadow: inset 2px 0 0 var(--accent);' : ''}">
                       <div class="flex items-center justify-between gap-1.5">
                         <span class="flex items-center gap-1.5 min-w-0">
-                          <span class="w-2 h-2 rounded-full shrink-0 ${iWait || iRun ? 'animate-pulse-dot' : ''}" style="background:${dotCol};"></span>
+                          ${renderSubagentStatus(item.status, true)}
                           <span class="t-12 font-semibold text-main truncate">${escapeHtml(item.role)}</span>
                         </span>
                         <span class="font-mono-code t-11 text-dim shrink-0">${escapeHtml(item.duration || '')}</span>
@@ -5930,7 +6097,7 @@ systemctl --user restart auriga-runner.service`
                   +${touchedPaths.length - 2}
                 </button>
                 ${state.openSubagentFilesPopoverId === sa.id ? `
-                  <div class="absolute right-0 bottom-full mb-1.5 w-64 rounded-xl surface-elevated popover-shadow p-1.5 z-40 space-y-0.5 text-left">
+                  <div id="subagent-files-popover" class="absolute right-0 bottom-full mb-1.5 w-64 rounded-xl surface-elevated popover-shadow p-1.5 z-40 space-y-0.5 text-left">
                     <div class="px-2 py-1 border-b border-hairline font-sans t-11 text-dim">全部关联文件 (${touchedPaths.length})</div>
                     ${touchedPaths.map(fp => `
                       <button type="button" data-sa-open-file="${escapeHtml(fp)}" class="w-full px-2 py-1.5 rounded-lg hover-surface flex items-center gap-2 font-mono-code t-11 text-main text-left">
@@ -5992,9 +6159,7 @@ systemctl --user restart auriga-runner.service`
       const scroller = document.getElementById('file-modal-code-scroll');
       if (scroller) {
         const target = scroller.querySelector(`[data-diff-change-block="${state.fileDiffBlockCursor}"]`);
-        if (target && target.scrollIntoView) {
-          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
+        scrollFileCodeTarget(scroller, target, { smooth: true });
       }
       const badgeEl = document.getElementById('file-diff-block-label');
       if (badgeEl) badgeEl.textContent = `${state.fileDiffBlockCursor + 1}/${total}`;
@@ -6021,13 +6186,34 @@ systemctl --user restart auriga-runner.service`
       return false;
     }
 
+    function fitFileCodeInline(targetBounds, scrollBounds) {
+      if (targetBounds.left < scrollBounds.left) return targetBounds.left - scrollBounds.left;
+      if (targetBounds.right > scrollBounds.right) return targetBounds.right - scrollBounds.right;
+      return 0;
+    }
+
+    function scrollFileCodeTarget(scroller, target, { revealInline = false, smooth = false } = {}) {
+      if (!target) return;
+      const viewport = scroller.getBoundingClientRect();
+      if (revealInline) {
+        const row = target.closest('.diff-table-row');
+        if (row && row.scrollWidth > row.clientWidth) {
+          row.scrollLeft += fitFileCodeInline(target.getBoundingClientRect(), row.getBoundingClientRect());
+        }
+      }
+      const bounds = target.getBoundingClientRect();
+      scroller.scrollTo({
+        top: scroller.scrollTop + bounds.top - viewport.top - (scroller.clientHeight - bounds.height) / 2,
+        left: scroller.scrollLeft + (revealInline ? fitFileCodeInline(bounds, viewport) : 0),
+        behavior: smooth ? 'smooth' : 'auto'
+      });
+    }
+
     function scrollCurrentFileSearchMatchIntoView(smooth = false) {
       const scroller = document.getElementById('file-modal-code-scroll');
       if (!scroller) return;
       const activeMark = scroller.querySelector(`mark[data-search-hit-idx="${state.fileModalSearchIdx || 0}"]`);
-      if (activeMark && activeMark.scrollIntoView) {
-        activeMark.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' });
-      }
+      scrollFileCodeTarget(scroller, activeMark, { revealInline: true, smooth });
     }
 
     function stepFileSearchMatch(delta) {
@@ -6125,6 +6311,83 @@ systemctl --user restart auriga-runner.service`
       return arr.slice(Math.max(0, sel.start - 1), sel.end).join('\n');
     }
 
+    function renderFileLineSelectionActions(file) {
+      const { start, end } = state.fileLineSel;
+      if (start === null || end === null) return '';
+      const rangeSuffix = formatLineSelectionSuffix();
+      const selCount = end - start + 1;
+      return `
+        <div class="file-selection-toolbar absolute left-1/2 -translate-x-1/2 z-20 w-[min(640px,calc(100%-1.5rem))] rounded-xl surface-elevated popover-shadow p-2 space-y-2 select-none">
+          <div class="flex flex-wrap items-center justify-between gap-2 t-12 px-1">
+            <span class="flex items-center gap-2">
+              <span class="px-2 py-0.5 rounded-md font-mono-code t-11 font-semibold" style="background: var(--accent-soft); color: var(--accent);">
+                L${state.fileLineSel.start}${state.fileLineSel.end !== state.fileLineSel.start ? `-L${state.fileLineSel.end}` : ''} (${selCount} 行)
+              </span>
+              <span class="t-11 text-sub hidden sm:inline">Shift+点击同侧行号可扩展区间</span>
+            </span>
+            <div class="flex items-center gap-1.5">
+              <button type="button" id="btn-copy-selected-lines" class="px-2 py-1 rounded-lg surface-chrome border border-hairline hover:border-strong t-11 text-sub hover:text-main flex items-center gap-1">
+                <i data-lucide="copy" class="w-3 h-3"></i>
+                <span>复制选区</span>
+              </button>
+              <button type="button" id="btn-toggle-line-ask" class="px-2.5 py-1 rounded-lg surface-chrome border border-strong t-11 text-main hover-surface flex items-center gap-1">
+                <i data-lucide="message-square-plus" class="w-3 h-3" style="color: var(--cyan);"></i>
+                <span>追问选区</span>
+              </button>
+              <button type="button" data-attach-file="${escapeHtml(file.path + rangeSuffix)}" data-close-on-attach="true" class="btn-primary px-2.5 py-1 rounded-lg t-11 font-semibold flex items-center gap-1">
+                <i data-lucide="at-sign" class="w-3 h-3"></i>
+                <span>引用回对话</span>
+              </button>
+              <button type="button" id="btn-clear-line-sel" title="取消选行" class="btn-ghost p-1 rounded text-dim hover:text-main"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+            </div>
+          </div>
+          ${state.fileModalAskOpen ? `
+            <div class="flex items-center gap-2 pt-1.5 border-t border-hairline">
+              <input id="modal-line-ask-input" type="text" value="${escapeHtml(state.fileModalAskDraft)}" placeholder="针对选中代码行输入修改意见或问题（回车填入对话输入框）..." class="flex-1 min-w-0 h-8 px-2.5 rounded-lg surface-chrome border border-hairline t-12 text-main placeholder:text-dim focus:border-strong" />
+              <button type="button" id="btn-submit-line-ask" class="h-8 px-3 rounded-lg t-12 font-medium text-slate-950 shrink-0" style="background: var(--cyan);">带选区填入对话</button>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    function positionFileLineSelectionActions(scroller, selectedButton) {
+      const toolbar = document.querySelector('.file-selection-toolbar');
+      if (!selectedButton || !toolbar || !scroller.isConnected) return;
+      const { bottom } = scroller.getBoundingClientRect();
+      const line = selectedButton.getBoundingClientRect();
+      const toolbarTop = bottom - toolbar.offsetHeight - 0.75 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+      toolbar.dataset.placement = line.top < bottom && line.bottom > toolbarTop ? 'top' : 'bottom';
+    }
+
+    function updateFileLineSelection(selectedButton = null) {
+      const file = findFileInTree(getActiveModalTree(), state.activeFileModalPath);
+      if (!file) return;
+      const scroller = document.getElementById('file-modal-code-scroll');
+      for (const button of scroller.querySelectorAll('[data-select-line]')) {
+        const [side, line] = button.dataset.selectLine.split(':');
+        const selected = isModalLineSelected(side, Number(line));
+        button.setAttribute('aria-pressed', String(selected));
+        button.parentElement.classList.toggle('diff-bar-sel', selected);
+      }
+      const actions = document.getElementById('file-modal-selection-actions');
+      actions.innerHTML = renderFileLineSelectionActions(file);
+      if (window.lucide) window.lucide.createIcons();
+      if (selectedButton) actions.dataset.selectedLine = selectedButton.dataset.selectLine;
+      const selectedLine = actions.dataset.selectedLine || `new:${state.fileLineSel.anchor}`;
+      const anchor = scroller.querySelector(`[data-select-line="${selectedLine}"]`);
+      positionFileLineSelectionActions(scroller, anchor);
+      requestAnimationFrame(() => positionFileLineSelectionActions(scroller, anchor));
+    }
+
+    function clearFileLineSelection() {
+      const anchor = state.fileLineSel.anchor;
+      state.fileLineSel = { side: 'new', anchor: null, start: null, end: null };
+      state.fileModalAskOpen = false;
+      updateFileLineSelection();
+      if (anchor !== null) document.querySelector(`[data-select-line="new:${anchor}"]`)?.focus({ preventScroll: true });
+    }
+
     function renderFileModal() {
       const modal = document.getElementById('modal-file');
       if (!state.activeFileModalPath) { modal.classList.add('hidden'); return; }
@@ -6139,9 +6402,6 @@ systemctl --user restart auriga-runner.service`
       const changedFiles = allFiles.filter(f => !!f.changeType);
       const navFiles = getModalNavigableFiles(tree);
       const navFileIdx = navFiles.findIndex(f => f.path === file.path);
-      const rangeSuffix = formatLineSelectionSuffix();
-      const hasLineSel = state.fileLineSel.start !== null && state.fileLineSel.end !== null;
-      const selCount = hasLineSel ? (state.fileLineSel.end - state.fileLineSel.start + 1) : 0;
       const vMode = state.fileModalViewMode === 'split' ? 'split' : 'source';
       const modalTreeHtml = renderModalFileTreeNodes(tree, file.path, 0, state.fileModalSidebarFilter === 'changed');
       const changeBlockCount = countFileChangeBlocks(file, vMode);
@@ -6166,26 +6426,23 @@ systemctl --user restart auriga-runner.service`
 
       document.getElementById('modal-file-card').innerHTML = `
         <!-- TOP HEADER BAR -->
-        <div class="h-12 px-3.5 border-b border-hairline surface-sidebar flex items-center justify-between gap-3 shrink-0 select-none">
+        <div class="file-review-header min-h-12 px-3 border-b border-hairline surface-sidebar items-center gap-2 shrink-0 select-none">
           <div class="flex items-center gap-2 min-w-0">
             ${state.returnToSubagentId ? `
               <button type="button" id="btn-back-to-subagent" title="返回刚才查看的子 Agent 对话详情" class="h-7 px-2.5 rounded-lg surface-chrome border border-strong text-main t-11 font-medium flex items-center gap-1 hover-surface shrink-0">
                 <i data-lucide="arrow-left" class="w-3.5 h-3.5" style="color: var(--accent);"></i>
-                <span>返回子 Agent</span>
+                <span class="hidden sm:inline">返回子 Agent</span>
               </button>
             ` : ''}
-            <button type="button" id="btn-toggle-modal-sidebar" title="${state.fileModalSidebarOpen ? '收起左侧目录树' : '展开左侧目录树'}" class="btn-ghost p-1.5 rounded-lg text-sub hover:text-main shrink-0">
+            <button type="button" id="btn-toggle-modal-sidebar" title="${state.fileModalSidebarOpen ? '收起左侧目录树' : '展开左侧目录树'}" class="hidden sm:inline-flex btn-ghost p-1.5 rounded-lg text-sub hover:text-main shrink-0">
               <i data-lucide="panel-left" class="w-4 h-4"></i>
             </button>
-            <div class="h-4 w-px surface-card border-r border-hairline shrink-0"></div>
+            <div class="hidden sm:block h-4 w-px surface-card border-r border-hairline shrink-0"></div>
             <i data-lucide="file-code-2" class="w-4 h-4 shrink-0" style="color: ${cm ? cm.color : 'var(--accent)'};"></i>
             <div class="flex items-baseline gap-1.5 min-w-0 font-mono-code">
               ${shortBreadcrumb ? `<span class="t-11 text-dim truncate hidden md:inline" title="${escapeHtml(dirPrefix)}">${escapeHtml(shortBreadcrumb)}</span>` : ''}
               <span class="t-13 font-semibold text-main truncate ${file.changeType === 'deleted' ? 'line-through opacity-75' : ''}" title="${escapeHtml(file.path)}">${escapeHtml(file.name)}</span>
             </div>
-            <button type="button" data-copy-path="${escapeHtml(file.path)}" title="复制文件相对路径" class="btn-ghost p-1 rounded text-dim hover:text-main shrink-0">
-              <i data-lucide="copy" class="w-3 h-3"></i>
-            </button>
             ${(file.add || file.del) ? `
               <span class="font-mono-code t-11 shrink-0 flex items-center gap-1">
                 ${file.add ? `<span style="color:var(--diff-add-text);">+${file.add}</span>` : ''}
@@ -6205,20 +6462,20 @@ systemctl --user restart auriga-runner.service`
               return `
                 <span title="来自时间线文件变更卡的不可变轮次快照，不受后续工作区还原或覆写影响" class="px-2 py-0.5 rounded-md t-11 font-medium shrink-0 flex items-center gap-1" style="background: var(--cyan-soft); color: var(--cyan); border: 1px solid var(--cyan-border);">
                   <i data-lucide="history" class="w-3 h-3"></i>
-                  <span>${escapeHtml(snapLabel)}</span>
+                  <span class="hidden lg:inline">${escapeHtml(snapLabel)}</span>
                 </span>
               `;
             })() : ''}
           </div>
 
-          <div class="flex items-center gap-1.5 shrink-0">
+          <div class="file-review-toolbar flex flex-wrap items-center gap-1.5 min-w-0">
             <!-- View Mode Segmented Switcher: Strictly 源码 (Default) & Split ONLY! -->
             <div class="flex items-center rounded-lg surface-chrome border border-hairline p-0.5 t-11">
-              <button type="button" data-set-file-view="source" class="px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors ${vMode === 'source' ? 'surface-card text-main font-semibold border border-strong shadow-sm' : 'text-sub hover:text-main border border-transparent'}">
+              <button type="button" data-set-file-view="source" aria-pressed="${vMode === 'source'}" class="px-2 sm:px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors ${vMode === 'source' ? 'surface-card text-main font-semibold border border-strong shadow-sm' : 'text-sub hover:text-main border border-transparent'}">
                 <i data-lucide="code-2" class="w-3 h-3"></i>
                 <span>源码</span>
               </button>
-              <button type="button" data-set-file-view="split" class="px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors ${vMode === 'split' ? 'surface-card text-main font-semibold border border-strong shadow-sm' : 'text-sub hover:text-main border border-transparent'}">
+              <button type="button" data-set-file-view="split" aria-pressed="${vMode === 'split'}" class="px-2 sm:px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors ${vMode === 'split' ? 'surface-card text-main font-semibold border border-strong shadow-sm' : 'text-sub hover:text-main border border-transparent'}">
                 <i data-lucide="columns-2" class="w-3 h-3"></i>
                 <span>Split</span>
               </button>
@@ -6233,18 +6490,6 @@ systemctl --user restart auriga-runner.service`
               </div>
             ` : ''}
 
-            ${canFoldContext ? `
-              <button type="button" id="btn-toggle-all-context" title="${contextExpandedState ? '折叠未修改上下文行' : '展开全部未修改上下文行'}" class="h-7 px-2 rounded-lg border t-11 flex items-center gap-1 transition-colors ${contextExpandedState ? 'surface-card text-main border-strong' : 'surface-chrome text-sub border-hairline hover:text-main'}">
-                <i data-lucide="${contextExpandedState ? 'chevrons-down-up' : 'chevrons-up-down'}" class="w-3.5 h-3.5"></i>
-                <span class="hidden xl:inline">${contextExpandedState ? '折叠上下文' : '展开上下文'}</span>
-              </button>
-            ` : ''}
-
-            <!-- Wrap & Find Toggles -->
-            <button type="button" id="btn-toggle-modal-wrap" title="切换自动换行 (Word Wrap)" class="h-7 px-2 rounded-lg border t-11 flex items-center gap-1 transition-colors ${state.fileModalWrap ? 'surface-card text-main border-strong' : 'surface-chrome text-sub border-hairline hover:text-main'}">
-              <i data-lucide="wrap-text" class="w-3.5 h-3.5"></i>
-              <span class="hidden xl:inline">换行</span>
-            </button>
             <button type="button" id="btn-toggle-modal-search" title="页内搜索代码 (Ctrl+F)" class="h-7 px-2 rounded-lg border t-11 flex items-center gap-1 transition-colors ${state.fileModalSearchOpen ? 'surface-card text-main border-strong' : 'surface-chrome text-sub border-hairline hover:text-main'}">
               <i data-lucide="search" class="w-3.5 h-3.5"></i>
             </button>
@@ -6256,12 +6501,27 @@ systemctl --user restart auriga-runner.service`
               <button type="button" data-modal-nav-change="1" title="下一个文件 (])" class="btn-ghost px-1.5 py-0.5 rounded text-sub hover:text-main"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i></button>
             </div>
 
-            <span title="工作区文件采用安全只读模式检视" class="hidden lg:inline-flex items-center gap-1 px-2 py-1 rounded-lg surface-chrome border border-hairline t-11 text-dim">
-              <i data-lucide="eye" class="w-3 h-3"></i>
-              <span>只读检视</span>
-            </span>
-            <button type="button" id="btn-close-file-modal" title="关闭审阅窗 (Esc)" class="btn-ghost p-1.5 rounded-lg text-dim hover:text-main"><i data-lucide="x" class="w-4 h-4"></i></button>
+            <details id="file-review-more" class="file-review-more relative z-40 ml-auto">
+              <summary title="更多审阅操作" aria-label="更多审阅操作" class="btn-ghost h-7 w-7 rounded-md text-sub hover:text-main flex items-center justify-center cursor-pointer">
+                <i data-lucide="ellipsis" class="w-4 h-4"></i>
+              </summary>
+              <div class="absolute right-0 top-full mt-1 w-40 p-1 rounded-lg surface-elevated border border-strong popover-shadow t-12">
+                <button type="button" data-copy-path="${escapeHtml(file.path)}" class="btn-ghost w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-left text-main">
+                  <i data-lucide="copy" class="w-3.5 h-3.5"></i><span>复制文件相对路径</span>
+                </button>
+                <button type="button" id="btn-toggle-modal-wrap" class="btn-ghost w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-left text-main">
+                  <i data-lucide="wrap-text" class="w-3.5 h-3.5"></i><span>${state.fileModalWrap ? '关闭自动换行' : '开启自动换行'}</span>
+                </button>
+                ${canFoldContext ? `
+                  <button type="button" id="btn-toggle-all-context" class="btn-ghost w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-left text-main">
+                    <i data-lucide="${contextExpandedState ? 'chevrons-down-up' : 'chevrons-up-down'}" class="w-3.5 h-3.5"></i>
+                    <span>${contextExpandedState ? '折叠上下文' : '展开全部上下文'}</span>
+                  </button>
+                ` : ''}
+              </div>
+            </details>
           </div>
+          <button type="button" id="btn-close-file-modal" title="关闭审阅窗 (Esc)" class="btn-ghost h-8 w-8 rounded-lg text-dim hover:text-main inline-flex items-center justify-center"><i data-lucide="x" class="w-4 h-4"></i></button>
         </div>
 
         <!-- INLINE FIND-IN-FILE BAR (Supports Enter / Shift+Enter Match Navigation!) -->
@@ -6283,7 +6543,7 @@ systemctl --user restart auriga-runner.service`
         ` : ''}
 
         <!-- 2-PANE BODY: LEFT FILE SWITCHER + RIGHT CODE/DIFF CANVAS -->
-        <div class="flex-1 flex min-h-0 overflow-hidden">
+        <div class="flex-1 flex min-h-0 overflow-clip">
           ${state.fileModalSidebarOpen ? `
             <aside class="w-[252px] shrink-0 border-r border-hairline surface-sidebar flex flex-col min-h-0 hidden sm:flex select-none">
               <div class="p-2 border-b border-hairline flex items-center gap-1 t-11">
@@ -6302,40 +6562,7 @@ systemctl --user restart auriga-runner.service`
               ${bodyHtml}
             </div>
 
-            <!-- FLOATING CONTEXTUAL LINE-SELECTION ACTION BAR (GitHub / Cursor / Pierre Diffs Style!) -->
-            ${hasLineSel ? `
-              <div class="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(640px,calc(100%-1.5rem))] rounded-xl surface-elevated popover-shadow p-2 space-y-2 select-none">
-                <div class="flex flex-wrap items-center justify-between gap-2 t-12 px-1">
-                  <span class="flex items-center gap-2">
-                    <span class="px-2 py-0.5 rounded-md font-mono-code t-11 font-semibold" style="background: var(--accent-soft); color: var(--accent);">
-                      L${state.fileLineSel.start}${state.fileLineSel.end !== state.fileLineSel.start ? `-L${state.fileLineSel.end}` : ''} (${selCount} 行)
-                    </span>
-                    <span class="t-11 text-sub hidden sm:inline">Shift+点击同侧行号可扩展区间</span>
-                  </span>
-                  <div class="flex items-center gap-1.5">
-                    <button type="button" id="btn-copy-selected-lines" class="px-2 py-1 rounded-lg surface-chrome border border-hairline hover:border-strong t-11 text-sub hover:text-main flex items-center gap-1">
-                      <i data-lucide="copy" class="w-3 h-3"></i>
-                      <span>复制选区</span>
-                    </button>
-                    <button type="button" id="btn-toggle-line-ask" class="px-2.5 py-1 rounded-lg surface-chrome border border-strong t-11 text-main hover-surface flex items-center gap-1">
-                      <i data-lucide="message-square-plus" class="w-3 h-3" style="color: var(--cyan);"></i>
-                      <span>追问选区</span>
-                    </button>
-                    <button type="button" data-attach-file="${escapeHtml(file.path + rangeSuffix)}" data-close-on-attach="true" class="px-2.5 py-1 rounded-lg t-11 font-semibold text-white flex items-center gap-1 hover:opacity-90" style="background: var(--accent);">
-                      <i data-lucide="at-sign" class="w-3 h-3"></i>
-                      <span>引用回对话</span>
-                    </button>
-                    <button type="button" id="btn-clear-line-sel" title="取消选行" class="btn-ghost p-1 rounded text-dim hover:text-main"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
-                  </div>
-                </div>
-                ${state.fileModalAskOpen ? `
-                  <div class="flex items-center gap-2 pt-1.5 border-t border-hairline">
-                    <input id="modal-line-ask-input" type="text" value="${escapeHtml(state.fileModalAskDraft)}" placeholder="针对选中代码行输入修改意见或问题（回车填入对话输入框）..." class="flex-1 h-8 px-2.5 rounded-lg surface-chrome border border-hairline t-12 text-main placeholder:text-dim focus:border-strong" />
-                    <button type="button" id="btn-submit-line-ask" class="h-8 px-3 rounded-lg t-12 font-medium text-slate-950 shrink-0" style="background: var(--cyan);">带选区填入对话</button>
-                  </div>
-                ` : ''}
-              </div>
-            ` : ''}
+            <div id="file-modal-selection-actions">${renderFileLineSelectionActions(file)}</div>
           </div>
         </div>
 
@@ -6352,7 +6579,7 @@ systemctl --user restart auriga-runner.service`
               <i data-lucide="copy" class="w-3 h-3"></i>
               <span>复制全文</span>
             </button>
-            <button type="button" data-attach-file="${escapeHtml(file.path)}" data-close-on-attach="true" class="px-2.5 py-0.5 rounded font-medium text-white flex items-center gap-1 hover:opacity-90" style="background: var(--accent);">
+            <button type="button" data-attach-file="${escapeHtml(file.path)}" data-close-on-attach="true" class="btn-primary px-2.5 py-0.5 rounded font-medium flex items-center gap-1">
               <i data-lucide="at-sign" class="w-3 h-3"></i>
               <span>引用整份文件</span>
             </button>
@@ -6470,7 +6697,7 @@ systemctl --user restart auriga-runner.service`
           </div>
           <div class="flex justify-end gap-2 select-none">
             <button id="btn-cancel-rename" class="px-3 py-1.5 rounded-lg surface-card border border-hairline text-sub hover:text-main">取消</button>
-            <button id="btn-confirm-rename" class="px-3.5 py-1.5 rounded-lg text-white font-medium" style="background: var(--accent);">保存</button>
+            <button id="btn-confirm-rename" class="btn-primary px-3.5 py-1.5 rounded-lg font-medium">保存</button>
           </div>
         </div>
       `;
@@ -6500,7 +6727,7 @@ systemctl --user restart auriga-runner.service`
         <div class="p-5 space-y-3.5 t-12">
           <p class="text-main leading-relaxed">${isHardDelete
             ? '此操作不可逆，将从控制面永久擦除该会话元数据与事件历史记录。'
-            : '归档操作可逆：会话将移入左侧「已归档」筛选视图，随时可执行取消归档恢复。'}</p>
+            : '会话将移入左侧「归档箱」，可随时取消归档。'}</p>
           <div class="rounded-xl surface-code border border-hairline px-3.5 py-2.5 space-y-1.5">
             <div class="font-medium text-main truncate">${escapeHtml(t.title)}</div>
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1 t-11 font-mono-code text-sub">
@@ -6531,7 +6758,7 @@ systemctl --user restart auriga-runner.service`
 
           <div class="flex justify-end gap-2 pt-1 select-none">
             <button id="btn-cancel-archive" class="px-3 py-1.5 rounded-lg surface-card border border-hairline text-sub hover:text-main">取消</button>
-            <button id="btn-confirm-archive" class="px-3.5 py-1.5 rounded-lg text-white font-medium hover:opacity-90 flex items-center gap-1.5" style="background: ${isHardDelete ? 'var(--rose)' : 'var(--accent)'};">
+            <button id="btn-confirm-archive" class="px-3.5 py-1.5 rounded-lg font-medium flex items-center gap-1.5 ${isHardDelete ? 'text-white hover:opacity-90' : 'btn-primary'}" ${isHardDelete ? 'style="background: var(--rose);"' : ''}>
               <i data-lucide="${isHardDelete ? 'trash-2' : 'archive'}" class="w-3.5 h-3.5"></i>
               <span>${isHardDelete ? '确认彻底删除' : '确认归档'}</span>
             </button>
@@ -6555,9 +6782,14 @@ systemctl --user restart auriga-runner.service`
 
     function renderNewThreadModal() {
       const modal = document.getElementById('modal-new-thread');
-      modal.classList.toggle('hidden', !state.newThreadModalOpen);
-      if (!state.newThreadModalOpen) return;
+      if (!state.newThreadModalOpen) {
+        closeWorkbenchDialog(modal);
+        return;
+      }
+      renderWorkbenchDialogContent(modal, renderNewThreadContent);
+    }
 
+    function renderNewThreadContent() {
       const d = state.newThreadDraft;
       const isFork = !!d.forkFromThreadId;
       const srcThread = isFork ? state.threads.find(t => t.id === d.forkFromThreadId) : null;
@@ -6595,10 +6827,10 @@ systemctl --user restart auriga-runner.service`
           <div class="px-5 py-3.5 border-b border-hairline flex items-center justify-between select-none">
             <div class="flex items-center gap-2 min-w-0">
               <i data-lucide="git-fork" class="w-4 h-4 shrink-0" style="color: var(--accent);"></i>
-              <h2 class="t-16 font-semibold text-main truncate">Fork 会话</h2>
+              <h2 id="new-thread-heading" class="t-16 font-semibold text-main truncate">Fork 会话</h2>
               <span class="px-2 py-0.5 rounded-full t-11 font-mono-code surface-card border border-hairline text-sub shrink-0">${canNativeContextFork ? `原生分叉 · 继承 ${forkSliceCount} 条上下文` : '独立 Worktree 全新会话'}</span>
             </div>
-            <button id="btn-close-new-thread" class="btn-ghost p-1 rounded text-dim hover:text-main"><i data-lucide="x" class="w-4 h-4"></i></button>
+            <button type="button" id="btn-close-new-thread" aria-label="关闭分叉会话弹窗" class="btn-ghost p-1 rounded text-dim hover:text-main"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
 
           <div class="p-5 space-y-3.5 t-12 max-h-[80vh] overflow-y-auto">
@@ -6674,7 +6906,7 @@ systemctl --user restart auriga-runner.service`
                   </button>
                 </div>
               </div>
-              <input id="new-thread-new-branch" type="text" value="${escapeHtml(d.newBranchName)}" placeholder="${escapeHtml(ruleSuggestion)}" class="w-full h-9 px-3 rounded-lg surface-card border border-hairline text-main font-mono-code placeholder:text-dim focus:border-strong" />
+              <input id="new-thread-new-branch" type="text" autofocus value="${escapeHtml(d.newBranchName)}" placeholder="${escapeHtml(ruleSuggestion)}" class="w-full h-9 px-3 rounded-lg surface-card border border-hairline text-main font-mono-code placeholder:text-dim focus:border-strong" />
               <div class="flex flex-col gap-0.5 pt-0.5 t-11 text-dim">
                 <span>建议规则：<code class="font-mono-code text-sub">fork/&lt;原分支语义&gt;-&lt;harness&gt;-f&lt;序号&gt;</code>，支持直接修改</span>
                 <span class="font-mono-code truncate">隔离路径：<span id="fork-wt-path-preview" class="text-sub">${escapeHtml(wtPreviewPath)}</span></span>
@@ -6688,7 +6920,7 @@ systemctl --user restart auriga-runner.service`
 
             <div class="flex justify-end gap-2 pt-1 select-none">
               <button id="btn-cancel-new-thread" class="px-3 py-1.5 rounded-lg surface-card border border-hairline text-sub hover:text-main">取消</button>
-              <button id="btn-confirm-new-thread" ${nodeOnline ? '' : 'disabled'} class="px-4 py-1.5 rounded-lg text-white font-medium flex items-center gap-1.5 ${nodeOnline ? 'hover:opacity-90' : 'opacity-45 cursor-not-allowed'}" style="background: var(--accent);">
+              <button id="btn-confirm-new-thread" ${nodeOnline ? '' : 'disabled'} class="btn-primary px-4 py-1.5 rounded-lg font-medium flex items-center gap-1.5 ${nodeOnline ? '' : 'opacity-45 cursor-not-allowed'}">
                 <i data-lucide="${nodeOnline ? 'git-fork' : 'wifi-off'}" class="w-3.5 h-3.5"></i>
                 <span>${nodeOnline ? (canNativeContextFork ? '确认原生 Fork' : '在独立 Worktree 新建会话') : '节点离线，请先重连'}</span>
               </button>
@@ -6707,15 +6939,15 @@ systemctl --user restart auriga-runner.service`
         <div class="px-5 py-3.5 border-b border-hairline flex items-center justify-between select-none">
           <div class="flex items-center gap-2">
             <i data-lucide="folder-git-2" class="w-4 h-4" style="color: var(--accent);"></i>
-            <h2 class="t-16 font-semibold text-main">新建项目会话</h2>
+            <h2 id="new-thread-heading" class="t-16 font-semibold text-main">新建项目会话</h2>
           </div>
-          <button id="btn-close-new-thread" class="btn-ghost p-1 rounded text-dim hover:text-main"><i data-lucide="x" class="w-4 h-4"></i></button>
+          <button type="button" id="btn-close-new-thread" aria-label="关闭新建会话弹窗" class="btn-ghost p-1 rounded text-dim hover:text-main"><i data-lucide="x" class="w-4 h-4"></i></button>
         </div>
 
         <div class="p-5 space-y-4 t-12 max-h-[80vh] overflow-y-auto">
           <div>
-            <label class="block text-sub mb-1 select-none">会话标题（可选）</label>
-            <input id="new-thread-title" type="text" value="${escapeHtml(d.title)}" placeholder="例如：重构远程节点重连状态机..." class="w-full h-8 px-2.5 rounded-lg surface-card border border-hairline text-main focus:border-strong" />
+            <label for="new-thread-title" class="block text-sub mb-1 select-none">会话标题（可选）</label>
+            <input id="new-thread-title" type="text" autofocus value="${escapeHtml(d.title)}" placeholder="例如：重构远程节点重连状态机..." class="w-full h-8 px-2.5 rounded-lg surface-card border border-hairline text-main focus:border-strong" />
           </div>
 
           <div class="space-y-1.5 select-none">
@@ -6810,7 +7042,7 @@ systemctl --user restart auriga-runner.service`
 
           <div class="flex justify-end gap-2 pt-1 select-none">
             <button id="btn-cancel-new-thread" class="px-3 py-1.5 rounded-lg surface-card border border-hairline text-sub hover:text-main">取消</button>
-            <button id="btn-confirm-new-thread" ${nodeOnline ? '' : 'disabled'} class="px-3.5 py-1.5 rounded-lg text-white font-medium flex items-center gap-1.5 ${nodeOnline ? 'hover:opacity-90' : 'opacity-45 cursor-not-allowed'} disabled:opacity-45" style="background: var(--accent);">
+            <button id="btn-confirm-new-thread" ${nodeOnline ? '' : 'disabled'} class="btn-primary px-3.5 py-1.5 rounded-lg font-medium flex items-center gap-1.5 ${nodeOnline ? '' : 'opacity-45 cursor-not-allowed'} disabled:opacity-45">
               <i data-lucide="${nodeOnline ? 'plus' : 'wifi-off'}" class="w-3.5 h-3.5"></i>
               <span>${nodeOnline ? '创建项目会话' : '节点离线，请先重连'}</span>
             </button>
@@ -6821,9 +7053,14 @@ systemctl --user restart auriga-runner.service`
 
     function renderSettingsModal() {
       const modal = document.getElementById('modal-settings');
-      modal.classList.toggle('hidden', !state.settingsModalOpen);
-      if (!state.settingsModalOpen) return;
+      if (!state.settingsModalOpen) {
+        closeWorkbenchDialog(modal);
+        return;
+      }
+      renderWorkbenchDialogContent(modal, renderSettingsContent);
+    }
 
+    function renderSettingsContent() {
       const onlineCount = state.nodes.filter(n => n.status === 'online').length;
       const navGroups = [
         { group: '环境与驱动', items: [
@@ -6844,7 +7081,7 @@ systemctl --user restart auriga-runner.service`
           ${g.items.map(item => {
             const active = state.settingsTab === item.id;
             return `
-              <button data-settings-tab="${item.id}" class="w-full px-2.5 py-1.5 rounded-lg text-left t-12 font-medium flex items-center justify-between gap-2 transition-colors ${active ? 'surface-card text-main border border-strong' : 'text-sub btn-ghost border border-transparent'}">
+              <button type="button" data-settings-nav-item="${item.id}" data-settings-tab="${item.id}" ${active ? 'aria-current="page"' : ''} class="w-full px-2.5 py-1.5 rounded-lg text-left t-12 font-medium flex items-center justify-between gap-2 transition-colors ${active ? 'surface-card text-main border border-strong' : 'text-sub btn-ghost border border-transparent'}">
                 <span class="flex items-center gap-2">
                   <i data-lucide="${item.icon}" class="w-3.5 h-3.5" style="color: ${active ? 'var(--accent)' : 'var(--text-muted)'};"></i>
                   <span>${item.label}</span>
@@ -6857,7 +7094,7 @@ systemctl --user restart auriga-runner.service`
       `).join('');
 
       const allItems = navGroups.flatMap(g => g.items);
-      const mobileTabs = `<div class="flex sm:hidden gap-1.5 p-4 pb-0 overflow-x-auto select-none">${allItems.map(item => `<button data-settings-tab="${item.id}" class="px-2.5 py-1.5 rounded-lg t-12 font-medium whitespace-nowrap ${state.settingsTab === item.id ? 'surface-card text-main border border-strong' : 'text-sub border border-hairline'}">${item.label}</button>`).join('')}</div>`;
+      const mobileTabs = `<nav aria-label="设置导航" class="flex sm:hidden shrink-0 gap-1.5 px-4 pt-4 pb-1 overflow-x-auto select-none">${allItems.map(item => `<button type="button" data-settings-nav-item="${item.id}" data-settings-tab="${item.id}" ${state.settingsTab === item.id ? 'aria-current="page"' : ''} class="px-2.5 py-1.5 rounded-lg t-12 font-medium whitespace-nowrap ${state.settingsTab === item.id ? 'surface-card text-main border border-strong' : 'text-sub border border-hairline'}">${item.label}</button>`).join('')}</nav>`;
       const content = document.getElementById('settings-content');
 
       // =======================================================================
@@ -6873,10 +7110,9 @@ systemctl --user restart auriga-runner.service`
         const renderHarnessRow = (h) => {
           const isExpanded = state.expandedHarnessConfigId === h.id;
           const caps = getHarnessCapabilities(h.id);
-          const draft = state.harnessConfigDrafts[h.id] || {
-            customProgram: h.customProgram || ''
-          };
-          const isDirty = (draft.customProgram || '') !== (h.customProgram || '');
+          const savedConfig = getSavedHarnessConfig(h);
+          const draft = state.harnessConfigDrafts[h.id] || savedConfig;
+          const isDirty = draft.customProgram !== savedConfig.customProgram || draft.defaultPermissionMode !== savedConfig.defaultPermissionMode;
           const winBatchErr = /\.(cmd|bat)(\s*["']?)$/i.test(String(draft.customProgram || '').trim())
             ? 'Windows 安全校验拦截：无 Shell 模式严禁配置 .cmd / .bat 批处理包装脚本，请填入原生 .exe 可执行文件路径或留空自动使用环境变量 PATH。'
             : '';
@@ -6904,7 +7140,7 @@ systemctl --user restart auriga-runner.service`
 
                 <div class="flex items-center gap-2.5 shrink-0 select-none">
                   <button type="button" data-expand-harness-cfg="${h.id}" class="px-2.5 py-1 rounded-lg surface-chrome border border-hairline hover:border-strong t-11 text-sub hover:text-main flex items-center gap-1">
-                    <span>${isExpanded ? '收起' : '路径配置'}</span>
+                    <span>${isExpanded ? '收起' : '配置'}</span>
                     <i data-lucide="${isExpanded ? 'chevron-up' : 'chevron-down'}" class="w-3 h-3"></i>
                   </button>
                   <button type="button" data-toggle-harness="${h.id}" ${hasLocalHost ? '' : 'disabled'} class="toggle-track shrink-0 ${hasLocalHost ? '' : 'opacity-45 cursor-not-allowed'}" data-checked="${h.enabled}" style="background: ${h.enabled ? 'var(--accent)' : 'var(--border-strong)'};"><span class="toggle-thumb"></span></button>
@@ -6926,16 +7162,27 @@ systemctl --user restart auriga-runner.service`
                   </div>
 
                   <div class="flex flex-wrap items-end gap-2.5">
-                    <div class="flex-1 min-w-[240px] space-y-1">
+                    <div class="grow basis-56 min-w-0 space-y-1">
                       <label class="block t-11 text-sub">自定义程序路径（留空自动使用上方环境变量识别路径；Windows 请填原生 <code class="font-mono-code">.exe</code>）</label>
                       <input data-harness-bin="${h.id}" ${hasLocalHost ? '' : 'disabled'} type="text" value="${escapeHtml(draft.customProgram || '')}" placeholder="留空默认使用 ${escapeHtml(h.detectedProgram || h.defaultProgram)}" class="w-full h-8 px-2.5 rounded-lg surface-card border ${winBatchErr ? '' : 'border-hairline'} font-mono-code t-11 text-main placeholder:text-dim focus:border-strong disabled:opacity-50" style="${winBatchErr ? 'border-color: var(--rose);' : ''}" />
                     </div>
-                    <button type="button" data-save-harness-cfg="${h.id}" ${(!hasLocalHost || Boolean(winBatchErr)) ? 'disabled' : ''} class="h-8 px-3.5 rounded-lg t-12 font-medium flex items-center gap-1.5 shrink-0 select-none transition-opacity ${isDirty ? 'text-white' : 'surface-card border border-strong text-main hover-surface'} disabled:opacity-45 disabled:cursor-not-allowed" style="${isDirty ? 'background: var(--accent);' : ''}">
+                    <button type="button" data-save-harness-cfg="${h.id}" ${(!hasLocalHost || Boolean(winBatchErr)) ? 'disabled' : ''} class="h-8 px-3.5 rounded-lg t-12 font-medium flex items-center gap-1.5 shrink-0 select-none ${isDirty ? 'btn-primary' : 'surface-card border border-strong text-main hover-surface'} disabled:opacity-45 disabled:cursor-not-allowed">
                       <i data-lucide="save" class="w-3.5 h-3.5"></i>
                       <span>保存配置${isDirty ? ' *' : ''}</span>
                     </button>
                   </div>
                   ${winBatchErr ? `<div class="t-11 leading-snug" style="color: var(--rose);">${escapeHtml(winBatchErr)}</div>` : ''}
+
+                  ${caps.permissionModes.length > 0 ? `
+                    <fieldset class="min-w-0 space-y-1.5">
+                      <legend class="t-12 font-medium text-main">新建会话默认权限</legend>
+                      <div class="flex flex-wrap gap-1.5">
+                        ${[{ id: '', label: '驱动原生默认' }, ...caps.permissionModes].map(mode => `
+                          <button type="button" data-harness-permission-choice="${escapeHtml(`${h.id}:${mode.id}`)}" data-harness-id="${escapeHtml(h.id)}" data-harness-mode="${escapeHtml(mode.id)}" aria-pressed="${(draft.defaultPermissionMode || '') === mode.id}" ${hasLocalHost ? '' : 'disabled'} class="settings-choice px-2 py-1 rounded-lg t-11 text-main disabled:opacity-45" title="${escapeHtml(mode.desc || '沿用驱动自身的默认权限')}">${escapeHtml(mode.label)}</button>
+                        `).join('')}
+                      </div>
+                    </fieldset>
+                  ` : ''}
 
                   <div class="t-11 text-dim select-none">驱动支持特性：${[
                     caps.efforts.length ? `推理强度 (${caps.efforts.length} 档)` : null,
@@ -7006,7 +7253,7 @@ systemctl --user restart auriga-runner.service`
                     <span>开启本机宿主</span>
                   </button>
                 ` : ''}
-                <button type="button" id="btn-toggle-add-env" class="h-8 px-3.5 rounded-lg t-12 font-medium text-white flex items-center gap-1.5 hover:opacity-90" style="background: var(--accent);">
+                <button type="button" id="btn-toggle-add-env" class="btn-primary h-8 px-3.5 rounded-lg t-12 font-medium flex items-center gap-1.5">
                   <i data-lucide="key-round" class="w-3.5 h-3.5"></i>
                   <span>配对接入远程节点</span>
                 </button>
@@ -7079,7 +7326,7 @@ systemctl --user restart auriga-runner.service`
                       <span class="t-11 text-dim font-mono-code">发起方身份：ES256 JWS 设备断言 (&lt;=120s · ${escapeHtml(pPrev.clientJwsKeyId)})</span>
                       <div class="flex items-center gap-2">
                         <button type="button" id="btn-clear-pair-preview" ${state.pairingPolling ? 'disabled' : ''} class="px-2.5 py-1.5 rounded-lg surface-card border border-hairline t-11 text-sub hover:text-main">重置</button>
-                        <button type="button" id="btn-submit-pair-request" ${state.pairingPolling ? 'disabled' : ''} class="px-3.5 py-1.5 rounded-lg text-white t-12 font-medium flex items-center gap-1.5" style="background: var(--accent);">
+                        <button type="button" id="btn-submit-pair-request" ${state.pairingPolling ? 'disabled' : ''} class="btn-primary px-3.5 py-1.5 rounded-lg t-12 font-medium flex items-center gap-1.5">
                           ${state.pairingPolling ? `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>轮询远端宿主机批准中...</span>` : `<i data-lucide="link" class="w-3.5 h-3.5"></i><span>提交配对请求</span>`}
                         </button>
                       </div>
@@ -7254,7 +7501,7 @@ systemctl --user restart auriga-runner.service`
                           <div class="flex items-center gap-2">
                             <span id="local-pair-countdown-label" class="px-2 py-0.5 rounded font-mono-code t-11 surface-card border border-hairline" style="color: ${gw.pairSecondsLeft > 0 ? 'var(--cyan)' : 'var(--rose)'};">${gw.pairSecondsLeft > 0 ? `有效倒计时 ${mins}:${secs}` : '已过期'}</span>
                             <button type="button" id="btn-gen-local-pair-code" ${gw.enabled ? '' : 'disabled'} class="px-2.5 py-1 rounded-lg surface-card border border-strong text-main t-11 font-medium hover-surface disabled:opacity-45">重新生成配对码</button>
-                            <button type="button" data-copy-path="${escapeHtml(gw.activePairCode)}" ${(!gw.enabled || gw.pairSecondsLeft <= 0) ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg text-white t-11 font-medium hover:opacity-90 disabled:opacity-45" style="background: var(--accent);">复制配对码</button>
+                            <button type="button" data-copy-path="${escapeHtml(gw.activePairCode)}" ${(!gw.enabled || gw.pairSecondsLeft <= 0) ? 'disabled' : ''} class="btn-primary px-2.5 py-1 rounded-lg t-11 font-medium disabled:opacity-45">复制配对码</button>
                           </div>
                         </div>
                         <code class="block font-mono-code t-11 text-sub truncate select-all">${escapeHtml(gw.activePairCode)}</code>
@@ -7338,7 +7585,7 @@ systemctl --user restart auriga-runner.service`
 
       if (state.settingsTab === 'appearance') {
         const themes = [
-          { id: 'obsidian', name: 'Obsidian 深空黑', desc: 'T3 低噪深灰与高对比语法高亮', swatches: ['#0d0d10', '#151519', '#7c6ef6'] },
+          { id: 'obsidian', name: 'Obsidian 深空黑', desc: '深灰界面与紫色强调', swatches: ['#0d0d10', '#151519', '#7c6ef6'] },
           { id: 'slate', name: 'Slate 冷静蓝灰', desc: '深海蓝调与青蓝点缀', swatches: ['#0f172a', '#162038', '#38bdf8'] },
           { id: 'daylight', name: 'Daylight 日间白', desc: '清爽高对比度浅色画布', swatches: ['#eef0f4', '#ffffff', '#5b4ee6'] }
         ];
@@ -7349,11 +7596,18 @@ systemctl --user restart auriga-runner.service`
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 select-none">
               ${themes.map(th => {
                 const active = state.theme === th.id;
-                return `<button data-set-theme="${th.id}" class="p-3 rounded-xl text-left border transition-all space-y-2" style="${active ? 'border-color: var(--accent-border); background: var(--accent-soft);' : 'border-color: var(--border-subtle); background: var(--bg-surface);'}"><div class="flex items-center gap-1.5">${th.swatches.map(c => `<span class="w-4 h-4 rounded-full swatch-ring" style="background:${c};"></span>`).join('')}</div><div><div class="t-13 font-semibold text-main">${th.name}</div><div class="t-11 text-sub mt-0.5">${th.desc}</div></div></button>`;
+                return `
+                  <button type="button" data-set-theme="${th.id}" aria-pressed="${active}" class="settings-choice p-3 rounded-xl text-left space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="flex items-center gap-1.5" aria-hidden="true">${th.swatches.map(c => `<span class="w-4 h-4 rounded-full swatch-ring" style="background:${c};"></span>`).join('')}</span>
+                      <i data-lucide="check" class="settings-choice-mark w-4 h-4 shrink-0" aria-hidden="true"></i>
+                    </div>
+                    <div><div class="t-13 font-semibold text-main">${th.name}</div><div class="t-11 text-sub mt-0.5">${th.desc}</div></div>
+                  </button>`;
               }).join('')}
             </div>
             <div class="rounded-xl surface-card border border-hairline divide-hairline">
-              <div class="p-3.5 flex items-center justify-between gap-4">
+              <div class="p-3.5 flex flex-wrap items-center justify-between gap-3">
                 <div><div class="font-medium text-main">居中阅读列宽</div><div class="t-12 text-sub mt-0.5">控制对话流与底部输入框的最大宽度</div></div>
                 <div class="flex items-center gap-1 surface-chrome p-1 rounded-lg border border-hairline select-none">
                   ${[720, 780, 920].map(w => `<button data-set-width="${w}" class="px-2 py-1 rounded-md font-mono-code t-11 ${state.settings.readingWidth === w ? 'surface-card text-main border border-strong' : 'text-dim hover:text-sub'}">${w}px</button>`).join('')}
@@ -7362,21 +7616,21 @@ systemctl --user restart auriga-runner.service`
               <div class="p-4 space-y-2.5">
                 <div class="flex items-center justify-between">
                   <div>
-                    <div class="font-medium text-main">对话区过程展示模式 (Tool calls & Thinking in chat)</div>
-                    <div class="t-12 text-sub mt-0.5">参照 T3 Code 控制思考过程、工具调用与中间输出的显隐密度（也可在会话顶栏一键切换）</div>
+                    <div class="font-medium text-main">对话过程密度</div>
+                    <div class="t-12 text-sub mt-0.5">控制思考过程和工具调用的展示，也可在会话顶栏切换。</div>
                   </div>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 select-none">
                   ${CHAT_DISPLAY_MODES.map(m => {
                     const active = (state.settings.chatDisplayMode || 'all') === m.id;
                     return `
-                      <button type="button" data-set-chat-mode="${m.id}" class="p-3 rounded-xl border text-left transition-colors ${active ? 'surface-elevated border-strong' : 'surface-chrome border-hairline hover-surface'}">
+                      <button type="button" data-set-chat-mode="${m.id}" aria-pressed="${active}" class="settings-choice p-3 rounded-xl text-left">
                         <div class="t-12 font-semibold text-main flex items-center justify-between gap-2">
                           <span class="flex items-center gap-1.5">
                             <i data-lucide="${m.icon}" class="w-3.5 h-3.5" style="color: ${active ? 'var(--accent)' : 'var(--text-secondary)'};"></i>
                             <span>${escapeHtml(m.label)}</span>
                           </span>
-                          <code class="font-mono-code t-11 text-dim">${escapeHtml(m.t3Name)}</code>
+                          <i data-lucide="check" class="settings-choice-mark w-4 h-4 shrink-0" aria-hidden="true"></i>
                         </div>
                         <div class="t-11 text-sub mt-1 leading-snug">${escapeHtml(m.desc)}</div>
                       </button>
@@ -7394,33 +7648,14 @@ systemctl --user restart auriga-runner.service`
         content.innerHTML = `
           ${mobileTabs}
           <div class="p-6 space-y-5 t-13">
-            <div><h3 class="t-16 font-semibold text-main">会话与默认权限模式</h3><p class="t-12 text-sub mt-0.5">控制新会话启动时的默认权限等级（存量会话保持各自已选模式）。</p></div>
+            <div><h3 class="t-16 font-semibold text-main">会话策略</h3><p class="t-12 text-sub mt-0.5">设置跨驱动通用的新会话选项。</p></div>
             <div class="rounded-xl surface-card border border-hairline divide-hairline">
-              <div class="p-4 space-y-3">
-                <div><div class="font-medium text-main">新建会话默认权限 (New threads)</div><div class="t-12 text-sub mt-0.5">建议默认选择「受控监督」或「自动接受编辑」以兼顾效率与安全</div></div>
-                <div id="setting-default-permission" class="grid grid-cols-1 sm:grid-cols-2 gap-2 select-none">
-                  ${PERMISSION_TIERS.map(t => {
-                    const active = state.settings.defaultPermission === t.id;
-                    return `
-                      <button data-set-default-tier="${t.id}" class="p-3 rounded-xl border text-left transition-colors ${active ? 'surface-elevated border-strong' : 'surface-chrome border-hairline hover-surface'}">
-                        <div class="t-12 font-semibold text-main flex items-center justify-between">
-                          <span class="flex items-center gap-1.5">
-                            <i data-lucide="${t.icon}" class="w-3.5 h-3.5" style="color:${t.color};"></i>
-                            <span>${escapeHtml(t.label)}</span>
-                          </span>
-                          <span class="font-mono-code t-11 text-dim">${escapeHtml(t.t3Name)}</span>
-                        </div>
-                        <div class="t-11 text-sub mt-1">${escapeHtml(t.desc)}</div>
-                      </button>
-                    `;
-                  }).join('')}
-                </div>
-              </div>
               <div class="p-4 flex items-center justify-between gap-4">
-                <div><div class="font-medium text-main">绑定项目时默认启用 Git Worktree</div><div class="t-12 text-sub mt-0.5">每个并发会话运行在独立分支目录中</div></div>
-                <button data-toggle-setting="defaultWorktree" class="toggle-track shrink-0" data-checked="${state.settings.defaultWorktree}" style="background: ${state.settings.defaultWorktree ? 'var(--accent)' : 'var(--border-strong)'};"><span class="toggle-thumb"></span></button>
+                <div><div class="font-medium text-main">新建会话默认启用 Git Worktree</div><div class="t-12 text-sub mt-0.5">在独立的分支目录中运行会话</div></div>
+                <button type="button" data-toggle-setting="defaultWorktree" role="switch" aria-label="新建会话默认启用 Git Worktree" aria-checked="${state.settings.defaultWorktree}" class="toggle-track shrink-0" data-checked="${state.settings.defaultWorktree}" style="background: ${state.settings.defaultWorktree ? 'var(--accent)' : 'var(--border-strong)'};"><span class="toggle-thumb"></span></button>
               </div>
             </div>
+            <p class="t-12 text-sub">各驱动的新会话权限在 <button type="button" data-settings-tab="harnesses" class="font-medium text-main underline underline-offset-2">Harness</button> 中单独配置。</p>
           </div>
         `;
         return;
@@ -7469,7 +7704,7 @@ systemctl --user restart auriga-runner.service`
                   <span>系统健康自检</span>
                   <span class="t-11 font-normal text-dim">· 更新于 ${escapeHtml(doc.checkedAt)}</span>
                 </span>
-                <button type="button" id="btn-refresh-host-doctor" ${state.hostDoctorRefreshing ? 'disabled' : ''} class="px-3 py-1 rounded-lg t-12 font-medium text-white hover:opacity-90 flex items-center gap-1.5 disabled:opacity-50" style="background: var(--accent);">
+                <button type="button" id="btn-refresh-host-doctor" ${state.hostDoctorRefreshing ? 'disabled' : ''} class="btn-primary px-3 py-1 rounded-lg t-12 font-medium flex items-center gap-1.5 disabled:opacity-50">
                   <i data-lucide="refresh-cw" class="w-3.5 h-3.5 ${state.hostDoctorRefreshing ? 'animate-spin' : ''}"></i>
                   <span>${state.hostDoctorRefreshing ? '自检中...' : '刷新自检'}</span>
                 </button>
@@ -8460,8 +8695,9 @@ systemctl --user restart auriga-runner.service`
       const dock = document.getElementById('composer-dock');
       const sc = document.getElementById('timeline-scroll');
       if (dock && sc) {
-        const h = dock.offsetHeight || 176;
-        sc.style.paddingBottom = Math.max(150, h + 20) + 'px';
+        const dockHeight = dock.offsetHeight;
+        sc.style.paddingBottom = Math.max(150, (dockHeight || 176) + 20) + 'px';
+        document.getElementById('toast-container').style.setProperty('--composer-dock-height', `${dockHeight}px`);
       }
       updateScrollBottomIndicator();
     }
@@ -8520,7 +8756,7 @@ systemctl --user restart auriga-runner.service`
             showToast(`对话区已切换为「${m.label}」`, 'info');
           }
         })),
-        { id: 'act:toggle-right', icon: 'panel-right', title: '切换右侧文件与子代理面板', sub: `快捷键 ${MOD_LABEL}J`, action: () => { closeAllModals(); state.rightPanelOpen = !state.rightPanelOpen; renderLayoutVisibility(); } },
+        ...(getPaneLayout().canShowRight ? [{ id: 'act:toggle-right', icon: 'panel-right', title: '切换右侧文件与子代理面板', sub: `快捷键 ${MOD_LABEL}J`, action: () => { closeAllModals(); toggleRightPanel(); } }] : []),
         { id: 'act:settings', icon: 'settings', title: '打开工作台设置', sub: `快捷键 ${MOD_LABEL},`, action: () => { closeAllModals(); openSettingsModal('environments'); } },
         ...state.threads.filter(t => connectedIds.has(t.nodeId)).map(t => {
           const n = getNodeById(t.nodeId);
@@ -8554,23 +8790,82 @@ systemctl --user restart auriga-runner.service`
       return commands.filter(c => !q || c.title.toLowerCase().includes(q) || c.sub.toLowerCase().includes(q));
     }
 
-    function openCommandPalette() {
+    const workbenchDialogStack = [];
+
+    function canFocusDialogControl(control) {
+      return control instanceof HTMLElement
+        && control.isConnected
+        && control.getClientRects().length > 0
+        && getComputedStyle(control).visibility === 'visible'
+        && !control.matches(':disabled');
+    }
+
+    function getActiveWorkbenchDialog() {
+      return workbenchDialogStack.at(-1)?.dialog;
+    }
+
+    function renderWorkbenchDialogContent(dialog, render) {
+      const active = document.activeElement;
+      const previousFocus = dialog.contains(active) ? active : null;
+      render();
+      if (!previousFocus || canFocusDialogControl(previousFocus)) return;
+
+      const key = previousFocus.getAttributeNode('id')
+        || Array.from(previousFocus.attributes).find(attribute => attribute.name.startsWith('data-'));
+      const replacement = key && Array.from(dialog.querySelectorAll(`[${key.name}="${CSS.escape(key.value)}"]`)).find(canFocusDialogControl);
+      (replacement || dialog.querySelector('[autofocus]'))?.focus({ preventScroll: true });
+    }
+
+    function openWorkbenchDialog(dialog, trigger, fallbackId) {
+      if (dialog.open) return;
+      dialog.classList.remove('hidden');
+      dialog.showModal();
+      workbenchDialogStack.push({ dialog, trigger, fallbackId });
+      dialog.querySelector('[autofocus]')?.focus({ preventScroll: true });
+    }
+
+    function closeWorkbenchDialog(dialog) {
+      if (!dialog.open) return;
+      const wasActive = dialog === getActiveWorkbenchDialog();
+      const index = workbenchDialogStack.findIndex(entry => entry.dialog === dialog);
+      const [{ trigger, fallbackId }] = workbenchDialogStack.splice(index, 1);
+      dialog.close();
+      dialog.classList.add('hidden');
+      if (!wasActive) return;
+
+      const underlyingDialog = getActiveWorkbenchDialog();
+      const canRestore = canFocusDialogControl(trigger) && trigger !== document.body
+        && (!underlyingDialog || underlyingDialog.contains(trigger));
+      const focusTarget = canRestore ? trigger : underlyingDialog?.querySelector('[autofocus]')
+        || document.getElementById(fallbackId);
+      const visibleTarget = canFocusDialogControl(focusTarget) ? focusTarget
+        : document.getElementById('btn-toggle-sidebar');
+      visibleTarget.focus({ preventScroll: true });
+    }
+
+    function openCommandPalette(trigger = document.activeElement) {
       closeFloatingPopovers();
       state.cmdModalOpen = true;
       state.cmdQuery = '';
       state.cmdSelectedIndex = 0;
       const modal = document.getElementById('modal-cmd');
-      modal.classList.remove('hidden');
       const input = document.getElementById('cmd-input');
       input.value = '';
       renderCommandResults();
-      setTimeout(() => input.focus(), 20);
+      openWorkbenchDialog(modal, trigger, 'btn-open-cmd');
+    }
+
+    function closeCommandPalette() {
+      state.cmdModalOpen = false;
+      closeWorkbenchDialog(document.getElementById('modal-cmd'));
     }
 
     function renderCommandResults() {
       const filtered = getCommandList(state.cmdQuery);
       if (state.cmdSelectedIndex >= filtered.length) state.cmdSelectedIndex = Math.max(0, filtered.length - 1);
       const resEl = document.getElementById('cmd-results');
+      const focusedResult = resEl.contains(document.activeElement)
+        ? document.activeElement.getAttribute('data-cmd-idx') : null;
 
       resEl.innerHTML = filtered.map((c, idx) => {
         const selected = idx === state.cmdSelectedIndex;
@@ -8591,11 +8886,18 @@ systemctl --user restart auriga-runner.service`
       if (window.lucide) window.lucide.createIcons({ nodes: [resEl] });
       const activeBtn = resEl.querySelector(`[data-cmd-idx="${state.cmdSelectedIndex}"]`);
       if (activeBtn) activeBtn.scrollIntoView({ block: 'nearest' });
+      if (focusedResult !== null) {
+        const replacement = resEl.querySelector(`[data-cmd-idx="${focusedResult}"]`);
+        (replacement || document.getElementById('cmd-input')).focus({ preventScroll: true });
+      }
 
       resEl.querySelectorAll('[data-cmd-idx]').forEach(btn => {
         btn.addEventListener('mouseenter', () => {
-          state.cmdSelectedIndex = Number(btn.getAttribute('data-cmd-idx'));
-          renderCommandResults();
+          const index = Number(btn.getAttribute('data-cmd-idx'));
+          if (index !== state.cmdSelectedIndex) {
+            state.cmdSelectedIndex = index;
+            renderCommandResults();
+          }
         });
         btn.addEventListener('click', () => {
           const item = filtered[Number(btn.getAttribute('data-cmd-idx'))];
@@ -8604,19 +8906,37 @@ systemctl --user restart auriga-runner.service`
       });
     }
 
-    function openSettingsModal(tab) {
+    function openSettingsModal(tab, trigger = document.activeElement) {
       closeFloatingPopovers();
       if (tab) state.settingsTab = tab;
       state.settingsModalOpen = true;
       renderSettingsModal();
       if (window.lucide) window.lucide.createIcons();
+      openWorkbenchDialog(document.getElementById('modal-settings'), trigger, 'btn-open-settings');
     }
 
-    function openNewThreadModal(presetNodeId, presetDir) {
+    function closeSettingsModal() {
+      state.settingsModalOpen = false;
+      renderSettingsModal();
+    }
+
+    function showNewThreadDialog(trigger) {
+      state.newThreadModalOpen = true;
+      renderNewThreadModal();
+      if (window.lucide) window.lucide.createIcons();
+      openWorkbenchDialog(document.getElementById('modal-new-thread'), trigger, 'btn-new-thread');
+    }
+
+    function closeNewThreadModal() {
+      state.newThreadModalOpen = false;
+      renderNewThreadModal();
+    }
+
+    function openNewThreadModal(presetNodeId, presetDir, trigger = document.activeElement) {
       closeFloatingPopovers();
       if (!state.nodes.length) {
         state.addEnvDrawerOpen = true;
-        openSettingsModal('environments');
+        openSettingsModal('environments', trigger);
         showToast('请先配对连接至少一台环境节点', 'info');
         return;
       }
@@ -8647,12 +8967,10 @@ systemctl --user restart auriga-runner.service`
         titleCustomized: false,
         title: ''
       };
-      state.newThreadModalOpen = true;
-      renderNewThreadModal();
-      if (window.lucide) window.lucide.createIcons();
+      showNewThreadDialog(trigger);
     }
 
-    function openForkWorktreeModal(sourceThread, upToEventId = null, targetProviderId = null) {
+    function openForkWorktreeModal(sourceThread, upToEventId = null, targetProviderId = null, trigger = document.activeElement) {
       if (!sourceThread) return;
       if (sourceThread.isExternalPreview) {
         showToast('请先点击「登记并接管」转为正式会话后再创建分叉', 'warn');
@@ -8690,9 +9008,7 @@ systemctl --user restart auriga-runner.service`
           ? `${cleanBaseTitle} (${canonicalHarnessName(chosenProv, chosenH.shortName)})`
           : `${cleanBaseTitle} (fork)`
       };
-      state.newThreadModalOpen = true;
-      renderNewThreadModal();
-      if (window.lucide) window.lucide.createIcons();
+      showNewThreadDialog(trigger);
     }
 
     function refreshHostDoctor() {
@@ -8762,7 +9078,7 @@ systemctl --user restart auriga-runner.service`
       state.fileModalSnapshotEventId = null;
       state.fileModalSnapshotTree = null;
       state.newThreadModalOpen = false;
-      state.cmdModalOpen = false;
+      closeCommandPalette();
       state.returnToSubagentId = null;
       state.renameModalThreadId = null;
       state.archiveModalThreadId = null;
@@ -8817,84 +9133,68 @@ systemctl --user restart auriga-runner.service`
     // RESIZABLE PANE SASHES
     // =========================================================================
     function initResizableSashes() {
-      const sashLeft = document.getElementById('sash-left');
-      const sashRight = document.getElementById('sash-right');
-      let dragSide = null;
-      let startX = 0;
-      let startWidth = 0;
+      for (const side of ['left', 'right']) {
+        const sash = document.getElementById(`sash-${side}`);
+        const isLeft = side === 'left';
+        const pane = isLeft ? LEFT_PANE : RIGHT_PANE;
+        const widthKey = isLeft ? 'leftSidebarWidth' : 'rightPanelWidth';
+        let drag = null;
 
-      sashLeft.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        dragSide = 'left';
-        startX = e.clientX;
-        startWidth = state.leftSidebarWidth;
-        sashLeft.classList.add('dragging');
-        document.body.classList.add('resizing-panes');
-      });
+        sash.addEventListener('pointerdown', (e) => {
+          if (!e.isPrimary || e.button !== 0 || drag) return;
+          e.preventDefault();
+          const layout = getPaneLayout();
+          drag = { id: e.pointerId, startX: e.clientX, startWidth: isLeft ? layout.leftWidth : layout.rightWidth };
+          sash.setPointerCapture(e.pointerId);
+          sash.classList.add('dragging');
+          document.body.classList.add('resizing-panes');
+        });
 
-      sashRight.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        dragSide = 'right';
-        startX = e.clientX;
-        startWidth = state.rightPanelWidth;
-        sashRight.classList.add('dragging');
-        document.body.classList.add('resizing-panes');
-      });
+        sash.addEventListener('pointermove', (e) => {
+          if (!drag || e.pointerId !== drag.id || sash.hidden) return;
+          const layout = getPaneLayout();
+          const delta = e.clientX - drag.startX;
+          const next = drag.startWidth + (isLeft ? delta : -delta);
+          const maxWidth = isLeft ? layout.maxLeftWidth : layout.maxRightWidth;
+          state[widthKey] = Math.min(maxWidth, Math.max(pane.min, next));
+          renderLayoutVisibility();
+          syncTimelineBottomPadding();
+        });
 
-      sashLeft.addEventListener('dblclick', () => {
-        state.leftSidebarWidth = 276;
-        renderLayoutVisibility();
-        syncTimelineBottomPadding();
-        showToast('已复位左栏默认宽度', 'info');
-      });
+        sash.addEventListener('lostpointercapture', (e) => {
+          if (!drag || e.pointerId !== drag.id) return;
+          drag = null;
+          sash.classList.remove('dragging');
+          document.body.classList.remove('resizing-panes');
+        });
 
-      sashRight.addEventListener('dblclick', () => {
-        state.rightPanelWidth = 288;
-        renderLayoutVisibility();
-        syncTimelineBottomPadding();
-        showToast('已复位右侧面板默认宽度 (288px)', 'info');
-      });
-
-      window.addEventListener('mousemove', (e) => {
-        if (!dragSide) return;
-        if (dragSide === 'left') {
-          const next = Math.min(360, Math.max(240, startWidth + (e.clientX - startX)));
-          state.leftSidebarWidth = next;
-          document.getElementById('left-sidebar').style.width = next + 'px';
-        } else if (dragSide === 'right') {
-          const next = Math.min(640, Math.max(240, startWidth - (e.clientX - startX)));
-          state.rightPanelWidth = next;
-          document.getElementById('right-panel').style.width = next + 'px';
-        }
-        syncTimelineBottomPadding();
-      });
-
-      window.addEventListener('mouseup', () => {
-        if (!dragSide) return;
-        dragSide = null;
-        sashLeft.classList.remove('dragging');
-        sashRight.classList.remove('dragging');
-        document.body.classList.remove('resizing-panes');
-      });
+        sash.addEventListener('dblclick', () => {
+          state[widthKey] = pane.defaultWidth;
+          renderLayoutVisibility();
+          syncTimelineBottomPadding();
+          showToast(isLeft ? '已复位左栏默认宽度' : '已复位右侧面板默认宽度 (288px)', 'info');
+        });
+      }
     }
 
     // =========================================================================
     // EVENT LISTENERS
     // =========================================================================
-    document.getElementById('btn-toggle-sidebar').addEventListener('click', () => { state.sidebarOpen = !state.sidebarOpen; renderLayoutVisibility(); });
-    document.getElementById('sidebar-backdrop').addEventListener('click', () => { state.sidebarOpen = false; renderLayoutVisibility(); });
-    document.getElementById('btn-toggle-right').addEventListener('click', () => { state.rightPanelOpen = !state.rightPanelOpen; renderLayoutVisibility(); });
-    document.getElementById('btn-close-right').addEventListener('click', () => { state.rightPanelOpen = false; renderLayoutVisibility(); });
-    document.getElementById('btn-open-cmd').addEventListener('click', openCommandPalette);
-    document.getElementById('btn-open-settings').addEventListener('click', () => openSettingsModal('environments'));
-    document.getElementById('btn-close-settings').addEventListener('click', closeAllModals);
-    document.getElementById('btn-new-thread').addEventListener('click', () => openNewThreadModal(null, null));
+    document.getElementById('btn-toggle-sidebar').addEventListener('click', toggleSidebar);
+    document.getElementById('sidebar-backdrop').addEventListener('click', closePaneDrawer);
+    document.getElementById('btn-toggle-right').addEventListener('click', toggleRightPanel);
+    document.getElementById('btn-close-right').addEventListener('click', closeRightPanel);
+    document.getElementById('btn-open-cmd').addEventListener('click', e => openCommandPalette(e.currentTarget));
+    document.getElementById('btn-open-settings').addEventListener('click', e => openSettingsModal('environments', e.currentTarget));
+    document.getElementById('btn-close-settings').addEventListener('click', closeSettingsModal);
+    document.getElementById('modal-settings').addEventListener('cancel', e => { e.preventDefault(); closeSettingsModal(); });
+    document.getElementById('modal-cmd').addEventListener('cancel', e => { e.preventDefault(); closeCommandPalette(); });
+    document.getElementById('modal-new-thread').addEventListener('cancel', e => { e.preventDefault(); closeNewThreadModal(); });
+    document.getElementById('btn-new-thread').addEventListener('click', e => openNewThreadModal(null, null, e.currentTarget));
 
     document.getElementById('btn-node-scope-trigger').addEventListener('click', (e) => {
       e.stopPropagation();
-      const next = !state.nodeScopePopoverOpen;
-      closeFloatingPopovers();
-      state.nodeScopePopoverOpen = next;
+      toggleFloatingPopover('nodeScopePopoverOpen');
       renderSidebar();
       if (window.lucide) window.lucide.createIcons();
     });
@@ -8935,10 +9235,10 @@ systemctl --user restart auriga-runner.service`
           }
           if (id === 'modal-rename-thread') { state.renameModalThreadId = null; renderRenameModal(); return; }
           if (id === 'modal-archive-thread') { state.archiveModalThreadId = null; renderArchiveModal(); return; }
-          if (id === 'modal-new-thread') { state.newThreadModalOpen = false; renderNewThreadModal(); return; }
-          if (id === 'modal-cmd') { state.cmdModalOpen = false; document.getElementById('modal-cmd').classList.add('hidden'); return; }
+          if (id === 'modal-new-thread') { closeNewThreadModal(); return; }
+          if (id === 'modal-cmd') { closeCommandPalette(); return; }
           if (id === 'modal-subagent') { state.activeSubagentModalId = null; state.openSubagentFilesPopoverId = null; renderSubagentModal(); return; }
-          closeAllModals();
+          closeSettingsModal();
         }
       });
     });
@@ -8968,9 +9268,7 @@ systemctl --user restart auriga-runner.service`
       e.stopPropagation();
       const cur = getActiveThread();
       if (!cur || cur.archived || cur.isExternalPreview) return;
-      const next = !state.providerPopoverOpen;
-      closeFloatingPopovers();
-      state.providerPopoverOpen = next;
+      toggleFloatingPopover('providerPopoverOpen');
       renderComposer();
       if (window.lucide) window.lucide.createIcons();
     });
@@ -8979,9 +9277,7 @@ systemctl --user restart auriga-runner.service`
       e.stopPropagation();
       const cur = getActiveThread();
       if (!cur || cur.archived) return;
-      const next = !state.modelPopoverOpen;
-      closeFloatingPopovers();
-      state.modelPopoverOpen = next;
+      toggleFloatingPopover('modelPopoverOpen');
       renderComposer();
       if (window.lucide) window.lucide.createIcons();
     });
@@ -8990,9 +9286,7 @@ systemctl --user restart auriga-runner.service`
       e.stopPropagation();
       const cur = getActiveThread();
       if (!cur || cur.archived) return;
-      const next = !state.effortPopoverOpen;
-      closeFloatingPopovers();
-      state.effortPopoverOpen = next;
+      toggleFloatingPopover('effortPopoverOpen');
       renderComposer();
       if (window.lucide) window.lucide.createIcons();
     });
@@ -9001,9 +9295,7 @@ systemctl --user restart auriga-runner.service`
       e.stopPropagation();
       const cur = getActiveThread();
       if (!cur || cur.archived) return;
-      const next = !state.permissionPopoverOpen;
-      closeFloatingPopovers();
-      state.permissionPopoverOpen = next;
+      toggleFloatingPopover('permissionPopoverOpen');
       renderComposer();
       if (window.lucide) window.lucide.createIcons();
     });
@@ -9033,9 +9325,7 @@ systemctl --user restart auriga-runner.service`
       e.stopPropagation();
       const cur = getActiveThread();
       if (!cur || cur.archived) return;
-      const next = !state.attachmentPopoverOpen;
-      closeFloatingPopovers();
-      state.attachmentPopoverOpen = next;
+      toggleFloatingPopover('attachmentPopoverOpen');
       renderComposer();
       if (window.lucide) window.lucide.createIcons();
     });
@@ -9083,6 +9373,7 @@ systemctl --user restart auriga-runner.service`
       const beforeCursor = val.slice(0, cursor);
       const match = beforeCursor.match(/(?:^|\s)@([^\s@]*)$/);
       if (match) {
+        if (!state.atMentionOpen) closeFloatingPopovers();
         state.atMentionOpen = true;
         state.atMentionQuery = match[1] || '';
         state.atMentionStartPos = beforeCursor.lastIndexOf('@');
@@ -9120,23 +9411,6 @@ systemctl --user restart auriga-runner.service`
             insertAtMentionFile(matches[state.atMentionSelectedIndex].path);
             return;
           }
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            state.atMentionOpen = false;
-            renderAtMentionPopover();
-            return;
-          }
-        }
-      }
-
-      if (e.key === 'Escape') {
-        const hasFloating = state.providerPopoverOpen || state.modelPopoverOpen || state.effortPopoverOpen || state.permissionPopoverOpen || state.attachmentPopoverOpen || state.worktreePopoverOpen || state.chatModePopoverOpen || state.sessionMenuThreadId;
-        if (!hasFloating) {
-          e.preventDefault();
-          e.stopPropagation();
-          composerInput.blur();
-          return;
         }
       }
 
@@ -9301,7 +9575,8 @@ systemctl --user restart auriga-runner.service`
         if (h) {
           const val = e.target.value;
           const caret = e.target.selectionStart ?? val.length;
-          state.harnessConfigDrafts[hid] = { customProgram: val };
+          const draft = state.harnessConfigDrafts[hid] || getSavedHarnessConfig(h);
+          state.harnessConfigDrafts[hid] = { ...draft, customProgram: val };
           renderSettingsModal();
           if (window.lucide) window.lucide.createIcons();
           const binInp = document.querySelector(`[data-harness-bin="${hid}"]`);
@@ -9346,43 +9621,9 @@ systemctl --user restart auriga-runner.service`
     });
 
     document.addEventListener('click', (e) => {
-      if (!e.target.closest('#node-scope-popover') && !e.target.closest('#btn-node-scope-trigger')) {
-        if (state.nodeScopePopoverOpen) { state.nodeScopePopoverOpen = false; renderSidebar(); if (window.lucide) window.lucide.createIcons(); }
-      }
-      if (!e.target.closest('#provider-popover') && !e.target.closest('#select-provider')) {
-        if (state.providerPopoverOpen) { state.providerPopoverOpen = false; renderComposer(); if (window.lucide) window.lucide.createIcons(); }
-      }
-      if (!e.target.closest('#model-popover') && !e.target.closest('#select-model')) {
-        if (state.modelPopoverOpen) { state.modelPopoverOpen = false; renderComposer(); if (window.lucide) window.lucide.createIcons(); }
-      }
-      if (!e.target.closest('#effort-popover') && !e.target.closest('#select-effort')) {
-        if (state.effortPopoverOpen) { state.effortPopoverOpen = false; renderComposer(); if (window.lucide) window.lucide.createIcons(); }
-      }
-      if (!e.target.closest('#permission-popover') && !e.target.closest('#btn-permission-mode')) {
-        if (state.permissionPopoverOpen) { state.permissionPopoverOpen = false; renderComposer(); if (window.lucide) window.lucide.createIcons(); }
-      }
-      if (!e.target.closest('#attachment-popover') && !e.target.closest('#btn-upload-attachment')) {
-        if (state.attachmentPopoverOpen) { state.attachmentPopoverOpen = false; renderComposer(); if (window.lucide) window.lucide.createIcons(); }
-      }
-      if (!e.target.closest('#worktree-info-popover') && !e.target.closest('#btn-worktree-mode')) {
-        if (state.worktreePopoverOpen) { state.worktreePopoverOpen = false; renderWorktreePopover(); }
-      }
-      if (!e.target.closest('#chat-mode-popover') && !e.target.closest('#btn-chat-display-mode')) {
-        if (state.chatModePopoverOpen) { state.chatModePopoverOpen = false; renderChatModePopover(); }
-      }
-      if (state.sessionMenuThreadId && !e.target.closest('#session-context-menu') && !e.target.closest('[data-open-session-menu]')) {
-        state.sessionMenuThreadId = null;
-        renderSessionContextMenu();
-      }
-      if (state.atMentionOpen && !e.target.closest('#at-mention-popover') && !e.target.closest('#composer-input') && !e.target.closest('#btn-attach-context')) {
-        state.atMentionOpen = false;
-        renderAtMentionPopover();
-      }
-      if (state.openSubagentFilesPopoverId && !e.target.closest('[data-sa-files-pop-wrap]')) {
-        state.openSubagentFilesPopoverId = null;
-        renderSubagentModal();
-        if (window.lucide) window.lucide.createIcons();
-      }
+      closeFloatingPopovers(e.target);
+      const reviewMore = document.getElementById('file-review-more');
+      if (reviewMore?.open && !reviewMore.contains(e.target)) reviewMore.open = false;
 
       if (e.target.closest('#btn-scroll-bottom')) {
         scrollTimelineToBottom(true);
@@ -9391,9 +9632,7 @@ systemctl --user restart auriga-runner.service`
 
       if (e.target.closest('#btn-chat-display-mode')) {
         e.stopPropagation();
-        const next = !state.chatModePopoverOpen;
-        closeFloatingPopovers();
-        state.chatModePopoverOpen = next;
+        toggleFloatingPopover('chatModePopoverOpen');
         renderChatModePopover();
         if (window.lucide) window.lucide.createIcons();
         return;
@@ -9768,25 +10007,26 @@ systemctl --user restart auriga-runner.service`
 
       const jumpHarnessBtn = e.target.closest('[data-jump-harness-settings]');
       if (jumpHarnessBtn) {
-        openSettingsModal('harnesses');
+        openSettingsModal('harnesses', jumpHarnessBtn);
         return;
       }
 
-      if (e.target.closest('[data-open-pair-empty]')) {
+      const openPairButton = e.target.closest('[data-open-pair-empty]');
+      if (openPairButton) {
         state.addEnvDrawerOpen = true;
-        openSettingsModal('environments');
+        openSettingsModal('environments', openPairButton);
         return;
       }
-      if (e.target.closest('[data-open-new-empty]')) {
-        openNewThreadModal(null, null);
+      const emptyNewThreadButton = e.target.closest('[data-open-new-empty]');
+      if (emptyNewThreadButton) {
+        openNewThreadModal(null, null, emptyNewThreadButton);
         return;
       }
 
       const relayForkBtn = e.target.closest('[data-relay-fork-provider]');
       if (relayForkBtn) {
         const targetProv = relayForkBtn.getAttribute('data-relay-fork-provider');
-        state.providerPopoverOpen = false;
-        openForkWorktreeModal(getActiveThread(), null, targetProv);
+        openForkWorktreeModal(getActiveThread(), null, targetProv, relayForkBtn);
         return;
       }
 
@@ -9845,14 +10085,14 @@ systemctl --user restart auriga-runner.service`
       }
 
       if (e.target.closest('#btn-worktree-mode')) {
-        state.worktreePopoverOpen = !state.worktreePopoverOpen;
+        toggleFloatingPopover('worktreePopoverOpen');
         renderWorktreePopover();
         if (window.lucide) window.lucide.createIcons();
         return;
       }
-      if (e.target.closest('#btn-fork-from-header')) {
-        state.worktreePopoverOpen = false;
-        openForkWorktreeModal(getActiveThread());
+      const forkHeaderButton = e.target.closest('#btn-fork-from-header');
+      if (forkHeaderButton) {
+        openForkWorktreeModal(getActiveThread(), null, null, forkHeaderButton);
         return;
       }
 
@@ -9873,7 +10113,7 @@ systemctl --user restart auriga-runner.service`
       if (openMenuBtn) {
         e.stopPropagation();
         const rect = openMenuBtn.getBoundingClientRect();
-        state.sessionMenuThreadId = openMenuBtn.getAttribute('data-open-session-menu');
+        toggleFloatingPopover('sessionMenuThreadId', openMenuBtn.getAttribute('data-open-session-menu'));
         state.sessionMenuPos = { x: rect.right - 168, y: rect.bottom + 4 };
         renderSessionContextMenu();
         if (window.lucide) window.lucide.createIcons();
@@ -10003,7 +10243,7 @@ systemctl --user restart auriga-runner.service`
               state.activeFileModalPath = null;
             }
             renderAll();
-            showToast(`已归档「${target.title}」${wtMsg}，可在「已归档」筛选中恢复`, 'success');
+            showToast(`已归档「${target.title}」${wtMsg}，可在「归档箱」中恢复`, 'success');
           }
         } else {
           renderArchiveModal();
@@ -10116,7 +10356,7 @@ systemctl --user restart auriga-runner.service`
             composerProvider: extSpec.provider,
             composerModel: extSpec.model,
             composerEffort: caps.defaultEffort,
-            permissionTier: resolveInitialPermissionMode(extSpec.provider, state.settings.defaultPermission),
+            permissionTier: caps.defaultPermissionMode,
             composerChips: [],
             composerAttachments: [],
             queuedPrompts: [],
@@ -10137,9 +10377,9 @@ systemctl --user restart auriga-runner.service`
 
       // New Thread & Fork Modal Handlers (WorkspacePreset + Cross-Harness Clean Session Downgrade!)
       const newInNodeBtn = e.target.closest('[data-new-in-node]');
-      if (newInNodeBtn) { openNewThreadModal(newInNodeBtn.getAttribute('data-new-in-node'), null); return; }
+      if (newInNodeBtn) { openNewThreadModal(newInNodeBtn.getAttribute('data-new-in-node'), null, newInNodeBtn); return; }
       const newInDirBtn = e.target.closest('[data-new-in-dir]');
-      if (newInDirBtn) { const [nid, dpath] = newInDirBtn.getAttribute('data-new-in-dir').split('|'); openNewThreadModal(nid, dpath); return; }
+      if (newInDirBtn) { const [nid, dpath] = newInDirBtn.getAttribute('data-new-in-dir').split('|'); openNewThreadModal(nid, dpath, newInDirBtn); return; }
 
       const ntNodeBtn = e.target.closest('[data-nt-node]');
       if (ntNodeBtn && !ntNodeBtn.disabled && !state.newThreadDraft.forkFromThreadId) {
@@ -10203,12 +10443,11 @@ systemctl --user restart auriga-runner.service`
       if (ntBaseBtn && !state.newThreadDraft.forkFromThreadId) { state.newThreadDraft.baseBranch = ntBaseBtn.getAttribute('data-nt-base'); renderNewThreadModal(); if (window.lucide) window.lucide.createIcons(); return; }
       if (e.target.closest('#btn-nt-toggle-worktree') && !state.newThreadDraft.forkFromThreadId) { state.newThreadDraft.useWorktree = !state.newThreadDraft.useWorktree; renderNewThreadModal(); if (window.lucide) window.lucide.createIcons(); return; }
       if (e.target.closest('[data-open-env-from-new-thread]')) {
-        state.newThreadModalOpen = false;
+        closeNewThreadModal();
         openSettingsModal('environments');
-        renderAll();
         return;
       }
-      if (e.target.closest('#btn-close-new-thread') || e.target.closest('#btn-cancel-new-thread')) { closeAllModals(); return; }
+      if (e.target.closest('#btn-close-new-thread') || e.target.closest('#btn-cancel-new-thread')) { closeNewThreadModal(); return; }
 
       if (e.target.closest('#btn-confirm-new-thread')) {
         const d = state.newThreadDraft;
@@ -10309,15 +10548,20 @@ systemctl --user restart auriga-runner.service`
           worktreePath: isFork ? formatForkWorktreePath(directory, branch) : null,
           provider: h.id, model: d.model, composerProvider: h.id, composerModel: d.model,
           composerEffort: targetCaps.defaultEffort,
-          permissionTier: resolveInitialPermissionMode(h.id, state.settings.defaultPermission),
+          permissionTier: getPermissionModeMeta(h.id, h.defaultPermissionMode)?.id ?? null,
           composerChips: [], composerAttachments: [], queuedPrompts: [],
           composerDraft: '', status: canNativeFork ? 'done' : 'idle', elapsed: '刚刚', additions: 0, deletions: 0, subagents: clonedSubagents,
           events: initialEvents
         });
         recomputeThreadDiffTotals(state.threads[0]);
-        closeAllModals();
         selectThread(id);
+        closeAllModals();
         showToast(canNativeFork ? `已完成原生分叉：${branch}` : `已在独立 Worktree 创建全新会话：${branch}`, 'success');
+        return;
+      }
+
+      if (e.target.closest('#btn-sidebar-archive')) {
+        applySidebarFilterOrScopeChange(state.statusFilter === 'archived' ? 'all' : 'archived', null);
         return;
       }
 
@@ -10386,8 +10630,7 @@ systemctl --user restart auriga-runner.service`
       const toggleSaFilesPopBtn = e.target.closest('[data-toggle-sa-files-pop]');
       if (toggleSaFilesPopBtn) {
         e.stopPropagation();
-        const sid = toggleSaFilesPopBtn.getAttribute('data-toggle-sa-files-pop');
-        state.openSubagentFilesPopoverId = state.openSubagentFilesPopoverId === sid ? null : sid;
+        toggleFloatingPopover('openSubagentFilesPopoverId', toggleSaFilesPopBtn.getAttribute('data-toggle-sa-files-pop'));
         renderSubagentModal();
         if (window.lucide) window.lucide.createIcons();
         return;
@@ -10527,6 +10770,7 @@ systemctl --user restart auriga-runner.service`
         state.fileModalWrap = !state.fileModalWrap;
         renderFileModal();
         if (window.lucide) window.lucide.createIcons();
+        document.querySelector('#file-review-more > summary')?.focus({ preventScroll: true });
         return;
       }
 
@@ -10543,6 +10787,7 @@ systemctl --user restart auriga-runner.service`
         }
         renderFileModal();
         if (window.lucide) window.lucide.createIcons();
+        document.querySelector('#file-review-more > summary')?.focus({ preventScroll: true });
         return;
       }
       if (e.target.closest('#btn-toggle-modal-search')) {
@@ -10599,9 +10844,8 @@ systemctl --user restart auriga-runner.service`
 
       if (e.target.closest('#btn-toggle-line-ask')) {
         state.fileModalAskOpen = !state.fileModalAskOpen;
-        renderFileModal();
-        if (window.lucide) window.lucide.createIcons();
-        if (state.fileModalAskOpen) setTimeout(() => { const inp = document.getElementById('modal-line-ask-input'); if (inp) inp.focus(); }, 20);
+        updateFileLineSelection();
+        document.getElementById(state.fileModalAskOpen ? 'modal-line-ask-input' : 'btn-toggle-line-ask')?.focus({ preventScroll: true });
         return;
       }
 
@@ -10639,15 +10883,15 @@ systemctl --user restart auriga-runner.service`
           sel.end = Math.max(sel.anchor, ln);
         } else if (sel.start === ln && sel.end === ln) {
           state.fileLineSel = { side: 'new', anchor: null, start: null, end: null };
+          state.fileModalAskOpen = false;
         } else {
           state.fileLineSel = { side: 'new', anchor: ln, start: ln, end: ln };
         }
-        renderFileModal();
-        if (window.lucide) window.lucide.createIcons();
+        updateFileLineSelection(selectLineBtn);
         return;
       }
 
-      if (e.target.closest('#btn-clear-line-sel')) { state.fileLineSel = { side: 'new', anchor: null, start: null, end: null }; renderFileModal(); if (window.lucide) window.lucide.createIcons(); return; }
+      if (e.target.closest('#btn-clear-line-sel')) { clearFileLineSelection(); return; }
       if (e.target.closest('#btn-close-file-modal')) { closeFileModal(true); return; }
 
       const attachFileBtn = e.target.closest('[data-attach-file]');
@@ -10701,11 +10945,19 @@ systemctl --user restart auriga-runner.service`
       const expandHarnessCfg = e.target.closest('[data-expand-harness-cfg]');
       if (expandHarnessCfg) {
         const hid = expandHarnessCfg.getAttribute('data-expand-harness-cfg');
-        const h = getNodeHarnesses('local-mac').find(x => x.id === hid);
-        if (h && !state.harnessConfigDrafts[hid]) {
-          state.harnessConfigDrafts[hid] = { customProgram: h.customProgram || '' };
-        }
         state.expandedHarnessConfigId = state.expandedHarnessConfigId === hid ? null : hid;
+        renderSettingsModal();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+
+      const harnessPermissionChoice = e.target.closest('[data-harness-permission-choice]');
+      if (harnessPermissionChoice && !harnessPermissionChoice.disabled) {
+        const { harnessId, harnessMode } = harnessPermissionChoice.dataset;
+        const h = getNodeHarnesses('local-mac').find(x => x.id === harnessId);
+        if (!h) return;
+        const draft = state.harnessConfigDrafts[h.id] || getSavedHarnessConfig(h);
+        state.harnessConfigDrafts[h.id] = { ...draft, defaultPermissionMode: harnessMode || null };
         renderSettingsModal();
         if (window.lucide) window.lucide.createIcons();
         return;
@@ -10716,16 +10968,22 @@ systemctl --user restart auriga-runner.service`
         const hid = saveHarnessCfgBtn.getAttribute('data-save-harness-cfg');
         const h = getNodeHarnesses('local-mac').find(x => x.id === hid);
         if (h) {
-          const draft = state.harnessConfigDrafts[hid] || { customProgram: h.customProgram || '' };
+          const draft = state.harnessConfigDrafts[hid] || getSavedHarnessConfig(h);
           const cleanProg = String(draft.customProgram || '').trim();
           if (/\.(cmd|bat)(\s*["']?)$/i.test(cleanProg)) {
             showToast('保存被拒绝：Windows 无 Shell 模式严禁配置 .cmd / .bat 批处理包装脚本', 'error');
             return;
           }
+          const permissionMode = draft.defaultPermissionMode;
+          if (permissionMode && !getHarnessCapabilities(h.id).permissionModes.some(mode => mode.id === permissionMode)) {
+            showToast('当前驱动不支持该权限模式', 'error');
+            return;
+          }
           h.customProgram = cleanProg;
-          state.harnessConfigDrafts[hid] = { customProgram: h.customProgram };
+          h.defaultPermissionMode = permissionMode;
+          state.harnessConfigDrafts[hid] = getSavedHarnessConfig(h);
           renderAll();
-          showToast(`已保存 ${canonicalHarnessName(h.id)} 路径配置 (${cleanProg ? cleanProg : '使用 PATH 自动识别'})`, 'success');
+          showToast(`已保存 ${canonicalHarnessName(h.id)} 配置`, 'success');
         }
         return;
       }
@@ -11038,16 +11296,6 @@ systemctl --user restart auriga-runner.service`
         return;
       }
 
-      const setDefTier = e.target.closest('[data-set-default-tier]');
-      if (setDefTier) {
-        const tid = setDefTier.getAttribute('data-set-default-tier');
-        state.settings.defaultPermission = tid;
-        renderSettingsModal();
-        renderComposer();
-        if (window.lucide) window.lucide.createIcons();
-        showToast(`新会话默认权限偏好已设为「${getTierMeta(tid).label}」`, 'success');
-        return;
-      }
       const toggleHarnessBtn = e.target.closest('[data-toggle-harness]');
       if (toggleHarnessBtn && !toggleHarnessBtn.disabled) {
         const list = getNodeHarnesses('local-mac');
@@ -11071,7 +11319,14 @@ systemctl --user restart auriga-runner.service`
 
 
       const settingsTabBtn = e.target.closest('[data-settings-tab]');
-      if (settingsTabBtn) { state.settingsTab = settingsTabBtn.getAttribute('data-settings-tab'); renderSettingsModal(); if (window.lucide) window.lucide.createIcons(); return; }
+      if (settingsTabBtn) {
+        state.settingsTab = settingsTabBtn.dataset.settingsTab;
+        renderSettingsModal();
+        if (window.lucide) window.lucide.createIcons();
+        const navigation = document.querySelectorAll(`#modal-settings [data-settings-nav-item="${CSS.escape(state.settingsTab)}"]`);
+        Array.from(navigation).find(canFocusDialogControl)?.focus();
+        return;
+      }
 
       const setThemeBtn = e.target.closest('[data-set-theme]');
       if (setThemeBtn) { state.theme = setThemeBtn.getAttribute('data-set-theme'); renderAll(); showToast(`已切换主题：${state.theme.toUpperCase()}`, 'info'); return; }
@@ -11126,7 +11381,14 @@ systemctl --user restart auriga-runner.service`
       }
 
             const copyPathBtn = e.target.closest('[data-copy-path]');
-      if (copyPathBtn) { copyText(copyPathBtn.getAttribute('data-copy-path'), '内容'); return; }
+      if (copyPathBtn) {
+        copyText(copyPathBtn.getAttribute('data-copy-path'), '内容');
+        if (reviewMore?.contains(copyPathBtn)) {
+          reviewMore.open = false;
+          reviewMore.querySelector('summary').focus();
+        }
+        return;
+      }
 
       const removeChipBtn = e.target.closest('[data-remove-chip]');
       if (removeChipBtn) {
@@ -11162,29 +11424,39 @@ systemctl --user restart auriga-runner.service`
     });
 
     document.addEventListener('keydown', (e) => {
+      const activeDialog = getActiveWorkbenchDialog();
+      if (e.key === 'Tab' && activeDialog) {
+        const tabbableControls = Array.from(activeDialog.querySelectorAll('button, input, select, textarea, a[href], [tabindex]'))
+          .filter(control => control.tabIndex >= 0 && canFocusDialogControl(control));
+        const index = tabbableControls.indexOf(document.activeElement);
+        const nextIndex = e.shiftKey
+          ? (index > 0 ? index - 1 : tabbableControls.length - 1)
+          : (index + 1) % tabbableControls.length;
+        e.preventDefault();
+        tabbableControls[nextIndex]?.focus();
+        return;
+      }
       const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
       const isTyping = tag === 'input' || tag === 'textarea';
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        state.cmdModalOpen ? closeAllModals() : openCommandPalette();
+        state.cmdModalOpen ? closeCommandPalette() : openCommandPalette();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault();
-        state.sidebarOpen = !state.sidebarOpen;
-        renderLayoutVisibility();
+        toggleSidebar();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'j' || e.key.toLowerCase() === 'i')) {
+      if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'j' || e.key.toLowerCase() === 'i') && getPaneLayout().canShowRight) {
         e.preventDefault();
-        state.rightPanelOpen = !state.rightPanelOpen;
-        renderLayoutVisibility();
+        toggleRightPanel();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
-        state.settingsModalOpen ? closeAllModals() : openSettingsModal('environments');
+        state.settingsModalOpen ? closeSettingsModal() : openSettingsModal('environments');
         return;
       }
 
@@ -11276,40 +11548,33 @@ systemctl --user restart auriga-runner.service`
 
       // Strict LIFO Escape Focus Stack: Floating Menu -> Modal Sub-State -> Topmost Modal -> Inline Edit / Input Blur
       if (e.key === 'Escape') {
-        // Tier 1: Floating popovers & dropdown menus
-        if (state.atMentionOpen) {
+        if (activeDialog?.id === 'modal-cmd') {
           e.preventDefault();
-          state.atMentionOpen = false;
-          renderAtMentionPopover();
+          closeCommandPalette();
           return;
         }
-        if (state.sessionMenuThreadId) {
-          e.preventDefault();
-          state.sessionMenuThreadId = null;
-          renderSessionContextMenu();
-          return;
-        }
-        if (state.openSubagentFilesPopoverId) {
-          e.preventDefault();
-          state.openSubagentFilesPopoverId = null;
-          renderSubagentModal();
-          if (window.lucide) window.lucide.createIcons();
-          return;
-        }
-        if (state.nodeScopePopoverOpen || state.providerPopoverOpen || state.modelPopoverOpen || state.effortPopoverOpen || state.permissionPopoverOpen || state.attachmentPopoverOpen || state.worktreePopoverOpen || state.chatModePopoverOpen) {
+
+        // Workbench popovers are outside the active native dialog.
+        if (!activeDialog && Object.keys(floatingPopovers).some(key => state[key])) {
           e.preventDefault();
           closeFloatingPopovers();
-          renderAll();
           return;
         }
 
         // Tier 2: In-modal secondary states (File Modal search / line selection / discard confirm; Settings drawers)
-        if (state.activeFileModalPath) {
+        if (!activeDialog && state.activeFileModalPath) {
+          const reviewMore = document.getElementById('file-review-more');
+          if (reviewMore?.open) {
+            e.preventDefault();
+            reviewMore.open = false;
+            reviewMore.querySelector('summary').focus();
+            return;
+          }
           if (state.fileModalAskOpen) {
             e.preventDefault();
             state.fileModalAskOpen = false;
-            renderFileModal();
-            if (window.lucide) window.lucide.createIcons();
+            updateFileLineSelection();
+            document.getElementById('btn-toggle-line-ask')?.focus({ preventScroll: true });
             return;
           }
           if (state.fileModalSearchOpen) {
@@ -11323,14 +11588,12 @@ systemctl --user restart auriga-runner.service`
           }
           if (state.fileLineSel && state.fileLineSel.start !== null) {
             e.preventDefault();
-            state.fileLineSel = { side: 'new', anchor: null, start: null, end: null };
-            renderFileModal();
-            if (window.lucide) window.lucide.createIcons();
+            clearFileLineSelection();
             return;
           }
         }
 
-        if (state.settingsModalOpen) {
+        if (activeDialog?.id === 'modal-settings') {
           if (state.confirmStorageCompactNodeId) {
             e.preventDefault();
             state.confirmStorageCompactNodeId = null;
@@ -11374,6 +11637,15 @@ systemctl --user restart auriga-runner.service`
             if (window.lucide) window.lucide.createIcons();
             return;
           }
+          e.preventDefault();
+          closeSettingsModal();
+          return;
+        }
+
+        if (activeDialog?.id === 'modal-new-thread') {
+          e.preventDefault();
+          closeNewThreadModal();
+          return;
         }
 
         // Tier 3: Topmost active Modal (peel one modal at a time, honoring returnToSubagentId!)
@@ -11389,18 +11661,6 @@ systemctl --user restart auriga-runner.service`
           renderRenameModal();
           return;
         }
-        if (state.cmdModalOpen) {
-          e.preventDefault();
-          state.cmdModalOpen = false;
-          document.getElementById('modal-cmd').classList.add('hidden');
-          return;
-        }
-        if (state.newThreadModalOpen) {
-          e.preventDefault();
-          state.newThreadModalOpen = false;
-          renderNewThreadModal();
-          return;
-        }
         if (state.activeFileModalPath) {
           e.preventDefault();
           closeFileModal(true);
@@ -11413,10 +11673,10 @@ systemctl --user restart auriga-runner.service`
           renderSubagentModal();
           return;
         }
-        if (state.settingsModalOpen) {
+
+        if (getPaneLayout().isDrawer && state.openPaneDrawer) {
           e.preventDefault();
-          state.settingsModalOpen = false;
-          renderSettingsModal();
+          closePaneDrawer();
           return;
         }
 
@@ -11481,8 +11741,6 @@ systemctl --user restart auriga-runner.service`
 
     function syncResponsiveDefaults() {
       bootstrapImmutableSnapshotsAndCheckpoints();
-      if (window.innerWidth < 1140) state.rightPanelOpen = false;
-      if (window.innerWidth < 768) state.sidebarOpen = false;
       initResizableSashes();
       if (window.__aurigaPairTimer) clearInterval(window.__aurigaPairTimer);
       window.__aurigaPairTimer = setInterval(() => {
@@ -11502,6 +11760,11 @@ systemctl --user restart auriga-runner.service`
       requestAnimationFrame(() => updateScrollBottomIndicator());
     }
     window.addEventListener('resize', () => {
+      const viewportWidth = window.innerWidth;
+      const crossedDrawerBreakpoint = (layoutViewportWidth < PANE_DRAWER_BREAKPOINT) !== (viewportWidth < PANE_DRAWER_BREAKPOINT);
+      const rightDrawerUnavailable = viewportWidth < RIGHT_DRAWER_MIN_VIEWPORT && state.openPaneDrawer === 'right';
+      if (crossedDrawerBreakpoint || rightDrawerUnavailable) state.openPaneDrawer = null;
+      layoutViewportWidth = viewportWidth;
       renderLayoutVisibility();
       syncTimelineBottomPadding();
     });
