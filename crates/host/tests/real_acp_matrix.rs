@@ -1,0 +1,622 @@
+//! #529 真实 ACP 版本矩阵。只输出计数、布尔和固定分类，复跑条件见实机指南。
+mod support;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use auriga_contract::{
+    ContractErrorCategory, DriverTrackWire, HarnessConfigUpdateParams, HarnessIntegrationSource,
+    TimelineItemKind,
+};
+use auriga_control_plane::ports::harness::{
+    HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessStreamEvent,
+    OpenedHarnessSession, SessionOptionPatch,
+};
+use auriga_harness_driver::{
+    AcpDiscoveredSessionConfig, AcpLaunchConfig, SessionNewParams, connect_acp,
+};
+use auriga_host::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
+use auriga_platform::env::LoginEnvSnapshot;
+use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
+use auriga_transcript::{TranscriptStore, TranscriptStoreConfig};
+use base64::Engine as _;
+use support::{TempTestDir, live_os_process_ids};
+
+const RPC_TIMEOUT: Duration = Duration::from_secs(45);
+const ROOT: &str = "matrix-root";
+const IMAGE: &str = "ab52900000000001";
+// 64 × 64 RGB 单色 PNG。题面与文件名均不包含答案。
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAb0lEQVR4nO3PAQkAAAyEwO9feoshgnABdNvJ8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ2oPcf88OIhvJ6vAAAAAElFTkSuQmCC";
+
+type Check<T = ()> = Result<T, &'static str>;
+
+fn enabled(key: &str) -> bool {
+    std::env::var(key).as_deref() == Ok("1")
+}
+
+fn test_login(tmp: &TempTestDir) -> LoginEnvSnapshot {
+    if enabled("AURIGA_MATRIX_TEST_LOGIN") {
+        // 仅由已隔离的独立测试账号显式选择，沿用其原生登录环境。
+        return LoginEnvSnapshot::from_filtered_map(std::env::vars().collect());
+    }
+    let mut vars = BTreeMap::new();
+    for key in [
+        "PATH",
+        "SystemRoot",
+        "WINDIR",
+        "ComSpec",
+        "PATHEXT",
+        "SystemDrive",
+        "PROCESSOR_ARCHITECTURE",
+        "LANG",
+        "LC_ALL",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            vars.insert(key.to_owned(), value);
+        }
+    }
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+    ] {
+        let dir = tmp.sub(match key {
+            "USERPROFILE" => "HOME",
+            "TMP" | "TMPDIR" => "TEMP",
+            _ => key,
+        });
+        std::fs::create_dir_all(&dir).expect("isolated profile");
+        vars.insert(key.to_owned(), dir.to_string_lossy().into_owned());
+    }
+    LoginEnvSnapshot::from_filtered_map(vars)
+}
+
+fn managed(registry: &ManagedProcessRegistry) -> Check<Vec<u32>> {
+    let mut pids = live_os_process_ids().map_err(|_| "process enumeration failed")?;
+    pids.retain(|&pid| registry.is_pid_managed(pid));
+    if pids.is_empty() {
+        return Err("no live managed process observed");
+    }
+    Ok(pids)
+}
+
+fn exited(registry: &ManagedProcessRegistry, before: Check<Vec<u32>>) -> Check {
+    let before = before?;
+    let live = live_os_process_ids().map_err(|_| "process enumeration failed")?;
+    if live
+        .iter()
+        .any(|pid| before.contains(pid) || registry.is_pid_managed(*pid))
+    {
+        return Err("managed process survived shutdown");
+    }
+    println!("shutdown observed={} remaining=0", before.len());
+    Ok(())
+}
+
+async fn direct_probe(
+    registry: &Arc<ManagedProcessRegistry>,
+    login: &LoginEnvSnapshot,
+    program: &Path,
+    args: &[String],
+    workspace: &Path,
+    inspect_new: bool,
+) -> Check {
+    let mut spec = ManagedProcessSpec::new(program);
+    spec.args = args.iter().map(Into::into).collect();
+    spec.cwd = Some(workspace.to_owned());
+    spec.base_env = login.as_env_map().clone();
+    spec.inherit_parent_env = false;
+    let mut cfg = AcpLaunchConfig::new(spec);
+    cfg.request_timeout = RPC_TIMEOUT;
+    let (conn, _updates) = connect_acp(Arc::clone(registry), cfg)
+        .await
+        .map_err(|err| {
+            println!("initialize failed hint={:?}", err.risk_hint());
+            "initialize failed"
+        })?;
+    let info = conn.negotiated_info();
+    let config = AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result());
+    println!(
+        "initialize protocol={:?} image={} modes={} current={} list={} load={} resume={}",
+        info.protocol_generation,
+        conn.prompt_capabilities().image,
+        config.modes.len(),
+        config.default_mode.is_some(),
+        info.supports_list_sessions,
+        info.supports_load_session,
+        info.supports_resume_session
+    );
+    // 独立实测 session/new 字段形状，不让额外的会话污染宿主的列举和恢复结果。
+    let fields = if inspect_new {
+        conn.session_new(&SessionNewParams {
+            cwd: workspace.to_string_lossy().into_owned(),
+            mcp_servers: None,
+            extra: BTreeMap::new(),
+        })
+        .await
+        .map_err(|_| "direct session/new failed")
+        .and_then(|created| {
+            let config = AcpDiscoveredSessionConfig::from_session_extra(&created.extra);
+            let options = created.extra.get("configOptions");
+            println!(
+                "new modes_field={} parsed_modes={} config_options={}",
+                created.extra.contains_key("modes"),
+                config.modes.len(),
+                options.is_some()
+            );
+            if let Some(raw) = options {
+                let rows: Vec<serde_json::Value> = serde_json::from_str(raw.get())
+                    .map_err(|_| "unexpected configOptions shape")?;
+                for row in rows.iter().filter(|row| row["category"] == "mode") {
+                    println!(
+                        "config_options mode_choices={:?} current={}",
+                        row["options"].as_array().map(Vec::len),
+                        row["currentValue"].is_string()
+                    );
+                }
+            }
+            Ok(())
+        })
+    } else {
+        Ok(())
+    };
+    let pids = managed(registry);
+    let closed = conn.shutdown().await;
+    exited(registry, pids)?;
+    closed.map_err(|_| "handshake shutdown failed")?;
+    fields
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    First,
+    Image,
+    Cancel,
+    Continue,
+}
+
+impl Turn {
+    fn check(self, output: &str, cancel_sent: bool, stop: &str) -> Check {
+        let expected = match self {
+            Self::First => "OK",
+            Self::Continue => "READY",
+            Self::Image => "blue",
+            Self::Cancel => {
+                return (cancel_sent && !output.trim().is_empty() && stop == "cancelled")
+                    .then_some(())
+                    .ok_or("cancel not confirmed");
+            }
+        };
+        // 有的工具会在首轮前通过助手消息发送启动说明，只验最后一行的独立应答。
+        let answer = output.trim().lines().next_back().unwrap_or_default();
+        if stop != "end_turn" {
+            return Err("unexpected terminal");
+        }
+        if answer.is_empty() {
+            return Err("empty answer");
+        }
+        answer
+            .trim()
+            .eq_ignore_ascii_case(expected)
+            .then_some(())
+            .ok_or("answer mismatch")
+    }
+}
+
+async fn turn(session: &mut OpenedHarnessSession, kind: Turn) -> Check {
+    let (text, blobs) = match kind {
+        Turn::First => ("Without using tools, reply with only OK.", vec![]),
+        Turn::Continue => ("Without using tools, reply with only READY.", vec![]),
+        Turn::Image => (
+            "Without tools, name the solid color in the image in one English word.",
+            vec![IMAGE.to_owned()],
+        ),
+        Turn::Cancel => (
+            "Without tools, count from 1 to 200, one number per line.",
+            vec![],
+        ),
+    };
+    let result = tokio::time::timeout(Duration::from_secs(90), async {
+        session.handle.prompt(text, &blobs).await.map_err(|err| {
+            println!("{kind:?} prompt={err:?}");
+            "prompt failed"
+        })?;
+        let mut output = String::new();
+        let mut cancel_sent = false;
+        while let Some(event) = session.events.recv().await {
+            match event {
+                HarnessStreamEvent::Delta {
+                    subagent_session_id: None,
+                    kind: TimelineItemKind::AssistantMessage,
+                    text_delta: Some(chunk),
+                    ..
+                } => {
+                    if output.len() + chunk.len() > 4096 {
+                        return Err("unexpectedly long reply");
+                    }
+                    output.push_str(&chunk);
+                    if kind == Turn::Cancel && !cancel_sent && !output.trim().is_empty() {
+                        session
+                            .handle
+                            .cancel()
+                            .await
+                            .map_err(|_| "cancel send failed")?;
+                        cancel_sent = true;
+                    }
+                }
+                HarnessStreamEvent::TurnFinished { stop_reason } => {
+                    kind.check(&output, cancel_sent, &stop_reason)?;
+                    if cancel_sent
+                        && session.handle.connection_health() != HarnessConnectionHealth::Ready
+                    {
+                        return Err("connection lost during cancel");
+                    }
+                    return Ok(());
+                }
+                HarnessStreamEvent::Failed { category, .. } => {
+                    println!("{kind:?} error={category:?}");
+                    return Err("turn failed");
+                }
+                HarnessStreamEvent::PermissionRequested(_)
+                | HarnessStreamEvent::ElicitationRequested(_)
+                | HarnessStreamEvent::Delta {
+                    kind: TimelineItemKind::ToolCall,
+                    ..
+                } => {
+                    return Err("unexpected interaction");
+                }
+                _ => {}
+            }
+        }
+        Err("turn event stream closed")
+    })
+    .await
+    .map_err(|_| "turn observation timeout")
+    .and_then(std::convert::identity);
+    println!("{kind:?} {result:?}");
+    result
+}
+
+async fn exercise(session: &mut OpenedHarnessSession, resumed: bool) -> Check {
+    let caps = session
+        .session_capabilities
+        .as_ref()
+        .ok_or("session capabilities missing")?;
+    let image = caps.supports_image_attachments;
+    println!(
+        "resumed={resumed} image={image} modes={} current={} list={} preview={} restore={}",
+        caps.permission_modes.len(),
+        session.initial_permission_mode.is_some(),
+        caps.supports_external_sessions,
+        caps.supports_external_preview,
+        caps.supports_native_resume
+    );
+    if caps.driver_track != DriverTrackWire::StandardAcp {
+        return Err("unexpected driver");
+    }
+    if let Ok(mode) = std::env::var("AURIGA_MATRIX_MODE") {
+        if resumed {
+            println!(
+                "restored_mode_matches_request={}",
+                session.initial_permission_mode.as_ref() == Some(&mode)
+            );
+        } else {
+            if !caps
+                .permission_modes
+                .iter()
+                .any(|m| !m.dangerous && m.id == mode)
+                || session.initial_permission_mode.as_ref() == Some(&mode)
+            {
+                return Err("mode unavailable, dangerous or already selected");
+            }
+            session
+                .handle
+                .set_session_config(&SessionOptionPatch {
+                    permission_mode: Some(mode),
+                    ..SessionOptionPatch::default()
+                })
+                .await
+                .map_err(|err| {
+                    println!("set_mode error={:?}", err.category);
+                    "set_mode failed"
+                })?;
+            println!("set_mode accepted");
+        }
+    }
+    if !enabled("AURIGA_MATRIX_TURNS") {
+        println!("turns not-run");
+        return Ok(());
+    }
+    // 图片依赖当前连接的能力。可恢复时最后再验，避免识图失败遮蔽历史和续聊结果。
+    let restore = caps.supports_native_resume;
+    if resumed {
+        turn(session, Turn::Continue).await?;
+    } else {
+        turn(session, Turn::First).await?;
+        turn(session, Turn::Cancel).await?;
+    }
+    if image && (resumed || !restore) {
+        turn(session, Turn::Image).await?;
+    }
+    Ok(())
+}
+
+// 所有会话操作先保存结果再关停，不能在取证失败时跳过回收。
+async fn close(session: OpenedHarnessSession, registry: &ManagedProcessRegistry) -> Check {
+    let pids = managed(registry);
+    let closed = session.handle.shutdown().await;
+    drop(session);
+    exited(registry, pids)?;
+    closed.map_err(|_| "session shutdown failed")
+}
+
+fn optional<T>(
+    name: &str,
+    advertised: bool,
+    result: Result<T, ContractErrorCategory>,
+) -> Check<Option<T>> {
+    match result {
+        Ok(value) if advertised => Ok(Some(value)),
+        Ok(_) => {
+            println!("{name} succeeded without declaration");
+            Err("capability mismatch")
+        }
+        Err(ContractErrorCategory::CapabilityUnsupported) if !advertised => {
+            println!("{name} CapabilityUnsupported");
+            Ok(None)
+        }
+        Err(err) => {
+            println!("{name} advertised={advertised} error={err:?}");
+            Err("operation failed")
+        }
+    }
+}
+
+async fn lifecycle(adapter: &HostHarnessAdapter, spec: HarnessLaunchSpec) -> Check {
+    let mut session = adapter.start_session(spec.clone()).await.map_err(|err| {
+        println!("new error={err:?}");
+        "session/new failed"
+    })?;
+    let id = session
+        .native_session_id
+        .clone()
+        .filter(|s| !s.trim().is_empty());
+    let Some(id) = id else {
+        close(session, adapter.process_registry()).await?;
+        return Err("missing native session id");
+    };
+    let result = exercise(&mut session, false).await;
+    let caps = session.session_capabilities.take();
+    close(session, adapter.process_registry()).await?;
+    result?;
+    let caps = caps.ok_or("missing session capabilities")?;
+    let list = optional(
+        "list",
+        caps.supports_external_sessions,
+        adapter.list_external_sessions(spec.clone(), None).await,
+    )
+    .and_then(|page| {
+        if let Some(page) = page {
+            let found = page
+                .sessions
+                .iter()
+                .any(|item| item.native_session_id == id);
+            println!("list matched={found} more={}", page.next_cursor.is_some());
+            if !found && enabled("AURIGA_MATRIX_TURNS") {
+                return Err("completed session not found on first page");
+            }
+        }
+        Ok(())
+    });
+    let preview = optional(
+        "preview",
+        caps.supports_external_preview,
+        adapter
+            .preview_external_session(spec.clone(), id.clone())
+            .await,
+    )
+    .and_then(|preview| {
+        if let Some(preview) = preview {
+            let history = preview.items.iter().any(|item| {
+                item.kind == TimelineItemKind::AssistantMessage
+                    && item.subagent_session_id.is_none()
+                    && !item.text.trim().is_empty()
+            });
+            println!(
+                "preview entries={} assistant={history}",
+                preview.items.len()
+            );
+            if !history && enabled("AURIGA_MATRIX_TURNS") {
+                return Err("missing assistant history");
+            }
+        }
+        Ok(())
+    });
+    let restored = adapter.resume_session(spec, id.clone()).await;
+    let resume = match restored {
+        Ok(mut restored) => {
+            let same = restored.native_session_id.as_ref() == Some(&id);
+            println!("restore same_id={same}");
+            let result = if same && caps.supports_native_resume {
+                exercise(&mut restored, true).await
+            } else {
+                Err("unexpected restored session")
+            };
+            close(restored, adapter.process_registry()).await?;
+            result
+        }
+        Err(err) => optional::<()>("restore", caps.supports_native_resume, Err(err)).map(|_| ()),
+    };
+    list.and(preview).and(resume)
+}
+
+fn entry() -> Check<(PathBuf, Vec<String>)> {
+    let program = std::env::var("AURIGA_MATRIX_CMD").map_err(|_| "AURIGA_MATRIX_CMD required")?;
+    let path = PathBuf::from(&program);
+    if !path.is_absolute()
+        || !path.is_file()
+        || (cfg!(windows) && !program.to_ascii_lowercase().ends_with(".exe"))
+    {
+        return Err("expected an absolute native executable");
+    }
+    let args: Vec<String> = serde_json::from_str(
+        &std::env::var("AURIGA_MATRIX_ARGS").map_err(|_| "AURIGA_MATRIX_ARGS required")?,
+    )
+    .map_err(|_| "expected a JSON string array")?;
+    Ok((path, args))
+}
+
+#[tokio::test]
+#[ignore = "ACPMAT-001 独立核对真实 session/new 的模式字段，仅限隔离环境"]
+async fn real_acp_new_fields() -> Check {
+    let (path, args) = entry()?;
+    let tmp = TempTestDir::new("acp-fields");
+    let ws = tmp.sub("workspace");
+    std::fs::create_dir_all(&ws).map_err(|_| "cannot isolate workspace")?;
+    direct_probe(
+        &ManagedProcessRegistry::new(),
+        &test_login(&tmp),
+        &path,
+        &args,
+        &ws,
+        true,
+    )
+    .await
+}
+
+async fn probe(tmp: &TempTestDir, adapter: &HostHarnessAdapter, login: &LoginEnvSnapshot) -> Check {
+    let (path, args) = entry()?;
+    let program = path.to_string_lossy().into_owned();
+    let id = std::env::var("AURIGA_MATRIX_ID").unwrap_or_else(|_| "matrix-acp".to_owned());
+    let (source, removable) = match id.as_str() {
+        "agy" | "pi" => (HarnessIntegrationSource::BuiltinPlugin, false),
+        "matrix-acp" => (HarnessIntegrationSource::DeclarativeAcp, true),
+        _ => return Err("expected agy, pi or matrix-acp"),
+    };
+    let item = adapter
+        .update_harness_config(HarnessConfigUpdateParams {
+            harness_id: id.clone(),
+            enabled: true,
+            custom_program: Some(program.clone()),
+            default_permission_mode: None,
+            display_name: None,
+            custom_args: Some(args.clone()),
+            source: Some(source),
+        })
+        .await
+        .map_err(|err| {
+            println!("config error={err:?}");
+            "configuration rejected"
+        })?;
+    if item.source != Some(source)
+        || item.removable != removable
+        || !item.enabled
+        || item.custom_program.as_ref() != Some(&program)
+        || item.custom_args != args
+        || item.capabilities.driver_track != DriverTrackWire::StandardAcp
+    {
+        return Err("unexpected configuration");
+    }
+    println!("config source={source:?} removable={removable} track=standard_acp");
+    let ws = tmp.sub("workspace");
+    std::fs::create_dir_all(&ws).map_err(|_| "cannot isolate workspace")?;
+    direct_probe(adapter.process_registry(), login, &path, &args, &ws, false).await?;
+    lifecycle(
+        adapter,
+        HarnessLaunchSpec {
+            harness_id: id,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            root_session_id: Some(ROOT.to_owned()),
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "ACPMAT-001/002 需要独立实机环境和显式入口，见实机指南"]
+async fn real_acp_matrix() -> Check {
+    let tmp = TempTestDir::new("acp-matrix");
+    let login = test_login(&tmp);
+    let blobs = tmp.sub("blobs");
+    let store = TranscriptStore::open(
+        tmp.sub("transcript.db"),
+        &blobs,
+        TranscriptStoreConfig::default(),
+    )
+    .map_err(|_| "test transcript store")?;
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(PNG)
+        .expect("test PNG");
+    store
+        .stage_ephemeral_blob(IMAGE, "matrix", "image/png", &png, i64::MAX / 2)
+        .map_err(|_| "stage test image")?;
+    store
+        .claim_for_session(&[IMAGE.to_owned()], ROOT, "matrix", 1000)
+        .map_err(|_| "claim test image")?;
+    let registry = ManagedProcessRegistry::new();
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(&registry),
+        HarnessRegistryConfig::new(),
+        login.clone(),
+        RPC_TIMEOUT,
+    )
+    .map_err(|_| "driver catalog")?
+    .with_data_dir(&tmp.sub("data"))
+    .with_blobs_dir(blobs)
+    .with_transcript_store(Arc::new(store));
+    let result = probe(&tmp, &adapter, &login).await;
+    adapter.shutdown().await;
+    if live_os_process_ids()
+        .map_err(|_| "process enumeration failed")?
+        .iter()
+        .any(|&pid| registry.is_pid_managed(pid))
+    {
+        return Err("managed process still running");
+    }
+    result
+}
+
+#[test]
+fn turn_evidence_requires_the_expected_terminal_and_output() {
+    assert!(Turn::Cancel.check("1", true, "cancelled").is_ok());
+    assert!(Turn::Cancel.check("1", true, "end_turn").is_err());
+    assert!(Turn::Cancel.check("", false, "cancelled").is_err());
+    assert!(Turn::Cancel.check("", true, "cancelled").is_err());
+    assert!(Turn::First.check(" ", false, "end_turn").is_err());
+    assert!(Turn::First.check("error", false, "end_turn").is_err());
+    assert!(Turn::First.check("OK", false, "end_turn").is_ok());
+    assert!(Turn::First.check("startup\nOK", false, "end_turn").is_ok());
+    assert!(Turn::First.check("OK\nerror", false, "end_turn").is_err());
+    assert!(Turn::Continue.check("ok", false, "cancelled").is_err());
+    assert!(Turn::Continue.check("OK", false, "end_turn").is_err());
+    assert!(Turn::Continue.check("READY", false, "end_turn").is_ok());
+    assert!(Turn::Image.check("ok", false, "end_turn").is_err());
+    assert!(Turn::Image.check("Blue", false, "end_turn").is_ok());
+}
+
+#[test]
+fn unsupported_is_distinct_from_an_unexpected_failure() {
+    let unsupported = Err::<(), _>(ContractErrorCategory::CapabilityUnsupported);
+    assert_eq!(optional("list", false, unsupported), Ok(None));
+    assert!(optional("list", true, unsupported).is_err());
+    assert!(optional("list", false, Ok(())).is_err());
+    assert!(
+        optional::<()>(
+            "list",
+            false,
+            Err(ContractErrorCategory::InternalUnavailable)
+        )
+        .is_err()
+    );
+    assert_eq!(optional("list", true, Ok(())), Ok(Some(())));
+}

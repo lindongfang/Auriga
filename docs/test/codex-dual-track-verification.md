@@ -21,13 +21,80 @@ cargo test -p auriga-host --locked --test m2_subagent_pi_e2e -- --ignored --exac
 
 分别核对官方 `codex app-server --stdio` 的启动参数纯洁性（严格仅 `app-server --stdio`）、常规回合零覆写、`thread/list`、`thread/start`、`thread/read`、`thread/delete` 生命周期闭环、已认证真实模型回合与子智能体流式输出，以及宿主机停机后受管进程树完全归零与日志零凭据泄漏。
 
-## 2. 通用标准 ACP 实机 L6 验收（`pi` / `agy`）
+## 2. 通用标准 ACP 的现有探针
 
-对于标准 ACP 驱动（如 `pi` 或 `agy`），运行前须分别配置对应的原生可执行绝对路径（如 `AURIGA_PI_ACP_CMD`）及有效本地登录状态。缺少可执行文件或外部凭据时，验收必须如实记为 `not-run`。
+使用隔离测试账号和工作区，按侧设置 `AURIGA_PI_ACP_CMD` 或 `AURIGA_AGY_ACP_CMD`。Pi 需要标准 ACP 适配器，普通 `pi --mode rpc` 使用另一种协议。若适配器是 Node 脚本，可指定 Node 可执行文件，另以 `AURIGA_PI_ACP_ARGS` 传入包含脚本绝对路径的 JSON 数组。
 
 ```sh
 cargo test -p auriga-host --locked --test m2_subagent_pi_e2e -- --ignored --exact acp_009_real_pi_acp_probe
+cargo test -p auriga-host --locked --test driver_model_permission_switch -- --ignored --exact acp_044_real_pi_acp_probe
+cargo test -p auriga-host --locked --test driver_model_permission_switch -- --ignored --exact acp_044_real_agy_acp_probe
 cargo test -p auriga-host --locked --test headless_session_loop -- --ignored --exact daem_025_real_agy_acp_e2e
 ```
 
-用例在隔离临时数据、日志和工作区内经 `LocalOwner` 协议通道提交无工具提示，核对 ACP 协商、助手增量与唯一回合终态，停机后通过操作系统进程列表核对适配器及子进程已彻底退出。日常三平台全量回归使用仓库内的确定性跨进程桩 `mock_acp_harness` 与 `mock_codex_app_server`（见 `crates/host/tests/standard_acp_interop.rs`、`codex_app_server_interop.rs` 与 `harness_governance_d1_d11_e2e.rs`）。
+- ACP-009 的 Pi 探针在当前目录直连、握手并关闭。ACP-044 使用临时工作区，检查握手、标准轨道及推理强度能力。三项均不发送首轮提示。
+- DAEM-025 另外检查 `auri doctor`，经本机所有者通道提交真实首轮，检查增量、终态、受管进程及日志。该用例需要已登录环境，其进程断言要求同时观测到适配器与子进程。
+
+## 3. 按工具复跑实机矩阵
+
+[real_acp_matrix](../../crates/host/tests/real_acp_matrix.rs) 直接使用宿主驱动端口，覆盖配置、下行协议和进程生命周期。完整控制面与桌面链路另验。每次运行只测一种工具，先在隔离环境中记录公开发行版本。相同程序换 ID 不增加样本数。
+
+以下 PowerShell 示例使用已安装的 OpenCode。将 ID 换为 `agy` 并指定 `agy.exe` 可测内置项。测试 Pi 时用 `pi`、`node.exe` 和上述脚本参数数组。Windows 只传实际可执行文件，参数不经过 Shell。
+
+```powershell
+$env:AURIGA_MATRIX_ID = 'matrix-acp'
+$env:AURIGA_MATRIX_CMD = (Get-Command opencode.exe).Source
+$env:AURIGA_MATRIX_ARGS = '["acp"]'
+$env:AURIGA_MATRIX_TEST_LOGIN = '0'
+$env:AURIGA_MATRIX_TURNS = '0'
+$env:AURIGA_MATRIX_MODE = $null
+cargo test -p auriga-host --locked --test real_acp_matrix -- --ignored --exact real_acp_matrix --nocapture
+```
+
+1. 默认使用空白临时用户目录、工作区、宿主数据和附件库。工具可能另用系统密钥库，无法确保隔离时停止该项。仅在专用测试账号中可显式设置 `AURIGA_MATRIX_TEST_LOGIN=1`，让工具继承该账号的登录环境。禁止复制个人配置或把认证值放入启动参数。
+2. 确认配置返回的程序、参数、来源、可移除性和轨道。独立短连接只读 `initialize` 后关闭。随后宿主实际执行 `session/new`，以非空原生 ID 和本次连接的能力为准。要验证模式切换，单独设置 `AURIGA_MATRIX_MODE` 为已确认安全的非当前候选。分别核对设置回执和恢复后的观测值。
+3. 可使用独立模型或免登录服务时另设 `AURIGA_MATRIX_TURNS=1`，这会发出可能计费的合成请求。首轮和续聊分别核对最后一行的指定应答和正常终态，允许工具先发启动说明。取消等到独立回合出现助手增量再发送，要求取消终态且连接健康。可恢复时在续聊后验证图片，否则在原连接验证。仅当当前连接声明支持图片时发送纯色 PNG 并核对颜色。超时、错误、提前结束或泛答均无法通过对应断言。
+4. 关闭旧句柄后检查列表第一页是否命中、预览是否含助手历史、恢复是否沿用同一 ID。仅在对端不支持 `resume` 时以 `load` 恢复，预览单独依赖 `load`。不把空结果解释成读到了历史。关闭前后比对操作系统进程表，单进程工具也须实际观察到进程退出。
+
+每次确认恰好执行一例。分别记录平台、版本、公开入口、阶段、协商能力、操作结果和退出码。缺少平台、程序、隔离环境或凭据的子项记 `not-run`。声明缺失、实际拒绝、调用失败及跳过分别记录。只保留脱敏摘要，禁止粘贴原始报文、诊断 JSON、私人路径、原生 ID 或对话。
+
+要核对模式发现差异，沿用同一程序和参数，单独运行下列命令。它在另一临时工作区直连并新建一个空会话，只统计 `modes` 与 `configOptions` 中 `category=mode` 的选项，便于和宿主结果对照。它不发送提示，也不替代配置接入验证。
+
+```sh
+cargo test -p auriga-host --locked --test real_acp_matrix -- --ignored --exact real_acp_new_fields --nocapture
+```
+
+## 4. Windows 实测记录（2026-12-12，#529）
+
+**按配置可完成 agy 和 OpenCode 的建会话与同 ID 恢复，但模式发现有差异。** 以下是空白临时登录环境下的结果。三者均走 `standard_acp`，短连接协商到 ACP v1，均声明图片、列举和 `load`，初始化时均未发现模式。测试端没有传入个人认证。macOS 和 Linux 缺少实机环境，均为 `not-run`。
+
+| 工具与实际入口 | 配置和建会话 | 模式观测与操作 | 关闭、列举、预览与恢复 |
+| --- | --- | --- | --- |
+| agy 1.5.25，`agy acp` | 内置、不可移除。新建成功 | 建会话后出现 4 个模式及当前值。显式请求 `plan` 获成功回执，恢复后当前值与请求不符 | 列表未命中空会话且无下一页，预览 0 条。声明 `resume`，旧进程退出后恢复同一 ID |
+| OpenCode 1.19.6，`opencode acp` | 自定义 `matrix-acp`，`declarative_acp`、可移除。新建成功 | 宿主 0 个候选、无当前值。原始响应另有 2 个模式，宿主模式切换未执行 | 列表命中空会话，预览 0 条。声明 `resume`，旧进程退出后恢复同一 ID |
+| Pi 1.6.0 + pi-acp 0.0.36，Node 22.20.0 直启适配器 `dist/index.js` | 内置、不可移除。握手成功，新建返回 `HarnessAuthRequired`，测试进程退出码 101 | 建连后模式及切换 `not-run` | 短连接关闭。未声明 `resume`，有 `load`。缺少独立认证，未获得目标 ID，后续操作 `not-run` |
+
+非推理矩阵的 agy、OpenCode 各命中 1 例、退出码 0。两者的握手、新建和恢复连接关闭前各观测到 1 个受管进程，关闭后均为 0。Pi 的握手进程也从 1 降至 0。空预览只证明调用可返回。尚未取得同时缺少 `resume` 和 `load` 的真实样本。
+
+### 真实模型回合
+
+在空白配置下另行启用 OpenCode 默认服务，不指定模型。两轮独立实测均完成首轮应答、在途取消和关闭。首次在恢复前验证图片未通过，后续调整验证顺序，避免这一失败遮蔽历史操作。
+
+| OpenCode 1.19.6 复验阶段 | 结果 | 可核对的证据 |
+| --- | --- | --- |
+| 首轮、取消 | passed | 首轮收到指定应答和正常终态。下一轮出现助手增量后发送取消，收到 `cancelled` 且连接仍健康 |
+| 列举、预览、恢复和续聊 | passed | 列表命中原 ID，预览 6 条且含助手历史。恢复同一 ID，续聊收到独立指定应答和正常终态 |
+| 图片 | failed | 当前连接声明图片能力，纯色 PNG 回合正常结束并有非空应答，但最后一行与预期颜色不符。进程回收后测试退出码 101 |
+
+图片结果只说明该版本默认组合未通过严格的颜色断言，不能定位到传输、模型视觉能力或回答格式。agy 和 Pi 缺独立模型凭据，真实首轮、取消、识图和恢复后续聊均为 `not-run`。
+
+### 受控对照
+
+- **真实 Pi 与适配器，模拟模型。** 同一版本另以 `matrix-acp` 接入，使用独立临时配置和仅监听本机的流式应答服务。建会话后出现 1 个模式。4 次合成请求分别验证首轮应答、在途取消、恢复后续聊和图片。服务端观察到 1 次流被中断和 1 次 PNG 输入。列表命中，预览 4 条且有助手历史，同 ID 恢复，两次会话关闭的受管进程均由 4 降至 0。此项覆盖传输及终态，不证明真实推理、识图或已认证接入，也不另算一种工具。
+- **模拟 ACP 与原生对端。** 定向运行 [ACP-085 等长期用例](../../testing/suites/acp-driver/tests.md) 对应的 17 项测试，覆盖声明式入口、建连后发现模式、无恢复、图片拒绝、取消及恢复不回写。启动参数和线缆 JSON 由受控进程实收验证，实机表没有使用这些结果代签。
+
+### 对接判断
+
+- **配置能解决的部分**包括原生可执行路径、协议子命令、Node 脚本入口和自定义来源。普通 Pi 需要独立 ACP 适配器，登录条件仍由工具管理。
+- **通用兼容缺口**可用独立字段探针复现。agy 同时给出 `modes` 和 `configOptions`，两处均有 4 项。OpenCode 没有 `modes`，只在 `configOptions` 的 `mode` 行给出 2 项及当前值。[现有解析](../../crates/harness-driver/src/engines/acp/protocol.rs) 从 `modes` 取候选。应另行核对选项语义和对应的写请求，不能直接把所有模式映射成权限级别。agy 的模式恢复差异还需用有真实历史的会话复核，不能据此回写观测值。
+- **原生驱动评估**尚无足够依据。当前样本未证明认证限制或模式差异必须通过厂商专用驱动解决。
