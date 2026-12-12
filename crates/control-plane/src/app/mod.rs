@@ -3,6 +3,8 @@
 //! 严格遵循四层单向目录约束：`ingress → app → domain → ports`（严禁引用 `crate::ingress`）。
 //! 对外所有用例操作均强制要求由 `domain::trust` 唯一签发的不可伪造能力令牌。
 
+mod session_catalog;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
@@ -202,6 +204,8 @@ pub struct ControlPlaneApp {
     workspace_fs: Arc<dyn WorkspaceFsPort>,
     idempotency: Arc<TwoTierIdempotencyService>,
     session_hub: Arc<SessionHub>,
+    device_revisions: watch::Sender<u64>,
+    session_catalog: session_catalog::SessionCatalogCache,
     pending_pairings: Arc<PendingPairingRegistry>,
     trust_write_lock: Mutex<()>,
     shutdown_trigger: CancellationToken,
@@ -295,6 +299,8 @@ impl ControlPlaneApp {
             workspace_fs: Arc::new(NoopWorkspaceFsPort),
             idempotency,
             session_hub,
+            device_revisions: watch::Sender::new(1),
+            session_catalog: session_catalog::SessionCatalogCache::default(),
             pending_pairings: Arc::new(PendingPairingRegistry::new()),
             trust_write_lock: Mutex::new(()),
             shutdown_trigger: CancellationToken::new(),
@@ -376,6 +382,25 @@ impl ControlPlaneApp {
     #[must_use]
     pub fn subscribe_watch_revisions(&self) -> watch::Receiver<u64> {
         self.session_hub.subscribe_watch_revisions()
+    }
+
+    pub(crate) fn subscribe_topic_revisions(
+        &self,
+        topic: WatchTopic,
+    ) -> Option<watch::Receiver<u64>> {
+        match topic {
+            WatchTopic::HostStatus => Some(self.subscribe_watch_revisions()),
+            WatchTopic::PairedDevices => Some(self.device_revisions.subscribe()),
+            WatchTopic::SessionsSummary => Some(self.session_hub.subscribe_summary_revisions()),
+            WatchTopic::AttentionDigest | WatchTopic::Unknown => None,
+        }
+    }
+
+    pub(crate) fn notify_devices_updated(&self) {
+        self.device_revisions
+            .send_modify(|rev| *rev = rev.wrapping_add(1));
+        // 修复或撤销信任记录也可能改变宿主的篡改计数。
+        self.session_hub.notify_host_updated();
     }
 
     /// 在受 `(clientId, requestId)` 两级有界幂等与在途防重保护下执行控制指令。
@@ -1131,7 +1156,7 @@ impl ControlPlaneApp {
         let summary = self
             .trust
             .apply_persisted_device_record(admin, &persisted)?;
-        self.session_hub.notify_watch_updated();
+        self.notify_devices_updated();
         Ok(summary)
     }
 
@@ -1172,7 +1197,7 @@ impl ControlPlaneApp {
             tls_key_pem_path: params.tls_key_pem_path,
         };
         let snap = self.config.remote_gateway_port.enable(req).await?;
-        self.session_hub.notify_watch_updated();
+        self.session_hub.notify_host_updated();
         Ok(self.map_remote_status_snapshot(snap))
     }
 
@@ -1186,7 +1211,7 @@ impl ControlPlaneApp {
         _admin: &LocalAdminToken,
     ) -> Result<RemoteGatewayStatusResult, (ContractErrorCategory, String)> {
         let snap = self.config.remote_gateway_port.disable().await?;
-        self.session_hub.notify_watch_updated();
+        self.session_hub.notify_host_updated();
         Ok(self.map_remote_status_snapshot(snap))
     }
 
@@ -1396,7 +1421,7 @@ impl ControlPlaneApp {
         let summary = self
             .trust
             .apply_persisted_device_record(admin, &persisted)?;
-        self.session_hub.notify_watch_updated();
+        self.notify_devices_updated();
         Ok(DeviceRevokeResult {
             device_id: summary.device_id,
             revoked: true,
@@ -1461,7 +1486,7 @@ impl ControlPlaneApp {
             .map_err(|err| ContractErrorCategory::from(&err))?;
 
         self.trust.apply_persisted_push_target(grant, &persisted)?;
-        self.session_hub.notify_watch_updated();
+        self.notify_devices_updated();
         self.session_hub
             .attention_tracker()
             .notify_target_registered(&persisted.notifier_device_id, &persisted.push_target_id);
@@ -1500,7 +1525,7 @@ impl ControlPlaneApp {
                 .map_err(|err| ContractErrorCategory::from(&err))?;
 
         let _ = self.trust.remove_push_target_for_client(grant)?;
-        self.session_hub.notify_watch_updated();
+        self.notify_devices_updated();
         Ok(PushTargetUnregisteredResult {
             removed: removed_id.is_some(),
             push_target_id: removed_id,
@@ -2719,39 +2744,39 @@ impl ControlPlaneApp {
         &self,
         include_archived: bool,
     ) -> Result<Vec<SessionSummary>, ContractErrorCategory> {
-        let store = Arc::clone(&self.control_store);
-        let sessions = spawn_blocking(move || store.list_sessions(include_archived))
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|err| ContractErrorCategory::from(&err))?;
-        let store_ws = Arc::clone(&self.control_store);
-        let workspaces = spawn_blocking(move || store_ws.list_workspaces())
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|err| ContractErrorCategory::from(&err))?;
+        let catalog = self
+            .session_catalog
+            .read(&self.control_store, include_archived)
+            .await?;
         let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
         let live_map = self.session_hub.live_summaries();
         let cfg_map = self.session_hub.session_configs();
-        let mut cap_cache: HashMap<String, HarnessCapabilities> = HashMap::new();
-        for s in &sessions {
-            if !cap_cache.contains_key(&s.harness_id) {
+        let mut cap_cache = HashMap::new();
+        let mut summaries = Vec::with_capacity(catalog.sessions.len());
+        for s in &catalog.sessions {
+            let live = live_map.get(&s.session_id);
+            let cfg_snap = cfg_map.get(&s.session_id);
+            if live.is_none_or(|l| l.capabilities.is_none())
+                && cfg_snap.is_none_or(|c| c.capabilities.is_none())
+                && !cap_cache.contains_key(&s.harness_id)
+            {
                 let caps = self.harness_port.capabilities(&s.harness_id).await;
-                cap_cache.insert(s.harness_id.clone(), caps);
+                cap_cache.insert(&s.harness_id, caps);
             }
+            let ws_path = catalog
+                .paths
+                .get(&s.workspace_id)
+                .cloned()
+                .unwrap_or_default();
+            summaries.push(build_session_summary(
+                s.clone(),
+                ws_path,
+                live,
+                cfg_snap,
+                fallback_gen,
+                cap_cache.get(&s.harness_id),
+            ));
         }
-        let summaries = sessions
-            .into_iter()
-            .map(|s| {
-                let ws_path = workspaces
-                    .iter()
-                    .find(|w| w.workspace_id == s.workspace_id)
-                    .map_or_else(String::new, |w| w.canonical_path.clone());
-                let live = live_map.get(&s.session_id);
-                let cfg_snap = cfg_map.get(&s.session_id);
-                let default_caps = cap_cache.get(&s.harness_id);
-                build_session_summary(s, ws_path, live, cfg_snap, fallback_gen, default_caps)
-            })
-            .collect();
         Ok(summaries)
     }
 
@@ -2765,6 +2790,9 @@ impl ControlPlaneApp {
         grant: &ConnectionGrant,
         topic: WatchTopic,
     ) -> Result<WatchState, ContractErrorCategory> {
+        if !self.trust.is_grant_current(grant) {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
         match topic {
             WatchTopic::HostStatus => {
                 if grant.read_token().is_none() && grant.admin_token().is_none() {

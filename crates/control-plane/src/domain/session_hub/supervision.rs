@@ -9,8 +9,8 @@ use super::{
     Arc, BTreeMap, CancellationToken, ContractErrorCategory, HarnessCapabilities,
     HarnessNativeLifecycle, HashMap, Mutex, NoopSnapshotReadSource, Ordering, STORE_BRIDGE_TIMEOUT,
     SessionActorHandle, SessionConfigSnapshot, SessionEventSequencer, SessionHub,
-    SessionLiveSummary, SessionRecord, SharedServerLruTracker, SnapshotRecoveryState,
-    TimelineGeneration, mpsc, watch,
+    SessionLiveSummary, SessionRecord, SessionRevisions, SharedServerLruTracker,
+    SnapshotRecoveryState, TimelineGeneration, mpsc,
 };
 use crate::ports::harness::BoxFuture;
 use crate::ports::snapshot::SnapshotReadSource;
@@ -1016,7 +1016,7 @@ async fn run_idle_coordinator_step(
     actors_weak: &Weak<Supervisor>,
     summaries_weak: &Weak<Summaries>,
     lru_weak: &Weak<Mutex<SharedServerLruTracker>>,
-    watch_weak: &Weak<watch::Sender<u64>>,
+    watch_weak: &Weak<SessionRevisions>,
     cancel: &CancellationToken,
 ) -> bool {
     let notice = tokio::select! {
@@ -1043,7 +1043,7 @@ async fn run_idle_coordinator_step(
             .reclaimed(&session_id, expected_actor_id, &summaries, &lru)
             .await;
         if let Some(watch) = watch_weak.upgrade() {
-            watch.send_modify(|rev| *rev = rev.wrapping_add(1));
+            watch.sessions_changed();
         }
     }
     true
@@ -1054,7 +1054,7 @@ pub(super) async fn run_idle_coordinator(
     actors_weak: Weak<Supervisor>,
     summaries_weak: Weak<Summaries>,
     lru_weak: Weak<Mutex<SharedServerLruTracker>>,
-    watch_weak: Weak<watch::Sender<u64>>,
+    watch_weak: Weak<SessionRevisions>,
     cancel: CancellationToken,
 ) {
     while run_idle_coordinator_step(
@@ -1146,6 +1146,7 @@ impl SessionHub {
                         &self.shared_server_lru,
                     )
                     .await;
+                self.notify_watch_updated();
             }
         }
     }

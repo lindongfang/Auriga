@@ -6,6 +6,7 @@
 mod recovery_lifecycle;
 mod recovery_tests;
 mod recovery_watermark;
+mod watch_summary;
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -74,6 +75,9 @@ impl SnapshotRecoverySource for UnavailableRecovery {
 
 struct FaultyControlStore {
     inner: InMemoryControlStore,
+    catalog_reads: recovery_tests::ReadProbe,
+    fail_catalog_read: AtomicBool,
+    unversioned: AtomicBool,
     session_reads: recovery_tests::ReadProbe,
     workspace_reads: recovery_tests::ReadProbe,
     fail_session_read: AtomicBool,
@@ -91,6 +95,9 @@ impl FaultyControlStore {
     fn new() -> Self {
         Self {
             inner: InMemoryControlStore::new(),
+            catalog_reads: recovery_tests::ReadProbe::default(),
+            fail_catalog_read: AtomicBool::new(false),
+            unversioned: AtomicBool::new(false),
             session_reads: recovery_tests::ReadProbe::default(),
             workspace_reads: recovery_tests::ReadProbe::default(),
             fail_session_read: AtomicBool::new(false),
@@ -107,6 +114,14 @@ impl FaultyControlStore {
 }
 
 impl ControlStore for FaultyControlStore {
+    fn session_catalog_revision(&self) -> Option<u64> {
+        if self.unversioned.load(Ordering::SeqCst) {
+            None
+        } else {
+            self.inner.session_catalog_revision()
+        }
+    }
+
     fn readiness(&self) -> Result<StoreReadiness, ContractErrorCategory> {
         self.inner.readiness()
     }
@@ -128,6 +143,12 @@ impl ControlStore for FaultyControlStore {
     }
 
     fn list_workspaces(&self) -> Result<Vec<WorkspaceRecord>, ControlStoreError> {
+        self.catalog_reads.read("workspaces");
+        if self.fail_catalog_read.load(Ordering::SeqCst) {
+            return Err(ControlStoreError::Unavailable(
+                "injected catalog failure".into(),
+            ));
+        }
         self.inner.list_workspaces()
     }
 
@@ -151,7 +172,10 @@ impl ControlStore for FaultyControlStore {
         &self,
         include_archived: bool,
     ) -> Result<Vec<SessionRecord>, ControlStoreError> {
-        self.inner.list_sessions(include_archived)
+        let result = self.inner.list_sessions(include_archived);
+        self.catalog_reads
+            .read(if include_archived { "all" } else { "active" });
+        result
     }
 
     fn update_session_title(
@@ -384,6 +408,9 @@ enum InteractiveScript {
 
 struct InteractiveHarnessProbe {
     script: Mutex<InteractiveScript>,
+    capability_calls: AtomicUsize,
+    capability_read: Notify,
+    default_model: Mutex<Option<String>>,
     start_calls: AtomicUsize,
     resume_calls: AtomicUsize,
     prompt_calls: AtomicUsize,
@@ -397,6 +424,9 @@ impl InteractiveHarnessProbe {
     fn new(script: InteractiveScript) -> Arc<Self> {
         Arc::new(Self {
             script: Mutex::new(script),
+            capability_calls: AtomicUsize::new(0),
+            capability_read: Notify::new(),
+            default_model: Mutex::new(None),
             start_calls: AtomicUsize::new(0),
             resume_calls: AtomicUsize::new(0),
             prompt_calls: AtomicUsize::new(0),
@@ -581,6 +611,17 @@ impl InteractiveHarnessPort {
 }
 
 impl HarnessPort for InteractiveHarnessPort {
+    fn capabilities(&self, _: &str) -> BoxFuture<'_, auriga_contract::HarnessCapabilities> {
+        Box::pin(async {
+            self.probe.capability_calls.fetch_add(1, Ordering::SeqCst);
+            self.probe.capability_read.notify_one();
+            auriga_contract::HarnessCapabilities {
+                default_model: self.probe.default_model.lock().unwrap().clone(),
+                ..Default::default()
+            }
+        })
+    }
+
     fn start_session(
         &self,
         _spec: HarnessLaunchSpec,
