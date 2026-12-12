@@ -1,8 +1,8 @@
 # desktop-shell 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-shell/spec.md
-- Stable IDs: DESK-001, DESK-002, DESK-003, DESK-004, DESK-005, DESK-006, DESK-007, DESK-008, DESK-009, DESK-010, DESK-011, DESK-012, DESK-013, DESK-014
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md
+- Stable IDs: DESK-001, DESK-002, DESK-003, DESK-004, DESK-005, DESK-006, DESK-007, DESK-008, DESK-009, DESK-010, DESK-011, DESK-012, DESK-013, DESK-014, DESK-015, DESK-016, DESK-017, DESK-018, DESK-019
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-13-add-vue-workbench-foundation/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -12,6 +12,8 @@
 - **Release 串行基准与运行日志存储边界**：`DESK-003`（冷启动 `≤ 1.5 s`、热附着 `≤ 300 ms`）为独立 `#[ignore]` Release 串行基准测试，仅在 `cargo build --release -p auriga-host --features desktop-shell --locked` 后串行执行，不混入 Debug 并行测试集；原始日志、基准耗时采样序列及浏览器报错截图均保存至被 `.gitignore` 忽略的 `testing/runs/m3-desktop-shell-and-foundation/` 与 `testing/runs/m3-workbench-ops-and-verification/` 目录（本文档仅以行内反引号文本提及，禁止写入 Markdown 超链接或用例执行结果）。
 - **L6 真实 Codex/Pi 桌面管道探针边界**：`DESK-009`（真实 Codex 原生 `AURIGA_CODEX_APP_SERVER_CMD` 与真实 Pi `AURIGA_PI_ACP_CMD`）与确定性模拟测试完全隔离，独立标注 `#[ignore]` 并在测试体首行校验对应环境变量及凭据存在（缺失即显式 `panic!` 拒绝假阳性）；本机或 CI 未配置对应外部适配器/凭据时不触发运行并如实记 `not-run`，不转 `LX`、不以模拟替身冒充通过。
 - **多节点 Direct TLS 1.3 与半开断连模拟边界**：`DESK-010`~`DESK-013` 使用正式编译的 `auri-desktop`、`HeadlessHost` 与真实 Direct TLS 1.3 + `auriga-remote-gateway` 环回无头远程节点运行端到端校验（半开丢包探测通过本机受控 TCP 中继丢包桩与显式时钟跳变/IPC 探活接口组合复现确定性超时），运行日志与脱敏采样统一存放在被 `.gitignore` 忽略的 `testing/runs/m4-desktop-multinode-and-remote-mode/` 下，禁止向日志或磁盘持久化私钥、`auriga-pair:v1:`、`pairingToken`、`pollToken` 与 ES256 JWS 原文。
+
+- 双入口测试使用独立浏览器上下文和回环端口，禁止复用已有服务。仅使用合成数据，真实宿主、跨平台和版本回退分别记录，见 [Vue 工作台验证指南](../../guides/vue-workbench.md)。
 
 ## 需求关联
 
@@ -27,6 +29,9 @@
 | openspec/specs/desktop-shell/spec.md | 桌面端独立设备身份、2A 配对客户端与多节点 SPKI 固定接入及自连拦截 | 桌面同时接入多远程节点并存、2A 在线配对、撤销实时踢出与自连拦截 | DESK-011 |
 | openspec/specs/desktop-shell/spec.md | 桌面多节点 `auriga-blob` 安全代理下行与上行附件按节点分流 | 跨本机与远程节点的 `auriga-blob` Range 代理、主动载荷降级与上行分流 | DESK-012 |
 | openspec/specs/desktop-shell/spec.md | 桌面多节点休眠时钟跳变与网络路由变动快速探活重连 | 半开死连接探活触发秒级重连而健康连接零中断复用 | DESK-013 |
+| openspec/specs/desktop-shell/spec.md | Vue 独立预览与旧生产入口隔离 | 两种构建顺序保持入口独立 | DESK-015 |
+| openspec/specs/desktop-shell/spec.md | Vue 独立预览与旧生产入口隔离 | 工作区检查识别组件违规与越界依赖 | DESK-006、DESK-016、DESK-017 |
+| openspec/specs/desktop-shell/spec.md | Vue 独立预览与旧生产入口隔离 | 双内核键盘操作与卸载 | DESK-018、DESK-019 |
 
 ## Cases
 
@@ -62,9 +67,9 @@
 
 ### DESK-006 前端两包边界、SolidJS 静态规则、五道样式防线与 Playwright Blink + WebKit 双内核回归
 
-- 用例级别：L1/L3/L5（Windows 本地双内核 + 三平台 CI）
-- 操作步骤：在仓库根目录与 `clients/` 执行全量前端静态门禁、单元测试及双内核 Playwright 端到端测试（`npm run check:web`）：① **两包与分层静态检查**：核查 `@auriga/contract-client` `tsconfig.json` 保持 `"lib": ["ES2023"]` 且全源码零 DOM 与零 `@tauri-apps/*` 引用；确认 `clients/package.json` 已切换至兼容 TS 编译器 API 的 `5.x` 稳定版本且 `vite build`（输出 `dist/web/`）与 `tsc --build`（`dist/main.js`）互不覆盖；运行 ESLint（`eslint-plugin-solid` 错误级开启 `solid/reactivity`、`solid/no-destructure`、`solid/prefer-for`、`solid/no-innerhtml`）与 `clients/tests/security-boundaries.test.mjs`、`workspace-boundaries.test.mjs` 扫描全部源码，验证 `@auriga/desktop-workbench` 严格遵守 `styles → components/timeline → workbench` 单向导入及零原生 `<select>` / 零 `innerHTML` 等危险注入接口（含负向自检用例）；② **Playwright 双内核端到端渲染与交互回归**：同时在 `chromium`（Blink）与 `webkit`（WebKit）两个项目下加载由 Vite 构建至 `dist/web/` 并通过 `HostPlatformPort` 测试桩运行的 SolidJS 桌面冒烟壳页面，依次验证：a) 动态切换 `<html data-platform="tauri-windows">`、`tauri-macos`、`tauri-linux`，读取并断言 `--safe-top`、`--safe-right`、`--safe-bottom`、`--safe-left` 语义变量及顶栏避让计算几何值变化；b) 操作 `@kobalte/core` 弹出控件完成展开、选项切换与关闭（确认无原生 `<select>` DOM 节点）；c) 向 `.scroll-region` 注入超宽不可换行长字符串与长列表项，在窄视口下测量页面根节点与外层容器的 `scrollWidth <= clientWidth`、`scrollHeight <= clientHeight`；d) 在触发响应式状态高频更新期间向输入框连续键入字符验证 `document.activeElement` 聚焦稳定；e) 全程监听 `pageerror` 与 `console.error`；③ **三平台 CI 流水线检查**：核查 `.github/workflows/ci.yml` 已在 `windows-latest`、`ubuntu-latest`（配置 Node + `npm run build:web` + WebKitGTK 依赖 + `xvfb-run` 桌面探针）与 `macos-latest`（配置 Node + `npm run build:web`）全覆盖 `--all-features` 编译测试以及 Playwright `chromium` + `webkit` 检查（物理屏视觉与商业签名在无设备环境下如实记 `not-run`）。
-- 预期结果：① `@auriga/contract-client` 零 DOM 与零 `@tauri-apps/*` 耦合，`vite build` 与 `tsc --build` 产物互不踩踏，`desktop-workbench` 反向分层导入与任意 `innerHTML` / `solid/no-innerhtml` / 响应式破坏写法均被静态门禁拦截报错，全仓正常源码通过零违规；② Playwright `chromium` 与 `webkit` 双内核全部用例全绿通过：三平台 `data-platform` 安全区变量准确生效、Kobalte 弹出控件可访问交互正常、`.scroll-region` 受限容器无任何水平或垂直外溢、高频更新下输入框焦点零丢失、全程零控制台报错与零未捕获脚本异常；③ `.github/workflows/ci.yml` 三平台干净环境 `--all-features` 与双内核门禁完整就位。
+- 用例级别：L1/L3/L5
+- 操作步骤：核对 `clients` 两包清单、协议包独立编译、TypeScript 5.x 构建、旧单测、工作区及安全边界测试。运行 SolidJS 响应式、属性解构、列表、原始 HTML、原生 select 和反向导入反例。在双内核访问生产构建的 `/?smoke=1`，用 Kobalte 展开、切换三平台、关闭，读取四边安全区与顶栏几何值。390×600 下加入长行长列表并在高频更新时连续输入。对照 Windows、macOS、Linux CI 的桌面编译与两入口检查记录。
+- 预期结果：协议包仅用 ES2023 库，无 DOM、Tauri 或应用依赖。旧入口保留 styles → components → workbench 分层，违规样例逐项被拒，正常源码通过。三层变量、实色分层与平台避让生效，无原生 select，弹出操作正常，受限滚动区之外无横纵溢出，输入焦点稳定，脚本和控制台零错误。三平台均执行桌面全特性编译和工作区检查，含两入口静态检查、单测、双序构建和双内核测试。
 
 ### DESK-007 桌面壳下行异步 `ServerFrame` 定向主窗口推送、原始字节上行与预握手授权复用
 
@@ -113,3 +118,33 @@
 - 用例级别：L1/L3/L5（Windows/macOS/Linux）
 - 操作步骤：在仓库根目录执行无头特性隔离与 `crates/host` 桌面壳完整回归：① **无头零 GUI 依赖与特性分离编译**：执行 `cargo tree -p auriga-host --bin auri --edges normal` 与 `cargo build -p auriga-host --bin auri --locked`，校验 `auri` 二进制依赖树零引入 `tauri`、`wry`、`tao`、`gtk` 或 `webkit`；执行 `cargo build -p auriga-host --features desktop-shell --bin auri-desktop --locked` 与 `cargo test -p auriga-host --features desktop-shell --lib --locked`；② **`AttachedOwnerPipe` 自动拉起附着、重启连续性、双向控制帧定向推送、本机 `auriga-blob` 旁路与全栈回归**：执行 `cargo test -p auriga-host --features desktop-shell --test m3_desktop_shell --locked` 与 `cargo test -p auriga-host --features desktop-shell --test i01_workbench_full_stack_e2e --locked`（含 `desk_002`、`desk_005`、`desk_007`、`desk_008` 与 `i01` 全栈测试，不含 `#[ignore]` 的 `desk_003` / `desk_009` 基准/真实探针）；③ **全工作区静态与多端检查**：执行 `$env:CARGO_BUILD_JOBS="2"; npm run check:rust`。
 - 预期结果：① 无头 `auri` 二进制保持零 GUI 运行时传递依赖，桌面壳特性下 `auri-desktop` 编译与全部单元测试通过；② `AttachedOwnerPipe` 自动拉起与重连热附着保持同一守护 PID / ACP PID / `generation`，守护意外失联不私自删锁，关窗守卫准确汇报活跃任务；`auriga-blob` 本机 `Origin` / `206 Range` / 降级 / 旁路租约与 `forward_server_frame_to_main` 仅向 `"main"` 推送、`DesktopBootstrapState` 预握手透传复用全部全绿通过；③ `npm run check:rust` 格式化、Clippy 与全工作区测试全绿退出码 `0`。
+
+### DESK-015 双向连续构建与产物隔离
+
+- 用例级别：L3
+- 操作步骤：分别从空输出开始按生产→预览及预览→生产构建。每轮在第二次构建前后枚举首个目录的相对文件名并逐文件比较字节，同时检查 TypeScript 输出。核对 Vite 插件、模块图、HTML、CSS、静态资源、同步与异步分块和 `crates/host/tauri.conf.json`。在隔离副本分别添加、删除、等长改写文件及混入对方懒加载分块，验证隔离检查会失败。
+- 预期结果：`dist/web/index.html` 与 `dist/vue-preview/vue.html` 均独立可加载，每轮后一次构建均未增删或改写先构建目录中的任何文件，`dist/main.js` 不被 Vite 覆盖。两端无对方框架、插件生成代码、样式、视图或兼容桥，仅共享获准的框架无关模块。每个污染样例均定位到对应文件。Tauri 的 frontendDist 仍解析到桌面包的 `dist/web`。
+
+### DESK-016 模板、脚本和样式的正反例
+
+- 用例级别：L1/L3
+- 操作步骤：用实际严格 vue-tsc、ESLint 和边界检查分别处理合法样例及单点变体。模板改错属性、事件参数或使用未声明绑定，将文本插值换为 v-html 或 innerHTML 绑定。在普通 script、script setup 和独立模块分别加入直接 HTML 注入、深度监听、监听器派发命令。在首个及后续 style 块和独立 CSS 测跨功能深层选择器、私设主题色及硬编码层级。
+- 预期结果：正确绑定、受控文本、局部监听、语义变量样例通过。每个反例由相应工具报出目标文件、位置和具体原因。漏扫、解析失败或无关报错均判失败，Vue 和旧 JSX 分别使用本入口配置。
+
+### DESK-017 依赖解析与隔离规则
+
+- 用例级别：L1/L3
+- 操作步骤：在可解析的临时模块树运行工作区边界检查。正例覆盖跨功能公开入口、模型导入协议数据类型与纯投影、操作层调用受限接口、预览装配模拟端口。逐项替换为私有路径、包根传输符号、经 shared 转导出的端口、视图直连 backend 或动态加载 Tauri、操作层取得原始命令、平台服务业务通信、backend 依赖模型或 Vue/Pinia、ui 读取模型及间接循环。覆盖类型导入、别名、转导出、CSS 引用、Vue 引入旧视图、状态或样式，旧入口反向引入 Vue 组件、兼容桥、不可解析动态路径。用模拟生产入口延迟加载 dev、测试数据和模拟传输。
+- 预期结果：合法图通过，违规图按实际目标与符号逐例定位来源文件、位置和违规原因，循环报告涉及路径，动态路径范围不明时拒绝。模拟生产反例仅验证规则。
+
+### DESK-018 双内核键盘交互与资源回收
+
+- 用例级别：L5
+- 操作步骤：组件测试核对公开事件及销毁。Chromium 与 WebKit 在 1280×800 和 390×600 打开预览构建，挂载前从组件外记录监听、快捷键和模拟订阅基线。在同页连续三轮挂载、Tab 聚焦、键盘激活、关闭卸载。另在未完成交互时直接卸载，卸载后派发按键和迟到事件，再挂载重试。
+- 预期结果：语义变量解析为预期计算样式，焦点指示可见，每次激活仅产生一次对应事件和可观察状态变化。根与外层容器滚动尺寸不超过客户区，无脚本或控制台错误。每轮卸载后节点移除、各计数恢复基线、旧回调不再响应，重挂载无重复触发。
+
+### DESK-019 预览通信和数据写入隔离
+
+- 用例级别：L5
+- 操作步骤：在双内核导航前安装独立拦截器，仅放行本次构建的静态资源。记录网络、WebSocket、Tauri 调用及浏览器存储写入尝试。以独立合成探针确认计数可捕获并阻止请求和写入。另开干净上下文预置合成偏好并记录快照，从首屏到反复交互、提前关闭、卸载及刷新全程监测，比较前后数据。
+- 预期结果：探针触发对应告警且无真实外发。预览自身无真实传输尝试、宿主调用或用户数据写入，原偏好不变。即使调用被拦截或写后恢复也判失败。

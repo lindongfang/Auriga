@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Frontend] 双入口 [Lens-Security] 扫描与隔离 [Lens-Governance] 覆盖 | PV1 通过且无未闭环高危 | passed | R1 一轮通过，0 findings。基于 c5ebe14a 工作区六份制品与 PV1 通过记录，按重构首批范围、编码规范和双入口验证指南复核 DESK-006、015–019，覆盖旧入口保留、构建隔离、扫描反例、双内核卸载与零副作用。仅放行编码。 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Frontend] 交互释放 [Lens-Security] 依赖与产物 [Lens-Platform] 双内核及 CI | 同提交通过验收与检视，高危闭环 | pending | 待开发提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Frontend] 交互释放 [Lens-Security] 依赖与产物 [Lens-Platform] 双内核及 CI | 同提交通过验收与检视，高危闭环 | passed | 9637aa5ee3c349dd25e55af22cb671afc8d085bf，R1 -> R2，原提出者确认问题全部关闭，独立 tester 通过 |
 
 ## Main E2E
 
@@ -65,10 +65,17 @@ Windows 开发自测使用 Node 22.20.0，按 clients 锁文件重装后 npm run
 | T-01 | tester | major | 032e39cb | macOS 缺少双内核检查 | 969d734e | closed | 原提出者增量核验通过 |
 | T-02 | tester | major | 032e39cb | 转导出和类型查询漏报 | 969d734e | closed | 原提出者增量核验通过 |
 | T-03 | tester | major | 032e39cb | 监听别名及颜色规则漏报 | 969d734e | closed | 原提出者增量核验通过 |
-| VW-R2-01 | reviewer | major | 969d734e | 模板表达式的动态导入未进入依赖图 | — | open | 待 R2 增量核验 |
+| VW-R2-01 | reviewer | major | 969d734e | 模板表达式的动态导入未进入依赖图 | 9637aa5e | closed | R2 与 tester 增量通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| DESK-006 | tester | — | not-run | 基线构建不代替集成验收 |
+| DESK-006 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | Windows 旧入口及双内核回归通过，核对三平台 CI 配置 |
+| DESK-015 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 双序构建、字节比较及反例通过 |
+| DESK-016 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 模板、脚本、样式与类型反例通过 |
+| DESK-017 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 依赖图、模板事件导入与行号复测通过 |
+| DESK-018 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 独立组件事件计次和卸载、宽窄视口键盘回归通过 |
+| DESK-019 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 合成网络、宿主和存储探针通过 |
+
+独立验收按增量复测。969d734e 全量 187 项单测、2 项构建检查、124 项双内核测试通过。9637aa5e 仅调整静态检查、反例及记录，17 项边界检查与 6 项独立模板样例通过，其余沿用上轮。Windows 开发环境另执行 npm run build:rust 通过。远端 CI、macOS/Linux 实机、真实宿主与安装包回退均为 not-run。

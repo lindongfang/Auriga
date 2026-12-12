@@ -9,7 +9,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP2 绑定干净集成提交，独立 tester 与 reviewer 通过，阻断问题闭环并记录 plan.md。
+- [x] 2.1 WP2 绑定干净集成提交，独立 tester 与 reviewer 通过，阻断问题闭环并记录 plan.md。
 
 ## Workflow follow-up
 
