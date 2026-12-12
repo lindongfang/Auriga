@@ -35,7 +35,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Harness] 发现阶段与零覆写 [Lens-Contract] 错误与验收真实性 [Lens-Security] 作用域与串行复核 | PV1 通过，六份产物高危项闭环 | passed | R1 一轮收敛，0 findings。基线 `acf80f73` 上的六份产物，PV1 单变更复跑通过（6 例），全仓核对 `spec.log` 通过。对照 SC1–SC4、长期会话与 ACP 规格及端口、会话执行和分代缓存代码，核实 SESS-051–056 覆盖动态与静态声明、连接复核与失败回收、工作区隔离及零覆写。 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 线缆与回收 [Lens-Contract] 快照兼容与错误 [Lens-Security] 迟到结果、失败原子性 | 同一提交独立验收和检视收敛 | blocked | R1 检视 `594b42dc` 提出 INT-R1-01，待复核及 R2 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 线缆与回收 [Lens-Contract] 快照兼容与错误 [Lens-Security] 迟到结果、失败原子性 | 同一提交独立验收和检视收敛 | passed | R1 -> R2 (clean-pass)。R1 在 `594b42dc` 提出 INT-R1-01，在 `6ee1d759` 增量核验关闭。独立 R2 复核直接影响及所绑高危项，0 项新增，独立验收通过。 |
 
 ## Main E2E
 
@@ -57,11 +57,21 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| INT-R1-01 | R1 reviewer | major | `594b42dc` | 动态创建提前剥离历史默认值，保留至本次建连复核 | 待提交 | open | 缺快照时原测试补充用例误接收提示，见 `red-confirmed.log` |
+| INT-R1-01 | R1 reviewer | major | `594b42dc` | 动态创建提前剥离历史默认值，保留至本次建连复核 | `6ee1d759` | closed | 补充用例在修复前误接收提示，退出 101（`red-confirmed.log`）。原 reviewer 与独立 tester 在修复后核对五组 SESS-054 通过，R2 无新增问题 |
 
 ## Verification Results
 
 - 旧实现的 SESS-052 在读出已保存的 `plan` 后，创建返回 `CapabilityUnsupported`（`red-052.log`，退出 101）。相同用例修复后通过，跨进程新增三项通过。
-- Windows 本地开发检查通过。共享构建目录曾复用缺少新端口的库，改用本工作树 `target` 从头编译，`npm run check:rust`、`npm run build:rust` 均退出 0（`check-rust-local.log`、`build-rust-local.log`）。覆盖格式、Clippy、全工作区单测、集成、契约漂移、架构与文档测试。
+- Windows 本地开发检查在 `594b42dc` 对应代码上通过。共享构建目录曾复用缺少新端口的库，改用本工作树 `target` 从头编译，`npm run check:rust`、`npm run build:rust` 均退出 0（`check-rust-local.log`、`build-rust-local.log`）。覆盖格式、Clippy、全工作区单测、集成、契约漂移、架构与文档测试。
 - `npm run check` 首次在 WebKit 4 项超时退出 1。此前规范、前端静态检查、12 项边界、180 项单测和构建通过。原断言与超时下 `npm --prefix clients run test:e2e -- --workers=3` 通过 Chromium + WebKit 94/94，Rust 部分单独通过。日志位于 `testing/runs/track-permission-mode-discovery/`。
-- 独立 tester 在 `594b42dc` 上执行 316 项通过，另有 3 项真实对端未运行。审查发现历史默认值分支后补充 SESS-054 五组复核，原实现缺快照误接收提示（退出 101），待增量核验。
+- 最终受测版本为干净提交 `6ee1d75954814114a847bef2dc8c4b1ac8091a68`。修复后规格、格式、全工作区 Clippy、129 项控制面单测、10 项相关跨进程回归和 `npm run build:rust` 通过。按受影响范围复验，未重跑完整全仓脚本。
+- Windows 独立 tester 在最终版本上执行三库 297 项、驱动跨进程 16 项和双轨指定回归 4 项，共 317 项通过、0 失败（`acceptance-win-fix.log`）。真实宿主连接到受管模拟驱动，结束后两类测试进程均无残留。3 项真实厂商探针按定义忽略，macOS、Linux 和外部厂商服务未运行。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| SESS-051 | 独立 tester | `6ee1d759` | passed | 同形快照按来源裁决，语法、扩展和冷态更新前置校验通过 |
+| SESS-052 | 独立 tester | `6ee1d759` | passed | 协议客户端读出保存值后显式提交，三组各两轮，非默认只设置一次 |
+| SESS-053 | 独立 tester | `6ee1d759` | passed | 空、越界、拒绝设置均回收，原范围前拒和修正重试通过 |
+| SESS-054 | 独立 tester | `6ee1d759` | passed | 缺快照、空和越界零提示零绑定，历史默认变化只设置一次，未变零覆写，静态端口兼容 |
+| SESS-055 | 独立 tester | `6ee1d759` | passed | 不同工作区和新工作树隔离，换代与旧代回写拒绝通过 |
+| SESS-056 | 独立 tester | `6ee1d759` | passed | 启动、恢复、加载、取消与双方协议报文通过，契约未漂移 |
