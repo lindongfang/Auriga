@@ -21,7 +21,9 @@ use auriga_contract::{
 };
 use auriga_control_plane::domain::trust::{ConnectionGrant, LocalPeerEvidence, OsUserId};
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
-use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort};
+use auriga_control_plane::ports::harness::{
+    HarnessLaunchSpec, HarnessPort, HarnessStreamEvent, OpenedHarnessSession,
+};
 use auriga_harness_driver::{
     CodexAppServerLaunchConfig, CodexServerNotification, DriverError, ThreadDeleteParams,
     ThreadForkParams, ThreadReadParams, ThreadRevertParams, ThreadStartParams, TurnStartParams,
@@ -1393,6 +1395,530 @@ async fn verify_acp036_finite_approval_timeout() {
 }
 
 #[tokio::test]
+async fn staged_attachment_protocol_finish_and_cancel_keep_separate_grace_windows() {
+    let tmp = TempTestDir::new("codex-519-protocol");
+    let (host, workspace) = staged_attachment_test_host(&tmp);
+    let delay = Duration::from_secs(1);
+    host.harness_adapter()
+        .set_staged_attachment_cleanup_delay(delay);
+    let grant = admit_owner_grant(&host);
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let session = create_codex_session(&mut client, &workspace).await;
+    let first_blob = "0005190000000011";
+    let second_blob = "0005190000000012";
+    for (blob, fill) in [(first_blob, b'A'), (second_blob, b'B')] {
+        host.stage_ephemeral_blob_for_grant(
+            &grant,
+            blob.to_owned(),
+            "image/png".to_owned(),
+            attachment_png(fill),
+            i64::MAX / 2,
+        )
+        .await
+        .expect("stage protocol upload");
+    }
+
+    send_attachment_prompt(&mut client, &session, "attachment-normal", first_blob).await;
+    let first = attachment_wire_path(
+        &attachment_wire_request(&tmp, "turn/start", "attachment-normal").await,
+    );
+    assert_staged_attachment(&host, &first, first_blob);
+    let first_released = Instant::now();
+    release_attachment_gate(&tmp, "finish", "turn-1");
+    let (_, _, finished) = collect_until_turn_end(&mut client, &session, WAIT).await;
+    assert!(finished.delta.item_key.ends_with(":turn_end"));
+    assert_staged_attachment(&host, &first, first_blob);
+    tokio::time::sleep_until((first_released + delay / 2).into()).await;
+    assert_staged_attachment(&host, &first, first_blob);
+
+    send_attachment_prompt(&mut client, &session, "attachment-cancel", second_blob).await;
+    let second = attachment_wire_path(
+        &attachment_wire_request(&tmp, "turn/start", "attachment-cancel").await,
+    );
+    assert_ne!(first, second);
+    assert_staged_attachment(&host, &second, second_blob);
+    wait_for_attachment_removal(&first, WAIT).await;
+    assert!(
+        first_released.elapsed() >= delay,
+        "normal turn grace ended early"
+    );
+    assert_staged_attachment(&host, &second, second_blob);
+
+    let cancel_sent = Instant::now();
+    client
+        .send_command(CommandPayload::SessionCancel(SessionCancelParams {
+            session_id: session.clone(),
+        }))
+        .await
+        .expect("cancel second attachment prompt");
+    let (_, _, cancelled) = collect_until_turn_end(&mut client, &session, WAIT).await;
+    assert!(cancelled.delta.item_key.ends_with(":turn_end"));
+    let wire = std::fs::read_to_string(tmp.sub("wire.jsonl")).expect("cancel wire");
+    assert!(
+        wire.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|request| request["method"] == "turn/interrupt"
+                && request["params"]["turnId"] == "turn-2")
+    );
+    assert_staged_attachment(&host, &second, second_blob);
+    tokio::time::sleep_until((cancel_sent + delay / 2).into()).await;
+    assert_staged_attachment(&host, &second, second_blob);
+    wait_for_attachment_removal(&second, WAIT).await;
+    assert!(
+        cancel_sent.elapsed() >= delay,
+        "cancelled turn grace ended early"
+    );
+    for (blob, fill) in [(first_blob, b'A'), (second_blob, b'B')] {
+        let permanent = blob_file_path(&host.paths().blobs_dir, blob).expect("permanent blob path");
+        assert!(std::fs::read(permanent).expect("permanent bytes") == attachment_png(fill));
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn staged_attachment_late_steer_response_uses_its_own_cleanup() {
+    let tmp = TempTestDir::new("codex-519-late-steer");
+    let (host, workspace) = staged_attachment_test_host(&tmp);
+    let delay = Duration::from_millis(750);
+    host.harness_adapter()
+        .set_staged_attachment_cleanup_delay(delay);
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let session_id = create_codex_session(&mut client, &workspace).await;
+    let steer_blob = "0005190000000001".to_owned();
+    let next_blob = "0005190000000002".to_owned();
+    for (blob, fill) in [(&steer_blob, b'A'), (&next_blob, b'B')] {
+        host.transcript_store()
+            .expect("store")
+            .put_blob(
+                blob,
+                Some(&session_id),
+                "image/png",
+                &attachment_png(fill),
+                None,
+            )
+            .expect("persist fixture attachment");
+    }
+    let mut opened = start_direct_attachment_session(&host, &workspace, Some(session_id)).await;
+
+    let first_turn = start_attachment_turn(&mut opened, "attachment-first", &[]).await;
+    assert_eq!(
+        opened
+            .handle
+            .steer(
+                "attachment-steer-live",
+                std::slice::from_ref(&steer_blob),
+                &first_turn
+            )
+            .await,
+        Ok(first_turn.clone())
+    );
+    let live = attachment_wire_request(&tmp, "turn/steer", "attachment-steer-live").await;
+    let live_path = attachment_wire_path(&live);
+    assert_eq!(live["params"]["expectedTurnId"], first_turn);
+    tokio::time::sleep(delay + Duration::from_millis(100)).await;
+    assert_staged_attachment(&host, &live_path, &steer_blob);
+
+    let late = spawn_attachment_steer(
+        &opened,
+        "attachment-steer-late",
+        steer_blob.clone(),
+        first_turn.clone(),
+    );
+    let late_request = attachment_wire_request(&tmp, "turn/steer", "attachment-steer-late").await;
+    let late_path = attachment_wire_path(&late_request);
+    assert_eq!(late_request["params"]["expectedTurnId"], first_turn);
+    assert_ne!(late_path, live_path);
+    assert_staged_attachment(&host, &late_path, &steer_blob);
+    release_attachment_gate(&tmp, "finish", &first_turn);
+    expect_attachment_turn_finished(&mut opened, "end_turn").await;
+    assert_staged_attachment(&host, &live_path, &steer_blob);
+
+    let next_turn = start_attachment_turn(
+        &mut opened,
+        "attachment-hold",
+        std::slice::from_ref(&next_blob),
+    )
+    .await;
+    let next = attachment_wire_request(&tmp, "turn/start", "attachment-hold").await;
+    let next_path = attachment_wire_path(&next);
+    assert_ne!(next_turn, first_turn);
+    let late_released = Instant::now();
+    release_attachment_gate(&tmp, "steer", &first_turn);
+    assert_eq!(late.await.expect("late steer task"), Ok(first_turn));
+    assert_staged_attachment(&host, &late_path, &steer_blob);
+    wait_for_attachment_removal(&live_path, WAIT).await;
+    wait_for_attachment_removal(&late_path, WAIT).await;
+    assert!(
+        late_released.elapsed() >= delay,
+        "late steer grace ended early"
+    );
+    assert_staged_attachment(&host, &next_path, &next_blob);
+    opened
+        .handle
+        .cancel()
+        .await
+        .expect("interrupt live next turn");
+    expect_attachment_turn_finished(&mut opened, "cancelled").await;
+    assert_staged_attachment(&host, &next_path, &next_blob);
+    wait_for_attachment_removal(&next_path, WAIT).await;
+
+    check_attachment_steer_rejected_and_late_while_idle(&host, &tmp, &mut opened, steer_blob).await;
+    opened
+        .handle
+        .shutdown()
+        .await
+        .expect("close direct session");
+    host.shutdown().await;
+}
+
+async fn check_attachment_steer_rejected_and_late_while_idle(
+    host: &HeadlessHost,
+    tmp: &TempTestDir,
+    opened: &mut OpenedHarnessSession,
+    blob: String,
+) {
+    let turn = start_attachment_turn(opened, "attachment-idle-late", &[]).await;
+    let rejected_text = "attachment-steer-rejected";
+    let rejected = spawn_attachment_steer(opened, rejected_text, blob.clone(), turn.clone());
+    let rejected_path =
+        attachment_wire_path(&attachment_wire_request(tmp, "turn/steer", rejected_text).await);
+    assert_staged_attachment(host, &rejected_path, &blob);
+    release_attachment_gate(tmp, "reject", &turn);
+    assert_eq!(
+        rejected.await.expect("rejected steer task"),
+        Err(ContractErrorCategory::InvalidRequest)
+    );
+    assert!(
+        !rejected_path.exists(),
+        "rejected attachment should already be removed"
+    );
+
+    let late_text = "attachment-steer-late-idle";
+    let late = spawn_attachment_steer(opened, late_text, blob.clone(), turn.clone());
+    let late_path =
+        attachment_wire_path(&attachment_wire_request(tmp, "turn/steer", late_text).await);
+    assert_staged_attachment(host, &late_path, &blob);
+    release_attachment_gate(tmp, "finish", &turn);
+    expect_attachment_turn_finished(opened, "end_turn").await;
+    release_attachment_gate(tmp, "steer", &turn);
+    assert_eq!(late.await.expect("idle late steer task"), Ok(turn));
+    assert_staged_attachment(host, &late_path, &blob);
+    wait_for_attachment_removal(&late_path, WAIT).await;
+}
+
+#[tokio::test]
+async fn staged_attachment_shutdown_and_disconnect_drain_pending_turns() {
+    for active_prompt in ["attachment-hold", "attachment-disconnect"] {
+        let tmp = TempTestDir::new(active_prompt);
+        let (host, workspace) = staged_attachment_test_host(&tmp);
+        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+        let session = create_codex_session(&mut client, &workspace).await;
+        let blob = "0005190000000021".to_owned();
+        let png = attachment_png(b'S');
+        host.transcript_store()
+            .expect("store")
+            .put_blob(&blob, Some(&session), "image/png", &png, None)
+            .expect("persist fixture attachment");
+        let mut opened = start_direct_attachment_session(&host, &workspace, Some(session)).await;
+        let blob_ids = std::slice::from_ref(&blob);
+
+        let before_close = "attachment-before-close";
+        let waiting_turn = start_attachment_turn(&mut opened, before_close, blob_ids).await;
+        let waiting_path =
+            attachment_wire_path(&attachment_wire_request(&tmp, "turn/start", before_close).await);
+        release_attachment_gate(&tmp, "finish", &waiting_turn);
+        expect_attachment_turn_finished(&mut opened, "end_turn").await;
+
+        let active_turn = start_attachment_turn(&mut opened, active_prompt, blob_ids).await;
+        let active_path =
+            attachment_wire_path(&attachment_wire_request(&tmp, "turn/start", active_prompt).await);
+        assert_staged_attachment(&host, &waiting_path, &blob);
+        assert_staged_attachment(&host, &active_path, &blob);
+        let directory = active_path.parent().expect("session staging directory");
+        assert_eq!(waiting_path.parent(), Some(directory));
+        let pids = managed_pids_in(host.process_registry());
+        assert_eq!(pids.len(), 1);
+        let pid = pids[0];
+
+        if active_prompt == "attachment-hold" {
+            assert_shared_attachment_session_shutdown(
+                &host,
+                &tmp,
+                &workspace,
+                &opened,
+                &active_turn,
+                &blob,
+            )
+            .await;
+            assert_eq!(managed_pids_in(host.process_registry()), pids);
+        } else {
+            release_attachment_gate(&tmp, "disconnect", &active_turn);
+            read_attachment_event(&mut opened, |event| {
+                matches!(event, HarnessStreamEvent::Failed { .. })
+            })
+            .await;
+            assert!(
+                !directory.exists(),
+                "disconnect must drain attachment work before failure"
+            );
+        }
+
+        host.shutdown().await;
+        wait_until_pid_exited(
+            host.process_registry(),
+            pid,
+            WAIT,
+            "staged attachment host shutdown",
+        )
+        .await;
+        let permanent =
+            blob_file_path(&host.paths().blobs_dir, &blob).expect("permanent blob path");
+        assert!(std::fs::read(permanent).expect("permanent bytes") == png);
+    }
+}
+
+async fn assert_shared_attachment_session_shutdown(
+    host: &HeadlessHost,
+    tmp: &TempTestDir,
+    workspace: &Path,
+    opened: &OpenedHarnessSession,
+    active_turn: &str,
+    blob: &str,
+) {
+    let mut sibling = start_direct_attachment_session(host, workspace, None).await;
+    let late_text = "attachment-steer-late-close";
+    let late = spawn_attachment_steer(opened, late_text, blob.to_owned(), active_turn.to_owned());
+    let late_path =
+        attachment_wire_path(&attachment_wire_request(tmp, "turn/steer", late_text).await);
+    assert_staged_attachment(host, &late_path, blob);
+    let directory = late_path.parent().expect("session staging directory");
+
+    tokio::time::timeout(WAIT, opened.handle.shutdown())
+        .await
+        .expect("session shutdown while default grace is pending")
+        .expect("close the staging session");
+    assert!(
+        !directory.exists(),
+        "shutdown must drain the session staging directory"
+    );
+    release_attachment_gate(tmp, "steer", active_turn);
+    assert_eq!(
+        late.await.expect("close-time steer task"),
+        Ok(active_turn.to_owned())
+    );
+    assert!(
+        !directory.exists(),
+        "late acknowledgment must not recreate staging"
+    );
+
+    let sibling_turn = start_attachment_turn(&mut sibling, "attachment-sibling", &[]).await;
+    release_attachment_gate(tmp, "finish", &sibling_turn);
+    expect_attachment_turn_finished(&mut sibling, "end_turn").await;
+    sibling.handle.shutdown().await.expect("close sibling");
+}
+
+async fn send_attachment_prompt(
+    client: &mut InProcessProtocolClient,
+    session_id: &str,
+    text: &str,
+    blob: &str,
+) {
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: session_id.to_owned(),
+            text: text.to_owned(),
+            attachment_blob_ids: vec![blob.to_owned()],
+            effort: None,
+            turn_options: BTreeMap::new(),
+        }))
+        .await
+        .expect("submit protocol attachment prompt");
+}
+
+fn staged_attachment_test_host(tmp: &TempTestDir) -> (HeadlessHost, PathBuf) {
+    let gates = tmp.sub("gates");
+    std::fs::create_dir_all(&gates).expect("attachment gates");
+    let (config, workspace) = build_isolated_host_config(
+        tmp,
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "staged_attachment_lifecycle".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                tmp.sub("wire.jsonl").to_string_lossy().into_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_ATTACHMENT_GATES".to_owned(),
+                gates.to_string_lossy().into_owned(),
+            ),
+        ])),
+        WAIT,
+        Duration::from_secs(20),
+        None,
+        Duration::from_secs(1),
+    );
+    (HeadlessHost::start(config).expect("start host"), workspace)
+}
+
+fn attachment_png(fill: u8) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+    png.resize(2 * 1024 * 1024 + 64, fill);
+    png
+}
+
+async fn start_direct_attachment_session(
+    host: &HeadlessHost,
+    workspace: &Path,
+    root_session_id: Option<String>,
+) -> OpenedHarnessSession {
+    host.harness_adapter()
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            root_session_id,
+        })
+        .await
+        .expect("start direct attachment session")
+}
+
+async fn start_attachment_turn(
+    opened: &mut OpenedHarnessSession,
+    text: &str,
+    blobs: &[String],
+) -> String {
+    opened
+        .handle
+        .prompt(text, blobs)
+        .await
+        .expect("start fixture turn");
+    let event = read_attachment_event(opened, |event| {
+        matches!(event, HarnessStreamEvent::TurnStarted { .. })
+    })
+    .await;
+    let HarnessStreamEvent::TurnStarted { native_turn_id } = event else {
+        unreachable!("event was filtered to TurnStarted");
+    };
+    native_turn_id
+}
+
+async fn expect_attachment_turn_finished(opened: &mut OpenedHarnessSession, reason: &str) {
+    let event = read_attachment_event(opened, |event| {
+        matches!(event, HarnessStreamEvent::TurnFinished { .. })
+    })
+    .await;
+    assert!(
+        matches!(event, HarnessStreamEvent::TurnFinished { stop_reason } if stop_reason == reason)
+    );
+}
+
+async fn read_attachment_event(
+    opened: &mut OpenedHarnessSession,
+    accepted: impl Fn(&HarnessStreamEvent) -> bool,
+) -> HarnessStreamEvent {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let event = opened
+                .events
+                .recv()
+                .await
+                .expect("attachment session event");
+            if accepted(&event) {
+                return event;
+            }
+            assert!(
+                !matches!(event, HarnessStreamEvent::Failed { .. }),
+                "{event:?}"
+            );
+        }
+    })
+    .await
+    .expect("timed out waiting for attachment session event")
+}
+
+fn spawn_attachment_steer(
+    opened: &OpenedHarnessSession,
+    text: &'static str,
+    blob: String,
+    turn: String,
+) -> tokio::task::JoinHandle<Result<String, ContractErrorCategory>> {
+    let handle = Arc::clone(&opened.handle);
+    tokio::spawn(async move { handle.steer(text, &[blob], &turn).await })
+}
+
+async fn attachment_wire_request(tmp: &TempTestDir, method: &str, text: &str) -> Value {
+    let wire = tmp.sub("wire.jsonl");
+    tokio::time::timeout(WAIT, async {
+        loop {
+            if let Ok(frames) = std::fs::read_to_string(&wire)
+                && let Some(request) = frames
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .find(|request| {
+                        request["method"] == method && request["params"]["input"][0]["text"] == text
+                    })
+            {
+                return request;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("mock did not receive {method} for {text}"))
+}
+
+fn attachment_wire_path(request: &Value) -> PathBuf {
+    let image = &request["params"]["input"][1];
+    assert_eq!(image["type"], "localImage");
+    let path = image["path"].as_str().expect("localImage path");
+    assert_eq!(image.as_object().expect("localImage object").len(), 2);
+    PathBuf::from(path)
+}
+
+fn release_attachment_gate(tmp: &TempTestDir, action: &str, turn: &str) {
+    std::fs::write(tmp.sub("gates").join(format!("{action}-{turn}")), [])
+        .expect("release attachment gate");
+}
+
+fn assert_staged_attachment(host: &HeadlessHost, path: &Path, blob: &str) {
+    assert!(
+        path.starts_with(
+            host.paths()
+                .data_dir
+                .join("runtime")
+                .join("staged-attachments")
+                .join("codex")
+        )
+    );
+    assert_eq!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("png")
+    );
+    assert!(
+        std::fs::metadata(path)
+            .expect("staged metadata")
+            .permissions()
+            .readonly()
+    );
+    let original = blob_file_path(&host.paths().blobs_dir, blob).expect("permanent blob path");
+    assert!(
+        std::fs::read(path).expect("staged bytes")
+            == std::fs::read(original).expect("permanent blob bytes")
+    );
+}
+
+async fn wait_for_attachment_removal(path: &Path, timeout: Duration) {
+    tokio::time::timeout(timeout, async {
+        while path.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("attachment path still exists: {path:?}"));
+}
+
+#[tokio::test]
 async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
     let tmp = TempTestDir::new("codex-037-att");
     let wire_log = tmp.sub("att-wire.jsonl");
@@ -1445,7 +1971,7 @@ async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: sid_a.clone(),
             text: "deliver attachments".to_owned(),
-            attachment_blob_ids: vec![id_small, id_big, id_txt, id_svg],
+            attachment_blob_ids: vec![id_small, id_big.clone(), id_txt, id_svg],
             effort: None,
             turn_options: std::collections::BTreeMap::new(),
         }))
@@ -1470,12 +1996,9 @@ async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
     );
     assert_eq!(inputs[2]["type"], "localImage");
     let local_img_path = PathBuf::from(inputs[2]["path"].as_str().expect("localImage path"));
-    assert!(local_img_path.is_file());
-    assert_eq!(
-        local_img_path.extension().and_then(|e| e.to_str()),
-        Some("png")
-    );
-    assert!(!local_img_path.starts_with(&ws_a));
+    assert_staged_attachment(&host, &local_img_path, &id_big);
+    let workspace_original = ws_a.join("source-image.png");
+    let permanent = blob_file_path(&host.paths().blobs_dir, &id_big).expect("permanent blob path");
     assert_eq!(inputs[3]["type"], "text");
     assert_eq!(inputs[4]["type"], "text");
     assert_ne!(inputs[4]["type"], "image");
@@ -1485,6 +2008,10 @@ async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
     assert!(
         !temp_parent.exists(),
         "停机后受控临时目录 {temp_parent:?} 必须被彻底删除"
+    );
+    assert!(
+        std::fs::read(workspace_original).expect("workspace original")
+            == std::fs::read(permanent).expect("permanent attachment")
     );
     assert_dir_zero_secret_occurrences(
         &tmp.sub("logs"),
@@ -1607,8 +2134,9 @@ async fn stage_and_verify_acp037_guards(
 ) -> (String, String, String, String) {
     let store = host.transcript_store().expect("transcript store");
     let small_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRsmall".to_vec();
-    let mut big_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
-    big_png.resize(2 * 1024 * 1024 + 64, 0x42);
+    let source = ws_a.join("source-image.png");
+    std::fs::write(&source, attachment_png(b'B')).expect("write workspace original");
+    let big_png = std::fs::read(source).expect("read workspace attachment");
     let svg_secret =
         b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>SECRET_SVG_34</script></svg>".to_vec();
 

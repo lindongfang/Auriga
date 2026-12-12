@@ -250,10 +250,9 @@ mod tests {
 
     use auriga_transcript::{TranscriptStore, TranscriptStoreConfig, blob_file_path};
     use serde_json::Value;
-    use tokio_util::sync::CancellationToken;
 
     use crate::harness_adapter::kernel::attachments::{
-        TranscriptAttachmentGuard, staged_attachments_dir_for_harness,
+        StagedAttachmentCleanup, TranscriptAttachmentGuard, staged_attachments_dir_for_harness,
         sweep_orphan_staged_attachments,
     };
 
@@ -477,7 +476,10 @@ mod tests {
         assert!(blob_orig.is_file());
 
         // 1. 回合级延迟清理在缩时到期后解只读删副本，且绝不动 blobs 正本。
-        let temp_dir_a = Arc::new(StagedAttachmentManager::for_data_dir(&root_a, "codex"));
+        let cleanup = StagedAttachmentCleanup::new(
+            StagedAttachmentManager::for_data_dir(&root_a, "codex"),
+            Duration::from_millis(60),
+        );
         let built = build_codex_turn_inputs_with_attachments(
             "thr-1",
             Some("sess-a"),
@@ -485,7 +487,7 @@ mod tests {
             &["00dd000000000001".to_owned()],
             Some(&blobs_a),
             Some(&guard_a),
-            &temp_dir_a,
+            cleanup.manager(),
             codex_default_budget().with_total_inline_bytes(128),
         )
         .expect("build inputs");
@@ -500,15 +502,15 @@ mod tests {
                 .readonly()
         );
 
-        let cancel = CancellationToken::new();
-        let handle = temp_dir_a
-            .schedule_turn_files_cleanup(
-                built.staged_local_images,
-                Duration::from_millis(60),
-                cancel,
-            )
-            .expect("cleanup task spawned");
-        handle.await.expect("cleanup task join");
+        cleanup.schedule_turn(built.staged_local_images);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while staged_file.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("deferred cleanup");
+        cleanup.shutdown().await;
         assert!(!staged_file.exists(), "延迟清理到期后临时图必须被删除");
         assert!(blob_orig.is_file(), "延迟清理绝不能动 blobs 正本");
 
@@ -559,7 +561,6 @@ mod tests {
         );
 
         let _ = store_a.shutdown();
-        drop(temp_dir_a);
         let _ = std::fs::remove_dir_all(&root_a);
         let _ = std::fs::remove_dir_all(&root_b);
     }

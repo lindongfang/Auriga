@@ -4,7 +4,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,6 +13,9 @@ use auriga_harness_driver::MAX_ACP_LINE_BYTES;
 use auriga_platform::open_readonly_share_delete;
 use auriga_transcript::{TranscriptStore, blob_file_path, validate_blob_id};
 use serde_json::value::RawValue;
+use tokio::sync::oneshot;
+use tokio::task::JoinSet;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// 宿主机 `<data_dir>/runtime/` 下受 `host.lock` 独占保护的协议中立暂存附件目录名。
@@ -20,6 +23,9 @@ pub const STAGED_ATTACHMENTS_RUNTIME_SUBDIR: &str = "staged-attachments";
 
 /// 回合终结后延迟清理暂存只读附件副本的默认等待时长（30 秒）。
 pub const DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY: Duration = Duration::from_secs(30);
+
+const CLEANUP_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+const CLEANUP_ATTEMPTS: usize = 3;
 
 static NEXT_STAGED_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -209,6 +215,7 @@ fn clear_readonly_recursive(dir: &Path) {
 pub struct StagedAttachmentManager {
     data_dir: Option<PathBuf>,
     harness_segment: String,
+    closed: AtomicBool,
     dir: Mutex<Option<PathBuf>>,
     next_file_seq: AtomicU64,
 }
@@ -220,6 +227,7 @@ impl StagedAttachmentManager {
         Self {
             data_dir: Some(data_dir.to_path_buf()),
             harness_segment: sanitize_runtime_harness_segment(harness_id),
+            closed: AtomicBool::new(false),
             dir: Mutex::new(None),
             next_file_seq: AtomicU64::new(1),
         }
@@ -231,17 +239,14 @@ impl StagedAttachmentManager {
         Self {
             data_dir: resolve_data_dir_from_blobs(blobs_dir),
             harness_segment: sanitize_runtime_harness_segment(harness_id),
+            closed: AtomicBool::new(false),
             dir: Mutex::new(None),
             next_file_seq: AtomicU64::new(1),
         }
     }
 
-    fn ensure_dir(&self) -> Result<PathBuf, ContractErrorCategory> {
-        let mut guard = self
-            .dir
-            .lock()
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        if let Some(existing) = guard.as_ref() {
+    fn ensure_dir(&self, current: &mut Option<PathBuf>) -> Result<PathBuf, ContractErrorCategory> {
+        if let Some(existing) = current.as_ref() {
             return Ok(existing.clone());
         }
         let pid = std::process::id();
@@ -282,7 +287,7 @@ impl StagedAttachmentManager {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         }
-        *guard = Some(dir.clone());
+        *current = Some(dir.clone());
         Ok(dir)
     }
 
@@ -301,7 +306,15 @@ impl StagedAttachmentManager {
         if !is_safe_filename_token(blob_id, true) || !is_safe_filename_token(ext, false) {
             return Err(ContractErrorCategory::InvalidRequest);
         }
-        let dir = self.ensure_dir()?;
+        // Keep the staged file creation and write on the opening side of the close boundary.
+        let mut current = self
+            .dir
+            .lock()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        if self.closed.load(Ordering::Acquire) {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+        let dir = self.ensure_dir(&mut current)?;
         let file_seq = self.next_file_seq.fetch_add(1, Ordering::Relaxed);
         let dst_path = dir.join(format!("{file_seq}-{blob_id}.{ext}"));
 
@@ -340,7 +353,7 @@ impl StagedAttachmentManager {
 
     /// 解只读并安全删除属于当前会话子目录的指定暂存文件（绝不触碰 `blobs` 正本）。
     ///
-    /// 若偶发遇到句柄仍被占用的删除失败，则静默忽略，交由会话卸载 `cleanup()` 兜底回收。
+    /// 短暂占用有界重试，残留由会话关闭时回收。
     pub fn remove_staged_files(&self, paths: &[PathBuf]) {
         if paths.is_empty() {
             return;
@@ -354,69 +367,38 @@ impl StagedAttachmentManager {
         let Some(session_dir) = session_dir else {
             return;
         };
-        for path in paths {
-            if !path.starts_with(&session_dir) {
-                continue;
+        let mut remaining: Vec<_> = paths
+            .iter()
+            .filter(|path| path.parent() == Some(session_dir.as_path()))
+            .collect();
+        retry_cleanup(|| {
+            if !std::fs::symlink_metadata(&session_dir).is_ok_and(|meta| meta.is_dir()) {
+                return true;
             }
-            let Ok(meta) = std::fs::symlink_metadata(path) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() || meta.is_dir() {
-                continue;
-            }
-            let mut perms = meta.permissions();
-            if perms.readonly() {
-                #[allow(clippy::permissions_set_readonly_false)]
-                perms.set_readonly(false);
-                let _ = std::fs::set_permissions(path, perms);
-            }
-            let _ = std::fs::remove_file(path);
-        }
-    }
-
-    /// 回合终结后延迟指定时长清理本回合产生的只读暂存附件副本；会话提前关闭时由 `cancel` 取消并交由 `cleanup()` 兜底。
-    pub fn schedule_turn_files_cleanup(
-        self: &Arc<Self>,
-        paths: Vec<PathBuf>,
-        delay: Duration,
-        cancel: CancellationToken,
-    ) -> Option<tokio::task::JoinHandle<()>> {
-        if paths.is_empty() {
-            return None;
-        }
-        let manager = Arc::clone(self);
-        Some(tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => return,
-                () = tokio::time::sleep(delay) => {}
-            }
-            if cancel.is_cancelled() {
-                return;
-            }
-            let _ = tokio::task::spawn_blocking(move || {
-                manager.remove_staged_files(&paths);
-            })
-            .await;
-        }))
+            remaining.retain(|path| !remove_staged_file(path));
+            remaining.is_empty()
+        });
     }
 
     /// 清除所有只读暂存文件并删除会话独占临时子目录（绝不删除公共 `staged-attachments` 父目录）。
     pub fn cleanup(&self) {
+        self.closed.store(true, Ordering::Release);
         let dir = {
             let Ok(mut guard) = self.dir.lock() else {
                 return;
             };
             guard.take()
         };
-        if let Some(path) = dir
-            && let Ok(meta) = std::fs::symlink_metadata(&path)
-            && !meta.file_type().is_symlink()
-            && meta.is_dir()
-        {
-            clear_readonly_file(&path);
-            clear_readonly_recursive(&path);
-            let _ = std::fs::remove_dir_all(&path);
+        if let Some(path) = dir {
+            retry_cleanup(|| match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => {
+                    clear_readonly_file(&path);
+                    clear_readonly_recursive(&path);
+                    removed_or_missing(std::fs::remove_dir_all(&path))
+                }
+                Ok(_) => true,
+                Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+            });
         }
     }
 }
@@ -424,6 +406,122 @@ impl StagedAttachmentManager {
 impl Drop for StagedAttachmentManager {
     fn drop(&mut self) {
         self.cleanup();
+    }
+}
+
+fn remove_staged_file(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            clear_readonly_file(path);
+            removed_or_missing(std::fs::remove_file(path))
+        }
+        Ok(_) => true,
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn removed_or_missing(result: std::io::Result<()>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn retry_cleanup(mut attempt: impl FnMut() -> bool) {
+    for _ in 1..CLEANUP_ATTEMPTS {
+        if attempt() {
+            return;
+        }
+        std::thread::sleep(CLEANUP_RETRY_INTERVAL);
+    }
+    if !attempt() {
+        tracing::debug!(
+            attempts = CLEANUP_ATTEMPTS,
+            "staged_attachment_cleanup_deferred"
+        );
+    }
+}
+
+/// 会话级暂存清理任务所有者。定时任务和文件操作都在会话目录清理前排空。
+pub(crate) struct StagedAttachmentCleanup {
+    manager: Arc<StagedAttachmentManager>,
+    delay: Duration,
+    closing: CancellationToken,
+    tasks: Mutex<JoinSet<()>>,
+}
+
+impl StagedAttachmentCleanup {
+    pub(crate) fn new(manager: StagedAttachmentManager, delay: Duration) -> Self {
+        Self {
+            manager: Arc::new(manager),
+            delay,
+            closing: CancellationToken::new(),
+            tasks: Mutex::new(JoinSet::new()),
+        }
+    }
+
+    pub(crate) fn manager(&self) -> &StagedAttachmentManager {
+        &self.manager
+    }
+
+    pub(crate) fn schedule_turn(&self, paths: Vec<PathBuf>) {
+        self.schedule(paths, Instant::now() + self.delay, None);
+    }
+
+    pub(crate) async fn discard(&self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let (completed, finished) = oneshot::channel();
+        self.schedule(paths, Instant::now(), Some(completed));
+        let _ = finished.await;
+    }
+
+    fn schedule(
+        &self,
+        paths: Vec<PathBuf>,
+        deadline: Instant,
+        completed: Option<oneshot::Sender<()>>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.closing.is_cancelled() {
+            return;
+        }
+        while tasks.try_join_next().is_some() {}
+        let closing = self.closing.clone();
+        let manager = Arc::clone(&self.manager);
+        tasks.spawn(async move {
+            tokio::select! {
+                biased;
+                () = closing.cancelled() => return,
+                () = tokio::time::sleep_until(deadline) => {}
+            }
+            let _ = tokio::task::spawn_blocking(move || manager.remove_staged_files(&paths)).await;
+            if let Some(completed) = completed {
+                let _ = completed.send(());
+            }
+        });
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        let mut tasks = {
+            let mut tasks = self
+                .tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.closing.cancel();
+            self.manager.closed.store(true, Ordering::Release);
+            std::mem::take(&mut *tasks)
+        };
+        while tasks.join_next().await.is_some() {}
+        let manager = Arc::clone(&self.manager);
+        let _ = tokio::task::spawn_blocking(move || manager.cleanup()).await;
     }
 }
 
@@ -671,6 +769,42 @@ mod tests {
 
     use super::*;
 
+    struct StagedTestRoot(PathBuf);
+
+    impl StagedTestRoot {
+        fn new() -> Self {
+            let pid = std::process::id();
+            let seq = NEXT_STAGED_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("auriga-stage-test-{pid}-{seq}-{nanos}"));
+            std::fs::create_dir(&path).expect("create staging test root");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for StagedTestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn wait_until_removed(path: &Path) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while path.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("staged attachment was removed");
+    }
+
     #[test]
     fn acp_025_cross_platform_file_uri_encoding_and_relative_fallback() {
         let nanos = std::time::SystemTime::now()
@@ -830,10 +964,11 @@ mod tests {
         assert!(!staged_evil.exists());
 
         // 正常暂存、重复序号递增、延迟清理与取消保护。
-        let mgr_a = Arc::new(StagedAttachmentManager::for_data_dir(
-            &root_a,
-            "mock-driver",
-        ));
+        let cleanup = StagedAttachmentCleanup::new(
+            StagedAttachmentManager::for_data_dir(&root_a, "mock-driver"),
+            Duration::from_millis(60),
+        );
+        let mgr_a = cleanup.manager();
         let p1 = mgr_a
             .stage_readonly_file(&mut src_file, "00aa000000000001", "png")
             .expect("stage p1");
@@ -849,32 +984,148 @@ mod tests {
                 .readonly()
         );
 
-        let cancel = CancellationToken::new();
-        let cancel_task = mgr_a
-            .schedule_turn_files_cleanup(vec![p1.clone()], Duration::from_secs(30), cancel.clone())
-            .expect("spawn cancelled cleanup");
-        cancel.cancel();
-        cancel_task.await.expect("join cancelled cleanup");
-        assert!(p1.is_file(), "取消后不得再执行延迟删除");
-
-        let timed_task = mgr_a
-            .schedule_turn_files_cleanup(
-                vec![p1.clone()],
-                Duration::from_millis(40),
-                CancellationToken::new(),
-            )
-            .expect("spawn timed cleanup");
-        timed_task.await.expect("join timed cleanup");
-        assert!(!p1.exists(), "延迟窗口到期后必须解只读删除");
+        cleanup.schedule_turn(Vec::new());
+        assert!(cleanup.tasks.lock().expect("tasks").is_empty());
+        cleanup.schedule_turn(vec![p1.clone(), p1.clone(), authentic_blob.clone()]);
+        assert_eq!(
+            std::fs::read(&p1).expect("read before cleanup"),
+            b"authentic-payload"
+        );
+        wait_until_removed(&p1).await;
         assert!(p2.is_file(), "未列入本批次的副本保持存在");
-        assert!(authentic_blob.is_file(), "绝不可触碰 blobs 正本");
+        cleanup.schedule_turn(vec![p2.clone()]);
+        assert!(p2.is_file());
+        wait_until_removed(&p2).await;
+        assert_eq!(
+            std::fs::read(&authentic_blob).expect("read permanent blob"),
+            b"authentic-payload"
+        );
 
         let session_dir = p2.parent().expect("session dir").to_path_buf();
-        mgr_a.cleanup();
+        cleanup.shutdown().await;
         assert!(!session_dir.exists());
         assert!(staged_attachments_dir_for_harness(&root_a, "mock-driver").is_dir());
 
         let _ = std::fs::remove_dir_all(&root_a);
+    }
+
+    #[tokio::test]
+    async fn staged_attachment_shutdown_drains_workers_and_rejects_late_staging() {
+        let temp = StagedTestRoot::new();
+        let source = temp.path().join("source.png");
+        std::fs::write(&source, b"source").expect("source");
+        let mut input = std::fs::File::open(&source).expect("read source");
+        let cleanup = Arc::new(StagedAttachmentCleanup::new(
+            StagedAttachmentManager::for_data_dir(temp.path(), "mock-driver"),
+            DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
+        ));
+        let staged = cleanup
+            .manager()
+            .stage_readonly_file(&mut input, "blob", "png")
+            .expect("stage");
+        cleanup.schedule_turn(vec![staged.clone()]);
+
+        let (started, in_flight) = oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        cleanup.tasks.lock().expect("tasks").spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                started.send(()).expect("signal started");
+                held.recv().expect("wait for permission to finish");
+            })
+            .await
+            .expect("join in-flight worker");
+        });
+        in_flight.await.expect("worker in flight");
+
+        let closing = Arc::clone(&cleanup);
+        let closed = tokio::spawn(async move { closing.shutdown().await });
+        cleanup.closing.cancelled().await;
+        assert!(
+            !closed.is_finished(),
+            "shutdown must wait for the in-flight worker"
+        );
+        assert!(
+            staged.is_file(),
+            "directory cleanup must wait for the workers"
+        );
+        cleanup.schedule_turn(vec![staged.clone()]);
+        assert!(
+            cleanup.tasks.lock().expect("tasks").is_empty(),
+            "closed tasks reject additions"
+        );
+        assert_eq!(
+            cleanup
+                .manager()
+                .stage_readonly_file(&mut input, "late", "png"),
+            Err(ContractErrorCategory::InternalUnavailable),
+        );
+        release.send(()).expect("release worker");
+        tokio::time::timeout(Duration::from_secs(2), closed)
+            .await
+            .expect("the grace timer must not block shutdown")
+            .expect("join shutdown");
+        assert!(!staged.parent().expect("session directory").exists());
+        assert_eq!(std::fs::read(source).expect("source survives"), b"source");
+    }
+
+    #[test]
+    fn staged_attachment_retry_stops_on_success_or_at_the_limit() {
+        for success_at in [2, usize::MAX] {
+            let mut attempts = 0;
+            retry_cleanup(|| {
+                attempts += 1;
+                attempts == success_at
+            });
+            assert_eq!(attempts, success_at.min(CLEANUP_ATTEMPTS));
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn staged_attachment_windows_sharing_violation_is_bounded() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        for release_during_cleanup in [true, false] {
+            let temp = StagedTestRoot::new();
+            let source = temp.path().join("source.png");
+            std::fs::write(&source, b"source").expect("source");
+            let mut input = std::fs::File::open(source).expect("read source");
+            let cleanup = StagedAttachmentCleanup::new(
+                StagedAttachmentManager::for_data_dir(temp.path(), "mock-driver"),
+                DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
+            );
+            let staged = cleanup
+                .manager()
+                .stage_readonly_file(&mut input, "blob", "png")
+                .expect("stage");
+            let lock = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0b011)
+                .open(&staged)
+                .expect("deny FILE_SHARE_DELETE");
+            assert!(std::fs::remove_file(&staged).is_err());
+            let remove = async {
+                tokio::time::timeout(Duration::from_secs(2), cleanup.shutdown())
+                    .await
+                    .expect("sharing violations must not hold up shutdown");
+            };
+            if release_during_cleanup {
+                tokio::join!(remove, async {
+                    tokio::time::sleep(CLEANUP_RETRY_INTERVAL).await;
+                    drop(lock);
+                });
+                assert!(!staged.exists());
+            } else {
+                remove.await;
+                assert!(
+                    staged.exists(),
+                    "the file remains in the controlled directory while held"
+                );
+                drop(lock);
+                sweep_orphan_staged_attachments(temp.path());
+                assert!(!staged.exists(), "startup sweep recovers the released file");
+            }
+        }
     }
 
     #[test]
@@ -922,6 +1173,8 @@ mod tests {
                 std::fs::read_to_string(&outside_file).expect("outside"),
                 "keep-intact"
             );
+        } else {
+            eprintln!("staged attachment symlink assertion skipped: cannot create test link");
         }
         assert!(authentic_blob.is_file());
         assert!(live_b.is_file());

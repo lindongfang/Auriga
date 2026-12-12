@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::harness_adapter::kernel::approvals::ReverseRequests;
 use crate::harness_adapter::kernel::attachments::{
-    AttachmentAccessGuard, BlobPromptBudget, StagedAttachmentManager,
+    AttachmentAccessGuard, BlobPromptBudget, StagedAttachmentCleanup, StagedAttachmentManager,
 };
 use crate::harness_adapter::kernel::lifecycle::PumpFailure;
 use crate::harness_adapter::kernel::subagents::SubagentRegistry;
@@ -193,6 +193,11 @@ pub(crate) struct CodexSessionRuntimeConfig {
     permission_mode: Option<String>,
 }
 
+struct ActiveTurn {
+    id: String,
+    staged_images: Vec<PathBuf>,
+}
+
 pub(crate) struct CodexSessionPump {
     daemon: Arc<SharedCodexDaemon>,
     instance: Arc<SharedDaemonInstance>,
@@ -203,18 +208,14 @@ pub(crate) struct CodexSessionPump {
     stop: CancellationToken,
     pending_permissions_rx: watch::Receiver<usize>,
     submission: Arc<Mutex<PromptSubmission>>,
-    active_turn_id: Arc<Mutex<Option<String>>>,
+    active_turn: Arc<Mutex<Option<ActiveTurn>>>,
     soft_cancel_rx: watch::Receiver<u64>,
     soft_cancel_baseline: u64,
     turn_idle_timeout: Duration,
     approval_timeout: Option<Duration>,
     soft_cancel_grace_timeout: Duration,
-    staged_attachment_cleanup_delay: Duration,
     skip_unsubscribe: Arc<AtomicBool>,
-    temp_dir: Arc<StagedAttachmentManager>,
-    active_turn_staged_images: Arc<Mutex<Vec<PathBuf>>>,
-    cleanup_cancel: CancellationToken,
-    cleanup_tasks: Vec<JoinHandle<()>>,
+    attachment_cleanup: Arc<StagedAttachmentCleanup>,
     item_kinds: HashMap<String, TimelineItemKind>,
     runtime_config: Arc<Mutex<CodexSessionRuntimeConfig>>,
 }
@@ -228,12 +229,10 @@ pub(crate) struct CodexHarnessSessionHandle {
     blobs_dir: Option<PathBuf>,
     attachment_guard: Option<Arc<dyn AttachmentAccessGuard>>,
     attachment_budget: BlobPromptBudget,
-    temp_dir: Arc<StagedAttachmentManager>,
-    active_turn_staged_images: Arc<Mutex<Vec<PathBuf>>>,
-    staged_attachment_cleanup_delay: Duration,
+    attachment_cleanup: Arc<StagedAttachmentCleanup>,
     prompts: mpsc::Sender<QueuedTurnRequest>,
     submission: Arc<Mutex<PromptSubmission>>,
-    active_turn_id: Arc<Mutex<Option<String>>>,
+    active_turn: Arc<Mutex<Option<ActiveTurn>>>,
     soft_cancel_tx: watch::Sender<u64>,
     stop: CancellationToken,
     pump_task: Mutex<Option<JoinHandle<()>>>,
@@ -265,16 +264,13 @@ pub(crate) fn wrap_opened_codex_session(
     let pending_permissions_rx = route_handle.subscribe_pending_approvals();
     let (prompts_tx, prompts_rx) = mpsc::channel(8);
     let stop = CancellationToken::new();
-    let cleanup_cancel = stop.child_token();
     let submission = Arc::new(Mutex::new(PromptSubmission::Idle));
-    let active_turn_id = Arc::new(Mutex::new(None));
+    let active_turn = Arc::new(Mutex::new(None));
     let (soft_cancel_tx, soft_cancel_rx) = watch::channel(0_u64);
-    let temp_dir = Arc::new(StagedAttachmentManager::for_blobs_dir(
-        runtime.blobs_dir.as_deref(),
-        harness_id,
+    let attachment_cleanup = Arc::new(StagedAttachmentCleanup::new(
+        StagedAttachmentManager::for_blobs_dir(runtime.blobs_dir.as_deref(), harness_id),
+        runtime.staged_attachment_cleanup_delay,
     ));
-    let staged_attachment_cleanup_delay = runtime.staged_attachment_cleanup_delay;
-    let active_turn_staged_images = Arc::new(Mutex::new(Vec::new()));
     let runtime_config = Arc::new(Mutex::new(CodexSessionRuntimeConfig::default()));
     let skip_unsubscribe = Arc::new(AtomicBool::new(false));
 
@@ -288,18 +284,14 @@ pub(crate) fn wrap_opened_codex_session(
         stop: stop.clone(),
         pending_permissions_rx,
         submission: Arc::clone(&submission),
-        active_turn_id: Arc::clone(&active_turn_id),
+        active_turn: Arc::clone(&active_turn),
         soft_cancel_rx,
         soft_cancel_baseline: 0,
         turn_idle_timeout: runtime.turn_idle_timeout,
         approval_timeout: runtime.approval_timeout,
         soft_cancel_grace_timeout: runtime.soft_cancel_grace_timeout,
-        staged_attachment_cleanup_delay,
         skip_unsubscribe: Arc::clone(&skip_unsubscribe),
-        temp_dir: Arc::clone(&temp_dir),
-        active_turn_staged_images: Arc::clone(&active_turn_staged_images),
-        cleanup_cancel,
-        cleanup_tasks: Vec::new(),
+        attachment_cleanup: Arc::clone(&attachment_cleanup),
         item_kinds: HashMap::new(),
         runtime_config: Arc::clone(&runtime_config),
     };
@@ -318,12 +310,10 @@ pub(crate) fn wrap_opened_codex_session(
             blobs_dir: runtime.blobs_dir,
             attachment_guard: runtime.attachment_guard,
             attachment_budget: runtime.attachment_budget,
-            temp_dir,
-            active_turn_staged_images,
-            staged_attachment_cleanup_delay,
+            attachment_cleanup,
             prompts: prompts_tx,
             submission,
-            active_turn_id,
+            active_turn,
             soft_cancel_tx,
             stop,
             pump_task: Mutex::new(Some(pump_task)),
@@ -383,12 +373,10 @@ impl CodexSessionPump {
         prompts.close();
         // 只注销本路由并排空其回执，保留共享守护连接。
         self.route_handle.unregister();
-        self.route.reverse_requests.drain(&stop).await;
-        self.cleanup_cancel.cancel();
-        for task in self.cleanup_tasks.drain(..) {
-            let _ = task.await;
-        }
-        self.temp_dir.cleanup();
+        tokio::join!(
+            self.route.reverse_requests.drain(&stop),
+            self.attachment_cleanup.shutdown()
+        );
         if let Err(err) = outcome {
             let _ = self
                 .send_event(HarnessStreamEvent::Failed {
@@ -396,31 +384,6 @@ impl CodexSessionPump {
                     message: err.message,
                 })
                 .await;
-        }
-    }
-
-    fn record_active_turn_staged_images(&self, paths: Vec<PathBuf>) {
-        if let Ok(mut guard) = self.active_turn_staged_images.lock() {
-            guard.extend(paths);
-        }
-    }
-
-    fn schedule_active_turn_image_cleanup(&mut self) {
-        let paths = self
-            .active_turn_staged_images
-            .lock()
-            .map(|mut g| std::mem::take(&mut *g))
-            .unwrap_or_default();
-        if paths.is_empty() || self.cleanup_cancel.is_cancelled() {
-            return;
-        }
-        self.cleanup_tasks.retain(|h| !h.is_finished());
-        if let Some(handle) = self.temp_dir.schedule_turn_files_cleanup(
-            paths,
-            self.staged_attachment_cleanup_delay,
-            self.cleanup_cancel.clone(),
-        ) {
-            self.cleanup_tasks.push(handle);
         }
     }
 
@@ -508,12 +471,7 @@ impl CodexSessionPump {
 
     async fn launch_turn(&self, launch: TurnLaunchKind) -> Result<String, DriverError> {
         match launch {
-            TurnLaunchKind::Prompt {
-                inputs,
-                effort,
-                staged_local_images,
-            } => {
-                self.record_active_turn_staged_images(staged_local_images);
+            TurnLaunchKind::Prompt { inputs, effort, .. } => {
                 let (selected_model, sandbox_policy) = self.snapshot_turn_runtime_config();
                 self.instance
                     .client
@@ -561,15 +519,15 @@ impl CodexSessionPump {
         } else {
             false
         };
-        if pre_cancelled {
-            if let TurnLaunchKind::Prompt {
-                ref mut staged_local_images,
+        let staged_images = match &mut req.launch {
+            TurnLaunchKind::Prompt {
+                staged_local_images,
                 ..
-            } = req.launch
-            {
-                self.record_active_turn_staged_images(std::mem::take(staged_local_images));
-            }
-            self.schedule_active_turn_image_cleanup();
+            } => std::mem::take(staged_local_images),
+            TurnLaunchKind::Review { .. } => Vec::new(),
+        };
+        if pre_cancelled {
+            self.attachment_cleanup.schedule_turn(staged_images);
             let _ = req.ack.send(Ok(String::new()));
             let _ = self
                 .send_event(HarnessStreamEvent::TurnFinished {
@@ -582,22 +540,12 @@ impl CodexSessionPump {
         let start_res = self.launch_turn(req.launch).await;
 
         let started_turn_id = match start_res {
-            Ok(turn_id) => {
-                if !turn_id.trim().is_empty() {
-                    let _ = self
-                        .send_event(HarnessStreamEvent::TurnStarted {
-                            native_turn_id: turn_id.clone(),
-                        })
-                        .await;
-                }
-                let _ = req.ack.send(Ok(turn_id.clone()));
-                turn_id
-            }
+            Ok(turn_id) => turn_id,
             Err(err) => {
                 if let Ok(mut guard) = self.submission.lock() {
                     *guard = PromptSubmission::Idle;
                 }
-                self.schedule_active_turn_image_cleanup();
+                self.attachment_cleanup.schedule_turn(staged_images);
                 if matches!(err, DriverError::TransportClosed { .. }) {
                     self.skip_unsubscribe.store(true, Ordering::Release);
                     self.daemon.retire_dead_instance(&self.instance);
@@ -608,28 +556,50 @@ impl CodexSessionPump {
             }
         };
 
-        if let Ok(mut turn_guard) = self.active_turn_id.lock() {
-            *turn_guard = Some(started_turn_id.clone());
+        let cancelled_during_start = {
+            let mut submission = self
+                .submission
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut active_turn = self
+                .active_turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *active_turn = Some(ActiveTurn {
+                id: started_turn_id.clone(),
+                staged_images,
+            });
+            std::mem::replace(&mut *submission, PromptSubmission::Idle)
+                == PromptSubmission::Cancelled
+        };
+        if !started_turn_id.trim().is_empty() {
+            let _ = self
+                .send_event(HarnessStreamEvent::TurnStarted {
+                    native_turn_id: started_turn_id.clone(),
+                })
+                .await;
         }
-        if let Ok(mut sub_guard) = self.submission.lock() {
-            if *sub_guard == PromptSubmission::Cancelled {
-                let _ = self
-                    .instance
-                    .client
-                    .turn_interrupt_nonblocking(&TurnInterruptParams {
-                        thread_id: self.route.raw_root_id.clone(),
-                        turn_id: started_turn_id,
-                        extra: BTreeMap::new(),
-                    });
-            }
-            *sub_guard = PromptSubmission::Idle;
+        let _ = req.ack.send(Ok(started_turn_id.clone()));
+        if cancelled_during_start {
+            let _ = self
+                .instance
+                .client
+                .turn_interrupt_nonblocking(&TurnInterruptParams {
+                    thread_id: self.route.raw_root_id.clone(),
+                    turn_id: started_turn_id,
+                    extra: BTreeMap::new(),
+                });
         }
 
         let turn_outcome = self.await_turn(stop).await;
-        if let Ok(mut turn_guard) = self.active_turn_id.lock() {
-            *turn_guard = None;
+        let finished_turn = self
+            .active_turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(turn) = finished_turn {
+            self.attachment_cleanup.schedule_turn(turn.staged_images);
         }
-        self.schedule_active_turn_image_cleanup();
         let stop_reason = turn_outcome?;
         self.soft_cancel_baseline = *self.soft_cancel_rx.borrow_and_update();
         let _ = self
@@ -1287,8 +1257,8 @@ impl CodexHarnessSessionHandle {
         let blobs_dir = self.blobs_dir.clone();
         let attachment_guard = self.attachment_guard.clone();
         let attachment_budget = self.attachment_budget;
-        let temp_dir = Arc::clone(&self.temp_dir);
-        let cleanup_dir = Arc::clone(&self.temp_dir);
+        let attachment_cleanup = Arc::clone(&self.attachment_cleanup);
+        let staging = Arc::clone(&attachment_cleanup);
         let prompts = self.prompts.clone();
         Box::pin(async move {
             let built = tokio::task::spawn_blocking(move || {
@@ -1299,15 +1269,14 @@ impl CodexHarnessSessionHandle {
                     &attachment_blob_ids,
                     blobs_dir.as_deref(),
                     attachment_guard.as_deref(),
-                    &temp_dir,
+                    staging.manager(),
                     attachment_budget,
                 )
             })
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
             let (ack_tx, ack_rx) = oneshot::channel();
-            let staged_fallback = built.staged_local_images.clone();
-            if prompts
+            if let Err(unsent) = prompts
                 .send(QueuedTurnRequest {
                     launch: TurnLaunchKind::Prompt {
                         inputs: built.inputs,
@@ -1317,13 +1286,13 @@ impl CodexHarnessSessionHandle {
                     ack: ack_tx,
                 })
                 .await
-                .is_err()
             {
-                if !staged_fallback.is_empty() {
-                    let _ = tokio::task::spawn_blocking(move || {
-                        cleanup_dir.remove_staged_files(&staged_fallback);
-                    })
-                    .await;
+                if let TurnLaunchKind::Prompt {
+                    staged_local_images,
+                    ..
+                } = unsent.0.launch
+                {
+                    attachment_cleanup.discard(staged_local_images).await;
                 }
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
@@ -1441,19 +1410,16 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
         let blobs_dir = self.blobs_dir.clone();
         let attachment_guard = self.attachment_guard.clone();
         let attachment_budget = self.attachment_budget;
-        let temp_dir = Arc::clone(&self.temp_dir);
-        let active_turn_staged_images = Arc::clone(&self.active_turn_staged_images);
-        let active_turn_id = Arc::clone(&self.active_turn_id);
-        let staged_attachment_cleanup_delay = self.staged_attachment_cleanup_delay;
-        let stop = self.stop.clone();
+        let attachment_cleanup = Arc::clone(&self.attachment_cleanup);
+        let active_turn = Arc::clone(&self.active_turn);
         let instance = Arc::clone(&self.instance);
         Box::pin(async move {
             if expected_turn_id.is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
             let thread_id_for_input = raw_thread_id.clone();
-            let cleanup_dir = Arc::clone(&temp_dir);
-            let built = tokio::task::spawn_blocking(move || {
+            let staging = Arc::clone(&attachment_cleanup);
+            let mut built = tokio::task::spawn_blocking(move || {
                 build_codex_turn_inputs_with_attachments(
                     &thread_id_for_input,
                     root_session_id.as_deref(),
@@ -1461,7 +1427,7 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                     &attachment_blob_ids,
                     blobs_dir.as_deref(),
                     attachment_guard.as_deref(),
-                    &temp_dir,
+                    staging.manager(),
                     attachment_budget,
                 )
             })
@@ -1473,7 +1439,7 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                 .client
                 .turn_steer(&TurnSteerParams {
                     thread_id: raw_thread_id,
-                    expected_turn_id,
+                    expected_turn_id: expected_turn_id.clone(),
                     input: built.inputs,
                     client_user_message_id: None,
                     extra: BTreeMap::new(),
@@ -1481,28 +1447,20 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                 .await;
             match res {
                 Ok(ok_res) => {
-                    if !built.staged_local_images.is_empty() {
-                        let has_active_turn = active_turn_id.lock().is_ok_and(|g| g.is_some());
-                        if has_active_turn && let Ok(mut guard) = active_turn_staged_images.lock() {
-                            guard.extend(built.staged_local_images);
-                        } else {
-                            let _ = cleanup_dir.schedule_turn_files_cleanup(
-                                built.staged_local_images,
-                                staged_attachment_cleanup_delay,
-                                stop,
-                            );
+                    {
+                        let mut turn = active_turn
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some(turn) = turn.as_mut().filter(|turn| turn.id == expected_turn_id)
+                        {
+                            turn.staged_images.append(&mut built.staged_local_images);
                         }
                     }
+                    attachment_cleanup.schedule_turn(built.staged_local_images);
                     Ok(ok_res.turn_id)
                 }
                 Err(err) => {
-                    if !built.staged_local_images.is_empty() {
-                        let paths = built.staged_local_images;
-                        let _ = tokio::task::spawn_blocking(move || {
-                            cleanup_dir.remove_staged_files(&paths);
-                        })
-                        .await;
-                    }
+                    attachment_cleanup.discard(built.staged_local_images).await;
                     Err(map_codex_driver_error(&err))
                 }
             }
@@ -1559,12 +1517,24 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
 
     fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         Box::pin(async move {
-            if let Ok(mut guard) = self.submission.lock()
-                && *guard == PromptSubmission::Submitting
-            {
-                *guard = PromptSubmission::Cancelled;
-            }
-            let turn_id = self.active_turn_id.lock().ok().and_then(|g| g.clone());
+            let turn_id = {
+                let mut submission = self
+                    .submission
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match *submission {
+                    PromptSubmission::Submitting | PromptSubmission::Cancelled => {
+                        *submission = PromptSubmission::Cancelled;
+                        None
+                    }
+                    PromptSubmission::Idle => self
+                        .active_turn
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .as_ref()
+                        .map(|turn| turn.id.clone()),
+                }
+            };
             if let Some(turn_id) = turn_id {
                 self.instance
                     .client
@@ -1613,9 +1583,8 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                 )
                 .await;
             }
-            // 5. 释放租约后清理本会话独占只读临时附件目录，绝不关闭共享守护进程。
+            // 5. 附件已随会话泵退出而回收。释放租约，保留共享守护进程。
             drop(op_lease);
-            self.temp_dir.cleanup();
             Ok(())
         })
     }
