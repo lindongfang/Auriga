@@ -11678,7 +11678,7 @@ mod cp01_session_init_config_tests {
     }
 
     #[tokio::test]
-    async fn sess_051_permission_source_controls_creation_and_cold_updates() {
+    async fn sess_057_permission_source_controls_creation_and_cold_updates() {
         use ContractErrorCategory::{CapabilityUnsupported, InvalidRequest};
         let state = Arc::new(Cp01StubHarnessState::default());
         configure_discovery_sources(&state);
@@ -11789,7 +11789,7 @@ mod cp01_session_init_config_tests {
     }
 
     #[tokio::test]
-    async fn sess_054_previous_default_is_rechecked_against_the_opened_session() {
+    async fn sess_060_previous_default_is_rechecked_against_the_opened_session() {
         use ContractErrorCategory::CapabilityUnsupported;
 
         let mut changed = full_acp_caps();
@@ -11884,7 +11884,7 @@ mod cp01_session_init_config_tests {
     }
 
     #[tokio::test]
-    async fn sess_054_missing_opened_permissions_never_use_catalog_or_history() {
+    async fn sess_060_missing_opened_permissions_never_use_catalog_or_history() {
         use ContractErrorCategory::{CapabilityUnsupported, InvalidRequest};
         for (source, opened, failure) in [
             (

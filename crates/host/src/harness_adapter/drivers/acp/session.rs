@@ -8,6 +8,7 @@ use super::dialect::{
     subagent_id, translate_acp_update, translate_subagent_delegated, v2_stop_reason,
     validate_outgoing_prompt_frame_len,
 };
+use crate::harness_adapter::kernel::approvals::ReverseRequests;
 use crate::harness_adapter::kernel::attachments::{
     AttachmentAccessGuard, BlobPromptBudget, build_text_prompt_block,
 };
@@ -47,6 +48,7 @@ pub(crate) struct NativeSessionRoute {
     pub(crate) generation: AcpProtocolGeneration,
     pub(crate) allow_legacy_subagents: bool,
     subagents: SubagentRegistry<Option<String>>,
+    pub(crate) reverse_requests: Arc<ReverseRequests>,
 }
 impl NativeSessionRoute {
     pub(crate) fn new(
@@ -59,6 +61,7 @@ impl NativeSessionRoute {
             generation,
             allow_legacy_subagents,
             subagents: SubagentRegistry::new(),
+            reverse_requests: Arc::default(),
         }
     }
     pub(crate) fn owns_subagent(&self, id: &str) -> bool {
@@ -152,6 +155,7 @@ pub(crate) fn wrap_opened_session(
     let pending_permissions_rx = conn.subscribe_pending_permissions();
     let prompt_capabilities = conn.prompt_capabilities();
     let (soft_cancel_tx, soft_cancel_rx) = watch::channel(0_u64);
+    let reverse_requests = Arc::clone(&route.reverse_requests);
     let pump = AcpSessionPump {
         conn: Arc::clone(&conn),
         route,
@@ -177,6 +181,7 @@ pub(crate) fn wrap_opened_session(
             result = pump.run(prompt_rx, activity.first_live_update) => result,
         };
         let closed = close_connection(&pump_conn).await;
+        reverse_requests.drain(&pump_stop).await;
         if let Err(failure) = result {
             let failed = HarnessStreamEvent::Failed {
                 category: failure.category,

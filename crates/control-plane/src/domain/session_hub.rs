@@ -1279,7 +1279,7 @@ struct ActorContext {
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
     shared_server_lru: Arc<Mutex<SharedServerLruTracker>>,
-    watch_tx: Arc<watch::Sender<u64>>,
+    watch_tx: Arc<SessionRevisions>,
     attention: Arc<AttentionTracker>,
 }
 
@@ -1803,7 +1803,7 @@ impl ActorContext {
                 guard.insert(self.session_id.clone(), (self.actor_instance_id, summary));
             }
         }
-        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+        self.watch_tx.sessions_changed();
     }
 
     async fn claim_prompt_attachments(
@@ -3438,7 +3438,7 @@ impl ActorContext {
         if let Ok(mut configs) = self.session_configs.lock() {
             configs.remove(&self.session_id);
         }
-        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+        self.watch_tx.sessions_changed();
     }
 
     async fn handle_inspect_for_fork(
@@ -3812,6 +3812,23 @@ pub struct ExternalRegistration {
     pub newly_registered: bool,
 }
 
+/// 会话状态也可能改变宿主活跃数。仅宿主变更时无需唤醒会话阅读者。
+struct SessionRevisions {
+    summaries: watch::Sender<u64>,
+    host: watch::Sender<u64>,
+}
+
+impl SessionRevisions {
+    fn sessions_changed(&self) {
+        self.summaries.send_modify(|rev| *rev = rev.wrapping_add(1));
+        self.host_changed();
+    }
+
+    fn host_changed(&self) {
+        self.host.send_modify(|rev| *rev = rev.wrapping_add(1));
+    }
+}
+
 /// 监督并按需恢复全部单根活跃会话 `SessionActor` 的控制面运行时中枢。
 pub struct SessionHub {
     allocator: Arc<TimelineGenerationAllocator>,
@@ -3836,7 +3853,7 @@ pub struct SessionHub {
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
     shared_server_lru: Arc<Mutex<SharedServerLruTracker>>,
-    watch_tx: Arc<watch::Sender<u64>>,
+    watch_tx: Arc<SessionRevisions>,
     attention: Arc<AttentionTracker>,
     idle_tx: mpsc::Sender<(String, u64)>,
     idle_rx: Mutex<Option<mpsc::Receiver<(String, u64)>>>,
@@ -3855,10 +3872,12 @@ impl SessionHub {
         snapshot_sink: Arc<dyn SnapshotWriteSink>,
         harness_port: Arc<dyn HarnessPort>,
     ) -> Self {
-        let (watch_tx, _) = watch::channel(1_u64);
         let (idle_tx, idle_rx) = mpsc::channel(IDLE_NOTICE_CHANNEL_CAPACITY);
         let live_summaries = Arc::new(Mutex::new(HashMap::new()));
-        let watch_tx = Arc::new(watch_tx);
+        let watch_tx = Arc::new(SessionRevisions {
+            summaries: watch::Sender::new(1),
+            host: watch::Sender::new(1),
+        });
         let shutdown_token = CancellationToken::new();
 
         let hub = Self {
@@ -3956,9 +3975,9 @@ impl SessionHub {
         self
     }
 
-    /// 触发全局状态观察通道修订号递增。
+    /// 触发会话摘要和宿主状态修订号递增。
     pub fn notify_watch_updated(&self) {
-        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+        self.watch_tx.sessions_changed();
     }
 
     /// 返回监督器持有的待关注差分聚合器。
@@ -4040,7 +4059,15 @@ impl SessionHub {
     /// 订阅全局动态状态修订通知（会话创建、运行启停、排队与待决审批变更时递增）。
     #[must_use]
     pub fn subscribe_watch_revisions(&self) -> watch::Receiver<u64> {
-        self.watch_tx.subscribe()
+        self.watch_tx.host.subscribe()
+    }
+
+    pub(crate) fn subscribe_summary_revisions(&self) -> watch::Receiver<u64> {
+        self.watch_tx.summaries.subscribe()
+    }
+
+    pub(crate) fn notify_host_updated(&self) {
+        self.watch_tx.host_changed();
     }
 
     /// 读取全部内存活跃会话实时状态摘要快照。
@@ -4439,7 +4466,7 @@ impl SessionHub {
                 return Err(SessionCreateError::ActorInitFailed(err));
             }
         };
-        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+        self.watch_tx.sessions_changed();
         Ok(SessionCreatedResult {
             session_id,
             generation,
@@ -4527,7 +4554,7 @@ impl SessionHub {
             .map_err(|err| ContractErrorCategory::from(&err))?;
 
         if newly_registered {
-            self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+            self.watch_tx.sessions_changed();
         }
 
         Ok(ExternalRegistration {
@@ -4552,7 +4579,7 @@ impl SessionHub {
             let _ = sink.delete_session_hard(&sid);
             let _ = store.delete_session_hard(&sid);
             drop(guard);
-            watch.send_modify(|rev| *rev = rev.wrapping_add(1));
+            watch.sessions_changed();
         });
         let _ = tokio::time::timeout(STORE_BRIDGE_TIMEOUT * 2, bridge).await;
     }
@@ -4910,7 +4937,7 @@ impl SessionHub {
                 return Err(err);
             }
         };
-        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+        self.watch_tx.sessions_changed();
 
         Ok(SessionForkedResult {
             source_session_id: source_session_id.to_owned(),

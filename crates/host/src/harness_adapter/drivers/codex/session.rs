@@ -26,6 +26,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::harness_adapter::kernel::approvals::ReverseRequests;
 use crate::harness_adapter::kernel::attachments::{
     AttachmentAccessGuard, BlobPromptBudget, StagedAttachmentManager,
 };
@@ -52,6 +53,7 @@ use super::daemon::{
 pub(crate) struct NativeThreadRoute {
     pub(crate) raw_root_id: String,
     pub(crate) prefixed_root_id: String,
+    pub(crate) reverse_requests: Arc<ReverseRequests>,
     subagents: SubagentRegistry<Arc<AtomicBool>>,
 }
 
@@ -61,6 +63,7 @@ impl NativeThreadRoute {
         Self {
             raw_root_id,
             prefixed_root_id,
+            reverse_requests: Arc::default(),
             subagents: SubagentRegistry::new(),
         }
     }
@@ -82,6 +85,31 @@ impl NativeThreadRoute {
 
     pub(crate) fn subagent_publisher(&self, thread_id: &str) -> Option<watch::Sender<bool>> {
         self.subagents.publication_sender(thread_id)
+    }
+
+    async fn send_event(
+        &self,
+        events: &mpsc::Sender<HarnessStreamEvent>,
+        stop: &CancellationToken,
+        event: HarnessStreamEvent,
+    ) -> bool {
+        let publication = match &event {
+            HarnessStreamEvent::SubagentDelegated {
+                subagent_session_id,
+                ..
+            } => self.subagent_publisher(subagent_session_id),
+            _ => None,
+        };
+        // 控制面停机时可能保留接收端并等待泵退出。可写时仍投递，满队列则允许停机打断。
+        let sent = tokio::select! {
+            biased;
+            result = events.send(event) => result.is_ok(),
+            () = stop.cancelled() => false,
+        };
+        if sent && let Some(published) = publication {
+            published.send_replace(true);
+        }
+        sent
     }
 
     pub(crate) fn try_mark_terminal_sent(&self, thread_id: &str) -> bool {
@@ -172,6 +200,7 @@ pub(crate) struct CodexSessionPump {
     route_handle: Arc<CodexThreadRouteHandle>,
     notif_rx: mpsc::Receiver<CodexServerNotification>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
+    stop: CancellationToken,
     pending_permissions_rx: watch::Receiver<usize>,
     submission: Arc<Mutex<PromptSubmission>>,
     active_turn_id: Arc<Mutex<Option<String>>>,
@@ -256,6 +285,7 @@ pub(crate) fn wrap_opened_codex_session(
         route_handle: Arc::clone(&route_handle),
         notif_rx,
         events_tx,
+        stop: stop.clone(),
         pending_permissions_rx,
         submission: Arc::clone(&submission),
         active_turn_id: Arc::clone(&active_turn_id),
@@ -273,9 +303,8 @@ pub(crate) fn wrap_opened_codex_session(
         item_kinds: HashMap::new(),
         runtime_config: Arc::clone(&runtime_config),
     };
-    let pump_stop = stop.clone();
     let pump_task = tokio::spawn(async move {
-        pump.run(prompts_rx, pump_stop).await;
+        pump.run(prompts_rx).await;
     });
 
     OpenedHarnessSession {
@@ -348,15 +377,13 @@ impl CodexSessionPump {
         }
     }
 
-    async fn run(
-        &mut self,
-        mut prompts: mpsc::Receiver<QueuedTurnRequest>,
-        stop: CancellationToken,
-    ) {
+    async fn run(&mut self, mut prompts: mpsc::Receiver<QueuedTurnRequest>) {
+        let stop = self.stop.clone();
         let outcome = self.pump_loop(&mut prompts, &stop).await;
         prompts.close();
-        // 绝不关闭共享守护连接：先注销路由并停止延迟清理协程，再统一清除会话独占只读临时目录。
+        // 只注销本路由并排空其回执，保留共享守护连接。
         self.route_handle.unregister();
+        self.route.reverse_requests.drain(&stop).await;
         self.cleanup_cancel.cancel();
         for task in self.cleanup_tasks.drain(..) {
             let _ = task.await;
@@ -364,8 +391,7 @@ impl CodexSessionPump {
         self.temp_dir.cleanup();
         if let Err(err) = outcome {
             let _ = self
-                .events_tx
-                .send(HarnessStreamEvent::Failed {
+                .send_event(HarnessStreamEvent::Failed {
                     category: err.category,
                     message: err.message,
                 })
@@ -765,21 +791,9 @@ impl CodexSessionPump {
     }
 
     async fn send_event(&self, event: HarnessStreamEvent) -> bool {
-        let Ok(permit) = self.events_tx.reserve().await else {
-            return false;
-        };
-        let publication = match &event {
-            HarnessStreamEvent::SubagentDelegated {
-                subagent_session_id,
-                ..
-            } => self.route.subagent_publisher(subagent_session_id),
-            _ => None,
-        };
-        permit.send(event);
-        if let Some(published) = publication {
-            published.send_replace(true);
-        }
-        true
+        self.route
+            .send_event(&self.events_tx, &self.stop, event)
+            .await
     }
 
     fn thread_scope_for(&self, thread_id: &str) -> ThreadScope {
@@ -1619,6 +1633,50 @@ mod tests {
     use auriga_harness_driver::CollabAgentToolCallStatus;
 
     use super::*;
+
+    #[tokio::test]
+    async fn reverse_receipt_stop_releases_blocked_delegation_and_failure() {
+        let route = NativeThreadRoute::new("root".to_owned());
+        assert!(route.register_subagent_if_valid("root", "child"));
+        let published = route.subagent_publication("child").expect("registered");
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(HarnessStreamEvent::TurnIdleWarningCleared)
+            .expect("fill queue");
+        for event in [
+            HarnessStreamEvent::SubagentDelegated {
+                delegation_id: "delegation".to_owned(),
+                subagent_session_id: "child".to_owned(),
+                parent_session_id: "root".to_owned(),
+                parent_tool_call_id: None,
+                title: "child".to_owned(),
+                status: SubagentStatus::Running,
+            },
+            HarnessStreamEvent::Failed {
+                category: ContractErrorCategory::InternalUnavailable,
+                message: "closed".to_owned(),
+            },
+        ] {
+            let stop = CancellationToken::new();
+            let send = route.send_event(&tx, &stop, event);
+            tokio::pin!(send);
+            tokio::select! {
+                biased;
+                _ = &mut send => panic!("must wait for capacity before shutdown"),
+                () = std::future::ready(()) => {}
+            }
+            stop.cancel();
+            let delivered = tokio::time::timeout(Duration::from_secs(1), send)
+                .await
+                .expect("stop must unblock the pump");
+            assert!(!delivered);
+            assert!(!*published.borrow());
+        }
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(HarnessStreamEvent::TurnIdleWarningCleared)
+        ));
+        assert!(rx.is_empty());
+    }
 
     #[test]
     fn observe_notification_rejects_mismatched_outer_thread_source() {

@@ -3457,9 +3457,9 @@ async fn saved_permission_after_handshake(client: &mut InProcessProtocolClient) 
 }
 
 #[tokio::test]
-async fn sess_052_saved_permission_is_checked_only_after_session_new() {
+async fn sess_058_saved_permission_is_checked_only_after_session_new() {
     for mode in [Some("plan"), Some("edit"), None] {
-        let tmp = TempTestDir::new("sess-052");
+        let tmp = TempTestDir::new("sess-058");
         let ws = tmp.sub("ws");
         std::fs::create_dir_all(&ws).expect("workspace");
         write_preseeded_harness_config(
@@ -3538,7 +3538,7 @@ async fn sess_052_saved_permission_is_checked_only_after_session_new() {
         drop(client);
         drop(watch);
         host.shutdown().await;
-        assert_no_managed_or_recorded_pids_alive(&host, &[wire[2].pid], "SESS-052");
+        assert_no_managed_or_recorded_pids_alive(&host, &[wire[2].pid], "SESS-058");
     }
 }
 
@@ -3563,7 +3563,7 @@ fn permission_host(tmp: &TempTestDir, profile: &str) -> HeadlessHost {
 }
 
 #[tokio::test]
-async fn sess_053_open_rejection_closes_process_and_confirms_scope() {
+async fn sess_059_open_rejection_closes_process_and_confirms_scope() {
     use ContractErrorCategory::{CapabilityUnsupported, InvalidRequest};
     use serde_json::json;
     for (profile, init, expected, sent) in [
@@ -3581,7 +3581,7 @@ async fn sess_053_open_rejection_closes_process_and_confirms_scope() {
             true,
         ),
     ] {
-        let tmp = TempTestDir::new("sess-053");
+        let tmp = TempTestDir::new("sess-059");
         let ws = tmp.sub("ws");
         write_handshake(&ws, json!({}), init);
         let host = permission_host(&tmp, profile);
@@ -3629,9 +3629,9 @@ async fn sess_053_open_rejection_closes_process_and_confirms_scope() {
 }
 
 #[tokio::test]
-async fn sess_055_workspace_and_generation_isolate_create_permissions() {
+async fn sess_061_workspace_and_generation_isolate_create_permissions() {
     use serde_json::json;
-    let tmp = TempTestDir::new("sess-055");
+    let tmp = TempTestDir::new("sess-061");
     let a = tmp.sub("a");
     let b = tmp.sub("b");
     let c = tmp.sub("c");
@@ -3728,7 +3728,7 @@ async fn sess_055_workspace_and_generation_isolate_create_permissions() {
         .map(|e| e.pid)
         .collect::<Vec<_>>();
     assert_eq!(pids.len(), 5);
-    assert_no_managed_or_recorded_pids_alive(&host, &pids, "SESS-055");
+    assert_no_managed_or_recorded_pids_alive(&host, &pids, "SESS-061");
 }
 
 // 夹具相对路径由各进程在自身 cwd 解析。同一注册、同一世代，无需重载配置。

@@ -1,21 +1,18 @@
 //! 标准 ACP 反向权限审批透传、结构化提问转发与驱动错误映射。
 
 use super::session::NativeSessionRoute;
-use crate::harness_adapter::kernel::approvals::{
-    driver_questions_to_wire, harness_decision_to_driver, wait_subagent_publication_ready,
-};
+use crate::harness_adapter::kernel::approvals::{ReverseTarget, driver_questions_to_wire};
 use crate::harness_guardrails::map_error_hint_to_category;
 use crate::logging::redact_sensitive_text;
 use auriga_contract::{ContractErrorCategory, ElicitationUrlAuthWire};
 use auriga_control_plane::ports::harness::{
-    HarnessElicitationDecision, HarnessElicitationRequest, HarnessElicitationUrlAuth,
-    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest,
+    HarnessElicitationUrlAuth, HarnessPermissionDecision, HarnessPermissionOption,
     HarnessStreamEvent,
 };
 use auriga_harness_driver::{
-    AcpDriverError, AcpElicitationCallback, AcpElicitationPayload, AcpElicitationRequest,
+    AcpDriverError, AcpElicitationPayload, AcpElicitationRequest, AcpElicitationRouter,
     AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest, DriverElicitationDecision,
-    PermissionDecisionOutcome,
+    PermissionDecisionOutcome, PermissionRouter,
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -23,8 +20,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
-use tokio_util::sync::CancellationToken;
+use tokio::sync::mpsc;
 
 pub(crate) static NEXT_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 pub(crate) static NEXT_ELICITATION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -112,8 +108,7 @@ pub(crate) fn parse_permission_options(
 
 pub(crate) async fn forward_permission_request(
     req: AcpPermissionRequest,
-    events_tx: mpsc::Sender<HarnessStreamEvent>,
-    subagent_session_id: Option<String>,
+    target: ReverseTarget,
 ) -> AcpPermissionDecision {
     tracing::debug!("acp_tool_update");
     let seq = NEXT_APPROVAL_ID_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -129,40 +124,25 @@ pub(crate) async fn forward_permission_request(
         return cancelled_permission();
     };
 
-    let (responder, resp_rx) = oneshot::channel::<HarnessPermissionDecision>();
-    let (committed_tx, committed_rx) = oneshot::channel();
-    let event = HarnessStreamEvent::PermissionRequested(HarnessPermissionRequest {
-        approval_id: approval_id.clone(),
-        subagent_session_id,
-        tool_call_id,
-        tool_name,
-        options,
-        responder,
-        response_committed: committed_rx,
-    });
-    if events_tx.send(event).await.is_err() {
-        return cancelled_permission();
-    }
-
-    // 此任务通过驱动的提交回执结束，独立于可能被对端取消的审批回调。
-    tokio::spawn(async move {
-        let committed = req.response_committed.await.unwrap_or(false);
-        let _ = committed_tx.send(committed);
-        if !committed {
-            let _ = events_tx
-                .send(HarnessStreamEvent::PermissionCancelled { approval_id })
-                .await;
-        }
-    });
-    let outcome = match resp_rx.await {
-        Ok(HarnessPermissionDecision::Selected { option_id_raw_json }) => {
+    let decision = target
+        .permission(
+            req.cancellation,
+            req.response_committed,
+            approval_id,
+            tool_call_id,
+            tool_name,
+            options,
+        )
+        .await;
+    let outcome = match decision {
+        Some(HarnessPermissionDecision::Selected { option_id_raw_json }) => {
             if let Ok(raw) = RawValue::from_string(option_id_raw_json) {
                 PermissionDecisionOutcome::Selected { option_id: raw }
             } else {
                 PermissionDecisionOutcome::Cancelled
             }
         }
-        Ok(HarnessPermissionDecision::Cancelled) | Err(_) => PermissionDecisionOutcome::Cancelled,
+        Some(HarnessPermissionDecision::Cancelled) | None => PermissionDecisionOutcome::Cancelled,
     };
 
     AcpPermissionDecision {
@@ -178,50 +158,57 @@ pub(crate) fn cancelled_permission() -> AcpPermissionDecision {
     }
 }
 
+fn reverse_target(
+    root: &NativeSessionRoute,
+    events: &mpsc::WeakSender<HarnessStreamEvent>,
+    id: &str,
+    timeout: Duration,
+) -> Option<ReverseTarget> {
+    root.reverse_requests.target(
+        events,
+        &root.id,
+        id,
+        || root.subagent_publication(id),
+        timeout,
+    )
+}
+
+pub(crate) fn build_acp_permission_router(
+    native_root: Arc<OnceLock<NativeSessionRoute>>,
+    events_tx: &mpsc::Sender<HarnessStreamEvent>,
+    publication_timeout: Duration,
+) -> PermissionRouter {
+    let events = events_tx.downgrade();
+    Arc::new(move |params| {
+        let target = reverse_target(
+            native_root.get()?,
+            &events,
+            &params.session_id,
+            publication_timeout,
+        )?;
+        Some(Arc::new(move |req| {
+            Box::pin(forward_permission_request(req, target.clone()))
+        }))
+    })
+}
+
 pub(crate) fn build_acp_elicitation_router(
     native_root: Arc<OnceLock<NativeSessionRoute>>,
-    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    events_tx: &mpsc::Sender<HarnessStreamEvent>,
     publication_timeout: Duration,
-) -> auriga_harness_driver::AcpElicitationRouter {
-    let root_events = events_tx.clone();
-    let root_cb: AcpElicitationCallback = Arc::new(move |req| {
-        let events_tx = root_events.clone();
-        Box::pin(async move { forward_elicitation_request(req, events_tx, None).await })
-    });
-    let child_root = Arc::clone(&native_root);
-    let child_cb: AcpElicitationCallback = Arc::new(move |req| {
-        let events_tx = events_tx.clone();
-        let child_root = Arc::clone(&child_root);
-        Box::pin(async move {
-            let published = child_root
-                .get()
-                .and_then(|root| root.subagent_publication(&req.params.session_id));
-            if !wait_subagent_publication_ready(
-                published,
-                publication_timeout,
-                &CancellationToken::new(),
-            )
-            .await
-            {
-                return DriverElicitationDecision::Cancelled;
-            }
-            let subagent_session_id = req.params.session_id.clone();
-            forward_elicitation_request(req, events_tx, Some(subagent_session_id)).await
-        })
-    });
-    Arc::new(move |req| {
-        let session_id = req.session_id.trim();
-        if session_id.is_empty() {
-            return None;
-        }
+) -> AcpElicitationRouter {
+    let events = events_tx.downgrade();
+    Arc::new(move |params| {
         let root = native_root.get()?;
-        if root.id == session_id {
-            Some(Arc::clone(&root_cb))
-        } else if root.owns_subagent(session_id) {
-            Some(Arc::clone(&child_cb))
+        let source = if params.session_id.trim() == root.id {
+            &root.id
         } else {
-            None
-        }
+            &params.session_id
+        };
+        let target = reverse_target(root, &events, source, publication_timeout)?;
+        Some(Arc::new(move |req| {
+            Box::pin(forward_elicitation_request(req, target.clone()))
+        }))
     })
 }
 
@@ -305,8 +292,7 @@ fn resolve_acp_notice_target(
 
 pub(crate) async fn forward_elicitation_request(
     req: AcpElicitationRequest,
-    events_tx: mpsc::Sender<HarnessStreamEvent>,
-    subagent_session_id: Option<String>,
+    target: ReverseTarget,
 ) -> DriverElicitationDecision {
     let seq = NEXT_ELICITATION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
     let elicitation_id = format!("elicit_{seq}");
@@ -344,35 +330,16 @@ pub(crate) async fn forward_elicitation_request(
         }
     };
 
-    let (responder, resp_rx) = oneshot::channel::<HarnessElicitationDecision>();
-    let (committed_tx, committed_rx) = oneshot::channel();
-    let event = HarnessStreamEvent::ElicitationRequested(HarnessElicitationRequest {
-        elicitation_id: elicitation_id.clone(),
-        subagent_session_id,
-        questions: wire_questions,
-        allow_custom_input,
-        url_auth,
-        responder,
-        response_committed: committed_rx,
-    });
-    if events_tx.send(event).await.is_err() {
-        return DriverElicitationDecision::Cancelled;
-    }
-
-    tokio::spawn(async move {
-        let committed = req.response_committed.await.unwrap_or(false);
-        let _ = committed_tx.send(committed);
-        if !committed {
-            let _ = events_tx
-                .send(HarnessStreamEvent::ElicitationCancelled { elicitation_id })
-                .await;
-        }
-    });
-
-    match resp_rx.await {
-        Ok(decision) => harness_decision_to_driver(decision),
-        Err(_) => DriverElicitationDecision::Cancelled,
-    }
+    target
+        .elicitation(
+            req.cancellation,
+            req.response_committed,
+            elicitation_id,
+            wire_questions,
+            allow_custom_input,
+            url_auth,
+        )
+        .await
 }
 
 pub(crate) fn map_driver_error(err: &AcpDriverError) -> ContractErrorCategory {
