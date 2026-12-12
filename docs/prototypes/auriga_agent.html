@@ -100,6 +100,7 @@
       --amber-soft: rgba(245, 158, 11, 0.14);
       --amber-border: rgba(245, 158, 11, 0.36);
       --rose: #f43f5e;
+      --danger-text: var(--rose);
       --rose-solid: #d92648;
       --on-rose: #ffffff;
       --rose-soft: rgba(244, 63, 94, 0.14);
@@ -129,25 +130,28 @@
     /* THEME 2: SLATE (Deep Ocean Blue-Gray — Aligned with tokens.css + WCAG AA >= 4.5:1) */
     [data-theme="slate"] {
       color-scheme: dark;
-      --bg-rail: #0b1222;
-      --bg-sidebar: #0f172a;
-      --bg-canvas: #131d33;
-      --bg-chrome: #0d1426;
-      --bg-surface: #1c2844;
-      --bg-surface-subtle: #162139;
-      --bg-surface-hover: #243354;
-      --bg-surface-active: #293a5f;
-      --bg-elevated: #202d4c;
-      --bg-composer: #17223b;
-      --code-bg: #0b1120;
+      --bg-rail: #0d1421;
+      --bg-sidebar: #111b2b;
+      --bg-canvas: #161f30;
+      --bg-chrome: #151f30;
+      --bg-surface: #202e44;
+      --bg-surface-subtle: #192539;
+      --bg-surface-hover: #2a3950;
+      --bg-surface-active: #314661;
+      --bg-elevated: #1e2b40;
+      --bg-composer: #1b283d;
+      --code-bg: #101928;
 
       --bg-chat: var(--bg-canvas);
       --bg-input: var(--bg-composer);
       --bg-code: var(--code-bg);
 
-      --msg-user-bg: rgba(56, 189, 248, 0.14);
-      --msg-user-border: rgba(56, 189, 248, 0.28);
-      --msg-agent-bg: #1c2844;
+      --msg-user-bg: rgba(86, 161, 224, 0.115);
+      --msg-user-border: rgba(106, 174, 226, 0.24);
+      --msg-agent-bg: var(--bg-surface);
+      --gate-bg: #1a273b;
+      --sidebar-card-bg: var(--bg-surface-subtle);
+      --secondary-control-bg: var(--bg-surface);
 
       --border-subtle: rgba(148, 163, 184, 0.15);
       --border-default: rgba(148, 163, 184, 0.20);
@@ -156,14 +160,14 @@
 
       --text-primary: #f1f5f9;
       --text-secondary: #b5c6dd;
-      --text-muted: #98acc8;
+      --text-muted: #a2b6cf;
 
       --accent: #38bdf8;
       --accent-hover: #7dd3fc;
       --accent-solid: #38bdf8;
       --accent-solid-hover: #7dd3fc;
       --on-accent: #071324;
-      --accent-soft: rgba(56, 189, 248, 0.15);
+      --accent-soft: rgba(56, 189, 248, 0.12);
       --accent-border: rgba(56, 189, 248, 0.44);
 
       --emerald: #34d399;
@@ -177,6 +181,7 @@
       --amber-soft: rgba(251, 191, 36, 0.14);
       --amber-border: rgba(251, 191, 36, 0.38);
       --rose: #fb7185;
+      --danger-text: #ff91a1;
       --rose-solid: #fb7185;
       --on-rose: #24060d;
       --rose-soft: rgba(251, 113, 133, 0.14);
@@ -197,6 +202,7 @@
 
       --file-added: #34d399;
       --file-modified: #fbbf24;
+      --file-tree-modified: #dab86c;
 
       --modal-mask: rgba(6, 11, 22, 0.74);
       --shadow-popover: 0 16px 38px rgba(2, 6, 23, 0.58), 0 0 0 1px var(--border-strong);
@@ -254,6 +260,7 @@
       --amber-soft: rgba(180, 83, 9, 0.10);
       --amber-border: rgba(180, 83, 9, 0.30);
       --rose: #be123c;
+      --danger-text: var(--rose);
       --rose-solid: #be123c;
       --on-rose: #ffffff;
       --rose-soft: rgba(190, 18, 60, 0.10);
@@ -1020,7 +1027,7 @@
     .ns-label { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; }
     .ns-required::before {
       content: '*';
-      color: var(--rose);
+      color: var(--danger-text);
       font-size: 14px;
       font-weight: 700;
       line-height: 1;
@@ -1138,10 +1145,10 @@
       font-size: 11px; font-weight: 500; color: var(--text-muted); background: var(--bg-surface); border: 1px solid var(--border-hairline);
     }
     .ns-tag + .ns-tag { margin-left: 0; }
-    .ns-tag.danger { color: var(--rose); background: var(--rose-soft); border-color: transparent; }
+    .ns-tag.danger { color: var(--danger-text); background: var(--rose-soft); border-color: transparent; }
     .ns-hint { font-size: 11px; color: var(--text-muted); margin-top: 5px; display: flex; align-items: center; gap: 5px; line-height: 1.45; }
     .ns-hint.warn { color: var(--amber-text); }
-    .ns-hint.error { color: var(--rose); }
+    .ns-hint.error { color: var(--danger-text); }
     .ns-box { padding: 10px 12px; border-radius: 10px; background: var(--bg-surface); border: 1px solid var(--border-hairline); display: flex; flex-direction: column; gap: 10px; }
     .ns-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
     .ns-switch { width: 36px; height: 24px; border-radius: 999px; background: var(--border-strong); position: relative; flex-shrink: 0; transition: background 120ms ease; }
@@ -2345,7 +2352,7 @@
     .tl-step-btn.is-error {
       background: var(--rose-soft);
       border-color: rgba(244, 63, 94, 0.32);
-      color: var(--rose);
+      color: var(--danger-text);
     }
     .tl-step-detail {
       margin: 2px 6px 4px 24px;
@@ -2685,7 +2692,7 @@
       position: relative;
       width: 100%;
       border-radius: 10px;
-      background: var(--bg-elevated);
+      background: var(--gate-bg, var(--bg-elevated));
       border: 1px solid var(--border-default);
       padding: 16px;
       display: flex;
@@ -2805,6 +2812,7 @@
       line-height: 1.6;
       flex-shrink: 0;
     }
+    [data-theme="slate"] .gate-cmd-prompt { opacity: 0.8; }
     .gate-cmd-code {
       flex: 1;
       min-width: 0;
@@ -2883,6 +2891,8 @@
       line-height: 1.5;
     }
     .q-custom-note::placeholder { color: var(--text-muted); }
+    [data-theme="slate"] .gate-card .q-opt:not(.selected) { background: var(--bg-canvas); }
+    [data-theme="slate"] .q-opt.selected .q-opt-desc { color: var(--text-secondary); }
     .q-opt {
       width: 100%;
       text-align: left;
@@ -2986,7 +2996,7 @@
     .gate-opt-btn.tone-reject-always {
       background: rgba(244, 63, 94, 0.07);
       border: 1px solid rgba(244, 63, 94, 0.26);
-      color: var(--rose);
+      color: var(--danger-text);
     }
     [data-theme="daylight"] .gate-opt-btn.tone-reject-always {
       background: rgba(225, 29, 72, 0.06);
@@ -3053,7 +3063,7 @@
       height: 28px;
       padding: 0 10px;
       border-radius: 8px;
-      background: var(--bg-chrome);
+      background: var(--secondary-control-bg, var(--bg-chrome));
       border: 1px solid var(--border-strong);
       color: var(--text-secondary);
       font-size: 13px;
@@ -3069,7 +3079,7 @@
       border-radius: 8px;
       background: var(--rose-soft);
       border: 1px solid rgba(244, 63, 94, 0.35);
-      color: var(--rose);
+      color: var(--danger-text);
       font-size: 13px;
       font-weight: 500;
       transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
@@ -4035,7 +4045,7 @@
       text-align: left;
       padding: 11px 12px;
       border-radius: 10px;
-      background: var(--bg-surface);
+      background: var(--sidebar-card-bg, var(--bg-surface));
       border: 1px solid var(--border-hairline);
       display: flex;
       flex-direction: column;
@@ -4055,7 +4065,7 @@
       opacity: 0.72;
     }
     .stage-sub-card.is-no-history:hover {
-      background: var(--bg-surface);
+      background: var(--sidebar-card-bg, var(--bg-surface));
       border-color: var(--border-hairline);
     }
     [data-theme="daylight"] .stage-sub-card {
@@ -4140,7 +4150,7 @@
     }
     .stage-sub-state.is-running { color: var(--emerald); }
     .stage-sub-state.is-done { color: var(--emerald); }
-    .stage-sub-state.is-failed { color: var(--rose); }
+    .stage-sub-state.is-failed { color: var(--danger-text); }
     .stage-sub-foot {
       display: flex;
       align-items: center;
@@ -4169,7 +4179,7 @@
     .sub-detail-card {
       padding: 12px;
       border-radius: 10px;
-      background: var(--bg-surface);
+      background: var(--sidebar-card-bg, var(--bg-surface));
       border: 1px solid var(--border-hairline);
       display: flex;
       flex-direction: column;
@@ -4292,7 +4302,7 @@
     .task-hero-card {
       padding: 12px 13px;
       border-radius: 10px;
-      background: var(--bg-surface);
+      background: var(--sidebar-card-bg, var(--bg-surface));
       border: 1px solid var(--border-hairline);
       display: flex;
       flex-direction: column;
@@ -5234,7 +5244,7 @@
     }
     .st-badge.ok { color: var(--emerald); background: var(--emerald-soft); }
     .st-badge.warn { color: var(--amber-text); background: var(--amber-soft); border-color: var(--amber-border); }
-    .st-badge.danger { color: var(--rose); background: var(--rose-soft); }
+    .st-badge.danger { color: var(--danger-text); background: var(--rose-soft); }
     .st-badge.accent { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
     .st-badge.muted { color: var(--text-muted); background: var(--bg-chrome); border-color: var(--border-hairline); }
     .st-seg {
@@ -5272,6 +5282,8 @@
       height: 16px;
       border-radius: 4px;
       border: 1px solid var(--border-strong);
+      background: var(--bg-canvas);
+      border-left: 6px solid var(--accent);
       flex-shrink: 0;
     }
     .st-theme-grid .q-opt-top { justify-content: flex-start; flex-wrap: wrap; }
@@ -5312,7 +5324,7 @@
       height: 22px;
       padding: 0 7px;
       border-radius: 4px;
-      background: var(--bg-chrome);
+      background: var(--secondary-control-bg, var(--bg-chrome));
       border: 1px solid var(--border-strong);
       font-family: var(--font-mono);
       font-size: 11px;
@@ -5382,6 +5394,11 @@
       font-size: 13px;
       width: 100%;
       min-width: 0;
+    }
+    .usage-search-input::placeholder,
+    .st-input::placeholder {
+      color: var(--text-muted);
+      opacity: 1;
     }
     .st-input:focus {
       outline: none;
@@ -7139,9 +7156,9 @@
     // =========================================================================
     const DEFAULT_THEME = 'daylight';
     const THEME_OPTIONS = [
-      { id: 'daylight', name: 'Daylight 清透浅色', desc: '高对比浅色', swatch: '#ffffff', accent: '#4f43d9' },
-      { id: 'slate', name: 'Slate 深海蓝灰', desc: '冷峻蓝灰', swatch: '#131924', accent: '#6384ff' },
-      { id: 'obsidian', name: 'Obsidian 深空黑', desc: '深空灰紫', swatch: '#13151c', accent: '#7c6ef6' }
+      { id: 'daylight', name: 'Daylight 清透浅色', desc: '高对比浅色' },
+      { id: 'slate', name: 'Slate 深海蓝灰', desc: '冷峻蓝灰' },
+      { id: 'obsidian', name: 'Obsidian 深空黑', desc: '深空灰紫' }
     ];
 
     const state = {
@@ -10479,7 +10496,7 @@
           <button class="pop-item" role="menuitem" tabindex="-1" data-toggle-archive="${t.id}" style="${!t.archived ? 'color:var(--amber);' : 'color:var(--emerald);'}">
             <span class="pop-item-label">${icon(t.archived ? 'rotate-ccw' : 'archive', 13)} ${t.archived ? '恢复会话' : '归档'}</span>
           </button>
-          <button class="pop-item" role="menuitem" tabindex="-1" data-request-delete="${t.id}" style="color:var(--rose);">
+          <button class="pop-item" role="menuitem" tabindex="-1" data-request-delete="${t.id}" style="color:var(--danger-text);">
             <span class="pop-item-label">${icon('trash', 13)} 永久删除</span>
           </button>
         </div>`;
@@ -10495,7 +10512,7 @@
       if (state.dirMenu.archive) {
         return `
           <div class="popover" data-workbench-popover="dirMenu" role="menu" aria-label="目录操作" style="position:fixed;left:${left}px;top:${top}px;width:${menuWidth}px;min-width:0;z-index:70;">
-            <button class="pop-item" role="menuitem" tabindex="-1" data-request-delete-dir="${escapeHtml(dk)}" style="color:var(--rose);">
+            <button class="pop-item" role="menuitem" tabindex="-1" data-request-delete-dir="${escapeHtml(dk)}" style="color:var(--danger-text);">
               <span class="pop-item-label">${icon('trash', 13)} 删除全部归档会话</span>
             </button>
           </div>`;
@@ -11901,7 +11918,7 @@
           return `
             <div class="ft-file-row${stateCls}">
               <button type="button" class="ft-file-main" data-open-file="${escapeHtml(node.path)}" data-view-mode="${hasDiff ? 'split' : 'source'}" title="${escapeHtml(node.path)}">
-                <span class="ft-file-icon" style="color:${kind === 'deleted' ? 'var(--rose)' : hasDiff ? 'var(--amber)' : 'var(--text-muted)'};">${icon('file', 13)}</span>
+                <span class="ft-file-icon" style="color:${kind === 'deleted' ? 'var(--rose)' : hasDiff ? 'var(--file-tree-modified, var(--amber))' : 'var(--text-muted)'};">${icon('file', 13)}</span>
                 <span class="ft-file-name">${escapeHtml(node.name)}</span>
               </button>
               ${canQuote ? `<button type="button" class="tree-at-btn" data-tree-quote-file="${escapeHtml(node.path)}" title="引用 @${escapeHtml(node.name)} 到输入框" aria-label="引用 ${escapeHtml(node.name)}">@</button>` : ''}
@@ -12690,7 +12707,7 @@
                 ${THEME_OPTIONS.map(th => `
                   <button type="button" class="q-opt ${state.theme === th.id ? 'selected' : ''}" data-set-theme="${th.id}" aria-pressed="${state.theme === th.id}">
                     <div class="q-opt-top">
-                      <span class="st-theme-swatch" style="background:${th.swatch};border-left:6px solid ${th.accent};"></span>
+                      <span class="st-theme-swatch" data-theme="${th.id}" aria-hidden="true"></span>
                       <span>${th.name}</span>
                       ${state.theme === th.id ? icon('check', 14) : ''}
                     </div>
@@ -14428,7 +14445,7 @@
           <div class="modal-mask" data-close-modal="mask">
             <div class="modal-card" style="max-width:430px;">
               <div class="modal-head">
-                <span style="color:var(--rose);">永久删除会话？</span>
+                <span style="color:var(--danger-text);">永久删除会话？</span>
                 <button class="icon-btn" aria-label="关闭" data-close-modal="1">${icon('x', 15)}</button>
               </div>
               <div class="modal-body">
@@ -14455,7 +14472,7 @@
           <div class="modal-mask" data-close-modal="mask">
             <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="archive-delete-title" aria-describedby="archive-delete-scope" style="max-width:440px;">
               <div class="modal-head">
-                <span id="archive-delete-title" style="color:var(--rose);">永久删除 ${items.length} 个归档会话？</span>
+                <span id="archive-delete-title" style="color:var(--danger-text);">永久删除 ${items.length} 个归档会话？</span>
                 <button class="icon-btn" data-close-modal="1" aria-label="关闭">${icon('x', 15)}</button>
               </div>
               <div class="modal-body">
