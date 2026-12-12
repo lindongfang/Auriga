@@ -1,0 +1,49 @@
+# 跨驱动一致性测试
+
+在仓库根目录运行以下命令。前两个目标构建受管测试程序，第三个目标通过宿主适配器与它们进行标准输入输出通信。无需登录真实 CLI。
+
+```sh
+cargo test -p auriga-host --locked --test mock_acp_harness --test mock_codex_app_server --test driver_conformance -- --test-threads=2
+cargo test -p auriga-host --locked --test workspace_dependency_rules --test harness_governance_rules
+```
+
+同一机器上有多个工作树同时编译时，给每条命令加上 `--target-dir target`（置于 `--` 前），让测试只查找本工作树构建的受管程序。
+
+## 如何读结果
+
+[三平台 CI](../../.github/workflows/ci.yml) 中 Windows 经 [check:rust](../../package.json)、Linux 和 macOS 经工作区集成测试自动执行该目标。查找 `[driver-conformance]`。每种驱动运行三项公共测试，另有一项故意虚报能力的负例。核对测试名称与退出码，零匹配或只看到夹具的 standby 提示均无效。
+
+| 检查 | 标准 ACP（每会话一个进程） | Codex（共享守护进程） |
+| --- | --- | --- |
+| 选路、能力与恢复 | 同一注册依次协商 resume、仅 load、均不支持。最后一组实际得到 `CapabilityUnsupported`，无恢复或补建请求 | 原生轨道，按原线程恢复。协议无 ACP 动态收缩分支 |
+| 启动与常规回合 | 测试程序零参数，新建、恢复和两次提示逐帧比较 | 仅 `app-server --stdio`，恢复返回的新观测值不得进入下一轮 |
+| 审批与取消 | 选中数字 42 保留数字类型，另一次明确取消 | 用短标识选择未知决策，原始大整数和嵌套对象完整返回，另一次明确取消 |
+| 取消隔离与退出 | 仅中断目标会话，另一进程完成回合 | 仅中断目标线程，同一守护上的另一会话完成回合 |
+
+`profile=false-claim` 同时声明 resume 和 load。只有对端实收两个原生请求、驱动返回明确不支持且公共比较器识别出矛盾时，才会出现 `mismatch=detected`。普通用例遇到相同偏差会失败。每行的 `reaped` 是关闭后核过系统进程列表与受管登记的进程数。`not-run` 后附未执行原因。各平台分别留证。真实工具另按 [实机验收](codex-dual-track-verification.md) 执行，单独记录环境、结果或未运行原因。
+
+## 新驱动如何接入
+
+1. 在 [夹具模块](../../crates/host/tests/driver_conformance/fixtures.rs) 实现 [Fixture](../../crates/host/tests/driver_conformance/mod.rs)。声明轨道、进程形态、异轨标识、最小启动参数、握手能力组合和审批预期。恢复方法列表留空表示不支持，仍会实际尝试恢复。声明的能力要与当前连接返回值核对。
+2. 提供隔离配置、触发输入、协议预期与进程实收记录。用 `setup` 绑定受管程序与临时环境，按需用 `prepare` 设置工作区握手。记录所有进程的 PID 和启动参数，将实收请求与回复按行写入临时目录的 `wire`。原始审批只在临时夹具内比较。若需要新的受管程序，按 [宿主测试目标](../../crates/host/Cargo.toml) 登记，复用 [公共测试支持](../../crates/host/tests/support/mod.rs) 定位程序，定向命令一并构建它。
+3. 在 [测试入口](../../crates/host/tests/driver_conformance.rs) 引入夹具并加一行 `suite!(模块名, 夹具类型);`。保留公共操作与判据，在方言专项里检验独有操作。复跑上述命令并检查新增的三项结果。
+
+**生产接入时的公共模块检查**如下。仅加入测试夹具不需要修改生产代码。
+
+| 位置 | 何时需要改动 |
+| --- | --- |
+| [描述符](../../crates/host/src/harness_adapter/descriptor.rs) | 现有声明式 ACP 可直接配置。新增内置 ACP 条目时维护内置描述符清单 |
+| [插件注册](../../crates/host/src/harness_adapter/drivers/mod.rs) | 新原生驱动在独立模块实现 [插件接口](../../crates/host/src/harness_adapter/spi.rs)，在工厂登记唯一标识与前缀，认领已有保留前缀时同步移出未认领清单 |
+| [驱动治理](../../crates/host/tests/harness_governance_rules.rs) | 复核最小协议入口白名单、纯净冷态、固定选路与方言隔离。确有新通信入口时才补充精确允许值和负例 |
+| [依赖门禁](../../crates/host/tests/workspace_dependency_rules.rs) | 复核下行驱动的工作区依赖仅指向平台层，宿主负责与控制面端口适配。沿用现有分层无需放宽门禁 |
+
+## 保留的专项
+
+[驱动套件](../../testing/suites/acp-driver/tests.md) 与 [会话执行套件](../../testing/suites/session-execution/tests.md) 继续维护原编号。按需定向回归可在上面的第一条命令中把 `--test driver_conformance` 替换为对应目标，过滤词放在 `--` 后。
+
+| 已有用例 | 宿主测试目标与过滤词 | 额外验证 |
+| --- | --- | --- |
+| ACP-027、038、084、085 | `driver_isolation_and_concurrency cross_native_plugin`、`codex_app_server_interop acp_038_dual_track` | 前缀归属与原生故障不切轨 |
+| ACP-061 | `driver_model_permission_switch acp_061` | 目录和多工作区并发握手隔离 |
+| ACP-043、081、SESS-034、062 | `standard_acp_interop acp_resume_and_load`、`codex_app_server_interop issue_426`、`harness_governance_d1_d11_e2e d2_d3` | 控制面恢复、观测刷新、显式变更 |
+| ACP-015、036、077 | `standard_acp_interop acp_015`、`codex_app_server_interop acp_036` | 审批时序、看门狗及共享守护取消边界 |

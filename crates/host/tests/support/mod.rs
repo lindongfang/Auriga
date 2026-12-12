@@ -115,6 +115,15 @@ impl Drop for TempTestDir {
 /// 定位与当前测试二进制同构编译的 `mock_acp_harness` 纯净 stdio 可执行文件。
 #[must_use]
 pub fn find_mock_acp_exe() -> PathBuf {
+    find_mock_exe("mock_acp_harness-")
+}
+
+#[must_use]
+pub fn find_mock_codex_exe() -> PathBuf {
+    find_mock_exe("mock_codex_app_server-")
+}
+
+fn find_mock_exe(prefix: &str) -> PathBuf {
     let cur = std::env::current_exe().expect("current_exe");
     let deps_dir = cur.parent().expect("deps_dir");
     let mut best: Option<(SystemTime, PathBuf)> = None;
@@ -126,7 +135,7 @@ pub fn find_mock_acp_exe() -> PathBuf {
         }
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if !name_str.starts_with("mock_acp_harness-") {
+        if !name_str.starts_with(prefix) {
             continue;
         }
         #[cfg(windows)]
@@ -145,8 +154,9 @@ pub fn find_mock_acp_exe() -> PathBuf {
         }
     }
 
-    best.map(|(_, p)| p).expect(
-        "未在 target deps 找到 mock_acp_harness 可执行文件（请用 cargo test -p auriga-host 运行）",
+    best.map_or_else(
+        || panic!("未找到 {prefix} 测试程序，请用 cargo test -p auriga-host 构建夹具"),
+        |(_, path)| path,
     )
 }
 
