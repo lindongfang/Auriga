@@ -8,7 +8,7 @@
 
 ## 2. 集成交付
 
-- [ ] 2.1 WP2 独立 tester 与 reviewer 针对同一个干净提交验收和检视。必需检查通过且问题闭环后，在 plan.md 记录结果并以纯文档提交勾选本项。
+- [x] 2.1 WP2 独立 tester 与 reviewer 针对同一个干净提交验收和检视。必需检查通过且问题闭环后，在 plan.md 记录结果并以纯文档提交勾选本项。
 
 ## Workflow follow-up
 
