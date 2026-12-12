@@ -426,6 +426,9 @@ export function NewSessionModal(props: NewSessionModalProps) {
 
             <form onSubmit={(e) => void handleSubmit(e)}>
               <div class="aw-modal-body scroll-region">
+                <div class="aw-modal-hint" data-testid="new-session-recovery">
+                  若工具不支持恢复，临时会话只能在原上下文有效时续聊。空闲回收或进程退出后需新建，历史仍可查看。
+                </div>
                 <div class="aw-modal-field">
                   <label class="aw-modal-label" for="new-session-title-input">
                     会话标题（可选）

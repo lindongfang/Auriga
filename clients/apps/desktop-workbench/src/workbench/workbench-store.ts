@@ -5,6 +5,7 @@
  * 确保高频流式增量更新期间绝不替换外层容器树或打断输入框焦点。
  */
 
+import { createPromptFeedback } from "./session-recovery.js";
 import { createStore, produce, reconcile } from "solid-js/store";
 import {
   applyHistoryPage,
@@ -530,6 +531,11 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     };
   };
 
+  const prompts = createPromptFeedback(
+    (key) => state.composerDraftsByKey[key],
+    (key) => consumeComposerDraft(key),
+  );
+
   const syncPendingAttachmentsMirror = () => {
     const scope = resolveCurrentDraftScope();
     const draft = state.composerDraftsByKey[scope.key];
@@ -581,6 +587,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
   };
 
   const releaseAllDraftsForNode = (nodeId: string, reason: BlobLeaseReleaseReason) => {
+    prompts.disconnect(nodeId, true);
     const regularPrefix = `${nodeId}::`;
     const externalPrefix = `ext::${nodeId}::`;
     const collectedAttachments: PendingAttachmentChip[] = [];
@@ -711,6 +718,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
   const upsertRemoteNodeSnapshot = (snap: RemoteNodeSnapshot) => {
     const scope = normalizeScopeString(snap.grantedScope);
     const isConnected = snap.status === "connected";
+    if (!isConnected) prompts.disconnect(snap.nodeId);
     const normalizedDisconnectCategory = snap.disconnectCategory ?? null;
     const reasonText = isConnected
       ? null
@@ -819,6 +827,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
 
   const setDisconnected = (reason: string, targetNodeId?: string) => {
     const nid = targetNodeId ?? (state.localNodeId || state.activeNodeId || state.nodeId);
+    if (nid) prompts.disconnect(nid);
     const isLocalHost =
       !nid || nid === state.localNodeId || state.nodesById[nid]?.kind === "local";
     if (isLocalHost) {
@@ -1386,6 +1395,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
   };
 
   const removeSessionLocally = (nodeId: string, sessionId: string) => {
+    prompts.clear(makeSessionKey(nodeId, sessionId));
     const entry = state.nodesById[nodeId];
     if (entry) {
       const nextSessions = entry.sessions.filter((s) => s.sessionId !== sessionId);
@@ -1695,6 +1705,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     addPendingAttachment,
     removePendingAttachment,
     clearPendingAttachments,
+    prompts,
     consumeComposerDraft,
     getActiveThreadLifecycleStatus,
     getSessionPendingGates,

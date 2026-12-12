@@ -72,7 +72,16 @@ export type MockReconnectOutcome =
   | { readonly ok: true }
   | { readonly ok: false; readonly message: string };
 
+type MockPromptError = {
+  category: "capability_unsupported" | "internal_unavailable";
+  message: string;
+  hold?: boolean;
+};
+
 export interface MockHostTestHandle {
+  getSessionsSummary(): readonly SessionSummary[];
+  failNextPrompt(error: MockPromptError): void;
+  releasePromptError(): void;
   getCommandCalls(): readonly RecordedCommandCall[];
   getFrameTrace(): readonly string[];
   getReleasedBlobIds(): readonly string[];
@@ -341,6 +350,8 @@ export function createMockWorkbenchTransport(
   let confirmCloseWindowCalls = 0;
   let reconnectHostCalls = 0;
   let externalListUnsupported = false;
+  let nextPromptError: MockPromptError | undefined;
+  let heldPromptError: (() => void) | undefined;
   let nextReconnectOutcome: MockReconnectOutcome = { ok: true };
   let probeRemoteConnectionsCalls = 0;
   let pairingSubmitCalls = 0;
@@ -4659,6 +4670,14 @@ export function createMockWorkbenchTransport(
 
       case "session_prompt": {
         if (!requireWrite()) return;
+        if (nextPromptError) {
+          const { category, message, hold } = nextPromptError;
+          nextPromptError = undefined;
+          const reject = () => localChannelContext.respondErr(requestId, category, message);
+          if (hold) heldPromptError = reject;
+          else reject();
+          return;
+        }
         const p = command.payload;
         const existing = sessions.find((s) => s.sessionId === p.sessionId);
         const wasRunning = existing?.isRunning ?? false;
@@ -5401,6 +5420,12 @@ export function createMockWorkbenchTransport(
   const transport = createChannelTransport();
 
   const host: MockHostTestHandle = {
+    getSessionsSummary: () => structuredClone(sessions),
+    failNextPrompt: (error) => { nextPromptError = error; },
+    releasePromptError: () => {
+      heldPromptError?.();
+      heldPromptError = undefined;
+    },
     getCommandCalls: () => [...commandCalls],
     getFrameTrace: () => [...frameTrace],
     getReleasedBlobIds: () => [...releasedBlobIds],

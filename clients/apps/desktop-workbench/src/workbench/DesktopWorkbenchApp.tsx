@@ -10,6 +10,7 @@
  * - 100% 贯通 `CloseGuard`、断连显式重连、`RawInspectorDrawer` 与 `RemoteNotifier` 受限分流。
  */
 
+import { promptFailure, recoveryNotice } from "./session-recovery.js";
 import {
   Show,
   createEffect,
@@ -351,19 +352,18 @@ export function DesktopWorkbenchApp() {
     return remoteRuntimes.get(nid)?.transport ?? null;
   };
 
-  const store = createWorkbenchStore({
-    releaseBlobLease: (nodeId, blobId) => {
-      const targetTransport = getTransportForNode(nodeId);
-      if (!targetTransport) return;
-      const nodeEntry = store.state.nodesById[nodeId];
-      if (!nodeEntry || !nodeEntry.connected || !canWriteSessions(nodeEntry.grantedScope)) {
-        return;
-      }
-      void targetTransport
-        .sendCommand(nextRequestId(), "blob_lease_release", { blobId })
-        .catch(() => {});
-    },
-  });
+  const releaseBlobLease = (nodeId: string, blobId: string): void => {
+    const targetTransport = getTransportForNode(nodeId);
+    if (!targetTransport) return;
+    const nodeEntry = store.state.nodesById[nodeId];
+    if (!nodeEntry || !nodeEntry.connected || !canWriteSessions(nodeEntry.grantedScope)) {
+      return;
+    }
+    void targetTransport
+      .sendCommand(nextRequestId(), "blob_lease_release", { blobId })
+      .catch(() => {});
+  };
+  const store = createWorkbenchStore({ releaseBlobLease });
   store.setSidebarViewMode(loadPersistedSidebarViewMode(storagePort));
 
   const escapeStack = createEscapeStack();
@@ -1893,13 +1893,14 @@ export function DesktopWorkbenchApp() {
     }
     blobCounter += 1;
     const blobId = makeSafeBlobId(blobCounter);
+    const scopeKey = activeComposerScopeKey();
     const buf = new Uint8Array(await file.arrayBuffer());
     const staged = await bridge.stageEphemeralBlob({
       blobId,
       mediaType: file.type || "application/octet-stream",
       bytes: buf,
       ttlSeconds: 600,
-      nodeId: activeScopeForComposer().nodeId || undefined,
+      nodeId: scope.nodeId || undefined,
     });
     const chip: PendingAttachmentChip = {
       blobId: staged.blobId,
@@ -1907,11 +1908,15 @@ export function DesktopWorkbenchApp() {
       mediaType: staged.mediaType,
       byteLen: staged.byteLen,
     };
-    store.addPendingAttachment(chip, activeComposerScopeKey());
+    if (scopeKey !== activeComposerScopeKey() || store.prompts.state[scopeKey]?.pending) {
+      releaseBlobLease(scope.nodeId, staged.blobId);
+      return chip;
+    }
+    store.addPendingAttachment(chip, scopeKey);
     return chip;
   };
 
-  const handleSendPrompt = async (payload: OutboundComposerPrompt) => {
+  const handleSendPrompt = async (payload: OutboundComposerPrompt, fromComposer = true) => {
     const t = activeTransport();
     const sid = store.state.selectedSessionId;
     const scopeKey = activeComposerScopeKey();
@@ -1926,7 +1931,9 @@ export function DesktopWorkbenchApp() {
       );
       return;
     }
-    store.consumeComposerDraft(scopeKey);
+    if (!store.state.connected || summary?.archived || store.state.externalPreviewThread) return;
+    const finish = store.prompts.begin(scopeKey, fromComposer);
+    if (!finish) return;
     try {
       await t.sendCommand(nextRequestId(), "session_prompt", {
         sessionId: sid,
@@ -1934,8 +1941,9 @@ export function DesktopWorkbenchApp() {
         attachmentBlobIds: [...payload.attachmentBlobIds],
         effort: payload.effort,
       });
+      finish();
     } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      finish(promptFailure(err));
     }
   };
 
@@ -2679,7 +2687,7 @@ export function DesktopWorkbenchApp() {
                     text: prompt,
                     attachmentBlobIds: [],
                     effort: activeComposerEffort(),
-                  })
+                  }, false)
                 }
               />
             }
@@ -2777,6 +2785,11 @@ export function DesktopWorkbenchApp() {
                   ? (selectedSummary()?.queuedInputs ?? 0)
                   : 0
               }
+              recoveryNotice={store.state.externalPreviewThread || !selectedSummary()
+                ? null : recoveryNotice(selectedSummary()?.capabilities?.supportsNativeResume)}
+              promptPending={Boolean(store.prompts.state[activeComposerScopeKey()]?.pending)}
+              promptError={store.prompts.state[activeComposerScopeKey()]?.error ?? null}
+              onDismissPromptError={() => store.prompts.clear(activeComposerScopeKey())}
               draftText={currentComposerDraft().text}
               mentions={currentComposerDraft().mentions}
               attachments={currentComposerDraft().pendingAttachments}
