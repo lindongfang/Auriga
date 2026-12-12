@@ -7,7 +7,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP3 独立 tester 与 reviewer 针对同一干净提交完成验收和检视，闭环有效问题并回填结论。
+- [x] 2.1 WP3 独立 tester 与 reviewer 针对同一干净提交完成验收和检视，闭环有效问题并回填结论。
 
 ## Workflow follow-up
 

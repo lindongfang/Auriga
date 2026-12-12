@@ -2,7 +2,7 @@
 
 ## Why
 
-[#529 实机矩阵](../../../docs/test/codex-dual-track-verification.md) 的空会话接受设置，恢复同一 ID 后却未观察到请求值。现有结果无法定位第一次差异。
+[#529 实机矩阵](../../../../docs/test/codex-dual-track-verification.md) 的空会话接受设置，恢复同一 ID 后却未观察到请求值。现有结果无法定位第一次差异。
 
 ## Success Criteria
 
