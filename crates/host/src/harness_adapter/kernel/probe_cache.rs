@@ -158,27 +158,25 @@ where
 
     /// 按 `expected_gen` 校验世代一致性并通过 `merge_fn` 合并写入缓存。
     ///
-    /// 若写入时世代已推进，则丢弃旧世代结果并直接返回 `incoming`（不污染当前世代）。
+    /// 仅返回是否接受本次写入。合并后的目录值由 `get` 读取，不能用作当前连接的协商结果。
     pub(crate) fn record_value_for_generation(
         &self,
         key: K,
         expected_gen: u64,
         incoming: V,
         mark_probed: bool,
-    ) -> V {
-        if let Ok(mut guard) = self.states.write() {
-            let entry = guard.entry(key).or_default();
-            if entry.generation == expected_gen {
-                let merged = (self.merge_fn)(entry.cached.as_ref(), incoming);
-                entry.cached = Some(merged.clone());
-                if mark_probed {
-                    entry.probed_in_generation = true;
-                }
-                entry.last_failure_at = None;
-                return merged;
-            }
+    ) -> bool {
+        let Ok(mut guard) = self.states.write() else {
+            return false;
+        };
+        let entry = guard.entry(key).or_default();
+        if entry.generation != expected_gen {
+            return false;
         }
-        incoming
+        entry.cached = Some((self.merge_fn)(entry.cached.as_ref(), incoming));
+        entry.probed_in_generation |= mark_probed;
+        entry.last_failure_at = None;
+        true
     }
 
     /// 按 `expected_gen` 记录探测失败冷却（仅当仍处于同世代且尚未探测成功时生效）。
@@ -454,24 +452,29 @@ mod tests {
     #[test]
     fn generation_isolation_non_degrading_merge_and_overwrite_strategies() {
         let non_degrading = CapabilityProbeCache::with_default_cooldown(non_degrading_merge);
-        let merged1 = non_degrading.record_value_for_generation(
-            "driver-a".to_owned(),
+        let key = "driver-a".to_owned();
+        assert!(non_degrading.record_value_for_generation(
+            key.clone(),
             0,
             SampleValue {
                 items: vec!["m1", "m2"],
                 note: Some("v1"),
             },
             true,
+        ));
+        assert_eq!(
+            non_degrading.get(&key).expect("initial").items,
+            vec!["m1", "m2"]
         );
-        assert_eq!(merged1.items, vec!["m1", "m2"]);
 
         // 同世代空候选不得降级覆写既有非空值。
-        let merged2 = non_degrading.record_value_for_generation(
-            "driver-a".to_owned(),
+        assert!(non_degrading.record_value_for_generation(
+            key.clone(),
             0,
             SampleValue::default(),
             true,
-        );
+        ));
+        let merged2 = non_degrading.get(&key).expect("merged");
         assert_eq!(merged2.items, vec!["m1", "m2"]);
         assert_eq!(merged2.note, Some("v1"));
 
@@ -486,7 +489,7 @@ mod tests {
         assert!(non_degrading.get(&"driver-a".to_owned()).is_none());
         assert!(!non_degrading.is_probed(&"driver-a".to_owned()));
 
-        let _ = non_degrading.record_value_for_generation(
+        assert!(!non_degrading.record_value_for_generation(
             "driver-a".to_owned(),
             0,
             SampleValue {
@@ -494,7 +497,7 @@ mod tests {
                 note: None,
             },
             true,
-        );
+        ));
         assert!(non_degrading.get(&"driver-a".to_owned()).is_none());
         non_degrading.record_failure_for_generation("driver-a".to_owned(), 0);
         assert!(!non_degrading.has_failure_recorded(&"driver-a".to_owned()));
@@ -511,7 +514,7 @@ mod tests {
             },
             true,
         );
-        let replaced = overwrite.record_value_for_generation(
+        assert!(overwrite.record_value_for_generation(
             (),
             0,
             SampleValue {
@@ -519,9 +522,9 @@ mod tests {
                 note: None,
             },
             true,
-        );
+        ));
         assert_eq!(
-            replaced,
+            overwrite.get(&()).expect("replaced"),
             SampleValue {
                 items: vec!["new"],
                 note: None,

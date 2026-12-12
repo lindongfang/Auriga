@@ -316,6 +316,15 @@ Codex 原生后端 MUST 按需懒启动全节点唯一常驻守护进程组，�
 - **WHEN** 在集成与单元测试中验证：（1）使活跃的 ACP 会话子进程与 Codex 共享守护/单连接通道意外退出或停机，查询对应 `HarnessSessionHandle::connection_health()`；（2）分别针对仅声明 `promptCapabilities.image == false` 且无 `list` 的标准 ACP 桩、完整声明 `image: true` + `session.list` + `loadSession` 的 ACP 桩及原生 Codex 后端执行探测与握手（覆盖冷态及建连态），并测试 ACP `set_mode` 成功而后续 `set_model` 失败与透传未声明 `session_options`/`turn_options`；（3）并发向 `auriga-proc-spawner` 提交多路包含阻塞等待/真实短生命周期子进程的启动请求，检查并发非阻塞完成与进程存活；以及（4）核验 `BUILTIN_DECLARATIVE_DESCRIPTORS` 对全部内置声明式 ID（`pi`/`agy`）与未知自定义 ID 的分派一致性时
 - **THEN** 场景（1）活跃健壮连接返回 `Ready` 且子进程退出或传输断开后即时返回 `Disconnected`；场景（2）冷态标准 ACP 全边界位保持 `false`、握手后 `supports_image_attachments` 精确跟随 `promptCapabilities.image`、`supports_external_sessions` 跟随 `session.list`（同时 ACP v2 `"session": {}` 仍维持 `!supports_load_session`）、Codex 对齐真实真值，ACP 半成功配置失败时 `SessionConfigApplyError.applied_patch.permission_mode` 准确携出已生效模式且未声明扩展选项一律返回 `CapabilityUnsupported`；场景（3）并发拉起不再受单线程排队阻塞且常驻池线程不退场；场景（4）`descriptor.rs` 双函数通过单一列表推导完全一致
 
+### Requirement: 标准 ACP 目录发现与当前连接能力隔离
+
+标准 ACP 的共享目录 MUST 在同一配置世代保留空响应遗漏的模型和权限候选及配套默认项，六项布尔能力按最近接受的握手更新。新建和成功恢复的会话 MUST 只依据本次握手及本次原生会话响应报告能力、候选和初始默认值，不得借用目录或其他连接的发现值。只读观测 MUST NOT 成为显式覆写。
+
+#### Scenario: 同世代异构工作区新建、并发与恢复
+
+- **WHEN** 同一集成在同一配置世代分别按 A→B、B→A 及并发顺序连接两个工作区，A 支持图片和原生恢复，B 明确不支持且声明不同或未声明默认值，随后尝试图片发送、卸载与原生恢复，并在新握手中改变可用能力时
+- **THEN** 各已建连会话摘要、可执行操作和下行报文 MUST 与各自协商一致，缺省项不得取自其他工作区，恢复成功后按新连接更新，缺少恢复能力时明确拒绝；空握手不得抹除已有目录候选，仅查目录零 `session/new`，未改配置的首轮及恢复后首轮零配置下发
+
 ### Requirement: Codex 子线程未知反向请求的诊断归属
 
 Codex 未知反向请求的只读诊断 MUST 仅归属请求来源。已登记子线程的诊断 MUST 沿用委派、审批和提问使用的同一原始子线程标识，不得附加根会话原生标识的 `codex-thread:` 前缀。
