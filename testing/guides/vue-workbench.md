@@ -6,6 +6,10 @@
 
 ## 双入口与构建隔离
 
+在根目录运行 `npm --prefix clients run dev:vue` 打开 `/vue.html`。键入“消息”应只剩一项，Esc 首次清空、再次关闭，焦点回到“搜索会话”。重新打开后验证无残留查询。执行 `npm run build:web` 和 `npm --prefix clients run build:vue` 后，可在 `clients/` 中用 `npx playwright test vue-preview` 单独复测两种内核。
+
+过渡期的回退基线为 `c5ebe14a`。在独立检出中按该版本的两份锁文件安装依赖，再运行 `npm run build:web`。核对 Tauri 仍读取 `dist/web`，且用户偏好与宿主数据库格式未变。不得以预览构建成功代替安装包回退测试。
+
 从仓库根目录运行现有 `npm run check:web`，按受测提交记录工作区差异、平台、运行环境和实际执行的入口。建立 Vue 入口时把两套检查接入同一工作区命令及 CI。先核对命令实际覆盖的源码、测试和构建产物，避免只验证旧入口。
 
 | 检查 | 操作与通过条件 |

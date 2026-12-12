@@ -1,0 +1,147 @@
+import { dirname, posix } from "node:path";
+import { parse } from "vue/compiler-sfc";
+import ts from "typescript";
+import { FORBIDDEN_HTML_SINKS, FORBIDDEN_NATIVE_SELECT, findViolations } from "./source-scan.mjs";
+
+const allowed = {
+  app: ["shell", "features", "actions", "models", "ui", "shared", "backend", "services"],
+  runtime: ["backend", "models", "shared"],
+  shell: ["features", "models", "ui", "shared"],
+  features: ["actions", "models", "ui", "shared"],
+  actions: ["models", "backend", "services", "shared"],
+  models: ["shared"],
+  backend: ["shared"],
+  services: ["shared"],
+  ui: ["shared"],
+  shared: [],
+};
+const projections = new Set(["makeSessionKey", "createEmptySessionTimeline", "applyHistoryPage", "applyStreamDelta"]);
+const exportsOfContract = new Set(["HelloFrame", "CommandPayload", "SessionTimelineState", "ProjectedTimelineItem"]);
+const layer = (path) => path.startsWith("vue/app/runtime/") ? "runtime"
+  : path.split("/")[1]?.replace(/^(main.ts|App.vue)$/, "app");
+
+function checkEdge(file, spec, symbols, files, report) {
+  const old = file.startsWith("src/");
+  const from = layer(file);
+  if (/^(solid-js|@kobalte\/)/.test(spec)) {
+    if (!old) report("framework");
+    return;
+  }
+  if (/^(vue|@vue\/|@lucide\/|pinia)/.test(spec)) {
+    if (old || ["backend", "actions", "services", "shared", "runtime"].includes(from)) report("framework");
+    return;
+  }
+  if (spec.startsWith("@tauri-apps/")) {
+    if (!old && !(from === "backend" || (from === "services" && spec === "@tauri-apps/api/window"))) report("host");
+    return;
+  }
+  if (spec.startsWith("@auriga/contract-client")) {
+    if (old) return;
+    if (spec !== "@auriga/contract-client" || (from !== "backend" &&
+      (from !== "models" || !symbols.length || symbols.some(({ name, type }) =>
+        !projections.has(name) && !(type && exportsOfContract.has(name)))))) report("contract");
+    return;
+  }
+  if (spec === "tailwindcss" && from === "ui") return;
+  const path = spec.startsWith("@/") ? "vue/" + spec.slice(2)
+    : posix.normalize(posix.join(dirname(file).replaceAll("\\", "/"), spec));
+  const base = path.replace(/\.js$/, "");
+  const target = [path, base + ".ts", base + ".tsx", base + ".vue", base + "/index.ts", base + "/index.tsx"]
+    .find((candidate) => files.has(candidate));
+  if (!target) {
+    if (!old || spec.startsWith("@/") || path.startsWith("vue/")) report("unresolved " + spec);
+    return;
+  }
+  if (target.startsWith("src/") !== old) report("framework");
+  if (old) return;
+  const to = layer(target);
+  if (from !== "dev" && /\/(dev|fixtures|__tests__|mock-transport)(\/|\.)/.test(target)) report("preview");
+  if (from !== "dev" && from !== to && !allowed[from]?.includes(to)) report("layer " + to);
+  if (from === "actions" && ["backend", "services"].includes(to) &&
+      (!/^vue\/(backend\/api|services\/platform)\/index\.ts$/.test(target) ||
+       symbols.some(({ name }) => /command|transport|invoke/i.test(name)))) report("raw port");
+  if (to === "features" && file.split("/")[2] !== target.split("/")[2] &&
+      !/^vue\/features\/[^/]+\/index\.ts$/.test(target)) report("private feature");
+  return target;
+}
+
+export function inspectSources(files) {
+  const problems = [];
+  const graph = new Map();
+  for (const [file, source] of files) {
+    const edges = [];
+    graph.set(file, edges);
+    function block(text, kind, start = 1) {
+      const report = (message, line = 1) => problems.push(file + ":" + (start + line - 1) + " " + message);
+      function edge(spec, symbols, line) {
+        const target = checkEdge(file, spec, symbols, files, (reason) => report(reason, line));
+        if (target) edges.push({ target, line: start + line - 1 });
+      }
+      if (kind === "style") {
+        for (const [i, line] of text.split("\n").entries()) {
+          if (file.startsWith("vue/") && file !== "vue/ui/theme.css" &&
+              /:deep\(|::v-deep|#[a-f\d]{3,8}\b|\b(?:rgb|hsl|oklch)a?\(|z-index\s*:\s*-?\d/i.test(line))
+            report("style", i + 1);
+          for (const match of line.matchAll(/@import\s+(?:url\()?["']([^"']+)/g)) edge(match[1], [], i + 1);
+        }
+        return;
+      }
+      if (!file.startsWith("src/")) {
+        const rules = [...FORBIDDEN_HTML_SINKS, ...FORBIDDEN_NATIVE_SELECT, { name: "v-html", re: /\bv-html\b/i }];
+        for (const { line, rule } of findViolations(text, rules, file)) report(rule, line);
+      }
+      if (kind === "template") return;
+      const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true,
+        file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+      function visit(node) {
+        const line = () => ast.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+          const clause = node.importClause || node;
+          const bindings = clause.namedBindings || node.exportClause;
+          const symbols = (bindings?.elements || []).map((item) => ({
+            name: (item.propertyName || item.name).text, type: item.isTypeOnly || clause.isTypeOnly,
+          }));
+          if (clause.name) symbols.push({ name: "default" });
+          if (node.moduleSpecifier) edge(node.moduleSpecifier.text, symbols, line());
+        }
+        if (ts.isCallExpression(node)) {
+          const fn = node.expression.getText();
+          if (fn === "import" || fn === "require") {
+            const arg = node.arguments[0];
+            if (arg && ts.isStringLiteralLike(arg)) edge(arg.text, [], line());
+            else if (file.startsWith("vue/")) report("dynamic", line());
+          }
+          if (file.startsWith("vue/") && /^(?:Vue\.)?watch(?:Effect)?$/.test(fn)) {
+            if (/deep\s*:\s*(true|\d+)/.test(node.getText())) report("deep watch", line());
+            if (/\b(?:dispatch|invoke|sendCommand|command)\s*\(/.test(node.getText())) report("watch command", line());
+          }
+        }
+        ts.forEachChild(node, visit);
+      }
+      visit(ast);
+    }
+    if (file.endsWith(".vue")) {
+      const { descriptor, errors } = parse(source, { filename: file });
+      if (errors.length) problems.push(file + ":1 parse");
+      for (const part of [descriptor.script, descriptor.scriptSetup, descriptor.template, ...descriptor.styles]) {
+        if (!part) continue;
+        if (part.src) problems.push(file + ":" + part.loc.start.line + " external block");
+        block(part.content, part.type, part.loc.start.line);
+      }
+    } else block(source, file.endsWith(".css") ? "style" : "script");
+  }
+  const done = new Set();
+  const stack = new Set();
+  function walk(file) {
+    if (done.has(file)) return;
+    stack.add(file);
+    for (const { target, line } of graph.get(file) || []) {
+      if (stack.has(target)) problems.push(file + ":" + line + " cycle " + [...stack, target].join(" -> "));
+      else walk(target);
+    }
+    stack.delete(file);
+    done.add(file);
+  }
+  for (const file of graph.keys()) walk(file);
+  return problems;
+}

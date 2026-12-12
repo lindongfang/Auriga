@@ -4,12 +4,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build"
+    "build": "vite build",
+    "build:vue": "vite build --config vite.vue.config.ts",
+    "dev:vue": "vite --config vite.vue.config.ts"
   },
   "dependencies": {
     "@auriga/contract-client": "0.1.0",
     "@kobalte/core": "^0.13.10",
+    "@lucide/vue": "^1.91.0",
     "@tauri-apps/api": "^2.10.0",
-    "solid-js": "^1.9.5"
+    "solid-js": "^1.9.5",
+    "vue": "^3.5.47"
   }
 }

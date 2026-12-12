@@ -39,7 +39,9 @@ npm run check
 常用分项脚本：
 
 - `npm run check:spec`：OpenSpec 规格、文档相对链接与测试套件结构校验
-- `npm run check:web`：`clients/` 前端类型检查、单元测试、安全扫描与构建
+- `npm run check:web`：双入口类型检查、单元测试、安全扫描、双顺序构建与 Chromium、WebKit 回归
+- `npm --prefix clients run dev:vue`：启动独立的 [Vue 会话搜索预览](clients/apps/desktop-workbench/vue.html)，仅使用示例数据。按 Tab 切换焦点、Enter 选择、Esc 清空或关闭
+- `npm --prefix clients run build:vue`：构建到桌面包的 `dist/vue-preview/`，不改变 Tauri 加载的 SolidJS 生产目录
 - `npm run check:rust`：Rust 工作区格式、Clippy、单元测试、架构依赖边界与契约漂移检查
 - `npm run build:web`：构建 `clients/` 前端产物
 - `npm run build:rust`：先构建前端产物，再编译 Rust 全工作区（含 `auriga-host` 与 `auri`）
