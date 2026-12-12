@@ -35,7 +35,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Harness] 发布与取消竞态、共享守护隔离 [Lens-Contract] 提交时序、原文 [Lens-Security] 唯一裁决和脱敏 | PV1 通过且六份产物无未关闭高危问题 | passed | R1 一轮通过，0 findings。基线 `acf80f73`，PV1 已通过。对照六份产物、ACP 连接与 Codex 多路路由、四条宿主回调、会话泵及 SessionActor，核对回执先于补偿、委派发布与停机排空、原生决策及脱敏边界，复核 ACP-073 至 ACP-077 的断言与现有进程用例。 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 真实回调、待决归零与排空、恢复零覆写 [Lens-Security] 来源与脱敏 [Lens-Contract] 唯一补偿与原始决策回写 | 同一干净提交独立验收和检视通过，阻断问题闭环 | pending | 待固定集成提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 真实回调、待决归零与排空、恢复零覆写 [Lens-Security] 来源与脱敏 [Lens-Contract] 唯一补偿与原始决策回写 | 同一干净提交独立验收和检视通过，阻断问题闭环 | passed | `7ff6f6f09625551d896669afaec595f75fd42ab3`，R1 一轮通过，0 findings。核对四路提交判据、补偿次数、来源隔离、原文保真、计时与排空及红绿测试证据。独立 tester 42/42 通过。 |
 
 ## Main E2E
 
@@ -51,7 +51,7 @@ mode: required
 
 ## Handoff
 
-遵守 `openspec/config.yaml`，开发任务和自动化代码一起提交，任务 2.1 保持未勾选。使用同一分支的干净 Git 提交交接，日志放在 `testing/runs/unify-reverse-request-receipts-517/`。
+开发任务和自动化代码一起提交，受测快照中任务 2.1 保持未勾选。独立验收和检视均以同一干净提交为准，日志放在 `testing/runs/unify-reverse-request-receipts-517/`。
 
 ## Findings
 
@@ -64,3 +64,13 @@ mode: required
 - `npm run check` 在默认 16 并发下有 10 项 WebKit 超时，退出 1。此前规范、前端静态检查、12 项边界与 180 项单测通过。4 并发复跑遇预览服务断连和默认 4173 端口占用。沿用原配置改用独占 45173 端口和隔离输出目录，原超时、零重试，Chromium 与 WebKit 共 94/94 通过。见 `check.log` 和 `browser-isolated.log`，本地运行配置仅存于忽略目录。
 - 初次沙箱内基线检查无法确认共享守护进程存活，沙箱外相同驱动测试通过 14 + 6 项。跨进程验证使用隔离目录与受管模拟进程。未运行 macOS、Linux、真实模型及默认忽略的专项探针。
 - Windows `npm run build:rust` 退出 0。`npm run check:rust` 首次在 DAEM-033 建会话前读取配置超时，单独串行 2/2 通过，按原并发重跑完整 `npm run check:rust` 退出 0，覆盖格式、Clippy、宿主 134 项单测、跨进程集成、架构门禁及文档测试。原始记录见 `rust.log` 和 `rust-recheck.log`。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| ACP-073 | 独立 tester | `7ff6f6f0` | passed | 四路各 10 种根请求，核对响应与回执分离、原始值和补偿 ID。 |
+| ACP-074 | 独立 tester | `7ff6f6f0` | passed | 四路各 6 种子代理时序，未登记及带空格的子 ID 被拒绝。 |
+| ACP-075 | 独立 tester | `7ff6f6f0` | passed | 满队列取消、释放容量后补偿、失联与停机、成功优先。前三例共用 5 项单测。 |
+| ACP-076 | 独立 tester | `7ff6f6f0` | passed | 驱动 20 项、看门狗 3 项、宿主 6 项，计数、静默窗口和隔离通过。 |
+| ACP-077 | 独立 tester | `7ff6f6f0` | passed | 宿主 8 项，实收参数、常规回合、恢复、原生决策和脱敏通过。 |
+
+独立验收在 Windows 执行，受管对端为模拟进程。验收前后工作树干净，日志见 `tester-*.log`。无待关闭问题。

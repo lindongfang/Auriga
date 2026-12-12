@@ -7,7 +7,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP2 同一干净集成提交交独立 tester 与 reviewer 并行验收和检视，阻断问题闭环后记录结论。
+- [x] 2.1 WP2 同一干净集成提交交独立 tester 与 reviewer 并行验收和检视，阻断问题闭环后记录结论。
 
 ## Workflow follow-up
 
