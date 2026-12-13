@@ -2,7 +2,16 @@ import { expect, test, type Page } from "@playwright/test";
 
 const paths = ["C:\\work\\app", "D:\\work\\app", "\\\\server\\share\\app", "/a/sub/app", "/b/sub/app"];
 
-async function setup(page: Page) {
+async function setup(page: Page, width = 1280) {
+  await page.setViewportSize({ width, height: width === 390 ? 600 : 800 });
+  const errors: string[] = [];
+  page.on("pageerror", () => errors.push("pageerror"));
+  page.on("console", message => { if (message.type() === "error") errors.push("console"); });
+  async function check() {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+      [...document.querySelectorAll("aside")].every(side => side.scrollWidth <= side.clientWidth))).toBe(true);
+    expect(errors).toEqual([]);
+  }
   await page.addInitScript(directories => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
@@ -71,13 +80,14 @@ async function setup(page: Page) {
   const probe = (finish = false) => page.evaluate(value => (window as Window & {
     sidebarProbe(finish: boolean): string[]
   }).sidebarProbe(value), finish);
-  return { manage, button, probe, search: page.getByLabel("搜索当前节点"), folders: page.locator(".folder") };
+  return { check, manage, button, probe, search: page.getByLabel("搜索当前节点"), folders: page.locator(".folder") };
 }
 
 test("VSBR-001 目录、搜索与原路径", async ({ page }) => {
-  const { button, probe, search, folders } = await setup(page);
+  const { check, button, probe, search, folders } = await setup(page);
   await expect(folders).toHaveText(["C:/work/app", "D:/work/app", "share/app", "a/sub/app", "b/sub/app"]);
   await expect(button("Demo03")).toHaveCount(0);
+  await check();
   await button("再显示 1 条").click();
   await expect(button("Demo03")).toBeVisible();
   await button("收起").click();
@@ -101,10 +111,11 @@ test("VSBR-001 目录、搜索与原路径", async ({ page }) => {
   await button("浏览 / 导入外部会话…").click();
   await expect.poll(() => probe()).toContain("external_sessions_list/" + paths[1]);
   expect((await probe()).some(c => c.startsWith("session_create"))).toBe(false);
+  await check();
 });
 
 test("VSBR-002 当前和后台状态，摘要更新不切换", async ({ page }) => {
-  const { button, probe } = await setup(page);
+  const { check, button, probe } = await setup(page);
   await button("状态优先级").click();
   await expect(page.locator("aside h3")).toHaveText(["待介入 · 1", "运行 · 3", "已完成 · 6"]);
   expect((await probe()).filter(c => c.startsWith("session_history"))).toEqual([]);
@@ -112,6 +123,7 @@ test("VSBR-002 当前和后台状态，摘要更新不切换", async ({ page }) 
   await expect(button("Demo00")).toContainText("待回答 1");
   await expect(button("Demo01")).toContainText("运行中");
   await expect(button("Demo01")).toContainText("custom");
+  await expect(button("Demo01")).toContainText("本机 · C:/work/app");
   await button("待介入").click();
   await expect(page.locator("aside .row")).toHaveCount(2);
   await button("运行").click();
@@ -126,11 +138,12 @@ test("VSBR-002 当前和后台状态，摘要更新不切换", async ({ page }) 
   await expect(page.locator("aside .row")).toHaveCount(7);
   await button("全部").click();
   await expect(page.locator("aside .row")).toHaveCount(10);
+  await check();
 });
 
 for (const width of [1280, 390]) test("VSBR-003 节点、归档和命令 " + width, async ({ page }) => {
-  await page.setViewportSize({ width, height: 720 });
-  const { button, folders, manage, search, probe } = await setup(page);
+  const { check, button, folders, manage, search, probe } = await setup(page, width);
+  await check();
   const pin = button("置顶目录 · " + paths[0]);
   await pin.click();
   await folders.first().click();
@@ -148,6 +161,7 @@ for (const width of [1280, 390]) test("VSBR-003 节点、归档和命令 " + wid
     await expect(button("全部")).toHaveCount(0);
     await button("已归档").click();
     await expect(button(view)).toHaveAttribute("aria-pressed", "true");
+    await check();
   }
   await button("层级树").click();
   await button("运行").click();
@@ -161,10 +175,12 @@ for (const width of [1280, 390]) test("VSBR-003 节点、归档和命令 " + wid
     await expect(page.locator("section header strong")).toHaveText(title);
     if (width === 390) await button("返回列表").click();
     await expect(button(title)).toBeVisible();
+    await check();
   }
   expect((await probe()).some(c => c.startsWith("harness"))).toBe(false);
   expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
   await page.reload();
   await manage("本机").click();
   await expect(pin).toHaveAttribute("aria-pressed", "false");
+  await check();
 });
