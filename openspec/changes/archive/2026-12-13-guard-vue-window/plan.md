@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | f9b41c83 与六产物，PV1 通过，独立 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | passed | f8cd4f1ec5d4f1409f114a185534a7814b2d1355，R1 销单，R2 通过，独立验收通过 |
 
 ## Main E2E
 
@@ -54,8 +54,14 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VWIN-R1-01 | reviewer | major | 27cdaefd | 重连摘要订阅失败后无重试入口 | f8cd4f1e | closed | 原审复核、双内核通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VWIN-001 | tester | f8cd4f1ec5d4f1409f114a185534a7814b2d1355 | passed | 关窗警示与重试 |
+| VWIN-002 | tester | f8cd4f1ec5d4f1409f114a185534a7814b2d1355 | passed | 失联与恢复 |
+| VWIN-003 | tester | f8cd4f1ec5d4f1409f114a185534a7814b2d1355 | passed | 二次确认停机 |
+
+独立验收 27cdaefd PV1、PV2（19 边界、513 单测、2 构建、双内核 339/340，旧 WebKit WKBN-020-B 超时串行复测 3/3 通过，偶发风险保留，另补 12 项），f8cd4f1e 定向单测 39、双内核 16、补测 4 通过。见 testing/runs/guard-vue-window/tester-*。模拟桥未真实停机或关窗。
