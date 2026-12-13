@@ -640,27 +640,28 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
     let mut attach_cfg = AttachedClientConfig::for_paths(paths.clone());
     attach_cfg.allow_linux_keyfile_fallback = allow_linux_fallback;
 
-    let initial_client = match AttachedOwnerClient::connect_or_spawn(
-        &attach_cfg,
-        Some(Arc::clone(&on_disconnect)),
-    ) {
+    let key_policy = DesktopDeviceKeyPolicy::for_data_dir(&paths.data_dir, allow_linux_fallback);
+    let ((attached, attach_handshake_ms), device) = key_policy.prepare_during(|| {
+        let result =
+            AttachedOwnerClient::connect_or_spawn(&attach_cfg, Some(Arc::clone(&on_disconnect)));
+        (result, boot_t0.elapsed().as_secs_f64() * 1000.0)
+    });
+    let initial_client = match attached {
         Ok(client) => Arc::new(client),
         Err(err) => {
             eprintln!("auri-desktop: 附着本机宿主失败：{err}");
             return ExitCode::from(1);
         }
     };
-    let attach_handshake_ms = boot_t0.elapsed().as_secs_f64() * 1000.0;
     let local_slot = Arc::new(DesktopClientSlot::new(
         attach_cfg,
         initial_client,
         Some(on_disconnect),
     ));
 
-    let key_policy = DesktopDeviceKeyPolicy::for_data_dir(&paths.data_dir, allow_linux_fallback);
-    let remote_pool = RemoteNodePool::new(
+    let remote_pool = RemoteNodePool::with_device(
         &paths.data_dir,
-        key_policy,
+        device,
         Some(Arc::clone(&local_slot)),
         Arc::new(auriga_host::desktop::remote_pool::NoopRemoteEventEmitter),
         &client_cfg,

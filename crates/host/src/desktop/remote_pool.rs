@@ -76,6 +76,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 static SEQ_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+mod startup;
+
 /// 桌面设备密钥初始化策略参数。
 #[derive(Clone, Debug)]
 pub struct DesktopDeviceKeyPolicy {
@@ -90,6 +92,16 @@ pub struct DesktopDeviceKeyPolicy {
 }
 
 impl DesktopDeviceKeyPolicy {
+    /// 在本机握手期间独立准备桌面设备身份，返回前收回准备任务。
+    pub fn prepare_during<T>(self, attach: impl FnOnce() -> T) -> (T, PreparedDesktopDevice) {
+        let (result, key) = startup::prepare(attach, || self.load_device());
+        (result, PreparedDesktopDevice { policy: self, key })
+    }
+
+    fn load_device(&self) -> Result<PlatformSigningKey, PlatformError> {
+        load_or_init_key(KeyPurpose::DesktopDevice, &self.to_platform_policy())
+    }
+
     /// 构建生产默认策略。
     #[must_use]
     pub fn for_data_dir(
@@ -112,6 +124,12 @@ impl DesktopDeviceKeyPolicy {
             self.isolated_namespace.clone(),
         )
     }
+}
+
+/// 仅由设备策略生成，绑定原策略与对应的桌面身份加载结果。
+pub struct PreparedDesktopDevice {
+    policy: DesktopDeviceKeyPolicy,
+    key: Result<PlatformSigningKey, PlatformError>,
 }
 
 /// 远程节点连接池行为参数（生产使用默认值，测试可按需缩短心跳周期或注入失败监听器）。
@@ -665,7 +683,32 @@ impl RemoteNodePool {
         initial_config: &DesktopClientConfig,
         options: &RemotePoolOptions,
     ) -> Arc<Self> {
+        let prepared = PreparedDesktopDevice {
+            key: key_policy.load_device(),
+            policy: key_policy,
+        };
+        Self::with_device(
+            data_dir,
+            prepared,
+            local_slot,
+            emitter,
+            initial_config,
+            options,
+        )
+    }
+
+    /// 消费本次启动的设备准备结果，不重复访问平台密钥库。
+    #[must_use]
+    pub fn with_device(
+        data_dir: impl Into<std::path::PathBuf>,
+        prepared: PreparedDesktopDevice,
+        local_slot: Option<Arc<DesktopClientSlot>>,
+        emitter: Arc<dyn RemoteEventEmitter>,
+        initial_config: &DesktopClientConfig,
+        options: &RemotePoolOptions,
+    ) -> Arc<Self> {
         let data_dir = data_dir.into();
+        let key_policy = prepared.policy;
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -675,8 +718,7 @@ impl RemoteNodePool {
 
         let mut initial_key = None;
         let mut initial_key_err = None;
-        let p_policy = key_policy.to_platform_policy();
-        match load_or_init_key(KeyPurpose::DesktopDevice, &p_policy) {
+        match prepared.key {
             Ok(k) => initial_key = Some(Arc::new(k)),
             Err(err) => {
                 let msg = redact_sensitive_text(&err.to_string());

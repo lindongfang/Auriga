@@ -49,8 +49,42 @@ pub const STAGE_BLOB_TTL_HEADER: &str = "x-auriga-ttl-seconds";
 /// 临时附件默认租约有效期（秒）。
 pub const DEFAULT_STAGE_BLOB_TTL_SECONDS: i64 = 600;
 
-/// 附着重连退避序列（毫秒）：`50ms..1000ms` 有界指数退避。
-const ATTACH_BACKOFF_MS: &[u64] = &[50, 100, 200, 400, 800, 1000];
+/// 首秒内保持较短的有界退避，避免本机通道刚就绪就错过长达 800 ms 的探测窗口。
+fn attach_backoff(attempt: usize, remaining: Duration) -> Duration {
+    let step_ms = match attempt {
+        0 => 10,
+        1 => 20,
+        2..=26 => 40,
+        27 => 80,
+        28 => 160,
+        29 => 320,
+        30 => 640,
+        _ => 1000,
+    };
+    remaining.min(Duration::from_millis(step_ms))
+}
+
+#[test]
+fn startup_backoff_is_bounded_by_deadline_and_limits_first_second_delay() {
+    let remaining = Duration::from_secs(5);
+    let mut elapsed = Duration::ZERO;
+    let mut attempt = 0;
+    while elapsed < Duration::from_secs(1) {
+        let wait = attach_backoff(attempt, remaining);
+        assert!((Duration::from_millis(10)..=Duration::from_millis(40)).contains(&wait));
+        elapsed += wait;
+        attempt += 1;
+    }
+    assert_eq!(
+        attach_backoff(usize::MAX, remaining),
+        Duration::from_secs(1)
+    );
+    assert_eq!(
+        attach_backoff(usize::MAX, Duration::from_millis(3)),
+        Duration::from_millis(3)
+    );
+    assert_eq!(attach_backoff(0, Duration::ZERO), Duration::ZERO);
+}
 
 static ATTACHED_INSTANCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -834,11 +868,8 @@ fn connect_or_spawn_stream(config: &AttachedClientConfig) -> Result<LocalOwnerSt
                     };
                     return Err(format!("{lock_note}：{last_err}"));
                 }
-                let step_ms = ATTACH_BACKOFF_MS[backoff_idx.min(ATTACH_BACKOFF_MS.len() - 1)];
+                let wait = attach_backoff(backoff_idx, deadline.saturating_duration_since(now));
                 backoff_idx = backoff_idx.saturating_add(1);
-                let wait = deadline
-                    .saturating_duration_since(now)
-                    .min(Duration::from_millis(step_ms));
                 std::thread::sleep(wait);
             }
         }
