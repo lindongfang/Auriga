@@ -35,7 +35,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 代际与结构语义 [Lens-Frontend] 性能及回放 | PV1 通过且高危闭环 | passed | R1 直通，0 findings。以 7dd3b8e8 为基线审阅本变更六份制品，复跑 PV1 通过。对照现行投影、协议换代规则与 Vue 投影验证指南，核对 CTI-001 至 CTI-006 的逐帧差分、过期隔离、订阅释放和成本阳性对照。 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 主子隔离、计数和去重 [Lens-Frontend] 快照、订阅和性能证据 | 同提交独立验收通过且高危闭环 | pending | 待提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 主子隔离、计数和去重 [Lens-Frontend] 快照、订阅和性能证据 | 同提交独立验收通过且高危闭环 | passed | d5a2b9e67069b0ddf5b350f07b58efdea9f488d6，R1 -> R2 (clean-pass)，原提出者复核关闭，独立验收通过 |
 
 ## Main E2E
 
@@ -71,9 +71,17 @@ Windows x64，Node 22.20.0，基线 7dd3b8e8。开发测量每组 3 轮，每轮
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| CTI-R1-01 | reviewer | major | 2e8d9f64 | 轮次改变但顺序未变，尾插仍排序 | — | open | 复现见 `testing/runs/index-client-timeline/ordered-tail-red.log` |
+| CTI-R1-01 | reviewer | major | 2e8d9f64 | 轮次改变但顺序未变，尾插仍排序 | d5a2b9e6 | closed | 原审查者回放 10 帧通过，修复前 复现见 `testing/runs/index-client-timeline/ordered-tail-red.log` |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| CTI-001 | tester | d5a2b9e67069b0ddf5b350f07b58efdea9f488d6 | passed | 逐帧差分一致 |
+| CTI-002 | tester | d5a2b9e67069b0ddf5b350f07b58efdea9f488d6 | passed | 过期与换代隔离通过 |
+| CTI-003 | tester | d5a2b9e67069b0ddf5b350f07b58efdea9f488d6 | passed | 主子待决一致 |
+| CTI-004 | tester | d5a2b9e67069b0ddf5b350f07b58efdea9f488d6 | passed | 释放及版本通过 |
+| CTI-005 | tester | d5a2b9e67069b0ddf5b350f07b58efdea9f488d6 | passed | 有序尾插零排序和重建 |
+| CTI-006 | tester | d5a2b9e67069b0ddf5b350f07b58efdea9f488d6 | passed | 每种实现 6900 帧，最终一致，100 行 P95 从 25.8 增至 28.8 微秒 |
+
+独立验收在 2e8d9f64 通过 196 项单测和 136 项双内核回归。在 d5a2b9e6 增量重测 17 项，并穷举 6561 组轮次更新，有序和恢复有序时均无排序或重建，仍有逆序时仅排序一次。未重跑双内核。日志见 testing/runs/index-client-timeline/tester-d5-*.log。仅测 Windows 合成输入，未测真实驱动、原生渲染与其他平台。

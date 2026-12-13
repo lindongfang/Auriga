@@ -1,8 +1,8 @@
 # desktop-workbench 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-workbench/spec.md
-- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054, VWSH-001, VWSH-002, VWSH-003, VWSH-004, VWSH-005, VWSH-006
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md, openspec/changes/archive/2026-12-13-preview-vue-workbench-shell/tests.md
+- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054, VWSH-001, VWSH-002, VWSH-003, VWSH-004, VWSH-005, VWSH-006, CTI-001, CTI-002, CTI-003, CTI-004, CTI-005, CTI-006
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md, openspec/changes/archive/2026-12-13-index-client-timeline/tests.md, openspec/changes/archive/2026-12-13-preview-vue-workbench-shell/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -15,6 +15,8 @@
 - **WKBN-051 至 WKBN-054** 使用独立端口、临时数据和合成消息。L5 用受控回执驱动工作台逻辑。L6 沿用 `clients/tests/e2e/desktop-workbench.spec.ts` 的正式根入口 `/` 与模拟宿主，在 Chromium、WebKit 各跑 1280×800、390×600 两种视口。每组重置模拟状态，记录发往宿主的命令、目标、次数和页面异常，结束时关闭浏览器上下文与本次启动的服务。真实验证浏览器交互与前端命令边界，未覆盖真实宿主回收、工具恢复或网络故障。缺项记 `not-run`，日志存 `testing/runs/workbench-session-recovery/`。
 
 - Vue 独立预览使用本次构建的合成数据与独立浏览器上下文。平台参数仅验证样式，未运行的原生及真实链路单列。详见 [Vue 验证指南](../../guides/vue-workbench.md)。
+
+- CTI 系列在 Node 中使用合成输入，逐步与原投影全字段比对。过期请求单独断言，性能计时排除全量比对。
 
 ## 需求关联
 
@@ -77,6 +79,9 @@
 | openspec/specs/desktop-workbench/spec.md | 独立 Vue 五区工作台预览 | 三主题与五区响应式布局 | VWSH-001、VWSH-006 |
 | openspec/specs/desktop-workbench/spec.md | 独立 Vue 五区工作台预览 | 调宽与逐层返回 | VWSH-002、VWSH-003 |
 | openspec/specs/desktop-workbench/spec.md | 独立 Vue 五区工作台预览 | 示例会话与窗口资源隔离 | VWSH-004、VWSH-005、VWSH-006 |
+| openspec/specs/desktop-workbench/spec.md | 时间线范围快照与增量订阅 | 历史与有序增量衔接 | CTI-001、CTI-002、CTI-003 |
+| openspec/specs/desktop-workbench/spec.md | 时间线范围快照与增量订阅 | 订阅衔接与释放 | CTI-003、CTI-004 |
+| openspec/specs/desktop-workbench/spec.md | 时间线范围快照与增量订阅 | 大历史下的流式更新 | CTI-005、CTI-006 |
 
 ## Cases
 
@@ -451,3 +456,39 @@
 - 用例级别：L5
 - 操作步骤：检查 Tauri 构建目录与 Vue 依赖图。双内核实测旧版 `/` 与独立 `/vue.html?picker` 的既有搜索选择、关闭、重开与卸载回归。沿用 `clients/tests/e2e/vue-preview.spec.ts` 的独立探针，先验证能捕获网络、WebSocket、宿主调用及存储写入。新上下文中只放行预览页面及本次静态资源，预置存储哨兵，从工作台加载至切换主题、搜索、切会话、发送、刷新全程记录。
 - 预期结果：Tauri 继续使用 `dist/web`，旧版首次默认 Obsidian 与三栏保持，独立搜索仍可操作并正确释放。Vue 默认进入示例工作台，构建图不引入真实宿主桥。探针正控均被捕获，正常预览无业务网络、套接字、宿主调用或持久化写入，哨兵未变，刷新不恢复本轮编辑。
+
+### CTI-001 重叠分页、稳定排序与全字段增量差分
+
+- 用例级别：L5
+- 操作步骤：从空表加载最新页，再前插重叠旧页和中间缺页。对同一键先收序号 10 的完整 append 历史、12 的正文追加，再收 11 的旧历史和重复的 12。交替输入 replace、空串、显式 null 与新增键，覆盖文件差异、用量、冷态元数据、提问、计划、提示词状态与诊断字段。逆序插入同锚点不同轮次及同轮不同键，修改已有行的轮次后再新增，逐步差分并回读移动过的键。
+- 预期结果：历史按完整快照合并，12 只拼一次，旧历史不回滚。空串替换清空正文，显式 null 保留对应已有载荷。排序与原函数逐步一致，新增时按锚点、轮次、键排序。插入、重排和补页后按键与按范围读取一致。
+
+### CTI-002 多实例、并发请求与换代隔离
+
+- 用例级别：L5
+- 操作步骤：建立 A/1、B/1、A/2 三个节点与根会话组合，在各自主会话和两个子会话写同名键、不同正文。向子页写入更高水位。对同一作用域并发申请两页并逆序完成，再取消第三页后交付结果，另交叉使用不同实例的请求标记。保留未完成的主页、子页和侧表请求，显式从 G1 换到 G2，先检查空态再复用原键写入小序号帧，最后送达 G1 的高序号帧和所有旧响应。
+- 预期结果：各键、通知和待决数据不串实例，子页不推进主水位。两份有效页均能合并，已取消、跨实例及旧代际结果不改变当前快照。换代通知可触发重读，旧行、侧表、水位和待决缓存清空，新代际相同键独立生效。
+
+### CTI-003 嵌套待决、关系变化与终态一致发布
+
+- 用例级别：L5
+- 操作步骤：构造根、两个子会话和一个孙会话，在多层加入待审批和多题提问，重放重复卡片。通过侧表变更孙会话父级，另测环状关系。分别输入 approved、submitted、cancelled 终态，再补旧 pending 页。每次通知回调立即读取卡片、待决明细与祖先计数并和原聚合器比较。
+- 预期结果：每个有效待决项只计一次，换父后旧路径扣减、新路径增加，环引用有界结束。终态退场且旧页不复活。无需再发正文即可读到同一版本的卡片、排序明细和计数。
+
+### CTI-004 订阅初值、跳版重读与幂等释放
+
+- 用例级别：L5
+- 操作步骤：在已有三行时注册两位读者，保留初始范围、单行快照及深拷贝。订阅返回后立即更新中间行，再做尾部新增、区间内插入与历史前插。读者一故意跳过一次变化，在下一通知按版本检查并重读窗口，读者二连续读取。连续两次释放读者一，再发正文及重置，最后核对保存的旧快照。
+- 预期结果：初值到首次更新无遗漏，回调内可读取对应版本。正文仅通知目标行，其余行引用不变。结构变化以新增键和受影响区间或重置提示重读，跳版恢复后两位读者的相同窗口一致。释放无异常，只有读者二继续接收变化。所有旧快照内容与保存值一致。
+
+### CTI-005 普通正文与尾部新增的操作计数
+
+- 用例级别：L5
+- 操作步骤：分别预置 100、1,000、10,000 行含嵌套待决项的历史，清零计数。对首、中、尾普通行分别追加、替换并按键读取，再顺序追加新键。对实际遍历、复制、排序、聚合及索引重建路径计数，另跑旧实现或强制走相应操作作阳性对照，再独立执行乱序插入、卡片变更和历史补页。
+- 预期结果：阳性对照能检出相应操作。既有正文更新和按键读取均无整表扫描、整表复制、索引重建或全树待决重算，每次有效正文只影响一行。正常尾部新增无全表排序。乱序插入、卡片聚合、历史合并与索引重建各自报告成本。
+
+### CTI-006 单会话与二十会话合成负载对照
+
+- 用例级别：L5
+- 操作步骤：运行 `npm --prefix clients run bench:timeline`，相同平台、Node 版本和构建模式下，原投影与候选分别使用相同初始历史及输入序列。单会话分别用 100、1,000、10,000 行，再用 20 个独立会话按同一时钟交错回放并注明每会话行数。稳态各组至少 3 轮，每轮 1 秒，每会话每秒 100 个独立正文帧，逐帧更新并按键读取。计时外比对结束状态。
+- 预期结果：每轮单会话 100 帧、20 会话共 2,000 帧逐一处理，无跨会话刷新，最终状态一致。报告实际帧数、采样数、投影耗时中位数和 P95、通知及受影响行数、全量操作次数与独立冷路径成本。无毫秒硬阈值。展示批次、Markdown 解析、DOM 和界面帧率标为未运行。
