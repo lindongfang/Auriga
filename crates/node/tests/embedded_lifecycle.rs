@@ -78,3 +78,40 @@ async fn restart(root: &TempTestDir) -> Node {
     .await
     .expect("drained and unlocked")
 }
+
+#[tokio::test]
+async fn desk_017_shutdown_with_full_reply_queue() {
+    use auriga_protocol::{SubscriptionTarget, WatchTopic};
+    let root = TempTestDir::new("backpressure");
+    let node = start(&root);
+    let (tx, mut rx) = node.open_in_process_channel();
+    tx.send(ClientFrame::Hello {
+        hello: HelloFrame::current(ClientKind::LocalWorkbench),
+        device_assertion: None,
+    })
+    .await
+    .expect("hello");
+    assert!(matches!(rx.recv().await, Some(ServerFrame::Welcome { .. })));
+    // 空 ID 必定产生拒绝帧。保留接收端但不读取，直到下一次回复阻塞。
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for _ in 0..=rx.max_capacity() {
+            tx.send(ClientFrame::Subscribe {
+                subscription_id: String::new(),
+                target: SubscriptionTarget::Watch {
+                    topic: WatchTopic::SessionsSummary,
+                },
+            })
+            .await
+            .expect("subscribe");
+            while tx.capacity() < tx.max_capacity() {
+                tokio::task::yield_now().await;
+            }
+        }
+    })
+    .await
+    .expect("requests consumed");
+    assert_eq!(rx.len(), rx.max_capacity());
+    node.shutdown().await;
+    assert!(tx.is_closed(), "old ingress still accepts frames");
+    restart(&root).await.shutdown().await;
+}

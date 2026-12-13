@@ -676,6 +676,7 @@ fn desk_003_release_cold_start_and_hot_attach_baseline() {
     );
 
     // 5 轮冷启动样本：每轮从全新隔离 data/log 目录冷启 auri-desktop（自动拉起 auri daemon 并完成 WebView 首屏就绪）到 --smoke-exit-after-ready 退出。
+    let mut cold_attach_ms = Vec::with_capacity(5);
     let mut cold_total_ms = Vec::with_capacity(5);
     let mut cold_first_ready_ms = Vec::with_capacity(5);
     for round in 0..5 {
@@ -699,7 +700,8 @@ fn desk_003_release_cold_start_and_hot_attach_baseline() {
             "DESK-003 冷启动第 {round} 轮失败: stderr={}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let (_attach_ms, first_ready_ms) = parse_smoke_metrics(&output.stdout);
+        let (attach_ms, first_ready_ms) = parse_smoke_metrics(&output.stdout);
+        cold_attach_ms.push(attach_ms);
         cold_total_ms.push(total_ms);
         cold_first_ready_ms.push(first_ready_ms);
         shutdown_daemon_and_wait(&data_dir, &log_dir);
@@ -767,6 +769,7 @@ fn desk_003_release_cold_start_and_hot_attach_baseline() {
     let record = serde_json::json!({
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
+        "coldAttachHandshakeMs": cold_attach_ms,
         "coldTotalProcessMs": cold_total_ms,
         "coldTotalProcessMedianMs": cold_total_median,
         "coldFirstReadyMs": cold_first_ready_ms,

@@ -447,12 +447,13 @@ async fn run_authenticated_connection_loop(
                     break;
                 }
             }
+            // 分支内也可能因客户端停读而阻塞。取消后回到循环顶部，统一注销并释放租约。
             done = cmd_done_rx.recv() => {
                 if let Some((req_id, outcome)) = done {
-                    let _ = tx_frames.send(ServerFrame::CommandResult {
+                    let _ = conn_cancel.run_until_cancelled(tx_frames.send(ServerFrame::CommandResult {
                         request_id: req_id,
                         outcome,
-                    }).await;
+                    })).await;
                 }
             }
             ended_sub = sub_done_rx.recv() => {
@@ -470,7 +471,7 @@ async fn run_authenticated_connection_loop(
                         break;
                     }
                     ClientFrame::Command { request_id, command } => {
-                        handle_command_frame(
+                        let _ = conn_cancel.run_until_cancelled(handle_command_frame(
                             &app,
                             &grant,
                             &in_flight,
@@ -478,10 +479,10 @@ async fn run_authenticated_connection_loop(
                             &tx_frames,
                             request_id,
                             command,
-                        ).await;
+                        )).await;
                     }
                     ClientFrame::Subscribe { subscription_id, target } => {
-                        handle_subscribe_frame(
+                        let _ = conn_cancel.run_until_cancelled(handle_subscribe_frame(
                             &app,
                             &grant,
                             &mut subscriptions,
@@ -490,15 +491,15 @@ async fn run_authenticated_connection_loop(
                             &conn_cancel,
                             subscription_id,
                             target,
-                        ).await;
+                        )).await;
                     }
                     ClientFrame::Unsubscribe { subscription_id } => {
                         if let Some(cancel) = subscriptions.remove(&subscription_id) {
                             cancel.cancel();
-                            let _ = tx_frames.send(ServerFrame::SubscriptionClosed {
+                            let _ = conn_cancel.run_until_cancelled(tx_frames.send(ServerFrame::SubscriptionClosed {
                                 subscription_id,
                                 reason: SubscriptionCloseReason::Unsubscribed,
-                            }).await;
+                            })).await;
                         }
                     }
                 }
@@ -665,6 +666,13 @@ async fn handle_command_frame(
     });
 }
 
+// 子任务可能在发送初始状态或终止帧时遇到背压，取消不能依赖客户端继续读。
+fn spawn_subscription(cancel: CancellationToken, task: impl Future<Output = ()> + Send + 'static) {
+    tokio::spawn(async move {
+        let _ = cancel.run_until_cancelled(task).await;
+    });
+}
+
 async fn reject_subscription(
     tx_frames: &mpsc::Sender<ServerFrame>,
     subscription_id: String,
@@ -779,16 +787,19 @@ async fn subscribe_watch(
                         state: WatchState::AttentionDigest(initial_envelopes),
                     })
                     .await;
-                tokio::spawn(run_attention_digest_subscription_task(
-                    Arc::clone(app),
-                    Arc::clone(grant),
-                    subscription_id,
-                    initial_has_active_badge,
-                    transition_rx,
-                    tx_frames.clone(),
-                    sub_done_tx.clone(),
-                    sub_cancel,
-                ));
+                spawn_subscription(
+                    sub_cancel.clone(),
+                    run_attention_digest_subscription_task(
+                        Arc::clone(app),
+                        Arc::clone(grant),
+                        subscription_id,
+                        initial_has_active_badge,
+                        transition_rx,
+                        tx_frames.clone(),
+                        sub_done_tx.clone(),
+                        sub_cancel,
+                    ),
+                );
             }
             Err(cat) => {
                 reject_subscription(tx_frames, subscription_id, cat, "订阅 Watch 失败").await;
@@ -830,17 +841,20 @@ async fn subscribe_watch(
             }
             let sub_cancel = conn_cancel.child_token();
             subscriptions.insert(subscription_id.clone(), sub_cancel.clone());
-            tokio::spawn(run_watch_subscription_task(
-                Arc::clone(app),
-                Arc::clone(grant),
-                subscription_id,
-                topic,
-                revisions,
-                initial_state,
-                tx_frames.clone(),
-                sub_done_tx.clone(),
-                sub_cancel,
-            ));
+            spawn_subscription(
+                sub_cancel.clone(),
+                run_watch_subscription_task(
+                    Arc::clone(app),
+                    Arc::clone(grant),
+                    subscription_id,
+                    topic,
+                    revisions,
+                    initial_state,
+                    tx_frames.clone(),
+                    sub_done_tx.clone(),
+                    sub_cancel,
+                ),
+            );
         }
         Err(cat) => {
             reject_subscription(tx_frames, subscription_id, cat, "订阅 Watch 失败").await;
@@ -1110,15 +1124,18 @@ async fn subscribe_cursor(
         Ok(subscription) => {
             let sub_cancel = conn_cancel.child_token();
             subscriptions.insert(subscription_id.clone(), sub_cancel.clone());
-            tokio::spawn(run_cursor_subscription_task(
-                subscription_id,
-                stream_id,
-                subscription,
-                app.config().stream_coalescer_max_bytes,
-                tx_frames.clone(),
-                sub_done_tx.clone(),
-                sub_cancel,
-            ));
+            spawn_subscription(
+                sub_cancel.clone(),
+                run_cursor_subscription_task(
+                    subscription_id,
+                    stream_id,
+                    subscription,
+                    app.config().stream_coalescer_max_bytes,
+                    tx_frames.clone(),
+                    sub_done_tx.clone(),
+                    sub_cancel,
+                ),
+            );
         }
         Err(cat) => {
             reject_subscription(tx_frames, subscription_id, cat, "订阅会话增量流失败").await;

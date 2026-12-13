@@ -49,8 +49,8 @@ pub const STAGE_BLOB_TTL_HEADER: &str = "x-auriga-ttl-seconds";
 /// 临时附件默认租约有效期（秒）。
 pub const DEFAULT_STAGE_BLOB_TTL_SECONDS: i64 = 600;
 
-/// 附着重连退避序列（毫秒）：`50ms..1000ms` 有界指数退避。
-const ATTACH_BACKOFF_MS: &[u64] = &[50, 100, 200, 400, 800, 1000];
+/// 附着重连退避序列（毫秒）：`25ms..75ms` 有界指数退避。
+const ATTACH_BACKOFF_MS: &[u64] = &[25, 50, 75];
 
 static ATTACHED_INSTANCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
