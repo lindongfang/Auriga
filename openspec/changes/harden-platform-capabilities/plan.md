@@ -45,7 +45,7 @@ WP1 先固定错误和脱敏边界。WP2 与 WP3 可独立设计，实际共用�
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份、句柄、回滚、预算 [Lens-Security] 授权及脱敏 [Lens-Harness] 出站与隔离 [Lens-Contract] 帧与错误 [Lens-Governance] 范围和验收真伪 | PV1 通过，两视角有效高危清零，若出现有效高危须 R1 销单再经唯一 R2 冷审 | blocked | R1 三项 major 待核销，须 R2 |
+| 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份、句柄、回滚、预算 [Lens-Security] 授权及脱敏 [Lens-Harness] 出站与隔离 [Lens-Contract] 帧与错误 [Lens-Governance] 范围和验收真伪 | PV1 通过，两视角有效高危清零，若出现有效高危须 R1 销单再经唯一 R2 冷审 | passed | `4f7f4ada`，R1 -> R2 (clean-pass)。Tech/Sec、Spec/QA 原审查者分别核销三项 major，独立冷审双视角均零新增 blocker/major，PV1 通过 |
 | 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | pending | 未形成受测版本 |
 
 ## Main E2E
@@ -68,9 +68,9 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| TS-01 | R1 Tech/Sec | major | ea934a25 | 身份不确定可能放行本机连接 | 规划修订 | open | 三态核验与 PLAT-105 待核 |
-| TS-02 | R1 Tech/Sec | major | ea934a25 | 共享临时根不满足私有父目录条件 | 规划修订 | open | 首层专用规则与 PLAT-107 待核 |
-| QA-01 | R1 Spec/QA | major | ea934a25 | 探测与恢复断言混用方言 | 规划修订 | open | 分轨线缆表与 ACP-107 待核 |
+| TS-01 | R1 Tech/Sec | major | ea934a25 | 身份不确定可能放行本机连接 | 4f7f4ada | closed | 三态核验与 PLAT-105 原审查者复核通过 |
+| TS-02 | R1 Tech/Sec | major | ea934a25 | 共享临时根不满足私有父目录条件 | 4f7f4ada | closed | 首层专用规则与 PLAT-107 原审查者复核通过 |
+| QA-01 | R1 Spec/QA | major | ea934a25 | 探测与恢复断言混用方言 | 4f7f4ada | closed | 分轨线缆表与 ACP-107 原审查者复核通过 |
 
 ## Verification Results
 
