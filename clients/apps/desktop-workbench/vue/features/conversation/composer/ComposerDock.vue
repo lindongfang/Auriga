@@ -66,7 +66,8 @@ function keydown(event: KeyboardEvent) {
     query.value = undefined;
     return;
   }
-  if (event.ctrlKey && event.key.toLowerCase() === "c" && stop.value && !blocked.value &&
+  if (event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey &&
+      event.key.toLowerCase() === "c" && stop.value && !blocked.value &&
       !window.getSelection()?.toString() && input.value?.selectionStart === input.value?.selectionEnd) {
     event.preventDefault();
     if (!event.repeat) submit();

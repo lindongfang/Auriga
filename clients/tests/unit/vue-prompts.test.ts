@@ -6,6 +6,66 @@ import { fixture } from "../support/turn";
 const file = new File(["hello"], "doc.txt");
 const ok = { sessionId: "s", runId: "accepted" };
 
+async function nextHistory(f: Awaited<ReturnType<typeof fixture>>) {
+  const loading = f.feed.load(false, "new");
+  f.reply("session_history_page", { ...history(), items: [], generation: "new", nextCursorTurn: null });
+  f.reply("session_subagents_list", { ...side, generation: "new", subagents: [] });
+  await loading;
+  expect(f.feed.model.displayGeneration).toBe("new");
+}
+
+it.each(["send", "queue", "stop"])("VTSG-002 摘要先换代时拒绝 %s", async mode => {
+  const f = await fixture();
+  const text = mode === "stop" ? "" : "draft";
+  f.turn.edit(text);
+  f.update({ generation: "new", isRunning: mode !== "send" });
+  void f.turn.submit();
+  expect(f.commands("session_cancel")).toHaveLength(0);
+  expect(f.commands("session_prompt")).toHaveLength(0);
+  expect(f.state.text).toBe(text);
+  await nextHistory(f);
+  const action = mode === "stop" ? "session_cancel" : "session_prompt";
+  expect(f.commands(action)).toHaveLength(0);
+  const submit = f.turn.submit();
+  expect(f.commands(action)).toHaveLength(1);
+  f.reply(action, mode === "stop" ? { accepted: true } : ok);
+  await submit;
+  f.finish();
+});
+
+it.each(["new", "leave", "return"])("VTSG-003 文件列表等待中失效 %s", async mode => {
+  const f = await fixture();
+  f.turn.edit("@a.ts draft");
+  const pending = f.turn.submit();
+  expect(f.commands("workspace_files_list")).toHaveLength(1);
+  if (mode === "new") {
+    f.update({ generation: "new" });
+    await nextHistory(f);
+  } else {
+    f.turn.unbind();
+    const b = f.open("b");
+    await b.ready;
+    if (mode === "return") f.turn.bind(f.feed);
+  }
+  f.reply("workspace_files_list", { sessionId: "s", files: [{ path: "a.ts" }] });
+  await tick();
+  expect(f.commands("session_prompt")).toHaveLength(0);
+  expect(f.commands("session_cancel")).toHaveLength(0);
+  await pending;
+  expect(f.state.text).toBe("@a.ts draft");
+  expect(f.state.pending).toBe(false);
+  if (mode === "leave") f.turn.bind(f.feed);
+  const submit = f.turn.submit();
+  if (f.state.loading) {
+    f.reply("workspace_files_list", { sessionId: "s", files: [{ path: "a.ts" }] });
+    await tick();
+  }
+  expect(f.commands("session_prompt")).toHaveLength(1);
+  f.reply("session_prompt", ok);
+  await submit;
+  f.finish();
+});
+
 it("VNOD-003 主动移除前仅释放目标节点的暂存附件", async () => {
   const f = await fixture();
   await f.turn.attach(file);

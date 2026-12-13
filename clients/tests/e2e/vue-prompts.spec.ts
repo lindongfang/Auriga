@@ -37,7 +37,12 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 
       await input.selectText();
       await input.press("Control+c");
       await input.fill("");
+      for (const extra of [{ shiftKey: true }, { altKey: true }, { metaKey: true }, { repeat: true }]) {
+        await input.dispatchEvent("keydown", { key: "c", ctrlKey: true, ...extra });
+      }
+      expect((await probe()).commands.filter(c => c.action === "session_cancel")).toHaveLength(0);
       await input.press("Control+c");
+      expect((await probe()).commands.filter(c => c.action === "session_cancel")).toHaveLength(1);
       await button("停止").click();
       expect((await probe()).commands.map(c => c.action)).toEqual(["session_list", "session_history_page",
         "session_subagents_list", "session_prompt", "session_prompt", "session_cancel", "session_cancel"]);

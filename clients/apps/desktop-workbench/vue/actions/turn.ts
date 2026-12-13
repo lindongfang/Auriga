@@ -16,6 +16,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
   const state = draft(row, saved);
   let feed: Feed;
   let visible = false;
+  let binding = 0;
   let listing: Promise<void> | undefined;
   let dispatched = false;
   let stopping = false;
@@ -24,9 +25,10 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
   function files() {
     if (state.disposed || state.paths) return;
     if (listing) return listing;
+    const generation = state.row.generation;
     state.loading = true;
     listing = api.files(id).then(result => {
-      if (state.disposed) return;
+      if (state.disposed || generation !== state.row.generation) return;
       state.paths = candidates(result.files);
       state.truncated = result.truncated;
     }).catch(() => {
@@ -58,8 +60,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
   }
 
   function check() {
-    if (state.locked || state.uploading || feed.disposed || !feed.model.history ||
-        !["snapshot", "following"].includes(feed.model.mode)) return false;
+    if (!visible || !ready() || state.uploading) return false;
     if (!state.filled) return state.row.isRunning;
     const gates = feed.model.index.gates;
     if (state.full) state.notice = "已有 3 条消息排队，请稍后提交。";
@@ -156,10 +157,12 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     const send = !stopOnly && state.filled;
     state.notice = "";
     if (send && /(^|\s)@/.test(state.text) && !state.paths) {
+      const original = binding;
+      const generation = state.row.generation;
       state.pending = true;
       await files();
       state.pending = false;
-      if (!check()) return;
+      if (original !== binding || generation !== state.row.generation || !check()) return;
     }
     const text = compose(state.text, state.references, state.paths ?? [], state.truncated);
     // 普通 session_prompt 要求非空正文。外部接管不走此路径。
@@ -212,8 +215,8 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     effort(value: string) {
       if (ready() && (!value || state.row.options?.efforts.includes(value))) state.effort = value;
     },
-    bind(current: Feed) { feed = current; visible = true; },
-    unbind() { visible = false; revision.leave(); },
+    bind(current: Feed) { binding++; feed = current; visible = true; },
+    unbind() { binding++; visible = false; revision.leave(); },
     edit(text: string) {
       if (state.locked) return;
       state.text = text;
@@ -284,6 +287,10 @@ export function windowTurns() {
     for (const [key, turn] of turns) {
       const row = rows.get(key);
       if (row) {
+        if (row.generation !== turn.state.row.generation) {
+          turn.state.paths = null;
+          turn.state.truncated = false;
+        }
         if (row.generation !== turn.state.row.generation || !row.options?.efforts.includes(turn.state.effort)) {
           turn.state.effort = "";
         }

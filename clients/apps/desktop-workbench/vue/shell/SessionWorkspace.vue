@@ -335,7 +335,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
                             :forkable="forkable && !!s.selected.supportsFork" @fork="openEditor('fork', $event)" :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
                             @inspect="(key, origin) => showStage('消息数据', origin, key)" @earlier="actions.read(s.selected, true)" />
             <ComposerDock v-if="actions.turn" :key="'input-' + s.selected.sessionId" :turn="actions.turn" @locate="locate"
-                          :ready="!!s.history && ['snapshot', 'following'].includes(s.timeline.mode)" />
+                          :ready="ready && ['snapshot', 'following'].includes(s.timeline.mode)" />
           </template>
         </template>
         <div v-else class="empty"><MessageSquare :size="28" />选择会话查看历史快照</div>
