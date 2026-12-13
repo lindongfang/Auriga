@@ -349,6 +349,9 @@ impl HarnessSessionHandle for AcpHarnessSessionHandle {
         self.prompt_with_effort(text, attachment_blob_ids, options.effort.as_deref())
     }
 
+    fn reported_health(&self) -> Option<HarnessConnectionHealth> {
+        Some(self.connection_health())
+    }
     fn connection_health(&self) -> HarnessConnectionHealth {
         if !self.stop.is_cancelled() && self.conn.is_alive() {
             HarnessConnectionHealth::Ready

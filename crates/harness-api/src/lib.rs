@@ -1,5 +1,11 @@
 //! 独立驱动开发接口。注册与进程管理由调用方负责。
 use std::{future::Future, pin::Pin, sync::Arc};
+mod content;
+pub use content::*;
+mod history;
+pub use history::*;
+mod capability;
+pub use capability::*;
 mod model;
 mod session;
 pub use model::*;
@@ -54,6 +60,10 @@ pub struct Attachment {
 
 /// 构造独立实例，不能借构造获得节点服务。
 pub trait DriverFactory: Send + Sync {
+    /// None 保持旧契约，空声明明确拒绝全部可选操作。
+    fn capability_declarations(&self) -> Option<DriverCapabilityDeclarations> {
+        None
+    }
     fn descriptor(&self) -> DriverDescriptor;
     /// # Errors
     /// 配置无效或无法构造时失败，不自动切换驱动。
@@ -62,6 +72,22 @@ pub trait DriverFactory: Send + Sync {
 
 /// 每个实例只管理自身会话，关闭时由实现释放资源。
 pub trait Driver: Send + Sync {
+    fn fork_api(&self) -> Option<&dyn ForkApi> {
+        None
+    }
+    fn list_api(&self) -> Option<&dyn ListApi> {
+        None
+    }
+    fn preview_api(&self) -> Option<&dyn PreviewApi> {
+        None
+    }
+    fn delete_api(&self) -> Option<&dyn DeleteApi> {
+        None
+    }
+    /// 只读报告当前连接明确否定的固定范围，缺省表示没有反证。
+    fn contradicts(&self, _capability: Capability) -> bool {
+        false
+    }
     fn capabilities(&self) -> HarnessCapabilities;
     fn start(
         &self,
@@ -69,6 +95,33 @@ pub trait Driver: Send + Sync {
         overrides: HarnessInitialSessionConfig,
         attachments: Option<Arc<dyn AttachmentReader>>,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, DriverError>>;
+    /// 仅报告实际收到的补丁，部分消费不属于此接口。
+    fn start_reported(
+        &self,
+        spec: HarnessLaunchSpec,
+        overrides: HarnessInitialSessionConfig,
+        attachments: Option<Arc<dyn AttachmentReader>>,
+    ) -> BoxFuture<'_, Result<StartedHarnessSession, DriverError>> {
+        Box::pin(async move {
+            if !overrides.is_empty() {
+                return Err(DriverError::CapabilityUnsupported);
+            }
+            let session = self.start(spec, overrides, attachments).await?;
+            Ok(StartedHarnessSession {
+                session,
+                initial_config_applied: true,
+            })
+        })
+    }
+    /// 显式请求下按需握手，不执行目标操作。仅供协商项。
+    fn negotiate<'a>(
+        &'a self,
+        _operation: Capability,
+        _spec: &'a HarnessLaunchSpec,
+        _native_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<CapabilityObservation, DriverError>> {
+        Box::pin(async { Ok(CapabilityObservation::Unknown) })
+    }
     fn resume(
         &self,
         _spec: HarnessLaunchSpec,
@@ -79,3 +132,14 @@ pub trait Driver: Send + Sync {
     }
     fn shutdown(&self) -> BoxFuture<'_, ()>;
 }
+
+macro_rules! redacted_debug {
+    ($($name:ty),+) => {$(
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(concat!(stringify!($name), "([REDACTED])"))
+            }
+        }
+    )+};
+}
+pub(crate) use redacted_debug;

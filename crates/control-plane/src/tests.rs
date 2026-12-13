@@ -5009,6 +5009,7 @@ mod superset_control_tests {
         cold_revert_calls: Arc<AtomicUsize>,
         review_calls: Arc<AtomicUsize>,
         fork_calls: Arc<AtomicUsize>,
+        deny_fork: AtomicBool,
         cold_revert_unsupported: AtomicBool,
         block_first_turn: Arc<AtomicBool>,
         release_active_turn: Arc<Notify>,
@@ -5040,6 +5041,7 @@ mod superset_control_tests {
                 cold_revert_calls: Arc::new(AtomicUsize::new(0)),
                 review_calls: Arc::new(AtomicUsize::new(0)),
                 fork_calls: Arc::new(AtomicUsize::new(0)),
+                deny_fork: AtomicBool::new(false),
                 cold_revert_unsupported: AtomicBool::new(false),
                 block_first_turn: Arc::new(AtomicBool::new(false)),
                 release_active_turn: Arc::new(Notify::new()),
@@ -5048,6 +5050,15 @@ mod superset_control_tests {
     }
 
     impl HarnessPort for SupersetFakeHarnessPort {
+        fn capabilities_for_binding(
+            &self,
+            _: HarnessLaunchSpec,
+            _: Option<&str>,
+        ) -> Option<HarnessCapabilities> {
+            let mut caps = self.caps.clone();
+            caps.supports_fork &= !self.deny_fork.load(Ordering::Relaxed);
+            Some(caps)
+        }
         fn start_session(
             &self,
             _spec: HarnessLaunchSpec,
@@ -5120,6 +5131,9 @@ mod superset_control_tests {
             _source_native_session_id: String,
         ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
             let seq = self.fork_calls.fetch_add(1, Ordering::Relaxed) + 1;
+            if self.deny_fork.load(Ordering::Relaxed) {
+                return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+            }
             Box::pin(async move { Ok(format!("codex-thread:forked-{seq}")) })
         }
 
@@ -5432,6 +5446,42 @@ mod superset_control_tests {
                 response: auriga_protocol::CommandResponse::SessionFork(ref r)
             } if r.source_session_id == created.session_id && r.forked_session_id != created.session_id
         ));
+
+        harness.deny_fork.store(true, Ordering::Relaxed);
+        for request in ["unsupported-fork", "retry-fork"] {
+            let result = app
+                .execute_idempotent_command(
+                    &owner,
+                    request,
+                    CommandPayload::SessionFork(SessionForkParams {
+                        session_id: created.session_id.clone(),
+                        use_worktree: None,
+                        base_branch: None,
+                        new_branch: None,
+                    }),
+                )
+                .await;
+            assert!(matches!(
+                result,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::CapabilityUnsupported,
+                    ..
+                }
+            ));
+            let hub = app.session_hub();
+            for caps in [
+                hub.live_summaries()[&created.session_id]
+                    .capabilities
+                    .clone(),
+                hub.session_configs()[&created.session_id]
+                    .capabilities
+                    .clone(),
+            ] {
+                let caps = caps.unwrap();
+                assert!(!caps.supports_fork && caps.supports_review);
+            }
+        }
+        assert_eq!(harness.fork_calls.load(Ordering::Relaxed), 2);
 
         let reviewed = app
             .execute_idempotent_command(
@@ -11190,6 +11240,7 @@ mod cp01_session_init_config_tests {
         sources: Mutex<HashMap<String, PermissionModeSource>>,
         starts: Mutex<Vec<SessionOptionPatch>>,
         consume_initial: AtomicBool,
+        initial_is_volatile: AtomicBool,
         caps_by_harness: Mutex<HashMap<String, HarnessCapabilities>>,
         opened_caps_by_harness: Mutex<HashMap<String, HarnessCapabilities>>,
         refresh_caps_on_open: AtomicBool,
@@ -11269,6 +11320,9 @@ mod cp01_session_init_config_tests {
             Box::pin(async { Ok(()) })
         }
 
+        fn requires_initial_config_reapply_on_resume(&self) -> bool {
+            self.state.initial_is_volatile.load(Ordering::SeqCst)
+        }
         fn requires_runtime_config_reapply_on_resume(&self) -> bool {
             self.state.reapply_on_resume.load(Ordering::SeqCst)
         }
@@ -11903,6 +11957,48 @@ mod cp01_session_init_config_tests {
             .unwrap()
             .insert("driver".into(), full_acp_caps());
         state
+    }
+
+    #[tokio::test]
+    async fn consumed_initial_patch_is_retained_only_for_volatile_handles() {
+        for volatile in [false, true] {
+            let state = readiness_driver();
+            state.consume_initial.store(true, Ordering::SeqCst);
+            state.initial_is_volatile.store(volatile, Ordering::SeqCst);
+            state.reapply_on_resume.store(volatile, Ordering::SeqCst);
+            let (app, mut owner) = discovery_client(
+                state.clone(),
+                Arc::default(),
+                Arc::default(),
+                Arc::default(),
+            )
+            .await;
+            let mut create = permission_request("driver", "ask");
+            create.permission_mode = None;
+            let sid = readiness_session(&mut owner, create).await;
+            let hub = app.session_hub();
+            hub.resume_session_only(&sid).await.unwrap();
+            assert_eq!(
+                state.starts.lock().unwrap()[0].model.as_deref(),
+                Some("custom/valid")
+            );
+            assert_eq!(state.set_config_calls.load(Ordering::SeqCst), 0);
+            app.unload_session(&sid).await;
+            *state.opened_initial_model.lock().unwrap() = Some("native-observed".into());
+            hub.resume_session_only(&sid).await.unwrap();
+            assert_eq!(state.resume_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                state.set_config_calls.load(Ordering::SeqCst),
+                usize::from(volatile)
+            );
+            if volatile {
+                assert_eq!(
+                    *state.applied_configs.lock().unwrap(),
+                    [(Some("custom/valid".to_owned()), None)]
+                );
+            }
+            app.shutdown_sessions().await;
+        }
     }
 
     fn readiness_update(

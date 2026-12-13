@@ -1310,6 +1310,9 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
         self.submit_prompt_internal(text, attachment_blob_ids, options.effort.as_deref())
     }
 
+    fn reported_health(&self) -> Option<HarnessConnectionHealth> {
+        Some(self.connection_health())
+    }
     fn connection_health(&self) -> HarnessConnectionHealth {
         if !self.stop.is_cancelled()
             && !self.daemon.is_shutting_down()
@@ -1368,6 +1371,11 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
 
     fn requires_runtime_config_reapply_on_resume(&self) -> bool {
         true
+    }
+
+    /// 建连时已消费的显式配置是否仅驻留句柄。原生已持久化的创建参数不重放。
+    fn requires_initial_config_reapply_on_resume(&self) -> bool {
+        false
     }
 
     fn steer<'a>(

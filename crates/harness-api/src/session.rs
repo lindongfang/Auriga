@@ -10,7 +10,7 @@ use crate::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 /// 会话初始与运行期选项补丁（涵盖模型、权限模式及作用域受控的扩展会话选项，遵循 Observed/Override 物理隔离）。
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct SessionOptionPatch {
     /// 显式选择的初始或目标模型标识（缺省或等于默认项时为 `None`）。
     pub model: Option<String>,
@@ -32,7 +32,7 @@ impl SessionOptionPatch {
 pub type HarnessInitialSessionConfig = SessionOptionPatch;
 
 /// 单轮次提问选项载荷（`effort` 与作用域限为 `turn` 的受控扩展选项）。
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct TurnPromptOptions {
     /// 可选推理强度档位覆写（不支持该能力的轨道须显式拒绝）。
     pub effort: Option<String>,
@@ -102,7 +102,7 @@ pub enum HarnessConnectionHealth {
 }
 
 /// 启动或恢复单会话下行 Harness 实例的规格参数。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct HarnessLaunchSpec {
     /// 目标 Harness 配置标识。
     pub harness_id: String,
@@ -140,7 +140,6 @@ pub enum HarnessPermissionDecision {
 }
 
 /// 下行 Harness 发起的反向权限审批请求（附带一次性回复通道）。
-#[derive(Debug)]
 pub struct HarnessPermissionRequest {
     /// 宿主生成的唯一权限审批标识。
     pub approval_id: String,
@@ -381,6 +380,31 @@ pub enum HarnessStreamEvent {
 
 /// 单个已建立的下行受管会话句柄。
 pub trait HarnessSessionHandle: Send + Sync {
+    /// 返回当前绑定的能力。打开结果中的快照只反映打开当时。
+    fn effective_capabilities(&self) -> Option<HarnessCapabilities> {
+        None
+    }
+
+    /// 当前绑定完成握手后的只读观测，仅用于未包含在旧快照中的协商项。
+    fn observed_capability(&self, _capability: crate::Capability) -> crate::CapabilityObservation {
+        crate::CapabilityObservation::Unknown
+    }
+    /// 旧驱动维持原有恢复约定，协商型驱动可延后确认。
+    fn accepts_retained_model(&self) -> Option<bool> {
+        Some(true)
+    }
+    /// 注册表归一化后实际交付的创建补丁。旧调用方沿用原补丁。
+    fn delivered_initial_config(&self) -> Option<SessionOptionPatch> {
+        None
+    }
+    /// 仅显式支持时提供结构化轮次入口，缺失时不得拼接为文本。
+    fn structured(&self) -> Option<&dyn crate::StructuredSession> {
+        None
+    }
+    /// 缺省未报告。不得据此重启、关闭或推断健康。
+    fn reported_health(&self) -> Option<HarnessConnectionHealth> {
+        None
+    }
     /// 向当前下行会话投递用户输入提示词及已转正附件 `Blob` 标识列表并启动一轮执行。
     fn prompt(
         &self,
@@ -466,10 +490,15 @@ pub trait HarnessSessionHandle: Send + Sync {
         false
     }
 
+    /// 建连时已消费的显式配置是否仅驻留句柄。原生已持久化的创建参数不重放。
+    fn requires_initial_config_reapply_on_resume(&self) -> bool {
+        self.requires_runtime_config_reapply_on_resume()
+    }
+
     /// 请求取消当前下行会话正在进行的执行。
     fn cancel(&self) -> BoxFuture<'_, Result<(), DriverError>>;
 
-    /// 确定性关闭底层连接并回收受管进程组。
+    /// 独占会话关闭连接并回收进程组，共享会话仅解绑自身路由。整体停机归运行库。
     fn shutdown(&self) -> BoxFuture<'_, Result<(), DriverError>>;
 }
 
@@ -511,3 +540,10 @@ impl std::fmt::Debug for HarnessStreamEvent {
             .finish()
     }
 }
+
+crate::redacted_debug!(
+    SessionOptionPatch,
+    TurnPromptOptions,
+    HarnessLaunchSpec,
+    HarnessPermissionRequest
+);
