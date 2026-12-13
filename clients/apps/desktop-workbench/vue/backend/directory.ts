@@ -81,7 +81,7 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
       });
       if (!active()) return;
       const valid = () => active() && !watchFailed;
-      entry.api = sessionApi(manager, nodeId, valid, bridge.stage, async () => {
+      entry.api = sessionApi(manager, nodeId, valid, local, bridge.stage, async () => {
         if (!valid()) throw new Error("连接已变更");
         const ticket = ++revision;
         const result = await manager.sendCommand(nodeId, crypto.randomUUID(), "session_list", { includeArchived: false });

@@ -82,7 +82,8 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
           <p v-if="s.readError" role="alert">历史读取失败或版本已变化，请重新读取。</p>
           <p v-else-if="s.timeline.mode === 'gap' || s.timeline.mode === 'interrupted'" role="alert">时间线同步中断，内容可能不完整，请重新读取。</p>
           <p v-if="s.history?.hasWriteGap" role="alert">历史存在写入缺口，部分内容可能缺失。</p>
-          <TimelineReader :key="s.selected.sessionId" :timeline="s.timeline" @earlier="actions.read(s.selected, true)" />
+          <TimelineReader :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
+                          @earlier="actions.read(s.selected, true)" />
           <ComposerDock v-if="actions.turn" :key="'input-' + s.selected.sessionId" :turn="actions.turn"
                         :ready="!!s.history && ['snapshot', 'following'].includes(s.timeline.mode)" />
         </template>

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import type { Timeline } from "../../models";
 import { bindWindow, WINDOW_SIZE } from "./window";
 import MessageRow from "./MessageRow.vue";
+import type { ApprovalActions } from "../../actions/approval";
 
-const props = defineProps<{ timeline: Timeline }>();
+const props = defineProps<{ timeline: Timeline; approvals: ApprovalActions | undefined }>();
 const emit = defineEmits<{ earlier: [] }>();
 const box = ref<HTMLElement>();
 const content = ref<HTMLElement>();
@@ -76,6 +77,28 @@ function jump(start: number, bottom = false) {
     capture();
   });
 }
+const targets = computed(() => {
+  const gates = bound.value?.state.gates;
+  if (!gates) return [];
+  return [...gates.pendingApprovals, ...gates.pendingElicitations]
+    .map(entry => entry.itemKey).filter(key => props.timeline.index.position(null, key) !== undefined);
+});
+let lastTarget: string | undefined;
+async function locate() {
+  const keys = targets.value;
+  const key = keys[(keys.indexOf(lastTarget ?? "") + 1) % keys.length];
+  if (!key) return;
+  const position = props.timeline.index.position(null, key);
+  if (position === undefined) return;
+  lastTarget = key;
+  jump(position);
+  await nextTick();
+  const i = bound.value?.state.cells.findIndex(c => c.key === key);
+  if (i === undefined || i < 0) return;
+  const row = box.value?.querySelectorAll("article")[i];
+  row?.scrollIntoView({ block: "start" });
+  row?.querySelector<HTMLElement>(".decision")?.focus({ preventScroll: true });
+}
 function earlier() {
   pinned.value = false;
   capture();
@@ -96,6 +119,7 @@ onBeforeUnmount(() => {
   <template v-if="bound">
     <div v-if="bound.state.gates.pendingApprovals.length || bound.state.gates.pendingElicitations.length" class="notice" role="status">
       待审批 {{ bound.state.gates.pendingApprovals.length }} · 待回答 {{ bound.state.gates.pendingElicitations.length }}
+      <button v-if="targets.length" @click="locate">定位待办</button>
     </div>
     <div ref="box" class="reader" tabindex="0" aria-label="消息时间线" @scroll="scroll">
       <div ref="content">
@@ -104,7 +128,8 @@ onBeforeUnmount(() => {
                 :disabled="timeline.reading || timeline.mode === 'recovering'" @click="earlier">加载更早消息</button>
         <p v-if="timeline.reading && !timeline.history" role="status">正在读取历史…</p>
         <p v-else-if="timeline.history && !bound.state.total">暂无历史消息</p>
-        <MessageRow v-for="cell in bound.state.cells" :key="cell.key" :cell="cell" />
+        <MessageRow v-for="cell in bound.state.cells" :key="cell.key" :cell="cell"
+                    :approvals="approvals" :gates="bound.state.gates" />
         <button v-if="bound.state.start + WINDOW_SIZE < bound.state.total" @click="jump(bound.state.start + WINDOW_SIZE)">下一组消息</button>
       </div>
     </div>

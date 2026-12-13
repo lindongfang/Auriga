@@ -2,17 +2,49 @@ import { ContractCommandError } from "@auriga/contract-client";
 import type { DirectoryBridge } from "../desktop";
 import type {
   MultiNodeSessionManager, SessionSummary, TimelineGenerationToken, StreamWithRecoveryOptions,
+  PermissionDecisionInput, ElicitationDecisionInput,
 } from "@auriga/contract-client";
 
 export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, valid: () => boolean,
-  stage: DirectoryBridge["stage"], refresh: () => Promise<void>) {
+  localOwner: boolean, stage: DirectoryBridge["stage"], refresh: () => Promise<void>) {
   function id() {
     if (!valid()) throw new Error("连接已变更");
     return crypto.randomUUID();
   }
 
+  async function confirm(run: () => Promise<boolean>) {
+    try {
+      return await run() && valid() ? "accepted" as const : "unknown" as const;
+    } catch (error) {
+      return error instanceof ContractCommandError &&
+        ["invalid_request", "unauthorized", "capability_unsupported"].includes(error.category)
+        ? "rejected" as const : "unknown" as const;
+    }
+  }
+
   return {
-    refresh,
+    refresh, localOwner, valid,
+    decide(sessionId: string, approvalId: string, decision: PermissionDecisionInput) {
+      return confirm(async () => {
+        const ack = await manager.sendCommand(nodeId, id(), "approval_decide", { sessionId, approvalId, decision });
+        return ack.sessionId === sessionId && ack.approvalId === approvalId && ack.applied === true;
+      });
+    },
+    respond(sessionId: string, elicitationId: string, decision: ElicitationDecisionInput, web: boolean) {
+      return confirm(async () => {
+        if ((web || decision.kind === "url_auth_completed") && !localOwner) return false;
+        const ack = await manager.sendCommand(nodeId, id(), "elicitation_respond", { sessionId, elicitationId, decision });
+        return ack.sessionId === sessionId && ack.elicitationId === elicitationId &&
+          ack.status === (decision.kind === "cancelled" ? "cancelled" : "submitted");
+      });
+    },
+    openAuthorization(sessionId: string, elicitationId: string) {
+      return confirm(async () => {
+        if (!localOwner) return false;
+        const ack = await manager.sendCommand(nodeId, id(), "elicitation_open_url", { sessionId, elicitationId });
+        return ack.sessionId === sessionId && ack.elicitationId === elicitationId && ack.opened === true;
+      });
+    },
     async files(sessionId: string) {
       const result = await manager.sendCommand(nodeId, id(), "workspace_files_list", { sessionId, changedOnly: false });
       if (result.sessionId !== sessionId || !valid()) throw new Error("列表已失效");

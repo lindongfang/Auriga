@@ -3,6 +3,7 @@ import { nextTick, onBeforeUnmount, shallowRef, watch } from "vue";
 import { sessionActions, type Management } from "./actions/management";
 import { windowStreams } from "./actions/streams";
 import { windowTurns } from "./actions/turn";
+import { approvalsFor } from "./actions/approval";
 import type { DirectoryNode } from "./shared/directory";
 import { SessionWorkspace } from "./features/sessions";
 import { desktopBridge } from "./backend/desktop";
@@ -37,6 +38,7 @@ watch(nodes, (rows, previous) => {
   rows.forEach((node, i) => {
     if (node === previous[i]) return;
     const api = sessions(node.nodeId, node.epoch);
+    if (api) approvalsFor(api).retain(new Set(node.sessions.map(row => row.sessionId)));
     turns.sync(node, api, streams.sync(node, api));
   });
   const current = active.value;

@@ -135,6 +135,7 @@ export class TimelineIndex {
   }
 
   get version() { return this.revision; }
+  get generation() { return this.base.generation; }
   get gates() { return this.pending; }
   position(scope: Scope, key: string) { return this.lists.get(scope)?.position(key); }
   get metrics() { return { ...this.costs }; }

@@ -4,6 +4,7 @@ import type { SessionRow } from "../shared/directory";
 
 import { createFeed, type Feed } from "./streams";
 import type { Turn } from "./turn";
+import { approvalActions, approvalsFor, type ApprovalActions } from "./approval";
 
 export interface FormValues { title: string; path: string; driver: string }
 
@@ -15,11 +16,13 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
   let listing = 0;
   let selected: Feed | null = null;
   let turn: Turn | undefined;
+  let approvals: ApprovalActions | undefined;
 
   function clear() {
     if (selected && feeds.get(selected.row.sessionId) !== selected) selected.dispose();
     selected = null;
     turn = undefined;
+    approvals = undefined;
     state.selected = null;
     state.timeline = null;
     state.editor = null;
@@ -90,6 +93,10 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     const cached = !state.archived && feeds.get(row.sessionId);
     selected = cached || createFeed(nodeId, row, api);
     if (!state.archived) turn = bindTurn?.(selected);
+    const target = selected;
+    if (!state.archived) approvals = approvalActions(api, target, approvalsFor(api).forSession(row.sessionId),
+      () => !disposed && !state.archived && !state.editor && !state.submitting && selected === target &&
+        !!state.selected && !!current(state.selected));
     state.timeline = selected.model;
     if (!cached) {
       const live = row.isRunning && !state.archived;
@@ -111,6 +118,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
 
   function reload() {
     if (disposed || !selected || !state.selected || !current(state.selected)) return;
+    approvals?.reread();
     return selected.load(feeds.get(selected.row.sessionId) === selected);
   }
 
@@ -179,7 +187,8 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     await list(state.archived && kind === "delete");
   }
 
-  return { state, get turn() { return turn; }, dispose, reconcile, read, toggle, reload, list, edit, submit,
+  return { state, get turn() { return turn; }, get approvals() { return approvals; },
+    dispose, reconcile, read, toggle, reload, list, edit, submit,
     cancel() { if (!state.submitting) state.editor = null; },
     back() { if (!state.submitting) clear(); },
   };

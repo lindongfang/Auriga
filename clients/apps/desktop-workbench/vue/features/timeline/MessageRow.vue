@@ -2,8 +2,11 @@
 import { computed } from "vue";
 import type { Cell } from "./window";
 import MarkdownText from "../../ui/MarkdownText.vue";
+import type { ApprovalActions } from "../../actions/approval";
+import type { Timeline } from "../../models";
+import GateCard from "./GateCard.vue";
 
-const props = defineProps<{ cell: Cell }>();
+const props = defineProps<{ cell: Cell; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
 const item = computed(() => props.cell.item.value);
 const kinds: Record<string, string> = {
   user_prompt: "你", assistant_message: "助手", reasoning_block: "思考", tool_call: "工具调用",
@@ -14,7 +17,12 @@ const kinds: Record<string, string> = {
 
 <template>
   <article :class="{ mine: item.kind === 'user_prompt' }">
-    <details v-if="item.kind === 'tool_call' || item.kind === 'reasoning_block'">
+    <template v-if="item.kind === 'diagnostic_notice' || item.diagnosticNotice">
+      <small>诊断</small><div class="body">{{ item.diagnosticNotice?.summary || "暂无诊断摘要" }}</div>
+    </template>
+    <GateCard v-else-if="item.kind === 'approval_card' || item.kind === 'elicitation_card'"
+              :key="item.lastItemEventSeq" :item="item" :actions="approvals" :gates="gates" />
+    <details v-else-if="item.kind === 'tool_call' || item.kind === 'reasoning_block'">
       <summary>{{ kinds[item.kind] }}<span v-if="item.isComplete === false"> · 进行中</span></summary>
       <pre v-if="item.kind === 'tool_call'">{{ item.text }}</pre>
       <MarkdownText v-else :text="item.text" />
@@ -26,8 +34,6 @@ const kinds: Record<string, string> = {
       <MarkdownText v-if="item.kind === 'assistant_message'" :text="item.text" />
       <div v-else class="body">{{ item.text }}</div>
     </template>
-    <p v-if="item.approvalCard?.status === 'pending'" class="gate">待审批 · {{ item.approvalCard.toolName }}</p>
-    <p v-if="item.elicitationCard?.status === 'pending'" class="gate">待回答 · {{ item.elicitationCard.questions.length }} 个问题</p>
   </article>
 </template>
 

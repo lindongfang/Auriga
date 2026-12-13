@@ -8,7 +8,9 @@
 
 ## 逐项核销
 
-`stream-vue-timeline` 将[纯解析与着色](../../../clients/apps/desktop-workbench/markdown)迁出旧组件，保留原导出。候选的[时间线视图](../../../clients/apps/desktop-workbench/vue/features/timeline)与[跟随逻辑](../../../clients/apps/desktop-workbench/vue/actions/streams.ts)复用协议索引和恢复状态机。见[定向单测](../../../clients/tests/unit/vue-timeline.test.ts)、[双内核测试](../../../clients/tests/e2e/vue-timeline.spec.ts)和[验证指南](../../../testing/guides/vue-workbench.md#消息跟随与恢复)。审批与提问仅展示只读状态，完整过程密度、子会话审阅、真实设备及驱动仍待核销。
+`stream-vue-timeline` 将[纯解析与着色](../../../clients/apps/desktop-workbench/markdown)迁出旧组件，保留原导出。候选的[时间线视图](../../../clients/apps/desktop-workbench/vue/features/timeline)与[跟随逻辑](../../../clients/apps/desktop-workbench/vue/actions/streams.ts)复用协议索引和恢复状态机。见[定向单测](../../../clients/tests/unit/vue-timeline.test.ts)、[双内核测试](../../../clients/tests/e2e/vue-timeline.spec.ts)和[验证指南](../../../testing/guides/vue-workbench.md#消息跟随与恢复)。
+
+`resolve-vue-gates` 为普通会话主时间线加入[审批与提问操作](../../../clients/apps/desktop-workbench/vue/actions/approval.ts)，包括冒泡来源、表单与本机网页授权。VGAT-001 至 006 对应[单元测试](../../../clients/tests/unit/vue-gates.test.ts)、[双内核测试](../../../clients/tests/e2e/vue-gates.spec.ts)和[验证说明](../../../testing/guides/vue-workbench.md#审批与提问)。完整过程密度、子会话展开与跳转、真实设备和驱动仍待核销。
 
 `manage-vue-sessions` 通过[会话管理页](../../../clients/apps/desktop-workbench/vue/features/sessions/SessionWorkspace.vue)和[操作层](../../../clients/apps/desktop-workbench/vue/actions/management.ts)覆盖普通目录新建、切换、重命名、归档、恢复、确认删除及主会话历史快照。见[单元验证](../../../clients/tests/unit/vue-management.test.ts)与[双内核验证](../../../clients/tests/e2e/vue-management.spec.ts)。会话写入仅由测试替身验证。工作树及旧版完整导航仍待迁移。
 

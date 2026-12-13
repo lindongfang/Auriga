@@ -16,10 +16,10 @@ const history = (key = "second", cursor: number | null = 8) => ({
 });
 const side = { sessionId: "s", generation: "g", subagents: [{ delegationId: "child", parentAnchorSeq: 1 }] };
 
-async function setup(remote = false, stage?: NonNullable<DirectoryBridge["stage"]>) {
+async function setup(remote = false, stage?: NonNullable<DirectoryBridge["stage"]>, scope = "remote_client") {
   const frames: { id: string; frame: ClientFrame }[] = [];
   const handlers = new Map<string, (data: unknown) => void>();
-  const snapshot = { nodeId: "R", status: "connected" as const, grantedScope: "remote_client",
+  const snapshot = { nodeId: "R", status: "connected" as const, grantedScope: scope,
     label: "Test", acceptedFeatures: [], connectionGeneration: 1 };
   const bridge: DirectoryBridge = {
     ...(stage && { stage }),
