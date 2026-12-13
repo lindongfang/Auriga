@@ -412,6 +412,11 @@ pub trait HarnessDriverPlugin: Send + Sync {
     /// 宿主成功获取独占 `host.lock` 且尚未装配活跃会话时执行的一次性启动清理钩子。
     fn on_host_start(&self, _ctx: &HostStartContext<'_>) {}
 
+    /// 内置插件申报的当前及兼容暂存目录。只能选用平台清单内的相对范围。
+    fn staging_cleanup_scopes(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     /// 在构建或更新适配器阶段下发通用宿主选项（非共享守护插件直接忽略）。
     fn apply_host_options(&self, _opts: &PluginHostOptions) {}
 }

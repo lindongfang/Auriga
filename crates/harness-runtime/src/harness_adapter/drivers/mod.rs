@@ -38,6 +38,7 @@ pub fn builtin_plugin_registry(
 }
 
 struct BuiltinCatalog {
+    scopes: Vec<PathBuf>,
     plugin_ids: Vec<String>,
     descriptors: Vec<Arc<dyn HarnessDescriptor>>,
 }
@@ -53,6 +54,11 @@ impl BuiltinCatalog {
             descriptors.push(Arc::new(StaticDescriptorRef(descriptor)));
         }
         Self {
+            scopes: registry
+                .unique_plugins()
+                .iter()
+                .flat_map(|p| p.staging_cleanup_scopes())
+                .collect(),
             plugin_ids: registry.plugin_ids(),
             descriptors,
         }
@@ -83,17 +89,7 @@ pub fn builtin_plugin_ids() -> Result<Vec<String>, RegistrationError> {
 /// # Errors
 /// 插件清单冲突时拒绝宿主装配。
 pub fn startup_scopes() -> Result<Vec<PathBuf>, RegistrationError> {
-    use super::kernel::attachments::staged_attachments_dir_for_harness;
-    let root = std::path::Path::new("");
-    let mut scopes = Vec::new();
-    for id in builtin_plugin_ids()? {
-        scopes.push(staged_attachments_dir_for_harness(root, &id));
-        if id == "codex" {
-            scopes
-                .push(codex::attachments::legacy_codex_attachments_runtime_dir_for_data_dir(root));
-        }
-    }
-    Ok(scopes)
+    Ok(builtin_catalog()?.scopes.clone())
 }
 
 #[test]
