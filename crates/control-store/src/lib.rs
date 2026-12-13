@@ -2969,7 +2969,8 @@ fn exec_backup_online_to_path(
 
 mod readonly;
 pub use readonly::{
-    SnapshotError, read_archived_session_ids_readonly, validate_staged_sqlite_readonly,
+    SnapshotError, inspect_staged_sqlite_readonly, read_archived_session_ids_readonly,
+    validate_staged_sqlite_readonly,
 };
 
 #[cfg(test)]

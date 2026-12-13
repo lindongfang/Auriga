@@ -28,7 +28,7 @@ use auriga_node::test_support::backup::{
 use auriga_node::test_support::control_store::{
     CURRENT_CONTROL_SCHEMA_VERSION, ControlStoreConfig, SqliteControlStore,
 };
-use auriga_node::test_support::harness_adapter::HarnessRegistryConfig;
+use auriga_node::test_support::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
 use auriga_platform::ipc::{LocalOwnerEndpoint, current_os_user_id};
 use auriga_platform::lock::DirectoryLock;
@@ -38,8 +38,9 @@ use auriga_protocol::{
     ContractErrorCategory, DeviceAssertion, EmptyCommandParams, ExternalSessionPreviewParams,
     ExternalSessionPromptParams, ExternalSessionsListParams, HelloFrame, HostBackupCreateParams,
     MAX_CONTROL_FRAME_BYTES, PermissionDecisionInput, ServerFrame, SessionArchiveParams,
-    SessionCreateParams, SessionDeleteHardParams, SessionListParams, SessionPromptParams,
-    StreamResumeCursor, SubscriptionCloseReason, TimelineItemKind, codec::encode_frame_bytes,
+    SessionCreateParams, SessionDeleteHardParams, SessionForkParams, SessionListParams,
+    SessionPromptParams, StreamResumeCursor, SubscriptionCloseReason, TimelineItemKind,
+    codec::encode_frame_bytes,
 };
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -218,6 +219,140 @@ async fn query_host_active_sessions(client: &mut InProcessProtocolClient) -> u32
         panic!("unexpected host_status response");
     };
     snap.active_sessions
+}
+
+async fn create_with_receipt(
+    client: &mut InProcessProtocolClient,
+    ws: &Path,
+    harness: &str,
+) -> String {
+    let CommandResponse::SessionCreate(created) = client
+        .send_command_with_id(
+            "receipt-create",
+            CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: ws.to_string_lossy().into_owned(),
+                harness_id: harness.to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+                session_options: BTreeMap::new(),
+            }),
+        )
+        .await
+        .expect("create with receipt")
+    else {
+        panic!("expected create")
+    };
+    created.session_id
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cstr_015_016_two_nodes_delete_either_end_and_replay() {
+    let tmp = TempTestDir::new("cstr015");
+    let ws = tmp.sub("ws");
+    fs::create_dir_all(&ws).expect("ws");
+    let mut source_ids = std::collections::HashSet::new();
+    for node in ["source", "child"] {
+        let data = tmp.sub(node);
+        let launch = || {
+            let mut registry = HarnessRegistryConfig::new();
+            registry.register(
+                "codex",
+                HarnessCommandSpec {
+                    program: support::find_mock_codex_exe(),
+                    env_overrides: BTreeMap::from([(
+                        "AURIGA_HOST_TEST_MOCK_CODEX".into(),
+                        "1".into(),
+                    )]),
+                    ..HarnessCommandSpec::default()
+                },
+            );
+            start_e2e_host(
+                &data,
+                &tmp.sub(&format!("logs-{node}")),
+                registry,
+                SessionResourcePolicy::standard(),
+                None,
+                false,
+            )
+        };
+        let host = launch();
+        let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+        let source = create_with_receipt(&mut owner, &ws, "codex").await;
+        assert!(source_ids.insert(source.clone()));
+        assert!(owner.subscribe_cursor("sub", &source, None).await.is_none());
+        owner
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: source.clone(),
+                text: "fork fixture".into(),
+                attachment_blob_ids: vec![],
+                effort: None,
+                turn_options: BTreeMap::new(),
+            }))
+            .await
+            .expect("turn");
+        wait_turn_done_with_seq(&mut owner, "sub").await;
+        let fork = CommandPayload::SessionFork(SessionForkParams {
+            session_id: source.clone(),
+            use_worktree: Some(false),
+            base_branch: None,
+            new_branch: None,
+        });
+        let CommandResponse::SessionFork(child) = owner
+            .send_command_with_id("fork", fork.clone())
+            .await
+            .expect("fork")
+        else {
+            panic!("expected fork")
+        };
+        let target = if node == "source" {
+            &source
+        } else {
+            &child.forked_session_id
+        };
+        let delete = CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: target.clone(),
+            cleanup_worktree: false,
+        });
+        let deleted = owner
+            .send_command_with_id("delete", delete.clone())
+            .await
+            .expect("delete");
+        drop(owner);
+        host.shutdown().await;
+        let restarted = launch();
+        let mut client = InProcessProtocolClient::connect_local_owner(&restarted).await;
+        assert_eq!(create_with_receipt(&mut client, &ws, "codex").await, source);
+        assert_eq!(
+            client
+                .send_command_with_id("fork", fork)
+                .await
+                .expect("replay fork"),
+            CommandResponse::SessionFork(child.clone())
+        );
+        assert_eq!(
+            client
+                .send_command_with_id("delete", delete)
+                .await
+                .expect("replay delete"),
+            deleted
+        );
+        for id in [&source, &child.forked_session_id] {
+            assert_eq!(
+                restarted
+                    .control_store()
+                    .get_session(id)
+                    .expect("session")
+                    .is_some(),
+                id != target
+            );
+        }
+        drop(client);
+        restarted.shutdown().await;
+    }
 }
 
 async fn create_session_and_sub(
@@ -2662,6 +2797,7 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         })
         .expect("upsert");
     let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let receipt_id = create_with_receipt(&mut owner, &ws, "mock").await;
     let (saved_sid, _) = create_session_and_sub(&mut owner, &ws, "sub-11").await;
     let _ = owner
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
@@ -2895,6 +3031,12 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
             .expect("gs")
             .is_some()
     );
+    let mut same = InProcessProtocolClient::connect_local_owner(&host_after_same).await;
+    assert_eq!(
+        create_with_receipt(&mut same, &ws, "mock").await,
+        receipt_id
+    );
+    drop(same);
     host_after_same.shutdown().await;
 
     // 5. 跨机/丢锚点恢复：分别对 bak_v4 与 bak_v3 执行跨机恢复并检查重启后 WelcomeFrame.nodeId 与 HostStatus.nodeId 对齐新权威 node_id！
@@ -2962,6 +3104,13 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
                 .expect("pd")
                 .is_empty()
         );
+        if tag == "cross-v4" {
+            let mut cross = InProcessProtocolClient::connect_local_owner(&re_host).await;
+            assert_ne!(
+                create_with_receipt(&mut cross, &ws, "mock").await,
+                receipt_id
+            );
+        }
         re_host.shutdown().await;
     }
 

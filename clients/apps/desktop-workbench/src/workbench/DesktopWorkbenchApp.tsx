@@ -1019,20 +1019,19 @@ export function DesktopWorkbenchApp() {
         clientKind: "remote_session_client",
         features: ["cursor_stream", "sessions_summary"],
       });
-      if (!mounted || !remoteRuntimes.has(snap.nodeId)) return;
+      if (!mounted || remoteRuntimes.get(snap.nodeId) !== runtimeEntry) return;
 
       if (canReadSessions(remoteScope)) {
         runtimeEntry.unsubSessions = rTransport.subscribeWatch("sessions_summary", (frame) => {
+          if (!mounted || remoteRuntimes.get(snap.nodeId) !== runtimeEntry) return;
           sessionReads.delete(snap.nodeId);
           store.setSessions(frame.state, snap.nodeId);
         });
-        const [list, harnessList] = await Promise.all([
-          rTransport.sendCommand(nextRequestId(), "session_list", {
-            includeArchived: store.state.includeArchived,
-          }),
+        const [, harnessList] = await Promise.all([
+          refreshSessionsForNode(snap.nodeId, store.state.includeArchived),
           rTransport.sendCommand(nextRequestId(), "harness_config_list", {}).catch(() => null),
         ]);
-        if (!mounted || !remoteRuntimes.has(snap.nodeId)) return;
+        if (!mounted || remoteRuntimes.get(snap.nodeId) !== runtimeEntry) return;
         if (harnessList) {
           setNodeHarnessConfigs(
             snap.nodeId,
@@ -1040,13 +1039,13 @@ export function DesktopWorkbenchApp() {
             harnessList.availableCatalog ?? [],
           );
         }
-        store.setSessions(list.sessions, snap.nodeId);
         const existingNode = store.state.nodesById[snap.nodeId];
+        if (!existingNode) return;
         const chosen =
-          existingNode?.selectedSessionId &&
-          list.sessions.some((s) => s.sessionId === existingNode.selectedSessionId)
+          existingNode.selectedSessionId &&
+          existingNode.sessions.some((s) => s.sessionId === existingNode.selectedSessionId)
             ? existingNode.selectedSessionId
-            : (list.sessions.find((s) => !s.archived) ?? list.sessions[0])?.sessionId ?? null;
+            : (existingNode.sessions.find((s) => !s.archived) ?? existingNode.sessions[0])?.sessionId ?? null;
         if (chosen) {
           store.selectSession(chosen, snap.nodeId);
           if (store.state.activeNodeId === snap.nodeId) {
@@ -1058,7 +1057,7 @@ export function DesktopWorkbenchApp() {
         void rTransport
           .sendCommand(nextRequestId(), "storage_stats", {})
           .then((stats) => {
-            if (mounted && remoteRuntimes.has(snap.nodeId)) {
+            if (mounted && remoteRuntimes.get(snap.nodeId) === runtimeEntry) {
               store.setNodeStorageStats(snap.nodeId, stats);
             }
           })
@@ -1083,7 +1082,7 @@ export function DesktopWorkbenchApp() {
       clientKind: "local_workbench",
       features: ["cursor_stream", "sessions_summary"],
     });
-    if (!mounted) return;
+    if (!mounted || localTransport() !== activeLocalTransport) return;
 
     store.setConnected(welcome.nodeId, welcome.grantedScope);
     if (!activeStorageNodeId()) {
@@ -1131,21 +1130,20 @@ export function DesktopWorkbenchApp() {
           })
           .catch(() => {});
       }
+      if (!mounted || localTransport() !== activeLocalTransport) return;
       unsubSessionsWatch = activeLocalTransport.subscribeWatch("sessions_summary", (frame) => {
+        if (!mounted || untrack(localTransport) !== activeLocalTransport) return;
         sessionReads.delete(welcome.nodeId);
         store.setSessions(frame.state, welcome.nodeId);
       });
-      const initialList = await activeLocalTransport.sendCommand(
-        nextRequestId(),
-        "session_list",
-        { includeArchived: store.state.includeArchived },
-      );
-      if (!mounted) return;
-      store.setSessions(initialList.sessions, welcome.nodeId);
+      await refreshSessionsForNode(welcome.nodeId, store.state.includeArchived);
+      if (!mounted || localTransport() !== activeLocalTransport) return;
+      const initialList = store.state.nodesById[welcome.nodeId];
+      if (!initialList) return;
       const preserved =
-        store.state.selectedSessionId &&
-        initialList.sessions.some((s) => s.sessionId === store.state.selectedSessionId)
-          ? store.state.selectedSessionId
+        initialList.selectedSessionId &&
+        initialList.sessions.some((s) => s.sessionId === initialList.selectedSessionId)
+          ? initialList.selectedSessionId
           : (initialList.sessions.find((s) => !s.archived) ?? initialList.sessions[0])?.sessionId ??
             null;
       if (preserved) {

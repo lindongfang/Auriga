@@ -62,16 +62,21 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-
 | TS-01 | R1 Tech/Sec | minor | 8115a12a 规划 | 取消响应遗漏 accepted | 规划修订 | closed | 原审查者 R1 增量核验通过 |
 | QA-01 | R1 Spec/QA | major | 8115a12a 规划 | 配对批准须保留实际角色 | 规划修订 | closed | 原审查者 R1 增量核验通过 |
 | QA-02 | R1 Spec/QA | blocker | 8115a12a 规划 | WP1 写范围不完整 | 规划修订 | closed | 原审查者 R1 增量核验通过 |
 | QA-03 | R1 Spec/QA | major | 8115a12a 规划 | 配置测试仍读取回执摘要 | 规划修订 | closed | 原审查者 R1 增量核验通过 |
+| IT-01 | R1 Tech/Sec | major | c3807df | 初读覆盖订阅 | 待锁定 | open | 待增量核验 |
+| IT-02 | R1 Tech/Sec | major | c3807df | 载荷身份未与清单核对 | 待锁定 | open | 待增量核验 |
+| QA-I01 | R1 Spec/QA | major | c3807df | 初读顺序与桌面实测 | 待锁定 | open | 待增量核验 |
+| QA-I02 | R1 Spec/QA | major | c3807df | 分叉两端硬删除重放 | 待锁定 | open | 待增量核验 |
+| AT-01 | tester | major | c3807df | 双内核乱序与未知结果 | 待锁定 | open | 待复测 |
+| AT-02 | tester | major | c3807df | 真实双宿主、恢复与删除 | 待锁定 | open | 待复测 |
 
 ## Verification Results
 
-尚无受测提交，独立验收 not-run，未关闭问题见 Findings。
+首轮受测 c3807df，未关闭问题见 Findings。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| 全部 | tester | 待定 | not-run | 尚未进入集成门禁 |
+| 全部 | tester | c3807df | blocked | Windows 专项 301 项通过，AT-01、AT-02 待复测 |

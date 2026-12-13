@@ -81,6 +81,10 @@ type MockPromptError = {
 export interface MockHostTestHandle {
   getSessionsSummary(): readonly SessionSummary[];
   failNextPrompt(error: MockPromptError): void;
+  holdNextReply(action: "session_list" | "session_rename" | "session_config_update"): void;
+  hasHeldReply(): boolean;
+  releaseReply(): void;
+  rejectNextRename(): void;
   holdNextPromptSuccess(): void;
   releasePrompt(): void;
   getCommandCalls(): readonly RecordedCommandCall[];
@@ -352,6 +356,9 @@ export function createMockWorkbenchTransport(
   let confirmCloseWindowCalls = 0;
   let reconnectHostCalls = 0;
   let externalListUnsupported = false;
+  let holdAction: string | undefined;
+  let heldReply: (() => void) | undefined;
+  let rejectRename = false;
   let nextPromptError: MockPromptError | undefined;
   let holdSuccess = false;
   let heldPrompt: (() => void) | undefined;
@@ -3096,7 +3103,7 @@ export function createMockWorkbenchTransport(
     readonly respondOk: (requestId: string, response: CommandResponse) => void;
     readonly respondErr: (
       requestId: string,
-      category: "unauthorized" | "invalid_request" | "capability_unsupported" | "internal_unavailable",
+      category: "unauthorized" | "invalid_request" | "capability_unsupported" | "internal_unavailable" | "receipt_unavailable",
       message: string,
     ) => void;
     readonly getHarnessConfig?:
@@ -4374,6 +4381,11 @@ export function createMockWorkbenchTransport(
   };
 
   const respondOk = (requestId: string, response: CommandResponse) => {
+    if (response.action === holdAction) {
+      holdAction = undefined;
+      heldReply = () => respondOk(requestId, response);
+      return;
+    }
     emitFrame({
       type: "command_result",
       requestId,
@@ -4389,6 +4401,11 @@ export function createMockWorkbenchTransport(
       nodeId,
     });
 
+    if (rejectRename && command.action === "session_rename") {
+      rejectRename = false;
+      localChannelContext.respondErr(requestId, "receipt_unavailable", "原操作结果不可用，请核实状态，勿自动重发");
+      return;
+    }
     if (handleSharedSessionWorkspaceCommand(localChannelContext, requestId, command)) {
       return;
     }
@@ -5440,6 +5457,14 @@ export function createMockWorkbenchTransport(
 
   const host: MockHostTestHandle = {
     getSessionsSummary: () => structuredClone(sessions),
+    holdNextReply: (action) => { holdAction = action; },
+    hasHeldReply: () => heldReply !== undefined,
+    releaseReply: () => {
+      const reply = heldReply;
+      heldReply = undefined;
+      reply?.();
+    },
+    rejectNextRename: () => { rejectRename = true; },
     failNextPrompt: (error) => { nextPromptError = error; },
     holdNextPromptSuccess: () => { holdSuccess = true; },
     releasePrompt: () => {

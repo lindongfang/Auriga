@@ -40,6 +40,82 @@ async function bounds(page: Page) {
     .map(el => [el.className, el.scrollWidth, el.clientWidth]))).toEqual([]);
 }
 
+test("PROT-061 delayed mutations, reconnect snapshot and uncertain result", async ({ page }) => {
+  await page.goto("/?multinode=1");
+  await select(page, "sess-alpha");
+  const title = page.getByTestId("conv-session-title");
+  const waiting = () => page.evaluate(() => window.__aurigaMockHost!.hasHeldReply());
+  const release = () => page.evaluate(() => window.__aurigaMockHost!.releaseReply());
+  const rename = async (value: string) => {
+    await page.getByTestId("sidebar-session-menu-sess-beta").click();
+    await page.getByTestId("context-menu-rename").click();
+    await page.getByTestId("rename-session-input").fill(value);
+    await page.getByTestId("rename-session-submit").click();
+  };
+  const push = (value: string) => page.evaluate(next => {
+    const host = window.__aurigaMockHost!;
+    host.setSessionsSummary(host.getSessionsSummary().map(s =>
+      s.sessionId === "sess-beta" ? { ...s, title: next } : s));
+    host.setSessionIdleWarning("sess-beta", { idleSecs: 605, triggeredAtMs: Date.now() });
+  }, value);
+  await page.evaluate(() => window.__aurigaMockHost!.holdNextReply("session_config_update"));
+  await page.getByTestId("composer-model-trigger").click();
+  await page.getByTestId("composer-model-option-o3").click();
+  await expect.poll(waiting).toBe(true);
+  await page.evaluate(() => {
+    const host = window.__aurigaMockHost!;
+    host.setSessionsSummary(host.getSessionsSummary().map(s =>
+      s.sessionId === "sess-alpha" ? { ...s, model: "gpt-5-codex" } : s));
+  });
+  await release();
+  await expect(page.getByTestId("composer-model-trigger")).toContainText("gpt-5-codex");
+  await select(page, "sess-beta");
+  await push("甲");
+  await page.evaluate(() => window.__aurigaMockHost!.holdNextReply("session_rename"));
+  await rename("乙");
+  await expect.poll(waiting).toBe(true);
+  await push("丙");
+  await release();
+  await expect(page.getByTestId("modal-rename-session")).toHaveCount(0);
+  await expect(title).toContainText("丙");
+  await expect(page.getByTestId("turn-idle-warning-bar")).toBeVisible();
+  await page.evaluate(() => window.__aurigaMockHost!.rejectNextRename());
+  await rename("未知");
+  await expect(page.getByText(/原操作结果不可用/).first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    const host = window.__aurigaMockHost!;
+    host.holdNextReply("session_list");
+    host.triggerHostDisconnect("offline");
+  });
+  await page.getByTestId("composer-reconnect-btn").click();
+  await expect.poll(waiting).toBe(true);
+  await push("重连后的订阅");
+  await release();
+  await expect(title).toContainText("重连后的订阅");
+  await select(page, "sess-gpu-1");
+  await expect(title).toContainText("远端多节点训练会话");
+  await select(page, "sess-beta");
+  await expect(title).toContainText("重连后的订阅");
+  await expect(page.getByTestId("turn-idle-warning-bar")).toBeVisible();
+  expect(await page.evaluate(() => window.__aurigaMockHost!.getCommandCalls()
+    .filter(c => c.action === "session_rename").length)).toBe(2);
+
+  // 服务端已提交，确认尚未到达时连接中断。
+  await page.evaluate(() => window.__aurigaMockHost!.holdNextReply("session_rename"));
+  await rename("断线前已提交");
+  await expect.poll(waiting).toBe(true);
+  await page.evaluate(() => window.__aurigaMockHost!.triggerHostDisconnect("lost reply"));
+  await page.keyboard.press("Escape");
+  await release();
+  await page.keyboard.press("Escape");
+  await page.getByTestId("composer-reconnect-btn").click();
+  await expect(page.getByTestId("composer-reconnect-btn")).toHaveCount(0);
+  await expect(title).toContainText("断线前已提交");
+  expect(await page.evaluate(() => window.__aurigaMockHost!.getCommandCalls()
+    .filter(c => c.action === "session_rename").length)).toBe(3);
+});
+
 for (const width of [1280, 390]) {
   test.describe("recovery " + width, () => {
     test.use({ viewport: { width, height: width === 390 ? 600 : 800 } });
