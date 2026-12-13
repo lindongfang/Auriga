@@ -41,6 +41,7 @@ name = "m5_remote_notifier_and_hpke"
 path = "tests/m5_remote_notifier_and_hpke.rs"
 
 [features]
+transcript-performance = ["auriga-transcript-store/performance-probe"]
 test-support = []
 
 [dependencies]

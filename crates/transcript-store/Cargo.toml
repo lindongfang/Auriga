@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+performance-probe = []
+
 [dependencies]
 auriga-protocol.workspace = true
 auriga-platform.workspace = true

@@ -50,6 +50,8 @@ pub enum TranscriptError {
     },
     /// 快照存储写线程已关闭或不可用。
     StoreClosed,
+    /// 已接收的增量没有获得提交确认。
+    DrainIncomplete { first_seq: u64, last_seq: u64 },
     /// 底层 SQLite 操作失败。
     Sqlite {
         /// 操作上下文。
@@ -110,6 +112,10 @@ impl fmt::Display for TranscriptError {
             Self::BlobLeaseError { context } => write!(f, "临时 Blob 租约操作被拒绝：{context}"),
             Self::BlobIntegrityFailed => f.write_str("Blob 完整性校验失败"),
             Self::InvalidArgument { context } => write!(f, "参数无效：{context}"),
+            Self::DrainIncomplete {
+                first_seq,
+                last_seq,
+            } => write!(f, "展示写入未完成，序号 {first_seq} 至 {last_seq}"),
             Self::StoreClosed => f.write_str("展示快照存储已关闭"),
             Self::Sqlite { context, source } => {
                 write!(f, "transcript SQLite {context}失败：{source}")

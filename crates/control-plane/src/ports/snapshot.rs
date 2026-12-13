@@ -138,6 +138,59 @@ pub struct RevertSnapshotResult {
 ///
 /// 遵循 ADR-0012 / ADR-0013：所有方法绝不反向阻塞上游 `SessionActor` 事件派发。
 pub trait SnapshotWriteSink: Send + Sync {
+    /// # Errors
+    /// 回退或删除意图未能登记，禁止后续派发。
+    fn begin_change(
+        &self,
+        _root: &str,
+        _revert: Option<(TimelineGeneration, u32)>,
+    ) -> Result<(), ContractErrorCategory> {
+        Ok(())
+    }
+    /// # Errors
+    /// 明确失败后未能解除回退封闭。
+    fn abort_revert(&self, _root: &str) -> Result<(), ContractErrorCategory> {
+        Ok(())
+    }
+    fn submit_execution(
+        &self,
+        root: &str,
+        _run: Option<&str>,
+        stamp: TimelineEventStamp,
+        mode: DeltaMergeMode,
+        delta: TimelineDelta,
+    ) -> bool {
+        self.try_submit(root, stamp, mode, delta)
+    }
+    fn subscribe_errors(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        None
+    }
+    /// # Errors
+    /// 控制库执行准入未提交。展示登记失败不得阻断原生执行。
+    fn admit_execution(
+        &self,
+        root: &str,
+        _generation: TimelineGeneration,
+        _seq: u64,
+        _run: &str,
+    ) -> Result<(), ContractErrorCategory> {
+        self.mark_session_active(root);
+        Ok(())
+    }
+    /// 测试和空实现沿用旧回调，宿主返回明确接收状态。
+    fn try_submit(
+        &self,
+        root: &str,
+        stamp: TimelineEventStamp,
+        mode: DeltaMergeMode,
+        delta: TimelineDelta,
+    ) -> bool {
+        self.append_delta(root, stamp, mode, delta);
+        true
+    }
+    fn has_write_gap(&self, _root: &str, _generation: TimelineGeneration) -> bool {
+        false
+    }
     /// 登记会话进入活跃脏状态（`active_dirty_sessions`），实现须按 FIFO 顺序处理激活与清理。
     fn mark_session_active(&self, root_session_id: &str);
 
@@ -202,8 +255,81 @@ pub trait SnapshotWriteSink: Send + Sync {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum HistoryError {
+    Invalid,
+    Restart,
+    Limit,
+    Denied,
+}
+
+impl HistoryError {
+    #[must_use]
+    pub const fn public(self) -> (ContractErrorCategory, &'static str) {
+        use auriga_protocol::{HISTORY_LIMIT, HISTORY_POSITION_INVALID, HISTORY_RESTART_REQUIRED};
+        match self {
+            Self::Invalid => (
+                ContractErrorCategory::InvalidRequest,
+                HISTORY_POSITION_INVALID,
+            ),
+            Self::Restart => (
+                ContractErrorCategory::InternalUnavailable,
+                HISTORY_RESTART_REQUIRED,
+            ),
+            Self::Limit => (ContractErrorCategory::InvalidRequest, HISTORY_LIMIT),
+            Self::Denied => (ContractErrorCategory::Unauthorized, "无历史读取权限"),
+        }
+    }
+}
+
 /// 展示快照库零进程只读历史分页与子 Agent 侧表查询端口（由 `auriga-node` 实现注入）。
 pub trait SnapshotReadSource: Send + Sync {
+    /// # Errors
+    /// 原连接、代际或固定快照已失效。
+    fn validate_delivery(
+        &self,
+        _owner: std::sync::Weak<()>,
+        _command: &auriga_protocol::CommandPayload,
+        _result: &mut auriga_protocol::CommandResponse,
+    ) -> Result<(), HistoryError> {
+        Ok(())
+    }
+
+    /// # Errors
+    /// 所属连接、授权或位置失效。
+    fn bound_page(
+        &self,
+        _owner: std::sync::Weak<()>,
+        p: &auriga_protocol::SessionHistoryPageParams,
+    ) -> Result<SessionHistoryPageResult, HistoryError> {
+        if p.continuation.is_some() || p.target_seq.is_some() || p.recovery_id.is_some() {
+            return Err(HistoryError::Restart);
+        }
+        let dir = p.direction.unwrap_or(if p.subagent_session_id.is_some() {
+            TurnPageDirectionWire::ForwardFromFirst
+        } else {
+            TurnPageDirectionWire::BackwardFromLatest
+        });
+        self.query_history_page(
+            &p.session_id,
+            p.generation,
+            p.subagent_session_id.as_deref(),
+            dir,
+            p.cursor_turn,
+            p.turn_limit(),
+        )
+        .map_err(|_| HistoryError::Restart)
+    }
+    /// # Errors
+    /// 条目修订、授权或引用失效。
+    fn detail(
+        &self,
+        _owner: std::sync::Weak<()>,
+        _p: &auriga_protocol::HistoryDetailParams,
+    ) -> Result<auriga_protocol::HistoryDetailResult, HistoryError> {
+        Err(HistoryError::Restart)
+    }
+
     /// 只读分页查询根会话或指定子 Agent 作用域下的历史条目（不拉起 `SessionActor` 或 Harness）。
     ///
     /// # Errors
@@ -260,6 +386,14 @@ impl SnapshotReadSource for NoopSnapshotReadSource {
         _turns_per_page: u16,
     ) -> Result<SessionHistoryPageResult, ContractErrorCategory> {
         Ok(SessionHistoryPageResult {
+            boundary_seq: None,
+            recovery_id: None,
+            required_scopes: None,
+            first_turn: None,
+            last_turn: None,
+            first_turn_complete: None,
+            last_turn_complete: None,
+            next_continuation: None,
             session_id: root_session_id.to_owned(),
             generation,
             subagent_session_id: subagent_session_id.map(str::to_owned),

@@ -54,6 +54,29 @@ for (const width of [1280, 390]) {
     });
     test.afterEach(() => expect(errors).toEqual([]));
 
+    test("TSREF-004 预算续读、缺口与纯文本分段详情", async ({ page }) => {
+      await page.getByTestId("timeline-item-beta-msg-1").click({ button: "right" });
+      await page.getByTestId("inspect-raw-beta-msg-1").click();
+      const dialog = page.getByTestId("raw-inspector-drawer");
+      for (const label of ["来源缺失", "已裁剪", "已精简", "写入缺口"]) {
+        await expect(dialog).toContainText(label);
+      }
+      const detail = page.getByTestId("history-detail").first();
+      await detail.getByText("读取详情").click();
+      await expect(detail).toContainText("<script>");
+      await detail.getByText("加载下一段").click();
+      await expect(detail).toContainText("alert(1)</script>");
+      await expect(detail.locator("script")).toHaveCount(0);
+      await page.getByTestId("raw-inspector-close-btn").click();
+      await page.evaluate(() => window.__aurigaMockHost!.lagBetaHistory(false));
+      for (const seq of [16, 17, 18, 19]) {
+        await expect(page.getByTestId("timeline-item-beta-recovered-" + seq)).toHaveCount(1);
+      }
+      await page.evaluate(() => window.__aurigaMockHost!.lagBetaHistory(true));
+      await expect(page.getByText(/历史存在缺口，订阅已暂停/).first()).toBeVisible();
+      await bounds(page);
+    });
+
     test("WKBN-053 direct failure, manual create and retry", async ({ page }) => {
       const input = page.getByTestId("composer-input");
       const error = page.getByTestId("composer-inline-error");

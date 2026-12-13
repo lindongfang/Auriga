@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn prot_025_user_prompt_status_compat_and_roundtrip() {
     let cancelled_delta = TimelineDelta {
+        display: None,
         item_key: "user_2".to_owned(),
         kind: TimelineItemKind::UserPrompt,
         turn_index: 1,
@@ -43,6 +44,8 @@ fn prot_025_user_prompt_status_compat_and_roundtrip() {
     assert_eq!(decoded_frame, frame);
 
     let history_item = TimelineHistoryItem {
+        display: None,
+        details: None,
         stamp: stamp1(),
         turn_index: 1,
         item_key: "user_2".to_owned(),
@@ -325,6 +328,7 @@ fn prot_027_file_diff_and_turn_usage_roundtrip_and_redaction() {
     };
 
     let diff_delta = TimelineDelta {
+        display: None,
         item_key: "t1:diff:item-9".to_owned(),
         kind: TimelineItemKind::FileDiff,
         turn_index: 1,
@@ -342,6 +346,7 @@ fn prot_027_file_diff_and_turn_usage_roundtrip_and_redaction() {
         created_at_ms: None,
     };
     let usage_delta = TimelineDelta {
+        display: None,
         item_key: "t1:usage".to_owned(),
         kind: TimelineItemKind::TurnUsage,
         turn_index: 1,
@@ -359,6 +364,8 @@ fn prot_027_file_diff_and_turn_usage_roundtrip_and_redaction() {
         created_at_ms: None,
     };
     let history_item = TimelineHistoryItem {
+        display: None,
+        details: None,
         stamp: stamp1(),
         turn_index: 1,
         item_key: "t1:diff:item-9".to_owned(),
@@ -405,6 +412,7 @@ fn prot_027_file_diff_and_turn_usage_roundtrip_and_redaction() {
 #[test]
 fn prot_028_omits_absent_diff_and_usage_fields() {
     let plain_delta = TimelineDelta {
+        display: None,
         item_key: "k-plain".to_owned(),
         kind: TimelineItemKind::AssistantMessage,
         turn_index: 0,
@@ -433,6 +441,7 @@ fn prot_028_omits_absent_diff_and_usage_fields() {
     assert_eq!(legacy_delta.created_at_ms, None);
 
     let ts_delta = TimelineDelta {
+        display: None,
         created_at_ms: Some(1_733_740_920_000),
         ..plain_delta
     };
@@ -451,6 +460,8 @@ fn prot_028_omits_absent_diff_and_usage_fields() {
         serde_json::from_str(&legacy_hist_json).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(legacy_history.created_at_ms, None);
     let ts_history = TimelineHistoryItem {
+        display: None,
+        details: None,
         created_at_ms: Some(1_733_740_920_000),
         ..legacy_history
     };

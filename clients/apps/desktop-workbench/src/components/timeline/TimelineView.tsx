@@ -523,6 +523,7 @@ export function TimelineView(props: TimelineViewProps) {
                   : "tl-item-wrap"
               }
               data-item-key={entry.item.itemKey}
+              data-anchor-seq={entry.item.anchorSeq}
               data-highlighted={
                 props.highlightedItemKey === entry.item.itemKey
                   ? "true"

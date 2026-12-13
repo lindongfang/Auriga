@@ -90,3 +90,41 @@ pub trait DeleteApi: Send + Sync {
         id: String,
     ) -> BoxFuture<'_, Result<NativeDeletion, DriverError>>;
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReasoningSource {
+    Text,
+    Summary,
+    Unknown,
+}
+
+/// 只包含可公开展示的事实。禁止放入原始帧、授权参数或上下文。
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct DisplayFacts {
+    pub reasoning_source: Option<ReasoningSource>,
+    pub block_index: Option<u32>,
+    pub format: Option<String>,
+    pub call_id: Option<String>,
+    pub category: Option<String>,
+    pub target: Option<String>,
+    pub status: Option<String>,
+    pub exit_code: Option<i32>,
+    pub input: Option<String>,
+    pub output: Option<String>,
+    pub started_at_ms: Option<i64>,
+    pub ended_at_ms: Option<i64>,
+    pub first_output_at_ms: Option<i64>,
+    pub size_decimal: Option<String>,
+    pub fingerprint: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub failure_names: Option<Vec<String>>,
+    pub test_count: Option<u32>,
+    pub files: Option<Vec<String>>,
+}
+
+impl std::fmt::Debug for DisplayFacts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DisplayFacts([REDACTED])")
+    }
+}

@@ -272,6 +272,11 @@ async fn acp_042_codex_native_plan_checklist_end_to_end_subagent_and_redaction()
     let Ok(CommandResponse::SessionHistoryPage(root_hist)) = client
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: sid.clone(),
                 generation: None,
                 subagent_session_id: None,
@@ -306,6 +311,11 @@ async fn acp_042_codex_native_plan_checklist_end_to_end_subagent_and_redaction()
     let Ok(CommandResponse::SessionHistoryPage(sub_hist)) = client
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: sid.clone(),
                 generation: None,
                 subagent_session_id: Some("codex-sub-plan-1".to_owned()),
@@ -600,6 +610,11 @@ async fn acp_042_standard_acp_plan_and_plan_update_end_to_end_and_fallback() {
     let Ok(CommandResponse::SessionHistoryPage(history_page)) = client
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: sid.clone(),
                 generation: None,
                 subagent_session_id: None,

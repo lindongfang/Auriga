@@ -136,6 +136,34 @@ impl NativeThreadRoute {
         self.subagents.contains(child)
     }
 
+    // 主线程通知按原生执行标识隔离。子线程拥有自己的回合，仍走已有线程归属与发布栅栏。
+    fn stale_root_notification(&self, notif: &CodexServerNotification, expected: &str) -> bool {
+        use CodexServerNotification as N;
+        if expected.is_empty() || notif.thread_id() != Some(self.raw_root_id.as_str()) {
+            return false;
+        }
+        let actual = match notif {
+            N::TurnStarted { turn, .. } | N::TurnCompleted { turn, .. } => &turn.id,
+            N::ItemStarted { turn_id, .. }
+            | N::ItemCompleted { turn_id, .. }
+            | N::AgentMessageDelta { turn_id, .. }
+            | N::PlanDelta { turn_id, .. }
+            | N::ReasoningTextDelta { turn_id, .. }
+            | N::ReasoningSummaryTextDelta { turn_id, .. }
+            | N::CommandExecutionOutputDelta { turn_id, .. }
+            | N::FileChangeOutputDelta { turn_id, .. }
+            | N::FileChangePatchUpdated { turn_id, .. }
+            | N::TurnDiffUpdated { turn_id, .. }
+            | N::TurnPlanUpdated { turn_id, .. }
+            | N::ThreadTokenUsageUpdated { turn_id, .. }
+            | N::Error { turn_id, .. } => turn_id,
+            N::ThreadReverted { .. } | N::ServerRequestResolved { .. } | N::Unknown { .. } => {
+                return false;
+            }
+        };
+        !actual.is_empty() && actual != expected
+    }
+
     pub(crate) fn observe_notification(&self, notif: &CodexServerNotification) {
         if let CodexServerNotification::ItemStarted {
             thread_id, item, ..
@@ -344,6 +372,66 @@ pub(crate) fn is_slot_overflow_isolation_error(err: &ProtocolError) -> bool {
             ..
         } if summary.contains("缓冲区溢出")
     )
+}
+
+fn public_block(
+    id: &str,
+    subagent_session_id: Option<String>,
+    source: auriga_harness_api::ReasoningSource,
+    index: Option<u32>,
+    text: &str,
+    is_complete: bool,
+) -> HarnessStreamEvent {
+    use auriga_harness_api::{DisplayFacts, ReasoningSource};
+    let label = match source {
+        ReasoningSource::Summary => "summary",
+        ReasoningSource::Text => "text",
+        ReasoningSource::Unknown => "unknown",
+    };
+    HarnessStreamEvent::Delta {
+        background: false,
+        display: Some(Box::new(DisplayFacts {
+            reasoning_source: Some(source),
+            block_index: index,
+            ..Default::default()
+        })),
+        item_key: format!("reasoning:{label}:{}:{id}", index.unwrap_or(0)),
+        subagent_session_id,
+        kind: TimelineItemKind::ReasoningBlock,
+        is_complete,
+        merge_mode: if is_complete && !text.is_empty() {
+            DeltaMergeMode::Replace
+        } else {
+            DeltaMergeMode::Append
+        },
+        text_delta: (!text.is_empty()).then(|| text.to_owned()),
+    }
+}
+
+fn project_public_blocks(
+    out: &mut Vec<HarnessStreamEvent>,
+    id: &str,
+    scope: Option<&str>,
+    summary: &[String],
+    content: &[String],
+    is_complete: bool,
+) {
+    use auriga_harness_api::ReasoningSource;
+    for (source, blocks) in [
+        (ReasoningSource::Summary, summary),
+        (ReasoningSource::Text, content),
+    ] {
+        for (index, text) in blocks.iter().enumerate() {
+            out.push(public_block(
+                id,
+                scope.map(str::to_owned),
+                source,
+                u32::try_from(index).ok(),
+                text,
+                is_complete,
+            ));
+        }
+    }
 }
 
 enum CodexTurnInput {
@@ -654,6 +742,9 @@ impl CodexSessionPump {
                         });
                     }
 
+                    if self.route.stale_root_notification(&notif, expected_turn_id) {
+                        continue;
+                    }
                     // 优先向控制面交付增量，再裁决终态。
                     let mapped = self.map_notification(&notif);
                     for event in mapped {
@@ -797,6 +888,8 @@ impl CodexSessionPump {
                 let scope = self.thread_scope_for(thread_id);
                 if !matches!(scope, ThreadScope::External) {
                     out.push(HarnessStreamEvent::Delta {
+                        background: false,
+                        display: None,
                         item_key: item_id.clone(),
                         subagent_session_id: scope.into_subagent_id_opt(),
                         kind: TimelineItemKind::AssistantMessage,
@@ -810,24 +903,32 @@ impl CodexSessionPump {
                 thread_id,
                 item_id,
                 delta,
+                block_index,
                 ..
             }
             | CodexServerNotification::ReasoningSummaryTextDelta {
                 thread_id,
                 item_id,
                 delta,
+                block_index,
                 ..
             } => {
                 let scope = self.thread_scope_for(thread_id);
                 if !matches!(scope, ThreadScope::External) {
-                    out.push(HarnessStreamEvent::Delta {
-                        item_key: item_id.clone(),
-                        subagent_session_id: scope.into_subagent_id_opt(),
-                        kind: TimelineItemKind::ReasoningBlock,
-                        is_complete: false,
-                        merge_mode: DeltaMergeMode::Append,
-                        text_delta: Some(delta.clone()),
-                    });
+                    let source =
+                        if matches!(notif, CodexServerNotification::ReasoningTextDelta { .. }) {
+                            auriga_harness_api::ReasoningSource::Text
+                        } else {
+                            auriga_harness_api::ReasoningSource::Summary
+                        };
+                    out.push(public_block(
+                        item_id,
+                        scope.into_subagent_id_opt(),
+                        source,
+                        *block_index,
+                        delta,
+                        false,
+                    ));
                 }
             }
             CodexServerNotification::PlanDelta {
@@ -857,6 +958,8 @@ impl CodexSessionPump {
                         .copied()
                         .unwrap_or(TimelineItemKind::ToolCall);
                     out.push(HarnessStreamEvent::Delta {
+                        background: false,
+                        display: None,
                         item_key: item_id.clone(),
                         subagent_session_id: sub_scope,
                         kind,
@@ -1045,6 +1148,8 @@ impl CodexSessionPump {
                     .insert(id.clone(), TimelineItemKind::AssistantMessage);
                 if is_complete || !text.is_empty() {
                     out.push(HarnessStreamEvent::Delta {
+                        background: false,
+                        display: None,
                         item_key: id.clone(),
                         subagent_session_id: sub_scope,
                         kind: TimelineItemKind::AssistantMessage,
@@ -1065,30 +1170,14 @@ impl CodexSessionPump {
             } => {
                 self.item_kinds
                     .insert(id.clone(), TimelineItemKind::ReasoningBlock);
-                let text = if summary.is_empty() {
-                    content.join("\n")
-                } else {
-                    summary.join("\n")
-                };
-                if is_complete || !text.is_empty() {
-                    out.push(HarnessStreamEvent::Delta {
-                        item_key: id.clone(),
-                        subagent_session_id: sub_scope,
-                        kind: TimelineItemKind::ReasoningBlock,
-                        is_complete,
-                        merge_mode: if is_complete && !text.is_empty() {
-                            DeltaMergeMode::Replace
-                        } else {
-                            DeltaMergeMode::Append
-                        },
-                        text_delta: (!text.is_empty()).then_some(text),
-                    });
-                }
+                project_public_blocks(out, id, sub_scope.as_deref(), summary, content, is_complete);
             }
             CodexThreadItem::Plan { id, text } => {
                 self.item_kinds
                     .insert(id.clone(), TimelineItemKind::ToolCall);
                 out.push(HarnessStreamEvent::Delta {
+                    background: false,
+                    display: None,
                     item_key: id.clone(),
                     subagent_session_id: sub_scope,
                     kind: TimelineItemKind::ToolCall,
@@ -1105,10 +1194,30 @@ impl CodexSessionPump {
                     }),
                 });
             }
-            CodexThreadItem::CommandExecution { id, status, .. } => {
+            CodexThreadItem::CommandExecution {
+                id,
+                status,
+                command,
+                aggregated_output,
+                exit_code,
+            } => {
                 self.item_kinds
                     .insert(id.clone(), TimelineItemKind::ToolCall);
                 out.push(HarnessStreamEvent::Delta {
+                    background: false,
+                    display: Some(Box::new(auriga_harness_api::DisplayFacts {
+                        call_id: Some(id.clone()),
+                        category: Some("command".into()),
+                        status: status.clone(),
+                        exit_code: exit_code.and_then(|v| i32::try_from(v).ok()),
+                        input: command
+                            .as_deref()
+                            .map(crate::logging::redact_sensitive_text),
+                        output: aggregated_output
+                            .as_deref()
+                            .map(crate::logging::redact_sensitive_text),
+                        ..Default::default()
+                    })),
                     item_key: id.clone(),
                     subagent_session_id: sub_scope,
                     kind: TimelineItemKind::ToolCall,
@@ -1132,6 +1241,8 @@ impl CodexSessionPump {
                 self.item_kinds
                     .insert(id.clone(), TimelineItemKind::ToolCall);
                 out.push(HarnessStreamEvent::Delta {
+                    background: false,
+                    display: None,
                     item_key: id.clone(),
                     subagent_session_id: sub_scope,
                     kind: TimelineItemKind::ToolCall,
@@ -1154,6 +1265,8 @@ impl CodexSessionPump {
                 self.item_kinds
                     .insert(id.clone(), TimelineItemKind::ToolCall);
                 out.push(HarnessStreamEvent::Delta {
+                    background: false,
+                    display: None,
                     item_key: id.clone(),
                     subagent_session_id: sub_scope,
                     kind: TimelineItemKind::ToolCall,
@@ -1174,6 +1287,8 @@ impl CodexSessionPump {
                 self.item_kinds
                     .insert(id.clone(), TimelineItemKind::ToolCall);
                 out.push(HarnessStreamEvent::Delta {
+                    background: false,
+                    display: None,
                     item_key: id.clone(),
                     subagent_session_id: sub_scope,
                     kind: TimelineItemKind::ToolCall,
@@ -1194,6 +1309,8 @@ impl CodexSessionPump {
                 self.item_kinds
                     .insert(id.clone(), TimelineItemKind::ToolCall);
                 out.push(HarnessStreamEvent::Delta {
+                    background: false,
+                    display: None,
                     item_key: id.clone(),
                     subagent_session_id: sub_scope,
                     kind: TimelineItemKind::ToolCall,
@@ -1705,6 +1822,60 @@ mod tests {
             Ok(HarnessStreamEvent::TurnIdleWarningCleared)
         ));
         assert!(rx.is_empty());
+    }
+
+    #[test]
+    fn trns_034_distinct_public_blocks_and_optional_indices() {
+        let mut blocks = Vec::new();
+        project_public_blocks(
+            &mut blocks,
+            "id",
+            Some("child"),
+            &["s1".into(), "s2".into()],
+            &["p1".into(), "p2".into()],
+            true,
+        );
+        let keys = blocks
+            .iter()
+            .map(|e| {
+                let HarnessStreamEvent::Delta {
+                    background: false,
+                    display: Some(f),
+                    item_key,
+                    merge_mode: DeltaMergeMode::Replace,
+                    subagent_session_id: Some(scope),
+                    ..
+                } = e
+                else {
+                    panic!("missing display")
+                };
+                assert_eq!(scope, "child");
+                assert!(f.reasoning_source.is_some());
+                assert!(f.block_index.is_some());
+                item_key
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(keys.len(), 4);
+        for (kind, extra, expected) in [
+            ("textDelta", r#","contentIndex":2"#, Some(2)),
+            ("summaryTextDelta", r#","summaryIndex":1"#, Some(1)),
+            ("textDelta", "", None),
+        ] {
+            let json = RawValue::from_string(format!(
+                r#"{{"threadId":"t","turnId":"a","itemId":"id","delta":"x"{extra}}}"#
+            ))
+            .expect("wire");
+            let notif =
+                CodexServerNotification::parse(&format!("item/reasoning/{kind}"), Some(&json))
+                    .expect("parsed");
+            match notif {
+                CodexServerNotification::ReasoningTextDelta { block_index, .. }
+                | CodexServerNotification::ReasoningSummaryTextDelta { block_index, .. } => {
+                    assert_eq!(block_index, expected);
+                }
+                _ => panic!("wrong variant"),
+            }
+        }
     }
 
     #[test]

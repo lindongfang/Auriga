@@ -803,6 +803,8 @@ impl ProbeHarnessSession {
         }
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:sub-msg"),
                 subagent_session_id: Some(sub_id.clone()),
                 kind: TimelineItemKind::AssistantMessage,
@@ -821,6 +823,8 @@ impl ProbeHarnessSession {
             .await;
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:root-summary"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::AssistantMessage,
@@ -856,6 +860,8 @@ impl ProbeHarnessSession {
 
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:sub-reason"),
                 subagent_session_id: Some(sub_id.clone()),
                 kind: TimelineItemKind::ReasoningBlock,
@@ -950,6 +956,8 @@ impl ProbeHarnessSession {
         }
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:reason"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::ReasoningBlock,
@@ -964,6 +972,8 @@ impl ProbeHarnessSession {
         }
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:tool"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::ToolCall,
@@ -978,6 +988,8 @@ impl ProbeHarnessSession {
         }
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:msg"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::AssistantMessage,
@@ -1004,6 +1016,8 @@ impl ProbeHarnessSession {
             }
             if tx
                 .send(HarnessStreamEvent::Delta {
+                    background: false,
+                    display: None,
                     item_key: format!("t{turn}:lag:{idx:03}"),
                     subagent_session_id: None,
                     kind: TimelineItemKind::AssistantMessage,
@@ -1058,6 +1072,8 @@ impl ProbeHarnessSession {
 
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:plan-msg"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::AssistantMessage,
@@ -1100,6 +1116,8 @@ impl ProbeHarnessSession {
 
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:plan-msg"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::AssistantMessage,
@@ -1207,6 +1225,8 @@ impl ProbeHarnessSession {
                     .map_or_else(String::new, |note| format!("; note={note}"));
                 let _ = tx
                     .send(HarnessStreamEvent::Delta {
+                        background: false,
+                        display: None,
                         item_key: format!("t{turn}:elicit-msg"),
                         subagent_session_id: None,
                         kind: TimelineItemKind::AssistantMessage,
@@ -1245,6 +1265,8 @@ impl ProbeHarnessSession {
     ) {
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:steer-wait"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::ReasoningBlock,
@@ -1287,6 +1309,8 @@ impl ProbeHarnessSession {
         };
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:steer-msg"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::AssistantMessage,
@@ -1323,6 +1347,8 @@ impl ProbeHarnessSession {
             } else if prompt_owned.contains(PROBE_TRIGGER_FAIL) {
                 let _ = tx
                     .send(HarnessStreamEvent::Delta {
+                        background: false,
+                        display: None,
                         item_key: format!("t{turn}:pre-fail"),
                         subagent_session_id: None,
                         kind: TimelineItemKind::ReasoningBlock,
@@ -1479,6 +1505,8 @@ impl HarnessSessionHandle for ProbeHarnessSession {
                 .await;
             let _ = tx
                 .send(HarnessStreamEvent::Delta {
+                    background: false,
+                    display: None,
                     item_key: format!("t{turn}:review-msg"),
                     subagent_session_id: None,
                     kind: TimelineItemKind::AssistantMessage,

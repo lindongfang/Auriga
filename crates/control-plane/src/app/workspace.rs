@@ -9,6 +9,29 @@ use super::{
 };
 
 impl ControlPlaneApp {
+    /// 按当前连接读令牌及权威身份查询单个对象，返回前重新核对授权。
+    /// # Errors
+    /// 撤权、角色不符或底层读取失败时拒绝交付。
+    pub async fn read_blob_range(
+        &self,
+        grant: &ConnectionGrant,
+        id: String,
+        range: Option<String>,
+    ) -> Result<auriga_protocol::sideband::BlobReadOutcome, ContractErrorCategory> {
+        if grant.read_token().is_none() || !self.trust().is_grant_current(grant) {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let port = Arc::clone(&self.blob_lease);
+        let owner = grant.client_id().to_owned();
+        let result = spawn_blocking(move || port.read_range(&owner, &id, range.as_deref()))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        if !self.trust().is_grant_current(grant) {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        result
+    }
+
     /// 只读查询目标会话对应的已登记工作区规范物理路径（同时拦截空会话、不存在会话与并发硬删除会话）。
     async fn resolve_session_workspace_path(
         &self,

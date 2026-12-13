@@ -21,7 +21,7 @@ import {
 } from "solid-js";
 import type { ProjectedTimelineItem } from "@auriga/contract-client";
 import { ConfirmDialog } from "../../components/ConfirmDialog.js";
-import { RawInspectorDrawer } from "../../components/RawInspectorDrawer.js";
+import { RawInspectorDrawer, type RawInspectorDrawerProps } from "../../components/RawInspectorDrawer.js";
 import { Icon } from "../../components/ui/Icon.js";
 import {
   applyDesktopThemeAttributes,
@@ -59,6 +59,7 @@ export interface ShellCloseGuardSlotProps {
 
 /** 原始 ACP 载荷检查器抽屉挂接配置。 */
 export interface ShellRawInspectorSlotProps {
+  readonly readDetail?: RawInspectorDrawerProps["readDetail"];
   readonly open: boolean;
   readonly item: ProjectedTimelineItem | null;
   readonly onClose: () => void;
@@ -826,6 +827,7 @@ function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
           <RawInspectorDrawer
             open={inspector().open}
             item={inspector().item}
+            readDetail={inspector().readDetail}
             onClose={inspector().onClose}
           />
         )}

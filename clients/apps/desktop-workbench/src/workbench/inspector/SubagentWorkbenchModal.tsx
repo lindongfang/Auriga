@@ -594,7 +594,7 @@ export function SubagentWorkbenchModal(props: SubagentWorkbenchModalProps) {
 
                       <Show
                         when={
-                          activeTimelineState()?.nextCursorTurn !== null &&
+                          activeTimelineState()?.nextContinuation != null || activeTimelineState()?.nextCursorTurn !== null &&
                           activeTimelineState()?.nextCursorTurn !== undefined
                         }
                       >

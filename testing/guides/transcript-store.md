@@ -1,0 +1,33 @@
+# 展示历史验收
+
+每次在干净工作树记录 git rev-parse HEAD、git status --short、系统、存储类型、可用内存和缓存条件。所有命令从仓库根目录运行。测试进程独占临时目录，禁止使用日常数据根。
+
+为避免不同工作树复用旧的 Cargo 本地产物，本次 Windows 复核在当前 PowerShell 进程中设置 `$env:CARGO_TARGET_DIR = Join-Path $PWD 'target/verify'`。
+
+## TRNS-038
+
+先在 SSD、至少 8 GB 内存、无其他高负载任务的机器上运行。可选样本为已脱敏的非空 UTF-8 纯文本长正文，路径必须是绝对路径。脚本只读取文件，不解析日志或原生会话格式，不发出网络请求，也不打印样本正文。样本内容由提供者在隔离环境确认。未设置路径只跑合成长文，不满足真实负载验收。
+
+```powershell
+$env:AURIGA_TRANSCRIPT_SAMPLE = '已脱敏样本绝对路径'
+cargo test --release --locked -p auriga-node --features transcript-performance --test transcript_anti_bloat_host -- --ignored --exact trns_038_profile --test-threads=1 --nocapture
+```
+
+每轮按相同种子重放 8 MiB、16 MiB 和可选真实样本。每个样本使用新库，同一锚点每 64 KiB 强制刷新，保证跨批次；多字节字符只在有效编码边界切分。仅在测量特性开启时统计成功 write_all 的实际对象字节及区间解压量，检查封存段标识没有重复写入。按轮比较写量，16 MiB 不得超过 8 MiB 的 2.5 倍。记录五轮输出，SQLite 通过 dbstat 按表及索引统计，WAL 为关闭前读取的文件长度，对象按存储类型汇总，不在样本中的类型记为零。页累计解压不得超过 1 MiB，单次详情累计解压不得超过 128 KiB，校验每段回读与输入字节一致。
+
+host_page_us 计时范围为重新打开有效库至宿主序列化首屏。需另用受测工作台对同一隔离负载记录点击打开至首屏绘制的时间，逐轮不超过 200 ms。记录宿主和渲染进程在分页、详情阶段的工作集峰值，与空闲基线对照，并确认实测驱动启动次数为零。不得将宿主计时、线缆字节或解压量充当界面计时和进程工作集。
+
+## TSREF-005 至 TSREF-007
+
+本机受控链路使用仓库夹具。运行前确认未设置指向真实账号或真实数据目录的测试覆盖项。
+
+```powershell
+cargo test --locked -p auriga-node --test mock_codex_app_server --test mock_acp_harness
+cargo test --locked -p auriga-node --test transcript_anti_bloat_host --test m5_probe_and_cross_client_e2e --test session_recovery --test codex_app_server_interop --test harness_governance_d1_d11_e2e -- --test-threads=2
+cargo test --locked -p auriga-desktop --test m4_desktop_multinode_and_remote_mode desk_012
+npm run check:web
+```
+
+真实线缆需另按[实机指南](harness-verification.md)在明确获准的临时账号、原生数据根及消费额度内运行。默认不运行 ignored 实机探针。逐帧核对实际入口、默认建会话、常规回合、卸载后恢复及下一轮的原生参数，按驱动能力记录不支持的分支。只留差异项名称和调用次数。不得保留环境变量值、提示词正文、密钥或未脱敏管道内容。
+
+双节点单独采用不同隔离数据根、身份和监听端口，主机运行受控驱动，访问端使用已配对受限客户端。各创建同名会话，验证本地与远程订阅、主子分页、断网退订后重连、回退换代、重启缺口和撤权拒读。按活动变更 tests.md 的 TSREF-007 核对 SQL 计数、对象目录、未登记外部预览和驱动调用计数。保留无敏感数据的实测结果。单机夹具、模拟传输或跨节点拒读负测均不能替代这一项。

@@ -1,7 +1,7 @@
 //! 节点持有附件归属及物理文件访问权限。
 use super::kernel::attachments::AttachmentAccessGuard;
 use auriga_harness_api::DriverError as ContractErrorCategory;
-use auriga_platform::open_readonly_share_delete;
+use auriga_platform::fs::open_sharded_file;
 use auriga_transcript_store::{TranscriptStore, blob_file_path, validate_blob_id};
 use std::{
     path::{Path, PathBuf},
@@ -57,7 +57,7 @@ pub(crate) fn validate_and_open_claimed_attachment(
     }
     let path =
         blob_file_path(blobs_dir, blob_id).map_err(|_| ContractErrorCategory::InvalidRequest)?;
-    let mut file = open_readonly_share_delete(&path).map_err(|err| {
+    let mut file = open_sharded_file(blobs_dir, &blob_id[..2], blob_id).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             ContractErrorCategory::InvalidRequest
         } else {

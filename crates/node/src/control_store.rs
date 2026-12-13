@@ -1884,7 +1884,7 @@ mod tests {
         // 1. v5 -> v6 自动在线备份并迁移，历史会话保留且 Worktree 4 列回填默认值。
         let store = SqliteControlStore::open(&db_v5_path, ControlStoreConfig::default())
             .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 7 }));
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 8 }));
 
         let backups: Vec<PathBuf> = std::fs::read_dir(dir.0.join("backups"))
             .unwrap_or_else(|e| panic!("{e}"))

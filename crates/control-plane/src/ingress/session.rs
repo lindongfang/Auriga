@@ -1265,6 +1265,7 @@ fn pop_and_build_stream_delta_frame(
             merge_mode: item.merge_mode,
             coalesced: item.coalesced,
             delta: TimelineDelta {
+                display: None,
                 item_key: meta.item_key,
                 kind: meta.kind,
                 turn_index: meta.turn_index,
@@ -1565,6 +1566,7 @@ mod c02_stream_tests {
                     merge_mode: DeltaMergeMode::Replace,
                     coalesced: false,
                     delta: TimelineDelta {
+                        display: None,
                         item_key: "plan:1".to_owned(),
                         kind: TimelineItemKind::PlanChecklist,
                         turn_index: 1,
@@ -1603,6 +1605,7 @@ mod c02_stream_tests {
                     merge_mode: DeltaMergeMode::Append,
                     coalesced: false,
                     delta: TimelineDelta {
+                        display: None,
                         item_key: "plan:1".to_owned(),
                         kind: TimelineItemKind::PlanChecklist,
                         turn_index: 1,
@@ -1646,6 +1649,7 @@ mod c02_stream_tests {
                     merge_mode: DeltaMergeMode::Replace,
                     coalesced: false,
                     delta: TimelineDelta {
+                        display: None,
                         item_key: "plan:1".to_owned(),
                         kind: TimelineItemKind::PlanChecklist,
                         turn_index: 1,
@@ -1705,6 +1709,7 @@ mod c02_stream_tests {
                     merge_mode: DeltaMergeMode::Replace,
                     coalesced: false,
                     delta: TimelineDelta {
+                        display: None,
                         item_key: "elicit:el-1".to_owned(),
                         kind: TimelineItemKind::ElicitationCard,
                         turn_index: 1,
@@ -1742,6 +1747,7 @@ mod c02_stream_tests {
                     merge_mode: DeltaMergeMode::Append,
                     coalesced: false,
                     delta: TimelineDelta {
+                        display: None,
                         item_key: "elicit:el-1".to_owned(),
                         kind: TimelineItemKind::ElicitationCard,
                         turn_index: 1,

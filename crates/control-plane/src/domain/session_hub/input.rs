@@ -7,6 +7,22 @@ use super::{
 };
 
 impl ActorContext {
+    pub(super) async fn admit_execution(&mut self, run: &str) -> Result<(), ContractErrorCategory> {
+        let sink = Arc::clone(&self.snapshot_sink);
+        let root = self.session_id.clone();
+        let run = run.to_owned();
+        let generation = self.sequencer.generation();
+        let start = self.sequencer.current_watermark().last_event_seq();
+        let bridge = tokio::task::spawn_blocking(move || {
+            sink.admit_execution(&root, generation, start, &run)
+        });
+        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+        self.is_dirty = true;
+        Ok(())
+    }
     async fn claim_prompt_attachments(
         &self,
         blob_ids: &[String],
@@ -65,6 +81,7 @@ impl ActorContext {
             self.emit_delta(
                 Some(&user_item_key),
                 TimelineDelta {
+                    display: None,
                     item_key: user_item_key.clone(),
                     kind: TimelineItemKind::UserPrompt,
                     turn_index,
@@ -247,18 +264,19 @@ impl ActorContext {
                 .await
                 .map_err(|category| DispatchPromptError::BeforeUserPrompt(category.into()))?;
         }
-        if !self.is_dirty {
-            self.snapshot_sink.mark_session_active(&self.session_id);
-            self.is_dirty = true;
-        }
+        self.admit_execution(run_id)
+            .await
+            .map_err(|category| DispatchPromptError::BeforeUserPrompt(category.into()))?;
 
         self.prompt_seq = self.prompt_seq.wrapping_add(1);
         let user_item_key = format!("user_{}", self.prompt_seq);
+        self.active_run_id = Some(run_id.to_owned());
         let turn_index = self.turn_index;
 
         self.emit_delta(
             Some(&user_item_key),
             TimelineDelta {
+                display: None,
                 item_key: user_item_key.clone(),
                 kind: TimelineItemKind::UserPrompt,
                 turn_index,
@@ -278,7 +296,6 @@ impl ActorContext {
             DeltaMergeMode::Replace,
         );
 
-        self.active_run_id = Some(run_id.to_owned());
         self.touch_activity();
         self.clear_idle_warning();
         self.sync_live_state_and_bump_watch();
@@ -333,6 +350,7 @@ impl ActorContext {
         self.emit_delta(
             Some(&user_item_key),
             TimelineDelta {
+                display: None,
                 item_key: user_item_key.clone(),
                 kind: TimelineItemKind::UserPrompt,
                 turn_index,

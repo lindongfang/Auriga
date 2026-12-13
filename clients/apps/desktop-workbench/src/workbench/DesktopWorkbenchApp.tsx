@@ -41,6 +41,7 @@ import {
   type PendingPairingRequestSummary,
   type PermissionDecisionInput,
   type ProjectedTimelineItem,
+  type SessionHistoryPageResult,
   type RemoteGatewayStatusResult,
   type RemotePairingCodeResult,
   type RemotePeerRole,
@@ -847,6 +848,29 @@ export function DesktopWorkbenchApp() {
       return;
     }
     const loadSeq = ++sessionLoadSeq;
+    setInspectedItem(null);
+    const valid = () => mounted && sessionLoadSeq === loadSeq &&
+      store.state.selectedSessionId === sessionId && store.state.nodeId === nid;
+    const applyInitialPage = async (first: SessionHistoryPageResult, reset = false) => {
+      let page = first;
+      const seen = new Set<string>();
+      while (valid() && (!reset || activeTimeline()?.generation === first.generation) &&
+        page.sessionId === sessionId && page.generation === first.generation &&
+        page.boundarySeq === first.boundarySeq && page.subagentSessionId == null) {
+        store.mergeHistoryPage(nid, page);
+        if (page.hasWriteGap) store.setStatusBanner("历史存在写入缺口，部分内容不可用");
+        if (page.firstTurnComplete !== false) return true;
+        const continuation = page.nextContinuation;
+        if (!continuation || seen.has(continuation)) break;
+        seen.add(continuation);
+        page = await t.sendCommand(nextRequestId(), "session_history_page", {
+          sessionId, generation: first.generation ?? null, subagentSessionId: null,
+          direction: "backward_from_latest", continuation, turnsPerPage: 10,
+        });
+      }
+      if (valid()) store.setStatusBanner("历史页不完整，请重新加载");
+      return false;
+    };
     stopActiveStream();
     store.setLoadingHistory(true);
     try {
@@ -873,8 +897,10 @@ export function DesktopWorkbenchApp() {
       ) {
         return;
       }
-      store.mergeHistoryPage(nid, firstPage);
-      store.mergeSubagentsList(nid, subagents);
+      if (!await applyInitialPage(firstPage) || !valid()) return;
+      if (subagents.sessionId === sessionId && subagents.generation === firstPage.generation) {
+        store.mergeSubagentsList(nid, subagents);
+      }
       void loadWorkspaceFiles(nid, sessionId);
 
       const timeline = store.state.timelinesByKey[makeSessionKey(nid, sessionId)];
@@ -893,8 +919,8 @@ export function DesktopWorkbenchApp() {
         initialCursor,
         createRequestId: nextRequestId,
         getExpandedSubagentIds: () => {
-          const cur = store.state.timelinesByKey[makeSessionKey(nid, sessionId)];
-          return cur ? Object.keys(cur.subagentTimelines) : [];
+          const id = activeSubagentId();
+          return subagentModalOpen() && id ? [id] : [];
         },
         onDelta: (frame) => {
           store.mergeStreamDelta(nid, frame);
@@ -903,7 +929,8 @@ export function DesktopWorkbenchApp() {
           }
         },
         onReset: async (newGeneration: TimelineGenerationToken) => {
-          if (!mounted) return;
+          if (!valid()) return;
+          setInspectedItem(null);
           store.resetGeneration(nid, sessionId, newGeneration);
           const refreshed = await t.sendCommand(nextRequestId(), "session_history_page", {
             sessionId,
@@ -913,19 +940,21 @@ export function DesktopWorkbenchApp() {
             cursorTurn: null,
             turnsPerPage: 10,
           });
-          if (!mounted) return;
-          store.mergeHistoryPage(nid, refreshed);
+          if (valid() && activeTimeline()?.generation === newGeneration &&
+              refreshed.generation === newGeneration) await applyInitialPage(refreshed, true);
+        },
+        maxPages: 3,
+        onRecoveryProgress: async () => {
+          if (valid()) store.setStatusBanner("正在继续补齐历史，尚未恢复订阅");
+          await new Promise<void>(resolve => window.setTimeout(resolve, 0));
+        },
+        onGap: () => {
+          if (valid()) store.setStatusBanner("历史存在缺口，订阅已暂停，请重新加载");
         },
         onRecovered: (recovered) => {
-          for (const page of recovered.pagesChronological) {
-            store.mergeHistoryPage(nid, page, { updateCursorTurn: false });
-          }
-          if (recovered.subagentIndexResult) {
-            store.mergeSubagentsList(nid, recovered.subagentIndexResult);
-          }
-          for (const subPage of recovered.subagentPages) {
-            store.mergeHistoryPage(nid, subPage, { updateCursorTurn: false });
-          }
+          if (!valid()) throw new Error("会话已切换");
+          store.commitRecovery(nid, sessionId, recovered);
+          store.setStatusBanner("历史已补齐");
         },
         onError: (err) => {
           store.setStatusBanner(`流式订阅异常：${err.message}`);
@@ -1747,71 +1776,52 @@ export function DesktopWorkbenchApp() {
   // -------------------------------------------------------------------------
   // 对话时间线与输入坞交互（F-04 / F-05）
   // -------------------------------------------------------------------------
-  const handleLoadOlderTurns = async () => {
-    const t = activeTransport();
-    const sid = store.state.selectedSessionId;
-    const nid = store.state.nodeId;
-    const timeline = activeTimeline();
-    if (!t || !sid || !nid || !timeline || timeline.mainNextCursorTurn === null || loadingOlder()) {
-      return;
-    }
-    setLoadingOlder(true);
-    try {
-      const page = await t.sendCommand(nextRequestId(), "session_history_page", {
-        sessionId: sid,
-        generation: timeline.generation,
-        subagentSessionId: null,
-        direction: "backward_from_latest",
-        cursorTurn: timeline.mainNextCursorTurn,
-        turnsPerPage: 10,
-      });
-      if (!mounted) return;
-      store.mergeHistoryPage(nid, page);
-    } catch (err) {
-      if (mounted) {
-        store.setStatusBanner(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      setLoadingOlder(false);
-    }
-  };
-
-  const handleExpandSubagent = async (subagentSessionId: string) => {
+  const loadHistory = async (subagentSessionId: string | null, first = false) => {
     const t = activeTransport();
     const sid = store.state.selectedSessionId;
     const nid = store.state.nodeId;
     const timeline = activeTimeline();
     if (!t || !sid || !nid || !timeline) return;
-    const page = await t.sendCommand(nextRequestId(), "session_history_page", {
-      sessionId: sid,
-      generation: timeline.generation,
-      subagentSessionId,
-      direction: "forward_from_first",
-      cursorTurn: 0,
-      turnsPerPage: 10,
-    });
-    if (!mounted) return;
-    store.mergeHistoryPage(nid, page);
+    const generation = timeline.generation;
+    const loadSeq = sessionLoadSeq;
+    const sub = subagentSessionId ? timeline.subagentTimelines[subagentSessionId] : null;
+    const continuation = first ? null :
+      subagentSessionId ? sub?.nextContinuation : timeline.mainNextContinuation;
+    const cursorTurn = first ? 0 :
+      subagentSessionId ? sub?.nextCursorTurn : timeline.mainNextCursorTurn;
+    if (!continuation && cursorTurn == null) return;
+    const valid = () => mounted && sessionLoadSeq === loadSeq && store.state.nodeId === nid &&
+      store.state.selectedSessionId === sid && activeTimeline()?.generation === generation;
+    try {
+      const page = await t.sendCommand(nextRequestId(), "session_history_page", {
+        sessionId: sid, generation, subagentSessionId,
+        direction: subagentSessionId ? "forward_from_first" : "backward_from_latest",
+        ...(continuation ? { continuation } : { cursorTurn: cursorTurn ?? null }),
+        turnsPerPage: 10,
+      });
+      if (!valid() || page.sessionId !== sid || page.generation !== generation ||
+          (page.subagentSessionId ?? null) !== subagentSessionId) return;
+      store.mergeHistoryPage(nid, page, { historicalOnly: true });
+    } catch (err) {
+      if (!valid()) return;
+      if (continuation && err instanceof Error && err.message.includes("history_restart_required")) {
+        store.setStatusBanner("历史位置已过期，正在重新加载");
+        if (subagentSessionId) await loadHistory(subagentSessionId, true);
+        else await loadSessionFirstScreenAndSubscribe(sid, nid);
+      } else store.setStatusBanner("历史读取失败，请重试");
+    }
   };
-
-  const handleLoadMoreSubagent = async (subagentSessionId: string) => {
-    const t = activeTransport();
-    const sid = store.state.selectedSessionId;
-    const nid = store.state.nodeId;
-    const timeline = activeTimeline();
-    const sub = timeline?.subagentTimelines[subagentSessionId];
-    if (!t || !sid || !nid || !timeline || !sub || sub.nextCursorTurn === null) return;
-    const page = await t.sendCommand(nextRequestId(), "session_history_page", {
-      sessionId: sid,
-      generation: timeline.generation,
-      subagentSessionId,
-      direction: "forward_from_first",
-      cursorTurn: sub.nextCursorTurn,
-      turnsPerPage: 10,
-    });
-    if (!mounted) return;
-    store.mergeHistoryPage(nid, page);
+  const handleLoadOlderTurns = async () => {
+    if (loadingOlder()) return;
+    setLoadingOlder(true);
+    try {
+      await loadHistory(null);
+    } finally {
+      setLoadingOlder(false);
+    }
   };
+  const handleExpandSubagent = (id: string) => loadHistory(id, true);
+  const handleLoadMoreSubagent = (id: string) => loadHistory(id);
 
   const handleDecideApproval = async (
     approvalId: string,
@@ -2984,6 +2994,22 @@ export function DesktopWorkbenchApp() {
       rawInspector={{
         open: inspectedItem() !== null,
         item: inspectedItem(),
+        readDetail: async (item, ref, offset) => {
+          const timeline = activeTimeline();
+          const transport = activeTransport();
+          const seq = sessionLoadSeq;
+          const generation = timeline?.generation;
+          if (!generation || !transport || !timeline) throw new Error("历史已过期");
+          const result = await transport.sendCommand(nextRequestId(), "history_detail", {
+            sessionId: timeline.sessionId, generation, subagentSessionId: item.subagentSessionId,
+            itemKey: item.itemKey, field: ref.field, revision: ref.revision, offset,
+          });
+          if (!mounted || sessionLoadSeq !== seq || activeTimeline() !== timeline ||
+              activeTimeline()?.generation !== generation || inspectedItem() !== item) {
+            throw new Error("历史已过期");
+          }
+          return result;
+        },
         onClose: () => setInspectedItem(null),
       }}
       restrictedView={

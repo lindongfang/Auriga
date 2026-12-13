@@ -13,10 +13,10 @@
 | ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
 | --- | --- | --- | --- | --- | --- | --- |
 | WP1 | SC4 线缆、兼容样本和边界 | none | coder | crates/protocol, schemas/protocol/v1, clients/packages, clients/tests/contract-types.test.ts, crates/desktop/tests, crates/control-plane, crates/node, docs/architecture/protocol.md | Rust 与 TS 类型、错误、样本测试 | cargo test -p auriga-protocol |
-| WP2 | SC3/5 结构、迁移、预算、引用 | WP1 | coder | crates/transcript-store, crates/control-store, crates/harness-api, crates/harness-runtime, crates/control-plane, crates/node, crates/platform | 两库独立迁移、分段、映射、故障测试 | cargo test -p auriga-transcript-store -p auriga-control-store -p auriga-harness-runtime |
-| WP3 | SC1/2/4 保序、故障、恢复和读取 | WP2 | coder | crates/control-plane, crates/node, crates/transcript-store | 排空与裁剪事务、授权读取、故障注入 | cargo test -p auriga-control-plane -p auriga-node -p auriga-transcript-store |
+| WP2 | SC3/5 结构、迁移、预算、引用 | WP1 | coder | crates/transcript-store, crates/control-store, crates/harness-protocol, crates/protocol, crates/client, crates/desktop, crates/harness-api, crates/harness-runtime, crates/control-plane, crates/node, crates/platform | 两库独立迁移、分段、映射、故障测试 | cargo test -p auriga-transcript-store -p auriga-control-store -p auriga-harness-runtime |
+| WP3 | SC1/2/4 保序、故障、恢复和读取 | WP2 | coder | crates/control-plane, crates/node, crates/transcript-store, crates/control-store | 排空与裁剪事务、授权读取、故障注入 | cargo test -p auriga-control-plane -p auriga-node -p auriga-transcript-store |
 | WP4 | SC3/4 客户端恢复和详情 | WP3 | coder | clients/packages, clients/apps, clients/tests | 双入口适用路径、恢复状态机、双内核测试 | npm run check:web |
-| WP5 | SC1–5 集成和可复现证据 | WP4 | coder | crates/node/tests, clients/tests, testing, docs, openspec/changes/refactor-transcript-store/tasks.md | 真实入口、负载与红测、设计正文、开发勾选 | npm run check 和 npm run build:rust |
+| WP5 | SC1–5 集成和可复现证据 | WP4 | coder | crates/node/tests, crates/node/Cargo.toml, crates/transcript-store, clients/tests, testing, docs, openspec/changes/refactor-transcript-store/tasks.md | 真实入口、负载与红测、设计正文、开发勾选 | npm run check 和 npm run build:rust |
 | WP6 | 双门禁与交付 | WP5 | tester / reviewer | openspec/changes/refactor-transcript-store | 同版独立证据与结论，主执行者回填 | PV1–PV4 |
 
 ## Merge Order

@@ -1310,6 +1310,14 @@ fn run_mock_codex_app_server(args: &[String]) {
                     }
                     "subagent_diagnostics" => send_subagent_diagnostics(&stdout, &tid, &turn_id),
                     "collab_subagent" => {
+                        // TRNS-033：同根前一轮通知迟到。子线程随后有独立的有效 turnId。
+                        write_frame(
+                            &stdout,
+                            &json!({
+                                "method":"item/agentMessage/delta",
+                                "params":{"threadId":tid,"turnId":"stale-old-turn","itemId":"late-item","delta":"stale-old-delta"}
+                            }),
+                        );
                         let child_id = "codex-child-thread-1";
                         write_frame(
                             &stdout,

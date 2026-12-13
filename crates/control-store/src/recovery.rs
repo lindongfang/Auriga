@@ -1,0 +1,102 @@
+//! 每根执行准入与展示关闭凭据。所有条件更新均在控制库单写线程进行。
+use super::{ControlDbRequest, ControlStoreError as Error, SqliteControlStore, map_unavailable};
+use rusqlite::{Connection, params};
+use std::sync::mpsc::SyncSender;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecoveryPoint {
+    pub root: String,
+    pub generation: String,
+    pub pair: String,
+    pub watermark: i64,
+    pub receipt: Option<String>,
+    pub pending: Option<String>,
+    pub run: Option<String>,
+    pub revert_from: Option<u32>,
+}
+type Reply<T> = SyncSender<Result<T, Error>>;
+pub(super) enum Request {
+    List(Reply<Vec<RecoveryPoint>>),
+    Begin(RecoveryPoint, Reply<()>),
+    Close(RecoveryPoint, Reply<()>),
+    Abort(String, Reply<()>),
+}
+impl Request {
+    pub(super) fn run(self, c: &mut Connection) {
+        match self {
+            Self::List(reply) => {
+                let _ = reply.send(list(c).map_err(|e| map_unavailable(&e)));
+            }
+            Self::Begin(p, reply) => {
+                let _ = reply.send(begin(c, &p).map_err(|e| map_unavailable(&e)));
+            }
+            Self::Close(p, reply) => {
+                let _ = reply.send(close(c, &p).map_err(|e| map_unavailable(&e)));
+            }
+            Self::Abort(sid, reply) => {
+                let _=reply.send(c.execute("UPDATE transcript_recovery SET pending_action=NULL,revert_from_turn=NULL WHERE session_id=?1 AND pending_action='revert'",[sid]).map(|_|()).map_err(|e|map_unavailable(&e)));
+            }
+        }
+    }
+}
+fn list(c: &Connection) -> rusqlite::Result<Vec<RecoveryPoint>> {
+    let mut stmt=c.prepare("SELECT session_id,generation,pair_id,watermark,close_receipt,pending_action,run_id,revert_from_turn FROM transcript_recovery")?;
+    stmt.query_map([], |r| {
+        Ok(RecoveryPoint {
+            root: r.get(0)?,
+            generation: r.get(1)?,
+            pair: r.get(2)?,
+            watermark: r.get(3)?,
+            receipt: r.get(4)?,
+            pending: r.get(5)?,
+            run: r.get(6)?,
+            revert_from: r.get(7)?,
+        })
+    })?
+    .collect()
+}
+fn begin(c: &mut Connection, p: &RecoveryPoint) -> rusqlite::Result<()> {
+    let tx = c.transaction()?;
+    let changed=tx.execute("INSERT INTO transcript_recovery(session_id,generation,pair_id,watermark,pending_action,run_id,revert_from_turn)
+ VALUES(?1,?2,?3,?4,?5,?6,?7)
+ ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation,pair_id=CASE WHEN excluded.pending_action='revert' THEN pair_id ELSE excluded.pair_id END,watermark=CASE WHEN excluded.pending_action='revert' THEN watermark ELSE excluded.watermark END,
+ pending_action=excluded.pending_action,run_id=excluded.run_id,revert_from_turn=excluded.revert_from_turn,close_receipt=CASE WHEN excluded.pending_action='revert' THEN close_receipt END
+ WHERE ((pending_action IS NULL OR pending_action='active') AND (excluded.pending_action!='revert' OR generation=excluded.generation)) OR excluded.pending_action='delete'",
+ params![p.root,p.generation,p.pair,p.watermark,p.pending,p.run,p.revert_from])?;
+    if changed != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    tx.commit()
+}
+fn close(c: &Connection, p: &RecoveryPoint) -> rusqlite::Result<()> {
+    let changed=c.execute("UPDATE transcript_recovery SET watermark=?4,close_receipt=?5,pending_action=NULL,run_id=NULL,revert_from_turn=NULL,generation=?2
+ WHERE session_id=?1 AND pair_id=?3 AND pending_action=?6 AND ?5 IS NOT NULL",
+ params![p.root,p.generation,p.pair,p.watermark,p.receipt,p.pending])?;
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(rusqlite::Error::QueryReturnedNoRows)
+    }
+}
+impl SqliteControlStore {
+    /// # Errors
+    /// 控制库不可用或凭据损坏。
+    pub fn transcript_points(&self) -> Result<Vec<RecoveryPoint>, Error> {
+        self.send_req(|reply| ControlDbRequest::Transcript(Request::List(reply)))
+    }
+    /// # Errors
+    /// 准入事务失败或已有未决操作。
+    pub fn begin_transcript(&self, p: RecoveryPoint) -> Result<(), Error> {
+        self.send_req(|reply| ControlDbRequest::Transcript(Request::Begin(p, reply)))
+    }
+    /// # Errors
+    /// 未决操作已变更或控制库不可用。
+    pub fn confirm_transcript(&self, p: RecoveryPoint) -> Result<(), Error> {
+        self.send_req(|reply| ControlDbRequest::Transcript(Request::Close(p, reply)))
+    }
+    /// # Errors
+    /// 控制库不可用。
+    pub fn abort_transcript_revert(&self, root: String) -> Result<(), Error> {
+        self.send_req(|reply| ControlDbRequest::Transcript(Request::Abort(root, reply)))
+    }
+}

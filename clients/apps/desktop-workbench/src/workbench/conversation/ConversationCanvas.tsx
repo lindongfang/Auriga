@@ -336,10 +336,19 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
     const viewport = scrollViewportRef;
     const prevHeight = viewport?.scrollHeight ?? 0;
     const prevTop = viewport?.scrollTop ?? 0;
+    // 追加历史会重建可折叠工具组。下方区域高度可能改变，不能只按总高度差推算。
+    const top = viewport?.getBoundingClientRect().top ?? 0;
+    const visible = Array.from(viewport?.querySelectorAll<HTMLElement>("[data-anchor-seq]") ?? [])
+      .find(el => el.getBoundingClientRect().bottom > top);
+    const seq = visible?.dataset.anchorSeq;
+    const before = visible?.getBoundingClientRect().top;
     await props.onLoadOlderHistory();
     if (viewport) {
       const restoreAnchor = () => {
-        viewport.scrollTop = computePrependedScrollTop(
+        const anchor = seq && viewport.querySelector<HTMLElement>(`[data-anchor-seq="${seq}"]`);
+        viewport.scrollTop = anchor && before !== undefined
+          ? viewport.scrollTop + anchor.getBoundingClientRect().top - before
+          : computePrependedScrollTop(
           prevHeight,
           prevTop,
           viewport.scrollHeight,
@@ -369,7 +378,7 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
     props.onRegisterScrollToBottom?.(handleScrollToBottom);
   });
 
-  const mainNextCursor = () => props.timeline?.mainNextCursorTurn ?? null;
+  const mainNextCursor = () => props.timeline?.mainNextContinuation ?? props.timeline?.mainNextCursorTurn ?? null;
   const allowUnarchive = () =>
     Boolean(props.nodeConnected && (props.canUnarchive ?? props.canInteract));
   const allowQuickStarter = () =>

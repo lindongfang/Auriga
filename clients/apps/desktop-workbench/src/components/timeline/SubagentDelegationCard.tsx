@@ -324,7 +324,7 @@ export function SubagentDelegationCard(props: SubagentDelegationCardProps) {
 
           <Show
             when={
-              subState()?.nextCursorTurn !== null &&
+              subState()?.nextContinuation != null || subState()?.nextCursorTurn !== null &&
               subState()?.nextCursorTurn !== undefined
             }
           >

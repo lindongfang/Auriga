@@ -30,6 +30,8 @@ import type {
 
 /** 投影后的单条结构化时间线条目（纯数据模型）。 */
 export interface ProjectedTimelineItem {
+  readonly display?: TimelineHistoryItem["display"];
+  readonly details?: TimelineHistoryItem["details"];
   readonly itemKey: string;
   readonly anchorSeq: number;
   readonly lastItemEventSeq: number;
@@ -55,6 +57,7 @@ export interface ProjectedTimelineItem {
 export interface SubagentTimelineState {
   readonly subagentSessionId: string;
   readonly items: readonly ProjectedTimelineItem[];
+  readonly nextContinuation?: string | null;
   readonly nextCursorTurn: number | null;
   readonly hasLoadedHistory: boolean;
   readonly hasWriteGap: boolean;
@@ -68,6 +71,7 @@ export interface SessionTimelineState {
   readonly lastEventSeq: number;
   readonly hasWriteGap: boolean;
   readonly mainItems: readonly ProjectedTimelineItem[];
+  readonly mainNextContinuation?: string | null;
   readonly mainNextCursorTurn: number | null;
   readonly subagentIndex: readonly SubagentIndexEntry[];
   readonly subagentTimelines: Readonly<Record<string, SubagentTimelineState>>;
@@ -92,6 +96,7 @@ export function createEmptySessionTimeline(
     hasWriteGap: false,
     mainItems: [],
     mainNextCursorTurn: null,
+    mainNextContinuation: null,
     subagentIndex: [],
     subagentTimelines: {},
   };
@@ -110,6 +115,7 @@ export function resetSessionGeneration(
     hasWriteGap: false,
     mainItems: [],
     mainNextCursorTurn: null,
+    mainNextContinuation: null,
     subagentIndex: [],
     subagentTimelines: {},
   };
@@ -127,6 +133,8 @@ function compareProjectedItems(a: ProjectedTimelineItem, b: ProjectedTimelineIte
 
 function historyItemToProjected(item: TimelineHistoryItem): ProjectedTimelineItem {
   return {
+    display: item.display,
+    details: item.details,
     itemKey: item.itemKey,
     anchorSeq: item.stamp.anchorSeq,
     lastItemEventSeq: item.stamp.eventSeq,
@@ -154,21 +162,20 @@ function mergeSnapshotItems(
   existingItems: readonly ProjectedTimelineItem[],
   incomingItems: readonly TimelineHistoryItem[],
 ): ProjectedTimelineItem[] {
-  const byKey = new Map<string, ProjectedTimelineItem>();
+  const byKey = new Map<number, ProjectedTimelineItem>();
   for (const item of existingItems) {
-    byKey.set(item.itemKey, item);
+    byKey.set(item.anchorSeq, item);
   }
   for (const raw of incomingItems) {
     const candidate = historyItemToProjected(raw);
-    const current = byKey.get(candidate.itemKey);
+    const current = byKey.get(candidate.anchorSeq);
     if (!current || candidate.lastItemEventSeq >= current.lastItemEventSeq) {
-      // 保留首次出现的 anchorSeq，确保锚点稳定不跳跃。
+      // 同一稳定锚点只使用最新快照；业务键可跨执行复用。
       byKey.set(
-        candidate.itemKey,
+        candidate.anchorSeq,
         current
           ? {
               ...candidate,
-              anchorSeq: Math.min(current.anchorSeq, candidate.anchorSeq),
               createdAtMs: current.createdAtMs ?? candidate.createdAtMs,
             }
           : candidate,
@@ -187,7 +194,7 @@ function mergeSnapshotItems(
 export function applyHistoryPage(
   state: SessionTimelineState,
   page: SessionHistoryPageResult,
-  options?: { readonly updateCursorTurn?: boolean | undefined },
+  options?: { readonly historicalOnly?: boolean; readonly updateCursorTurn?: boolean | undefined },
 ): SessionTimelineState {
   if (page.sessionId !== state.sessionId) {
     return state;
@@ -216,6 +223,7 @@ export function applyHistoryPage(
     const nextSubState: SubagentTimelineState = {
       subagentSessionId: subId,
       items: mergedSubItems,
+      nextContinuation: updateCursorTurn ? page.nextContinuation ?? null : existingSub.nextContinuation ?? null,
       nextCursorTurn: updateCursorTurn
         ? (page.nextCursorTurn ?? null)
         : existingSub.nextCursorTurn,
@@ -234,9 +242,11 @@ export function applyHistoryPage(
   const mergedMain = mergeSnapshotItems(base.mainItems, page.items);
   return {
     ...base,
-    lastEventSeq: Math.max(base.lastEventSeq, page.persistedWatermarkSeq),
+    lastEventSeq: !updateCursorTurn || page.recoveryId || page.hasWriteGap || page.firstTurnComplete === false || options?.historicalOnly
+      ? base.lastEventSeq : Math.max(base.lastEventSeq, page.boundarySeq ?? page.persistedWatermarkSeq),
     hasWriteGap: base.hasWriteGap || page.hasWriteGap,
     mainItems: mergedMain,
+    mainNextContinuation: updateCursorTurn ? page.nextContinuation ?? null : base.mainNextContinuation ?? null,
     mainNextCursorTurn: updateCursorTurn
       ? (page.nextCursorTurn ?? null)
       : base.mainNextCursorTurn,
@@ -284,9 +294,10 @@ function mergeDeltaIntoList(
   frame: CursorStreamFrame<TimelineDelta>,
 ): ProjectedTimelineItem[] {
   const { delta, stamp, mergeMode } = frame;
-  const idx = items.findIndex((it) => it.itemKey === delta.itemKey);
+  const idx = items.findIndex((it) => it.itemKey === delta.itemKey && it.anchorSeq === stamp.anchorSeq);
   if (idx === -1) {
     const created: ProjectedTimelineItem = {
+      display: delta.display,
       itemKey: delta.itemKey,
       anchorSeq: stamp.anchorSeq,
       lastItemEventSeq: stamp.eventSeq,
@@ -322,6 +333,7 @@ function mergeDeltaIntoList(
       : `${current.text}${incomingText}`;
 
   const updated: ProjectedTimelineItem = {
+    display: delta.display ?? current.display,
     itemKey: current.itemKey,
     anchorSeq: current.anchorSeq,
     lastItemEventSeq: stamp.eventSeq,

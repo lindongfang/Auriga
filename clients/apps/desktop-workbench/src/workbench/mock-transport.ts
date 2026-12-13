@@ -90,6 +90,7 @@ export interface MockHostTestHandle {
   setApprovalDelayMs(delayMs: number): void;
   injectXssSamples(sessionId?: string): void;
   injectWideOverflowSamples(sessionId?: string): void;
+  lagBetaHistory(gap: boolean): void;
   pushDeltaItem(
     sessionId: string,
     itemKey: string,
@@ -1754,11 +1755,19 @@ export function createMockWorkbenchTransport(
     },
   ];
 
+  let betaGap = false;
   const betaItems: TimelineHistoryItem[] = [
     {
       stamp: { generation: GEN_BETA, eventSeq: 3, anchorSeq: 3 },
       turnIndex: 1,
       itemKey: "beta-msg-1",
+      details: [
+        { field: "message", revision: "fixture", status: "available" },
+        { field: "tool_input", revision: "fixture", status: "source_missing" },
+        { field: "tool_output", revision: "fixture", status: "truncated" },
+        { field: "reasoning", revision: "fixture", status: "compacted" },
+        { field: "diff_text", revision: "fixture", status: "write_gap" },
+      ],
       kind: "assistant_message",
       mergeMode: "replace",
       isComplete: true,
@@ -4206,12 +4215,47 @@ export function createMockWorkbenchTransport(
         return true;
       }
 
+      case "history_detail": {
+        if (!ch.canRead() || command.payload.revision !== "fixture") {
+          ch.respondErr(requestId, "unauthorized", "读取失败");
+          return true;
+        }
+        const first = command.payload.offset === 0;
+        ch.respondOk(requestId, {
+          action: "history_detail", data: {
+            dataBase64: btoa(first ? "<script>" : "alert(1)</script>"),
+            status: "complete", nextOffset: first ? 8 : null,
+          },
+        });
+        return true;
+      }
       case "session_history_page": {
         if (!ch.canRead()) {
           ch.respondErr(requestId, "unauthorized", "当前连接范围无历史分页读取权限");
           return true;
         }
         const p = command.payload;
+        if (p.sessionId === "sess-beta" && (p.recoveryAfterSeq != null || p.recoveryId)) {
+          const page = Number(p.continuation ?? 0);
+          const seq = 19 - page;
+          ch.respondOk(requestId, {
+            action: "session_history_page",
+            data: {
+              sessionId: p.sessionId, generation: GEN_BETA, recoveryId: "beta-recovery",
+              subagentSessionId: null, persistedWatermarkSeq: 19, boundarySeq: 19,
+              firstTurn: 2, lastTurn: 2, hasWriteGap: betaGap,
+              firstTurnComplete: page === 3, lastTurnComplete: page === 0,
+              nextContinuation: page < 3 ? String(page + 1) : null, nextCursorTurn: null,
+              requiredScopes: [{ requiredFromTurn: 2, requiredThroughTurn: 2 }],
+              items: [{
+                itemKey: "beta-recovered-" + seq, text: "历史片段 " + seq,
+                kind: "assistant_message", isComplete: true, mergeMode: "replace",
+                turnIndex: 2, stamp: { generation: GEN_BETA, eventSeq: seq, anchorSeq: seq },
+              }],
+            },
+          });
+          return true;
+        }
         if (p.subagentSessionId === "sub-sec-1") {
           const turn = p.cursorTurn ?? 0;
           const items = turn === 0 ? sub1Page0 : sub1Page1;
@@ -5617,6 +5661,15 @@ export function createMockWorkbenchTransport(
         "replace",
         anchor,
       );
+    },
+    lagBetaHistory: (gap) => {
+      betaGap = gap;
+      for (const [subscriptionId, id] of streamSubscriptions) {
+        if (id === "sess-beta") emitFrame({
+          type: "stream_lagged", subscriptionId,
+          notice: { generation: GEN_BETA, watermarkEventSeq: gap ? 21 : 19 },
+        });
+      }
     },
     pushDeltaItem: (sessionId, itemKey, text, eventSeqOverride) => {
       const anchor = ++nextAnchorSeq;

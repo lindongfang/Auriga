@@ -68,6 +68,7 @@ fn make_entry(
         stamp,
         merge_mode,
         delta: TimelineDelta {
+            display: None,
             item_key: format!("item-{}", stamp.anchor_seq().get()),
             kind,
             turn_index,
@@ -90,6 +91,7 @@ fn make_entry(
 fn seed_v1_db_for_migration(db_path: &Path, gen_token: &str) {
     let conn = Connection::open(db_path).unwrap_or_else(|e| panic!("{e}"));
     let delta_json = serde_json::to_string(&TimelineDelta {
+        display: None,
         item_key: "v1-item".to_owned(),
         kind: TimelineItemKind::AssistantMessage,
         turn_index: 0,
@@ -231,6 +233,7 @@ fn seed_v2_db_for_migration(db_path: &Path, gen_token: &str) {
     let conn = Connection::open(db_path).unwrap_or_else(|e| panic!("{e}"));
     seed_v2_schema(&conn);
     let root_delta = serde_json::to_string(&TimelineDelta {
+        display: None,
         item_key: "v2-root".to_owned(),
         kind: TimelineItemKind::UserPrompt,
         turn_index: 0,
@@ -249,6 +252,7 @@ fn seed_v2_db_for_migration(db_path: &Path, gen_token: &str) {
     })
     .unwrap_or_default();
     let sub_delta = serde_json::to_string(&TimelineDelta {
+        display: None,
         item_key: "v2-sub".to_owned(),
         kind: TimelineItemKind::AssistantMessage,
         turn_index: 0,
@@ -338,8 +342,8 @@ fn verify_fresh_v3_db(root: &Path) {
         .unwrap_or(0);
     assert_eq!(auto_vacuum, 2);
     assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
-    assert_eq!(user_ver, 6);
-    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 6);
+    assert_eq!(user_ver, 7);
+    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 7);
 
     for col in ["compression", "raw_byte_len", "storage_kind"] {
         assert!(table_columns(&ro, "blobs").contains(col));
@@ -412,7 +416,7 @@ fn verify_v1_and_v2_migrations(root: &Path) {
     let ver1: u32 = ro1
         .query_row("PRAGMA user_version;", [], |r| r.get(0))
         .unwrap_or(0);
-    assert_eq!(ver1, 6);
+    assert_eq!(ver1, 7);
     let raw_len: i64 = ro1
         .query_row(
             "SELECT raw_byte_len FROM blobs WHERE blob_id = 'v1persist0123456789'",
@@ -460,7 +464,7 @@ fn trns_011_v3_fresh_v1_v2_migration_and_newer_schema_protection() {
     verify_fresh_v3_db(&root);
     verify_v1_and_v2_migrations(&root);
 
-    for newer_ver in [7_u32, 99_u32] {
+    for newer_ver in [8_u32, 99_u32] {
         let newer_dir = root.join(format!("newer_v{newer_ver}"));
         fs::create_dir_all(&newer_dir).unwrap_or_else(|e| panic!("{e}"));
         let newer_db = newer_dir.join("transcript.db");
@@ -485,7 +489,7 @@ fn trns_011_v3_fresh_v1_v2_migration_and_newer_schema_protection() {
             err,
             TranscriptError::IncompatibleNewerSchema {
                 found,
-                supported: 6
+                supported: 7
             } if found == newer_ver
         ));
         assert_eq!(before_sha, sha256_file(&newer_db));
@@ -836,6 +840,7 @@ fn seed_trns_013_truncation_cases(
             "_AFTER_MISSING_TZ",
         ))
         .unwrap_or_else(|e| panic!("{e}"));
+    let _ = store.flush_pending_keep_dirty("s-13");
     head_marker.to_owned()
 }
 
@@ -902,9 +907,10 @@ fn seed_trns_013_l0_and_replace(
             &"U".repeat(9000),
         ))
         .unwrap_or_else(|e| panic!("{e}"));
-    store
-        .flush_session_clean("s-13")
-        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(
+        store.flush_session_clean("s-13"),
+        Err(TranscriptError::DrainIncomplete { .. })
+    ));
     (l0_part1, l0_part2)
 }
 
@@ -1003,7 +1009,12 @@ fn trns_013_config_bounds_sliding_head_tail_truncation_and_l0_preservation() {
         )
         .unwrap_or_else(|e| panic!("{e}"));
 
-    for i in 0..3 {
+    assert_eq!(full_page.items[1].truncated_bytes, 0);
+    assert_eq!(
+        full_page.items[1].text,
+        format!("HEAD-中文🦀-{}", "中🦀文".repeat(1200))
+    );
+    for i in [0, 2] {
         let item = &full_page.items[i];
         assert!(item.text.len() <= 4096);
         assert!(item.text.contains(TRUNCATION_MARKER));
@@ -1023,8 +1034,9 @@ fn trns_013_config_bounds_sliding_head_tail_truncation_and_l0_preservation() {
     let snap = store
         .recovery_snapshot("s-13")
         .unwrap_or_else(|e| panic!("{e}"));
-    assert!(!snap.watermark.expect("应有水位").has_write_gap);
-    assert!(full_page.items[4].text.contains("_AFTER_MISSING_TZ"));
+    assert!(snap.watermark.expect("应有水位").has_write_gap);
+    assert!(!full_page.items[4].text.contains("_AFTER_MISSING_TZ"));
+    assert_eq!(full_page.items[4].event_seq, 20);
     assert_eq!(full_page.items[5].text, "short-reset");
     assert_eq!(full_page.items[5].truncated_bytes, 0);
 
@@ -1037,7 +1049,10 @@ fn trns_013_config_bounds_sliding_head_tail_truncation_and_l0_preservation() {
 
     verify_trns_013_l0_delegation_approval_and_inline_bounds(&store, &root, gen_val);
 
-    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(
+        store.shutdown(),
+        Err(TranscriptError::DrainIncomplete { .. })
+    ));
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1091,9 +1106,10 @@ fn verify_trns_013_l0_delegation_approval_and_inline_bounds(
     store
         .append_delta(appr_entry)
         .unwrap_or_else(|e| panic!("{e}"));
-    store
-        .flush_session_clean("s-13")
-        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(
+        store.flush_session_clean("s-13"),
+        Err(TranscriptError::DrainIncomplete { .. })
+    ));
     let turn5 = store
         .query_turns_page(
             "s-13",
@@ -1897,4 +1913,66 @@ fn trns_018_no_prepare_cached_static_guard_zstd_features_and_large_bindings() {
     reopened.shutdown().unwrap_or_else(|e| panic!("{e}"));
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn trns_035_segment_append_revert_and_damaged_tail() -> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_temp_dir("segments");
+    fs::create_dir(&root)?;
+    let db = root.join("transcript.db");
+    let dir = root.join("blobs");
+    let g = TimelineGeneration::new(12, 1);
+    let next = TimelineGeneration::new(12, 2);
+    let store = TranscriptStore::open(&db, &dir, TranscriptStoreConfig::default())?;
+    let mut expected = String::new();
+    for (seq, part) in [
+        (1, "a".repeat(65535)),
+        (2, "中".repeat(22000)),
+        (3, "🙂".repeat(16384)),
+        (4, "tail".into()),
+    ] {
+        expected.push_str(&part);
+        store.append_delta(make_entry(
+            "s",
+            make_stamp(g, seq, 1),
+            0,
+            TimelineItemKind::AssistantMessage,
+            DeltaMergeMode::Append,
+            &part,
+        ))?;
+        store.flush_pending_keep_dirty("s")?;
+        let page = store.query_turns_page("s", g, TurnPageDirection::ForwardFromFirst, None, 10)?;
+        assert_eq!(page.items[0].text, expected);
+    }
+    store.flush_session_clean("s")?;
+    store.revert_session_turns("s", next, 1)?;
+    let page = store.query_turns_page("s", next, TurnPageDirection::ForwardFromFirst, None, 10)?;
+    assert_eq!(page.items[0].text, expected);
+    let tail = page.items[0].payload_blob_id.as_deref().expect("tail");
+    fs::write(blob_file_path(&dir, tail)?, b"broken")?;
+    store.append_delta(make_entry(
+        "s",
+        make_stamp(next, 5, 1),
+        0,
+        TimelineItemKind::AssistantMessage,
+        DeltaMergeMode::Append,
+        "never",
+    ))?;
+    let _ = store.flush_pending_keep_dirty("s");
+    let page = store.query_turns_page("s", next, TurnPageDirection::ForwardFromFirst, None, 10)?;
+    assert_eq!(page.items[0].payload_blob_id.as_deref(), Some(tail));
+    assert_eq!(page.items[0].event_seq, 4);
+    assert!(
+        store
+            .recovery_snapshot("s")?
+            .watermark
+            .expect("watermark")
+            .has_write_gap
+    );
+    assert!(matches!(
+        store.shutdown(),
+        Err(TranscriptError::DrainIncomplete { .. })
+    ));
+    fs::remove_dir_all(root)?;
+    Ok(())
 }

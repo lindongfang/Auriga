@@ -98,6 +98,8 @@ impl HarnessSessionHandle for Handle {
     fn prompt(&self, text: &str, ids: &[String]) -> BoxFuture<'_, Result<(), DriverError>> {
         assert!(ids.is_empty());
         let event = HarnessStreamEvent::Delta {
+            background: false,
+            display: None,
             item_key: "message".into(),
             subagent_session_id: None,
             kind: TimelineItemKind::AssistantMessage,
@@ -147,6 +149,8 @@ fn main() {
     let handle = session.handle;
     ready(handle.prompt_with_options("hello", &[], &TurnPromptOptions::default())).expect("prompt");
     let HarnessStreamEvent::Delta {
+        background: false,
+        display: None,
         item_key,
         subagent_session_id,
         kind,

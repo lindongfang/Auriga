@@ -104,10 +104,14 @@
 - **积压降级**。停止应用旧订阅的增量。用 `notice.generation` 和 `notice.watermarkEventSeq` 作为补齐目标，通过 `session_history_page` 分页回查，核对持久化水位及历史页与本地记录的衔接。按时间顺序合并后，用恢复出的游标重新订阅。通知水位不等于已应用序号，不能直接拿来跳过缺失内容。
 - **补齐中断**。分页期间若代际变化，丢弃旧代补齐结果并按新代际恢复。若 `hasWriteGap` 表示存在写入缺口，或分页结束仍无法衔接，保留缺口提示，不能宣称历史已完整恢复。参考[客户端恢复逻辑](../../clients/packages/contract-client/src/recovery.ts)与[恢复用例](../../clients/tests/unit/contract-client-timeline-recovery.test.ts)。
 
-### 超大回合续读与恢复（目标设计）
+### 超大回合续读与恢复
 
-现行 `session_history_page` 按轮次翻页。以下约束适用于[展示历史调整方案](../plans/backend-refactor/transcript-store.md#6-分层读取与资源预算)引入轮内分页后的契约，尚未实施。字段与错误响应由后续增量规格定义。
+历史契约由 Rust 导出为 JSON Schema 和 TypeScript，请求与响应各 48 种。旧样本可解码，缺少恢复证据时不得推断已恢复。参见[展示历史调整方案](../plans/backend-refactor/transcript-store.md#6-分层读取与资源预算)。
 
+- **分页**　`session_history_page` 默认 10 轮，钳制至 1–50 轮。每页最多 1000 项，解压 1 MiB，含转义和响应封装的 JSON 不超过 256 KiB。轮内仅返回 nextContinuation，续读时将其作为 continuation 传回，不得混用 cursorTurn。只有轮次完整才能使用 nextCursorTurn。firstTurn、lastTurn 和相应的 firstTurnComplete、lastTurnComplete 描述已返回的片段。
+- **恢复**　首次请求携 recoveryAfterSeq、targetSeq、expandedScopes。响应中 generation、persistedWatermarkSeq、hasWriteGap、boundarySeq 分别表示代际、持久水位、写缺口和本次读取的共同边界。requiredScopes 按 subagentSessionId 列出各域的闭区间 requiredFromTurn 至 requiredThroughTurn，空域两者均为 null。子域首读携 recoveryId。位置仅在原连接和快照有效时可用。
+- **详情**　`history_detail` 携 sessionId、generation、可选 subagentSessionId、itemKey、details 中的 field 与 revision、原始字节 offset。只允许 message、reasoning、tool_input、tool_output、diff_text。返回 dataBase64、status 和可选 nextOffset，末段省略下一偏移。每段原文至多 64 KiB，解压上限 128 KiB。完整补丁 diffBlobId、媒体和附件仍走授权旁路，逐段复核权限和引用。
+- **错误**　权限失效统一 unauthorized。位置错配与最小项仍超限分别用 invalid_request 的固定消息 history_position_invalid、history_limit。快照丢失或修订变化用 internal_unavailable 的 history_restart_required，客户端丢弃旧位置重读。
 - **续读位置**　服务端返回不透明的续读位置，绑定节点、根会话、主会话或指定子 Agent、代际、方向、读取边界和轮内位置。每次读取重新校验授权及作用域。位置失效或不匹配时明确拒绝，禁止静默改读首页。回退换代后丢弃旧位置和在途旧页，按新代际重建。
 - **一致读取**　主会话默认从最新轮向前翻，子 Agent 默认从首轮向后翻，页内均按时间正序。一次补齐固定读取边界，并发追加和原位替换不得使条目跨页遗漏或重复应用。边界之后的更新由后续增量衔接。无法维持该边界时明确要求重新读取。
 - **三种进度**　持久化水位表示服务端已保存的进度，续读位置表示下一段从哪里取，客户端已应用进度表示已合并到本地的范围。仅凭水位达标、某条记录与本地重叠或事件序号相邻，均不能证明所需页面已读完。子 Agent 页的水位不得推进主会话订阅游标。
@@ -142,3 +146,9 @@
 - 当前 `PROTOCOL_VERSION = 1`，主版本严格相等，附加能力通过 `features` 协商。破坏兼容时提升主版本，旧端收到明确的 `ProtocolIncompatible`。
 - CI 维护各版本典型线上消息样本，每次修改协议都校验新代码仍能解析旧消息。
 - 面向外部移动端与中继客户端，仓库单一真源 `auriga-protocol` 同步导出并逐字门禁校验 Draft 2020-12 标准 JSON Schema：[auriga-protocol.v1.schema.json](../../schemas/protocol/v1/auriga-protocol.v1.schema.json) 与生成说明 [README](../../schemas/protocol/v1/README.md)（见 [ADR-0025](decisions.md)）。
+
+### 固定历史边界和详情读取
+
+会话历史命令先检查当前读权限。活动恢复组在同一连接上固定根、代际和 SQLite 只读边界。每连接保留两组，每节点十六组，最长三十秒。结束时释放读事务，断开、超时与 WAL 压力使位置失效。主历史从新向旧查找复合位置，子历史从旧向新，返回页内均为正序。续读优先使用 nextContinuation。轮次不完整时不能用 nextCursorTurn 跳过其余条目。
+
+页面按实际编码大小和千项上限取较小值，长文本只传预览及字段修订。history_detail 逐次核对作用域、修订与引用，按字节偏移返回最多 64 KiB 数据；整段拼接后再解码 UTF-8。原始附件和媒体不走此接口。位置无效、失效需重读和超限分别使用 history_position_invalid、history_restart_required、history_limit。完成后的瞬态幂等窗口不保存历史正文。

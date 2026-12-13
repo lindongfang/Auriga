@@ -101,6 +101,7 @@ impl ActorContext {
         self.emit_delta(
             Some(&item_key),
             TimelineDelta {
+                display: None,
                 item_key: item_key.clone(),
                 kind: TimelineItemKind::ApprovalCard,
                 turn_index: pending.turn_index,
@@ -233,6 +234,7 @@ impl ActorContext {
         self.emit_delta(
             Some(&scoped_key),
             TimelineDelta {
+                display: None,
                 item_key: scoped_key.clone(),
                 kind: TimelineItemKind::DiagnosticNotice,
                 turn_index,
@@ -268,6 +270,7 @@ impl ActorContext {
         self.emit_delta(
             Some(&item_key),
             TimelineDelta {
+                display: None,
                 item_key: item_key.clone(),
                 kind: TimelineItemKind::ApprovalCard,
                 turn_index: pending.turn_index,
@@ -455,6 +458,7 @@ impl ActorContext {
         self.emit_with_notification(
             Some(&item_key),
             TimelineDelta {
+                display: None,
                 item_key: item_key.clone(),
                 kind: TimelineItemKind::ApprovalCard,
                 turn_index,

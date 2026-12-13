@@ -30,6 +30,7 @@ import {
   type SessionSubagentsListResult,
   type SessionSummary,
   type SessionTimelineState,
+  type RecoverLaggedStreamResult,
   type SessionTreePendingGates,
   type StorageStatsResult,
   type SubagentDelegationPayload,
@@ -145,6 +146,8 @@ export interface WorkbenchNodeEntry {
 
 /** `createStore` 内部使用的可变投影条目类型（与 `ProjectedTimelineItem` 结构兼容）。 */
 interface MutableTimelineItem {
+  display?: ProjectedTimelineItem["display"];
+  details?: ProjectedTimelineItem["details"];
   itemKey: string;
   anchorSeq: number;
   lastItemEventSeq: number;
@@ -174,6 +177,7 @@ interface MutableSessionTimeline {
   lastEventSeq: number;
   hasWriteGap: boolean;
   mainItems: MutableTimelineItem[];
+  mainNextContinuation: string | null;
   mainNextCursorTurn: number | null;
   subagentIndex: SubagentIndexEntry[];
   subagentTimelines: Record<string, SubagentTimelineState>;
@@ -427,6 +431,7 @@ function toMutableTimeline(src: SessionTimelineState): MutableSessionTimeline {
     lastEventSeq: src.lastEventSeq,
     hasWriteGap: src.hasWriteGap,
     mainItems: src.mainItems.map((it) => ({ ...it })),
+    mainNextContinuation: src.mainNextContinuation ?? null,
     mainNextCursorTurn: src.mainNextCursorTurn,
     subagentIndex: [...src.subagentIndex],
     subagentTimelines: { ...src.subagentTimelines },
@@ -1202,7 +1207,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
   const mergeHistoryPage = (
     nodeId: string,
     page: SessionHistoryPageResult,
-    options?: { readonly updateCursorTurn?: boolean | undefined },
+    options?: { readonly historicalOnly?: boolean; readonly updateCursorTurn?: boolean | undefined },
   ) => {
     const key = ensureSessionKey(nodeId, page.sessionId);
     const subId = page.subagentSessionId ?? null;
@@ -1230,13 +1235,41 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     setState("timelinesByKey", key, "generation", next.generation);
     setState("timelinesByKey", key, "lastEventSeq", next.lastEventSeq);
     setState("timelinesByKey", key, "hasWriteGap", next.hasWriteGap);
+    setState("timelinesByKey", key, "mainNextContinuation", next.mainNextContinuation ?? null);
     setState("timelinesByKey", key, "mainNextCursorTurn", next.mainNextCursorTurn);
     setState(
       "timelinesByKey",
       key,
       "mainItems",
-      reconcile(next.mainItems.map((it) => ({ ...it })), { key: "itemKey" }),
+      reconcile(next.mainItems.map((it) => ({ ...it })), { key: "anchorSeq" }),
     );
+  };
+
+  const commitRecovery = (
+    nodeId: string,
+    sessionId: string,
+    recovery: Extract<RecoverLaggedStreamResult, { outcome: "recovered" }>,
+  ) => {
+    const key = makeSessionKey(nodeId, sessionId);
+    const current = state.timelinesByKey[key];
+    if (!current || current.generation !== recovery.generation) {
+      throw new Error("恢复已过期");
+    }
+    let next: SessionTimelineState = current;
+    for (const page of [...recovery.pagesChronological, ...recovery.subagentPages]) {
+      next = applyHistoryPage(next, page, { updateCursorTurn: false });
+    }
+    if (recovery.subagentIndexResult) {
+      next = applySubagentsList(next, recovery.subagentIndexResult);
+    }
+    const timelines = { ...next.subagentTimelines };
+    const refreshed = new Set(recovery.subagentPages.map(page => page.subagentSessionId));
+    for (const [id, sub] of Object.entries(timelines)) {
+      if (!refreshed.has(id)) timelines[id] = { ...sub, hasLoadedHistory: false };
+    }
+    setState("timelinesByKey", key, toMutableTimeline({
+      ...next, lastEventSeq: recovery.resumeEventSeq, subagentTimelines: timelines,
+    }));
   };
 
   const mergeSubagentsList = (nodeId: string, result: SessionSubagentsListResult) => {
@@ -1276,7 +1309,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     const subId = frame.delta.subagentSessionId ?? null;
     if (subId === null) {
       const existingIdx = current.mainItems.findIndex(
-        (item) => item.itemKey === frame.delta.itemKey,
+        (item) => item.itemKey === frame.delta.itemKey && item.anchorSeq === frame.stamp.anchorSeq,
       );
       if (existingIdx !== -1) {
         const existingItem = current.mainItems[existingIdx];
@@ -1303,6 +1336,8 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
           existingIdx,
           produce((itemDraft) => {
             itemDraft.lastItemEventSeq = frame.stamp.eventSeq;
+            itemDraft.details = null;
+            itemDraft.display = frame.delta.display ?? itemDraft.display;
             itemDraft.isComplete = frame.delta.isComplete;
             itemDraft.text = nextText;
             if (frame.delta.delegation != null) {
@@ -1349,7 +1384,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
         "timelinesByKey",
         key,
         "mainItems",
-        reconcile(next.mainItems.map((it) => ({ ...it })), { key: "itemKey" }),
+        reconcile(next.mainItems.map((it) => ({ ...it })), { key: "anchorSeq" }),
       );
       if (shouldClearIdleWarning && next.lastEventSeq > prevLastEventSeq) {
         clearSessionIdleWarning(nodeId, frame.streamId);
@@ -1692,6 +1727,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     },
     setLoadingHistory,
     setStatusBanner,
+    commitRecovery,
     mergeHistoryPage,
     mergeSubagentsList,
     mergeStreamDelta,

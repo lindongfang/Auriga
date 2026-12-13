@@ -382,6 +382,8 @@ fn map_streamevent(
             cp::HarnessStreamEvent::TurnStarted { native_turn_id }
         }
         api::HarnessStreamEvent::Delta {
+            background,
+            display,
             item_key,
             subagent_session_id,
             kind,
@@ -389,6 +391,37 @@ fn map_streamevent(
             merge_mode,
             text_delta,
         } => cp::HarnessStreamEvent::Delta {
+            background,
+            display: display.map(|d| {
+                Box::new(auriga_protocol::DisplayFacts {
+                    reasoning_source: d.reasoning_source.map(|v| match v {
+                        api::ReasoningSource::Text => auriga_protocol::ReasoningSource::Text,
+                        api::ReasoningSource::Summary => auriga_protocol::ReasoningSource::Summary,
+                        api::ReasoningSource::Unknown => auriga_protocol::ReasoningSource::Unknown,
+                    }),
+                    block_index: d.block_index,
+                    format: d.format,
+                    call_id: d.call_id,
+                    category: d.category,
+                    target: d.target,
+                    status: d.status,
+                    exit_code: d.exit_code,
+                    input: d.input,
+                    output: d.output,
+                    started_at_ms: d.started_at_ms,
+                    ended_at_ms: d.ended_at_ms,
+                    first_output_at_ms: d.first_output_at_ms,
+                    size_decimal: d.size_decimal,
+                    fingerprint: d.fingerprint,
+                    model: d.model,
+                    effort: d.effort,
+                    failure_names: d.failure_names,
+                    test_count: d.test_count,
+                    files: d.files,
+                    input_loss: None,
+                    output_loss: None,
+                })
+            }),
             item_key,
             subagent_session_id,
             kind: kind.into_host(),

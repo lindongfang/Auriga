@@ -715,9 +715,13 @@ impl HeadlessHost {
         let sink = Arc::clone(&self.snapshot_write_adapter);
         let ts = self.transcript_store.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            sink.drain_and_shutdown();
-            if let Some(store) = ts {
-                let _ = store.shutdown();
+            if sink.drain_timeout(Duration::from_secs(5)).is_err() {
+                warn!("展示队列未完成排空，保留恢复标记");
+            }
+            if let Some(store) = ts
+                && store.shutdown().is_err()
+            {
+                warn!("展示写线程未确认全部提交");
             }
         })
         .await;
@@ -1075,7 +1079,7 @@ fn init_host_persistence(
         .map_err(|err| HostStartError::Runtime(format!("加载持久化节点身份失败：{err}")))?;
 
     let (transcript_store, recovery_adapter, snapshot_read_adapter, snapshot_write_adapter) =
-        open_transcript_adapters(&config.paths);
+        open_transcript_adapters(&config.paths, &control_store);
     let blob_lease_adapter = transcript_store.as_ref().map_or_else(
         || Arc::new(HostBlobLeaseAdapter::unavailable()),
         |ts| Arc::new(HostBlobLeaseAdapter::new(Arc::clone(ts))),
@@ -1748,6 +1752,7 @@ fn current_unix_ms() -> i64 {
 
 fn open_transcript_adapters(
     paths: &HostPaths,
+    control: &Arc<SqliteControlStore>,
 ) -> (
     Option<Arc<TranscriptStore>>,
     Arc<HostSnapshotRecoveryAdapter>,
@@ -1762,7 +1767,10 @@ fn open_transcript_adapters(
     match transcript_res {
         Ok(ts) => {
             let ts_arc = Arc::new(ts);
-            let sink = Arc::new(HostSnapshotWriteAdapter::new(Arc::clone(&ts_arc)));
+            let sink = Arc::new(HostSnapshotWriteAdapter::paired(
+                Arc::clone(&ts_arc),
+                control.clone(),
+            ));
             let rec = Arc::new(HostSnapshotRecoveryAdapter::with_write_barrier(
                 Arc::clone(&ts_arc),
                 Arc::clone(&sink),
@@ -1776,7 +1784,7 @@ fn open_transcript_adapters(
                 None,
                 Arc::new(HostSnapshotRecoveryAdapter::unavailable()),
                 Arc::new(HostSnapshotReadAdapter::unavailable()),
-                Arc::new(HostSnapshotWriteAdapter::unavailable()),
+                Arc::new(HostSnapshotWriteAdapter::degraded(control.clone())),
             )
         }
     }
