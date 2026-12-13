@@ -41,8 +41,8 @@ pub const DEFAULT_INLINE_MEDIA_MIN_BYTES: usize = 4_096;
 /// 正文外置至 `tz-*` 后保留在 SQLite 行内的紧凑预览最大字节数。
 pub const COMPACT_PREVIEW_MAX_BYTES: usize = 1_024;
 
-/// WP3 首尾滑动截断插入的显式标记。
-pub const TRUNCATION_MARKER: &str = "\n...[truncated by auriga-transcript-store]...\n";
+/// 已写入历史正文的滑动截断标记。追加时按原文识别，不能随包名变化。
+pub const TRUNCATION_MARKER: &str = "\n...[truncated by auriga-transcript]...\n";
 
 /// WP2 行内紧凑预览首尾折叠插入的显式标记。
 pub const OFFLOAD_PREVIEW_MARKER: &str = "\n...[offloaded]...\n";

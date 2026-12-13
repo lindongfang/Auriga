@@ -909,6 +909,70 @@ fn seed_trns_013_l0_and_replace(
 }
 
 #[test]
+fn append_to_legacy_truncated_item_after_reopen() -> Result<(), Box<dyn std::error::Error>> {
+    // 固定旧库载荷，不能引用当前实现的标记，否则包名变更会同时污染输入与预期。
+    const LEGACY_MARKER: &str = "\n...[truncated by auriga-transcript]...\n";
+    let root = unique_temp_dir("legacy-truncation");
+    let db = root.join("transcript.db");
+    let blobs = root.join("blobs");
+    let open = || {
+        TranscriptStore::open(
+            &db,
+            &blobs,
+            TranscriptStoreConfig {
+                max_item_persist_bytes: 4096,
+                inline_offload_threshold_bytes: 8192,
+                ..TranscriptStoreConfig::default()
+            },
+        )
+    };
+    let generation = TimelineGeneration::new(0x1301, 1);
+    let entry = |seq, text: &str| {
+        make_entry(
+            "legacy",
+            make_stamp(generation, seq, 1),
+            0,
+            TimelineItemKind::ToolCall,
+            DeltaMergeMode::Append,
+            text,
+        )
+    };
+    let head = "H".repeat(1622);
+    let tail = "T".repeat(4096 - head.len() - LEGACY_MARKER.len());
+    let store = open()?;
+    store.append_delta(entry(1, &format!("{head}{LEGACY_MARKER}{tail}")))?;
+    store.flush_session_clean("legacy")?;
+    store.shutdown()?;
+    assert_eq!(
+        Connection::open(&db)?.execute(
+            "UPDATE transcript_events SET truncated_bytes = 73 WHERE root_session_id = 'legacy'",
+            []
+        )?,
+        1
+    );
+
+    let reopened = open()?;
+    reopened.append_delta(entry(2, "!"))?;
+    reopened.flush_session_clean("legacy")?;
+    let page = reopened.query_turns_page(
+        "legacy",
+        generation,
+        TurnPageDirection::ForwardFromFirst,
+        None,
+        1,
+    )?;
+    reopened.shutdown()?;
+    fs::remove_dir_all(root)?;
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].truncated_bytes, 74);
+    assert_eq!(
+        page.items[0].text,
+        format!("{head}{LEGACY_MARKER}{}!", &tail[1..])
+    );
+    Ok(())
+}
+
+#[test]
 fn trns_013_config_bounds_sliding_head_tail_truncation_and_l0_preservation() {
     let root = unique_temp_dir("trns013");
     fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
