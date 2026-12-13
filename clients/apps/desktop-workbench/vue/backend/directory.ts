@@ -1,6 +1,6 @@
 import { MultiNodeSessionManager } from "@auriga/contract-client";
 import type { ServerFrame, SessionSummary, WelcomeFrame } from "@auriga/contract-client";
-import type { DirectoryEvent, DirectoryStatus } from "../shared/directory";
+import type { DirectoryEvent, DirectoryNode, DirectoryStatus } from "../shared/directory";
 import type { DirectoryBridge, ReleaseListener, RemoteState } from "./desktop";
 import { nodeApi, remoteSummary } from "./api/nodes";
 import { systemApi, type SystemApi } from "./api/system";
@@ -20,6 +20,8 @@ interface Connection {
   system?: SystemApi;
   receive?: (frame: ServerFrame) => void;
   unsubscribe?: () => void;
+  stopHost?: () => void;
+  host?: DirectoryNode["host"];
 }
 
 export function connectDirectory(bridge: DirectoryBridge, emit: (event: DirectoryEvent) => void) {
@@ -29,12 +31,17 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
   const listeners = new Set<ReleaseListener>();
   let localId: string | undefined;
   let disconnected = false;
+  let disconnectRevision = 0;
+  let connecting = false;
   let closed = false;
 
   function release(id: string, online = false) {
     const entry = connections.get(id);
     connections.delete(id);
-    if (online) entry?.unsubscribe?.();
+    if (online) {
+      entry?.unsubscribe?.();
+      entry?.stopHost?.();
+    }
     manager.removeNode(id);
   }
 
@@ -49,6 +56,11 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     publish(node.nodeId, "disconnected");
   });
 
+  function updateHost(id: string, entry: Connection, host: DirectoryNode["host"]) {
+    if (closed || connections.get(id) !== entry) return;
+    entry.host = host;
+    emit({ type: "host", nodeId: id, epoch: entry.epoch, host });
+  }
   function publish(nodeId: string, status: DirectoryStatus, rows: readonly SessionSummary[] = []) {
     if (closed) return;
     const local = localId === nodeId;
@@ -58,7 +70,7 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     const api = connections.get(nodeId)?.system;
     const settings = api?.valid() ? (api.local ? "local" : "remote") :
       status === "restricted" && remotes.get(nodeId)?.grantedScope === "remote_notifier" ? "basic" : undefined;
-    emit({ type: "node", node: { nodeId, label, local, remote: remoteSummary(remotes.get(nodeId)), status, sessions, epoch, settings } });
+    emit({ type: "node", node: { nodeId, label, local, host: connections.get(nodeId)?.host, remote: remoteSummary(remotes.get(nodeId)), status, sessions, epoch, settings } });
   }
 
   async function open(welcome: WelcomeFrame) {
@@ -100,6 +112,15 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
       if (!active()) return;
       const valid = () => active() && !watchFailed;
       entry.system = systemApi(manager, nodeId, valid, local, welcome.productVersion);
+      if (local && bridge.lifecycle) {
+        const unavailable = () => updateHost(nodeId, entry, undefined);
+        entry.stopHost = manager.subscribeWatch(nodeId, "host_status", ({ state }) => {
+          if (state.nodeId !== nodeId || ![state.activeSessions, state.trustTamperedCount].every(n => Number.isSafeInteger(n) && n >= 0))
+            return unavailable();
+          updateHost(nodeId, entry, { active: state.activeSessions, degraded: state.keyProtection === "degraded_key_file",
+            tampered: state.trustTamperedCount });
+        }, { onClose: unavailable, onError: unavailable });
+      }
       if (admin) {
         publish(nodeId, "restricted");
         return;
@@ -152,11 +173,30 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
 
   function disconnectLocal() {
     if (closed) return;
+    disconnectRevision++;
     disconnected = true;
     if (localId) {
       release(localId);
       publish(localId, "disconnected");
     }
+  }
+
+  async function reconnect() {
+    const shell = bridge.lifecycle;
+    if (!shell || closed || connecting || !disconnected || !localId) return false;
+    const ticket = disconnectRevision;
+    connecting = true;
+    try {
+      const next = await shell.reconnect();
+      if (closed || ticket !== disconnectRevision || next.connected !== true || !next.nodeId ||
+          !["local_owner", "local_admin"].includes(next.grantedScope) || remotes.has(next.nodeId)) return false;
+      if (localId !== next.nodeId) emit({ type: "removed", nodeId: localId });
+      localId = next.nodeId;
+      disconnected = false;
+      await open(next);
+      return !closed && !disconnected && ticket === disconnectRevision && !!connections.get(next.nodeId)?.system?.valid();
+    } catch { return false; }
+    finally { connecting = false; }
   }
 
   function dispose() {
@@ -220,5 +260,5 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     const entry = connections.get(nodeId);
     return entry?.epoch === epoch && entry.system?.valid() ? entry.system : undefined;
   }
-  return { dispose, sessions, system, nodeApi: pool.api };
+  return { dispose, reconnect, sessions, system, nodeApi: pool.api };
 }

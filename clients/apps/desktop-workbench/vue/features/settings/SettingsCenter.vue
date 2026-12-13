@@ -126,14 +126,30 @@ watch(() => props.actions, () => { path.value = ""; });
           <p>{{ modifier }} + , 打开设置</p><p>Esc 逐层返回</p>
           <p>@ 引用工作区文件</p><p>{{ modifier }} + F 搜索审阅代码</p>
         </template>
-        <NodesPanel v-else-if="s.tab === '节点连接' && !basic" :actions="connections" :nodes="nodes" />
+        <template v-else-if="s.tab === '节点连接' && !basic">
+          <template v-if="local">
+            <h3>本机宿主 · {{ node.nodeId }}</h3>
+            <p v-if="node.host">活跃会话 {{ node.host.active }} · 信任异常 {{ node.host.tampered }}
+              {{ node.host.degraded ? "密钥保护已降级" : "" }}</p>
+            <p v-else>尚无宿主状态摘要</p>
+            <button ref="trigger" :disabled="s.busy || actions.stopping()" @click="ask">
+              {{ actions.stopping() ? "等待宿主断开" : "停止本机宿主" }}
+            </button>
+          </template>
+          <NodesPanel :actions="connections" :nodes="nodes" />
+        </template>
         <template v-else>
           <p v-if="s.tab === '通用'">全局用量不可用，当前宿主未提供完整统计。</p>
           <p>{{ s.tab }}设置尚未迁移</p>
         </template>
       </div>
     </div>
-    <ModalFrame v-if="s.confirmation" title="确认冷态瘦身" @cancel="s.confirmation = false">
+    <ModalFrame v-if="s.confirmation && local && s.tab === '节点连接'" title="确认停止本机宿主" @cancel="s.confirmation = false">
+      <p>目标节点 {{ node.nodeId }}。停机将关闭本机后台服务，影响正在运行的任务和连接。之后可显式重新连接宿主。</p>
+      <button @click="s.confirmation = false">取消</button>
+      <button @click="actions.shutdown">确认停机</button>
+    </ModalFrame>
+    <ModalFrame v-if="s.confirmation && s.tab === '存储空间'" title="确认冷态瘦身" @cancel="s.confirmation = false">
       <p>目标节点 {{ node.label }}（{{ node.nodeId }}）。仅折叠冷态过程，保留主对话和图像附件。折叠的过程不可恢复。</p>
       <button @click="s.confirmation = false">取消</button>
       <button @click="actions.confirm">确认瘦身</button>

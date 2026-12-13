@@ -38,6 +38,11 @@ export interface DirectoryBridge {
   bootstrap(): Promise<WelcomeFrame & { connected: boolean }>;
   remotes(): Promise<RemoteState[]>;
   send(nodeId: string | null, frame: ClientFrame): Promise<void>;
+  lifecycle?: {
+    onGuard(show: (summary: unknown) => void): Promise<ReleaseListener>;
+    close(): Promise<void>;
+    reconnect(): Promise<WelcomeFrame & { connected: boolean }>;
+  };
   connections?: {
     submit(rawCode: string, label: string | null): Promise<PairResult>;
     poll(pairingSessionId: string): Promise<PairResult>;
@@ -57,6 +62,14 @@ export function desktopBridge(): DirectoryBridge {
     },
     bootstrap: () => invoke("desktop_bootstrap_state"),
     remotes: () => invoke("desktop_remote_nodes_list"),
+    lifecycle: {
+      async onGuard(show) {
+        if (!isTauri()) throw new Error("桌面宿主不可用");
+        return listen("auriga://close-guard-active", event => show(event.payload));
+      },
+      close: () => invoke("desktop_confirm_close_window"),
+      reconnect: () => invoke("desktop_reconnect_host"),
+    },
     connections: {
       submit: (rawCode, label) => invoke("desktop_submit_pairing", { rawCode, label }),
       poll: pairingSessionId => invoke("desktop_poll_pairing", { pairingSessionId }),

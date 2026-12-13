@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, shallowRef, watch } from "vue";
+import ModalFrame from "./ui/ModalFrame.vue";
+import { windowLifecycle } from "./app/runtime/lifecycle";
+import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, watch } from "vue";
 import { nodeActions } from "./actions/nodes";
 import { SettingsCenter } from "./features/settings";
 import { settingsActions, type Settings } from "./actions/system";
@@ -13,7 +15,11 @@ import { desktopBridge } from "./backend/desktop";
 import { startDirectory } from "./app/runtime/directory";
 import SessionDirectory from "./shell/SessionDirectory.vue";
 
-const { nodes, error, dispose, sessions, system, nodeApi } = startDirectory(desktopBridge());
+const bridge = desktopBridge();
+const { nodes, error, dispose, sessions, system, nodeApi, reconnect } = startDirectory(bridge);
+const lifecycle = windowLifecycle(bridge, reconnect);
+const win = lifecycle.state;
+const offline = computed(() => nodes.value.some(n => n.local && n.status === "disconnected"));
 const streams = windowStreams();
 const turns = windowTurns();
 const active = shallowRef<{ node: DirectoryNode; actions: Management } | null>(null);
@@ -85,7 +91,7 @@ function leave() {
 
 watch(nodes, (rows, previous) => {
   for (const old of previous) {
-    if (old.local) continue;
+    if (old.local && rows.some(n => n.local && n.nodeId === old.nodeId)) continue;
     const next = rows.find(n => n.nodeId === old.nodeId);
     if (!next || old.remote?.added !== next.remote?.added) {
       const removed = { ...old, status: "restricted" as const, sessions: [] };
@@ -117,6 +123,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("online", connections.probe);
   window.removeEventListener("focus", connections.probe);
   document.removeEventListener("visibilitychange", visible);
+  lifecycle.dispose();
   connections.dispose();
   dismiss();
   active.value?.actions.dispose();
@@ -127,10 +134,27 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <p v-if="win.listenerFailed && error !== 'host'" role="alert">无法监听窗口关闭确认</p>
+  <div v-if="offline" role="alert" class="offline">
+    本机宿主已断开。重连可能重新启动宿主。{{ win.connectError }}
+    <button :disabled="win.connecting" @click="lifecycle.connect">{{ win.connecting ? "重连中…" : "重新连接宿主" }}</button>
+  </div>
   <p v-if="operationNotice" role="alert">{{ operationNotice }} <button @click="operationNotice = ''">知道了</button></p>
   <p v-if="notice" role="alert">{{ notice }}</p>
   <SessionDirectory v-show="!active" :nodes="nodes" :error="error" @manage="enter" @settings="configure" />
   <SessionWorkspace v-if="active" :node="active.node" :actions="active.actions" @leave="leave" @settings="configure" />
   <SettingsCenter v-if="settings" :connections="connections" :node="settings.node" :actions="settings.actions" :nodes="nodes"
                   @close="dismiss" @switch="configure" />
+  <ModalFrame v-if="win.guard" title="确认关闭窗口" @cancel="lifecycle.cancel">
+    <p>{{ win.guard }}</p>
+    <p v-if="win.closeError" role="alert">{{ win.closeError }}</p>
+    <button :disabled="win.closing" @click="lifecycle.cancel">取消</button>
+    <button :disabled="win.closing" @click="lifecycle.close">确认关闭</button>
+  </ModalFrame>
 </template>
+
+<style scoped>
+.offline { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 8px; font-size: 14px; }
+button { padding: 8px 12px; border-radius: 8px; color: var(--accent); }
+button:hover { background: var(--row-hover); }
+</style>

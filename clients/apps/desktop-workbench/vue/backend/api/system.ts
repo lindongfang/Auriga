@@ -25,6 +25,7 @@ export function systemApi(manager: MultiNodeSessionManager, nodeId: string, vali
     return crypto.randomUUID();
   }
   let writing = false;
+  let stopping = false;
   async function write<T>(submit: () => Promise<T>) {
     if (writing) throw new Error("操作进行中");
     writing = true;
@@ -38,6 +39,13 @@ export function systemApi(manager: MultiNodeSessionManager, nodeId: string, vali
     gateway: gatewayApi(manager, nodeId, () => id(true), write),
     drivers: driverApi(manager, nodeId, () => id(true), write, () => writing),
     local, valid, version: version ? safe(version) : "未提供",
+    stopping: () => stopping,
+    shutdown: () => write(async () => {
+      if (stopping) throw new Error("正在停机");
+      const r = await manager.sendCommand(nodeId, id(true), "host_shutdown", {});
+      if (r.accepted === true) stopping = true;
+      return stopping;
+    }),
     async stats() {
       const data = await manager.sendCommand(nodeId, id(), "storage_stats", {});
       return {

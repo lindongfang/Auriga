@@ -10,7 +10,12 @@ export function createDirectory() {
       return;
     }
     if (event.type === "removed") {
-      nodes.value = nodes.value.filter(n => n.local || n.nodeId !== event.nodeId);
+      nodes.value = nodes.value.filter(n => n.nodeId !== event.nodeId);
+      return;
+    }
+    if (event.type === "host") {
+      nodes.value = nodes.value.map(n => n.local && n.nodeId === event.nodeId && n.epoch === event.epoch
+        ? { ...n, host: event.host } : n);
       return;
     }
     const next = event.node;

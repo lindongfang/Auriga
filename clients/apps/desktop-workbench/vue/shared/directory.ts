@@ -21,6 +21,7 @@ export interface DirectoryNode {
   readonly nodeId: string;
   readonly label: string;
   readonly local: boolean;
+  readonly host?: { active: number; degraded: boolean; tampered: number } | undefined;
   readonly settings?: "local" | "remote" | "basic" | undefined;
   readonly status: DirectoryStatus;
   readonly sessions: readonly {
@@ -43,5 +44,6 @@ export type SessionRow = DirectoryNode["sessions"][number];
 
 export type DirectoryEvent =
   | { type: "node"; node: DirectoryNode }
+  | { type: "host"; nodeId: string; epoch: string; host: DirectoryNode["host"] }
   | { type: "removed"; nodeId: string }
   | { type: "error"; source: "host" | "remotes" };

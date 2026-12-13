@@ -76,7 +76,20 @@ export function settingsActions(api?: SystemApi, interrupted?: (scope: string) =
       if (active(ticket)) state.backup = result;
     }, "备份结果未知，请先核对目标文件");
   }
-  return { state, gateway, drivers, select, refresh, doctor, backup, confirm, version: api?.version ?? "未提供",
+  function shutdown() {
+    if (!api?.local || api.stopping() || !state.confirmation || state.tab !== "节点连接") return;
+    state.confirmation = false;
+    return run("节点连接", async (port, ticket) => {
+      try {
+        const accepted = await port.shutdown();
+        if (active(ticket)) state.notice = accepted ? "宿主已受理停机请求，等待断开" : "宿主未受理停机请求";
+      } catch (error) {
+        if (!port.rejected(error)) throw error;
+        if (active(ticket)) state.notice = "宿主拒绝停机请求";
+      }
+    }, "停机结果未知，请核对宿主状态");
+  }
+  return { state, shutdown, stopping: () => api?.stopping(), gateway, drivers, select, refresh, doctor, backup, confirm, version: api?.version ?? "未提供",
     dispose() { closed = true; clear(); } };
 }
 export type Settings = ReturnType<typeof settingsActions>;
