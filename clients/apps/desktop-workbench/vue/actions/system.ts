@@ -5,9 +5,9 @@ import { backupPath } from "../shared/system";
 
 type Result<K extends "stats" | "compact" | "doctor" | "backup"> = Awaited<ReturnType<SystemApi[K]>>;
 
-export function settingsActions(api?: SystemApi) {
+export function settingsActions(api?: SystemApi, interrupted?: () => void) {
   const state = operationState<Result<"stats">, Result<"compact">, Result<"doctor">, Result<"backup">>();
-  const drivers = driverActions(api);
+  const drivers = driverActions(api, interrupted);
   let version = 0;
   let closed = false;
   const active = (ticket: number) => !closed && version === ticket && api?.valid();

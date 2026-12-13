@@ -17,6 +17,7 @@ const streams = windowStreams();
 const turns = windowTurns();
 const active = shallowRef<{ node: DirectoryNode; actions: Management } | null>(null);
 const notice = shallowRef("");
+const driverNotice = shallowRef("");
 let opener: HTMLElement | null = null;
 
 const settings = shallowRef<{ node: DirectoryNode; actions: Settings }>();
@@ -31,7 +32,9 @@ function configure(node: DirectoryNode, target?: EventTarget | null) {
   if (!api && node.settings !== "basic") return;
   const tab = settings.value?.actions.state.tab;
   dismiss();
-  const actions = settingsActions(api);
+  const actions = settingsActions(api, () => {
+    driverNotice.value = "本机驱动操作结果未知，请重新打开智能体驱动核对。";
+  });
   settings.value = { node, actions };
   if (node.settings === "basic") actions.select("外观");
   else if (tab === "存储空间") void actions.select(tab);
@@ -95,6 +98,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <p v-if="driverNotice" role="alert">{{ driverNotice }} <button @click="driverNotice = ''">知道了</button></p>
   <p v-if="notice" role="alert">{{ notice }}</p>
   <SessionDirectory v-show="!active" :nodes="nodes" :error="error" @manage="enter" @settings="configure" />
   <SessionWorkspace v-if="active" :node="active.node" :actions="active.actions" @leave="leave" @settings="configure" />

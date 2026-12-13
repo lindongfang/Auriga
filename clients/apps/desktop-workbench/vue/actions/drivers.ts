@@ -3,14 +3,15 @@ import { driverState } from "../models/drivers";
 import { driverUpdate, type DriverDraft } from "../shared/drivers";
 
 type Port = SystemApi["drivers"];
-export function driverActions(api?: SystemApi) {
+export function driverActions(api?: SystemApi, interrupted?: () => void) {
   const state = driverState<Awaited<ReturnType<Port["list"]>>>();
   let generation = 0;
   let open = false;
   function clear() {
+    if (state.submitting) interrupted?.();
     open = false;
     generation++;
-    Object.assign(state, { list: null, busy: false, notice: "", removing: "", result: "" });
+    Object.assign(state, { list: null, busy: false, submitting: false, notice: "", removing: "", result: "" });
   }
   const available = () => open && api?.local && api.valid() && !state.busy;
   async function run(write?: (port: Port) => Promise<string>) {
@@ -18,20 +19,26 @@ export function driverActions(api?: SystemApi) {
     const ticket = ++generation;
     const current = () => open && ticket === generation && api.valid();
     state.busy = true;
+    state.submitting = !!write;
     state.notice = state.removing = state.result = "";
     state.list = null;
     try {
       if (write) {
         const result = await write(api.drivers);
         if (!current()) return;
+        state.submitting = false;
         state.result = result;
       }
       const list = await api.drivers.list();
       if (current()) state.list = list;
-    } catch {
+    } catch (error) {
+      if (current() && state.submitting && api.drivers.rejected(error)) {
+        state.notice = "宿主拒绝操作，请核对驱动配置与权限后刷新";
+        return;
+      }
       if (current()) state.notice = state.result ? "刷新驱动列表失败，请手动刷新" :
         write ? "操作结果未知，请先刷新核对" : "读取驱动失败，请稍后刷新";
-    } finally { if (current()) state.busy = false; }
+    } finally { if (current()) state.busy = state.submitting = false; }
   }
   function save(draft: DriverDraft, editing?: string) {
     const list = state.list;

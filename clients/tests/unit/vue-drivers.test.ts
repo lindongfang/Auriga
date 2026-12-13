@@ -114,7 +114,7 @@ it.each([true, false])("VDRV-003 重载失败与回读失败分开 %s", async er
   await tick();
   if (!error) f.reply("harness_config_list", {}, true);
   await pending;
-  expect(f.state.notice).toContain(error ? "未知" : "刷新驱动列表失败");
+  expect(f.state.notice).toContain(error ? "宿主拒绝" : "刷新驱动列表失败");
   expect(JSON.stringify(f.state)).not.toContain("private-marker");
   f.drivers.reload();
   expect(f.commandsFor("harness_reload_env")).toHaveLength(1);

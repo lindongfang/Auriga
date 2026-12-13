@@ -24,6 +24,8 @@ SC1、SC2、SC3。不修改启动或下行协议，不运行安装命令、登�
 | 编辑 | `harness_config_update {harnessId, enabled, customProgram, defaultPermissionMode}` | 只提交已保存配置或用户选择，未修改的可选参数省略，原生默认不从观测回写 |
 | 移除、重载 | `harness_config_remove {harnessId}`、`harness_reload_env {}` | 仅显式请求，不改变会话启动及 turn/start，不注入环境变量 |
 
+- R1 修订。原先断连关闭设置时同步释放了未确认写入状态。离开驱动页或断连时将尚未取得回执的写入提示交给窗口，避免误报纯读取及写入成功后的回读。明确拒绝与未确认结果分别处理。
+
 ## Risks / Trade-offs
 
 只读引导不能替用户安装或登录，模拟桥不证明真实重载结果。配置实际生效由宿主裁决。

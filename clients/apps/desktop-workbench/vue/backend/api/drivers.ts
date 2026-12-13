@@ -1,9 +1,14 @@
+import { ContractCommandError } from "@auriga/contract-client";
 import type { HarnessConfigUpdateParams, MultiNodeSessionManager } from "@auriga/contract-client";
 import type { Driver } from "../../shared/drivers";
 
 export function driverApi(manager: MultiNodeSessionManager, node: string, request: () => string,
   write: <T>(submit: () => Promise<T>) => Promise<T>, writing: () => boolean) {
   return {
+    rejected(error: unknown) {
+      return error instanceof ContractCommandError &&
+        ["unauthorized", "invalid_request", "capability_unsupported"].includes(error.category);
+    },
     async list() {
       if (writing()) throw new Error("请在操作结束后刷新");
       const result = await manager.sendCommand(node, request(), "harness_config_list", {});

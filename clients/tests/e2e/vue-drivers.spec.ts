@@ -1,10 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 
-async function candidate(page: Page, admin = false) {
+async function candidate(page: Page, admin = false, disconnect = "") {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", e => { if (e.type() === "error" || e.text().includes("private-marker")) errors.push(e.type()); });
-  await page.addInitScript(admin => {
+  await page.addInitScript(({ admin, disconnect }) => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const events = new Map<string, number>();
     const calls: string[] = [];
@@ -36,6 +36,10 @@ async function candidate(page: Page, admin = false) {
           const { action, payload } = f.command;
           const id = args.nodeId ?? "L";
           calls.push(id + "/" + action);
+          if (action === disconnect) {
+            callbacks.get(events.get("auriga://host-disconnected")!)!({ payload: "private-marker" });
+            return;
+          }
           if (/^harness_(config_update|config_remove|reload_env)$/.test(action)) writes.push(payload);
           if (action === "harness_config_update") {
             const i = harnesses.findIndex(h => h.harnessId === payload.harnessId);
@@ -54,7 +58,7 @@ async function candidate(page: Page, admin = false) {
         },
       },
     });
-  }, admin);
+  }, { admin, disconnect });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const calls = () => page.evaluate(() => (window as Window & { calls: string[] }).calls);
@@ -63,7 +67,7 @@ async function candidate(page: Page, admin = false) {
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(dialog).toBeVisible();
   const finish = async () => {
-    await expect(dialog).not.toContainText("private-marker");
+    await expect(page.locator("body")).not.toContainText("private-marker");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
       document.documentElement.scrollHeight <= innerHeight)).toBe(true);
     expect(errors).toEqual([]);
@@ -71,6 +75,16 @@ async function candidate(page: Page, admin = false) {
   const writes = () => page.evaluate(() => (window as Window & { writes: unknown[] }).writes);
   return { button, dialog, calls, finish, writes };
 }
+
+for (const write of [true, false]) test("VDRV-003 驱动断连只提示在途写入 " + write, async ({ page }) => {
+  const { button, dialog, calls, finish } = await candidate(page, false, write ? "harness_reload_env" : "harness_config_list");
+  await button("智能体驱动").click();
+  if (write) await button("重载环境并平滑重启").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(/本机驱动操作结果未知/)).toHaveCount(write ? 1 : 0);
+  expect((await calls()).filter(c => c.endsWith("harness_reload_env"))).toHaveLength(write ? 1 : 0);
+  await finish();
+});
 
 for (const width of [1280, 390]) for (const theme of ["daylight", "obsidian", "slate"]) {
   test("VDRV-001 至 VDRV-003 本机驱动 " + width + theme, async ({ page }) => {
