@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | 54bb61f9 与六产物，PV1 通过，独立 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | passed | 4feedc5bc53722093f07bb1b70aa4c97e49b833b，R1 复核通过，独立验收通过 |
 
 ## Main E2E
 
@@ -54,8 +54,14 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VSBR-R1-01 | reviewer | minor | 23b967cf | 补齐 1280×800、390×600、溢出与控制台异常断言 | 4feedc5b | closed | R1 复核与独立双内核 8 项通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VSBR-001 | tester | 4feedc5bc53722093f07bb1b70aa4c97e49b833b | passed | 跨平台目录消歧、折叠、搜索和原路径操作通过 |
+| VSBR-002 | tester | 4feedc5bc53722093f07bb1b70aa4c97e49b833b | passed | 状态优先级、筛选和保留选中行通过 |
+| VSBR-003 | tester | 4feedc5bc53722093f07bb1b70aa4c97e49b833b | passed | 两种窗口、节点隔离、归档与命令跳转通过 |
+
+独立 tester 在 23b967cf 上通过 PV1、静态 19、单测 549、构建 2、双内核 410。4feedc5b 仅改测试与用例说明，独立复验 PV1 与双内核侧栏 8 项通过。证据在 `testing/runs/organize-vue-sidebar/tester-*.log`。使用模拟桌面桥，未验证实机或真实驱动。
