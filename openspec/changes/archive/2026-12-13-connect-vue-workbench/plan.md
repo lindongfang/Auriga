@@ -35,7 +35,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 权限与生命周期 [Lens-Frontend] 入口隔离 | PV1 通过且高危闭环 | passed | R1 核对 85424660 基线上的六份制品及 PV1 通过记录。对照宿主预握手、授权和连接代次、三入口隔离及双内核验收，增量核对同代次事件优先策略和 VCON-005 两组乱序断言，无 blocker 或 major。 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 重连和授权 [Lens-Frontend] 构建边界与界面 | 同提交独立验收通过且高危闭环 | pending | 待提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 重连和授权 [Lens-Frontend] 构建边界与界面 | 同提交独立验收通过且高危闭环 | passed | e5f109e5f242d62e64ab932a61635384418d1cdf，R1 -> R2，R2 点状遗漏同会话复核通过，独立验收通过 |
 
 ## Main E2E
 
@@ -57,11 +57,21 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| VCON-R1-01 | reviewer | minor | 24f16ecc | 缺少同代次旧枚举前已收到摘要及同桥重挂断言 | — | open | 已补回归，待复核 |
-| VCON-R1-02 | reviewer | major | 24f16ecc | 同步或异步解绑失败导致未处理错误 | — | open | 两项负例先失败，见 testing/runs/connect-vue-workbench/red.log |
-| VCON-R2-01 | reviewer | blocker | cf53e087 | 解绑内断言可能被捕获且集合去重 | — | open | 改为外部逐项比较全部调用并补重复记录反例 |
+| VCON-R1-01 | reviewer | minor | 24f16ecc | 缺少同代次旧枚举前已收到摘要及同桥重挂断言 | cf53e087 | closed | R1 和 tester 复核通过。 已补回归 |
+| VCON-R1-02 | reviewer | major | 24f16ecc | 同步或异步解绑失败导致未处理错误 | cf53e087 | closed | R1 和 tester 复核通过。 两项负例先失败，见 testing/runs/connect-vue-workbench/red.log |
+| VCON-R2-01 | reviewer | blocker | cf53e087 | 解绑内断言可能被捕获且集合去重 | e5f109e5 | closed | R2 和 tester 复核通过。 改为外部逐项比较全部调用并补重复记录反例 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VCON-001 | tester | e5f109e5f242d62e64ab932a61635384418d1cdf | passed | 三入口模块及产物隔离 |
+| VCON-002 | tester | e5f109e5f242d62e64ab932a61635384418d1cdf | passed | 监听注册与启动屏障 |
+| VCON-003 | tester | e5f109e5f242d62e64ab932a61635384418d1cdf | passed | 节点权限与同键隔离 |
+| VCON-004 | tester | e5f109e5f242d62e64ab932a61635384418d1cdf | passed | 推送、列表及订阅失败 |
+| VCON-005 | tester | e5f109e5f242d62e64ab932a61635384418d1cdf | passed | 换代及同代迟到枚举 |
+| VCON-006 | tester | e5f109e5f242d62e64ab932a61635384418d1cdf | passed | 释放与同桥重挂 |
+| VCON-007 | tester | e5f109e5f242d62e64ab932a61635384418d1cdf | passed | 双内核候选和无桥分支 |
+| VCON-008 | tester | e5f109e5f242d62e64ab932a61635384418d1cdf | passed | Windows 隔离壳本机在线及空列表 |
+
+独立验收 在 24f16ecc 全量通过 17 项静态检查、220 项单测、2 项构建测试、140 项双内核回归及 Windows 真实宿主握手与空列表。cf53e087 增量通过 26 项候选单测、候选构建、4 项双内核用例，独立审查者注入解绑拒绝验证 4 个正常及 3 个部分注册句柄各调用一次，无未处理拒绝。开发复验 Windows 本机空列表通过。e5f109e5 仅修测试和计划，独立复测 27 项候选单测通过，其他沿用此前结论。日志位于 testing/runs/connect-vue-workbench/。未运行真实远程、驱动、macOS 或 Linux 实机。
