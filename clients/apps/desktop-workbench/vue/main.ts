@@ -1,6 +1,7 @@
 import { createApp } from "vue";
 import App from "./App.vue";
 import "./ui/theme.css";
+import "./shell/layout/workbench.css";
 
 const app = createApp(App);
 app.mount("#workbench");

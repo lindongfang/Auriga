@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, nextTick, ref } from "vue";
 import type { Cell } from "./window";
 import MarkdownText from "../../ui/MarkdownText.vue";
 import type { ApprovalActions } from "../../actions/approval";
@@ -8,6 +8,22 @@ import GateCard from "./GateCard.vue";
 
 const props = defineProps<{ cell: Cell; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
 const item = computed(() => props.cell.item.value);
+const emit = defineEmits<{ inspect: [key: string, origin: HTMLElement] }>();
+const source = ref<HTMLElement>();
+const menu = ref<HTMLButtonElement>();
+const open = ref(false);
+function showMenu() {
+  open.value = true;
+  void nextTick(() => menu.value?.focus());
+}
+function closeMenu() {
+  open.value = false;
+  source.value?.focus();
+}
+function inspect() {
+  if (source.value) emit("inspect", item.value.itemKey, source.value);
+  open.value = false;
+}
 const kinds: Record<string, string> = {
   user_prompt: "你", assistant_message: "助手", reasoning_block: "思考", tool_call: "工具调用",
   subagent_delegation: "子会话", approval_card: "审批", file_diff: "文件变更", turn_usage: "用量",
@@ -16,7 +32,10 @@ const kinds: Record<string, string> = {
 </script>
 
 <template>
-  <article :class="{ mine: item.kind === 'user_prompt' }">
+  <article ref="source" tabindex="0" :class="{ mine: item.kind === 'user_prompt' }"
+           @contextmenu.prevent="showMenu" @keydown.shift.f10.self.prevent="showMenu" @keydown.context-menu.self.prevent="showMenu">
+    <button v-if="open" ref="menu" class="inspect" @mousedown.prevent @click="inspect" @blur="open = false"
+            @keydown.esc.stop.prevent="closeMenu">检查消息数据</button>
     <template v-if="item.kind === 'diagnostic_notice' || item.diagnosticNotice">
       <small>诊断</small><div class="body">{{ item.diagnosticNotice?.summary || "暂无诊断摘要" }}</div>
     </template>
@@ -38,6 +57,8 @@ const kinds: Record<string, string> = {
 </template>
 
 <style scoped>
+.inspect { position: sticky; top: 0; background: var(--bg-elevated); border: 1px solid var(--divider);
+  padding: 8px 12px; border-radius: 8px; color: var(--accent); }
 article { margin: 16px auto 26px; max-width: 760px; overflow-wrap: anywhere; }
 small { display: block; font-weight: 600; margin-bottom: 6px; }
 .body { white-space: pre-wrap; line-height: 1.75; }

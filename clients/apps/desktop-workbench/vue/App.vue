@@ -5,7 +5,7 @@ import { windowStreams } from "./actions/streams";
 import { windowTurns } from "./actions/turn";
 import { approvalsFor } from "./actions/approval";
 import type { DirectoryNode } from "./shared/directory";
-import { SessionWorkspace } from "./features/sessions";
+import SessionWorkspace from "./shell/SessionWorkspace.vue";
 import { desktopBridge } from "./backend/desktop";
 import { startDirectory } from "./app/runtime/directory";
 import SessionDirectory from "./shell/SessionDirectory.vue";

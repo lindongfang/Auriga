@@ -1,1 +1,1 @@
-export { default as SessionWorkspace } from "./SessionWorkspace.vue";
+export type { Management } from "../../actions/management";

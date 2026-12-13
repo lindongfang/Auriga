@@ -7,7 +7,7 @@ import GateCard from "./GateCard.vue";
 import type { ApprovalActions } from "../../actions/approval";
 
 const props = defineProps<{ timeline: Timeline; approvals: ApprovalActions | undefined }>();
-const emit = defineEmits<{ earlier: [] }>();
+const emit = defineEmits<{ earlier: []; inspect: [key: string, origin: HTMLElement] }>();
 const box = ref<HTMLElement>();
 const content = ref<HTMLElement>();
 const bound = shallowRef<ReturnType<typeof bindWindow>>();
@@ -142,7 +142,8 @@ onBeforeUnmount(() => {
         <p v-if="timeline.reading && !timeline.history" role="status">正在读取历史…</p>
         <p v-else-if="timeline.history && !bound.state.total">暂无历史消息</p>
         <MessageRow v-for="cell in bound.state.cells" :key="cell.key" :cell="cell"
-                    :approvals="approvals" :gates="bound.state.gates" />
+                    :approvals="approvals" :gates="bound.state.gates"
+                    @inspect="(key, origin) => emit('inspect', key, origin)" />
         <button v-if="bound.state.start + WINDOW_SIZE < bound.state.total" @click="jump(bound.state.start + WINDOW_SIZE)">下一组消息</button>
         <GateCard v-for="item in bound.state.children" :key="item.lastItemEventSeq" class="child-gate"
                   :item="item" :actions="approvals" :gates="bound.state.gates" />

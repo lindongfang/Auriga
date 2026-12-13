@@ -12,7 +12,7 @@
 
 `resolve-vue-gates` 为普通会话主时间线加入[审批与提问操作](../../../clients/apps/desktop-workbench/vue/actions/approval.ts)，包括冒泡来源、表单与本机网页授权。VGAT-001 至 006 对应[单元测试](../../../clients/tests/unit/vue-gates.test.ts)、[双内核测试](../../../clients/tests/e2e/vue-gates.spec.ts)和[验证说明](../../../testing/guides/vue-workbench.md#审批与提问)。完整过程密度、子会话展开与跳转、真实设备和驱动仍待核销。
 
-`manage-vue-sessions` 通过[会话管理页](../../../clients/apps/desktop-workbench/vue/features/sessions/SessionWorkspace.vue)和[操作层](../../../clients/apps/desktop-workbench/vue/actions/management.ts)覆盖普通目录新建、切换、重命名、归档、恢复、确认删除及主会话历史快照。见[单元验证](../../../clients/tests/unit/vue-management.test.ts)与[双内核验证](../../../clients/tests/e2e/vue-management.spec.ts)。会话写入仅由测试替身验证。工作树及旧版完整导航仍待迁移。
+`manage-vue-sessions` 通过[会话管理页](../../../clients/apps/desktop-workbench/vue/shell/SessionWorkspace.vue)和[操作层](../../../clients/apps/desktop-workbench/vue/actions/management.ts)覆盖普通目录新建、切换、重命名、归档、恢复、确认删除及主会话历史快照。见[单元验证](../../../clients/tests/unit/vue-management.test.ts)与[双内核验证](../../../clients/tests/e2e/vue-management.spec.ts)。会话写入仅由测试替身验证。工作树及旧版完整导航仍待迁移。
 
 `connect-vue-workbench` 在[候选接线](../../../clients/apps/desktop-workbench/vue/backend/directory.ts)中接入本机和已有远程节点的只读摘要。见[连接测试](../../../clients/tests/unit/vue-directory.test.ts)、[候选双内核测试](../../../clients/tests/e2e/vue-directory.spec.ts)及[真实壳复核步骤](../../../testing/guides/vue-workbench.md#只读宿主候选)。只覆盖下表 010、011 的部分行为，配对和主动重连仍待核销。
 
@@ -72,6 +72,8 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 | [网页授权确认与未知请求只读提示](../../../openspec/specs/desktop-workbench/spec.md#L370) | `components/timeline` | `timeline/cards` | 重写 | 047 | [conversation-timeline](../../../clients/tests/e2e/conversation-timeline.spec.ts) | 待验证 | 待核对 |
 
 ## 协作区、设置与运维
+
+管理节点时复用[五区布局](../../../clients/apps/desktop-workbench/vue/shell/layout/WorkbenchLayout.vue)与[协作检查](../../../clients/apps/desktop-workbench/vue/features/stage/SessionStage.vue)。仅覆盖已载入主时间线的计划、变更预览、历史子代理索引及显式投影检查。工作区文件读取、完整双栏审阅、子会话历史仍待验证。见[单测](../../../clients/tests/unit/vue-stage.test.ts)与[双内核回归](../../../clients/tests/e2e/vue-stage.spec.ts)。
 
 | 功能与规格 | 现有实现 | Vue 目标 | 策略 | 长期用例 | 回归入口 | 状态 | 旧实现与测试去向 |
 |---|---|---|---|---|---|---|---|
