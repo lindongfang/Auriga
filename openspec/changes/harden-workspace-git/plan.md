@@ -43,7 +43,7 @@ WP1 和 WP2 共用平台与工作区文件，WP3 同时涉及宿主装配，依�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份与回收 [Lens-Security] 删除证明 [Lens-Contract] 三态与帧预算 [Lens-Frontend] 过期响应 [Lens-Governance] 验收真伪 | PV1 通过且六产物无未闭环高危 | passed | R1 -> R2 (clean-pass)；fcfb0c7d 四项经原审查者核销，2e99d03d 冷审 Tech/Sec 通过，Spec/QA 一项局部遗漏在 4114871e 同会话复核通过 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 实际进程与句柄 [Lens-Security] 误删与越权 [Lens-Contract] 导出样本 [Lens-Frontend] 双内核 [Lens-Governance] 退化证据 | 固定提交独立验收通过且高危闭环 | pending | R1 -> R2 (clean-pass) 仅指检视。8e1638d8 两视角八单由原审查者在 4f2e7453 核销，独立 R2 双视角零新增，原 R2 在 d99b2cc6 和 12574195 复核测试增量通过。fd0bb68d 新增验收断言，8a680b8a、56300d77 和 f0a9d481 由原 R2 同会话复核。4a24dfa6 和 95c6fcd8 双视角增量复核通过。跨平台验收未齐，2.1 待定。 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 实际进程与句柄 [Lens-Security] 误删与越权 [Lens-Contract] 导出样本 [Lens-Frontend] 双内核 [Lens-Governance] 退化证据 | 固定提交独立验收通过且高危闭环 | pending | R1 -> R2 (clean-pass) 仅指检视。8e1638d8 两视角八单由原审查者在 4f2e7453 核销，独立 R2 双视角零新增，原 R2 在 d99b2cc6 和 12574195 复核测试增量通过。fd0bb68d 新增验收断言，8a680b8a、56300d77 和 f0a9d481 由原 R2 同会话复核。4a24dfa6、95c6fcd8 和 82453ef3 双视角增量复核通过。跨平台验收未齐，2.1 待定。 |
 
 ## Main E2E
 
@@ -89,7 +89,7 @@ Windows 占锁与 Unix 删除语义不同，分别使用真实锁与确定性故
 | WGIT-USER-01 | 用户 | major | 1f5fdc45 | 合法双向相对指针导致创建确认失败 | 4a24dfa6 | closed | Git 2.56 真实登记、创建、探测和移除通过，两方向经目录连接回退均拒绝 |
 | WGIT-USER-02 | 用户 | major | 1f5fdc45 | 完整帧按路径末尾裁剪会先丢变更文件 | 4a24dfa6 | closed | 长请求标识单条预算保留 z.txt，混合宿主响应保留全部 20 项变更 |
 | WGIT-USER-03 | 用户 | major | bfc7d0f5 | Windows 短时共享冲突导致创建后归属读取失败 | 95c6fcd8 | closed | 原 tester 八组验证通过，仅重读，add 恰好一次，身份和登记检查保留 |
-| WGIT-AT-08 | tester | major | 95c6fcd8 | 首轮 PV5 并发创建第二棵工作树未确认 | 待定位 | open | 原二进制和完整 PV5 复测通过，缺少首次失败阶段，未归因于共享冲突 |
+| WGIT-AT-08 | tester | major | 95c6fcd8 | 首轮 PV5 并发创建第二棵工作树未确认 | 82453ef3 | closed | 原 tester 核销可复现的同仓创建交错。历史首次失败缺少阶段，不能确定触发原因 |
 
 ## Verification Results
 
@@ -144,5 +144,13 @@ Windows 独立 tester 增量证据在 `testing/runs/harden-workspace-git/tester/
 独立证据位于 `testing/runs/harden-workspace-git/tester/95c6fcd8/`。PV2 78 项通过、2 项忽略。共享冲突专项使用真实 Git 与 Windows 独占句柄，验证系统错误 32。正向指针、回指及公共目录指针短锁在第三次尝试恢复，持续占用第五次停止，无效证明一次停止，重读前指针损坏、目录替换和取消均拒绝交付。八组各执行一次 add，零 remove 和 prune，只有成功组在创建后查询一次登记。退避总计最多 260 毫秒，取消在当前等待结束后检查。原 R2 Tech/Sec 与 Spec/QA 增量复核均通过。
 
 首轮 `check.log` 在 `git_worktree_isolation.rs:878` 返回 `CreationUnconfirmed`。原测试程序两线程 4/4 通过，开发单跑失败用例 10/10 通过。历史个案与本次均无失败阶段证据，下次复现需区分 add 执行、目录身份、本地证明及登记查询，仅记录脱敏阶段和错误类别。第二轮遇默认端口占用，备用端口 42917 分步复验通过。端口释放后 `check4.log` 和 `build4.log` 确认原命令 `CI=1 npm run check`（537.96 秒）及 `npm run build:rust`（7.80 秒）均退出 0，前端 194 单测、双内核 116 项首过，含先前失败的并发创建场景在内的 Rust 检查通过。
+
+### WGIT-AT-08 同仓并发与节点阶段诊断
+
+受测提交 `82453ef3a493259c8c66c0c565a3f44f91cf2e1b`。节点测试通过开发依赖启用 workspace 的 test-support，诊断仅打印固定阶段与捕获错误类别。开发日志位于 `testing/runs/harden-workspace-git/`。200 组双客户端创建和 50 组同步启动 add 未自然复现。随后在两条 add 均完成真实 Git 写盘、其中一条尚未返回时，以 Windows 句柄独占该树的 HEAD。另一条最终确认读取整仓登记，Git 成功退出但旁树记录缺少分支或分离状态，严格解析按预期拒绝。修复前 `at08-repeat-red.log` 5/5 命中 `list.parse`。原始 95c6fcd8 失败没有阶段记录，不能据此确认那次也是相同交错。
+
+同一 GitHost 按规范主仓库协调创建，冲突检查至最终确认期间不得交错。不同仓库及宿主互不阻塞，排队超时、取消、停机及释放有单测。未放宽归属证明或重做 add。修复后 `at08-repeat-green.log` 5/5 通过。外部进程不受协调，单独截断登记的负例仍拒绝并保留目标，测试输出先标注预期负例再记录阶段，客户端只收到固定通用错误。
+
+原 R2 Tech/Sec 和 Spec/QA 增量复核通过。原 tester 在 `testing/runs/harden-workspace-git/tester/82453ef3/` 记录 PV2 80 通过、2 忽略，节点两线程 4/4 通过，另跑同仓并发 3/3 通过。每组两条创建各执行一次 add，只有截断负例记录一次 list.parse。初次 PV5 遇 4173 占用，备用端口双内核通过，分次 Rust 检查曾出现两项 DAEM-033 等待超时和一次 README.md 的 HEAD 基线缺失，定向及完整复测均通过。最终默认端口 `check2.log` 的 `CI=1 npm run check` 退出 0（610.54 秒），`build3.log` 的 `npm run build:rust` 退出 0（9.38 秒）。前端 194 单测通过，双内核 113 首过、3 项 WebKit 重试通过，WGIT-006 均首过。
 
 2.1 仍需 Linux 和 macOS 在同一受测提交按 PV1–PV5 实测并由独立 tester 逐例回填。特别核验 Unix 启动登记窗口的失败对照与恢复、进程组和持管后代回收、读错误、符号链接替换、同次清残与受控瞬时占用。新增高危须由原提出者复验。实机 Harness、物理 TPM 和独立安全/供应链专项未签署，按本变更用例范围与驱动替身证据分开记录。
