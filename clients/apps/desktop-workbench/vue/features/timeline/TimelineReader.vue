@@ -18,7 +18,7 @@ const entries = computed(() => {
   const state = bound.value?.state;
   if (!state) return [];
   const positions = new Map(state.cells.map((cell, i) => [cell.key, i]));
-  return display(state.cells.map(cell => cell.item.value), appearance.mode, state.gates, props.timeline.history)
+  return display(state.cells.map(cell => cell.item.value), appearance.mode, state.gates)
     .map(entry => ({
       key: JSON.stringify([entry.kind, entry.key]),
       kind: entry.kind,

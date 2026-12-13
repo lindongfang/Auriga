@@ -10,17 +10,17 @@ const labels = { daylight: "日光", obsidian: "黑曜石", slate: "岩灰" };
   <fieldset>
     <legend>主题</legend>
     <button v-for="id in themes" :key="id" :aria-pressed="appearance.theme === id"
-            @click="appearance.theme = id">{{ labels[id] }}</button>
+            @click="appearance.selectTheme(id)">{{ labels[id] }}</button>
   </fieldset>
   <fieldset>
     <legend>阅读宽度</legend>
     <button v-for="size in widths" :key="size" :aria-pressed="appearance.width === size"
-            @click="appearance.width = size">{{ size }} px</button>
+            @click="appearance.selectWidth(size)">{{ size }} px</button>
   </fieldset>
   <fieldset>
     <legend>对话过程</legend>
     <button v-for="[id, title] in modes" :key="id" :aria-pressed="appearance.mode === id"
-            @click="appearance.mode = id">{{ title }}</button>
+            @click="appearance.selectMode(id)">{{ title }}</button>
   </fieldset>
 </template>
 

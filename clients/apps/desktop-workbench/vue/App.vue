@@ -18,7 +18,7 @@ import SessionDirectory from "./shell/SessionDirectory.vue";
 
 const appearance = useAppearance();
 const root = document.documentElement;
-appearance.theme = themes.find(id => id === root.dataset.theme) ?? "daylight";
+appearance.selectTheme(themes.find(id => id === root.dataset.theme) ?? "daylight");
 watch(() => appearance.theme, theme => { root.dataset.theme = theme; }, { immediate: true });
 watch(() => appearance.width, width => { root.dataset.reading = String(width); }, { immediate: true });
 

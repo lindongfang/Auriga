@@ -43,7 +43,7 @@ const pendingOutside = computed(() => {
       entry.elicitationCard === item.elicitationCard) ? [item] : [];
   });
 });
-const entries = computed(() => display(items.value, mode.value, gates.value, props.timeline.history));
+const entries = computed(() => display(items.value, mode.value, gates.value));
 const cell = (item: Message) => ({ key: item.itemKey, item: shallowRef(item) });
 async function copy() {
   const all = index.range(props.scope, 0, index.range(props.scope, 0, 0).total).items;
