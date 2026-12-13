@@ -2,7 +2,7 @@
 //!
 //! 同时服务桌面端 `auriga-blob` 自定义协议与远程网关 `/api/access/v1/blobs/<blob-id>`，
 //! 统一复用：
-//! - `auriga_transcript::blob_file_path` 两级分片寻址与防路径穿越校验；
+//! - `auriga_transcript_store::blob_file_path` 两级分片寻址与防路径穿越校验；
 //! - `auriga_platform::open_readonly_share_delete` 并发删后读完语义；
 //! - 基于文件魔数与合法 UTF-8 前缀的 `Content-Type` 安全降级（绝不盲信 SVG/HTML/XML）；
 //! - HTTP 单区间 `Range` 解析与 `2 MiB` 单次响应硬上限控制。
@@ -12,7 +12,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use auriga_platform::open_readonly_share_delete;
-use auriga_transcript::blob_file_path;
+use auriga_transcript_store::blob_file_path;
 
 /// 单次下行响应硬上限（`2 MiB`）。
 pub const MAX_BLOB_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;

@@ -1,4 +1,4 @@
-//! `auriga-transcript` 防膨胀底座集成测试（覆盖 `TRNS-011`~`TRNS-018`）。
+//! `auriga-transcript-store` 防膨胀底座集成测试（覆盖 `TRNS-011`~`TRNS-018`）。
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -10,7 +10,7 @@ use auriga_protocol::{
     SubagentDelegationPayload, SubagentStatus, TimelineDelta, TimelineEventStamp,
     TimelineGeneration, TimelineItemKind,
 };
-use auriga_transcript::{
+use auriga_transcript_store::{
     COMPACT_PREVIEW_MAX_BYTES, CURRENT_TRANSCRIPT_SCHEMA_VERSION, HARD_MAX_DECOMPRESS_BYTES,
     TRUNCATION_MARKER, TranscriptDeltaEntry, TranscriptError, TranscriptStore,
     TranscriptStoreConfig, TurnPageDirection, blob_file_path,
@@ -1433,7 +1433,7 @@ fn trns_015_zstd_offload_compact_preview_transparent_read_and_obsolete_cleanup()
     let _ = fs::remove_dir_all(&root);
 }
 
-fn tamper_trns_016_blobs(blobs_dir: &Path, before: &auriga_transcript::TurnPage) {
+fn tamper_trns_016_blobs(blobs_dir: &Path, before: &auriga_transcript_store::TurnPage) {
     let paths: Vec<PathBuf> = (0..5)
         .map(|i| {
             blob_file_path(
@@ -1745,7 +1745,7 @@ fn trns_018_no_prepare_cached_static_guard_zstd_features_and_large_bindings() {
         .unwrap_or_else(|| panic!("无法定位仓库根目录"));
 
     // 1. 静态源码守卫：写路径生产代码严禁出现 prepare_cached
-    let transcript_src = repo_root.join("crates/transcript/src");
+    let transcript_src = repo_root.join("crates/transcript-store/src");
     for entry in fs::read_dir(&transcript_src).unwrap_or_else(|e| panic!("{e}")) {
         let path = entry.unwrap_or_else(|e| panic!("{e}")).path();
         if path.extension().and_then(|e| e.to_str()) == Some("rs") {
@@ -1775,7 +1775,7 @@ fn trns_018_no_prepare_cached_static_guard_zstd_features_and_large_bindings() {
         .unwrap_or_else(|| panic!("根 Cargo.toml 必须声明 zstd 依赖"));
     assert!(zstd_line.contains("default-features = false"));
     assert!(!zstd_line.contains("pkg-config") && !zstd_line.contains("zstdmt"));
-    let transcript_toml = fs::read_to_string(repo_root.join("crates/transcript/Cargo.toml"))
+    let transcript_toml = fs::read_to_string(repo_root.join("crates/transcript-store/Cargo.toml"))
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(transcript_toml.contains("zstd.workspace = true"));
 

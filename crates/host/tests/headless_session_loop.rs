@@ -803,10 +803,10 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
         host.shutdown().await;
 
         let paths = HostPaths::from_data_dir(&data_dir, &log_dir).expect("paths");
-        let ts_check = auriga_transcript::TranscriptStore::open(
+        let ts_check = auriga_transcript_store::TranscriptStore::open(
             &paths.transcript_db,
             &paths.blobs_dir,
-            auriga_transcript::TranscriptStoreConfig::default(),
+            auriga_transcript_store::TranscriptStoreConfig::default(),
         )
         .expect("reopen ts");
         let snap = ts_check.recovery_snapshot(&sid).expect("snap");

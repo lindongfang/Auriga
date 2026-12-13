@@ -42,7 +42,7 @@ pub const DEFAULT_INLINE_MEDIA_MIN_BYTES: usize = 4_096;
 pub const COMPACT_PREVIEW_MAX_BYTES: usize = 1_024;
 
 /// WP3 首尾滑动截断插入的显式标记。
-pub const TRUNCATION_MARKER: &str = "\n...[truncated by auriga-transcript]...\n";
+pub const TRUNCATION_MARKER: &str = "\n...[truncated by auriga-transcript-store]...\n";
 
 /// WP2 行内紧凑预览首尾折叠插入的显式标记。
 pub const OFFLOAD_PREVIEW_MARKER: &str = "\n...[offloaded]...\n";

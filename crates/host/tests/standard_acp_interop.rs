@@ -1783,9 +1783,9 @@ async fn verify_acp025_4a_store_guard_and_overbudget(
     db_path: &std::path::Path,
     launch_spec_no_root: HarnessLaunchSpec,
 ) {
-    let config = auriga_transcript::TranscriptStoreConfig::default();
+    let config = auriga_transcript_store::TranscriptStoreConfig::default();
     let store = std::sync::Arc::new(
-        auriga_transcript::TranscriptStore::open(db_path, blobs_dir, config)
+        auriga_transcript_store::TranscriptStore::open(db_path, blobs_dir, config)
             .expect("open transcript store"),
     );
     let small_blob_id = "ab1234567890ok01";

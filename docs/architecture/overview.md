@@ -56,7 +56,7 @@ flowchart TB
       Ports["ports：ControlStore | SnapshotRecoverySource | HarnessPort"]
     end
 
-    Transcript["auriga-transcript（本地应用数据目录 transcript.db）<br/>批量合并落盘 / 脏关闭检测 / 轮次分页 / Blob 存储"]
+    Transcript["auriga-transcript-store（本地应用数据目录 transcript.db）<br/>批量合并落盘 / 脏关闭检测 / 轮次分页 / Blob 存储"]
     Driver["auriga-harness-driver<br/>多协议下行驱动底座（标准 ACP v1/v2 + 原生方言引擎）"]
     Platform["auriga-platform<br/>密钥环 / 短路径本机通道 / 文件锁 / 登录环境快照 / 受管进程组回收"]
     Contract["auriga-protocol<br/>单一真源 DTO、统一帧联合、定序戳与错误分类"]
@@ -81,7 +81,7 @@ flowchart TB
   Ingress -.-> Contract
 ```
 
-- **后端 7-Crate（`auriga-protocol` / `auriga-platform` / `auriga-harness-driver` / `auriga-transcript` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-host`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
+- **后端 7-Crate（`auriga-protocol` / `auriga-platform` / `auriga-harness-driver` / `auriga-transcript-store` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-host`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
 - **前端 2-Package（`@auriga/contract-client` / `@auriga/desktop-workbench`）职责与样式防线**：见 [前端模块与样式架构](frontend/overview.md)。
 - **宿主运行形态、`tokio` 任务所有权树与确定性停机顺序**：见 [三平台原语与宿主生命周期](backend/platform.md)。
 - **统一帧层、强类型指令、`Watch`、`CursorStream`、`Blob` 旁路与零中心推送**：见 [客户端协议](protocol.md)。

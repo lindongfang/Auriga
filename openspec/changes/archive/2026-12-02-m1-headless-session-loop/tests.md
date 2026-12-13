@@ -68,7 +68,7 @@
 
 - 用例级别：L1/L3
 - 操作步骤：在仓库根目录依次执行 `cargo test -p auriga-control-plane control_plane_internal_directories_enforce_one_way_layering --locked` 与 `cargo test -p auriga-host --test workspace_dependency_rules --locked`，检查 `crates/control-plane/src/` 下 `ingress`、`app`、`domain`、`ports` 四层源码的静态导入扫描结果以及工作区成员传递依赖图（含 `auriga-control-plane`、`auriga-host`、`auriga-platform`、`auriga-protocol` 与 `auriga-remote-gateway`）。
-- 预期结果：两项静态依赖门禁全部通过（退出码 `0`）；确认 `auriga-control-plane` 内部严格保持 `ingress → app → domain → ports` 单向依赖（`app` 不得引用 `ingress`，`domain` 不得引用 `app`/`ingress`，`ports` 零内部向上依赖）；`auriga-control-plane` 工作区传递闭包仅含 `auriga-protocol`（零 `rusqlite`、`auriga-transcript`、`auriga-harness-driver` 依赖），`auriga-platform` 与 `auriga-protocol` 保持零 `tokio` / `tracing` 传递依赖，且 `auriga-remote-gateway` 传递闭包仍严格只含 `auriga-protocol`。
+- 预期结果：两项静态依赖门禁全部通过（退出码 `0`）；确认 `auriga-control-plane` 内部严格保持 `ingress → app → domain → ports` 单向依赖（`app` 不得引用 `ingress`，`domain` 不得引用 `app`/`ingress`，`ports` 零内部向上依赖）；`auriga-control-plane` 工作区传递闭包仅含 `auriga-protocol`（零 `rusqlite`、`auriga-transcript-store`、`auriga-harness-driver` 依赖），`auriga-platform` 与 `auriga-protocol` 保持零 `tokio` / `tracing` 传递依赖，且 `auriga-remote-gateway` 传递闭包仍严格只含 `auriga-protocol`。
 
 ### SESS-002 基于能力令牌的越权指令拦截与订阅拒绝断言
 

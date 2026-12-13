@@ -171,7 +171,7 @@ fn run_crash_worker() {
     });
 }
 
-async fn wait_until_dirty_with_watermark(ts: &auriga_transcript::TranscriptStore, sid: &str) {
+async fn wait_until_dirty_with_watermark(ts: &auriga_transcript_store::TranscriptStore, sid: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(snap) = ts.recovery_snapshot(sid)
@@ -189,7 +189,7 @@ async fn wait_until_dirty_with_watermark(ts: &auriga_transcript::TranscriptStore
 }
 
 async fn wait_until_dirty_state(
-    ts: &auriga_transcript::TranscriptStore,
+    ts: &auriga_transcript_store::TranscriptStore,
     sid: &str,
     expected_dirty: bool,
 ) {

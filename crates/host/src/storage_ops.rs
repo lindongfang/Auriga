@@ -23,7 +23,7 @@ use auriga_protocol::{
     ContractErrorCategory, NativeHarnessStorageRef, StorageCompactColdParams,
     StorageCompactColdResult, StorageSoftWarning, StorageSoftWarningKind, StorageStatsResult,
 };
-use auriga_transcript::{
+use auriga_transcript_store::{
     ColdCompactionReport, ColdCompactionRequest, DEFAULT_COLD_COMPACT_MIN_INLINE_BYTES,
     MIN_COLD_COMPACT_MIN_INLINE_BYTES, TranscriptError, TranscriptStorageStats, TranscriptStore,
     TranscriptStoreConfig,

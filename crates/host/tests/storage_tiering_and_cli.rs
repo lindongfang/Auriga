@@ -32,7 +32,7 @@ use auriga_protocol::{
     SubagentDelegationPayload, SubagentStatus, TimelineDelta, TimelineEventStamp,
     TimelineGeneration, TimelineItemKind,
 };
-use auriga_transcript::{
+use auriga_transcript_store::{
     TranscriptDeltaEntry, TranscriptStore, TranscriptStoreConfig, TurnPageDirection,
 };
 use serde_json::Value;

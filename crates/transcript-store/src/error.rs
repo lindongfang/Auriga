@@ -1,4 +1,4 @@
-//! `auriga-transcript` 语义化错误定义。
+//! `auriga-transcript-store` 语义化错误定义。
 
 use std::fmt;
 use std::io;

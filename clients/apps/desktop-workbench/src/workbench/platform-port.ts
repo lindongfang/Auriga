@@ -20,7 +20,7 @@ import {
 import type { BlobRangeChunk } from "../components/timeline/helpers.js";
 import type { DesktopPlatformTag } from "../styles/theme.js";
 
-/** 临时上行附件单文件硬上限（16 MiB，与 `auriga-transcript` 对齐）。 */
+/** 临时上行附件单文件硬上限（16 MiB，与 `auriga-transcript-store` 对齐）。 */
 export const MAX_EPHEMERAL_BLOB_BYTES = 16 * 1024 * 1024;
 
 export type RemoteNodeConnectionStatus = "disconnected" | "connecting" | "connected";

@@ -44,7 +44,7 @@ use auriga_protocol::{
     SessionPromptParams, StreamResumeCursor, SubscriptionCloseReason, SubscriptionTarget,
     WatchState, WatchTopic,
 };
-use auriga_transcript::{TurnPageDirection, blob_file_path};
+use auriga_transcript_store::{TurnPageDirection, blob_file_path};
 use serde_json::{Value, json};
 use support::{
     AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, admit_remote_client_grant,

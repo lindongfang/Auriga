@@ -1,6 +1,6 @@
 //! 临时上行 `Blob` 租约旁路窄端口（依赖反转边界）。
 //!
-//! `auriga-control-plane` 仅通过本模块抽象端口校验与转正临时附件，不直接依赖 `auriga-transcript`：
+//! `auriga-control-plane` 仅通过本模块抽象端口校验与转正临时附件，不直接依赖 `auriga-transcript-store`：
 //! - 生产环境由顶层 `auriga-host` 适配 `TranscriptStore` 注入；
 //! - 控制面单元与并发测试使用零磁盘 I/O 的 [`InMemoryBlobLeasePort`] 或 [`NoopBlobLeasePort`]。
 
@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use auriga_protocol::ContractErrorCategory;
 use sha2::{Digest, Sha256};
 
-/// 默认单附件字节硬上限（`16 MiB`，与 `auriga-transcript` 一致）。
+/// 默认单附件字节硬上限（`16 MiB`，与 `auriga-transcript-store` 一致）。
 pub const DEFAULT_PORT_MAX_EPHEMERAL_BLOB_BYTES: usize = 16 * 1024 * 1024;
 
 /// 暂存或已转正的 `Blob` 脱敏元数据摘要。

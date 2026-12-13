@@ -25,7 +25,7 @@ use auriga_protocol::{
     AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
     EmptyCommandParams, HelloFrame, ServerFrame, SessionCreateParams, SessionPromptParams,
 };
-use auriga_transcript::blob_file_path;
+use auriga_transcript_store::blob_file_path;
 use serde_json::Value;
 
 use support::{

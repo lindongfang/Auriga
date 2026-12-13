@@ -248,7 +248,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use auriga_transcript::{TranscriptStore, TranscriptStoreConfig, blob_file_path};
+    use auriga_transcript_store::{TranscriptStore, TranscriptStoreConfig, blob_file_path};
     use serde_json::Value;
 
     use crate::harness_adapter::kernel::attachments::{

@@ -23,7 +23,7 @@ use auriga_host::snapshot_adapter::HostSnapshotRecoveryAdapter;
 use auriga_protocol::{
     DeltaMergeMode, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
 };
-use auriga_transcript::{TranscriptDeltaEntry, TranscriptStore, TranscriptStoreConfig};
+use auriga_transcript_store::{TranscriptDeltaEntry, TranscriptStore, TranscriptStoreConfig};
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 

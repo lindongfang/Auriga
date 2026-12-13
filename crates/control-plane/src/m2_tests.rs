@@ -1603,7 +1603,7 @@ async fn sess_009_multi_client_shared_input_queue_and_monotonic_watch_updates() 
 #[tokio::test]
 async fn sess_010_blob_lease_port_validation_claim_and_zero_conn_cleanup() {
     let cargo_toml = include_str!("../Cargo.toml");
-    assert!(!cargo_toml.contains("auriga-transcript"));
+    assert!(!cargo_toml.contains("auriga-transcript-store"));
 
     let env = build_env(
         InteractiveScript::Immediate,

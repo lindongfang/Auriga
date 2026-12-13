@@ -1,6 +1,6 @@
 //! 宿主展示快照库临时 `Blob` 租约旁路适配器（实现控制面 `ports::blob::BlobLeasePort`）。
 //!
-//! 隔离 `auriga-control-plane` 与 `auriga-transcript` 的依赖边界：
+//! 隔离 `auriga-control-plane` 与 `auriga-transcript-store` 的依赖边界：
 //! 控制面仅通过 `BlobLeasePort` 发起暂存、原子认领转正与清理操作，
 //! 宿主侧将 `TranscriptStore` 的结构化存储错误统一映射为稳定协议错误分类。
 
@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
 use auriga_protocol::ContractErrorCategory;
-use auriga_transcript::{StoredBlobMeta, TranscriptError, TranscriptStore};
+use auriga_transcript_store::{StoredBlobMeta, TranscriptError, TranscriptStore};
 
 /// 将 [`TranscriptStore`] 适配为控制面 [`BlobLeasePort`] 的宿主桥接实现。
 #[derive(Clone)]

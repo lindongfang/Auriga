@@ -1,4 +1,4 @@
-//! 宿主侧展示快照库（`auriga-transcript`）到控制面恢复端口（`SnapshotRecoverySource`）的桥接适配器。
+//! 宿主侧展示快照库（`auriga-transcript-store`）到控制面恢复端口（`SnapshotRecoverySource`）的桥接适配器。
 //!
 //! 物理分置的 `transcript.db` 出现任何损坏、缺失或读取故障时，绝不阻塞主会话启动，
 //! 保守降级返回 [`SnapshotRecoveryState::unavailable`] 以强制控制面分配全新时间线代际。
@@ -18,7 +18,7 @@ use auriga_protocol::{
     SubagentIndexEntry, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineHistoryItem,
     TurnPageDirectionWire,
 };
-use auriga_transcript::{
+use auriga_transcript_store::{
     StoredTimelineItem, TranscriptDeltaEntry, TranscriptError, TranscriptStore, TurnPageDirection,
 };
 

@@ -47,7 +47,7 @@ use auriga_protocol::{
     SubscriptionTarget, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
     TurnPageDirectionWire, WatchState, WatchTopic, WelcomeFrame,
 };
-use auriga_transcript::blob_file_path;
+use auriga_transcript_store::blob_file_path;
 use rusqlite::Connection;
 use serde_json::Value;
 

@@ -14,7 +14,7 @@
 //! # 编译期物理隔离保证
 //!
 //! - **Cargo 依赖图隔离**：本 Crate 在依赖层级上**仅依赖纯契约包 `auriga-protocol`**，
-//!   完全不依赖 `auriga-control-plane`、`auriga-host`、`auriga-platform`、`auriga-harness-driver` 或 `auriga-transcript`
+//!   完全不依赖 `auriga-control-plane`、`auriga-host`、`auriga-platform`、`auriga-harness-driver` 或 `auriga-transcript-store`
 //!   （由 `crates/host/tests/workspace_dependency_rules.rs` 基于 `cargo metadata` 校验传递闭包），从依赖图根源杜绝触碰本机 Owner 令牌或数据库句柄。
 //! - **闭合远程范围映射**：[`RemotePeerRole`] 在类型结构上仅可映射为 [`AccessScope::RemoteClient`]
 //!   或 [`AccessScope::RemoteNotifier`]，不存在映射为 `LocalOwner` 的分支。

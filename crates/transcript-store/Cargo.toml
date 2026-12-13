@@ -1,5 +1,5 @@
 [package]
-name = "auriga-transcript"
+name = "auriga-transcript-store"
 description = "Auriga 独立展示快照库 (transcript.db：永久保留历史时间线、轮次游标分页与 Blob 存储)"
 version.workspace = true
 edition.workspace = true

@@ -45,7 +45,7 @@ use auriga_protocol::{
     SubagentStatus, TimelineDelta, TimelineItemKind, TurnIdleWarningPayload, TurnPageDirectionWire,
     WatchState, WatchTopic,
 };
-use auriga_transcript::blob_file_path;
+use auriga_transcript_store::blob_file_path;
 use serde_json::Value;
 use support::{
     InProcessProtocolClient, TempTestDir, assert_dir_zero_secret_occurrences, find_mock_acp_exe,

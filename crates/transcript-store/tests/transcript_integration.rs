@@ -1,4 +1,4 @@
-//! `auriga-transcript` 集成验收测试（覆盖 `TRNS-001`~`TRNS-009`）。
+//! `auriga-transcript-store` 集成验收测试（覆盖 `TRNS-001`~`TRNS-009`）。
 
 use std::fs;
 use std::num::NonZeroU64;
@@ -10,7 +10,7 @@ use auriga_protocol::{
     SubagentDelegationPayload, SubagentStatus, TimelineDelta, TimelineEventStamp,
     TimelineGeneration, TimelineItemKind,
 };
-use auriga_transcript::{
+use auriga_transcript_store::{
     CURRENT_TRANSCRIPT_SCHEMA_VERSION, DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, TranscriptDeltaEntry,
     TranscriptError, TranscriptStore, TranscriptStoreConfig, TurnPageDirection,
 };
@@ -96,7 +96,7 @@ fn trns_001_incremental_vacuum_init_and_newer_schema_protection() {
             "hello",
         ))
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(acc, auriga_transcript::WriteAcceptance::Queued);
+    assert_eq!(acc, auriga_transcript_store::WriteAcceptance::Queued);
     store.shutdown().unwrap_or_else(|e| panic!("{e}"));
 
     let conn = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -317,7 +317,7 @@ fn trns_003_queue_full_and_write_failure_nonblocking_gap() {
             "will-fail",
         ))
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(acc_fail, auriga_transcript::WriteAcceptance::Queued);
+    assert_eq!(acc_fail, auriga_transcript_store::WriteAcceptance::Queued);
     std::thread::sleep(Duration::from_millis(80));
 
     let _ = store.append_delta(make_entry(
@@ -386,7 +386,7 @@ fn exercise_queue_saturation(store: &TranscriptStore, gen_sat: TimelineGeneratio
                 "burst",
             ))
             .unwrap_or_else(|e| panic!("{e}"));
-        if acc == auriga_transcript::WriteAcceptance::DroppedWithWriteGap {
+        if acc == auriga_transcript_store::WriteAcceptance::DroppedWithWriteGap {
             dropped += 1;
         }
     }

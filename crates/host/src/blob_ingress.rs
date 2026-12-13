@@ -23,7 +23,7 @@ use auriga_platform::ipc::{
 };
 use auriga_platform::process::ManagedProcessRegistry;
 use auriga_protocol::{AccessScope, ClientKind, HelloFrame};
-use auriga_transcript::{DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, validate_blob_id};
+use auriga_transcript_store::{DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, validate_blob_id};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 use tracing::warn;

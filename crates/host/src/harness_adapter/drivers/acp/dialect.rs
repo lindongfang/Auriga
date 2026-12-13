@@ -664,7 +664,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::harness_adapter::kernel::attachments::TranscriptAttachmentGuard;
     use auriga_harness_driver::{AcpProtocolGeneration, AcpUpdateEvent};
-    use auriga_transcript::{TranscriptStore, TranscriptStoreConfig, blob_file_path};
+    use auriga_transcript_store::{TranscriptStore, TranscriptStoreConfig, blob_file_path};
     use std::collections::BTreeMap;
     use std::sync::Arc;
     pub(crate) fn update_event(session_id: &str, json: &str) -> AcpUpdateEvent {

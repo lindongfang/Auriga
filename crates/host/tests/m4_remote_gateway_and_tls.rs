@@ -42,7 +42,7 @@ use auriga_remote_gateway::{
     RemoteGatewayConfig, RemotePairingPollOutcome, RemotePairingSubmitOutcome,
     extract_cert_spki_der, sha256_hex,
 };
-use auriga_transcript::blob_file_path;
+use auriga_transcript_store::blob_file_path;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;

@@ -12,7 +12,7 @@ use auriga_protocol::{
     TimelineEventStamp, TimelineGeneration, TimelineItemKind, TokenUsageBreakdownWire,
     TurnUsagePayload,
 };
-use auriga_transcript::{
+use auriga_transcript_store::{
     CURRENT_TRANSCRIPT_SCHEMA_VERSION, TranscriptDeltaEntry, TranscriptError, TranscriptStore,
     TranscriptStoreConfig, TurnPageDirection, blob_file_path, is_reserved_internal_blob_id,
 };

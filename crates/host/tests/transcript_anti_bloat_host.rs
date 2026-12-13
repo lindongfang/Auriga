@@ -25,7 +25,7 @@ use auriga_protocol::{
 };
 use auriga_remote_gateway::extract_cert_spki_der;
 use auriga_remote_gateway::sha256_hex as rg_sha256_hex;
-use auriga_transcript::{
+use auriga_transcript_store::{
     TranscriptDeltaEntry, TranscriptStore, TranscriptStoreConfig, TurnPageDirection,
 };
 use base64::Engine as _;

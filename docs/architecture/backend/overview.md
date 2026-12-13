@@ -16,7 +16,7 @@ flowchart BT
   Platform["crates/platform (auriga-platform)<br/>零工作区依赖 | 三平台系统原语与 unsafe 收口"]
 
   Driver["crates/harness-driver (auriga-harness-driver)<br/>多协议下行驱动引擎（标准 ACP v1/v2 + 原生方言）"]
-  Transcript["crates/transcript (auriga-transcript)<br/>transcript.db 展示快照与 Blob 存储"]
+  Transcript["crates/transcript-store (auriga-transcript-store)<br/>transcript.db 展示快照与 Blob 存储"]
   ControlPlane["crates/control-plane (auriga-control-plane)<br/>核心控制面与共享通信中枢"]
   RemoteGW["crates/remote-gateway (auriga-remote-gateway)<br/>免配证书纯协议远程网关"]
 
@@ -38,7 +38,7 @@ flowchart BT
 
 **关键依赖铁律**：
 1. **`auriga-remote-gateway` 传递闭包严格仅含 `auriga-protocol`**：从 Cargo 依赖图根源保证公网/局域网暴露面物理无法触碰能力令牌构造器、平台系统原语或 SQLite 数据库句柄。
-2. **`auriga-control-plane` 与 `auriga-transcript` 互不依赖**：核心控制面库（`control.db`）与高频流式展示快照库（`transcript.db`）物理分置，恢复水位读取仅通过 `auriga-host` 适配注入的窄端口协作，快照慢查询或写入异常绝不拖垮控制面安全裁决。
+2. **`auriga-control-plane` 与 `auriga-transcript-store` 互不依赖**：核心控制面库（`control.db`）与高频流式展示快照库（`transcript.db`）物理分置，恢复水位读取仅通过 `auriga-host` 适配注入的窄端口协作，快照慢查询或写入异常绝不拖垮控制面安全裁决。
 3. **`auriga-harness-driver` 不反向依赖 `auriga-protocol`**：下行 Harness 驱动面向标准 ACP 协议演进，上行客户端契约面向多端交互演进，两者在 `auriga-host` 的 `HarnessPort` 适配层转换，杜绝上下行 DTO 绑死。
 4. **`auriga-platform` 独占系统调用**：除 `auriga-platform` 外，其余工作区模块禁止直接引入操作系统级 FFI 依赖（如 `windows-sys`）或散落平台条件编译原语。
 
@@ -58,7 +58,7 @@ flowchart BT
   2. **L2 协议方言引擎（`src/engines/acp/`、`src/engines/codex_app_server/`）**：横向平铺各协议方言客户端引擎（标准 ACP v1/v2 与原生 `codex app-server` v2），各自内部物理收口专属 `elicitation.rs` 与 `error.rs` 线结构/错误判定；顶部 `src/elicitation.rs` 与 `src/error.rs` 仅维护协议中立抽象与 `DriverErrorHint`。严格遵守 [Harness 管控原则](harness.md)（[ADR-0028](../decisions.md)），实现双阶段握手、多 `threadId` 路由器、审批原生决策 JSON 原文盲透传与零私加非入口参数；
 - **边界红线**：仅依赖 `auriga-platform`，不耦合上行客户端 `auriga-protocol`；完整保留协议定义的结构化内容、未知扩展字段与原始大数词法，未知或不支持能力明确报错，绝不静默丢弃或降级拼接为纯文本。
 
-### 2.4 `auriga-transcript`（[crates/transcript](../../../crates/transcript/Cargo.toml)）
+### 2.4 `auriga-transcript-store`（[crates/transcript-store](../../../crates/transcript-store/Cargo.toml)）
 - **核心职责**：管理宿主本地应用数据目录下的结构化历史展示快照库（`transcript.db`）与 `blobs/` 大载荷存储。通过独立专用系统写线程接收流式增量并执行内存时间窗批量合并落盘（Write Coalescing），同事务维护 `session_subagents` 侧表（支撑跨页 O(1) 还原委派卡片）与会话级 `active_dirty_sessions` 活跃脏表（精准隔离异常断电缺口）；提供零进程开销的历史首屏读取、轮次分页查询、手动删除硬清理（配合 `incremental_vacuum`）与受租约管理的 `Blob` 读写。
 - **边界红线**：仅依赖 `auriga-protocol` 与 `auriga-platform`（目录及文件原语），严禁依赖 `auriga-control-plane`；只原样消费上游签发的 `TimelineEventStamp`，绝不自行分配代际或序号；队列满或磁盘异常时通过 `has_write_gap` 标记优雅降级，不阻塞上游会话执行。
 

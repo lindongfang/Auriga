@@ -34,7 +34,7 @@ use auriga_protocol::{
     SubagentDelegationPayload, SubagentStatus, SubscriptionCloseReason, TimelineDelta,
     TimelineEventStamp, TimelineGeneration, TimelineItemKind, TurnPageDirectionWire,
 };
-use auriga_transcript::{TranscriptDeltaEntry, TranscriptStore, TranscriptStoreConfig};
+use auriga_transcript_store::{TranscriptDeltaEntry, TranscriptStore, TranscriptStoreConfig};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::value::RawValue;
 

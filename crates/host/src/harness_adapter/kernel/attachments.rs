@@ -11,7 +11,7 @@ use std::time::Duration;
 use auriga_harness_driver::MAX_ACP_LINE_BYTES;
 use auriga_platform::open_readonly_share_delete;
 use auriga_protocol::ContractErrorCategory;
-use auriga_transcript::{TranscriptStore, blob_file_path, validate_blob_id};
+use auriga_transcript_store::{TranscriptStore, blob_file_path, validate_blob_id};
 use serde_json::value::RawValue;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -764,7 +764,7 @@ fn pct_encode_segment_into(out: &mut String, segment: &str) {
 
 #[cfg(test)]
 mod tests {
-    use auriga_transcript::TranscriptStoreConfig;
+    use auriga_transcript_store::TranscriptStoreConfig;
 
     use super::*;
 

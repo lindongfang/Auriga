@@ -31,7 +31,7 @@ use auriga_protocol::{
     WORKSPACE_READ_FILE_MAX_BYTES, WorkspaceFileChangeKind, WorkspaceFilesListParams,
     WorkspaceReadFileParams,
 };
-use auriga_transcript::blob_file_path;
+use auriga_transcript_store::blob_file_path;
 
 use support::{
     AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, admit_remote_client_grant,

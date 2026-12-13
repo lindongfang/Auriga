@@ -1,6 +1,6 @@
 //! 展示快照库恢复端口（依赖反转边界）。
 //!
-//! `auriga-control-plane` 只依赖本模块定义的端口与类型，不依赖 `auriga-transcript` 具体实现：
+//! `auriga-control-plane` 只依赖本模块定义的端口与类型，不依赖 `auriga-transcript-store` 具体实现：
 //! 由 `auriga-host` 把 `transcript.db` 适配为 [`SnapshotRecoverySource`] 注入。展示快照库独立于 `control.db`，
 //! 端口实现**不得因 I/O 异常阻塞或报错**，读取失败时返回 [`SnapshotRecoveryState::unavailable`]，
 //! 由定序器保守地分配新代际。
@@ -119,7 +119,7 @@ impl SnapshotRecoveryState {
     }
 }
 
-/// 展示快照库恢复读取端口（由 `auriga-host` 以 `auriga-transcript` 实现注入）。
+/// 展示快照库恢复读取端口（由 `auriga-host` 以 `auriga-transcript-store` 实现注入）。
 pub trait SnapshotRecoverySource: Send + Sync {
     /// 读取指定根主会话的恢复依据；任何读取故障都必须降级为 [`SnapshotRecoveryState::unavailable`]。
     fn recovery_state(&self, root_session_id: &str) -> SnapshotRecoveryState;
@@ -134,7 +134,7 @@ pub struct RevertSnapshotResult {
     pub preserved_anchors: Vec<(u32, String)>,
 }
 
-/// 展示快照库非阻塞写入端口（由 `auriga-host` 以单一 FIFO 有界队列适配 `auriga-transcript`）。
+/// 展示快照库非阻塞写入端口（由 `auriga-host` 以单一 FIFO 有界队列适配 `auriga-transcript-store`）。
 ///
 /// 遵循 ADR-0012 / ADR-0013：所有方法绝不反向阻塞上游 `SessionActor` 事件派发。
 pub trait SnapshotWriteSink: Send + Sync {

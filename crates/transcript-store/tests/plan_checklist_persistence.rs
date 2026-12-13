@@ -11,7 +11,7 @@ use auriga_protocol::{
     DeltaMergeMode, PlanChecklistItem, PlanChecklistItemStatus, PlanChecklistPayload,
     TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
 };
-use auriga_transcript::{
+use auriga_transcript_store::{
     CURRENT_TRANSCRIPT_SCHEMA_VERSION, ColdCompactionRequest, MAX_PLAN_CHECKLIST_ITEM_ID_BYTES,
     MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES, MAX_PLAN_CHECKLIST_ITEMS, MAX_PLAN_CHECKLIST_PAYLOAD_BYTES,
     MAX_PLAN_CHECKLIST_TITLE_BYTES, TranscriptDeltaEntry, TranscriptError, TranscriptStore,

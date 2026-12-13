@@ -20,7 +20,7 @@ use auriga_protocol::{
     ContractErrorCategory, DeltaMergeMode, DriverTrackWire, HarnessConfigUpdateParams,
     HarnessIntegrationSource, TimelineItemKind,
 };
-use auriga_transcript::{TranscriptStore, TranscriptStoreConfig};
+use auriga_transcript_store::{TranscriptStore, TranscriptStoreConfig};
 use base64::Engine as _;
 use support::{TempTestDir, live_os_process_ids};
 

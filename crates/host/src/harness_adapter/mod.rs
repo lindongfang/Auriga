@@ -34,7 +34,7 @@ use auriga_protocol::{
     HarnessDoctorEntry, HarnessIntegrationSource, HarnessReloadEnvParams, HarnessReloadEnvResult,
     HarnessRuntimeConfigItem,
 };
-use auriga_transcript::TranscriptStore;
+use auriga_transcript_store::TranscriptStore;
 use tokio_util::sync::CancellationToken;
 
 use crate::harness_adapter::descriptor::{

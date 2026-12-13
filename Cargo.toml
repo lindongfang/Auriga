@@ -4,7 +4,7 @@ members = [
     "crates/protocol",
     "crates/platform",
     "crates/harness-driver",
-    "crates/transcript",
+    "crates/transcript-store",
     "crates/control-plane",
     "crates/remote-gateway",
     "crates/host",
@@ -20,7 +20,7 @@ license = "Apache-2.0"
 auriga-protocol = { version = "0.1.0", path = "crates/protocol" }
 auriga-platform = { version = "0.1.0", path = "crates/platform" }
 auriga-harness-driver = { version = "0.1.0", path = "crates/harness-driver" }
-auriga-transcript = { version = "0.1.0", path = "crates/transcript" }
+auriga-transcript-store = { version = "0.1.0", path = "crates/transcript-store" }
 auriga-control-plane = { version = "0.1.0", path = "crates/control-plane" }
 auriga-remote-gateway = { version = "0.1.0", path = "crates/remote-gateway" }
 auriga-host = { version = "0.1.0", path = "crates/host" }

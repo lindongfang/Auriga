@@ -829,7 +829,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     .expect("stage remote html");
 
     assert!(
-        auriga_transcript::blob_file_path(&remote_paths.blobs_dir, "remote-png-0000001")
+        auriga_transcript_store::blob_file_path(&remote_paths.blobs_dir, "remote-png-0000001")
             .expect("path")
             .is_file(),
         "remote-png-0000001 必须已存在于 remote_paths.blobs_dir"

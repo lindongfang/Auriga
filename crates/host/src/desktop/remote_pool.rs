@@ -29,7 +29,7 @@ use auriga_remote_gateway::{
     RemotePairingPollOutcome, RemotePairingSubmitOutcome, WS_ROUTE_PATH, extract_cert_spki_der,
     sha256_hex,
 };
-use auriga_transcript::{DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, validate_blob_id};
+use auriga_transcript_store::{DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, validate_blob_id};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;

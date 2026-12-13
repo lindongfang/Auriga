@@ -1,4 +1,4 @@
-//! `auriga-transcript` 分级冷态折叠与只读存储账单集成测试（覆盖 `TRNS-019`~`TRNS-021`）。
+//! `auriga-transcript-store` 分级冷态折叠与只读存储账单集成测试（覆盖 `TRNS-019`~`TRNS-021`）。
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -11,7 +11,7 @@ use auriga_protocol::{
     SubagentDelegationPayload, SubagentStatus, TimelineDelta, TimelineEventStamp,
     TimelineGeneration, TimelineItemKind,
 };
-use auriga_transcript::{
+use auriga_transcript_store::{
     COLD_COMPACT_MARKER, COMPACT_PREVIEW_MAX_BYTES, CURRENT_TRANSCRIPT_SCHEMA_VERSION,
     ColdCompactionRequest, DEFAULT_COLD_COMPACT_MIN_INLINE_BYTES, TranscriptDeltaEntry,
     TranscriptError, TranscriptStorageStats, TranscriptStore, TranscriptStoreConfig,
@@ -584,7 +584,7 @@ fn trns_019_v4_fresh_v1_v2_v3_migrations_and_newer_schema_readonly_protection() 
         );
     }
 
-    // 4. 静态守卫：crates/transcript/src/ 生产代码禁止出现 prepare_cached
+    // 4. 静态守卫：crates/transcript-store/src/ 生产代码禁止出现 prepare_cached
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let transcript_src = manifest_dir.join("src");
     for entry in fs::read_dir(&transcript_src).unwrap_or_else(|e| panic!("{e}")) {

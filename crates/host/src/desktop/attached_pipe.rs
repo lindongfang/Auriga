@@ -19,7 +19,7 @@ use auriga_protocol::{
     HelloFrame, MAX_CONTROL_FRAME_BYTES, PRODUCT_VERSION, PROTOCOL_VERSION, ServerFrame,
     SessionListParams,
 };
-use auriga_transcript::{DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, validate_blob_id};
+use auriga_transcript_store::{DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, validate_blob_id};
 use serde::Serialize;
 
 use crate::blob_ingress::{blob_ingress_endpoint_for_data_dir, upload_ephemeral_blob_via_ingress};

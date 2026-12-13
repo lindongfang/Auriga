@@ -1036,7 +1036,7 @@ async fn verify_sess027_restart_history_v5(tmp: &TempTestDir, sid: &str, elicit_
         .expect("query PRAGMA user_version");
     assert_eq!(
         schema_ver,
-        i64::from(auriga_transcript::CURRENT_TRANSCRIPT_SCHEMA_VERSION),
+        i64::from(auriga_transcript_store::CURRENT_TRANSCRIPT_SCHEMA_VERSION),
         "transcript.db schema version must match CURRENT_TRANSCRIPT_SCHEMA_VERSION"
     );
     drop(conn);
@@ -1721,7 +1721,7 @@ async fn d10b_unknown_reverse_request_acp_and_codex_diagnostic_notice() {
         .expect("query user_version");
     assert_eq!(
         user_version,
-        auriga_transcript::CURRENT_TRANSCRIPT_SCHEMA_VERSION,
+        auriga_transcript_store::CURRENT_TRANSCRIPT_SCHEMA_VERSION,
         "transcript.db must keep baseline v6 schema without migration"
     );
     assert_dir_zero_secret_occurrences(&tmp_acp.sub("logs"), &["AURIGA_E2E_UNKNOWN_REQ_SECRET"]);

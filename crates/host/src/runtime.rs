@@ -50,7 +50,7 @@ use auriga_protocol::{
     MAX_CONTROL_FRAME_BYTES, ServerFrame,
 };
 use auriga_remote_gateway::RemoteGatewayConfig;
-use auriga_transcript::{ColdCompactionRequest, TranscriptStore, TranscriptStoreConfig};
+use auriga_transcript_store::{ColdCompactionRequest, TranscriptStore, TranscriptStoreConfig};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
