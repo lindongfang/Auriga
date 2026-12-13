@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { candidate } from "../support/file-session";
 import { open } from "../support/prompt-session";
 
 async function setup(page: Page) {
@@ -57,11 +58,40 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await check();
   });
 
+  for (const mode of ["lost", "revoked"]) test("VREV-001 归档与表单打开后失去授权 " + mode, async ({ page }) => {
+    const { button, probe, errors } = await candidate(page, true);
+    await page.keyboard.press("Control+k");
+    await page.getByLabel("搜索命令").fill("Stored");
+    await page.getByRole("option").click();
+    await expect(button("恢复会话")).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await page.getByLabel("搜索命令").fill("启动代码审查");
+    await expect(page.getByText("没有匹配的命令")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await button("返回列表").click();
+    await button("返回摘要").click();
+    const remote = page.getByRole("region", { name: "远端" });
+    await remote.getByRole("button", { name: "管理会话" }).click();
+    await button("Atlas").click();
+    await expect(button("跟随")).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await page.getByLabel("搜索命令").fill("启动代码审查");
+    await page.getByRole("option").click();
+    await expect(button("开始审查")).toBeEnabled();
+    await page.evaluate(value => (window as Window & { archiveMode(s: string): void }).archiveMode(value), mode);
+    await expect(button("开始审查")).toHaveCount(0);
+    await expect(remote).toBeVisible();
+    await expect(remote.getByRole("button", { name: "管理会话" })).toHaveCount(0);
+    await page.keyboard.press("Enter");
+    expect((await probe()).calls).not.toContain("session_review");
+    expect(errors).toEqual([]);
+  });
+
   test("VREV-002 目标校验、空白与草稿", async ({ page }) => {
     const { input, fromCenter, dialog, reviews, button, signal, check } = await setup(page);
     await input.fill("草稿\n保留");
     await page.getByLabel("选择附件").setInputFiles({ name: "demo.txt", mimeType: "text/plain", buffer: Buffer.from("a") });
-    await expect(page.getByText("demo.txt")).toBeVisible();
+    await expect(button("demo.txt 移除附件")).toBeVisible({ timeout: 10000 });
     await input.focus();
     await (await fromCenter()).click();
     await expect(dialog).toBeVisible();
@@ -93,7 +123,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
       await expect(page.getByText(/宿主拒绝了代码审查/)).toBeVisible();
       await expect(page.locator("body")).not.toContainText("private-marker");
       await expect(input).toHaveValue("草稿\n保留");
-      await expect(page.getByText("demo.txt")).toBeVisible();
+      await expect(button("demo.txt 移除附件")).toBeVisible({ timeout: 10000 });
     }
     await check();
   });

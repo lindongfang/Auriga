@@ -18,6 +18,9 @@ it("VREV-001 复核能力、待决和当前会话", async () => {
   }
   f.update(supported);
   expect(f.turn.reviewBlock()).toBe("");
+  f.turn.unbind();
+  blocked();
+  f.turn.bind(f.feed);
   const load = f.feed.load(false);
   const page = history();
   f.reply("session_history_page", { ...page, items: [{ ...page.items[0], kind: "elicitation_card",
@@ -78,6 +81,23 @@ it("VREV-003 切换后旧回执只启动原会话跟随", async () => {
   expect(next.turn.state.text).toBe("second");
   expect(next.turn.state.notice).toBe("");
   expect(f.commands("session_history_page").at(-1)?.command.payload).toMatchObject({ sessionId: "s" });
+  f.reply("session_history_page", history());
+  f.reply("session_subagents_list", side);
+  await tick();
+  const subscription = f.frames.find(x => x.id === "R" && x.frame.type === "subscribe" &&
+    x.frame.target.kind === "cursor_stream")?.frame;
+  if (subscription?.type !== "subscribe") throw new Error("缺少审查订阅");
+  f.deliver({ type: "stream_delta", subscriptionId: subscription.subscriptionId, frame: {
+    streamId: "s", stamp: { generation: "g", eventSeq: 12, anchorSeq: 12 }, mergeMode: "replace",
+    delta: { itemKey: "review", kind: "assistant_message", textDelta: "from-A", isComplete: true, turnIndex: 2 },
+  } });
+  await tick();
+  const original = f.streams.sync(f.node(), f.directory.sessions("R", f.node().epoch)!)!.get("s")!;
+  expect(original.model.index.read(null, "review").item?.text).toBe("from-A");
+  expect(next.feed.model.index.read(null, "review").item).toBeUndefined();
+  expect(next.turn.state.text).toBe("second");
+  expect(next.turn.state.pending).toBe(false);
+  expect(next.turn.state.notice).toBe("");
   f.finish();
 });
 
@@ -85,6 +105,7 @@ it("VREV-003 断线后恢复未知状态，保留草稿且不重发", async () =
   const f = await fixture();
   f.update(supported);
   f.turn.edit("pending");
+  await f.turn.attach(new File(["attachment"], "item.txt"));
   f.turn.review(form);
   f.turns.sync({ ...f.node(), status: "disconnected" });
   f.reply("session_review", ack);
@@ -93,6 +114,8 @@ it("VREV-003 断线后恢复未知状态，保留草稿且不重发", async () =
   await next.ready;
   expect(next.turn.state.uncertain).toBe(true);
   expect(next.turn.state.text).toBe("pending");
+  expect(next.turn.state.attachments).toHaveLength(0);
+  expect(f.commands("blob_lease_release")).toHaveLength(1);
   expect(f.commands("session_review")).toHaveLength(1);
   f.finish();
 });

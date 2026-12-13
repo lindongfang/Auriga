@@ -11,7 +11,7 @@ export async function candidate(page: Page, commands = false) {
     const remote = { nodeId: "R", label: "远端", status: "connected", grantedScope: "remote_client",
       connectionGeneration: 1, acceptedFeatures: [] };
     const row = { sessionId: "a", title: "Atlas", gitBranch: "feat/sessions", workspacePath: "/sample",
-      generation: "g", isRunning: rich };
+      generation: "g", isRunning: rich, capabilities: { supportsReview: rich } };
     const files = ["src/a.ts", "slow", "removed", "binary", "large", "blob", "@scope/a.ts", "scope/a.ts"].map(path => ({
       path, changeKind: path === "removed" ? "deleted" : "modified",
     }));
@@ -37,6 +37,9 @@ export async function candidate(page: Page, commands = false) {
     let delay = false, delayFiles = false, failure = false;
     Object.assign(window, {
       archiveMode(mode: string) {
+        if (mode === "lost" || mode === "revoked") emit("remote-node-state", { ...remote,
+          connectionGeneration: 2, status: mode === "lost" ? "disconnected" : "connected",
+          grantedScope: mode === "lost" ? "remote_client" : "remote_notifier" });
         delay = mode === "delay";
         delayFiles = mode === "files";
         failure = mode === "fail";
@@ -76,7 +79,7 @@ export async function candidate(page: Page, commands = false) {
           const data = action === "session_list" ? { sessions: payload.includeArchived
             ? [{ ...row, archived: true, title: node === "R" ? "Remote archive" : "Stored", sessionId: "arch", gitBranch: "archived/demo", isRunning: false },
                ...(rich ? [{ ...row, title: "Stale", archived: true }] : [])]
-            : [node === "R" ? { ...row, gitBranch: "remote/feat" } : row, { ...row, title: "Other", sessionId: "b" }] }
+            : [node === "R" ? { ...row, gitBranch: "remote/feat", isRunning: false } : row, { ...row, title: "Other", sessionId: "b" }] }
             : action === "session_history_page" ? { sessionId, generation: "g", persistedWatermarkSeq: 1,
               nextCursorTurn: null, hasWriteGap: false, items: [{ itemKey: "diff", kind: "file_diff", text: "",
                 turnIndex: 1, stamp: { generation: "g", eventSeq: 1, anchorSeq: 1 },
