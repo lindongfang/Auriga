@@ -46,7 +46,7 @@ WP1 先固定错误和脱敏边界。WP2 与 WP3 可独立设计，实际共用�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份、句柄、回滚、预算 [Lens-Security] 授权及脱敏 [Lens-Harness] 出站与隔离 [Lens-Contract] 帧与错误 [Lens-Governance] 范围和验收真伪 | PV1 通过，两视角有效高危清零，若出现有效高危须 R1 销单再经唯一 R2 冷审 | passed | `4f7f4ada`，R1 -> R2 (clean-pass)。Tech/Sec、Spec/QA 原审查者分别核销三项 major，独立冷审双视角均零新增 blocker/major，PV1 通过 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | blocked | R01～R07 重开，等待修复后独立复验。此前用户确认的 Windows 范围，`76a3cb37` 独立 tester 与 Tech/Sec、Spec/QA 原 R2 双视角均通过。R1 -> R2，局部遗漏同会话复核关闭，未运行项见下表 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | passed | R01～R07 在 `75eee6c5` 完成 Windows 范围独立验收及双视角复核。此前用户确认的 Windows 范围，`76a3cb37` 独立 tester 与 Tech/Sec、Spec/QA 原 R2 双视角均通过。R1 -> R2，局部遗漏同会话复核关闭，未运行项见下表 |
 
 ## 复审增量
 
@@ -91,21 +91,36 @@ mode: required
 | TEST-DAEM-007 | 接任 tester | major | fd6b230b | 原生驱动被要求发出标准 ACP 专用日志 | 02bfbed9 | closed | 原 tester 核实原生诊断与进程回收成功，两位 R2 审查人增量通过 |
 | DQA-R2-01 | R2 Spec/QA | blocker | 2de69114 | 恢复帧原生标识仅判非空 | 326bfba4 | closed | 逐帧核对原始标识，原审查者增量核销，三项实机通过 |
 | TEST-DAEM-007B | 开发实机 | major | 02bfbed9 | 助手完整快照被当作增量重复追加 | 6d31fb9b | closed | 两位审查者复核及独立 tester 3 项复测通过，临时模型下 DAEM-007 和 ACP-038 实机通过 |
-| TEST-R01-COUNT | tester、双视角 | major | b6d72130 | 分路漏计与慢组饥饿，关联 R01-TS1、DQA-R2-03 | pending | open | 逐件出队与慢组实测 |
-| R02-TS1 | 双视角 | blocker | b6d72130 | 任意路径扩大历史授权，关联 DQA-R2-02 | pending | open | 编译期清单与普通锁反例 |
-| R03-TS1 | Tech/Sec | major | b6d72130 | 最终交付及创建系统码丢失 | pending | open | 透传及替换回归 |
-| R04-TS1 | 双视角 | major | b6d72130 | 升级缺少消费者直接证据，关联 DQA-R2-05 | pending | open | 旧根零启动及新根实际建会话 |
-| DQA-R2-06 | Spec/QA | major | b6d72130 | 部分创建计入成功 | pending | open | 部分失败不计入 |
-| R07-TS1 | 双视角 | major | b6d72130 | 关闭未穿过真实协议，关联 DQA-R2-04 | pending | open | 两轨握手及同伴交互 |
-| R01 | 用户复审 | blocker | 7140e56a | 生产宿主缺少两路回收恢复 | pending | open | 真实宿主停机及运行中恢复 |
-| R02 | 用户复审 | major | 7140e56a | 平台保留驱动目录业务规则 | pending | open | 保留 TEST-110 强度 |
-| R03 | 用户复审 | major | 7140e56a | 消费者丢失结构化失败 | pending | open | 内部类型及公开脱敏 |
-| R04 | 用户复审 | major | 7140e56a | 缺真实旧版升级验证 | pending | open | 旧版生成、新版接管 |
-| R05 | 用户复审 | major | 2f87a953 | 协议层业务验收与进程级样本 | pending | open | 实例注入与并发隔离 |
-| R06 | 用户复审 | major | 2f87a953 | 异步桥公开面过宽 | pending | open | 私有适配、取消及接管 |
-| R07 | 用户复审 | major | 2f87a953 | 真实连接级关闭证据不足 | pending | open | 真实关闭与恢复分报 |
+| TEST-R01-COUNT | tester、双视角 | major | b6d72130 | 分路漏计与慢组饥饿，关联 R01-TS1、DQA-R2-03 | c27333c5 | closed | 逐件出队与慢组实测 |
+| R02-TS1 | 双视角 | blocker | b6d72130 | 任意路径扩大历史授权，关联 DQA-R2-02 | c27333c5 | closed | 编译期清单与普通锁反例 |
+| R03-TS1 | Tech/Sec | major | b6d72130 | 最终交付及创建系统码丢失 | c27333c5 | closed | 透传及替换回归 |
+| R04-TS1 | 双视角 | major | b6d72130 | 升级缺少消费者直接证据，关联 DQA-R2-05 | c27333c5 | closed | 旧根零启动及新根实际建会话 |
+| DQA-R2-06 | Spec/QA | major | b6d72130 | 部分创建计入成功 | c27333c5 | closed | 部分失败不计入 |
+| R07-TS1 | 双视角 | major | b6d72130 | 关闭未穿过真实协议，关联 DQA-R2-04 | 994ae8c2 | closed | 两轨握手及同伴交互 |
+| R01 | 用户复审 | blocker | 7140e56a | 生产宿主缺少两路回收恢复 | c27333c5 | closed | 真实宿主停机及运行中恢复 |
+| R02 | 用户复审 | major | 7140e56a | 平台保留驱动目录业务规则 | 75eee6c5 | closed | 保留 TEST-110 强度 |
+| R03 | 用户复审 | major | 7140e56a | 消费者丢失结构化失败 | c27333c5 | closed | 内部类型及公开脱敏 |
+| R04 | 用户复审 | major | 7140e56a | 缺真实旧版升级验证 | c27333c5 | closed | 旧版生成、新版接管 |
+| R05 | 用户复审 | major | 2f87a953 | 协议层业务验收与进程级样本 | c27333c5 | closed | 实例注入与并发隔离 |
+| R06 | 用户复审 | major | 2f87a953 | 异步桥公开面过宽 | b6d72130 | closed | 私有适配、取消及接管 |
+| R07 | 用户复审 | major | 2f87a953 | 真实连接级关闭证据不足 | 994ae8c2 | closed | 真实关闭与恢复分报 |
 
 ## Verification Results
+
+### R01～R07 集成验收（2026-12-14）
+
+最终受测快照 `75eee6c51a2cf94f81293c4410129711d71c8d18`。独立 tester、Tech/Sec 和 Spec/QA 针对同一干净提交完成增量复测、修复影响复核和销单。未归档。Linux 与 macOS 原生执行按用户要求暂缓，Windows 普通非属主实际访问缺第二个授权用户。三项均为 not-run。
+
+| 受测版本 | 独立验收及证据 |
+| --- | --- |
+| `b6d72130` | 首次复核未通过。发现批量出队导致漏计与饥饿、授权来源不足、最终交付和系统码丢失、升级与连接验证缺口及部分创建误计。保留 Findings 原编号。 |
+| `c27333c5` | Windows 独立增量 33 项通过。首件占满 500 ms 时两件均可见，后件在下一轮先完成。旧根两次接管零启动，新根实际握手和建会话产生两次启动。交付替换保留原故障，部分创建不计成功。 |
+| `994ae8c2` | 独立复跑真实管道与连接 5 项。双轨分别注入终止失败及终止后排空查询失败。核实首等待者取消、同伴交互、并发重入及恢复后原回执不变。 |
+| `75eee6c5` | 全仓检查发现原通用层硬编码插件标识，改由内置插件申报。独立复验治理 14 项、清单和运行库隔离 3 项、D11 及旧版升级 2 项通过。原样本 7 个保留对象元数据及合成内容摘要不变。见 `tester-75eee6c5-*.log`。 |
+
+实机证据保留在原受测 `c27333c5`，共 6 项，由独立 tester 复核。Pi 默认与显式 low 各 5 次请求和 5 次创建，原生标识一致、续聊和图片通过。Codex 恢复及共享取消各 1 次请求和 1 次创建，共享取消覆盖两个会话及 3 个回合，错误帧计数 0。双方各自验证双节点缓存。Codex 两次按授权临时切换模型，结束后逐字节确认原配置恢复。后续变更仅补测试故障注入、回归和插件清扫范围申报，按增量复核沿用实机记录，未重复计费。
+
+开发复跑中 DESK-005 停滞，探针主进程退出后显式归还组和管道，后续复跑通过。最终 `npm run check:rust`、`npm run check:spec`、平台 Linux x86_64 与 macOS arm64 交叉 Clippy 均通过。日志在 `testing/runs/harden-platform-capabilities/`，含 `rust-75eee6c5.log`。前端双内核和供应链沿用前期结果，未将交叉检查记为原生实测。
 
 ### R01～R07 开发交接（2026-12-14）
 
@@ -114,9 +129,9 @@ mode: required
 - R04 临时导出 ea934a25，旧版宿主通过替身生成三个运行目录和 1 MiB 只读副本，退出后重新取得锁。手工兼容目录只放未知文件。新版清理已确认的只读孤儿，拒用继承权限的目录。重复启动后剩余 7 项比对无变化。新根探测与交付通过。见[复测指南](../../../testing/guides/harness-verification.md)。
 - 开发阶段 Windows 工作区 Clippy 与库单测通过。首次全量集成链接耗尽磁盘，清理本工作树增量缓存后关闭增量编译重跑。既有平台限制继续单列。以上未代签独立门禁。
 
-### Windows 集成验收（2026-12-14）
+### 修订前的 Windows 集成验收（2026-12-14）
 
-受测提交 `76a3cb37ed78074a8a39de9258fdc769e9a521fd`，独立测试与两位原审查者共用干净快照。以下记录为最后一次增量，原始失败和此前同范围通过记录保留在下方。Linux 和 macOS 原生运行按用户指示暂缓，PLAT-108 真实普通非属主访问没有第二个已授权的用户入口，用户要求保留未运行。三项均为 not-run，不计入通过数。
+受测提交 `76a3cb37ed78074a8a39de9258fdc769e9a521fd`，独立测试与两位原审查者共用干净快照。以下记录为修订前的增量，原始失败和此前同范围通过记录保留在下方。Linux 和 macOS 原生运行按用户指示暂缓，PLAT-108 真实普通非属主访问没有第二个已授权的用户入口，用户要求保留未运行。三项均为 not-run，不计入通过数。
 
 | 范围 | 结果及证据 |
 | --- | --- |
