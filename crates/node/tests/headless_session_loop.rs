@@ -23,9 +23,9 @@ use auriga_platform::lock::DirectoryLock;
 use auriga_platform::sample_process_metrics;
 use auriga_protocol::{
     AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
-    ContractErrorCategory, DisconnectReason, EmptyCommandParams, HelloFrame, HostLogLevel,
-    ServerFrame, SessionCancelParams, SessionCreateParams, SessionPromptParams, StreamResumeCursor,
-    SubscriptionTarget, TimelineItemKind, WatchState, WatchTopic,
+    ContractErrorCategory, DeltaMergeMode, DisconnectReason, EmptyCommandParams, HelloFrame,
+    HostLogLevel, ServerFrame, SessionCancelParams, SessionCreateParams, SessionPromptParams,
+    StreamResumeCursor, SubscriptionTarget, TimelineItemKind, WatchState, WatchTopic,
     codec::{read_frame, write_frame},
 };
 use serde_json::Value;
@@ -1460,12 +1460,43 @@ async fn start_acp_probe(
 #[derive(Default)]
 struct AcpProbeTurn {
     last_seq: u64,
-    assistant_text: String,
+    assistant_items: Vec<(String, String)>,
     prompt_accepted: bool,
     terminal: bool,
 }
 
+#[test]
+fn daem_007_replaces_only_the_matching_streamed_message() {
+    use DeltaMergeMode::{Append, Replace};
+    let mut turn = AcpProbeTurn::default();
+    turn.merge_text("a", Append, "O");
+    turn.merge_text("a", Append, "K");
+    turn.merge_text("a", Replace, "OK");
+    assert_eq!(turn.assistant_text(), "OK");
+    turn.merge_text("b", Append, "!");
+    turn.merge_text("a", Replace, "NO");
+    assert_eq!(turn.assistant_text(), "NO!");
+}
+
 impl AcpProbeTurn {
+    fn merge_text(&mut self, key: &str, mode: DeltaMergeMode, text: &str) {
+        if let Some((_, current)) = self.assistant_items.iter_mut().find(|(id, _)| id == key) {
+            if mode == DeltaMergeMode::Replace {
+                current.clear();
+            }
+            current.push_str(text);
+        } else {
+            self.assistant_items.push((key.to_owned(), text.to_owned()));
+        }
+    }
+
+    fn assistant_text(&self) -> String {
+        self.assistant_items
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect()
+    }
+
     async fn receive(&mut self, client: &mut InProcessProtocolClient) -> Result<(), String> {
         match client.recv_frame().await {
             Some(ServerFrame::CommandResult {
@@ -1513,7 +1544,7 @@ impl AcpProbeTurn {
                 } else if delta.kind == TimelineItemKind::AssistantMessage
                     && let Some(text) = delta.text_delta
                 {
-                    self.assistant_text.push_str(&text);
+                    self.merge_text(&delta.item_key, frame.merge_mode, &text);
                 }
             }
             _ => return Err("ACP 探针收到意外帧或连接已关闭".to_owned()),
@@ -1607,14 +1638,14 @@ async fn daem_007_observation_timeout_reaps_acp_process_tree() {
         let mut client = tokio::time::timeout(Duration::from_secs(5), async {
             let (mut client, _) =
                 start_acp_probe(&host, &workspace, "mock", "[HANG_GRANDCHILD]").await?;
-            while !turn.prompt_accepted || turn.assistant_text.is_empty() {
+            while !turn.prompt_accepted || turn.assistant_text().is_empty() {
                 turn.receive(&mut client).await?;
             }
             Ok::<_, String>(client)
         })
         .await
         .map_err(|_| "未能在启动期限内观测到模拟 ACP 孙进程")??;
-        if turn.assistant_text != "grandchild-spawned" || turn.terminal {
+        if turn.assistant_text() != "grandchild-spawned" || turn.terminal {
             return Err("模拟 ACP 回合未报告孙进程启动并保持挂起".to_owned());
         }
         match tokio::time::timeout(
@@ -1683,7 +1714,7 @@ async fn daem_007_real_codex_app_server_e2e() {
             let (mut client, _) = start_acp_probe(&host, &workspace, "codex", PROMPT).await?;
             let mut turn = AcpProbeTurn::default();
             turn.observe(&mut client).await?;
-            if turn.assistant_text != "OK" {
+            if turn.assistant_text() != "OK" {
                 return Err("真实 Codex 助手增量拼接后应恰为 OK".to_owned());
             }
             Ok(())
@@ -1910,7 +1941,7 @@ async fn daem_025_real_agy_acp_e2e() {
             let (mut client, _) = start_acp_probe(&host, &workspace, "agy", PROMPT).await?;
             let mut turn = AcpProbeTurn::default();
             turn.observe(&mut client).await?;
-            if turn.assistant_text.trim().is_empty() {
+            if turn.assistant_text().trim().is_empty() {
                 return Err("真实 agy 未返回非空助手增量".to_owned());
             }
             Ok(())
