@@ -46,7 +46,7 @@ WP1 先固定错误和脱敏边界。WP2 与 WP3 可独立设计，实际共用�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份、句柄、回滚、预算 [Lens-Security] 授权及脱敏 [Lens-Harness] 出站与隔离 [Lens-Contract] 帧与错误 [Lens-Governance] 范围和验收真伪 | PV1 通过，两视角有效高危清零，若出现有效高危须 R1 销单再经唯一 R2 冷审 | passed | `4f7f4ada`，R1 -> R2 (clean-pass)。Tech/Sec、Spec/QA 原审查者分别核销三项 major，独立冷审双视角均零新增 blocker/major，PV1 通过 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | blocked | 审查 passed，`ad331a3d` 初审问题已核销，后续测试修复由原 R2 双视角在 `326bfba4` 增量复核通过。TEST-110 经授权接任核销。完整矩阵仍有未运行项，2.1 保留未勾选 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | passed | 用户确认的 Windows 范围，`76a3cb37` 独立 tester 与 Tech/Sec、Spec/QA 原 R2 双视角均通过。R1 -> R2，局部遗漏同会话复核关闭，未运行项见下表 |
 
 ## Main E2E
 
@@ -90,6 +90,23 @@ mode: required
 
 ## Verification Results
 
+### Windows 集成验收（2026-12-14）
+
+受测提交 `76a3cb37ed78074a8a39de9258fdc769e9a521fd`，独立测试与两位原审查者共用干净快照。以下记录为最后一次增量，原始失败和此前同范围通过记录保留在下方。Linux 和 macOS 原生运行按用户指示暂缓，PLAT-108 真实普通非属主访问没有第二个已授权的用户入口，用户要求保留未运行。三项均为 not-run，不计入通过数。
+
+| 范围 | 结果及证据 |
+| --- | --- |
+| 独立验收 | 平台全特性 81 项、隔离 2 项、缓存 5 项、协议审计 5 项，共 93 项通过。另核对共享取消、Pi 与 Codex 缓存及两份 Pi 续聊实机记录，共 5 项通过。日志 `tester-76a3cb37-*.log`。 |
+| PLAT-101～105 | 初始化回滚、容量与接管、等待及作业对象查询失败、终止失败和重试。两个实例各保留 64 个失败交接槽，饱和时拒绝新件。A 重试后 B 的 64 份责任保留，再分别排空。 |
+| PLAT-106～110 | 并发独占只成功一次。Windows 受保护权限覆盖创建、写入、追加、刷新、枚举、遍历、读写属性、重开与删除。拒用危险父目录、宽松及缺权目录，不自动修复。覆盖新建、写入、刷新、验证失败补偿、读者阻止回滚、硬链接与旧只读恢复失败。查询分类使用受控错误码，访问拒绝与非属主实际登录测试分列。 |
+| PLAT-111～112 | 中断与预算耗尽后不重置余额，保留未完成计数，新批次继续。31 层、512 个文件，543 个采样点，较基线最多增加 64 个句柄、569344 字节进程私有内存。结合取消、占用、停机等待及锁回归核对责任。 |
+| ACP-107 共享取消 | `codex-shared-76a3cb37.log` 记录一次启动、一次握手、两个会话和三次提示。A 已输出，B 请求写出后仅中断 A。B 正常回复 OK，关闭 A 后 B 继续得到 READY。参数、环境、提示文本及目标检查通过，停机后无残留。临时使用用户授权的 gpt-6.2-sol，逐字节核实配置恢复。 |
+| ACP-107 缓存 | `cache-pi-76a3cb37.log` 和 `cache-codex-76a3cb37.log` 各通过一项。每个驱动两个宿主分别四路并发刷新和热读，累计握手依次为 1、2、2。Codex 每实例只发一次 model/list，Pi 仅初始化。无建会话或推理。另核对单个等待方取消、代次变更与跨实例隔离。 |
+| ACP-107 Pi | `pi-wire-76a3cb37.log`、`pi-low-wire-76a3cb37.log` 各通过一项。首轮、流式取消、列表与预览、同 ID 恢复、续聊和识图均通过。默认无设置，low 仅发送一次且恢复匹配。Pi 仅声明 load，session/resume 未声明，未计实测通过。 |
+| 全仓回归 | `npm run check:rust` 完整复跑退出码 0，见 `rust-clean-76a3cb37.log`。首次 DAEM-033 等待宿主响应超时，单组两项和随后全仓复跑均通过，未定位首次超时根因。格式、全仓 Clippy、单变更和全仓规格检查通过。平台包 Linux x86_64、macOS arm64 交叉 Clippy 通过。 |
+
+### 前期验证记录
+
 本轮补验按用户指示跳过 Linux、macOS 原生测试，普通非属主实际访问因没有另一个授权用户入口保留 not-run。Windows 属主与错误分支、双轨能力缓存、共享取消由独立 tester 在补测快照上复核。PLAT-108 初测发现父目录权限查询把不支持归为普通查询失败，目标查询也有不同映射。两处统一分类后复测。
 
 隔离运行 PLAT-104 和 PLAT-111 时，分别执行 `cargo test -p auriga-platform --all-features --locked --lib plat_104_all_handoffs -- --ignored --test-threads=1` 与 `cargo test -p auriga-platform --all-features --locked --lib plat_111_peak -- --ignored --test-threads=1 --nocapture`。后者是遍历中采样的句柄和进程私有字节相对基线增量，不等于对所有文件系统的内存上界证明。
@@ -118,12 +135,12 @@ mode: required
 
 | ACP-107 真实续聊 | 实机执行、独立 tester 核验 | 326bfba4 | partial | Codex 多轮、Pi 默认配置与 Pi 显式 low 三例各跑一项，均通过原生标识和出站检查，未覆盖全部缓存与共享取消场景 |
 
-### 最终实机增量
+### 326bfba4 实机增量
 
 - 受测快照 `326bfba472aa496ec4f6381b22dd409b83b1bf13`。在 `2de69114` 发现恢复帧标识仅检查非空，`6f45ace6` 逐帧核对时 Codex 返回 wire=false。该次日志尾行退出码被后续 Git 命令覆盖，以失败断言为准。宿主标识带命名空间，按现有解码规则还原后核验通过。两位原审查者增量复核通过。
 - Codex CLI 0.172.0 原生链路在临时默认 gpt-6.2-sol 下得到 OK、READY，同一 threadId 恢复后再次得到 READY。宿主未附加模型参数。每次临时切换后都按字节检查本机配置已恢复。默认 gpt-6.3-astra 的失败仍保留。见 `codex-wire-326bfba4.log`。
 - Pi 的默认与单项设置样本均完成首轮、增量后取消、列表、预览、同一标识恢复后续聊和图片识别。仅显式样本发送一次 low 模式设置，恢复后值一致且无模式重发。Pi 声明支持 load，未声明 resume。三次关闭未见受管进程残留。见 `pi-wire-326bfba4.log` 与 `pi-low-wire-326bfba4.log`。
-- 三例均为 wire=true。独立 tester 复跑审计和矩阵单测各 4 项均通过，见 `tester-326bfba4-*.log`。最终快照全仓 Clippy 和格式检查通过。按用户授权使用本机登录和临时工作区，未保存帧原文。两条轨道的全部环境差异、缓存与共享取消并未在本次实机逐项验证。Windows 全部异常、权限及资源峰值矩阵未覆盖，Linux 和 macOS 原生执行依用户要求跳过。保持集成交付门禁 blocked。
+- 三例均为 wire=true。独立 tester 复跑审计和矩阵单测各 4 项均通过，见 `tester-326bfba4-*.log`。最终快照全仓 Clippy 和格式检查通过。按用户授权使用本机登录和临时工作区，未保存帧原文。两条轨道的全部环境差异、缓存与共享取消并未在本次实机逐项验证。Windows 全部异常、权限及资源峰值矩阵未覆盖，Linux 和 macOS 原生执行依用户要求跳过。当时门禁未通过，后续补验证据与结论见本节开头。
 
 ### 历次复测记录
 
