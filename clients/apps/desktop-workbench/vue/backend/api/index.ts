@@ -1,9 +1,11 @@
+import { ContractCommandError } from "@auriga/contract-client";
+import type { DirectoryBridge } from "../desktop";
 import type {
   MultiNodeSessionManager, SessionSummary, TimelineGenerationToken, StreamWithRecoveryOptions,
 } from "@auriga/contract-client";
 
 export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, valid: () => boolean,
-  refresh: () => Promise<void>) {
+  stage: DirectoryBridge["stage"], refresh: () => Promise<void>) {
   function id() {
     if (!valid()) throw new Error("连接已变更");
     return crypto.randomUUID();
@@ -11,6 +13,31 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
 
   return {
     refresh,
+    async files(sessionId: string) {
+      const result = await manager.sendCommand(nodeId, id(), "workspace_files_list", { sessionId, changedOnly: false });
+      if (result.sessionId !== sessionId || !valid()) throw new Error("列表已失效");
+      return result;
+    },
+    async upload(file: File) {
+      if (!stage || !valid()) throw new Error("上传不可用");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      return stage(nodeId, id(), bytes, file.type || "application/octet-stream");
+    },
+    async release(blobId: string) {
+      await manager.sendCommand(nodeId, id(), "blob_lease_release", { blobId });
+    },
+    async submit(sessionId: string, content: { text: string; attachmentBlobIds: string[] } | null) {
+      try {
+        if (content) {
+          const result = await manager.sendCommand(nodeId, id(), "session_prompt", { sessionId, ...content });
+          if (result.sessionId !== sessionId || !result.runId) return "unknown";
+        } else await manager.sendCommand(nodeId, id(), "session_cancel", { sessionId });
+        return "accepted";
+      } catch (error) {
+        return error instanceof ContractCommandError && !["internal_unavailable", "unknown"].includes(error.category)
+          ? "rejected" : "unknown";
+      }
+    },
     follow(sessionId: string, handlers: Pick<StreamWithRecoveryOptions,
       "initialCursor" | "onDelta" | "onReset" | "onLagged" | "onRecovered" | "onError" | "onClose">) {
       if (!valid()) throw new Error("连接已变更");
@@ -66,8 +93,8 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
   };
 }
 
-export function summary({ sessionId, title, isRunning, generation }: SessionSummary) {
-  return { sessionId, title, isRunning, generation };
+export function summary({ sessionId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities }: SessionSummary) {
+  return { sessionId, title, isRunning, generation, queuedInputs, pendingApprovals, images: capabilities?.supportsImageAttachments };
 }
 
 export type SessionApi = ReturnType<typeof sessionApi>;

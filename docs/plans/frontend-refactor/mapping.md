@@ -43,6 +43,8 @@
 
 ## 对话、输入与协议投影
 
+Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-workbench/vue/features/conversation/composer/ComposerDock.vue)和[发送操作](../../../clients/apps/desktop-workbench/vue/actions/turn.ts)。`send-vue-prompts` 在该入口以单按钮取代旧转向行为。VPRM-001 至 006 见[单元测试](../../../clients/tests/unit/vue-prompts.test.ts)、[双内核测试](../../../clients/tests/e2e/vue-prompts.spec.ts)与[验证说明](../../../testing/guides/vue-workbench.md#普通会话输入与发送)。生产入口、外部接管和实机验证单列。
+
 `index-client-timeline` 提供[按键读取和增量订阅](../../../clients/packages/contract-client/src/timeline-index.ts)，[逐步回放对照](../../../clients/tests/unit/timeline-index.test.ts)与[压测](../../../clients/tests/bench-timeline.mjs)只覆盖纯协议层。真实宿主和视图订阅仍需独立接线验收。
 
 | 功能与规格 | 现有实现 | Vue 目标 | 策略 | 长期用例 | 回归入口 | 状态 | 旧实现与测试去向 |
@@ -50,8 +52,8 @@
 | [零预热、队列与输入焦点](../../../openspec/specs/desktop-workbench/spec.md#L32) | `DesktopWorkbenchApp、ComposerDock` | `conversation` | 重写 | 036、038、039 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 待验证 | 待核对 |
 | [能力选择、离线保护与零覆写](../../../openspec/specs/desktop-workbench/spec.md#L316) | `CapabilitySelectors、ComposerStatusStack` | `conversation/composer` | 重写 | 036、046 | [workbench-composer](../../../clients/tests/unit/workbench-composer.test.ts) | 待验证 | 待核对 |
 | [文件引用、粘贴与附件释放](../../../openspec/specs/desktop-workbench/spec.md#L325) | `AtMentionPopover、ComposerChipsBar` | `conversation/composer` | 重写 | 037 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 待验证 | 待核对 |
-| [活跃回合单按钮排队与停止](../../../openspec/specs/desktop-workbench/spec.md#L325) | `ComposerActionGroup` | `conversation/composer` | 调整 | 037 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 待同步规格 | 待核对 |
-| [转向按钮、快捷键与命令派发](../../../openspec/specs/desktop-workbench/spec.md#L325) | `ComposerActionGroup、composer-model` | `无` | 废弃 | 037 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 待同步规格 | 待核对 |
+| [活跃回合单按钮排队与停止](../../../openspec/specs/desktop-workbench/spec.md#L325) | `ComposerActionGroup` | `conversation/composer` | 调整 | 037、VPRM-005 | [vue-prompts](../../../clients/tests/e2e/vue-prompts.spec.ts) | 候选合成桥 | 待核对 |
+| [转向按钮、快捷键与命令派发](../../../openspec/specs/desktop-workbench/spec.md#L325) | `ComposerActionGroup、composer-model` | `无` | 废弃 | 037、VPRM-005 | [vue-prompts](../../../clients/tests/e2e/vue-prompts.spec.ts) | Vue 不迁入 | 待核对 |
 | [外部会话零落库预览与登记](../../../openspec/specs/desktop-workbench/spec.md#L46) | `DirectoryExternalSessions` | `sidebar、actions/session` | 重写 | 038、039 | [external-preview](../../../clients/tests/unit/external-preview.test.ts) | 待验证 | 待核对 |
 | [单驱动懒加载与双路径接管](../../../openspec/specs/desktop-workbench/spec.md#L263) | `DirectoryExternalSessions` | `sidebar、actions/session` | 重写 | 029 | [workbench-sidebar](../../../clients/tests/e2e/workbench-sidebar.spec.ts) | 待验证 | 待核对 |
 | [外部预览纯附件接管](../../../openspec/specs/desktop-workbench/spec.md#L263) | `composer-model` | `conversation/composer` | 调整 | 029 | [workbench-composer](../../../clients/tests/unit/workbench-composer.test.ts) | 待同步规格 | 待核对 |

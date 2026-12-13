@@ -25,6 +25,7 @@ export interface DirectoryBridge {
   bootstrap(): Promise<WelcomeFrame & { connected: boolean }>;
   remotes(): Promise<RemoteState[]>;
   send(nodeId: string | null, frame: ClientFrame): Promise<void>;
+  stage?(nodeId: string, blobId: string, bytes: Uint8Array, mediaType: string): Promise<string>;
 }
 
 export function desktopBridge(): DirectoryBridge {
@@ -35,6 +36,16 @@ export function desktopBridge(): DirectoryBridge {
     },
     bootstrap: () => invoke("desktop_bootstrap_state"),
     remotes: () => invoke("desktop_remote_nodes_list"),
+    async stage(nodeId, blobId, bytes, mediaType) {
+      const result = await invoke<{ blobId: string; byteLen: number; isEphemeral: boolean }>(
+        "desktop_stage_ephemeral_blob", bytes, { headers: {
+          "x-auriga-node-id": nodeId, "x-auriga-blob-id": blobId,
+          "x-auriga-media-type": mediaType, "x-auriga-ttl-seconds": "600",
+        } });
+      if (result.blobId !== blobId || result.byteLen !== bytes.byteLength || !result.isEphemeral)
+        throw new Error("附件未确认");
+      return blobId;
+    },
     send: (nodeId, frame) => nodeId === null
       ? invoke("desktop_send_frame", { frame })
       : invoke("desktop_remote_send_frame", { nodeId, frame }),

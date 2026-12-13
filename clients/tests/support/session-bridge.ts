@@ -16,12 +16,13 @@ const history = (key = "second", cursor: number | null = 8) => ({
 });
 const side = { sessionId: "s", generation: "g", subagents: [{ delegationId: "child", parentAnchorSeq: 1 }] };
 
-async function setup(remote = false) {
+async function setup(remote = false, stage?: NonNullable<DirectoryBridge["stage"]>) {
   const frames: { id: string; frame: ClientFrame }[] = [];
   const handlers = new Map<string, (data: unknown) => void>();
   const snapshot = { nodeId: "R", status: "connected" as const, grantedScope: "remote_client",
     label: "Test", acceptedFeatures: [], connectionGeneration: 1 };
   const bridge: DirectoryBridge = {
+    ...(stage && { stage }),
     async on(name, receive) {
       handlers.set(name, receive as (v: unknown) => void);
       return () => { handlers.delete(name); };
@@ -63,10 +64,11 @@ async function setup(remote = false) {
   reply("session_list", { sessions: [row, second] });
   await tick();
   const actions = sessionActions(id, directory.sessions(id, node().epoch)!, () => node().sessions);
-  function dispose() {
+  function dispose(allowPrompt = false) {
     actions.dispose();
     directory.dispose();
-    expect(commands().some(c => /probe|prompt|warm|resume|start/.test(c.command.action))).toBe(false);
+    expect(commands().some(c => /probe|warm|resume|start|steer|config_update/.test(c.command.action) ||
+      (!allowPrompt && /prompt/.test(c.command.action)))).toBe(false);
   }
   function switchConnection() {
     actions.dispose();

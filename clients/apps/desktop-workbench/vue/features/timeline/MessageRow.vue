@@ -20,7 +20,9 @@ const kinds: Record<string, string> = {
       <MarkdownText v-else :text="item.text" />
     </details>
     <template v-else>
-      <small>{{ kinds[item.kind] ?? "其他记录" }}</small>
+      <small>{{ kinds[item.kind] ?? "其他记录" }}
+        <span v-if="item.promptStatus === 'cancelled_queued'" class="gate">已取消（未派发）</span>
+      </small>
       <MarkdownText v-if="item.kind === 'assistant_message'" :text="item.text" />
       <div v-else class="body">{{ item.text }}</div>
     </template>

@@ -4,6 +4,7 @@ import { ArrowLeft, Archive, MessageSquare, Plus, RefreshCw, Trash2 } from "@luc
 import type { Management } from "../../actions/management";
 import type { DirectoryNode } from "../../shared/directory";
 import { TimelineReader } from "../timeline";
+import { ComposerDock } from "../conversation";
 import ModalFrame from "../../ui/ModalFrame.vue";
 
 const props = defineProps<{ node: DirectoryNode; actions: Management }>();
@@ -82,6 +83,8 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
           <p v-else-if="s.timeline.mode === 'gap' || s.timeline.mode === 'interrupted'" role="alert">时间线同步中断，内容可能不完整，请重新读取。</p>
           <p v-if="s.history?.hasWriteGap" role="alert">历史存在写入缺口，部分内容可能缺失。</p>
           <TimelineReader :key="s.selected.sessionId" :timeline="s.timeline" @earlier="actions.read(s.selected, true)" />
+          <ComposerDock v-if="actions.turn" :key="'input-' + s.selected.sessionId" :turn="actions.turn"
+                        :ready="!!s.history && ['snapshot', 'following'].includes(s.timeline.mode)" />
         </template>
       </template>
       <div v-else class="empty"><MessageSquare :size="28" />选择会话查看历史快照</div>

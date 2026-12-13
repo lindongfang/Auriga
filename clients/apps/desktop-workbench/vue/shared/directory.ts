@@ -11,6 +11,9 @@ export interface DirectoryNode {
     readonly generation: string | null;
     readonly title: string | null;
     readonly isRunning: boolean;
+    readonly queuedInputs?: number;
+    readonly pendingApprovals?: number;
+    readonly images?: boolean;
   }[];
 }
 

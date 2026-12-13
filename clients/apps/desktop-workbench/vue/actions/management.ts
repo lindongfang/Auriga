@@ -3,20 +3,23 @@ import { managementState, type Operation } from "../models/management";
 import type { SessionRow } from "../shared/directory";
 
 import { createFeed, type Feed } from "./streams";
+import type { Turn } from "./turn";
 
 export interface FormValues { title: string; path: string; driver: string }
 
 export function sessionActions(nodeId: string, api: SessionApi, activeRows: () => readonly SessionRow[],
-  background?: Map<string, Feed>) {
+  background?: Map<string, Feed>, bindTurn?: (feed: Feed) => Turn | undefined) {
   const state = managementState();
   let disposed = false;
   const feeds = background ?? new Map<string, Feed>();
   let listing = 0;
   let selected: Feed | null = null;
+  let turn: Turn | undefined;
 
   function clear() {
     if (selected && feeds.get(selected.row.sessionId) !== selected) selected.dispose();
     selected = null;
+    turn = undefined;
     state.selected = null;
     state.timeline = null;
     state.editor = null;
@@ -44,7 +47,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
       if (row) state.selected = row;
       else {
         // 同连接的摘要与流重置独立到达，旧编辑失效，跟随重建由流负责。
-        const next = !state.archived && selected?.following &&
+        const next = !state.archived && (selected?.following || turn?.state.pending) &&
           activeRows().find(r => r.sessionId === selected?.row.sessionId);
         if (!next) return clear();
         state.editor = null;
@@ -86,6 +89,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     state.selected = row;
     const cached = !state.archived && feeds.get(row.sessionId);
     selected = cached || createFeed(nodeId, row, api);
+    if (!state.archived) turn = bindTurn?.(selected);
     state.timeline = selected.model;
     if (!cached) {
       const live = row.isRunning && !state.archived;
@@ -175,7 +179,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     await list(state.archived && kind === "delete");
   }
 
-  return { state, dispose, reconcile, read, toggle, reload, list, edit, submit,
+  return { state, get turn() { return turn; }, dispose, reconcile, read, toggle, reload, list, edit, submit,
     cancel() { if (!state.submitting) state.editor = null; },
     back() { if (!state.submitting) clear(); },
   };

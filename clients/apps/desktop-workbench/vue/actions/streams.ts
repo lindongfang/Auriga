@@ -157,6 +157,7 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
 
   return { model, row, earlier, stop, load,
     get following() { return following; },
+    get disposed() { return disposed; },
     start() {
       if (disposed || following || !model.history) return;
       following = true;
