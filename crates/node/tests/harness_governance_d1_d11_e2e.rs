@@ -2185,9 +2185,9 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
         .join("runtime")
         .join("staged-attachments")
         .join("codex");
-    let orphan_sub = attach_dir_a.join("crashed-orphan-session");
+    let orphan_sub = attach_dir_a.join("s-123-1-456");
     fs::create_dir_all(&orphan_sub).expect("mkdir orphan A");
-    let orphan_file = orphan_sub.join("orphan.png");
+    let orphan_file = orphan_sub.join("1-orphan.png");
     fs::write(&orphan_file, b"stale-png").expect("write orphan file");
     let mut ro_perms = fs::metadata(&orphan_file)
         .expect("meta orphan")
@@ -2200,9 +2200,9 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
         .data_dir
         .join("runtime")
         .join("codex-attachments");
-    let legacy_orphan_sub = legacy_attach_dir_a.join("legacy-orphan-session");
+    let legacy_orphan_sub = legacy_attach_dir_a.join("s-123-2-456");
     fs::create_dir_all(&legacy_orphan_sub).expect("mkdir legacy orphan A");
-    let legacy_orphan_file = legacy_orphan_sub.join("legacy.png");
+    let legacy_orphan_file = legacy_orphan_sub.join("1-legacy.png");
     fs::write(&legacy_orphan_file, b"stale-legacy-png").expect("write legacy orphan file");
     let mut legacy_ro_perms = fs::metadata(&legacy_orphan_file)
         .expect("meta legacy orphan")

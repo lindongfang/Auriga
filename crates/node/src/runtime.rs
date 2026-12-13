@@ -263,17 +263,9 @@ impl From<RegistrationError> for HostStartError {
 
 /// 跨平台无头守护宿主运行时实例。
 pub struct HeadlessHost {
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(dead_code, reason = "节点持有实例生命周期，只有测试读取内部句柄")
-    )]
     paths: HostPaths,
     node_id: String,
     identity_fingerprint: String,
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(dead_code, reason = "节点持有实例生命周期，只有测试读取内部句柄")
-    )]
     key_protection_level: KeyProtectionLevel,
     endpoint: LocalOwnerEndpoint,
     blob_ingress_endpoint: LocalOwnerEndpoint,
@@ -285,10 +277,6 @@ pub struct HeadlessHost {
         expect(dead_code, reason = "节点持有实例生命周期，只有测试读取内部句柄")
     )]
     blob_lease_adapter: Arc<HostBlobLeaseAdapter>,
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(dead_code, reason = "节点持有实例生命周期，只有测试读取内部句柄")
-    )]
     process_registry: Arc<ManagedProcessRegistry>,
     harness_adapter: Arc<HostHarnessAdapter>,
     #[cfg_attr(
@@ -307,6 +295,8 @@ pub struct HeadlessHost {
     blob_ingress_thread: Mutex<Option<JoinHandle<()>>>,
     conn_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
     bg_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    shutdown_waiter: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    shutdown_gate: tokio::sync::Mutex<()>,
     shutdown_started: AtomicBool,
     shutdown_completed: AtomicBool,
 }
@@ -410,9 +400,8 @@ impl HeadlessHost {
             persist,
         )?;
 
-        let prewarm_task = login_env_provider.spawn_prewarm(assembled.shutdown_token.child_token());
         if let Ok(mut guard) = assembled.bg_tasks.lock() {
-            guard.push(prewarm_task);
+            guard.push(login_env_provider.spawn_prewarm(assembled.shutdown_token.child_token()));
             guard.extend(extensions());
         }
 
@@ -441,6 +430,8 @@ impl HeadlessHost {
             blob_ingress_thread: Mutex::new(listeners.blob_ingress_thread),
             conn_threads: assembled.conn_threads,
             bg_tasks: assembled.bg_tasks,
+            shutdown_waiter: tokio::sync::Mutex::new(None),
+            shutdown_gate: tokio::sync::Mutex::new(()),
             shutdown_started: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
         };
@@ -644,6 +635,35 @@ impl HeadlessHost {
         self.shutdown().await;
     }
 
+    /// 截止时间仅限制等待，收束任务持有实例直到真正完成。
+    /// # Errors
+    /// 超时返回本实例仍在处置的资源摘要。
+    pub async fn shutdown_with_timeout(
+        self: &Arc<Self>,
+        limit: Duration,
+    ) -> Result<(), auriga_platform::process::spawner::Snapshot> {
+        self.process_registry.close_scope();
+        let wait = async {
+            let mut guard = self.shutdown_waiter.lock().await;
+            if self.shutdown_completed.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let handle = guard.get_or_insert_with(|| {
+                let host = Arc::clone(self);
+                tokio::spawn(async move {
+                    host.shutdown().await;
+                })
+            });
+            let result = handle.await;
+            guard.take();
+            result
+        };
+        match tokio::time::timeout(limit, wait).await {
+            Ok(Ok(())) => Ok(()),
+            _ => Err(self.process_registry.snapshot()),
+        }
+    }
+
     /// 严格按架构五步顺序执行确定性停机（幂等可重入）：
     /// 1. 停止受理新连接并唤醒监听器退出；
     /// 2. 触发全局停机广播，向活跃连接发送 `Goodbye(HostShutdown)` 并等待排空；
@@ -651,10 +671,13 @@ impl HeadlessHost {
     /// 4. 排空快照 FIFO 队列并退出 `TranscriptStore`（同步清理干净脏标）；
     /// 5. 退出 `SqliteControlStore` 并释放目录独占锁。
     pub async fn shutdown(&self) {
-        if self.shutdown_started.swap(true, Ordering::AcqRel) {
+        let _shutdown = self.shutdown_gate.lock().await;
+        if self.shutdown_completed.load(Ordering::Acquire) {
             return;
         }
 
+        self.shutdown_started.store(true, Ordering::Release);
+        self.process_registry.close_scope();
         // Step 1: 停止受理新连接并立即唤醒主本机监听、Blob 上行旁路监听与远程网关监听器。
         self.remote_gateway.stop_accepting().await;
         self.stop_flag.store(true, Ordering::Release);
@@ -711,6 +734,9 @@ impl HeadlessHost {
         self.app.shutdown_sessions().await;
         self.harness_adapter.shutdown().await;
 
+        while !self.process_registry.snapshot().drained() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         // Step 4: 排空 SnapshotWriteAdapter FIFO 队列，并关闭 TranscriptStore 专用写线程。
         let sink = Arc::clone(&self.snapshot_write_adapter);
         let ts = self.transcript_store.clone();
@@ -735,7 +761,8 @@ impl HeadlessHost {
 
 impl Drop for HeadlessHost {
     fn drop(&mut self) {
-        if !self.shutdown_completed.swap(true, Ordering::AcqRel) {
+        if !self.shutdown_completed.load(Ordering::Acquire) {
+            self.process_registry.close_scope();
             self.remote_gateway.cancel_now();
             self.harness_adapter.cancel_shared_daemon_now();
             self.stop_flag.store(true, Ordering::Release);
@@ -764,6 +791,30 @@ impl Drop for HeadlessHost {
                     let _ = handle.join();
                 }
             }
+            if !self.process_registry.snapshot().drained() {
+                let registry = Arc::clone(&self.process_registry);
+                let lock = self
+                    .dir_lock
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                let sink = Arc::clone(&self.snapshot_write_adapter);
+                let transcript = self.transcript_store.clone();
+                let control = Arc::clone(&self.control_store);
+                let release = move || {
+                    while !registry.snapshot().drained() {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    sink.drain_and_shutdown();
+                    if let Some(store) = transcript {
+                        let _ = store.shutdown();
+                    }
+                    let _ = control.shutdown();
+                    drop(lock);
+                };
+                defer_release(release);
+                return;
+            }
             self.snapshot_write_adapter.drain_and_shutdown();
             if let Some(store) = &self.transcript_store {
                 let _ = store.shutdown();
@@ -773,6 +824,31 @@ impl Drop for HeadlessHost {
                 guard.take();
             }
         }
+    }
+}
+
+// 回收线程无法创建时保留原闭包，在调用线程收束，防止提前释放目录锁。
+fn defer_release(release: impl FnOnce() + Send + 'static) {
+    let slot = Arc::new(Mutex::new(Some(release)));
+    let worker = Arc::clone(&slot);
+    if std::thread::Builder::new()
+        .name("auriga-host-drain".into())
+        .spawn(move || {
+            if let Some(run) = worker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                run();
+            }
+        })
+        .is_err()
+        && let Some(run) = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    {
+        run();
     }
 }
 
@@ -1106,6 +1182,7 @@ struct BoundIpcListeners {
 }
 
 fn cleanup_failed_start(
+    registry: &Arc<ManagedProcessRegistry>,
     stop_flag: &AtomicBool,
     env_cancel_flag: &AtomicBool,
     shutdown_token: &CancellationToken,
@@ -1120,6 +1197,20 @@ fn cleanup_failed_start(
             task.abort();
         }
     }
+    registry.close_scope();
+    if !registry.snapshot().drained() {
+        let scope = Arc::clone(registry);
+        defer_release(move || {
+            while !scope.snapshot().drained() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            release_failed_start(persist);
+        });
+        return;
+    }
+    release_failed_start(persist);
+}
+fn release_failed_start(persist: HostPersistenceState) {
     persist.snapshot_write_adapter.drain_and_shutdown();
     if let Some(store) = persist.transcript_store {
         let _ = store.shutdown();
@@ -1167,7 +1258,9 @@ fn bind_listeners_or_cleanup(
     ) {
         Ok(thread) => thread,
         Err(err) => {
+            process_registry.close_scope();
             cleanup_failed_start(
+                process_registry,
                 stop_flag,
                 env_cancel_flag,
                 shutdown_token,
@@ -1190,7 +1283,9 @@ fn bind_listeners_or_cleanup(
             stop_flag.store(true, Ordering::Release);
             LocalOwnerListener::wake_for_shutdown(endpoint, stop_flag);
             let _ = main_thread.join();
+            process_registry.close_scope();
             cleanup_failed_start(
+                process_registry,
                 stop_flag,
                 env_cancel_flag,
                 shutdown_token,
@@ -2247,7 +2342,14 @@ mod tests {
         let env2 = std::sync::atomic::AtomicBool::new(false);
         let token2 = tokio_util::sync::CancellationToken::new();
         let bg2 = std::sync::Mutex::new(Vec::new());
-        cleanup_failed_start(&stop2, &env2, &token2, &bg2, persist);
+        cleanup_failed_start(
+            &auriga_platform::process::ManagedProcessRegistry::new(),
+            &stop2,
+            &env2,
+            &token2,
+            &bg2,
+            persist,
+        );
         assert!(stop2.load(Ordering::Acquire));
         assert!(env2.load(Ordering::Acquire));
         assert!(token2.is_cancelled());
@@ -2255,6 +2357,45 @@ mod tests {
             .expect("回滚清理后目录锁必须已释放");
         drop(lock_again);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_scope_keeps_directory_lock_until_group_is_confirmed() {
+        use auriga_platform::process::ManagedProcessSpec;
+        use std::sync::Arc;
+        use std::time::Duration;
+        let root = std::env::temp_dir().join(format!(
+            "auri-drain-{}",
+            auriga_platform::random::generate_host_boot_id().expect("random")
+        ));
+        let paths = HostPaths::from_data_dir(root.join("data"), root.join("logs")).expect("paths");
+        let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("config");
+        cfg.keyvault_prefer_hardware = false;
+        let host = Arc::new(HeadlessHost::start(cfg).expect("start"));
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().expect("test program"));
+        spec.args.push("--list".into());
+        let mut group = host.process_registry.spawn(&spec).expect("group");
+        let result = host.shutdown_with_timeout(Duration::from_millis(100)).await;
+        assert!(result.is_err());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !host.shutdown_token.is_cancelled() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("admission closed");
+        assert!(host.process_registry.submit(spec).is_err());
+        assert!(DirectoryLock::try_acquire(&paths.lock_file, None).is_err());
+        group
+            .terminate_and_wait(Duration::from_secs(3))
+            .expect("reaped");
+        host.shutdown_with_timeout(Duration::from_secs(10))
+            .await
+            .expect("drained");
+        assert!(host.process_registry.snapshot().drained());
+        drop(DirectoryLock::try_acquire(&paths.lock_file, None).expect("unlocked"));
+        drop(host);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -2276,7 +2417,7 @@ mod tests {
                 &paths_a.data_dir,
                 "codex",
             )
-            .join("s-crashed-1");
+            .join("s-321-1-456");
         std::fs::create_dir_all(&orphan_dir).expect("orphan_dir");
         let orphan_file = orphan_dir.join("1-orphan.png");
         std::fs::write(&orphan_file, b"orphan").expect("write orphan");
@@ -2288,7 +2429,7 @@ mod tests {
             crate::harness_adapter::drivers::codex::attachments::legacy_codex_attachments_runtime_dir_for_data_dir(
                 &paths_a.data_dir,
             )
-            .join("s-legacy-crashed-1");
+            .join("s-321-2-456");
         std::fs::create_dir_all(&legacy_orphan_dir).expect("legacy_orphan_dir");
         let legacy_orphan_file = legacy_orphan_dir.join("1-legacy-orphan.png");
         std::fs::write(&legacy_orphan_file, b"legacy-orphan").expect("write legacy orphan");

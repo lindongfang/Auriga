@@ -1,6 +1,6 @@
 # platform 平台能力调整方案
 
-**状态**　已确认实施范围，基线为本地 `main` 的 `ea934a25`。下列 80 项是迁移与验收要求，未实施。编号用于追踪要求，不规定公开接口数量。
+**状态**　已确认实施范围，基线为本地 `main` 的 `ea934a25`。下列 80 项是迁移与验收要求。开发和独立验收状态见[活动变更](../../../openspec/changes/harden-platform-capabilities/plan.md)。编号用于追踪要求，不规定公开接口数量。
 
 **目标**　由 `auriga-platform` 统一保障受管进程启动、受控文件操作和敏感信息输出。遵循[后端模块职责](../../architecture/backend/overview.md)、[平台与生命周期](../../architecture/backend/platform.md)、[日志与脱敏基线](../../architecture/operations.md)及[驱动规格](../../../openspec/specs/acp-driver/spec.md)。本方案承接[后端模块迁移计划](overview.md)，不改变业务授权、驱动参数或附件保留规则。
 

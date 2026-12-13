@@ -2184,7 +2184,7 @@ fn assert_staged_attachment(host: &HeadlessHost, path: &Path, blob: &str) {
         Some("png")
     );
     assert!(
-        std::fs::metadata(path)
+        !std::fs::metadata(path)
             .expect("staged metadata")
             .permissions()
             .readonly()
@@ -2402,7 +2402,7 @@ async fn verify_acp037_drop_cleans_readonly_temp_dir() {
     let drop_temp_dir = local_img.parent().expect("drop temp dir").to_path_buf();
     assert!(local_img.is_file());
 
-    // 不显式调用 shutdown()，直接 Drop 会话句柄触发停机回收与受控只读临时目录清理。
+    // 不显式调用 shutdown()，直接 Drop 会话句柄触发停机回收与受控私有临时目录清理。
     drop(opened);
     let clean_deadline = Instant::now() + Duration::from_secs(3);
     while drop_temp_dir.exists() && Instant::now() < clean_deadline {
@@ -2410,7 +2410,7 @@ async fn verify_acp037_drop_cleans_readonly_temp_dir() {
     }
     assert!(
         !drop_temp_dir.exists(),
-        "直接 Drop 会话句柄后受控只读临时目录 {} 必须被自动清理",
+        "直接 Drop 会话句柄后受控私有临时目录 {} 必须被自动清理",
         drop_temp_dir.display()
     );
     host.shutdown().await;
@@ -2657,6 +2657,7 @@ async fn acp_038_real_codex_app_server_lifecycle_probe() {
     let resolved = resolve_codex_native_command(&default_cfg, "codex", &login_env)
         .expect("L6 生命周期探针前提缺失：PATH 中未发现真实 codex 可执行文件");
 
+    auriga_harness_protocol::transport::audit::codex();
     let tmp = TempTestDir::new("codex-l6-lifecycle");
     let _log_guard = install_test_logger(&tmp);
     let mut cfg_reg = HarnessRegistryConfig::new();
@@ -2744,6 +2745,10 @@ async fn acp_038_real_codex_app_server_lifecycle_probe() {
     conn.shutdown().await.expect("shutdown direct real conn");
 
     host.shutdown().await;
+    assert!(
+        auriga_harness_protocol::transport::audit::finish(false),
+        "ACP-107 lifecycle"
+    );
 }
 
 #[tokio::test]
@@ -2758,6 +2763,7 @@ async fn acp_038_real_codex_app_server_turn_probe() {
         "L6 回合探针前提缺失：codex 尚未完成有效认证登录"
     );
 
+    auriga_harness_protocol::transport::audit::codex();
     let tmp = TempTestDir::new("codex-l6-turn");
     let _log_guard = install_test_logger(&tmp);
     let login_env = LoginEnvSnapshot::from_filtered_map(std::env::vars().collect());
@@ -2853,6 +2859,7 @@ async fn acp_038_real_codex_app_server_turn_probe() {
         "同步预览应包含用户与助手回合消息"
     );
     assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[sentinel]);
+    assert!(auriga_harness_protocol::transport::audit::finish(true));
 }
 
 #[tokio::test]

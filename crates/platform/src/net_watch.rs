@@ -742,7 +742,10 @@ mod tests {
         )
         .err()
         .expect("must return structured error");
-        assert!(err.to_string().contains("模拟受限环境路由套接字失败"));
+        assert!(
+            matches!(&err, PlatformError::Io { source, .. } if source.kind()==std::io::ErrorKind::PermissionDenied)
+        );
+        assert!(!err.to_string().contains("模拟受限环境路由套接字失败"));
         assert_eq!(count.load(Ordering::Acquire), 0);
     }
 

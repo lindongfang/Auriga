@@ -74,8 +74,13 @@ mode: required
 
 ## Verification Results
 
-尚未形成受测集成提交。开发、三平台真实执行、真实 Harness、安全与供应链及集成独立检视均为 not-run。
+开发自测在 Windows 普通用户环境执行，完整输出留在 `testing/runs/harden-platform-capabilities/`。独立验收以提交后的干净快照为准。用户同意跳过 Linux 与 macOS 原生运行，仍记录为 not-run，不折算为通过。
+
+- Red Check 在修改前运行 `cargo test -p auriga-platform --test output`，启动参数和底层错误链的标记检查均失败。终止故障注入下，第二次调用误报成功。修改后重跑，另覆盖失败槽保留、显式重试、组长先退和未知对端拒绝。
+- PV1 至 PV4 已跑单变更和全仓规格检查、平台包全特性测试、协议层、运行库、节点、客户端、桌面配对和轮询。平台集成测试需开启 test-support，忽略的受管子进程夹具只由父测试调用。附件测试覆盖改写隔离、身份替换、写入回滚、过期预算、等待者退出和持锁启动清扫。
+- PV5 已跑构建、全目标检查、Clippy、依赖方向 15 例、驱动治理 14 例、cargo deny 与两处 npm audit。共享构建目录出现其他工作树接口后改用工作树内 target。首次全仓测试中断在 DAEM-027，该组加有界停机后单独及并发复测通过。前端 189 项单测通过，双内核 110 项直接通过、4 项重试通过。完整复跑见 `check-final.log`。Linux x86_64 和 macOS arm64 仅对平台包交叉编译及 Clippy。
+- PV6 实机通过 Codex ACP-038 生命周期、Pi 1.6.0 原生 get_state、独立 pi-acp 0.0.36 的 ACP-009 和 ACP-044、agy ACP-044 与空会话恢复。无独立认证推理账号，真实多轮推理、显式设置及完整取消恢复链路 not-run。受管替身和关联断言不抵实机。未在所有系统上逐项注入故障，未验证完整资源峰值和全部权限组合。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| 全部集成用例 | 独立 tester | 未生成 | not-run | 规划阶段，无产品验收证据 |
+| 全部集成用例 | 独立 tester | 未生成 | not-run | 等待独立执行者核验 |

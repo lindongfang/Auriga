@@ -275,18 +275,16 @@ impl LiveResources {
     }
 
     fn terminate_and_join(mut self, force: Duration) -> Result<(), DriverError> {
-        // 先终止进程树以释放对端管道句柄，避免 I/O 线程阻塞在读写系统调用上无法 join。
+        self.group.attach_pumps(
+            [self.writer_thread, self.stdout_thread]
+                .into_iter()
+                .chain(self.stderr_thread),
+        );
         self.group
             .terminate_and_wait(force)
             .map_err(|err| DriverError::ShutdownFailed {
                 reason: err.to_string(),
-            })?;
-        Self::join_if_other(self.writer_thread);
-        Self::join_if_other(self.stdout_thread);
-        if let Some(thread) = self.stderr_thread {
-            Self::join_if_other(thread);
-        }
-        Ok(())
+            })
     }
 }
 
@@ -352,6 +350,8 @@ impl StdioPipeRuntime {
         let drop_force = config.drop_force_timeout;
         let prefix = config.thread_name_prefix;
 
+        #[cfg(feature = "test-support")]
+        super::audit::launch(&config.spec);
         let mut spawned = spawn_managed_process_async(registry, config.spec).await?;
         let Some(stdin_file) = spawned.stdin.take() else {
             terminate_group_async(spawned.group, force).await;
@@ -670,6 +670,8 @@ fn spawn_stdin_thread(
                     cancel.cancel();
                     break;
                 }
+                #[cfg(feature = "test-support")]
+                super::audit::sent(&line);
             }
             drop(stdin_file);
         })

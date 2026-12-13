@@ -4,7 +4,6 @@ use std::fmt;
 use std::io;
 
 /// 跨平台系统原语统一错误类型。
-#[derive(Debug)]
 pub enum PlatformError {
     /// 输入路径为空、包含非法空字节或目标路径不存在/不可规范化。
     InvalidPath {
@@ -85,7 +84,7 @@ impl PlatformError {
 impl fmt::Display for PlatformError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidPath { context } => write!(f, "无效路径：{context}"),
+            Self::InvalidPath { .. } => write!(f, "无效路径"),
             Self::PathTooLong {
                 actual_bytes,
                 max_bytes,
@@ -93,34 +92,39 @@ impl fmt::Display for PlatformError {
                 f,
                 "路径长度（{actual_bytes} 字节）超过系统限制（最大 {max_bytes} 字节）"
             ),
-            Self::RootUserForbidden { identity } => {
-                write!(f, "禁止以特权或系统服务账户（{identity}）运行 Auriga 宿主")
+            Self::RootUserForbidden { .. } => {
+                write!(f, "禁止以特权或系统服务账户运行 Auriga 宿主")
             }
-            Self::LockContention { context } => {
-                write!(f, "数据目录独占锁已被占用：{context}")
+            Self::LockContention { .. } => {
+                write!(f, "数据目录独占锁已被占用")
             }
-            Self::ProcessSpawnFailed { reason } => write!(f, "拉起受管进程失败：{reason}"),
-            Self::ProcessTerminationTimeout { reason } => {
-                write!(f, "回收受管进程组超时：{reason}")
+            Self::ProcessSpawnFailed { .. } => write!(f, "拉起受管进程失败"),
+            Self::ProcessTerminationTimeout { .. } => {
+                write!(f, "回收受管进程组超时")
             }
             Self::EnvCaptureTimeout => write!(f, "采集登录环境快照超时"),
-            Self::EnvCaptureFailed { reason } => write!(f, "采集登录环境快照失败：{reason}"),
-            Self::PeerRejected { reason } => write!(f, "本机通道拒绝接入：{reason}"),
-            Self::KeyVaultUnavailable { reason } => write!(f, "密钥保管不可用：{reason}"),
-            Self::KeyVaultSecurityViolation { reason } => {
-                write!(f, "密钥文件安全策略拒绝：{reason}")
+            Self::EnvCaptureFailed { .. } => write!(f, "采集登录环境快照失败"),
+            Self::PeerRejected { .. } => write!(f, "本机通道拒绝接入"),
+            Self::KeyVaultUnavailable { .. } => write!(f, "密钥保管不可用"),
+            Self::KeyVaultSecurityViolation { .. } => {
+                write!(f, "密钥文件安全策略拒绝")
             }
-            Self::KeyVaultOperationFailed { reason } => write!(f, "密钥保管操作失败：{reason}"),
-            Self::Io { context, source } => write!(f, "{context}失败：{source}"),
+            Self::KeyVaultOperationFailed { .. } => write!(f, "密钥保管操作失败"),
+            Self::Io { source, .. } => write!(
+                f,
+                "系统操作失败 ({:?}, {:?})",
+                source.kind(),
+                source.raw_os_error()
+            ),
         }
     }
 }
 
-impl std::error::Error for PlatformError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io { source, .. } => Some(source),
-            _ => None,
-        }
+impl fmt::Debug for PlatformError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
+
+// 原始 I/O 错误仍可按类型匹配，诊断链不能访问未经审核的自由文本。
+impl std::error::Error for PlatformError {}

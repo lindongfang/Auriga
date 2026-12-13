@@ -68,6 +68,7 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+auriga-harness-protocol = {workspace=true,features=["test-support"]}
 auriga-node = {path=".",features=["test-support"]}
 auriga-harness-runtime = {workspace=true,features=["test-support"]}
 auriga-remote-gateway = { workspace = true, features = ["test-support"] }

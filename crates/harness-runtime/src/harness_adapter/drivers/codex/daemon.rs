@@ -79,7 +79,7 @@ pub(crate) fn parse_codex_idle_sleep_timeout_env(raw: Option<&str>) -> Option<Du
     parse_shared_daemon_idle_sleep_timeout_env(raw)
 }
 
-pub(crate) static NEXT_CODEX_EMPTY_CWD_SEQ: AtomicU64 = AtomicU64::new(1);
+use auriga_platform::fs::controlled::{Directory, Exclusive};
 /// 幂等构造携带 `codex-thread:` 前缀的 Codex 原生会话 ID。
 #[must_use]
 pub fn encode_codex_native_id(raw_thread_id: &str) -> String {
@@ -357,7 +357,7 @@ pub(crate) struct SharedCodexDaemon {
     drain_tasks: Mutex<Vec<JoinHandle<()>>>,
     pub(crate) idle_config_notify: Arc<Notify>,
     pub(crate) shutdown_cancel: CancellationToken,
-    fallback_empty_cwd: OnceLock<PathBuf>,
+    fallback_empty_cwd: OnceLock<Exclusive>,
 }
 
 impl Drop for SharedCodexDaemon {
@@ -367,7 +367,7 @@ impl Drop for SharedCodexDaemon {
         let instances = self.take_all_instances_for_drop();
         drop(instances);
         if let Some(dir) = self.fallback_empty_cwd.get() {
-            let _ = std::fs::remove_dir_all(dir);
+            let _ = dir.remove_empty();
         }
     }
 }
@@ -449,22 +449,14 @@ impl SharedCodexDaemon {
     fn resolve_or_create_empty_cwd(
         &self,
         staging_base: Option<&Path>,
-    ) -> Result<PathBuf, DriverFault> {
-        let dir = if let Some(preferred) = resolve_neutral_empty_cwd(staging_base) {
-            preferred
-        } else {
-            self.fallback_empty_cwd
-                .get_or_init(|| {
-                    let seq = NEXT_CODEX_EMPTY_CWD_SEQ.fetch_add(1, Ordering::Relaxed);
-                    std::env::temp_dir().join(format!(
-                        "auriga-codex-empty-cwd-{}-{seq}",
-                        std::process::id()
-                    ))
-                })
-                .clone()
-        };
-        std::fs::create_dir_all(&dir).map_err(|_| DriverFault::InternalUnavailable)?;
-        Ok(canonicalize_workspace_path(&dir).unwrap_or(dir))
+    ) -> Result<Arc<Directory>, DriverFault> {
+        let preferred = resolve_neutral_empty_cwd(staging_base);
+        let base = preferred
+            .as_deref()
+            .and_then(Path::parent)
+            .and_then(Path::parent);
+        Directory::neutral(base, "codex-empty-cwd", &self.fallback_empty_cwd)
+            .map_err(|_| DriverFault::InternalUnavailable)
     }
 
     fn record_drain_task(&self, handle: JoinHandle<()>) {
@@ -841,7 +833,7 @@ impl SharedCodexDaemon {
             }
         }
         if let Some(dir) = self.fallback_empty_cwd.get() {
-            let _ = std::fs::remove_dir_all(dir);
+            let _ = dir.remove_empty();
         }
     }
 }
@@ -1276,7 +1268,7 @@ impl CodexAppServerBackend {
 
         let mut proc_spec = ManagedProcessSpec::new(&cmd.program);
         proc_spec.args = cmd.effective_args();
-        proc_spec.cwd = Some(empty_cwd);
+        proc_spec.bind_neutral(empty_cwd);
         proc_spec.base_env = env_snap.as_env_map().clone();
         proc_spec.env_overrides.clone_from(&cmd.env_overrides);
         proc_spec.inherit_parent_env = false;
@@ -1940,8 +1932,8 @@ mod tests {
             let dir = daemon
                 .resolve_or_create_empty_cwd(None)
                 .expect("fallback empty cwd");
-            assert!(dir.is_dir());
-            dir
+            assert!(dir.path().is_dir());
+            dir.path().to_owned()
         };
         assert!(!fallback_path.exists());
         let _ = std::fs::remove_dir_all(&data_dir);

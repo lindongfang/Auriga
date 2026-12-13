@@ -493,7 +493,7 @@ mod codex_tests {
         assert!(p3.is_file());
         assert_eq!(p2.extension().and_then(|e| e.to_str()), Some("png"));
         assert!(
-            std::fs::metadata(&p2)
+            !std::fs::metadata(&p2)
                 .expect("meta")
                 .permissions()
                 .readonly()
@@ -624,7 +624,7 @@ mod codex_tests {
         let staged_file = built.staged_local_images[0].clone();
         assert!(staged_file.starts_with(staged_attachments_dir_for_harness(&root_a, "codex")));
         assert!(
-            std::fs::metadata(&staged_file)
+            !std::fs::metadata(&staged_file)
                 .expect("meta")
                 .permissions()
                 .readonly()
@@ -644,7 +644,7 @@ mod codex_tests {
 
         // 2. 启动扫孤儿清空实例 A 的新版 staged-attachments/ 与旧版 codex-attachments/，绝不误删实例 B 或 A 的 blobs 正本。
         let att_a = staged_attachments_dir_for_harness(&root_a, "codex");
-        let orphan_sub = att_a.join("s-dead-1");
+        let orphan_sub = att_a.join("s-321-1-456");
         std::fs::create_dir_all(&orphan_sub).expect("orphan_sub");
         let orphan_file = orphan_sub.join("1-dead.png");
         std::fs::write(&orphan_file, b"orphan").expect("write orphan");
@@ -653,7 +653,7 @@ mod codex_tests {
         std::fs::set_permissions(&orphan_file, perms).expect("set ro");
 
         let legacy_att_a = legacy_codex_attachments_runtime_dir_for_data_dir(&root_a);
-        let legacy_orphan_sub = legacy_att_a.join("s-legacy-dead-1");
+        let legacy_orphan_sub = legacy_att_a.join("s-321-2-456");
         std::fs::create_dir_all(&legacy_orphan_sub).expect("legacy_orphan_sub");
         let legacy_orphan_file = legacy_orphan_sub.join("1-legacy.png");
         std::fs::write(&legacy_orphan_file, b"legacy-orphan").expect("write legacy orphan");

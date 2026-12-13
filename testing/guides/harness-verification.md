@@ -85,3 +85,13 @@ cargo test -p auriga-node --locked --test real_acp_matrix -- --ignored --exact r
 第一条测试只用合成对端。第二条仅在新建双字段一致、当前为 `default`、候选集合相同且含 `plan` 时显式设置。只保留有限分类、计数和布尔值。对照 `before_close`、恢复方法、`echoed`、`matches_plan` 和 `raw_matches`。诊断成功允许恢复值与请求不同。第三条复核无夹具宿主结果，含列举与预览，单独解读。
 
 仅在已隔离的专用测试账号且获准推理时，将 `AURIGA_MATRIX_TEST_LOGIN` 和 `AURIGA_MATRIX_TURNS` 同时设为 `1`，只运行第二条并把 `agy_empty` 改为 `agy_history`。这会继承测试账号环境，三条路径各发一次可能计费的合成请求。要求最后一行回答 OK 且终态为 `end_turn`。恢复阶段不重发提示或设置。受控历史样本只验证探针。
+
+## Platform 变更的实机核验
+
+在隔离工作区用单独的 Cargo 输出目录执行。每次仅选择一个实机样本。协议测试功能在写入成功后就地检查出站字段，只保留计数。检查失败时排查实际参数和方言，禁止打印原帧、绝对路径或认证环境。
+
+- Pi 的普通命令入口可用 RPC 的 `get_state` 验证。Auriga 的标准 ACP 探针另需适配器。Windows 已验证 Node 直启 pi-acp 0.0.36 的 dist/index.js，按前文配置入口，并将 PI_CODING_AGENT_DIR 指向新建空目录。分别运行 ACP-009 与 ACP-044，后者核对探测只发送 initialize。
+- Codex 运行 ACP-038 生命周期探针，检查 app-server --stdio 和 thread/start。只有使用独立账号且获准推理时才运行真实 turn 探针。前置检查可用 `cargo test -p auriga-harness-protocol --locked --all-features --lib transport::audit` 验证错误帧会被拒绝。
+- 恢复路径分别检查 session/resume、session/load 的 sessionId 与 cwd，thread/resume 的 threadId。多轮、显式设置、取消及恢复按[ACP-107](../../openspec/changes/harden-platform-capabilities/tests.md)单列。握手、无提示空会话、替身和真实推理分别记录。
+
+平台故障与交接竞争另运行 `cargo test -p auriga-platform --locked --all-features`，记录原生系统、执行用户、命令和受测提交。交叉编译只证明类型和条件编译分支。
