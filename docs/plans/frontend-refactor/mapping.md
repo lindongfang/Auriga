@@ -108,7 +108,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 - **会话上下文**。[VCTX-001 至 004](../../../clients/tests/e2e/vue-context.spec.ts)与[状态测试](../../../clients/tests/unit/vue-context.test.ts)覆盖[原生恢复](../../../openspec/specs/desktop-workbench/spec.md#L407)、静默提醒、顶栏详情与取消排队后的正文回填。
 - **消息引用**。[前缀解析](../../../clients/apps/desktop-workbench/vue/shared/messageReferences.ts)与[实时定位回归](../../../clients/tests/e2e/vue-references.spec.ts)覆盖普通主会话用户消息、精确路径、行号与返回路径。真实工作区变动和远端断连仍需实机核验。
 - **设置**。[工作台页](../../../clients/apps/desktop-workbench/vue/features/settings/WorkbenchPanel.vue)已承接旧会话策略、快捷键及候选版本摘要。[VSET-001 至 003](../../../clients/tests/e2e/vue-settings.spec.ts)验证当前窗口内新建预选、面板切换与受限角色。桌面通知、免打扰、系统授权、防休眠尚无宿主控制接口，全局用量没有完整来源。网关的通知角色与推送绑定摘要不代表本机可弹出系统通知。
-- **切换条件**。保留 SolidJS 生产入口与旧回归。[候选采样记录](../../../testing/evidence/vue-cutover.md)覆盖双内核合成负载、缓存回收与 Windows 兼容版本回退。[真实驱动复验](../../../testing/evidence/harness-verification.md#Vue-候选真实驱动复验)覆盖指定模型回复、重启恢复和停止。[真实交互验收](../../../testing/evidence/harness-verification.md#Vue-真实工具审批与附件)通过同一进程内的命令审批和文件选择发送，跨重启审批编号冲突仍阻塞。还需补偏好迁移决策、三平台原生窗口完整验收、性能预算和发布安装包回退证据，再逐模块清退旧代码。
+- **切换条件**。保留 SolidJS 生产入口与旧回归。[候选采样记录](../../../testing/evidence/vue-cutover.md)覆盖双内核合成负载、缓存回收与 Windows 兼容版本回退。[真实驱动复验](../../../testing/evidence/harness-verification.md#Vue-候选真实驱动复验)覆盖指定模型回复、重启恢复和停止。[真实交互验收](../../../testing/evidence/harness-verification.md#Vue-真实工具审批与附件)在 Windows 上验证了文件选择发送，以及同进程和跨宿主重启的命令审批。还需补偏好迁移决策、三平台原生窗口完整验收、性能预算和发布安装包回退证据，再逐模块清退旧代码。
 
 ## 跨功能检查与新增范围
 

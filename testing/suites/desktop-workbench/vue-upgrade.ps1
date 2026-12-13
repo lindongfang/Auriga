@@ -15,10 +15,8 @@ $root=$dir
 $baseline='1bba6602b9892d7f8780f807bef446611061b2b6'
 $versions=@('vue')
 if (!$RealCodex) {
-  git diff --quiet $baseline -- Cargo.lock Cargo.toml crates ':(exclude)crates/host/tests/**'
-  if ($LASTEXITCODE) { throw '宿主与旧基线不一致，不能共用当前宿主构建旧版' }
   $null=New-Item -ItemType Directory "$root/old"
-  git archive --format=tar -o "$root/old.tar" $baseline -- clients package.json
+  git archive --format=tar -o "$root/old.tar" $baseline -- clients package.json Cargo.toml Cargo.lock crates patches
   if ($LASTEXITCODE) { throw '旧版导出失败' }
   tar -xf "$root/old.tar" -C "$root/old"
   if ($LASTEXITCODE) { throw '旧版解包失败' }
@@ -30,12 +28,18 @@ if (!$RealCodex) {
 }
 npm --prefix clients run build:candidate *> "$root/vue.log"
 if ($LASTEXITCODE) { throw 'Vue 构建失败' }
-$target='testing/runs/vue-native-loop/target'
 foreach ($version in $versions) {
-  $dist=if ($version -eq 'old') { "../../$relative/old/clients/apps/desktop-workbench/dist/web" }
-    else { '../../clients/apps/desktop-workbench/dist/vue-candidate' }
+  if ($version -eq 'old') {
+    $manifest="$root/old/Cargo.toml"
+    $target="testing/runs/vue-upgrade-check/target-$baseline"
+    $dist='../../clients/apps/desktop-workbench/dist/web'
+  } else {
+    $manifest='Cargo.toml'
+    $target='testing/runs/vue-native-loop/target'
+    $dist='../../clients/apps/desktop-workbench/dist/vue-candidate'
+  }
   $env:TAURI_CONFIG=ConvertTo-Json -Compress @{build=@{frontendDist=$dist}}
-  $mock=@(cargo build --locked -p auriga-host --features desktop-shell --bin auri --bin auri-desktop `
+  $mock=@(cargo build --manifest-path $manifest --locked -p auriga-host --features desktop-shell --bin auri --bin auri-desktop `
       --test mock_codex_app_server --target-dir $target --message-format=json-render-diagnostics 2> "$root/$version-cargo.log" |
     ForEach-Object { ConvertFrom-Json $_ } |
     Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'mock_codex_app_server' } |
@@ -133,6 +137,7 @@ function Invoke-Phase([string]$phase,[string]$version) {
         }
         Press-Button '确认新建会话'
       }
+      $null=Find-Control $second 'Button' 60
       Press-Button $second
       if ($phase -ne 'resume') { $null=Find-Control '暂无历史消息' }
       if ($Interaction -eq 'RestartApproval') {
