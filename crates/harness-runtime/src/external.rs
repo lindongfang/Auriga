@@ -1,51 +1,8 @@
 //! 原生会话与预览预算。
-use auriga_harness_api::{DriverError, HarnessCapabilities, TimelineItemKind};
-/// 领域中性的外部原生会话摘要条目（来自标准 ACP `session/list`）。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ExternalSessionEntry {
-    /// 原生会话标识。
-    pub native_session_id: String,
-    /// 工作区物理路径。
-    pub workspace_path: String,
-    /// 可选原生标题。
-    pub title: Option<String>,
-    /// 可选更新时间字符串。
-    pub updated_at: Option<String>,
-}
-
-/// 领域中性的外部原生会话分页结果。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ExternalSessionPage {
-    /// 会话摘要列表。
-    pub sessions: Vec<ExternalSessionEntry>,
-    /// 下一页游标。
-    pub next_cursor: Option<String>,
-}
-
-/// 领域中性的外部原生会话只读预览条目（来自 `session/load`）。
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalPreviewEntry {
-    /// 条目原子类型。
-    pub kind: TimelineItemKind,
-    /// 预览展示文本。
-    pub text: String,
-    /// 是否已完成。
-    pub is_complete: bool,
-    /// 可选子会话标识。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subagent_session_id: Option<String>,
-}
-
-/// 领域中性的外部原生会话只读预览结果（含体积预算截断标记）。
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct ExternalPreviewResult {
-    /// 经单条截断与单帧总量预算裁剪后的预览条目列表。
-    pub items: Vec<ExternalPreviewEntry>,
-    /// 是否因单条文本截断、最大条数上限或单帧总字节预算上限发生了内容截断。
-    pub truncated: bool,
-}
-
+use auriga_harness_api::{DriverError, HarnessCapabilities};
+pub use auriga_harness_api::{
+    ExternalPreviewEntry, ExternalPreviewResult, ExternalSessionEntry, ExternalSessionPage,
+};
 /// 单条外部原生会话预览文本的最大 UTF-8 字节数（4 KiB）。
 pub const MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES: usize = 4 * 1024;
 

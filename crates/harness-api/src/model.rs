@@ -34,7 +34,7 @@ pub enum DriverError {
     Unknown,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct HarnessPermissionMode {
     /// 权限模式稳定标识（如 `read-only`、`workspace-write`、`danger-full-access`）。
     pub id: String,
@@ -46,7 +46,7 @@ pub struct HarnessPermissionMode {
     pub dangerous: bool,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "各项协议能力独立协商，互不蕴含"
@@ -104,7 +104,7 @@ pub enum SessionOptionScope {
     Unknown,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct SessionOptionChoice {
     /// 选项取值标识。
     pub value: String,
@@ -114,7 +114,7 @@ pub struct SessionOptionChoice {
     pub description: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct SessionOptionDescriptor {
     /// 选项稳定键名（禁止与核心一等保留键冲突）。
     pub key: String,
@@ -305,7 +305,7 @@ impl fmt::Debug for ElicitationQuestion {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct ElicitationQuestionAnswer {
     /// 目标子问题标识。
     pub question_id: String,
@@ -402,3 +402,11 @@ pub struct TurnUsagePayload {
     /// 模型上下文窗口总容量（可选）。
     pub model_context_window: Option<u64>,
 }
+
+crate::redacted_debug!(
+    HarnessPermissionMode,
+    HarnessCapabilities,
+    SessionOptionChoice,
+    SessionOptionDescriptor,
+    ElicitationQuestionAnswer
+);

@@ -147,10 +147,37 @@ pub struct DriverRuntimeConfig {
 
 /// 多协议下行驱动统一异步后端 SPI（由 `HostHarnessAdapter` 门面静态选路调度）。
 pub trait HarnessDriverBackend: Send + Sync {
+    /// 只读取当前绑定的有效能力，不触发构造或探测。
+    fn capabilities_for_binding(
+        &self,
+        _spec: &HarnessLaunchSpec,
+        _id: Option<&str>,
+    ) -> Option<HarnessCapabilities> {
+        None
+    }
+
     /// 返回该后端实例所属的协议轨道标识。
     fn track(&self) -> DriverTrack;
     /// # Errors
     /// 内置后端需要完整的运行参数，不能按独立驱动实例打开。
+    fn open_reported(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _config: HarnessInitialSessionConfig,
+        _attachments: Option<Arc<dyn auriga_harness_api::AttachmentReader>>,
+    ) -> BoxFuture<'_, Result<StartedHarnessSession, DriverError>> {
+        Box::pin(async { Err(DriverError::CapabilityUnsupported) })
+    }
+    fn confirm_operation<'a>(
+        &'a self,
+        _spec: &'a HarnessLaunchSpec,
+        _id: Option<&'a str>,
+        _operation: auriga_harness_api::Capability,
+    ) -> BoxFuture<'a, Result<Option<bool>, DriverError>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// # Errors
+    /// 非独立驱动拒绝直接获取实例。
     fn independent_driver(&self) -> Result<Arc<dyn auriga_harness_api::Driver>, DriverError> {
         Err(DriverError::CapabilityUnsupported)
     }
@@ -299,6 +326,22 @@ pub trait HarnessDriverBackend: Send + Sync {
 
     /// 请求删除指定原生会话。默认返回 [`DriverError::CapabilityUnsupported`]。
     /// `Ok(true)` 表示原生删除成功。仅归档或对端报告未删除时返回 `Ok(false)`。
+    fn delete_native_detailed(
+        &self,
+        spec: HarnessLaunchSpec,
+        id: String,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<auriga_harness_api::NativeDeletion, DriverError>> {
+        Box::pin(async move {
+            Ok(if self.delete_native_session(spec, id, runtime).await? {
+                auriga_harness_api::NativeDeletion::Deleted
+            } else {
+                auriga_harness_api::NativeDeletion::NotDeleted
+            })
+        })
+    }
+
+    /// 兼容接口仅在确实删除时返回 true。
     fn delete_native_session(
         &self,
         _spec: HarnessLaunchSpec,
@@ -309,6 +352,15 @@ pub trait HarnessDriverBackend: Send + Sync {
     }
 
     /// 从既有原生会话派生独立子分支线程，并返回新建子线程的原生标识（默认不支持）。
+    fn fork_from_workspace(
+        &self,
+        _source_workspace: String,
+        target: HarnessLaunchSpec,
+        id: String,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<String, DriverError>> {
+        self.fork_thread(target, id, runtime)
+    }
     fn fork_thread(
         &self,
         _spec: HarnessLaunchSpec,

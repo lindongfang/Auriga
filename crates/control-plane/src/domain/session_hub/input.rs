@@ -88,12 +88,42 @@ impl ActorContext {
 
     pub(super) async fn refresh_cold_capabilities_if_needed<F>(
         &mut self,
+        operation: crate::ports::harness::ColdOperation,
         has_capability: F,
     ) -> Result<(), PromptError>
     where
         F: Fn(&HarnessCapabilities) -> bool,
     {
-        if has_capability(&self.capabilities) || self.harness.is_some() {
+        use crate::ports::harness::{ColdOperation, HarnessLaunchSpec};
+        if self.harness.is_some() {
+            return Ok(());
+        }
+        let spec = HarnessLaunchSpec {
+            harness_id: self.harness_id.clone(),
+            workspace_path: self.workspace_path.clone(),
+            root_session_id: Some(self.session_id.clone()),
+        };
+        if let Some(supported) = self
+            .harness_port
+            .confirm_operation(spec, self.native_session_id.clone(), operation)
+            .await?
+        {
+            if !supported {
+                match operation {
+                    ColdOperation::Fork => self.refresh_denial(|c| &mut c.supports_fork),
+                    ColdOperation::Review => self.refresh_denial(|c| &mut c.supports_review),
+                    ColdOperation::Effort => self.refresh_denial(|c| &mut c.supports_effort),
+                }
+                return Err(ContractErrorCategory::CapabilityUnsupported.into());
+            }
+            if matches!(operation, ColdOperation::Fork) {
+                self.capabilities.supports_fork = true;
+            } else {
+                let _ = self.ensure_harness_ready().await?;
+            }
+            return Ok(());
+        }
+        if has_capability(&self.capabilities) {
             return Ok(());
         }
         self.capabilities = self.cold_session_capabilities().await.capabilities;
@@ -120,8 +150,11 @@ impl ActorContext {
                 if trimmed.is_empty() {
                     return Err(ContractErrorCategory::InvalidRequest.into());
                 }
-                self.refresh_cold_capabilities_if_needed(|c| c.supports_effort)
-                    .await?;
+                self.refresh_cold_capabilities_if_needed(
+                    crate::ports::harness::ColdOperation::Effort,
+                    |c| c.supports_effort,
+                )
+                .await?;
                 if !self.capabilities.supports_effort {
                     return Err(ContractErrorCategory::CapabilityUnsupported.into());
                 }
@@ -287,7 +320,12 @@ impl ActorContext {
         self.touch_activity();
         let accepted_turn_id = handle
             .steer(&text, &attachment_blob_ids, &expected_native_turn_id)
-            .await?;
+            .await
+            .inspect_err(|e| {
+                if *e == ContractErrorCategory::CapabilityUnsupported {
+                    self.refresh_denial(|c| &mut c.supports_steer);
+                }
+            })?;
 
         self.prompt_seq = self.prompt_seq.wrapping_add(1);
         let user_item_key = format!("steer_{}", self.prompt_seq);
