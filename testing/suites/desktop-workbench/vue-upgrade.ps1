@@ -1,10 +1,21 @@
-param([switch]$RealCodex, [string]$Model,
+param([switch]$RealCodex, [string]$Model, [switch]$Lifecycle, [switch]$WorkspaceCheck,
       [ValidateSet('Approval','RestartApproval','Attachments')][string]$Interaction)
 $ErrorActionPreference='Stop'
 if (!$IsWindows -or $MyInvocation.InvocationName -eq '.') { throw '请在 Windows 上使用 pwsh -File 独立运行' }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Set-Location (Join-Path $PSScriptRoot '../../..')
 . "$PSScriptRoot/vue-native-controls.ps1"
+if ($WorkspaceCheck) {
+  if ($Lifecycle -or $Interaction -or ($RealCodex -and !$Model) -or (!$RealCodex -and $Model)) {
+    throw '工作区验收单独运行，真实审查须指定获准模型'
+  }
+  . "$PSScriptRoot/vue-workspace.ps1"
+  if ($RealCodex) { . "$PSScriptRoot/vue-interaction.ps1" }
+}
+if ($Lifecycle) {
+  if ($RealCodex -or $Interaction -or $Model) { throw '关窗验收仅使用隔离模拟驱动' }
+  . "$PSScriptRoot/vue-lifecycle.ps1"
+}
 if ($Interaction) {
   if (!$RealCodex -or !$Model) { throw '交互验收需指定真实驱动与获准模型' }
   . "$PSScriptRoot/vue-interaction.ps1"
@@ -14,7 +25,7 @@ $dir=(New-Item -ItemType Directory -Path $relative).FullName
 $root=$dir
 $baseline='1bba6602b9892d7f8780f807bef446611061b2b6'
 $versions=@('vue')
-if (!$RealCodex) {
+if (!$RealCodex -and !$Lifecycle -and !$WorkspaceCheck) {
   $null=New-Item -ItemType Directory "$root/old"
   git archive --format=tar -o "$root/old.tar" $baseline -- clients package.json Cargo.toml Cargo.lock crates patches
   if ($LASTEXITCODE) { throw '旧版导出失败' }
@@ -51,6 +62,7 @@ foreach ($version in $versions) {
   Write-Host "$version desktop sha256 $((Get-FileHash "$dest/auri-desktop.exe").Hash)"
 }
 $workspace=(New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) "auri-check-$(New-Guid)")).FullName
+if ($WorkspaceCheck) { Initialize-WorkspaceFixture }
 $env:WEBVIEW2_USER_DATA_FOLDER="$dir/webview"
 $cliArgs=@('--data-dir',"$dir/data",'--log-dir',"$dir/logs")
 $title='LegacyCheck'
@@ -90,8 +102,9 @@ function Invoke-Phase([string]$phase,[string]$version) {
     if ($programs.Count -ne 1) {throw 'expected one mock driver'}
     $driver=$programs[0].FullName
     $env:AURIGA_HOST_TEST_MOCK_CODEX='1'
-    $env:AURIGA_MOCK_CODEX_MODE='normal'
+    $env:AURIGA_MOCK_CODEX_MODE=if ($Lifecycle) { 'approval_suspend' } else { 'normal' }
     $env:CODEX_HOME="$dir/codex"
+    if ($WorkspaceCheck) { $env:AURIGA_MOCK_CODEX_LOG="$dir/mock.jsonl" }
   }
   $env:AURIGA_CODEX_APP_SERVER_CMD=$driver
   Write-Host "phase $phase"
@@ -116,16 +129,21 @@ function Invoke-Phase([string]$phase,[string]$version) {
       $null=Find-Marker 'ok-pid='
     } else {
       Press-Button '管理会话'
-      if (!$RealCodex) {
+      if (!$RealCodex -and !$Lifecycle -and !$WorkspaceCheck) {
         Press-Button $title
         $null=Find-Marker 'ok-pid='
         Press-Button '返回列表'
       }
-      if ($phase -in 'upgrade','real') {
+      if ($phase -in 'upgrade','real','lifecycle','workspace') {
         Press-Button '新建会话'
         Press-Button 'Codex'
         Set-Field '工作目录' $workspace
         Set-Field '会话标题' $second
+        if ($Lifecycle) { Test-WorkspacePicker }
+        if ($WorkspaceCheck -and !$RealCodex) {
+          Set-TestCheckbox '使用独立工作树'
+          Set-Field '新分支' 'codex/check'
+        }
         if ($RealCodex -and $Model) {
           $expanders=@(Read-Controls | Where-Object {
             $_.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsExpandCollapsePatternAvailableProperty)
@@ -140,7 +158,11 @@ function Invoke-Phase([string]$phase,[string]$version) {
       $null=Find-Control $second 'Button' 60
       Press-Button $second
       if ($phase -ne 'resume') { $null=Find-Control '暂无历史消息' }
-      if ($Interaction -eq 'RestartApproval') {
+      if ($WorkspaceCheck) {
+        if ($RealCodex) { Test-InlineReview } else { Test-ManagedWorkspace }
+      } elseif ($Lifecycle) {
+        Test-WindowLifecycle
+      } elseif ($Interaction -eq 'RestartApproval') {
         if ($phase -eq 'real') { Test-ToolApproval }
         else { Test-OneApproval }
       } elseif ($phase -eq 'resume' -and $Interaction -eq 'Approval') {
@@ -219,6 +241,19 @@ function Invoke-Phase([string]$phase,[string]$version) {
     $left=@(Get-CimInstance Win32_Process -Filter "Name='auri.exe' OR Name='auri-desktop.exe' OR Name='$(Split-Path $driver -Leaf)'" | Where-Object {$_.CommandLine -like "*$dir*" -or $_.ProcessId -eq $script:driverId})
     if ($left.Count) { throw 'test process still active' }
   }
+}
+if ($WorkspaceCheck) {
+  Invoke-Phase workspace vue
+  if ($RealCodex) { Assert-NativeReview }
+  else {
+    node --experimental-sqlite "$PSScriptRoot/vue-upgrade-state.mjs" "$dir/data" workspace
+    if ($LASTEXITCODE) { throw '工作树清理记录或审查历史异常' }
+  }
+  exit 0
+}
+if ($Lifecycle) {
+  Invoke-Phase lifecycle vue
+  exit 0
 }
 if ($RealCodex) {
   if ($Interaction) {

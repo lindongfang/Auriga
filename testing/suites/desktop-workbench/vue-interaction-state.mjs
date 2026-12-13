@@ -21,9 +21,13 @@ const cards = rows.filter(row => row.item_kind === "approval_card").map(row => J
 const decisions = cards.map(card => card.status === "cancelled" && card.selectedOptionId == null ? "cancel" :
   card.status === "approved" && card.options.find(o => o.optionId === card.selectedOptionId)?.kind);
 const all = ["reject_always", "cancel", "allow_once"];
-const expected = { Approval: all, RestartApproval: all, pending: [], restartPending: all.slice(0, 2), Attachments: [] }[mode];
+const expected = { Approval: all, RestartApproval: all, pending: [], restartPending: all.slice(0, 2), Attachments: [], Review: [] }[mode];
 assert.ok(expected);
-assert.equal(prompts.length, { Approval: 4, RestartApproval: 3, pending: 1, restartPending: 2, Attachments: 3 }[mode]);
+assert.equal(prompts.length, { Approval: 4, RestartApproval: 3, pending: 1, restartPending: 2, Attachments: 3, Review: 1 }[mode]);
+if (mode === "Review") {
+  assert.ok(JSON.parse(prompts[0].payload_json).itemKey.startsWith("review_"));
+  assert.ok(rows.some(row => row.item_kind === "assistant_message" && row.payload_json?.includes("SUMCHECK")));
+}
 assert.equal(new Set(cards.map(c => c.approvalId)).size, cards.length);
 assert.equal(audits.length, cards.length);
 for (const card of cards) {

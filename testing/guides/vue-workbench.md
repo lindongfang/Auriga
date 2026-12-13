@@ -95,6 +95,10 @@
 
 运行 `npm --prefix clients run test:unit -- vue-lifecycle vue-directory`，构建三入口后执行 `npm --prefix clients run test:e2e -- vue-lifecycle vue-directory`。VWIN-001 至 003 模拟壳层关窗拦截、停机受理及断线和显式重连，确认权限切换、旧订阅隔离和监听释放。真实主窗口、三平台宿主与退出流程单独验证，禁止对日常宿主执行停机演练。
 
+在 Windows 仓库根目录执行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -Lifecycle`。脚本会重建候选目录，等浏览器回归和采样结束后再运行，避免预览服务读取正在替换的资源。无需账号，不与 `-RealCodex`、`-Interaction` 或 `-Model` 混用。
+
+[目录和窗口脚本](../suites/desktop-workbench/vue-lifecycle.ps1)使用独立宿主、临时工作目录与模拟 Codex。先检查同名拒绝、单层创建、路径与标题回填。再在待审批时请求关闭主窗口，取消后处理审批。仅在回环地址核对网关开关与配对窗口，既不复制配对码也不添加设备。进入节点连接页，分别取消和确认停机，核对旧进程退出。显式重连后读取已有会话，核对未启动驱动，再发送消息并确认关窗。确认宿主仍在运行后由脚本停止本次测试宿主并检查进程退出。
+
 ### 窗口外观与密度
 
 `style-vue-timeline` 的 VAPP-001 至 003 使用 [窗口单测](../../clients/tests/unit/vue-appearance.test.ts)、[双内核回归](../../clients/tests/e2e/vue-appearance.spec.ts)及 [设置角色回归](../../clients/tests/e2e/vue-system.spec.ts)。在两个独立窗口核对主题，切换到仅通知节点，检查临时外观选择和命令范围。在宽窗和 390 像素窄窗间切换，检查消息与输入列上限、草稿、阅读锚点和待办定位。子代理打开时继承当前密度，局部切换不改变主会话。模拟桥不覆盖宿主重启、真实驱动与系统 WebView。长期偏好接口暂缓，旧数据保持原样。
@@ -105,11 +109,11 @@
 
 ### 会话派生与工作树
 
-`fork-vue-sessions` 的 VFRK-001 至 003 对应[会话派生单测](../../clients/tests/unit/vue-fork.test.ts)与[双内核回归](../../clients/tests/e2e/vue-fork.spec.ts)。从会话、已完成助手消息或命令中心打开派生，核对当前会话整体派生与异构空白新建的提示和请求。对照源草稿、目标代次、同目录重名分支、目录预填与未修改配置。清理仅用模拟桥检查归档与删除请求、选项重置、目标变化与失权，禁止用真实用户目录验收。真实工作树处置和并发保护由宿主管理，另行验证。
+`fork-vue-sessions` 的 VFRK-001 至 003 对应[会话派生单测](../../clients/tests/unit/vue-fork.test.ts)与[双内核回归](../../clients/tests/e2e/vue-fork.spec.ts)。从会话、已完成助手消息或命令中心打开派生，核对当前会话整体派生与异构空白新建的提示和请求。对照源草稿、目标代次、同目录重名分支、目录预填与未修改配置。浏览器用模拟桥检查归档与删除请求、选项重置、目标变化与失权，禁止用真实用户目录验收。真实工作树处置见下方 Windows 验收，并发保护另验。
 
 ### 会话原生代码审查
 
-`start-vue-review` 的 VREV-001 至 003 对应[审查单测](../../clients/tests/unit/vue-review.test.ts)与[双内核回归](../../clients/tests/e2e/vue-review.spec.ts)。仅使用合成会话与模拟桥，从协作区文件页和命令中心打开表单。检查能力、排队、待办和派发前状态变化。分别核对四类结构化请求，确认自定义指令有效正文、普通草稿及附件不被改写。拒绝、断连、迟到和错误回执分别验证提示与隔离。模拟流覆盖审查文本和文件卡片，真实驱动执行与系统输入法另验。
+`start-vue-review` 的 VREV-001 至 003 对应[审查单测](../../clients/tests/unit/vue-review.test.ts)与[双内核回归](../../clients/tests/e2e/vue-review.spec.ts)。浏览器用合成会话与模拟桥，从协作区文件页和命令中心打开表单。检查能力、排队、待办和派发前状态变化。分别核对四类结构化请求，确认自定义指令有效正文、普通草稿及附件不被改写。拒绝、断连、迟到和错误回执分别验证提示与隔离。模拟流覆盖审查文本和文件卡片，真实驱动执行与系统输入法另验。
 
 ### 新建会话选择工作目录
 
@@ -177,6 +181,18 @@ pwsh -NoProfile -File testing/suites/desktop-workbench/vue-native-loop.ps1
 [脚本](../suites/desktop-workbench/vue-native-loop.ps1)构建 Vue 候选和桌面壳，使用新数据目录、日志目录和空工作区。Windows UI 自动化仅操作本次启动的窗口。发送合成输入、批准模拟请求和停止前，检查本次宿主的子进程路径与 Cargo 返回的模拟驱动一致。在临时工作区创建合成小文件和含中文的 8,000 行文件，进入协作区核对行号、大文件翻页入口与空任务清单。第一轮选择“允许本次”并检查回复，停止跟随后返回列表，重新进入并核对历史。第二轮在等待审批时停止，检查提示与发送按钮恢复。退出时检查本次进程是否残留。
 
 脚本只覆盖本机窗口和模拟驱动。真实服务返回、原生线程恢复和下行字段需另验，见[分项记录](../evidence/harness-verification.md#vue-windows-2026-12-13)。不要将运行目录、日志或会话正文提交到仓库。
+
+### Windows 文件引用、审查与工作树
+
+使用 Windows 桌面会话、Git、PowerShell 7 和已安装的构建依赖。在仓库根目录分别执行以下两条命令。脚本会重建候选目录，请勿与依赖该目录的浏览器测试同时执行。
+
+```powershell
+pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -WorkspaceCheck
+pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -WorkspaceCheck -RealCodex -Model $TestModel
+```
+
+- 第一条使用模拟 Codex 与真实本机宿主。[工作区脚本](../suites/desktop-workbench/vue-workspace.ps1)创建临时 Git 仓库，经 Vue 新建独立工作树。发送文件引用并修改其中一行，重新打开会话，检查实时内容、选区与草稿。核对模拟驱动收到一次普通回合和一次自定义审查。归档保留改动，恢复后显式选择清理，检查 Git 登记、原仓库、控制库与展示库。只在本次合成仓库内执行清理。
+- 第二条仅执行真实原生审查。将 `$TestModel` 设为用户明确授权的测试模型，使用独立会话和合成算术示例，不修改个人配置。检查普通草稿、持久化审查摘要和助手回复，再限于该测试线程核对模型、进入和退出审查模式及完成事件。未收到标记、服务不可用或原生记录格式变化时单独排查，不自动换用其他模型。
 
 ### Windows 真实 Codex 与升级回退
 
@@ -290,6 +306,12 @@ Windows 可改用 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-so
 | 输入与原生操作 | 比对含缩进和首尾空白的正文、纯图片、纯附件、纯引用及外部接管，核对实际文本与附件标识。文本替代表达须逐字比对发送前可见内容与出站正文，确保无隐藏追加。恢复不拼接历史，不支持审查时既不发审查命令也不发送替代提示词 |
 | 缓存与异常隔离 | 冷启动无批量拉起，同作用域并发探测合并、有效缓存复用、单方取消不影响其他调用方。主题、显示名称和无关偏好变更不重启或使探测失效。验证单节点断连隔离、静默不强杀、鉴权失败或限流不盲目重发或切换驱动 |
 | 真实驱动链路 | 核对启动参数、原生恢复及常规回合实际下行字段，检查浏览历史、切换视图和回收缓存期间的进程驻留与线程复用。前端断言不能替代此项，未运行须明确记录。以上检查不能证明模型服务实际缓存命中 |
+
+## 原生启动采样
+
+根目录先运行 `npm --prefix clients run build:candidate`，再运行 `node testing/suites/desktop-workbench/vue-startup.mjs`。脚本只向本次 Cargo 构建传入候选目录，使用实际编译产物和隔离数据目录。三平台 CI 运行调试版冷启动、预热和热附着，Linux 需要虚拟显示环境。每组结束后停止该组宿主。
+
+性能验收单独串行运行 `node testing/suites/desktop-workbench/vue-startup.mjs --release`。按 DESK-003 执行五次全新目录冷启动，一次预热和五次同宿主热附着。输出单位为毫秒，冷启动到首次请求启动状态、含退出的进程总时长中位数均应不超过 1500，热附着握手中位数不超过 300。启动请求不代表会话历史已渲染。
 
 ## 旧前端清退与版本回退
 

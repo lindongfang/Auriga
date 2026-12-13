@@ -20,7 +20,18 @@ const sessions = read("control.db",
 const events = read("transcript.db",
   "SELECT * FROM transcript_events ORDER BY root_session_id, generation, event_seq");
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-if (phase === "real" || phase === "resume") {
+if (phase === "workspace") {
+  assert.equal(sessions.length, 1);
+  assert.ok(sessions[0].title === "VueCheck" && sessions[0].harness_id === "codex");
+  const [record] = read("control.db", "SELECT archived, is_worktree, worktree_cleaned FROM sessions");
+  assert.ok(record.archived && record.is_worktree && record.worktree_cleaned);
+  assert.ok(events.every(e => e.root_session_id === sessions[0].session_id));
+  const prompts = events.filter(e => e.item_kind === "user_prompt");
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts[0].payload_json.includes("@sample.txt:L2") && JSON.parse(prompts[1].payload_json).itemKey.startsWith("review_"));
+  assert.ok(events.some(e => e.item_kind === "assistant_message" && e.payload_json?.includes("inline-review-ok")));
+  console.log("PASS archived worktree and persisted reference and review");
+} else if (phase === "real" || phase === "resume") {
   assert.equal(sessions.length, 1);
   const session = sessions[0];
   assert.ok(session.harness_id === "codex" && session.native_session_id);

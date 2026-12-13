@@ -41,6 +41,12 @@ jobs:
           cargo fetch --locked
           cargo build -p auriga-host --bin auri --locked
           npm run check:rust
+      - name: Vue 候选原生窗口冷启动与热附着
+        timeout-minutes: 10
+        run: |
+          . ./testing/ci/windows-owner.ps1
+          npm --prefix clients run build:candidate
+          node testing/suites/desktop-workbench/vue-startup.mjs
   rust-unix:
     name: Rust 工作区检查（${{ matrix.os }}）
     strategy:
@@ -116,6 +122,17 @@ jobs:
           target/debug/auri daemon stop \
             --data-dir "$RUNNER_TEMP/auri-smoke/data" \
             --log-dir "$RUNNER_TEMP/auri-smoke/logs"
+      - name: Vue 候选原生窗口冷启动与热附着
+        timeout-minutes: 10
+        env:
+          AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
+        run: |
+          npm --prefix clients run build:candidate
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a node testing/suites/desktop-workbench/vue-startup.mjs
+          else
+            node testing/suites/desktop-workbench/vue-startup.mjs
+          fi
       - name: 构建 Release 验收用例
         id: release-build
         timeout-minutes: 15
