@@ -401,3 +401,29 @@ test("PROT-062 fresh request ids across workbench launches", async ({ page }) =>
     }
   }
 });
+
+test("PROT-062 lost creation response is never resent after reconnect or identity change", async ({ page }) => {
+  await page.goto("/?multinode=1");
+  await select(page, "sess-beta");
+  const creates = () => page.evaluate(() =>
+    window.__aurigaMockHost!.getCommandCalls().filter(c => c.action === "session_create").length);
+  await page.evaluate(() => window.__aurigaMockHost!.holdNextReply("session_create"));
+  await page.getByTestId("sidebar-header-new-session").click();
+  await page.getByTestId("new-session-dir-input").fill("D:/Workspace/Auriga");
+  await page.getByTestId("new-session-title-input").fill("已提交未确认");
+  await page.getByTestId("new-session-submit").click();
+  await expect.poll(() => page.evaluate(() => window.__aurigaMockHost!.hasHeldReply())).toBe(true);
+  await page.evaluate(() => window.__aurigaMockHost!.triggerHostDisconnect("offline"));
+  await expect(page.getByTestId("new-session-error")).toContainText("核实");
+  await page.getByTestId("new-session-cancel").click();
+  await page.getByTestId("composer-reconnect-btn").click();
+  await expect(page.getByTestId("composer-reconnect-btn")).toHaveCount(0);
+  await select(page, "sess-gpu-1");
+  await select(page, "sess-beta");
+  expect(await creates()).toBe(1);
+  expect(await page.evaluate(() => window.__aurigaMockHost!.getSessionsSummary()
+    .filter(s => s.title === "已提交未确认").length)).toBe(1);
+  await page.goto("/?scope=remote_client");
+  await select(page, "sess-beta");
+  expect(await creates()).toBe(0);
+});

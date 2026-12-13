@@ -1181,6 +1181,19 @@ mod tests {
                 Hit::Fresh
             }
         );
+        assert!(
+            !store
+                .0
+                .has_persistent_key("local:owner", "backup-test", 3, 100)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .0
+                .has_persistent_key("local:owner", "ordinary", 3, 100)
+                .unwrap(),
+            same_identity
+        );
         store.shutdown().unwrap();
     }
     fn prepare_backup_test_fixture(

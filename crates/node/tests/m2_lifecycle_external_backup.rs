@@ -221,26 +221,106 @@ async fn query_host_active_sessions(client: &mut InProcessProtocolClient) -> u32
     snap.active_sessions
 }
 
+fn receipt_create_command(ws: &Path, harness: &str) -> CommandPayload {
+    CommandPayload::SessionCreate(SessionCreateParams {
+        workspace_path: ws.to_string_lossy().into_owned(),
+        harness_id: harness.to_owned(),
+        title: None,
+        model: None,
+        permission_mode: None,
+        use_worktree: None,
+        base_branch: None,
+        new_branch: None,
+        session_options: BTreeMap::new(),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sess_072_cross_window_and_host_restart() {
+    let tmp = TempTestDir::new("sess072");
+    let ws = tmp.sub("ws");
+    fs::create_dir_all(&ws).expect("ws");
+    let launch = || {
+        start_e2e_host(
+            &tmp.sub("data"),
+            &tmp.sub("logs"),
+            mock_harness_registry(BTreeMap::new()),
+            SessionResourcePolicy::standard(),
+            None,
+            false,
+        )
+    };
+    let create = || receipt_create_command(&ws, "mock");
+    let query = || CommandPayload::HostStatus(EmptyCommandParams {});
+    let host = launch();
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let original = owner.send_command_with_id("wb-1", create()).await.unwrap();
+    owner.send_command_with_id("wb-2", query()).await.unwrap();
+    for (key, payload) in [("wb-1", query()), ("wb-2", create())] {
+        assert_eq!(
+            owner
+                .send_command_with_id(key, payload)
+                .await
+                .unwrap_err()
+                .0,
+            ContractErrorCategory::InvalidRequest
+        );
+    }
+    assert_eq!(host.control_store().list_sessions(false).unwrap().len(), 1);
+    let mut admin = InProcessProtocolClient::connect_pre_authorized(
+        &host,
+        admit_local_admin_grant(&host),
+        ClientKind::LocalAdminCli,
+        AccessScope::LocalAdmin,
+    )
+    .await;
+    admin.send_command_with_id("wb-1", query()).await.unwrap();
+    assert_eq!(
+        admin
+            .send_command_with_id("wb-1", create())
+            .await
+            .unwrap_err()
+            .0,
+        ContractErrorCategory::Unauthorized
+    );
+    drop(admin);
+    drop(owner);
+    host.shutdown().await;
+    let restarted = launch();
+    let mut owner = InProcessProtocolClient::connect_local_owner(&restarted).await;
+    assert_eq!(
+        owner
+            .send_command_with_id("wb-1", query())
+            .await
+            .unwrap_err()
+            .0,
+        ContractErrorCategory::InvalidRequest
+    );
+    assert_eq!(
+        owner.send_command_with_id("wb-1", create()).await.unwrap(),
+        original
+    );
+    let fresh = owner.send_command_with_id("wb-2", create()).await.unwrap();
+    assert_ne!(fresh, original);
+    assert_eq!(
+        restarted
+            .control_store()
+            .list_sessions(false)
+            .unwrap()
+            .len(),
+        2
+    );
+    drop(owner);
+    restarted.shutdown().await;
+}
+
 async fn create_with_receipt(
     client: &mut InProcessProtocolClient,
     ws: &Path,
     harness: &str,
 ) -> String {
     let CommandResponse::SessionCreate(created) = client
-        .send_command_with_id(
-            "receipt-create",
-            CommandPayload::SessionCreate(SessionCreateParams {
-                workspace_path: ws.to_string_lossy().into_owned(),
-                harness_id: harness.to_owned(),
-                title: None,
-                model: None,
-                permission_mode: None,
-                use_worktree: None,
-                base_branch: None,
-                new_branch: None,
-                session_options: BTreeMap::new(),
-            }),
-        )
+        .send_command_with_id("receipt-create", receipt_create_command(ws, harness))
         .await
         .expect("create with receipt")
     else {

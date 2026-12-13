@@ -156,3 +156,35 @@ fn xcs_007_stats_are_conservative_and_restore_fails_closed()
     assert_eq!(before, fs::read(&path)?);
     Ok(())
 }
+
+#[test]
+fn sess_074_rollback_preserves_committed_keys() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new("rollback");
+    let path = fixture.0.join("control.db");
+    let open = || SqliteControlStore::open(&path, ControlStoreConfig::default());
+    let entry = |request_id: &str, created_at_ms| PersistentIdempotencyEntry {
+        client_id: "client".into(),
+        request_id: request_id.into(),
+        fingerprint: "fp".into(),
+        receipt: Receipt::SessionRename {
+            session_id: "s".into(),
+        },
+        created_at_ms,
+    };
+    let store = open()?;
+    store.record_persistent_idempotency(entry("old", 1), 512, 0)?;
+    store.shutdown()?;
+    Connection::open(&path)?.execute_batch("CREATE TRIGGER fault AFTER INSERT ON command_idempotency BEGIN SELECT RAISE(ABORT, 'fault'); END;")?;
+    let store = open()?;
+    assert!(
+        store
+            .record_persistent_idempotency(entry("new", 100), 512, 50)
+            .is_err()
+    );
+    assert!(!store.has_persistent_key("client", "new", 100, 200)?);
+    assert!(store.has_persistent_key("client", "old", 100, 200)?);
+    assert_eq!(store.purge_receipts(50)?, 1);
+    assert!(!store.has_persistent_key("client", "old", 100, 200)?);
+    store.shutdown()?;
+    Ok(())
+}

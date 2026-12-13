@@ -81,7 +81,7 @@ type MockPromptError = {
 export interface MockHostTestHandle {
   getSessionsSummary(): readonly SessionSummary[];
   failNextPrompt(error: MockPromptError): void;
-  holdNextReply(action: "session_list" | "session_rename" | "session_config_update"): void;
+  holdNextReply(action: "session_create" | "session_list" | "session_rename" | "session_config_update"): void;
   hasHeldReply(): boolean;
   releaseReply(): void;
   rejectNextRename(): void;

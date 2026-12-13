@@ -1650,7 +1650,10 @@ export function DesktopWorkbenchApp() {
       await loadSessionFirstScreenAndSubscribe(created.sessionId, params.nodeId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setNewSessionSubmitError(msg);
+      const uncertain = !store.state.nodesById[params.nodeId]?.connected ||
+        (err instanceof Error && "category" in err &&
+          (err.category === "internal_unavailable" || err.category === "receipt_unavailable"));
+      setNewSessionSubmitError(uncertain ? "创建结果未知，请先核实会话列表，避免重复创建。" : msg);
     } finally {
       setSessionModalBusy(false);
     }

@@ -63,6 +63,10 @@ mode: required
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | QA-01 | R1 Spec/QA | major | 64f99e18 规划 | 待补写审批分支缺损坏负例 | 规划修订 | closed | 原审查者已核验 CSTR-017，R2 通过 |
+| TS-01 | 集成 R1 Tech/Sec | major | 95de5554 | 规范化目标误拒 | 待绑定 | open | 待复审 |
+| TS-02 | 集成 R1 Tech/Sec | major | 95de5554 | 扩展计数组合缺校验 | 待绑定 | open | 待复审 |
+| IQA-01 | 集成 R1 Spec/QA | major | 95de5554 | 创建结果未知和禁止自动补发缺验证 | 待绑定 | open | 待复审 |
+| IQA-02 | 集成 R1 Spec/QA | major | 95de5554 | 跨窗口与宿主重启缺集成验证 | 待绑定 | open | 待复审 |
 
 ## Verification Results
 

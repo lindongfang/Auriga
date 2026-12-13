@@ -43,7 +43,9 @@ fn extension_matches(
     !r.extension_id.trim().is_empty()
         && r.extension_id == p.extension_id
         && !r.version.trim().is_empty()
-        && revision.is_none_or(|n| n > 0)
+        && revision.is_none_or(|n| {
+            n > 0 && (r.pending > 0 || r.failures == 0) && (!r.grants.is_empty() || r.pending == 0)
+        })
         && (r.enabled || r.grants.is_empty())
         && !r.subscriptions.contains(&wire::ExtensionKind::Unknown)
         && r.grants.iter().all(|k| r.subscriptions.contains(k))
@@ -108,7 +110,7 @@ impl Receipt {
                     && r.applied
             }
             (Self::ElicitationRespond(r), Cmd::ElicitationRespond(p)) => {
-                same(&r.session_id, &p.session_id)
+                same(&r.session_id, p.session_id.trim())
                     && same(&r.elicitation_id, &p.elicitation_id)
                     && r.status
                         == match p.decision {
@@ -142,7 +144,7 @@ impl Receipt {
                     }
             }
             (Self::PushTargetRegister(r), Cmd::PushTargetRegister(p)) => {
-                same(&r.notifier_device_id, &p.notifier_device_id) && id(&r.push_target_id)
+                same(&r.notifier_device_id, p.notifier_device_id.trim()) && id(&r.push_target_id)
             }
             (Self::PushTargetUnregister(r), Cmd::PushTargetUnregister(_)) => {
                 r.removed == r.push_target_id.is_some()
@@ -505,7 +507,7 @@ mod tests {
             );
         }
         let answer = C::ElicitationRespond(w::ElicitationRespondParams {
-            session_id: id(),
+            session_id: " s ".into(),
             elicitation_id: "e".into(),
             decision: w::ElicitationDecisionInput::Cancelled,
         });
@@ -525,6 +527,22 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn cstr_017_normalized_relay_target() {
+        let command = C::PushTargetRegister(w::PushTargetRegisterParams {
+            notifier_device_id: " relay ".into(),
+            hpke_public_key_b64: "pk".into(),
+        });
+        for (target, valid) in [("relay", true), ("other", false)] {
+            let receipt = R::PushTargetRegister(w::PushTargetRegisteredResult {
+                push_target_id: "t".into(),
+                notifier_device_id: target.into(),
+                updated_at_ms: 1,
+            });
+            assert_eq!(receipt.matches_command(&command), valid);
+        }
+    }
+
     #[test]
     fn cstr_018_authority_results() {
         use w::{PairingRequestStatusWire as Status, RemotePeerRole as Role};
@@ -595,6 +613,21 @@ mod tests {
             enqueue_errors: 0,
         };
         assert!(R::ReadOnlyExtension(status.clone(), Some(2)).matches_command(&disable));
+        let mut enabled = status.clone();
+        enabled.enabled = true;
+        let enable = C::ReadOnlyExtension(w::ExtensionCommand {
+            node_id: "node".into(),
+            extension_id: "x".into(),
+            operation: w::ExtensionOp::Enable,
+            kind: None,
+        });
+        enabled.pending = 1;
+        assert!(!R::ReadOnlyExtension(enabled.clone(), Some(2)).matches_command(&enable));
+        enabled.grants = enabled.subscriptions.clone();
+        enabled.failures = 3;
+        assert!(R::ReadOnlyExtension(enabled.clone(), Some(2)).matches_command(&enable));
+        enabled.pending = 0;
+        assert!(!R::ReadOnlyExtension(enabled, Some(2)).matches_command(&enable));
         status.grants = status.subscriptions.clone();
         assert!(!R::ReadOnlyExtension(status, Some(2)).matches_command(&disable));
     }
