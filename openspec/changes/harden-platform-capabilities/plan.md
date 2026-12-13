@@ -46,7 +46,11 @@ WP1 先固定错误和脱敏边界。WP2 与 WP3 可独立设计，实际共用�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份、句柄、回滚、预算 [Lens-Security] 授权及脱敏 [Lens-Harness] 出站与隔离 [Lens-Contract] 帧与错误 [Lens-Governance] 范围和验收真伪 | PV1 通过，两视角有效高危清零，若出现有效高危须 R1 销单再经唯一 R2 冷审 | passed | `4f7f4ada`，R1 -> R2 (clean-pass)。Tech/Sec、Spec/QA 原审查者分别核销三项 major，独立冷审双视角均零新增 blocker/major，PV1 通过 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | passed | 用户确认的 Windows 范围，`76a3cb37` 独立 tester 与 Tech/Sec、Spec/QA 原 R2 双视角均通过。R1 -> R2，局部遗漏同会话复核关闭，未运行项见下表 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | blocked | R01～R04 重开，等待修复后独立复验。此前用户确认的 Windows 范围，`76a3cb37` 独立 tester 与 Tech/Sec、Spec/QA 原 R2 双视角均通过。R1 -> R2，局部遗漏同会话复核关闭，未运行项见下表 |
+
+## 复审增量
+
+用户确认 R01 在运行中与停机后均自动恢复，R02 保持原授权强度，R03 保留内部错误并维持公开合同，R04 以真实旧版目录验证。原受测快照及 TEST-110 结论保留，不能替代修订后的验收。按 WP2、WP4 的 R01 优先，再执行 R02、R03 和依赖前三项的 R04。独立 tester 与两位原 reviewer 按新提交增量复测及复核，未执行项仍按原范围单列。
 
 ## Main E2E
 
@@ -87,6 +91,10 @@ mode: required
 | TEST-DAEM-007 | 接任 tester | major | fd6b230b | 原生驱动被要求发出标准 ACP 专用日志 | 02bfbed9 | closed | 原 tester 核实原生诊断与进程回收成功，两位 R2 审查人增量通过 |
 | DQA-R2-01 | R2 Spec/QA | blocker | 2de69114 | 恢复帧原生标识仅判非空 | 326bfba4 | closed | 逐帧核对原始标识，原审查者增量核销，三项实机通过 |
 | TEST-DAEM-007B | 开发实机 | major | 02bfbed9 | 助手完整快照被当作增量重复追加 | 6d31fb9b | closed | 两位审查者复核及独立 tester 3 项复测通过，临时模型下 DAEM-007 和 ACP-038 实机通过 |
+| R01 | 用户复审 | blocker | 7140e56a | 生产宿主缺少两路回收恢复 | pending | open | 真实宿主停机及运行中恢复 |
+| R02 | 用户复审 | major | 7140e56a | 平台保留驱动目录业务规则 | pending | open | 保留 TEST-110 强度 |
+| R03 | 用户复审 | major | 7140e56a | 消费者丢失结构化失败 | pending | open | 内部类型及公开脱敏 |
+| R04 | 用户复审 | major | 7140e56a | 缺真实旧版升级验证 | pending | open | 旧版生成、新版接管 |
 
 ## Verification Results
 
