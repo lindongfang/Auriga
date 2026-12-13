@@ -2520,6 +2520,13 @@ fn browser_turn(stdout: &StdoutWriter, tid: &str, turn: &str, prompt: &str) {
             }
         }
     } else if gate.join("staged").exists() && prompt.len() > 100_000 {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !gate.join("during").exists() {
+            if Instant::now() > deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         browser_delta(stdout, tid, turn, "marker-during");
         let started = Instant::now();
         while !gate.join("after").exists() {

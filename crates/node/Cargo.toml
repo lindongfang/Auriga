@@ -47,7 +47,7 @@ path = "tests/m5_remote_notifier_and_hpke.rs"
 
 [features]
 transcript-performance = ["auriga-transcript-store/performance-probe"]
-test-support = ["auriga-control-store/test-support"]
+test-support = ["auriga-control-store/test-support", "auriga-control-plane/test-support"]
 
 [dependencies]
 auriga-protocol.workspace = true

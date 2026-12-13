@@ -61,6 +61,38 @@ fn start(tmp: &TempTestDir) -> HeadlessHost {
     HeadlessHost::start(cfg).expect("host")
 }
 
+fn install_observers() {
+    auriga_control_plane::ingress::session::CANDIDATE_OBSERVER
+        .set(|id, seq, bytes| {
+            use sha2::{Digest, Sha256};
+            let key = format!("{:x}", Sha256::digest(id.as_bytes()));
+            emit(&json!({"candidate":{"key":key,"seq":seq,"bytes":bytes}}));
+        })
+        .expect("one observer");
+    auriga_control_plane::ports::snapshot::PENDING_OBSERVER
+        .set(|| emit(&json!({"pending":true})))
+        .expect("one observer");
+}
+
+fn pause_writer(host: &HeadlessHost, gate: std::path::PathBuf) {
+    let store = host.transcript_store().expect("store");
+    store.set_block_writer_for_test(true);
+    let start = std::time::Instant::now();
+
+    let attempts = std::sync::atomic::AtomicUsize::new(0);
+    host.set_history_delivery_hook(Some(Arc::new(move || {
+        let second = attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1;
+        emit(&json!({"attempt":start.elapsed().as_millis()}));
+        // 首次 Pending 已退避，第二次读的是写入仍暂停时的旧水位。
+        // 仅成功组延迟此次返回，等两个独立提交均完成后再允许第三次真实查询。
+        if second && gate.join("ordered").exists() {
+            while !gate.join("committed").exists() && start.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    })));
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() {
     if std::env::var_os("AURIGA_BROWSER_DRIVER").is_none() {
@@ -69,6 +101,7 @@ async fn main() {
     let tmp = TempTestDir::new("transcript-browser");
     std::fs::create_dir_all(tmp.sub("workspace")).expect("workspace");
     std::fs::create_dir_all(tmp.sub("gate")).expect("gate");
+    install_observers();
     let host = start(&tmp);
     let (lines, mut input) = mpsc::channel(32);
     std::thread::spawn(move || {
@@ -102,16 +135,17 @@ async fn main() {
                     let Some(raw)=msg else {break};
                     if raw=="disconnect"{break;}
                     if raw=="pause"{
-                        let store=host.transcript_store().expect("store");
-                        store.set_block_writer_for_test(true);
-                        let start=std::time::Instant::now();
-                        host.set_history_delivery_hook(Some(Arc::new(move||emit(&json!({"attempt":start.elapsed().as_millis()})))));
+                        pause_writer(&host, tmp.sub("gate"));
                         continue;
                     }
                     if raw=="release" || raw=="gap" {
                         let store=host.transcript_store().expect("store");
                         if raw=="gap" {store.inject_fail_next_write_for_test();}
                         store.set_block_writer_for_test(false);
+                        if tmp.sub("gate").join("ordered").exists(){
+                            assert!(host.wait_for_snapshot_writer(Duration::from_secs(2)));
+                            std::fs::write(tmp.sub("gate").join("committed"),[]).expect("release pending");
+                        }
                         continue;
                     }
                     if raw=="flush"{

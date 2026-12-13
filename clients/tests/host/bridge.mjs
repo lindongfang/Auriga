@@ -32,7 +32,12 @@ function installDesktop() {
         if (command === "plugin:event|unlisten") return forget(args.event,args.eventId);
         if (command === "plugin:window|is_maximized") return false;
         if (command === "desktop_probe_remote_connections") return;
-        return globalThis.ownerIPC(command,args?.frame);
+        const frame=args?.frame;
+        // 记录生产工作台发起续订的同步时刻，禁止用续订后的重放结果代替已应用证据。
+        const visible=frame?.target?.kind==="cursor_stream"
+          ? [...globalThis.document.querySelectorAll('[data-testid^="timeline-item-"]')]
+            .some(el=>el.textContent.includes("marker-during")) : false;
+        return globalThis.ownerIPC(command,frame,visible);
       },
     },
     hostEvent: ({event,payload}) => {
@@ -51,6 +56,9 @@ class Host {
   reads = [];
   events = [];
   attempts = [];
+  candidates = [];
+  waiting = 0;
+  appliedAtSubscribe = [];
   summaries = [];
   control = [];
   pages = [];
@@ -78,6 +86,8 @@ class Host {
     this.child.stderr.resume(); // 错误不转储帧或正文
     createInterface({input:this.child.stdout}).on("line", line => {
       const msg = JSON.parse(line);
+      if(msg.candidate){ this.candidates.push(msg.candidate); return; }
+      if(msg.pending){this.waiting++;return;}
       if(msg.attempt != null){ this.attempts.push(msg.attempt); return; }
       if (msg.wireFailure) {
         this.failure=Error("宿主下行无法编码 "+JSON.stringify(msg.wireFailure));
@@ -154,7 +164,7 @@ class Host {
     }
     await this.wait("disconnected","disconnect");
     await this.connect();
-    await this.page.exposeBinding("ownerIPC",({frame},cmd,body)=>{
+    await this.page.exposeBinding("ownerIPC",({frame},cmd,body,visible)=>{
       if (frame !== this.page.mainFrame() || new globalThis.URL(frame.url()).origin !== "http://127.0.0.1:4186") throw Error("origin");
       if(cmd==="desktop_bootstrap_state") return this.boot;
       if(cmd==="desktop_reconnect_host") return this.connect();
@@ -164,6 +174,7 @@ class Host {
         if (body.command.action==="session_prompt" && this.pause) this.child.stdin.write("pause\n");
       }
       if(body.type==="subscribe" && body.target.kind==="cursor_stream") {
+        this.appliedAtSubscribe.push(visible);
         this.subscriptions++;
         this.events.push(body);
       }
@@ -242,7 +253,7 @@ class Host {
   }
   async finish() {
     try {
-      if (this.gate && existsSync(this.gate)) {this.signal("after"); for (const i of [0,1,2,3,4]) this.signal("go-"+i); }
+      if (this.gate && existsSync(this.gate)) {this.signal("during"); this.signal("after"); for (const i of [0,1,2,3,4]) this.signal("go-"+i); }
       const pids=this.gate && existsSync(join(this.gate,"drivers"))
         ? readFileSync(join(this.gate,"drivers"),"utf8").trim().split(/\s+/).map(Number):[];
       if (this.child.exitCode===null) this.child.stdin.end("disconnect\nstop\n");

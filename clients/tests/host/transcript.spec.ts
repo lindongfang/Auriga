@@ -298,6 +298,7 @@ test("TSREF-009 TSREF-010 真实帧大小边界 "+diff+" "+mode,async({page,host
   const text=prefix+"x".repeat(limit-frameLength(host.session,id,prefix));
   host.pause=true;
   host.signal("staged");
+  if(mode==="recover") host.signal("ordered");
   expect(frameLength(host.session,id,text)).toBe(limit);
   await change(text);
   await next();
@@ -312,6 +313,9 @@ test("TSREF-009 TSREF-010 真实帧大小边界 "+diff+" "+mode,async({page,host
     await expect.poll(()=>host.attempts.length,{intervals:[20,40,50]}).toBeGreaterThanOrEqual(2);
     const lag=host.events.find(e=>e.type==="stream_lagged");
     expect(Boolean(lag)).toBe(true);
+    const candidate=host.candidates.filter(c=>("turn "+c.key)===digest(lag.subscriptionId) &&
+      c.seq===lag.notice.watermarkEventSeq);
+    expect(candidate.map(c=>c.bytes)).toEqual([262338+diff]);
     const related=()=>host.events.filter(e=>e.subscriptionId===lag.subscriptionId);
     expect(related().map(e=>e.type)).toEqual(["subscribe","stream_lagged","subscription_closed"]);
     expect(related()[2].reason).toBe("lagged");
@@ -322,9 +326,20 @@ test("TSREF-009 TSREF-010 真实帧大小边界 "+diff+" "+mode,async({page,host
     expect(host.events.some(e=>e.outcome?.response?.action==="session_prompt")).toBe(true);
     expect((await host.command("session_list",{includeArchived:false})).sessions[0].isRunning).toBe(true);
     expect(host.subscriptions).toBe(3);
+    expect(host.waiting).toBeGreaterThan(0);
+    expect(host.appliedAtSubscribe).toEqual([false,false,false]);
     if(mode==="recover"){
+      host.forward({type:"subscribe",subscriptionId:"probe-during",target:{
+        kind:"cursor_stream",streamId:host.session,
+        resumeCursor:{generation:lag.notice.generation,lastEventSeq:lag.notice.watermarkEventSeq},
+      }});
       await host.command("session_rename",{sessionId:host.session,title:"watch-side"});
       await expect.poll(()=>host.summaries.at(-1)?.some(s=>s.title==="watch-side")).toBe(true);
+      expect(host.subscriptions).toBe(3);
+    }
+    host.signal("during");
+    if(mode==="recover"){
+      await expect.poll(()=>host.control.filter(f=>f.frame?.delta?.textDelta==="marker-during").length).toBe(1);
       expect(host.subscriptions).toBe(3);
     }
     expect(host.attempts[1]-host.attempts[0]).toBeGreaterThanOrEqual(15);
@@ -359,6 +374,8 @@ test("TSREF-009 TSREF-010 真实帧大小边界 "+diff+" "+mode,async({page,host
         await expect.poll(()=>host.subscriptions).toBe(4);
         const sub=host.events.filter(e=>e.type==="subscribe").at(-1);
         const recovery=host.pages.find(p=>p.recoveryId);
+        expect(recovery.items.filter(i=>i.text==="marker-during").length).toBe(1);
+        expect(host.appliedAtSubscribe).toEqual([false,false,false,true]);
         expect(sub.target.resumeCursor).toEqual({generation:lag.notice.generation,lastEventSeq:recovery.boundarySeq});
         expect(recovery.boundarySeq).toBeGreaterThanOrEqual(lag.notice.watermarkEventSeq);
         expect(host.events.findIndex(e=>e.outcome?.response?.data?.recoveryId)).toBeLessThan(host.events.indexOf(sub));
@@ -373,7 +390,10 @@ test("TSREF-009 TSREF-010 真实帧大小边界 "+diff+" "+mode,async({page,host
       await page.getByTestId("message-revert-"+key).click();
       expect(identical(await page.getByTestId("message-edit-textarea-"+key).inputValue(),text)).toBe(true);
       verifyReadChain({...host,generation:lag.notice.generation},item,item.details[0].revision,text);
-      expect(host.events.filter(e=>e.frame?.delta?.textDelta==="marker-after").length).toBe(1);
+      const resumed=host.events.filter(e=>e.type==="subscribe").at(-1).subscriptionId;
+      expect(host.events.filter(e=>e.type==="stream_delta" && e.subscriptionId===resumed)
+        .map(e=>e.frame.delta.textDelta).filter(Boolean)).toEqual(["marker-after"]);
+      expect(host.events.some(e=>e.frame?.delta?.textDelta==="marker-during")).toBe(false);
     } else {
       expect(host.subscriptions).toBe(3);
     }
@@ -381,7 +401,7 @@ test("TSREF-009 TSREF-010 真实帧大小边界 "+diff+" "+mode,async({page,host
     expect(host.welcomes).toBe(3);
     expect(host.writes().map(c=>c.action)).toEqual(["session_revert","session_prompt"]);
     expect(host.driver()).toEqual([digest(originalInput()),"revert",digest(text),...(mode==="generation"?["revert"]:[])]);
-    console.log(JSON.stringify({mode,limit,applied:requested()[0].payload.recoveryAfterSeq,target:lag.notice.watermarkEventSeq,
+    console.log(JSON.stringify({mode,limit,candidateBytes:candidate[0].bytes,pending:host.waiting,appliedBeforeSubscribe:host.appliedAtSubscribe.at(-1),applied:requested()[0].payload.recoveryAfterSeq,target:lag.notice.watermarkEventSeq,
       attemptsMs:host.historyAttempts??host.attempts,subscriptions:host.subscriptions,detailReads:host.reads.length}));
   }
 });
@@ -448,7 +468,12 @@ for (const size of [262143,262144,262145]) test("TSREF-010 下行实发与回放
   expect(user(other).map(f=>f.frame.delta.textDelta)).toEqual(["side-before","side-after"]);
   expect(list(other).every(f=>f.type==="stream_delta")).toBe(true);
   for(const id of [live,replay]){
-    const current=list(id).slice(id===live?before:0);
+    // 两个流独立泵送，旁路流完成并不代表回放帧已经抵达。
+    const received=()=>list(id).slice(id===live?before:0);
+    await expect.poll(()=>received().length).toBeGreaterThan(size<=MAX_CONTROL_FRAME_BYTES?0:1);
+    expect(host.candidates.filter(c=>("turn "+c.key)===digest(id) && c.seq===cursor+1)
+      .map(c=>c.bytes)).toEqual([size]);
+    const current=received();
     if(size<=MAX_CONTROL_FRAME_BYTES){
       expect(current[0]?.type).toBe("stream_delta");
       expect(frameLength(current[0])).toBe(size);
@@ -460,4 +485,45 @@ for (const size of [262143,262144,262145]) test("TSREF-010 下行实发与回放
     }
   }
   expect(host.driver()).toEqual(["warm","side-before",text,"side-after"].map(digest));
+});
+
+test("TSREF-010 转义订阅标识按最大滞后通知准入",async({host})=>{
+  const {workspace,gate}=await host.start;
+  host.gate=gate;
+  await host.connect();
+  const root=await host.command("session_create",{workspacePath:workspace,harnessId:"codex",title:"budget"});
+  host.session=root.sessionId;
+  const length=value=>Buffer.byteLength(JSON.stringify(value));
+  const notice=id=>({type:"stream_lagged",subscriptionId:id,
+    notice:{generation:root.generation,watermarkEventSeq:Number.MAX_SAFE_INTEGER}});
+  const prefix='probe-'+'"\\'.repeat(60000);
+  const fits=prefix+"q".repeat(MAX_CONTROL_FRAME_BYTES-length(notice(prefix)));
+  const tooLong=fits+"q";
+  const frames=id=>host.control.filter(f=>f.subscriptionId===id);
+  const subscribe=id=>({type:"subscribe",subscriptionId:id,
+    target:{kind:"cursor_stream",streamId:host.session,resumeCursor:null}});
+  expect(length(notice(fits))).toBe(MAX_CONTROL_FRAME_BYTES);
+  expect(length(notice(tooLong))).toBe(MAX_CONTROL_FRAME_BYTES+1);
+  expect(length(subscribe(tooLong))).toBeLessThanOrEqual(MAX_CONTROL_FRAME_BYTES);
+  host.forward(subscribe("probe-other"));
+  host.forward(subscribe(tooLong));
+  host.forward(subscribe(fits));
+  await host.command("session_prompt",{sessionId:host.session,text:"budget-control",attachmentBlobIds:[]});
+  await expect.poll(()=>frames("probe-other").length).toBeGreaterThan(0);
+  await expect.poll(()=>frames(fits).length).toBe(2);
+  expect(frames(tooLong).map(f=>f.type)).toEqual(["subscription_rejected"]);
+  expect(frames(tooLong)[0].category).toBe("invalid_request");
+  expect(frames(fits).map(f=>f.type)).toEqual(["stream_lagged","subscription_closed"]);
+  expect(frames(fits)[1].reason).toBe("lagged");
+  const watch=id=>({type:"subscribe",subscriptionId:id,target:{kind:"watch",topic:"host_status"}});
+  const max=prefix+"x".repeat(MAX_CONTROL_FRAME_BYTES-length(watch(prefix)));
+  expect(length(watch(max))).toBe(MAX_CONTROL_FRAME_BYTES);
+  host.forward(watch(max));
+  await expect.poll(()=>frames(max).map(f=>f.type)).toEqual(["subscription_closed"]);
+  expect(frames(max)[0].reason).toBe("stream_ended");
+  expect(host.control.every(f=>length(f)<=MAX_CONTROL_FRAME_BYTES)).toBe(true);
+  await expect.poll(async()=> (await host.command("session_list",{includeArchived:false})).sessions[0].isRunning).toBe(false);
+  await host.command("session_prompt",{sessionId:host.session,text:"still-live",attachmentBlobIds:[]});
+  await expect.poll(()=>frames("probe-other").filter(f=>f.frame?.delta?.kind==="user_prompt")
+    .map(f=>f.frame.delta.textDelta)).toEqual(["budget-control","still-live"]);
 });

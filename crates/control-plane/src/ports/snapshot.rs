@@ -492,3 +492,7 @@ impl StorageMaintenancePort for NoopStorageMaintenancePort {
         Ok(StorageCompactColdResult::default())
     }
 }
+
+/// 仅在测试宿主报告恢复请求观测到尚未提交的目标。
+#[cfg(feature = "test-support")]
+pub static PENDING_OBSERVER: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();

@@ -684,6 +684,10 @@ where
         loop {
             match attempt().await {
                 Err(HistoryError::Pending) => {
+                    #[cfg(feature = "test-support")]
+                    if let Some(observe) = crate::ports::snapshot::PENDING_OBSERVER.get() {
+                        observe();
+                    }
                     tokio::time::sleep(Duration::from_millis(delay)).await;
                     delay = (delay * 2).min(320);
                 }
