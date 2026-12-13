@@ -4,16 +4,46 @@
 
 ## 迁移起点
 
-[当前工作区](../../../Cargo.toml) 已为十四包，阶段 1 已完成[公共协议包更名](../../../openspec/changes/archive/2026-12-13-rename-contract-to-protocol/plan.md)和[历史库、下行协议库更名](../../../openspec/changes/archive/2026-12-13-rename-transcript-and-harness-packages/plan.md)。阶段 2 已完成[工作树和受限文件访问提取](../../../openspec/changes/archive/2026-12-13-extract-workspace-operations/plan.md)。阶段 3 已完成[控制存储提取](../../../openspec/changes/archive/2026-12-13-extract-control-store/plan.md)。阶段 4 已完成[驱动开发接口](../../../openspec/changes/archive/2026-12-13-extract-harness-api/plan.md)、[配置异常保护](../../../openspec/changes/archive/2026-12-13-protect-harness-config-startup/plan.md)和[驱动运行库](../../../openspec/changes/archive/2026-12-13-extract-harness-runtime/plan.md)。阶段 5 已完成[控制面内部拆分](../../../openspec/changes/archive/2026-12-13-split-control-plane-use-cases/plan.md)。阶段 6 已提前完成[客户端传输和协议调用](../../../openspec/changes/archive/2026-12-13-extract-client-transport/plan.md)。阶段 7 已完成[节点 SDK 与桌面拆分](../../../openspec/changes/archive/2026-12-13-separate-node-and-desktop/plan.md)。阶段 8 已完成[可信只读扩展广播与独立确认](../../../openspec/changes/archive/2026-12-13-add-read-only-extensions/plan.md)。桌面仅列原生包提取及兼容性验收，保留现有入口与通信分工，UI 扩展另行规划。
+以 `main` 的 `3da8cf62`（PR #570）为规划基线，[工作区](../../../Cargo.toml) 为七包。阶段 1 已完成[公共协议包更名](../../../openspec/changes/archive/2026-12-13-rename-contract-to-protocol/plan.md)和[历史库、下行协议库更名](../../../openspec/changes/archive/2026-12-13-rename-transcript-and-harness-packages/plan.md)。阶段 2 已完成[工作树和受限文件访问提取](../../../openspec/changes/archive/2026-12-13-extract-workspace-operations/plan.md)。阶段 3 已完成[控制存储提取](../../../openspec/changes/archive/2026-12-13-extract-control-store/plan.md)。阶段 4 已完成[驱动开发接口](../../../openspec/changes/archive/2026-12-13-extract-harness-api/plan.md)、[配置异常保护](../../../openspec/changes/archive/2026-12-13-protect-harness-config-startup/plan.md)和[驱动运行库](../../../openspec/changes/archive/2026-12-13-extract-harness-runtime/plan.md)。阶段 5 已完成[控制面内部拆分](../../../openspec/changes/archive/2026-12-13-split-control-plane-use-cases/plan.md)。阶段 6 已提前完成[客户端传输和协议调用](../../../openspec/changes/archive/2026-12-13-extract-client-transport/plan.md)。阶段 7 已完成[节点 SDK 与桌面拆分](../../../openspec/changes/archive/2026-12-13-separate-node-and-desktop/plan.md)。阶段 8 已完成[可信只读扩展广播与独立确认](../../../openspec/changes/archive/2026-12-13-add-read-only-extensions/plan.md)。桌面仅列原生包提取及兼容性验收，保留现有入口与通信分工，UI 扩展另行规划。
 
-## 建议顺序与验收
+## 实施路线
+
+按以下顺序推进。包数仅用于核对工作区成员，阶段完成以实际接线、旧路径清退和验收证据为准。每行可分多个 PR，按[仓库变更流程](../../../openspec/config.yaml)确定具体 OpenSpec 范围。纯更名、实现迁移和产品行为调整分开审查。
+
+| 阶段 | 前置条件与改动顺序 | 完成标志 | 预计包数 |
+|---|---|---|---|
+| 0 基线 | 核对七包依赖图、构建特性、协议样本、测试入口和真实驱动证据。记录缺失覆盖与已有失败 | 后续能用同一组输入对比迁移前后结果，区分已有问题和迁移回归 | 7 |
+| 1 稳定底层包名 | 分别迁移 `contract → protocol`、`transcript → transcript-store`、`harness-driver → harness-protocol`。每个改名独立验证 | 三个新名称进入依赖门禁，通信样本、数据库格式与原生协议行为不变 | 7 |
+| 2 提取工作空间 | 先移出 Git 语义，再拆分宿主文件访问。控制面保留访问许可与清理裁决，宿主适配原端口 | `workspace` 可独立使用。验证创建失败补偿、共享目录保护和进程排空后清理 | 8 |
+| 3 提取控制存储 | 分离库内记录与控制面类型，再迁移数据库打开、迁移、事务、备份快照。依次切换守护、管理命令和恢复路径 | `control-store` 独立运行，所有入口共享同一实现，旧版隔离测试库可读，写入和恢复规则不变 | 9 |
+| 4 提取驱动接口与运行库 | 先用独立示例验证 `harness-api`，再隔离附件与配置，最后按独立进程和共享守护两种模式迁移适配器、注册表和实例管理 | 先达到 10 包，再接入 `harness-runtime`。真实 ACP 与 Codex 路径分别验证，宿主仅保留配置、端口适配与装配 | 11 |
+| 5 收紧控制面内部边界 | 在存储和运行库接口稳定后，按用例拆分 `app`，再分离会话监督、输入队列、交互处理和回放代码。保留统一准入与单棵树唯一执行体 | 同根并发恢复、审批先到唯一生效、取消、回放和卸载顺序与基线一致。无新增业务裁决者 | 11 |
+| 6 提取客户端 | 从桌面原生层提取本机与远程传输，再提供完整 Rust 协议调用。桌面继续复用原有 TypeScript 协议管理 | `client` 可独立连接节点，同一通道无重复握手和订阅，断线后重新授权 | 12 |
+| 7 收缩节点与桌面入口 | 先迁移宿主包名并区分库与 CLI，再提取 `desktop`。待桌面与测试移除内部访问器依赖后，收紧 `node` 的公开导出 | 节点可独立嵌入，普通桌面不依赖节点包，无头节点不依赖图形库，原生桌面附着行为不变 | 13 |
+| 8 扩展框架 | 在授权、事件可见范围和交付语义经规格确认后，先验证轻量接口，再接入 `extension` 注册、撤权、只读事件和故障隔离 | 独立样例完成授权与撤权闭环。未获授权的写操作、第三方代码安装和 UI 扩展不随拆包开放 | 14 |
+
+阶段 2 与 3 可分别在阶段 1 后准备，合入时逐项核对宿主装配。阶段 6 的传输提取只依赖协议基线，可提前准备。阶段 7 收口前须确认工作空间、存储、驱动及客户端均不再反向依赖宿主。阶段 8 的待决产品语义不阻塞前七个阶段。
+
+### 首批交付
+
+1. 在实际开工的提交上重跑 [README 检查](../../../README.md)，记录 `npm run check:spec`、`npm run check:rust`、`npm run check:web` 和 CI 各平台结果。保存包依赖图、特性组合、协议样本和现有失败清单。说明哪些实机驱动尚未验证。
+2. 首个更名 PR 只处理 `contract → protocol`。核对工作区成员、锁文件、导入、脚本、生成器、测试路径、文档与规格。对照 JSON Schema、TypeScript 类型和线上帧，验证公共协议无运行时依赖且远程网关传递依赖仍只有协议包。
+3. 首个更名通过后再分别处理历史库和下行协议库。首个涉及实现移动的 PR 从 Git 仓库探测开始，沿用现有工作树端口，对比同一组仓库、路径和错误结果后再迁移创建与删除。
+
+### 合入与回退
+
+- 每个 PR 都应能独立构建和验证。在实际切换调用方时同步修改依赖门禁、测试路径和架构现状，核对旧实现无剩余调用后再清退。临时适配器标明移除条件，不保留两套写入、授权或调度路径。
+- 若出现协议漂移、授权扩大、跨会话干扰或数据不一致，暂停依赖该步骤的迁移，定位首个偏离基线的改动。代码回退按依赖逆序提交回退 PR，复跑同一场景。纯迁移不改变数据库版本、配置格式或原生会话标识。
+- 若确需持久格式变化，单列变更并先验证兼容与恢复路径。禁止以降级数据库、清空用户数据或重发结果未知的原生请求作为回退手段。
+
+## 模块验收场景
 
 每阶段同步核对[依赖门禁](../../../crates/node/tests/workspace_dependency_rules.rs)、[驱动护栏](../../../crates/node/tests/harness_governance_rules.rs)及对应规格。现行[驱动规格](../../../openspec/specs/acp-driver/spec.md)已将注册中心和选路归入驱动运行库。
 
-| 阶段 | 可独立复核的验收场景 |
+| 模块 | 可独立复核的验收场景 |
 |---|---|
 | 工作空间与控制存储 | 独立工具能操作受管工作树、打开隔离测试库，无控制面或宿主依赖。验证事务回滚、两库隔离和备份范围 |
-| 驱动开发接口 | 外部示例只引入 `harness-api`即可实现驱动，检查传递依赖中无宿主、协议实现、数据库和客户端契约 |
+| 驱动开发接口 | 外部示例只引入 `harness-api` 即可实现驱动，检查传递依赖中无宿主、协议实现、数据库和客户端契约 |
 | 原生协议 | 仅引入 `harness-protocol` 建连，验证原生握手、双向请求关联、结构化内容与原始扩展保真、不支持能力明确报错，并核对子进程实收参数 |
 | 驱动运行库 | 注册上述驱动并独立执行回合，验证交互回传、并发探测合并、原生配置与共享实例取消隔离 |
 | 客户端 | 同一已握手通道重复初始化不再发 Hello。断线换新连接必须重新握手一次、核验节点并取得新授权。拒绝身份不符及旧授权复用。重新订阅 Watch 获取全量快照，按节点和流校验游标，不重复应用事件。受限中继不能调用命令 |
