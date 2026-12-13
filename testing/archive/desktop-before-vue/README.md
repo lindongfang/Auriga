@@ -2,6 +2,8 @@
 
 原测试与组件夹具保存在双入口版本 `5f538b0d`，下表逐文件链接到该版本。原版运行环境及依赖以该提交的 `clients/` 为准。当前正式入口仅在 `clients/tests/` 运行。协议、传输、时间线索引、Markdown、代码差异和密度引擎测试保留在当前工程。
 
+[旧单入口演练脚本](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/testing/suites/desktop-workbench/vue-only.ps1) 已由正式构建检查、原生启动脚本和同制品回退验收取代。
+
 下表对应当前单测或双内核文件名中的 `vue-<功能>`。历史测试引用的组件和模拟传输已退出。表中只列回归方向，单项结果以测试日志为准。
 
 | 历史文件 | 正式入口回归 |

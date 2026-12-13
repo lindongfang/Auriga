@@ -4,6 +4,10 @@
 
 [候选流水线](https://github.com/lindongfang/Auriga/actions/runs/49151187949) 在 `09f99ae2` 的 6 项检查全部通过。之后修正远程目录边界。纯 Vue 导出 `a64a6ff6` 通过 444 项单测、398 项双内核回归。正式入口还修复了预览独有的平台标记。VPRD-002 修复前 Chromium 三项均缺少平台属性，改用本机桌面启动状态后 Chromium 和 WebKit 六项通过。旧用例去向见[回归对照](../archive/desktop-before-vue/README.md)。
 
+[正式流水线](https://github.com/lindongfang/Auriga/actions/runs/49158178396) 在 `a4c9f8ea` 的 6 项检查均通过，包括 Windows、macOS、Ubuntu 的原生窗口启动和热附着。独立验收含 17 项静态检查、495 项单测、2 项产物检查与 Chromium、WebKit 各 203 项回归。测试文件清退后仅补两项共享单测，页面回归和桌面代码未变。macOS 与 Linux 未执行完整实机交互。
+
+独立复测在 `d14218fd` 以受管前台进程确认热附着连续性。Windows Release 的冷启动首次就绪、含退出与热附着握手中位数分别为 1135.4、1236.6、21.7 毫秒。四阶段回退通过，历史可见 132、114 毫秒。桌面 SHA-256 为 `5F3878B3D7458F04AF8B4068BDEBBF6156D9B10EB4BA960B5590135FF1882410`，旧桌面为 `0DAF3D3C0285A1DB9B39531E71E9EF14590C3ACEFA3EE04756C418FD1A324A06`，CLI 与下方一致。
+
 ### Windows Release 与回退
 
 旧基线 `1bba6602` 只支持控制库 v6。并入主线后升级校验检测到控制库 v7，终止该组验收，未降级数据库。切换至主线 SolidJS `1e0a75bb` 作为兼容基线，四阶段均严格校验控制库 v7 和历史库 v6。

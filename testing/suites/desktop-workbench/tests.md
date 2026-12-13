@@ -1,26 +1,25 @@
 # desktop-workbench 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-workbench/spec.md
-- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054, VWSH-001, VWSH-002, VWSH-003, VWSH-004, VWSH-005, VWSH-006, CTI-001, CTI-002, CTI-003, CTI-004, CTI-005, CTI-006, VCON-001, VCON-002, VCON-003, VCON-004, VCON-005, VCON-006, VCON-007, VCON-008, VSMS-001, VSMS-002, VSMS-003, VSMS-004, VSMS-005, VSMS-006, VSMS-007, VSMS-008, VTLM-001, VTLM-002, VTLM-003, VTLM-004, VTLM-005, VTLM-006, VTLM-007, VTLM-008, VTLM-009, VPRM-001, VPRM-002, VPRM-003, VPRM-004, VPRM-005, VPRM-006, VGAT-001, VGAT-002, VGAT-003, VGAT-004, VGAT-005, VGAT-006, VCFG-001, VCFG-002, VCFG-003, VSTG-001, VSTG-002, VSTG-003, VFIL-001, VFIL-002, VFIL-003, VAGT-001, VAGT-002, VAGT-003, VEXT-001, VEXT-002, VEXT-003, VSYS-001, VSYS-002, VSYS-003, VDRV-001, VDRV-002, VDRV-003, VGWY-001, VGWY-002, VGWY-003, VNOD-001, VNOD-002, VNOD-003, VWIN-001, VWIN-002, VWIN-003, VAPP-001, VAPP-002, VAPP-003, VCMD-001, VCMD-002, VCMD-003, VREV-001, VREV-002, VREV-003, VFRK-001, VFRK-002, VFRK-003, VSBR-001, VSBR-002, VSBR-003, VFLD-001, VFLD-002, VFLD-003, VMSG-001, VMSG-002, VMSG-003, VSET-001, VSET-002, VSET-003, VCTX-001, VCTX-002, VCTX-003, VCTX-004, VREF-001, VREF-002, VTOOL-001, VTOOL-002, VCARD-001, VCARD-002, VCARD-003, VPREF-001, VPREF-002
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md, openspec/changes/archive/2026-12-13-adopt-vue-external/tests.md, openspec/changes/archive/2026-12-13-browse-vue-folders/tests.md, openspec/changes/archive/2026-12-13-complete-vue-settings/tests.md, openspec/changes/archive/2026-12-13-configure-vue-drivers/tests.md, openspec/changes/archive/2026-12-13-configure-vue-sessions/tests.md, openspec/changes/archive/2026-12-13-connect-vue-cards/tests.md, openspec/changes/archive/2026-12-13-connect-vue-nodes/tests.md, openspec/changes/archive/2026-12-13-connect-vue-workbench/tests.md, openspec/changes/archive/2026-12-13-edit-vue-messages/tests.md, openspec/changes/archive/2026-12-13-fork-vue-sessions/tests.md, openspec/changes/archive/2026-12-13-guard-vue-window/tests.md, openspec/changes/archive/2026-12-13-index-client-timeline/tests.md, openspec/changes/archive/2026-12-13-integrate-vue-stage/tests.md, openspec/changes/archive/2026-12-13-link-vue-references/tests.md, openspec/changes/archive/2026-12-13-load-vue-tools/tests.md, openspec/changes/archive/2026-12-13-manage-vue-gateway/tests.md, openspec/changes/archive/2026-12-13-manage-vue-sessions/tests.md, openspec/changes/archive/2026-12-13-manage-vue-system/tests.md, openspec/changes/archive/2026-12-13-navigate-vue-commands/tests.md, openspec/changes/archive/2026-12-13-organize-vue-sidebar/tests.md, openspec/changes/archive/2026-12-13-preview-vue-workbench-shell/tests.md, openspec/changes/archive/2026-12-13-resolve-vue-gates/tests.md, openspec/changes/archive/2026-12-13-restore-vue-context/tests.md, openspec/changes/archive/2026-12-13-review-vue-agents/tests.md, openspec/changes/archive/2026-12-13-review-vue-files/tests.md, openspec/changes/archive/2026-12-13-send-vue-prompts/tests.md, openspec/changes/archive/2026-12-13-start-vue-review/tests.md, openspec/changes/archive/2026-12-13-stream-vue-timeline/tests.md, openspec/changes/archive/2026-12-13-style-vue-timeline/tests.md, openspec/changes/archive/2026-12-14-store-vue-local-preferences/tests.md, openspec/changes/archive/2026-12-14-tighten-vue-recent-folders/tests.md
+- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054, CTI-001, CTI-002, CTI-003, CTI-004, CTI-005, CTI-006, VSMS-001, VSMS-002, VSMS-003, VSMS-004, VSMS-005, VSMS-006, VSMS-007, VSMS-008, VTLM-001, VTLM-002, VTLM-003, VTLM-004, VTLM-005, VTLM-006, VTLM-007, VTLM-008, VTLM-009, VPRM-001, VPRM-002, VPRM-003, VPRM-004, VPRM-005, VPRM-006, VGAT-001, VGAT-002, VGAT-003, VGAT-004, VGAT-005, VGAT-006, VCFG-001, VCFG-002, VCFG-003, VSTG-001, VSTG-002, VSTG-003, VFIL-001, VFIL-002, VFIL-003, VAGT-001, VAGT-002, VAGT-003, VEXT-001, VEXT-002, VEXT-003, VSYS-001, VSYS-002, VSYS-003, VDRV-001, VDRV-002, VDRV-003, VGWY-001, VGWY-002, VGWY-003, VNOD-001, VNOD-002, VNOD-003, VWIN-001, VWIN-002, VWIN-003, VAPP-001, VAPP-002, VAPP-003, VCMD-001, VCMD-002, VCMD-003, VREV-001, VREV-002, VREV-003, VFRK-001, VFRK-002, VFRK-003, VSBR-001, VSBR-002, VSBR-003, VFLD-001, VFLD-002, VFLD-003, VMSG-001, VMSG-002, VMSG-003, VSET-001, VSET-002, VSET-003, VCTX-001, VCTX-002, VCTX-003, VCTX-004, VREF-001, VREF-002, VTOOL-001, VTOOL-002, VCARD-001, VCARD-002, VCARD-003, VPREF-001, VPREF-002, VPRD-002, VPRD-003, VPRD-004, VPRD-005
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md, openspec/changes/archive/2026-12-13-adopt-vue-external/tests.md, openspec/changes/archive/2026-12-13-browse-vue-folders/tests.md, openspec/changes/archive/2026-12-13-complete-vue-settings/tests.md, openspec/changes/archive/2026-12-13-configure-vue-drivers/tests.md, openspec/changes/archive/2026-12-13-configure-vue-sessions/tests.md, openspec/changes/archive/2026-12-13-connect-vue-cards/tests.md, openspec/changes/archive/2026-12-13-connect-vue-nodes/tests.md, openspec/changes/archive/2026-12-13-edit-vue-messages/tests.md, openspec/changes/archive/2026-12-13-fork-vue-sessions/tests.md, openspec/changes/archive/2026-12-13-guard-vue-window/tests.md, openspec/changes/archive/2026-12-13-index-client-timeline/tests.md, openspec/changes/archive/2026-12-13-integrate-vue-stage/tests.md, openspec/changes/archive/2026-12-13-link-vue-references/tests.md, openspec/changes/archive/2026-12-13-load-vue-tools/tests.md, openspec/changes/archive/2026-12-13-manage-vue-gateway/tests.md, openspec/changes/archive/2026-12-13-manage-vue-sessions/tests.md, openspec/changes/archive/2026-12-13-manage-vue-system/tests.md, openspec/changes/archive/2026-12-13-navigate-vue-commands/tests.md, openspec/changes/archive/2026-12-13-organize-vue-sidebar/tests.md, openspec/changes/archive/2026-12-13-resolve-vue-gates/tests.md, openspec/changes/archive/2026-12-13-restore-vue-context/tests.md, openspec/changes/archive/2026-12-13-review-vue-agents/tests.md, openspec/changes/archive/2026-12-13-review-vue-files/tests.md, openspec/changes/archive/2026-12-13-send-vue-prompts/tests.md, openspec/changes/archive/2026-12-13-start-vue-review/tests.md, openspec/changes/archive/2026-12-13-stream-vue-timeline/tests.md, openspec/changes/archive/2026-12-13-style-vue-timeline/tests.md, openspec/changes/archive/2026-12-14-store-vue-local-preferences/tests.md, openspec/changes/archive/2026-12-14-tighten-vue-recent-folders/tests.md, openspec/changes/archive/2026-12-14-use-vue-workbench/tests.md
 
 ## 共用执行条件与真实边界
 
 - **纯协议内核与双内核前端测试边界**：
   - `@auriga/contract-client` 单元测试与 `@auriga/desktop-workbench` 组件/工作台纯 `.ts` 模型单测在 Vitest `environment: "node"` 下执行（`contract-client` 严格锁定 `"lib": ["ES2023"]`、`exactOptionalPropertyTypes: true` 与零浏览器 DOM / 零 `@tauri-apps/*` 耦合）；
-  - `@auriga/desktop-workbench` `.tsx` 组件与工作台真实 DOM 渲染及交互回归在本地 Playwright `chromium`（Blink）与 `webkit`（WebKit）双内核下运行，由受控内存 Mock 传输层与可注入 `HostPlatformPort` / `DesktopBridgePort`（将大载荷 `Range` 读取映射至同源 HTTP 桩 `/__mock_blobs/<blobId>?nodeId=<nodeId>` 交 `page.route` 返回 `206`，浏览器侧 `loadBlobText` 通过原生 `fetch` + `response.arrayBuffer()` + `AbortSignal` 分片拼接解码）驱动确定性状态；同时在 `clients/` 下运行全量静态门禁（`tsc`、`eslint-plugin-solid`、`workspace-boundaries.test.mjs`、`security-boundaries.test.mjs`，核验 4 个旧面板物理清退零死引用）及 `/?smoke=1` 与 6 套独立预览路由回归（原旧工作台 `/` E2E 映射由 `WKBN-038`/`WKBN-039` 接替）。
+  - 正式工作台通过 `npm run check:web` 验证 Vue 静态边界、类型、单元、生产分块与双内核。测试桥从页面外注入，生产页面无模拟分支。旧用例的组件名和入口按[迁移对照](../../archive/desktop-before-vue/README.md)映射至当前测试。
 - **物理设备与三平台真机真实边界**：当前仅拥有 Windows 物理设备，Windows 本地负责完整桌面前端双内核（`chromium` + `webkit`）及 Rust 本机校验，Linux（`ubuntu-latest` 配合 `xvfb-run`）与 macOS（`macos-latest`）编译、无头/桌面特征分离测试与双内核 CI 门禁依赖 GitHub Actions 三平台矩阵执行；Linux/macOS 真机桌面视觉外观与商用代码签名在缺乏物理设备或签名凭据时于 `plan.md` 如实记为 `not-run`，严禁降级为 `LX` 或凭推断代签。
 - **产物存储边界**：原始测试运行日志、耗时采样与双内核失败截图统一保存于被 `.gitignore` 忽略的 `testing/runs/m3-client-kernel-and-workbench/`、`testing/runs/m3-workbench-ops-and-verification/`、`testing/runs/m4-desktop-multinode-and-remote-mode/`、`testing/runs/workbench-integration-i01/` 与 `testing/runs/workbench-simplify-fe01/` 目录（本文档仅以行内反引号文本提及，禁止写入 Markdown 超链接或执行结果）。
 
-- **WKBN-051 至 WKBN-054** 使用独立端口、临时数据和合成消息。L5 用受控回执驱动工作台逻辑。L6 沿用 `clients/tests/e2e/desktop-workbench.spec.ts` 的正式根入口 `/` 与模拟宿主，在 Chromium、WebKit 各跑 1280×800、390×600 两种视口。每组重置模拟状态，记录发往宿主的命令、目标、次数和页面异常，结束时关闭浏览器上下文与本次启动的服务。真实验证浏览器交互与前端命令边界，未覆盖真实宿主回收、工具恢复或网络故障。缺项记 `not-run`，日志存 `testing/runs/workbench-session-recovery/`。
+- **WKBN-051 至 WKBN-054** 使用独立端口、临时数据和合成消息。L5 用受控回执驱动工作台逻辑。L6 沿用 `clients/tests/e2e/vue-context.spec.ts` 的正式根入口 `/` 与模拟宿主，在 Chromium、WebKit 各跑 1280×800、390×600 两种视口。每组重置模拟状态，记录发往宿主的命令、目标、次数和页面异常，结束时关闭浏览器上下文与本次启动的服务。真实验证浏览器交互与前端命令边界，未覆盖真实宿主回收、工具恢复或网络故障。缺项记 `not-run`，日志存 `testing/runs/workbench-session-recovery/`。
 
-- Vue 独立预览使用本次构建的合成数据与独立浏览器上下文。平台参数仅验证样式，未运行的原生及真实链路单列。详见 [Vue 验证指南](../../guides/vue-workbench.md)。
+- VPRD 系列使用正式入口、受控桥与隔离的原生测试数据。平台模拟仅验证样式。
 
 - CTI 系列在 Node 中使用合成输入，逐步与原投影全字段比对。过期请求单独断言，性能计时排除全量比对。
 
-- VCON 系列在干净提交上运行 npm run check:web，按[候选验证指南](../../guides/vue-workbench.md#只读宿主候选)隔离真实壳。单测使用可延迟的注入桥和合成数据，仅允许启动、枚举、会话摘要订退订及未归档列表读取。
 
-- VSMS 系列按[候选验证指南](../../guides/vue-workbench.md#只读宿主候选)运行。单测与双内核使用外部注入桥和合成数据，检查目标、载荷与次数。写入仅由替身截获，实机仅用独立空宿主验证入口。
+- VSMS 系列按[工作台验证指南](../../guides/vue-workbench.md#宿主摘要与会话管理)运行。单测与双内核使用外部注入桥和合成数据，检查目标、载荷与次数。写入仅由替身截获，实机仅用独立空宿主验证入口。
 
 - VTLM 系列按[消息跟随与恢复](../../guides/vue-workbench.md#消息跟随与恢复)运行。用合成数据、外部注入桥与剪贴板替身，在 Chromium、WebKit 分别检查 1280×800、390×600 的展示和浏览器错误。
 
@@ -35,19 +34,19 @@
 | openspec/specs/desktop-workbench/spec.md | 纯协议响应式传输内核与流恢复状态机 | 传输内核并发指令、退订清理、`StreamLagged` 恢复与多节点状态归并 | WKBN-001、WKBN-002 |
 | openspec/specs/desktop-workbench/spec.md | 受控安全时间线原语与子会话及严格审批渲染 | 大输出按需加载、只读折叠、子会话展开、严格审批与恶意输出零执行 | WKBN-003、WKBN-004、WKBN-006 |
 | openspec/specs/desktop-workbench/spec.md | 受控安全时间线原语与子会话及严格审批渲染 | 未派发已取消排队提示词保留原文与状态徽章安全渲染 | WKBN-018 |
-| openspec/specs/desktop-workbench/spec.md | 多栏桌面工作台零预热会话管理、共享队列输入与高频零失焦 | 会话树零进程首屏、共享队列、临时附件租约释放与双内核焦点零丢失 | WKBN-038、WKBN-039 |
-| openspec/specs/desktop-workbench/spec.md | 多栏桌面工作台零预热会话管理、共享队列输入与高频零失焦 | 新建会话、冷会话切换、聚焦输入框与键入草稿全程零预热脉冲 | WKBN-036、WKBN-038、WKBN-039 |
-| openspec/specs/desktop-workbench/spec.md | 外部原生会话零落库浏览、只读预览与一键登记恢复 | 外部原生会话分页列举、不支持降级提示、防 XSS 只读预览与登记切入主会话 | WKBN-038、WKBN-039 |
-| openspec/specs/desktop-workbench/spec.md | 权限裁剪的宿主运维、脱敏诊断、一致性备份、原始载荷检查器与生命周期提醒 | 宿主运维面板权限裁剪、脱敏诊断、一致性备份向导、停机确认与 `RawInspector` | WKBN-038、WKBN-039 |
-| openspec/specs/desktop-workbench/spec.md | 权限裁剪的宿主运维、脱敏诊断、一致性备份、原始载荷检查器与生命周期提醒 | 关窗活跃确认弹窗、异常断连显式重连与双内核新面板防溢出零退化 | WKBN-038、WKBN-039 |
+| openspec/specs/desktop-workbench/spec.md | 多栏桌面工作台零预热会话管理、共享队列输入与高频零失焦 | 会话树零进程首屏、共享队列、临时附件租约释放与双内核焦点零丢失 | VPRD-003、VPRD-004 |
+| openspec/specs/desktop-workbench/spec.md | 多栏桌面工作台零预热会话管理、共享队列输入与高频零失焦 | 新建会话、冷会话切换、聚焦输入框与键入草稿全程零预热脉冲 | WKBN-036、VPRD-003、VPRD-004 |
+| openspec/specs/desktop-workbench/spec.md | 外部原生会话零落库浏览、只读预览与一键登记恢复 | 外部原生会话分页列举、不支持降级提示、防 XSS 只读预览与登记切入主会话 | VPRD-003、VPRD-004 |
+| openspec/specs/desktop-workbench/spec.md | 权限裁剪的宿主运维、脱敏诊断、一致性备份、原始载荷检查器与生命周期提醒 | 宿主运维面板权限裁剪、脱敏诊断、一致性备份向导、停机确认与 `RawInspector` | VPRD-003、VPRD-004 |
+| openspec/specs/desktop-workbench/spec.md | 权限裁剪的宿主运维、脱敏诊断、一致性备份、原始载荷检查器与生命周期提醒 | 关窗活跃确认弹窗、异常断连显式重连与双内核新面板防溢出零退化 | VPRD-003、VPRD-004 |
 | openspec/specs/desktop-workbench/spec.md | 纯协议多节点连接内核、状态按节点隔离与断线分类提示 | 多节点内核隔离调度、独立重连与错误分类上报 | WKBN-010 |
-| openspec/specs/desktop-workbench/spec.md | 本机默认直启与多节点分组会话工作台 | 默认直启本机与多节点分组侧栏在双内核下无溢出渲染 | WKBN-011、WKBN-038、WKBN-039 |
-| openspec/specs/desktop-workbench/spec.md | 桌面端发起远程配对连接与断开重连及权限范围视图裁剪 | 粘贴配对码验证指纹提交 2A 配对、状态轮询反馈与重连删除 | WKBN-012、WKBN-039 |
-| openspec/specs/desktop-workbench/spec.md | 本机宿主远程网关热开关、配对码签发、2A 待审审批与已配对设备撤销界面 | 宿主运维面板热启远程网关、签发配对码、核对指纹审批 2A 请求与撤销设备 | WKBN-038、WKBN-039 |
-| openspec/specs/desktop-workbench/spec.md | 多节点存储拆解账单、软水位提醒与权限裁剪的一键冷态瘦身界面 | 本机与远程节点存储账单展示、软水位提示、二次确认瘦身及远程权限严格裁剪 | WKBN-038、WKBN-039 |
-| openspec/specs/desktop-workbench/spec.md | 桌面工作台 `RemoteNotifier` 2A 审批角色警示、推送绑定脱敏摘要与分级撤销治理界面 | `local_owner` 审批 `notifier` 2A 请求、核查脱敏绑定摘要、按角色分级撤销及 `remote_client` 视图隔离 | WKBN-038、WKBN-039 |
+| openspec/specs/desktop-workbench/spec.md | 本机默认直启与多节点分组会话工作台 | 默认直启本机与多节点分组侧栏在双内核下无溢出渲染 | WKBN-011、VPRD-003、VPRD-004 |
+| openspec/specs/desktop-workbench/spec.md | 桌面端发起远程配对连接与断开重连及权限范围视图裁剪 | 粘贴配对码验证指纹提交 2A 配对、状态轮询反馈与重连删除 | WKBN-012、VPRD-004 |
+| openspec/specs/desktop-workbench/spec.md | 本机宿主远程网关热开关、配对码签发、2A 待审审批与已配对设备撤销界面 | 宿主运维面板热启远程网关、签发配对码、核对指纹审批 2A 请求与撤销设备 | VPRD-003、VPRD-004 |
+| openspec/specs/desktop-workbench/spec.md | 多节点存储拆解账单、软水位提醒与权限裁剪的一键冷态瘦身界面 | 本机与远程节点存储账单展示、软水位提示、二次确认瘦身及远程权限严格裁剪 | VPRD-003、VPRD-004 |
+| openspec/specs/desktop-workbench/spec.md | 桌面工作台 `RemoteNotifier` 2A 审批角色警示、推送绑定脱敏摘要与分级撤销治理界面 | `local_owner` 审批 `notifier` 2A 请求、核查脱敏绑定摘要、按角色分级撤销及 `remote_client` 视图隔离 | VPRD-003、VPRD-004 |
 | openspec/specs/desktop-workbench/spec.md | 三主题语义设计令牌、分模块样式隔离与受控单色矢量图标体系 | 三套主题切换、旧别名兼容映射、三平台安全区与受控单色图标零模糊渲染 | WKBN-019 |
-| openspec/specs/desktop-workbench/spec.md | 平台中立可拖拽三栏插槽壳层、窄视口抽屉自适应与全局 LIFO Escape 焦点栈 | 三栏拖拽钳位与双击复位、断点收起抽屉零溢出、LIFO 逐层剥离与外围守护挂接 | WKBN-020 |
+| openspec/specs/desktop-workbench/spec.md | 平台中立五区布局、窄视口自适应与逐层返回 | 分栏调宽、窄窗防溢出与逐层还焦 | VPRD-002 |
 | openspec/specs/desktop-workbench/spec.md | 全字段时间线结构化投影与主子会话树待决门禁聚合 | 历史分页与实时流式增量全字段投影及嵌套孙会话待决门禁聚合冒泡 | WKBN-021 |
 | openspec/specs/desktop-workbench/spec.md | 多节点工作台活跃回合状态机、防跳台守卫、复合键草稿租约隔离与零落库外部预览槽位 | 活跃回合状态机闭环、筛选态防跳台、跨会话草稿与四类租约释放、零落库外部预览及确定性 Mock 契约覆盖 | WKBN-022、WKBN-040 |
 | openspec/specs/desktop-workbench/spec.md | 零 innerHTML 块级 Markdown 与流式词法着色渲染器 | CRLF 归一化、流式未闭合代码块词法高亮与危险链接安全降级 | WKBN-023 |
@@ -68,13 +67,12 @@
 | openspec/specs/desktop-workbench/spec.md | 防脉冲单驱动外部原生会话按需懒加载与零落库双路径接管 | 零自动扫描、单驱动懒加载与不支持降级、零落库预览与双路径接管 | WKBN-029 |
 | openspec/specs/desktop-workbench/spec.md | 会话上下文菜单与四类受控生命周期弹窗（重命名/新建/Fork/归档硬删除） | 上下文菜单、四类受控弹窗生命周期、Fork 降级护栏、默认不清理 Worktree 与 390×600 双内核零溢出 | WKBN-030、WKBN-041 |
 | openspec/specs/desktop-workbench/spec.md | 双栏弹窗式设置中心、环境节点运维、失败关闭配对与本机 2A 角色降级治理 | 四级 `AccessScope` 裁剪、环境节点启停与失败关闭配对码擦除 | WKBN-031、WKBN-032、WKBN-035 |
-| openspec/specs/desktop-workbench/spec.md | 双栏弹窗式设置中心、环境节点运维、失败关闭配对与本机 2A 角色降级治理 | 本机远程网关热启确认、配对码倒计时与 2A 最小权限角色降级及分级撤销 | WKBN-031、WKBN-033、WKBN-035、WKBN-039 |
-| openspec/specs/desktop-workbench/spec.md | 极简本地 Harness 四要素配置、只读安装指引与自定义路径防注入 | 四要素极简驱动卡片、Windows 批处理拦截、只读安装指引与远程权限隐藏 | WKBN-031、WKBN-034、WKBN-038、WKBN-039、WKBN-042、WKBN-046 |
+| openspec/specs/desktop-workbench/spec.md | 双栏弹窗式设置中心、环境节点运维、失败关闭配对与本机 2A 角色降级治理 | 本机远程网关热启确认、配对码倒计时与 2A 最小权限角色降级及分级撤销 | WKBN-031、WKBN-033、WKBN-035、VPRD-004 |
+| openspec/specs/desktop-workbench/spec.md | 极简本地 Harness 四要素配置、只读安装指引与自定义路径防注入 | 四要素极简驱动卡片、Windows 批处理拦截、只读安装指引与远程权限隐藏 | WKBN-031、WKBN-034、VPRD-003、VPRD-004、WKBN-042、WKBN-046 |
 | openspec/specs/desktop-workbench/spec.md | 维护诊断三卡片、物理绝对路径备份校验与全局命令中心导航 | 诊断自检、多节点存储权限裁剪与物理绝对路径备份拦截 | WKBN-031、WKBN-034、WKBN-035 |
 | openspec/specs/desktop-workbench/spec.md | 维护诊断三卡片、物理绝对路径备份校验与全局命令中心导航 | `⌘K` 命令中心键盘导航、已归档会话筛选切换与工作区文件过滤直达 | WKBN-031、WKBN-032、WKBN-035 |
 | openspec/specs/desktop-workbench/spec.md | 能力驱动的悬浮弹性输入坞、零预热状态栈与归档离线保护 | 能力组合动态显隐、配置更新、任务进度条状态、零预热脉冲及归档离线保护 | WKBN-036、WKBN-046 |
 | openspec/specs/desktop-workbench/spec.md | 单一事实源 @ 文件引用浮层、附件租约与活跃回合排队转向操控 | @文件过滤与手打提取、16 MiB 附件校验、纯芯片/纯图片发送、活跃回合排队转向与窄视口零溢出 | WKBN-037 |
-| openspec/specs/desktop-workbench/spec.md | 三栏 IDE 桌面工作台根入口总装配与旧面板物理清退 | 根入口三栏全模块跨屏串联闭环、桌面生命周期守护与双视口双内核零溢出 | WKBN-038、WKBN-039 |
 | openspec/specs/desktop-workbench/spec.md | 本机与远程节点统一受控目录浏览弹窗与假预设清理 | 假预设清理、目录面包屑纯模型、Mock 权限校验与双内核本机/远程目录浏览交互 | WKBN-043 |
 | openspec/specs/desktop-workbench/spec.md | Codex 超集原生内联代码审查（session_review）受控交互入口 | 能力权威门控、四类目标受控弹窗与双内核全链路交互闭环 | WKBN-044 |
 | openspec/specs/desktop-workbench/spec.md | 目录浏览弹窗统一「新建文件夹」交互、前端预校验与嵌套焦点栈保护 | 新建文件夹纯模型校验、Mock 权限/冲突处理与双内核本机/远程创建交互闭环 | WKBN-045 |
@@ -86,61 +84,55 @@
 | openspec/specs/desktop-workbench/spec.md | 原生恢复风险提示与原会话输入保护 | 新建与会话状态按已有证据说明有效期 | WKBN-051、WKBN-053 |
 | openspec/specs/desktop-workbench/spec.md | 原生恢复风险提示与原会话输入保护 | 直接发送失败保留草稿并按本次结果提示 | WKBN-052、WKBN-053 |
 | openspec/specs/desktop-workbench/spec.md | 原生恢复风险提示与原会话输入保护 | 切换与重连隔离恢复反馈 | WKBN-052、WKBN-054 |
-| openspec/specs/desktop-workbench/spec.md | 独立 Vue 五区工作台预览 | 三主题与五区响应式布局 | VWSH-001、VWSH-006 |
-| openspec/specs/desktop-workbench/spec.md | 独立 Vue 五区工作台预览 | 调宽与逐层返回 | VWSH-002、VWSH-003 |
-| openspec/specs/desktop-workbench/spec.md | 独立 Vue 五区工作台预览 | 示例会话与窗口资源隔离 | VWSH-004、VWSH-005、VWSH-006 |
 | openspec/specs/desktop-workbench/spec.md | 时间线范围快照与增量订阅 | 历史与有序增量衔接 | CTI-001、CTI-002、CTI-003 |
 | openspec/specs/desktop-workbench/spec.md | 时间线范围快照与增量订阅 | 订阅衔接与释放 | CTI-003、CTI-004 |
 | openspec/specs/desktop-workbench/spec.md | 时间线范围快照与增量订阅 | 大历史下的流式更新 | CTI-005、CTI-006 |
-| openspec/specs/desktop-workbench/spec.md | Vue 只读宿主候选与会话摘要 | 独立构建与本机接入 | VCON-001、VCON-002、VCON-007、VCON-008 |
-| openspec/specs/desktop-workbench/spec.md | Vue 只读宿主候选与会话摘要 | 节点授权与摘要刷新 | VCON-003、VCON-004、VCON-007、VCON-008 |
-| openspec/specs/desktop-workbench/spec.md | Vue 只读宿主候选与会话摘要 | 重连隔离与销毁 | VCON-005、VCON-006、VCON-007 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选会话管理与历史快照 | 授权管理与危险操作确认 | VSMS-001、VSMS-002、VSMS-003、VSMS-006、VSMS-008 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选会话管理与历史快照 | 历史与更早轮次 | VSMS-004、VSMS-005、VSMS-007 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选会话管理与历史快照 | 断开与过期操作 | VSMS-001、VSMS-003、VSMS-005、VSMS-006、VSMS-007 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选的安全消息与实时跟随 | 安全富文本与过程记录 | VTLM-001、VTLM-007 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选的安全消息与实时跟随 | 跟随与隔离 | VTLM-002、VTLM-003、VTLM-008 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选的安全消息与实时跟随 | 滞后和换代 | VTLM-004、VTLM-005 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选的安全消息与实时跟随 | 长历史和流式更新 | VTLM-001、VTLM-006、VTLM-009 |
+| openspec/specs/desktop-workbench/spec.md | Vue 会话管理与历史快照 | 授权管理与危险操作确认 | VSMS-001、VSMS-002、VSMS-003、VSMS-006、VSMS-008 |
+| openspec/specs/desktop-workbench/spec.md | Vue 会话管理与历史快照 | 历史与更早轮次 | VSMS-004、VSMS-005、VSMS-007 |
+| openspec/specs/desktop-workbench/spec.md | Vue 会话管理与历史快照 | 断开与过期操作 | VSMS-001、VSMS-003、VSMS-005、VSMS-006、VSMS-007 |
+| openspec/specs/desktop-workbench/spec.md | Vue 的安全消息与实时跟随 | 安全富文本与过程记录 | VTLM-001、VTLM-007 |
+| openspec/specs/desktop-workbench/spec.md | Vue 的安全消息与实时跟随 | 跟随与隔离 | VTLM-002、VTLM-003、VTLM-008 |
+| openspec/specs/desktop-workbench/spec.md | Vue 的安全消息与实时跟随 | 滞后和换代 | VTLM-004、VTLM-005 |
+| openspec/specs/desktop-workbench/spec.md | Vue 的安全消息与实时跟随 | 长历史和流式更新 | VTLM-001、VTLM-006、VTLM-009 |
 | openspec/specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 单按钮与零预热 | VPRM-001、VPRM-005 |
 | openspec/specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 引用与临时附件 | VPRM-002、VPRM-003、VPRM-006 |
 | openspec/specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 草稿隔离与结果核对 | VPRM-003、VPRM-004、VPRM-005、VPRM-006 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选的显式审批与回答 | 精确审批与防重复 | VGAT-001、VGAT-002、VGAT-004 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选的显式审批与回答 | 多题提交和回看 | VGAT-001、VGAT-002、VGAT-003、VGAT-005 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选的显式审批与回答 | 本机授权与只读诊断 | VGAT-001、VGAT-002、VGAT-006 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选会话模型与权限配置 | 新建会话选择 | VCFG-001 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选会话模型与权限配置 | 已有会话运行配置 | VCFG-002 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选会话模型与权限配置 | 发送时指定推理强度 | VCFG-003 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选五区布局与协作检查 | 布局与会话导航 | VSTG-001 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选五区布局与协作检查 | 任务、文件变更和子代理 | VSTG-002 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选五区布局与协作检查 | 显式检查与返回 | VSTG-003 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选协作区只读文件审阅 | 工作区清单和双源加载 | VFIL-001 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选协作区只读文件审阅 | 快照与差异导航 | VFIL-002 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选协作区只读文件审阅 | 新版行号引用和返回 | VFIL-003 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选子代理历史与协作往返 | 子历史分页与归属 | VAGT-001 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选子代理历史与协作往返 | 子代理查看与消息密度 | VAGT-002 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选子代理历史与协作往返 | 子代理与关联文件返回 | VAGT-003 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选外部会话浏览与接管 | 按目录和驱动分页浏览 | VEXT-001 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选外部会话浏览与接管 | 只读预览与隔离 | VEXT-002 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选外部会话浏览与接管 | 登记与发送接管 | VEXT-003 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选设置导航与系统运维 | 设置分组和权限裁剪 | VSYS-001 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选设置导航与系统运维 | 存储账单与瘦身 | VSYS-002 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选设置导航与系统运维 | 诊断和备份 | VSYS-003 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选本机智能体驱动设置 | 按权限展示集成与目录 | VDRV-001 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选本机智能体驱动设置 | 目录添加、自定义和编辑 | VDRV-002 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选本机智能体驱动设置 | 移除与环境重载 | VDRV-003 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选本机网关和信任设备管理 | 确认网关和签发短期配对码 | VGWY-001 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选本机网关和信任设备管理 | 审批与单向降级 | VGWY-002 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选本机网关和信任设备管理 | 设备推送与撤销 | VGWY-003 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选桌面远程连接管理 | 粘贴与核对 | VNOD-001 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选桌面远程连接管理 | 待审跟进与批准 | VNOD-002 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选桌面远程连接管理 | 连接操作与恢复 | VNOD-003 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选关窗和本机运维 | 活跃关窗 | VWIN-001 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选关窗和本机运维 | 本机失联恢复 | VWIN-002 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选关窗和本机运维 | 显式停机 | VWIN-003 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选窗口外观与过程密度 | 窗口主题一致 | VAPP-001 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选窗口外观与过程密度 | 阅读列宽与响应式恢复 | VAPP-002 |
-| openspec/specs/desktop-workbench/spec.md | Vue 候选窗口外观与过程密度 | 主子会话四档密度 | VAPP-003 |
+| openspec/specs/desktop-workbench/spec.md | Vue 的显式审批与回答 | 精确审批与防重复 | VGAT-001、VGAT-002、VGAT-004 |
+| openspec/specs/desktop-workbench/spec.md | Vue 的显式审批与回答 | 多题提交和回看 | VGAT-001、VGAT-002、VGAT-003、VGAT-005 |
+| openspec/specs/desktop-workbench/spec.md | Vue 的显式审批与回答 | 本机授权与只读诊断 | VGAT-001、VGAT-002、VGAT-006 |
+| openspec/specs/desktop-workbench/spec.md | Vue 会话模型与权限配置 | 新建会话选择 | VCFG-001 |
+| openspec/specs/desktop-workbench/spec.md | Vue 会话模型与权限配置 | 已有会话运行配置 | VCFG-002 |
+| openspec/specs/desktop-workbench/spec.md | Vue 会话模型与权限配置 | 发送时指定推理强度 | VCFG-003 |
+| openspec/specs/desktop-workbench/spec.md | Vue 五区布局与协作检查 | 布局与会话导航 | VSTG-001 |
+| openspec/specs/desktop-workbench/spec.md | Vue 五区布局与协作检查 | 任务、文件变更和子代理 | VSTG-002 |
+| openspec/specs/desktop-workbench/spec.md | Vue 五区布局与协作检查 | 显式检查与返回 | VSTG-003 |
+| openspec/specs/desktop-workbench/spec.md | Vue 协作区只读文件审阅 | 工作区清单和双源加载 | VFIL-001 |
+| openspec/specs/desktop-workbench/spec.md | Vue 协作区只读文件审阅 | 快照与差异导航 | VFIL-002 |
+| openspec/specs/desktop-workbench/spec.md | Vue 协作区只读文件审阅 | 新版行号引用和返回 | VFIL-003 |
+| openspec/specs/desktop-workbench/spec.md | Vue 子代理历史与协作往返 | 子历史分页与归属 | VAGT-001 |
+| openspec/specs/desktop-workbench/spec.md | Vue 子代理历史与协作往返 | 子代理查看与消息密度 | VAGT-002 |
+| openspec/specs/desktop-workbench/spec.md | Vue 子代理历史与协作往返 | 子代理与关联文件返回 | VAGT-003 |
+| openspec/specs/desktop-workbench/spec.md | Vue 外部会话浏览与接管 | 按目录和驱动分页浏览 | VEXT-001 |
+| openspec/specs/desktop-workbench/spec.md | Vue 外部会话浏览与接管 | 只读预览与隔离 | VEXT-002 |
+| openspec/specs/desktop-workbench/spec.md | Vue 外部会话浏览与接管 | 登记与发送接管 | VEXT-003 |
+| openspec/specs/desktop-workbench/spec.md | Vue 设置导航与系统运维 | 设置分组和权限裁剪 | VSYS-001 |
+| openspec/specs/desktop-workbench/spec.md | Vue 设置导航与系统运维 | 存储账单与瘦身 | VSYS-002 |
+| openspec/specs/desktop-workbench/spec.md | Vue 设置导航与系统运维 | 诊断和备份 | VSYS-003 |
+| openspec/specs/desktop-workbench/spec.md | Vue 本机智能体驱动设置 | 按权限展示集成与目录 | VDRV-001 |
+| openspec/specs/desktop-workbench/spec.md | Vue 本机智能体驱动设置 | 目录添加、自定义和编辑 | VDRV-002 |
+| openspec/specs/desktop-workbench/spec.md | Vue 本机智能体驱动设置 | 移除与环境重载 | VDRV-003 |
+| openspec/specs/desktop-workbench/spec.md | Vue 本机网关和信任设备管理 | 确认网关和签发短期配对码 | VGWY-001 |
+| openspec/specs/desktop-workbench/spec.md | Vue 本机网关和信任设备管理 | 审批与单向降级 | VGWY-002 |
+| openspec/specs/desktop-workbench/spec.md | Vue 本机网关和信任设备管理 | 设备推送与撤销 | VGWY-003 |
+| openspec/specs/desktop-workbench/spec.md | Vue 桌面远程连接管理 | 粘贴与核对 | VNOD-001 |
+| openspec/specs/desktop-workbench/spec.md | Vue 桌面远程连接管理 | 待审跟进与批准 | VNOD-002 |
+| openspec/specs/desktop-workbench/spec.md | Vue 桌面远程连接管理 | 连接操作与恢复 | VNOD-003 |
+| openspec/specs/desktop-workbench/spec.md | Vue 关窗和本机运维 | 活跃关窗 | VWIN-001 |
+| openspec/specs/desktop-workbench/spec.md | Vue 关窗和本机运维 | 本机失联恢复 | VWIN-002 |
+| openspec/specs/desktop-workbench/spec.md | Vue 关窗和本机运维 | 显式停机 | VWIN-003 |
+| openspec/specs/desktop-workbench/spec.md | Vue 窗口外观与过程密度 | 窗口主题一致 | VAPP-001 |
+| openspec/specs/desktop-workbench/spec.md | Vue 窗口外观与过程密度 | 阅读列宽与响应式恢复 | VAPP-002 |
+| openspec/specs/desktop-workbench/spec.md | Vue 窗口外观与过程密度 | 主子会话四档密度 | VAPP-003 |
 | openspec/specs/desktop-workbench/spec.md | Vue 会话工作台命令中心 | 键盘导航与逐层还焦 | VCMD-001 |
 | openspec/specs/desktop-workbench/spec.md | Vue 会话工作台命令中心 | 当前节点会话检索与切换 | VCMD-002 |
 | openspec/specs/desktop-workbench/spec.md | Vue 会话工作台命令中心 | 工作区与窗口操作直达 | VCMD-003 |
@@ -175,6 +167,8 @@
 | openspec/specs/desktop-workbench/spec.md | Vue 时间线与协作区卡片联动 | 任务进度 | VCARD-001 |
 | openspec/specs/desktop-workbench/spec.md | Vue 时间线与协作区卡片联动 | 文件变更定位 | VCARD-002 |
 | openspec/specs/desktop-workbench/spec.md | Vue 时间线与协作区卡片联动 | 子代理待办与跳转 | VCARD-003 |
+| openspec/specs/desktop-workbench/spec.md | Vue 五区生产工作台 | 真实桥接与节点摘要 | VPRD-003、VPRD-005、VPRD-006 |
+| openspec/specs/desktop-workbench/spec.md | Vue 五区生产工作台 | 宽窄布局与业务交互 | VPRD-002、VPRD-004、VPRD-005 |
 
 ## Cases
 
@@ -388,18 +382,6 @@
 - 操作步骤：在仓库根目录与 `clients/` 下依次执行：① **纯模型 `@` 过滤/提取/消歧、`16 MiB` 附件校验、载荷构造与动作按钮状态机单测**（`npm --prefix clients run test:unit`）：验证 `filterEligibleAtFiles` 过滤显式 `isBinary: true` 与常见二进制扩展名（`.png` 等）及 `changeKind: "deleted"` 已删文件并支持路径/文件名大小写不敏感匹配；验证 `stripAtQueryOnSelect` 剥离 `@query` 并存入完整相对路径芯片；验证提交前扫描手打 `@path:Lstart-Lend`（拒绝含 `..` 的路径穿越），并验证 Monorepo 裸文件名唯一时自动补全完整相对路径、存在多个同名文件（如 `packages/a/index.ts` 与 `packages/b/index.ts`）时保留原文不误吞；验证 `16 MiB` 单文件硬上限校验（`16 * 1024 * 1024` 放行、`+1` 字节拒收）；验证 `buildOutboundPromptPayload` 序列化前置引用行，并在无正文仅有 `@` 芯片或仅有待发附件时构造合法非空载荷；验证空闲态、外部预览态及活跃回合（阻塞等待用户 vs 运行中、`supportsSteer: true` vs `false`）的动作按钮与快捷键解析（含仅「具写权限、在线、非归档/非预览、活跃回合无草稿且无文本选区」允许 `Ctrl+C` 中断）；② **Playwright 双内核 `@` 浮层、附件租约、外部预览接管与活跃回合排队/转向交互**（`npm --prefix clients run test:e2e` 在 `chromium` 与 `webkit` 访问 `/?composer-preview=1`）：通过 `ComposerPreview` 可控注入包含二进制文件（显式 `isBinary: true` 与 `.png` 扩展名）、`deleted` 文件及 Monorepo 同名文件（`packages/a/index.ts` 与 `packages/b/index.ts`）的工作区夹具，键入 `@` 或点击 `@` 按钮打开锚定于输入坞上方的浮层，核查二进制与 `deleted` 文件均被剔除，使用 `ArrowUp`/`ArrowDown`/`Enter`/`Tab` 选中插入结构化芯片（校验文本框 `@query` 剥离、芯片保留完整路径且点击触发 `onOpenFileRef`），经 `<EscapeStackProvider>` 捕获阶段分发与 Kobalte 弹出层协同测试 `Escape` 优先关闭 `@` / 分叉浮层而不误触发外层或全局取消；测试手打 `@<相对路径>:L1-L5` 提交提取及 Monorepo 同名文件（`packages/a/index.ts` / `packages/b/index.ts`）输入 `@index.ts` 保留原文不误吞；测试文件选择与粘贴截图（`paste`）对 `> 16 MiB` 超限文件拒收提示、合规文件生成附件芯片、移除单个附件芯片单点释放 `blob_lease_release`（验证仅触发 `=== 1` 次而非重复派发），并分别执行纯图片附件无正文发送与纯 `@` 引用芯片无正文发送；切入外部预览态，验证无草稿点击「登记并接管」派发 `external_session_prompt`（`text: null, attachmentBlobIds: [], effort: null`）、输入草稿后点击「发送并接管」发送非空接管载荷；切入活跃回合态，在「具写权限、在线、非归档/非预览、无草稿且无文本选区」时检查「停止 / 取消本轮」并验证按 `Ctrl+C` 快捷派发 `session_cancel`（补充对比只读权限、有草稿与有文本选区时按 `Ctrl+C` 均不误中断）；输入草稿后测试 `Enter` 触发「加入排队」、对比 `supportsSteer: true` 与 `false` 时「转向纠偏」按钮显隐及点击或按 `Ctrl+Enter`/`⌘Enter` 派发 `session_steer`，并验证 IME 组词期（`isComposing: true`）按 `Enter`/`Escape` 不误提交或误关闭；③ **双内核 `720px` / `390×600` 多主题防溢出与全回归验证**（`npm run check:spec && npm run check:web`）：在 `chromium` 与 `webkit` 下分别切换 `obsidian`、`slate`、`daylight` 三套主题、加载长路径芯片并在 `720px` 阅读列宽与 `390×600` 窄视口测量 `document.documentElement` 与输入坞根容器满足 `scrollWidth <= clientWidth`、`scrollHeight <= clientHeight`，且校验输入坞与工具栏各按钮 `getBoundingClientRect().right <= window.innerWidth`（右边界不越出视口、无局部裁剪）；同时复跑 `/?shell-preview=1`、`/?smoke=1` 与 `/` 既有全套回归并核查零触碰 `DesktopWorkbenchApp.tsx`、`workbench-store.ts`、`mock-transport.ts`、`crates/*` 与 `@auriga/contract-client`。
 - 预期结果：① `@` 二进制（含 `isBinary: true` 与 `.png` 等扩展名）及 `deleted` 过滤、剥离/手打提取与 Monorepo 同名消歧、`16 MiB` 上限、纯附件/纯芯片非空载荷与动作按钮及 `Ctrl+C` 安全门控纯单测 100% 通过；② `chromium` 与 `webkit` 双内核下 `@` 浮层过滤与经 `<EscapeStackProvider>` / Kobalte 协同的键盘/`Escape` 优先关闭准确，手打行号引用与 Monorepo 同名（`packages/a/index.ts`、`packages/b/index.ts`）歧义保留原文不误吞，超 `16 MiB` 文件拦截、合规附件租约生成与单点移除释放 `blob_lease_release` 严格触发 `1` 次闭环成立，纯图片与纯 `@` 芯片无正文发送成功；外部预览 `text: null` 登记与非空接管载荷准确；活跃回合仅在具写权限、在线、非归档/非预览、无草稿且无选区时 `Ctrl+C` 快捷中断（只读权限、有草稿或有选区均不误抢）、`Enter` 入队、`supportsSteer` 条件显隐与 `Ctrl/⌘+Enter` 派发 `session_steer` 及 IME 保护全部符合预期；③ `720px` 与 `390×600` 视口及三套主题下工具栏与浮层弹性换行零溢出且输入坞与工具栏按钮右边界不越出视口（无局部裁剪），全局零原生 `<select>`、零 `innerHTML`、样式零硬编码色值与零 `backdrop-filter` / `-webkit-backdrop-filter`，全程零 `console.error` 与 `pageerror`，`check:spec` 与既有全量回归全绿零退化。
 
-### WKBN-038 `StartupModeDialog` 与旧面板物理清退、样式静态门禁、核心单测及全量 8 套件双内核零退化回归
-
-- 用例级别：L1/L2/L4/L5（Windows 本地 + 三平台 CI）
-- 操作步骤：在仓库根目录与 `clients/` 下依次执行物理清退核查、静态安全门禁、Vitest Node 单测及全量双内核 E2E 回归：① **物理清退清单、零死引用与 CSS 收口核查**：核对早期旧面板（`ExternalSessionsPanel.tsx`、`HostOpsPanel.tsx`、`NodeStoragePanel.tsx`、`RemotePairingModal.tsx`）、前序下线的 `CircuitBreakerBanner.tsx`、`prewarm-controller.ts` 以及本次下线的 `clients/apps/desktop-workbench/src/workbench/StartupModeDialog.tsx` 均已物理删除（`existsSync` 为 `false`）；递归扫描 `clients/apps/desktop-workbench/src/` 全源码确认零导入或引用 `StartupModeDialog`、`startupMode`、`selectStartupMode`、`enableLocalHost`、`remote_only`、`pending_mode_choice`、`remote-only-empty-view`、`env-enable-local-host-btn`，且零调用 `session_prewarm`、`host_concurrency_update` 与 `harness_circuit_reset`；核验 `tokens.css` 清理废弃 `.wb-startup-dialog`、`wb-mode-choice-grid`、`.wb-mode-card*` 规则块同时保留 `.ext-preview-container`/`.ext-preview-header`/`.ext-preview-items`、`.wb-pill`/`.wb-pill-run`、`:root` 三主题令牌、`.selectable-content`、`.scroll-region`、`.desktop-*`、`.kobalte-*`、`.raw-inspector-*`，核验 `settings.css` 去注释后保留 `.aw-top-banner*` 且全量 CSS 去注释后零 `backdrop-filter: blur()`；② **静态安全与单向分层门禁**：执行 `npm --prefix clients run check:static`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json`、`tsc --noEmit -p apps/desktop-workbench/tsconfig.app.json`、`npm --prefix clients run lint` 启用 `eslint-plugin-solid`、`node --test tests/workspace-boundaries.test.mjs tests/security-boundaries.test.mjs`）与 `npm run check:spec`，核对 `@auriga/contract-client` 零 DOM / 零 `@tauri-apps/*`、`styles -> components -> workbench` 单向导入、全源码零 `innerHTML`、零原生 `<select>` 与零 `props` 解构；③ **Vitest 单元测试全量回归**：执行 `npm --prefix clients run test:unit`，验证 `workbench-composer.test.ts`、`workbench-multinode.test.ts`、`workbench-settings-command.test.ts`、`workbench-store.test.ts`、`workbench-ops-inspector.test.ts` 与 `loadBlobText` 分片解码及 `mock-transport.ts` 契约矩阵全部通过；④ **全量 8 个 Playwright 双内核套件零退化回归**：运行 `npm --prefix clients run build` 并通过 `npm --prefix clients run test:e2e` 在 Playwright `chromium`（Blink）与 `webkit`（WebKit）双内核完整执行全部 8 个套件（`desktop-smoke.spec.ts` `/?smoke=1`、`workbench-shell.spec.ts` `/?shell-preview=1`、`workbench-sidebar.spec.ts` `/?sidebar-preview=1`、`conversation-timeline.spec.ts` `/?conversation-preview=1`、`workbench-composer.spec.ts` `/?composer-preview=1`、`workbench-inspector.spec.ts` `/?inspector-preview=1`、`workbench-settings-command.spec.ts` `/?settings-preview=1`、`desktop-workbench.spec.ts` `/`），全程采集 `console.error` 与 `pageerror`。
-- 预期结果：① `StartupModeDialog.tsx` 与前序已下线组件全部物理不存在，全源码、样式及 `dist/` 构建产物零残余 `StartupModeDialog` / `startupMode` / `remote_only` / `pending_mode_choice` / `.wb-startup-dialog` / `.wb-mode-*` 死引用且零派发 `session_prewarm` / `host_concurrency_update` / `harness_circuit_reset`；② `check:static` 与 `check:spec` 退出码为 `0`，严格遵守两包边界、单向分层、零 `innerHTML`、零原生 `<select>` 与零 `props` 解构；③ Vitest 全套单元测试 100% 通过；④ `chromium` 与 `webkit` 双内核下全部 8 个 Playwright E2E 套件 100% 全绿通过，零双轴溢出且零 `console.error` 与 `pageerror`。
-
-### WKBN-039 正式根入口 `/` 直启三栏 IDE 全模块闭环（含零隐式覆写、按需集成、`idleWarning` 轻条与 `ApprovalCard` 按 `kind` 排位）
-
-- 用例级别：L3/L5（Windows 本地双内核 + 三平台 CI）
-- 操作步骤：在 Playwright `chromium`（Blink）与 `webkit`（WebKit）双内核下执行 `clients/tests/e2e/desktop-workbench.spec.ts`（覆盖 `1280×800` 与 `390×600` 视口，驱动 `/` 根入口）：① **直接进入工作台、零废弃弹窗与桌面生命周期守护**：验证直启三栏主工作台（零 `StartupModeDialog`、零旧熔断横幅）、`CloseGuard`、`.aw-top-banner` 断连显式重连、`RawInspectorDrawer`、`local_admin` 与 `remote_notifier` 受限视图；② **多节点导航树、受控生命周期弹窗（新建零隐式覆写 `null`）与外部原生会话接管**：在 `NewSessionModal` 验证冷态空模型表自然隐藏模型下拉、未改选或改选后切回驱动默认项时 `session_create` 严格传 `{ model: null, permissionMode: null }` 零隐式覆写，仅显式选择非默认项才透传目标值；③ **中央共用时间线、`idleWarning` 静默软提示轻条、双形态 `ApprovalCard` 按 `kind` 排位与 `ComposerDock`**：触发 `setSessionIdleWarning` 注入 `{ idleSecs, triggeredAtMs }` 观测 `[data-testid="turn-idle-warning-bar"]` 非破坏性轻提示条及手动「中断」按钮（断言零 D4 手动释放按钮），切换会话与断连重连后核验轻条保活，随后推送新输出验证自动消退，点击「中断」验证派发 `session_cancel`；校验超过 4 项混合 `kind` 的 `ApprovalCard` 按标准 `kind` 排位并折叠收纳多余项、点击展开并提交原始 `optionId`；在 `ComposerDock` 验证仅展示 `observedModel` / `observedPermissionMode` 而不自动触发 `session_config_update`，冷态空模型自然隐藏，聚焦与草稿期 `session_prewarm` 为 `0`，高频流式零失焦、`@` 引用与 `16 MiB` 附件闭环；④ **右栏检视、`CodeReviewModal` 与 `SubagentWorkbenchModal` 往返**：校验 `206` Range 加载、不可变轮次快照与 `Esc` 往返；⑤ **`SettingsModal` 六标签、`Harness` 按需集成与环境重载、`⌘K` 命令中心与四级 `AccessScope` 裁剪**：在「Harness」页点击「重载环境并平滑重启」（`[data-testid="harness-reload-env-btn"]`）调用 `harness_reload_env`、从 `availableCatalog` 添加/移除 `declarative_acp` 集成、切至远程节点验证隐藏环境重载按钮并给出本机提示，并在 `1280×800` 与 `390×600`（三主题）核验零溢出、零原生 `<select>`、零 `innerHTML` 与零报错。
-- 预期结果：① `/` 直启工作台零废弃弹窗/熔断残留，生命周期守护贯通；② 新建会话未改选或选回默认项时 `model`/`permissionMode` 严格下发 `null` 零隐式覆写；③ `idleWarning` 轻提示条跨切会话与断连重连保活、新输出自动消退且一键中断派发 `session_cancel`；`ApprovalCard` 100% 依据服务端 `options` 按 `kind` 统一排位并在超 4 项时优雅收纳折叠；`ComposerDock` 冷态容错与零隐式覆写、零预热脉冲全部生效；④ 右栏与弹窗往返正确；⑤ 设置中心按需集成与本机环境重载按钮（`harness-reload-env-btn`）按权限严格显隐，双内核双视口三主题下零双轴溢出、零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()` 且零 `console.error` / `pageerror`。
-
 ### WKBN-040 `resolveInitialPermissionModeForHarness` 单测、活跃回合状态机、防跳台、租约/外部预览与 Mock 契约回归
 
 - 用例级别：L1/L3/L5
@@ -514,42 +496,6 @@
 - 操作步骤：按共用矩阵准备两个节点的同 ID 会话及同节点另一会话，分别输入不同草稿。发送未决时切换再返回，模拟本机断线、首次重连失败和再次成功，编辑新输入后投递旧连接回执。另测远程短暂掉线与主动断开、移除节点、删除会话，检查附件租约。浏览历史及外部只读预览后退出。
 - 预期结果：反馈和草稿仅属于原节点原会话。断线解除未决状态，保留短暂掉线期间的草稿，离线禁止发送，结果不明时提醒核对历史。重连恢复订阅，无重发、新建或失效判定，旧回执不影响新输入。主动清理后已释放租约不复活。历史读取无工具启动命令，外部预览可进退，无普通会话恢复提示或新增权限入口。重连控件和提示可见可操作，无横向溢出或未处理异常。
 
-### VWSH-001 三主题、五区断点与平台安全区
-
-- 用例级别：L5
-- 操作步骤：双内核打开 `/vue.html`，分别不传偏好、传有效深色偏好，轮换三主题并读取计算色值。以 1440×900 和 390×600 对照 `docs/prototypes/auriga_agent.html`，保持主题、缩放和示例场景一致，记录区域、排版和控件差异。逐一测量 1141/1140/1139、810/809/808、769/768/767、641/640/639 像素宽度下各区位置、可见性和抽屉初态。切换 Windows、macOS、Linux 标记，检查四边安全区和边缘控件命中。
-- 预期结果：示例标识可见。首次默认 Daylight，有效偏好优先，Obsidian、Slate、Daylight 切换时面板实色随之改变。宽窗依次为左轨 48、会话栏 264、主对话占余宽、协作区 340、右轨 40。宽度低于 1140 时协作区、低于 809 时会话栏转为默认关闭的抽屉。低于 768 时两轨为 42 和 36，低于 640 时右轨隐藏，协作入口仍可操作。各平台控件避让安全区，根及外壳无双轴溢出，无页面与控制台错误。
-
-### VWSH-002 双侧调宽、取消与恢复
-
-- 用例级别：L5
-- 操作步骤：在 1440 像素宽窗用指针分别拖动两处分隔条至下限、上限和中间值，再聚焦每处分隔条按左右键并记录宽度。拖动中发送 pointercancel 后继续移动。将窗口缩至 1140、809、390，再恢复原宽。
-- 预期结果：两侧均可双向调节，左栏不小于 240、协作区不小于 260，空间允许时主区至少 480。取消后移动不再调宽。转抽屉后对应分隔条不可见且不可聚焦，缩窗只约束实际宽度，恢复原宽后两侧回到各自最后有效偏好。
-
-### VWSH-003 抽屉互斥、组合输入与焦点返回
-
-- 用例级别：L5
-- 操作步骤：390×600 下依次打开会话和协作抽屉，验证互斥。回到会话抽屉打开搜索，输入查询，中文组合输入期间派发带 isComposing 的 Esc，组合结束后逐次按三次 Esc，每步核对查询、浮层和活动元素。再打开浮层并跨断点使触发者隐藏，关闭后用 Tab 巡检。
-- 预期结果：两抽屉不同时展开。组合期间不清空或关闭。之后第一键只清空，第二键只关闭搜索并还焦搜索入口，第三键关闭抽屉并还焦开启按钮。触发者失效时焦点回到可见导航。隐藏区域不进入焦点序列，键盘焦点可见。
-
-### VWSH-004 跨节点同名会话、后台更新与协作切换
-
-- 用例级别：L5
-- 操作步骤：在窗口模型准备 A/1、A/2、B/1 三个节点与会话组合，各写不同草稿。打开 B/1 时向 A/1 投递模拟消息。切换文件、任务、子代理页、主题和抽屉，再切回各会话。仅向 A/2 发送含 HTML 标签的示例文本，核对各时间线与草稿。双内核通过实际界面复测选择、编辑、切页和发送。
-- 预期结果：后台事件只更新 A/1，当前仍为 B/1。协作页可见内容随选择切换，主题与抽屉不丢选择和输入。三个草稿互不覆盖，发送仅向 A/2 追加一次本地文本，无标签执行，其他会话消息与输入不变。
-
-### VWSH-005 窗口级订阅释放与迟到事件
-
-- 用例级别：L5
-- 操作步骤：从绑定外记录全局监听和模拟端口订阅基线。创建两个独立窗口实例，对其中一个投递消息，保留回调。搜索或编辑未结束时卸载该实例，调用旧回调并派发按键。验证另一实例仍可用，释放后重复挂载、更新、释放三轮。
-- 预期结果：在用窗口每个事件只响应一次，实例之间不共享选择与草稿。卸载后迟到消息和按键不能更新旧模型或污染新实例，仍存活的窗口可独立更新。全部释放后监听和订阅逐轮回到基线。
-
-### VWSH-006 双入口回归及真实通信与持久化隔离
-
-- 用例级别：L5
-- 操作步骤：检查 Tauri 构建目录与 Vue 依赖图。双内核实测旧版 `/` 与独立 `/vue.html?picker` 的既有搜索选择、关闭、重开与卸载回归。沿用 `clients/tests/e2e/vue-preview.spec.ts` 的独立探针，先验证能捕获网络、WebSocket、宿主调用及存储写入。新上下文中只放行预览页面及本次静态资源，预置存储哨兵，从工作台加载至切换主题、搜索、切会话、发送、刷新全程记录。
-- 预期结果：Tauri 继续使用 `dist/web`，旧版首次默认 Obsidian 与三栏保持，独立搜索仍可操作并正确释放。Vue 默认进入示例工作台，构建图不引入真实宿主桥。探针正控均被捕获，正常预览无业务网络、套接字、宿主调用或持久化写入，哨兵未变，刷新不恢复本轮编辑。
-
 ### CTI-001 重叠分页、稳定排序与全字段增量差分
 
 - 用例级别：L5
@@ -585,54 +531,6 @@
 - 用例级别：L5
 - 操作步骤：运行 `npm --prefix clients run bench:timeline`，相同平台、Node 版本和构建模式下，原投影与候选分别使用相同初始历史及输入序列。单会话分别用 100、1,000、10,000 行，再用 20 个独立会话按同一时钟交错回放并注明每会话行数。稳态各组至少 3 轮，每轮 1 秒，每会话每秒 100 个独立正文帧，逐帧更新并按键读取。计时外比对结束状态。
 - 预期结果：每轮单会话 100 帧、20 会话共 2,000 帧逐一处理，无跨会话刷新，最终状态一致。报告实际帧数、采样数、投影耗时中位数和 P95、通知及受影响行数、全量操作次数与独立冷路径成本。无毫秒硬阈值。展示批次、Markdown 解析、DOM 和界面帧率标为未运行。
-
-### VCON-001 三入口构建隔离
-
-- 用例级别：L5
-- 操作步骤：在 `clients` 运行 `node --test tests/dual-build.test.mjs`，先构建生产、预览、候选，再倒序重建，逐次比较其余目录的文件清单和字节。检查各入口静态和懒加载模块、产物及默认壳配置。
-- 预期结果：桌面包 `dist` 下 `web/index.html`、`vue-preview/vue.html`、`vue-candidate/index.html` 均可独立生成，重建不改兄弟目录。候选使用 Vue 和真实 Tauri 桥，无 Solid 入口、示例数据、模拟传输或运行时测试开关。预览不引入真实桥，生产不引入 Vue。默认壳仍指向 `web`，内容安全策略和窗口权限不变。
-
-### VCON-002 注册屏障和本机断线
-
-- 用例级别：L5
-- 操作步骤：分别延迟本机帧、断开、远程帧和节点状态监听的注册完成，检查首次读取时序。分别返回已连接所有者、未连接、引导异常，并在引导待决时先通知断线再返回成功。另在会话已显示后通知断线并重放旧帧。异常和断线原因中放入唯一合成标记。
-- 预期结果：四项监听全部完成后才读取启动状态和远端清单。成功路径复用预握手且本机只建一份订阅。未连接或引导失败不发本机摘要请求，断线清除已有摘要，迟到成功和旧帧不恢复在线。公开状态可区分失败与断开，界面和日志无异常原文标记。
-
-### VCON-003 按节点授权及未归档过滤
-
-- 用例级别：L5
-- 操作步骤：用本机和远端分别遍历 `local_owner`、`local_admin`、`remote_client`、`remote_notifier` 和未知值，另测远端空授权与未连接。再让本机所有者和两个已连接的远程客户端分别返回同 ID 不同标题的会话及已归档项，交错更新列表和推送，保存更新前快照。
-- 预期结果：仅已连接的本机所有者和远程客户端各自在所属通道先订阅再读列表。无权节点无摘要请求，有明确受限状态。两种来源都过滤已归档项，同 ID 在三组各自保留。更新一组不改其他组或历史快照。
-
-### VCON-004 列表与订阅交错
-
-- 用例级别：L5
-- 操作步骤：暂停列表观察加载，再分别返回空列表、非空列表、错误。列表成功后推送替换快照。独立重跑，先推送有效非空或空快照，再返回旧列表或错误。另让订阅发送失败或收到订阅错误，随后放行成功的空列表。
-- 预期结果：加载、成功空态和同步失败可区分。有效推送覆盖整组，空推送清除旧项，之后过期列表及错误均不生效。订阅失败不能被列表成功掩盖，其他节点仍可接收更新。
-
-### VCON-005 枚举滞后与单节点换代
-
-- 用例级别：L5
-- 操作步骤：远端枚举待决时先推送 A 第 2 代在线，再返回 A 第 1 代、B 及冒用本机键的记录，重复发送 A 第 2 代同一快照。保留 A 待决请求并推送会话，断开 A，再以第 3 代上线。向 A 重放旧响应、旧订阅和低代次状态，再向 B 投递带 A 新 ID 的帧，最后向正确节点投递有效帧。另测 A 在线直接换代并降为通知权限。独立重跑两组同代次乱序，均在枚举待决时推送 A 在线和摘要。第一组再推送断开事件后让枚举返回旧在线记录，第二组直接让枚举返回旧连接中记录。
-- 预期结果：枚举补入 B，不能改写本机或回退 A。重复快照不重复订阅。A 失效即清空，其新旧请求和订阅 ID 分别不同，错节点和旧帧均不抢占新结果。降权后不再读取。B 和本机持续更新，全局监听不重启。同代次第一组保持断开、摘要为空，无新增订阅或列表请求。第二组保持在线，原摘要和订阅保留，后续推送仍生效。
-
-### VCON-006 中途取消和重复销毁
-
-- 用例级别：L5
-- 操作步骤：使部分监听注册成功后下一项拒绝。另在注册、启动读取、枚举、列表分别待决及正常订阅时连续释放两次，再完成挂起操作并直接调用保存的旧回调。重新挂载一轮，对比监听和订阅计数。
-- 预期结果：部分失败释放已注册项，迟到的解绑句柄也只清理一次。可发送的活动订阅各退订一次，已断线的本地回调清零。销毁后无新增业务请求或模型更新，无未处理拒绝，不发停止宿主、会话或任务命令。重挂后每个事件只处理一次。
-
-### VCON-007 双内核只读候选
-
-- 用例级别：L6
-- 操作步骤：执行 `npm --prefix clients run test:e2e`，在 Chromium 和 WebKit 打开实际构建的候选。先不提供桥，再从页面外于加载前注入可计数的 Tauri API 替身。让本机、远程读者和受限节点同时出现，延迟列表后返回空或失败，向可读节点推送同 ID 摘要和含 HTML 标签的标题，再断开其中一个。检查页面、控制台、异常及出站调用。
-- 预期结果：无桥明确不可用，无示例或假在线。双内核均展示真实候选渲染的分组和对应加载、空、受限、失败状态，标题为纯文本且未创建标签。断线只清除对应组。无敏感错误原文、页面异常、写入口或超出共用范围的调用。
-
-### VCON-008 真实桌面壳读取
-
-- 用例级别：L6
-- 操作步骤：在独立构建目录仅将 Tauri 的 `build.frontendDist` 指向本次候选产物。运行 `cargo run -p auriga-host --features desktop-shell --bin auri-desktop -- --data-dir <独立空目录> --log-dir <独立日志目录>`。先核实宿主握手，再通过真实窗口可访问性树或 WebView 自动化检查候选本机组及摘要读取完成态，关闭窗口。各平台单列证据。
-- 预期结果：宿主握手成功，候选通过真实桥显示本机在线及成功的空列表，无示例和驱动启动。握手与列表分别判定，只有启动日志或冒烟退出时，未观察到的列表项记 `not-run`。若窗口明确显示错误则判失败。
 
 ### VSMS-001 授权入口与普通目录创建
 
@@ -1209,3 +1107,27 @@
 - 用例级别：L6
 - 操作步骤：为本机及两个可写远端在旧聚合键和 `auriga.vue.recent.v1.<节点标识>` 预置不同合成记录，记录存储访问及桥调用。切换节点打开新建表单，在本机与远端成功创建，覆盖七条以上路径、重复路径和不同于提交值的返回目录，另验证空白记录过滤。选择最近目录后分别取消、提交失败和成功复用。保持连接切换节点再返回。分别在已有远程记录时断连重连、撤权再授权、移除重加、替换同节点连接和重载，连接失效后补送原请求成功回执。每步核对列表及存储。
 - 预期结果：远端初始为空，远程目录操作不访问存储，旧远端键不读、不改、不删。仅显示当前节点最多六条有效路径，选择只回填，不浏览、探测或创建。仅当前授权连接成功回执使提交路径去重置顶，超限淘汰最旧项。取消、失败和迟到回执无写入。同一有效连接可复用列表，各节点互不影响。连接失效或重载后远端列表为空，本机新值可恢复。除阅读宽度、普通侧栏视图和本机最近目录外不保存工作树预勾选、业务配置、草稿、正文、附件或认证信息。无新增宿主偏好调用，不向远端同步列表。
+
+### VPRD-002 五区断点、样式与焦点
+
+- 用例级别：L5
+- 操作步骤：双内核从 1440 像素宽进入管理，切换三主题、三平台安全区，拖动分栏。逐对经过 1140/1139、809/808、768/767、640/639，再测 390×600 并回宽窗。加载长代码和长列表，键盘打开叠层弹窗，输入法组合中及结束后分别按 Esc。
+- 预期结果：默认 Daylight，可切 Obsidian、Slate。初始五区宽 48、264、自适应、340、40 像素。越过各下限依次转协作抽屉、侧栏与阅读区分显、双轨 42/36、隐藏右轨且协作可达。回宽窗恢复调宽值。控件受控，无原生 select，三层变量、实色层次与安全区生效，仅指定容器滚动，外壳双轴无溢出。组合中不返回，结束后逐层关闭并还焦。
+
+### VPRD-003 桥接顺序、摘要竞态与关窗
+
+- 用例级别：L5
+- 操作步骤：先无桥访问根路径，再记录测试桥监听、读取、发帧及释放顺序。依次延迟、返回空列表、失败、拒权。在较早列表完成前推送更新，切换节点并制造断线，显式重连后交付旧连接响应。有活跃任务时取消关窗，再确认关闭，检查卸载后计数。
+- 预期结果：无桥无示例。先监听再读启动状态，复用握手，无重复 Hello。先呈现节点摘要，加载、空、失败、无权限可区分，未授权信息不可见。推送不被旧列表覆盖，失联可见，旧连接回执无效。取消保留工作台，确认后订阅、窗口事件与定时器回到基线，迟到消息无副作用。
+
+### VPRD-004 正式工作台业务往返与内容安全
+
+- 用例级别：L5
+- 操作步骤：在两节点同名会话及同节点第二会话分别输入草稿，切换时推送后台流与待审批事件。发送文件引用，查看时间线，取消一次操作再按授权处理审批。注入带 HTML、危险链接及未闭合代码块的 Markdown。往返文件、审阅选行、子代理、任务、原始载荷与设置，复测只读角色和无正文外部接管。
+- 预期结果：草稿按节点和会话隔离，后台更新不抢焦或跳台，引用回填当前会话，审批按服务端选项且取消不误批。正文与代码仅由受控 Vue 节点渲染，危险内容不执行。协作五类内容归属正确，设置四组十二页按权限可达，只读不越权。仅登记允许空正文和空附件，发送并接管要求非空白正文。
+
+### VPRD-005 本机偏好与远程目录生命周期
+
+- 用例级别：L5
+- 操作步骤：预置兼容本机偏好和独立的旧远程目录记录，监测存储访问及桥请求。分别在本机、两远程节点选择目录与工作树，切换节点、断开重连、开新窗并重复启动。另测损坏值、迟到旧值与保存失败。
+- 预期结果：恢复兼容本机偏好，不触发配置回写，不覆盖已确认的新值。损坏可恢复，保存失败不报成功。工作树预选限当前窗口且按节点隔离。远程目录仅当前连接内存有效，断开即失效，旧远程记录不读取不删除，无新增持久化或远程偏好请求。
