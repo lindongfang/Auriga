@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | 4937c672 与六产物，独立 R1 和 PV1 通过，无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 来源归属 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 来源归属 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | passed | af33561128b84ee24022b2ef415f4b81529f6771 独立验收与 R1 复审通过 |
 
 ## Main E2E
 
@@ -54,8 +54,14 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VCARD-R1-01 | reviewer | minor | 388c293d | 无 git 分隔符时聚合补丁第二组文件头误算进正文 | af335611 | closed | 按补丁区间计数，三文件复现从 +5 −4 修正为 +3 −2，独立复验与审查通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VCARD-001 | tester | af33561128b84ee24022b2ef415f4b81529f6771 | passed | 主子任务进度与只读清单 |
+| VCARD-002 | tester | af33561128b84ee24022b2ef415f4b81529f6771 | passed | 文件头、预览统计、快照与返回 |
+| VCARD-003 | tester | af33561128b84ee24022b2ef415f4b81529f6771 | passed | 祖先计数、冲突保护、来源与迟到结果 |
+
+独立 tester 在 388c293d 通过 PV1、静态 19、单测 626、构建 2。双内核首轮 528/530，WebKit VPRM-006、WKBN-020-B 各超时一次，同提交各复测三次通过，原因未明。新增卡片 24 项和额外探针 12 项全部通过。af335611 开发增量通过静态、单测 21、候选构建及双内核 76（含两组曾超时用例），独立增量 PV1、单测 5、候选构建、双内核 58 通过。见 `testing/runs/connect-vue-cards/tester-*.log`。模拟桥未验证真实宿主、远端授权或驱动。
