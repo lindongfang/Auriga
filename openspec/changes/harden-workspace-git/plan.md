@@ -34,7 +34,7 @@ WP1 和 WP2 共用平台与工作区文件，WP3 同时涉及宿主装配，依�
 | --- | --- | --- |
 | PV1 | `node testing/suites/verify-suite.mjs --change harden-workspace-git` 和 `npm run check:spec` | 单变更和全仓规范检查均退出 0 |
 | PV2 | `cargo test -p auriga-platform -p auriga-workspace --locked` | WGIT-001、WGIT-002、PLAT-023、WGIT-007、WGIT-008 三平台进程、预算、路径及清理负例 |
-| PV3 | `cargo test -p auriga-control-plane -p auriga-protocol --locked` 和 `cargo test -p auriga-node --test git_worktree_isolation --test workspace_fs_sandbox --test workspace_dependency_rules --locked` | WGIT-003、WGIT-004、WGIT-005、WGIT-009 权限、会话、真实宿主及合同 |
+| PV3 | `cargo test -p auriga-control-plane -p auriga-protocol --locked` 和 `cargo test -p auriga-node --all-features --locked` | WGIT-003、WGIT-004、WGIT-005、WGIT-009 权限、会话、真实宿主及合同 |
 | PV4 | `npm run check:web` | WGIT-005、WGIT-006 类型、单测与 Chromium、WebKit 交互 |
 | PV5 | `npm run check` 和 `npm run build:rust` | 三平台工程检查、真实构建与全部必需用例通过 |
 
@@ -42,7 +42,7 @@ WP1 和 WP2 共用平台与工作区文件，WP3 同时涉及宿主装配，依�
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份与回收 [Lens-Security] 删除证明 [Lens-Contract] 三态与帧预算 [Lens-Frontend] 过期响应 [Lens-Governance] 验收真伪 | PV1 通过且六产物无未闭环高危 | pending | 未交审 |
+| 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份与回收 [Lens-Security] 删除证明 [Lens-Contract] 三态与帧预算 [Lens-Frontend] 过期响应 [Lens-Governance] 验收真伪 | PV1 通过且六产物无未闭环高危 | blocked | fcfb0c7d R1 四项 major 待复核 |
 | 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 实际进程与句柄 [Lens-Security] 误删与越权 [Lens-Contract] 导出样本 [Lens-Frontend] 双内核 [Lens-Governance] 退化证据 | 固定提交独立验收通过且高危闭环 | pending | 未实施 |
 
 ## Main E2E
@@ -65,6 +65,10 @@ Windows 占锁与 Unix 删除语义不同，分别使用真实锁与确定性故
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| WGIT-T01 | R1 Tech/Sec | major | fcfb0c7d | 破坏性 prune 影响旁树 | 待提交 | open | 待原审查人复核 |
+| WGIT-T02 | R1 Tech/Sec | major | fcfb0c7d | Unix 启动后登记前存在准入窗口 | 待提交 | open | 待原审查人复核 |
+| WGIT-T03 | R1 Tech/Sec | major | fcfb0c7d | 目录消失不证明解绑 | 待提交 | open | 待原审查人复核 |
+| WGIT-QA-01 | R1 Spec/QA | major | fcfb0c7d | 缺证保留与无条件补偿冲突 | 待提交 | open | 待原审查人复核 |
 
 ## Verification Results
 
