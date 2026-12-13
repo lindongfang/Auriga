@@ -91,6 +91,10 @@ export interface MockHostTestHandle {
   injectXssSamples(sessionId?: string): void;
   injectWideOverflowSamples(sessionId?: string): void;
   lagBetaHistory(gap: boolean): void;
+  betaSubscribed(): boolean;
+  lagAlpha(): void;
+  resumeAlpha(): void;
+  alphaStatus(): { paused: string; subscribed: boolean; requests: string[] };
   pushDeltaItem(
     sessionId: string,
     itemKey: string,
@@ -1756,6 +1760,9 @@ export function createMockWorkbenchTransport(
   ];
 
   let betaGap = false;
+  let pendingPage: (()=>void)|undefined;
+  let pausedScope = "";
+  const alphaRequests: string[] = [];
   const betaItems: TimelineHistoryItem[] = [
     {
       stamp: { generation: GEN_BETA, eventSeq: 3, anchorSeq: 3 },
@@ -4235,6 +4242,32 @@ export function createMockWorkbenchTransport(
           return true;
         }
         const p = command.payload;
+        if (p.sessionId === "sess-alpha" && (p.recoveryAfterSeq != null || p.recoveryId)) {
+          const scope = p.subagentSessionId ?? null;
+          const key = scope ? "child" : "main";
+          const index = Number(p.continuation?.split("-")[1] ?? 0);
+          alphaRequests.push(key + "-" + index);
+          const seq = scope ? 207 + index : 206 - index;
+          const last = index === (scope ? 3 : 5);
+          const deliver = () => ch.respondOk(requestId, {
+            action: "session_history_page",
+            data: {
+              sessionId: p.sessionId, generation: GEN_ALPHA, recoveryId: "alpha-recovery",
+              subagentSessionId: scope, persistedWatermarkSeq: 210, boundarySeq: 210,
+              firstTurn: 3, lastTurn: 3, hasWriteGap: false,
+              firstTurnComplete: scope ? index === 0 : last, lastTurnComplete: scope ? last : index === 0,
+              nextContinuation: last ? null : key + "-" + (index + 1), nextCursorTurn: null,
+              requiredScopes: [null,"sub-sec-1"].map(subagentSessionId => ({subagentSessionId,requiredFromTurn:3,requiredThroughTurn:3})),
+              items: [{
+                itemKey: "recover-" + seq, text: "recovered-" + seq, subagentSessionId: scope,
+                kind: "assistant_message", isComplete: true, mergeMode: "replace",
+                turnIndex: 3, stamp: { generation: GEN_ALPHA, eventSeq: seq, anchorSeq: seq },
+              }],
+            },
+          });
+          if (index === 3) { pausedScope = key; pendingPage = deliver; } else deliver();
+          return true;
+        }
         if (p.sessionId === "sess-beta" && (p.recoveryAfterSeq != null || p.recoveryId)) {
           const page = Number(p.continuation ?? 0);
           const seq = 19 - page;
@@ -4336,7 +4369,7 @@ export function createMockWorkbenchTransport(
             subagentSessionId: null,
             items,
             nextCursorTurn,
-            persistedWatermarkSeq: 15,
+            persistedWatermarkSeq: 15, boundarySeq: 15, firstTurnComplete: true, lastTurnComplete: true,
             hasWriteGap: false,
           },
         });
@@ -5662,12 +5695,23 @@ export function createMockWorkbenchTransport(
         anchor,
       );
     },
+    lagAlpha: () => {
+      for (const [subscriptionId,id] of streamSubscriptions) {
+        if (id === "sess-alpha") emitFrame({type:"stream_lagged",subscriptionId,
+          notice:{generation:GEN_ALPHA,watermarkEventSeq:210}});
+      }
+    },
+    resumeAlpha: () => {
+      const resume = pendingPage; pendingPage = undefined; pausedScope = ""; resume?.();
+    },
+    alphaStatus: () => ({paused:pausedScope,subscribed:[...streamSubscriptions.values()].includes("sess-alpha"),requests:[...alphaRequests]}),
+    betaSubscribed: () => [...streamSubscriptions.values()].includes("sess-beta"),
     lagBetaHistory: (gap) => {
       betaGap = gap;
       for (const [subscriptionId, id] of streamSubscriptions) {
         if (id === "sess-beta") emitFrame({
           type: "stream_lagged", subscriptionId,
-          notice: { generation: GEN_BETA, watermarkEventSeq: gap ? 21 : 19 },
+          notice: { generation: GEN_BETA, watermarkEventSeq: 19 },
         });
       }
     },

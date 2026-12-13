@@ -279,6 +279,8 @@ pub struct HeadlessHost {
     blob_ingress_endpoint: LocalOwnerEndpoint,
     control_store: Arc<SqliteControlStore>,
     transcript_store: Option<Arc<TranscriptStore>>,
+    #[cfg(feature = "test-support")]
+    test_reader: Arc<HostSnapshotReadAdapter>,
     snapshot_write_adapter: Arc<HostSnapshotWriteAdapter>,
     #[cfg_attr(
         not(feature = "test-support"),
@@ -394,6 +396,8 @@ impl HeadlessHost {
             &assembled.shutdown_token,
         );
         // 优先绑定并监听本机 Owner 通道与 Blob 上行旁路，然后再异步后台预热登录环境快照。
+        #[cfg(feature = "test-support")]
+        let test_reader = persist.snapshot_read_adapter.clone();
         let listeners = bind_listeners_or_cleanup(
             config.bind_local_ipc,
             &endpoint,
@@ -411,10 +415,7 @@ impl HeadlessHost {
         )?;
 
         let prewarm_task = login_env_provider.spawn_prewarm(assembled.shutdown_token.child_token());
-        if let Ok(mut guard) = assembled.bg_tasks.lock() {
-            guard.push(prewarm_task);
-            guard.extend(extensions());
-        }
+        Self::start_background(&assembled.bg_tasks, prewarm_task, extensions);
 
         let host = Self {
             paths: config.paths,
@@ -425,6 +426,8 @@ impl HeadlessHost {
             blob_ingress_endpoint,
             control_store: listeners.control_store,
             transcript_store: listeners.transcript_store,
+            #[cfg(feature = "test-support")]
+            test_reader,
             snapshot_write_adapter: listeners.snapshot_write_adapter,
             blob_lease_adapter: listeners.blob_lease_adapter,
             process_registry,
@@ -446,6 +449,16 @@ impl HeadlessHost {
         };
         host.report_started();
         Ok(host)
+    }
+    fn start_background<I: IntoIterator<Item = tokio::task::JoinHandle<()>>>(
+        tasks: &Mutex<Vec<tokio::task::JoinHandle<()>>>,
+        prewarm: tokio::task::JoinHandle<()>,
+        start: impl FnOnce() -> I,
+    ) {
+        if let Ok(mut guard) = tasks.lock() {
+            guard.push(prewarm);
+            guard.extend(start());
+        }
     }
     fn report_started(&self) {
         info!(
@@ -511,6 +524,17 @@ impl HeadlessHost {
         &self.registry
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn set_history_delivery_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        if let Ok(mut h) = self.test_reader.before_delivery.lock() {
+            *h = hook;
+        }
+    }
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn wait_for_snapshot_writer(&self, timeout: Duration) -> bool {
+        self.snapshot_write_adapter.wait_queue_synced(timeout)
+    }
     /// 返回可选 `TranscriptStore` 句柄引用（仅当初始化未损坏降级时存在）。
     #[must_use]
     #[cfg(feature = "test-support")]

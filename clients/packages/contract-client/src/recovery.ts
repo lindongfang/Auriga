@@ -272,10 +272,18 @@ export function createStreamWithRecovery(
           return result;
         };
         void recover()
-          .catch((err: unknown) => {
-            if (!cancelled() && err instanceof Error &&
-                err.message.includes("history_restart_required")) return recover();
-            throw err;
+          .catch(async (err: unknown): Promise<RecoverLaggedStreamResult> => {
+            if (cancelled() || !(err instanceof Error) ||
+                !err.message.includes("history_restart_required")) throw err;
+            // 旧组可能因换代、过期或 WAL 压力释放。先摆脱旧代约束，再决定重建或重读。
+            const latest = await options.transport.sendCommand(options.createRequestId(), "session_history_page", {
+              sessionId: options.sessionId, generation: null, subagentSessionId: null,
+              direction: "backward_from_latest", turnsPerPage: 1,
+            });
+            if (cancelled() || latest.sessionId !== options.sessionId || !latest.generation ||
+                latest.subagentSessionId != null) throw err;
+            if (latest.generation !== notice.generation) return { outcome: "reset", newGeneration: latest.generation };
+            return recover();
           })
           .then(async (result) => {
             if (cancelled() || result.outcome === "paused") return;

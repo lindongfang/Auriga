@@ -479,7 +479,7 @@ impl HostSnapshotReadAdapter {
         }
         Ok(HistoryDetailResult {
             data_base64: STANDARD.encode(bytes),
-            status,
+            status: if view.gap { Status::WriteGap } else { status },
             next_offset,
         })
     }

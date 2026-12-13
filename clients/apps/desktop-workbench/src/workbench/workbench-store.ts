@@ -10,6 +10,7 @@ import { createStore, produce, reconcile } from "solid-js/store";
 import {
   applyHistoryPage,
   applyStreamDelta,
+  projectLiveText,
   applySubagentsList,
   collectSessionTreePendingGates,
   createEmptySessionTimeline,
@@ -1316,11 +1317,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
         if (!existingItem || frame.stamp.eventSeq <= existingItem.lastItemEventSeq) {
           return;
         }
-        const incomingText = frame.delta.textDelta ?? "";
-        const nextText =
-          frame.mergeMode === "replace"
-            ? (frame.delta.textDelta !== null ? incomingText : existingItem.text)
-            : `${existingItem.text}${incomingText}`;
+        const next = projectLiveText(existingItem, frame);
 
         setState("timelinesByKey", key, "generation", frame.stamp.generation);
         setState(
@@ -1336,10 +1333,10 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
           existingIdx,
           produce((itemDraft) => {
             itemDraft.lastItemEventSeq = frame.stamp.eventSeq;
-            itemDraft.details = null;
+            itemDraft.details = next.details;
             itemDraft.display = frame.delta.display ?? itemDraft.display;
             itemDraft.isComplete = frame.delta.isComplete;
-            itemDraft.text = nextText;
+            itemDraft.text = next.text;
             if (frame.delta.delegation != null) {
               itemDraft.delegation = frame.delta.delegation;
             }

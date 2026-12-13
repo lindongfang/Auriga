@@ -242,8 +242,8 @@ export function applyHistoryPage(
   const mergedMain = mergeSnapshotItems(base.mainItems, page.items);
   return {
     ...base,
-    lastEventSeq: !updateCursorTurn || page.recoveryId || page.hasWriteGap || page.firstTurnComplete === false || options?.historicalOnly
-      ? base.lastEventSeq : Math.max(base.lastEventSeq, page.boundarySeq ?? page.persistedWatermarkSeq),
+    lastEventSeq: !updateCursorTurn || page.recoveryId || page.hasWriteGap || page.firstTurnComplete !== true || page.boundarySeq == null || !Number.isSafeInteger(page.boundarySeq) || options?.historicalOnly
+      ? base.lastEventSeq : Math.max(base.lastEventSeq, page.boundarySeq),
     hasWriteGap: base.hasWriteGap || page.hasWriteGap,
     mainItems: mergedMain,
     mainNextContinuation: updateCursorTurn ? page.nextContinuation ?? null : base.mainNextContinuation ?? null,
@@ -289,6 +289,22 @@ export function applySubagentsList(
   };
 }
 
+/** 历史预览缺少中间正文。保留预览并换用新事件修订，完整替换才移除对应正文引用。 */
+export function projectLiveText(current: ProjectedTimelineItem, frame: CursorStreamFrame<TimelineDelta>) {
+  const { delta, mergeMode, stamp } = frame;
+  const replaced = mergeMode === "replace" && delta.textDelta != null;
+  const details = current.details?.flatMap(ref => {
+    const body = ref.field === "message" || ref.field === "reasoning";
+    if (body && replaced) return [];
+    return [{ ...ref, revision: [stamp.anchorSeq, stamp.eventSeq, current.compactedAtMs ?? 0].join("-"),
+      rawBytes: body && delta.textDelta ? null : ref.rawBytes ?? null }];
+  }) ?? null;
+  const preview = details?.some(ref => ref.field === "message" || ref.field === "reasoning");
+  const text = replaced ? delta.textDelta ?? "" : preview || mergeMode === "replace"
+    ? current.text : current.text + (delta.textDelta ?? "");
+  return { text, details };
+}
+
 function mergeDeltaIntoList(
   items: readonly ProjectedTimelineItem[],
   frame: CursorStreamFrame<TimelineDelta>,
@@ -326,12 +342,6 @@ function mergeDeltaIntoList(
     return [...items];
   }
 
-  const incomingText = delta.textDelta ?? "";
-  const nextText =
-    mergeMode === "replace"
-      ? (delta.textDelta !== null ? incomingText : current.text)
-      : `${current.text}${incomingText}`;
-
   const updated: ProjectedTimelineItem = {
     display: delta.display ?? current.display,
     itemKey: current.itemKey,
@@ -340,7 +350,7 @@ function mergeDeltaIntoList(
     turnIndex: delta.turnIndex,
     kind: delta.kind,
     isComplete: delta.isComplete,
-    text: nextText,
+    ...projectLiveText(current, frame),
     subagentSessionId: delta.subagentSessionId ?? current.subagentSessionId,
     delegation: delta.delegation != null ? delta.delegation : current.delegation,
     approvalCard:

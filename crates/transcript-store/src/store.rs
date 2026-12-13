@@ -577,6 +577,7 @@ impl TranscriptStore {
         .map_err(|err| map_open_or_corrupt("打开 transcript.db", err))?;
         initialize_schema(&mut conn)?;
         recover_publications(&mut conn, &blobs_dir)?;
+        segments::upgrade(&mut conn, &blobs_dir, &config)?;
         retry_gc(&mut conn, &blobs_dir)?;
 
         let queue_cap = config.queue_capacity.max(1);
@@ -2103,6 +2104,9 @@ fn run_writer_loop(mut ctx: WriterLoopContext, rx: &mpsc::Receiver<WriteCmd>) {
             }
         };
 
+        while ctx.block_writer_flag.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         if handle_writer_command(&mut ctx, &mut acc, cmd) {
             break;
         }
@@ -2372,9 +2376,8 @@ fn persist_session_gap_row(
         "INSERT INTO transcript_sessions (root_session_id, generation, last_event_seq, has_write_gap, updated_at_ms)
          VALUES (?1, ?2, 0, 1, ?3)
          ON CONFLICT(root_session_id) DO UPDATE SET
-           has_write_gap = CASE WHEN transcript_sessions.generation = excluded.generation THEN 1 ELSE excluded.has_write_gap END,
-           generation = excluded.generation,
-           updated_at_ms = excluded.updated_at_ms",
+           has_write_gap = 1, updated_at_ms = excluded.updated_at_ms
+           WHERE transcript_sessions.generation = excluded.generation",
         params![root_session_id, gen_token, now_ms],
     )?;
     Ok(())
@@ -4097,6 +4100,9 @@ fn exec_revert_session_turns(
         params![root_session_id, new_gen_tok, max_seq_i64, now_ms, inherited],
     )
     .map_err(|err| TranscriptError::sqlite("更新回退后会话水位", err))?;
+    tx.execute("INSERT OR IGNORE INTO transcript_recovery(root_session_id,generation,pair_id,watermark) VALUES(?1,?2,'legacy',?3)",
+        params![root_session_id,new_gen_tok,max_seq_i64])
+        .map_err(|e|TranscriptError::sqlite("补齐旧库回退凭据",e))?;
     points::close(&tx, root_session_id)?;
 
     tx.execute(
@@ -5218,6 +5224,100 @@ mod tests {
 
         drop(store);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ts_dt_03_unmodified_legacy_text_and_diff() {
+        use auriga_protocol::{HistoryDetailParams, HistoryField};
+        let root = std::env::temp_dir().join(format!(
+            "auriga-v6-fixture-{}-{}",
+            std::process::id(),
+            now_unix_ms()
+        ));
+        let db = root.join("t.db");
+        let dir = root.join("objects");
+        let config = TranscriptStoreConfig::default();
+        let g = TimelineGeneration::new(32, 1);
+        let body = "a".repeat(131_069) + "🙂";
+        let patch = "+中".repeat(17000);
+        {
+            let store = TranscriptStore::open(&db, &dir, config).expect("open");
+            store
+                .append_delta(TranscriptDeltaEntry {
+                    root_session_id: "legacy".into(),
+                    stamp: TimelineEventStamp::try_new_anchor(g, std::num::NonZeroU64::MIN)
+                        .expect("stamp"),
+                    merge_mode: DeltaMergeMode::Replace,
+                    delta: TimelineDelta {
+                        display: None,
+                        item_key: "m".into(),
+                        kind: TimelineItemKind::AssistantMessage,
+                        turn_index: 0,
+                        is_complete: true,
+                        text_delta: Some("preview".into()),
+                        subagent_session_id: None,
+                        delegation: None,
+                        approval_card: None,
+                        file_diff: None,
+                        turn_usage: None,
+                        prompt_status: None,
+                        plan_checklist: None,
+                        elicitation_card: None,
+                        diagnostic_notice: None,
+                        created_at_ms: None,
+                    },
+                })
+                .expect("append");
+            store.flush_session_clean("legacy").expect("flush");
+            store.shutdown().expect("close");
+            let mut conn = Connection::open(&db).expect("db");
+            let tx = conn.transaction().expect("tx");
+            let mut tracker = BatchWriteTracker {
+                now_ms: now_unix_ms(),
+                newly_written_files: vec![],
+                obsolete_tz_candidates: HashSet::new(),
+            };
+            let (_, blob, _) =
+                offload_text_if_needed(&tx, &dir, &config, &mut tracker, "legacy", body.clone())
+                    .expect("legacy");
+            let diff = serde_json::json!({"itemId":"d","totalRawBytes":patch.len(),"files":[{"path":"a","preview":patch,"byteLen":patch.len(),"truncated":false}]});
+            tx.execute("UPDATE transcript_events SET payload_blob_id=?1,payload_raw_bytes=131073,file_diff_json=?2",params![blob,diff.to_string()]).expect("legacy");
+            tx.commit().expect("commit");
+        }
+        for _ in 0..2 {
+            let store = TranscriptStore::open(&db, &dir, config).expect("reopen");
+            let view = store
+                .history_view("legacy")
+                .expect("view")
+                .expect("snapshot");
+            for (field, expected) in [
+                (HistoryField::Message, &body),
+                (HistoryField::DiffText, &patch),
+            ] {
+                let mut p = HistoryDetailParams {
+                    session_id: "legacy".into(),
+                    generation: g,
+                    subagent_session_id: None,
+                    item_key: "m".into(),
+                    field,
+                    revision: "1-1-0".into(),
+                    offset: 0,
+                };
+                let mut got = vec![];
+                loop {
+                    let (bytes, next, _) = view.detail(&p).expect("legacy detail");
+                    assert!(bytes.len() <= 65536);
+                    got.extend(bytes);
+                    let Some(offset) = next else { break };
+                    p.offset = offset;
+                }
+                assert_eq!(got.len(), expected.len());
+                assert_eq!(sha256_hex(&got), sha256_hex(expected.as_bytes()));
+            }
+            drop(view);
+            store.shutdown().expect("close");
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -890,8 +890,8 @@ async fn trns_030_two_queues_and_async_feedback() {
     assert!(store.shutdown().is_err());
 }
 
-#[test]
-fn trns_031_timeout_revokes_late_clean() {
+#[tokio::test]
+async fn trns_031_timeout_revokes_late_clean() {
     use auriga_control_plane::ports::snapshot::SnapshotWriteSink;
     use auriga_node::test_support::HostSnapshotWriteAdapter;
     let tmp = support::TempTestDir::new("late-clean");
@@ -907,13 +907,22 @@ fn trns_031_timeout_revokes_late_clean() {
     store.mark_session_active("pending").expect("dirty");
     store.set_block_writer_for_test(true);
     sink.mark_session_active("pending");
-    sink.flush_session_clean("pending");
+    let mut feedback = sink.subscribe_errors().expect("watch");
+    assert!(sink.try_flush_clean("pending", TimelineGeneration::new(22, 2), 7));
     let result = sink.drain_timeout(std::time::Duration::from_millis(50));
     store.set_block_writer_for_test(false);
     assert!(result.is_err());
     assert!(store.closes_revoked());
+    tokio::time::timeout(Duration::from_secs(3), feedback.changed())
+        .await
+        .expect("failure timeout")
+        .expect("feedback");
+    assert_eq!(
+        store.write_failure("pending").expect("failed close").seq,
+        (7, 7)
+    );
     drop(sink);
-    store.shutdown().expect("writer");
+    assert!(store.shutdown().is_err());
     assert!(
         store
             .recovery_snapshot("pending")
@@ -949,6 +958,10 @@ fn history_entry(g: TimelineGeneration, seq: u64) -> TranscriptDeltaEntry {
     }
 }
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "同一快照跨主子分页与并发写入的完整时序"
+)]
 fn tsref_003_ten_thousand_per_scope_and_bound_snapshot() {
     use auriga_control_plane::ports::snapshot::{HistoryError, SnapshotReadSource};
     use auriga_node::test_support::HostSnapshotReadAdapter;
@@ -1008,6 +1021,7 @@ fn tsref_003_ten_thousand_per_scope_and_bound_snapshot() {
             };
             for (i, v) in page.items.iter().enumerate() {
                 assert_eq!(v.item_key, (first + i).to_string());
+                assert_eq!(v.text, "x");
                 assert!(keys.insert(v.item_key.clone()));
             }
             request.continuation = page.next_continuation;
@@ -1021,18 +1035,57 @@ fn tsref_003_ten_thousand_per_scope_and_bound_snapshot() {
                     reader.bound_page(Arc::downgrade(&wrong), &request),
                     Err(HistoryError::Denied)
                 ));
-                let entry = history_entry(g, 20001 + u64::from(scope.is_some()));
+                let base = 20001 + 3 * u64::from(scope.is_some());
+                for (idx, anchor) in if scope.is_some() {
+                    [10001, 20000]
+                } else {
+                    [9001, 1]
+                }
+                .into_iter()
+                .enumerate()
+                {
+                    let mut replaced = history_entry(g, anchor);
+                    replaced.stamp = TimelineEventStamp::try_in_place_update(
+                        g,
+                        NonZeroU64::new(base + idx as u64).expect("seq"),
+                        NonZeroU64::new(anchor).expect("anchor"),
+                    )
+                    .expect("stamp");
+                    replaced.merge_mode = DeltaMergeMode::Replace;
+                    replaced.delta.text_delta = Some("concurrent".into());
+                    store.append_delta(replaced).expect("replace");
+                }
+                let entry = history_entry(g, base + 2);
                 store.append_delta(entry).expect("append");
                 store.flush_session_clean("r").expect("commit");
             }
         }
     }
     assert_eq!(keys.len(), 20000);
+    for scope in [None, Some("x")] {
+        let current = store
+            .query_turns_page_scoped("r", g, scope, TurnPageDirection::ForwardFromFirst, None, 1)
+            .expect("fresh");
+        assert_eq!(
+            current
+                .items
+                .iter()
+                .filter(|i| i.text == "concurrent")
+                .count(),
+            2
+        );
+    }
     store.shutdown().expect("stop");
 }
 
 #[test]
 fn tsref_001_detail_cross_node_stale_and_sliced() {
+    for scope in [None, Some("child")] {
+        long_details(scope);
+    }
+}
+#[allow(clippy::too_many_lines)]
+fn long_details(scope: Option<&str>) {
     use auriga_control_plane::ports::snapshot::SnapshotReadSource;
     use auriga_node::test_support::HostSnapshotReadAdapter;
     use auriga_protocol::{HistoryDetailParams, HistoryField, SessionHistoryPageParams};
@@ -1059,6 +1112,7 @@ fn tsref_001_detail_cross_node_stale_and_sliced() {
     let g = TimelineGeneration::new(42, 3);
     let mut initial = history_entry(g, 1);
     initial.delta.kind = TimelineItemKind::ReasoningBlock;
+    initial.delta.subagent_session_id = scope.map(str::to_owned);
     let body = "🙂中
 "
     .repeat(40_000);
@@ -1071,7 +1125,7 @@ fn tsref_001_detail_cross_node_stale_and_sliced() {
             &SessionHistoryPageParams {
                 session_id: "r".into(),
                 generation: Some(g),
-                subagent_session_id: None,
+                subagent_session_id: scope.map(str::to_owned),
                 direction: None,
                 cursor_turn: None,
                 turns_per_page: None,
@@ -1087,7 +1141,7 @@ fn tsref_001_detail_cross_node_stale_and_sliced() {
     let mut request = HistoryDetailParams {
         session_id: "r".into(),
         generation: g,
-        subagent_session_id: None,
+        subagent_session_id: scope.map(str::to_owned),
         item_key: "1".into(),
         field: HistoryField::Reasoning,
         revision: field.revision.clone(),
@@ -1098,6 +1152,19 @@ fn tsref_001_detail_cross_node_stale_and_sliced() {
             .detail(read(), &request)
             .is_err()
     );
+    let mut body = body;
+    initial.stamp = TimelineEventStamp::try_in_place_update(
+        g,
+        NonZeroU64::new(2).expect("seq"),
+        NonZeroU64::MIN,
+    )
+    .expect("stamp");
+    initial.delta.text_delta = Some("追加".into());
+    body.push_str("追加");
+    store.append_delta(initial.clone()).expect("append");
+    store.flush_session_clean("r").expect("flush");
+    assert!(reader.detail(read(), &request).is_err());
+    request.revision = "1-2-0".into();
     let mut bytes = vec![];
     loop {
         let response = reader.detail(read(), &request).expect("detail");
@@ -1113,7 +1180,7 @@ fn tsref_001_detail_cross_node_stale_and_sliced() {
     assert_eq!(bytes, body.as_bytes());
     initial.stamp = TimelineEventStamp::try_in_place_update(
         g,
-        NonZeroU64::new(2).expect("seq"),
+        NonZeroU64::new(3).expect("seq"),
         NonZeroU64::MIN,
     )
     .expect("stamp");
@@ -1247,3 +1314,9 @@ fn tsref_002_active_views_reject_mismatches_and_release_completed_slots() {
     }
     store.shutdown().expect("shutdown");
 }
+
+#[path = "transcript_anti_bloat_host/recovery.rs"]
+mod recovery;
+
+#[path = "transcript_anti_bloat_host/barriers.rs"]
+mod barriers;

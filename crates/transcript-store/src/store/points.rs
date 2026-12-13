@@ -56,8 +56,16 @@ pub(super) fn register(ctx: &mut WriterLoopContext, p: &Marker) -> rusqlite::Res
     tx.execute("INSERT INTO transcript_recovery(root_session_id,generation,pair_id,watermark) VALUES(?1,?2,?3,?4)
     ON CONFLICT(root_session_id) DO UPDATE SET generation=excluded.generation,pair_id=excluded.pair_id,watermark=excluded.watermark,close_receipt=NULL",
     params![p.root,p.generation,p.pair,p.watermark])?;
-    tx.execute("INSERT OR IGNORE INTO transcript_sessions(root_session_id,generation,last_event_seq,has_write_gap,updated_at_ms) VALUES(?1,?2,?3,0,?4)",params![p.root,p.generation,p.watermark,now_unix_ms()])?;
-    tx.commit()
+    tx.execute("INSERT INTO transcript_sessions(root_session_id,generation,last_event_seq,has_write_gap,updated_at_ms) VALUES(?1,?2,?3,0,?4) ON CONFLICT(root_session_id) DO UPDATE SET generation=excluded.generation,last_event_seq=excluded.last_event_seq,has_write_gap=0,updated_at_ms=excluded.updated_at_ms WHERE transcript_sessions.generation!=excluded.generation",params![p.root,p.generation,p.watermark,now_unix_ms()])?;
+    tx.commit()?;
+    if let Ok(mut gaps) = ctx.gap_sessions.lock()
+        && gaps.get(&p.root).is_some_and(|g| {
+            g.generation != p.generation && g.stage == super::FailureStage::Recovery
+        })
+    {
+        gaps.remove(&p.root);
+    }
+    Ok(())
 }
 pub(super) fn close(tx: &Connection, root: &str) -> Result<(), Error> {
     let row = tx

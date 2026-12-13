@@ -2,6 +2,38 @@
 
 Windows 本机，2026-12-13。复跑命令与隔离要求见[验收指南](../guides/transcript-store.md)。本记录供独立测试定位和复核。集成 SHA、其他平台和最终判定由独立验收环节记录。
 
+## 第一轮交付检视后复测
+
+Windows 本机开发复测，基线 3fd3db10。修复前 DQA-01、02、03 新测试分别观测到无法换代、previewtail 和游标误进至 20，三项均红。
+
+| 问题 | 根因与复测 |
+| --- | --- |
+| DQA-01、TS-DT-04 | 旧代失效后重复旧代请求。帧通道返回 history_restart_required 后通过无代际查询切换 gen-2，未提交旧页 |
+| DQA-02 | 预览误拼追加片段且丢失引用。主子共用修订更新逻辑，长推理追加后读全，旧修订失败。主子各万项并发替换已读和未读锚点，核验快照内外结果 |
+| DQA-03 | 缺少边界或轮首完整位时误用持久水位。缺一项或两项时游标保持 0，工作台不提前重订 |
+| DQA-04 | 原负例目标超界掩盖了缺口。合法主子页只切换缺口位，另设目标超界组。临时移除 hasWriteGap 检查后 WKBN-002 实际 commit、预期 gap，1 项红。恢复后通过，浏览器缺口组无提交、无重订且提示可见 |
+| TS-DT-01 | 控制槽满与控制确认失败未反馈。填满 128 槽时锚点与清脏失败合并 42 至 43，确认失败保留 1 至 1，排空失败。另验下一轮先准入和超时晚到清脏。两线程初测发现注册出队和填槽竞态，增加出队屏障后通过 |
+| TS-DT-02 | 旧库无配对记录导致回退更新零行。首次回退建立配对，重开两库后再次准入及正常关闭 |
+| TS-DT-03 | 旧整块超过详情预算、差异缺段。原始 131073 字节正文含跨界字符，无段差异 68000 字节，两次打开后逐段核对总长和摘要 |
+| TS-DT-05 | 异常恢复缺口覆盖新代水位。独立子进程在正文提交、未关闭时直接退出，另组修改临时库凭据模拟失配。重启新代、提交、排空、再重开后均可读新代 |
+| IT-01 | TSREF-002 在宿主控制面暂停页和详情交付。同连接等待者和同主体第二授权共享一次派发。分别测试撤权、展示硬删、回退换代、新缺口和正常情形，核对同键重试、异参冲突和无权优先。撤权使用与测试配对一致的 TrustGate 内存账本 |
+| IT-02 | 暂停实际控制事务提交，Probe 驱动派发为零。单独暂停展示写线程，根与两子域交错收到 A、B，审批只生效一次，独立查询未见已提交水位。另用 SQLite 触发器拒绝登记，重开后脏态和缺口仍在 |
+| IT-03 | 双内核两种视口，主子分别在第三页后暂停，无提前提交，放行后检查主六页、子四页请求和续订。切出再切回新代后释放旧页，旧页未落入视图 |
+
+四个 Rust 库及宿主防膨胀、工作区依赖和 Harness 护栏共 296 项通过，1 项性能任务按设计忽略。新增进程退出和凭据失配分组后再次运行宿主测试，16 项通过、1 项忽略。全仓 Clippy 通过。前端静态检查、194 项单测、构建和 TSREF-004 Chromium/WebKit 共 16 项（无重试）通过。首次直接调用浏览器测试使用旧构建，重新构建后复测。
+
+~~~powershell
+$env:CARGO_TARGET_DIR=Join-Path $PWD 'target/verify'
+cargo test -p auriga-transcript-store -p auriga-control-store -p auriga-control-plane -p auriga-node --all-features --lib --test transcript_anti_bloat_host --test workspace_dependency_rules --test harness_governance_rules --no-fail-fast -- --test-threads=2
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+npm --prefix clients run check:static
+npm --prefix clients run test:unit
+npm --prefix clients run build
+npm --prefix clients run test:e2e -- workbench-session-recovery -g TSREF-004 --workers=4 --retries=0
+~~~
+
+本轮未覆盖真实账号、脱敏负载、物理双机连续实测、其他操作系统或完整工程套件。进程退出用例未模拟断电。以下保留开发阶段原始结果。
+
 ## 故障与回归
 
 | 用例 | 复现 | 根因和修复 | 自测结果 |

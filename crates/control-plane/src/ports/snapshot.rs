@@ -206,6 +206,12 @@ pub trait SnapshotWriteSink: Send + Sync {
     /// 排空目标会话缓冲并移除 `active_dirty_sessions` 脏标记（按 FIFO 顺序在激活之后执行）。
     fn flush_session_clean(&self, root_session_id: &str);
 
+    /// 仅表示清脏请求已进入保序队列。持久化结果另由故障通知与排空确认。
+    fn try_flush_clean(&self, root: &str, _generation: TimelineGeneration, _seq: u64) -> bool {
+        self.flush_session_clean(root);
+        true
+    }
+
     /// 排空待写合并缓冲区但**保留** `active_dirty_sessions` 脏标记，并将当次真实写盘错误上抛。
     ///
     /// # Errors

@@ -130,13 +130,28 @@ pub(super) fn prepare(
     Ok(prefix)
 }
 
+#[derive(Clone, Copy)]
+struct Key<'a> {
+    root_session_id: &'a str,
+    generation_token: &'a str,
+    anchor_seq: u64,
+}
+impl<'a> From<&'a PendingAnchor> for Key<'a> {
+    fn from(a: &'a PendingAnchor) -> Self {
+        Self {
+            root_session_id: &a.root_session_id,
+            generation_token: &a.generation_token,
+            anchor_seq: a.anchor_seq,
+        }
+    }
+}
 #[allow(clippy::too_many_arguments)]
 fn write_piece(
     tx: &rusqlite::Transaction<'_>,
     dir: &Path,
     config: &TranscriptStoreConfig,
     tracker: &mut BatchWriteTracker,
-    item: &PendingAnchor,
+    item: Key<'_>,
     prefix: &mut Prefix,
     field: &str,
     piece: &str,
@@ -149,7 +164,7 @@ fn write_piece(
         tracker,
         CasBlobWriteSpec {
             blob_id: &id,
-            root_session_id: &item.root_session_id,
+            root_session_id: item.root_session_id,
             media_type: "text/plain; charset=utf-8",
             storage_kind: "offload_text",
             compression: "zstd",
@@ -272,7 +287,16 @@ pub(super) fn convert_legacy(
             delta.text_delta = Some(piece.to_owned());
             Ok(())
         } else {
-            write_piece(tx, dir, config, tracker, item, &mut prefix, "text", piece)
+            write_piece(
+                tx,
+                dir,
+                config,
+                tracker,
+                item.into(),
+                &mut prefix,
+                "text",
+                piece,
+            )
         }
     })?;
     tracker
@@ -293,6 +317,17 @@ pub(super) fn diff(
     let Some(diff) = item.file_diff.as_ref() else {
         return Ok(());
     };
+    write_diff(tx, dir, config, tracker, item.into(), diff)
+}
+
+fn write_diff(
+    tx: &rusqlite::Transaction<'_>,
+    dir: &Path,
+    config: &TranscriptStoreConfig,
+    tracker: &mut BatchWriteTracker,
+    item: Key<'_>,
+    diff: &auriga_protocol::FileDiffPayload,
+) -> Result<(), TranscriptError> {
     let mut stmt=tx.prepare("DELETE FROM history_segments WHERE root_session_id=?1 AND generation=?2 AND anchor_seq=?3 AND field='diff_text' RETURNING blob_id").map_err(|_|corrupt())?;
     let mut rows = stmt
         .query(params![
@@ -303,7 +338,7 @@ pub(super) fn diff(
         .map_err(|_| corrupt())?;
     while let Some(row) = rows.next().map_err(|_| corrupt())? {
         tracker.obsolete_tz_candidates.insert((
-            item.root_session_id.clone(),
+            item.root_session_id.to_owned(),
             row.get(0).map_err(|_| corrupt())?,
         ));
     }
@@ -325,7 +360,7 @@ pub(super) fn diff(
             if !id.starts_with("df-") {
                 return Err(corrupt());
             }
-            let digest = verified_source(tx, &item.root_session_id, id, "diff", f.byte_len)?;
+            let digest = verified_source(tx, item.root_session_id, id, "diff", f.byte_len)?;
             let file =
                 auriga_platform::fs::open_sharded_file(dir, &id[..2], id).map_err(|_| corrupt())?;
             stream_utf8(file, f.byte_len, &digest, emit)?;
@@ -356,7 +391,16 @@ pub(super) fn store(
     let mut rest = text.as_str();
     while !rest.is_empty() {
         let (piece, next) = rest.split_at(rest.floor_char_boundary(SIZE.min(rest.len())));
-        write_piece(tx, dir, config, tracker, item, &mut prefix, "text", piece)?;
+        write_piece(
+            tx,
+            dir,
+            config,
+            tracker,
+            item.into(),
+            &mut prefix,
+            "text",
+            piece,
+        )?;
         rest = next;
     }
     let preview = if prefix.preview.is_empty() {
@@ -369,6 +413,98 @@ pub(super) fn store(
         build_compact_preview(&prefix.preview, COMPACT_PREVIEW_MAX_BYTES)
     };
     Ok((preview, prefix.last, prefix.bytes as u64))
+}
+
+// 历史库按行转段，每行独立提交。损坏行保留原引用，详情校验失败，其他行继续可读。
+pub(super) fn upgrade(
+    conn: &mut Connection,
+    dir: &Path,
+    config: &TranscriptStoreConfig,
+) -> Result<(), TranscriptError> {
+    use rusqlite::OptionalExtension;
+    let mut cursor = 0i64;
+    loop {
+        let row=conn.query_row("SELECT rowid,root_session_id,generation,anchor_seq,payload_blob_id,payload_raw_bytes,file_diff_json
+            FROM transcript_events e WHERE rowid>?1 AND
+            ((payload_blob_id GLOB 'tz-*' AND payload_blob_id NOT GLOB 'tz-seg-*' AND payload_raw_bytes>131072)
+              OR (file_diff_json IS NOT NULL AND NOT EXISTS(SELECT 1 FROM history_segments s WHERE
+              s.root_session_id=e.root_session_id AND s.generation=e.generation AND s.anchor_seq=e.anchor_seq AND s.field='diff_text')))
+            ORDER BY rowid LIMIT 1",[cursor],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,i64>(5)?,r.get::<_,Option<String>>(6)?))).optional().map_err(|e|TranscriptError::sqlite("查找旧正文",e))?;
+        let Some((id, root, generation, anchor_seq, blob, size, diff)) = row else {
+            return Ok(());
+        };
+        cursor = id;
+        let size = u64::try_from(size).map_err(|_| corrupt())?;
+        let anchor_seq = u64::try_from(anchor_seq).map_err(|_| corrupt())?;
+        let key = Key {
+            root_session_id: &root,
+            generation_token: &generation,
+            anchor_seq,
+        };
+        let mut tracker = BatchWriteTracker {
+            now_ms: super::now_unix_ms(),
+            newly_written_files: vec![],
+            obsolete_tz_candidates: super::HashSet::new(),
+        };
+        let tx = conn
+            .transaction()
+            .map_err(|e| TranscriptError::sqlite("开始旧正文转段", e))?;
+        let result = (|| {
+            if let Some(id) =
+                blob.filter(|b| b.starts_with("tz-") && !is_segment(b) && size > 131_072)
+            {
+                let digest = verified_source(&tx, &root, &id, "offload_text", size)?;
+                let file = auriga_platform::fs::open_sharded_file(dir, &id[..2], &id)
+                    .map_err(|_| corrupt())?;
+                let decoder = zstd::stream::Decoder::new(file).map_err(|_| corrupt())?;
+                let mut prefix = Prefix::default();
+                stream_utf8(decoder, size, &digest, |piece| {
+                    write_piece(
+                        &tx,
+                        dir,
+                        config,
+                        &mut tracker,
+                        key,
+                        &mut prefix,
+                        "text",
+                        piece,
+                    )
+                })?;
+                tx.execute(
+                    "UPDATE transcript_events SET payload_blob_id=?2 WHERE rowid=?1",
+                    params![cursor, prefix.last],
+                )
+                .map_err(|e| TranscriptError::sqlite("替换旧正文引用", e))?;
+                tracker.obsolete_tz_candidates.insert((root.clone(), id));
+            }
+            if let Some(json) = diff {
+                let payload = serde_json::from_str(&json).map_err(|_| corrupt())?;
+                write_diff(&tx, dir, config, &mut tracker, key, &payload)?;
+            }
+            let stale = super::cleanup_obsolete_tz_refs(&tx, &tracker.obsolete_tz_candidates)?;
+            tx.commit()
+                .map_err(|e| TranscriptError::sqlite("提交旧正文转段", e))?;
+            Ok::<_, TranscriptError>(stale)
+        })();
+        match result {
+            Ok(stale) => {
+                for id in tracker.newly_written_files {
+                    super::confirm_publication(dir, &id);
+                }
+                for id in stale {
+                    let _ = super::remove_blob_file(dir, &id);
+                }
+            }
+            Err(err) => {
+                for id in tracker.newly_written_files {
+                    let _ = super::remove_blob_file(dir, &id);
+                }
+                if !matches!(err, TranscriptError::CorruptDatabase { .. }) {
+                    return Err(err);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

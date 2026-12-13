@@ -858,8 +858,13 @@ export function DesktopWorkbenchApp() {
         page.sessionId === sessionId && page.generation === first.generation &&
         page.boundarySeq === first.boundarySeq && page.subagentSessionId == null) {
         store.mergeHistoryPage(nid, page);
-        if (page.hasWriteGap) store.setStatusBanner("历史存在写入缺口，部分内容不可用");
-        if (page.firstTurnComplete !== false) return true;
+        if (page.hasWriteGap) {
+          store.setStatusBanner("历史存在写入缺口，部分内容不可用，订阅已暂停");
+          return false;
+        }
+        if (page.boundarySeq == null || !Number.isSafeInteger(page.boundarySeq) ||
+            page.firstTurnComplete == null || first.lastTurnComplete !== true) break;
+        if (page.firstTurnComplete) return true;
         const continuation = page.nextContinuation;
         if (!continuation || seen.has(continuation)) break;
         seen.add(continuation);
@@ -940,8 +945,10 @@ export function DesktopWorkbenchApp() {
             cursorTurn: null,
             turnsPerPage: 10,
           });
-          if (valid() && activeTimeline()?.generation === newGeneration &&
-              refreshed.generation === newGeneration) await applyInitialPage(refreshed, true);
+          if (!valid() || activeTimeline()?.generation !== newGeneration ||
+              refreshed.generation !== newGeneration || !await applyInitialPage(refreshed, true)) {
+            throw new Error("换代后历史不完整");
+          }
         },
         maxPages: 3,
         onRecoveryProgress: async () => {
@@ -3000,12 +3007,20 @@ export function DesktopWorkbenchApp() {
           const seq = sessionLoadSeq;
           const generation = timeline?.generation;
           if (!generation || !transport || !timeline) throw new Error("历史已过期");
+          const event = item.lastItemEventSeq;
+          const current = () => {
+            const scope = item.subagentSessionId;
+            const items = scope ? timeline.subagentTimelines[scope]?.items : timeline.mainItems;
+            return items?.some(it => it.itemKey === item.itemKey && it.anchorSeq === item.anchorSeq &&
+              it.lastItemEventSeq === event && it.details?.some(d => d.field === ref.field && d.revision === ref.revision));
+          };
+          if (!current()) throw new Error("历史已过期");
           const result = await transport.sendCommand(nextRequestId(), "history_detail", {
             sessionId: timeline.sessionId, generation, subagentSessionId: item.subagentSessionId,
             itemKey: item.itemKey, field: ref.field, revision: ref.revision, offset,
           });
           if (!mounted || sessionLoadSeq !== seq || activeTimeline() !== timeline ||
-              activeTimeline()?.generation !== generation || inspectedItem() !== item) {
+              activeTimeline()?.generation !== generation || inspectedItem() !== item || !current()) {
             throw new Error("历史已过期");
           }
           return result;

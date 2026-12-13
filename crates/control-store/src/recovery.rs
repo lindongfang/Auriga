@@ -55,6 +55,39 @@ fn list(c: &Connection) -> rusqlite::Result<Vec<RecoveryPoint>> {
     })?
     .collect()
 }
+#[cfg(feature = "test-support")]
+type Gate = (String, SyncSender<()>, std::sync::mpsc::Receiver<()>);
+#[cfg(feature = "test-support")]
+static ADMISSION: std::sync::Mutex<Option<Gate>> = std::sync::Mutex::new(None);
+#[cfg(feature = "test-support")]
+pub fn block_admission(
+    root: String,
+    entered: SyncSender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+) {
+    if let Ok(mut slot) = ADMISSION.lock() {
+        *slot = Some((root, entered, release));
+    }
+}
+#[cfg(feature = "test-support")]
+fn before_commit(root: &str) -> rusqlite::Result<()> {
+    let gate = ADMISSION.lock().ok().and_then(|mut slot| {
+        if slot.as_ref().is_some_and(|(sid, _, _)| sid == root) {
+            slot.take()
+        } else {
+            None
+        }
+    });
+    if let Some((_, entered, release)) = gate {
+        entered
+            .send(())
+            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?;
+        release
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?;
+    }
+    Ok(())
+}
 fn begin(c: &mut Connection, p: &RecoveryPoint) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
     let changed=tx.execute("INSERT INTO transcript_recovery(session_id,generation,pair_id,watermark,pending_action,run_id,revert_from_turn)
@@ -66,6 +99,8 @@ fn begin(c: &mut Connection, p: &RecoveryPoint) -> rusqlite::Result<()> {
     if changed != 1 {
         return Err(rusqlite::Error::QueryReturnedNoRows);
     }
+    #[cfg(feature = "test-support")]
+    before_commit(&p.root)?;
     tx.commit()
 }
 fn close(c: &Connection, p: &RecoveryPoint) -> rusqlite::Result<()> {
@@ -73,10 +108,15 @@ fn close(c: &Connection, p: &RecoveryPoint) -> rusqlite::Result<()> {
  WHERE session_id=?1 AND pair_id=?3 AND pending_action=?6 AND ?5 IS NOT NULL",
  params![p.root,p.generation,p.pair,p.watermark,p.receipt,p.pending])?;
     if changed == 1 {
-        Ok(())
-    } else {
-        Err(rusqlite::Error::QueryReturnedNoRows)
+        return Ok(());
     }
+    // 下一次准入可先于上一轮异步清脏。仅同代且起点覆盖旧水位的新执行可以取代旧关闭。
+    if p.pending.as_deref()==Some("active") && c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM transcript_recovery WHERE session_id=?1 AND generation=?2 AND pending_action='active' AND pair_id!=?3 AND watermark>=?4 AND run_id IS NOT NULL)",
+        params![p.root,p.generation,p.pair,p.watermark],|r|r.get::<_,bool>(0))?{
+        return Ok(());
+    }
+    Err(rusqlite::Error::QueryReturnedNoRows)
 }
 impl SqliteControlStore {
     /// # Errors

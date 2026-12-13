@@ -10,6 +10,8 @@ pub enum FailureStage {
     WriterExited,
     Transaction,
     Registration,
+    Clean,
+    Anchor,
     Recovery,
 }
 impl FailureStage {
@@ -20,6 +22,8 @@ impl FailureStage {
             Self::AdapterExited => "adapter_exited",
             Self::WriterExited => "writer_exited",
             Self::Transaction => "transaction",
+            Self::Clean => "close",
+            Self::Anchor => "anchor",
             Self::Registration => "registration",
             Self::Recovery => "recovery",
         }
@@ -132,14 +136,24 @@ impl TranscriptStore {
         let _ = self.wake.set(wake);
     }
     pub fn note_unknown_gap(&self, root: &str, generation: String, stage: FailureStage) {
+        self.note_control_gap(root, generation, stage, 0, None);
+    }
+    pub fn note_control_gap(
+        &self,
+        root: &str,
+        generation: String,
+        stage: FailureStage,
+        seq: u64,
+        turn: Option<u32>,
+    ) {
         let mut receipt = Receipt {
             wake: self.wake.get().cloned(),
             gaps: self.gap_sessions.clone(),
             root: root.to_owned(),
             failure: WriteFailure {
                 generation,
-                seq: (0, 0),
-                turns: None,
+                seq: (seq, seq),
+                turns: turn.map(|t| (t, t)),
                 stage,
                 accepted_failure: stage.failed(),
             },

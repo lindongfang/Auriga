@@ -129,15 +129,26 @@ impl SnapshotRecoverySource for HostSnapshotRecoveryAdapter {
 
 /// 宿主展示快照零进程只读分页与子 Agent 侧表适配器（实现 [`SnapshotReadSource`]）。
 pub struct HostSnapshotReadAdapter {
+    #[cfg(feature = "test-support")]
+    pub(crate) before_delivery: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     backend: AdapterBackend,
     groups: Arc<Mutex<VecDeque<history::Group>>>,
 }
 
 impl HostSnapshotReadAdapter {
+    #[cfg(feature = "test-support")]
+    fn delivery_gate(&self) {
+        let hook = self.before_delivery.lock().ok().and_then(|v| v.clone());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
     /// 基于已打开的 [`TranscriptStore`] 构造只读适配器。
     #[must_use]
     pub fn new(store: Arc<TranscriptStore>) -> Self {
         Self {
+            #[cfg(feature = "test-support")]
+            before_delivery: Mutex::new(None),
             groups: history::groups(),
             backend: AdapterBackend::Store(store),
         }
@@ -147,6 +158,8 @@ impl HostSnapshotReadAdapter {
     #[must_use]
     pub fn unavailable() -> Self {
         Self {
+            #[cfg(feature = "test-support")]
+            before_delivery: Mutex::new(None),
             groups: Arc::default(),
             backend: AdapterBackend::Unavailable,
         }
@@ -210,7 +223,10 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
         owner: std::sync::Weak<()>,
         p: &auriga_protocol::SessionHistoryPageParams,
     ) -> Result<SessionHistoryPageResult, auriga_control_plane::ports::snapshot::HistoryError> {
-        self.bounded(&owner, p)
+        let result = self.bounded(&owner, p);
+        #[cfg(feature = "test-support")]
+        self.delivery_gate();
+        result
     }
     fn detail(
         &self,
@@ -220,7 +236,10 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
         auriga_protocol::HistoryDetailResult,
         auriga_control_plane::ports::snapshot::HistoryError,
     > {
-        self.read_detail(&owner, p)
+        let result = self.read_detail(&owner, p);
+        #[cfg(feature = "test-support")]
+        self.delivery_gate();
+        result
     }
 
     fn query_history_page(
@@ -252,13 +271,13 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
         let target_gen = generation.or_else(|| snap.watermark.map(|w| w.generation));
         let Some(gen_val) = target_gen else {
             return Ok(SessionHistoryPageResult {
-                boundary_seq: None,
+                boundary_seq: Some(0),
                 recovery_id: None,
                 required_scopes: None,
                 first_turn: None,
                 last_turn: None,
-                first_turn_complete: None,
-                last_turn_complete: None,
+                first_turn_complete: Some(true),
+                last_turn_complete: Some(true),
                 next_continuation: None,
                 session_id: root_session_id.to_owned(),
                 generation: None,
@@ -391,9 +410,9 @@ enum SnapshotWriteCmd {
     Register(Marker),
     MarkActive(String),
     AppendDelta(Box<auriga_transcript_store::store::QueuedDelta>),
-    FlushClean(String),
+    FlushClean(String, String, u64),
     FlushKeepDirty(String, SyncSender<Result<(), ContractErrorCategory>>),
-    RecordTurnAnchor(String, TimelineGeneration, u32, String),
+    RecordTurnAnchor(String, TimelineGeneration, u32, String, u64),
     RevertSessionTurns(
         String,
         TimelineGeneration,
@@ -439,11 +458,56 @@ pub struct HostSnapshotWriteAdapter {
 }
 
 impl HostSnapshotWriteAdapter {
+    fn queue_clean(&self, root: &str, stamp: Option<(String, u64)>) -> bool {
+        let Some(shared) = &self.queue else {
+            return false;
+        };
+        let mut state = shared
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (generation, seq) = stamp
+            .or_else(|| state.runs.get(root).map(|r| (r.generation.clone(), r.last)))
+            .unwrap_or_default();
+        if state.can_control() {
+            state.ops.push_back(SnapshotWriteCmd::FlushClean(
+                root.to_owned(),
+                generation,
+                seq,
+            ));
+            shared.1.notify_one();
+            return true;
+        }
+        drop(state);
+        if let Some(store) = &self.store {
+            store.note_control_gap(root, generation, FailureStage::Clean, seq, None);
+        }
+        false
+    }
     #[cfg(feature = "test-support")]
     /// 基于已打开的 [`TranscriptStore`] 启动单一 FIFO 保序转发线程并构建写入适配器。
     #[must_use]
     pub fn new(store: Arc<TranscriptStore>) -> Self {
         Self::start(store, None)
+    }
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn await_registration_dispatch(&self, timeout: Duration) -> bool {
+        self.queue.as_ref().is_some_and(|q| {
+            let Ok(state) = q.0.lock() else { return false };
+            q.1.wait_timeout_while(state, timeout, |state| {
+                state
+                    .ops
+                    .iter()
+                    .any(|cmd| matches!(cmd, SnapshotWriteCmd::Register(_)))
+            })
+            .is_ok_and(|(_, result)| !result.timed_out())
+        })
+    }
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn paired_for_test(store: Arc<TranscriptStore>, control: Arc<SqliteControlStore>) -> Self {
+        Self::paired(store, control)
     }
     pub(crate) fn paired(store: Arc<TranscriptStore>, control: Arc<SqliteControlStore>) -> Self {
         if reconcile(&control, &store).is_err() {
@@ -798,19 +862,10 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
     }
 
     fn flush_session_clean(&self, root_session_id: &str) {
-        let Some(shared) = &self.queue else {
-            return;
-        };
-        let (lock, cv) = &**shared;
-        if let Ok(mut state) = lock.lock()
-            && state.can_control()
-        {
-            // 会话级清脏控制指令必须保序且永不静默丢弃。
-            state
-                .ops
-                .push_back(SnapshotWriteCmd::FlushClean(root_session_id.to_owned()));
-            cv.notify_one();
-        }
+        self.queue_clean(root_session_id, None);
+    }
+    fn try_flush_clean(&self, root: &str, generation: TimelineGeneration, seq: u64) -> bool {
+        self.queue_clean(root, Some((generation.encode_token(), seq)))
     }
 
     fn flush_pending_keep_dirty(&self, root_session_id: &str) -> Result<(), ContractErrorCategory> {
@@ -849,17 +904,29 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
         let Some(shared) = &self.queue else {
             return;
         };
-        let (lock, cv) = &**shared;
-        if let Ok(mut state) = lock.lock()
-            && state.can_control()
-        {
+        let mut state = shared
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seq = state.runs.get(root_session_id).map_or(0, |run| run.last);
+        if state.can_control() {
             state.ops.push_back(SnapshotWriteCmd::RecordTurnAnchor(
                 root_session_id.to_owned(),
                 generation,
                 turn_index,
                 native_turn_id.to_owned(),
+                seq,
             ));
-            cv.notify_one();
+            shared.1.notify_one();
+        } else if let Some(store) = &self.store {
+            drop(state);
+            store.note_control_gap(
+                root_session_id,
+                generation.encode_token(),
+                FailureStage::Anchor,
+                seq,
+                Some(turn_index),
+            );
         }
     }
 
@@ -992,11 +1059,12 @@ fn confirm(
     store: &TranscriptStore,
     sid: &str,
 ) -> Result<(), ContractErrorCategory> {
-    if let Some(m) = store
+    let m = store
         .markers()
         .map_err(|_| ContractErrorCategory::InternalUnavailable)?
         .into_iter()
         .find(|m| m.root == sid && m.receipt.is_some())
+        .ok_or(ContractErrorCategory::InternalUnavailable)?;
     {
         control
             .0
@@ -1023,6 +1091,27 @@ fn flush_root(store: &TranscriptStore, sid: &str) -> Result<(), ContractErrorCat
     }
     Ok(())
 }
+fn write_anchor(
+    store: &TranscriptStore,
+    sid: &str,
+    generation: TimelineGeneration,
+    turn_index: u32,
+    native_turn_id: &str,
+    seq: u64,
+) {
+    if store
+        .record_turn_anchor(sid, generation, turn_index, native_turn_id)
+        .is_err()
+    {
+        store.note_control_gap(
+            sid,
+            generation.encode_token(),
+            FailureStage::Anchor,
+            seq,
+            Some(turn_index),
+        );
+    }
+}
 fn run_snapshot_sink_loop(
     store: &TranscriptStore,
     shared: &SharedSinkQueue,
@@ -1039,6 +1128,8 @@ fn run_snapshot_sink_loop(
                     if matches!(next, SnapshotWriteCmd::AppendDelta(_)) {
                         state.pending_deltas = state.pending_deltas.saturating_sub(1);
                     }
+                    #[cfg(feature = "test-support")]
+                    cv.notify_all();
                     break next;
                 }
                 if state.closed {
@@ -1067,29 +1158,29 @@ fn run_snapshot_sink_loop(
             SnapshotWriteCmd::AppendDelta(entry) => {
                 let _ = store.try_submit(*entry);
             }
-            SnapshotWriteCmd::FlushClean(sid) => {
-                if store.flush_session_clean(&sid).is_ok()
-                    && !store.closes_revoked()
-                    && let Some(control) = control
+            SnapshotWriteCmd::FlushClean(sid, generation, seq) => {
+                if (store.flush_session_clean(&sid).is_err()
+                    || store.closes_revoked()
+                    || control.is_some_and(|c| confirm("active", c, store, &sid).is_err()))
+                    && store
+                        .write_failure(&sid)
+                        .is_none_or(|f| !f.accepted_failure)
                 {
-                    let _ = confirm("active", control, store, &sid);
+                    store.note_control_gap(&sid, generation, FailureStage::Clean, seq, None);
                 }
             }
             SnapshotWriteCmd::FlushKeepDirty(sid, ack) => {
                 let res = flush_root(store, &sid);
                 let _ = ack.send(res);
             }
-            SnapshotWriteCmd::RecordTurnAnchor(sid, generation, turn_index, native_turn_id) => {
-                if store
-                    .record_turn_anchor(&sid, generation, turn_index, &native_turn_id)
-                    .is_err()
-                {
-                    store.note_unknown_gap(
-                        &sid,
-                        generation.encode_token(),
-                        FailureStage::Registration,
-                    );
-                }
+            SnapshotWriteCmd::RecordTurnAnchor(
+                sid,
+                generation,
+                turn_index,
+                native_turn_id,
+                seq,
+            ) => {
+                write_anchor(store, &sid, generation, turn_index, &native_turn_id, seq);
             }
             SnapshotWriteCmd::RevertSessionTurns(sid, new_generation, before_turn_index, ack) => {
                 let res = store

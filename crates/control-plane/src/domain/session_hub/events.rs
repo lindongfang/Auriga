@@ -417,8 +417,11 @@ impl ActorContext {
                 self.attention.transition_session_failed(&self.session_id);
             }
         } else if self.is_dirty {
-            self.snapshot_sink.flush_session_clean(&self.session_id);
-            self.is_dirty = false;
+            self.is_dirty = !self.snapshot_sink.try_flush_clean(
+                &self.session_id,
+                self.sequencer.generation(),
+                self.sequencer.current_watermark().last_event_seq(),
+            );
         }
         self.sync_live_state_and_bump_watch();
     }

@@ -18,6 +18,15 @@ use std::path::Path;
 pub struct SqliteControlStore(pub(crate) db::SqliteControlStore);
 
 impl SqliteControlStore {
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn recovery_pending(&self, root: &str) -> bool {
+        self.0.transcript_points().is_ok_and(|v| {
+            v.iter().any(|p| {
+                p.root == root && p.pending.as_deref() == Some("active") && p.receipt.is_none()
+            })
+        })
+    }
     /// 以默认支持版本（`v7`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
     ///
     /// # Errors

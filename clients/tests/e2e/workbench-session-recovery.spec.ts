@@ -72,9 +72,57 @@ for (const width of [1280, 390]) {
       for (const seq of [16, 17, 18, 19]) {
         await expect(page.getByTestId("timeline-item-beta-recovered-" + seq)).toHaveCount(1);
       }
+      await bounds(page);
+    });
+
+    test("TSREF-004 单独切换缺口标记后不提交也不重订", async ({ page }) => {
       await page.evaluate(() => window.__aurigaMockHost!.lagBetaHistory(true));
       await expect(page.getByText(/历史存在缺口，订阅已暂停/).first()).toBeVisible();
+      await expect(page.getByTestId("timeline-item-beta-recovered-19")).toHaveCount(0);
+      expect(await page.evaluate(() => window.__aurigaMockHost!.betaSubscribed())).toBe(false);
       await bounds(page);
+    });
+
+    test("TSREF-004 主子各三页后暂停并从同一边界恢复", async ({page}) => {
+      await select(page,"sess-alpha");
+      await page.getByTestId("subagent-toggle-sub-sec-1").click();
+      const child = page.getByTestId("subagent-modal-timeline-sub-sec-1");
+      await expect(child).toBeVisible();
+      await page.evaluate(()=>window.__aurigaMockHost!.lagAlpha());
+      const status = () => page.evaluate(()=>window.__aurigaMockHost!.alphaStatus());
+      for (const scope of ["main","child"]) {
+        await expect.poll(status).toMatchObject({paused:scope,subscribed:false});
+        await expect(page.getByText(/正在继续补齐历史/).first()).toBeAttached();
+        await expect(page.getByTestId("timeline-item-recover-206")).toHaveCount(0);
+        await expect(child).not.toContainText("recovered-207");
+        await page.evaluate(()=>window.__aurigaMockHost!.resumeAlpha());
+      }
+      await expect.poll(status).toMatchObject({subscribed:true,requests:[
+        "main-0","main-1","main-2","main-3","main-4","main-5","child-0","child-1","child-2","child-3",
+      ]});
+      await expect(child).toContainText("recovered-210");
+      await expect(page.getByTestId("timeline-item-recover-206")).toHaveCount(1);
+      await bounds(page);
+    });
+
+    test("TSREF-004 切换至新代后拒收上次迟到的第4页",async ({page})=>{
+      await select(page,"sess-alpha");
+      await page.getByTestId("subagent-toggle-sub-sec-1").click();
+      await page.evaluate(()=>window.__aurigaMockHost!.lagAlpha());
+      await expect.poll(()=>page.evaluate(()=>window.__aurigaMockHost!.alphaStatus().paused)).toBe("main");
+      await page.keyboard.press("Escape");
+      await select(page,"sess-beta");
+      await page.evaluate(()=>{
+        const host=window.__aurigaMockHost!;
+        const sessions=host.getSessionsSummary();
+        sessions.find(s=>s.sessionId==="sess-alpha")!.generation="gen-reset";
+        host.setSessionsSummary(sessions);
+      });
+      await select(page,"sess-alpha");
+      await expect.poll(()=>page.evaluate(()=>window.__aurigaMockHost!.alphaStatus().subscribed)).toBe(true);
+      await page.evaluate(()=>window.__aurigaMockHost!.resumeAlpha());
+      await expect(page.getByTestId("timeline-item-recover-206")).toHaveCount(0);
+      expect(await page.evaluate(()=>window.__aurigaMockHost!.alphaStatus().requests)).toHaveLength(4);
     });
 
     test("WKBN-053 direct failure, manual create and retry", async ({ page }) => {
