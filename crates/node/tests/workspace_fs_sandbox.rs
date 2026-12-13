@@ -144,14 +144,21 @@ fn main() {
         println!();
         return;
     }
-    let mut out = std::io::stdout();
+    assert!(args.iter().any(|a|a=="status"));
+    let mut out = std::io::stdout().lock();
     let line = b"?? flooded_file_entry.txt\0";
-    for _ in 0..250_000 {
-        if out.write_all(line).is_err() {
-            break;
-        }
-    }
-    let _ = out.flush();
+    const LIMIT:usize=4*1024*1024;
+    let mut bytes=line.repeat((LIMIT-4)/line.len());
+    bytes.extend_from_slice(b"?? ");
+    bytes.resize(LIMIT-1,b'z');
+    bytes.push(0);
+    out.write_all(&bytes).unwrap();
+    out.flush().unwrap();
+    let marker=std::env::current_exe().unwrap().with_extension("limit");
+    std::fs::write(marker,b"ready").unwrap();
+    out.write_all(b"x").unwrap();
+    out.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(15));
 }
 "#
         .to_owned(),
@@ -940,6 +947,10 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
         })
         .expect("超大输出必须安全降级");
     assert!(t1.elapsed() < Duration::from_secs(4));
+    assert_eq!(
+        fs::read(fake_git_flood.with_extension("limit")).unwrap(),
+        b"ready"
+    );
     assert_eq!(flood_res.changes_available, Some(false));
     assert!(flood_res.files.iter().any(|e| e.path == "src/lib.rs"));
 }
