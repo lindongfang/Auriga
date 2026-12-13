@@ -8,6 +8,8 @@ function canonical(token: string, explicit: boolean) {
   if (!relativeFile(path) || path.startsWith("~") || /[?#]/.test(path) ||
       (path.includes("@") && !/^@[^@/]+\//.test(path))) return;
   if (!match[2]) return explicit || path.includes("/") || /\.[a-z0-9]{1,12}$/i.test(path) ? path : undefined;
+  // 文件页将 old: 保留给旧版坐标，不生成无法定位的按钮。
+  if (/^old$/i.test(path)) return;
   const a = Number(match[2]);
   const b = Number(match[3] ?? a);
   if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a < 1 || b < 1) return;

@@ -17,7 +17,7 @@ async function setup(page: Page, prompts: string[]) {
 for (const width of [1280, 390]) test.describe(String(width), () => {
   test.use({ viewport: { width, height: width === 390 ? 600 : 800 } });
   test("VREF-001 消息原文与只读范围", async ({ page }) => {
-    const { button, ref, check, probe } = await setup(page, [source, "@src/b.ts @src/a.ts:L4\nq", "@../bad.ts", "@assistant.ts"]);
+    const { button, ref, check, probe } = await setup(page, [source, "@src/b.ts @src/a.ts:L4\nq", "@../bad.ts", "@assistant.ts", "@./OLD:L3"]);
     const links = page.getByRole("button", { name: /^定位工作区文件/ });
     await expect(links).toHaveCount(3);
     await expect(ref("src/b.ts")).toHaveCount(1);

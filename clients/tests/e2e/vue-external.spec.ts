@@ -48,7 +48,8 @@ async function candidate(page: Page) {
               { sessions: [native, { ...native, nativeSessionId: "z", registeredSessionId: "prior", title: "Known" }] }
               : { sessions: [native], nextCursor: "next" }
             : action === "external_session_preview" ? { nativeSessionId: "n", truncated: true,
-              items: [{ kind: "assistant_message", text: "preview-marker<img src=x onerror=alert(1)>" }] }
+              items: [{ kind: "user_prompt", text: "@src/external.ts" },
+                { kind: "assistant_message", text: "preview-marker<img src=x onerror=alert(1)>" }] }
             : action === "external_session_prompt" ? unknown ? {} : { sessionId: "new", generation: "g", runId: "r", newlyRegistered: true }
             : action === "session_history_page" ? { sessionId, generation: "g", items: [],
               persistedWatermarkSeq: 1, hasWriteGap: false, nextCursorTurn: null }
@@ -77,6 +78,8 @@ async function candidate(page: Page) {
     await button("Native 只读预览").click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.getByText("preview-marker<img src=x onerror=alert(1)>")).toBeVisible();
+    await expect(page.getByText("@src/external.ts")).toBeVisible();
+    await expect(button("定位工作区文件 @src/external.ts")).toHaveCount(0);
     await expect(page.getByText(/内容已截断/)).toBeVisible();
     await page.keyboard.press("Control+k");
     await expect(page.getByLabel("搜索命令")).toHaveCount(0);

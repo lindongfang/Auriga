@@ -20,7 +20,7 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
     const child = [
       { kind: "approval_card", approvalCard: { approvalId: "early", options: [], status: "pending", toolName: "early-task" } },
       ...Array.from({ length: 81 }, () => ({ kind: "reasoning_block", text: "prior" })),
-      { kind: "user_prompt", text: "child-marker<img src=x>" },
+      { kind: "user_prompt", text: "@src/child.ts child-marker<img src=x>" },
       { kind: "tool_call", text: "one" }, { kind: "tool_call", text: "two" },
       { kind: "tool_call", text: "running", isComplete: false }, { kind: "tool_call", text: "failed" },
       { kind: "approval_card", approvalCard: { approvalId: "a", options: [], status: "pending", toolName: "tool" } },

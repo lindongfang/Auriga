@@ -12,7 +12,8 @@ async function candidate(page: Page, theme = "daylight") {
   expect((await probe()).calls.filter(s => s.includes("child-"))).toEqual([]);
   const enter = button("Research · running");
   await enter.click();
-  await expect(stage).toContainText("child-marker<img src=x>");
+  await expect(stage).toContainText("@src/child.ts child-marker<img src=x>");
+  await expect(button("定位工作区文件 @src/child.ts")).toHaveCount(0);
   return { errors, probe, button, stage, enter };
 }
 
