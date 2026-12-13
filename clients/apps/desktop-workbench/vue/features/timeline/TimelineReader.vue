@@ -86,16 +86,16 @@ const targets = computed(() => {
       item.subagentSessionId === entry.subagentSessionId);
     const position = props.timeline.index.position(null, entry.itemKey);
     if (child < 0 && position === undefined) return [];
-    return [{ key: entry.itemKey, child, position }];
+    return [{ id: JSON.stringify([entry.subagentSessionId, entry.itemKey]), key: entry.itemKey, child, position }];
   });
 });
 let lastTarget: string | undefined;
 async function locate() {
   const keys = targets.value;
-  const target = keys[(keys.findIndex(t => t.key === lastTarget) + 1) % keys.length];
+  const target = keys[(keys.findIndex(t => t.id === lastTarget) + 1) % keys.length];
   if (!target) return;
   const { key, position, child } = target;
-  lastTarget = key;
+  lastTarget = target.id;
   if (child >= 0) {
     pinned.value = false;
     const el = box.value?.querySelectorAll<HTMLElement>(".child-gate")[child];

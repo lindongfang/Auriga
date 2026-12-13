@@ -60,7 +60,7 @@ async function open(page: Page) {
           const card = "approvalCard" in item ? item.approvalCard : "elicitationCard" in item ? item.elicitationCard : {};
           deliver("L", { type: "stream_delta", subscriptionId: streams.get("L"), frame: {
             streamId: "s", mergeMode: "replace", stamp: { ...item.stamp, eventSeq: ++seq },
-            delta: { itemKey: key, kind: item.kind, textDelta: item.text, turnIndex: 1,
+            delta: { itemKey: key === "b" ? "a" : key, kind: item.kind, textDelta: item.text, turnIndex: 1,
               subagentSessionId: key === "b" ? "child" : null, [field]: { ...card, ...change } },
           } });
         }
@@ -108,6 +108,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 
       await expect(card(0)).toBeFocused();
       await button("定位待办").click();
       await expect(card(1)).toBeFocused();
+      await button("定位待办").click();
+      await expect(card(2)).toBeFocused();
       await button("更多选项").click();
       expect(await probe()).toEqual([]);
       await expect(card(0).getByRole("button")).toHaveText([/允许.*id 1/, /允许.*id 3/, "其他规则", "本次拒绝", "总是拒绝", "收起选项", "取消本轮"]);
