@@ -105,7 +105,7 @@
 
 ## 本机前端偏好
 
-运行 `npm --prefix clients run test:unit -- vue-preferences` 与三入口构建后的 `npm --prefix clients run test:e2e -- vue-preferences vue-appearance vue-settings vue-sidebar`。VPREF-001 和 VPREF-002 使用合成数据，核对缺失、损坏、存储拒绝和重开恢复。切换节点，分别取消、模拟创建失败、重连后交付旧回执和成功创建。核对只有新建成功才更新对应节点，新键优先、旧键保持不变。Windows 运行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1`，使用同一隔离 WebView 配置，在旧版选定三类偏好，升级后核对并修改，回退核对旧侧栏，再次升级验证新值。
+运行 `npm --prefix clients run test:unit -- vue-preferences` 与三入口构建后的 `npm --prefix clients run test:e2e -- vue-preferences vue-appearance vue-settings vue-sidebar`。VPREF-001 和 VPREF-002 使用合成数据，核对缺失、损坏、存储拒绝和重开恢复。切换节点，分别取消、模拟创建失败、重连后交付旧回执和成功创建。仅当前连接新建成功才更新列表。本机新键优先，旧键保持不变。远端不访问持久化目录，断连、撤权、移除、换代或重载后列表为空。Windows 运行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1`，使用同一隔离 WebView 配置，在旧版选定三类偏好，升级后核对并修改，回退核对旧侧栏，再次升级验证新值。
 
 ### 会话命令中心
 

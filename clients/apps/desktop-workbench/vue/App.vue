@@ -93,7 +93,7 @@ function enter(node: DirectoryNode) {
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const feeds = streams.sync(node, api);
   active.value = { node, actions: sessionActions(node.nodeId, api, () => active.value?.node.sessions ?? [],
-    feeds, turns.sync(node, api, feeds), preferences.remember) };
+    feeds, turns.sync(node, api, feeds), (_, path) => preferences.remember(node, path)) };
 }
 
 function leave() {
@@ -104,6 +104,7 @@ function leave() {
 }
 
 watch(nodes, (rows, previous) => {
+  preferences.syncFolders(rows);
   for (const old of previous) {
     if (old.local && rows.some(n => n.local && n.nodeId === old.nodeId)) continue;
     const next = rows.find(n => n.nodeId === old.nodeId);
@@ -138,6 +139,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("focus", connections.probe);
   document.removeEventListener("visibilitychange", visible);
   lifecycle.dispose();
+  preferences.syncFolders([]);
   connections.dispose();
   dismiss();
   active.value?.actions.dispose();

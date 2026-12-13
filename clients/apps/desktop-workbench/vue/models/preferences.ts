@@ -1,6 +1,9 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 
+import type { DirectoryNode } from "../shared/directory";
+
+type FolderScope = Pick<DirectoryNode, "nodeId" | "epoch" | "local" | "status">;
 export const widths = [720, 780, 920] as const;
 type Width = typeof widths[number];
 type StorageAccess = () => Pick<Storage, "getItem" | "setItem">;
@@ -66,7 +69,23 @@ const useStore = defineStore("preferences", () => {
     priority.value = enabled;
     save(sidebar, enabled ? "priority" : "hierarchy");
   }
-  function recent(node: string): readonly string[] {
+  const remote = new Map<string, { epoch: string; paths: string[] }>();
+  function syncFolders(nodes: readonly FolderScope[]) {
+    const current = new Set<string>();
+    for (const { local, status, epoch, nodeId } of nodes) {
+      if (local || status !== "ready") continue;
+      current.add(nodeId);
+      if (remote.get(nodeId)?.epoch !== epoch) remote.set(nodeId, { epoch, paths: [] });
+    }
+    for (const id of remote.keys()) if (!current.has(id)) remote.delete(id);
+  }
+  function recent(scope: FolderScope): readonly string[] {
+    if (scope.status !== "ready") return [];
+    const node = scope.nodeId;
+    if (!scope.local) {
+      const entry = remote.get(node);
+      return entry?.epoch === scope.epoch ? [...entry.paths] : [];
+    }
     const pending = unsaved.get(node);
     if (pending) return [...pending];
     try {
@@ -79,13 +98,19 @@ const useStore = defineStore("preferences", () => {
       return [];
     }
   }
-  function remember(node: string, path: string) {
-    if (!clean([path]).length) return;
-    const paths = clean([path, ...recent(node)]);
+  function remember(scope: FolderScope, path: string) {
+    if (scope.status !== "ready" || !clean([path]).length) return;
+    const node = scope.nodeId;
+    const paths = clean([path, ...recent(scope)]);
+    if (!scope.local) {
+      const entry = remote.get(node);
+      if (entry?.epoch === scope.epoch) entry.paths = paths;
+      return;
+    }
     if (save(directories + node, JSON.stringify(paths))) unsaved.delete(node);
     else unsaved.set(node, paths);
   }
-  return { width, priority, notice, restore, selectWidth, choose, recent, remember };
+  return { width, priority, notice, restore, selectWidth, choose, syncFolders, recent, remember };
 });
 
 export function usePreferences(...args: Parameters<typeof useStore>) {
@@ -96,7 +121,7 @@ export function usePreferences(...args: Parameters<typeof useStore>) {
 export function usePreferenceRuntime(...args: Parameters<typeof useStore>) {
   const store = useStore(...args);
   return {
-    restore: store.restore, remember: store.remember, recent: store.recent,
+    syncFolders: store.syncFolders, restore: store.restore, remember: store.remember, recent: store.recent,
     selectWidth: store.selectWidth, choose: store.choose,
     get notice() { return store.notice; },
     get width() { return store.width; },

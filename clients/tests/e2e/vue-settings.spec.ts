@@ -61,7 +61,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await settings("远端");
     await expect(policy).not.toBeChecked();
     await policy.click();
-    await check(true);
+    await check();
     await page.reload();
     await settings("远端");
     await expect(policy).not.toBeChecked();

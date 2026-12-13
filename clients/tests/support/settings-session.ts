@@ -1,10 +1,10 @@
 import { expect, type Page } from "@playwright/test";
 
-export async function setup(page: Page) {
+export async function setup(page: Page, extraRemote = false) {
   const errors: string[] = [];
   page.on("pageerror", () => errors.push("page"));
   page.on("console", e => { if (e.type() === "error" || e.text().includes("private-marker")) errors.push("console"); });
-  await page.addInitScript(() => {
+  await page.addInitScript((extra) => {
     const handlers = new Map<number, (event: unknown) => void>();
     const events = new Map<string, number>();
     const emit = (name: string, payload: object) => handlers.get(events.get("auriga://" + name)!)!({ payload });
@@ -40,7 +40,8 @@ export async function setup(page: Page) {
           if (cmd === "plugin:event|unlisten") return;
           if (cmd === "desktop_bootstrap_state") return { ...remote, nodeId: "L", grantedScope: "local_owner",
             productVersion: "2.1.4", protocolVersion: 1, connected: true };
-          if (cmd === "desktop_remote_nodes_list") return [remote, { ...remote, nodeId: "N", label: "通知端", grantedScope: "remote_notifier" }];
+          if (cmd === "desktop_remote_nodes_list") return [remote,
+            ...(extra ? [{ ...remote, nodeId: "Q", label: "远端二" }] : []), { ...remote, nodeId: "N", label: "通知端", grantedScope: "remote_notifier" }];
           const f = args.frame;
           if (f.type !== "command") return;
           calls.push({ node: args.nodeId ?? "L", ...f.command });
@@ -52,14 +53,14 @@ export async function setup(page: Page) {
             : action === "session_history_page" ? { sessionId: "a", generation: "g", nextCursorTurn: null,
               persistedWatermarkSeq: 0, hasWriteGap: false, items: [] }
             : action === "session_subagents_list" ? { sessionId: "a", generation: "g", subagents: [] }
-            : { sessionId: "new", generation: "new" };
+            : { sessionId: "new", generation: "new", workspacePath: "/returned" };
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
           if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, frame });
           else emit("server-frame", frame);
         },
       },
     });
-  });
+  }, extraRemote);
   await page.goto("http://127.0.0.1:4175");
   const probe = (mode = "") => page.evaluate(key => (window as Window & { settingsProbe(mode: string): {
     calls: { node: string; action: string; payload: object }[]; writes: string[]; storage: number } }).settingsProbe(key), mode);
@@ -68,11 +69,10 @@ export async function setup(page: Page) {
   const enter = (name: string) => region(name).getByRole("button", { name: "管理会话" }).click();
   const settings = (name: string) => region(name).getByRole("button", { name: "设置" }).click();
   const checkErrors = () => expect(errors).toEqual([]);
-  const check = async (created = false) => {
+  const check = async () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
       [...document.querySelectorAll('[role="dialog"], .page')].every(el => el.scrollWidth <= el.clientWidth))).toBe(true);
-    expect((await probe()).storage).toBe(created ? 1 : 0);
-    if (created) expect(await page.evaluate(() => localStorage.getItem("auriga.vue.recent.v1.R"))).toBe('["/project"]');
+    expect((await probe()).storage).toBe(0);
     checkErrors();
   };
   return { button, enter, probe, settings, check, checkErrors };

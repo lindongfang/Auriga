@@ -32,55 +32,82 @@ test("VPREF-001 旧视图与宽度恢复，保存失败保留当前选择", asyn
 });
 
 test("VPREF-002 目录选择、取消、失败、重连与成功回执", async ({ page }) => {
-  const { button, enter, probe } = await setup(page);
-  const legacy = JSON.stringify({ L: ["/local"], R: ["/one", " ", "/one", "/2", "/3", "/4", "/5", "/6", "/7"] });
-  await page.evaluate(raw => localStorage.setItem("auriga.desktop.nodeRecentWorkspaces.v1", raw), legacy);
-  const open = async () => {
-    await button("新建会话").click();
-    await page.getByText("最近工作目录", { exact: true }).click();
-    await expect(button("first")).toBeVisible();
+  const { button, enter, probe, checkErrors } = await setup(page, true);
+  const seed = {
+    "auriga.desktop.nodeRecentWorkspaces.v1": JSON.stringify({ L: ["/local"], R: ["/old"], Q: ["/other"] }),
+    "auriga.vue.recent.v1.R": '["/private"]', "auriga.vue.recent.v1.Q": '["/private2"]',
   };
-  const list = page.locator("details.recent button");
+  await page.evaluate(values => Object.assign(localStorage, values), seed);
+  const open = async (expected?: string[]) => {
+    await button("新建会话").click();
+    await expect(button("first")).toBeVisible();
+    if (expected) {
+      await page.getByText("最近工作目录", { exact: true }).click();
+      await expect(page.locator("details.recent button")).toHaveText(expected);
+    } else await expect(page.locator("details.recent")).toHaveCount(0);
+  };
+  const pathField = page.getByPlaceholder("~/ 或绝对路径");
   const submit = async (path: string) => {
-    await open();
-    await page.getByPlaceholder("~/ 或绝对路径").fill(path);
+    await pathField.fill(path);
     await button("first").click();
     await button("确认新建会话").click();
+    if (path !== "/late") await expect(page.getByRole("dialog")).toHaveCount(0);
   };
   await enter("本机");
-  await open();
-  await expect(list).toHaveText(["/local"]);
+  await open(["/local"]);
   await button("取消").click();
+  expect(await page.evaluate(() => ({ ...localStorage }))).toEqual(seed);
+  await open(["/local"]);
+  await submit("/saved");
   await button("返回摘要").click();
   await enter("远端");
   await open();
-  await expect(list).toHaveText(["/one", "/2", "/3", "/4", "/5", "/6"]);
+  await submit("/one");
+  const expected = ["/one"];
+  for (const n of [2, 3, 4, 5, 6, 7, 2]) {
+    await open(expected);
+    await submit("/" + n);
+    expected.splice(0, expected.length, ...[...new Set(["/" + n, ...expected])].slice(0, 6));
+  }
+  await button("返回摘要").click();
+  await enter("远端二");
+  await open();
+  await submit("/second");
+  await button("返回摘要").click();
+  await enter("远端");
+  await open(expected);
   const before = await probe();
-  await button("/one").click();
-  await expect(page.getByPlaceholder("~/ 或绝对路径")).toHaveValue("/one");
+  await button("/3").click();
+  await expect(pathField).toHaveValue("/3");
   expect(await probe()).toEqual(before);
   await button("取消").click();
+  await open(expected);
   await probe("fail");
   await submit("/failed");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await open(expected);
+  const count = async () => (await probe()).calls.filter(c => c.action === "session_create").length;
+  const previous = await count();
   await probe("hold");
   await submit("/late");
-  await expect.poll(async () => (await probe()).calls.filter(c => c.action === "session_create").length).toBe(2);
+  await expect.poll(count).toBe(previous + 1);
   await probe("replace");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await probe("finish");
-  expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({ "auriga.desktop.nodeRecentWorkspaces.v1": legacy });
-  await page.reload();
-  await enter("远端");
-  await submit("/new");
-  await submit("/2");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await page.reload();
   await enter("远端");
   await open();
-  const expected = ["/2", "/new", "/one", "/3", "/4", "/5"];
-  await expect(list).toHaveText(expected);
+  await button("取消").click();
+  await button("返回摘要").click();
+  await enter("远端二");
+  await open(["/second"]);
+  await page.reload();
+  await enter("远端二");
+  await open();
+  await button("取消").click();
+  await button("返回摘要").click();
+  await enter("本机");
+  await open(["/saved", "/local"]);
   expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({
-    "auriga.desktop.nodeRecentWorkspaces.v1": legacy, "auriga.vue.recent.v1.R": JSON.stringify(expected),
+    ...seed, "auriga.vue.recent.v1.L": '["/saved","/local"]',
   });
+  checkErrors();
 });

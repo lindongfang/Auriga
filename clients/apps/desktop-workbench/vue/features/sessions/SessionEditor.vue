@@ -15,7 +15,7 @@ const browseButton = ref<HTMLButtonElement>();
 const editor = computed(() => s.editor!);
 const { kind, target, directory } = editor.value;
 const titles = { create: "新建会话", fork: "派生会话", rename: "重命名", archive: "归档会话", restore: "恢复会话", delete: "彻底删除" };
-const recent = kind === "create" ? usePreferences().recent(props.node.nodeId) : [];
+const recent = kind === "create" ? usePreferences().recent(props.node) : [];
 const fork = kind === "fork";
 const creating = fork || kind === "create";
 const form = ref({
