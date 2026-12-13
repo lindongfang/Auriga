@@ -2,8 +2,14 @@ import { describe, expect, it } from "vitest";
 import { createPinia } from "pinia";
 import { bindWindow } from "../../apps/desktop-workbench/vue/app/runtime/bind";
 import { useSessions } from "../../apps/desktop-workbench/vue/models/sessions";
-import { entries } from "../../apps/desktop-workbench/vue/dev/fixtures";
 import { keyOf, type Update } from "../../apps/desktop-workbench/vue/models";
+
+const base = { project: "test", branch: "main", status: "空闲", question: "", answer: "" };
+const entries = [
+  { ...base, node: "local", id: "1", title: "本地一" },
+  { ...base, node: "local", id: "2", title: "本地二" },
+  { ...base, node: "remote", id: "1", title: "远程一" },
+] as const;
 
 describe("预览窗口", () => {
   it("按节点和会话隔离，重复释放、迟到回调不污染其他窗口", () => {
