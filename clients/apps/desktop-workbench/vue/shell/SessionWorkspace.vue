@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ArrowLeft, Archive, Files, Bot, ListChecks, Palette, Folder, PanelRight, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
-import type { Management } from "../features/sessions";
+import { ExternalBrowser, type Management } from "../features/sessions";
 import type { DirectoryNode } from "../shared/directory";
 import { TimelineReader } from "../features/timeline";
 import { ComposerDock, RunOptions } from "../features/conversation";
@@ -29,7 +29,9 @@ function cited() {
 }
 const inspectKey = ref<string>();
 const search = ref("");
-const side = computed(() => width.value >= 809 || !s.selected);
+const external = props.actions.external.state;
+const reading = computed(() => !!s.selected || !!external.selected);
+const side = computed(() => width.value >= 809 || !reading.value);
 const geometry = computed(() => sizes(width.value, left.value, right.value, side.value, !!page.value));
 const themes = ["daylight", "obsidian", "slate"];
 const theme = ref(document.documentElement.dataset.theme || "daylight");
@@ -66,6 +68,38 @@ watch(() => geometry.value.dockRight, docked => {
 });
 const rows = computed(() => (s.archived ? s.archives : props.node.sessions).filter(row =>
   (row.title || "未命名会话").toLowerCase().includes(search.value.trim().toLowerCase())));
+const groups = computed(() => {
+  const map = new Map<string, (typeof rows.value)[number][]>();
+  for (const row of rows.value) {
+    const path = row.workspacePath ?? "";
+    if (!map.has(path)) map.set(path, []);
+    map.get(path)!.push(row);
+  }
+  return [...map];
+});
+const menu = ref("");
+let more: HTMLElement | undefined;
+function optionsFor(path: string, event: Event) {
+  if (!(event.currentTarget instanceof HTMLElement) || external.pending) return;
+  more = event.currentTarget.querySelector("button") ?? event.currentTarget;
+  more.focus();
+  menu.value = path;
+  void nextTick(() => root.value?.querySelector<HTMLElement>(".import")?.focus());
+}
+function browse(path: string) {
+  menu.value = "";
+  more?.focus();
+  void props.actions.browse(path);
+}
+watch(() => external.selected, async (row, previous) => {
+  await nextTick();
+  if (row) detail.value?.focus();
+  else if (!s.selected) {
+    const buttons = root.value?.querySelectorAll<HTMLElement>(".directory button");
+    const trigger = Array.from(buttons ?? []).find(button => button.getAttribute("aria-label") === "目录更多 · " + previous?.workspacePath);
+    (trigger ?? exit.value)?.focus();
+  }
+});
 const titles = { create: "新建会话", rename: "重命名", archive: "归档会话", restore: "恢复会话", delete: "彻底删除" };
 const form = ref({ title: "", path: "", driver: "", model: "", permissionMode: "" });
 const options = computed(() => s.editor?.drivers?.find(d => d.id === form.value.driver)?.options);
@@ -86,6 +120,8 @@ watch(() => s.selected?.sessionId, async id => {
 const stage = ref<InstanceType<typeof SessionStage>>();
 function back() {
   if (s.editor || s.submitting) return;
+  if (menu.value) { menu.value = ""; more?.focus(); return; }
+  if (external.directory) return props.actions.external.close();
   if (page.value) {
     if (!stage.value?.escape()) closeStage();
     return;
@@ -103,8 +139,8 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
 </script>
 
 <template>
-  <div ref="root" class="workspace" :class="{ reading: s.selected }" @keydown.esc.stop="!$event.isComposing && back()">
-    <WorkbenchLayout modal-stage :geometry="geometry" :sidebar="side" :stage="!!page" :list-only="!geometry.dockLeft && !s.selected"
+  <div ref="root" class="workspace" :class="{ reading }" @keydown.esc.stop="!$event.isComposing && back()">
+    <WorkbenchLayout modal-stage :geometry="geometry" :sidebar="side" :stage="!!page" :list-only="!geometry.dockLeft && !reading"
                      @left="left = $event" @right="right = $event" @dismiss="closeStage">
       <template #rail>
         <div class="brand" aria-label="Auriga" />
@@ -130,16 +166,26 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
           <p v-if="s.listing">正在读取列表…</p>
           <p v-else-if="!rows.length && search">没有匹配的会话</p>
           <p v-else-if="!rows.length && !s.warning">{{ s.archived ? "暂无归档会话" : "暂无会话" }}</p>
-          <button v-for="row in rows" :key="row.sessionId" class="row" :aria-label="row.title || '未命名会话'" :aria-current="s.selected?.sessionId === row.sessionId"
+          <div v-for="[path, sessions] in groups" :key="path">
+            <div v-if="path" class="directory" @contextmenu.prevent="!s.archived && optionsFor(path, $event)">
+              <strong :title="path">{{ path }}</strong>
+              <button v-if="!s.archived" :aria-label="'目录更多 · ' + path" :aria-expanded="menu === path"
+                      :disabled="s.submitting || external.pending" @click="optionsFor(path, $event)">•••</button>
+            </div>
+            <button v-if="menu === path && path && !s.archived" class="import" @mousedown.prevent
+                    @blur="menu = ''" @click="browse(path)">浏览 / 导入外部会话…</button>
+          <button v-for="row in sessions" :key="row.sessionId" class="row" :aria-label="row.title || '未命名会话'" :aria-current="s.selected?.sessionId === row.sessionId"
                   :disabled="s.submitting" @click="actions.read(row)">
             <MessageSquare /><span>{{ row.title || "未命名会话" }}</span>
             <small v-if="row.pendingApprovals">待审批 {{ row.pendingApprovals }}</small>
             <small v-else-if="row.isRunning">运行中</small>
           </button>
+          </div>
         </aside>
       </template>
       <section ref="detail" tabindex="-1" aria-label="会话详情">
-        <template v-if="s.selected">
+        <ExternalBrowser v-if="external.directory" :actions="actions.external" />
+        <template v-else-if="s.selected">
           <header>
             <button aria-label="返回列表" :disabled="s.submitting" @click="actions.back"><ArrowLeft /></button>
             <strong>{{ s.selected.title || "未命名会话" }}</strong>
@@ -221,7 +267,7 @@ aside, section { flex: 1; }
 aside, section { min-width: 0; min-height: 0; overflow-wrap: anywhere; padding: 14px; }
 aside { background: var(--bg-sidebar); overflow: auto; border-right: 1px solid var(--divider); }
 section { display: flex; flex-direction: column; outline: none; }
-header, nav, footer, .meta, button { display: flex; align-items: center; gap: 6px; }
+.directory, header, nav, footer, .meta, button { display: flex; align-items: center; gap: 6px; }
 header { min-height: 42px; }
 strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 nav, footer { flex-wrap: wrap; }

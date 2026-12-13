@@ -1,3 +1,4 @@
+import type { NativeRow } from "../../shared/external";
 import { readTextBlob } from "../blob";
 import { relativeFile } from "../../shared/review";
 import { ContractCommandError, WORKSPACE_READ_FILE_MAX_BYTES as limit } from "@auriga/contract-client";
@@ -147,9 +148,40 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
       const result = await manager.sendCommand(nodeId, id(), "session_list", { includeArchived: true });
       return result.sessions.filter(row => row.archived).map(summary);
     },
+    async externalList(workspacePath: string, harnessId: string, cursor: string | null) {
+      try {
+        return await manager.sendCommand(nodeId, id(), "external_sessions_list", { workspacePath, harnessId, cursor });
+      } catch (error) {
+        if (error instanceof ContractCommandError && error.category === "capability_unsupported") return null;
+        throw new Error("读取外部会话失败");
+      }
+    },
+    async preview({ workspacePath, harnessId, nativeSessionId }: NativeRow) {
+      try {
+        return await manager.sendCommand(nodeId, id(), "external_session_preview", { workspacePath, harnessId, nativeSessionId });
+      } catch (error) {
+        if (error instanceof ContractCommandError && error.category === "capability_unsupported") return null;
+        throw new Error("读取预览失败");
+      }
+    },
+    async adopt({ workspacePath, harnessId, nativeSessionId, title }: NativeRow,
+      text: string | null, attachmentBlobIds: string[], effort: string) {
+      try {
+        return await manager.sendCommand(nodeId, id(), "external_session_prompt", {
+          workspacePath, harnessId, nativeSessionId, title: title ?? null, text, attachmentBlobIds,
+          ...(effort ? { effort } : {}),
+        });
+      } catch (error) {
+        if (error instanceof ContractCommandError && ["unauthorized", "invalid_request", "capability_unsupported"]
+          .includes(error.category)) return null;
+        throw new Error("接管未确认");
+      }
+    },
     async drivers() {
       const result = await manager.sendCommand(nodeId, id(), "harness_config_list", {});
       return result.harnesses.filter(h => h.enabled).map(h => ({
+        images: !!h.capabilities?.supportsImageAttachments, list: !!h.capabilities?.supportsExternalSessions,
+        preview: !!h.capabilities?.supportsExternalPreview, resume: !!h.capabilities?.supportsNativeResume,
         id: h.harnessId, name: h.displayName || h.harnessId, options: options(h.capabilities, h.defaultPermissionMode),
       }));
     },
@@ -178,8 +210,8 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
   };
 }
 
-export function summary({ sessionId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode }: SessionSummary) {
-  return { sessionId, title, isRunning, generation, queuedInputs, pendingApprovals, model, permissionMode,
+export function summary({ sessionId, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode }: SessionSummary) {
+  return { sessionId, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, model, permissionMode,
     options: options(capabilities), images: capabilities?.supportsImageAttachments };
 }
 

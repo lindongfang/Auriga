@@ -58,9 +58,9 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 | [文件引用、粘贴与附件释放](../../../openspec/specs/desktop-workbench/spec.md#L325) | `AtMentionPopover、ComposerChipsBar` | `conversation/composer` | 重写 | 037 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 待验证 | 待核对 |
 | [活跃回合单按钮排队与停止](../../../openspec/specs/desktop-workbench/spec.md#L325) | `ComposerActionGroup` | `conversation/composer` | 调整 | 037、VPRM-005 | [vue-prompts](../../../clients/tests/e2e/vue-prompts.spec.ts) | 候选合成桥 | 待核对 |
 | [转向按钮、快捷键与命令派发](../../../openspec/specs/desktop-workbench/spec.md#L325) | `ComposerActionGroup、composer-model` | `无` | 废弃 | 037、VPRM-005 | [vue-prompts](../../../clients/tests/e2e/vue-prompts.spec.ts) | Vue 不迁入 | 待核对 |
-| [外部会话零落库预览与登记](../../../openspec/specs/desktop-workbench/spec.md#L46) | `DirectoryExternalSessions` | `sidebar、actions/session` | 重写 | 038、039 | [external-preview](../../../clients/tests/unit/external-preview.test.ts) | 待验证 | 待核对 |
+| [外部会话零落库预览与登记](../../../openspec/specs/desktop-workbench/spec.md#L46) | `DirectoryExternalSessions` | `sessions/ExternalBrowser、actions/external` | 重写 | 038、039 | [external-preview](../../../clients/tests/unit/external-preview.test.ts) | [VEXT-001 至 003](../../../clients/tests/e2e/vue-external.spec.ts) | 实机待核对 |
 | [单驱动懒加载与双路径接管](../../../openspec/specs/desktop-workbench/spec.md#L263) | `DirectoryExternalSessions` | `sidebar、actions/session` | 重写 | 029 | [workbench-sidebar](../../../clients/tests/e2e/workbench-sidebar.spec.ts) | 待验证 | 待核对 |
-| [外部预览纯附件接管](../../../openspec/specs/desktop-workbench/spec.md#L263) | `composer-model` | `conversation/composer` | 调整 | 029 | [workbench-composer](../../../clients/tests/unit/workbench-composer.test.ts) | 待同步规格 | 待核对 |
+| [外部预览纯附件接管](../../../openspec/specs/desktop-workbench/spec.md#L263) | `composer-model` | `actions/external` | 调整 | 029 | [workbench-composer](../../../clients/tests/unit/workbench-composer.test.ts) | [VEXT-003](../../../clients/tests/unit/vue-external.test.ts) | 实机待核对 |
 | [图像与外部会话能力隔离](../../../openspec/specs/desktop-workbench/spec.md#L379) | `composer-model、DirectoryExternalSessions` | `models/capabilities` | 重写 | 048、049、050 | [workbench-composer](../../../clients/tests/unit/workbench-composer.test.ts) | 待验证 | 待核对 |
 | [原生结构化审查](../../../openspec/specs/desktop-workbench/spec.md#L352) | `SessionReviewModal` | `session、actions/turn` | 重写 | 044 | [workbench-session-review](../../../clients/tests/e2e/workbench-session-review.spec.ts) | 待验证 | 待核对 |
 | [原生恢复提示、失败保稿与重连隔离](../../../openspec/specs/desktop-workbench/spec.md#L407) | `session-recovery` | `session、conversation` | 重写 | 051、052、053、054 | [workbench-session-recovery](../../../clients/tests/e2e/workbench-session-recovery.spec.ts) | 待验证 | 待核对 |
@@ -101,6 +101,6 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 - 除表中场景映射外，回查[原有用例](../../../testing/suites/desktop-workbench/tests.md#cases)中的 005（队列与租约）、007（外部预览）、008、009（运维与生命周期）、013、014、017（网关、存储与通知）。旧面板已清退的部分按现有入口核对有效行为，不恢复已删除的页面。
 - 入口与预览逐一对照[冒烟测试](../../../clients/tests/e2e/desktop-smoke.spec.ts)、[安全检查](../../../clients/tests/security-boundaries.test.mjs)和[依赖检查](../../../clients/tests/workspace-boundaries.test.mjs)。另核对关窗、网络唤醒、角色降级和重连，不将模拟预览当成真实宿主证据。
 - 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。设置按四组十二页组织，保留现有字段、权限与数据来源，包括原外观、策略和快捷键页。
-- 已确认审阅、原始载荷和任务进入协作区，Esc 逐层返回并还焦。外部会话接管必须补充正文，普通会话仍允许纯附件。这些决定待对应增量规格和验收落地。
+- 已确认审阅、原始载荷和任务进入协作区，Esc 逐层返回并还焦。外部会话接管必须补充正文，普通会话仍允许纯附件。参见[外部会话验证说明](../../../testing/guides/vue-workbench.md#外部会话)。
 - 协作区任务页与全局用量单列为原型新增范围，暂无等价旧页面。分别核实清单投影、统计来源与完整性后再建立验收场景。缺少真实数据时标为不可用，不得用局部历史估算全局结果。
 - 入口切换时分别附上双内核、三平台宿主、性能、安全、真实 Harness 和独立验收记录。核对已验证旧版本的回退路径，确保新版本仅含 Vue 入口，单窗口只运行一套订阅与关窗守护。

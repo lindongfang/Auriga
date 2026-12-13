@@ -17,6 +17,8 @@ export interface DirectoryNode {
   readonly status: DirectoryStatus;
   readonly sessions: readonly {
     readonly sessionId: string;
+    readonly workspacePath?: string;
+    readonly harnessId?: string;
     readonly generation: string | null;
     readonly title: string | null;
     readonly isRunning: boolean;

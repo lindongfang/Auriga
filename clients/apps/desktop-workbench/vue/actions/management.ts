@@ -2,6 +2,7 @@ import type { SessionApi } from "../backend/api";
 import { managementState, type Operation } from "../models/management";
 import type { SessionRow, Selection } from "../shared/directory";
 
+import { externalActions } from "./external";
 import { childPage } from "./child-page";
 import { createFeed, type Feed } from "./streams";
 import type { Turn } from "./turn";
@@ -20,7 +21,37 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
   let turn: Turn | undefined;
   let approvals: ApprovalActions | undefined;
 
+  const external = externalActions(api,
+    path => !!path && !disposed && !state.archived && activeRows().some(r => r.workspacePath === path),
+    async (id, generation, target) => {
+      const row = activeRows().find(r => r.sessionId === id && r.generation === generation &&
+        r.workspacePath === target.workspacePath && r.harnessId === target.harnessId);
+      if (!row) return false;
+      const feed = createFeed(nodeId, row, api);
+      const version = selection;
+      await feed.load(false, generation);
+      const latest = current(row);
+      if (disposed || version !== selection || !api.valid() || latest?.workspacePath !== target.workspacePath ||
+          latest.harnessId !== target.harnessId ||
+          external.state.selected !== target || feed.model.index.generation !== generation || !feed.model.history) {
+        feed.dispose();
+        return false;
+      }
+      feeds.get(id)?.dispose();
+      feeds.set(id, feed);
+      feed.start();
+      await read(latest);
+      return true;
+    });
+  function browse(path: string) {
+    if (disposed || state.submitting || state.editor || state.archived || external.state.pending ||
+        !activeRows().some(row => row.workspacePath === path)) return;
+    clear();
+    return external.browse(path);
+  }
+
   function clear() {
+    external.close();
     selection++;
     if (selected && feeds.get(selected.row.sessionId) !== selected) selected.dispose();
     selected = null;
@@ -34,6 +65,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
 
   function dispose() {
     disposed = true;
+    external.dispose();
     listing++;
     clear();
     if (!background) for (const feed of feeds.values()) feed.dispose();
@@ -45,6 +77,8 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
   }
 
   function reconcile() {
+    if (external.state.directory && !external.state.pending &&
+        !activeRows().some(row => row.workspacePath === external.state.directory)) external.close();
     if (state.archived) {
       const live = new Set(activeRows().map(row => row.sessionId));
       state.archives = state.archives.filter(row => !live.has(row.sessionId));
@@ -128,6 +162,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
 
   async function edit(kind: Operation) {
     if (disposed || state.editor || state.submitting || state.listing) return;
+    if (external.state.directory) clear();
     const target = kind === "create" ? null : state.selected;
     if (kind !== "create" && (!target || !current(target))) return;
     state.feedback = "";
@@ -219,7 +254,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     },
     files: api.files, read: api.readFile, patch: api.patch,
   };
-  return { state, review, get turn() { return turn; }, get approvals() { return approvals; },
+  return { state, review, external, browse, get turn() { return turn; }, get approvals() { return approvals; },
     dispose, reconcile, read, toggle, reload, list, edit, submit,
     cancel() { if (!state.submitting) state.editor = null; },
     back() { if (!state.submitting) clear(); },

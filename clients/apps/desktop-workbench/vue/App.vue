@@ -28,7 +28,7 @@ function enter(node: DirectoryNode) {
 }
 
 function leave() {
-  if (active.value?.actions.state.submitting) notice.value = "连接已变更，操作结果未知，请核对会话列表。";
+  if (active.value?.actions.state.submitting || active.value?.actions.external.state.pending) notice.value = "连接已变更，操作结果未知，请核对会话列表。";
   active.value?.actions.dispose();
   active.value = null;
   void nextTick(() => opener?.focus());

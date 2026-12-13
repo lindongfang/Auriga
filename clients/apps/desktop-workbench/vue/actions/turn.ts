@@ -1,3 +1,4 @@
+import { checkAttachment } from "../shared/external";
 import type { SessionApi } from "../backend/api";
 import { draft, type SavedDraft } from "../models/draft";
 import type { DirectoryNode, SessionRow } from "../shared/directory";
@@ -37,15 +38,9 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
 
   async function attach(file: File) {
     if (state.locked) return;
-    const image = /^image\//i.test(file.type) || /\.(png|jpe?g|webp|bmp|svg|gif|ico|avif|heic|heif|tiff?)$/i.test(file.name.trim());
-    if (!file.size || file.size > 16 * 1024 ** 2) {
-      state.notice = "请选择非空且不超过 16 MiB 的文件。";
-      return;
-    }
-    if (image && !state.row.images) {
-      state.notice = "当前会话未声明支持图片。";
-      return;
-    }
+    const checked = checkAttachment(file, !!state.row.images);
+    if (typeof checked === "string") { state.notice = checked; return; }
+    const { image } = checked;
     state.uploading++;
     state.notice = "";
     try {
