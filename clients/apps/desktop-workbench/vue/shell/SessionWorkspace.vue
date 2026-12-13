@@ -35,7 +35,9 @@ const inspectKey = ref<string>();
 const search = ref("");
 const external = props.actions.external.state;
 const reading = computed(() => !!s.selected || !!external.selected);
-const side = computed(() => width.value >= 809 || !reading.value);
+const folded = ref(false);
+const side = computed(() => !reading.value || (width.value >= 809 && !folded.value));
+watch(reading, active => { if (!active) folded.value = false; }, { flush: "sync" });
 const geometry = computed(() => sizes(width.value, left.value, right.value, side.value, !!page.value));
 const appearance = useAppearance();
 function resize() { width.value = window.innerWidth; }
@@ -67,7 +69,7 @@ watch(() => geometry.value.dockRight, docked => {
 });
 const { prefs, priority, filter, labels, groups, directories, collapsed, toggleAll, view, choose, select, reveal, showCurrent } =
   sidebar(() => props.node, props.actions, search);
-watch(() => s.navigation, () => { reveal(); showCurrent(root.value); });
+watch(() => s.navigation, () => { folded.value = false; reveal(); showCurrent(root.value); });
 const menu = ref("");
 let more: HTMLElement | undefined;
 function optionsFor(path: string, event: Event) {
@@ -138,8 +140,21 @@ function openCommands(event: Event) {
 }
 function shortcutKey(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || event.altKey ||
-      event.shiftKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return;
-  openCommands(event);
+      event.shiftKey || !(event.ctrlKey || event.metaKey)) return;
+  const key = event.key.toLowerCase();
+  if (key === "k") return openCommands(event);
+  if (!canOpen.value || !s.selected || document.querySelector('[role="dialog"]')) return;
+  if (key === "b" && geometry.value.dockLeft && (!page.value || geometry.value.dockRight)) {
+    event.preventDefault();
+    const restore = !folded.value && root.value?.querySelector(".sidebar")?.contains(document.activeElement);
+    folded.value = !folded.value;
+    menu.value = "";
+    if (restore) void nextTick(() => detail.value?.focus());
+  } else if (key === "j" && (page.value || ready.value)) {
+    event.preventDefault();
+    if (page.value) closeStage();
+    else showStage("任务", document.activeElement);
+  }
 }
 onMounted(() => window.addEventListener("keydown", shortcutKey));
 onBeforeUnmount(() => window.removeEventListener("keydown", shortcutKey));

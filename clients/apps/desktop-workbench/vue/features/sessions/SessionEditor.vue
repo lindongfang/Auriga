@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useSessionDefaults } from "../../models";
 import { computed, ref, watch } from "vue";
 import type { Management } from "../../actions/management";
 import { managedPath, nativeFork, worktree } from "../../shared/worktree";
@@ -18,7 +19,7 @@ const fork = kind === "fork";
 const creating = fork || kind === "create";
 const form = ref({
   title: fork ? "" : target?.title ?? "", path: target?.workspacePath ?? directory,
-  driver: "", model: "", permissionMode: "", isolated: fork, branch: "",
+  driver: "", model: "", permissionMode: "", isolated: fork || (kind === "create" && useSessionDefaults().enabled(props.node)), branch: "",
   base: fork ? target?.gitBranch ?? "" : "", cleanup: false,
 });
 watch(() => s.editor?.drivers, drivers => {

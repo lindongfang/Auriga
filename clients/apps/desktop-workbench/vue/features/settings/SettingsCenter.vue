@@ -5,6 +5,7 @@ import type { Settings } from "../../actions/system";
 import type { DirectoryNode } from "../../shared/directory";
 import { restoreHint, windowsPath } from "../../shared/system";
 import type { NodeActions } from "../../actions/nodes";
+import WorkbenchPanel from "./WorkbenchPanel.vue";
 import AppearancePanel from "./AppearancePanel.vue";
 import NodesPanel from "./NodesPanel.vue";
 import GatewayPanel from "./GatewayPanel.vue";
@@ -16,7 +17,6 @@ const emit = defineEmits<{ close: []; switch: [node: DirectoryNode] }>();
 const s = computed(() => props.actions.state);
 const path = ref("");
 const trigger = ref<HTMLButtonElement>();
-const modifier = /Macintosh|Mac OS X/.test(navigator.userAgent) ? "⌘" : "Ctrl";
 const local = computed(() => props.node.settings === "local");
 const basic = computed(() => props.node.settings === "basic");
 const sections = computed(() => settingsSections(props.node.settings));
@@ -116,14 +116,6 @@ watch(() => props.actions, () => { path.value = ""; });
             <code>{{ restoreHint(s.backup.path) }}</code>
           </template>
         </template>
-        <template v-else-if="s.tab === '关于'">
-          <h3>Auriga</h3><p>宿主版本 · {{ actions.version }}</p>
-        </template>
-        <template v-else-if="s.tab === '快捷键'">
-          <p v-if="!basic">{{ modifier }} + K 打开会话命令中心</p>
-          <p>{{ modifier }} + , 打开设置</p><p>Esc 逐层返回</p>
-          <p>@ 引用工作区文件</p><p>{{ modifier }} + F 搜索审阅代码</p>
-        </template>
         <template v-else-if="s.tab === '节点连接' && !basic">
           <template v-if="local">
             <h3>本机宿主 · {{ node.nodeId }}</h3>
@@ -136,10 +128,8 @@ watch(() => props.actions, () => { path.value = ""; });
           </template>
           <NodesPanel :actions="connections" :nodes="nodes" />
         </template>
-        <template v-else>
-          <p v-if="s.tab === '通用'">全局用量不可用，当前宿主未提供完整统计。</p>
-          <p>{{ s.tab }}设置尚未迁移</p>
-        </template>
+        <WorkbenchPanel v-else :key="JSON.stringify([node.nodeId, node.epoch, s.tab])"
+                        :tab="s.tab" :node="node" :version="actions.version" />
       </div>
     </div>
     <ModalFrame v-if="s.confirmation && local && s.tab === '节点连接'" title="确认停止本机宿主" @cancel="s.confirmation = false">

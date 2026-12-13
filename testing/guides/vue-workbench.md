@@ -69,6 +69,10 @@
 
 执行 `npm --prefix clients run test:unit -- vue-agents timeline-cards-and-density`。构建后执行 `npm --prefix clients run test:e2e -- vue-agents`。VAGT-001 至 003 覆盖分页与迟到响应、密度、复制及双内核三主题快照返回。真实多代理驱动与系统剪贴板需要实机另验。
 
+### 工作台设置与面板快捷键
+
+运行 `npm --prefix clients run test:unit -- vue-settings`，双内核执行 `vue-settings.spec.ts`。对照两个节点、同节点重新登记、重开窗口和页面重载。开启预选后逐次取消或确认，检查仅在确认创建时携带分支字段。覆盖可停靠会话栏与协作区、弹窗和组合输入、版本摘要复制及通知端裁剪。模拟桌面桥与剪贴板无法证明实际 Git、系统快捷键或剪贴板可用。
+
 ### 设置与系统运维
 
 从节点摘要或会话侧轨点击设置，也可使用 Ctrl+, 或 ⌘+,。设置目标与会话选择相互独立。按连接权限裁剪导航，系统页接入存储、诊断和备份，未接入的功能显式提示。全局用量无数据源时不从局部历史推算。
