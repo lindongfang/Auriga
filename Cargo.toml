@@ -6,6 +6,7 @@ members = [
     "crates/client",
     "crates/workspace",
     "crates/harness-api",
+    "crates/harness-runtime",
     "crates/control-store",
     "crates/harness-protocol",
     "crates/transcript-store",
@@ -22,6 +23,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 auriga-control-store = { version = "0.1.0", path = "crates/control-store" }
+auriga-harness-runtime = { version = "0.1.0", path = "crates/harness-runtime" }
 auriga-harness-api = { version = "0.1.0", path = "crates/harness-api" }
 auriga-client = { version = "0.1.0", path = "crates/client" }
 auriga-workspace = { version = "0.1.0", path = "crates/workspace" }

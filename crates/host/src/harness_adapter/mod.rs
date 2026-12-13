@@ -6,15 +6,17 @@
 //! - 仅在修改可执行路径或 `custom_args`、停用/移除启用项或显式触发 `reload_env` 时平滑换代；
 //! - 外部只读列表与预览通过规范路径同键 `Singleflight` 去重合并，标准 ACP 查询结束后立即关闭回收子进程。
 
-pub mod descriptor;
-pub mod drivers;
-pub mod kernel;
-pub mod registry;
-pub mod spi;
-pub mod topology;
+mod attachments;
+mod bridge;
+pub use attachments::TranscriptAttachmentGuard;
+use auriga_harness_runtime::harness_adapter::{AliasedDescriptor, CustomPluginDescriptor};
+pub use auriga_harness_runtime::harness_adapter::{
+    HarnessCommandSpec, HarnessRegistryConfig, descriptor, drivers, kernel, registry, spi, topology,
+};
+use bridge::{IntoDriver, IntoHost};
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -37,13 +39,11 @@ use auriga_protocol::{
 use auriga_transcript_store::TranscriptStore;
 use tokio_util::sync::CancellationToken;
 
-use crate::harness_adapter::descriptor::{
-    BorrowedDescriptor, GenericAcpDescriptor, HarnessDescriptor, NativeLifecycle,
-};
+use crate::harness_adapter::descriptor::{HarnessDescriptor, NativeLifecycle};
 use crate::harness_adapter::drivers::{builtin_catalog_descriptors, builtin_plugin_registry};
 use crate::harness_adapter::kernel::attachments::{
     AttachmentAccessGuard, BlobPromptBudget, DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
-    TranscriptAttachmentGuard, sweep_orphan_staged_attachments,
+    sweep_orphan_staged_attachments,
 };
 pub use crate::harness_adapter::registry::{DriverPluginRegistry, RegistrationError};
 use crate::harness_adapter::spi::{
@@ -65,112 +65,6 @@ pub const DEFAULT_TURN_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 const DEFAULT_SOFT_CANCEL_GRACE_TIMEOUT: Duration = Duration::from_secs(10);
 /// 能力探测与诊断握手有界并发上限（避免多慢 CLI 线性串行卡顿及冷启动拉起风暴）。
 const MAX_CONCURRENT_HARNESS_PROBES: usize = 4;
-
-/// 单个已知 Harness 的可执行路径、固定入口前缀、驱动参数及可选覆写环境变量配置。
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct HarnessCommandSpec {
-    /// Harness 可执行文件路径（直接以 `Command::new` / `CreateProcessW` 拉起，禁止 Shell 字符串拼接）。
-    pub program: PathBuf,
-    /// 不可被 `customArgs` 覆盖的固定入口前缀（如经 `.cmd` shim 静态解析出的 Node 标志与入口 JS 脚本）。
-    pub fixed_prefix_args: Vec<OsString>,
-    /// 启动附带驱动参数列表（可被 `customArgs` 覆写）。
-    pub args: Vec<OsString>,
-    /// 面向展示与 `doctor` 诊断的原始命令路径（命中 `.cmd` shim 时保留 `.cmd` 路径；原生直连为 `None`）。
-    pub display_program: Option<PathBuf>,
-    /// 测试或诊断覆写环境变量（严禁打印至日志）。
-    pub env_overrides: BTreeMap<String, String>,
-}
-
-impl HarnessCommandSpec {
-    /// 按序拼接固定入口前缀与有效驱动参数，供进程拉起原语直接透传。
-    #[must_use]
-    pub fn effective_args(&self) -> Vec<OsString> {
-        let mut out = Vec::with_capacity(self.fixed_prefix_args.len() + self.args.len());
-        out.extend(self.fixed_prefix_args.iter().cloned());
-        out.extend(self.args.iter().cloned());
-        out
-    }
-
-    /// 返回面向配置展示与诊断的原始程序路径（优先保留 `.cmd` shim 原始路径）。
-    #[must_use]
-    pub fn display_program_path(&self) -> &Path {
-        self.display_program.as_deref().unwrap_or(&self.program)
-    }
-}
-
-/// 宿主可配置 Harness 统一命令注册表（按 `harness_id` 单表索引，清退双轨命令表）。
-#[derive(Clone, Debug, Default)]
-pub struct HarnessRegistryConfig {
-    entries: BTreeMap<String, HarnessCommandSpec>,
-}
-
-impl HarnessRegistryConfig {
-    /// 创建空的注册表。
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 从标准环境变量构建默认注册表（由全部内置 [`HarnessDescriptor`] 统一装配）。
-    ///
-    /// # Errors
-    /// 内置驱动目录不合法时拒绝装配。
-    pub fn from_env() -> Result<Self, RegistrationError> {
-        Self::from_lookup(|k| std::env::var(k).ok())
-    }
-
-    /// 基于给定键值读取回调构建注册表（内部及无竞态测试共用）。
-    ///
-    /// # Errors
-    /// 内置驱动目录不合法时拒绝装配。
-    pub fn from_lookup<F>(lookup: F) -> Result<Self, RegistrationError>
-    where
-        F: Fn(&str) -> Option<String>,
-    {
-        let mut cfg = Self::new();
-        for desc in builtin_catalog_descriptors()? {
-            desc.register_from_lookup(&mut cfg, &lookup);
-        }
-        Ok(cfg)
-    }
-
-    /// 登记或覆盖指定 `harness_id` 的可执行启动配置。
-    pub fn register(&mut self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
-        let id = harness_id.into();
-        let trimmed = id.trim();
-        if !trimmed.is_empty() {
-            self.entries.insert(trimmed.to_owned(), spec);
-        }
-    }
-
-    /// 查询指定 `harness_id` 的启动配置。
-    #[must_use]
-    pub fn get(&self, harness_id: &str) -> Option<&HarnessCommandSpec> {
-        self.entries.get(harness_id.trim())
-    }
-
-    /// 返回当前已显式登记的所有 `harness_id`。
-    #[must_use]
-    pub fn keys(&self) -> Vec<String> {
-        self.entries.keys().cloned().collect()
-    }
-}
-
-pub(crate) fn parse_env_args(raw: Option<&str>) -> Vec<OsString> {
-    let Some(raw) = raw else {
-        return Vec::new();
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    if trimmed.starts_with('[')
-        && let Ok(items) = serde_json::from_str::<Vec<String>>(trimmed)
-    {
-        return items.into_iter().map(OsString::from).collect();
-    }
-    trimmed.split_whitespace().map(OsString::from).collect()
-}
 
 type ListSingleflightGroup =
     SingleflightGroup<(String, String, Option<String>), ExternalSessionPage>;
@@ -250,145 +144,6 @@ where
     }
 
     results
-}
-
-/// 将共享插件描述符按实际生效的 `harness_id` 别名动态绑定，
-/// 使 `cmd_env_var`/`args_env_var`/`detect_command`/`resolve_command` 按别名独立查表与探测。
-pub(crate) struct AliasedDescriptor<'a> {
-    inner: &'a dyn HarnessDescriptor,
-    effective_id: &'a str,
-}
-
-impl<'a> AliasedDescriptor<'a> {
-    #[must_use]
-    pub(crate) const fn new(inner: &'a dyn HarnessDescriptor, effective_id: &'a str) -> Self {
-        Self {
-            inner,
-            effective_id,
-        }
-    }
-}
-
-impl HarnessDescriptor for AliasedDescriptor<'_> {
-    fn harness_id(&self) -> &str {
-        self.effective_id
-    }
-
-    fn display_name(&self) -> &str {
-        self.inner.display_name()
-    }
-
-    fn driver_track(&self) -> DriverTrack {
-        self.inner.driver_track()
-    }
-
-    fn native_lifecycle(&self) -> NativeLifecycle {
-        self.inner.native_lifecycle()
-    }
-
-    fn default_args(&self) -> Vec<OsString> {
-        self.inner.default_args()
-    }
-
-    fn allows_legacy_acp_subagents(&self) -> bool {
-        self.inner.allows_legacy_acp_subagents()
-    }
-
-    fn native_storage_dir_spec(&self) -> Option<(&'static str, &'static str)> {
-        self.inner.native_storage_dir_spec()
-    }
-}
-
-#[derive(Clone, Debug)]
-struct CustomPluginDescriptor {
-    harness_id: String,
-    lifecycle: NativeLifecycle,
-}
-
-impl HarnessDescriptor for CustomPluginDescriptor {
-    fn harness_id(&self) -> &str {
-        &self.harness_id
-    }
-
-    fn driver_track(&self) -> DriverTrack {
-        DriverTrack::Native
-    }
-
-    fn native_lifecycle(&self) -> NativeLifecycle {
-        self.lifecycle
-    }
-}
-
-/// 通过持有 `Arc<dyn HarnessDriverPlugin>` 将其 `&dyn HarnessDescriptor` 完整转发为独立 `Arc<dyn HarnessDescriptor>`。
-pub(crate) struct PluginDescriptorProxy(pub(crate) Arc<dyn HarnessDriverPlugin>);
-
-impl HarnessDescriptor for PluginDescriptorProxy {
-    fn harness_id(&self) -> &str {
-        self.0.descriptor().harness_id()
-    }
-
-    fn display_name(&self) -> &str {
-        self.0.descriptor().display_name()
-    }
-
-    fn driver_track(&self) -> DriverTrack {
-        self.0.descriptor().driver_track()
-    }
-
-    fn native_lifecycle(&self) -> NativeLifecycle {
-        self.0.descriptor().native_lifecycle()
-    }
-
-    fn default_args(&self) -> Vec<OsString> {
-        self.0.descriptor().default_args()
-    }
-
-    fn cmd_env_var(&self) -> String {
-        self.0.descriptor().cmd_env_var()
-    }
-
-    fn args_env_var(&self) -> String {
-        self.0.descriptor().args_env_var()
-    }
-
-    fn allows_legacy_acp_subagents(&self) -> bool {
-        self.0.descriptor().allows_legacy_acp_subagents()
-    }
-
-    fn native_storage_dir_spec(&self) -> Option<(&'static str, &'static str)> {
-        self.0.descriptor().native_storage_dir_spec()
-    }
-
-    fn register_from_lookup(
-        &self,
-        cfg: &mut HarnessRegistryConfig,
-        lookup: &dyn Fn(&str) -> Option<String>,
-    ) {
-        self.0.descriptor().register_from_lookup(cfg, lookup);
-    }
-
-    fn detect_binary_in_env(&self, login_env: &LoginEnvSnapshot) -> Option<PathBuf> {
-        self.0.descriptor().detect_binary_in_env(login_env)
-    }
-
-    fn detect_command(
-        &self,
-        commands: &HarnessRegistryConfig,
-        login_env: &LoginEnvSnapshot,
-    ) -> Result<Option<HarnessCommandSpec>, ContractErrorCategory> {
-        self.0.descriptor().detect_command(commands, login_env)
-    }
-
-    fn resolve_command(
-        &self,
-        commands: &HarnessRegistryConfig,
-        login_env: &LoginEnvSnapshot,
-        runtime_store: &HarnessRuntimeStore,
-    ) -> Result<HarnessCommandSpec, ContractErrorCategory> {
-        self.0
-            .descriptor()
-            .resolve_command(commands, login_env, runtime_store)
-    }
 }
 
 /// 基于内置通用 ACP 默认引擎与 [`DriverPluginRegistry`] 逻辑插件注册中心的宿主下行统一门面适配器。
@@ -630,56 +385,20 @@ impl HostHarnessAdapter {
         plugins: &DriverPluginRegistry,
         id: &str,
     ) -> Result<ResolvedHarness, ContractErrorCategory> {
-        let id = id.trim();
-        let (descriptor, backend, native_prefix, source, expected_track): (
-            Arc<dyn HarnessDescriptor>,
-            Arc<dyn HarnessDriverBackend>,
-            _,
-            _,
-            _,
-        ) = if let Some((plugin, prefix)) = plugins.resolve(id) {
-            (
-                Arc::new(PluginDescriptorProxy(Arc::clone(plugin))),
-                plugin.backend(),
-                prefix,
-                HarnessIntegrationSource::BuiltinPlugin,
-                DriverTrack::Native,
-            )
-        } else {
-            let (descriptor, source): (Arc<dyn HarnessDescriptor>, _) =
-                if let Some(desc) = plugins.builtin_acp_descriptor(id) {
-                    (
-                        Arc::new(BorrowedDescriptor(desc)),
-                        HarnessIntegrationSource::BuiltinPlugin,
-                    )
-                } else if self.builtin_ids.iter().any(|builtin| builtin == id) {
-                    tracing::error!("harness_builtin_route_missing");
-                    return Err(ContractErrorCategory::InternalUnavailable);
-                } else {
-                    (
-                        Arc::new(GenericAcpDescriptor::new(id)),
-                        HarnessIntegrationSource::DeclarativeAcp,
-                    )
-                };
-            (
-                descriptor,
-                self.acp_backend.clone(),
-                None,
-                source,
-                DriverTrack::StandardAcp,
-            )
-        };
-        if descriptor.driver_track() != expected_track || backend.track() != expected_track {
-            tracing::error!("harness_driver_track_mismatch");
-            return Err(ContractErrorCategory::InternalUnavailable);
-        }
+        let route = plugins
+            .route(id, &self.acp_backend, &self.builtin_ids)
+            .map_err(IntoHost::into_host)?;
         Ok(ResolvedHarness {
-            id: id.to_owned(),
-            descriptor,
-            backend,
-            track: expected_track,
-            source,
-            native_prefix,
+            id: route.id,
+            descriptor: route.descriptor,
+            backend: route.backend,
+            track: route.track,
+            native_prefix: route.native_prefix,
+            source: if route.builtin {
+                HarnessIntegrationSource::BuiltinPlugin
+            } else {
+                HarnessIntegrationSource::DeclarativeAcp
+            },
         })
     }
 
@@ -844,6 +563,19 @@ impl HostHarnessAdapter {
             .register(plugin)
     }
 
+    /// 注册仅依赖驱动接口的工厂。
+    /// # Errors
+    /// 注册表不可用或标识冲突时拒绝注册。
+    pub fn register_factory(
+        &self,
+        factory: Arc<dyn auriga_harness_api::DriverFactory>,
+    ) -> Result<(), RegistrationError> {
+        self.plugin_registry
+            .write()
+            .map_err(|_| RegistrationError::RegistryUnavailable)?
+            .register_factory(factory)
+    }
+
     /// 将新别名绑定到已有主插件，共享前缀、后端和生命周期。
     ///
     /// # Errors
@@ -921,10 +653,14 @@ impl HostHarnessAdapter {
             turn_idle_timeout: self.turn_idle_timeout,
             approval_timeout: self.approval_timeout,
             soft_cancel_grace_timeout: self.soft_cancel_grace_timeout,
-            blobs_dir: self.blobs_dir.clone(),
+            staging_base: self
+                .blobs_dir
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf),
             attachment_guard: self.attachment_guard.clone(),
             attachment_budget: self.attachment_budget,
-            runtime_store: self.runtime_store(),
+            runtime_store: Arc::new(self.runtime_store().launch_snapshot()),
             shutdown_token: self.effective_shutdown_token(),
             staged_attachment_cleanup_delay: *self
                 .staged_attachment_cleanup_delay
@@ -1150,7 +886,10 @@ impl HostHarnessAdapter {
                     if runtime.shutdown_token.is_cancelled() {
                         return Err(ContractErrorCategory::InternalUnavailable);
                     }
-                    backend.probe_handshake(&id, &runtime).await
+                    backend
+                        .probe_handshake(&id, &runtime)
+                        .await
+                        .map_err(IntoHost::into_host)
                 },
             )
             .await
@@ -1202,7 +941,11 @@ impl HostHarnessAdapter {
         self.ensure_enabled(harness_id)?;
         let route = self.resolve_harness(harness_id)?;
         let runtime = self.runtime_config(route.descriptor);
-        route.backend.probe_handshake(&route.id, &runtime).await
+        route
+            .backend
+            .probe_handshake(&route.id, &runtime)
+            .await
+            .map_err(IntoHost::into_host)
     }
 
     /// Return the active driver's process lifecycle without launching a driver.
@@ -1251,7 +994,7 @@ impl HostHarnessAdapter {
         store: &HarnessRuntimeStore,
     ) -> Option<String> {
         let cmd = route
-            .with_descriptor(|desc| desc.resolve_command(commands, env, store))
+            .with_descriptor(|desc| desc.resolve_command(commands, env, &store.launch_snapshot()))
             .ok()?;
         Some(cmd.display_program_path().to_string_lossy().into_owned())
     }
@@ -1279,7 +1022,10 @@ impl HostHarnessAdapter {
         route: &ResolvedHarness,
         env: &LoginEnvSnapshot,
     ) -> HarnessCapabilities {
-        let mut caps = route.backend.capabilities_with_env(&route.id, env);
+        let mut caps = route
+            .backend
+            .capabilities_with_env(&route.id, env)
+            .into_host();
         caps.driver_track = route.wire_track();
         caps
     }
@@ -1292,7 +1038,7 @@ impl HostHarnessAdapter {
             let env = self.login_env.get_or_capture().await;
             return Self::capabilities_with_env(route, &env);
         }
-        let mut caps = route.backend.capabilities_for(&route.id);
+        let mut caps = route.backend.capabilities_for(&route.id).into_host();
         caps.driver_track = route.wire_track();
         caps
     }
@@ -1310,7 +1056,8 @@ impl HostHarnessAdapter {
             native_session_id,
             route.native_prefix,
             &plugins.registered_native_prefixes(),
-        )?;
+        )
+        .map_err(IntoHost::into_host)?;
         Ok(route)
     }
 }
@@ -1500,7 +1247,12 @@ impl HarnessPort for HostHarnessAdapter {
             self.ensure_enabled(&spec.harness_id)?;
             let route = self.resolve_harness(&spec.harness_id)?;
             let runtime = self.runtime_config(route.descriptor);
-            route.backend.start_session(spec, runtime).await
+            route
+                .backend
+                .start_session(spec.into_driver(), runtime)
+                .await
+                .map(IntoHost::into_host)
+                .map_err(IntoHost::into_host)
         })
     }
 
@@ -1518,8 +1270,14 @@ impl HarnessPort for HostHarnessAdapter {
             let runtime = self.runtime_config(route.descriptor);
             route
                 .backend
-                .start_session_with_config(spec, initial_config, runtime)
+                .start_session_with_config(
+                    spec.into_driver(),
+                    initial_config.into_driver(),
+                    runtime,
+                )
                 .await
+                .map(IntoHost::into_host)
+                .map_err(IntoHost::into_host)
         })
     }
 
@@ -1550,8 +1308,10 @@ impl HarnessPort for HostHarnessAdapter {
             let runtime = self.runtime_config(route.descriptor);
             route
                 .backend
-                .resume_session_detailed(spec, native_session_id, runtime)
+                .resume_session_detailed(spec.into_driver(), native_session_id, runtime)
                 .await
+                .map(IntoHost::into_host)
+                .map_err(IntoHost::into_host)
         })
     }
 
@@ -1578,8 +1338,10 @@ impl HarnessPort for HostHarnessAdapter {
                 let runtime = self.runtime_config(route.descriptor);
                 route
                     .backend
-                    .list_external_sessions(spec, cursor, runtime)
+                    .list_external_sessions(spec.into_driver(), cursor, runtime)
                     .await
+                    .map(IntoHost::into_host)
+                    .map_err(IntoHost::into_host)
             }
             .await;
             leader.finish(outcome)
@@ -1610,8 +1372,10 @@ impl HarnessPort for HostHarnessAdapter {
                 let runtime = self.runtime_config(route.descriptor);
                 route
                     .backend
-                    .preview_external_session(spec, native_session_id, runtime)
+                    .preview_external_session(spec.into_driver(), native_session_id, runtime)
                     .await
+                    .map(IntoHost::into_host)
+                    .map_err(IntoHost::into_host)
             }
             .await;
             leader.finish(outcome)
@@ -1633,8 +1397,9 @@ impl HarnessPort for HostHarnessAdapter {
             let runtime = self.runtime_config(route.descriptor);
             route
                 .backend
-                .delete_native_session(spec, native_session_id, runtime)
+                .delete_native_session(spec.into_driver(), native_session_id, runtime)
                 .await
+                .map_err(IntoHost::into_host)
         })
     }
 
@@ -1660,7 +1425,10 @@ impl HarnessPort for HostHarnessAdapter {
                     permission_source: PermissionModeSource::Static,
                 };
             };
-            if let Some(mut snapshot) = route.backend.session_capabilities_for(&route.id, workspace)
+            if let Some(mut snapshot) = route
+                .backend
+                .session_capabilities_for(&route.id, workspace)
+                .map(IntoHost::into_host)
             {
                 snapshot.capabilities.driver_track = route.wire_track();
                 return snapshot;
@@ -1690,8 +1458,9 @@ impl HarnessPort for HostHarnessAdapter {
             let runtime = self.runtime_config(route.descriptor);
             route
                 .backend
-                .fork_thread(spec, source_native_session_id, runtime)
+                .fork_thread(spec.into_driver(), source_native_session_id, runtime)
                 .await
+                .map_err(IntoHost::into_host)
         })
     }
 
@@ -1714,8 +1483,14 @@ impl HarnessPort for HostHarnessAdapter {
             let runtime = self.runtime_config(route.descriptor);
             route
                 .backend
-                .revert_thread(spec, native_session_id, before_native_turn_id, runtime)
+                .revert_thread(
+                    spec.into_driver(),
+                    native_session_id,
+                    before_native_turn_id,
+                    runtime,
+                )
                 .await
+                .map_err(IntoHost::into_host)
         })
     }
 }
@@ -1725,27 +1500,27 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use auriga_control_plane::ports::harness::{HarnessSessionHandle, HarnessStreamEvent};
+    use auriga_harness_api::HarnessStreamEvent;
     use tokio::sync::mpsc;
 
     use super::*;
 
     struct DummyHandle;
 
-    impl HarnessSessionHandle for DummyHandle {
+    impl auriga_harness_api::HarnessSessionHandle for DummyHandle {
         fn prompt(
             &self,
             _: &str,
             _: &[String],
-        ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        ) -> BoxFuture<'_, Result<(), auriga_harness_api::DriverError>> {
             Box::pin(async { Ok(()) })
         }
 
-        fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        fn cancel(&self) -> BoxFuture<'_, Result<(), auriga_harness_api::DriverError>> {
             Box::pin(async { Ok(()) })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), auriga_harness_api::DriverError>> {
             Box::pin(async { Ok(()) })
         }
     }
@@ -1754,20 +1529,21 @@ mod tests {
         track: DriverTrack,
         calls: AtomicUsize,
         start_with_config_calls: AtomicUsize,
-        last_initial_config: std::sync::Mutex<Option<HarnessInitialSessionConfig>>,
+        last_initial_config:
+            std::sync::Mutex<Option<auriga_harness_api::HarnessInitialSessionConfig>>,
         generation_bumps: AtomicUsize,
         probe_calls: AtomicUsize,
         cancel_calls: AtomicUsize,
         shutdown_calls: AtomicUsize,
         probe_summary: Option<&'static str>,
         lifecycle: Option<NativeLifecycle>,
-        fail_with: Option<ContractErrorCategory>,
+        fail_with: Option<auriga_harness_api::DriverError>,
         initial_config_applied: bool,
         shut_down: AtomicBool,
     }
 
     impl StubBackend {
-        fn new(track: DriverTrack, fail_with: Option<ContractErrorCategory>) -> Self {
+        fn new(track: DriverTrack, fail_with: Option<auriga_harness_api::DriverError>) -> Self {
             Self {
                 track,
                 calls: AtomicUsize::new(0),
@@ -1803,7 +1579,7 @@ mod tests {
             &'a self,
             _harness_id: &'a str,
             _runtime: &'a DriverRuntimeConfig,
-        ) -> BoxFuture<'a, Result<Option<String>, ContractErrorCategory>> {
+        ) -> BoxFuture<'a, Result<Option<String>, auriga_harness_api::DriverError>> {
             self.probe_calls.fetch_add(1, Ordering::Relaxed);
             let fail = self.fail_with;
             let summary = self.probe_summary.map(str::to_owned);
@@ -1821,9 +1597,12 @@ mod tests {
 
         fn start_session(
             &self,
-            _spec: HarnessLaunchSpec,
+            _spec: auriga_harness_api::HarnessLaunchSpec,
             _runtime: DriverRuntimeConfig,
-        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        ) -> BoxFuture<
+            '_,
+            Result<auriga_harness_api::OpenedHarnessSession, auriga_harness_api::DriverError>,
+        > {
             self.calls.fetch_add(1, Ordering::Relaxed);
             let fail = self.fail_with;
             Box::pin(async move {
@@ -1831,7 +1610,7 @@ mod tests {
                     return Err(err);
                 }
                 let (_tx, rx) = mpsc::channel::<HarnessStreamEvent>(1);
-                Ok(OpenedHarnessSession {
+                Ok(auriga_harness_api::OpenedHarnessSession {
                     native_session_id: Some("native-1".to_owned()),
                     handle: Arc::new(DummyHandle),
                     events: rx,
@@ -1845,10 +1624,13 @@ mod tests {
 
         fn start_session_with_config(
             &self,
-            spec: HarnessLaunchSpec,
-            initial_config: HarnessInitialSessionConfig,
+            spec: auriga_harness_api::HarnessLaunchSpec,
+            initial_config: auriga_harness_api::HarnessInitialSessionConfig,
             runtime: DriverRuntimeConfig,
-        ) -> BoxFuture<'_, Result<StartedHarnessSession, ContractErrorCategory>> {
+        ) -> BoxFuture<
+            '_,
+            Result<auriga_harness_api::StartedHarnessSession, auriga_harness_api::DriverError>,
+        > {
             self.start_with_config_calls.fetch_add(1, Ordering::Relaxed);
             if let Ok(mut guard) = self.last_initial_config.lock() {
                 *guard = Some(initial_config);
@@ -1856,7 +1638,7 @@ mod tests {
             let applied = self.initial_config_applied;
             Box::pin(async move {
                 let session = self.start_session(spec, runtime).await?;
-                Ok(StartedHarnessSession {
+                Ok(auriga_harness_api::StartedHarnessSession {
                     session,
                     initial_config_applied: applied,
                 })
@@ -1865,10 +1647,13 @@ mod tests {
 
         fn resume_session(
             &self,
-            _spec: HarnessLaunchSpec,
+            _spec: auriga_harness_api::HarnessLaunchSpec,
             native_session_id: String,
             _runtime: DriverRuntimeConfig,
-        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        ) -> BoxFuture<
+            '_,
+            Result<auriga_harness_api::OpenedHarnessSession, auriga_harness_api::DriverError>,
+        > {
             self.calls.fetch_add(1, Ordering::Relaxed);
             let fail = self.fail_with;
             Box::pin(async move {
@@ -1876,7 +1661,7 @@ mod tests {
                     return Err(err);
                 }
                 let (_tx, rx) = mpsc::channel::<HarnessStreamEvent>(1);
-                Ok(OpenedHarnessSession {
+                Ok(auriga_harness_api::OpenedHarnessSession {
                     native_session_id: Some(native_session_id),
                     handle: Arc::new(DummyHandle),
                     events: rx,
@@ -1890,13 +1675,19 @@ mod tests {
 
         fn list_external_sessions(
             &self,
-            _spec: HarnessLaunchSpec,
+            _spec: auriga_harness_api::HarnessLaunchSpec,
             _cursor: Option<String>,
             _runtime: DriverRuntimeConfig,
-        ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
+        ) -> BoxFuture<
+            '_,
+            Result<
+                auriga_harness_runtime::external::ExternalSessionPage,
+                auriga_harness_api::DriverError,
+            >,
+        > {
             self.calls.fetch_add(1, Ordering::Relaxed);
             Box::pin(async {
-                Ok(ExternalSessionPage {
+                Ok(auriga_harness_runtime::external::ExternalSessionPage {
                     sessions: Vec::new(),
                     next_cursor: None,
                 })
@@ -1905,20 +1696,28 @@ mod tests {
 
         fn preview_external_session(
             &self,
-            _spec: HarnessLaunchSpec,
+            _spec: auriga_harness_api::HarnessLaunchSpec,
             _native_session_id: String,
             _runtime: DriverRuntimeConfig,
-        ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
+        ) -> BoxFuture<
+            '_,
+            Result<
+                auriga_harness_runtime::external::ExternalPreviewResult,
+                auriga_harness_api::DriverError,
+            >,
+        > {
             self.calls.fetch_add(1, Ordering::Relaxed);
-            Box::pin(async { Ok(ExternalPreviewResult::default()) })
+            Box::pin(async {
+                Ok(auriga_harness_runtime::external::ExternalPreviewResult::default())
+            })
         }
 
         fn delete_native_session(
             &self,
-            _spec: HarnessLaunchSpec,
+            _spec: auriga_harness_api::HarnessLaunchSpec,
             _native_session_id: String,
             _runtime: DriverRuntimeConfig,
-        ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
+        ) -> BoxFuture<'_, Result<bool, auriga_harness_api::DriverError>> {
             self.calls.fetch_add(1, Ordering::Relaxed);
             Box::pin(async { Ok(true) })
         }
@@ -1928,6 +1727,23 @@ mod tests {
             self.shut_down.store(true, Ordering::Release);
             Box::pin(async {})
         }
+    }
+
+    #[test]
+    fn adapter_turn_idle_timeout_clamps_zero_and_sets_defaults() {
+        use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
+        use auriga_platform::process::ManagedProcessRegistry;
+        let reg = ManagedProcessRegistry::new();
+        let adapter = HostHarnessAdapter::new(Arc::clone(&reg), HarnessRegistryConfig::new())
+            .expect("driver catalog");
+        assert_eq!(adapter.turn_idle_timeout(), Duration::from_secs(600));
+        assert!(adapter.approval_timeout().is_none());
+
+        let clamped = adapter
+            .with_turn_idle_timeout(Duration::ZERO)
+            .with_suspend_timeout_during_approval(false);
+        assert_eq!(clamped.turn_idle_timeout(), Duration::from_millis(1));
+        assert_eq!(clamped.approval_timeout(), Some(Duration::from_millis(1)));
     }
 
     fn test_adapter() -> HostHarnessAdapter {
@@ -2138,9 +1954,12 @@ mod tests {
 
         fn start_session(
             &self,
-            _spec: HarnessLaunchSpec,
+            _spec: auriga_harness_api::HarnessLaunchSpec,
             _runtime: DriverRuntimeConfig,
-        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        ) -> BoxFuture<
+            '_,
+            Result<auriga_harness_api::OpenedHarnessSession, auriga_harness_api::DriverError>,
+        > {
             panic!("optional operations must not start a session");
         }
     }
@@ -2160,7 +1979,7 @@ mod tests {
         }));
         let registry_before = format!("{:?}", runtime.registry);
         let backend: &dyn HarnessDriverBackend = &MinimalNativeBackend;
-        let spec = HarnessLaunchSpec {
+        let spec = auriga_harness_api::HarnessLaunchSpec {
             harness_id: "minimal-native".to_owned(),
             workspace_path: std::env::current_dir()
                 .unwrap()
@@ -2169,9 +1988,12 @@ mod tests {
             root_session_id: Some("root-session".to_owned()),
         };
         let native_id = "native-session".to_owned();
-        let unsupported = ContractErrorCategory::CapabilityUnsupported;
+        let unsupported = auriga_harness_api::DriverError::CapabilityUnsupported;
 
-        assert_eq!(backend.capabilities(), HarnessCapabilities::default());
+        assert_eq!(
+            backend.capabilities(),
+            auriga_harness_api::HarnessCapabilities::default()
+        );
         assert_eq!(
             backend
                 .resume_session(spec.clone(), native_id.clone(), runtime.clone())
@@ -2242,7 +2064,7 @@ mod tests {
 
         let native_failing = Arc::new(StubBackend::new(
             DriverTrack::Native,
-            Some(ContractErrorCategory::InternalUnavailable),
+            Some(auriga_harness_api::DriverError::InternalUnavailable),
         ));
         adapter.replace_backend_for_test(
             "codex",
@@ -2833,7 +2655,7 @@ mod tests {
         // 1) 注册字典序早于 "pi"/"agy" 的自定义插件，目录仍保持内置目录 ["codex", "pi", "agy"] 在前。
         let custom_backend = Arc::new(StubBackend::new(
             DriverTrack::Native,
-            Some(ContractErrorCategory::InvalidRequest),
+            Some(auriga_harness_api::DriverError::InvalidRequest),
         ));
         let custom_plugin = Arc::new(
             StaticDriverPlugin::new(
@@ -2876,7 +2698,7 @@ mod tests {
         // 3) 仅在单测替换内置原生插件后端后仍继承原 native_session_prefix 并继续拦截跨轨前缀。
         let override_stub = Arc::new(StubBackend::new(
             DriverTrack::Native,
-            Some(ContractErrorCategory::InternalUnavailable),
+            Some(auriga_harness_api::DriverError::InternalUnavailable),
         ));
         adapter
             .register_alias("alias-for-replacement", "codex")

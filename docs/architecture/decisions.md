@@ -467,8 +467,8 @@
   - 全仓保持既有 7-Crate 单向依赖拓扑与 `auriga-contract` 零变更；
   - **新增原生下行驱动最小触点清单（New Native Driver Checklist）**：
     1. **L2 引擎（`crates/harness-driver/src/engines/<id>/`）**：实现纯下行 JSONL/RPC 状态机、`elicitation.rs`、`error.rs` 及编解码/多路复用单测，在 `crates/harness-driver/src/lib.rs` 导出公开类型；
-    2. **L3 插件与后端（`crates/host/src/harness_adapter/drivers/<id>/`）**：拆层实现 `HarnessDescriptor`（含 `native_storage_dir_spec()`）、`HarnessDriverBackend`（组合复用 `kernel/*` 与 `topology/*`）与 `HarnessDriverPlugin`（声明 `native_session_prefix()`，按需实现 `from_env_lookup`、`on_host_start`、`apply_host_options`），并同步补充跨进程模拟桩集成测试；
-    3. **单点注册（`crates/host/src/harness_adapter/drivers/mod.rs`）**：声明 `pub mod <id>;` 并在 `builtin_plugin_registry()` 注册唯一 `Arc<dyn HarnessDriverPlugin>` 实例——宿主共享层（`runtime.rs`、`storage_ops.rs`、`spi.rs`、`harness_guardrails.rs`、`harness_adapter/mod.rs`、`probe_harness.rs`）**零修改**，且前述两项 CI 静态硬护栏自动生效护航。
+    2. **L3 插件与后端（`crates/harness-runtime/src/harness_adapter/drivers/<id>/`）**：拆层实现 `HarnessDescriptor`（含 `native_storage_dir_spec()`）、`HarnessDriverBackend`（组合复用 `kernel/*` 与 `topology/*`）与 `HarnessDriverPlugin`（声明 `native_session_prefix()`，按需实现 `from_env_lookup`、`on_host_start`、`apply_host_options`），并同步补充跨进程模拟桩集成测试；
+    3. **单点注册（`crates/harness-runtime/src/harness_adapter/drivers/mod.rs`）**：声明 `pub mod <id>;` 并在 `builtin_plugin_registry()` 注册唯一 `Arc<dyn HarnessDriverPlugin>` 实例——宿主共享层（`runtime.rs`、`storage_ops.rs`、`spi.rs`、`harness_guardrails.rs`、`harness_adapter/mod.rs`、`probe_harness.rs`）**零修改**，且前述两项 CI 静态硬护栏自动生效护航。
 
 ---
 
@@ -513,12 +513,12 @@
 | 长期规格 | 已有保证 | 留给历史归属校验的问题 |
 | --- | --- | --- |
 | [control-store](../../openspec/specs/control-store/spec.md) | [控制库](../../crates/control-store/src/lib.rs) 当前为 v6。自 v4 起，非空原生 ID 按 `(workspace_id, harness_id, native_session_id)` 唯一，归档仍占键。 | [SessionRecord](../../crates/control-plane/src/ports/control_store.rs) 未记录创建时的集成实例、驱动和原生 ID 命名空间。相同三元组可能先后代表两条对话。 |
-| [acp-driver](../../openspec/specs/acp-driver/spec.md) | [宿主](../../crates/host/src/harness_adapter/mod.rs) 按当前目录静态选路，同版主 ID、别名和内置 ACP ID 不得冲突。[最长前缀检查](../../crates/host/src/harness_adapter/spi.rs) 拦截明显错轨的 ID，裸 ID 交目标驱动校验。 | 目录和前缀只说明今天谁能接收。Pi、agy 来自内置目录，却走标准 ACP。`source`、移除权限、握手成功或能查到同号会话均无法证明历史归属。 |
+| [acp-driver](../../openspec/specs/acp-driver/spec.md) | [宿主](../../crates/host/src/harness_adapter/mod.rs) 按当前目录静态选路，同版主 ID、别名和内置 ACP ID 不得冲突。[最长前缀检查](../../crates/harness-runtime/src/harness_adapter/spi.rs) 拦截明显错轨的 ID，裸 ID 交目标驱动校验。 | 目录和前缀只说明今天谁能接收。Pi、agy 来自内置目录，却走标准 ACP。`source`、移除权限、握手成功或能查到同号会话均无法证明历史归属。 |
 | [session-execution](../../openspec/specs/session-execution/spec.md) | 已登记的本地历史分页不启动进程。外部预览调用驱动但不落库，外部续聊自动登记或复用。手动硬删除清理本地记录并尽力删除原生会话。 | [外部列表、预览与删除](../../crates/control-plane/src/app/mod.rs) 和 [唤醒、派生与回退](../../crates/control-plane/src/domain/session_hub.rs) 各有入口。只在恢复时检查会漏掉预览、热句柄回退及删除。 |
 
-**不升级也可能遇到的情形** 用户通过自定义入口 `work` 在程序 A 创建对话，随后把这个入口的启动程序改成 B。原连接关闭后再续聊，[宿主按当前配置启动](../../crates/host/src/harness_adapter/descriptor.rs)，[ACP 恢复请求](../../crates/host/src/harness_adapter/drivers/acp/backend.rs) 仍携带 A 返回的编号。两边都用 ACP，前缀检查无法区分。B 即使报告找不到会话，也已收到了旧编号。只有当 B 把它认成另一条有效对话，才进一步产生串话或误删风险。
+**不升级也可能遇到的情形** 用户通过自定义入口 `work` 在程序 A 创建对话，随后把这个入口的启动程序改成 B。原连接关闭后再续聊，[宿主按当前配置启动](../../crates/harness-runtime/src/harness_adapter/descriptor.rs)，[ACP 恢复请求](../../crates/harness-runtime/src/harness_adapter/drivers/acp/backend.rs) 仍携带 A 返回的编号。两边都用 ACP，前缀检查无法区分。B 即使报告找不到会话，也已收到了旧编号。只有当 B 把它认成另一条有效对话，才进一步产生串话或误删风险。
 
-**已有的升级路径** 在 [`13883ac9`](https://github.com/lindongfang/Auriga/blob/13883ac9e7ce28ee7eda23f77a0ed0610dd9a299/crates/host/src/harness_adapter/mod.rs#L1345-L1372) 中，`codex` 可显式选择标准 ACP，驱动原样传回会话编号。[#457](https://github.com/lindongfang/Auriga/pull/457) 将其固定到原生轨。变更前后控制库都是 v6，不能用库版本反推某行的创建协议。[现有原生驱动](../../crates/host/src/harness_adapter/drivers/codex/daemon.rs) 也会接收没有已知前缀的非空编号。这说明存在误投路径，不能据此推定已有用户受影响。
+**已有的升级路径** 在 [`13883ac9`](https://github.com/lindongfang/Auriga/blob/13883ac9e7ce28ee7eda23f77a0ed0610dd9a299/crates/host/src/harness_adapter/mod.rs#L1345-L1372) 中，`codex` 可显式选择标准 ACP，驱动原样传回会话编号。[#457](https://github.com/lindongfang/Auriga/pull/457) 将其固定到原生轨。变更前后控制库都是 v6，不能用库版本反推某行的创建协议。[现有原生驱动](../../crates/harness-runtime/src/harness_adapter/drivers/codex/daemon.rs) 也会接收没有已知前缀的非空编号。这说明存在误投路径，不能据此推定已有用户受影响。
 
 ### 方案取舍
 
@@ -540,14 +540,14 @@
 
 | 场景 | 如何判定 | 操作结果 |
 | --- | --- | --- |
-| 同版新增名为 `pi` 的原生插件 | 与内置 ACP ID 冲突，现行注册规则已阻止发布。[`pi-rpc:`](../../crates/host/src/harness_adapter/drivers/mod.rs) 仍是预留前缀。 | 保留 `pi` 的 ACP 入口。若将来另设 `pi-rpc`，先排除同名自定义配置或旧记录冲突，不覆盖或自动转换。 |
+| 同版新增名为 `pi` 的原生插件 | 与内置 ACP ID 冲突，现行注册规则已阻止发布。[`pi-rpc:`](../../crates/harness-runtime/src/harness_adapter/drivers/mod.rs) 仍是预留前缀。 | 保留 `pi` 的 ACP 入口。若将来另设 `pi-rpc`，先排除同名自定义配置或旧记录冲突，不覆盖或自动转换。 |
 | 新增独立原生入口，原 ACP 入口仍可用 | 新入口没有改变已绑定的 ACP 配置，原编号仍有效。 | 旧会话继续使用原 ACP 入口，用户可另选新入口新建会话。 |
 | 原来通过 ACP 保存 `pi / 42`，同一入口后来切到 Pi 原生驱动 | 即使两个驱动都认识编号 `42`，也已发生驱动切换。 | 旧会话续聊、派生、回退直接报错，不尝试新驱动或自动寻找其他 ACP 入口。 |
 | 旧数据库只有裸 ID、带前缀的 ID 或空值 | 裸 ID 没有协议证据。前缀最多约束驱动，无法证明实例。空值表示没有记录原生 ID，无法据此证明从未执行。 | 缺证据的记录保留为归属未明，不自动补绑。旧空值不触发自动新建。新库已明确记录尚未首连的会话可按原绑定首次启动。 |
 | 自定义配置移除后同名重建，或路径、参数、环境变化 | 重建产生新实例，即使配置逐字相同。就地变更须重验目标，单改显示名不改变身份。 | 新实例可新建，不能接管旧会话。仅在原实例连续、命名空间仍匹配时允许原路继续。 |
 | 驱动停用、缺失、重启或重装 | 停用或缺失期间无法派发。重装后重新检查原实例、驱动兼容性及原生存储。 | 证据齐全可恢复。仅重装了同名程序、存储已重置或旧格式不再兼容时拒绝。原生驱动缺失也不走 ACP。 |
 | 同机或跨机恢复备份 | [备份](../../openspec/specs/host-daemon/spec.md) 仅含 `control.db`，不含本机配置、厂商会话库、`transcript.db` 或附件。同机保留节点身份、跨机或丢密钥换身份均无法证明会话归属。 | 恢复后先重验目标，不能用备份覆盖后的记录自行证明连续性。仅展示能与本地会话对应的快照，缺失时如实提示，禁止从别处试读或把快照拼回提示词。 |
-| 同工作区两条原生会话都叫 `42`，或同一对象有多个写法 | 独立命名空间可以重号。相同命名空间内，驱动按自身规则判断等价，例如 [Codex](../../crates/host/src/harness_adapter/drivers/codex/daemon.rs) 可将 `42` 与 `codex-thread:42` 解为同一线程。 | 独立对象分别登记，等价对象不能重复认领。共享后端、不同入口或相同文本都不足以决定对象是否相同，无法消歧时拒绝。 |
+| 同工作区两条原生会话都叫 `42`，或同一对象有多个写法 | 独立命名空间可以重号。相同命名空间内，驱动按自身规则判断等价，例如 [Codex](../../crates/harness-runtime/src/harness_adapter/drivers/codex/daemon.rs) 可将 `42` 与 `codex-thread:42` 解为同一线程。 | 独立对象分别登记，等价对象不能重复认领。共享后端、不同入口或相同文本都不足以决定对象是否相同，无法消歧时拒绝。 |
 
 ### 操作边界
 

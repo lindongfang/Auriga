@@ -27,7 +27,7 @@
 - 将 `crates/contract` 和 `auriga-contract` 更名为 `crates/protocol` 和 `auriga-protocol`，同步更新 Rust 导入、类型生成、依赖门禁及文档链接。验证线上帧、Schema 和 TypeScript 契约不变，`remote-gateway` 的工作区传递依赖仍仅含公共协议包。
 - 将 `auriga-transcript` 更名为 `auriga-transcript-store`，同步更新路径、导入与双库隔离检查。保留 `transcript.db` 和 `blobs/` 的名称及位置，验证已有历史与附件可读。
 - 提取运行库前，将 `auriga-harness-driver` 更名为 `auriga-harness-protocol`，同步更新目录、依赖声明、导入、规格和静态检查，验证工作区传递依赖仍仅含 `auriga-platform`。
-- 拆解[当前附件实现](../../../crates/host/src/harness_adapter/kernel/attachments.rs)。独立消费者提供本地图片和临时目录，验证无需宿主库、会话登记或固定目录布局。节点内另测跨根会话拒绝、临时引用拒绝、预算超限、延迟清理与异常重启清扫，不得删除正本。
+- 拆解[当前附件实现](../../../crates/harness-runtime/src/harness_adapter/kernel/attachments.rs)。独立消费者提供本地图片和临时目录，验证无需宿主库、会话登记或固定目录布局。节点内另测跨根会话拒绝、临时引用拒绝、预算超限、延迟清理与异常重启清扫，不得删除正本。
 - 提取节点 SDK 时，将 `crates/host`、`auriga-host` 和 `auriga_host` 分别改为 `crates/node`、`auriga-node` 和 `auriga_node`。同步更新工作区、导入、测试、构建脚本和文档引用，验证 `auri` 命令名及行为保持不变。
 - [桌面壳规格](../../../openspec/specs/desktop-shell/spec.md)与[当前构建入口](../../../crates/host/Cargo.toml)仍要求宿主包的 `desktop-shell` 特性。拆包时同步修订结构条款和依赖检查的构建目标，分别检查普通桌面、进程内备选、无图形依赖的无头节点。
 - 首批扩展优先验证异步只读事件。飞书提醒可评估复用受限通知中继。双向交互、额外事件披露、安装与执行第三方代码须另行确定身份、授权和隔离方案。

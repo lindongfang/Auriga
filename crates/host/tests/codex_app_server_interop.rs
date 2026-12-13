@@ -24,7 +24,7 @@ use auriga_host::harness_adapter::drivers::codex::{
     resolve_codex_native_command,
 };
 use auriga_host::harness_adapter::kernel::attachments::{
-    AttachmentAccessGuard, TranscriptAttachmentGuard, staged_attachments_dir_for_harness,
+    AttachmentAccessGuard, staged_attachments_dir_for_harness,
 };
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter};
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
@@ -6958,3 +6958,5 @@ async fn assert_codex_direct_handle_rejects_options(host: &HeadlessHost, ws: &st
     );
     let _ = opened.handle.shutdown().await;
 }
+
+use auriga_host::harness_adapter::TranscriptAttachmentGuard;

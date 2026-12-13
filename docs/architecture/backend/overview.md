@@ -2,13 +2,13 @@
 
 第 1 至 3 节记录现行实现，第 4 节定义[分层复用与扩展边界](#4-分层复用与扩展边界)。实施安排见[后端模块迁移计划](../../plans/backend-refactor/overview.md)。
 
-本文定义 Auriga 后端 Rust 工作区 **11 个 Crate** 的模块职责、对外契约与单向依赖隔离边界，以及核心控制面（`auriga-control-plane`）内部的单向目录分层结构。总体拓扑见 [总体系统架构](../overview.md)，桌面前端模块见 [前端模块与样式架构](../frontend/overview.md)，工作区现状见 [README](../../../README.md)。
+本文定义 Auriga 后端 Rust 工作区 **12 个 Crate** 的模块职责、对外契约与单向依赖隔离边界，以及核心控制面（`auriga-control-plane`）内部的单向目录分层结构。总体拓扑见 [总体系统架构](../overview.md)，桌面前端模块见 [前端模块与样式架构](../frontend/overview.md)，工作区现状见 [README](../../../README.md)。
 
 追踪请求、事务与资源释放时查[核心业务执行流程](#3-核心业务执行流程)。编写 Rust 代码时查[后端编码规范](coding.md)，处理跨平台调用、任务与进程回收时查[平台与生命周期](platform.md)，接入驱动或调整能力探测时查[Harness 管控原则](harness.md)。
 
 ## 1. 工作区划分原则与依赖方向图
 
-后端按 **「存储事务物理隔离」**、**「平台系统调用与 `unsafe` 隔离」**、**「上下行协议解耦」** 与 **「远程暴露面最小化」** 四条边界组织为单向无环的 11-Crate Cargo Workspace。物理目录保持精简 `crates/<短名>`，Cargo `[package] name` 统一冠以 `auriga-*` 命名空间前缀，管理与应急 CLI 二进制名保持为 `auri`（见 [ADR-0018](../decisions.md)，依赖方向由 [workspace_dependency_rules.rs](../../../crates/host/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 在测试期强制守护）：
+后端按 **「存储事务物理隔离」**、**「平台系统调用与 `unsafe` 隔离」**、**「上下行协议解耦」** 与 **「远程暴露面最小化」** 四条边界组织为单向无环的 12-Crate Cargo Workspace。物理目录保持精简 `crates/<短名>`，Cargo `[package] name` 统一冠以 `auriga-*` 命名空间前缀，管理与应急 CLI 二进制名保持为 `auri`（见 [ADR-0018](../decisions.md)，依赖方向由 [workspace_dependency_rules.rs](../../../crates/host/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 在测试期强制守护）：
 
 ```mermaid
 flowchart BT
@@ -33,6 +33,10 @@ flowchart BT
   ControlStore["crates/control-store (auriga-control-store)<br/>控制库事务与快照"]
   Host --> ControlStore
   ControlStore --> Contract
+  DriverRuntime["auriga-harness-runtime<br/>驱动运行库"]
+  DriverRuntime --> DriverApi
+  DriverRuntime --> Driver
+  DriverRuntime --> Platform
   Driver --> Platform
   Transcript --> Contract
   Transcript --> Platform
@@ -41,6 +45,7 @@ flowchart BT
 
   Host --> Contract
   Host --> Platform
+  Host --> DriverRuntime
   Host --> Driver
   Host --> Transcript
   Host --> ControlPlane
@@ -96,7 +101,7 @@ flowchart BT
 宿主是汇聚后端模块的顶层二进制，负责装配适配器并管理其生命周期。
 
 - **运行时装配**。宿主持有 `host.lock`、任务树和脱敏日志。宿主将 `ControlStore` 端口适配到本地控制库，`SnapshotRecoverySource` 连接展示库，`RemoteBackend` 将远程网关接入控制面。启动环境和停机顺序见[平台生命周期](platform.md)。
-- **驱动适配**。`HarnessPort` 由 `src/harness_adapter/` 实现。`registry` 管理驱动顺序、前缀和生命周期钩子，`spi` 与 `descriptor` 定义扩展边界。`kernel` 处理协议中立的回合、审批、子代理、附件和清理，`topology` 区分独立进程与共享守护。`drivers/acp` 和 `drivers/codex` 不相互导入。参数校验、探测合并和换代遵循[管控原则](harness.md)。
+- **驱动适配**。宿主负责配置文件、附件授权与读取、运行库装配和 `HarnessPort` 类型转换。
 - **驱动装配**。通用 ACP 通过声明式配置接入。原生方言的协议实现归 `auriga-harness-protocol`，适配器、描述符和插件注册归宿主。主 ID、别名与内置 ACP ID 共享名称空间，前缀由主项独占。别名指向已有主项，取消和停机按后端实例去重。扩展点见 [ADR-0029](../decisions.md)与[驱动接入指南](../../../testing/guides/driver-conformance.md#新驱动如何接入)。共享业务模块不得按驱动硬编码。
 - **`auri` 管理与应急 CLI**：提供无头守护进程启停状态（`daemon`）、配对指纹审批与撤销（`device`）、远程网关热开关（`remote`）、一致性备份恢复（`backup`）与环境诊断（`doctor`），物理不含会话读写与权限审批入口；
 - **Tauri v2 桌面壳适配**：管理桌面窗口、本机守护进程拉起与 `AttachedOwnerPipe` 附着接入（及备选进程内通道），提供强制校验主窗口 `Origin` 与安全响应头的 `auriga-blob` 自定义协议流处理器；
@@ -125,6 +130,10 @@ flowchart BT
 ### 2.11 `auriga-client`（[crates/client](../../../crates/client/Cargo.toml)）
 
 本机通道和远程固定公钥的 TLS 1.3 WebSocket 每次连接各握手一次。桌面接管已握手传输，保留 TypeScript 请求匹配和订阅管理。独立应用使用 `Client`，调用方提供签名、重连与分页补齐，只确认已应用的时间线位置。断线后未回执命令结果未知，不自动重发。客户端不接入宿主数据库。
+
+### 2.12 驱动运行库（`auriga-harness-runtime`）
+
+`harness_adapter/registry` 管理登记与别名，运行库统一选择轨道并校验描述符和后端。`kernel` 处理回合、审批、子代理、附件和清理，`topology` 区分独立进程与共享守护。`drivers/acp` 和 `drivers/codex` 不相互导入。运行库只接收配置快照及受限附件读取能力，遵循[管控原则](harness.md)。
 
 ## 3. 核心业务执行流程
 

@@ -17,6 +17,14 @@ use serde_json::Value;
 /// 工作区成员 → 允许直接依赖的工作区成员（不含自身）。
 const RULES: &[(&str, &[&str])] = &[
     ("auriga-protocol", &[]),
+    (
+        "auriga-harness-runtime",
+        &[
+            "auriga-harness-api",
+            "auriga-harness-protocol",
+            "auriga-platform",
+        ],
+    ),
     ("auriga-harness-api", &[]),
     ("auriga-platform", &[]),
     ("auriga-client", &["auriga-protocol", "auriga-platform"]),
@@ -38,6 +46,7 @@ const RULES: &[(&str, &[&str])] = &[
             "auriga-protocol",
             "auriga-platform",
             "auriga-harness-api",
+            "auriga-harness-runtime",
             "auriga-client",
             "auriga-workspace",
             "auriga-control-store",

@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use auriga_control_plane::ports::harness::{
-    BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth,
-    HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, OpenedHarnessSession,
+    BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort,
 };
 use auriga_host::harness_adapter::descriptor::{GenericAcpDescriptor, HarnessDescriptor};
 use auriga_host::harness_adapter::drivers::acp::AcpBackend;
@@ -25,8 +24,7 @@ use auriga_host::harness_adapter::{
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
 use auriga_protocol::{
-    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessConfigUpdateParams,
-    HarnessIntegrationSource,
+    ContractErrorCategory, DriverTrackWire, HarnessConfigUpdateParams, HarnessIntegrationSource,
 };
 use tokio::sync::{Barrier, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -94,16 +92,20 @@ fn find_mock_codex_exe() -> PathBuf {
 
 struct DummySessionHandle;
 
-impl HarnessSessionHandle for DummySessionHandle {
-    fn prompt(&self, _: &str, _: &[String]) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+impl auriga_harness_api::HarnessSessionHandle for DummySessionHandle {
+    fn prompt(
+        &self,
+        _: &str,
+        _: &[String],
+    ) -> BoxFuture<'_, Result<(), auriga_harness_api::DriverError>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+    fn cancel(&self) -> BoxFuture<'_, Result<(), auriga_harness_api::DriverError>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+    fn shutdown(&self) -> BoxFuture<'_, Result<(), auriga_harness_api::DriverError>> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -145,22 +147,28 @@ impl HarnessDriverBackend for CountingNativeBackend {
 
     fn start_session(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    ) -> BoxFuture<
+        '_,
+        Result<auriga_harness_api::OpenedHarnessSession, auriga_harness_api::DriverError>,
+    > {
+        Box::pin(async { Err(auriga_harness_api::DriverError::CapabilityUnsupported) })
     }
 
     fn resume_session(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         native_session_id: String,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+    ) -> BoxFuture<
+        '_,
+        Result<auriga_harness_api::OpenedHarnessSession, auriga_harness_api::DriverError>,
+    > {
         self.resume.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {
             let (_tx, rx) = mpsc::channel(1);
-            Ok(OpenedHarnessSession {
+            Ok(auriga_harness_api::OpenedHarnessSession {
                 native_session_id: Some(native_session_id),
                 handle: Arc::new(DummySessionHandle),
                 events: rx,
@@ -174,12 +182,18 @@ impl HarnessDriverBackend for CountingNativeBackend {
 
     fn list_external_sessions(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _cursor: Option<String>,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
+    ) -> BoxFuture<
+        '_,
+        Result<
+            auriga_harness_runtime::external::ExternalSessionPage,
+            auriga_harness_api::DriverError,
+        >,
+    > {
         Box::pin(async {
-            Ok(ExternalSessionPage {
+            Ok(auriga_harness_runtime::external::ExternalSessionPage {
                 sessions: Vec::new(),
                 next_cursor: None,
             })
@@ -188,41 +202,47 @@ impl HarnessDriverBackend for CountingNativeBackend {
 
     fn preview_external_session(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _native_session_id: String,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
+    ) -> BoxFuture<
+        '_,
+        Result<
+            auriga_harness_runtime::external::ExternalPreviewResult,
+            auriga_harness_api::DriverError,
+        >,
+    > {
         self.preview.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async { Ok(ExternalPreviewResult::default()) })
+        Box::pin(async { Ok(auriga_harness_runtime::external::ExternalPreviewResult::default()) })
     }
 
     fn delete_native_session(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _native_session_id: String,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
+    ) -> BoxFuture<'_, Result<bool, auriga_harness_api::DriverError>> {
         self.delete.fetch_add(1, Ordering::Relaxed);
         Box::pin(async { Ok(true) })
     }
 
     fn fork_thread(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         source_native_session_id: String,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+    ) -> BoxFuture<'_, Result<String, auriga_harness_api::DriverError>> {
         self.fork.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move { Ok(format!("{source_native_session_id}-forked")) })
     }
 
     fn revert_thread(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _native_session_id: String,
         _before_native_turn_id: String,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+    ) -> BoxFuture<'_, Result<(), auriga_harness_api::DriverError>> {
         self.revert.fetch_add(1, Ordering::Relaxed);
         Box::pin(async { Ok(()) })
     }
@@ -897,16 +917,16 @@ impl HarnessDriverBackend for SlowProbeBackend {
         DriverTrack::Native
     }
 
-    fn capabilities_for(&self, _harness_id: &str) -> HarnessCapabilities {
+    fn capabilities_for(&self, _harness_id: &str) -> auriga_harness_api::HarnessCapabilities {
         let models = if self.refreshed.load(Ordering::Acquire) {
             vec![format!("model-{}", self.id)]
         } else {
             Vec::new()
         };
-        HarnessCapabilities {
-            driver_track: DriverTrackWire::Native,
+        auriga_harness_api::HarnessCapabilities {
+            driver_track: auriga_harness_api::DriverTrack::Native,
             models,
-            ..HarnessCapabilities::default()
+            ..auriga_harness_api::HarnessCapabilities::default()
         }
     }
 
@@ -928,10 +948,10 @@ impl HarnessDriverBackend for SlowProbeBackend {
         &'a self,
         _harness_id: &'a str,
         runtime: &'a DriverRuntimeConfig,
-    ) -> BoxFuture<'a, Result<Option<String>, ContractErrorCategory>> {
+    ) -> BoxFuture<'a, Result<Option<String>, auriga_harness_api::DriverError>> {
         Box::pin(async move {
             if runtime.shutdown_token.is_cancelled() {
-                return Err(ContractErrorCategory::InternalUnavailable);
+                return Err(auriga_harness_api::DriverError::InternalUnavailable);
             }
             self.metrics.enter_probe(self.delay_ms).await;
             Ok(Some(format!("ver-{}", self.id)))
@@ -940,46 +960,64 @@ impl HarnessDriverBackend for SlowProbeBackend {
 
     fn start_session(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    ) -> BoxFuture<
+        '_,
+        Result<auriga_harness_api::OpenedHarnessSession, auriga_harness_api::DriverError>,
+    > {
+        Box::pin(async { Err(auriga_harness_api::DriverError::CapabilityUnsupported) })
     }
 
     fn resume_session(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _native_session_id: String,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    ) -> BoxFuture<
+        '_,
+        Result<auriga_harness_api::OpenedHarnessSession, auriga_harness_api::DriverError>,
+    > {
+        Box::pin(async { Err(auriga_harness_api::DriverError::CapabilityUnsupported) })
     }
 
     fn list_external_sessions(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _cursor: Option<String>,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    ) -> BoxFuture<
+        '_,
+        Result<
+            auriga_harness_runtime::external::ExternalSessionPage,
+            auriga_harness_api::DriverError,
+        >,
+    > {
+        Box::pin(async { Err(auriga_harness_api::DriverError::CapabilityUnsupported) })
     }
 
     fn preview_external_session(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _native_session_id: String,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    ) -> BoxFuture<
+        '_,
+        Result<
+            auriga_harness_runtime::external::ExternalPreviewResult,
+            auriga_harness_api::DriverError,
+        >,
+    > {
+        Box::pin(async { Err(auriga_harness_api::DriverError::CapabilityUnsupported) })
     }
 
     fn delete_native_session(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _native_session_id: String,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    ) -> BoxFuture<'_, Result<bool, auriga_harness_api::DriverError>> {
+        Box::pin(async { Err(auriga_harness_api::DriverError::CapabilityUnsupported) })
     }
 }
 

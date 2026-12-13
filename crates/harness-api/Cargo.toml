@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+serde.workspace = true
 # 只引入通道，避免继承工作区执行器与网络特性。
 tokio = { version = "1.45.0", default-features = false, features = ["sync"] }
 

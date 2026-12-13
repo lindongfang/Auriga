@@ -379,6 +379,32 @@ impl std::fmt::Display for ConfigLoadError {
 impl std::error::Error for ConfigLoadError {}
 
 impl HarnessRuntimeStore {
+    pub(crate) fn launch_snapshot(
+        &self,
+    ) -> auriga_harness_runtime::harness_guardrails::HarnessRuntimeStore {
+        use auriga_harness_runtime::harness_guardrails::{HarnessRuntimeStore, LaunchSettings};
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        HarnessRuntimeStore {
+            data_dir: self.data_dir().map(Path::to_owned),
+            entries: state
+                .entries
+                .iter()
+                .map(|(id, e)| {
+                    (
+                        id.clone(),
+                        LaunchSettings {
+                            enabled: e.enabled,
+                            custom_program: e.custom_program.clone(),
+                            custom_args: e.custom_args.clone(),
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
     /// 构建纯内存默认存储（全新冷启动状态：空已集成清单，等待按需自动发现）。
     #[must_use]
     pub fn in_memory() -> Self {

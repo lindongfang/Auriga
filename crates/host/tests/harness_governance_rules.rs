@@ -14,10 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use auriga_control_plane::ports::harness::{
-    BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessLaunchSpec, HarnessPort,
-    OpenedHarnessSession,
-};
+use auriga_control_plane::ports::harness::{BoxFuture, HarnessLaunchSpec, HarnessPort};
 use auriga_host::harness_adapter::descriptor::{GenericAcpDescriptor, HarnessDescriptor};
 use auriga_host::harness_adapter::drivers::{
     acp::AcpBackend, builtin_catalog_descriptors, builtin_plugin_registry, codex::CodexDriverPlugin,
@@ -546,11 +543,14 @@ fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// 校验纯冷态下的 `HarnessCapabilities` 不得返回任何静态假模型兜底名单。
-fn check_cold_capabilities(harness_id: &str, caps: &HarnessCapabilities) -> Result<(), String> {
-    if !caps.models.is_empty() || caps.default_model.is_some() {
+fn check_cold_capabilities(
+    harness_id: &str,
+    models: &[String],
+    default_model: Option<&str>,
+) -> Result<(), String> {
+    if !models.is_empty() || default_model.is_some() {
         return Err(format!(
-            "{harness_id}: 纯冷态禁止返回静态假模型名单或默认模型（models={:?}, default_model={:?}）",
-            caps.models, caps.default_model
+            "{harness_id}: 纯冷态禁止返回静态假模型名单或默认模型（models={models:?}, default_model={default_model:?}）"
         ));
     }
     Ok(())
@@ -580,47 +580,65 @@ impl HarnessDriverBackend for MissingBinaryNativeBackend {
 
     fn start_session(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+    ) -> BoxFuture<
+        '_,
+        Result<auriga_harness_api::OpenedHarnessSession, auriga_harness_api::DriverError>,
+    > {
         self.start_calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+        Box::pin(async { Err(auriga_harness_api::DriverError::CapabilityUnsupported) })
     }
 
     fn resume_session(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _native_session_id: String,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    ) -> BoxFuture<
+        '_,
+        Result<auriga_harness_api::OpenedHarnessSession, auriga_harness_api::DriverError>,
+    > {
+        Box::pin(async { Err(auriga_harness_api::DriverError::CapabilityUnsupported) })
     }
 
     fn list_external_sessions(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _cursor: Option<String>,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    ) -> BoxFuture<
+        '_,
+        Result<
+            auriga_harness_runtime::external::ExternalSessionPage,
+            auriga_harness_api::DriverError,
+        >,
+    > {
+        Box::pin(async { Err(auriga_harness_api::DriverError::CapabilityUnsupported) })
     }
 
     fn preview_external_session(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _native_session_id: String,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    ) -> BoxFuture<
+        '_,
+        Result<
+            auriga_harness_runtime::external::ExternalPreviewResult,
+            auriga_harness_api::DriverError,
+        >,
+    > {
+        Box::pin(async { Err(auriga_harness_api::DriverError::CapabilityUnsupported) })
     }
 
     fn delete_native_session(
         &self,
-        _spec: HarnessLaunchSpec,
+        _spec: auriga_harness_api::HarnessLaunchSpec,
         _native_session_id: String,
         _runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
-        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    ) -> BoxFuture<'_, Result<bool, auriga_harness_api::DriverError>> {
+        Box::pin(async { Err(auriga_harness_api::DriverError::CapabilityUnsupported) })
     }
 }
 
@@ -784,6 +802,7 @@ fn production_driver_sources_contain_no_unsolicited_tuning_flags() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scan_roots = [
         "crates/host/src/harness_adapter",
+        "crates/harness-runtime/src",
         "crates/harness-protocol/src",
     ];
     let mut files = Vec::new();
@@ -891,7 +910,7 @@ async fn cold_start_capabilities_never_return_static_fallback_models() {
     let acp = AcpBackend::new(Arc::clone(&commands));
     for id in ["pi", "agy", "custom-acp"] {
         let caps = acp.capabilities_with_env(id, &empty_env);
-        if let Err(err) = check_cold_capabilities(id, &caps) {
+        if let Err(err) = check_cold_capabilities(id, &caps.models, caps.default_model.as_deref()) {
             panic!("{err}");
         }
     }
@@ -905,7 +924,9 @@ async fn cold_start_capabilities_never_return_static_fallback_models() {
             .backend_for(&plugin_id)
             .unwrap_or_else(|| panic!("已注册插件 {plugin_id} 缺少后端实例"));
         let caps = backend.capabilities_with_env(&plugin_id, &empty_env);
-        if let Err(err) = check_cold_capabilities(&plugin_id, &caps) {
+        if let Err(err) =
+            check_cold_capabilities(&plugin_id, &caps.models, caps.default_model.as_deref())
+        {
             panic!("{err}");
         }
     }
@@ -933,7 +954,11 @@ async fn cold_start_capabilities_never_return_static_fallback_models() {
             "隔离空环境下 {} 不应命中本机可执行文件",
             entry.harness_id
         );
-        if let Err(err) = check_cold_capabilities(&entry.harness_id, &entry.capabilities) {
+        if let Err(err) = check_cold_capabilities(
+            &entry.harness_id,
+            &entry.capabilities.models,
+            entry.capabilities.default_model.as_deref(),
+        ) {
             panic!("{err}");
         }
     }
@@ -941,19 +966,33 @@ async fn cold_start_capabilities_never_return_static_fallback_models() {
 
 #[test]
 fn cold_capabilities_guard_self_check_rejects_static_model_fallback() {
-    assert!(check_cold_capabilities("clean", &HarnessCapabilities::default()).is_ok());
+    assert!(check_cold_capabilities("clean", &[], None).is_ok());
 
     let with_static_list = HarnessCapabilities {
         models: vec!["gpt-5.4".to_owned()],
         ..HarnessCapabilities::default()
     };
-    assert!(check_cold_capabilities("bad-list", &with_static_list).is_err());
+    assert!(
+        check_cold_capabilities(
+            "bad-list",
+            &with_static_list.models,
+            with_static_list.default_model.as_deref()
+        )
+        .is_err()
+    );
 
     let with_default_model = HarnessCapabilities {
         default_model: Some("gpt-5.4".to_owned()),
         ..HarnessCapabilities::default()
     };
-    assert!(check_cold_capabilities("bad-default", &with_default_model).is_err());
+    assert!(
+        check_cold_capabilities(
+            "bad-default",
+            &with_default_model.models,
+            with_default_model.default_model.as_deref()
+        )
+        .is_err()
+    );
 }
 
 #[tokio::test]
@@ -1189,7 +1228,10 @@ fn scan_native_plugin_literals_source(
             continue;
         }
         for rule in rules {
-            let owned_dir_prefix = format!("crates/host/src/harness_adapter/drivers/{}/", rule.id);
+            let owned_dir_prefix = format!(
+                "crates/harness-runtime/src/harness_adapter/drivers/{}/",
+                rule.id
+            );
             if rel_path.starts_with(&owned_dir_prefix) {
                 continue;
             }
@@ -1240,6 +1282,7 @@ fn host_sources_isolate_registered_native_plugin_literals() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     collect_rust_files(&repo_root.join("crates/host/src"), &mut files);
+    collect_rust_files(&repo_root.join("crates/harness-runtime/src"), &mut files);
     assert!(
         files.len() >= 15,
         "预期扫描 crates/host/src/ 生产源码数 >= 15，实际为 {}",
@@ -1315,8 +1358,8 @@ fn native_prefix_ownership_leaves_no_vendor_literals_in_spi() {
         ["codex", "first", "nested", "second"]
     );
     let hits = scan_native_plugin_literals_source(
-        "crates/host/src/harness_adapter/spi.rs",
-        include_str!("../src/harness_adapter/spi.rs"),
+        "crates/harness-runtime/src/harness_adapter/spi.rs",
+        include_str!("../../harness-runtime/src/harness_adapter/spi.rs"),
         &rules,
     );
     assert!(hits.is_empty(), "{hits:?}");
@@ -1326,9 +1369,9 @@ fn native_prefix_ownership_leaves_no_vendor_literals_in_spi() {
 fn mixed_catalog_checks_shared_and_acp_sources_against_native_rules_only() {
     let rules = mixed_catalog_rules();
     for path in [
-        "crates/host/src/harness_adapter/spi.rs",
-        "crates/host/src/harness_adapter/drivers/mod.rs",
-        "crates/host/src/harness_adapter/drivers/acp/backend.rs",
+        "crates/harness-runtime/src/harness_adapter/spi.rs",
+        "crates/harness-runtime/src/harness_adapter/drivers/mod.rs",
+        "crates/harness-runtime/src/harness_adapter/drivers/acp/backend.rs",
     ] {
         let scan = |source: &str| scan_native_plugin_literals_source(path, source, &rules);
         assert!(scan(r#"let _ = ("shared", "AURIGA_SHARED_ACP_CMD", "acp:session");"#).is_empty());
@@ -1353,7 +1396,7 @@ fn nested_prefix_ownership_does_not_mask_a_separate_short_prefix() {
     let rules = mixed_catalog_rules();
     let scan = |driver, source| {
         scan_native_plugin_literals_source(
-            &format!("crates/host/src/harness_adapter/drivers/{driver}/plugin.rs"),
+            &format!("crates/harness-runtime/src/harness_adapter/drivers/{driver}/plugin.rs"),
             source,
             &rules,
         )
@@ -1406,7 +1449,7 @@ fn native_plugin_literal_guard_self_check_enforces_rules_and_markers() {
     "#;
     assert!(
         scan_native_plugin_literals_source(
-            "crates/host/src/harness_adapter/drivers/codex/plugin.rs",
+            "crates/harness-runtime/src/harness_adapter/drivers/codex/plugin.rs",
             benign_owned_driver,
             &rules,
         )
@@ -1476,7 +1519,7 @@ enum CrossImportLayer {
 impl CrossImportLayer {
     fn root_rel(self) -> &'static str {
         match self {
-            Self::Drivers => "crates/host/src/harness_adapter/drivers",
+            Self::Drivers => "crates/harness-runtime/src/harness_adapter/drivers",
             Self::Engines => "crates/harness-protocol/src/engines",
         }
     }
