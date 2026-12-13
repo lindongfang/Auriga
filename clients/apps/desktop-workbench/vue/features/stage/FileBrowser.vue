@@ -20,7 +20,7 @@ const doc = shallowRef<CodeDocument>();
 const root = ref<HTMLElement>();
 const last = shallowRef<Entry>();
 const isLoading = ref(true);
-const requested = parseLineRefSpec(props.target ?? "");
+const requested = props.target ? parseLineRefSpec("@" + props.target) : undefined;
 const filtered = computed(() => rows.value.filter(entry => entry.path.toLowerCase().includes(query.value.toLowerCase())));
 let current: AbortController | undefined;
 let disposed = false;
@@ -77,12 +77,16 @@ function back() {
     (button ?? root.value)?.focus();
   });
 }
+const review = ref<InstanceType<typeof CodeReview>>();
+function escape() {
+  if (!opened.value) return false;
+  if (!review.value?.escape()) back();
+  return true;
+}
+defineExpose({ escape });
 function keydown(event: KeyboardEvent) {
   if (event.isComposing || !opened.value) return;
-  if (event.key === "Escape") {
-    event.stopPropagation();
-    back();
-  } else if (!(event.target instanceof HTMLInputElement) && ["[", "]"].includes(event.key)) {
+  if (!(event.target instanceof HTMLInputElement) && ["[", "]"].includes(event.key)) {
     event.preventDefault();
     const index = filtered.value.indexOf(opened.value);
     if (index < 0) return;
@@ -109,7 +113,7 @@ function keydown(event: KeyboardEvent) {
       <button @click="back">返回{{ history ? "变更" : "文件列表" }}</button>
       <strong>{{ opened.path }}</strong>
       <p v-if="warning" role="alert">{{ warning }}</p>
-      <CodeReview v-else-if="doc" :key="rows.indexOf(opened)" :doc="doc" :entry="opened" :turn="actions.turn"
+      <CodeReview ref="review" v-else-if="doc" :key="rows.indexOf(opened)" :doc="doc" :entry="opened" :turn="actions.turn"
                   :initial="requested?.path === opened.path ? requested : null" @cited="emit('cited')" />
       <p v-else>正在读取文件…</p>
     </template>

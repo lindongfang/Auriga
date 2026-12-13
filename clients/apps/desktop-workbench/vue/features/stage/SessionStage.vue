@@ -10,6 +10,8 @@ import { projectStage } from "./projection";
 const props = defineProps<{ timeline: Timeline; page: string; session: string; actions: Management; target?: string | undefined; inspect?: string | undefined }>();
 defineEmits<{ close: []; cited: []; select: [page: string] }>();
 const { view, dispose } = projectStage(props.timeline.index, props.inspect);
+const browser = ref<InstanceType<typeof FileBrowser>>();
+defineExpose({ escape: () => browser.value?.escape() });
 const close = ref<HTMLButtonElement>();
 const snapshot = shallowRef<{ files: Snapshot[]; index: number }>();
 let source: HTMLElement | undefined;
@@ -41,7 +43,7 @@ onBeforeUnmount(dispose);
         <button v-for="tab in ['文件','任务','变更','子代理']" :key="tab" :aria-pressed="page === tab"
                 @click="$emit('select', tab)">{{ tab }}</button>
       </nav>
-      <FileBrowser v-if="page === '文件' || (page === '变更' && snapshot)" :session="session" :actions="actions"
+      <FileBrowser ref="browser" v-if="page === '文件' || (page === '变更' && snapshot)" :session="session" :actions="actions"
                    :history="page === '变更' ? snapshot : undefined" :target="target" @back="back" @cited="$emit('cited')" />
       <div v-if="page !== '文件'" v-show="!snapshot">
       <p>仅显示已载入的会话记录</p>

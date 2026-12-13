@@ -11,6 +11,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
   const id = row.sessionId;
   const state = draft(row, saved);
   let feed: Feed;
+  let visible = false;
   let listing: Promise<void> | undefined;
   let dispatched = false;
 
@@ -155,14 +156,15 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     effort(value: string) {
       if (ready() && (!value || state.row.options?.efforts.includes(value))) state.effort = value;
     },
-    bind(current: Feed) { feed = current; },
+    bind(current: Feed) { feed = current; visible = true; },
+    unbind() { visible = false; },
     edit(text: string) {
       if (state.locked) return;
       state.text = text;
       state.notice = "";
     },
     cite(path: string, start: number | null, end: number | null, question: string) {
-      if (!ready() || !relativeFile(path)) return false;
+      if (!visible || !ready() || !relativeFile(path)) return false;
       if (start === null && end !== null) return false;
       if (start !== null && (!Number.isSafeInteger(start) || start < 1 || end == null ||
           !Number.isSafeInteger(end) || end < start)) return false;

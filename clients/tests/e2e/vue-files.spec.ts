@@ -11,7 +11,7 @@ async function candidate(page: Page) {
     const remote = { nodeId: "R", label: "远端", status: "connected", grantedScope: "remote_client",
       connectionGeneration: 1, acceptedFeatures: [] };
     const row = { sessionId: "a", title: "Atlas", generation: "g", isRunning: false };
-    const files = ["src/a.ts", "slow", "removed", "binary", "large", "blob"].map(path => ({
+    const files = ["src/a.ts", "slow", "removed", "binary", "large", "blob", "@scope/a.ts", "scope/a.ts"].map(path => ({
       path, changeKind: path === "removed" ? "deleted" : "modified",
     }));
     const calls: string[] = [];
@@ -42,7 +42,7 @@ async function candidate(page: Page) {
         },
         async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
           frame: { type: string; subscriptionId: string; target: { kind: string }; requestId: string;
-            command: { action: string; payload: { sessionId: string; path: string; includeBase: boolean } } } }) {
+            command: { action: string; payload: { sessionId: string; path: string; includeBase: boolean; includeArchived?: boolean } } } }) {
           if (cmd === "plugin:event|listen") {
             listeners.set(args.event, args.handler);
             return args.handler;
@@ -55,7 +55,9 @@ async function candidate(page: Page) {
           const { action, payload } = f.command;
           calls.push(action);
           const { sessionId, path } = payload;
-          const data = action === "session_list" ? { sessions: [row] }
+          const data = action === "session_list" ? { sessions: payload.includeArchived
+            ? [{ ...row, archived: true, title: "Stored", sessionId: "arch" }]
+            : [row, { ...row, title: "Other", sessionId: "b" }] }
             : action === "session_history_page" ? { sessionId, generation: "g", persistedWatermarkSeq: 1,
               nextCursorTurn: null, hasWriteGap: false, items: [{ itemKey: "diff", kind: "file_diff", text: "",
                 turnIndex: 1, stamp: { generation: "g", eventSeq: 1, anchorSeq: 1 },
@@ -152,6 +154,32 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     expect(errors).toEqual([]);
   });
 
+  test("VFIL-003 文件名保留首个 @，归档只能查看", async ({ page }) => {
+    const { open, button, stage, errors } = await candidate(page);
+    await open();
+    await button("@scope/a.ts").click();
+    await button("新版第 2 行").click();
+    await button("引用回对话").click();
+    await button("@@scope/a.ts:L2").click();
+    await expect(button("@scope/a.ts")).toHaveAttribute("aria-current", "true");
+    await expect(stage.locator(".chosen")).toHaveCount(1);
+    await button("关闭协作区").click();
+    await button("返回列表").click();
+    await button("Other").click();
+    await expect(page.getByLabel("消息正文")).toHaveValue("");
+    await expect(button("@@scope/a.ts:L2")).toHaveCount(0);
+    await button("返回列表").click();
+    await button("已归档").click();
+    await button("Stored").click();
+    await open();
+    await button("src/a.ts").click();
+    await button("新版第 2 行").click();
+    await expect(button("引用回对话")).toBeDisabled();
+    await expect(button("引用整份文件")).toBeDisabled();
+    await expect(page.getByLabel("消息正文")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test("VFIL-003 选区、复制、引用和逐层返回", async ({ page }) => {
     const { open, button, probe, stage, errors } = await candidate(page);
     const input = page.getByLabel("消息正文");
@@ -173,8 +201,11 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await stage.locator(".del span").first().click();
     await expect(stage).toContainText("@src/a.ts:L2-L5");
     await button("页内搜索").click();
+    await page.getByLabel("筛选文件").focus();
     await page.keyboard.press("Escape");
     await expect(page.getByLabel("查找代码")).toHaveCount(0);
+    await expect(stage).toContainText("@src/a.ts:L2-L5 · 4 行");
+    await button("关闭协作区").focus();
     await page.keyboard.press("Escape");
     await expect(stage.locator(".chosen")).toHaveCount(0);
     await page.keyboard.press("Escape");

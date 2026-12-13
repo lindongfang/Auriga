@@ -1,10 +1,48 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { readTextBlob } from "../../apps/desktop-workbench/vue/backend/blob";
-import { setup } from "../support/session-bridge";
+import { windowTurns } from "../../apps/desktop-workbench/vue/actions/turn";
+import { sessionActions } from "../../apps/desktop-workbench/vue/actions/management";
+import type { Feed } from "../../apps/desktop-workbench/vue/actions/streams";
+import { setup, history, side } from "../support/session-bridge";
 import { relativeFile } from "../../apps/desktop-workbench/vue/shared/review";
 import { readDocument } from "../../apps/desktop-workbench/vue/features/stage/files";
 
 afterEach(() => { vi.unstubAllGlobals(); });
+
+it("VFIL-003 非法引用、切换会话和撤权后保留原草稿", async () => {
+  const f = await setup(true);
+  const turns = windowTurns();
+  const api = f.directory.sessions("R", f.node().epoch)!;
+  const feeds = new Map<string, Feed>();
+  const sync = () => turns.sync(f.node(), api, feeds);
+  const actions = sessionActions("R", api, () => f.node().sessions, feeds, sync());
+  const read = async (id: string) => {
+    const pending = actions.read(f.node().sessions.find(r => r.sessionId === id)!);
+    f.reply("session_history_page", { ...history(), sessionId: id });
+    f.reply("session_subagents_list", { ...side, sessionId: id });
+    await pending;
+    return actions.turn!;
+  };
+  const a = await read("s");
+  a.edit("draft");
+  expect(a.cite("a.ts", 2, 3, "")).toBe(true);
+  for (const [start, end] of [[0, 1], [-1, 2], [1.5, 2], [3, 2], [null, 1], [1, null]] as const) {
+    expect(a.cite("b.ts", start, end, "invalid")).toBe(false);
+  }
+  expect(a.cite("../outside", 1, 1, "invalid")).toBe(false);
+  const b = await read("b");
+  expect(a.cite("stale", 1, 1, "stale")).toBe(false);
+  expect(a.state).toMatchObject({ text: "draft", references: ["a.ts:L2-L3"] });
+  expect(b.state).toMatchObject({ text: "", references: [] });
+  expect(b.cite("b.ts", null, null, "next")).toBe(true);
+  f.fire("remote-node-state", { ...f.snapshot, grantedScope: "remote_notifier" });
+  sync();
+  expect(b.cite("late", 1, 1, "late")).toBe(false);
+  expect(b.state).toMatchObject({ text: "next", references: ["b.ts"] });
+  actions.dispose();
+  turns.dispose();
+  f.dispose();
+});
 
 const cap = 512 * 1024;
 it.each(["Windows", "Linux", "Macintosh"])("VFIL-001 节点与跨段 UTF-8 %s", async userAgent => {

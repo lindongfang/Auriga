@@ -83,9 +83,13 @@ watch(() => s.selected?.sessionId, async id => {
   if (id) detail.value?.focus();
   else exit.value?.focus();
 });
+const stage = ref<InstanceType<typeof SessionStage>>();
 function back() {
   if (s.editor || s.submitting) return;
-  if (page.value) return closeStage();
+  if (page.value) {
+    if (!stage.value?.escape()) closeStage();
+    return;
+  }
   if (search.value && !s.selected) { search.value = ""; return; }
   if (s.selected) props.actions.back();
   else emit("leave");
@@ -99,7 +103,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
 </script>
 
 <template>
-  <div ref="root" class="workspace" :class="{ reading: s.selected }" @keydown.esc.stop="back">
+  <div ref="root" class="workspace" :class="{ reading: s.selected }" @keydown.esc.stop="!$event.isComposing && back()">
     <WorkbenchLayout modal-stage :geometry="geometry" :sidebar="side" :stage="!!page" :list-only="!geometry.dockLeft && !s.selected"
                      @left="left = $event" @right="right = $event" @dismiss="closeStage">
       <template #rail>
@@ -167,7 +171,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
         <div v-else class="empty"><MessageSquare :size="28" />选择会话查看历史快照</div>
       </section>
       <template #stage>
-        <SessionStage v-if="page && s.timeline && s.selected" :key="JSON.stringify([page, inspectKey, targetPath])"
+        <SessionStage ref="stage" v-if="page && s.timeline && s.selected" :key="JSON.stringify([page, inspectKey, targetPath])"
                       :target="targetPath" :session="s.selected.sessionId" :actions="actions" @cited="cited"
                       :page="page" :inspect="inspectKey" :timeline="s.timeline" @close="closeStage" @select="targetPath = undefined; page = $event" />
       </template>

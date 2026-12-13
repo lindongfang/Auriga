@@ -93,14 +93,16 @@ function keydown(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
     event.preventDefault();
     find();
-  } else if (event.key === "Escape" && (finding.value || selection.value.anchor !== null)) {
-    event.preventDefault();
-    event.stopPropagation();
-    if (finding.value) { finding.value = false; query.value = ""; }
-    else { selection.value = empty; question.value = ""; }
-    root.value?.focus();
   }
 }
+function escape() {
+  if (finding.value) { finding.value = false; query.value = ""; }
+  else if (selection.value.anchor !== null) { selection.value = empty; question.value = ""; }
+  else return false;
+  root.value?.focus();
+  return true;
+}
+defineExpose({ escape });
 function choose(n: number, shift: boolean) {
   selection.value = computeNextLineSelection(selected.value, selection.value.anchor, n, shift);
   message.value = "";

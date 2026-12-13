@@ -21,6 +21,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
   function clear() {
     if (selected && feeds.get(selected.row.sessionId) !== selected) selected.dispose();
     selected = null;
+    turn?.unbind();
     turn = undefined;
     approvals = undefined;
     state.selected = null;
