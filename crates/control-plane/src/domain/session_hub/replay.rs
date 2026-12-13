@@ -116,7 +116,7 @@ impl ActorContext {
             return;
         };
         if let (Some(bus), Some(kind)) = (self.extensions.get(), notification) {
-            bus.publish(&self.session_id, stamp, kind);
+            self.publisher.publish(bus, &self.session_id, stamp, kind);
         }
         let anchor_seq = stamp.anchor_seq().get();
         let created_at_ms = match delta.created_at_ms {

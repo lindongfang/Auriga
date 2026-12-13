@@ -1,5 +1,5 @@
 //! 每个接收者各自轮询已持久化的到期项，唤醒信号只用于减少延迟。
-use super::api::{API_VERSION, Declaration, Event, Receipt, Subscriber};
+use super::api::{API_VERSION, Declaration, Event, Receipt, Reception, Subscriber};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
@@ -8,6 +8,7 @@ use std::{
 use tokio::{sync::Notify, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+#[derive(Clone)]
 pub struct Delivery {
     pub event: Event,
     pub epoch: i64,
@@ -15,8 +16,11 @@ pub struct Delivery {
 }
 pub trait Outbox: Send + Sync + 'static {
     /// 接收任务的存活范围。退出或取消时同步关闭渠道。
-    fn online(&self, _id: &str) -> CancellationToken {
-        CancellationToken::new()
+    fn online(&self, _id: &str) -> Option<CancellationToken> {
+        Some(CancellationToken::new())
+    }
+    fn begin(&self, _id: &str, item: &Delivery, receiver: &dyn Subscriber) -> Option<Reception> {
+        (!item.cancelled.is_cancelled()).then(|| receiver.receive(item.event.clone()))
     }
     /// 交付前复核世代和授权。存储操作在阻塞线程执行。
     fn next(&self, id: &str) -> Option<Delivery>;
@@ -89,7 +93,10 @@ async fn worker(
     wake: Arc<Notify>,
     stop: CancellationToken,
 ) {
-    let _lifetime = source.online(&id).drop_guard();
+    let Some(lifetime) = source.online(&id) else {
+        return;
+    };
+    let _lifetime = lifetime.drop_guard();
     while !stop.is_cancelled() {
         let notified = wake.notified();
         let db = source.clone();
@@ -105,7 +112,7 @@ async fn worker(
             }
             continue;
         };
-        let accepted = deliver(receiver.clone(), &item, &stop).await;
+        let accepted = deliver(source.clone(), id.clone(), receiver.clone(), &item, &stop).await;
         if stop.is_cancelled() {
             break;
         }
@@ -125,15 +132,24 @@ async fn worker(
     }
 }
 
-async fn deliver(receiver: Arc<dyn Subscriber>, item: &Delivery, stop: &CancellationToken) -> bool {
-    let event = item.event.clone();
+async fn deliver(
+    source: Arc<dyn Outbox>,
+    id: String,
+    receiver: Arc<dyn Subscriber>,
+    item: &Delivery,
+    stop: &CancellationToken,
+) -> bool {
+    let copy = item.clone();
     let cancel = item.cancelled.clone();
     let shutdown = stop.clone();
     let mut callback = tokio::spawn(async move {
         if cancel.is_cancelled() || shutdown.is_cancelled() {
             return Receipt::Retry;
         }
-        receiver.receive(event).await
+        let Some(future) = source.begin(&id, &copy, receiver.as_ref()) else {
+            return Receipt::Retry;
+        };
+        future.await
     });
     tokio::select! {
     biased;

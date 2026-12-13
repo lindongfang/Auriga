@@ -11,6 +11,8 @@ pub mod blob_ingress;
 pub mod control_store;
 #[path = "extensions.rs"]
 mod extensions;
+#[cfg(feature = "test-support")]
+pub use extensions::probe as extension_probe;
 
 #[path = "harness_adapter/mod.rs"]
 pub mod harness_adapter;

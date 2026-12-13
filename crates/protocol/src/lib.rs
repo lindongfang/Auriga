@@ -2746,6 +2746,7 @@ pub struct ExtensionCommand {
     pub node_id: String,
     pub extension_id: String,
     pub operation: ExtensionOp,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub kind: Option<ExtensionKind>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -9017,3 +9018,19 @@ mod json_schema {
 }
 
 pub mod sideband;
+
+#[test]
+fn roext_003_extension_wire() {
+    let mut command = serde_json::json!({"action":"read_only_extension","payload":{"nodeId":"n","extensionId":"counter","operation":"status"}});
+    let parsed = serde_json::from_value::<CommandPayload>(command.clone()).unwrap();
+    command["payload"]["kind"] = serde_json::Value::Null;
+    assert_eq!(serde_json::to_value(parsed).unwrap(), command);
+    command["payload"]["operation"] = "grant".into();
+    for kind in ["turn_completed", "turn_failed", "approval_pending"] {
+        command["payload"]["kind"] = kind.into();
+        let parsed = serde_json::from_value::<CommandPayload>(command.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), command);
+    }
+    command["payload"]["kind"] = "message_body".into();
+    assert!(serde_json::from_value::<CommandPayload>(command).is_err());
+}

@@ -236,7 +236,7 @@ impl ActorContext {
                 self.fail_close_pending_approvals_for_failure();
                 self.fail_close_pending_elicitations_for_failure();
                 self.attention.transition_session_failed(&self.session_id);
-                self.emit_failed_delta(category, message);
+                self.emit_failed_delta(category, message, self.active_run_id.is_some());
                 self.advance_turn_past_active();
                 self.drain_queued_prompts_as_cancelled();
                 self.release_hot();
@@ -380,11 +380,11 @@ impl ActorContext {
                     DispatchPromptError::BeforeUserPrompt(cat) => {
                         self.queued_prompts.push_front(fallback);
                         self.drain_queued_prompts_as_cancelled();
-                        self.emit_failed_delta(cat.into(), "派发排队提示词失败".to_owned());
+                        self.emit_failed_delta(cat.into(), "派发排队提示词失败".to_owned(), true);
                         self.turn_index = self.turn_index.saturating_add(1);
                     }
                     DispatchPromptError::AfterUserPrompt(cat) => {
-                        self.emit_failed_delta(cat, "派发排队提示词失败".to_owned());
+                        self.emit_failed_delta(cat, "派发排队提示词失败".to_owned(), true);
                         self.turn_index = self.turn_index.saturating_add(1);
                         self.drain_queued_prompts_as_cancelled();
                     }
@@ -545,7 +545,12 @@ impl ActorContext {
         self.sync_live_state_and_bump_watch();
     }
 
-    fn emit_failed_delta(&mut self, _category: ContractErrorCategory, message: String) {
+    fn emit_failed_delta(
+        &mut self,
+        _category: ContractErrorCategory,
+        message: String,
+        failed_turn: bool,
+    ) {
         let turn_index = self.turn_index;
         let err_key = format!("t{turn_index}:error");
         self.emit_with_notification(
@@ -568,7 +573,7 @@ impl ActorContext {
                 created_at_ms: None,
             },
             DeltaMergeMode::Replace,
-            Some(auriga_protocol::ExtensionKind::TurnFailed),
+            failed_turn.then_some(auriga_protocol::ExtensionKind::TurnFailed),
         );
         self.active_run_id = None;
     }

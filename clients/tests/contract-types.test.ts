@@ -13,6 +13,7 @@ import {
   type ApprovalDecidedResult,
   type AttentionDigestEnvelope,
   type AttentionDigestPlaintext,
+  type ExtensionCommand,
   type ContractErrorCategory,
   type DeviceListResult,
   type DeviceRevokeResult,
@@ -1434,3 +1435,14 @@ export async function verifyStrongCommandAndWatchTypes(
   };
   void badScopeDescriptor;
 }
+
+// ROEXT-003
+const statusRequest = { nodeId: 'node', extensionId: 'counter', operation: 'status' } as const
+const extensionCommands: ExtensionCommand[] = [
+  statusRequest,
+  { ...statusRequest, kind: null },
+  { ...statusRequest, operation: 'grant', kind: 'turn_completed' },
+  // @ts-expect-error 未知事件类型不能订阅
+  { ...statusRequest, operation: 'grant', kind: 'message_body' },
+]
+void extensionCommands

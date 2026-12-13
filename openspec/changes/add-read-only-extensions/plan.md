@@ -67,6 +67,14 @@ mode: required
 | EXT-TS-02、GOV-02 | 编码前双视角 R1 | major | 设计 | 延迟入队可能扩大受众 | 设计与 ROEXT-005、014 | closed | 产生时冻结受众，入队复核原世代 |
 | EXT-TS-03 | 编码前技术 R1 | minor | 设计 | 迁移计划表述过期 | ADR-0039 | closed | 分开描述无渠道和已提交 |
 
+| EXT-INT-TS-01 | 技术安全 R1 | major | 54658fad | 撤权与开始回调竞争 | 修订提交 | open | 互斥复核、在途取消 |
+| EXT-INT-TS-02 | 技术安全 R1 | major | 54658fad | 空闲断开误报失败 | 修订提交 | open | 三种会话终态 |
+| EXT-INT-TS-03、EXT-T01 | 技术安全 R1、验收 | major | 54658fad | 无人在线或提交延迟时重复发布扩大受众 | 修订提交 | open | 发布游标、三方竞争 |
+| EXT-QA-01、EXT-QA-02、EXT-QA-03、EXT-T02 | 需求交付 R1、验收 | blocker | 54658fad | 生产链路覆盖不足 | 修订提交 | open | 真实节点接收与崩溃恢复、分类、三方和备份 |
+| EXT-QA-04 | 需求交付 R1 | major | 54658fad | 可选字段合同不一致 | 修订提交 | open | 双向类型与线上样本 |
+| EXT-QA-05、EXT-INT-TS-04 | 双视角 R1 | major | 54658fad | 撤权统计陈旧 | 修订提交 | open | 同事务重算、回执重放 |
+| EXT-DEV-01 | 开发回归 | major | 54658fad | 查询与变更同键未冲突 | 修订提交 | open | 双向冲突回归 |
+
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |

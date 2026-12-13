@@ -20,7 +20,7 @@ pub trait ExtensionStore: Send + Sync {
         id: &str,
         policy: &Policy,
         entry: PersistentIdempotencyEntry,
-    ) -> Result<(), Error>;
+    ) -> Result<(u32, u32), Error>;
     /// # Errors
     /// 入队失败时不承诺交付，不中止会话。
     fn enqueue(

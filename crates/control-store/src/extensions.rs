@@ -47,7 +47,7 @@ pub struct Mutation {
 type Reply<T> = SyncSender<Result<T, Error>>;
 pub(super) enum Request {
     Read(String, Reply<Policy>),
-    Change(Box<Mutation>, Reply<()>),
+    Change(Box<Mutation>, Reply<(u32, u32)>),
     Enqueue(String, i64, Vec<(String, i64)>, Reply<()>),
     Next(String, i64, Reply<Option<Item>>),
     Finish(String, Item, bool, i64, Reply<()>),
@@ -139,8 +139,14 @@ fn read(c: &Connection, id: &str) -> rusqlite::Result<Policy> {
     )?;
     Ok(policy)
 }
-fn change(c: &mut Connection, m: &Mutation) -> Result<(), Error> {
+fn change(c: &mut Connection, m: &Mutation) -> Result<(u32, u32), Error> {
     let tx = c.transaction().map_err(|e| map_unavailable(&e))?;
+    let exists = || {
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM command_idempotency WHERE client_id=?1 AND request_id=?2 AND created_at_ms>?3)",params![m.receipt.client_id,m.receipt.request_id,m.prune_before_ms],|r|r.get::<_,bool>(0)).map_err(|e|map_unavailable(&e))
+    };
+    if exists()? {
+        return Err(Error::AlreadyExists("请求已经提交".into()));
+    }
     let old = read(&tx, &m.id).map_err(|e| map_unavailable(&e))?;
     if old.revision.checked_add(1) != Some(m.policy.revision) {
         return Err(Error::Unavailable("授权版本冲突".into()));
@@ -162,8 +168,21 @@ fn change(c: &mut Connection, m: &Mutation) -> Result<(), Error> {
         )
         .map_err(|e| map_unavailable(&e))?;
     }
-    write_idempotency(&tx, &m.receipt, m.max_per_client, m.prune_before_ms)?;
-    tx.commit().map_err(|e| map_unavailable(&e))
+    let current = read(&tx, &m.id).map_err(|e| map_unavailable(&e))?;
+    let mut receipt = m.receipt.clone();
+    receipt.outcome_json = tx
+        .query_row(
+            "SELECT json_set(?1,'$.response.data.pending',?2,'$.response.data.failures',?3)",
+            params![receipt.outcome_json, current.pending, current.failures],
+            |r| r.get(0),
+        )
+        .map_err(|e| map_unavailable(&e))?;
+    write_idempotency(&tx, &receipt, m.max_per_client, m.prune_before_ms)?;
+    if !exists()? {
+        return Err(Error::Unavailable("无法保留操作回执".into()));
+    }
+    tx.commit().map_err(|e| map_unavailable(&e))?;
+    Ok((current.pending, current.failures))
 }
 fn enqueue(
     c: &mut Connection,
@@ -199,7 +218,7 @@ impl SqliteControlStore {
     }
     /// # Errors
     /// 世代冲突、幂等冲突或控制库写入失败时回滚。
-    pub fn change_extension(&self, m: Mutation) -> Result<(), Error> {
+    pub fn change_extension(&self, m: Mutation) -> Result<(u32, u32), Error> {
         self.send_req(|r| ControlDbRequest::Extension(Request::Change(Box::new(m), r)))
     }
     /// # Errors

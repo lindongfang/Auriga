@@ -68,7 +68,27 @@ fn now() -> i64 {
     .unwrap_or(i64::MAX)
 }
 
+#[cfg(feature = "test-support")]
+pub mod probe {
+    use super::{Broadcast, Event, Outbox, Reception, Recipient};
+    use std::{cell::RefCell, sync::Arc};
+    pub trait Probe: Send + Sync {
+        fn recipients(&self, _entries: &mut Vec<Recipient>) {}
+        fn ready(&self, _bus: &Arc<Broadcast>, _queue: &Arc<dyn Outbox>) {}
+        fn before_enqueue(&self) {}
+        fn receive(&self, _id: &str, _event: &Event) -> Option<Reception> {
+            None
+        }
+    }
+    thread_local! {pub(super) static NEXT:RefCell<Option<Arc<dyn Probe>>>=const{RefCell::new(None)};}
+    pub fn observe_next_start(probe: Arc<dyn Probe>) {
+        NEXT.set(Some(probe));
+    }
+}
+
 struct Ledger {
+    #[cfg(feature = "test-support")]
+    probe: Option<Arc<dyn probe::Probe>>,
     db: Arc<SqliteControlStore>,
     wake: Arc<Notify>,
 }
@@ -91,7 +111,12 @@ impl ExtensionStore for Ledger {
                 .collect::<Result<_, Error>>()?,
         })
     }
-    fn save(&self, id: &str, p: &Policy, entry: PersistentIdempotencyEntry) -> Result<(), Error> {
+    fn save(
+        &self,
+        id: &str,
+        p: &Policy,
+        entry: PersistentIdempotencyEntry,
+    ) -> Result<(u32, u32), Error> {
         let policy = db::Policy {
             enabled: p.enabled,
             revision: p.revision,
@@ -112,6 +137,10 @@ impl ExtensionStore for Ledger {
             .map_err(|_| Error::InternalUnavailable)
     }
     fn enqueue(&self, event: String, kind: Wire, targets: Vec<(String, i64)>) -> Result<(), Error> {
+        #[cfg(feature = "test-support")]
+        if let Some(p) = &self.probe {
+            p.before_enqueue();
+        }
         self.db
             .0
             .publish_extension(event, code(kind), targets)
@@ -128,8 +157,17 @@ struct Queue {
     db: Arc<SqliteControlStore>,
 }
 impl Outbox for Queue {
-    fn online(&self, id: &str) -> CancellationToken {
-        self.bus.connect(id).expect("registered extension worker")
+    fn online(&self, id: &str) -> Option<CancellationToken> {
+        self.bus.connect(id)
+    }
+    fn begin(&self, id: &str, item: &Delivery, receiver: &dyn Subscriber) -> Option<Reception> {
+        self.bus.begin(
+            id,
+            protocol(item.event.kind),
+            item.epoch,
+            &item.cancelled,
+            || receiver.receive(item.event.clone()),
+        )
     }
     fn next(&self, id: &str) -> Option<Delivery> {
         if !self.bus.subscribed(id) {
@@ -167,6 +205,8 @@ impl Outbox for Queue {
 }
 
 struct Counter {
+    #[cfg(feature = "test-support")]
+    probe: Option<Arc<dyn probe::Probe>>,
     declaration: Declaration,
     total: Arc<AtomicU32>,
 }
@@ -174,8 +214,16 @@ impl Subscriber for Counter {
     fn declaration(&self) -> Declaration {
         self.declaration.clone()
     }
-    fn receive(&self, _event: Event) -> Reception {
+    fn receive(&self, event: Event) -> Reception {
+        #[cfg(not(feature = "test-support"))]
+        let _ = event;
         self.total.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "test-support")]
+        if let Some(p) = &self.probe
+            && let Some(f) = p.receive(&self.declaration.id, &event)
+        {
+            return f;
+        }
         Box::pin(std::future::ready(Receipt::Accepted))
     }
 }
@@ -200,6 +248,8 @@ fn prepare_registry(
     db: Arc<SqliteControlStore>,
     stop: &CancellationToken,
 ) -> Result<impl FnOnce() -> Vec<JoinHandle<()>> + use<>, Error> {
+    #[cfg(feature = "test-support")]
+    let probe = probe::NEXT.take();
     let mut registry = Registry::default();
     let mut recipients = Vec::new();
     for (id, subscriptions) in [
@@ -229,11 +279,22 @@ fn prepare_registry(
             received: total.clone(),
         });
         registry
-            .register(Arc::new(Counter { declaration, total }))
+            .register(Arc::new(Counter {
+                declaration,
+                total,
+                #[cfg(feature = "test-support")]
+                probe: probe.clone(),
+            }))
             .map_err(|_| Error::InternalUnavailable)?;
     }
     let wake = Arc::new(Notify::new());
+    #[cfg(feature = "test-support")]
+    if let Some(p) = &probe {
+        p.recipients(&mut recipients);
+    }
     let store = Arc::new(Ledger {
+        #[cfg(feature = "test-support")]
+        probe: probe.clone(),
         db: db.clone(),
         wake: wake.clone(),
     });
@@ -241,7 +302,14 @@ fn prepare_registry(
     if !app.session_hub().attach_extensions(bus.clone()) {
         return Err(Error::InternalUnavailable);
     }
-    let queue: Arc<dyn Outbox> = Arc::new(Queue { bus, db });
+    let queue: Arc<dyn Outbox> = Arc::new(Queue {
+        bus: bus.clone(),
+        db,
+    });
+    #[cfg(feature = "test-support")]
+    if let Some(p) = probe {
+        p.ready(&bus, &queue);
+    }
     let stop = stop.clone();
     Ok(move || registry.start(&queue, &wake, &stop))
 }

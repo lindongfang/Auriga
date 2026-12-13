@@ -661,21 +661,19 @@ impl TwoTierIdempotencyService {
             return self.replay_unpersisted_approval(approval, now_ms).await;
         }
 
-        // 1. 预检命中重放或冲突时直接返回。
-        match durability {
-            CommandDurability::Ephemeral => {
-                if let Some(hit) = self.check_ephemeral(client_id, request_id, &fingerprint) {
-                    return hit;
-                }
-            }
-            CommandDurability::Persistent => {
-                if let Some(hit) = self
-                    .check_persistent(client_id, request_id, &fingerprint, now_ms)
-                    .await
-                {
-                    return hit;
-                }
-            }
+        // 同一扩展命令族的状态与变更共用请求标识，必须同时检查两个窗口。
+        let extension = matches!(command, CommandPayload::ReadOnlyExtension(_));
+        if (extension || matches!(durability, CommandDurability::Ephemeral))
+            && let Some(hit) = self.check_ephemeral(client_id, request_id, &fingerprint)
+        {
+            return hit;
+        }
+        if (extension || matches!(durability, CommandDurability::Persistent))
+            && let Some(hit) = self
+                .check_persistent(client_id, request_id, &fingerprint, now_ms)
+                .await
+        {
+            return hit;
         }
 
         // 2. 实际执行命令逻辑。

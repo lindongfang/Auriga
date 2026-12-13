@@ -48,6 +48,28 @@ impl Route {
     }
 }
 
+/// 每个会话 Actor 持有一个发布游标。事件按序生成，在读取受众之前占用序号，
+/// 包括当时没有接收者和存储尚未应答的情况。
+#[derive(Default)]
+pub struct Publisher(std::sync::Mutex<Option<TimelineEventStamp>>);
+impl Publisher {
+    pub fn publish(&self, bus: &Broadcast, session: &str, stamp: TimelineEventStamp, kind: Kind) {
+        {
+            let Ok(mut last) = self.0.lock() else {
+                bus.failed();
+                return;
+            };
+            if last.is_some_and(|s| {
+                s.generation() == stamp.generation() && s.event_seq() >= stamp.event_seq()
+            }) {
+                return;
+            }
+            *last = Some(stamp);
+        }
+        bus.publish(session, stamp, kind);
+    }
+}
+
 pub struct Broadcast {
     store: Arc<dyn ExtensionStore>,
     routes: RwLock<Vec<Route>>,
@@ -110,7 +132,28 @@ impl Broadcast {
             .find(|(k, e, t)| *k == kind && *e == epoch && !t.is_cancelled())
             .map(|(_, _, t)| t.child_token())
     }
-    pub(crate) fn publish(&self, session: &str, stamp: TimelineEventStamp, kind: Kind) {
+    /// 与撤权写锁互斥，仅同步构造接收 future，异步等待时不持锁。
+    pub fn begin<T>(
+        &self,
+        id: &str,
+        kind: Kind,
+        epoch: i64,
+        cancelled: &CancellationToken,
+        start: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let routes = self.routes.read().ok()?;
+        let route = routes.iter().find(|r| r.online && r.recipient.id == id)?;
+        if cancelled.is_cancelled()
+            || !route
+                .active
+                .iter()
+                .any(|(k, e, t)| *k == kind && *e == epoch && !t.is_cancelled())
+        {
+            return None;
+        }
+        Some(start())
+    }
+    fn publish(&self, session: &str, stamp: TimelineEventStamp, kind: Kind) {
         let targets: Vec<_> = {
             let Ok(routes) = self.routes.read() else {
                 self.failed();
@@ -195,7 +238,7 @@ impl Broadcast {
             }
             _ => return Err(Error::InvalidRequest),
         }
-        let status = ExtensionStatus {
+        let mut status = ExtensionStatus {
             extension_id: d.id.clone(),
             version: d.version.clone(),
             subscriptions: d.subscriptions.clone(),
@@ -211,7 +254,7 @@ impl Broadcast {
                 response: CommandResponse::ReadOnlyExtension(status.clone()),
             })
             .map_err(|_| Error::InternalUnavailable)?;
-            self.store.save(&d.id, &policy, entry)?;
+            (status.pending, status.failures) = self.store.save(&d.id, &policy, entry)?;
             route.update(&policy);
         }
         Ok(status)

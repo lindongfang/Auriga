@@ -6332,3 +6332,101 @@ async fn sess_026_rename_watch_broadcast_and_persistent_idempotency_across_resta
     shutdown2.cancel();
     app2.shutdown_sessions().await;
 }
+
+#[tokio::test]
+async fn roext_006_idle_disconnect_after_terminal_does_not_issue_failure() {
+    use crate::{
+        domain::extensions::{Broadcast, Recipient},
+        ports::extensions::{ExtensionStore, Policy},
+    };
+    use auriga_protocol::{ContractErrorCategory as Error, ExtensionKind as Kind};
+    #[derive(Default)]
+    struct Sink(std::sync::Mutex<Vec<Kind>>);
+    impl ExtensionStore for Sink {
+        fn load(&self, _: &str) -> Result<Policy, Error> {
+            Ok(Policy {
+                enabled: true,
+                grants: vec![(Kind::TurnCompleted, 1), (Kind::TurnFailed, 1)],
+                ..Policy::default()
+            })
+        }
+        fn save(
+            &self,
+            _: &str,
+            _: &Policy,
+            _: crate::ports::control_store::PersistentIdempotencyEntry,
+        ) -> Result<(u32, u32), Error> {
+            unreachable!()
+        }
+        fn enqueue(&self, _: String, k: Kind, _: Vec<(String, i64)>) -> Result<(), Error> {
+            self.0.lock().unwrap().push(k);
+            Ok(())
+        }
+    }
+    for reason in ["end_turn", "cancelled", "active"] {
+        let env = build_manual_env();
+        let sink = Arc::new(Sink::default());
+        let bus = Arc::new(
+            Broadcast::new(
+                sink.clone(),
+                vec![Recipient {
+                    id: "test".into(),
+                    version: "1".into(),
+                    subscriptions: vec![Kind::TurnCompleted, Kind::TurnFailed],
+                    offline: CancellationToken::new(),
+                    received: Arc::default(),
+                }],
+            )
+            .unwrap(),
+        );
+        let _online = bus.connect("test").unwrap();
+        assert!(env.app.session_hub().attach_extensions(bus));
+        let mut c_full = connect_manual_owner_with_cap(&env, 128).await;
+        let sid = create_and_subscribe_manual(&mut c_full, "sub-full").await;
+
+        c_full
+            .send(ClientFrame::Command {
+                request_id: "p-tree".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid,
+                    text: "spawn-tree".to_owned(),
+                    attachment_blob_ids: vec![],
+                    effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
+                }),
+            })
+            .await;
+        assert!(matches!(
+            c_full.recv_cmd_outcome("p-tree").await,
+            CommandOutcome::Ok { .. }
+        ));
+
+        let ev_tx = env.harness.sender();
+
+        if reason != "active" {
+            ev_tx
+                .send(HarnessStreamEvent::TurnFinished {
+                    stop_reason: reason.into(),
+                })
+                .await
+                .unwrap();
+        }
+        ev_tx
+            .send(HarnessStreamEvent::Failed {
+                category: Error::InternalUnavailable,
+                message: "closed".into(),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), ev_tx.closed())
+            .await
+            .unwrap();
+        let expected = match reason {
+            "active" => vec![Kind::TurnFailed],
+            "end_turn" => vec![Kind::TurnCompleted],
+            _ => vec![],
+        };
+        assert_eq!(*sink.0.lock().unwrap(), expected);
+        env.shutdown.cancel();
+    }
+}

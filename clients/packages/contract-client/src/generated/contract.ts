@@ -1777,7 +1777,7 @@ export type ExtensionKind = "turn_completed" | "turn_failed" | "approval_pending
 
 export type ExtensionOp = "status" | "enable" | "disable" | "grant" | "revoke";
 
-export type ExtensionCommand = { nodeId: string, extensionId: string, operation: ExtensionOp, kind: ExtensionKind | null, };
+export type ExtensionCommand = { nodeId: string, extensionId: string, operation: ExtensionOp, kind?: ExtensionKind | null, };
 
 export type ExtensionStatus = { extensionId: string, version: string, subscriptions: Array<ExtensionKind>, enabled: boolean, grants: Array<ExtensionKind>, pending: number, received: number, failures: number, enqueueErrors: number, };
 
