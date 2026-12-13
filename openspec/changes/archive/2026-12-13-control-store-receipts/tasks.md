@@ -10,7 +10,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP4 锁定本地干净提交，独立 tester 和双视角 reviewer 针对同一提交通过验收、检视和问题闭环，结果回填 plan.md。
+- [x] 2.1 WP4 锁定本地干净提交，独立 tester 和双视角 reviewer 针对同一提交通过验收、检视和问题闭环，结果回填 plan.md。
 
 ## Workflow follow-up
 
