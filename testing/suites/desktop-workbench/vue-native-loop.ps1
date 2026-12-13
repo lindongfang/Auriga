@@ -27,36 +27,7 @@ $env:AURIGA_HOST_TEST_MOCK_CODEX='1'
 $env:AURIGA_MOCK_CODEX_MODE='approval_suspend'
 $cliArgs=@('--data-dir',"$dir\data",'--log-dir',"$dir\logs")
 $title="Vue-"+[guid]::NewGuid().ToString('N').Substring(0,8)
-function Read-Controls {
-  $app.Refresh()
-  if($app.HasExited){throw 'desktop exited'}
-  if($app.MainWindowHandle -eq [IntPtr]::Zero){return}
-  $win=[System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-  $win.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
-}
-function Find-Control([string]$name,[string]$kind='', [int]$seconds=15) {
-  $deadline=[DateTime]::UtcNow.AddSeconds($seconds)
-  do {
-    Start-Sleep -Milliseconds 300
-    $items=@(Read-Controls)
-    $el=$items | Where-Object {([string]$_.Current.Name).Trim() -eq $name -and (!$kind -or $_.Current.ControlType.ProgrammaticName -eq "ControlType.$kind") -and $_.Current.IsEnabled} | Select-Object -First 1
-    if($el){return $el}
-  }while([DateTime]::UtcNow -lt $deadline)
-  throw "control unavailable: $name"
-}
-function Press-Button([string]$name) {
-  Write-Host "invoke $name"
-  $null=Find-Control $name 'Button'
-  Start-Sleep -Milliseconds 350
-  $el=Find-Control $name 'Button'
-  if ($el.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty)) {
-    $el.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
-  } else {$el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()}
-}
-function Set-Field([string]$name,[string]$text) {
-  $el=Find-Control $name 'Edit'
-  $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text)
-}
+. "$PSScriptRoot/vue-native-controls.ps1"
 function Test-Driver {
   $hostIds=@(Get-CimInstance Win32_Process -Filter "Name='auri.exe' OR Name='auri-desktop.exe'" | Where-Object {$_.CommandLine -like "*$dir*"} | ForEach-Object {$_.ProcessId})
   $drivers=@(Get-CimInstance Win32_Process -Filter "Name='$(Split-Path $mock -Leaf)'" | Where-Object {$_.ParentProcessId -in $hostIds})

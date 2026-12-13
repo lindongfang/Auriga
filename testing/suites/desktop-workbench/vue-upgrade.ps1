@@ -1,0 +1,257 @@
+param([switch]$RealCodex, [string]$Model,
+      [ValidateSet('Approval','RestartApproval','Attachments')][string]$Interaction)
+$ErrorActionPreference='Stop'
+if (!$IsWindows -or $MyInvocation.InvocationName -eq '.') { throw '请在 Windows 上使用 pwsh -File 独立运行' }
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Set-Location (Join-Path $PSScriptRoot '../../..')
+. "$PSScriptRoot/vue-native-controls.ps1"
+if ($Interaction) {
+  if (!$RealCodex -or !$Model) { throw '交互验收需指定真实驱动与获准模型' }
+  . "$PSScriptRoot/vue-interaction.ps1"
+}
+$relative="testing/runs/vue-upgrade-check/check-$(New-Guid)"
+$dir=(New-Item -ItemType Directory -Path $relative).FullName
+$root=$dir
+$baseline='1bba6602b9892d7f8780f807bef446611061b2b6'
+$versions=@('vue')
+if (!$RealCodex) {
+  git diff --quiet $baseline -- Cargo.lock Cargo.toml crates ':(exclude)crates/host/tests/**'
+  if ($LASTEXITCODE) { throw '宿主与旧基线不一致，不能共用当前宿主构建旧版' }
+  $null=New-Item -ItemType Directory "$root/old"
+  git archive --format=tar -o "$root/old.tar" $baseline -- clients package.json
+  if ($LASTEXITCODE) { throw '旧版导出失败' }
+  tar -xf "$root/old.tar" -C "$root/old"
+  if ($LASTEXITCODE) { throw '旧版解包失败' }
+  npm --prefix "$root/old/clients" ci --offline --no-audit --no-fund *> "$root/install.log"
+  if ($LASTEXITCODE) { throw '旧版锁定依赖离线安装失败' }
+  npm --prefix "$root/old/clients" run build *> "$root/solid.log"
+  if ($LASTEXITCODE) { throw '旧版构建失败' }
+  $versions=@('old','vue')
+}
+npm --prefix clients run build:candidate *> "$root/vue.log"
+if ($LASTEXITCODE) { throw 'Vue 构建失败' }
+$target='testing/runs/vue-native-loop/target'
+foreach ($version in $versions) {
+  $dist=if ($version -eq 'old') { "../../$relative/old/clients/apps/desktop-workbench/dist/web" }
+    else { '../../clients/apps/desktop-workbench/dist/vue-candidate' }
+  $env:TAURI_CONFIG=ConvertTo-Json -Compress @{build=@{frontendDist=$dist}}
+  $mock=@(cargo build --locked -p auriga-host --features desktop-shell --bin auri --bin auri-desktop `
+      --test mock_codex_app_server --target-dir $target --message-format=json-render-diagnostics 2> "$root/$version-cargo.log" |
+    ForEach-Object { ConvertFrom-Json $_ } |
+    Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'mock_codex_app_server' } |
+    Select-Object -ExpandProperty executable)
+  if ($LASTEXITCODE -or $mock.Count -ne 1) { throw '桌面壳构建失败' }
+  $dest=New-Item -ItemType Directory "$root/bin/$version"
+  Copy-Item -LiteralPath "$target/debug/auri.exe","$target/debug/auri-desktop.exe" -Destination $dest
+  if (!$RealCodex) { Copy-Item -LiteralPath $mock[0] -Destination $dest }
+  Write-Host "$version desktop sha256 $((Get-FileHash "$dest/auri-desktop.exe").Hash)"
+}
+$workspace=(New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) "auri-check-$(New-Guid)")).FullName
+$env:WEBVIEW2_USER_DATA_FOLDER="$dir/webview"
+$cliArgs=@('--data-dir',"$dir/data",'--log-dir',"$dir/logs")
+$title='LegacyCheck'
+$second='VueCheck'
+$marker='HistoryCheck'
+function Find-Marker([string]$text,[string]$kind='', [int]$seconds=20) {
+  $deadline=[DateTime]::UtcNow.AddSeconds($seconds)
+  do {
+    Start-Sleep -Milliseconds 400
+    $match=Read-Controls | Where-Object { $_.Current.Name -like "*$text*" -and (!$kind -or $_.Current.ControlType.ProgrammaticName -eq "ControlType.$kind") -and $_.Current.IsEnabled } | Select-Object -First 1
+    if ($match) { return $match }
+  } while ([DateTime]::UtcNow -lt $deadline)
+  throw "missing marker $text"
+}
+function Open-Legacy([string]$label) {
+  $button=Find-Marker $label 'Button'
+  if ($button.Current.Name -like '*操作菜单*') { throw 'missing session button' }
+  $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  $null=Find-Control '提示词输入框' 'Edit'
+}
+function Assert-Driver {
+  $parents=@(Get-CimInstance Win32_Process -Filter "Name='auri.exe' OR Name='auri-desktop.exe'" | Where-Object {$_.CommandLine -like "*$dir*"} |ForEach-Object ProcessId)
+  $found=@(Get-CimInstance Win32_Process -Filter "Name='$(Split-Path $driver -Leaf)'" |Where-Object {$_.ParentProcessId -in $parents})
+  if ($found.Count -ne 1 -or $found[0].ExecutablePath -ne $driver -or $found[0].CommandLine -notmatch 'app-server\s+--stdio\s*$') { throw 'driver not confirmed' }
+  if ($script:driverId -and $script:driverId -ne $found[0].ProcessId) { throw 'driver pid changed' }
+  $script:driverId=$found[0].ProcessId
+}
+function Invoke-Phase([string]$phase,[string]$version) {
+  $bin="$root/bin/$version"
+  $script:driverId=$null
+  if ($RealCodex) {
+    $driver=(Get-Command codex.exe).Source
+    $env:AURIGA_HOST_TEST_MOCK_CODEX=$null
+    $env:AURIGA_MOCK_CODEX_MODE=$null
+  } else {
+    $programs=@(Get-ChildItem "$bin/mock_codex_app_server-*.exe")
+    if ($programs.Count -ne 1) {throw 'expected one mock driver'}
+    $driver=$programs[0].FullName
+    $env:AURIGA_HOST_TEST_MOCK_CODEX='1'
+    $env:AURIGA_MOCK_CODEX_MODE='normal'
+    $env:CODEX_HOME="$dir/codex"
+  }
+  $env:AURIGA_CODEX_APP_SERVER_CMD=$driver
+  Write-Host "phase $phase"
+  $app=Start-Process -FilePath "$bin/auri-desktop.exe" -ArgumentList ('--data-dir "{0}/data" --log-dir "{0}/logs"' -f $dir) -WindowStyle Hidden -PassThru -RedirectStandardError "$dir/$phase-error.log" -RedirectStandardOutput "$dir/$phase-out.log"
+  try {
+    Start-Sleep -Seconds 4
+    if ($version -eq 'old') {
+      if ($phase -eq 'seed') {
+        Press-Button '新建'
+        Set-Field '会话标题（可选）' $title
+        Set-Field '项目工作区路径' $workspace
+        Press-Button 'Codex'
+        Press-Button '创建项目会话'
+        Open-Legacy $title
+        Set-Field '提示词输入框' $marker
+        Assert-Driver
+        Press-Button '发送'
+      } else {
+        $null=Find-Marker $second 'Button'
+        Open-Legacy $title
+      }
+      $null=Find-Marker 'ok-pid='
+    } else {
+      Press-Button '管理会话'
+      if (!$RealCodex) {
+        Press-Button $title
+        $null=Find-Marker 'ok-pid='
+        Press-Button '返回列表'
+      }
+      if ($phase -in 'upgrade','real') {
+        Press-Button '新建会话'
+        Press-Button 'Codex'
+        Set-Field '工作目录' $workspace
+        Set-Field '会话标题' $second
+        if ($RealCodex -and $Model) {
+          $expanders=@(Read-Controls | Where-Object {
+            $_.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsExpandCollapsePatternAvailableProperty)
+          })
+          if ($expanders.Count -ne 1) { throw "模型设置展开控件数量 $($expanders.Count)" }
+          $expanders[0].GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+          Press-Button $Model
+          $null=Find-Marker $Model
+        }
+        Press-Button '确认新建会话'
+      }
+      Press-Button $second
+      if ($phase -ne 'resume') { $null=Find-Control '暂无历史消息' }
+      if ($Interaction -eq 'RestartApproval') {
+        if ($phase -eq 'real') { Test-ToolApproval }
+        else { Test-OneApproval }
+      } elseif ($phase -eq 'resume' -and $Interaction -eq 'Approval') {
+        Test-ToolApproval
+        Test-OneApproval
+      } elseif ($Interaction -eq 'Approval') {
+        Assert-Driver
+        Set-Field '消息正文' 'Reply only READY. Do not use tools.'
+        Press-Button '发送'
+        $null=Find-Control 'READY' '' 120
+        Wait-Editable
+      } elseif ($Interaction -eq 'Attachments') {
+        Test-FileInput
+      } elseif ($phase -eq 'real') {
+        Assert-Driver
+        Set-Field '消息正文' "Remember the code $code for the next turn. Reply with only the word AURIGAOK. Do not use tools."
+        Press-Button '发送'
+        $null=Find-Control '宿主已接收' '' 60
+        Write-Host 'PASS host accepted'
+        Assert-Driver
+        $null=Find-Control 'AURIGAOK' '' 75
+        Set-Field '消息正文' 'unsent'
+        $null=Find-Control '发送' 'Button' 30
+        Set-Field '消息正文' ''
+        Press-Button '返回列表'
+        Press-Button $second
+        $null=Find-Control 'AURIGAOK'
+        Assert-Driver
+      } elseif ($phase -eq 'resume') {
+        $null=Find-Control 'AURIGAOK'
+        Set-Field '消息正文' 'Reply only with the exact code I asked you to remember in the previous turn. Do not use tools.'
+        Press-Button '发送'
+        $null=Find-Control $code '' 75
+        Assert-Driver
+        Write-Host 'PASS recalled after restart'
+        Set-Field '消息正文' 'Write 200 numbered lines about clouds. Do not use tools.'
+        $null=Find-Control '发送' 'Button' 30
+        Press-Button '发送'
+        $stop=Find-Control '停止' 'Button'
+        $stop.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $null=Find-Control '已请求停止'
+        Set-Field '消息正文' 'unsent'
+        $null=Find-Control '发送' 'Button' 30
+        Assert-Driver
+        Write-Host 'PASS stop returned to editable'
+      }
+    }
+    Write-Host "PASS $phase"
+  } catch {
+    Write-Host "failed at line $($_.InvocationInfo.ScriptLineNumber) in $(Split-Path $_.InvocationInfo.ScriptName -Leaf)"
+    throw
+  } finally {
+    $app.Refresh()
+    if (!$app.HasExited) {
+      if ($Interaction -eq 'Attachments') {
+        & pwsh -NoProfile -File "$PSScriptRoot/vue-picker.ps1" -AppId $app.Id -Run $dir -File cancel
+      }
+      $null=$app.CloseMainWindow()
+      $deadline=[DateTime]::UtcNow.AddSeconds(12)
+      while ($version -eq 'vue' -and !$app.WaitForExit(1000) -and [DateTime]::UtcNow -lt $deadline) {
+        $app.Refresh()
+        if (!$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero) {
+          $win=[System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+          $all=$win.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+          $names=@($all | ForEach-Object { $_.Current.Name })
+          if ($names -contains '确认关闭窗口' -and $names -contains '确认关闭') {
+            Press-Button '确认关闭'
+            break
+          }
+        }
+      }
+      $null=$app.WaitForExit(10000)
+    }
+    & "$bin/auri.exe" @cliArgs daemon stop *> "$dir/$phase-stop.log"
+    Start-Sleep -Seconds 2
+    $left=@(Get-CimInstance Win32_Process -Filter "Name='auri.exe' OR Name='auri-desktop.exe' OR Name='$(Split-Path $driver -Leaf)'" | Where-Object {$_.CommandLine -like "*$dir*" -or $_.ProcessId -eq $script:driverId})
+    if ($left.Count) { throw 'test process still active' }
+  }
+}
+if ($RealCodex) {
+  if ($Interaction) {
+    Invoke-Phase real vue
+    if ($Interaction -in 'Approval','RestartApproval') {
+      $checkpoint=if ($Interaction -eq 'Approval') { 'pending' } else { 'restartPending' }
+      $thread=Get-TestThread $checkpoint
+      Invoke-Phase resume vue
+    }
+    Assert-Interaction
+    exit 0
+  }
+  $code='CHECK'+[guid]::NewGuid().ToString('N').Substring(0,8).ToUpperInvariant()
+  foreach ($phase in 'real','resume') {
+    Invoke-Phase $phase vue
+    $identity=node --experimental-sqlite "$PSScriptRoot/vue-upgrade-state.mjs" "$dir/data" $phase
+    if ($LASTEXITCODE -or !$identity) { throw '原生会话或回合数量校验失败' }
+    if ($phase -eq 'real') { $original=$identity }
+    elseif ($identity -ne $original) { throw '恢复后会话身份变化' }
+  }
+  exit 0
+}
+foreach ($phase in 'seed','upgrade','rollback','repeat') {
+  $version=if ($phase -in 'seed','rollback') { 'old' } else { 'vue' }
+  Invoke-Phase $phase $version
+  $state=node --experimental-sqlite "$PSScriptRoot/vue-upgrade-state.mjs" "$dir/data" $phase
+  if ($LASTEXITCODE) { throw '数据库完整性或内容校验失败' }
+  $state=ConvertFrom-Json $state
+  if ($phase -eq 'seed') {
+    $legacy=$state.legacy
+    & "$root/bin/old/auri.exe" @cliArgs backup create --output "$dir/control.bak" *> "$dir/backup.log"
+    if ($LASTEXITCODE) { throw '旧版控制库备份失败' }
+  }
+  if ($phase -eq 'upgrade') { $sessions=$state.sessions }
+  if ($state.legacy -ne $legacy -or ($phase -ne 'seed' -and $sessions -ne $state.sessions)) {
+    throw '会话身份或完整历史事件变化'
+  }
+  & "$root/bin/$version/auri.exe" @cliArgs backup verify --input "$dir/control.bak" *> "$dir/$phase-verify.log"
+  if ($LASTEXITCODE) { throw '控制库备份校验失败' }
+  Write-Host "PASS $phase databases and backup, events=$($state.count)"
+}

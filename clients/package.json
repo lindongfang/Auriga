@@ -20,7 +20,9 @@
     "build:candidate": "tsc --build packages/contract-client && npm --workspace=@auriga/desktop-workbench run build:candidate",
     "dev:vue": "npm --workspace=@auriga/desktop-workbench run dev:vue",
     "typecheck:vue": "vue-tsc -p apps/desktop-workbench/tsconfig.vue.json",
-    "bench:timeline": "tsc --build packages/contract-client && node tests/bench-timeline.mjs"
+    "bench:timeline": "tsc --build packages/contract-client && node tests/bench-timeline.mjs",
+    "bench:workbench": "npm run build:candidate && playwright test --config tests/bench.config.ts",
+    "bench:soak": "npm run build:candidate && playwright test --config tests/soak.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",

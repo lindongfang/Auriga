@@ -178,6 +178,40 @@ pwsh -NoProfile -File testing/suites/desktop-workbench/vue-native-loop.ps1
 
 脚本只覆盖本机窗口和模拟驱动。真实服务返回、原生线程恢复和下行字段需另验，见[分项记录](../evidence/harness-verification.md#vue-windows-2026-12-13)。不要将运行目录、日志或会话正文提交到仓库。
 
+### Windows 真实 Codex 与升级回退
+
+使用 Windows 交互式桌面、PowerShell 7、WebView2、Node 22.20 和仓库构建工具。先安装当前前端依赖。两个命令分别启动独立进程，逐个执行，不与其他使用同一 Cargo 目标目录的构建并行。运行数据与日志留在忽略目录。参见[脚本](../suites/desktop-workbench/vue-upgrade.ps1)、[离线核对](../suites/desktop-workbench/vue-upgrade-state.mjs)和[验收结果](../evidence/vue-cutover.md#桌面升级与回退)。
+
+```powershell
+pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1
+```
+
+默认流程使用模拟 Codex。脚本核对旧基线及当前 Rust 宿主一致，从 Git 导出指定旧版客户端，按旧锁文件离线安装（需本机 npm 缓存），分开构建旧版和候选桌面程序。旧版写会话与历史并创建控制库备份，Vue 读取后新建第二个会话，旧版回退读取，再次升级复查。每阶段停机后以只读方式检查两份库、会话身份、事件摘要和备份，发现版本或内容变化即失败。该流程针对两份库版本均为 6 的兼容基线。换宿主或库版本需重新确认兼容条件。
+
+真实模式需本机已登录的 Codex 和明确授权的测试模型。在 PowerShell 中将 `$TestModel` 设为用户已选且本机确实列出的模型，再运行以下命令。省略 `-Model` 沿用当前默认配置。请求会消耗模型额度，并在本机 Codex 产生独立原生测试记录。不要复制认证文件或更改日常设置。
+
+```powershell
+pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -RealCodex -Model $TestModel
+```
+
+真实模式使用独立宿主数据、空工作区和窗口配置。首轮写入随机码并核对固定答复，关闭窗口并停止宿主。重启后只询问上轮随机码，不在问题中携带答案。第三轮主动停止，核对可编辑状态。检查受管进程路径、启动参数、当次进程复用、关停清理、两次停机后的会话身份和输入条数。对照原生记录时限于本次测试线程，核对模型、正文和完成或中止信号，只保留分类及计数。真实审批未触发时单列，不能借用模拟通过结果。
+
+### Windows 真实工具审批与附件
+
+沿用上面的独立 PowerShell 和已授权测试模型。每项启动新的测试窗口，使用本机认证并消耗模型额度。等待首个进程完全退出后再启动下一项。
+
+```powershell
+pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -RealCodex -Model $TestModel -Interaction Approval
+pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -RealCodex -Model $TestModel -Interaction Attachments
+pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -RealCodex -Model $TestModel -Interaction RestartApproval
+```
+
+- **Approval** 先用无工具回合确定独立原生线程。重启后在同一宿主进程依次选择“拒绝并中断回合”“取消本轮”和“允许本次”。[窗口脚本](../suites/desktop-workbench/vue-interaction.ps1)只对该线程中新出现的单一、完整匹配的固定数字输出命令尝试一次许可。命令不匹配时取消，不授予前缀或会话权限。原生选项、工具格式或模型行为改变时分开核查，不放宽匹配。
+- **Attachments** 通过[文件选择器](../suites/desktop-workbench/vue-picker.ps1)操作本次进程的系统弹窗。检查上限外一字节的文件被拦截，移除普通文本后临时文件消失，重新选择并仅发附件。再发送带正文图片和纯图片，使用不同的随机数字。对照原生输入中的附件计数、文本内容和两张 PNG 的完整字节。重新打开会话检查三次回复。
+- **RestartApproval** 在停机前完成拒绝和取消，重启后再申请一次许可。检查原卡片终态、三张卡的独立编号、审计记录和原生工具结果。与普通审批对照使用，不能用同一进程的结果代替。
+
+[离线核验](../suites/desktop-workbench/vue-interaction-state.mjs)仅打开本次测试目录的两份数据库，按当前会话定位原生记录。检查裁决选项时同时核对所选标识和实际工具结果。宿主记录已选选项不代表工具被允许。只保留脱敏分类与计数，详见[交互记录](../evidence/harness-verification.md#Vue-真实工具审批与附件)。
+
 ## 原型与行为对照
 
 按[功能对照表](../../docs/plans/frontend-refactor/mapping.md#逐项核销)选场景。同一数据、视口、缩放和主题下对比原型与 Vue 的视觉结果，再按现行或明确取代后的规格核对实际交互。记录差异原因与证据，不用外观相似代替行为验证。
@@ -210,6 +244,29 @@ pwsh -NoProfile -File testing/suites/desktop-workbench/vue-native-loop.ps1
 3. 单独记录投影处理耗时、通知数、受影响行数和解析范围。接入视图后再测首屏、输入到下一帧、帧间隔、锚点偏移及回收后内存。失焦、漏事件、无关会话正文刷新或资源随相同开关操作持续累积均须排查并修复。
 
 **预算与记录**　在同一平台、内核和构建模式下固定数据、视口、采样时长和重复轮数，分别报告冷启动和稳定期。延迟记录中位数与 P95，内存记录峰值与回收后趋势。保存可复跑脚本、基线版本、候选版本及汇总数据，不记录真实路径、正文、凭据或原始请求。按指标登记基线、允许上限、测量环境和实际结果，超限须定位后复测。未建立数值预算的项目标为待定，不用选型实验代签性能验收。
+
+**Vue 候选双内核采样**
+
+从根目录运行 `npm --prefix clients run bench:workbench -- --repeat-each=3`。需要已安装 Playwright Chromium 和 WebKit，并留出本机回环端口 15175。[独立配置](../../clients/tests/bench.config.ts)逐个运行内核，构建并预览候选产物，不复用运行中的服务器。[采样脚本](../../clients/tests/bench-workbench.ts)只在测试页模拟桌面桥，使用合成数据，不发送真实消息或访问工作目录。
+
+- 打开 20 个会话，各返回 1 万条历史。逐个测首次进入和已有订阅下的切回，从页面触发点击到末条标记进入文档后的下一次动画帧回调。包含合成历史生成和视图更新，不含真实宿主读取。实际留存条数由工作台决定。
+- 每 10 毫秒给各会话追加一段 Markdown，共 100 批。已到期的批次立即补发，记录实际投递时长。每 5 批模拟一次草稿输入，测到下次动画帧回调的间隔。记录动画帧间隔与阅读区文档变化回调次数，后者不等于屏幕绘制次数。逐会话检查全部增量及顺序、输入焦点、历史请求和订阅次数，停止跟随后核对活动流归零。
+- 单独打开 5 万条文件清单，检查首批 100 项与更多入口，连续筛选末尾 20 个精确名称。打开 8,000 行文件并切到左右对比，候选代码用两份文本计算差异。展开、筛选、打开和对比都测到目标元素出现后的下一次动画帧回调。
+
+各轮分别输出毫秒统计。对照[候选采样记录](../evidence/vue-cutover.md)时保持构建、平台、视口和轮数一致。测试失败表示功能断言或运行环境需要调查，耗时尚无发布阈值。
+
+**长时间运行与回收**
+
+从根目录运行 `npm --prefix clients run bench:soak`，复用上面的候选构建和端口。不要与短时采样同时启动。两个内核并行，每个内核在同一页预热一段，再连续运行 30 段，每段至少 10 秒。循环次数随机器速度变化。见[回收测试](../../clients/tests/bench-soak.ts)和[合成桥](../../clients/tests/bench-bridge.ts)。
+
+1. 固定两份各 1 万条的历史。保留主会话订阅，翻到上一组 80 条，滚动后替换末条内容，核对阅读锚点偏移小于 2 像素。回到最新后停止并恢复跟随，检查续接代际和序号。切到第二个会话，停止跟随再切回，核对草稿、主子审批总数和末条内容。第一份历史只读一次，第二份每次重新读取。
+2. 每轮用弱引用记录两组各一个消息节点和第二个阅读区。弱引用不阻止对象被回收。每段末请求两次垃圾回收，记录首次存活数 firstLive。若仍有存活，保留原样本，每隔 250 毫秒再等两帧并请求回收，最多复查 3 次，记录重试数 retries 和最终存活数 live。最终存活数必须为零。检查桥接监听和回调数不变、跟随次数与历史请求数符合预期。只保留当前段的样本，最终停止后活动流归零。
+3. 单独做 20 次投影对照。回收时仍在跟随的两份历史必须都能找到各自的审批对象。停止第二份并切走后只保留第一份，最后停止并返回列表，两者都应释放。该检查依赖[历史投影](../../clients/packages/contract-client/src/timeline.ts)沿用卡片对象引用，改变复制策略时需重新核对。
+4. 记录每段时长、循环数、偏移、样本数、回收后存活数和桥接计数。Chromium 额外记录回收前后脚本堆用量（KiB）、文档、节点和事件监听数。取样最大值仅是观测峰值。WebKit 缺少同口径堆统计，空值不能当作零。比较预热后前后各 5 段与最后 10 段的趋势，若资源持续累积，分开排查展示节点、订阅、投影与测试工具开销。
+
+Windows 可改用 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-soak.ps1`。该[脚本](../suites/desktop-workbench/vue-soak.ps1)在每段输出时按测试进程父子关系定位唯一的 WebKit 网页进程，记录私有提交内存（privateKiB）。采样后测试留出 500 毫秒的静置窗口。网页进程切换、无法唯一匹配或缺段时不接受结果。私有提交内存包含引擎和分配器保留空间，不能与 Chromium 脚本堆横向比较。
+
+该场景覆盖[展示缓存回收](../../docs/architecture/frontend/state.md#缓存与资源回收)和停止跟随后切走的会话释放。跟随中的完整投影保留以维护待决事实。主动请求回收不代表系统自然回收时间，也不测桌面进程退出或真实驱动驻留。
 
 ## 并发与状态一致性测试
 
