@@ -19,7 +19,7 @@ const bridge = desktopBridge();
 const { nodes, error, dispose, sessions, system, nodeApi, reconnect } = startDirectory(bridge);
 const lifecycle = windowLifecycle(bridge, reconnect);
 const win = lifecycle.state;
-const offline = computed(() => nodes.value.some(n => n.local && n.status === "disconnected"));
+const offline = computed(() => nodes.value.find(n => n.local && (n.status === "disconnected" || n.status === "failed")));
 const streams = windowStreams();
 const turns = windowTurns();
 const active = shallowRef<{ node: DirectoryNode; actions: Management } | null>(null);
@@ -136,7 +136,7 @@ onBeforeUnmount(() => {
 <template>
   <p v-if="win.listenerFailed && error !== 'host'" role="alert">无法监听窗口关闭确认</p>
   <div v-if="offline" role="alert" class="offline">
-    本机宿主已断开。重连可能重新启动宿主。{{ win.connectError }}
+    {{ offline.status === "failed" ? "本机会话同步失败。" : "本机宿主已断开。" }}重连可能重新启动宿主。{{ win.connectError }}
     <button :disabled="win.connecting" @click="lifecycle.connect">{{ win.connecting ? "重连中…" : "重新连接宿主" }}</button>
   </div>
   <p v-if="operationNotice" role="alert">{{ operationNotice }} <button @click="operationNotice = ''">知道了</button></p>

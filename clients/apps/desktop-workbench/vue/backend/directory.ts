@@ -90,8 +90,14 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     let revision = 0;
     let watchFailed = false;
     function failWatch() {
+      if (!active() || watchFailed) return;
       watchFailed = true;
-      if (active()) publish(nodeId, "failed");
+      if (local) {
+        disconnected = true;
+        disconnectRevision++;
+        release(nodeId, true);
+      }
+      publish(nodeId, "failed");
     }
     try {
       await manager.connectNode({
@@ -141,7 +147,10 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
       const result = await manager.sendCommand(nodeId, prefix + "list", "session_list", { includeArchived: false });
       if (active() && !pushed && !watchFailed) publish(nodeId, "ready", result.sessions);
     } catch {
-      if (active() && !pushed) publish(nodeId, "failed");
+      if (active() && !pushed) {
+        if (local) failWatch();
+        else publish(nodeId, "failed");
+      }
     }
   }
 

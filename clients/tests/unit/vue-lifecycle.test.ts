@@ -95,6 +95,31 @@ it.each(["invalid", "conflict", "disconnect", "reject"])("VWIN-002 非法重连 
   f.done();
 });
 
+it("VWIN-002 重连会话订阅被拒绝时清除旧代，重试不影响远程", async () => {
+  const f = fixture();
+  f.release();
+  await tick();
+  f.lost();
+  await f.app.connect();
+  const old = f.local();
+  const sub = f.frames.filter(x => x.type === "subscribe" && x.target.kind === "watch" && x.target.topic === "sessions_summary").at(-1);
+  if (sub?.type !== "subscribe") throw new Error("未恢复订阅");
+  const emit = f.listeners.get("auriga://server-frame")!;
+  emit({ type: "subscription_rejected", subscriptionId: sub.subscriptionId, category: "unauthorized", message: "private-marker" });
+  expect(f.local().status).toBe("failed");
+  expect(f.directory.sessions("L", old.epoch)).toBeUndefined();
+  f.listeners.get("auriga://remote-node-state")?.({ nodeId: "R", label: "R", status: "disconnected",
+    connectionGeneration: 2, grantedScope: null, acceptedFeatures: [] });
+  await f.app.connect();
+  emit({ type: "watch_update", subscriptionId: sub.subscriptionId, revision: 3,
+    state: { topic: "sessions_summary", snapshot: [{ sessionId: "late" }] } });
+  expect(f.reconnect).toHaveBeenCalledTimes(2);
+  expect(f.local().status).toBe("ready");
+  expect(f.local().sessions).toHaveLength(0);
+  expect(f.directory.nodes.value.find(n => !n.local)?.status).toBe("disconnected");
+  f.done();
+});
+
 it("VWIN-002 切换为管理员，仅恢复状态，旧会话与状态推送失效", async () => {
   const f = fixture();
   f.release();
