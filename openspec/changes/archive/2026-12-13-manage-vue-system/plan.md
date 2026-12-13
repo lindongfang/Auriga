@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | a7ec7bcb 与六产物，PV1 通过，独立 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 诊断脱敏、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 诊断脱敏、权限与归属 | 同提交独立验收且高危闭环 | passed | 1682488dee8f338b63d620f46e4fd25065e2bbac，R1 销单，R2 通过，独立验收通过 |
 
 ## Main E2E
 
@@ -54,8 +54,15 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VSYS-R1-01 | reviewer | major | 9f8eb0dc | UNC 误拒和目录尾分隔符漏检 | 1682488d | closed | 原审复核、双内核通过 |
+| VSYS-R1-02 | reviewer | major | 9f8eb0dc | 推送标识和未知枚举未过滤 | 1682488d | closed | 原审复核、双内核通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VSYS-001 | tester | 1682488dee8f338b63d620f46e4fd25065e2bbac | passed | 分组与权限 |
+| VSYS-002 | tester | 1682488dee8f338b63d620f46e4fd25065e2bbac | passed | 存储与确认 |
+| VSYS-003 | tester | 1682488dee8f338b63d620f46e4fd25065e2bbac | passed | 诊断和备份 |
+
+独立验收 9f8eb0dc PV1、PV2 通过（19 边界、430 单测、2 构建、288 双内核及额外 4 项），1682488d 增量单测 23、双内核 16 通过。见 testing/runs/manage-vue-system/tester-*.log。仅模拟桥，未操作真实文件或执行维护。
