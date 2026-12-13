@@ -1663,6 +1663,7 @@ fn main(){
       }
       if mode=="link" {
         #[cfg(unix)] std::os::unix::fs::symlink(env::current_dir().unwrap().join("outside"),dest).unwrap();
+        #[cfg(windows)] fs::rename("junction",dest).unwrap();
       } else {fs::create_dir_all(&wt).unwrap();}
       fs::write(wt.join("replacement"),"safe").unwrap();
    }
@@ -1688,7 +1689,6 @@ fn main(){
             "target",
             "ancestor",
             "retry",
-            #[cfg(unix)]
             "link",
         ] {
             let repo = temp.join(mode);
@@ -1701,6 +1701,18 @@ fn main(){
                 .unwrap()
                 .canonical_worktree_path;
             fs::create_dir(repo.join("outside")).unwrap();
+            #[cfg(windows)]
+            if mode == "link" {
+                assert!(
+                    std::process::Command::new("cmd")
+                        .current_dir(&repo)
+                        .args(["/D", "/C", "mklink", "/J", "junction", "outside"])
+                        .output()
+                        .unwrap()
+                        .status
+                        .success()
+                );
+            }
             fs::write(other.join("sibling"), "safe").unwrap();
             fs::write(wt.join("sentinel"), "safe").unwrap();
             let mut opts = real_git_opts();
@@ -1740,6 +1752,9 @@ fn main(){
                 if matches!(mode, "ancestor" | "target" | "retry" | "link") {
                     assert_eq!(fs::read(wt.join("replacement")).unwrap(), b"safe");
                 }
+            }
+            if mode == "link" {
+                assert_eq!(fs::read(repo.join("outside/replacement")).unwrap(), b"safe");
             }
             let sibling = if mode == "ancestor" {
                 old.join(other.file_name().unwrap())

@@ -2172,7 +2172,12 @@ async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
  let cwd=std::env::current_dir().unwrap();
  let exe=std::env::current_exe().unwrap();
  std::env::set_current_dir(exe.parent().unwrap()).unwrap();
- if args[0]=="holder" {fs::write("holder",std::process::id().to_string()).unwrap();std::thread::sleep(Duration::from_secs(20));return}
+ if args[0]=="holder" {
+    fs::write("holder",std::process::id().to_string()).unwrap();
+    assert_eq!(std::io::stdin().read(&mut [0]).unwrap(),0);
+    fs::write("leader-exited","yes").unwrap();
+    std::thread::sleep(Duration::from_secs(20));return
+ }
  if args[0]=="child"{verify();return}
  assert_eq!(std::env::var("GIT_OPTIONAL_LOCKS").unwrap(),"0");
  assert_eq!(std::env::var("GIT_TERMINAL_PROMPT").unwrap(),"0");
@@ -2193,10 +2198,12 @@ async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
     while !std::path::Path::new("continue").exists() {std::thread::sleep(Duration::from_millis(5));}
  }
  if std::path::Path::new("block").exists(){
- Command::new(&exe).arg("holder").spawn().unwrap();
+ let _holder=Command::new(&exe).arg("holder").stdin(std::process::Stdio::piped()).spawn().unwrap();
  while !std::path::Path::new("holder").exists(){std::thread::sleep(Duration::from_millis(5));}
  fs::write("running",std::process::id().to_string()).unwrap();
- std::thread::sleep(Duration::from_secs(20));return
+ while !std::path::Path::new("exit-leader").exists(){std::thread::sleep(Duration::from_millis(2));}
+ // exit 不执行析构，只有组长退出才关闭 holder 的 stdin 写端。
+ std::process::exit(0)
  }
  let git=fs::read_to_string("real").unwrap();
  std::process::exit(Command::new(git).current_dir(cwd).args(args).status().unwrap().code().unwrap())
@@ -2384,6 +2391,9 @@ async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
     });
     let start = Instant::now();
     let holder = wait_marker("holder").await.parse::<u32>().unwrap();
+    assert!(host.process_registry().is_pid_managed(holder));
+    fs::write(bin.join("exit-leader"), "go").unwrap();
+    assert_eq!(wait_marker("leader-exited").await, "yes");
     assert!(host.process_registry().is_pid_managed(holder));
     let shutdown = async {
         tokio::join!(host.shutdown(), async {
