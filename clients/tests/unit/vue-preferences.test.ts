@@ -2,6 +2,8 @@ import { createPinia } from "pinia";
 import { expect, it } from "vitest";
 import { usePreferences } from "../../apps/desktop-workbench/vue/models";
 
+import { usePreferenceRuntime } from "../../apps/desktop-workbench/vue/models/preferences";
+
 const oldWidth = "auriga.workbench.readingWidthPx";
 const oldMode = "auriga.workbench.sidebarViewMode";
 const oldPaths = "auriga.desktop.nodeRecentWorkspaces.v1";
@@ -14,7 +16,7 @@ function fixture() {
   })]]);
   const writes: string[] = [];
   const open = () => {
-    const store = usePreferences(createPinia());
+    const store = usePreferenceRuntime(createPinia());
     store.restore(() => ({
       getItem(key) { return data.get(key) ?? null; },
       setItem(key, value) { writes.push(key); data.set(key, value); },
@@ -26,6 +28,7 @@ function fixture() {
 
 it("VPREF-001 只继承缺失项，重开不回写，损坏按项降级", () => {
   const { data, open, writes } = fixture();
+  expect(Object.keys(usePreferences(createPinia())).sort()).toEqual(["notice", "recent"]);
   const original = [...data];
   const prefs = open();
   expect([prefs.width, prefs.priority]).toEqual([920, true]);
@@ -54,7 +57,7 @@ it("VPREF-001 只继承缺失项，重开不回写，损坏按项降级", () => 
 it("VPREF-001 访问、读、写失败时仍可使用，无异常正文", () => {
   const fail = () => { throw Error("private-marker"); };
   for (const access of [fail, () => ({ getItem: fail, setItem: fail }), () => ({ getItem: () => null, setItem: fail })]) {
-    const prefs = usePreferences(createPinia());
+    const prefs = usePreferenceRuntime(createPinia());
     prefs.restore(access);
     prefs.selectWidth(920);
     prefs.choose(true);

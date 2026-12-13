@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { usePreferences } from "./preferences";
+import { usePreferenceRuntime } from "./preferences";
 import { reactive } from "vue";
 
 const windowSidebar = defineStore("sidebar", () => {
@@ -10,7 +10,7 @@ const windowSidebar = defineStore("sidebar", () => {
 });
 
 export function useSidebar(node: string, epoch: string) {
-  const preferences = usePreferences();
+  const preferences = usePreferenceRuntime();
   const state = windowSidebar();
   const key = (path: string) => JSON.stringify([node, epoch, path]);
   function flag(set: Set<string>) {

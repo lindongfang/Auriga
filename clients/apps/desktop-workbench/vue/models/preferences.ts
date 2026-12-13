@@ -24,7 +24,7 @@ function clean(items: unknown): string[] {
   return [...paths.values()];
 }
 
-export const usePreferences = defineStore("preferences", () => {
+const useStore = defineStore("preferences", () => {
   let access: StorageAccess | undefined;
   const width = ref<Width>(780);
   const priority = ref(false);
@@ -68,7 +68,7 @@ export const usePreferences = defineStore("preferences", () => {
   }
   function recent(node: string): readonly string[] {
     const pending = unsaved.get(node);
-    if (pending) return pending;
+    if (pending) return [...pending];
     try {
       const value = read(directories + node);
       if (value !== null) return value ? clean(JSON.parse(value)) : [];
@@ -87,3 +87,20 @@ export const usePreferences = defineStore("preferences", () => {
   }
   return { width, priority, notice, restore, selectWidth, choose, recent, remember };
 });
+
+export function usePreferences(...args: Parameters<typeof useStore>) {
+  const store = useStore(...args);
+  return { get notice() { return store.notice; }, recent: store.recent };
+}
+
+export function usePreferenceRuntime(...args: Parameters<typeof useStore>) {
+  const store = useStore(...args);
+  return {
+    restore: store.restore, remember: store.remember, recent: store.recent,
+    selectWidth: store.selectWidth, choose: store.choose,
+    get notice() { return store.notice; },
+    get width() { return store.width; },
+    get priority() { return store.priority; },
+    dismiss() { store.notice = ""; },
+  };
+}

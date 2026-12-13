@@ -67,12 +67,13 @@ export async function setup(page: Page) {
   const region = (name: string) => page.getByRole("region", { name, exact: true });
   const enter = (name: string) => region(name).getByRole("button", { name: "管理会话" }).click();
   const settings = (name: string) => region(name).getByRole("button", { name: "设置" }).click();
+  const checkErrors = () => expect(errors).toEqual([]);
   const check = async (created = false) => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
       [...document.querySelectorAll('[role="dialog"], .page')].every(el => el.scrollWidth <= el.clientWidth))).toBe(true);
     expect((await probe()).storage).toBe(created ? 1 : 0);
     if (created) expect(await page.evaluate(() => localStorage.getItem("auriga.vue.recent.v1.R"))).toBe('["/project"]');
-    expect(errors).toEqual([]);
+    checkErrors();
   };
-  return { button, enter, probe, settings, check };
+  return { button, enter, probe, settings, check, checkErrors };
 }

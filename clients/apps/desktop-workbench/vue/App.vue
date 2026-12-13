@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { themes, useAppearance, usePreferences } from "./models";
+import { themes, useAppearance } from "./models";
+import { usePreferenceRuntime } from "./models/preferences";
 import { useWorktreeToggle } from "./models/sessionDefaults";
 import { settingsSections } from "./shared/settings";
 import ModalFrame from "./ui/ModalFrame.vue";
@@ -18,7 +19,7 @@ import { desktopBridge } from "./backend/desktop";
 import { startDirectory } from "./app/runtime/directory";
 import SessionDirectory from "./shell/SessionDirectory.vue";
 
-const preferences = usePreferences();
+const preferences = usePreferenceRuntime();
 preferences.restore(() => window.localStorage);
 const appearance = useAppearance();
 const root = document.documentElement;
@@ -153,7 +154,7 @@ onBeforeUnmount(() => {
     <button :disabled="win.connecting" @click="lifecycle.connect">{{ win.connecting ? "重连中…" : "重新连接宿主" }}</button>
   </div>
   <p v-if="operationNotice" role="alert">{{ operationNotice }} <button @click="operationNotice = ''">知道了</button></p>
-  <p v-if="preferences.notice" role="alert">{{ preferences.notice }} <button @click="preferences.notice = ''">知道了</button></p>
+  <p v-if="preferences.notice" role="alert">{{ preferences.notice }} <button @click="preferences.dismiss">知道了</button></p>
   <p v-if="notice" role="alert">{{ notice }}</p>
   <SessionDirectory v-show="!active" :nodes="nodes" :error="error" @manage="enter" @settings="configure" />
   <SessionWorkspace v-if="active" :node="active.node" :actions="active.actions" @leave="leave" @settings="configure" />

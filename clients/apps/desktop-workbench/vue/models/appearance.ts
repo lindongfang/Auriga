@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { usePreferences } from "./preferences";
+import { usePreferenceRuntime } from "./preferences";
 import { ref } from "vue";
 
 export const themes = ["daylight", "obsidian", "slate"] as const;
@@ -17,7 +17,7 @@ const useWindowAppearance = defineStore("appearance", () => {
 });
 
 export function useAppearance(...args: Parameters<typeof useWindowAppearance>) {
-  const preferences = usePreferences(...args);
+  const preferences = usePreferenceRuntime(...args);
   const store = useWindowAppearance(...args);
   return {
     get theme() { return store.theme; },

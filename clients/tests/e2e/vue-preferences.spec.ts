@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { setup } from "../support/settings-session";
 
 test("VPREF-001 旧视图与宽度恢复，保存失败保留当前选择", async ({ page }) => {
-  const { button, enter, settings } = await setup(page);
+  const { button, enter, settings, checkErrors } = await setup(page);
   await page.evaluate(() => {
     localStorage.setItem("auriga.workbench.readingWidthPx", "920");
     localStorage.setItem("auriga.workbench.sidebarViewMode", "priority");
@@ -24,6 +24,7 @@ test("VPREF-001 旧视图与宽度恢复，保存失败保留当前选择", asyn
   await expect(button("720 px")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("dialog")).toContainText("偏好未保存");
   await expect(page.locator("body")).not.toContainText("private-marker");
+  checkErrors();
   expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({
     "auriga.workbench.readingWidthPx": "920", "auriga.workbench.sidebarViewMode": "priority",
     "auriga.vue.sidebarViewMode.v1": "hierarchy",
