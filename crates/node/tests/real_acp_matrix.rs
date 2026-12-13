@@ -13,6 +13,7 @@ use auriga_control_plane::ports::harness::{
 use auriga_harness_protocol::{
     AcpDiscoveredSessionConfig, AcpLaunchConfig, SessionNewParams, connect_acp,
 };
+use auriga_node::test_support::harness_adapter::drivers::codex::decode_codex_native_id;
 use auriga_node::test_support::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
@@ -601,7 +602,7 @@ async fn native_turns(tmp: &TempTestDir, adapter: &HostHarnessAdapter) -> Check 
         .map_err(|_| "native start")?;
     let id = first.native_session_id.clone().filter(|id| !id.is_empty());
     if let Some(id) = &id {
-        auriga_harness_protocol::transport::audit::bind_session(id);
+        auriga_harness_protocol::transport::audit::bind_session(decode_codex_native_id(id));
     }
     let result = async {
         turn(&mut first, Turn::First).await?;
