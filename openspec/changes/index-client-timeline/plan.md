@@ -71,6 +71,7 @@ Windows x64，Node 22.20.0，基线 7dd3b8e8。开发测量每组 3 轮，每轮
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| CTI-R1-01 | reviewer | major | 2e8d9f64 | 轮次改变但顺序未变，尾插仍排序 | — | open | 复现见 `testing/runs/index-client-timeline/ordered-tail-red.log` |
 
 ## Verification Results
 

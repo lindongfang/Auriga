@@ -31,18 +31,24 @@ class OrderedRows {
   private readonly positions = new Map<string, number>();
   private readonly gateKeys = new Set<string>();
   private readonly rows: Row[];
-  private needsSort = false;
+  private inversions = 0;
 
   constructor(items: readonly Row[] = []) {
     this.rows = items.slice();
     this.rows.forEach((row, i) => {
-      if (i > 0 && compareProjectedItems(this.rows[i - 1]!, row) > 0) this.needsSort = true;
+      this.inversions += this.invertedAt(i);
       this.positions.set(row.itemKey, i);
       if (relevant(row)) this.gateKeys.add(row.itemKey);
     });
   }
 
   get size() { return this.rows.length; }
+
+  private invertedAt(right: number) {
+    const a = this.rows[right - 1];
+    const b = this.rows[right];
+    return a && b && compareProjectedItems(a, b) > 0 ? 1 : 0;
+  }
 
   read(key: string) {
     const index = this.positions.get(key);
@@ -69,17 +75,22 @@ class OrderedRows {
     if (relevant(row)) this.gateKeys.add(key);
     const scope = frame.delta.subagentSessionId ?? null;
     if (index !== undefined) {
-      this.rows[index] = row;
-      if (previous?.turnIndex !== row.turnIndex) this.needsSort = true;
+      if (previous?.turnIndex === row.turnIndex) {
+        this.rows[index] = row;
+      } else {
+        this.inversions -= this.invertedAt(index) + this.invertedAt(index + 1);
+        this.rows[index] = row;
+        this.inversions += this.invertedAt(index) + this.invertedAt(index + 1);
+      }
       return { change: { kind: "update", scope, key, index } as const, gatesChanged };
     }
 
     // 旧投影会原地修改轮次，直到出现新键才恢复排序。
-    if (this.needsSort) {
+    if (this.inversions > 0) {
       this.rows.push(row);
       this.rows.sort(compareProjectedItems);
       this.rows.forEach((item, i) => this.positions.set(item.itemKey, i));
-      this.needsSort = false;
+      this.inversions = 0;
       costs.fullSorts++;
       costs.rebuilds++;
       return { change: { kind: "reset" } as const, gatesChanged: gatesChanged || this.gateKeys.size > 0 };

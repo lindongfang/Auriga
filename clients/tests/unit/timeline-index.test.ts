@@ -219,6 +219,24 @@ describe("TimelineIndex", () => {
     expect(index.metrics.rebuilds).toBeGreaterThan(baseline.rebuilds);
   });
 
+  it("CTI-R1-01 修改轮次未打乱顺序或已恢复时保留追加快路径", () => {
+    const index = make();
+    const changes: TimelineNotice[] = [];
+    const release = index.subscribe(change => changes.push(change));
+    index.apply(frame(1, "x"));
+    index.apply(frame(2, "y"));
+    index.apply(frame(3, "x", { turnIndex: 2 }));
+    index.apply(frame(4, "tail", { turnIndex: 2 }));
+    expect(changes.at(-1)?.kind).toBe("insert");
+    index.apply(frame(5, "z", {}, 2));
+    index.apply(frame(6, "y", { turnIndex: 3 }));
+    index.apply(frame(7, "z", { turnIndex: 4 }));
+    index.apply(frame(8, "last"));
+    expect(changes.at(-1)?.kind).toBe("insert");
+    expect(index.metrics).toMatchObject({ fullSorts: 0, rebuilds: 0 });
+    release();
+  });
+
   it("拒绝重入写入，单个订阅失败不饿死其他读取方", () => {
     const index = make();
     const versions: number[] = [];
