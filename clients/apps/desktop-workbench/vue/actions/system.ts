@@ -1,17 +1,20 @@
 import type { SystemApi } from "../backend/api";
+import { gatewayActions } from "./gateway";
 import { driverActions } from "./drivers";
 import { operationState } from "../models/system";
 import { backupPath } from "../shared/system";
 
 type Result<K extends "stats" | "compact" | "doctor" | "backup"> = Awaited<ReturnType<SystemApi[K]>>;
 
-export function settingsActions(api?: SystemApi, interrupted?: () => void) {
+export function settingsActions(api?: SystemApi, interrupted?: (scope: string) => void) {
   const state = operationState<Result<"stats">, Result<"compact">, Result<"doctor">, Result<"backup">>();
-  const drivers = driverActions(api, interrupted);
+  const drivers = driverActions(api, () => interrupted?.("本机驱动"));
+  const gateway = gatewayActions(api, () => interrupted?.("远程接入管理"));
   let version = 0;
   let closed = false;
   const active = (ticket: number) => !closed && version === ticket && api?.valid();
   function clear() {
+    gateway.clear();
     drivers.clear();
     version++;
     Object.assign(state, { busy: false, notice: "", confirmation: false, stats: null, compacted: null, report: null, backup: null });
@@ -35,6 +38,7 @@ export function settingsActions(api?: SystemApi, interrupted?: () => void) {
     if (closed || state.tab === tab) return;
     clear();
     state.tab = tab;
+    if ((tab === "网关服务" || tab === "信任设备") && api?.local) return gateway.enter(tab);
     if (tab === "智能体驱动" && api?.local) return drivers.enter();
     if (tab === "存储空间") return refresh();
   }
@@ -72,7 +76,7 @@ export function settingsActions(api?: SystemApi, interrupted?: () => void) {
       if (active(ticket)) state.backup = result;
     }, "备份结果未知，请先核对目标文件");
   }
-  return { state, drivers, select, refresh, doctor, backup, confirm, version: api?.version ?? "未提供",
+  return { state, gateway, drivers, select, refresh, doctor, backup, confirm, version: api?.version ?? "未提供",
     dispose() { closed = true; clear(); } };
 }
 export type Settings = ReturnType<typeof settingsActions>;

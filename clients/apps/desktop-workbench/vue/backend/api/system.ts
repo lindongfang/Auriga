@@ -1,4 +1,6 @@
 import type { MultiNodeSessionManager } from "@auriga/contract-client";
+import { ContractCommandError } from "@auriga/contract-client";
+import { gatewayApi } from "./gateway";
 import { driverApi } from "./drivers";
 import { backupPath } from "../../shared/system";
 
@@ -29,6 +31,11 @@ export function systemApi(manager: MultiNodeSessionManager, nodeId: string, vali
     try { return await submit(); } finally { writing = false; }
   }
   return {
+    rejected(error: unknown) {
+      return error instanceof ContractCommandError &&
+        ["unauthorized", "invalid_request", "capability_unsupported"].includes(error.category);
+    },
+    gateway: gatewayApi(manager, nodeId, () => id(true), write),
     drivers: driverApi(manager, nodeId, () => id(true), write, () => writing),
     local, valid, version: version ? safe(version) : "未提供",
     async stats() {

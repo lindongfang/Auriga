@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import type { Settings } from "../../actions/system";
 import type { DirectoryNode } from "../../shared/directory";
 import { restoreHint, windowsPath } from "../../shared/system";
+import GatewayPanel from "./GatewayPanel.vue";
 import DriversPanel from "./DriversPanel.vue";
 import ModalFrame from "../../ui/ModalFrame.vue";
 
@@ -55,7 +56,9 @@ watch(() => props.actions, () => { path.value = ""; });
         </div>
         <p v-if="s.notice" role="alert">{{ s.notice }}</p>
         <p v-if="s.busy" role="status">正在处理…</p>
-        <DriversPanel v-if="s.tab === '智能体驱动' && local" :actions="actions.drivers" />
+        <GatewayPanel v-if="local && (s.tab === '网关服务' || s.tab === '信任设备')" :key="s.tab"
+                      :devices="s.tab === '信任设备'" :actions="actions.gateway" />
+        <DriversPanel v-else-if="s.tab === '智能体驱动' && local" :actions="actions.drivers" />
         <template v-else-if="s.tab === '存储空间' && !basic">
           <div class="nodes">
             <button :disabled="s.busy" @click="actions.refresh">刷新账单</button>

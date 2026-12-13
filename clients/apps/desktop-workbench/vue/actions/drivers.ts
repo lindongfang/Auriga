@@ -32,7 +32,7 @@ export function driverActions(api?: SystemApi, interrupted?: () => void) {
       const list = await api.drivers.list();
       if (current()) state.list = list;
     } catch (error) {
-      if (current() && state.submitting && api.drivers.rejected(error)) {
+      if (current() && state.submitting && api.rejected(error)) {
         state.notice = "宿主拒绝操作，请核对驱动配置与权限后刷新";
         return;
       }
