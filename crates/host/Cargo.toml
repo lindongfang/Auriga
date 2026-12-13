@@ -62,6 +62,7 @@ required-features = ["desktop-shell"]
 
 [features]
 desktop-shell = [
+    "dep:auriga-client",
     "dep:tauri",
     "dep:tauri-build",
     "dep:bytes",
@@ -81,6 +82,7 @@ desktop-shell = [
 [dependencies]
 auriga-protocol.workspace = true
 auriga-platform.workspace = true
+auriga-client = { workspace = true, optional = true }
 auriga-workspace.workspace = true
 auriga-harness-api.workspace = true
 auriga-harness-protocol.workspace = true

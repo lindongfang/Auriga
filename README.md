@@ -66,7 +66,7 @@ cargo run -p auriga-host --bin auri -- stop --data-dir ./tmp-auri/data
 
 | 位置 | 用途 |
 |---|---|
-| [Cargo.toml](Cargo.toml) / `crates/` | 10-Crate Rust 后端工作区（契约、三平台原语、工作空间、驱动接口、ACP 驱动、控制存储、展示快照、控制面、远程网关与 `auriga-host` / `auri`） |
+| [Cargo.toml](Cargo.toml) / `crates/` | 11-Crate Rust 后端工作区（契约、三平台原语、客户端、工作空间、驱动接口、ACP 驱动、控制存储、展示快照、控制面、远程网关与 `auriga-host` / `auri`） |
 | [clients/](clients/package.json) | 2-Package 桌面前端工作区（`@auriga/contract-client` 协议客户端内核与 `@auriga/desktop-workbench` 工作台，当前使用 SolidJS，见 [Vue 重构方案](docs/plans/frontend-refactor/overview.md)与[迁移对照表](docs/plans/frontend-refactor/mapping.md)） |
 | `assets/brand/` | 品牌矢量标志与桌面图标矢量源文件 |
 | [docs/](docs/README.md) | 长期架构、阶段性方案、产品原型及各文档维护范围 |

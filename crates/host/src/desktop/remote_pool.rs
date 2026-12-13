@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use auriga_client::remote::{ConnectFailure, connect_tls13_pinned, map_goodbye_failure};
 use auriga_control_plane::ports::blob::StagedBlobInfo;
 use auriga_platform::PlatformError;
 use auriga_platform::keyvault::{
@@ -21,13 +22,12 @@ use auriga_platform::keyvault::{
 };
 use auriga_platform::net_watch::{NetworkChangeSink, NetworkChangeWatcher};
 use auriga_protocol::{
-    ClientFrame, ClientKind, ContractErrorCategory, DeviceAssertion, DisconnectReason, HelloFrame,
-    MAX_CONTROL_FRAME_BYTES, PairingRequestStatusWire, ServerFrame,
+    ClientFrame, ClientKind, ContractErrorCategory, DeviceAssertion, MAX_CONTROL_FRAME_BYTES,
+    PairingRequestStatusWire, ServerFrame,
 };
 use auriga_remote_gateway::{
     BLOB_ROUTE_PREFIX, PAIR_ROUTE_PATH, PAIR_ROUTE_PREFIX, RemoteBlobStagedOutcome,
-    RemotePairingPollOutcome, RemotePairingSubmitOutcome, WS_ROUTE_PATH, extract_cert_spki_der,
-    sha256_hex,
+    RemotePairingPollOutcome, RemotePairingSubmitOutcome,
 };
 use auriga_transcript_store::{DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, validate_blob_id};
 use base64::Engine as _;
@@ -37,21 +37,12 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use http::{Method, Request, StatusCode, header};
 use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-#[allow(deprecated)]
-use rustls::crypto::ring::default_provider;
-use rustls::crypto::verify_tls13_signature;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc};
-use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::CancellationToken;
 
 use crate::blob_read::{MAX_BLOB_RESPONSE_BYTES, sniff_safe_content_type_bytes};
@@ -72,7 +63,6 @@ const DEFAULT_REGULAR_PING_INTERVAL: Duration = Duration::from_secs(15);
 const WALL_CLOCK_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const WALL_CLOCK_JUMP_THRESHOLD: Duration = Duration::from_secs(5);
 const NETWORK_WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 static SEQ_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -393,149 +383,6 @@ fn parse_valid_port(raw: &str) -> Result<u16, String> {
         return Err("端口号不能为 0".to_owned());
     }
     Ok(port)
-}
-
-fn build_server_name(server_host: &str) -> Result<ServerName<'static>, String> {
-    if let Ok(ip) = server_host.parse::<IpAddr>() {
-        return Ok(ServerName::IpAddress(ip.into()));
-    }
-    ServerName::try_from(server_host.to_owned())
-        .map_err(|err| format!("构造 TLS ServerName 失败：{err}"))
-}
-
-#[derive(Debug)]
-struct SpkiPinnedVerifier {
-    expected_spki_hex: String,
-    spki_mismatched: AtomicBool,
-}
-
-impl SpkiPinnedVerifier {
-    fn new(expected_spki_hex: &str) -> Self {
-        Self {
-            expected_spki_hex: expected_spki_hex.to_ascii_lowercase(),
-            spki_mismatched: AtomicBool::new(false),
-        }
-    }
-
-    fn was_spki_mismatch(&self) -> bool {
-        self.spki_mismatched.load(Ordering::Acquire)
-    }
-}
-
-impl ServerCertVerifier for SpkiPinnedVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        let spki_der = extract_cert_spki_der(end_entity.as_ref()).map_err(|_| {
-            self.spki_mismatched.store(true, Ordering::Release);
-            rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
-        })?;
-        let actual_hex = sha256_hex(&spki_der);
-        if constant_time_bytes_eq(actual_hex.as_bytes(), self.expected_spki_hex.as_bytes()) {
-            Ok(ServerCertVerified::assertion())
-        } else {
-            self.spki_mismatched.store(true, Ordering::Release);
-            Err(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::ApplicationVerificationFailure,
-            ))
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::PeerIncompatible(
-            rustls::PeerIncompatible::Tls12NotOffered,
-        ))
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        #[allow(deprecated)]
-        let algs = default_provider().signature_verification_algorithms;
-        verify_tls13_signature(message, cert, dss, &algs)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![
-            SignatureScheme::ECDSA_NISTP256_SHA256,
-            SignatureScheme::ECDSA_NISTP384_SHA384,
-            SignatureScheme::RSA_PSS_SHA256,
-            SignatureScheme::RSA_PSS_SHA384,
-            SignatureScheme::ED25519,
-        ]
-    }
-}
-
-fn build_tls13_pinned_client_config(
-    expected_spki_hex: &str,
-) -> Result<(Arc<ClientConfig>, Arc<SpkiPinnedVerifier>), String> {
-    #[allow(deprecated)]
-    let provider = Arc::new(default_provider());
-    let verifier = Arc::new(SpkiPinnedVerifier::new(expected_spki_hex));
-    let mut cfg = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|err| format!("配置客户端 TLS 1.3 Only 失败：{err}"))?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::clone(&verifier) as Arc<dyn ServerCertVerifier>)
-        .with_no_client_auth();
-    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok((Arc::new(cfg), verifier))
-}
-
-#[derive(Clone, Debug)]
-enum ConnectFailure {
-    SpkiMismatch(String),
-    AuthRejected(String),
-    ProtocolIncompatible(String),
-    Network(String),
-}
-
-async fn connect_tls13_pinned(
-    authority: &str,
-    server_host: &str,
-    expected_spki_hex: &str,
-) -> Result<TlsStream<TcpStream>, ConnectFailure> {
-    let (tls_cfg, verifier) =
-        build_tls13_pinned_client_config(expected_spki_hex).map_err(ConnectFailure::Network)?;
-    let server_name = build_server_name(server_host).map_err(ConnectFailure::Network)?;
-
-    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(authority))
-        .await
-        .map_err(|_| ConnectFailure::Network(format!("连接 {authority} 超时")))?
-        .map_err(|err| ConnectFailure::Network(format!("连接 {authority} 失败：{err}")))?;
-    let _ = tcp.set_nodelay(true);
-
-    let connector = TlsConnector::from(tls_cfg);
-    match tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(server_name, tcp)).await {
-        Ok(Ok(stream)) => Ok(stream),
-        Ok(Err(err)) => {
-            if verifier.was_spki_mismatch() {
-                Err(ConnectFailure::SpkiMismatch(
-                    "服务端 TLS 证书 SPKI 指纹与本地固定记录不匹配".to_owned(),
-                ))
-            } else {
-                Err(ConnectFailure::Network(format!(
-                    "Direct TLS 1.3 握手失败：{err}"
-                )))
-            }
-        }
-        Err(_) => Err(ConnectFailure::Network(
-            "Direct TLS 1.3 握手超时".to_owned(),
-        )),
-    }
 }
 
 struct PairingSessionEntry {
@@ -1927,96 +1774,25 @@ impl RemoteNodePool {
         server_host: &str,
         key: &PlatformSigningKey,
     ) -> Result<OpenedWsConnection, ConnectFailure> {
-        let tls_stream = connect_tls13_pinned(authority, server_host, &saved.spki_sha256).await?;
-
-        let ws_url = format!("wss://{authority}{WS_ROUTE_PATH}");
-        let request = ws_url
-            .into_client_request()
-            .map_err(|err| ConnectFailure::Network(format!("构造 WS 请求失败：{err}")))?;
-
-        let mut ws_cfg = WebSocketConfig::default();
-        ws_cfg.max_frame_size = Some(MAX_CONTROL_FRAME_BYTES);
-        ws_cfg.max_message_size = Some(MAX_CONTROL_FRAME_BYTES);
-
-        let (mut ws, _resp) = tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            tokio_tungstenite::client_async_with_config(request, tls_stream, Some(ws_cfg)),
+        let (ws, welcome) = auriga_client::remote::connect(
+            authority,
+            server_host,
+            &saved.spki_sha256,
+            &saved.node_id,
+            ClientKind::RemoteSessionClient,
+            || {
+                let device_id = &key.metadata().derived_node_id;
+                let compact_jws =
+                    sign_scoped_jws(key, device_id, &saved.node_id, &saved.spki_sha256, "ws")
+                        .ok()?;
+                Some(DeviceAssertion {
+                    device_id: device_id.clone(),
+                    compact_jws,
+                })
+            },
         )
-        .await
-        .map_err(|_| ConnectFailure::Network("WS 升级握手超时".to_owned()))?
-        .map_err(|err| match err {
-            tokio_tungstenite::tungstenite::Error::Http(resp)
-                if matches!(
-                    resp.status(),
-                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-                ) =>
-            {
-                ConnectFailure::AuthRejected(format!("WS 握手鉴权被拒绝 (HTTP {})", resp.status()))
-            }
-            other => ConnectFailure::Network(format!("WS 升级失败：{other}")),
-        })?;
-
-        let device_id = &key.metadata().derived_node_id;
-        let compact_jws = sign_scoped_jws(key, device_id, &saved.node_id, &saved.spki_sha256, "ws")
-            .map_err(ConnectFailure::AuthRejected)?;
-
-        let hello = HelloFrame::current(ClientKind::RemoteSessionClient);
-        let hello_frame = ClientFrame::Hello {
-            hello,
-            device_assertion: Some(DeviceAssertion {
-                device_id: device_id.clone(),
-                compact_jws,
-            }),
-        };
-        let hello_json = serde_json::to_string(&hello_frame)
-            .map_err(|err| ConnectFailure::Network(format!("序列化 Hello 失败：{err}")))?;
-        ws.send(Message::Text(hello_json.into()))
-            .await
-            .map_err(|err| ConnectFailure::Network(format!("发送首帧 Hello 失败：{err}")))?;
-
-        // 等待服务端单次首帧 Welcome 或 Goodbye（限定 5s）。
-        let welcome = tokio::time::timeout(CONNECT_TIMEOUT, async {
-            loop {
-                match ws.next().await {
-                    Some(Ok(Message::Text(txt))) => {
-                        let frame: ServerFrame =
-                            serde_json::from_str(txt.as_str()).map_err(|err| {
-                                ConnectFailure::ProtocolIncompatible(format!(
-                                    "解析 Welcome 帧失败：{err}"
-                                ))
-                            })?;
-                        return match frame {
-                            ServerFrame::Welcome { welcome } => Ok(welcome),
-                            ServerFrame::Goodbye { reason } => Err(map_goodbye_failure(reason)),
-                            other => Err(ConnectFailure::ProtocolIncompatible(format!(
-                                "首帧握手收到非 Welcome 帧：{other:?}"
-                            ))),
-                        };
-                    }
-                    Some(Ok(Message::Ping(p))) => {
-                        let _ = ws.send(Message::Pong(p)).await;
-                    }
-                    Some(Ok(Message::Pong(_))) => {}
-                    Some(Ok(Message::Close(_))) | None => {
-                        return Err(ConnectFailure::Network(
-                            "首帧握手期间对端关闭连接".to_owned(),
-                        ));
-                    }
-                    Some(Ok(Message::Binary(_) | Message::Frame(_))) => {
-                        return Err(ConnectFailure::ProtocolIncompatible(
-                            "首帧握手收到非法二进制帧".to_owned(),
-                        ));
-                    }
-                    Some(Err(err)) => {
-                        return Err(ConnectFailure::Network(format!(
-                            "读取 Welcome 帧失败：{err}"
-                        )));
-                    }
-                }
-            }
-        })
-        .await
-        .map_err(|_| ConnectFailure::Network("等待服务端 Welcome 握手超时".to_owned()))??;
+        .await?
+        .into_parts();
 
         let active_cancel = CancellationToken::new();
         let (cmd_tx, cmd_rx) = mpsc::channel(256);
@@ -2427,29 +2203,6 @@ fn access_scope_to_str(scope: auriga_protocol::AccessScope) -> &'static str {
     }
 }
 
-fn map_goodbye_failure(reason: DisconnectReason) -> ConnectFailure {
-    match reason {
-        DisconnectReason::DeviceRevoked => ConnectFailure::AuthRejected(
-            "auth_rejected: 设备授权已被撤销 (device_revoked)".to_owned(),
-        ),
-        DisconnectReason::RepairingInvalidated => ConnectFailure::AuthRejected(
-            "auth_rejected: 配对代际已失效 (repairing_invalidated)".to_owned(),
-        ),
-        DisconnectReason::Unauthorized => ConnectFailure::AuthRejected(
-            "auth_rejected: 远端拒绝设备鉴权 (unauthorized)".to_owned(),
-        ),
-        DisconnectReason::ProtocolIncompatible => ConnectFailure::ProtocolIncompatible(
-            "protocol_incompatible: 通信协议版本与远端不兼容".to_owned(),
-        ),
-        DisconnectReason::HostShutdown => {
-            ConnectFailure::Network("远程宿主已停机并关闭连接".to_owned())
-        }
-        DisconnectReason::HeartbeatTimeout | DisconnectReason::Unknown => {
-            ConnectFailure::Network("远程控制通道心跳超时或已关闭".to_owned())
-        }
-    }
-}
-
 fn map_connect_failure(fail: &ConnectFailure) -> (RemoteDisconnectCategory, String) {
     match fail {
         ConnectFailure::SpkiMismatch(m) => (RemoteDisconnectCategory::TlsSpkiMismatch, m.clone()),
@@ -2790,17 +2543,6 @@ pub fn sanitize_proxied_blob_mime(
             .unwrap_or("text/plain; charset=utf-8")
             .to_owned()
     }
-}
-
-fn constant_time_bytes_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0_u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    std::hint::black_box(diff) == 0
 }
 
 fn hex_lower(bytes: &[u8]) -> String {

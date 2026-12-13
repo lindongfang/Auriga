@@ -1,8 +1,8 @@
 //! `AttachedOwnerPipe` 自动拉起、有界退避附着、异常失联监听与活跃任务关窗守卫。
 
+use auriga_client::local::{read_server_frame_poll, write_client_frame};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
@@ -13,11 +13,10 @@ use auriga_control_plane::ports::blob::StagedBlobInfo;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::{HostPaths, PlatformError, spawn_detached_daemon};
-use auriga_protocol::codec::encode_frame_bytes;
+
 use auriga_protocol::{
     AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
-    HelloFrame, MAX_CONTROL_FRAME_BYTES, PRODUCT_VERSION, PROTOCOL_VERSION, ServerFrame,
-    SessionListParams,
+    PRODUCT_VERSION, PROTOCOL_VERSION, ServerFrame, SessionListParams,
 };
 use auriga_transcript_store::{DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, validate_blob_id};
 use serde::Serialize;
@@ -289,32 +288,14 @@ impl AttachedOwnerClient {
         on_disconnect: Option<DisconnectCallback>,
     ) -> Result<Self, String> {
         let deadline = Instant::now() + config.attach_deadline;
-        let mut stream = connect_or_spawn_stream(config)?;
-
-        let product_ver = auriga_protocol::product_version();
-        let mut hello = HelloFrame::current(ClientKind::LocalWorkbench);
-        product_ver.clone_into(&mut hello.product_version);
-        write_client_frame(
-            &mut stream,
-            &ClientFrame::Hello {
-                hello,
-                device_assertion: None,
-            },
-        )?;
-
-        let remaining = deadline
-            .saturating_duration_since(Instant::now())
-            .max(Duration::from_secs(2));
-        let welcome_frame = read_server_frame_bounded(&mut stream, remaining)?;
-        let ServerFrame::Welcome { welcome } = welcome_frame else {
-            return Err(format!("本机宿主未接受桌面工作台握手：{welcome_frame:?}"));
-        };
-        if welcome.granted_scope != AccessScope::LocalOwner {
-            return Err(format!(
-                "本机桌面程序路径核验未授予 LocalOwner（实际：{:?}），请使用正式同目录安装的 auri-desktop",
-                welcome.granted_scope
-            ));
-        }
+        let stream = connect_or_spawn_stream(config)?;
+        let (stream, welcome) = auriga_client::local::handshake(
+            stream,
+            ClientKind::LocalWorkbench,
+            None,
+            deadline.saturating_duration_since(Instant::now()),
+        )?
+        .into_parts();
 
         let (outbound_tx, outbound_rx) = mpsc::channel::<ClientFrame>();
         let pending_commands: Arc<Mutex<BTreeMap<String, mpsc::Sender<CommandOutcome>>>> =
@@ -875,7 +856,7 @@ fn run_attached_io_loop(
             }
         }
 
-        match read_server_frame_poll(&mut stream, Duration::from_millis(20)) {
+        match read_server_frame_poll(&mut stream, Duration::from_millis(20), stop_flag) {
             Ok(Some(frame)) => {
                 let is_goodbye = matches!(frame, ServerFrame::Goodbye { .. });
                 if let ServerFrame::CommandResult {
@@ -932,63 +913,6 @@ fn notify_disconnect(
             (cb)(reason);
         }
     }
-}
-
-fn write_client_frame(stream: &mut LocalOwnerStream, frame: &ClientFrame) -> Result<(), String> {
-    let bytes = encode_frame_bytes(frame).map_err(|err| format!("编码控制帧失败：{err}"))?;
-    stream
-        .write_all(&bytes)
-        .map_err(|err| format!("发送控制帧失败：{err}"))?;
-    stream
-        .flush()
-        .map_err(|err| format!("刷新控制流失败：{err}"))?;
-    Ok(())
-}
-
-fn read_server_frame_bounded(
-    stream: &mut LocalOwnerStream,
-    timeout: Duration,
-) -> Result<ServerFrame, String> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let rem = deadline.saturating_duration_since(Instant::now());
-        if rem.is_zero() {
-            return Err("等待宿主握手响应超时".to_owned());
-        }
-        if let Some(frame) = read_server_frame_poll(stream, rem.min(Duration::from_millis(50)))? {
-            return Ok(frame);
-        }
-    }
-}
-
-fn read_server_frame_poll(
-    stream: &mut LocalOwnerStream,
-    timeout: Duration,
-) -> Result<Option<ServerFrame>, String> {
-    let mut first = [0_u8; 1];
-    match stream.read_with_timeout(&mut first, timeout) {
-        Ok(Some(0)) => return Err("后台宿主意外退出或关闭连接 (EOF)".to_owned()),
-        Ok(Some(_)) => {}
-        Ok(None) => return Ok(None),
-        Err(err) => return Err(format!("读取宿主通道异常：{err}")),
-    }
-
-    let mut hdr = [0_u8; 4];
-    hdr[0] = first[0];
-    stream
-        .read_exact(&mut hdr[1..])
-        .map_err(|err| format!("读取响应长度头失败：{err}"))?;
-    let len = usize::try_from(u32::from_be_bytes(hdr)).unwrap_or(usize::MAX);
-    if len == 0 || len > MAX_CONTROL_FRAME_BYTES {
-        return Err(format!("非法服务端帧长度：{len}"));
-    }
-    let mut payload = vec![0_u8; len];
-    stream
-        .read_exact(&mut payload)
-        .map_err(|err| format!("读取响应载荷失败：{err}"))?;
-    serde_json::from_slice::<ServerFrame>(&payload)
-        .map(Some)
-        .map_err(|err| format!("解析服务端控制帧失败：{err}"))
 }
 
 /// 供单元测试调用：检查给定端点当前是否能被 `PlatformError` 正常探测。

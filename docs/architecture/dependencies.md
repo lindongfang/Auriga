@@ -20,17 +20,17 @@
 | 依赖 | 允许范围 | 特性与隔离要求 |
 |---|---|---|
 | `serde` | `auriga-protocol`（及需序列化的后端模块） | 关闭默认特性，仅启用 `derive` 和 `std`。线上格式见[客户端协议](protocol.md)。 |
-| `serde_json` | `auriga-protocol`、`auriga-control-plane`、`auriga-harness-protocol`、`auriga-transcript-store`、`auriga-host` 及 JSON-RPC / 传输适配模块 | 显式启用 `std`、`raw_value`，保留原始扩展和大数词法。 |
+| `serde_json` | `auriga-client`、`auriga-protocol`、`auriga-control-plane`、`auriga-harness-protocol`、`auriga-transcript-store`、`auriga-host` 及 JSON-RPC / 传输适配模块 | 显式启用 `std`、`raw_value`，保留原始扩展和大数词法。 |
 | `ts-rs` | `auriga-protocol`（仅 `dev-dependencies`） | 仅启用 `serde-compat`，仅测试时生成并校验 TypeScript 契约。 |
 | `schemars` | `auriga-protocol`（仅 `dev-dependencies`） | 关闭默认特性，仅启用 `derive` 和 `std`。仅测试时生成 JSON Schema，避免进入产品依赖闭包。 |
 | `tokio`（仅 `sync`） | `auriga-harness-api` | 为独立驱动提供有界事件通道与一次性应答。独立消费不启用执行器、网络、信号或计时器。 |
-| `tokio`、`tokio-util` | `auriga-host`、`auriga-control-plane`、`auriga-harness-protocol`、`auriga-remote-gateway` | 与 Tauri 共用运行时。协议和平台原语保持零异步运行时依赖。 |
+| `tokio`、`tokio-util` | `auriga-client`、`auriga-host`、`auriga-control-plane`、`auriga-harness-protocol`、`auriga-remote-gateway` | 与 Tauri 共用运行时。协议和平台原语保持零异步运行时依赖。 |
 | `rusqlite` | 存储适配层（`auriga-transcript-store`、`auriga-host` 控制面存储实现） | 必须启用 `bundled`、`backup`，不依赖系统动态库。 |
 | `zstd` | `auriga-transcript-store` | 关闭默认特性，禁止 `pkg-config` 和 `zstdmt`。静态编译，流式解压必须限长。 |
 | `RustCrypto（p256、sha2、zeroize 等）` 与 `base64` | `auriga-platform`、`auriga-transcript-store`、`auriga-control-plane`、`auriga-host`、`auriga-remote-gateway` | 只使用已审计实现。敏感缓冲区用 `zeroize` 清零，严格区分标准与 URL 安全编码。 |
 | `hpke` | `auriga-control-plane`、`auriga-host`（`dev-dependencies` 解密验证） | 关闭默认特性，仅启用 `alloc`、`getrandom`、`nistp`、`chacha`。宿主仅测试解密，禁止契约与网关引入。 |
-| `rustls`、`tokio-rustls`、`rustls-pki-types`、`rcgen`、`der`、`ring` | `auriga-remote-gateway`、`auriga-host`（可选特性 `desktop-shell` 及测试端客户端） | 仅 TLS 1.3，固定 `ring`，关闭 `tls12` 和 `aws-lc-rs`。宿主客户端仅限桌面特性与测试。 |
-| `hyper`、`hyper-util`、`http`、`http-body-util`、`bytes`、`futures-util`、`tokio-tungstenite`、`tungstenite` | `auriga-remote-gateway`、`auriga-host`（可选特性 `desktop-shell` 及测试端客户端） | 限制于网关传输及宿主桌面客户端和测试。帧与载荷限制见[协议](protocol.md)。 |
+| `rustls`、`tokio-rustls`、`rustls-pki-types`、`rcgen`、`der`、`ring` | `auriga-client`、`auriga-remote-gateway`、`auriga-host`（可选特性 `desktop-shell` 及测试端客户端） | 仅 TLS 1.3，固定 `ring`，关闭 `tls12` 和 `aws-lc-rs`。宿主客户端仅限桌面特性与测试。 |
+| `hyper`、`hyper-util`、`http`、`http-body-util`、`bytes`、`futures-util`、`tokio-tungstenite`、`tungstenite` | `auriga-client`、`auriga-remote-gateway`、`auriga-host`（可选特性 `desktop-shell` 及测试端客户端） | 限制于网关、独立客户端传输及宿主桌面客户端和测试。帧与载荷限制见[协议](protocol.md)。 |
 | `tracing`、`tracing-subscriber` | 后端运行时各模块（日志初始化集中于 `auriga-host`） | `tracing-subscriber` 关闭默认特性，仅启用 `std`、`fmt`。禁用 `env-filter` 和 `ansi`，风险依据见 `RUSTSEC-2025-0055`。 |
 | `getrandom` | `auriga-platform`、`auriga-control-plane` | 仅启用 `std`，使用系统安全熵源。传递依赖的版本例外见 [deny.toml](../../deny.toml) 的 `bans.skip`。 |
 

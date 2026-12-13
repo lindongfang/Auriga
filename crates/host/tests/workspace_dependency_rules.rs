@@ -19,6 +19,7 @@ const RULES: &[(&str, &[&str])] = &[
     ("auriga-protocol", &[]),
     ("auriga-harness-api", &[]),
     ("auriga-platform", &[]),
+    ("auriga-client", &["auriga-protocol", "auriga-platform"]),
     ("auriga-workspace", &["auriga-platform"]),
     ("auriga-harness-protocol", &["auriga-platform"]),
     (
@@ -37,6 +38,7 @@ const RULES: &[(&str, &[&str])] = &[
             "auriga-protocol",
             "auriga-platform",
             "auriga-harness-api",
+            "auriga-client",
             "auriga-workspace",
             "auriga-control-store",
             "auriga-harness-protocol",
@@ -277,6 +279,14 @@ fn control_store_is_independent_of_business_and_transcript_storage() {
         assert!(!closure(&graphs.workspace_direct, name).contains("auriga-control-store"));
         assert!(!closure(&graphs.workspace_direct, "auriga-control-store").contains(name));
     }
+}
+
+#[test]
+fn client_only_depends_on_protocol_and_platform() {
+    assert_eq!(
+        closure(&load_metadata_graphs().workspace_direct, "auriga-client"),
+        BTreeSet::from(["auriga-platform".to_owned(), "auriga-protocol".to_owned()])
+    );
 }
 
 #[test]

@@ -1316,3 +1316,219 @@ async fn daem_027_headless_tls13_dual_notifier_hpke_desktop_race_and_log_scan() 
         .collect();
     assert_daem027_offline_rotate_and_logs(&paths, &token_refs);
 }
+
+#[cfg(feature = "desktop-shell")]
+mod shared_client {
+    use super::*;
+    use auriga_client::{
+        Client, Error, local,
+        protocol::{CommandOutcome, SessionListParams, SubscriptionTarget, WatchTopic},
+        remote,
+    };
+    fn list() -> CommandPayload {
+        CommandPayload::SessionList(SessionListParams {
+            include_archived: false,
+        })
+    }
+    async fn event(client: &mut Client) -> ServerFrame {
+        tokio::time::timeout(Duration::from_secs(5), client.next())
+            .await
+            .expect("deadline")
+            .expect("event")
+    }
+    async fn exercise(mut client: Client) -> Client {
+        client.command("list".into(), list()).await.expect("send");
+        assert!(matches!(
+            event(&mut client).await,
+            ServerFrame::CommandResult {
+                outcome: CommandOutcome::Ok { .. },
+                ..
+            }
+        ));
+        for (id, topic) in [
+            ("host", WatchTopic::HostStatus),
+            ("sessions", WatchTopic::SessionsSummary),
+        ] {
+            client
+                .subscribe(id.into(), SubscriptionTarget::Watch { topic })
+                .await
+                .expect("subscribe");
+            assert!(
+                matches!(event(&mut client).await,ServerFrame::WatchUpdate{subscription_id,..}if subscription_id==id)
+            );
+        }
+        client.unsubscribe("sessions").await.expect("unsubscribe");
+        client
+    }
+    async fn connect(
+        endpoint: &WsEndpoint<'_>,
+        key: &SigningKey,
+        device: &str,
+        kind: ClientKind,
+        jti: &str,
+    ) -> Result<Client, remote::ConnectFailure> {
+        let now = current_unix_secs();
+        remote::connect(
+            &endpoint.addr.to_string(),
+            &endpoint.addr.ip().to_string(),
+            endpoint.spki,
+            endpoint.node_id,
+            kind,
+            || {
+                Some(DeviceAssertion {
+                    device_id: device.into(),
+                    compact_jws: sign_device_es256_jws(
+                        key,
+                        device,
+                        endpoint.node_id,
+                        endpoint.spki,
+                        now,
+                        now + 60,
+                        jti,
+                        "ws",
+                    ),
+                })
+            },
+        )
+        .await
+        .map(Into::into)
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cltr_007_local() {
+        let tmp = TempTestDir::new("cltr-local");
+        let paths = build_test_paths(&tmp);
+        let mut cfg = new_host_config(paths.clone(), "cltr-local");
+        cfg.trusted_desktop_executables = Some(vec![std::env::current_exe().expect("exe")]);
+        let host = HeadlessHost::start(cfg).expect("host");
+        let endpoint = local::LocalOwnerEndpoint::for_data_dir(&paths.data_dir).expect("endpoint");
+        let open = || {
+            Client::from(
+                local::handshake(
+                    local::LocalOwnerStream::try_connect(&endpoint).expect("ipc"),
+                    ClientKind::LocalWorkbench,
+                    None,
+                    Duration::from_secs(5),
+                )
+                .expect("welcome"),
+            )
+        };
+        let old = exercise(open()).await;
+        let mut fresh = old.reconnect(open()).await.expect("resume");
+        assert!(
+            matches!(event(&mut fresh).await,ServerFrame::WatchUpdate{subscription_id,..}if subscription_id=="host")
+        );
+        drop(fresh);
+        host.shutdown().await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cltr_007_remote() {
+        let tmp = TempTestDir::new("cltr-remote");
+        let host = HeadlessHost::start(new_host_config(build_test_paths(&tmp), "cltr-remote"))
+            .expect("host");
+        let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+        let (addr, spki) = enable_gateway_via_owner(&mut owner).await;
+        let node = owner.welcome_node_id.clone();
+        let ep = WsEndpoint {
+            addr,
+            spki: &spki,
+            node_id: &node,
+        };
+        let (key, public, _) = generate_p256_device_material(61);
+        approve_device_via_owner(&mut owner, "cltr-client", RemotePeerRole::Client, &public).await;
+        let kind = ClientKind::RemoteSessionClient;
+        assert!(matches!(
+            remote::connect(
+                &addr.to_string(),
+                &addr.ip().to_string(),
+                &"0".repeat(64),
+                &node,
+                kind,
+                || panic!("must not sign")
+            )
+            .await,
+            Err(remote::ConnectFailure::SpkiMismatch(_))
+        ));
+        let dial = |jti| connect(&ep, &key, "cltr-client", kind, jti);
+        let old = exercise(dial("jti-cltr-client-0001").await.expect("dial")).await;
+        let mut fresh = old
+            .reconnect(dial("jti-cltr-client-0002").await.expect("dial"))
+            .await
+            .expect("resume");
+        assert!(
+            matches!(event(&mut fresh).await,ServerFrame::WatchUpdate{subscription_id,..}if subscription_id=="host")
+        );
+        owner
+            .send_command(CommandPayload::DeviceRevoke(DeviceRevokeParams {
+                device_id: "cltr-client".into(),
+            }))
+            .await
+            .expect("revoke");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fresh.next().await.is_ok() {}
+        })
+        .await
+        .expect("closed");
+        assert_eq!(
+            fresh.command("again".into(), list()).await,
+            Err(Error::Closed)
+        );
+        assert!(dial("jti-cltr-client-0003").await.is_err());
+
+        check_relay(&mut owner, &ep).await;
+        host.shutdown().await;
+    }
+    async fn check_relay(owner: &mut InProcessProtocolClient, ep: &WsEndpoint<'_>) {
+        let kind = ClientKind::RemoteSessionClient;
+        let (relay, public, _) = generate_p256_device_material(62);
+        approve_device_via_owner(owner, "cltr-relay", RemotePeerRole::Notifier, &public).await;
+        assert!(
+            connect(ep, &relay, "cltr-relay", kind, "jti-cltr-relay-0001")
+                .await
+                .is_err()
+        );
+        let mut client = connect(
+            ep,
+            &relay,
+            "cltr-relay",
+            ClientKind::RemoteNotifierRelay,
+            "jti-cltr-relay-0002",
+        )
+        .await
+        .expect("relay");
+        assert_eq!(
+            client.command("list".into(), list()).await,
+            Err(Error::Denied)
+        );
+        for t in [
+            SubscriptionTarget::Watch {
+                topic: WatchTopic::SessionsSummary,
+            },
+            SubscriptionTarget::CursorStream {
+                stream_id: "test".into(),
+                resume_cursor: None,
+            },
+        ] {
+            assert_eq!(
+                client.subscribe("denied".into(), t).await,
+                Err(Error::Denied)
+            );
+        }
+        client
+            .subscribe(
+                "digest".into(),
+                SubscriptionTarget::Watch {
+                    topic: WatchTopic::AttentionDigest,
+                },
+            )
+            .await
+            .expect("digest");
+        assert!(matches!(
+            event(&mut client).await,
+            ServerFrame::WatchUpdate {
+                state: WatchState::AttentionDigest(_),
+                ..
+            }
+        ));
+        drop(client);
+    }
+}
