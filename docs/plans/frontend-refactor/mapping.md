@@ -37,6 +37,8 @@
 
 ## 对话、输入与协议投影
 
+`index-client-timeline` 提供[按键读取和增量订阅](../../../clients/packages/contract-client/src/timeline-index.ts)，[逐步回放对照](../../../clients/tests/unit/timeline-index.test.ts)与[压测](../../../clients/tests/bench-timeline.mjs)只覆盖纯协议层。真实宿主和视图订阅仍需独立接线验收。
+
 | 功能与规格 | 现有实现 | Vue 目标 | 策略 | 长期用例 | 回归入口 | 状态 | 旧实现与测试去向 |
 |---|---|---|---|---|---|---|---|
 | [零预热、队列与输入焦点](../../../openspec/specs/desktop-workbench/spec.md#L32) | `DesktopWorkbenchApp、ComposerDock` | `conversation` | 重写 | 036、038、039 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 待验证 | 待核对 |

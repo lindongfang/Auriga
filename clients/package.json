@@ -18,7 +18,8 @@
     "test": "npm run build && npm run test:unit && node --test tests/workspace-boundaries.test.mjs tests/security-boundaries.test.mjs",
     "build:vue": "npm --workspace=@auriga/desktop-workbench run build:vue",
     "dev:vue": "npm --workspace=@auriga/desktop-workbench run dev:vue",
-    "typecheck:vue": "vue-tsc -p apps/desktop-workbench/tsconfig.vue.json"
+    "typecheck:vue": "vue-tsc -p apps/desktop-workbench/tsconfig.vue.json",
+    "bench:timeline": "tsc --build packages/contract-client && node tests/bench-timeline.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",
