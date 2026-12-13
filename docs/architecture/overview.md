@@ -2,7 +2,7 @@
 
 本文定义 **Auriga**（CLI 命令：`auri`）的产品定位、十大核心架构原则、跨平台单节点物理运行拓扑与核心领域数据权威。已正式交付落地的产品行为以 `openspec/specs/` 长期规格为唯一权威；模块职责与各专题细则拆分至以下权威文档维护（不重复定义）：
 
-- **后端 14-Crate 模块职责与内部单向边界**：[后端架构](backend/overview.md)、[Rust 编码规范](backend/coding.md)
+- **Rust 工作区 模块职责与内部单向边界**：[后端架构](backend/overview.md)、[Rust 编码规范](backend/coding.md)
 - **Harness 管控原则与原生纯净不变量**：[Harness 管控原则](backend/harness.md)
 - **桌面前端两包职责与跨 WebView 样式防线**：[前端架构](frontend/overview.md)、[状态管理与数据流](frontend/state.md)、[编码规范](frontend/coding.md)、[设计系统](frontend/design-system.md)
 - **三平台原语、宿主运行形态与停机顺序**：[三平台原语与宿主生命周期](backend/platform.md)
@@ -32,6 +32,28 @@ Auriga 是面向个人使用的单节点 Harness 控制面平台，支持 **Wind
 10. **会话生命周期与连接独立**。不设活跃会话名额上限。宿主按驱动形态回收空闲资源，续聊遵循[会话执行规格](../../openspec/specs/session-execution/spec.md#L78)。客户端接入与版本兼容见[连接与握手](protocol.md#1-连接与握手)。
 
 ## 2. 物理运行拓扑与模块总览
+
+### 三个模块的职责
+
+[ADR-0042](decisions.md#adr-0042-统一节点服务与入站传输) 按应用、访问能力和节点服务划分职责。三者是功能边界，允许各自使用多个工程包。`auriga-protocol` 继续定义共享通信契约。
+
+Desktop 通过 Client 访问 Node 描述的是运行时通信方向。目标编译依赖中，Client 与 Node 各自依赖协议和必要的平台能力，互不链接。下方拓扑中的现有依赖按[客户端解耦验收](../plans/backend-refactor/overview.md#客户端解耦验收)迁移。
+
+| 模块 | 拥有的状态与职责 | 边界 |
+|---|---|---|
+| [Desktop](frontend/overview.md#2-两包边界与目录) | 工作台与 Tauri 原生壳共同管理窗口、系统集成、界面偏好、节点选择及本机守护进程拉起与附着 | 通过 Client 访问业务。退出释放桌面资源，独立节点和后台任务继续运行 |
+| [Client](backend/overview.md#客户端访问边界) | 为应用提供连接、认证交互、请求匹配、订阅恢复和附件传输，按节点隔离连接状态 | 不依赖界面、节点内部实现或业务数据库。提交身份凭据，不能授予权限或裁决业务 |
+| [Node](backend/overview.md#46-统一节点服务) | 统一准入、会话执行、审批和事件发布，决定所属节点的业务状态变化并协调持久化 | 可独立无头运行。通过授权接口服务各端，不持有窗口状态或第三方平台交互逻辑 |
+
+按 [ADR-0043](decisions.md#adr-0043-控制库与展示库独立存储边界)，Node 在本机进程内装配两个独立存储包。`control-store` 保存信任账本、会话登记和命令回执，`transcript-store` 保存展示历史与大载荷。两者各自管理数据库，无需独立部署。Desktop 与 Client 只通过所属节点访问业务数据。
+
+以审批为例，Desktop 展示待办并收集选择，Client 将请求发往原节点，Node 复核授权与审批状态并串行裁决。连接中断时，界面不能把已发送当作已批准。恢复后向原节点核对结果。
+
+移动 App 和飞书渠道在外部项目通过 Client 或公开协议接入，无需启动 Desktop。平台身份关联、消息格式与卡片交互归渠道应用。现有 `RemoteNotifier` 只能接收授权的加密提醒信封，不能读取正文或审批。飞书交互所需的用户授权及数据披露范围须另行确认。
+
+### 迁移前的运行拓扑
+
+下图保留当前包名，便于对照[迁移顺序](../plans/backend-refactor/overview.md#三个模块的整合顺序)。
 
 ```mermaid
 flowchart TB
@@ -95,7 +117,7 @@ flowchart TB
   Ingress -.-> Contract
 ```
 
-- **后端 14-Crate（`auriga-protocol` / `auriga-platform` / `auriga-client` / `auriga-workspace` / `auriga-harness-api` / `auriga-harness-runtime` / `auriga-control-store` / `auriga-harness-protocol` / `auriga-transcript-store` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-extension` / `auriga-node` / `auriga-desktop`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
+- **合包前的 14 个 Rust 包（`auriga-protocol` / `auriga-platform` / `auriga-client` / `auriga-workspace` / `auriga-harness-api` / `auriga-harness-runtime` / `auriga-control-store` / `auriga-harness-protocol` / `auriga-transcript-store` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-extension` / `auriga-node` / `auriga-desktop`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
 - **前端 2-Package（`@auriga/contract-client` / `@auriga/desktop-workbench`）职责与样式防线**：见 [前端模块与样式架构](frontend/overview.md)。
 - **宿主运行形态、`tokio` 任务所有权树与确定性停机顺序**：见 [三平台原语与宿主生命周期](backend/platform.md)。
 - **统一帧层、强类型指令、`Watch`、`CursorStream`、`Blob` 旁路与零中心推送**：见 [客户端协议](protocol.md)。

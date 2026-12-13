@@ -2,6 +2,39 @@
 
 [ADR-0038](../../architecture/decisions.md#adr-0038-后端分层复用与扩展边界) 确定分层复用方向。模块职责和依赖上限见[后端架构](../../architecture/backend/overview.md#4-分层复用与扩展边界)。本计划记录迁移顺序和阶段验收，不改变产品行为。
 
+驱动相关包提取后的契约与实现调整见 [harness-api 驱动契约调整方案](harness-api.md)和 [harness-protocol 与 harness-runtime 联合调整方案](harness-protocol-runtime.md)。后者包含 `platform` 的进程与目录原语迁移，以及节点适配和控制面回归范围。
+
+## 三个模块的整合顺序
+
+以下是[三模块目标](../../architecture/overview.md#三个模块的职责)的待实施计划。下文原阶段 1 至 8 记录合包前基线。控制面和网关的包级检查须在各自合包前建立替代检查。[双库独立](../../architecture/backend/overview.md#双库存储边界)及独立控制库消费者测试持续有效。
+
+第 1 步为独立的桌面工程迁移，可与第 2 至 6 步并行，也可延后至 Vue 双入口收口时执行。后端按第 2 至 6 步依次推进。两条路线都完成后进行第 7 步联合验收，期间以各自当前路径运行回归检查。
+
+| 顺序 | 调整 | 验收依据 |
+|---|---|---|
+| 1. Desktop | [归并工作台和原生壳](../frontend-refactor/overview.md#desktop-工程迁移) | 保持桌面与无头构建隔离，桌面退出后仍可重新附着 |
+| 2. Client | 按[客户端访问边界](../../architecture/backend/overview.md#客户端访问边界)解除 Node 对 Client 的依赖，拆分本机与远程传输 | 通过[客户端解耦验收](#客户端解耦验收)。本机与远程各握手一次。断线后从已应用位置恢复，未确认命令不重发，两个节点的请求与订阅互不串用 |
+| 3. Node 隔离 | 先建立[目标分层](../../architecture/backend/overview.md#46-统一节点服务)及[隔离检查](../../architecture/security.md#节点合包后的隔离目标) | 按[模块准入表](../../architecture/dependencies.md#节点整合后的模块准入)为第 4、5 步分别建立生产与测试检查。用禁止访问的编译用例与依赖检查覆盖全限定路径、别名、重导出及不同构建特性。记录宏展开等检查盲区 |
+| 4. 控制面 | 按 `ingress → app → domain → ports` 迁入 Node，同步切换 `hpke` 准入 | 三种通道都拒绝绕过握手，撤权断连，主子会话并发审批仍只有一次有效裁决 |
+| 5. 网关 | 将远程传输移入 `transport::remote`，同步切换网络与证书依赖检查，分开启停管理与入站请求 | 核对配对、附件鉴权、绑定失败和并发启停。关闭远程访问后端口释放，本机任务继续 |
+| 6. 存储适配 | 保留两个存储包，精简端口与记录之间的重复映射，保留内存替身 | 对照[控制库用例](../../../testing/suites/control-store/tests.md)和[展示历史用例](../../../testing/suites/session-transcript/tests.md)验证下列存储边界 |
+| 7. 跨端验证 | 用独立客户端连接无头节点，不加载桌面应用 | 核对协议样本、角色权限、订阅恢复、附件和撤权。提醒中继不能读取正文或提交审批，验证不代表飞书或 App 已交付 |
+
+逐步验证并独立回退。替代检查通过前保留[现行包级门禁](../../../crates/node/tests/workspace_dependency_rules.rs)和对应独立包。隔离无法证明时暂停该步合包。合包不包含[回执格式调整](control-store.md)、数据库升级或新增渠道授权。
+
+### 客户端解耦验收
+
+1. **路径和原语**　拆分 [HostPaths](../../../crates/client/src/host_paths.rs)，将数据库、锁和大载荷布局归 Node。用同一隔离目录核对桌面与 CLI 仍能发现正确端点。核对指纹格式、日志初始化及 `keyvault` 重导出，平台只提供系统原语，各入口保留自身展示与日志配置。
+2. **附件传输**　追踪 [Node 重导出](../../../crates/node/src/internal.rs)、[旧读取文件](../../../crates/node/src/blob_read.rs)和 [Client 实现](../../../crates/client/src/blob_read.rs)的真实编译路径。移除失效副本，分别保留客户端请求和服务端处理。梳理 `blob_ingress` 的端点、限额、超时及测试辅助，验证本机上传、分段读取、超时和断开清理。
+3. **依赖图**　检查 Cargo 普通依赖的传递闭包，Node 与 Client 互不可达，Client 不含两个存储包。同步调整工作区依赖门禁。覆盖同包的 `auri` 管理入口，不能仅将引用从库源码移到二进制源码。单独核对测试依赖和特性合并。
+4. **最小构建**　用工作区外消费者关闭默认特性，分别编译纯本机、纯远程和两者组合。检查纯远程不带宿主数据库布局与本机附着，纯本机不引入客户端 TLS 和 WebSocket 栈。验证桌面远程连接、附件及重连迁移后再移除旧传输依赖。无头节点独立构建，区分网关所需的服务端 TLS 与客户端依赖。
+
+### 存储边界验收
+
+- **依赖**　在第 3 步建立检查，第 4 步迁移控制面时同步切换。保留两库互不依赖的检查，验证两库均不依赖 Node，Node 的生产依赖不直接包含 `rusqlite`。原控制面与两库的包级隔离改由节点内部分层检查覆盖，禁止业务层绕过端口。 第 6 步将 `auriga-control-store` 的工作区直接依赖白名单收紧至 `auriga-protocol`，验证新增 `auriga-platform` 依赖会被拒绝。
+- **数据与事务**　在隔离测试目录分别验证旧库可读、独立迁移、写线程排空和事务回滚。核对控制库独占打开、备份恢复不包含展示库与大载荷。对照适配前后的记录、错误类别和重试语义。
+- **部分失败**　模拟控制操作已生效、展示写入失败，验证展示缺口可见、原命令未重复执行。验证展示队列拥塞不阻塞会话定序。发现记录失真时回退适配改动，保留原存储包和数据格式。
+
 ## 迁移起点
 
 以 `main` 的 `3da8cf62`（PR #570）为规划基线，[工作区](../../../Cargo.toml) 为七包。阶段 1 已完成[公共协议包更名](../../../openspec/changes/archive/2026-12-13-rename-contract-to-protocol/plan.md)和[历史库、下行协议库更名](../../../openspec/changes/archive/2026-12-13-rename-transcript-and-harness-packages/plan.md)。阶段 2 已完成[工作树和受限文件访问提取](../../../openspec/changes/archive/2026-12-13-extract-workspace-operations/plan.md)。阶段 3 已完成[控制存储提取](../../../openspec/changes/archive/2026-12-13-extract-control-store/plan.md)。阶段 4 已完成[驱动开发接口](../../../openspec/changes/archive/2026-12-13-extract-harness-api/plan.md)、[配置异常保护](../../../openspec/changes/archive/2026-12-13-protect-harness-config-startup/plan.md)和[驱动运行库](../../../openspec/changes/archive/2026-12-13-extract-harness-runtime/plan.md)。阶段 5 已完成[控制面内部拆分](../../../openspec/changes/archive/2026-12-13-split-control-plane-use-cases/plan.md)。阶段 6 已提前完成[客户端传输和协议调用](../../../openspec/changes/archive/2026-12-13-extract-client-transport/plan.md)。阶段 7 已完成[节点 SDK 与桌面拆分](../../../openspec/changes/archive/2026-12-13-separate-node-and-desktop/plan.md)。阶段 8 已完成[可信只读扩展广播与独立确认](../../../openspec/changes/archive/2026-12-13-add-read-only-extensions/plan.md)。桌面仅列原生包提取及兼容性验收，保留现有入口与通信分工，UI 扩展另行规划。
@@ -91,7 +124,7 @@
 
 ## 分阶段验证门禁
 
-1. 根据[目标依赖矩阵](../../architecture/backend/overview.md#41-模块职责与依赖方向)核对每个包的直接依赖，再分别检查默认及可选构建的传递依赖，尤其是宿主、数据库、图形库和平台调用。
+1. 根据[合包前依赖矩阵](../../architecture/backend/overview.md#41-模块职责与依赖方向)核对每个包的直接依赖，再分别检查默认及可选构建的传递依赖，尤其是宿主、数据库、图形库和平台调用。
 2. 审查公开签名与重导出，确认能力库不泄漏宿主类型，SDK 不导出内部替换端口。以工作区外最小项目分别消费 `harness-api`、`harness-protocol`、`harness-runtime`、`workspace`、`client`、`extension` 的开发接口和 `node`，避免工作区特性合并掩盖缺失依赖。
 3. 对照拆包前后的真实运行行为，覆盖三平台生命周期、协议合同、驱动一致性、授权与会话顺序。单独记录独立编译、模拟测试、真实驱动与独立验收证据。
 

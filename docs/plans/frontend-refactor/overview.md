@@ -13,6 +13,18 @@
 | 视图、组件、布局、导航、响应式绑定、样式与模拟环境 | 按 Vue 架构独立实现。禁止挂载旧组件、包装旧 Store 或整包复制旧样式。原型只提供视觉与交互参考 |
 | 旧用例和产品行为 | 按[功能对照](mapping.md)逐项继承或明确取代。保留用户可观察的行为和安全断言，允许调整测试实现和选择器 |
 
+## Desktop 工程迁移
+
+按[桌面应用边界](../../architecture/frontend/overview.md#2-两包边界与目录)单独迁移工程，可与后端解耦并行，也可延后至 Vue 双入口收口时执行。以下旧路径用于迁移前定位，迁移后按同一相对结构在新应用根目录复核。
+
+1. 将 `clients/apps/desktop-workbench/` 整体迁至 `clients/apps/desktop/`，将 `crates/desktop/` 移至其 `src-tauri/`。保留包名、二进制名称、应用标识和数据目录。
+2. 同步更新 Cargo 与 npm 工作区、锁文件、Tauri 构建与资源路径、测试、打包脚本和持续集成配置。验证窗口权限、内容安全策略和附件来源校验不变。
+   - 将 `clients/apps/desktop/src-tauri/**` 排除在 ESLint、TypeScript 的前端源码扫描和 Vite 的开发监听范围外。验证修改 Rust 文件或生成构建产物不会触发前端重复刷新，Tauri 自身的构建和监听仍然有效。
+   - 检查[桌面集成测试](../../../crates/desktop/tests/m3_desktop_shell.rs)、构建脚本和打包配置中的 `CARGO_MANIFEST_DIR`、`../../` 与逐级父目录定位。原生包到仓库根由两级变为四级，优先统一定位工作区根。分别从仓库根和应用目录验证资源、测试夹具及二进制路径。
+3. 在 Windows、macOS、Linux 验证普通桌面不链接 Node、无头节点不引入图形库，显式进程内模式仍能构建。冷启动拉起、热启动附着，退出再打开后确认后台任务连续。用 Chromium 和 WebKit 复核工作台只建立一套连接与订阅。
+
+若目录迁移失败，成组回退路径和构建配置，保留用户数据与原入口。后续步骤见[三个模块的整合顺序](../backend-refactor/overview.md#三个模块的整合顺序)。
+
 ## 双入口期间的约束
 
 在 `clients/apps/desktop-workbench/` 内隔离建设，以下为迁移期间的路径约定。最终目录以[前端架构](../../architecture/frontend/overview.md#2-两包边界与目录)为准。

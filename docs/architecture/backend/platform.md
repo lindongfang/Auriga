@@ -48,6 +48,8 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
   4. 等待双轨 SQLite 专用写线程完整 `join`，并清空 `transcript.db` 的 `active_dirty_sessions` 记录；
   5. 释放 `host.lock` 数据目录文件锁。
 
+[启动监督池实例化](../../plans/backend-refactor/harness-protocol-runtime.md#31-常驻进程启动监督)后的回收归入第 3 步。运行库停止受理启动请求并收敛在途创建，待该池创建的受管进程组全部回收后，再等待监督线程退出。节点停机只关闭自身持有的运行库资源。
+
 ## 4. 免配证书远程网关热插拔
 
 远程网关（`auriga-remote-gateway`）作为宿主内可动态启停的纯协议接入子服务运行，**不托管任何前端网页静态资源**：
