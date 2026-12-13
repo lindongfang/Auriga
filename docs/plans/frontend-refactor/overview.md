@@ -1,8 +1,6 @@
 # 前端重构方案
 
-> 本文记录切换前的计划和对照。当前入口、回归及回退依据见[前端架构](../../architecture/frontend/overview.md)、[回归对照](../../../testing/archive/desktop-before-vue/README.md)和[切换证据](../../../testing/evidence/vue-cutover.md)。
-
-从[现有 SolidJS 入口](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx)迁入[Vue 工作台](../../architecture/frontend/overview.md)。[原型](../../prototypes/auriga_agent.html)用于视觉与交互对照，涉及行为变更时先核对[产品差异](differences.md)，通过 OpenSpec 明确取代关系。
+从[现有 SolidJS 入口](../../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx)迁入[Vue 工作台](../../architecture/frontend/overview.md)。[原型](../../prototypes/auriga_agent.html)用于视觉与交互对照，涉及行为变更时先核对[产品差异](differences.md)，通过 OpenSpec 明确取代关系。
 
 ## 重构目标与复用边界
 
@@ -44,7 +42,7 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 
 **静态防误用与内部单向分层门禁**：源码门禁与 `eslint-plugin-solid` 强制校验 `src/styles/ → src/components/timeline/ → src/workbench/` 单向导入，并将 `solid/reactivity`、`solid/no-destructure`、`solid/prefer-for`、`solid/no-innerhtml` 设为错误级阻断。 现有 `createStore` 细粒度更新和 Kobalte 控件在旧入口退役前继续维护。
 
-[Vue 工程门禁](../../architecture/frontend/coding.md#工程门禁与反例)与原有 SolidJS 检查共用 `npm run check:web`。按入口配置 [ESLint](../../../clients/eslint.config.mjs)，由 [Vue 边界检查](../../../clients/tests/support/vue-boundaries.mjs)解析单文件组件和依赖图。[双序构建](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/tests/dual-build.test.mjs)检查生产与预览产物，[双内核用例](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/tests/e2e/vue-preview.spec.ts)验证预览交互和资源释放。[工作台用例](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/tests/e2e/vue-workbench.spec.ts)覆盖五区布局、主题、抽屉、搜索与草稿，数据仅在当前预览窗口内有效。
+[Vue 工程门禁](../../architecture/frontend/coding.md#工程门禁与反例)是阶段 1 要建立的检查及后续回归要求。现有[源码扫描](../../../clients/tests/support/source-scan.mjs#L16)和 [ESLint 配置](../../../clients/eslint.config.mjs#L26)尚未覆盖 Vue 单文件组件。双入口并存时保留 SolidJS 原检查，按入口隔离框架规则，并将 Vue 检查接入工作区与持续集成。
 
 ## 实施顺序
 
@@ -64,15 +62,15 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 
 ## 偏好迁移验收
 
-切换正式入口前，核对[旧入口](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx#L279)的三类本地数据。以下测试用于确认原有行为，同源前端迁移和原生重启恢复另行验证。
+切换正式入口前，核对[旧入口](../../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx#L279)的三类本地数据。以下测试用于确认原有行为，宿主迁移和重启恢复另行验证。
 
 | 已有数据 | 迁移检查 |
 |---|---|
-| [阅读宽度](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/tests/unit/workbench-settings-command.test.ts#L672) | 恢复有效宽度，临时缩窗后再放大仍保留原选择 |
-| [侧栏视图](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/tests/unit/workbench-sidebar-modals.test.ts#L463) | 保留层级树或状态优先级偏好，临时进入归档箱不覆盖常用视图 |
-| [各节点最近工作目录](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/tests/unit/workbench-ops-inspector.test.ts#L162) | 按[节点间的数据边界](../../architecture/overview.md#节点间的数据边界)，仅迁移可确认属于本机的目录。远程目录只在内存中按节点隔离，不同步偏好记录 |
+| [阅读宽度](../../../clients/tests/unit/workbench-settings-command.test.ts#L672) | 恢复有效宽度，临时缩窗后再放大仍保留原选择 |
+| [侧栏视图](../../../clients/tests/unit/workbench-sidebar-modals.test.ts#L463) | 保留层级树或状态优先级偏好，临时进入归档箱不覆盖常用视图 |
+| [各节点最近工作目录](../../../clients/tests/unit/workbench-ops-inspector.test.ts#L162) | 按[节点间的数据边界](../../architecture/overview.md#节点间的数据边界)，仅迁移可确认属于本机的目录。远程目录只在内存中按节点隔离，不同步偏好记录 |
 
-[旧入口建会话后](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx#L1617)仍将各节点路径写入 `localStorage`。验收时用本机与两个远程节点分别建会话，检查新写入的浏览器存储和宿主偏好均无远程路径。重启后只恢复本机目录。旧记录中远程及归属不明的路径不得导入，旧值清理与回退策略在迁移实施前通过 OpenSpec 明确。
+[旧入口建会话后](../../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx#L1617)仍将各节点路径写入 `localStorage`。验收时用本机与两个远程节点分别建会话，检查新写入的浏览器存储和宿主偏好均无远程路径。重启后只恢复本机目录。旧记录中远程及归属不明的路径不得导入，旧值清理与回退策略在迁移实施前通过 OpenSpec 明确。
 
 覆盖首次迁移、重复启动、旧值损坏、读取迟到和保存失败。验证已确认的新值不会被旧数据再次覆盖，未保存的修改不显示为成功。检查恢复过程没有触发偏好回写、会话配置更新或远程偏好请求。
 

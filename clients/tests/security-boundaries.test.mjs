@@ -11,6 +11,8 @@ import {
   declaredDependencies,
   displayPath,
   findViolations,
+  findWorkbenchLayerViolations,
+  isDesktopPreviewOrMockFixture,
   listSourceFiles,
   loadWorkspaces,
 } from "./support/source-scan.mjs";
@@ -19,14 +21,12 @@ const CONTRACT_PKG = "@auriga/contract-client";
 const DESKTOP_APP = "@auriga/desktop-workbench";
 const workspaces = loadWorkspaces();
 
-function productionFiles(name, dir) {
-  return (name === DESKTOP_APP ? ["vue", "markdown", "code"] : ["src"]).flatMap(folder => listSourceFiles(join(dir, folder)));
-}
+/** 扫描一组工作区包的 `src/`，返回 `路径:行号 规则` 形式的违规列表。 */
 function scanWorkspaces(names, rules) {
   const violations = [];
   for (const name of names) {
     const ws = workspaces.get(name);
-    for (const file of productionFiles(name, ws.dir)) {
+    for (const file of listSourceFiles(join(ws.dir, "src"))) {
       for (const hit of findViolations(readFileSync(file, "utf8"), rules, file)) {
         violations.push(`${displayPath(file)}:${hit.line} ${hit.rule}`);
       }
@@ -59,11 +59,32 @@ test("扫描器自检：能识别危险 HTML 注入接口且忽略注释", () =>
   }
 });
 
-test("扫描器自检：能识别 Tauri 耦合", () => {
+test("扫描器自检：能识别 Tauri 耦合与桌面工作台内部反向分层导入", () => {
   assert.equal(findViolations('import { invoke } from "@tauri-apps/api/core";', FORBIDDEN_TAURI_MARKERS).length, 1);
   assert.equal(findViolations("if (window.__TAURI_INTERNALS__) {}", FORBIDDEN_TAURI_MARKERS).length, 1);
   assert.equal(findViolations("// 零 @tauri-apps/ 依赖", FORBIDDEN_TAURI_MARKERS).length, 0);
 
+  const fakeSrc = join(workspaces.get(DESKTOP_APP).dir, "src");
+  const badStyleImport = findWorkbenchLayerViolations(
+    fakeSrc,
+    join(fakeSrc, "styles", "theme.ts"),
+    'import { DESKTOP_APP_ID } from "../workbench/shell.js";',
+  );
+  assert.equal(badStyleImport.length, 1);
+
+  const badTimelineImport = findWorkbenchLayerViolations(
+    fakeSrc,
+    join(fakeSrc, "components", "timeline", "model.ts"),
+    'import type { WorkbenchSessionPaneState } from "../../workbench/shell.js";',
+  );
+  assert.equal(badTimelineImport.length, 1);
+
+  const validTimelineImport = findWorkbenchLayerViolations(
+    fakeSrc,
+    join(fakeSrc, "components", "timeline", "model.ts"),
+    'import type { ThemeScheme } from "../../styles/theme.js";',
+  );
+  assert.equal(validTimelineImport.length, 0);
 });
 
 test("前端工作区精确收敛为 contract-client 与 desktop-workbench 两包结构", () => {
@@ -86,6 +107,22 @@ test("桌面工作台禁止使用原生 <select> 控件", () => {
   assert.deepEqual(violations, [], `发现原生 <select>：\n${violations.join("\n")}`);
 });
 
+test("ESLint SolidJS 规则负向自检：拦截 innerHTML 与 props 解构", async () => {
+  const { ESLint } = await import("eslint");
+  const eslint = new ESLint({ cwd: join(import.meta.dirname, "..") });
+  const results = await eslint.lintText(
+    [
+      "export function Bad({ label }: { label: string }) {",
+      '  return <div innerHTML={label} />;',
+      "}",
+    ].join("\n"),
+    { filePath: join(workspaces.get(DESKTOP_APP).dir, "src", "components", "__bad_sample__.tsx") },
+  );
+  const ruleIds = new Set(results.flatMap((r) => r.messages.map((m) => m.ruleId)));
+  assert.ok(ruleIds.has("solid/no-destructure"), `应拦截 props 解构，实际规则：${[...ruleIds]}`);
+  assert.ok(ruleIds.has("solid/no-innerhtml"), `应拦截 innerHTML，实际规则：${[...ruleIds]}`);
+});
+
 test("纯协议内核包 (@auriga/contract-client) 保持零 Tauri 与零 DOM 编译库绑定", () => {
   const contractWs = workspaces.get(CONTRACT_PKG);
   const manifestViolations = declaredDependencies(contractWs.pkg)
@@ -105,6 +142,18 @@ test("纯协议内核包 (@auriga/contract-client) 保持零 Tauri 与零 DOM �
   );
 });
 
+test("桌面工作台 (@auriga/desktop-workbench) 内部遵守 styles -> components -> workbench 单向导入", () => {
+  const srcRoot = join(workspaces.get(DESKTOP_APP).dir, "src");
+  const violations = [];
+  for (const file of listSourceFiles(srcRoot)) {
+    if (file.endsWith(".html")) continue;
+    for (const hit of findWorkbenchLayerViolations(srcRoot, file, readFileSync(file, "utf8"))) {
+      violations.push(`${displayPath(file)}:${hit.line} ${hit.detail}`);
+    }
+  }
+  assert.deepEqual(violations, [], `发现违反桌面内部单向分层的反向导入：\n${violations.join("\n")}`);
+});
+
 test("工作区包依赖方向：共享包不得依赖应用，应用之间互不依赖", () => {
   const violations = [];
   for (const ws of workspaces.values()) {
@@ -116,7 +165,7 @@ test("工作区包依赖方向：共享包不得依赖应用，应用之间互�
   assert.deepEqual(violations, [], `发现违反单向依赖的工作区引用：\n${violations.join("\n")}`);
 });
 
-test("扫描器自检：能拦截生产代码中硬编码厂商模型名，忽略注释", () => {
+test("扫描器自检：能拦截生产代码中硬编码厂商模型名，忽略注释且精确区分预览夹具", () => {
   const negativeCases = [
     ['const FALLBACK = ["gpt-5-codex", "o3"];', ["hardcoded OpenAI GPT model", "hardcoded OpenAI o-series model"]],
     ['const m = "gpt-5.4";', ["hardcoded OpenAI GPT model"]],
@@ -143,6 +192,31 @@ test("扫描器自检：能拦截生产代码中硬编码厂商模型名，忽�
     );
   }
 
+  assert.equal(isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/mock-transport.ts"), true);
+  assert.equal(
+    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/composer/ComposerPreview.tsx"),
+    true,
+  );
+  assert.equal(
+    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/settings/SettingsCenterPreview.tsx"),
+    true,
+  );
+  assert.equal(
+    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/sidebar/SidebarPreviewApp.tsx"),
+    true,
+  );
+  assert.equal(
+    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/components/ExternalPreviewList.tsx"),
+    false,
+  );
+  assert.equal(
+    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/components/external-preview-model.ts"),
+    false,
+  );
+  assert.equal(
+    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/settings/HarnessesTab.tsx"),
+    false,
+  );
 });
 
 test("前端生产源码禁止硬编码具体厂商模型名候选列表", () => {
@@ -151,7 +225,8 @@ test("前端生产源码禁止硬编码具体厂商模型名候选列表", () =>
 
   for (const name of [CONTRACT_PKG, DESKTOP_APP]) {
     const ws = workspaces.get(name);
-    for (const file of productionFiles(name, ws.dir)) {
+    for (const file of listSourceFiles(join(ws.dir, "src"))) {
+      if (name === DESKTOP_APP && isDesktopPreviewOrMockFixture(file)) continue;
       scannedCount += 1;
       for (const hit of findViolations(readFileSync(file, "utf8"), FORBIDDEN_HARDCODED_MODELS, file)) {
         violations.push(`${displayPath(file)}:${hit.line} ${hit.rule}`);

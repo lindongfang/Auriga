@@ -1,0 +1,774 @@
+/* ==========================================================================
+   Auriga Workbench Settings & Command Center Styles (src/styles/settings.css)
+   由 F-07 独占维护：
+   - 仅消费 tokens.css 语义变量，零 backdrop-filter: blur()；
+   - 严禁反向导入 components/ 或 workbench/；
+   - 保障 1280x800 与 390x600 双视口零横向溢出。
+   ========================================================================== */
+
+/* 顶栏下方通知、只读与断连重连横幅 */
+.aw-top-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--rose-soft);
+  border-bottom: 1px solid var(--rose-border);
+  color: var(--text-primary);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.aw-top-banner-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.aw-top-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+/* 设置中心与命令中心共享实色半透明遮罩（严禁 blur） */
+.aw-settings-backdrop,
+.aw-cmd-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--modal-mask);
+}
+
+.aw-cmd-backdrop {
+  align-items: flex-start;
+  padding-top: min(12vh, 96px);
+  z-index: 75;
+}
+
+/* 双栏弹窗式设置中心容器 */
+.aw-settings-modal {
+  width: min(920px, 100%);
+  height: min(680px, calc(100dvh - 32px));
+  max-width: 100%;
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-panel);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-modal);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.aw-settings-modal strong {
+  font-weight: 600;
+}
+
+.aw-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.aw-settings-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.aw-settings-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.aw-settings-scope-pill {
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.aw-settings-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: row;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.aw-settings-nav {
+  width: 204px;
+  flex: 0 0 auto;
+  padding: 12px 10px;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+}
+
+.aw-settings-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.aw-settings-nav-heading {
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+}
+
+.aw-settings-nav-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--radius-control);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.aw-settings-nav-btn[data-active="true"] {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.aw-settings-nav-btn-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.aw-settings-nav-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* 移动端顶部标签条（< 640px 显示） */
+.aw-settings-mobile-tabs {
+  display: none;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.aw-settings-mobile-tab {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.aw-settings-mobile-tab[data-active="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+/* 主滚动内容区 */
+.aw-settings-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.aw-settings-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 18px 20px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+@media (max-width: 639px) {
+  .aw-settings-backdrop,
+  .aw-cmd-backdrop {
+    padding: 8px;
+  }
+  .aw-settings-modal {
+    height: calc(100dvh - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+  .aw-settings-nav {
+    display: none;
+  }
+  .aw-settings-mobile-tabs {
+    display: flex;
+  }
+  .aw-settings-scroll {
+    padding: 12px;
+  }
+}
+
+.aw-settings-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.aw-settings-h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.aw-settings-desc {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+/* 卡片、行与控件原语 */
+.aw-settings-card {
+  border-radius: var(--radius-panel);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.aw-settings-card-sub {
+  border-radius: var(--radius-control);
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.aw-settings-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.aw-settings-metric-value {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.aw-settings-shortcut-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.aw-settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.aw-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.aw-settings-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.aw-settings-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.aw-settings-input {
+  width: 100%;
+  min-width: 0;
+  height: var(--control-height);
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  background: var(--bg-chrome);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.aw-settings-input-mono {
+  font-family: var(--font-mono);
+}
+
+.aw-settings-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 11px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-chrome);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.aw-settings-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.aw-settings-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent-border);
+  color: #ffffff;
+}
+
+.aw-settings-btn-danger {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+  color: var(--text-primary);
+}
+
+.aw-settings-btn-warn {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--text-primary);
+}
+
+.aw-settings-btn[data-active="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+.aw-settings-choice-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.aw-settings-choice-card strong {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.aw-settings-choice-card[data-active="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.aw-settings-alert {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-subtle);
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.aw-settings-alert[data-tone="danger"] {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+}
+
+.aw-settings-alert[data-tone="warn"] {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+}
+
+.aw-settings-alert[data-tone="info"] {
+  background: var(--cyan-soft);
+  border-color: var(--cyan-border);
+}
+
+.aw-settings-alert[data-tone="ok"] {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+}
+
+.aw-settings-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  color: var(--text-secondary);
+}
+
+.aw-settings-badge[data-tone="ok"] {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald);
+}
+
+.aw-settings-badge[data-tone="warn"] {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber);
+}
+
+.aw-settings-badge[data-tone="danger"] {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+  color: var(--rose);
+}
+
+.aw-settings-code-box {
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: var(--code-bg);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+/* ⌘K 全局命令中心 */
+.aw-cmd-modal {
+  width: min(620px, 100%);
+  max-width: 100%;
+  max-height: min(520px, calc(100dvh - 48px));
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-panel);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-modal);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.aw-settings-modal strong {
+  font-weight: 600;
+}
+
+.aw-cmd-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.aw-cmd-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+}
+
+.aw-cmd-results {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.aw-cmd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.aw-cmd-item[data-selected="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.aw-cmd-item-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.aw-cmd-item-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.aw-cmd-item-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aw-cmd-item-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aw-cmd-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  color: var(--text-muted);
+  font-size: 11px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.aw-cmd-footer-hints {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.aw-cmd-footer-brand {
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+/* 外观设置页：三色主题预览圆点、阅读列宽开关与 4 档密度卡片头部 */
+.aw-theme-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.aw-theme-swatch-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.aw-theme-swatch-dot[data-swatch-theme="obsidian"][data-swatch-slot="chrome"] {
+  background: var(--swatch-obsidian-chrome);
+}
+
+.aw-theme-swatch-dot[data-swatch-theme="obsidian"][data-swatch-slot="canvas"] {
+  background: var(--swatch-obsidian-canvas);
+}
+
+.aw-theme-swatch-dot[data-swatch-theme="obsidian"][data-swatch-slot="accent"] {
+  background: var(--swatch-obsidian-accent);
+}
+
+.aw-theme-swatch-dot[data-swatch-theme="slate"][data-swatch-slot="chrome"] {
+  background: var(--swatch-slate-chrome);
+}
+
+.aw-theme-swatch-dot[data-swatch-theme="slate"][data-swatch-slot="canvas"] {
+  background: var(--swatch-slate-canvas);
+}
+
+.aw-theme-swatch-dot[data-swatch-theme="slate"][data-swatch-slot="accent"] {
+  background: var(--swatch-slate-accent);
+}
+
+.aw-theme-swatch-dot[data-swatch-theme="daylight"][data-swatch-slot="chrome"] {
+  background: var(--swatch-daylight-chrome);
+}
+
+.aw-theme-swatch-dot[data-swatch-theme="daylight"][data-swatch-slot="canvas"] {
+  background: var(--swatch-daylight-canvas);
+}
+
+.aw-theme-swatch-dot[data-swatch-theme="daylight"][data-swatch-slot="accent"] {
+  background: var(--swatch-daylight-accent);
+}
+
+.aw-settings-width-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.aw-settings-width-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.aw-settings-width-btn[data-active="true"] {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.aw-density-choice-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.aw-density-choice-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}

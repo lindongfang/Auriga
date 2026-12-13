@@ -115,7 +115,7 @@ export function resetSessionGeneration(
   };
 }
 
-export function compareProjectedItems(a: ProjectedTimelineItem, b: ProjectedTimelineItem): number {
+function compareProjectedItems(a: ProjectedTimelineItem, b: ProjectedTimelineItem): number {
   if (a.anchorSeq !== b.anchorSeq) {
     return a.anchorSeq - b.anchorSeq;
   }
@@ -283,21 +283,9 @@ function mergeDeltaIntoList(
   items: readonly ProjectedTimelineItem[],
   frame: CursorStreamFrame<TimelineDelta>,
 ): ProjectedTimelineItem[] {
-  const idx = items.findIndex((it) => it.itemKey === frame.delta.itemKey);
-  const item = mergeProjectedItem(items[idx], frame);
-  if (idx === -1) return [...items, item].sort(compareProjectedItems);
-  const next = [...items];
-  next[idx] = item;
-  return next;
-}
-
-/** 共享条目语义，调用者负责作用域、代际和顺序。 */
-export function mergeProjectedItem(
-  current: ProjectedTimelineItem | undefined,
-  frame: CursorStreamFrame<TimelineDelta>,
-): ProjectedTimelineItem {
   const { delta, stamp, mergeMode } = frame;
-  if (!current) {
+  const idx = items.findIndex((it) => it.itemKey === delta.itemKey);
+  if (idx === -1) {
     const created: ProjectedTimelineItem = {
       itemKey: delta.itemKey,
       anchorSeq: stamp.anchorSeq,
@@ -319,10 +307,13 @@ export function mergeProjectedItem(
       elicitationCard: delta.elicitationCard ?? null,
       diagnosticNotice: delta.diagnosticNotice ?? null,
     };
-    return created;
+    return [...items, created].sort(compareProjectedItems);
   }
 
-  if (stamp.eventSeq <= current.lastItemEventSeq) return current;
+  const current = items[idx];
+  if (!current || stamp.eventSeq <= current.lastItemEventSeq) {
+    return [...items];
+  }
 
   const incomingText = delta.textDelta ?? "";
   const nextText =
@@ -359,7 +350,9 @@ export function mergeProjectedItem(
       delta.diagnosticNotice != null ? delta.diagnosticNotice : current.diagnosticNotice,
   };
 
-  return updated;
+  const next = [...items];
+  next[idx] = updated;
+  return next;
 }
 
 /**
@@ -1051,7 +1044,7 @@ export function collectSessionTreePendingGates(
     .filter((entry) => entry.elicitationCard.status === "pending")
     .sort(comparePendingGateEntries);
 
-  const pendingApprovalCountBySubagent: Record<string, number> = Object.create(null);
+  const pendingApprovalCountBySubagent: Record<string, number> = {};
   for (const entry of pendingApprovals) {
     for (const subId of entry.ancestryPath) {
       pendingApprovalCountBySubagent[subId] =
@@ -1059,7 +1052,7 @@ export function collectSessionTreePendingGates(
     }
   }
 
-  const pendingElicitationCountBySubagent: Record<string, number> = Object.create(null);
+  const pendingElicitationCountBySubagent: Record<string, number> = {};
   for (const entry of pendingElicitations) {
     for (const subId of entry.ancestryPath) {
       pendingElicitationCountBySubagent[subId] =

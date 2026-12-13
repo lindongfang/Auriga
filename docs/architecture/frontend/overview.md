@@ -21,7 +21,7 @@
 
 [协议客户端](../../../clients/packages/contract-client/src/index.ts)继续提供 Rust 生成的类型、握手、连接恢复、多节点协调和时间线投影，保持零 DOM、零 Vue、零 Tauri 依赖。桌面工作台以 Vue 3 为唯一目标视图运行时，生产窗口只装配一套应用、协议客户端与生命周期管理。预览可以替换传输端口，生产入口不能通过运行时开关加载其他视图框架或模拟实现。
 
-下列目录描述`clients/apps/desktop-workbench/vue/`，不增加工作区包。
+下列目录描述最终的 `clients/apps/desktop-workbench/src/`，不增加工作区包。
 
 ```text
 main.ts                       创建应用并启动
@@ -52,7 +52,7 @@ models/
   permissions/  capabilities/  drafts/  attachments/  preferences/
 backend/
   index.ts  client.ts         公共入口与窗口级客户端工厂
-  api/                        会话、回合、审批、历史等受限接口
+  api/                        会话、回合、审批、历史及本机界面偏好等受限接口
   events/                     类型化快照、增量与连接事件
   runtime/                    连接、订阅和通信资源管理
   transport/                  Tauri 通道与 Blob 旁路适配

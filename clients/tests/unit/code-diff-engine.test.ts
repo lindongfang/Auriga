@@ -1,8 +1,8 @@
 /**
- * WKBN-025（代码/Diff 引擎部分）：
+ * WKBN-025（代码/Diff 引擎与零 innerHTML 片段合成部分）：
  * 覆盖 CRLF/枚举归一化、前后缀裁剪与超 DP 预算大文件防卡死降级、Split 配对、行内词级 Diff、
  * >5 行上下文折叠、Unified Diff 解析（含非 L1 起始 Hunk 真实行号保真）、
- * 严格新版正整数闭区间坐标格式化/拒绝旧版坐标。
+ * 严格新版正整数闭区间坐标格式化/拒绝旧版坐标、以及三层结构化高亮片段无损切分。
  */
 
 import { describe, expect, test } from "vitest";
@@ -22,7 +22,13 @@ import {
   parseLineRefSpec,
   parseUnifiedDiffToSplitModel,
   toSourceCodeLines,
-} from "../../apps/desktop-workbench/code/diff-engine.js";
+} from "../../apps/desktop-workbench/src/components/code/diff-engine.js";
+import {
+  buildRenderedCodeSegments,
+  countSearchHitsInLines,
+  getFileLanguageLabel,
+  inferHighlightLanguage,
+} from "../../apps/desktop-workbench/src/components/code/highlight-segments.js";
 
 describe("code/diff-engine — 行级 LCS、词级差异、上下文折叠与快照解析", () => {
   test("CRLF 与孤立 CR 换行归一化及双协议枚举归一", () => {
@@ -238,8 +244,6 @@ describe("code/diff-engine — 行级 LCS、词级差异、上下文折叠与快
       suffix: ":L10-L25",
       formatted: "@src/app.ts:L10-L25",
     });
-    expect(parseLineRefSpec("@src/old:L2")).toMatchObject({ path: "src/old", start: 2, end: 2 });
-    expect(parseLineRefSpec("@old:src/app.ts:L10")).toBeNull();
     expect(parseLineRefSpec("old:src/app.ts:L10")).toBeNull();
     expect(parseLineRefSpec("src/app.ts:L0")).toBeNull();
     expect(parseLineRefSpec("src/app.ts:L-5")).toBeNull();
@@ -278,5 +282,50 @@ describe("code/diff-engine — 行级 LCS、词级差异、上下文折叠与快
       start: null,
       end: null,
     });
+  });
+});
+
+describe("code/highlight-segments — 零 innerHTML 三层代码片段合成", () => {
+  test("词法着色 + 词级 Diff + 大小写不敏感搜索高亮无损切分与全局序号递增", () => {
+    const xssLine = 'const badge = "<script>window.__aurigaXss=99</script>"; // badge note';
+    const res1 = buildRenderedCodeSegments({
+      line: xssLine,
+      filePath: "src/sample.ts",
+      wordSegments: [
+        { kind: "same", text: 'const ' },
+        { kind: "add", text: 'badge' },
+        { kind: "same", text: ' = "<script>window.__aurigaXss=99</script>"; // badge note' },
+      ],
+      searchQuery: "BADGE",
+      startSearchHitIndex: 0,
+    });
+
+    expect(res1.segments.map((s) => s.text).join("")).toBe(xssLine);
+    expect(res1.nextSearchHitIndex).toBe(2);
+    expect(res1.segments.some((s) => s.syntaxKind === "kw" && s.text === "const")).toBe(true);
+    expect(
+      res1.segments.some(
+        (s) => s.wordDiffKind === "add" && s.searchHitIndex === 0 && s.text === "badge",
+      ),
+    ).toBe(true);
+    expect(
+      res1.segments.some(
+        (s) => s.syntaxKind === "cmt" && s.searchHitIndex === 1 && s.text === "badge",
+      ),
+    ).toBe(true);
+    // 恶意标签作为纯字符串片段输出，绝不转译为 HTML。
+    expect(res1.segments.some((s) => s.text.includes("<script>"))).toBe(true);
+
+    // 跨行搜索计数延续。
+    const res2 = buildRenderedCodeSegments({
+      line: "return badge;",
+      filePath: "src/sample.ts",
+      searchQuery: "badge",
+      startSearchHitIndex: res1.nextSearchHitIndex,
+    });
+    expect(res2.nextSearchHitIndex).toBe(3);
+    expect(countSearchHitsInLines([xssLine, "return badge;"], "badge")).toBe(3);
+    expect(inferHighlightLanguage("crates/node/src/lib.rs")).toBe("rs");
+    expect(getFileLanguageLabel("styles/inspector.css")).toBe("CSS");
   });
 });

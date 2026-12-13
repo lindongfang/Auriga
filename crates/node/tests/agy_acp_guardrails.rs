@@ -151,7 +151,7 @@ fn collect_source_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
         if p.is_dir() {
             collect_source_files_under(&p, out);
         } else if let Some(ext) = p.extension().and_then(|e| e.to_str())
-            && matches!(ext, "rs" | "ts" | "vue")
+            && matches!(ext, "rs" | "ts" | "tsx")
         {
             out.push(p);
         }
@@ -174,12 +174,10 @@ fn assert_zero_credential_touch_in_production_src() {
         &root.join("clients/packages/contract-client/src"),
         &mut src_files,
     );
-    for folder in ["vue", "code", "markdown"] {
-        collect_source_files_under(
-            &root.join("clients/apps/desktop-workbench").join(folder),
-            &mut src_files,
-        );
-    }
+    collect_source_files_under(
+        &root.join("clients/apps/desktop-workbench/src"),
+        &mut src_files,
+    );
 
     let forbidden = [".config/antigravity", "antigravity-cli"];
     for file in src_files {

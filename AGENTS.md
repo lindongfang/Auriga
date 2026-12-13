@@ -27,7 +27,7 @@
 - 新增驱动或修改能力入口时，按[驱动能力的前后端分工](docs/architecture/backend/harness.md#驱动能力的前后端分工)检查能力来源和跨节点、跨会话隔离，禁止在前端按厂商或模型特判功能支持。
 - 保留标准 ACP 规定的语义、结构化内容和必要原始扩展字段。未知或不支持的能力按协议明确处理，不能静默丢弃、降为文本或虚报支持。
 - Rust 实现遵守[后端编码规范](docs/architecture/backend/coding.md)，任务取消与进程回收遵守[平台与生命周期](docs/architecture/backend/platform.md)。
-- 桌面前端遵守 [前端模块与样式架构](docs/architecture/frontend/overview.md)：Vue 3 遵循[前端编码规范](docs/architecture/frontend/coding.md)，保持严格模式 TypeScript，遵守[设计系统](docs/architecture/frontend/design-system.md)的跨桌面 WebView 样式防线；严禁使用 `innerHTML` 渲染任何不可信内容，Tauri 桌面壳保持严格 CSP 与最小窗口 Capabilities 白名单。
+- 桌面前端遵守 [前端模块与样式架构](docs/architecture/frontend/overview.md)：Vue 3 遵循[前端编码规范](docs/architecture/frontend/coding.md)，旧入口遵循[重构方案](docs/plans/frontend-refactor/overview.md)中的兼容规则，保持严格模式 TypeScript，遵守[设计系统](docs/architecture/frontend/design-system.md)的跨桌面 WebView 样式防线；严禁使用 `innerHTML` 渲染任何不可信内容，Tauri 桌面壳保持严格 CSP 与最小窗口 Capabilities 白名单。
 - 密钥、凭据和敏感正文不得泄漏到日志、错误、通知摘要或测试快照（脱敏要求见 [运行与质量基线](docs/architecture/operations.md)）；严禁自研密码学原语，仅使用 [依赖准入与许可证边界](docs/architecture/dependencies.md) 准入的已审计实现。
 - 新增依赖前检查必要性、维护状态、许可证、三平台支持和安全风险，涉及准入规则或特殊限制变化时同步维护 [依赖准入与许可证边界](docs/architecture/dependencies.md) 并纳入锁文件。
 - 不删除用户实际数据库、原生会话、密钥、本机配置或被忽略的私人文件，除非任务明确授权。已有技能与工具资源（`.agents/`）不作无关修改。
