@@ -85,7 +85,7 @@ it.each(["idle", "running", "full", "approval", "stop", "archived", "offline", "
     const action = send ? "session_prompt" : "session_cancel";
     expect(f.commands(action)[0]?.command.payload).toEqual(send ?
       { sessionId: "s", text: "test", attachmentBlobIds: [] } : { sessionId: "s" });
-    f.reply(action, send ? ok : {});
+    f.reply(action, send ? ok : { accepted: true });
   }
   await task;
   if (mode === "full" || mode === "approval") expect(f.state.text).toBe("test");
@@ -150,7 +150,18 @@ it.each(["remove", "delete", "dispose", "accepted", "switch", "reconnect"])("VPR
   f.finish();
 });
 
-it.each(["ok", "reject", "unknown", "reconnect", "delete", "restricted"])("VPRM-004 %s", async mode => {
+it.each([false, undefined])("VPRM-001 未获停止确认 %s", async accepted => {
+  const f = await fixture();
+  f.update({ isRunning: true });
+  const task = f.turn.submit();
+  f.reply("session_cancel", { accepted });
+  await task;
+  expect(f.state.notice).not.toBe("已请求停止");
+  expect(f.state.uncertain).toBe(accepted === undefined);
+  f.finish();
+});
+
+it.each(["ok", "reject", "unknown", "mismatch", "reconnect", "delete", "restricted"])("VPRM-004 %s", async mode => {
   const f = await fixture();
   f.turn.edit("first");
   await f.turn.attach(file);
@@ -182,19 +193,23 @@ it.each(["ok", "reject", "unknown", "reconnect", "delete", "restricted"])("VPRM-
   if (mode === "restricted") f.turns.sync({ ...f.node(), status: "restricted" });
   if (mode === "unknown") f.deliver({ type: "command_result", requestId: old.requestId,
     outcome: { status: "err", category: "internal_unavailable", message: "private-marker" } });
+  else if (mode === "mismatch") f.deliver({ type: "command_result", requestId: old.requestId,
+    outcome: { status: "ok", response: { action: "session_cancel", data: { accepted: true } } } });
   else f.reply("session_prompt", ok, mode === "reject");
   await task;
   expect(b.turn.state.text).toBe("other");
   if (mode === "reconnect") expect(f.open().turn.state.text).toBe("fresh");
   if (mode === "ok") { expect(f.state.text).toBe(""); expect(f.feed.following).toBe(true); }
-  if (mode === "reject" || mode === "unknown") {
+  if (mode === "reject" || mode === "unknown" || mode === "mismatch") {
     expect(f.state.notice).not.toContain("private-marker");
     expect(f.state.text).toBe("first");
     expect(f.state.attachments).toHaveLength(mode === "reject" ? 1 : 0);
-    if (mode === "unknown") {
+    if (mode !== "reject") {
       expect(f.state.notice).toContain("核对");
       await f.turn.submit();
       expect(f.commands("session_prompt")).toHaveLength(1);
+      f.turns.dispose();
+      expect(f.commands("blob_lease_release")).toHaveLength(0);
     }
   }
   if (mode === "delete" || mode === "restricted") expect(f.state.disposed).toBe(true);

@@ -24,17 +24,25 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
       return stage(nodeId, id(), bytes, file.type || "application/octet-stream");
     },
     async release(blobId: string) {
-      await manager.sendCommand(nodeId, id(), "blob_lease_release", { blobId });
+      const result = await manager.sendCommand(nodeId, id(), "blob_lease_release", { blobId });
+      if (result.accepted !== true) throw new Error("释放未确认");
     },
     async submit(sessionId: string, content: { text: string; attachmentBlobIds: string[] } | null) {
       try {
         if (content) {
           const result = await manager.sendCommand(nodeId, id(), "session_prompt", { sessionId, ...content });
           if (result.sessionId !== sessionId || !result.runId) return "unknown";
-        } else await manager.sendCommand(nodeId, id(), "session_cancel", { sessionId });
+        } else {
+          const result = await manager.sendCommand(nodeId, id(), "session_cancel", { sessionId });
+          if (result.accepted !== true) return result.accepted === false ? "rejected" : "unknown";
+        }
         return "accepted";
       } catch (error) {
-        return error instanceof ContractCommandError && !["internal_unavailable", "unknown"].includes(error.category)
+        // 错配响应也可能由本地传输层归为协议不兼容，无法据此判定宿主拒绝。
+        return error instanceof ContractCommandError && [
+          "unauthorized", "invalid_request", "capability_unsupported", "harness_auth_required",
+          "harness_tos_restricted", "harness_quota_exhausted",
+        ].includes(error.category)
           ? "rejected" : "unknown";
       }
     },

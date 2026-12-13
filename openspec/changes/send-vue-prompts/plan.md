@@ -54,6 +54,7 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VPRM-R1-01 | R1 | major | a4712118 | 成功回执操作错配可能误重发，停止未校验 accepted | — | open | VPRM-001、004、005、006。修复前 3 项失败，见 testing/runs/send-vue-prompts/red.log |
 
 ## Verification Results
 

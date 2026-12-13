@@ -46,7 +46,7 @@ async function open(page: Page) {
               persistedWatermarkSeq: 0, nextCursorTurn: null, hasWriteGap: false }
             : action === "session_subagents_list" ? { sessionId: "s", generation: "g", subagents: [] }
             : action === "workspace_files_list" ? { sessionId: "s", files: [{ path: "folder/" + "a".repeat(130) + ".ts" }] }
-            : { sessionId: "s", runId: "run" };
+            : action === "session_prompt" ? { sessionId: "s", runId: "run" } : { accepted: true };
           deliver({ type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } });
         },
       },
