@@ -20,8 +20,8 @@ WP1 和 WP2 共享清单与门禁，串行开发，只有交付门禁并行读�
 
 | Order | Work Package | Reason | Re-verify After Merge |
 | --- | --- | --- | --- |
-| 1 | WP1 | 先对照探测再迁移创建与清理 | PV1 |
-| 2 | WP2 | 共用平台调用与宿主装配 | PV1、PV2、PV3 |
+| 1 | WP1 | 先验证独立存储的读写和关闭 | PV1 |
+| 2 | WP2 | 再核对宿主接线与恢复 | PV1、PV2、PV3 |
 | 3 | WP3 | 固定提交 | PV1–PV3 |
 
 ## Project Verify
@@ -37,7 +37,7 @@ WP1 和 WP2 共享清单与门禁，串行开发，只有交付门禁并行读�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Security] 脱敏 [Lens-Governance] 依赖 [Lens-Storage] 回滚 | 单变更与全仓规格通过且无未决高危 | passed | R1 零高危，补充核对受控迁移入口 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Storage] 独占及事务 [Lens-Governance] 独立消费 [Lens-Security] 身份 [Lens-Contract] 记录映射 | 独立验收和审查通过，阻断项闭环 | pending | 待集成 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Storage] 独占及事务 [Lens-Governance] 独立消费 [Lens-Security] 身份 [Lens-Contract] 记录映射 | 独立验收和审查通过，阻断项闭环 | passed | 387575eb170f7c3c8dadab7e6a7a8ecdd0b9cded，独立 R1 零发现，Windows 九项验收通过 |
 
 ## Main E2E
 
@@ -69,4 +69,7 @@ alternative_checks:
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| 全部 | 独立 tester | 待交接 | not-run | 尚未实施 |
+| XCS-001–003 | 独立 tester | 387575eb | passed | Windows 依赖 10、控制库 2、工作区外两进程读写 |
+| XCS-004–009 | 独立 tester | 387575eb | passed | 宿主 364、控制面 178，设备管理 4，在线备份与恢复各 1。另测旧库保真、回滚、并发代际、恢复取消与缺密钥轮转 |
+| PV3 | 独立 tester | 387575eb | 分段复验通过 | 规格、构建、deny、差异检查通过。check:rust 首跑退出 101，1213 次通过、1 次工作树持管道回收超过 4 秒、26 次忽略（含重复）。随后工作区 21/21、文档 14/14 通过，未完整重跑 |
+| 跨平台与实机 | 独立 tester | 387575eb | not-run | 未覆盖 Linux、macOS 与忽略的真实驱动 |

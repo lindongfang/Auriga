@@ -2,7 +2,7 @@
 
 ## Why
 
-[后端迁移计划](../../../docs/plans/backend-refactor/overview.md)阶段 3 要求独立复用控制存储。当前数据库实现依赖控制面业务端口，离线工具还直接访问 SQL。
+[后端迁移计划](../../../../docs/plans/backend-refactor/overview.md)阶段 3 要求独立复用控制存储。当前数据库实现依赖控制面业务端口，离线工具还直接访问 SQL。
 
 ## Success Criteria
 
