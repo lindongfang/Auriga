@@ -306,7 +306,7 @@ Windows 可改用 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-so
 
 根目录先运行 `npm --prefix clients run build`，再运行 `node testing/suites/desktop-workbench/vue-startup.mjs`。脚本使用 Tauri 默认资源目录，使用实际编译产物和隔离数据目录。三平台 CI 运行调试版冷启动、预热和热附着，Linux 需要虚拟显示环境。每组结束后停止该组宿主。
 
-性能验收单独串行运行 `node testing/suites/desktop-workbench/vue-startup.mjs --release`。按 DESK-003 执行五次全新目录冷启动，一次预热和五次同宿主热附着。输出单位为毫秒，冷启动到首次请求启动状态、含退出的进程总时长中位数均应不超过 1500，热附着握手中位数不超过 300。启动请求不代表会话历史已渲染。
+性能验收单独串行运行 `node testing/suites/desktop-workbench/vue-startup.mjs --release`。按 DESK-003 执行五次全新目录冷启动，一次预热和五次同宿主热附着。热附着阶段单独启动持有目录锁的前台守护，预热与每轮核对原进程仍在运行和管理通道可用。缺失身份、进程退出或替换须失败。输出单位为毫秒，冷启动到首次请求启动状态、含退出的进程总时长中位数均应不超过 1500，热附着握手中位数不超过 300。启动请求不代表会话历史已渲染。
 
 ## 旧前端清退与版本回退
 

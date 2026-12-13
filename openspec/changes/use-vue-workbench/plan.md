@@ -55,6 +55,7 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VPRD-R1-01 | cutreview | blocker | fa0faf59 | 热附着缺少实例连续性证明 | 本次修复 | open | 复核前台进程检查与更替反例 |
 
 ## Verification Results
 
