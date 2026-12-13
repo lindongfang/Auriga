@@ -42,8 +42,8 @@
 | [会话树、目录置顶、筛选、归档与重连](../../../openspec/specs/desktop-workbench/spec.md#L254) | `WorkbenchSidebar` | `sidebar` | 重写 | 028 | [workbench-sidebar](../../../clients/tests/e2e/workbench-sidebar.spec.ts)、[vue-sidebar](../../../clients/tests/e2e/vue-sidebar.spec.ts) | 候选已接入，待三平台实机 | 视图和目录状态限当前窗口，待回答只取有效投影，重连另验 |
 | [活跃状态、防跳台、分键草稿与租约](../../../openspec/specs/desktop-workbench/spec.md#L150) | `workbench-store` | `models、actions` | 重写 | 022、040 | [workbench-store](../../../clients/tests/unit/workbench-store.test.ts) | 待验证 | 待核对 |
 | [新建、重命名、派生、归档与删除](../../../openspec/specs/desktop-workbench/spec.md#L272) | `SessionContextMenu、NewSessionModal` | `session` | 重写 | 030、041 | [workbench-sidebar-modals](../../../clients/tests/unit/workbench-sidebar-modals.test.ts) | [VFRK-001 至 003](../../../testing/guides/vue-workbench.md#会话派生与工作树) 合成桥 | 保留旧入口，真实 Git 另验 |
-| [本机及远程目录浏览](../../../openspec/specs/desktop-workbench/spec.md#L343) | `DirectoryBrowserModal` | `session` | 重写 | 043 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 待验证 | 待核对 |
-| [新建文件夹与嵌套焦点](../../../openspec/specs/desktop-workbench/spec.md#L361) | `DirectoryBrowserModal` | `session、shell/overlays` | 重写 | 045 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 待验证 | 待核对 |
+| [本机及远程目录浏览](../../../openspec/specs/desktop-workbench/spec.md#L343) | `DirectoryBrowserModal` | `session` | 重写 | 043 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts)、[vue-folders](../../../clients/tests/e2e/vue-folders.spec.ts) | Vue 候选已接入受控节点命令 | 保留生产入口，待真实文件系统验证 |
+| [新建文件夹与嵌套焦点](../../../openspec/specs/desktop-workbench/spec.md#L361) | `DirectoryBrowserModal` | `session、shell/overlays` | 重写 | 045 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts)、[vue-folders](../../../clients/tests/e2e/vue-folders.spec.ts) | Vue 候选已接入受控节点命令 | 保留生产入口，待真实文件系统验证 |
 
 ## 对话、输入与协议投影
 

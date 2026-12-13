@@ -1,3 +1,4 @@
+import { folders } from "./folders";
 import type { TreeRequest } from "../../shared/worktree";
 import type { NativeRow } from "../../shared/external";
 import { readTextBlob } from "../blob";
@@ -37,7 +38,7 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
   }
 
   return {
-    refresh, localOwner, valid,
+    refresh, localOwner, valid, folders: folders(manager, nodeId, id, valid),
     async review(sessionId: string, target: ReviewTargetWire) {
       let generation: string | undefined;
       const result = await confirm(async () => {

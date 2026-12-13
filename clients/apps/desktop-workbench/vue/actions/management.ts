@@ -373,7 +373,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     if (state.selected?.sessionId === id) return state.timeline;
     return feeds.get(id)?.model;
   }
-  return { state, timelineFor, review, commandSession, external, browse, get turn() { return turn; }, get approvals() { return approvals; },
+  return { state, folders: api.folders, timelineFor, review, commandSession, external, browse, get turn() { return turn; }, get approvals() { return approvals; },
     dispose, reconcile, read, toggle, reload, list, edit, submit,
     cancel() { if (!state.submitting) state.editor = null; },
     back() { if (!state.submitting) clear(); },
