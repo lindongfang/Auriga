@@ -95,7 +95,8 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
       // 新会话可能尚未持久化任何历史，此时两份空快照均没有代际。
       const empty = !earlier && page.generation == null && children?.generation == null &&
         !page.items.length && !children?.subagents.length && page.nextCursorTurn == null;
-      const expected = row.generation ?? generation ?? page.generation;
+      // 冷会话的摘要可能使用宿主启动代际，分页只延续持久快照的代际。
+      const expected = generation ?? page.generation;
       if ((!empty && (!expected || page.generation !== expected || (children && children.generation !== expected) ||
           page.items.some(item => item.stamp.generation !== expected))) ||
           (earlier && cursor === page.nextCursorTurn) ||

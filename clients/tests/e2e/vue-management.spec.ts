@@ -14,7 +14,7 @@ async function candidate(page: Page) {
     let rows = [initial];
     const commands: string[] = [];
     let fault = "";
-    const deferred: (() => void)[] = [];
+    const deferred: ((reject: boolean) => void)[] = [];
     Object.assign(window, {
       isTauri: true,
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
@@ -47,8 +47,8 @@ async function candidate(page: Page) {
               rows.push({ ...initial, sessionId: "created", title: payload.title });
               data = { sessionId: "created" }; break;
             case "session_rename":
-              rows = rows.map(r => r.sessionId === payload.sessionId ? { ...r, title: payload.title } : r);
-              data = rows.find(r => r.sessionId === payload.sessionId)!; break;
+              if (fault !== "write") rows = rows.map(r => r.sessionId === payload.sessionId ? { ...r, title: payload.title } : r);
+              data = payload; break;
             case "session_archive":
               rows = rows.map(r => r.sessionId === payload.sessionId ? { ...r, archived: payload.archived } : r);
               data = payload; break;
@@ -72,20 +72,27 @@ async function candidate(page: Page) {
             }
             default: throw new Error("unexpected " + action);
           }
-          const reply = () => {
-            const frame = { type: "command_result", requestId: f.requestId, outcome: failed
+          const reply = (reject = false) => {
+            const frame = { type: "command_result", requestId: f.requestId, outcome: failed || reject
               ? { status: "err", message: "test", category: "internal_unavailable" }
               : { status: "ok", response: { action, data } } };
             if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, frame });
             else emit("server-frame", frame);
           };
-          if (fault === "hold" && ["session_history_page", "session_create"].includes(action)) deferred.push(reply);
+          if ((fault === "hold" && ["session_history_page", "session_create"].includes(action)) ||
+              (fault === "write" && action === "session_rename") ||
+              (fault === "reads" && (action === "harness_config_list" || (action === "session_list" && payload.includeArchived)))) deferred.push(reply);
           else reply();
         },
       },
       manageProbe(mode: string) {
         fault = mode;
-        if (mode === "release") deferred.splice(0).forEach(reply => reply());
+        if (mode === "release" || mode === "reject") {
+          const queue = deferred.splice(0);
+          if (!queue.length) throw new Error("没有挂起的请求");
+          queue.forEach(reply => reply(mode === "reject"));
+        }
+        if (mode === "reconnect") emit("remote-node-state", { ...remote, connectionGeneration: 2 });
         if (mode === "disconnect") emit("remote-node-state", { ...remote, status: "disconnected" });
         if (mode === "revoke") emit("remote-node-state", { ...remote, connectionGeneration: 2, grantedScope: "remote_notifier" });
         return commands;
@@ -104,6 +111,58 @@ async function candidate(page: Page) {
   };
   return { button, enter, probe, check };
 }
+
+for (const outcome of ["release", "reject"]) {
+  test("VSMS-003 同节点重连后交付旧回执 " + outcome, async ({ page }) => {
+    const { button, enter, probe, check } = await candidate(page);
+    await enter("远端");
+    await button("测试对话").click();
+    await button("重命名").click();
+    await page.getByLabel("会话标题").fill("旧操作");
+    await probe("write");
+    await button("确认重命名").click();
+    await expect(button("提交中…")).toBeVisible();
+    await probe("disconnect");
+    await expect(page.getByRole("alert")).toContainText("操作结果未知");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await probe("reconnect");
+    await enter("远端");
+    await button("测试对话").click();
+    await button("重命名").click();
+    const field = page.getByLabel("会话标题");
+    await field.fill("新连接草稿");
+    const calls = await probe(outcome);
+    expect(calls.filter(action => action === "session_rename")).toHaveLength(1);
+    await expect(field).toHaveValue("新连接草稿");
+    await button("取消").click();
+    await expect(button("测试对话")).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(page.getByText("会话已重命名")).toHaveCount(0);
+    await check();
+  });
+}
+
+test("VSMS-003 取消配置和切换节点后交付旧归档列表", async ({ page }) => {
+  const { button, enter, probe } = await candidate(page);
+  await enter("远端");
+  await probe("reads");
+  await button("新建会话").click();
+  await expect(page.getByText("正在读取配置…")).toBeVisible();
+  await button("取消").click();
+  await button("已归档").click();
+  await expect(page.getByText("正在读取列表…")).toBeVisible();
+  await button("返回摘要").click();
+  await enter("本机");
+  await probe("");
+  await button("新建会话").click();
+  await page.getByLabel("工作目录").fill("/new");
+  await probe("reject");
+  await expect(page.getByLabel("工作目录")).toHaveValue("/new");
+  await expect(button("Custom")).toBeVisible();
+  await button("取消").click();
+  await expect(button("测试对话")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
 
 for (const width of [1280, 390]) {
   test("VSMS-006 会话管理 " + width, async ({ page }) => {

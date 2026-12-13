@@ -173,17 +173,20 @@ it.each(["config", "archive", "write"] as const)("VSMS-003 迟到结果 %s", asy
   f.dispose();
 });
 
-it("VSMS-004 主子与重叠页、结构化投影、游标", async () => {
+it("VSMS-004 冷会话摘要与持久快照分代，重叠页、结构化投影、游标", async () => {
   const f = await setup();
-  const first = f.actions.read(row);
+  const cold = { ...row, generation: "host-boot-fallback" };
+  f.push([cold]);
+  const first = f.actions.read(cold);
   f.reply("session_subagents_list", side);
   f.reply("session_history_page", history());
   await first;
-  const earlier = f.actions.read(row, true);
-  await f.actions.read(row, true);
+  expect(f.s.history?.generation).toBe("g");
+  const earlier = f.actions.read(cold, true);
+  await f.actions.read(cold, true);
   f.reply("session_history_page", { ...history("first", null), items: [...history("first").items, ...history().items] });
   await earlier;
-  await f.actions.read(row, true);
+  await f.actions.read(cold, true);
   expect(f.commands().slice(1).map(c => c.command.action)).toEqual(["session_history_page", "session_subagents_list", "session_history_page"]);
   expect(f.commands().at(-1)?.command.payload).toMatchObject({ cursorTurn: 8, turnsPerPage: 10, generation: "g",
     direction: "backward_from_latest", subagentSessionId: null });
@@ -201,7 +204,9 @@ it.each(["page", "side", "generation", "next"])("VSMS-005 冲突及缺口 %s", a
   await first;
   if (kind === "next") {
     const next = f.actions.read(row, true);
-    f.reply("session_history_page", { ...history("first"), generation: "new" });
+    const page = history("first", null);
+    page.items[0]!.stamp.generation = "new";
+    f.reply("session_history_page", { ...page, generation: "new" });
     await next;
     expect(f.s.history?.mainItems).toHaveLength(1);
   }
@@ -229,5 +234,22 @@ it("VSMS-005 旧页和已移除的详情失效", async () => {
   f.push([row]);
   f.actions.reconcile();
   expect(f.s.history).toBeNull();
+  f.dispose();
+});
+
+it("VSMS-001 空配置和取消时没有写入", async () => {
+  const f = await setup();
+  const empty = f.actions.edit("create");
+  f.reply("harness_config_list", { harnesses: [] });
+  await empty;
+  expect(f.s.editor?.drivers).toEqual([]);
+  await f.actions.submit(values);
+  f.actions.cancel();
+  const cancelled = f.actions.edit("create");
+  f.actions.cancel();
+  f.reply("harness_config_list", { harnesses: [{ enabled: true, harnessId: "custom" }] });
+  await cancelled;
+  await f.actions.submit(values);
+  expect(f.commands().map(c => c.command.action)).toEqual(["session_list", "harness_config_list", "harness_config_list"]);
   f.dispose();
 });

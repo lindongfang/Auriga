@@ -57,6 +57,8 @@ Windows 开发验证 check:web 通过，17 项边界、241 项单测、2 项构�
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VSMS-DEV-01 | coder / reviewer | major | f7a2fc3e | 重启后冷会话的摘要回退代际误挡历史 | — | open | 新增冷会话正例先失败，修复后通过，续页单独验证换代拒绝 |
+| VSMS-R1-02 | reviewer | major | f7a2fc3e | 连接替换用例缺少页面级迟到交付 | — | open | 补充重连后旧成功与失败、跨节点迟到读取及空配置 |
 
 ## Verification Results
 
