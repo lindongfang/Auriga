@@ -1113,7 +1113,13 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
             Duration::from_secs(5),
         )
     }) {
-        Ok(adapter) => adapter.with_data_dir(&paths.data_dir),
+        Ok(adapter) => match adapter.with_data_dir(&paths.data_dir) {
+            Ok(adapter) => adapter,
+            Err(err) => {
+                eprintln!("{CLI_NAME}: {err}");
+                return ExitCode::FAILURE;
+            }
+        },
         Err(err) => {
             eprintln!("{CLI_NAME}: 驱动目录装配失败：{err}");
             return ExitCode::FAILURE;

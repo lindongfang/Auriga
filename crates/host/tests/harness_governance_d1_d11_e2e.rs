@@ -1759,9 +1759,26 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
     host.shutdown().await;
 }
 
+async fn assert_saved_driver(client: &mut InProcessProtocolClient, expected: &Path) {
+    let list = harness_config_list(client).await;
+    let codex = list
+        .harnesses
+        .iter()
+        .find(|entry| entry.harness_id == "codex")
+        .expect("codex");
+    assert_eq!(
+        codex.custom_program.as_deref().map(Path::new),
+        Some(expected)
+    );
+}
+
 #[tokio::test]
+async fn daem_040_failed_launch_preserves_new_config_and_inflight_turn() {
+    verify_generation_swap(true).await;
+}
+
 #[allow(clippy::too_many_lines)]
-async fn d9_whitelist_generation_swap_and_reload_env_local_only_e2e() {
+async fn verify_generation_swap(reject_start: bool) {
     // 1) 白名单平滑换代：改 displayName / defaultPermissionMode 零重启，改 custom_program 触发 Draining 换代。
     let tmp_swap = TempTestDir::new("d9-whitelist-swap");
     let swap_wire = tmp_swap.sub("swap-wire.jsonl");
@@ -1800,7 +1817,9 @@ async fn d9_whitelist_generation_swap_and_reload_env_local_only_e2e() {
             ..HarnessCommandSpec::default()
         },
     );
-    cfg_swap.harness_registry = reg_swap;
+    cfg_swap.harness_registry = reg_swap.clone();
+    let config_file = cfg_swap.paths.data_dir.join("harness-config.json");
+    let marker = gen2_exe.with_extension("reject-start");
     let host_swap = HeadlessHost::start(cfg_swap).expect("start swap host");
     let mut client_swap = InProcessProtocolClient::connect_local_owner(&host_swap).await;
 
@@ -1864,14 +1883,39 @@ async fn d9_whitelist_generation_swap_and_reload_env_local_only_e2e() {
         .await
         .expect("whitelist custom_program update");
 
+    let persisted = fs::read(&config_file).expect("saved config");
+    if reject_start {
+        fs::write(&marker, b"pending").expect("arm failure");
+    }
+
     // 新会话（独立工作区）应立即切入新代 PID；旧代在途审批释放后正常完成。
     let ws_swap_gen2 = tmp_swap.sub("swap-ws-gen2");
     fs::create_dir_all(&ws_swap_gen2).expect("mkdir ws_swap_gen2");
-    let sid_2 = create_session(&mut client_swap, &ws_swap_gen2, "codex", None, None).await;
-    let out_2 = send_prompt_and_collect_text(&mut client_swap, &sid_2, "turn-gen2").await;
-    let pid_2 = extract_swap_pid(&out_2);
-    assert_ne!(pid_2, pid_1, "白名单换代后新会话必须切入新代共享守护 PID");
-
+    if reject_start {
+        use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort};
+        let failed = host_swap
+            .harness_adapter()
+            .start_session(HarnessLaunchSpec {
+                harness_id: "codex".into(),
+                workspace_path: ws_swap_gen2.display().to_string(),
+                root_session_id: None,
+            })
+            .await;
+        assert!(failed.is_err(), "new instance must report failed handshake");
+        let args: Vec<String> = serde_json::from_slice(&fs::read(&marker).expect("observed"))
+            .expect("new executable launched");
+        assert_eq!(args, ["app-server", "--stdio"]);
+        assert_eq!(
+            fs::read(&config_file).expect("read after failure"),
+            persisted
+        );
+        assert_saved_driver(&mut client_swap, &gen2_exe).await;
+    } else {
+        let sid_2 = create_session(&mut client_swap, &ws_swap_gen2, "codex", None, None).await;
+        let out_2 = send_prompt_and_collect_text(&mut client_swap, &sid_2, "turn-gen2").await;
+        let pid_2 = extract_swap_pid(&out_2);
+        assert_ne!(pid_2, pid_1, "白名单换代后新会话必须切入新代共享守护 PID");
+    }
     let decided = client_swap
         .approval_decide(
             &sid_1,
@@ -1896,6 +1940,30 @@ async fn d9_whitelist_generation_swap_and_reload_env_local_only_e2e() {
     drop(client_swap);
     host_swap.shutdown().await;
 
+    if reject_start {
+        fs::remove_file(marker).expect("repair driver");
+        let (mut cfg, _, _) = base_host_config(&tmp_swap, "swap");
+        cfg.harness_registry = reg_swap;
+        let host = HeadlessHost::start(cfg).expect("restart");
+        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+        assert_saved_driver(&mut client, &gen2_exe).await;
+        assert_eq!(
+            fs::read(&config_file).expect("read after restart"),
+            persisted
+        );
+        // 替身按进程从 1 分配线程 ID，换工作区避免与旧代首条记录冲突。
+        let sid = create_session(&mut client, &ws_swap_gen2, "codex", None, None).await;
+        let text = send_prompt_and_collect_text(&mut client, &sid, "turn-after-restart").await;
+        assert_ne!(extract_swap_pid(&text), pid_1);
+        drop(client);
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn d9_whitelist_generation_swap_and_reload_env_local_only_e2e() {
+    verify_generation_swap(false).await;
     // 2) HarnessReloadEnv：拒绝远程端、本机调用刷新环境变量并使子进程继承新快照。
     let tmp_rel = TempTestDir::new("d9-reload-env");
     let dump_file = tmp_rel.sub("reload-dump.json");

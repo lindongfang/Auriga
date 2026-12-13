@@ -309,6 +309,20 @@ fn run_mock_codex_app_server(args: &[String]) {
     let unsubscribe_mode =
         env::var("AURIGA_MOCK_UNSUBSCRIBE_MODE").unwrap_or_else(|_| "ok".to_owned());
     let log_path = env::var_os("AURIGA_MOCK_CODEX_LOG").map(PathBuf::from);
+    // 仅测试副本旁的标记注入启动故障。旧进程不受影响。
+    if let Ok(exe) = env::current_exe() {
+        let marker = exe.with_extension("reject-start");
+        if mode == "shared_draining_swap"
+            && exe
+                .file_stem()
+                .is_some_and(|name| name == "mock-codex-gen2")
+            && fs::read(&marker).is_ok_and(|v| v == b"pending")
+        {
+            fs::write(marker, serde_json::to_vec(args).expect("argv"))
+                .expect("record rejected start");
+            return;
+        }
+    }
     let mut first_model_gate = env::var_os("AURIGA_MOCK_CODEX_MODEL_LIST_GATE_FILE");
     let stdin = std::io::stdin();
     let stdout: StdoutWriter = Arc::new(Mutex::new(std::io::stdout()));

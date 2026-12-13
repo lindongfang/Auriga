@@ -540,9 +540,16 @@ impl HostHarnessAdapter {
     }
 
     /// 绑定宿主 `data_dir` 加载 `harness-config.json`（保留老用户存量配置；全新冷启动保持待发现状态）。
-    #[must_use]
-    pub fn with_data_dir(self, data_dir: &Path) -> Self {
-        let store = Arc::new(HarnessRuntimeStore::load_for_data_dir(data_dir));
+    /// # Errors
+    /// 已有配置不可读或损坏时拒绝装配。
+    pub fn with_data_dir(
+        self,
+        data_dir: &Path,
+    ) -> Result<Self, crate::harness_guardrails::ConfigLoadError> {
+        Ok(self.with_runtime_store(Arc::new(HarnessRuntimeStore::load_for_data_dir(data_dir)?)))
+    }
+
+    pub(crate) fn with_runtime_store(self, store: Arc<HarnessRuntimeStore>) -> Self {
         *self
             .runtime_store
             .write()
@@ -2608,7 +2615,8 @@ mod tests {
             Duration::from_secs(2),
         )
         .expect("driver catalog")
-        .with_data_dir(&data_dir);
+        .with_data_dir(&data_dir)
+        .expect("valid config");
 
         let codex_stub = Arc::new(StubBackend::new(DriverTrack::Native, None));
         adapter.replace_backend_for_test(

@@ -64,6 +64,7 @@ use crate::harness_adapter::{
     HarnessRegistryConfig, HostHarnessAdapter, HostStartContext, PluginHostOptions,
     RegistrationError, SharedDaemonIdleSleepOverride,
 };
+use crate::harness_guardrails::HarnessRuntimeStore;
 use crate::keyvault_adapter::{
     PlatformNodeKeySigner, build_keyvault_policy, is_keyring_available, map_key_protection_level,
     resolve_allow_linux_keyfile_fallback,
@@ -337,7 +338,7 @@ impl HeadlessHost {
             config.harness_soft_cancel_grace_timeout,
             config.shared_daemon_idle_sleep_timeout,
             &config.paths.blobs_dir,
-            &config.paths.data_dir,
+            Arc::clone(&persist.harness_store),
             persist.transcript_store.clone(),
         )?;
         // 宿主持有独占 DirectoryLock 且尚未装配控制面/活跃会话前，触发插件一次性启动清理钩子。
@@ -965,6 +966,7 @@ fn discover_default_trusted_desktop_executables() -> Vec<PathBuf> {
 }
 
 struct HostPersistenceState {
+    harness_store: Arc<HarnessRuntimeStore>,
     dir_lock: DirectoryLock,
     signing_key: Arc<PlatformSigningKey>,
     control_store: Arc<SqliteControlStore>,
@@ -983,6 +985,10 @@ fn init_host_persistence(
     config.paths.prepare_storage_dirs()?;
     let meta = endpoint.as_display_path();
     let dir_lock = DirectoryLock::try_acquire(&config.paths.lock_file, Some(&meta))?;
+    let harness_store = Arc::new(
+        HarnessRuntimeStore::load_for_data_dir(&config.paths.data_dir)
+            .map_err(|err| HostStartError::Runtime(err.to_string()))?,
+    );
 
     // 先加载或初始化平台 P-256 节点身份密钥：Linux 无可用密钥环且未显式允许降级时立即拒启，避免在空目录留库。
     let kv_policy = build_keyvault_policy(
@@ -1021,6 +1027,7 @@ fn init_host_persistence(
     );
 
     Ok(HostPersistenceState {
+        harness_store,
         dir_lock,
         signing_key,
         control_store,
@@ -1247,7 +1254,7 @@ fn build_harness_and_env(
     soft_cancel_grace_timeout: Duration,
     shared_daemon_idle_sleep_timeout: SharedDaemonIdleSleepOverride,
     blobs_dir: &Path,
-    data_dir: &Path,
+    harness_store: Arc<HarnessRuntimeStore>,
     transcript_store: Option<Arc<TranscriptStore>>,
 ) -> Result<(Arc<LoginEnvProvider>, Arc<HostHarnessAdapter>), RegistrationError> {
     let login_env_provider = login_env_override.unwrap_or_else(|| {
@@ -1263,7 +1270,7 @@ fn build_harness_and_env(
         Arc::clone(&login_env_provider),
         request_timeout,
     )?
-    .with_data_dir(data_dir)
+    .with_runtime_store(harness_store)
     .with_turn_idle_timeout(turn_idle_timeout)
     .with_approval_timeout(approval_timeout)
     .with_soft_cancel_grace_timeout(soft_cancel_grace_timeout)
@@ -2001,6 +2008,66 @@ mod tests {
         canonicalize_host_workspace_dir, cleanup_failed_start, init_host_persistence,
     };
     use crate::harness_adapter::drivers::builtin_plugin_registry;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn daem_039_invalid_config_prevents_publication_and_allows_repair() {
+        let root = std::env::temp_dir().join(format!(
+            "auriga-private-path-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let paths = HostPaths::from_data_dir(root.join("data"), root.join("logs")).expect("paths");
+        paths.prepare_storage_dirs().expect("dirs");
+        let file = paths.data_dir.join("harness-config.json");
+        let config = || {
+            let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("cfg");
+            cfg.keyvault_prefer_hardware = false;
+            cfg.trusted_desktop_executables = Some(Vec::new());
+            cfg
+        };
+        let endpoint = auriga_platform::ipc::LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
+            .expect("endpoint");
+        for bytes in [
+            r#"{"entries":{"private-body":"#,
+            r#"{"entries":{"invalid id private-body":{}}}"#,
+            r#"{"version":99,"private-body":true}"#,
+            r#"{"entries":{"driver":{"source":"private-body"}}}"#,
+        ] {
+            std::fs::write(&file, bytes).expect("fixture");
+            let failure = HeadlessHost::start(config())
+                .err()
+                .expect("reject invalid file")
+                .to_string();
+            assert!(failure.contains("harness-config.json") && !failure.contains("private-"));
+            assert_eq!(std::fs::read(&file).expect("read"), bytes.as_bytes());
+            assert!(LocalOwnerStream::try_connect(&endpoint).is_err());
+            drop(DirectoryLock::try_acquire(&paths.lock_file, None).expect("released"));
+        }
+        std::fs::remove_file(&file).expect("remove fixture");
+        std::fs::create_dir(&file).expect("directory instead of file");
+        let msg = HeadlessHost::start(config())
+            .err()
+            .expect("unreadable")
+            .to_string();
+        assert!(msg.contains("读取") && !msg.contains("private-"));
+        assert!(file.is_dir() && !paths.control_db.exists());
+        std::fs::remove_dir(&file).expect("repair fixture");
+        std::fs::write(
+            &file,
+            r#"{"version":1,"entries":{"repaired":{"enabled":false}}}"#,
+        )
+        .expect("valid");
+        let host = HeadlessHost::start(config()).expect("repair and restart");
+        let repaired =
+            crate::harness_guardrails::HarnessRuntimeStore::load_for_data_dir(&paths.data_dir)
+                .expect("read repaired");
+        assert!(!repaired.get("repaired").expect("entry").enabled);
+        host.shutdown().await;
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn driver_registration_conflict_is_a_sanitized_runtime_error() {

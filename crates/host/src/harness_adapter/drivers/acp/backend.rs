@@ -1210,7 +1210,9 @@ mod tests {
         use auriga_platform::process::ManagedProcessRegistry;
 
         let store = match data_dir {
-            Some(dir) => Arc::new(HarnessRuntimeStore::load_for_data_dir(dir)),
+            Some(dir) => {
+                Arc::new(HarnessRuntimeStore::load_for_data_dir(dir).expect("valid config"))
+            }
             None => Arc::new(HarnessRuntimeStore::in_memory()),
         };
         DriverRuntimeConfig {

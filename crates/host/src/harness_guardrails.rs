@@ -315,9 +315,6 @@ impl HarnessPersistedEntry {
             .custom_args
             .as_deref()
             .and_then(|args| validate_custom_args(args).ok());
-        if self.source == Some(HarnessIntegrationSource::Unknown) {
-            self.source = None;
-        }
         self
     }
 }
@@ -365,6 +362,22 @@ pub struct HarnessRuntimeStore {
     state: RwLock<RuntimeStoreState>,
 }
 
+/// 配置加载错误只说明修复方向，不附带路径、正文或解析器诊断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigLoadError {
+    Read,
+    Format,
+}
+impl std::fmt::Display for ConfigLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Read => "无法读取 harness-config.json，请检查文件和读取权限后重试",
+            Self::Format => "harness-config.json 格式或版本无效，请修复后重试",
+        })
+    }
+}
+impl std::error::Error for ConfigLoadError {}
+
 impl HarnessRuntimeStore {
     /// 构建纯内存默认存储（全新冷启动状态：空已集成清单，等待按需自动发现）。
     #[must_use]
@@ -383,30 +396,50 @@ impl HarnessRuntimeStore {
     ///
     /// - 若配置文件已存在（老用户升级），完整保留既有条目为“已集成项”并标记 `initialized = true`；
     /// - 若配置文件不存在（全新冷启动），初始化为空清单并标记 `initialized = false`，交由后续按需发现填充。
-    #[must_use]
-    pub fn load_for_data_dir(data_dir: &Path) -> Self {
+    ///
+    /// # Errors
+    /// 已有配置无法读取或校验失败时拒绝启动，不将失败解释为配置缺失。
+    pub fn load_for_data_dir(data_dir: &Path) -> Result<Self, ConfigLoadError> {
         let path = data_dir.join(HARNESS_CONFIG_FILE_NAME);
         let mut entries = BTreeMap::new();
-        let mut initialized = false;
-        if let Ok(raw) = std::fs::read_to_string(&path)
-            && let Ok(parsed) = serde_json::from_str::<PersistedHarnessConfigFile>(&raw)
-        {
-            initialized = true;
-            for (id, item) in parsed.entries {
-                let Ok(valid_id) = validate_harness_id(&id) else {
-                    continue;
-                };
-                entries.insert(valid_id, item.normalized());
+        let initialized = match std::fs::symlink_metadata(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => return Err(ConfigLoadError::Read),
+            Ok(meta) => {
+                if !(meta.is_file() || meta.is_symlink() && path.is_file()) {
+                    return Err(ConfigLoadError::Read);
+                }
+                let bytes = std::fs::read(&path).map_err(|_| ConfigLoadError::Read)?;
+                let parsed: PersistedHarnessConfigFile =
+                    serde_json::from_slice(&bytes).map_err(|_| ConfigLoadError::Format)?;
+                if parsed.version != default_config_version() {
+                    return Err(ConfigLoadError::Format);
+                }
+                for (id, item) in parsed.entries {
+                    let valid = validate_harness_id(&id).map_err(|_| ConfigLoadError::Format)?;
+                    if item.source == Some(HarnessIntegrationSource::Unknown) {
+                        return Err(ConfigLoadError::Format);
+                    }
+                    if let Some(args) = &item.custom_args {
+                        validate_custom_args(args).map_err(|_| ConfigLoadError::Format)?;
+                    }
+                    normalize_display_name(item.display_name.as_deref())
+                        .map_err(|_| ConfigLoadError::Format)?;
+                    if entries.insert(valid, item.normalized()).is_some() {
+                        return Err(ConfigLoadError::Format);
+                    }
+                }
+                true
             }
-        }
-        Self {
+        };
+        Ok(Self {
             config_path: Some(path),
             state: RwLock::new(RuntimeStoreState {
                 entries,
                 initialized,
                 persisted: initialized,
             }),
-        }
+        })
     }
 
     /// 返回绑定的宿主 `data_dir`（纯内存存储返回 `None`）。
@@ -985,7 +1018,7 @@ mod tests {
                 "auri-legacy-catalog-{}-{nonce}-{default_first}",
                 std::process::id()
             ));
-            let store = HarnessRuntimeStore::load_for_data_dir(&dir);
+            let store = HarnessRuntimeStore::load_for_data_dir(&dir).expect("valid configuration");
             if default_first {
                 let default = store.integrate_builtin_default("agy").unwrap();
                 assert!(default.custom_args.is_none());
@@ -1004,7 +1037,9 @@ mod tests {
             assert_eq!(store.integrate_builtin_default("agy"), Ok(explicit.clone()));
             drop(store);
             assert_eq!(
-                HarnessRuntimeStore::load_for_data_dir(&dir).get("agy"),
+                HarnessRuntimeStore::load_for_data_dir(&dir)
+                    .expect("valid configuration")
+                    .get("agy"),
                 Some(explicit)
             );
             std::fs::remove_file(dir.join(HARNESS_CONFIG_FILE_NAME)).unwrap();
@@ -1036,7 +1071,7 @@ mod tests {
         std::fs::write(dir.join(HARNESS_CONFIG_FILE_NAME), legacy_json)
             .unwrap_or_else(|e| panic!("{e}"));
 
-        let store = HarnessRuntimeStore::load_for_data_dir(&dir);
+        let store = HarnessRuntimeStore::load_for_data_dir(&dir).expect("valid configuration");
         assert_eq!(
             store.get_or_default("codex"),
             HarnessPersistedEntry {
@@ -1070,7 +1105,7 @@ mod tests {
         assert!(!persisted_raw.contains("globalMaxConcurrentProcesses"));
         assert!(!persisted_raw.contains("explicitLimits"));
 
-        let reloaded = HarnessRuntimeStore::load_for_data_dir(&dir);
+        let reloaded = HarnessRuntimeStore::load_for_data_dir(&dir).expect("valid configuration");
         assert_eq!(reloaded.get_or_default("agy"), updated);
         assert_eq!(
             reloaded.get_or_default("codex"),
@@ -1120,7 +1155,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
-        let store = HarnessRuntimeStore::load_for_data_dir(&dir);
+        let store = HarnessRuntimeStore::load_for_data_dir(&dir).expect("valid configuration");
 
         let params = |id: &str, prog: Option<&str>, perm: Option<&str>| HarnessConfigUpdateParams {
             harness_id: id.to_owned(),
@@ -1190,7 +1225,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(persisted_raw.contains("\"defaultPermissionMode\": \"read-only\""));
 
-        let reloaded = HarnessRuntimeStore::load_for_data_dir(&dir);
+        let reloaded = HarnessRuntimeStore::load_for_data_dir(&dir).expect("valid configuration");
         assert_eq!(
             reloaded.get_or_default("codex"),
             HarnessPersistedEntry {
@@ -1257,7 +1292,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
-        let store = HarnessRuntimeStore::load_for_data_dir(&dir);
+        let store = HarnessRuntimeStore::load_for_data_dir(&dir).expect("valid configuration");
         assert!(!store.is_initialized());
         assert!(store.integrated_harness_ids_in_order(&[]).is_empty());
 
@@ -1332,7 +1367,7 @@ mod tests {
         assert!(!store.contains("claude-acp"));
         assert_eq!(store.remove("claude-acp"), Ok(false));
 
-        let reloaded = HarnessRuntimeStore::load_for_data_dir(&dir);
+        let reloaded = HarnessRuntimeStore::load_for_data_dir(&dir).expect("valid configuration");
         assert!(reloaded.is_initialized());
         assert!(!reloaded.contains("claude-acp"));
         let _ = std::fs::remove_dir_all(&dir);

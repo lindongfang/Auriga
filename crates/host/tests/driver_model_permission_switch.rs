@@ -283,7 +283,8 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
         WAIT,
     )
     .expect("driver catalog")
-    .with_data_dir(&tmp.sub("data"));
+    .with_data_dir(&tmp.sub("data"))
+    .expect("valid config");
 
     // 1. Codex 冷态零子进程诚实能力（无静态模型名单兜底，冷态未拉取 model/list 前不伪造推理强度）。
     let cold_codex_caps: HarnessCapabilities = adapter.capabilities("codex").await;
@@ -412,7 +413,8 @@ async fn acp_042_cross_driver_capability_discovery_fallback_eviction_and_extra_f
         WAIT,
     )
     .expect("driver catalog")
-    .with_data_dir(&tmp.sub("data-fallback"));
+    .with_data_dir(&tmp.sub("data-fallback"))
+    .expect("valid config");
     let opened_fallback = fallback_adapter
         .start_session(HarnessLaunchSpec {
             harness_id: "codex".to_owned(),
@@ -1252,7 +1254,8 @@ async fn acp_044_real_codex_capabilities_and_model_list_probe() {
         Duration::from_secs(20),
     )
     .expect("driver catalog")
-    .with_data_dir(&tmp.sub("data"));
+    .with_data_dir(&tmp.sub("data"))
+    .expect("valid config");
     let runtime_configs = adapter
         .snapshot_runtime_configs()
         .await
@@ -1318,7 +1321,8 @@ async fn acp_044_real_agy_acp_probe() {
         Duration::from_secs(15),
     )
     .expect("driver catalog")
-    .with_data_dir(&tmp.sub("data"));
+    .with_data_dir(&tmp.sub("data"))
+    .expect("valid config");
     let caps = adapter.capabilities("agy").await;
     assert_eq!(caps.driver_track, DriverTrackWire::StandardAcp);
     assert!(!caps.supports_effort);
@@ -1366,7 +1370,8 @@ async fn acp_044_real_pi_acp_probe() {
         Duration::from_secs(15),
     )
     .expect("driver catalog")
-    .with_data_dir(&tmp.sub("data"));
+    .with_data_dir(&tmp.sub("data"))
+    .expect("valid config");
     let caps = adapter.capabilities("pi").await;
     assert_eq!(caps.driver_track, DriverTrackWire::StandardAcp);
     assert!(!caps.supports_effort);
@@ -1679,7 +1684,8 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
         WAIT,
     )
     .expect("driver catalog")
-    .with_data_dir(&tmp.sub("data-fallback"));
+    .with_data_dir(&tmp.sub("data-fallback"))
+    .expect("valid config");
 
     let items_first = fallback_adapter
         .list_harness_configs()
@@ -4763,7 +4769,8 @@ async fn real_acp_session_modes() {
         Duration::from_secs(45),
     )
     .unwrap()
-    .with_data_dir(&tmp.sub("data"));
+    .with_data_dir(&tmp.sub("data"))
+    .expect("valid config");
     adapter
         .update_harness_config(HarnessConfigUpdateParams {
             harness_id: id.clone(),

@@ -614,6 +614,7 @@ async fn real_acp_matrix() -> Check {
     )
     .map_err(|_| "driver catalog")?
     .with_data_dir(&tmp.sub("data"))
+    .expect("valid config")
     .with_blobs_dir(blobs)
     .with_transcript_store(Arc::new(store));
     let result = probe(&tmp, &adapter, &login).await;

@@ -450,7 +450,8 @@ impl Sample {
             LIMIT,
         )
         .map_err(|_| "adapter")?
-        .with_data_dir(&self.tmp.sub("data"));
+        .with_data_dir(&self.tmp.sub("data"))
+        .expect("valid config");
         let result = self.compare(&adapter).await;
         adapter.shutdown().await;
         if let Ok(events) = self.events() {

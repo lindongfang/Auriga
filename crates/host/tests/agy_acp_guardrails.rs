@@ -1726,7 +1726,8 @@ async fn windows_host_adapter_preserves_npm_cmd_display_path_in_catalog_doctor_a
         Duration::from_secs(5),
     )
     .expect("driver catalog")
-    .with_data_dir(&data_dir);
+    .with_data_dir(&data_dir)
+    .expect("valid config");
 
     let pi_cmd_str = pi_cmd.to_string_lossy().into_owned();
     let catalog = adapter
@@ -1805,4 +1806,40 @@ async fn windows_host_adapter_preserves_npm_cmd_display_path_in_catalog_doctor_a
     }
 
     adapter.shutdown().await;
+}
+
+#[test]
+fn daem_039_offline_diagnostics_reject_invalid_configuration_without_overwriting() {
+    let tmp = TempTestDir::new("daem039-private-path");
+    let dir = tmp.sub("data");
+    fs::create_dir_all(&dir).expect("data");
+    let file = dir.join("harness-config.json");
+    let run = || {
+        let out = Command::new(auri_bin_path())
+            .args(["doctor", "--data-dir"])
+            .arg(&dir)
+            .arg("--log-dir")
+            .arg(tmp.sub("logs"))
+            .arg("--json")
+            .output()
+            .expect("doctor");
+        assert!(!out.status.success());
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(!msg.contains("private-"));
+        assert!(out.stdout.is_empty());
+        msg.into_owned()
+    };
+    for bytes in [
+        r#"{"entries":{"private-body":"#,
+        r#"{"entries":{"private-body invalid":{}}}"#,
+        r#"{"version":99,"private-body":true}"#,
+    ] {
+        fs::write(&file, bytes).expect("fixture");
+        assert!(run().contains("格式"));
+        assert_eq!(fs::read(&file).expect("unchanged"), bytes.as_bytes());
+    }
+    fs::remove_file(&file).expect("fixture");
+    fs::create_dir(&file).expect("directory");
+    assert!(run().contains("读取"));
+    assert!(file.is_dir());
 }
