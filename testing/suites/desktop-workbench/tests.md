@@ -1,8 +1,8 @@
 # desktop-workbench 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-workbench/spec.md
-- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054, VWSH-001, VWSH-002, VWSH-003, VWSH-004, VWSH-005, VWSH-006, CTI-001, CTI-002, CTI-003, CTI-004, CTI-005, CTI-006, VCON-001, VCON-002, VCON-003, VCON-004, VCON-005, VCON-006, VCON-007, VCON-008, VSMS-001, VSMS-002, VSMS-003, VSMS-004, VSMS-005, VSMS-006, VSMS-007, VSMS-008
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md, openspec/changes/archive/2026-12-13-connect-vue-workbench/tests.md, openspec/changes/archive/2026-12-13-index-client-timeline/tests.md, openspec/changes/archive/2026-12-13-manage-vue-sessions/tests.md, openspec/changes/archive/2026-12-13-preview-vue-workbench-shell/tests.md
+- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054, VWSH-001, VWSH-002, VWSH-003, VWSH-004, VWSH-005, VWSH-006, CTI-001, CTI-002, CTI-003, CTI-004, CTI-005, CTI-006, VCON-001, VCON-002, VCON-003, VCON-004, VCON-005, VCON-006, VCON-007, VCON-008, VSMS-001, VSMS-002, VSMS-003, VSMS-004, VSMS-005, VSMS-006, VSMS-007, VSMS-008, VTLM-001, VTLM-002, VTLM-003, VTLM-004, VTLM-005, VTLM-006, VTLM-007, VTLM-008, VTLM-009
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md, openspec/changes/archive/2026-12-13-connect-vue-workbench/tests.md, openspec/changes/archive/2026-12-13-index-client-timeline/tests.md, openspec/changes/archive/2026-12-13-manage-vue-sessions/tests.md, openspec/changes/archive/2026-12-13-preview-vue-workbench-shell/tests.md, openspec/changes/archive/2026-12-13-stream-vue-timeline/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -21,6 +21,8 @@
 - VCON 系列在干净提交上运行 npm run check:web，按[候选验证指南](../../guides/vue-workbench.md#只读宿主候选)隔离真实壳。单测使用可延迟的注入桥和合成数据，仅允许启动、枚举、会话摘要订退订及未归档列表读取。
 
 - VSMS 系列按[候选验证指南](../../guides/vue-workbench.md#只读宿主候选)运行。单测与双内核使用外部注入桥和合成数据，检查目标、载荷与次数。写入仅由替身截获，实机仅用独立空宿主验证入口。
+
+- VTLM 系列按[消息跟随与恢复](../../guides/vue-workbench.md#消息跟随与恢复)运行。用合成数据、外部注入桥与剪贴板替身，在 Chromium、WebKit 分别检查 1280×800、390×600 的展示和浏览器错误。
 
 ## 需求关联
 
@@ -92,6 +94,10 @@
 | openspec/specs/desktop-workbench/spec.md | Vue 候选会话管理与历史快照 | 授权管理与危险操作确认 | VSMS-001、VSMS-002、VSMS-003、VSMS-006、VSMS-008 |
 | openspec/specs/desktop-workbench/spec.md | Vue 候选会话管理与历史快照 | 历史与更早轮次 | VSMS-004、VSMS-005、VSMS-007 |
 | openspec/specs/desktop-workbench/spec.md | Vue 候选会话管理与历史快照 | 断开与过期操作 | VSMS-001、VSMS-003、VSMS-005、VSMS-006、VSMS-007 |
+| openspec/specs/desktop-workbench/spec.md | Vue 候选的安全消息与实时跟随 | 安全富文本与过程记录 | VTLM-001、VTLM-007 |
+| openspec/specs/desktop-workbench/spec.md | Vue 候选的安全消息与实时跟随 | 跟随与隔离 | VTLM-002、VTLM-003、VTLM-008 |
+| openspec/specs/desktop-workbench/spec.md | Vue 候选的安全消息与实时跟随 | 滞后和换代 | VTLM-004、VTLM-005 |
+| openspec/specs/desktop-workbench/spec.md | Vue 候选的安全消息与实时跟随 | 长历史和流式更新 | VTLM-001、VTLM-006、VTLM-009 |
 
 ## Cases
 
@@ -598,3 +604,57 @@
 - 用例级别：L6
 - 操作步骤：按 testing/guides/vue-workbench.md 的 Windows 候选步骤在独立进程构建并运行真实桌面壳，仅临时指定候选 frontendDist，使用本次新建的空数据和日志目录。核对握手及窗口可访问性树，进入本机管理页查看空列表后返回并关闭，不提交任何会话操作。
 - 预期结果：真实桥显示本机在线、摘要加载完成且为空，管理入口可达，进入仍为空，返回摘要正常。无示例、驱动启动或会话写入，关闭后本次宿主退出。只观察到启动日志不能判定页面通过。
+
+### VTLM-001 跨块流式解析和安全降级
+
+- 用例级别：L3
+- 操作步骤：用含 CRLF、表格分隔行、空行、围栏内空行、跨片闭合围栏和链接的文本逐字符追加，记录稳定块引用与重解析范围。再跨块替换并清空，分别与一次完整解析深比较。通过新旧导出检查 Shell URL 片段、CSS 色值、Python、Rust 和 TypeScript 代码。单独让一条消息解析失败。
+- 预期结果：换行归一化，稳定前缀复用，未闭合围栏内的空行不截断代码，闭合与替换后结构和词法结果与完整解析一致。Shell 片段和 CSS 色值不误作注释。解析失败只降级该条为安全原文，其他消息及待决卡仍可读。
+
+### VTLM-002 从已应用快照开始跟随
+
+- 用例级别：L5
+- 操作步骤：先停留摘要，再进管理查看普通、归档、运行中未归档三类会话。普通会话手动开始，运行会话延迟返回首屏，摘要代际与历史不同。首屏实际为 G1/10，重放 10，追加两次 11，返回标有更高水位的旧分页，再替换 12。另测无持久化快照、首屏失败、错误根键或作用域。切换到另一节点同名会话，向后台追加后切回。
+- 预期结果：摘要不订阅时间线，普通默认快照，归档不可跟随。运行会话首次打开自动跟随。成功应用后仅以 G1/10 续接一次，11 只拼接一次，12 生效，旧分页不推进流游标。空快照无游标，错误基线不订阅。后台数据更新，前台不显示后台内容，切回不重复订阅。
+
+### VTLM-003 连接失效与主动释放
+
+- 用例级别：L5
+- 操作步骤：令两节点同时跟随，断开 A 并放行旧页、侧表及旧流。A 新连接先授权再下发含原键的摘要，延迟新首屏。分支重跑摘要缺键、拒绝、降为通知权限、停止、归档、删除、销毁窗口，在回补待决时重复释放，再放行响应并重放旧帧。
+- 预期结果：断开即清除 A 旧投影，B 仍可更新。只有同节点获权且摘要确认键后才重读，用新连接及新快照水位恢复。缺键不读，拒绝、撤权和删除不保留恢复意图。可用连接退订不重复，释放后旧结果不再更新或发请求，窗口销毁后监听回到初始数。
+
+### VTLM-004 分页回补与缺口判定
+
+- 用例级别：L5
+- 操作步骤：从 G1/5 发出滞后通知，目标为 15，依次返回覆盖 6 至 10、11 至 15 的页和有效侧表，再投递 16。分别重跑缺少中间区间、尾页只到 14、写入缺口、错误根键或作用域、侧表代际冲突及回补失败。触发重新读取并返回完整历史。
+- 预期结果：旧流停止，完整回补后按 G1/15 重订，16 只应用一次。异常数据不污染索引，无法证明完整时可见缺口或错误，不显示已完整恢复，不越过缺失区间续订。重新读取能建立有效基线。
+
+### VTLM-005 换代重建窗口与异常中断
+
+- 用例级别：L5
+- 操作步骤：在 G1 旧页在途时发重置至 G2，延迟 G2 首屏，释放旧页和旧帧。首屏为 G2/3，在返回前让桥产生 4，收到续订后按请求游标回放，接着推送 5。另测重建失败、流拒绝、流关闭，错误中放入唯一合成标记，恢复权限后从界面或模型触发重读。
+- 预期结果：重置即停旧流并清空旧行、侧表和游标，旧结果不能复活。重订使用 G2/3，4 和 5 有序且各出现一次。中断有脱敏提示及重读入口，不泄漏错误标记，不自动循环重试，合法重读恢复。
+
+### VTLM-006 高频正文与结构变化分离
+
+- 用例级别：L5
+- 操作步骤：为长历史中的可见行保留引用，连续向同一行分片追加带稳定前缀的 Markdown，另向后台会话发不同正文。在显示帧刷新前插入新行和待决卡，再刷新并替换目标正文。记录历史规模、输入帧数、通知和刷新行数、解析复用量及最后序号。
+- 预期结果：逐帧归并无丢失，正文只刷新目标行，无关行引用稳定，后台不触发前台正文刷新，无逐帧全表重建。新增和待决不等待正文刷新。稳定块有复用，最终正文及结构与顺序完整处理一致。
+
+### VTLM-007 双内核富文本、复制与只读过程
+
+- 用例级别：L6
+- 操作步骤：历史返回标题、列表、表格、引用、行内样式、脚本和事件属性文本、HTTP(S) 及 javascript、data、vbscript、file 链接。流式追加未闭合带语言代码，再补闭合。点击复制分别模拟成功和拒绝。展开和收起思考、工具，检查非文本结构、待决审批和提问。
+- 预期结果：受控节点结构正确，危险文本无可执行元素或副作用，仅 HTTP(S) 可点击。代码有着色，闭合前有输出中提示，闭合后消失，复制值等于代码原文，成功与失败反馈有别。展开可读，非文本类型明确、原数据保留，待决可见且不发裁决。
+
+### VTLM-008 双内核跟随与重新授权
+
+- 用例级别：L6
+- 操作步骤：从摘要进入管理，打开运行会话 A，切换到普通 B，向 A 发增量。点击跟随 B，返回 A。模拟远端断连、新连接、重新授权和摘要确认，分别检查桥请求与可见正文。恢复后点击停止，再投递旧帧。
+- 预期结果：A 自动跟随，B 点击前为快照，后台增量仅回到对应会话时可见。断连后旧正文不可见，确认前不提前读历史，确认后从新基线接收增量。停止后不再刷新或取消宿主任务。
+
+### VTLM-009 双内核长历史与阅读锚点
+
+- 用例级别：L6
+- 操作步骤：连续加载多于展示窗口容量的变高消息，记录总行数、窗口上限和最大挂载行数。跟随到底追加，向上翻阅，记录首个可见稳定键及相对滚动容器顶边的偏移。前插旧页，再追加尾行并改变锚点上方内容高度，布局稳定后复测。双向浏览至两端，再上翻并点击回到最新。
+- 预期结果：挂载数不超过实现窗口上限且小于总数，两端可达。跟随到底时保持最新，上翻后不被拉回，前插和高度变化后原键与相对位置保持，记录实际像素偏移。回到最新后尾行可见，继续追加能跟底。
