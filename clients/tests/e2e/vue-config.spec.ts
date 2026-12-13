@@ -3,19 +3,23 @@ import { expect, test, type Page } from "@playwright/test";
 async function candidate(page: Page) {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
-  page.on("console", e => { if (e.type() === "error") errors.push(e.text()); });
+  page.on("console", e => { if (e.type() === "error" || e.text().includes("secret-marker")) errors.push(e.type()); });
   await page.addInitScript(() => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
     const emit = (name: string, payload: unknown) => callbacks.get(listeners.get("auriga://" + name)!)!({ payload });
     const remote = { nodeId: "R", label: "远端", status: "connected", grantedScope: "remote_client",
       connectionGeneration: 1, acceptedFeatures: [] };
-    const capabilities = { models: ["base", "extra"], defaultModel: "base", supportsEffort: true, supportedEfforts: ["deep"],
+    const capabilities = { models: ["base", "extra"], defaultModel: "base", defaultPermissionMode: "ask", supportsEffort: true, supportedEfforts: ["deep"],
       permissionModes: [{ id: "all", label: "完整", dangerous: true }, { id: "ask", label: "询问", dangerous: false }] };
     const initial = { capabilities, model: "extra", permissionMode: "ask", isRunning: false, sessionId: "s", generation: "g", title: "测试对话", archived: false };
     const rows = [initial, { ...initial, title: "其他会话", sessionId: "b" }];
     const commands: object[] = [];
+    let hold = false;
+    let release: (() => void) | undefined;
     Object.assign(window, {
+      holdConfig() { hold = true; },
+      releaseConfig() { release?.(); },
       isTauri: true,
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
       __TAURI_INTERNALS__: {
@@ -38,6 +42,11 @@ async function candidate(page: Page) {
           const { action, payload } = f.command;
           commands.push({ node: args.nodeId ?? "L", action, payload });
           const id = payload.sessionId;
+          if (action === "session_config_update" && hold) {
+            release = () => emit("server-frame", { type: "command_result", requestId: f.requestId,
+              outcome: { status: "err", category: "unauthorized", message: "secret-marker" } });
+            return;
+          }
           const row = rows.find(r => r.sessionId === id);
           const data = action === "session_list" ? { sessions: rows }
             : action === "harness_config_list" ? { harnesses: [{ enabled: false, harnessId: "off" },
@@ -78,6 +87,13 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await button("custom").click();
     await page.locator("summary").click();
     await expect(button("remote")).toBeVisible();
+    await expect(button("off")).toHaveCount(0);
+    await button("remote").click();
+    await button("取消").click();
+    await button("新建会话").click();
+    await button("custom").click();
+    await page.locator("summary").click();
+    await expect(button("remote")).toHaveAttribute("aria-pressed", "false");
     await expect(button("extra")).toHaveCount(0);
     await button("取消").click();
     await button("返回摘要").click();
@@ -111,8 +127,34 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(button("base")).toHaveAttribute("aria-pressed", "true");
     await button("完整（高危）").click();
     await expect(page.locator("summary")).toContainText("高危");
+    await button("询问").click();
+    await expect(button("询问")).toHaveAttribute("aria-pressed", "true");
     expect(await commands("session_config_update")).toEqual([
-      { node: "L", sessionId: "s", model: "base" }, { node: "L", sessionId: "s", permissionMode: "all" }]);
+      { node: "L", sessionId: "s", model: "base" }, { node: "L", sessionId: "s", permissionMode: "all" },
+      { node: "L", sessionId: "s", permissionMode: "ask" }]);
+    expect(errors).toEqual([]);
+  });
+
+  test("VCFG-002 延迟拒绝不影响新会话", async ({ page }) => {
+    const { enter, button, commands, errors } = await candidate(page);
+    await enter("本机");
+    await button("测试对话").click();
+    await page.locator("summary").click();
+    await page.getByLabel("消息正文").fill("draft");
+    await page.evaluate(() => (window as Window & { holdConfig(): void }).holdConfig());
+    await button("base").click();
+    await expect(button("完整（高危）")).toBeDisabled();
+    await expect(button("发送")).toBeDisabled();
+    await button("返回列表").click();
+    await button("其他会话").click();
+    await expect(page.locator("summary")).toContainText("extra");
+    await page.evaluate(() => (window as Window & { releaseConfig(): void }).releaseConfig());
+    await expect(page.locator("body")).not.toContainText("配置未获批准");
+    await button("返回列表").click();
+    await button("测试对话").click();
+    await expect(page.getByText("配置未获批准，请核对会话状态。")).toBeVisible();
+    await expect(page.locator("body")).not.toContainText("secret-marker");
+    expect(await commands("session_config_update")).toHaveLength(1);
     expect(errors).toEqual([]);
   });
 

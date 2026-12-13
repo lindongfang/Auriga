@@ -64,6 +64,22 @@ async function fixture() {
   return { ...f, turn, sync, finish };
 }
 
+it.each(["busy", "offline", "archived", "empty"])("VCFG-002 不可选或不可写 %s", async mode => {
+  const f = await fixture();
+  if (mode === "offline") f.fire("remote-node-state", { ...f.snapshot, status: "disconnected" });
+  else {
+    const update = { ...active, isRunning: mode === "busy", archived: mode === "archived",
+      capabilities: mode === "empty" ? { ...capabilities, models: [], permissionModes: [] } : capabilities };
+    f.push([update]);
+  }
+  f.sync();
+  expect(f.turn.configurable()).toBe(mode === "empty");
+  await f.turn.configure("model", "next");
+  await f.turn.configure("permissionMode", "full");
+  expect(f.commands().filter(c => c.command.action === "session_config_update")).toEqual([]);
+  f.finish();
+});
+
 it.each(["mismatch", "rejected", "revoked", "generation", "success"])("VCFG-002 配置在途与回执 %s", async mode => {
   const f = await fixture();
   const t = f.turn;
