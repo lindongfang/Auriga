@@ -660,7 +660,7 @@ impl HostHarnessAdapter {
                 .map(Path::to_path_buf),
             attachment_guard: self.attachment_guard.clone(),
             attachment_budget: self.attachment_budget,
-            runtime_store: Arc::new(self.runtime_store().launch_snapshot()),
+            runtime_store: Arc::new(self.runtime_store().launch_reader()),
             shutdown_token: self.effective_shutdown_token(),
             staged_attachment_cleanup_delay: *self
                 .staged_attachment_cleanup_delay
@@ -991,10 +991,10 @@ impl HostHarnessAdapter {
         route: &ResolvedHarness,
         commands: &HarnessRegistryConfig,
         env: &LoginEnvSnapshot,
-        store: &HarnessRuntimeStore,
+        store: &Arc<HarnessRuntimeStore>,
     ) -> Option<String> {
         let cmd = route
-            .with_descriptor(|desc| desc.resolve_command(commands, env, &store.launch_snapshot()))
+            .with_descriptor(|desc| desc.resolve_command(commands, env, &store.launch_reader()))
             .ok()?;
         Some(cmd.display_program_path().to_string_lossy().into_owned())
     }
@@ -1744,6 +1744,58 @@ mod tests {
             .with_suspend_timeout_during_approval(false);
         assert_eq!(clamped.turn_idle_timeout(), Duration::from_millis(1));
         assert_eq!(clamped.approval_timeout(), Some(Duration::from_millis(1)));
+    }
+
+    #[tokio::test]
+    async fn queued_probe_and_shared_retry_resolve_current_launch_settings() {
+        let adapter = test_adapter();
+        let env = LoginEnvSnapshot::from_filtered_map(BTreeMap::new());
+        for id in ["agy", "codex"] {
+            let route = adapter.resolve_harness(id).unwrap();
+            adapter.set_command(
+                id,
+                HarnessCommandSpec {
+                    program: std::env::current_exe().unwrap(),
+                    ..Default::default()
+                },
+            );
+            let update = |enabled: bool, arg: &str| HarnessConfigUpdateParams {
+                harness_id: id.to_owned(),
+                enabled,
+                custom_program: None,
+                default_permission_mode: None,
+                display_name: None,
+                custom_args: Some(vec![arg.to_owned()]),
+                source: None,
+            };
+            adapter
+                .update_harness_config(update(true, "A"))
+                .await
+                .unwrap();
+            let pending = adapter.runtime_config(route.descriptor.clone());
+            let resolve = || {
+                route.descriptor.resolve_command(
+                    &adapter.read_commands().unwrap(),
+                    &env,
+                    &pending.runtime_store,
+                )
+            };
+            let first = resolve().unwrap();
+            adapter
+                .update_harness_config(update(false, "A"))
+                .await
+                .unwrap();
+            assert!(matches!(
+                resolve(),
+                Err(auriga_harness_api::DriverError::CapabilityUnsupported)
+            ));
+            adapter
+                .update_harness_config(update(true, "B"))
+                .await
+                .unwrap();
+            assert_eq!(resolve().unwrap().args, [std::ffi::OsString::from("B")]);
+            assert_eq!(first.args, [std::ffi::OsString::from("A")]);
+        }
     }
 
     fn test_adapter() -> HostHarnessAdapter {

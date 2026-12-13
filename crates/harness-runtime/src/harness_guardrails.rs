@@ -256,12 +256,26 @@ pub struct LaunchSettings {
     pub custom_program: Option<String>,
     pub custom_args: Option<Vec<String>>,
 }
+type LaunchReader = dyn Fn(&str) -> LaunchSettings + Send + Sync;
 #[derive(Default)]
 pub struct HarnessRuntimeStore {
+    pub(crate) reader: Option<Arc<LaunchReader>>,
     pub data_dir: Option<PathBuf>,
     pub entries: HashMap<String, LaunchSettings>,
 }
 impl HarnessRuntimeStore {
+    /// 排队与换代重试只保留读取能力，每次实际解析命令时获取已发布的单项快照。
+    #[must_use]
+    pub fn with_reader(
+        data_dir: Option<PathBuf>,
+        reader: impl Fn(&str) -> LaunchSettings + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            reader: Some(Arc::new(reader)),
+            data_dir,
+            entries: HashMap::new(),
+        }
+    }
     #[must_use]
     pub fn in_memory() -> Self {
         Self::default()
@@ -272,6 +286,9 @@ impl HarnessRuntimeStore {
     }
     #[must_use]
     pub fn get_or_default(&self, id: &str) -> LaunchSettings {
+        if let Some(read) = &self.reader {
+            return read(id);
+        }
         self.entries.get(id).cloned().unwrap_or(LaunchSettings {
             enabled: true,
             custom_program: None,
