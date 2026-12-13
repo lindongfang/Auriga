@@ -99,8 +99,11 @@ pub fn finish(turn: bool) -> bool {
     else {
         return false;
     };
-    s.launches > 0
-        && s.initialized == s.launches
+    (if s.codex {
+        s.launches > 0
+    } else {
+        s.launches == 1
+    }) && s.initialized == s.launches
         && s.invalid == 0
         && (!s.codex || s.started > 0)
         && (!turn || s.turns > 0)

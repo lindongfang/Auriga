@@ -5,6 +5,7 @@ use std::io;
 
 /// 跨平台系统原语统一错误类型。
 pub enum PlatformError {
+    Controlled(crate::fs::controlled::Fault),
     /// 输入路径为空、包含非法空字节或目标路径不存在/不可规范化。
     InvalidPath {
         /// 出错操作上下文描述。
@@ -84,6 +85,7 @@ impl PlatformError {
 impl fmt::Display for PlatformError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Controlled(fault) => write!(f, "受控操作失败 {fault:?}"),
             Self::InvalidPath { .. } => write!(f, "无效路径"),
             Self::PathTooLong {
                 actual_bytes,

@@ -68,7 +68,7 @@ fn plat_110_replaced_during_authorization_is_retained() {
     let path = root.directory().path().join("file");
     std::fs::write(&path, b"first").unwrap();
     let other = path.with_extension("old");
-    let report = root.directory().sweep(&mut Budget::default(), |_, _, _| {
+    let report = root.sweep(&mut Budget::default(), |_, _, _| {
         std::fs::rename(&path, &other).unwrap();
         std::fs::write(&path, b"replacement").unwrap();
         Selection::RemoveFile
@@ -91,9 +91,7 @@ fn plat_111_expired_batch_does_not_enumerate_or_renew() {
         Kind::NotEmpty
     );
     let mut budget = Budget::until(Instant::now());
-    let report = root
-        .directory()
-        .sweep(&mut budget, |_, _, _| panic!("late enumeration"));
+    let report = root.sweep(&mut budget, |_, _, _| panic!("late enumeration"));
     assert_eq!(report.by_kind.get(&Kind::Budget), Some(&1));
     assert!(report.unknown_total);
     assert_eq!(
@@ -104,4 +102,46 @@ fn plat_111_expired_batch_does_not_enumerate_or_renew() {
     owned.remove(&mut Budget::default()).unwrap();
     drop(owned);
     root.remove_empty().unwrap();
+}
+
+#[test]
+fn neutral_pollution_retains_structured_category() {
+    use auriga_platform::{
+        PlatformError,
+        process::{ManagedProcessRegistry, ManagedProcessSpec},
+    };
+    let temp = Directory::temporary("auri-neutral").unwrap();
+    let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+    spec.bind_neutral(temp.directory().clone());
+    let path = temp.directory().path().join("foreign");
+    std::fs::write(&path, b"x").unwrap();
+    let Err(PlatformError::Controlled(fault)) = ManagedProcessRegistry::new().spawn(&spec) else {
+        panic!("lost classification")
+    };
+    assert_eq!(fault.kind, Kind::NotEmpty);
+    std::fs::remove_file(path).unwrap();
+    drop(spec);
+    temp.remove_empty().unwrap();
+}
+
+#[test]
+fn cancelled_during_read_stops_writes_and_rolls_back() {
+    use std::cell::Cell;
+    struct Pause<'a>(&'a Cell<bool>);
+    impl std::io::Read for Pause<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            assert!(!self.0.replace(true));
+            bytes[0] = 1;
+            Ok(1)
+        }
+    }
+    let stop = Cell::new(false);
+    let owner = Directory::temporary("auri-cancel").unwrap();
+    let Err(fault) = owner.copy_until("file", &mut Pause(&stop), || stop.get()) else {
+        panic!("late delivery")
+    };
+    assert_eq!(fault.kind, Kind::Budget);
+    assert!(fault.rollback.is_none());
+    owner.directory().check_empty().unwrap();
+    owner.remove_empty().unwrap();
 }

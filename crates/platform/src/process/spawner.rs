@@ -131,6 +131,7 @@ impl Pool {
                 format!("auriga-proc-spawner-{}", i - 1)
             };
             let handle = if fail_at == Some(i) {
+                drop(shared);
                 Err(std::io::Error::other("injected"))
             } else {
                 std::thread::Builder::new().name(name).spawn(move || {
@@ -153,6 +154,16 @@ impl Pool {
                 pool.changed.notify_all();
                 for h in handles {
                     let _ = h.join();
+                }
+                #[cfg(test)]
+                {
+                    assert_eq!(Arc::strong_count(&pool), 1);
+                    let state = pool.lock();
+                    assert_eq!(state.online, i);
+                    assert_eq!(
+                        (state.starts, state.queue.len(), state.entries.len()),
+                        (0, 0, 0)
+                    );
                 }
                 return Err(Admission::Unavailable);
             }
@@ -627,7 +638,21 @@ mod tests {
     #[test]
     fn partial_start_joins_workers() {
         for i in 0..5 {
-            assert!(matches!(Pool::start(Some(i)), Err(Admission::Unavailable)));
+            let pool = OnceLock::new();
+            {
+                let barrier = std::sync::Barrier::new(4);
+                std::thread::scope(|workers| {
+                    for _ in 0..4 {
+                        workers.spawn(|| {
+                            barrier.wait();
+                            assert!(matches!(
+                                pool.get_or_init(|| Pool::start(Some(i))),
+                                Err(Admission::Unavailable)
+                            ));
+                        });
+                    }
+                });
+            }
         }
     }
 }

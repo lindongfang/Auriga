@@ -268,12 +268,6 @@ struct LiveResources {
 }
 
 impl LiveResources {
-    fn join_if_other(handle: JoinHandle<()>) {
-        if handle.thread().id() != std::thread::current().id() {
-            let _ = handle.join();
-        }
-    }
-
     fn terminate_and_join(mut self, force: Duration) -> Result<(), DriverError> {
         self.group.attach_pumps(
             [self.writer_thread, self.stdout_thread]
@@ -311,6 +305,21 @@ pub(crate) fn validate_outgoing_frame(
     Ok(())
 }
 
+type ShutdownReceipt = tokio::sync::watch::Receiver<Option<Result<(), DriverError>>>;
+async fn await_shutdown(mut receipt: ShutdownReceipt) -> Result<(), DriverError> {
+    loop {
+        if let Some(result) = receipt.borrow_and_update().clone() {
+            return result;
+        }
+        receipt
+            .changed()
+            .await
+            .map_err(|_| DriverError::ShutdownFailed {
+                reason: "回收任务未确认".into(),
+            })?;
+    }
+}
+
 /// 受管子进程三线程 stdio 管道运行时。
 pub struct StdioPipeRuntime {
     stdin_queue: StdinWriterQueue,
@@ -321,6 +330,7 @@ pub struct StdioPipeRuntime {
     shutdown_force_timeout: Duration,
     drop_force_timeout: Duration,
     state: Mutex<Option<LiveResources>>,
+    completion: OnceLock<ShutdownReceipt>,
 }
 
 impl StdioPipeRuntime {
@@ -410,6 +420,7 @@ impl StdioPipeRuntime {
             shutdown_force_timeout: force,
             drop_force_timeout: drop_force,
             state: Mutex::new(Some(live)),
+            completion: OnceLock::new(),
         })
     }
 
@@ -495,30 +506,24 @@ impl StdioPipeRuntime {
         self.stdin_queue.close();
         on_begin();
 
-        let taken = {
-            let Ok(mut guard) = self.state.lock() else {
-                return Ok(());
-            };
-            guard.take()
-        };
-        let Some(mut live) = taken else {
-            return Ok(());
-        };
-
-        let grace = self.shutdown_grace_timeout;
-        let force = self.shutdown_force_timeout;
-        let res = tokio::task::spawn_blocking(move || {
-            let _ = live.group.wait_timeout(grace);
-            live.terminate_and_join(force)
-        })
-        .await;
-
-        match res {
-            Ok(inner) => inner,
-            Err(err) => Err(DriverError::ShutdownFailed {
-                reason: format!("回收任务异常退出：{err}"),
-            }),
-        }
+        let receipt = self.completion.get_or_init(|| {
+            let (send, receive) = tokio::sync::watch::channel(None);
+            let live = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(mut live) = live {
+                let grace = self.shutdown_grace_timeout;
+                let force = self.shutdown_force_timeout;
+                tokio::task::spawn_blocking(move || {
+                    let _ = live.group.wait_timeout(grace);
+                    send.send_replace(Some(live.terminate_and_join(force)));
+                });
+            }
+            receive
+        });
+        await_shutdown(receipt.clone()).await
     }
 }
 
@@ -562,13 +567,8 @@ async fn rollback_failed_spawn(
     cancel.cancel();
     stdin_queue.close();
     let _ = tokio::task::spawn_blocking(move || {
+        group.attach_pumps(writer_thread.into_iter().chain(stderr_thread));
         let _ = group.terminate_and_wait(force);
-        if let Some(t) = writer_thread {
-            LiveResources::join_if_other(t);
-        }
-        if let Some(t) = stderr_thread {
-            LiveResources::join_if_other(t);
-        }
     })
     .await;
 }
@@ -737,4 +737,23 @@ fn spawn_stdout_thread<H: StdioPipeHandler>(
         .map_err(|err| DriverError::ProcessSpawnFailed {
             reason: format!("无法创建 stdout 读线程：{err}"),
         })
+}
+
+#[cfg(test)]
+mod shutdown_receipt_tests {
+    use super::*;
+    #[tokio::test]
+    async fn cancelled_waiter_and_repeated_shutdown_observe_same_failure() {
+        let (sender, receiver) = tokio::sync::watch::channel(None);
+        let waiter = tokio::spawn(await_shutdown(receiver.clone()));
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        waiter.abort();
+        let failure = Err(DriverError::ShutdownFailed {
+            reason: "controlled".into(),
+        });
+        sender.send_replace(Some(failure.clone()));
+        assert_eq!(await_shutdown(receiver.clone()).await, failure);
+        assert_eq!(await_shutdown(receiver).await, failure);
+    }
 }

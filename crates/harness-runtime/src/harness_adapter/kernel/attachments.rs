@@ -69,15 +69,18 @@ pub fn staged_attachments_dir_for_harness(data_dir: &Path, harness_id: &str) -> 
         .join(sanitize_runtime_harness_segment(harness_id))
 }
 
-fn sweep(data_dir: &Path, subdir: &str, driver: Option<&str>, all_drivers: bool) {
+fn sweep(lock: &auriga_platform::lock::DirectoryLock, subdir: &str, driver: Option<&str>) {
+    let Some(data_dir) = lock.lock_path().parent() else {
+        return;
+    };
     let root = (|| {
         let root = Directory::root(data_dir)?
             .existing("runtime")?
             .existing(subdir)?;
         if let Some(name) = driver {
-            root.existing(name)
+            root.existing(name)?.history(lock)
         } else {
-            Ok(root)
+            root.history(lock)
         }
     })();
     let root = match root {
@@ -89,14 +92,7 @@ fn sweep(data_dir: &Path, subdir: &str, driver: Option<&str>, all_drivers: bool)
         }
     };
     let report = root.sweep(&mut Budget::default(), |depth, name, is_dir| {
-        if all_drivers && depth == 0 {
-            return if is_dir && is_safe_filename_token(name, true) {
-                Selection::Inspect
-            } else {
-                Selection::Keep
-            };
-        }
-        let session_level = usize::from(all_drivers);
+        let session_level = 0;
         if depth == session_level
             && is_dir
             && let Some(suffix) = name.strip_prefix("s-")
@@ -115,7 +111,7 @@ fn sweep(data_dir: &Path, subdir: &str, driver: Option<&str>, all_drivers: bool)
             && seq.parse::<u64>().is_ok()
             && let Some((blob, ext)) = tail.rsplit_once('.')
             && is_safe_filename_token(blob, true)
-            && is_safe_filename_token(ext, false)
+            && matches!(ext, "png" | "jpg" | "webp" | "gif")
         {
             return Selection::RemoveFile;
         }
@@ -127,19 +123,21 @@ fn sweep(data_dir: &Path, subdir: &str, driver: Option<&str>, all_drivers: bool)
 }
 
 /// 只在宿主持有本实例目录锁时调用。
-pub fn sweep_orphan_staged_attachments(data_dir: &Path) {
-    sweep(data_dir, STAGED_ATTACHMENTS_RUNTIME_SUBDIR, None, true);
-}
-pub fn sweep_orphan_staged_attachments_for_harness(data_dir: &Path, harness_id: &str) {
+pub fn sweep_orphan_staged_attachments_for_harness(
+    lock: &auriga_platform::lock::DirectoryLock,
+    harness_id: &str,
+) {
     sweep(
-        data_dir,
+        lock,
         STAGED_ATTACHMENTS_RUNTIME_SUBDIR,
         Some(&sanitize_runtime_harness_segment(harness_id)),
-        false,
     );
 }
-pub(crate) fn sweep_orphan_directory_contents(data_dir: &Path, subdir: &str) {
-    sweep(data_dir, subdir, None, false);
+pub(crate) fn sweep_orphan_directory_contents(
+    lock: &auriga_platform::lock::DirectoryLock,
+    subdir: &str,
+) {
+    sweep(lock, subdir, None);
 }
 
 struct SessionFiles {
@@ -210,7 +208,7 @@ impl StagedAttachmentManager {
         self
     }
 
-    fn open_session(&self) -> Result<SessionFiles, DriverError> {
+    fn open_session(&self, stop: &CancellationToken) -> Result<SessionFiles, DriverError> {
         let lease = self
             .registry
             .as_ref()
@@ -220,25 +218,41 @@ impl StagedAttachmentManager {
                     .ok_or(DriverError::InternalUnavailable)
             })
             .transpose()?;
-        let dir = self.open_directory().map_err(stage_fault)?;
+        let active = || {
+            if stop.is_cancelled() || self.closed.load(Ordering::Acquire) {
+                Err(DriverError::InternalUnavailable)
+            } else {
+                Ok(())
+            }
+        };
+        active()?;
+        let dir = if let Some(data) = &self.data_dir {
+            let root = Directory::runtime(data).map_err(stage_fault)?;
+            active()?;
+            let directory = root
+                .private(STAGED_ATTACHMENTS_RUNTIME_SUBDIR)
+                .map_err(stage_fault)?;
+            active()?;
+            let driver = directory
+                .private(&self.harness_segment)
+                .map_err(stage_fault)?;
+            active()?;
+            driver.random("s").map_err(stage_fault)?
+        } else {
+            Directory::temporary("auriga-staged-attachments").map_err(stage_fault)?
+        };
+        if active().is_err() {
+            if let Err(fault) = dir.remove_empty() {
+                tracing::warn!(?fault, "late_stage_dir");
+            }
+            return Err(DriverError::InternalUnavailable);
+        }
         Ok(SessionFiles {
             dir,
             files: std::collections::HashMap::new(),
             _lease: lease,
         })
     }
-    fn open_directory(&self) -> Result<Exclusive, Fault> {
-        let dir = if let Some(data) = &self.data_dir {
-            Directory::runtime(data)?
-                .private(STAGED_ATTACHMENTS_RUNTIME_SUBDIR)?
-                .private(&self.harness_segment)?
-                .random("s")?
-        } else {
-            Directory::temporary("auriga-staged-attachments")?
-        };
-        Ok(dir)
-    }
-
     /// 每次交付均从正本复制到新的私有可写文件。
     /// # Errors
     /// 非法文件名、会话关闭或受控复制失败时拒绝交付。
@@ -247,6 +261,15 @@ impl StagedAttachmentManager {
         src_file: &mut std::fs::File,
         blob_id: &str,
         ext: &str,
+    ) -> Result<PathBuf, DriverError> {
+        self.stage_until(src_file, blob_id, ext, &CancellationToken::new())
+    }
+    pub(crate) fn stage_until(
+        &self,
+        src_file: &mut std::fs::File,
+        blob_id: &str,
+        ext: &str,
+        stop: &CancellationToken,
     ) -> Result<PathBuf, DriverError> {
         if !is_safe_filename_token(blob_id, true) || !is_safe_filename_token(ext, false) {
             return Err(DriverError::InvalidRequest);
@@ -258,8 +281,11 @@ impl StagedAttachmentManager {
         if self.closed.load(Ordering::Acquire) {
             return Err(DriverError::InternalUnavailable);
         }
+        if stop.is_cancelled() {
+            return Err(DriverError::InternalUnavailable);
+        }
         if current.is_none() {
-            *current = Some(self.open_session()?);
+            *current = Some(self.open_session(stop)?);
         }
         let session = current.as_mut().ok_or(DriverError::InternalUnavailable)?;
         src_file
@@ -268,7 +294,9 @@ impl StagedAttachmentManager {
         let seq = self.next_file_seq.fetch_add(1, Ordering::Relaxed);
         let owned = session
             .dir
-            .copy(&format!("{seq}-{blob_id}.{ext}"), src_file)
+            .copy_until(&format!("{seq}-{blob_id}.{ext}"), src_file, || {
+                stop.is_cancelled() || self.closed.load(Ordering::Acquire)
+            })
             .map_err(stage_fault)?;
         let path = owned.path();
         session.files.insert(path.clone(), owned);
@@ -977,7 +1005,12 @@ mod tests {
                     "the file remains in the controlled directory while held"
                 );
                 drop(lock);
-                sweep_orphan_staged_attachments(temp.path());
+                let lock = auriga_platform::lock::DirectoryLock::try_acquire(
+                    &temp.path().join("host.lock"),
+                    None,
+                )
+                .unwrap();
+                sweep_orphan_staged_attachments_for_harness(&lock, "mock-driver");
                 assert!(!staged.exists(), "startup sweep recovers the released file");
             }
         }
@@ -1025,7 +1058,11 @@ mod tests {
         std::fs::create_dir_all(&unknown).unwrap();
         let unrelated = unknown.join("1-dead.png");
         std::fs::write(&unrelated, b"keep").unwrap();
-        sweep_orphan_staged_attachments(&root_a);
+        let lock =
+            auriga_platform::lock::DirectoryLock::try_acquire(&root_a.join("host.lock"), None)
+                .unwrap();
+        sweep_orphan_staged_attachments_for_harness(&lock, "mock-driver");
+        drop(lock);
         assert!(unrelated.exists());
         assert!(!orphan_file.exists());
         assert!(!orphan_dir.exists());

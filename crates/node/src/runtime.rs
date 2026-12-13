@@ -357,9 +357,7 @@ impl HeadlessHost {
             persist.transcript_store.clone(),
         )?;
         // 宿主持有独占 DirectoryLock 且尚未装配控制面/活跃会话前，触发插件一次性启动清理钩子。
-        harness_adapter.notify_host_started(&HostStartContext {
-            data_dir: &config.paths.data_dir,
-        });
+        notify_start(&harness_adapter, &persist.dir_lock, &config.paths.data_dir);
 
         let assembly_inputs = HostRuntimeAssemblyInputs::from_config(
             &config,
@@ -850,6 +848,10 @@ fn defer_release(release: impl FnOnce() + Send + 'static) {
     {
         run();
     }
+}
+
+fn notify_start(adapter: &HostHarnessAdapter, lock: &DirectoryLock, data_dir: &std::path::Path) {
+    adapter.notify_host_started(&HostStartContext { lock, data_dir });
 }
 
 struct AcceptLoopContext {
@@ -2412,6 +2414,12 @@ mod tests {
         let paths_b =
             HostPaths::from_data_dir(root.join("data-b"), root.join("logs-b")).expect("paths_b");
 
+        let unknown = paths_a
+            .data_dir
+            .join("runtime/staged-attachments/unknown/s-1");
+        std::fs::create_dir_all(&unknown).unwrap();
+        let unrelated = unknown.join("1-notes.png");
+        std::fs::write(&unrelated, b"keep").unwrap();
         let orphan_dir =
             crate::harness_adapter::kernel::attachments::staged_attachments_dir_for_harness(
                 &paths_a.data_dir,
@@ -2463,7 +2471,7 @@ mod tests {
         cfg.keyvault_prefer_hardware = false;
         let host = HeadlessHost::start(cfg).expect("start host_a");
         assert!(
-            !orphan_file.exists(),
+            unrelated.is_file() && !orphan_file.exists(),
             "持锁启动后必须清空当前实例新版孤儿附件"
         );
         assert!(

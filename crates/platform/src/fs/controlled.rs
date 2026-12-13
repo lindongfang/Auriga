@@ -407,8 +407,27 @@ impl Exclusive {
     /// # Errors
     /// 独占创建、写入、刷新或交付检查失败，保留回滚错误。
     pub fn copy(&self, name: &str, src: &mut impl io::Read) -> Result<OwnedFile, Fault> {
+        self.copy_until(name, src, || false)
+    }
+    /// # Errors
+    /// 取消后不再调度新写入，已创建的副本按独立预算补偿。
+    pub fn copy_until(
+        &self,
+        name: &str,
+        src: &mut impl io::Read,
+        stopped: impl Fn() -> bool,
+    ) -> Result<OwnedFile, Fault> {
+        let active = || {
+            if stopped() {
+                Err(Fault::new(Kind::Budget))
+            } else {
+                Ok(())
+            }
+        };
+        active()?;
         valid(name)?;
         self.dir.check()?;
+        active()?;
         let mut dst = os::create(&self.dir, name).map_err(|e| e.at(Stage::Create))?;
         let id = os::identity(&dst).map_err(|e| Fault {
             effect: Effect::Created,
@@ -423,8 +442,30 @@ impl Exclusive {
         };
         let result = (|| {
             os::verify(&dst, false).map_err(|e| e.at(Stage::Verify))?;
-            io::copy(src, &mut dst).map_err(|e| Fault::from(e).at(Stage::Write))?;
+            let mut buffer = [0_u8; 8192];
+            loop {
+                active()?;
+                let n = src
+                    .read(&mut buffer)
+                    .map_err(|e| Fault::from(e).at(Stage::Write))?;
+                if n == 0 {
+                    break;
+                }
+                let mut rest = &buffer[..n];
+                while !rest.is_empty() {
+                    active()?;
+                    let written = dst
+                        .write(rest)
+                        .map_err(|e| Fault::from(e).at(Stage::Write))?;
+                    if written == 0 {
+                        return Err(Fault::new(Kind::Io).at(Stage::Write));
+                    }
+                    rest = &rest[written..];
+                }
+            }
+            active()?;
             dst.flush().map_err(|e| Fault::from(e).at(Stage::Flush))?;
+            active()?;
             let pin = self.dir.open(name, false, false)?;
             if os::identity(&pin)? != id {
                 return Err(Fault::new(Kind::Identity));
@@ -592,8 +633,73 @@ impl Report {
         }
     }
 }
-impl Directory {
+/// 历史清扫权限仅在实例锁有效期间借用。
+/// ```compile_fail
+/// use auriga_platform::fs::controlled::{Directory,Budget,Selection};
+/// let root=Directory::root(std::path::Path::new(".")).unwrap();
+/// root.sweep(&mut Budget::default(),|_,_,_|Selection::RemoveTree);
+/// ```
+pub struct History<'a> {
+    lock: &'a crate::lock::DirectoryLock,
+    dir: Arc<Directory>,
+}
+impl History<'_> {
     pub fn sweep(
+        &self,
+        budget: &mut Budget,
+        select: impl Fn(usize, &str, bool) -> Selection,
+    ) -> Report {
+        if let Err(fault) = self.dir.validate_lock(self.lock) {
+            let mut report = Report {
+                unknown_total: true,
+                ..Report::default()
+            };
+            report.fail(fault);
+            return report;
+        }
+        self.dir.sweep(budget, select)
+    }
+}
+impl Exclusive {
+    pub fn sweep(
+        &self,
+        budget: &mut Budget,
+        select: impl Fn(usize, &str, bool) -> Selection,
+    ) -> Report {
+        self.dir.sweep(budget, select)
+    }
+}
+impl Directory {
+    fn validate_lock(&self, lock: &crate::lock::DirectoryLock) -> Result<(), Fault> {
+        self.check()?;
+        let mut root = self;
+        let mut depth = 0;
+        while let Some(parent) = &root.parent {
+            depth += 1;
+            root = parent;
+        }
+        if depth < 2
+            || lock.lock_path().file_name() != Some(std::ffi::OsStr::new("host.lock"))
+            || os::identity(&root.open("host.lock", false, false)?)?
+                != os::identity(&lock.lock_file)?
+        {
+            return Err(Fault::new(Kind::Range));
+        }
+        Ok(())
+    }
+    /// # Errors
+    /// 必须持有同一受控根的实例锁，拒绝根和首层作为历史清扫范围。
+    pub fn history<'a>(
+        self: &Arc<Self>,
+        lock: &'a crate::lock::DirectoryLock,
+    ) -> Result<History<'a>, Fault> {
+        self.validate_lock(lock)?;
+        Ok(History {
+            lock,
+            dir: self.clone(),
+        })
+    }
+    fn sweep(
         self: &Arc<Self>,
         budget: &mut Budget,
         select: impl Fn(usize, &str, bool) -> Selection,
@@ -689,5 +795,51 @@ impl Directory {
                 Err(e) => report.fail(e),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod bounds {
+    use super::*;
+    #[test]
+    fn work_and_retry_are_shared_and_reports_stay_bounded() {
+        let mut budget = Budget::default();
+        for _ in 0..10000 {
+            budget.step().unwrap();
+        }
+        assert_eq!(budget.step().unwrap_err().kind, Kind::Budget);
+        for _ in 0..8 {
+            budget.retry().unwrap();
+        }
+        assert_eq!(budget.retry().unwrap_err().kind, Kind::Budget);
+        assert_eq!(budget.wait, Duration::ZERO);
+        let mut report = Report::default();
+        for _ in 0..10000 {
+            report.fail(Fault::new(Kind::Permission));
+        }
+        assert_eq!(report.samples.len(), 16);
+        assert!(report.truncated);
+        assert_eq!(report.by_kind[&Kind::Permission], 10000);
+    }
+    #[test]
+    fn depth_limit_keeps_deeper_resources() {
+        let root = Directory::temporary("auri-depth").unwrap();
+        let mut dir = root.directory().clone();
+        let mut levels = Vec::new();
+        for _ in 0..33 {
+            let next = dir.exclusive("d").unwrap();
+            dir = next.directory().clone();
+            levels.push(next);
+        }
+        drop(dir);
+        let path = levels.last().unwrap().directory().path().to_owned();
+        drop(levels);
+        let report = root.sweep(&mut Budget::default(), |_, _, _| Selection::RemoveTree);
+        assert_eq!(report.by_kind.get(&Kind::Budget), Some(&1));
+        assert!(report.unknown_total && path.exists());
+        for item in path.ancestors().take(33) {
+            std::fs::remove_dir(item).unwrap();
+        }
+        root.remove_empty().unwrap();
     }
 }

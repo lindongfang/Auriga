@@ -391,7 +391,7 @@ mod codex_tests {
 
     use crate::harness_adapter::kernel::attachments::{
         StagedAttachmentCleanup, staged_attachments_dir_for_harness,
-        sweep_orphan_staged_attachments,
+        sweep_orphan_staged_attachments_for_harness,
     };
 
     fn open_test_guard_store(
@@ -579,6 +579,12 @@ mod codex_tests {
         assert!(!dir_path.exists());
     }
 
+    fn sweep_locked(root: &std::path::Path) {
+        let lock = auriga_platform::lock::DirectoryLock::try_acquire(&root.join("host.lock"), None)
+            .unwrap();
+        sweep_orphan_staged_attachments_for_harness(&lock, "codex");
+        sweep_legacy_orphan_codex_attachments(&lock);
+    }
     #[tokio::test]
     async fn d11_runtime_codex_attachments_delayed_cleanup_and_orphan_sweep_isolation() {
         let nanos = std::time::SystemTime::now()
@@ -675,8 +681,7 @@ mod codex_tests {
         let legacy_live_b_file = legacy_live_b_sub.join("1-legacy-live.png");
         std::fs::write(&legacy_live_b_file, b"legacy-live-b").expect("write legacy live_b");
 
-        sweep_orphan_staged_attachments(&root_a);
-        sweep_legacy_orphan_codex_attachments(&root_a);
+        sweep_locked(&root_a);
         assert!(!orphan_file.exists());
         assert!(!orphan_sub.exists());
         assert!(!legacy_orphan_file.exists());

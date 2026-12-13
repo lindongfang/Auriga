@@ -11,9 +11,13 @@ use crate::error::PlatformError;
 /// 锁句柄与操作系统文件锁绑定；一旦释放或持锁进程退出，操作系统内核自动回收独占锁。
 /// 伴随端点元数据写入同目录辅助文件（仅在成功持锁后更新，防止竞争者破坏既有元数据，
 /// 并在 Windows 上避免 `LockFileEx` 区域锁阻塞外部只读探测）。
-#[derive(Debug)]
+impl std::fmt::Debug for DirectoryLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DirectoryLock([REDACTED])")
+    }
+}
 pub struct DirectoryLock {
-    lock_file: File,
+    pub(crate) lock_file: File,
     lock_path: PathBuf,
     meta_path: PathBuf,
 }

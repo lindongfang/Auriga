@@ -91,6 +91,7 @@ fn validate_session_prefixes(
 /// 宿主持有 `host.lock` 后触发插件一次性启动准备的只读上下文。
 #[derive(Clone, Copy, Debug)]
 pub struct HostStartContext<'a> {
+    pub lock: &'a auriga_platform::lock::DirectoryLock,
     /// 宿主实例独占的数据根目录（例如用于清扫崩溃残留的运行时临时副本）。
     pub data_dir: &'a Path,
 }

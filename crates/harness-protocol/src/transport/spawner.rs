@@ -4,10 +4,19 @@ use auriga_platform::process::{
     ManagedProcessRegistry, ManagedProcessSpec, SpawnedManagedProcess,
     spawner::{Admission, wait_for_change},
 };
-use std::sync::{Arc, OnceLock};
 #[cfg(test)]
-use std::sync::{Condvar, Mutex};
-#[cfg(test)]
+use std::sync::Condvar;
+use std::sync::{Arc, Mutex, OnceLock};
+
+struct RuntimeOwner(Arc<Mutex<Option<auriga_platform::process::spawner::Ticket>>>);
+impl Drop for RuntimeOwner {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+}
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 
@@ -70,7 +79,7 @@ async fn spawn_managed_process_with_options(
     let mut changes = subscribe()?;
     #[cfg(test)]
     let probe = Arc::new(Mutex::new((name, hook)));
-    let mut ticket = loop {
+    let ticket = loop {
         changes.borrow_and_update();
         #[cfg(test)]
         let result = {
@@ -105,11 +114,29 @@ async fn spawn_managed_process_with_options(
             }
         }
     };
+    let ticket = Arc::new(Mutex::new(Some(ticket)));
+    let owner = RuntimeOwner(Arc::clone(&ticket));
+    let (finish, done) = oneshot::channel::<()>();
+    let _finish = finish;
+    tokio::spawn(async move {
+        let _ = done.await;
+        drop(owner);
+    });
+    let _cancel = RuntimeOwner(Arc::clone(&ticket));
     loop {
         changes.borrow_and_update();
-        if let Some(result) = ticket.take_ready() {
-            return result.map_err(|e| DriverError::ProcessSpawnFailed {
-                reason: e.to_string(),
+        let ready = ticket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+            .ok_or_else(unavailable)?
+            .take_ready();
+        if let Some(result) = ready {
+            return result.map_err(|e| match e {
+                auriga_platform::PlatformError::Controlled(fault) => DriverError::Controlled(fault),
+                other => DriverError::ProcessSpawnFailed {
+                    reason: other.to_string(),
+                },
             });
         }
         changes.changed().await.map_err(|_| unavailable())?;
@@ -125,6 +152,37 @@ mod tests {
     use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
 
     use super::*;
+
+    #[test]
+    fn runtime_exit_cancels_even_when_future_survives() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let scope = ManagedProcessRegistry::new();
+        let (release, gate) = std::sync::mpsc::channel();
+        let (entered, seen) = oneshot::channel();
+        let mut work = Box::pin(spawn_managed_process_with_options(
+            scope.clone(),
+            short_lived_spec(),
+            None,
+            Some(Box::new(move || {
+                let _ = entered.send(());
+                gate.recv_timeout(Duration::from_secs(20)).unwrap();
+            })),
+        ));
+        runtime.block_on(async {
+            tokio::select! {_=&mut work=>panic!("unexpected claim"), _=seen=>{}}
+        });
+        drop(runtime);
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !scope.snapshot().drained() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(work);
+    }
 
     fn short_lived_spec() -> ManagedProcessSpec {
         let mut spec = if cfg!(windows) {

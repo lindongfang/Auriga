@@ -96,9 +96,7 @@ impl ManagedProcessSpec {
                     context: "中立目录不符",
                 });
             }
-            dir.check_empty().map_err(|_| PlatformError::InvalidPath {
-                context: "中立目录不可用",
-            })?;
+            dir.check_empty().map_err(PlatformError::Controlled)?;
         }
         Ok(())
     }
@@ -255,8 +253,19 @@ impl ManagedProcessRegistry {
                 reason: "启动范围已关闭".into(),
             });
         }
-        let mut spawned = self.spawn_inner(spec)?;
-        if let Some(error) = spawned.startup_error.take() {
+        self.claim_sync(self.spawn_inner(spec)?)
+    }
+    fn claim_sync(
+        &self,
+        mut spawned: SpawnedManagedProcess,
+    ) -> Result<SpawnedManagedProcess, PlatformError> {
+        // 最终接管裁决与 close_scope 的顺序一致，创建过程中关闭的结果留在原范围收束。
+        let closed = self.closed.load(Ordering::SeqCst);
+        if let Some(error) = spawned.startup_error.take().or_else(|| {
+            closed.then(|| PlatformError::ProcessSpawnFailed {
+                reason: "启动范围已关闭".into(),
+            })
+        }) {
             drop((
                 spawned.stdin.take(),
                 spawned.stdout.take(),
@@ -357,9 +366,12 @@ impl ManagedProcessRegistry {
 
     #[cfg(unix)]
     fn register_pgid(&self, token: u64, pgid: i32) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.pgids.insert(token, pgid);
-        }
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.pgids.insert(token, pgid);
+        guard.uncertain.remove(&token);
     }
 
     #[cfg(unix)]
@@ -1668,9 +1680,22 @@ fn spawn_platform_process(
     }
 
     spec.check_neutral()?;
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| PlatformError::io("拉起 Unix 受管进程", err))?;
+    let token = registry.allocate_token();
+    registry
+        .inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .uncertain
+        .insert(token);
+    let mut child = cmd.spawn().map_err(|err| {
+        registry
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .uncertain
+            .remove(&token);
+        PlatformError::io("拉起 Unix 受管进程", err)
+    })?;
 
     // 子进程已创建，立即关闭父侧探测管道写端，使得仅子孙进程树持有写端引用。
     drop(write_guard);
@@ -1680,7 +1705,6 @@ fn spawn_platform_process(
         reason: "Unix 子进程 PID 超出 i32 范围".to_owned(),
     })?;
 
-    let token = registry.allocate_token();
     registry.register_pgid(token, process_group_id);
 
     let stdin_file = child.stdin.take().map(|inn| {
@@ -2112,6 +2136,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn closing_after_sync_creation_refuses_handoff() {
+        let scope = ManagedProcessRegistry::new();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+        spec.args.push("--list".into());
+        let late = scope.spawn_inner(&spec).unwrap();
+        scope.close_scope();
+        assert!(scope.claim_sync(late).is_err());
+        assert!(scope.snapshot().drained());
+    }
     #[test]
     fn uncertain_scope_cannot_exclude_local_peer() {
         let scope = ManagedProcessRegistry::new();

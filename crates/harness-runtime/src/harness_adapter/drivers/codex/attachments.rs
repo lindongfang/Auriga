@@ -64,8 +64,8 @@ pub fn legacy_codex_attachments_runtime_dir_for_data_dir(data_dir: &Path) -> Pat
 /// 在宿主机持有 `host.lock` 启动时兼容清空当前实例旧版 `<data_dir>/runtime/codex-attachments/` 遗留孤儿残渣。
 ///
 /// 绝不跟随符号链接，绝不触碰 `blobs/` 正本或其他 `--data-dir` 并发实例目录。
-pub fn sweep_legacy_orphan_codex_attachments(data_dir: &Path) {
-    sweep_orphan_directory_contents(data_dir, LEGACY_CODEX_ATTACHMENTS_RUNTIME_SUBDIR);
+pub fn sweep_legacy_orphan_codex_attachments(lock: &auriga_platform::lock::DirectoryLock) {
+    sweep_orphan_directory_contents(lock, LEGACY_CODEX_ATTACHMENTS_RUNTIME_SUBDIR);
 }
 
 /// 构造 `turn/start` 或 `turn/steer` 所需的输入块与本回合新生成的受控临时图路径列表。
@@ -101,6 +101,7 @@ fn build_single_codex_attachment_item(
     single_inline_limit: u64,
     remaining_frame_budget: usize,
     staged_local_images: &mut Vec<PathBuf>,
+    stop: &tokio_util::sync::CancellationToken,
 ) -> Result<(Box<RawValue>, u64), DriverError> {
     let (_path, mut file, len, mime) =
         validate_and_open_claimed_attachment(root_session_id, blob_id, access_guard)?;
@@ -128,7 +129,7 @@ fn build_single_codex_attachment_item(
         if let Some(inlined) = inline_candidate {
             return Ok(inlined);
         }
-        let staged_path = temp_dir.stage_file(&mut file, blob_id, ext)?;
+        let staged_path = temp_dir.stage_until(&mut file, blob_id, ext, stop)?;
         staged_local_images.push(staged_path.clone());
         let item = to_raw_value_block(&serde_json::json!({
             "type": "localImage",
@@ -236,6 +237,7 @@ pub(super) fn build_checked(
             single_inline_limit,
             remaining_frame_budget,
             &mut staged_local_images,
+            stop,
         ) {
             Ok(v) => v,
             Err(err) => {

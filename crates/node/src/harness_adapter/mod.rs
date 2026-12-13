@@ -47,7 +47,6 @@ use crate::harness_adapter::descriptor::{HarnessDescriptor, NativeLifecycle};
 use crate::harness_adapter::drivers::{builtin_catalog_descriptors, builtin_plugin_registry};
 use crate::harness_adapter::kernel::attachments::{
     AttachmentAccessGuard, BlobPromptBudget, DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
-    sweep_orphan_staged_attachments,
 };
 pub use crate::harness_adapter::registry::{DriverPluginRegistry, RegistrationError};
 use crate::harness_adapter::spi::{
@@ -483,7 +482,6 @@ impl HostHarnessAdapter {
 
     /// 在宿主持有 `host.lock` 且尚未装配活跃控制面会话前，清扫协议中立暂存附件孤儿残渣并触发所有已注册插件启动清理钩子。
     pub fn notify_host_started(&self, ctx: &HostStartContext<'_>) {
-        sweep_orphan_staged_attachments(ctx.data_dir);
         for plugin in self.snapshot_unique_plugins() {
             plugin.on_host_start(ctx);
         }
@@ -2104,7 +2102,14 @@ mod tests {
         ));
         std::fs::create_dir(&root).unwrap();
         adapter.apply_plugin_host_options(&PluginHostOptions::default());
-        adapter.notify_host_started(&HostStartContext { data_dir: &root });
+        let lock = auriga_platform::lock::DirectoryLock::try_acquire(&root.join("host.lock"), None)
+            .unwrap();
+        adapter.notify_host_started(&HostStartContext {
+            data_dir: &root,
+            lock: &lock,
+        });
+        drop(lock);
+        std::fs::remove_file(root.join("host.lock")).unwrap();
         std::fs::remove_dir(&root).unwrap();
         adapter.cancel_shared_daemon_now();
         adapter.shutdown().await;
