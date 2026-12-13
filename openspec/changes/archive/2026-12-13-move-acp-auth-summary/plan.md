@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | reviewer | [Lens-Contract] 原因码 [Lens-Security] 脱敏 [Lens-Harness] 路由 [Lens-Governance] 依赖 | 单变更与全仓规格通过且无有效高危 | passed | 3150544e 规划快照，单变更及全仓校验通过，独立 R1 零问题 |
-| 集成交付门禁 | reviewer + tester | [Lens-Contract] 枚举 [Lens-Security] 脱敏 [Lens-Harness] 主子会话 [Lens-Governance] 证据 | 同 SHA 独立验收与高危闭环 | pending | 开发提交 |
+| 集成交付门禁 | reviewer + tester | [Lens-Contract] 枚举 [Lens-Security] 脱敏 [Lens-Harness] 主子会话 [Lens-Governance] 证据 | 同 SHA 独立验收与高危闭环 | passed | 365818c527415faa44e88304c57505848fa14933，独立 R1 零问题，Windows 独立验收通过 |
 
 ## Main E2E
 
@@ -64,3 +64,8 @@ alternative_checks:
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| AUTHMSG-001 | tester (Windows) | 365818c527415faa44e88304c57505848fa14933 | passed | 全目标编译、协议库 44 例与依赖门禁 15 例通过，十个原因码及 Display 不变 |
+| AUTHMSG-002 | tester (Windows) | 365818c527415faa44e88304c57505848fa14933 | passed | 运行时 83 例通过，提示逐字一致，40 组有效路由及两组忽略情形符合预期 |
+| AUTHMSG-003 | tester (Windows) | 365818c527415faa44e88304c57505848fa14933 | passed | 权限、脱敏、危险链接、启动与恢复 15 例通过，含 acp_045 |
+
+独立验收共 157 例通过，详见 `testing/runs/move-acp-auth-summary/tester-*.log`。使用真实进程与模拟驱动。真实厂商服务、浏览器拉起及本地 macOS、Linux 执行为 `not-run`。开发自测全特性库 493 例通过，另有物理 TPM 用例忽略。
