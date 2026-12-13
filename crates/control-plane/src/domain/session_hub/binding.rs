@@ -29,7 +29,7 @@ impl ActorContext {
     ) -> Result<Arc<dyn HarnessSessionHandle>, PromptError> {
         let native_id = self.native_session_id.clone();
         let is_resume = native_id.is_some();
-        let plan = HarnessOpenConfig::new(
+        let mut plan = HarnessOpenConfig::new(
             target_patch,
             SessionOptionPatch {
                 model: self.pending_override_model.clone(),
@@ -53,6 +53,11 @@ impl ActorContext {
                 self.harness_port
                     .resume_session_detailed(spec, native_id)
                     .await
+                    .inspect_err(|e| {
+                        if e.category() == ContractErrorCategory::CapabilityUnsupported {
+                            self.refresh_denial(|c| &mut c.supports_native_resume);
+                        }
+                    })
                     .map_err(PromptError::Recovery)?,
                 false,
             )
@@ -64,9 +69,17 @@ impl ActorContext {
                 .harness_port
                 .start_session_with_config(spec, plan.initial_patch())
                 .await?;
+            if let Some(delivered) = session.handle.delivered_initial_config() {
+                plan.keep_delivered(&delivered);
+            }
             (session, initial_config_applied)
         };
 
+        let unconfirmed_model = if is_resume {
+            plan.filter_inherited_model(opened.handle.accepts_retained_model())
+        } else {
+            None
+        };
         let config = plan.validate_opened(
             snapshot.capabilities,
             opened.session_capabilities.take(),
@@ -80,7 +93,13 @@ impl ActorContext {
             Err(category) => Err(category),
         };
         match config {
-            Ok(config) => Ok(self.install_harness(opened, config, is_resume)),
+            Ok(config) => {
+                let handle = self.install_harness(opened, config, is_resume);
+                if unconfirmed_model.is_some() {
+                    self.retained_override_model = unconfirmed_model;
+                }
+                Ok(handle)
+            }
             Err(category) => {
                 let _ = opened.handle.shutdown().await;
                 Err(category.into())
@@ -161,15 +180,21 @@ impl ActorContext {
                 is_resume,
             );
         }
-        if config.patch.session_options.is_empty()
-            && (is_resume || self.observed_session_options.is_empty())
-            && !opened.initial_session_options.is_empty()
+        if is_resume
+            || (self.observed_session_options.is_empty()
+                && !opened.initial_session_options.is_empty())
         {
             self.observed_session_options = opened.initial_session_options;
         }
 
-        let retain_on_resume =
-            config.apply_after_open && opened.handle.requires_runtime_config_reapply_on_resume();
+        let retain_on_resume = if config.apply_after_open {
+            opened.handle.requires_runtime_config_reapply_on_resume()
+        } else {
+            opened.handle.requires_initial_config_reapply_on_resume()
+        };
+        self.retained_override_model = None;
+        self.retained_override_permission_mode = None;
+        self.retained_override_session_options.clear();
         self.record_applied_config_patch(config.patch, retain_on_resume);
         self.pending_override_model = None;
         self.pending_override_permission_mode = None;

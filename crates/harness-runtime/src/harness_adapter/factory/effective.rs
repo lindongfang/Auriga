@@ -1,0 +1,281 @@
+//! 观测只在当前工厂、配置世代和目标绑定内有效。
+use super::{
+    Arc, Driver, DriverError, DriverTrack, FactoryBackend, HarnessCapabilities,
+    HarnessInitialSessionConfig, HarnessLaunchSpec, Lease, OpenedHarnessSession,
+};
+use auriga_harness_api::{Capability as C, CapabilityDeclaration as D, CapabilityObservation as O};
+impl FactoryBackend {
+    pub(super) fn implements(driver: &dyn Driver, op: C) -> bool {
+        !driver.contradicts(op)
+            && match op {
+                C::ForkLatest => driver.fork_api().is_some(),
+                C::List => driver.list_api().is_some(),
+                C::Preview => driver.preview_api().is_some(),
+                C::Delete => driver.delete_api().is_some(),
+                _ => true,
+            }
+    }
+    fn available(&self, op: C) -> bool {
+        let driver = self
+            .instance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        driver.is_none_or(|d| Self::implements(d.as_ref(), op))
+    }
+    pub(super) fn project(&self, mut c: HarnessCapabilities, session: bool) -> HarnessCapabilities {
+        let Some(decl) = &self.declarations else {
+            return c;
+        };
+        let enabled = |op, observed| {
+            self.available(op)
+                && match decl.get(op) {
+                    D::Unsupported => false,
+                    D::Fixed => true,
+                    D::Negotiated => session && observed,
+                }
+        };
+        c.supports_fork = enabled(C::ForkLatest, c.supports_fork);
+        c.supports_native_resume = enabled(C::Resume, c.supports_native_resume);
+        c.supports_external_sessions = enabled(C::List, c.supports_external_sessions);
+        c.supports_external_preview = enabled(C::Preview, c.supports_external_preview);
+        c.supports_review = enabled(C::Review, c.supports_review);
+        c.supports_effort = enabled(C::Effort, c.supports_effort);
+        c.supports_steer = enabled(C::Steer, c.supports_steer);
+        c.supports_revert = enabled(C::Revert, c.supports_revert);
+        c.supports_interactive_approval = enabled(C::Approval, c.supports_interactive_approval);
+        c.supports_elicitation = enabled(C::Elicitation, c.supports_elicitation);
+        c.supports_image_attachments = enabled(C::Images, c.supports_image_attachments);
+        c.supports_structured_diff = enabled(C::FileDiff, c.supports_structured_diff);
+        c.supports_usage_telemetry = enabled(C::Usage, c.supports_usage_telemetry);
+        if !c.supports_effort {
+            c.supported_efforts.clear();
+        }
+        if !enabled(C::Models, true) {
+            c.models.clear();
+            c.default_model = None;
+        }
+        if !enabled(C::PermissionModes, true) {
+            c.permission_modes.clear();
+            c.default_permission_mode = None;
+        }
+        if !enabled(C::Options, true) {
+            c.option_descriptors.clear();
+        }
+        c.option_descriptors.retain(|d| safe_key(&d.key));
+        c
+    }
+
+    pub(super) async fn accept_open(
+        &self,
+        previous: &Lease,
+        spec: &HarnessLaunchSpec,
+        id: Option<&str>,
+        opened: &mut OpenedHarnessSession,
+        delivered: Option<HarnessInitialSessionConfig>,
+    ) -> Result<(), DriverError> {
+        let Some(declarations) = &self.declarations else {
+            if self.observations.current_open(spec, id, previous) {
+                return Ok(());
+            }
+            let _ = opened.handle.shutdown().await;
+            return Err(DriverError::InternalUnavailable);
+        };
+        let raw = opened
+            .session_capabilities
+            .take()
+            .unwrap_or_else(|| HarnessCapabilities {
+                driver_track: DriverTrack::Native,
+                ..Default::default()
+            });
+        let capabilities = self.project(raw, true);
+        let Some(binding) = self.observations.replace(
+            spec,
+            id,
+            previous,
+            opened.native_session_id.as_deref(),
+            capabilities.clone(),
+        ) else {
+            let _ = opened.handle.shutdown().await;
+            return Err(DriverError::InternalUnavailable);
+        };
+        opened.handle = Arc::new(super::session::BoundSession::new(
+            opened.handle.clone(),
+            binding,
+            capabilities.clone(),
+            declarations,
+            delivered,
+            |op| self.available(op),
+        ));
+        opened.session_capabilities = Some(capabilities);
+        Ok(())
+    }
+
+    pub(super) async fn confirm(
+        &self,
+        spec: &HarnessLaunchSpec,
+        id: Option<&str>,
+        op: C,
+    ) -> Result<Option<bool>, DriverError> {
+        if self.declarations.is_none() {
+            return Ok(None);
+        }
+        let binding = self.observations.acquire(spec, id);
+        self.confirm_on(&binding, spec, id, op).await
+    }
+    pub(super) async fn confirm_on(
+        &self,
+        binding: &Lease,
+        spec: &HarnessLaunchSpec,
+        id: Option<&str>,
+        op: C,
+    ) -> Result<Option<bool>, DriverError> {
+        let Some(decl) = &self.declarations else {
+            return Ok(None);
+        };
+        if binding.denied(op) || !self.available(op) {
+            return Ok(Some(false));
+        }
+        match decl.get(op) {
+            D::Unsupported => return Ok(Some(false)),
+            D::Fixed => return Ok(Some(true)),
+            D::Negotiated => {}
+        }
+        let slot = binding.flight(op);
+        let observed = slot
+            .get_or_try_init(|| async {
+                let driver = self.instance()?;
+                if !Self::implements(driver.as_ref(), op) {
+                    return Ok(O::Unsupported);
+                }
+                match driver.negotiate(op, spec, id).await {
+                    Ok(O::Unknown) if op == C::Resume => Ok(O::Unknown),
+                    Ok(O::Unknown) => Err(DriverError::InternalUnavailable),
+                    Err(DriverError::CapabilityUnsupported) => Ok(O::Unsupported),
+                    other => other,
+                }
+            })
+            .await?;
+        if !self.observations.current(spec, id, binding) {
+            return Err(DriverError::InternalUnavailable);
+        }
+        if binding.denied(op) || !self.available(op) {
+            return Ok(Some(false));
+        }
+        Ok(match observed {
+            O::Unknown => None,
+            O::Supported => Some(true),
+            O::Unsupported => Some(false),
+        })
+    }
+}
+
+pub(super) fn safe_key(key: &str) -> bool {
+    if key.is_empty()
+        || key.len() > 64
+        || !key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '/'))
+    {
+        return false;
+    }
+    let normalized: String = key
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    ![
+        "model",
+        "permissionmode",
+        "effort",
+        "args",
+        "argv",
+        "env",
+        "environment",
+        "credential",
+        "credentials",
+        "password",
+        "apikey",
+        "prompt",
+        "instructions",
+        "token",
+        "secret",
+    ]
+    .iter()
+    .any(|s| normalized.ends_with(s))
+}
+
+impl FactoryBackend {
+    pub(super) async fn validate_initial(
+        &self,
+        spec: &HarnessLaunchSpec,
+        config: &mut HarnessInitialSessionConfig,
+    ) -> Result<(), DriverError> {
+        let Some(decl) = &self.declarations else {
+            return Ok(());
+        };
+        if config.model.is_some() && decl.get(C::Models) == D::Unsupported
+            || config.permission_mode.is_some() && decl.get(C::PermissionModes) == D::Unsupported
+            || !config.session_options.is_empty() && decl.get(C::Options) == D::Unsupported
+        {
+            return Err(DriverError::CapabilityUnsupported);
+        }
+        if config.model.as_ref().is_some_and(|s| {
+            s.trim().is_empty()
+                || s.len() > 512
+                || s.chars().count() > 256
+                || s.chars().any(char::is_control)
+        }) || config.session_options.len() > 32
+        {
+            return Err(DriverError::InvalidRequest);
+        }
+        if config.is_empty() {
+            return Ok(());
+        }
+        for (requested, op) in [
+            (config.model.is_some(), C::Models),
+            (config.permission_mode.is_some(), C::PermissionModes),
+            (!config.session_options.is_empty(), C::Options),
+        ] {
+            if requested && self.confirm(spec, None, op).await? != Some(true) {
+                return Err(DriverError::CapabilityUnsupported);
+            }
+        }
+        let driver = self.instance()?;
+        let caps = driver.capabilities();
+        for (requested, op) in [
+            (config.model.is_some(), C::Models),
+            (config.permission_mode.is_some(), C::PermissionModes),
+            (!config.session_options.is_empty(), C::Options),
+        ] {
+            if requested && driver.contradicts(op) {
+                return Err(DriverError::CapabilityUnsupported);
+            }
+        }
+        if config
+            .permission_mode
+            .as_ref()
+            .is_some_and(|mode| !caps.permission_modes.iter().any(|m| &m.id == mode))
+        {
+            return Err(DriverError::InvalidRequest);
+        }
+        super::session::validate_options(
+            &caps,
+            &config.session_options,
+            auriga_harness_api::SessionOptionScope::Session,
+        )?;
+        if config.model == caps.default_model {
+            config.model = None;
+        }
+        if config.permission_mode == caps.default_permission_mode {
+            config.permission_mode = None;
+        }
+        config.session_options.retain(|key, value| {
+            !caps
+                .option_descriptors
+                .iter()
+                .any(|d| &d.key == key && d.default_value.as_ref() == Some(value))
+        });
+        Ok(())
+    }
+}

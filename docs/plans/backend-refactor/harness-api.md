@@ -1,6 +1,6 @@
 # harness-api 驱动契约调整方案
 
-**状态**　设计草案，基于 `main` 的 `af14d233`。本方案承接[后端模块迁移计划](overview.md)中的独立驱动接入，细化[模块职责](../../architecture/backend/overview.md)和 [ADR-0038](../../architecture/decisions.md#adr-0038-后端分层复用与扩展边界)。下文的类型名和阶段安排是实施建议。现行行为以[驱动规格](../../../openspec/specs/acp-driver/spec.md)和[会话执行规格](../../../openspec/specs/session-execution/spec.md)为准。
+**状态**　驱动契约已实现，实机验收见[后续验证](#6-后续验证)。以下现状描述为迁移前基线，当前接口见[后端模块职责](../../architecture/backend/overview.md)。原方案基于 `main` 的 `af14d233`。本方案承接[后端模块迁移计划](overview.md)中的独立驱动接入，细化[模块职责](../../architecture/backend/overview.md)和 [ADR-0038](../../architecture/decisions.md#adr-0038-后端分层复用与扩展边界)。下文的类型名和阶段安排是实施建议。现行行为以[驱动规格](../../../openspec/specs/acp-driver/spec.md)和[会话执行规格](../../../openspec/specs/session-execution/spec.md)为准。
 
 **目标**　让最小驱动只实现基础对话。需要分叉、审批或附件等功能的驱动按项接入。Auriga 能从声明中判断每项操作支持到什么程度，并能通过公开接口执行。新增一种能力时，已有驱动无需补写无关方法，也无需探测新功能。
 
@@ -195,3 +195,11 @@ struct ForkRequest {
 - 覆盖声明与入口冲突、旧布尔值兼容、跨会话隔离和旧世代结果晚到。验证并发探测合并、恢复不回环、未改项保持缺省，以及临时准入失败不改变能力。
 - 用独立进程与共享守护分别验证取消、释放、长静默和配置换代。验证原生审批选项无损往返、附件越权拒绝、敏感正文不出现在调试输出中。
 - 实施时运行 `cargo test -p auriga-harness-api --locked`、`cargo run -p auriga-harness-api --example independent --locked` 及[跨驱动一致性和依赖门禁](../../../testing/guides/driver-conformance.md)。工作区外编译、三平台测试、[真实 Harness 验收](../../../testing/guides/harness-verification.md)和独立审查分别记录证据。涉及客户端协议时增加版本样本、TypeScript、JSON Schema 和双内核前端验证。
+
+## 6. 后续验证
+
+后续变更 **verify-harness-api-live** 单独跟踪以下证据，当前未完成。启动时以长期套件 HAPI-001 至 HAPI-012 为依据，按受测提交、平台、驱动版本记录。若出现实际行为偏差，另列缺陷和复现条件。
+
+- 真实双轨 HAPI-011。按[实机指南](../../../testing/guides/harness-verification.md)使用隔离目录、临时数据库和合成输入复测。先定位两次 Codex 错误终态，再核对真实 ACP 与 Codex 各自的两轮发送、定向取消、释放、恢复续聊和线缆零覆写。用例结束只清理本次确认创建的资源。保留失败分类及脱敏计数。
+- 平台和隔离。补齐 macOS、Linux 与 Windows 的实机对照、跨节点同名驱动、权限组合及共享守护回收验证，区分 CI 受控驱动与真实进程证据。
+- 独立供应链与安全复核。审核依赖闭包和许可证，覆盖敏感字段哨兵在日志、诊断、协议和展示库的外发检查。按平台列出通过、失败和未执行项，不以静态检查或受控驱动代替实机验收。
