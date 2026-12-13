@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { useAppearance } from "../models";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Settings, ArrowLeft, Archive, Files, Bot, ListChecks, Palette, Folder, PanelRight, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
+import CommandCenter from "./CommandCenter.vue";
+import { Search, Settings, ArrowLeft, Archive, Files, Bot, ListChecks, Palette, Folder, PanelRight, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
 import { ExternalBrowser, type Management } from "../features/sessions";
 import type { DirectoryNode } from "../shared/directory";
 import { TimelineReader } from "../features/timeline";
@@ -12,14 +13,14 @@ import WorkbenchLayout from "./layout/WorkbenchLayout.vue";
 import { sizes } from "./layout/sizing";
 
 const props = defineProps<{ node: DirectoryNode; actions: Management }>();
-const emit = defineEmits<{ leave: []; settings: [node: DirectoryNode, origin: EventTarget | null] }>();
+const emit = defineEmits<{ leave: []; settings: [node: DirectoryNode, origin: EventTarget | null, tab?: string] }>();
 const { state: s } = props.actions;
 const width = ref(window.innerWidth);
 const root = ref<HTMLElement>();
 const left = ref(264);
 const right = ref(340);
 const page = ref("");
-const targetPath = ref<string>();
+const targetPath = ref<string | { path: string }>();
 function locate(path: string, target: EventTarget | null) {
   showStage("文件", target);
   targetPath.value = path;
@@ -96,6 +97,44 @@ watch(() => external.selected, async (row, previous) => {
     (trigger ?? exit.value)?.focus();
   }
 });
+const commands = ref(false);
+const shortcut = /Macintosh|Mac OS X/.test(navigator.userAgent) ? "⌘K" : "Ctrl+K";
+const canOpen = computed(() => !s.listing && !s.submitting && !s.editor && !external.directory && !external.pending);
+const ready = computed(() => !!s.history && !!s.selected && s.selected.generation === s.timeline?.displayGeneration);
+let commandOrigin: HTMLElement | null = null;
+function openCommands(event: Event) {
+  if (!canOpen.value || commands.value || document.querySelector('[role="dialog"]')) return;
+  event.preventDefault();
+  menu.value = "";
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
+  commandOrigin = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  commands.value = true;
+}
+function shortcutKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || event.altKey ||
+      event.shiftKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return;
+  openCommands(event);
+}
+onMounted(() => window.addEventListener("keydown", shortcutKey));
+onBeforeUnmount(() => window.removeEventListener("keydown", shortcutKey));
+watch([() => s.selected?.sessionId, () => s.selected?.generation, () => s.timeline?.index, canOpen],
+  () => { commands.value = false; });
+function openFile(path: string) {
+  commands.value = false;
+  showStage("文件", commandOrigin);
+  targetPath.value = { path };
+}
+function switchStage() {
+  commands.value = false;
+  if (page.value) closeStage();
+  else showStage("任务", commandOrigin);
+}
+function activated() {
+  commands.value = false;
+  search.value = "";
+  closeStage();
+  void nextTick(() => detail.value?.focus());
+}
 const titles = { create: "新建会话", rename: "重命名", archive: "归档会话", restore: "恢复会话", delete: "彻底删除" };
 const form = ref({ title: "", path: "", driver: "", model: "", permissionMode: "" });
 const options = computed(() => s.editor?.drivers?.find(d => d.id === form.value.driver)?.options);
@@ -149,6 +188,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
           <header>
             <button ref="exit" aria-label="返回摘要" :disabled="s.submitting" @click="emit('leave')"><ArrowLeft /></button>
             <strong>{{ node.label }}</strong>
+            <button v-if="!s.selected && !external.directory" aria-label="命令中心" :title="shortcut" :disabled="!canOpen" @click="openCommands"><Search />{{ shortcut }}</button>
             <button aria-label="刷新列表" :disabled="s.listing || s.submitting" @click="actions.list(s.archived)"><RefreshCw /></button>
           </header>
           <button class="primary new" :disabled="s.listing || s.submitting" @click="edit($event, 'create')"><Plus />新建会话</button>
@@ -186,6 +226,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
           <header>
             <button aria-label="返回列表" :disabled="s.submitting" @click="actions.back"><ArrowLeft /></button>
             <strong>{{ s.selected.title || "未命名会话" }}</strong>
+            <button aria-label="命令中心" :title="shortcut" :disabled="!canOpen" @click="openCommands"><Search />{{ shortcut }}</button>
             <button v-if="width < 640" aria-label="打开协作区" @click="showStage('任务', $event.currentTarget)"><PanelRight /></button>
           </header>
           <nav aria-label="会话操作">
@@ -226,6 +267,10 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
         </button>
       </template>
     </WorkbenchLayout>
+    <CommandCenter v-if="commands" :actions="actions" :node="node" :stage="!!page" :ready="ready"
+                   @cancel="commands = false" @session="activated" @file="openFile" @toggle="switchStage"
+                   @create="commands = false; actions.edit('create')"
+                   @settings="tab => { commands = false; emit('settings', node, commandOrigin, tab); }" />
     <ModalFrame v-if="s.editor" :title="titles[s.editor.kind]" @cancel="actions.cancel">
       <form @submit.prevent="actions.submit(form)">
         <p>{{ node.label }}<template v-if="s.editor.target"> · {{ s.editor.target.title || "未命名会话" }}（{{ s.editor.target.sessionId }}）</template></p>

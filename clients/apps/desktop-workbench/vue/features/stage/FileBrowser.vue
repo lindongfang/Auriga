@@ -2,12 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import type { Management } from "../sessions";
 import { parseLineRefSpec } from "../../../code/diff-engine";
+import { commandFile } from "../../shared/commands";
 import { relativeFile } from "../../shared/review";
 import { readDocument, type CodeDocument, type Entry, type Snapshot } from "./files";
 import CodeReview from "./CodeReview.vue";
 
 const props = defineProps<{ actions: Management; session: string;
-  history?: { files: Snapshot[]; index: number } | undefined; returnLabel?: string; target?: string | undefined }>();
+  history?: { files: Snapshot[]; index: number } | undefined; returnLabel?: string; target?: string | { path: string } | undefined }>();
 const emit = defineEmits<{ back: []; cited: [] }>();
 const rows = shallowRef<Entry[]>([]);
 const query = ref("");
@@ -20,7 +21,8 @@ const doc = shallowRef<CodeDocument>();
 const root = ref<HTMLElement>();
 const last = shallowRef<Entry>();
 const isLoading = ref(true);
-const requested = props.target ? parseLineRefSpec("@" + props.target) : undefined;
+const exact = typeof props.target === "object" ? props.target.path : undefined;
+const requested = typeof props.target === "string" ? parseLineRefSpec("@" + props.target) : undefined;
 const filtered = computed(() => rows.value.filter(entry => entry.path.toLowerCase().includes(query.value.toLowerCase())));
 let current: AbortController | undefined;
 let disposed = false;
@@ -42,8 +44,8 @@ onMounted(async () => {
     if (disposed) return;
     rows.value = result.files.filter(file => relativeFile(file.path));
     truncated.value = result.truncated;
-    if (requested) {
-      const entry = rows.value.find(file => file.path === requested.path);
+    if (requested || exact) {
+      const entry = rows.value.find(file => file.path === (exact ?? requested?.path) && (!exact || commandFile(file)));
       if (entry) void open(entry);
       else listError.value = "引用文件不在当前清单中";
     }
@@ -114,7 +116,7 @@ function keydown(event: KeyboardEvent) {
       <strong>{{ opened.path }}</strong>
       <p v-if="warning" role="alert">{{ warning }}</p>
       <CodeReview ref="review" v-else-if="doc" :key="rows.indexOf(opened)" :doc="doc" :entry="opened" :turn="actions.turn"
-                  :initial="requested?.path === opened.path ? requested : null" @cited="emit('cited')" />
+                  :from-command="exact === opened.path" :initial="requested?.path === opened.path ? requested : null" @cited="emit('cited')" />
       <p v-else>正在读取文件…</p>
     </template>
   </div>

@@ -27,6 +27,7 @@ export interface DirectoryNode {
   readonly sessions: readonly {
     readonly sessionId: string;
     readonly workspacePath?: string;
+    readonly gitBranch?: string | null | undefined;
     readonly harnessId?: string;
     readonly generation: string | null;
     readonly title: string | null;

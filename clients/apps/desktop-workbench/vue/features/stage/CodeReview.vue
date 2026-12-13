@@ -6,11 +6,11 @@ import { computeDiffStatBlocks, computeNextLineSelection, foldSplitContext, form
   type ParsedLineRefSpec, type SplitViewSegment } from "../../../code/diff-engine";
 import type { CodeDocument, Entry } from "./files";
 
-const props = defineProps<{ doc: CodeDocument; entry: Entry; turn: Turn | undefined; initial: ParsedLineRefSpec | null }>();
+const props = defineProps<{ fromCommand?: boolean; doc: CodeDocument; entry: Entry; turn: Turn | undefined; initial: ParsedLineRefSpec | null }>();
 const emit = defineEmits<{ cited: [] }>();
 const root = ref<HTMLElement>();
 const search = ref<HTMLInputElement>();
-const split = ref(false);
+const split = ref(!!props.fromCommand && props.doc.deleted);
 const wrap = ref(false);
 const expanded = ref(false);
 const folds = ref<Record<string, boolean>>({});
@@ -144,7 +144,7 @@ onMounted(() => {
   <section ref="root" tabindex="-1" aria-label="代码审阅" @keydown="keydown">
     <div class="tools">
       <button :aria-pressed="!split" @click="split = false">源码</button>
-      <button :aria-pressed="split" :disabled="!changed" @click="split = true">Split</button>
+      <button :aria-pressed="split" :disabled="!changed && !doc.deleted" @click="split = true">Split</button>
       <span v-if="changed">+{{ additions }} −{{ deletions }} <i v-for="(kind, i) in stats" :key="i" :class="kind" /></span>
       <button :aria-pressed="wrap" @click="wrap = !wrap">换行</button>
       <button @click="find">页内搜索</button>

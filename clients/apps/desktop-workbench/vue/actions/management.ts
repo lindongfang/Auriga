@@ -246,6 +246,41 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     await list(state.archived && kind === "delete");
   }
 
+  function commandSession() {
+    const version = selection;
+    const index = state.timeline?.index;
+    const source = state.selected;
+    let closed = false;
+    const valid = () => !closed && !disposed && api.valid() && version === selection && !state.editor &&
+      !state.submitting && !state.listing && index === state.timeline?.index &&
+      (!source || (!!current(source) && current(source)?.workspacePath === source.workspacePath));
+    async function archives() {
+      if (!valid()) return [];
+      const rows = await api.archived();
+      return valid() ? rows : [];
+    }
+    async function jump(row: SessionRow, archived: boolean) {
+      if (!valid()) return false;
+      const rows = archived ? await archives() : activeRows();
+      if (!valid() || (archived && activeRows().some(r => r.sessionId === row.sessionId))) return false;
+      const target = rows.find(r => r.sessionId === row.sessionId && r.generation === row.generation);
+      if (!target) return false;
+      if (source?.sessionId === target.sessionId && state.archived === archived) return true;
+      state.archived = archived;
+      state.archives = archived ? rows : [];
+      state.warning = "";
+      state.feedback = "";
+      void read(target);
+      return true;
+    }
+    async function files() {
+      if (!source || !valid()) return;
+      const result = await api.files(source.sessionId);
+      return valid() ? result : undefined;
+    }
+    return { archives, jump, files, valid, close() { closed = true; } };
+  }
+
   const review = {
     child(scope: string, signal: AbortSignal) {
       if (!selected || disposed || !state.selected || !current(state.selected)) return Promise.resolve(false);
@@ -254,7 +289,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     },
     files: api.files, read: api.readFile, patch: api.patch,
   };
-  return { state, review, external, browse, get turn() { return turn; }, get approvals() { return approvals; },
+  return { state, review, commandSession, external, browse, get turn() { return turn; }, get approvals() { return approvals; },
     dispose, reconcile, read, toggle, reload, list, edit, submit,
     cancel() { if (!state.submitting) state.editor = null; },
     back() { if (!state.submitting) clear(); },

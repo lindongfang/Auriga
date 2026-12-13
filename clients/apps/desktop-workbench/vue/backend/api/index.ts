@@ -210,8 +210,8 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
   };
 }
 
-export function summary({ sessionId, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode }: SessionSummary) {
-  return { sessionId, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, model, permissionMode,
+export function summary({ sessionId, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode }: SessionSummary) {
+  return { sessionId, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, model, permissionMode,
     options: options(capabilities), images: capabilities?.supportsImageAttachments };
 }
 

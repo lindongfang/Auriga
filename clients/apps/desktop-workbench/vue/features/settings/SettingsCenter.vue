@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { settingsSections } from "../../shared/settings";
 import type { Settings } from "../../actions/system";
 import type { DirectoryNode } from "../../shared/directory";
 import { restoreHint, windowsPath } from "../../shared/system";
@@ -18,13 +19,7 @@ const trigger = ref<HTMLButtonElement>();
 const modifier = /Macintosh|Mac OS X/.test(navigator.userAgent) ? "⌘" : "Ctrl";
 const local = computed(() => props.node.settings === "local");
 const basic = computed(() => props.node.settings === "basic");
-const sections = computed(() => [
-  { name: "工作台", tabs: [...(basic.value ? [] : ["通用"]), "外观", "通知", "快捷键"] },
-  { name: "运行环境", tabs: local.value ? ["节点连接", "智能体驱动"] : basic.value ? [] : ["节点连接"] },
-  { name: "远程接入", tabs: local.value ? ["网关服务", "信任设备"] : [] },
-  { name: "系统", tabs: local.value ? ["存储空间", "数据备份", "运行诊断", "关于"] :
-    basic.value ? ["关于"] : ["存储空间", "关于"] },
-]);
+const sections = computed(() => settingsSections(props.node.settings));
 function bytes(n: number) {
   if (n < 1024) return n + " B";
   const unit = Math.min(4, Math.floor(Math.log2(n) / 10));
@@ -125,6 +120,7 @@ watch(() => props.actions, () => { path.value = ""; });
           <h3>Auriga</h3><p>宿主版本 · {{ actions.version }}</p>
         </template>
         <template v-else-if="s.tab === '快捷键'">
+          <p v-if="!basic">{{ modifier }} + K 打开会话命令中心</p>
           <p>{{ modifier }} + , 打开设置</p><p>Esc 逐层返回</p>
           <p>@ 引用工作区文件</p><p>{{ modifier }} + F 搜索审阅代码</p>
         </template>

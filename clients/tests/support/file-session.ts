@@ -1,0 +1,111 @@
+import { expect, type Page } from "@playwright/test";
+
+export async function candidate(page: Page, commands = false) {
+  const errors: string[] = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.on("console", e => { if (e.type() === "error" || e.text().includes("file-marker")) errors.push(e.type()); });
+  await page.addInitScript((rich: boolean) => {
+    const callbacks = new Map<number, (event: unknown) => void>();
+    const listeners = new Map<string, number>();
+    const emit = (name: string, payload: unknown) => callbacks.get(listeners.get("auriga://" + name)!)!({ payload });
+    const remote = { nodeId: "R", label: "远端", status: "connected", grantedScope: "remote_client",
+      connectionGeneration: 1, acceptedFeatures: [] };
+    const row = { sessionId: "a", title: "Atlas", gitBranch: "feat/sessions", workspacePath: "/sample",
+      generation: "g", isRunning: rich };
+    const files = ["src/a.ts", "slow", "removed", "binary", "large", "blob", "@scope/a.ts", "scope/a.ts"].map(path => ({
+      path, changeKind: path === "removed" ? "deleted" : "modified",
+    }));
+    if (rich) {
+      for (let i = 0; i < 90; i++) files.push({ path: "long-list/" + i + ".ts", changeKind: "modified" });
+      for (const path of ["../unsafe", "/root", "test.PNG", "C:/temp", "src/example#L4"]) files.push({ path, changeKind: "modified" });
+      Object.assign(files.find(f => f.path === "binary")!, { isBinary: true });
+    }
+    const calls: string[] = [];
+    let release: (() => void) | undefined;
+    let copied = "";
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async (text: string) => { copied = text; } } });
+    const base = Array.from({ length: 22 }, (_, i) => "row-" + (i + 1)).join("\n");
+    const content = base.replace("row-2\n", "file-marker<img src=x>\n").replace("row-19", "changed");
+    const patch = "@@ -1 +1 @@\n-old\n+past\n";
+    const deliver = (frame: object) => emit("server-frame", frame);
+    const nativeFetch = window.fetch;
+    window.fetch = async (url, init) => {
+      if (!String(url).includes("/nodes/L/")) return nativeFetch(url, init);
+      const text = String(url).endsWith("/new") ? "新版正文" : String(url).endsWith("/old") ? "旧版正文" : patch;
+      return new Response(text);
+    };
+    let delay = false, failure = false;
+    Object.assign(window, {
+      archiveMode(mode: string) {
+        delay = mode === "delay";
+        failure = mode === "fail";
+      },
+      fileProbe(releaseSlow: boolean) {
+        if (releaseSlow) release?.();
+        return { calls, copied };
+      },
+      isTauri: true,
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
+      __TAURI_INTERNALS__: {
+        transformCallback(handler: (data: unknown) => void) {
+          callbacks.set(callbacks.size + 1, handler);
+          return callbacks.size;
+        },
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
+          frame: { type: string; subscriptionId: string; target: { kind: string }; requestId: string;
+            command: { action: string; payload: { sessionId: string; path: string; includeBase: boolean; includeArchived?: boolean } } } }) {
+          if (cmd === "plugin:event|listen") {
+            listeners.set(args.event, args.handler);
+            return args.handler;
+          }
+          if (cmd === "plugin:event|unlisten") return;
+          if (cmd === "desktop_bootstrap_state") return { ...remote, nodeId: "L", grantedScope: "local_owner", connected: true };
+          if (cmd === "desktop_remote_nodes_list") return [];
+          const f = args.frame;
+          if (f.type !== "command") return;
+          const { action, payload } = f.command;
+          calls.push(action);
+          const { sessionId, path } = payload;
+          const data = action === "session_list" ? { sessions: payload.includeArchived
+            ? [{ ...row, archived: true, title: "Stored", sessionId: "arch", gitBranch: "archived/demo", isRunning: false },
+               ...(rich ? [{ ...row, title: "Stale", archived: true }] : [])]
+            : [row, { ...row, title: "Other", sessionId: "b" }] }
+            : action === "session_history_page" ? { sessionId, generation: "g", persistedWatermarkSeq: 1,
+              nextCursorTurn: null, hasWriteGap: false, items: [{ itemKey: "diff", kind: "file_diff", text: "",
+                turnIndex: 1, stamp: { generation: "g", eventSeq: 1, anchorSeq: 1 },
+                fileDiff: { files: [{ path: "src/a.ts", preview: "", kind: "update", truncated: true, diffBlobId: "df" }] } }] }
+            : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] }
+            : action === "workspace_files_list" ? { sessionId, files, truncated: true }
+            : { sessionId, path, isBinary: path === "binary", exceedsSizeLimit: path === "large",
+              ...(path === "blob" ? { contentBlobId: "new", baseContentBlobId: "old" } :
+              { content: path === "removed" ? "" : path === "slow" ? "late" : content,
+                baseContent: payload.includeBase ? base : null }) };
+          const reply = () => deliver({ type: "command_result", requestId: f.requestId,
+            outcome: { status: "ok", response: { action, data } } });
+          if (rich && failure && (payload.includeArchived || action === "workspace_files_list")) {
+            deliver({ type: "command_result", requestId: f.requestId, outcome: { status: "err", category: "invalid_request", message: "file-marker" } });
+          } else if (rich && delay && payload.includeArchived) {
+            release = reply;
+          } else if (path === "slow") release = reply;
+          else reply();
+        },
+      },
+    });
+  }, commands);
+  await page.goto("http://127.0.0.1:4175");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("管理会话").click();
+  await button("Atlas").click();
+  await expect(button(commands ? "停止跟随" : "跟随")).toBeVisible();
+  const probe = (release = false) => page.evaluate(r => (window as Window & {
+    fileProbe(release: boolean): { calls: string[]; copied: string }
+  }).fileProbe(r), release);
+  const stage = page.locator(".stage");
+  const open = async (tab = "文件") => {
+    if (page.viewportSize()!.width < 640) {
+      await button("打开协作区").click();
+      await stage.getByRole("button", { name: tab, exact: true }).click();
+    } else await button(tab).click();
+  };
+  return { open, button, errors, probe, stage };
+}

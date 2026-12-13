@@ -8,7 +8,7 @@ import FileBrowser from "./FileBrowser.vue";
 import type { Snapshot } from "./files";
 import { projectStage } from "./projection";
 
-const props = defineProps<{ timeline: Timeline; page: string; session: string; actions: Management; target?: string | undefined; inspect?: string | undefined }>();
+const props = defineProps<{ timeline: Timeline; page: string; session: string; actions: Management; target?: string | { path: string } | undefined; inspect?: string | undefined }>();
 defineEmits<{ close: []; cited: []; select: [page: string] }>();
 const { view, dispose } = projectStage(props.timeline.index, props.inspect);
 const browser = ref<InstanceType<typeof FileBrowser>>();

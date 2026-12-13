@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { themes, useAppearance } from "./models";
+import { settingsSections } from "./shared/settings";
 import ModalFrame from "./ui/ModalFrame.vue";
 import { windowLifecycle } from "./app/runtime/lifecycle";
 import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, watch } from "vue";
@@ -46,7 +47,7 @@ function dismiss() {
   settings.value?.actions.dispose();
   settings.value = undefined;
 }
-function configure(node: DirectoryNode, target?: EventTarget | null) {
+function configure(node: DirectoryNode, target?: EventTarget | null, requested?: string) {
   if (!node.settings || settings.value?.node === node) return;
   if (target instanceof HTMLElement) target.focus();
   const api = system(node.nodeId, node.epoch);
@@ -57,7 +58,8 @@ function configure(node: DirectoryNode, target?: EventTarget | null) {
     operationNotice.value = scope + "操作结果未知，请重新打开设置核对。";
   });
   settings.value = { node, actions };
-  if (node.settings === "basic") actions.select("外观");
+  if (requested && settingsSections(node.settings).some(group => group.tabs.includes(requested))) actions.select(requested);
+  else if (node.settings === "basic") actions.select("外观");
   else if (tab === "存储空间") void actions.select(tab);
 }
 function keydown(e: KeyboardEvent) {

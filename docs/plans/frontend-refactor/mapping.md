@@ -92,7 +92,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 | [驱动路径、参数、安装指引与环境重载](../../../openspec/specs/desktop-workbench/spec.md#L293) | `HarnessesTab` | `settings/environment` | 重写 | 031、034、038、039、042、046 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | [VDRV-001 至 003](../../../clients/tests/e2e/vue-drivers.spec.ts) | 待核对 |
 | [集成来源、增删权限与远程隔离](../../../openspec/specs/desktop-workbench/spec.md#L388) | `HarnessesTab` | `settings/environment` | 重写 | WHS-001、WHS-002、WHS-003、WHS-004 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | [VDRV-001 至 003](../../../clients/tests/unit/vue-drivers.test.ts) | 待核对 |
 | [诊断、维护与备份路径](../../../openspec/specs/desktop-workbench/spec.md#L302) | `DiagnosticsTab` | `settings/system` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | [VSYS-001 至 003](../../../clients/tests/e2e/vue-system.spec.ts) | 待核对 |
-| [命令中心、快捷键与跨区定位](../../../openspec/specs/desktop-workbench/spec.md#L302) | `CommandCenterModal` | `command-center、shell` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 待核对 |
+| [命令中心、快捷键与跨区定位](../../../openspec/specs/desktop-workbench/spec.md#L302) | `CommandCenterModal` | `command-center、shell` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | [VCMD-001 至 003](../../../testing/guides/vue-workbench.md#会话命令中心) 会话、文件、外观和设置 | 保留旧入口，派生与原生审查待接入 |
 
 ### Vue 文件审阅
 
