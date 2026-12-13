@@ -128,6 +128,7 @@ export class TimelineIndex {
   private publishing = false;
   private costs = counters();
   private pending: SessionTreePendingGates;
+  private delegates: readonly NonNullable<Row["delegation"]>[] = [];
 
   constructor(nodeId: string, sessionId: string, generation: TimelineGenerationToken | null = null) {
     this.base = createEmptySessionTimeline(nodeId, sessionId, generation);
@@ -137,6 +138,7 @@ export class TimelineIndex {
   get version() { return this.revision; }
   get generation() { return this.base.generation; }
   get gates() { return this.pending; }
+  get delegations() { return this.delegates; }
   position(scope: Scope, key: string) { return this.lists.get(scope)?.position(key); }
   get metrics() { return { ...this.costs }; }
 
@@ -211,7 +213,15 @@ export class TimelineIndex {
 
   private refreshGates() {
     this.costs.gatePasses++;
-    this.pending = collectSessionTreePendingGates(this.materialize(true));
+    const state = this.materialize(true);
+    this.pending = collectSessionTreePendingGates(state);
+    const entries: NonNullable<Row["delegation"]>[] = [];
+    const collect = (item: Row) => {
+      if (item.kind === "subagent_delegation" && item.delegation) entries.push(item.delegation);
+    };
+    state.mainItems.forEach(collect);
+    for (const child of Object.values(state.subagentTimelines)) child.items.forEach(collect);
+    this.delegates = entries;
   }
 
   apply(frame: Frame) {

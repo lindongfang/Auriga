@@ -71,7 +71,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 | [增量投影、主子关系与待决聚合](../../../openspec/specs/desktop-workbench/spec.md#L141) | `timeline.ts` | `contract-client、models/timeline` | 重写 | 021 | [contract-client-timeline-recovery](../../../clients/tests/unit/contract-client-timeline-recovery.test.ts) | [增量索引与恢复](../../../clients/tests/unit/vue-timeline.test.ts) 合成验证 | 待核对大历史和跨节点压力 |
 | [工具摘要、分页、审批与取消排队徽标](../../../openspec/specs/desktop-workbench/spec.md#L18) | `components/timeline` | `timeline` | 重写 | 003、004、006、018 | [timeline-cards-and-density](../../../clients/tests/unit/timeline-cards-and-density.test.ts) | [取消徽标与消息操作](../../../clients/tests/e2e/vue-messages.spec.ts) 合成验证 | [工具摘要与分段](../../../clients/tests/e2e/vue-tools.spec.ts) 合成验证，审批另见 VGAT |
 | [安全渲染、流式代码与表格](../../../openspec/specs/desktop-workbench/spec.md#L159) | `MarkdownContent` | `ui/content` | 重写 | 023 | [markdown-renderer](../../../clients/tests/unit/markdown-renderer.test.ts) | [安全 Markdown 与代码复制](../../../clients/tests/e2e/vue-timeline.spec.ts) 合成验证 | 待核对实机剪贴板 |
-| [四档密度、提问、审批与清单](../../../openspec/specs/desktop-workbench/spec.md#L169) | `TimelineView` | `timeline/cards` | 重写 | 023、024、046 | [conversation-timeline](../../../clients/tests/e2e/conversation-timeline.spec.ts) | [提问与审批](../../../clients/tests/e2e/vue-gates.spec.ts) 合成验证 | 待核对完整密度及清单对照，另见 VAPP、VSTG |
+| [四档密度、提问、审批与清单](../../../openspec/specs/desktop-workbench/spec.md#L169) | `TimelineView` | `timeline/cards` | 重写 | 023、024、046 | [conversation-timeline](../../../clients/tests/e2e/conversation-timeline.spec.ts) | [提问与审批](../../../clients/tests/e2e/vue-gates.spec.ts) 合成验证 | [清单进度、快照与委派跳转](../../../clients/tests/e2e/vue-cards.spec.ts) 合成验证，另见 VAPP、VSTG |
 | [顶栏、待介入定位与历史锚点](../../../openspec/specs/desktop-workbench/spec.md#L188) | `ConversationCanvas、PendingAttentionBar` | `conversation` | 重写 | 024、046 | [conversation-canvas](../../../clients/tests/unit/conversation-canvas.test.ts) | [锚点与待办定位](../../../clients/tests/e2e/vue-appearance.spec.ts) 合成验证 | [顶栏与静默](../../../clients/tests/e2e/vue-context.spec.ts) 合成验证 |
 | [网页授权确认与未知请求只读提示](../../../openspec/specs/desktop-workbench/spec.md#L370) | `components/timeline` | `timeline/cards` | 重写 | 047 | [conversation-timeline](../../../clients/tests/e2e/conversation-timeline.spec.ts) | [VGAT-006](../../../clients/tests/e2e/vue-gates.spec.ts) | 待核对 |
 
@@ -117,5 +117,5 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 - 2026-12-13 用户决定暂不新增本机偏好接口。现阶段不迁移或改写旧偏好数据，旧值继承与跨重启恢复仍待完成。
 - 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。[设置导航与系统运维](../../../testing/guides/vue-workbench.md#设置与系统运维)已在候选按四组十二页组织。保留原有字段、权限与数据来源。外观和工作树预选仅限当前窗口。
 - 已确认审阅、原始载荷和任务进入协作区，Esc 逐层返回并还焦。外部会话接管必须补充正文，普通会话仍允许纯附件。参见[外部会话验证说明](../../../testing/guides/vue-workbench.md#外部会话)。
-- 协作区任务页与全局用量单列为原型新增范围，暂无等价旧页面。分别核实清单投影、统计来源与完整性后再建立验收场景。缺少真实数据时标为不可用，不得用局部历史估算全局结果。
+- 协作区任务页沿用已载入的最新主会话清单，见[卡片与协作区验收](../../../testing/guides/vue-workbench.md#卡片与协作区)。全局用量缺少完整来源时标为不可用，不得用局部历史估算全局结果。
 - 入口切换时分别附上双内核、三平台宿主、性能、安全、真实 Harness 和独立验收记录。核对已验证旧版本的回退路径，确保新版本仅含 Vue 入口，单窗口只运行一套订阅与关窗守护。

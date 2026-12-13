@@ -1,31 +1,39 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { X } from "@lucide/vue";
 import type { Timeline } from "../../models";
 import type { Management } from "../sessions";
 import AgentBrowser from "./AgentBrowser.vue";
 import FileBrowser from "./FileBrowser.vue";
 import type { Snapshot } from "./files";
+import { diffStats, progress, stepStatus, type CardTarget } from "../../shared/cards";
 import { projectStage } from "./projection";
 
-const props = defineProps<{ timeline: Timeline; page: string; blocked: string | null; session: string; actions: Management; target?: string | { path: string } | undefined; inspect?: string | undefined }>();
-defineEmits<{ close: []; cited: []; review: [origin: EventTarget | null]; select: [page: string] }>();
+const props = defineProps<{ card?: CardTarget | undefined; timeline: Timeline; page: string; blocked: string | null; session: string; actions: Management; target?: string | { path: string } | undefined; inspect?: string | undefined }>();
+const emit = defineEmits<{ close: []; cited: []; review: [origin: EventTarget | null]; select: [page: string] }>();
 const { view, dispose } = projectStage(props.timeline.index, props.inspect);
 const browser = ref<InstanceType<typeof FileBrowser>>();
 const agents = ref<InstanceType<typeof AgentBrowser>>();
 defineExpose({ escape: () => browser.value ? browser.value.escape() : agents.value?.escape() });
 const close = ref<HTMLButtonElement>();
-const snapshot = shallowRef<{ files: Snapshot[]; index: number }>();
+const local = shallowRef<{ files: Snapshot[]; index: number }>();
+const snapshot = computed(() => {
+  const target = props.card;
+  if (target?.kind !== "file") return local.value;
+  const files = view.diffs.find(row => row.itemKey === target.key &&
+    row.lastItemEventSeq === target.sequence)?.fileDiff?.files;
+  return files?.[target.index] ? { files, index: target.index } : undefined;
+});
 let source: HTMLElement | undefined;
 function review(event: Event, files: Snapshot[], index: number) {
   if (event.currentTarget instanceof HTMLElement) source = event.currentTarget;
-  snapshot.value = { files, index };
+  local.value = { files, index };
 }
 function back() {
-  snapshot.value = undefined;
-  void nextTick(() => source?.focus());
+  if (props.card?.kind === "file") return emit("close");
+  local.value = undefined;
+  void nextTick(() => (source?.isConnected && source.getClientRects().length ? source : close.value)?.focus());
 }
-const status = { completed: "完成", in_progress: "进行中", pending: "待处理", unknown: "未知" };
 onMounted(() => close.value?.focus());
 onBeforeUnmount(dispose);
 </script>
@@ -40,6 +48,7 @@ onBeforeUnmount(dispose);
       <pre v-if="view.item"><code>{{ JSON.stringify(view.item, null, 2) }}</code></pre>
       <p v-else>当前记录不可用</p>
     </template>
+    <p v-else-if="card?.kind === 'file' && !snapshot" role="alert">原文件变更已更新，请返回消息重新打开</p>
     <template v-else>
       <nav v-if="!snapshot">
         <button v-for="tab in ['文件','任务','变更','子代理']" :key="tab" :aria-pressed="page === tab"
@@ -50,27 +59,28 @@ onBeforeUnmount(dispose);
         <p v-if="blocked">{{ blocked }}</p>
       </div>
       <FileBrowser ref="browser" v-if="page === '文件' || snapshot" :session="session" :actions="actions"
-                   :history="snapshot" :return-label="page === '子代理' ? '子代理' : '变更'" :target="target" @back="back" @cited="$emit('cited')" />
+                   :history="snapshot" :return-label="card?.kind === 'file' ? '消息' : page === '子代理' ? '子代理' : '变更'" :target="target" @back="back" @cited="$emit('cited')" />
       <div v-if="page !== '文件'" v-show="!snapshot">
       <p>仅显示已载入的会话记录</p>
       <template v-if="page === '任务'">
         <h3>{{ view.plan?.title }}</h3>
         <p v-if="!view.plan?.items.length">暂无任务清单</p>
+        <p v-else>完成 {{ progress(view.plan.items) }}</p>
         <div v-for="task in view.plan?.items" :key="task.id" class="entry">
-          <small>{{ status[task.status] || "未知" }}</small>{{ task.text }}
+          <small>{{ stepStatus[task.status] || "未知" }}</small>{{ task.text }}
         </div>
       </template>
       <template v-else-if="page === '变更'">
         <p v-if="!view.diffs.some(row => row.fileDiff?.files.length)">暂无文件变更</p>
         <div v-for="row in view.diffs" :key="row.itemKey">
           <details v-for="(file, i) in row.fileDiff?.files" :key="i">
-            <summary>{{ file.path }}<small v-if="file.truncated">预览已截断</small></summary>
+            <summary>{{ file.path || "本轮补丁" }} · <small>{{ diffStats([file]) }}</small></summary>
             <pre>{{ file.preview || "暂无预览" }}</pre>
             <button v-if="row.fileDiff" @click="review($event, row.fileDiff.files, i)">审阅快照</button>
           </details>
         </div>
       </template>
-      <AgentBrowser v-else ref="agents" :actions="actions" :timeline="timeline" :live="view.agents" @file="review" />
+      <AgentBrowser v-else ref="agents" :initial="card?.kind === 'agent' ? card : undefined" @close="emit('close')" :actions="actions" :timeline="timeline" :live="view.agents" @file="review" />
       </div>
     </template>
   </div>

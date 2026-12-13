@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import type { OpenCard } from "../../shared/cards";
 import type { Message, Timeline } from "../../models";
 import type { ApprovalActions } from "../../actions/approval";
 import { validForm } from "../../shared/questions";
 import QuestionForm from "./QuestionForm.vue";
 
-const props = defineProps<{ item: Message; actions: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
+const props = defineProps<{ item: Message; openCard?: OpenCard | undefined; actions: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
 const a = computed(() => props.item.approvalCard);
 const e = computed(() => props.item.elicitationCard);
 const source = computed(() => a.value?.subagentSessionId ?? e.value?.subagentSessionId ?? props.item.subagentSessionId);
+const conflict = computed(() => !!props.item.subagentSessionId && source.value !== props.item.subagentSessionId);
 const canAct = computed(() => props.actions?.eligible(props.item, props.gates) === true);
 const pending = computed(() => (a.value ?? e.value)?.status === "pending");
 const status = computed(() => pending.value && props.actions?.progress(props.item));
@@ -32,6 +34,8 @@ const submit = (action: Parameters<ApprovalActions["submit"]>[1]) => props.actio
 <template>
   <section class="decision" tabindex="-1">
     <small v-if="source">子会话 · {{ source }}</small>
+    <small v-if="source != null && (!source.trim() || conflict)">来源标识不可用</small>
+    <button v-else-if="source && openCard" @click="openCard({ kind: 'agent', scope: source }, $event.currentTarget)">查看来源子代理</button>
     <template v-if="a && !e && item.kind === 'approval_card'">
       <strong>{{ patch ? "补丁审批" : "权限审批" }} · {{ a.toolName }}</strong>
       <pre v-if="item.text">{{ item.text }}</pre>

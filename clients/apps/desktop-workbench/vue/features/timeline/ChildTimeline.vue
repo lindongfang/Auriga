@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
 import type { Timeline, Message } from "../../models";
 import { modes, useAppearance } from "../../models";
+import { runningParents } from "../../shared/cards";
 import { display } from "./display";
 import type { ToolOutput } from "../../actions/management";
 import MessageRow from "./MessageRow.vue";
@@ -12,6 +13,11 @@ const emit = defineEmits<{ file: [event: Event, files: NonNullable<Message["file
 const index = props.timeline.index;
 const mode = ref(useAppearance().mode);
 const gates = shallowRef(index.gates);
+const running = computed(() => {
+  const history = props.timeline.history;
+  void gates.value;
+  return runningParents([...(history?.subagentIndex ?? []), ...index.delegations], history?.sessionId ?? "");
+});
 const message = ref("");
 const limit = ref(WINDOW_SIZE);
 const items = shallowRef<readonly Message[]>([]);
@@ -69,13 +75,13 @@ async function copy() {
   <section aria-label="子代理对话">
     <template v-for="entry in entries" :key="JSON.stringify([entry.kind, entry.key])">
       <template v-if="entry.kind === 'item'">
-        <MessageRow :read-tool="readTool" :cell="cell(entry.item)" readonly-detail :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
+        <MessageRow :running="running" :read-tool="readTool" :cell="cell(entry.item)" readonly-detail :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
         <button v-for="(file, i) in entry.item.fileDiff?.files" :key="i" class="file"
                 @click="entry.item.fileDiff && emit('file', $event, entry.item.fileDiff.files, i)">{{ file.path }}</button>
       </template>
       <details v-else :open="mode === 'expanded'">
         <summary>{{ entry.kind === "compact_work_fold" ? "已执行 " + entry.items.length + " 步工作流" : "只读探索 · " + entry.items.length }}</summary>
-        <MessageRow :read-tool="readTool" v-for="item in entry.items" :key="item.itemKey" :cell="cell(item)" readonly-detail
+        <MessageRow :running="running" :read-tool="readTool" v-for="item in entry.items" :key="item.itemKey" :cell="cell(item)" readonly-detail
                     :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
       </details>
     </template>

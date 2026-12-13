@@ -3,16 +3,17 @@ import type { Timeline, Message } from "../../models";
 
 export function projectStage(index: Timeline["index"], inspect?: string) {
   const view = shallowReactive({
-    agents: [] as NonNullable<Message["delegation"]>[], plan: null as Message["planChecklist"], diffs: [] as Message[], item: undefined as Message | undefined,
+    agents: index.delegations, plan: null as Message["planChecklist"], diffs: [] as Message[], item: undefined as Message | undefined,
   });
   const entries = new Map<string, Message>();
   function update(item: Message) {
     if (inspect === item.itemKey) view.item = item;
-    if (!item.planChecklist && !item.fileDiff && !item.delegation) return entries.delete(item.itemKey);
+    if (!item.planChecklist && !item.fileDiff) return entries.delete(item.itemKey);
     entries.set(item.itemKey, item);
     return true;
   }
   const dispose = index.subscribe(change => {
+    view.agents = index.delegations;
     if (change.kind === "reset") {
       entries.clear();
       view.item = undefined;
@@ -25,7 +26,6 @@ export function projectStage(index: Timeline["index"], inspect?: string) {
     }
     const ordered = [...entries.values()].sort((a, b) =>
       (index.position(null, a.itemKey) ?? 0) - (index.position(null, b.itemKey) ?? 0));
-    view.agents = ordered.flatMap(item => item.delegation ? [item.delegation] : []);
     view.plan = ordered.findLast(item => item.planChecklist)?.planChecklist ?? null;
     view.diffs = ordered.filter(item => item.fileDiff);
   });

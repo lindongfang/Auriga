@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { runningParents, type OpenCard } from "../../shared/cards";
 import { display } from "./display";
 import { useAppearance, type Timeline } from "../../models";
 import { bindWindow, WINDOW_SIZE } from "./window";
@@ -9,13 +10,18 @@ import GateCard from "./GateCard.vue";
 import type { Turn } from "../../actions/turn";
 import type { ApprovalActions } from "../../actions/approval";
 
-const props = defineProps<{ timeline: Timeline; readTool?: ToolOutput | undefined; canLocate?: boolean; turn?: Turn | undefined; model?: string | null | undefined; revisionBlock?: string | null; forkable?: boolean; approvals: ApprovalActions | undefined }>();
+const props = defineProps<{ timeline: Timeline; openCard?: OpenCard; readTool?: ToolOutput | undefined; canLocate?: boolean; turn?: Turn | undefined; model?: string | null | undefined; revisionBlock?: string | null; forkable?: boolean; approvals: ApprovalActions | undefined }>();
 const emit = defineEmits<{ locate: [path: string, origin: EventTarget | null]; earlier: []; fork: [origin: EventTarget | null]; inspect: [key: string, origin: HTMLElement] }>();
 const box = ref<HTMLElement>();
 const content = ref<HTMLElement>();
 const bound = shallowRef<ReturnType<typeof bindWindow>>();
 const pinned = ref(false);
 const appearance = useAppearance();
+const running = computed(() => {
+  const history = props.timeline.history;
+  void bound.value?.state.gates;
+  return runningParents([...(history?.subagentIndex ?? []), ...props.timeline.index.delegations], history?.sessionId ?? "");
+});
 const entries = computed(() => {
   const state = bound.value?.state;
   if (!state) return [];
@@ -167,20 +173,20 @@ onBeforeUnmount(() => {
         <p v-if="timeline.reading && !timeline.history" role="status">正在读取历史…</p>
         <p v-else-if="timeline.history && !bound.state.total">暂无历史消息</p>
         <template v-for="entry in entries" :key="entry.key">
-          <MessageRow :read-tool="readTool" v-if="entry.kind === 'item'" :cell="entry.rows[0]!.cell" :position="entry.rows[0]!.i"
+          <MessageRow :running="running" :open-card="openCard" :read-tool="readTool" v-if="entry.kind === 'item'" :cell="entry.rows[0]!.cell" :position="entry.rows[0]!.i"
                       :can-locate="!!canLocate" @locate="(path, origin) => emit('locate', path, origin)"
                       :forkable="forkable" @fork="emit('fork', $event)" :model="model" :turn="turn" :revision-block="revisionBlock" :expanded="appearance.mode === 'expanded'"
                       :approvals="approvals" :gates="bound.state.gates"
                       @inspect="(key, origin) => emit('inspect', key, origin)" />
           <details v-else class="group">
             <summary :aria-posinset="entry.rows[0]!.i + 1">{{ entry.kind === "compact_work_fold" ? "已执行 " + entry.rows.length + " 步工作流" : "只读探索 · " + entry.rows.length }}</summary>
-            <MessageRow :read-tool="readTool" v-for="{ cell, i } in entry.rows" :key="cell.key" :cell="cell" :position="i"
+            <MessageRow :running="running" :open-card="openCard" :read-tool="readTool" v-for="{ cell, i } in entry.rows" :key="cell.key" :cell="cell" :position="i"
                         :approvals="approvals" :gates="bound.state.gates"
                         @inspect="(key, origin) => emit('inspect', key, origin)" />
           </details>
         </template>
         <button v-if="bound.state.start + WINDOW_SIZE < bound.state.total" @click="jump(bound.state.start + WINDOW_SIZE)">下一组消息</button>
-        <GateCard v-for="item in bound.state.children" :key="item.lastItemEventSeq" class="child-gate"
+        <GateCard :open-card="openCard" v-for="item in bound.state.children" :key="JSON.stringify([item.subagentSessionId, item.itemKey, item.lastItemEventSeq])" class="child-gate"
                   :item="item" :actions="approvals" :gates="bound.state.gates" />
       </div>
     </div>

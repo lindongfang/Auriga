@@ -1,24 +1,28 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import type { Message, Timeline } from "../../models";
+import { reliableAgents, type CardTarget } from "../../shared/cards";
 import { ChildTimeline } from "../timeline";
 import type { Management } from "../sessions";
 import type { Snapshot } from "./files";
 
 type Agent = NonNullable<Message["delegation"]>;
-const props = defineProps<{ timeline: Timeline; live: Agent[]; actions: Management }>();
-const emit = defineEmits<{ file: [event: Event, files: Snapshot[], index: number] }>();
+const props = defineProps<{ initial?: Extract<CardTarget, { kind: "agent" }> | undefined; timeline: Timeline; live: readonly Agent[]; actions: Management }>();
+const emit = defineEmits<{ close: []; file: [event: Event, files: Snapshot[], index: number] }>();
 const summaries = computed(() => [...(props.timeline.history?.subagentIndex ?? []), ...props.live]);
 const unavailable = computed(() => summaries.value.filter(a => !a.delegationId?.trim() || !a.subagentSessionId?.trim()));
-const list = computed(() => {
-  const byId = new Map<string, Agent>();
-  for (const agent of summaries.value) {
-    if (agent.delegationId?.trim() && agent.subagentSessionId?.trim()) byId.set(agent.delegationId, agent);
-  }
-  return [...byId.values()];
+const list = computed(() => reliableAgents(summaries.value, props.timeline.history?.sessionId ?? ""));
+const selected = ref<{ id: string; scope: string }>();
+const agent = computed(() => list.value.find(a => a.delegationId === selected.value?.id &&
+  a.subagentSessionId === selected.value.scope));
+const direct = ref(!!props.initial);
+onMounted(() => {
+  const target = props.initial;
+  if (!target) return;
+  const match = list.value.find(a => a.subagentSessionId === target.scope &&
+    (!target.delegation || a.delegationId === target.delegation));
+  if (match) select(match);
 });
-const selected = ref<string>();
-const agent = computed(() => list.value.find(a => a.delegationId === selected.value));
 const scope = computed(() => agent.value?.subagentSessionId);
 const history = computed(() => {
   const records = props.timeline.history?.subagentTimelines;
@@ -50,7 +54,7 @@ async function load() {
 }
 function select(item: Agent, origin?: EventTarget | null) {
   if (origin instanceof HTMLElement) trigger = origin;
-  selected.value = item.delegationId;
+  selected.value = { id: item.delegationId, scope: item.subagentSessionId };
   void nextTick(() => title.value?.focus());
 }
 watch(scope, id => {
@@ -59,6 +63,7 @@ watch(scope, id => {
   if (id && !history.value?.hasLoadedHistory) void load();
 }, { flush: "sync" });
 function escape() {
+  if (direct.value) { emit("close"); return true; }
   if (!selected.value) return false;
   const index = list.value.findIndex(a => a === agent.value);
   selected.value = undefined;
@@ -79,6 +84,7 @@ function step(e: KeyboardEvent) {
 <template>
   <section ref="root" @keydown="step">
     <template v-if="!agent">
+      <p v-if="direct || selected" role="alert">子代理来源不可用，请返回核对</p>
       <p v-if="!summaries.length">暂无子代理记录</p>
       <p v-for="(item, i) in unavailable" :key="i">{{ item.title || "未命名子代理" }} · {{ item.status }} · 标识不可用</p>
       <button v-for="item in list" :key="item.delegationId" class="agent" @click="select(item, $event.currentTarget)">
@@ -86,7 +92,7 @@ function step(e: KeyboardEvent) {
       </button>
     </template>
     <template v-else>
-      <button @click="escape">返回子代理列表</button>
+      <button @click="direct = false; escape()">返回子代理列表</button>
       <h3 ref="title" tabindex="-1">{{ agent.title || "未命名子代理" }} · {{ agent.status || "未知" }}</h3>
       <small>{{ agent.subagentSessionId }} · [ / ] 切换</small>
       <p v-if="agent.status === 'running'">随主回合统一取消</p>

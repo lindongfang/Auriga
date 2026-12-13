@@ -3,6 +3,7 @@ import { computed, nextTick, ref } from "vue";
 import { messageReferences } from "../../shared/messageReferences";
 import type { ToolOutput } from "../../actions/management";
 import ToolCard from "./ToolCard.vue";
+import { agentStatus, diffStats, progress, stepStatus, type OpenCard } from "../../shared/cards";
 import type { Cell } from "./window";
 import MarkdownText from "../../ui/MarkdownText.vue";
 import type { ApprovalActions } from "../../actions/approval";
@@ -12,8 +13,11 @@ import MessageActions from "./MessageActions.vue";
 import type { Turn } from "../../actions/turn";
 import GateCard from "./GateCard.vue";
 
-const props = defineProps<{ cell: Cell; readTool?: ToolOutput | undefined; canLocate?: boolean; forkable?: boolean; position?: number; model?: string | null | undefined; turn?: Turn | undefined; revisionBlock?: string | null | undefined; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
+const props = defineProps<{ cell: Cell; running?: ReadonlySet<string>; openCard?: OpenCard | undefined; readTool?: ToolOutput | undefined; canLocate?: boolean; forkable?: boolean; position?: number; model?: string | null | undefined; turn?: Turn | undefined; revisionBlock?: string | null | undefined; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
 const item = computed(() => props.cell.item.value);
+const agent = computed(() => item.value.delegation);
+const scope = computed(() => agent.value?.subagentSessionId ?? "");
+const stats = computed(() => diffStats(item.value.fileDiff?.files ?? []));
 const references = computed(() => props.canLocate && item.value.kind === "user_prompt" &&
   item.value.subagentSessionId == null ? messageReferences(item.value.text) : []);
 const emit = defineEmits<{ locate: [path: string, origin: EventTarget | null]; fork: [origin: EventTarget | null]; inspect: [key: string, origin: HTMLElement] }>();
@@ -49,7 +53,7 @@ const kinds: Record<string, string> = {
       <small>诊断</small><div class="body">{{ item.diagnosticNotice?.summary || "暂无诊断摘要" }}</div>
     </template>
     <GateCard v-else-if="item.kind === 'approval_card' || item.kind === 'elicitation_card'"
-              :key="item.lastItemEventSeq" :item="item" :actions="approvals" :gates="gates" />
+              :open-card="openCard" :key="item.lastItemEventSeq" :item="item" :actions="approvals" :gates="gates" />
     <ToolCard v-else-if="item.kind === 'tool_call'" :item="item" :read="readTool" :expanded="expanded" />
     <details :open="expanded" v-else-if="item.kind === 'reasoning_block'">
       <summary>{{ kinds[item.kind] }}<span v-if="item.isComplete === false"> · 进行中</span>
@@ -57,19 +61,28 @@ const kinds: Record<string, string> = {
       <MarkdownText :text="item.text" />
     </details>
     <details v-else-if="item.fileDiff" :open="expanded">
-      <summary>文件变更 · {{ item.fileDiff.files.length }}</summary>
+      <summary>文件变更 · {{ item.fileDiff.files.length }} · {{ stats }}</summary>
       <p v-if="item.text" class="body">{{ item.text }}</p>
       <div v-for="(file, i) in item.fileDiff.files" :key="i">
-        <strong>{{ file.path }}</strong><span v-if="file.truncated"> · 预览已截断</span>
+        <button v-if="openCard" class="jump" @click="openCard({ kind: 'file', key: item.itemKey,
+          sequence: item.lastItemEventSeq, index: i }, $event.currentTarget)">审阅快照 · {{ file.path || "本轮补丁" }}</button>
+        <strong v-else>{{ file.path || "本轮补丁" }}</strong>
+        <small v-if="item.fileDiff.files.length > 1">{{ diffStats([file]) }}</small>
         <pre>{{ file.preview }}</pre>
       </div>
     </details>
     <details v-else-if="item.planChecklist" :open="expanded">
-      <summary>{{ item.planChecklist.title || "任务" }}</summary>
-      <p v-for="task in item.planChecklist.items" :key="task.id">{{ task.text }} · {{ task.status }}</p>
+      <summary>{{ item.planChecklist.title || "任务" }} · {{ progress(item.planChecklist.items) }}</summary>
+      <p v-for="task in item.planChecklist.items" :key="task.id">{{ task.text }} · {{ stepStatus[task.status] || "未知" }}</p>
     </details>
-    <details v-else-if="item.delegation" :open="expanded">
-      <summary>{{ item.delegation.title }} · {{ item.delegation.status }}</summary>
+    <details v-else-if="agent" :open="expanded">
+      <summary>{{ agent.title || "未命名子代理" }} · {{ agentStatus[agent.status] || "未知" }}
+        <span v-if="running?.has(scope)"> · 下级运行中</span>
+        <span v-if="gates.pendingApprovalCountBySubagent[scope]" class="gate"> · 待审批 {{ gates.pendingApprovalCountBySubagent[scope] }}</span>
+        <span v-if="gates.pendingElicitationCountBySubagent[scope]" class="gate"> · 待回答 {{ gates.pendingElicitationCountBySubagent[scope] }}</span>
+      </summary>
+      <small v-if="!scope.trim() || !agent.delegationId?.trim()">标识不可用</small>
+      <button v-else-if="openCard" class="jump" @click="openCard({ kind: 'agent', scope, delegation: agent.delegationId }, $event.currentTarget)">查看子代理</button>
       <div class="body">{{ item.text }}</div>
     </details>
     <template v-else>
@@ -107,5 +120,6 @@ details { border: 1px solid var(--divider); padding: 10px 14px; border-radius: 1
 summary { cursor: pointer; font-size: 13px; color: var(--text-muted); }
 details[open] summary { margin-bottom: 10px; }
 pre { max-height: 196px; overflow: auto; white-space: pre-wrap; font: 13px/1.65 var(--font-mono); }
+.jump { color: var(--accent); padding-block: 6px; text-align: left; max-width: 100%; overflow-wrap: anywhere; }
 .gate { color: var(--warning); margin-block: 6px; }
 </style>

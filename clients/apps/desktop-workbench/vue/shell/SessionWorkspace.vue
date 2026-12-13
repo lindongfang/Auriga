@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { CardTarget } from "../shared/cards";
 import { useAppearance } from "../models";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import CommandCenter from "./CommandCenter.vue";
@@ -22,6 +23,13 @@ const root = ref<HTMLElement>();
 const left = ref(264);
 const right = ref(340);
 const page = ref("");
+const card = ref<CardTarget>();
+function openCard(target: CardTarget, trigger: EventTarget | null) {
+  if (!ready.value || props.node.status !== "ready" || s.readError || s.submitting || external.directory) return;
+  showStage(target.kind === "file" ? "变更" : "子代理", trigger);
+  card.value = target;
+  navigation.value++;
+}
 const targetPath = ref<string | { path: string }>();
 function locate(path: string, target: EventTarget | null) {
   if (!canLocate.value) return;
@@ -61,6 +69,7 @@ function showStage(name: string, target: EventTarget | null, key?: string) {
   if (!s.timeline || !s.selected || !s.history || s.selected.generation !== s.timeline.displayGeneration) return;
   if (target instanceof HTMLElement) origin = target;
   targetPath.value = undefined;
+  card.value = undefined;
   inspectKey.value = key;
   page.value = name;
 }
@@ -322,7 +331,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
               已 {{ s.selected.idleSecs }} 秒无响应
               <button :disabled="!actions.turn.canInterrupt()" @click="actions.turn.submit(true)">中断本轮</button>
             </p>
-            <TimelineReader :read-tool="actions.review.toolOutput" :can-locate="canLocate" @locate="locate" :turn="actions.turn" :revision-block="revisionBlock" :model="s.selected.model"
+            <TimelineReader :open-card="openCard" :read-tool="actions.review.toolOutput" :can-locate="canLocate" @locate="locate" :turn="actions.turn" :revision-block="revisionBlock" :model="s.selected.model"
                             :forkable="forkable && !!s.selected.supportsFork" @fork="openEditor('fork', $event)" :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
                             @inspect="(key, origin) => showStage('消息数据', origin, key)" @earlier="actions.read(s.selected, true)" />
             <ComposerDock v-if="actions.turn" :key="'input-' + s.selected.sessionId" :turn="actions.turn" @locate="locate"
@@ -332,9 +341,9 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
         <div v-else class="empty"><MessageSquare :size="28" />选择会话查看历史快照</div>
       </section>
       <template #stage>
-        <SessionStage ref="stage" v-if="page && s.timeline && s.selected" :key="JSON.stringify([page, inspectKey, targetPath, navigation])"
+        <SessionStage :card="card" ref="stage" v-if="page && s.timeline && s.selected" :key="JSON.stringify([page, inspectKey, targetPath, navigation])"
                       :target="targetPath" :blocked="reviewBlock" @review="startReview" :session="s.selected.sessionId" :actions="actions" @cited="cited"
-                      :page="page" :inspect="inspectKey" :timeline="s.timeline" @close="closeStage" @select="targetPath = undefined; page = $event" />
+                      :page="page" :inspect="inspectKey" :timeline="s.timeline" @close="closeStage" @select="card = undefined; targetPath = undefined; page = $event" />
       </template>
       <template #right>
         <button v-for="tab in pages" :key="tab.name" class="icon" :aria-label="tab.name" :title="tab.name"

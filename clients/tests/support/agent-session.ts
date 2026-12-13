@@ -1,16 +1,18 @@
 import { expect, type Page } from "@playwright/test";
 
-export async function openAgentSession(page: Page, theme = "daylight", sample = false, tools: string[] = []) {
+export async function openAgentSession(page: Page, theme = "daylight", sample = false, tools: string[] = [], scenario?: { root: object[]; agents: object[]; children: Record<string, object[]> }) {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", e => { if (e.type() === "error" || e.text().includes("child-marker")) errors.push(e.type()); });
-  await page.addInitScript(({ rich, tools }: { rich: boolean; tools: string[] }) => {
+  const scenarioData = scenario;
+  await page.addInitScript(({ rich, tools, scenario }: { rich: boolean; tools: string[]; scenario: typeof scenarioData }) => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
     const emit = (payload: object) => callbacks.get(listeners.get("auriga://server-frame")!)!({ payload });
     const a = { delegationId: "id-a", subagentSessionId: "child-a", title: "Research", status: "running", parentAnchorSeq: 1 };
     const b = { ...a, delegationId: "id-b", subagentSessionId: "child-b", title: "Review", status: "completed" };
     const calls: string[] = [];
+    let seq = 30, delay = false;
     let stream = "", copied = "", fail = false;
     let release: (() => void) | undefined;
     const stamp = (n: number) => ({ generation: "g", eventSeq: n, anchorSeq: n });
@@ -43,7 +45,14 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
     }
     Object.defineProperty(navigator, "clipboard", { value: { writeText: async (s: string) => { copied = s; } } });
     Object.assign(window, {
+      cardUpdate(index: number, change: object) {
+        emit({ type: "stream_delta", subscriptionId: stream, frame: {
+          streamId: "root", stamp: { ...stamp(++seq), anchorSeq: index + 3 }, mergeMode: "replace",
+          delta: { itemKey: "k" + index, turnIndex: 2, isComplete: true, textDelta: "", ...change },
+        } });
+      },
       agentProbe(mode: string) {
+        if (mode === "delay") delay = true;
         if (mode === "fail") fail = true;
         if (mode === "release") release?.();
         if (mode === "delegate") emit({ type: "stream_delta", subscriptionId: stream, frame: {
@@ -76,16 +85,16 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
           const { action, payload } = f.command;
           const { sessionId, subagentSessionId: scope, cursorTurn } = payload;
           calls.push(action + "/" + (scope ?? ""));
-          const body = !scope && rich ? main : !scope ? [{ kind: "user_prompt", text: "root-only" }, ...cards]
+          const body = scenario ? (scope ? scenario.children[scope] ?? [] : scenario.root) : !scope && rich ? main : !scope ? [{ kind: "user_prompt", text: "root-only" }, ...cards]
             : scope === "child-b" ? [{ kind: "assistant_message", text: "other-only" }]
             : cursorTurn ? [{ kind: "user_prompt", text: "earlier" }] : child;
-          const items = body.map((row, i) => ({ stamp: stamp(cursorTurn ? 1 : i + 3), itemKey: cursorTurn ? "before" : "k" + i,
+          const items = body.map((row, i) => ({ stamp: stamp(cursorTurn ? 1 : i + 3), itemKey: cursorTurn ? "before" : (scenario && scope ? scope : "k") + i,
             text: "", isComplete: true, turnIndex: 2, subagentSessionId: scope, ...row }));
           const data = action === "session_list" ? { sessions: [
             { sessionId: "root", title: "Atlas", generation: "g", isRunning: true }] }
             : action === "session_history_page" ? { sessionId, generation: "g", subagentSessionId: scope, items,
               nextCursorTurn: !cursorTurn && scope === "child-a" ? 1 : null, persistedWatermarkSeq: 20, hasWriteGap: scope === "child-b" }
-            : { sessionId, generation: "g", subagents: [a, { ...a, delegationId: "no", subagentSessionId: "" }] };
+            : { sessionId, generation: "g", subagents: scenario?.agents ?? [a, { ...a, delegationId: "no", subagentSessionId: "" }] };
           const reply = () => emit({ type: "command_result", requestId: f.requestId,
             outcome: { status: "ok", response: { action, data } } });
           if (scope && fail) {
@@ -94,12 +103,13 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
               outcome: { status: "err", category: "invalid_request", message: "child-marker-error" } });
             return;
           }
-          if (cursorTurn && !release) release = reply;
+          if (scope && delay) { delay = false; release = reply; }
+          else if (cursorTurn && !release) release = reply;
           else reply();
         },
       },
     });
-  }, { rich: sample, tools });
+  }, { rich: sample, tools, scenario: scenarioData });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const probe = (mode = "") => page.evaluate(key => (window as Window & {
