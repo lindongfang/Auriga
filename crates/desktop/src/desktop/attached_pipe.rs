@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use auriga_client::host_paths::HostPaths;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::lock::DirectoryLock;
-use auriga_platform::{HostPaths, PlatformError, spawn_detached_daemon};
+use auriga_platform::{PlatformError, spawn_detached_daemon};
 use auriga_protocol::sideband::StagedBlobInfo;
 
 use crate::validate_blob_id;

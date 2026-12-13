@@ -596,3 +596,43 @@ fn extension_sdk_has_no_runtime_or_host_dependencies() {
     assert!(tree.starts_with("auriga-extension "));
     assert_eq!(tree.lines().count(), 1, "{tree}");
 }
+
+#[test]
+fn platform_sources_keep_host_and_protocol_policy_out() {
+    let mut dirs = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../platform/src")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).expect("platform source") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("read platform source");
+            for marker in [
+                "HostPaths",
+                "control.db",
+                "transcript.db",
+                "join(\"blobs\")",
+                "sign_jws_es256",
+                "auriga-device+jwt",
+                "format_fingerprint_grouped",
+                "ExternalAuthUrl",
+                "validate_external_auth_url",
+                "display_origin",
+                "probe_git_repo",
+                "create_git_worktree",
+                "GIT_TERMINAL_PROMPT",
+                "\"worktree\"",
+            ] {
+                assert!(
+                    !source.contains(marker),
+                    "{} contains upper-layer marker {marker}",
+                    path.display()
+                );
+            }
+        }
+    }
+}

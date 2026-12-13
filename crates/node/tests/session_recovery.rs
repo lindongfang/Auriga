@@ -1,8 +1,8 @@
 //! #515 恢复阶段、实际派发与宿主命令结果。
 mod support;
+use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::ports::blob::BlobLeasePort;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
-use auriga_platform::HostPaths;
 use auriga_protocol::{
     CommandPayload, CommandResponse, ContractErrorCategory, ExternalSessionPromptParams,
     ServerFrame, SessionCreateParams, SessionPromptParams,

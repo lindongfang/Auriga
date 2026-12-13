@@ -15,11 +15,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::validate_blob_id;
+use auriga_client::device_auth::format_fingerprint_grouped;
 use auriga_client::remote::{ConnectFailure, connect_tls13_pinned, map_goodbye_failure};
 use auriga_platform::PlatformError;
-use auriga_platform::keyvault::{
-    KeyPurpose, KeyVaultPolicy, PlatformSigningKey, format_fingerprint_grouped, load_or_init_key,
-};
+use auriga_platform::keyvault::{KeyPurpose, KeyVaultPolicy, PlatformSigningKey, load_or_init_key};
 use auriga_platform::net_watch::{NetworkChangeSink, NetworkChangeWatcher};
 use auriga_protocol::BLOB_HTTP_PREFIX as BLOB_ROUTE_PREFIX;
 use auriga_protocol::sideband::DEFAULT_MAX_EPHEMERAL_BLOB_BYTES;
@@ -2201,7 +2200,8 @@ fn sign_scoped_jws(
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
     let jti = format!("jti-{}-{seq:08x}-{nanos:08x}", std::process::id());
-    key.sign_jws_es256(
+    auriga_client::device_auth::sign_jws_es256(
+        key,
         device_id,
         audience_node_id,
         spki_hex,

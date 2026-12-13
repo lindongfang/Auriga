@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::domain::trust::{
     LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
 };
@@ -16,7 +17,6 @@ use auriga_node::test_support::harness_adapter::{HarnessCommandSpec, HarnessRegi
 use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::login_env::LoginEnvProvider;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
-use auriga_platform::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::ipc::current_os_user_id;
 use auriga_protocol::{
