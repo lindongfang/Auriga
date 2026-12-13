@@ -81,6 +81,8 @@ async function candidate(page: Page) {
     await page.keyboard.press("Control+k");
     await expect(page.getByLabel("搜索命令")).toHaveCount(0);
     await expect(button("启动代码审查")).toHaveCount(0);
+    await expect(button("派生会话")).toHaveCount(0);
+    expect(await calls("session_fork")).toHaveLength(0);
     expect(await calls("session_review")).toHaveLength(0);
     await expect(page.locator("img")).toHaveCount(0);
     expect(await calls("external_session_prompt")).toHaveLength(0);

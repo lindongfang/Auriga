@@ -35,6 +35,10 @@ export interface DirectoryNode {
     readonly queuedInputs?: number;
     readonly pendingApprovals?: number;
     readonly images?: boolean;
+    readonly supportsFork?: boolean;
+    readonly isWorktree?: boolean;
+    readonly worktreePath?: string | null | undefined;
+    readonly worktreeCleaned?: boolean;
     readonly supportsReview?: boolean;
     readonly options?: RunOptions | undefined;
     readonly model?: string | null | undefined;

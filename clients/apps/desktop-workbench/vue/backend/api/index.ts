@@ -1,3 +1,4 @@
+import type { TreeRequest } from "../../shared/worktree";
 import type { NativeRow } from "../../shared/external";
 import { readTextBlob } from "../blob";
 import { relativeFile } from "../../shared/review";
@@ -195,17 +196,22 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
         id: h.harnessId, name: h.displayName || h.harnessId, options: options(h.capabilities, h.defaultPermissionMode),
       }));
     },
-    create(workspacePath: string, harnessId: string, title: string | null, choice: Selection = {}) {
-      return manager.sendCommand(nodeId, id(), "session_create", { workspacePath, harnessId, title, ...choice });
+    fork(sessionId: string, tree: TreeRequest) {
+      return manager.sendCommand(nodeId, id(), "session_fork", { sessionId, useWorktree: true,
+        baseBranch: tree.baseBranch, newBranch: tree.newBranch });
+    },
+    create(workspacePath: string, harnessId: string, title: string | null, choice: Selection = {}, tree?: TreeRequest) {
+      return manager.sendCommand(nodeId, id(), "session_create", { workspacePath, harnessId, title, ...choice,
+        ...(tree && { useWorktree: true, baseBranch: tree.baseBranch, newBranch: tree.newBranch }) });
     },
     rename(sessionId: string, title: string) {
       return manager.sendCommand(nodeId, id(), "session_rename", { sessionId, title });
     },
-    archive(sessionId: string, archived: boolean) {
-      return manager.sendCommand(nodeId, id(), "session_archive", { sessionId, archived, cleanupWorktree: false });
+    archive(sessionId: string, archived: boolean, cleanup = false) {
+      return manager.sendCommand(nodeId, id(), "session_archive", { sessionId, archived, cleanupWorktree: archived && cleanup });
     },
-    remove(sessionId: string) {
-      return manager.sendCommand(nodeId, id(), "session_delete_hard", { sessionId, cleanupWorktree: false });
+    remove(sessionId: string, cleanupWorktree = false) {
+      return manager.sendCommand(nodeId, id(), "session_delete_hard", { sessionId, cleanupWorktree });
     },
     history(sessionId: string, generation: TimelineGenerationToken | null, cursorTurn: number | null, subagentSessionId: string | null = null) {
       return manager.sendCommand(nodeId, id(), "session_history_page", {
@@ -220,8 +226,9 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
   };
 }
 
-export function summary({ sessionId, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode }: SessionSummary) {
-  return { sessionId, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, model, permissionMode,
+export function summary({ sessionId, isWorktree, worktreePath, worktreeCleaned, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode }: SessionSummary) {
+  return { sessionId, isWorktree, worktreePath, worktreeCleaned, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, model, permissionMode,
+    ...(capabilities?.supportsFork === true && { supportsFork: true }),
     ...(capabilities?.supportsReview === true && { supportsReview: true }), options: options(capabilities), images: capabilities?.supportsImageAttachments };
 }
 

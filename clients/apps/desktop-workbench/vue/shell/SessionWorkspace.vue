@@ -3,11 +3,11 @@ import { useAppearance } from "../models";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import CommandCenter from "./CommandCenter.vue";
 import { Search, Settings, ArrowLeft, Archive, Files, Bot, ListChecks, Palette, Folder, PanelRight, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
-import { ExternalBrowser, type Management } from "../features/sessions";
+import { SessionEditor, ExternalBrowser, type Management } from "../features/sessions";
 import type { DirectoryNode } from "../shared/directory";
 import { TimelineReader } from "../features/timeline";
-import { ComposerDock, RunOptions, ReviewDialog } from "../features/conversation";
-import ModalFrame from "../ui/ModalFrame.vue";
+import { ComposerDock, ReviewDialog } from "../features/conversation";
+import { canFork } from "../shared/worktree";
 import { SessionStage } from "../features/stage";
 import WorkbenchLayout from "./layout/WorkbenchLayout.vue";
 import { sizes } from "./layout/sizing";
@@ -78,7 +78,7 @@ const menu = ref("");
 let more: HTMLElement | undefined;
 function optionsFor(path: string, event: Event) {
   if (!(event.currentTarget instanceof HTMLElement) || external.pending) return;
-  more = event.currentTarget.querySelector("button") ?? event.currentTarget;
+  more = event.currentTarget.querySelector<HTMLButtonElement>("button[aria-expanded]") ?? event.currentTarget;
   more.focus();
   menu.value = path;
   void nextTick(() => root.value?.querySelector<HTMLElement>(".import")?.focus());
@@ -162,18 +162,17 @@ function activated() {
   closeStage();
   void nextTick(() => detail.value?.focus());
 }
-const titles = { create: "新建会话", rename: "重命名", archive: "归档会话", restore: "恢复会话", delete: "彻底删除" };
-const form = ref({ title: "", path: "", driver: "", model: "", permissionMode: "" });
-const options = computed(() => s.editor?.drivers?.find(d => d.id === form.value.driver)?.options);
-function selectDriver(driver: string) {
-  if (form.value.driver !== driver) Object.assign(form.value, { driver, model: "", permissionMode: "" });
+const forkable = computed(() => canFork(s.selected, s.archived) && !external.directory);
+let editorOrigin: HTMLElement | null = null;
+function openEditor(kind: Parameters<Management["edit"]>[0], origin: EventTarget | null, path = "") {
+  editorOrigin = origin instanceof HTMLElement ? origin : null;
+  editorOrigin?.focus();
+  commands.value = false;
+  void props.actions.edit(kind, path);
 }
 const exit = ref<HTMLButtonElement>();
 const detail = ref<HTMLElement>();
 onMounted(() => exit.value?.focus());
-watch(() => s.editor?.kind, () => {
-  form.value = { title: s.editor?.target?.title ?? "", path: "", driver: "", model: "", permissionMode: "" };
-});
 watch(() => s.selected?.sessionId, async id => {
   await nextTick();
   if (id) detail.value?.focus();
@@ -193,9 +192,7 @@ function back() {
   else emit("leave");
 }
 function edit(event: Event, kind: Parameters<Management["edit"]>[0]) {
-  // WebKit 的鼠标点击不会自动聚焦按钮，弹窗挂载前先确定返回目标。
-  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
-  void props.actions.edit(kind);
+  openEditor(kind, event.currentTarget);
 }
 const modes = { snapshot: "历史快照", following: "实时跟随", recovering: "正在同步", gap: "同步有缺口", interrupted: "跟随已中断" };
 </script>
@@ -233,6 +230,8 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
           <div v-for="[path, sessions] in groups" :key="path">
             <div v-if="path" class="directory" @contextmenu.prevent="!s.archived && optionsFor(path, $event)">
               <strong :title="path">{{ path }}</strong>
+              <button v-if="!s.archived" :aria-label="'在此新建会话 · ' + path" :disabled="s.submitting || external.pending"
+                      @click="openEditor('create', $event.currentTarget, path)"><Plus /></button>
               <button v-if="!s.archived" :aria-label="'目录更多 · ' + path" :aria-expanded="menu === path"
                       :disabled="s.submitting || external.pending" @click="optionsFor(path, $event)">•••</button>
             </div>
@@ -258,6 +257,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
           </header>
           <nav aria-label="会话操作">
             <button v-if="!s.archived" @click="edit($event, 'rename')">重命名</button>
+            <button v-if="forkable" @click="edit($event, 'fork')">派生会话</button>
             <button v-if="!s.archived" @click="edit($event, 'archive')">归档</button>
             <button v-else @click="edit($event, 'restore')">恢复会话</button>
             <button class="danger" @click="edit($event, 'delete')"><Trash2 />彻底删除</button>
@@ -273,7 +273,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
             <p v-if="s.readError" role="alert">历史读取失败或版本已变化，请重新读取。</p>
             <p v-else-if="s.timeline.mode === 'gap' || s.timeline.mode === 'interrupted'" role="alert">时间线同步中断，内容可能不完整，请重新读取。</p>
             <p v-if="s.history?.hasWriteGap" role="alert">历史存在写入缺口，部分内容可能缺失。</p>
-            <TimelineReader :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
+            <TimelineReader :forkable="forkable && !!s.selected.supportsFork" @fork="openEditor('fork', $event)" :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
                             @inspect="(key, origin) => showStage('消息数据', origin, key)" @earlier="actions.read(s.selected, true)" />
             <ComposerDock v-if="actions.turn" :key="'input-' + s.selected.sessionId" :turn="actions.turn" @locate="locate"
                           :ready="!!s.history && ['snapshot', 'following'].includes(s.timeline.mode)" />
@@ -298,37 +298,9 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
                   :origin="reviewOrigin" :blocked="reviewBlock" @close="reviewing = false" />
     <CommandCenter v-if="commands" :blocked="reviewBlock" @review="startReview(commandOrigin)" :actions="actions" :node="node" :stage="!!page" :ready="ready"
                    @cancel="commands = false" @session="activated" @file="openFile" @toggle="switchStage"
-                   @create="commands = false; actions.edit('create')"
+                   @create="openEditor('create', commandOrigin)" :forkable="forkable" @fork="openEditor('fork', commandOrigin)"
                    @settings="tab => { commands = false; emit('settings', node, commandOrigin, tab); }" />
-    <ModalFrame v-if="s.editor" :title="titles[s.editor.kind]" @cancel="actions.cancel">
-      <form @submit.prevent="actions.submit(form)">
-        <p>{{ node.label }}<template v-if="s.editor.target"> · {{ s.editor.target.title || "未命名会话" }}（{{ s.editor.target.sessionId }}）</template></p>
-        <template v-if="s.editor.kind === 'create'">
-          <label>工作目录<input v-model="form.path" required autocomplete="off" :disabled="s.submitting" /></label>
-          <fieldset :disabled="s.submitting">
-            <legend>驱动</legend>
-            <p v-if="s.editor.error" role="alert">{{ s.editor.error }}</p>
-            <p v-else-if="!s.editor.drivers">正在读取配置…</p>
-            <p v-else-if="!s.editor.drivers.length">此节点没有已启用的驱动。</p>
-            <button v-for="driver in s.editor.drivers" :key="driver.id" type="button"
-                    :aria-pressed="form.driver === driver.id" @click="selectDriver(driver.id)">{{ driver.name }}</button>
-          </fieldset>
-          <RunOptions v-if="options" :key="form.driver" creating :options="options" :disabled="s.submitting"
-                      :model="form.model" :permission="form.permissionMode" @change="(key, value) => form[key] = value" />
-        </template>
-        <label v-if="s.editor.kind === 'create' || s.editor.kind === 'rename'">会话标题<input v-model="form.title" :disabled="s.submitting" /></label>
-        <p v-if="s.editor.kind === 'delete'" class="danger">此操作不可撤销，可能同时删除原生会话记录。保留工作树。</p>
-        <p v-if="s.editor.kind === 'archive'">归档后可从已归档列表恢复。保留工作树。</p>
-        <footer>
-          <button type="button" :disabled="s.submitting" @click="actions.cancel">取消</button>
-          <button type="submit" class="primary" :disabled="s.submitting ||
-            (s.editor.kind === 'rename' && !form.title.trim()) ||
-            (s.editor.kind === 'create' && (!form.path.trim() || !form.driver))">
-            {{ s.submitting ? "提交中…" : "确认" + titles[s.editor.kind] }}
-          </button>
-        </footer>
-      </form>
-    </ModalFrame>
+    <SessionEditor v-if="s.editor" :node="node" :actions="actions" :origin="editorOrigin" />
   </div>
 </template>
 
@@ -358,10 +330,7 @@ p { padding: 8px 4px; }
 .danger, [role="alert"] { color: var(--warning); }
 .meta { flex-wrap: wrap; justify-content: space-between; border-bottom: 1px solid var(--divider); }
 .empty { display: grid; margin: auto; justify-items: center; gap: 12px; }
-form { display: grid; gap: 16px; }
 input { display: block; width: 100%; margin-top: 6px; border: 1px solid var(--divider); border-radius: 6px; padding: 8px; }
-fieldset button { display: inline-flex; background: var(--bg-sidebar); margin: 4px; }
-footer { justify-content: end; }
 .detail-warning { display: none; }
 @media (max-width: 808px) {
   .workspace { display: block; }

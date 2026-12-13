@@ -1,3 +1,4 @@
+import { canFork, managedPath, nativeFork, worktree, type TreeRequest } from "../shared/worktree";
 import type { SessionApi } from "../backend/api";
 import { managementState, type Operation } from "../models/management";
 import type { SessionRow, Selection } from "../shared/directory";
@@ -8,7 +9,8 @@ import { createFeed, type Feed } from "./streams";
 import type { Turn } from "./turn";
 import { approvalActions, approvalsFor, type ApprovalActions } from "./approval";
 
-export interface FormValues extends Selection { title: string; path: string; driver: string }
+export interface FormValues extends Selection { title: string; path: string; driver: string;
+  isolated?: boolean; base?: string; branch?: string; cleanup?: boolean }
 
 export function sessionActions(nodeId: string, api: SessionApi, activeRows: () => readonly SessionRow[],
   background?: Map<string, Feed>, bindTurn?: (feed: Feed) => Turn | undefined) {
@@ -160,15 +162,16 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     return selected.load(feeds.get(selected.row.sessionId) === selected);
   }
 
-  async function edit(kind: Operation) {
+  async function edit(kind: Operation, directory = "") {
     if (disposed || state.editor || state.submitting || state.listing) return;
+    if (kind === "fork" && (external.state.directory || !canFork(state.selected, state.archived))) return;
     if (external.state.directory) clear();
     const target = kind === "create" ? null : state.selected;
     if (kind !== "create" && (!target || !current(target))) return;
     state.feedback = "";
-    const editor = { kind, target, drivers: null, error: "" };
+    const editor = { kind, directory, target, drivers: null, error: "" };
     state.editor = editor;
-    if (kind !== "create") return;
+    if (kind !== "create" && kind !== "fork") return;
     try {
       const drivers = await api.drivers();
       if (state.editor === editor) state.editor = { ...editor, drivers };
@@ -177,18 +180,82 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     }
   }
 
-  async function submit(values: FormValues) {
+  function sameTarget(row: SessionRow) {
+    const live = current(row);
+    return live && live.workspacePath === row.workspacePath && live.harnessId === row.harnessId &&
+      live.worktreePath === row.worktreePath && live.worktreeCleaned === row.worktreeCleaned &&
+      live.isWorktree === row.isWorktree && live.gitBranch === row.gitBranch;
+  }
+
+  async function submit(input: FormValues) {
+    const values = { ...input };
     const editor = state.editor;
-    if (disposed || state.submitting || !editor) return;
+    if (disposed || state.submitting || !editor || !api.valid()) return;
     const { target, kind } = editor;
     const title = values.title.trim();
     if (target && !current(target)) return clear();
-    if (kind === "create" && (!values.path.trim() || !editor.drivers?.some(d => d.id === values.driver))) return;
+    const creating = kind === "create" || kind === "fork";
+    if (creating && !editor.drivers?.some(d => d.id === values.driver)) return;
+    if (kind === "create" && !values.path.trim()) return;
+    const fail = (error: string) => { if (state.editor === editor) state.editor = { ...editor, error }; };
+    const stale = () => fail("会话或驱动已变化，请关闭后重新打开。");
+    const cleanup = values.cleanup === true && (kind === "archive" || kind === "delete");
+    if (cleanup && (!target || !managedPath(target) || !sameTarget(target))) return stale();
+    let tree: TreeRequest | undefined;
+    if (kind === "fork" || (kind === "create" && values.isolated)) {
+      const checked = worktree(target?.workspacePath ?? values.path, values.base ?? "", values.branch ?? "", activeRows());
+      if (typeof checked === "string") return fail(checked);
+      tree = checked;
+    }
     if (kind === "rename" && !title) return;
     state.submitting = true;
     let feedback = "操作已完成";
     try {
-      if (kind === "create") {
+      if (cleanup && target) {
+        if (!state.archived) await api.refresh();
+        const fresh = state.archived ? await api.archived() : activeRows();
+        if (disposed || !api.valid() || state.editor !== editor) return;
+        const refreshed = fresh.find(row => row.sessionId === target.sessionId && row.generation === target.generation);
+        if (!refreshed || !sameTarget(target) || managedPath(refreshed) !== managedPath(target) ||
+            refreshed.workspacePath !== target.workspacePath) return stale();
+      }
+      if (kind === "fork" && target && tree) {
+        const drivers = await api.drivers();
+        if (disposed || state.editor !== editor || !api.valid()) return;
+        const live = current(target);
+        if (!live || !canFork(live, state.archived) || !sameTarget(target) ||
+            nativeFork(live, values.driver) !== nativeFork(target, values.driver) ||
+            !drivers.some(driver => driver.id === values.driver)) return stale();
+        const path = live.workspacePath!;
+        const checked = worktree(path, values.base ?? "", values.branch ?? "", activeRows());
+        if (typeof checked === "string") return fail(checked);
+        const before = new Set(activeRows().map(row => row.sessionId));
+        const native = nativeFork(live, values.driver);
+        const result = native
+          ? await api.fork(live.sessionId, checked)
+          : await api.create(path, values.driver, title || null, {}, checked);
+        if (disposed || !api.valid() || state.editor !== editor) return;
+        const id = "forkedSessionId" in result ? result.forkedSessionId : result.sessionId;
+        if (native !== ("forkedSessionId" in result) || ("forkedSessionId" in result && result.sourceSessionId !== target.sessionId) ||
+            !id?.trim() || before.has(id) || !result.generation?.trim() || result.generation === target.generation) {
+          throw new Error("未确认独立会话");
+        }
+        await api.refresh();
+        if (disposed || !api.valid() || state.editor !== editor) return;
+        if (!sameTarget(target)) return stale();
+        const next = activeRows().find(row => row.sessionId === id && row.generation === result.generation &&
+          row.harnessId === values.driver);
+        state.editor = null;
+        if (!next) {
+          state.warning = "已收到派生回执，列表尚未确认目标，请刷新核对。";
+          return;
+        }
+        state.submitting = false;
+        state.warning = "";
+        state.feedback = "已创建独立会话";
+        void read(next);
+        return;
+      } else if (kind === "create") {
         const choice: Selection = {};
         if (values.model || values.permissionMode) {
           const shown = editor.drivers?.find(d => d.id === values.driver)?.options;
@@ -209,7 +276,17 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
             choice.permissionMode = values.permissionMode;
           }
         }
-        await api.create(values.path.trim(), values.driver, title || null, choice);
+        if (tree) {
+          if (!values.model && !values.permissionMode) {
+            const drivers = await api.drivers();
+            if (disposed || state.editor !== editor || !api.valid()) return;
+            if (!drivers.some(d => d.id === values.driver)) return stale();
+          }
+          const checked = worktree(values.path, values.base ?? "", values.branch ?? "", activeRows());
+          if (typeof checked === "string") return fail(checked);
+          tree = checked;
+        }
+        await api.create(values.path.trim(), values.driver, title || null, choice, tree);
         feedback = "会话已创建";
       } else if (target) {
         const id = target.sessionId;
@@ -218,12 +295,12 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
           if (result.sessionId !== id) throw new Error("会话不匹配");
           feedback = "会话已重命名";
         } else if (kind === "delete") {
-          const result = await api.remove(id);
+          const result = await api.remove(id, cleanup);
           if (result.sessionId !== id || !result.deleted) throw new Error("删除未确认");
           feedback = result.nativeDeleteAttempted && !result.nativeDeleteSucceeded
             ? "会话已删除，原生记录未能删除" : "会话已删除";
         } else {
-          const result = await api.archive(id, kind === "archive");
+          const result = await api.archive(id, kind === "archive", cleanup);
           if (result.sessionId !== id || result.archived !== (kind === "archive")) throw new Error("归档未确认");
           feedback = result.archived ? "会话已归档" : "会话已恢复";
         }

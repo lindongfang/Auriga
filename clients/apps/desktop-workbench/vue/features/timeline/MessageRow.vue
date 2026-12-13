@@ -7,9 +7,9 @@ import type { Timeline, Message } from "../../models";
 import { isRunningOrErrorTimelineItem } from "../../../code/density";
 import GateCard from "./GateCard.vue";
 
-const props = defineProps<{ cell: Cell; position?: number; usage?: Message["turnUsage"] | undefined; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
+const props = defineProps<{ cell: Cell; forkable?: boolean; position?: number; usage?: Message["turnUsage"] | undefined; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
 const item = computed(() => props.cell.item.value);
-const emit = defineEmits<{ inspect: [key: string, origin: HTMLElement] }>();
+const emit = defineEmits<{ fork: [origin: EventTarget | null]; inspect: [key: string, origin: HTMLElement] }>();
 const source = ref<HTMLElement>();
 const menu = ref<HTMLButtonElement>();
 const open = ref(false);
@@ -72,11 +72,17 @@ const kinds: Record<string, string> = {
       <MarkdownText v-if="item.kind === 'assistant_message'" :text="item.text" />
       <div v-else class="body">{{ item.text }}</div>
     </template>
+    <button v-if="forkable && item.kind === 'assistant_message' && item.isComplete" class="fork"
+            @click="emit('fork', $event.currentTarget)">派生当前会话</button>
     <small v-if="usage || item.turnUsage">本轮 {{ (usage ?? item.turnUsage)?.last?.totalTokens ?? "—" }} · 累计 {{ (usage ?? item.turnUsage)?.total?.totalTokens ?? "—" }} tokens</small>
   </article>
 </template>
 
 <style scoped>
+.fork { color: var(--accent); padding: 6px; font-size: 13px; }
+@media (hover: hover) {
+  article:not(:hover):not(:focus-within) .fork { opacity: 0; }
+}
 .inspect { position: sticky; top: 0; background: var(--bg-elevated); border: 1px solid var(--divider);
   padding: 8px 12px; border-radius: 8px; color: var(--accent); }
 article { margin: 16px auto 26px; max-width: var(--reading-width); overflow-wrap: anywhere; }

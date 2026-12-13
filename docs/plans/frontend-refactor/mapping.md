@@ -41,7 +41,7 @@
 | [三栏转五区、抽屉与焦点栈](../../../openspec/specs/desktop-workbench/spec.md#L132) | `WorkbenchShell、escape-stack` | `shell/layout、overlays` | 调整 | 020 | [workbench-shell](../../../clients/tests/e2e/workbench-shell.spec.ts) | 待同步规格 | 待核对 |
 | [会话树、目录置顶、筛选、归档与重连](../../../openspec/specs/desktop-workbench/spec.md#L254) | `WorkbenchSidebar` | `sidebar` | 重写 | 028 | [workbench-sidebar](../../../clients/tests/e2e/workbench-sidebar.spec.ts) | 待验证 | 待核对 |
 | [活跃状态、防跳台、分键草稿与租约](../../../openspec/specs/desktop-workbench/spec.md#L150) | `workbench-store` | `models、actions` | 重写 | 022、040 | [workbench-store](../../../clients/tests/unit/workbench-store.test.ts) | 待验证 | 待核对 |
-| [新建、重命名、派生、归档与删除](../../../openspec/specs/desktop-workbench/spec.md#L272) | `SessionContextMenu、NewSessionModal` | `session` | 重写 | 030、041 | [workbench-sidebar-modals](../../../clients/tests/unit/workbench-sidebar-modals.test.ts) | 待验证 | 待核对 |
+| [新建、重命名、派生、归档与删除](../../../openspec/specs/desktop-workbench/spec.md#L272) | `SessionContextMenu、NewSessionModal` | `session` | 重写 | 030、041 | [workbench-sidebar-modals](../../../clients/tests/unit/workbench-sidebar-modals.test.ts) | [VFRK-001 至 003](../../../testing/guides/vue-workbench.md#会话派生与工作树) 合成桥 | 保留旧入口，真实 Git 另验 |
 | [本机及远程目录浏览](../../../openspec/specs/desktop-workbench/spec.md#L343) | `DirectoryBrowserModal` | `session` | 重写 | 043 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 待验证 | 待核对 |
 | [新建文件夹与嵌套焦点](../../../openspec/specs/desktop-workbench/spec.md#L361) | `DirectoryBrowserModal` | `session、shell/overlays` | 重写 | 045 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 待验证 | 待核对 |
 
@@ -92,7 +92,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 | [驱动路径、参数、安装指引与环境重载](../../../openspec/specs/desktop-workbench/spec.md#L293) | `HarnessesTab` | `settings/environment` | 重写 | 031、034、038、039、042、046 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | [VDRV-001 至 003](../../../clients/tests/e2e/vue-drivers.spec.ts) | 待核对 |
 | [集成来源、增删权限与远程隔离](../../../openspec/specs/desktop-workbench/spec.md#L388) | `HarnessesTab` | `settings/environment` | 重写 | WHS-001、WHS-002、WHS-003、WHS-004 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | [VDRV-001 至 003](../../../clients/tests/unit/vue-drivers.test.ts) | 待核对 |
 | [诊断、维护与备份路径](../../../openspec/specs/desktop-workbench/spec.md#L302) | `DiagnosticsTab` | `settings/system` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | [VSYS-001 至 003](../../../clients/tests/e2e/vue-system.spec.ts) | 待核对 |
-| [命令中心、快捷键与跨区定位](../../../openspec/specs/desktop-workbench/spec.md#L302) | `CommandCenterModal` | `command-center、shell` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | [VCMD-001 至 003](../../../testing/guides/vue-workbench.md#会话命令中心) 会话、文件、外观和设置 | 保留旧入口，派生待接入，原生审查见 VREV-001 至 003 |
+| [命令中心、快捷键与跨区定位](../../../openspec/specs/desktop-workbench/spec.md#L302) | `CommandCenterModal` | `command-center、shell` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | [VCMD-001 至 003](../../../testing/guides/vue-workbench.md#会话命令中心) 会话、文件、外观和设置 | 保留旧入口，派生见 VFRK-001，原生审查见 VREV-001 至 003 |
 
 ### Vue 文件审阅
 

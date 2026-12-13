@@ -8,8 +8,8 @@ import type { DirectoryNode, SessionRow } from "../shared/directory";
 import { settingsSections } from "../shared/settings";
 import ModalFrame from "../ui/ModalFrame.vue";
 
-const props = defineProps<{ actions: Management; node: DirectoryNode; stage: boolean; blocked: string | null; ready: boolean }>();
-const emit = defineEmits<{ cancel: []; review: []; create: []; session: []; settings: [tab: string]; file: [path: string]; toggle: [] }>();
+const props = defineProps<{ actions: Management; node: DirectoryNode; stage: boolean; forkable: boolean; blocked: string | null; ready: boolean }>();
+const emit = defineEmits<{ cancel: []; fork: []; review: []; create: []; session: []; settings: [tab: string]; file: [path: string]; toggle: [] }>();
 const appearance = useAppearance();
 const scope = props.actions.commandSession();
 const archived = shallowRef<readonly SessionRow[]>([]);
@@ -49,6 +49,7 @@ async function jump(row: SessionRow, stored: boolean) {
 }
 const commands = computed(() => [
   { id: "create", label: "新建项目会话", hint: "会话", run: () => emit("create") },
+  ...(props.forkable ? [{ id: "fork", label: "派生会话", hint: "Fork · 独立工作树", run: () => emit("fork") }] : []),
   ...(props.blocked !== null ? [{ id: "review", label: "启动代码审查", hint: props.blocked || "当前会话",
     run: () => { if (!props.blocked) emit("review"); } }] : []),
   ...(props.ready ? [{ id: "stage", label: props.stage ? "关闭协作区" : "打开协作区", hint: "工作台", run: () => emit("toggle") }] : []),

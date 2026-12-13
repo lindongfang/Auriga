@@ -7,8 +7,8 @@ import MessageRow from "./MessageRow.vue";
 import GateCard from "./GateCard.vue";
 import type { ApprovalActions } from "../../actions/approval";
 
-const props = defineProps<{ timeline: Timeline; approvals: ApprovalActions | undefined }>();
-const emit = defineEmits<{ earlier: []; inspect: [key: string, origin: HTMLElement] }>();
+const props = defineProps<{ timeline: Timeline; forkable?: boolean; approvals: ApprovalActions | undefined }>();
+const emit = defineEmits<{ earlier: []; fork: [origin: EventTarget | null]; inspect: [key: string, origin: HTMLElement] }>();
 const box = ref<HTMLElement>();
 const content = ref<HTMLElement>();
 const bound = shallowRef<ReturnType<typeof bindWindow>>();
@@ -167,7 +167,7 @@ onBeforeUnmount(() => {
         <p v-else-if="timeline.history && !bound.state.total">暂无历史消息</p>
         <template v-for="entry in entries" :key="entry.key">
           <MessageRow v-if="entry.kind === 'item'" :cell="entry.rows[0]!.cell" :position="entry.rows[0]!.i"
-                      :usage="entry.usage" :expanded="appearance.mode === 'expanded'"
+                      :forkable="forkable" @fork="emit('fork', $event)" :usage="entry.usage" :expanded="appearance.mode === 'expanded'"
                       :approvals="approvals" :gates="bound.state.gates"
                       @inspect="(key, origin) => emit('inspect', key, origin)" />
           <details v-else class="group">
