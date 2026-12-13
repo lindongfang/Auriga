@@ -14,7 +14,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | WP1 | PLAT-001、PLAT-002、PLAT-003、PLAT-025、PLAT-029 和 SC3 宿主路径和入口工具 | none | coder | crates/node、crates/client、crates/desktop、crates/platform、docs/architecture/backend | 迁移布局、日志、密钥和指纹，覆盖探锁与附着 | PV2 |
 | WP2 | SC1、SC4 解除 Node 生产边 | WP1 | coder | crates/node、crates/client、crates/desktop、crates/platform、crates/protocol、Cargo.lock、docs/architecture | 附件分工、同包 CLI、测试迁移和依赖反例 | PV2、PV3 |
-| WP3 | SC2、SC5 独立传输及桌面迁移 | WP2 | coder | crates/client、crates/desktop、crates/node/tests、Cargo.toml、Cargo.lock、testing、.github/workflows/ci.yml、docs | 特性矩阵、远程接口、回归后清退依赖与更新拓扑 | PV3、PV4、PV5 |
+| WP3 | SC2、SC5 独立传输及桌面迁移 | WP2 | coder | crates/client、crates/desktop、clients/apps/desktop-workbench/src/workbench、clients/tests/unit、clients/packages/contract-client/src/transport.ts、crates/node/tests、Cargo.toml、Cargo.lock、testing、.github/workflows/ci.yml、docs | 特性矩阵、远程接口、回归后清退依赖与更新拓扑 | PV3、PV4、PV5 |
 | WP4 | SC1 至 SC5 集成交付 | WP3 | tester、reviewer、主执行者 | openspec/changes/decouple-client-node/plan.md、openspec/changes/decouple-client-node/tasks.md | 独立验收与检视摘要 | PV1 至 PV5 |
 
 ## Merge Order
@@ -43,7 +43,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 附着和特性 [Lens-Contract] 握手与恢复 [Lens-Security] 旁路和密钥 [Lens-Frontend] 桥接 [Lens-Governance] 依赖图及验收真实性 | PV1 通过，R1 零有效高危或销单后完成唯一 R2 收敛 | passed | `ea934a25` 加本地架构草稿及本变更六份产物。PV1 通过（14 例）。R1 -> R2 (clean-pass)，R1 两项 major 与一项 minor 均经原审查者销单，R2 Tech/Sec 与 Spec/QA 各 0 findings |
-| 集成交付门禁 | 独立 tester 与双视角 reviewer | [Lens-Platform] 三平台 [Lens-Contract] 断线 [Lens-Security] 授权和清理 [Lens-Frontend] 双内核 [Lens-Governance] 编译闭包与实测 | 同一提交必需用例通过，阻断问题按两步规则闭环 | pending | 待独立验收与审查 |
+| 集成交付门禁 | 独立 tester 与双视角 reviewer | [Lens-Platform] 三平台 [Lens-Contract] 断线 [Lens-Security] 授权和清理 [Lens-Frontend] 双内核 [Lens-Governance] 编译闭包与实测 | 同一提交必需用例通过，阻断问题按两步规则闭环 | pending | 07e47d9b 首轮发现 5 项 major（含重复），待复核修复提交 |
 
 ## Main E2E
 
@@ -68,15 +68,30 @@ mode: required
 | DCN-TS-01 | R1 Tech/Sec | major | 规划 | 现行共享布局规格与路径用例未迁移 | 规划修订 | closed | R1 原审查者增量复核通过 |
 | DCN-TS-02 | R1 Tech/Sec | major | 规划 | 上传写入、服务端刷新与提交后断线未闭环 | 规划修订 | closed | R1 原审查者增量复核通过 |
 | DCN-QA-01 | R1 Spec/QA | minor | 规划 | 网关和桌面响应码观测点混合 | 规划修订 | closed | R1 原审查者增量复核通过 |
+| DCN-ITS-01 / DCN-IQA-01 | R1 双审 | major | 07e47d9b | 旧代事件污染同节点新连接 | 本轮修复 | open | 桌面桥接双向携带代际 |
+| DCN-ITS-02 | R1 Tech/Sec | major | 07e47d9b | 受阻写入阻断取消和探活 | 本轮修复 | open | 受限双工流 |
+| DCN-IQA-02 | R1 Spec/QA | major | 07e47d9b | 监听未就绪时请求抢跑 | 本轮修复 | open | 延迟注册 |
+| DCN-IQA-03 / T-DCN-01 | R1 Spec/QA、tester | major | 07e47d9b | 租约断点与恢复链证据不足 | 本轮修复 | open | 补充定向验证，保留未执行项 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| 5 项 PLAT 与 9 项 DCN | 独立 tester | 无 | not-run | 以干净的实施提交为准，独立验收待执行 |
+| PLAT-001、002、003、DCN-001 | 独立 tester | 07e47d9b | passed | Windows 路径、账户、17 项依赖门禁及同包构建，见 tester-index.log |
+| PLAT-025、029、DCN-002 至 004 | 独立 tester | 07e47d9b | not-run | Windows 已覆盖附着、6 个独立消费者构建及反例、日志和密钥子链。缺双入口完整矩阵、进程内独立复编、嵌入日志和系统密钥不可用组合 |
+| DCN-005 至 009 | 独立 tester | 07e47d9b | not-run | Windows M3/M4 通过 12 项，3 项忽略。覆盖 DAEM-009、020 与 RMTG-003。共享删除、授权组合、回写断点和联合恢复未全部实测 |
+| 全部 | 独立 tester | 07e47d9b | not-run | Linux、macOS 及完整正式桌面主链未执行，Windows 分段证据不能代签整例 |
 
 开发自测在 Windows 完成。生产闭包门禁迁移前因 Node 到 Client 的普通依赖失败，迁移后 17 项依赖检查通过。初次非阻塞上传 512 KiB 超时，分块后最大 16 MiB、两端拒读、取消及租约到期回归通过。清退网络直依赖前后两轮桌面 M3/M4 各通过 12 项，3 项标记忽略的发布与真实驱动探针未执行。
 
 工作区外 6 组消费者通过。全仓规范、前端静态与 189 项单测通过。默认 16 路并发下 8 项 WebKit 超时，使用 `npm --prefix clients run test:e2e -- --workers=4` 重跑 114 项全通过。隔离构建目录内 `npm run build:rust` 和 `npm run check:rust` 通过。macOS、Linux 未在本机执行。以上仅为开发自测，不代签独立验收。
+
+集成 R1 修复的 Windows 自测补充如下。
+
+- DCN-005 在真实本机流通过 TrustGate 且暂存成功后触发停机标记，断言回写报错、到期前文件可读、到期后清除。
+- DCN-008 在 DESK-011 使用本机和真实远端同号查询与 Watch，核对不同会话数量后分别退订。延迟监听在修复前错误就绪，修复后桥接拒绝旧代断线、迟到帧及串节点投递。
+- DCN-009 在本机管道与受控 TLS 1.3 WSS 对端断开未确认命令，检查恢复仅重订阅并使用已应用游标。WSS 对端逐连接核对一次 Hello，重发位置 5 和 6 时只交付 6，Watch 重新接受低版本快照。受控对端不承担真实网关鉴权验收。单字节双工流在修复前超时挂起，修复后写阻塞可按期退出及取消。
+- 静态检查、190 项前端单测、Client native 15 项、全工作区 Clippy 与构建通过。双内核初跑 4 项 WKBN-054 因测试宿主未换代失败，按生产连接池规则更新测试宿主，保留原断言。重新构建预览后两内核双视口 4 项均通过。
+- 为复核清退前后等价性，在同一修复代码上依次套用 a44aa3a7 的桌面依赖清单和当前锁定清单，M3/M4 两轮各通过 13 项，忽略 3 项。见 equivalence.log。
 
 原始日志仅存 `testing/runs/decouple-client-node/`。

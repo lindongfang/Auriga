@@ -131,7 +131,7 @@ impl Default for RemotePoolOptions {
 /// 主窗口远程事件发射抽象（解耦 Tauri `AppHandle` 便于端到端测试）。
 pub trait RemoteEventEmitter: Send + Sync + 'static {
     /// 定向向主窗口发射远程服务端协议控制帧。
-    fn emit_remote_frame(&self, node_id: &str, frame: &ServerFrame);
+    fn emit_remote_frame(&self, node_id: &str, _generation: u64, frame: &ServerFrame);
     /// 定向向主窗口发射远程节点连接状态快照。
     fn emit_remote_node_state(&self, snapshot: &RemoteNodeSnapshot);
 }
@@ -141,7 +141,7 @@ pub trait RemoteEventEmitter: Send + Sync + 'static {
 pub struct NoopRemoteEventEmitter;
 
 impl RemoteEventEmitter for NoopRemoteEventEmitter {
-    fn emit_remote_frame(&self, _node_id: &str, _frame: &ServerFrame) {}
+    fn emit_remote_frame(&self, _node_id: &str, _generation: u64, _frame: &ServerFrame) {}
 
     fn emit_remote_node_state(&self, _snapshot: &RemoteNodeSnapshot) {}
 }
@@ -478,6 +478,7 @@ impl NetworkChangeSink for PoolNetWatchSink {
 
 /// 桌面端多节点远程客户端池：管理设备身份、2A 配对、TLS 1.3 SPKI 固定长连接、方案 A+ 探活及安全 `Blob` 代理。
 pub struct RemoteNodePool {
+    next_generation: AtomicU64,
     data_dir: std::path::PathBuf,
     key_policy: DesktopDeviceKeyPolicy,
     options: RemotePoolOptions,
@@ -556,6 +557,7 @@ impl RemoteNodePool {
             emitter: Arc::new(RwLock::new(emitter)),
             device_key: Mutex::new(None),
             device_key_error: Mutex::new(None),
+            next_generation: AtomicU64::new(1),
             nodes: Arc::new(Mutex::new(nodes_map)),
             pairing_sessions: Mutex::new(HashMap::new()),
             pool_cancel,
@@ -677,9 +679,9 @@ impl RemoteNodePool {
         }
     }
 
-    fn emit_frame(&self, node_id: &str, frame: &ServerFrame) {
+    fn emit_frame(&self, node_id: &str, generation: u64, frame: &ServerFrame) {
         if let Ok(g) = self.emitter.read() {
-            g.emit_remote_frame(node_id, frame);
+            g.emit_remote_frame(node_id, generation, frame);
         }
     }
 
@@ -1040,7 +1042,7 @@ impl RemoteNodePool {
     ///
     /// URL 非法或写入 `desktop_client.json` 失败时返回错误。
     pub fn upsert_saved_node(&self, saved: &SavedRemoteNode) -> Result<(), String> {
-        let entry = ManagedNodeEntry::from_saved(saved.clone())?;
+        let mut entry = ManagedNodeEntry::from_saved(saved.clone())?;
         let mut cfg = load_desktop_client_config(&self.data_dir)?;
         if let Some(existing) = cfg
             .remote_nodes
@@ -1062,6 +1064,7 @@ impl RemoteNodePool {
             prev.authority = entry.authority;
             prev.server_host = entry.server_host;
         } else {
+            entry.connection_generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
             nodes.insert(entry.saved.node_id.clone(), entry);
         }
         Ok(())
@@ -1132,7 +1135,7 @@ impl RemoteNodePool {
         entry.task_cancel = CancellationToken::new();
         entry.desired_connected = true;
         entry.reconnect_task_active = false;
-        entry.connection_generation = entry.connection_generation.saturating_add(1);
+        entry.connection_generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         entry.status = RemoteNodeConnectionStatus::Connecting;
         entry.disconnect_category = None;
         entry.error_message = None;
@@ -1268,7 +1271,7 @@ impl RemoteNodePool {
             };
             entry.desired_connected = false;
             entry.reconnect_task_active = false;
-            entry.connection_generation = entry.connection_generation.saturating_add(1);
+            entry.connection_generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
             entry.task_cancel.cancel();
             if let Some(active) = entry.active.take() {
                 entry.ping_sent_total = entry
@@ -1276,7 +1279,6 @@ impl RemoteNodePool {
                     .saturating_add(active.ping_sent_count.load(Ordering::Acquire));
                 let tx = active.cmd_tx.clone();
                 let cancel = active.cancel.clone();
-                // 尽量通知底层泵发送 Close 帧后退出。
                 drop(tx);
                 cancel.cancel();
             }
@@ -1327,7 +1329,7 @@ impl RemoteNodePool {
         Ok(())
     }
 
-    /// 启用本机宿主后立即排查并踢除池内相同 `nodeId` 的自连远程连接（发送 WS Close 帧并停止重连）。
+    /// 启用本机宿主后立即排查并踢除池内相同 `nodeId` 的自连远程连接（取消连接并停止重连）。
     pub fn disconnect_self_loopback(&self, local_node_id: &str) {
         self.mark_self_loopback(
             local_node_id,
@@ -1346,7 +1348,7 @@ impl RemoteNodePool {
             };
             entry.desired_connected = false;
             entry.reconnect_task_active = false;
-            entry.connection_generation = entry.connection_generation.saturating_add(1);
+            entry.connection_generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
             entry.task_cancel.cancel();
             if let Some(active) = entry.active.take() {
                 entry.ping_sent_total = entry
@@ -1370,6 +1372,28 @@ impl RemoteNodePool {
     ///
     /// 节点未就绪、未知或发送队列关闭时返回脱敏错误。
     pub fn send_frame(&self, node_id: &str, frame: ClientFrame) -> Result<(), String> {
+        self.enqueue_frame(node_id, None, frame)
+    }
+
+    /// 向桌面桥接绑定的连接发送帧。
+    ///
+    /// # Errors
+    /// 旧连接、节点不可用或队列已满时拒绝。
+    pub fn send_frame_for_generation(
+        &self,
+        node_id: &str,
+        generation: u64,
+        frame: ClientFrame,
+    ) -> Result<(), String> {
+        self.enqueue_frame(node_id, Some(generation), frame)
+    }
+
+    fn enqueue_frame(
+        &self,
+        node_id: &str,
+        generation: Option<u64>,
+        frame: ClientFrame,
+    ) -> Result<(), String> {
         let tx = {
             let nodes = self
                 .nodes
@@ -1378,6 +1402,9 @@ impl RemoteNodePool {
             let Some(entry) = nodes.get(node_id) else {
                 return Err(format!("未知远程节点：{node_id}"));
             };
+            if generation.is_some_and(|g| g != entry.connection_generation) {
+                return Err("远程连接已更换".into());
+            }
             if entry.status != RemoteNodeConnectionStatus::Connected {
                 return Err(format!("远程节点 {node_id} 当前未连接"));
             }
@@ -1862,7 +1889,7 @@ impl RemoteNodePool {
                             entry.connection_generation == generation && entry.active.is_some()
                         });
                     if current {
-                        pool.emit_frame(&node_id, frame);
+                        pool.emit_frame(&node_id, generation, frame);
                     }
                 },
                 || pool.relative_ms_now(),

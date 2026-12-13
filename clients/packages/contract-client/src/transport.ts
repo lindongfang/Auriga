@@ -685,7 +685,12 @@ export class FrameSessionTransport implements SessionTransportPort {
     this.pendingCommands.clear();
     for (const [requestId, entry] of pending) {
       entry.reject(
-        new ContractCommandError("internal_unavailable", requestId, entry.action, reason),
+        new ContractCommandError(
+          "internal_unavailable",
+          requestId,
+          entry.action,
+          `命令未收到确认，执行结果未知。${reason}`,
+        ),
       );
     }
 

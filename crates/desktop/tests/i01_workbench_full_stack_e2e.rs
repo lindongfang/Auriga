@@ -111,7 +111,7 @@ impl RecordingRemoteEmitter {
 }
 
 impl RemoteEventEmitter for RecordingRemoteEmitter {
-    fn emit_remote_frame(&self, node_id: &str, frame: &ServerFrame) {
+    fn emit_remote_frame(&self, node_id: &str, _generation: u64, frame: &ServerFrame) {
         self.frames
             .lock()
             .expect("frames lock")

@@ -180,7 +180,7 @@ impl RecordingRemoteEmitter {
 }
 
 impl RemoteEventEmitter for RecordingRemoteEmitter {
-    fn emit_remote_frame(&self, node_id: &str, frame: &ServerFrame) {
+    fn emit_remote_frame(&self, node_id: &str, _generation: u64, frame: &ServerFrame) {
         self.frames
             .lock()
             .expect("frames lock")
@@ -615,6 +615,8 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
         assert!(Instant::now() < dl, "两台远程节点各自隔离命令响应超时");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+
+    assert_same_ids_isolated(&local_slot.current(), &pool, &node_b_id, &emitter).await;
 
     // 3. 异常分类与禁止盲目自动重连（auto_reconnect_attempts == 0）
     // 3a) SPKI 篡改拒连 -> TlsSpkiMismatch
@@ -1302,6 +1304,7 @@ async fn desk_013_scheme_a_plus_single_flight_probe_and_fallback() {
         .await
         .expect("poll B");
 
+    let gen_a_initial = pool.node_snapshot(&id_a).expect("A").connection_generation;
     let gen_b_initial = pool.node_snapshot(&id_b).expect("B").connection_generation;
 
     // 等过 250ms 最近入站抑制窗
@@ -1345,6 +1348,16 @@ async fn desk_013_scheme_a_plus_single_flight_probe_and_fallback() {
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
 
+    assert!(
+        pool.send_frame_for_generation(
+            &id_a,
+            gen_a_initial,
+            ClientFrame::Unsubscribe {
+                subscription_id: "stale".into()
+            }
+        )
+        .is_err()
+    );
     // 2. 连续 5 次调用 probe_all_connections 严格受 single-flight 钳制（对节点 B 仅增发 1 次 Ping）
     tokio::time::sleep(Duration::from_millis(320)).await;
     proxy_a.set_blackhole(true);
@@ -1416,34 +1429,11 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
     use hyper::server::conn::http1;
     use hyper::service::service_fn;
     use hyper_util::rt::TokioIo;
-    use rustls::ServerConfig;
-    use rustls::pki_types::PrivateKeyDer;
-    use tokio_rustls::TlsAcceptor;
     use tokio_tungstenite::tungstenite::Message;
     use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
     use tokio_tungstenite::tungstenite::protocol::Role;
 
-    let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("kp");
-    let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
-        .expect("params")
-        .self_signed(&kp)
-        .expect("self signed");
-    let cert_der = cert.der().clone();
-    let spki_der = extract_cert_spki_der(cert_der.as_ref()).expect("spki");
-    let spki_hex = sha256_hex(&spki_der);
-
-    let key_der = PrivateKeyDer::try_from(kp.serialize_der()).expect("key der");
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut srv_cfg = ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .expect("tls13")
-        .with_no_client_auth()
-        .with_single_cert(vec![cert_der], key_der)
-        .expect("single cert");
-    srv_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let acceptor = TlsAcceptor::from(Arc::new(srv_cfg));
-
+    let (acceptor, spki_hex) = test_tls_acceptor();
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let mock_node_id = "node_bounds_test_server".to_owned();
@@ -1595,24 +1585,7 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
     srv_task.abort();
 
     // 2. 专用测试 >2 MiB Blob 413（不向 WS 发送超大帧）
-    let kp2 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("kp2");
-    let cert2 = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
-        .expect("p2")
-        .self_signed(&kp2)
-        .expect("s2");
-    let cert2_der = cert2.der().clone();
-    let spki2_hex = sha256_hex(&extract_cert_spki_der(cert2_der.as_ref()).expect("spki2"));
-    let key2_der = PrivateKeyDer::try_from(kp2.serialize_der()).expect("k2");
-    #[allow(deprecated)]
-    let prov2 = Arc::new(rustls::crypto::ring::default_provider());
-    let mut cfg2 = ServerConfig::builder_with_provider(prov2)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .expect("tls13")
-        .with_no_client_auth()
-        .with_single_cert(vec![cert2_der], key2_der)
-        .expect("cert2");
-    cfg2.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let acc2 = TlsAcceptor::from(Arc::new(cfg2));
+    let (acc2, spki2_hex) = test_tls_acceptor();
     let lis2 = TcpListener::bind("127.0.0.1:0").await.expect("bind2");
     let addr2 = lis2.local_addr().expect("addr2");
     let nid2 = "node_blob_413_server".to_owned();
@@ -1818,4 +1791,275 @@ fn desk_021_window_and_bootstrap_share_one_device_key() {
         assert!(Arc::ptr_eq(&initialized, &bootstrap));
     });
     pool.shutdown();
+}
+
+async fn assert_same_ids_isolated(
+    local: &AttachedOwnerClient,
+    pool: &RemoteNodePool,
+    remote: &str,
+    emitter: &RecordingRemoteEmitter,
+) {
+    use auriga_protocol::{
+        CommandOutcome, SessionListParams, SubscriptionTarget, WatchState, WatchTopic,
+    };
+    let generation = pool
+        .node_snapshot(remote)
+        .expect("connected")
+        .connection_generation;
+    for frame in [
+        ClientFrame::Subscribe {
+            subscription_id: "same-watch".into(),
+            target: SubscriptionTarget::Watch {
+                topic: WatchTopic::SessionsSummary,
+            },
+        },
+        ClientFrame::Command {
+            request_id: "same-list".into(),
+            command: CommandPayload::SessionList(SessionListParams {
+                include_archived: false,
+            }),
+        },
+    ] {
+        local.send_frame(frame.clone()).expect("local");
+        pool.send_frame_for_generation(remote, generation, frame)
+            .expect("remote");
+    }
+    let complete = |frames: &[ServerFrame], count: usize| {
+        let mut watch = false;
+        let mut reply = false;
+        for f in frames {
+            match f {
+                ServerFrame::WatchUpdate {
+                    subscription_id,
+                    state: WatchState::SessionsSummary(list),
+                    ..
+                } if subscription_id == "same-watch" => {
+                    assert_eq!(list.len(), count);
+                    watch = true;
+                }
+                ServerFrame::CommandResult {
+                    request_id,
+                    outcome:
+                        CommandOutcome::Ok {
+                            response: CommandResponse::SessionList(list),
+                        },
+                } if request_id == "same-list" => {
+                    assert_eq!(list.sessions.len(), count);
+                    reply = true;
+                }
+                _ => {}
+            }
+        }
+        watch && reply
+    };
+    let mut local_frames = Vec::new();
+    let end = Instant::now() + Duration::from_secs(4);
+    loop {
+        local_frames.extend(local.drain_inbound_frames());
+        if complete(&local_frames, 0) && complete(&emitter.take_frames_for(remote), 1) {
+            break;
+        }
+        assert!(Instant::now() < end, "same-id watch or result missing");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let cancel = ClientFrame::Unsubscribe {
+        subscription_id: "same-watch".into(),
+    };
+    local.send_frame(cancel.clone()).expect("cancel local");
+    pool.send_frame_for_generation(remote, generation, cancel)
+        .expect("cancel remote");
+}
+
+fn test_tls_acceptor() -> (tokio_rustls::TlsAcceptor, String) {
+    use rustls::ServerConfig;
+    use rustls::pki_types::PrivateKeyDer;
+    use tokio_rustls::TlsAcceptor;
+    let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("kp");
+    let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+        .expect("params")
+        .self_signed(&kp)
+        .expect("self signed");
+    let cert_der = cert.der().clone();
+    let spki_der = extract_cert_spki_der(cert_der.as_ref()).expect("spki");
+    let spki_hex = sha256_hex(&spki_der);
+
+    let key_der = PrivateKeyDer::try_from(kp.serialize_der()).expect("key der");
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut srv_cfg = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("tls13")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key_der)
+        .expect("single cert");
+    srv_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let acceptor = TlsAcceptor::from(Arc::new(srv_cfg));
+
+    (acceptor, spki_hex)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dcn_009_wss_replays_only_watch_and_applied_cursor() {
+    tokio::time::timeout(Duration::from_secs(10), run_recovery_probe())
+        .await
+        .expect("recovery timeout");
+}
+
+async fn run_recovery_probe() {
+    use auriga_protocol::{
+        AccessScope, ClientKind, CursorStreamFrame, DeltaMergeMode, DeviceAssertion,
+        SessionListParams, StreamResumeCursor, SubscriptionTarget, TimelineEventStamp,
+        TimelineGeneration, WatchState, WatchTopic,
+    };
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio_tungstenite::tungstenite::Message;
+    let (acceptor, pin) = test_tls_acceptor();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let authority = listener.local_addr().expect("addr").to_string();
+    let g = TimelineGeneration::new(1, 1);
+    let stamp = move |seq| {
+        TimelineEventStamp::try_new_anchor(g, std::num::NonZeroU64::new(seq).expect("seq"))
+            .expect("stamp")
+    };
+    let delta = move |seq| ServerFrame::StreamDelta {
+        subscription_id: "stream".into(),
+        frame: CursorStreamFrame {
+            stream_id: "session".into(),
+            stamp: stamp(seq),
+            merge_mode: DeltaMergeMode::Append,
+            coalesced: false,
+            delta: serde_json::from_str(
+                r#"{"itemKey":"k","kind":"assistant_message","turnIndex":0,"isComplete":false}"#,
+            )
+            .expect("delta"),
+        },
+    };
+    let cursor = move |resume_cursor| SubscriptionTarget::CursorStream {
+        stream_id: "session".into(),
+        resume_cursor,
+    };
+    let watch = SubscriptionTarget::Watch {
+        topic: WatchTopic::SessionsSummary,
+    };
+    let expected_watch = watch.clone();
+    let update = |revision| ServerFrame::WatchUpdate {
+        subscription_id: "watch".into(),
+        state: WatchState::SessionsSummary(vec![]),
+        revision,
+    };
+    let server = tokio::spawn(async move {
+        for resumed in [false, true] {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            let tls = acceptor.accept(tcp).await.expect("tls");
+            let ws = tokio_tungstenite::accept_async(tls).await.expect("ws");
+            let (mut tx, mut rx) = ws.split();
+            let mut frames = (&mut rx).map(|m| {
+                serde_json::from_str::<ClientFrame>(m.expect("read").to_text().expect("text"))
+                    .expect("decode")
+            });
+            let encode =
+                |frame| Message::Text(serde_json::to_string(&frame).expect("encode").into());
+            assert!(matches!(
+                frames.next().await,
+                Some(ClientFrame::Hello {
+                    device_assertion: Some(_),
+                    ..
+                })
+            ));
+            tx.send(encode(ServerFrame::Welcome {
+                welcome: WelcomeFrame {
+                    node_id: "probe".into(),
+                    protocol_version: auriga_protocol::PROTOCOL_VERSION,
+                    product_version: "test".into(),
+                    granted_scope: AccessScope::RemoteClient,
+                    accepted_features: vec![],
+                },
+            }))
+            .await
+            .expect("welcome");
+            assert_eq!(
+                frames.next().await,
+                Some(ClientFrame::Subscribe {
+                    subscription_id: "stream".into(),
+                    target: cursor(resumed.then_some(StreamResumeCursor {
+                        generation: g,
+                        last_event_seq: 5
+                    }))
+                })
+            );
+            assert_eq!(
+                frames.next().await,
+                Some(ClientFrame::Subscribe {
+                    subscription_id: "watch".into(),
+                    target: expected_watch.clone()
+                })
+            );
+            tx.send(encode(update(if resumed { 1 } else { 10 })))
+                .await
+                .expect("watch");
+            for seq in [5, 6] {
+                tx.send(encode(delta(seq))).await.expect("delta");
+            }
+            if resumed {
+                assert_eq!(
+                    frames.next().await,
+                    Some(ClientFrame::Unsubscribe {
+                        subscription_id: "watch".into()
+                    })
+                );
+            } else {
+                assert!(
+                    matches!(frames.next().await,Some(ClientFrame::Command{request_id,..}) if request_id=="once")
+                );
+                // 接收命令后直接丢弃连接，不发送回执。
+            }
+        }
+    });
+    let connect = || async {
+        let opened = auriga_client::remote::connect(
+            &authority,
+            "localhost",
+            &pin,
+            "probe",
+            ClientKind::RemoteSessionClient,
+            || {
+                Some(DeviceAssertion {
+                    device_id: "test".into(),
+                    compact_jws: "test".into(),
+                })
+            },
+        )
+        .await
+        .expect("connect");
+        auriga_client::Client::from(opened)
+    };
+    let mut client = connect().await;
+    client
+        .subscribe("stream".into(), cursor(None))
+        .await
+        .expect("stream");
+    client
+        .subscribe("watch".into(), watch)
+        .await
+        .expect("watch");
+    assert_eq!(client.next().await, Ok(update(10)));
+    assert_eq!(client.next().await, Ok(delta(5)));
+    assert!(client.applied("stream", stamp(5)));
+    assert_eq!(client.next().await, Ok(delta(6)));
+    client
+        .command(
+            "once".into(),
+            CommandPayload::SessionList(SessionListParams {
+                include_archived: false,
+            }),
+        )
+        .await
+        .expect("command");
+    assert_eq!(client.next().await, Err(auriga_client::Error::Closed));
+    let mut fresh = client.reconnect(connect().await).await.expect("resume");
+    assert_eq!(fresh.sent_frames(), 2);
+    assert_eq!(fresh.next().await, Ok(update(1)));
+    assert_eq!(fresh.next().await, Ok(delta(6)));
+    fresh.unsubscribe("watch").await.expect("unsubscribe");
+    server.await.expect("server assertions");
 }

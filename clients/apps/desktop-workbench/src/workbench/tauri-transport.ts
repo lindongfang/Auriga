@@ -11,7 +11,7 @@ import {
   type ServerFrame,
   type WelcomeFrame,
 } from "@auriga/contract-client";
-import type { DesktopBootstrapState, DesktopBridgePort } from "./platform-port.js";
+import type { DesktopBootstrapState, DesktopBridgePort, RemoteNodeSnapshot } from "./platform-port.js";
 
 function normalizeAccessScope(raw: string): AccessScope {
   switch (raw) {
@@ -132,30 +132,30 @@ export function createTauriFrameTransport(
  * 为指定远程节点构造绑定到 `DesktopBridgePort` 进程内事件通道的 `RawFrameChannel`：
  * - 复用 Rust `RemoteNodePool` 完成后的预握手身份快照（`preAuthorizedWelcome`）；
  * - 上行经 `desktop_remote_send_frame` 定向路由至目标 `nodeId`；
- * - 下行按 `nodeId` 过滤 `auriga://remote-server-frame` 并实时反映断线事件。
+ * - 下行按节点和代际过滤 `auriga://remote-server-frame` 并实时反映断线事件。
  */
 export function createTauriRemoteNodeChannel(
   bridge: DesktopBridgePort,
-  nodeId: string,
+  { nodeId, connectionGeneration }: Pick<RemoteNodeSnapshot, "nodeId" | "connectionGeneration">,
   preAuthorizedWelcome: WelcomeFrame,
 ): RawFrameChannel {
   const frameListeners = new Set<(frame: ServerFrame) => void>();
   const disconnectListeners = new Set<(reason: string) => void>();
   let unlistenFrame: (() => void) | null = null;
   let unlistenNodeState: (() => void) | null = null;
-  let mounted = false;
+  let installation: Promise<void> | undefined;
+  let disposed = false;
 
-  const ensureSubscribed = async () => {
-    if (mounted) return;
-    mounted = true;
+  const install = async () => {
     unlistenFrame = await bridge.onRemoteServerFrame((event) => {
-      if (event.nodeId !== nodeId) return;
+      if (disposed || event.nodeId !== nodeId || event.connectionGeneration !== connectionGeneration) return;
       for (const listener of frameListeners) {
         listener(event.frame);
       }
     });
+    if (disposed) return;
     unlistenNodeState = await bridge.onRemoteNodeState((snap) => {
-      if (snap.nodeId !== nodeId) return;
+      if (disposed || snap.nodeId !== nodeId || snap.connectionGeneration !== connectionGeneration) return;
       if (snap.status === "disconnected") {
         const prefix = snap.disconnectCategory ? `${snap.disconnectCategory}: ` : "";
         const msg = `${prefix}${snap.errorMessage ?? "远程节点连接已断开"}`;
@@ -172,17 +172,30 @@ export function createTauriRemoteNodeChannel(
       unlistenFrame = null;
       unlistenNodeState?.();
       unlistenNodeState = null;
-      mounted = false;
+      disposed = true;
+    }
+  };
+
+  const ensureSubscribed = async () => {
+    installation ??= install().catch((error: unknown) => {
+      unlistenFrame?.();
+      unlistenFrame = null;
+      throw error;
+    });
+    await installation;
+    if (disposed) {
+      detachIfUnused();
+      throw new Error("远程节点传输已释放");
     }
   };
 
   return {
     async send(frame) {
-      await bridge.sendRemoteFrame(nodeId, frame);
+      await ensureSubscribed();
+      await bridge.sendRemoteFrame(nodeId, frame, connectionGeneration);
     },
     onFrame(handler) {
       frameListeners.add(handler);
-      void ensureSubscribed();
       return () => {
         frameListeners.delete(handler);
         detachIfUnused();
@@ -190,7 +203,6 @@ export function createTauriRemoteNodeChannel(
     },
     onDisconnect(handler) {
       disconnectListeners.add(handler);
-      void ensureSubscribed();
       return () => {
         disconnectListeners.delete(handler);
         detachIfUnused();

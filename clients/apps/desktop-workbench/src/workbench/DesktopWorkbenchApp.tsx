@@ -333,6 +333,7 @@ export function DesktopWorkbenchApp() {
   const [remoteTransportVersion, setRemoteTransportVersion] = createSignal(0);
 
   interface RemoteRuntimeHandle {
+    readonly generation: number;
     readonly transport: SessionTransportPort;
     readonly scope: AccessScope;
     unsubSessions?: () => void;
@@ -847,6 +848,7 @@ export function DesktopWorkbenchApp() {
       return;
     }
     const loadSeq = ++sessionLoadSeq;
+    const isCurrent = () => mounted && loadSeq === sessionLoadSeq && getTransportForNode(nid) === t;
     stopActiveStream();
     store.setLoadingHistory(true);
     try {
@@ -866,8 +868,7 @@ export function DesktopWorkbenchApp() {
         }),
       ]);
       if (
-        !mounted ||
-        loadSeq !== sessionLoadSeq ||
+        !isCurrent() ||
         store.state.selectedSessionId !== sessionId ||
         store.state.nodeId !== nid
       ) {
@@ -897,13 +898,14 @@ export function DesktopWorkbenchApp() {
           return cur ? Object.keys(cur.subagentTimelines) : [];
         },
         onDelta: (frame) => {
+          if (!isCurrent()) return;
           store.mergeStreamDelta(nid, frame);
           if (frame.delta.kind === "file_diff" && frame.delta.isComplete) {
             void loadWorkspaceFiles(nid, sessionId);
           }
         },
         onReset: async (newGeneration: TimelineGenerationToken) => {
-          if (!mounted) return;
+          if (!isCurrent()) return;
           store.resetGeneration(nid, sessionId, newGeneration);
           const refreshed = await t.sendCommand(nextRequestId(), "session_history_page", {
             sessionId,
@@ -913,10 +915,11 @@ export function DesktopWorkbenchApp() {
             cursorTurn: null,
             turnsPerPage: 10,
           });
-          if (!mounted) return;
+          if (!isCurrent()) return;
           store.mergeHistoryPage(nid, refreshed);
         },
         onRecovered: (recovered) => {
+          if (!isCurrent()) return;
           for (const page of recovered.pagesChronological) {
             store.mergeHistoryPage(nid, page, { updateCursorTurn: false });
           }
@@ -928,11 +931,12 @@ export function DesktopWorkbenchApp() {
           }
         },
         onError: (err) => {
+          if (!isCurrent()) return;
           store.setStatusBanner(`流式订阅异常：${err.message}`);
         },
       });
     } catch (err) {
-      if (mounted && loadSeq === sessionLoadSeq) {
+      if (isCurrent()) {
         store.setStatusBanner(
           `加载会话快照失败：${err instanceof Error ? err.message : String(err)}`,
         );
@@ -974,7 +978,14 @@ export function DesktopWorkbenchApp() {
     setRemoteTransportVersion((v) => v + 1);
   };
 
+  const latestRemoteState = new Map<string, RemoteNodeSnapshot>();
   const syncRemoteNodeConnection = async (snap: RemoteNodeSnapshot) => {
+    const previous = latestRemoteState.get(snap.nodeId);
+    if (previous && previous.connectionGeneration > snap.connectionGeneration) return;
+    if (previous?.connectionGeneration === snap.connectionGeneration &&
+        (previous.status === "disconnected" ||
+          (previous.status === "connected" && snap.status === "connecting"))) return;
+    latestRemoteState.set(snap.nodeId, snap);
     store.upsertRemoteNodeSnapshot(snap);
     if (snap.status !== "connected") {
       if (store.state.activeNodeId === snap.nodeId) {
@@ -983,8 +994,11 @@ export function DesktopWorkbenchApp() {
       teardownRemoteRuntime(snap.nodeId);
       return;
     }
-    if (remoteRuntimes.has(snap.nodeId)) {
-      return;
+    const current = remoteRuntimes.get(snap.nodeId);
+    if (current?.generation === snap.connectionGeneration) return;
+    if (current) {
+      if (store.state.activeNodeId === snap.nodeId) stopActiveStream();
+      teardownRemoteRuntime(snap.nodeId);
     }
 
     const scopeStr = snap.grantedScope ?? "remote_client";
@@ -1002,9 +1016,10 @@ export function DesktopWorkbenchApp() {
       grantedScope: remoteScope,
       acceptedFeatures: [...snap.acceptedFeatures],
     };
-    const channel = createTauriRemoteNodeChannel(bridge, snap.nodeId, welcome);
+    const channel = createTauriRemoteNodeChannel(bridge, snap, welcome);
     const rTransport = new FrameSessionTransport(channel);
     const runtimeEntry: RemoteRuntimeHandle = {
+      generation: snap.connectionGeneration,
       transport: rTransport,
       scope: remoteScope,
       dispose: () => rTransport.dispose("远程节点传输释放"),
@@ -1019,11 +1034,13 @@ export function DesktopWorkbenchApp() {
         clientKind: "remote_session_client",
         features: ["cursor_stream", "sessions_summary"],
       });
-      if (!mounted || !remoteRuntimes.has(snap.nodeId)) return;
+      if (!mounted || remoteRuntimes.get(snap.nodeId) !== runtimeEntry) return;
 
       if (canReadSessions(remoteScope)) {
         runtimeEntry.unsubSessions = rTransport.subscribeWatch("sessions_summary", (frame) => {
-          store.setSessions(frame.state, snap.nodeId);
+          if (mounted && remoteRuntimes.get(snap.nodeId) === runtimeEntry) {
+            store.setSessions(frame.state, snap.nodeId);
+          }
         });
         const [list, harnessList] = await Promise.all([
           rTransport.sendCommand(nextRequestId(), "session_list", {
@@ -1031,7 +1048,7 @@ export function DesktopWorkbenchApp() {
           }),
           rTransport.sendCommand(nextRequestId(), "harness_config_list", {}).catch(() => null),
         ]);
-        if (!mounted || !remoteRuntimes.has(snap.nodeId)) return;
+        if (!mounted || remoteRuntimes.get(snap.nodeId) !== runtimeEntry) return;
         if (harnessList) {
           setNodeHarnessConfigs(
             snap.nodeId,
@@ -1053,18 +1070,18 @@ export function DesktopWorkbenchApp() {
           }
         }
       }
-      if (remoteScope === "remote_client") {
+      if (mounted && remoteRuntimes.get(snap.nodeId) === runtimeEntry && remoteScope === "remote_client") {
         void rTransport
           .sendCommand(nextRequestId(), "storage_stats", {})
           .then((stats) => {
-            if (mounted && remoteRuntimes.has(snap.nodeId)) {
+            if (mounted && remoteRuntimes.get(snap.nodeId) === runtimeEntry) {
               store.setNodeStorageStats(snap.nodeId, stats);
             }
           })
           .catch(() => {});
       }
     } catch (err) {
-      if (mounted) {
+      if (mounted && remoteRuntimes.get(snap.nodeId) === runtimeEntry) {
         store.setStatusBanner(
           `远程节点 ${snap.label || snap.nodeId} 同步会话失败：${
             err instanceof Error ? err.message : String(err)

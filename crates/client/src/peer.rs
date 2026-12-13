@@ -258,8 +258,7 @@ async fn independent_applied_positions() {
     }
     assert!(c.applied("x", stamp(g, 5)));
     assert!(!c.applied("y", stamp(g, 5)));
-    let (fresh, mut peer) = pair("a", AccessScope::LocalOwner);
-    let mut c = c.reconnect(fresh).await.expect("resume");
+    let (mut c, mut peer) = reconnect_without_replay(c, s).await;
     let pos = |generation, last_event_seq| {
         Some(StreamResumeCursor {
             generation,
@@ -334,4 +333,26 @@ async fn independent_applied_positions() {
     assert_eq!(c.command("no".into(), command()).await, Err(Error::Closed));
     let (fresh, _peer) = pair("a", AccessScope::LocalOwner);
     assert_eq!(c.reconnect(fresh).await.expect("resume").sent_frames(), 0);
+}
+
+async fn reconnect_without_replay(
+    mut c: Client,
+    mut s: LocalOwnerStream,
+) -> (Client, LocalOwnerStream) {
+    c.command("unconfirmed".into(), command())
+        .await
+        .expect("command");
+    assert!(
+        matches!(recv(&mut s),ClientFrame::Command{request_id,..} if request_id=="unconfirmed")
+    );
+    drop(s);
+    assert_eq!(c.next().await, Err(Error::Closed));
+    let (fresh, peer) = pair("a", AccessScope::LocalOwner);
+    let c = c.reconnect(fresh).await.expect("resume");
+    assert_eq!(
+        c.sent_frames(),
+        2,
+        "only the two subscriptions may be replayed"
+    );
+    (c, peer)
 }

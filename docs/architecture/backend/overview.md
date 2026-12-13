@@ -211,7 +211,7 @@ flowchart BT
 ### 2.13 桌面原生包（`auriga-desktop`）
 
 - **Tauri v2 桌面壳适配**：管理桌面窗口、本机守护进程拉起与 `AttachedOwnerPipe` 附着接入（及备选进程内通道），提供强制校验主窗口 `Origin` 与安全响应头的 `auriga-blob` 自定义协议流处理器；
-- **桌面多节点远程客户端传输**：在 Rust 侧代表桌面工作台向其他远程 Auriga 节点发起 WSS（TLS SPKI 固定 + 设备签名 + 断线重连）与 `/blobs` 代理连接，按 `nodeId` 多路复用转交前端界面，实现远程会话零本地落库。
+- **桌面多节点远程客户端传输**：在 Rust 侧代表桌面工作台向其他远程 Auriga 节点发起 WSS（TLS SPKI 固定 + 设备签名 + 断线重连）与 `/blobs` 代理连接，桌面桥接按 `nodeId` 和连接代际双向分流，前端等待监听安装完成后才复用握手结果，实现远程会话零本地落库。
 
 默认依赖 `client`、`protocol` 与 `platform`。显式 `in-process` 仅提供备选连接入口，同样经过首帧握手。
 

@@ -83,7 +83,18 @@ fn run_blob_ingress_accept_loop(
                 let stop = Arc::clone(stop_flag);
                 if let Ok(handle) = std::thread::Builder::new()
                     .name("auriga-blob-ingress-conn".to_owned())
-                    .spawn(move || handle_blob_ingress_connection(stream, peer, &app, &stop, &rt))
+                    .spawn(move || {
+                        handle_blob_ingress_connection(
+                            stream,
+                            peer,
+                            &app,
+                            &stop,
+                            &rt,
+                            |stream, flag, resp| {
+                                let _ = write_ingress_response(stream, flag, resp);
+                            },
+                        );
+                    })
                     && let Ok(mut guard) = conn_threads.lock()
                 {
                     guard.retain(|h| !h.is_finished());
@@ -183,6 +194,7 @@ fn handle_blob_ingress_connection(
     app: &Arc<ControlPlaneApp>,
     stop_flag: &AtomicBool,
     rt_handle: &Handle,
+    reply: impl FnOnce(&mut LocalOwnerStream, &AtomicBool, &BlobIngressResponse),
 ) {
     if stop_flag.load(Ordering::Acquire) {
         return;
@@ -253,7 +265,7 @@ fn handle_blob_ingress_connection(
             blob: None,
         },
     };
-    let _ = write_ingress_response(&mut stream, stop_flag, &resp);
+    reply(&mut stream, stop_flag, &resp);
 }
 
 fn write_ingress_response(
@@ -285,4 +297,64 @@ fn blob_ingress_clamps_explicit_ttl() {
         [0, 60, 600, 3601].map(blob_ttl_ms),
         [1_000, 60_000, 600_000, 3_600_000]
     );
+}
+
+#[cfg(all(test, feature = "test-support"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn committed_upload_survives_failed_reply_until_expiry() {
+    use super::{HeadlessHost, HeadlessHostConfig, host_paths::HostPaths};
+    use std::io::Write as _;
+    let root = std::env::temp_dir().join(format!(
+        "auriga-upload-{}-{}",
+        std::process::id(),
+        current_unix_ms()
+    ));
+    let paths = HostPaths::from_data_dir(root.join("data"), root.join("logs")).expect("paths");
+    let id = "reply-0000000001";
+    let file = auriga_transcript_store::blob_file_path(&paths.blobs_dir, id).expect("path");
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("config");
+    cfg.trusted_desktop_executables = Some(vec![std::env::current_exe().expect("exe")]);
+    cfg.keyvault_prefer_hardware = false;
+    let host = HeadlessHost::start(cfg).expect("start");
+    let app = Arc::clone(host.app());
+    let endpoint = blob_ingress_endpoint_for_data_dir(&root).expect("endpoint");
+    let mut listener =
+        LocalOwnerListener::bind(endpoint.clone(), Arc::clone(host.process_registry()))
+            .expect("listen");
+    let rt = Handle::current();
+    let worker = std::thread::spawn(move || {
+        let (stream, peer) = listener.accept().expect("accept");
+        let stop = AtomicBool::new(false);
+        let mut failed = false;
+        handle_blob_ingress_connection(stream, peer, &app, &stop, &rt, |stream, flag, resp| {
+            assert!(resp.ok);
+            flag.store(true, Ordering::Release);
+            failed = write_ingress_response(stream, flag, resp).is_err();
+        });
+        assert!(failed, "reply must fail after staging");
+    });
+    let mut client = LocalOwnerStream::connect(&endpoint).expect("connect");
+    let meta = serde_json::to_vec(
+        &serde_json::json!({"blobId":id,"mediaType":"application/octet-stream","byteLen":4}),
+    )
+    .expect("meta");
+    client
+        .write_all(&u32::try_from(meta.len()).expect("len").to_be_bytes())
+        .expect("length");
+    client.write_all(&meta).expect("body header");
+    client.write_all(b"done").expect("body");
+    worker.join().expect("worker");
+    let store = host.transcript_store().expect("store");
+    let now = current_unix_ms();
+    store
+        .purge_expired_ephemeral_blobs(now + 500_000)
+        .expect("before");
+    assert_eq!(std::fs::read(&file).expect("retained"), b"done");
+    store
+        .purge_expired_ephemeral_blobs(now + 610_000)
+        .expect("after");
+    assert!(!file.exists());
+    drop(client);
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(root);
 }

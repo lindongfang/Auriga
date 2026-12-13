@@ -89,7 +89,7 @@ struct MetadataGraphs {
     id_to_name: BTreeMap<String, String>,
     /// 工作区成员名 → 包 ID。
     member_name_to_id: BTreeMap<String, String>,
-    /// 按 dep_kinds 过滤后的普通依赖边，同一包同时用于开发和运行时仍计入。
+    /// 按 `dep_kinds` 过滤后的普通依赖边，同一包同时用于开发和运行时仍计入。
     normal: BTreeMap<String, BTreeSet<String>>,
     /// 含普通、开发与构建依赖的原始图。
     resolve_edges: BTreeMap<String, BTreeSet<String>>,

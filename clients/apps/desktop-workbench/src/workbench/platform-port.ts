@@ -84,6 +84,7 @@ export interface TlsCertInspectResult {
 }
 
 export interface RemoteServerFrameEvent {
+  readonly connectionGeneration: number;
   readonly nodeId: string;
   readonly frame: ServerFrame;
 }
@@ -222,7 +223,7 @@ export interface DesktopBridgePort extends HostPlatformPort {
   sendFrame(frame: ClientFrame): Promise<void>;
   onServerFrame(handler: (frame: ServerFrame) => void): Promise<() => void>;
   onHostDisconnected(handler: (reason: string) => void): Promise<() => void>;
-  sendRemoteFrame(nodeId: string, frame: ClientFrame): Promise<void>;
+  sendRemoteFrame(nodeId: string, frame: ClientFrame, connectionGeneration: number): Promise<void>;
   onRemoteServerFrame(handler: (event: RemoteServerFrameEvent) => void): Promise<() => void>;
   onRemoteNodeState(handler: (snapshot: RemoteNodeSnapshot) => void): Promise<() => void>;
   listRemoteNodes(): Promise<readonly RemoteNodeSnapshot[]>;
@@ -427,7 +428,7 @@ export function createDesktopBridgePort(
         handler(event.payload?.reason ?? "后台守护进程已断开");
       });
     },
-    async sendRemoteFrame(nodeId: string, frame: ClientFrame): Promise<void> {
+    async sendRemoteFrame(nodeId: string, frame: ClientFrame, connectionGeneration: number): Promise<void> {
       if (!tauriRuntime) {
         if (testControl?.onSendRemoteFrame) {
           await testControl.onSendRemoteFrame(nodeId, frame);
@@ -435,7 +436,7 @@ export function createDesktopBridgePort(
         }
         throw new Error("非 Tauri 运行时不允许调用 desktop_remote_send_frame");
       }
-      await invoke<void>("desktop_remote_send_frame", { nodeId, frame });
+      await invoke<void>("desktop_remote_send_frame", { nodeId, frame, connectionGeneration });
     },
     async onRemoteServerFrame(
       handler: (event: RemoteServerFrameEvent) => void,

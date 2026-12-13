@@ -763,7 +763,7 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     const gpuNode = boot.remoteNodes.find((n) => n.nodeId === "remote-gpu-1");
     expect(gpuNode).toBeTruthy();
     const gpuTransport = new FrameSessionTransport(
-      createTauriRemoteNodeChannel(bridge, "remote-gpu-1", {
+      createTauriRemoteNodeChannel(bridge, gpuNode!, {
         protocolVersion: PROTOCOL_VERSION,
         productVersion: "0.1.0",
         nodeId: "remote-gpu-1",

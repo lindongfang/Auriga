@@ -2546,7 +2546,7 @@ export function createMockWorkbenchTransport(
 
   const emitRemoteFrame = (targetNodeId: string, frame: ServerFrame) => {
     for (const listener of remoteFrameListeners) {
-      listener({ nodeId: targetNodeId, frame });
+      listener({ nodeId: targetNodeId, connectionGeneration: remoteNodesMap.get(targetNodeId)?.connectionGeneration ?? 0, frame });
     }
   };
 
@@ -5829,7 +5829,14 @@ export function createMockWorkbenchTransport(
     injectRemoteNodeState: (patch) => {
       const existing = remoteNodesMap.get(patch.nodeId);
       if (!existing) return;
-      const updated: RemoteNodeSnapshot = { ...existing, ...patch };
+      const reconnecting = existing.status === "disconnected" &&
+        (patch.status === "connected" || patch.status === "connecting");
+      const updated: RemoteNodeSnapshot = {
+        ...existing,
+        ...patch,
+        connectionGeneration: patch.connectionGeneration ??
+          (reconnecting ? existing.connectionGeneration + 1 : existing.connectionGeneration),
+      };
       remoteNodesMap.set(patch.nodeId, updated);
       emitRemoteNodeState(updated);
     },

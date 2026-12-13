@@ -34,6 +34,12 @@ node/src/internal.rs 迁移前实际重导出 Client blob_read，node/src/blob_r
 
 将 remote_pool 的套接字读写、心跳、错误分类、配对与附件 HTTP 传输封入 Client remote，使用已有工作区依赖。桌面保留设备签名、节点选择、回调、生命周期和重连调度。每条控制连接经 ingress 一次 Hello，校验 Welcome 版本、节点与授权后移交通道。桌面 TypeScript 侧复用已握手状态，独立 Rust 调用使用自身请求表。按节点和连接代际隔离请求、订阅及迟到回包，Watch 重新取快照，时间线仅用同节点同会话同流已应用游标。断线未确认命令结果未知，不重发。保留撤权断连、网关默认关闭、账本授权、设备断言作用域与单一 SessionActor。
 
+### 集成检视后的桥接约束
+
+连接池为连接尝试分配池内单调代际，移除再添加也不复用。Tauri 内部事件及上行调用携带该值，收发两端核对节点和代际，异步任务还须核对运行实例。预握手复用等待同一次监听安装完成。代际不进入线上协议或用作授权凭据。
+
+写入 Ping 前开始计时，任何待写消息均受探活期限和取消约束。超时或取消直接丢弃连接，避免半开连接继续等待关闭握手。
+
 ### 依赖检查
 
 现有 load_metadata_graphs 将除自身开发依赖外的声明混入同一集合，extract_resolve_edges 也未过滤依赖类别。保留全声明检查，用包 ID 遍历 resolve.nodes[].deps，按 dep_kinds 中存在普通边的条件纳入生产图，混合边不能被 dev 掩盖。另列 Node 到 Client 的开发边，仅供 m5_remote_notifier_and_hpke 等真实客户端测试和上传夹具使用。分别编译非测试 auri（通过路径引入 internal 与 management）与测试入口（重导出 test_support）。

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  FrameSessionTransport,
   PROTOCOL_VERSION,
   type ClientFrame,
   type ServerFrame,
@@ -11,11 +12,14 @@ import {
   extractBootstrapVersionMeta,
   type DesktopBootstrapState,
   type DesktopBridgePort,
+  type RemoteServerFrameEvent,
+  type RemoteNodeSnapshot,
   type LocalHostBootstrapSummary,
 } from "../../apps/desktop-workbench/src/workbench/platform-port.js";
 import {
   bootstrapStateToWelcome,
   createTauriFrameTransport,
+  createTauriRemoteNodeChannel,
 } from "../../apps/desktop-workbench/src/workbench/tauri-transport.js";
 import { createWorkbenchStore } from "../../apps/desktop-workbench/src/workbench/workbench-store.js";
 
@@ -391,4 +395,94 @@ describe("DESK-007 前端 TauriFrameTransport 预握手复用与原始字节附�
       localHostProtocolVersion: null,
     });
   });
+});
+
+it("DCN-008/009 监听安装后才允许请求，隔离同号回包与旧代断线", async () => {
+  const localFrames: ClientFrame[] = [];
+  const { bridge, emitFrame } = createTestBridge({ connected: true, callOrder: [], sentFrames: localFrames });
+  const local = createTauriFrameTransport(bridge);
+  const hello = { protocolVersion: PROTOCOL_VERSION, productVersion: "0.1.0", clientKind: "local_workbench" as const, features: [] };
+  await local.transport.handshake(hello);
+  let release!: () => void;
+  const installed = new Promise<void>((resolve) => { release = resolve; });
+  const sent: ClientFrame[] = [];
+  let receive!: (event: RemoteServerFrameEvent) => void;
+  let state!: (snap: RemoteNodeSnapshot) => void;
+  let removed = 0;
+  const remoteBridge: DesktopBridgePort = {
+    ...bridge,
+    async onRemoteServerFrame(handler) {
+      await installed;
+      receive = handler;
+      return () => { removed++; };
+    },
+    async onRemoteNodeState(handler) {
+      state = handler;
+      return () => { removed++; };
+    },
+    async sendRemoteFrame(_id, frame) { sent.push(frame); },
+  };
+  const snap: RemoteNodeSnapshot = {
+    nodeId: "b",
+    connectionGeneration: 2,
+    label: "B",
+    url: "",
+    spkiSha256: "",
+    spkiGroupedFingerprint: "",
+    status: "disconnected",
+    grantedScope: "remote_client",
+    acceptedFeatures: [],
+    addedAtMs: 0,
+    autoReconnectAttempts: 0,
+    pingSentCount: 0,
+  };
+  const connect = (connectionGeneration: number) => new FrameSessionTransport(
+    createTauriRemoteNodeChannel(remoteBridge, { ...snap, connectionGeneration }, {
+      nodeId: "b",
+      protocolVersion: PROTOCOL_VERSION,
+      productVersion: "0.1.0",
+      grantedScope: "remote_client",
+      acceptedFeatures: []
+    }),
+  );
+  const old = connect(1);
+  const remoteHello = { ...hello, clientKind: "remote_session_client" as const };
+  const ready = old.handshake(remoteHello);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(old.connectionState).not.toBe("ready");
+  release();
+  await ready;
+  const lost = old.sendCommand("pending", "session_list", { includeArchived: false });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(sent).toHaveLength(1);
+  state({ ...snap, connectionGeneration: 1 });
+  await expect(lost).rejects.toThrow("执行结果未知");
+  old.dispose();
+  expect(removed).toBe(2);
+  const current = connect(2);
+  await current.handshake(remoteHello);
+  const a = local.transport.sendCommand("same", "session_list", { includeArchived: false });
+  const b = current.sendCommand("same", "session_list", { includeArchived: false });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(localFrames).toHaveLength(1);
+  expect(sent).toHaveLength(2);
+  const ok: ServerFrame = {
+    type: "command_result",
+    requestId: "same",
+    outcome: { status: "ok", response: { action: "session_list", data: { sessions: [] } } },
+  };
+  const late: ServerFrame = { type: "goodbye", reason: "protocol_incompatible" };
+  state({ ...snap, connectionGeneration: 1 });
+  receive({ nodeId: "b", connectionGeneration: 1, frame: late });
+  receive({ nodeId: "a", connectionGeneration: 2, frame: late });
+  expect(current.connectionState).toBe("ready");
+  receive({ nodeId: "b", connectionGeneration: 2, frame: ok });
+  await expect(b).resolves.toEqual({ sessions: [] });
+  emitFrame(ok);
+  await expect(a).resolves.toEqual({ sessions: [] });
+  state(snap);
+  expect(current.connectionState).toBe("disconnected");
+  expect(local.transport.connectionState).toBe("ready");
+  current.dispose();
+  local.dispose();
 });

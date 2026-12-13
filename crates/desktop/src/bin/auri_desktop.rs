@@ -153,6 +153,7 @@ impl DesktopEventEmitter for TauriMainEmitter {
 #[serde(rename_all = "camelCase")]
 struct RemoteServerFramePayload<'a> {
     node_id: &'a str,
+    connection_generation: u64,
     frame: &'a ServerFrame,
 }
 
@@ -161,8 +162,12 @@ struct TauriRemoteEventEmitter {
 }
 
 impl RemoteEventEmitter for TauriRemoteEventEmitter {
-    fn emit_remote_frame(&self, node_id: &str, frame: &ServerFrame) {
-        let payload = RemoteServerFramePayload { node_id, frame };
+    fn emit_remote_frame(&self, node_id: &str, connection_generation: u64, frame: &ServerFrame) {
+        let payload = RemoteServerFramePayload {
+            node_id,
+            connection_generation,
+            frame,
+        };
         let _ = self
             .app
             .emit_to(MAIN_WINDOW_LABEL, REMOTE_SERVER_FRAME_EVENT, payload);
@@ -382,12 +387,15 @@ fn desktop_remote_send_frame(
     window: WebviewWindow,
     state: State<'_, DesktopShellState>,
     node_id: String,
+    connection_generation: u64,
     frame: ClientFrame,
 ) -> Result<(), String> {
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许向远程节点发送控制帧".to_owned());
     }
-    state.remote_pool.send_frame(&node_id, frame)
+    state
+        .remote_pool
+        .send_frame_for_generation(&node_id, connection_generation, frame)
 }
 
 #[tauri::command]
