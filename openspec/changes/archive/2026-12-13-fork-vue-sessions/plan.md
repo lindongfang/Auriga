@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | ab4f955f 与六产物，PV1 通过，独立 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | passed | 9af1a0ec2caa80502036cb5684733e17de6b81bc，R1 无发现，独立验收通过 |
 
 ## Main E2E
 
@@ -59,3 +59,8 @@ mode: required
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VFRK-001 | tester | 9af1a0ec2caa80502036cb5684733e17de6b81bc | passed | 派生分流与回执隔离 |
+| VFRK-002 | tester | 9af1a0ec2caa80502036cb5684733e17de6b81bc | passed | 新建目录和分支校验 |
+| VFRK-003 | tester | 9af1a0ec2caa80502036cb5684733e17de6b81bc | passed | 显式清理与失效保护 |
+
+独立验收 PV1、PV2 全量通过，静态 19、单测 546、构建 2、双内核 402（派生 20），另补测 4。旧端口 14173，模拟桥，未执行真实驱动、工作树创建或清理。日志 testing/runs/fork-vue-sessions/tester-*。Red Check 在忽略目录的独立 Vitest 配置内将缺省清理改成开启，两个默认保留用例均失败，原代码复跑 18 项通过，见同目录 red.log 和 green.log。
