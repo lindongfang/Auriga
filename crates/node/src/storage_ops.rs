@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use auriga_client::host_paths::HostPaths;
+use crate::internal::host_paths::HostPaths;
 use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_control_plane::ports::snapshot::StorageMaintenancePort;
 use auriga_control_store::read_archived_session_ids_readonly;

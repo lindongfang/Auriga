@@ -10,13 +10,13 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
 use auriga_control_plane::ports::workspace::{
     HostCreateDirectoryError, WorkspaceFilesListRequest, WorkspaceFsPort as _,
     WorkspaceReadFileRequest,
 };
 use auriga_node::test_support::blob_read::{BlobReadOutcome, read_blob_range_from_dir};
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, init_host_logging};
 use auriga_node::test_support::probe_harness::ProbeHarnessPort;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, HostWorkspaceFsAdapter};

@@ -14,8 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use auriga_client::blob_ingress::{
+    blob_ingress_endpoint_for_data_dir, upload_ephemeral_blob_via_ingress,
+};
 use auriga_client::device_auth::format_fingerprint_grouped;
-use auriga_client::host_paths::HostPaths;
 use auriga_desktop::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, DesktopClientSlot,
 };
@@ -29,9 +31,7 @@ use auriga_desktop::desktop::remote_pool::{
     DesktopDeviceKeyPolicy, NoopRemoteEventEmitter, RemoteEventEmitter, RemoteNodePool,
     RemotePoolOptions, parse_pairing_code,
 };
-use auriga_node::test_support::blob_ingress::{
-    blob_ingress_endpoint_for_data_dir, upload_ephemeral_blob_via_ingress,
-};
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::redact_sensitive_text;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
 use auriga_node::test_support::{
@@ -246,7 +246,10 @@ async fn desk_010_direct_local_startup_legacy_config_compat_and_reject_removed_m
     shutdown_daemon_and_wait(&empty_paths.data_dir, &empty_paths.log_dir);
     let host_empty = start_test_host(empty_paths.clone());
 
-    let attach_cfg = AttachedClientConfig::for_paths(empty_paths.clone());
+    let attach_cfg = AttachedClientConfig::for_paths(
+        auriga_desktop::DesktopPaths::from_data_dir(&empty_paths.data_dir, &empty_paths.log_dir)
+            .expect("desktop roots"),
+    );
     let attached = AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach");
     let boot = attached.bootstrap_state();
     assert!(boot.connected);
@@ -402,7 +405,10 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
         issue_pairing_code_on_host(&local_host, Some(&format!("https://{local_listen}"))).await;
 
     // 附着本机宿主并挂载 RemoteNodePool
-    let attach_cfg = AttachedClientConfig::for_paths(local_paths);
+    let attach_cfg = AttachedClientConfig::for_paths(
+        auriga_desktop::DesktopPaths::from_data_dir(&local_paths.data_dir, &local_paths.log_dir)
+            .expect("desktop roots"),
+    );
     let local_client = Arc::new(
         AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach local host"),
     );
@@ -752,7 +758,10 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
     let code_r =
         issue_pairing_code_on_host(&remote_host, Some(&format!("https://{remote_listen}"))).await;
 
-    let attach_cfg = AttachedClientConfig::for_paths(local_paths.clone());
+    let attach_cfg = AttachedClientConfig::for_paths(
+        auriga_desktop::DesktopPaths::from_data_dir(&local_paths.data_dir, &local_paths.log_dir)
+            .expect("desktop roots"),
+    );
     let local_client =
         Arc::new(AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach local"));
     let local_node_id = local_client.bootstrap_state().node_id;

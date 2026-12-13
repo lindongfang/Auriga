@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::ports::control_store::ControlStore;
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{
     EffectiveLogLevelSummary, RotatingLogConfig, RotatingLogWriter, init_host_logging,
     redact_sensitive_text,

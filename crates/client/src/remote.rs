@@ -1,4 +1,6 @@
 //! 远程端固定公钥、升级与首帧校验。
+pub mod https;
+pub mod pump;
 use crate::Connected;
 use auriga_protocol::{
     ClientFrame, ClientKind, DeviceAssertion, DisconnectReason, FEATURE_ATTENTION_DIGEST_HPKE_V1,
@@ -337,6 +339,11 @@ pub async fn connect(
         )),
     }
 }
+/// 主动关闭已握手通道，超过握手窗口后直接释放连接。
+pub async fn close(mut ws: Socket) {
+    let _ = tokio::time::timeout(CONNECT_TIMEOUT, ws.close(None)).await;
+}
+
 pub(crate) async fn receive(ws: &mut Socket) -> Result<ServerFrame, ConnectFailure> {
     loop {
         match ws.next().await {

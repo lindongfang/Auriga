@@ -5,12 +5,12 @@ mod support;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::domain::trust::LocalPeerEvidence;
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
 use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort, HarnessStreamEvent};
 use auriga_harness_protocol::MAX_ACP_LINE_BYTES;
 use auriga_node::test_support::harness_adapter::HostHarnessAdapter;
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::env::LoginEnvSnapshot;

@@ -1,0 +1,66 @@
+// Exercise each feature set as a separate Cargo root, without workspace feature unification.
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import assert from 'node:assert/strict'
+
+const root = fileURLToPath(new URL('../../', import.meta.url))
+const temp = mkdtempSync(join(tmpdir(), 'auriga-consumer-'))
+const client = JSON.stringify(join(root, 'crates/client'))
+function cargo(cwd, args, missing) {
+  const run = spawnSync('cargo', [...args, '--offline', '--manifest-path', join(cwd, 'Cargo.toml')], {
+    cwd: root, encoding: 'utf8', timeout: 600000,
+    env: { ...process.env, CARGO_TARGET_DIR: join(temp, 'target') },
+  })
+  if (run.error) throw run.error
+  if (missing) {
+    assert.equal(run.status, 101, run.stderr)
+    assert.match(run.stderr, /error\[E0432\]/)
+    assert.ok(run.stderr.includes('auriga_client::' + missing), run.stderr)
+  } else assert.equal(run.status, 0, run.stderr)
+  return run.stdout
+}
+
+try {
+  for (const features of [[], ['local'], ['remote'], ['local', 'remote'], ['native'], null]) {
+    const name = features?.join('-') || (features ? 'core' : 'default')
+    const cwd = join(temp, name)
+    mkdirSync(join(cwd, 'src'), { recursive: true })
+    copyFileSync(join(root, 'Cargo.lock'), join(cwd, 'Cargo.lock'))
+    writeFileSync(join(cwd, 'Cargo.toml'), `[workspace]
+[package]
+name = "probe-${name}"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+auriga-client = { path = ${client}, default-features = ${features === null}, features = ${JSON.stringify(features ?? [])} }
+`)
+    const enabled = f => !features || features.includes('native') || features.includes(f)
+    const local = enabled('local')
+    const remote = enabled('remote')
+    const main = join(cwd, 'src/main.rs')
+    writeFileSync(main, `use auriga_client::Client;
+fn main() {
+    let _ = Client::connect_in_process;
+    let _ = Client::command;
+    ${local ? 'let _ = auriga_client::local::handshake; let _ = auriga_client::blob_ingress::upload_ephemeral_blob_via_ingress;' : ''}
+    ${remote ? 'drop(auriga_client::remote::connect("", "", "", "", auriga_client::protocol::ClientKind::RemoteSessionClient, || None)); let _ = auriga_client::remote::https::send_https_request;' : ''}
+    ${name === 'native' ? 'let _ = auriga_client::logging::init_host_logging; let _ = auriga_client::keyvault::build_keyvault_policy;' : ''}
+}
+`)
+    cargo(cwd, ['build'])
+    const tree = cargo(cwd, ['tree', '-e', 'normal', '--prefix', 'none', '--locked'])
+    assert.doesNotMatch(tree, /^auriga-(node|desktop|control-store|transcript-store) /m)
+    if (!remote) assert.doesNotMatch(tree, /^(tokio-)?(rustls|tungstenite) /m)
+    if (!local) assert.doesNotMatch(tree, /^auriga-platform /m)
+    for (const mod of ['host_paths', 'blob_read', ...(!local ? ['local','blob_ingress'] : []), ...(!remote ? ['remote'] : [])]) {
+      writeFileSync(main, 'use auriga_client::' + mod + '; fn main() {}\n')
+      cargo(cwd, ['check', '--locked'], mod)
+    }
+    console.log('client consumer passed', name)
+  }
+} finally {
+  rmSync(temp, { recursive: true, force: true })
+}

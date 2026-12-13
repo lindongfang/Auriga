@@ -1,6 +1,6 @@
 //! 无条件编译的共享 `Blob` 安全读取与魔数内容探测模块。
 //!
-//! 同时服务桌面端 `auriga-blob` 自定义协议与远程网关 `/api/access/v1/blobs/<blob-id>`，
+//! 桌面同用户只读访问本机附件，
 //! 统一复用：
 //! - `is_valid_blob_id` 两级分片寻址与防路径穿越校验；
 //! - `auriga_platform::open_readonly_share_delete` 并发删后读完语义；
@@ -195,4 +195,42 @@ pub fn parse_byte_range(raw: &str, len: u64) -> Option<(u64, u64)> {
         start,
         end.min(start.saturating_add(MAX_BLOB_RESPONSE_BYTES - 1)),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use auriga_node::test_support::blob_read as server;
+    #[test]
+    fn local_and_remote_reads_agree_on_ranges_and_active_content() {
+        assert_eq!(
+            super::MAX_BLOB_RESPONSE_BYTES,
+            server::MAX_BLOB_RESPONSE_BYTES
+        );
+        for raw in [
+            "bytes=0-7",
+            "bytes=-3",
+            "bytes=7-",
+            "bytes=0-1,3-5",
+            "bytes=9-2",
+            "bytes=0-9999999",
+        ] {
+            for len in [0, 8, 10_000_000] {
+                assert_eq!(
+                    super::parse_byte_range(raw, len),
+                    server::parse_byte_range(raw, len)
+                );
+            }
+        }
+        for sample in [
+            b"<svg>".as_slice(),
+            b"<html>",
+            b"\x89PNG\r\n\x1a\n",
+            b"\0\xff",
+        ] {
+            assert_eq!(
+                super::sniff_safe_content_type_bytes(sample),
+                server::sniff_safe_content_type_bytes(sample)
+            );
+        }
+    }
 }

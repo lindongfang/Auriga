@@ -1,9 +1,9 @@
-//! 宿主启动和本机附着共用的目录布局。
+//! 节点独占的宿主存储布局。
 #[cfg(all(test, target_os = "macos"))]
 use auriga_platform::paths::read_cloud_backup_exclude_xattr;
 use auriga_platform::{
     PlatformError,
-    paths::{ensure_non_root_user, exclude_from_cloud_backup, resolve_os_default_dirs},
+    paths::{ensure_non_root_user, exclude_from_cloud_backup},
 };
 use std::{fs, path::PathBuf};
 
@@ -25,21 +25,6 @@ pub struct HostPaths {
 }
 
 impl HostPaths {
-    /// 按当前操作系统的标准用户目录约定解析宿主数据与日志目录。
-    ///
-    /// - Windows：`%LOCALAPPDATA%\Auriga` 及 `%LOCALAPPDATA%\Auriga\logs`；
-    /// - macOS：`~/Library/Application Support/Auriga` 及 `~/Library/Logs/Auriga`；
-    /// - Linux：`$XDG_DATA_HOME/auriga`（回退 `~/.local/share/auriga`）及 `$XDG_STATE_HOME/auriga/logs`（回退 `~/.local/state/auriga/logs`）。
-    ///
-    /// # Errors
-    ///
-    /// 当当前进程以超级用户或系统服务账户运行、或标准用户目录环境变量缺失时返回错误。
-    pub fn resolve_default() -> Result<Self, PlatformError> {
-        ensure_non_root_user()?;
-        let (data_dir, log_dir) = resolve_os_default_dirs()?;
-        Self::build_verified(data_dir, log_dir)
-    }
-
     /// 以显式数据目录与日志目录构造路径布局（主要用于测试环境隔离）。
     ///
     /// # Errors

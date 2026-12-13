@@ -46,7 +46,6 @@ test-support = []
 [dependencies]
 auriga-protocol.workspace = true
 auriga-platform.workspace = true
-auriga-client = { workspace = true, features = ["native"] }
 auriga-workspace.workspace = true
 auriga-harness-api.workspace = true
 auriga-harness-runtime.workspace = true
@@ -68,6 +67,7 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+auriga-client.workspace = true
 auriga-node = {path=".",features=["test-support"]}
 auriga-harness-runtime = {workspace=true,features=["test-support"]}
 auriga-remote-gateway = { workspace = true, features = ["test-support"] }

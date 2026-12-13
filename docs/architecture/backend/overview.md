@@ -29,7 +29,7 @@ flowchart BT
 
   Workspace["crates/workspace (auriga-workspace)<br/>工作树与受限文件访问"]
   Workspace --> Platform
-  Host --> Client["auriga-client<br/>本机与远程传输、独立 Rust 协议调用"]
+  Client["auriga-client<br/>本机与远程传输、独立 Rust 协议调用"]
   Client --> Contract
   Client --> Platform
   Host --> Workspace
@@ -183,7 +183,7 @@ flowchart BT
 
 本机通道和远程固定公钥的 TLS 1.3 WebSocket 每次连接各握手一次。桌面接管已握手传输，保留 TypeScript 请求匹配和订阅管理。独立应用使用 `Client`，调用方提供签名、重连与分页补齐，只确认已应用的时间线位置。断线后未回执命令结果未知，不自动重发。客户端不接入宿主数据库。
 
-[设备认证](../../../crates/client/src/device_auth.rs)按设备契约组织紧凑 JWS 并提供公开指纹分组，私钥保管、字节签名、SPKI 指纹和节点标识派生留在平台。启用 `native` 时，节点与桌面共用[本机附着布局](../../../crates/client/src/host_paths.rs)，只准备目录与系统排除标记，不读取会话数据。
+[设备认证](../../../crates/client/src/device_auth.rs)按设备契约组织紧凑 JWS 并提供公开指纹分组，私钥保管、字节签名、SPKI 指纹和节点标识派生留在平台。[宿主存储布局](../../../crates/node/src/host_paths.rs)由 Node 管理。桌面通过[应用根目录](../../../crates/desktop/src/paths.rs)准备日志与用户配置，仅在附着时短暂试锁、在主窗口校验后只读访问附件。
 
 ### 2.12 驱动运行库（`auriga-harness-runtime`）
 
@@ -585,9 +585,9 @@ sequenceDiagram
 
 ### 客户端访问边界
 
-**目标依赖**　[现有依赖图](#1-工作区划分原则与依赖方向图)中的 `auriga-node → auriga-client` 随迁移解除。两包生产依赖互不可达。Node 管理数据库、锁和大载荷路径，平台提供系统目录、密钥存取与本机通信原语。客户端仅解析附着所需的端点，不掌握宿主数据库布局。协议层只共享消息和纯契约定义。
+**编译依赖**　同包管理命令使用本机平台流和协议，Node 仅在测试和示例中引用 Client。两包生产依赖互不可达。Node 管理数据库、锁和大载荷路径，平台提供系统目录、密钥存取与本机通信原语。客户端仅解析附着所需的端点，不掌握宿主数据库布局。协议层只共享消息和纯契约定义。
 
-**传输组合**　Client 核心提供请求匹配和事件处理，目标以 `local`、`remote` 独立选择本机 IPC 与远程 TLS、WSS、HTTPS。原生集成按需启用，迁移现有 `native` 使用方时保留兼容路径。桌面组合两种传输，远程应用可以只选 `remote`。
+**传输组合**　Client 核心提供请求匹配和事件处理，默认启用 `local` 和 `remote`。设置 `default-features = false` 后，`local` 提供本机通信、上传与平台密钥工具，`remote` 提供 TLS、WSS 与 HTTPS，纯远程应用自行提供签名断言。兼容特性 `native` 启用两种传输和原生日志。远程连接的读写和心跳由 [Client](../../../crates/client/src/remote/pump.rs) 执行，桌面负责节点选择、回调和重连调度。
 
 Client 面向调用节点的应用，节点 SDK 面向创建和管理节点实例的宿主。前者通过[客户端协议](../protocol.md)访问业务，后者只提供实例创建、启动、打开未握手通道与停机等操作，不能取得内部业务、存储或授权对象。
 

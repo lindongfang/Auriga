@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::ports::control_store::{ControlStore, SessionRecord, WorkspaceRecord};
 use auriga_node::test_support::backup::{
     RestoreIdentityMode, create_offline_backup, create_online_backup,
@@ -19,6 +18,7 @@ use auriga_node::test_support::device_cli::{
     DeviceApproveRequest, approve_device_offline_locked, approve_device_with_policy_and_terminal,
     list_devices, revoke_device_with_policy,
 };
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::keyvault_adapter::{
     build_keyvault_policy, resolve_allow_linux_keyfile_fallback,
     resolve_allow_linux_keyfile_fallback_with_env,

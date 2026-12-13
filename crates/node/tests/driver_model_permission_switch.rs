@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_control_plane::ports::harness::{
     HarnessLaunchSpec, HarnessPort, SessionConfigApplyError, SessionOptionPatch, TurnPromptOptions,
@@ -25,6 +24,7 @@ use auriga_node::test_support::harness_adapter::drivers::codex::resolve_codex_na
 use auriga_node::test_support::harness_adapter::{
     HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter,
 };
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::login_env::LoginEnvProvider;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};

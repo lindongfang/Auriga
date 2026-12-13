@@ -37,7 +37,7 @@ Auriga 是面向个人使用的单节点 Harness 控制面平台，支持 **Wind
 
 [ADR-0042](decisions.md#adr-0042-统一节点服务与入站传输) 按应用、访问能力和节点服务划分职责。三者是功能边界，允许各自使用多个工程包。`auriga-protocol` 继续定义共享通信契约。
 
-Desktop 通过 Client 访问 Node 描述的是运行时通信方向。目标编译依赖中，Client 与 Node 各自依赖协议和必要的平台能力，互不链接。下方拓扑中的现有依赖按[客户端解耦验收](../plans/backend-refactor/overview.md#客户端解耦验收)迁移。
+Desktop 通过 Client 访问 Node 描述的是运行时通信方向。生产编译依赖中，Client 与 Node 各自依赖协议和必要的平台能力，互不链接。依赖闭包按[客户端解耦验收](../plans/backend-refactor/overview.md#客户端解耦验收)检查。
 
 | 模块 | 拥有的状态与职责 | 边界 |
 |---|---|---|

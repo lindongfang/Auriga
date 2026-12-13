@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_client::host_paths::HostPaths;
+use crate::DesktopPaths;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::{PlatformError, spawn_detached_daemon};
@@ -59,7 +59,7 @@ static ATTACHED_INSTANCE_SEQ: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Debug)]
 pub struct AttachedClientConfig {
     /// 目标数据与日志目录布局。
-    pub paths: HostPaths,
+    pub paths: DesktopPaths,
     /// 可选显式无头守护可执行文件路径（未指定时默认使用当前进程同级 `auri`）。
     pub daemon_exe: Option<PathBuf>,
     /// 冷启动自动拉起后等待 `LocalOwner` 握手就绪的总截止时长。
@@ -71,7 +71,7 @@ pub struct AttachedClientConfig {
 impl AttachedClientConfig {
     /// 基于宿主目录创建默认附着配置（总窗口 5s）。
     #[must_use]
-    pub fn for_paths(paths: HostPaths) -> Self {
+    pub fn for_paths(paths: DesktopPaths) -> Self {
         let allow_linux_keyfile_fallback =
             crate::keyvault_adapter::resolve_allow_linux_keyfile_fallback(&paths.data_dir, false);
         Self {
@@ -259,7 +259,7 @@ pub type DisconnectCallback = Arc<dyn Fn(String) + Send + Sync>;
 
 /// 经 `AttachedOwnerPipe` 与本机 `auri daemon` 保持长连接的公共桌面客户端。
 pub struct AttachedOwnerClient {
-    paths: HostPaths,
+    paths: DesktopPaths,
     node_id: String,
     granted_scope: AccessScope,
     protocol_version: u32,

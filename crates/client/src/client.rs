@@ -1,16 +1,24 @@
 //! 单连接调用层。以请求标识关联结果，连接中断后由调用方核实未回执命令。
+#[cfg(feature = "local")]
+use crate::local::{self, LocalOwnerStream};
+#[cfg(feature = "remote")]
+use crate::remote::{self, Socket};
 use crate::{
     Connected,
-    local::{self, LocalOwnerStream},
-    remote::{self, Socket},
     state::{Intent, State, allowed},
 };
+#[cfg(feature = "remote")]
+use auriga_protocol::MAX_CONTROL_FRAME_BYTES;
 use auriga_protocol::{
-    AccessScope, ClientFrame, CommandPayload, DisconnectReason, MAX_CONTROL_FRAME_BYTES,
-    ServerFrame, SubscriptionTarget, TimelineEventStamp, WelcomeFrame,
+    AccessScope, ClientFrame, CommandPayload, DisconnectReason, ServerFrame, SubscriptionTarget,
+    TimelineEventStamp, WelcomeFrame,
 };
+#[cfg(feature = "remote")]
 use futures_util::SinkExt as _;
-use std::{sync::atomic::AtomicBool, time::Duration};
+#[cfg(feature = "local")]
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+#[cfg(feature = "remote")]
 use tokio_tungstenite::tungstenite::Message;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -22,7 +30,9 @@ pub enum Error {
     Goodbye(DisconnectReason),
 }
 
+#[cfg(feature = "local")]
 struct CancelOnDrop(std::sync::Arc<AtomicBool>);
+#[cfg(feature = "local")]
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         self.0.store(true, std::sync::atomic::Ordering::Release);
@@ -34,7 +44,9 @@ enum Transport {
         tokio::sync::mpsc::Sender<ClientFrame>,
         tokio::sync::mpsc::Receiver<ServerFrame>,
     ),
+    #[cfg(feature = "local")]
     Local(LocalOwnerStream),
+    #[cfg(feature = "remote")]
     Remote(Box<Socket>),
 }
 /// 每个实例只服务一个已验证的连接。出站后未收到回执的命令执行结果未知。
@@ -45,11 +57,13 @@ pub struct Client {
     sent: u64,
 }
 
+#[cfg(feature = "local")]
 impl From<Connected<LocalOwnerStream>> for Client {
     fn from(c: Connected<LocalOwnerStream>) -> Self {
         Self::new(Transport::Local(c.transport), c.welcome)
     }
 }
+#[cfg(feature = "remote")]
 impl From<Connected<Socket>> for Client {
     fn from(c: Connected<Socket>) -> Self {
         Self::new(Transport::Remote(Box::new(c.transport)), c.welcome)
@@ -116,6 +130,7 @@ impl Client {
     }
     /// 取走传输直至完整写入，取消或异常时禁止复用半帧连接。
     async fn send(&mut self, frame: ClientFrame) -> Result<(), Error> {
+        #[cfg_attr(not(any(feature = "remote", feature = "local")), allow(unused_mut))]
         let mut transport = self.transport.take().ok_or(Error::Closed)?;
         match transport {
             Transport::Embedded(ref tx, _) => {
@@ -124,6 +139,7 @@ impl Client {
                     .map_err(|_| Error::Closed)?
                     .map_err(|_| Error::Closed)?;
             }
+            #[cfg(feature = "local")]
             Transport::Local(mut stream) => {
                 let cancel = CancelOnDrop(std::sync::Arc::default());
                 let stop = cancel.0.clone();
@@ -136,6 +152,7 @@ impl Client {
                 .await
                 .map_err(|_| Error::Closed)??;
             }
+            #[cfg(feature = "remote")]
             Transport::Remote(ref mut ws) => {
                 let text = serde_json::to_string(&frame).map_err(|_| Error::Protocol)?;
                 if text.len() > MAX_CONTROL_FRAME_BYTES {
@@ -230,6 +247,7 @@ impl Client {
         loop {
             let event = match transport {
                 Transport::Embedded(_, ref mut rx) => rx.recv().await.ok_or(Error::Closed)?,
+                #[cfg(feature = "local")]
                 Transport::Local(mut stream) => {
                     let cancel = CancelOnDrop(std::sync::Arc::default());
                     let stop = cancel.0.clone();
@@ -249,6 +267,7 @@ impl Client {
                     };
                     event
                 }
+                #[cfg(feature = "remote")]
                 Transport::Remote(ref mut ws) => {
                     remote::receive(ws).await.map_err(|_| Error::Closed)?
                 }

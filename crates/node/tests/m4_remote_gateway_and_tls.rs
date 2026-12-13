@@ -14,12 +14,12 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::ports::control_store::ControlStore as _;
 use auriga_node::test_support::device_cli::{
     approve_pending_with_role_and_terminal, approve_pending_with_terminal,
     list_pending_pairing_requests,
 };
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::remote_cli::{
     create_pairing_code, disable_remote, enable_remote_with_terminal, remote_status,

@@ -12,12 +12,12 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_control_plane::ports::control_store::{
     ControlStore as _, SessionRecord, WorkspaceRecord,
 };
 use auriga_node::test_support::control_store::{ControlStoreConfig, SqliteControlStore};
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::storage_ops::{
     MAX_SCAN_DEPTH, MAX_SCAN_ENTRIES, ONE_GIB_BYTES, StorageOpsConfig, compute_soft_warnings,
     load_storage_ops_config, parse_auriga_toml_storage_config, scan_dir_bounded,

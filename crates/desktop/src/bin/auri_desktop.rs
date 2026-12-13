@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use auriga_client::device_auth::format_fingerprint_grouped;
-use auriga_client::host_paths::HostPaths;
 use auriga_client::remote::inspect_certificate;
+use auriga_desktop::DesktopPaths;
 use auriga_desktop::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, CLOSE_GUARD_EVENT, CloseGuardSummary,
     CloseRequestDecision, DesktopBootstrapState, DesktopClientSlot, DesktopCloseController,
@@ -92,17 +92,17 @@ where
     ParseOutcome::Run(opts)
 }
 
-fn resolve_paths(opts: &DesktopCliOptions) -> Result<HostPaths, String> {
+fn resolve_paths(opts: &DesktopCliOptions) -> Result<DesktopPaths, String> {
     match (&opts.data_dir, &opts.log_dir) {
-        (Some(d), Some(l)) => HostPaths::from_data_dir(d, l),
-        (Some(d), None) => HostPaths::from_data_dir(d, d.join("logs")),
+        (Some(d), Some(l)) => DesktopPaths::from_data_dir(d, l),
+        (Some(d), None) => DesktopPaths::from_data_dir(d, d.join("logs")),
         (None, Some(l)) => {
-            let mut base = HostPaths::resolve_default()
+            let mut base = DesktopPaths::resolve_default()
                 .map_err(|err| format!("解析默认数据目录失败：{err}"))?;
             base.log_dir.clone_from(l);
             return Ok(base);
         }
-        (None, None) => HostPaths::resolve_default(),
+        (None, None) => DesktopPaths::resolve_default(),
     }
     .map_err(|err| format!("解析桌面宿主目录失败：{err}"))
 }
@@ -608,8 +608,8 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
         }
     };
 
-    if let Err(err) = paths.prepare_storage_dirs() {
-        eprintln!("auri-desktop: 初始化本机存储目录失败：{err}");
+    if let Err(err) = fs::create_dir_all(&paths.log_dir) {
+        eprintln!("auri-desktop: 初始化桌面日志目录失败：{err}");
         return ExitCode::from(1);
     }
     let profile_dir = paths.data_dir.join("webview-profile");
@@ -741,7 +741,7 @@ fn run_desktop_event_loop(
 
 #[allow(clippy::too_many_arguments)]
 fn build_desktop_tauri_app(
-    paths: &HostPaths,
+    paths: &DesktopPaths,
     local_slot: &Arc<DesktopClientSlot>,
     remote_pool: &Arc<RemoteNodePool>,
     close_ctrl: &Arc<DesktopCloseController>,

@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::domain::session_hub::{
     DEFAULT_IDLE_RECLAIM_SECONDS, DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY,
     DEFAULT_SHARED_SERVER_IDLE_RECLAIM_SECONDS,
@@ -29,6 +28,7 @@ use auriga_node::test_support::harness_adapter::{
     DEFAULT_TURN_IDLE_TIMEOUT, HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter,
     PluginHostOptions,
 };
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::login_env::LoginEnvProvider;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, SharedDaemonIdleSleepOverride};

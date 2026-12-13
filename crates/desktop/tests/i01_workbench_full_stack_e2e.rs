@@ -22,7 +22,6 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_desktop::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, DesktopClientSlot,
 };
@@ -35,6 +34,7 @@ use auriga_desktop::desktop::remote_pool::{
 };
 use auriga_node::test_support::PAIR_ROUTE_PATH;
 use auriga_node::test_support::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::probe_harness::{
     PROBE_TRIGGER_ELICITATION, PROBE_TRIGGER_PLAN_CHECKLIST, PROBE_TRIGGER_STEER, ProbeHarnessPort,
 };
@@ -691,7 +691,10 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
         issue_pairing_code_on_host(&remote_host, &format!("https://{remote_listen}")).await;
 
     // 1. 真实 AttachedOwnerPipe 附着 + MultiNode RemoteNodePool 挂载。
-    let attach_cfg = AttachedClientConfig::for_paths(local_paths.clone());
+    let attach_cfg = AttachedClientConfig::for_paths(
+        auriga_desktop::DesktopPaths::from_data_dir(&local_paths.data_dir, &local_paths.log_dir)
+            .expect("desktop roots"),
+    );
     let local_client =
         Arc::new(AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach local"));
     let boot = local_client.bootstrap_state();
@@ -1714,7 +1717,10 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
     ]);
 
     let host = HeadlessHost::start(cfg).expect("start real HostHarnessAdapter host");
-    let attach_cfg = AttachedClientConfig::for_paths(paths.clone());
+    let attach_cfg = AttachedClientConfig::for_paths(
+        auriga_desktop::DesktopPaths::from_data_dir(&paths.data_dir, &paths.log_dir)
+            .expect("desktop roots"),
+    );
     let owner =
         AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach owner pipe");
 

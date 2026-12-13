@@ -6,7 +6,8 @@
 //! - 彻底忽略客户端元数据中的任何自报 `ownerClientId`，租约归属恒由权威 `grant.client_id()` 确定；
 //! - 对长度头（`<= 4096 B`）、附件大小（`<= 16 MiB`）与读写超（`5 s`）实施内存分配前硬守卫。
 
-use std::io::{self, Write};
+use std::io;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -28,12 +29,20 @@ use auriga_transcript_store::validate_blob_id;
 use tokio::runtime::Handle;
 use tracing::warn;
 
-use auriga_client::blob_ingress::read_exact_with_timeout;
-#[cfg(feature = "test-support")]
-pub use auriga_client::blob_ingress::upload_ephemeral_blob_via_ingress;
-pub use auriga_client::blob_ingress::{
-    DEFAULT_INGRESS_IO_TIMEOUT, MAX_INGRESS_METADATA_BYTES, blob_ingress_endpoint_for_data_dir,
-};
+pub use auriga_platform::ipc::read_exact_with_timeout;
+pub use auriga_protocol::sideband::{DEFAULT_INGRESS_IO_TIMEOUT, MAX_INGRESS_METADATA_BYTES};
+/// 为宿主数据目录派生确定性的本机 `Blob` 上行旁路短路径端点（`"b-{hash:016x}"`）。
+///
+/// # Errors
+///
+/// 数据目录为空或路径超限时返回 [`PlatformError`]。
+pub fn blob_ingress_endpoint_for_data_dir(
+    data_dir: &Path,
+) -> Result<LocalOwnerEndpoint, PlatformError> {
+    let hash = LocalOwnerEndpoint::data_dir_hash(data_dir)?;
+    LocalOwnerEndpoint::from_tag(&format!("b-{hash:016x}"))
+}
+
 use auriga_protocol::sideband::{BlobIngressRequestMeta, BlobIngressResponse};
 
 /// 在已核验的旁路连接上处理单次 `Blob` 暂存请求。
@@ -110,6 +119,7 @@ fn read_validated_ingress_meta(
     if meta_len == 0 || meta_len > MAX_INGRESS_METADATA_BYTES {
         let _ = write_ingress_response(
             stream,
+            stop_flag,
             &BlobIngressResponse {
                 ok: false,
                 error: Some("元数据长度越界".to_owned()),
@@ -130,6 +140,7 @@ fn read_validated_ingress_meta(
     let Ok(meta) = serde_json::from_slice::<BlobIngressRequestMeta>(&meta_bytes) else {
         let _ = write_ingress_response(
             stream,
+            stop_flag,
             &BlobIngressResponse {
                 ok: false,
                 error: Some("旁路元数据 JSON 非法".to_owned()),
@@ -142,6 +153,7 @@ fn read_validated_ingress_meta(
     if validate_blob_id(&meta.blob_id).is_err() || meta.media_type.trim().is_empty() {
         let _ = write_ingress_response(
             stream,
+            stop_flag,
             &BlobIngressResponse {
                 ok: false,
                 error: Some("blobId 或 mediaType 非法".to_owned()),
@@ -153,6 +165,7 @@ fn read_validated_ingress_meta(
     if meta.byte_len > DEFAULT_MAX_EPHEMERAL_BLOB_BYTES {
         let _ = write_ingress_response(
             stream,
+            stop_flag,
             &BlobIngressResponse {
                 ok: false,
                 error: Some("临时附件超过 16 MiB 上限".to_owned()),
@@ -240,18 +253,19 @@ fn handle_blob_ingress_connection(
             blob: None,
         },
     };
-    let _ = write_ingress_response(&mut stream, &resp);
+    let _ = write_ingress_response(&mut stream, stop_flag, &resp);
 }
 
 fn write_ingress_response(
     stream: &mut LocalOwnerStream,
+    stop_flag: &AtomicBool,
     resp: &BlobIngressResponse,
 ) -> io::Result<()> {
     let json = serde_json::to_vec(&resp).map_err(io::Error::other)?;
     let len = u32::try_from(json.len()).map_err(io::Error::other)?;
-    stream.write_all(&len.to_be_bytes())?;
-    stream.write_all(&json)?;
-    stream.flush()
+    let end = std::time::Instant::now() + DEFAULT_INGRESS_IO_TIMEOUT;
+    stream.write_until(&len.to_be_bytes(), end, stop_flag)?;
+    stream.write_until(&json, end, stop_flag)
 }
 
 fn current_unix_ms() -> i64 {

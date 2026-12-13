@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
 use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_node::test_support::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
 use auriga_protocol::{
     CommandPayload, CommandResponse, ContractErrorCategory, ExternalSessionsListParams,

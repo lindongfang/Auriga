@@ -1,9 +1,10 @@
 //! 本机和远程控制通道。
 pub use auriga_protocol as protocol;
+#[cfg(feature = "local")]
 pub mod device_auth;
-#[cfg(feature = "native")]
-pub mod host_paths;
+#[cfg(feature = "local")]
 pub mod local;
+#[cfg(feature = "remote")]
 pub mod remote;
 use protocol::{AccessScope, ClientKind, PROTOCOL_VERSION, WelcomeFrame};
 
@@ -55,13 +56,14 @@ impl<T> Connected<T> {
 mod client;
 mod state;
 pub use client::{Client, Error};
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 mod peer;
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 mod tests;
 
+#[cfg(feature = "local")]
 pub mod blob_ingress;
-pub mod blob_read;
+#[cfg(feature = "local")]
 pub mod keyvault;
 #[cfg(feature = "native")]
 pub mod logging;

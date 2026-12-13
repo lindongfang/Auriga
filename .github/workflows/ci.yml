@@ -39,7 +39,8 @@ jobs:
           . ./testing/ci/windows-owner.ps1
           npm run check:web
           cargo fetch --locked
-          cargo build -p auriga-node --bin auri --locked
+          cargo build -p auriga-node --lib --bin auri --locked
+          node testing/ci/client-consumers.mjs
           npm run check:rust
   rust-unix:
     name: Rust 工作区检查（${{ matrix.os }}）
@@ -76,7 +77,8 @@ jobs:
         run: cargo fetch --locked
       - name: 校验默认无头 auri 二进制零 GUI 依赖
         run: |
-          cargo build -p auriga-node --bin auri --locked
+          cargo build -p auriga-node --lib --bin auri --locked
+          node testing/ci/client-consumers.mjs
           if [ "${{ runner.os }}" = "Linux" ]; then
             if ldd target/debug/auri | grep -E 'libwebkit2gtk|libgtk'; then
               echo "默认无头 auri 不得链接 GTK / WebKitGTK"

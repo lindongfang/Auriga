@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
 use auriga_control_plane::domain::trust::{
     ConnectionGrant, LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
@@ -29,6 +28,7 @@ use auriga_node::test_support::control_store::{
     CURRENT_CONTROL_SCHEMA_VERSION, ControlStoreConfig, SqliteControlStore,
 };
 use auriga_node::test_support::harness_adapter::HarnessRegistryConfig;
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
 use auriga_platform::ipc::{LocalOwnerEndpoint, current_os_user_id};
 use auriga_platform::lock::DirectoryLock;

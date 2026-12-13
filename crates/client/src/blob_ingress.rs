@@ -6,16 +6,12 @@ use auriga_platform::{
 use auriga_protocol::sideband::{
     BlobIngressRequestMeta, BlobIngressResponse, DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, StagedBlobInfo,
 };
-use std::io::{self, Write};
+
+pub use auriga_platform::ipc::read_exact_with_timeout;
+pub use auriga_protocol::sideband::{DEFAULT_INGRESS_IO_TIMEOUT, MAX_INGRESS_METADATA_BYTES};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
-/// 旁路 JSON 元数据头部最大允许字节数（先校验再分配）。
-pub const MAX_INGRESS_METADATA_BYTES: usize = 4096;
-
-/// 旁路单次连接读超时（防慢速半开连接占用资源）。
-pub const DEFAULT_INGRESS_IO_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// 为宿主数据目录派生确定性的本机 `Blob` 上行旁路短路径端点（`"b-{hash:016x}"`）。
 ///
 /// # Errors
@@ -57,21 +53,17 @@ pub fn upload_ephemeral_blob_via_ingress(
         serde_json::to_vec(&meta).map_err(|err| format!("编码旁路元数据失败：{err}"))?;
     let meta_len =
         u32::try_from(meta_json.len()).map_err(|_| "旁路元数据长度超出 u32 范围".to_owned())?;
-    stream
-        .write_all(&meta_len.to_be_bytes())
-        .map_err(|err| format!("发送元数据长度失败：{err}"))?;
-    stream
-        .write_all(&meta_json)
-        .map_err(|err| format!("发送元数据失败：{err}"))?;
-    stream
-        .write_all(bytes)
-        .map_err(|err| format!("发送附件正文失败：{err}"))?;
-    stream
-        .flush()
-        .map_err(|err| format!("刷新旁路流失败：{err}"))?;
-
-    let mut hdr = [0_u8; 4];
+    if meta_json.len() > MAX_INGRESS_METADATA_BYTES {
+        return Err("元数据长度越界".into());
+    }
     let never_stop = AtomicBool::new(false);
+    let end = Instant::now().checked_add(timeout).ok_or("旁路超时无效")?;
+    for part in [&meta_len.to_be_bytes()[..], meta_json.as_slice(), bytes] {
+        stream
+            .write_client_until(part, end, &never_stop)
+            .map_err(|err| format!("发送附件失败：{err}"))?;
+    }
+    let mut hdr = [0_u8; 4];
     read_exact_with_timeout(&mut stream, &mut hdr, timeout, &never_stop)
         .map_err(|err| format!("读取旁路响应头失败：{err}"))?;
     let resp_len = usize::try_from(u32::from_be_bytes(hdr)).unwrap_or(usize::MAX);
@@ -90,41 +82,4 @@ pub fn upload_ephemeral_blob_via_ingress(
         .blob
         .ok_or_else(|| "旁路响应缺少 blob 元数据".to_owned())?;
     Ok(payload)
-}
-
-/// 有界读取一帧，允许节点停机取消。
-/// # Errors
-/// 超时、连接关闭和取消返回 I/O 错误。
-pub fn read_exact_with_timeout(
-    stream: &mut LocalOwnerStream,
-    mut buf: &mut [u8],
-    timeout: Duration,
-    stop_flag: &AtomicBool,
-) -> io::Result<()> {
-    let deadline = Instant::now() + timeout;
-    while !buf.is_empty() {
-        if stop_flag.load(Ordering::Acquire) {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "宿主停机取消旁路读取",
-            ));
-        }
-        let rem = deadline.saturating_duration_since(Instant::now());
-        if rem.is_zero() {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "旁路读取超时"));
-        }
-        match stream.read_with_timeout(buf, rem.min(Duration::from_millis(50)))? {
-            Some(0) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "对端提前断开连接",
-                ));
-            }
-            Some(n) => {
-                buf = &mut buf[n..];
-            }
-            None => {}
-        }
-    }
-    Ok(())
 }

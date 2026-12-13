@@ -9,14 +9,19 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::validate_blob_id;
 use auriga_client::device_auth::format_fingerprint_grouped;
-use auriga_client::remote::{ConnectFailure, connect_tls13_pinned, map_goodbye_failure};
+use auriga_client::remote::{
+    ConnectFailure, Socket,
+    https::{
+        RemoteHttpsError, RemoteHttpsResponse, send_https_request, send_https_request_detailed,
+    },
+    pump::{NodeCommandControl, run_ws_pump_loop},
+};
 use auriga_platform::PlatformError;
 use auriga_platform::keyvault::{KeyPurpose, KeyVaultPolicy, PlatformSigningKey, load_or_init_key};
 use auriga_platform::net_watch::{NetworkChangeSink, NetworkChangeWatcher};
@@ -28,22 +33,16 @@ use auriga_protocol::sideband::{
     RemotePairingSubmitOutcome,
 };
 use auriga_protocol::{
-    ClientFrame, ClientKind, ContractErrorCategory, DeviceAssertion, MAX_CONTROL_FRAME_BYTES,
-    PairingRequestStatusWire, ServerFrame,
+    ClientFrame, ClientKind, ContractErrorCategory, DeviceAssertion, PairingRequestStatusWire,
+    ServerFrame,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
-use futures_util::{SinkExt as _, StreamExt as _};
-use http::{Method, Request, StatusCode, header};
-use http_body_util::{BodyExt as _, Full};
-use hyper_util::rt::TokioIo;
+use http::{Method, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc};
-use tokio_rustls::client::TlsStream;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 use crate::blob_read::{MAX_BLOB_RESPONSE_BYTES, sniff_safe_content_type_bytes};
@@ -395,12 +394,6 @@ struct PairingSessionEntry {
     authority: String,
     server_host: String,
     spki_sha256: String,
-}
-
-#[derive(Debug)]
-enum NodeCommandControl {
-    SendFrame(Box<ClientFrame>),
-    ProbeNow,
 }
 
 struct ActiveNodeRuntime {
@@ -858,22 +851,21 @@ impl RemoteNodePool {
         let body_bytes =
             serde_json::to_vec(&body_json).map_err(|err| format!("序列化配对请求失败：{err}"))?;
 
-        let (status, resp_bytes) = self
-            .send_https_request(
-                &parsed.authority,
-                &parsed.server_host,
-                &parsed.spki_sha256,
-                Method::POST,
-                PAIR_ROUTE_PATH,
-                vec![(
-                    header::CONTENT_TYPE.as_str().to_owned(),
-                    "application/json".to_owned(),
-                )],
-                Bytes::from(body_bytes),
-                1024 * 64,
-            )
-            .await
-            .map_err(|err| connect_failure_message(&err))?;
+        let (status, resp_bytes) = send_https_request(
+            &parsed.authority,
+            &parsed.server_host,
+            &parsed.spki_sha256,
+            Method::POST,
+            PAIR_ROUTE_PATH,
+            vec![(
+                header::CONTENT_TYPE.as_str().to_owned(),
+                "application/json".to_owned(),
+            )],
+            Bytes::from(body_bytes),
+            1024 * 64,
+        )
+        .await
+        .map_err(|err| connect_failure_message(&err))?;
 
         if status != StatusCode::ACCEPTED {
             return Err(format_remote_http_error(
@@ -964,19 +956,18 @@ impl RemoteNodePool {
         };
 
         let path = format!("{PAIR_ROUTE_PREFIX}{request_id}");
-        let (status, resp_bytes) = self
-            .send_https_request(
-                &authority,
-                &server_host,
-                &spki_sha256,
-                Method::GET,
-                &path,
-                vec![("x-auriga-poll-token".to_owned(), poll_token)],
-                Bytes::new(),
-                64 * 1024,
-            )
-            .await
-            .map_err(|err| connect_failure_message(&err))?;
+        let (status, resp_bytes) = send_https_request(
+            &authority,
+            &server_host,
+            &spki_sha256,
+            Method::GET,
+            &path,
+            vec![("x-auriga-poll-token".to_owned(), poll_token)],
+            Bytes::new(),
+            64 * 1024,
+        )
+        .await
+        .map_err(|err| connect_failure_message(&err))?;
 
         if status != StatusCode::OK {
             if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND) {
@@ -1163,7 +1154,7 @@ impl RemoteNodePool {
         opened: OpenedWsConnection,
     ) -> Result<RemoteNodeSnapshot, String> {
         let OpenedWsConnection {
-            mut ws,
+            ws,
             welcome,
             active_cancel,
             cmd_tx,
@@ -1174,7 +1165,7 @@ impl RemoteNodePool {
         } = opened;
 
         if welcome.node_id != saved.node_id {
-            let _ = ws.close(None).await;
+            auriga_client::remote::close(ws).await;
             let msg = format!(
                 "auth_rejected: 远端 Welcome.nodeId ({}) 与预期 ({}) 不一致",
                 welcome.node_id, saved.node_id
@@ -1191,7 +1182,7 @@ impl RemoteNodePool {
         if let Some(ref slot) = self.local_slot
             && welcome.node_id == slot.current_local_node_id()
         {
-            let _ = ws.close(None).await;
+            auriga_client::remote::close(ws).await;
             let msg = "self_loopback: 远端 Welcome.nodeId 与当前本机宿主相同，已发送 Close 帧断开"
                 .to_owned();
             self.mark_self_loopback(node_id, &msg);
@@ -1473,18 +1464,17 @@ impl RemoteNodePool {
         }
         let path = format!("{BLOB_ROUTE_PREFIX}/{blob_id}");
 
-        let resp = match self
-            .send_https_request_detailed(
-                &authority,
-                &server_host,
-                &spki_sha256,
-                Method::GET,
-                &path,
-                req_headers,
-                Bytes::new(),
-                usize::try_from(MAX_BLOB_RESPONSE_BYTES).unwrap_or(2 * 1024 * 1024),
-            )
-            .await
+        let resp = match send_https_request_detailed(
+            &authority,
+            &server_host,
+            &spki_sha256,
+            Method::GET,
+            &path,
+            req_headers,
+            Bytes::new(),
+            usize::try_from(MAX_BLOB_RESPONSE_BYTES).unwrap_or(2 * 1024 * 1024),
+        )
+        .await
         {
             Ok(r) => r,
             Err(RemoteHttpsError::PayloadTooLarge) => {
@@ -1665,30 +1655,29 @@ impl RemoteNodePool {
         sha.update(&bytes);
         let sha256_hex_str = hex_lower(&sha.finalize());
 
-        let (resp_status, resp_bytes) = self
-            .send_https_request(
-                &authority,
-                &server_host,
-                &spki_sha256,
-                Method::POST,
-                BLOB_ROUTE_PREFIX,
-                vec![
-                    (
-                        header::AUTHORIZATION.as_str().to_owned(),
-                        format!("Bearer {jws}"),
-                    ),
-                    ("x-auriga-device-id".to_owned(), device_id.clone()),
-                    ("x-auriga-blob-id".to_owned(), blob_id.to_owned()),
-                    (
-                        header::CONTENT_TYPE.as_str().to_owned(),
-                        media_type.to_owned(),
-                    ),
-                ],
-                bytes,
-                64 * 1024,
-            )
-            .await
-            .map_err(|err| connect_failure_message(&err))?;
+        let (resp_status, resp_bytes) = send_https_request(
+            &authority,
+            &server_host,
+            &spki_sha256,
+            Method::POST,
+            BLOB_ROUTE_PREFIX,
+            vec![
+                (
+                    header::AUTHORIZATION.as_str().to_owned(),
+                    format!("Bearer {jws}"),
+                ),
+                ("x-auriga-device-id".to_owned(), device_id.clone()),
+                ("x-auriga-blob-id".to_owned(), blob_id.to_owned()),
+                (
+                    header::CONTENT_TYPE.as_str().to_owned(),
+                    media_type.to_owned(),
+                ),
+            ],
+            bytes,
+            64 * 1024,
+        )
+        .await
+        .map_err(|err| connect_failure_message(&err))?;
 
         if resp_status != StatusCode::CREATED {
             if matches!(
@@ -1837,7 +1826,7 @@ impl RemoteNodePool {
         pool: Arc<Self>,
         node_id: String,
         generation: u64,
-        ws: tokio_tungstenite::WebSocketStream<TlsStream<TcpStream>>,
+        ws: Socket,
         cmd_rx: mpsc::Receiver<NodeCommandControl>,
         task_cancel: CancellationToken,
         last_inbound_ms: Arc<AtomicU64>,
@@ -1861,20 +1850,44 @@ impl RemoteNodePool {
             return;
         };
 
-        rt_handle.spawn(run_ws_pump_loop(
-            pool,
-            node_id,
-            generation,
-            ws,
-            cmd_rx,
-            pool_cancel,
-            task_cancel,
-            last_inbound_ms,
-            probe_in_flight,
-            ping_sent_count,
-            ping_interval,
-            probe_timeout,
-        ));
+        rt_handle.spawn(async move {
+            let result = run_ws_pump_loop(
+                |frame| {
+                    let current = pool
+                        .nodes
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(&node_id)
+                        .is_some_and(|entry| {
+                            entry.connection_generation == generation && entry.active.is_some()
+                        });
+                    if current {
+                        pool.emit_frame(&node_id, frame);
+                    }
+                },
+                || pool.relative_ms_now(),
+                ws,
+                cmd_rx,
+                pool_cancel,
+                task_cancel,
+                last_inbound_ms,
+                probe_in_flight,
+                ping_sent_count,
+                ping_interval,
+                probe_timeout,
+            )
+            .await;
+            if let Some(failure) = result {
+                let (cat, msg) = map_connect_failure(&failure);
+                pool.mark_disconnected_with_category(
+                    &node_id,
+                    generation,
+                    cat,
+                    &msg,
+                    cat == RemoteDisconnectCategory::NetworkUnreachable,
+                );
+            }
+        });
     }
 
     fn mark_node_failed_external(
@@ -2027,147 +2040,12 @@ impl RemoteNodePool {
             }
         }
     }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn send_https_request(
-        &self,
-        authority: &str,
-        server_host: &str,
-        spki_sha256: &str,
-        method: Method,
-        path: &str,
-        extra_headers: Vec<(String, String)>,
-        body: Bytes,
-        max_resp_bytes: usize,
-    ) -> Result<(StatusCode, Vec<u8>), ConnectFailure> {
-        let detailed = self
-            .send_https_request_detailed(
-                authority,
-                server_host,
-                spki_sha256,
-                method,
-                path,
-                extra_headers,
-                body,
-                max_resp_bytes,
-            )
-            .await;
-        match detailed {
-            Ok(ok) => Ok((ok.status, ok.body)),
-            Err(RemoteHttpsError::PayloadTooLarge) => {
-                Ok((StatusCode::PAYLOAD_TOO_LARGE, Vec::new()))
-            }
-            Err(RemoteHttpsError::Connect(err)) => Err(err),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn send_https_request_detailed(
-        &self,
-        authority: &str,
-        server_host: &str,
-        spki_sha256: &str,
-        method: Method,
-        path: &str,
-        extra_headers: Vec<(String, String)>,
-        body: Bytes,
-        max_resp_bytes: usize,
-    ) -> Result<RemoteHttpsResponse, RemoteHttpsError> {
-        let tls_stream = connect_tls13_pinned(authority, server_host, spki_sha256)
-            .await
-            .map_err(RemoteHttpsError::Connect)?;
-        let io = TokioIo::new(tls_stream);
-        let (mut sender, conn) =
-            hyper::client::conn::http1::handshake(io)
-                .await
-                .map_err(|err| {
-                    RemoteHttpsError::Connect(ConnectFailure::Network(format!(
-                        "HTTP/1.1 握手失败：{err}"
-                    )))
-                })?;
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
-
-        let mut builder = Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::HOST, authority);
-        for (k, v) in extra_headers {
-            builder = builder.header(k, v);
-        }
-        let req = builder.body(Full::new(body)).map_err(|err| {
-            RemoteHttpsError::Connect(ConnectFailure::Network(format!("构造请求失败：{err}")))
-        })?;
-
-        let resp = tokio::time::timeout(Duration::from_secs(10), sender.send_request(req))
-            .await
-            .map_err(|_| {
-                RemoteHttpsError::Connect(ConnectFailure::Network("HTTPS 请求超时".to_owned()))
-            })?
-            .map_err(|err| {
-                RemoteHttpsError::Connect(ConnectFailure::Network(format!("HTTPS 发送失败：{err}")))
-            })?;
-
-        let status = resp.status();
-        let content_type = resp
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let content_range = resp
-            .headers()
-            .get(header::CONTENT_RANGE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-
-        if let Some(cl_val) = resp.headers().get(header::CONTENT_LENGTH)
-            && let Ok(cl_str) = cl_val.to_str()
-            && let Ok(cl) = cl_str.trim().parse::<usize>()
-            && cl > max_resp_bytes
-        {
-            return Err(RemoteHttpsError::PayloadTooLarge);
-        }
-
-        let mut incoming = resp.into_body();
-        let mut out = Vec::new();
-        while let Some(frame_res) = pin!(incoming.frame()).await {
-            let frame = frame_res.map_err(|err| {
-                RemoteHttpsError::Connect(ConnectFailure::Network(format!("读取响应体失败：{err}")))
-            })?;
-            if let Ok(chunk) = frame.into_data() {
-                if out.len().saturating_add(chunk.len()) > max_resp_bytes {
-                    return Err(RemoteHttpsError::PayloadTooLarge);
-                }
-                out.extend_from_slice(&chunk);
-            }
-        }
-
-        Ok(RemoteHttpsResponse {
-            status,
-            content_type,
-            content_range,
-            body: out,
-        })
-    }
 }
 
 impl Drop for RemoteNodePool {
     fn drop(&mut self) {
         self.shutdown();
     }
-}
-
-struct RemoteHttpsResponse {
-    status: StatusCode,
-    content_type: Option<String>,
-    content_range: Option<String>,
-    body: Vec<u8>,
-}
-
-enum RemoteHttpsError {
-    PayloadTooLarge,
-    Connect(ConnectFailure),
 }
 
 fn identity_from_key(key: &PlatformSigningKey) -> DesktopDeviceIdentity {
@@ -2239,27 +2117,8 @@ fn connect_failure_message(fail: &ConnectFailure) -> String {
     redact_sensitive_text(&msg)
 }
 
-fn classify_ws_read_error(
-    err: &tokio_tungstenite::tungstenite::Error,
-) -> (RemoteDisconnectCategory, String, bool) {
-    match err {
-        tokio_tungstenite::tungstenite::Error::Capacity(cap) => (
-            RemoteDisconnectCategory::ProtocolIncompatible,
-            format!(
-                "protocol_incompatible: 远端消息超过 {MAX_CONTROL_FRAME_BYTES} 字节硬上限 ({cap})"
-            ),
-            false,
-        ),
-        other => (
-            RemoteDisconnectCategory::NetworkUnreachable,
-            redact_sensitive_text(&format!("远程连接读取异常：{other}")),
-            true,
-        ),
-    }
-}
-
 struct OpenedWsConnection {
-    ws: tokio_tungstenite::WebSocketStream<TlsStream<TcpStream>>,
+    ws: Socket,
     welcome: auriga_protocol::WelcomeFrame,
     active_cancel: CancellationToken,
     cmd_tx: mpsc::Sender<NodeCommandControl>,
@@ -2274,218 +2133,6 @@ fn empty_blob_response(status: u16, headers: Vec<(&'static str, String)>) -> Blo
         status,
         headers,
         body: Vec::new(),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_ws_pump_loop(
-    pool: Arc<RemoteNodePool>,
-    node_id: String,
-    generation: u64,
-    mut ws: tokio_tungstenite::WebSocketStream<TlsStream<TcpStream>>,
-    mut cmd_rx: mpsc::Receiver<NodeCommandControl>,
-    pool_cancel: CancellationToken,
-    task_cancel: CancellationToken,
-    last_inbound_ms: Arc<AtomicU64>,
-    probe_in_flight: Arc<AtomicBool>,
-    ping_sent_count: Arc<AtomicU64>,
-    ping_interval: Duration,
-    probe_timeout: Duration,
-) {
-    let mut ping_ticker =
-        tokio::time::interval_at(tokio::time::Instant::now() + ping_interval, ping_interval);
-    ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut probe_deadline: Option<tokio::time::Instant> = None;
-    let mut disconnect_result: Option<(RemoteDisconnectCategory, String, bool)> = None;
-
-    loop {
-        tokio::select! {
-            biased;
-            () = pool_cancel.cancelled() => {
-                let _ = ws.close(None).await;
-                break;
-            }
-            () = task_cancel.cancelled() => {
-                let _ = ws.close(None).await;
-                break;
-            }
-            () = async {
-                if let Some(dl) = probe_deadline {
-                    tokio::time::sleep_until(dl).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            }, if probe_deadline.is_some() => {
-                probe_in_flight.store(false, Ordering::Release);
-                let _ = ws.close(None).await;
-                disconnect_result = Some((
-                    RemoteDisconnectCategory::NetworkUnreachable,
-                    "远程连接心跳探活超时，判定为半开死连接".to_owned(),
-                    true,
-                ));
-                break;
-            }
-            _ = ping_ticker.tick() => {
-                if let Err(reason) = send_ping_if_idle(&mut ws, &mut probe_deadline, &probe_in_flight, &ping_sent_count, probe_timeout, "发送常规心跳 Ping 失败").await {
-                    disconnect_result = Some(reason);
-                    break;
-                }
-            }
-            maybe_cmd = cmd_rx.recv() => {
-                match handle_ws_outbound_cmd(&mut ws, maybe_cmd, &mut probe_deadline, &probe_in_flight, &ping_sent_count, probe_timeout).await {
-                    Ok(true) => {}
-                    Ok(false) => break,
-                    Err(reason) => {
-                        disconnect_result = Some(reason);
-                        break;
-                    }
-                }
-            }
-            maybe_in = ws.next() => {
-                match handle_ws_inbound_msg(&pool, &node_id, &mut ws, maybe_in, &mut probe_deadline, &last_inbound_ms, &probe_in_flight).await {
-                    Ok(()) => {}
-                    Err(reason) => {
-                        disconnect_result = Some(reason);
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    if let Some((cat, msg, should_retry)) = disconnect_result {
-        pool.mark_disconnected_with_category(&node_id, generation, cat, &msg, should_retry);
-    }
-}
-
-async fn send_ping_if_idle(
-    ws: &mut tokio_tungstenite::WebSocketStream<TlsStream<TcpStream>>,
-    probe_deadline: &mut Option<tokio::time::Instant>,
-    probe_in_flight: &AtomicBool,
-    ping_sent_count: &AtomicU64,
-    probe_timeout: Duration,
-    err_msg: &'static str,
-) -> Result<(), (RemoteDisconnectCategory, String, bool)> {
-    if probe_deadline.is_none() {
-        if ws.send(Message::Ping(Bytes::new())).await.is_err() {
-            return Err((
-                RemoteDisconnectCategory::NetworkUnreachable,
-                err_msg.to_owned(),
-                true,
-            ));
-        }
-        ping_sent_count.fetch_add(1, Ordering::AcqRel);
-        probe_in_flight.store(true, Ordering::Release);
-        *probe_deadline = Some(tokio::time::Instant::now() + probe_timeout);
-    }
-    Ok(())
-}
-
-async fn handle_ws_outbound_cmd(
-    ws: &mut tokio_tungstenite::WebSocketStream<TlsStream<TcpStream>>,
-    maybe_cmd: Option<NodeCommandControl>,
-    probe_deadline: &mut Option<tokio::time::Instant>,
-    probe_in_flight: &AtomicBool,
-    ping_sent_count: &AtomicU64,
-    probe_timeout: Duration,
-) -> Result<bool, (RemoteDisconnectCategory, String, bool)> {
-    match maybe_cmd {
-        Some(NodeCommandControl::SendFrame(frame)) => {
-            if let Ok(json) = serde_json::to_string(frame.as_ref())
-                && ws.send(Message::Text(json.into())).await.is_err()
-            {
-                return Err((
-                    RemoteDisconnectCategory::NetworkUnreachable,
-                    "发送上行协议帧失败".to_owned(),
-                    true,
-                ));
-            }
-            Ok(true)
-        }
-        Some(NodeCommandControl::ProbeNow) => {
-            send_ping_if_idle(
-                ws,
-                probe_deadline,
-                probe_in_flight,
-                ping_sent_count,
-                probe_timeout,
-                "发送探活 Ping 失败",
-            )
-            .await?;
-            Ok(true)
-        }
-        None => {
-            let _ = ws.close(None).await;
-            Ok(false)
-        }
-    }
-}
-
-async fn handle_ws_inbound_msg(
-    pool: &RemoteNodePool,
-    node_id: &str,
-    ws: &mut tokio_tungstenite::WebSocketStream<TlsStream<TcpStream>>,
-    maybe_in: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
-    probe_deadline: &mut Option<tokio::time::Instant>,
-    last_inbound_ms: &AtomicU64,
-    probe_in_flight: &AtomicBool,
-) -> Result<(), (RemoteDisconnectCategory, String, bool)> {
-    match maybe_in {
-        Some(Ok(Message::Text(txt))) => {
-            last_inbound_ms.store(pool.relative_ms_now(), Ordering::Release);
-            *probe_deadline = None;
-            probe_in_flight.store(false, Ordering::Release);
-            let Ok(frame) = serde_json::from_str::<ServerFrame>(txt.as_str()) else {
-                return Err((
-                    RemoteDisconnectCategory::ProtocolIncompatible,
-                    "收到无法解析的服务端协议帧".to_owned(),
-                    false,
-                ));
-            };
-            pool.emit_frame(node_id, &frame);
-            if let ServerFrame::Goodbye { reason } = frame {
-                let fail = map_goodbye_failure(reason);
-                let (cat, msg) = map_connect_failure(&fail);
-                let should_retry = cat == RemoteDisconnectCategory::NetworkUnreachable;
-                let _ = ws.close(None).await;
-                return Err((cat, msg, should_retry));
-            }
-            Ok(())
-        }
-        Some(Ok(Message::Pong(_))) => {
-            last_inbound_ms.store(pool.relative_ms_now(), Ordering::Release);
-            *probe_deadline = None;
-            probe_in_flight.store(false, Ordering::Release);
-            Ok(())
-        }
-        Some(Ok(Message::Ping(p))) => {
-            last_inbound_ms.store(pool.relative_ms_now(), Ordering::Release);
-            *probe_deadline = None;
-            probe_in_flight.store(false, Ordering::Release);
-            if ws.send(Message::Pong(p)).await.is_err() {
-                return Err((
-                    RemoteDisconnectCategory::NetworkUnreachable,
-                    "回复远程 Pong 失败".to_owned(),
-                    true,
-                ));
-            }
-            Ok(())
-        }
-        Some(Ok(Message::Binary(_))) => {
-            let _ = ws.close(None).await;
-            Err((
-                RemoteDisconnectCategory::ProtocolIncompatible,
-                "协议拒绝非文本控制帧".to_owned(),
-                false,
-            ))
-        }
-        Some(Ok(Message::Frame(_))) => Ok(()),
-        Some(Ok(Message::Close(_))) | None => Err((
-            RemoteDisconnectCategory::NetworkUnreachable,
-            "远程节点连接已关闭".to_owned(),
-            true,
-        )),
-        Some(Err(err)) => Err(classify_ws_read_error(&err)),
     }
 }
 

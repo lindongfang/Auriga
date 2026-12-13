@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::domain::trust::{ConnectionGrant, LocalPeerEvidence, OsUserId};
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
 use auriga_control_plane::ports::harness::{
@@ -30,6 +29,7 @@ use auriga_node::test_support::harness_adapter::kernel::attachments::{
 use auriga_node::test_support::harness_adapter::{
     HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter,
 };
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::{
     BlobReadOutcome, HeadlessHost, HeadlessHostConfig, read_blob_range_from_dir,

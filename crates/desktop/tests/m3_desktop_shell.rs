@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_desktop::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, CloseRequestDecision, DesktopClientSlot,
     DesktopCloseController, DesktopEventEmitter, MAIN_WINDOW_LABEL, SERVER_FRAME_EVENT,
@@ -31,6 +30,7 @@ use auriga_node::test_support::backup::verify_backup;
 use auriga_node::test_support::blob_file_path;
 use auriga_node::test_support::blob_ingress::blob_ingress_endpoint_for_data_dir;
 use auriga_node::test_support::harness_adapter::HarnessRegistryConfig;
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerListener, LocalOwnerStream};
@@ -110,7 +110,10 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
     ]);
 
     let host = HeadlessHost::start(cfg).expect("start host");
-    let attach_cfg = AttachedClientConfig::for_paths(paths.clone());
+    let attach_cfg = AttachedClientConfig::for_paths(
+        auriga_desktop::DesktopPaths::from_data_dir(&paths.data_dir, &paths.log_dir)
+            .expect("desktop roots"),
+    );
     let client_1 = AttachedOwnerClient::connect_or_spawn(&attach_cfg, None)
         .expect("第一轮热附着必须成功授予 LocalOwner");
 
@@ -473,7 +476,10 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
     let (lock_paths, _) = build_test_paths(&tmp_lock);
     let held_lock =
         DirectoryLock::try_acquire(&lock_paths.lock_file, Some("stuck-daemon")).expect("hold lock");
-    let mut lock_cfg = AttachedClientConfig::for_paths(lock_paths.clone());
+    let mut lock_cfg = AttachedClientConfig::for_paths(
+        auriga_desktop::DesktopPaths::from_data_dir(&lock_paths.data_dir, &lock_paths.log_dir)
+            .expect("desktop roots"),
+    );
     lock_cfg.daemon_exe = Some(
         PathBuf::from(env!("CARGO_BIN_EXE_auri-desktop"))
             .with_file_name(format!("auri{}", std::env::consts::EXE_SUFFIX)),
@@ -1278,10 +1284,22 @@ async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
     let host = HeadlessHost::start(cfg).expect("start ingress guard host");
     let ingress_ep = blob_ingress_endpoint_for_data_dir(&ing_paths.data_dir).expect("ingress ep");
 
+    let maximal = vec![0x5a; 16 * 1024 * 1024];
+    let staged = auriga_client::blob_ingress::upload_ephemeral_blob_via_ingress(
+        &ingress_ep,
+        "limit-0000000001",
+        "application/octet-stream",
+        &maximal,
+        60,
+        Duration::from_secs(5),
+    )
+    .expect("exactly 16 MiB must fit across many pipe windows");
+    let file = blob_file_path(&ing_paths.blobs_dir, &staged.blob_id).expect("stored blob");
+    assert_eq!(fs::read(file).expect("read staged body"), maximal);
     // 6.1 元数据头超 4096 B -> 直接拒绝，不分配超大缓冲。
     {
         let mut s = LocalOwnerStream::connect(&ingress_ep).expect("connect ingress meta limit");
-        let bad_len = 8192_u32.to_be_bytes();
+        let bad_len = 4097_u32.to_be_bytes();
         s.write_all(&bad_len).expect("write bad meta len");
         s.flush().expect("flush");
         let mut rlen_buf = [0_u8; 4];
@@ -1299,7 +1317,7 @@ async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
         let meta = serde_json::json!({
             "blobId": "too-large-00000001",
             "mediaType": "application/octet-stream",
-            "byteLen": 32 * 1024 * 1024_usize,
+            "byteLen": 16 * 1024 * 1024_usize + 1,
             "ttlSeconds": 60,
         });
         let meta_bytes = serde_json::to_vec(&meta).expect("meta");
@@ -1359,6 +1377,53 @@ async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
         .expect("wait managed blob probe")
         .expect("managed blob probe must exit");
     assert_ne!(exit_ing, 0, "受管子进程连 Blob 旁路必须被拒绝");
+
+    // 短请求不能留下部分文件。完整暂存后即使客户端不读取应答，租约仍须生效。
+    let send_without_reply = |id: &str, body: &[u8]| {
+        let mut stream = LocalOwnerStream::connect(&ingress_ep).expect("raw ingress");
+        let mut meta = serde_json::to_vec(&serde_json::json!({
+            "blobId":id, "byteLen":4, "mediaType":"application/octet-stream",
+            "ownerClientId":"untrusted"
+        }))
+        .expect("serialize");
+        meta.resize(4096, b' ');
+        stream
+            .write_all(&4096u32.to_be_bytes())
+            .expect("metadata length");
+        stream.write_all(&meta).expect("padded metadata");
+        stream.write_all(body).expect("body");
+        stream
+    };
+    drop(send_without_reply("short-0000000001", b"xy"));
+    let unread = send_without_reply("unread-000000001", b"done");
+    let stored = blob_file_path(&ing_paths.blobs_dir, "unread-000000001").expect("path");
+    let until = Instant::now() + Duration::from_secs(3);
+    while fs::read(&stored).as_deref().ok() != Some(b"done".as_slice()) {
+        assert!(Instant::now() < until, "unread upload did not finish");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(unread);
+    let store = host.transcript_store().expect("store");
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis(),
+    )
+    .expect("time");
+    store
+        .purge_expired_ephemeral_blobs(now + 500_000)
+        .expect("before expiry");
+    assert!(stored.exists());
+    store
+        .purge_expired_ephemeral_blobs(now + 610_000)
+        .expect("after expiry");
+    assert!(!stored.exists());
+    assert!(
+        !blob_file_path(&ing_paths.blobs_dir, "short-0000000001")
+            .expect("path")
+            .exists()
+    );
 
     // 6.5 慢速半开连接触发 5s 读超时被服务端断开。
     {
@@ -1636,7 +1701,10 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
         canonicalize_workspace_path(&self_exe).unwrap_or(self_exe),
     ]);
     let host = HeadlessHost::start(cfg).expect("start host");
-    let attach_cfg = AttachedClientConfig::for_paths(paths.clone());
+    let attach_cfg = AttachedClientConfig::for_paths(
+        auriga_desktop::DesktopPaths::from_data_dir(&paths.data_dir, &paths.log_dir)
+            .expect("desktop roots"),
+    );
 
     let client = AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach client");
     let boot = client.bootstrap_state();
@@ -1903,7 +1971,10 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
             std::thread::sleep(Duration::from_millis(100));
         });
 
-        let mock_cfg = AttachedClientConfig::for_paths(mock_paths);
+        let mock_cfg = AttachedClientConfig::for_paths(
+            auriga_desktop::DesktopPaths::from_data_dir(&mock_paths.data_dir, &mock_paths.log_dir)
+                .expect("desktop roots"),
+        );
         let pipe_client =
             AttachedOwnerClient::connect_or_spawn(&mock_cfg, None).expect("connect mock pipe");
         let pipe_received: Arc<Mutex<Vec<ServerFrame>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2066,7 +2137,10 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
         cfg.harness_registry = mock_harness_registry(env_overrides.clone());
         cfg.trusted_desktop_executables = Some(vec![trusted_self.clone()]);
         let host = HeadlessHost::start(cfg).expect("start host phase A");
-        let attach_cfg = AttachedClientConfig::for_paths(paths.clone());
+        let attach_cfg = AttachedClientConfig::for_paths(
+            auriga_desktop::DesktopPaths::from_data_dir(&paths.data_dir, &paths.log_dir)
+                .expect("desktop roots"),
+        );
         let client =
             AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach phase A");
         let ws_str = workspace.display().to_string();
@@ -2166,7 +2240,10 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
     cfg_b.trusted_desktop_executables = Some(vec![trusted_self.clone()]);
     let host_b = HeadlessHost::start(cfg_b).expect("start host phase B");
 
-    let attach_cfg = AttachedClientConfig::for_paths(paths.clone());
+    let attach_cfg = AttachedClientConfig::for_paths(
+        auriga_desktop::DesktopPaths::from_data_dir(&paths.data_dir, &paths.log_dir)
+            .expect("desktop roots"),
+    );
     let disconnect_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let disc_counter = Arc::clone(&disconnect_count);
     let on_disconnect: auriga_desktop::desktop::attached_pipe::DisconnectCallback =
@@ -2577,7 +2654,10 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
         stream.flush().expect("flush welcome");
         std::thread::sleep(Duration::from_millis(80));
     });
-    let mut lock_attach_cfg = AttachedClientConfig::for_paths(lock_paths.clone());
+    let mut lock_attach_cfg = AttachedClientConfig::for_paths(
+        auriga_desktop::DesktopPaths::from_data_dir(&lock_paths.data_dir, &lock_paths.log_dir)
+            .expect("desktop roots"),
+    );
     lock_attach_cfg.daemon_exe = Some(
         PathBuf::from(env!("CARGO_BIN_EXE_auri-desktop"))
             .with_file_name(format!("auri{}", std::env::consts::EXE_SUFFIX)),
@@ -2637,7 +2717,10 @@ async fn run_desk_009_real_attached_pipe_e2e(harness_id: &str, env_key: &str, cm
     let host = HeadlessHost::start(cfg)
         .unwrap_or_else(|err| panic!("start HeadlessHost for real {harness_id} failed: {err}"));
 
-    let attach_cfg = AttachedClientConfig::for_paths(paths.clone());
+    let attach_cfg = AttachedClientConfig::for_paths(
+        auriga_desktop::DesktopPaths::from_data_dir(&paths.data_dir, &paths.log_dir)
+            .expect("desktop roots"),
+    );
     let client =
         AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach LocalOwner");
     let received: Arc<Mutex<Vec<ServerFrame>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2866,7 +2949,10 @@ fn desk_bootstrap_state_separates_desktop_and_local_host_versions() {
         std::thread::sleep(Duration::from_millis(50));
     });
 
-    let cfg = AttachedClientConfig::for_paths(paths);
+    let cfg = AttachedClientConfig::for_paths(
+        auriga_desktop::DesktopPaths::from_data_dir(&paths.data_dir, &paths.log_dir)
+            .expect("desktop roots"),
+    );
     let client = AttachedOwnerClient::connect_or_spawn(&cfg, None).expect("connect mock daemon");
 
     // 1. 已连接态：本机宿主返回不同版本时，桌面壳版本与本机宿主版本必须各自独立准确。

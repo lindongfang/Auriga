@@ -1,6 +1,6 @@
 //! 无条件编译的共享 `Blob` 安全读取与魔数内容探测模块。
 //!
-//! 同时服务桌面端 `auriga-blob` 自定义协议与远程网关 `/api/access/v1/blobs/<blob-id>`，
+//! 服务远程网关 `/api/access/v1/blobs/<blob-id>`，
 //! 统一复用：
 //! - `auriga_transcript_store::blob_file_path` 两级分片寻址与防路径穿越校验；
 //! - `auriga_platform::open_readonly_share_delete` 并发删后读完语义；

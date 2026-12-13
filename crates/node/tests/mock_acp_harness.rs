@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 static PERM_REQ_SEQ: AtomicU64 = AtomicU64::new(9001);
 const NEW_PERMISSION_ID: &str = "new-root-approval";
 
-use auriga_client::host_paths::HostPaths;
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::{
     HeadlessHost, HeadlessHostConfig,
     harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig},

@@ -12,10 +12,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::domain::hpke_digest::{
     ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS, open_attention_digest_envelope,
 };
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, init_host_logging};
 use auriga_node::test_support::probe_harness::{
     PROBE_TRIGGER_ELICITATION, PROBE_TRIGGER_FAIL, PROBE_TRIGGER_LAG, PROBE_TRIGGER_PLAN_CHECKLIST,

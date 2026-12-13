@@ -3,11 +3,21 @@ mod internal;
 #[cfg(feature = "test-support")]
 mod management;
 #[cfg(feature = "test-support")]
+use management::logging;
+#[cfg(not(feature = "test-support"))]
+mod logging {
+    pub use crate::internal::log_summary::EffectiveLogLevelSummary;
+    pub use auriga_platform::redaction::redact_sensitive_text;
+    pub fn recorded_effective_log_level_summary() -> EffectiveLogLevelSummary {
+        EffectiveLogLevelSummary::default()
+    }
+}
+#[cfg(feature = "test-support")]
 use internal::runtime;
 use internal::{
     DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, HostStartError, backup, blob_adapter,
     blob_ingress, blob_read, control_store, harness_adapter, harness_guardrails, keyvault_adapter,
-    logging, login_env, remote_gateway_adapter, snapshot_adapter, storage_ops, workspace_fs,
+    login_env, remote_gateway_adapter, snapshot_adapter, storage_ops, workspace_fs,
     worktree_adapter,
 };
 #[cfg(feature = "test-support")]
@@ -25,7 +35,7 @@ pub mod test_support {
     pub use auriga_transcript_store::blob_file_path;
     pub use auriga_workspace::worktree::{GitWorktreeExecOptions, resolve_git_executable};
 }
-use auriga_client::host_paths::HostPaths;
+use crate::internal::host_paths::HostPaths;
 use auriga_platform::ipc::LocalOwnerEndpoint;
 use auriga_protocol::{ClientFrame, ServerFrame};
 use tokio::sync::mpsc;

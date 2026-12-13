@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
+use crate::internal::host_paths::HostPaths;
 use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
 use auriga_control_plane::domain::session_hub::{SessionResourcePolicy, WorkspacePathError};
 use auriga_control_plane::domain::trust::{
@@ -263,17 +263,9 @@ impl From<RegistrationError> for HostStartError {
 
 /// 跨平台无头守护宿主运行时实例。
 pub struct HeadlessHost {
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(dead_code, reason = "节点持有实例生命周期，只有测试读取内部句柄")
-    )]
     paths: HostPaths,
     node_id: String,
     identity_fingerprint: String,
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(dead_code, reason = "节点持有实例生命周期，只有测试读取内部句柄")
-    )]
     key_protection_level: KeyProtectionLevel,
     endpoint: LocalOwnerEndpoint,
     blob_ingress_endpoint: LocalOwnerEndpoint,
@@ -2072,7 +2064,7 @@ fn map_io_error_to_workspace_path_error(err: &std::io::Error) -> WorkspacePathEr
 mod tests {
     use std::sync::atomic::Ordering;
 
-    use auriga_client::host_paths::HostPaths;
+    use crate::internal::host_paths::HostPaths;
     use auriga_control_plane::domain::session_hub::WorkspacePathError;
     use auriga_platform::ipc::LocalOwnerStream;
     use auriga_platform::lock::DirectoryLock;

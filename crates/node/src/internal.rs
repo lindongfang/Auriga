@@ -1,11 +1,18 @@
 //! 节点装配仅供本包和集成测试。
 #[path = "backup.rs"]
 pub mod backup;
-pub use auriga_client::{blob_read, logging};
 #[path = "blob_adapter.rs"]
 pub mod blob_adapter;
 #[path = "blob_ingress.rs"]
 pub mod blob_ingress;
+#[path = "blob_read.rs"]
+pub mod blob_read;
+#[path = "host_paths.rs"]
+pub mod host_paths;
+#[path = "keyvault.rs"]
+mod keyvault;
+#[path = "log_summary.rs"]
+pub mod log_summary;
 
 #[path = "control_store.rs"]
 pub mod control_store;

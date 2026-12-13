@@ -13,7 +13,6 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_node::test_support::harness_adapter::descriptor::{
     HarnessDescriptor, NativeLifecycle, declarative_descriptor_for,
@@ -23,6 +22,7 @@ use auriga_node::test_support::harness_adapter::drivers::codex::CodexDescriptor;
 use auriga_node::test_support::harness_adapter::spi::DriverTrack;
 use auriga_node::test_support::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use auriga_node::test_support::harness_guardrails::HARNESS_CONFIG_FILE_NAME;
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{
     RotatingLogConfig, init_host_logging, redact_sensitive_text,
 };

@@ -12,12 +12,12 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::domain::hpke_digest::{
     ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS, open_attention_digest_envelope,
 };
 use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_node::test_support::control_store::{ControlStoreConfig, SqliteControlStore};
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{
     RotatingLogConfig, RotatingLogWriter, redact_sensitive_text,
 };

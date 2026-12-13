@@ -1,8 +1,11 @@
 //! 桌面附着与原生窗口边界。
 pub mod desktop;
 
+pub use auriga_client::logging;
 pub use auriga_client::{blob_ingress, keyvault as keyvault_adapter};
-pub use auriga_client::{blob_read, logging};
+pub mod blob_read;
+mod paths;
+pub use paths::DesktopPaths;
 fn validate_blob_id(id: &str) -> Result<(), &'static str> {
     auriga_protocol::sideband::is_valid_blob_id(id)
         .then_some(())

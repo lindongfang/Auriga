@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_client::device_auth::format_fingerprint_grouped;
+use crate::management::format_fingerprint_grouped;
 use auriga_control_plane::domain::trust::{
     compute_spki_fingerprint_hex, decode_and_canonicalize_p256_spki_b64,
     decode_and_validate_p256_hpke_public_key_b64, resolve_pairing_granted_role, sign_trust_record,
