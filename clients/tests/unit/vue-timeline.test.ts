@@ -1,11 +1,31 @@
 import { expect, it } from "vitest";
 import { TimelineIndex } from "@auriga/contract-client";
 import { parseMarkdownDocument, streamingMarkdown } from "../../apps/desktop-workbench/markdown/parser";
-import { parseMarkdownDocument as legacy } from "../../apps/desktop-workbench/src/components/markdown/parser";
 import { bindWindow } from "../../apps/desktop-workbench/vue/features/timeline/window";
 import { sessionActions } from "../../apps/desktop-workbench/vue/actions/management";
 import { createFeed, windowStreams } from "../../apps/desktop-workbench/vue/actions/streams";
 import { setup, row, second, side, tick } from "../support/session-bridge";
+
+it("大型流式 Markdown 仅重解析未闭合的尾部，替换前缀后完整恢复", () => {
+  const prefix = "**stable** paragraph 0123456789\n\n".repeat(4096);
+  const sizes: number[] = [];
+  const stream = streamingMarkdown(text => {
+    sizes.push(text.length);
+    return parseMarkdownDocument(text);
+  });
+  const initial = stream(prefix);
+  expect(initial).toHaveLength(4096);
+  sizes.length = 0;
+  let tail = "";
+  for (let i = 1; i <= 100; i++) {
+    tail += "abcdefghij";
+    const next = stream(prefix + tail);
+    expect(next?.[4095]).toBe(initial?.[4095]);
+    expect(sizes.at(-1)).toBe(tail.length);
+  }
+  expect(sizes.reduce((a, b) => a + b, 0)).toBe(50500);
+  expect(stream("replacement")).toEqual(parseMarkdownDocument("replacement"));
+});
 
 it("VTLM-001 流式围栏、稳定块、危险链接和失败回退", () => {
   const input = "# Hello\r\n\r\nA|B\n---|---\na|b\n\n```ts\nlet x = 1;\n\nlet y = 2;\n```\n\n[x](javascript:bad) https://example.org";
@@ -15,21 +35,21 @@ it("VTLM-001 流式围栏、稳定块、危险链接和失败回退", () => {
   for (let i = 0; i <= input.length; i++) {
     const text = input.slice(0, i);
     const blocks = stream(text);
-    expect(blocks).toEqual(legacy(text));
+    expect(blocks).toEqual(parseMarkdownDocument(text));
     if (i === 14) first = blocks?.[0];
     if (i > 14) expect(blocks?.[0]).toBe(first);
   }
   expect(ranges.at(-1)).not.toContain("Hello");
-  expect(stream("changed")).toEqual(legacy("changed"));
+  expect(stream("changed")).toEqual(parseMarkdownDocument("changed"));
   expect(stream("")).toEqual([]);
   for (const sample of ["sh\ncurl https://example.org/#id # text", "css\ncolor: #abc", "python\nimport sys",
     "rust\nfn f() {}", "ts\nconst x = 2"]) {
     const raw = "```" + sample;
-    expect(stream(raw)).toEqual(legacy(raw));
+    expect(stream(raw)).toEqual(parseMarkdownDocument(raw));
   }
   const fallback = streamingMarkdown(() => { throw Error(); });
   expect(fallback("broken")).toBeNull();
-  expect(stream("# ok")).toEqual(legacy("# ok"));
+  expect(stream("# ok")).toEqual(parseMarkdownDocument("# ok"));
 });
 
 const page = (start: number, end: number, gen = "g", cursor: number | null = null) => ({

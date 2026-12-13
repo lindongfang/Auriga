@@ -41,11 +41,15 @@ jobs:
           cargo fetch --locked
           cargo build -p auriga-host --bin auri --locked
           npm run check:rust
+      - name: Vue 候选双内核负载、历史前插和滚动
+        timeout-minutes: 10
+        run: |
+          . ./testing/ci/windows-owner.ps1
+          npm --prefix clients run bench:workbench
       - name: Vue 候选原生窗口冷启动与热附着
         timeout-minutes: 10
         run: |
           . ./testing/ci/windows-owner.ps1
-          npm --prefix clients run build:candidate
           node testing/suites/desktop-workbench/vue-startup.mjs
   rust-unix:
     name: Rust 工作区检查（${{ matrix.os }}）

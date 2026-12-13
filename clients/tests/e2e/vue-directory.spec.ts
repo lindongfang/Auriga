@@ -3,9 +3,12 @@ import { expect, test } from "@playwright/test";
 const url = "http://127.0.0.1:4175/";
 
 test("VCON-007 无桥禁止回退到预览", async ({ page }) => {
-  await page.goto(url);
-  await expect(page.getByRole("alert")).toHaveText("桌面宿主不可用");
-  await expect(page.locator("section")).toHaveCount(0);
+  for (const view of ["", "sidebar", "conversation", "composer", "inspector", "settings", "shell"]) {
+    await page.goto(view ? url + "?" + view + "-preview=1" : url);
+    await expect(page.getByRole("alert")).toHaveText("桌面宿主不可用");
+    await expect(page.locator("section")).toHaveCount(0);
+    expect(await page.evaluate(() => "__TAURI_INTERNALS__" in window)).toBe(false);
+  }
 });
 
 test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) => {

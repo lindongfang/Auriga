@@ -1,4 +1,5 @@
 type Probe = {
+  paged: boolean;
   cursor: number;
   retired: WeakRef<Element>[];
   cards: Map<string, WeakRef<object>>;
@@ -28,7 +29,9 @@ export function install(soak = false) {
     window.bench.cards.set(sessionId, new WeakRef(approvalCard));
     return { kind: "approval_card", approvalCard };
   }
-  function response(action: string, { sessionId, path }: { sessionId: string; path: string }) {
+  function response(action: string, { sessionId, path, cursorTurn }: {
+    sessionId: string; path: string; cursorTurn?: number | null;
+  }) {
     switch (action) {
       case "session_list": return { sessions };
       case "session_subagents_list": return { sessionId, generation: "g", subagents: soak ? [{
@@ -37,6 +40,16 @@ export function install(soak = false) {
       }] : [] };
       case "session_history_page":
         window.bench.histories++;
+        if (window.bench.paged) {
+          const start = cursorTurn == null ? 10 : 0;
+          return { sessionId, generation: "g", persistedWatermarkSeq: 20, hasWriteGap: false,
+            nextCursorTurn: start || null, items: Array.from({ length: 10 }, (_, i) => {
+              const turn = start + i;
+              return { itemKey: "k" + turn, kind: "assistant_message", turnIndex: turn,
+                text: "row-" + turn + "\n\n" + ("**Markdown** " + turn + "\n\n").repeat(4 + turn % 6),
+                stamp: { generation: "g", eventSeq: turn + 1, anchorSeq: turn + 1 }, isComplete: true };
+            }) };
+        }
         return { sessionId, generation: "g", persistedWatermarkSeq: 10000, hasWriteGap: false, nextCursorTurn: null,
           items: Array.from({ length: 10000 }, (_, i) => ({
             itemKey: "k" + i, kind: "assistant_message", turnIndex: i, text: sessionId + "-row-" + i,
@@ -53,6 +66,7 @@ export function install(soak = false) {
     }
   }
   window.bench = {
+    paged: false,
     cursor: 0, retired: [], cards: new Map(), bridge: () => [listeners.size, callbacks.size],
     child() {
       emit({ type: "stream_delta", subscriptionId: streams.get("s0"), frame: {

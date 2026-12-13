@@ -99,6 +99,10 @@ test("Vue file index and diff", async ({ page, browser }) => {
   await button("Bench0").click();
   await expect(button("停止跟随")).toBeVisible();
   const result = await button("文件").evaluate(async el => {
+    const tasks: number[] = [];
+    const observer = PerformanceObserver.supportedEntryTypes.includes("longtask")
+      ? new PerformanceObserver(list => tasks.push(...list.getEntries().map(entry => entry.duration))) : null;
+    observer?.observe({ entryTypes: ["longtask"] });
     const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
     async function measure(action: () => void, ready: () => boolean) {
       await frame();
@@ -125,9 +129,59 @@ test("Vue file index and diff", async ({ page, browser }) => {
     const open = await measure(() => list()[0]!.click(), () => !!document.querySelector(".code .line"));
     const split = Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Split")!;
     const compare = await measure(() => split.click(), () => !!document.querySelector(".code.split .line"));
-    return { expand, search, open, compare };
+    await frame();
+    if (observer) {
+      tasks.push(...observer.takeRecords().map(entry => entry.duration));
+      observer.disconnect();
+    }
+    return { expand, search, open, compare, longTasks: observer ? tasks : null };
   });
   await expect(page.locator(".code.split")).toContainText("changed-line-100");
   expect(errors).toEqual([]);
   console.log(JSON.stringify({ version: browser.version(), ...result, search: stats(result.search) }));
+});
+
+test("Vue history prepend and scroll", async ({ page, browser }) => {
+  await page.addInitScript(install);
+  await page.goto("/");
+  await page.evaluate(() => { window.bench.paged = true; });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("管理会话").click();
+  await button("Bench0").click();
+  const rows = page.locator(".reader article");
+  await expect(rows).toHaveCount(10);
+  const sample = await page.locator(".reader").evaluate(async el => {
+    const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
+    el.scrollTop = 0;
+    await frame();
+    await frame();
+    const row = () => Array.from(el.querySelectorAll("article")).find(r => r.textContent?.includes("row-10"))!;
+    const offset = () => row().getBoundingClientRect().top - el.getBoundingClientRect().top;
+    const before = offset();
+    const start = performance.now();
+    el.querySelector("button")!.click();
+    while (el.querySelectorAll("article").length !== 20) {
+      if (performance.now() - start > 5000) throw Error("Earlier history not rendered");
+      await frame();
+    }
+    await frame();
+    await frame();
+    const drift = offset() - before;
+    const elapsed = performance.now() - start;
+    const distance = el.scrollHeight - el.clientHeight;
+    const intervals = [];
+    let last = await frame();
+    for (let i = 1; i <= 120; i++) {
+      el.scrollTop = distance * Math.abs(1 - i / 60);
+      const now = await frame();
+      intervals.push(now - last);
+      last = now;
+    }
+    return { drift, elapsed, intervals, distance, requests: window.bench.histories };
+  });
+  await expect(rows.first()).toContainText("row-0");
+  expect(sample.requests).toBe(2);
+  expect(sample.distance).toBeGreaterThan(0);
+  console.log(JSON.stringify({ version: browser.version(), ...sample, intervals: stats(sample.intervals) }));
+  expect(Math.abs(sample.drift)).toBeLessThanOrEqual(1);
 });
