@@ -17,7 +17,7 @@ export interface EditOptions {
   requestId(): string;
   effort(): string | null;
   refresh(generation: TimelineGenerationToken): Promise<boolean>;
-  unsent(text: string): void;
+  unsent(text: string, reason: "refresh" | "send"): void;
   expired(): void;
 }
 
@@ -117,12 +117,17 @@ export function bindMessageEdit(item: ProjectedTimelineItem, options: EditOption
     const result = await transport.sendCommand(revertId, "session_revert", {
       sessionId, beforeTurnIndex: turnIndex,
     });
-    if (result.sessionId !== sessionId || result.revertedToTurnIndex !== turnIndex ||
-        !await options.refresh(result.generation)) throw new Error("回退后目标发生变化，未自动重发。");
+    try {
+      if (result.sessionId !== sessionId || result.revertedToTurnIndex !== turnIndex ||
+          !await options.refresh(result.generation)) throw new Error("回退后会话刷新失败，未自动重发。");
+    } catch (err) {
+      options.unsent(nextText, "refresh");
+      throw err;
+    }
     try {
       await transport.sendCommand(requestId, "session_prompt", payload);
     } catch (err) {
-      options.unsent(nextText);
+      options.unsent(nextText, "send");
       throw err;
     }
   }

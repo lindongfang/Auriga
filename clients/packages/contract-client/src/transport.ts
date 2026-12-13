@@ -420,6 +420,8 @@ export class FrameSessionTransport implements SessionTransportPort {
         readonly generation: TimelineGenerationToken;
         readonly lastEventSeq: number;
       };
+      /** 仅报告订阅帧在当前通道的发送进度，协议没有订阅成功回执。 */
+      readonly onSubscribeSend?: ((sent: Promise<void>) => void) | undefined;
       readonly onFrame: (frame: CursorStreamFrame<TDelta>) => void;
       readonly onReset?: (newGeneration: TimelineGenerationToken) => void;
       readonly onLagged?: (notice: StreamLaggedNotice) => void;
@@ -448,32 +450,32 @@ export class FrameSessionTransport implements SessionTransportPort {
       onClose: options.onClose,
     });
 
-    void this.channel
-      .send({
-        type: "subscribe",
-        subscriptionId,
-        target: {
-          kind: "cursor_stream",
-          streamId,
-          resumeCursor: options.resumeCursor
-            ? {
-                generation: options.resumeCursor.generation,
-                lastEventSeq: options.resumeCursor.lastEventSeq,
-              }
-            : null,
-        },
-      })
-      .catch((err: unknown) => {
-        const sub = this.streamSubs.get(subscriptionId);
-        if (!sub) {
-          return;
-        }
-        this.streamSubs.delete(subscriptionId);
-        const msg = err instanceof Error ? err.message : String(err);
-        sub.onError?.(
-          new ContractSubscriptionError("internal_unavailable", subscriptionId, msg),
-        );
-      });
+    const sent = this.channel.send({
+      type: "subscribe",
+      subscriptionId,
+      target: {
+        kind: "cursor_stream",
+        streamId,
+        resumeCursor: options.resumeCursor
+          ? {
+              generation: options.resumeCursor.generation,
+              lastEventSeq: options.resumeCursor.lastEventSeq,
+            }
+          : null,
+      },
+    });
+    options.onSubscribeSend?.(sent);
+    void sent.catch((err: unknown) => {
+      const sub = this.streamSubs.get(subscriptionId);
+      if (!sub) {
+        return;
+      }
+      this.streamSubs.delete(subscriptionId);
+      const msg = err instanceof Error ? err.message : String(err);
+      sub.onError?.(
+        new ContractSubscriptionError("internal_unavailable", subscriptionId, msg),
+      );
+    });
 
     let unsubscribed = false;
     return () => {

@@ -183,6 +183,8 @@ export interface StreamWithRecoveryOptions {
 /** 可控制生命周期的恢复订阅句柄。 */
 export interface ManagedStreamSubscription {
   stop(): void;
+  /** 初次订阅帧的发送结果。流已关闭、重置或滞后时失效。 */
+  initialSend(): Promise<void> | undefined;
   getCurrentGeneration(): TimelineGenerationToken | null;
   getAppliedSeq(): number;
 }
@@ -203,6 +205,8 @@ export function createStreamWithRecovery(
   let unsubCurrent: (() => void) | null = null;
   let recovering = false;
   let revision = 0;
+  let initial: Promise<void> | undefined;
+  let initialValid = true;
 
   const startSubscribe = (
     cursor: { readonly generation: TimelineGenerationToken; readonly lastEventSeq: number } | null,
@@ -213,6 +217,7 @@ export function createStreamWithRecovery(
     unsubCurrent?.();
     unsubCurrent = options.transport.subscribeStream<TimelineDelta>(options.sessionId, {
       ...(cursor ? { resumeCursor: cursor } : {}),
+      onSubscribeSend: sent => { if (!revision) initial = sent; },
       onFrame: (frame) => {
         if (stopped || recovering) {
           return;
@@ -312,8 +317,12 @@ export function createStreamWithRecovery(
             options.onError?.(err instanceof Error ? err : new Error(String(err)));
           });
       },
-      onError: options.onError,
+      onError: error => {
+        initialValid = false;
+        options.onError?.(error);
+      },
       onClose: (reason) => {
+        initialValid = false;
         if (!recovering && !stopped) {
           options.onClose?.(reason);
         }
@@ -324,6 +333,7 @@ export function createStreamWithRecovery(
   startSubscribe(options.initialCursor ?? null);
 
   return {
+    initialSend: () => initialValid && !stopped && revision === 0 ? initial : undefined,
     stop() {
       if (stopped) {
         return;

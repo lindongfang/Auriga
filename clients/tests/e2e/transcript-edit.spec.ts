@@ -175,3 +175,63 @@ for (const delta of [-1,0,1]) test("TSREF-009 整帧字节边界 "+delta,async({
     expect(await calls(page)).toEqual([]);
   }
 });
+
+async function revertAndRefresh(page: Page, fault: "error"|"gap"|"incomplete"|"generation"|"subagents"|"reject"|"rejectSync"|"send"|"hold") {
+  await open(page);
+  await page.evaluate(fault => window.__aurigaMockHost!.failRevertRefresh(fault), fault);
+  await start(page);
+  await input(page, "  unsent 中 🌕  ");
+  await next(page);
+  await confirm(page);
+  await expect.poll(() => page.evaluate(() => {
+    const actions = window.__aurigaMockHost!.getCommandCalls().map(c => c.action);
+    return actions.lastIndexOf("session_history_page") > actions.indexOf("session_revert") &&
+      actions.includes("session_revert");
+  })).toBe(true);
+}
+
+for (const fault of ["error","gap","incomplete","generation","subagents","reject","rejectSync","send"] as const) {
+  test("DTL-02 刷新失败不重发 " + fault,async({page})=>{
+    await revertAndRefresh(page,fault);
+    await expect.poll(async()=> (await calls(page)).length === 2 ||
+      (await page.getByTestId("composer-input").inputValue()).length > 0).toBe(true);
+    expect((await calls(page)).map(c=>c.action)).toEqual(["session_revert"]);
+    await expect(page.getByTestId("composer-input")).toHaveValue("  unsent 中 🌕  ");
+    await expect(page.getByTestId("workbench-banner")).toContainText("未自动重发");
+  });
+}
+
+test("DTL-02 刷新中输入新草稿不被覆盖",async({page})=>{
+  await revertAndRefresh(page,"hold");
+  await page.getByTestId("composer-input").fill("new draft");
+  expect(await page.evaluate(()=>window.__aurigaMockHost!.releaseRevertRefresh())).toBeGreaterThan(0);
+  await expect(page.getByTestId("workbench-banner")).toContainText("未自动重发");
+  await expect(page.getByTestId("composer-input")).toHaveValue("new draft");
+  await page.getByText("查看未发稿").click();
+  await expect(page.getByTestId("unsent-edit")).toHaveValue("  unsent 中 🌕  ");
+  expect((await calls(page)).map(c=>c.action)).toEqual(["session_revert"]);
+});
+
+test("DTL-02 同名节点切换后迟到失败不污染新草稿",async({page})=>{
+  await revertAndRefresh(page,"hold");
+  await choose(page,"sess-gpu-1","remote-gpu-1");
+  await page.getByTestId("composer-input").fill("remote draft");
+  expect(await page.evaluate(()=>window.__aurigaMockHost!.releaseRevertRefresh())).toBeGreaterThan(0);
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await expect(page.getByTestId("composer-input")).toHaveValue("remote draft");
+  await expect(page.getByText(/未自动重发/)).toHaveCount(0);
+  expect((await calls(page)).map(c=>c.action)).toEqual(["session_revert"]);
+});
+
+test("DTL-02 回退至第零轮，空历史续订后恰好发送一次",async({page})=>{
+  await open(page,"zero");
+  await start(page);
+  await input(page,"empty after revert");
+  await next(page);
+  await confirm(page);
+  await writes(page,"empty after revert",0);
+  const trace = await page.evaluate(()=>window.__aurigaMockHost!.getFrameTrace());
+  const order = ["command:session_revert","command:session_history_page","subscribe:cursor_stream:sess-gpu-1",
+    "command:session_subagents_list","command:session_prompt"].map(key=>trace.lastIndexOf(key));
+  expect(order.every((index,i)=>index>=0 && (!i || index>order[i-1]!))).toBe(true);
+});

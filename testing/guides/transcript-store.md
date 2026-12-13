@@ -55,7 +55,7 @@ npm --prefix clients run test:e2e -- transcript-detail.spec.ts workbench-session
 
 ## TSREF-009
 
-复用上节内存宿主及前置环境。新用例检查所有连接的命令记录，覆盖重新编辑前的读取、确认前失效和整帧大小边界。双内核复测含既有完整短消息和独立对话预览路径。
+复用上节内存宿主及前置环境。新用例检查所有连接的命令记录，覆盖重新编辑前的读取、确认前失效和整帧大小边界。双内核复测含既有完整短消息和独立对话预览路径。DTL-02 同时检查回退成功后首次加载失败、订阅失败、未发稿隔离和第 0 轮空历史。
 
 ```powershell
 $env:CI = '1'
@@ -63,5 +63,5 @@ npm --prefix clients run check:static
 cargo test --locked -p auriga-node --all-features --test m5_probe_and_cross_client_e2e tsref_009
 npm --prefix clients run test:unit -- transcript-edit.test.ts
 npm --prefix clients run build
-npm --prefix clients run test:e2e -- transcript-edit.spec.ts desktop-workbench.spec.ts conversation-timeline.spec.ts -g 'TSREF-009|Scenario 11 \(Issue|WKBN-024:' --workers=2 --retries=0
+npm --prefix clients run test:e2e -- transcript-edit.spec.ts desktop-workbench.spec.ts conversation-timeline.spec.ts -g 'DTL-02|TSREF-009|Scenario 11 \(Issue|WKBN-024:' --workers=2 --retries=0
 ```

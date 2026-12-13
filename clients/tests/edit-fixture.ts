@@ -2,7 +2,7 @@ import type { MockHostTestHandle } from "../apps/desktop-workbench/src/workbench
 import type { HistoryDetailParams, TimelineGenerationToken } from "@auriga/contract-client";
 
 export type Fault = "none" | "error" | "missing" | "repeat" | "jump" | "partial" |
-  "invalid" | "truncated" | "oversize" | "revert";
+  "invalid" | "truncated" | "oversize" | "revert" | "zero";
 export type Change = "node" | "session" | "generation" | "anchor" | "revision";
 
 export function originalInput() {
@@ -24,7 +24,7 @@ export function setupEdit({fault,hold,host}: {fault:Fault;hold:boolean;host?:Moc
   driver.setHistoryFixture({
     sessionId,boundary:100,rejectRevert:fault==="revert",
     items:[false,true].map((short,i)=>({
-      itemKey:short?"short-user":"preview-user",turnIndex:i+1,subagentSessionId:null,
+      itemKey:short?"short-user":"preview-user",turnIndex:fault==="zero" ? i : i+1,subagentSessionId:null,
       stamp:{generation,anchorSeq:25+i,eventSeq:25+i},kind:"user_prompt",mergeMode:"replace",
       text:short?"short user":text.slice(0,4096),isComplete:true,
       details:short?[]:[{field:"message",status:"available",revision:"25-25-0",

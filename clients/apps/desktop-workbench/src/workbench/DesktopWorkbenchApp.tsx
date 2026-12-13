@@ -768,7 +768,9 @@ export function DesktopWorkbenchApp() {
     }
   };
 
+  const [unsentEdit, setUnsentEdit] = createSignal<{ key: string; text: string } | null>(null);
   const clearInspectorAndModalsOnSessionSwitch = () => {
+    setUnsentEdit(null);
     snapshotLoadController?.abort();
     snapshotLoadController = null;
     setCodeModalOpen(false);
@@ -861,17 +863,19 @@ export function DesktopWorkbenchApp() {
   const loadSessionFirstScreenAndSubscribe = async (
     sessionId: string,
     targetNodeIdOverride?: string,
-  ) => {
+    expectedGeneration?: TimelineGenerationToken,
+  ): Promise<boolean> => {
     const nid = targetNodeIdOverride ?? store.state.nodeId;
     const t = getTransportForNode(nid);
     if (!t || !nid || !mounted) {
-      return;
+      return false;
     }
     const loadSeq = ++sessionLoadSeq;
     setInspectedItem(null);
-    const valid = () => mounted && sessionLoadSeq === loadSeq &&
+    const valid = () => mounted && sessionLoadSeq === loadSeq && getTransportForNode(nid) === t &&
       store.state.selectedSessionId === sessionId && store.state.nodeId === nid;
     const applyInitialPage = async (first: SessionHistoryPageResult, reset = false) => {
+      if (!reset && expectedGeneration && first.generation !== expectedGeneration) return false;
       let page = first;
       const pages: SessionHistoryPageResult[] = [];
       const seen = new Set<string>();
@@ -879,7 +883,7 @@ export function DesktopWorkbenchApp() {
         page.sessionId === sessionId && page.generation === first.generation &&
         page.boundarySeq === first.boundarySeq && page.subagentSessionId == null) {
         if (page.hasWriteGap) {
-          store.mergeHistoryPage(nid, page, { historicalOnly: true });
+          if (!expectedGeneration || reset) store.mergeHistoryPage(nid, page, { historicalOnly: true });
           store.setStatusBanner("历史存在写入缺口，部分内容不可用，订阅已暂停");
           return false;
         }
@@ -904,31 +908,22 @@ export function DesktopWorkbenchApp() {
     stopActiveStream();
     store.setLoadingHistory(true);
     try {
+      const listSubagents = () => t.sendCommand(nextRequestId(), "session_subagents_list", {
+        sessionId, generation: expectedGeneration ?? null, parentSessionId: null,
+      });
       const [firstPage, subagents] = await Promise.all([
         t.sendCommand(nextRequestId(), "session_history_page", {
           sessionId,
-          generation: null,
+          generation: expectedGeneration ?? null,
           subagentSessionId: null,
           direction: "backward_from_latest",
           cursorTurn: null,
           turnsPerPage: 10,
         }),
-        t.sendCommand(nextRequestId(), "session_subagents_list", {
-          sessionId,
-          generation: null,
-          parentSessionId: null,
-        }),
+        expectedGeneration ? null : listSubagents(),
       ]);
-      if (
-        !mounted ||
-        loadSeq !== sessionLoadSeq ||
-        store.state.selectedSessionId !== sessionId ||
-        store.state.nodeId !== nid
-      ) {
-        return;
-      }
-      if (!await applyInitialPage(firstPage) || !valid()) return;
-      if (subagents.sessionId === sessionId && subagents.generation === firstPage.generation) {
+      if (!valid() || !await applyInitialPage(firstPage) || !valid()) return false;
+      if (subagents?.sessionId === sessionId && subagents.generation === firstPage.generation) {
         store.mergeSubagentsList(nid, subagents);
       }
       void loadWorkspaceFiles(nid, sessionId);
@@ -943,7 +938,7 @@ export function DesktopWorkbenchApp() {
           : null;
 
       stopActiveStream();
-      activeStream = createStreamWithRecovery({
+      const stream = createStreamWithRecovery({
         transport: t,
         sessionId,
         initialCursor,
@@ -989,15 +984,31 @@ export function DesktopWorkbenchApp() {
           store.setStatusBanner("历史已补齐");
         },
         onError: (err) => {
-          store.setStatusBanner(`流式订阅异常：${err.message}`);
+          if (valid()) store.setStatusBanner(`流式订阅异常：${err.message}`);
         },
       });
+      activeStream = stream;
+      const sent = stream.initialSend();
+      if (!sent) return false;
+      await sent;
+      const attached = () => valid() && activeStream === stream && stream.initialSend() === sent;
+      if (!attached()) return false;
+      if (!expectedGeneration) return true;
+      // 回退后按同一连接排序。ingress 在处理下一帧前登记订阅或入队拒绝，
+      // 因此订阅帧发出后才查询子索引，并在其返回后检查拒绝和目标代际。
+      const index = await listSubagents();
+      const matches = () => attached() && activeTimeline()?.generation === expectedGeneration &&
+        !activeTimeline()?.hasWriteGap;
+      if (!matches() || index.sessionId !== sessionId || index.generation !== expectedGeneration) return false;
+      store.mergeSubagentsList(nid, index);
+      return matches();
     } catch (err) {
       if (mounted && loadSeq === sessionLoadSeq) {
         store.setStatusBanner(
           `加载会话快照失败：${err instanceof Error ? err.message : String(err)}`,
         );
       }
+      return false;
     } finally {
       if (mounted && loadSeq === sessionLoadSeq) {
         store.setLoadingHistory(false);
@@ -1898,6 +1909,9 @@ export function DesktopWorkbenchApp() {
     const sid = store.state.selectedSessionId;
     const t = activeTransport();
     const load = sessionLoadSeq;
+    const key = nid && sid ? makeSessionKey(nid, sid) : null;
+    const draft = key ? store.state.composerDraftsByKey[key] : undefined;
+    let editLoad = load;
     const same = () => mounted && activeTransport() === t && store.state.nodeId === nid &&
       store.state.selectedSessionId === sid && !store.state.externalPreviewThread &&
       canWrite() && (activeNodeEntry()?.connected ?? store.state.connected) && !selectedSummary()?.archived;
@@ -1916,15 +1930,22 @@ export function DesktopWorkbenchApp() {
       effort: activeComposerEffort,
       refresh: async generation => {
         if (!same() || !sid || !nid || load !== sessionLoadSeq) return false;
-        store.resetGeneration(nid, sid, generation);
-        await loadSessionFirstScreenAndSubscribe(sid, nid);
-        return same() && sessionLoadSeq === load + 1 && activeTimeline()?.generation === generation;
+        editLoad = load + 1;
+        const refreshed = await loadSessionFirstScreenAndSubscribe(sid, nid, generation);
+        return refreshed && same() && sessionLoadSeq === editLoad && activeTimeline()?.generation === generation;
       },
-      unsent: text => {
-        if (!same() || !sid || !nid) return;
-        store.setDraftText(text, makeSessionKey(nid, sid));
-        store.setStatusBanner("重发失败，请核对历史后再试。");
-        composerFocusHandle?.focusUser();
+      unsent: (text, reason) => {
+        if (!same() || !key || sessionLoadSeq !== editLoad) return;
+        const current = store.state.composerDraftsByKey[key];
+        const message = reason === "refresh" ? "已回退，刷新失败，未自动重发。" : "重发失败，请核对历史。";
+        if (current !== draft || current?.text || current?.mentions.length || current?.pendingAttachments.length) {
+          setUnsentEdit({ key, text });
+          store.setStatusBanner(message + "已保留当前草稿。");
+        } else {
+          store.setDraftText(text, key);
+          store.setStatusBanner(message + "未发内容已放回输入框。");
+          composerFocusHandle?.focusUser();
+        }
       },
       expired: () => {
         if (mounted) store.setStatusBanner("原消息或连接已变化，编辑已失效，请重新打开原消息。");
@@ -2617,13 +2638,19 @@ export function DesktopWorkbenchApp() {
             <div class="aw-top-banner-text">
               <Icon name="info" size={14} />
               <span>{banner()}</span>
+              <Show when={unsentEdit()?.key === activeComposerScopeKey() && unsentEdit()}>
+                {saved => <details>
+                  <summary>查看未发稿</summary>
+                  <textarea data-testid="unsent-edit" aria-label="未发稿" readOnly value={saved().text} />
+                </details>}
+              </Show>
             </div>
             <div class="aw-top-banner-actions">
               <button
                 type="button"
                 class="aw-settings-btn"
                 data-testid="dismiss-workbench-banner-btn"
-                onClick={() => store.setStatusBanner(null)}
+                onClick={() => { setUnsentEdit(null); store.setStatusBanner(null); }}
               >
                 关闭
               </button>

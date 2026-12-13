@@ -80,6 +80,8 @@ type MockPromptError = {
   hold?: boolean;
 };
 
+type RefreshFault = "error" | "incomplete" | "gap" | "generation" | "subagents" | "reject" | "rejectSync" | "send" | "hold";
+
 export interface MockHistoryFixture {
   sessionId?: string;
   rejectRevert?: boolean;
@@ -92,6 +94,8 @@ export interface MockHistoryFixture {
 export interface MockHostTestHandle {
   setHistoryFixture(fixture: MockHistoryFixture): void;
   resetFixtureGeneration(): void;
+  failRevertRefresh(fault: RefreshFault): void;
+  releaseRevertRefresh(): number;
   emitHistoryDelta(delta: TimelineDelta, mode: "append" | "replace", anchor: number): number;
   getSessionsSummary(): readonly SessionSummary[];
   failNextPrompt(error: MockPromptError): void;
@@ -364,6 +368,10 @@ export function createMockWorkbenchTransport(
   let approvalDelayMs = 0;
   let watchRevision = 1;
   let historyFixture: MockHistoryFixture | undefined;
+  let refreshFault: RefreshFault | undefined;
+  let revertedId: string | undefined;
+  let deliverRejection: (() => void) | undefined;
+  const heldRefresh: Array<() => void> = [];
   let eventSeqCounter = 200;
   let nextAnchorSeq = 200;
   let sessionSeq = 1;
@@ -3668,6 +3676,7 @@ export function createMockWorkbenchTransport(
             ch.respondErr(requestId, "internal_unavailable", "回退失败");
             return true;
           }
+          revertedId = p.sessionId;
           historyFixture = undefined;
         }
         const nextGen = `gen-revert-${++eventSeqCounter}` as TimelineGenerationToken;
@@ -4403,6 +4412,13 @@ export function createMockWorkbenchTransport(
           });
           return true;
         }
+        const fault = !ch.isRemote && revertedId === p.sessionId ? refreshFault : undefined;
+        if (fault === "error" || fault === "hold") {
+          const fail = () => ch.respondErr(requestId, "internal_unavailable", "刷新失败");
+          if (fault === "hold") heldRefresh.push(fail);
+          else fail();
+          return true;
+        }
         const pages = ch.getHistoryPages(p.sessionId);
         const targetIdx =
           p.cursorTurn === null || p.cursorTurn === undefined
@@ -4415,12 +4431,13 @@ export function createMockWorkbenchTransport(
           action: "session_history_page",
           data: {
             sessionId: p.sessionId,
-            generation: sess?.generation ?? GEN_ALPHA,
+            generation: fault === "generation" ? GEN_ALPHA : sess?.generation ?? GEN_ALPHA,
             subagentSessionId: null,
             items,
             nextCursorTurn,
-            persistedWatermarkSeq: 15, boundarySeq: 15, firstTurnComplete: true, lastTurnComplete: true,
-            hasWriteGap: false,
+            persistedWatermarkSeq: items.length ? 15 : 0, boundarySeq: items.length ? 15 : 0,
+            firstTurnComplete: true, lastTurnComplete: fault !== "incomplete",
+            hasWriteGap: fault === "gap",
           },
         });
         return true;
@@ -4433,6 +4450,14 @@ export function createMockWorkbenchTransport(
         }
         const p = command.payload;
         const sess = ch.getSessions().find((s) => s.sessionId === p.sessionId);
+        if (!ch.isRemote && revertedId === p.sessionId && deliverRejection) {
+          deliverRejection();
+          deliverRejection = undefined;
+        }
+        if (!ch.isRemote && revertedId === p.sessionId && refreshFault === "subagents") {
+          ch.respondErr(requestId, "internal_unavailable", "子索引刷新失败");
+          return true;
+        }
         const allEntries = subagentsBySession.get(p.sessionId) ?? [];
         const targetParent = p.parentSessionId ?? p.sessionId;
         const filtered = allEntries.filter(
@@ -5470,6 +5495,20 @@ export function createMockWorkbenchTransport(
               });
               return;
             }
+            if (frame.target.streamId === revertedId && refreshFault === "send") {
+              await new Promise(resolve => setTimeout(resolve, 20));
+              throw new Error("订阅发送失败");
+            }
+            if (frame.target.streamId === revertedId && (refreshFault === "reject" || refreshFault === "rejectSync")) {
+              // 拒绝紧邻下一条子索引响应到达，晚于本地 send 成功。
+              const reject = () => emitFrame({
+                type: "subscription_rejected", subscriptionId: frame.subscriptionId,
+                category: "unauthorized", message: "订阅拒绝",
+              });
+              if (refreshFault === "rejectSync") reject();
+              else deliverRejection = reject;
+              return;
+            }
             streamSubscriptions.set(frame.subscriptionId, frame.target.streamId);
             frameTrace.push(`subscribe:cursor_stream:${frame.target.streamId}`);
           }
@@ -5569,6 +5608,12 @@ export function createMockWorkbenchTransport(
     setHistoryFixture(fixture) {
       historyFixture = fixture;
       eventSeqCounter = fixture.boundary;
+    },
+    failRevertRefresh(fault) { refreshFault = fault; },
+    releaseRevertRefresh() {
+      const pending = heldRefresh.splice(0);
+      pending.forEach(deliver => deliver());
+      return pending.length;
     },
     resetFixtureGeneration() {
       const fixture = historyFixture;

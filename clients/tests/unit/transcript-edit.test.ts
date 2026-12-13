@@ -6,7 +6,7 @@ import { createMockWorkbenchTransport } from "../../apps/desktop-workbench/src/w
 import { bindMessageEdit, type EditTarget } from "../../apps/desktop-workbench/src/workbench/message-edit.js";
 import { originalInput,setupEdit,changes,faults,frameBytes,sample,identical,type Fault } from "../edit-fixture.js";
 
-async function setup(fault: Fault="none",hold=false,short=false) {
+async function setup(fault: Fault="none",hold=false,short=false, refresh: () => Promise<boolean> = async()=>true) {
   const {host,transport}=createMockWorkbenchTransport();
   await transport.handshake({
     protocolVersion:PROTOCOL_VERSION,productVersion:"0.1.0",clientKind:"local_workbench",
@@ -24,13 +24,14 @@ async function setup(fault: Fault="none",hold=false,short=false) {
     onFrame:frame=>{current={...current,items:store.applyStreamDelta(nodeId,frame).mainItems};},
     onReset:generation=>{current={...current,generation};},
   });
+  const unsent:string[]=[];
   let seq=100;
   const edit=bindMessageEdit(state.mainItems[short?1:0]!,{
     target:()=>current,requestId:()=>"wb-"+(++seq),effort:()=>null,
-    refresh:async()=>true,unsent:()=>{},expired:()=>{},
+    refresh,unsent:text=>unsent.push(text),expired:()=>{},
   });
   const calls=()=>host.getCommandCalls().filter(c=>["session_revert","session_prompt"].includes(c.action));
-  return {controls,edit,calls,stop,change:(patch:Partial<EditTarget>)=>{current={...current,...patch};}};
+  return {controls,edit,calls,stop,unsent,change:(patch:Partial<EditTarget>)=>{current={...current,...patch};}};
 }
 
 it("TSREF-009 首尾挂起，取消与确认按原始字节",async()=>{
@@ -136,5 +137,15 @@ it("TSREF-009 验证真实请求 UTF-8 JSON 边界及转义",async()=>{
       expect(calls()).toEqual([]);
     }
     stop();
+  }
+});
+it("DTL-02 刷新返回失败或抛出时保留未发稿", async()=>{
+  for (const refresh of [async()=>false, async()=>{throw Error("refresh");}]) {
+    const t=await setup("none",false,false,refresh);
+    await t.edit.read();
+    await expect(t.edit.confirm("  unsent  ")).rejects.toThrow();
+    expect(t.calls().map(c=>c.action)).toEqual(["session_revert"]);
+    expect(t.unsent).toEqual(["  unsent  "]);
+    t.stop();
   }
 });
