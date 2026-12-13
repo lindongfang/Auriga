@@ -1,4 +1,4 @@
-//! 仅供单进程单样本的独立实机探针。断言时只保留计数，不落盘参数、正文或标识。
+//! 单进程单样本实机探针。原生标识仅在样本内存中比对，不落盘参数、正文或标识。
 use auriga_platform::process::{ManagedProcessSpec, is_local_ipc_env_key};
 use serde_json::Value;
 use std::{ffi::OsString, sync::Mutex};
@@ -16,6 +16,7 @@ struct Sample {
     after_restore: usize,
     lifecycle: bool,
     awaiting_restore: bool,
+    original: Option<String>,
     expected_mode: Option<String>,
     changes: usize,
     invalid: usize,
@@ -38,6 +39,7 @@ pub fn begin(args: Vec<OsString>, codex: bool) {
         after_restore: 0,
         lifecycle: false,
         awaiting_restore: false,
+        original: None,
         expected_mode: None,
         changes: 0,
         invalid: 0,
@@ -59,6 +61,30 @@ pub fn begin_lifecycle(acp_args: Option<Vec<OsString>>, mode: Option<String>) {
         s.expected_mode = mode;
     }
 }
+/// 绑定宿主在创建时实际收到的原生标识，覆盖恢复前后所有提示。
+pub fn bind_session(id: &str) {
+    if let Some(s) = SAMPLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        if id.is_empty() || s.original.is_some() {
+            s.invalid += 1;
+        } else {
+            s.original = Some(id.to_owned());
+        }
+    }
+}
+
+fn same_session(method: &str, params: &Value, expected: Option<&str>) -> bool {
+    let key = match method {
+        "thread/resume" | "turn/start" => "threadId",
+        "session/resume" | "session/load" | "session/prompt" | "session/set_mode" => "sessionId",
+        _ => return true,
+    };
+    expected.is_some_and(|id| !id.is_empty() && params[key].as_str() == Some(id))
+}
+
 /// 排除历史预览为读取内容执行的 session/load。
 pub fn expect_restore() {
     if let Some(s) = SAMPLE
@@ -143,6 +169,10 @@ pub(super) fn sent(line: &[u8], handshake: &mut Handshake) {
     let Some(method) = frame["method"].as_str() else {
         return;
     };
+    if s.lifecycle && !same_session(method, &frame["params"], s.original.as_deref()) {
+        s.invalid += 1;
+        return;
+    }
     if s.lifecycle && method == "session/set_mode" {
         let params = &frame["params"];
         if s.codex
@@ -231,6 +261,7 @@ mod tests {
         let mut state = super::Handshake::default();
         let load = br#"{"method":"session/load","params":{"sessionId":"s","cwd":"x"}}"#;
         let mode = br#"{"method":"session/set_mode","params":{"sessionId":"s","modeId":"low"}}"#;
+        super::bind_session("s");
         super::sent(load, &mut state);
         super::sent(mode, &mut state);
         super::expect_restore();
@@ -241,8 +272,39 @@ mod tests {
         }
         super::sent(load, &mut state);
         super::sent(mode, &mut state);
+        super::sent(
+            br#"{"method":"session/load","params":{"sessionId":"other","cwd":"x"}}"#,
+            &mut state,
+        );
+        super::sent(
+            br#"{"method":"session/prompt","params":{"sessionId":"other","prompt":[]}}"#,
+            &mut state,
+        );
         let s = super::SAMPLE.lock().unwrap().take().unwrap();
-        assert_eq!((s.restored, s.changes, s.invalid), (1, 2, 1));
+        assert_eq!((s.restored, s.changes, s.invalid, s.turns), (1, 2, 3, 0));
+    }
+
+    #[test]
+    fn different_native_id_never_matches_after_resume() {
+        for method in ["thread/resume", "turn/start"] {
+            assert!(super::same_session(
+                method,
+                &json!({"threadId":"a"}),
+                Some("a")
+            ));
+            assert!(!super::same_session(
+                method,
+                &json!({"threadId":"b"}),
+                Some("a")
+            ));
+        }
+        for method in ["session/load", "session/resume", "session/prompt"] {
+            assert!(!super::same_session(
+                method,
+                &json!({"sessionId":"b"}),
+                Some("a")
+            ));
+        }
     }
     #[test]
     fn rejects_missing_ids_and_unrequested_settings() {

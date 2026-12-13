@@ -442,6 +442,7 @@ async fn lifecycle(adapter: &HostHarnessAdapter, spec: HarnessLaunchSpec) -> Che
         close(session, adapter.process_registry()).await?;
         return Err("missing native session id");
     };
+    auriga_harness_protocol::transport::audit::bind_session(&id);
     let result = exercise(&mut session, false).await;
     let caps = session.session_capabilities.take();
     close(session, adapter.process_registry()).await?;
@@ -599,6 +600,9 @@ async fn native_turns(tmp: &TempTestDir, adapter: &HostHarnessAdapter) -> Check 
         .await
         .map_err(|_| "native start")?;
     let id = first.native_session_id.clone().filter(|id| !id.is_empty());
+    if let Some(id) = &id {
+        auriga_harness_protocol::transport::audit::bind_session(id);
+    }
     let result = async {
         turn(&mut first, Turn::First).await?;
         turn(&mut first, Turn::Continue).await
