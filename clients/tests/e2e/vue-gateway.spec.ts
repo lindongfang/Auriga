@@ -12,9 +12,9 @@ async function candidate(page: Page, admin = false, disconnect = "") {
       connectionGeneration: 1, status: "connected", acceptedFeatures: [] });
     const key = "a".repeat(64);
     let enabled = false;
-    const addr = "127.0.0.1:48443";
+    const addr = admin ? "[::ffff:127.0.0.1]:48443" : "127.0.0.1:48443";
     const expiresAtMs = Date.now() + 300000;
-    const requests = ["notifier", "client", "client"].map((role, i) => ({ deviceId: "dev" + i, requestId: "req" + i,
+    const requests = ["notifier", "client", "client", "client"].map((role, i) => ({ deviceId: "dev" + i, requestId: "req" + i,
       role, publicKeyFingerprint: key, expiresAtMs, status: "pending" }));
     const devices = ["notifier", "client"].map((role, i) => ({ deviceId: "trusted" + i,
       role, publicKeyFingerprint: key, revoked: false, authGeneration: 1, boundPushTargetCount: 2,
@@ -54,7 +54,15 @@ async function candidate(page: Page, admin = false, disconnect = "") {
           if (action === "remote_enable" || action === "remote_disable") enabled = action === "remote_enable";
           const target = requests.find(r => r.requestId === payload.requestId);
           if (action === "pairing_request_decide" && target) requests.splice(requests.indexOf(target), 1);
-          if (action === "device_revoke") devices.splice(devices.findIndex(d => d.deviceId === payload.deviceId), 1);
+          if (action === "device_revoke") {
+            const i = devices.findIndex(d => d.deviceId === payload.deviceId);
+            if (i < 0) throw new Error("设备不存在");
+            const [removed] = devices.splice(i, 1);
+            if (removed?.role === "notifier") for (const d of devices) {
+              d.pushTargetConfigured = false;
+              d.pushBindingNotifierId = "";
+            }
+          }
           const data = action === "session_list" ? { sessions: [] }
             : action === "host_status" ? { nodeId: "L", identityFingerprint: key }
             : action === "device_list" ? { devices }
@@ -90,15 +98,28 @@ async function candidate(page: Page, admin = false, disconnect = "") {
   return { button, dialog, calls, finish, writes };
 }
 
+for (const index of [0, 1]) test("VGWY-003 撤销断连不重发 " + index, async ({ page }) => {
+  const { button, dialog, calls, finish } = await candidate(page, false, "device_revoke");
+  await button("信任设备").click();
+  await button("撤销授权").nth(index).click();
+  await button("确认撤销").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(/远程接入管理操作结果未知/)).toBeVisible();
+  expect((await calls()).filter(c => c === "L/device_revoke")).toHaveLength(1);
+  await finish();
+});
+
 for (const width of [1280, 390]) test.describe(String(width), () => {
   test.use({ viewport: { width, height: width === 390 ? 600 : 800 } });
   test("VGWY-001 开关、配对码和权限", async ({ page }) => {
     const { button, dialog, calls, writes, finish } = await candidate(page, width === 390);
     await button("网关服务").click();
+    const addr = width === 390 ? "[::ffff:127.0.0.1]:48443" : "127.0.0.1:48443";
+    await page.getByLabel("监听地址").fill(addr);
     await button("开启网关").click();
     const modal = page.getByRole("dialog", { name: "核对远程接入" });
     await expect(modal).toContainText("aaaa aaaa");
-    await expect(modal).toContainText("127.0.0.1:48443");
+    await expect(modal).toContainText(addr);
     await page.keyboard.press("Escape");
     await expect(button("开启网关")).toBeFocused();
     expect(await writes()).toEqual([]);
@@ -113,7 +134,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await button("确认关闭").click();
     await expect(button("开启网关")).toBeVisible();
     await expect(button("复制配对码")).toHaveCount(0);
-    expect(await writes()).toEqual([{ listenAddr: "127.0.0.1:48443", tlsKeyPemPath: null, tlsCertPemPath: null },
+    expect(await writes()).toEqual([{ listenAddr: addr, tlsKeyPemPath: null, tlsCertPemPath: null },
       { advertiseUrl: null, ttlSeconds: 300 }, {}]);
     for (const node of ["R", "N"]) {
       await button(node).click();
@@ -138,8 +159,13 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await request("dev2").getByRole("button", { name: "拒绝" }).click();
     await button("确认拒绝").click();
     await expect(request("dev2")).toHaveCount(0);
+    await approve("dev3");
+    await expect(page.getByRole("radio", { name: "客户端" })).toBeChecked();
+    await button("确认批准").click();
+    await expect(request("dev3")).toHaveCount(0);
     expect(await writes()).toEqual([{ requestId: "req0", approve: true, grantedRole: "notifier" },
-      { requestId: "req1", approve: true, grantedRole: "notifier" }, { requestId: "req2", approve: false }]);
+      { requestId: "req1", approve: true, grantedRole: "notifier" }, { requestId: "req2", approve: false },
+      { requestId: "req3", approve: true, grantedRole: "client" }]);
     await finish();
   });
   test("VGWY-003 绑定脱敏和撤销", async ({ page }) => {
@@ -155,7 +181,13 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(page.getByText(/关联客户端/)).toBeVisible();
     await button("确认撤销").click();
     await expect(dialog).not.toContainText("trusted0");
-    expect(await writes()).toEqual([{ deviceId: "trusted0" }]);
+    await expect(dialog).toContainText("trusted1");
+    await expect(dialog).toContainText("推送未绑定");
+    await expect(dialog).not.toContainText("推送已绑定");
+    await button("撤销授权").click();
+    await button("确认撤销").click();
+    await expect(dialog).not.toContainText("trusted1");
+    expect(await writes()).toEqual([{ deviceId: "trusted0" }, { deviceId: "trusted1" }]);
     await finish();
   });
 });

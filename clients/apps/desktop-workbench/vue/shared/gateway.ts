@@ -16,7 +16,7 @@ export function label(id: string) {
   return /^[\p{L}\p{N}_.-]{1,64}$/u.test(id) && !/pt_|token|secret|hpke|[a-f0-9]{64}/i.test(id) ? id : "标识已隐藏";
 }
 export function address(value: string) {
-  if (typeof value !== "string" || !/^(\[[a-f0-9:]+\]|\d{1,3}(\.\d{1,3}){3}):\d{1,5}$/i.test(value)) return false;
+  if (typeof value !== "string" || !/^(\[[a-f0-9:.]+\]|\d{1,3}(\.\d{1,3}){3}):\d{1,5}$/i.test(value)) return false;
   const port = Number(value.slice(value.lastIndexOf(":") + 1));
   if (port > 65535) return false;
   try {
@@ -34,7 +34,7 @@ export function pairingPreview(code: string) {
     if (data.v !== 1 || typeof data.nodeId !== "string" || !data.nodeId || /[\s/\\]|\.\./.test(data.nodeId) ||
         !fingerprint(data.spkiSha256) || typeof data.pairingToken !== "string" || !data.pairingToken.trim() ||
         typeof data.expiresAtMs !== "number" || !Number.isSafeInteger(data.expiresAtMs) || data.expiresAtMs <= Date.now() ||
-        typeof data.url !== "string" || !/^(https|wss):\/\/(\[[a-f0-9:]+\]|[\w.-]+):\d{1,5}\/?$/i.test(data.url)) return;
+        typeof data.url !== "string" || !/^(https|wss):\/\/(\[[a-f0-9:.]+\]|[\w.-]+):\d{1,5}\/?$/i.test(data.url)) return;
     const url = new URL(data.url);
     if (url.port === "0") return;
     return { node: data.nodeId, url: data.url, fingerprint: data.spkiSha256, expires: data.expiresAtMs };
