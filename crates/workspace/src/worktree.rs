@@ -765,20 +765,42 @@ pub fn create_git_worktree(
         checked_target.as_os_str().to_os_string(),
         OsString::from(&base_commit_ref),
     ];
-    let uncertain = |_| WorktreeOpError::CreationUnconfirmed;
-    let add_out = run_git_os_args(&main_repo_root, &add_args, opts).map_err(uncertain)?;
+    // 只在单测中区分确认失败阶段，不向调用方暴露参数、物理路径或 Git 输出。
+    let uncertain = |stage: &'static str| {
+        #[cfg(test)]
+        eprintln!("CreationUnconfirmed stage={stage}");
+        #[cfg(not(test))]
+        let _ = stage;
+        WorktreeOpError::CreationUnconfirmed
+    };
+    let add_out =
+        run_git_os_args(&main_repo_root, &add_args, opts).map_err(|_| uncertain("add.execute"))?;
     if add_out.exit_code != 0 {
-        return Err(WorktreeOpError::CreationUnconfirmed);
+        return Err(uncertain("add.exit"));
     }
-    let canonical_wt = canonicalize_workspace_path(&checked_target)
-        .map_err(|_| WorktreeOpError::CreationUnconfirmed)?;
+    let canonical_wt =
+        canonicalize_workspace_path(&checked_target).map_err(|_| uncertain("target.open"))?;
     if !root_id.matches(managed_root)
         || !parent_id.matches(parent)
         || canonical_wt != checked_target
-        || owner(&canonical_root, &canonical_wt).map_err(uncertain)? != main_repo_root
-        || !registered(&main_repo_root, &canonical_wt, opts).map_err(uncertain)?
     {
-        return Err(WorktreeOpError::CreationUnconfirmed);
+        return Err(uncertain("target.identity"));
+    }
+    if owner(&canonical_root, &canonical_wt).map_err(|_| uncertain("owner.read"))? != main_repo_root
+    {
+        return Err(uncertain("owner.mismatch"));
+    }
+    if !registered(&main_repo_root, &canonical_wt, opts).map_err(|err| {
+        uncertain(match err {
+            WorktreeOpError::InvalidPath(_) => "list.parse",
+            WorktreeOpError::CommandFailed {
+                op: "list_worktrees",
+                ..
+            } => "list.exit",
+            _ => "list.execute",
+        })
+    })? {
+        return Err(uncertain("list.absent"));
     }
     Ok(CreatedGitWorktree {
         canonical_worktree_path: canonical_wt,
@@ -1158,12 +1180,16 @@ fn run_git_os_args(
     let output = opts
         .operation
         .run(spec, cwd, opts.timeout, MAX_CAPTURED_STREAM_BYTES, true)
-        .map_err(|err| match err {
-            auriga_platform::process::CaptureError::Timeout => WorktreeOpError::Timeout,
-            _ => WorktreeOpError::CommandFailed {
-                op: "git",
-                detail: "执行失败或输出不完整".into(),
-            },
+        .map_err(|err| {
+            #[cfg(test)]
+            eprintln!("Git capture failed: {err:?}");
+            match err {
+                auriga_platform::process::CaptureError::Timeout => WorktreeOpError::Timeout,
+                _ => WorktreeOpError::CommandFailed {
+                    op: "git",
+                    detail: "执行失败或输出不完整".into(),
+                },
+            }
         })?;
     Ok(GitCommandOutput {
         exit_code: output.exit_code,
@@ -1186,6 +1212,7 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    mod confirmation;
     use super::*;
     use std::sync::atomic::AtomicU64;
 

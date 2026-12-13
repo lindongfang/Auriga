@@ -2230,6 +2230,36 @@ mod tests {
     }
 
     #[test]
+    fn wgit_read_failure_reaps_process_without_returning_partial_data() {
+        for stderr in [false, true] {
+            let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+            spec.args = vec![OsString::from("--list")];
+            spec.stdout = ProcessStdio::Piped;
+            spec.stderr = ProcessStdio::Piped;
+            let registry = ManagedProcessRegistry::new();
+            let mut child = registry.spawn_captured(&spec).unwrap();
+            let pid = child.group.pid;
+            // 只写文件替代一个读端，触发真实 OS 读错误。
+            let path = std::env::temp_dir().join(format!("wgit-read-{}-{pid}", std::process::id()));
+            let unreadable = std::fs::File::create_new(&path).unwrap();
+            if stderr {
+                child.stderr = Some(unreadable);
+            } else {
+                child.stdout = Some(unreadable);
+            }
+            let result = child.capture(
+                std::time::Instant::now() + Duration::from_secs(5),
+                Duration::from_millis(200),
+                1_048_576,
+                || false,
+            );
+            std::fs::remove_file(path).unwrap();
+            assert!(matches!(result, Err(super::CaptureError::Failed)));
+            assert!(!registry.is_pid_managed(pid) && !is_os_pid_alive(pid));
+        }
+    }
+
+    #[test]
     fn pipes_stdout_from_spawn_captured() {
         let Ok(exe) = std::env::current_exe() else {
             unreachable!("无法获取测试可执行路径");

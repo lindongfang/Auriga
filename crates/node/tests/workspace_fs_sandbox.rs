@@ -2187,6 +2187,11 @@ async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
  assert!(Command::new(&exe).arg("child").status().unwrap().success());
  fs::write(if args[0]=="-c"{"files"}else{"tree"},"denied").unwrap();
  }
+ if args[0]=="-c" && args.iter().any(|s|s=="status") && std::path::Path::new("frame-mode").exists(){
+    if fs::read_to_string("frame-mode").unwrap()=="error"{std::process::exit(2);}
+    for i in 0..20 {print!(" M 多字节\"{i}{}\0","文".repeat(40));}
+    return
+ }
  if args[0]=="worktree" && args[1]=="add" {
     use std::io::Write;
     fs::OpenOptions::new().append(true).create(true).open("adds").unwrap().write_all(b"x").unwrap();
@@ -2343,6 +2348,7 @@ async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
     assert_eq!(files.changes_available, Some(true));
     assert!(files.files.iter().any(|f| f.path == "ordinary"));
     assert!(bin.join("files").exists() && bin.join("tree").exists());
+    wgit_frame_matrix(&mut stream, &bin, &created.session_id);
     let mut cancelled = connect();
     fs::write(bin.join("pause"), "first").unwrap();
     send(&mut cancelled, "cancelled", list.clone());
@@ -2438,4 +2444,86 @@ async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
         .await
         .unwrap();
     host.shutdown().await;
+}
+
+fn wgit_frame_matrix(stream: &mut LocalOwnerStream, bin: &Path, sid: &str) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let marker = bin.join("frame-mode");
+    for (changed_only, available) in [(true, true), (false, true), (true, false), (false, false)] {
+        fs::write(&marker, if available { "ok" } else { "error" }).unwrap();
+        let mut id = format!("frame-{changed_only}-{available}");
+        for truncated in [false, true] {
+            if truncated && !available && changed_only {
+                break;
+            }
+            write_frame(
+                stream,
+                &ClientFrame::Command {
+                    request_id: id.clone(),
+                    command: CommandPayload::WorkspaceFilesList(WorkspaceFilesListParams {
+                        session_id: sid.into(),
+                        changed_only,
+                        path_prefix: None,
+                    }),
+                },
+            )
+            .unwrap();
+            let frame = read_frame::<_, ServerFrame>(stream).unwrap();
+            let bytes = encode_frame_bytes(&frame).unwrap();
+            assert!(bytes.len() < MAX_CONTROL_FRAME_BYTES);
+            let ServerFrame::CommandResult {
+                request_id,
+                outcome:
+                    CommandOutcome::Ok {
+                        response: CommandResponse::WorkspaceFilesList(mut list),
+                    },
+            } = frame
+            else {
+                panic!("expected list frame")
+            };
+            assert!(request_id == id, "响应请求标识不匹配");
+            assert_eq!(list.changes_available, Some(available));
+            assert_eq!(list.truncated, truncated);
+            if available {
+                assert!(list.files.iter().any(|f| f.path.contains("多字节\"")));
+            } else if changed_only {
+                assert!(list.files.is_empty());
+            }
+            if std::env::var_os("AURIGA_TEST_WGIT_CLIENT").is_some() {
+                let mut child = Command::new("node")
+                    .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients"))
+                    .args([
+                        "tests/workspace-git-frame.mjs",
+                        &changed_only.to_string(),
+                        &available.to_string(),
+                        &truncated.to_string(),
+                    ])
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child.stdin.take().unwrap().write_all(&bytes).unwrap();
+                assert!(child.wait().unwrap().success());
+                eprintln!(
+                    "WGIT-005 client changedOnly={changed_only} available={available} truncated={truncated}"
+                );
+            }
+            if !truncated && (available || !changed_only) {
+                // 让未裁剪的完整帧恰好达到硬上限。旧字段集仍有少量余量。
+                id.push_str(&"a".repeat(MAX_CONTROL_FRAME_BYTES - bytes.len()));
+                list.changes_available = None;
+                let legacy = ServerFrame::CommandResult {
+                    request_id: id.clone(),
+                    outcome: CommandOutcome::Ok {
+                        response: CommandResponse::WorkspaceFilesList(list),
+                    },
+                };
+                let legacy_len = encode_frame_bytes(&legacy).unwrap().len();
+                assert!(
+                    (MAX_CONTROL_FRAME_BYTES - 27..MAX_CONTROL_FRAME_BYTES).contains(&legacy_len)
+                );
+            }
+        }
+    }
+    fs::remove_file(marker).unwrap();
 }
