@@ -37,14 +37,14 @@
 | PV1 | 根目录 node testing/suites/verify-suite.mjs --change refactor-transcript-store 及 npm run check:spec | 全部用例和映射校验退出 0 |
 | PV2 | 根目录 npm run check 和 npm run build:rust | 三平台构建、依赖及 Harness 护栏、TRNS-008、TRNS-011、TRNS-013、TRNS-019、TRNS-020、TRNS-022 至 TRNS-026、TRNS-029 至 TRNS-040 和 TSREF-001、TSREF-002、TSREF-005 定向检查均通过，逐 ID 确认实际执行 |
 | PV3 | 根目录 npm run check:web | WKBN-002、TSREF-003、TSREF-004、TSREF-008、TSREF-009 在单测及 Chromium 和 WebKit 对应路径无漏项 |
-| PV4 | 根目录依 tests.md 各入口独立运行 TRNS-038、TSREF-006、TSREF-007 | 性能达标，实机线缆、授权和重启证据完整，缺环境记 not-run |
+| PV4 | 根目录依 tests.md 各入口独立运行 TRNS-038、TSREF-006、TSREF-007、TSREF-010 | 性能达标，实机线缆、授权和重启证据完整，缺环境记 not-run |
 
 ## Code Review
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 文件与线程 [Lens-Contract] 续读 [Lens-Security] 撤权 [Lens-Frontend] 应用进度 [Lens-Governance] 验收真伪 [Lens-Harness] 缓存 | PV1 通过且六份产物审查收敛 | passed | ea934a25 上六份规划产物，PV1 通过。R1 四项原提出者核销，R1 -> R2 (clean-pass)，独立 Tech/Sec、Spec/QA 均零新增问题 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 句柄 [Lens-Contract] 帧与代际 [Lens-Security] 对象 [Lens-Frontend] 主子恢复 [Lens-Governance] 红测与实测 [Lens-Harness] 零覆写 | 同一干净 SHA 独立验收通过且有效高危闭环 | blocked | `6c4678cb` 双视角 R1 -> R2 (clean-pass)，原提出者已核销全部 12 项。追加检查器及编辑修复 R1 -> R2 同会话扫尾通过（`8de8beb2`）。独立验收尚缺真实负载、真实驱动及其他平台结果 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 句柄 [Lens-Contract] 帧与代际 [Lens-Security] 对象 [Lens-Frontend] 主子恢复 [Lens-Governance] 红测与实测 [Lens-Harness] 零覆写 | 同一干净 SHA 独立验收通过且有效高危闭环 | blocked | `6c4678cb` 双视角 R1 -> R2 (clean-pass)，原提出者已核销全部 12 项。追加检查器及编辑修复 R1 -> R2 同会话扫尾通过（`8de8beb2`）。宿主联测追加审查 R1 -> R2 同会话扫尾通过（a12739a5），四项已核销。独立验收尚缺真实负载、真实驱动及其他平台结果 |
 
 两道门禁分别执行 R1，独立提出者核销，有有效 blocker 或 major 才进入唯一一次 R2 冷审。R2 局部遗漏同会话复核，结构性错误停手交用户裁决。
 
@@ -54,7 +54,7 @@
 mode: required
 ```
 
-TSREF-007 从真实客户端经 Hello、授权、节点到临时 SQLite 和对象目录，穿过断线、补齐、回退和重启。隔离测试数据根、租约及监听端口，退出核查子进程、句柄、临时文件与零用户数据改写。
+TSREF-010 按 [联测指南](../../../testing/guides/transcript-store.md) 将双内核工作台接入真实宿主与受控驱动，复验 TSREF-008、009 和单订阅超限恢复。TSREF-007 从真实客户端经 Hello、授权、节点到临时 SQLite 和对象目录，穿过断线、补齐、回退和重启。隔离测试数据根、租约及监听端口，退出核查子进程、句柄、临时文件与零用户数据改写。
 
 ## Risks
 
@@ -86,6 +86,10 @@ TSREF-007 从真实客户端经 Hello、授权、节点到临时 SQLite 和对�
 | IT-03 | 交付 R1 tester | major | 3fd3db10 | 缺少主子第三页中断、继续和旧页迟到的双内核验证 | c0f07ec5 | closed | 独立 tester 增量复测通过 |
 | DTL-01 | 追加 R1 reviewer | major | 2242e1b9 | 用户消息编辑误用预览，行内可读引用原长为零 | 65f6c043、88728c29 | closed | 原审查者核销，独立 tester 核对读全和预算及宿主五个边界 |
 | DTL-02 | 追加 R2 reviewer | major | 88728c29 | 回退后未确认历史及订阅恢复就重发 | 8de8beb2 | closed | 原 R2 同会话增量核销，独立 tester 确认八类失败均零重发 |
+| HOST-TECH-01 | 联测 R1 Tech/Sec | major | 29f9e7f3 | 超长订阅标识使滞后通知超限并波及其他订阅 | 2558c6e9 | closed | 原审查人核销，实测最坏通知边界、关联拒绝与同连接对照流 |
+| HOST-QA-01 | 联测 R1 Spec/QA | major | 29f9e7f3 | 被拦截的回显长度只有修复前基线 | 2558c6e9 | closed | 原审查人核销，两内核按订阅和事件号在实际投递前测量 |
+| HOST-QA-02 | 联测 R1 Spec/QA | blocker | 29f9e7f3 | 续订后回放可能掩盖补页未应用 | 2558c6e9 | closed | 原审查人核销，首次历史未就绪后才触发标记，核验补页、续订发出时页面内容与后续实时帧 |
+| HOST-R2-QA-01 | 联测 R2 Spec/QA | major | 2558c6e9 | 旧页可能不含等待期标记，无法证明断开和换代后未应用 | a12739a5 | closed | R2 原审查人增量核销，投递前核实旧页恰含一个标记，投递后页面未显示且无续订 |
 
 ## Verification Results
 
@@ -95,14 +99,17 @@ TSREF-007 从真实客户端经 Hello、授权、节点到临时 SQLite 和对�
 
 2026-12-14 追加复验以 `8de8beb2bde12c419ad88a47c67e0de6abadc37d` 为客户端受测提交。独立 tester 执行 `CI=1 npm run check:web` 退出 0，静态测试 12 项、单测 221 项、双内核 208 项均通过，无重试。使用 Windows 真实工作台与受控内存宿主。Rust 代码与 `88728c29` 相同，沿用其独立宿主回归 32 项及另行执行的 TSREF-007。浏览器与真实宿主分开验证，未将两者串联，未重跑完整跨端工程检查。日志在 `testing/runs/refactor-transcript-store/` 下的 `88728c2/` 和 `8de8beb/`。
 
+独立 tester 在 Windows 干净提交 `a12739a5bc93c60f59c0baa2bb457744e53cd9d6` 按联测指南复跑，Chromium、WebKit 各 18 项工作台用例和 4 项协议用例，合计 44 项零重试通过。Rust 专项 2 项、客户端传输单测 11 项通过。日志在 `testing/runs/refactor-transcript-store/a12739a/`。真实 HeadlessHost、控制面、SQLite 和受控驱动进程通过测试桥连接工作台。桌面壳通信由桥适配，迟到响应由桥调度，部分失败和畸形响应由测试注入。未运行原生 Tauri 壳、真实模型或全仓工程检查。本轮结果补充此前分开执行的验证。
+
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | TRNS-029、TRNS-030 | 独立 tester | c0f07ec5 | passed | 控制准入前无派发，展示暂停期间主子保序，审批只生效一次，登记失败重开有缺口 |
 | TSREF-002 | 独立 tester | c0f07ec5、6c4678cb | passed | 同键重试和跨连接等待者通过撤权、删除、换代、缺口专项。9c8842f6 仅追加门禁记录，另以相同产品源码在宿主适配器实测 28.183 秒可续读、31.992 秒释放及 136380272 字节 WAL 压力，旧主子位置与旧页交付复核均要求重读，新位置可续读。见本地 `probe.log`，压力探针未走网络 |
 | TSREF-004 | 独立 tester | f239dd8f | passed | 双内核 1280 和 390 宽度，受控宿主。中断、续读、换代迟到及首屏完整位 |
 | TSREF-007 | 独立 tester | 6c4678cb | passed | 同机隔离双宿主、签名连接、真实客户端、560 项恢复、回退、故障注入重启、预览和撤权。使用受控驱动 |
-| TSREF-008 | 独立 tester | 8de8beb2 | passed | 9 项单测、两内核各 8 项。主子重连后保持检查器打开，2 MiB 正文三次追加，遍历双段滚动窗口比对全文，旧成功和失败迟到均不污染新修订 |
-| TSREF-009 | 独立 tester | 88728c29、8de8beb2 | passed | 16 项单测、两内核各 20 项。取全原文后填稿，身份或实际发送预算不符时零回退零重发。真实宿主另验 4096、4097、5000、16384、16385 字节 |
+| TSREF-008 | 独立 tester | 8de8beb2、a12739a5 | passed | 9 项单测、两内核各 8 项。主子重连后保持检查器打开，2 MiB 正文三次追加，遍历双段滚动窗口比对全文，旧成功和失败迟到均不污染新修订。另每内核 6 项实宿主联测，断线期间补末字节，真实预览最多 1024 B，主子新修订逐字节比对 |
+| TSREF-009 | 独立 tester | 88728c29、8de8beb2、a12739a5 | passed | 16 项单测、两内核各 20 项。取全原文后填稿，身份或实际发送预算不符时零回退零重发。真实宿主另验 4096、4097、5000、16384、16385 字节。另每内核 5 项实宿主编辑及下行恢复组共享的预算检查，确认后按驱动摘要核对完整输入 |
+| TSREF-010 | 独立 tester | a12739a5 | passed | 每内核 4 项协议、7 项预算与恢复，另含上述 008、009 联测。262143、262144 B 请求分别实测 262337、262338 B 回显，未下发超限帧。仅暂停目标订阅，补页应用后续订。原文完整，恢复无额外提交或执行。超时、缺口、断开和换代未误报恢复 |
 | DTL-02 | 独立 tester | 8de8beb2 | passed | 1 项单测、两内核各 11 项。回退后刷新失败保留未发稿，不覆盖已有草稿，空历史正确续订后仅发送一次 |
 | TRNS-038 | 独立 tester | 6c4678cb | not-run | 缺获准的脱敏真实负载及对应界面首屏和工作集测量。早期合成数据不替代 |
 | TSREF-006 | 独立 tester | 6c4678cb | not-run | 无专用测试账号与模型回合授权，未调用真实模型 |
