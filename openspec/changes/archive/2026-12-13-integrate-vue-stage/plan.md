@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | 31df9e4c 与六产物，PV1 通过，独立编码前 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 载荷与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 载荷与归属 | 同提交独立验收且高危闭环 | passed | 27df62cab3aa54fbcaedf328ad2e810493d5ec13，R1 销单，R2 同会话复核通过，独立验收通过 |
 
 ## Main E2E
 
@@ -54,8 +54,17 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VSTG-R1-01 | reviewer | major | ad00c6ce | 未覆盖流先换代同键复用 | 63b53d30 | closed | R1 验证双顺序与命令白名单 |
+| VSTG-NATIVE-01 | coder | major | ad00c6ce | 空历史无水位时无法打开任务及配置 | 63b53d30 | closed | 修前实机与单测失败，修后通过 |
+| VSTG-R2-01 | reviewer | major | 63b53d30 | 连续第三次重置中断后旧索引残留 | 27df62ca | closed | R2 同会话与独立验收复核 |
+| VSTG-R2-02 | reviewer | minor | 63b53d30 | 重读绑定初始摘要版本 | 27df62ca | closed | R2 核对两项先失败后通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VSTG-001 | tester | 27df62cab3aa54fbcaedf328ad2e810493d5ec13 | passed | 主题、搜索、断点及草稿 |
+| VSTG-002 | tester | 27df62cab3aa54fbcaedf328ad2e810493d5ec13 | passed | 投影增量、变更预览和子代理 |
+| VSTG-003 | tester | 27df62cab3aa54fbcaedf328ad2e810493d5ec13 | passed | 检查器安全与还焦、同键复用 |
+
+独立验收 ad00c6ce 静态 17、单测 347、构建 2、双内核 216 通过。63b53d30 静态 17、单测 348、候选构建和双内核 58 项通过。最终增量静态 17、单测 49、候选构建、双内核 46 项通过，其余继承此前结论。见 testing/runs/integrate-vue-stage/tester*.log。开发侧 Windows WebView2 自测在 63b53d30 对应改动验证空历史任务面板、模拟审批、回读和停止，未验证真实模型及其他系统。
