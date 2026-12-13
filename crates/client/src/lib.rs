@@ -1,5 +1,8 @@
 //! 本机和远程控制通道。
 pub use auriga_protocol as protocol;
+pub mod device_auth;
+#[cfg(feature = "native")]
+pub mod host_paths;
 pub mod local;
 pub mod remote;
 use protocol::{AccessScope, ClientKind, PROTOCOL_VERSION, WelcomeFrame};

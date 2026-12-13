@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use auriga_platform::browser::{
+use super::external_auth::{
     ExternalAuthUrlError, ValidatedExternalAuthUrl, validate_external_auth_url,
 };
 use serde::Deserialize;

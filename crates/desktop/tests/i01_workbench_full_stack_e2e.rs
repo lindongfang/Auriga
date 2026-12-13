@@ -22,6 +22,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use auriga_client::host_paths::HostPaths;
 use auriga_desktop::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, DesktopClientSlot,
 };
@@ -39,7 +40,6 @@ use auriga_node::test_support::probe_harness::{
 };
 use auriga_node::test_support::{GitWorktreeExecOptions, resolve_git_executable};
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
-use auriga_platform::HostPaths;
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_protocol::{

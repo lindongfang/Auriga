@@ -128,6 +128,7 @@ version = "0.1.0"
 dependencies = [
  "auriga-platform",
  "auriga-protocol",
+ "base64 0.23.1",
  "der",
  "futures-util",
  "http",

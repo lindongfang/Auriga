@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::STANDARD;
 use p256::SecretKey;
 use p256::ecdsa::signature::hazmat::PrehashSigner;
 #[cfg(any(windows, test))]
@@ -175,39 +175,6 @@ impl PlatformSigningKey {
         }
     }
 
-    /// 按已定案的 `1A` 紧凑型 JWS 规范签发远程设备认证断言。
-    ///
-    /// # Errors
-    ///
-    /// 序列化或 ES256 签名失败时返回 [`PlatformError::KeyVaultOperationFailed`]。
-    #[allow(clippy::too_many_arguments)]
-    pub fn sign_jws_es256(
-        &self,
-        device_id: &str,
-        audience_node_id: &str,
-        target_spki_hex: &str,
-        scope: &str,
-        iat: i64,
-        exp: i64,
-        jti: &str,
-    ) -> Result<String, PlatformError> {
-        let header_json = r#"{"alg":"ES256","typ":"auriga-device+jwt"}"#;
-        let header_b64 = URL_SAFE_NO_PAD.encode(header_json.as_bytes());
-        let payload_json = format!(
-            "{{\"iss\":{},\"aud\":{},\"spki\":{},\"iat\":{iat},\"exp\":{exp},\"jti\":{},\"scope\":{}}}",
-            json_quote(device_id),
-            json_quote(audience_node_id),
-            json_quote(target_spki_hex),
-            json_quote(jti),
-            json_quote(scope),
-        );
-        let payload_b64 = URL_SAFE_NO_PAD.encode(payload_json.as_bytes());
-        let signing_input = format!("{header_b64}.{payload_b64}");
-        let sig = self.sign_es256(signing_input.as_bytes())?;
-        let sig_b64 = URL_SAFE_NO_PAD.encode(sig);
-        Ok(format!("{signing_input}.{sig_b64}"))
-    }
-
     fn from_software_pkcs8(
         purpose: KeyPurpose,
         pkcs8_der: Zeroizing<Vec<u8>>,
@@ -220,27 +187,6 @@ impl PlatformSigningKey {
             backend: SigningBackend::SoftwarePkcs8 { pkcs8_der },
         })
     }
-}
-
-fn json_quote(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    out.push('"');
-    for ch in raw.chars() {
-        match ch {
-            '"' => out.push_str(r#"\""#),
-            '\\' => out.push_str(r"\\"),
-            '\n' => out.push_str(r"\n"),
-            '\r' => out.push_str(r"\r"),
-            '\t' => out.push_str(r"\t"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 /// 计算标准 SPKI DER 公钥的 64 位小写十六进制 SHA-256 指纹。
@@ -264,20 +210,6 @@ pub fn derive_node_id_from_fingerprint(fingerprint_sha256: &str) -> String {
         .map(|c| c.to_ascii_lowercase())
         .collect();
     format!("node_{prefix}")
-}
-
-/// 将 64 位指纹格式化为便于终端人工核对的 4 字符分组展示串。
-#[must_use]
-pub fn format_fingerprint_grouped(fingerprint_sha256: &str) -> String {
-    let clean = fingerprint_sha256.trim();
-    let mut out = String::with_capacity(clean.len() + clean.len() / 4);
-    for (idx, ch) in clean.chars().enumerate() {
-        if idx > 0 && idx % 4 == 0 {
-            out.push('-');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 /// 解码并校验 Base64 编码的 P-256 SPKI DER 公钥，返回规范 DER 字节流。

@@ -16,8 +16,7 @@
 //! - **Cargo 依赖图隔离**：本 Crate 在依赖层级上**仅依赖纯契约包 `auriga-protocol`**，
 //!   完全不依赖 `auriga-control-plane`、`auriga-node`、`auriga-platform`、`auriga-harness-protocol` 或 `auriga-transcript-store`
 //!   （由 `crates/node/tests/workspace_dependency_rules.rs` 基于 `cargo metadata` 校验传递闭包），从依赖图根源杜绝触碰本机 Owner 令牌或数据库句柄。
-//! - **闭合远程范围映射**：[`RemotePeerRole`] 在类型结构上仅可映射为 [`AccessScope::RemoteClient`]
-//!   或 [`AccessScope::RemoteNotifier`]，不存在映射为 `LocalOwner` 的分支。
+//! - 对端角色取自信任闸门的认证结果，仅校验握手形态；授权范围由宿主在 Welcome 中下发。
 
 pub mod server;
 pub mod tls;
@@ -27,8 +26,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use auriga_protocol::{
-    AccessScope, BLOB_HTTP_PREFIX, ClientFrame, ContractErrorCategory, DeviceAssertion, HelloFrame,
-    ServerFrame,
+    BLOB_HTTP_PREFIX, ClientFrame, ContractErrorCategory, DeviceAssertion, HelloFrame, ServerFrame,
 };
 use tokio::sync::mpsc;
 
@@ -54,7 +52,8 @@ pub const DEFAULT_WS_PING_INTERVAL: Duration = Duration::from_secs(20);
 /// 默认服务端心跳超时断开阈值（40 秒）。
 pub const DEFAULT_WS_PONG_TIMEOUT: Duration = Duration::from_secs(40);
 /// 远程 `/api/access/v1/blobs` 单附件上行硬上限（`16 MiB`）。
-pub const DEFAULT_MAX_BLOB_UPLOAD_BYTES: usize = 16 * 1024 * 1024;
+pub const DEFAULT_MAX_BLOB_UPLOAD_BYTES: usize =
+    auriga_protocol::sideband::DEFAULT_MAX_EPHEMERAL_BLOB_BYTES;
 /// 远程 `/api/access/v1/pair` 请求体硬上限（`8 KiB`）。
 pub const DEFAULT_MAX_PAIR_BODY_BYTES: usize = 8 * 1024;
 
@@ -235,7 +234,7 @@ impl<S> AdmittedRemotePeer<S> {
     ///
     /// 当 `role` 为 [`RemotePeerRole::Unknown`] 时按安全失败关闭原则返回 [`ContractErrorCategory::Unauthorized`]。
     pub fn try_new(role: RemotePeerRole, session: S) -> Result<Self, ContractErrorCategory> {
-        if role.granted_scope().is_none() || role.expected_client_kind().is_none() {
+        if role.expected_client_kind().is_none() {
             return Err(ContractErrorCategory::Unauthorized);
         }
         Ok(Self { role, session })
@@ -245,12 +244,6 @@ impl<S> AdmittedRemotePeer<S> {
     #[must_use]
     pub const fn role(&self) -> RemotePeerRole {
         self.role
-    }
-
-    /// 返回该对端被授予的权限范围（`Unknown` 角色返回 `None`，恒不可能是 `LocalOwner`）。
-    #[must_use]
-    pub const fn granted_scope(&self) -> Option<AccessScope> {
-        self.role.granted_scope()
     }
 
     /// 取出宿主会话句柄，交由传输层绑定到共享通信入口。
@@ -542,7 +535,7 @@ mod tests {
         else {
             unreachable!("已登记客户端必须获准");
         };
-        assert_eq!(client.granted_scope(), Some(AccessScope::RemoteClient));
+        assert_eq!(client.role(), RemotePeerRole::Client);
         assert_eq!(client.into_session(), "phone");
 
         let Ok(relay) = gateway
@@ -556,7 +549,6 @@ mod tests {
             unreachable!("已登记中继必须获准");
         };
         assert_eq!(relay.role(), RemotePeerRole::Notifier);
-        assert_eq!(relay.granted_scope(), Some(AccessScope::RemoteNotifier));
 
         // 中继自报为协同客户端：账本角色与自报形态不符，拒绝。
         assert_eq!(

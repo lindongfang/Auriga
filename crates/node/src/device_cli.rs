@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use auriga_client::device_auth::format_fingerprint_grouped;
 use auriga_control_plane::domain::trust::{
     compute_spki_fingerprint_hex, decode_and_canonicalize_p256_spki_b64,
     decode_and_validate_p256_hpke_public_key_b64, resolve_pairing_granted_role, sign_trust_record,
@@ -22,8 +23,8 @@ use auriga_control_plane::ports::control_store::{
 };
 use auriga_platform::ipc::LocalOwnerEndpoint;
 use auriga_platform::keyvault::{
-    KeyVaultPolicy, PlatformSigningKey, format_fingerprint_grouped, load_node_key_if_exists,
-    load_or_init_node_key, parse_p256_spki_b64, spki_fingerprint_sha256,
+    KeyVaultPolicy, PlatformSigningKey, load_node_key_if_exists, load_or_init_node_key,
+    parse_p256_spki_b64, spki_fingerprint_sha256,
 };
 use auriga_platform::lock::DirectoryLock;
 use auriga_protocol::{

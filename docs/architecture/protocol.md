@@ -6,7 +6,7 @@
 
 本机进程内通道、本机 Owner 通道（CLI 及附着模式桌面端）与远程 WSS 通道全部汇入 `auriga-control-plane` 的 `ingress` 共享入口。外部独立项目（移动端 App、推送中继）与本仓库之间**仅通过公开版本化客户端协议通信**，不共享内部业务 Crate；桌面工作台连接远程节点时同样只使用这套公开协议，是仓库内第一个远程协议消费方（见 [ADR-0006](decisions.md)）。
 
-客户端首帧发送 `hello`。版本、客户端类型和可选能力位于 `hello` 对象内。远程设备签名断言 `deviceAssertion` 与该对象同级，本机连接传 `null`。宿主按平台凭据或信任账本授权，客户端自报的 `clientKind` 只用于交叉校验。
+配对提交响应的 `pollToken` 仅用于申请端轮询，调试输出隐藏其值。客户端首帧发送 `hello`。版本、客户端类型和可选能力位于 `hello` 对象内。远程设备签名断言 `deviceAssertion` 与该对象同级，本机连接传 `null`。宿主按平台凭据或信任账本授权，客户端自报的 `clientKind` 只用于交叉校验。网关使用信任闸门返回的角色核对握手，`Welcome.grantedScope` 由控制面的 `ConnectionGrant` 提供。
 
 准入成功后，读取 `welcome` 帧内的 `welcome` 对象。以 `grantedScope` 和 `acceptedFeatures` 判断可用权限与能力。宿主的 `nodeId` 由节点身份公钥确定性派生，用于跨地址识别同一宿主、拦截本机自连回环，并与推送加密使用的节点标识一致。
 
@@ -14,7 +14,7 @@
 
 ## 2. 统一帧层
 
-[ADR-0011](decisions.md#adr-0011-统一线上帧层与连接生命周期) 说明设计取舍。下表按 [Rust 契约](../../crates/protocol/src/lib.rs)列出帧和用途。线上 JSON 以 `type` 区分帧，取值用蛇形命名，字段用小驼峰命名。完整结构与可空性查[生成的 JSON Schema](../../schemas/protocol/v1/auriga-protocol.v1.schema.json)。
+[ADR-0011](decisions.md#adr-0011-统一线上帧层与连接生命周期) 说明设计取舍。下表按 [Rust 契约](../../crates/protocol/src/frames.rs)列出帧和用途。线上 JSON 以 `type` 区分帧，取值用蛇形命名，字段用小驼峰命名。完整结构与可空性查[生成的 JSON Schema](../../schemas/protocol/v1/auriga-protocol.v1.schema.json)。
 
 | 方向 | 契约变体 | JSON `type` | 用途 |
 |---|---|---|---|
@@ -67,7 +67,7 @@
 
 ### 只读扩展管理
 
-协议 v1 在 `Hello.features` 与 `Welcome.acceptedFeatures` 协商 `read_only_extensions_v1`。只有本机所有者可以发送 `read_only_extension`。请求中的 `nodeId` 必须匹配所连接节点，`extensionId` 指定随程序构建的扩展。`operation` 可取 `status`、`enable`、`disable`、`grant`、`revoke`。后两种操作要求 `kind` 是声明订阅的 `turn_completed`、`turn_failed` 或 `approval_pending`，其他操作省略或传空。启用后仍需逐类授权，停用清空授权。状态查询使用运行期去重，变更与成功幂等记录同事务持久化。重试返回原操作结果，需要当前状态时使用新的请求标识查询。
+协议 v1 在 `Hello.features` 与 `Welcome.acceptedFeatures` 协商 `read_only_extensions_v1`。只有本机所有者可以发送 `read_only_extension`。请求中的 `nodeId` 必须匹配所连接节点，`extensionId` 指定随程序构建的扩展。`operation` 可取 `status`、`enable`、`disable`、`grant`、`revoke`。后两种操作要求 `kind` 是声明订阅的 `turn_completed`、`turn_failed` 或 `approval_pending`，其他操作省略或传空。未知操作与事件解码为 `Unknown`，重新编码为 `unknown`。状态响应保留列表中已知事件及未知项的位置。完成协商和所有者鉴权后，控制面在幂等查询前以 `InvalidRequest` 拒绝未知操作或携带未知事件的请求，不改变授权、投递或成功记录。共享 TypeScript 客户端的 `FrameSessionTransport` 在请求与响应匹配后复制状态，把 `subscriptions` 和 `grants` 中的未来字符串逐项转成 `unknown`。非数组或含非字符串的列表仅使本次请求以 `protocol_incompatible` 失败。直接使用 `JSON.parse` 的其他客户端需自行处理未知值。启用后仍需逐类授权，停用清空授权。状态查询使用运行期去重，变更与成功幂等记录同事务持久化。重试返回原操作结果，需要当前状态时使用新的请求标识查询。
 
 ### Command 请求与响应
 
@@ -82,7 +82,7 @@
 | `harness_config_list` | 对 `RemoteClient`，`customProgram` 和 `detectedProgram` 恒为 `null`，`customArgs` 恒为空数组 |
 | `RemoteNotifier` | 拒绝全部命令，只开放授权范围内的[摘要订阅](#4-零中心依赖推送接口) |
 
-命令清单以 [CommandPayload](../../crates/protocol/src/lib.rs) 为准。`session_create`、`harness_config_list` 和 `host_doctor` 可在不启动驱动进程时返回声明能力。`model`、`permissionMode` 和单轮 `effort` 遵循[显式覆写边界](backend/harness.md)。模型只作基础安全语法校验，不按本地名单拦截。现行 `session_steer`、隔离派生 `session_fork`、原生回退 `session_revert` 和结构化审查 `session_review` 遵循[会话执行规格](../../openspec/specs/session-execution/spec.md)。回退不修改工作区磁盘，保持 `filesystemUnchanged: true`，收到 `-32601` 禁止降级写盘。
+命令清单以 [CommandPayload](../../crates/protocol/src/commands.rs) 为准。`session_create`、`harness_config_list` 和 `host_doctor` 可在不启动驱动进程时返回声明能力。`model`、`permissionMode` 和单轮 `effort` 遵循[显式覆写边界](backend/harness.md)。模型只作基础安全语法校验，不按本地名单拦截。现行 `session_steer`、隔离派生 `session_fork`、原生回退 `session_revert` 和结构化审查 `session_review` 遵循[会话执行规格](../../openspec/specs/session-execution/spec.md)。回退不修改工作区磁盘，保持 `filesystemUnchanged: true`，收到 `-32601` 禁止降级写盘。
 
 ### Watch 状态订阅
 
@@ -110,6 +110,7 @@
 
 - **差异预览**。`FileDiff` 在 UTF-8 字符边界裁剪，单文件最多 `16 KiB`，每帧累计最多 `64 KiB`。完整差异通过只读 `df-<sha256前32位hex>` 引用获取。不得将其作为 `session_prompt` 或 `session_steer` 附件。
 - **读取**。外部原生客户端以设备 JWS 签名头请求 `GET /api/access/v1/blobs/<blob-id>`，支持 HTTP `Range`，撤销设备立即失效。桌面通过宿主适配器构造 `auriga-blob` URL，本机走受控读取，远程由 Rust 侧代理，断连或撤销时清理临时缓冲。响应策略见[资源隔离](security.md#4-桌面-webview-与敏感数据防泄漏)。
+- **附件限制与租约**。客户端、节点、网关和存储共用[旁路默认值](../../crates/protocol/src/sideband.rs) 16 MiB，恰好达到上限可通过大小检查。存储实例的 `max_ephemeral_blob_bytes` 可独立调整，提高它不会放宽入口限制。本机旁路元数据省略 `ttlSeconds` 时取 600 秒，显式值由节点限制在 1 至 3600 秒。远程 HTTP 上传由节点另行设置十分钟租约。
 - **上行临时附件旁路**：客户端向会话发送截图或大附件（含桌面发往远程无头服务器）时，先经独立旁路流（远程走设备 JWS 鉴权的 `POST /api/access/v1/blobs`，本机走专用旁路）流式写入目标节点本地 `blobs/` 目录并校验单附件字节上限，换取带租约的临时 `blobId`，随后在 `Prompt` 指令中仅携带引用；未在租约期内被指令正式引用的临时上传按 TTL 或连接断开静默清理，重复显式释放保持有界幂等。
 
 ## 4. 零中心依赖推送接口
@@ -124,7 +125,7 @@
 
 ## 5. 演进规则
 
-兼容性决策见 [ADR-0007 与 ADR-0024](decisions.md)。`auriga-protocol` 通过 `serde` 定义线上格式，测试时用 `ts-rs` 生成并逐字比对 [TypeScript 类型](../../clients/packages/contract-client/src/generated/contract.ts)。外部项目可使用本地 `auri probe` 模拟宿主验证协议兼容性。
+兼容性决策见 [ADR-0007 与 ADR-0024](decisions.md)。`auriga-protocol` 通过 `serde` 定义线上格式，测试时用 `ts-rs` 生成并逐字比对 [TypeScript 类型](../../clients/packages/contract-client/src/generated/contract.ts)。开放枚举由[契约导出器](../../crates/protocol/src/ts_bindings.rs)合并已知成员与 Rust 序列化的兜底值，引用这些类型时应保留命名引用，避免内联丢失兜底。外部项目可使用本地 `auri probe` 模拟宿主验证协议兼容性。
 
 - 第一个正式版本发布前，协议可以自由修改，`PROTOCOL_VERSION` 保持 1。
 - 发布后只做加法：新增字段可选且有默认值；不删除、不改名、不改类型、不改含义；新消息类型与新能力经 `features` 协商，对方未声明支持就不发送。

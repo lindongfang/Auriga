@@ -71,13 +71,15 @@ flowchart BT
 
 ### 2.2 `auriga-platform`（`crates/platform`）
 - **核心职责**：封装 Windows、macOS、Linux 三大操作系统的底层原语，包括宿主本地应用数据目录与日志目录解析（含排除系统云同步标记）、工作区物理路径规范化、系统密钥环与安全硬件保管（DPAPI / Keychain / Secret Service 及 Linux 无头显式 `0600` 降级）、短路径本机 Owner 通道（Named Pipe / 短路径 UDS）与对端操作系统用户/进程核验、非阻塞 `try_lock_exclusive` 文件独占锁、Unix 登录 Shell 环境 `PATH` 安全快照采集、受管子进程组无 Shell 拉起与确定性回收（Job Object / 独立进程组 `-pgid`），以及操作系统真随机启动标识生成。
-- **边界红线**：零工作区依赖，不感知 ACP 协议或控制面业务模型；集中收口全仓 `unsafe` 代码块（启用 `unsafe_op_in_unsafe_fn = "deny"`），所有句柄、锁与敏感内存均须具备 RAII 释放或清零守卫（见 [三平台原语与宿主生命周期](platform.md)）。
+- **边界红线**：零工作区依赖，不感知 ACP 协议或控制面业务模型，不选择数据库文件、审批策略或 Git 工作树布局；集中收口全仓 `unsafe` 代码块（启用 `unsafe_op_in_unsafe_fn = "deny"`），所有句柄、锁与敏感内存均须具备 RAII 释放或清零守卫（见 [三平台原语与宿主生命周期](platform.md)）。
 
 ### 2.3 `auriga-harness-protocol`（[crates/harness-protocol](../../../crates/harness-protocol/Cargo.toml)）
 - **核心职责**：按 L1 + L2 分层组织的多协议下行驱动运行时（见 [ADR-0023](../decisions.md)）：
   1. **L1 传输底座（`src/transport/{spawner,framing,router}`）**：调用 `auriga-platform` 常驻监督线程无 Shell 拉起受管子进程组（清除本机通道线索，注入生效环境快照），提供严格 `\n` 切分且 `4 MiB` 分配前硬上限的 JSONL 分帧器、`WireEnvelopeCodec`（含 `ALLOW_BLANK_LINES` 方言策略开关）、泛化 `RpcCorrelationId::{U64, Str}` 与 `RpcTimeout`、同锁在途反向审批计数 `watch` 以及读线程同步原子钩子 `OnResponseSync`；
   2. **L2 协议方言引擎（`src/engines/acp/`、`src/engines/codex_app_server/`）**：横向平铺各协议方言客户端引擎（标准 ACP v1/v2 与原生 `codex app-server` v2），各自内部物理收口专属 `elicitation.rs` 与 `error.rs` 线结构/错误判定；顶部 `src/elicitation.rs` 与 `src/error.rs` 仅维护协议中立抽象与 `DriverErrorHint`。严格遵守 [Harness 管控原则](harness.md)（[ADR-0028](../decisions.md)），实现双阶段握手、多 `threadId` 路由器、审批原生决策 JSON 原文盲透传与零私加非入口参数；
 - **边界红线**：仅依赖 `auriga-platform`，不耦合上行客户端 `auriga-protocol`；完整保留协议定义的结构化内容、未知扩展字段与原始大数词法，未知或不支持能力明确报错，绝不静默丢弃或降级拼接为纯文本。
+
+外部授权链接被拒绝时，[ACP 协议层](../../../crates/harness-protocol/src/engines/acp/external_auth.rs)只提供结构化错误和稳定原因码。[运行时审批适配器](../../../crates/harness-runtime/src/harness_adapter/drivers/acp/approvals.rs)根据错误枚举生成脱敏中文提示，按主子会话归属投递诊断事件。提示转换不接收原始链接。
 
 ### 2.4 `auriga-transcript-store`（[crates/transcript-store](../../../crates/transcript-store/Cargo.toml)）
 - **核心职责**：管理宿主本地应用数据目录下的结构化历史展示快照库（`transcript.db`）与 `blobs/` 大载荷存储。通过独立专用系统写线程接收流式增量并执行内存时间窗批量合并落盘（Write Coalescing），同事务维护 `session_subagents` 侧表（支撑跨页 O(1) 还原委派卡片）与会话级 `active_dirty_sessions` 活跃脏表（精准隔离异常断电缺口）；提供零进程开销的历史首屏读取、轮次分页查询、手动删除硬清理（配合 `incremental_vacuum`）与受租约管理的 `Blob` 读写。
@@ -150,6 +152,8 @@ flowchart BT
 ### 2.11 `auriga-client`（[crates/client](../../../crates/client/Cargo.toml)）
 
 本机通道和远程固定公钥的 TLS 1.3 WebSocket 每次连接各握手一次。桌面接管已握手传输，保留 TypeScript 请求匹配和订阅管理。独立应用使用 `Client`，调用方提供签名、重连与分页补齐，只确认已应用的时间线位置。断线后未回执命令结果未知，不自动重发。客户端不接入宿主数据库。
+
+[设备认证](../../../crates/client/src/device_auth.rs)按设备契约组织紧凑 JWS 并提供公开指纹分组，私钥保管、字节签名、SPKI 指纹和节点标识派生留在平台。启用 `native` 时，节点与桌面共用[本机附着布局](../../../crates/client/src/host_paths.rs)，只准备目录与系统排除标记，不读取会话数据。
 
 ### 2.12 驱动运行库（`auriga-harness-runtime`）
 

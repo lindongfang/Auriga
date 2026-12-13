@@ -1352,7 +1352,7 @@ mod tests {
             handshake_timeout: Duration::from_millis(300),
             ping_interval: Duration::from_millis(100),
             pong_timeout: Duration::from_millis(260),
-            max_blob_upload_bytes: 16 * 1024 * 1024,
+            max_blob_upload_bytes: crate::DEFAULT_MAX_BLOB_UPLOAD_BYTES,
             max_pair_body_bytes: 8 * 1024,
         };
         let gw = start_remote_gateway(
@@ -1677,7 +1677,7 @@ mod tests {
             handshake_timeout: Duration::from_secs(5),
             ping_interval: Duration::from_secs(30),
             pong_timeout: Duration::from_secs(60),
-            max_blob_upload_bytes: 16 * 1024 * 1024,
+            max_blob_upload_bytes: crate::DEFAULT_MAX_BLOB_UPLOAD_BYTES,
             max_pair_body_bytes: 8 * 1024,
         };
         let gw = start_remote_gateway(

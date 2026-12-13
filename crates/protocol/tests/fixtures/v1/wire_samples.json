@@ -1,6 +1,45 @@
 {
   "clientFrames": [
     {
+      "type": "command",
+      "requestId": "ext-future_operation",
+      "command": {
+        "action": "read_only_extension",
+        "payload": {
+          "nodeId": "node_01",
+          "extensionId": "counter",
+          "operation": "future_operation",
+          "kind": null
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "ext-grant",
+      "command": {
+        "action": "read_only_extension",
+        "payload": {
+          "nodeId": "node_01",
+          "extensionId": "counter",
+          "operation": "grant",
+          "kind": "future_event"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "ext-revoke",
+      "command": {
+        "action": "read_only_extension",
+        "payload": {
+          "nodeId": "node_01",
+          "extensionId": "counter",
+          "operation": "revoke",
+          "kind": "future_event"
+        }
+      }
+    },
+    {
       "type": "hello",
       "hello": {
         "protocolVersion": 1,
@@ -718,6 +757,35 @@
     }
   ],
   "serverFrames": [
+    {
+      "type": "command_result",
+      "requestId": "ext-status",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "read_only_extension",
+          "data": {
+            "extensionId": "counter",
+            "version": "1",
+            "subscriptions": [
+              "turn_completed",
+              "future_event",
+              "turn_failed"
+            ],
+            "grants": [
+              "turn_completed",
+              "future_event",
+              "turn_failed"
+            ],
+            "enabled": true,
+            "pending": 0,
+            "received": 0,
+            "failures": 0,
+            "enqueueErrors": 0
+          }
+        }
+      }
+    },
     {
       "type": "welcome",
       "welcome": {

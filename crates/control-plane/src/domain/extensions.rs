@@ -54,6 +54,9 @@ impl Route {
 pub struct Publisher(std::sync::Mutex<Option<TimelineEventStamp>>);
 impl Publisher {
     pub fn publish(&self, bus: &Broadcast, session: &str, stamp: TimelineEventStamp, kind: Kind) {
+        if kind == Kind::Unknown {
+            return;
+        }
         {
             let Ok(mut last) = self.0.lock() else {
                 bus.failed();
@@ -81,6 +84,9 @@ impl Broadcast {
     pub fn new(store: Arc<dyn ExtensionStore>, recipients: Vec<Recipient>) -> Result<Self, Error> {
         let mut routes = Vec::new();
         for recipient in recipients {
+            if recipient.subscriptions.contains(&Kind::Unknown) {
+                return Err(Error::InvalidRequest);
+            }
             let policy = store.load(&recipient.id)?;
             let mut route = Route {
                 recipient,
@@ -185,6 +191,7 @@ impl Broadcast {
             Kind::TurnCompleted => 1,
             Kind::TurnFailed => 2,
             Kind::ApprovalPending => 3,
+            Kind::Unknown => return,
         }]);
         if self
             .store

@@ -25,7 +25,8 @@ pub mod test_support {
     pub use auriga_transcript_store::blob_file_path;
     pub use auriga_workspace::worktree::{GitWorktreeExecOptions, resolve_git_executable};
 }
-use auriga_platform::{HostPaths, ipc::LocalOwnerEndpoint};
+use auriga_client::host_paths::HostPaths;
+use auriga_platform::ipc::LocalOwnerEndpoint;
 use auriga_protocol::{ClientFrame, ServerFrame};
 use tokio::sync::mpsc;
 

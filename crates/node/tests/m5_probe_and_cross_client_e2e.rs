@@ -12,6 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::domain::hpke_digest::{
     ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS, open_attention_digest_envelope,
 };
@@ -22,7 +23,6 @@ use auriga_node::test_support::probe_harness::{
     ProbeHarnessPort,
 };
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
-use auriga_platform::HostPaths;
 use auriga_platform::ipc::LocalOwnerEndpoint;
 use auriga_protocol::{
     AccessScope, ApprovalCardStatus, ApprovalDecideParams, AttentionDigestEnvelope,

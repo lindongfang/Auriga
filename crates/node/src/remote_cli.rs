@@ -12,10 +12,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use auriga_client::device_auth::format_fingerprint_grouped;
 use auriga_platform::ipc::LocalOwnerEndpoint;
-use auriga_platform::keyvault::{
-    KeyVaultPolicy, format_fingerprint_grouped, load_node_key_if_exists,
-};
+use auriga_platform::keyvault::{KeyVaultPolicy, load_node_key_if_exists};
 use auriga_protocol::{
     CommandPayload, CommandResponse, EmptyCommandParams, RemoteEnableParams,
     RemoteGatewayStatusResult, RemotePairingCodeParams, RemotePairingCodeResult,

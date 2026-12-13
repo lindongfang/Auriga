@@ -21,8 +21,9 @@ use auriga_platform::ipc::{
     resolve_peer_executable_path,
 };
 use auriga_platform::process::ManagedProcessRegistry;
+use auriga_protocol::sideband::DEFAULT_MAX_EPHEMERAL_BLOB_BYTES;
 use auriga_protocol::{AccessScope, ClientKind, HelloFrame};
-use auriga_transcript_store::{DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, validate_blob_id};
+use auriga_transcript_store::validate_blob_id;
 
 use tokio::runtime::Handle;
 use tracing::warn;
@@ -216,7 +217,7 @@ fn handle_blob_ingress_connection(
         return;
     }
 
-    let ttl_ms = meta.ttl_seconds.clamp(1, 3600).saturating_mul(1000);
+    let ttl_ms = blob_ttl_ms(meta.ttl_seconds);
     let expires_at_ms = current_unix_ms().saturating_add(ttl_ms);
     let staged = rt_handle.block_on(app.stage_ephemeral_blob(
         &grant,
@@ -258,4 +259,16 @@ fn current_unix_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or(Duration::ZERO);
     i64::try_from(dur.as_millis()).unwrap_or(i64::MAX)
+}
+
+fn blob_ttl_ms(seconds: i64) -> i64 {
+    seconds.clamp(1, 3600) * 1000
+}
+
+#[test]
+fn blob_ingress_clamps_explicit_ttl() {
+    assert_eq!(
+        [0, 60, 600, 3601].map(blob_ttl_ms),
+        [1_000, 60_000, 600_000, 3_600_000]
+    );
 }

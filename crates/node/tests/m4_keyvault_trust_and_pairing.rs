@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::ports::control_store::{ControlStore, SessionRecord, WorkspaceRecord};
 use auriga_node::test_support::backup::{
     RestoreIdentityMode, create_offline_backup, create_online_backup,
@@ -26,7 +27,6 @@ use auriga_node::test_support::logging::{
     RotatingLogConfig, RotatingLogWriter, redact_sensitive_text,
 };
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
-use auriga_platform::HostPaths;
 use auriga_platform::keyvault::KeyVaultPolicy;
 use auriga_protocol::{
     AccessScope, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,

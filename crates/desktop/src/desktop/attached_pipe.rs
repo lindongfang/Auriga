@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use auriga_client::host_paths::HostPaths;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::lock::DirectoryLock;
-use auriga_platform::{HostPaths, PlatformError, spawn_detached_daemon};
+use auriga_platform::{PlatformError, spawn_detached_daemon};
 use auriga_protocol::sideband::StagedBlobInfo;
 
 use crate::validate_blob_id;
@@ -47,7 +48,7 @@ pub const STAGE_BLOB_MEDIA_TYPE_HEADER: &str = "x-auriga-media-type";
 pub const STAGE_BLOB_TTL_HEADER: &str = "x-auriga-ttl-seconds";
 
 /// 临时附件默认租约有效期（秒）。
-pub const DEFAULT_STAGE_BLOB_TTL_SECONDS: i64 = 600;
+pub use auriga_protocol::sideband::DEFAULT_STAGE_BLOB_TTL_SECONDS;
 
 /// 附着重连退避序列（毫秒）：`25ms..75ms` 有界指数退避。
 const ATTACH_BACKOFF_MS: &[u64] = &[25, 50, 75];

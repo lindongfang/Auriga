@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::ports::control_store::ControlStore as _;
 use auriga_node::test_support::device_cli::{
     approve_pending_with_role_and_terminal, approve_pending_with_terminal,
@@ -26,7 +27,6 @@ use auriga_node::test_support::remote_cli::{
 use auriga_node::test_support::{
     HeadlessHost, HeadlessHostConfig, LocalAdminRpcError, execute_local_admin_rpc_detailed,
 };
-use auriga_platform::HostPaths;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::keyvault::KeyVaultPolicy;
 use auriga_protocol::{

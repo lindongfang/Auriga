@@ -1,8 +1,8 @@
 # client-protocol 长期验收套件
 
 - 对应长期规格：openspec/specs/client-protocol/spec.md
-- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012, PROT-013, PROT-014, PROT-015, PROT-016, PROT-017, PROT-018, PROT-020, PROT-021, PROT-022, PROT-023, PROT-024, PROT-025, PROT-026, PROT-027, PROT-028, PROT-029, PROT-030, PROT-032, PROT-033, PROT-034, PROT-035, PROT-036, PROT-037, PROT-038, PROT-039, PROT-040, PROT-041, PROT-042, PROT-043, PROT-044, PROT-045, PROT-046, PROT-047, PROT-048, PROT-049, PROT-050, PROT-051, PROT-052
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-contract-workbench-c01/tests.md, openspec/changes/archive/2026-12-06-contract-workbench-c02/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-pairing-role-downgrade-b08/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-09-contract-p3-c1-421/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-13-rename-contract-to-protocol/tests.md
+- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012, PROT-013, PROT-014, PROT-015, PROT-016, PROT-017, PROT-018, PROT-020, PROT-021, PROT-022, PROT-023, PROT-024, PROT-025, PROT-026, PROT-027, PROT-028, PROT-029, PROT-030, PROT-032, PROT-033, PROT-034, PROT-035, PROT-036, PROT-037, PROT-038, PROT-039, PROT-040, PROT-041, PROT-042, PROT-043, PROT-044, PROT-045, PROT-046, PROT-047, PROT-048, PROT-049, PROT-050, PROT-051, PROT-052, PROT-053, PROT-054, PROT-055, PROT-056, PROT-057, PROT-058, PROT-059, PROT-060
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-contract-workbench-c01/tests.md, openspec/changes/archive/2026-12-06-contract-workbench-c02/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-pairing-role-downgrade-b08/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-09-contract-p3-c1-421/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-13-harden-protocol-boundaries/tests.md, openspec/changes/archive/2026-12-13-normalize-extension-wire-values/tests.md, openspec/changes/archive/2026-12-13-rename-contract-to-protocol/tests.md
 
 ## 需求关联
 
@@ -14,9 +14,9 @@
 | openspec/specs/client-protocol/spec.md | 首批强类型宿主管控与单会话指令契约 | 强类型指令与对应结果响应序列化校验 | PROT-003、PROT-011、PROT-012 |
 | openspec/specs/client-protocol/spec.md | 主子会话树结构化模型与只读分页契约 | 子 Agent 状态、分页方向枚举前向兼容与往返序列化 | PROT-011、PROT-012 |
 | openspec/specs/client-protocol/spec.md | 协议加法演进与安全枚举失败关闭兜底 | 含未知扩展字段与未知非安全枚举值的前向兼容解析 | PROT-004 |
-| openspec/specs/client-protocol/spec.md | 协议加法演进与安全枚举失败关闭兜底 | 未知客户端形态与未知权限范围失败关闭 | PROT-005 |
+| openspec/specs/client-protocol/spec.md | 协议加法演进与安全枚举失败关闭兜底 | 未知客户端形态与未知权限范围失败关闭 | PROT-005、PROT-056 |
 | openspec/specs/client-protocol/spec.md | 协议加法演进与安全枚举失败关闭兜底 | 排队取消用户提示状态枚举前向兼容、省略兼容及跨端契约同步 | PROT-025 |
-| openspec/specs/client-protocol/spec.md | 线上协议样本回归与跨端 TypeScript 契约同步 | v1 线上消息样本全量解析与 TypeScript 契约漂移检测 | PROT-006、PROT-007 |
+| openspec/specs/client-protocol/spec.md | 线上协议样本回归与跨端 TypeScript 契约同步 | v1 线上消息样本全量解析与 TypeScript 契约漂移检测 | PROT-006、PROT-007、PROT-054、PROT-058 |
 | openspec/specs/client-protocol/spec.md | 严格权限审批与临时 Blob 租约强类型指令契约 | 新增指令、审批卡载荷序列化及 TypeScript 契约同步验证 | PROT-009、PROT-010 |
 | openspec/specs/client-protocol/spec.md | 会话管理、外部原生会话与宿主在线备份强类型指令契约 | 新增七类强类型指令往返序列化、旧版兼容与 TypeScript 同步 | PROT-013 |
 | openspec/specs/client-protocol/spec.md | 设备信任管理强类型指令、配对状态快照与脱敏断言契约 | 设备管理指令、PairedDevices 快照往返序列化与旧版样本兼容 | PROT-014 |
@@ -45,6 +45,11 @@
 | openspec/specs/client-protocol/spec.md | 声明式按需集成 Harness 配置与目录契约扩展 | `HarnessCatalogEntry`、声明式配置字段与 `harness_config_remove` 往返、脱敏、旧版兼容及 45 变体跨端零漂移 | PROT-044、ACP-083 |
 | openspec/specs/client-protocol/spec.md | URL 模式网页授权契约、`elicitation_open_url` 指令与只读诊断提示卡片（46 变体） | ElicitationMode::Url、elicitation_open_url 与 DiagnosticNotice 往返编解码、全脱敏与 46 变体零漂移 | PROT-045 |
 | openspec/specs/client-protocol/spec.md | 扩展驱动交互/模态能力矩阵与声明式会话/轮次选项契约 | 新增能力位与扩展选项契约的 v1 前向兼容、敏感脱敏及 46 变体零漂移导出 | PROT-046、PROT-047、PROT-049、PROT-051 |
+| openspec/specs/client-protocol/spec.md | 只读扩展的未知值兼容和执行拒绝 | 状态包含未来事件 | PROT-054 |
+| openspec/specs/client-protocol/spec.md | 只读扩展的未知值兼容和执行拒绝 | 请求包含未来操作或授权事件 | PROT-054、PROT-055 |
+| openspec/specs/client-protocol/spec.md | 配对与临时附件旁路兼容 | 轮询令牌仅通过线上响应交付 | PROT-053 |
+| openspec/specs/client-protocol/spec.md | 配对与临时附件旁路兼容 | 附件默认边界和有效期 | PROT-057 |
+| openspec/specs/client-protocol/spec.md | TypeScript 扩展状态的运行时兼容 | 客户端直接接收新版节点的扩展状态 | PROT-059、PROT-060 |
 
 ## Cases
 
@@ -347,3 +352,51 @@
 - 用例级别：L1
 - 操作步骤：以 `git grep -n -E 'auriga[-_]contract|crates/contract|join\("contract"\)'` 查受测提交，逐项检查清单、脚本、Rust 导入、样本读取、README、AGENTS、架构、Schema 指南和长期套件命令。按文件所在目录解析相关 Markdown 链接，运行 `npm run check:spec`。归档前对照本次增量，归档后复核长期规格。
 - 预期结果：现行命令和文件引用均可解析到新入口，无旧包依赖或失效链接。历史描述、更名对照和样本数据保留原义。长期规格按归档时点同步，规格检查通过，未改动客户端包名、协议版本、存储格式或驱动行为。
+
+### PROT-053 配对响应调试脱敏与线上往返
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-protocol --locked`。为同一 `RemotePairingSubmitOutcome` 设置唯一合成令牌，分别检查普通及美化 Debug、JSON 字段和反序列化结果。
+- 预期结果：两种调试文本均不含令牌，JSON 的 `pollToken` 精确保值，`requestId`、`status`、`expiresAtMs` 及整对象往返一致。
+
+### PROT-054 扩展请求与状态跨端兼容
+
+- 用例级别：L5
+- 操作步骤：运行 PROT-053 的协议测试、`npm --prefix clients run check:static` 与 `npm --prefix clients run test:unit`。在 v1 状态响应的 subscriptions、grants 已知项间混入未来事件，另构造未来 operation、grant 和 revoke 带未来 kind 的请求，往返完整帧并核对导出物。
+- 预期结果：已知项保留原值和位置，未知字符串分别进入对应 Unknown，重编码为 `unknown`，不映射到已有操作或事件。TypeScript 与 JSON Schema 均包含两种枚举的规范输出，生成校验无漂移，既有合法样本仍可读。
+
+### PROT-055 未知扩展请求拒绝且无副作用
+
+- 用例级别：L6
+- 操作步骤：运行 `cargo test -p auriga-node --test read_only_extensions --locked` 和 `cargo test -p auriga-control-plane -p auriga-control-store --locked`。经真实节点握手协商只读扩展，以本机所有者启用 counter 并授权一种事件。记录策略、成功幂等条目和投递计数，分别发送 PROT-054 的异常请求，覆盖新标识和已有成功请求标识。检查拒绝前后状态并用新标识查询，验证合法撤权、在途撤权与关闭，回归未协商及非所有者访问。
+- 预期结果：已协商所有者的未知请求一律返回 InvalidRequest，不能重放成功，策略与原成功记录不变，未新增成功条目、授权或投递。合法操作仍生效，撤权后新事件不再投递，关闭可收尾，原协商与授权限制不放宽。
+
+### PROT-056 账本授权与网关隔离
+
+- 用例级别：L6
+- 操作步骤：运行 `cargo test -p auriga-control-plane -p auriga-remote-gateway --locked` 以及 `cargo test -p auriga-node --test workspace_dependency_rules --test m5_remote_notifier_and_hpke --locked`。核对测试账本登记的客户端、中继分别携有效断言和匹配 Hello 握手，再试错配、未知角色或未知形态。对比认证结果和 Welcome，检查签发可见性与工作区依赖闭包。
+- 预期结果：仅信任域按账本授予 RemoteClient 或 RemoteNotifier，网关沿用认证范围，中继无会话读取权。错配及未知身份不能获准，不能自报提权。协议只保留握手一致性校验，网关传递依赖的其他工作区包仅有 auriga-protocol，签发边界未放宽。
+
+### PROT-057 临时附件上限与租约默认值
+
+- 用例级别：L5
+- 操作步骤：运行 PROT-053 的协议测试及 `cargo test -p auriga-transcript-store -p auriga-client -p auriga-desktop -p auriga-node --locked blob`。核对客户端、桌面、节点入口与存储默认值来源。测试 16777216 和 16777217 字节，另把存储实例上限调小，测试其边界和多一字节。分别省略 `ttlSeconds` 和传入 0、60、3601。
+- 预期结果：线上和默认存储共用一个 16 MiB 定义，等于上限可通过大小检查，多一字节被拒绝。收紧仅影响该存储实例。省略值解码为 600 秒，显式值原样解码，节点分别限制为 1、60、3600 秒，不影响配对有效期。
+
+### PROT-058 协议模块与公开路径兼容
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo check --workspace --all-targets --locked` 与 PROT-053 的协议测试。核对协议模块、根重导出、既有调用点和 v1 样本，检查长度头为 0、262144、262145 的边界。
+- 预期结果：握手、帧、命令响应、事件订阅、错误、测试和契约导出按职责分开，无新增包或连接状态。除约定移除的角色授权方法及新增枚举分支外，原导入路径可编译，既有线上字段和版本保持兼容。合法上限通过长度检查，零值和超限在分配前拒绝。
+
+### PROT-059 共享传输端口规范化原始扩展状态
+
+- 用例级别：L5
+- 操作步骤：运行 `npm --prefix clients run test:unit -- tests/unit/contract-client-transport.test.ts` 和 `npm --prefix clients run check:static`。完成握手，发送 read_only_extension 请求，保存匹配成功帧的深拷贝。在 subscriptions 与 grants 中混排三个已知事件、重复的未来字符串、unknown、constructor 和 __proto__，另测空列表。分别注入非数组列表、错配 action 和服务端拒绝，检查并发其他请求与下一次正常查询，再关闭端口并投递迟到响应。
+- 预期结果：仅匹配的扩展成功数据被规范化。turn_completed、turn_failed、approval_pending 保持原值，其他字符串逐项变为 unknown，顺序、重复次数、空列表、标识、版本、启用状态和计数均保持。原帧与副本深度相等，返回列表与原列表不共享引用。畸形列表和错配响应仅拒绝对应请求，服务端错误保持原语义，回调不抛错，请求不挂起。并发及后续合法请求成功，关闭后待决请求被拒绝，迟到响应无效。
+
+### PROT-060 开放枚举保留线上兜底且契约生成无诊断屏蔽
+
+- 用例级别：L5
+- 操作步骤：不设置 `AURIGA_UPDATE_TS_BINDINGS` 或 `AURIGA_UPDATE_JSON_SCHEMA`，使用独立空目标目录执行 `cargo test -p auriga-protocol --locked`，核对完整编译诊断、开放枚举导出测试、v1 样本及两项生成物比对。检查 ts-rs 特性和导出调用点，对照变更前版本逐字比较 contract.ts 与 auriga-protocol.v1.schema.json。检查未来扩展事件及操作的 Rust 解码和重新编码。
+- 预期结果：未知字符串仍解码为 Unknown 并编码为 unknown，已知事件不变。各开放枚举的 TypeScript 联合类型恰含一次对应线上兜底值，保留已知成员和声明文档，未内联缺失兜底的类型。两项生成物与基线逐字一致，样本校验通过。完整编译输出无 ts-rs 对 serde(other) 的解析警告，未启用 no-serde-warnings、全局压制或日志过滤。

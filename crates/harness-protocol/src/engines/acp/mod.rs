@@ -2,4 +2,5 @@
 
 pub mod connection;
 pub mod elicitation;
+pub mod external_auth;
 pub mod protocol;

@@ -3,6 +3,7 @@ import {
   ContractCommandError,
   ContractSubscriptionError,
   FEATURE_ATTENTION_DIGEST_HPKE_V1,
+  FEATURE_READ_ONLY_EXTENSIONS_V1,
   FEATURE_PUSH_TARGET_BINDING_V1,
   FrameSessionTransport,
   PROTOCOL_VERSION,
@@ -645,5 +646,79 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
     await expect(riskErrPromise).rejects.toMatchObject({
       category: "harness_tos_restricted",
     });
+  });
+});
+
+describe("PROT-059: 原始扩展状态", () => {
+  async function connect() {
+    const mock = createMockChannel();
+    const transport = new FrameSessionTransport(mock.channel);
+    const features = [FEATURE_READ_ONLY_EXTENSIONS_V1];
+    const ready = transport.handshake({ ...createHello(), features });
+    mock.emitFrame({ type: "welcome", welcome: { ...createWelcome(), acceptedFeatures: features } });
+    await ready;
+    const query = (id: string) => transport.sendCommand(id, "read_only_extension", {
+      nodeId: "node-local-1", extensionId: "counter", operation: "status",
+    });
+    return { mock, transport, query };
+  }
+
+  function rawFrame(requestId: string, subscriptions: unknown, grants: unknown) {
+    const data = {
+      extensionId: "counter", version: "1", enabled: true, pending: 3,
+      received: 5, failures: 1, enqueueErrors: 2, subscriptions, grants,
+    };
+    return JSON.parse(JSON.stringify({
+      type: "command_result", requestId,
+      outcome: { status: "ok", response: { action: "read_only_extension", data } },
+    })) as ServerFrame;
+  }
+
+  it("保留已知项、位置和计数，未来事件不污染原始帧", async () => {
+    const { mock, transport, query } = await connect();
+    const pending = query("mixed");
+    const events = ["turn_completed", "future", "turn_failed", "future", "constructor",
+      "__proto__", "unknown", "approval_pending"];
+    const frame = rawFrame("mixed", events, [...events].reverse());
+    const before = structuredClone(frame);
+    mock.emitFrame(frame);
+    const status = await pending;
+    const normalized = ["turn_completed", "unknown", "turn_failed", "unknown", "unknown",
+      "unknown", "unknown", "approval_pending"];
+    expect(status).toEqual({
+      extensionId: "counter", version: "1", enabled: true, pending: 3,
+      received: 5, failures: 1, enqueueErrors: 2,
+      subscriptions: normalized, grants: [...normalized].reverse(),
+    });
+    status.subscriptions.length = 0;
+    status.grants.length = 0;
+    expect(frame).toEqual(before);
+    transport.dispose();
+  });
+
+  it("畸形响应只拒绝对应请求，并发与后续请求正常完成", async () => {
+    const { mock, transport, query } = await connect();
+    const parallel = query("parallel");
+    for (const [subs, grants] of [[null, []], [[], "bad"], [[42], []]]) {
+      const bad = query("bad");
+      mock.emitFrame(rawFrame("bad", subs, grants));
+      await expect(bad).rejects.toMatchObject({ category: "protocol_incompatible" });
+    }
+    const mismatch = transport.sendCommand("other", "host_status", {});
+    mock.emitFrame(rawFrame("other", [], []));
+    await expect(mismatch).rejects.toMatchObject({ category: "protocol_incompatible" });
+    const denied = query("denied");
+    mock.emitFrame({ type: "command_result", requestId: "denied",
+      outcome: { status: "err", category: "unauthorized", message: "denied" } });
+    await expect(denied).rejects.toMatchObject({ category: "unauthorized" });
+    mock.emitFrame(rawFrame("parallel", [], []));
+    await expect(parallel).resolves.toMatchObject({ subscriptions: [], grants: [] });
+    const next = query("next");
+    mock.emitFrame(rawFrame("next", ["turn_failed"], []));
+    await expect(next).resolves.toMatchObject({ subscriptions: ["turn_failed"] });
+    const late = query("late");
+    transport.dispose();
+    mock.emitFrame(rawFrame("late", [], []));
+    await expect(late).rejects.toMatchObject({ category: "internal_unavailable" });
   });
 });

@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
 use auriga_control_plane::domain::session_hub::{SessionResourcePolicy, WorkspacePathError};
 use auriga_control_plane::domain::trust::{
@@ -34,8 +35,8 @@ use auriga_control_plane::ports::snapshot::{
 use auriga_control_plane::ports::workspace::WorkspaceFsPort;
 #[cfg(feature = "test-support")]
 use auriga_control_plane::{domain::trust::ConnectionGrant, ports::blob::StagedBlobInfo};
-use auriga_platform::HostPaths;
-use auriga_platform::browser::{open_external_url, validate_external_auth_url};
+use auriga_harness_protocol::engines::acp::external_auth::validate_external_auth_url;
+use auriga_platform::browser::open_external_url;
 use auriga_platform::error::PlatformError;
 use auriga_platform::ipc::{
     LocalOwnerEndpoint, LocalOwnerListener, LocalOwnerStream, LocalPeerIdentity,
@@ -1275,17 +1276,24 @@ fn resolve_external_browser_port(
 
 impl ExternalBrowserPort for PlatformExternalBrowserAdapter {
     fn open_external_url(&self, raw_url: &str) -> Result<(), ContractErrorCategory> {
-        let validated = validate_external_auth_url(raw_url)
-            .map_err(|_| ContractErrorCategory::InvalidRequest)?;
-        open_external_url(&validated).map_err(|err| {
-            warn!(
-                category = "external_browser",
-                error = %err,
-                "拉起系统默认浏览器打开外部授权链接失败"
-            );
-            ContractErrorCategory::InternalUnavailable
-        })
+        open_authorization_url(raw_url, open_external_url)
     }
+}
+
+fn open_authorization_url(
+    raw_url: &str,
+    open: impl FnOnce(&str) -> Result<(), PlatformError>,
+) -> Result<(), ContractErrorCategory> {
+    let validated =
+        validate_external_auth_url(raw_url).map_err(|_| ContractErrorCategory::InvalidRequest)?;
+    open(validated.as_str()).map_err(|err| {
+        warn!(
+            category = "external_browser",
+            error = %err,
+            "拉起系统默认浏览器打开外部授权链接失败"
+        );
+        ContractErrorCategory::InternalUnavailable
+    })
 }
 
 struct AssembledControlPlane {
@@ -2064,8 +2072,8 @@ fn map_io_error_to_workspace_path_error(err: &std::io::Error) -> WorkspacePathEr
 mod tests {
     use std::sync::atomic::Ordering;
 
+    use auriga_client::host_paths::HostPaths;
     use auriga_control_plane::domain::session_hub::WorkspacePathError;
-    use auriga_platform::HostPaths;
     use auriga_platform::ipc::LocalOwnerStream;
     use auriga_platform::lock::DirectoryLock;
 
@@ -2074,6 +2082,36 @@ mod tests {
         canonicalize_host_workspace_dir, cleanup_failed_start, init_host_persistence,
     };
     use crate::harness_adapter::drivers::builtin_plugin_registry;
+
+    #[test]
+    fn authorization_rechecks_before_browser_dispatch() {
+        for raw in [
+            "http://example.org",
+            "https://name@localhost",
+            "file:///x",
+            "https://a:0",
+            "https://a/\n",
+        ] {
+            let mut called = false;
+            let result = super::open_authorization_url(raw, |_| {
+                called = true;
+                Ok(())
+            });
+            assert_eq!(result, Err(super::ContractErrorCategory::InvalidRequest));
+            assert!(!called);
+        }
+        for raw in [
+            "https://example.org/path?q=sample#part",
+            "http://[::1]:3000/login",
+        ] {
+            let mut forwarded = false;
+            let result = super::open_authorization_url(raw, |target| {
+                forwarded = target == raw;
+                Ok(())
+            });
+            assert!(result.is_ok() && forwarded);
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn daem_039_invalid_config_prevents_publication_and_allows_repair() {
