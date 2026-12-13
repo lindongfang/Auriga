@@ -136,6 +136,20 @@ fn valid(name: &str) -> Result<(), Fault> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_FAILURE: std::cell::Cell<Option<Stage>> = const {std::cell::Cell::new(None)};
+}
+
+#[cfg(test)]
+fn fail_at(stage: Stage) -> Result<(), Fault> {
+    if TEST_FAILURE.get() == Some(stage) {
+        TEST_FAILURE.set(None);
+        return Err(Fault::new(Kind::Io).at(stage));
+    }
+    Ok(())
+}
+
 pub struct Directory {
     path: PathBuf,
     handle: File,
@@ -428,6 +442,8 @@ impl Exclusive {
         valid(name)?;
         self.dir.check()?;
         active()?;
+        #[cfg(test)]
+        fail_at(Stage::Create)?;
         let mut dst = os::create(&self.dir, name).map_err(|e| e.at(Stage::Create))?;
         let id = os::identity(&dst).map_err(|e| Fault {
             effect: Effect::Created,
@@ -454,6 +470,8 @@ impl Exclusive {
                 let mut rest = &buffer[..n];
                 while !rest.is_empty() {
                     active()?;
+                    #[cfg(test)]
+                    fail_at(Stage::Write)?;
                     let written = dst
                         .write(rest)
                         .map_err(|e| Fault::from(e).at(Stage::Write))?;
@@ -464,6 +482,8 @@ impl Exclusive {
                 }
             }
             active()?;
+            #[cfg(test)]
+            fail_at(Stage::Flush)?;
             dst.flush().map_err(|e| Fault::from(e).at(Stage::Flush))?;
             active()?;
             let pin = self.dir.open(name, false, false)?;
@@ -475,6 +495,8 @@ impl Exclusive {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pin);
             drop(dst);
+            #[cfg(test)]
+            fail_at(Stage::Verify)?;
             owned.verify()
         })();
         if let Err(e) = result {
@@ -737,6 +759,8 @@ impl Directory {
             std::fs::read_dir(self.path()).map_err(|e| Fault::from(e).at(Stage::Enumerate))?;
         loop {
             budget.check()?;
+            #[cfg(test)]
+            fail_at(Stage::Enumerate)?;
             let Some(entry) = entries.next() else {
                 return Ok(());
             };
@@ -809,6 +833,102 @@ impl Directory {
 #[cfg(test)]
 mod bounds {
     use super::*;
+    #[test]
+    fn plat_109_each_failure_rolls_back_only_the_new_copy() {
+        let root = Directory::temporary("auri-rollback").unwrap();
+        let keep = root.copy("keep", &mut &b"keep"[..]).unwrap();
+        for stage in [Stage::Create, Stage::Write, Stage::Flush, Stage::Verify] {
+            TEST_FAILURE.set(Some(stage));
+            let fault = root.copy("copy", &mut &b"sample"[..]).err().unwrap();
+            assert_eq!(fault.stage, stage);
+            assert_eq!(fault.rollback, None);
+            assert_eq!(
+                fault.effect,
+                if stage == Stage::Create {
+                    Effect::None
+                } else {
+                    Effect::Created
+                }
+            );
+            assert!(!root.directory().path().join("copy").exists());
+            keep.verify().unwrap();
+        }
+        TEST_FAILURE.set(Some(Stage::Enumerate));
+        let report = root.sweep(&mut Budget::default(), |_, _, _| Selection::RemoveFile);
+        assert!(report.unknown_total);
+        assert_eq!(report.samples[0].stage, Stage::Enumerate);
+        assert_eq!(
+            (report.failed, report.incomplete, report.deleted),
+            (1, 1, 0)
+        );
+        assert_eq!(std::fs::read(keep.path()).unwrap(), b"keep");
+        keep.remove(&mut Budget::default()).unwrap();
+        drop(keep);
+        root.remove_empty().unwrap();
+    }
+
+    #[test]
+    fn plat_111_partial_walk_exhausts_one_budget_and_resumes_with_a_new_batch() {
+        let root = Directory::temporary("auri-batch").unwrap();
+        for i in 0..8 {
+            root.copy(&format!("item{i}"), &mut &b"value"[..]).unwrap();
+        }
+        let mut budget = Budget {
+            remaining: 5,
+            ..Budget::default()
+        };
+        let first = root.sweep(&mut budget, |_, _, _| Selection::RemoveFile);
+        let remaining = std::fs::read_dir(root.directory().path()).unwrap().count();
+        assert!(first.deleted > 0 && remaining > 0);
+        assert_eq!(first.deleted + remaining, 8);
+        assert!(first.unknown_total);
+        assert_eq!(first.by_kind.get(&Kind::Budget), Some(&1));
+        let again = root.sweep(&mut budget, |_, _, _| Selection::RemoveFile);
+        assert_eq!(again.deleted, 0);
+        let next = root.sweep(&mut Budget::default(), |_, _, _| Selection::RemoveFile);
+        assert_eq!(next.deleted, remaining);
+        assert_eq!(
+            (next.failed, next.incomplete, next.unknown_total),
+            (0, 0, false)
+        );
+        root.remove_empty().unwrap();
+    }
+
+    #[test]
+    fn plat_106_components_and_exclusive_creation_are_atomic() {
+        let root = Directory::temporary("auri-range").unwrap();
+        let dir = root.directory();
+        for invalid in [
+            ".", "..", "/", "C:", "NUL.txt", "CONIN$", "CONOUT$", "LPT1.log", "COM9", "a/b",
+            "a\\b", "a:b", "x ", "x.", "x\0", "a\n", "*", "?", "<", ">", "|",
+        ] {
+            assert_eq!(dir.exclusive(invalid).unwrap_err().kind, Kind::Range);
+        }
+        let barrier = std::sync::Barrier::new(8);
+        let results = std::thread::scope(|s| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        barrier.wait();
+                        dir.exclusive("once")
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        for result in results {
+            match result {
+                Ok(child) => child.remove_empty().unwrap(),
+                Err(e) => assert_eq!(e.kind, Kind::Exists),
+            }
+        }
+        root.remove_empty().unwrap();
+    }
+
     #[test]
     fn work_and_retry_are_shared_and_reports_stay_bounded() {
         let mut budget = Budget::default();

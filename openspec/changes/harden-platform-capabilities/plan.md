@@ -90,6 +90,10 @@ mode: required
 
 ## Verification Results
 
+本轮补验按用户指示跳过 Linux、macOS 原生测试，普通非属主实际访问因没有另一个授权用户入口保留 not-run。Windows 属主与错误分支、双轨能力缓存、共享取消由独立 tester 在补测快照上复核。PLAT-108 初测发现父目录权限查询把不支持归为普通查询失败，目标查询也有不同映射。两处统一分类后复测。
+
+隔离运行 PLAT-104 和 PLAT-111 时，分别执行 `cargo test -p auriga-platform --all-features --locked --lib plat_104_all_handoffs -- --ignored --test-threads=1` 与 `cargo test -p auriga-platform --all-features --locked --lib plat_111_peak -- --ignored --test-threads=1 --nocapture`。后者是遍历中采样的句柄和进程私有字节相对基线增量，不等于对所有文件系统的内存上界证明。
+
 开发自测在 Windows 普通用户环境执行，完整输出留在 `testing/runs/harden-platform-capabilities/`。独立验收以提交后的干净快照为准。用户同意跳过 Linux 与 macOS 原生运行，仍记录为 not-run，不折算为通过。
 
 - Red Check 在修改前运行 `cargo test -p auriga-platform --test output`，启动参数和底层错误链的标记检查均失败。终止故障注入下，第二次调用误报成功。修改后重跑，另覆盖失败槽保留、显式重试、组长先退和未知对端拒绝。

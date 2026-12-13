@@ -60,6 +60,10 @@ cargo test -p auriga-node --locked --test real_acp_matrix -- --ignored --exact r
 
 ACP-107 真实续聊在上述登录与计费前提下逐例运行。标准 ACP 额外设置 `AURIGA_MATRIX_AUDIT=1`，默认配置与已确认安全的非当前模式各跑一次。显式设置须恰好一次，恢复后值匹配且不得回写。Codex 使用同样的登录和回合开关，执行 `cargo test -p auriga-node --locked --test real_acp_matrix -- --ignored --exact real_codex_resume_matrix --nocapture`。运行前确认本机默认模型可用。两轮完成后关闭会话，以相同原生标识恢复并验证下一轮。核对 `wire=true`，预览的 session/load 不计作恢复，失败或未执行不能借用另一条轨道的结果。
 
+ACP-107 共享取消使用相同的授权和计费前提，单独运行 `cargo test -p auriga-node --locked --test real_acp_matrix -- --ignored --exact real_codex_shared_cancel --nocapture`。应仅一次启动和双阶段握手，两个线程，三次提示，A 取消不影响 B 及其下一轮。核对 `shared step=4`、`invalid=0` 和 `wire=true`。
+
+能力缓存使用同一测试二进制的 `real_capability_cache_matrix`，分别设置 `AURIGA_MATRIX_ID` 为 `pi` 和 `codex`，无需提示。Pi 还要将矩阵入口和参数同步给 `AURIGA_PI_ACP_CMD` 和 `AURIGA_PI_ACP_ARGS`，Codex 使用 `AURIGA_CODEX_APP_SERVER_CMD`。两个节点的启动次数依次为 1、2、2，只有原生轨道发送 model/list。
+
 每次确认恰好执行一例。分别记录平台、版本、公开入口、阶段、协商能力、操作结果和退出码。缺少平台、程序、隔离环境或凭据的子项记 `not-run`。声明缺失、实际拒绝、调用失败及跳过分别记录。只保留脱敏摘要，禁止粘贴原始报文、诊断 JSON、私人路径、原生 ID 或对话。
 
 要核对模式发现差异，沿用同一程序和参数，单独运行下列命令。它在另一临时工作区直连并新建一个空会话，只统计 `modes` 与 `configOptions` 中 `category=mode` 的选项，便于和宿主结果对照。它不发送提示，也不替代配置接入验证。

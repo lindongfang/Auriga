@@ -453,6 +453,12 @@ impl ManagedProcessGroup {
             };
             // SAFETY: `proc_handle` 为受控进程句柄，轮询超时 `0` 毫秒非阻塞检查退出。
             let wait = unsafe { WaitForSingleObject(proc_handle.raw(), 0) };
+            #[cfg(test)]
+            let wait = if FAIL_WAIT.get() {
+                windows_sys::Win32::Foundation::WAIT_FAILED
+            } else {
+                wait
+            };
             if wait != WAIT_OBJECT_0 {
                 if wait != windows_sys::Win32::Foundation::WAIT_TIMEOUT {
                     return Err(PlatformError::io(
@@ -862,6 +868,12 @@ fn collect_windows_job_sync_handles(job: &OwnedWindowsHandle) -> Vec<OwnedWindow
     handles
 }
 
+#[cfg(all(windows, test))]
+thread_local! {
+    static FAIL_WAIT: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+    static FAIL_DRAIN: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+}
+
 #[cfg(windows)]
 fn is_windows_job_empty(job: &OwnedWindowsHandle) -> bool {
     use windows_sys::Win32::System::JobObjects::{
@@ -883,6 +895,8 @@ fn is_windows_job_empty(job: &OwnedWindowsHandle) -> bool {
             std::ptr::null_mut(),
         )
     };
+    #[cfg(test)]
+    let ok = if FAIL_DRAIN.get() { 0 } else { ok };
     if ok == 0 {
         return false;
     }
@@ -2155,6 +2169,33 @@ mod tests {
             ManagedProcessRegistry::new().peer_membership(std::process::id()),
             Some(false)
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plat_105_wait_and_drain_faults_never_unregister_the_group() {
+        let scope = ManagedProcessRegistry::new();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+        spec.args.push("--list".into());
+        let mut group = scope.spawn(&spec).unwrap();
+        FAIL_WAIT.set(true);
+        let poll = group.try_wait();
+        let timed = group.wait_timeout(Duration::ZERO);
+        FAIL_WAIT.set(false);
+        assert!(poll.is_err() && timed.is_err());
+        assert_eq!(scope.snapshot().registered, 1);
+        FAIL_DRAIN.set(true);
+        let leader = group.wait_timeout(Duration::from_secs(5));
+        let still_registered = scope.snapshot().registered;
+        let stop = group.terminate_and_wait(Duration::from_millis(50));
+        FAIL_DRAIN.set(false);
+        assert_eq!(leader.unwrap(), Some(0));
+        assert_eq!(still_registered, 1);
+        assert!(stop.is_err());
+        assert_eq!(group.reap_state(), ReapState::Failed);
+        assert_eq!(scope.snapshot().registered, 1);
+        group.terminate_and_wait(Duration::from_secs(3)).unwrap();
+        assert!(scope.snapshot().drained());
     }
 
     #[test]

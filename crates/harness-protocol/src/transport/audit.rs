@@ -4,9 +4,80 @@ use serde_json::Value;
 use std::{ffi::OsString, sync::Mutex};
 
 static SAMPLE: Mutex<Option<Sample>> = Mutex::new(None);
+/// 共享守护的单次样本，只保留两个测试会话的标识及步骤。
+#[derive(Default)]
+struct SharedTurns {
+    a: String,
+    b: String,
+    step: usize,
+}
+
+impl SharedTurns {
+    fn observe(&mut self, method: &str, params: &Value) -> bool {
+        if !matches!(method, "turn/start" | "turn/interrupt") {
+            return true;
+        }
+        let (expected, text) = match self.step {
+            0 => (
+                &self.a,
+                Some("Without tools, count from 1 to 200, one number per line."),
+            ),
+            1 => (&self.b, Some("Without using tools, reply with only OK.")),
+            2 => (&self.a, None),
+            3 => (&self.b, Some("Without using tools, reply with only READY.")),
+            _ => return false,
+        };
+        let valid = !expected.is_empty()
+            && self.a != self.b
+            && params["threadId"].as_str() == Some(expected.as_str())
+            && match text {
+                None => {
+                    method == "turn/interrupt"
+                        && params["turnId"].as_str().is_some_and(|v| !v.is_empty())
+                }
+                Some(t) => {
+                    method == "turn/start"
+                        && params["input"].as_array().is_some_and(|v| {
+                            v.len() == 1 && v[0]["type"] == "text" && v[0]["text"] == t
+                        })
+                }
+            };
+        if valid {
+            self.step += 1;
+        }
+        valid
+    }
+}
+
+pub fn bind_siblings(a: &str, b: &str) {
+    if let Some(s) = SAMPLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        s.shared = Some(SharedTurns {
+            a: a.into(),
+            b: b.into(),
+            step: 0,
+        });
+    }
+}
+
+#[must_use]
+pub fn shared_step() -> Option<usize> {
+    let guard = SAMPLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let s = guard.as_ref()?;
+    s.shared.as_ref().map(|pair| pair.step)
+}
+
 struct Sample {
+    baseline: Option<auriga_platform::env::LoginEnvSnapshot>,
+    shared: Option<SharedTurns>,
     args: Vec<OsString>,
     codex: bool,
+    models: usize,
     launches: usize,
     initialized: usize,
     ready: usize,
@@ -28,8 +99,11 @@ pub fn begin(args: Vec<OsString>, codex: bool) {
     *SAMPLE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Sample {
+        baseline: None,
+        shared: None,
         args,
         codex,
+        models: 0,
         launches: 0,
         initialized: 0,
         ready: 0,
@@ -96,13 +170,27 @@ pub fn expect_restore() {
     }
 }
 
+/// 只在独立样本内比较登录快照，不展示环境变量名或值。
+pub fn bind_environment(baseline: auriga_platform::env::LoginEnvSnapshot) {
+    if let Some(s) = SAMPLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        s.baseline = Some(baseline);
+    }
+}
 pub(super) fn launch(spec: &ManagedProcessSpec) {
     let mut state = SAMPLE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(s) = state.as_mut() else { return };
     s.launches += 1;
-    if s.args != spec.args
+    if s.baseline
+        .as_ref()
+        .is_some_and(|base| spec.inherit_parent_env || &spec.base_env != base.as_env_map())
+        || !spec.env_overrides.is_empty()
+        || s.args != spec.args
         || spec
             .build_clean_env()
             .keys()
@@ -169,6 +257,11 @@ pub(super) fn sent(line: &[u8], handshake: &mut Handshake) {
     let Some(method) = frame["method"].as_str() else {
         return;
     };
+    if let Some(pair) = &mut s.shared
+        && !pair.observe(method, &frame["params"])
+    {
+        s.invalid += 1;
+    }
     if s.lifecycle && !same_session(method, &frame["params"], s.original.as_deref()) {
         s.invalid += 1;
         return;
@@ -194,6 +287,7 @@ pub(super) fn sent(line: &[u8], handshake: &mut Handshake) {
         s.invalid += 1;
     }
     match method {
+        "model/list" => s.models += 1,
         "initialize" => s.initialized += 1,
         "initialized" => s.ready += 1,
         "thread/start" if s.codex => s.started += 1,
@@ -209,6 +303,27 @@ pub(super) fn sent(line: &[u8], handshake: &mut Handshake) {
         _ => {}
     }
 }
+/// 两个实例按序探测。即使共享进程，也必须排除重复的 model/list。
+#[must_use]
+pub fn cache_checkpoint(nodes: usize) -> bool {
+    let guard = SAMPLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(s) = guard.as_ref() else {
+        return false;
+    };
+    println!(
+        "cache nodes={nodes} launches={} handshakes={} lists={} invalid={}",
+        s.launches, s.initialized, s.models, s.invalid
+    );
+    s.invalid == 0
+        && s.launches == nodes
+        && s.initialized == nodes
+        && s.started == 0
+        && s.turns == 0
+        && (!s.codex || (s.models == nodes && s.ready == nodes))
+}
+
 #[must_use]
 pub fn finish(turn: bool) -> bool {
     let Some(s) = SAMPLE
@@ -218,6 +333,19 @@ pub fn finish(turn: bool) -> bool {
     else {
         return false;
     };
+    if let Some(pair) = &s.shared {
+        println!(
+            "shared step={} launches={} initialized={} ready={} started={} turns={} invalid={}",
+            pair.step, s.launches, s.initialized, s.ready, s.started, s.turns, s.invalid
+        );
+        return pair.step == 4
+            && s.launches == 1
+            && s.initialized == 1
+            && s.ready == 1
+            && s.started == 2
+            && s.turns == 3
+            && s.invalid == 0;
+    }
     if s.lifecycle {
         return s.launches > 0
             && s.initialized == s.launches
@@ -241,6 +369,19 @@ pub fn finish(turn: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::valid;
+    #[test]
+    fn sibling_cancel_rejects_wrong_target_and_injected_text() {
+        let mut pair = super::SharedTurns {
+            a: "a".into(),
+            b: "b".into(),
+            step: 1,
+        };
+        assert!(!pair.observe("turn/start", &json!({"threadId":"b","input":[{"type":"text","text":"added prefix Without using tools, reply with only OK."}]})));
+        assert!(pair.observe("turn/start", &json!({"threadId":"b","input":[{"type":"text","text":"Without using tools, reply with only OK."}]})));
+        assert!(!pair.observe("turn/interrupt", &json!({"threadId":"b","turnId":"t"})));
+        assert!(pair.observe("turn/interrupt", &json!({"threadId":"a","turnId":"t"})));
+        assert!(!pair.observe("turn/interrupt", &json!({"threadId":"a","turnId":"t"})));
+    }
     #[test]
     fn native_handshake_is_ordered_per_connection() {
         let mut a = super::Handshake::default();

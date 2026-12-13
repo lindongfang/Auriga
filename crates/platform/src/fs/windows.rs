@@ -149,7 +149,11 @@ fn trust_parent(file: &File) -> Result<(), Fault> {
 fn last_query(code: u32) -> Fault {
     Fault {
         code: Some(code.cast_signed()),
-        ..Fault::new(Kind::Query)
+        ..Fault::new(match code {
+            1 | 50 => Kind::Unsupported,
+            5 => Kind::Permission,
+            _ => Kind::Query,
+        })
     }
 }
 pub(super) fn mkdir(parent: &Directory, name: &str) -> Result<(), Fault> {
@@ -260,7 +264,7 @@ pub(super) fn verify(file: &File, dir: bool) -> Result<(), Fault> {
         )
     };
     if code != 0 {
-        return Err(io::Error::from_raw_os_error(code.cast_signed()).into());
+        return Err(last_query(code));
     }
     let sd = Descriptor(raw);
     let expected = descriptor(dir)?;
@@ -309,6 +313,10 @@ pub(super) fn unlink(
     budget.check()?;
     let readonly = meta.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0;
     let set = |attr| {
+        #[cfg(test)]
+        if attr & FILE_ATTRIBUTE_READONLY != 0 && super::fail_at(super::Stage::Restore).is_err() {
+            return 0;
+        }
         let basic = FILE_BASIC_INFO {
             FileAttributes: attr,
             ..Default::default()
@@ -368,6 +376,284 @@ pub(super) fn unlink(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn plat_109_rollback_blocked_by_reader_keeps_original_error() {
+        use super::super::{Disposition, Effect, Stage};
+        use std::os::windows::fs::OpenOptionsExt;
+        struct Reader {
+            path: std::path::PathBuf,
+            hold: Option<File>,
+        }
+        impl io::Read for Reader {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                self.hold = Some(
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                        .open(&self.path)?,
+                );
+                Err(io::Error::other("test failure"))
+            }
+        }
+        let root = Directory::temporary("auri-occupied").unwrap();
+        let mut reader = Reader {
+            path: root.directory().path().join("late"),
+            hold: None,
+        };
+        let fault = root.copy("late", &mut reader).err().unwrap();
+        assert_eq!(
+            (fault.stage, fault.effect, fault.rollback),
+            (Stage::Write, Effect::Created, Some(Kind::Budget))
+        );
+        assert_eq!(fault.disposition(), Disposition::Reconcile);
+        assert!(reader.path.exists() && reader.hold.is_some());
+        drop(reader);
+        let report = root.sweep(&mut super::super::Budget::default(), |_, _, _| {
+            super::super::Selection::RemoveFile
+        });
+        assert_eq!((report.deleted, report.failed), (1, 0));
+        root.remove_empty().unwrap();
+    }
+
+    #[test]
+    fn plat_110_restore_readonly_after_failed_nonempty_delete() {
+        use super::super::{Budget, Effect, Stage, TEST_FAILURE};
+        let root = Directory::temporary("auri-restore").unwrap();
+        let child = root.directory().exclusive("dir").unwrap();
+        let entry = child.copy("keep", &mut &b"keep"[..]).unwrap();
+        let dir = &child.directory().handle;
+        let mut permissions = dir.metadata().unwrap().permissions();
+        permissions.set_readonly(true);
+        dir.set_permissions(permissions).unwrap();
+        let failure = child.remove_empty().unwrap_err();
+        assert_eq!(failure.kind, Kind::NotEmpty);
+        assert!(dir.metadata().unwrap().permissions().readonly());
+        TEST_FAILURE.set(Some(Stage::Restore));
+        let fault = child.remove_empty().unwrap_err();
+        assert_eq!(
+            (fault.kind, fault.rollback, fault.effect),
+            (Kind::NotEmpty, Some(Kind::Restore), Effect::Possible)
+        );
+        assert_eq!(std::fs::read(entry.path()).unwrap(), b"keep");
+        entry.remove(&mut Budget::default()).unwrap();
+        drop(entry);
+        child.remove_empty().unwrap();
+        drop(child);
+        root.remove_empty().unwrap();
+    }
+
+    #[test]
+    #[ignore = "PLAT-111 独立进程采样，避免并行测试干扰"]
+    fn plat_111_peak_handles_and_private_bytes() {
+        use super::super::{Budget, Selection};
+        use std::cell::Cell;
+        use windows_sys::Win32::System::{
+            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+            Threading::{GetCurrentProcess, GetProcessHandleCount},
+        };
+        fn sample() -> (u32, usize) {
+            let mut count = 0;
+            // SAFETY: 仅查询当前进程，输出结构为 POD，传入匹配的结构长度。
+            unsafe {
+                let process = GetCurrentProcess();
+                let mut info: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+                info.cb = u32::try_from(std::mem::size_of_val(&info)).unwrap();
+                assert_ne!(GetProcessHandleCount(process, &raw mut count), 0);
+                assert_ne!(
+                    GetProcessMemoryInfo(process, (&raw mut info).cast(), info.cb),
+                    0
+                );
+                (count, info.PrivateUsage)
+            }
+        }
+        let root = Directory::temporary("auri-peak").unwrap();
+        let mut leaf = root.directory().clone();
+        for _ in 0..31 {
+            leaf = leaf.private("d").unwrap();
+        }
+        for n in 0..512 {
+            std::fs::write(leaf.path().join(format!("{n:04}-{}", "w".repeat(48))), b"").unwrap();
+        }
+        drop(leaf);
+        let handles = Cell::new(0);
+        let bytes = Cell::new(0);
+        let before = sample();
+        let report = root.sweep(&mut Budget::default(), |_, _, dir| {
+            let now = sample();
+            handles.set(handles.get().max(now.0.saturating_sub(before.0)));
+            bytes.set(bytes.get().max(now.1.saturating_sub(before.1)));
+            if dir {
+                Selection::Inspect
+            } else {
+                Selection::Keep
+            }
+        });
+        let cleanup = root.sweep(&mut Budget::default(), |_, _, dir| {
+            if dir {
+                Selection::RemoveTree
+            } else {
+                Selection::RemoveFile
+            }
+        });
+        root.remove_empty().unwrap();
+        println!(
+            "samples=543 extra_handles={} extra_private_bytes={}",
+            handles.get(),
+            bytes.get()
+        );
+        assert_eq!(
+            (report.skipped, report.failed, cleanup.deleted),
+            (512, 0, 543)
+        );
+        assert!(handles.get() > 0 && handles.get() <= 96);
+        assert!(bytes.get() <= 1024 * 1024);
+    }
+
+    #[test]
+    fn plat_108_acl_query_categories() {
+        for (code, expected) in [
+            (1, Kind::Unsupported),
+            (50, Kind::Unsupported),
+            (5, Kind::Permission),
+            (87, Kind::Query),
+        ] {
+            let fault = last_query(code);
+            assert_eq!(fault.kind, expected);
+            assert_eq!(fault.code, Some(code.cast_signed()));
+        }
+    }
+
+    #[test]
+    fn plat_108_owner_access_from_creation_to_reopen() {
+        use std::io::{Read, Seek, Write};
+        let root = Directory::temporary("auri-matrix").unwrap();
+        let dir = root.directory();
+        verify(&dir.handle, true).unwrap();
+        let nested = dir.exclusive("nested").unwrap();
+        let child = nested.directory();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        verify(&child.handle, true).unwrap();
+        let path = child.path().join("owner");
+        let mut writer = create(child, "owner").unwrap();
+        verify(&writer, false).unwrap();
+        writer.write_all(b"first").unwrap();
+        writer.flush().unwrap();
+        verify(&writer, false).unwrap();
+        writer
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+            .unwrap();
+        assert_eq!(
+            writer
+                .metadata()
+                .unwrap()
+                .modified()
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+            1_700_000_000
+        );
+        drop(writer);
+        let mut reopened = std::fs::OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        verify(&reopened, false).unwrap();
+        reopened.write_all(b"+second").unwrap();
+        reopened.flush().unwrap();
+        reopened.rewind().unwrap();
+        let mut buf = Vec::new();
+        reopened.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, b"first+second");
+        drop(reopened);
+        verify(&open(&path, false, false).unwrap(), false).unwrap();
+        std::fs::remove_file(path).unwrap();
+        nested.remove_empty().unwrap();
+        drop(nested);
+        root.remove_empty().unwrap();
+    }
+
+    #[test]
+    fn plat_108_existing_permissions_are_never_repaired() {
+        let root = Directory::temporary("auri-existing").unwrap();
+        let user = crate::ipc::current_os_user_id().unwrap();
+        for (name, aces) in [
+            ("extra", format!("(A;;FA;;;{user})(A;;FR;;;WD)")),
+            ("missing", format!("(A;;FRSD;;;{user})")),
+            (
+                "propagates",
+                format!("(A;OICI;0x{:x};;;{user})", rights(true)),
+            ),
+        ] {
+            let path = root.directory().path().join(name);
+            let sd = parse_descriptor(&format!("O:{user}D:P{aces}")).unwrap();
+            // SAFETY: 仅创建独占测试根内的空目录，描述符和路径在调用期间有效。
+            assert_ne!(
+                unsafe { CreateDirectoryW(wide(&path).as_ptr(), &attrs(&sd)) },
+                0
+            );
+            for _ in 0..2 {
+                assert_eq!(
+                    root.directory().private(name).unwrap_err().kind,
+                    Kind::Permission
+                );
+            }
+            std::fs::remove_dir(path).unwrap();
+        }
+        root.remove_empty().unwrap();
+    }
+
+    #[test]
+    fn plat_109_link_and_legacy_readonly_are_distinct() {
+        let root = Directory::temporary("auri-links").unwrap();
+        let target = root.copy("owned", &mut &b"original"[..]).unwrap();
+        let path = target.path();
+        let other = path.with_extension("second");
+        std::fs::hard_link(&path, &other).unwrap();
+        assert_eq!(target.verify().unwrap_err().kind, Kind::Permission);
+        std::fs::remove_file(&other).unwrap();
+        target.verify().unwrap();
+        let mut perm = path.metadata().unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&path, perm.clone()).unwrap();
+        assert_eq!(target.verify().unwrap_err().kind, Kind::Permission);
+        std::fs::hard_link(&path, &other).unwrap();
+        assert_eq!(
+            target
+                .remove(&mut super::super::Budget::default())
+                .unwrap_err()
+                .kind,
+            Kind::Identity
+        );
+        assert!(other.metadata().unwrap().permissions().readonly());
+        assert_eq!(std::fs::read(&other).unwrap(), b"original");
+        // 清理夹具时仅还原本测试添加的属性。
+        let handle = open(&path, false, true).unwrap();
+        let basic = FILE_BASIC_INFO {
+            FileAttributes: FILE_ATTRIBUTE_NORMAL,
+            ..Default::default()
+        };
+        // SAFETY: 句柄和基本信息结构均在调用期间有效。
+        assert_ne!(
+            unsafe {
+                SetFileInformationByHandle(
+                    handle.as_raw_handle(),
+                    FileBasicInfo,
+                    (&raw const basic).cast(),
+                    u32::try_from(std::mem::size_of_val(&basic)).unwrap(),
+                )
+            },
+            0
+        );
+        drop(handle);
+        std::fs::remove_file(other).unwrap();
+        std::fs::set_permissions(&path, perm).unwrap();
+        assert!(target.remove(&mut super::super::Budget::default()).unwrap());
+        drop(target);
+        root.remove_empty().unwrap();
+    }
+
     #[test]
     fn parent_delete_child_refused_but_inherit_only_does_not_propagate() {
         let root = Directory::temporary("auri-acl").unwrap();

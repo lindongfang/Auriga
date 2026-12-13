@@ -636,6 +636,66 @@ mod tests {
         assert_eq!(ticket.outcome(), Outcome::Reclaimed);
     }
     #[test]
+    #[ignore = "PLAT-104 独占进程级池，单独执行"]
+    fn plat_104_all_handoffs_failed_then_scoped_retry() {
+        let a = ManagedProcessRegistry::new();
+        let b = ManagedProcessRegistry::new();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+        spec.args.push("--list".into());
+        let until = |condition: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while !condition() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let mut tickets = Vec::new();
+        for scope in [&a, &b] {
+            tickets.extend((0..64).map(|_| scope.submit(spec.clone()).unwrap()));
+            until(&|| scope.snapshot().ready == 64);
+        }
+        {
+            let mut state = tickets[0].pool.lock();
+            for ticket in &tickets {
+                let Phase::Ready(p) = &mut state.entries.get_mut(&ticket.id).unwrap().phase else {
+                    panic!("expected ready")
+                };
+                p.group.fail_termination = true;
+            }
+        }
+        for ticket in &tickets {
+            ticket.cancel();
+        }
+        until(&|| a.snapshot().failed == 64 && b.snapshot().failed == 64);
+        assert!(
+            tickets
+                .iter()
+                .all(|t| t.outcome() == Outcome::RecoveryFailed)
+        );
+        assert!(matches!(
+            a.submit(spec.clone()),
+            Err((Admission::RecoveryFault, _))
+        ));
+        {
+            let mut state = tickets[0].pool.lock();
+            for ticket in &tickets {
+                let Phase::Failed(p) = &mut state.entries.get_mut(&ticket.id).unwrap().phase else {
+                    panic!("lost failure")
+                };
+                p.group.fail_termination = false;
+            }
+        }
+        a.retry_retired();
+        until(&|| a.snapshot().drained());
+        assert_eq!(b.snapshot().failed, 64);
+        let next = a.submit(spec).unwrap();
+        next.cancel();
+        b.retry_retired();
+        until(&|| a.snapshot().drained() && b.snapshot().drained());
+        assert!(tickets.iter().all(|t| t.outcome() == Outcome::Reclaimed));
+    }
+
+    #[test]
     fn partial_start_joins_workers() {
         for i in 0..5 {
             let pool = OnceLock::new();

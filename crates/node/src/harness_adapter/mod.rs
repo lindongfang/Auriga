@@ -961,6 +961,22 @@ impl HostHarnessAdapter {
         self.probe_single_acp_handshake(harness_id).await
     }
 
+    /// 仅对指定驱动执行目录刷新所用的同一探测，避免启动其他已安装驱动。
+    /// # Errors
+    /// 驱动未启用或路由不可用时返回配置错误。
+    #[cfg(feature = "test-support")]
+    pub async fn refresh_one_for_acceptance(&self, id: &str) -> Result<(), ContractErrorCategory> {
+        self.ensure_enabled(id)?;
+        let route = self.resolve_harness(id)?;
+        let mut runtime = self.runtime_config(route.descriptor);
+        runtime.shutdown_token = self.effective_shutdown_token();
+        route
+            .backend
+            .refresh_capabilities(&route.id, &runtime)
+            .await;
+        Ok(())
+    }
+
     #[cfg(feature = "test-support")]
     async fn probe_single_acp_handshake(
         &self,
