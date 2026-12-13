@@ -46,7 +46,7 @@ WP1 先固定错误和脱敏边界。WP2 与 WP3 可独立设计，实际共用�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份、句柄、回滚、预算 [Lens-Security] 授权及脱敏 [Lens-Harness] 出站与隔离 [Lens-Contract] 帧与错误 [Lens-Governance] 范围和验收真伪 | PV1 通过，两视角有效高危清零，若出现有效高危须 R1 销单再经唯一 R2 冷审 | passed | `4f7f4ada`，R1 -> R2 (clean-pass)。Tech/Sec、Spec/QA 原审查者分别核销三项 major，独立冷审双视角均零新增 blocker/major，PV1 通过 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | blocked | 审查 passed，`ad331a3d` R1 -> R2 (clean-pass)。原审查人关闭 12 项，独立冷审两视角零新增高危。TEST-110 已由接任 tester 独立关闭，待真实续聊复核与完整矩阵，2.1 保留未勾选 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | blocked | 审查 passed，`ad331a3d` 初审问题已核销，后续测试修复由原 R2 双视角在 `326bfba4` 增量复核通过。TEST-110 经授权接任核销。完整矩阵仍有未运行项，2.1 保留未勾选 |
 
 ## Main E2E
 
@@ -85,7 +85,7 @@ mode: required
 | DQA-04 | R1 Spec/QA | major | aefaa24b | Windows 危险父允许替换 | 957fb7d0 | closed | 原审查者增量复核通过 |
 | TEST-110 | tester | major | aefaa24b | 无凭据删除未知子树 | ad331a3d | closed | 用户授权接任 tester 独立核销，fd6b230b 复测通过 |
 | TEST-DAEM-007 | 接任 tester | major | fd6b230b | 原生驱动被要求发出标准 ACP 专用日志 | 02bfbed9 | closed | 原 tester 核实原生诊断与进程回收成功，两位 R2 审查人增量通过 |
-| DQA-R2-01 | R2 Spec/QA | blocker | 2de69114 | 恢复帧原生标识仅判非空 | pending | open | 待原审查者核销 |
+| DQA-R2-01 | R2 Spec/QA | blocker | 2de69114 | 恢复帧原生标识仅判非空 | 326bfba4 | closed | 逐帧核对原始标识，原审查者增量核销，三项实机通过 |
 | TEST-DAEM-007B | 开发实机 | major | 02bfbed9 | 助手完整快照被当作增量重复追加 | 6d31fb9b | closed | 两位审查者复核及独立 tester 3 项复测通过，临时模型下 DAEM-007 和 ACP-038 实机通过 |
 
 ## Verification Results
@@ -95,7 +95,7 @@ mode: required
 - Red Check 在修改前运行 `cargo test -p auriga-platform --test output`，启动参数和底层错误链的标记检查均失败。终止故障注入下，第二次调用误报成功。修改后重跑，另覆盖失败槽保留、显式重试、组长先退和未知对端拒绝。
 - PV1 至 PV4 已跑单变更和全仓规格检查、平台包全特性测试、协议层、运行库、节点、客户端、桌面配对和轮询。平台集成测试需开启 test-support，忽略的受管子进程夹具只由父测试调用。附件测试覆盖改写隔离、身份替换、写入回滚、过期预算、等待者退出和持锁启动清扫。
 - PV5 已跑构建、全目标检查、Clippy、依赖方向 15 例、驱动治理 14 例、cargo deny 与两处 npm audit。共享构建目录出现其他工作树接口后改用工作树内 target。首次全仓测试中断在 DAEM-027，该组加有界停机后单独及并发复测通过。前端 189 项单测通过，双内核 110 项直接通过、4 项重试通过。完整复跑见 `check-final.log`。Linux x86_64 和 macOS arm64 仅对平台包交叉编译及 Clippy。
-- PV6 实机通过 Codex ACP-038 生命周期、Pi 1.6.0 原生 get_state、独立 pi-acp 0.0.36 的 ACP-009 和 ACP-044、agy ACP-044 与空会话恢复。无独立认证推理账号，真实多轮推理、显式设置及完整取消恢复链路 not-run。受管替身和关联断言不抵实机。未在所有系统上逐项注入故障，未验证完整资源峰值和全部权限组合。
+- PV6 首轮实机通过 Codex ACP-038 生命周期、Pi 1.6.0 原生 get_state、独立 pi-acp 0.0.36 的 ACP-009 和 ACP-044、agy ACP-044 与空会话恢复。无独立认证推理账号，真实多轮推理、显式设置及完整取消恢复链路 not-run。受管替身和关联断言不抵实机。未在所有系统上逐项注入故障，未验证完整资源峰值和全部权限组合。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
@@ -111,6 +111,17 @@ mode: required
 
 | ACP-107 | 本地 Pi 实机，独立 tester 核对 | fd6b230b | partial | 用户授权使用本机已有登录，工作区及宿主数据临时隔离。默认与显式 low 两次 real_acp_matrix 均通过，另有 real_acp_new_fields 通过。详情见下文 |
 | PLAT-110 | 接任 tester | fd6b230b | partial | TEST-110 具体回归通过。History 编译失败测试 1 项通过，普通目录不能调用私有 sweep（E0624）。异常、链接与平台组合未全部验证，见 `tester-fd6b230b-history.log` |
+
+| ACP-107 真实续聊 | 实机执行、独立 tester 核验 | 326bfba4 | partial | Codex 多轮、Pi 默认配置与 Pi 显式 low 三例各跑一项，均通过原生标识和出站检查，未覆盖全部缓存与共享取消场景 |
+
+### 最终实机增量
+
+- 受测快照 `326bfba472aa496ec4f6381b22dd409b83b1bf13`。在 `2de69114` 发现恢复帧标识仅检查非空，`6f45ace6` 逐帧核对时 Codex 返回 wire=false。该次日志尾行退出码被后续 Git 命令覆盖，以失败断言为准。宿主标识带命名空间，按现有解码规则还原后核验通过。两位原审查者增量复核通过。
+- Codex CLI 0.172.0 原生链路在临时默认 gpt-6.2-sol 下得到 OK、READY，同一 threadId 恢复后再次得到 READY。宿主未附加模型参数。每次临时切换后都按字节检查本机配置已恢复。默认 gpt-6.3-astra 的失败仍保留。见 `codex-wire-326bfba4.log`。
+- Pi 的默认与单项设置样本均完成首轮、增量后取消、列表、预览、同一标识恢复后续聊和图片识别。仅显式样本发送一次 low 模式设置，恢复后值一致且无模式重发。Pi 声明支持 load，未声明 resume。三次关闭未见受管进程残留。见 `pi-wire-326bfba4.log` 与 `pi-low-wire-326bfba4.log`。
+- 三例均为 wire=true。独立 tester 复跑审计和矩阵单测各 4 项均通过，见 `tester-326bfba4-*.log`。最终快照全仓 Clippy 和格式检查通过。按用户授权使用本机登录和临时工作区，未保存帧原文。两条轨道的全部环境差异、缓存与共享取消并未在本次实机逐项验证。Windows 全部异常、权限及资源峰值矩阵未覆盖，Linux 和 macOS 原生执行依用户要求跳过。保持集成交付门禁 blocked。
+
+### 历次复测记录
 
 2026-12-14 复测基于 `fd6b230b`，与受测 `ad331a3d` 仅差本文档。Pi 通过独立 pi-acp 适配器运行合成请求。首轮 OK、收到增量后取消、会话列表命中、预览保留首轮回复、相同原生 ID 恢复、续聊 READY 和蓝色图片识别均通过，三个阶段关闭后受管进程均为零。握手声明支持 load、未声明 resume。建会话后解析出 4 个模式。第二次仅显式设置会话思考强度 low，回执成功，日志显示恢复值匹配。独立 tester 核查断言和脱敏日志 `pi-local-fd6b230b.log`、`pi-fields-fd6b230b.log`、`pi-mode-low-fd6b230b.log`。恢复值匹配由日志核实。真实推理测试没有逐帧核验零覆写、缓存或共享取消，不能据此判定整个 ACP-107 通过。
 
