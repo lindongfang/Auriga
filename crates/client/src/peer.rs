@@ -170,19 +170,34 @@ async fn recovery_over_real_frames() {
     }
 }
 
-#[tokio::test]
-async fn stopped_reader_cannot_hold_cancelled_writer() {
+#[test]
+fn stopped_reader_cannot_hold_cancelled_writer() {
     let (mut c, mut peer) = pair("blocked", AccessScope::LocalOwner);
-    let timeout = tokio::time::timeout(Duration::from_millis(150), async {
-        for i in 0..64 {
-            c.command(format!("{i}{}", "x".repeat(190_000)), command())
-                .await
-                .expect("send");
-        }
-    })
-    .await;
-    assert!(timeout.is_err());
-    assert!(c.welcome().is_none());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async move {
+            let timeout = tokio::time::timeout(Duration::from_millis(150), async {
+                for i in 0..64 {
+                    c.command(format!("{i}{}", "x".repeat(190_000)), command())
+                        .await
+                        .expect("send");
+                }
+            })
+            .await;
+            assert!(timeout.is_err());
+            assert!(c.welcome().is_none());
+        });
+        drop(runtime);
+        tx.send(()).expect("notify");
+    });
+    // 对端保持停读，运行时必须能回收已取消写任务。
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("writer must exit before peer reads");
+    thread.join().expect("writer");
     let start = Instant::now();
     let mut buf = vec![0; 65536];
     loop {
