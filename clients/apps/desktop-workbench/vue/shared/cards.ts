@@ -17,13 +17,27 @@ export function diffStats(files: readonly { preview: string; truncated: boolean 
   for (const file of files) {
     truncated ||= file.truncated;
     if (!file.preview) { missing = true; continue; }
-    let hunk = false;
+    let oldLeft = 0, newLeft = 0;
     for (const line of file.preview.split(/\r\n?|\n/)) {
-      if (line.startsWith("diff --git ")) hunk = false;
-      if (line.startsWith("@@")) hunk = true;
-      if (!hunk && /^(?:\+\+\+|---)(?:\s|$)/.test(line)) continue;
-      if (line.startsWith("+")) added++;
-      if (line.startsWith("-")) removed++;
+      const header = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      if (header) {
+        oldLeft = Number(header[1] ?? 1);
+        newLeft = Number(header[2] ?? 1);
+        continue;
+      }
+      if (line.startsWith("diff --git ")) oldLeft = newLeft = 0;
+      if (line.startsWith("+")) {
+        if (newLeft <= 0 && /^\+\+\+(?:\s|$)/.test(line)) continue;
+        added++;
+        newLeft--;
+      } else if (line.startsWith("-")) {
+        if (oldLeft <= 0 && /^---(?:\s|$)/.test(line)) continue;
+        removed++;
+        oldLeft--;
+      } else if (line.startsWith(" ")) {
+        oldLeft--;
+        newLeft--;
+      }
     }
   }
   const counts = files.some(file => file.preview) ? "预览 +" + added + " −" + removed : "暂无预览";
