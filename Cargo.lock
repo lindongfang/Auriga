@@ -159,6 +159,7 @@ dependencies = [
  "auriga-protocol",
  "auriga-remote-gateway",
  "auriga-transcript-store",
+ "auriga-workspace",
  "base64 0.23.1",
  "bytes",
  "futures-util",
@@ -249,6 +250,13 @@ dependencies = [
  "sha2 0.10.9",
  "tracing",
  "zstd",
+]
+
+[[package]]
+name = "auriga-workspace"
+version = "0.1.0"
+dependencies = [
+ "auriga-platform",
 ]
 
 [[package]]

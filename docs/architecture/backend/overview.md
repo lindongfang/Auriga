@@ -2,13 +2,13 @@
 
 第 1 至 3 节记录现行实现，第 4 节定义[分层复用与扩展边界](#4-分层复用与扩展边界)。实施安排见[后端模块迁移计划](../../plans/backend-refactor/overview.md)。
 
-本文定义 Auriga 后端 Rust 工作区 **7 个 Crate** 的模块职责、对外契约与单向依赖隔离边界，以及核心控制面（`auriga-control-plane`）内部的单向目录分层结构。总体拓扑见 [总体系统架构](../overview.md)，桌面前端模块见 [前端模块与样式架构](../frontend/overview.md)，工作区现状见 [README](../../../README.md)。
+本文定义 Auriga 后端 Rust 工作区 **8 个 Crate** 的模块职责、对外契约与单向依赖隔离边界，以及核心控制面（`auriga-control-plane`）内部的单向目录分层结构。总体拓扑见 [总体系统架构](../overview.md)，桌面前端模块见 [前端模块与样式架构](../frontend/overview.md)，工作区现状见 [README](../../../README.md)。
 
 追踪请求、事务与资源释放时查[核心业务执行流程](#3-核心业务执行流程)。编写 Rust 代码时查[后端编码规范](coding.md)，处理跨平台调用、任务与进程回收时查[平台与生命周期](platform.md)，接入驱动或调整能力探测时查[Harness 管控原则](harness.md)。
 
 ## 1. 工作区划分原则与依赖方向图
 
-后端按 **「存储事务物理隔离」**、**「平台系统调用与 `unsafe` 隔离」**、**「上下行协议解耦」** 与 **「远程暴露面最小化」** 四条边界组织为单向无环的 7-Crate Cargo Workspace。物理目录保持精简 `crates/<短名>`，Cargo `[package] name` 统一冠以 `auriga-*` 命名空间前缀，管理与应急 CLI 二进制名保持为 `auri`（见 [ADR-0018](../decisions.md)，依赖方向由 [workspace_dependency_rules.rs](../../../crates/host/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 在测试期强制守护）：
+后端按 **「存储事务物理隔离」**、**「平台系统调用与 `unsafe` 隔离」**、**「上下行协议解耦」** 与 **「远程暴露面最小化」** 四条边界组织为单向无环的 8-Crate Cargo Workspace。物理目录保持精简 `crates/<短名>`，Cargo `[package] name` 统一冠以 `auriga-*` 命名空间前缀，管理与应急 CLI 二进制名保持为 `auri`（见 [ADR-0018](../decisions.md)，依赖方向由 [workspace_dependency_rules.rs](../../../crates/host/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 在测试期强制守护）：
 
 ```mermaid
 flowchart BT
@@ -22,6 +22,9 @@ flowchart BT
 
   Host["crates/host (auriga-host)<br/>顶层宿主装配 | Tauri 桌面壳 | auri CLI"]
 
+  Workspace["crates/workspace (auriga-workspace)<br/>工作树与受限文件访问"]
+  Workspace --> Platform
+  Host --> Workspace
   Driver --> Platform
   Transcript --> Contract
   Transcript --> Platform
@@ -96,6 +99,12 @@ flowchart BT
 #### 运行时附件
 
 - **Codex 大图暂存与回收**：`localImage` 只读副本保存在受 `host.lock` 独占保护的 `<data_dir>/runtime/staged-attachments/codex/`。会话关闭时取消待执行的回合清理，等待已经开始的文件操作，再处理本会话目录。宿主持锁启动时同时清扫新版受控目录和旧版 `runtime/codex-attachments/` 的孤儿，保留符号链接目标、其他实例及 `blobs/` 正本。回合宽限和异常回收见 [下行驱动规格](../../../openspec/specs/acp-driver/spec.md)。
+
+### 2.8 `auriga-workspace`（[crates/workspace](../../../crates/workspace/Cargo.toml)）
+
+[工作树操作](../../../crates/workspace/src/worktree.rs)负责仓库探测、分支校验、受管创建、重试及边界内清理。[文件操作](../../../crates/workspace/src/files.rs)在调用方给定的根内执行相对路径检查、文件遍历、Git 变更统计与有界读取，另提供目录浏览和单级创建。两者仅依赖平台包，进程组、系统错误分类与物理路径规范化集中于平台层。
+
+控制面按连接授权和会话绑定决定访问范围、创建补偿与清理时机。宿主传入登录环境中的 Git 搜索路径和受管进程登记表，将结果转换为客户端类型并执行序列化预算和只读附件登记。文件库不接收会话令牌或数据库连接。
 
 ## 3. 核心业务执行流程
 

@@ -18,6 +18,7 @@ use serde_json::Value;
 const RULES: &[(&str, &[&str])] = &[
     ("auriga-protocol", &[]),
     ("auriga-platform", &[]),
+    ("auriga-workspace", &["auriga-platform"]),
     ("auriga-harness-protocol", &["auriga-platform"]),
     (
         "auriga-transcript-store",
@@ -30,6 +31,7 @@ const RULES: &[(&str, &[&str])] = &[
         &[
             "auriga-protocol",
             "auriga-platform",
+            "auriga-workspace",
             "auriga-harness-protocol",
             "auriga-transcript-store",
             "auriga-control-plane",
@@ -258,6 +260,15 @@ fn every_workspace_member_follows_declared_dependency_direction() {
         violations.is_empty(),
         "工作区依赖方向违规：\n{}",
         violations.join("\n")
+    );
+}
+
+#[test]
+fn workspace_operations_only_depend_on_platform() {
+    let graphs = load_metadata_graphs();
+    assert_eq!(
+        closure(&graphs.workspace_direct, "auriga-workspace"),
+        BTreeSet::from(["auriga-platform".to_owned()])
     );
 }
 

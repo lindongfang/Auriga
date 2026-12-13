@@ -16,15 +16,16 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::paths::canonicalize_workspace_path;
-use crate::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
+use auriga_platform::fs::is_transient_remove_io_error;
+use auriga_platform::paths::canonicalize_workspace_path;
+use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
 
 /// 单条 `git` 进程输出流内存缓存硬上限（`1 MiB`，超出后继续读空至 `EOF` 防死锁）。
 const MAX_CAPTURED_STREAM_BYTES: usize = 1024 * 1024;
 /// 默认单次 `git` 命令有界超时时间。
 pub const DEFAULT_GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 /// 主进程退出后等待残余管道读线程到达 `EOF` 的宽限时间。
-const PIPE_DRAIN_GRACE_TIMEOUT: Duration = Duration::from_millis(200);
+pub(crate) const PIPE_DRAIN_GRACE_TIMEOUT: Duration = Duration::from_millis(200);
 /// 超时或残余孙进程强杀等待上限。
 const PROCESS_TREE_KILL_TIMEOUT: Duration = Duration::from_secs(5);
 /// 受管 Worktree 移除遇到瞬态句柄占用时的默认初始退避间隔。
@@ -972,55 +973,6 @@ fn execute_git_worktree_remove_loop(
     }
 }
 
-fn is_transient_remove_io_error(err: &io::Error) -> bool {
-    #[cfg(windows)]
-    {
-        if let Some(code) = err.raw_os_error() {
-            // 5=ERROR_ACCESS_DENIED（Windows 删除竞争/扫描占锁常见返回）,
-            // 32=ERROR_SHARING_VIOLATION, 33=ERROR_LOCK_VIOLATION,
-            // 145=ERROR_DIR_NOT_EMPTY, 170=ERROR_BUSY, 1224=ERROR_USER_MAPPED_FILE
-            if matches!(code, 5 | 32 | 33 | 145 | 170 | 1224) {
-                return true;
-            }
-            return matches!(
-                err.kind(),
-                io::ErrorKind::DirectoryNotEmpty
-                    | io::ErrorKind::ResourceBusy
-                    | io::ErrorKind::ExecutableFileBusy
-            );
-        }
-        matches!(
-            err.kind(),
-            io::ErrorKind::PermissionDenied
-                | io::ErrorKind::DirectoryNotEmpty
-                | io::ErrorKind::ResourceBusy
-                | io::ErrorKind::WouldBlock
-                | io::ErrorKind::Interrupted
-                | io::ErrorKind::ExecutableFileBusy
-        )
-    }
-
-    #[cfg(not(windows))]
-    {
-        if let Some(code) = err.raw_os_error() {
-            return code == libc::EBUSY
-                || code == libc::ENOTEMPTY
-                || code == libc::EAGAIN
-                || code == libc::EWOULDBLOCK
-                || code == libc::EINTR
-                || code == libc::ETXTBSY;
-        }
-        matches!(
-            err.kind(),
-            io::ErrorKind::DirectoryNotEmpty
-                | io::ErrorKind::ResourceBusy
-                | io::ErrorKind::WouldBlock
-                | io::ErrorKind::Interrupted
-                | io::ErrorKind::ExecutableFileBusy
-        )
-    }
-}
-
 fn is_transient_git_remove_stderr(stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
     let non_transient_markers = [
@@ -1856,52 +1808,7 @@ fn main() {{
         let _ = fs::remove_dir_all(&temp);
     }
 
-    #[cfg(windows)]
-    fn is_os_pid_alive(pid: u32) -> bool {
-        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-        use windows_sys::Win32::System::Threading::{
-            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        // SAFETY: 仅以最小只读权限探测给定 PID 是否仍处于运行态。
-        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if h.is_null() {
-            return false;
-        }
-        let mut code = 0_u32;
-        // SAFETY: `h` 为有效进程句柄，`code` 为有效可写指针。
-        let ok = unsafe { GetExitCodeProcess(h, &raw mut code) };
-        // SAFETY: 立即关闭只读探测句柄。
-        unsafe { CloseHandle(h) };
-        ok != 0 && code == STILL_ACTIVE as u32
-    }
-
-    #[cfg(unix)]
-    fn is_os_pid_alive(pid: u32) -> bool {
-        let Ok(pid_i32) = libc::pid_t::try_from(pid) else {
-            return false;
-        };
-        // SAFETY: 信号 0 仅向内核探测 PID 是否存活。
-        if unsafe { libc::kill(pid_i32, 0) != 0 } {
-            return false;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            // Linux `/proc/<pid>/stat` 第 3 列为单字符状态，僵尸态 `Z` / 死亡态 `X` 表示已终止等待收割。
-            let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-                return false;
-            };
-            if let Some(after_comm) = stat
-                .rfind(')')
-                .and_then(|idx| stat.get(idx + 1..))
-                .map(str::trim_start)
-                && matches!(after_comm.as_bytes().first().copied(), Some(b'Z' | b'X'))
-            {
-                return false;
-            }
-        }
-        true
-    }
-
+    use auriga_platform::test_support::is_os_pid_alive;
     fn assert_os_pid_dead(pid: u32, msg: &str) {
         let deadline = std::time::Instant::now() + Duration::from_millis(500);
         while is_os_pid_alive(pid) && std::time::Instant::now() < deadline {
@@ -2134,7 +2041,7 @@ fn main() {{
                         }
                         #[cfg(not(windows))]
                         {
-                            Err(io::Error::from_raw_os_error(libc::EBUSY))
+                            Err(io::Error::from(io::ErrorKind::ResourceBusy))
                         }
                     }
                     3 => {
@@ -2144,7 +2051,7 @@ fn main() {{
                         }
                         #[cfg(not(windows))]
                         {
-                            Err(io::Error::from_raw_os_error(libc::ENOTEMPTY))
+                            Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty))
                         }
                     }
                     _ => fs::remove_dir_all(path),
@@ -2554,7 +2461,7 @@ fn main() {{
             }
             #[cfg(not(windows))]
             {
-                Err(io::Error::from_raw_os_error(libc::EACCES))
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
             }
         });
         assert!(matches!(io_err, Err(WorktreeOpError::Io { .. })));
@@ -2627,7 +2534,7 @@ fn main() {{
     if std::env::var("GC_PIPE").is_ok() {{
         let mut f = OpenOptions::new().create(true).append(true).open("{pids_lit}").unwrap();
         writeln!(f, "{{}}", std::process::id()).unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(30));
+        std::thread::sleep(std::time::Duration::from_secs(6));
         return;
     }}
     let self_exe = std::env::current_exe().unwrap();
@@ -2641,7 +2548,7 @@ fn main() {{
 }}
 "#
         );
-        let _exe = build_fake_git_exe(&bin_dir, &src);
+        let exe = build_fake_git_exe(&bin_dir, &src);
         let mut opts = GitWorktreeExecOptions::default();
         opts.base_env
             .insert("PATH".to_owned(), bin_dir.to_string_lossy().into_owned());
@@ -2662,6 +2569,34 @@ fn main() {{
                 );
             }
         }
+
+        // 文件读取另走共享进程登记表，同样必须回收根进程退出后仍持有管道的后代。
+        let root = temp.clone();
+        let registry = ManagedProcessRegistry::new();
+        let files = crate::files::WorkspaceFiles::new(registry.clone()).with_git(
+            Some(exe),
+            Vec::new(),
+            Duration::from_secs(2),
+        );
+        let (tx, rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let ok = files
+                .list_files(&root.to_string_lossy(), None, true, 1)
+                .is_ok();
+            let _ = tx.send(ok);
+        });
+        let completed = rx.recv_timeout(Duration::from_secs(4));
+        handle.join().expect("file Git worker");
+        let pids = fs::read_to_string(&pids_file).expect("grandchild pid");
+        for pid in pids.lines().filter_map(|line| line.parse::<u32>().ok()) {
+            assert_os_pid_dead(pid, "file Git child still alive");
+            assert!(!registry.is_pid_managed(pid));
+        }
         let _ = fs::remove_dir_all(&temp);
+        assert_eq!(
+            completed,
+            Ok(true),
+            "file Git reader blocked after parent exit"
+        );
     }
 }

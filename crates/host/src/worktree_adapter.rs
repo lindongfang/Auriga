@@ -1,6 +1,6 @@
 //! 宿主无 Shell Git Worktree 控制面端口适配器。
 //!
-//! 将控制面 [`WorktreePort`] 契约委派给 `auriga_platform::worktree` 的无 Shell 执行原语，
+//! 将控制面 [`WorktreePort`] 契约委派给 `auriga_workspace::worktree` 的无 Shell 执行原语，
 //! 并基于异步预热 [`LoginEnvProvider`] 注入生效运行环境（如用户扩展 `PATH`）。
 
 use std::fmt;
@@ -11,11 +11,11 @@ use auriga_control_plane::ports::harness::BoxFuture;
 use auriga_control_plane::ports::worktree::{
     WorktreeCreateRequest, WorktreePort, WorktreePortError, WorktreePrepared,
 };
-use auriga_platform::worktree::{
+use auriga_protocol::ContractErrorCategory;
+use auriga_workspace::worktree::{
     DEFAULT_GIT_COMMAND_TIMEOUT, GitWorktreeExecOptions, WorktreeOpError, create_git_worktree,
     probe_git_repo, remove_git_worktree,
 };
-use auriga_protocol::ContractErrorCategory;
 use tracing::warn;
 
 use crate::login_env::LoginEnvProvider;
@@ -23,7 +23,7 @@ use crate::login_env::LoginEnvProvider;
 /// 默认受管 Worktree 隔离根目录名（位于 `<data_dir>/worktrees`）。
 pub const DEFAULT_MANAGED_WORKTREES_DIR_NAME: &str = "worktrees";
 
-/// 基于 `auriga_platform::worktree` 的跨平台 `WorktreePort` 宿主实现。
+/// 基于 `auriga_workspace::worktree` 的跨平台 `WorktreePort` 宿主实现。
 #[derive(Clone)]
 pub struct HostWorktreeAdapter {
     managed_root: PathBuf,

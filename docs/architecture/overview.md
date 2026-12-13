@@ -2,7 +2,7 @@
 
 本文定义 **Auriga**（CLI 命令：`auri`）的产品定位、十大核心架构原则、跨平台单节点物理运行拓扑与核心领域数据权威。已正式交付落地的产品行为以 `openspec/specs/` 长期规格为唯一权威；模块职责与各专题细则拆分至以下权威文档维护（不重复定义）：
 
-- **后端 7-Crate 模块职责与内部单向边界**：[后端架构](backend/overview.md)、[Rust 编码规范](backend/coding.md)
+- **后端 8-Crate 模块职责与内部单向边界**：[后端架构](backend/overview.md)、[Rust 编码规范](backend/coding.md)
 - **Harness 管控原则与原生纯净不变量**：[Harness 管控原则](backend/harness.md)
 - **桌面前端两包职责与跨 WebView 样式防线**：[前端架构](frontend/overview.md)、[状态管理与数据流](frontend/state.md)、[编码规范](frontend/coding.md)、[设计系统](frontend/design-system.md)
 - **三平台原语、宿主运行形态与停机顺序**：[三平台原语与宿主生命周期](backend/platform.md)
@@ -58,6 +58,7 @@ flowchart TB
 
     Transcript["auriga-transcript-store（本地应用数据目录 transcript.db）<br/>批量合并落盘 / 脏关闭检测 / 轮次分页 / Blob 存储"]
     Driver["auriga-harness-protocol<br/>多协议下行驱动底座（标准 ACP v1/v2 + 原生方言引擎）"]
+    Workspace["auriga-workspace<br/>Git 工作树 / 受限文件访问"]
     Platform["auriga-platform<br/>密钥环 / 短路径本机通道 / 文件锁 / 登录环境快照 / 受管进程组回收"]
     Contract["auriga-protocol<br/>单一真源 DTO、统一帧联合、定序戳与错误分类"]
   end
@@ -76,12 +77,14 @@ flowchart TB
   Domains --> Ports
   Ports -.->|"由 auriga-host 适配注入"| Transcript
   Ports -.->|"由 auriga-host 适配注入"| Driver
+  Ports -.->|"由 auriga-host 适配注入"| Workspace
+  Workspace --> Platform
   Driver --> Platform
   LocalIPC --> Platform
   Ingress -.-> Contract
 ```
 
-- **后端 7-Crate（`auriga-protocol` / `auriga-platform` / `auriga-harness-protocol` / `auriga-transcript-store` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-host`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
+- **后端 8-Crate（`auriga-protocol` / `auriga-platform` / `auriga-workspace` / `auriga-harness-protocol` / `auriga-transcript-store` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-host`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
 - **前端 2-Package（`@auriga/contract-client` / `@auriga/desktop-workbench`）职责与样式防线**：见 [前端模块与样式架构](frontend/overview.md)。
 - **宿主运行形态、`tokio` 任务所有权树与确定性停机顺序**：见 [三平台原语与宿主生命周期](backend/platform.md)。
 - **统一帧层、强类型指令、`Watch`、`CursorStream`、`Blob` 旁路与零中心推送**：见 [客户端协议](protocol.md)。

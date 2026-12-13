@@ -1,0 +1,16 @@
+[package]
+name = "auriga-workspace"
+description = "Auriga 受限工作区文件访问与 Git 工作树管理"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+auriga-platform.workspace = true
+
+[dev-dependencies]
+auriga-platform = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

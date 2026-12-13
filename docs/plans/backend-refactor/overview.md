@@ -23,7 +23,7 @@
 
 ## 过渡期核对
 
-- 提取工作空间时，将 [worktree](../../../crates/platform/src/worktree.rs) 中的 Git 操作与操作系统原语分开，评估通过 Cargo 特性隔离路径、密钥和通信依赖。
+- [工作树操作](../../../crates/workspace/src/worktree.rs)与平台系统原语已分开。当前沿用平台包默认能力，进程存活测试使用 test-support 特性。
 - 将 `crates/contract` 和 `auriga-contract` 更名为 `crates/protocol` 和 `auriga-protocol`，同步更新 Rust 导入、类型生成、依赖门禁及文档链接。验证线上帧、Schema 和 TypeScript 契约不变，`remote-gateway` 的工作区传递依赖仍仅含公共协议包。
 - 将 `auriga-transcript` 更名为 `auriga-transcript-store`，同步更新路径、导入与双库隔离检查。保留 `transcript.db` 和 `blobs/` 的名称及位置，验证已有历史与附件可读。
 - 提取运行库前，将 `auriga-harness-driver` 更名为 `auriga-harness-protocol`，同步更新目录、依赖声明、导入、规格和静态检查，验证工作区传递依赖仍仅含 `auriga-platform`。

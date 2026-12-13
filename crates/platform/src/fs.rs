@@ -286,3 +286,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(&existing_dir);
     }
 }
+
+/// 判断删除时的系统错误是否允许在调用方预算内重试。
+#[must_use]
+pub fn is_transient_remove_io_error(err: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        if let Some(code) = err.raw_os_error() {
+            // 5=ERROR_ACCESS_DENIED（Windows 删除竞争/扫描占锁常见返回）,
+            // 32=ERROR_SHARING_VIOLATION, 33=ERROR_LOCK_VIOLATION,
+            // 145=ERROR_DIR_NOT_EMPTY, 170=ERROR_BUSY, 1224=ERROR_USER_MAPPED_FILE
+            if matches!(code, 5 | 32 | 33 | 145 | 170 | 1224) {
+                return true;
+            }
+            return matches!(
+                err.kind(),
+                io::ErrorKind::DirectoryNotEmpty
+                    | io::ErrorKind::ResourceBusy
+                    | io::ErrorKind::ExecutableFileBusy
+            );
+        }
+        matches!(
+            err.kind(),
+            io::ErrorKind::PermissionDenied
+                | io::ErrorKind::DirectoryNotEmpty
+                | io::ErrorKind::ResourceBusy
+                | io::ErrorKind::WouldBlock
+                | io::ErrorKind::Interrupted
+                | io::ErrorKind::ExecutableFileBusy
+        )
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Some(code) = err.raw_os_error() {
+            return code == libc::EBUSY
+                || code == libc::ENOTEMPTY
+                || code == libc::EAGAIN
+                || code == libc::EWOULDBLOCK
+                || code == libc::EINTR
+                || code == libc::ETXTBSY;
+        }
+        matches!(
+            err.kind(),
+            io::ErrorKind::DirectoryNotEmpty
+                | io::ErrorKind::ResourceBusy
+                | io::ErrorKind::WouldBlock
+                | io::ErrorKind::Interrupted
+                | io::ErrorKind::ExecutableFileBusy
+        )
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn classify_unix_delete_errors() {
+    for code in [
+        libc::EBUSY,
+        libc::ENOTEMPTY,
+        libc::EAGAIN,
+        libc::EINTR,
+        libc::ETXTBSY,
+    ] {
+        assert!(is_transient_remove_io_error(&io::Error::from_raw_os_error(
+            code
+        )));
+    }
+    assert!(!is_transient_remove_io_error(
+        &io::Error::from_raw_os_error(libc::EACCES)
+    ));
+}

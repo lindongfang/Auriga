@@ -39,7 +39,6 @@ use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::paths::canonicalize_workspace_path;
-use auriga_platform::worktree::{GitWorktreeExecOptions, resolve_git_executable};
 use auriga_protocol::{
     AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
     ContractErrorCategory, DeviceAssertion, DeviceRevokeParams, ElicitationCardStatus,
@@ -53,6 +52,7 @@ use auriga_protocol::{
     WorkspaceReadFileParams,
 };
 use auriga_remote_gateway::PAIR_ROUTE_PATH;
+use auriga_workspace::worktree::{GitWorktreeExecOptions, resolve_git_executable};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;

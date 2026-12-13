@@ -15,12 +15,12 @@ use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
-use auriga_platform::worktree::{GitWorktreeExecOptions, resolve_git_executable};
 use auriga_protocol::{
     CommandPayload, CommandResponse, ContractErrorCategory, ExternalSessionsListParams,
     ServerFrame, SessionArchiveParams, SessionCreateParams, SessionDeleteHardParams,
     SessionForkParams, SessionListParams, SessionPromptParams, SessionSummary,
 };
+use auriga_workspace::worktree::{GitWorktreeExecOptions, resolve_git_executable};
 
 use support::{
     AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, find_mock_acp_exe,

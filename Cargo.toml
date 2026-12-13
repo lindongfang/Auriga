@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/protocol",
     "crates/platform",
+    "crates/workspace",
     "crates/harness-protocol",
     "crates/transcript-store",
     "crates/control-plane",
@@ -17,6 +18,7 @@ rust-version = "1.98"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+auriga-workspace = { version = "0.1.0", path = "crates/workspace" }
 auriga-protocol = { version = "0.1.0", path = "crates/protocol" }
 auriga-platform = { version = "0.1.0", path = "crates/platform" }
 auriga-harness-protocol = { version = "0.1.0", path = "crates/harness-protocol" }
