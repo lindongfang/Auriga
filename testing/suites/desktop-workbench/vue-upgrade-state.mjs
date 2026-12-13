@@ -8,7 +8,7 @@ function read(file, query) {
   const db = new DatabaseSync(join(directory, file), { readOnly: true });
   try {
     assert.equal(db.prepare("PRAGMA quick_check").get().quick_check, "ok");
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 6);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, file === "control.db" ? 7 : 6, file + " schema version");
     return db.prepare(query).all();
   } finally {
     db.close();

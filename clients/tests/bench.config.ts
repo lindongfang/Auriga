@@ -12,7 +12,7 @@ export default defineConfig({
     { name: "webkit", use: { browserName: "webkit" } },
   ],
   webServer: {
-    command: "npx vite preview --config vite.candidate.config.ts --host 127.0.0.1 --port 15175 --strictPort",
+    command: "npx vite preview --host 127.0.0.1 --port 15175 --strictPort",
     cwd: "../apps/desktop-workbench",
     url: baseURL,
     reuseExistingServer: false,

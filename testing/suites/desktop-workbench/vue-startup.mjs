@@ -1,4 +1,4 @@
-// 对 Vue 候选单独采样。计时止于 desktop_bootstrap_state，不代表历史已渲染。
+// 对 Vue 正式入口单独采样。计时止于 desktop_bootstrap_state，不代表历史已渲染。
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,25 +10,20 @@ import assert from "node:assert/strict";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const flags = process.argv.slice(2);
 const release = flags.includes("--release");
-const standalone = flags.includes("--vue-only");
-assert.equal(flags.length, Number(release) + Number(standalone));
+assert.equal(flags.length, Number(release));
 const app = "clients/apps/desktop-workbench";
-const dist = app + (standalone ? "/dist/web" : "/dist/vue-candidate");
+const dist = app + "/dist/web";
 const env = { ...process.env };
-if (standalone) {
-  assert.ok(!existsSync(join(root, app, "src")) && !existsSync(join(root, app, "vue/dev")));
-  assert.match(readFileSync(join(root, dist, "index.html"), "utf8"), /id="workbench"/);
-  delete env.TAURI_CONFIG;
-} else {
-  env.TAURI_CONFIG = JSON.stringify({ build: { frontendDist: "../../" + dist } });
-}
+delete env.TAURI_CONFIG;
+assert.ok(!existsSync(join(root, app, "src")) && !existsSync(join(root, app, "vue/dev")));
+assert.match(readFileSync(join(root, dist, "index.html"), "utf8"), /id="workbench"/);
 assert.match(readFileSync(join(root, dist, "index.html"), "utf8"), /<script[^>]*type="module"/);
 const build = spawnSync("cargo", ["build", "--locked", "-p", "auriga-node", "-p", "auriga-desktop",
   "--bin", "auri", "--bin", "auri-desktop", "--message-format=json-render-diagnostics", ...(release ? ["--release"] : [])], {
   cwd: root, env,
   stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", windowsHide: true, maxBuffer: 32 * 1024 * 1024,
 });
-assert.equal(build.status, 0, "candidate desktop build failed");
+assert.equal(build.status, 0, "Vue desktop build failed");
 const artifacts = build.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
 function executable(name) {
   const matches = artifacts.filter(a => a.reason === "compiler-artifact" && a.target.name === name && a.executable);
@@ -49,7 +44,7 @@ function measure(hot, count) {
       const start = performance.now();
       const result = spawnSync(desktop, [...args, "--smoke-exit-after-ready"], options);
       const total = performance.now() - start;
-      assert.equal(result.status, 0, "candidate window failed or timed out");
+      assert.equal(result.status, 0, "Vue window failed or timed out");
       const line = result.stdout.split(/\r?\n/).find(s => s.startsWith("{") && s.includes('"firstReadyMs"'));
       assert.ok(line, "missing desktop bootstrap measurements");
       const { attachHandshakeMs: attach, firstReadyMs: ready } = JSON.parse(line);
@@ -63,7 +58,7 @@ function measure(hot, count) {
   return samples;
 }
 
-const rounds = release ? 5 : 1;
+const rounds = 5;
 const cold = Array.from({ length: rounds }, () => measure(false, 1)[0]);
 const hot = measure(true, rounds);
 function median(rows, key) {

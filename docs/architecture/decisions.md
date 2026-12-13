@@ -567,7 +567,7 @@
 
 普通硬删除可能先删控制记录，清理 Worktree 时则可能先调用原生删除。两条路径都要在清理前确定删除范围。只删本地时，沿用会话停用、关闭订阅、排空写入与清理流程，原生删除调用次数为零。允许原生删除时，固定已核对的目标，并阻止同一原生对象被重新接管，直到删除或替代归档结束。
 
-[现有删除结果](../../crates/protocol/src/responses.rs) 可以表达只删本地。成功时返回 `deleted: true`、`nativeDeleteAttempted: false`、`nativeDeleteSucceeded: false`。本地清理失败不得报告成功。当前[工作台](../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx) 在命令成功后移除本地条目，未展示原生删除结果。建议提示「已从此节点的 Auriga 删除，未尝试删除原生会话」。原生记录可能再次出现在外部会话列表中。
+[现有删除结果](../../crates/protocol/src/responses.rs) 可以表达只删本地。成功时返回 `deleted: true`、`nativeDeleteAttempted: false`、`nativeDeleteSucceeded: false`。本地清理失败不得报告成功。当前[工作台](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx) 在命令成功后移除本地条目，未展示原生删除结果。建议提示「已从此节点的 Auriga 删除，未尝试删除原生会话」。原生记录可能再次出现在外部会话列表中。
 
 ### 对存储、配置和公开协议的影响
 

@@ -1,11 +1,11 @@
 import { expect, type Page } from "@playwright/test";
 
-export async function openAgentSession(page: Page, theme = "daylight", sample = false, tools: string[] = [], scenario?: { root: object[]; agents: object[]; children: Record<string, object[]> }) {
+export async function openAgentSession(page: Page, theme = "daylight", sample = false, tools: string[] = [], scenario?: { root: object[]; agents: object[]; children: Record<string, object[]> }, platform?: string) {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", e => { if (e.type() === "error" || e.text().includes("child-marker")) errors.push(e.type()); });
   const scenarioData = scenario;
-  await page.addInitScript(({ rich, tools, scenario }: { rich: boolean; tools: string[]; scenario: typeof scenarioData }) => {
+  await page.addInitScript(({ rich, tools, scenario, platform }: { platform: string | undefined; rich: boolean; tools: string[]; scenario: typeof scenarioData }) => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
     const emit = (payload: object) => callbacks.get(listeners.get("auriga://server-frame")!)!({ payload });
@@ -74,7 +74,7 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
             return args.handler;
           }
           if (cmd === "plugin:event|unlisten") return;
-          if (cmd === "desktop_bootstrap_state") return { nodeId: "L", grantedScope: "local_owner", connected: true, acceptedFeatures: [], connectionGeneration: 1 };
+          if (cmd === "desktop_bootstrap_state") return { platform, nodeId: "L", grantedScope: "local_owner", connected: true, acceptedFeatures: [], connectionGeneration: 1 };
           if (cmd === "desktop_remote_nodes_list") return [];
           const f = args.frame;
           if (f.type === "subscribe" && f.target.kind !== "watch") stream = f.subscriptionId;
@@ -107,7 +107,7 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
         },
       },
     });
-  }, { rich: sample, tools, scenario: scenarioData });
+  }, { rich: sample, tools, platform, scenario: scenarioData });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const probe = (mode = "") => page.evaluate(key => (window as Window & {

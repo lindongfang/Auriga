@@ -33,7 +33,7 @@ if ($Interaction) {
 $relative="testing/runs/vue-upgrade-check/check-$(New-Guid)"
 $dir=(New-Item -ItemType Directory -Path $relative).FullName
 $root=$dir
-$baseline='1bba6602b9892d7f8780f807bef446611061b2b6'
+$baseline='1e0a75bbcd4461d130b887fcf400fa93f576463f'
 $versions=@('vue')
 if (!$RealCodex -and !$Lifecycle -and !$WorkspaceCheck) {
   $null=New-Item -ItemType Directory "$root/old"
@@ -48,7 +48,7 @@ if (!$RealCodex -and !$Lifecycle -and !$WorkspaceCheck) {
   $versions=@('old','vue')
 }
 if (!$StandaloneDesktopHash) {
-  npm --prefix clients run build:candidate *> "$root/vue.log"
+  npm --prefix clients run build *> "$root/vue.log"
   if ($LASTEXITCODE) { throw 'Vue 构建失败' }
 }
 foreach ($version in $versions) {
@@ -68,11 +68,10 @@ foreach ($version in $versions) {
   } else {
     $manifest='Cargo.toml'
     $target='testing/runs/vue-native-loop/target'
-    $dist='../../clients/apps/desktop-workbench/dist/vue-candidate'
+    $dist='../../clients/apps/desktop-workbench/dist/web'
   }
   $env:TAURI_CONFIG=ConvertTo-Json -Compress @{build=@{frontendDist=$dist}}
-  $packages=if ($version -eq "old") { @("-p","auriga-host","--features","desktop-shell") } else { @("-p","auriga-node","-p","auriga-desktop") }
-  $mock=@(cargo build --manifest-path $manifest --locked @packages --bin auri --bin auri-desktop `
+  $mock=@(cargo build --manifest-path $manifest --locked -p auriga-node -p auriga-desktop --bin auri --bin auri-desktop `
       --test mock_codex_app_server --target-dir $target --message-format=json-render-diagnostics 2> "$root/$version-cargo.log" |
     ForEach-Object { ConvertFrom-Json $_ } |
     Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'mock_codex_app_server' } |

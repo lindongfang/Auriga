@@ -8,15 +8,15 @@ import { ESLint } from "eslint";
 import { inspectSources } from "./support/vue-boundaries.mjs";
 
 const root = "apps/desktop-workbench";
-test("scan both source trees", () => {
+test("scan Vue and shared sources", () => {
   const files = new Map();
-  for (const dir of ["src", "vue", "markdown", "code"]) {
+  for (const dir of ["vue", "markdown", "code"]) {
     for (const name of readdirSync(join(root, dir), { recursive: true })) {
       if (/\.(?:[cm]?[jt]sx?|css|vue)$/.test(name))
         files.set(dir + "/" + name.replaceAll("\\", "/"), readFileSync(join(root, dir, name), "utf8"));
     }
   }
-  assert.ok(files.has("vue/dev/SessionPicker.vue"));
+  assert.ok(files.has("vue/App.vue"));
   assert.deepEqual(inspectSources(files), []);
 });
 
@@ -77,7 +77,7 @@ test("resolved imports, re-exports, types, dynamic paths, CSS and cycles", () =>
     ["vue/models/sessions.ts", "export const useSessions = () => {}"],
     ["vue/actions/index.ts", "import {start} from '@/backend/api'"],
     ["vue/backend/api/index.ts", "export const start = () => {}"],
-    ["vue/dev/main.ts", "import './mock-transport'"], ["vue/dev/mock-transport.ts", ""],
+    ["vue/dev/main.ts", ""], ["vue/dev/mock-transport.ts", ""],
     ["src/view.tsx", ""], ["src/state.ts", ""], ["src/style.css", ""], ["vue/ui/base.css", ""],
   ]);
   const ports = new Map([["vue/backend/api/index.ts", new Set(["start"])]]);
@@ -115,7 +115,7 @@ test("resolved imports, re-exports, types, dynamic paths, CSS and cycles", () =>
 });
 
 test("real ESLint and vue-tsc reject unsafe and ill-typed templates", async () => {
-  const dir = mkdtempSync(join(root, "vue/dev/probe-"));
+  const dir = mkdtempSync(join(root, "vue/probe-"));
   try {
     const file = join(dir, "ProbeSample.vue");
     const [result] = await new ESLint().lintText('<template><p v-html="html" /></template>', { filePath: file });

@@ -54,13 +54,18 @@ export interface DirectoryBridge {
   stage?(nodeId: string, blobId: string, bytes: Uint8Array, mediaType: string): Promise<string>;
 }
 
-export function desktopBridge(): DirectoryBridge {
+export function desktopBridge(setPlatform: (platform: string) => void): DirectoryBridge {
   return {
     async on(name, receive) {
       if (!isTauri()) throw new Error("桌面宿主不可用");
       return listen<Parameters<typeof receive>[0]>(name, event => receive(event.payload));
     },
-    bootstrap: () => invoke("desktop_bootstrap_state"),
+    async bootstrap() {
+      const state = await invoke<WelcomeFrame & { connected: boolean; platform?: string }>("desktop_bootstrap_state");
+      const platform = state.platform;
+      if (platform === "tauri-windows" || platform === "tauri-macos" || platform === "tauri-linux") setPlatform(platform);
+      return state;
+    },
     remotes: () => invoke("desktop_remote_nodes_list"),
     lifecycle: {
       async onGuard(show) {

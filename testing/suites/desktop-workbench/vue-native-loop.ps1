@@ -3,9 +3,9 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 if (!$IsWindows -or $MyInvocation.InvocationName -eq '.') { throw '请在 Windows 上使用 pwsh -File 独立运行' }
 Set-Location (Join-Path $PSScriptRoot '../../..')
 $run=Join-Path (Get-Location) 'testing/runs/vue-native-loop'
-npm --prefix clients run build:candidate
-if ($LASTEXITCODE) { throw 'Vue 候选构建失败' }
-$env:TAURI_CONFIG='{"build":{"frontendDist":"../../clients/apps/desktop-workbench/dist/vue-candidate"}}'
+npm --prefix clients run build
+if ($LASTEXITCODE) { throw 'Vue 生产构建失败' }
+$env:TAURI_CONFIG=$null
 # 读取本次 Cargo 产物，避免选中上次编译留存的模拟驱动。
 $mock=@(cargo build -p auriga-node -p auriga-desktop --locked --bin auri-desktop --bin auri `
     --test mock_codex_app_server --target-dir "$run/target" --message-format=json-render-diagnostics |

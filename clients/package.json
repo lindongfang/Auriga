@@ -9,20 +9,17 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "tsc --build tsconfig.json && npm --workspace=@auriga/desktop-workbench run build",
+    "build": "tsc --build tsconfig.json && npm run typecheck:vue && npm --workspace=@auriga/desktop-workbench run build",
     "lint": "eslint .",
     "test:unit": "vitest run",
     "test:e2e": "playwright test",
-    "check:static": "tsc --build tsconfig.json --pretty false && tsc --noEmit -p tests/tsconfig.json && tsc --noEmit -p apps/desktop-workbench/tsconfig.app.json && npm run lint && node --test tests/workspace-boundaries.test.mjs tests/security-boundaries.test.mjs tests/vue-boundaries.test.mjs && npm run typecheck:vue",
-    "check": "npm run check:static && npm run test:unit && node --test tests/dual-build.test.mjs && npm run test:e2e",
+    "check:static": "tsc --build tsconfig.json --pretty false && tsc --noEmit -p tests/tsconfig.json && npm run lint && node --test tests/workspace-boundaries.test.mjs tests/security-boundaries.test.mjs tests/vue-boundaries.test.mjs && npm run typecheck:vue",
+    "check": "npm run check:static && npm run test:unit && npm run build && node --test tests/production-build.test.mjs && npm run test:e2e",
     "test": "npm run build && npm run test:unit && node --test tests/workspace-boundaries.test.mjs tests/security-boundaries.test.mjs",
-    "build:vue": "npm --workspace=@auriga/desktop-workbench run build:vue",
-    "build:candidate": "tsc --build packages/contract-client && npm --workspace=@auriga/desktop-workbench run build:candidate",
-    "dev:vue": "npm --workspace=@auriga/desktop-workbench run dev:vue",
     "typecheck:vue": "vue-tsc -p apps/desktop-workbench/tsconfig.vue.json",
     "bench:timeline": "tsc --build packages/contract-client && node tests/bench-timeline.mjs",
-    "bench:workbench": "npm run build:candidate && playwright test --config tests/bench.config.ts",
-    "bench:soak": "npm run build:candidate && playwright test --config tests/soak.config.ts"
+    "bench:workbench": "npm run build && playwright test --config tests/bench.config.ts",
+    "bench:soak": "npm run build && playwright test --config tests/soak.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",
@@ -30,7 +27,6 @@
     "@tailwindcss/vite": "^4.3.5",
     "@vitejs/plugin-vue": "^6.1.1",
     "eslint": "^9.22.0",
-    "eslint-plugin-solid": "^0.20.1",
     "eslint-plugin-vue": "^10.13.0",
     "globals": "^16.0.0",
     "postcss": "^8.5.34",
@@ -38,7 +34,6 @@
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.26.1",
     "vite": "^6.2.2",
-    "vite-plugin-solid": "^2.11.2",
     "vitest": "^5.1.2",
     "vue-eslint-parser": "^10.5.1",
     "vue-tsc": "^3.4.1"

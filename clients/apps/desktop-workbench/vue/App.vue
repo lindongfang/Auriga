@@ -27,7 +27,7 @@ appearance.selectTheme(themes.find(id => id === root.dataset.theme) ?? "daylight
 watch(() => appearance.theme, theme => { root.dataset.theme = theme; }, { immediate: true });
 watch(() => appearance.width, width => { root.dataset.reading = String(width); }, { immediate: true });
 
-const bridge = desktopBridge();
+const bridge = desktopBridge(platform => { root.dataset.platform = platform; });
 const { nodes, error, dispose, sessions, system, nodeApi, reconnect } = startDirectory(bridge);
 const lifecycle = windowLifecycle(bridge, reconnect);
 const win = lifecycle.state;

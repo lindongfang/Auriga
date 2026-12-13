@@ -4,28 +4,15 @@
 
 [工程检查](../../docs/architecture/frontend/coding.md#工程门禁与反例)先验证扫描范围和反例。性能测量同时记录平台、版本和入口，系统级目标见[质量基线](../../docs/architecture/operations.md#3-性能与资源质量基线)。
 
-## 双入口与构建隔离
+## 单入口构建
 
-在根目录运行 `npm --prefix clients run dev:vue` 打开 `/vue.html`。默认进入示例工作台。可用 `?theme=slate&platform=macos` 模拟已保存主题和平台安全区，支持 daylight、obsidian、slate 及 windows、macos、linux。缩到 390 像素，打开左侧抽屉和搜索，键入查询后逐次按 Esc，验证清空、关闭搜索、关闭抽屉与焦点恢复。
+在仓库根目录运行 `npm --prefix clients ci` 和 `npm run check:web`。生产构建只生成 `dist/web`。检查协议包、模板、样式和生产模块图，核对旧地址不会装配模拟桥。双内核在端口 4175 访问实际产物。平台安全区使用桌面启动状态的 platform 字段。
 
-单独访问 `/vue.html?picker` 可回归搜索组件，键入“消息”应只剩一项。执行 `npm run build:web`、`npm --prefix clients run build:vue` 和 `npm --prefix clients run build:candidate` 后，可在 `clients/` 中用 `npx playwright test vue-` 复测两种内核。
+## 宿主摘要与会话管理
 
-过渡期的回退基线为 `c5ebe14a`。在独立检出中按该版本的两份锁文件安装依赖，再运行 `npm run build:web`。核对 Tauri 仍读取 `dist/web`，且用户偏好与宿主数据库格式未变。不得以预览构建成功代替安装包回退测试。
+启动页只读，授权节点另有“管理会话”入口。进入后可以对宿主发出真实写请求。实机回归只使用下述独立空目录，在“本机”点击“管理会话”，检查“新建会话”和“暂无会话”可见，再点击“返回摘要”。不要在实机回归中提交创建、删除等操作。
 
-从仓库根目录运行现有 `npm run check:web`，按受测提交记录工作区差异、平台、运行环境和实际执行的入口。建立 Vue 入口时把两套检查接入同一工作区命令及 CI。先核对命令实际覆盖的源码、测试和构建产物，避免只验证旧入口。
-
-| 检查 | 操作与通过条件 |
-|---|---|
-| 框架与类型 | Vue 组件模板、普通脚本、`script setup`、样式块和独立模块都能被相应工具识别。用故意的类型错误、非法 HTML 渲染、跨层导入及旧框架导入验证检查能在目标位置失败。旧 SolidJS 反例仍须有效 |
-| 构建目录 | 依次构建旧生产和 Vue 预览，再反向执行。核对两次构建前后另一入口的文件清单和内容，确认没有互相清空、覆盖或混入对方插件产物。Tauri 仍读取 [frontendDist](../../crates/desktop/tauri.conf.json) 指定的生产目录 |
-| 运行隔离 | 分别启动入口，在 Chromium、WebKit 检查首屏、键盘交互和卸载。对预览注入可计数传输，断言没有真实宿主请求。反复挂载与关闭后监听、订阅和快捷键回到初始数量 |
-| 内容隔离 | 检查 Vue 构建依赖图、HTML 和静态及异步分块。用别名、转导出、延迟导入模拟越界，确认 Vue 生产构建排除预览、测试数据、旧框架与兼容桥。尚未具备 Vue 生产入口时单列未验证项 |
-
-## 只读宿主候选
-
-候选启动页只读，授权节点另有“管理会话”入口。进入后可以对宿主发出真实写请求。实机回归只使用下述独立空目录，在“本机”点击“管理会话”，检查“新建会话”和“暂无会话”可见，再点击“返回摘要”。不要在实机回归中提交创建、删除等操作。
-
-在三入口构建后执行 `npm --prefix clients run test:unit -- vue-management` 和 `npm --prefix clients run test:e2e -- vue-management`。页面外注入的替身检查真实候选的调用目标与参数，写操作不会到达宿主。双内核分别用 1280×800 和 390×600 核对表单、撤权、确认框还焦、历史翻页定位及脚本注入防护。
+在正式入口构建后执行 `npm --prefix clients run test:unit -- vue-management` 和 `npm --prefix clients run test:e2e -- vue-management`。页面外注入的替身检查正式入口的调用目标与参数，写操作不会到达宿主。双内核分别用 1280×800 和 390×600 核对表单、撤权、确认框还焦、历史翻页定位及脚本注入防护。
 
 ### 普通会话输入与发送
 
@@ -37,11 +24,11 @@
 
 从当前节点活动目录的更多或右键菜单打开浏览，启动、刷新列表及仅展开菜单均不枚举外部会话。已登记标识单列。选择未登记记录后只读预览，返回时清理临时附件。空草稿可登记接管，发送接管必须手填正文。普通会话仍允许只发附件。
 
-执行 `npm --prefix clients run test:unit -- vue-external vue-prompts`，三入口构建后执行 `npm --prefix clients run test:e2e -- vue-external vue-prompts`。核对 VEXT-001 至 003 的目录、驱动、连接及附件归属，浏览器使用模拟桥，真实驱动登记、数据库不写入和远程断连另验。实机只使用隔离测试目录及可丢弃的原生测试会话。
+执行 `npm --prefix clients run test:unit -- vue-external vue-prompts`，正式入口构建后执行 `npm --prefix clients run test:e2e -- vue-external vue-prompts`。核对 VEXT-001 至 003 的目录、驱动、连接及附件归属，浏览器使用模拟桥，真实驱动登记、数据库不写入和远程断连另验。实机只使用隔离测试目录及可丢弃的原生测试会话。
 
 ### 模型、权限与推理强度
 
-运行 `npm --prefix clients run test:unit -- vue-config`，构建三入口后执行 `npm --prefix clients run test:e2e -- vue-config`。在新建会话中切换驱动并展开配置，核对默认值、高危警示及非默认选择。进入空闲会话修改模型或权限，核对单字段更新与回读。选择推理强度后发送，恢复默认再发一条，检查普通消息载荷和不同会话间的隔离。模拟桥不能证明真实模型或账号可用。
+运行 `npm --prefix clients run test:unit -- vue-config`，构建正式入口后执行 `npm --prefix clients run test:e2e -- vue-config`。在新建会话中切换驱动并展开配置，核对默认值、高危警示及非默认选择。进入空闲会话修改模型或权限，核对单字段更新与回读。选择推理强度后发送，恢复默认再发一条，检查普通消息载荷和不同会话间的隔离。模拟桥不能证明真实模型或账号可用。
 
 ### 审批与提问
 
@@ -55,7 +42,7 @@
 
 在节点管理页搜索会话，打开后输入草稿并调整左右分隔条。核对 809 和 1140 像素断点两侧的列表、详情、协作抽屉和焦点。打开任务、变更和子代理查看当前已载入记录。右键主消息或聚焦后按 Shift+F10，选择“检查消息数据”，Esc 返回来源。检查器展示客户端投影，不能还原未下发的原始载荷。
 
-运行 `npm --prefix clients run test:unit -- vue-stage`，三入口构建后运行 `npm --prefix clients run test:e2e -- vue-stage`。回归只使用合成数据和模拟桥，禁止将真实检查内容写入日志或自动截图。
+运行 `npm --prefix clients run test:unit -- vue-stage`，正式入口构建后运行 `npm --prefix clients run test:e2e -- vue-stage`。回归只使用合成数据和模拟桥，禁止将真实检查内容写入日志或自动截图。
 
 ### 文件与快照
 
@@ -77,23 +64,23 @@
 
 从节点摘要或会话侧轨点击设置，也可使用 Ctrl+, 或 ⌘+,。设置目标与会话选择相互独立。按连接权限裁剪导航，系统页接入存储、诊断和备份，未接入的功能显式提示。全局用量无数据源时不从局部历史推算。
 
-执行 `npm --prefix clients run test:unit -- vue-system vue-directory`，构建三入口后执行 `npm --prefix clients run test:e2e -- vue-system vue-directory`。VSYS-001 至 003 使用模拟桥核对权限、确认、脱敏与恢复命令引用。不得以模拟结果代替真实数据库瘦身或备份恢复证据。实机验证只用独立测试数据，终端恢复另按人工流程执行。
+执行 `npm --prefix clients run test:unit -- vue-system vue-directory`，构建正式入口后执行 `npm --prefix clients run test:e2e -- vue-system vue-directory`。VSYS-001 至 003 使用模拟桥核对权限、确认、脱敏与恢复命令引用。不得以模拟结果代替真实数据库瘦身或备份恢复证据。实机验证只用独立测试数据，终端恢复另按人工流程执行。
 
 ### 本机驱动管理
 
-运行 `npm --prefix clients run test:unit -- vue-drivers`，构建三入口后执行 `npm --prefix clients run test:e2e -- vue-drivers vue-system`。VDRV-001 至 003 在模拟桥检查目录、来源、权限、启动参数边界、回执与脱敏。在两个视口和三套主题下分别核对本机管理和远端隐藏。环境重载、程序发现与权限实际生效须在独立宿主验证，不能用日常配置试写。
+运行 `npm --prefix clients run test:unit -- vue-drivers`，构建正式入口后执行 `npm --prefix clients run test:e2e -- vue-drivers vue-system`。VDRV-001 至 003 在模拟桥检查目录、来源、权限、启动参数边界、回执与脱敏。在两个视口和三套主题下分别核对本机管理和远端隐藏。环境重载、程序发现与权限实际生效须在独立宿主验证，不能用日常配置试写。
 
 ### 网关与信任设备
 
-运行 `npm --prefix clients run test:unit -- vue-gateway`，构建三入口后执行 `npm --prefix clients run test:e2e -- vue-gateway vue-system`。VGWY-001 至 003 使用模拟桌面桥与隔离剪贴板，覆盖网关确认、配对码过期、待审降级和拒绝、推送优先、级联撤销及脱敏。真实 TLS、设备认证与撤销断线需在隔离宿主另验。严禁在验收证据中保留真实配对码、令牌和设备密钥。
+运行 `npm --prefix clients run test:unit -- vue-gateway`，构建正式入口后执行 `npm --prefix clients run test:e2e -- vue-gateway vue-system`。VGWY-001 至 003 使用模拟桌面桥与隔离剪贴板，覆盖网关确认、配对码过期、待审降级和拒绝、推送优先、级联撤销及脱敏。真实 TLS、设备认证与撤销断线需在隔离宿主另验。严禁在验收证据中保留真实配对码、令牌和设备密钥。
 
 ### 节点连接
 
-运行 `npm --prefix clients run test:unit -- vue-nodes vue-directory`，构建三入口后执行 `npm --prefix clients run test:e2e -- vue-nodes vue-directory`。VNOD-001 至 003 使用合成码与模拟桌面节点池，核对粘贴预检、自连拦截、待审串行轮询、过期回执隔离、断开重连、移除及恢复探活。真实设备与 TLS 需隔离复验，禁止在输出保留配对凭据。
+运行 `npm --prefix clients run test:unit -- vue-nodes vue-directory`，构建正式入口后执行 `npm --prefix clients run test:e2e -- vue-nodes vue-directory`。VNOD-001 至 003 使用合成码与模拟桌面节点池，核对粘贴预检、自连拦截、待审串行轮询、过期回执隔离、断开重连、移除及恢复探活。真实设备与 TLS 需隔离复验，禁止在输出保留配对凭据。
 
 ### 关窗与本机宿主
 
-运行 `npm --prefix clients run test:unit -- vue-lifecycle vue-directory`，构建三入口后执行 `npm --prefix clients run test:e2e -- vue-lifecycle vue-directory`。VWIN-001 至 003 模拟壳层关窗拦截、停机受理及断线和显式重连，确认权限切换、旧订阅隔离和监听释放。真实主窗口、三平台宿主与退出流程单独验证，禁止对日常宿主执行停机演练。
+运行 `npm --prefix clients run test:unit -- vue-lifecycle vue-directory`，构建正式入口后执行 `npm --prefix clients run test:e2e -- vue-lifecycle vue-directory`。VWIN-001 至 003 模拟壳层关窗拦截、停机受理及断线和显式重连，确认权限切换、旧订阅隔离和监听释放。真实主窗口、三平台宿主与退出流程单独验证，禁止对日常宿主执行停机演练。
 
 在 Windows 仓库根目录执行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -Lifecycle`。脚本会重建候选目录，等浏览器回归和采样结束后再运行，避免预览服务读取正在替换的资源。无需账号，不与 `-RealCodex`、`-Interaction` 或 `-Model` 混用。
 
@@ -105,7 +92,7 @@
 
 ## 本机前端偏好
 
-运行 `npm --prefix clients run test:unit -- vue-preferences` 与三入口构建后的 `npm --prefix clients run test:e2e -- vue-preferences vue-appearance vue-settings vue-sidebar`。VPREF-001 和 VPREF-002 使用合成数据，核对缺失、损坏、存储拒绝和重开恢复。切换节点，分别取消、模拟创建失败、重连后交付旧回执和成功创建。仅当前连接新建成功才更新列表。本机新键优先，旧键保持不变。远端不访问持久化目录，断连、撤权、移除、换代或重载后列表为空。Windows 运行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1`，使用同一隔离 WebView 配置，在旧版选定三类偏好，升级后核对并修改，回退核对旧侧栏，再次升级验证新值。
+运行 `npm --prefix clients run test:unit -- vue-preferences` 与正式入口构建后的 `npm --prefix clients run test:e2e -- vue-preferences vue-appearance vue-settings vue-sidebar`。VPREF-001 和 VPREF-002 使用合成数据，核对缺失、损坏、存储拒绝和重开恢复。切换节点，分别取消、模拟创建失败、重连后交付旧回执和成功创建。仅当前连接新建成功才更新列表。本机新键优先，旧键保持不变。远端不访问持久化目录，断连、撤权、移除、换代或重载后列表为空。Windows 运行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1`，使用同一隔离 WebView 配置，在旧版选定三类偏好，升级后核对并修改，回退核对旧侧栏，再次升级验证新值。
 
 ### 会话命令中心
 
@@ -155,14 +142,14 @@
 
 运行 `npm --prefix clients run test:unit -- -t VTLM` 和 `npm --prefix clients run test:e2e -- vue-timeline`。单测用一万行历史与同一条目的一百次连续更新，检查协议通知、实际刷新行、无全量读回及稳定解析块。双内核用变高消息验证 80 行展示窗口，核对前插和内容变高前后的可见消息及位置，检查跟底和返回最新。复制成功和拒绝由浏览器替身注入，不能证明系统剪贴板可用。审批裁决及真实驱动另行验收。
 
-在根目录执行 `npm --prefix clients run build:candidate`。候选输出至桌面包下的 `dist/vue-candidate`。三份产物由构建测试正序和逆序逐次比对。浏览器测试从 4175 端口加载实际候选，分别验证无宿主及页面外注入的 Tauri API 替身。后者只验证客户端。
+在根目录执行 `npm run build:web`。浏览器检查从 4175 端口加载 `dist/web`，覆盖无宿主与模拟桥。
 
-在安装了桌面工具链的 Windows 上，使用独立 PowerShell 进程执行下列命令。临时配置只对该进程生效。不要复用日常数据目录。首次编译时确保已完成候选构建。
+在安装了桌面工具链的 Windows 上，使用独立 PowerShell 进程执行下列命令。临时配置只对该进程生效。不要复用日常数据目录。首次编译时确保已完成生产构建。
 
 ```powershell
 $run = Join-Path (Get-Location) "testing/runs/connect-vue-workbench"
 $dir = Join-Path $run (New-Guid).ToString()
-$env:TAURI_CONFIG = '{"build":{"frontendDist":"../../clients/apps/desktop-workbench/dist/vue-candidate"}}'
+$env:TAURI_CONFIG = $null
 cargo build -p auriga-node -p auriga-desktop --bin auri-desktop --bin auri --locked --target-dir "$run/target"
 if ($LASTEXITCODE -ne 0) { throw "桌面壳编译失败" }
 try {
@@ -206,7 +193,7 @@ pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -Workspac
 pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1
 ```
 
-默认流程使用模拟 Codex。脚本从固定提交 `1bba6602` 导出客户端、Rust 工作区、补丁和锁文件。按旧锁文件离线安装客户端依赖（需本机 npm 缓存）。旧版使用导出的宿主，候选使用当前宿主，分别使用独立构建目录。旧版写会话与历史并创建控制库备份，Vue 读取后新建第二个会话，旧版回退读取，再次升级复查。每阶段停机后以只读方式检查两份库、会话身份、事件摘要和备份，发现版本或内容变化即失败。该流程针对两份库版本均为 6 的兼容基线。换宿主或库版本需重新确认兼容条件。
+默认流程使用模拟 Codex。脚本从固定提交 `1e0a75bb` 导出客户端、Rust 工作区、补丁和锁文件。按旧锁文件离线安装客户端依赖（需本机 npm 缓存）。旧版使用导出的宿主，候选使用当前宿主，分别使用独立构建目录。旧版写会话与历史并创建控制库备份，Vue 读取后新建第二个会话，旧版回退读取，再次升级复查。每阶段停机后以只读方式检查两份库、会话身份、事件摘要和备份，发现版本或内容变化即失败。该流程针对控制库 v7、历史库 v6 的兼容基线。换宿主或库版本需重新确认兼容条件。
 
 真实模式需本机已登录的 Codex 和明确授权的测试模型。在 PowerShell 中将 `$TestModel` 设为用户已选且本机确实列出的模型，再运行以下命令。省略 `-Model` 沿用当前默认配置。请求会消耗模型额度，并在本机 Codex 产生独立原生测试记录。不要复制认证文件或更改日常设置。
 
@@ -281,7 +268,7 @@ pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -RealCode
 
 **长时间运行与回收**
 
-从根目录运行 `npm --prefix clients run bench:soak`，复用上面的候选构建和端口。不要与短时采样同时启动。两个内核并行，每个内核在同一页预热一段，再连续运行 30 段，每段至少 10 秒。循环次数随机器速度变化。见[回收测试](../../clients/tests/bench-soak.ts)和[合成桥](../../clients/tests/bench-bridge.ts)。
+从根目录运行 `npm --prefix clients run bench:soak`，复用上面的生产构建和端口。不要与短时采样同时启动。两个内核并行，每个内核在同一页预热一段，再连续运行 30 段，每段至少 10 秒。循环次数随机器速度变化。见[回收测试](../../clients/tests/bench-soak.ts)和[合成桥](../../clients/tests/bench-bridge.ts)。
 
 1. 固定两份各 1 万条的历史。保留主会话订阅，翻到上一组 80 条，滚动后替换末条内容，核对阅读锚点偏移小于 2 像素。回到最新后停止并恢复跟随，检查续接代际和序号。切到第二个会话，停止跟随再切回，核对草稿、主子审批总数和末条内容。第一份历史只读一次，第二份每次重新读取。
 2. 每轮用弱引用记录两组各一个消息节点和第二个阅读区。弱引用不阻止对象被回收。每段末请求两次垃圾回收，记录首次存活数 firstLive。若仍有存活，保留原样本，每隔 250 毫秒再等两帧并请求回收，最多复查 3 次，记录重试数 retries 和最终存活数 live。最终存活数必须为零。检查桥接监听和回调数不变、跟随次数与历史请求数符合预期。只保留当前段的样本，最终停止后活动流归零。
@@ -317,19 +304,15 @@ Windows 可改用 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-so
 
 ## 原生启动采样
 
-根目录先运行 `npm --prefix clients run build:candidate`，再运行 `node testing/suites/desktop-workbench/vue-startup.mjs`。脚本只向本次 Cargo 构建传入候选目录，使用实际编译产物和隔离数据目录。三平台 CI 运行调试版冷启动、预热和热附着，Linux 需要虚拟显示环境。每组结束后停止该组宿主。
+根目录先运行 `npm --prefix clients run build`，再运行 `node testing/suites/desktop-workbench/vue-startup.mjs`。脚本使用 Tauri 默认资源目录，使用实际编译产物和隔离数据目录。三平台 CI 运行调试版冷启动、预热和热附着，Linux 需要虚拟显示环境。每组结束后停止该组宿主。
 
 性能验收单独串行运行 `node testing/suites/desktop-workbench/vue-startup.mjs --release`。按 DESK-003 执行五次全新目录冷启动，一次预热和五次同宿主热附着。输出单位为毫秒，冷启动到首次请求启动状态、含退出的进程总时长中位数均应不超过 1500，热附着握手中位数不超过 300。启动请求不代表会话历史已渲染。
 
 ## 旧前端清退与版本回退
 
-清退前可在仓库根目录运行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-only.ps1`。需要本机 npm 离线缓存、已安装的双内核浏览器和空闲端口 4175。脚本从 HEAD 向 `testing/runs/` 导出 Vue、协议包、共享解析器及 Vue 回归，排除旧源码和开发预览用例（vue-preview、vue-workbench 和仅挂载预览 SessionPicker 的 vue-component）。在隔离目录将候选配置改作唯一入口，重新生成锁文件，干净安装后构建到 `dist/web`，检查旧框架依赖和产物标记，再执行单测与双内核测试。保留导出目录供复核。该演练不验证桌面安装包，也不替代正式删除后的整仓检查。
-
-附加 `-NativeRelease` 时还会导出相同提交的 Rust 工作区，直接使用 Tauri 配置的 `dist/web`，不覆写资源目录。需要可构建桌面外壳的本机环境。可将 `CARGO_TARGET_DIR` 设为隔离测试构建缓存的绝对路径。启动脚本检查旧源码和开发预览目录不存在，测量 5 次冷启动与 5 次热附着。计时只覆盖启动状态与退出，不能据此推断会话内容已渲染。
-
-在 Windows 复用上述制品时，先将 `CARGO_TARGET_DIR` 设为仓库内 `testing/runs/vue-native-loop/target` 的绝对路径。单入口验收结束后记录其中 `release/auri-desktop.exe` 的 SHA-256。运行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -StandaloneDesktopHash <受测哈希>`。仅对本次可信构建执行，保留同批次的 `auri.exe`。脚本复核复制前后桌面哈希，记录 CLI 哈希，搭配旧版本的模拟驱动执行四阶段验证。此选项不可与真实模型、生命周期或工作树专项混用。
+在 Windows 复用上述 Release 制品时，先将 `CARGO_TARGET_DIR` 设为仓库内 `testing/runs/vue-native-loop/target` 的绝对路径。单入口验收结束后记录其中 `release/auri-desktop.exe` 的 SHA-256。运行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -StandaloneDesktopHash <受测哈希>`。仅对本次可信构建执行，保留同批次的 `auri.exe`。脚本复核复制前后桌面哈希，记录 CLI 哈希，搭配旧版本的模拟驱动执行四阶段验证。此选项不可与真实模型、生命周期或工作树专项混用。
 
 1. 从受测版本干净安装依赖并构建。核对工作区清单、锁文件和实际依赖树，追踪 `solid-js`、`@kobalte/core`、`vite-plugin-solid`、`eslint-plugin-solid` 的残留来源。检查旧 JSX 配置、样式、入口参数、预览脚本和兼容分支。区分历史记录与仍生效的工程引用。
-2. 检查生产模块图及完整产物，包括懒加载分块、静态资源和实际安装包。启动正式根入口并尝试旧预览参数，确认只能进入正式 Vue 应用或受控拒绝，不能装配旧 UI 或模拟宿主。
+2. 检查生产模块图及完整产物，包括懒加载分块、静态资源和Release 可执行文件，启用打包后另验安装器。启动正式根入口并尝试旧预览参数，确认只能进入正式 Vue 应用或受控拒绝，不能装配旧 UI 或模拟宿主。
 3. 逐场景检查新实现、替代测试、旧源码和测试去向。核对三平台宿主的启动、重连、关窗与偏好迁移。独立记录性能、安全、驱动和验收证据，未执行的平台不能记为通过。
 4. 在隔离测试数据上从已记录的旧版本升级，再按已验证的版本与数据兼容条件回退。核对旧版本可启动、用户数据仍可访问、重新升级不重复迁移。若数据格式不兼容，先验证匹配版本的测试备份恢复路径，禁止用用户实际数据试验降级。回退依赖旧版本制品，不在新应用内保留第二套前端。

@@ -39,22 +39,22 @@ function checkEdge(file, spec, symbols, files, ports, report) {
     report("markdown dependency");
     return;
   }
-  const old = file.startsWith("src/");
+  if (file.startsWith("src/")) report("framework");
   const from = layer(file);
   if (/^(solid-js|@kobalte\/)/.test(spec)) {
-    if (!old) report("framework");
+    report("framework");
     return;
   }
   if (/^(vue|@vue\/|@lucide\/|pinia)/.test(spec)) {
-    if (old || ["backend", "actions", "services", "shared", "runtime"].includes(from)) report("framework");
+    if (["backend", "actions", "services", "shared", "runtime"].includes(from)) report("framework");
     return;
   }
   if (spec.startsWith("@tauri-apps/")) {
-    if (!old && !(from === "backend" || (from === "services" && spec === "@tauri-apps/api/window"))) report("host");
+    if (!(from === "backend" || (from === "services" && spec === "@tauri-apps/api/window"))) report("host");
     return;
   }
   if (spec.startsWith("@auriga/contract-client")) {
-    if (old) return;
+
     if (spec !== "@auriga/contract-client" || (from !== "backend" &&
       (from !== "models" || !symbols.length || symbols.some(({ name, type }) =>
         !projections.has(name) && !(type && exportsOfContract.has(name)))))) report("contract");
@@ -72,21 +72,19 @@ function checkEdge(file, spec, symbols, files, ports, report) {
   const target = [path, base + ".ts", base + ".tsx", base + ".vue", base + "/index.ts", base + "/index.tsx"]
     .find((candidate) => files.has(candidate));
   if (!target) {
-    if (!old || spec.startsWith("@/") || path.startsWith("vue/")) report("unresolved " + spec);
+    report("unresolved " + spec);
     return;
   }
   if (/^markdown\/(parser|highlight)\.ts$/.test(target)) return target;
-  if (target === "code/density.ts" && (file === "src/components/timeline/density.ts" ||
-      file.startsWith("vue/features/timeline/"))) return target;
-  if (target === "code/diff-engine.ts" && (file === "src/components/code/diff-engine.ts" ||
-      file.startsWith("vue/features/") || from === "models")) return target;
-  if (target.startsWith("src/") !== old) report("framework");
-  if (old) return;
+  if (target === "code/density.ts" && file.startsWith("vue/features/timeline/")) return target;
+  if (target === "code/diff-engine.ts" && (file.startsWith("vue/features/") || from === "models")) return target;
+  if (target.startsWith("src/")) report("framework");
+
   const to = layer(target);
   if (["shell", "features"].includes(from) && to === "models" && target !== "vue/models/index.ts")
     report("private model");
-  if (from !== "dev" && /\/(dev|fixtures|__tests__|mock-transport)(\/|\.)/.test(target)) report("preview");
-  if (from !== "dev" && from !== to && !allowed[from]?.includes(to)) report("layer " + to);
+  if (/\/(dev|fixtures|__tests__|mock-transport)(\/|\.)/.test(target)) report("preview");
+  if (from !== to && !allowed[from]?.includes(to)) report("layer " + to);
   if (from === "actions" && ["backend", "services"].includes(to) &&
       (!/^vue\/(backend\/api|services\/platform)\/index\.ts$/.test(target) ||
        !symbols.length || symbols.some(({ name }) => !ports.get(target)?.has(name)))) report("raw port");
@@ -125,10 +123,8 @@ export function inspectSources(files, ports = new Map([["vue/backend/api/index.t
         });
         return;
       }
-      if (!file.startsWith("src/")) {
-        const rules = [...FORBIDDEN_HTML_SINKS, ...FORBIDDEN_NATIVE_SELECT, { name: "v-html", re: /\bv-html\b/i }];
-        for (const { line, rule } of findViolations(text, rules, file)) report(rule, line);
-      }
+      const rules = [...FORBIDDEN_HTML_SINKS, ...FORBIDDEN_NATIVE_SELECT, { name: "v-html", re: /\bv-html\b/i }];
+      for (const { line, rule } of findViolations(text, rules, file)) report(rule, line);
       if (kind === "template") {
         const compiled = compileTemplate({ source: text, filename: file, id: "scan" });
         if (compiled.errors.length) report("template parse");

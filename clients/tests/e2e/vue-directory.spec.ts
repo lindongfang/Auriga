@@ -3,8 +3,10 @@ import { expect, test } from "@playwright/test";
 const url = "http://127.0.0.1:4175/";
 
 test("VCON-007 无桥禁止回退到预览", async ({ page }) => {
-  for (const view of ["", "sidebar", "conversation", "composer", "inspector", "settings", "shell"]) {
-    await page.goto(view ? url + "?" + view + "-preview=1" : url);
+  for (const view of ["", "smoke", "picker", "sidebar", "conversation", "composer", "inspector", "settings", "shell"]) {
+    const path = view === "smoke" ? "/?smoke=1" : view === "picker" ? "/vue.html?picker" : view ? "/?" + view + "-preview=1" : "/";
+    const response = await page.goto(new URL(path, url).href);
+    if (view === "picker" && response?.status() === 404) continue;
     await expect(page.getByRole("alert")).toHaveText("桌面宿主不可用");
     await expect(page.locator("section")).toHaveCount(0);
     expect(await page.evaluate(() => "__TAURI_INTERNALS__" in window)).toBe(false);

@@ -4,12 +4,12 @@
 
 # Auriga
 
-**Auriga**（CLI 命令：`auri`）是面向个人的跨平台（**Windows、macOS、Linux**）单节点 Harness 控制面平台，统一接入 Codex、Pi、Google Antigravity（`agy`）及兼容 ACP（Agent Client Protocol）的外部 Harness。系统采用「单一 Rust 原生宿主 + Tauri v2 桌面工作台（SolidJS + TypeScript）+ 免配证书纯协议远程网关」架构；外部移动端与推送服务通过公开客户端协议接入，本仓库不内置网页伴侣端。
+**Auriga**（CLI 命令：`auri`）是面向个人的跨平台（**Windows、macOS、Linux**）单节点 Harness 控制面平台，统一接入 Codex、Pi、Google Antigravity（`agy`）及兼容 ACP（Agent Client Protocol）的外部 Harness。系统采用「单一 Rust 原生宿主 + Tauri v2 桌面工作台（Vue 3 + TypeScript）+ 免配证书纯协议远程网关」架构；外部移动端与推送服务通过公开客户端协议接入，本仓库不内置网页伴侣端。
 
 - **统一会话与主子会话树调度**：围绕用户控制的宿主节点串行定序主/子会话与多连接协同，支持空闲卸载与恢复。
 - **严格权限审批与可信接入**：覆盖本机 Owner 通道校验、远程设备配对信任账本与可审计权限审批。
 - **永久展示快照与一致性备份**：本地分置存储结构化历史展示快照、大载荷附件与 `auri backup` 备份恢复能力。
-- **桌面工作台与加密远程接入**：提供三栏多节点桌面工作台、Direct TLS 1.3 纯协议远程网关及端到端加密的远程注意摘要。
+- **桌面工作台与加密远程接入**：提供五区多节点桌面工作台、Direct TLS 1.3 纯协议远程网关及端到端加密的远程注意摘要。
 
 [项目文档索引](docs/README.md)按任务列出架构依据、专项方案和测试入口。
 
@@ -39,11 +39,9 @@ npm run check
 常用分项脚本：
 
 - `npm run check:spec`：OpenSpec 规格、文档相对链接与测试套件结构校验
-- `npm run check:web`：双入口类型检查、单元测试、安全扫描、双顺序构建与 Chromium、WebKit 回归
-- `npm --prefix clients run dev:vue`：打开 [Vue 五区工作台预览](clients/apps/desktop-workbench/vue.html)。按 Ctrl/⌘+K 搜索，左下角切换主题。发送和确认只更新当前页示例，刷新后重置
-- `npm --prefix clients run build:vue`：构建到桌面包的 `dist/vue-preview/`，不改变 Tauri 加载的 SolidJS 生产目录
+- `npm run check:web`：Vue 类型检查、单元测试、安全扫描、单入口构建与 Chromium、WebKit 回归
 - `npm run check:rust`：Rust 工作区格式、Clippy、单元测试、架构依赖边界与契约漂移检查
-- `npm run build:web`：构建 `clients/` 前端产物
+- `npm run build:web`：构建 Vue 正式入口到 `clients/apps/desktop-workbench/dist/web/`
 - `npm run build:rust`：先构建前端产物，再编译 Rust 全工作区（含 `auri` 和 `auri-desktop`）
 - 单独验证桌面前先构建前端及同目录的守护命令和测试替身，执行 `npm run build:web`、`cargo build -p auriga-node --bin auri --locked`、`cargo test -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run --locked`，再运行 `cargo test -p auriga-desktop --locked`。嵌入用法见[节点示例](crates/node/examples/embedded.rs)。
 - 独立扩展接口示例运行 `cargo run -p auriga-extension --example subscriber --locked`。节点内置 `counter`（三类状态）和 `completion-counter`（仅回合完成），默认关闭，仅做进程内计数。授权方式见[只读扩展管理](docs/architecture/protocol.md#只读扩展管理)。
@@ -71,7 +69,7 @@ cargo run -p auriga-node --bin auri -- stop --data-dir ./tmp-auri/data
 | 位置 | 用途 |
 |---|---|
 | [Cargo.toml](Cargo.toml) / `crates/` | 14-Crate Rust 后端工作区（契约、三平台原语、客户端、工作空间、驱动接口、驱动运行库、ACP 驱动、控制存储、展示快照、控制面、远程网关、只读扩展、`auriga-node` / `auri` 和 `auriga-desktop` / `auri-desktop`） |
-| [clients/](clients/package.json) | 2-Package 桌面前端工作区（`@auriga/contract-client` 协议客户端内核与 `@auriga/desktop-workbench` 工作台，当前使用 SolidJS，见 [Vue 重构方案](docs/plans/frontend-refactor/overview.md)与[迁移对照表](docs/plans/frontend-refactor/mapping.md)） |
+| [clients/](clients/package.json) | 2-Package 桌面前端工作区（`@auriga/contract-client` 协议客户端内核与 `@auriga/desktop-workbench` 工作台，使用 Vue 3，见[前端架构](docs/architecture/frontend/overview.md)） |
 | `assets/brand/` | 品牌矢量标志与桌面图标矢量源文件 |
 | [docs/](docs/README.md) | 长期架构、阶段性方案、产品原型及各文档维护范围 |
 | `openspec/` | OpenSpec 变更流程配置（[config.yaml](openspec/config.yaml)）、模板与长期行为规格（`specs/`） |
