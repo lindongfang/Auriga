@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | e952cb5c 与六产物，PV1 通过，独立 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | passed | 843eb7a1b71da3ed7028de6566e05ff9a780d859，R1 销单，R2 通过，独立验收通过 |
 
 ## Main E2E
 
@@ -54,8 +54,15 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VNOD-R1-01 | reviewer | major | db83e008 | 重配旧授权和隔离连接回执 | 843eb7a1 | closed | 原审复核、双内核通过 |
+| VNOD-R1-02 | reviewer | major | db83e008 | 令牌空白与备注校验 | 1464602d | closed | 原审复核、双内核通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VNOD-001 | tester | 843eb7a1b71da3ed7028de6566e05ff9a780d859 | passed | 粘贴预检 |
+| VNOD-002 | tester | 843eb7a1b71da3ed7028de6566e05ff9a780d859 | passed | 待审轮询与回执 |
+| VNOD-003 | tester | 843eb7a1b71da3ed7028de6566e05ff9a780d859 | passed | 连接、移除与探活 |
+
+独立验收 db83e008 PV1、PV2 通过（19 边界、495 单测、2 构建、328 双内核、另补 4 项），1464602d 增量单测 70、双内核 28，843eb7a1 增量单测 58、双内核 12 通过。见 testing/runs/connect-vue-nodes/tester-*。仅模拟桥，未真实配对。
