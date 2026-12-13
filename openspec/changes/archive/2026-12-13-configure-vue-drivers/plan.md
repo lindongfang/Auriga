@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | 5c31c28e 与六产物，PV1 通过，独立 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | passed | cc871e7684629a5afd9e0e2f1949683526033ce8，R1 销单，R2 通过，独立验收通过 |
 
 ## Main E2E
 
@@ -54,8 +54,14 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VDRV-R1-01 | reviewer | major | f20839fa | 驱动写入时断连未提示 | cc871e76 | closed | 原审复核、双内核通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VDRV-001 | tester | cc871e7684629a5afd9e0e2f1949683526033ce8 | passed | 本机授权 |
+| VDRV-002 | tester | cc871e7684629a5afd9e0e2f1949683526033ce8 | passed | 目录添加与参数边界 |
+| VDRV-003 | tester | cc871e7684629a5afd9e0e2f1949683526033ce8 | passed | 移除、重载与断连 |
+
+独立验收 f20839fa PV1、PV2 通过（19 边界、456 单测、2 构建、300 双内核），cc871e76 增量单测 44、双内核 32 通过。见 testing/runs/configure-vue-drivers/tester-*.log。仅模拟桥，未操作真实驱动。
