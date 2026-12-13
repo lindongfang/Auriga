@@ -56,31 +56,6 @@ impl ExternalAuthUrlError {
             Self::NonAsciiHost => "non_ascii_host",
         }
     }
-
-    /// 返回面向用户展示的脱敏中文说明（不含原始 URL）。
-    #[must_use]
-    pub const fn safe_summary(self) -> &'static str {
-        match self {
-            Self::Empty => "外部授权请求缺少目标链接，已安全取消。",
-            Self::TooLong => "外部授权链接长度超出安全上限，已安全拦截。",
-            Self::ControlOrWhitespace => "外部授权链接包含非法控制字符或空白字符，已安全拦截。",
-            Self::ContainsBackslash => "外部授权链接包含反斜杠字符，已安全拦截。",
-            Self::UnsupportedScheme => {
-                "外部授权链接使用了不受支持的危险协议（仅允许 https:// 或本机 http://localhost），已安全拦截。"
-            }
-            Self::MissingOrInvalidHost => "外部授权链接缺少合法域名或 IP 主机，已安全拦截。",
-            Self::UserinfoForbidden => {
-                "外部授权链接包含敏感身份前缀（@），存在钓鱼风险，已安全拦截。"
-            }
-            Self::DisallowedHttpHost => {
-                "非加密 http:// 外部授权链接仅限本机回环地址（localhost / 127.0.0.1 / [::1]），已安全拦截。"
-            }
-            Self::InvalidPort => "外部授权链接包含非法端口号，已安全拦截。",
-            Self::NonAsciiHost => {
-                "外部授权链接主机名包含非 ASCII 字符，存在同形欺骗风险，已安全拦截。"
-            }
-        }
-    }
 }
 
 impl fmt::Display for ExternalAuthUrlError {
@@ -226,6 +201,43 @@ fn truncate_utf8_with_ellipsis(input: &str, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_url_reason_codes_are_stable() {
+        for (reason, code) in [
+            (ExternalAuthUrlError::Empty, "empty_url"),
+            (ExternalAuthUrlError::TooLong, "url_too_long"),
+            (
+                ExternalAuthUrlError::ControlOrWhitespace,
+                "control_or_whitespace",
+            ),
+            (
+                ExternalAuthUrlError::ContainsBackslash,
+                "contains_backslash",
+            ),
+            (
+                ExternalAuthUrlError::UnsupportedScheme,
+                "unsupported_scheme",
+            ),
+            (
+                ExternalAuthUrlError::MissingOrInvalidHost,
+                "missing_or_invalid_host",
+            ),
+            (
+                ExternalAuthUrlError::UserinfoForbidden,
+                "userinfo_forbidden",
+            ),
+            (
+                ExternalAuthUrlError::DisallowedHttpHost,
+                "disallowed_http_host",
+            ),
+            (ExternalAuthUrlError::InvalidPort, "invalid_port"),
+            (ExternalAuthUrlError::NonAsciiHost, "non_ascii_host"),
+        ] {
+            assert_eq!(reason.reason_code(), code);
+            assert_eq!(reason.to_string(), code);
+        }
+    }
 
     #[test]
     fn accepts_valid_https_and_loopback_http_urls_and_redacts_debug() {

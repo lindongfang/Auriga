@@ -79,6 +79,8 @@ flowchart BT
   2. **L2 协议方言引擎（`src/engines/acp/`、`src/engines/codex_app_server/`）**：横向平铺各协议方言客户端引擎（标准 ACP v1/v2 与原生 `codex app-server` v2），各自内部物理收口专属 `elicitation.rs` 与 `error.rs` 线结构/错误判定；顶部 `src/elicitation.rs` 与 `src/error.rs` 仅维护协议中立抽象与 `DriverErrorHint`。严格遵守 [Harness 管控原则](harness.md)（[ADR-0028](../decisions.md)），实现双阶段握手、多 `threadId` 路由器、审批原生决策 JSON 原文盲透传与零私加非入口参数；
 - **边界红线**：仅依赖 `auriga-platform`，不耦合上行客户端 `auriga-protocol`；完整保留协议定义的结构化内容、未知扩展字段与原始大数词法，未知或不支持能力明确报错，绝不静默丢弃或降级拼接为纯文本。
 
+外部授权链接被拒绝时，[ACP 协议层](../../../crates/harness-protocol/src/engines/acp/external_auth.rs)只提供结构化错误和稳定原因码。[运行时审批适配器](../../../crates/harness-runtime/src/harness_adapter/drivers/acp/approvals.rs)根据错误枚举生成脱敏中文提示，按主子会话归属投递诊断事件。提示转换不接收原始链接。
+
 ### 2.4 `auriga-transcript-store`（[crates/transcript-store](../../../crates/transcript-store/Cargo.toml)）
 - **核心职责**：管理宿主本地应用数据目录下的结构化历史展示快照库（`transcript.db`）与 `blobs/` 大载荷存储。通过独立专用系统写线程接收流式增量并执行内存时间窗批量合并落盘（Write Coalescing），同事务维护 `session_subagents` 侧表（支撑跨页 O(1) 还原委派卡片）与会话级 `active_dirty_sessions` 活跃脏表（精准隔离异常断电缺口）；提供零进程开销的历史首屏读取、轮次分页查询、手动删除硬清理（配合 `incremental_vacuum`）与受租约管理的 `Blob` 读写。
 - **边界红线**：仅依赖 `auriga-protocol` 与 `auriga-platform`（目录及文件原语），严禁依赖 `auriga-control-plane`；只原样消费上游签发的 `TimelineEventStamp`，绝不自行分配代际或序号；队列满或磁盘异常时通过 `has_write_gap` 标记优雅降级，不阻塞上游会话执行。
