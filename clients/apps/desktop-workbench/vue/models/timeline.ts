@@ -1,6 +1,10 @@
 import { shallowReactive } from "vue";
 import { TimelineIndex, type SessionTimelineState } from "@auriga/contract-client";
 
+export function feedMap<T>() {
+  return shallowReactive(new Map<string, T>());
+}
+
 export type History = SessionTimelineState;
 export type Message = History["mainItems"][number];
 export type Generation = History["generation"];

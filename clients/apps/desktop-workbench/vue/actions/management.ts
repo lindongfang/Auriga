@@ -252,6 +252,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
         }
         state.submitting = false;
         state.warning = "";
+        state.navigation++;
         state.feedback = "已创建独立会话";
         void read(next);
         return;
@@ -342,6 +343,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
       if (!valid() || (archived && activeRows().some(r => r.sessionId === row.sessionId))) return false;
       const target = rows.find(r => r.sessionId === row.sessionId && r.generation === row.generation);
       if (!target) return false;
+      state.navigation++;
       if (source?.sessionId === target.sessionId && state.archived === archived) return true;
       state.archived = archived;
       state.archives = archived ? rows : [];
@@ -366,7 +368,12 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     },
     files: api.files, read: api.readFile, patch: api.patch,
   };
-  return { state, review, commandSession, external, browse, get turn() { return turn; }, get approvals() { return approvals; },
+  function timelineFor(id: string) {
+    if (state.archived) return;
+    if (state.selected?.sessionId === id) return state.timeline;
+    return feeds.get(id)?.model;
+  }
+  return { state, timelineFor, review, commandSession, external, browse, get turn() { return turn; }, get approvals() { return approvals; },
     dispose, reconcile, read, toggle, reload, list, edit, submit,
     cancel() { if (!state.submitting) state.editor = null; },
     back() { if (!state.submitting) clear(); },

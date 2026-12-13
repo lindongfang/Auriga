@@ -2,7 +2,9 @@
 import { useAppearance } from "../models";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import CommandCenter from "./CommandCenter.vue";
-import { Search, Settings, ArrowLeft, Archive, Files, Bot, ListChecks, Palette, Folder, PanelRight, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
+import { filters } from "../shared/sidebar";
+import { sidebar } from "./sidebar";
+import { Pin, ChevronDown, ChevronRight, Search, Settings, ArrowLeft, Archive, Files, Bot, ListChecks, Palette, Folder, PanelRight, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
 import { SessionEditor, ExternalBrowser, type Management } from "../features/sessions";
 import type { DirectoryNode } from "../shared/directory";
 import { TimelineReader } from "../features/timeline";
@@ -63,22 +65,14 @@ const pages = [{ name: "文件", icon: Folder }, { name: "任务", icon: ListChe
 watch(() => geometry.value.dockRight, docked => {
   if (!docked && page.value) void nextTick(() => root.value?.querySelector<HTMLElement>(".stage button")?.focus());
 });
-const rows = computed(() => (s.archived ? s.archives : props.node.sessions).filter(row =>
-  (row.title || "未命名会话").toLowerCase().includes(search.value.trim().toLowerCase())));
-const groups = computed(() => {
-  const map = new Map<string, (typeof rows.value)[number][]>();
-  for (const row of rows.value) {
-    const path = row.workspacePath ?? "";
-    if (!map.has(path)) map.set(path, []);
-    map.get(path)!.push(row);
-  }
-  return [...map];
-});
+const { prefs, priority, filter, labels, groups, directories, collapsed, toggleAll, view, choose, select, reveal, showCurrent } =
+  sidebar(() => props.node, props.actions, search);
+watch(() => s.navigation, () => { reveal(); showCurrent(root.value); });
 const menu = ref("");
 let more: HTMLElement | undefined;
 function optionsFor(path: string, event: Event) {
   if (!(event.currentTarget instanceof HTMLElement) || external.pending) return;
-  more = event.currentTarget.querySelector<HTMLButtonElement>("button[aria-expanded]") ?? event.currentTarget;
+  more = event.currentTarget.querySelector<HTMLButtonElement>("button.more") ?? event.currentTarget;
   more.focus();
   menu.value = path;
   void nextTick(() => root.value?.querySelector<HTMLElement>(".import")?.focus());
@@ -158,7 +152,7 @@ function switchStage() {
 }
 function activated() {
   commands.value = false;
-  search.value = "";
+  reveal();
   closeStage();
   void nextTick(() => detail.value?.focus());
 }
@@ -218,31 +212,51 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
           <button class="primary new" :disabled="s.listing || s.submitting" @click="edit($event, 'create')"><Plus />新建会话</button>
           <input v-model="search" type="search" placeholder="搜索当前节点" aria-label="搜索当前节点"
                  @keydown.esc.stop="!$event.isComposing && (search ? search = '' : back())" />
-          <nav aria-label="会话筛选">
-            <button :aria-pressed="!s.archived" @click="actions.list(false)">进行中</button>
-            <button :aria-pressed="s.archived" @click="actions.list(true)"><Archive />已归档</button>
+          <nav aria-label="侧栏视图" class="views">
+            <button :aria-pressed="!s.archived && !priority" @click="view('tree')">层级树</button>
+            <button :aria-pressed="priority" @click="view('priority')">状态优先级</button>
+            <button :aria-pressed="s.archived" @click="view('archive')"><Archive />已归档</button>
+          </nav>
+          <nav v-if="!s.archived" aria-label="会话筛选" class="views filters">
+            <button v-for="item in filters" :key="item" :aria-pressed="filter === item" @click="choose(item)">{{ item }}</button>
           </nav>
           <p v-if="s.warning" role="alert">{{ s.warning }}</p>
           <p v-if="s.feedback" role="status">{{ s.feedback }}</p>
           <p v-if="s.listing">正在读取列表…</p>
-          <p v-else-if="!rows.length && search">没有匹配的会话</p>
-          <p v-else-if="!rows.length && !s.warning">{{ s.archived ? "暂无归档会话" : "暂无会话" }}</p>
-          <div v-for="[path, sessions] in groups" :key="path">
-            <div v-if="path" class="directory" @contextmenu.prevent="!s.archived && optionsFor(path, $event)">
-              <strong :title="path">{{ path }}</strong>
-              <button v-if="!s.archived" :aria-label="'在此新建会话 · ' + path" :disabled="s.submitting || external.pending"
-                      @click="openEditor('create', $event.currentTarget, path)"><Plus /></button>
-              <button v-if="!s.archived" :aria-label="'目录更多 · ' + path" :aria-expanded="menu === path"
-                      :disabled="s.submitting || external.pending" @click="optionsFor(path, $event)">•••</button>
-            </div>
-            <button v-if="menu === path && path && !s.archived" class="import" @mousedown.prevent
-                    @blur="menu = ''" @click="browse(path)">浏览 / 导入外部会话…</button>
-          <button v-for="row in sessions" :key="row.sessionId" class="row" :aria-label="row.title || '未命名会话'" :aria-current="s.selected?.sessionId === row.sessionId"
-                  :disabled="s.submitting" @click="actions.read(row)">
-            <MessageSquare /><span>{{ row.title || "未命名会话" }}</span>
-            <small v-if="row.pendingApprovals">待审批 {{ row.pendingApprovals }}</small>
-            <small v-else-if="row.isRunning">运行中</small>
+          <p v-else-if="!groups.length && (search || filter !== '全部')">没有匹配的会话</p>
+          <p v-else-if="!groups.length && !s.warning">{{ s.archived ? "暂无归档会话" : "暂无会话" }}</p>
+          <button v-if="!priority && directories.length && !search.trim()" class="disclosure" @click="toggleAll">
+            {{ collapsed ? "全部展开" : "全部收合" }}
           </button>
+          <div v-for="group in groups" :key="group.name">
+            <h3 v-if="priority">{{ group.label }} · {{ group.total }}</h3>
+            <div v-else-if="group.name" class="directory" @contextmenu.prevent="!s.archived && optionsFor(group.name, $event)">
+              <button :title="group.name" class="folder" :aria-expanded="!group.folded" :disabled="!!search.trim()"
+                      @click="prefs.folded.set(group.name, !group.folded)">
+                <ChevronRight v-if="group.folded" /><ChevronDown v-else /><strong>{{ group.label }}</strong>
+              </button>
+              <button :aria-label="'置顶目录 · ' + group.name" :aria-pressed="prefs.pinned.has(group.name)"
+                      @click="prefs.pinned.set(group.name, !prefs.pinned.has(group.name))"><Pin /></button>
+              <button v-if="!s.archived" :aria-label="'在此新建会话 · ' + group.name" :disabled="s.submitting || external.pending"
+                      @click="openEditor('create', $event.currentTarget, group.name)"><Plus /></button>
+              <button v-if="!s.archived" class="more" :aria-label="'目录更多 · ' + group.name" :aria-expanded="menu === group.name"
+                      :disabled="s.submitting || external.pending" @click="optionsFor(group.name, $event)">•••</button>
+            </div>
+            <button v-if="!priority && menu === group.name && group.name && !s.archived" class="import" @mousedown.prevent
+                    @blur="menu = ''" @click="browse(group.name)">浏览 / 导入外部会话…</button>
+            <button v-for="row in group.visible" :key="row.sessionId" class="row" :aria-label="row.title || '未命名会话'"
+                    :aria-current="s.selected?.sessionId === row.sessionId" :disabled="s.submitting" @click="select(row.sessionId)">
+              <span>{{ row.title || "未命名会话" }}</span>
+              <small v-if="!s.archived">{{ row.activity.text }}</small>
+              <span v-if="priority || row.harnessId" class="context">
+                <span v-if="priority">{{ node.label }} · {{ labels.get(row.workspacePath ?? "") || "未指定目录" }}</span>
+                <small>{{ row.harnessId }}</small>
+              </span>
+            </button>
+            <button v-if="!priority && group.name && !group.folded && !search.trim() && group.total > 3" class="disclosure"
+                    :aria-expanded="group.expanded" @click="prefs.expanded.set(group.name, !group.expanded)">
+              {{ group.expanded ? "收起" : "再显示 " + (group.total - 3) + " 条" }}
+            </button>
           </div>
         </aside>
       </template>
@@ -305,7 +319,19 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
 </template>
 
 <style scoped>
-.row small { flex: none; margin-left: auto; color: var(--accent); }
+.views { flex-wrap: nowrap; gap: 2px; }
+.views button { flex: 1 0 auto; padding: 6px 3px; font-size: 12px; gap: 3px; }
+.filters { margin-top: 0; }
+.directory { gap: 0; margin-top: 8px; }
+.directory button { padding: 6px 5px; }
+.folder { flex: 1; min-width: 0; text-align: left; }
+.disclosure, .row .context { color: var(--text-muted); font-size: 12px; }
+.row { flex-wrap: wrap; row-gap: 2px; }
+.row > span { flex: 1; min-width: 0; }
+.row .context { display: flex; flex-basis: 100%; }
+.context small { flex: none; margin-left: auto; max-width: 48%; overflow: hidden; text-overflow: ellipsis; }
+.row > small { color: var(--accent); }
+h3 { padding: 12px 8px 4px; color: var(--text-muted); }
 aside, section { flex: 1; }
 aside, section { min-width: 0; min-height: 0; overflow-wrap: anywhere; padding: 14px; }
 aside { background: var(--bg-sidebar); overflow: auto; border-right: 1px solid var(--divider); }

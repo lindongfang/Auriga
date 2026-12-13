@@ -1,5 +1,5 @@
 import type { SessionApi } from "../backend/api";
-import { timeline, freshIndex, type Generation } from "../models/timeline";
+import { timeline, freshIndex, feedMap, type Generation } from "../models/timeline";
 import type { DirectoryNode, SessionRow } from "../shared/directory";
 
 type Page = Awaited<ReturnType<SessionApi["history"]>>;
@@ -234,7 +234,7 @@ export function windowStreams() {
       return;
     }
     if (nodes.get(id)?.epoch !== node.epoch) release(id, true);
-    if (!nodes.has(id)) nodes.set(id, { epoch: node.epoch, feeds: new Map() });
+    if (!nodes.has(id)) nodes.set(id, { epoch: node.epoch, feeds: feedMap<Feed>() });
     const feeds = nodes.get(id)!.feeds;
     const rows = new Map(node.sessions.map(row => [row.sessionId, row]));
     for (const [key, feed] of feeds) {

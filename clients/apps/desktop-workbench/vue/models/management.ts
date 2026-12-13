@@ -13,6 +13,7 @@ export interface Editor {
 
 export function managementState() {
   return shallowReactive({
+    navigation: 0,
     archived: false,
     archives: [] as readonly SessionRow[],
     listing: false,

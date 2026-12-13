@@ -26,5 +26,6 @@ export interface Workspace {
   tasks: readonly { name: string; complete: boolean }[];
   agents: readonly { name: string; state: string }[];
 }
+export { useSidebar } from "./sidebar";
 export { useAppearance, modes, widths, themes } from "./appearance";
 export type { Timeline, Message } from "./timeline";
