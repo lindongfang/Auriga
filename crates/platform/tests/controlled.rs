@@ -145,3 +145,28 @@ fn cancelled_during_read_stops_writes_and_rolls_back() {
     owner.directory().check_empty().unwrap();
     owner.remove_empty().unwrap();
 }
+
+#[test]
+fn same_lock_does_not_authorize_other_purposes() {
+    let base = std::env::temp_dir().join(format!(
+        "auri-purpose-{}",
+        auriga_platform::random::generate_host_boot_id().unwrap()
+    ));
+    std::fs::create_dir(&base).unwrap();
+    let lock =
+        auriga_platform::lock::DirectoryLock::try_acquire(&base.join("host.lock"), None).unwrap();
+    let root = Directory::root(&base).unwrap();
+    for (parent, leaf) in [("blobs", "aa"), ("runtime", "unrelated")] {
+        let path = base.join(parent).join(leaf);
+        std::fs::create_dir_all(&path).unwrap();
+        let dir = root.existing(parent).unwrap().existing(leaf).unwrap();
+        assert!(matches!(dir.history(&lock),Err(f) if f.kind==Kind::Range));
+        drop(dir);
+        std::fs::remove_dir(path).unwrap();
+        std::fs::remove_dir(base.join(parent)).unwrap();
+    }
+    drop(root);
+    drop(lock);
+    std::fs::remove_file(base.join("host.lock")).unwrap();
+    std::fs::remove_dir(base).unwrap();
+}

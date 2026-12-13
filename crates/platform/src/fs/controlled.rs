@@ -678,7 +678,15 @@ impl Directory {
             depth += 1;
             root = parent;
         }
-        if depth < 2
+        // 历史权限只覆盖两种已发布的暂存布局，实例锁不能授权其他持久资源。
+        let runtime = root.path.join("runtime");
+        let staging = runtime.join("staged-attachments");
+        let valid_scope = match depth {
+            2 => self.path == runtime.join("codex-attachments"),
+            3 => self.path.parent() == Some(staging.as_path()),
+            _ => false,
+        };
+        if !valid_scope
             || lock.lock_path().file_name() != Some(std::ffi::OsStr::new("host.lock"))
             || os::identity(&root.open("host.lock", false, false)?)?
                 != os::identity(&lock.lock_file)?
@@ -688,7 +696,7 @@ impl Directory {
         Ok(())
     }
     /// # Errors
-    /// 必须持有同一受控根的实例锁，拒绝根和首层作为历史清扫范围。
+    /// 必须持有同一受控根的实例锁，仅接受历史附件目录或当前布局下的单个驱动目录。
     pub fn history<'a>(
         self: &Arc<Self>,
         lock: &'a crate::lock::DirectoryLock,
