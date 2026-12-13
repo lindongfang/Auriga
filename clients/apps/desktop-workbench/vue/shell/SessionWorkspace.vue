@@ -24,6 +24,8 @@ const right = ref(340);
 const page = ref("");
 const targetPath = ref<string | { path: string }>();
 function locate(path: string, target: EventTarget | null) {
+  if (!canLocate.value) return;
+  navigation.value++;
   showStage("文件", target);
   targetPath.value = path;
 }
@@ -160,6 +162,9 @@ onMounted(() => window.addEventListener("keydown", shortcutKey));
 onBeforeUnmount(() => window.removeEventListener("keydown", shortcutKey));
 watch([() => s.selected?.sessionId, () => s.selected?.generation, () => s.timeline?.index, canOpen],
   () => { commands.value = false; });
+const canLocate = computed(() => ready.value && !!props.actions.turn && !s.archived &&
+  props.node.status === "ready" && !external.directory && !s.readError && !s.submitting &&
+  ["snapshot", "following"].includes(s.timeline?.mode ?? ""));
 const navigation = ref(0);
 function openFile(path: string) {
   navigation.value++;
@@ -317,7 +322,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
               已 {{ s.selected.idleSecs }} 秒无响应
               <button :disabled="!actions.turn.canInterrupt()" @click="actions.turn.submit(true)">中断本轮</button>
             </p>
-            <TimelineReader :turn="actions.turn" :revision-block="revisionBlock" :model="s.selected.model"
+            <TimelineReader :can-locate="canLocate" @locate="locate" :turn="actions.turn" :revision-block="revisionBlock" :model="s.selected.model"
                             :forkable="forkable && !!s.selected.supportsFork" @fork="openEditor('fork', $event)" :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
                             @inspect="(key, origin) => showStage('消息数据', origin, key)" @earlier="actions.read(s.selected, true)" />
             <ComposerDock v-if="actions.turn" :key="'input-' + s.selected.sessionId" :turn="actions.turn" @locate="locate"

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
+import { messageReferences } from "../../shared/messageReferences";
 import type { Cell } from "./window";
 import MarkdownText from "../../ui/MarkdownText.vue";
 import type { ApprovalActions } from "../../actions/approval";
@@ -9,9 +10,11 @@ import MessageActions from "./MessageActions.vue";
 import type { Turn } from "../../actions/turn";
 import GateCard from "./GateCard.vue";
 
-const props = defineProps<{ cell: Cell; forkable?: boolean; position?: number; model?: string | null | undefined; turn?: Turn | undefined; revisionBlock?: string | null | undefined; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
+const props = defineProps<{ cell: Cell; canLocate?: boolean; forkable?: boolean; position?: number; model?: string | null | undefined; turn?: Turn | undefined; revisionBlock?: string | null | undefined; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
 const item = computed(() => props.cell.item.value);
-const emit = defineEmits<{ fork: [origin: EventTarget | null]; inspect: [key: string, origin: HTMLElement] }>();
+const references = computed(() => props.canLocate && item.value.kind === "user_prompt" &&
+  item.value.subagentSessionId == null ? messageReferences(item.value.text) : []);
+const emit = defineEmits<{ locate: [path: string, origin: EventTarget | null]; fork: [origin: EventTarget | null]; inspect: [key: string, origin: HTMLElement] }>();
 const source = ref<HTMLElement>();
 const menu = ref<HTMLButtonElement>();
 const open = ref(false);
@@ -71,6 +74,10 @@ const kinds: Record<string, string> = {
       <small>{{ kinds[item.kind] ?? "其他记录" }}
         <span v-if="item.promptStatus === 'cancelled_queued'" class="gate">已取消（未派发）</span>
       </small>
+      <div v-if="references.length" class="references">
+        <button v-for="path of references" :key="path" :aria-label="'定位工作区文件 @' + path"
+                @click="emit('locate', path, $event.currentTarget)">@{{ path }}</button>
+      </div>
       <MarkdownText v-if="item.kind === 'assistant_message'" :text="item.text" />
       <div v-else class="body">{{ item.text }}</div>
     </template>
@@ -90,6 +97,9 @@ article { margin: 16px auto 26px; max-width: var(--reading-width); overflow-wrap
 small { display: block; font-weight: 600; margin-bottom: 6px; }
 .body, .prose { font-size: 14px; line-height: 1.65; }
 .body { white-space: pre-wrap; }
+.references { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.references button { color: var(--accent); background: var(--row-selected); border-radius: 8px; padding: 5px 8px;
+  font-size: 13px; max-width: 100%; overflow-wrap: anywhere; text-align: left; }
 .mine .body { background: var(--accent-soft); padding: 12px 16px; border-radius: 14px 4px 14px 14px; }
 details { border: 1px solid var(--divider); padding: 10px 14px; border-radius: 10px; }
 summary { cursor: pointer; font-size: 13px; color: var(--text-muted); }

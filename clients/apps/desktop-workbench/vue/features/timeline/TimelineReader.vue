@@ -8,8 +8,8 @@ import GateCard from "./GateCard.vue";
 import type { Turn } from "../../actions/turn";
 import type { ApprovalActions } from "../../actions/approval";
 
-const props = defineProps<{ timeline: Timeline; turn?: Turn | undefined; model?: string | null | undefined; revisionBlock?: string | null; forkable?: boolean; approvals: ApprovalActions | undefined }>();
-const emit = defineEmits<{ earlier: []; fork: [origin: EventTarget | null]; inspect: [key: string, origin: HTMLElement] }>();
+const props = defineProps<{ timeline: Timeline; canLocate?: boolean; turn?: Turn | undefined; model?: string | null | undefined; revisionBlock?: string | null; forkable?: boolean; approvals: ApprovalActions | undefined }>();
+const emit = defineEmits<{ locate: [path: string, origin: EventTarget | null]; earlier: []; fork: [origin: EventTarget | null]; inspect: [key: string, origin: HTMLElement] }>();
 const box = ref<HTMLElement>();
 const content = ref<HTMLElement>();
 const bound = shallowRef<ReturnType<typeof bindWindow>>();
@@ -167,6 +167,7 @@ onBeforeUnmount(() => {
         <p v-else-if="timeline.history && !bound.state.total">暂无历史消息</p>
         <template v-for="entry in entries" :key="entry.key">
           <MessageRow v-if="entry.kind === 'item'" :cell="entry.rows[0]!.cell" :position="entry.rows[0]!.i"
+                      :can-locate="!!canLocate" @locate="(path, origin) => emit('locate', path, origin)"
                       :forkable="forkable" @fork="emit('fork', $event)" :model="model" :turn="turn" :revision-block="revisionBlock" :expanded="appearance.mode === 'expanded'"
                       :approvals="approvals" :gates="bound.state.gates"
                       @inspect="(key, origin) => emit('inspect', key, origin)" />

@@ -105,7 +105,8 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 2026-12-13 对照旧端与候选的 43 行迁移清单。各行记录已覆盖的局部场景和后续复核范围，不将测试文件存在视作功能等价。此次对照以 `1b9012a4` 为基线，包含 `complete-vue-settings` 的新增项。
 
 - **接口覆盖**。从[客户端合同](../../../clients/packages/contract-client/src/generated/contract.ts)提取 46 个命令名，分别核对旧端源码（排除 mock 和 preview）与[候选桥](../../../clients/apps/desktop-workbench/vue/backend/)中的字符串引用。旧端命中 43 个，候选命中 42 个。仅旧端引用的 `session_steer` 已按[输入差异](differences.md)退出。两端均未直接引用 `device_approve`、`push_target_register`、`push_target_unregister`。命令名核对不能证明权限、数据、交互或实际派发等价。
-- **会话上下文**。[VCTX-001 至 004](../../../clients/tests/e2e/vue-context.spec.ts)与[状态测试](../../../clients/tests/unit/vue-context.test.ts)覆盖[原生恢复](../../../openspec/specs/desktop-workbench/spec.md#L407)、静默提醒、顶栏详情与取消排队后的正文回填。仍需核对用户消息中引用的可点击定位。
+- **会话上下文**。[VCTX-001 至 004](../../../clients/tests/e2e/vue-context.spec.ts)与[状态测试](../../../clients/tests/unit/vue-context.test.ts)覆盖[原生恢复](../../../openspec/specs/desktop-workbench/spec.md#L407)、静默提醒、顶栏详情与取消排队后的正文回填。
+- **消息引用**。[前缀解析](../../../clients/apps/desktop-workbench/vue/shared/messageReferences.ts)与[实时定位回归](../../../clients/tests/e2e/vue-references.spec.ts)覆盖普通主会话用户消息、精确路径、行号与返回路径。真实工作区变动和远端断连仍需实机核验。
 - **设置**。[工作台页](../../../clients/apps/desktop-workbench/vue/features/settings/WorkbenchPanel.vue)已承接旧会话策略、快捷键及候选版本摘要。[VSET-001 至 003](../../../clients/tests/e2e/vue-settings.spec.ts)验证当前窗口内新建预选、面板切换与受限角色。桌面通知、免打扰、系统授权、防休眠尚无宿主控制接口，全局用量没有完整来源。网关的通知角色与推送绑定摘要不代表本机可弹出系统通知。
 - **切换条件**。保留 SolidJS 生产入口与旧回归。需补偏好迁移决策、真实驱动、Windows / macOS / Linux 原生窗口、性能与版本回退证据，再逐模块清退旧代码。
 

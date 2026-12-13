@@ -123,6 +123,10 @@
 
 执行 `npm --prefix clients run test:unit -- vue-messages`，在两个内核运行 `vue-messages.spec.ts`。模拟剪贴板、重置及回执，核对原文复制、二次确认与消息顺序。回退已完成时发送仍可能失败，检查编辑文本和已有草稿分离，未核实的结果不触发重发。浏览器验证不证明宿主裁剪、磁盘保留或真实驱动行为。后续实机仅在隔离测试会话验证，绝不对个人历史操作。
 
+### 消息文件引用
+
+用 [vue-references](../../clients/tests/e2e/vue-references.spec.ts) 与[解析单测](../../clients/tests/unit/vue-references.test.ts)核对引用块、手写前缀、同名文件、越界行号与跨节点迟到结果。实机在隔离目录发送引用后修改文件，重新打开历史，确认显示消息时没有读取工作区，点击后标明实时来源。核对新版行号与焦点，逐层退出并检查原草稿。对照归档、外部预览和子会话的只读边界。
+
 ### 会话上下文
 
 用 [vue-context](../../clients/tests/e2e/vue-context.spec.ts) 在双内核宽窄窗口验证恢复声明、静默中断、顶栏工作区和取消排队回填。配合[状态测试](../../clients/tests/unit/vue-context.test.ts)核对迟到回执、同名节点隔离、撤权与附件保护。模拟桥不能证明真实恢复成功。

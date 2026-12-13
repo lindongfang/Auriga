@@ -1,10 +1,10 @@
 import { expect, type Page } from "@playwright/test";
 
-export async function candidate(page: Page, commands = false) {
+export async function candidate(page: Page, commands = false, prompts: string[] = []) {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", e => { if (e.type() === "error" || e.text().includes("file-marker")) errors.push(e.type()); });
-  await page.addInitScript((rich: boolean) => {
+  await page.addInitScript(({ rich, prompts }: { rich: boolean; prompts: string[] }) => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
     const emit = (name: string, payload: unknown) => callbacks.get(listeners.get("auriga://" + name)!)!({ payload });
@@ -17,7 +17,7 @@ export async function candidate(page: Page, commands = false) {
     }));
     if (rich) {
       for (let i = 0; i < 90; i++) files.push({ path: "long-list/" + i + ".ts", changeKind: "modified" });
-      for (const path of ["../unsafe", "/root", "test.PNG", "C:/temp", "src/example#L4"]) files.push({ path, changeKind: "modified" });
+      for (const path of ["../unsafe", "/root", "test.PNG", "C:/temp", "src/example#L4", "broken"]) files.push({ path, changeKind: "modified" });
       Object.assign(files.find(f => f.path === "binary")!, { isBinary: true });
     }
     const calls: string[] = [];
@@ -80,10 +80,12 @@ export async function candidate(page: Page, commands = false) {
             ? [{ ...row, archived: true, title: node === "R" ? "Remote archive" : "Stored", sessionId: "arch", gitBranch: "archived/demo", isRunning: false },
                ...(rich ? [{ ...row, title: "Stale", archived: true }] : [])]
             : [node === "R" ? { ...row, gitBranch: "remote/feat", isRunning: false } : row, { ...row, title: "Other", sessionId: "b" }] }
-            : action === "session_history_page" ? { sessionId, generation: "g", persistedWatermarkSeq: 1,
+            : action === "session_history_page" ? { sessionId, generation: "g", persistedWatermarkSeq: prompts.length + 1,
               nextCursorTurn: null, hasWriteGap: false, items: [{ itemKey: "diff", kind: "file_diff", text: "",
                 turnIndex: 1, stamp: { generation: "g", eventSeq: 1, anchorSeq: 1 },
-                fileDiff: { files: [{ path: "src/a.ts", preview: "", kind: "update", truncated: true, diffBlobId: "df" }] } }] }
+                fileDiff: { files: [{ path: "src/a.ts", preview: "", kind: "update", truncated: true, diffBlobId: "df" }] } },
+                ...prompts.map((text, i) => ({ itemKey: "p" + i, kind: text.startsWith("@assistant.") ? "assistant_message" : "user_prompt",
+                  text, turnIndex: i + 2, isComplete: true, stamp: { generation: "g", eventSeq: i + 2, anchorSeq: i + 2 } }))] }
             : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] }
             : action === "workspace_files_list" ? { sessionId, files: rich && sessionId === "b" ? [{ path: "only-b.ts" }] : files, truncated: true }
             : { sessionId, path, isBinary: path === "binary", exceedsSizeLimit: path === "large",
@@ -92,7 +94,7 @@ export async function candidate(page: Page, commands = false) {
                 baseContent: payload.includeBase ? base : null }) };
           const reply = () => deliver({ type: "command_result", requestId: f.requestId,
             outcome: { status: "ok", response: { action, data } } });
-          if (rich && failure && (payload.includeArchived || action === "workspace_files_list")) {
+          if (path === "broken" || rich && failure && (payload.includeArchived || action === "workspace_files_list")) {
             deliver({ type: "command_result", requestId: f.requestId, outcome: { status: "err", category: "invalid_request", message: "file-marker" } });
           } else if (rich && ((delay && payload.includeArchived) || (delayFiles && action === "workspace_files_list"))) {
             release = reply;
@@ -101,7 +103,7 @@ export async function candidate(page: Page, commands = false) {
         },
       },
     });
-  }, commands);
+  }, { rich: commands, prompts });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await page.getByRole("region", { name: "本机" }).getByRole("button", { name: "管理会话" }).click();
