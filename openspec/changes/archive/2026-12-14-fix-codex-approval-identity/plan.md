@@ -35,7 +35,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Harness] 裁决 [Lens-Security] 审计 [Lens-Platform] 随机源 | PV1 通过且高危闭环 | passed | approvalreview R1，46b8c1a7 上六产物，零发现，approvaltest PV1 通过 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 恢复 [Lens-Security] 旧决定隔离 [Lens-Platform] 兼容 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 恢复 [Lens-Security] 旧决定隔离 [Lens-Platform] 兼容 | 同提交独立验收且高危闭环 | passed | approvalreview R1 零发现，approvaltest 独立验收通过，542b6be99646ddb014079ee40a7deacaa20d1c4b |
 
 ## Main E2E
 
@@ -62,3 +62,5 @@ PV3 Windows 实机首轮等待控件超时，延长等待后完成三次独立�
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| DAEM-039 | approvaltest | 542b6be99646ddb014079ee40a7deacaa20d1c4b | passed | PV1、PV2、issue_426、acp_050，见 testing/runs/fix-codex-approval-identity/tester-*.log。未逐项检查启动参数白名单。 |
+| PV3 | 主会话 | 542b6be99646ddb014079ee40a7deacaa20d1c4b | passed | Windows 真实审批及模拟驱动升级回退，独立测试未重复调用真实模型。 |
