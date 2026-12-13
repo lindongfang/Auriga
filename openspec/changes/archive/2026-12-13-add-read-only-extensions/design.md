@@ -2,7 +2,7 @@
 
 ## Context
 
-[ADR-0038](../../../docs/architecture/decisions.md#adr-0038-后端分层复用与扩展边界) 将接收者授权留在控制面，运行管理归框架，节点负责接线。现有 `ActorContext::emit_delta` 先定序再写展示快照、回放和广播，展示库可能滞后。通过订阅展示增量或解密移动推送摘要来驱动可靠投递，会引入缺口并扩大可见范围。
+[ADR-0038](../../../../docs/architecture/decisions.md#adr-0038-后端分层复用与扩展边界) 将接收者授权留在控制面，运行管理归框架，节点负责接线。现有 `ActorContext::emit_delta` 先定序再写展示快照、回放和广播，展示库可能滞后。通过订阅展示增量或解密移动推送摘要来驱动可靠投递，会引入缺口并扩大可见范围。
 
 ## Goals / Non-Goals
 
