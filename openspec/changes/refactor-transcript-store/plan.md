@@ -44,7 +44,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 文件与线程 [Lens-Contract] 续读 [Lens-Security] 撤权 [Lens-Frontend] 应用进度 [Lens-Governance] 验收真伪 [Lens-Harness] 缓存 | PV1 通过且六份产物审查收敛 | passed | ea934a25 上六份规划产物，PV1 通过。R1 四项原提出者核销，R1 -> R2 (clean-pass)，独立 Tech/Sec、Spec/QA 均零新增问题 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 句柄 [Lens-Contract] 帧与代际 [Lens-Security] 对象 [Lens-Frontend] 主子恢复 [Lens-Governance] 红测与实测 [Lens-Harness] 零覆写 | 同一干净 SHA 独立验收通过且有效高危闭环 | pending | 待实施 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 句柄 [Lens-Contract] 帧与代际 [Lens-Security] 对象 [Lens-Frontend] 主子恢复 [Lens-Governance] 红测与实测 [Lens-Harness] 零覆写 | 同一干净 SHA 独立验收通过且有效高危闭环 | blocked | `6c4678cb` 双视角 R1 -> R2 (clean-pass)，原提出者已核销全部 12 项。独立验收尚缺真实负载、真实驱动及其他平台结果 |
 
 两道门禁分别执行 R1，独立提出者核销，有有效 blocker 或 major 才进入唯一一次 R2 冷审。R2 局部遗漏同会话复核，结构性错误停手交用户裁决。
 
@@ -72,11 +72,32 @@ TSREF-007 从真实客户端经 Hello、授权、节点到临时 SQLite 和对�
 | QA-02 | R1 Spec/QA | blocker | ea934a25 规划稿 | 契约生成与消费方漏列 | 规划修订 | closed | 原提出者复核通过，WP1/2 与 TSREF-001 |
 | QA-03 | R1 Spec/QA | major | ea934a25 规划稿 | 续读字段、错误与旁路范围 | 规划修订 | closed | 原提出者复核通过，协议增量与 TSREF-001 |
 | R1-Tech-01 | R1 Tech/Sec | major | ea934a25 规划稿 | 幂等重试可能返回失效内容 | 规划修订 | closed | 原提出者复核通过，TSREF-002 逐等待者复核 |
+| DQA-01 | 交付 R1 Spec/QA | major | 3fd3db10 | 旧代际续读失效后停订 | c0f07ec5 | closed | 原审查者核销，独立 R2 通过 |
+| DQA-02 | 交付 R1 Spec/QA | major | 3fd3db10 | 长文预览收到追加后丢失详情 | c0f07ec5 | closed | 原审查者核销，独立 R2 通过 |
+| DQA-03 | 交付 R1 Spec/QA | major | 3fd3db10 | 旧页缺少边界证据仍推进订阅 | c0f07ec5、f239dd8f | closed | 原审查者核销，独立 R2 通过 |
+| DQA-04 | 交付 R1 Spec/QA | blocker | 3fd3db10 | 缺口测试混合多种失败条件，无法检出判断缺失 | c0f07ec5 | closed | 原审查者核销，独立 R2 通过 |
+| TS-DT-01 | 交付 R1 Tech/Sec | major | 3fd3db10 | 控制槽耗尽或确认失败可能误报排空 | c0f07ec5、f239dd8f、6c4678cb | closed | 原审查者核销，独立 R2 通过 |
+| TS-DT-02 | 交付 R1 Tech/Sec | major | 3fd3db10 | 旧库首次回退后未清待决意图 | c0f07ec5 | closed | 原审查者核销，独立 R2 通过 |
+| TS-DT-03 | 交付 R1 Tech/Sec | major | 3fd3db10 | 旧大正文和差异缺少可用分段 | c0f07ec5 | closed | 原审查者核销，独立 R2 通过 |
+| TS-DT-04 | 交付 R1 Tech/Sec | major | 3fd3db10 | 换代后仍按原代际重试，与 DQA-01 共修 | c0f07ec5 | closed | 原审查者核销，独立 R2 通过 |
+| TS-DT-05 | 交付 R1 Tech/Sec | major | 3fd3db10 | 旧缺口回写活动代际使新历史不可见 | c0f07ec5 | closed | 原审查者核销，独立 R2 通过 |
+| IT-01 | 交付 R1 tester | major | 3fd3db10 | 同键重试和在途合并缺少逐等待者授权验证 | c0f07ec5 | closed | 独立 tester 增量复测通过 |
+| IT-02 | 交付 R1 tester | major | 3fd3db10 | 双屏障与拥塞期主子交错和审批缺少联合验证 | c0f07ec5 | closed | 独立 tester 增量复测通过 |
+| IT-03 | 交付 R1 tester | major | 3fd3db10 | 缺少主子第三页中断、继续和旧页迟到的双内核验证 | c0f07ec5 | closed | 独立 tester 增量复测通过 |
 
 ## Verification Results
 
-尚无受测集成提交，产品验收均为 not-run。原始日志仅存本地 `testing/runs/refactor-transcript-store/`。
+受测提交为 `6c4678cb846751397470d2b10407bbfa27a04c51`，分支 `codex/transcript-store-refactor`，Windows 本机。独立 tester 使用 `target/verify` 构建，日志在 `testing/runs/refactor-transcript-store/6c4678c/`。首次提交及增量复测分别保留在同级 `3fd3db1/`、`c0f07ec/` 和 `f239dd8/`。详见[自测证据](../../../testing/evidence/transcript-store.md)和[复测指南](../../../testing/guides/transcript-store.md)。
+
+独立 tester 执行 `npm run build:rust` 与 `CI=1 npm run check` 均退出 0，默认构建保留两处既有警告。前端静态测试 12 项、单测 195 项、Chromium 和 WebKit 共 130 项通过，无重试。Rust 库及二进制阶段 543 项通过、1 项忽略，工作区测试阶段 846 项通过、27 项忽略，文档测试 19 项通过。各阶段存在重复用例，不合计。另显式执行 TS-DT-01 八项及 TSREF-007 均通过。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| TSREF-007 | 独立 tester | 未形成 | not-run | 等待实现 |
+| TRNS-029、TRNS-030 | 独立 tester | c0f07ec5 | passed | 控制准入前无派发，展示暂停期间主子保序，审批只生效一次，登记失败重开有缺口 |
+| TSREF-002 | 独立 tester | c0f07ec5 | not-run | 同键重试和跨连接等待者通过撤权、删除、换代、缺口专项。完整场景尚缺真实超时和 WAL 压力下的释放验证 |
+| TSREF-004 | 独立 tester | f239dd8f | passed | 双内核 1280 和 390 宽度，受控宿主。中断、续读、换代迟到及首屏完整位 |
+| TSREF-007 | 独立 tester | 6c4678cb | passed | 同机隔离双宿主、签名连接、真实客户端、560 项恢复、回退、故障注入重启、预览和撤权。使用受控驱动 |
+| TRNS-038 | 独立 tester | 6c4678cb | not-run | 缺获准的脱敏真实负载及对应界面首屏和工作集测量。早期合成数据不替代 |
+| TSREF-006 | 独立 tester | 6c4678cb | not-run | 无专用测试账号与模型回合授权，未调用真实模型 |
+
+macOS、Linux 未运行。保留集成任务 2.1 未勾选，尚未归档或发布。
