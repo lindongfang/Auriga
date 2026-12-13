@@ -207,7 +207,10 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     await list(state.archived && kind === "delete");
   }
 
-  return { state, get turn() { return turn; }, get approvals() { return approvals; },
+  const review = {
+    files: api.files, read: api.readFile, patch: api.patch,
+  };
+  return { state, review, get turn() { return turn; }, get approvals() { return approvals; },
     dispose, reconcile, read, toggle, reload, list, edit, submit,
     cancel() { if (!state.submitting) state.editor = null; },
     back() { if (!state.submitting) clear(); },

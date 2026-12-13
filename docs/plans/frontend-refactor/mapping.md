@@ -73,7 +73,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 
 ## 协作区、设置与运维
 
-管理节点时复用[五区布局](../../../clients/apps/desktop-workbench/vue/shell/layout/WorkbenchLayout.vue)与[协作检查](../../../clients/apps/desktop-workbench/vue/features/stage/SessionStage.vue)。仅覆盖已载入主时间线的计划、变更预览、历史子代理索引及显式投影检查。工作区文件读取、完整双栏审阅、子会话历史仍待验证。见[单测](../../../clients/tests/unit/vue-stage.test.ts)与[双内核回归](../../../clients/tests/e2e/vue-stage.spec.ts)。
+管理节点时复用[五区布局](../../../clients/apps/desktop-workbench/vue/shell/layout/WorkbenchLayout.vue)与[协作检查](../../../clients/apps/desktop-workbench/vue/features/stage/SessionStage.vue)。仅覆盖已载入主时间线的计划、变更预览、历史子代理索引及显式投影检查。只读文件审阅见下节，子会话历史仍待验证。见[单测](../../../clients/tests/unit/vue-stage.test.ts)与[双内核回归](../../../clients/tests/e2e/vue-stage.spec.ts)。
 
 | 功能与规格 | 现有实现 | Vue 目标 | 策略 | 长期用例 | 回归入口 | 状态 | 旧实现与测试去向 |
 |---|---|---|---|---|---|---|---|
@@ -91,6 +91,10 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 | [集成来源、增删权限与远程隔离](../../../openspec/specs/desktop-workbench/spec.md#L388) | `HarnessesTab` | `settings/environment` | 重写 | WHS-001、WHS-002、WHS-003、WHS-004 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | 待验证 | 待核对 |
 | [诊断、维护与备份路径](../../../openspec/specs/desktop-workbench/spec.md#L302) | `DiagnosticsTab` | `settings/system` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | 待验证 | 待核对 |
 | [命令中心、快捷键与跨区定位](../../../openspec/specs/desktop-workbench/spec.md#L302) | `CommandCenterModal` | `command-center、shell` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 待核对 |
+
+### Vue 文件审阅
+
+[文件页](../../../clients/apps/desktop-workbench/vue/features/stage/FileBrowser.vue)与[代码审阅](../../../clients/apps/desktop-workbench/vue/features/stage/CodeReview.vue)支持实时与快照、源码与 Split、选区引用。两个入口复用[纯差异算法](../../../clients/apps/desktop-workbench/code/diff-engine.ts)。[单测](../../../clients/tests/unit/vue-files.test.ts)与[双内核检查](../../../clients/tests/e2e/vue-files.spec.ts)使用合成数据，三平台旁路实机另验。
 
 ## 跨功能检查与新增范围
 

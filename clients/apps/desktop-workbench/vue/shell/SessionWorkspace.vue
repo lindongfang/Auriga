@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ArrowLeft, Archive, Files, Bot, ListChecks, Palette, PanelRight, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
+import { ArrowLeft, Archive, Files, Bot, ListChecks, Palette, Folder, PanelRight, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
 import type { Management } from "../features/sessions";
 import type { DirectoryNode } from "../shared/directory";
 import { TimelineReader } from "../features/timeline";
@@ -18,6 +18,15 @@ const root = ref<HTMLElement>();
 const left = ref(264);
 const right = ref(340);
 const page = ref("");
+const targetPath = ref<string>();
+function locate(path: string, target: EventTarget | null) {
+  showStage("文件", target);
+  targetPath.value = path;
+}
+function cited() {
+  closeStage();
+  void nextTick(() => detail.value?.querySelector("textarea")?.focus());
+}
 const inspectKey = ref<string>();
 const search = ref("");
 const side = computed(() => width.value >= 809 || !s.selected);
@@ -46,11 +55,12 @@ function closeStage() {
 function showStage(name: string, target: EventTarget | null, key?: string) {
   if (!s.timeline || !s.selected || !s.history || s.selected.generation !== s.timeline.displayGeneration) return;
   if (target instanceof HTMLElement) origin = target;
+  targetPath.value = undefined;
   inspectKey.value = key;
   page.value = name;
 }
 watch([() => s.selected?.sessionId, () => s.selected?.generation, () => s.timeline?.index], closeStage, { flush: "sync" });
-const pages = [{ name: "任务", icon: ListChecks }, { name: "变更", icon: Files }, { name: "子代理", icon: Bot }];
+const pages = [{ name: "文件", icon: Folder }, { name: "任务", icon: ListChecks }, { name: "变更", icon: Files }, { name: "子代理", icon: Bot }];
 watch(() => geometry.value.dockRight, docked => {
   if (!docked && page.value) void nextTick(() => root.value?.querySelector<HTMLElement>(".stage button")?.focus());
 });
@@ -150,15 +160,16 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
             <p v-if="s.history?.hasWriteGap" role="alert">历史存在写入缺口，部分内容可能缺失。</p>
             <TimelineReader :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
                             @inspect="(key, origin) => showStage('消息数据', origin, key)" @earlier="actions.read(s.selected, true)" />
-            <ComposerDock v-if="actions.turn" :key="'input-' + s.selected.sessionId" :turn="actions.turn"
+            <ComposerDock v-if="actions.turn" :key="'input-' + s.selected.sessionId" :turn="actions.turn" @locate="locate"
                           :ready="!!s.history && ['snapshot', 'following'].includes(s.timeline.mode)" />
           </template>
         </template>
         <div v-else class="empty"><MessageSquare :size="28" />选择会话查看历史快照</div>
       </section>
       <template #stage>
-        <SessionStage v-if="page && s.timeline" :key="inspectKey === undefined ? 'tabs' : 'item-' + inspectKey"
-                      :page="page" :inspect="inspectKey" :timeline="s.timeline" @close="closeStage" @select="page = $event" />
+        <SessionStage v-if="page && s.timeline && s.selected" :key="JSON.stringify([page, inspectKey, targetPath])"
+                      :target="targetPath" :session="s.selected.sessionId" :actions="actions" @cited="cited"
+                      :page="page" :inspect="inspectKey" :timeline="s.timeline" @close="closeStage" @select="targetPath = undefined; page = $event" />
       </template>
       <template #right>
         <button v-for="tab in pages" :key="tab.name" class="icon" :aria-label="tab.name" :title="tab.name"

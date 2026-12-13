@@ -5,6 +5,7 @@ import RunOptions from "./RunOptions.vue";
 import type { Turn } from "../../../actions/turn";
 
 const props = defineProps<{ turn: Turn; ready: boolean }>();
+defineEmits<{ locate: [path: string, target: EventTarget | null] }>();
 const s = props.turn.state;
 const input = ref<HTMLTextAreaElement>();
 const picker = ref<HTMLInputElement>();
@@ -107,9 +108,14 @@ function paste(event: ClipboardEvent) {
               @mousedown.prevent @click="choose(path)">{{ path }}</button>
     </div>
     <div v-if="s.attachments.length || s.references.length" class="chips">
-      <button v-for="path in s.references" :key="path" :disabled="s.locked" @click="turn.removeRef(path)">
-        <span>@{{ path }}</span><X aria-label="移除引用" />
-      </button>
+      <template v-for="path in s.references" :key="path">
+        <button v-if="/:L\d+/.test(path)" :disabled="s.locked" @click="$emit('locate', path, $event.currentTarget)">
+          <span>@{{ path }}</span>
+        </button>
+        <button :disabled="s.locked" @click="turn.removeRef(path)">
+          <span v-if="!/:L\d+/.test(path)">@{{ path }}</span><X aria-label="移除引用" />
+        </button>
+      </template>
       <button v-for="a in s.attachments" :key="a.blobId" :disabled="s.locked" @click="turn.remove(a.blobId)">
         <span>{{ a.name }}</span><X aria-label="移除附件" />
       </button>

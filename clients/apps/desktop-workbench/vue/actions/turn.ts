@@ -1,6 +1,7 @@
 import type { SessionApi } from "../backend/api";
 import { draft, type SavedDraft } from "../models/draft";
 import type { DirectoryNode, SessionRow } from "../shared/directory";
+import { relativeFile } from "../shared/review";
 import { candidates, compose } from "../shared/references";
 import { createFeed, type Feed } from "./streams";
 
@@ -159,6 +160,16 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
       if (state.locked) return;
       state.text = text;
       state.notice = "";
+    },
+    cite(path: string, start: number | null, end: number | null, question: string) {
+      if (!ready() || !relativeFile(path)) return false;
+      if (start === null && end !== null) return false;
+      if (start !== null && (!Number.isSafeInteger(start) || start < 1 || end == null ||
+          !Number.isSafeInteger(end) || end < start)) return false;
+      const suffix = start === null ? "" : ":L" + start + (end === start ? "" : "-L" + end);
+      state.references = [...new Set([...state.references, path + suffix])];
+      if (question.trim()) state.text += (state.text ? "\n" : "") + question.trim();
+      return true;
     },
     mention(path: string, text: string) {
       if (state.locked || !state.paths?.includes(path)) return;

@@ -20,6 +20,8 @@ $bin="$run\target\debug"
 $dir="$run\native-$(New-Guid)"
 $workspace=Join-Path ([System.IO.Path]::GetTempPath()) ("auriga-check-"+(New-Guid))
 New-Item -ItemType Directory -Path $dir,$workspace | Out-Null
+Set-Content -LiteralPath "$workspace\demo.ts" -Value 'export const synthetic = 1;'
+Set-Content -LiteralPath "$workspace\large.ts" -Value (("export const synthetic = '验证';"+[Environment]::NewLine) * 8000) -Encoding utf8
 $env:AURIGA_CODEX_APP_SERVER_CMD=$mock
 $env:AURIGA_HOST_TEST_MOCK_CODEX='1'
 $env:AURIGA_MOCK_CODEX_MODE='approval_suspend'
@@ -79,6 +81,21 @@ try {
   Press-Button $title
   $null=Find-Control '暂无历史消息'
   Write-Host 'PASS create and cold read'
+  Press-Button '文件'
+  Press-Button 'demo.ts'
+  $null=Find-Control '新版第 1 行'
+  Press-Button '关闭协作区'
+  Write-Host 'PASS native file read'
+  Press-Button '文件'
+  Press-Button 'large.ts'
+  $null=Find-Control '新版第 1 行'
+  $null=Find-Control '下一页' 'Button'
+  Press-Button '关闭协作区'
+  Write-Host 'PASS native large read'
+  Press-Button '任务'
+  $null=Find-Control '暂无任务清单'
+  Press-Button '关闭协作区'
+  Write-Host 'PASS native stage'
   Test-Driver
   Set-Field '消息正文' 'synthetic'
   Press-Button '发送'

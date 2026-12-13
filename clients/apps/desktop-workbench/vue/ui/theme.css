@@ -55,6 +55,7 @@ button:focus-visible svg { color: var(--focus-ring); }
   --bg-rail: #f2f4f8;
   --bg-input: #f1f3f7;
   --bg-code: var(--bg-sidebar);
+  --review-delete: color-mix(in srgb, var(--warning) 13%, transparent);
   --accent: var(--violet-600);
   --accent-soft: #f0f0fc;
   --positive: #047857;

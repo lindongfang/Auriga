@@ -10,7 +10,7 @@ import { inspectSources } from "./support/vue-boundaries.mjs";
 const root = "apps/desktop-workbench";
 test("scan both source trees", () => {
   const files = new Map();
-  for (const dir of ["src", "vue", "markdown"]) {
+  for (const dir of ["src", "vue", "markdown", "code"]) {
     for (const name of readdirSync(join(root, dir), { recursive: true })) {
       if (/\.(?:[cm]?[jt]sx?|css|vue)$/.test(name))
         files.set(dir + "/" + name.replaceAll("\\", "/"), readFileSync(join(root, dir, name), "utf8"));
@@ -18,6 +18,12 @@ test("scan both source trees", () => {
   }
   assert.ok(files.has("vue/dev/SessionPicker.vue"));
   assert.deepEqual(inspectSources(files), []);
+});
+
+test("shared diff engine permits contract types only", () => {
+  for (const code of ["import 'vue'", "import { TimelineIndex } from '@auriga/contract-client'", "import '../src/bad'"]) {
+    assert.deepEqual(inspectSources(new Map([["code/diff-engine.ts", code]])), ["code/diff-engine.ts:1 diff dependency"]);
+  }
 });
 
 test("SFC blocks, scripts and styles report the offending line", () => {

@@ -1,13 +1,26 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { X } from "@lucide/vue";
 import type { Timeline } from "../../models";
+import type { Management } from "../sessions";
+import FileBrowser from "./FileBrowser.vue";
+import type { Snapshot } from "./files";
 import { projectStage } from "./projection";
 
-const props = defineProps<{ timeline: Timeline; page: string; inspect?: string | undefined }>();
-defineEmits<{ close: []; select: [page: string] }>();
+const props = defineProps<{ timeline: Timeline; page: string; session: string; actions: Management; target?: string | undefined; inspect?: string | undefined }>();
+defineEmits<{ close: []; cited: []; select: [page: string] }>();
 const { view, dispose } = projectStage(props.timeline.index, props.inspect);
 const close = ref<HTMLButtonElement>();
+const snapshot = shallowRef<{ files: Snapshot[]; index: number }>();
+let source: HTMLElement | undefined;
+function review(event: Event, files: Snapshot[], index: number) {
+  if (event.currentTarget instanceof HTMLElement) source = event.currentTarget;
+  snapshot.value = { files, index };
+}
+function back() {
+  snapshot.value = undefined;
+  void nextTick(() => source?.focus());
+}
 const status = { completed: "完成", in_progress: "进行中", pending: "待处理", unknown: "未知" };
 onMounted(() => close.value?.focus());
 onBeforeUnmount(dispose);
@@ -24,10 +37,13 @@ onBeforeUnmount(dispose);
       <p v-else>当前记录不可用</p>
     </template>
     <template v-else>
-      <nav>
-        <button v-for="tab in ['任务','变更','子代理']" :key="tab" :aria-pressed="page === tab"
+      <nav v-if="!snapshot">
+        <button v-for="tab in ['文件','任务','变更','子代理']" :key="tab" :aria-pressed="page === tab"
                 @click="$emit('select', tab)">{{ tab }}</button>
       </nav>
+      <FileBrowser v-if="page === '文件' || (page === '变更' && snapshot)" :session="session" :actions="actions"
+                   :history="page === '变更' ? snapshot : undefined" :target="target" @back="back" @cited="$emit('cited')" />
+      <div v-if="page !== '文件'" v-show="!snapshot">
       <p>仅显示已载入的会话记录</p>
       <template v-if="page === '任务'">
         <h3>{{ view.plan?.title }}</h3>
@@ -42,6 +58,7 @@ onBeforeUnmount(dispose);
           <details v-for="(file, i) in row.fileDiff?.files" :key="i">
             <summary>{{ file.path }}<small v-if="file.truncated">预览已截断</small></summary>
             <pre>{{ file.preview || "暂无预览" }}</pre>
+            <button v-if="row.fileDiff" @click="review($event, row.fileDiff.files, i)">审阅快照</button>
           </details>
         </div>
       </template>
@@ -51,6 +68,7 @@ onBeforeUnmount(dispose);
           {{ agent.title || "未命名子代理" }}<small>{{ agent.status || "未知" }}</small>
         </div>
       </template>
+      </div>
     </template>
   </div>
 </template>

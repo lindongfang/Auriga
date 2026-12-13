@@ -1,4 +1,6 @@
-import { ContractCommandError } from "@auriga/contract-client";
+import { readTextBlob } from "../blob";
+import { relativeFile } from "../../shared/review";
+import { ContractCommandError, WORKSPACE_READ_FILE_MAX_BYTES as limit } from "@auriga/contract-client";
 import type { Selection, RunOptions } from "../../shared/directory";
 import type { DirectoryBridge } from "../desktop";
 import type {
@@ -54,6 +56,33 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
         const ack = await manager.sendCommand(nodeId, id(), "elicitation_open_url", { sessionId, elicitationId });
         return ack.sessionId === sessionId && ack.elicitationId === elicitationId && ack.opened === true;
       });
+    },
+    async patch(blobId: string, signal: AbortSignal) {
+      if (!valid()) throw new Error("连接已变更");
+      const text = await readTextBlob(nodeId, blobId, signal, limit * 2);
+      if (!valid()) throw new Error("连接已变更");
+      return text;
+    },
+    async readFile(sessionId: string, path: string, signal: AbortSignal) {
+      signal.throwIfAborted();
+      if (!relativeFile(path)) throw new Error("文件路径无效");
+      const r = await manager.sendCommand(nodeId, id(), "workspace_read_file", { sessionId, path, includeBase: true });
+      signal.throwIfAborted();
+      if (!valid() || r.sessionId !== sessionId || r.path !== path) throw new Error("文件已失效");
+      if (r.isBinary) return { warning: "无法预览二进制文件" } as const;
+      if (r.exceedsSizeLimit || r.byteLen > limit || (r.baseByteLen ?? 0) > limit) {
+        return { warning: "文件超过 512 KiB" } as const;
+      }
+      async function side(text?: string | null, blobId?: string | null) {
+        if (text != null) {
+          if (new TextEncoder().encode(text).length > limit) throw new Error("正文超限");
+          return text;
+        }
+        return blobId ? readTextBlob(nodeId, blobId, signal, limit) : null;
+      }
+      const [content, base] = await Promise.all([side(r.content, r.contentBlobId), side(r.baseContent, r.baseContentBlobId)]);
+      if (!valid() || (content == null && base == null)) throw new Error("文件不可用");
+      return { content, base };
     },
     async files(sessionId: string) {
       const result = await manager.sendCommand(nodeId, id(), "workspace_files_list", { sessionId, changedOnly: false });

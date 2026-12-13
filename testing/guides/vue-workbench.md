@@ -51,6 +51,12 @@
 
 运行 `npm --prefix clients run test:unit -- vue-stage`，三入口构建后运行 `npm --prefix clients run test:e2e -- vue-stage`。回归只使用合成数据和模拟桥，禁止将真实检查内容写入日志或自动截图。
 
+### 文件与快照
+
+从协作区的文件页筛选并选择工作区文件。变更页展开预览，点击“审阅快照”只查看该轮补丁。用左右方括号切换文件，Ctrl+F 或 ⌘F 搜索，Enter 和 Shift+Enter 步进。新版行号支持单选和 Shift 扩选，引用后回到草稿。Esc 依次退出搜索、选区、详情和协作区。
+
+运行 `npm --prefix clients run test:unit -- vue-files code-diff-engine`，构建后执行 `npm --prefix clients run test:e2e -- vue-files`。模拟旁路和剪贴板只验证客户端，实机按平台验证分段请求、跨节点隔离和系统剪贴板。
+
 ### 消息跟随与恢复
 
 打开运行中的未归档会话，确认历史首屏成功后才订阅。普通会话点击“跟随”，切换会话后原订阅仍接收增量。点击“停止跟随”只停止当前客户端展示更新。归档会话保持快照。重连时先验证节点权限与摘要，再重读已跟随会话。遇到缺口或中断后点击“重新读取”。
@@ -84,7 +90,7 @@ try {
 pwsh -NoProfile -File testing/suites/desktop-workbench/vue-native-loop.ps1
 ```
 
-[脚本](../suites/desktop-workbench/vue-native-loop.ps1)构建 Vue 候选和桌面壳，使用新数据目录、日志目录和空工作区。Windows UI 自动化仅操作本次启动的窗口。发送合成输入、批准模拟请求和停止前，检查本次宿主的子进程路径与 Cargo 返回的模拟驱动一致。第一轮选择“允许本次”并检查回复，停止跟随后返回列表，重新进入并核对历史。第二轮在等待审批时停止，检查提示与发送按钮恢复。退出时检查本次进程是否残留。
+[脚本](../suites/desktop-workbench/vue-native-loop.ps1)构建 Vue 候选和桌面壳，使用新数据目录、日志目录和空工作区。Windows UI 自动化仅操作本次启动的窗口。发送合成输入、批准模拟请求和停止前，检查本次宿主的子进程路径与 Cargo 返回的模拟驱动一致。在临时工作区创建合成小文件和含中文的 8,000 行文件，进入协作区核对行号、大文件翻页入口与空任务清单。第一轮选择“允许本次”并检查回复，停止跟随后返回列表，重新进入并核对历史。第二轮在等待审批时停止，检查提示与发送按钮恢复。退出时检查本次进程是否残留。
 
 脚本只覆盖本机窗口和模拟驱动。真实服务返回、原生线程恢复和下行字段需另验，见[分项记录](../evidence/harness-verification.md#vue-windows-2026-12-13)。不要将运行目录、日志或会话正文提交到仓库。
 
