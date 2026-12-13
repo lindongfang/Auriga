@@ -1,8 +1,8 @@
 # host-daemon 长期验收套件
 
 - 对应长期规格：openspec/specs/host-daemon/spec.md
-- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009, DAEM-010, DAEM-011, DAEM-013, DAEM-014, DAEM-015, DAEM-016, DAEM-017, DAEM-018, DAEM-019, DAEM-020, DAEM-021, DAEM-022, DAEM-023, DAEM-024, DAEM-025, DAEM-026, DAEM-027, DAEM-028, DAEM-029, DAEM-030, DAEM-031, DAEM-032, DAEM-033, DAEM-034, DAEM-035, DAEM-036, DAEM-037, DAEM-038
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-host-workspace-fs-b07/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md
+- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009, DAEM-010, DAEM-011, DAEM-013, DAEM-014, DAEM-015, DAEM-016, DAEM-017, DAEM-018, DAEM-019, DAEM-020, DAEM-021, DAEM-022, DAEM-023, DAEM-024, DAEM-025, DAEM-026, DAEM-027, DAEM-028, DAEM-029, DAEM-030, DAEM-031, DAEM-032, DAEM-033, DAEM-034, DAEM-035, DAEM-036, DAEM-037, DAEM-038, DAEM-039, DAEM-040
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-host-workspace-fs-b07/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-13-protect-harness-config-startup/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -42,6 +42,8 @@
 | openspec/specs/host-daemon/spec.md | 工作区沙箱只读文件检视、按需 Git 变更统计与自适应内联加 Blob 源码读取 | `<= 128 KiB` 内联与 `128..=512 KiB` 短期只读 `ws-*` Blob 旁路、共享下行读取、越权隔离、自动 GC 与零日志泄露 | DAEM-032 |
 | openspec/specs/host-daemon/spec.md | 宿主机受控只读直接子目录浏览与 `~` 家目录路径展开 | 宿主 `~` 展开、直接子目录与 `.git` 标记枚举、四角色权限边界及日志零泄漏 | DAEM-036 |
 | openspec/specs/host-daemon/spec.md | 宿主机受控单层目录创建、跨平台名称校验与安全错误映射 | 宿主受控单层目录创建、非法名与重名/只读拦截、四角色鉴权、联动建会话与日志零泄漏 | DAEM-037 |
+| openspec/specs/host-daemon/spec.md | 驱动配置读取失败拒启与保存后启动失败隔离 | 配置读取失败后修复重试 | DAEM-039 |
+| openspec/specs/host-daemon/spec.md | 驱动配置读取失败拒启与保存后启动失败隔离 | 保存成功后新实例启动失败 | DAEM-040 |
 
 ## Cases
 
@@ -266,3 +268,15 @@
 - 用例级别：L4/L5（Windows/macOS/Linux）
 - 操作步骤：在 `crates/host/tests/harness_governance_d1_d11_e2e.rs` 中装配两个各自独立 `--data-dir`、`--log-dir`（禁用 ANSI）与临时工作区的并发 `HeadlessHost` 实例（宿主 A 与宿主 B，均挂载 `mock_codex_app_server` 并设置高辨识秘文哨兵）：① **冷启动异步环境预热与 `host.lock` 选主互斥对照**：先在同 `--data-dir` 尝试启动重复宿主核验 `host.lock` 互斥拒启，并在慢速 `LoginEnvProvider`（`1.2s`）下验证本机通道优先绑定；② **并发多实例隔离与预置只读孤儿残渣**：先启动宿主 B，向其提交大尺寸合法 PNG 触发生成 `<data_dir_B>/runtime/codex-attachments/<sess_b>/...` 活跃只读 `localImage` 临时副本（同时在 `<data_dir_B>/blobs/` 存在原始正本）；在宿主 A 启动前，先向宿主 A 自己的 `<data_dir_A>/runtime/codex-attachments/` 预置若干模拟上次崩溃遗留的只读文件与子目录（设为只读权限），并在 `<data_dir_A>/blobs/` 预置合法图像正本（同时在 `<data_dir_A>/runtime/` 放入符号链接诱饵指向外部敏感文件）；③ **启动宿主 A 执行持锁清扫与运行期延迟清理验证**：启动宿主 A（持有 `data_dir_A/host.lock`），立即检查 `<data_dir_A>/runtime/codex-attachments/`、`<data_dir_A>/blobs/`、外部诱饵目标文件以及仍在运行的 `<data_dir_B>/runtime/codex-attachments/` 活跃临时副本；随后推进宿主 B 回合并等待缩时清理窗口到期，验证宿主 B 自身延迟异步清理与 `blobs/` 正本保全；④ **全目录零泄漏扫描与并发回归**：双宿主优雅五步停机（同步运行 `headless_session_loop` 脏重启换代回归），核查全部受管 PID 退出归零，全量扫描两实例 `auriga.log*` 与 SQLite 数据库确认零凭据/命令原文/路径哨兵泄漏，清理临时目录。
 - 预期结果：① 同 `--data-dir` 重复启动立即因 `host.lock` 争用失败拒启；慢速登录环境预热不阻塞本机通道冷启动握手；② 宿主 A 持锁启动后立即自动解只读并彻底清扫 `<data_dir_A>/runtime/codex-attachments/` 中的全部孤儿残渣，**零跟随符号链接误删外部文件、100% 完好保留自身 `<data_dir_A>/blobs/` 正本，且绝对不触碰正在并发运行的宿主 B 的 `<data_dir_B>/runtime/codex-attachments/` 活跃 `localImage` 副本**；③ 宿主 B 回合结束越过延迟窗口后正常清理自身临时副本且保留自身 `blobs/` 正本；④ 两实例停机后受管进程树退出归零，全部日志与 SQLite 库中秘文与命令行哨兵出现次数严格为 `0`。
+
+### DAEM-039 区分首次发现、兼容读取与坏配置拒启
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-host --lib --locked`。让测试环境可发现一个驱动，分别以缺失、合法空清单、含历史并发字段的旧配置启动。另对已有文件注入读取拒绝、截断 JSON、非法驱动标识和不支持版本，路径与正文分别置入哨兵。逐例调用离线诊断和节点启动，核对错误、日志、端点发布记录、驱动拉起计数与文件原始字节。解除故障后在原目录重新取锁，释放后写入合法配置并重启。
+- 预期结果：仅缺失触发首次发现，空清单保持为空，旧配置保留已登记项。失败时诊断与启动均返回可区分读取或格式问题的脱敏错误，无路径、参数或正文泄漏。无发现写回、无驱动进程、无本机或远程服务发布，原文件逐字节不变，目录锁可重新取得。修复后正常启动并读到修复值。
+
+### DAEM-040 新代启动失败保留已保存配置与旧实例快照
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-host --test harness_governance_d1_d11_e2e --test driver_conformance --test standard_acp_interop --locked`。以配置 A 开启受控长回合，记录进程和实收参数。本机所有者通过 `harness_config_update` 提交可通过校验且触发换代的 B，核对成功回执、列表和文件。仅在首次按 B 创建新实例时让对端启动握手失败，核对失败归属，再放行 A 完成回合。停机重开同一目录，解除对端故障后核对列表与新进程实收参数。另按长期用例 ACP-081 执行双轨启动、恢复、取消和静态护栏回归。
+- 预期结果：B 已提交并被新启动采用，失败单独返回，不静默改用 A，不重放更新。旧进程按 A 完成原回合，失败后与重启后文件和列表仍为 B，新进程使用 B。默认 Codex 仅收 `app-server --stdio`，agy 仅收 `acp`，无额外参数或环境覆写。常规新建与 `turn/start` 未改项省略或为 `null`，`thread/resume`、`session/resume` 和 `session/load` 观测值不回填，不附加设置请求或无关探测，不重建无关进程或破坏缓存。取消不株连共享会话。

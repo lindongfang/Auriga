@@ -2,7 +2,7 @@
 
 ## Context
 
-现有加载器仅在读取和反序列化都成功时标记已初始化，其他情况一律走自动发现。按[迁移计划](../../../docs/plans/backend-refactor/overview.md)隔离失败。
+现有加载器仅在读取和反序列化都成功时标记已初始化，其他情况一律走自动发现。按[迁移计划](../../../../docs/plans/backend-refactor/overview.md)隔离失败。
 
 ## Goals / Non-Goals
 
