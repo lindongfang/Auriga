@@ -29,12 +29,15 @@ use std::{
 use tokio::{sync::Notify, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-fn code(kind: Wire) -> i64 {
+fn code(kind: Kind) -> i64 {
     match kind {
-        Wire::TurnCompleted => 1,
-        Wire::TurnFailed => 2,
-        Wire::ApprovalPending => 3,
+        Kind::TurnCompleted => 1,
+        Kind::TurnFailed => 2,
+        Kind::ApprovalPending => 3,
     }
+}
+fn wire_code(kind: Wire) -> Result<i64, Error> {
+    api(kind).map(code).ok_or(Error::InvalidRequest)
 }
 fn wire(n: i64) -> Result<Wire, Error> {
     match n {
@@ -44,11 +47,12 @@ fn wire(n: i64) -> Result<Wire, Error> {
         _ => Err(Error::InternalUnavailable),
     }
 }
-fn api(k: Wire) -> Kind {
+fn api(k: Wire) -> Option<Kind> {
     match k {
-        Wire::TurnCompleted => Kind::TurnCompleted,
-        Wire::TurnFailed => Kind::TurnFailed,
-        Wire::ApprovalPending => Kind::ApprovalPending,
+        Wire::TurnCompleted => Some(Kind::TurnCompleted),
+        Wire::TurnFailed => Some(Kind::TurnFailed),
+        Wire::ApprovalPending => Some(Kind::ApprovalPending),
+        Wire::Unknown => None,
     }
 }
 fn protocol(k: Kind) -> Wire {
@@ -120,7 +124,11 @@ impl ExtensionStore for Ledger {
         let policy = db::Policy {
             enabled: p.enabled,
             revision: p.revision,
-            grants: p.grants.iter().map(|(k, e)| (code(*k), *e)).collect(),
+            grants: p
+                .grants
+                .iter()
+                .map(|(k, e)| Ok((wire_code(*k)?, *e)))
+                .collect::<Result<_, Error>>()?,
             ..db::Policy::default()
         };
         self.db
@@ -143,7 +151,7 @@ impl ExtensionStore for Ledger {
         }
         self.db
             .0
-            .publish_extension(event, code(kind), targets)
+            .publish_extension(event, wire_code(kind)?, targets)
             .map_err(|_| {
                 tracing::error!("扩展事件入队失败，会话继续");
                 Error::InternalUnavailable
@@ -179,7 +187,7 @@ impl Outbox for Queue {
         Some(Delivery {
             event: Event {
                 id: item.event,
-                kind: api(k),
+                kind: api(k)?,
             },
             epoch: item.epoch,
             cancelled,
@@ -188,7 +196,7 @@ impl Outbox for Queue {
     fn finish(&self, id: &str, item: &Delivery, accepted: bool) -> bool {
         let row = db::Item {
             event: item.event.id.clone(),
-            kind: code(protocol(item.event.kind)),
+            kind: code(item.event.kind),
             epoch: item.epoch,
         };
         if self

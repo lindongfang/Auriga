@@ -12,6 +12,7 @@ import type {
   CursorStreamFrame,
   DeviceAssertion,
   DisconnectReason,
+  ExtensionKind,
   HelloFrame,
   ServerFrame,
   StreamLaggedNotice,
@@ -31,6 +32,24 @@ import type {
 
 /** 传输层连接生命周期状态。 */
 export type TransportConnectionState = "idle" | "handshaking" | "ready" | "disconnected";
+
+const extensionKinds = {
+  turn_completed: true,
+  turn_failed: true,
+  approval_pending: true,
+  unknown: true,
+} satisfies Record<ExtensionKind, true>;
+
+// 直连端可能收到尚未经过 Rust 反序列化的未来事件。
+function normalizeExtensionKinds(values: unknown): ExtensionKind[] | null {
+  if (!Array.isArray(values)) return null;
+  const result: ExtensionKind[] = [];
+  for (const value of values) {
+    if (typeof value !== "string") return null;
+    result.push(Object.hasOwn(extensionKinds, value) ? value as ExtensionKind : "unknown");
+  }
+  return result;
+}
 
 /** 强类型命令执行失败公开错误。 */
 export class ContractCommandError extends Error {
@@ -533,7 +552,20 @@ export class FrameSessionTransport implements SessionTransportPort {
             );
             return;
           }
-          pending.resolve(frame.outcome.response);
+          const { response } = frame.outcome;
+          if (response.action === "read_only_extension") {
+            const subscriptions = normalizeExtensionKinds(response.data?.subscriptions);
+            const grants = normalizeExtensionKinds(response.data?.grants);
+            if (!subscriptions || !grants) {
+              pending.reject(new ContractCommandError(
+                "protocol_incompatible", frame.requestId, pending.action, "扩展事件列表格式无效",
+              ));
+              return;
+            }
+            pending.resolve({ ...response, data: { ...response.data, subscriptions, grants } });
+          } else {
+            pending.resolve(response);
+          }
         } else {
           pending.reject(
             new ContractCommandError(

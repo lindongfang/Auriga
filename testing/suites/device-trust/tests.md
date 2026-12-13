@@ -17,7 +17,7 @@
 | --- | --- | --- | --- |
 | openspec/specs/device-trust/spec.md | 持久化带签名信任账本与离线篡改检测 | 配对与撤销签名落库及重启跨进程恢复 | TRST-001 |
 | openspec/specs/device-trust/spec.md | 持久化带签名信任账本与离线篡改检测 | 离线篡改信任账本记录启动作废并持续告警 | TRST-002 |
-| openspec/specs/device-trust/spec.md | P-256 ES256 远程设备断言验签与防重放 | 合法 ES256 远程设备断言通过核验并按账本角色签发授权 | TRST-003 |
+| openspec/specs/device-trust/spec.md | P-256 ES256 远程设备断言验签与防重放 | 合法 ES256 远程设备断言通过核验并按账本角色签发授权 | TRST-003、PROT-056 |
 | openspec/specs/device-trust/spec.md | P-256 ES256 远程设备断言验签与防重放 | 拒绝签名篡改、算法降级、跨节点/跨指纹冒用、过期与重放断言 | TRST-003 |
 | openspec/specs/device-trust/spec.md | 设备重配对、撤销主动断连与编译期能力隔离 | 重配对与撤销原子推进代际并触发活跃连接主动断开 | TRST-004 |
 | openspec/specs/device-trust/spec.md | 设备重配对、撤销主动断连与编译期能力隔离 | 非本机管理权限拒绝调用设备管理与准入隔离保持 | TRST-004 |

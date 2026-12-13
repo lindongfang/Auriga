@@ -295,8 +295,10 @@ mod tests {
         else {
             unreachable!("已登记推送中继必须获准");
         };
-        assert_eq!(admitted.granted_scope(), Some(AccessScope::RemoteNotifier));
         assert_eq!(admitted.role(), RemotePeerRole::Notifier);
+        assert!(matches!(admitted.into_session().rx.try_recv(),
+            Ok(auriga_protocol::ServerFrame::Welcome { welcome })
+                if welcome.granted_scope == AccessScope::RemoteNotifier));
     }
 
     #[tokio::test]

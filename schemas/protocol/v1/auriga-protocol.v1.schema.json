@@ -17,7 +17,7 @@
       ]
     },
     "ApprovalCardPayload": {
-      "description": "随 [`TimelineDelta`] 承载的结构化严格权限审批卡片载荷。",
+      "description": "随 [`crate::TimelineDelta`] 承载的结构化严格权限审批卡片载荷。",
       "properties": {
         "approvalId": {
           "description": "权限审批唯一标识。",
@@ -1203,7 +1203,7 @@
       ]
     },
     "CommandResponse": {
-      "description": "强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。",
+      "description": "强类型指令成功结果联合（与 [`crate::CommandPayload`] 一一对应）。",
       "oneOf": [
         {
           "properties": {
@@ -2702,22 +2702,38 @@
       "type": "object"
     },
     "ExtensionKind": {
-      "enum": [
-        "turn_completed",
-        "turn_failed",
-        "approval_pending"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "turn_completed",
+            "turn_failed",
+            "approval_pending",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ExtensionOp": {
-      "enum": [
-        "status",
-        "enable",
-        "disable",
-        "grant",
-        "revoke"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "status",
+            "enable",
+            "disable",
+            "grant",
+            "revoke",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ExtensionStatus": {
       "properties": {

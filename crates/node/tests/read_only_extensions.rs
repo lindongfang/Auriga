@@ -187,6 +187,49 @@ impl Owner {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_extension_commands_leave_policy_and_request_ids_untouched() {
+    let root = TempTestDir::new("ext-unknown");
+    let node = start(&root);
+    let mut owner = Owner::connect(&node, ClientKind::LocalWorkbench, true).await;
+    owner.change("enable", "counter", Op::Enable, None).await;
+    let known = Some(K::TurnCompleted);
+    let before = owner.change("granted", "counter", Op::Grant, known).await;
+    for (op, kind) in [
+        (Op::Unknown, None),
+        (Op::Grant, Some(K::Unknown)),
+        (Op::Revoke, Some(K::Unknown)),
+    ] {
+        for id in ["fresh", "granted"] {
+            let cmd = owner.op("counter", op, kind);
+            assert!(matches!(
+                owner.send(id, cmd).await,
+                CommandOutcome::Err {
+                    category: auriga_protocol::ContractErrorCategory::InvalidRequest,
+                    ..
+                }
+            ));
+        }
+    }
+    assert_eq!(owner.status("counter").await, before);
+    assert!(
+        owner
+            .change("fresh", "counter", Op::Revoke, known)
+            .await
+            .grants
+            .is_empty()
+    );
+    node.shutdown().await;
+    let node = start(&root);
+    let mut owner = Owner::connect(&node, ClientKind::LocalWorkbench, true).await;
+    assert_eq!(
+        owner.change("granted", "counter", Op::Grant, known).await,
+        before
+    );
+    assert!(owner.status("counter").await.grants.is_empty());
+    node.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn roext_003_004_owner_negotiation_and_restart() {
     let root = TempTestDir::new("ext-rights");
     let node = start(&root);
