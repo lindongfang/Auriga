@@ -11,6 +11,7 @@ const node: DirectoryNode = { nodeId: "r", label: "Test", epoch: "1", status: "r
 it("VSET-001 只保留当前窗口同一登记身份的显式选择", () => {
   setActivePinia(createPinia());
   const defaults = useSessionDefaults();
+  expect(Object.keys(defaults).sort()).toEqual(["enabled", "toggle"]);
   expect(defaults.enabled(node)).toBe(false);
   defaults.toggle(node);
   expect(defaults.enabled({ ...node, epoch: "2" })).toBe(true);

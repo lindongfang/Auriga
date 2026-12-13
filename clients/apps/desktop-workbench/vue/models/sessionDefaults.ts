@@ -9,7 +9,7 @@ function identity(node: DirectoryNode) {
   return JSON.stringify(["remote", node.nodeId, remote?.added || node.epoch, remote?.fingerprint]);
 }
 
-export const useSessionDefaults = defineStore("session-defaults", () => {
+const useWindowDefaults = defineStore("session-defaults", () => {
   const isolated = reactive(new Set<string>());
   function enabled(node: DirectoryNode) {
     const key = identity(node);
@@ -23,3 +23,8 @@ export const useSessionDefaults = defineStore("session-defaults", () => {
   }
   return { isolated, enabled, toggle };
 });
+
+export function useSessionDefaults() {
+  const { enabled, toggle } = useWindowDefaults();
+  return { enabled, toggle };
+}
