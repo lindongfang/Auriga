@@ -177,7 +177,7 @@ const LINE_REF_RE = /^(?:@)?(.+?)(?::L(\d+)(?:-L?(\d+))?)?$/;
  */
 export function parseLineRefSpec(raw: string): ParsedLineRefSpec | null {
   const trimmed = raw.trim();
-  if (!trimmed || /\bold:/i.test(trimmed)) {
+  if (!trimmed || /^@?old:/i.test(trimmed)) {
     return null;
   }
   const colonIdx = trimmed.lastIndexOf(":");

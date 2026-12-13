@@ -244,6 +244,8 @@ describe("code/diff-engine — 行级 LCS、词级差异、上下文折叠与快
       suffix: ":L10-L25",
       formatted: "@src/app.ts:L10-L25",
     });
+    expect(parseLineRefSpec("@src/old:L2")).toMatchObject({ path: "src/old", start: 2, end: 2 });
+    expect(parseLineRefSpec("@old:src/app.ts:L10")).toBeNull();
     expect(parseLineRefSpec("old:src/app.ts:L10")).toBeNull();
     expect(parseLineRefSpec("src/app.ts:L0")).toBeNull();
     expect(parseLineRefSpec("src/app.ts:L-5")).toBeNull();
