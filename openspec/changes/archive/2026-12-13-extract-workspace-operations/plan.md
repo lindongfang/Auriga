@@ -37,7 +37,7 @@ WP1 和 WP2 共享清单与门禁，串行开发，只有交付门禁并行读�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Security] 越界 [Lens-Platform] 生命周期 [Lens-Governance] 依赖 | 单变更与全仓规格通过且无未决高危 | passed | 3b227eeb 上的规划快照，R1 零高危，WSPACE-PRE-001 纳入设计和实现验证 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Platform] 跨平台路径与进程 [Lens-Governance] 独立消费 [Lens-Security] 清理授权 [Lens-Contract] 帧预算 | 独立验收和审查通过，阻断项闭环 | pending | 待集成 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Platform] 跨平台路径与进程 [Lens-Governance] 独立消费 [Lens-Security] 清理授权 [Lens-Contract] 帧预算 | 独立验收和审查通过，阻断项闭环 | passed | c7694178f04266a5ca97efe8bb5bdef8f7d898e8，R1 销单，唯一 R2 冷审零新增问题，独立验收通过 |
 
 ## Main E2E
 
@@ -63,10 +63,17 @@ alternative_checks:
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| WSPACE-PRE-001 | R1 reviewer | minor | 编码前 | 残留管道持有者可能阻塞 join | 待实施 | open | 独立超时验收 |
+| WSPACE-PRE-001 | R1 reviewer | minor | 编码前 | 残留管道持有者可能阻塞 join | 6e4b9ec5 | closed | 超时后持管道子进程退出 |
+| WSPACE-R1-001 | R1 reviewer | minor | 6e4b9ec5 | 权限操作未完全隔离 | c7694178 | closed | 平台包提供生产及测试原语 |
+| WSPACE-R1-002 | R1 reviewer | minor | 6e4b9ec5 | 两次执行复用 PID 记录 | c7694178 | closed | 清空旧记录并要求有效子进程 |
+| WSPACE-R1-003 | R1 reviewer | major | 6e4b9ec5 | 测试误要求登记表主动停机 | c7694178 | closed | 按持有句柄的执行器超时回收验证，R1 销单与 R2 通过 |
+| WSPACE-INT-001 | tester | major | 6e4b9ec5 | 测试模块后仍有实现，Clippy 失败 | c7694178 | closed | 调整顺序，重新运行检查 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| 全部 | 独立 tester | 待交接 | not-run | 尚未实施 |
+| WSPACE-001、008 | 独立 tester | 6e4b9ec5、c7694178 | passed | Windows 外部消费者，新旧路径对照与修复后重测 |
+| WSPACE-002–007、009 | 独立 tester | c7694178f04266a5ca97efe8bb5bdef8f7d898e8 | passed | Windows 工作区 21、Git 3、文件 5、宿主 143、依赖 9，控制面 164 沿用原提交 |
+| PV3 | 独立 tester | c7694178f04266a5ca97efe8bb5bdef8f7d898e8 | passed | Windows 规格、构建、deny 及 Rust 检查。默认并发两项 Git 删除超时，双线程复验通过（1222 次通过、26 次忽略，含重复执行），保留默认并发时序风险 |
+| 跨平台 | 独立 tester | c7694178f04266a5ca97efe8bb5bdef8f7d898e8 | not-run | 未执行 Linux 和 macOS |

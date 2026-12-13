@@ -2,7 +2,7 @@
 
 ## Why
 
-按 [后端迁移计划](../../../docs/plans/backend-refactor/overview.md) 阶段 2 独立复用 Git 与受限文件操作。去掉平台包对仓库语义的承担和宿主对文件读取实现的独占。
+按 [后端迁移计划](../../../../docs/plans/backend-refactor/overview.md) 阶段 2 独立复用 Git 与受限文件操作。去掉平台包对仓库语义的承担和宿主对文件读取实现的独占。
 
 ## Success Criteria
 
