@@ -119,7 +119,9 @@ onMounted(() => window.addEventListener("keydown", shortcutKey));
 onBeforeUnmount(() => window.removeEventListener("keydown", shortcutKey));
 watch([() => s.selected?.sessionId, () => s.selected?.generation, () => s.timeline?.index, canOpen],
   () => { commands.value = false; });
+const navigation = ref(0);
 function openFile(path: string) {
+  navigation.value++;
   commands.value = false;
   showStage("文件", commandOrigin);
   targetPath.value = { path };
@@ -255,7 +257,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
         <div v-else class="empty"><MessageSquare :size="28" />选择会话查看历史快照</div>
       </section>
       <template #stage>
-        <SessionStage ref="stage" v-if="page && s.timeline && s.selected" :key="JSON.stringify([page, inspectKey, targetPath])"
+        <SessionStage ref="stage" v-if="page && s.timeline && s.selected" :key="JSON.stringify([page, inspectKey, targetPath, navigation])"
                       :target="targetPath" :session="s.selected.sessionId" :actions="actions" @cited="cited"
                       :page="page" :inspect="inspectKey" :timeline="s.timeline" @close="closeStage" @select="targetPath = undefined; page = $event" />
       </template>

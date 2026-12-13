@@ -27,22 +27,23 @@ export async function candidate(page: Page, commands = false) {
     const base = Array.from({ length: 22 }, (_, i) => "row-" + (i + 1)).join("\n");
     const content = base.replace("row-2\n", "file-marker<img src=x>\n").replace("row-19", "changed");
     const patch = "@@ -1 +1 @@\n-old\n+past\n";
-    const deliver = (frame: object) => emit("server-frame", frame);
     const nativeFetch = window.fetch;
     window.fetch = async (url, init) => {
       if (!String(url).includes("/nodes/L/")) return nativeFetch(url, init);
       const text = String(url).endsWith("/new") ? "新版正文" : String(url).endsWith("/old") ? "旧版正文" : patch;
       return new Response(text);
     };
-    let delay = false, failure = false;
+    const targets: string[] = [];
+    let delay = false, delayFiles = false, failure = false;
     Object.assign(window, {
       archiveMode(mode: string) {
         delay = mode === "delay";
+        delayFiles = mode === "files";
         failure = mode === "fail";
       },
       fileProbe(releaseSlow: boolean) {
         if (releaseSlow) release?.();
-        return { calls, copied };
+        return { calls, copied, targets };
       },
       isTauri: true,
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
@@ -60,22 +61,28 @@ export async function candidate(page: Page, commands = false) {
           }
           if (cmd === "plugin:event|unlisten") return;
           if (cmd === "desktop_bootstrap_state") return { ...remote, nodeId: "L", grantedScope: "local_owner", connected: true };
-          if (cmd === "desktop_remote_nodes_list") return [];
+          if (cmd === "desktop_remote_nodes_list") return rich ? [
+            remote, { ...remote, nodeId: "N", label: "通知端", grantedScope: "remote_notifier" },
+          ] : [];
           const f = args.frame;
           if (f.type !== "command") return;
           const { action, payload } = f.command;
           calls.push(action);
           const { sessionId, path } = payload;
+          const node = args.nodeId ?? "L";
+          targets.push([node, action, sessionId, path].join("/"));
+          const deliver = (frame: object) => args.nodeId
+            ? emit("remote-server-frame", { nodeId: node, frame }) : emit("server-frame", frame);
           const data = action === "session_list" ? { sessions: payload.includeArchived
-            ? [{ ...row, archived: true, title: "Stored", sessionId: "arch", gitBranch: "archived/demo", isRunning: false },
+            ? [{ ...row, archived: true, title: node === "R" ? "Remote archive" : "Stored", sessionId: "arch", gitBranch: "archived/demo", isRunning: false },
                ...(rich ? [{ ...row, title: "Stale", archived: true }] : [])]
-            : [row, { ...row, title: "Other", sessionId: "b" }] }
+            : [node === "R" ? { ...row, gitBranch: "remote/feat" } : row, { ...row, title: "Other", sessionId: "b" }] }
             : action === "session_history_page" ? { sessionId, generation: "g", persistedWatermarkSeq: 1,
               nextCursorTurn: null, hasWriteGap: false, items: [{ itemKey: "diff", kind: "file_diff", text: "",
                 turnIndex: 1, stamp: { generation: "g", eventSeq: 1, anchorSeq: 1 },
                 fileDiff: { files: [{ path: "src/a.ts", preview: "", kind: "update", truncated: true, diffBlobId: "df" }] } }] }
             : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] }
-            : action === "workspace_files_list" ? { sessionId, files, truncated: true }
+            : action === "workspace_files_list" ? { sessionId, files: rich && sessionId === "b" ? [{ path: "only-b.ts" }] : files, truncated: true }
             : { sessionId, path, isBinary: path === "binary", exceedsSizeLimit: path === "large",
               ...(path === "blob" ? { contentBlobId: "new", baseContentBlobId: "old" } :
               { content: path === "removed" ? "" : path === "slow" ? "late" : content,
@@ -84,7 +91,7 @@ export async function candidate(page: Page, commands = false) {
             outcome: { status: "ok", response: { action, data } } });
           if (rich && failure && (payload.includeArchived || action === "workspace_files_list")) {
             deliver({ type: "command_result", requestId: f.requestId, outcome: { status: "err", category: "invalid_request", message: "file-marker" } });
-          } else if (rich && delay && payload.includeArchived) {
+          } else if (rich && ((delay && payload.includeArchived) || (delayFiles && action === "workspace_files_list"))) {
             release = reply;
           } else if (path === "slow") release = reply;
           else reply();
@@ -94,11 +101,11 @@ export async function candidate(page: Page, commands = false) {
   }, commands);
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  await button("管理会话").click();
+  await page.getByRole("region", { name: "本机" }).getByRole("button", { name: "管理会话" }).click();
   await button("Atlas").click();
   await expect(button(commands ? "停止跟随" : "跟随")).toBeVisible();
   const probe = (release = false) => page.evaluate(r => (window as Window & {
-    fileProbe(release: boolean): { calls: string[]; copied: string }
+    fileProbe(release: boolean): { calls: string[]; copied: string; targets: string[] }
   }).fileProbe(r), release);
   const stage = page.locator(".stage");
   const open = async (tab = "文件") => {

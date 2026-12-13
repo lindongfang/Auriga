@@ -91,6 +91,53 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await check();
   });
 
+  test("VCMD-001/002/003 受限摘要与跨节点迟到回执", async ({ page }) => {
+    const { input, probe, button, mode, check } = await setup(page);
+    await mode("files");
+    await page.keyboard.press("Control+k");
+    await expect.poll(async () => (await probe()).targets).toContain("L/workspace_files_list/a/");
+    await input.press("Escape");
+    await mode("");
+    await button("返回列表").click();
+    await button("Other").click();
+    await expect(button("停止跟随")).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await input.fill("only-b.ts");
+    await expect(page.getByRole("option")).toHaveCount(1);
+    await probe(true);
+    await input.fill("src/a.ts");
+    await expect(page.getByRole("option")).toHaveCount(0);
+    await input.press("Escape");
+    await mode("delay");
+    await page.keyboard.press("Control+k");
+    await expect(page.getByText(/正在读取归档/)).toBeVisible();
+    await input.press("Escape");
+    await button("返回列表").click();
+    await button("返回摘要").click();
+    const restricted = page.getByRole("region", { name: "通知端" });
+    await expect(restricted).toContainText("无会话读取权限");
+    await expect(restricted.getByRole("button", { name: "管理会话" })).toHaveCount(0);
+    const before = (await probe()).targets;
+    await page.keyboard.press("Control+k");
+    await expect(input).toHaveCount(0);
+    expect((await probe()).targets).toEqual(before);
+    expect(before.some(s => s.startsWith("N/"))).toBe(false);
+    await mode("");
+    await page.getByRole("region", { name: "远端" }).getByRole("button", { name: "管理会话" }).click();
+    await page.keyboard.press("Control+k");
+    await input.fill("Remote archive");
+    await expect(page.getByRole("option")).toHaveCount(1);
+    await probe(true);
+    for (const word of ["Stored", "智能体驱动", "网关服务"]) {
+      await input.fill(word);
+      await expect(page.getByRole("option")).toHaveCount(0);
+    }
+    await input.fill("remote/feat");
+    await input.press("Enter");
+    await expect.poll(async () => (await probe()).targets).toContain("R/session_history_page/a/");
+    await check();
+  });
+
   test("VCMD-003 源码、已删、外观和新建", async ({ page }) => {
     const { command, button, input, stage, check } = await setup(page);
     await page.keyboard.press("Control+k");
@@ -106,6 +153,10 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(page.getByRole("option", { selected: true })).toContainText("long-list/79.ts");
     await input.fill("src/a.ts");
     await input.press("Enter");
+    await expect(button("源码")).toHaveAttribute("aria-pressed", "true");
+    await button("返回文件列表").click();
+    await expect(button("源码")).toHaveCount(0);
+    await command("src/a.ts");
     await expect(button("源码")).toHaveAttribute("aria-pressed", "true");
     await command("removed");
     await expect(button("Split")).toHaveAttribute("aria-pressed", "true");
