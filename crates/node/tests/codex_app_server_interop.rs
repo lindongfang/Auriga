@@ -2657,7 +2657,8 @@ async fn acp_038_real_codex_app_server_lifecycle_probe() {
     let resolved = resolve_codex_native_command(&default_cfg, "codex", &login_env)
         .expect("L6 生命周期探针前提缺失：PATH 中未发现真实 codex 可执行文件");
 
-    auriga_harness_protocol::transport::audit::codex();
+    let audit = harness_audit::Audit::default();
+    audit.codex();
     let tmp = TempTestDir::new("codex-l6-lifecycle");
     let _log_guard = install_test_logger(&tmp);
     let mut cfg_reg = HarnessRegistryConfig::new();
@@ -2675,6 +2676,7 @@ async fn acp_038_real_codex_app_server_lifecycle_probe() {
         auriga_node::test_support::login_env::LoginEnvProvider::ready(login_env.clone()),
     ));
     let host = HeadlessHost::start(host_cfg).expect("start L6 host");
+    audit.attach(host.process_registry());
     let spec = HarnessLaunchSpec {
         harness_id: "codex".to_owned(),
         workspace_path: ws.to_string_lossy().into_owned(),
@@ -2745,10 +2747,7 @@ async fn acp_038_real_codex_app_server_lifecycle_probe() {
     conn.shutdown().await.expect("shutdown direct real conn");
 
     host.shutdown().await;
-    assert!(
-        auriga_harness_protocol::transport::audit::finish(false),
-        "ACP-107 lifecycle"
-    );
+    assert!(audit.finish(false), "ACP-107 lifecycle");
 }
 
 #[tokio::test]
@@ -2763,7 +2762,8 @@ async fn acp_038_real_codex_app_server_turn_probe() {
         "L6 回合探针前提缺失：codex 尚未完成有效认证登录"
     );
 
-    auriga_harness_protocol::transport::audit::codex();
+    let audit = harness_audit::Audit::default();
+    audit.codex();
     let tmp = TempTestDir::new("codex-l6-turn");
     let _log_guard = install_test_logger(&tmp);
     let login_env = LoginEnvSnapshot::from_filtered_map(std::env::vars().collect());
@@ -2786,6 +2786,7 @@ async fn acp_038_real_codex_app_server_turn_probe() {
         auriga_node::test_support::login_env::LoginEnvProvider::ready(login_env.clone()),
     ));
     let host = HeadlessHost::start(host_cfg).expect("start L6 turn host");
+    audit.attach(host.process_registry());
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
     let sid = create_codex_session(&mut client, &ws).await;
     let sentinel = "AURIGA_L6_PROMPT_SENTINEL_991";
@@ -2822,7 +2823,7 @@ async fn acp_038_real_codex_app_server_turn_probe() {
     host.shutdown().await;
 
     let adapter = HostHarnessAdapter::with_env_and_timeout(
-        ManagedProcessRegistry::new(),
+        audit.registry(),
         cleanup_reg,
         login_env,
         Duration::from_secs(15),
@@ -2859,7 +2860,7 @@ async fn acp_038_real_codex_app_server_turn_probe() {
         "同步预览应包含用户与助手回合消息"
     );
     assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[sentinel]);
-    assert!(auriga_harness_protocol::transport::audit::finish(true));
+    assert!(audit.finish(true));
 }
 
 #[tokio::test]
@@ -6985,3 +6986,6 @@ fn real_turn_error_category(message: Option<&str>) -> &'static str {
         _ => "unclassified",
     }
 }
+
+#[path = "support/harness_audit/mod.rs"]
+mod harness_audit;

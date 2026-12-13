@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-test-support = []
+test-support = ["auriga-platform/test-support"]
 
 [dependencies]
 auriga-platform.workspace = true

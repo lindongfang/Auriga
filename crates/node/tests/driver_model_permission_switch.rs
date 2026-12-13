@@ -1376,16 +1376,15 @@ async fn acp_044_real_pi_acp_probe() {
     .expect("driver catalog")
     .with_data_dir(&tmp.sub("data"))
     .expect("valid config");
-    auriga_harness_protocol::transport::audit::begin(probe_args, false);
+    let audit = harness_audit::Audit::default();
+    audit.attach(adapter.process_registry());
+    audit.begin(probe_args, false);
     adapter
         .probe_single_acp_handshake_for_doctor("pi")
         .await
         .expect("production pi handshake");
     let caps = adapter.capabilities("pi").await;
-    assert!(
-        auriga_harness_protocol::transport::audit::finish(false),
-        "ACP-107 pi"
-    );
+    assert!(audit.finish(false), "ACP-107 pi");
     assert_eq!(caps.supports_native_resume, expected_resume);
     assert_eq!(caps.driver_track, DriverTrackWire::StandardAcp);
     assert!(!caps.supports_effort);
@@ -5061,3 +5060,6 @@ async fn acp_093_session_modes() {
         }
     }
 }
+
+#[path = "support/harness_audit/mod.rs"]
+mod harness_audit;

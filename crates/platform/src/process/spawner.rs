@@ -20,6 +20,9 @@ pub enum Admission {
 
 #[derive(Default, Debug, Copy, Clone)]
 pub struct Snapshot {
+    pub recovery_stopping: bool,
+    pub pending: super::RecoveryProgress,
+    pub retired: super::RecoveryProgress,
     pub queued: usize,
     pub creating: usize,
     pub delivering: usize,
@@ -44,6 +47,7 @@ enum Phase {
 
 struct Entry {
     scope: Arc<ManagedProcessRegistry>,
+    retrying: bool,
     cancelled: bool,
     phase: Phase,
     receipt: Arc<Receipt>,
@@ -218,6 +222,12 @@ impl Pool {
             });
             let mut s = self.lock();
             s.starts -= 1;
+            #[cfg(feature = "test-support")]
+            if outcome.is_ok()
+                && let Some((_, counter)) = scope.observation.get()
+            {
+                counter.fetch_add(1, Ordering::Release);
+            }
             if let Some(entry) = s.entries.get_mut(&id) {
                 entry.phase = Phase::Delivering;
             }
@@ -285,6 +295,11 @@ impl Pool {
             drop((proc.stdin.take(), proc.stdout.take(), proc.stderr.take()));
             let res = proc.group.terminate_and_wait(Duration::from_secs(2));
             let mut s = self.lock();
+            if let Some(e) = s.entries.get_mut(&id)
+                && std::mem::take(&mut e.retrying)
+            {
+                e.scope.end_retry(1, proc.group.reap_state());
+            }
             if res.is_ok() {
                 if let Some(entry) = s.entries.remove(&id) {
                     entry.receipt.record(Outcome::Reclaimed);
@@ -297,6 +312,7 @@ impl Pool {
                         Outcome::RecoveryFailed
                     });
                 e.phase = Phase::Failed(proc);
+                e.scope.wake_recovery();
             }
             self.signal(&mut s);
         }
@@ -347,7 +363,7 @@ impl Ticket {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     /// 只在实际领取时转移关闭责任。
-    pub fn take_ready(&mut self) -> Option<Result<SpawnedManagedProcess, PlatformError>> {
+    pub fn take_ready(&mut self) -> Option<Result<SpawnedManagedProcess, super::LaunchFault>> {
         let mut s = self.pool.lock();
         if let Some(err) = self
             .receipt
@@ -356,13 +372,13 @@ impl Ticket {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
         {
-            return Some(Err(err));
+            return Some(Err(err.into()));
         }
         let Some(e) = s.entries.get(&self.id) else {
-            return Some(Err(cancelled()));
+            return Some(Err(super::LaunchFault::ScopeClosed));
         };
         if e.cancelled || e.scope.closed.load(Ordering::Acquire) {
-            return Some(Err(cancelled()));
+            return Some(Err(super::LaunchFault::ScopeClosed));
         }
         if !matches!(e.phase, Phase::Ready(_)) {
             return None;
@@ -375,11 +391,6 @@ impl Ticket {
         } else {
             None
         }
-    }
-}
-fn cancelled() -> PlatformError {
-    PlatformError::ProcessSpawnFailed {
-        reason: "启动范围已关闭".into(),
     }
 }
 impl Drop for Ticket {
@@ -469,6 +480,7 @@ impl ManagedProcessRegistry {
             id,
             Entry {
                 scope: Arc::clone(self),
+                retrying: false,
                 cancelled: false,
                 phase: Phase::Queued,
                 receipt: Arc::clone(&receipt),
@@ -483,7 +495,9 @@ impl ManagedProcessRegistry {
         })
     }
     pub fn close_scope(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.wake_recovery();
+        }
         if let Some(Ok(pool)) = POOL.get() {
             let mut s = pool.lock();
             let ids: Vec<_> = s
@@ -506,6 +520,7 @@ impl ManagedProcessRegistry {
             ..Snapshot::default()
         };
         if self.closed.load(Ordering::Acquire) {
+            out.recovery_stopping = self.recovering.load(Ordering::SeqCst);
             out.blocked = Some(Admission::Closed);
         }
         for group in self
@@ -514,6 +529,7 @@ impl ManagedProcessRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
         {
+            out.pending.remaining += 1;
             if group.state == ReapState::Unconfirmed {
                 out.unknown += 1;
             } else {
@@ -528,6 +544,9 @@ impl ManagedProcessRegistry {
                 .values()
                 .filter(|e| std::ptr::eq(self, e.scope.as_ref()))
             {
+                if matches!(e.phase, Phase::Failed(_)) {
+                    out.retired.remaining += 1;
+                }
                 match &e.phase {
                     Phase::Queued => out.queued += 1,
                     Phase::Creating => out.creating += 1,
@@ -553,19 +572,31 @@ impl ManagedProcessRegistry {
         {
             out.registered = inner.pgids.len();
         }
+        let [mut pending, mut retired] = *self
+            .progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.remaining = out.pending.remaining + pending.active;
+        retired.remaining = out.retired.remaining + retired.active;
+        out.pending = pending;
+        out.retired = retired;
         out
     }
-    pub fn retry_retired(&self) {
+    pub fn retry_retired(&self, limit: usize) {
         if let Some(Ok(pool)) = POOL.get() {
             let mut s = pool.lock();
-            for e in s
-                .entries
-                .values_mut()
-                .filter(|e| std::ptr::eq(self, e.scope.as_ref()))
-            {
-                if matches!(&e.phase,Phase::Failed(p) if p.group.reap_state()==ReapState::Failed)
-                    && let Phase::Failed(p) = std::mem::replace(&mut e.phase, Phase::Retiring)
-                {
+            let cursor = self.cursor.load(Ordering::Relaxed);
+            let mut ids:Vec<_>=s.entries.iter().filter(|(_,e)|std::ptr::eq(self,e.scope.as_ref()) &&
+                matches!(&e.phase,Phase::Failed(p) if p.group.reap_state()==ReapState::Failed)).map(|(&id,_)|id).collect();
+            ids.sort_unstable_by_key(|id| id.wrapping_sub(cursor));
+            for id in ids.into_iter().take(limit) {
+                let Some(e) = s.entries.get_mut(&id) else {
+                    continue;
+                };
+                if let Phase::Failed(p) = std::mem::replace(&mut e.phase, Phase::Retiring) {
+                    self.cursor.store(id.wrapping_add(1), Ordering::Relaxed);
+                    self.begin_retry(1);
+                    e.retrying = true;
                     e.receipt.record(Outcome::Pending);
                     e.phase = Phase::Retire(p);
                 }
@@ -577,7 +608,8 @@ impl ManagedProcessRegistry {
 impl Snapshot {
     #[must_use]
     pub fn drained(self) -> bool {
-        self.queued
+        usize::from(self.recovery_stopping)
+            + self.queued
             + self.creating
             + self.delivering
             + self.ready
@@ -628,7 +660,7 @@ mod tests {
             };
             process.group.fail_termination = false;
         }
-        scope.retry_retired();
+        scope.retry_retired(HANDOFF);
         while !scope.snapshot().drained() {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(2));
@@ -685,12 +717,12 @@ mod tests {
                 p.group.fail_termination = false;
             }
         }
-        a.retry_retired();
+        a.retry_retired(HANDOFF);
         until(&|| a.snapshot().drained());
         assert_eq!(b.snapshot().failed, 64);
         let next = a.submit(spec).unwrap();
         next.cancel();
-        b.retry_retired();
+        b.retry_retired(HANDOFF);
         until(&|| a.snapshot().drained() && b.snapshot().drained());
         assert!(tickets.iter().all(|t| t.outcome() == Outcome::Reclaimed));
     }

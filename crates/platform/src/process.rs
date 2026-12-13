@@ -7,6 +7,43 @@
 //! 常驻监督线程调用本模块拉起，严禁从可随时回收的临时工作线程池线程调用。
 
 pub mod spawner;
+use crate::operation::{Effect, Kind, Stage};
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OperationFailure {
+    pub kind: Kind,
+    pub stage: Stage,
+    pub code: Option<i32>,
+    pub effect: Effect,
+    pub rollback: Option<Kind>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LaunchFault {
+    ScopeClosed,
+    RecoveryPending,
+    SupervisorUnavailable,
+    SpawnFailed,
+    Directory(OperationFailure),
+}
+
+impl From<crate::fs::controlled::Fault> for OperationFailure {
+    fn from(f: crate::fs::controlled::Fault) -> Self {
+        Self {
+            kind: f.kind,
+            stage: f.stage,
+            code: f.code,
+            effect: f.effect,
+            rollback: f.rollback,
+        }
+    }
+}
+impl From<crate::PlatformError> for LaunchFault {
+    fn from(e: crate::PlatformError) -> Self {
+        match e {
+            crate::PlatformError::Controlled(f) => Self::Directory(f.into()),
+            _ => Self::SpawnFailed,
+        }
+    }
+}
 use std::collections::{BTreeMap, HashMap};
 #[cfg(any(windows, test))]
 use std::ffi::OsStr;
@@ -183,7 +220,17 @@ pub struct SpawnedManagedProcess {
     pub stderr: Option<File>,
 }
 
-/// 线程安全的受管进程树注册表（供本机 Owner 通道实时核验对端是否属于受管 Harness 进程树）。
+/// 单路自动恢复累计结果。active 与 remaining 为当前计数。
+#[derive(Default, Debug, Clone, Copy)]
+pub struct RecoveryProgress {
+    pub attempted: u64,
+    pub confirmed: u64,
+    pub failed: u64,
+    pub unknown: u64,
+    pub active: usize,
+    pub remaining: usize,
+}
+/// 线程安全的受管进程树注册表。
 #[derive(Default)]
 pub struct ManagedProcessRegistry {
     next_id: AtomicU64,
@@ -191,6 +238,17 @@ pub struct ManagedProcessRegistry {
     resources: std::sync::atomic::AtomicUsize,
     closed: std::sync::atomic::AtomicBool,
     inner: Mutex<RegistryState>,
+    #[cfg(feature = "test-support")]
+    fault: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "test-support")]
+    observation: std::sync::OnceLock<(
+        Arc<dyn std::any::Any + Send + Sync>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    )>,
+    recovery: std::sync::OnceLock<std::thread::Thread>,
+    recovering: std::sync::atomic::AtomicBool,
+    cursor: AtomicU64,
+    progress: Mutex<[RecoveryProgress; 2]>,
     pending: Mutex<Vec<ManagedProcessGroup>>,
 }
 
@@ -334,16 +392,93 @@ impl ManagedProcessRegistry {
     }
 
     /// 仅由登记范围的责任方显式重试，未确认记录不重新发信号。
-    pub fn retry_pending(&self, timeout: Duration) {
-        let records = std::mem::take(
-            &mut *self
+    pub fn retry_pending(&self, limit: usize, timeout: Duration) {
+        let start = std::time::Instant::now();
+        let records = {
+            let mut pending = self
                 .pending
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut records = Vec::new();
+            while records.len() < limit {
+                let Some(i) = pending.iter().position(|g| g.state == ReapState::Failed) else {
+                    break;
+                };
+                records.push(pending.remove(i));
+            }
+            self.resources.fetch_add(records.len(), Ordering::SeqCst);
+            records
+        };
         for mut group in records {
-            let _ = group.terminate_and_wait(timeout);
+            let left = timeout.saturating_sub(start.elapsed());
+            if !left.is_zero() {
+                self.begin_retry(0);
+                let _ = group.terminate_and_wait(left);
+                self.end_retry(0, group.state);
+            }
+            drop(group);
+            self.resources.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+
+    fn begin_retry(&self, lane: usize) {
+        let p = &mut self
+            .progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[lane];
+        p.attempted += 1;
+        p.active += 1;
+    }
+    fn end_retry(&self, lane: usize, state: ReapState) {
+        let p = &mut self
+            .progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[lane];
+        p.active -= 1;
+        match state {
+            ReapState::Confirmed => p.confirmed += 1,
+            ReapState::Unconfirmed => p.unknown += 1,
+            _ => p.failed += 1,
+        }
+    }
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn observe_creations(
+        &self,
+        data: Arc<dyn std::any::Any + Send + Sync>,
+        created: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> bool {
+        self.observation.set((data, created)).is_ok()
+    }
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn observation<T: 'static>(&self) -> Option<&T> {
+        self.observation.get()?.0.downcast_ref()
+    }
+    pub fn finish_recovery(&self) {
+        if self
+            .recovery
+            .get()
+            .is_some_and(|t| t.id() == std::thread::current().id())
+        {
+            self.recovering.store(false, Ordering::SeqCst);
+        }
+    }
+    pub fn notify_recovery_on(&self, thread: std::thread::Thread) {
+        if self.recovery.set(thread).is_ok() {
+            self.recovering.store(true, Ordering::SeqCst);
+            self.wake_recovery();
+        }
+    }
+    fn wake_recovery(&self) {
+        if let Some(t) = self.recovery.get() {
+            t.unpark();
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn inject_termination_failure(&self, on: bool) {
+        self.fault.store(on, Ordering::SeqCst);
     }
 
     fn allocate_token(&self) -> u64 {
@@ -572,13 +707,25 @@ impl ManagedProcessGroup {
         res
     }
 
-    fn terminate_inner(&mut self, timeout: Duration) -> Result<(), PlatformError> {
+    #[cfg(any(test, feature = "test-support"))]
+    fn test_termination(&self) -> Result<(), PlatformError> {
+        #[cfg(feature = "test-support")]
+        if self.registry.fault.load(Ordering::SeqCst) {
+            return Err(PlatformError::ProcessTerminationTimeout {
+                reason: String::new(),
+            });
+        }
         #[cfg(test)]
         if self.fail_termination {
             return Err(PlatformError::ProcessTerminationTimeout {
                 reason: String::new(),
             });
         }
+        Ok(())
+    }
+    fn terminate_inner(&mut self, timeout: Duration) -> Result<(), PlatformError> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.test_termination()?;
         #[cfg(windows)]
         {
             use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
@@ -747,6 +894,7 @@ impl Drop for ManagedProcessGroup {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(pending);
+        self.registry.wake_recovery();
     }
 }
 

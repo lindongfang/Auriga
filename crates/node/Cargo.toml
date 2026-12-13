@@ -41,7 +41,7 @@ name = "m5_remote_notifier_and_hpke"
 path = "tests/m5_remote_notifier_and_hpke.rs"
 
 [features]
-test-support = []
+test-support = ["auriga-platform/test-support"]
 
 [dependencies]
 auriga-protocol.workspace = true

@@ -18,6 +18,7 @@ impl std::fmt::Debug for DirectoryLock {
 }
 pub struct DirectoryLock {
     pub(crate) lock_file: File,
+    pub(crate) history: Vec<PathBuf>,
     lock_path: PathBuf,
     meta_path: PathBuf,
 }
@@ -41,6 +42,26 @@ impl DirectoryLock {
     /// - 路径无效或父目录创建/打开失败时返回 [`PlatformError`]；
     /// - 锁已被占用时返回 [`PlatformError::LockContention`]。
     pub fn try_acquire(lock_path: &Path, metadata: Option<&str>) -> Result<Self, PlatformError> {
+        Self::try_acquire_scoped(lock_path, metadata, Vec::new())
+    }
+    /// 在获取独占所有权时冻结逐项清理范围，借用锁不能追加授权。
+    /// # Errors
+    /// 范围不是普通相对分量或无法取得独占锁。
+    pub fn try_acquire_scoped(
+        lock_path: &Path,
+        metadata: Option<&str>,
+        history: Vec<PathBuf>,
+    ) -> Result<Self, PlatformError> {
+        if history.iter().any(|p| {
+            p.as_os_str().is_empty()
+                || !p
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+        }) {
+            return Err(PlatformError::InvalidPath {
+                context: "无效清理范围",
+            });
+        }
         if lock_path.as_os_str().is_empty() {
             return Err(PlatformError::InvalidPath {
                 context: "锁文件路径不能为空",
@@ -62,6 +83,7 @@ impl DirectoryLock {
         }
 
         Ok(Self {
+            history,
             lock_file,
             lock_path: lock_path.to_path_buf(),
             meta_path,

@@ -2118,8 +2118,12 @@ mod tests {
         ));
         std::fs::create_dir(&root).unwrap();
         adapter.apply_plugin_host_options(&PluginHostOptions::default());
-        let lock = auriga_platform::lock::DirectoryLock::try_acquire(&root.join("host.lock"), None)
-            .unwrap();
+        let lock = auriga_platform::lock::DirectoryLock::try_acquire_scoped(
+            &root.join("host.lock"),
+            None,
+            auriga_harness_runtime::harness_adapter::drivers::startup_scopes().unwrap(),
+        )
+        .unwrap();
         adapter.notify_host_started(&HostStartContext {
             data_dir: &root,
             lock: &lock,

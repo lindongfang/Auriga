@@ -35,7 +35,7 @@ impl DriverErrorHint {
 /// 多协议下行驱动脱敏错误（所有公开展示严禁暴露提示词正文、工具参数或环境变量密钥）。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DriverError {
-    Controlled(auriga_platform::fs::controlled::Fault),
+    Launch(auriga_platform::process::LaunchFault),
     /// 拉起受管 Harness 子进程失败。
     ProcessSpawnFailed {
         /// 脱敏失败原因。
@@ -244,7 +244,7 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
 impl fmt::Display for DriverError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Controlled(fault) => write!(f, "受控启动失败 {fault:?}"),
+            Self::Launch(fault) => write!(f, "受控启动失败 {fault:?}"),
             Self::ProcessSpawnFailed { reason } => {
                 write!(f, "拉起受管 Harness 进程失败：{reason}")
             }

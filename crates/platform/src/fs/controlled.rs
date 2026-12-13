@@ -14,41 +14,7 @@ mod os;
 mod os;
 type Identity = (u64, u64);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Kind {
-    Range,
-    Redirect,
-    Type,
-    NotEmpty,
-    Identity,
-    Permission,
-    Restore,
-    Query,
-    Unsupported,
-    Occupied,
-    Missing,
-    Exists,
-    Budget,
-    Io,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stage {
-    Validate,
-    Create,
-    Write,
-    Flush,
-    Verify,
-    Enumerate,
-    Remove,
-    Restore,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Effect {
-    None,
-    Created,
-    Possible,
-    Unknown,
-}
+pub use crate::operation::{Effect, Kind, Stage};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fault {
     pub kind: Kind,
@@ -695,19 +661,10 @@ impl Directory {
     fn validate_lock(&self, lock: &crate::lock::DirectoryLock) -> Result<(), Fault> {
         self.check()?;
         let mut root = self;
-        let mut depth = 0;
         while let Some(parent) = &root.parent {
-            depth += 1;
             root = parent;
         }
-        // 历史权限只覆盖两种已发布的暂存布局，实例锁不能授权其他持久资源。
-        let runtime = root.path.join("runtime");
-        let staging = runtime.join("staged-attachments");
-        let valid_scope = match depth {
-            2 => self.path == runtime.join("codex-attachments"),
-            3 => self.path.parent() == Some(staging.as_path()),
-            _ => false,
-        };
+        let valid_scope = lock.history.iter().any(|p| root.path.join(p) == self.path);
         if !valid_scope
             || lock.lock_path().file_name() != Some(std::ffi::OsStr::new("host.lock"))
             || os::identity(&root.open("host.lock", false, false)?)?
@@ -718,7 +675,7 @@ impl Directory {
         Ok(())
     }
     /// # Errors
-    /// 必须持有同一受控根的实例锁，仅接受历史附件目录或当前布局下的单个驱动目录。
+    /// 必须持有同一受控根的实例锁，仅接受获取锁时绑定的确切目录。
     pub fn history<'a>(
         self: &Arc<Self>,
         lock: &'a crate::lock::DirectoryLock,

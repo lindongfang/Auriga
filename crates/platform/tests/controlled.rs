@@ -156,7 +156,25 @@ fn same_lock_does_not_authorize_other_purposes() {
     let lock =
         auriga_platform::lock::DirectoryLock::try_acquire(&base.join("host.lock"), None).unwrap();
     let root = Directory::root(&base).unwrap();
-    for (parent, leaf) in [("blobs", "aa"), ("runtime", "unrelated")] {
+    let allowed = std::path::PathBuf::from("area/selected");
+    std::fs::create_dir_all(base.join(&allowed)).unwrap();
+    let selected = root.existing("area").unwrap().existing("selected").unwrap();
+    assert!(matches!(selected.history(&lock),Err(f) if f.kind==Kind::Range));
+    drop(lock);
+    let lock = auriga_platform::lock::DirectoryLock::try_acquire_scoped(
+        &base.join("host.lock"),
+        None,
+        vec![allowed.clone()],
+    )
+    .unwrap();
+    assert!(selected.history(&lock).is_ok());
+    drop(selected);
+    std::fs::remove_dir(base.join(allowed)).unwrap();
+    for (parent, leaf) in [
+        ("area", "sibling"),
+        ("blobs", "aa"),
+        ("runtime", "unrelated"),
+    ] {
         let path = base.join(parent).join(leaf);
         std::fs::create_dir_all(&path).unwrap();
         let dir = root.existing(parent).unwrap().existing(leaf).unwrap();

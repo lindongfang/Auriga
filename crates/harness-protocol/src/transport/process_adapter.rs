@@ -1,7 +1,7 @@
 //! 异步桥只转发版本变化；创建和回收线程不持有运行时句柄。
 use crate::error::DriverError;
 use auriga_platform::process::{
-    ManagedProcessRegistry, ManagedProcessSpec, SpawnedManagedProcess,
+    LaunchFault, ManagedProcessRegistry, ManagedProcessSpec, SpawnedManagedProcess,
     spawner::{Admission, wait_for_change},
 };
 #[cfg(test)]
@@ -40,15 +40,13 @@ fn subscribe() -> Result<watch::Receiver<u64>, DriverError> {
         .clone()
 }
 fn unavailable() -> DriverError {
-    DriverError::ProcessSpawnFailed {
-        reason: "启动监督不可用".into(),
-    }
+    DriverError::Launch(LaunchFault::SupervisorUnavailable)
 }
 
 /// 取消异步等待只撤销本票据，已接收的工作不会重新提交。
 /// # Errors
 /// 返回监督不可用、创建失败或范围收束错误。
-pub async fn spawn_managed_process_async(
+pub(super) async fn spawn_managed_process_async(
     registry: Arc<ManagedProcessRegistry>,
     spec: ManagedProcessSpec,
 ) -> Result<SpawnedManagedProcess, DriverError> {
@@ -107,10 +105,11 @@ async fn spawn_managed_process_with_options(
                 changes.changed().await.map_err(|_| unavailable())?;
             }
             Err((Admission::Unavailable, _)) => return Err(unavailable()),
-            Err((reason, _)) => {
-                return Err(DriverError::ShutdownFailed {
-                    reason: format!("启动范围不可用 {reason:?}"),
-                });
+            Err((Admission::Closed, _)) => {
+                return Err(DriverError::Launch(LaunchFault::ScopeClosed));
+            }
+            Err((Admission::RecoveryFault, _)) => {
+                return Err(DriverError::Launch(LaunchFault::RecoveryPending));
             }
         }
     };
@@ -132,12 +131,7 @@ async fn spawn_managed_process_with_options(
             .ok_or_else(unavailable)?
             .take_ready();
         if let Some(result) = ready {
-            return result.map_err(|e| match e {
-                auriga_platform::PlatformError::Controlled(fault) => DriverError::Controlled(fault),
-                other => DriverError::ProcessSpawnFailed {
-                    reason: other.to_string(),
-                },
-            });
+            return result.map_err(DriverError::Launch);
         }
         changes.changed().await.map_err(|_| unavailable())?;
     }

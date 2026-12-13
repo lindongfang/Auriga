@@ -20,8 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{DriverError, DriverErrorHint};
 use crate::transport::framing::{MAX_FRAME_BYTES, read_jsonl_stream_with_limit};
+use crate::transport::process_adapter::spawn_managed_process_async;
 use crate::transport::router::{StdinWriterQueue, WireDialect};
-use crate::transport::spawner::spawn_managed_process_async;
 
 /// 默认 `stdin` 有界写队列最大帧数。
 pub const DEFAULT_STDIN_QUEUE_CAPACITY: usize = 256;
@@ -361,7 +361,7 @@ impl StdioPipeRuntime {
         let prefix = config.thread_name_prefix;
 
         #[cfg(feature = "test-support")]
-        super::audit::launch(&config.spec);
+        let observer = super::observer::start(&registry, &config.spec);
         let mut spawned = spawn_managed_process_async(registry, config.spec).await?;
         let Some(stdin_file) = spawned.stdin.take() else {
             terminate_group_async(spawned.group, force).await;
@@ -399,6 +399,8 @@ impl StdioPipeRuntime {
             spawned.group,
             pipes,
             PipeThreadParams {
+                #[cfg(feature = "test-support")]
+                observer,
                 prefix,
                 max_frame_bytes,
                 allow_blank_lines,
@@ -504,9 +506,8 @@ impl StdioPipeRuntime {
     pub async fn shutdown_with(&self, on_begin: impl FnOnce()) -> Result<(), DriverError> {
         self.cancel.cancel();
         self.stdin_queue.close();
-        on_begin();
-
         let receipt = self.completion.get_or_init(|| {
+            on_begin();
             let (send, receive) = tokio::sync::watch::channel(None);
             let live = self
                 .state
@@ -546,6 +547,8 @@ struct PipeFiles {
 }
 
 struct PipeThreadParams {
+    #[cfg(feature = "test-support")]
+    observer: Option<Box<dyn super::observer::Connection>>,
     prefix: &'static str,
     max_frame_bytes: usize,
     allow_blank_lines: bool,
@@ -599,6 +602,8 @@ async fn spawn_io_threads<H: StdioPipeHandler>(
     };
 
     let writer_thread = match spawn_stdin_thread(
+        #[cfg(feature = "test-support")]
+        params.observer,
         params.prefix,
         pipes.stdin,
         stdin_queue.clone(),
@@ -654,6 +659,7 @@ async fn spawn_io_threads<H: StdioPipeHandler>(
 }
 
 fn spawn_stdin_thread(
+    #[cfg(feature = "test-support")] mut observer: Option<Box<dyn super::observer::Connection>>,
     prefix: &str,
     mut stdin_file: File,
     stdin_queue: StdinWriterQueue,
@@ -662,8 +668,6 @@ fn spawn_stdin_thread(
     std::thread::Builder::new()
         .name(format!("{prefix}-stdin"))
         .spawn(move || {
-            #[cfg(feature = "test-support")]
-            let mut handshake = super::audit::Handshake::default();
             while let Some(line) = stdin_queue.pop_blocking() {
                 if cancel.is_cancelled() {
                     break;
@@ -673,7 +677,9 @@ fn spawn_stdin_thread(
                     break;
                 }
                 #[cfg(feature = "test-support")]
-                super::audit::sent(&line, &mut handshake);
+                if let Some(o) = observer.as_mut() {
+                    o.sent(&line);
+                }
             }
             drop(stdin_file);
         })

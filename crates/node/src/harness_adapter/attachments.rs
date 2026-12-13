@@ -580,8 +580,12 @@ mod codex_tests {
     }
 
     fn sweep_locked(root: &std::path::Path) {
-        let lock = auriga_platform::lock::DirectoryLock::try_acquire(&root.join("host.lock"), None)
-            .unwrap();
+        let lock = auriga_platform::lock::DirectoryLock::try_acquire_scoped(
+            &root.join("host.lock"),
+            None,
+            auriga_harness_runtime::harness_adapter::drivers::startup_scopes().unwrap(),
+        )
+        .unwrap();
         sweep_orphan_staged_attachments_for_harness(&lock, "codex");
         sweep_legacy_orphan_codex_attachments(&lock);
     }

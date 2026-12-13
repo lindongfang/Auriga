@@ -10,7 +10,8 @@ use auriga_control_plane::ports::harness::{
     ExternalPreviewEntry, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort,
     HarnessStreamEvent, OpenedHarnessSession, SessionOptionPatch,
 };
-use auriga_harness_protocol::transport::audit;
+#[path = "support/harness_audit/mod.rs"]
+mod harness_audit;
 use auriga_harness_protocol::{
     AcpDiscoveredSessionConfig, AcpLaunchConfig, SessionNewParams, connect_acp,
 };
@@ -24,6 +25,7 @@ use auriga_protocol::{
 };
 use auriga_transcript_store::{TranscriptStore, TranscriptStoreConfig};
 use base64::Engine as _;
+use harness_audit::Audit;
 use support::{TempTestDir, live_os_process_ids};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(45);
@@ -258,7 +260,7 @@ async fn turn(session: &mut OpenedHarnessSession, kind: Turn) -> Check {
 async fn observe_turn(
     session: &mut OpenedHarnessSession,
     kind: Turn,
-    sibling: Option<&tokio::sync::Notify>,
+    sibling: Option<(&tokio::sync::Notify, &Audit)>,
 ) -> Check {
     let (text, blobs) = match kind {
         Turn::First => ("Without using tools, reply with only OK.", vec![]),
@@ -291,10 +293,10 @@ async fn observe_turn(
                 } => {
                     reply.update(item_key, merge_mode, text_delta.as_deref())?;
                     if kind == Turn::Cancel && !cancel_sent && !reply.last_text().is_empty() {
-                        if let Some(signal) = sibling {
+                        if let Some((signal, audit)) = sibling {
                             signal.notify_one();
                             tokio::time::timeout(Duration::from_secs(10), async {
-                                while audit::shared_step() != Some(2) {
+                                while audit.shared_step() != Some(2) {
                                     tokio::time::sleep(Duration::from_millis(5)).await;
                                 }
                             })
@@ -449,7 +451,7 @@ fn first_reply(item: &ExternalPreviewEntry) -> bool {
             .is_some_and(|line| line.trim().eq_ignore_ascii_case("OK"))
 }
 
-async fn lifecycle(adapter: &HostHarnessAdapter, spec: HarnessLaunchSpec) -> Check {
+async fn lifecycle(audit: &Audit, adapter: &HostHarnessAdapter, spec: HarnessLaunchSpec) -> Check {
     let mut session = adapter.start_session(spec.clone()).await.map_err(|err| {
         println!("new error={err:?}");
         "session/new failed"
@@ -462,7 +464,7 @@ async fn lifecycle(adapter: &HostHarnessAdapter, spec: HarnessLaunchSpec) -> Che
         close(session, adapter.process_registry()).await?;
         return Err("missing native session id");
     };
-    auriga_harness_protocol::transport::audit::bind_session(&id);
+    audit.bind_session(&id);
     let result = exercise(&mut session, false).await;
     let caps = session.session_capabilities.take();
     close(session, adapter.process_registry()).await?;
@@ -506,7 +508,7 @@ async fn lifecycle(adapter: &HostHarnessAdapter, spec: HarnessLaunchSpec) -> Che
         }
         Ok(())
     });
-    auriga_harness_protocol::transport::audit::expect_restore();
+    audit.expect_restore();
     let restored = adapter.resume_session(spec, id.clone()).await;
     let resume = match restored {
         Ok(mut restored) => {
@@ -559,7 +561,12 @@ async fn real_acp_new_fields() -> Check {
     .await
 }
 
-async fn probe(tmp: &TempTestDir, adapter: &HostHarnessAdapter, login: &LoginEnvSnapshot) -> Check {
+async fn probe(
+    audit: &Audit,
+    tmp: &TempTestDir,
+    adapter: &HostHarnessAdapter,
+    login: &LoginEnvSnapshot,
+) -> Check {
     let (path, args) = entry()?;
     let program = path.to_string_lossy().into_owned();
     let id = std::env::var("AURIGA_MATRIX_ID").unwrap_or_else(|_| "matrix-acp".to_owned());
@@ -597,6 +604,7 @@ async fn probe(tmp: &TempTestDir, adapter: &HostHarnessAdapter, login: &LoginEnv
     std::fs::create_dir_all(&ws).map_err(|_| "cannot isolate workspace")?;
     direct_probe(adapter.process_registry(), login, &path, &args, &ws, false).await?;
     lifecycle(
+        audit,
         adapter,
         HarnessLaunchSpec {
             harness_id: id,
@@ -626,12 +634,15 @@ async fn real_capability_cache_matrix() -> Check {
     };
     let a = build("one")?;
     let b = build("two")?;
+    let audit = Audit::default();
+    audit.attach(a.process_registry());
+    audit.attach(b.process_registry());
     match id.as_str() {
-        "codex" => audit::codex(),
-        "pi" => audit::begin(entry()?.1.into_iter().map(Into::into).collect(), false),
+        "codex" => audit.codex(),
+        "pi" => audit.begin(entry()?.1.into_iter().map(Into::into).collect(), false),
         _ => return Err("unsupported driver"),
     }
-    audit::bind_environment(test_login(&tmp));
+    audit.bind_environment(test_login(&tmp));
     let result = async {
         for (index, node) in [&a, &b].into_iter().enumerate() {
             node.set_acp_capability_probe_failure_cooldown(Duration::ZERO);
@@ -644,14 +655,15 @@ async fn real_capability_cache_matrix() -> Check {
             {
                 return Err("missing negotiated capabilities");
             }
-            if !audit::cache_checkpoint(index + 1) {
+            if !audit.cache_checkpoint(index + 1) {
                 return Err("cache mismatch");
             }
         }
         a.refresh_one_for_acceptance(&id)
             .await
             .map_err(|_| "first cache lost")?;
-        audit::cache_checkpoint(2)
+        audit
+            .cache_checkpoint(2)
             .then_some(())
             .ok_or("cross-node invalidation")
     }
@@ -687,8 +699,10 @@ async fn real_codex_shared_cancel() -> Check {
             root_session_id: Some(name.into()),
         })
     };
-    audit::codex();
-    audit::bind_environment(test_login(&tmp));
+    let audit = Audit::default();
+    audit.attach(&registry);
+    audit.codex();
+    audit.bind_environment(test_login(&tmp));
     let outcome = async {
         let mut a = adapter
             .start_session(spec("matrix-a")?)
@@ -700,14 +714,14 @@ async fn real_codex_shared_cancel() -> Check {
             .map_err(|_| "start B")?;
         let a_id = decode_codex_native_id(a.native_session_id.as_deref().ok_or("missing A")?);
         let b_id = decode_codex_native_id(b.native_session_id.as_deref().ok_or("missing B")?);
-        audit::bind_siblings(a_id, b_id);
+        audit.bind_siblings(a_id, b_id);
         let before = managed(&registry)?;
         let signal = tokio::sync::Notify::new();
-        let cancel = observe_turn(&mut a, Turn::Cancel, Some(&signal));
+        let cancel = observe_turn(&mut a, Turn::Cancel, Some((&signal, &audit)));
         let sibling = async {
             signal.notified().await;
             turn(&mut b, Turn::First).await?;
-            if audit::shared_step() != Some(3) {
+            if audit.shared_step() != Some(3) {
                 return Err("sibling completed before interrupt");
             }
             Ok(())
@@ -725,13 +739,13 @@ async fn real_codex_shared_cancel() -> Check {
     }
     .await;
     adapter.shutdown().await;
-    let wire = audit::finish(true);
+    let wire = audit.finish(true);
     println!("wire={wire}");
     exited(&registry, outcome)?;
     wire.then_some(()).ok_or("shared timeline mismatch")
 }
 
-async fn native_turns(tmp: &TempTestDir, adapter: &HostHarnessAdapter) -> Check {
+async fn native_turns(audit: &Audit, tmp: &TempTestDir, adapter: &HostHarnessAdapter) -> Check {
     let ws = tmp.sub("workspace");
     std::fs::create_dir_all(&ws).map_err(|_| "cannot isolate workspace")?;
     let spec = HarnessLaunchSpec {
@@ -745,7 +759,7 @@ async fn native_turns(tmp: &TempTestDir, adapter: &HostHarnessAdapter) -> Check 
         .map_err(|_| "native start")?;
     let id = first.native_session_id.clone().filter(|id| !id.is_empty());
     if let Some(id) = &id {
-        auriga_harness_protocol::transport::audit::bind_session(decode_codex_native_id(id));
+        audit.bind_session(decode_codex_native_id(id));
     }
     let result = async {
         turn(&mut first, Turn::First).await?;
@@ -757,7 +771,7 @@ async fn native_turns(tmp: &TempTestDir, adapter: &HostHarnessAdapter) -> Check 
     result?;
     shut.map_err(|_| "native close")?;
     let id = id.ok_or("missing native id")?;
-    auriga_harness_protocol::transport::audit::expect_restore();
+    audit.expect_restore();
     let mut restored = adapter
         .resume_session(spec, id.clone())
         .await
@@ -822,8 +836,10 @@ async fn run_matrix(native: bool) -> Check {
     .expect("valid config")
     .with_blobs_dir(blobs)
     .with_transcript_store(Arc::new(store));
-    let audit = native || enabled("AURIGA_MATRIX_AUDIT");
-    if audit {
+    let audit = Audit::default();
+    let enabled_audit = native || enabled("AURIGA_MATRIX_AUDIT");
+    if enabled_audit {
+        audit.attach(&registry);
         let args = if native {
             None
         } else {
@@ -834,17 +850,17 @@ async fn run_matrix(native: bool) -> Check {
         } else {
             std::env::var("AURIGA_MATRIX_MODE").ok()
         };
-        audit::begin_lifecycle(args, mode);
-        audit::bind_environment(login.clone());
+        audit.begin_lifecycle(args, mode);
+        audit.bind_environment(login.clone());
     }
     let result = if native {
-        native_turns(&tmp, &adapter).await
+        native_turns(&audit, &tmp, &adapter).await
     } else {
-        probe(&tmp, &adapter, &login).await
+        probe(&audit, &tmp, &adapter, &login).await
     };
     adapter.shutdown().await;
-    if audit {
-        let passed = auriga_harness_protocol::transport::audit::finish(true);
+    if enabled_audit {
+        let passed = audit.finish(true);
         println!("wire={passed}");
         if result.is_ok() && !passed {
             return Err("real lifecycle wire mismatch");

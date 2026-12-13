@@ -79,6 +79,23 @@ pub fn builtin_plugin_ids() -> Result<Vec<String>, RegistrationError> {
     Ok(builtin_catalog()?.plugin_ids.clone())
 }
 
+/// 锁定内置插件的当前与历史暂存范围。
+/// # Errors
+/// 插件清单冲突时拒绝宿主装配。
+pub fn startup_scopes() -> Result<Vec<PathBuf>, RegistrationError> {
+    use super::kernel::attachments::staged_attachments_dir_for_harness;
+    let root = std::path::Path::new("");
+    let mut scopes = Vec::new();
+    for id in builtin_plugin_ids()? {
+        scopes.push(staged_attachments_dir_for_harness(root, &id));
+        if id == "codex" {
+            scopes
+                .push(codex::attachments::legacy_codex_attachments_runtime_dir_for_data_dir(root));
+        }
+    }
+    Ok(scopes)
+}
+
 struct StaticDescriptorRef(&'static dyn HarnessDescriptor);
 
 impl HarnessDescriptor for StaticDescriptorRef {

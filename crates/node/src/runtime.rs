@@ -277,6 +277,7 @@ pub struct HeadlessHost {
         expect(dead_code, reason = "节点持有实例生命周期，只有测试读取内部句柄")
     )]
     blob_lease_adapter: Arc<HostBlobLeaseAdapter>,
+    _recovery: Recovery,
     process_registry: Arc<ManagedProcessRegistry>,
     harness_adapter: Arc<HostHarnessAdapter>,
     #[cfg_attr(
@@ -340,6 +341,7 @@ impl HeadlessHost {
             init_trust_and_signer(&config, &persist, verifier_override)?;
 
         let process_registry = ManagedProcessRegistry::new();
+        let recovery = Recovery::start(&process_registry)?;
         let stop_flag = Arc::new(AtomicBool::new(false));
         let env_cancel_flag = Arc::new(AtomicBool::new(false));
         let (login_env_provider, harness_adapter) = build_harness_and_env(
@@ -414,6 +416,7 @@ impl HeadlessHost {
             transcript_store: listeners.transcript_store,
             snapshot_write_adapter: listeners.snapshot_write_adapter,
             blob_lease_adapter: listeners.blob_lease_adapter,
+            _recovery: recovery,
             process_registry,
             harness_adapter,
             trust,
@@ -639,7 +642,7 @@ impl HeadlessHost {
     pub async fn shutdown_with_timeout(
         self: &Arc<Self>,
         limit: Duration,
-    ) -> Result<(), auriga_platform::process::spawner::Snapshot> {
+    ) -> Result<(), Box<auriga_platform::process::spawner::Snapshot>> {
         self.process_registry.close_scope();
         let wait = async {
             let mut guard = self.shutdown_waiter.lock().await;
@@ -658,7 +661,7 @@ impl HeadlessHost {
         };
         match tokio::time::timeout(limit, wait).await {
             Ok(Ok(())) => Ok(()),
-            _ => Err(self.process_registry.snapshot()),
+            _ => Err(Box::new(self.process_registry.snapshot())),
         }
     }
 
@@ -1117,7 +1120,12 @@ fn init_host_persistence(
 ) -> Result<HostPersistenceState, HostStartError> {
     config.paths.prepare_storage_dirs()?;
     let meta = endpoint.as_display_path();
-    let dir_lock = DirectoryLock::try_acquire(&config.paths.lock_file, Some(&meta))?;
+    let dir_lock = DirectoryLock::try_acquire_scoped(
+        &config.paths.lock_file,
+        Some(&meta),
+        auriga_harness_runtime::harness_adapter::drivers::startup_scopes()
+            .map_err(|_| HostStartError::Runtime("驱动清单无效".into()))?,
+    )?;
     let harness_store = Arc::new(
         HarnessRuntimeStore::load_for_data_dir(&config.paths.data_dir)
             .map_err(|err| HostStartError::Runtime(err.to_string()))?,
@@ -1212,6 +1220,62 @@ fn cleanup_failed_start(
     }
     release_failed_start(persist);
 }
+struct Recovery(Arc<ManagedProcessRegistry>);
+impl Drop for Recovery {
+    fn drop(&mut self) {
+        self.0.close_scope();
+    }
+}
+impl Recovery {
+    fn start(scope: &Arc<ManagedProcessRegistry>) -> Result<Self, HostStartError> {
+        let worker = Arc::clone(scope);
+        let handle = std::thread::Builder::new()
+            .name("host-recovery".into())
+            .spawn(move || {
+                std::thread::park();
+                Self::run(&worker);
+                worker.finish_recovery();
+            })
+            .map_err(|_| HostStartError::Runtime("无法启动实例回收线程".into()))?;
+        scope.notify_recovery_on(handle.thread().clone());
+        Ok(Self(Arc::clone(scope)))
+    }
+
+    fn run(scope: &ManagedProcessRegistry) {
+        let initial = Duration::from_millis(100);
+        let mut delay = initial;
+        loop {
+            let mut state = scope.snapshot();
+            let closing = state.recovery_stopping;
+            state.recovery_stopping = false;
+            if closing && state.drained() {
+                return;
+            }
+            if state.failed == 0 {
+                if state.retired.active == 0 {
+                    delay = initial;
+                }
+                if closing {
+                    std::thread::park_timeout(initial);
+                } else {
+                    std::thread::park();
+                }
+                continue;
+            }
+            scope.retry_retired(8);
+            scope.retry_pending(8, Duration::from_millis(500));
+            let deadline = std::time::Instant::now() + delay;
+            while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+                if !closing && scope.snapshot().recovery_stopping {
+                    break;
+                }
+                std::thread::park_timeout(left);
+            }
+            delay = (delay * 2).min(Duration::from_secs(5));
+        }
+    }
+}
+
 fn release_failed_start(persist: HostPersistenceState) {
     persist.snapshot_write_adapter.drain_and_shutdown();
     if let Some(store) = persist.transcript_store {
@@ -2359,6 +2423,72 @@ mod tests {
             .expect("回滚清理后目录锁必须已释放");
         drop(lock_again);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn host_recovers_both_queues() {
+        use auriga_platform::process::ManagedProcessSpec;
+        use std::sync::Arc;
+        use std::time::Duration;
+        let root = std::env::temp_dir().join(format!(
+            "auri-drain-{}",
+            auriga_platform::random::generate_host_boot_id().expect("random")
+        ));
+        let paths = HostPaths::from_data_dir(root.join("data"), root.join("logs")).expect("paths");
+        let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("config");
+        cfg.keyvault_prefer_hardware = false;
+        let host = Arc::new(HeadlessHost::start(cfg).expect("start"));
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().expect("test program"));
+        spec.args.push("--list".into());
+        let scope = &host.process_registry;
+        for (shutdown, count) in [(false, 8), (true, 9)] {
+            scope.inject_termination_failure(true);
+            let mut tickets = Vec::new();
+            for _ in 0..count {
+                drop(scope.spawn(&spec).unwrap());
+                tickets.push(scope.submit(spec.clone()).unwrap());
+            }
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while scope.snapshot().ready != count {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                for ticket in tickets {
+                    ticket.cancel();
+                }
+                while scope.snapshot().failed != 2 * count {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            if shutdown {
+                assert!(
+                    host.shutdown_with_timeout(Duration::from_millis(150))
+                        .await
+                        .is_err()
+                );
+                assert!(DirectoryLock::try_acquire(&paths.lock_file, None).is_err());
+            }
+            scope.inject_termination_failure(false);
+            tokio::time::timeout(Duration::from_secs(12), async {
+                while !scope.snapshot().drained() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("自动恢复");
+        }
+        assert_eq!(scope.snapshot().pending.confirmed, 17);
+        assert_eq!(scope.snapshot().retired.confirmed, 17);
+        let (a, b) = tokio::join!(
+            host.shutdown_with_timeout(Duration::from_secs(10)),
+            host.shutdown_with_timeout(Duration::from_secs(10))
+        );
+        a.unwrap();
+        b.unwrap();
+        drop(DirectoryLock::try_acquire(&paths.lock_file, None).unwrap());
+        drop(host);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

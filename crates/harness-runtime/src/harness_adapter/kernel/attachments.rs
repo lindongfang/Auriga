@@ -153,8 +153,7 @@ impl std::fmt::Debug for SessionFiles {
     }
 }
 fn stage_fault(fault: Fault) -> DriverError {
-    tracing::warn!(?fault, "controlled_attachment_failure");
-    DriverError::InternalUnavailable
+    DriverError::Staging(crate::failure::operation(fault))
 }
 /// 管理本会话独占的暂存副本，保留授权直到文件操作完成。
 impl std::fmt::Debug for StagedAttachmentManager {
@@ -1005,9 +1004,13 @@ mod tests {
                     "the file remains in the controlled directory while held"
                 );
                 drop(lock);
-                let lock = auriga_platform::lock::DirectoryLock::try_acquire(
+                let lock = auriga_platform::lock::DirectoryLock::try_acquire_scoped(
                     &temp.path().join("host.lock"),
                     None,
+                    vec![staged_attachments_dir_for_harness(
+                        Path::new(""),
+                        "mock-driver",
+                    )],
                 )
                 .unwrap();
                 sweep_orphan_staged_attachments_for_harness(&lock, "mock-driver");
@@ -1058,9 +1061,15 @@ mod tests {
         std::fs::create_dir_all(&unknown).unwrap();
         let unrelated = unknown.join("1-dead.png");
         std::fs::write(&unrelated, b"keep").unwrap();
-        let lock =
-            auriga_platform::lock::DirectoryLock::try_acquire(&root_a.join("host.lock"), None)
-                .unwrap();
+        let lock = auriga_platform::lock::DirectoryLock::try_acquire_scoped(
+            &root_a.join("host.lock"),
+            None,
+            vec![staged_attachments_dir_for_harness(
+                Path::new(""),
+                "mock-driver",
+            )],
+        )
+        .unwrap();
         sweep_orphan_staged_attachments_for_harness(&lock, "mock-driver");
         drop(lock);
         assert!(unrelated.exists());

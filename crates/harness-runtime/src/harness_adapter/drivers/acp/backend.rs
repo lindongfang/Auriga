@@ -173,7 +173,7 @@ impl AcpBackend {
             .or_else(|| runtime.runtime_store.data_dir())
             .map(absolutize_with_current_dir);
         Directory::neutral(base.as_deref(), "acp-probe-cwd", &self.fallback_probe_cwd)
-            .map_err(|_| DriverError::InternalUnavailable)
+            .map_err(crate::failure::directory)
     }
 
     async fn execute_singleflight_capability_probe(

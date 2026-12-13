@@ -292,11 +292,17 @@ fn plat_103_daem_102_close_only_retires_unclaimed_work_of_its_own_scope() {
         a.submit(fixture("echo")),
         Err((Admission::Closed, _))
     ));
-    assert!(matches!(ready.take_ready(), Some(Err(_))));
+    assert!(matches!(
+        ready.take_ready(),
+        Some(Err(auriga_platform::process::LaunchFault::ScopeClosed))
+    ));
     resume_a.send(()).unwrap();
     check_echo(&a, active_a);
     drained(&a);
-    assert!(matches!(late.take_ready(), Some(Err(_))));
+    assert!(matches!(
+        late.take_ready(),
+        Some(Err(auriga_platform::process::LaunchFault::ScopeClosed))
+    ));
     assert_eq!((b.snapshot().creating, b.snapshot().registered), (1, 1));
     check_echo(&b, active_b);
     check_echo(&b, receive(&mut b.submit(fixture("echo")).unwrap()));

@@ -456,7 +456,7 @@ impl SharedCodexDaemon {
             .and_then(Path::parent)
             .and_then(Path::parent);
         Directory::neutral(base, "codex-empty-cwd", &self.fallback_empty_cwd)
-            .map_err(|_| DriverFault::InternalUnavailable)
+            .map_err(crate::failure::directory)
     }
 
     fn record_drain_task(&self, handle: JoinHandle<()>) {

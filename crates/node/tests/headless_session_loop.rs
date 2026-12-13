@@ -1684,7 +1684,8 @@ async fn daem_007_real_codex_app_server_e2e() {
         .expect("无法启动 Codex CLI 检查登录状态");
     assert!(login_status.status.success(), "Codex CLI 尚未登录");
 
-    auriga_harness_protocol::transport::audit::codex();
+    let audit = harness_audit::Audit::default();
+    audit.codex();
     let tmp = TempTestDir::new("daem007-codex");
     let log_dir = tmp.sub("logs");
     let workspace = tmp.sub("ws");
@@ -1707,6 +1708,7 @@ async fn daem_007_real_codex_app_server_e2e() {
         })
         .expect("driver catalog");
     let host = HeadlessHost::start(cfg).expect("start host");
+    audit.attach(host.process_registry());
 
     let (observation, cleanup) = observe_acp_and_shutdown(
         &host,
@@ -1721,11 +1723,7 @@ async fn daem_007_real_codex_app_server_e2e() {
         }),
     )
     .await;
-    let diagnostics = check_codex_evidence(
-        &log_dir,
-        PROMPT,
-        auriga_harness_protocol::transport::audit::finish(true),
-    );
+    let diagnostics = check_codex_evidence(&log_dir, PROMPT, audit.finish(true));
     assert!(
         matches!(observation, Ok(Ok(()))) && cleanup.is_ok() && diagnostics.is_ok(),
         "真实 Codex 回合观测：{observation:?}，进程树回收：{cleanup:?}，日志诊断：{diagnostics:?}"
@@ -2280,3 +2278,6 @@ async fn issue_471_in_process_host_status_watch_and_doctor_expose_log_level() {
         host.shutdown().await;
     }
 }
+
+#[path = "support/harness_audit/mod.rs"]
+mod harness_audit;

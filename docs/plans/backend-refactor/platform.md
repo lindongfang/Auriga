@@ -27,7 +27,7 @@
 
 ## 2. 受管进程启动监督（P）
 
-从[协议层启动池](../../../crates/harness-protocol/src/transport/spawner.rs)迁入拟新增的 `process/spawner.rs`。复用[进程注册表、受管进程组与标准流](../../../crates/platform/src/process.rs)。当前许可由异步等待者持有，等待取消后请求仍可能排队。迁移时将许可与实际请求绑定。
+从[协议层启动池](../../../crates/harness-protocol/src/transport/process_adapter.rs)迁入拟新增的 `process/spawner.rs`。复用[进程注册表、受管进程组与标准流](../../../crates/platform/src/process.rs)。当前许可由异步等待者持有，等待取消后请求仍可能排队。迁移时将许可与实际请求绑定。
 
 | 编号 | 变更点 | 具体要求 |
 |---|---|---|

@@ -377,8 +377,8 @@ pub(crate) fn map_driver_error(err: &AcpDriverError) -> DriverError {
         AcpDriverError::InvalidPayload { .. } | AcpDriverError::LineTooLarge { .. } => {
             DriverError::InvalidRequest
         }
-        AcpDriverError::Controlled(_)
-        | AcpDriverError::ProcessSpawnFailed { .. }
+        AcpDriverError::Launch(f) => crate::failure::launch(*f),
+        AcpDriverError::ProcessSpawnFailed { .. }
         | AcpDriverError::TransportClosed { .. }
         | AcpDriverError::Timeout { .. }
         | AcpDriverError::JsonRpcError { .. }

@@ -97,7 +97,15 @@ cargo test -p auriga-node --locked --test real_acp_matrix -- --ignored --exact r
 在隔离工作区用单独的 Cargo 输出目录执行。每次仅选择一个实机样本。协议测试功能在写入成功后就地检查出站字段，只保留计数。检查失败时排查实际参数和方言，禁止打印原帧、绝对路径或认证环境。
 
 - Pi 的普通命令入口可用 RPC 的 `get_state` 验证。Auriga 的标准 ACP 探针另需适配器。Windows 已验证 Node 直启 pi-acp 0.0.36 的 dist/index.js，按前文配置入口，并将 PI_CODING_AGENT_DIR 指向新建空目录。分别运行 ACP-009 与 ACP-044，后者核对探测只发送 initialize。
-- Codex 运行 ACP-038 生命周期探针，检查 app-server --stdio 和 thread/start。只有使用独立账号且获准推理时才运行真实 turn 探针。前置检查可用 `cargo test -p auriga-harness-protocol --locked --all-features --lib transport::audit` 验证错误帧会被拒绝。
+- Codex 运行 ACP-038 生命周期探针，检查 app-server --stdio 和 thread/start。只有使用独立账号且获准推理时才运行真实 turn 探针。前置检查可用 `cargo test -p auriga-node --locked --all-features --test real_acp_matrix harness_audit` 验证错误帧会被拒绝。
 - 恢复路径分别检查 session/resume、session/load 的 sessionId 与 cwd，thread/resume 的 threadId。多轮、显式设置、取消及恢复按[ACP-107](../../openspec/changes/harden-platform-capabilities/tests.md)单列。握手、无提示空会话、替身和真实推理分别记录。
 
 平台故障与交接竞争另运行 `cargo test -p auriga-platform --locked --all-features`，记录原生系统、执行用户、命令和受测提交。交叉编译只证明类型和条件编译分支。
+
+### Windows 旧目录升级验证
+
+仅在隔离临时目录操作。用 `git archive ea934a25 Cargo.toml Cargo.lock crates rust-toolchain.toml patches` 导出旧版并解包至全新的 `testing/runs/harden-platform-capabilities/legacy-ea934a25`。将[样本生成测试](legacy-sample.rs.in)追加至导出副本的 `crates/node/tests/harness_governance_d1_d11_e2e.rs`。不要修改旧版生产代码。设置 `AURI_SAMPLE` 为导出目录下 `sample` 的绝对路径。
+
+1. 在导出目录设置独立的 `CARGO_TARGET_DIR`。运行 `cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test harness_governance_d1_d11_e2e --no-run`，再执行 `cargo test --locked -p auriga-node --test harness_governance_d1_d11_e2e legacy_sample`。该测试保留一次性数据根和旧版只读孤儿，关停后重新取得实例锁。
+2. 在样本 `data/runtime` 下按 D11 兼容夹具增加 `codex-attachments/unknown`。这一项是手工对照。记录旧目录、只读孤儿与对照文件的创建时间、属性、权限及合成文件摘要。仅在内存比对访问控制列表。
+3. 保留 `AURI_SAMPLE`，切回新版及其独立构建目录。重新构建两个替身，运行 `cargo test --locked -p auriga-node --test harness_governance_d1_d11_e2e -- --ignored --exact upgrade_legacy_sample`。在 Windows 继承权限样本上，两次启动均须拒用不合规目录，允许清理已识别的只读孤儿，保留未知文件和正本。复测时剩余项目属性、身份与权限不变。对照新根须完成探测及可写副本交付。

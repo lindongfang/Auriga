@@ -136,7 +136,7 @@ impl Node {
     pub async fn shutdown_with_timeout(
         &mut self,
         limit: std::time::Duration,
-    ) -> Result<(), auriga_platform::process::spawner::Snapshot> {
+    ) -> Result<(), Box<auriga_platform::process::spawner::Snapshot>> {
         self.request_stop();
         self.host.shutdown_with_timeout(limit).await
     }
