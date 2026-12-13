@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | 7d5caf5e 与六产物，PV1 通过，独立 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | passed | 4fb76abf036228f00baf5dcd0af00557c134eac8，R1 销单，R2 通过，独立验收通过 |
 
 ## Main E2E
 
@@ -54,8 +54,15 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| GW-R1-01 | reviewer | major | 4dc2b16b | 撤销后未验证关联绑定 | 4fb76abf | closed | 原审复核、双内核通过 |
+| GW-R1-02 | reviewer | major | 4dc2b16b | IPv4 映射 IPv6 形式未覆盖 | 4fb76abf | closed | 原审复核、双内核通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VGWY-001 | tester | 4fb76abf036228f00baf5dcd0af00557c134eac8 | passed | 网关与短期配对码 |
+| VGWY-002 | tester | 4fb76abf036228f00baf5dcd0af00557c134eac8 | passed | 角色裁决 |
+| VGWY-003 | tester | 4fb76abf036228f00baf5dcd0af00557c134eac8 | passed | 设备撤销与绑定 |
+
+独立验收 4dc2b16b PV1、PV2 通过（19 边界、470 单测、2 构建、316 双内核），4fb76abf 增量单测 14、双内核 16、补测 24、地址及回执断言 20 通过。见 testing/runs/manage-vue-gateway/tester-*。仅模拟桥，未开启真实网关。
