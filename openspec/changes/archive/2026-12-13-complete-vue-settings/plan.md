@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | 1b9012a4 与六产物，PV1 通过，独立 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | passed | d884459cafa600126509442d436968e74dd4ca21，独立验收与 R1 复核通过 |
 
 ## Main E2E
 
@@ -54,8 +54,14 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VSET-R1-01 | reviewer | minor | 0ef2fbc2 | 模型公开可变 Store 和预选写入方法 | 2dc0e9e7、d884459c | closed | 公开查询只保留 enabled，App 按当前设置节点受理切换，独立复验与 R1 销单 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VSET-001 | tester | d884459cafa600126509442d436968e74dd4ca21 | passed | 窗口、节点、登记身份与预勾选隔离，模型公开入口只读 |
+| VSET-002 | tester | d884459cafa600126509442d436968e74dd4ca21 | passed | 快捷键、面板切换与返回路径 |
+| VSET-003 | tester | d884459cafa600126509442d436968e74dd4ca21 | passed | 权限、未接入能力与安全版本摘要 |
+
+独立 tester 在 2dc0e9e7 通过 PV1、静态 19、单测 577、构建 2 和双内核 462。d884459c 开发静态检查通过，独立增量通过 PV1、设置单测 3、候选构建及双内核 52 项，覆盖设置、派生与系统。桌面更新中断后重新完成独立验收和审查，日志在 `testing/runs/complete-vue-settings/tester-final-*.log` 与 `tester-narrow-*.log`。模拟桥和剪贴板不覆盖实际 Git、远程网络、驱动、系统快捷键、输入法或三平台实机。
