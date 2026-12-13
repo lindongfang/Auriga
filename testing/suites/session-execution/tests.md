@@ -41,7 +41,7 @@
 | openspec/specs/session-execution/spec.md | 控制面结构化提问单次裁决屏障、状态持久化与隐私脱敏 | 全生命周期自动 `Cancelled` 失败关闭、`AttentionTracker` 联动与零文本泄漏 | SESS-032 |
 | openspec/specs/session-execution/spec.md | 会话创建期初始模型与权限模式零进程校验、冷态回显及首轮唤醒同步 | 创建期权限矩阵、零子进程能力与枚举校验、冷态即时回显及持久幂等 | SESS-033 |
 | openspec/specs/session-execution/spec.md | 会话创建期初始模型与权限模式零进程校验、冷态回显及首轮唤醒同步 | 首轮唤醒自动配置同步、未探测标准 ACP 复核拦截与失败原子回收 | SESS-034 |
-| openspec/specs/session-execution/spec.md | URL 模式网页授权仅限本机拥有者操作、完整 URL 仅驻留宿主内存与只读诊断卡片投射 | URL 模式授权仅限 LocalOwner 打开系统浏览器与完成确认，完整 URL 零落库零日志零外发 | SESS-039 |
+| openspec/specs/session-execution/spec.md | URL 模式网页授权仅限本机拥有者操作、完整 URL 仅驻留宿主内存与只读诊断卡片投射 | URL 模式授权仅限 LocalOwner 打开系统浏览器与完成确认，完整 URL 零落库零日志零外发 | SESS-039、PLAT-028 |
 | openspec/specs/session-execution/spec.md | URL 模式网页授权仅限本机拥有者操作、完整 URL 仅驻留宿主内存与只读诊断卡片投射 | 未知反向请求与拦截危险 URL 投射为只读 DiagnosticNotice 卡片且不污染 AttentionTracker | SESS-039 |
 | openspec/specs/session-execution/spec.md | 可扩展会话与轮次选项的控制面安全/能力强校验、零覆写边界及部分成功状态同步 | 扩展选项语法/保留键/作用域/未声明能力校验、默认值零覆写及 ACP 部分成功同步闭环 | SESS-040、SESS-041 |
 | openspec/specs/session-execution/spec.md | 不同根会话独立恢复与同根唯一发布 | 独立根在慢恢复期间继续服务 | SESS-042 |
