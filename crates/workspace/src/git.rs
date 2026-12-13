@@ -3,7 +3,7 @@ use auriga_platform::process::{
     CaptureError, CaptureResult, ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
@@ -13,11 +13,45 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Default)]
+struct Activity {
+    count: usize,
+    creating: BTreeSet<PathBuf>,
+}
+
+impl std::fmt::Debug for Activity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Activity")
+            .field("count", &self.count)
+            .field("creating", &self.creating.len())
+            .finish()
+    }
+}
+
+// 仅在登记和释放时持有宿主锁，执行 Git 时不阻塞其他仓库或停机。
+pub(crate) struct CreationGuard<'a> {
+    host: &'a GitHost,
+    repo: PathBuf,
+}
+
+impl Drop for CreationGuard<'_> {
+    fn drop(&mut self) {
+        let mut active = self
+            .host
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        active.creating.remove(&self.repo);
+        self.host.creation_ready.notify_all();
+    }
+}
+
 #[derive(Debug)]
 pub struct GitHost {
     pub(crate) registry: Arc<ManagedProcessRegistry>,
     closed: AtomicBool,
-    active: Mutex<usize>,
+    active: Mutex<Activity>,
+    creation_ready: Condvar,
     idle: Condvar,
 }
 #[derive(Debug)]
@@ -31,7 +65,8 @@ impl GitHost {
         Arc::new(Self {
             registry,
             closed: false.into(),
-            active: Mutex::new(0),
+            active: Mutex::new(Activity::default()),
+            creation_ready: Condvar::new(),
             idle: Condvar::new(),
         })
     }
@@ -42,11 +77,11 @@ impl GitHost {
     }
     #[must_use]
     pub fn enter(self: &Arc<Self>) -> Option<Arc<GitOperation>> {
-        let mut count = self.active.lock().ok()?;
+        let mut active = self.active.lock().ok()?;
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
-        *count += 1;
+        active.count += 1;
         Some(Arc::new(GitOperation {
             host: self.clone(),
             cancelled: false.into(),
@@ -58,29 +93,30 @@ impl GitHost {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.closed.store(true, Ordering::Release);
+        self.creation_ready.notify_all();
     }
     pub fn wait_idle(&self) {
-        let mut count = self
+        let mut active = self
             .active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while *count != 0 {
-            count = self
+        while active.count != 0 {
+            active = self
                 .idle
-                .wait(count)
+                .wait(active)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 }
 impl Drop for GitOperation {
     fn drop(&mut self) {
-        let mut count = self
+        let mut active = self
             .host
             .active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *count -= 1;
-        if *count == 0 {
+        active.count -= 1;
+        if active.count == 0 {
             self.host.idle.notify_all();
         }
     }
@@ -89,10 +125,40 @@ impl GitOperation {
     pub fn cancel(&self) {
         let _guard = self.host.active.lock();
         self.cancelled.store(true, Ordering::Release);
+        self.host.creation_ready.notify_all();
     }
     pub(crate) fn stopped(&self) -> bool {
         self.host.closed.load(Ordering::Acquire) || self.cancelled.load(Ordering::Acquire)
     }
+    pub(crate) fn begin_creation(
+        &self,
+        repo: &Path,
+        timeout: Duration,
+    ) -> Result<CreationGuard<'_>, WorktreeOpError> {
+        let unavailable = || WorktreeOpError::CommandFailed {
+            op: "create_worktree",
+            detail: "创建已取消或宿主已停止".into(),
+        };
+        let active = self.host.active.lock().map_err(|_| unavailable())?;
+        let (mut active, wait) = self
+            .host
+            .creation_ready
+            .wait_timeout_while(active, timeout, |state| {
+                !self.stopped() && state.creating.contains(repo)
+            })
+            .map_err(|_| unavailable())?;
+        if self.stopped() {
+            return Err(unavailable());
+        }
+        if wait.timed_out() || !active.creating.insert(repo.to_owned()) {
+            return Err(WorktreeOpError::Timeout);
+        }
+        Ok(CreationGuard {
+            host: &self.host,
+            repo: repo.to_owned(),
+        })
+    }
+
     pub(crate) fn run(
         &self,
         mut spec: ManagedProcessSpec,
@@ -175,5 +241,61 @@ fn find_env_case_insensitive<'a>(
     #[cfg(not(windows))]
     {
         env.get(target).map(String::as_str)
+    }
+}
+
+#[cfg(test)]
+mod creation_tests {
+    use super::*;
+
+    #[test]
+    fn creation_is_scoped_to_host_and_repository_and_released_on_drop() {
+        let host = GitHost::new(ManagedProcessRegistry::new());
+        let first = host.enter().unwrap();
+        let second = host.enter().unwrap();
+        let repo = Path::new("private-repo");
+        let guard = first.begin_creation(repo, Duration::ZERO).unwrap();
+        assert!(!format!("{host:?}").contains("private-repo"));
+        assert!(matches!(
+            second.begin_creation(repo, Duration::from_millis(5)),
+            Err(WorktreeOpError::Timeout)
+        ));
+        let other = GitHost::new(ManagedProcessRegistry::new()).enter().unwrap();
+        let _independent = other.begin_creation(repo, Duration::ZERO).unwrap();
+        let _different = second
+            .begin_creation(Path::new("other"), Duration::ZERO)
+            .unwrap();
+        drop(guard);
+        let _next = second.begin_creation(repo, Duration::ZERO).unwrap();
+    }
+
+    #[test]
+    fn queued_creation_stops_on_cancel_or_host_shutdown() {
+        for shutdown in [false, true] {
+            let host = GitHost::new(ManagedProcessRegistry::new());
+            let first = host.enter().unwrap();
+            let second = host.enter().unwrap();
+            let repo = Path::new("repo");
+            let _guard = first.begin_creation(repo, Duration::ZERO).unwrap();
+            std::thread::scope(|scope| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let waiting = &second;
+                scope.spawn(move || {
+                    let result = waiting.begin_creation(repo, Duration::from_secs(5));
+                    tx.send(matches!(result, Err(WorktreeOpError::CommandFailed { .. })))
+                        .unwrap();
+                });
+                assert!(matches!(
+                    rx.recv_timeout(Duration::from_millis(30)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ));
+                if shutdown {
+                    host.close();
+                } else {
+                    second.cancel();
+                }
+                assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+            });
+        }
     }
 }

@@ -801,26 +801,7 @@ async fn wgit_fork_compensation_and_missing_binding_restart() {
     fs::create_dir_all(&bin).unwrap();
     let proxy = bin.join(format!("git{}", std::env::consts::EXE_SUFFIX));
     let source = bin.join("proxy.rs");
-    fs::write(&source,r#"
- fn main(){
- let args:Vec<_>=std::env::args().skip(1).collect();
- let bin=std::env::current_exe().unwrap().parent().unwrap().to_owned();
- if args.starts_with(&["worktree".into(),"remove".into()]){
- let name=std::path::Path::new(&args[4]).file_name().unwrap().to_str().unwrap();
- std::fs::write(bin.join(name),"attempted").unwrap();
- if name.starts_with("blocked-"){eprintln!("diagnostic-sentinel");std::process::exit(1);}
- }
- if args.starts_with(&["worktree".into(),"list".into()])&&bin.join("lose").exists(){
- let path=std::fs::read_to_string(bin.join("lose")).unwrap();
- let path=std::path::Path::new(&path);
- if path.join(".git").is_file(){
- let count=bin.join("verified");
- if count.exists(){std::fs::remove_file(path.join(".git")).unwrap();}else{std::fs::write(count,"").unwrap();}
- }
- }
- std::process::exit(std::process::Command::new(std::fs::read_to_string(bin.join("real")).unwrap()).args(args).status().unwrap().code().unwrap())
- }
- "#).unwrap();
+    fs::write(&source, include_str!("support/wgit_proxy.rs")).unwrap();
     assert!(
         std::process::Command::new("rustc")
             .arg(source)
@@ -878,8 +859,21 @@ async fn wgit_fork_compensation_and_missing_binding_restart() {
     let CommandResponse::SessionCreate(two) = second.unwrap() else {
         panic!()
     };
+    assert!(bin.join("add-primary").is_file() && bin.join("add-secondary").is_file());
+    assert!(!bin.join("overlap").exists());
     let first = resolve_session_workspace_dir(&host, &one.session_id);
     let second = resolve_session_workspace_dir(&host, &two.session_id);
+    eprintln!("WGIT-AT-08 expected negative case: incomplete registration");
+    let (category, message) = client.send_command(create("incomplete")).await.unwrap_err();
+    assert_eq!(category, ContractErrorCategory::InternalUnavailable);
+    assert_eq!(message, "工作树创建结果未确认，未自动清理目标目录");
+    assert!(bin.join("incomplete-checked").is_file());
+    assert!(!bin.join("duplicate-add").exists());
+    let incomplete = compute_managed_worktree_path(&root, &repo, "incomplete")
+        .unwrap()
+        .0;
+    assert!(incomplete.join(".git").is_file());
+    assert!(!bin.join(incomplete.file_name().unwrap()).exists());
     fs::write(first.join("sentinel"), "one").unwrap();
     fs::write(second.join("sentinel"), "two").unwrap();
     assert!(

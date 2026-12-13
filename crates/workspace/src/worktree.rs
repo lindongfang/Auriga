@@ -689,6 +689,11 @@ pub fn create_git_worktree(
     };
     let main_repo_root = probe.main_repo_root;
 
+    // worktree list 读取整仓登记，不得与本宿主同仓的另一条 add 交错。
+    let _creation = opts
+        .operation
+        .begin_creation(&main_repo_root, opts.timeout)?;
+
     // 3. 确定受管隔离路径并校验不越界。
     fs::create_dir_all(managed_root)
         .map_err(|err| WorktreeOpError::io("创建受管 Worktree 根目录", err))?;
@@ -772,11 +777,11 @@ pub fn create_git_worktree(
         checked_target.as_os_str().to_os_string(),
         OsString::from(&base_commit_ref),
     ];
-    // 只在单测中区分确认失败阶段，不向调用方暴露参数、物理路径或 Git 输出。
+    // 只在单测和集成测试中区分确认失败阶段，不向调用方暴露参数、物理路径或 Git 输出。
     let uncertain = |stage: &'static str| {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         eprintln!("CreationUnconfirmed stage={stage}");
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let _ = stage;
         WorktreeOpError::CreationUnconfirmed
     };
@@ -1258,7 +1263,7 @@ fn run_git_os_args(
         .operation
         .run(spec, cwd, opts.timeout, MAX_CAPTURED_STREAM_BYTES, true)
         .map_err(|err| {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             eprintln!("Git capture failed: {err:?}");
             match err {
                 auriga_platform::process::CaptureError::Timeout => WorktreeOpError::Timeout,
