@@ -2066,17 +2066,24 @@ mod runtime_tests {
             .await;
 
         let mut seqs = Vec::new();
+        let mut finished = false;
         while let Ok(Some(frame)) =
             tokio::time::timeout(Duration::from_millis(500), rx.recv()).await
         {
-            if let ServerFrame::StreamDelta { frame, .. } = frame {
+            if let ServerFrame::StreamDelta {
+                frame,
+                subscription_id,
+            } = frame
+            {
+                assert_eq!(subscription_id, "s-live");
                 seqs.push(frame.stamp.event_seq().get());
-                if seqs.len() >= 15 {
+                if frame.delta.item_key.ends_with(":turn_end") {
+                    finished = true;
                     break;
                 }
             }
         }
-        assert!(seqs.len() >= 15);
+        assert!(finished && seqs.len() >= 15, "必须收到完整回合");
         for pair in seqs.windows(2) {
             assert!(pair[1] > pair[0], "eventSeq 必须严格单调递增：{pair:?}");
         }
@@ -2088,8 +2095,9 @@ mod runtime_tests {
             .unwrap_or_else(|| unreachable!());
         assert_eq!(stored_row.native_session_id.as_deref(), Some("native-1"));
 
-        // 1. 环内游标续接（总共有 22 帧左右，回放环保留最近 10 帧，取第 15 条仍在环内）。
-        let seq_mid = seqs[14];
+        // 完整回合最后五帧位于容量为十的环内，按实际直播序号逐帧比对。
+        let cut = seqs.len() - 5;
+        let seq_mid = seqs[cut - 1];
         let _ = tx
             .send(ClientFrame::Subscribe {
                 subscription_id: "s-ring-ok".to_owned(),
@@ -2107,10 +2115,16 @@ mod runtime_tests {
             tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
         {
             match frame {
-                ServerFrame::StreamReset {
+                ServerFrame::StreamLagged {
+                    subscription_id, ..
+                }
+                | ServerFrame::SubscriptionClosed {
+                    subscription_id, ..
+                }
+                | ServerFrame::StreamReset {
                     subscription_id, ..
                 } if subscription_id == "s-ring-ok" => {
-                    panic!("同代际环内续接绝不该下发 StreamReset");
+                    panic!("同代际环内续接绝不该发生溢出、关闭或重置");
                 }
                 ServerFrame::StreamDelta {
                     subscription_id,
@@ -2121,10 +2135,7 @@ mod runtime_tests {
                 _ => {}
             }
         }
-        assert!(
-            resumed_seqs.iter().all(|&s| s > seq_mid),
-            "仅补发高于游标的增量：{resumed_seqs:?}"
-        );
+        assert_eq!(resumed_seqs, seqs[cut..]);
 
         // 2. 过旧游标（超出 10 帧环下界）必须返回 StreamLagged + SubscriptionClosed(Lagged)。
         let _ = tx
