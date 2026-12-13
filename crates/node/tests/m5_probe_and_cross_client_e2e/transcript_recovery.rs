@@ -593,3 +593,101 @@ async fn tsref_007_two_hosts_signed_recovery() {
     remote.node.shutdown().await;
     local.node.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tsref_009_user_prompt_detail_length_across_storage_boundaries() {
+    use auriga_protocol::{HistoryDetailParams, HistoryField, HistoryStatus, TimelineItemKind};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let tmp = TempTestDir::new("edit-input-preview");
+    let mut host = start(&tmp, "edit").await;
+    let CommandResponse::SessionCreate(root) = host
+        .owner
+        .send_command(create(&host))
+        .await
+        .expect("create")
+    else {
+        panic!("session");
+    };
+    let sid = &root.session_id;
+    for size in [4096usize, 4097, 5000, 16384, 16385] {
+        // 预览切点落在表情中间。先按字节构造，再通过真实用户输入和查询帧检查线上引用。
+        let prefix = format!("{}🌕中文", "a".repeat(1023));
+        let body = format!("{prefix}{}", "b".repeat(size - prefix.len()));
+        host.owner
+            .send_command(prompt(sid, &body))
+            .await
+            .expect("prompt");
+        idle(&mut host, sid).await;
+        let CommandResponse::SessionHistoryPage(history) = host
+            .owner
+            .send_command(page(sid, root.generation))
+            .await
+            .expect("page")
+        else {
+            panic!("history");
+        };
+        assert!(!history.has_write_gap);
+        let user = history
+            .items
+            .iter()
+            .rev()
+            .find(|i| i.kind == TimelineItemKind::UserPrompt)
+            .expect("user prompt");
+        assert!(user.is_complete);
+        assert_eq!(
+            user.payload_raw_bytes,
+            (size > 16384).then_some(size as u64)
+        );
+        if size == 4096 {
+            assert!(user.details.is_none());
+            assert!(user.text.as_bytes().eq(body.as_bytes()));
+            continue;
+        }
+        if size <= 16384 {
+            assert_eq!(user.text.len(), 1023);
+            assert!(body.starts_with(&user.text));
+        } else {
+            // 外置正文的预览由头尾与省略标记组成。
+            assert!(
+                user.text.len() <= 1024 && user.text.starts_with('a') && user.text.ends_with('b')
+            );
+        }
+        let field = user
+            .details
+            .as_ref()
+            .expect("preview")
+            .iter()
+            .find(|d| d.field == HistoryField::Message)
+            .expect("message");
+        assert_eq!(field.status, HistoryStatus::Available);
+        assert_eq!(
+            field.raw_bytes,
+            Some(size as u64),
+            "original length at {size}"
+        );
+        let CommandResponse::HistoryDetail(detail) = host
+            .owner
+            .send_command(CommandPayload::HistoryDetail(HistoryDetailParams {
+                session_id: sid.clone(),
+                generation: root.generation,
+                subagent_session_id: None,
+                item_key: user.item_key.clone(),
+                field: field.field,
+                revision: field.revision.clone(),
+                offset: 0,
+            }))
+            .await
+            .expect("read detail")
+        else {
+            panic!("detail");
+        };
+        assert_eq!(detail.status, HistoryStatus::Complete);
+        assert_eq!(detail.next_offset, None);
+        let bytes = STANDARD.decode(detail.data_base64).expect("base64");
+        assert_eq!(bytes.len(), size);
+        assert!(bytes.as_slice().eq(body.as_bytes()));
+    }
+    assert_eq!(host.probe.prompts(), 5);
+    host.node.shutdown().await;
+}

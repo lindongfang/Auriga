@@ -60,6 +60,7 @@ npm --prefix clients run test:e2e -- transcript-detail.spec.ts workbench-session
 ```powershell
 $env:CI = '1'
 npm --prefix clients run check:static
+cargo test --locked -p auriga-node --all-features --test m5_probe_and_cross_client_e2e tsref_009
 npm --prefix clients run test:unit -- transcript-edit.test.ts
 npm --prefix clients run build
 npm --prefix clients run test:e2e -- transcript-edit.spec.ts desktop-workbench.spec.ts conversation-timeline.spec.ts -g 'TSREF-009|Scenario 11 \(Issue|WKBN-024:' --workers=2 --retries=0

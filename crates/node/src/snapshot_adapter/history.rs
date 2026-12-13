@@ -158,7 +158,13 @@ fn project(mut item: StoredTimelineItem) -> Result<Item, Error> {
         } else {
             Status::Available
         };
-        let mut meta = field_ref(field, &rev, item.payload_raw_bytes, status);
+        // 行内完整正文没有外置对象长度。截取预览前按实际 UTF-8 字节计量。
+        let raw_bytes = if item.payload_blob_id.is_none() && status == Status::Available {
+            item.text.len() as u64
+        } else {
+            item.payload_raw_bytes
+        };
+        let mut meta = field_ref(field, &rev, raw_bytes, status);
         meta.discarded_bytes = (item.truncated_bytes > 0).then_some(item.truncated_bytes);
         refs.push(meta);
         preview(&mut item.text);
