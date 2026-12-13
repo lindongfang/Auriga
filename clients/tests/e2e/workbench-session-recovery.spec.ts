@@ -64,8 +64,12 @@ for (const width of [1280, 390]) {
       const detail = page.getByTestId("history-detail").first();
       await detail.getByText("读取详情").click();
       await expect(detail).toContainText("<script>");
+      await expect(detail.getByTestId("detail-status")).toHaveAttribute("data-status","available");
       await detail.getByText("加载下一段").click();
       await expect(detail).toContainText("alert(1)</script>");
+      await expect(detail.getByTestId("detail-status")).toHaveAttribute("data-status","complete");
+      await detail.getByText("上一段").click();
+      await expect(detail.getByTestId("detail-window")).toHaveText("<script>");
       await expect(detail.locator("script")).toHaveCount(0);
       await page.getByTestId("raw-inspector-close-btn").click();
       await page.evaluate(() => window.__aurigaMockHost!.lagBetaHistory(false));

@@ -38,3 +38,17 @@ npm run check:web
 npm --prefix clients run build
 cargo test --locked -p auriga-node --all-features --test m5_probe_and_cross_client_e2e tsref_007 -- --ignored --nocapture
 ```
+
+## TSREF-008
+
+使用受控内存宿主和真实客户端帧传输。预先安装客户端依赖及匹配的 Playwright 浏览器。独占本机 4173 端口，从仓库根执行，避免复用另一工作树的预览产物。
+
+```powershell
+$env:CI = '1'
+npm --prefix clients run check:static
+npm --prefix clients run test:unit -- transcript-detail.test.ts
+npm --prefix clients run build
+npm --prefix clients run test:e2e -- transcript-detail.spec.ts workbench-session-recovery.spec.ts --workers=2 --retries=0
+```
+
+两端使用独立生成的 2 MiB 夹具，先断开再重建连接，子会话先展开。浏览器测试直接读取打开中的检查器，逐段滚动遍历窗口，与宿主之外生成的预期字节比对。迟到交付计数、暂停时的非零位置、完整状态和回看请求均须命中断言。该用例不访问真实账号或调用模型。

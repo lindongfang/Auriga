@@ -182,7 +182,7 @@ export function DesktopWorkbenchApp() {
   const [displayMode, setDisplayMode] = createSignal<ChatDisplayMode>("all");
   const [defaultWorktree, setDefaultWorktree] = createSignal(true);
 
-  const [inspectedItem, setInspectedItem] = createSignal<ProjectedTimelineItem | null>(null);
+
   const [closeGuardSummary, setCloseGuardSummary] = createSignal<CloseGuardSummary | null>(null);
   const [confirmingClose, setConfirmingClose] = createSignal(false);
   const [reconnecting, setReconnecting] = createSignal(false);
@@ -489,6 +489,25 @@ export function DesktopWorkbenchApp() {
     const nid = store.state.nodeId;
     if (!sid || !nid) return null;
     return store.state.timelinesByKey[makeSessionKey(nid, sid)] ?? null;
+  });
+  const [inspection, setInspection] = createSignal<{
+    nodeId: string; sessionId: string; generation: TimelineGenerationToken | null;
+    scope: string | null; key: string; anchor: number;
+  } | null>(null);
+  const setInspectedItem = (item: ProjectedTimelineItem | null) => {
+    const timeline = activeTimeline();
+    setInspection(item && timeline ? {
+      nodeId: timeline.nodeId, sessionId: timeline.sessionId, generation: timeline.generation,
+      scope: item.subagentSessionId, key: item.itemKey, anchor: item.anchorSeq,
+    } : null);
+  };
+  const inspectedItem = createMemo(() => {
+    const id = inspection();
+    const timeline = activeTimeline();
+    if (!id || !timeline || id.nodeId !== timeline.nodeId || id.sessionId !== timeline.sessionId ||
+        id.generation !== timeline.generation) return null;
+    const items = id.scope ? timeline.subagentTimelines[id.scope]?.items : timeline.mainItems;
+    return items?.find(it => it.itemKey === id.key && it.anchorSeq === id.anchor) ?? null;
   });
   const pendingGates = createMemo(() => {
     const tl = activeTimeline();
@@ -3012,20 +3031,17 @@ export function DesktopWorkbenchApp() {
           const seq = sessionLoadSeq;
           const generation = timeline?.generation;
           if (!generation || !transport || !timeline) throw new Error("历史已过期");
-          const event = item.lastItemEventSeq;
-          const current = () => {
-            const scope = item.subagentSessionId;
-            const items = scope ? timeline.subagentTimelines[scope]?.items : timeline.mainItems;
-            return items?.some(it => it.itemKey === item.itemKey && it.anchorSeq === item.anchorSeq &&
-              it.lastItemEventSeq === event && it.details?.some(d => d.field === ref.field && d.revision === ref.revision));
-          };
+          const selected = inspection();
+          const current = () => selected === inspection() && inspectedItem()?.details?.some(
+            d => d.field === ref.field && d.revision === ref.revision,
+          );
           if (!current()) throw new Error("历史已过期");
           const result = await transport.sendCommand(nextRequestId(), "history_detail", {
             sessionId: timeline.sessionId, generation, subagentSessionId: item.subagentSessionId,
             itemKey: item.itemKey, field: ref.field, revision: ref.revision, offset,
           });
-          if (!mounted || sessionLoadSeq !== seq || activeTimeline() !== timeline ||
-              activeTimeline()?.generation !== generation || inspectedItem() !== item || !current()) {
+          if (!mounted || sessionLoadSeq !== seq || activeTransport() !== transport ||
+              activeTimeline()?.generation !== generation || !current()) {
             throw new Error("历史已过期");
           }
           return result;

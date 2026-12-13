@@ -21,6 +21,8 @@ import {
   type ExternalPreviewItem,
   type FileDiffPayload,
   type HarnessCapabilities,
+  type HistoryDetailParams,
+  type HistoryDetailResult,
   type HarnessCatalogEntry,
   type HarnessDoctorEntry,
   type HarnessIntegrationSource,
@@ -78,7 +80,16 @@ type MockPromptError = {
   hold?: boolean;
 };
 
+export interface MockHistoryFixture {
+  items: readonly TimelineHistoryItem[];
+  boundary: number;
+  delivered(failed: boolean): void;
+  read(params: HistoryDetailParams): Promise<HistoryDetailResult>;
+}
+
 export interface MockHostTestHandle {
+  setHistoryFixture(fixture: MockHistoryFixture): void;
+  emitHistoryDelta(delta: TimelineDelta, mode: "append" | "replace", anchor: number): number;
   getSessionsSummary(): readonly SessionSummary[];
   failNextPrompt(error: MockPromptError): void;
   holdNextPromptSuccess(): void;
@@ -349,6 +360,7 @@ export function createMockWorkbenchTransport(
   const releasedBlobIds: string[] = [];
   let approvalDelayMs = 0;
   let watchRevision = 1;
+  let historyFixture: MockHistoryFixture | undefined;
   let eventSeqCounter = 200;
   let nextAnchorSeq = 200;
   let sessionSeq = 1;
@@ -4223,6 +4235,20 @@ export function createMockWorkbenchTransport(
       }
 
       case "history_detail": {
+        if (historyFixture && ch.canRead() && command.payload.sessionId === "sess-alpha") {
+          const fixture = historyFixture;
+          void fixture.read(command.payload).then(
+            data => {
+              ch.respondOk(requestId, { action: "history_detail", data });
+              fixture.delivered(false);
+            },
+            () => {
+              ch.respondErr(requestId, "internal_unavailable", "读取失败");
+              fixture.delivered(true);
+            },
+          );
+          return true;
+        }
         if (!ch.canRead() || command.payload.revision !== "fixture") {
           ch.respondErr(requestId, "unauthorized", "读取失败");
           return true;
@@ -4242,6 +4268,20 @@ export function createMockWorkbenchTransport(
           return true;
         }
         const p = command.payload;
+        if (historyFixture && p.sessionId === "sess-alpha") {
+          const {items, boundary} = historyFixture;
+          const scope = p.subagentSessionId ?? null;
+          const delegation = ch.getHistoryPages(p.sessionId).flat().filter(i => i.itemKey === "alpha-sub-del-1");
+          ch.respondOk(requestId, {
+            action: "session_history_page", data: {
+              sessionId: p.sessionId, generation: GEN_ALPHA, subagentSessionId: scope,
+              items: [...(scope ? [] : delegation), ...items.filter(i => i.subagentSessionId === scope)],
+              persistedWatermarkSeq: boundary, boundarySeq: boundary,
+              firstTurnComplete: true, lastTurnComplete: true, nextCursorTurn: null, hasWriteGap: false,
+            },
+          });
+          return true;
+        }
         if (p.sessionId === "sess-alpha" && (p.recoveryAfterSeq != null || p.recoveryId)) {
           const scope = p.subagentSessionId ?? null;
           const key = scope ? "child" : "main";
@@ -5516,6 +5556,14 @@ export function createMockWorkbenchTransport(
   const transport = createChannelTransport();
 
   const host: MockHostTestHandle = {
+    setHistoryFixture(fixture) {
+      historyFixture = fixture;
+      eventSeqCounter = fixture.boundary;
+    },
+    emitHistoryDelta(delta, mode, anchor) {
+      emitStreamDelta("sess-alpha", delta, mode, anchor);
+      return eventSeqCounter;
+    },
     getSessionsSummary: () => structuredClone(sessions),
     failNextPrompt: (error) => { nextPromptError = error; },
     holdNextPromptSuccess: () => { holdSuccess = true; },

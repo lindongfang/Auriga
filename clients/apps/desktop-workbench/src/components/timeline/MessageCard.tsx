@@ -273,6 +273,9 @@ export function MessageCard(props: MessageCardProps) {
                     </span>
                   )}
                 </Show>
+                <Show when={props.item.details?.some(ref => ref.field === "message")}>
+                  <span class="tl-meta-muted">正文预览</span>
+                </Show>
                 <Show when={!props.item.isComplete}>
                   <span class="tl-assistant-streaming-pill">
                     <span class="tl-streaming-dot" aria-hidden="true" />
