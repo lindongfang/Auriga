@@ -129,6 +129,16 @@ export function SidebarPreviewApp() {
 
   const handleSelectViewMode = (mode: SidebarViewMode) => {
     store.setSidebarViewMode(mode);
+    const nodeId = store.state.localNodeId;
+    if (mode === "archived" && nodeId) {
+      void mock.transport.sendCommand(nextReqId(), "session_list", { includeArchived: true })
+        .then(({ sessions }) => {
+          const active = store.state.nodesById[nodeId]?.sessions.filter(s => !s.archived) ?? [];
+          const ids = new Set(active.map(s => s.sessionId));
+          store.setSessions([...active, ...sessions.filter(s => s.archived && !ids.has(s.sessionId))], nodeId);
+        })
+        .catch(() => store.setStatusBanner("读取归档会话失败"));
+    }
     if (mode === "hierarchy" || mode === "priority") {
       savePersistedSidebarViewMode(storagePort, mode);
     }
