@@ -1,8 +1,8 @@
 # session-transcript 长期验收套件
 
 - 对应长期规格：openspec/specs/session-transcript/spec.md
-- Stable IDs: TRNS-001, TRNS-002, TRNS-003, TRNS-004, TRNS-005, TRNS-006, TRNS-007, TRNS-008, TRNS-009, TRNS-010, TRNS-011, TRNS-012, TRNS-013, TRNS-014, TRNS-015, TRNS-016, TRNS-017, TRNS-018, TRNS-019, TRNS-020, TRNS-021, TRNS-022, TRNS-023, TRNS-024
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md
+- Stable IDs: TRNS-001, TRNS-002, TRNS-003, TRNS-004, TRNS-005, TRNS-006, TRNS-007, TRNS-008, TRNS-009, TRNS-010, TRNS-011, TRNS-012, TRNS-013, TRNS-014, TRNS-015, TRNS-016, TRNS-017, TRNS-018, TRNS-019, TRNS-020, TRNS-021, TRNS-022, TRNS-023, TRNS-024, TRNS-025, TRNS-026, TRNS-027, TRNS-028
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-13-rename-transcript-and-harness-packages/tests.md
 
 ## 需求关联
 
@@ -24,8 +24,8 @@
 | openspec/specs/session-transcript/spec.md | 空闲期有界微步物理自愈与大绑定语句非缓存防线 | 活跃写入期间安全跳过自愈、空闲期回收空闲页与截断 WAL 文件 | TRNS-017、TRNS-018 |
 | openspec/specs/session-transcript/spec.md | L1 冷态过程条目无损折叠与幂等空间回收 | 冷态折叠仅压缩目标过程条目、豁免 L0 与图像、安全清理独占 `tz-*` 并保持幂等 | TRNS-020 |
 | openspec/specs/session-transcript/spec.md | 展示快照存储账单统计与只读页级拆解 | 只读账单拆解精确统计页占用、分类 Blob 及空目录零副作用 | TRNS-021 |
-| openspec/specs/session-transcript/spec.md | `transcript.db` v5 架构无损迁移与回合锚点/Diff/Usage 持久化 | v5 建库、v1–v4 单事务无损迁移、高版本只读拒启与 Anchors/Diff/Usage 存取 | TRNS-022 |
-| openspec/specs/session-transcript/spec.md | 受管只读 `df-` Diff Blob 写入与原子 `revert_session_turns` 换代裁剪 | 保留前缀防抢占、`df-` Blob 登记及 `revert_session_turns` 原子裁剪与独占垃圾回收 | TRNS-023 |
+| openspec/specs/session-transcript/spec.md | `transcript.db` v5 架构无损迁移与回合锚点/Diff/Usage 持久化 | v5 建库、v1–v4 单事务无损迁移、高版本只读拒启与 Anchors/Diff/Usage 存取 | TRNS-022、TRNS-025、TRNS-026、TRNS-028 |
+| openspec/specs/session-transcript/spec.md | 受管只读 `df-` Diff Blob 写入与原子 `revert_session_turns` 换代裁剪 | 保留前缀防抢占、`df-` Blob 登记及 `revert_session_turns` 原子裁剪与独占垃圾回收 | TRNS-023、TRNS-026、TRNS-027 |
 | openspec/specs/session-transcript/spec.md | 单向只读 `PlanChecklist` 快照原位持久化、抗膨胀预算与冷态压缩兼容 | `PlanChecklist` 写入、同锚点同批/跨批 `Replace` 原位合并、抗膨胀裁剪、冷态豁免与回退分页还原 | TRNS-024 |
 
 ## Cases
@@ -174,3 +174,27 @@
 - 用例级别：L4/L5（Windows/macOS/Linux）
 - 操作步骤：在隔离临时目录打开 `TranscriptStore`（`cargo test -p auriga-transcript-store --locked` 与 `cargo test -p auriga-host --locked`，保持 `CURRENT_TRANSCRIPT_SCHEMA_VERSION == 5` 且核验 `user_version = 6` 未来库仍只读拒启）：① **同锚点同批与跨批 `Replace` 及 `is_complete` 状态精确覆写（含退回未完成与显式清空）**：向同一 `(root_session_id, generation, anchor_seq)` 先在单个批合并窗内连续投递多次 `DeltaMergeMode::Replace` 的 `TimelineItemKind::PlanChecklist` 增量（其中一次全部条目为 `Completed` 且 `is_complete = true`），待刷新落盘后跨批次再向同一 `anchor_seq` 投递一次新增 `Pending` 条目且 `is_complete = false` 的 `Replace` 更新，以及另立锚点验证跨批 `Replace` 显式清空（`items: []`、`is_complete = false`）且对照验证非 `PlanChecklist` 条目维持既有 `is_complete` 粘滞语义；直连只读 SQLite 核查 `transcript_events` 行数、`is_complete` 与 `payload_json`；② **超大清单多字节 UTF-8 裁剪与 `<= 16 KiB` 抗膨胀上限（含低外置阈值保留）**：构造超过 `64` 条且包含超长多字节 UTF-8 中文/Emoji 标题（`> 512 B`）、超长 `id`（`> 64 B`）与超长条目 `text`（`> 512 B`）以及整体序列化体积超过 `16 KiB`（含 JSON 转义膨胀边界）的 `PlanChecklistPayload` 写入落盘（另测试配置较小 `inline_offload_threshold_bytes` 时 `plan_checklist` 留存完整性）；③ **L1 冷态折叠豁免、`revert_session_turns` 换代前缀保留与 `HostSnapshotReadAdapter::query_history_page` 只读分页回读**：为已干净排空的归档会话写入上述 `PlanChecklist`（涵盖长短不同载荷）及对照过程条目（`ToolCall`/`ReasoningBlock`），调用 `compact_cold_history` 执行 L1 冷态折叠；随后向活跃会话多轮写入后调用 `revert_session_turns` 裁剪保留含 `PlanChecklist` 的早期轮次并迁移至新代际，再通过 `HostSnapshotReadAdapter::query_history_page`（与 `TranscriptStore::query_turns_page_scoped`）分页读回并核对全程未拉起任何外部子进程、写路径零新增 `prepare_cached`，最后停机清理临时目录。
 - 预期结果：① `transcript.db` 保持 `PRAGMA user_version == 5`；同批与跨批多次 `Replace` 更新在 `transcript_events` 中均仅保留单条锚点记录、`plan_checklist` 精确为最后一次快照（绝不堆叠重复条目）；当计划从全部 `Completed`（`is_complete = true`）更新为新增 `Pending` 项（`is_complete = false`）或显式清空时，批合并状态机与数据库 `is_complete` 均精确回落为 `0`（不被旧 `true` 锁死），且其余条目粘滞语义不受影响；② 超大清单经裁剪后条目数 `<= 64`、标题 `<= 512 B`、条目 `id <= 64 B`、条目 `text <= 512 B`，所有字符串均为合法 UTF-8（无切半乱码或 panic），且整个 `PlanChecklistPayload` 的 JSON 序列化字节严格 `<= 16 * 1024`（`16 KiB`）；③ `compact_cold_history` 仅折叠合规冷态过程条目，`PlanChecklist` 条目 `is_truncatable_kind == false` 且完全豁免冷态压缩（`compacted_at_ms IS NULL`、结构化 `plan_checklist` 完整无损）；④ `revert_session_turns` 原子迁移保留轮次的 `PlanChecklist` 至新代际，`HostSnapshotReadAdapter::query_history_page`（`session_history_page`）完整还原最新 `PlanChecklistPayload` 字段与条目状态，全过程零拉起外部子进程且无新增 `prepare_cached`。
+
+### TRNS-025 空库、历史版本和未来版本的打开边界
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test --locked -p auriga-transcript-store`，核对空库、v1 至 v5 各版带历史库和 v7 拒启用例。对照迁移事务边界及拒启前后文件字节。新库写入锚点、Diff、Usage 和首次非空创建时间，再以空值和不同时间更新，分页并关闭重开。
+- 预期结果：空库建为 v6，各旧版在单事务内升到 v6，旧历史完整且旧行创建时间为空。分页与冷恢复保留锚点、Diff、Usage 和首次非空时间。v7 明确拒启且文件字节不变。
+
+### TRNS-026 更名前写入的历史与附件原位读取
+
+- 用例级别：L6
+- 操作步骤：从基准提交 `757d6903` 导出旧源码，用临时消费者调用旧存储包，在空目录写入有唯一标记的历史和关联二进制附件，排空写线程后退出。记录会话、代际、条目标识、附件标识、内容及相对位置。另起仅使用新存储实现的消费者打开同一目录，按原标识分页、恢复并读取附件。禁止重新导入或补写数据。
+- 预期结果：原 `transcript.db` 仍为 v6，原 `blobs/` 下的附件按原引用逐字节可读，历史顺序、标识和正文一致，未另建替代库。任一读取失败即停止后续更名。
+
+### TRNS-027 Diff 附件归属和回退事务
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test --locked -p auriga-transcript-store --test superset_v5_and_revert`。先从临时附件接口抢占 `df-` 标识，再由宿主写入两轮带独占 Diff 附件、锚点的历史。以 `before_turn_index = 1` 回退，检查分页、引用表、文件和占用统计，并核对写入排空失败分支。
+- 预期结果：抢占返回 `InvalidBlobId`。成功时新代际只保留第 0 轮事件、子代理索引和锚点，创建时间不变，水位和下一轮索引按前缀重置。保留附件登记为 `diff`、可读且计为非孤儿，裁剪轮独占文件和引用清除。排空失败不发布半完成的新代际。
+
+### TRNS-028 两步更名各自的构建与隔离护栏
+
+- 用例级别：L5
+- 操作步骤：每步执行 `cargo metadata --locked --format-version 1`、`cargo build --locked --workspace` 和 `cargo test --locked -p auriga-host --test workspace_dependency_rules --test harness_governance_rules`。比较基准清单、锁文件、依赖图及扫描根实际命中的源码，核对当前文档命令和路径。
+- 预期结果：七包数量不变，宿主消费对应新包，已迁移包无旧别名或重复版本。存储包工作区依赖仅 protocol、platform，下行包工作区传递依赖仅 platform，远程网关仅 protocol。双库隔离和驱动护栏覆盖新目录，不因空扫描误过。无新增依赖、客户端协议或 TypeScript 变动。

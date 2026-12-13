@@ -2,7 +2,7 @@
 
 ## Why
 
-完成 [阶段 1](../../../docs/plans/backend-refactor/overview.md) 剩余两次更名，明确本地展示快照存储与下行协议边界，为以后的实现提取保留可比较基线。
+完成 [阶段 1](../../../../docs/plans/backend-refactor/overview.md) 剩余两次更名，明确本地展示快照存储与下行协议边界，为以后的实现提取保留可比较基线。
 
 ## Success Criteria
 

@@ -37,7 +37,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Governance] 双库及依赖 [Lens-Harness] 握手身份 [Lens-Contract] 增量与读回 | 单变更与全仓规格通过且无未决高危 | passed | 基准 757d6903，独立 R1 六产物审查零发现，无需 R2 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Governance] 静态扫描 [Lens-Harness] 参数与覆写 [Lens-Contract] 持久化与协议 [Lens-Security] 数据隔离 | 独立验收和审查通过，阻断项闭环 | pending | 待集成 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Governance] 静态扫描 [Lens-Harness] 参数与覆写 [Lens-Contract] 持久化与协议 [Lens-Security] 数据隔离 | 独立验收和审查通过，阻断项闭环 | passed | 6f1970e0 → 3b227eeb，R1 → R2 (clean-pass)，R1 销单后冷审零新增，独立验收通过 |
 
 ## Main E2E
 
@@ -63,9 +63,17 @@ alternative_checks:
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| RTH-R1-001 | R1 reviewer | major | 6f1970e0 | 旧截断标记漂移使跨重开追加时丢弃计数错误 | 3b227eeb | closed | 独立 tester 复现 120 与修后 74，R1 销单、R2 零发现 |
 
 ## Verification Results
 
+独立 tester 与 reviewer 在 Windows 验收 `3b227eebbee60fe8a317db5111520406c0b76717`。历史库切换 2561b8d5，协议切换 6f1970e0，各自独立构建、依赖与治理护栏通过。6f1970e0 的 check:rust、build:rust、check:web（187 单测，114 双内核）、cargo deny check 均退出 0。修复提交的全工作区 Clippy、构建、格式、规格、差异及下述增量回归通过。
+
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| 全部 | 独立 tester | 待交接 | not-run | 尚未实施 |
+| TRNS-025、TRNS-027 | 独立 tester | 3b227eeb | passed | 38 项存储回归，另 3 项冷恢复、索引和引用检查通过 |
+| TRNS-026 | 独立 tester | 3b227eeb | passed | 757d6903 写入的两条历史及 16 字节附件由新实现原位读回 |
+| TRNS-028 | 独立 tester | 3b227eeb | passed | 七包依赖与治理护栏 8 + 14，TS 仅注释 |
+| ACP-096、ACP-097、ACP-098 | 独立 tester | 3b227eeb | passed | 协议 41 + 14 + 6 + 7，宿主治理 8，模拟进程已回收 |
+
+未验证 macOS、Linux 或真实外部厂商工具。日志在 testing/runs/rename-transcript-and-harness-packages/tester-6f19/。
