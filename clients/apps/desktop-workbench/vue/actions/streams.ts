@@ -42,11 +42,13 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
     const valid = () => !disposed && version === epoch;
     let targetSeq = 0;
     let applied = 0;
+    let scopes: string[] = [];
     let lagGeneration: Generation = null;
     model.mode = "following";
     try {
       const cancel = api.follow(id, {
         initialCursor: resume,
+        getExpandedSubagentIds: () => scopes,
         onDelta(frame) {
           if (!valid()) return;
           resetCount = 0;
@@ -70,6 +72,9 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
           pageVersion++;
           model.reading = false;
           model.mode = "recovering";
+          model.childEpoch++;
+          // 同时覆盖已打开的子页和仅由实时流创建的子作用域。
+          scopes = Object.keys(model.index.snapshot().subagentTimelines);
           targetSeq = notice.watermarkEventSeq;
           lagGeneration = notice.generation;
           applied = local;
@@ -89,6 +94,22 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
             return;
           }
           const index = model.index;
+          // 传输层从每个子会话的首轮正向补一页。仍有下一页时无法证明待办已同步。
+          const children = result.subagentPages;
+          if (children.length !== scopes.length || children.some((page, i) => {
+            const scope = scopes[i];
+            if (!scope || page.sessionId !== id || page.subagentSessionId !== scope ||
+                page.generation !== gen || page.hasWriteGap || page.nextCursorTurn != null ||
+                !(page.persistedWatermarkSeq >= result.resumeEventSeq) ||
+                page.items.some(item => item.stamp.generation !== gen || item.subagentSessionId !== scope)) return true;
+            const versions = new Map(page.items.map(item => [item.itemKey, item.stamp.eventSeq]));
+            return [...index.gates.pendingApprovals, ...index.gates.pendingElicitations].some(gate =>
+              gate.subagentSessionId === scope && (versions.get(gate.itemKey) ?? -1) < gate.lastItemEventSeq);
+          })) return interrupt(true);
+          for (const page of children) {
+            const scope = page.subagentSessionId!;
+            if (!index.complete(index.begin({ kind: "history", scope }), page)) return interrupt(true);
+          }
           for (const page of pages) {
             if (!index.complete(index.begin({ kind: "history", scope: null }), page, false)) {
               interrupt(true);

@@ -18,6 +18,8 @@ async function candidate(page: Page, theme = "daylight") {
       path, preview: "@@ -1 +1 @@\n-old\n+" + label + "\n", kind: "update", truncated: false,
     })) });
     const child = [
+      { kind: "approval_card", approvalCard: { approvalId: "early", options: [], status: "pending", toolName: "early-task" } },
+      ...Array.from({ length: 81 }, () => ({ kind: "reasoning_block", text: "prior" })),
       { kind: "user_prompt", text: "child-marker<img src=x>" },
       { kind: "tool_call", text: "one" }, { kind: "tool_call", text: "two" },
       { kind: "tool_call", text: "running", isComplete: false }, { kind: "tool_call", text: "failed" },
@@ -128,6 +130,7 @@ test("VAGT-001 切换子代理不接纳迟到的旧页", async ({ page }) => {
   await stage.locator("h3").focus();
   await page.keyboard.press("[");
   await expect(stage).toContainText("child-marker");
+  await stage.getByRole("button", { name: /显示更早记录/ }).click();
   await expect(stage).not.toContainText("earlier");
   await button("加载更早消息").click();
   await expect(stage).toContainText("earlier");
@@ -140,11 +143,18 @@ test("VAGT-002 四档过滤、只读待办与复制范围", async ({ page }) => 
   await expect(stage).toContainText("随主回合统一取消");
   await expect(stage.locator("img")).toHaveCount(0);
   await expect(button("标准")).toHaveAttribute("aria-pressed", "true");
+  const early = stage.getByText(/权限审批 · early-task/);
+  await expect(early).toBeVisible();
   await button("全展开").click();
+  await expect(early).toBeVisible();
   await expect(stage.getByText("one", { exact: true })).toBeVisible();
   await button("精简").click();
+  await expect(early).toBeVisible();
   await expect(stage).toContainText("已执行 2 步工作流");
   await button("专注").click();
+  await expect(early).toBeVisible();
+  await expect(stage.getByText("· 可能失败", { exact: true })).toBeVisible();
+  await expect(stage.getByText("· 进行中", { exact: true })).toBeVisible();
   for (const text of ["final", "待审批", "网页授权", "failed", "running"]) await expect(stage).toContainText(text);
   await expect(stage).not.toContainText("intermediate");
   await expect(stage.getByRole("button", { name: /停止/ })).toHaveCount(0);

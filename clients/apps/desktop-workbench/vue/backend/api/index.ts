@@ -124,7 +124,7 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
       }
     },
     follow(sessionId: string, handlers: Pick<StreamWithRecoveryOptions,
-      "initialCursor" | "onDelta" | "onReset" | "onLagged" | "onRecovered" | "onError" | "onClose">) {
+      "initialCursor" | "getExpandedSubagentIds" | "onDelta" | "onReset" | "onLagged" | "onRecovered" | "onError" | "onClose">) {
       if (!valid()) throw new Error("连接已变更");
       let stopped = false;
       const subscription = manager.subscribeStreamWithRecovery(nodeId, {

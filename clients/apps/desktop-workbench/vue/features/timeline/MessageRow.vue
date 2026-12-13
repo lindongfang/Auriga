@@ -4,6 +4,7 @@ import type { Cell } from "./window";
 import MarkdownText from "../../ui/MarkdownText.vue";
 import type { ApprovalActions } from "../../actions/approval";
 import type { Timeline } from "../../models";
+import { isRunningOrErrorTimelineItem } from "../../../code/density";
 import GateCard from "./GateCard.vue";
 
 const props = defineProps<{ cell: Cell; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
@@ -43,7 +44,8 @@ const kinds: Record<string, string> = {
     <GateCard v-else-if="item.kind === 'approval_card' || item.kind === 'elicitation_card'"
               :key="item.lastItemEventSeq" :item="item" :actions="approvals" :gates="gates" />
     <details :open="expanded" v-else-if="item.kind === 'tool_call' || item.kind === 'reasoning_block'">
-      <summary>{{ kinds[item.kind] }}<span v-if="item.isComplete === false"> · 进行中</span></summary>
+      <summary>{{ kinds[item.kind] }}<span v-if="item.isComplete === false"> · 进行中</span>
+        <span v-else-if="isRunningOrErrorTimelineItem(item)" class="gate"> · 可能失败</span></summary>
       <pre v-if="item.kind === 'tool_call'">{{ item.text }}</pre>
       <MarkdownText v-else :text="item.text" />
     </details>

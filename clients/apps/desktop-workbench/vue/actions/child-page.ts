@@ -3,10 +3,10 @@ import type { Timeline } from "../models/timeline";
 
 export async function childPage(api: SessionApi, model: Timeline, scope: string, signal: AbortSignal,
   active: () => boolean = () => true) {
-  const { index, history } = model;
+  const { index, history, childEpoch } = model;
   const generation = index.generation;
-  const valid = () => active() && !signal.aborted && api.valid() && model.index === index && model.history &&
-    model.index.generation === generation && !["interrupted", "recovering"].includes(model.mode);
+  const valid = () => active() && !signal.aborted && api.valid() && model.childEpoch === childEpoch && model.index === index && model.history &&
+    model.index.generation === generation && ["snapshot", "following"].includes(model.mode);
   if (!history || !generation || !scope.trim() || !valid()) return false;
   const prior = Object.hasOwn(history.subagentTimelines, scope) ? history.subagentTimelines[scope] : undefined;
   const cursor = prior?.nextCursorTurn ?? null;

@@ -173,6 +173,40 @@ it.each(["ok", "short", "gap", "wrong", "scope", "side", "fail", "disjoint", "di
   f.dispose();
 });
 
+it.each(["ok", "gap", "truncated", "omitted", "wrong", "stale", "watermark"])(
+  "VAGT-001 恢复子审批终态并丢弃滞后前在途的子页 %s", async issue => {
+    const f = await fixture();
+    await f.first();
+    const model = f.s.timeline!;
+    const early = f.actions.review.child("y", new AbortController().signal);
+    const gate = { itemKey: "gate", subagentSessionId: "x", kind: "approval_card", turnIndex: 1,
+      text: "", approvalCard: { status: "pending", approvalId: "id", options: [{ optionId: "yes" }] } };
+    const pending = f.actions.review.child("x", new AbortController().signal);
+    f.reply("session_history_page", { ...page(1, 5), subagentSessionId: "x",
+      items: [{ ...gate, stamp: { generation: "g", eventSeq: 4, anchorSeq: 4 } }] });
+    expect(await pending).toBe(true);
+    expect(model.index.gates.pendingApprovals).toHaveLength(1);
+    f.send("stream_lagged", { notice: { generation: "g", watermarkEventSeq: 10 } });
+    f.reply("session_history_page", page(6, 10));
+    await tick();
+    f.reply("session_subagents_list", side);
+    await tick();
+    expect(f.commands().at(-1)?.command.payload).toMatchObject({ subagentSessionId: "x", direction: "forward_from_first" });
+    f.reply("session_history_page", { ...page(1, 10), subagentSessionId: "x", hasWriteGap: issue === "gap",
+      nextCursorTurn: issue === "truncated" ? 3 : null, persistedWatermarkSeq: issue === "watermark" ? 8 : 10,
+      items: issue === "omitted" ? [] : [{ ...gate, approvalCard: { ...gate.approvalCard, status: "approved" },
+        subagentSessionId: issue === "wrong" ? "y" : "x",
+        stamp: { generation: "g", eventSeq: issue === "stale" ? 3 : 8, anchorSeq: 4 } }] });
+    await tick();
+    f.reply("session_history_page", { ...page(1, 5), subagentSessionId: "y", items: [] }, false, 1);
+    expect(await early).toBe(false);
+    expect(model.mode).toBe(issue === "ok" ? "following" : "gap");
+    expect(f.streams()).toHaveLength(issue === "ok" ? 2 : 1);
+    if (issue === "ok") expect(model.index.gates.pendingApprovals).toHaveLength(0);
+    expect(model.history?.subagentTimelines.y).toBeUndefined();
+    f.dispose();
+  });
+
 it.each(["before", "during", "after"])("VTLM-005 跟随中的摘要换代 %s", async order => {
   const f = await fixture();
   const pool = windowStreams();

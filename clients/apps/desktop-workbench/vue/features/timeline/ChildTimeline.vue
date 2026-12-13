@@ -33,6 +33,16 @@ onBeforeUnmount(() => {
   stop();
   if (frame !== undefined) cancelAnimationFrame(frame);
 });
+const pendingOutside = computed(() => {
+  const visible = new Set(items.value.map(item => item.itemKey));
+  const { pendingApprovals, pendingElicitations } = gates.value;
+  return [...pendingApprovals, ...pendingElicitations].flatMap(entry => {
+    if (entry.subagentSessionId !== props.scope || visible.has(entry.itemKey)) return [];
+    const item = index.read(props.scope, entry.itemKey).item;
+    return item && ("approvalCard" in entry ? entry.approvalCard === item.approvalCard :
+      entry.elicitationCard === item.elicitationCard) ? [item] : [];
+  });
+});
 const entries = computed(() => buildTimelineDisplayEntries(items.value, mode.value, {
   pendingGates: gates.value, subagentTimelines: props.timeline.history?.subagentTimelines,
 }));
@@ -52,6 +62,10 @@ async function copy() {
     <button :disabled="!items.length" @click="copy">复制已载入对话</button>
   </div>
   <p v-if="message" role="status">{{ message }}</p>
+  <aside v-if="pendingOutside.length" aria-label="更早的待办">
+    <MessageRow v-for="item in pendingOutside" :key="item.itemKey" :cell="cell(item)" readonly-detail
+                :approvals="undefined" :gates="gates" />
+  </aside>
   <button v-if="hidden" @click="limit += WINDOW_SIZE; refresh()">显示更早记录（剩余 {{ hidden }} 条）</button>
   <section aria-label="子代理对话">
     <template v-for="entry in entries" :key="JSON.stringify([entry.kind, entry.key])">
