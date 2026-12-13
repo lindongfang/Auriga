@@ -8,7 +8,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP2 交接干净本地提交，由独立 tester 与 reviewer 并行完成 PV1–PV3 验收和审查，阻断项闭环且摘要写入 plan.md。
+- [x] 2.1 WP2 交接干净本地提交，由独立 tester 与 reviewer 并行完成 PV1–PV3 验收和审查，阻断项闭环且摘要写入 plan.md。
 
 ## Workflow follow-up
 

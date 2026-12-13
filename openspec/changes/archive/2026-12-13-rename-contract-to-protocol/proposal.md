@@ -33,4 +33,4 @@
 
 ## Exploration
 
-按 [迁移计划](../../../docs/plans/backend-refactor/overview.md) 首批顺序执行。已核对术语表和后端架构第 4 节，客户端协议与 Harness 下行协议分属不同边界。沿用 ADR-0038，无新增待决产品语义。
+按 [迁移计划](../../../../docs/plans/backend-refactor/overview.md) 首批顺序执行。已核对术语表和后端架构第 4 节，客户端协议与 Harness 下行协议分属不同边界。沿用 ADR-0038，无新增待决产品语义。

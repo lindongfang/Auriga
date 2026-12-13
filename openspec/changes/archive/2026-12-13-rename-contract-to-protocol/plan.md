@@ -63,7 +63,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 样本与生成器 [Lens-Governance] 七包门禁 [Lens-Frontend] 类型兼容 | PV3 及方案审查通过，无未决高危 | passed | R1 六份产物，0 blocker、0 major，RCP-PRE-001 同轮复核关闭，无需 R2 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 字节对照 [Lens-Governance] 接线与验收真实性 [Lens-Security] 网关隔离 | 独立验收通过，高危闭环 | pending | 待集成提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 字节对照 [Lens-Governance] 接线与验收真实性 [Lens-Security] 网关隔离 | 独立验收通过，高危闭环 | passed | f6d780b3，独立 R1 通过，0 blocker、0 major、0 minor，无需 R2。独立验收通过 |
 
 ## Main E2E
 
@@ -89,11 +89,18 @@ alternative_checks:
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | RCP-PRE-001 | R1 reviewer | minor | 编码前 | 双内核预览需要 4173 端口 | 规划修订 | closed | 独立 reviewer 已核对 PROT-050 与 PROT-051 环境边界 |
+| RCP-TEST-001 | 独立 tester | minor | f6d780b3 | WebKit 五项首轮超时 | 无代码修改 | closed | 自动重试及单线程禁重试复测均 5/5，原因未确定 |
 
 ## Verification Results
 
-尚无集成提交，以上基准不计入交付验收。
+受测提交 `f6d780b3fd8a3feea3ee7e188089d04c81172407`，独立 tester 和 reviewer 使用同一干净 Windows 工作树。PV1–PV3 命令退出码均为 0。原始记录保存在该工作树的 `testing/runs/rename-contract-to-protocol/`。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| PROT-048 至 PROT-052 | 独立 tester | 待交接 | not-run | 尚未实施 |
+| PROT-048 | 独立 tester | f6d780b3 | passed | 七包、四棵依赖树、Rust 全套、构建与依赖审计通过，依赖护栏 8/8，驱动护栏 14/14 |
+| PROT-049 | 独立 tester | f6d780b3 | passed | Schema 与帧样本对象不变，TS 仅两行说明改变，默认测试 37/37，指令与响应各 46 个变体 |
+| PROT-050 | 独立 tester | f6d780b3 | passed | 外部项目独立编译并验证正常往返及四类错误 |
+| PROT-051 | 独立 tester | f6d780b3 | passed | 全特性协议测试 37/37，Web 静态 12/12，单测 187/187，双内核 109 项首轮通过，WKBN-024 和 desktop-workbench 场景 2–5 首轮超时后复验通过 |
+| PROT-052 | 独立 tester | f6d780b3 | passed | 归档前 485 个本地链接目标可达，旧名分类、规格、结构和差异检查通过 |
+
+受测提交未执行 macOS、Linux 或真实外部驱动验证。迁移前 CI 结果仅供对照。
