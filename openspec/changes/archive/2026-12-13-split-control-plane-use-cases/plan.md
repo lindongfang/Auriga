@@ -37,7 +37,7 @@ WP1 和 WP2 共享清单与门禁，串行开发，只有交付门禁并行读�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Governance] 依赖 [Lens-Security] 信任签发及同根唯一执行体 | 单变更与全仓规格通过且无未决高危 | passed | 独立 R1 无问题，单变更和全仓规格通过 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Governance] 依赖 [Lens-Security] 信任签发及同根唯一执行体 | 独立验收和审查通过，阻断项闭环 | pending | 待集成 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Governance] 依赖 [Lens-Security] 信任签发及同根唯一执行体 | 独立验收和审查通过，阻断项闭环 | passed | R1 → R2 clean-pass，独立验收 e59c0d0c 通过 |
 
 ## Main E2E
 
@@ -64,8 +64,11 @@ alternative_checks:
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
+| CPS-R1-001 | reviewer R1 | blocker | 8cfd2561 | 回放缺帧可能误判通过 | e59c0d0c | closed | 等待回合结束并严格核对末五帧，原 R1 复核、R2 冷审通过 |
+| CPS-T01 | tester | minor | 8cfd2561 | sess_027 请求超时 | 无代码变更 | closed | 单线程 3 项与原双线程全仓通过，根因未定 |
+
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| 全部 | 独立 tester | 待交接 | not-run | 尚未实施 |
+| CPS-001–007 | 独立 tester | e59c0d0c | passed | Windows PV1 164+1+13、PV2 12、PV3 check:rust 1254 次通过含重复，26 次默认忽略。build:rust 和 deny 采用仅测试和文档差异前 8cfd2561 证据。macOS、Linux、真实驱动、硬件和性能探针未执行 |

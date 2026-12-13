@@ -2,7 +2,7 @@
 
 ## Why
 
-[阶段 5](../../../docs/plans/backend-refactor/overview.md) 要求控制面按用例拆分。当前应用入口和会话执行体各自集中处理多个领域操作，难以独立核对生命周期和串行边界。
+[阶段 5](../../../../docs/plans/backend-refactor/overview.md) 要求控制面按用例拆分。当前应用入口和会话执行体各自集中处理多个领域操作，难以独立核对生命周期和串行边界。
 
 ## Success Criteria
 
