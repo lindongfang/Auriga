@@ -4,13 +4,16 @@ import { externalState } from "../models/external";
 import { checkAttachment, type NativeRow } from "../shared/external";
 
 // 同一连接可多次进入管理视图。写命令的生命周期独立于预览窗口。
-const operations = new WeakMap<SessionApi, { inFlight: Set<string>; adopted: Map<string, string> }>();
+const operations = new WeakMap<SessionApi, {
+  inFlight: Set<string>; adopted: Map<string, string>; unknown: Set<string>;
+}>();
+const warning = "接管结果未知，请先核对会话列表，勿重复提交";
 
 export function externalActions(api: SessionApi, available: (path: string) => boolean,
   activate: (id: string, generation: NonNullable<Generation>, target: NativeRow) => Promise<boolean>) {
   const state = externalState();
-  if (!operations.has(api)) operations.set(api, { inFlight: new Set(), adopted: new Map() });
-  const { inFlight, adopted } = operations.get(api)!;
+  if (!operations.has(api)) operations.set(api, { inFlight: new Set(), adopted: new Map(), unknown: new Set() });
+  const { inFlight, adopted, unknown } = operations.get(api)!;
   const key = (row: NativeRow) => JSON.stringify([row.workspacePath, row.harnessId, row.nativeSessionId]);
   let version = 0;
   let disposed = false;
@@ -23,12 +26,12 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
     });
   }
   function close() {
-    if (!state.pending && !state.uncertain) state.attachments.forEach(a => release(a.blobId, version));
+    if (!state.pending) state.attachments.forEach(a => release(a.blobId, version));
     version++;
     cursors.clear();
     Object.assign(state, { directory: "", drivers: [], driver: undefined, rows: [], cursor: null,
       loading: false, notice: "", selected: undefined, preview: null, text: "", effort: "",
-      attachments: [], uploading: 0, pending: false, uncertain: false });
+      attachments: [], uploading: 0, pending: false, uncertain: false, needsCheck: false });
   }
 
   async function browse(path: string) {
@@ -91,6 +94,7 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
       if (!page) { state.notice = "当前驱动不支持预览"; return; }
       if (page.nativeSessionId !== row.nativeSessionId) throw new Error();
       state.preview = page;
+      if (unknown.has(key(row))) state.needsCheck = true;
     } catch { if (current(ticket)) state.notice = "读取外部预览失败"; }
     finally { if (current(ticket)) state.loading = false; }
   }
@@ -124,6 +128,7 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
     }
     if (state.effort && !state.driver?.options?.efforts.includes(state.effort)) return;
     const operation = key(target);
+    if (unknown.has(operation)) { state.needsCheck = true; return; }
     if (inFlight.has(operation) || adopted.has(operation)) {
       state.notice = "该会话已提交接管，请刷新列表核对";
       return;
@@ -151,13 +156,22 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
         if (current(ticket)) await activate(result.sessionId, result.generation, target);
       } catch { if (current(ticket)) state.notice = "已接管，刷新失败，请返回列表重新读取"; }
     } catch {
+      unknown.add(operation);
       if (!current(ticket)) return;
+      state.attachments = [];
       state.uncertain = true;
-      state.notice = "接管结果未知，请先核对会话列表，勿重复提交";
+      state.needsCheck = true;
+      state.notice = warning;
     } finally {
       inFlight.delete(operation);
       if (current(ticket)) state.pending = false;
     }
   }
-  return { state, browse, query, preview, attach, remove, adopt, close, dispose() { disposed = true; close(); } };
+  function checked() {
+    if (!state.selected || !current(version) || state.pending || !unknown.delete(key(state.selected))) return;
+    state.uncertain = false;
+    state.needsCheck = false;
+    state.notice = "";
+  }
+  return { state, checked, browse, query, preview, attach, remove, adopt, close, dispose() { disposed = true; close(); } };
 }

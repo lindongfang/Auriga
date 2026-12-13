@@ -114,6 +114,40 @@ it.each(["close", "dispose", "reject"])("VEXT-003 重开预览保留连接内接
   f.dispose(true);
 });
 
+it("VEXT-003 旧请求结果未知需在新预览核对，不复用原租约", async () => {
+  const f = await fixture();
+  await f.preview();
+  await f.ext.attach(new File(["x"], "doc.txt"));
+  f.state.text = "continue";
+  const first = f.ext.adopt(true);
+  f.actions.dispose();
+  const next = sessionActions("R", f.directory.sessions("R", f.node().epoch)!, () => f.node().sessions);
+  const browsing = next.browse(workspacePath);
+  f.reply("harness_config_list", { harnesses: [driver] });
+  await tick();
+  f.reply("external_sessions_list", page);
+  await browsing;
+  const ext = next.external;
+  const preview = ext.preview(ext.state.rows[0]!);
+  f.reply("external_session_preview", { nativeSessionId: "native", items: [], truncated: false });
+  await preview;
+  f.reply("external_session_prompt", {});
+  await first;
+  const again = ext.adopt(false);
+  expect(f.payloads("external_session_prompt")).toHaveLength(1);
+  await again;
+  expect(ext.state.needsCheck).toBe(true);
+  ext.checked();
+  expect(ext.state.attachments).toEqual([]);
+  const retry = ext.adopt(false);
+  expect(f.payloads("external_session_prompt")).toHaveLength(2);
+  f.reply("external_session_prompt", {}, true);
+  await retry;
+  next.dispose();
+  expect(f.payloads("blob_lease_release")).toEqual([]);
+  f.dispose(true);
+});
+
 it("VEXT-003 切走后收到明确拒绝，释放原批次附件", async () => {
   const f = await fixture();
   await f.preview();

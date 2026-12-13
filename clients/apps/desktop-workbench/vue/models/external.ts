@@ -9,7 +9,7 @@ export function externalState() {
     selected: undefined as NativeRow | undefined, preview: null as null | {
       items: readonly { kind: string; text: string }[]; truncated: boolean;
     },
-    text: "", effort: "", attachments: [] as Attachment[], uploading: 0, pending: false, uncertain: false,
+    text: "", effort: "", attachments: [] as Attachment[], uploading: 0, pending: false, uncertain: false, needsCheck: false,
     get locked(): boolean { return this.pending || this.uncertain || !this.preview; },
   });
 }

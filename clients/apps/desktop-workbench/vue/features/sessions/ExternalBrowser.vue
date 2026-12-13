@@ -56,6 +56,10 @@ function paste(event: ClipboardEvent) {
       </article>
     </div>
     <p v-if="s.notice" role="alert">{{ s.notice }}</p>
+    <template v-if="s.needsCheck">
+      <p v-if="!s.uncertain" role="alert">上次接管结果未知，请核对后再提交。</p>
+      <button @click="actions.checked">已核对会话列表</button>
+    </template>
     <template v-if="s.preview">
       <div class="buttons">
         <button v-for="a in s.attachments" :key="a.blobId" :disabled="s.locked" @click="actions.remove(a.blobId)">
@@ -74,9 +78,9 @@ function paste(event: ClipboardEvent) {
                 :aria-pressed="s.effort === effort" @click="s.effort = s.effort === effort ? '' : effort">
           推理 · {{ effort }}
         </button>
-        <button :disabled="s.locked || !!s.uploading || !!s.text || !!s.attachments.length || !!s.effort"
+        <button :disabled="s.locked || s.needsCheck || !!s.uploading || !!s.text || !!s.attachments.length || !!s.effort"
                 @click="actions.adopt(false)">登记并接管</button>
-        <button class="send" :disabled="s.locked || !!s.uploading || !s.text.trim()" @click="actions.adopt(true)">发送并接管</button>
+        <button class="send" :disabled="s.locked || s.needsCheck || !!s.uploading || !s.text.trim()" @click="actions.adopt(true)">发送并接管</button>
       </div>
     </template>
   </div>

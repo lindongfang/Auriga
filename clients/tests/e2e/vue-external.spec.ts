@@ -12,6 +12,8 @@ async function candidate(page: Page) {
     const native = { workspacePath, harnessId, nativeSessionId: "n", title: "Native" };
     const row = { workspacePath, harnessId, sessionId: "a", title: "Active", generation: "g", isRunning: false };
     let registered = false;
+    let unknown = false;
+    Object.assign(window, { failAdopt() { unknown = true; } });
     Object.assign(window, {
       calls, isTauri: true,
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
@@ -47,7 +49,7 @@ async function candidate(page: Page) {
               : { sessions: [native], nextCursor: "next" }
             : action === "external_session_preview" ? { nativeSessionId: "n", truncated: true,
               items: [{ kind: "assistant_message", text: "preview-marker<img src=x onerror=alert(1)>" }] }
-            : action === "external_session_prompt" ? { sessionId: "new", generation: "g", runId: "r", newlyRegistered: true }
+            : action === "external_session_prompt" ? unknown ? {} : { sessionId: "new", generation: "g", runId: "r", newlyRegistered: true }
             : action === "session_history_page" ? { sessionId, generation: "g", items: [],
               persistedWatermarkSeq: 1, hasWriteGap: false, nextCursorTurn: null }
             : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] } : { accepted: true };
@@ -118,6 +120,24 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(more).toBeFocused();
     expect(await calls("blob_lease_release")).toHaveLength(1);
     expect(await calls("session_create")).toHaveLength(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("VEXT-003 未确认接管再次打开要先核对", async ({ page }) => {
+    const { button, browse, pick, calls, errors } = await candidate(page);
+    await browse();
+    await pick();
+    await page.evaluate(() => (window as Window & { failAdopt(): void }).failAdopt());
+    await button("登记并接管").click();
+    await expect(button("已核对会话列表")).toBeVisible();
+    await button("返回列表").click();
+    await browse();
+    await button("Native 只读预览").click();
+    await expect(button("已核对会话列表")).toBeVisible();
+    await expect(button("登记并接管")).toBeDisabled();
+    await button("已核对会话列表").click();
+    await expect(button("登记并接管")).toBeEnabled();
+    expect(await calls("external_session_prompt")).toHaveLength(1);
     expect(errors).toEqual([]);
   });
 
