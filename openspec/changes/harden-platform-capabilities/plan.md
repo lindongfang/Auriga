@@ -46,7 +46,7 @@ WP1 先固定错误和脱敏边界。WP2 与 WP3 可独立设计，实际共用�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份、句柄、回滚、预算 [Lens-Security] 授权及脱敏 [Lens-Harness] 出站与隔离 [Lens-Contract] 帧与错误 [Lens-Governance] 范围和验收真伪 | PV1 通过，两视角有效高危清零，若出现有效高危须 R1 销单再经唯一 R2 冷审 | passed | `4f7f4ada`，R1 -> R2 (clean-pass)。Tech/Sec、Spec/QA 原审查者分别核销三项 major，独立冷审双视角均零新增 blocker/major，PV1 通过 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | blocked | aefaa24b 首轮发现高危，等待原审查者和 tester 增量复核 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | blocked | 审查 passed，`ad331a3d` R1 -> R2 (clean-pass)。原审查人关闭 12 项，独立冷审两视角零新增高危。独立验收尚缺 TEST-110 原 tester 销单与完整矩阵，2.1 保留未勾选 |
 
 ## Main E2E
 
@@ -71,19 +71,19 @@ mode: required
 | TS-01 | R1 Tech/Sec | major | ea934a25 | 身份不确定可能放行本机连接 | 4f7f4ada | closed | 三态核验与 PLAT-105 原审查者复核通过 |
 | TS-02 | R1 Tech/Sec | major | ea934a25 | 共享临时根不满足私有父目录条件 | 4f7f4ada | closed | 首层专用规则与 PLAT-107 原审查者复核通过 |
 | QA-01 | R1 Spec/QA | major | ea934a25 | 探测与恢复断言混用方言 | 4f7f4ada | closed | 分轨线缆表与 ACP-107 原审查者复核通过 |
-| TS-I01 | R1 Tech/Sec | major | aefaa24b | 并发关闭未共享结果 | pending | open | 待原提出者核验 |
-| TS-I02 | R1 Tech/Sec | major | aefaa24b | 回滚失败仍等待读写线程 | pending | open | 待原提出者核验 |
-| TS-I03 | R1 Tech/Sec | major | aefaa24b | 同步创建迟到仍可接管 | pending | open | 待原提出者核验 |
-| TS-I04 | R1 Tech/Sec | major | aefaa24b | 运行时退出票据仍存活 | pending | open | 待原提出者核验 |
-| TS-I05 | R1 Tech/Sec | major | aefaa24b | 未知驱动进入历史清扫 | pending | open | 待原提出者核验 |
-| TS-I06 | R1 Tech/Sec | blocker | aefaa24b | Unix 登记前对端核验窗口 | pending | open | 待原提出者核验 |
-| TS-I07 | R1 Tech/Sec | major | aefaa24b | 附件等待退出后继续写入 | pending | open | 待原提出者核验 |
-| TS-I08 | R1 Tech/Sec | major | aefaa24b | 中立目录分类丢失 | pending | open | 待原提出者核验 |
-| DQA-01 | R1 Spec/QA | blocker | aefaa24b | 父目录可伪造清扫权限 | pending | open | 待原提出者核验 |
-| DQA-02 | R1 Spec/QA | blocker | aefaa24b | Pi 手工连接掩盖生产探测 | pending | open | 待原提出者核验 |
-| DQA-03 | R1 Spec/QA | major | aefaa24b | 回滚与遍历边界缺反例 | pending | open | 待原提出者核验 |
-| DQA-04 | R1 Spec/QA | major | aefaa24b | Windows 危险父允许替换 | pending | open | 待原提出者核验 |
-| TEST-110 | tester | major | aefaa24b | 无凭据删除未知子树 | pending | open | 待原提出者核验 |
+| TS-I01 | R1 Tech/Sec | major | aefaa24b | 并发关闭未共享结果 | 957fb7d0 | closed | 原审查者增量复核通过 |
+| TS-I02 | R1 Tech/Sec | major | aefaa24b | 回滚失败仍等待读写线程 | 957fb7d0 | closed | 原审查者增量复核通过 |
+| TS-I03 | R1 Tech/Sec | major | aefaa24b | 同步创建迟到仍可接管 | 957fb7d0 | closed | 原审查者增量复核通过 |
+| TS-I04 | R1 Tech/Sec | major | aefaa24b | 运行时退出票据仍存活 | 957fb7d0 | closed | 原审查者增量复核通过 |
+| TS-I05 | R1 Tech/Sec | major | aefaa24b | 未知驱动进入历史清扫 | 957fb7d0 | closed | 原审查者增量复核通过 |
+| TS-I06 | R1 Tech/Sec | blocker | aefaa24b | Unix 登记前对端核验窗口 | 957fb7d0 | closed | 原审查者增量复核通过 |
+| TS-I07 | R1 Tech/Sec | major | aefaa24b | 附件等待退出后继续写入 | 957fb7d0 | closed | 原审查者增量复核通过 |
+| TS-I08 | R1 Tech/Sec | major | aefaa24b | 中立目录分类丢失 | 957fb7d0 | closed | 原审查者增量复核通过 |
+| DQA-01 | R1 Spec/QA | blocker | aefaa24b | 父目录可伪造清扫权限 | ad331a3d | closed | 原审查者增量复核通过 |
+| DQA-02 | R1 Spec/QA | blocker | aefaa24b | Pi 手工连接掩盖生产探测 | 957fb7d0 | closed | 原审查者增量复核通过 |
+| DQA-03 | R1 Spec/QA | major | aefaa24b | 回滚与遍历边界缺反例 | 957fb7d0 | closed | 原审查者增量复核通过 |
+| DQA-04 | R1 Spec/QA | major | aefaa24b | Windows 危险父允许替换 | 957fb7d0 | closed | 原审查者增量复核通过 |
+| TEST-110 | tester | major | aefaa24b | 无凭据删除未知子树 | ad331a3d | open | 受控回归通过，原 tester 复核中断，未销单 |
 
 ## Verification Results
 
@@ -98,6 +98,14 @@ mode: required
 | --- | --- | --- | --- | --- |
 | PLAT-110 | 独立 tester | aefaa24b | failed | TEST-110 外部探针可删除未知子树 |
 | PLAT-115、DAEM-038、ACP-037、STAGE-001、STAGE-005 | 独立 tester | aefaa24b | passed | 编译、配对、D11、脏重启及对应入口 |
-| 其他用例 | 独立 tester | aefaa24b | partial | Windows 自动化 397 项和 3 项无提示实机通过，矩阵未覆盖分支未运行，详见 `testing/runs/harden-platform-capabilities/tester-aefaa24b-*.log` |
+| PLAT-101～105 | 独立 tester | aefaa24b | partial | 组合异常、65 件、取消、接管、失败重试、组长先退和归属拒绝 |
+| PLAT-106～109 | 独立 tester | aefaa24b | partial | 非法名、替换、目录回退、属主改写、写失败回滚，非属主 not-run |
+| PLAT-111～114 | 独立 tester | aefaa24b | partial | 预算、占用、接收方退出、依赖门禁、分类与日志 |
+| DAEM-101、DAEM-102 | 独立 tester | aefaa24b | partial | 持锁至组确认、隔离与孤儿保护 |
+| ACP-102、ACP-106、ACP-107 | 独立 tester | aefaa24b | partial | 归属、预算、停机、插话、取消、断连与占用。真实双轨无提示探针通过，认证链路 not-run |
+| PLAT-101～112、ACP-106 | 独立增量 tester | ad331a3d | partial | 平台 49 项单测、16 项集成、6 项编译失败文档测试和 7 项附件测试通过。含同一锁跨用途拒绝、读中取消和关闭。物理 TPM 和子进程夹具未单独运行，链接分支未证实 |
+| ACP-107 | 开发实机 | ad331a3d | failed | Pi 空白隔离配置下握手成功、短连接回收归零，session/new 返回 HarnessAuthRequired。后续推理未运行，见 `pi-matrix.log` |
 
-开发全仓首轮复跑在 SESS-016 的模拟进程存活断言失败。单项重跑通过，另行完整复跑 Rust。
+首轮独立验收有 397 项 Windows 自动化和 3 项无提示实机通过。详见 `testing/runs/harden-platform-capabilities/tester-aefaa24b-*.log` 和 `testing/runs/harden-platform-capabilities/tester-ad331a3d-*.log`。增量测试仅覆盖部分分支，原 tester 会话中断，未代签。
+
+开发全仓首轮复跑在 SESS-016 的模拟进程存活断言失败。单项重跑通过。后续 DESK-002 冷启动出现持锁但管道尚不可达，单组重跑通过。该次失败遗留的测试守护进程占用可执行文件，经核对程序与隔离目录后正常停机。`ad331a3d` 完整 `npm run check:rust` 返回 0，包含上述两项、D11 和脏重启，见 `rust-clean.log`。两项间歇失败的触发原因尚未确定。该提交平台包 Linux x86_64 与 macOS arm64 全目标全特性 Clippy 均通过，未运行原生测试。
