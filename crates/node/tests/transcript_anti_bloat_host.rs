@@ -10,13 +10,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::ports::control_store::{
     ControlStore as _, PersistentIdempotencyEntry, PersistentIdempotencyLookup,
 };
 use auriga_node::test_support::blob_read::{BlobReadOutcome, read_blob_range_from_dir};
 use auriga_node::test_support::control_store::{ControlStoreConfig, SqliteControlStore};
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
-use auriga_platform::HostPaths;
 use auriga_platform::lock::DirectoryLock;
 use auriga_protocol::{
     CommandPayload, CommandResponse, DeltaMergeMode, RemoteEnableParams, RemotePeerRole,

@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use auriga_client::host_paths::HostPaths;
 use auriga_desktop::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, CloseRequestDecision, DesktopClientSlot,
     DesktopCloseController, DesktopEventEmitter, MAIN_WINDOW_LABEL, SERVER_FRAME_EVENT,
@@ -34,9 +35,9 @@ use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerListener, LocalOwnerStream};
 use auriga_platform::lock::DirectoryLock;
+use auriga_platform::open_readonly_share_delete;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
-use auriga_platform::{HostPaths, open_readonly_share_delete};
 use auriga_protocol::codec::{encode_frame_bytes, read_frame};
 use auriga_protocol::{
     AccessScope, ApprovalDecideParams, BlobLeaseReleaseParams, ClientFrame, ClientKind,

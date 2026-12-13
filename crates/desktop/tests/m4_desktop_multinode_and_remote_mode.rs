@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use auriga_client::device_auth::format_fingerprint_grouped;
+use auriga_client::host_paths::HostPaths;
 use auriga_desktop::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, DesktopClientSlot,
 };
@@ -35,9 +37,7 @@ use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, execute_local_
 use auriga_node::test_support::{
     extract_cert_spki_der, inspect_and_build_custom_tls_config, sha256_hex,
 };
-use auriga_platform::HostPaths;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
-use auriga_platform::keyvault::format_fingerprint_grouped;
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_protocol::{

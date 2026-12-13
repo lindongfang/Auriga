@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use auriga_client::device_auth::format_fingerprint_grouped;
+use auriga_client::host_paths::HostPaths;
 use auriga_client::remote::inspect_certificate;
 use auriga_desktop::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, CLOSE_GUARD_EVENT, CloseGuardSummary,
@@ -31,8 +33,6 @@ use auriga_desktop::desktop::remote_pool::{
 };
 use auriga_desktop::desktop::security::is_allowed_navigation_url;
 use auriga_desktop::logging::{RotatingLogConfig, init_host_logging, redact_sensitive_text};
-use auriga_platform::HostPaths;
-use auriga_platform::keyvault::format_fingerprint_grouped;
 use auriga_protocol::sideband::StagedBlobInfo;
 use auriga_protocol::{ClientFrame, ServerFrame};
 use serde::Serialize;

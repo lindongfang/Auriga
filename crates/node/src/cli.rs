@@ -35,11 +35,12 @@ use crate::{
         collect_storage_stats_readonly, compact_offline_locked, load_storage_ops_config,
     },
 };
+use auriga_client::host_paths::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::keyvault::load_node_key_if_exists;
 use auriga_platform::process::ManagedProcessRegistry;
-use auriga_platform::{HostPaths, spawn_detached_daemon};
+use auriga_platform::spawn_detached_daemon;
 use auriga_protocol::{
     ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
     ContractErrorCategory, EmptyCommandParams, HarnessDoctorEntry, HelloFrame,

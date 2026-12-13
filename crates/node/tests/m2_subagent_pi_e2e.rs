@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::ports::control_store::{ControlStore, StoreReadiness};
 use auriga_control_plane::ports::snapshot::SnapshotReadSource;
 use auriga_harness_protocol::{
@@ -24,7 +25,6 @@ use auriga_node::test_support::control_store::{
 };
 use auriga_node::test_support::harness_adapter::HarnessRegistryConfig;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
-use auriga_platform::HostPaths;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 use auriga_protocol::{
     AccessScope, ApprovalCardStatus, ApprovalDecidedResult, ClientKind, CommandPayload,

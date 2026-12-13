@@ -71,7 +71,7 @@ flowchart BT
 
 ### 2.2 `auriga-platform`（`crates/platform`）
 - **核心职责**：封装 Windows、macOS、Linux 三大操作系统的底层原语，包括宿主本地应用数据目录与日志目录解析（含排除系统云同步标记）、工作区物理路径规范化、系统密钥环与安全硬件保管（DPAPI / Keychain / Secret Service 及 Linux 无头显式 `0600` 降级）、短路径本机 Owner 通道（Named Pipe / 短路径 UDS）与对端操作系统用户/进程核验、非阻塞 `try_lock_exclusive` 文件独占锁、Unix 登录 Shell 环境 `PATH` 安全快照采集、受管子进程组无 Shell 拉起与确定性回收（Job Object / 独立进程组 `-pgid`），以及操作系统真随机启动标识生成。
-- **边界红线**：零工作区依赖，不感知 ACP 协议或控制面业务模型；集中收口全仓 `unsafe` 代码块（启用 `unsafe_op_in_unsafe_fn = "deny"`），所有句柄、锁与敏感内存均须具备 RAII 释放或清零守卫（见 [三平台原语与宿主生命周期](platform.md)）。
+- **边界红线**：零工作区依赖，不感知 ACP 协议或控制面业务模型，不选择数据库文件、审批策略或 Git 工作树布局；集中收口全仓 `unsafe` 代码块（启用 `unsafe_op_in_unsafe_fn = "deny"`），所有句柄、锁与敏感内存均须具备 RAII 释放或清零守卫（见 [三平台原语与宿主生命周期](platform.md)）。
 
 ### 2.3 `auriga-harness-protocol`（[crates/harness-protocol](../../../crates/harness-protocol/Cargo.toml)）
 - **核心职责**：按 L1 + L2 分层组织的多协议下行驱动运行时（见 [ADR-0023](../decisions.md)）：
@@ -134,6 +134,8 @@ flowchart BT
 ### 2.11 `auriga-client`（[crates/client](../../../crates/client/Cargo.toml)）
 
 本机通道和远程固定公钥的 TLS 1.3 WebSocket 每次连接各握手一次。桌面接管已握手传输，保留 TypeScript 请求匹配和订阅管理。独立应用使用 `Client`，调用方提供签名、重连与分页补齐，只确认已应用的时间线位置。断线后未回执命令结果未知，不自动重发。客户端不接入宿主数据库。
+
+[设备认证](../../../crates/client/src/device_auth.rs)按设备契约组织紧凑 JWS 并提供公开指纹分组，私钥保管、字节签名、SPKI 指纹和节点标识派生留在平台。启用 `native` 时，节点与桌面共用[本机附着布局](../../../crates/client/src/host_paths.rs)，只准备目录与系统排除标记，不读取会话数据。
 
 ### 2.12 驱动运行库（`auriga-harness-runtime`）
 

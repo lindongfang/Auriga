@@ -13,6 +13,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use auriga_client::host_paths::HostPaths;
 use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_node::test_support::harness_adapter::descriptor::{
     HarnessDescriptor, NativeLifecycle, declarative_descriptor_for,
@@ -27,7 +28,6 @@ use auriga_node::test_support::logging::{
 };
 use auriga_node::test_support::login_env::LoginEnvProvider;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
-use auriga_platform::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_protocol::{
     AccessScope, ClientFrame, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
