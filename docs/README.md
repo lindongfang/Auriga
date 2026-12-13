@@ -105,6 +105,6 @@
 
 - 项目现状与命令查[根目录说明](../README.md)，Agent 工作约束查 [AGENTS.md](../AGENTS.md)。
 - 按[变更流程](../openspec/config.yaml)处理取代与归档。
-- 验收查[长期用例](../testing/suites/)，复测查[测试指南](../testing/guides/)与[视觉验收](../testing/ai-qa/README.md)。[历史证据](../testing/evidence/)只代表记录的环境和版本。
+- 按任务选择验收用例、复测指南和证据存放位置，见[测试与验收导航](../testing/README.md)。
 
 新增、移动、改名或删除收录的文件，以及职责或阅读路径变化时，同步更新本页。普通正文修改、追加单条决策或测试用例无需更新。
