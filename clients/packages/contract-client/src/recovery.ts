@@ -12,7 +12,7 @@ import type {
   TimelineGenerationToken,
 } from "./generated/contract.js";
 import type { SessionTransportPort } from "./index.js";
-import type { ContractSubscriptionError } from "./transport.js";
+import { ContractCommandError, type ContractSubscriptionError } from "./transport.js";
 
 /** `recoverLaggedStream` 输入参数。 */
 export interface RecoverLaggedStreamParams {
@@ -278,6 +278,10 @@ export function createStreamWithRecovery(
         };
         void recover()
           .catch(async (err: unknown): Promise<RecoverLaggedStreamResult> => {
+            if (err instanceof ContractCommandError && err.action === "session_history_page" &&
+                err.category === "internal_unavailable" && err.publicMessage === "history_wait_timeout") {
+              throw new Error("等待历史提交超时，订阅未恢复，请重新加载");
+            }
             if (cancelled() || !(err instanceof Error) ||
                 !err.message.includes("history_restart_required")) throw err;
             // 旧组可能因换代、过期或 WAL 压力释放。先摆脱旧代约束，再决定重建或重读。

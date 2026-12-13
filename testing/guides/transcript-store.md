@@ -65,3 +65,19 @@ npm --prefix clients run test:unit -- transcript-edit.test.ts
 npm --prefix clients run build
 npm --prefix clients run test:e2e -- transcript-edit.spec.ts desktop-workbench.spec.ts conversation-timeline.spec.ts -g 'DTL-02|TSREF-009|Scenario 11 \(Issue|WKBN-024:' --workers=2 --retries=0
 ```
+
+## TSREF-008 至 TSREF-010 真实宿主与浏览器
+
+使用独立功能工作树，预先安装锁定依赖、Chromium 与 WebKit，准备 Cargo 离线缓存，空出本机回环地址 4186。工作树根执行以下命令。该专用 Playwright 配置独立于常规内存宿主套件。
+
+```powershell
+$env:CI = '1'
+$env:CARGO_TARGET_DIR = Join-Path $PWD 'target/verify'
+npm --prefix clients run build
+cargo test --locked --offline -p auriga-control-plane tsref_010
+npm --prefix clients run test:e2e -- --config=playwright.host.config.ts --workers=2 --retries=0
+```
+
+- 配置自动离线编译两个测试程序并核对绝对路径。每例在临时目录隔离用户环境、工作区、控制库和展示库，标准输入输出传帧。Playwright 仅绑定本机测试页面的桌面壳调用和事件。真实 HeadlessHost 本机 Owner 完成 Hello、命令和订阅，帧经过协议编解码器。驱动仅为仓库 mock_codex_app_server 子进程，不启动真实模型。完成时检查子进程退出并清理临时目录。
+- TSREF-008 用两套独立正文，离线补最后 1 字节，重连后主子各 2 MiB。宿主的头尾预览最多 1024 字节，原前端夹具的 4 KiB 预览不用于宿主断言。真实存储按 UTF-8 边界分段，跨 64 KiB 位置的字符完整保留。旧成功由桥暂存真实响应，旧失败由桥延迟转发旧请求后由真实宿主拒绝。当前读取失败与 TSREF-009 畸形响应明确由测试端注入。原前端夹具继续验证任意切字节和同名节点等故障组合。
+- TSREF-009 核验取全、二次确认、取消、短输入、超限、失败与驱动拒绝。TSREF-010 检查实时与旧游标回放、合帧、并行会话、暂停展示写入时的命令与摘要订阅、成功恢复、超时、缺口、断开和换代。换代分支用一条独立的测试控制回退推进代际，工作台编辑请求与控制动作分开计数。输出仅含阶段、字节数、游标、查询时刻和次数，正文按字节或 SHA-256 摘要核对。不得在验收中开启跟踪、快照或打印完整帧。

@@ -1395,6 +1395,60 @@ async fn handle_cursor_stream_delta(
     }
 }
 
+// 验证最终线上封装（含订阅标识和 JSON 转义），与待发队列占用独立。
+// 仅计数，不为每次实时下发再构造一份序列化缓冲。
+struct FrameBudget(usize);
+impl std::io::Write for FrameBudget {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or_else(|| std::io::Error::other("frame too large"))?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+async fn deliver_cursor_frame(
+    frame: ServerFrame,
+    permit: mpsc::Permit<'_, ServerFrame>,
+    tx: &mpsc::Sender<ServerFrame>,
+    cancel: &CancellationToken,
+) -> bool {
+    if serde_json::to_writer(
+        FrameBudget(auriga_protocol::MAX_CONTROL_FRAME_BYTES),
+        &frame,
+    )
+    .is_ok()
+    {
+        permit.send(frame);
+        return true;
+    }
+    let ServerFrame::StreamDelta {
+        subscription_id,
+        frame,
+    } = frame
+    else {
+        return false;
+    };
+    permit.send(ServerFrame::StreamLagged {
+        subscription_id: subscription_id.clone(),
+        notice: auriga_protocol::StreamLaggedNotice {
+            generation: frame.stamp.generation(),
+            watermark_event_seq: frame.stamp.event_seq().get(),
+        },
+    });
+    let _ = cancel
+        .run_until_cancelled(tx.send(ServerFrame::SubscriptionClosed {
+            subscription_id,
+            reason: SubscriptionCloseReason::Lagged,
+        }))
+        .await;
+    false
+}
+
 async fn run_cursor_subscription_task(
     subscription_id: String,
     stream_id: String,
@@ -1408,7 +1462,7 @@ async fn run_cursor_subscription_task(
     let mut meta_by_anchor: HashMap<u64, AnchorMeta> = HashMap::new();
     let mut stream_closed = false;
 
-    loop {
+    'pump: loop {
         while coalescer.pending_len() > 0 {
             match tx_frames.try_reserve() {
                 Ok(permit) => {
@@ -1417,14 +1471,14 @@ async fn run_cursor_subscription_task(
                         &mut meta_by_anchor,
                         &subscription_id,
                         &stream_id,
-                    ) {
-                        permit.send(frame);
+                    ) && !deliver_cursor_frame(frame, permit, &tx_frames, &cancel).await
+                    {
+                        break 'pump;
                     }
                 }
                 Err(mpsc::error::TrySendError::Full(())) => break,
                 Err(mpsc::error::TrySendError::Closed(())) => {
-                    let _ = sub_done_tx.try_send(subscription_id);
-                    return;
+                    break 'pump;
                 }
             }
         }
@@ -1448,8 +1502,7 @@ async fn run_cursor_subscription_task(
                         )
                         .await
                         {
-                            let _ = sub_done_tx.try_send(subscription_id);
-                            return;
+                            break 'pump;
                         }
                     }
                     Some(SessionStreamEvent::Reset(generation)) => {
@@ -1469,8 +1522,7 @@ async fn run_cursor_subscription_task(
                             subscription_id: subscription_id.clone(),
                             reason: SubscriptionCloseReason::Lagged,
                         }).await;
-                        let _ = sub_done_tx.try_send(subscription_id);
-                        return;
+                        break 'pump;
                     }
                     Some(SessionStreamEvent::Deleted) => {
                         // 立即放弃未下发合帧并随函数退出释放 coalescer，仅推送 SessionDeleted 终止该订阅。
@@ -1479,8 +1531,7 @@ async fn run_cursor_subscription_task(
                             subscription_id: subscription_id.clone(),
                             reason: SubscriptionCloseReason::SessionDeleted,
                         }).await;
-                        let _ = sub_done_tx.try_send(subscription_id);
-                        return;
+                        break 'pump;
                     }
                     None => {
                         stream_closed = true;
@@ -1494,12 +1545,11 @@ async fn run_cursor_subscription_task(
                         &mut meta_by_anchor,
                         &subscription_id,
                         &stream_id,
-                    ) {
-                        permit.send(frame);
+                    ) && !deliver_cursor_frame(frame, permit, &tx_frames, &cancel).await {
+                        break 'pump;
                     }
                 } else {
-                    let _ = sub_done_tx.try_send(subscription_id);
-                    return;
+                    break 'pump;
                 }
             }
         }
@@ -1519,6 +1569,77 @@ mod c02_stream_tests {
     };
 
     use super::*;
+
+    #[tokio::test]
+    async fn tsref_010_merged_json_overflow_only_closes_its_subscription() {
+        let generation = TimelineGeneration::new(3, 5);
+        let (tx, mut rx) = mpsc::channel(2);
+        let mut queue = IndexedStreamCoalescer::with_max_bytes(1024 * 1024);
+        let mut meta = HashMap::new();
+        let id = "sub\"escape";
+        let anchor = NonZeroU64::MIN;
+        for seq in 1..=2 {
+            let stamp = auriga_protocol::TimelineEventStamp::try_in_place_update(
+                generation,
+                NonZeroU64::new(seq).expect("seq"),
+                anchor,
+            )
+            .expect("stamp");
+            let delta = TimelineDelta {
+                display: None,
+                item_key: "a".into(),
+                kind: TimelineItemKind::AssistantMessage,
+                turn_index: 0,
+                is_complete: false,
+                text_delta: Some("\"".repeat(65536)),
+                subagent_session_id: None,
+                delegation: None,
+                approval_card: None,
+                file_diff: None,
+                turn_usage: None,
+                prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
+                diagnostic_notice: None,
+                created_at_ms: None,
+            };
+            assert!(
+                handle_cursor_stream_delta(
+                    CursorStreamFrame {
+                        stream_id: "root".into(),
+                        stamp,
+                        merge_mode: DeltaMergeMode::Append,
+                        coalesced: false,
+                        delta
+                    },
+                    &mut queue,
+                    &mut meta,
+                    &tx,
+                    id
+                )
+                .await
+            );
+        }
+        let frame =
+            pop_and_build_stream_delta_frame(&mut queue, &mut meta, id, "root").expect("coalesced");
+        assert!(auriga_protocol::codec::encode_frame_bytes(&frame).is_err());
+        assert!(
+            !deliver_cursor_frame(
+                frame,
+                tx.reserve().await.expect("permit"),
+                &tx,
+                &CancellationToken::new()
+            )
+            .await
+        );
+        assert!(
+            matches!(rx.recv().await,Some(ServerFrame::StreamLagged{subscription_id,notice}) if subscription_id==id && notice.generation==generation && notice.watermark_event_seq==2)
+        );
+        assert!(
+            matches!(rx.recv().await,Some(ServerFrame::SubscriptionClosed{subscription_id,reason:SubscriptionCloseReason::Lagged}) if subscription_id==id)
+        );
+        assert!(rx.try_recv().is_err());
+    }
 
     #[tokio::test]
     #[allow(clippy::too_many_lines)]

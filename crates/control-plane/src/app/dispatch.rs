@@ -471,40 +471,51 @@ impl ControlPlaneApp {
         command: CommandPayload,
     ) -> CommandOutcome {
         use crate::ports::snapshot::HistoryError;
-        let owner = read.history_owner();
-        let control = self.control_store.clone();
-        let reader = self.snapshot_reader.clone();
-        let sink = self.snapshot_sink.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            let root = match &command {
-                CommandPayload::HistoryDetail(p) => &p.session_id,
-                CommandPayload::SessionHistoryPage(p) => &p.session_id,
-                _ => return Err(HistoryError::Invalid),
-            };
-            let exists = || {
-                control
-                    .get_session(root)
-                    .map_err(|_| HistoryError::Restart)?
-                    .ok_or(HistoryError::Invalid)
-            };
-            exists()?;
-            let response = match &command {
-                CommandPayload::HistoryDetail(p) => {
-                    CommandResponse::HistoryDetail(reader.detail(owner, p)?)
-                }
-                CommandPayload::SessionHistoryPage(p) => {
-                    if p.continuation.is_none() && p.recovery_id.is_none() {
-                        let _ = sink.flush_pending_keep_dirty(root);
+        let initial_recovery =
+            matches!(&command, CommandPayload::SessionHistoryPage(p) if p.target_seq.is_some());
+        let attempt = || async {
+            let command = command.clone();
+            let owner = read.history_owner();
+            let control = self.control_store.clone();
+            let reader = self.snapshot_reader.clone();
+            let sink = self.snapshot_sink.clone();
+            tokio::task::spawn_blocking(move || {
+                let root = match &command {
+                    CommandPayload::HistoryDetail(p) => &p.session_id,
+                    CommandPayload::SessionHistoryPage(p) => &p.session_id,
+                    _ => return Err(HistoryError::Invalid),
+                };
+                let exists = || {
+                    control
+                        .get_session(root)
+                        .map_err(|_| HistoryError::Restart)?
+                        .ok_or(HistoryError::Invalid)
+                };
+                exists()?;
+                let response = match &command {
+                    CommandPayload::HistoryDetail(p) => {
+                        CommandResponse::HistoryDetail(reader.detail(owner, p)?)
                     }
-                    CommandResponse::SessionHistoryPage(reader.bound_page(owner, p)?)
-                }
-                _ => return Err(HistoryError::Invalid),
-            };
-            exists()?;
-            Ok(response)
-        })
-        .await
-        .unwrap_or(Err(HistoryError::Restart));
+                    CommandPayload::SessionHistoryPage(p) => {
+                        if !initial_recovery && p.continuation.is_none() && p.recovery_id.is_none()
+                        {
+                            let _ = sink.flush_pending_keep_dirty(root);
+                        }
+                        CommandResponse::SessionHistoryPage(reader.bound_page(owner, p)?)
+                    }
+                    _ => return Err(HistoryError::Invalid),
+                };
+                exists()?;
+                Ok(response)
+            })
+            .await
+            .unwrap_or(Err(HistoryError::Restart))
+        };
+        let result = if initial_recovery {
+            wait_history(attempt).await
+        } else {
+            attempt().await
+        };
         match result {
             Ok(response) => CommandOutcome::Ok { response },
             Err(e) => {
@@ -655,4 +666,32 @@ impl ControlPlaneApp {
             _ => unreachable!("仅设备与 Harness 管理指令应进入管理分发路由"),
         }
     }
+}
+
+/// 只给首次恢复读等待自动批提交，普通分页不重试。每次尝试都丢弃尚未达标的读视图。
+async fn wait_history<F, Fut>(
+    mut attempt: F,
+) -> Result<CommandResponse, crate::ports::snapshot::HistoryError>
+where
+    F: FnMut() -> Fut,
+    Fut:
+        std::future::Future<Output = Result<CommandResponse, crate::ports::snapshot::HistoryError>>,
+{
+    use crate::ports::snapshot::HistoryError;
+    use std::time::Duration;
+    let wait = async {
+        let mut delay = 20;
+        loop {
+            match attempt().await {
+                Err(HistoryError::Pending) => {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    delay = (delay * 2).min(320);
+                }
+                result => return result,
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3), wait)
+        .await
+        .unwrap_or(Err(HistoryError::Pending))
 }

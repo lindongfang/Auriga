@@ -16,3 +16,9 @@
 - **THEN** 逐次重验，未授权统一 unauthorized，位置错配和最小条目超限分别为 invalid_request 下的 history_position_invalid 和 history_limit，快照丢失或修订变化为 internal_unavailable 下的 history_restart_required，禁止静默回首页或空页循环。合法详情按段返回完整度和下一位置
 
 - **THEN** history_detail MUST 按 sessionId、generation、可选 subagentSessionId、itemKey、field、revision、offset 读取消息、公开推理、工具输入输出或差异文本，返回 dataBase64、status 和可选 nextOffset，按原字节推进。禁止指定路径、Blob 标识、附件或媒体，完整补丁 diffBlobId 和附件继续经授权旁路读取。每段、同键重试和并发等待者均须重验权限、有效引用及边界。
+
+#### Scenario: 下行增量超出整帧预算后的单订阅恢复
+
+- **WHEN** 合法输入已经受理，实时投递或回放的增量加上订阅标识与协议封装后，编码长度超过 256 KiB 硬上限
+- **THEN** 宿主 MUST 保持帧上限，禁止发送超限帧或静默截断正文。仅对受影响订阅通知 StreamLagged 并以 lagged 关闭该订阅，保留连接与其他订阅。待发缓冲预算不能替代整帧限制
+- **THEN** 客户端 MUST 保留已应用位置。历史暂未提交时宿主在首个恢复请求中有界异步等待，不阻塞其他订阅，超时返回 internal_unavailable 下的 history_wait_timeout。客户端待同代目标历史可用并实际补齐后再续订。原文可完整读取，后续实时增量无重无漏，不得重新提交输入或重复驱动执行。超时或写入缺口须明示未恢复，换代或断开时不得应用迟到旧页

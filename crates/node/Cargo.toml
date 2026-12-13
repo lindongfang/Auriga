@@ -25,6 +25,11 @@ path = "tests/mock_codex_app_server.rs"
 harness = false
 
 [[test]]
+name = "transcript_browser_bridge"
+path = "tests/transcript_browser_bridge.rs"
+harness = false
+
+[[test]]
 name = "workspace_dependency_rules"
 path = "tests/workspace_dependency_rules.rs"
 

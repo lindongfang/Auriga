@@ -263,6 +263,7 @@ pub trait SnapshotWriteSink: Send + Sync {
 
 #[derive(Clone, Copy, Debug)]
 pub enum HistoryError {
+    Pending,
     Invalid,
     Restart,
     Limit,
@@ -277,6 +278,10 @@ impl HistoryError {
             Self::Invalid => (
                 ContractErrorCategory::InvalidRequest,
                 HISTORY_POSITION_INVALID,
+            ),
+            Self::Pending => (
+                ContractErrorCategory::InternalUnavailable,
+                "history_wait_timeout",
             ),
             Self::Restart => (
                 ContractErrorCategory::InternalUnavailable,

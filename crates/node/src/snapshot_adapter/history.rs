@@ -74,6 +74,9 @@ fn new_group(store: &TranscriptStore, owner: &Owner, p: &Params) -> Result<Optio
     if p.generation.is_some_and(|g| g != view.generation) {
         return Err(Error::Restart);
     }
+    if !view.gap && p.target_seq.is_some_and(|target| view.boundary < target) {
+        return Err(Error::Pending);
+    }
     let ranges = if let Some(after) = p.recovery_after_seq {
         let scopes = p.expanded_scopes.as_deref().unwrap_or_default();
         if scopes.len() > 128 {
@@ -387,7 +390,10 @@ impl HostSnapshotReadAdapter {
             groups.remove(index).ok_or(Error::Restart)?
         } else {
             let Some(group) = new_group(store, owner, p)? else {
-                if p.generation.is_some() || p.target_seq.is_some() {
+                if p.target_seq.is_some() {
+                    return Err(Error::Pending);
+                }
+                if p.generation.is_some() {
                     return Err(Error::Restart);
                 }
                 return self

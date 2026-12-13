@@ -980,6 +980,11 @@ export function DesktopWorkbenchApp() {
         },
         onRecovered: (recovered) => {
           if (!valid()) throw new Error("会话已切换");
+          // 退订补页期间会话摘要仍可能先收到换代，旧页不能再推进游标。
+          const currentGeneration = selectedSummary()?.generation;
+          if (currentGeneration && currentGeneration !== recovered.generation) {
+            throw new Error("会话已换代，旧订阅未恢复，请重新加载");
+          }
           store.commitRecovery(nid, sessionId, recovered);
           store.setStatusBanner("历史已补齐");
         },

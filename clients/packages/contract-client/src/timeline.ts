@@ -281,7 +281,15 @@ export function applyInitialHistory(
   }
   let next = state;
   for (const page of pages) next = applyHistoryPage(next, page, { historicalOnly: true });
-  return { ...next, lastEventSeq: Math.max(next.lastEventSeq, boundary) };
+  // 主首屏的边界包含离线期间的子事件。旧子页不能证明已覆盖该边界；
+  // 保留投影，废弃旧页游标，由展开视图按需补读，不在此遍历发请求。
+  const subagentTimelines = { ...next.subagentTimelines };
+  for (const [id, sub] of Object.entries(subagentTimelines)) {
+    subagentTimelines[id] = {
+      ...sub, hasLoadedHistory: false, nextCursorTurn: null, nextContinuation: null,
+    };
+  }
+  return { ...next, subagentTimelines, lastEventSeq: Math.max(next.lastEventSeq, boundary) };
 }
 
 /** 应用 `session_subagents_list` 返回的子 Agent 侧表索引。 */

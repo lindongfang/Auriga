@@ -1687,3 +1687,19 @@ it("DQA-02 主子预览追加保留续读入口并淘汰旧修订", () => {
     expect(current().details?.length ?? 0).toBe(0);
   }
 });
+
+it("TSREF-008 同代主首屏推进时旧子页需要补读，不能复用旧续页位置", () => {
+  const base = createEmptySessionTimeline("node-a", "sess-1", GEN1);
+  const first = { sessionId: "sess-1", generation: GEN1, items: [], nextCursorTurn: null,
+    boundarySeq: 20, persistedWatermarkSeq: 20, hasWriteGap: false, firstTurnComplete: true, lastTurnComplete: true };
+  const before = applyHistoryPage(base, {
+    ...first, subagentSessionId: "child", nextCursorTurn: 10, nextContinuation: "old",
+    items: [makeHistItem(1, 1, "m", "preview", {subagentSessionId: "child"})],
+  });
+  expect(before.subagentTimelines.child?.hasLoadedHistory).toBe(true);
+  const after = applyInitialHistory(before, [first])!;
+  expect(after.subagentTimelines.child).toMatchObject({
+    hasLoadedHistory: false, nextCursorTurn: null, nextContinuation: null, items: [{text:"preview"}],
+  });
+  expect(before.subagentTimelines.child?.hasLoadedHistory).toBe(true);
+});
