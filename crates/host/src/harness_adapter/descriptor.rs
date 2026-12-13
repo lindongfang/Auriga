@@ -21,15 +21,7 @@ use crate::harness_guardrails::{
     HarnessRuntimeStore, resolve_configured_program_in_env, validate_custom_args,
 };
 
-/// 原生协议轨道进程生命周期模型。
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum NativeLifecycle {
-    /// 保守默认语义：1 个活跃控制面会话对应 1 个工作区独占的独立受管进程组，闲置由控制面自然卸载回收。
-    #[default]
-    SessionProcess,
-    /// 节点级长驻共享服务进程模型（如 `CodexAppServerBackend` 多会话复用）。
-    SharedServer,
-}
+pub use auriga_harness_api::NativeLifecycle;
 
 /// 声明式下行 Harness 描述符接口。
 ///

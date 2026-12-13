@@ -82,6 +82,7 @@ desktop-shell = [
 auriga-protocol.workspace = true
 auriga-platform.workspace = true
 auriga-workspace.workspace = true
+auriga-harness-api.workspace = true
 auriga-harness-protocol.workspace = true
 auriga-transcript-store.workspace = true
 auriga-control-plane.workspace = true

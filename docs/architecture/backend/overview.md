@@ -2,13 +2,13 @@
 
 第 1 至 3 节记录现行实现，第 4 节定义[分层复用与扩展边界](#4-分层复用与扩展边界)。实施安排见[后端模块迁移计划](../../plans/backend-refactor/overview.md)。
 
-本文定义 Auriga 后端 Rust 工作区 **9 个 Crate** 的模块职责、对外契约与单向依赖隔离边界，以及核心控制面（`auriga-control-plane`）内部的单向目录分层结构。总体拓扑见 [总体系统架构](../overview.md)，桌面前端模块见 [前端模块与样式架构](../frontend/overview.md)，工作区现状见 [README](../../../README.md)。
+本文定义 Auriga 后端 Rust 工作区 **10 个 Crate** 的模块职责、对外契约与单向依赖隔离边界，以及核心控制面（`auriga-control-plane`）内部的单向目录分层结构。总体拓扑见 [总体系统架构](../overview.md)，桌面前端模块见 [前端模块与样式架构](../frontend/overview.md)，工作区现状见 [README](../../../README.md)。
 
 追踪请求、事务与资源释放时查[核心业务执行流程](#3-核心业务执行流程)。编写 Rust 代码时查[后端编码规范](coding.md)，处理跨平台调用、任务与进程回收时查[平台与生命周期](platform.md)，接入驱动或调整能力探测时查[Harness 管控原则](harness.md)。
 
 ## 1. 工作区划分原则与依赖方向图
 
-后端按 **「存储事务物理隔离」**、**「平台系统调用与 `unsafe` 隔离」**、**「上下行协议解耦」** 与 **「远程暴露面最小化」** 四条边界组织为单向无环的 9-Crate Cargo Workspace。物理目录保持精简 `crates/<短名>`，Cargo `[package] name` 统一冠以 `auriga-*` 命名空间前缀，管理与应急 CLI 二进制名保持为 `auri`（见 [ADR-0018](../decisions.md)，依赖方向由 [workspace_dependency_rules.rs](../../../crates/host/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 在测试期强制守护）：
+后端按 **「存储事务物理隔离」**、**「平台系统调用与 `unsafe` 隔离」**、**「上下行协议解耦」** 与 **「远程暴露面最小化」** 四条边界组织为单向无环的 10-Crate Cargo Workspace。物理目录保持精简 `crates/<短名>`，Cargo `[package] name` 统一冠以 `auriga-*` 命名空间前缀，管理与应急 CLI 二进制名保持为 `auri`（见 [ADR-0018](../decisions.md)，依赖方向由 [workspace_dependency_rules.rs](../../../crates/host/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 在测试期强制守护）：
 
 ```mermaid
 flowchart BT
@@ -25,6 +25,8 @@ flowchart BT
   Workspace["crates/workspace (auriga-workspace)<br/>工作树与受限文件访问"]
   Workspace --> Platform
   Host --> Workspace
+  DriverApi["crates/harness-api (auriga-harness-api)<br/>驱动接口与运行事件"]
+  Host --> DriverApi
   ControlStore["crates/control-store (auriga-control-store)<br/>控制库事务与快照"]
   Host --> ControlStore
   ControlStore --> Contract
@@ -112,6 +114,10 @@ flowchart BT
 ### 2.9 `auriga-control-store`（[crates/control-store](../../../crates/control-store/Cargo.toml)）
 
 独占管理本地控制库的连接、迁移、单写线程、事务和在线备份。提供归档统计及备份校验的只读入口。存储记录与控制面端口由[宿主适配器](../../../crates/host/src/control_store.rs)转换，签名回调在原写事务内执行。备份封装、身份处理与安装由宿主负责。
+
+### 2.10 `auriga-harness-api`（[crates/harness-api](../../../crates/harness-api/Cargo.toml)）
+
+驱动工厂声明身份，实例按显式配置创建会话。会话句柄和有界事件通道分离，交互答复另有提交确认。[独立示例](../../../crates/harness-api/examples/independent.rs)展示受限附件读取和会话调用。宿主已复用轨道和生命周期枚举，内置驱动仍由宿主注册和运行。
 
 ## 3. 核心业务执行流程
 

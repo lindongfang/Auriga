@@ -20,15 +20,7 @@ use crate::harness_adapter::kernel::attachments::{AttachmentAccessGuard, BlobPro
 use crate::harness_guardrails::HarnessRuntimeStore;
 use crate::login_env::LoginEnvProvider;
 
-/// 下行受管 Harness 静态协议轨道（物理清退 `Auto` 模糊轨道）。
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum DriverTrack {
-    /// 通用标准 ACP（v1/v2）默认引擎轨道。
-    #[default]
-    StandardAcp,
-    /// 厂商原生协议方言轨道。
-    Native,
-}
+pub use auriga_harness_api::DriverTrack;
 
 const STANDARD_ACP_PREFIX: &str = "acp:";
 const HOST_RESERVED_PREFIX: &str = "auriga-native:";

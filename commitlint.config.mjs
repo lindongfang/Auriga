@@ -12,6 +12,7 @@ export const SCOPES = [
   "platform",
   "workspace",
   "driver",
+  "harness-api",
   "transcript",
   "control",
   "control-store",

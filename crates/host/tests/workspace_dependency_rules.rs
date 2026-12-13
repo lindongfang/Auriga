@@ -17,6 +17,7 @@ use serde_json::Value;
 /// 工作区成员 → 允许直接依赖的工作区成员（不含自身）。
 const RULES: &[(&str, &[&str])] = &[
     ("auriga-protocol", &[]),
+    ("auriga-harness-api", &[]),
     ("auriga-platform", &[]),
     ("auriga-workspace", &["auriga-platform"]),
     ("auriga-harness-protocol", &["auriga-platform"]),
@@ -35,6 +36,7 @@ const RULES: &[(&str, &[&str])] = &[
         &[
             "auriga-protocol",
             "auriga-platform",
+            "auriga-harness-api",
             "auriga-workspace",
             "auriga-control-store",
             "auriga-harness-protocol",
@@ -468,4 +470,20 @@ fn desktop_shell_runtime_closure_forbids_option_ext_and_build_only_mpl_across_al
             );
         }
     }
+}
+
+#[test]
+fn independent_driver_api_shares_host_types() {
+    use auriga_host::harness_adapter::{descriptor::NativeLifecycle, spi::DriverTrack};
+    let track: DriverTrack = auriga_harness_api::DriverTrack::default();
+    let lifecycle: NativeLifecycle = auriga_harness_api::NativeLifecycle::default();
+    assert_eq!(track, DriverTrack::StandardAcp);
+    assert_eq!(lifecycle, NativeLifecycle::SessionProcess);
+    assert!(
+        closure(
+            &load_metadata_graphs().workspace_direct,
+            "auriga-harness-api"
+        )
+        .is_empty()
+    );
 }
