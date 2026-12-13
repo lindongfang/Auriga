@@ -1,6 +1,12 @@
 //! 整棵主子会话树共享 `SessionActor` 的统一事件定序器、运行期监督中枢与有界回放环。
 
+mod binding;
+mod events;
+mod input;
+mod interaction;
+mod replay;
 mod supervision;
+use replay::ReplayRing;
 
 use supervision::{ConfigUpdate, Prepared, Supervisor, run_idle_coordinator};
 pub use supervision::{DeletingSessionGuard, WorkspaceCleaningGuard};
@@ -12,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use auriga_contract::{
+use auriga_protocol::{
     ApprovalCardPayload, ApprovalCardStatus, ApprovalDecidedResult, ContractErrorCategory,
     CursorStreamFrame, DeltaMergeMode, DiagnosticNoticeKind, DiagnosticNoticePayload,
     ElicitationCardStatus, ElicitationDecisionInput, ElicitationMode, ElicitationOpenUrlParams,
@@ -712,6 +718,9 @@ enum ActorCommand {
         update: Arc<ConfigUpdate>,
         reply: oneshot::Sender<Result<(), ContractErrorCategory>>,
     },
+    RefreshFork {
+        reply: oneshot::Sender<()>,
+    },
     InspectForFork {
         reply: oneshot::Sender<Result<(String, HarnessCapabilities), ContractErrorCategory>>,
     },
@@ -1077,93 +1086,6 @@ impl SessionActorHandle {
     }
 }
 
-struct ReplayRing {
-    frames: VecDeque<CursorStreamFrame<TimelineDelta>>,
-    max_frames: usize,
-    max_bytes: usize,
-    total_bytes: usize,
-}
-
-impl ReplayRing {
-    fn new(max_frames: usize, max_bytes: usize) -> Self {
-        Self {
-            frames: VecDeque::with_capacity(max_frames.min(1024)),
-            max_frames: max_frames.max(1),
-            max_bytes: max_bytes.max(128),
-            total_bytes: 0,
-        }
-    }
-
-    fn frame_bytes(frame: &CursorStreamFrame<TimelineDelta>) -> usize {
-        let card_bytes = frame.delta.approval_card.as_ref().map_or(0, |c| {
-            c.approval_id.len()
-                + c.tool_name.len()
-                + c.options
-                    .iter()
-                    .map(|o| o.raw_json.len() + 32)
-                    .sum::<usize>()
-        });
-        let del_bytes = frame.delta.delegation.as_ref().map_or(0, |d| {
-            d.delegation_id.len()
-                + d.subagent_session_id.len()
-                + d.parent_session_id.len()
-                + d.title.len()
-                + 32
-        });
-        let diff_bytes = frame.delta.file_diff.as_ref().map_or(0, |fd| {
-            fd.item_id.len()
-                + fd.files
-                    .iter()
-                    .map(|f| {
-                        f.path.len()
-                            + f.move_path.as_ref().map_or(0, String::len)
-                            + f.preview.len()
-                            + f.diff_blob_id.as_ref().map_or(0, String::len)
-                            + 64
-                    })
-                    .sum::<usize>()
-        });
-        let usage_bytes = usize::from(frame.delta.turn_usage.is_some()) * 128;
-        frame.delta.item_key.len()
-            + frame.delta.text_delta.as_ref().map_or(0, String::len)
-            + frame
-                .delta
-                .subagent_session_id
-                .as_ref()
-                .map_or(0, String::len)
-            + card_bytes
-            + del_bytes
-            + diff_bytes
-            + usage_bytes
-            + 64
-    }
-
-    fn clear(&mut self) {
-        self.frames.clear();
-        self.total_bytes = 0;
-    }
-
-    fn push(&mut self, frame: CursorStreamFrame<TimelineDelta>) {
-        let bytes = Self::frame_bytes(&frame);
-        self.frames.push_back(frame);
-        self.total_bytes = self.total_bytes.saturating_add(bytes);
-        while self.frames.len() > 1
-            && (self.frames.len() > self.max_frames || self.total_bytes > self.max_bytes)
-        {
-            if let Some(evicted) = self.frames.pop_front() {
-                self.total_bytes = self.total_bytes.saturating_sub(Self::frame_bytes(&evicted));
-            }
-        }
-    }
-
-    /// 计算内存回放环当前可无缺口续接的最小水位下界（永不下溢）。
-    fn resumable_floor(&self, current_seq: u64) -> u64 {
-        self.frames
-            .front()
-            .map_or(current_seq, |f| f.stamp.event_seq().get() - 1)
-    }
-}
-
 struct PendingApproval {
     approval_id: String,
     subagent_session_id: Option<String>,
@@ -1218,6 +1140,7 @@ struct ActorContext {
     retained_override_session_options: BTreeMap<String, String>,
     idle_warning: Option<TurnIdleWarningPayload>,
     sequencer: SessionEventSequencer,
+    publisher: crate::domain::extensions::Publisher,
     anchor_created_at_ms: HashMap<u64, i64>,
     allocator: Arc<TimelineGenerationAllocator>,
     replay_ring: ReplayRing,
@@ -1259,6 +1182,7 @@ struct ActorContext {
     hot_signal: Option<Arc<Notify>>,
     attaching: Option<watch::Sender<()>>,
     watch_tx: Arc<SessionRevisions>,
+    extensions: Arc<std::sync::OnceLock<Arc<crate::domain::extensions::Broadcast>>>,
     attention: Arc<AttentionTracker>,
 }
 
@@ -1397,302 +1321,24 @@ impl ActorContext {
         }
     }
 
-    fn emit_delta(
-        &mut self,
-        item_key: Option<&str>,
-        mut delta: TimelineDelta,
-        merge_mode: DeltaMergeMode,
-    ) {
-        let stamp = match item_key {
-            Some(key) if !key.is_empty() => self.sequencer.upsert_keyed_item(key),
-            _ => self.sequencer.assign_new_anchor(),
-        };
-        let Ok(stamp) = stamp else {
-            return;
-        };
-        let anchor_seq = stamp.anchor_seq().get();
-        let created_at_ms = match delta.created_at_ms {
-            Some(ts) => *self.anchor_created_at_ms.entry(anchor_seq).or_insert(ts),
-            None => *self
-                .anchor_created_at_ms
-                .entry(anchor_seq)
-                .or_insert_with(current_unix_ms),
-        };
-        delta.created_at_ms = Some(created_at_ms);
-
-        self.snapshot_sink
-            .append_delta(&self.session_id, stamp, merge_mode, delta.clone());
-
-        let frame = CursorStreamFrame {
-            stream_id: self.session_id.clone(),
-            stamp,
-            merge_mode,
-            coalesced: false,
-            delta,
-        };
-        self.replay_ring.push(frame.clone());
-        self.broadcast_event(&SessionStreamEvent::Delta(Box::new(frame)));
-    }
-
-    fn broadcast_event(&mut self, event: &SessionStreamEvent) {
-        let mut drop_ids = Vec::new();
-        for (&sub_id, tx) in &self.subscribers {
-            match tx.try_send(event.clone()) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(_) | mpsc::error::TrySendError::Closed(_)) => {
-                    drop_ids.push(sub_id);
-                }
-            }
-        }
-        for sub_id in drop_ids {
-            self.subscribers.remove(&sub_id);
-        }
-    }
-
-    fn handle_subscribe(
-        &mut self,
-        resume_cursor: Option<StreamResumeCursor>,
-    ) -> CursorSubscription {
-        let current_gen = self.sequencer.generation();
-        let current_seq = self.sequencer.current_watermark().last_event_seq();
-        let resumable_floor = self.replay_ring.resumable_floor(current_seq);
-
-        let (tx, rx) = mpsc::channel(256);
-        let mut attach_live = true;
-
-        if let Some(cursor) = resume_cursor {
-            if cursor.generation != current_gen {
-                let _ = tx.try_send(SessionStreamEvent::Reset(current_gen));
-                for frame in &self.replay_ring.frames {
-                    if tx
-                        .try_send(SessionStreamEvent::Delta(Box::new(frame.clone())))
-                        .is_err()
-                    {
-                        attach_live = false;
-                        break;
-                    }
-                }
-            } else if cursor.last_event_seq >= current_seq {
-                // 已处于最新水位，直接挂入实时流。
-            } else if cursor.last_event_seq >= resumable_floor {
-                for frame in &self.replay_ring.frames {
-                    if frame.stamp.event_seq().get() > cursor.last_event_seq
-                        && tx
-                            .try_send(SessionStreamEvent::Delta(Box::new(frame.clone())))
-                            .is_err()
-                    {
-                        attach_live = false;
-                        break;
-                    }
-                }
-            } else {
-                let _ = tx.try_send(SessionStreamEvent::Lagged(StreamLaggedNotice {
-                    generation: current_gen,
-                    watermark_event_seq: current_seq,
-                }));
-                attach_live = false;
-            }
-        } else {
-            for frame in &self.replay_ring.frames {
-                if tx
-                    .try_send(SessionStreamEvent::Delta(Box::new(frame.clone())))
-                    .is_err()
-                {
-                    attach_live = false;
-                    break;
-                }
-            }
-        }
-
-        self.subscribers.retain(|_, tx| !tx.is_closed());
-        if attach_live {
-            self.next_sub_id = self.next_sub_id.wrapping_add(1);
-            self.subscribers.insert(self.next_sub_id, tx);
-        }
-        if self.native_lifecycle == HarnessNativeLifecycle::SessionProcess {
-            self.touch_activity();
-        }
-
-        CursorSubscription {
-            generation: current_gen,
-            events: rx,
-        }
-    }
-
-    async fn ensure_harness_ready(&mut self) -> Result<Arc<dyn HarnessSessionHandle>, PromptError> {
-        if let Some(existing) = &self.harness {
-            return Ok(Arc::clone(existing));
-        }
-
-        let snapshot = self.cold_session_capabilities().await;
-        let handle = self
-            .open_harness(SessionOptionPatch::default(), snapshot)
-            .await?;
-        self.persist_session_config_snapshot();
-        self.sync_live_state_and_bump_watch();
-        Ok(handle)
-    }
-
-    async fn open_harness(
-        &mut self,
-        target_patch: SessionOptionPatch,
-        snapshot: SessionCapabilities,
-    ) -> Result<Arc<dyn HarnessSessionHandle>, PromptError> {
-        let native_id = self.native_session_id.clone();
-        let is_resume = native_id.is_some();
-        let plan = HarnessOpenConfig::new(
-            target_patch,
-            SessionOptionPatch {
-                model: self.pending_override_model.clone(),
-                permission_mode: self.pending_override_permission_mode.clone(),
-                session_options: self.pending_override_session_options.clone(),
-            },
-            is_resume.then(|| SessionOptionPatch {
-                model: self.retained_override_model.clone(),
-                permission_mode: self.retained_override_permission_mode.clone(),
-                session_options: self.retained_override_session_options.clone(),
-            }),
-            snapshot.permission_source,
-        );
+    // 只收窄本次操作，避免用冷态未协商字段覆盖其他能力。
+    fn refresh_denial(&mut self, field: fn(&mut HarnessCapabilities) -> &mut bool) {
         let spec = HarnessLaunchSpec {
             harness_id: self.harness_id.clone(),
             workspace_path: self.workspace_path.clone(),
             root_session_id: Some(self.session_id.clone()),
         };
-        let (mut opened, initial_config_applied) = if let Some(native_id) = native_id {
-            (
-                self.harness_port
-                    .resume_session_detailed(spec, native_id)
-                    .await
-                    .map_err(PromptError::Recovery)?,
-                false,
-            )
-        } else {
-            let StartedHarnessSession {
-                session,
-                initial_config_applied,
-            } = self
-                .harness_port
-                .start_session_with_config(spec, plan.initial_patch())
-                .await?;
-            (session, initial_config_applied)
-        };
-
-        let config = plan.validate_opened(
-            snapshot.capabilities,
-            opened.session_capabilities.take(),
-            initial_config_applied,
-        );
-        let config = match config {
-            Ok(config) => self
-                .apply_and_bind_opened_harness(&opened, &config, is_resume)
-                .await
-                .map(|()| config),
-            Err(category) => Err(category),
-        };
-        match config {
-            Ok(config) => Ok(self.install_harness(opened, config, is_resume)),
-            Err(category) => {
-                let _ = opened.handle.shutdown().await;
-                Err(category.into())
-            }
-        }
-    }
-
-    async fn apply_and_bind_opened_harness(
-        &mut self,
-        opened: &OpenedHarnessSession,
-        config: &ValidatedHarnessConfig,
-        is_resume: bool,
-    ) -> Result<(), ContractErrorCategory> {
-        if config.apply_after_open
-            && let Err(error) = opened.handle.set_session_config(&config.patch).await
+        if let Some(mut current) = self
+            .harness_port
+            .capabilities_for_binding(spec, self.native_session_id.as_deref())
+            && *field(&mut self.capabilities)
+            && !*field(&mut current)
         {
-            if is_resume
-                && !error.applied_patch.is_empty()
-                && !opened.handle.requires_runtime_config_reapply_on_resume()
-            {
-                self.record_applied_config_patch(error.applied_patch, false);
-                self.persist_session_config_snapshot();
-                self.sync_live_state_and_bump_watch();
-            }
-            return Err(error.category);
-        }
-
-        if let Some(native_id) = &opened.native_session_id {
-            self.bind_opened_harness(native_id.clone()).await?;
-        }
-        Ok(())
-    }
-
-    async fn bind_opened_harness(&self, native_id: String) -> Result<(), ContractErrorCategory> {
-        let store = Arc::clone(&self.control_store);
-        let sid = self.session_id.clone();
-        let now_ms = current_unix_ms();
-        let mut binding = tokio::task::spawn_blocking(move || {
-            store.bind_native_session_id(&sid, &native_id, now_ms)
-        });
-        match tokio::time::timeout(STORE_BRIDGE_TIMEOUT, &mut binding).await {
-            Ok(Ok(result)) => result
-                .map(|_| ())
-                .map_err(|err| ContractErrorCategory::from(&err)),
-            Ok(Err(_)) => Err(ContractErrorCategory::InternalUnavailable),
-            Err(_) => {
-                // 只取消仍在阻塞池排队的任务。已进入存储时，超时表示未收到回执。
-                binding.abort();
-                Err(ContractErrorCategory::InternalUnavailable)
-            }
+            *field(&mut self.capabilities) = false;
+            self.persist_session_config_snapshot();
+            self.sync_live_state_and_bump_watch();
         }
     }
-
-    fn install_harness(
-        &mut self,
-        opened: OpenedHarnessSession,
-        config: ValidatedHarnessConfig,
-        is_resume: bool,
-    ) -> Arc<dyn HarnessSessionHandle> {
-        if let Some(native_id) = opened.native_session_id {
-            self.native_session_id = Some(native_id);
-        }
-        self.capabilities = config.capabilities;
-
-        if config.patch.model.is_none() {
-            refresh_observed_config_value(
-                &mut self.observed_model,
-                opened.initial_model,
-                self.capabilities.default_model.as_deref(),
-                is_resume,
-            );
-        }
-        if config.patch.permission_mode.is_none() {
-            refresh_observed_config_value(
-                &mut self.observed_permission_mode,
-                opened.initial_permission_mode,
-                self.capabilities.default_permission_mode.as_deref(),
-                is_resume,
-            );
-        }
-        if config.patch.session_options.is_empty()
-            && (is_resume || self.observed_session_options.is_empty())
-            && !opened.initial_session_options.is_empty()
-        {
-            self.observed_session_options = opened.initial_session_options;
-        }
-
-        let retain_on_resume =
-            config.apply_after_open && opened.handle.requires_runtime_config_reapply_on_resume();
-        self.record_applied_config_patch(config.patch, retain_on_resume);
-        self.pending_override_model = None;
-        self.pending_override_permission_mode = None;
-        self.pending_override_session_options.clear();
-
-        let handle = Arc::clone(&opened.handle);
-        self.harness = Some(opened.handle);
-        self.harness_events = Some(opened.events);
-        self.register_hot();
-        handle
-    }
-
     fn persist_session_config_snapshot(&self) {
         let snap = SessionConfigSnapshot {
             observed_model: self.observed_model.clone(),
@@ -1735,321 +1381,6 @@ impl ActorContext {
         self.watch_tx.sessions_changed();
     }
 
-    async fn claim_prompt_attachments(
-        &self,
-        blob_ids: &[String],
-        owner_client_id: &str,
-    ) -> Result<(), ContractErrorCategory> {
-        if blob_ids.is_empty() {
-            return Ok(());
-        }
-        let blob_lease = Arc::clone(&self.blob_lease);
-        let ids = blob_ids.to_vec();
-        let sid = self.session_id.clone();
-        let owner = owner_client_id.to_owned();
-        let now_ms = current_unix_ms();
-        let bridge = tokio::task::spawn_blocking(move || {
-            blob_lease.claim_for_session(&ids, &sid, &owner, now_ms)
-        });
-        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
-        Ok(())
-    }
-
-    const fn advance_turn_past_active(&mut self) {
-        self.turn_index = self
-            .turn_index
-            .saturating_add(1)
-            .saturating_add(self.reserved_turns_after_active);
-        self.reserved_turns_after_active = 0;
-    }
-
-    fn drain_queued_prompts_as_cancelled(&mut self) {
-        if self.queued_prompts.is_empty() {
-            return;
-        }
-        if !self.is_dirty {
-            self.snapshot_sink.mark_session_active(&self.session_id);
-            self.is_dirty = true;
-        }
-        while let Some(queued) = self.queued_prompts.pop_front() {
-            let turn_index = if self.active_run_id.is_some() {
-                let reserved = self
-                    .turn_index
-                    .saturating_add(1)
-                    .saturating_add(self.reserved_turns_after_active);
-                self.reserved_turns_after_active =
-                    self.reserved_turns_after_active.saturating_add(1);
-                reserved
-            } else {
-                let current = self.turn_index;
-                self.turn_index = self.turn_index.saturating_add(1);
-                current
-            };
-            self.prompt_seq = self.prompt_seq.wrapping_add(1);
-            let user_item_key = format!("user_{}", self.prompt_seq);
-            self.emit_delta(
-                Some(&user_item_key),
-                TimelineDelta {
-                    item_key: user_item_key.clone(),
-                    kind: TimelineItemKind::UserPrompt,
-                    turn_index,
-                    is_complete: true,
-                    text_delta: Some(queued.text),
-                    subagent_session_id: None,
-                    delegation: None,
-                    approval_card: None,
-                    file_diff: None,
-                    turn_usage: None,
-                    prompt_status: Some(UserPromptStatus::CancelledQueued),
-                    plan_checklist: None,
-                    elicitation_card: None,
-                    diagnostic_notice: None,
-                    created_at_ms: None,
-                },
-                DeltaMergeMode::Replace,
-            );
-        }
-    }
-
-    async fn refresh_cold_capabilities_if_needed<F>(
-        &mut self,
-        has_capability: F,
-    ) -> Result<(), PromptError>
-    where
-        F: Fn(&HarnessCapabilities) -> bool,
-    {
-        if has_capability(&self.capabilities) || self.harness.is_some() {
-            return Ok(());
-        }
-        self.capabilities = self.cold_session_capabilities().await.capabilities;
-        if !has_capability(&self.capabilities) {
-            let _ = self.ensure_harness_ready().await?;
-        }
-        Ok(())
-    }
-
-    async fn handle_prompt(
-        &mut self,
-        text: String,
-        attachment_blob_ids: Vec<String>,
-        options: TurnPromptOptions,
-        submitted_by: String,
-    ) -> Result<SessionPromptAcceptedResult, PromptError> {
-        self.reset_idle_timer();
-        if text.trim().is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest.into());
-        }
-        let norm_effort = match options.effort {
-            Some(raw_effort) => {
-                let trimmed = raw_effort.trim();
-                if trimmed.is_empty() {
-                    return Err(ContractErrorCategory::InvalidRequest.into());
-                }
-                self.refresh_cold_capabilities_if_needed(|c| c.supports_effort)
-                    .await?;
-                if !self.capabilities.supports_effort {
-                    return Err(ContractErrorCategory::CapabilityUnsupported.into());
-                }
-                if !self.capabilities.supported_efforts.is_empty()
-                    && !self
-                        .capabilities
-                        .supported_efforts
-                        .iter()
-                        .any(|allowed| allowed == trimmed)
-                {
-                    return Err(ContractErrorCategory::InvalidRequest.into());
-                }
-                Some(trimmed.to_owned())
-            }
-            None => None,
-        };
-        let norm_turn_options = if options.turn_options.is_empty() {
-            BTreeMap::new()
-        } else {
-            // 非法语法/保留键/超限先行拦截，未声明扩展选项仅刷能力快照而绝不盲目唤醒冷态子进程。
-            validate_options_syntax_detailed(&options.turn_options)
-                .map_err(SessionConfigValidationError::category)?;
-            if self.harness.is_none() && self.capabilities.option_descriptors.is_empty() {
-                self.capabilities = self.cold_session_capabilities().await.capabilities;
-            }
-            validate_turn_options(&options.turn_options, &self.capabilities)?
-        };
-        let norm_options = TurnPromptOptions {
-            effort: norm_effort,
-            turn_options: norm_turn_options,
-        };
-        if self.active_run_id.is_some() {
-            if self.queued_prompts.len() >= self.max_queued_inputs {
-                return Err(ContractErrorCategory::InvalidRequest.into());
-            }
-            // 先校验队列空位再原子认领，避免队满拒绝产生持久孤儿附件。
-            self.claim_prompt_attachments(&attachment_blob_ids, &submitted_by)
-                .await?;
-            self.touch_activity();
-            self.next_run_seq = self.next_run_seq.wrapping_add(1);
-            let run_id = format!("run_{}_{}", self.session_id, self.next_run_seq);
-            self.queued_prompts.push_back(QueuedPrompt {
-                run_id: run_id.clone(),
-                text,
-                attachment_blob_ids,
-                options: norm_options,
-                _submitted_by: submitted_by,
-            });
-            self.sync_live_state_and_bump_watch();
-            return Ok(SessionPromptAcceptedResult {
-                session_id: self.session_id.clone(),
-                run_id,
-            });
-        }
-
-        self.reset_idle_timer();
-        self.next_run_seq = self.next_run_seq.wrapping_add(1);
-        let run_id = format!("run_{}_{}", self.session_id, self.next_run_seq);
-        self.dispatch_prompt_now(
-            &run_id,
-            text,
-            attachment_blob_ids,
-            norm_options,
-            Some(&submitted_by),
-        )
-        .await
-        .map_err(DispatchPromptError::into_prompt_error)?;
-
-        Ok(SessionPromptAcceptedResult {
-            session_id: self.session_id.clone(),
-            run_id,
-        })
-    }
-
-    async fn dispatch_prompt_now(
-        &mut self,
-        run_id: &str,
-        text: String,
-        attachment_blob_ids: Vec<String>,
-        options: TurnPromptOptions,
-        claim_owner: Option<&str>,
-    ) -> Result<(), DispatchPromptError> {
-        // 先确保驱动与原生会话就绪，再认领附件，防止唤醒失败产生孤儿脏标或孤儿持久 Blob。
-        let handle = self
-            .ensure_harness_ready()
-            .await
-            .map_err(DispatchPromptError::BeforeUserPrompt)?;
-        if let Some(owner) = claim_owner {
-            self.claim_prompt_attachments(&attachment_blob_ids, owner)
-                .await
-                .map_err(|category| DispatchPromptError::BeforeUserPrompt(category.into()))?;
-        }
-        if !self.is_dirty {
-            self.snapshot_sink.mark_session_active(&self.session_id);
-            self.is_dirty = true;
-        }
-
-        self.prompt_seq = self.prompt_seq.wrapping_add(1);
-        let user_item_key = format!("user_{}", self.prompt_seq);
-        let turn_index = self.turn_index;
-
-        self.emit_delta(
-            Some(&user_item_key),
-            TimelineDelta {
-                item_key: user_item_key.clone(),
-                kind: TimelineItemKind::UserPrompt,
-                turn_index,
-                is_complete: true,
-                text_delta: Some(text.clone()),
-                subagent_session_id: None,
-                delegation: None,
-                approval_card: None,
-                file_diff: None,
-                turn_usage: None,
-                prompt_status: None,
-                plan_checklist: None,
-                elicitation_card: None,
-                diagnostic_notice: None,
-                created_at_ms: None,
-            },
-            DeltaMergeMode::Replace,
-        );
-
-        self.active_run_id = Some(run_id.to_owned());
-        self.touch_activity();
-        self.clear_idle_warning();
-        self.sync_live_state_and_bump_watch();
-        if let Err(err) = handle
-            .prompt_with_options(&text, &attachment_blob_ids, &options)
-            .await
-        {
-            self.active_run_id = None;
-            self.sync_live_state_and_bump_watch();
-            return Err(DispatchPromptError::AfterUserPrompt(err));
-        }
-        self.attention.clear_session_failed(&self.session_id);
-        Ok(())
-    }
-
-    async fn handle_steer(
-        &mut self,
-        text: String,
-        attachment_blob_ids: Vec<String>,
-    ) -> Result<SessionSteeredResult, ContractErrorCategory> {
-        self.reset_idle_timer();
-        if text.trim().is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        if !self.capabilities.supports_steer {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
-        let Some(run_id) = self.active_run_id.clone() else {
-            return Err(ContractErrorCategory::InvalidRequest);
-        };
-        let Some(expected_native_turn_id) = self.current_turn_native_id.clone() else {
-            return Err(ContractErrorCategory::InvalidRequest);
-        };
-        let Some(handle) = self.harness.as_ref().map(Arc::clone) else {
-            return Err(ContractErrorCategory::InvalidRequest);
-        };
-
-        // 活跃期并发直发插话请求（绕开阻塞排队的提示词队列）；业务拒绝绝不终止既有流。
-        self.touch_activity();
-        let accepted_turn_id = handle
-            .steer(&text, &attachment_blob_ids, &expected_native_turn_id)
-            .await?;
-
-        self.prompt_seq = self.prompt_seq.wrapping_add(1);
-        let user_item_key = format!("steer_{}", self.prompt_seq);
-        let turn_index = self.turn_index;
-        self.emit_delta(
-            Some(&user_item_key),
-            TimelineDelta {
-                item_key: user_item_key.clone(),
-                kind: TimelineItemKind::UserPrompt,
-                turn_index,
-                is_complete: true,
-                text_delta: Some(text),
-                subagent_session_id: None,
-                delegation: None,
-                approval_card: None,
-                file_diff: None,
-                turn_usage: None,
-                prompt_status: None,
-                plan_checklist: None,
-                elicitation_card: None,
-                diagnostic_notice: None,
-                created_at_ms: None,
-            },
-            DeltaMergeMode::Replace,
-        );
-        self.clear_idle_warning();
-        self.sync_live_state_and_bump_watch();
-        Ok(SessionSteeredResult {
-            session_id: self.session_id.clone(),
-            run_id,
-            turn_id: accepted_turn_id,
-        })
-    }
-
     async fn handle_revert(
         &mut self,
         before_turn_index: u32,
@@ -2074,7 +1405,14 @@ impl ActorContext {
 
         if let Some(handle) = self.harness.as_ref().map(Arc::clone) {
             self.touch_activity();
-            handle.revert_thread(&before_native_turn_id).await?;
+            handle
+                .revert_thread(&before_native_turn_id)
+                .await
+                .inspect_err(|e| {
+                    if *e == ContractErrorCategory::CapabilityUnsupported {
+                        self.refresh_denial(|c| &mut c.supports_revert);
+                    }
+                })?;
         } else {
             let spec = HarnessLaunchSpec {
                 harness_id: self.harness_id.clone(),
@@ -2161,8 +1499,11 @@ impl ActorContext {
             }
             _ => {}
         }
-        self.refresh_cold_capabilities_if_needed(|c| c.supports_review)
-            .await?;
+        self.refresh_cold_capabilities_if_needed(
+            crate::ports::harness::ColdOperation::Review,
+            |c| c.supports_review,
+        )
+        .await?;
         if !self.capabilities.supports_review {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
@@ -2188,6 +1529,9 @@ impl ActorContext {
             ReviewTargetWire::Custom { .. } => "[代码审查] 自定义审查指令".to_owned(),
         };
         if let Err(err) = handle.start_review(target).await {
+            if err == ContractErrorCategory::CapabilityUnsupported {
+                self.refresh_denial(|c| &mut c.supports_review);
+            }
             self.active_run_id = None;
             self.sync_live_state_and_bump_watch();
             return Err(err);
@@ -2222,1106 +1566,6 @@ impl ActorContext {
             run_id,
             generation: self.sequencer.generation(),
         })
-    }
-
-    #[allow(clippy::too_many_lines)]
-    async fn handle_approval_decide(
-        &mut self,
-        approval_id: String,
-        decision: PermissionDecisionInput,
-        source_channel: ApprovalSourceChannel,
-        source_actor: String,
-    ) -> Result<ApprovalDecidedResult, ContractErrorCategory> {
-        let Some(pending_ref) = (!approval_id.trim().is_empty())
-            .then(|| self.pending_approvals.get(&approval_id))
-            .flatten()
-            .filter(|pending| !pending.responder.is_closed())
-        else {
-            return Err(ContractErrorCategory::InvalidRequest);
-        };
-
-        let (selected_option_id, harness_decision, card_status) = match decision {
-            PermissionDecisionInput::Selected { option_id } => {
-                let Some(matched) = pending_ref
-                    .options
-                    .iter()
-                    .find(|opt| opt.option_id == option_id)
-                else {
-                    // 伪造或不存在的 optionId 绝不消费待决审批。
-                    return Err(ContractErrorCategory::InvalidRequest);
-                };
-                (
-                    Some(matched.option_id.clone()),
-                    HarnessPermissionDecision::Selected {
-                        option_id_raw_json: matched.option_id_raw_json.clone(),
-                    },
-                    ApprovalCardStatus::Approved,
-                )
-            }
-            PermissionDecisionInput::Cancelled => (
-                None,
-                HarnessPermissionDecision::Cancelled,
-                ApprovalCardStatus::Cancelled,
-            ),
-        };
-
-        if self
-            .approval_audit_finalizer
-            .as_ref()
-            .is_some_and(|task| !task.is_finished())
-        {
-            return Err(ContractErrorCategory::InternalUnavailable);
-        }
-
-        // 回送之前持久化来源和拟议裁决。只有驱动回执才能确定最终审计结果。
-        let audit_record = ApprovalAuditRecord {
-            session_id: self.session_id.clone(),
-            subagent_session_id: pending_ref.subagent_session_id.clone(),
-            approval_id: approval_id.clone(),
-            decision: ApprovalAuditDecision::Prepared,
-            selected_option_id: selected_option_id.clone(),
-            source_channel,
-            source_actor,
-            decided_at_ms: current_unix_ms(),
-        };
-        self.prepare_approval_audit(audit_record).await?;
-
-        let Some(pending) = self.pending_approvals.remove(&approval_id) else {
-            return Err(ContractErrorCategory::InternalUnavailable);
-        };
-        self.attention
-            .resolve_pending_approval(&self.session_id, &approval_id);
-        let delivered = pending.responder.send(harness_decision).is_ok()
-            && pending.response_committed.await.unwrap_or(false);
-        let (status, selected_option_id) = if delivered {
-            (card_status, selected_option_id)
-        } else {
-            (ApprovalCardStatus::Cancelled, None)
-        };
-        self.finalize_approval_audit(approval_id.clone(), delivered)
-            .await;
-
-        let item_key = format!("approval:{}", pending.approval_id);
-        let card = ApprovalCardPayload {
-            approval_id: pending.approval_id.clone(),
-            tool_call_id: pending.tool_call_id,
-            tool_name: pending.tool_name,
-            status,
-            selected_option_id,
-            options: to_wire_options(&pending.options),
-            subagent_session_id: pending.subagent_session_id.clone(),
-        };
-        self.emit_delta(
-            Some(&item_key),
-            TimelineDelta {
-                item_key: item_key.clone(),
-                kind: TimelineItemKind::ApprovalCard,
-                turn_index: pending.turn_index,
-                is_complete: true,
-                text_delta: None,
-                subagent_session_id: pending.subagent_session_id,
-                delegation: None,
-                approval_card: Some(card),
-                file_diff: None,
-                turn_usage: None,
-                prompt_status: None,
-                plan_checklist: None,
-                elicitation_card: None,
-                diagnostic_notice: None,
-                created_at_ms: None,
-            },
-            DeltaMergeMode::Replace,
-        );
-        self.sync_live_state_and_bump_watch();
-        self.touch_activity();
-        if !delivered {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-
-        Ok(ApprovalDecidedResult {
-            session_id: self.session_id.clone(),
-            approval_id,
-            applied: true,
-        })
-    }
-
-    async fn handle_elicitation_respond(
-        &mut self,
-        elicitation_id: String,
-        decision: ElicitationDecisionInput,
-        is_local_owner: bool,
-    ) -> Result<ElicitationRespondedResult, ContractErrorCategory> {
-        let validated =
-            self.elicitations
-                .prepare_decision(&elicitation_id, decision, is_local_owner)?;
-        let Some(pending) = self.elicitations.take_for_resolution(&elicitation_id) else {
-            return Err(ContractErrorCategory::InternalUnavailable);
-        };
-        self.attention
-            .resolve_pending_elicitation(&self.session_id, &pending.elicitation_id);
-        let delivered = pending.responder.send(validated.harness_decision).is_ok()
-            && pending.response_committed.await.unwrap_or(false);
-        let (status, submitted_answer) = if delivered {
-            (validated.target_status, validated.submitted_answer)
-        } else {
-            (ElicitationCardStatus::Cancelled, None)
-        };
-        let (item_key, delta) = build_elicitation_timeline_delta(
-            &pending.elicitation_id,
-            pending.mode,
-            pending.subagent_session_id,
-            pending.questions,
-            pending.allow_custom_input,
-            pending.url_auth_wire,
-            status,
-            submitted_answer,
-            pending.turn_index,
-        );
-        self.emit_delta(Some(&item_key), delta, DeltaMergeMode::Replace);
-        self.sync_live_state_and_bump_watch();
-        self.touch_activity();
-        if !delivered {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-
-        Ok(ElicitationRespondedResult {
-            session_id: self.session_id.clone(),
-            elicitation_id: pending.elicitation_id,
-            status,
-        })
-    }
-
-    async fn handle_elicitation_open_url(
-        &mut self,
-        elicitation_id: String,
-    ) -> Result<ElicitationOpenUrlResult, ContractErrorCategory> {
-        let raw_url = self.elicitations.pending_url_for_open(&elicitation_id)?;
-        let browser = Arc::clone(&self.external_browser_port);
-        let bridge = tokio::task::spawn_blocking(move || browser.open_external_url(&raw_url));
-        match tokio::time::timeout(Duration::from_secs(5), bridge).await {
-            Ok(Ok(Ok(()))) => {
-                if let Some((item_key, delta)) =
-                    self.elicitations.mark_url_browser_opened(&elicitation_id)
-                {
-                    self.emit_delta(Some(&item_key), delta, DeltaMergeMode::Replace);
-                }
-                self.sync_live_state_and_bump_watch();
-                self.touch_activity();
-                Ok(ElicitationOpenUrlResult {
-                    session_id: self.session_id.clone(),
-                    elicitation_id,
-                    opened: true,
-                })
-            }
-            Ok(Ok(Err(err))) => Err(err),
-            Ok(Err(_)) | Err(_) => Err(ContractErrorCategory::InternalUnavailable),
-        }
-    }
-
-    fn emit_diagnostic_notice(
-        &mut self,
-        kind: DiagnosticNoticeKind,
-        method: Option<String>,
-        summary: String,
-        subagent_session_id: Option<String>,
-    ) {
-        let norm_sub = subagent_session_id.filter(|s| !s.trim().is_empty());
-        let seq = self.next_diagnostic_notice_seq;
-        self.next_diagnostic_notice_seq = self.next_diagnostic_notice_seq.saturating_add(1);
-        let notice_id = format!("diag-{seq}");
-        let (turn_index, scoped_key) = if let Some(ref sub) = norm_sub {
-            let sub_turn = *self.subagent_turns.get(sub).unwrap_or(&0);
-            (sub_turn, format!("sub:{sub}:t{sub_turn}:diag:{seq}"))
-        } else {
-            let root_turn = self.turn_index;
-            (root_turn, format!("t{root_turn}:diag:{seq}"))
-        };
-        let payload = DiagnosticNoticePayload {
-            notice_id,
-            kind,
-            method,
-            summary,
-            subagent_session_id: norm_sub.clone(),
-        };
-        self.emit_delta(
-            Some(&scoped_key),
-            TimelineDelta {
-                item_key: scoped_key.clone(),
-                kind: TimelineItemKind::DiagnosticNotice,
-                turn_index,
-                is_complete: true,
-                text_delta: None,
-                subagent_session_id: norm_sub,
-                delegation: None,
-                approval_card: None,
-                file_diff: None,
-                turn_usage: None,
-                prompt_status: None,
-                plan_checklist: None,
-                elicitation_card: None,
-                diagnostic_notice: Some(payload),
-                created_at_ms: None,
-            },
-            DeltaMergeMode::Replace,
-        );
-    }
-
-    fn fail_close_single_pending(&mut self, pending: PendingApproval) {
-        let _ = pending.responder.send(HarnessPermissionDecision::Cancelled);
-        let item_key = format!("approval:{}", pending.approval_id);
-        let card = ApprovalCardPayload {
-            approval_id: pending.approval_id,
-            tool_call_id: pending.tool_call_id,
-            tool_name: pending.tool_name,
-            status: ApprovalCardStatus::Cancelled,
-            selected_option_id: None,
-            options: to_wire_options(&pending.options),
-            subagent_session_id: pending.subagent_session_id.clone(),
-        };
-        self.emit_delta(
-            Some(&item_key),
-            TimelineDelta {
-                item_key: item_key.clone(),
-                kind: TimelineItemKind::ApprovalCard,
-                turn_index: pending.turn_index,
-                is_complete: true,
-                text_delta: None,
-                subagent_session_id: pending.subagent_session_id,
-                delegation: None,
-                approval_card: Some(card),
-                file_diff: None,
-                turn_usage: None,
-                prompt_status: None,
-                plan_checklist: None,
-                elicitation_card: None,
-                diagnostic_notice: None,
-                created_at_ms: None,
-            },
-            DeltaMergeMode::Replace,
-        );
-    }
-
-    async fn prepare_approval_audit(
-        &self,
-        record: ApprovalAuditRecord,
-    ) -> Result<(), ContractErrorCategory> {
-        let store = Arc::clone(&self.control_store);
-        let bridge = tokio::task::spawn_blocking(move || store.record_approval_audit(record));
-        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|err| ContractErrorCategory::from(&err))
-    }
-
-    async fn finalize_approval_audit(&mut self, approval_id: String, committed: bool) {
-        if let Some(completed) = self.approval_audit_finalizer.take() {
-            let _ = completed.await;
-        }
-        let store = Arc::clone(&self.control_store);
-        let target = Arc::new((self.session_id.clone(), approval_id));
-        let stop = self.stop_approval_audit.clone();
-        let (first_attempt, attempted) = oneshot::channel();
-        self.approval_audit_finalizer = Some(tokio::spawn(async move {
-            let mut first_attempt = Some(first_attempt);
-            loop {
-                let store = Arc::clone(&store);
-                let target = Arc::clone(&target);
-                let result = tokio::task::spawn_blocking(move || {
-                    store.finalize_approval_audit(&target.0, &target.1, committed)
-                })
-                .await;
-                let retry = matches!(result, Ok(Err(ControlStoreError::Unavailable(_))));
-                if let Some(attempt) = first_attempt.take() {
-                    let _ = attempt.send(retry);
-                }
-                if !retry {
-                    break;
-                }
-                tokio::select! {
-                    biased;
-                    () = stop.cancelled() => break,
-                    () = tokio::time::sleep(APPROVAL_AUDIT_RETRY_DELAY) => {}
-                }
-            }
-        }));
-        // 常规路径在返回前定案。暂时不可写时，重试仅触及审计行。
-        if matches!(
-            tokio::time::timeout(STORE_BRIDGE_TIMEOUT, attempted).await,
-            Ok(Ok(false))
-        ) && let Some(completed) = self.approval_audit_finalizer.take()
-        {
-            let _ = completed.await;
-        }
-    }
-
-    fn fail_close_pending_approvals(&mut self) {
-        if self.pending_approvals.is_empty() {
-            return;
-        }
-        let drained = std::mem::take(&mut self.pending_approvals);
-        for (approval_id, pending) in drained {
-            self.fail_close_single_pending(pending);
-            self.attention
-                .resolve_pending_approval(&self.session_id, &approval_id);
-        }
-        self.sync_live_state_and_bump_watch();
-    }
-
-    fn fail_close_pending_approvals_for_failure(&mut self) {
-        if self.pending_approvals.is_empty() {
-            return;
-        }
-        let drained = std::mem::take(&mut self.pending_approvals);
-        for (_, pending) in drained {
-            self.fail_close_single_pending(pending);
-        }
-    }
-
-    fn fail_close_subagent_approvals(&mut self, subagent_session_id: &str) {
-        let matching_ids: Vec<String> = self
-            .pending_approvals
-            .iter()
-            .filter(|(_, p)| p.subagent_session_id.as_deref() == Some(subagent_session_id))
-            .map(|(id, _)| id.clone())
-            .collect();
-        if matching_ids.is_empty() {
-            return;
-        }
-        for id in matching_ids {
-            if let Some(pending) = self.pending_approvals.remove(&id) {
-                self.fail_close_single_pending(pending);
-                self.attention
-                    .resolve_pending_approval(&self.session_id, &id);
-            }
-        }
-        self.sync_live_state_and_bump_watch();
-    }
-
-    fn fail_close_single_elicitation(&mut self, pending: PendingElicitation) {
-        let _ = pending
-            .responder
-            .send(HarnessElicitationDecision::Cancelled);
-        let (item_key, delta) = build_elicitation_timeline_delta(
-            &pending.elicitation_id,
-            pending.mode,
-            pending.subagent_session_id,
-            pending.questions,
-            pending.allow_custom_input,
-            pending.url_auth_wire,
-            ElicitationCardStatus::Cancelled,
-            None,
-            pending.turn_index,
-        );
-        self.emit_delta(Some(&item_key), delta, DeltaMergeMode::Replace);
-    }
-
-    fn fail_close_pending_elicitations(&mut self) {
-        let drained = self.elicitations.drain_all();
-        if drained.is_empty() {
-            return;
-        }
-        for pending in drained {
-            let id = pending.elicitation_id.clone();
-            self.fail_close_single_elicitation(pending);
-            self.attention
-                .resolve_pending_elicitation(&self.session_id, &id);
-        }
-        self.sync_live_state_and_bump_watch();
-    }
-
-    fn fail_close_pending_elicitations_for_failure(&mut self) {
-        for pending in self.elicitations.drain_all() {
-            self.fail_close_single_elicitation(pending);
-        }
-    }
-
-    fn fail_close_subagent_elicitations(&mut self, subagent_session_id: &str) {
-        let drained = self.elicitations.drain_subagent(subagent_session_id);
-        if drained.is_empty() {
-            return;
-        }
-        for pending in drained {
-            let id = pending.elicitation_id.clone();
-            self.fail_close_single_elicitation(pending);
-            self.attention
-                .resolve_pending_elicitation(&self.session_id, &id);
-        }
-        self.sync_live_state_and_bump_watch();
-    }
-
-    async fn handle_cancel(&mut self) -> Result<(), ContractErrorCategory> {
-        self.touch_activity();
-        self.clear_idle_warning();
-        self.fail_close_pending_approvals();
-        self.fail_close_pending_elicitations();
-        self.drain_queued_prompts_as_cancelled();
-        self.sync_live_state_and_bump_watch();
-        let Some(handle) = &self.harness else {
-            return Ok(());
-        };
-        handle.cancel().await
-    }
-
-    #[allow(clippy::too_many_lines)]
-    async fn handle_harness_event(&mut self, event: HarnessStreamEvent) {
-        match event {
-            HarnessStreamEvent::TurnStarted { native_turn_id } => {
-                if !native_turn_id.trim().is_empty() {
-                    self.current_turn_native_id = Some(native_turn_id.clone());
-                    self.turn_anchors
-                        .insert(self.turn_index, native_turn_id.clone());
-                    self.snapshot_sink.record_turn_anchor(
-                        &self.session_id,
-                        self.sequencer.generation(),
-                        self.turn_index,
-                        &native_turn_id,
-                    );
-                }
-                if self.clear_idle_warning() {
-                    self.sync_live_state_and_bump_watch();
-                }
-            }
-            HarnessStreamEvent::Delta {
-                item_key,
-                subagent_session_id,
-                kind,
-                is_complete,
-                merge_mode,
-                text_delta,
-            } => {
-                self.handle_stream_delta(
-                    &item_key,
-                    subagent_session_id,
-                    kind,
-                    is_complete,
-                    merge_mode,
-                    text_delta,
-                );
-                if self.clear_idle_warning() {
-                    self.sync_live_state_and_bump_watch();
-                }
-            }
-            HarnessStreamEvent::FileDiff {
-                item_key,
-                item_id,
-                files,
-                is_complete,
-            } => {
-                self.handle_harness_file_diff(item_key, item_id, files, is_complete)
-                    .await;
-                if self.clear_idle_warning() {
-                    self.sync_live_state_and_bump_watch();
-                }
-            }
-            HarnessStreamEvent::TurnUsage { usage } => {
-                let turn_index = self.turn_index;
-                let scoped_key = format!("t{turn_index}:usage");
-                self.emit_delta(
-                    Some(&scoped_key),
-                    TimelineDelta {
-                        item_key: scoped_key.clone(),
-                        kind: TimelineItemKind::TurnUsage,
-                        turn_index,
-                        is_complete: true,
-                        text_delta: None,
-                        subagent_session_id: None,
-                        delegation: None,
-                        approval_card: None,
-                        file_diff: None,
-                        turn_usage: Some(usage),
-                        prompt_status: None,
-                        plan_checklist: None,
-                        elicitation_card: None,
-                        diagnostic_notice: None,
-                        created_at_ms: None,
-                    },
-                    DeltaMergeMode::Replace,
-                );
-                if self.clear_idle_warning() {
-                    self.sync_live_state_and_bump_watch();
-                }
-            }
-            HarnessStreamEvent::PlanChecklist {
-                subagent_session_id,
-                payload,
-            } => {
-                let norm_sub = subagent_session_id.filter(|s| !s.trim().is_empty());
-                let (turn_index, scoped_key) = if let Some(ref sub) = norm_sub {
-                    let sub_turn = *self.subagent_turns.get(sub).unwrap_or(&0);
-                    (sub_turn, format!("sub:{sub}:t{sub_turn}:plan"))
-                } else {
-                    let root_turn = self.turn_index;
-                    (root_turn, format!("t{root_turn}:plan"))
-                };
-                let bounded = bound_plan_checklist_payload(payload);
-                let is_complete = !bounded.items.is_empty()
-                    && bounded
-                        .items
-                        .iter()
-                        .all(|item| item.status == PlanChecklistItemStatus::Completed);
-                self.emit_delta(
-                    Some(&scoped_key),
-                    TimelineDelta {
-                        item_key: scoped_key.clone(),
-                        kind: TimelineItemKind::PlanChecklist,
-                        turn_index,
-                        is_complete,
-                        text_delta: None,
-                        subagent_session_id: norm_sub,
-                        delegation: None,
-                        approval_card: None,
-                        file_diff: None,
-                        turn_usage: None,
-                        prompt_status: None,
-                        plan_checklist: Some(bounded),
-                        elicitation_card: None,
-                        diagnostic_notice: None,
-                        created_at_ms: None,
-                    },
-                    DeltaMergeMode::Replace,
-                );
-                if self.clear_idle_warning() {
-                    self.sync_live_state_and_bump_watch();
-                }
-            }
-            HarnessStreamEvent::SubagentDelegated {
-                delegation_id,
-                subagent_session_id,
-                parent_session_id,
-                parent_tool_call_id,
-                title,
-                status,
-            } => {
-                self.handle_subagent_delegated(
-                    delegation_id,
-                    subagent_session_id,
-                    parent_session_id,
-                    parent_tool_call_id,
-                    title,
-                    status,
-                );
-                if self.clear_idle_warning() {
-                    self.sync_live_state_and_bump_watch();
-                }
-            }
-            HarnessStreamEvent::SubagentTurnFinished {
-                subagent_session_id,
-                stop_reason,
-            } => {
-                if self.clear_idle_warning() {
-                    self.sync_live_state_and_bump_watch();
-                }
-                self.handle_subagent_turn_finished(&subagent_session_id, &stop_reason);
-            }
-            HarnessStreamEvent::PermissionRequested(req) => {
-                self.clear_idle_warning();
-                self.handle_permission_requested(req);
-            }
-            HarnessStreamEvent::PermissionCancelled { approval_id } => {
-                if let Some(pending) = self.pending_approvals.remove(&approval_id) {
-                    self.fail_close_single_pending(pending);
-                    self.attention
-                        .resolve_pending_approval(&self.session_id, &approval_id);
-                    self.sync_live_state_and_bump_watch();
-                }
-            }
-            HarnessStreamEvent::ElicitationRequested(req) => {
-                self.clear_idle_warning();
-                self.handle_elicitation_requested(req);
-            }
-            HarnessStreamEvent::ElicitationCancelled { elicitation_id } => {
-                if let Some(pending) = self.elicitations.take_pending(&elicitation_id) {
-                    self.fail_close_single_elicitation(pending);
-                    self.attention
-                        .resolve_pending_elicitation(&self.session_id, &elicitation_id);
-                    self.sync_live_state_and_bump_watch();
-                }
-            }
-            HarnessStreamEvent::UnsupportedReverseRequest {
-                subagent_session_id,
-                method,
-            } => {
-                if self.clear_idle_warning() {
-                    self.sync_live_state_and_bump_watch();
-                }
-                self.emit_diagnostic_notice(
-                    DiagnosticNoticeKind::UnsupportedReverseRequest,
-                    Some(method),
-                    "底层 Harness 发起了当前尚未支持的反向交互请求，已返回未实现（-32601）且未中断当前会话。"
-                        .to_owned(),
-                    subagent_session_id,
-                );
-            }
-            HarnessStreamEvent::BlockedExternalUrlAuth {
-                subagent_session_id,
-                summary,
-            } => {
-                if self.clear_idle_warning() {
-                    self.sync_live_state_and_bump_watch();
-                }
-                self.emit_diagnostic_notice(
-                    DiagnosticNoticeKind::BlockedExternalUrlAuth,
-                    Some("elicitation/create".to_owned()),
-                    summary,
-                    subagent_session_id,
-                );
-            }
-            HarnessStreamEvent::TurnIdleWarning { warning } => {
-                if self.active_run_id.is_some()
-                    && self.pending_approvals.is_empty()
-                    && self.elicitations.is_empty()
-                    && self.idle_warning != Some(warning)
-                {
-                    self.idle_warning = Some(warning);
-                    self.sync_live_state_and_bump_watch();
-                }
-            }
-            HarnessStreamEvent::TurnIdleWarningCleared => {
-                if self.clear_idle_warning() {
-                    self.sync_live_state_and_bump_watch();
-                }
-            }
-            HarnessStreamEvent::TurnFinished { stop_reason } => {
-                self.clear_idle_warning();
-                self.handle_harness_turn_finished(&stop_reason).await;
-            }
-            HarnessStreamEvent::Failed { category, message } => {
-                self.clear_idle_warning();
-                self.current_turn_native_id = None;
-                self.fail_close_pending_approvals_for_failure();
-                self.fail_close_pending_elicitations_for_failure();
-                self.attention.transition_session_failed(&self.session_id);
-                self.emit_failed_delta(category, message);
-                self.advance_turn_past_active();
-                self.drain_queued_prompts_as_cancelled();
-                self.release_hot();
-                self.harness = None;
-                self.harness_events = None;
-                self.sync_live_state_and_bump_watch();
-            }
-        }
-        self.touch_activity();
-    }
-
-    async fn handle_harness_file_diff(
-        &mut self,
-        item_key: String,
-        item_id: String,
-        files: Vec<HarnessFileDiffItem>,
-        is_complete: bool,
-    ) {
-        let turn_index = self.turn_index;
-        let scoped_key = format!("t{turn_index}:{item_key}");
-        let mut remaining_frame_budget = MAX_FRAME_DIFF_PREVIEW_BYTES;
-        let mut total_raw_bytes = 0_u64;
-        let mut out_entries = Vec::with_capacity(files.len());
-
-        for item in files {
-            let raw_bytes = item.diff.as_bytes();
-            let raw_len = u64::try_from(raw_bytes.len()).unwrap_or(u64::MAX);
-            total_raw_bytes = total_raw_bytes.saturating_add(raw_len);
-            let allowed = MAX_SINGLE_DIFF_PREVIEW_BYTES.min(remaining_frame_budget);
-            let (preview, truncated, diff_blob_id) = if raw_bytes.len() > allowed {
-                let preview = truncate_diff_utf8_prefix(&item.diff, allowed).to_owned();
-                let digest_hex = format!("{:x}", Sha256::digest(raw_bytes));
-                let df_id = format!("df-{}", &digest_hex[..32]);
-                let blob_lease = Arc::clone(&self.blob_lease);
-                let sid = self.session_id.clone();
-                let df_clone = df_id.clone();
-                let diff_bytes = raw_bytes.to_vec();
-                let persisted = tokio::task::spawn_blocking(move || {
-                    blob_lease.put_session_readonly_blob(
-                        &df_clone,
-                        &sid,
-                        "text/plain; charset=utf-8",
-                        &diff_bytes,
-                    )
-                })
-                .await
-                .is_ok_and(|res| res.is_ok());
-                (preview, true, persisted.then_some(df_id))
-            } else {
-                (item.diff, false, None)
-            };
-            remaining_frame_budget = remaining_frame_budget.saturating_sub(preview.len());
-            out_entries.push(FileDiffEntry {
-                path: item.path,
-                kind: item.kind,
-                move_path: item.move_path,
-                byte_len: raw_len,
-                preview,
-                truncated,
-                diff_blob_id,
-            });
-        }
-
-        let payload = FileDiffPayload {
-            item_id,
-            files: out_entries,
-            total_raw_bytes,
-        };
-        self.emit_delta(
-            Some(&scoped_key),
-            TimelineDelta {
-                item_key: scoped_key.clone(),
-                kind: TimelineItemKind::FileDiff,
-                turn_index,
-                is_complete,
-                text_delta: None,
-                subagent_session_id: None,
-                delegation: None,
-                approval_card: None,
-                file_diff: Some(payload),
-                turn_usage: None,
-                prompt_status: None,
-                plan_checklist: None,
-                elicitation_card: None,
-                diagnostic_notice: None,
-                created_at_ms: None,
-            },
-            DeltaMergeMode::Replace,
-        );
-    }
-
-    async fn handle_harness_turn_finished(&mut self, stop_reason: &str) {
-        self.fail_close_pending_approvals();
-        self.fail_close_pending_elicitations();
-        self.current_turn_native_id = None;
-        let turn_index = self.turn_index;
-        let end_key = format!("t{turn_index}:turn_end");
-        self.emit_delta(
-            Some(&end_key),
-            TimelineDelta {
-                item_key: end_key.clone(),
-                kind: TimelineItemKind::AssistantMessage,
-                turn_index,
-                is_complete: true,
-                text_delta: if stop_reason == "cancelled" {
-                    Some(String::new())
-                } else {
-                    None
-                },
-                subagent_session_id: None,
-                delegation: None,
-                approval_card: None,
-                file_diff: None,
-                turn_usage: None,
-                prompt_status: None,
-                plan_checklist: None,
-                elicitation_card: None,
-                diagnostic_notice: None,
-                created_at_ms: None,
-            },
-            DeltaMergeMode::Append,
-        );
-        self.active_run_id = None;
-        self.advance_turn_past_active();
-        if let Some(next) = self.queued_prompts.pop_front() {
-            // 排队提示词在入队时已完成原子认领，出队派发传入 claim_owner = None 跳过二次认领。
-            let fallback = next.clone();
-            if let Err(err) = self
-                .dispatch_prompt_now(
-                    &next.run_id,
-                    next.text,
-                    next.attachment_blob_ids,
-                    next.options,
-                    None,
-                )
-                .await
-            {
-                match err {
-                    DispatchPromptError::BeforeUserPrompt(cat) => {
-                        self.queued_prompts.push_front(fallback);
-                        self.drain_queued_prompts_as_cancelled();
-                        self.emit_failed_delta(cat.into(), "派发排队提示词失败".to_owned());
-                        self.turn_index = self.turn_index.saturating_add(1);
-                    }
-                    DispatchPromptError::AfterUserPrompt(cat) => {
-                        self.emit_failed_delta(cat, "派发排队提示词失败".to_owned());
-                        self.turn_index = self.turn_index.saturating_add(1);
-                        self.drain_queued_prompts_as_cancelled();
-                    }
-                }
-                self.attention.transition_session_failed(&self.session_id);
-            }
-        } else if self.is_dirty {
-            self.snapshot_sink.flush_session_clean(&self.session_id);
-            self.is_dirty = false;
-        }
-        self.sync_live_state_and_bump_watch();
-    }
-
-    fn handle_stream_delta(
-        &mut self,
-        item_key: &str,
-        subagent_session_id: Option<String>,
-        kind: TimelineItemKind,
-        is_complete: bool,
-        merge_mode: DeltaMergeMode,
-        text_delta: Option<String>,
-    ) {
-        let norm_sub = subagent_session_id.filter(|s| !s.trim().is_empty());
-        let (turn_index, scoped_key) = if let Some(ref sub) = norm_sub {
-            let sub_turn = *self.subagent_turns.get(sub).unwrap_or(&0);
-            (sub_turn, format!("sub:{sub}:t{sub_turn}:{item_key}"))
-        } else {
-            let root_turn = self.turn_index;
-            (root_turn, format!("t{root_turn}:{item_key}"))
-        };
-        self.emit_delta(
-            Some(&scoped_key),
-            TimelineDelta {
-                item_key: scoped_key.clone(),
-                kind,
-                turn_index,
-                is_complete,
-                text_delta,
-                subagent_session_id: norm_sub,
-                delegation: None,
-                approval_card: None,
-                file_diff: None,
-                turn_usage: None,
-                prompt_status: None,
-                plan_checklist: None,
-                elicitation_card: None,
-                diagnostic_notice: None,
-                created_at_ms: None,
-            },
-            merge_mode,
-        );
-    }
-
-    fn handle_subagent_delegated(
-        &mut self,
-        delegation_id: String,
-        subagent_session_id: String,
-        parent_session_id: String,
-        parent_tool_call_id: Option<String>,
-        title: String,
-        status: SubagentStatus,
-    ) {
-        if delegation_id.trim().is_empty() || subagent_session_id.trim().is_empty() {
-            return;
-        }
-        // 将根原生 ID 与空白 parent_session_id 归一化为根主会话逻辑 ID，确保侧表检索命中。
-        let norm_parent = if parent_session_id.trim().is_empty()
-            || self.native_session_id.as_deref() == Some(parent_session_id.as_str())
-        {
-            self.session_id.clone()
-        } else {
-            parent_session_id
-        };
-        self.subagent_turns
-            .entry(subagent_session_id.clone())
-            .or_insert(0);
-
-        let (scope_sub, scope_turn) = if norm_parent == self.session_id {
-            (None, self.turn_index)
-        } else {
-            let p_turn = *self.subagent_turns.get(&norm_parent).unwrap_or(&0);
-            (Some(norm_parent.clone()), p_turn)
-        };
-
-        let item_key = format!("delegation:{delegation_id}");
-        let is_complete = matches!(
-            status,
-            SubagentStatus::Completed | SubagentStatus::Failed | SubagentStatus::Cancelled
-        );
-        self.emit_delta(
-            Some(&item_key),
-            TimelineDelta {
-                item_key: item_key.clone(),
-                kind: TimelineItemKind::SubagentDelegation,
-                turn_index: scope_turn,
-                is_complete,
-                text_delta: Some(title.clone()),
-                subagent_session_id: scope_sub,
-                delegation: Some(SubagentDelegationPayload {
-                    delegation_id,
-                    subagent_session_id,
-                    parent_session_id: norm_parent,
-                    parent_tool_call_id,
-                    title,
-                    status,
-                }),
-                approval_card: None,
-                file_diff: None,
-                turn_usage: None,
-                prompt_status: None,
-                plan_checklist: None,
-                elicitation_card: None,
-                diagnostic_notice: None,
-                created_at_ms: None,
-            },
-            DeltaMergeMode::Replace,
-        );
-    }
-
-    fn handle_subagent_turn_finished(&mut self, subagent_session_id: &str, stop_reason: &str) {
-        if subagent_session_id.trim().is_empty() {
-            return;
-        }
-        self.fail_close_subagent_approvals(subagent_session_id);
-        self.fail_close_subagent_elicitations(subagent_session_id);
-        let sub_turn = *self.subagent_turns.get(subagent_session_id).unwrap_or(&0);
-        let end_key = format!("sub:{subagent_session_id}:t{sub_turn}:turn_end");
-        self.emit_delta(
-            Some(&end_key),
-            TimelineDelta {
-                item_key: end_key.clone(),
-                kind: TimelineItemKind::AssistantMessage,
-                turn_index: sub_turn,
-                is_complete: true,
-                text_delta: if stop_reason == "cancelled" {
-                    Some(String::new())
-                } else {
-                    None
-                },
-                subagent_session_id: Some(subagent_session_id.to_owned()),
-                delegation: None,
-                approval_card: None,
-                file_diff: None,
-                turn_usage: None,
-                prompt_status: None,
-                plan_checklist: None,
-                elicitation_card: None,
-                diagnostic_notice: None,
-                created_at_ms: None,
-            },
-            DeltaMergeMode::Append,
-        );
-        let counter = self
-            .subagent_turns
-            .entry(subagent_session_id.to_owned())
-            .or_insert(0);
-        *counter = counter.saturating_add(1);
-        self.sync_live_state_and_bump_watch();
-    }
-
-    fn handle_permission_requested(&mut self, req: HarnessPermissionRequest) {
-        let norm_sub = req.subagent_session_id.filter(|s| !s.trim().is_empty());
-        let turn_index = norm_sub.as_ref().map_or(self.turn_index, |sub| {
-            *self.subagent_turns.get(sub).unwrap_or(&0)
-        });
-        let item_key = format!("approval:{}", req.approval_id);
-        let card = ApprovalCardPayload {
-            approval_id: req.approval_id.clone(),
-            tool_call_id: req.tool_call_id.clone(),
-            tool_name: req.tool_name.clone(),
-            status: ApprovalCardStatus::Pending,
-            selected_option_id: None,
-            options: to_wire_options(&req.options),
-            subagent_session_id: norm_sub.clone(),
-        };
-        self.emit_delta(
-            Some(&item_key),
-            TimelineDelta {
-                item_key: item_key.clone(),
-                kind: TimelineItemKind::ApprovalCard,
-                turn_index,
-                is_complete: false,
-                text_delta: Some(req.tool_name.clone()),
-                subagent_session_id: norm_sub.clone(),
-                delegation: None,
-                approval_card: Some(card),
-                file_diff: None,
-                turn_usage: None,
-                prompt_status: None,
-                plan_checklist: None,
-                elicitation_card: None,
-                diagnostic_notice: None,
-                created_at_ms: None,
-            },
-            DeltaMergeMode::Replace,
-        );
-        let approval_id = req.approval_id.clone();
-        self.pending_approvals.insert(
-            approval_id.clone(),
-            PendingApproval {
-                approval_id: req.approval_id,
-                subagent_session_id: norm_sub,
-                tool_call_id: req.tool_call_id,
-                tool_name: req.tool_name,
-                options: req.options,
-                responder: req.responder,
-                response_committed: req.response_committed,
-                turn_index,
-            },
-        );
-        self.attention
-            .record_pending_approval(&self.session_id, &approval_id);
-        self.sync_live_state_and_bump_watch();
-    }
-
-    fn handle_elicitation_requested(&mut self, req: HarnessElicitationRequest) {
-        let norm_sub = req.subagent_session_id.filter(|s| !s.trim().is_empty());
-        let turn_index = norm_sub.as_ref().map_or(self.turn_index, |sub| {
-            *self.subagent_turns.get(sub).unwrap_or(&0)
-        });
-        let (mode, url_auth_wire, raw_auth_url) = match req.url_auth {
-            Some(url_auth) => (
-                ElicitationMode::Url,
-                Some(url_auth.wire),
-                Some(url_auth.raw_url),
-            ),
-            None => (ElicitationMode::Form, None, None),
-        };
-        let (item_key, delta) = build_elicitation_timeline_delta(
-            &req.elicitation_id,
-            mode,
-            norm_sub.clone(),
-            req.questions.clone(),
-            req.allow_custom_input,
-            url_auth_wire.clone(),
-            ElicitationCardStatus::Pending,
-            None,
-            turn_index,
-        );
-        self.emit_delta(Some(&item_key), delta, DeltaMergeMode::Replace);
-        let elicitation_id = req.elicitation_id.clone();
-        self.elicitations.insert(PendingElicitation {
-            elicitation_id: req.elicitation_id,
-            mode,
-            subagent_session_id: norm_sub,
-            questions: req.questions,
-            allow_custom_input: req.allow_custom_input,
-            url_auth_wire,
-            raw_auth_url,
-            responder: req.responder,
-            response_committed: req.response_committed,
-            turn_index,
-        });
-        self.attention
-            .record_pending_elicitation(&self.session_id, &elicitation_id);
-        self.sync_live_state_and_bump_watch();
-    }
-
-    fn emit_failed_delta(&mut self, _category: ContractErrorCategory, message: String) {
-        let turn_index = self.turn_index;
-        let err_key = format!("t{turn_index}:error");
-        self.emit_delta(
-            Some(&err_key),
-            TimelineDelta {
-                item_key: err_key.clone(),
-                kind: TimelineItemKind::AssistantMessage,
-                turn_index,
-                is_complete: true,
-                text_delta: Some(message),
-                subagent_session_id: None,
-                delegation: None,
-                approval_card: None,
-                file_diff: None,
-                turn_usage: None,
-                prompt_status: None,
-                plan_checklist: None,
-                elicitation_card: None,
-                diagnostic_notice: None,
-                created_at_ms: None,
-            },
-            DeltaMergeMode::Replace,
-        );
-        self.active_run_id = None;
     }
 
     async fn handle_resume_only(&mut self) -> Result<TimelineGeneration, PromptError> {
@@ -3389,8 +1633,10 @@ impl ActorContext {
         let Some(native_id) = self.native_session_id.clone() else {
             return Err(ContractErrorCategory::InvalidRequest);
         };
-        self.refresh_cold_capabilities_if_needed(|c| c.supports_fork)
-            .await?;
+        self.refresh_cold_capabilities_if_needed(crate::ports::harness::ColdOperation::Fork, |c| {
+            c.supports_fork
+        })
+        .await?;
         if !self.capabilities.supports_fork {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
@@ -3572,6 +1818,11 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
                 Err(ContractErrorCategory::InvalidRequest)
             };
             let _ = reply.send(res);
+            true
+        }
+        ActorCommand::RefreshFork { reply } => {
+            ctx.refresh_denial(|c| &mut c.supports_fork);
+            let _ = reply.send(());
             true
         }
         ActorCommand::InspectForFork { reply } => {
@@ -3798,6 +2049,7 @@ pub struct SessionHub {
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
     watch_tx: Arc<SessionRevisions>,
+    extensions: Arc<std::sync::OnceLock<Arc<crate::domain::extensions::Broadcast>>>,
     attention: Arc<AttentionTracker>,
     idle_tx: mpsc::Sender<(String, u64)>,
     idle_rx: Mutex<Option<mpsc::Receiver<(String, u64)>>>,
@@ -3847,6 +2099,7 @@ impl SessionHub {
             live_summaries,
             session_configs: Arc::new(Mutex::new(HashMap::new())),
             watch_tx,
+            extensions: Arc::default(),
             attention: Arc::new(AttentionTracker::new()),
             idle_tx,
             idle_rx: Mutex::new(Some(idle_rx)),
@@ -4759,6 +3012,7 @@ impl SessionHub {
 
         let seq = self.next_session_seq.fetch_add(1, Ordering::Relaxed);
         let now_ms = current_unix_ms();
+        let source_workspace = workspace_path.clone();
         let forked_session_id = format!("sess_{}_{seq}", self.allocator.host_boot_id);
 
         let (
@@ -4816,7 +3070,8 @@ impl SessionHub {
         };
         let new_native_id = match self
             .harness_port
-            .fork_thread(
+            .fork_from_workspace(
+                source_workspace,
                 HarnessLaunchSpec {
                     harness_id: src_record.harness_id.clone(),
                     workspace_path: target_ws_path.clone(),
@@ -4830,6 +3085,17 @@ impl SessionHub {
             Err(err) => {
                 if let Some(ref wt_path) = created_wt_cleanup_path {
                     let _ = self.worktree_port.remove_worktree(wt_path).await;
+                }
+                if err == ContractErrorCategory::CapabilityUnsupported {
+                    let (reply, done) = oneshot::channel();
+                    if handle
+                        .tx
+                        .send(ActorCommand::RefreshFork { reply })
+                        .await
+                        .is_ok()
+                    {
+                        let _ = done.await;
+                    }
                 }
                 return Err(err);
             }
@@ -5263,6 +3529,7 @@ impl SessionHub {
             retained_override_session_options,
             idle_warning: None,
             sequencer,
+            publisher: crate::domain::extensions::Publisher::default(),
             anchor_created_at_ms: HashMap::new(),
             allocator: Arc::clone(&self.allocator),
             replay_ring: ReplayRing::new(self.replay_ring_capacity, self.replay_ring_max_bytes),
@@ -5304,6 +3571,7 @@ impl SessionHub {
             hot_signal: None,
             attaching: attaching.clone(),
             watch_tx: Arc::clone(&self.watch_tx),
+            extensions: Arc::clone(&self.extensions),
             attention: Arc::clone(&self.attention),
         };
         if let Ok(mut summaries) = self.live_summaries.lock() {
@@ -5526,5 +3794,16 @@ mod prompt_delivery_tests {
         assert_eq!(pending.err(), Some(ActorCallError::ActorClosed));
         drop(inbox);
         assert_eq!(send().await.err(), Some(ActorCallError::ActorClosed));
+    }
+}
+
+impl SessionHub {
+    /// 由节点装配阶段一次性绑定。
+    #[must_use]
+    pub fn attach_extensions(&self, broadcast: Arc<crate::domain::extensions::Broadcast>) -> bool {
+        self.extensions.set(broadcast).is_ok()
+    }
+    pub(crate) fn extensions(&self) -> Option<Arc<crate::domain::extensions::Broadcast>> {
+        self.extensions.get().cloned()
     }
 }

@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use auriga_contract::{
+use auriga_protocol::{
     AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
     ContractErrorCategory, DeltaMergeMode, DeviceApproveParams, DeviceAssertion,
     DeviceRevokeParams, DisconnectReason, EmptyCommandParams, HelloFrame, KeyProtectionLevel,
@@ -1620,7 +1620,7 @@ impl crate::ports::remote_gateway::RemoteGatewayPort for MockToggleRemotePort {
                 req.listen_addr
                     .unwrap_or_else(|| "127.0.0.1:9443".to_owned()),
             );
-            g.tls_mode = Some(auriga_contract::RemoteTlsProvisioningModeWire::SelfSignedSpkiPinned);
+            g.tls_mode = Some(auriga_protocol::RemoteTlsProvisioningModeWire::SelfSignedSpkiPinned);
             if g.tls_spki_fingerprint.is_none() {
                 g.tls_spki_fingerprint = Some("aa".repeat(32));
             }
@@ -1900,7 +1900,7 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
     use crate::domain::trust::{
         PairingPollError, PairingSubmitError, PendingPairingRegistry, ct_eq,
     };
-    use auriga_contract::{
+    use auriga_protocol::{
         PairingRequestDecideParams, PairingRequestStatusWire, RemoteEnableParams,
         RemotePairingCodeParams,
     };
@@ -2297,7 +2297,7 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
 #[allow(clippy::too_many_lines)]
 async fn trst_009_pairing_role_downgrade_matrix_and_escalation_guard() {
     use crate::domain::trust::{PendingPairingRegistry, resolve_pairing_granted_role};
-    use auriga_contract::{
+    use auriga_protocol::{
         PairingRequestDecideParams, PairingRequestStatusWire, RemoteEnableParams,
         RemotePairingCodeParams,
     };
@@ -2870,7 +2870,7 @@ async fn trst_009_pairing_role_downgrade_matrix_and_escalation_guard() {
 #[tokio::test]
 #[allow(clippy::similar_names, clippy::too_many_lines)]
 async fn trst_007_push_target_self_binding_random_id_tamper_and_cascade() {
-    use auriga_contract::PushTargetRegisterParams;
+    use auriga_protocol::PushTargetRegisterParams;
     use hpke::{Kem as _, Serializable as _, kem::DhP256HkdfSha256};
 
     use crate::domain::ops::{CommandDurability, command_durability};
@@ -3474,7 +3474,7 @@ async fn trst_007_push_target_self_binding_random_id_tamper_and_cascade() {
 #[tokio::test]
 #[allow(clippy::similar_names, clippy::too_many_lines)]
 async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
-    use auriga_contract::{
+    use auriga_protocol::{
         ApprovalDecideParams, AttentionUrgency, FEATURE_ATTENTION_DIGEST_HPKE_V1,
         FEATURE_PUSH_TARGET_BINDING_V1, PermissionDecisionInput, PushTargetRegisterParams,
         SessionArchiveParams, SessionCreateParams, SessionDeleteHardParams, SessionPromptParams,
@@ -3613,7 +3613,7 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
 
     async fn recv_attention_update(
         rx: &mut mpsc::Receiver<ServerFrame>,
-    ) -> Vec<auriga_contract::AttentionDigestEnvelope> {
+    ) -> Vec<auriga_protocol::AttentionDigestEnvelope> {
         match tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
             Ok(Some(ServerFrame::WatchUpdate {
                 state: WatchState::AttentionDigest(envs),
@@ -4190,36 +4190,36 @@ impl crate::ports::snapshot::StorageMaintenancePort for MockStorageMaintenancePo
     fn query_storage_stats(
         &self,
         archived_session_ids: &[String],
-    ) -> Result<auriga_contract::StorageStatsResult, ContractErrorCategory> {
+    ) -> Result<auriga_protocol::StorageStatsResult, ContractErrorCategory> {
         self.stats_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(auriga_contract::StorageStatsResult {
+        Ok(auriga_protocol::StorageStatsResult {
             control_db_bytes: 2048,
             transcript_db_bytes: 8192,
             eligible_archived_sessions: u64::try_from(archived_session_ids.len()).unwrap_or(0),
-            native_harness_dirs: vec![auriga_contract::NativeHarnessStorageRef {
+            native_harness_dirs: vec![auriga_protocol::NativeHarnessStorageRef {
                 harness_id: "codex".to_owned(),
                 display_path: Some(r"C:\Users\secret\.codex".to_owned()),
                 byte_len: 4096,
                 file_count: 10,
                 truncated: false,
             }],
-            ..auriga_contract::StorageStatsResult::default()
+            ..auriga_protocol::StorageStatsResult::default()
         })
     }
 
     fn compact_cold_history(
         &self,
         archived_session_ids: &[String],
-        _params: auriga_contract::StorageCompactColdParams,
-    ) -> Result<auriga_contract::StorageCompactColdResult, ContractErrorCategory> {
+        _params: auriga_protocol::StorageCompactColdParams,
+    ) -> Result<auriga_protocol::StorageCompactColdResult, ContractErrorCategory> {
         self.compact_calls.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut guard) = self.last_compact_archived.lock() {
             *guard = archived_session_ids.to_vec();
         }
-        Ok(auriga_contract::StorageCompactColdResult {
+        Ok(auriga_protocol::StorageCompactColdResult {
             compacted_items: 4,
             compacted_sessions: u64::try_from(archived_session_ids.len()).unwrap_or(0),
-            ..auriga_contract::StorageCompactColdResult::default()
+            ..auriga_protocol::StorageCompactColdResult::default()
         })
     }
 }
@@ -4228,7 +4228,7 @@ impl crate::ports::snapshot::StorageMaintenancePort for MockStorageMaintenancePo
 #[allow(clippy::too_many_lines)]
 async fn cstr_storage_ops_four_role_rbac_path_redaction_and_ephemeral_durability() {
     use crate::domain::ops::{CommandDurability, command_durability};
-    use auriga_contract::{
+    use auriga_protocol::{
         HostBackupCreateParams, StorageCompactColdParams, StorageCompactColdResult,
         StorageStatsResult,
     };
@@ -4484,6 +4484,23 @@ async fn cstr_storage_ops_four_role_rbac_path_redaction_and_ephemeral_durability
             .as_slice(),
         &["sess-arch-old".to_owned()]
     );
+
+    for unauthorized in [&admin_grant, &client_grant, &notifier_grant] {
+        let command = CommandPayload::ReadOnlyExtension(auriga_protocol::ExtensionCommand {
+            node_id: app.config().node_id.clone(),
+            extension_id: "counter".into(),
+            operation: auriga_protocol::ExtensionOp::Status,
+            kind: None,
+        });
+        assert!(matches!(
+            app.execute_idempotent_command(unauthorized, "ext-denied", command)
+                .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+    }
 
     for (idx, forbidden) in [
         CommandPayload::HostDoctor(EmptyCommandParams {}),

@@ -13,11 +13,10 @@
 //!
 //! # 编译期物理隔离保证
 //!
-//! - **Cargo 依赖图隔离**：本 Crate 在依赖层级上**仅依赖纯契约包 `auriga-contract`**，
-//!   完全不依赖 `auriga-control-plane`、`auriga-host`、`auriga-platform`、`auriga-harness-driver` 或 `auriga-transcript`
-//!   （由 `crates/host/tests/workspace_dependency_rules.rs` 基于 `cargo metadata` 校验传递闭包），从依赖图根源杜绝触碰本机 Owner 令牌或数据库句柄。
-//! - **闭合远程范围映射**：[`RemotePeerRole`] 在类型结构上仅可映射为 [`AccessScope::RemoteClient`]
-//!   或 [`AccessScope::RemoteNotifier`]，不存在映射为 `LocalOwner` 的分支。
+//! - **Cargo 依赖图隔离**：本 Crate 在依赖层级上**仅依赖纯契约包 `auriga-protocol`**，
+//!   完全不依赖 `auriga-control-plane`、`auriga-node`、`auriga-platform`、`auriga-harness-protocol` 或 `auriga-transcript-store`
+//!   （由 `crates/node/tests/workspace_dependency_rules.rs` 基于 `cargo metadata` 校验传递闭包），从依赖图根源杜绝触碰本机 Owner 令牌或数据库句柄。
+//! - 对端角色取自信任闸门的认证结果，仅校验握手形态；授权范围由宿主在 Welcome 中下发。
 
 pub mod server;
 pub mod tls;
@@ -26,13 +25,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use auriga_contract::{
-    AccessScope, BLOB_HTTP_PREFIX, ClientFrame, ContractErrorCategory, DeviceAssertion, HelloFrame,
-    PairingRequestStatusWire, ServerFrame,
+use auriga_protocol::{
+    BLOB_HTTP_PREFIX, ClientFrame, ContractErrorCategory, DeviceAssertion, HelloFrame, ServerFrame,
 };
 use tokio::sync::mpsc;
 
-pub use auriga_contract::RemotePeerRole;
+pub use auriga_protocol::RemotePeerRole;
 pub use server::{RunningRemoteGateway, start_remote_gateway};
 pub use tls::{
     ProvisionedTlsMaterials, TlsIdentitySigner, build_self_signed_tls_config,
@@ -41,12 +39,12 @@ pub use tls::{
 
 /// 外部原生客户端大载荷旁路读取路由前缀（设备 JWS 请求头鉴权，支持 HTTP `Range`）。
 pub const BLOB_ROUTE_PREFIX: &str = BLOB_HTTP_PREFIX;
+pub use auriga_protocol::sideband::{
+    PAIR_ROUTE_PATH, PAIR_ROUTE_PREFIX, RemoteBlobStagedOutcome, RemotePairingPollOutcome,
+    RemotePairingSubmitOutcome,
+};
 /// 远程 WSS 控制通道路径。
 pub const WS_ROUTE_PATH: &str = "/api/access/v1/ws";
-/// 2A 短期在线配对提交路径。
-pub const PAIR_ROUTE_PATH: &str = "/api/access/v1/pair";
-/// 2A 短期在线配对状态轮询前缀。
-pub const PAIR_ROUTE_PREFIX: &str = "/api/access/v1/pair/";
 /// 默认首帧 `Hello` / TLS 握手超时（5 秒）。
 pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// 默认服务端 WebSocket Ping 发送间隔（20 秒）。
@@ -54,7 +52,8 @@ pub const DEFAULT_WS_PING_INTERVAL: Duration = Duration::from_secs(20);
 /// 默认服务端心跳超时断开阈值（40 秒）。
 pub const DEFAULT_WS_PONG_TIMEOUT: Duration = Duration::from_secs(40);
 /// 远程 `/api/access/v1/blobs` 单附件上行硬上限（`16 MiB`）。
-pub const DEFAULT_MAX_BLOB_UPLOAD_BYTES: usize = 16 * 1024 * 1024;
+pub const DEFAULT_MAX_BLOB_UPLOAD_BYTES: usize =
+    auriga_protocol::sideband::DEFAULT_MAX_EPHEMERAL_BLOB_BYTES;
 /// 远程 `/api/access/v1/pair` 请求体硬上限（`8 KiB`）。
 pub const DEFAULT_MAX_PAIR_BODY_BYTES: usize = 8 * 1024;
 
@@ -207,18 +206,6 @@ pub struct RemoteBlobUploadInput {
     pub bytes: Vec<u8>,
 }
 
-/// 远程 `POST /api/access/v1/blobs` 暂存成功返回载荷。
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteBlobStagedOutcome {
-    /// 附件标识。
-    pub blob_id: String,
-    /// 写入字节数。
-    pub byte_len: u64,
-    /// 临时租约到期 Unix 毫秒时间戳。
-    pub expires_at_ms: i64,
-}
-
 /// 远程 `POST /api/access/v1/pair` 提交的配对申请载荷。
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,36 +218,6 @@ pub struct RemotePairingSubmitInput {
     pub role: String,
     /// 标准 Base64 编码的 P-256 SPKI DER 公钥。
     pub public_key_b64: String,
-}
-
-/// 远程 `POST /api/access/v1/pair` 返回载荷。
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemotePairingSubmitOutcome {
-    /// 分配的待审请求标识。
-    pub request_id: String,
-    /// 仅限申请端持有的状态轮询令牌。
-    pub poll_token: String,
-    /// 当前审核状态。
-    pub status: PairingRequestStatusWire,
-    /// 过期时间戳（Unix 毫秒）。
-    pub expires_at_ms: i64,
-}
-
-/// 远程 `GET /api/access/v1/pair/<requestId>` 轮询返回载荷。
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemotePairingPollOutcome {
-    /// 请求标识。
-    pub request_id: String,
-    /// 当前审核状态。
-    pub status: PairingRequestStatusWire,
-    /// 申请设备标识。
-    pub device_id: String,
-    /// 申请角色。
-    pub role: RemotePeerRole,
-    /// 过期时间戳（Unix 毫秒）。
-    pub expires_at_ms: i64,
 }
 
 /// 经宿主信任闸门准入的远程对端：账本登记的角色与对网关不透明的会话句柄。
@@ -277,7 +234,7 @@ impl<S> AdmittedRemotePeer<S> {
     ///
     /// 当 `role` 为 [`RemotePeerRole::Unknown`] 时按安全失败关闭原则返回 [`ContractErrorCategory::Unauthorized`]。
     pub fn try_new(role: RemotePeerRole, session: S) -> Result<Self, ContractErrorCategory> {
-        if role.granted_scope().is_none() || role.expected_client_kind().is_none() {
+        if role.expected_client_kind().is_none() {
             return Err(ContractErrorCategory::Unauthorized);
         }
         Ok(Self { role, session })
@@ -289,12 +246,6 @@ impl<S> AdmittedRemotePeer<S> {
         self.role
     }
 
-    /// 返回该对端被授予的权限范围（`Unknown` 角色返回 `None`，恒不可能是 `LocalOwner`）。
-    #[must_use]
-    pub const fn granted_scope(&self) -> Option<AccessScope> {
-        self.role.granted_scope()
-    }
-
     /// 取出宿主会话句柄，交由传输层绑定到共享通信入口。
     #[must_use]
     pub fn into_session(self) -> S {
@@ -302,7 +253,7 @@ impl<S> AdmittedRemotePeer<S> {
     }
 }
 
-/// 由远程网关自身定义、由顶层宿主 `auriga-host` 绑定控制面信任闸门实现的窄后端端口。
+/// 由远程网关自身定义、由顶层宿主 `auriga-node` 绑定控制面信任闸门实现的窄后端端口。
 ///
 /// 端口保持在传输层：只负责准入、旁路读写授权与配对窗口桥接，之后的命令、订阅与流全部经会话句柄
 /// 交给 `auriga_control_plane::ingress` 统一处理，不在本端口逐个镜像业务指令。
@@ -421,7 +372,7 @@ impl<B: RemoteBackend> RemoteGateway<B> {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use auriga_contract::{ClientKind, PROTOCOL_VERSION};
+    use auriga_protocol::{ClientKind, PROTOCOL_VERSION};
 
     use super::*;
 
@@ -584,7 +535,7 @@ mod tests {
         else {
             unreachable!("已登记客户端必须获准");
         };
-        assert_eq!(client.granted_scope(), Some(AccessScope::RemoteClient));
+        assert_eq!(client.role(), RemotePeerRole::Client);
         assert_eq!(client.into_session(), "phone");
 
         let Ok(relay) = gateway
@@ -598,7 +549,6 @@ mod tests {
             unreachable!("已登记中继必须获准");
         };
         assert_eq!(relay.role(), RemotePeerRole::Notifier);
-        assert_eq!(relay.granted_scope(), Some(AccessScope::RemoteNotifier));
 
         // 中继自报为协同客户端：账本角色与自报形态不符，拒绝。
         assert_eq!(

@@ -1,7 +1,7 @@
 //! 下行 ACP Harness 运行时端口（依赖反转边界）。
 //!
-//! `auriga-control-plane` 仅依赖本模块定义的窄端口与生命周期事件，不依赖 `auriga-harness-driver` 具体实现（见 ADR-0013）：
-//! - 生产环境由顶层 `auriga-host` 将 `auriga-harness-driver` 适配注入；
+//! `auriga-control-plane` 仅依赖本模块定义的窄端口与生命周期事件，不依赖 `auriga-harness-protocol` 具体实现（见 ADR-0013）：
+//! - 生产环境由顶层 `auriga-node` 将 `auriga-harness-protocol` 适配注入；
 //! - 控制面单元与并发测试注入确定性的假 Harness，可复现验证时序不变量。
 
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use auriga_contract::{
+use auriga_protocol::{
     ContractErrorCategory, DeltaMergeMode, ElicitationQuestionAnswerWire, ElicitationQuestionWire,
     ElicitationUrlAuthWire, FileDiffChangeKind, HarnessCapabilities, HarnessCatalogEntry,
     HarnessConfigRemoveParams, HarnessConfigRemoveResult, HarnessConfigUpdateParams,
@@ -321,7 +321,7 @@ pub enum HarnessStreamEvent {
         /// 脱敏展示标题或任务摘要。
         title: String,
         /// 子 Agent 当前运行状态。
-        status: auriga_contract::SubagentStatus,
+        status: auriga_protocol::SubagentStatus,
     },
     /// 指定子 Agent 单轮执行结束（仅 fail-close 该子会话下的待决审批，不影响其他树节点）。
     SubagentTurnFinished {
@@ -444,6 +444,16 @@ pub trait HarnessSessionHandle: Send + Sync {
     ///
     /// 由真实 `AcpHarnessSessionHandle` / `CodexHarnessSessionHandle` 覆写直查传输存活态；
     /// 测试占位桩保守默认返回 [`HarnessConnectionHealth::Ready`]。
+    /// 只在当前绑定不再接受模型配置时丢弃历史维持项，旧端保留原规则。
+    fn accepts_retained_model(&self) -> Option<bool> {
+        Some(true)
+    }
+    fn delivered_initial_config(&self) -> Option<SessionOptionPatch> {
+        None
+    }
+    fn reported_health(&self) -> Option<HarnessConnectionHealth> {
+        None
+    }
     fn connection_health(&self) -> HarnessConnectionHealth {
         HarnessConnectionHealth::Ready
     }
@@ -489,6 +499,11 @@ pub trait HarnessSessionHandle: Send + Sync {
     /// 默认返回 `false`（如标准 ACP 由底层会话持久落定，下次 `resume` 认原生回传绝不二次覆写回环）；
     /// 无独立持久化配置 RPC、仅靠后续 `turn/start` 透传回合级覆写的驱动（如 Codex App Server）返回 `true`。
     fn requires_runtime_config_reapply_on_resume(&self) -> bool {
+        false
+    }
+
+    /// 建连时已消费的显式配置是否仅驻留句柄。原生已持久化的创建参数不重放。
+    fn requires_initial_config_reapply_on_resume(&self) -> bool {
         false
     }
 
@@ -667,7 +682,7 @@ impl ExternalPreviewBudget {
             return false;
         }
         let text_cut = truncate_preview_text_utf8(&mut entry.text, self.max_item_text_bytes);
-        let wire_item = auriga_contract::ExternalPreviewItem {
+        let wire_item = auriga_protocol::ExternalPreviewItem {
             kind: entry.kind,
             text: entry.text,
             is_complete: entry.is_complete,
@@ -839,8 +854,41 @@ impl From<ContractErrorCategory> for RecoveryError {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeDeletion {
+    Deleted,
+    Archived,
+    NotDeleted,
+}
+
+/// 允许用户显式请求时确认的冷态操作。
+#[derive(Clone, Copy)]
+pub enum ColdOperation {
+    Fork,
+    Review,
+    Effort,
+}
+
 /// 控制面向下行 ACP 驱动发起调度的依赖反转端口。
 pub trait HarnessPort: Send + Sync {
+    /// 仅查询当前源绑定的有效能力，不能拉起驱动。
+    fn capabilities_for_binding(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _id: Option<&str>,
+    ) -> Option<HarnessCapabilities> {
+        None
+    }
+
+    /// None 沿用已有驱动的建连确认流程。
+    fn confirm_operation(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _id: Option<String>,
+        _operation: ColdOperation,
+    ) -> BoxFuture<'_, Result<Option<bool>, ContractErrorCategory>> {
+        Box::pin(async { Ok(None) })
+    }
     /// 在 `session_create` 阶段执行零子进程的目标 Harness 可用性前置校验。
     fn check_session_create_availability<'a>(
         &'a self,
@@ -918,6 +966,19 @@ pub trait HarnessPort: Send + Sync {
 
     /// 尽力请求下行 Harness 删除指定原生会话。默认返回 [`ContractErrorCategory::CapabilityUnsupported`]。
     /// `Ok(true)` 表示原生删除成功。仅归档或对端报告未删除时返回 `Ok(false)`。
+    fn delete_native_detailed(
+        &self,
+        spec: HarnessLaunchSpec,
+        id: String,
+    ) -> BoxFuture<'_, Result<NativeDeletion, ContractErrorCategory>> {
+        Box::pin(async move {
+            Ok(if self.delete_native_session(spec, id).await? {
+                NativeDeletion::Deleted
+            } else {
+                NativeDeletion::NotDeleted
+            })
+        })
+    }
     fn delete_native_session(
         &self,
         _spec: HarnessLaunchSpec,
@@ -985,6 +1046,14 @@ pub trait HarnessPort: Send + Sync {
     }
 
     /// 通过短连接请求从指定原生线程派生独立新原生线程（返回新 `native_session_id`）。
+    fn fork_from_workspace(
+        &self,
+        _source_workspace: String,
+        target: HarnessLaunchSpec,
+        id: String,
+    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+        self.fork_thread(target, id)
+    }
     fn fork_thread(
         &self,
         _spec: HarnessLaunchSpec,

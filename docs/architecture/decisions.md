@@ -41,7 +41,7 @@
 | [ADR-0020](#adr-0020-三平台-p-256-密钥保管1a-es256-jws-短时断言与-2a-本地强交互配对模型) | 密钥保管与设备配对 | 已采纳 | 本机密钥、签名断言与配对模型 |
 | [ADR-0021](#adr-0021-单端口-direct-tls-13-纯协议远程网关blobs-旁路鉴权与-2a-在线配对窗口) | 远程网关与在线配对 | 已采纳 | 同端口 TLS、Blob 旁路与配对窗口 |
 | [ADR-0022](#adr-0022-桌面首次启动二选一引导纯远程模式多节点连接池与方案-a-网络路由探活) | 桌面首次引导与多节点 | 部分被取代 | ADR-0027 取代第 1 条，连接池、探活和客户端内核保留 |
-| [ADR-0023](#adr-0023-非对称混合双轨控制面与多方言驱动底座) | 多方言驱动底座 | 部分被取代 | ADR-0026 取代熔断、并发门控和短时读池，另见 ADR-0028、ADR-0029 |
+| [ADR-0023](#adr-0023-非对称混合双轨控制面与多方言驱动底座) | 多方言驱动底座 | 部分被取代 | ADR-0026 取代熔断、并发门控和短时读池，ADR-0038 调整目标包划分，另见 ADR-0028、ADR-0029 |
 | [ADR-0024](#adr-0024-milestone-5-协议演进策略复评维持-protocol_version--1-严格相等与-features-加法能力协商) | 协议版本复评 | 已采纳 | 延续 ADR-0007 的版本与能力协商策略 |
 | [ADR-0025](#adr-0025-公开协议-json-schema-单一真源导出与本地确定性模拟协议探针-auri-probe-隔离决策) | 协议 Schema 与探针 | 已采纳 | 契约导出和隔离联调 |
 | [ADR-0026](#adr-0026-纯粹对接原则与双生命周期-harnessdescriptor-标准接入规范) | 双生命周期驱动接入 | 已采纳 | ADR-0028、ADR-0029 细化保活与插件边界 |
@@ -53,10 +53,14 @@
 | [ADR-0032](#adr-0032-会话卸载与原生恢复能力) | 会话卸载与原生恢复 | 已采纳 | 限定 ADR-0017 中的透明唤醒范围 |
 | [ADR-0033](#adr-0033-桌面工作台重构采用-vue-3) | Vue 3 工作台重构 | 已采纳 | 目标选型，ADR-0019 的旧入口基线仍适用 |
 | [ADR-0034](#adr-0034-vue-工作台的操作状态与后端通信边界) | Vue 操作、状态与通信 | 已采纳 | 适用于 ADR-0033 的目标架构 |
-| [ADR-0035](#adr-0035-桌面长期界面偏好由本机-rust-宿主管理) | 本机宿主管理界面偏好 | 已被取代 | ADR-0038 |
+| [ADR-0035](#adr-0035-桌面长期界面偏好由本机-rust-宿主管理) | 本机宿主管理界面偏好 | 已被取代 | ADR-0042 |
 | [ADR-0036](#adr-0036-vue-工作台配套技术选型) | Vue 配套技术选型 | 已采纳 | 适用于 ADR-0033，依赖准入另行核对 |
 | [ADR-0037](#adr-0037-缺陷防复发随修复落实) | 缺陷防复发 | 已采纳 | 局部修订 ADR-0028，随修复落实 |
-| [ADR-0038](#adr-0038-桌面界面偏好由前端本地保存) | 桌面界面偏好 | 已采纳 | 取代 ADR-0035 |
+| [ADR-0038](#adr-0038-后端分层复用与扩展边界) | 后端分层复用与扩展边界 | 已采纳 | 目标架构，按迁移阶段更新工作区门禁 |
+| [ADR-0039](#adr-0039-可信只读扩展的接收确认与持久化去重) | 可信只读扩展的接收确认与持久化去重 | 已采纳 | 接收确认边界与框架去重 |
+| [ADR-0040](#adr-0040-节点业务数据留在所属节点) | 节点业务数据留在所属节点 | 已采纳 | 限定多节点展示与本机偏好的持久化范围 |
+| [ADR-0041](#adr-0041-会话历史与执行记录的粒度及生命周期) | 会话历史与执行记录的粒度及生命周期 | 已采纳 | 按稳定条目保存执行过程，回退裁剪有效历史 |
+| [ADR-0042](#adr-0042-桌面界面偏好由前端本地保存) | 桌面界面偏好 | 已采纳 | 取代 ADR-0035 |
 
 ## ADR-0001 远程权限范围以信任账本为准，准入统一经 `TrustGate`
 
@@ -297,7 +301,7 @@
   3. `crates/control-plane/src/` 顶层平铺了入口、领域与抽象端口模块，且连接授权凭证 `ConnectionGrant` 置于上层 `gateway.rs` 中，导致下层 `trust.rs` 反向依赖 `gateway.rs`，违背 ADR-0013 的单向分层约束。
   4. `ClientKind` 枚举沿用早期 `DesktopWorkbench` / `LocalCli` / `ExternalClient` / `NotifierRelay` 命名，桌面工作台以远程客户端身份连接其他节点时被迫自报为“外部客户端（`ExternalClient`）”。
 - **决策**：
-  1. **目录短名 + 统一品牌包名空间，保留 `auri` CLI**：Rust 工作区物理目录保持 `crates/<短名>`（含 Milestone 1 的 `crates/platform`），Cargo `[package] name` 统一采用 `auriga-*` 前缀（`auriga-contract`、`auriga-platform`、`auriga-harness-driver`、`auriga-transcript`、`auriga-control-plane`、`auriga-remote-gateway`、`auriga-host`），管理与应急 CLI 二进制名保持为 `auri`；前端工作区包名统一改为 `@auriga/contract-client` 与 `@auriga/desktop-workbench`（根工作区为 `@auriga/clients-workspace`）。
+  1. **目录短名 + 统一品牌包名空间，保留 `auri` CLI**：Rust 工作区物理目录保持 `crates/<短名>`（含 Milestone 1 的 `crates/platform`），Cargo `[package] name` 统一采用 `auriga-*` 前缀（`auriga-protocol`、`auriga-platform`、`auriga-harness-protocol`、`auriga-transcript-store`、`auriga-control-plane`、`auriga-remote-gateway`、`auriga-host`），管理与应急 CLI 二进制名保持为 `auri`；前端工作区包名统一改为 `@auriga/contract-client` 与 `@auriga/desktop-workbench`（根工作区为 `@auriga/clients-workspace`）。
   2. **消除双 `gateway` 重名**：顶层保留唯一边缘网关 `auriga-remote-gateway`；控制面内部协议分发与流缓冲合并入口重命名为 `ingress`（`crates/control-plane/src/ingress/`）。
   3. **控制面目录按单向分层物理归位，斩断反向依赖**：`crates/control-plane/src/` 按 ADR-0013 组织为 `ingress/`（协议入口与 `IndexedStreamCoalescer`）→ `domain/`（`trust`、`session_hub`、`ops`；Milestone 1 引入用例编排时增设 `app/` 层）→ `ports/`（`control_store`、`snapshot`、`harness` 窄端口）；将 `ConnectionGrant` 迁入 `domain::trust` 并将构造函数从 `pub(crate)` 收紧为 `pub(in crate::domain::trust)`，消除 `trust` 对上层的反向引用。
   4. **`ClientKind` 按通道角色对称命名**：趁第一个正式版本发布前（ADR-0007）将 `ClientKind` 收敛为 `LocalWorkbench`、`LocalAdminCli`、`RemoteSessionClient`（统一涵盖远程连接的桌面工作台与外部移动端 App）、`RemoteNotifierRelay`。
@@ -311,7 +315,7 @@
 - **状态**：已实现（2026-12-03）
 - **背景**：M3-1 将桌面工作台正式并入主架构。需要明确桌面进程与后台守护进程的默认连接拓扑、大体积附件传输与下行渲染的安全隔离边界，以及消除 Tauri v2 依赖图中的隐性弱 Copyleft 传染风险与跨内核 UI 工具链差异。
 - **决策**：
-  1. **桌面壳隔离特性与 `AttachedOwnerPipe` 默认拓扑**：在 `crates/host` 新增可选特性 `desktop-shell` 与独立二进制 `auri-desktop`，保持默认无头 `auri` 零 GUI 依赖传递；桌面壳启动后默认探测同用户数据目录 `LocalOwnerEndpoint`，未就绪时无 Shell 拉起同目录 `auri daemon` 并经受托路径白名单核验取得 `LocalOwner`（同时保留 `InProcessHost` 备选通道供后续评估）；关窗不中断后台活跃 `Run`，并由 `query_close_guard` 与异常失联事件承担提醒与故障报告（严禁私自删除 `host.lock`）。
+  1. **桌面壳隔离特性与 `AttachedOwnerPipe` 默认拓扑**：在 `crates/node` 新增可选特性 `desktop-shell` 与独立二进制 `auri-desktop`，保持默认无头 `auri` 零 GUI 依赖传递；桌面壳启动后默认探测同用户数据目录 `LocalOwnerEndpoint`，未就绪时无 Shell 拉起同目录 `auri daemon` 并经受托路径白名单核验取得 `LocalOwner`（同时保留 `InProcessHost` 备选通道供后续评估）；关窗不中断后台活跃 `Run`，并由 `query_close_guard` 与异常失联事件承担提醒与故障报告（严禁私自删除 `host.lock`）。
   2. **可执行路径白名单 + `LocalBlobIngressEndpoint` + 封闭 `auriga-blob`**：`HeadlessHost` 仅将先规范化 `current_exe()` 后同级的官方 `auri-desktop` 纳入 `TrustGate` 受托白名单，未授权进程即使自报 `LocalWorkbench` 亦统一降权为 `LocalAdmin` 且受管子进程树被 `LocalOwnerListener` 拒绝；大体积临时附件走 `LocalBlobIngressEndpoint`（短标签 `b-{hash:016x}`、忽略客户端自报 `ownerClientId`、写令牌由 `TrustGate` 权威签发）；桌面主窗口启用零内联/零外部连接 CSP、最小 `capabilities` 权限白名单与仅放行当前平台 `MAIN_ORIGIN` 主窗口的 `auriga-blob`（魔数 MIME 白名单判定、主动载荷降级 `text/plain`、`open_readonly_share_delete` 与 `206 Range` 读完）。
   3. **冷启动优先监听与异步单次 `LoginEnvProvider`**：`HeadlessHost::start` 先绑定本机控制与旁路监听，再于后台通过 `OnceCell` 单次预热脱敏登录环境快照（3 秒有界超时回退 + 五步停机取消回收），`HostDoctor` 改为异步探针模型。
   4. **零运行时 `MPL-2.0` 供应链 A 方案与双包/双内核前端基线**：锁定 `tauri = "=2.13.0"`（裁剪默认特性）与 `tauri-build = "=2.8.0"`，通过根 `[patch.crates-io]` 中的 `patches/dirs-sys/` 消除 `option-ext`，在 `deny.toml` 精确登记构建期四包 `MPL-2.0` 例外并在 `workspace_dependency_rules.rs` 对六大桌面目标实施运行时闭包静态清零守卫；`@auriga/clients-workspace` 回归 TypeScript `5.8.x`、在 `@auriga/desktop-workbench` 引入 SolidJS + `@kobalte/core` + `eslint-plugin-solid`、`vite`（`dist/web/`）与 `tsc`（`dist/main.js`）分离构建并落地五道跨桌面 WebView 样式防线与 Playwright `chromium` + `webkit` 自动化回归门禁。
@@ -338,7 +342,7 @@
 - **背景**：Milestone 4 第二纵向切片（`m4-remote-gateway-and-tls`）需要将远程纯协议接入从关闭占位（ADR-0001 / ADR-0020）升级为可在运行中宿主上按需热开启的真实 Direct TLS 1.3 单端口网络网关：既要在无 CA 依赖的前提下借助 SPKI 公钥固定实现开箱即用抗中间人接入，又必须严守零静态网页、`auriga-remote-gateway` 仅依赖 `auriga-contract` 的传递依赖隔离、以及设备角色严格只取自信任账本的原则。
 - **决策**：
   1. **Direct TLS 1.3 Only + `TlsIdentitySigner` 节点自签固定与自定义证书**：在 `auriga-remote-gateway` 显式锁定 `rustls`（`ring` 后端、关闭 `tls12` 与 `aws-lc-rs`）与 `rcgen`/`der`；默认 `SelfSignedSpkiPinned` 通过 `TlsIdentitySigner` 桥接宿主不可导出 P-256 节点密钥并覆写 `SubjectPublicKeyInfo`，使服务端叶证书 SPKI 指纹恒等于节点 `identity_fingerprint`；可选 `CustomCertificate` 要求成对规范化加载 PEM 证书链/私钥并严格提取叶证书 SPKI 指纹用于验签绑定。
-  2. **单端口 `hyper` HTTP/1.1 + WSS 控制与双端旁路路由，零静态网页**：默认保持 `LocalOnlyDisabled`，经 `RemoteGatewayPort` 热插拔开关（`remote_status` / `remote_enable` / `remote_disable`）绑定单 TCP 端口提供三条纯协议路径：`/api/access/v1/ws`（5s 握手超时、`256 KiB` 帧硬上限、`open_pre_authenticated_channel` 注册后二次复核防撤销竞态、Ping/Pong 心跳超时 `Goodbye(HeartbeatTimeout)`）、`/api/access/v1/blobs`（先完成设备 `scope == "blob"` JWS 与写权预检 `authorize_blob_write` 再读取体、共享无条件模块 `crates/host/src/blob_read.rs` 执行 `2 MiB` 上限/`Range`/SVG 强降级 `text/plain`、`16 MiB` 分块流式上传中止）、`/api/access/v1/pair`（`8 KiB` 请求上限）；其余任何路径一律返回 `404`/`405` 且零 HTML/JS/CSS 响应。
+  2. **单端口 `hyper` HTTP/1.1 + WSS 控制与双端旁路路由，零静态网页**：默认保持 `LocalOnlyDisabled`，经 `RemoteGatewayPort` 热插拔开关（`remote_status` / `remote_enable` / `remote_disable`）绑定单 TCP 端口提供三条纯协议路径：`/api/access/v1/ws`（5s 握手超时、`256 KiB` 帧硬上限、`open_pre_authenticated_channel` 注册后二次复核防撤销竞态、Ping/Pong 心跳超时 `Goodbye(HeartbeatTimeout)`）、`/api/access/v1/blobs`（先完成设备 `scope == "blob"` JWS 与写权预检 `authorize_blob_write` 再读取体、共享无条件模块 `crates/node/src/blob_read.rs` 执行 `2 MiB` 上限/`Range`/SVG 强降级 `text/plain`、`16 MiB` 分块流式上传中止）、`/api/access/v1/pair`（`8 KiB` 请求上限）；其余任何路径一律返回 `404`/`405` 且零 HTML/JS/CSS 响应。
   3. **动态上下文验签与内存有界 2A 在线配对窗口**：扩展 `DeviceSignatureVerifier::verify_with_context` 绑定动态活跃 TLS SPKI 指纹与 `"ws"`/`"blob"` 作用域（错域或错指纹不污染防重放滑窗）；在控制面落地有界 `PendingPairingRegistry`（32 字节安全随机 `pairingToken` 常量时间比对、滑窗限流、`Pending <= 8` 与 64 条终态轮询缓存分离、防死锁 `device_approve_holding_lock` 先落签名账本再转态），配对审批后轮询仅暴露 `pollToken` 对应单条终态，`PairingRequestsList` 绝不回传 `pollToken`/`pairingToken`。
   4. **交互式 CLI 运维确认、五步停机排空与全链路脱敏**：交付 `auri remote status | enable | disable | pairing-code` 与互斥 `auri device pending` / `auri device approve --request-id <ID>`；`remote enable` 强制检验真实 TTY、回显监听地址/TLS 模式/分组指纹并精确输入 `"ENABLE"`（物理禁 `--yes`/`--force`）；宿主五步停机 Step 1 立即 `stop_accepting()`、Step 2 向活跃远程 WSS 下发 `Goodbye(HostShutdown)` 并 `drain_and_close()` 彻底释放监听端口；`logging.rs` 增补对 `auriga-pair:v1:`、`pairingToken`、`pollToken`、`X-Auriga-Poll-Token` 与 RSA PEM 私钥的脱敏截断。
 - **影响**：
@@ -352,7 +356,7 @@
 - **背景**：Milestone 4 第三纵向切片（`m4-desktop-multinode-and-remote-mode`）需要将 `auri-desktop` 与桌面前端从 M3 的“单本机必附着”模式升级为可同时协同多台远程宿主（且在零本机安装需求下以纯远程形态运行）的跨平台客户端；同时需要解决休眠唤醒与系统网络切换造成的半开死连接僵死问题，而不引入额外网络监听依赖或污染默认无头 `auri` 依赖闭包。
 - **决策**：
   1. **零本机残留首次引导与按需热切回本机（`OptionalLocalClientSlot` + `desktop_client.json`）**：未配置工作目录优先进入 `pending_mode_choice`（老用户存在历史 `control.db` 或 CI 传入 `--smoke-exit-after-ready` 维持 `local_host`），支持 `--mode local-host | remote-only` 覆盖运行期而不覆写持久化配置；`remote_only` 严禁创建本机锁/库/`blobs/`、`auri daemon` 与提前生成桌面密钥；用户切回本机时经 `OptionalLocalClientSlot` 遗传主窗口回调立即拉起/附着并踢除同 `nodeId` 远程连接（`self_loopback`）。
-  2. **Rust 侧多节点 `RemoteNodePool` 与零凭据隔离**：仅将已锁定的 `rustls`/`tokio-tungstenite`/`hyper` 客户端栈以 `optional = true` 挂载至 `crates/host` `desktop-shell` 特性；`KeyPurpose::DesktopDevice` 独立签发 `sign_jws_es256`、`RemoteNodePool` 严格执行 Direct TLS 1.3 Only SPKI 恒定时间固定、`256 KiB` WSS 硬限、`https://`/`wss://` 2A 配对提交且 `pollToken` 严禁持久化与跨 IPC 暴露；仅 `network_unreachable` 执行有界指数退避重连，`tls_spki_mismatch`/`self_loopback`/`auth_rejected`/`protocol_incompatible` 重连计数严格归零；`auriga-blob` 支持 `/nodes/<nodeId>/<blobId>`（`2 MiB` 流式截断、MIME 白名单、offset-0 魔数复检与零明文落盘），上行附件经 `x-auriga-node-id` 定向分流。
+  2. **Rust 侧多节点 `RemoteNodePool` 与零凭据隔离**：仅将已锁定的 `rustls`/`tokio-tungstenite`/`hyper` 客户端栈以 `optional = true` 挂载至 `crates/node` `desktop-shell` 特性；`KeyPurpose::DesktopDevice` 独立签发 `sign_jws_es256`、`RemoteNodePool` 严格执行 Direct TLS 1.3 Only SPKI 恒定时间固定、`256 KiB` WSS 硬限、`https://`/`wss://` 2A 配对提交且 `pollToken` 严禁持久化与跨 IPC 暴露；仅 `network_unreachable` 执行有界指数退避重连，`tls_spki_mismatch`/`self_loopback`/`auth_rejected`/`protocol_incompatible` 重连计数严格归零；`auriga-blob` 支持 `/nodes/<nodeId>/<blobId>`（`2 MiB` 流式截断、MIME 白名单、offset-0 魔数复检与零明文落盘），上行附件经 `x-auriga-node-id` 定向分流。
   3. **三平台零新依赖网络路由变动监听与方案 A+ 四源单飞探活**：在 `auriga-platform::net_watch` 复用已锁定 `windows-sys`/`libc` 实现 `NetworkChangeWatcher`（Windows `NotifyIpInterfaceChange` + `NotifyRouteChange2` 先撤销注册再 `join()` 防 UAF、Linux `AF_NETLINK` + `pipe2`、macOS `PF_ROUTE` + `pipe` + `fcntl`，`300 ms` 防抖合并及受限环境优雅降级）；桌面连接池串联 `net_watch`、墙钟跳变（含时间回拨守卫）、`desktop_probe_remote_connections`（联动前端 `online`/`focus`/`visibilitychange` 节流）及 `15s` 常规心跳四路 single-flight 并发发一轮 `2s` Ping，健康节点零中断复用、半开连接秒级断开重连。
   4. **两包纯协议多节点内核与受控远程运维界面**：`@auriga/contract-client` 落地零 DOM/Tauri 的 `MultiNodeSessionManager`；`@auriga/desktop-workbench` 新增引导弹窗、纯远程引导空态、按 `nodeId` 分组会话树、屏蔽 `pairingToken` DOM 残留的配对向导，以及对齐真实 `auriga-contract`（`127.0.0.1:0` 默认值 + `desktop_inspect_tls_cert` 自定义 PEM 预检、短期配对码生成复制、2A 审批与设备撤销）的 `HostOpsPanel` 远程运维区域（`RemoteNotifier` 保留至 M5）。
 - **影响**：
@@ -361,13 +365,15 @@
 
 ## ADR-0023 非对称混合双轨控制面与多方言驱动底座
 
+- **修订**　[ADR-0038](#adr-0038-后端分层复用与扩展边界) 调整重构目标中的包数量和运行适配层归属。现行七包约束持续到相应迁移落地。
+
 - **状态**：已接受（2026-12-05，随 `harness-transport-and-multi-driver-spi` 实施）
 - **修订**：其中“风控熔断/并发信号量与独立 `ShortTtlReadPool`”部分已被 [ADR-0026](#adr-0026-纯粹对接原则与双生命周期-harnessdescriptor-标准接入规范) 取代并清理（`read_pool.rs` 已物理移除）；7-Crate 单向依赖边界、`Native` / `StandardAcp` 模型与跨轨隔离规则继续有效；另经 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 进一步收口：`DriverTrack::Auto` 已物理清退，L3 演进为「通用 ACP 默认引擎 + `DriverPluginRegistry` 逻辑插件注册中心」与静态绝对二分选路；2026-12-11 由 [ADR-0029](#adr-0029-多驱动插件化-spi-与-l2l3-方言内核拓扑分层治理) 将原 `watchdog.rs` / `blob_bridge.rs` / `drivers/{acp_backend,codex_app_server_backend}.rs` 进一步拆分为 `registry.rs`、`kernel/`、`topology/` 与独立不可横引的 `drivers/{acp,codex}/`。
-- **背景**：在既有的单向 7-Crate 架构下，`crates/harness-driver` 与 `crates/host/src/harness_adapter.rs` 仍与单一标准 ACP 深度耦合，无法隔离新协议状态机演化风险（如后续直连 `codex app-server`、`pi --mode rpc`、`claude stream-json` 及 `agy acp` 并发/风控守卫），也尚未完整收口看门狗审批有限超时、非阻塞软取消兜底、ANSI 免疫委托预筛以及基于 `session_blob_refs` 的附件归属强校验。按治理规范须在不新增第 8 个 Crate 且零修改 `auriga-contract` 线上契约的前提下确立多协议 L1/L2/L3 边界。
+- **背景**：在既有的单向 7-Crate 架构下，`crates/harness-driver` 与 `crates/node/src/harness_adapter.rs` 仍与单一标准 ACP 深度耦合，无法隔离新协议状态机演化风险（如后续直连 `codex app-server`、`pi --mode rpc`、`claude stream-json` 及 `agy acp` 并发/风控守卫），也尚未完整收口看门狗审批有限超时、非阻塞软取消兜底、ANSI 免疫委托预筛以及基于 `session_blob_refs` 的附件归属强校验。按治理规范须在不新增第 8 个 Crate 且零修改 `auriga-contract` 线上契约的前提下确立多协议 L1/L2/L3 边界。
 - **决策**：
   1. **保持 7-Crate 单向依赖铁律，纵向切分四层职责**：不新增任何 Crate。L1 进程与 JSONL 传输底座（`crates/harness-driver/src/transport/{spawner,framing,router}`）与 L2 横向平铺协议方言引擎（`crates/harness-driver/src/engines/acp/` 等）仅依赖 `auriga-platform` 且零依赖 `auriga-contract`；错误模型去 ACP 命名化为 `DriverError`（附风控/鉴权提示 `DriverErrorHint`，保留 `AcpDriverError` 兼容别名）。
   2. **L1 严格分帧、方言开关与读线程原子钩子**：`transport/framing.rs` 严格仅按 `b'\n'` 切分（仅剥离紧邻单个 `b'\r'`，禁切 `U+2028`/`U+2029`）并在缓冲追加前执行 `4 MiB` 硬上限；`WireEnvelopeCodec::ALLOW_BLANK_LINES` 按方言显式开关（标准 JSON-RPC 2.0 设为 `false` 拒收空行）；`transport/router.rs` 泛化 `RpcCorrelationId::{U64, Str}`、`RpcTimeout::{Bounded, Unbounded}`、同锁在途审批计数 `watch` 与读线程同步钩子 `OnResponseSync`，保证 `ACP-INT-03` 与 `ACP-011` 原子语义。
-  3. **L3 宿主多驱动三段式门面、静态定轨与跨轨隔离**：将 `crates/host/src/harness_adapter.rs` 拆分为 `harness_adapter/{mod.rs, spi.rs, read_pool.rs, watchdog.rs, blob_bridge.rs, drivers/acp_backend.rs}`；门面按「统一守卫槽位（风控熔断/并发信号量/`Singleflight` 预留）→ `DriverTrack` 静态选路 → `HarnessDriverBackend`」流水线组织并在 `HeadlessHost::shutdown()` Step 3 排空资源；`DriverTrack::Auto` 仅在建连前静态定轨，严禁运行期报错静默跨轨回退并显式拦截跨轨原生会话标识；`ShortTtlReadPool<C>` 作为可选泛型池按需内部组合。
+  3. **L3 宿主多驱动三段式门面、静态定轨与跨轨隔离**：将 `crates/node/src/harness_adapter.rs` 拆分为 `harness_adapter/{mod.rs, spi.rs, read_pool.rs, watchdog.rs, blob_bridge.rs, drivers/acp_backend.rs}`；门面按「统一守卫槽位（风控熔断/并发信号量/`Singleflight` 预留）→ `DriverTrack` 静态选路 → `HarnessDriverBackend`」流水线组织并在 `HeadlessHost::shutdown()` Step 3 排空资源；`DriverTrack::Auto` 仅在建连前静态定轨，严禁运行期报错静默跨轨回退并显式拦截跨轨原生会话标识；`ShortTtlReadPool<C>` 作为可选泛型池按需内部组合。
   4. **标准 ACP 与原生方言双轨分流准则及安全闭环**：官方二进制第一方内置且能力完整者优先复用 `StandardAcp` 轨（如 `agy`、`gemini`、`opencode`、`goose`、`cursor`），依赖第三方桥接转译或原生控制面独占高阶能力者平铺接入 `Native` 轨（如 `codex app-server`、`pi --mode rpc`、`claude stream-json`）；同步落地 `TurnIdleWatchdog` 三元组超时（`harness_approval_timeout: Option<Duration>`）、两阶段非阻塞软取消后台强杀兜底、ANSI `\u001b` 免疫字节预筛 + last-wins `Visitor` 以及通过内部 `HarnessLaunchSpec.root_session_id` 与 `TranscriptStore` 强校验 `session_blob_refs` 归属。
 - **影响**：
   - `auriga-contract`、`auriga-platform`、`auriga-remote-gateway` 与前端工作台零改动，7-Crate 单向依赖图保持不变；
@@ -390,7 +396,7 @@
 - **状态**：已采纳（2026-12-05）
 - **背景**：随着 Milestone 5-1 落地外部推送中继与 HPKE 加密通知链路，独立外部移动端与中继项目需要跨语言消费 Auriga v1 客户端协议的结构定义，并希望在不配置任何外部 AI 凭据与第三方 CLI 的前提下本地联调完整配对、流式增量、子 Agent 审批、慢连接降级恢复与外部原生会话协议流。
 - **决策**：
-  1. **单一真源 JSON Schema（Draft 2020-12）**：在 `crates/contract/Cargo.toml` 仅于 `[dev-dependencies]` 引入 `schemars = "1.2.3"`（`default-features = false, features = ["derive", "std"]`），通过 `#[cfg_attr(test, derive(schemars::JsonSchema))]` 与 `TimelineGeneration`/21 个 `#[serde(other)]` 开放枚举的显式实现，在 `cargo test -p auriga-contract` 中产出并逐字门禁检验 `schemas/protocol/v1/auriga-protocol.v1.schema.json`；严格维持 `auriga-contract` 生产 `[dependencies]` 与 `auriga-remote-gateway` 零新增外部运行时依赖。
+  1. **单一真源 JSON Schema（Draft 2020-12）**：在 `crates/protocol/Cargo.toml` 仅于 `[dev-dependencies]` 引入 `schemars = "1.2.3"`（`default-features = false, features = ["derive", "std"]`），通过 `#[cfg_attr(test, derive(schemars::JsonSchema))]` 与 `TimelineGeneration`/21 个 `#[serde(other)]` 开放枚举的显式实现，在 `cargo test -p auriga-protocol` 中产出并逐字门禁检验 `schemas/protocol/v1/auriga-protocol.v1.schema.json`；严格维持 `auriga-protocol` 生产 `[dependencies]` 与 `auriga-remote-gateway` 零新增外部运行时依赖。
   2. **本地确定性模拟协议探针 `auri probe`**：在 `auriga-host` 新增 `ProbeHarnessPort: HarnessPort` 与隔离 CLI 子命令 `auri probe`，严格复用真实 `HeadlessHost`、`ControlPlaneApp`、`TrustGate`、`SqliteControlStore` 与 Direct TLS 1.3 `RemoteGateway`，仅替换下行驱动为进程内零 AI 凭据/零子进程确定性模拟驱动（覆盖标准 3-delta、`[PROBE_SUBAGENT_APPROVAL]`、`[PROBE_FAIL]`、`[PROBE_LAG]` `560` 帧驱逐 `512` 重放环及外部原生会话分页/预览/登记）；默认仅绑定 `127.0.0.1:0`（未显式传 `--allow-non-loopback` 拒绝非回环监听）、自动建删隔离临时目录、关闭硬件密钥偏好与注入空 `LoginEnvProvider`，并在五步停机后经 `RotatingLogWriter::close_and_disable` 释放日志句柄以保证 Windows/macOS/Linux 三平台目录清理。
 - **影响**：
   - 外部项目可直接消费仓内版本化 `schemas/protocol/v1/auriga-protocol.v1.schema.json` 与 `auri probe` 独立联调，无需逆向或引入多语言手工维护副本；
@@ -448,7 +454,7 @@
 ## ADR-0029 多驱动插件化 SPI 与 L2/L3 方言、内核、拓扑分层治理
 
 - **状态**：已采纳（2026-12-11，随 `multi-driver-plugin-architecture` 重构落地）
-- **背景**：在 [ADR-0023](#adr-0023-非对称混合双轨控制面与多方言驱动底座) 至 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 的持续演进后，`crates/harness-driver` 顶层 `elicitation.rs`/`error.rs` 仍残留特定厂商方言结构体与判定逻辑；同时 `crates/host` 共享模块（`runtime.rs`、`storage_ops.rs`、`descriptor.rs`、`spi.rs`、`harness_guardrails.rs`、`probe_harness.rs`、`harness_adapter/mod.rs`）中分散了原生插件字面量清单、`sweep_orphan_codex_attachments`、`codex_daemon_idle_sleep_timeout` 与 `"codex-thread:"` 等特判，且 `acp_backend.rs`（~3.5k 行）与 `codex_app_server_backend.rs`（~5.7k 行）与 `blob_bridge.rs` 耦合了看门狗、子会话登记、附件校验与进程生命周期胶水，难以在不触碰宿主共享代码的前提下稳健接入更多原生驱动（如未来的 `pi --mode rpc` 或 `claude stream-json`）。
+- **背景**：在 [ADR-0023](#adr-0023-非对称混合双轨控制面与多方言驱动底座) 至 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点) 的持续演进后，`crates/harness-driver` 顶层 `elicitation.rs`/`error.rs` 仍残留特定厂商方言结构体与判定逻辑；同时 `crates/node` 共享模块（`runtime.rs`、`storage_ops.rs`、`descriptor.rs`、`spi.rs`、`harness_guardrails.rs`、`probe_harness.rs`、`harness_adapter/mod.rs`）中分散了原生插件字面量清单、`sweep_orphan_codex_attachments`、`codex_daemon_idle_sleep_timeout` 与 `"codex-thread:"` 等特判，且 `acp_backend.rs`（~3.5k 行）与 `codex_app_server_backend.rs`（~5.7k 行）与 `blob_bridge.rs` 耦合了看门狗、子会话登记、附件校验与进程生命周期胶水，难以在不触碰宿主共享代码的前提下稳健接入更多原生驱动（如未来的 `pi --mode rpc` 或 `claude stream-json`）。
 - **决策**：
   1. **L2 协议方言物理隔离**：将协议方言线型、解析与错误特征分别收口至 `crates/harness-driver/src/engines/{acp,codex_app_server}/{elicitation.rs,error.rs}`（`src/elicitation.rs` 与 `src/error.rs` 仅保留协议中立通用模型与 `lib.rs` 对外兼容重导出），禁止方言专属结构回流共用契约层。
   2. **L3 自描述插件注册表唯一事实来源（Single Source of Truth）**：
@@ -458,15 +464,15 @@
      - 抽取纯组合层 `harness_adapter/kernel/{watchdog,approvals,subagents,attachments,lifecycle}.rs` 与 `harness_adapter/topology/{session_process,shared_server}.rs`，彻底物理删除 `blob_bridge.rs`、`watchdog.rs` 与单文件 `acp_backend.rs`/`codex_app_server_backend.rs`，拆为互不横引的 `drivers/acp/` 与 `drivers/codex/` 多子模块目录；
      - **取舍（闭包 helper vs. 泛型大模板/大 Trait）**：`topology/session_process.rs` 仅提供 `ResolvedSessionLaunch` 与 3 个接收闭包的普通 `pub(crate)` 函数（`resolve_session_launch`、`open_session_or_close`、`run_ephemeral_session_op`）消除单会话建连与短命操作重复停机回收胶水，避免引入 `ProcessTopology` 大 Trait；同样，`SharedCodexDaemon` 与 `AcpSessionPump` / `CodexSessionPump` 暂保持各自独立非泛型实现，待第二个同类共享守护原生驱动接入时再按真实共性抽取泛型 `SharedServer<D>` / `SessionPump<D>`。
      - **活跃回合等待边界（[#518](https://github.com/lindongfang/Auriga/issues/518)）**：`kernel/turn_wait.rs` 统一静默提示、待决交互和软取消宽限等待，超期时调用驱动提供的窄回调。`kernel/subagents.rs` 在委派事件成功入队后打开发布屏障。ACP 继续负责前台排空、v2 关联窗口及独占进程组回收，Codex 继续负责线程定序及超期会话的路由注销。协议终态与计时器同时就绪时，由各驱动按现有优先级选择。
-  4. **CI 静态硬护栏守护物理隔离**：在 `crates/host/tests/harness_governance_rules.rs` 永久强制执行两条静态扫描（均附正负向注入自检）：
+  4. **CI 静态硬护栏守护物理隔离**：在 `crates/node/tests/harness_governance_rules.rs` 永久强制执行两条静态扫描（均附正负向注入自检）：
      - `host_sources_isolate_registered_native_plugin_literals`（零业务模块白名单，基于动态 `builtin_plugin_registry` 派生的字面量全仓扫描，仅豁免所属 `drivers/<id>/**` 与 `probe_harness.rs` 成对起止标记夹具区）；
      - `drivers_and_engines_never_cross_import`（拦截 `drivers/<x>` 与 `engines/<x>` 同层跨目录互引）。
 - **影响**：
   - 全仓保持既有 7-Crate 单向依赖拓扑与 `auriga-contract` 零变更；
   - **新增原生下行驱动最小触点清单（New Native Driver Checklist）**：
     1. **L2 引擎（`crates/harness-driver/src/engines/<id>/`）**：实现纯下行 JSONL/RPC 状态机、`elicitation.rs`、`error.rs` 及编解码/多路复用单测，在 `crates/harness-driver/src/lib.rs` 导出公开类型；
-    2. **L3 插件与后端（`crates/host/src/harness_adapter/drivers/<id>/`）**：拆层实现 `HarnessDescriptor`（含 `native_storage_dir_spec()`）、`HarnessDriverBackend`（组合复用 `kernel/*` 与 `topology/*`）与 `HarnessDriverPlugin`（声明 `native_session_prefix()`，按需实现 `from_env_lookup`、`on_host_start`、`apply_host_options`），并同步补充跨进程模拟桩集成测试；
-    3. **单点注册（`crates/host/src/harness_adapter/drivers/mod.rs`）**：声明 `pub mod <id>;` 并在 `builtin_plugin_registry()` 注册唯一 `Arc<dyn HarnessDriverPlugin>` 实例——宿主共享层（`runtime.rs`、`storage_ops.rs`、`spi.rs`、`harness_guardrails.rs`、`harness_adapter/mod.rs`、`probe_harness.rs`）**零修改**，且前述两项 CI 静态硬护栏自动生效护航。
+    2. **L3 插件与后端（`crates/harness-runtime/src/harness_adapter/drivers/<id>/`）**：拆层实现 `HarnessDescriptor`（含 `native_storage_dir_spec()`）、`HarnessDriverBackend`（组合复用 `kernel/*` 与 `topology/*`）与 `HarnessDriverPlugin`（声明 `native_session_prefix()`，按需实现 `from_env_lookup`、`on_host_start`、`apply_host_options`），并同步补充跨进程模拟桩集成测试；
+    3. **单点注册（`crates/harness-runtime/src/harness_adapter/drivers/mod.rs`）**：声明 `pub mod <id>;` 并在 `builtin_plugin_registry()` 注册唯一 `Arc<dyn HarnessDriverPlugin>` 实例——宿主共享层（`runtime.rs`、`storage_ops.rs`、`spi.rs`、`harness_guardrails.rs`、`harness_adapter/mod.rs`、`probe_harness.rs`）**零修改**，且前述两项 CI 静态硬护栏自动生效护航。
 
 ---
 
@@ -510,13 +516,13 @@
 
 | 长期规格 | 已有保证 | 留给历史归属校验的问题 |
 | --- | --- | --- |
-| [control-store](../../openspec/specs/control-store/spec.md) | [控制库](../../crates/host/src/control_store.rs) 当前为 v6。自 v4 起，非空原生 ID 按 `(workspace_id, harness_id, native_session_id)` 唯一，归档仍占键。 | [SessionRecord](../../crates/control-plane/src/ports/control_store.rs) 未记录创建时的集成实例、驱动和原生 ID 命名空间。相同三元组可能先后代表两条对话。 |
-| [acp-driver](../../openspec/specs/acp-driver/spec.md) | [宿主](../../crates/host/src/harness_adapter/mod.rs) 按当前目录静态选路，同版主 ID、别名和内置 ACP ID 不得冲突。[最长前缀检查](../../crates/host/src/harness_adapter/spi.rs) 拦截明显错轨的 ID，裸 ID 交目标驱动校验。 | 目录和前缀只说明今天谁能接收。Pi、agy 来自内置目录，却走标准 ACP。`source`、移除权限、握手成功或能查到同号会话均无法证明历史归属。 |
+| [control-store](../../openspec/specs/control-store/spec.md) | [控制库](../../crates/control-store/src/lib.rs) 当前为 v7。自 v4 起，非空原生 ID 按 `(workspace_id, harness_id, native_session_id)` 唯一，归档仍占键。 | [SessionRecord](../../crates/control-plane/src/ports/control_store.rs) 未记录创建时的集成实例、驱动和原生 ID 命名空间。相同三元组可能先后代表两条对话。 |
+| [acp-driver](../../openspec/specs/acp-driver/spec.md) | [宿主](../../crates/node/src/harness_adapter/mod.rs) 按当前目录静态选路，同版主 ID、别名和内置 ACP ID 不得冲突。[最长前缀检查](../../crates/harness-runtime/src/harness_adapter/spi.rs) 拦截明显错轨的 ID，裸 ID 交目标驱动校验。 | 目录和前缀只说明今天谁能接收。Pi、agy 来自内置目录，却走标准 ACP。`source`、移除权限、握手成功或能查到同号会话均无法证明历史归属。 |
 | [session-execution](../../openspec/specs/session-execution/spec.md) | 已登记的本地历史分页不启动进程。外部预览调用驱动但不落库，外部续聊自动登记或复用。手动硬删除清理本地记录并尽力删除原生会话。 | [外部列表、预览与删除](../../crates/control-plane/src/app/mod.rs) 和 [唤醒、派生与回退](../../crates/control-plane/src/domain/session_hub.rs) 各有入口。只在恢复时检查会漏掉预览、热句柄回退及删除。 |
 
-**不升级也可能遇到的情形** 用户通过自定义入口 `work` 在程序 A 创建对话，随后把这个入口的启动程序改成 B。原连接关闭后再续聊，[宿主按当前配置启动](../../crates/host/src/harness_adapter/descriptor.rs)，[ACP 恢复请求](../../crates/host/src/harness_adapter/drivers/acp/backend.rs) 仍携带 A 返回的编号。两边都用 ACP，前缀检查无法区分。B 即使报告找不到会话，也已收到了旧编号。只有当 B 把它认成另一条有效对话，才进一步产生串话或误删风险。
+**不升级也可能遇到的情形** 用户通过自定义入口 `work` 在程序 A 创建对话，随后把这个入口的启动程序改成 B。原连接关闭后再续聊，[宿主按当前配置启动](../../crates/harness-runtime/src/harness_adapter/descriptor.rs)，[ACP 恢复请求](../../crates/harness-runtime/src/harness_adapter/drivers/acp/backend.rs) 仍携带 A 返回的编号。两边都用 ACP，前缀检查无法区分。B 即使报告找不到会话，也已收到了旧编号。只有当 B 把它认成另一条有效对话，才进一步产生串话或误删风险。
 
-**已有的升级路径** 在 [`13883ac9`](https://github.com/lindongfang/Auriga/blob/13883ac9e7ce28ee7eda23f77a0ed0610dd9a299/crates/host/src/harness_adapter/mod.rs#L1345-L1372) 中，`codex` 可显式选择标准 ACP，驱动原样传回会话编号。[#457](https://github.com/lindongfang/Auriga/pull/457) 将其固定到原生轨。变更前后控制库都是 v6，不能用库版本反推某行的创建协议。[现有原生驱动](../../crates/host/src/harness_adapter/drivers/codex/daemon.rs) 也会接收没有已知前缀的非空编号。这说明存在误投路径，不能据此推定已有用户受影响。
+**已有的升级路径** 在 [`13883ac9`](https://github.com/lindongfang/Auriga/blob/13883ac9e7ce28ee7eda23f77a0ed0610dd9a299/crates/node/src/harness_adapter/mod.rs#L1345-L1372) 中，`codex` 可显式选择标准 ACP，驱动原样传回会话编号。[#457](https://github.com/lindongfang/Auriga/pull/457) 将其固定到原生轨。变更前后控制库都是 v6，不能用库版本反推某行的创建协议。[现有原生驱动](../../crates/harness-runtime/src/harness_adapter/drivers/codex/daemon.rs) 也会接收没有已知前缀的非空编号。这说明存在误投路径，不能据此推定已有用户受影响。
 
 ### 方案取舍
 
@@ -538,14 +544,14 @@
 
 | 场景 | 如何判定 | 操作结果 |
 | --- | --- | --- |
-| 同版新增名为 `pi` 的原生插件 | 与内置 ACP ID 冲突，现行注册规则已阻止发布。[`pi-rpc:`](../../crates/host/src/harness_adapter/drivers/mod.rs) 仍是预留前缀。 | 保留 `pi` 的 ACP 入口。若将来另设 `pi-rpc`，先排除同名自定义配置或旧记录冲突，不覆盖或自动转换。 |
+| 同版新增名为 `pi` 的原生插件 | 与内置 ACP ID 冲突，现行注册规则已阻止发布。[`pi-rpc:`](../../crates/harness-runtime/src/harness_adapter/drivers/mod.rs) 仍是预留前缀。 | 保留 `pi` 的 ACP 入口。若将来另设 `pi-rpc`，先排除同名自定义配置或旧记录冲突，不覆盖或自动转换。 |
 | 新增独立原生入口，原 ACP 入口仍可用 | 新入口没有改变已绑定的 ACP 配置，原编号仍有效。 | 旧会话继续使用原 ACP 入口，用户可另选新入口新建会话。 |
 | 原来通过 ACP 保存 `pi / 42`，同一入口后来切到 Pi 原生驱动 | 即使两个驱动都认识编号 `42`，也已发生驱动切换。 | 旧会话续聊、派生、回退直接报错，不尝试新驱动或自动寻找其他 ACP 入口。 |
 | 旧数据库只有裸 ID、带前缀的 ID 或空值 | 裸 ID 没有协议证据。前缀最多约束驱动，无法证明实例。空值表示没有记录原生 ID，无法据此证明从未执行。 | 缺证据的记录保留为归属未明，不自动补绑。旧空值不触发自动新建。新库已明确记录尚未首连的会话可按原绑定首次启动。 |
 | 自定义配置移除后同名重建，或路径、参数、环境变化 | 重建产生新实例，即使配置逐字相同。就地变更须重验目标，单改显示名不改变身份。 | 新实例可新建，不能接管旧会话。仅在原实例连续、命名空间仍匹配时允许原路继续。 |
 | 驱动停用、缺失、重启或重装 | 停用或缺失期间无法派发。重装后重新检查原实例、驱动兼容性及原生存储。 | 证据齐全可恢复。仅重装了同名程序、存储已重置或旧格式不再兼容时拒绝。原生驱动缺失也不走 ACP。 |
 | 同机或跨机恢复备份 | [备份](../../openspec/specs/host-daemon/spec.md) 仅含 `control.db`，不含本机配置、厂商会话库、`transcript.db` 或附件。同机保留节点身份、跨机或丢密钥换身份均无法证明会话归属。 | 恢复后先重验目标，不能用备份覆盖后的记录自行证明连续性。仅展示能与本地会话对应的快照，缺失时如实提示，禁止从别处试读或把快照拼回提示词。 |
-| 同工作区两条原生会话都叫 `42`，或同一对象有多个写法 | 独立命名空间可以重号。相同命名空间内，驱动按自身规则判断等价，例如 [Codex](../../crates/host/src/harness_adapter/drivers/codex/daemon.rs) 可将 `42` 与 `codex-thread:42` 解为同一线程。 | 独立对象分别登记，等价对象不能重复认领。共享后端、不同入口或相同文本都不足以决定对象是否相同，无法消歧时拒绝。 |
+| 同工作区两条原生会话都叫 `42`，或同一对象有多个写法 | 独立命名空间可以重号。相同命名空间内，驱动按自身规则判断等价，例如 [Codex](../../crates/harness-runtime/src/harness_adapter/drivers/codex/daemon.rs) 可将 `42` 与 `codex-thread:42` 解为同一线程。 | 独立对象分别登记，等价对象不能重复认领。共享后端、不同入口或相同文本都不足以决定对象是否相同，无法消歧时拒绝。 |
 
 ### 操作边界
 
@@ -561,7 +567,7 @@
 
 普通硬删除可能先删控制记录，清理 Worktree 时则可能先调用原生删除。两条路径都要在清理前确定删除范围。只删本地时，沿用会话停用、关闭订阅、排空写入与清理流程，原生删除调用次数为零。允许原生删除时，固定已核对的目标，并阻止同一原生对象被重新接管，直到删除或替代归档结束。
 
-[现有删除结果](../../crates/contract/src/lib.rs) 可以表达只删本地。成功时返回 `deleted: true`、`nativeDeleteAttempted: false`、`nativeDeleteSucceeded: false`。本地清理失败不得报告成功。当前[工作台](../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx) 在命令成功后移除本地条目，未展示原生删除结果。建议提示「已从此节点的 Auriga 删除，未尝试删除原生会话」。原生记录可能再次出现在外部会话列表中。
+[现有删除结果](../../crates/protocol/src/responses.rs) 可以表达只删本地。成功时返回 `deleted: true`、`nativeDeleteAttempted: false`、`nativeDeleteSucceeded: false`。本地清理失败不得报告成功。当前[工作台](../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx) 在命令成功后移除本地条目，未展示原生删除结果。建议提示「已从此节点的 Auriga 删除，未尝试删除原生会话」。原生记录可能再次出现在外部会话列表中。
 
 ### 对存储、配置和公开协议的影响
 
@@ -569,8 +575,8 @@
 
 1. **控制库** 在 `control.db` 保存会话归属。创建时先固定目标，无需启动进程。首次派发前记录已尝试，成功后在单写事务中核对原目标并补齐原生 ID。遇到崩溃或提交回执超时，先重查持久状态，结果未明时禁止当作尚未首连再次新建。外部登记、冲突重查和派生沿用同一判据。结构升级遵守 [只前进迁移](operations.md)，先在线备份，再单事务升级，失败回滚、保留备份并拒启，高版本库零写入拒启。升级保留旧行、原始 ID、归档和审计，不批量猜测归属。
 2. **唯一索引** 对已绑定行按「原生 ID 命名空间、驱动规范化后的对象 ID」强制唯一。只有原生方保证按工作区隔离时才把工作区计入命名空间，操作时始终核对工作区。保留原始值供驱动使用，不通用剥前缀。旧三元组改作查找依据并对归属未明的非空旧记录保留唯一约束。新旧行可能指向同一对象时，在同一事务内拒绝冲突，不依赖可空列去重、不覆盖或合并旧行。内存实现、SQLite、新库及升级库保持一致。
-3. **既有配置** 保留 [`harness-config.json`](../../crates/host/src/harness_guardrails.rs) 的合法名称、启用状态、程序、参数和权限设置。由宿主为每次接入分配不可复用的实例标识，控制库保存其有效性与移除记录。旧配置和自动发现项首次建立的身份只用于此后的登记。配置文件与控制库不能跨文件原子提交，移除或替换时先禁止旧实例接收新操作，双方匹配后再启用新实例。缺一侧、写入中断或备份回退时阻止误认。运行期进程换代计数不充当持久身份。
-4. **公开协议** 沿用 [现有契约](../../crates/contract/src/lib.rs) 的字段及权限，不改线上 Schema、客户端类型和下行报文。历史操作按 `sessionId` 取宿主绑定，客户端不能指定替代驱动。归属不兼容沿用 `CapabilityUnsupported`，存储不可用返回 `InternalUnavailable`。
+3. **既有配置** 保留 [`harness-config.json`](../../crates/node/src/harness_guardrails.rs) 的合法名称、启用状态、程序、参数和权限设置。由宿主为每次接入分配不可复用的实例标识，控制库保存其有效性与移除记录。旧配置和自动发现项首次建立的身份只用于此后的登记。配置文件与控制库不能跨文件原子提交，移除或替换时先禁止旧实例接收新操作，双方匹配后再启用新实例。缺一侧、写入中断或备份回退时阻止误认。运行期进程换代计数不充当持久身份。
+4. **公开协议** 沿用 [现有契约](../../crates/protocol/src/lib.rs) 的字段及权限，不改线上 Schema、客户端类型和下行报文。历史操作按 `sessionId` 取宿主绑定，客户端不能指定替代驱动。归属不兼容沿用 `CapabilityUnsupported`，存储不可用返回 `InternalUnavailable`。
 
 **旧客户端的限制** 外部预览和接管按工作区、`harnessId` 和原生 ID 寻址。用户在 A 预览后尚未登记，另一端把同名配置换成 B。此时从旧预览发出的消息与刚选中 B 同号对话的消息可以完全相同，库中也可能一行记录都没有。已知入口被复用又无法区分请求来源时，两种请求都要拒绝。用户可改用独立入口。若要让客户端精确指明实例或发起迁移，须另行确认并按 ADR-0024 协商。
 
@@ -664,7 +670,7 @@
 
 ## ADR-0035 桌面长期界面偏好由本机 Rust 宿主管理
 
-- **状态**　已被 [ADR-0038](#adr-0038-桌面界面偏好由前端本地保存) 取代。
+- **状态**　已被 [ADR-0042](#adr-0042-桌面界面偏好由前端本地保存) 取代。
 - **背景**　SolidJS 工作台通过 WebView 的 `localStorage` 恢复部分偏好。切换入口时需要继承已有选择，并避免两个入口各自维护长期数据。
 - **决策**　本机 Rust 宿主统一管理长期界面偏好，负责存储位置与格式、默认值、校验、版本迁移、并发写入、原子更新和损坏恢复。偏好属于本机桌面，即使按节点区分，也不随当前连接发往远程节点。业务配置和会话数据沿用各自的权威来源。
 - **影响**　Vue 通过受限接口读取和提交偏好，只保留运行时投影与临时交互状态，见[界面状态归属与偏好恢复](frontend/state.md#界面状态归属与偏好恢复)。具体宿主接口、存储方案与旧数据迁移流程在实施前通过 OpenSpec 明确。本决策不新增协议字段或授予通用存储权限。
@@ -683,9 +689,43 @@
 - **决策**　在修复和审查时依据根因与风险落实防复发措施，优先使用可复现的测试或自动检查。具体职责见 [AGENTS.md](../../AGENTS.md) 与 [OpenSpec 审查职责](../../openspec/role/reviewer.md)。
 - **影响**　停止维护观察池与晋升清单，归档时取消计数核对。历史记录由 Git 保留，已有测试、安全边界和独立验收要求保持有效。
 
-## ADR-0038 桌面界面偏好由前端本地保存
+## ADR-0038 后端分层复用与扩展边界
+
+- **状态**　已采纳（2026-12-13），用于后端重构设计。当前运行行为与依赖门禁继续按已交付实现执行。
+- **协议层命名**　现有 `auriga-harness-driver` 在目标架构中更名为 `auriga-harness-protocol`，目录为 `crates/harness-protocol`。名称突出原生协议客户端职责，便于与 `harness-api` 的驱动开发接口及 `harness-runtime` 的驱动注册和运行管理区分。保留仅依赖 `auriga-platform` 的工作区边界。
+- **职责命名**　独立领域和应用入口优先使用简短的领域名或角色名，如 `protocol`、`extension`、`node`、`desktop`。同一领域有多个包时，用职责区分，如 `harness-api`、`harness-protocol`、`harness-runtime`。同类存储用 `control-store` 和 `transcript-store` 区分数据归属。保留 `remote-gateway`，明确只有远程网络接入经过该网关，统一准入仍归 `control-plane::ingress`。
+- **背景**　宿主同时承担驱动运行、存储实现、工作空间操作和节点装配。直接提取现有适配器会让独立工具被迫引入控制面和数据库。移动客户端与飞书通知还需要复用连接能力，并遵循各自的授权范围。
+- **决策**　采用[后端目标架构](backend/overview.md#4-分层复用与扩展边界)。保留单节点部署，按独立使用场景划分能力库。节点 SDK 与 `auri` 命令行共用一个 Cargo 包，外部应用通过客户端协议接入，宿主管理的扩展由独立框架协调。局部调整 ADR-0023 中的七包目标与运行适配层位置，保留 ADR-0013 的接口注入、ADR-0018 的包名规则和 ADR-0029 的驱动分层。
+- **影响**　减少能力库对宿主的依赖，代价是需要维护跨包接口、类型转换与兼容性检查。本决策不新增角色、事件披露、第三方代码执行权限或数据写入权，不调整桌面入口与前端通信职责。
+- **接口取舍**　区分 SDK 公开接口、受限扩展接口和内部装配端口。扩展框架通过宿主获得必要的受限操作，避免直接依赖整个平台库。新增包须说明独立使用者、稳定接口、可单独验证的用例和实际减少的依赖，并核对业务裁决与状态归属仍然唯一。
+- **复用边界**　驱动开发者和测试替身需要独立实现接口，因此单设 `harness-api`。业务扩展接口先留在 `extension` 包内，以最小消费者的编译依赖验证隔离。两种角色分别注册，避免共享提供者身份导致隐式授权。节点 SDK 管理实例，应用统一通过授权连接访问业务。配置文件由节点侧适配，运行库无需依赖节点存储布局。
+
+## ADR-0039 可信只读扩展的接收确认与持久化去重
+
+- **状态**　已采纳（2026-12-13），仅决定交付边界，产品实现及验收另见阶段 8。
+- **背景**　ADR-0038 将扩展分发与驱动执行隔离。只靠内存队列无法在节点退出后找回未确认投递，进程外业务结果也不受节点控制。
+- **决策**　本机所有者显式授权随程序构建的可信扩展。控制面只向已授权接收者披露回合完成、回合失败和等待审批的状态及不透明标识。控制库按接收者记录授权和持久投递状态。框架对同一接收者的发布和调度去重，持久化接收确认后停止重试。外部服务是否处理成功由扩展负责。撤权清理对应积压并取消在途任务。
+- **取舍**　每个扩展独立确认，慢接收者需要本地存储空间。接收与确认落库之间发生故障，仍可能以同一事件标识重新送达，扩展须按业务需要保证幂等。既有客户端回放、驱动和移动中继的授权及交付方式保持不变。
+
+## ADR-0040 节点业务数据留在所属节点
+
+- **状态**　已采纳，细化 ADR-0006 的多节点展示和 ADR-0035 的偏好范围。旧桌面入口和 Vue 候选的远程目录记录均需在正式切换前核对。
+- **背景**　桌面可以同时运行本机节点并访问多个远程节点。即使没有镜像数据库，把远程工作目录按节点编号写入本机偏好，也会在断开或撤权后留下副本。
+- **决策**　各节点独立保存和裁决自己的业务数据。客户端按授权按需读取，多节点汇总限于内存。持久化和对外披露须有明确用途、接收方及字段范围，详见[数据权威边界](overview.md#3-核心领域对象与数据权威边界)。
+- **取舍**　客户端重启后需重新向所属节点获取远程数据，离线时无法依靠本地副本浏览或修改。保留配对重连所需的最少信息。既有备份恢复、推送和扩展授权范围不变。
+
+## ADR-0041 会话历史与执行记录的粒度及生命周期
+
+- **状态**　已采纳为目标架构。实施范围与现行规格差异见[展示历史与执行记录调整方案](../plans/backend-refactor/transcript-store.md)。沿用 ADR-0017 的默认历史保留规则和 ADR-0040 的节点隔离边界。
+- **背景**　回看会话需要了解工具执行过程、公开推理和文件变更。仅保留最终回复或截断后的预览会丢失这些信息。
+- **决策**　所属节点按会话、回合、稳定条目和大载荷引用保存展示历史。工具输入和输出分开记录，区分公开推理文本与公开摘要，默认完整保留两者，普通历史精简不得移除。现有时间线卡片随历史管理，本阶段不建设用量统计。
+- **采集与使用**　沿用 [ADR-0028](#adr-0028-harness-管控六大核心理念五条防跑偏原则与-lens-harness-审查靶点)。历史存储只记录正常授权执行中已有的事实，允许记录缺失，不为补齐数据改变原生执行、输入、配置或缓存。历史不得用于重建续聊上下文。未来的独立分析须遵守 [Harness 历史使用边界](backend/harness.md#历史采集与独立分析)。
+- **外部导入**　本阶段只在数据模型中预留来源、首次纳管起点和历史来源。未来整条导入会话排除在模型分析之外，包括纳管后的新增回合。详见[外部导入边界](../plans/backend-refactor/transcript-store.md#外部导入会话)。
+- **取舍**　保留可追溯的工作过程会增加本机存储。采用无损压缩、节点内去重和工具详情限额控制成本。回退裁剪展示历史，不建立隐藏版本。彻底删除时清理会话关联记录和引用。此决策不启用定时清理，也不授权向模型发送历史。
+
+## ADR-0042 桌面界面偏好由前端本地保存
 
 - **状态**　已采纳，取代 ADR-0035。
 - **背景**　用户指定前端管理偏好，已有选择保存在当前 WebView 同源存储中。
-- **决策**　仅阅读宽度、普通侧栏视图和分节点最近工作目录使用前端 localStorage。新版键缺失时兼容旧键，保留原值供回退。不新增宿主接口，不同步远端，不持久化业务数据与凭据。
+- **决策**　仅阅读宽度、普通侧栏视图和符合 ADR-0040 的本机最近工作目录使用前端 localStorage。新版键缺失时兼容旧键，保留原值供回退。不新增宿主接口，不同步远端，不持久化业务数据与凭据。
 - **后果**　恢复范围限于同源且共用存储的窗口。多窗口以最后一次成功保存为准，不实时同步。保存失败时保留窗口内选择并提示。详见[偏好恢复](frontend/state.md#界面状态归属与偏好恢复)。

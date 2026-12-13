@@ -1,11 +1,11 @@
-use auriga_contract::ContractErrorCategory;
+use auriga_protocol::ContractErrorCategory;
 
 /// 宿主向控制面注入的外部浏览器安全拉起端口。
 ///
-/// 由宿主通过 `auriga_platform::browser` 实现并在调用真实 OS API 前二次校验 URL 白名单，
+/// 宿主复用 ACP 外部授权白名单复核原文，再由平台检查浏览器调用安全性，
 /// 严禁在远程客户端通道、WebView 或任何日志/持久化路径暴露完整授权 URL。
 pub trait ExternalBrowserPort: Send + Sync {
-    /// 使用本地默认浏览器安全打开已通过控制面校验的外部认证 URL。
+    /// 使用本地默认浏览器安全打开已通过控制面权限裁决的外部认证 URL。
     ///
     /// # Errors
     ///

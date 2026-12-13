@@ -71,7 +71,8 @@ foreach ($version in $versions) {
     $dist='../../clients/apps/desktop-workbench/dist/vue-candidate'
   }
   $env:TAURI_CONFIG=ConvertTo-Json -Compress @{build=@{frontendDist=$dist}}
-  $mock=@(cargo build --manifest-path $manifest --locked -p auriga-host --features desktop-shell --bin auri --bin auri-desktop `
+  $packages=if ($version -eq "old") { @("-p","auriga-host","--features","desktop-shell") } else { @("-p","auriga-node","-p","auriga-desktop") }
+  $mock=@(cargo build --manifest-path $manifest --locked @packages --bin auri --bin auri-desktop `
       --test mock_codex_app_server --target-dir $target --message-format=json-render-diagnostics 2> "$root/$version-cargo.log" |
     ForEach-Object { ConvertFrom-Json $_ } |
     Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'mock_codex_app_server' } |

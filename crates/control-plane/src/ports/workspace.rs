@@ -1,13 +1,13 @@
 //! 工作区只读文件列表与源码读取窄端口（依赖反转边界）。
 //!
 //! `auriga-control-plane` 仅通过本模块抽象端口向宿主请求受控工作区文件检视，
-//! 不直接依赖操作系统文件系统、Git 子进程或 `auriga-transcript`：
-//! - 生产环境由顶层 `auriga-host` 注入 [`HostWorkspaceFsAdapter`](../../auriga_host/workspace_fs/struct.HostWorkspaceFsAdapter.html) 实现；
+//! 不直接依赖操作系统文件系统、Git 子进程或 `auriga-transcript-store`：
+//! - 生产环境由顶层 `auriga-node` 注入 [`HostWorkspaceFsAdapter`](../../auriga_node/workspace_fs/struct.HostWorkspaceFsAdapter.html) 实现；
 //! - 控制面隔离单元测试默认使用返回 [`ContractErrorCategory::CapabilityUnsupported`] 的 [`NoopWorkspaceFsPort`]。
 
 use std::fmt;
 
-use auriga_contract::{
+use auriga_protocol::{
     ContractErrorCategory, HostCreateDirectoryResult, HostListDirectoriesResult,
     WorkspaceFilesListResult, WorkspaceReadFileResult,
 };

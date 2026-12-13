@@ -505,6 +505,83 @@ pub struct LocalOwnerStream {
 }
 
 impl LocalOwnerStream {
+    /// 有界写入一帧。只用于客户端，Windows 首次写入后保持非阻塞模式，后续使用 `read_with_timeout`。
+    /// # Errors
+    /// 写入失败、到期或取消均须丢弃连接，不能重发可能已写出的前缀。
+    pub fn write_client_until(
+        &mut self,
+        mut bytes: &[u8],
+        end: std::time::Instant,
+        stop: &AtomicBool,
+    ) -> io::Result<()> {
+        #[cfg(windows)]
+        if let WindowsPipeStream::Client(_, false) = self.inner {
+            self.set_client_nonblocking(true)?;
+            if let WindowsPipeStream::Client(_, enabled) = &mut self.inner {
+                *enabled = true;
+            }
+        }
+        #[cfg(unix)]
+        self.set_client_nonblocking(true)?;
+        let result = (|| {
+            while !bytes.is_empty() {
+                if stop.load(Ordering::Acquire) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                let rem = end.saturating_duration_since(std::time::Instant::now());
+                if rem.is_zero() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                match self.write(bytes) {
+                    Ok(n) if n > 0 => {
+                        bytes = &bytes[n..];
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(e) => return Err(e),
+                }
+                std::thread::sleep(rem.min(Duration::from_millis(5)));
+            }
+            Ok(())
+        })();
+        #[cfg(unix)]
+        self.set_client_nonblocking(false)?;
+        result
+    }
+
+    #[cfg(unix)]
+    fn set_client_nonblocking(&self, enabled: bool) -> io::Result<()> {
+        self.stream.set_nonblocking(enabled)
+    }
+
+    #[cfg(windows)]
+    fn set_client_nonblocking(&self, enabled: bool) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::Pipes::{PIPE_NOWAIT, PIPE_WAIT, SetNamedPipeHandleState};
+        let WindowsPipeStream::Client(file, _) = &self.inner else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let mode = if enabled { PIPE_NOWAIT } else { PIPE_WAIT };
+        // SAFETY: 文件在系统调用期间持有有效句柄，mode 为有效字节管道模式，两个可选参数为空。
+        if unsafe {
+            SetNamedPipeHandleState(
+                file.as_raw_handle(),
+                &raw const mode,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// 从客户端连接到指定本机 Owner 通道端点。
     ///
     /// # Errors
@@ -542,7 +619,7 @@ impl LocalOwnerStream {
                 {
                     Ok(file) => {
                         return Ok(Self {
-                            inner: WindowsPipeStream::Client(file),
+                            inner: WindowsPipeStream::Client(file, false),
                         });
                     }
                     Err(err)
@@ -598,7 +675,7 @@ impl LocalOwnerStream {
             loop {
                 let raw_handle: HANDLE = match &self.inner {
                     WindowsPipeStream::Server(pipe) => pipe.raw(),
-                    WindowsPipeStream::Client(file) => file.as_raw_handle() as HANDLE,
+                    WindowsPipeStream::Client(file, _) => file.as_raw_handle() as HANDLE,
                 };
                 let mut avail: u32 = 0;
                 // SAFETY: `raw_handle` 为有效存活的命名管道句柄，仅非阻塞窥探可用字节数。
@@ -763,7 +840,7 @@ impl Drop for OwnedPipeHandle {
 #[derive(Debug)]
 enum WindowsPipeStream {
     Server(OwnedPipeHandle),
-    Client(std::fs::File),
+    Client(std::fs::File, bool),
 }
 
 #[cfg(windows)]
@@ -797,7 +874,7 @@ impl Read for WindowsPipeStream {
                     }
                 }
             }
-            Self::Client(file) => file.read(buf),
+            Self::Client(file, _) => file.read(buf),
         }
     }
 }
@@ -827,7 +904,7 @@ impl Write for WindowsPipeStream {
                     Err(io::Error::last_os_error())
                 }
             }
-            Self::Client(file) => file.write(buf),
+            Self::Client(file, _) => file.write(buf),
         }
     }
 
@@ -844,7 +921,7 @@ impl Write for WindowsPipeStream {
                     Err(io::Error::last_os_error())
                 }
             }
-            Self::Client(file) => file.flush(),
+            Self::Client(file, _) => file.flush(),
         }
     }
 }

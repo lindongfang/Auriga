@@ -38,7 +38,7 @@
 ### ACP-010 严格 v2 首帧与不兼容握手回收
 
 - 用例级别：L5
-- 操作步骤：在 `auriga-harness-driver` 的 `acp_driver_integration` 目标使用严格 v2 子进程检查首条请求为 `initialize`，且 `protocolVersion` 为 `2`、客户端实现信息使用 `info`，拒绝只含 `clientInfo` 或混入 v1 字段的请求，并检查宣告的可选能力各有实现。返回标准 `info`、`capabilities` 和未知扩展属性，使客户端随后用隔离工作区创建会话。另用独立子进程分别返回不兼容版本和显式握手错误，保持子进程运行以观察回收。
+- 操作步骤：在 `auriga-harness-protocol` 的 `acp_driver_integration` 目标使用严格 v2 子进程检查首条请求为 `initialize`，且 `protocolVersion` 为 `2`、客户端实现信息使用 `info`，拒绝只含 `clientInfo` 或混入 v1 字段的请求，并检查宣告的可选能力各有实现。返回标准 `info`、`capabilities` 和未知扩展属性，使客户端随后用隔离工作区创建会话。另用独立子进程分别返回不兼容版本和显式握手错误，保持子进程运行以观察回收。
 - 预期结果：严格 v2 子进程接受首帧。客户端选择 v2，读出 v2 实现信息、能力和扩展，`session/new` 中的 `cwd` 正确，未配置服务器时省略可选 `mcpServers`。不兼容版本返回明确协议不兼容错误，握手拒绝返回明确失败。失败路径均未派发会话请求，在截止时间内关闭连接并回收子进程树。
 
 ### ACP-011 v1 一次降级、MCP 参数和 RPC 终态
@@ -107,7 +107,7 @@
 ### ACP-020 真实已认证 Codex 模型单会话 L6
 
 - 用例级别：L6
-- 操作步骤：沿用长期套件 `DAEM-007` 的现有命令入口，在新工作区以 `cargo test -p auriga-host --locked --test headless_session_loop -- --ignored --exact daem_007_real_codex_acp_e2e` 运行唯一实际用例。执行前由运行者确认 `AURIGA_CODEX_ACP_CMD` 指向可无 Shell 拉起的真实固定版本 Codex ACP 适配器，固定并记录实际选择的 Codex CLI 版本（可通过 `CODEX_PATH`），仅用 `codex login status` 验证该 CLI 已登录。参考组合为 `codex-acp` 2.13.0 和 Codex CLI 0.172.0。Windows 如适配器只提供 JS 入口，使用工作区外显式调用 `node.exe` 与入口脚本的无 Shell 启动器。用隔离的 `--data-dir`、`--log-dir` 和工作区拉起宿主，经 `LocalOwner` 创建一个 Codex 会话并订阅后送出一条无工具提示，要求仅回复 `OK`。在同一整体截止内收集模型增量、终态与首次终态后的有界观察结果，记录运行中的适配器和 Codex 子孙进程身份，关闭宿主后核对全部退出。检查本次 Auriga 日志及错误输出是否包含完整提示词、凭据值或认证载荷，记录脱敏结论。
+- 操作步骤：沿用长期套件 `DAEM-007` 的现有命令入口，在新工作区以 `cargo test -p auriga-node --locked --test headless_session_loop -- --ignored --exact daem_007_real_codex_acp_e2e` 运行唯一实际用例。执行前由运行者确认 `AURIGA_CODEX_ACP_CMD` 指向可无 Shell 拉起的真实固定版本 Codex ACP 适配器，固定并记录实际选择的 Codex CLI 版本（可通过 `CODEX_PATH`），仅用 `codex login status` 验证该 CLI 已登录。参考组合为 `codex-acp` 2.13.0 和 Codex CLI 0.172.0。Windows 如适配器只提供 JS 入口，使用工作区外显式调用 `node.exe` 与入口脚本的无 Shell 启动器。用隔离的 `--data-dir`、`--log-dir` 和工作区拉起宿主，经 `LocalOwner` 创建一个 Codex 会话并订阅后送出一条无工具提示，要求仅回复 `OK`。在同一整体截止内收集模型增量、终态与首次终态后的有界观察结果，记录运行中的适配器和 Codex 子孙进程身份，关闭宿主后核对全部退出。检查本次 Auriga 日志及错误输出是否包含完整提示词、凭据值或认证载荷，记录脱敏结论。
 - 预期结果：恰好执行一个探针。真实 v2 适配器和已认证 Codex 模型服务完成握手和回合，至少一个非空助手 `StreamDelta`，助手文本按序拼接后恰为 `OK`。该会话事件序号严格递增，全部助手增量先于唯一的正常 `end_turn`，无工具调用或额外终态。停机或失败后无本例进程残留，日志及错误无完整提示词或认证素材。缺少适配器、CLI、认证或模型服务等外部前提时如实标记 `not-run` 和原因，强行调用探针仍需显式失败。协议、输出、终态、超时、清理或脱敏断言失败均记 `failed`，零用例、静默跳过及模拟输出均不能记 `passed`。
 - 协议交叉证据：从本次实际 L6 连接的结构化脱敏诊断确认请求首选 v2、对端选择 v2、收到有效插入确认、根会话按 `end_turn` 到达 `idle`，以及工具更新计数为零。并将这些断言与上行文本、序号、终态个数和进程回收一起检查。
 - 观测超时后等待已有所有者完成停机并核对操作系统进程身份，再移除临时目录。回收失败产生独立失败结果。

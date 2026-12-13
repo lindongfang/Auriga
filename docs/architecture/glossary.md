@@ -31,7 +31,7 @@
 | 概念 | 区别 |
 |---|---|
 | 会话（Session） | 持有身份、归属和历史的对话，可以跨多次运行和进程重启。 |
-| 运行（Run）与回合（Turn） | 平台用 `runId` 跟踪一次执行。驱动提供的 `turnId` 标识原生回合，展示历史的 `turnIndex` 是轮次索引。三者不能互换。见[客户端契约](../../crates/contract/src/lib.rs)。 |
+| 运行（Run）与回合（Turn） | 平台用 `runId` 跟踪一次执行。驱动提供的 `turnId` 标识原生回合，展示历史的 `turnIndex` 是轮次索引。三者不能互换。见[客户端契约](../../crates/protocol/src/lib.rs)。 |
 | 根会话、子会话与子 Agent | 根会话是会话树的入口，子会话是树中有父级的对话，子 Agent 是接受委派的执行者。子 Agent 的活动可关联到子会话，不能把执行者名称当作会话 ID。见[数据归属](overview.md#3-核心领域对象与数据权威边界)。 |
 
 ## 时间线与恢复
@@ -39,10 +39,10 @@
 | 术语 | 含义 |
 |---|---|
 | 会话串行化执行体（`SessionActor`） | [控制面](backend/overview.md#25-auriga-control-planecratescontrol-plane)中串行处理一棵主子会话树业务事件的运行时实体。 |
-| 会话事件定序戳（`TimelineEventStamp`） | 标明事件所属代际、事件顺序和条目首次出现位置的标识。实时增量与[展示快照](backend/overview.md#24-auriga-transcriptcratestranscript)使用同一套标识。 |
+| 会话事件定序戳（`TimelineEventStamp`） | 标明事件所属代际、事件顺序和条目首次出现位置的标识。实时增量与[展示快照](backend/overview.md#24-auriga-transcript-storecratestranscript-store)使用同一套标识。 |
 | `generation`、`eventSeq`、`anchorSeq` | 时间线代际令牌区分序列，事件序号表示同代内的更新顺序，锚点序号表示条目首次出现的位置。一次更新可有新事件序号并保持原锚点。见[时间线续接](protocol.md#cursorstream-增量定序与续接)。 |
 | 卸载、原生恢复与历史回放 | 卸载释放运行资源。原生恢复让原工具重新接续上下文。历史回放还原展示内容，能看到历史不能证明可以继续执行。见[恢复流程](backend/overview.md#35-历史读取与原生恢复)。 |
-| 展示快照库（`transcript.db`） | [宿主本地的历史展示数据](backend/overview.md#24-auriga-transcriptcratestranscript)，用于还原界面。原生会话上下文由外部工具管理。 |
+| 展示快照库（`transcript.db`） | [宿主本地的历史展示数据](backend/overview.md#24-auriga-transcript-storecratestranscript-store)，用于还原界面。原生会话上下文由外部工具管理。 |
 
 ## 授权与通信
 

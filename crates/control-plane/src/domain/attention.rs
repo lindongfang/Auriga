@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{AttentionDigestPlaintext, AttentionUrgency};
+use auriga_protocol::{AttentionDigestPlaintext, AttentionUrgency};
 use tokio::sync::broadcast;
 
 /// 订阅广播通道容量（超出时接收端触发 `RecvError::Lagged` 并回落快照补齐）。

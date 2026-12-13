@@ -31,7 +31,7 @@
 
 ### Requirement: 多协议传输底座与宿主多驱动静态选路隔离
 
-下行驱动传输管道 MUST 仅按 `b'\n'`（剥离可选单个前导 `b'\r'`）切分 JSONL 字节帧并保持 `4 MiB` 分配前硬上限，严禁将 `U+2028` / `U+2029` 视作行边界；传输编码器 MUST 按协议方言显式开关空行容忍策略，标准 JSON-RPC 2.0 轨道 MUST 拒收空行并触发格式错误断连；驱动错误 MUST 提供协议中立的风控/鉴权分类提示。宿主适配器内置通用标准 ACP 默认引擎与 `DriverPluginRegistry` 逻辑插件注册中心，按「命中已注册原生插件 100% 走原生、未注册走通用标准 ACP」执行静态绝对二分选路，严禁运行期单次请求报错时静默跨轨回退，且 MUST 拒绝明显属于他轨格式的原生会话标识；停机时 MUST 排空多驱动后端资源。
+下行驱动传输管道 MUST 仅按 `b'\n'`（剥离可选单个前导 `b'\r'`）切分 JSONL 字节帧并保持 `4 MiB` 分配前硬上限，严禁将 `U+2028` / `U+2029` 视作行边界；传输编码器 MUST 按协议方言显式开关空行容忍策略，标准 JSON-RPC 2.0 轨道 MUST 拒收空行并触发格式错误断连；驱动错误 MUST 提供协议中立的风控/鉴权分类提示。宿主通过 `auriga-harness-runtime` 装配运行库内置的通用标准 ACP 默认引擎与 `DriverPluginRegistry` 逻辑插件注册中心，按「命中已注册原生插件 100% 走原生、未注册走通用标准 ACP」执行静态绝对二分选路，严禁运行期单次请求报错时静默跨轨回退，且 MUST 拒绝明显属于他轨格式的原生会话标识；停机时 MUST 排空多驱动后端资源。
 
 #### Scenario: 严格 LF 分帧、方言空行开关、跨轨会话隔离与风控分类
 
@@ -196,7 +196,7 @@
 
 ### Requirement: DriverPluginRegistry 绝对二分选路与零暗中滑轨
 
-宿主下行驱动选路 MUST 仅保留内置通用标准 ACP 默认引擎与 `DriverPluginRegistry` 逻辑插件注册中心：
+宿主下行驱动选路 MUST 由 `auriga-harness-runtime` 统一管理，仅保留内置通用标准 ACP 默认引擎与 `DriverPluginRegistry` 逻辑插件注册中心：
 1. 凡命中 `DriverPluginRegistry` 中已注册原生插件的 `harnessId`（如 `"codex"`），建连、回合与只读请求 MUST 100% 路由至对应原生插件（如 `codex app-server --stdio`）；原生二进制缺失、未就绪或运行期返回协议错误时，宿主 MUST 直接报错引导，严禁滑轨回退至通用标准 ACP；
 2. 未命中原生插件的 `harnessId`（含 `pi`、`agy` 与声明式自定义集成）一律路由至通用标准 ACP 默认引擎；
 3. 生产宿主 MUST 彻底清退 `DriverTrack::Auto`、`AURIGA_CODEX_DRIVER` 与 `AURIGA_CODEX_ACP_CMD` 环境变量逻辑；对 `codex-thread:` 与 `acp:` 跨轨会话标识的隔离拦截继续严格生效。
@@ -208,7 +208,7 @@
 
 ### Requirement: Codex App Server 原生超集协议指令与遥测通知解析
 
-`auriga-harness-driver` 中的 `codex_app_server` 引擎 MUST 支持在 `turn/start` 携带可选 `effort`、发起 `turn/steer`（强制携带活跃 `expectedTurnId`）、`thread/fork`、`thread/revert`（传递 `{ threadId, beforeTurnId }`，遇 `-32601` MUST 精准返回 `CapabilityUnsupported` 而不猜测退回参数不兼容的旧 `thread/rollback`）与 `review/start`（`delivery: "inline"` 及四类目标），并防御性解析服务端推送的 `turn/diff/updated`、`item/fileChange/patchUpdated`、`thread/tokenUsage/updated` 与 `thread/reverted` 通知；全部新增模型 MUST 对未知扩展与新增字段保持前向容错且对敏感路径、Diff 内容与提示词正文的错误/日志输出持续脱敏。
+`auriga-harness-protocol` 中的 `codex_app_server` 引擎 MUST 支持在 `turn/start` 携带可选 `effort`、发起 `turn/steer`（强制携带活跃 `expectedTurnId`）、`thread/fork`、`thread/revert`（传递 `{ threadId, beforeTurnId }`，遇 `-32601` MUST 精准返回 `CapabilityUnsupported` 而不猜测退回参数不兼容的旧 `thread/rollback`）与 `review/start`（`delivery: "inline"` 及四类目标），并防御性解析服务端推送的 `turn/diff/updated`、`item/fileChange/patchUpdated`、`thread/tokenUsage/updated` 与 `thread/reverted` 通知；全部新增模型 MUST 对未知扩展与新增字段保持前向容错且对敏感路径、Diff 内容与提示词正文的错误/日志输出持续脱敏。
 
 #### Scenario: 原生超集 RPC 线格式往返、`-32601` 精确映射与遥测通知容错脱敏
 
@@ -469,3 +469,39 @@ Codex 未知反向请求的只读诊断 MUST 仅归属请求来源。已登记�
 - **WHEN** 握手、建立会话、换连接恢复或执行常规回合
 - **THEN** 握手不得为发现而建会话。缺失信息保持未发现，不能沿用前连接或由此认定不支持。明确的方法不支持仅约束对应操作
 - **AND** 观测不得触发设置，不得把配置选项送入权限候选或旧设置方法，只有显式选择且已确认支持时才可下发对应方法
+
+### Requirement: 独立驱动的声明与执行一致
+
+宿主 MUST 兼容未提供声明的旧驱动。采用声明的驱动仅可执行已声明且具备对应入口的可选操作，查询不得触发实例构造、进程启动、探测或恢复。
+
+#### Scenario: 新旧声明与按需确认
+- **WHEN** 同一驱动分别缺省声明、声明空集、声明固定或协商支持末尾分叉
+- **THEN** 宿主 MUST 分别沿用旧能力判断、直接拒绝、免额外探测执行或在有源标识且准入通过的显式请求下按需确认。有效否定结论禁止重复唤醒，过期观测不得跨节点、工作区、世代、连接或会话生效
+
+#### Scenario: 独立操作的调用边界
+- **WHEN** 请求末尾分叉、分页列举、预览或原生删除
+- **THEN** 宿主 MUST 分项校验并仅向当前绑定调用一次，保留目标目录、游标、预览边界以及已删除、仅归档和未删除的区别。缺失入口或原生明确否定时停止发布对应支持并返回 CapabilityUnsupported，临时准入失败不改变能力
+
+### Requirement: 独立驱动报告配置消费范围
+
+宿主 MUST 区分本次交付的显式配置、延迟项和只读观测。
+
+#### Scenario: 直接打开和经宿主建会话
+- **WHEN** 两条路径交付空补丁或非空显式补丁
+- **THEN** 调用方 MUST 获得实际消费结果，全部生效时不重复设置，全部延迟时仅更新剩余显式项一次，空补丁成功不清除主动暂存项。失败或无法确认非空消费时明确报错，不猜测或重试
+
+#### Scenario: 恢复及同维度修改
+- **WHEN** 恢复原生会话并收到新的修改或重置
+- **THEN** 恢复请求 MUST 不携带历史覆写，之后仅维持契约要求且已丢失的显式会话项，本次意图优先。原生已保存项、观测、展示默认值和单轮设置不得自动下发
+
+### Requirement: 独立驱动的资源与内容隔离
+
+驱动 MUST 遵循会话资源所有权且保留结构化内容语义。
+
+#### Scenario: 取消与释放
+- **WHEN** 目标回合取消、长时间静默、健康未报告或句柄释放
+- **THEN** 宿主 MUST 限定取消目标，静默仅软提示，未知健康不触发重启，释放时回收独占资源或仅解绑共享路由，其他会话继续运行
+
+#### Scenario: 结构化内容与敏感信息
+- **WHEN** 传递内容、交互选项、配置和受限附件
+- **THEN** 驱动 MUST 保留顺序、空白、原生选项、必要扩展和大整数原文，分别确认答复送达与提交。拒绝未声明选项和越界读取，禁止原文自动外发或进入展示库，调试输出不得暴露正文、配置值、路径或授权链接

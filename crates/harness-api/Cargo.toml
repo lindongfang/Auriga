@@ -1,0 +1,15 @@
+[package]
+name = "auriga-harness-api"
+description = "Auriga 独立驱动开发接口与运行事件"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+# 只引入通道，避免继承工作区执行器与网络特性。
+tokio = { version = "1.45.0", default-features = false, features = ["sync"] }
+
+[lints]
+workspace = true

@@ -2,8 +2,8 @@
 
 ## 共用执行条件与真实边界
 
-- 在仓库根目录对同一提交运行 `cargo test --locked -p auriga-control-plane -p auriga-contract -p auriga-host --lib`。用控制面端口替身记录创建、启动入参、配置下发、提示、关闭及存储写入。每次独立请求使用新请求标识，避免命中幂等重放。
-- 跨进程先运行 `cargo test --locked -p auriga-host --test mock_acp_harness --test mock_codex_app_server --no-run`，再运行 `cargo test --locked -p auriga-host --test driver_model_permission_switch -- --test-threads=2`。其余宿主目标按 `cargo test --locked -p auriga-host --test <目标> <过滤词>` 运行。核对命中用例和断言，单独编译或零匹配不算通过。
+- 在仓库根目录对同一提交运行 `cargo test --locked -p auriga-control-plane -p auriga-contract -p auriga-node --lib`。用控制面端口替身记录创建、启动入参、配置下发、提示、关闭及存储写入。每次独立请求使用新请求标识，避免命中幂等重放。
+- 跨进程先运行 `cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run`，再运行 `cargo test --locked -p auriga-node --test driver_model_permission_switch -- --test-threads=2`。其余宿主目标按 `cargo test --locked -p auriga-node --test <目标> <过滤词>` 运行。核对命中用例和断言，单独编译或零匹配不算通过。
 - 每组用隔离的临时数据、工作区、日志和登录环境，进程内客户端经握手接入真实 `HeadlessHost`，无需固定端口。按进程号和原生会话标识对照受管子进程实收参数、标准输入输出报文和宿主状态。协议对端由测试程序替代，L5 不涵盖真实厂商服务或工作台表单。成功、失败与取消后关闭客户端和宿主，核对受管进程登记和系统进程表，清理本次临时目录。Windows、macOS、Linux 分别记录，缺平台或入口记 `not-run`。原始记录仅存 `testing/runs/track-permission-mode-discovery/`。
 
 ## 需求关联

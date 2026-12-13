@@ -26,8 +26,8 @@
 
 | Check ID | Command / Working Directory | Scope / Pass Criteria |
 | --- | --- | --- |
-| PV1 | 根目录 node testing/suites/verify-suite.mjs --change add-vue-workbench-foundation 与 npm run check:spec | DESK-006、DESK-015、DESK-016、DESK-017、DESK-018、DESK-019 映射和规格通过 |
-| PV2 | 根目录 npm run check:web，核对三平台 CI 及 npm run build:rust | DESK-006 旧回归与三平台编译，DESK-015 构建互不改写，DESK-016、DESK-017 正反例，DESK-018、DESK-019 双内核释放与零副作用 |
+| PV1 | 根目录 node testing/suites/verify-suite.mjs --change add-vue-workbench-foundation 与 npm run check:spec | DESK-006、DESK-023、DESK-024、DESK-025、DESK-026、DESK-027 映射和规格通过 |
+| PV2 | 根目录 npm run check:web，核对三平台 CI 及 npm run build:rust | DESK-006 旧回归与三平台编译，DESK-023 构建互不改写，DESK-024、DESK-025 正反例，DESK-026、DESK-027 双内核释放与零副作用 |
 
 ## Code Review
 
@@ -72,10 +72,10 @@ Windows 开发自测使用 Node 22.20.0，按 clients 锁文件重装后 npm run
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | DESK-006 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | Windows 旧入口及双内核回归通过，核对三平台 CI 配置 |
-| DESK-015 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 双序构建、字节比较及反例通过 |
-| DESK-016 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 模板、脚本、样式与类型反例通过 |
-| DESK-017 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 依赖图、模板事件导入与行号复测通过 |
-| DESK-018 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 独立组件事件计次和卸载、宽窄视口键盘回归通过 |
-| DESK-019 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 合成网络、宿主和存储探针通过 |
+| DESK-023 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 双序构建、字节比较及反例通过 |
+| DESK-024 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 模板、脚本、样式与类型反例通过 |
+| DESK-025 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 依赖图、模板事件导入与行号复测通过 |
+| DESK-026 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 独立组件事件计次和卸载、宽窄视口键盘回归通过 |
+| DESK-027 | tester | 9637aa5ee3c349dd25e55af22cb671afc8d085bf | passed | 合成网络、宿主和存储探针通过 |
 
 独立验收按增量复测。969d734e 全量 187 项单测、2 项构建检查、124 项双内核测试通过。9637aa5e 仅调整静态检查、反例及记录，17 项边界检查与 6 项独立模板样例通过，其余沿用上轮。Windows 开发环境另执行 npm run build:rust 通过。远端 CI、macOS/Linux 实机、真实宿主与安装包回退均为 not-run。

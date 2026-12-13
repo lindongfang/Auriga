@@ -114,7 +114,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 
 - 除表中场景映射外，回查[原有用例](../../../testing/suites/desktop-workbench/tests.md#cases)中的 005（队列与租约）、007（外部预览）、008、009（运维与生命周期）、013、014、017（网关、存储与通知）。旧面板已清退的部分按现有入口核对有效行为，不恢复已删除的页面。
 - 入口与预览逐一对照[冒烟测试](../../../clients/tests/e2e/desktop-smoke.spec.ts)、[安全检查](../../../clients/tests/security-boundaries.test.mjs)和[依赖检查](../../../clients/tests/workspace-boundaries.test.mjs)。另核对关窗、网络唤醒、角色降级和重连，不将模拟预览当成真实宿主证据。
-- 2026-12-14 用户决定由前端管理偏好。按 [ADR-0038](../../architecture/decisions.md#adr-0038-桌面界面偏好由前端本地保存) 继承同源旧键，原生安装包跨版本恢复需单独验收。
+- 2026-12-14 用户决定由前端管理偏好。按 [ADR-0042](../../architecture/decisions.md#adr-0042-桌面界面偏好由前端本地保存) 继承同源旧键，原生安装包跨版本恢复需单独验收。
 - 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。[设置导航与系统运维](../../../testing/guides/vue-workbench.md#设置与系统运维)已在候选按四组十二页组织。保留原有字段、权限与数据来源。主题、密度和工作树预选仅限当前窗口。
 - 已确认审阅、原始载荷和任务进入协作区，Esc 逐层返回并还焦。外部会话接管必须补充正文，普通会话仍允许纯附件。参见[外部会话验证说明](../../../testing/guides/vue-workbench.md#外部会话)。
 - 协作区任务页沿用已载入的最新主会话清单，见[卡片与协作区验收](../../../testing/guides/vue-workbench.md#卡片与协作区)。全局用量缺少完整来源时标为不可用，不得用局部历史估算全局结果。

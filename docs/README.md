@@ -21,16 +21,17 @@
 | 新增或调整技术选型 | [决策记录](architecture/decisions.md)与对应的[后端架构](architecture/backend/overview.md)或[前端架构](architecture/frontend/overview.md) | 引入或替换依赖时查[依赖准入](architecture/dependencies.md) |
 | 辨析领域概念 | [术语表](architecture/glossary.md) | 涉及对象归属时查[数据权威边界](architecture/overview.md#3-核心领域对象与数据权威边界) |
 | 新增或调整依赖 | [依赖准入](architecture/dependencies.md)与对应包清单 | 涉及跨模块引用时查所在端的依赖方向 |
-| 修改客户端通信 | [客户端协议](architecture/protocol.md)与[契约源码](../crates/contract/) | 变更线上行为时核对[通信规格](../openspec/specs/client-protocol/spec.md)与各端用例 |
+| 修改客户端通信 | [客户端协议](architecture/protocol.md)与[契约源码](../crates/protocol/) | 变更线上行为时核对[通信规格](../openspec/specs/client-protocol/spec.md)与各端用例 |
 | 调整权限或信任边界 | [安全模型](architecture/security.md) | 设备授权查[信任规格](../openspec/specs/device-trust/spec.md)，调用权限查[协议](architecture/protocol.md) |
 
 ### 后端开发
 
 | 任务 | 优先阅读 | 何时扩读 |
 |---|---|---|
+| 推进后端重构 | [分层复用与扩展边界](architecture/backend/overview.md#4-分层复用与扩展边界)与[迁移计划](plans/backend-refactor/overview.md) | 追溯取舍查 [ADR-0038](architecture/decisions.md#adr-0038-后端分层复用与扩展边界) 与 [扩展投递边界](architecture/decisions.md#adr-0039-可信只读扩展的接收确认与持久化去重) |
 | 开发后端功能 | [模块职责与依赖方向](architecture/backend/overview.md)与[后端编码规范](architecture/backend/coding.md) | 持久化时核对写入方与事务边界，涉及系统调用查[平台封装](architecture/backend/platform.md)，接入驱动查[驱动管控](architecture/backend/harness.md) |
 | 修改异步任务与资源管理 | [资源释放](architecture/backend/coding.md#所有权与资源释放)、[异步与并发](architecture/backend/coding.md#异步与并发)和[任务所有权与停机顺序](architecture/backend/platform.md#3-异步运行时任务所有权与确定性停机) | 跨模块移交资源时查[模块职责](architecture/backend/overview.md) |
-| 修改数据库或存储 | [数据归属](architecture/overview.md#3-核心领域对象与数据权威边界)与[模块职责](architecture/backend/overview.md) | 结构升级查[迁移规则](architecture/operations.md#1-数据结构迁移)，按库核对[控制面存储](../openspec/specs/control-store/spec.md)或[展示快照](../openspec/specs/session-transcript/spec.md) |
+| 修改数据库或存储 | [数据归属](architecture/overview.md#3-核心领域对象与数据权威边界)与[模块职责](architecture/backend/overview.md) | 多节点读写查[节点间的数据边界](architecture/overview.md#节点间的数据边界)，结构升级查[迁移规则](architecture/operations.md#1-数据结构迁移)，按库核对[控制面存储](../openspec/specs/control-store/spec.md)或[展示快照](../openspec/specs/session-transcript/spec.md) |
 | 追踪跨模块调用 | [核心业务执行流程](architecture/backend/overview.md#3-核心业务执行流程)与对应实现 | 核对[连接授权](architecture/backend/overview.md#31-建立连接与授权)、[消息定序](architecture/backend/overview.md#33-发送消息与增量发布)或[审批裁决](architecture/backend/overview.md#34-权限审批与唯一裁决)时查对应规格 |
 | 调整会话生命周期 | [创建会话](architecture/backend/overview.md#32-创建会话)、[取消与卸载](architecture/backend/overview.md#36-取消卸载与宿主停机)与[会话执行规格](../openspec/specs/session-execution/spec.md) | 续聊查[恢复流程](architecture/backend/overview.md#35-历史读取与原生恢复)与[生命周期对照](architecture/backend/harness.md#三驱动生命周期与资源归属)，进程回收查[平台生命周期](architecture/backend/platform.md) |
 | 新增驱动或修改能力入口 | [驱动能力分工](architecture/backend/harness.md#驱动能力的前后端分工)与[模块边界](architecture/backend/overview.md) | 涉及进程复用查[生命周期对照](architecture/backend/harness.md#三驱动生命周期与资源归属)，核对[驱动规格](../openspec/specs/acp-driver/spec.md)，接入后查[一致性测试](../testing/guides/driver-conformance.md) |
@@ -75,7 +76,7 @@
 
 | 文件 | 维护内容 | 边界 |
 |---|---|---|
-| [后端架构](architecture/backend/overview.md) | Rust 工作区划分、模块职责、跨模块执行流程、内部分层、依赖方向、数据读写与事务一致性边界 | 平台差异与生命周期归平台专题，实现约束归后端编码规范 |
+| [后端架构](architecture/backend/overview.md) | Rust 工作区划分、模块职责、跨模块执行流程、内部分层、依赖方向、数据读写与事务一致性边界 | 重构查[目标模块与扩展边界](architecture/backend/overview.md#4-分层复用与扩展边界)，平台差异与生命周期归平台专题，实现约束归后端编码规范 |
 | [后端编码](architecture/backend/coding.md) | Rust 模块与类型设计、错误处理、资源所有权、异步并发、安全编码与测试 | 各模块权限和事务边界归后端架构，停机顺序归平台专题 |
 | [平台与生命周期](architecture/backend/platform.md) | 系统原语、宿主运行形态、桌面接入、进程组、任务所有权、停机与网关启停 | 驱动原生行为归 Harness 专题 |
 | [Harness 管控](architecture/backend/harness.md) | 驱动接入、双生命周期与资源归属、原生流程和缓存保护、显式覆写、能力探测与前后端分工 | 界面交互按对应规格验收 |
@@ -96,6 +97,10 @@
 | [待规划事项](plans/backlog.md) | 未排期事项及约束，进入具体变更后更新去向 |
 | [上游跟踪](plans/upstream-tracking.md) | 外部协作、核实时间、影响和跟进状态 |
 | [Pi RPC 评估](plans/pi-rpc-assessment.md) | 原生 RPC 与现有 ACP 的对照评估、证据局限、暂缓原因及复评条件 |
+| [后端模块迁移计划](plans/backend-refactor/overview.md) | 提取顺序、过渡期约束、阶段验收及跨资源故障验证 |
+| [harness-api 驱动契约调整方案](plans/backend-refactor/harness-api.md) | 基础契约、标准可选能力和驱动自定义能力的划分、兼容迁移与验收 |
+| [control-store 持久化回执调整方案](plans/backend-refactor/control-store.md) | 命令重放、回执最小化、节点身份隔离、旧数据迁移与验收 |
+| [transcript-store 展示历史与执行记录调整方案](plans/backend-refactor/transcript-store.md) | 历史保存粒度、执行记录、回退与删除、分层读取、故障处理及迁移验收 |
 | [前端重构方案](plans/frontend-refactor/overview.md) | 框架实验与原型映射、复用边界、过渡目录、实施顺序、偏好迁移、唯一入口切换与旧前端清退条件 |
 | [功能对照表](plans/frontend-refactor/mapping.md) | 按场景关联现有实现、Vue 目标、迁移策略、长期用例与回归入口，跟踪迁移状态、验收证据及旧实现与测试去向 |
 | [产品差异](plans/frontend-refactor/differences.md) | 区分已确认方向与待决问题，按实施阶段跟踪规格冲突与取代顺序 |
@@ -105,6 +110,6 @@
 
 - 项目现状与命令查[根目录说明](../README.md)，Agent 工作约束查 [AGENTS.md](../AGENTS.md)。
 - 按[变更流程](../openspec/config.yaml)处理取代与归档。
-- 验收查[长期用例](../testing/suites/)，复测查[测试指南](../testing/guides/)与[视觉验收](../testing/ai-qa/README.md)。[历史证据](../testing/evidence/)只代表记录的环境和版本。
+- 按任务选择验收用例、复测指南和证据存放位置，见[测试与验收导航](../testing/README.md)。
 
 新增、移动、改名或删除收录的文件，以及职责或阅读路径变化时，同步更新本页。普通正文修改、追加单条决策或测试用例无需更新。

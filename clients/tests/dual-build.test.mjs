@@ -83,7 +83,7 @@ test("detect added, deleted, changed and lazy cross-entry files", () => {
 });
 
 test("both build orders keep sibling outputs and TypeScript intact", async () => {
-  const host = resolve("../crates/host");
+  const host = resolve("../crates/desktop");
   const config = JSON.parse(readFileSync(join(host, "tauri.conf.json"), "utf8"));
   assert.equal(resolve(host, config.build.frontendDist), join(dist, "web"));
   const main = join(dist, "main.js");

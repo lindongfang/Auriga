@@ -53,7 +53,7 @@
 ### ACP-001 受管 Harness 进程组拉起与确定性回收
 
 - 用例级别：L4/L5（Windows/macOS/Linux）
-- 操作步骤：在 `crates/harness-driver` 集成测试中执行两组受管进程生命周期校验（先预设 `AURIGA_LOCAL_IPC_TOKEN` 等本机通道变量并确认测试子进程内已剥离）：① **优雅关闭路径**：从临时测试线程（验证经由内部常驻监督线程 `auriga-proc-spawner` 拉起，在 Linux 上不会因调用方异步/临时工作线程退出而触发 `PR_SET_PDEATHSIG` 误杀）建立指向 `v2_full` 模拟 ACP 子进程的 `AcpConnection`，确认调用方临时线程退出后子进程仍存活且可正常完成一次协议交互，随后调用 `AcpConnection::shutdown(grace_timeout)`；② **挂起强杀路径**：拉起 `hang_with_grandchild` 模拟 ACP 子进程（该子进程派生至少一个常驻孙进程并将两者 PID 写入隔离临时文件，随后忽略 `stdin` EOF 与退出信号挂起），调用 `AcpConnection::shutdown(Duration::from_millis(200))` 并在结束后核查操作系统进程表与 `ManagedProcessRegistry`，最后清理临时文件。
+- 操作步骤：在 `crates/harness-protocol` 集成测试中执行两组受管进程生命周期校验（先预设 `AURIGA_LOCAL_IPC_TOKEN` 等本机通道变量并确认测试子进程内已剥离）：① **优雅关闭路径**：从临时测试线程（验证经由内部常驻监督线程 `auriga-proc-spawner` 拉起，在 Linux 上不会因调用方异步/临时工作线程退出而触发 `PR_SET_PDEATHSIG` 误杀）建立指向 `v2_full` 模拟 ACP 子进程的 `AcpConnection`，确认调用方临时线程退出后子进程仍存活且可正常完成一次协议交互，随后调用 `AcpConnection::shutdown(grace_timeout)`；② **挂起强杀路径**：拉起 `hang_with_grandchild` 模拟 ACP 子进程（该子进程派生至少一个常驻孙进程并将两者 PID 写入隔离临时文件，随后忽略 `stdin` EOF 与退出信号挂起），调用 `AcpConnection::shutdown(Duration::from_millis(200))` 并在结束后核查操作系统进程表与 `ManagedProcessRegistry`，最后清理临时文件。
 - 预期结果：调用方临时线程退出后受管 ACP 子进程保持存活不被误杀，且子进程环境中不含任何本机通道线索变量；优雅路径在关闭 `stdin` 写端后等待子进程自然退出并完整 `join` 全部 3 个专用 I/O 线程无遗留；挂起路径在 `grace_timeout` 到期后立即执行整树强杀，主进程与孙进程均彻底终止且注册表状态清除、进程表无存活孤儿。
 
 ### ACP-002 ACP 版本协商与不兼容拒连
@@ -83,8 +83,8 @@
 ### ACP-006 原始扩展字段与大整数原样透传及错误脱敏
 
 - 用例级别：L1/L3/L5
-- 操作步骤：执行两项核验：① 拉起 `v2_full` 模拟桩发送与回显同时携带未知嵌套扩展属性（如 `"x_vendor_meta": {"nested": true}`）以及超出 IEEE 754 `2^53 - 1` 精度的大整数字面量（如 `900719925474099312345`）的 ACP 请求/更新/权限载荷；随后向模拟桩注入包含敏感正文（如 `"PROMPT_SECRET_DO_NOT_LEAK"`、凭据 token）的提示词并诱导其向 `stderr` 输出超长含控制字符错误日志及返回协议错误，检查返回 `AcpDriverError` 的 `Display`/`Debug` 字符串与脱敏摘要；② 执行 `cargo test -p auriga-host --test workspace_dependency_rules` 与 `cargo deny check`。
-- 预期结果：返回载荷原样保留所有未知扩展键值与 `900719925474099312345` 原始大整数词法（未失真舍入为 `900719925474099300000`）；`AcpDriverError` 的 `Display`、`Debug` 与 `stderr` 摘要长度严格有界、无控制字符注入且绝不包含提示词正文、工具参数或环境变量凭据；`workspace_dependency_rules` 与 `cargo deny check` 全部通过，证实 `auriga-harness-driver` 传递闭包零 `auriga-contract`（完整 7-Crate 依赖图生效）且新增依赖全量合规。
+- 操作步骤：执行两项核验：① 拉起 `v2_full` 模拟桩发送与回显同时携带未知嵌套扩展属性（如 `"x_vendor_meta": {"nested": true}`）以及超出 IEEE 754 `2^53 - 1` 精度的大整数字面量（如 `900719925474099312345`）的 ACP 请求/更新/权限载荷；随后向模拟桩注入包含敏感正文（如 `"PROMPT_SECRET_DO_NOT_LEAK"`、凭据 token）的提示词并诱导其向 `stderr` 输出超长含控制字符错误日志及返回协议错误，检查返回 `AcpDriverError` 的 `Display`/`Debug` 字符串与脱敏摘要；② 执行 `cargo test -p auriga-node --test workspace_dependency_rules` 与 `cargo deny check`。
+- 预期结果：返回载荷原样保留所有未知扩展键值与 `900719925474099312345` 原始大整数词法（未失真舍入为 `900719925474099300000`）；`AcpDriverError` 的 `Display`、`Debug` 与 `stderr` 摘要长度严格有界、无控制字符注入且绝不包含提示词正文、工具参数或环境变量凭据；`workspace_dependency_rules` 与 `cargo deny check` 全部通过，证实 `auriga-harness-protocol` 传递闭包零 `auriga-protocol`（完整 7-Crate 依赖图生效）且新增依赖全量合规。
 
 ### TRNS-001 增量回收模式建库与高版本库防降级保护
 

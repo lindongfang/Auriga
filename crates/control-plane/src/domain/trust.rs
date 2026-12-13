@@ -168,7 +168,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
+use auriga_protocol::{
     AccessScope, ClientKind, ContractErrorCategory, DeviceAssertion, DisconnectReason, HelloFrame,
     KeyProtectionLevel, PairedDeviceSummary, PairingRequestStatusWire,
     PendingPairingRequestSummary, RemotePairingCodeResult, RemotePeerRole,
@@ -628,7 +628,7 @@ impl DeviceSignatureVerifier for RejectAllDeviceSignatures {
     }
 }
 
-/// 控制面节点身份与信任账本签名窄端口（由 `auriga-host` 注入真实平台密钥保管适配器）。
+/// 控制面节点身份与信任账本签名窄端口（由 `auriga-node` 注入真实平台密钥保管适配器）。
 pub trait NodeKeySigner: Send + Sync {
     /// 返回宿主权威 `nodeId`。
     fn node_id(&self) -> &str;

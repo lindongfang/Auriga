@@ -1,18 +1,18 @@
 # Auriga Shared Protocol JSON Schema (v1)
 
-本目录保存由单一真源 [auriga-contract](../../../crates/contract/src/lib.rs) 自动生成的公开通信协议 JSON Schema（Draft 2020-12）。
+本目录保存由单一真源 [auriga-protocol](../../../crates/protocol/src/lib.rs) 自动生成的公开通信协议 JSON Schema（Draft 2020-12）。
 
 ## 权威与生成方式
 
-- **单一真源**：Rust 共享契约库 `crates/contract/src/lib.rs`（`PROTOCOL_VERSION = 1`）。严禁手工编辑生成产物，所有协议演化均须先修改 `auriga-contract`。
+- **单一真源**：Rust 共享契约库 `crates/protocol/src/lib.rs`（`PROTOCOL_VERSION = 1`）。严禁手工编辑生成产物，所有协议演化均须先修改 `auriga-protocol`。
 - **Schema 文件**：[auriga-protocol.v1.schema.json](auriga-protocol.v1.schema.json)
 - **重新生成**：在仓库根目录执行：
 
 ```bash
-AURIGA_UPDATE_JSON_SCHEMA=1 cargo test -p auriga-contract --locked
+AURIGA_UPDATE_JSON_SCHEMA=1 cargo test -p auriga-protocol --locked
 ```
 
-- **漂移门禁**：默认执行 `cargo test -p auriga-contract --locked` 会验证该文件与 `auriga-contract` 的逐字节一致，并使用内置 JSON Schema 校验器验证 [wire_samples.json](../../../crates/contract/tests/fixtures/v1/wire_samples.json) 与负向畸形样例。
+- **漂移门禁**：默认执行 `cargo test -p auriga-protocol --locked` 会验证该文件与 `auriga-protocol` 的逐字节一致，并使用内置 JSON Schema 校验器验证 [wire_samples.json](../../../crates/protocol/tests/fixtures/v1/wire_samples.json) 与负向畸形样例。
 
 ## 类型约定
 

@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-auriga-contract.workspace = true
+auriga-protocol.workspace = true
 base64.workspace = true
 getrandom.workspace = true
 hpke.workspace = true

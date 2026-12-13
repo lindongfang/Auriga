@@ -209,7 +209,7 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
 
     // 长输出卡片：头部展示命令摘要、输出 196px 封顶、轻量脚注条支持展开/收起且不暴露 blob- 前缀
     await expect(page.getByTestId("tool-command-alpha-bash-long")).toHaveText(
-      "cargo test -p auriga-host",
+      "cargo test -p auriga-node",
     );
     const toolOut = page.getByTestId("tool-output-alpha-bash-long");
     const outHeight = await toolOut.evaluate((el) => el.clientHeight);

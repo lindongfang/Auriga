@@ -19,7 +19,7 @@
 ### STAGE-001 默认宽限、到期清理和重复清理
 
 - 用例级别：L3
-- 操作步骤：运行 `cargo test -p auriga-host --locked --lib staged_attachment`。核对宿主默认装配向生产清理组件传入 30 秒。用缩短时钟或有明确检查点的短延迟安排两批副本，分别覆盖相同 Blob 的两个副本、空批次和重复提交同一副本。同步确认批次登记，在各自到期前和第一批到期后分别检查磁盘。读取工作区原件和永久 Blob 的内容作对照。
+- 操作步骤：运行 `cargo test -p auriga-node --locked --lib staged_attachment`。核对宿主默认装配向生产清理组件传入 30 秒。用缩短时钟或有明确检查点的短延迟安排两批副本，分别覆盖相同 Blob 的两个副本、空批次和重复提交同一副本。同步确认批次登记，在各自到期前和第一批到期后分别检查磁盘。读取工作区原件和永久 Blob 的内容作对照。
 - 预期结果：默认值为 30 秒。截止前副本保持可读及只读，第一批到期后只移除第一批的副本，第二批到自己的截止点才清理。空批次结束无任务，重复清理缺失副本可正常完成。工作区原件、永久 Blob 内容和暂存公共父目录均保留。
 
 ### STAGE-002 生产回合终态、取消和迟到插话
@@ -40,24 +40,24 @@
 ### STAGE-004 冷启动只清扫本实例受控孤儿
 
 - 用例级别：L5
-- 操作步骤：运行 `cargo test -p auriga-host --locked --test harness_governance_d1_d11_e2e d11_startup_orphan_sweep_and_multi_instance_isolation_e2e` 与 `cargo test -p auriga-host --locked --lib sweep_orphan_staged_attachments`。让实例 B 持有真实驱动发出的活跃 `localImage`，在实例 A 的 `runtime/staged-attachments/codex/` 与旧版 `runtime/codex-attachments/` 预置只读孤儿。用符号链接指向受控目录外的测试文件，并先确认链接创建成功以计入该断言。启动 A，核对 A、B、工作区原件、永久 Blob 和链接目标的磁盘内容。
+- 操作步骤：运行 `cargo test -p auriga-node --locked --test harness_governance_d1_d11_e2e d11_startup_orphan_sweep_and_multi_instance_isolation_e2e` 与 `cargo test -p auriga-node --locked --lib sweep_orphan_staged_attachments`。让实例 B 持有真实驱动发出的活跃 `localImage`，在实例 A 的 `runtime/staged-attachments/codex/` 与旧版 `runtime/codex-attachments/` 预置只读孤儿。用符号链接指向受控目录外的测试文件，并先确认链接创建成功以计入该断言。启动 A，核对 A、B、工作区原件、永久 Blob 和链接目标的磁盘内容。
 - 预期结果：A 持 `host.lock` 启动后清除自身两个受控根目录内的孤儿。链接目标、工作区原件、A 和 B 的永久 Blob 以及 B 的活跃副本内容保持原样。平台不具备建立测试符号链接的能力时，该子项记 `not-run`。
 
 ### STAGE-005 附件归属、线缆形状与标准 ACP 直传
 
 - 用例级别：L5
-- 操作步骤：运行 `cargo test -p auriga-host --locked --test codex_app_server_interop acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e` 和 `cargo test -p auriga-host --locked --test standard_acp_interop -- acp_025_4b_staged_attachments_tiering_active_payloads_and_budget_e2e acp_030_cross_session_attachment_guard_e2e`。核对 Codex 子进程实收的文本、小图和大图输入项，检查大图临时副本路径、唯一文件名、安全扩展名、只读权限和内容。对照跨会话、未转正、保留前缀及伪造图像的输入，确认下行记录和后续健康回合。标准 ACP 分别触发内联、资源链接和明确拒绝，核对 `session/prompt` 请求及数据目录。
+- 操作步骤：运行 `cargo test -p auriga-node --locked --test codex_app_server_interop acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e` 和 `cargo test -p auriga-node --locked --test standard_acp_interop -- acp_025_4b_staged_attachments_tiering_active_payloads_and_budget_e2e acp_030_cross_session_attachment_guard_e2e`。核对 Codex 子进程实收的文本、小图和大图输入项，检查大图临时副本路径、唯一文件名、安全扩展名、只读权限和内容。对照跨会话、未转正、保留前缀及伪造图像的输入，确认下行记录和后续健康回合。标准 ACP 分别触发内联、资源链接和明确拒绝，核对 `session/prompt` 请求及数据目录。
 - 预期结果：Codex 下行保持 `text`、`image` Data URL 和 `localImage { path }` 结构。大图只读副本和源内容逐字节相同，位于本实例受控暂存根目录，清理后原件和永久 Blob 内容仍一致。主动文本不以图像项下发，符合现有纯文本规则时按 `text` 传递。归属校验或保留前缀拒绝项无额外下行请求。标准 ACP 保持 `image`、`resource` 或 `resource_link` 的能力分级和归属限制，运行期间不产生回合暂存副本。
 - 在同一批次先提交会产生暂存副本的已授权大图，随后放入越权附件使构造失败。确认上行保持现有拒绝语义，已暂存的副本全部回滚，子进程收到的回合请求数保持原样。
 
 ### STAGE-006 启动参数、常规回合零覆写与原生恢复
 
 - 用例级别：L5
-- 操作步骤：运行 `cargo test -p auriga-host --locked --test harness_governance_d1_d11_e2e -- d1_plugin_routing_declarative_acp_and_anti_injection_e2e d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2e`、`cargo test -p auriga-host --locked --test codex_app_server_interop issue_426_codex_resume_observation_blind_approval_and_delayed_temp_cleanup_e2e` 和 `cargo test -p auriga-host --locked --test standard_acp_interop acp_resume_and_load_refresh_observed_without_loopback_override`。核对受管子进程实收参数和 JSON 请求顺序，含 Codex 原生 `thread/start`、`turn/start`、`thread/resume` 及标准 ACP `session/resume` 与回退到 `session/load` 后的第二轮提示。用替身回传不同的观测配置，以检查实际出站字段与提示内容。
+- 操作步骤：运行 `cargo test -p auriga-node --locked --test harness_governance_d1_d11_e2e -- d1_plugin_routing_declarative_acp_and_anti_injection_e2e d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2e`、`cargo test -p auriga-node --locked --test codex_app_server_interop issue_426_codex_resume_observation_blind_approval_and_delayed_temp_cleanup_e2e` 和 `cargo test -p auriga-node --locked --test standard_acp_interop acp_resume_and_load_refresh_observed_without_loopback_override`。核对受管子进程实收参数和 JSON 请求顺序，含 Codex 原生 `thread/start`、`turn/start`、`thread/resume` 及标准 ACP `session/resume` 与回退到 `session/load` 后的第二轮提示。用替身回传不同的观测配置，以检查实际出站字段与提示内容。
 - 预期结果：Codex 启动参数严格为 `app-server --stdio`，标准 ACP 仅用现有入口与显式配置的参数。常规建会话与回合的未改字段为 `null` 或省略。恢复沿用原线程或会话 ID，观测值没有回写到 `thread/resume`、随后 `turn/start` 或 ACP 恢复与提示请求。线上提示内容及结构化附件与既有契约一致，保持原生提示组装和缓存边界。
 
 ### ACP-037 原生附件安全透传
 
 - 用例级别：L5
-- 操作步骤：运行 `cargo test -p auriga-host --locked --test codex_app_server_interop acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e`。在隔离数据目录收集 Codex 收到的文本、内联图片和暂存图片，随后断开会话。验证合法大图之后追加非法附件所触发的部分构造失败。
+- 操作步骤：运行 `cargo test -p auriga-node --locked --test codex_app_server_interop acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e`。在隔离数据目录收集 Codex 收到的文本、内联图片和暂存图片，随后断开会话。验证合法大图之后追加非法附件所触发的部分构造失败。
 - 预期结果：出站保留 text、image Data URL 与 localImage { path }。合法 UTF-8 主动文本可作为文本处理。大图只读暂存在 runtime/staged-attachments/codex/，清理后永久附件和工作区原件仍逐字节一致。越权、未转正及内部标识在下行前拒绝，已经暂存的副本同步回滚，健康会话继续运行。

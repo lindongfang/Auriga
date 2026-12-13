@@ -27,7 +27,7 @@
 | Check ID | Command / Working Directory | Scope / Pass Criteria |
 | --- | --- | --- |
 | PV1 | 根目录 node testing/suites/verify-suite.mjs --change fix-codex-approval-identity 及 npm run check:spec | 规格和映射通过 |
-| PV2 | 根目录 cargo build -p auriga-host --locked --test mock_codex_app_server --test mock_acp_harness 后 cargo test -p auriga-host --locked --test codex_app_server_interop -- codex_approval_restart | DAEM-039 跨进程回归通过，可共用 testing/runs/vue-native-loop/target |
+| PV2 | 根目录 cargo build -p auriga-host --locked --test mock_codex_app_server --test mock_acp_harness 后 cargo test -p auriga-host --locked --test codex_app_server_interop -- codex_approval_restart | DAEM-041 跨进程回归通过，可共用 testing/runs/vue-native-loop/target |
 | PV3 | 根目录 pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -RealCodex -Model gpt-6.2-sol -Interaction RestartApproval 及无参数升级对照 | 主会话独立记录原生实测，限定测试环境，不代替 PV2 |
 
 ## Code Review
@@ -49,7 +49,7 @@ mode: required
 
 ## Handoff
 
-基线 46b8c1a7 添加 DAEM-039 后第二进程报 reused approval after restart，新旧均为 appr_codex_1。修复后 PV2、acp_036、issue_426 均通过。格式与 Clippy 通过，驱动治理及依赖检查 22 项通过。日志位于 testing/runs/fix-codex-approval-identity/。
+基线 46b8c1a7 添加 DAEM-041 后第二进程报 reused approval after restart，新旧均为 appr_codex_1。修复后 PV2、acp_036、issue_426 均通过。格式与 Clippy 通过，驱动治理及依赖检查 22 项通过。日志位于 testing/runs/fix-codex-approval-identity/。
 
 PV3 Windows 实机首轮等待控件超时，延长等待后完成三次独立审批并核对原生结果。固定旧宿主与当前 Vue 四阶段升级回退通过。详见 testing/evidence/harness-verification.md 与 testing/evidence/vue-cutover.md。macOS、Linux 和发布安装包未测。
 
@@ -62,5 +62,5 @@ PV3 Windows 实机首轮等待控件超时，延长等待后完成三次独立�
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| DAEM-039 | approvaltest | 542b6be99646ddb014079ee40a7deacaa20d1c4b | passed | PV1、PV2、issue_426、acp_050，见 testing/runs/fix-codex-approval-identity/tester-*.log。未逐项检查启动参数白名单。 |
+| DAEM-041 | approvaltest | 542b6be99646ddb014079ee40a7deacaa20d1c4b | passed | PV1、PV2、issue_426、acp_050，见 testing/runs/fix-codex-approval-identity/tester-*.log。未逐项检查启动参数白名单。 |
 | PV3 | 主会话 | 542b6be99646ddb014079ee40a7deacaa20d1c4b | passed | Windows 真实审批及模拟驱动升级回退，独立测试未重复调用真实模型。 |

@@ -123,20 +123,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
-name = "auriga-contract"
+name = "auriga-client"
 version = "0.1.0"
 dependencies = [
- "schemars 1.2.3",
+ "auriga-platform",
+ "auriga-protocol",
+ "base64 0.23.1",
+ "der",
+ "futures-util",
+ "http",
+ "ring",
+ "rustls",
  "serde",
  "serde_json",
- "ts-rs",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "auriga-control-plane"
 version = "0.1.0"
 dependencies = [
- "auriga-contract",
+ "auriga-protocol",
  "base64 0.23.1",
  "getrandom 0.4.3",
  "hpke",
@@ -149,30 +160,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "auriga-harness-driver"
+name = "auriga-control-store"
 version = "0.1.0"
 dependencies = [
- "auriga-platform",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
+ "auriga-protocol",
+ "rusqlite",
+ "sha2 0.10.9",
 ]
 
 [[package]]
-name = "auriga-host"
+name = "auriga-desktop"
 version = "0.1.0"
 dependencies = [
- "auriga-contract",
- "auriga-control-plane",
- "auriga-harness-driver",
+ "auriga-client",
+ "auriga-node",
  "auriga-platform",
- "auriga-remote-gateway",
- "auriga-transcript",
+ "auriga-protocol",
  "base64 0.23.1",
  "bytes",
  "futures-util",
- "hpke",
  "http",
  "http-body-util",
  "hyper",
@@ -199,6 +205,93 @@ dependencies = [
 ]
 
 [[package]]
+name = "auriga-extension"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "auriga-harness-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tokio",
+]
+
+[[package]]
+name = "auriga-harness-protocol"
+version = "0.1.0"
+dependencies = [
+ "auriga-platform",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "auriga-harness-runtime"
+version = "0.1.0"
+dependencies = [
+ "auriga-harness-api",
+ "auriga-harness-protocol",
+ "auriga-platform",
+ "base64 0.23.1",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "auriga-node"
+version = "0.1.0"
+dependencies = [
+ "auriga-client",
+ "auriga-control-plane",
+ "auriga-control-store",
+ "auriga-extension",
+ "auriga-harness-api",
+ "auriga-harness-protocol",
+ "auriga-harness-runtime",
+ "auriga-node",
+ "auriga-platform",
+ "auriga-protocol",
+ "auriga-remote-gateway",
+ "auriga-transcript-store",
+ "auriga-workspace",
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "hpke",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "p256",
+ "rcgen",
+ "ring",
+ "rusqlite",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "tungstenite",
+ "zeroize",
+]
+
+[[package]]
 name = "auriga-platform"
 version = "0.1.0"
 dependencies = [
@@ -212,10 +305,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "auriga-protocol"
+version = "0.1.0"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
 name = "auriga-remote-gateway"
 version = "0.1.0"
 dependencies = [
- "auriga-contract",
+ "auriga-protocol",
  "bytes",
  "der",
  "futures-util",
@@ -237,11 +340,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "auriga-transcript"
+name = "auriga-transcript-store"
 version = "0.1.0"
 dependencies = [
- "auriga-contract",
  "auriga-platform",
+ "auriga-protocol",
  "base64 0.23.1",
  "rusqlite",
  "serde",
@@ -249,6 +352,13 @@ dependencies = [
  "sha2 0.10.9",
  "tracing",
  "zstd",
+]
+
+[[package]]
+name = "auriga-workspace"
+version = "0.1.0"
+dependencies = [
+ "auriga-platform",
 ]
 
 [[package]]

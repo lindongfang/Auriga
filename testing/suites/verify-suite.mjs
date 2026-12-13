@@ -805,7 +805,7 @@ function validateOpenSpecConfig(check) {
 }
 
 function validateRepoDocsLinks(check) {
-  const topDocs = ['README.md', 'AGENTS.md'];
+  const topDocs = ['README.md', 'AGENTS.md', 'testing/README.md'];
   for (const docPath of topDocs) {
     validateMarkdownRelativeLinks(docPath, check);
   }

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-use auriga_contract::{
+use auriga_protocol::{
     ClientFrame, ContractErrorCategory, DeviceAssertion, DisconnectReason, MAX_CONTROL_FRAME_BYTES,
     ServerFrame,
 };
@@ -495,6 +495,8 @@ where
         return;
     }
 
+    #[cfg(feature = "test-support")]
+    let peer_id = assertion.device_id.clone();
     let admitted = match ctx
         .backend
         .authenticate_ws(hello, assertion, &ctx.spki_hex)
@@ -607,6 +609,8 @@ where
                             let _ = ws.close(None).await;
                             break;
                         };
+                        #[cfg(feature="test-support")]
+                        if let Some(observe)=FRAME_OBSERVER.get(){observe(&peer_id);}
                         if matches!(frame, ClientFrame::Hello { .. }) {
                             // 建连后发送二次 Hello：移交控制面或立即断开处理；这里发送至 cp_tx（控制面回送 Unauthorized Goodbye）
                             if let Some(tx) = &cp_tx {
@@ -646,7 +650,7 @@ where
 
 async fn read_first_hello<S>(
     ws: &mut WebSocketStream<S>,
-) -> Result<(auriga_contract::HelloFrame, DeviceAssertion), DisconnectReason>
+) -> Result<(auriga_protocol::HelloFrame, DeviceAssertion), DisconnectReason>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -965,11 +969,15 @@ fn json_response<T: serde::Serialize>(status: StatusCode, value: &T) -> GatewayR
         .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
 }
 
+/// 仅供集成测试在握手后核对实际进入网关的业务帧数。
+#[cfg(feature = "test-support")]
+pub static FRAME_OBSERVER: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use auriga_contract::{
+    use auriga_protocol::{
         AccessScope, ClientKind, PROTOCOL_VERSION, PairingRequestStatusWire, WelcomeFrame,
     };
     use ring::rand::SystemRandom;
@@ -1125,7 +1133,7 @@ mod tests {
 
         fn authenticate_ws<'a>(
             &'a self,
-            hello: auriga_contract::HelloFrame,
+            hello: auriga_protocol::HelloFrame,
             assertion: DeviceAssertion,
             _active_tls_spki_hex: &'a str,
         ) -> BoxFuture<'a, Result<AdmittedRemotePeer<RemoteWsChannel>, ContractErrorCategory>>
@@ -1344,7 +1352,7 @@ mod tests {
             handshake_timeout: Duration::from_millis(300),
             ping_interval: Duration::from_millis(100),
             pong_timeout: Duration::from_millis(260),
-            max_blob_upload_bytes: 16 * 1024 * 1024,
+            max_blob_upload_bytes: crate::DEFAULT_MAX_BLOB_UPLOAD_BYTES,
             max_pair_body_bytes: 8 * 1024,
         };
         let gw = start_remote_gateway(
@@ -1447,7 +1455,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&upgrade_buf).starts_with("HTTP/1.1 101"));
 
         let hello_json = serde_json::to_string(&ClientFrame::Hello {
-            hello: auriga_contract::HelloFrame::current(ClientKind::RemoteSessionClient),
+            hello: auriga_protocol::HelloFrame::current(ClientKind::RemoteSessionClient),
             device_assertion: Some(DeviceAssertion {
                 device_id: "dev-ok".to_owned(),
                 compact_jws: "jws-ws".to_owned(),
@@ -1495,7 +1503,7 @@ mod tests {
         // 2c. 发送超 256 KiB 单帧（262145 字节）必须在网关 WS 帧解析层被拒绝断开。
         let mut ws_big = connect_ws(addr, &spki).await;
         let hello_big = serde_json::to_string(&ClientFrame::Hello {
-            hello: auriga_contract::HelloFrame::current(ClientKind::RemoteSessionClient),
+            hello: auriga_protocol::HelloFrame::current(ClientKind::RemoteSessionClient),
             device_assertion: Some(DeviceAssertion {
                 device_id: "dev-ok".to_owned(),
                 compact_jws: "jws-ws".to_owned(),
@@ -1519,7 +1527,7 @@ mod tests {
         let calls_before_bad = backend.ws_calls.load(Ordering::Acquire);
         let mut ws_ver = connect_ws(addr, &spki).await;
         let mut future_hello =
-            auriga_contract::HelloFrame::current(ClientKind::RemoteSessionClient);
+            auriga_protocol::HelloFrame::current(ClientKind::RemoteSessionClient);
         future_hello.protocol_version = PROTOCOL_VERSION + 1;
         let ver_json = serde_json::to_string(&ClientFrame::Hello {
             hello: future_hello,
@@ -1669,7 +1677,7 @@ mod tests {
             handshake_timeout: Duration::from_secs(5),
             ping_interval: Duration::from_secs(30),
             pong_timeout: Duration::from_secs(60),
-            max_blob_upload_bytes: 16 * 1024 * 1024,
+            max_blob_upload_bytes: crate::DEFAULT_MAX_BLOB_UPLOAD_BYTES,
             max_pair_body_bytes: 8 * 1024,
         };
         let gw = start_remote_gateway(
@@ -1708,7 +1716,7 @@ mod tests {
         // 连接 1：完成 Hello -> Welcome，处于活跃 WSS 会话泵循环。
         let mut ws_active = open_ws().await;
         let hello_json = serde_json::to_string(&ClientFrame::Hello {
-            hello: auriga_contract::HelloFrame::current(ClientKind::RemoteSessionClient),
+            hello: auriga_protocol::HelloFrame::current(ClientKind::RemoteSessionClient),
             device_assertion: Some(DeviceAssertion {
                 device_id: "dev-ok".to_owned(),
                 compact_jws: "jws-ws".to_owned(),

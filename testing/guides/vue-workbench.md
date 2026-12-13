@@ -17,7 +17,7 @@
 | 检查 | 操作与通过条件 |
 |---|---|
 | 框架与类型 | Vue 组件模板、普通脚本、`script setup`、样式块和独立模块都能被相应工具识别。用故意的类型错误、非法 HTML 渲染、跨层导入及旧框架导入验证检查能在目标位置失败。旧 SolidJS 反例仍须有效 |
-| 构建目录 | 依次构建旧生产和 Vue 预览，再反向执行。核对两次构建前后另一入口的文件清单和内容，确认没有互相清空、覆盖或混入对方插件产物。Tauri 仍读取 [frontendDist](../../crates/host/tauri.conf.json) 指定的生产目录 |
+| 构建目录 | 依次构建旧生产和 Vue 预览，再反向执行。核对两次构建前后另一入口的文件清单和内容，确认没有互相清空、覆盖或混入对方插件产物。Tauri 仍读取 [frontendDist](../../crates/desktop/tauri.conf.json) 指定的生产目录 |
 | 运行隔离 | 分别启动入口，在 Chromium、WebKit 检查首屏、键盘交互和卸载。对预览注入可计数传输，断言没有真实宿主请求。反复挂载与关闭后监听、订阅和快捷键回到初始数量 |
 | 内容隔离 | 检查 Vue 构建依赖图、HTML 和静态及异步分块。用别名、转导出、延迟导入模拟越界，确认 Vue 生产构建排除预览、测试数据、旧框架与兼容桥。尚未具备 Vue 生产入口时单列未验证项 |
 
@@ -163,7 +163,7 @@
 $run = Join-Path (Get-Location) "testing/runs/connect-vue-workbench"
 $dir = Join-Path $run (New-Guid).ToString()
 $env:TAURI_CONFIG = '{"build":{"frontendDist":"../../clients/apps/desktop-workbench/dist/vue-candidate"}}'
-cargo build -p auriga-host --features desktop-shell --bin auri-desktop --bin auri --locked --target-dir "$run/target"
+cargo build -p auriga-node -p auriga-desktop --bin auri-desktop --bin auri --locked --target-dir "$run/target"
 if ($LASTEXITCODE -ne 0) { throw "桌面壳编译失败" }
 try {
   & "$run/target/debug/auri-desktop.exe" --data-dir "$dir/data" --log-dir "$dir/logs" | Out-Host

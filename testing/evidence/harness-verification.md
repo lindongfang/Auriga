@@ -97,7 +97,7 @@ Windows WebView2 调试构建运行 [RestartApproval](../guides/vue-workbench.md
 cargo test -p auriga-host --locked --test driver_model_permission_switch -- --ignored --exact real_acp_session_modes --nocapture
 ```
 
-Windows 下 OpenCode 1.19.6 两次都读到 2 项及当前值，原权限列表均为 0。agy 1.5.25 两次都读到 4 项及当前值，原权限列表均为 4。两工具关闭后受管进程均归零。[标准 ACP v1 解析](../../crates/harness-driver/src/engines/acp/protocol/session_modes.rs) 适用于任意同形响应。其他版本应以该连接实际返回为准。读到当前值不证明可写或恢复前后值相同，未验证有真实历史时的模式持久性。
+Windows 下 OpenCode 1.19.6 两次都读到 2 项及当前值，原权限列表均为 0。agy 1.5.25 两次都读到 4 项及当前值，原权限列表均为 4。两工具关闭后受管进程均归零。[标准 ACP v1 解析](../../crates/harness-protocol/src/engines/acp/protocol/session_modes.rs) 适用于任意同形响应。其他版本应以该连接实际返回为准。读到当前值不证明可写或恢复前后值相同，未验证有真实历史时的模式持久性。
 - **原生驱动评估**尚无足够依据。当前样本未证明认证限制或模式差异必须通过厂商专用驱动解决。
 
 ## agy 空会话恢复对照（#559，Windows，2026-12-12）

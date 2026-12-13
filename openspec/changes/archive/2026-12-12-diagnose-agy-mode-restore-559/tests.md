@@ -19,19 +19,19 @@
 ### AGYMR-001 受控对端识别差异与异常退出
 
 - 用例级别：L5
-- 操作步骤：运行 `cargo test -p auriga-host --locked --test agy_mode_restore`。用合成帧覆盖恢复值保持和改变、双字段冲突、缺失或歧义、成功回执无通知、交错的其他会话通知、异常断流和在途取消。复跑 [ACPMAT-003](../2026-12-12-verify-real-acp-matrix-529/tests.md) 的既有线缆回归。
+- 操作步骤：运行 `cargo test -p auriga-node --locked --test agy_mode_restore`。用合成帧覆盖恢复值保持和改变、双字段冲突、缺失或歧义、成功回执无通知、交错的其他会话通知、异常断流和在途取消。复跑 [ACPMAT-003](../2026-12-12-verify-real-acp-matrix-529/tests.md) 的既有线缆回归。
 - 预期结果：逐帧转发保持内容与方向顺序，按连接及请求 ID 识别响应，排除其他会话通知。能检出变化和冲突，无通知时不从请求补值。安全候选不明确时零设置。异常和取消有界退出且不泄漏合成敏感标记。受控工具实收 agy 仅带 `acp`，常规建会话、`session/prompt` 和 Codex `turn/start` 未改项省略或为 null，恢复无回写、提示重放或缓存参数注入。
 
 ### AGYMR-002 空会话跨进程恢复
 
 - 用例级别：L6
-- 操作步骤：运行 `cargo test -p auriga-host --locked --test agy_mode_restore -- --ignored --exact agy_empty --nocapture`。逐样本核对双方协商、新建、唯一显式设置、关闭和重连。仅在确认 plan 为非危险、非当前且字段无冲突时设置。相同版本另用 `AURIGA_MATRIX_MODE=plan` 在上述安全条件下跑 `cargo test -p auriga-host --locked --test real_acp_matrix -- --ignored --exact real_acp_matrix --nocapture`，单列其列举与预览影响。
+- 操作步骤：运行 `cargo test -p auriga-node --locked --test agy_mode_restore -- --ignored --exact agy_empty --nocapture`。逐样本核对双方协商、新建、唯一显式设置、关闭和重连。仅在确认 plan 为非危险、非当前且字段无冲突时设置。相同版本另用 `AURIGA_MATRIX_MODE=plan` 在上述安全条件下跑 `cargo test -p auriga-node --locked --test real_acp_matrix -- --ignored --exact real_acp_matrix --nocapture`，单列其列举与预览影响。
 - 预期结果：每条命令命中一例。核实夹具与工具各自实参，agy 实收仅 `acp`。握手、新建与恢复无隐式设置，整个空组零提示、零提权。直连仅调用已声明的方法，宿主按实收帧区分 resume、load 和回退顺序，只有能力不支持才允许回退。诊断样本无预览、无另建替代、无自动重放。分别核对请求沿用原 ID、对应响应成功、响应是否另含 ID 及是否一致。按 AGYMR-004 对照各阶段，恢复值不同须如实检出，基线的预览不计作恢复。
 
 ### AGYMR-003 完成一轮后跨进程恢复
 
 - 用例级别：L6
-- 操作步骤：仅在独立测试账号有明确推理授权时按实机指南启用专用登录与回合，运行 `cargo test -p auriga-host --locked --test agy_mode_restore -- --ignored --exact agy_history --nocapture`。沿用 AGYMR-002 的三样本诊断过程，在设置成功后各发送一次无工具合成请求，核对终态再关闭。禁用原矩阵多轮流程。
+- 操作步骤：仅在独立测试账号有明确推理授权时按实机指南启用专用登录与回合，运行 `cargo test -p auriga-node --locked --test agy_mode_restore -- --ignored --exact agy_history --nocapture`。沿用 AGYMR-002 的三样本诊断过程，在设置成功后各发送一次无工具合成请求，核对终态再关闭。禁用原矩阵多轮流程。
 - 预期结果：命中一例，每样本只见一次 `session/prompt`，未改模式、模型和推理参数均省略或为 null。指定应答和 `end_turn` 同时满足才算有历史，超时、拒绝或泛答单列。核对同样的启动、恢复与清理断言，恢复阶段零提示、零设置。按 AGYMR-004 与空组逐路径比较，缺凭据时三项均记 `not-run`。
 
 ### AGYMR-004 逐阶段归因与可复验记录

@@ -23,7 +23,7 @@ if (standalone) {
   env.TAURI_CONFIG = JSON.stringify({ build: { frontendDist: "../../" + dist } });
 }
 assert.match(readFileSync(join(root, dist, "index.html"), "utf8"), /<script[^>]*type="module"/);
-const build = spawnSync("cargo", ["build", "--locked", "-p", "auriga-host", "--features", "desktop-shell",
+const build = spawnSync("cargo", ["build", "--locked", "-p", "auriga-node", "-p", "auriga-desktop",
   "--bin", "auri", "--bin", "auri-desktop", "--message-format=json-render-diagnostics", ...(release ? ["--release"] : [])], {
   cwd: root, env,
   stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", windowsHide: true, maxBuffer: 32 * 1024 * 1024,

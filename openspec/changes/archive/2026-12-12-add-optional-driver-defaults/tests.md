@@ -2,7 +2,7 @@
 
 ## 共用执行条件与真实边界
 
-- 在同一个干净受测提交上从仓库根目录执行。先用 `cargo test --locked -p auriga-host --test mock_acp_harness --test mock_codex_app_server --no-run` 构建测试对端。下文宿主集成测试用 `cargo test --locked -p auriga-host --test <目标> <过滤词>` 分别执行，逐项确认实际用例数与断言，零匹配记为未验证。
+- 在同一个干净受测提交上从仓库根目录执行。先用 `cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run` 构建测试对端。下文宿主集成测试用 `cargo test --locked -p auriga-node --test <目标> <过滤词>` 分别执行，逐项确认实际用例数与断言，零匹配记为未验证。
 - 缺省操作使用最小 trait 实现和调用计数，集成测试使用实际宿主、标准输入输出上的 JSON 请求及受管模拟对端。启动参数、请求内容、进程和本地存储均由测试直接观测。厂商程序、实际模型及远端缓存命中率不在模拟证据覆盖范围内。使用隔离数据目录、工作区和环境，结束、失败或取消时回收受管进程树及临时资源。按平台报告结果，缺环境记 `not-run`，脱敏日志放在 `testing/runs/add-optional-driver-defaults/`。
 
 ## 需求关联
@@ -18,7 +18,7 @@
 ### ACP-078 最小驱动和控制面端口的缺省拒绝
 
 - 用例级别：L3/L5
-- 操作步骤：运行 `cargo test --locked -p auriga-host --lib optional_session_operations` 和 `cargo test --locked -p auriga-control-plane --lib optional_session_operations`。分别用未覆写四项可选操作的 `HarnessDriverBackend` 和 `HarnessPort` 最小实现，传入有效工作区、标识和非空游标，调用恢复、列举、预览和删除。对比调用前后的启动计数，宿主侧同时核对隔离进程注册表，检查缺省体没有下行调用。已有 fork/revert 默认方法同样用有效输入检验。改动前用同一最小实现复现缺少必实现方法的编译错误。
+- 操作步骤：运行 `cargo test --locked -p auriga-node --lib optional_session_operations` 和 `cargo test --locked -p auriga-control-plane --lib optional_session_operations`。分别用未覆写四项可选操作的 `HarnessDriverBackend` 和 `HarnessPort` 最小实现，传入有效工作区、标识和非空游标，调用恢复、列举、预览和删除。对比调用前后的启动计数，宿主侧同时核对隔离进程注册表，检查缺省体没有下行调用。已有 fork/revert 默认方法同样用有效输入检验。改动前用同一最小实现复现缺少必实现方法的编译错误。
 - 预期结果：两个最小实现可编译，各操作均精确返回 `Err(CapabilityUnsupported)`。启动计数和受管进程数无变化，零下行发送，无改为新建、清除游标后重试、返回空页/预览或删除布尔成功的行为。缺省实现不新增能力广告。`start_session` 和会话句柄的 `prompt`、`cancel`、`shutdown` 仍为必实现。
 
 ### ACP-079 能力声明、请求参数与跨驱动隔离
@@ -36,5 +36,5 @@
 ### ACP-081 双轨真实进程参数和恢复后常规回合零覆写
 
 - 用例级别：L5
-- 操作步骤：运行 `harness_governance_d1_d11_e2e` 的 `d1_plugin_routing` 与 `d2_d3_empty_model`、`agy_acp_guardrails` 的 `acp_031_`、`standard_acp_interop` 的 `acp_resume_and_load` 和 `acp_028_`、`codex_app_server_interop` 的 `acp_036_` 与 `issue_426_`。核对受管对端记录的实收参数与 JSON，对照默认建会话、显式改模型、首轮、卸载恢复和下一轮，分别核对 ACP 直接恢复和 `load` 回退。运行 `cargo test --locked -p auriga-host --test harness_governance_rules --test workspace_dependency_rules`。
+- 操作步骤：运行 `harness_governance_d1_d11_e2e` 的 `d1_plugin_routing` 与 `d2_d3_empty_model`、`agy_acp_guardrails` 的 `acp_031_`、`standard_acp_interop` 的 `acp_resume_and_load` 和 `acp_028_`、`codex_app_server_interop` 的 `acp_036_` 与 `issue_426_`。核对受管对端记录的实收参数与 JSON，对照默认建会话、显式改模型、首轮、卸载恢复和下一轮，分别核对 ACP 直接恢复和 `load` 回退。运行 `cargo test --locked -p auriga-node --test harness_governance_rules --test workspace_dependency_rules`。
 - 预期结果：默认 Codex 仅接收 `app-server --stdio`，agy 仅接收 `acp`，声明式自定义参数按原有边界逐项传递。新建和常规回合未改配置保持省略或 `null`，显式改动只下发该项。恢复复用原会话或线程标识，`thread/resume`、`session/resume` 或 `session/load` 报告的观测值不进入下一轮覆写，ACP 无额外设置请求，无额外进程或探测污染既有缓存。双轨取消及停机仍能按原生命周期清理，其他共享会话不受株连。静态护栏通过。

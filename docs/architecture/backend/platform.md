@@ -6,9 +6,11 @@
 
 Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进程（禁止以系统 `root` / 服务账户运行），底层系统差异与 `unsafe` 边界统一收口于 `crates/platform`（包名 `auriga-platform`，启用 `unsafe_op_in_unsafe_fn = "deny"`）：
 
+[系统目录解析](../../../crates/platform/src/paths.rs)提供各平台的默认数据和日志目录。[本机布局](../../../crates/client/src/host_paths.rs)在非特权身份下确定双库、锁与载荷路径，选择排除目标。平台只对传入路径执行排除操作。下表列出组合后的宿主行为。
+
 | 平台能力 | Windows | macOS | Linux |
 |---|---|---|---|
-| **宿主本地应用数据目录（双库物理分置）** | `%LOCALAPPDATA%\Auriga`（存放 `control.db`、`transcript.db`、`blobs/` 与隔离运行态目录 `runtime/staged-attachments/`，排除漫游配置） | `~/Library/Application Support/Auriga`（存放 `control.db`、`transcript.db`、`blobs/` 与 `runtime/staged-attachments/`；`transcript.db` 与 `blobs/` 标记 `NSURLIsExcludedFromBackupKey` 排除系统云同步） | `$XDG_DATA_HOME/auriga`（存放 `control.db`、`transcript.db`、`blobs/` 与 `runtime/staged-attachments/`） |
+| **宿主本地应用数据目录（双库物理分置）** | `%LOCALAPPDATA%\Auriga`（存放 `control.db`、`transcript.db`、`blobs/` 与隔离运行态目录 `runtime/staged-attachments/`，排除漫游配置） | `~/Library/Application Support/Auriga`（存放 `control.db`、`transcript.db`、`blobs/` 与 `runtime/staged-attachments/`；`transcript.db` 与 `blobs/` 标记 `com.apple.metadata:com_apple_backup_excludeItem` 排除系统云同步） | `$XDG_DATA_HOME/auriga`（存放 `control.db`、`transcript.db`、`blobs/` 与 `runtime/staged-attachments/`） |
 | **节点与设备密钥保管** | DPAPI（当前用户范围，`CRYPTPROTECT_UI_FORBIDDEN`，严禁 `CRYPTPROTECT_LOCAL_MACHINE`；优先 TPM / CNG 不可导出密钥） | Keychain（优先 Secure Enclave 不可导出密钥） | Secret Service（无桌面密钥环环境**默认拒绝启动**；仅显式指定权限为 `0600` 且属主为当前用户的密钥文件时降级放行，并在节点状态与界面明确标记降级保护） |
 | **本机 Owner 通道与短路径约束** | Named Pipe + 当前用户 SID 精确校验 + `GetNamedPipeClientProcessId` 对端进程核验 + `PeekNamedPipe` 非阻塞超时探测与唤醒停机 | 用户专属 `0700` 短临时目录 Unix Domain Socket（规避 `sun_path` **104 字节**内核上限，锁文件记录实际地址）+ `LOCAL_PEERCRED` / `getpeereid` 与 `LOCAL_PEERPID` 核验 + `poll` 中断受理（消除 `O_NONBLOCK` 继承） | `$XDG_RUNTIME_DIR/auriga/` 短路径 Unix Domain Socket（规避 108 字节上限）+ `SO_PEERCRED`（uid + pid）核验 + `poll` 中断受理 |
 | **数据目录独占锁** | 操作系统文件独占锁（`LockFileEx`） | `flock` 文件独占锁 | `flock` 文件独占锁 |
@@ -22,6 +24,7 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
   2. **第二阶段受限 `.cmd` shim 静态解析**：仅当全量 `PATH` 未命中原生 `.exe` / `.com` 时，第二轮扫描 `PATH` 中首个 `<tool>.cmd`（及显式配置的 `.cmd`）执行只读静态解析（`<= 4 KiB` 上限、拒绝引号、尾点、NTFS ADS、控制字符、Shell 元字符、环境变量二次展开、UNC 前缀与危险 Node 标志，白名单标准现代/旧版 `cmd-shim` 模板、可选静态安全 Node 运行时标志、双端物理 `canonicalize` 兼容 `nvm-windows`/`fnm` Junction 并严格校验入口位于 shim 同目录或受控 `node_modules` 子树内、扩展名限定 `.js`/`.mjs`/`.cjs`）；
   3. **固定前缀分离与展示保留**：`node.exe` 优先定位 shim 同目录其次生效 `LoginEnvSnapshot` 的 `PATH`，`HarnessCommandSpec` 物理分离 `fixed_prefix_args`（Node 标志 + 规范化 JS 入口）与可被 `customArgs` 覆写的 `args`，始终无 Shell 直启 `node.exe` 并绑定 Job Object，同时保留原始 `.cmd` 路径供配置展示与 `auri doctor` 诊断；任意非标准 `.cmd`、可疑语法、越界逃逸、缺失原生 `node.exe` 及一切 `.bat`/`.ps1` 一律 Fail-Close 拦截。
 - **登录环境 `PATH` 安全快照采集**：针对 macOS / Linux 下桌面双击启动或服务模式不加载用户 `.zshrc` / `.bashrc` 导致工具链（如 Homebrew、`cargo`、`node`、`pnpm`、`mise`）缺失的问题，`crates/platform` 在宿主启动后台异步预热（3 秒有界超时，不阻塞本机通道冷启动）及本机显式触发 `harness_reload_env` 重载时，以非拼接参数安全调用用户登录 Shell（先输出哨兵标记，Linux 通过 `/usr/bin/env -0`、macOS 通过 `/usr/bin/awk` 遍历 `ENVIRON` 输出 NUL 分隔变量，避开 macOS BSD `env` 不支持 `-0`）采集基础环境快照；常规读取零阻塞命中快照，拉起 Harness 时采用无 Shell 直接 `exec` 注入并支持启动配置按项覆盖（见 [ADR-0017](../decisions.md)、[ADR-0028](../decisions.md)）。
+- **系统浏览器**。平台检查 Web 地址语法，拒绝非回环明文地址并无 Shell 调用系统浏览器。[ACP 授权解析](../../../crates/harness-protocol/src/engines/acp/external_auth.rs)负责授权白名单、原因码和脱敏展示。控制面只允许本机所有者操作待决授权，宿主调用系统前重新执行同一授权校验。
 - **工作区路径规范化**：`crates/platform` 统一封装三平台物理路径规范化规则（消除 Windows 盘符大小写与 `\\?\` 扩展长路径前缀差异，解析 macOS `/var` → `/private/var` 等系统级符号链接），确保工作区注册与外部原生会话按同一物理目录准确归组。
 
 ## 2. 宿主运行形态与桌面接入模式

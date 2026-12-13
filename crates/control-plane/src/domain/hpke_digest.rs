@@ -8,7 +8,7 @@
 //! - Plaintext: 固定 `256` 字节 `[u16_be(json_len) | json | 0x00*]`
 //! - Ciphertext: 恒定 `337` 字节（`65B enc || 256B ct || 16B Poly1305 tag`），`URL_SAFE_NO_PAD` 编码为 `450` 字符。
 
-use auriga_contract::{
+use auriga_protocol::{
     AttentionDigestEnvelope, AttentionDigestPlaintext, AttentionUrgency, ContractErrorCategory,
 };
 use base64::Engine as _;

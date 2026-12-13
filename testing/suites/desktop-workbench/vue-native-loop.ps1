@@ -7,7 +7,7 @@ npm --prefix clients run build:candidate
 if ($LASTEXITCODE) { throw 'Vue 候选构建失败' }
 $env:TAURI_CONFIG='{"build":{"frontendDist":"../../clients/apps/desktop-workbench/dist/vue-candidate"}}'
 # 读取本次 Cargo 产物，避免选中上次编译留存的模拟驱动。
-$mock=@(cargo build -p auriga-host --locked --features desktop-shell --bin auri-desktop --bin auri `
+$mock=@(cargo build -p auriga-node -p auriga-desktop --locked --bin auri-desktop --bin auri `
     --test mock_codex_app_server --target-dir "$run/target" --message-format=json-render-diagnostics |
   ForEach-Object { ConvertFrom-Json -InputObject $_ } |
   Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'mock_codex_app_server' } |

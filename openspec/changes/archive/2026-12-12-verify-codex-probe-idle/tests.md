@@ -2,9 +2,9 @@
 
 ## 共用执行条件与真实边界
 
-- 在仓库根运行 `cargo test --locked -p auriga-host --test codex_app_server_interop issue514_`，核对实际运行用例。使用真实宿主、受管进程组和 `mock_codex_app_server` 标准输入输出替身，无外部模型、凭据或固定端口。各组独立临时目录，结束或失败时回收任务、进程树和临时文件。
+- 在仓库根运行 `cargo test --locked -p auriga-node --test codex_app_server_interop issue514_`，核对实际运行用例。使用真实宿主、受管进程组和 `mock_codex_app_server` 标准输入输出替身，无外部模型、凭据或固定端口。各组独立临时目录，结束或失败时回收任务、进程树和临时文件。
 - 设短休眠阈值 T，用对端收到的请求与放行信号定位在途窗口。记录追加式启动日志、实际线缆、根及孙进程 PID。自动休眠组须在宿主停机前有界等到受管注册表为空且两个 PID 从系统进程表消失。停机组在关闭返回后核验。日志留在 `testing/runs/verify-codex-probe-idle/`。
-- 用 `cargo test --locked -p auriga-host --test <目标> <过滤词>` 分别回归 `codex_app_server_interop` 的 `acp_055`、`acp_052`、`issue_426` 和 `standard_acp_interop` 的 `acp_resume_and_load`。核对原有休眠唤醒、复用时真实断管单次重试和恢复线缆。默认建会话与常规 `turn/start` 未改项为 `null` 或省略，`thread/resume`、`session/resume` 或 `session/load` 返回的模型、权限与推理强度不回写，无额外设置请求或提示词重放。
+- 用 `cargo test --locked -p auriga-node --test <目标> <过滤词>` 分别回归 `codex_app_server_interop` 的 `acp_055`、`acp_052`、`issue_426` 和 `standard_acp_interop` 的 `acp_resume_and_load`。核对原有休眠唤醒、复用时真实断管单次重试和恢复线缆。默认建会话与常规 `turn/start` 未改项为 `null` 或省略，`thread/resume`、`session/resume` 或 `session/load` 返回的模型、权限与推理强度不回写，无额外设置请求或提示词重放。
 
 ## 需求关联
 

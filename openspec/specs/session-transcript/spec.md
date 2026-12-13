@@ -136,7 +136,7 @@
 
 ### Requirement: `transcript.db` v5 架构无损迁移与回合锚点/Diff/Usage 持久化
 
-`auriga-transcript` MUST 将展示快照库模式升级至 Schema v6（`CURRENT_TRANSCRIPT_SCHEMA_VERSION = 6`）：支持空库建表与 v1–v5 单事务无损迁移，并对 `user_version > 6` 执行纯只读零字节拒启；表结构保留 `session_turn_anchors` 映射，并在 `transcript_events` 中存储 `file_diff_json`、`usage_json` 与可空列 `created_at_ms INTEGER`（锁定首次非空创建时间、历史旧行保持 `NULL` 并在切代际前缀迁移时保留）。
+`auriga-transcript-store` MUST 将展示快照库模式升级至 Schema v6（`CURRENT_TRANSCRIPT_SCHEMA_VERSION = 6`）：支持空库建表与 v1–v5 单事务无损迁移，并对 `user_version > 6` 执行纯只读零字节拒启；表结构保留 `session_turn_anchors` 映射，并在 `transcript_events` 中存储 `file_diff_json`、`usage_json` 与可空列 `created_at_ms INTEGER`（锁定首次非空创建时间、历史旧行保持 `NULL` 并在切代际前缀迁移时保留）。
 
 #### Scenario: v5 建库、v1–v4 单事务无损迁移、高版本只读拒启与 Anchors/Diff/Usage 存取
 
@@ -145,7 +145,7 @@
 
 ### Requirement: 受管只读 `df-` Diff Blob 写入与原子 `revert_session_turns` 换代裁剪
 
-`auriga-transcript` MUST 将 `df-` 纳入内部保留前缀（`is_reserved_internal_blob_id`）防客户端抢占，支持受管只读 Diff Blob 落盘与 `session_blob_refs` 绑定（`storage_kind = "diff"`）；同时提供原子性 `revert_session_turns` 方法：单 SQLite 事务内将活跃代际 `< before_turn_index` 的 `transcript_events`、`session_subagents` 与 `session_turn_anchors` 复制至 `new_generation`、重置水位与 `next_turn_index`，并清理不再被引用的裁剪轮次独占 Blob。
+`auriga-transcript-store` MUST 将 `df-` 纳入内部保留前缀（`is_reserved_internal_blob_id`）防客户端抢占，支持受管只读 Diff Blob 落盘与 `session_blob_refs` 绑定（`storage_kind = "diff"`）；同时提供原子性 `revert_session_turns` 方法：单 SQLite 事务内将活跃代际 `< before_turn_index` 的 `transcript_events`、`session_subagents` 与 `session_turn_anchors` 复制至 `new_generation`、重置水位与 `next_turn_index`，并清理不再被引用的裁剪轮次独占 Blob。
 
 #### Scenario: 保留前缀防抢占、`df-` Blob 登记及 `revert_session_turns` 原子裁剪与独占垃圾回收
 

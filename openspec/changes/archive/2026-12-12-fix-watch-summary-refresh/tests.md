@@ -2,7 +2,7 @@
 
 ## 共用执行条件与真实边界
 
-- 在同一干净受测提交运行 `cargo test --locked -p auriga-control-plane issue_532` 和 `cargo test --locked -p auriga-host --lib --test m4_remote_gateway_and_tls issue_532`。已有回归运行 `cargo test --locked -p auriga-control-plane --lib`。核对具体用例与断言，零匹配或缺环境记 `not-run`。脱敏日志存入 `testing/runs/fix-watch-summary-refresh/`。
+- 在同一干净受测提交运行 `cargo test --locked -p auriga-control-plane issue_532` 和 `cargo test --locked -p auriga-node --lib --test m4_remote_gateway_and_tls issue_532`。已有回归运行 `cargo test --locked -p auriga-control-plane --lib`。核对具体用例与断言，零匹配或缺环境记 `not-run`。脱敏日志存入 `testing/runs/fix-watch-summary-refresh/`。
 - L5 使用真实控制面、信任门禁和受控存储或驱动替身，用屏障或有界通道定位竞争，超时只作失败保护。L6 使用隔离宿主、临时数据与日志目录、测试密钥、独立本机端点和回环动态端口。成功、失败或取消均关闭连接、释放屏障、排空任务、停机并清理本次资源。范围仅含后端读取和通知，无真实模型交互或前端验收。
 
 ## 需求关联

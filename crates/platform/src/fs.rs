@@ -151,6 +151,96 @@ fn query_available_space_platform(dir: &Path) -> Result<u64, PlatformError> {
     })
 }
 
+/// 判断路径是否为普通文件，在 Unix 上还需设置执行位。
+#[must_use]
+pub fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// 判断删除时的系统错误是否允许在调用方预算内重试。
+#[must_use]
+pub fn is_transient_remove_io_error(err: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        if let Some(code) = err.raw_os_error() {
+            // 5=ERROR_ACCESS_DENIED（Windows 删除竞争/扫描占锁常见返回）,
+            // 32=ERROR_SHARING_VIOLATION, 33=ERROR_LOCK_VIOLATION,
+            // 145=ERROR_DIR_NOT_EMPTY, 170=ERROR_BUSY, 1224=ERROR_USER_MAPPED_FILE
+            if matches!(code, 5 | 32 | 33 | 145 | 170 | 1224) {
+                return true;
+            }
+            return matches!(
+                err.kind(),
+                io::ErrorKind::DirectoryNotEmpty
+                    | io::ErrorKind::ResourceBusy
+                    | io::ErrorKind::ExecutableFileBusy
+            );
+        }
+        matches!(
+            err.kind(),
+            io::ErrorKind::PermissionDenied
+                | io::ErrorKind::DirectoryNotEmpty
+                | io::ErrorKind::ResourceBusy
+                | io::ErrorKind::WouldBlock
+                | io::ErrorKind::Interrupted
+                | io::ErrorKind::ExecutableFileBusy
+        )
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Some(code) = err.raw_os_error() {
+            return code == libc::EBUSY
+                || code == libc::ENOTEMPTY
+                || code == libc::EAGAIN
+                || code == libc::EWOULDBLOCK
+                || code == libc::EINTR
+                || code == libc::ETXTBSY;
+        }
+        matches!(
+            err.kind(),
+            io::ErrorKind::DirectoryNotEmpty
+                | io::ErrorKind::ResourceBusy
+                | io::ErrorKind::WouldBlock
+                | io::ErrorKind::Interrupted
+                | io::ErrorKind::ExecutableFileBusy
+        )
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn classify_unix_delete_errors() {
+    for code in [
+        libc::EBUSY,
+        libc::ENOTEMPTY,
+        libc::EAGAIN,
+        libc::EINTR,
+        libc::ETXTBSY,
+    ] {
+        assert!(is_transient_remove_io_error(&io::Error::from_raw_os_error(
+            code
+        )));
+    }
+    assert!(!is_transient_remove_io_error(
+        &io::Error::from_raw_os_error(libc::EACCES)
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

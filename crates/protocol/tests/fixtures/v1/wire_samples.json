@@ -1,0 +1,2337 @@
+{
+  "clientFrames": [
+    {
+      "type": "command",
+      "requestId": "ext-future_operation",
+      "command": {
+        "action": "read_only_extension",
+        "payload": {
+          "nodeId": "node_01",
+          "extensionId": "counter",
+          "operation": "future_operation",
+          "kind": null
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "ext-grant",
+      "command": {
+        "action": "read_only_extension",
+        "payload": {
+          "nodeId": "node_01",
+          "extensionId": "counter",
+          "operation": "grant",
+          "kind": "future_event"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "ext-revoke",
+      "command": {
+        "action": "read_only_extension",
+        "payload": {
+          "nodeId": "node_01",
+          "extensionId": "counter",
+          "operation": "revoke",
+          "kind": "future_event"
+        }
+      }
+    },
+    {
+      "type": "hello",
+      "hello": {
+        "protocolVersion": 1,
+        "productVersion": "0.1.0",
+        "clientKind": "local_workbench"
+      },
+      "deviceAssertion": null,
+      "futureMeta": { "trace": 1 }
+    },
+    {
+      "type": "hello",
+      "hello": {
+        "protocolVersion": 1,
+        "productVersion": "0.1.0",
+        "clientKind": "remote_session_client",
+        "features": ["blob_range_v1"]
+      },
+      "deviceAssertion": {
+        "deviceId": "dev-phone-1",
+        "compactJws": "eyJhbGciOiJFUzI1NiJ9.e30.sig"
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-host-status",
+      "command": {
+        "action": "host_status",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-host-shutdown",
+      "command": {
+        "action": "host_shutdown",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-host-doctor",
+      "command": {
+        "action": "host_doctor",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-create",
+      "command": {
+        "action": "session_create",
+        "payload": {
+          "workspacePath": "D:/Project/Auriga",
+          "harnessId": "codex-default",
+          "title": "M1-1"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-prompt",
+      "command": {
+        "action": "session_prompt",
+        "payload": {
+          "sessionId": "sess-01",
+          "text": "请检查模块依赖",
+          "attachmentBlobIds": ["blob-abc"]
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-cancel",
+      "command": {
+        "action": "session_cancel",
+        "payload": {
+          "sessionId": "sess-01"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-appr-decide-sel",
+      "command": {
+        "action": "approval_decide",
+        "payload": {
+          "sessionId": "sess-01",
+          "approvalId": "appr-01",
+          "decision": {
+            "outcome": "selected",
+            "optionId": "allow_once"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-appr-decide-cancel",
+      "command": {
+        "action": "approval_decide",
+        "payload": {
+          "sessionId": "sess-01",
+          "approvalId": "appr-02",
+          "decision": {
+            "outcome": "cancelled"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-blob-release",
+      "command": {
+        "action": "blob_lease_release",
+        "payload": {
+          "blobId": "deadbeef0123456789abcdef"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-hist-page",
+      "command": {
+        "action": "session_history_page",
+        "payload": {
+          "sessionId": "sess-01"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sub-list",
+      "command": {
+        "action": "session_subagents_list",
+        "payload": {
+          "sessionId": "sess-01",
+          "parentSessionId": "sub-alpha"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-list",
+      "command": {
+        "action": "session_list",
+        "payload": {
+          "includeArchived": false
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-archive",
+      "command": {
+        "action": "session_archive",
+        "payload": {
+          "sessionId": "sess-01",
+          "archived": true
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-del",
+      "command": {
+        "action": "session_delete_hard",
+        "payload": {
+          "sessionId": "sess-01"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-ext-list",
+      "command": {
+        "action": "external_sessions_list",
+        "payload": {
+          "workspacePath": "D:/Project/Auriga",
+          "harnessId": "codex-default"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-ext-preview",
+      "command": {
+        "action": "external_session_preview",
+        "payload": {
+          "workspacePath": "D:/Project/Auriga",
+          "harnessId": "codex-default",
+          "nativeSessionId": "nat-01"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-ext-prompt",
+      "command": {
+        "action": "external_session_prompt",
+        "payload": {
+          "workspacePath": "D:/Project/Auriga",
+          "harnessId": "codex-default",
+          "nativeSessionId": "nat-01",
+          "text": "continue"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-backup-create",
+      "command": {
+        "action": "host_backup_create",
+        "payload": {
+          "outputPath": "D:/tmp/node.aurigabak"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-dev-list",
+      "command": {
+        "action": "device_list",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-dev-approve",
+      "command": {
+        "action": "device_approve",
+        "payload": {
+          "deviceId": "dev-phone-1",
+          "role": "client",
+          "publicKeyB64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAA"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-dev-revoke",
+      "command": {
+        "action": "device_revoke",
+        "payload": {
+          "deviceId": "dev-phone-1"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-remote-status",
+      "command": {
+        "action": "remote_status",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-remote-enable-default",
+      "command": {
+        "action": "remote_enable",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-remote-enable-custom",
+      "command": {
+        "action": "remote_enable",
+        "payload": {
+          "listenAddr": "127.0.0.1:8443",
+          "tlsCertPemPath": "/etc/auriga/cert.pem",
+          "tlsKeyPemPath": "/etc/auriga/key.pem"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-remote-disable",
+      "command": {
+        "action": "remote_disable",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-remote-pairing-code",
+      "command": {
+        "action": "remote_pairing_code",
+        "payload": {
+          "advertiseUrl": "https://127.0.0.1:8443",
+          "ttlSeconds": 300
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-pairing-requests-list",
+      "command": {
+        "action": "pairing_requests_list",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-pairing-request-decide",
+      "command": {
+        "action": "pairing_request_decide",
+        "payload": {
+          "requestId": "preq_01",
+          "approve": true
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-push-target-register",
+      "command": {
+        "action": "push_target_register",
+        "payload": {
+          "notifierDeviceId": "notifier-1",
+          "hpkePublicKeyB64": "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-config-list",
+      "command": {
+        "action": "harness_config_list",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-config-update",
+      "command": {
+        "action": "harness_config_update",
+        "payload": {
+          "harnessId": "agy",
+          "enabled": true,
+          "customProgram": "/opt/google/agy"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-push-target-unregister",
+      "command": {
+        "action": "push_target_unregister",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-storage-stats",
+      "command": {
+        "action": "storage_stats",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-storage-compact-default",
+      "command": {
+        "action": "storage_compact_cold",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-storage-compact-custom",
+      "command": {
+        "action": "storage_compact_cold",
+        "payload": {
+          "archivedMinAgeDays": 30,
+          "subagentMinAgeDays": 7
+        }
+      }
+    },
+    {
+      "type": "subscribe",
+      "subscriptionId": "sub-1",
+      "target": {
+        "kind": "watch",
+        "topic": "future_topic_v2"
+      }
+    },
+    {
+      "type": "subscribe",
+      "subscriptionId": "sub-2",
+      "target": {
+        "kind": "cursor_stream",
+        "streamId": "sess-01",
+        "resumeCursor": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "lastEventSeq": 42
+        }
+      }
+    },
+    {
+      "type": "unsubscribe",
+      "subscriptionId": "sub-2"
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-prompt-effort",
+      "command": {
+        "action": "session_prompt",
+        "payload": {
+          "sessionId": "sess-01",
+          "text": "请规划重构",
+          "attachmentBlobIds": [],
+          "effort": "high"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-steer",
+      "command": {
+        "action": "session_steer",
+        "payload": {
+          "sessionId": "sess-01",
+          "text": "补充检查边界",
+          "attachmentBlobIds": []
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-fork",
+      "command": {
+        "action": "session_fork",
+        "payload": {
+          "sessionId": "sess-01"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-revert",
+      "command": {
+        "action": "session_revert",
+        "payload": {
+          "sessionId": "sess-01",
+          "beforeTurnIndex": 1
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-review",
+      "command": {
+        "action": "session_review",
+        "payload": {
+          "sessionId": "sess-01",
+          "target": {
+            "type": "baseBranch",
+            "branch": "main"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-rename",
+      "command": {
+        "action": "session_rename",
+        "payload": {
+          "sessionId": "sess-01",
+          "title": "重构并发池"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-rename-clear",
+      "command": {
+        "action": "session_rename",
+        "payload": {
+          "sessionId": "sess-01",
+          "title": null
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-cfg-upd",
+      "command": {
+        "action": "session_config_update",
+        "payload": {
+          "sessionId": "sess-01",
+          "model": "gpt-5.4",
+          "permissionMode": "workspace-write"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-cfg-upd-opt",
+      "command": {
+        "action": "harness_config_update",
+        "payload": {
+          "harnessId": "codex",
+          "enabled": true,
+          "defaultPermissionMode": "read-only"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-create-wt",
+      "command": {
+        "action": "session_create",
+        "payload": {
+          "workspacePath": "D:/Project/Auriga",
+          "harnessId": "codex",
+          "title": "Worktree 会话",
+          "model": "gpt-5.4",
+          "permissionMode": "workspace-write",
+          "useWorktree": true,
+          "baseBranch": "main",
+          "newBranch": "feat/wt-sample"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-fork-wt",
+      "command": {
+        "action": "session_fork",
+        "payload": {
+          "sessionId": "sess-01",
+          "useWorktree": true,
+          "baseBranch": "main",
+          "newBranch": "feat/wt-fork"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-arch-wt",
+      "command": {
+        "action": "session_archive",
+        "payload": {
+          "sessionId": "sess-01",
+          "archived": true,
+          "cleanupWorktree": true
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-del-wt",
+      "command": {
+        "action": "session_delete_hard",
+        "payload": {
+          "sessionId": "sess-01",
+          "cleanupWorktree": true
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-pair-decide-downgrade",
+      "command": {
+        "action": "pairing_request_decide",
+        "payload": {
+          "requestId": "preq_02",
+          "approve": true,
+          "grantedRole": "notifier"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-elicit-submit",
+      "command": {
+        "action": "elicitation_respond",
+        "payload": {
+          "sessionId": "sess-01",
+          "elicitationId": "el-01",
+          "decision": {
+            "kind": "submit",
+            "answers": [
+              {
+                "questionId": "q-1",
+                "selectedOptionIds": ["opt-1"]
+              }
+            ],
+            "customNote": "请优先保留默认安全策略"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-elicit-cancel",
+      "command": {
+        "action": "elicitation_respond",
+        "payload": {
+          "sessionId": "sess-01",
+          "elicitationId": "el-02",
+          "decision": {
+            "kind": "cancelled"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-ws-files-list",
+      "command": {
+        "action": "workspace_files_list",
+        "payload": {
+          "sessionId": "sess-01",
+          "changedOnly": true,
+          "pathPrefix": "crates/contract"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-ws-read-file",
+      "command": {
+        "action": "workspace_read_file",
+        "payload": {
+          "sessionId": "sess-01",
+          "path": "crates/contract/src/lib.rs",
+          "includeBase": true
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-reload-all",
+      "command": {
+        "action": "harness_reload_env",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-reload-one",
+      "command": {
+        "action": "harness_reload_env",
+        "payload": {
+          "harnessId": "codex"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-cfg-update-decl",
+      "command": {
+        "action": "harness_config_update",
+        "payload": {
+          "harnessId": "custom-claude-acp",
+          "enabled": true,
+          "customProgram": "/usr/local/bin/claude-acp",
+          "displayName": "Claude ACP",
+          "customArgs": ["--acp"],
+          "source": "declarative_acp"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-cfg-remove",
+      "command": {
+        "action": "harness_config_remove",
+        "payload": {
+          "harnessId": "custom-claude-acp"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-elicitation-open-url",
+      "command": {
+        "action": "elicitation_open_url",
+        "payload": {
+          "sessionId": "sess-1",
+          "elicitationId": "el-url-1"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-session-cfg-opts",
+      "command": {
+        "action": "session_config_update",
+        "payload": {
+          "sessionId": "sess-opts-1",
+          "sessionOptions": {
+            "thinking_budget": "low"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-session-prompt-opts",
+      "command": {
+        "action": "session_prompt",
+        "payload": {
+          "sessionId": "sess-opts-1",
+          "text": "请继续",
+          "attachmentBlobIds": [],
+          "turnOptions": {
+            "turn_note": "fast-pass"
+          }
+        }
+      }
+    }
+  ],
+  "serverFrames": [
+    {
+      "type": "command_result",
+      "requestId": "ext-status",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "read_only_extension",
+          "data": {
+            "extensionId": "counter",
+            "version": "1",
+            "subscriptions": [
+              "turn_completed",
+              "future_event",
+              "turn_failed"
+            ],
+            "grants": [
+              "turn_completed",
+              "future_event",
+              "turn_failed"
+            ],
+            "enabled": true,
+            "pending": 0,
+            "received": 0,
+            "failures": 0,
+            "enqueueErrors": 0
+          }
+        }
+      }
+    },
+    {
+      "type": "welcome",
+      "welcome": {
+        "nodeId": "node_01",
+        "protocolVersion": 1,
+        "productVersion": "0.1.0",
+        "grantedScope": "local_owner",
+        "acceptedFeatures": []
+      }
+    },
+    {
+      "type": "welcome",
+      "welcome": {
+        "nodeId": "node_01",
+        "protocolVersion": 1,
+        "productVersion": "0.1.0",
+        "grantedScope": "future_scope",
+        "acceptedFeatures": ["unknown_feat"]
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-status",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_status",
+          "data": {
+            "nodeId": "node_01",
+            "protocolVersion": 1,
+            "productVersion": "0.1.0",
+            "activeSessions": 1,
+            "remoteGatewayEnabled": false
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-shutdown",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_shutdown",
+          "data": { "accepted": true }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-doctor",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_doctor",
+          "data": {
+            "os": "windows",
+            "arch": "x86_64",
+            "dataDirOk": true,
+            "pathEntriesCount": 12,
+            "keyringAvailable": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-create",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_create",
+          "data": {
+            "sessionId": "sess-01",
+            "generation": "tg1_00000000000000a1_0000000000000001"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-prompt",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_prompt",
+          "data": {
+            "sessionId": "sess-01",
+            "runId": "run-01"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-cancel",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_cancel",
+          "data": { "accepted": true }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-appr-decide-sel",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "approval_decide",
+          "data": {
+            "sessionId": "sess-01",
+            "approvalId": "appr-01",
+            "applied": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-blob-release",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "blob_lease_release",
+          "data": { "accepted": true }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-hist-page",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_history_page",
+          "data": {
+            "sessionId": "sess-01",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "items": [
+              {
+                "stamp": {
+                  "generation": "tg1_00000000000000a1_0000000000000001",
+                  "eventSeq": 8,
+                  "anchorSeq": 8
+                },
+                "turnIndex": 0,
+                "itemKey": "delegation:del-1",
+                "kind": "subagent_delegation",
+                "mergeMode": "replace",
+                "isComplete": true,
+                "text": "delegated",
+                "delegation": {
+                  "delegationId": "del-1",
+                  "subagentSessionId": "sub-alpha",
+                  "parentSessionId": "sess-01",
+                  "title": "Research",
+                  "status": "running"
+                }
+              }
+            ],
+            "persistedWatermarkSeq": 8,
+            "hasWriteGap": false
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sub-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_subagents_list",
+          "data": {
+            "sessionId": "sess-01",
+            "subagents": [
+              {
+                "delegationId": "del-1",
+                "subagentSessionId": "sub-alpha",
+                "parentSessionId": "sess-01",
+                "parentAnchorSeq": 8,
+                "parentTurnIndex": 0,
+                "title": "Research",
+                "status": "future_subagent_status",
+                "hasHistory": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_list",
+          "data": {
+            "sessions": [
+              {
+                "sessionId": "sess-01",
+                "workspacePath": "D:/Project/Auriga",
+                "harnessId": "codex-default",
+                "title": "M2-3",
+                "generation": "tg1_00000000000000a1_0000000000000001",
+                "isRunning": false,
+                "pendingApprovals": 0,
+                "queuedInputs": 0,
+                "archived": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-archive",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_archive",
+          "data": {
+            "sessionId": "sess-01",
+            "archived": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-del",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_delete_hard",
+          "data": {
+            "sessionId": "sess-01",
+            "deleted": true,
+            "nativeDeleteAttempted": true,
+            "nativeDeleteSucceeded": false
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-ext-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "external_sessions_list",
+          "data": {
+            "sessions": [
+              {
+                "nativeSessionId": "nat-01",
+                "workspacePath": "D:/Project/Auriga",
+                "harnessId": "codex-default",
+                "title": "External Chat"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-ext-preview",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "external_session_preview",
+          "data": {
+            "nativeSessionId": "nat-01",
+            "items": [
+              {
+                "kind": "assistant_message",
+                "text": "preview",
+                "isComplete": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-ext-preview-truncated",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "external_session_preview",
+          "data": {
+            "nativeSessionId": "nat-02",
+            "items": [
+              {
+                "kind": "assistant_message",
+                "text": "preview…[已截断]",
+                "isComplete": true
+              }
+            ],
+            "truncated": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-ext-prompt",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "external_session_prompt",
+          "data": {
+            "sessionId": "sess-ext",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "runId": "run-1",
+            "newlyRegistered": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-backup-create",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_backup_create",
+          "data": {
+            "outputPath": "D:/tmp/node.aurigabak",
+            "nodeId": "node_01",
+            "identityFingerprint": "fp1234",
+            "controlSchemaVersion": 4,
+            "controlDbSha256": "deadbeef",
+            "byteLen": 8192
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-dev-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "device_list",
+          "data": {
+            "devices": [
+              {
+                "deviceId": "dev-phone-1",
+                "role": "client",
+                "revoked": false,
+                "authGeneration": 1,
+                "publicKeyFingerprint": "00112233"
+              }
+            ],
+            "tamperedRecordCount": 0
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-dev-approve",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "device_approve",
+          "data": {
+            "deviceId": "dev-phone-1",
+            "role": "client",
+            "revoked": false,
+            "authGeneration": 2,
+            "publicKeyFingerprint": "44556677"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-dev-revoke",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "device_revoke",
+          "data": {
+            "deviceId": "dev-phone-1",
+            "revoked": true,
+            "authGeneration": 3
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-remote-status",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "remote_status",
+          "data": {
+            "enabled": true,
+            "listenAddr": "127.0.0.1:8443",
+            "tlsMode": "self_signed_spki_pinned",
+            "tlsSpkiFingerprint": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            "activeRemoteConnections": 1,
+            "activePairingWindows": 1
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-remote-enable-custom",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "remote_enable",
+          "data": {
+            "enabled": true,
+            "listenAddr": "127.0.0.1:8443",
+            "tlsMode": "future_tls_mode",
+            "tlsSpkiFingerprint": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
+            "activeRemoteConnections": 0,
+            "activePairingWindows": 0
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-remote-disable",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "remote_disable",
+          "data": {
+            "enabled": false,
+            "activeRemoteConnections": 0,
+            "activePairingWindows": 0
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-remote-pairing-code",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "remote_pairing_code",
+          "data": {
+            "pairingCode": "auriga-pair:v1:sample",
+            "pairingToken": "sample_token",
+            "advertiseUrl": "https://127.0.0.1:8443",
+            "nodeId": "node_01",
+            "tlsSpkiFingerprint": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            "expiresAtMs": 1796400300000
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-pairing-requests-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "pairing_requests_list",
+          "data": {
+            "requests": [
+              {
+                "requestId": "preq_01",
+                "deviceId": "dev-phone-2",
+                "role": "client",
+                "publicKeyFingerprint": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+                "status": "future_pairing_status",
+                "createdAtMs": 1796400000000,
+                "expiresAtMs": 1796400300000
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-pairing-request-decide",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "pairing_request_decide",
+          "data": {
+            "requestId": "preq_01",
+            "status": "approved",
+            "approvedDevice": {
+              "deviceId": "dev-phone-2",
+              "role": "client",
+              "revoked": false,
+              "authGeneration": 1,
+              "publicKeyFingerprint": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-push-target-register",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "push_target_register",
+          "data": {
+            "pushTargetId": "pt_00112233445566778899aabbccddeeff",
+            "notifierDeviceId": "notifier-1",
+            "updatedAtMs": 1796400500000
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-config-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_config_list",
+          "data": {
+            "harnesses": [
+              {
+                "harnessId": "agy",
+                "enabled": true,
+                "customProgram": "/opt/google/agy",
+                "detectedProgram": "/usr/local/bin/agy"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-push-target-unregister",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "push_target_unregister",
+          "data": {
+            "removed": true,
+            "pushTargetId": "pt_00112233445566778899aabbccddeeff"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-config-update",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_config_update",
+          "data": {
+            "harnessId": "agy",
+            "enabled": true,
+            "customProgram": "/opt/google/agy",
+            "detectedProgram": null,
+            "defaultPermissionMode": "ask"
+          }
+        }
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-ad-v1-compat",
+      "revision": 1,
+      "state": {
+        "topic": "attention_digest",
+        "snapshot": [
+          {
+            "pushTargetId": "pt_legacy",
+            "notificationId": "notif-legacy",
+            "urgency": "alert",
+            "ciphertext": "AAAA"
+          }
+        ]
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-ad-v1-hpke",
+      "revision": 2,
+      "state": {
+        "topic": "attention_digest",
+        "snapshot": [
+          {
+            "pushTargetId": "pt_00112233445566778899aabbccddeeff",
+            "notificationId": "notif-42",
+            "revision": 42,
+            "urgency": "silent",
+            "ciphertext": "BBBB"
+          }
+        ]
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-doctor-v2",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_doctor",
+          "data": {
+            "os": "linux",
+            "arch": "x86_64",
+            "dataDirOk": true,
+            "pathEntriesCount": 8,
+            "keyringAvailable": true,
+            "harnesses": [
+              {
+                "harnessId": "agy",
+                "enabled": true,
+                "binaryFound": true,
+                "binaryPath": "/usr/local/bin/agy",
+                "acpProbeOk": true,
+                "versionSummary": "agy 2.0"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-risk-err",
+      "outcome": {
+        "status": "err",
+        "category": "harness_tos_restricted",
+        "message": "tos restricted"
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-ss-v1-compat",
+      "revision": 4,
+      "state": {
+        "topic": "sessions_summary",
+        "snapshot": [
+          {
+            "sessionId": "sess-v1",
+            "workspacePath": "D:/Project/Auriga",
+            "harnessId": "codex-default",
+            "title": null,
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "isRunning": false,
+            "pendingApprovals": 0
+          },
+          {
+            "sessionId": "sess-01",
+            "workspacePath": "D:/Project/Auriga",
+            "harnessId": "codex-default",
+            "title": "M2-1",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "isRunning": true,
+            "pendingApprovals": 1,
+            "queuedInputs": 2
+          }
+        ]
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-2",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 6,
+          "anchorSeq": 6
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "approval:appr-01",
+          "kind": "approval_card",
+          "turnIndex": 0,
+          "isComplete": false,
+          "textDelta": "waiting for permission",
+          "approvalCard": {
+            "approvalId": "appr-01",
+            "toolCallId": "tc-1",
+            "toolName": "shell.exec",
+            "status": "pending",
+            "selectedOptionId": null,
+            "options": [
+              {
+                "optionId": "allow_once",
+                "optionIdRawJson": "\"allow_once\"",
+                "label": "Allow once",
+                "kind": "allow_once",
+                "rawJson": "{\"optionId\":\"allow_once\",\"name\":\"Allow once\",\"kind\":\"allow_once\"}"
+              },
+              {
+                "optionId": "42",
+                "optionIdRawJson": "42",
+                "label": null,
+                "kind": null,
+                "rawJson": "{\"optionId\":42}"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-2",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 7,
+          "anchorSeq": 6
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "approval:appr-01",
+          "kind": "approval_card",
+          "turnIndex": 0,
+          "isComplete": true,
+          "textDelta": null,
+          "approvalCard": {
+            "approvalId": "appr-01",
+            "toolCallId": "tc-1",
+            "toolName": "shell.exec",
+            "status": "approved",
+            "selectedOptionId": "allow_once",
+            "options": []
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-err",
+      "outcome": {
+        "status": "err",
+        "category": "future_error_category",
+        "message": "rejected"
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-1",
+      "revision": 3,
+      "state": {
+        "topic": "paired_devices",
+        "snapshot": [
+          {
+            "deviceId": "dev-phone-1",
+            "role": "client",
+            "revoked": false,
+            "authGeneration": 1
+          },
+          {
+            "deviceId": "dev-future",
+            "role": "future_role",
+            "revoked": false,
+            "authGeneration": 2
+          }
+        ]
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-2",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 5,
+          "anchorSeq": 5
+        },
+        "mergeMode": "append",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "item-1",
+          "kind": "future_item_kind",
+          "turnIndex": 0,
+          "isComplete": false,
+          "textDelta": "chunk"
+        }
+      }
+    },
+    {
+      "type": "stream_reset",
+      "subscriptionId": "sub-2",
+      "generation": "tg1_00000000000000b2_0000000000000001"
+    },
+    {
+      "type": "stream_lagged",
+      "subscriptionId": "sub-2",
+      "notice": {
+        "generation": "tg1_00000000000000b2_0000000000000001",
+        "watermarkEventSeq": 100
+      }
+    },
+    {
+      "type": "subscription_rejected",
+      "subscriptionId": "sub-denied",
+      "category": "unauthorized",
+      "message": "scope insufficient"
+    },
+    {
+      "type": "subscription_closed",
+      "subscriptionId": "sub-2",
+      "reason": "future_close_reason",
+      "futureExtra": "ignored"
+    },
+    {
+      "type": "goodbye",
+      "reason": "future_disconnect_reason",
+      "extra": { "code": 4001 }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-storage-stats",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "storage_stats",
+          "data": {
+            "controlDbBytes": 1024,
+            "transcriptDbBytes": 4096,
+            "transcriptWalBytes": 0,
+            "transcriptUsedBytes": 4096,
+            "transcriptFreelistBytes": 0,
+            "transcriptFreelistPages": 0,
+            "transcriptPageCount": 1,
+            "transcriptPageSize": 4096,
+            "subagentEventsBytes": 512,
+            "subagentShareBps": 2500,
+            "blobsTotalBytes": 0,
+            "blobsAttachmentsBytes": 0,
+            "blobsInlineMediaBytes": 0,
+            "blobsOffloadedTextBytes": 0,
+            "blobsEphemeralBytes": 0,
+            "aurigaManagedTotalBytes": 5120,
+            "diskAvailableBytes": null,
+            "nativeHarnessDirs": [
+              {
+                "harnessId": "codex",
+                "displayPath": null,
+                "byteLen": 1024,
+                "fileCount": 3,
+                "truncated": false
+              }
+            ],
+            "softWarnings": [
+              {
+                "kind": "future_storage_warning",
+                "thresholdBytes": 100,
+                "actualBytes": 200,
+                "message": "future"
+              }
+            ],
+            "eligibleArchivedSessions": 1,
+            "eligibleSettledSubagents": 2,
+            "alreadyCompactedItems": 0,
+            "autoCompactEnabled": false
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-storage-compact-default",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "storage_compact_cold",
+          "data": {
+            "compactedItems": 5,
+            "compactedSessions": 1,
+            "compactedSubagents": 2,
+            "freedLogicalBytes": 20480,
+            "freedBlobBytes": 4096,
+            "freedBlobFiles": 1,
+            "skippedActiveSessions": 0,
+            "vacuumReclaimedPages": 2
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-steer",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_steer",
+          "data": {
+            "sessionId": "sess-01",
+            "runId": "run-01",
+            "turnId": "turn-01"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-fork",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_fork",
+          "data": {
+            "sourceSessionId": "sess-01",
+            "forkedSessionId": "sess-02",
+            "generation": "tg1_00000000000000a1_0000000000000001"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-revert",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_revert",
+          "data": {
+            "sessionId": "sess-01",
+            "generation": "tg1_00000000000000a1_0000000000000002",
+            "revertedToTurnIndex": 1,
+            "filesystemUnchanged": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-review",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_review",
+          "data": {
+            "sessionId": "sess-01",
+            "runId": "rev-01",
+            "generation": "tg1_00000000000000a1_0000000000000001"
+          }
+        }
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-2",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 43,
+          "anchorSeq": 43
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "t1:diff:item-1",
+          "kind": "file_diff",
+          "turnIndex": 1,
+          "isComplete": true,
+          "fileDiff": {
+            "itemId": "item-1",
+            "files": [
+              {
+                "path": "src/lib.rs",
+                "kind": "update",
+                "byteLen": 16,
+                "preview": "@@ -1 +1 @@\n-a\n+b",
+                "truncated": false
+              }
+            ],
+            "totalRawBytes": 16
+          }
+        }
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-2",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 44,
+          "anchorSeq": 44
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "t1:usage",
+          "kind": "turn_usage",
+          "turnIndex": 1,
+          "isComplete": true,
+          "turnUsage": {
+            "last": {
+              "inputTokens": 100,
+              "cachedInputTokens": 20,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 50,
+              "reasoningOutputTokens": 10,
+              "totalTokens": 180
+            },
+            "total": {
+              "inputTokens": 200,
+              "cachedInputTokens": 40,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 90,
+              "reasoningOutputTokens": 20,
+              "totalTokens": 350
+            },
+            "modelContextWindow": 258400
+          }
+        }
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-2",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 8,
+          "anchorSeq": 8
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "user_2",
+          "kind": "user_prompt",
+          "turnIndex": 1,
+          "isComplete": true,
+          "textDelta": "queued but cancelled",
+          "promptStatus": "cancelled_queued"
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-rename",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_rename",
+          "data": {
+            "sessionId": "sess-01",
+            "workspacePath": "D:/Project/Auriga",
+            "harnessId": "codex",
+            "title": "重构并发池",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "isRunning": false,
+            "pendingApprovals": 0,
+            "queuedInputs": 0,
+            "archived": false,
+            "capabilities": {
+              "driverTrack": "native",
+              "supportsEffort": true,
+              "supportedEfforts": ["low", "high"],
+              "supportsSteer": true,
+              "supportsFork": true,
+              "supportsRevert": true,
+              "supportsReview": true,
+              "supportsStructuredDiff": true,
+              "supportsUsageTelemetry": true,
+              "models": ["gpt-5.4", "o4-mini"],
+              "defaultModel": "gpt-5.4",
+              "permissionModes": [
+                {
+                  "id": "workspace-write",
+                  "label": "工作区写入",
+                  "description": "受控修改工作区",
+                  "dangerous": false
+                },
+                {
+                  "id": "danger-full-access",
+                  "label": "完全访问",
+                  "description": "免确认执行",
+                  "dangerous": true
+                }
+              ],
+              "defaultPermissionMode": "workspace-write"
+            },
+            "model": "gpt-5.4",
+            "permissionMode": "workspace-write",
+            "gitBranch": "feat/wt-sample",
+            "isWorktree": true,
+            "worktreePath": "D:/Project/Auriga/.worktrees/wt-sample",
+            "worktreeCleaned": false
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-cfg-upd",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_config_update",
+          "data": {
+            "sessionId": "sess-01",
+            "workspacePath": "D:/Project/Auriga",
+            "harnessId": "codex",
+            "title": "重构并发池",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "isRunning": false,
+            "pendingApprovals": 0,
+            "queuedInputs": 0,
+            "archived": false,
+            "capabilities": {
+              "driverTrack": "native",
+              "supportsEffort": false,
+              "supportedEfforts": [],
+              "supportsSteer": true,
+              "supportsFork": true,
+              "supportsRevert": true,
+              "supportsReview": true,
+              "supportsStructuredDiff": true,
+              "supportsUsageTelemetry": true,
+              "models": ["gpt-5.4"],
+              "defaultModel": "gpt-5.4",
+              "permissionModes": [],
+              "defaultPermissionMode": null
+            },
+            "model": "gpt-5.4",
+            "permissionMode": "workspace-write",
+            "isWorktree": false,
+            "worktreeCleaned": false
+          }
+        }
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-c02",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 201,
+          "anchorSeq": 201
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "plan:t1",
+          "kind": "plan_checklist",
+          "turnIndex": 1,
+          "isComplete": false,
+          "textDelta": null,
+          "planChecklist": {
+            "title": "本轮任务规划清单",
+            "items": [
+              {
+                "id": "step-1",
+                "text": "冻结契约",
+                "status": "completed"
+              },
+              {
+                "id": "step-2",
+                "text": "控制面路由占位",
+                "status": "in_progress"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-c02",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 202,
+          "anchorSeq": 202
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "elicit:el-01",
+          "kind": "elicitation_card",
+          "turnIndex": 1,
+          "isComplete": true,
+          "textDelta": null,
+          "elicitationCard": {
+            "elicitationId": "el-01",
+            "status": "submitted",
+            "questions": [
+              {
+                "id": "q-1",
+                "shortStem": "重连策略",
+                "prompt": "断线重连后挂起回合如何处理？",
+                "multiSelect": false,
+                "options": [
+                  {
+                    "id": "opt-1",
+                    "label": "保持挂起等待确认",
+                    "description": "不自动重放副作用",
+                    "recommended": true
+                  }
+                ]
+              }
+            ],
+            "allowCustomInput": true,
+            "submittedAnswer": {
+              "answers": [
+                {
+                  "questionId": "q-1",
+                  "selectedOptionIds": ["opt-1"]
+                }
+              ],
+              "customNote": "请优先保留默认安全策略"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-elicit-submit",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "elicitation_respond",
+          "data": {
+            "sessionId": "sess-01",
+            "elicitationId": "el-01",
+            "status": "submitted"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-ws-files-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "workspace_files_list",
+          "data": {
+            "sessionId": "sess-01",
+            "files": [
+              {
+                "path": "crates/contract/src/lib.rs",
+                "changeKind": "modified",
+                "additions": 120,
+                "deletions": 4
+              }
+            ],
+            "truncated": true,
+            "totalCount": 128
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-ws-read-inline",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "workspace_read_file",
+          "data": {
+            "sessionId": "sess-01",
+            "path": "crates/contract/Cargo.toml",
+            "content": "[package]\nname = \"auriga-contract\"",
+            "baseContent": "[package]\nname = \"auriga-contract\"",
+            "isBinary": false,
+            "exceedsSizeLimit": false,
+            "byteLen": 32,
+            "baseByteLen": 32
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-ws-read-blob",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "workspace_read_file",
+          "data": {
+            "sessionId": "sess-01",
+            "path": "crates/contract/src/lib.rs",
+            "contentBlobId": "ws-blob-cur-01",
+            "baseContentBlobId": "ws-blob-base-01",
+            "isBinary": false,
+            "exceedsSizeLimit": false,
+            "byteLen": 204800,
+            "baseByteLen": 196608
+          }
+        }
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-sessions-idle-warn",
+      "revision": 42,
+      "state": {
+        "topic": "sessions_summary",
+        "snapshot": [
+          {
+            "sessionId": "sess-idle-01",
+            "workspacePath": "D:/Project/Auriga",
+            "harnessId": "codex",
+            "title": "长构建任务",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "isRunning": true,
+            "pendingApprovals": 0,
+            "queuedInputs": 0,
+            "archived": false,
+            "idleWarning": {
+              "idleSecs": 612,
+              "triggeredAtMs": 1796401000000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-reload-all",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_reload_env",
+          "data": {
+            "envRevision": 3,
+            "pathEntriesCount": 18,
+            "reloadedHarnessIds": ["codex", "custom-claude-acp"],
+            "reloadedAtMs": 1796401100000
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-cfg-list-decl",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_config_list",
+          "data": {
+            "harnesses": [
+              {
+                "harnessId": "custom-claude-acp",
+                "enabled": true,
+                "customProgram": "/usr/local/bin/claude-acp",
+                "displayName": "Claude ACP",
+                "customArgs": ["--acp"],
+                "source": "declarative_acp",
+                "removable": true
+              }
+            ],
+            "availableCatalog": [
+              {
+                "harnessId": "codex",
+                "displayName": "Codex",
+                "driverTrack": "native",
+                "defaultArgs": ["app-server"],
+                "detectedProgram": "/usr/local/bin/codex",
+                "installed": true,
+                "integrated": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-cfg-remove",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_config_remove",
+          "data": {
+            "harnessId": "custom-claude-acp",
+            "removed": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-elicitation-open-url",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "elicitation_open_url",
+          "data": {
+            "sessionId": "sess-1",
+            "elicitationId": "el-url-1",
+            "opened": true
+          }
+        }
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-1",
+      "frame": {
+        "streamId": "sess-1",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 42,
+          "anchorSeq": 42
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "t1:diag:1",
+          "kind": "diagnostic_notice",
+          "turnIndex": 1,
+          "isComplete": true,
+          "textDelta": null,
+          "diagnosticNotice": {
+            "noticeId": "diag-1",
+            "kind": "unsupported_reverse_request",
+            "method": "experimental/futureInteraction",
+            "summary": "底层 Harness 发起了当前尚未支持的反向交互请求，已返回未实现（-32601）且未中断当前会话。"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-status-elevated",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_status",
+          "data": {
+            "nodeId": "node_01",
+            "protocolVersion": 1,
+            "productVersion": "0.1.0",
+            "activeSessions": 1,
+            "remoteGatewayEnabled": false,
+            "effectiveLogLevel": "debug",
+            "logLevelElevated": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-doctor-elevated",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_doctor",
+          "data": {
+            "os": "windows",
+            "arch": "x86_64",
+            "dataDirOk": true,
+            "pathEntriesCount": 12,
+            "keyringAvailable": true,
+            "effectiveLogLevel": "debug",
+            "logLevelElevated": true
+          }
+        }
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-sessions-opts",
+      "revision": 99,
+      "state": {
+        "topic": "sessions_summary",
+        "snapshot": [
+          {
+            "sessionId": "sess-opts-1",
+            "workspacePath": "D:/repo",
+            "harnessId": "custom-acp",
+            "title": "扩展选项会话",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "isRunning": false,
+            "pendingApprovals": 0,
+            "queuedInputs": 0,
+            "archived": false,
+            "capabilities": {
+              "driverTrack": "standard_acp",
+              "supportsEffort": false,
+              "supportedEfforts": [],
+              "supportsSteer": false,
+              "supportsFork": false,
+              "supportsRevert": false,
+              "supportsReview": false,
+              "supportsStructuredDiff": false,
+              "supportsUsageTelemetry": false,
+              "models": ["model-a"],
+              "defaultModel": "model-a",
+              "permissionModes": [],
+              "supportsInteractiveApproval": true,
+              "supportsElicitation": true,
+              "supportsNativeResume": true,
+              "supportsExternalSessions": true,
+              "supportsExternalPreview": false,
+              "supportsImageAttachments": true,
+              "optionDescriptors": [
+                {
+                  "key": "thinking_budget",
+                  "label": "思考预算",
+                  "scope": "session",
+                  "description": "会话推演上限",
+                  "choices": [
+                    { "value": "low", "label": "低" },
+                    { "value": "high", "label": "高", "description": "深度分析" }
+                  ],
+                  "defaultValue": "low"
+                },
+                {
+                  "key": "turn_note",
+                  "label": "单轮标签",
+                  "scope": "turn",
+                  "choices": []
+                }
+              ]
+            },
+            "model": "model-a",
+            "sessionOptions": {
+              "thinking_budget": "high"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

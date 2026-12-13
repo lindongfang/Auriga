@@ -4,7 +4,7 @@
 
 ## 两包与类型约束
 
-**端到端强类型与契约自动生成**：所有包继承 [clients/tsconfig.base.json](../../../clients/tsconfig.base.json)，开启 `strict`、`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes` 与 `verbatimModuleSyntax`；协议常量与 DTO 由 Rust `auriga-contract` 经 `ts-rs` 单一真源生成到 [contract.ts](../../../clients/packages/contract-client/src/generated/contract.ts)（`cargo test` 逐字比对防漂移，禁止手写重复协议类型），64 位序号在定序源头严格收紧于 `MAX_SAFE_TIMELINE_SEQ`（`2^53 - 1`）内以天然对齐 JS `number`。
+**端到端强类型与契约自动生成**：所有包继承 [clients/tsconfig.base.json](../../../clients/tsconfig.base.json)，开启 `strict`、`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes` 与 `verbatimModuleSyntax`；协议常量与 DTO 由 Rust `auriga-protocol` 经 `ts-rs` 单一真源生成到 [contract.ts](../../../clients/packages/contract-client/src/generated/contract.ts)（`cargo test` 逐字比对防漂移，禁止手写重复协议类型），64 位序号在定序源头严格收紧于 `MAX_SAFE_TIMELINE_SEQ`（`2^53 - 1`）内以天然对齐 JS `number`。
 
 协议包使用 `ES2023` 类型库，在 Node 环境独立测试，不依赖 DOM、Vue 或 Tauri。桌面业务组件不得硬编码 `window.__TAURI_INTERNALS__` 或平台协议前缀，资源访问遵循[通信边界](overview.md#25-后端通信统一入口)。
 

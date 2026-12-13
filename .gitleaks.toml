@@ -173,7 +173,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^sk-secret-tok-99887766$''']
-paths = ['''^crates/host/tests/headless_session_loop\.rs$''']
+paths = ['''^crates/node/tests/headless_session_loop\.rs$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；DAEM-008 日志与审计零泄漏回归测试使用的占位字符串，2026-12-03 修复者核对，来源 956a7f0da8e5；非运行凭据"
@@ -181,7 +181,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^AURIGA_E2E_SECRET_778899$''']
-paths = ['''^crates/host/tests/m2_collab_approvals\.rs$''', '''^openspec/changes/m2-collab-idempotency-approvals/tests\.md$''', '''^openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests\.md$''', '''^testing/suites/host-daemon/tests\.md$''']
+paths = ['''^crates/node/tests/m2_collab_approvals\.rs$''', '''^openspec/changes/m2-collab-idempotency-approvals/tests\.md$''', '''^openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests\.md$''', '''^testing/suites/host-daemon/tests\.md$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；APPR-003 审批最小审计与日志零泄漏回归测试使用的占位字符串，2026-12-03 修复者核对，来源 956a7f0da8e5；非运行凭据"
@@ -197,7 +197,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^AURIGA_E2E_SUB_PROMPT_SECRET_8822$''']
-paths = ['''^crates/host/tests/m2_subagent_pi_e2e\.rs$''']
+paths = ['''^crates/node/tests/m2_subagent_pi_e2e\.rs$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；M2-2 APPR-005 模拟 ACP 子工具参数脱敏回归测试使用的占位字符串，2026-12-03 核对，来源 38ae5e6dc61d；非运行凭据"
@@ -205,7 +205,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^AURIGA_E2E_SUB_SECRET_7733$''']
-paths = ['''^crates/host/tests/m2_subagent_pi_e2e\.rs$''', '''^crates/host/tests/mock_acp_harness\.rs$''']
+paths = ['''^crates/node/tests/m2_subagent_pi_e2e\.rs$''', '''^crates/node/tests/mock_acp_harness\.rs$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；WKBN-008 host_doctor 脱敏回归单测使用的假 API Key 占位哨兵，2026-12-04 核对，来源 cbbf991fd84f；非运行凭据"
@@ -224,7 +224,18 @@ regexes = [
     '''^-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"\),\r?\n\s*\(\r?\n\s*"-----BEGIN EC PRIVATE KEY-----"?$''',
     '''^-----BEGIN (?:EC |ENCRYPTED )?PRIVATE KEY-----",\r?\n\s*"-----END (?:EC |ENCRYPTED )?PRIVATE KEY-----"?$''',
 ]
-paths = ['''^crates/host/src/logging\.rs$''']
+paths = ['''^crates/client/src/logging\.rs$''']
+
+[[allowlists]]
+description = "2026-12-13 Codex 核对 e9eb8e2f 第 195、201 行，迁移期间日志脱敏器的 PEM 边界字面量，仅含固定标记和 Rust 语法，无密钥正文"
+condition = "AND"
+targetRules = ["private-key"]
+regexTarget = "secret"
+regexes = [
+    '''^-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"\),\r?\n\s*\(\r?\n\s*"-----BEGIN EC PRIVATE KEY-----"?$''',
+    '''^-----BEGIN RSA PRIVATE KEY-----",\r?\n\s*"-----END RSA PRIVATE KEY-----"?(?:,\r?\n\s*\),\r?\n\s*\(\r?\n\s*"-----BEGIN ENCRYPTED PRIVATE KEY-----"?)?$''',
+]
+paths = ['''^crates/harness-runtime/src/logging\.rs$''']
 
 [[allowlists]]
 description = "RFC 6455 §1.3 公开规范示例 Sec-WebSocket-Key（Base64('the sample nonce')），仅用于 server.rs 原始 WS 握手升级测试；2026-12-05 核对，来源 3b70a172；非运行凭据"
@@ -240,7 +251,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^tok_ipv6_secret_1234$''']
-paths = ['''^crates/host/tests/m4_desktop_multinode_and_remote_mode\.rs$''']
+paths = ['''^crates/desktop/tests/m4_desktop_multinode_and_remote_mode\.rs$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；DAEM-021 auri doctor 脱敏与零泄漏回归测试使用的占位字符串，2026-12-05 核对，来源 322c0bde；非运行凭据"
@@ -248,7 +259,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^AURIGA_DOCTOR_PROMPT_SECRET_8899$''']
-paths = ['''^crates/host/tests/storage_tiering_and_cli\.rs$''', '''^openspec/changes/transcript-tiered-compaction-and-storage-ops/tests\.md$''', '''^openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests\.md$''', '''^testing/suites/host-daemon/tests\.md$''']
+paths = ['''^crates/node/tests/storage_tiering_and_cli\.rs$''', '''^openspec/changes/transcript-tiered-compaction-and-storage-ops/tests\.md$''', '''^openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests\.md$''', '''^testing/suites/host-daemon/tests\.md$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；ACP-031 agy 零凭据边界回归测试使用的诱饵凭据占位字符串，2026-12-05 核对，来源 1c27028b；非运行凭据"
@@ -256,7 +267,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^ANTIGRAVITY_SECRET_SENTINEL_9981$''']
-paths = ['''^crates/host/tests/agy_acp_guardrails\.rs$''']
+paths = ['''^crates/node/tests/agy_acp_guardrails\.rs$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；ACP-033 agy 风控熔断日志与错误零泄漏测试使用的无前缀合成占位字符串，2026-12-05 核对，来源 1c27028b；非运行凭据"
@@ -268,7 +279,7 @@ regexes = [
     '''^ANTIGRAVITY_RAW_SECRET_403_UNPREFIXED$''',
     '''^ANTIGRAVITY_RAW_SECRET_429_UNPREFIXED$''',
 ]
-paths = ['''^crates/host/tests/agy_acp_guardrails\.rs$''']
+paths = ['''^crates/node/tests/agy_acp_guardrails\.rs$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；DAEM-026 日志脱敏单测 redacts_hpke_public_and_private_keys_across_formats 使用的假 HPKE 私钥占位字符串，2026-12-05 核对；非运行凭据"
@@ -279,7 +290,7 @@ regexes = [
     '''^BSECRET_HPKE_PRIV_5566$''',
     '''^BSECRET_HPKE_PRIV_7788$''',
 ]
-paths = ['''^crates/host/src/logging\.rs$''']
+paths = ['''^crates/client/src/logging\.rs$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；WKBN-017 mock-transport.ts 推送治理防泄露测试使用的假 pushTargetId 占位字符串，2026-12-05 核对，来源 e0af6309；非运行凭据"
@@ -295,7 +306,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^AURIGA_M52_PROMPT_SECRET_887766$''']
-paths = ['''^crates/host/tests/m5_probe_and_cross_client_e2e\.rs$''']
+paths = ['''^crates/node/tests/m5_probe_and_cross_client_e2e\.rs$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；ACP-041 codex_app_server_interop.rs 日志与审计零泄漏回归测试使用的假提示词哨兵占位字符串，2026-12-06 核对，来源 1aa5d123；非运行凭据"
@@ -303,7 +314,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^AURIGA_ACP041_SECRET_SENTINEL_777$''']
-paths = ['''^crates/host/tests/codex_app_server_interop\.rs$''']
+paths = ['''^crates/node/tests/codex_app_server_interop\.rs$''']
 
 [[allowlists]]
 description = "明确假阳性；WKBN-021 contract-client-timeline-recovery.test.ts 孙会话提问卡时间线条目键名 itemKey: \"grand-elicit-1\" 因变量名含 Key 且熵值 3.52 触发 generic-api-key 误报，2026-12-06 核对，来源 df514147；非运行凭据"
@@ -319,7 +330,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^sk-decoy-toml-355-must-never-leak$''']
-paths = ['''^crates/host/tests/driver_model_permission_switch\.rs$''']
+paths = ['''^crates/node/tests/driver_model_permission_switch\.rs$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；Issue #389 回归测试 issue_389_codex_local_config_sandbox_mode_and_native_permission_alignment 使用的假 Codex config.toml 诱饵密钥占位串，2026-12-08 核对，来源 d4b6d013；非运行凭据"
@@ -327,7 +338,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^sk-decoy-toml-389-must-never-leak$''']
-paths = ['''^crates/host/tests/driver_model_permission_switch\.rs$''']
+paths = ['''^crates/node/tests/driver_model_permission_switch\.rs$''']
 
 [[allowlists]]
 description = "明确假阳性；Issue #403 timeline-cards-and-density.test.ts 孤立用量时间线条目键名 itemKey: \"tu-seg2-orphan\" 因变量名含 Key 且熵值 3.66 触发 generic-api-key 误报，2026-12-09 核对，来源 950d7bc7；非运行凭据"

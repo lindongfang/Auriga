@@ -13,6 +13,8 @@ import {
   type ApprovalDecidedResult,
   type AttentionDigestEnvelope,
   type AttentionDigestPlaintext,
+  type ExtensionCommand,
+  type ExtensionStatus,
   type ContractErrorCategory,
   type DeviceListResult,
   type DeviceRevokeResult,
@@ -494,7 +496,7 @@ export async function verifyStrongCommandAndWatchTypes(
 
   // 负向断言 2b：HostLogLevel 仅接受闭合枚举字符串。
   // @ts-expect-error 严禁将任意原始 RUST_LOG 字符串赋值给 HostLogLevel
-  const badLogLevel: HostLogLevel = "auriga_host=debug,sk-secret";
+  const badLogLevel: HostLogLevel = "auriga_node=debug,sk-secret";
   void badLogLevel;
 
   // 负向断言 3：subscribeWatch 严禁传入未知降级值 "unknown"。
@@ -1434,3 +1436,21 @@ export async function verifyStrongCommandAndWatchTypes(
   };
   void badScopeDescriptor;
 }
+
+// ROEXT-003
+const statusRequest = { nodeId: 'node', extensionId: 'counter', operation: 'status' } as const
+const extensionCommands: ExtensionCommand[] = [
+  statusRequest,
+  { ...statusRequest, operation: 'unknown' },
+  { ...statusRequest, operation: 'revoke', kind: 'unknown' },
+  // @ts-expect-error 协议兜底值规范化后只能是 unknown
+  { ...statusRequest, operation: 'future_operation' },
+  { ...statusRequest, kind: null },
+  { ...statusRequest, operation: 'grant', kind: 'turn_completed' },
+  // @ts-expect-error 未知事件类型不能订阅
+  { ...statusRequest, operation: 'grant', kind: 'message_body' },
+]
+void extensionCommands
+const mixedEvents: ExtensionStatus['subscriptions'] = ['turn_completed', 'unknown', 'turn_failed']
+const mixedGrants: ExtensionStatus['grants'] = mixedEvents
+void mixedGrants

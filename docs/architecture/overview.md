@@ -2,7 +2,7 @@
 
 本文定义 **Auriga**（CLI 命令：`auri`）的产品定位、十大核心架构原则、跨平台单节点物理运行拓扑与核心领域数据权威。已正式交付落地的产品行为以 `openspec/specs/` 长期规格为唯一权威；模块职责与各专题细则拆分至以下权威文档维护（不重复定义）：
 
-- **后端 7-Crate 模块职责与内部单向边界**：[后端架构](backend/overview.md)、[Rust 编码规范](backend/coding.md)
+- **后端 14-Crate 模块职责与内部单向边界**：[后端架构](backend/overview.md)、[Rust 编码规范](backend/coding.md)
 - **Harness 管控原则与原生纯净不变量**：[Harness 管控原则](backend/harness.md)
 - **桌面前端两包职责与跨 WebView 样式防线**：[前端架构](frontend/overview.md)、[状态管理与数据流](frontend/state.md)、[编码规范](frontend/coding.md)、[设计系统](frontend/design-system.md)
 - **三平台原语、宿主运行形态与停机顺序**：[三平台原语与宿主生命周期](backend/platform.md)
@@ -11,7 +11,7 @@
 - **数据结构迁移、日志脱敏与质量基线**：[运行与质量基线](operations.md)
 - **历史架构取舍依据**：[架构决策记录](decisions.md)
 - **第三方依赖准入**：[依赖准入与许可证边界](dependencies.md)
-- **后续规划**：[前端重构](../plans/frontend-refactor/overview.md)与[待规划事项](../plans/backlog.md)
+- **后续规划**：[后端模块迁移](../plans/backend-refactor/overview.md)、[前端重构](../plans/frontend-refactor/overview.md)与[待规划事项](../plans/backlog.md)
 - **领域统一术语**：[领域术语表](glossary.md)
 
 ## 1. 一页摘要与十大核心原则
@@ -45,10 +45,10 @@ flowchart TB
     PushRelay["推送中继服务 (APNs / FCM)<br/>TLS SPKI 指纹固定 | AccessScope::RemoteNotifier"]
   end
 
-  subgraph HostProcess["跨平台单一 Rust 原生宿主进程（auriga-host：daemon 无头模式 / 桌面壳适配）"]
-    TauriShell["Tauri v2 桌面壳适配器<br/>默认本机附着 / 进程内备选 + auriga-blob<br/>多节点远程客户端传输（按 nodeId 多路）"]
+  TauriShell["Tauri v2 桌面壳适配器<br/>默认本机附着 / 进程内备选 + auriga-blob<br/>多节点远程客户端传输（按 nodeId 多路）"]
+  subgraph HostProcess["auriga-node 无头节点"]
     LocalIPC["本机 Owner 通道（auriga-platform）<br/>Named Pipe / 短路径 UDS + 对端用户与进程核验<br/>授予 LocalAdmin（核验为桌面工作台时 LocalOwner）"]
-    RemoteGW["auriga-remote-gateway：免配证书热插拔纯协议网关<br/>自签 TLS (SPKI 固定) + WSS + 设备 JWS /blobs<br/>仅依赖 auriga-contract | 定义窄端口 RemoteBackend"]
+    RemoteGW["auriga-remote-gateway：免配证书热插拔纯协议网关<br/>自签 TLS (SPKI 固定) + WSS + 设备 JWS /blobs<br/>仅依赖 auriga-protocol | 定义窄端口 RemoteBackend"]
 
     subgraph ControlPlane["auriga-control-plane（内部单向目录：ingress → app → domain → ports）"]
       Ingress["ingress：首帧 Hello | 统一帧层 | 连接注册表 | 跨帧索引合并"]
@@ -56,10 +56,13 @@ flowchart TB
       Ports["ports：ControlStore | SnapshotRecoverySource | HarnessPort"]
     end
 
-    Transcript["auriga-transcript（本地应用数据目录 transcript.db）<br/>批量合并落盘 / 脏关闭检测 / 轮次分页 / Blob 存储"]
-    Driver["auriga-harness-driver<br/>多协议下行驱动底座（标准 ACP v1/v2 + 原生方言引擎）"]
+    ControlStore["auriga-control-store<br/>control.db 独占写入与备份"]
+    Transcript["auriga-transcript-store（本地应用数据目录 transcript.db）<br/>批量合并落盘 / 脏关闭检测 / 轮次分页 / Blob 存储"]
+    DriverApi["auriga-harness-api<br/>驱动开发接口"]
+    Driver["auriga-harness-protocol<br/>多协议下行驱动底座（标准 ACP v1/v2 + 原生方言引擎）"]
+    Workspace["auriga-workspace<br/>Git 工作树 / 受限文件访问"]
     Platform["auriga-platform<br/>密钥环 / 短路径本机通道 / 文件锁 / 登录环境快照 / 受管进程组回收"]
-    Contract["auriga-contract<br/>单一真源 DTO、统一帧联合、定序戳与错误分类"]
+    Contract["auriga-protocol<br/>单一真源 DTO、统一帧联合、定序戳与错误分类"]
   end
 
   DesktopUI <==>|"本机 Owner 通道 或 进程内通道"| TauriShell
@@ -74,19 +77,41 @@ flowchart TB
   RemoteGW --> Ingress
   Ingress --> Domains
   Domains --> Ports
-  Ports -.->|"由 auriga-host 适配注入"| Transcript
-  Ports -.->|"由 auriga-host 适配注入"| Driver
+  Ports -.->|"由 auriga-node 适配注入"| ControlStore
+  Ports -.->|"由 auriga-node 适配注入"| Transcript
+  Ports -.->|"由 auriga-node 适配注入"| DriverRuntime
+  Ports -.->|"由 auriga-node 适配注入"| Workspace
+  Workspace --> Platform
+  TauriShell --> Client["auriga-client<br/>本机与远程传输、独立 Rust 协议调用"]
+  Client --> Contract
+  Client --> Platform
+  Ports -.->|"宿主适配器复用轨道与生命周期"| DriverApi
+  DriverRuntime["auriga-harness-runtime<br/>驱动运行库"]
+  DriverRuntime --> DriverApi
+  DriverRuntime --> Driver
+  DriverRuntime --> Platform
   Driver --> Platform
   LocalIPC --> Platform
   Ingress -.-> Contract
 ```
 
-- **后端 7-Crate（`auriga-contract` / `auriga-platform` / `auriga-harness-driver` / `auriga-transcript` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-host`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
+- **后端 14-Crate（`auriga-protocol` / `auriga-platform` / `auriga-client` / `auriga-workspace` / `auriga-harness-api` / `auriga-harness-runtime` / `auriga-control-store` / `auriga-harness-protocol` / `auriga-transcript-store` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-extension` / `auriga-node` / `auriga-desktop`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
 - **前端 2-Package（`@auriga/contract-client` / `@auriga/desktop-workbench`）职责与样式防线**：见 [前端模块与样式架构](frontend/overview.md)。
 - **宿主运行形态、`tokio` 任务所有权树与确定性停机顺序**：见 [三平台原语与宿主生命周期](backend/platform.md)。
 - **统一帧层、强类型指令、`Watch`、`CursorStream`、`Blob` 旁路与零中心推送**：见 [客户端协议](protocol.md)。
 
 ## 3. 核心领域对象与数据权威边界
+
+### 节点间的数据边界
+
+按 [ADR-0040](decisions.md#adr-0040-节点业务数据留在所属节点)，数据归属取决于哪个节点管理该业务。桌面 A 同时连接节点 B、C 时，遵循以下规则。
+
+- **写入与恢复**　B 的工作区、会话登记、驱动配置、信任账本和历史快照由 B 管理。桌面将针对 B 的命令发给 B。断连后不得改写 A 的本机库、转交 C 或把未确认的写入显示为成功。重连后向 B 核实结果。
+- **读取与展示**　客户端只按授权获取当前操作所需的数据。列表、路径、会话内容和附件按来源节点在内存中隔离，同名会话按 `(nodeId, sessionId)` 区分。不得自动转发给 C，也不得借最近使用记录、日志、诊断包或磁盘缓存留存远程业务副本。
+- **连接与偏好**　桌面可保存重连所需的节点标识、地址、证书公钥指纹、本机标签和添加时间。设备私钥由本机密钥设施保管。B 独立维护配对授权。阅读宽度等界面偏好归桌面本机，远程工作目录不属于此类偏好。
+- **受控例外**　备份与恢复、推送、扩展投递分别遵循各自的授权、字段与清理规则。新增跨节点持久化前须说明用途、接收方、最少字段、保留期限和撤权或删除后的处理方式。普通读取权限不授予同步权限。
+
+### 各类数据的权威来源
 
 | 领域事实 | 权威来源 | Auriga 平台职责 |
 |---|---|---|
