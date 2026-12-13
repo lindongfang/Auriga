@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 请求键 [Lens-Frontend] 重载 [Lens-Security] 随机源 [Lens-Governance] 用例 | PV1 与无高危 | passed | 0a0d5aec，PV1 通过，R1 零发现 |
-| 集成交付门禁 | 独立 reviewer 和 tester | [Lens-Contract] 原帧重发 [Lens-Frontend] 两入口 [Lens-Security] 无弱降级 [Lens-Governance] 证据 | 独立验收与检视通过 | pending | 待锁定 |
+| 集成交付门禁 | 独立 reviewer 和 tester | [Lens-Contract] 原帧重发 [Lens-Frontend] 两入口 [Lens-Security] 无弱降级 [Lens-Governance] 证据 | 独立验收与检视通过 | passed | ecee9bdb950b4083c829264869337a11dc591c5c，R1 零高危，独立验收通过 |
 
 ## Main E2E
 
@@ -61,4 +61,5 @@ mode: required
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| 全部 | tester | 待锁定 | not-run | 待独立验收 |
+| IID-001、IID-002、IID-003 | tester | ecee9bdb950b4083c829264869337a11dc591c5c | passed | 独立复验审阅模型 13 项通过，Chromium 与 WebKit 各 1 项无重试通过。受控窗口验证同参重读新版和异参取不同文件。 |
+| PV1、PV2 | coder | ecee9bdb950b4083c829264869337a11dc591c5c | passed | 单变更、全仓规格与 npm run check:web 通过，194 项单测，浏览器 123 项首轮通过、WebKit 设置弹窗 1 项重试通过。Windows 受控传输，未验证真实节点和其他操作系统。 |

@@ -6,4 +6,4 @@
 
 ## 2. 集成
 
-- [ ] 2.1 WP2 干净提交经独立 tester 与 reviewer 验收并完成问题闭环。
+- [x] 2.1 WP2 干净提交经独立 tester 与 reviewer 验收并完成问题闭环。
