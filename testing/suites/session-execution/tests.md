@@ -1,8 +1,8 @@
 # session-execution 长期验收套件
 
 - 对应长期规格：openspec/specs/session-execution/spec.md
-- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010, SESS-011, SESS-012, SESS-013, SESS-014, SESS-015, SESS-016, SESS-017, SESS-018, DAEM-012, SESS-020, SESS-021, SESS-022, SESS-023, SESS-024, SESS-025, SESS-026, SESS-027, SESS-028, SESS-029, SESS-030, SESS-031, SESS-032, SESS-033, SESS-034, SESS-035, SESS-036, SESS-037, SESS-038, SESS-039, SESS-040, SESS-041, SESS-042, SESS-043, SESS-044, SESS-045, SESS-046, SESS-047, SESS-048, SESS-049, SESS-050, SESS-051, SESS-052, SESS-053, SESS-054, SESS-055, SESS-056, SESS-057, SESS-058, SESS-059, SESS-060, SESS-061, SESS-062, SESS-063, SESS-064, SESS-065, SESS-066, SESS-067, SESS-068, SESS-069, SESS-070, SESS-071
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-prewarm-and-read-warmer/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-control-session-rename-b01/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-fix-watch-summary-refresh/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-root-session-recovery/tests.md, openspec/changes/archive/2026-12-12-isolate-shared-server-hot-bindings/tests.md, openspec/changes/archive/2026-12-12-session-recovery-enforcement/tests.md, openspec/changes/archive/2026-12-12-track-permission-mode-discovery/tests.md, openspec/changes/archive/2026-12-13-control-store-receipts/tests.md
+- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010, SESS-011, SESS-012, SESS-013, SESS-014, SESS-015, SESS-016, SESS-017, SESS-018, DAEM-012, SESS-020, SESS-021, SESS-022, SESS-023, SESS-024, SESS-025, SESS-026, SESS-027, SESS-028, SESS-029, SESS-030, SESS-031, SESS-032, SESS-033, SESS-034, SESS-035, SESS-036, SESS-037, SESS-038, SESS-039, SESS-040, SESS-041, SESS-042, SESS-043, SESS-044, SESS-045, SESS-046, SESS-047, SESS-048, SESS-049, SESS-050, SESS-051, SESS-052, SESS-053, SESS-054, SESS-055, SESS-056, SESS-057, SESS-058, SESS-059, SESS-060, SESS-061, SESS-062, SESS-063, SESS-064, SESS-065, SESS-066, SESS-067, SESS-068, SESS-069, SESS-070, SESS-071, SESS-072, SESS-073, SESS-074
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-prewarm-and-read-warmer/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-control-session-rename-b01/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-fix-watch-summary-refresh/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-root-session-recovery/tests.md, openspec/changes/archive/2026-12-12-isolate-shared-server-hot-bindings/tests.md, openspec/changes/archive/2026-12-12-session-recovery-enforcement/tests.md, openspec/changes/archive/2026-12-12-track-permission-mode-discovery/tests.md, openspec/changes/archive/2026-12-13-control-store-receipts/tests.md, openspec/changes/archive/2026-12-13-harden-command-idempotency/tests.md
 
 ## 需求关联
 
@@ -55,6 +55,7 @@
 | openspec/specs/session-execution/spec.md | 权限模式按发现阶段与创建范围校验 | 仅握手允许先登记合法请求 | SESS-057、SESS-058、SESS-062 |
 | openspec/specs/session-execution/spec.md | 权限模式按发现阶段与创建范围校验 | 首次建连复核并原子应用 | SESS-058、SESS-059、SESS-060、SESS-062 |
 | openspec/specs/session-execution/spec.md | 权限模式按发现阶段与创建范围校验 | 按工作区和配置世代隔离确认结果 | SESS-059、SESS-060、SESS-061 |
+| openspec/specs/session-execution/spec.md | 持久和瞬态命令共享请求键 | 跨窗口同键异参 | SESS-072、SESS-073、SESS-074 |
 
 ## Cases
 
@@ -483,3 +484,21 @@
 - 用例级别：L5/L6
 - 操作步骤：在候选打开和安装间触发受管取消或停机，交错旧绑定退出与同根重连。另组让对端收到输入后断流，保留排队输入，核对终态与兄弟路由。用脏水位重启并以旧游标重订，随后主动输入。
 - 预期结果：未安装候选关闭，失败不挤占名额，旧清理只释放自身，新连接只占一位。关闭、硬删除及停机不遗留相关任务。已发回合报告中断，结果未知时不声称未发送，不自动重发，待排空输入按既有失败规则逐条终结。健康兄弟可继续使用。需换代时收到 StreamReset，无历史注入或重复派发。
+
+### SESS-072 双向跨窗口冲突、在途取消与淘汰
+
+- 用例级别：L5/L6
+- 操作步骤：同一授权主体用同号先创建再查询宿主状态，换新号先查询再创建，分别在首条在途和完成后提交第二条。并发附加同参等待者并取消一个等待者。重启同库后重复两种顺序的第二条。对扩展状态与启用重复双向测试。另测不同客户端、独立节点、无权调用、持久时间过期、单客户端容量淘汰与瞬态容量淘汰，检查原记录、执行计数和会话数。
+- 预期结果：两个方向在有效期内均为 InvalidRequest，第二条零执行且不能替换首条结果。同参只执行一次，取消等待者不影响首条。重启后持久键仍冲突，瞬态键已释放。无权请求先拒绝，其他客户端、其他节点和已淘汰的键独立执行。两个窗口的淘汰互不连带。
+
+### SESS-073 写线程阻塞期间的瞬态查询
+
+- 用例级别：L5
+- 操作步骤：真实 SQLite 预置有效持久键并重开，使用可释放屏障使控制库写线程停在无关写操作中，确认写线程已被占用。保持屏障，分别用全新键和持久键发起业务自身无需写库的瞬态查询，设置有界超时并在清理路径释放屏障。对新键同参重试，检查业务调用数、写队列与持久记录。
+- 预期结果：释放屏障前新键成功，持久键返回 InvalidRequest。判重不占写锁、不排队等待写线程，不写入瞬态记录或触发持久清理。新键同参只执行一次，冲突键零执行，原持久结果仍可重放。
+
+### SESS-074 持久键索引与事务、清理和恢复一致
+
+- 用例级别：L5
+- 操作步骤：在临时 SQLite 分别提交普通回执与扩展授权回执，另各注入一次回滚。在收到写入结果后立即以同键做瞬态查询，再在重开、过期分批清理、容量裁剪、同身份恢复清除扩展、隔离副本轮换身份后逐项复测。对照实际保留且未过期的键集合。模拟索引读取故障并观察派发计数。
+- 预期结果：只有已提交且有效的键阻止查询，回滚及被清除的键不造成误拒。同身份恢复仅保留有效普通键，轮换身份后旧键不再阻止新请求。索引不可用时拒绝执行，不能放行或披露旧结果。

@@ -8,7 +8,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP4 独立 tester 与 reviewer 在同一干净提交通过 PV1 至 PV4 适用验收并闭环问题。
+- [x] 2.1 WP4 独立 tester 与 reviewer 在同一干净提交通过 PV1 至 PV4 适用验收并闭环问题。
 
 ## Workflow follow-up
 

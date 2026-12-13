@@ -1,8 +1,8 @@
 # control-store 长期验收套件
 
 - 对应长期规格：openspec/specs/control-store/spec.md
-- Stable IDs: CSTR-001, CSTR-002, CSTR-003, CSTR-004, CSTR-005, CSTR-006, CSTR-007, CSTR-008, CSTR-009, CSTR-010, CSTR-011, CSTR-012, CSTR-013, CSTR-014, CSTR-015, CSTR-016
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-13-control-store-receipts/tests.md
+- Stable IDs: CSTR-001, CSTR-002, CSTR-003, CSTR-004, CSTR-005, CSTR-006, CSTR-007, CSTR-008, CSTR-009, CSTR-010, CSTR-011, CSTR-012, CSTR-013, CSTR-014, CSTR-015, CSTR-016, CSTR-017, CSTR-018
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-13-control-store-receipts/tests.md, openspec/changes/archive/2026-12-13-harden-command-idempotency/tests.md
 
 ## 需求关联
 
@@ -22,6 +22,7 @@
 | openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 扩展变更原子提交与恢复 | CSTR-013、CSTR-015 |
 | openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 开发库迁移与节点身份隔离 | CSTR-014、CSTR-015 |
 | openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 硬删除后的有限重放 | CSTR-016 |
+| openspec/specs/control-store/spec.md | 回执与原命令的语义一致性 | 合法结构中存在错配 | CSTR-017、CSTR-018 |
 
 ## Cases
 
@@ -120,3 +121,15 @@
 - 用例级别：L5
 - 操作步骤：在内存与 SQLite 创建、审批、分叉，分组硬删除源或派生会话，重发创建、分叉和删除，核对双方登记与审计。控制时钟跨过 24 小时，在另一组同客户端写满 512 条再新增一条，穿插其他客户端请求，观察启动与低负载分批清理。
 - 预期结果：窗口内只重放最小标识、代际及结果标志，不重建、不再次删除，不破坏另一端结果。最小审批审计仍可追溯。重放不续期，按原时间和每客户端容量独立淘汰，过期即使未物理清理也不命中，分批清理不误删有效行或审计。
+
+### CSTR-017 同类回执错目标、空标识与冲突优先级
+
+- 用例级别：L5/L6
+- 操作步骤：按持久命令枚举合法成功样本，保持请求键、参数摘要、版本和回执类别不变，逐一替换可从原请求确定的会话、派生源、审批、提问、设备、配对请求和扩展标识为另一合法值。将必填标识逐项改为空串和纯空白，含生成的会话、运行、回合及嵌套设备标识。内存端口逐项重放，另在真实库离线改写改名回执中的目标会话，重启后经授权连接同参重试、改标题重试并换无权连接测试。对照组保留正确回执，在后续改名和硬删除后重试原请求。另用独立审批样本使首次裁决已交付且 applied=true，但回执写入失败。保留待补写状态，在端口分别注入同键同指纹、同会话的错审批 ID 或 applied=false 回执，再同参重试。对照组让读取临时失败，恢复读取且确认无记录后连续重试两次，核对交付、补写计数及诊断。
+- 预期结果：同参命中错配均返回 ReceiptUnavailable，不泄露替换值或原载荷，不覆盖记录、重新派发或自动重试。异参仍返回 InvalidRequest，无权调用先被拒绝。正确历史回执按原值重放，即使目标已删除也不重建会话、不回退当前摘要。待补写审批命中任一损坏记录也返回 ReceiptUnavailable，不补写覆盖、不披露审批标识或裁决内容。对照组临时读失败仍返回首次已应用结果，读恢复后仅补写一次，后续重放结果一致。各组审批总交付次数均为一次。
+
+### CSTR-018 结果组合约束与合法可空值
+
+- 用例级别：L5
+- 操作步骤：以匹配原命令的合法记录为对照，每次只改变一个字段，覆盖分叉源与派生标识相同、归档方向相反、回退边界不符、未尝试原生删除却报告成功、审批未应用、提问结果仍待决、批准配对缺设备或拒绝却附设备、撤销结果与认证代际有无矛盾、注销结果与推送目标有无矛盾、停用扩展仍有授权。分别重放正常和异常样本，含合法的未撤销、未移除、原生删除尝试失败、按授权降级配对及后续扩展状态变化。
+- 预期结果：结构合法但组合不可能的成功记录一律返回 ReceiptUnavailable，处理函数调用数为零，诊断不含原记录。合法可空和否定结果保持原值，合法降级角色及扩展历史计数按当时事实返回，不从当前状态推断或补写。
