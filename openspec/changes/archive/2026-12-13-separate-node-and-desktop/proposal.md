@@ -2,7 +2,7 @@
 
 ## Why
 
-[阶段 7](../../../docs/plans/backend-refactor/overview.md) 要求分离无头节点和桌面构建，收紧嵌入程序可获得的节点能力。
+[阶段 7](../../../../docs/plans/backend-refactor/overview.md) 要求分离无头节点和桌面构建，收紧嵌入程序可获得的节点能力。
 
 ## Success Criteria
 
