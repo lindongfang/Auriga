@@ -228,16 +228,24 @@ export function ComposerPreview() {
   const [offlineForce, setOfflineForce] = createSignal(false);
   const [ready, setReady] = createSignal(false);
 
+  let filesSeq = 0;
+  createEffect(() => {
+    void store.state.selectedSessionId;
+    filesSeq++;
+    setWorkspaceFiles([]);
+  });
   const refreshWorkspaceFiles = async (sessionId: string) => {
+    const seq = ++filesSeq;
+    const current = () => seq === filesSeq && store.state.selectedSessionId === sessionId;
     try {
       const res = await mock.transport.sendCommand(nextRequestId(), "workspace_files_list", {
         sessionId,
         changedOnly: false,
         pathPrefix: null,
       });
-      setWorkspaceFiles(res.files);
+      if (current() && res.sessionId === sessionId) setWorkspaceFiles(res.files);
     } catch {
-      setWorkspaceFiles([]);
+      if (current()) setWorkspaceFiles([]);
     }
   };
 
@@ -353,6 +361,7 @@ export function ComposerPreview() {
     window.addEventListener("keydown", onKeyDown, { capture: true });
     onCleanup(() => {
       window.removeEventListener("keydown", onKeyDown, { capture: true });
+      filesSeq++;
       mock.transport.dispose();
     });
 

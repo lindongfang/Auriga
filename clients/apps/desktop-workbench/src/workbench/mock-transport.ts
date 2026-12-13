@@ -4073,6 +4073,7 @@ export function createMockWorkbenchTransport(
           data: {
             sessionId: p.sessionId,
             files: filtered,
+            changesAvailable: true,
             truncated: false,
             totalCount: filtered.length,
           },

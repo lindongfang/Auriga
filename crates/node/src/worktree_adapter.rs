@@ -26,6 +26,7 @@ pub const DEFAULT_MANAGED_WORKTREES_DIR_NAME: &str = "worktrees";
 /// 基于 `auriga_workspace::worktree` 的跨平台 `WorktreePort` 宿主实现。
 #[derive(Clone)]
 pub struct HostWorktreeAdapter {
+    host: Arc<auriga_workspace::GitHost>,
     managed_root: PathBuf,
     login_env: Arc<LoginEnvProvider>,
 }
@@ -41,25 +42,32 @@ impl fmt::Debug for HostWorktreeAdapter {
 impl HostWorktreeAdapter {
     /// 构造绑定受管隔离根目录与异步登录环境提供器的 Worktree 适配器。
     #[must_use]
-    pub fn new(managed_root: PathBuf, login_env: Arc<LoginEnvProvider>) -> Self {
+    pub fn new(
+        host: Arc<auriga_workspace::GitHost>,
+        managed_root: PathBuf,
+        login_env: Arc<LoginEnvProvider>,
+    ) -> Self {
         Self {
+            host,
             managed_root,
             login_env,
         }
     }
 
-    async fn build_exec_options(&self) -> GitWorktreeExecOptions {
+    async fn build_exec_options(&self) -> Option<GitWorktreeExecOptions> {
         let snap = self.login_env.get_or_capture().await;
-        GitWorktreeExecOptions {
+        Some(GitWorktreeExecOptions {
+            operation: self.host.enter()?,
             base_env: snap.as_env_map().clone(),
             timeout: DEFAULT_GIT_COMMAND_TIMEOUT,
-        }
+        })
     }
 }
 
 fn map_worktree_op_error_detailed(err: &WorktreeOpError) -> WorktreePortError {
     match err {
         WorktreeOpError::InvalidBranchName(_) => WorktreePortError::InvalidBranchName,
+        WorktreeOpError::CreationUnconfirmed => WorktreePortError::CreationUnconfirmed,
         WorktreeOpError::InvalidPath(_) => WorktreePortError::InvalidPath,
         WorktreeOpError::NotGitRepository => WorktreePortError::NotGitRepository,
         WorktreeOpError::BranchConflict(_) => WorktreePortError::BranchConflict,
@@ -84,7 +92,8 @@ impl WorktreePort for HostWorktreeAdapter {
             if trimmed.is_empty() {
                 return None;
             }
-            let opts = self.build_exec_options().await;
+            let opts = self.build_exec_options().await?;
+            let _cancel = CancelQuery(Arc::downgrade(&opts.operation));
             let path = PathBuf::from(trimmed);
             tokio::task::spawn_blocking(move || probe_git_repo(&path, &opts))
                 .await
@@ -111,7 +120,10 @@ impl WorktreePort for HostWorktreeAdapter {
         req: WorktreeCreateRequest,
     ) -> BoxFuture<'_, Result<WorktreePrepared, WorktreePortError>> {
         Box::pin(async move {
-            let opts = self.build_exec_options().await;
+            let opts = self
+                .build_exec_options()
+                .await
+                .ok_or(WorktreePortError::ExecutionFailed)?;
             let managed_root = self.managed_root.clone();
             let result = tokio::task::spawn_blocking(move || {
                 create_git_worktree(
@@ -140,7 +152,7 @@ impl WorktreePort for HostWorktreeAdapter {
                 Err(err) => {
                     let mapped = map_worktree_op_error_detailed(&err);
                     let category = mapped.category();
-                    warn!(error = %err, ?category, "Git Worktree 隔离创建失败");
+                    warn!(?category, "Git Worktree 隔离创建失败");
                     Err(mapped)
                 }
             }
@@ -152,7 +164,10 @@ impl WorktreePort for HostWorktreeAdapter {
         canonical_worktree_path: &'a str,
     ) -> BoxFuture<'a, Result<bool, ContractErrorCategory>> {
         Box::pin(async move {
-            let opts = self.build_exec_options().await;
+            let opts = self
+                .build_exec_options()
+                .await
+                .ok_or(ContractErrorCategory::InternalUnavailable)?;
             let managed_root = self.managed_root.clone();
             let wt_path = PathBuf::from(canonical_worktree_path.trim());
             let result = tokio::task::spawn_blocking(move || {
@@ -168,10 +183,19 @@ impl WorktreePort for HostWorktreeAdapter {
                 Ok(removed) => Ok(removed),
                 Err(err) => {
                     let category = map_worktree_op_error_detailed(&err).category();
-                    warn!(error = %err, ?category, "Git Worktree 受管回收失败");
+                    warn!(?category, "Git Worktree 受管回收失败");
                     Err(category)
                 }
             }
         })
+    }
+}
+
+pub(crate) struct CancelQuery(pub std::sync::Weak<auriga_workspace::GitOperation>);
+impl Drop for CancelQuery {
+    fn drop(&mut self) {
+        if let Some(op) = self.0.upgrade() {
+            op.cancel();
+        }
     }
 }

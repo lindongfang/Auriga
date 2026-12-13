@@ -1454,3 +1454,10 @@ void extensionCommands
 const mixedEvents: ExtensionStatus['subscriptions'] = ['turn_completed', 'unknown', 'turn_failed']
 const mixedGrants: ExtensionStatus['grants'] = mixedEvents
 void mixedGrants
+
+const legacyFiles: WorkspaceFilesListResult = { sessionId: "s", files: [], truncated: false };
+const availableFiles: WorkspaceFilesListResult = { ...legacyFiles, changesAvailable: true };
+const unavailableFiles: WorkspaceFilesListResult = { ...legacyFiles, changesAvailable: false };
+// @ts-expect-error WGIT-005 线上字段仅接受布尔值
+const invalidFiles: WorkspaceFilesListResult = { ...legacyFiles, changesAvailable: "false" };
+void [availableFiles, unavailableFiles, invalidFiles];

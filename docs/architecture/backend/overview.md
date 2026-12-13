@@ -149,7 +149,7 @@ flowchart BT
 - `node` 装配 Git 搜索路径和执行环境，通过[文件适配器](../../../crates/node/src/workspace_fs.rs)与[工作树适配器](../../../crates/node/src/worktree_adapter.rs)转换端口数据和错误，负责客户端响应大小限制与临时只读文件登记。
 - `platform` 提供物理路径规范化、文件句柄、系统错误分类、进程启动和进程组回收等通用能力。Git 仓库语义与受管目录布局留在 `workspace`。
 
-**待整改**　文件查询和工作树操作仍分别查找、执行 Git，工作树命令单独创建进程登记表。后续应统一使用宿主注入的登记表，区分查询失败与确认无变更，并明确 Git 元数据残缺时清理目录所需的归属依据。
+文件查询与工作树操作共用[执行入口](../../../crates/workspace/src/git.rs)和宿主进程登记表。清理前核对物理目录、仓库哈希、双向指针与完整登记。仅在同次操作确认原对象已解绑且指针消失时清残。只读检查使用 `prune --dry-run`，不修改旁树登记。缺证、目录已消失或补偿失败均向控制面报告未完成，只有已完成绑定可以幂等跳过。
 
 ### 2.9 `auriga-control-store`（[crates/control-store](../../../crates/control-store/Cargo.toml)）
 

@@ -102,9 +102,10 @@ impl ControlPlaneApp {
             | CommandPayload::ExternalSessionsList(_)
             | CommandPayload::ExternalSessionPreview(_)
             | CommandPayload::WorkspaceFilesList(_)
-            | CommandPayload::WorkspaceReadFile(_) => {
-                self.dispatch_admin_or_read_command(grant, command).await
-            }
+            | CommandPayload::WorkspaceReadFile(_) => bound_workspace_result(
+                request_id,
+                self.dispatch_admin_or_read_command(grant, command).await,
+            ),
             CommandPayload::DeviceList(_)
             | CommandPayload::DeviceApprove(_)
             | CommandPayload::DeviceRevoke(_)
@@ -166,6 +167,37 @@ impl ControlPlaneApp {
         }
     }
 
+    async fn dispatch_fork(
+        &self,
+        _write: &super::SessionWriteToken,
+        params: super::SessionForkParams,
+    ) -> CommandOutcome {
+        use crate::domain::session_hub::ForkFailure;
+        match self
+            .session_hub
+            .fork_detailed(
+                &params.session_id,
+                params.use_worktree,
+                params.base_branch,
+                params.new_branch,
+            )
+            .await
+        {
+            Err(ForkFailure::Worktree(error)) => {
+                err_outcome(error.category(), error.public_message())
+            }
+            Err(ForkFailure::IncompleteCleanup) => err_outcome(
+                ContractErrorCategory::InternalUnavailable,
+                "派生分支会话失败，工作树补偿未完成",
+            ),
+            result => map_outcome(
+                result.map_err(ForkFailure::category),
+                CommandResponse::SessionFork,
+                "派生分支会话失败",
+            ),
+        }
+    }
+
     async fn dispatch_session_write_command(
         &self,
         grant: &ConnectionGrant,
@@ -216,11 +248,7 @@ impl ControlPlaneApp {
                 CommandResponse::SessionSteer,
                 "活跃回合实时插话失败",
             ),
-            CommandPayload::SessionFork(params) => map_outcome(
-                self.session_fork(write, params).await,
-                CommandResponse::SessionFork,
-                "派生分支会话失败",
-            ),
+            CommandPayload::SessionFork(params) => self.dispatch_fork(write, params).await,
             CommandPayload::SessionRevert(params) => map_outcome(
                 self.session_revert(write, params).await,
                 CommandResponse::SessionRevert,
@@ -539,4 +567,99 @@ impl ControlPlaneApp {
             _ => unreachable!("仅设备与 Harness 管理指令应进入管理分发路由"),
         }
     }
+}
+
+fn bound_workspace_result(request_id: &str, outcome: CommandOutcome) -> CommandOutcome {
+    use auriga_protocol::{MAX_CONTROL_FRAME_BYTES, ServerFrame};
+    if !matches!(
+        outcome,
+        CommandOutcome::Ok {
+            response: CommandResponse::WorkspaceFilesList(_)
+        }
+    ) {
+        return outcome;
+    }
+    let mut frame = ServerFrame::CommandResult {
+        request_id: request_id.into(),
+        outcome,
+    };
+    let mut length = serde_json::to_vec(&frame).map_or(usize::MAX, |b| b.len() + 4);
+    let ServerFrame::CommandResult {
+        outcome:
+            CommandOutcome::Ok {
+                response: CommandResponse::WorkspaceFilesList(list),
+            },
+        ..
+    } = &mut frame
+    else {
+        unreachable!()
+    };
+    while length >= MAX_CONTROL_FRAME_BYTES {
+        let Some(entry) = list.files.pop() else {
+            return err_outcome(
+                ContractErrorCategory::InvalidRequest,
+                "请求标识超出响应预算",
+            );
+        };
+        length = length.saturating_sub(
+            serde_json::to_vec(&entry).map_or(0, |b| b.len())
+                + usize::from(!list.files.is_empty())
+                + usize::from(!list.truncated),
+        );
+        list.truncated = true;
+    }
+    let ServerFrame::CommandResult {
+        outcome: bounded, ..
+    } = frame
+    else {
+        unreachable!()
+    };
+    bounded
+}
+#[test]
+fn wgit_frame_counts_envelope_and_availability() {
+    use auriga_protocol::{
+        MAX_CONTROL_FRAME_BYTES, ServerFrame, WorkspaceFileEntryWire, WorkspaceFilesListResult,
+    };
+    let mut list = WorkspaceFilesListResult {
+        session_id: "session".into(),
+        files: vec![WorkspaceFileEntryWire {
+            path: "多字节\"".repeat(20000),
+            change_kind: None,
+            additions: None,
+            deletions: None,
+        }],
+        truncated: false,
+        total_count: Some(1),
+        changes_available: None,
+    };
+    let wrap = |list| CommandOutcome::Ok {
+        response: CommandResponse::WorkspaceFilesList(list),
+    };
+    let frame = |id: String, outcome| ServerFrame::CommandResult {
+        request_id: id,
+        outcome,
+    };
+    let overhead = serde_json::to_vec(&frame(String::new(), wrap(list.clone())))
+        .unwrap()
+        .len();
+    let id = "r".repeat(MAX_CONTROL_FRAME_BYTES - overhead - 1);
+    list.changes_available = Some(false);
+    let result = bound_workspace_result(&id, wrap(list));
+    assert!(
+        serde_json::to_vec(&frame(id, result.clone()))
+            .unwrap()
+            .len()
+            < MAX_CONTROL_FRAME_BYTES
+    );
+    assert!(matches!(
+        result,
+        CommandOutcome::Ok {
+            response: CommandResponse::WorkspaceFilesList(WorkspaceFilesListResult {
+                truncated: true,
+                changes_available: Some(false),
+                ..
+            })
+        }
+    ));
 }

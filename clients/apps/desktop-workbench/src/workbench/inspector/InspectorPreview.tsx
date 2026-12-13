@@ -329,6 +329,7 @@ export function InspectorPreview() {
   const [simulateTruncated, setSimulateTruncated] = createSignal(false);
   const [simulateSlowRead, setSimulateSlowRead] = createSignal(false);
   const [liveWorkspaceMutated, setLiveWorkspaceMutated] = createSignal(false);
+  const [changesAvailable, setChangesAvailable] = createSignal<boolean>();
   const [workspaceFiles, setWorkspaceFiles] = createSignal<readonly WorkspaceFileEntryWire[]>([]);
   const [filesTruncated, setFilesTruncated] = createSignal(false);
   const [totalFileCount, setTotalFileCount] = createSignal<number | null>(null);
@@ -359,6 +360,9 @@ export function InspectorPreview() {
   const [copiedPayload, setCopiedPayload] = createSignal<string>("");
 
   let reqSeq = 0;
+  let filesSeq = 0;
+  let listCalls = 0;
+  const scenario = new URLSearchParams(window.location.search).get("changes");
   let streamSub: ManagedStreamSubscription | null = null;
   let unsubSessions: (() => void) | null = null;
   const nextReqId = () => `f06-prev-${++reqSeq}`;
@@ -367,7 +371,19 @@ export function InspectorPreview() {
   const previewTransport: Pick<SessionTransportPort, "sendCommand"> = {
     sendCommand: (async (requestId, action, payload) => {
       if (action === "workspace_files_list") {
-        const res = await rawTransport.sendCommand(requestId, action, payload);
+        const call = ++listCalls;
+        if (!("changedOnly" in payload)) throw new Error("缺少文件列表参数");
+        const res = await rawTransport.sendCommand(requestId, "workspace_files_list", payload);
+        if (scenario === "race" && call === 2) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          return { ...res, files: [], changesAvailable: false };
+        }
+        if (scenario === "error" && call > 1) throw new Error("文件加载失败");
+        if (scenario === "clean" || scenario === "unknown" || scenario === "unavailable") {
+          const files = res.files.filter((f) => f.changeKind === null);
+          const data = { sessionId: res.sessionId, files, totalCount: files.length, truncated: untrack(simulateTruncated) };
+          return scenario === "unknown" ? data : { ...data, changesAvailable: scenario === "clean" };
+        }
         if (untrack(simulateTruncated)) {
           return {
             ...res,
@@ -414,10 +430,12 @@ export function InspectorPreview() {
   };
 
   const loadWorkspaceFiles = async (
-    _nodeId: string,
+    nodeId: string,
     sessionId: string,
     changedOnly: boolean,
   ) => {
+    const seq = ++filesSeq;
+    const current = () => seq === filesSeq && nodeId === store.state.nodeId && sessionId === store.state.selectedSessionId;
     setLoadingFiles(true);
     setFilesError(null);
     try {
@@ -430,17 +448,25 @@ export function InspectorPreview() {
           pathPrefix: null,
         },
       );
+      if (!current() || res.sessionId !== sessionId) return;
+      setChangesAvailable(res.changesAvailable);
       setWorkspaceFiles(res.files);
       setFilesTruncated(res.truncated);
       setTotalFileCount(res.totalCount ?? null);
     } catch (err) {
+      if (!current()) return;
+      setChangesAvailable(undefined);
+      setWorkspaceFiles([]);
+      setFilesTruncated(false);
+      setTotalFileCount(null);
       setFilesError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingFiles(false);
+      if (current()) setLoadingFiles(false);
     }
   };
 
   onCleanup(() => {
+    filesSeq++;
     streamSub?.stop();
     unsubSessions?.();
     rawTransport.dispose("InspectorPreview 卸载");
@@ -524,7 +550,18 @@ export function InspectorPreview() {
     const sid = store.state.selectedSessionId ?? "";
     const nid = store.state.nodeId;
     const key = sid ? makeSessionKey(nid, sid) : "";
-    if (key && key !== prevSessionKey) {
+    if (key !== prevSessionKey) {
+      filesSeq++;
+      setChangesAvailable(undefined);
+      setWorkspaceFiles([]);
+      setFilesTruncated(false);
+      setTotalFileCount(null);
+      setFilesError(null);
+      setLoadingFiles(false);
+      if (!key) {
+        prevSessionKey = "";
+        return;
+      }
       if (prevSessionKey !== "") {
         setCodeModalOpen(false);
         setCodeModalPath(null);
@@ -661,6 +698,7 @@ export function InspectorPreview() {
         <InspectorPanel
           sessionId={store.state.selectedSessionId}
           files={workspaceFiles()}
+          changesAvailable={changesAvailable()}
           filesTruncated={filesTruncated()}
           totalFileCount={totalFileCount()}
           loadingFiles={loadingFiles()}

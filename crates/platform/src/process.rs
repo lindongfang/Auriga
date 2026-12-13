@@ -154,6 +154,8 @@ pub struct SpawnedManagedProcess {
 pub struct ManagedProcessRegistry {
     next_id: AtomicU64,
     inner: Mutex<RegistryState>,
+    #[cfg(all(test, unix))]
+    pub(crate) admission_test: std::sync::OnceLock<AdmissionTest>,
 }
 
 #[derive(Debug, Default)]
@@ -164,6 +166,12 @@ struct RegistryState {
     pgids: HashMap<u64, i32>,
 }
 
+#[cfg(all(test, unix))]
+#[derive(Debug)]
+pub(crate) struct AdmissionTest {
+    pub(crate) checking: std::sync::mpsc::Sender<()>,
+    pub(crate) release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
 impl ManagedProcessRegistry {
     /// 创建空的受管进程树注册表。
     #[must_use]
@@ -214,37 +222,27 @@ impl ManagedProcessRegistry {
         if pid == 0 {
             return false;
         }
-        #[cfg(windows)]
-        {
-            let jobs: Vec<Arc<OwnedWindowsHandle>> = {
-                let Ok(guard) = self.inner.lock() else {
-                    return false;
-                };
-                guard.jobs.values().cloned().collect()
-            };
-            is_windows_pid_in_jobs(pid, &jobs)
-        }
-
-        #[cfg(unix)]
-        {
-            let Ok(pid_i32) = libc::pid_t::try_from(pid) else {
-                return false;
-            };
-            // SAFETY: `getpgid` 仅读取内核进程表中的 PGID；返回 `-1` 说明进程不存在或无权查询。
-            let process_group_id = unsafe { libc::getpgid(pid_i32) };
-            if process_group_id <= 0 {
-                return false;
-            }
-            let Ok(guard) = self.inner.lock() else {
-                return false;
-            };
-            guard
-                .pgids
-                .values()
-                .any(|&active_pgid| active_pgid == process_group_id)
-        }
+        self.managed_peer(pid).unwrap_or(false)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn managed_peer(&self, pid: u32) -> Option<bool> {
+        let jobs: Vec<_> = self.inner.lock().ok()?.jobs.values().cloned().collect();
+        is_windows_pid_in_jobs(pid, &jobs)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn managed_peer(&self, pid: u32) -> Option<bool> {
+        #[cfg(test)]
+        if let Some(test) = self.admission_test.get() {
+            let _ = test.checking.send(());
+        }
+        let guard = self.inner.lock().ok()?;
+        let pid = i32::try_from(pid).ok()?;
+        // SAFETY: 查询对端进程组，锁与启动及登记共用。
+        let group = unsafe { libc::getpgid(pid) };
+        (group > 0).then(|| guard.pgids.values().any(|&id| id == group))
+    }
     fn allocate_token(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed) + 1
     }
@@ -260,13 +258,6 @@ impl ManagedProcessRegistry {
     fn unregister_job(&self, token: u64) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.jobs.remove(&token);
-        }
-    }
-
-    #[cfg(unix)]
-    fn register_pgid(&self, token: u64, pgid: i32) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.pgids.insert(token, pgid);
         }
     }
 
@@ -558,28 +549,29 @@ impl Drop for OwnedWindowsHandle {
 }
 
 #[cfg(windows)]
-fn is_windows_pid_in_jobs(pid: u32, jobs: &[Arc<OwnedWindowsHandle>]) -> bool {
+fn is_windows_pid_in_jobs(pid: u32, jobs: &[Arc<OwnedWindowsHandle>]) -> Option<bool> {
     use windows_sys::Win32::Foundation::FALSE;
     use windows_sys::Win32::System::JobObjects::IsProcessInJob;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
     if jobs.is_empty() {
-        return false;
+        return Some(false);
     }
     // SAFETY: 以最小只读权限 `PROCESS_QUERY_LIMITED_INFORMATION` 打开对端进程句柄并随即由 RAII 关闭。
     let raw_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
-    let Some(proc_handle) = OwnedWindowsHandle::from_raw(raw_proc) else {
-        return false;
-    };
+    let proc_handle = OwnedWindowsHandle::from_raw(raw_proc)?;
     for job in jobs {
         let mut in_job = FALSE;
         // SAFETY: `proc_handle` 与 `job` 均为存活的内核句柄，`in_job` 为有效可变 `BOOL` 指针。
         let ok = unsafe { IsProcessInJob(proc_handle.raw(), job.raw(), &raw mut in_job) };
-        if ok != 0 && in_job != FALSE {
-            return true;
+        if ok == 0 {
+            return None;
+        }
+        if in_job != FALSE {
+            return Some(true);
         }
     }
-    false
+    Some(false)
 }
 
 #[cfg(windows)]
@@ -1434,6 +1426,12 @@ fn spawn_platform_process(
         });
     }
 
+    let mut state = registry
+        .inner
+        .lock()
+        .map_err(|_| PlatformError::ProcessSpawnFailed {
+            reason: "登记表不可用".into(),
+        })?;
     let mut child = cmd
         .spawn()
         .map_err(|err| PlatformError::io("拉起 Unix 受管进程", err))?;
@@ -1447,7 +1445,16 @@ fn spawn_platform_process(
     })?;
 
     let token = registry.allocate_token();
-    registry.register_pgid(token, process_group_id);
+    #[cfg(test)]
+    if let Some(test) = registry.admission_test.get() {
+        let _ = test
+            .release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5));
+    }
+    state.pgids.insert(token, process_group_id);
+    drop(state);
 
     let stdin_file = child.stdin.take().map(|inn| {
         use std::os::unix::io::IntoRawFd;
@@ -2501,3 +2508,6 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
+
+mod capture;
+pub use capture::{CaptureError, CaptureResult};

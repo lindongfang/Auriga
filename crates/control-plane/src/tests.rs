@@ -7965,6 +7965,24 @@ mod worktree_control_plane_tests {
             }
         ));
         assert_eq!(wt_port.removed_paths().len(), 1);
+        wt_port.fail_remove.store(true, Ordering::SeqCst);
+        let failed = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "fork-cleanup-blocked",
+                CommandPayload::SessionFork(SessionForkParams {
+                    session_id: created.session_id.clone(),
+                    use_worktree: Some(true),
+                    base_branch: Some("main".into()),
+                    new_branch: Some("feat/blocked".into()),
+                }),
+            )
+            .await;
+        assert_eq!(wt_port.removed_paths().len(), 2);
+        assert!(
+            matches!(failed,CommandOutcome::Err{category:ContractErrorCategory::InternalUnavailable,message} if message.contains("补偿未完成"))
+        );
+        wt_port.fail_remove.store(false, Ordering::SeqCst);
         harness.fail_fork_thread.store(false, Ordering::SeqCst);
 
         // 普通 fork（不开启新 worktree）共享源会话隔离工作区。
@@ -8003,7 +8021,7 @@ mod worktree_control_plane_tests {
                 ..
             }
         ));
-        assert_eq!(wt_port.removed_paths().len(), 1);
+        assert_eq!(wt_port.removed_paths().len(), 2);
 
         // 先删除兄弟会话（cleanup_worktree: false），随后 verify cleanupWorktree: false 归档保留目录。
         assert!(matches!(
@@ -8031,7 +8049,7 @@ mod worktree_control_plane_tests {
             .await,
             CommandOutcome::Ok { .. }
         ));
-        assert_eq!(wt_port.removed_paths().len(), 1);
+        assert_eq!(wt_port.removed_paths().len(), 2);
 
         // archived: false + cleanup_worktree: true 非法组合拒收。
         assert!(matches!(
@@ -10072,6 +10090,7 @@ mod b07_workspace_fs_tests {
                 .map_err(|_| ContractErrorCategory::InternalUnavailable)?
                 .push(req.clone());
             Ok(WorkspaceFilesListResult {
+                changes_available: None,
                 session_id: req.session_id.clone(),
                 files: vec![WorkspaceFileEntryWire {
                     path: "src/lib.rs".to_owned(),

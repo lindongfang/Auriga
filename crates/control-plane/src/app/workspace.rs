@@ -56,7 +56,11 @@ impl ControlPlaneApp {
             changed_only: params.changed_only,
             path_prefix: params.path_prefix,
         };
-        let workspace_fs = Arc::clone(&self.workspace_fs);
+        let query = self.workspace_fs.begin_query().await?;
+        let (workspace_fs, _cancel) = query.map_or_else(
+            || (Arc::clone(&self.workspace_fs), None),
+            |q| (q.port, Some(q.cancel_on_drop)),
+        );
         spawn_blocking(move || workspace_fs.list_files(&req))
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
@@ -83,7 +87,11 @@ impl ControlPlaneApp {
             path: params.path,
             include_base: params.include_base,
         };
-        let workspace_fs = Arc::clone(&self.workspace_fs);
+        let query = self.workspace_fs.begin_query().await?;
+        let (workspace_fs, _cancel) = query.map_or_else(
+            || (Arc::clone(&self.workspace_fs), None),
+            |q| (q.port, Some(q.cancel_on_drop)),
+        );
         spawn_blocking(move || workspace_fs.read_file(&req))
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?

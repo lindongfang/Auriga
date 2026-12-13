@@ -218,6 +218,7 @@ export function DesktopWorkbenchApp() {
   const [inspectorTab, setInspectorTab] = createSignal<InspectorTab>("files");
   const [inspectorFileMode, setInspectorFileMode] =
     createSignal<InspectorFileFilterMode>("changed");
+  const [changesAvailable, setChangesAvailable] = createSignal<boolean>();
   const [workspaceFiles, setWorkspaceFiles] = createSignal<readonly WorkspaceFileEntryWire[]>([]);
   const [workspaceFilesTruncated, setWorkspaceFilesTruncated] = createSignal(false);
   const [workspaceFilesTotalCount, setWorkspaceFilesTotalCount] = createSignal<number | null>(null);
@@ -747,7 +748,26 @@ export function DesktopWorkbenchApp() {
     }
   };
 
+  const clearWorkspaceFiles = () => {
+    filesLoadSeq++;
+    setWorkspaceFiles([]);
+    setChangesAvailable(undefined);
+    setWorkspaceFilesTruncated(false);
+    setWorkspaceFilesTotalCount(null);
+    setWorkspaceFilesError(null);
+    setLoadingWorkspaceFiles(false);
+  };
+
+  createEffect(() => {
+    const { nodeId, selectedSessionId, grantedScope } = store.state;
+    const node = store.state.nodesById[nodeId];
+    if (!selectedSessionId || !node || !canReadSessions(grantedScope) || !canReadSessions(node.grantedScope)) {
+      clearWorkspaceFiles();
+    }
+  });
+
   const clearInspectorAndModalsOnSessionSwitch = () => {
+    clearWorkspaceFiles();
     snapshotLoadController?.abort();
     snapshotLoadController = null;
     setCodeModalOpen(false);
@@ -765,14 +785,14 @@ export function DesktopWorkbenchApp() {
   const loadWorkspaceFiles = async (nodeId: string, sessionId: string) => {
     const t = getTransportForNode(nodeId);
     const entry = store.state.nodesById[nodeId];
+    if (store.state.nodeId !== nodeId || store.state.selectedSessionId !== sessionId) return;
     if (!t || !entry || !canReadSessions(entry.grantedScope)) {
-      setWorkspaceFiles([]);
-      setWorkspaceFilesTruncated(false);
-      setWorkspaceFilesTotalCount(null);
-      setWorkspaceFilesError(null);
+      clearWorkspaceFiles();
       return;
     }
     const seq = ++filesLoadSeq;
+    const current = () => mounted && seq === filesLoadSeq && store.state.nodeId === nodeId &&
+      store.state.selectedSessionId === sessionId && canReadSessions(store.state.grantedScope);
     setLoadingWorkspaceFiles(true);
     setWorkspaceFilesError(null);
     try {
@@ -781,13 +801,14 @@ export function DesktopWorkbenchApp() {
         changedOnly: false,
         pathPrefix: null,
       });
-      if (!mounted || seq !== filesLoadSeq) return;
-      if (store.state.nodeId !== nodeId || store.state.selectedSessionId !== sessionId) return;
+      if (!current() || res.sessionId !== sessionId) return;
+      setChangesAvailable(res.changesAvailable);
       setWorkspaceFiles(res.files);
       setWorkspaceFilesTruncated(res.truncated);
       setWorkspaceFilesTotalCount(res.totalCount ?? null);
     } catch (err) {
-      if (!mounted || seq !== filesLoadSeq) return;
+      if (!current()) return;
+      setChangesAvailable(undefined);
       setWorkspaceFiles([]);
       setWorkspaceFilesTruncated(false);
       setWorkspaceFilesTotalCount(null);
@@ -3079,6 +3100,7 @@ export function DesktopWorkbenchApp() {
           composerBusy={promptPending()}
           sessionId={store.state.selectedSessionId}
           files={workspaceFiles()}
+          changesAvailable={changesAvailable()}
           filesTruncated={workspaceFilesTruncated()}
           totalFileCount={workspaceFilesTotalCount()}
           loadingFiles={loadingWorkspaceFiles()}

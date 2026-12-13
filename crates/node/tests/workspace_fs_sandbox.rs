@@ -664,6 +664,7 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
             path_prefix: None,
         })
         .expect("list_all");
+    assert_eq!(list_all.changes_available, Some(true));
     assert!(!list_all.truncated);
 
     let find = |p: &str| list_all.files.iter().find(|e| e.path == p).cloned();
@@ -825,6 +826,7 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
         })
         .expect("plain_changed");
     assert!(plain_changed.files.is_empty());
+    assert_eq!(plain_changed.changes_available, Some(false));
     assert!(!plain_changed.truncated);
 
     // 5. 超预算大仓库（2,600 背景文件 + 变更文件）：优先 100% 保留变更文件并置 truncated: true，帧体积 < 256 KiB。
@@ -905,6 +907,7 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
         "超时回收必须在有界时间内返回：{:?}",
         t0.elapsed()
     );
+    assert_eq!(hang_res.changes_available, Some(false));
     assert!(hang_res.files.iter().any(|e| e.path == "src/lib.rs"));
     let dumped = fs::read_to_string(&dump_file).expect("read env dump");
     assert!(dumped.contains("GIT_OPTIONAL_LOCKS=0"));
@@ -928,6 +931,7 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
         })
         .expect("超大输出必须安全降级");
     assert!(t1.elapsed() < Duration::from_secs(4));
+    assert_eq!(flood_res.changes_available, Some(false));
     assert!(flood_res.files.iter().any(|e| e.path == "src/lib.rs"));
 }
 
@@ -2135,4 +2139,186 @@ fn count_ws_blobs(blobs_dir: &Path) -> usize {
         }
     }
     total
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
+    use auriga_node::test_support::login_env::LoginEnvProvider;
+    use auriga_platform::env::LoginEnvSnapshot;
+    let temp = TempTestDir::new("wgit-owner");
+    let paths = build_isolated_paths(&temp);
+    let bin = temp.sub("bin with spaces");
+    fs::create_dir_all(&bin).unwrap();
+    let repo = temp.sub("repo");
+    init_local_git_repo(&repo);
+    fs::write(repo.join("ordinary"), "safe").unwrap();
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "base"]);
+    let exe = bin.join(format!("git{}", std::env::consts::EXE_SUFFIX));
+    let src = bin.join("fixture.rs");
+    fs::write(&src,r#"
+ use std::{fs,io::{Read,Write},process::Command,time::Duration};
+ fn verify(){
+ let endpoint=fs::read_to_string("endpoint").unwrap();
+ #[cfg(windows)]
+ let mut stream=(0..100).find_map(|_|{let client=fs::OpenOptions::new().read(true).write(true).open(&endpoint);if client.is_err(){std::thread::sleep(Duration::from_millis(5))}client.ok()}).unwrap();
+ #[cfg(unix)]
+ let mut stream=std::os::unix::net::UnixStream::connect(endpoint).unwrap();
+ let _=stream.write_all(&fs::read("hello").unwrap());
+ assert!(!matches!(stream.read(&mut [0;4]),Ok(1..)));
+ }
+ fn main(){
+ let args:Vec<_>=std::env::args().skip(1).collect();
+ let cwd=std::env::current_dir().unwrap();
+ let exe=std::env::current_exe().unwrap();
+ std::env::set_current_dir(exe.parent().unwrap()).unwrap();
+ if args[0]=="child"{verify();return}
+ assert_eq!(std::env::var("GIT_OPTIONAL_LOCKS").unwrap(),"0");
+ assert_eq!(std::env::var("GIT_TERMINAL_PROMPT").unwrap(),"0");
+ assert_eq!(std::io::stdin().read(&mut [0]).unwrap(),0);
+ if args[0]=="rev-parse"||args[0]=="-c"{
+ verify();
+ assert!(Command::new(&exe).arg("child").status().unwrap().success());
+ fs::write(if args[0]=="-c"{"files"}else{"tree"},"denied").unwrap();
+ }
+ if std::path::Path::new("block").exists(){
+ fs::write("running",std::process::id().to_string()).unwrap();
+ std::thread::sleep(Duration::from_secs(20));return
+ }
+ let git=fs::read_to_string("real").unwrap();
+ std::process::exit(Command::new(git).current_dir(cwd).args(args).status().unwrap().code().unwrap())
+ }
+ "#).unwrap();
+    assert!(
+        Command::new("rustc")
+            .arg(&src)
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let real =
+        auriga_workspace::worktree::resolve_git_executable(&std::collections::BTreeMap::new())
+            .unwrap();
+    fs::write(bin.join("real"), real.to_string_lossy().as_bytes()).unwrap();
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).unwrap();
+    cfg.keyvault_prefer_hardware = false;
+    cfg.trusted_desktop_executables = Some(vec![std::env::current_exe().unwrap()]);
+    cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
+    let env = LoginEnvSnapshot::from_filtered_map(
+        [("PATH".into(), bin.to_string_lossy().into_owned())].into(),
+    );
+    cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(env)));
+    let host =
+        HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws)).unwrap();
+    fs::write(bin.join("endpoint"), host.endpoint().as_display_path()).unwrap();
+    let hello = ClientFrame::Hello {
+        hello: HelloFrame::current(ClientKind::LocalWorkbench),
+        device_assertion: None,
+    };
+    fs::write(bin.join("hello"), encode_frame_bytes(&hello).unwrap()).unwrap();
+    let mut stream = LocalOwnerStream::connect(host.endpoint()).unwrap();
+    write_frame(&mut stream, &hello).unwrap();
+    assert!(matches!(
+        read_frame::<_, ServerFrame>(&mut stream).unwrap(),
+        ServerFrame::Welcome { .. }
+    ));
+    let send = |stream: &mut LocalOwnerStream, id: &str, command| {
+        write_frame(
+            stream,
+            &ClientFrame::Command {
+                request_id: id.into(),
+                command,
+            },
+        )
+        .unwrap();
+    };
+    let response =
+        |stream: &mut LocalOwnerStream| match read_frame::<_, ServerFrame>(stream).unwrap() {
+            ServerFrame::CommandResult {
+                outcome: CommandOutcome::Ok { response },
+                ..
+            } => response,
+            other => panic!("unexpected {other:?}"),
+        };
+    send(
+        &mut stream,
+        "create",
+        CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: repo.to_string_lossy().into_owned(),
+            harness_id: "codex".into(),
+            title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: Some(true),
+            base_branch: None,
+            new_branch: Some("wgit".into()),
+            session_options: std::collections::BTreeMap::new(),
+        }),
+    );
+    let CommandResponse::SessionCreate(created) = response(&mut stream) else {
+        panic!()
+    };
+    let list = CommandPayload::WorkspaceFilesList(WorkspaceFilesListParams {
+        session_id: created.session_id.clone(),
+        changed_only: false,
+        path_prefix: None,
+    });
+    send(&mut stream, "list", list.clone());
+    let CommandResponse::WorkspaceFilesList(files) = response(&mut stream) else {
+        panic!()
+    };
+    assert_eq!(files.changes_available, Some(true));
+    assert!(files.files.iter().any(|f| f.path == "ordinary"));
+    assert!(bin.join("files").exists() && bin.join("tree").exists());
+    fs::write(bin.join("block"), "").unwrap();
+    send(&mut stream, "pending", list);
+    let pid = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(pid) = fs::read_to_string(bin.join("running"))
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(host.process_registry().is_pid_managed(pid));
+    let reader = tokio::task::spawn_blocking(move || {
+        while let Ok(frame) = read_frame::<_, ServerFrame>(&mut stream) {
+            if matches!(frame, ServerFrame::Goodbye { .. }) {
+                break;
+            }
+        }
+    });
+    let start = Instant::now();
+    tokio::time::timeout(Duration::from_secs(6), host.shutdown())
+        .await
+        .unwrap();
+    reader.await.unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(!support::live_os_process_ids().unwrap().contains(&pid));
+    assert!(!host.process_registry().is_pid_managed(pid));
+    drop(host);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).unwrap();
+    cfg.keyvault_prefer_hardware = false;
+    cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
+    let host =
+        HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws)).unwrap();
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    client
+        .send_command(CommandPayload::SessionArchive(
+            auriga_protocol::SessionArchiveParams {
+                session_id: created.session_id,
+                archived: true,
+                cleanup_worktree: true,
+            },
+        ))
+        .await
+        .unwrap();
+    host.shutdown().await;
 }

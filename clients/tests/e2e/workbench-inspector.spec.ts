@@ -395,3 +395,27 @@ test.describe("F-06: 右侧检视面板、双栏代码审阅工作台与子 Agen
     guards.assertZeroErrors();
   });
 });
+
+test("WGIT-006 变更可用性、截断与过期结果", async ({ page }) => {
+  for (const [mode, label] of [["clean", "当前工作区无变化"], ["unknown", "变更状态未知"], ["unavailable", "无法列出变更文件"]] as const) {
+    await page.goto("/?inspector-preview=1&changes=" + mode);
+    await expect(page.getByTestId("inspector-files-empty")).toContainText(label);
+    await page.getByTestId("insp-preview-toggle-truncated").click();
+    await expect(page.getByTestId("inspector-files-truncated-notice")).toBeVisible();
+    await expect(page.getByText("当前工作区无变化")).toHaveCount(0);
+    await page.getByTestId("inspector-filter-all").click();
+    await expect(page.getByTestId("inspector-file-row-README.md")).toBeVisible();
+  }
+  await page.goto("/?inspector-preview=1&changes=race");
+  await expect(page.getByTestId("inspector-file-tree")).toBeVisible();
+  await page.getByTestId("inspector-refresh-files-btn").click();
+  await page.getByTestId("insp-preview-toggle-truncated").click();
+  await expect(page.getByTestId("inspector-files-truncated-notice")).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(page.getByTestId("inspector-changes-unavailable")).toHaveCount(0);
+  await page.goto("/?inspector-preview=1&changes=error");
+  await expect(page.getByTestId("inspector-file-tree")).toBeVisible();
+  await page.getByTestId("inspector-refresh-files-btn").click();
+  await expect(page.getByTestId("inspector-files-error")).toBeVisible();
+  await expect(page.getByTestId("inspector-file-tree")).toHaveCount(0);
+});

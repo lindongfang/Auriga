@@ -193,9 +193,10 @@ pub(crate) fn verify_peer_identity(
             reason: "无法识别对端有效进程标识",
         });
     }
-    if registry.is_pid_managed(peer.pid) {
+    // 进程已退出、登记锁不可用或系统查询失败时均不能证明对端身份。
+    if registry.managed_peer(peer.pid) != Some(false) {
         return Err(PlatformError::PeerRejected {
-            reason: "拒绝受管 Harness 进程树连接本机 Owner 通道",
+            reason: "无法排除受管进程树，拒绝连接本机 Owner 通道",
         });
     }
     Ok(())
@@ -1501,6 +1502,51 @@ mod tests {
         assert_eq!(client_status.code(), Some(0));
     }
 
+    #[test]
+    #[cfg(unix)]
+    fn managed_peer_blocks_until_group_publication() {
+        use crate::process::AdmissionTest;
+        use std::sync::{Mutex, mpsc};
+        let registry = ManagedProcessRegistry::new();
+        let endpoint = LocalOwnerEndpoint::from_tag(&unique_tag("publish")).unwrap();
+        let mut listener = LocalOwnerListener::bind(endpoint.clone(), registry.clone()).unwrap();
+        let (checking, entered) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        registry
+            .admission_test
+            .set(AdmissionTest {
+                checking,
+                release: Mutex::new(gate),
+            })
+            .unwrap();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+        spec.args = vec![
+            "--exact".into(),
+            "ipc::tests::ipc_client_helper_anchor".into(),
+        ];
+        spec.env_overrides
+            .insert(HELPER_MODE_ENV.into(), "managed_connect".into());
+        spec.env_overrides
+            .insert(HELPER_ENDPOINT_ENV.into(), endpoint.as_display_path());
+        let child = std::thread::spawn(move || registry.spawn(&spec).unwrap());
+        let (result, received) = mpsc::channel();
+        let accept = std::thread::spawn(move || {
+            let _ = result.send(matches!(
+                listener.accept(),
+                Err(PlatformError::PeerRejected { .. })
+            ));
+        });
+        entered.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(matches!(
+            received.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        release.send(()).unwrap();
+        assert!(received.recv_timeout(Duration::from_secs(3)).unwrap());
+        accept.join().unwrap();
+        let mut group = child.join().unwrap();
+        assert_eq!(group.wait_timeout(Duration::from_secs(3)).unwrap(), Some(0));
+    }
     #[test]
     fn rejects_cross_user_and_managed_process_tree_connections() {
         let registry = ManagedProcessRegistry::new();

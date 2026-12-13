@@ -80,6 +80,10 @@ impl fmt::Debug for WorkspaceFileEntryWire {
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceFilesListResult {
+    /// 是否成功取得变更清单。旧宿主缺省时保持未知。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional), schemars(with = "bool"))]
+    pub changes_available: Option<bool>,
     /// 目标会话标识。
     pub session_id: String,
     /// 当前帧内返回的文件条目列表（服务端优先完整保留变更文件）。
@@ -95,6 +99,7 @@ impl fmt::Debug for WorkspaceFilesListResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WorkspaceFilesListResult")
             .field("session_id", &self.session_id)
+            .field("changes_available", &self.changes_available)
             .field("files_len", &self.files.len())
             .field("truncated", &self.truncated)
             .field("total_count", &self.total_count)

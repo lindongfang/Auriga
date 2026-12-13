@@ -4,15 +4,15 @@ use auriga_platform::open_readonly_share_delete;
 use auriga_platform::paths::{
     canonicalize_workspace_path, list_host_root_dirs, resolve_user_home_dir,
 };
-use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
+use auriga_platform::process::{CaptureError, ManagedProcessRegistry, ManagedProcessSpec};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+
+use std::time::Duration;
 /// 二进制嗅探前缀字节窗口（`8 KiB`）。
 pub const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 /// 受管 Git 子进程标准输出硬上限（`4 MiB`），超限即关闭管道并强杀回收。
@@ -64,6 +64,7 @@ pub struct ChangedFile {
     pub deletions: Option<u32>,
 }
 pub struct FileListing {
+    pub changes_available: bool,
     pub changed: Vec<ChangedFile>,
     pub unchanged: Vec<String>,
     pub truncated: bool,
@@ -93,21 +94,17 @@ pub struct CreatedDirectory {
 }
 
 pub struct WorkspaceFiles {
-    process_registry: Arc<ManagedProcessRegistry>,
+    operation: Arc<crate::GitOperation>,
+    env: BTreeMap<String, String>,
     git_executable_override: Option<PathBuf>,
-    git_dirs: Vec<PathBuf>,
+
     git_timeout: Duration,
 }
 
 impl WorkspaceFiles {
     #[must_use]
     pub fn new(process_registry: Arc<ManagedProcessRegistry>) -> Self {
-        Self {
-            process_registry,
-            git_executable_override: None,
-            git_dirs: Vec::new(),
-            git_timeout: Duration::from_secs(5),
-        }
+        Self::for_operation(crate::GitHost::standalone(process_registry))
     }
     #[must_use]
     pub fn with_git(
@@ -117,25 +114,39 @@ impl WorkspaceFiles {
         timeout: Duration,
     ) -> Self {
         self.git_executable_override = executable;
-        self.git_dirs = search_dirs;
+        if !search_dirs.is_empty() {
+            self.env.insert(
+                "PATH".into(),
+                std::env::join_paths(search_dirs)
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
         self.git_timeout = timeout;
         self
     }
     fn resolve_git_executable(&self) -> Option<PathBuf> {
         if let Some(override_path) = &self.git_executable_override {
-            return is_executable_file(override_path).then(|| override_path.clone());
+            return (override_path.is_absolute() && is_executable_file(override_path))
+                .then(|| override_path.clone());
         }
-        let mut search_dirs = self.git_dirs.clone();
-        if let Some(raw_path) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&raw_path) {
-                if !search_dirs.iter().any(|existing| existing == &dir) {
-                    search_dirs.push(dir);
-                }
-            }
-        }
-        find_git_in_dirs(&search_dirs)
+        crate::git::resolve_git_executable(&self.env).ok()
     }
-
+    #[must_use]
+    pub fn with_environment(mut self, env: BTreeMap<String, String>) -> Self {
+        self.env = env;
+        self
+    }
+    #[must_use]
+    pub fn for_operation(operation: Arc<crate::GitOperation>) -> Self {
+        Self {
+            operation,
+            env: BTreeMap::new(),
+            git_executable_override: None,
+            git_timeout: Duration::from_secs(5),
+        }
+    }
     fn run_git_bytes(
         &self,
         git_exe: &Path,
@@ -144,101 +155,27 @@ impl WorkspaceFiles {
         max_output_bytes: usize,
     ) -> Result<Vec<u8>, GitRunError> {
         let mut spec = ManagedProcessSpec::new(git_exe);
-        spec.cwd = Some(workspace_root.to_path_buf());
+
         spec.args.push(OsString::from("-c"));
         spec.args.push(OsString::from("core.quotepath=false"));
         for arg in args {
             spec.args.push(OsString::from(arg));
         }
-        spec.stdin = ProcessStdio::Null;
-        spec.stdout = ProcessStdio::Piped;
-        // 避免未读取 stderr 造成子进程阻塞，且绝不记录外部输出文本。
-        spec.stderr = ProcessStdio::Null;
-        spec.inherit_parent_env = true;
-        spec.env_overrides
-            .insert("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned());
-        spec.env_overrides
-            .insert("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned());
-        spec.env_overrides
-            .insert("LC_ALL".to_owned(), "C".to_owned());
-
-        let mut spawned = self
-            .process_registry
-            .spawn_captured(&spec)
-            .map_err(|_| GitRunError::Failed)?;
-        let Some(mut stdout) = spawned.stdout.take() else {
-            let _ = spawned.group.terminate_and_wait(Duration::from_secs(2));
-            return Err(GitRunError::Failed);
-        };
-
-        let output_exceeded = Arc::new(AtomicBool::new(false));
-        let output_exceeded_reader = Arc::clone(&output_exceeded);
-        let (drained_tx, drained_rx) = std::sync::mpsc::channel::<()>();
-        let reader = std::thread::spawn(move || -> io::Result<Vec<u8>> {
-            // 所有返回路径都释放发送端，让等待者知道已结束读取。
-            let _drained = drained_tx;
-            let mut buf = Vec::new();
-            let mut chunk = [0_u8; 8192];
-            loop {
-                let n = stdout.read(&mut chunk)?;
-                if n == 0 {
-                    break;
-                }
-                let next_len = buf.len().saturating_add(n);
-                if next_len > max_output_bytes {
-                    output_exceeded_reader.store(true, Ordering::Release);
-                    break;
-                }
-                buf.extend_from_slice(&chunk[..n]);
-            }
-            drop(stdout);
-            Ok(buf)
-        });
-
-        let deadline = Instant::now() + self.git_timeout;
-        let mut exit_code: Option<i32> = None;
-        loop {
-            match spawned.group.try_wait() {
-                Ok(Some(code)) => {
-                    exit_code = Some(code);
-                    break;
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    let _ = spawned.group.terminate_and_wait(Duration::from_secs(2));
-                    break;
-                }
-            }
-            if output_exceeded.load(Ordering::Acquire) || Instant::now() >= deadline {
-                let _ = spawned.group.terminate_and_wait(Duration::from_secs(2));
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-
-        // 根进程已退出不代表 stdout 已关闭。后代持有写端时先回收整个进程组。
-        if matches!(
-            drained_rx.recv_timeout(crate::worktree::PIPE_DRAIN_GRACE_TIMEOUT),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        spec.base_env = self.env.clone();
+        match self.operation.run(
+            spec,
+            workspace_root,
+            self.git_timeout,
+            max_output_bytes,
+            false,
         ) {
-            let _ = spawned.group.terminate_and_wait(Duration::from_secs(2));
-            exit_code = None;
-        }
-        let Ok(Ok(bytes)) = reader.join() else {
-            let _ = spawned.group.terminate_and_wait(Duration::from_secs(2));
-            return Err(GitRunError::Failed);
-        };
-
-        if output_exceeded.load(Ordering::Acquire) || bytes.len() > max_output_bytes {
-            return Err(GitRunError::OutputTooLarge);
-        }
-        match exit_code {
-            Some(0) => Ok(bytes),
-            Some(_) => Err(GitRunError::NonZeroExit),
-            None => Err(GitRunError::TimedOut),
+            Ok(out) if out.exit_code == 0 => Ok(out.stdout),
+            Ok(_) => Err(GitRunError::NonZeroExit),
+            Err(CaptureError::Overflow) => Err(GitRunError::OutputTooLarge),
+            Err(CaptureError::Timeout) => Err(GitRunError::TimedOut),
+            Err(_) => Err(GitRunError::Failed),
         }
     }
-
     fn resolve_git_repo_context(&self, canonical_root: &Path) -> Option<GitRepoContext> {
         let git_exe = self.resolve_git_executable()?;
         let out = self
@@ -259,7 +196,10 @@ impl WorkspaceFiles {
         if !canonical_root.starts_with(&canonical_toplevel) {
             return None;
         }
-        let prefix_raw = lines.next().unwrap_or("").trim_end_matches('\r');
+        let prefix_raw = lines.next()?.trim_end_matches('\r');
+        if lines.next() != Some("") || lines.next().is_some() {
+            return None;
+        }
         let repo_prefix = normalize_repo_prefix(prefix_raw);
         Some(GitRepoContext {
             git_exe,
@@ -282,7 +222,7 @@ impl WorkspaceFiles {
             )
             .ok()?;
 
-        let mut changes = parse_git_status_z(&status_bytes, &ctx.repo_prefix, prefix_filter);
+        let mut changes = parse_git_status_z(&status_bytes, &ctx.repo_prefix, prefix_filter)?;
 
         // 若仓库尚未有 HEAD 提交，`git diff --numstat -z HEAD` 会非零退出，安全跳过并保留 Added 状态。
         if let Ok(numstat_bytes) = self.run_git_bytes(
@@ -339,9 +279,9 @@ impl WorkspaceFiles {
             None => None,
         };
 
-        let changed_map = self
-            .collect_git_changes(&canonical_root, prefix_filter.as_deref())
-            .unwrap_or_default();
+        let changes = self.collect_git_changes(&canonical_root, prefix_filter.as_deref());
+        let changes_available = changes.is_some();
+        let changed_map = changes.unwrap_or_default();
 
         let (unchanged_paths, walk_truncated) = if changed_only {
             (Vec::new(), false)
@@ -355,6 +295,7 @@ impl WorkspaceFiles {
         };
 
         Ok(FileListing {
+            changes_available,
             changed: changed_map.into_values().collect(),
             unchanged: unchanged_paths,
             truncated: walk_truncated,
@@ -794,22 +735,6 @@ pub fn validate_utf8_text(bytes: &[u8]) -> Option<&str> {
     std::str::from_utf8(bytes).ok()
 }
 
-fn find_git_in_dirs(dirs: &[PathBuf]) -> Option<PathBuf> {
-    for dir in dirs {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        #[cfg(windows)]
-        let candidate = dir.join("git.exe");
-        #[cfg(not(windows))]
-        let candidate = dir.join("git");
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
 fn normalize_repo_prefix(raw: &str) -> String {
     let replaced = raw.replace('\\', "/");
     let trimmed = replaced.trim_matches('/');
@@ -851,7 +776,7 @@ fn map_git_status_kind(x: u8, y: u8) -> Option<ChangeKind> {
     if x == b'D' || y == b'D' {
         return Some(ChangeKind::Deleted);
     }
-    if x == b'A' || y == b'A' || x == b'R' || x == b'C' {
+    if x == b'A' || y == b'A' || x == b'R' || x == b'C' || matches!(y, b'R' | b'C') {
         return Some(ChangeKind::Added);
     }
     if x == b'M' || y == b'M' || x == b'T' || y == b'T' || x == b'U' || y == b'U' {
@@ -864,28 +789,33 @@ fn parse_git_status_z(
     bytes: &[u8],
     repo_prefix: &str,
     prefix_filter: Option<&str>,
-) -> BTreeMap<String, ChangedFile> {
+) -> Option<BTreeMap<String, ChangedFile>> {
     let mut out = BTreeMap::new();
-    let mut parts = bytes.split(|&b| b == 0);
+    if bytes.is_empty() {
+        return Some(out);
+    }
+    let mut parts = bytes.strip_suffix(&[0])?.split(|&b| b == 0);
     while let Some(raw_rec) = parts.next() {
         if raw_rec.len() < 4 {
-            continue;
+            return None;
         }
         let x = raw_rec[0];
         let y = raw_rec[1];
         if raw_rec[2] != b' ' {
+            return None;
+        }
+        if (x, y) == (b'!', b'!') {
             continue;
         }
-        let Ok(raw_path) = std::str::from_utf8(&raw_rec[3..]) else {
-            continue;
-        };
+        if (x, y) != (b'?', b'?') && (!b" MTADRCU".contains(&x) || !b" MTADRCU".contains(&y)) {
+            return None;
+        }
+        let raw_path = std::str::from_utf8(&raw_rec[3..]).ok()?;
         // `git status --porcelain=v1 -z` 对于重命名/拷贝记录后紧跟原路径（`XY new\0old\0`），需消费多余原路径段。
         if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
-            let _old_path = parts.next();
+            let _old_path = parts.next().filter(|p| !p.is_empty())?;
         }
-        let Some(kind) = map_git_status_kind(x, y) else {
-            continue;
-        };
+        let kind = map_git_status_kind(x, y)?;
         let Some(after_prefix) = strip_repo_prefix(raw_path, repo_prefix) else {
             continue;
         };
@@ -906,7 +836,7 @@ fn parse_git_status_z(
             },
         );
     }
-    out
+    Some(out)
 }
 
 fn parse_git_diff_numstat_z(
@@ -915,6 +845,9 @@ fn parse_git_diff_numstat_z(
     prefix_filter: Option<&str>,
 ) -> HashMap<String, (Option<u32>, Option<u32>)> {
     let mut out = HashMap::new();
+    if !bytes.ends_with(&[0]) {
+        return out;
+    }
     let mut parts = bytes.split(|&b| b == 0);
     while let Some(raw_rec) = parts.next() {
         if raw_rec.is_empty() {
@@ -1151,7 +1084,7 @@ mod tests {
     #[test]
     fn git_status_and_numstat_z_parsers_handle_prefix_renames_binary_and_utf8() {
         let status_raw = b" M packages/core/src/lib.rs\0?? packages/core/src/\xE6\x96\xB0\xE5\xA2\x9E \xE6\x96\x87\xE4\xBB\xB6.rs\0 D packages/core/docs/old.md\0R  packages/core/src/new_name.rs\0packages/core/src/old_name.rs\0 M outside/other.rs\0!! packages/core/ignored.log\0";
-        let status_map = parse_git_status_z(status_raw, "packages/core/", None);
+        let status_map = parse_git_status_z(status_raw, "packages/core/", None).unwrap();
         assert_eq!(status_map.len(), 4);
         assert_eq!(
             status_map.get("src/lib.rs").and_then(|e| e.change_kind),
@@ -1182,6 +1115,19 @@ mod tests {
         assert_eq!(stats.get("src/new_name.rs"), Some(&(Some(5), Some(2))));
     }
 
+    #[test]
+    fn wgit_incomplete_status_rejects_even_valid_prefix() {
+        for bad in [
+            b" M valid\0?? missing".as_slice(),
+            b"R  new\0",
+            b"R  new\0\0",
+            b"Mx bad\0",
+            b" M ok\0\0",
+        ] {
+            assert!(parse_git_status_z(bad, "", None).is_none());
+        }
+        assert!(parse_git_status_z(b"", "", None).unwrap().is_empty());
+    }
     #[test]
     fn path_prefix_matches_on_segment_boundary() {
         assert!(matches_path_prefix("src", Some("src")));

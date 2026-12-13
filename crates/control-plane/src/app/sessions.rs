@@ -529,7 +529,9 @@ impl ControlPlaneApp {
                     .session_hub
                     .shutdown_actors_for_workspace(&ws_path)
                     .await;
-                let _ = self.config.worktree_port.remove_worktree(&ws_path).await?;
+                if !self.config.worktree_port.remove_worktree(&ws_path).await? {
+                    return Err(ContractErrorCategory::InternalUnavailable);
+                }
 
                 let store_cleaned = Arc::clone(&self.control_store);
                 let sid_cleaned = sid.clone();
@@ -678,11 +680,14 @@ impl ControlPlaneApp {
                 .session_hub
                 .shutdown_actors_for_workspace(&workspace_path)
                 .await;
-            let _ = self
+            if !self
                 .config
                 .worktree_port
                 .remove_worktree(&workspace_path)
-                .await?;
+                .await?
+            {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
 
             let sink = Arc::clone(&self.snapshot_sink);
             let sid_snap = params.session_id.clone();

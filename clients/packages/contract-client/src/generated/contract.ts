@@ -2544,6 +2544,10 @@ deletions?: number | null, };
  */
 export type WorkspaceFilesListResult = {
 /**
+ * 是否成功取得变更清单。旧宿主缺省时保持未知。
+ */
+changesAvailable?: boolean,
+/**
  * 目标会话标识。
  */
 sessionId: string,

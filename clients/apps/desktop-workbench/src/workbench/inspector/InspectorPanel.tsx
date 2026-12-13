@@ -28,6 +28,7 @@ export type InspectorFileFilterMode = "changed" | "all";
 export interface InspectorPanelProps {
   readonly sessionId: string | null;
   readonly files: readonly WorkspaceFileEntryWire[];
+  readonly changesAvailable?: boolean | undefined;
   readonly filesTruncated: boolean;
   readonly totalFileCount?: number | null | undefined;
   readonly loadingFiles?: boolean | undefined;
@@ -453,6 +454,11 @@ export function InspectorPanel(props: InspectorPanelProps) {
               )}
             </Show>
 
+            <Show when={!props.loadingFiles && !props.filesError && props.changesAvailable === false}>
+              <div class="insp-truncated-banner" data-testid="inspector-changes-unavailable">
+                变更清单不可用，可切换到工作区文件继续浏览。
+              </div>
+            </Show>
             <Show when={props.filesTruncated}>
               <div
                 class="insp-truncated-banner"
@@ -474,7 +480,13 @@ export function InspectorPanel(props: InspectorPanelProps) {
               fallback={
                 <div class="insp-empty-state" data-testid="inspector-files-empty">
                   <span>
-                    {props.loadingFiles ? "正在刷新工作区文件…" : "当前筛选条件下无匹配文件"}
+                    {props.loadingFiles ? "正在刷新工作区文件…"
+                      : fileFilterMode() !== "changed" || props.filesError || searchQuery().trim()
+                        ? "当前筛选条件下无匹配文件"
+                        : props.changesAvailable === undefined ? "变更状态未知"
+                        : !props.changesAvailable ? "无法列出变更文件"
+                        : props.filesTruncated ? "已返回的文件中没有变更"
+                        : "当前工作区无变化"}
                   </span>
                 </div>
               }
