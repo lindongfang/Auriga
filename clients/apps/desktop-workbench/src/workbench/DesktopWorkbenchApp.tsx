@@ -10,6 +10,7 @@
  * - 100% 贯通 `CloseGuard`、断连显式重连、`RawInspectorDrawer` 与 `RemoteNotifier` 受限分流。
  */
 
+import { nextRequestId } from "./request-id.js";
 import { promptFailure, recoveryNotice } from "./session-recovery.js";
 import {
   Show,
@@ -322,14 +323,6 @@ export function DesktopWorkbenchApp() {
   let snapshotLoadController: AbortController | null = null;
   const [canvasShowScrollBottom, setCanvasShowScrollBottom] = createSignal(false);
   const [composerDockHeight, setComposerDockHeight] = createSignal(0);
-
-  const nextRequestId = () => {
-    if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
-    // 部分 WebView 只提供 getRandomValues。仍使用系统随机源生成独立的 128 位请求号。
-    return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
-  };
 
   const [localTransport, setLocalTransport] = createSignal<SessionTransportPort | null>(null);
   const [remoteTransportVersion, setRemoteTransportVersion] = createSignal(0);

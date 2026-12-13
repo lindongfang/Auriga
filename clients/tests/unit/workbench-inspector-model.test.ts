@@ -97,6 +97,84 @@ describe("workbench/inspector-model — createHostBlobTextLoader 生产适配器
 });
 
 describe("workbench/inspector-model — 实时双源加载与竞态隔离", () => {
+  test.each(["a.ts", "b.ts"])("IID-001 reload reads fresh %s with the old window intact", async path => {
+    const receipts = new Map<string, WorkspaceReadFileResult>();
+    const ids: string[] = [];
+    let version = "v1";
+    const send = vi.fn(async (id: string, action: string, payload: { path: string }) => {
+      expect(action).toBe("workspace_read_file");
+      expect(payload).toEqual({ sessionId: "s1", path: payload.path, includeBase: true });
+      const hit = receipts.get(id);
+      if (hit) {
+        if (hit.path !== payload.path) throw new Error("InvalidRequest");
+        return hit;
+      }
+      const content = payload.path === "a.ts" ? version : "B";
+      const result = {
+        sessionId: "s1", path: payload.path, content, byteLen: content.length,
+        isBinary: false, exceedsSizeLimit: false, baseByteLen: 0,
+      };
+      receipts.set(id, result);
+      return result;
+    });
+    const readAfterReload = async (file: string) => {
+      vi.resetModules();
+      const model = await import("../../apps/desktop-workbench/src/workbench/inspector/inspector-model.js");
+      const doc = await model.loadLiveWorkspaceFile({
+        transport: { sendCommand: send as unknown as SessionTransportPort["sendCommand"] },
+        sessionId: "s1", nodeId: "local", path: file, loadBlobText: vi.fn(),
+      });
+      ids.push(send.mock.calls.at(-1)![0]);
+      return doc.lines[0]?.text;
+    };
+    expect(await readAfterReload("a.ts")).toBe("v1");
+    version = "v2";
+    const frame = send.mock.calls[0]!;
+    expect((await send(...frame)).content).toBe("v1");
+    await expect(send(frame[0], frame[1], { ...frame[2], path: "b.ts" })).rejects.toThrow("InvalidRequest");
+    expect(receipts.size).toBe(1);
+    expect(await readAfterReload(path)).toBe(path === "a.ts" ? "v2" : "B");
+    expect(new Set(ids).size).toBe(2);
+    expect(receipts.size).toBe(2);
+  });
+
+  test.each([true, false])("IID-002 concurrent live reads and cancellation with UUID=%s", async uuid => {
+    let sequence = 0;
+    const randomUUID = vi.fn(() => "uuid-" + ++sequence);
+    let sample = 0;
+    const getRandomValues = vi.fn((bytes: Uint8Array) => bytes.fill(++sample));
+    vi.stubGlobal("crypto", { randomUUID: uuid ? randomUUID : undefined, getRandomValues });
+    try {
+      const send = vi.fn<(id: string) => Promise<WorkspaceReadFileResult>>(async () => ({
+        sessionId: "s1", path: "a.ts", content: "a", isBinary: false,
+        exceedsSizeLimit: false, byteLen: 1, baseByteLen: 0,
+      }));
+      const read = (signal?: AbortSignal) => loadLiveWorkspaceFile({
+        transport: { sendCommand: send as unknown as SessionTransportPort["sendCommand"] },
+        sessionId: "s1", nodeId: "local", path: "a.ts", loadBlobText: vi.fn(), signal,
+      });
+      const cancelled = new AbortController();
+      cancelled.abort();
+      await expect(read(cancelled.signal)).rejects.toMatchObject({ name: "AbortError" });
+      expect(send).not.toHaveBeenCalled();
+      const active = new AbortController();
+      const first = read(active.signal);
+      const second = read();
+      active.abort();
+      await expect(first).rejects.toMatchObject({ name: "AbortError" });
+      expect((await second).lines[0]?.text).toBe("a");
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(randomUUID).toHaveBeenCalledTimes(uuid ? 2 : 0);
+      expect(getRandomValues).toHaveBeenCalledTimes(uuid ? 0 : 2);
+      for (const [bytes] of getRandomValues.mock.calls) expect(bytes).toHaveLength(16);
+      expect(send.mock.calls.map(([id]) => id)).toEqual(
+        uuid ? ["uuid-1", "uuid-2"] : ["01".repeat(16), "02".repeat(16)],
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   function makeReadTransport(
     handler: (path: string) => WorkspaceReadFileResult,
   ): Pick<SessionTransportPort, "sendCommand"> {

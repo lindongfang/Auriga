@@ -427,3 +427,26 @@ test("PROT-062 lost creation response is never resent after reconnect or identit
   await select(page, "sess-beta");
   expect(await creates()).toBe(0);
 });
+
+test("IID-003 live code review uses fresh command ids across launches", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const seen = new Set<string>();
+  for (const fallback of [false, true]) {
+    if (fallback) await page.addInitScript(() =>
+      Object.defineProperty(crypto, "randomUUID", { value: undefined }));
+    for (let launch = 0; launch < 2; launch++) {
+      await page.goto("/");
+      await page.getByTestId("inspector-file-open-src/app.ts").click();
+      await expect(page.getByTestId("code-modal-scroll-viewport")).toContainText("appVersion = 2");
+      const calls = await page.evaluate(() => window.__aurigaMockHost!.getCommandCalls());
+      expect(calls.some(c => c.action === "workspace_files_list")).toBe(true);
+      expect(calls.find(c => c.action === "workspace_read_file")?.payload).toMatchObject({
+        sessionId: "sess-alpha", path: "src/app.ts", includeBase: true,
+      });
+      for (const { requestId } of calls) {
+        expect(seen.has(requestId)).toBe(false);
+        seen.add(requestId);
+      }
+    }
+  }
+});

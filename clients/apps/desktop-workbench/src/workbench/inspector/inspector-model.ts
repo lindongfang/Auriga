@@ -24,6 +24,7 @@ import {
   type WorkspaceFileChangeKind,
   type WorkspaceFileEntryWire,
 } from "@auriga/contract-client";
+import { nextRequestId } from "../request-id.js";
 import {
   computeLineDiff,
   computeSplitDiffPairs,
@@ -438,8 +439,6 @@ export function buildLiveCodeDocument(options: {
   };
 }
 
-let liveReadCounter = 0;
-
 /**
  * 实时工作区透明双源加载：
  * - 先经 `workspace_read_file` 获取内联文本或只读 Blob 指针；
@@ -460,9 +459,8 @@ export async function loadLiveWorkspaceFile(options: {
     throw createAbortError();
   }
   const includeBase = options.includeBase ?? true;
-  const reqId = `ws-read-${++liveReadCounter}`;
   const result = await options.transport.sendCommand(
-    reqId,
+    nextRequestId(),
     "workspace_read_file",
     {
       sessionId: options.sessionId,
