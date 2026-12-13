@@ -299,4 +299,27 @@ describe("WP1 零 innerHTML Markdown 解析与 4 语言族词法着色", () => {
     expect(stripped).toContain("--text-muted");
     expect(stripped).toContain("overflow: auto");
   });
+
+  it("外部回放摘要只保留允许的链接，代码与列表保持结构", () => {
+    const blocks = parseMarkdownDocument(
+      [
+        "## 外部回放摘要",
+        "",
+        "- 查看 [安全文档](https://example.com/docs)",
+        "- 拦截 [危险脚本](javascript:alert(1)) 与 data:text/html,xss",
+        "",
+        "```ts",
+        "const answer = 42;",
+        "```",
+      ].join("\n"),
+    );
+
+    expect(blocks[0]?.kind).toBe("heading");
+    expect(blocks[1]?.kind).toBe("list");
+    expect(blocks[2]?.kind).toBe("code");
+    if (blocks[1]?.kind === "list") {
+      expect(blocks[1].items[0]?.some((n) => n.kind === "link")).toBe(true);
+      expect(blocks[1].items[1]?.some((n) => n.kind === "link")).toBe(false);
+    }
+  });
 });

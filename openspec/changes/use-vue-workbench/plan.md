@@ -49,7 +49,7 @@ mode: required
 
 ## Handoff
 
-候选 CI 49151187949 六项通过。正式入口 Windows 已通过干净安装、17 项静态检查、493 项单测、2 项构建检查、406 项双内核回归、Release 启动与同制品回退。详见 testing/evidence/vue-cutover.md。旧用例原样移到 testing/archive/desktop-before-vue，不再参与构建。等待正式 CI 和独立验收。
+候选 CI 49151187949 六项通过。正式入口 Windows 已通过干净安装、17 项静态检查、493 项单测、2 项构建检查、406 项双内核回归、Release 启动与同制品回退。详见 testing/evidence/vue-cutover.md。旧用例逐项核对并迁移共用断言后删除，testing/archive/desktop-before-vue 保留原提交链接和替代清单。等待正式 CI 和独立验收。
 
 ## Findings
 

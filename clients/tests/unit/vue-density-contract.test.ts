@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type {
+  ElicitationCardPayload,
   ProjectedTimelineItem,
   SubagentTimelineState,
 } from "@auriga/contract-client";
@@ -417,4 +418,53 @@ describe("WP2 4 档展示密度与消息归属", () => {
     }
   });
 
+  it("四档密度均保留诊断通知和待决网页授权", () => {
+    const urlCard: ElicitationCardPayload = {
+      elicitationId: "el-url-density",
+      mode: "url",
+      status: "pending",
+      allowCustomInput: false,
+      subagentSessionId: null,
+      submittedAnswer: null,
+      questions: [],
+      urlAuth: {
+        scheme: "https",
+        displayOrigin: "https://auth.example.com",
+        displayHost: "auth.example.com",
+        displayPath: "/oauth",
+        hasQueryParams: true,
+        message: "请完成网页认证",
+        browserOpened: false,
+      },
+    };
+
+    const items: ProjectedTimelineItem[] = [
+      makeBaseItem({
+        itemKey: "t1:diag:1",
+        kind: "diagnostic_notice",
+        anchorSeq: 1,
+        diagnosticNotice: {
+          noticeId: "diag-1",
+          kind: "unsupported_reverse_request",
+          method: "experimental/unknownMethod",
+          summary: "已返回 -32601，未阻断执行",
+          subagentSessionId: null,
+        },
+      }),
+      makeBaseItem({
+        itemKey: "elicitation:el-url-density",
+        kind: "elicitation_card",
+        anchorSeq: 2,
+        isComplete: false,
+        elicitationCard: urlCard,
+      }),
+    ];
+
+    for (const mode of ["expanded", "all", "compact", "zen"] as const) {
+      const entries = buildTimelineDisplayEntries(items, mode);
+      const keys = entries.filter((e) => e.kind === "item").map((e) => e.item.itemKey);
+      expect(keys).toContain("t1:diag:1");
+      expect(keys).toContain("elicitation:el-url-density");
+    }
+  });
 });

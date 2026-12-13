@@ -44,7 +44,7 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 
 **静态防误用与内部单向分层门禁**：源码门禁与 `eslint-plugin-solid` 强制校验 `src/styles/ → src/components/timeline/ → src/workbench/` 单向导入，并将 `solid/reactivity`、`solid/no-destructure`、`solid/prefer-for`、`solid/no-innerhtml` 设为错误级阻断。 现有 `createStore` 细粒度更新和 Kobalte 控件在旧入口退役前继续维护。
 
-[Vue 工程门禁](../../architecture/frontend/coding.md#工程门禁与反例)与原有 SolidJS 检查共用 `npm run check:web`。按入口配置 [ESLint](../../../clients/eslint.config.mjs)，由 [Vue 边界检查](../../../clients/tests/support/vue-boundaries.mjs)解析单文件组件和依赖图。[双序构建](../../../testing/archive/desktop-before-vue/dual-build.test.mjs)检查生产与预览产物，[双内核用例](../../../testing/archive/desktop-before-vue/e2e/vue-preview.spec.ts)验证预览交互和资源释放。[工作台用例](../../../testing/archive/desktop-before-vue/e2e/vue-workbench.spec.ts)覆盖五区布局、主题、抽屉、搜索与草稿，数据仅在当前预览窗口内有效。
+[Vue 工程门禁](../../architecture/frontend/coding.md#工程门禁与反例)与原有 SolidJS 检查共用 `npm run check:web`。按入口配置 [ESLint](../../../clients/eslint.config.mjs)，由 [Vue 边界检查](../../../clients/tests/support/vue-boundaries.mjs)解析单文件组件和依赖图。[双序构建](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/tests/dual-build.test.mjs)检查生产与预览产物，[双内核用例](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/tests/e2e/vue-preview.spec.ts)验证预览交互和资源释放。[工作台用例](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/tests/e2e/vue-workbench.spec.ts)覆盖五区布局、主题、抽屉、搜索与草稿，数据仅在当前预览窗口内有效。
 
 ## 实施顺序
 
@@ -68,9 +68,9 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 
 | 已有数据 | 迁移检查 |
 |---|---|
-| [阅读宽度](../../../testing/archive/desktop-before-vue/unit/workbench-settings-command.test.ts#L672) | 恢复有效宽度，临时缩窗后再放大仍保留原选择 |
-| [侧栏视图](../../../testing/archive/desktop-before-vue/unit/workbench-sidebar-modals.test.ts#L463) | 保留层级树或状态优先级偏好，临时进入归档箱不覆盖常用视图 |
-| [各节点最近工作目录](../../../testing/archive/desktop-before-vue/unit/workbench-ops-inspector.test.ts#L162) | 按[节点间的数据边界](../../architecture/overview.md#节点间的数据边界)，仅迁移可确认属于本机的目录。远程目录只在内存中按节点隔离，不同步偏好记录 |
+| [阅读宽度](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/tests/unit/workbench-settings-command.test.ts#L672) | 恢复有效宽度，临时缩窗后再放大仍保留原选择 |
+| [侧栏视图](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/tests/unit/workbench-sidebar-modals.test.ts#L463) | 保留层级树或状态优先级偏好，临时进入归档箱不覆盖常用视图 |
+| [各节点最近工作目录](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/tests/unit/workbench-ops-inspector.test.ts#L162) | 按[节点间的数据边界](../../architecture/overview.md#节点间的数据边界)，仅迁移可确认属于本机的目录。远程目录只在内存中按节点隔离，不同步偏好记录 |
 
 [旧入口建会话后](https://github.com/lindongfang/Auriga/blob/5f538b0de84d9c9bcd1fedf59f259b7a45778c38/clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx#L1617)仍将各节点路径写入 `localStorage`。验收时用本机与两个远程节点分别建会话，检查新写入的浏览器存储和宿主偏好均无远程路径。重启后只恢复本机目录。旧记录中远程及归属不明的路径不得导入，旧值清理与回退策略在迁移实施前通过 OpenSpec 明确。
 
