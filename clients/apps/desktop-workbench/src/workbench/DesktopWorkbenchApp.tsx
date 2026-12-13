@@ -1024,8 +1024,7 @@ export function DesktopWorkbenchApp() {
       if (canReadSessions(remoteScope)) {
         runtimeEntry.unsubSessions = rTransport.subscribeWatch("sessions_summary", (frame) => {
           if (!mounted || remoteRuntimes.get(snap.nodeId) !== runtimeEntry) return;
-          sessionReads.delete(snap.nodeId);
-          store.setSessions(frame.state, snap.nodeId);
+          applySessionWatch(snap.nodeId, frame.state);
         });
         const [, harnessList] = await Promise.all([
           refreshSessionsForNode(snap.nodeId, store.state.includeArchived),
@@ -1133,8 +1132,7 @@ export function DesktopWorkbenchApp() {
       if (!mounted || localTransport() !== activeLocalTransport) return;
       unsubSessionsWatch = activeLocalTransport.subscribeWatch("sessions_summary", (frame) => {
         if (!mounted || untrack(localTransport) !== activeLocalTransport) return;
-        sessionReads.delete(welcome.nodeId);
-        store.setSessions(frame.state, welcome.nodeId);
+        applySessionWatch(welcome.nodeId, frame.state);
       });
       await refreshSessionsForNode(welcome.nodeId, store.state.includeArchived);
       if (!mounted || localTransport() !== activeLocalTransport) return;
@@ -1404,20 +1402,39 @@ export function DesktopWorkbenchApp() {
   // -------------------------------------------------------------------------
   // 侧栏与会话生命周期操作（F-03）
   // -------------------------------------------------------------------------
-  const sessionReads = new Map<string, symbol>();
+  const sessionReads = new Map<string, { hasNewerWatch: boolean }>();
+
+  // sessions_summary 只包含未归档会话。归档项由同节点的列表查询补齐。
+  const mergeSessionScopes = (active: readonly SessionSummary[], rows: readonly SessionSummary[]) => {
+    const ids = new Set(active.map(s => s.sessionId));
+    return [...active, ...rows.filter(s => s.archived && !ids.has(s.sessionId))];
+  };
+
+  const applySessionWatch = (nodeId: string, active: readonly SessionSummary[]) => {
+    const read = sessionReads.get(nodeId);
+    if (read) read.hasNewerWatch = true;
+    const current = store.state.nodesById[nodeId]?.sessions ?? [];
+    store.setSessions(mergeSessionScopes(active, current), nodeId);
+  };
   const refreshSessionsForNode = async (nodeId: string, includeArchived: boolean) => {
     const t = getTransportForNode(nodeId);
     const entry = store.state.nodesById[nodeId];
     if (!t || !entry || !entry.connected || !canReadSessions(entry.grantedScope)) {
       return;
     }
-    const read = Symbol();
+    const read = { hasNewerWatch: false };
     sessionReads.set(nodeId, read);
-    const list = await t.sendCommand(nextRequestId(), "session_list", {
-      includeArchived,
-    });
-    if (mounted && sessionReads.get(nodeId) === read && getTransportForNode(nodeId) === t) {
-      store.setSessions(list.sessions, nodeId);
+    try {
+      const list = await t.sendCommand(nextRequestId(), "session_list", { includeArchived });
+      if (!mounted || sessionReads.get(nodeId) !== read || getTransportForNode(nodeId) !== t) return;
+      if (!read.hasNewerWatch) {
+        store.setSessions(list.sessions, nodeId);
+      } else if (includeArchived) {
+        const active = store.state.nodesById[nodeId]?.sessions.filter(s => !s.archived) ?? [];
+        store.setSessions(mergeSessionScopes(active, list.sessions), nodeId);
+      }
+    } finally {
+      if (sessionReads.get(nodeId) === read) sessionReads.delete(nodeId);
     }
   };
 

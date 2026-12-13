@@ -2481,7 +2481,7 @@ export function createMockWorkbenchTransport(
           type: "watch_update",
           subscriptionId: subId,
           revision: watchRevision,
-          state: { topic: "sessions_summary", snapshot: [...sessions] },
+          state: { topic: "sessions_summary", snapshot: sessions.filter(s => !s.archived) },
         });
       }
     }
@@ -5918,7 +5918,7 @@ export function createMockWorkbenchTransport(
               type: "watch_update",
               subscriptionId: frame.subscriptionId,
               revision: ++watchRevision,
-              state: { topic: "sessions_summary", snapshot: [...nodeSessions] },
+              state: { topic: "sessions_summary", snapshot: nodeSessions.filter(s => !s.archived) },
             });
           }
           return;
@@ -5953,7 +5953,7 @@ export function createMockWorkbenchTransport(
                   type: "watch_update",
                   subscriptionId: sub.subId,
                   revision: watchRevision,
-                  state: { topic: "sessions_summary", snapshot: [...latest] },
+                  state: { topic: "sessions_summary", snapshot: latest.filter(s => !s.archived) },
                 });
               }
             }

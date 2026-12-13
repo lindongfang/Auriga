@@ -116,6 +116,42 @@ test("PROT-061 delayed mutations, reconnect snapshot and uncertain result", asyn
     .filter(c => c.action === "session_rename").length)).toBe(3);
 });
 
+test("PROT-061 archived rows survive active-only watches before and after reconnect", async ({ page }) => {
+  await page.goto("/?multinode=1");
+  await select(page, "sess-beta");
+  const archived = page.getByTestId("sidebar-session-sess-archived");
+  const watch = (title: string) => page.evaluate(value => {
+    const host = window.__aurigaMockHost!;
+    host.setSessionsSummary(host.getSessionsSummary().map(s =>
+      s.sessionId === "sess-beta" ? { ...s, title: value } : s));
+  }, title);
+  const hold = () => page.evaluate(() => window.__aurigaMockHost!.holdNextReply("session_list"));
+  const releaseAfterWatch = async (title: string) => {
+    await expect.poll(() => page.evaluate(() => window.__aurigaMockHost!.hasHeldReply())).toBe(true);
+    await watch(title);
+    await page.evaluate(() => window.__aurigaMockHost!.releaseReply());
+    await page.getByTestId("activity-bar-mode-hierarchy").click();
+    await expect(page.getByTestId("sidebar-session-sess-beta")).toContainText(title);
+    await page.getByTestId("activity-bar-mode-archived").click();
+    await expect(archived).toBeVisible();
+  };
+  await hold();
+  await page.getByTestId("activity-bar-mode-archived").click();
+  await releaseAfterWatch("查询期间");
+  await page.getByTestId("activity-bar-mode-hierarchy").click();
+  await select(page, "sess-beta");
+  await hold();
+  await page.evaluate(() => window.__aurigaMockHost!.triggerHostDisconnect("offline"));
+  await page.getByTestId("composer-reconnect-btn").click();
+  await page.getByTestId("activity-bar-mode-archived").click();
+  await releaseAfterWatch("重连期间");
+  await watch("查询完成后");
+  await page.getByTestId("activity-bar-mode-hierarchy").click();
+  await expect(page.getByTestId("sidebar-session-sess-beta")).toContainText("查询完成后");
+  await page.getByTestId("activity-bar-mode-archived").click();
+  await expect(archived).toBeVisible();
+});
+
 for (const width of [1280, 390]) {
   test.describe("recovery " + width, () => {
     test.use({ viewport: { width, height: width === 390 ? 600 : 800 } });
