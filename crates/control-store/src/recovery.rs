@@ -34,7 +34,15 @@ impl Request {
                 let _ = reply.send(close(c, &p).map_err(|e| map_unavailable(&e)));
             }
             Self::Abort(sid, reply) => {
-                let _=reply.send(c.execute("UPDATE transcript_recovery SET pending_action=NULL,revert_from_turn=NULL WHERE session_id=?1 AND pending_action='revert'",[sid]).map(|_|()).map_err(|e|map_unavailable(&e)));
+                // 明确取消回退时，只恢复尚未收到关闭回执的执行。旧关闭已到则保持已关闭。
+                let result = c.execute(
+                    "UPDATE transcript_recovery
+                     SET pending_action=CASE WHEN run_id IS NOT NULL AND close_receipt IS NULL THEN 'active' END,
+                         revert_from_turn=NULL
+                     WHERE session_id=?1 AND pending_action='revert'",
+                    [sid],
+                );
+                let _ = reply.send(result.map(|_| ()).map_err(|e| map_unavailable(&e)));
             }
         }
     }
@@ -93,7 +101,8 @@ fn begin(c: &mut Connection, p: &RecoveryPoint) -> rusqlite::Result<()> {
     let changed=tx.execute("INSERT INTO transcript_recovery(session_id,generation,pair_id,watermark,pending_action,run_id,revert_from_turn)
  VALUES(?1,?2,?3,?4,?5,?6,?7)
  ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation,pair_id=CASE WHEN excluded.pending_action='revert' THEN pair_id ELSE excluded.pair_id END,watermark=CASE WHEN excluded.pending_action='revert' THEN watermark ELSE excluded.watermark END,
- pending_action=excluded.pending_action,run_id=excluded.run_id,revert_from_turn=excluded.revert_from_turn,close_receipt=CASE WHEN excluded.pending_action='revert' THEN close_receipt END
+ pending_action=excluded.pending_action,run_id=CASE WHEN excluded.pending_action='revert' THEN run_id ELSE excluded.run_id END,
+ revert_from_turn=excluded.revert_from_turn,close_receipt=CASE WHEN excluded.pending_action='revert' THEN close_receipt END
  WHERE ((pending_action IS NULL OR pending_action='active') AND (excluded.pending_action!='revert' OR generation=excluded.generation)) OR excluded.pending_action='delete'",
  params![p.root,p.generation,p.pair,p.watermark,p.pending,p.run,p.revert_from])?;
     if changed != 1 {
@@ -113,7 +122,7 @@ fn close(c: &Connection, p: &RecoveryPoint) -> rusqlite::Result<()> {
     // 回退可能在上一轮清脏出队前登记。只更新被封闭执行的关闭证据，不解除回退意图。
     if p.pending.as_deref() == Some("active")
         && c.execute(
-            "UPDATE transcript_recovery SET watermark=?4,close_receipt=?5
+            "UPDATE transcript_recovery SET watermark=?4,close_receipt=?5,run_id=NULL
          WHERE session_id=?1 AND generation=?2 AND pair_id=?3 AND pending_action='revert'
            AND revert_from_turn IS NOT NULL AND watermark<=?4 AND ?5 IS NOT NULL",
             params![p.root, p.generation, p.pair, p.watermark, p.receipt],

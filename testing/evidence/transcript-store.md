@@ -2,6 +2,14 @@
 
 Windows 本机，2026-12-13。复跑命令与隔离要求见[验收指南](../guides/transcript-store.md)。本记录供独立测试定位和复核。集成 SHA、其他平台和最终判定由独立验收环节记录。
 
+## TS-DT-01 明确取消回退后的延迟关闭
+
+Windows 本机开发自测，基线 f239dd8f。原生明确不支持回退时，取消意图曾丢失尚未关闭的执行。修复前先取消再放行展示写入会让排空报 InternalUnavailable，取消后立即准入下一轮的用例也在旧执行状态断言失败。保留待确认的执行标识并在关闭时清除后，先取消、先确认、回退前已关闭、取消后立即准入下一轮四例均通过。均核验同代续聊、水位 2、排空成功且无假缺口。宿主组 21 例通过，独占性能用例未运行。
+
+```powershell
+cargo test --locked -p auriga-node --all-features --test transcript_anti_bloat_host ts_dt_01_abort
+```
+
 ## 第一轮独立复验后的关联修复
 
 Windows 本机，2026-12-14，基线 c0f07ec5。下列 TSREF-007 记录更新文末原未执行项。

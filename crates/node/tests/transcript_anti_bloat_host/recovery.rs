@@ -249,3 +249,83 @@ fn ts_dt_01_revert_preserves_intent_during_delayed_close() {
     assert!(!snap.is_dirty && !watermark.has_write_gap);
     assert_eq!((watermark.generation, watermark.last_event_seq), (next, 1));
 }
+
+#[derive(Clone, Copy, Debug)]
+enum AbortTiming {
+    BeforeClose,
+    AfterClose,
+    AlreadyClean,
+    SuccessorAdmitted,
+}
+
+fn abort_revert_at(timing: AbortTiming) {
+    let tmp = support::TempTestDir::new("abort-delayed-close");
+    let (store, control, sink) = stores(&tmp);
+    let g = TimelineGeneration::new(27, 1);
+    let finish = |seq| {
+        let entry = history_entry(g, seq);
+        assert!(sink.try_submit("r", entry.stamp, entry.merge_mode, entry.delta));
+        assert!(sink.try_flush_clean("r", g, seq));
+    };
+    store.set_block_writer_for_test(true);
+    sink.admit_execution("r", g, 0, "run").expect("admit");
+    finish(1);
+    if matches!(timing, AbortTiming::AlreadyClean) {
+        store.set_block_writer_for_test(false);
+        sink.flush_pending_keep_dirty("r").expect("already clean");
+    }
+    sink.begin_change("r", Some((g, 0))).expect("prepare");
+    if matches!(timing, AbortTiming::AfterClose) {
+        store.set_block_writer_for_test(false);
+        sink.flush_pending_keep_dirty("r")
+            .expect("close under intent");
+        assert!(sink.admit_execution("r", g, 1, "premature").is_err());
+    }
+    sink.abort_revert("r").expect("unsupported");
+    let restored = control.recovery_pending("r");
+    if matches!(timing, AbortTiming::SuccessorAdmitted) {
+        sink.admit_execution("r", g, 1, "next")
+            .expect("early resume");
+    }
+    store.set_block_writer_for_test(false);
+    sink.flush_pending_keep_dirty("r").expect("prior close");
+    assert!(store.write_failure("r").is_none());
+    assert_eq!(
+        restored,
+        matches!(
+            timing,
+            AbortTiming::BeforeClose | AbortTiming::SuccessorAdmitted
+        )
+    );
+    assert_eq!(
+        control.recovery_pending("r"),
+        matches!(timing, AbortTiming::SuccessorAdmitted)
+    );
+    if !matches!(timing, AbortTiming::SuccessorAdmitted) {
+        sink.admit_execution("r", g, 1, "next").expect("resume");
+    }
+    finish(2);
+    sink.drain_timeout(Duration::from_secs(5)).expect("drain");
+    let snap = store.recovery_snapshot("r").expect("snapshot");
+    let watermark = snap.watermark.expect("watermark");
+    assert!(!snap.is_dirty && !watermark.has_write_gap);
+    assert_eq!((watermark.generation, watermark.last_event_seq), (g, 2));
+    assert!(!control.recovery_pending("r"));
+}
+
+#[test]
+fn ts_dt_01_abort_before_close() {
+    abort_revert_at(AbortTiming::BeforeClose);
+}
+#[test]
+fn ts_dt_01_abort_after_close() {
+    abort_revert_at(AbortTiming::AfterClose);
+}
+#[test]
+fn ts_dt_01_abort_already_clean() {
+    abort_revert_at(AbortTiming::AlreadyClean);
+}
+#[test]
+fn ts_dt_01_abort_successor_admitted() {
+    abort_revert_at(AbortTiming::SuccessorAdmitted);
+}
