@@ -1,4 +1,5 @@
 import type { MultiNodeSessionManager } from "@auriga/contract-client";
+import { driverApi } from "./drivers";
 import { backupPath } from "../../shared/system";
 
 function safe(value: unknown) {
@@ -28,6 +29,7 @@ export function systemApi(manager: MultiNodeSessionManager, nodeId: string, vali
     try { return await submit(); } finally { writing = false; }
   }
   return {
+    drivers: driverApi(manager, nodeId, () => id(true), write, () => writing),
     local, valid, version: version ? safe(version) : "未提供",
     async stats() {
       const data = await manager.sendCommand(nodeId, id(), "storage_stats", {});

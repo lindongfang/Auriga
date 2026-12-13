@@ -75,6 +75,10 @@
 
 执行 `npm --prefix clients run test:unit -- vue-system vue-directory`，构建三入口后执行 `npm --prefix clients run test:e2e -- vue-system vue-directory`。VSYS-001 至 003 使用模拟桥核对权限、确认、脱敏与恢复命令引用。不得以模拟结果代替真实数据库瘦身或备份恢复证据。实机验证只用独立测试数据，终端恢复另按人工流程执行。
 
+### 本机驱动管理
+
+运行 `npm --prefix clients run test:unit -- vue-drivers`，构建三入口后执行 `npm --prefix clients run test:e2e -- vue-drivers vue-system`。VDRV-001 至 003 在模拟桥检查目录、来源、权限、启动参数边界、回执与脱敏。在两个视口和三套主题下分别核对本机管理和远端隐藏。环境重载、程序发现与权限实际生效须在独立宿主验证，不能用日常配置试写。
+
 ### 消息跟随与恢复
 
 打开运行中的未归档会话，确认历史首屏成功后才订阅。普通会话点击“跟随”，切换会话后原订阅仍接收增量。点击“停止跟随”只停止当前客户端展示更新。归档会话保持快照。重连时先验证节点权限与摘要，再重读已跟随会话。遇到缺口或中断后点击“重新读取”。

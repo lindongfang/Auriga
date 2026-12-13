@@ -1,4 +1,5 @@
 import type { SystemApi } from "../backend/api";
+import { driverActions } from "./drivers";
 import { operationState } from "../models/system";
 import { backupPath } from "../shared/system";
 
@@ -6,10 +7,12 @@ type Result<K extends "stats" | "compact" | "doctor" | "backup"> = Awaited<Retur
 
 export function settingsActions(api?: SystemApi) {
   const state = operationState<Result<"stats">, Result<"compact">, Result<"doctor">, Result<"backup">>();
+  const drivers = driverActions(api);
   let version = 0;
   let closed = false;
   const active = (ticket: number) => !closed && version === ticket && api?.valid();
   function clear() {
+    drivers.clear();
     version++;
     Object.assign(state, { busy: false, notice: "", confirmation: false, stats: null, compacted: null, report: null, backup: null });
   }
@@ -32,6 +35,7 @@ export function settingsActions(api?: SystemApi) {
     if (closed || state.tab === tab) return;
     clear();
     state.tab = tab;
+    if (tab === "智能体驱动" && api?.local) return drivers.enter();
     if (tab === "存储空间") return refresh();
   }
   function confirm() {
@@ -68,7 +72,7 @@ export function settingsActions(api?: SystemApi) {
       if (active(ticket)) state.backup = result;
     }, "备份结果未知，请先核对目标文件");
   }
-  return { state, select, refresh, doctor, backup, confirm, version: api?.version ?? "未提供",
+  return { state, drivers, select, refresh, doctor, backup, confirm, version: api?.version ?? "未提供",
     dispose() { closed = true; clear(); } };
 }
 export type Settings = ReturnType<typeof settingsActions>;

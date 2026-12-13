@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import type { Settings } from "../../actions/system";
 import type { DirectoryNode } from "../../shared/directory";
 import { restoreHint, windowsPath } from "../../shared/system";
+import DriversPanel from "./DriversPanel.vue";
 import ModalFrame from "../../ui/ModalFrame.vue";
 
 const props = defineProps<{ node: DirectoryNode; nodes: readonly DirectoryNode[]; actions: Settings }>();
@@ -54,7 +55,8 @@ watch(() => props.actions, () => { path.value = ""; });
         </div>
         <p v-if="s.notice" role="alert">{{ s.notice }}</p>
         <p v-if="s.busy" role="status">正在处理…</p>
-        <template v-if="s.tab === '存储空间' && !basic">
+        <DriversPanel v-if="s.tab === '智能体驱动' && local" :actions="actions.drivers" />
+        <template v-else-if="s.tab === '存储空间' && !basic">
           <div class="nodes">
             <button :disabled="s.busy" @click="actions.refresh">刷新账单</button>
             <button ref="trigger" :disabled="s.busy || !s.stats" @click="ask">冷态压缩瘦身</button>

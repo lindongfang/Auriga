@@ -43,6 +43,7 @@ async function candidate(page: Page, admin = false) {
           const id = args.nodeId ?? "L";
           calls.push(id + "/" + action);
           const data = action === "session_list" ? { sessions: [] }
+            : action === "harness_config_list" ? { harnesses: [] }
             : action === "host_doctor" ? report
             : action === "storage_stats" ? { ...stats, controlDbBytes: id === "L" ? 400 : 700 }
             : action === "storage_compact_cold" ? result
@@ -85,7 +86,8 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     }
     await button("N").click();
     await expect(nav.getByRole("button")).toHaveText(["外观", "通知", "快捷键", "关于"]);
-    expect((await calls()).every(c => !c.startsWith("N/") && !/harness|probe|prewarm/.test(c))).toBe(true);
+    expect((await calls()).filter(c => /harness|probe|prewarm/.test(c) || c.startsWith("N/")))
+      .toEqual(["L/harness_config_list"]);
     await finish();
     await page.keyboard.press("Escape");
     await expect(trigger).toBeFocused();
