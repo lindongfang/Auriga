@@ -68,6 +68,14 @@ pub struct CommandOperationMeta {
 #[allow(clippy::too_many_lines)]
 pub const fn command_operation_meta(command: &CommandPayload) -> CommandOperationMeta {
     match command {
+        CommandPayload::ReadOnlyExtension(cmd) => CommandOperationMeta {
+            action: "read_only_extension",
+            durability: match cmd.operation {
+                auriga_protocol::ExtensionOp::Status => CommandDurability::Ephemeral,
+                _ => CommandDurability::Persistent,
+            },
+            auth: CommandAuthRequirement::LocalOwnerOnly,
+        },
         CommandPayload::HostStatus(_) => CommandOperationMeta {
             action: "host_status",
             durability: CommandDurability::Ephemeral,
@@ -684,6 +692,17 @@ impl TwoTierIdempotencyService {
             return outcome;
         }
 
+        // 扩展授权成功时已在同一事务内提交幂等结果。
+        if durability == CommandDurability::Persistent
+            && matches!(
+                outcome,
+                CommandOutcome::Ok {
+                    response: CommandResponse::ReadOnlyExtension(_)
+                }
+            )
+        {
+            return outcome;
+        }
         // 4. 确定性结果落入对应分级窗口。
         match durability {
             CommandDurability::Ephemeral => {
@@ -898,7 +917,7 @@ fn unavailable_outcome(msg: &str) -> CommandOutcome {
     }
 }
 
-fn current_unix_ms() -> i64 {
+pub(crate) fn current_unix_ms() -> i64 {
     let dur = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or(Duration::ZERO);

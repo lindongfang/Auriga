@@ -28,7 +28,7 @@
 
 | 任务 | 优先阅读 | 何时扩读 |
 |---|---|---|
-| 推进后端重构 | [分层复用与扩展边界](architecture/backend/overview.md#4-分层复用与扩展边界)与[迁移计划](plans/backend-refactor/overview.md) | 追溯取舍查 [ADR-0038](architecture/decisions.md#adr-0038-后端分层复用与扩展边界) |
+| 推进后端重构 | [分层复用与扩展边界](architecture/backend/overview.md#4-分层复用与扩展边界)与[迁移计划](plans/backend-refactor/overview.md) | 追溯取舍查 [ADR-0038](architecture/decisions.md#adr-0038-后端分层复用与扩展边界) 与 [扩展投递边界](architecture/decisions.md#adr-0039-可信只读扩展的接收确认与持久化去重) |
 | 开发后端功能 | [模块职责与依赖方向](architecture/backend/overview.md)与[后端编码规范](architecture/backend/coding.md) | 持久化时核对写入方与事务边界，涉及系统调用查[平台封装](architecture/backend/platform.md)，接入驱动查[驱动管控](architecture/backend/harness.md) |
 | 修改异步任务与资源管理 | [资源释放](architecture/backend/coding.md#所有权与资源释放)、[异步与并发](architecture/backend/coding.md#异步与并发)和[任务所有权与停机顺序](architecture/backend/platform.md#3-异步运行时任务所有权与确定性停机) | 跨模块移交资源时查[模块职责](architecture/backend/overview.md) |
 | 修改数据库或存储 | [数据归属](architecture/overview.md#3-核心领域对象与数据权威边界)与[模块职责](architecture/backend/overview.md) | 结构升级查[迁移规则](architecture/operations.md#1-数据结构迁移)，按库核对[控制面存储](../openspec/specs/control-store/spec.md)或[展示快照](../openspec/specs/session-transcript/spec.md) |

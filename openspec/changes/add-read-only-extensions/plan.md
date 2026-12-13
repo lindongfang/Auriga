@@ -1,0 +1,74 @@
+# Plan
+
+## Execution Model
+
+阶段 8 由一个开发会话按依赖顺序集成。独立 tester 编写用例、独立 reviewer 编码前审查，交付时在同一干净提交并行复验。
+
+## Parallel Assessment
+
+开发工作包共享类型、授权及集成门禁，串行实施。双视角 reviewer 分别审查技术安全和需求交付。
+
+## Work Packages
+
+| ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
+| --- | --- | --- | --- | --- | --- | --- |
+| WP1 | SC1 接口与双注册 | none | coder | Cargo.toml、Cargo.lock、crates/extension、crates/node/tests、commitlint.config.mjs | 轻量接口、运行管理与依赖门禁 | PV1 |
+| WP2 | SC2 授权、事件与存储 | WP1 | coder | crates/protocol、crates/client、crates/control-store、crates/control-plane、clients、合同生成物 | 版本协商、权限、迁移与投递账本 | PV2 |
+| WP3 | SC2、SC3 节点装配、恢复和隔离 | WP2 | coder | crates/node、crates/extension、docs、README.md、.github、openspec | 内置扩展、故障回归和说明 | PV3、PV4 |
+| WP4 | 全部场景 | WP3 | tester、reviewer | testing/runs/add-read-only-extensions | 验收和审查证据 | PV1–PV4 |
+
+## Merge Order
+
+| Order | Work Package | Reason | Re-verify After Merge |
+| --- | --- | --- | --- |
+| 1 | WP1 | 先限定外部接口 | PV1 |
+| 2 | WP2 | 冻结持久化与授权边界 | PV1、PV2 |
+| 3 | WP3 | 仅在节点接线 | PV1–PV4 |
+| 4 | WP4 | 固定干净提交 | PV1–PV4 |
+
+## Project Verify
+
+| Check ID | Command / Working Directory | Scope / Pass Criteria |
+| --- | --- | --- |
+| PV1 | 根目录 cargo test -p auriga-extension --all-features --locked、cargo test -p auriga-node --test workspace_dependency_rules --locked，另用外部项目 cargo run 与 cargo tree -e normal | 仅默认 api 无调度依赖，运行隔离 |
+| PV2 | 根目录 cargo test -p auriga-protocol -p auriga-control-store -p auriga-control-plane -p auriga-client --locked | 协商、线上合同、拒权、迁移、重复确认和恢复 |
+| PV3 | 根目录 cargo build -p auriga-node --bin auri --locked、cargo test -p auriga-node --test mock_acp_harness --no-run --locked、cargo test -p auriga-node --test read_only_extensions --locked -- --test-threads=1 | 真实入口端到端、重启与故障 |
+| PV4 | 根目录 node testing/suites/verify-suite.mjs --change add-read-only-extensions、npm run check:spec、npm run check:rust、npm run build:rust、npm run check:web、cargo deny check、git diff --check | 规格、依赖、三平台 CI 入口、Rust 与跨内核检查 |
+
+## Code Review
+
+| Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
+| --- | --- | --- | --- | --- | --- |
+| 编码前门禁 | 独立双视角 reviewer | [Lens-Security] 权限、恢复和竞态 [Lens-Contract] 协商与事件 [Lens-Governance] 需求映射与隔离 | 单变更、全仓规格及独立审查通过 | passed | 双视角 R1 修订销单，唯一 R2 无新增，14 用例与全仓规格通过 |
+| 集成交付门禁 | 独立双视角 reviewer | [Lens-Security] 撤权和持久确认 [Lens-Contract] Rust 与 TS 合同 [Lens-Governance] 真实证据和依赖 | 固定提交全部阻断项关闭 | pending | 待集成 |
+
+## Main E2E
+
+```yaml
+mode: required
+```
+
+工作区外最小扩展应用和真实 Node SDK 使用独立临时目录。经 Hello 与 LocalOwner 管理命令授权，使用仓库模拟 ACP 进程产生事件，验证扩展接收、断点恢复和撤权。检查同目录重新启动、进程退出，无真实用户数据操作。
+
+## Risks
+
+崩溃与确认并非一个事务。重点验证稳定标识、重启补发、去重及授权世代隔离，外部业务结果不纳入确认。
+
+## Handoff
+
+按 openspec/config.yaml 交接干净 git rev-parse HEAD，读写范围见工作包。证据仅保存在 `testing/runs/add-read-only-extensions/`。
+
+## Findings
+
+| ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+| EXT-TS-01、GOV-01 | 编码前双视角 R1 | major | 设计 | 旧授权重放 | 设计与 ROEXT-004 | closed | 同事务幂等、撤权后重放及回滚 |
+| EXT-TS-02、GOV-02 | 编码前双视角 R1 | major | 设计 | 延迟入队可能扩大受众 | 设计与 ROEXT-005、014 | closed | 产生时冻结受众，入队复核原世代 |
+| EXT-TS-03 | 编码前技术 R1 | minor | 设计 | 迁移计划表述过期 | ADR-0039 | closed | 分开描述无渠道和已提交 |
+
+## Verification Results
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| 全部 | 独立 tester | 待交接 | not-run | 尚未实施 |

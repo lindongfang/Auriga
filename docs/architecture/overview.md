@@ -2,7 +2,7 @@
 
 本文定义 **Auriga**（CLI 命令：`auri`）的产品定位、十大核心架构原则、跨平台单节点物理运行拓扑与核心领域数据权威。已正式交付落地的产品行为以 `openspec/specs/` 长期规格为唯一权威；模块职责与各专题细则拆分至以下权威文档维护（不重复定义）：
 
-- **后端 13-Crate 模块职责与内部单向边界**：[后端架构](backend/overview.md)、[Rust 编码规范](backend/coding.md)
+- **后端 14-Crate 模块职责与内部单向边界**：[后端架构](backend/overview.md)、[Rust 编码规范](backend/coding.md)
 - **Harness 管控原则与原生纯净不变量**：[Harness 管控原则](backend/harness.md)
 - **桌面前端两包职责与跨 WebView 样式防线**：[前端架构](frontend/overview.md)、[状态管理与数据流](frontend/state.md)、[编码规范](frontend/coding.md)、[设计系统](frontend/design-system.md)
 - **三平台原语、宿主运行形态与停机顺序**：[三平台原语与宿主生命周期](backend/platform.md)
@@ -95,7 +95,7 @@ flowchart TB
   Ingress -.-> Contract
 ```
 
-- **后端 13-Crate（`auriga-protocol` / `auriga-platform` / `auriga-client` / `auriga-workspace` / `auriga-harness-api` / `auriga-harness-runtime` / `auriga-control-store` / `auriga-harness-protocol` / `auriga-transcript-store` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-node` / `auriga-desktop`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
+- **后端 14-Crate（`auriga-protocol` / `auriga-platform` / `auriga-client` / `auriga-workspace` / `auriga-harness-api` / `auriga-harness-runtime` / `auriga-control-store` / `auriga-harness-protocol` / `auriga-transcript-store` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-extension` / `auriga-node` / `auriga-desktop`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
 - **前端 2-Package（`@auriga/contract-client` / `@auriga/desktop-workbench`）职责与样式防线**：见 [前端模块与样式架构](frontend/overview.md)。
 - **宿主运行形态、`tokio` 任务所有权树与确定性停机顺序**：见 [三平台原语与宿主生命周期](backend/platform.md)。
 - **统一帧层、强类型指令、`Watch`、`CursorStream`、`Blob` 旁路与零中心推送**：见 [客户端协议](protocol.md)。

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/extension",
     "crates/protocol",
     "crates/platform",
     "crates/client",
@@ -23,6 +24,7 @@ rust-version = "1.98"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+auriga-extension = { version = "0.1.0", path = "crates/extension" }
 auriga-control-store = { version = "0.1.0", path = "crates/control-store" }
 auriga-harness-runtime = { version = "0.1.0", path = "crates/harness-runtime" }
 auriga-harness-api = { version = "0.1.0", path = "crates/harness-api" }

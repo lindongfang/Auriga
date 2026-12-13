@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
+pub mod extensions;
 mod records;
 use auriga_protocol::ContractErrorCategory;
 pub use records::*;
@@ -21,7 +22,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params}
 use sha2::{Digest, Sha256};
 
 /// 当前程序支持的 `control.db` 结构版本号。
-pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 7;
 
 /// `v1 -> v2` 增量只前进迁移 SQL（新增持久命令幂等表与权限审批最小来源审计表）。
 const MIGRATION_V1_TO_V2_SQL: &str = "
@@ -105,7 +106,7 @@ ALTER TABLE sessions ADD COLUMN worktree_path TEXT;
 ALTER TABLE sessions ADD COLUMN worktree_cleaned INTEGER NOT NULL DEFAULT 0;
 ";
 
-/// 默认内置只前进迁移脚本表（`v1 -> v2 -> v3 -> v4 -> v5 -> v6`）。
+/// 默认内置只前进迁移脚本表（`v1 -> v2 -> v3 -> v4 -> v5 -> v6 -> v7`）。
 pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
     MigrationStep {
         target_version: 2,
@@ -126,6 +127,10 @@ pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
     MigrationStep {
         target_version: 6,
         sql: MIGRATION_V5_TO_V6_SQL,
+    },
+    MigrationStep {
+        target_version: 7,
+        sql: extensions::SCHEMA,
     },
 ];
 
@@ -216,6 +221,7 @@ impl fmt::Display for ControlStoreInitError {
 impl std::error::Error for ControlStoreInitError {}
 
 enum ControlDbRequest {
+    Extension(extensions::Request),
     Readiness {
         reply: mpsc::SyncSender<Result<StoreReadiness, ControlStoreError>>,
     },
@@ -364,7 +370,7 @@ pub struct SqliteControlStore {
 }
 
 impl SqliteControlStore {
-    /// 以默认支持版本（`v6`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
+    /// 以默认支持版本（`v7`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
     ///
     /// # Errors
     ///
@@ -1196,7 +1202,7 @@ fn open_exclusive_and_migrate(
 
     let mut current_ver = existing_ver;
     if current_ver == 0 {
-        init_v6_schema(&mut conn)?;
+        init_v7_schema(&mut conn)?;
         current_ver = CURRENT_CONTROL_SCHEMA_VERSION;
     }
 
@@ -1211,7 +1217,7 @@ fn open_exclusive_and_migrate(
     Ok(conn)
 }
 
-fn init_v6_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
+fn init_v7_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
     let tx = conn.transaction().map_err(|err| map_open_error(&err))?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS workspaces (
@@ -1300,9 +1306,13 @@ fn init_v6_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
          CREATE INDEX IF NOT EXISTS idx_push_targets_notifier
            ON push_targets (notifier_device_id);
 
-         PRAGMA user_version = 6;",
+         ",
     )
     .map_err(|err| map_open_error(&err))?;
+    tx.execute_batch(extensions::SCHEMA)
+        .map_err(|e| map_open_error(&e))?;
+    tx.pragma_update(None, "user_version", CURRENT_CONTROL_SCHEMA_VERSION)
+        .map_err(|e| map_open_error(&e))?;
     tx.commit().map_err(|err| map_open_error(&err))?;
     Ok(())
 }
@@ -1441,6 +1451,10 @@ fn map_open_error(err: &rusqlite::Error) -> ControlStoreInitError {
 
 fn handle_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
     match req {
+        ControlDbRequest::Extension(request) => {
+            request.run(conn);
+            false
+        }
         ControlDbRequest::Readiness { reply } => {
             let _ = reply.send(exec_readiness(conn));
             false
@@ -2173,6 +2187,17 @@ fn exec_record_persistent_idempotency(
 ) -> Result<(), ControlStoreError> {
     let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
 
+    write_idempotency(&tx, entry, max_per_client, prune_before_ms)?;
+    tx.commit().map_err(|e| map_unavailable(&e))?;
+    Ok(())
+}
+
+fn write_idempotency(
+    tx: &rusqlite::Transaction,
+    entry: &PersistentIdempotencyEntry,
+    max_per_client: usize,
+    prune_before_ms: i64,
+) -> Result<(), ControlStoreError> {
     // 1. 按时间窗口清理过期记录（保留 strictly greater than prune_before_ms）。
     tx.execute(
         "DELETE FROM command_idempotency WHERE created_at_ms <= ?1",
@@ -2234,10 +2259,8 @@ fn exec_record_persistent_idempotency(
     )
     .map_err(|e| map_unavailable(&e))?;
 
-    tx.commit().map_err(|e| map_unavailable(&e))?;
     Ok(())
 }
-
 fn exec_record_approval_audit(
     conn: &mut Connection,
     record: &ApprovalAuditRecord,

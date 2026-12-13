@@ -204,6 +204,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "auriga-extension"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "auriga-harness-api"
 version = "0.1.0"
 dependencies = [
@@ -245,6 +253,7 @@ dependencies = [
  "auriga-client",
  "auriga-control-plane",
  "auriga-control-store",
+ "auriga-extension",
  "auriga-harness-api",
  "auriga-harness-protocol",
  "auriga-harness-runtime",

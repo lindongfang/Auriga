@@ -1178,6 +1178,7 @@ struct ActorContext {
     hot_signal: Option<Arc<Notify>>,
     attaching: Option<watch::Sender<()>>,
     watch_tx: Arc<SessionRevisions>,
+    extensions: Arc<std::sync::OnceLock<Arc<crate::domain::extensions::Broadcast>>>,
     attention: Arc<AttentionTracker>,
 }
 
@@ -2006,6 +2007,7 @@ pub struct SessionHub {
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
     watch_tx: Arc<SessionRevisions>,
+    extensions: Arc<std::sync::OnceLock<Arc<crate::domain::extensions::Broadcast>>>,
     attention: Arc<AttentionTracker>,
     idle_tx: mpsc::Sender<(String, u64)>,
     idle_rx: Mutex<Option<mpsc::Receiver<(String, u64)>>>,
@@ -2055,6 +2057,7 @@ impl SessionHub {
             live_summaries,
             session_configs: Arc::new(Mutex::new(HashMap::new())),
             watch_tx,
+            extensions: Arc::default(),
             attention: Arc::new(AttentionTracker::new()),
             idle_tx,
             idle_rx: Mutex::new(Some(idle_rx)),
@@ -3512,6 +3515,7 @@ impl SessionHub {
             hot_signal: None,
             attaching: attaching.clone(),
             watch_tx: Arc::clone(&self.watch_tx),
+            extensions: Arc::clone(&self.extensions),
             attention: Arc::clone(&self.attention),
         };
         if let Ok(mut summaries) = self.live_summaries.lock() {
@@ -3734,5 +3738,16 @@ mod prompt_delivery_tests {
         assert_eq!(pending.err(), Some(ActorCallError::ActorClosed));
         drop(inbox);
         assert_eq!(send().await.err(), Some(ActorCallError::ActorClosed));
+    }
+}
+
+impl SessionHub {
+    /// 由节点装配阶段一次性绑定。
+    #[must_use]
+    pub fn attach_extensions(&self, broadcast: Arc<crate::domain::extensions::Broadcast>) -> bool {
+        self.extensions.set(broadcast).is_ok()
+    }
+    pub(crate) fn extensions(&self) -> Option<Arc<crate::domain::extensions::Broadcast>> {
+        self.extensions.get().cloned()
     }
 }

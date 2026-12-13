@@ -71,7 +71,10 @@ impl Client {
         let kind = auriga_protocol::ClientKind::LocalWorkbench;
         let welcome = tokio::time::timeout(Duration::from_secs(5), async {
             tx.send(ClientFrame::Hello {
-                hello: auriga_protocol::HelloFrame::current(kind),
+                hello: auriga_protocol::HelloFrame {
+                    features: vec![auriga_protocol::FEATURE_READ_ONLY_EXTENSIONS_V1.to_owned()],
+                    ..auriga_protocol::HelloFrame::current(kind)
+                },
                 device_assertion: None,
             })
             .await

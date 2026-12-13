@@ -4485,6 +4485,23 @@ async fn cstr_storage_ops_four_role_rbac_path_redaction_and_ephemeral_durability
         &["sess-arch-old".to_owned()]
     );
 
+    for unauthorized in [&admin_grant, &client_grant, &notifier_grant] {
+        let command = CommandPayload::ReadOnlyExtension(auriga_protocol::ExtensionCommand {
+            node_id: app.config().node_id.clone(),
+            extension_id: "counter".into(),
+            operation: auriga_protocol::ExtensionOp::Status,
+            kind: None,
+        });
+        assert!(matches!(
+            app.execute_idempotent_command(unauthorized, "ext-denied", command)
+                .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+    }
+
     for (idx, forbidden) in [
         CommandPayload::HostDoctor(EmptyCommandParams {}),
         CommandPayload::HostBackupCreate(HostBackupCreateParams {

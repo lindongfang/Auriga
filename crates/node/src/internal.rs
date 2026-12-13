@@ -9,6 +9,8 @@ pub mod blob_ingress;
 
 #[path = "control_store.rs"]
 pub mod control_store;
+#[path = "extensions.rs"]
+mod extensions;
 
 #[path = "harness_adapter/mod.rs"]
 pub mod harness_adapter;

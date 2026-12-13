@@ -1061,7 +1061,7 @@ async fn create_session_via_client(
 #[test]
 fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 6 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 7 }));
 
     let t0 = 1_700_000_000_000_i64;
     let window = DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS;
@@ -4554,7 +4554,7 @@ mod m2_3_tests {
     #[test]
     fn cstr_007_in_memory_v4_session_ops_identity_and_backup_contract() {
         let store = InMemoryControlStore::new();
-        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 6 }));
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 7 }));
 
         store
             .register_workspace(WorkspaceRecord {

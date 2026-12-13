@@ -53,6 +53,7 @@ auriga-harness-runtime.workspace = true
 auriga-harness-protocol.workspace = true
 auriga-transcript-store.workspace = true
 auriga-control-plane.workspace = true
+auriga-extension = { workspace = true, features = ["runtime"] }
 auriga-remote-gateway.workspace = true
 base64.workspace = true
 p256.workspace = true

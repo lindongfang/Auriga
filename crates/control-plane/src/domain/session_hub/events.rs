@@ -334,7 +334,7 @@ impl ActorContext {
         self.current_turn_native_id = None;
         let turn_index = self.turn_index;
         let end_key = format!("t{turn_index}:turn_end");
-        self.emit_delta(
+        self.emit_with_notification(
             Some(&end_key),
             TimelineDelta {
                 item_key: end_key.clone(),
@@ -358,6 +358,8 @@ impl ActorContext {
                 created_at_ms: None,
             },
             DeltaMergeMode::Append,
+            (stop_reason != "cancelled" && self.active_run_id.is_some())
+                .then_some(auriga_protocol::ExtensionKind::TurnCompleted),
         );
         self.active_run_id = None;
         self.advance_turn_past_active();
@@ -546,7 +548,7 @@ impl ActorContext {
     fn emit_failed_delta(&mut self, _category: ContractErrorCategory, message: String) {
         let turn_index = self.turn_index;
         let err_key = format!("t{turn_index}:error");
-        self.emit_delta(
+        self.emit_with_notification(
             Some(&err_key),
             TimelineDelta {
                 item_key: err_key.clone(),
@@ -566,6 +568,7 @@ impl ActorContext {
                 created_at_ms: None,
             },
             DeltaMergeMode::Replace,
+            Some(auriga_protocol::ExtensionKind::TurnFailed),
         );
         self.active_run_id = None;
     }

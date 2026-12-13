@@ -452,7 +452,7 @@ impl ActorContext {
             options: to_wire_options(&req.options),
             subagent_session_id: norm_sub.clone(),
         };
-        self.emit_delta(
+        self.emit_with_notification(
             Some(&item_key),
             TimelineDelta {
                 item_key: item_key.clone(),
@@ -472,6 +472,8 @@ impl ActorContext {
                 created_at_ms: None,
             },
             DeltaMergeMode::Replace,
+            (!self.pending_approvals.contains_key(&req.approval_id))
+                .then_some(auriga_protocol::ExtensionKind::ApprovalPending),
         );
         let approval_id = req.approval_id.clone();
         self.pending_approvals.insert(

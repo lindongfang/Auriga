@@ -17,6 +17,7 @@ use serde_json::Value;
 /// 工作区成员 → 允许直接依赖的工作区成员（不含自身）。
 const RULES: &[(&str, &[&str])] = &[
     ("auriga-protocol", &[]),
+    ("auriga-extension", &[]),
     (
         "auriga-desktop",
         &[
@@ -52,6 +53,7 @@ const RULES: &[(&str, &[&str])] = &[
     (
         "auriga-node",
         &[
+            "auriga-extension",
             "auriga-protocol",
             "auriga-platform",
             "auriga-harness-api",
@@ -571,4 +573,26 @@ fn desktop_only_embeds_a_node_when_requested() {
             }
         }
     }
+}
+
+#[test]
+fn extension_sdk_has_no_runtime_or_host_dependencies() {
+    let output = Command::new("cargo")
+        .args([
+            "tree",
+            "--offline",
+            "--locked",
+            "-p",
+            "auriga-extension",
+            "--edges",
+            "normal,build",
+            "--prefix",
+            "none",
+        ])
+        .output()
+        .expect("cargo tree");
+    assert!(output.status.success());
+    let tree = String::from_utf8(output.stdout).unwrap();
+    assert!(tree.starts_with("auriga-extension "));
+    assert_eq!(tree.lines().count(), 1, "{tree}");
 }

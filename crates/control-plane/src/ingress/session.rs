@@ -309,7 +309,7 @@ pub async fn serve_connection(
     tx_frames: mpsc::Sender<ServerFrame>,
     shutdown_token: CancellationToken,
 ) {
-    let Some(grant) =
+    let Some((grant, extensions)) =
         perform_handshake(&app, peer_auth, &mut rx_frames, &tx_frames, &shutdown_token).await
     else {
         return;
@@ -318,6 +318,7 @@ pub async fn serve_connection(
         app,
         registry,
         Arc::new(grant),
+        extensions,
         rx_frames,
         tx_frames,
         shutdown_token,
@@ -361,6 +362,10 @@ pub fn open_pre_authenticated_channel(
         app,
         registry,
         Arc::new(grant),
+        hello
+            .features
+            .iter()
+            .any(|v| v == auriga_protocol::FEATURE_READ_ONLY_EXTENSIONS_V1),
         server_rx,
         server_tx,
         shutdown,
@@ -373,6 +378,7 @@ async fn run_authenticated_connection_loop(
     app: Arc<ControlPlaneApp>,
     registry: Arc<ConnectionRegistry>,
     grant: Arc<ConnectionGrant>,
+    extensions: bool,
     mut rx_frames: mpsc::Receiver<ClientFrame>,
     tx_frames: mpsc::Sender<ServerFrame>,
     shutdown_token: CancellationToken,
@@ -470,6 +476,17 @@ async fn run_authenticated_connection_loop(
                         send_goodbye_once(&tx_frames, &goodbye_sent, DisconnectReason::Unauthorized);
                         break;
                     }
+                    ClientFrame::Command {
+                        request_id, command: CommandPayload::ReadOnlyExtension(_)
+                    } if !extensions => {
+                        let outcome = CommandOutcome::Err {
+                            category: ContractErrorCategory::InvalidRequest,
+                            message: "未协商扩展管理能力".to_owned(),
+                        };
+                        let _ = conn_cancel.run_until_cancelled(tx_frames.send(
+                            ServerFrame::CommandResult { request_id, outcome }
+                        )).await;
+                    }
                     ClientFrame::Command { request_id, command } => {
                         let _ = conn_cancel.run_until_cancelled(handle_command_frame(
                             &app,
@@ -522,7 +539,7 @@ async fn perform_handshake(
     rx_frames: &mut mpsc::Receiver<ClientFrame>,
     tx_frames: &mpsc::Sender<ServerFrame>,
     shutdown_token: &CancellationToken,
-) -> Option<ConnectionGrant> {
+) -> Option<(ConnectionGrant, bool)> {
     let first_frame = tokio::select! {
         () = shutdown_token.cancelled() => return None,
         res = tokio::time::timeout(app.config().handshake_timeout, rx_frames.recv()) => {
@@ -599,13 +616,20 @@ async fn perform_handshake(
     {
         return None;
     }
-    Some(grant)
+    Some((
+        grant,
+        hello
+            .features
+            .iter()
+            .any(|v| v == auriga_protocol::FEATURE_READ_ONLY_EXTENSIONS_V1),
+    ))
 }
 
 fn accepted_features(hello: &HelloFrame) -> Vec<String> {
     const HOST_SUPPORTED_FEATURES: &[&str] = &[
         FEATURE_ATTENTION_DIGEST_HPKE_V1,
         FEATURE_PUSH_TARGET_BINDING_V1,
+        auriga_protocol::FEATURE_READ_ONLY_EXTENSIONS_V1,
     ];
     HOST_SUPPORTED_FEATURES
         .iter()

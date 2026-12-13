@@ -2,13 +2,13 @@
 
 第 1 至 3 节记录现行实现，第 4 节定义[分层复用与扩展边界](#4-分层复用与扩展边界)。实施安排见[后端模块迁移计划](../../plans/backend-refactor/overview.md)。
 
-本文定义 Auriga 后端 Rust 工作区 **13 个 Crate** 的模块职责、对外契约与单向依赖隔离边界，以及核心控制面（`auriga-control-plane`）内部的单向目录分层结构。总体拓扑见 [总体系统架构](../overview.md)，桌面前端模块见 [前端模块与样式架构](../frontend/overview.md)，工作区现状见 [README](../../../README.md)。
+本文定义 Auriga 后端 Rust 工作区 **14 个 Crate** 的模块职责、对外契约与单向依赖隔离边界，以及核心控制面（`auriga-control-plane`）内部的单向目录分层结构。总体拓扑见 [总体系统架构](../overview.md)，桌面前端模块见 [前端模块与样式架构](../frontend/overview.md)，工作区现状见 [README](../../../README.md)。
 
 追踪请求、事务与资源释放时查[核心业务执行流程](#3-核心业务执行流程)。编写 Rust 代码时查[后端编码规范](coding.md)，处理跨平台调用、任务与进程回收时查[平台与生命周期](platform.md)，接入驱动或调整能力探测时查[Harness 管控原则](harness.md)。
 
 ## 1. 工作区划分原则与依赖方向图
 
-后端按 **「存储事务物理隔离」**、**「平台系统调用与 `unsafe` 隔离」**、**「上下行协议解耦」** 与 **「远程暴露面最小化」** 四条边界组织为单向无环的 13-Crate Cargo Workspace。物理目录保持精简 `crates/<短名>`，Cargo `[package] name` 统一冠以 `auriga-*` 命名空间前缀，管理与应急 CLI 二进制名保持为 `auri`（见 [ADR-0018](../decisions.md)，依赖方向由 [workspace_dependency_rules.rs](../../../crates/node/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 在测试期强制守护）：
+后端按 **「存储事务物理隔离」**、**「平台系统调用与 `unsafe` 隔离」**、**「上下行协议解耦」** 与 **「远程暴露面最小化」** 四条边界组织为单向无环的 14-Crate Cargo Workspace。物理目录保持精简 `crates/<短名>`，Cargo `[package] name` 统一冠以 `auriga-*` 命名空间前缀，管理与应急 CLI 二进制名保持为 `auri`（见 [ADR-0018](../decisions.md)，依赖方向由 [workspace_dependency_rules.rs](../../../crates/node/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 在测试期强制守护）：
 
 ```mermaid
 flowchart BT
@@ -21,6 +21,7 @@ flowchart BT
   RemoteGW["crates/remote-gateway (auriga-remote-gateway)<br/>免配证书纯协议远程网关"]
 
   Host["crates/node (auriga-node)<br/>节点装配 | auri CLI"]
+  Host --> Extension["crates/extension (auriga-extension)<br/>可信只读扩展接口及可选运行管理"]
   Desktop["crates/desktop (auriga-desktop)"] --> Client
   Desktop --> Platform
   Desktop --> Contract
@@ -144,6 +145,10 @@ flowchart BT
 - **桌面多节点远程客户端传输**：在 Rust 侧代表桌面工作台向其他远程 Auriga 节点发起 WSS（TLS SPKI 固定 + 设备签名 + 断线重连）与 `/blobs` 代理连接，按 `nodeId` 多路复用转交前端界面，实现远程会话零本地落库。
 
 默认依赖 `client`、`protocol` 与 `platform`。显式 `in-process` 仅提供备选连接入口，同样经过首帧握手。
+
+### 2.14 只读扩展（`auriga-extension`）
+
+[开发接口](../../../crates/extension/src/api.rs) 仅依赖标准库。[运行管理](../../../crates/extension/src/runtime.rs) 通过 `runtime` 特性引入异步任务，由节点接通控制面的授权与投递端口。范围和故障语义见[独立注册](#驱动与业务扩展的独立注册)。
 
 ## 3. 核心业务执行流程
 
@@ -434,6 +439,8 @@ sequenceDiagram
 | 统一运行 | `harness-api` 定义模型，内置适配器在 `harness-runtime` 转换，宿主经端口转交控制面 |
 | 业务领域 | `control-plane` 处理业务状态。只有会话树的 `SessionActor` 签发时间线定序戳，展示库按原戳保存 |
 | 对外披露 | 控制面按接收者授权筛选，经 `protocol` 或 `auriga_extension::api` 分发。扩展不得直接订阅原生流、读取未筛选的历史或重新分配业务序号 |
+
+首批内置扩展采用[按接收者独立确认](../decisions.md#adr-0039-可信只读扩展的接收确认与持久化去重)的广播机制。会话执行体只在实时完成、失败、进入待审批时发布。控制面固定当时在线且授权订阅的受众和授权世代，节点经控制存储在本机 `control.db` v7 事务内复核世代并去重入队。没有渠道则跳过。入队失败报告错误并保留会话进展。已提交的事件保留至确认或授权失效，不根据后续审批状态改写。常规重启恢复有效待发记录，显式从备份恢复清除扩展授权和积压。每个接收者最多一个在途回调，5 秒超时后按 1 至 60 秒退避重试。外部服务是否成功由扩展负责。
 
 每个扩展独立限制队列和投递时间。分发前复核授权有效性，撤权后清除失效积压并阻止重试。已交给外部接收者的数据无法保证收回。事件标识用于去重，不替代业务定序。客户端协议、驱动接口、扩展开发接口与扩展自身分别版本化，注册时按所用接口判断兼容性。
 

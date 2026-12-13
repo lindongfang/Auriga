@@ -387,6 +387,11 @@ impl HeadlessHost {
             &harness_adapter,
             config.probe_harness.clone(),
         );
+        let extensions = super::extensions::prepare(
+            &assembled.app,
+            persist.control_store.clone(),
+            &assembled.shutdown_token,
+        );
         // 优先绑定并监听本机 Owner 通道与 Blob 上行旁路，然后再异步后台预热登录环境快照。
         let listeners = bind_listeners_or_cleanup(
             config.bind_local_ipc,
@@ -407,18 +412,10 @@ impl HeadlessHost {
         let prewarm_task = login_env_provider.spawn_prewarm(assembled.shutdown_token.child_token());
         if let Ok(mut guard) = assembled.bg_tasks.lock() {
             guard.push(prewarm_task);
+            guard.extend(extensions());
         }
 
-        info!(
-            endpoint = %endpoint.as_display_path(),
-            blob_ingress_endpoint = %blob_ingress_endpoint.as_display_path(),
-            data_dir = %config.paths.data_dir.display(),
-            node_id = %node_id,
-            key_protection = ?key_protection_level,
-            "Auriga 无头守护宿主初始化完成"
-        );
-
-        Ok(Self {
+        let host = Self {
             paths: config.paths,
             node_id,
             identity_fingerprint,
@@ -445,7 +442,19 @@ impl HeadlessHost {
             bg_tasks: assembled.bg_tasks,
             shutdown_started: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
-        })
+        };
+        host.report_started();
+        Ok(host)
+    }
+    fn report_started(&self) {
+        info!(
+            endpoint = %self.endpoint.as_display_path(),
+            blob_ingress_endpoint = %self.blob_ingress_endpoint.as_display_path(),
+            data_dir = %self.paths.data_dir.display(),
+            node_id = %self.node_id,
+            key_protection = ?self.key_protection_level,
+            "Auriga 无头守护宿主初始化完成"
+        );
     }
 
     /// 返回当前宿主目录布局。

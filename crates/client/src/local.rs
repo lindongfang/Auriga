@@ -25,7 +25,14 @@ pub fn handshake(
     write_until(
         &mut stream,
         &ClientFrame::Hello {
-            hello: HelloFrame::current(kind),
+            hello: if kind == ClientKind::LocalWorkbench {
+                HelloFrame {
+                    features: vec![auriga_protocol::FEATURE_READ_ONLY_EXTENSIONS_V1.to_owned()],
+                    ..HelloFrame::current(kind)
+                }
+            } else {
+                HelloFrame::current(kind)
+            },
             device_assertion: None,
         },
         end,

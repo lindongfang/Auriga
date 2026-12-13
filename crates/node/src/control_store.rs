@@ -15,10 +15,10 @@ use std::path::Path;
 
 /// 在宿主装配中实现控制面存储端口。
 #[derive(Debug)]
-pub struct SqliteControlStore(db::SqliteControlStore);
+pub struct SqliteControlStore(pub(crate) db::SqliteControlStore);
 
 impl SqliteControlStore {
-    /// 以默认支持版本（`v6`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
+    /// 以默认支持版本（`v7`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
     ///
     /// # Errors
     ///
@@ -439,7 +439,7 @@ fn port_persistent_idempotency_lookup(
     }
 }
 
-fn db_persistent_idempotency_entry(
+pub(super) fn db_persistent_idempotency_entry(
     value: port::PersistentIdempotencyEntry,
 ) -> db::PersistentIdempotencyEntry {
     let port::PersistentIdempotencyEntry {
@@ -1884,7 +1884,7 @@ mod tests {
         // 1. v5 -> v6 自动在线备份并迁移，历史会话保留且 Worktree 4 列回填默认值。
         let store = SqliteControlStore::open(&db_v5_path, ControlStoreConfig::default())
             .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 6 }));
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 7 }));
 
         let backups: Vec<PathBuf> = std::fs::read_dir(dir.0.join("backups"))
             .unwrap_or_else(|e| panic!("{e}"))
@@ -1938,7 +1938,7 @@ mod tests {
             SqliteControlStore::open_with_migrations(
                 &rollback_src,
                 ControlStoreConfig::default(),
-                6,
+                CURRENT_CONTROL_SCHEMA_VERSION,
                 &bad_v6_migrations,
             ),
             Err(ControlStoreInitError::MigrationFailed { .. })
@@ -1959,8 +1959,8 @@ mod tests {
         assert_eq!(has_git_branch, 0);
         drop(ro_rb);
 
-        // 3. 高版本 (v7 与 v99) 拒启前后 SHA-256 零字节改写。
-        for future_ver in [7_u32, 99_u32] {
+        // 3. 高版本 (下一版与 v99) 拒启前后 SHA-256 零字节改写。
+        for future_ver in [CURRENT_CONTROL_SCHEMA_VERSION + 1, 99_u32] {
             let future_db = dir.0.join(format!("future_v{future_ver}.db"));
             seed_v5_control_db_for_cstr_010(&future_db);
             {
@@ -1973,7 +1973,7 @@ mod tests {
                 SqliteControlStore::open(&future_db, ControlStoreConfig::default()),
                 Err(ControlStoreInitError::IncompatibleNewerSchema {
                     found,
-                    supported: 6
+                    supported: CURRENT_CONTROL_SCHEMA_VERSION
                 }) if found == future_ver
             ));
             let sha_after = sha256_file_bytes(&future_db);

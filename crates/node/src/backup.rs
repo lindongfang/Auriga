@@ -1023,6 +1023,10 @@ pub fn restore_backup_with_policy_and_terminal(
         return Err(err);
     }
 
+    staged_store
+        .0
+        .clear_extensions_for_restore()
+        .map_err(|_| "清理恢复库扩展授权失败".to_owned())?;
     let now_ms = current_unix_ms();
     let (effective_node_id, effective_fingerprint) = match apply_restore_identity(
         &staged_store,
@@ -1095,6 +1099,50 @@ mod tests {
         }
     }
 
+    fn seed_extension(store: &SqliteControlStore) {
+        use auriga_control_store::{
+            PersistentIdempotencyEntry,
+            extensions::{Mutation, Policy},
+        };
+        store
+            .0
+            .change_extension(Mutation {
+                id: "counter".into(),
+                policy: Policy {
+                    enabled: true,
+                    revision: 1,
+                    grants: vec![(1, 1)],
+                    ..Policy::default()
+                },
+                receipt: PersistentIdempotencyEntry {
+                    client_id: "local:owner".into(),
+                    request_id: "backup-test".into(),
+                    fingerprint: "fp".into(),
+                    created_at_ms: 1,
+                    outcome_json: r#"{"response":{"action":"read_only_extension"}}"#.into(),
+                },
+                max_per_client: 512,
+                prune_before_ms: 0,
+            })
+            .unwrap();
+        store
+            .0
+            .publish_extension("old".into(), 1, vec![("counter".into(), 1)])
+            .unwrap();
+        assert_eq!(
+            store.0.extension_policy("counter".into()).unwrap().pending,
+            1
+        );
+    }
+    fn assert_no_extensions(dir: &Path) {
+        let store = SqliteControlStore::open(dir.join("control.db"), ControlStoreConfig::default())
+            .unwrap();
+        assert_eq!(
+            store.0.extension_policy("counter".into()).unwrap(),
+            auriga_control_store::extensions::Policy::default()
+        );
+        store.shutdown().unwrap();
+    }
     fn prepare_backup_test_fixture(
         root: &Path,
         data_dir: &Path,
@@ -1147,6 +1195,7 @@ mod tests {
                 updated_at_ms: 100,
             })
             .unwrap_or_else(|e| panic!("{e}"));
+        seed_extension(&store);
         let transcript_marker = data_dir.join("transcript.db");
         std::fs::write(&transcript_marker, b"KEEP-TRANSCRIPT").unwrap_or_else(|e| panic!("{e}"));
 
@@ -1225,6 +1274,7 @@ mod tests {
             &mut sink_out,
         )
         .unwrap_or_else(|e| panic!("{e}"));
+        assert_no_extensions(&data_dir);
         assert_eq!(same_res.mode, RestoreIdentityMode::SameMachinePreserved);
         assert_eq!(same_res.node_id, orig_node_id);
         assert_eq!(same_res.identity_fingerprint, orig_fp);
@@ -1249,6 +1299,7 @@ mod tests {
             &mut sink_out,
         )
         .unwrap_or_else(|e| panic!("{e}"));
+        assert_no_extensions(&cross_dir);
         assert_eq!(cross_res.mode, RestoreIdentityMode::CrossMachineRotated);
         assert_ne!(cross_res.node_id, orig_node_id);
         assert_ne!(cross_res.identity_fingerprint, orig_fp);

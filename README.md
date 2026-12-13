@@ -44,6 +44,7 @@ npm run check
 - `npm run build:web`：构建 `clients/` 前端产物
 - `npm run build:rust`：先构建前端产物，再编译 Rust 全工作区（含 `auri` 和 `auri-desktop`）
 - 单独验证桌面前先构建前端及同目录的守护命令和测试替身，执行 `npm run build:web`、`cargo build -p auriga-node --bin auri --locked`、`cargo test -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run --locked`，再运行 `cargo test -p auriga-desktop --locked`。嵌入用法见[节点示例](crates/node/examples/embedded.rs)。
+- 独立扩展接口示例运行 `cargo run -p auriga-extension --example subscriber --locked`。节点内置 `counter`（三类状态）和 `completion-counter`（仅回合完成），默认关闭，仅做进程内计数。授权方式见[只读扩展管理](docs/architecture/protocol.md#只读扩展管理)。
 
 常用 `auri` 管理与隔离联调命令：
 
@@ -67,7 +68,7 @@ cargo run -p auriga-node --bin auri -- stop --data-dir ./tmp-auri/data
 
 | 位置 | 用途 |
 |---|---|
-| [Cargo.toml](Cargo.toml) / `crates/` | 13-Crate Rust 后端工作区（契约、三平台原语、客户端、工作空间、驱动接口、驱动运行库、ACP 驱动、控制存储、展示快照、控制面、远程网关、`auriga-node` / `auri` 和 `auriga-desktop` / `auri-desktop`） |
+| [Cargo.toml](Cargo.toml) / `crates/` | 14-Crate Rust 后端工作区（契约、三平台原语、客户端、工作空间、驱动接口、驱动运行库、ACP 驱动、控制存储、展示快照、控制面、远程网关、只读扩展、`auriga-node` / `auri` 和 `auriga-desktop` / `auri-desktop`） |
 | [clients/](clients/package.json) | 2-Package 桌面前端工作区（`@auriga/contract-client` 协议客户端内核与 `@auriga/desktop-workbench` 工作台，当前使用 SolidJS，见 [Vue 重构方案](docs/plans/frontend-refactor/overview.md)与[迁移对照表](docs/plans/frontend-refactor/mapping.md)） |
 | `assets/brand/` | 品牌矢量标志与桌面图标矢量源文件 |
 | [docs/](docs/README.md) | 长期架构、阶段性方案、产品原型及各文档维护范围 |

@@ -95,8 +95,18 @@ impl ActorContext {
     pub(super) fn emit_delta(
         &mut self,
         item_key: Option<&str>,
+        delta: TimelineDelta,
+        merge_mode: DeltaMergeMode,
+    ) {
+        self.emit_with_notification(item_key, delta, merge_mode, None);
+    }
+
+    pub(super) fn emit_with_notification(
+        &mut self,
+        item_key: Option<&str>,
         mut delta: TimelineDelta,
         merge_mode: DeltaMergeMode,
+        notification: Option<auriga_protocol::ExtensionKind>,
     ) {
         let stamp = match item_key {
             Some(key) if !key.is_empty() => self.sequencer.upsert_keyed_item(key),
@@ -105,6 +115,9 @@ impl ActorContext {
         let Ok(stamp) = stamp else {
             return;
         };
+        if let (Some(bus), Some(kind)) = (self.extensions.get(), notification) {
+            bus.publish(&self.session_id, stamp, kind);
+        }
         let anchor_seq = stamp.anchor_seq().get();
         let created_at_ms = match delta.created_at_ms {
             Some(ts) => *self.anchor_created_at_ms.entry(anchor_seq).or_insert(ts),

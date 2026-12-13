@@ -896,7 +896,7 @@ fn in_memory_control_store_enforces_workspace_contracts() {
     };
 
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 6 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 7 }));
 
     let ws1 = WorkspaceRecord {
         workspace_id: "ws-1".to_owned(),

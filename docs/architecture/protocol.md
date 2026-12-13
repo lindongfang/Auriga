@@ -65,6 +65,10 @@
 
 在通过首帧 **`Hello` 版本与能力握手**后，共享入口统一承载 **3 类标准响应式原语 + 1 条受鉴权大载荷旁路流**：
 
+### 只读扩展管理
+
+协议 v1 在 `Hello.features` 与 `Welcome.acceptedFeatures` 协商 `read_only_extensions_v1`。只有本机所有者可以发送 `read_only_extension`。请求中的 `nodeId` 必须匹配所连接节点，`extensionId` 指定随程序构建的扩展。`operation` 可取 `status`、`enable`、`disable`、`grant`、`revoke`。后两种操作要求 `kind` 是声明订阅的 `turn_completed`、`turn_failed` 或 `approval_pending`，其他操作省略或传空。启用后仍需逐类授权，停用清空授权。状态查询使用运行期去重，变更与成功幂等记录同事务持久化。重试返回原操作结果，需要当前状态时使用新的请求标识查询。
+
 ### Command 请求与响应
 
 - **幂等**。按 `(clientId, requestId)` 去重并比对参数摘要，同键异参返回 `InvalidRequest`。沿用 `clientId` 的客户端在重启后须避免新命令与旧请求冲突。是否持久化由宿主按命令类型决定，客户端不声明。幂等保留有界，不能假设任意时间后重复请求仍可去重。

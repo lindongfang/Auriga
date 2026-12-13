@@ -2720,11 +2720,54 @@ pub struct StorageCompactColdResult {
     pub vacuum_reclaimed_pages: u32,
 }
 
+pub const FEATURE_READ_ONLY_EXTENSIONS_V1: &str = "read_only_extensions_v1";
+#[derive(Clone, Copy, Hash, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionKind {
+    TurnCompleted,
+    TurnFailed,
+    ApprovalPending,
+}
+#[derive(Clone, Copy, Hash, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionOp {
+    Status,
+    Enable,
+    Disable,
+    Grant,
+    Revoke,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionCommand {
+    pub node_id: String,
+    pub extension_id: String,
+    pub operation: ExtensionOp,
+    pub kind: Option<ExtensionKind>,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionStatus {
+    pub extension_id: String,
+    pub version: String,
+    pub subscriptions: Vec<ExtensionKind>,
+    pub enabled: bool,
+    pub grants: Vec<ExtensionKind>,
+    pub pending: u32,
+    pub received: u32,
+    pub failures: u32,
+    pub enqueue_errors: u32,
+}
 /// 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(tag = "action", content = "payload", rename_all = "snake_case")]
 pub enum CommandPayload {
+    ReadOnlyExtension(ExtensionCommand),
     /// 查询宿主实时概要状态。
     HostStatus(EmptyCommandParams),
     /// 请求宿主执行确定性五步停机。
@@ -3428,6 +3471,7 @@ pub struct PushTargetUnregisteredResult {
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(tag = "action", content = "data", rename_all = "snake_case")]
 pub enum CommandResponse {
+    ReadOnlyExtension(ExtensionStatus),
     /// `host_status` 响应。
     HostStatus(HostStatusSnapshot),
     /// `host_shutdown` 响应。
@@ -8059,7 +8103,8 @@ mod ts_bindings {
         );
         let _ = writeln!(
             out,
-            "/** 首帧协商能力标识：移动客户端自助推送目标绑定指令。 */\n\
+            "export const FEATURE_READ_ONLY_EXTENSIONS_V1 = \"{FEATURE_READ_ONLY_EXTENSIONS_V1}\" as const;\n\
+             /** 首帧协商能力标识：移动客户端自助推送目标绑定指令。 */\n\
              export const FEATURE_PUSH_TARGET_BINDING_V1 = \"{FEATURE_PUSH_TARGET_BINDING_V1}\" as const;\n"
         );
         let _ = writeln!(
@@ -8187,6 +8232,10 @@ mod ts_bindings {
         push_decl::<StorageSoftWarning>(cfg, out);
         push_decl::<NativeHarnessStorageRef>(cfg, out);
         push_decl::<CommandPayload>(cfg, out);
+        push_decl::<ExtensionKind>(cfg, out);
+        push_decl::<ExtensionOp>(cfg, out);
+        push_decl::<ExtensionCommand>(cfg, out);
+        push_decl::<ExtensionStatus>(cfg, out);
         push_decl::<HostStatusSnapshot>(cfg, out);
         push_decl::<EmptyCommandAck>(cfg, out);
         push_decl::<HarnessDoctorEntry>(cfg, out);
@@ -8839,8 +8888,8 @@ mod json_schema {
             .expect("CommandPayload 必须为 oneOf/anyOf 判别联合");
         assert_eq!(
             cmd_branches.len(),
-            46,
-            "CommandPayload 必须覆盖全部 46 个指令变体"
+            47,
+            "CommandPayload 必须覆盖全部 47 个指令变体"
         );
         let cmd_resp_schema = defs
             .get("CommandResponse")
@@ -8852,8 +8901,8 @@ mod json_schema {
             .expect("CommandResponse 必须为 oneOf/anyOf 判别联合");
         assert_eq!(
             resp_branches.len(),
-            46,
-            "CommandResponse 必须覆盖全部 46 个响应变体"
+            47,
+            "CommandResponse 必须覆盖全部 47 个响应变体"
         );
         for required_def in [
             "HelloFrame",

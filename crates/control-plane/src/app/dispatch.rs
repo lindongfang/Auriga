@@ -17,18 +17,60 @@ impl ControlPlaneApp {
                 message: "连接授权已失效".to_owned(),
             };
         }
+        if matches!(command, CommandPayload::ReadOnlyExtension(_)) && grant.owner_token().is_none()
+        {
+            return unauthorized_outcome("需要本机所有者授权");
+        }
         let client_id = grant.client_id();
         let command_for_exec = command.clone();
         self.idempotency
             .execute(client_id, request_id, &command, move || async move {
-                self.dispatch_authorized_command(grant, command_for_exec)
+                self.dispatch_authorized_command(request_id, grant, command_for_exec)
                     .await
             })
             .await
     }
 
+    async fn manage_extension(
+        &self,
+        grant: &ConnectionGrant,
+        request_id: &str,
+        cmd: auriga_protocol::ExtensionCommand,
+    ) -> CommandOutcome {
+        if cmd.node_id != self.config.node_id {
+            return err_outcome(ContractErrorCategory::InvalidRequest, "扩展节点不匹配");
+        }
+        let Some(bus) = self.session_hub.extensions() else {
+            return err_outcome(ContractErrorCategory::InternalUnavailable, "扩展不可用");
+        };
+        let Ok(fingerprint) = crate::domain::ops::command_payload_sha256(
+            &CommandPayload::ReadOnlyExtension(cmd.clone()),
+        ) else {
+            return err_outcome(
+                ContractErrorCategory::InternalUnavailable,
+                "扩展请求摘要失败",
+            );
+        };
+        let entry = crate::ports::control_store::PersistentIdempotencyEntry {
+            client_id: grant.client_id().to_owned(),
+            request_id: request_id.to_owned(),
+            fingerprint,
+            outcome_json: String::new(),
+            created_at_ms: crate::domain::ops::current_unix_ms(),
+        };
+
+        map_outcome(
+            tokio::task::spawn_blocking(move || bus.manage(&cmd, entry))
+                .await
+                .unwrap_or(Err(ContractErrorCategory::InternalUnavailable)),
+            CommandResponse::ReadOnlyExtension,
+            "扩展操作失败",
+        )
+    }
+
     async fn dispatch_authorized_command(
         &self,
+        request_id: &str,
         grant: &ConnectionGrant,
         command: CommandPayload,
     ) -> CommandOutcome {
@@ -39,6 +81,9 @@ impl ControlPlaneApp {
             };
         }
         match command {
+            CommandPayload::ReadOnlyExtension(cmd) => {
+                self.manage_extension(grant, request_id, cmd).await
+            }
             CommandPayload::HostStatus(_)
             | CommandPayload::HostDoctor(_)
             | CommandPayload::HostShutdown(_)
