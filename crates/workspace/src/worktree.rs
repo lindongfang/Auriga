@@ -66,6 +66,8 @@ impl Default for WorktreeRemoveRetryPolicy {
 /// 截止时间在首次遭遇瞬态失败申请重试睡眠时才懒启动，避免前置 `git worktree list`
 /// 校验或首次子进程冷启动耗时提前吞噬重试窗口。
 struct RetryBackoffBudget {
+    #[cfg(all(test, windows))]
+    release_on_retry: Option<File>,
     max_total_wait: Duration,
     deadline: Option<Instant>,
     next_delay: Duration,
@@ -78,6 +80,8 @@ impl RetryBackoffBudget {
         let initial = policy.initial_delay.max(Duration::from_millis(1));
         let max_delay = policy.max_delay.max(initial);
         Self {
+            #[cfg(all(test, windows))]
+            release_on_retry: None,
             max_total_wait: policy
                 .max_total_wait
                 .min(DEFAULT_REMOVE_RETRY_MAX_TOTAL_WAIT),
@@ -955,6 +959,8 @@ fn retry(budget: &mut RetryBackoffBudget) -> Result<(), WorktreeOpError> {
             detail: "占用重试预算耗尽".into(),
         })?;
     REMOVE_RETRY_COUNTER.fetch_add(1, Ordering::Relaxed);
+    #[cfg(all(test, windows))]
+    drop(budget.release_on_retry.take());
     thread::sleep(sleep);
     Ok(())
 }
@@ -1973,15 +1979,17 @@ std::process::exit(std::process::Command::new(std::env::var_os("REAL_GIT").unwra
             let lock_target = created.canonical_worktree_path.join("held_exclusive.txt");
             // 使用 share_mode(0) 独占打开文件，保证 remove_git_worktree 首次尝试必定遭遇占锁失败。
             let held_file = create_exclusive_file(&lock_target).expect("open exclusive lock file");
-            let retries_before = worktree_remove_retry_count();
-            let holder = thread::spawn(move || {
-                thread::sleep(Duration::from_millis(320));
-                drop(held_file);
-            });
-            assert!(
-                remove_git_worktree(&managed_root, &created.canonical_worktree_path, &opts)
-                    .unwrap()
-            );
+            let mut budget = RetryBackoffBudget::new(WorktreeRemoveRetryPolicy::default());
+            budget.release_on_retry = Some(held_file);
+            remove_verified(
+                &managed_root,
+                &created.canonical_worktree_path,
+                &opts,
+                &mut budget,
+            )
+            .unwrap();
+            assert!(budget.retries_performed() >= 1);
+            assert!(budget.release_on_retry.is_none());
             assert!(!created.canonical_worktree_path.exists());
             assert!(
                 created
@@ -1997,11 +2005,6 @@ std::process::exit(std::process::Command::new(std::env::var_os("REAL_GIT").unwra
                     .all(|w| w.path != created.canonical_worktree_path),
                 "worktree 元数据必须彻底 prune"
             );
-            assert!(
-                worktree_remove_retry_count() > retries_before,
-                "expected retry counter increment on transient Windows handle lock"
-            );
-            let _ = holder.join();
         }
         #[cfg(not(windows))]
         {
