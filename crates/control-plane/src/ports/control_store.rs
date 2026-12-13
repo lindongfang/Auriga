@@ -672,6 +672,17 @@ pub trait ControlStore: Send + Sync {
         updated_at_ms: i64,
     ) -> Result<SessionRecord, ControlStoreError>;
 
+    /// 只读检查有效持久键，不等待控制库写线程。
+    /// # Errors
+    /// 键索引不可用时拒绝执行。
+    fn has_persistent_key(
+        &self,
+        client: &str,
+        request: &str,
+        now: i64,
+        window: i64,
+    ) -> Result<bool, ControlStoreError>;
+
     /// 在指定窗口内查询持久级命令幂等状态（超出 `window_ms` 的过期条目视作已淘汰并返回 `Fresh`）。
     ///
     /// # Errors
@@ -1180,6 +1191,22 @@ impl ControlStore for InMemoryControlStore {
         Ok(row.clone())
     }
 
+    fn has_persistent_key(
+        &self,
+        client: &str,
+        request: &str,
+        now: i64,
+        window: i64,
+    ) -> Result<bool, ControlStoreError> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".into()))?;
+        Ok(state
+            .idempotency
+            .get(&(client.into(), request.into()))
+            .is_some_and(|r| now.saturating_sub(r.created_at_ms) < window))
+    }
     fn check_persistent_idempotency(
         &self,
         client_id: &str,

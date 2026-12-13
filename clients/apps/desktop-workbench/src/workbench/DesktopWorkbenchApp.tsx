@@ -310,7 +310,6 @@ export function DesktopWorkbenchApp() {
       ? parseMockBootOptionsFromSearch(window.location.search)
       : {};
 
-  let reqCounter = 0;
   let blobCounter = 0;
   let sessionLoadSeq = 0;
   let filesLoadSeq = 0;
@@ -325,8 +324,11 @@ export function DesktopWorkbenchApp() {
   const [composerDockHeight, setComposerDockHeight] = createSignal(0);
 
   const nextRequestId = () => {
-    reqCounter += 1;
-    return `wb-${reqCounter}`;
+    if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    // 部分 WebView 只提供 getRandomValues。仍使用系统随机源生成独立的 128 位请求号。
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
   };
 
   const [localTransport, setLocalTransport] = createSignal<SessionTransportPort | null>(null);

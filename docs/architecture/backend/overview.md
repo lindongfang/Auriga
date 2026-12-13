@@ -100,6 +100,8 @@ flowchart BT
      - **`domain::ops`（运维治理）**：执行按 `(clientId, requestId)` 隔离的两级有界命令幂等（持久结果写入 `control.db`，瞬态协调落内存有界 LRU）、不含敏感正文的最小安全审计，以及 `control.db` 一致性备份与跨机身份重置恢复规则（见 [ADR-0016](../decisions.md)）。
   4. **基础设施窄端口层（`src/ports/`）**：定义纯抽象特征——`ports::control_store::ControlStore`（`control.db` 单写线程类型化事务端口）、`ports::snapshot::SnapshotRecoverySource`（启动/唤醒时读取快照水位与脏标记端口）与 `ports::harness::HarnessPort`（下行 Harness 会话驱动端口）；领域与编排代码零直接 SQL 与零进程 I/O，支持纯内存确定性并发测试。
 
+持久命令和瞬态命令共用请求键。控制库启动时加载客户端标识、请求号及创建时间，单写线程在事务提交后、回复前同步键索引。瞬态判重只读内存，不排队读取控制库。持久重放在授权和指纹校验后比对原命令的关联标识及结果约束，待补写审批同样检查。损坏记录不重执行，不查询当前状态重构历史。
+
 ### 2.6 `auriga-remote-gateway`（[crates/remote-gateway](../../../crates/remote-gateway/Cargo.toml)）
 - **核心职责**：宿主内可动态热插拔启停的免配证书纯协议远程接入网关。管理节点自签名 TLS 凭证（输出 SPKI 公钥指纹供客户端固定，同时支持自定义证书），承载公开协议 WSS 接入与携带设备 JWS 认证头的 `/api/access/v1/blobs`（支持 HTTP `Range` 上传与流式下载）；不托管任何前端静态网页资源。
 - **边界红线**：工作区传递闭包**仅依赖 `auriga-protocol`**；由自身定义极窄后端特征 `RemoteBackend`（仅暴露握手认证转交与 `Blob` 受权流接口），具体实现由顶层 `auriga-node` 绑定 `auriga_control_plane::domain::trust::TrustGate` 注入（见 [安全与威胁模型](../security.md)）。

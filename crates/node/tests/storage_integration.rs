@@ -1326,3 +1326,114 @@ fn list_dir_names(dir: &Path) -> Vec<String> {
     names.sort();
     names
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sess_073_074_ephemeral_keys_do_not_wait_for_sqlite_writer() {
+    use auriga_control_plane::{
+        domain::ops::TwoTierIdempotencyService, ports::control_store::PairedDeviceWrite,
+    };
+    use auriga_protocol::{
+        CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory, SessionListParams,
+        SessionListResult,
+    };
+    let dir = unique_temp_dir("key-index");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("control.db");
+    let open = || Arc::new(SqliteControlStore::open(&path, ControlStoreConfig::default()).unwrap());
+    let store = open();
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    seed_receipt_keys(&store, now);
+    store.shutdown().unwrap();
+    let store = open();
+    let svc = TwoTierIdempotencyService::new(store.clone());
+    let (start, blocked) = std::sync::mpsc::sync_channel(1);
+    let (release, resume) = std::sync::mpsc::sync_channel(1);
+    let writer = store.clone();
+    let task = std::thread::spawn(move || {
+        writer.approve_or_repair_device_record(
+            PairedDeviceWrite {
+                device_id: "device".into(),
+                role: "client".into(),
+                public_key_b64: "pk".into(),
+                push_target_id: None,
+                updated_at_ms: now,
+            },
+            Box::new(move |n| {
+                start.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(15)).unwrap();
+                Ok(format!("signed-{n}"))
+            }),
+        )
+    });
+    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+    let query = CommandPayload::SessionList(SessionListParams {
+        include_archived: false,
+    });
+    let ok = CommandOutcome::Ok {
+        response: CommandResponse::SessionList(SessionListResult { sessions: vec![] }),
+    };
+    let checked = tokio::time::timeout(Duration::from_secs(2), async {
+        assert_eq!(
+            svc.execute("owner", "a", &query, || async { ok.clone() })
+                .await,
+            ok
+        );
+        assert_eq!(
+            svc.execute("owner", "a", &query, || async { panic!("duplicate") })
+                .await,
+            ok
+        );
+        assert!(matches!(
+            svc.execute("owner", "b", &query, || async { panic!("conflict") })
+                .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+    })
+    .await;
+    release.send(()).unwrap();
+    task.join().unwrap().unwrap();
+    checked.expect("ephemeral commands bypass writer queue");
+    assert!(!store.has_persistent_key("owner", "a", now, 100).unwrap());
+    assert!(store.has_persistent_key("owner", "c", now, 100).unwrap());
+    store
+        .rotate_node_identity_and_clear_paired_devices("rotated", "fingerprint", now)
+        .unwrap();
+    assert!(!store.has_persistent_key("owner", "c", now, 100).unwrap());
+    store.shutdown().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn seed_receipt_keys(store: &SqliteControlStore, now: i64) {
+    use auriga_control_plane::ports::control_store::Receipt;
+    use auriga_protocol::SessionMutationAck;
+    let row = |key: &str| PersistentIdempotencyEntry {
+        client_id: "owner".into(),
+        request_id: key.into(),
+        created_at_ms: now,
+        fingerprint: "fp".into(),
+        receipt: Receipt::SessionRename(SessionMutationAck {
+            session_id: "s".into(),
+        }),
+    };
+    for key in ["b", "c", "a"] {
+        store
+            .record_persistent_idempotency(row(key), 2, now - 1)
+            .unwrap();
+    }
+    assert!(!store.has_persistent_key("owner", "a", now, 100).unwrap());
+    assert!(store.has_persistent_key("owner", "b", now, 100).unwrap());
+    assert!(
+        !store
+            .has_persistent_key("owner", "b", now + 100, 100)
+            .unwrap()
+    );
+}

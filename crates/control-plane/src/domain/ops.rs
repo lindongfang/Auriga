@@ -687,19 +687,31 @@ impl TwoTierIdempotencyService {
                 }
                 return ConnectionIdempotencyWindow::conflict_outcome();
             }
-            return self.replay_unpersisted_approval(approval, now_ms).await;
+            return self
+                .replay_unpersisted_approval(approval, command, now_ms)
+                .await;
         }
 
-        // 同一扩展命令族的状态与变更共用请求标识，必须同时检查两个窗口。
+        // 授权和在途协调已完成。瞬态操作只读键索引，不向持久库发起预检。
         let extension = matches!(command, CommandPayload::ReadOnlyExtension(_));
-        if (extension || matches!(durability, CommandDurability::Ephemeral))
-            && let Some(hit) = self.check_ephemeral(client_id, request_id, &fingerprint)
-        {
+        if durability == CommandDurability::Ephemeral {
+            match self.control_store.has_persistent_key(
+                client_id,
+                request_id,
+                now_ms,
+                self.persistent_window_ms,
+            ) {
+                Ok(true) => return ConnectionIdempotencyWindow::conflict_outcome(),
+                Ok(false) => {}
+                Err(_) => return unavailable_outcome("回执索引暂不可用"),
+            }
+        }
+        if let Some(hit) = self.check_ephemeral(client_id, request_id, &fingerprint) {
             return hit;
         }
-        if (extension || matches!(durability, CommandDurability::Persistent))
+        if durability == CommandDurability::Persistent
             && let Some(hit) = self
-                .check_persistent(client_id, request_id, &fingerprint, now_ms, Some(command))
+                .check_persistent(client_id, request_id, &fingerprint, now_ms, command)
                 .await
         {
             return hit;
@@ -792,11 +804,18 @@ impl TwoTierIdempotencyService {
     async fn replay_unpersisted_approval(
         &self,
         approval: UnpersistedApproval,
+        command: &CommandPayload,
         now_ms: i64,
     ) -> CommandOutcome {
         let (client_id, request_id) = &approval.key;
         let persisted = match self
-            .check_persistent(client_id, request_id, &approval.fingerprint, now_ms, None)
+            .check_persistent(
+                client_id,
+                request_id,
+                &approval.fingerprint,
+                now_ms,
+                command,
+            )
             .await
         {
             None => self
@@ -810,7 +829,18 @@ impl TwoTierIdempotencyService {
                 )
                 .await
                 .is_none(),
-            Some(recorded) => recorded == approval.outcome,
+            Some(CommandOutcome::Err {
+                category: ContractErrorCategory::InternalUnavailable,
+                ..
+            }) => false,
+            Some(recorded) if recorded == approval.outcome => true,
+            Some(
+                recorded @ CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                },
+            ) => return recorded,
+            Some(_) => return Receipt::Unavailable.replay(),
         };
         if persisted && let Ok(mut pending) = self.unpersisted_approvals.lock() {
             pending.retain(|candidate| candidate.key != approval.key);
@@ -856,7 +886,7 @@ impl TwoTierIdempotencyService {
         request_id: &str,
         fingerprint: &str,
         now_ms: i64,
-        command: Option<&CommandPayload>,
+        command: &CommandPayload,
     ) -> Option<CommandOutcome> {
         let store = Arc::clone(&self.control_store);
         let cid = client_id.to_owned();
@@ -875,7 +905,7 @@ impl TwoTierIdempotencyService {
                 Some(ConnectionIdempotencyWindow::conflict_outcome())
             }
             Ok(PersistentIdempotencyLookup::Replay(receipt)) => {
-                Some(if command.is_none_or(|cmd| receipt.matches_command(cmd)) {
+                Some(if receipt.matches_command(command) {
                     receipt.replay()
                 } else {
                     Receipt::Unavailable.replay()
@@ -1001,5 +1031,130 @@ mod receipt_tests {
                 expected
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod hardened_keys {
+    use super::*;
+    use crate::ports::control_store::InMemoryControlStore;
+    use auriga_protocol::{EmptyCommandParams, SessionMutationAck, SessionRenameParams};
+
+    fn rename() -> CommandPayload {
+        CommandPayload::SessionRename(SessionRenameParams {
+            session_id: "A".into(),
+            title: None,
+        })
+    }
+    fn ack(id: &str) -> CommandOutcome {
+        CommandOutcome::Ok {
+            response: CommandResponse::SessionRename(SessionMutationAck {
+                session_id: id.into(),
+            }),
+        }
+    }
+    #[tokio::test]
+    async fn wrong_target_never_replays() {
+        for id in ["B", "", "  "] {
+            let svc = TwoTierIdempotencyService::new(Arc::new(InMemoryControlStore::default()));
+            svc.execute("client", "key", &rename(), || async { ack(id) })
+                .await;
+            let result = svc
+                .execute("client", "key", &rename(), || async {
+                    panic!("redispatched")
+                })
+                .await;
+            assert!(matches!(
+                result,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::ReceiptUnavailable,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn waiter_cancellation_and_per_tier_eviction() {
+        let svc = TwoTierIdempotencyService::with_limits(
+            Arc::new(InMemoryControlStore::default()),
+            1,
+            60_000,
+            1,
+        );
+        let cmd = rename();
+        let query = CommandPayload::HostStatus(EmptyCommandParams {});
+        let (release, blocked) = tokio::sync::oneshot::channel();
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let leader = svc.execute("c", "a", &cmd, || async {
+            ready.send(()).unwrap();
+            blocked.await.unwrap();
+            ack("A")
+        });
+        let other = async {
+            started.await.unwrap();
+            tokio::select! {
+                biased;
+                _=svc.execute("c","a",&cmd,||async{panic!("duplicate")})=>panic!("waiter finished before leader"),
+                ()=std::future::ready(())=>{}
+            }
+            assert_eq!(
+                svc.execute("c", "a", &query, || async { panic!("duplicate") })
+                    .await,
+                ConnectionIdempotencyWindow::conflict_outcome()
+            );
+            release.send(()).unwrap();
+        };
+        assert_eq!(tokio::join!(leader, other).0, ack("A"));
+        let run = || async { ack("A") };
+        let inspect = || async { unsupported_query() };
+        svc.execute("c", "b", &cmd, run).await;
+        assert_eq!(
+            svc.execute("c", "a", &query, inspect).await,
+            unsupported_query()
+        );
+        svc.execute("c", "z", &query, inspect).await;
+        assert_eq!(svc.execute("c", "a", &cmd, run).await, ack("A"));
+    }
+
+    fn unsupported_query() -> CommandOutcome {
+        CommandOutcome::Err {
+            category: ContractErrorCategory::CapabilityUnsupported,
+            message: "unsupported".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn cross_window_conflicts_in_both_directions() {
+        let store = Arc::new(InMemoryControlStore::default());
+        let svc = TwoTierIdempotencyService::new(store.clone());
+        let query = CommandPayload::HostStatus(EmptyCommandParams {});
+        let run = || async { ack("A") };
+        assert_eq!(svc.execute("client", "p", &rename(), run).await, ack("A"));
+        assert_eq!(
+            svc.execute("client", "e", &query, || async { unsupported_query() })
+                .await,
+            unsupported_query()
+        );
+        let conflict = ConnectionIdempotencyWindow::conflict_outcome();
+        let a = svc
+            .execute("client", "p", &query, || async {
+                panic!("cross-window query dispatched")
+            })
+            .await;
+        let b = svc
+            .execute("client", "e", &rename(), || async {
+                panic!("cross-window write dispatched")
+            })
+            .await;
+        assert_eq!((a, b), (conflict.clone(), conflict.clone()));
+        let new = TwoTierIdempotencyService::new(store);
+        assert_eq!(new.execute("client", "p", &query, run).await, conflict);
+        assert_eq!(new.execute("client", "e", &rename(), run).await, ack("A"));
+        assert_eq!(
+            new.execute("other", "p", &query, || async { unsupported_query() })
+                .await,
+            unsupported_query()
+        );
     }
 }

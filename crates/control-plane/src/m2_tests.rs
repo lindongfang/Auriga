@@ -82,6 +82,7 @@ struct FaultyControlStore {
     workspace_reads: recovery_tests::ReadProbe,
     fail_session_read: AtomicBool,
     lifecycle: recovery_lifecycle::LifecycleHooks,
+    corrupt_approval: AtomicUsize,
     fail_idempotency_check: AtomicBool,
     fail_idempotency_write_once: AtomicBool,
     fail_approval_audit: AtomicBool,
@@ -102,6 +103,7 @@ impl FaultyControlStore {
             workspace_reads: recovery_tests::ReadProbe::default(),
             fail_session_read: AtomicBool::new(false),
             lifecycle: recovery_lifecycle::LifecycleHooks::default(),
+            corrupt_approval: AtomicUsize::new(0),
             fail_idempotency_check: AtomicBool::new(false),
             fail_idempotency_write_once: AtomicBool::new(false),
             fail_approval_audit: AtomicBool::new(false),
@@ -199,6 +201,18 @@ impl ControlStore for FaultyControlStore {
             .bind_native_session_id(session_id, native_session_id, updated_at_ms)
     }
 
+    fn has_persistent_key(
+        &self,
+        client: &str,
+        request: &str,
+        now: i64,
+        window: i64,
+    ) -> Result<bool, ControlStoreError> {
+        if self.fail_idempotency_check.load(Ordering::SeqCst) {
+            return Err(ControlStoreError::Unavailable("index".into()));
+        }
+        self.inner.has_persistent_key(client, request, now, window)
+    }
     fn check_persistent_idempotency(
         &self,
         client_id: &str,
@@ -207,6 +221,16 @@ impl ControlStore for FaultyControlStore {
         now_ms: i64,
         window_ms: i64,
     ) -> Result<PersistentIdempotencyLookup, ControlStoreError> {
+        let fault = self.corrupt_approval.load(Ordering::SeqCst);
+        if request_id == "dec-ok" && fault != 0 {
+            return Ok(PersistentIdempotencyLookup::Replay(
+                crate::ports::control_store::Receipt::ApprovalDecide(ApprovalDecidedResult {
+                    session_id: self.list_sessions(false).unwrap()[0].session_id.clone(),
+                    approval_id: if fault == 1 { "other" } else { "appr-audit-1" }.into(),
+                    applied: fault == 1,
+                }),
+            ));
+        }
         if self.fail_idempotency_check.load(Ordering::SeqCst) {
             return Err(ControlStoreError::Unavailable(
                 "injected idempotency failure".to_owned(),
@@ -1166,6 +1190,26 @@ fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
         Err(ControlStoreError::AlreadyExists(_))
     ));
     assert_eq!(store.list_approval_audits("sess-1"), Ok(vec![bad_sub, rec]));
+}
+
+#[tokio::test]
+async fn sess_074_index_failure_does_not_dispatch() {
+    let store = Arc::new(FaultyControlStore::new());
+    store.fail_idempotency_check.store(true, Ordering::SeqCst);
+    let svc = crate::domain::ops::TwoTierIdempotencyService::new(store);
+    let cmd = CommandPayload::HostStatus(EmptyCommandParams {});
+    let result = svc
+        .execute("client", "key", &cmd, || async {
+            panic!("unexpected dispatch")
+        })
+        .await;
+    assert!(matches!(
+        result,
+        CommandOutcome::Err {
+            category: ContractErrorCategory::InternalUnavailable,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]
@@ -2421,6 +2465,24 @@ async fn assert_applied_approval_replays_after_store_write_failure(
         response: CommandResponse::ApprovalDecide(result)
     } if result.applied));
     assert!(!env.store.fail_idempotency_write_once.load(Ordering::SeqCst));
+    for corrupt in [1, 2] {
+        env.store.corrupt_approval.store(corrupt, Ordering::SeqCst);
+        let writes = env.store.persistent_record_calls.load(Ordering::SeqCst);
+        rem.send(request.clone()).await;
+        let result = rem.recv_cmd_outcome("dec-ok").await;
+        assert!(matches!(
+            result,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::ReceiptUnavailable,
+                ..
+            }
+        ));
+        assert_eq!(
+            env.store.persistent_record_calls.load(Ordering::SeqCst),
+            writes
+        );
+    }
+    env.store.corrupt_approval.store(0, Ordering::SeqCst);
 
     env.store
         .fail_idempotency_check

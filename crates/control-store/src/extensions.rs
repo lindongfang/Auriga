@@ -54,13 +54,13 @@ pub(super) enum Request {
     Clear(Reply<()>),
 }
 impl Request {
-    pub(super) fn run(self, c: &mut Connection) {
+    pub(super) fn run(self, c: &mut Connection, keys: &super::ReceiptKeys) {
         match self {
             Self::Read(id, r) => {
                 let _ = r.send(read(c, &id).map_err(|e| map_unavailable(&e)));
             }
             Self::Change(m, r) => {
-                let _ = r.send(change(c, &m));
+                let _ = r.send(change(c, &m, keys));
             }
             Self::Enqueue(event, kind, targets, r) => {
                 let _ = r.send(enqueue(c, &event, kind, &targets).map_err(|e| map_unavailable(&e)));
@@ -72,7 +72,7 @@ impl Request {
                 let _ = r.send(finish(c, &id, &item, ok, now).map_err(|e| map_unavailable(&e)));
             }
             Self::Clear(r) => {
-                let _ = r.send(clear(c).map_err(|e| map_unavailable(&e)));
+                let _ = r.send(clear(c, keys));
             }
         }
     }
@@ -104,14 +104,17 @@ fn finish(c: &Connection, id: &str, item: &Item, accepted: bool, now: i64) -> ru
     Ok(())
 }
 
-fn clear(c: &mut Connection) -> rusqlite::Result<()> {
-    let tx = c.transaction()?;
-    tx.execute_batch(
-        "DELETE FROM extension_policy;
-        DELETE FROM extension_publication;
-        DELETE FROM command_idempotency WHERE kind='ReadOnlyExtension';",
+fn clear(c: &mut Connection, keys: &super::ReceiptKeys) -> Result<(), Error> {
+    let tx = c.transaction().map_err(|e| map_unavailable(&e))?;
+    tx.execute_batch("DELETE FROM extension_policy; DELETE FROM extension_publication;")
+        .map_err(|e| map_unavailable(&e))?;
+    let removed = super::delete_keys(
+        &tx,
+        "DELETE FROM command_idempotency WHERE kind='ReadOnlyExtension'",
+        [],
     )?;
-    tx.commit()
+    tx.commit().map_err(|e| map_unavailable(&e))?;
+    keys.publish(removed, None)
 }
 
 fn read(c: &Connection, id: &str) -> rusqlite::Result<Policy> {
@@ -141,7 +144,11 @@ fn read(c: &Connection, id: &str) -> rusqlite::Result<Policy> {
     )?;
     Ok(policy)
 }
-fn change(c: &mut Connection, m: &Mutation) -> Result<(u32, u32), Error> {
+fn change(
+    c: &mut Connection,
+    m: &Mutation,
+    keys: &super::ReceiptKeys,
+) -> Result<(u32, u32), Error> {
     let tx = c.transaction().map_err(|e| map_unavailable(&e))?;
     let exists = || {
         tx.query_row("SELECT EXISTS(SELECT 1 FROM command_idempotency WHERE client_id=?1 AND request_id=?2 AND created_at_ms>?3)",params![m.receipt.client_id,m.receipt.request_id,m.prune_before_ms],|r|r.get::<_,bool>(0)).map_err(|e|map_unavailable(&e))
@@ -187,11 +194,13 @@ fn change(c: &mut Connection, m: &Mutation) -> Result<(u32, u32), Error> {
     }
     *pending = current.pending;
     *failures = current.failures;
-    write_idempotency(&tx, &receipt, m.max_per_client, m.prune_before_ms)?;
+    let (removed, inserted) =
+        write_idempotency(&tx, &receipt, m.max_per_client, m.prune_before_ms)?;
     if !exists()? {
         return Err(Error::Unavailable("无法保留操作回执".into()));
     }
     tx.commit().map_err(|e| map_unavailable(&e))?;
+    keys.publish(removed, inserted.then_some(&receipt))?;
     Ok((current.pending, current.failures))
 }
 fn enqueue(
@@ -311,13 +320,16 @@ mod tests {
     #[test]
     fn roext_004_012_rollback_does_not_lose_pending_or_publish_partially() {
         let mut c = fixture();
-        change(&mut c, &update("a", 1, true)).unwrap();
-        change(&mut c, &update("b", 1, true)).unwrap();
+        let keys = crate::ReceiptKeys::load(&c).unwrap();
+        change(&mut c, &update("a", 1, true), &keys).unwrap();
+        change(&mut c, &update("b", 1, true), &keys).unwrap();
         let targets = [("a".into(), 1), ("b".into(), 1)];
         enqueue(&mut c, "first", 1, &targets).unwrap();
         c.execute_batch("CREATE TRIGGER fault BEFORE INSERT ON command_idempotency BEGIN SELECT RAISE(ABORT,'fault');END;
 CREATE TRIGGER full_disk BEFORE INSERT ON extension_delivery WHEN NEW.id='b' BEGIN SELECT RAISE(ABORT,'fault');END;").unwrap();
-        assert!(change(&mut c, &update("a", 2, false)).is_err());
+        assert!(change(&mut c, &update("a", 2, false), &keys).is_err());
+        assert!(keys.contains("local:owner", "a-1", 101, 100).unwrap());
+        assert!(!keys.contains("local:owner", "a-2", 101, 100).unwrap());
         assert!(enqueue(&mut c, "second", 1, &targets).is_err());
         let state = read(&c, "a").unwrap();
         assert_eq!(state.revision, 1);
@@ -330,11 +342,12 @@ CREATE TRIGGER full_disk BEFORE INSERT ON extension_delivery WHEN NEW.id='b' BEG
     #[test]
     fn cstr_013_receipt_failure_rolls_back_policy() {
         let mut c = fixture();
+        let keys = crate::ReceiptKeys::load(&c).unwrap();
         c.execute_batch("CREATE TRIGGER reject_receipt BEFORE INSERT ON command_idempotency BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
-        assert!(change(&mut c, &update("a", 1, true)).is_err());
+        assert!(change(&mut c, &update("a", 1, true), &keys).is_err());
         assert_eq!(read(&c, "a").unwrap(), Policy::default());
         c.execute_batch("DROP TRIGGER reject_receipt;").unwrap();
-        change(&mut c, &update("a", 1, true)).unwrap();
+        change(&mut c, &update("a", 1, true), &keys).unwrap();
         let raw: String = c
             .query_row("SELECT payload FROM command_idempotency", [], |row| {
                 row.get(0)
@@ -351,14 +364,23 @@ CREATE TRIGGER full_disk BEFORE INSERT ON extension_delivery WHEN NEW.id='b' BEG
         ));
     }
     #[test]
+    fn cleared_extension_keys_are_reusable() {
+        let mut c = fixture();
+        let keys = crate::ReceiptKeys::load(&c).unwrap();
+        change(&mut c, &update("a", 1, true), &keys).unwrap();
+        clear(&mut c, &keys).unwrap();
+        assert!(!keys.contains("local:owner", "a-1", 101, 100).unwrap());
+    }
+    #[test]
     fn roext_005_007_014_snapshot_cannot_expand_on_grant_or_duplicate() {
         let mut c = fixture();
+        let keys = crate::ReceiptKeys::load(&c).unwrap();
         for id in ["a", "b", "c"] {
-            change(&mut c, &update(id, 1, true)).unwrap();
+            change(&mut c, &update(id, 1, true), &keys).unwrap();
         }
         let frozen = [("b".into(), 1), ("c".into(), 1)];
-        change(&mut c, &update("b", 2, false)).unwrap();
-        change(&mut c, &update("b", 3, true)).unwrap();
+        change(&mut c, &update("b", 2, false), &keys).unwrap();
+        change(&mut c, &update("b", 3, true), &keys).unwrap();
         enqueue(&mut c, "old", 1, &frozen).unwrap();
         let all = [("a".into(), 1), ("b".into(), 3), ("c".into(), 1)];
         enqueue(&mut c, "old", 1, &all).unwrap();
@@ -366,7 +388,8 @@ CREATE TRIGGER full_disk BEFORE INSERT ON extension_delivery WHEN NEW.id='b' BEG
         assert_eq!(read(&c, "a").unwrap().pending, 1);
         assert_eq!(read(&c, "b").unwrap().pending, 1);
         assert_eq!(read(&c, "c").unwrap().pending, 2);
-        change(&mut c, &update("c", 2, false)).unwrap();
+        change(&mut c, &update("c", 2, false), &keys).unwrap();
+        assert!(keys.contains("local:owner", "c-2", 101, 100).unwrap());
         assert_eq!(read(&c, "c").unwrap().pending, 0);
         assert_eq!(read(&c, "a").unwrap().pending, 1);
     }

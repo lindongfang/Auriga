@@ -137,6 +137,17 @@ impl ControlStore for SqliteControlStore {
             .map(port_session_record)
             .map_err(port_control_store_error)
     }
+    fn has_persistent_key(
+        &self,
+        client: &str,
+        request: &str,
+        now: i64,
+        window: i64,
+    ) -> Result<bool, ControlStoreError> {
+        self.0
+            .has_persistent_key(client, request, now, window)
+            .map_err(port_control_store_error)
+    }
     fn check_persistent_idempotency(
         &self,
         client_id: &str,

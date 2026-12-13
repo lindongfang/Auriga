@@ -34,34 +34,127 @@ impl std::fmt::Debug for Receipt {
         f.write_str("Receipt(..)")
     }
 }
+fn extension_matches(
+    r: &wire::ExtensionStatus,
+    revision: Option<i64>,
+    p: &wire::ExtensionCommand,
+) -> bool {
+    use wire::ExtensionOp as Op;
+    !r.extension_id.trim().is_empty()
+        && r.extension_id == p.extension_id
+        && !r.version.trim().is_empty()
+        && revision.is_none_or(|n| n > 0)
+        && (r.enabled || r.grants.is_empty())
+        && !r.subscriptions.contains(&wire::ExtensionKind::Unknown)
+        && r.grants.iter().all(|k| r.subscriptions.contains(k))
+        && match (p.operation, p.kind) {
+            (Op::Enable, None) => r.enabled,
+            (Op::Disable, None) => !r.enabled && r.pending == 0 && r.failures == 0,
+            (Op::Grant, Some(k)) => r.grants.contains(&k),
+            (Op::Revoke, Some(k)) => r.subscriptions.contains(&k) && !r.grants.contains(&k),
+            _ => false,
+        }
+}
+
 impl Receipt {
     pub(crate) fn matches_command(&self, command: &wire::CommandPayload) -> bool {
-        use wire::CommandPayload as Cmd;
-        match self {
-            Self::SessionCreate(..) => matches!(command, Cmd::SessionCreate(_)),
-            Self::SessionRename(..) => matches!(command, Cmd::SessionRename(_)),
-            Self::SessionConfigUpdate(..) => matches!(command, Cmd::SessionConfigUpdate(_)),
-            Self::SessionPrompt(..) => matches!(command, Cmd::SessionPrompt(_)),
-            Self::SessionCancel(..) => matches!(command, Cmd::SessionCancel(_)),
-            Self::SessionSteer(..) => matches!(command, Cmd::SessionSteer(_)),
-            Self::SessionFork(..) => matches!(command, Cmd::SessionFork(_)),
-            Self::SessionRevert(..) => matches!(command, Cmd::SessionRevert(_)),
-            Self::SessionReview(..) => matches!(command, Cmd::SessionReview(_)),
-            Self::SessionArchive(..) => matches!(command, Cmd::SessionArchive(_)),
-            Self::SessionDeleteHard(..) => matches!(command, Cmd::SessionDeleteHard(_)),
-            Self::ExternalSessionPrompt(..) => matches!(command, Cmd::ExternalSessionPrompt(_)),
-            Self::ApprovalDecide(..) => matches!(command, Cmd::ApprovalDecide(_)),
-            Self::ElicitationRespond(..) => matches!(command, Cmd::ElicitationRespond(_)),
-            Self::DeviceApprove(..) => matches!(command, Cmd::DeviceApprove(_)),
-            Self::DeviceRevoke(..) => matches!(command, Cmd::DeviceRevoke(_)),
-            Self::PairingRequestDecide(..) => matches!(command, Cmd::PairingRequestDecide(_)),
-            Self::PushTargetRegister(..) => matches!(command, Cmd::PushTargetRegister(_)),
-            Self::PushTargetUnregister(..) => matches!(command, Cmd::PushTargetUnregister(_)),
-            Self::ReadOnlyExtension(..) => matches!(command, Cmd::ReadOnlyExtension(_)),
-            Self::Failure { extension, .. } => {
+        use wire::{
+            CommandPayload as Cmd, ElicitationCardStatus as Card, PairingRequestStatusWire as Pair,
+        };
+        let id = |s: &str| !s.trim().is_empty();
+        let same = |a: &str, b: &str| id(a) && a == b;
+        match (self, command) {
+            (Self::SessionCreate(r), Cmd::SessionCreate(_)) => id(&r.session_id),
+            (Self::SessionRename(r), Cmd::SessionRename(p)) => same(&r.session_id, &p.session_id),
+            (Self::SessionConfigUpdate(r), Cmd::SessionConfigUpdate(p)) => {
+                same(&r.session_id, &p.session_id)
+            }
+            (Self::SessionPrompt(r), Cmd::SessionPrompt(p)) => {
+                same(&r.session_id, &p.session_id) && id(&r.run_id)
+            }
+            (Self::SessionCancel(r), Cmd::SessionCancel(_)) => r.accepted,
+            (Self::SessionSteer(r), Cmd::SessionSteer(p)) => {
+                same(&r.session_id, &p.session_id) && id(&r.run_id) && id(&r.turn_id)
+            }
+            (Self::SessionFork(r), Cmd::SessionFork(p)) => {
+                same(&r.source_session_id, &p.session_id)
+                    && id(&r.forked_session_id)
+                    && r.forked_session_id != p.session_id
+            }
+            (Self::SessionRevert(r), Cmd::SessionRevert(p)) => {
+                same(&r.session_id, &p.session_id)
+                    && r.reverted_to_turn_index == p.before_turn_index
+                    && r.filesystem_unchanged
+            }
+            (Self::SessionReview(r), Cmd::SessionReview(p)) => {
+                same(&r.session_id, &p.session_id) && id(&r.run_id)
+            }
+            (Self::SessionArchive(r), Cmd::SessionArchive(p)) => {
+                same(&r.session_id, &p.session_id) && r.archived == p.archived
+            }
+            (Self::SessionDeleteHard(r), Cmd::SessionDeleteHard(p)) => {
+                same(&r.session_id, &p.session_id)
+                    && r.deleted
+                    && (!r.native_delete_succeeded || r.native_delete_attempted)
+            }
+            (Self::ExternalSessionPrompt(r), Cmd::ExternalSessionPrompt(p)) => {
+                p.text.is_some() == r.run_id.is_some()
+                    && id(&r.session_id)
+                    && r.run_id.as_deref().is_none_or(id)
+            }
+            (Self::ApprovalDecide(r), Cmd::ApprovalDecide(p)) => {
+                same(&r.session_id, &p.session_id)
+                    && same(&r.approval_id, &p.approval_id)
+                    && r.applied
+            }
+            (Self::ElicitationRespond(r), Cmd::ElicitationRespond(p)) => {
+                same(&r.session_id, &p.session_id)
+                    && same(&r.elicitation_id, &p.elicitation_id)
+                    && r.status
+                        == match p.decision {
+                            wire::ElicitationDecisionInput::Cancelled => Card::Cancelled,
+                            wire::ElicitationDecisionInput::Submit { .. }
+                            | wire::ElicitationDecisionInput::UrlAuthCompleted => Card::Submitted,
+                        }
+            }
+            (Self::DeviceApprove(r), Cmd::DeviceApprove(p)) => {
+                same(&r.device_id, &p.device_id)
+                    && r.role == p.role
+                    && r.role != wire::RemotePeerRole::Unknown
+                    && r.auth_generation > 0
+            }
+            (Self::DeviceRevoke(r), Cmd::DeviceRevoke(p)) => {
+                same(&r.device_id, &p.device_id)
+                    && r.revoked == r.auth_generation.is_some()
+                    && r.auth_generation != Some(0)
+            }
+            (Self::PairingRequestDecide(r), Cmd::PairingRequestDecide(p)) => {
+                same(&r.request_id, &p.request_id)
+                    && match (p.approve, r.status, &r.approved_device) {
+                        (true, Pair::Approved, Some(d)) => {
+                            id(&d.device_id)
+                                && d.auth_generation > 0
+                                && d.role != wire::RemotePeerRole::Unknown
+                                && p.granted_role.is_none_or(|role| role == d.role)
+                        }
+                        (false, Pair::Rejected, None) => true,
+                        _ => false,
+                    }
+            }
+            (Self::PushTargetRegister(r), Cmd::PushTargetRegister(p)) => {
+                same(&r.notifier_device_id, &p.notifier_device_id) && id(&r.push_target_id)
+            }
+            (Self::PushTargetUnregister(r), Cmd::PushTargetUnregister(_)) => {
+                r.removed == r.push_target_id.is_some()
+                    && r.push_target_id.as_deref().is_none_or(id)
+            }
+            (Self::ReadOnlyExtension(r, revision), Cmd::ReadOnlyExtension(p)) => {
+                extension_matches(r, *revision, p)
+            }
+            (Self::Failure { extension, .. }, _) => {
                 *extension == matches!(command, Cmd::ReadOnlyExtension(_))
             }
-            Self::Unavailable => false,
+            _ => false,
         }
     }
 
@@ -266,4 +359,243 @@ fn hint_code(message: &str) -> u16 {
 }
 fn hint_message(code: u16) -> &'static str {
     HINTS.get(usize::from(code)).copied().unwrap_or(HINTS[0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Receipt as R;
+    use auriga_protocol::{self as w, CommandPayload as C};
+
+    #[test]
+    fn cstr_017_target_and_required_identifiers() {
+        let sid = || "source".to_string();
+        let generation = w::TimelineGeneration::new(1, 2);
+        let cfg = C::SessionConfigUpdate(w::SessionConfigUpdateParams {
+            session_id: sid(),
+            model: None,
+            permission_mode: None,
+            session_options: std::collections::BTreeMap::new(),
+        });
+        let fork = C::SessionFork(w::SessionForkParams {
+            session_id: sid(),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        });
+        let steer = C::SessionSteer(w::SessionSteerParams {
+            session_id: sid(),
+            text: "turn".into(),
+            attachment_blob_ids: vec![],
+        });
+        let prompt = C::SessionPrompt(w::SessionPromptParams {
+            session_id: sid(),
+            text: "prompt".into(),
+            attachment_blob_ids: vec![],
+            effort: None,
+            turn_options: std::collections::BTreeMap::new(),
+        });
+        let review = C::SessionReview(w::SessionReviewParams {
+            session_id: sid(),
+            target: w::ReviewTargetWire::UncommittedChanges,
+        });
+        for bad in ["", "   ", "other"] {
+            assert!(
+                !R::SessionConfigUpdate(w::SessionMutationAck {
+                    session_id: bad.into()
+                })
+                .matches_command(&cfg)
+            );
+            assert!(
+                !R::SessionFork(w::SessionForkedResult {
+                    generation,
+                    source_session_id: bad.into(),
+                    forked_session_id: "child".into()
+                })
+                .matches_command(&fork)
+            );
+            assert!(
+                !R::SessionPrompt(w::SessionPromptAcceptedResult {
+                    session_id: bad.into(),
+                    run_id: "r".into()
+                })
+                .matches_command(&prompt)
+            );
+            assert!(
+                !R::SessionReview(w::SessionReviewStartedResult {
+                    session_id: bad.into(),
+                    run_id: "r".into(),
+                    generation
+                })
+                .matches_command(&review)
+            );
+        }
+        for bad in ["", " "] {
+            assert!(
+                !R::SessionSteer(w::SessionSteeredResult {
+                    session_id: sid(),
+                    turn_id: bad.into(),
+                    run_id: "run".into()
+                })
+                .matches_command(&steer)
+            );
+            assert!(
+                !R::SessionPrompt(w::SessionPromptAcceptedResult {
+                    session_id: sid(),
+                    run_id: bad.into()
+                })
+                .matches_command(&prompt)
+            );
+        }
+        assert!(
+            !R::SessionFork(w::SessionForkedResult {
+                generation,
+                source_session_id: sid(),
+                forked_session_id: sid()
+            })
+            .matches_command(&fork)
+        );
+    }
+
+    #[test]
+    fn cstr_018_session_combinations() {
+        let id = || "s".to_string();
+        let archive = C::SessionArchive(w::SessionArchiveParams {
+            session_id: id(),
+            archived: true,
+            cleanup_worktree: false,
+        });
+        assert!(
+            !R::SessionArchive(w::SessionArchivedResult {
+                session_id: id(),
+                archived: false
+            })
+            .matches_command(&archive)
+        );
+        let revert = C::SessionRevert(w::SessionRevertParams {
+            session_id: id(),
+            before_turn_index: 3,
+        });
+        assert!(
+            !R::SessionRevert(w::SessionRevertedResult {
+                session_id: id(),
+                generation: w::TimelineGeneration::new(1, 1),
+                reverted_to_turn_index: 2,
+                filesystem_unchanged: true
+            })
+            .matches_command(&revert)
+        );
+        let delete = C::SessionDeleteHard(w::SessionDeleteHardParams {
+            session_id: id(),
+            cleanup_worktree: false,
+        });
+        for (attempted, succeeded, valid) in [
+            (false, true, false),
+            (true, false, true),
+            (false, false, true),
+        ] {
+            assert_eq!(
+                R::SessionDeleteHard(w::SessionDeletedResult {
+                    session_id: id(),
+                    deleted: true,
+                    native_delete_attempted: attempted,
+                    native_delete_succeeded: succeeded
+                })
+                .matches_command(&delete),
+                valid
+            );
+        }
+        let answer = C::ElicitationRespond(w::ElicitationRespondParams {
+            session_id: id(),
+            elicitation_id: "e".into(),
+            decision: w::ElicitationDecisionInput::Cancelled,
+        });
+        for (key, status, valid) in [
+            ("e", w::ElicitationCardStatus::Pending, false),
+            ("other", w::ElicitationCardStatus::Cancelled, false),
+            ("e", w::ElicitationCardStatus::Cancelled, true),
+        ] {
+            assert_eq!(
+                R::ElicitationRespond(w::ElicitationRespondedResult {
+                    session_id: id(),
+                    elicitation_id: key.into(),
+                    status
+                })
+                .matches_command(&answer),
+                valid
+            );
+        }
+    }
+    #[test]
+    fn cstr_018_authority_results() {
+        use w::{PairingRequestStatusWire as Status, RemotePeerRole as Role};
+        let device = |id: &str| w::DeviceApprovedResult {
+            device_id: id.into(),
+            role: Role::Notifier,
+            auth_generation: 1,
+        };
+        let decide = |approve| {
+            C::PairingRequestDecide(w::PairingRequestDecideParams {
+                request_id: "pair".into(),
+                approve,
+                granted_role: approve.then_some(Role::Notifier),
+            })
+        };
+        let result = |status, approved_device| {
+            R::PairingRequestDecide(w::PairingRequestDecidedResult {
+                request_id: "pair".into(),
+                status,
+                approved_device,
+            })
+        };
+        assert!(result(Status::Approved, Some(device("d"))).matches_command(&decide(true)));
+        assert!(!result(Status::Approved, Some(device(" "))).matches_command(&decide(true)));
+        assert!(!result(Status::Approved, None).matches_command(&decide(true)));
+        assert!(!result(Status::Rejected, Some(device("d"))).matches_command(&decide(false)));
+        assert!(result(Status::Rejected, None).matches_command(&decide(false)));
+        let revoke = C::DeviceRevoke(w::DeviceRevokeParams {
+            device_id: "d".into(),
+        });
+        let unregister = C::PushTargetUnregister(w::EmptyCommandParams {});
+        for changed in [true, false] {
+            for present in [true, false] {
+                assert_eq!(
+                    R::DeviceRevoke(w::DeviceRevokeResult {
+                        device_id: "d".into(),
+                        revoked: changed,
+                        auth_generation: present.then_some(2)
+                    })
+                    .matches_command(&revoke),
+                    changed == present
+                );
+                assert_eq!(
+                    R::PushTargetUnregister(w::PushTargetUnregisteredResult {
+                        removed: changed,
+                        push_target_id: present.then(|| "t".into())
+                    })
+                    .matches_command(&unregister),
+                    changed == present
+                );
+            }
+        }
+        let disable = C::ReadOnlyExtension(w::ExtensionCommand {
+            node_id: "node".into(),
+            extension_id: "x".into(),
+            operation: w::ExtensionOp::Disable,
+            kind: None,
+        });
+        let mut status = w::ExtensionStatus {
+            extension_id: "x".into(),
+            version: "1".into(),
+            subscriptions: vec![w::ExtensionKind::TurnCompleted],
+            enabled: false,
+            grants: vec![],
+            pending: 0,
+            received: 0,
+            failures: 0,
+            enqueue_errors: 0,
+        };
+        assert!(R::ReadOnlyExtension(status.clone(), Some(2)).matches_command(&disable));
+        status.grants = status.subscriptions.clone();
+        assert!(!R::ReadOnlyExtension(status, Some(2)).matches_command(&disable));
+    }
 }

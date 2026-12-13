@@ -1815,6 +1815,17 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
         assert!(total >= 4);
         assert_eq!(polluted, 0, "real-time state leaked into command receipts");
     }
+    {
+        let db = rusqlite::Connection::open(&control_path).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE command_idempotency SET payload=?1 WHERE request_id='later-rename'",
+                [r#"{"SessionRename":{"session_id":"PRIVATE-other"}}"#]
+            )
+            .unwrap(),
+            1
+        );
+    }
     let host = HeadlessHost::start(cfg).expect("restart d8 host");
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
     assert_eq!(
@@ -1824,6 +1835,23 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
             .await
             .unwrap()
     );
+    for (title, expected) in [
+        (
+            "receipt-title-c",
+            auriga_protocol::ContractErrorCategory::ReceiptUnavailable,
+        ),
+        (
+            "changed",
+            auriga_protocol::ContractErrorCategory::InvalidRequest,
+        ),
+    ] {
+        let (category, message) = client
+            .send_command_with_id("later-rename", rename(title))
+            .await
+            .unwrap_err();
+        assert_eq!(category, expected);
+        assert!(!message.contains("PRIVATE-other"));
+    }
     let snapshot = client
         .subscribe_watch("after-restart", WatchTopic::SessionsSummary)
         .await

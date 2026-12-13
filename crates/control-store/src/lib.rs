@@ -18,7 +18,9 @@ pub mod extensions;
 mod records;
 use auriga_protocol::ContractErrorCategory;
 mod receipt;
+mod receipt_keys;
 pub use receipt::ApprovedDevice;
+use receipt_keys::{ReceiptKeys, delete_keys};
 mod migrate_receipts;
 pub use records::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
@@ -376,9 +378,23 @@ pub struct SqliteControlStore {
     tx: Mutex<Option<SyncSender<ControlDbRequest>>>,
     writer_handle: Mutex<Option<JoinHandle<()>>>,
     catalog_revision: Arc<AtomicU64>,
+    receipt_keys: Arc<ReceiptKeys>,
 }
 
 impl SqliteControlStore {
+    /// 只查已提交的键，不向专用写线程发送请求。
+    /// # Errors
+    /// 索引不可用时拒绝判重。
+    pub fn has_persistent_key(
+        &self,
+        client: &str,
+        request: &str,
+        now: i64,
+        window: i64,
+    ) -> Result<bool, ControlStoreError> {
+        self.receipt_keys.contains(client, request, now, window)
+    }
+
     /// 以默认支持版本（`v8`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
     ///
     /// # Errors
@@ -431,7 +447,8 @@ impl SqliteControlStore {
 
         let queue_cap = config.queue_capacity.max(1);
         let (tx, rx) = mpsc::sync_channel::<ControlDbRequest>(queue_cap);
-        let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), ControlStoreInitError>>(1);
+        let (init_tx, init_rx) =
+            mpsc::sync_channel::<Result<Arc<ReceiptKeys>, ControlStoreInitError>>(1);
         let thread_db_path = db_path.clone();
         let catalog_revision = Arc::new(AtomicU64::new(0));
         let writer_revision = Arc::clone(&catalog_revision);
@@ -452,7 +469,8 @@ impl SqliteControlStore {
             .map_err(ControlStoreInitError::Io)?;
 
         match init_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(receipt_keys)) => Ok(Self {
+                receipt_keys,
                 db_path,
                 tx: Mutex::new(Some(tx)),
                 writer_handle: Mutex::new(Some(handle)),
@@ -1142,22 +1160,27 @@ fn writer_thread_entry(
     config: ControlStoreConfig,
     supported_version: u32,
     migrations: &[(u32, String)],
-    init_tx: &mpsc::SyncSender<Result<(), ControlStoreInitError>>,
+    init_tx: &mpsc::SyncSender<Result<Arc<ReceiptKeys>, ControlStoreInitError>>,
     rx: &mpsc::Receiver<ControlDbRequest>,
     catalog_revision: &AtomicU64,
 ) {
     let mut conn = match open_exclusive_and_migrate(db_path, config, supported_version, migrations)
     {
-        Ok(c) => {
-            let _ = init_tx.send(Ok(()));
-            c
-        }
+        Ok(c) => c,
         Err(err) => {
             let _ = init_tx.send(Err(err));
             return;
         }
     };
 
+    let Ok(index) = ReceiptKeys::load(&conn) else {
+        let _ = init_tx.send(Err(ControlStoreInitError::Sqlite(
+            "初始化回执索引失败".into(),
+        )));
+        return;
+    };
+    let keys = Arc::new(index);
+    let _ = init_tx.send(Ok(Arc::clone(&keys)));
     while let Ok(req) = rx.recv() {
         // 此线程串行处理两张表的全部读写。先失效，再执行写入，持新版本的读请求
         // 必然排在本次写之后。即使调用方超时或放弃接收结果也不会漏掉失效。
@@ -1173,7 +1196,7 @@ fn writer_thread_entry(
         ) {
             catalog_revision.fetch_add(1, Ordering::Release);
         }
-        if handle_db_request(&mut conn, req) {
+        if handle_db_request(&mut conn, req, &keys) {
             break;
         }
     }
@@ -1464,17 +1487,20 @@ fn map_open_error(err: &rusqlite::Error) -> ControlStoreInitError {
     ControlStoreInitError::Sqlite(err.to_string())
 }
 
-fn handle_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
+fn handle_db_request(conn: &mut Connection, req: ControlDbRequest, keys: &ReceiptKeys) -> bool {
     match req {
         ControlDbRequest::PurgeReceipts(cutoff, reply) => {
             let _ = reply.send(
-                conn.execute(PURGE_BATCH, [cutoff])
-                    .map_err(|e| map_unavailable(&e)),
+                delete_keys(conn, PURGE_BATCH, [cutoff]).and_then(|removed| {
+                    let count = removed.len();
+                    keys.publish(removed, None)?;
+                    Ok(count)
+                }),
             );
             false
         }
         ControlDbRequest::Extension(request) => {
-            request.run(conn);
+            request.run(conn, keys);
             false
         }
         ControlDbRequest::Readiness { reply } => {
@@ -1543,11 +1569,11 @@ fn handle_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
             let _ = reply.send(Ok(()));
             true
         }
-        other => handle_m2_db_request(conn, other),
+        other => handle_m2_db_request(conn, other, keys),
     }
 }
 
-fn handle_m2_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
+fn handle_m2_db_request(conn: &mut Connection, req: ControlDbRequest, keys: &ReceiptKeys) -> bool {
     match req {
         ControlDbRequest::CheckPersistentIdempotency {
             client_id,
@@ -1559,6 +1585,7 @@ fn handle_m2_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
         } => {
             let _ = reply.send(exec_check_persistent_idempotency(
                 conn,
+                keys,
                 &client_id,
                 &request_id,
                 &fingerprint,
@@ -1574,6 +1601,7 @@ fn handle_m2_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
         } => {
             let _ = reply.send(exec_record_persistent_idempotency(
                 conn,
+                keys,
                 &entry,
                 max_per_client,
                 prune_before_ms,
@@ -1597,6 +1625,20 @@ fn handle_m2_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
         }
         ControlDbRequest::ListApprovalAudits { session_id, reply } => {
             let _ = reply.send(exec_list_approval_audits(conn, &session_id));
+        }
+        ControlDbRequest::RotateNodeIdentityAndClearPairedDevices {
+            new_node_id,
+            new_fingerprint,
+            now_ms,
+            reply,
+        } => {
+            let _ = reply.send(exec_rotate_node_identity_and_clear_paired_devices(
+                conn,
+                keys,
+                &new_node_id,
+                &new_fingerprint,
+                now_ms,
+            ));
         }
         other => return handle_m2_3_db_request(conn, other),
     }
@@ -1644,19 +1686,6 @@ fn handle_m2_3_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool 
                 conn,
                 &default_node_id,
                 &default_fingerprint,
-                now_ms,
-            ));
-        }
-        ControlDbRequest::RotateNodeIdentityAndClearPairedDevices {
-            new_node_id,
-            new_fingerprint,
-            now_ms,
-            reply,
-        } => {
-            let _ = reply.send(exec_rotate_node_identity_and_clear_paired_devices(
-                conn,
-                &new_node_id,
-                &new_fingerprint,
                 now_ms,
             ));
         }
@@ -2162,6 +2191,7 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
 
 fn exec_check_persistent_idempotency(
     conn: &mut Connection,
+    keys: &ReceiptKeys,
     client_id: &str,
     request_id: &str,
     fingerprint: &str,
@@ -2207,6 +2237,7 @@ fn exec_check_persistent_idempotency(
         )
         .map_err(|e| map_unavailable(&e))?;
         tx.commit().map_err(|e| map_unavailable(&e))?;
+        keys.publish(vec![(client_id.into(), request_id.into())], None)?;
         return Ok(PersistentIdempotencyLookup::Fresh);
     }
 
@@ -2221,30 +2252,31 @@ fn exec_check_persistent_idempotency(
 
 fn exec_record_persistent_idempotency(
     conn: &mut Connection,
+    keys: &ReceiptKeys,
     entry: &PersistentIdempotencyEntry,
     max_per_client: usize,
     prune_before_ms: i64,
 ) -> Result<(), ControlStoreError> {
     let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
 
-    write_idempotency(&tx, entry, max_per_client, prune_before_ms)?;
+    let (removed, inserted) = write_idempotency(&tx, entry, max_per_client, prune_before_ms)?;
     tx.commit().map_err(|e| map_unavailable(&e))?;
-    Ok(())
+    keys.publish(removed, inserted.then_some(entry))
 }
 
+type KeyChanges = (Vec<(String, String)>, bool);
 fn write_idempotency(
     tx: &rusqlite::Transaction,
     entry: &PersistentIdempotencyEntry,
     max_per_client: usize,
     prune_before_ms: i64,
-) -> Result<(), ControlStoreError> {
+) -> Result<KeyChanges, ControlStoreError> {
     if !entry.receipt.valid() {
         return Err(ControlStoreError::InvalidInput("回执字段非法".into()));
     }
     let payload = serde_json::to_string(&entry.receipt)
         .map_err(|_| ControlStoreError::InvalidInput("回执编码失败".into()))?;
-    tx.execute(PURGE_BATCH, [prune_before_ms])
-        .map_err(|e| map_unavailable(&e))?;
+    let mut removed = delete_keys(tx, PURGE_BATCH, [prune_before_ms])?;
     tx.execute(
         "DELETE FROM command_idempotency
          WHERE client_id=?1 AND request_id=?2 AND created_at_ms<=?3",
@@ -2268,7 +2300,7 @@ fn write_idempotency(
         .map_err(|e| map_unavailable(&e))?;
     if let Some(same) = previous {
         return if same {
-            Ok(())
+            Ok((removed, false))
         } else {
             Err(ControlStoreError::AlreadyExists("回执冲突".into()))
         };
@@ -2290,7 +2322,8 @@ fn write_idempotency(
 
     // 3. 按单客户端条数上限淘汰最旧条目（与内存端 created_at_ms ASC, request_id ASC 淘汰序严格一致）。
     let cap = i64::try_from(max_per_client.max(1)).unwrap_or(i64::MAX);
-    tx.execute(
+    let evicted = delete_keys(
+        tx,
         "DELETE FROM command_idempotency
          WHERE client_id = ?1
            AND request_id IN (
@@ -2301,10 +2334,10 @@ fn write_idempotency(
              LIMIT -1 OFFSET ?2
            )",
         params![entry.client_id, cap],
-    )
-    .map_err(|e| map_unavailable(&e))?;
-
-    Ok(())
+    )?;
+    let retained = !evicted.iter().any(|(_, r)| r == &entry.request_id);
+    removed.extend(evicted);
+    Ok((removed, retained))
 }
 fn exec_record_approval_audit(
     conn: &mut Connection,
@@ -2627,6 +2660,7 @@ fn exec_get_or_init_node_identity(
 
 fn exec_rotate_node_identity_and_clear_paired_devices(
     conn: &mut Connection,
+    keys: &ReceiptKeys,
     new_node_id: &str,
     new_fingerprint: &str,
     now_ms: i64,
@@ -2652,6 +2686,7 @@ fn exec_rotate_node_identity_and_clear_paired_devices(
     )
     .map_err(|e| map_unavailable(&e))?;
     tx.commit().map_err(|e| map_unavailable(&e))?;
+    keys.clear()?;
     Ok(NodeIdentityRecord {
         node_id: new_node_id.to_owned(),
         identity_fingerprint: new_fingerprint.to_owned(),

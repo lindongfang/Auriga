@@ -378,3 +378,26 @@ for (const width of [1280, 390]) {
     });
   });
 }
+
+test("PROT-062 fresh request ids across workbench launches", async ({ page }) => {
+  const ids = new Set(["wb-1"]);
+  for (const fallback of [false, true]) {
+    if (fallback) await page.addInitScript(() =>
+      Object.defineProperty(crypto, "randomUUID", { value: undefined }));
+    for (let launch = 0; launch < 2; launch++) {
+      await page.goto("/?multinode=1");
+      await select(page, "sess-beta");
+      await page.getByTestId("sidebar-header-new-session").click();
+      await page.getByTestId("new-session-dir-input").fill("D:/Workspace/Auriga");
+      await page.getByTestId("new-session-title-input").fill(fallback ? "另一配置" : "相同配置");
+      await page.getByTestId("new-session-submit").click();
+      await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+      const calls = await page.evaluate(() => window.__aurigaMockHost!.getCommandCalls());
+      expect(calls.filter(c => c.action === "session_create")).toHaveLength(1);
+      for (const call of calls) {
+        expect(ids.has(call.requestId)).toBe(false);
+        ids.add(call.requestId);
+      }
+    }
+  }
+});

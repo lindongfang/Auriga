@@ -11031,6 +11031,15 @@ mod cp01_session_init_config_tests {
             bind()
         }
 
+        fn has_persistent_key(
+            &self,
+            client: &str,
+            request: &str,
+            now: i64,
+            window: i64,
+        ) -> Result<bool, ControlStoreError> {
+            self.inner.has_persistent_key(client, request, now, window)
+        }
         fn check_persistent_idempotency(
             &self,
             client_id: &str,
@@ -13924,6 +13933,15 @@ mod cp01_session_init_config_tests {
             ) -> Result<SessionRecord, ControlStoreError> {
                 self.inner
                     .bind_native_session_id(session_id, native_session_id, updated_at_ms)
+            }
+            fn has_persistent_key(
+                &self,
+                client: &str,
+                request: &str,
+                now: i64,
+                window: i64,
+            ) -> Result<bool, ControlStoreError> {
+                self.inner.has_persistent_key(client, request, now, window)
             }
             fn check_persistent_idempotency(
                 &self,
