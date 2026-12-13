@@ -718,6 +718,9 @@ enum ActorCommand {
         update: Arc<ConfigUpdate>,
         reply: oneshot::Sender<Result<(), ContractErrorCategory>>,
     },
+    RefreshFork {
+        reply: oneshot::Sender<()>,
+    },
     InspectForFork {
         reply: oneshot::Sender<Result<(String, HarnessCapabilities), ContractErrorCategory>>,
     },
@@ -1318,6 +1321,24 @@ impl ActorContext {
         }
     }
 
+    // 只收窄本次操作，避免用冷态未协商字段覆盖其他能力。
+    fn refresh_denial(&mut self, field: fn(&mut HarnessCapabilities) -> &mut bool) {
+        let spec = HarnessLaunchSpec {
+            harness_id: self.harness_id.clone(),
+            workspace_path: self.workspace_path.clone(),
+            root_session_id: Some(self.session_id.clone()),
+        };
+        if let Some(mut current) = self
+            .harness_port
+            .capabilities_for_binding(spec, self.native_session_id.as_deref())
+            && *field(&mut self.capabilities)
+            && !*field(&mut current)
+        {
+            *field(&mut self.capabilities) = false;
+            self.persist_session_config_snapshot();
+            self.sync_live_state_and_bump_watch();
+        }
+    }
     fn persist_session_config_snapshot(&self) {
         let snap = SessionConfigSnapshot {
             observed_model: self.observed_model.clone(),
@@ -1384,7 +1405,14 @@ impl ActorContext {
 
         if let Some(handle) = self.harness.as_ref().map(Arc::clone) {
             self.touch_activity();
-            handle.revert_thread(&before_native_turn_id).await?;
+            handle
+                .revert_thread(&before_native_turn_id)
+                .await
+                .inspect_err(|e| {
+                    if *e == ContractErrorCategory::CapabilityUnsupported {
+                        self.refresh_denial(|c| &mut c.supports_revert);
+                    }
+                })?;
         } else {
             let spec = HarnessLaunchSpec {
                 harness_id: self.harness_id.clone(),
@@ -1471,8 +1499,11 @@ impl ActorContext {
             }
             _ => {}
         }
-        self.refresh_cold_capabilities_if_needed(|c| c.supports_review)
-            .await?;
+        self.refresh_cold_capabilities_if_needed(
+            crate::ports::harness::ColdOperation::Review,
+            |c| c.supports_review,
+        )
+        .await?;
         if !self.capabilities.supports_review {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
@@ -1498,6 +1529,9 @@ impl ActorContext {
             ReviewTargetWire::Custom { .. } => "[代码审查] 自定义审查指令".to_owned(),
         };
         if let Err(err) = handle.start_review(target).await {
+            if err == ContractErrorCategory::CapabilityUnsupported {
+                self.refresh_denial(|c| &mut c.supports_review);
+            }
             self.active_run_id = None;
             self.sync_live_state_and_bump_watch();
             return Err(err);
@@ -1599,8 +1633,10 @@ impl ActorContext {
         let Some(native_id) = self.native_session_id.clone() else {
             return Err(ContractErrorCategory::InvalidRequest);
         };
-        self.refresh_cold_capabilities_if_needed(|c| c.supports_fork)
-            .await?;
+        self.refresh_cold_capabilities_if_needed(crate::ports::harness::ColdOperation::Fork, |c| {
+            c.supports_fork
+        })
+        .await?;
         if !self.capabilities.supports_fork {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
@@ -1782,6 +1818,11 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
                 Err(ContractErrorCategory::InvalidRequest)
             };
             let _ = reply.send(res);
+            true
+        }
+        ActorCommand::RefreshFork { reply } => {
+            ctx.refresh_denial(|c| &mut c.supports_fork);
+            let _ = reply.send(());
             true
         }
         ActorCommand::InspectForFork { reply } => {
@@ -2970,6 +3011,7 @@ impl SessionHub {
 
         let seq = self.next_session_seq.fetch_add(1, Ordering::Relaxed);
         let now_ms = current_unix_ms();
+        let source_workspace = workspace_path.clone();
         let forked_session_id = format!("sess_{}_{seq}", self.allocator.host_boot_id);
 
         let (
@@ -3027,7 +3069,8 @@ impl SessionHub {
         };
         let new_native_id = match self
             .harness_port
-            .fork_thread(
+            .fork_from_workspace(
+                source_workspace,
                 HarnessLaunchSpec {
                     harness_id: src_record.harness_id.clone(),
                     workspace_path: target_ws_path.clone(),
@@ -3041,6 +3084,17 @@ impl SessionHub {
             Err(err) => {
                 if let Some(ref wt_path) = created_wt_cleanup_path {
                     let _ = self.worktree_port.remove_worktree(wt_path).await;
+                }
+                if err == ContractErrorCategory::CapabilityUnsupported {
+                    let (reply, done) = oneshot::channel();
+                    if handle
+                        .tx
+                        .send(ActorCommand::RefreshFork { reply })
+                        .await
+                        .is_ok()
+                    {
+                        let _ = done.await;
+                    }
                 }
                 return Err(err);
             }

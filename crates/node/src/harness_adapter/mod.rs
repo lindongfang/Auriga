@@ -1068,6 +1068,13 @@ impl HostHarnessAdapter {
     }
 
     async fn inspect_backend_capabilities(&self, route: &ResolvedHarness) -> HarnessCapabilities {
+        if route.track == DriverTrack::Native
+            && let Some(snapshot) = route.backend.session_capabilities_for(&route.id, None)
+        {
+            let mut caps: HarnessCapabilities = snapshot.capabilities.into_host();
+            caps.driver_track = route.wire_track();
+            return caps;
+        }
         if let Some(env) = self.login_env.cached_snapshot() {
             return Self::capabilities_with_env(route, &env);
         }
@@ -1100,6 +1107,49 @@ impl HostHarnessAdapter {
 }
 
 impl HarnessPort for HostHarnessAdapter {
+    fn capabilities_for_binding(
+        &self,
+        spec: HarnessLaunchSpec,
+        id: Option<&str>,
+    ) -> Option<HarnessCapabilities> {
+        let route = self.resolve_harness(&spec.harness_id).ok()?;
+        route
+            .backend
+            .capabilities_for_binding(&spec.into_driver(), id)
+            .map(IntoHost::into_host)
+    }
+    fn confirm_operation(
+        &self,
+        spec: HarnessLaunchSpec,
+        id: Option<String>,
+        operation: auriga_control_plane::ports::harness::ColdOperation,
+    ) -> BoxFuture<'_, Result<Option<bool>, ContractErrorCategory>> {
+        use auriga_control_plane::ports::harness::ColdOperation;
+        use auriga_harness_api::Capability;
+        Box::pin(async move {
+            if self.effective_shutdown_token().is_cancelled() {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            self.ensure_enabled(&spec.harness_id)?;
+            let route = if let Some(native) = id.as_deref() {
+                self.resolve_and_validate_native_session(&spec.harness_id, native)?
+            } else {
+                self.resolve_harness(&spec.harness_id)?
+            };
+            let op = match operation {
+                ColdOperation::Fork => Capability::ForkLatest,
+                ColdOperation::Review => Capability::Review,
+                ColdOperation::Effort => Capability::Effort,
+            };
+            let runtime = self.runtime_config(route.descriptor);
+            let spec = spec.into_driver();
+            tokio::select! {
+                biased;
+                ()=runtime.shutdown_token.cancelled()=>Err(ContractErrorCategory::InternalUnavailable),
+                result=tokio::time::timeout(runtime.request_timeout,route.backend.confirm_operation(&spec,id.as_deref(),op))=>result.map_err(|_|ContractErrorCategory::InternalUnavailable)?.map_err(IntoHost::into_host),
+            }
+        })
+    }
     fn check_session_create_availability<'a>(
         &'a self,
         harness_id: &'a str,
@@ -1422,8 +1472,23 @@ impl HarnessPort for HostHarnessAdapter {
     fn delete_native_session(
         &self,
         spec: HarnessLaunchSpec,
-        native_session_id: String,
+        id: String,
     ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
+        Box::pin(async move {
+            Ok(self.delete_native_detailed(spec, id).await?
+                == auriga_control_plane::ports::harness::NativeDeletion::Deleted)
+        })
+    }
+    fn delete_native_detailed(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+    ) -> BoxFuture<
+        '_,
+        Result<auriga_control_plane::ports::harness::NativeDeletion, ContractErrorCategory>,
+    > {
+        use auriga_control_plane::ports::harness::NativeDeletion as Host;
+        use auriga_harness_api::NativeDeletion as Driver;
         Box::pin(async move {
             if self.effective_shutdown_token().is_cancelled() {
                 return Err(ContractErrorCategory::InternalUnavailable);
@@ -1434,8 +1499,13 @@ impl HarnessPort for HostHarnessAdapter {
             let runtime = self.runtime_config(route.descriptor);
             route
                 .backend
-                .delete_native_session(spec.into_driver(), native_session_id, runtime)
+                .delete_native_detailed(spec.into_driver(), native_session_id, runtime)
                 .await
+                .map(|v| match v {
+                    Driver::Deleted => Host::Deleted,
+                    Driver::Archived => Host::Archived,
+                    Driver::NotDeleted => Host::NotDeleted,
+                })
                 .map_err(IntoHost::into_host)
         })
     }
@@ -1480,6 +1550,14 @@ impl HarnessPort for HostHarnessAdapter {
     fn fork_thread(
         &self,
         spec: HarnessLaunchSpec,
+        id: String,
+    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+        self.fork_from_workspace(spec.workspace_path.clone(), spec, id)
+    }
+    fn fork_from_workspace(
+        &self,
+        source_workspace: String,
+        spec: HarnessLaunchSpec,
         source_native_session_id: String,
     ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
         Box::pin(async move {
@@ -1495,7 +1573,12 @@ impl HarnessPort for HostHarnessAdapter {
             let runtime = self.runtime_config(route.descriptor);
             route
                 .backend
-                .fork_thread(spec.into_driver(), source_native_session_id, runtime)
+                .fork_from_workspace(
+                    source_workspace,
+                    spec.into_driver(),
+                    source_native_session_id,
+                    runtime,
+                )
                 .await
                 .map_err(IntoHost::into_host)
         })
@@ -2850,3 +2933,6 @@ mod tests {
         assert_eq!(adapter.shared_daemon_idle_sleep_timeout("codex"), None);
     }
 }
+
+#[cfg(test)]
+mod independent_tests;

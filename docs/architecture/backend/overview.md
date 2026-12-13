@@ -149,7 +149,11 @@ flowchart BT
 
 驱动注册、探测调度和实例管理归 `harness-runtime`，内置协议通信归 `harness-protocol`，底层进程操作归 `platform`，业务授权和审批裁决归 `control-plane`。具体分工见[驱动接入与状态归属](#驱动接入与状态归属)。
 
-**当前实现**　[会话接口](../../../crates/harness-api/src/session.rs)将控制句柄和有界事件通道分开，交互答复另有提交确认。[能力模型](../../../crates/harness-api/src/model.rs)已支持声明会话级和回合级自定义选项。分叉目前仅有 `supports_fork` 标记，独立驱动接口尚未提供分叉操作和位置选择。自定义只读事件属于后续扩展方向。
+**当前实现**　[能力声明](../../../crates/harness-api/src/capability.rs)区分旧工厂和新契约。旧工厂不提供声明，保留旧能力判断。新工厂未声明的可选项一律不支持，固定项不额外探测，协商项按作用域确认。[历史接口](../../../crates/harness-api/src/history.rs)分别提供末尾分叉、列举、预览和原生删除。仅归档与未删除在详细接口中分开表示，旧布尔接口仅在确实删除时返回真。
+
+[会话接口](../../../crates/harness-api/src/session.rs)将控制句柄和有界事件通道分开，交互答复另有提交确认。新消费者通过 `reported_health()` 区分未报告与已就绪。独占句柄负责回收进程组，共享句柄仅解绑目标路由。[结构化内容](../../../crates/harness-api/src/content.rs)通过可选入口和有界通道传递，未接入时调用方明确拒绝。原始扩展不自动进入客户端或展示库。
+
+**配置迁移**　最小驱动沿用 [independent 示例](../../../crates/harness-api/examples/independent.rs)。直接打开且配置为空时可继续使用 [registered 示例](../../../crates/harness-runtime/examples/registered.rs)的 `open`。非空配置改用 `open_reported` 并实现 `Driver::start_reported`，否则明确拒绝。新契约通过句柄的 `delivered_initial_config()` 返回剔除已知默认值后的实际交付补丁，旧驱动未报告切片时沿用原补丁。返回未消费时由调用方只应用该切片一次。原生恢复不带覆写，建连消费项和运行期修改分别由 `requires_initial_config_reapply_on_resume` 与 `requires_runtime_config_reapply_on_resume` 指明是否随句柄丢失。观测和单轮配置不参与维持。
 
 ### 2.11 `auriga-client`（[crates/client](../../../crates/client/Cargo.toml)）
 

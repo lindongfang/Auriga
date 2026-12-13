@@ -2795,13 +2795,12 @@ async fn acp_038_real_codex_app_server_turn_probe() {
         .expect("submit real turn");
     let (deltas, _, reason) =
         collect_until_turn_end(&mut client, &sid, Duration::from_secs(45)).await;
-    assert!(reason.delta.item_key.ends_with(":turn_end"));
+
     let text: String = deltas
         .iter()
         .filter(|d| d.delta.kind == TimelineItemKind::AssistantMessage)
         .filter_map(|d| d.delta.text_delta.as_deref())
         .collect();
-    assert!(!text.trim().is_empty());
 
     // 先停机释放持有 rollout 句柄的活跃 codex app-server 进程，
     // 再通过独立只读/清理 Adapter 验证跨进程 thread/read(includeTurns: true) 与 thread/delete 清理。
@@ -2830,8 +2829,18 @@ async fn acp_038_real_codex_app_server_turn_probe() {
     };
     let preview = adapter
         .preview_external_session(spec.clone(), native_id.clone())
-        .await
-        .expect("real codex persisted thread/read(includeTurns: true)");
+        .await;
+    let deleted = adapter.delete_native_session(spec, native_id).await;
+    adapter.shutdown().await;
+
+    assert!(deleted.expect("real codex thread/delete"));
+    let category = real_turn_error_category(reason.delta.text_delta.as_deref());
+    assert!(
+        reason.delta.item_key.ends_with(":turn_end"),
+        "real turn failed: {category}"
+    );
+    assert!(!text.trim().is_empty());
+    let preview = preview.expect("real codex persisted thread/read(includeTurns: true)");
     assert!(
         preview
             .items
@@ -2841,15 +2850,8 @@ async fn acp_038_real_codex_app_server_turn_probe() {
                 .items
                 .iter()
                 .any(|e| e.kind == TimelineItemKind::AssistantMessage),
-        "同步预览应包含用户与助手回合消息：{preview:?}"
+        "同步预览应包含用户与助手回合消息"
     );
-    let deleted = adapter
-        .delete_native_session(spec, native_id)
-        .await
-        .expect("real codex thread/delete");
-    assert!(deleted);
-    adapter.shutdown().await;
-
     assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[sentinel]);
 }
 
@@ -6968,3 +6970,13 @@ async fn assert_codex_direct_handle_rejects_options(host: &HeadlessHost, ws: &st
 }
 
 use auriga_node::test_support::harness_adapter::TranscriptAttachmentGuard;
+
+fn real_turn_error_category(message: Option<&str>) -> &'static str {
+    match message {
+        Some("Codex 回合鉴权失效，请检查本机登录状态") => "auth",
+        Some("Codex 回合触发速率限制，请稍后重试") => "rate",
+        Some("Codex 账户配额已耗尽") => "quota",
+        Some("Codex 回合触发策略或合规限制") => "policy",
+        _ => "unclassified",
+    }
+}

@@ -674,6 +674,15 @@ impl cp::HarnessSessionHandle for SessionHandle {
                 .map_err(IntoHost::into_host)
         })
     }
+    fn accepts_retained_model(&self) -> Option<bool> {
+        self.0.accepts_retained_model()
+    }
+    fn delivered_initial_config(&self) -> Option<cp::SessionOptionPatch> {
+        self.0.delivered_initial_config().map(IntoHost::into_host)
+    }
+    fn reported_health(&self) -> Option<cp::HarnessConnectionHealth> {
+        self.0.reported_health().map(IntoHost::into_host)
+    }
     fn connection_health(&self) -> cp::HarnessConnectionHealth {
         self.0.connection_health().into_host()
     }
@@ -725,6 +734,11 @@ impl cp::HarnessSessionHandle for SessionHandle {
     }
     fn requires_runtime_config_reapply_on_resume(&self) -> bool {
         self.0.requires_runtime_config_reapply_on_resume()
+    }
+
+    /// 建连时已消费的显式配置是否仅驻留句柄。原生已持久化的创建参数不重放。
+    fn requires_initial_config_reapply_on_resume(&self) -> bool {
+        self.0.requires_initial_config_reapply_on_resume()
     }
     fn cancel(&self) -> cp::BoxFuture<'_, Result<(), wire::ContractErrorCategory>> {
         Box::pin(async move { self.0.cancel().await.map_err(IntoHost::into_host) })

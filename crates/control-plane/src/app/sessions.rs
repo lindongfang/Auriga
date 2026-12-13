@@ -640,10 +640,13 @@ impl ControlPlaneApp {
                 };
                 match self
                     .harness_port
-                    .delete_native_session(spec, native_id)
+                    .delete_native_detailed(spec, native_id)
                     .await
                 {
-                    Ok(succeeded) => (true, succeeded),
+                    Ok(outcome) => (
+                        true,
+                        outcome == crate::ports::harness::NativeDeletion::Deleted,
+                    ),
                     Err(_) => (true, false),
                 }
             } else {
@@ -696,10 +699,13 @@ impl ControlPlaneApp {
                 };
                 match self
                     .harness_port
-                    .delete_native_session(spec, native_id)
+                    .delete_native_detailed(spec, native_id)
                     .await
                 {
-                    Ok(succeeded) => (true, succeeded),
+                    Ok(outcome) => (
+                        true,
+                        outcome == crate::ports::harness::NativeDeletion::Deleted,
+                    ),
                     Err(_) => (true, false),
                 }
             } else {
