@@ -7,6 +7,7 @@ import { shortcutList, versionInfo } from "../../shared/settings";
 
 const props = defineProps<{ tab: string; node: DirectoryNode; version: string }>();
 const defaults = useSessionDefaults();
+const emit = defineEmits<{ toggleWorktree: [] }>();
 const writable = computed(() => props.node.status === "ready" && props.node.settings !== "basic");
 const shortcuts = computed(() => shortcutList(writable.value, /Macintosh|Mac OS X/.test(navigator.userAgent)));
 const versions = computed(() => versionInfo(import.meta.env.AURIGA_UI_VERSION, props.version));
@@ -33,7 +34,7 @@ async function copy() {
         <p>仅为当前窗口的此节点预选。每次仍需填写分支并确认，非 Git 目录请取消勾选。</p>
       </div>
       <button class="switch" role="switch" aria-label="默认使用独立 Git 工作树"
-              :aria-checked="defaults.enabled(node)" @click="defaults.toggle(node)"><span /></button>
+              :aria-checked="defaults.enabled(node)" @click="emit('toggleWorktree')"><span /></button>
     </div>
     <p v-else>此连接没有新建会话的权限。</p>
     <h3>本机电源</h3>

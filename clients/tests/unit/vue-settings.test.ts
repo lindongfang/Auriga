@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { expect, it } from "vitest";
 import { useSessionDefaults } from "../../apps/desktop-workbench/vue/models";
+import { useWorktreeToggle } from "../../apps/desktop-workbench/vue/models/sessionDefaults";
 import { shortcutList, versionInfo } from "../../apps/desktop-workbench/vue/shared/settings";
 import type { DirectoryNode } from "../../apps/desktop-workbench/vue/shared/directory";
 
@@ -11,15 +12,16 @@ const node: DirectoryNode = { nodeId: "r", label: "Test", epoch: "1", status: "r
 it("VSET-001 只保留当前窗口同一登记身份的显式选择", () => {
   setActivePinia(createPinia());
   const defaults = useSessionDefaults();
-  expect(Object.keys(defaults).sort()).toEqual(["enabled", "toggle"]);
+  const toggle = useWorktreeToggle();
+  expect(Object.keys(defaults)).toEqual(["enabled"]);
   expect(defaults.enabled(node)).toBe(false);
-  defaults.toggle(node);
+  toggle(node);
   expect(defaults.enabled({ ...node, epoch: "2" })).toBe(true);
   expect(defaults.enabled({ ...node, nodeId: "other" })).toBe(false);
   expect(defaults.enabled({ ...node, remote: { ...remote, added: 10 } })).toBe(false);
   expect(defaults.enabled({ ...node, remote: { ...remote, fingerprint: "new" } })).toBe(false);
   expect(defaults.enabled({ ...node, settings: "basic" })).toBe(false);
-  defaults.toggle({ ...node, status: "restricted" });
+  toggle({ ...node, status: "restricted" });
   expect(defaults.enabled(node)).toBe(true);
   setActivePinia(createPinia());
   expect(useSessionDefaults().enabled(node)).toBe(false);

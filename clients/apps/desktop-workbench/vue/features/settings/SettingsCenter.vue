@@ -13,7 +13,7 @@ import DriversPanel from "./DriversPanel.vue";
 import ModalFrame from "../../ui/ModalFrame.vue";
 
 const props = defineProps<{ node: DirectoryNode; nodes: readonly DirectoryNode[]; actions: Settings; connections: NodeActions }>();
-const emit = defineEmits<{ close: []; switch: [node: DirectoryNode] }>();
+const emit = defineEmits<{ close: []; switch: [node: DirectoryNode]; toggleWorktree: [] }>();
 const s = computed(() => props.actions.state);
 const path = ref("");
 const trigger = ref<HTMLButtonElement>();
@@ -129,7 +129,7 @@ watch(() => props.actions, () => { path.value = ""; });
           <NodesPanel :actions="connections" :nodes="nodes" />
         </template>
         <WorkbenchPanel v-else :key="JSON.stringify([node.nodeId, node.epoch, s.tab])"
-                        :tab="s.tab" :node="node" :version="actions.version" />
+                        :tab="s.tab" :node="node" :version="actions.version" @toggle-worktree="emit('toggleWorktree')" />
       </div>
     </div>
     <ModalFrame v-if="s.confirmation && local && s.tab === '节点连接'" title="确认停止本机宿主" @cancel="s.confirmation = false">

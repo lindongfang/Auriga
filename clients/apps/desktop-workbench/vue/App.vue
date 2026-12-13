@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { themes, useAppearance } from "./models";
+import { useWorktreeToggle } from "./models/sessionDefaults";
 import { settingsSections } from "./shared/settings";
 import ModalFrame from "./ui/ModalFrame.vue";
 import { windowLifecycle } from "./app/runtime/lifecycle";
@@ -43,6 +44,7 @@ const operationNotice = shallowRef("");
 let opener: HTMLElement | null = null;
 
 const settings = shallowRef<{ node: DirectoryNode; actions: Settings }>();
+const toggleWorktree = useWorktreeToggle();
 function dismiss() {
   settings.value?.actions.dispose();
   settings.value = undefined;
@@ -153,7 +155,7 @@ onBeforeUnmount(() => {
   <SessionDirectory v-show="!active" :nodes="nodes" :error="error" @manage="enter" @settings="configure" />
   <SessionWorkspace v-if="active" :node="active.node" :actions="active.actions" @leave="leave" @settings="configure" />
   <SettingsCenter v-if="settings" :connections="connections" :node="settings.node" :actions="settings.actions" :nodes="nodes"
-                  @close="dismiss" @switch="configure" />
+                  @close="dismiss" @switch="configure" @toggle-worktree="toggleWorktree(settings.node)" />
   <ModalFrame v-if="win.guard" title="确认关闭窗口" @cancel="lifecycle.cancel">
     <p>{{ win.guard }}</p>
     <p v-if="win.closeError" role="alert">{{ win.closeError }}</p>

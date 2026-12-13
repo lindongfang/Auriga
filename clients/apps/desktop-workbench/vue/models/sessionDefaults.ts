@@ -25,6 +25,9 @@ const useWindowDefaults = defineStore("session-defaults", () => {
 });
 
 export function useSessionDefaults() {
-  const { enabled, toggle } = useWindowDefaults();
-  return { enabled, toggle };
+  return { enabled: useWindowDefaults().enabled };
+}
+
+export function useWorktreeToggle() {
+  return useWindowDefaults().toggle;
 }
