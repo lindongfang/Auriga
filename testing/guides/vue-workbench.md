@@ -327,7 +327,9 @@ Windows 可改用 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-so
 
 附加 `-NativeRelease` 时还会导出相同提交的 Rust 工作区，直接使用 Tauri 配置的 `dist/web`，不覆写资源目录。需要可构建桌面外壳的本机环境。可将 `CARGO_TARGET_DIR` 设为隔离测试构建缓存的绝对路径。启动脚本检查旧源码和开发预览目录不存在，测量 5 次冷启动与 5 次热附着。计时只覆盖启动状态与退出，不能据此推断会话内容已渲染。
 
-1. 从受测版本干净安装依赖并构建。核对工作区清单、锁文件及实际依赖树，追踪 `solid-js`、`@kobalte/core`、`vite-plugin-solid`、`eslint-plugin-solid` 的残留来源。检查旧 JSX 配置、样式、入口参数、预览脚本和兼容分支。区分历史记录与仍生效的工程引用。
+在 Windows 复用上述制品时，先将 `CARGO_TARGET_DIR` 设为仓库内 `testing/runs/vue-native-loop/target` 的绝对路径。单入口验收结束后记录其中 `release/auri-desktop.exe` 的 SHA-256。运行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -StandaloneDesktopHash <受测哈希>`。仅对本次可信构建执行，保留同批次的 `auri.exe`。脚本复核复制前后桌面哈希，记录 CLI 哈希，搭配旧版本的模拟驱动执行四阶段验证。此选项不可与真实模型、生命周期或工作树专项混用。
+
+1. 从受测版本干净安装依赖并构建。核对工作区清单、锁文件和实际依赖树，追踪 `solid-js`、`@kobalte/core`、`vite-plugin-solid`、`eslint-plugin-solid` 的残留来源。检查旧 JSX 配置、样式、入口参数、预览脚本和兼容分支。区分历史记录与仍生效的工程引用。
 2. 检查生产模块图及完整产物，包括懒加载分块、静态资源和实际安装包。启动正式根入口并尝试旧预览参数，确认只能进入正式 Vue 应用或受控拒绝，不能装配旧 UI 或模拟宿主。
 3. 逐场景检查新实现、替代测试、旧源码和测试去向。核对三平台宿主的启动、重连、关窗与偏好迁移。独立记录性能、安全、驱动和验收证据，未执行的平台不能记为通过。
 4. 在隔离测试数据上从已记录的旧版本升级，再按已验证的版本与数据兼容条件回退。核对旧版本可启动、用户数据仍可访问、重新升级不重复迁移。若数据格式不兼容，先验证匹配版本的测试备份恢复路径，禁止用用户实际数据试验降级。回退依赖旧版本制品，不在新应用内保留第二套前端。

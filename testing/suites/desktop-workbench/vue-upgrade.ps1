@@ -1,10 +1,20 @@
 param([switch]$RealCodex, [string]$Model, [switch]$Lifecycle, [switch]$WorkspaceCheck,
+      [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$StandaloneDesktopHash,
       [ValidateSet('Approval','RestartApproval','Attachments')][string]$Interaction)
 $ErrorActionPreference='Stop'
 if (!$IsWindows -or $MyInvocation.InvocationName -eq '.') { throw '请在 Windows 上使用 pwsh -File 独立运行' }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Set-Location (Join-Path $PSScriptRoot '../../..')
 . "$PSScriptRoot/vue-native-controls.ps1"
+if ($StandaloneDesktopHash) {
+  if ($RealCodex -or $Model -or $Interaction -or $Lifecycle -or $WorkspaceCheck) {
+    throw '单入口制品只用于模拟驱动的四阶段升级回退'
+  }
+  $release='testing/runs/vue-native-loop/target/release'
+  if ((Get-FileHash "$release/auri-desktop.exe").Hash -ne $StandaloneDesktopHash) {
+    throw '单入口 Release 桌面制品与受测版本不符'
+  }
+}
 if ($WorkspaceCheck) {
   if ($Lifecycle -or $Interaction -or ($RealCodex -and !$Model) -or (!$RealCodex -and $Model)) {
     throw '工作区验收单独运行，真实审查须指定获准模型'
@@ -37,9 +47,20 @@ if (!$RealCodex -and !$Lifecycle -and !$WorkspaceCheck) {
   if ($LASTEXITCODE) { throw '旧版构建失败' }
   $versions=@('old','vue')
 }
-npm --prefix clients run build:candidate *> "$root/vue.log"
-if ($LASTEXITCODE) { throw 'Vue 构建失败' }
+if (!$StandaloneDesktopHash) {
+  npm --prefix clients run build:candidate *> "$root/vue.log"
+  if ($LASTEXITCODE) { throw 'Vue 构建失败' }
+}
 foreach ($version in $versions) {
+  if ($version -eq 'vue' -and $StandaloneDesktopHash) {
+    $dest=New-Item -ItemType Directory "$root/bin/vue"
+    Copy-Item -LiteralPath "$release/auri.exe","$release/auri-desktop.exe" -Destination $dest
+    Copy-Item -Path "$root/bin/old/mock_codex_app_server-*.exe" -Destination $dest
+    if ((Get-FileHash "$dest/auri-desktop.exe").Hash -ne $StandaloneDesktopHash) { throw '复制后制品不匹配' }
+    Write-Host "vue desktop sha256 $StandaloneDesktopHash"
+    Write-Host "vue cli sha256 $((Get-FileHash "$dest/auri.exe").Hash)"
+    continue
+  }
   if ($version -eq 'old') {
     $manifest="$root/old/Cargo.toml"
     $target="testing/runs/vue-upgrade-check/target-$baseline"
@@ -166,8 +187,17 @@ function Invoke-Phase([string]$phase,[string]$version) {
         Test-RecentFolder $(if ($upgrade) { $workspace } else { $otherFolder })
         Press-Button '取消'
         Write-Host "PASS $phase reading width, sidebar and recent folder"
-        Press-Button $title
-        $null=Find-Marker 'ok-pid='
+        $entry=Find-Control $title 'Button'
+        $invoke=$entry.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        $watch=[System.Diagnostics.Stopwatch]::StartNew()
+        $invoke.Invoke()
+        do {
+          $found=Read-Controls | Where-Object { $_.Current.Name -like '*ok-pid=*' -and !($_.Current.IsOffscreen) } | Select-Object -First 1
+          if ($found) { break }
+          Start-Sleep -Milliseconds 10
+        } while ($watch.Elapsed.TotalSeconds -lt 20)
+        if (!$found) { throw '未找到旧会话历史' }
+        Write-Host "PASS $phase visible history via UI Automation $($watch.ElapsedMilliseconds) ms"
         Press-Button '返回列表'
       }
       if ($phase -in 'upgrade','real','lifecycle','workspace') {
