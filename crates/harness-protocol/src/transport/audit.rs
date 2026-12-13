@@ -12,6 +12,12 @@ struct Sample {
     ready: usize,
     started: usize,
     turns: usize,
+    restored: usize,
+    after_restore: usize,
+    lifecycle: bool,
+    awaiting_restore: bool,
+    expected_mode: Option<String>,
+    changes: usize,
     invalid: usize,
 }
 pub fn codex() {
@@ -28,9 +34,42 @@ pub fn begin(args: Vec<OsString>, codex: bool) {
         ready: 0,
         started: 0,
         turns: 0,
+        restored: 0,
+        after_restore: 0,
+        lifecycle: false,
+        awaiting_restore: false,
+        expected_mode: None,
+        changes: 0,
         invalid: 0,
     });
 }
+/// 独立运行的实机续聊样本，标准 ACP 允许列表和预览短连接。
+pub fn begin_lifecycle(acp_args: Option<Vec<OsString>>, mode: Option<String>) {
+    if let Some(args) = acp_args {
+        begin(args, false);
+    } else {
+        codex();
+    }
+    if let Some(s) = SAMPLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        s.lifecycle = true;
+        s.expected_mode = mode;
+    }
+}
+/// 排除历史预览为读取内容执行的 session/load。
+pub fn expect_restore() {
+    if let Some(s) = SAMPLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        s.awaiting_restore = true;
+    }
+}
+
 pub(super) fn launch(spec: &ManagedProcessSpec) {
     let mut state = SAMPLE
         .lock()
@@ -104,17 +143,39 @@ pub(super) fn sent(line: &[u8], handshake: &mut Handshake) {
     let Some(method) = frame["method"].as_str() else {
         return;
     };
+    if s.lifecycle && method == "session/set_mode" {
+        let params = &frame["params"];
+        if s.codex
+            || s.awaiting_restore
+            || s.expected_mode.is_none()
+            || params["modeId"].as_str() != s.expected_mode.as_deref()
+            || params["sessionId"].as_str().is_none_or(str::is_empty)
+            || !params["modelId"].is_null()
+        {
+            s.invalid += 1;
+        }
+        s.changes += 1;
+        return;
+    }
     if (s.codex && !handshake.accept(method))
         || !valid(method, &frame["params"])
-        || (!s.codex && method != "initialize")
+        || (!s.codex && !s.lifecycle && method != "initialize")
     {
         s.invalid += 1;
     }
     match method {
         "initialize" => s.initialized += 1,
         "initialized" => s.ready += 1,
-        "thread/start" => s.started += 1,
-        "turn/start" => s.turns += 1,
+        "thread/start" if s.codex => s.started += 1,
+        "session/new" if !s.codex => s.started += 1,
+        "thread/resume" if s.codex && s.awaiting_restore => s.restored += 1,
+        "session/resume" | "session/load" if !s.codex && s.awaiting_restore => s.restored += 1,
+        "turn/start" | "session/prompt" if (method == "turn/start") == s.codex => {
+            s.turns += 1;
+            if s.restored > 0 {
+                s.after_restore += 1;
+            }
+        }
         _ => {}
     }
 }
@@ -127,6 +188,17 @@ pub fn finish(turn: bool) -> bool {
     else {
         return false;
     };
+    if s.lifecycle {
+        return s.launches > 0
+            && s.initialized == s.launches
+            && s.invalid == 0
+            && (!s.codex || s.ready == s.launches)
+            && s.started > 0
+            && s.turns >= 3
+            && s.changes == usize::from(s.expected_mode.is_some())
+            && s.turns >= s.after_restore + 2
+            && s.after_restore > 0;
+    }
     (if s.codex {
         s.launches > 0
     } else {
@@ -153,6 +225,25 @@ mod tests {
         assert!(!a.accept("initialized"));
     }
     use serde_json::json;
+    #[test]
+    fn preview_load_is_not_a_resume_and_mode_cannot_be_replayed() {
+        super::begin_lifecycle(Some(Vec::new()), Some("low".into()));
+        let mut state = super::Handshake::default();
+        let load = br#"{"method":"session/load","params":{"sessionId":"s","cwd":"x"}}"#;
+        let mode = br#"{"method":"session/set_mode","params":{"sessionId":"s","modeId":"low"}}"#;
+        super::sent(load, &mut state);
+        super::sent(mode, &mut state);
+        super::expect_restore();
+        {
+            let guard = super::SAMPLE.lock().unwrap();
+            let s = guard.as_ref().unwrap();
+            assert_eq!((s.restored, s.changes, s.invalid), (0, 1, 0));
+        }
+        super::sent(load, &mut state);
+        super::sent(mode, &mut state);
+        let s = super::SAMPLE.lock().unwrap().take().unwrap();
+        assert_eq!((s.restored, s.changes, s.invalid), (1, 2, 1));
+    }
     #[test]
     fn rejects_missing_ids_and_unrequested_settings() {
         for method in ["session/load", "session/resume"] {

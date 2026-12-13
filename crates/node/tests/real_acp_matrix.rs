@@ -341,10 +341,11 @@ async fn exercise(session: &mut OpenedHarnessSession, resumed: bool) -> Check {
     }
     if let Ok(mode) = std::env::var("AURIGA_MATRIX_MODE") {
         if resumed {
-            println!(
-                "restored_mode_matches_request={}",
-                session.initial_permission_mode.as_ref() == Some(&mode)
-            );
+            let matches = session.initial_permission_mode.as_ref() == Some(&mode);
+            println!("restored_mode_matches_request={matches}");
+            if enabled("AURIGA_MATRIX_AUDIT") && !matches {
+                return Err("restored mode mismatch");
+            }
         } else {
             if !caps
                 .permission_modes
@@ -484,6 +485,7 @@ async fn lifecycle(adapter: &HostHarnessAdapter, spec: HarnessLaunchSpec) -> Che
         }
         Ok(())
     });
+    auriga_harness_protocol::transport::audit::expect_restore();
     let restored = adapter.resume_session(spec, id.clone()).await;
     let resume = match restored {
         Ok(mut restored) => {
@@ -584,9 +586,64 @@ async fn probe(tmp: &TempTestDir, adapter: &HostHarnessAdapter, login: &LoginEnv
     .await
 }
 
+async fn native_turns(tmp: &TempTestDir, adapter: &HostHarnessAdapter) -> Check {
+    let ws = tmp.sub("workspace");
+    std::fs::create_dir_all(&ws).map_err(|_| "cannot isolate workspace")?;
+    let spec = HarnessLaunchSpec {
+        harness_id: "codex".into(),
+        workspace_path: ws.to_string_lossy().into_owned(),
+        root_session_id: Some(ROOT.to_owned()),
+    };
+    let mut first = adapter
+        .start_session(spec.clone())
+        .await
+        .map_err(|_| "native start")?;
+    let id = first.native_session_id.clone().filter(|id| !id.is_empty());
+    let result = async {
+        turn(&mut first, Turn::First).await?;
+        turn(&mut first, Turn::Continue).await
+    }
+    .await;
+    let shut = first.handle.shutdown().await;
+    drop(first);
+    result?;
+    shut.map_err(|_| "native close")?;
+    let id = id.ok_or("missing native id")?;
+    auriga_harness_protocol::transport::audit::expect_restore();
+    let mut restored = adapter
+        .resume_session(spec, id.clone())
+        .await
+        .map_err(|_| "native resume")?;
+    let result = if restored.native_session_id.as_ref() == Some(&id) {
+        println!("restore same_id=true");
+        turn(&mut restored, Turn::Continue).await
+    } else {
+        Err("native id changed")
+    };
+    restored
+        .handle
+        .shutdown()
+        .await
+        .map_err(|_| "native restored close")?;
+    result
+}
+
+#[tokio::test]
+#[ignore = "ACP-107 原生实机多轮，需授权登录和计费回合"]
+async fn real_codex_resume_matrix() -> Check {
+    if !enabled("AURIGA_MATRIX_TURNS") || !enabled("AURIGA_MATRIX_TEST_LOGIN") {
+        return Err("explicit real turns and login required");
+    }
+    run_matrix(true).await
+}
+
 #[tokio::test]
 #[ignore = "ACPMAT-001/002 需要独立实机环境和显式入口，见实机指南"]
 async fn real_acp_matrix() -> Check {
+    run_matrix(false).await
+}
+
+async fn run_matrix(native: bool) -> Check {
     let tmp = TempTestDir::new("acp-matrix");
     let login = test_login(&tmp);
     let blobs = tmp.sub("blobs");
@@ -617,8 +674,33 @@ async fn real_acp_matrix() -> Check {
     .expect("valid config")
     .with_blobs_dir(blobs)
     .with_transcript_store(Arc::new(store));
-    let result = probe(&tmp, &adapter, &login).await;
+    let audit = native || enabled("AURIGA_MATRIX_AUDIT");
+    if audit {
+        let args = if native {
+            None
+        } else {
+            Some(entry()?.1.into_iter().map(Into::into).collect())
+        };
+        let mode = if native {
+            None
+        } else {
+            std::env::var("AURIGA_MATRIX_MODE").ok()
+        };
+        auriga_harness_protocol::transport::audit::begin_lifecycle(args, mode);
+    }
+    let result = if native {
+        native_turns(&tmp, &adapter).await
+    } else {
+        probe(&tmp, &adapter, &login).await
+    };
     adapter.shutdown().await;
+    if audit {
+        let passed = auriga_harness_protocol::transport::audit::finish(true);
+        println!("wire={passed}");
+        if result.is_ok() && !passed {
+            return Err("real lifecycle wire mismatch");
+        }
+    }
     if live_os_process_ids()
         .map_err(|_| "process enumeration failed")?
         .iter()

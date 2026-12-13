@@ -46,7 +46,7 @@ WP1 先固定错误和脱敏边界。WP2 与 WP3 可独立设计，实际共用�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份、句柄、回滚、预算 [Lens-Security] 授权及脱敏 [Lens-Harness] 出站与隔离 [Lens-Contract] 帧与错误 [Lens-Governance] 范围和验收真伪 | PV1 通过，两视角有效高危清零，若出现有效高危须 R1 销单再经唯一 R2 冷审 | passed | `4f7f4ada`，R1 -> R2 (clean-pass)。Tech/Sec、Spec/QA 原审查者分别核销三项 major，独立冷审双视角均零新增 blocker/major，PV1 通过 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | blocked | 审查 passed，`ad331a3d` R1 -> R2 (clean-pass)。原审查人关闭 12 项，独立冷审两视角零新增高危。TEST-110 已由接任 tester 独立关闭，待回复合并修复复核与完整矩阵，2.1 保留未勾选 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | blocked | 审查 passed，`ad331a3d` R1 -> R2 (clean-pass)。原审查人关闭 12 项，独立冷审两视角零新增高危。TEST-110 已由接任 tester 独立关闭，待真实续聊复核与完整矩阵，2.1 保留未勾选 |
 
 ## Main E2E
 
@@ -85,7 +85,7 @@ mode: required
 | DQA-04 | R1 Spec/QA | major | aefaa24b | Windows 危险父允许替换 | 957fb7d0 | closed | 原审查者增量复核通过 |
 | TEST-110 | tester | major | aefaa24b | 无凭据删除未知子树 | ad331a3d | closed | 用户授权接任 tester 独立核销，fd6b230b 复测通过 |
 | TEST-DAEM-007 | 接任 tester | major | fd6b230b | 原生驱动被要求发出标准 ACP 专用日志 | 02bfbed9 | closed | 原 tester 核实原生诊断与进程回收成功，两位 R2 审查人增量通过 |
-| TEST-DAEM-007B | 开发实机 | major | 02bfbed9 | 助手完整快照被当作增量重复追加 | pending | open | 待独立复核 |
+| TEST-DAEM-007B | 开发实机 | major | 02bfbed9 | 助手完整快照被当作增量重复追加 | 6d31fb9b | closed | 两位审查者复核及独立 tester 3 项复测通过，临时模型下 DAEM-007 和 ACP-038 实机通过 |
 
 ## Verification Results
 
