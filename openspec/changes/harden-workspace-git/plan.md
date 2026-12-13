@@ -43,7 +43,7 @@ WP1 和 WP2 共用平台与工作区文件，WP3 同时涉及宿主装配，依�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份与回收 [Lens-Security] 删除证明 [Lens-Contract] 三态与帧预算 [Lens-Frontend] 过期响应 [Lens-Governance] 验收真伪 | PV1 通过且六产物无未闭环高危 | passed | R1 -> R2 (clean-pass)；fcfb0c7d 四项经原审查者核销，2e99d03d 冷审 Tech/Sec 通过，Spec/QA 一项局部遗漏在 4114871e 同会话复核通过 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 实际进程与句柄 [Lens-Security] 误删与越权 [Lens-Contract] 导出样本 [Lens-Frontend] 双内核 [Lens-Governance] 退化证据 | 固定提交独立验收通过且高危闭环 | pending | R1 -> R2 (clean-pass) 仅指检视。8e1638d8 两视角八单由原审查者在 4f2e7453 核销，独立 R2 双视角零新增，原 R2 在 d99b2cc6 和 12574195 复核测试增量通过。跨平台验收未齐，2.1 待定。 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 实际进程与句柄 [Lens-Security] 误删与越权 [Lens-Contract] 导出样本 [Lens-Frontend] 双内核 [Lens-Governance] 退化证据 | 固定提交独立验收通过且高危闭环 | pending | R1 -> R2 (clean-pass) 仅指检视。8e1638d8 两视角八单由原审查者在 4f2e7453 核销，独立 R2 双视角零新增，原 R2 在 d99b2cc6 和 12574195 复核测试增量通过。fd0bb68d 新增验收断言，8a680b8a、56300d77 和 f0a9d481 由原 R2 同会话复核。跨平台验收未齐，2.1 待定。 |
 
 ## Main E2E
 
@@ -82,6 +82,10 @@ Windows 占锁与 Unix 删除语义不同，分别使用真实锁与确定性故
 | WGIT-AT-02 | tester | major | 8e1638d8 | 停机竞争和加载器覆盖不足 | d99b2cc6 | closed | 真实连接、组长退出后持管停机与生产加载器复验 |
 | WGIT-AT-03 | tester | major | 8e1638d8 | Windows 并发运行偶发 Git 超时 | 4f2e7453 | closed | 空 Job 额外写端稳定复现超时，修复后原失败场景均通过 |
 | WGIT-AT-04 | tester | major | d99b2cc6 | 短锁固定时间释放，可能错过首次删除 | 12574195 | closed | 首次重试同步释放且只核对本次计数，原两线程复验 28 项通过 |
+| WGIT-R2-TS-05 | R2 Tech/Sec | blocker | fd0bb68d | 读写文件在 Unix 可能返回 EOF，无法注入读错误 | 8a680b8a | closed | 改为只写且先断言读取失败，原 R2 同会话核销。Unix 仍待实测 |
+| WGIT-AT-05 | tester | major | fd0bb68d | 合同客户端验收脚本未声明 Node 全局变量 | 8a680b8a | closed | 显式导入依赖，静态检查与 7 组合同响应复验通过 |
+| WGIT-AT-06 | tester | major | 8a680b8a | 环境取证与短超时共用启动预算 | 56300d77 | closed | 分开取证与挂起，保留 120 毫秒截止，两线程沙箱 6/6 通过 |
+| WGIT-AT-07 | tester | major | 56300d77 | 输出超限步骤曾超过 4 秒，定向复跑通过 | f0a9d481 | closed | 改为整块写满合法前缀，检查到限标记、再超一字节，仍要求 4 秒内返回 |
 
 ## Verification Results
 
@@ -91,18 +95,36 @@ Windows 占锁与 Unix 删除语义不同，分别使用真实锁与确定性故
 
 独立证据在 `testing/runs/harden-workspace-git/tester/` 及其各提交子目录。首轮 PV1 通过，PV2 68 通过，控制面与协议 227 通过。PV3 和 PV5 出现并发 Git 超时。4f2e7453 复验 PV2 70 通过，控制面工作树 3 通过，节点三套 39 通过，构建通过。该轮全仓检查有三项驱动空闲退出超时，定向 8 项通过。d99b2cc6 双内核 114 首过、2 重试通过，前端单测 194 通过。工作区短锁测试连续两次未观察到重试。另有一次正常创建返回 `CreationUnconfirmed`，后续复跑通过，原因未确定。
 
-最终 Windows 复验 12574195，工作区两线程 28/28 通过（33.30 秒）。`CI=1 npm run check` 退出 0（582.71 秒），`npm run build:rust` 退出 0（12.77 秒）。前端 194 单测通过，双内核 111 首过、5 重试通过，WGIT-006 在两内核均首过。此前失败项本轮均命中通过，tester 四单均已关闭。其余平台及下列缺口仍待补验，集成交付门禁保持 pending。
+首轮修复后的 Windows 复验 12574195，工作区两线程 28/28 通过（33.30 秒）。`CI=1 npm run check` 退出 0（582.71 秒），`npm run build:rust` 退出 0（12.77 秒）。前端 194 单测通过，双内核 111 首过、5 重试通过，WGIT-006 在两内核均首过。此前失败项本轮均命中通过，tester 四单均已关闭。后续补测及剩余门禁见下文。
+
+### 创建未确认的排查
+
+d99b2cc6 的 `tester/d99b2cc6/check.log` 在正常创建 `replace` 时记录了 `CreationUnconfirmed`。保留夹具的只读复查发现目标目录、索引、分支和 Git 登记均存在。重跑原 `wgit_add_race_replace_and_prune` 用例，4 个进程并发共 100 次全部通过（119.7 秒，`diagnosis/stress.log`）。该轮未启用故障注入。原失败没有阶段信息，磁盘最终状态不足以反推当时失败原因。
+
+fd0bb68d 起，单测构建给出固定阶段标签和捕获错误类别，不记录 Git 输出、路径或命令参数。真实 Git 写盘后分别注入七种失败，覆盖 `add.exit`、`add.execute`、`owner.read`、`list.exit`、`list.parse`、`list.execute`、`list.absent`。每组均验证仅一次 add、无 remove 或 prune、目标哨兵保留。正常对照成功。未将故障注入视为历史问题的自然复现，未放宽删除证明或增加写入重试。
+
+### Windows 补验与剩余门禁
+
+补验提交 `fd0bb68d0f40f9352bf6595ea3eed7fa91c0b829`，`8a680b8a366b151a5af50d6c84adb4a6a2fc8ae9` 复测后，仅修改 DAEM-031 测试，最终受测 `f0a9d481c6e7dd31f85d73ae6a7a57521b722058`。以下沿用原 tester 增量复验。独立证据目录为 `testing/runs/harden-workspace-git/tester/fd0bb68d/` 及同级 `8a680b8a/`、`56300d77/`、`f0a9d481/`。
+
+8a680b8a 的 PV1 单变更检查通过，PV2 75 通过、2 忽略（其中默认截止已单跑，文件列表含探测 5.044 秒，工作树列举 30.003 秒）。PV3 控制面与协议 227 通过，节点默认并发 307 通过、21 忽略。七组宿主帧均命中。两线程沙箱曾未读到环境记录，56300d77 分离环境取证和短时限后通过。该轮输出超限步骤曾超时，原二进制定向复跑通过，未确定原因。
+
+最终 f0a9d481 两线程沙箱 6/6 通过（12.40 秒）。`CI=1 npm run check` 退出 0（571.50 秒），`npm run build:rust` 退出 0（8.54 秒）。前端 194 单测通过，双内核 115 首过、1 重试通过，WGIT-006 双内核首过。原 tester 确认 Windows 验收通过，WGIT-AT-01 至 07 均已关闭，双视角检视通过。
+
+除 PV1–PV5 外，单独运行 `cargo test -p auriga-workspace --locked wgit_default_deadlines -- --ignored --nocapture`，文件计时包含仓库探测。合同桥接需先 `npm run build:web`，仅为 `cargo test -p auriga-node --all-features --locked --test workspace_fs_sandbox wgit_owner -- --nocapture` 设置 `AURIGA_TEST_WGIT_CLIENT=1`，核对 7 条 `WGIT-005 client`。默认运行不执行 JS 桥接。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| WGIT-001 | tester | 4f2e7453 | Windows 部分通过 | 搜索顺序、环境、EOF、非法分支、依赖门禁。未逐条记录全部命令参数 |
-| WGIT-002 | tester | 4f2e7453 | Windows 部分通过 | 双流、超限、超时、后代持管、空 Job 读管通过，未逐组合注入所有读管错误 |
-| WGIT-003 | tester | d99b2cc6 | Windows 通过 | 真实 Owner 拒绝、单查询取消、写方断开、排队、组长退出后持管停机及重启 |
-| WGIT-004 | tester | 4f2e7453 | Windows 部分通过 | 沙箱、列表降级、损坏路径、独立统计通过，部分异常由执行器或解析器单测覆盖 |
-| WGIT-005 | tester | 4f2e7453 | Windows 部分通过 | 三态合同、类型变异 2322 与 2578、帧预算通过，临界长请求号为控制面单测 |
-| WGIT-006 | tester | d99b2cc6 | Windows 通过 | Chromium 与 WebKit 展示用模拟传输，正式加载器五类迟到响应由单测覆盖 |
-| PLAT-023 | tester | 12574195 | Windows 部分通过 | 真实 Git、旁树登记和内容、占用回归，未比对全部管理目录摘要 |
-| WGIT-007 | tester | d99b2cc6 | Windows 部分通过 | 抢建、指针损坏、缺目录、列表失败与超限，未穷举跨仓伪造 |
-| WGIT-008 | tester | d99b2cc6 | Windows 通过 | 同次解绑清残、同名及祖先替换、目录连接、旁树与外部哨兵 |
-| WGIT-009 | tester | 4f2e7453 | Windows 通过 | 真实节点与 Git，受控驱动，派生补偿、并发绑定、延迟提交、硬删顺序及重启 |
-| 全部跨平台用例 | tester | 12574195 | not-run | Linux、macOS、Unix 登记前窗口及链接分支无执行环境。真实 Harness、独立安全及供应链专项未签署。保留 2.1 未勾选，不归档 |
+| WGIT-001 | tester | 8a680b8a | Windows 通过 | 两套反序搜索路径，实收文件和工作树命令参数、工作目录、环境、标准输入和非法分支零启动 |
+| WGIT-002 | tester | 8a680b8a | Windows 通过 | 默认截止另跑，等限与多一字节、双流与后代持管。两种读端错误在共用平台捕获层注入 |
+| WGIT-003 | tester | 8a680b8a | Windows 通过 | 本机 Owner、写方断开、查询隔离、排队和组长退出后持管停机，Unix 登记窗口另列 |
+| WGIT-004 | tester | f0a9d481 | Windows 通过 | 两种视图的真实仓库、未提交仓库、非 Git、故障清单、统计失败时的类型和未知行数、普通文件读取 |
+| WGIT-005 | tester | 8a680b8a | Windows 通过 | 长请求号和多字节转义路径。真实宿主响应解码再编码后由合同客户端接收，握手和传输通道用替身，含省略字段对照 |
+| WGIT-006 | tester | f0a9d481 | Windows 通过 | Chromium 和 WebKit 模拟传输展示，生产加载器另验五类迟到响应 |
+| PLAT-023 | tester | 8a680b8a | Windows 通过 | 真实 Git、短锁与持续占用、失联旁树内容和管理目录逐文件比较、登记与分支保留 |
+| WGIT-007 | tester | 8a680b8a | Windows 通过 | 跨仓双向指针及登记伪造、独占指针读失败、缺证拒绝与重启 |
+| WGIT-008 | tester | 8a680b8a | Windows 通过 | 同次清残、目标与祖先替换、Windows 目录连接、外部哨兵 |
+| WGIT-009 | tester | 8a680b8a | Windows 通过 | 真实节点与 Git，受控驱动，派生补偿、并发绑定、写库超时、硬删顺序及重启 |
+| 跨平台验收 | tester | f0a9d481 | not-run | Linux、macOS 缺少独立执行证据，保持 2.1 未勾选 |
+
+2.1 仍需 Linux 和 macOS 在同一受测提交按 PV1–PV5 实测并由独立 tester 逐例回填。特别核验 Unix 启动登记窗口的失败对照与恢复、进程组和持管后代回收、读错误、符号链接替换、同次清残与受控瞬时占用。新增高危须由原提出者复验。实机 Harness、物理 TPM 和独立安全/供应链专项未签署，按本变更用例范围与驱动替身证据分开记录。
