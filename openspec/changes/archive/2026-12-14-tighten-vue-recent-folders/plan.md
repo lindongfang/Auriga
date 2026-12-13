@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Frontend] 目录选择 [Lens-Security] 数据归属 | 独立核验与高危闭环 | passed | recentsreview R1 09f99ae2 与六份产物，PV1 通过，无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Frontend] 目录选择 [Lens-Security] 数据归属 | 独立核验与高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Frontend] 目录选择 [Lens-Security] 数据归属 | 独立核验与高危闭环 | passed | recentsreview R1 零发现，recentsqa 验收通过，a64a6ff6d90c70ab279faca17009e92b4237ab50 |
 
 ## Main E2E
 
@@ -59,3 +59,4 @@ mode: required
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VPREF-001、VPREF-002 | recentsqa | a64a6ff6d90c70ab279faca17009e92b4237ab50 | passed | PV1、4 项单测与 20 项双内核回归通过。模拟桌面桥。旧版 09f99ae2 独立复现远端读写，修复后远端存储调用为零。 |
