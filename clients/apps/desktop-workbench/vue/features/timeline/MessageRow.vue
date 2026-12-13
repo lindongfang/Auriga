@@ -49,6 +49,14 @@ const kinds: Record<string, string> = {
       <pre v-if="item.kind === 'tool_call'">{{ item.text }}</pre>
       <MarkdownText v-else :text="item.text" />
     </details>
+    <details v-else-if="item.fileDiff" :open="expanded">
+      <summary>文件变更 · {{ item.fileDiff.files.length }}</summary>
+      <p v-if="item.text" class="body">{{ item.text }}</p>
+      <div v-for="(file, i) in item.fileDiff.files" :key="i">
+        <strong>{{ file.path }}</strong><span v-if="file.truncated"> · 预览已截断</span>
+        <pre>{{ file.preview }}</pre>
+      </div>
+    </details>
     <details v-else-if="item.planChecklist" :open="expanded">
       <summary>{{ item.planChecklist.title || "任务" }}</summary>
       <p v-for="task in item.planChecklist.items" :key="task.id">{{ task.text }} · {{ task.status }}</p>

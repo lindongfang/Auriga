@@ -2,10 +2,10 @@
 import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle } from "reka-ui";
 import { onBeforeMount } from "vue";
 
-defineProps<{ title: string; wide?: boolean }>();
+const props = defineProps<{ title: string; wide?: boolean; returnTo?: HTMLElement | null }>();
 defineEmits<{ cancel: [] }>();
 let opener: HTMLElement | null;
-onBeforeMount(() => { opener = document.activeElement instanceof HTMLElement ? document.activeElement : null; });
+onBeforeMount(() => { opener = props.returnTo ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null); });
 </script>
 
 <template>

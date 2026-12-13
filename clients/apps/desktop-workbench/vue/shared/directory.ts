@@ -35,6 +35,7 @@ export interface DirectoryNode {
     readonly queuedInputs?: number;
     readonly pendingApprovals?: number;
     readonly images?: boolean;
+    readonly supportsReview?: boolean;
     readonly options?: RunOptions | undefined;
     readonly model?: string | null | undefined;
     readonly permissionMode?: string | null | undefined;

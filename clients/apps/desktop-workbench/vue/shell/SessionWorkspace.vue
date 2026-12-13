@@ -6,7 +6,7 @@ import { Search, Settings, ArrowLeft, Archive, Files, Bot, ListChecks, Palette, 
 import { ExternalBrowser, type Management } from "../features/sessions";
 import type { DirectoryNode } from "../shared/directory";
 import { TimelineReader } from "../features/timeline";
-import { ComposerDock, RunOptions } from "../features/conversation";
+import { ComposerDock, RunOptions, ReviewDialog } from "../features/conversation";
 import ModalFrame from "../ui/ModalFrame.vue";
 import { SessionStage } from "../features/stage";
 import WorkbenchLayout from "./layout/WorkbenchLayout.vue";
@@ -97,6 +97,31 @@ watch(() => external.selected, async (row, previous) => {
     (trigger ?? exit.value)?.focus();
   }
 });
+const reviewing = ref(false);
+let reviewOrigin: HTMLElement | null = null;
+const gateRevision = ref(0);
+watch(() => s.timeline?.index, (index, _, cleanup) => {
+  if (!index) return;
+  let gates = index.gates;
+  cleanup(index.subscribe(() => {
+    if (gates !== index.gates) { gates = index.gates; gateRevision.value++; }
+  }));
+}, { immediate: true });
+const reviewBlock = computed(() => {
+  void gateRevision.value;
+  if (!s.selected?.supportsReview || s.archived || !s.timeline || !props.actions.turn ||
+      props.node.status !== "ready" || external.directory) return null;
+  return props.actions.turn.reviewBlock();
+});
+watch([() => s.selected?.sessionId, () => s.selected?.generation, () => s.timeline?.index,
+  () => reviewBlock.value === null], () => { reviewing.value = false; });
+function startReview(trigger: EventTarget | null) {
+  if (reviewBlock.value !== "") return;
+  commands.value = false;
+  reviewOrigin = trigger instanceof HTMLElement ? trigger : null;
+  reviewOrigin?.focus();
+  reviewing.value = true;
+}
 const commands = ref(false);
 const shortcut = /Macintosh|Mac OS X/.test(navigator.userAgent) ? "⌘K" : "Ctrl+K";
 const canOpen = computed(() => !s.listing && !s.submitting && !s.editor && !external.directory && !external.pending);
@@ -258,7 +283,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
       </section>
       <template #stage>
         <SessionStage ref="stage" v-if="page && s.timeline && s.selected" :key="JSON.stringify([page, inspectKey, targetPath, navigation])"
-                      :target="targetPath" :session="s.selected.sessionId" :actions="actions" @cited="cited"
+                      :target="targetPath" :blocked="reviewBlock" @review="startReview" :session="s.selected.sessionId" :actions="actions" @cited="cited"
                       :page="page" :inspect="inspectKey" :timeline="s.timeline" @close="closeStage" @select="targetPath = undefined; page = $event" />
       </template>
       <template #right>
@@ -269,7 +294,9 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
         </button>
       </template>
     </WorkbenchLayout>
-    <CommandCenter v-if="commands" :actions="actions" :node="node" :stage="!!page" :ready="ready"
+    <ReviewDialog v-if="reviewing && actions.turn && reviewBlock !== null" :turn="actions.turn"
+                  :origin="reviewOrigin" :blocked="reviewBlock" @close="reviewing = false" />
+    <CommandCenter v-if="commands" :blocked="reviewBlock" @review="startReview(commandOrigin)" :actions="actions" :node="node" :stage="!!page" :ready="ready"
                    @cancel="commands = false" @session="activated" @file="openFile" @toggle="switchStage"
                    @create="commands = false; actions.edit('create')"
                    @settings="tab => { commands = false; emit('settings', node, commandOrigin, tab); }" />

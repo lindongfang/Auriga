@@ -1,3 +1,4 @@
+import { reviewTarget, type ReviewForm } from "../shared/native-review";
 import { checkAttachment } from "../shared/external";
 import type { SessionApi } from "../backend/api";
 import { draft, type SavedDraft } from "../models/draft";
@@ -15,6 +16,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
   let visible = false;
   let listing: Promise<void> | undefined;
   let dispatched = false;
+  let reviewing = false;
 
   function files() {
     if (state.disposed || state.paths) return;
@@ -89,6 +91,42 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
       !feed.model.index.gates.pendingApprovals.length && !feed.model.index.gates.pendingElicitations.length;
   }
 
+  function reviewBlock() {
+    if (!visible || !state.row.supportsReview || !api.valid() || state.disposed) return "当前会话不可审查";
+    if (state.row.isRunning) return "请等待当前回合结束";
+    if (state.row.queuedInputs) return "请等待排队消息处理完成";
+    if (state.row.pendingApprovals || feed.model.index.gates.pendingApprovals.length ||
+        feed.model.index.gates.pendingElicitations.length) return "请先处理待审批或待回答事项";
+    if (state.uploading || !ready()) return "请等待会话就绪或核对上次操作";
+    return "";
+  }
+
+  function review(form: ReviewForm) {
+    const blocked = reviewBlock();
+    if (blocked) return blocked;
+    const target = reviewTarget(form);
+    if (typeof target === "string") return target;
+    const generation = state.row.generation;
+    reviewing = true;
+    state.pending = true;
+    state.notice = "正在请求代码审查…";
+    void api.review(id, target).then(({ result, generation: confirmed }) => {
+      if (state.disposed) return;
+      reviewing = false;
+      state.pending = false;
+      if (result === "rejected") state.notice = "宿主拒绝了代码审查，请核对会话状态。";
+      else if (result === "unknown" || (generation !== null && generation !== confirmed) ||
+          (state.row.generation !== null && state.row.generation !== confirmed)) {
+        state.uncertain = true;
+        state.notice = "代码审查结果未知，请先核对会话记录。";
+      } else {
+        state.notice = "代码审查已启动";
+        follow();
+      }
+    });
+    return "";
+  }
+
   async function configure(field: "model" | "permissionMode", value: string) {
     const { options, generation } = state.row;
     if (!options || !configurable() || !value || state.row[field] === value) return;
@@ -147,7 +185,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     } else state.notice = "已请求停止";
   }
 
-  return { state, submit, files, attach, configure, configurable,
+  return { state, submit, files, attach, configure, configurable, review, reviewBlock,
     effort(value: string) {
       if (ready() && (!value || state.row.options?.efforts.includes(value))) state.effort = value;
     },
@@ -185,7 +223,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     dispose(): SavedDraft {
       state.disposed = true;
       if (!dispatched) state.attachments.forEach(a => release(a.blobId));
-      const unknown = dispatched || state.uncertain;
+      const unknown = reviewing || dispatched || state.uncertain;
       return { text: state.text, references: state.references, uncertain: unknown,
         notice: unknown ? uncertain : state.attachments.length || state.uploading ? "连接已变更，请重新选择附件。" : "" };
     },

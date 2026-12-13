@@ -6,7 +6,7 @@ import type { Selection, RunOptions } from "../../shared/directory";
 import type { DirectoryBridge } from "../desktop";
 import type {
   MultiNodeSessionManager, SessionSummary, TimelineGenerationToken, StreamWithRecoveryOptions,
-  PermissionDecisionInput, ElicitationDecisionInput,
+  PermissionDecisionInput, ElicitationDecisionInput, ReviewTargetWire,
 } from "@auriga/contract-client";
 
 function options(c: SessionSummary["capabilities"], permission?: string | null): RunOptions | undefined {
@@ -37,6 +37,16 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
 
   return {
     refresh, localOwner, valid,
+    async review(sessionId: string, target: ReviewTargetWire) {
+      let generation: string | undefined;
+      const result = await confirm(async () => {
+        const ack = await manager.sendCommand(nodeId, id(), "session_review", { sessionId, target });
+        generation = ack.generation;
+        return ack.sessionId === sessionId && typeof ack.runId === "string" && !!ack.runId.trim() &&
+          typeof generation === "string" && !!generation.trim();
+      });
+      return { result, generation };
+    },
     decide(sessionId: string, approvalId: string, decision: PermissionDecisionInput) {
       return confirm(async () => {
         const ack = await manager.sendCommand(nodeId, id(), "approval_decide", { sessionId, approvalId, decision });
@@ -212,7 +222,7 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
 
 export function summary({ sessionId, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode }: SessionSummary) {
   return { sessionId, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, model, permissionMode,
-    options: options(capabilities), images: capabilities?.supportsImageAttachments };
+    ...(capabilities?.supportsReview === true && { supportsReview: true }), options: options(capabilities), images: capabilities?.supportsImageAttachments };
 }
 
 export type { NodeApi } from "./nodes";

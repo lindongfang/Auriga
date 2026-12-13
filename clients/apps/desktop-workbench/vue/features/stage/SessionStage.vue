@@ -8,8 +8,8 @@ import FileBrowser from "./FileBrowser.vue";
 import type { Snapshot } from "./files";
 import { projectStage } from "./projection";
 
-const props = defineProps<{ timeline: Timeline; page: string; session: string; actions: Management; target?: string | { path: string } | undefined; inspect?: string | undefined }>();
-defineEmits<{ close: []; cited: []; select: [page: string] }>();
+const props = defineProps<{ timeline: Timeline; page: string; blocked: string | null; session: string; actions: Management; target?: string | { path: string } | undefined; inspect?: string | undefined }>();
+defineEmits<{ close: []; cited: []; review: [origin: EventTarget | null]; select: [page: string] }>();
 const { view, dispose } = projectStage(props.timeline.index, props.inspect);
 const browser = ref<InstanceType<typeof FileBrowser>>();
 const agents = ref<InstanceType<typeof AgentBrowser>>();
@@ -45,6 +45,10 @@ onBeforeUnmount(dispose);
         <button v-for="tab in ['文件','任务','变更','子代理']" :key="tab" :aria-pressed="page === tab"
                 @click="$emit('select', tab)">{{ tab }}</button>
       </nav>
+      <div v-if="page === '文件' && blocked !== null">
+        <button :disabled="!!blocked" @click="$emit('review', $event.currentTarget)">启动代码审查</button>
+        <p v-if="blocked">{{ blocked }}</p>
+      </div>
       <FileBrowser ref="browser" v-if="page === '文件' || snapshot" :session="session" :actions="actions"
                    :history="snapshot" :return-label="page === '子代理' ? '子代理' : '变更'" :target="target" @back="back" @cited="$emit('cited')" />
       <div v-if="page !== '文件'" v-show="!snapshot">
