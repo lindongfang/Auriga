@@ -6,7 +6,24 @@ export interface Cell { key: string; item: ShallowRef<Message> }
 
 export function bindWindow(index: Timeline["index"], schedule: (flush: () => void) => () => void,
   before: () => { bottom: boolean; key?: string | undefined }, after: () => void) {
-  const state = shallowReactive({ cells: [] as Cell[], total: 0, start: 0, gates: index.gates });
+  const state = shallowReactive({ cells: [] as Cell[], total: 0, start: 0, gates: index.gates,
+    children: [] as Message[] });
+  function refreshChildren() {
+    const { pendingApprovals, pendingElicitations } = index.gates;
+    const active: Message[] = [];
+    for (const entry of [...pendingApprovals, ...pendingElicitations]) {
+      const scope = entry.subagentSessionId;
+      if (!scope) continue;
+      const item = index.read(scope, entry.itemKey).item;
+      if (item && ("approvalCard" in entry ? item.approvalCard === entry.approvalCard :
+          item.elicitationCard === entry.elicitationCard)) active.push(item);
+    }
+    // 主时间线只附带子会话待办及最近一次终态，避免重复挂载整棵子树。
+    const resolved = state.children.map(item => index.read(item.subagentSessionId, item.itemKey).item)
+      .filter((item): item is Message => !!item && (item.approvalCard ?? item.elicitationCard)?.status !== "pending")
+      .sort((a, b) => b.lastItemEventSeq - a.lastItemEventSeq)[0];
+    state.children = resolved ? [...active, resolved] : active;
+  }
   let version = -1;
   const pending = new Set<string>();
   let cancel: (() => void) | undefined;
@@ -39,6 +56,7 @@ export function bindWindow(index: Timeline["index"], schedule: (flush: () => voi
 
   const stop = index.subscribe(change => {
     const gap = version + 1 !== change.version;
+    if (version === -1 || state.gates !== index.gates) refreshChildren();
     version = change.version;
     state.gates = index.gates;
     if (!gap && change.kind !== "reset" && change.scope !== null) return;

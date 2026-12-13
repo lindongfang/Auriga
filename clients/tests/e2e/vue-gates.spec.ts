@@ -42,7 +42,8 @@ async function open(page: Page) {
             commands.push({ node, action, payload });
           const data = action === "session_list" ? { sessions: ["s", "t"].map(id =>
             ({ sessionId: id, generation: "g", title: "Test " + id, isRunning: id === "s" })) }
-            : action === "session_history_page" ? { sessionId, generation: "g", items: sessionId === "s" ? items : [],
+            : action === "session_history_page" ? { sessionId, generation: "g",
+              items: sessionId === "s" ? items.filter(i => i.itemKey !== "b") : [],
               persistedWatermarkSeq: 10, nextCursorTurn: null, hasWriteGap: false }
             : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] }
             : action === "approval_decide" ? { sessionId, approvalId, applied: true }
@@ -59,7 +60,8 @@ async function open(page: Page) {
           const card = "approvalCard" in item ? item.approvalCard : "elicitationCard" in item ? item.elicitationCard : {};
           deliver("L", { type: "stream_delta", subscriptionId: streams.get("L"), frame: {
             streamId: "s", mergeMode: "replace", stamp: { ...item.stamp, eventSeq: ++seq },
-            delta: { itemKey: key, kind: item.kind, textDelta: item.text, turnIndex: 1, [field]: { ...card, ...change } },
+            delta: { itemKey: key, kind: item.kind, textDelta: item.text, turnIndex: 1,
+              subagentSessionId: key === "b" ? "child" : null, [field]: { ...card, ...change } },
           } });
         }
         return commands;
@@ -72,11 +74,12 @@ async function open(page: Page) {
   const enter = async (node: string) => {
     await page.getByRole("region", { name: node, exact: true }).getByRole("button", { name: "管理会话" }).click();
     await page.getByRole("button", { name: "Test s" }).click();
-    await expect(page.locator(".decision")).toHaveCount(9);
+    await expect(page.locator(".decision")).toHaveCount(8);
   };
   await enter("本机");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const card = (index: number) => page.locator(".decision").nth(index);
+  const card = (index: number) => index === 1 ? page.locator(".decision").filter({ hasText: "child" })
+    : page.locator("article .decision").nth(index > 1 ? index - 1 : index);
   async function verify() {
     expect(await page.locator("html,.reader,.decision").evaluateAll(els =>
       els.every(el => el.scrollWidth <= el.clientWidth))).toBe(true);
@@ -96,10 +99,15 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 
       await button("返回列表").click();
       await button("Test s").click();
       await expect(card(0)).toContainText("echo demo");
+      await expect(button("停止跟随")).toBeVisible();
+      await probe("b", { status: "pending" });
+      await expect(page.locator(".notice")).toContainText("待审批 2");
       await expect(card(1)).toContainText("子会话 · child");
       await expect(card(1)).toContainText("补丁审批");
       await button("定位待办").click();
       await expect(card(0)).toBeFocused();
+      await button("定位待办").click();
+      await expect(card(1)).toBeFocused();
       await button("更多选项").click();
       expect(await probe()).toEqual([]);
       await expect(card(0).getByRole("button")).toHaveText([/允许.*id 1/, /允许.*id 3/, "其他规则", "本次拒绝", "总是拒绝", "收起选项", "取消本轮"]);

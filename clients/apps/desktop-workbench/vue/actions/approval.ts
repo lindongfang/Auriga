@@ -40,9 +40,12 @@ export function approvalActions(api: SessionApi, feed: Feed, records: Records, a
 
   function eligible(item: Message, gates: Timeline["index"]["gates"]) {
     if (!active() || !api.valid() || feed.disposed || !model.history || model.history.hasWriteGap ||
-        !["snapshot", "following"].includes(model.mode) || model.index.read(null, item.itemKey).item !== item ||
+        !["snapshot", "following"].includes(model.mode) ||
+        model.index.read(item.subagentSessionId, item.itemKey).item !== item ||
         !model.index.generation || item.diagnosticNotice) return false;
     const a = item.approvalCard, e = item.elicitationCard;
+    const source = a?.subagentSessionId ?? e?.subagentSessionId;
+    if (source && item.subagentSessionId && source !== item.subagentSessionId) return false;
     if (a && !e && item.kind === "approval_card" && a.approvalId && a.status === "pending") {
       return Array.isArray(a.options) && distinct(a.options.map(o => o.optionId)) &&
         gates.pendingApprovals.some(g => g.itemKey === item.itemKey && g.approvalCard === a);

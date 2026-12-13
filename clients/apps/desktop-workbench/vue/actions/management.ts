@@ -96,7 +96,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     const target = selected;
     if (!state.archived) approvals = approvalActions(api, target, approvalsFor(api).forSession(row.sessionId),
       () => !disposed && !state.archived && !state.editor && !state.submitting && selected === target &&
-        !!state.selected && !!current(state.selected));
+        !!state.selected && current(state.selected)?.generation === target.model.index.generation);
     state.timeline = selected.model;
     if (!cached) {
       const live = row.isRunning && !state.archived;

@@ -8,7 +8,7 @@ import QuestionForm from "./QuestionForm.vue";
 const props = defineProps<{ item: Message; actions: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
 const a = computed(() => props.item.approvalCard);
 const e = computed(() => props.item.elicitationCard);
-const source = computed(() => a.value?.subagentSessionId ?? e.value?.subagentSessionId);
+const source = computed(() => a.value?.subagentSessionId ?? e.value?.subagentSessionId ?? props.item.subagentSessionId);
 const canAct = computed(() => props.actions?.eligible(props.item, props.gates) === true);
 const pending = computed(() => (a.value ?? e.value)?.status === "pending");
 const status = computed(() => pending.value && props.actions?.progress(props.item));
@@ -33,7 +33,7 @@ const submit = (action: Parameters<ApprovalActions["submit"]>[1]) => props.actio
   <section class="decision" tabindex="-1">
     <small v-if="source">子会话 · {{ source }}</small>
     <template v-if="a && !e && item.kind === 'approval_card'">
-      <strong>{{ patch ? "补丁审批" : "命令审批" }} · {{ a.toolName }}</strong>
+      <strong>{{ patch ? "补丁审批" : "权限审批" }} · {{ a.toolName }}</strong>
       <pre v-if="item.text">{{ item.text }}</pre>
       <div v-for="file in item.fileDiff?.files" :key="file.path">
         <b>{{ file.path }}</b><pre>{{ file.preview }}</pre>

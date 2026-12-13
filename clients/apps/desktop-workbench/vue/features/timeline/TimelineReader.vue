@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import type { Timeline } from "../../models";
 import { bindWindow, WINDOW_SIZE } from "./window";
 import MessageRow from "./MessageRow.vue";
+import GateCard from "./GateCard.vue";
 import type { ApprovalActions } from "../../actions/approval";
 
 const props = defineProps<{ timeline: Timeline; approvals: ApprovalActions | undefined }>();
@@ -80,17 +81,29 @@ function jump(start: number, bottom = false) {
 const targets = computed(() => {
   const gates = bound.value?.state.gates;
   if (!gates) return [];
-  return [...gates.pendingApprovals, ...gates.pendingElicitations]
-    .map(entry => entry.itemKey).filter(key => props.timeline.index.position(null, key) !== undefined);
+  return [...gates.pendingApprovals, ...gates.pendingElicitations].flatMap(entry => {
+    const child = bound.value!.state.children.findIndex(item => item.itemKey === entry.itemKey &&
+      item.subagentSessionId === entry.subagentSessionId);
+    const position = props.timeline.index.position(null, entry.itemKey);
+    if (child < 0 && position === undefined) return [];
+    return [{ key: entry.itemKey, child, position }];
+  });
 });
 let lastTarget: string | undefined;
 async function locate() {
   const keys = targets.value;
-  const key = keys[(keys.indexOf(lastTarget ?? "") + 1) % keys.length];
-  if (!key) return;
-  const position = props.timeline.index.position(null, key);
-  if (position === undefined) return;
+  const target = keys[(keys.findIndex(t => t.key === lastTarget) + 1) % keys.length];
+  if (!target) return;
+  const { key, position, child } = target;
   lastTarget = key;
+  if (child >= 0) {
+    pinned.value = false;
+    const el = box.value?.querySelectorAll<HTMLElement>(".child-gate")[child];
+    el?.scrollIntoView({ block: "start" });
+    el?.focus({ preventScroll: true });
+    return;
+  }
+  if (position === undefined) return;
   jump(position);
   await nextTick();
   const i = bound.value?.state.cells.findIndex(c => c.key === key);
@@ -131,6 +144,8 @@ onBeforeUnmount(() => {
         <MessageRow v-for="cell in bound.state.cells" :key="cell.key" :cell="cell"
                     :approvals="approvals" :gates="bound.state.gates" />
         <button v-if="bound.state.start + WINDOW_SIZE < bound.state.total" @click="jump(bound.state.start + WINDOW_SIZE)">下一组消息</button>
+        <GateCard v-for="item in bound.state.children" :key="item.lastItemEventSeq" class="child-gate"
+                  :item="item" :actions="approvals" :gates="bound.state.gates" />
       </div>
     </div>
     <button v-if="(live() && !pinned) || bound.state.start + WINDOW_SIZE < bound.state.total"
@@ -145,4 +160,5 @@ p, .notice { padding: 8px 4px; color: var(--text-muted); font-size: 13px; }
 .notice { color: var(--warning); }
 button { padding: 6px 12px; color: var(--accent); background: var(--bg-sidebar); border-radius: 8px; font-size: 13px; }
 .latest { align-self: center; }
+.child-gate { max-width: 760px; margin: 12px auto; overflow-wrap: anywhere; }
 </style>

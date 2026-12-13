@@ -9,11 +9,61 @@ const submit = { type: "answer" as const, choices: [["a"], ["c", "d"]], note: " 
 const approved = { sessionId: "s", approvalId: "same", applied: true };
 const answered = { sessionId: "s", elicitationId: "same", status: "submitted" };
 
+it.each(["summary", "stream"])("VGAT-001 实时换代错位 %s", async order => {
+  const f = await setup(true);
+  const running = { ...row, isRunning: true };
+  f.push([running]);
+  const start = f.actions.read(running);
+  function respond(generation: string) {
+    const items = gateItems().filter(x => x.itemKey !== "b").map(x => ({ ...x, stamp: { ...x.stamp, generation } }));
+    f.reply("session_history_page", { ...history(), generation, items });
+    f.reply("session_subagents_list", { ...side, generation });
+  }
+  respond("g");
+  await start;
+  const summary = () => { f.push([{ ...running, generation: "next" }]); f.actions.reconcile(); };
+  const stream = async () => {
+    const sub = f.frames.map(x => x.frame).find(x => x.type === "subscribe" && x.target.kind === "cursor_stream");
+    if (sub?.type !== "subscribe") throw Error();
+    f.deliver({ type: "stream_reset", subscriptionId: sub.subscriptionId, generation: "next" });
+    respond("next");
+    await tick();
+  };
+  if (order === "summary") summary();
+  else await stream();
+  const attempt = () => f.actions.approvals!.submit(f.s.timeline!.index.read(null, "a").item!, choose);
+  const stale = attempt();
+  expect(f.commands().filter(c => c.command.action === "approval_decide")).toHaveLength(0);
+  await stale;
+  if (order === "summary") await stream();
+  else summary();
+  const fresh = attempt();
+  expect(f.commands().filter(c => c.command.action === "approval_decide")).toHaveLength(1);
+  f.reply("approval_decide", approved);
+  await fresh;
+  f.dispose();
+});
+
+it("VGAT-001 子作用域待决经根会话提交", async () => {
+  const f = await fixture();
+  const index = f.s.timeline!.index;
+  const card = { ...f.item("a").approvalCard!, approvalId: "child-gate", subagentSessionId: "child" };
+  index.apply({ streamId: "s", mergeMode: "replace", stamp: { generation: "g", eventSeq: 12, anchorSeq: 12 },
+    delta: { kind: "approval_card", itemKey: "child-gate", turnIndex: 1,
+      subagentSessionId: "child", approvalCard: card } } as never);
+  expect(index.read(null, "child-gate").item).toBeUndefined();
+  const pending = f.gate.submit(index.read("child", "child-gate").item!, choose);
+  expect(f.writes()[0]?.payload).toMatchObject({ sessionId: "s", approvalId: "child-gate" });
+  f.reply("approval_decide", { ...approved, approvalId: "child-gate" });
+  await pending;
+  f.dispose();
+});
+
 async function fixture(remote = true) {
   const f = await setup(remote);
   async function open(target = row, generation = "g") {
     const task = f.actions.read(target);
-    const items = gateItems().map(item => ({ ...item, stamp: { ...item.stamp, generation } }));
+    const items = gateItems().filter(x => x.itemKey !== "b").map(item => ({ ...item, stamp: { ...item.stamp, generation } }));
     f.reply("session_history_page", { ...history(), sessionId: target.sessionId, generation, items });
     f.reply("session_subagents_list", { ...side, sessionId: target.sessionId, generation });
     await task;
@@ -100,7 +150,7 @@ it.each(["success", "reject", "unknown", "mismatch"])("VGAT-002 重复、乱序 
   expect(again.gate.progress(f.item("q"))).toBe("accepted");
   expect(again.gate.progress(f.item("a"))).toBe(mode === "success" ? "accepted" : mode === "reject" ? "rejected" : "unknown");
   if (mode !== "reject") await again.gate.submit(f.item("a"), choose);
-  expect(f.s.timeline!.index.gates.pendingApprovals).toHaveLength(2);
+  expect(f.s.timeline!.index.gates.pendingApprovals).toHaveLength(1);
   await again.gate.submit(f.item("q"), submit);
   expect(f.writes()).toHaveLength(3);
   f.dispose();

@@ -54,6 +54,9 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VGAT-R1-01 | R1 | blocker | 46560b9b | 子作用域审批未展示，旧夹具误放根历史 | — | open | VGAT-001、004，修前单测及 Chromium 两档失败 |
+| VGAT-R1-02 | R1 | major | 46560b9b | 换代期间可误裁决 | — | open | VGAT-001，摘要和流先到两项修前失败 |
+| VGAT-R1-03 | R1 | minor | 46560b9b | 无差异时误标命令 | — | open | VGAT-004 及标题检查 |
 
 ## Verification Results
 
