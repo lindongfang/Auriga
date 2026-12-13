@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { candidate } from "../support/file-session";
 import { openAgentSession } from "../support/agent-session";
 
 const id = "abcde12345-678901";
@@ -31,7 +32,7 @@ async function setup(page: Page) {
       const data = new TextEncoder().encode("中文");
       const end = start ? data.length : 2;
       return new Response(data.slice(start, end), { status: 206,
-        headers: { "Content-Range": "bytes " + start + "-" + (end - 1) + "/6" } });
+        headers: { "Content-Type": "text/plain", "Content-Range": "bytes " + start + "-" + (end - 1) + "/6" } });
     };
   });
   const f = await openAgentSession(page, "daylight", false, tools);
@@ -56,6 +57,40 @@ async function setup(page: Page) {
 
 for (const width of [1280, 390]) test.describe(String(width), () => {
   test.use({ viewport: { width, height: width === 390 ? 600 : 800 } });
+
+  test("VTOOL-002 跨节点同名会话不复用输出", async ({ page }) => {
+    const { button, errors } = await candidate(page, true, [tools[0]!]);
+    await page.evaluate(() => {
+      const targets: string[] = [];
+      let release: (() => void) | undefined;
+      window.fetch = async url => {
+        const target = String(url).split("/nodes/")[1]!;
+        targets.push(target);
+        if (target.startsWith("L/")) {
+          await new Promise<void>(resolve => { release = resolve; });
+          return new Response("old-output");
+        }
+        return new Response("new-output");
+      };
+      Object.assign(window, { completeOld() { release?.(); return targets; } });
+    });
+    const summary = page.locator("summary").filter({ hasText: "Build" });
+    await summary.click();
+    await button("加载输出 1").click();
+    await expect(page.getByText("正在读取…", { exact: true })).toBeVisible();
+    await button("返回列表").click();
+    await button("返回摘要").click();
+    await page.getByRole("region", { name: "远端" }).getByRole("button", { name: "管理会话" }).click();
+    await button("Atlas").click();
+    await summary.click();
+    await button("加载输出 1").click();
+    await expect(page.getByLabel("分段输出")).toHaveText("new-output");
+    expect(await page.evaluate(() => (window as Window & { completeOld(): string[] }).completeOld()))
+      .toEqual(["L/" + id, "R/" + id]);
+    await expect(page.getByLabel("分段输出")).toHaveText("new-output");
+    await expect(page.locator("body")).not.toContainText("old-output");
+    expect(errors).toEqual([]);
+  });
 
   test("VTOOL-001 折叠、纯文本与原文", async ({ page }) => {
     const { card, child, calls, check, stage } = await setup(page);

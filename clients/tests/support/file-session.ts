@@ -84,7 +84,7 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
               nextCursorTurn: null, hasWriteGap: false, items: [{ itemKey: "diff", kind: "file_diff", text: "",
                 turnIndex: 1, stamp: { generation: "g", eventSeq: 1, anchorSeq: 1 },
                 fileDiff: { files: [{ path: "src/a.ts", preview: "", kind: "update", truncated: true, diffBlobId: "df" }] } },
-                ...prompts.map((text, i) => ({ itemKey: "p" + i, kind: text.startsWith("@assistant.") ? "assistant_message" : "user_prompt",
+                ...prompts.map((text, i) => ({ itemKey: "p" + i, kind: text.startsWith("[Build]") ? "tool_call" : text.startsWith("@assistant.") ? "assistant_message" : "user_prompt",
                   text, turnIndex: i + 2, isComplete: true, stamp: { generation: "g", eventSeq: i + 2, anchorSeq: i + 2 } }))] }
             : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] }
             : action === "workspace_files_list" ? { sessionId, files: rich && sessionId === "b" ? [{ path: "only-b.ts" }] : files, truncated: true }

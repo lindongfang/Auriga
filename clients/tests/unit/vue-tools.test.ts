@@ -27,7 +27,7 @@ function pages(fetcher: typeof fetch) {
 
 function partial(bytes: Uint8Array<ArrayBuffer>, start: number, total: number) {
   return new Response(bytes, { status: 206,
-    headers: { "Content-Range": "bytes " + start + "-" + (start + bytes.length - 1) + "/" + total } });
+    headers: { "Content-Type": "text/plain", "Content-Range": "bytes " + start + "-" + (start + bytes.length - 1) + "/" + total } });
 }
 
 it.each([0, 1])("VTOOL-002 跨段 UTF-8 与上限差 %i", async extra => {
@@ -52,16 +52,37 @@ it.each([0, 1])("VTOOL-002 跨段 UTF-8 与上限差 %i", async extra => {
   expect(result === new TextDecoder().decode(data.slice(0, offset))).toBe(true);
 });
 
-it.each(["offset", "total", "length", "full", "over", "invalid", "redirect", "short", "huge"])(
+it("VTOOL-002 合法短段后仅请求上限内剩余字节", async () => {
+  let offset = 0;
+  const source = pages(async (_url, init) => {
+    const end = Math.min(offset + size, 4 * size) - 1;
+    expect(new Headers(init?.headers).get("Range")).toBe("bytes=" + offset + "-" + end);
+    const length = offset ? end + 1 - offset : size - 1;
+    const start = offset;
+    offset += length;
+    return partial(new Uint8Array(length), start, 300000);
+  });
+  const lengths = [];
+  for await (const part of source) {
+    lengths.push(part.text.length);
+    expect(part.capped).toBe(offset === 4 * size);
+    expect(part.more).toBe(offset < 4 * size);
+  }
+  expect(lengths).toEqual([size - 1, size, size, size, 1]);
+});
+
+it.each(["offset", "total", "length", "full", "over", "binary", "invalid", "redirect", "short", "huge"])(
   "VTOOL-002 拒绝异常段 %s", async fault => {
     let i = 0;
     const source = pages(async () => {
       if (!i++) return partial(new Uint8Array([97]), 0, 100000);
+      if (fault === "binary") return new Response("GIF89a", { status: 206,
+        headers: { "Content-Type": "image/gif", "Content-Range": "bytes 1-6/100000" } });
       if (fault === "full") return new Response("full");
       if (fault === "redirect") return Response.redirect("https://invalid.test");
       if (fault === "length") return new Response("x", { status: 206,
-        headers: { "Content-Range": "bytes 1-1/100000", "Content-Length": "2" } });
-      if (fault === "short") return new Response("x", { status: 206, headers: { "Content-Range": "bytes 1-2/100000" } });
+        headers: { "Content-Type": "text/plain", "Content-Range": "bytes 1-1/100000", "Content-Length": "2" } });
+      if (fault === "short") return new Response("x", { status: 206, headers: { "Content-Type": "text/plain", "Content-Range": "bytes 1-2/100000" } });
       return partial(fault === "over" ? new Uint8Array(size + 1) : new Uint8Array([fault === "invalid" ? 255 : 97]),
         fault === "offset" ? 0 : 1, fault === "huge" ? 1e18 : fault === "total" ? 200000 : 100000);
     });
@@ -71,7 +92,40 @@ it.each(["offset", "total", "length", "full", "over", "invalid", "redirect", "sh
 
 it("VTOOL-002 首段完整响应也必须有界", async () => {
   expect((await pages(async () => new Response("好")).next()).value).toMatchObject({ text: "好", more: false });
-  await expect(pages(async () => new Response(new Uint8Array(size + 1))).next()).rejects.toThrow();
+  await expect(pages(async () => new Response(new Uint8Array(size + 1), { headers: { "Content-Type": "text/plain" } })).next()).rejects.toThrow();
+});
+
+it.each(["connection", "timeline"])("VTOOL-002 迟到回执 %s", async mode => {
+  const f = await setup(true);
+  const data = history();
+  const page = { ...data, items: [{ ...data.items[0], text: uri }] };
+  const read = f.actions.read(f.node().sessions[0]!);
+  f.reply("session_history_page", page);
+  f.reply("session_subagents_list", side);
+  await read;
+  const item = f.s.timeline!.index.read(null, "second").item!;
+  let start!: () => void;
+  let release!: (value: Response) => void;
+  const ready = new Promise<void>(resolve => { start = resolve; });
+  const response = new Promise<Response>(resolve => { release = resolve; });
+  const fetcher = vi.fn(async () => { start(); return response; });
+  pages(fetcher);
+  const reader = f.actions.review.toolOutput(item, id, new AbortController().signal);
+  const result = reader.next();
+  await ready;
+  if (mode === "connection") f.switchConnection();
+  else {
+    const pending = f.actions.reload();
+    f.reply("session_history_page", page);
+    f.reply("session_subagents_list", side);
+    await pending;
+    expect(f.s.timeline!.index.read(null, "second").item).not.toBe(item);
+  }
+  release(partial(new Uint8Array([97]), 0, 3));
+  expect(await result).toEqual({ done: true, value: undefined });
+  expect((await reader.next()).done).toBe(true);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  f.dispose();
 });
 
 it("VTOOL-002 原消息归属和撤权", async () => {

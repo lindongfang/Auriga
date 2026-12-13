@@ -78,13 +78,14 @@ export async function* toolPages(node: string, id: string, signal: AbortSignal) 
   let offset = 0;
   while (offset < ceiling) {
     signal.throwIfAborted();
-    const end = Math.min(offset + page, total ?? ceiling) - 1;
+    const end = Math.min(offset + page, ceiling, total ?? ceiling) - 1;
     const response = await fetch(url, { headers: { Range: "bytes=" + offset + "-" + end },
       signal, redirect: "error", credentials: "omit", cache: "no-store" });
     signal.throwIfAborted();
     const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") ?? "");
+    const mime = response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
     const full = response.status === 200 && offset === 0 && !response.headers.has("Content-Range");
-    if (response.redirected || (!full && (response.status !== 206 || !range ||
+    if (mime !== "text/plain" || response.redirected || (!full && (response.status !== 206 || !range ||
         Number(range[1]) !== offset || Number(range[2]) < offset || Number(range[2]) > end ||
         !Number.isSafeInteger(Number(range[3])) || Number(range[3]) <= Number(range[2]) ||
         (total !== undefined && Number(range[3]) !== total)))) {
