@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | d7dfb1d5 与六产物，独立 R1 和 PV1 通过，无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 文件来源 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 文件来源 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | passed | 38597ddfea72e97ae2281b8e90a4be91589a608d 独立验收与 R1 增量复核通过 |
 
 ## Main E2E
 
@@ -54,8 +54,13 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VREF-R1-01 | reviewer | minor | fe9c22c7 | 保留坐标 old: 会生成无效按钮 | 38597ddf | closed | 排除旧版坐标并保留目录内同名文件，独立验收与复审通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VREF-001 | tester | 38597ddfea72e97ae2281b8e90a4be91589a608d | passed | 前缀识别、复制、旧版坐标与只读隔离 |
+| VREF-002 | tester | 38597ddfea72e97ae2281b8e90a4be91589a608d | passed | 实时定位、异常、迟到清单、焦点与草稿 |
+
+独立 tester 在 fe9c22c7 通过 PV1、静态 19、单测 602、构建 2、双内核 494，附加只读入口验证 8 项。38597ddf 开发增量通过静态、单测 61、候选构建和双内核 92，独立增量 PV1、单测 24、候选构建和双内核 52 通过。见 `testing/runs/link-vue-references/tester-*.log`，模拟桥不覆盖真实授权、文件、远程连接与三平台实机。
