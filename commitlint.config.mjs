@@ -18,7 +18,8 @@ export const SCOPES = [
   "control",
   "control-store",
   "gateway",
-  "host",
+  "node",
+  "desktop",
   "client",
   "clients",
 ];

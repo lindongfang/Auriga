@@ -3,8 +3,8 @@
 在仓库根目录运行以下命令。前两个目标构建受管测试程序，第三个目标通过宿主适配器与它们进行标准输入输出通信。无需登录真实 CLI。
 
 ```sh
-cargo test -p auriga-host --locked --test mock_acp_harness --test mock_codex_app_server --test driver_conformance -- --test-threads=2
-cargo test -p auriga-host --locked --test workspace_dependency_rules --test harness_governance_rules
+cargo test -p auriga-node --locked --test mock_acp_harness --test mock_codex_app_server --test driver_conformance -- --test-threads=2
+cargo test -p auriga-node --locked --test workspace_dependency_rules --test harness_governance_rules
 ```
 
 同一机器上有多个工作树同时编译时，给每条命令加上 `--target-dir target`（置于 `--` 前），让测试只查找本工作树构建的受管程序。
@@ -24,25 +24,25 @@ cargo test -p auriga-host --locked --test workspace_dependency_rules --test harn
 
 ## 新驱动如何接入
 
-1. 在 [夹具模块](../../crates/host/tests/driver_conformance/fixtures.rs) 实现 [Fixture](../../crates/host/tests/driver_conformance/mod.rs)。声明轨道、进程形态、异轨标识、最小启动参数、握手能力组合和审批预期。恢复方法列表留空表示不支持，仍会实际尝试恢复。声明的能力要与当前连接返回值核对。
-2. 提供隔离配置、触发输入、协议预期与进程实收记录。用 `setup` 绑定受管程序与临时环境，按需用 `prepare` 设置工作区握手。记录所有进程的 PID 和启动参数，将实收请求与回复按行写入临时目录的 `wire`。原始审批只在临时夹具内比较。若需要新的受管程序，按 [宿主测试目标](../../crates/host/Cargo.toml) 登记，复用 [公共测试支持](../../crates/host/tests/support/mod.rs) 定位程序，定向命令一并构建它。
-3. 在 [公共测试模块](../../crates/host/tests/driver_conformance/mod.rs) 顶部的 `pub(super) use fixtures::{...}` 中导出夹具类型。在 [测试入口](../../crates/host/tests/driver_conformance.rs) 引入该类型并加一行 `suite!(模块名, 夹具类型);`。保留公共操作与判据，在方言专项里检验独有操作。复跑上述命令并检查新增的三项结果。
+1. 在 [夹具模块](../../crates/node/tests/driver_conformance/fixtures.rs) 实现 [Fixture](../../crates/node/tests/driver_conformance/mod.rs)。声明轨道、进程形态、异轨标识、最小启动参数、握手能力组合和审批预期。恢复方法列表留空表示不支持，仍会实际尝试恢复。声明的能力要与当前连接返回值核对。
+2. 提供隔离配置、触发输入、协议预期与进程实收记录。用 `setup` 绑定受管程序与临时环境，按需用 `prepare` 设置工作区握手。记录所有进程的 PID 和启动参数，将实收请求与回复按行写入临时目录的 `wire`。原始审批只在临时夹具内比较。若需要新的受管程序，按 [宿主测试目标](../../crates/node/Cargo.toml) 登记，复用 [公共测试支持](../../crates/node/tests/support/mod.rs) 定位程序，定向命令一并构建它。
+3. 在 [公共测试模块](../../crates/node/tests/driver_conformance/mod.rs) 顶部的 `pub(super) use fixtures::{...}` 中导出夹具类型。在 [测试入口](../../crates/node/tests/driver_conformance.rs) 引入该类型并加一行 `suite!(模块名, 夹具类型);`。保留公共操作与判据，在方言专项里检验独有操作。复跑上述命令并检查新增的三项结果。
 
 **生产接入时的公共模块检查**如下。仅加入测试夹具不需要修改生产代码。
 
 | 位置 | 何时需要改动 |
 | --- | --- |
-| [描述符](../../crates/host/src/harness_adapter/descriptor.rs) | 现有声明式 ACP 可直接配置。新增内置 ACP 条目时维护内置描述符清单 |
-| [插件注册](../../crates/host/src/harness_adapter/drivers/mod.rs) | 新原生驱动在独立模块实现 [插件接口](../../crates/host/src/harness_adapter/spi.rs)，在工厂登记唯一标识与前缀，认领已有保留前缀时同步移出未认领清单 |
-| [驱动治理](../../crates/host/tests/harness_governance_rules.rs) | 复核最小协议入口白名单、纯净冷态、固定选路与方言隔离。确有新通信入口时才补充精确允许值和负例 |
-| [依赖门禁](../../crates/host/tests/workspace_dependency_rules.rs) | 复核下行驱动的工作区依赖仅指向平台层，宿主负责与控制面端口适配。沿用现有分层无需放宽门禁 |
+| [描述符](../../crates/node/src/harness_adapter/descriptor.rs) | 现有声明式 ACP 可直接配置。新增内置 ACP 条目时维护内置描述符清单 |
+| [插件注册](../../crates/node/src/harness_adapter/drivers/mod.rs) | 新原生驱动在独立模块实现 [插件接口](../../crates/node/src/harness_adapter/spi.rs)，在工厂登记唯一标识与前缀，认领已有保留前缀时同步移出未认领清单 |
+| [驱动治理](../../crates/node/tests/harness_governance_rules.rs) | 复核最小协议入口白名单、纯净冷态、固定选路与方言隔离。确有新通信入口时才补充精确允许值和负例 |
+| [依赖门禁](../../crates/node/tests/workspace_dependency_rules.rs) | 复核下行驱动的工作区依赖仅指向平台层，宿主负责与控制面端口适配。沿用现有分层无需放宽门禁 |
 
 ## 保留的专项
 
 [驱动套件](../suites/acp-driver/tests.md) 与 [会话执行套件](../suites/session-execution/tests.md) 继续维护原编号和完整步骤。下表仅列相关的定向回归子集。每个条目的第一词是测试目标，第二词是过滤词。以选路检查为例，保留两个受管程序的构建目标并运行以下命令。
 
 ```sh
-cargo test -p auriga-host --locked --test mock_acp_harness --test mock_codex_app_server --test codex_app_server_interop -- acp_038_dual_track --test-threads=2
+cargo test -p auriga-node --locked --test mock_acp_harness --test mock_codex_app_server --test codex_app_server_interop -- acp_038_dual_track --test-threads=2
 ```
 
 | 已有用例 | 宿主测试目标与过滤词 | 额外验证 |

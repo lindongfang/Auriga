@@ -33,3 +33,5 @@ pub use fs::{available_disk_space_bytes, open_readonly_share_delete};
 pub use net_watch::{NetworkChangeSink, NetworkChangeWatcher};
 pub use paths::HostPaths;
 pub use process::{ProcessResourceMetrics, sample_process_metrics, spawn_detached_daemon};
+
+pub mod redaction;

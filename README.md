@@ -42,17 +42,18 @@ npm run check
 - `npm run check:web`：`clients/` 前端类型检查、单元测试、安全扫描与构建
 - `npm run check:rust`：Rust 工作区格式、Clippy、单元测试、架构依赖边界与契约漂移检查
 - `npm run build:web`：构建 `clients/` 前端产物
-- `npm run build:rust`：先构建前端产物，再编译 Rust 全工作区（含 `auriga-host` 与 `auri`）
+- `npm run build:rust`：先构建前端产物，再编译 Rust 全工作区（含 `auri` 和 `auri-desktop`）
+- 单独验证桌面前先构建前端及同目录的守护命令和测试替身，执行 `npm run build:web`、`cargo build -p auriga-node --bin auri --locked`、`cargo test -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run --locked`，再运行 `cargo test -p auriga-desktop --locked`。嵌入用法见[节点示例](crates/node/examples/embedded.rs)。
 
 常用 `auri` 管理与隔离联调命令：
 
 ```sh
-cargo run -p auriga-host --bin auri -- --help
-cargo run -p auriga-host --bin auri -- probe
-cargo run -p auriga-host --bin auri -- doctor --json
-cargo run -p auriga-host --bin auri -- daemon start --data-dir ./tmp-auri/data --log-dir ./tmp-auri/logs
-cargo run -p auriga-host --bin auri -- status --data-dir ./tmp-auri/data --json
-cargo run -p auriga-host --bin auri -- stop --data-dir ./tmp-auri/data
+cargo run -p auriga-node --bin auri -- --help
+cargo run -p auriga-node --bin auri -- probe
+cargo run -p auriga-node --bin auri -- doctor --json
+cargo run -p auriga-node --bin auri -- daemon start --data-dir ./tmp-auri/data --log-dir ./tmp-auri/logs
+cargo run -p auriga-node --bin auri -- status --data-dir ./tmp-auri/data --json
+cargo run -p auriga-node --bin auri -- stop --data-dir ./tmp-auri/data
 ```
 
 修改 `crates/protocol`（`auriga-protocol`）公开协议类型后，重新生成 TypeScript 契约与公开 JSON Schema 并一并提交：
@@ -66,7 +67,7 @@ cargo run -p auriga-host --bin auri -- stop --data-dir ./tmp-auri/data
 
 | 位置 | 用途 |
 |---|---|
-| [Cargo.toml](Cargo.toml) / `crates/` | 12-Crate Rust 后端工作区（契约、三平台原语、客户端、工作空间、驱动接口、驱动运行库、ACP 驱动、控制存储、展示快照、控制面、远程网关与 `auriga-host` / `auri`） |
+| [Cargo.toml](Cargo.toml) / `crates/` | 13-Crate Rust 后端工作区（契约、三平台原语、客户端、工作空间、驱动接口、驱动运行库、ACP 驱动、控制存储、展示快照、控制面、远程网关、`auriga-node` / `auri` 和 `auriga-desktop` / `auri-desktop`） |
 | [clients/](clients/package.json) | 2-Package 桌面前端工作区（`@auriga/contract-client` 协议客户端内核与 `@auriga/desktop-workbench` 工作台，当前使用 SolidJS，见 [Vue 重构方案](docs/plans/frontend-refactor/overview.md)与[迁移对照表](docs/plans/frontend-refactor/mapping.md)） |
 | `assets/brand/` | 品牌矢量标志与桌面图标矢量源文件 |
 | [docs/](docs/README.md) | 长期架构、阶段性方案、产品原型及各文档维护范围 |

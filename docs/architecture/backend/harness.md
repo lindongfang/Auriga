@@ -74,7 +74,7 @@
 
 ## 二、五条 Vibe Coding 防跑偏原则
 
-审查时用以下反例检查六项原则，结合[静态检查](../../../crates/host/tests/harness_governance_rules.rs)和[实机验收](../../../testing/guides/harness-verification.md)分别留证。
+审查时用以下反例检查六项原则，结合[静态检查](../../../crates/node/tests/harness_governance_rules.rs)和[实机验收](../../../testing/guides/harness-verification.md)分别留证。
 
 | 核查对象 | 必须发现的反例 |
 |---|---|

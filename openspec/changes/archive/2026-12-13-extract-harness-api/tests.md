@@ -35,11 +35,11 @@
 ### HAPI-004 十包依赖门禁与共享类型
 
 - 用例级别：L5
-- 操作步骤：运行 `cargo metadata --no-deps --format-version 1`、`cargo tree -p auriga-harness-api -e normal,build` 和 `cargo test -p auriga-host --test workspace_dependency_rules --test harness_governance_rules`。检查宿主原路径重导出，在编译检查中将两处的 `DriverTrack` 和 `NativeLifecycle` 同名类型直接互赋，核对内置注册表及默认生命周期。
+- 操作步骤：运行 `cargo metadata --no-deps --format-version 1`、`cargo tree -p auriga-harness-api -e normal,build` 和 `cargo test -p auriga-node --test workspace_dependency_rules --test harness_governance_rules`。检查宿主原路径重导出，在编译检查中将两处的 `DriverTrack` 和 `NativeLifecycle` 同名类型直接互赋，核对内置注册表及默认生命周期。
 - 预期结果：工作区恰有十包，接口库不依赖其他工作区包，传递依赖无宿主、下行协议实现、数据库和客户端契约。两组类型互赋无需转换，默认仍为独立会话进程，内置注册与共享守护选择未迁出或改变。
 
 ### HAPI-005 宿主启动参数与恢复后零覆写
 
 - 用例级别：L5
-- 操作步骤：运行 `cargo test -p auriga-host --test harness_governance_d1_d11_e2e`，核对 d1、d2_d3、d4_d5_d7 的进程参数、默认建连、显式模型切换、卸载恢复和共享进程复用断言。运行 `cargo test -p auriga-host --test standard_acp_interop acp_resume_and_load_refresh_observed_without_loopback_override`，分别核对 ACP 恢复和加载后的下一轮请求。
+- 操作步骤：运行 `cargo test -p auriga-node --test harness_governance_d1_d11_e2e`，核对 d1、d2_d3、d4_d5_d7 的进程参数、默认建连、显式模型切换、卸载恢复和共享进程复用断言。运行 `cargo test -p auriga-node --test standard_acp_interop acp_resume_and_load_refresh_observed_without_loopback_override`，分别核对 ACP 恢复和加载后的下一轮请求。
 - 预期结果：ACP 按登记参数启动，Codex 替身实收 `app-server --stdio`，无额外配置或提示词标志。默认建连无隐式配置，非默认初始项只下发一次，切换仅影响指定项。常规及恢复后的 `turn/start` 未改项为 null 或省略，尤其不强写 `approvalPolicy`。ACP 的 `resume`、`load` 仅刷新观测，后续 `session/prompt` 无回传观测的配置操作。共享守护复用与回收符合原断言，避免引入破坏缓存的额外重启。

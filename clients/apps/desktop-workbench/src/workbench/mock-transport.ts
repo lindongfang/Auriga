@@ -182,7 +182,7 @@ const GEN_SHOWCASE_EMPTY = "gen-showcase-empty-1" as TimelineGenerationToken;
 function buildSampleLongOutput(): string {
   const lines = Array.from({ length: 34 }, (_, idx) => `stdout line ${idx + 1}: check ok`);
   return [
-    "[bash] cargo test -p auriga-host",
+    "[bash] cargo test -p auriga-node",
     ...lines,
     "完整日志已保存：auriga-blob://localhost/blob-0123456789abcdef",
   ].join("\n");
@@ -1378,7 +1378,7 @@ export function createMockWorkbenchTransport(
       kind: "reasoning_block",
       mergeMode: "replace",
       isComplete: true,
-      text: "思考步骤：先只读检索 crates/host/src/desktop 与 clients/ 目录结构。",
+      text: "思考步骤：先只读检索 crates/desktop/src/desktop 与 clients/ 目录结构。",
       subagentSessionId: null,
     },
     {
@@ -1388,7 +1388,7 @@ export function createMockWorkbenchTransport(
       kind: "tool_call",
       mergeMode: "replace",
       isComplete: true,
-      text: "[read_file] crates/host/src/desktop/attached_pipe.rs (ok)",
+      text: "[read_file] crates/desktop/src/desktop/attached_pipe.rs (ok)",
       subagentSessionId: null,
     },
     {
@@ -2011,7 +2011,7 @@ export function createMockWorkbenchTransport(
       kind: "tool_call",
       mergeMode: "replace",
       isComplete: false,
-      text: "[bash] cargo clippy --workspace --all-targets\nChecking auriga-control-plane v0.1.0\nBuilding auriga-host v0.1.0...",
+      text: "[bash] cargo clippy --workspace --all-targets\nChecking auriga-control-plane v0.1.0\nBuilding auriga-node v0.1.0...",
       subagentSessionId: null,
     },
     {

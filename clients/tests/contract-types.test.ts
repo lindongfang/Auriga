@@ -494,7 +494,7 @@ export async function verifyStrongCommandAndWatchTypes(
 
   // 负向断言 2b：HostLogLevel 仅接受闭合枚举字符串。
   // @ts-expect-error 严禁将任意原始 RUST_LOG 字符串赋值给 HostLogLevel
-  const badLogLevel: HostLogLevel = "auriga_host=debug,sk-secret";
+  const badLogLevel: HostLogLevel = "auriga_node=debug,sk-secret";
   void badLogLevel;
 
   // 负向断言 3：subscribeWatch 严禁传入未知降级值 "unknown"。

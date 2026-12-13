@@ -128,7 +128,7 @@ impl WorktreePortError {
     }
 }
 
-/// Git Worktree 管理窄端口（由 `auriga-host` 注入跨平台实现）。
+/// Git Worktree 管理窄端口（由 `auriga-node` 注入跨平台实现）。
 pub trait WorktreePort: Send + Sync {
     /// 是否已启用真实 Worktree 管理能力（未注入真实实现时返回 `false`）。
     fn is_enabled(&self) -> bool {

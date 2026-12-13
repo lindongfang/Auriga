@@ -37,7 +37,7 @@
 ### TRNS-028 两步更名各自的构建与隔离护栏
 
 - 用例级别：L5
-- 操作步骤：每步执行 `cargo metadata --locked --format-version 1`、`cargo build --locked --workspace` 和 `cargo test --locked -p auriga-host --test workspace_dependency_rules --test harness_governance_rules`。比较基准清单、锁文件、依赖图及扫描根实际命中的源码，核对当前文档命令和路径。
+- 操作步骤：每步执行 `cargo metadata --locked --format-version 1`、`cargo build --locked --workspace` 和 `cargo test --locked -p auriga-node --test workspace_dependency_rules --test harness_governance_rules`。比较基准清单、锁文件、依赖图及扫描根实际命中的源码，核对当前文档命令和路径。
 - 预期结果：七包数量不变，宿主消费对应新包，已迁移包无旧别名或重复版本。存储包工作区依赖仅 protocol、platform，下行包工作区传递依赖仅 platform，远程网关仅 protocol。双库隔离和驱动护栏覆盖新目录，不因空扫描误过。无新增依赖、客户端协议或 TypeScript 变动。
 
 ### ACP-096 原生请求、异常映射与遥测脱敏
@@ -49,7 +49,7 @@
 ### ACP-097 实收参数、初始化身份与恢复后的零覆写
 
 - 用例级别：L6
-- 操作步骤：先运行 `cargo test --locked -p auriga-host --test mock_acp_harness --test mock_codex_app_server --no-run` 构建两个模拟进程的可执行文件，再运行 `cargo test --locked -p auriga-host --test harness_governance_d1_d11_e2e` 和协议包的 `acp_driver_integration`、`codex_app_server_mux` 集成测试。从受管子进程核对原始参数、ACP 初始化和新建会话。令对端返回非默认模型及配置，分别走 Codex resume 和 ACP resume/load，比较恢复前后普通回合与仅显式调整 effort 的对照帧。
+- 操作步骤：先运行 `cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run` 构建两个模拟进程的可执行文件，再运行 `cargo test --locked -p auriga-node --test harness_governance_d1_d11_e2e` 和协议包的 `acp_driver_integration`、`codex_app_server_mux` 集成测试。从受管子进程核对原始参数、ACP 初始化和新建会话。令对端返回非默认模型及配置，分别走 Codex resume 和 ACP resume/load，比较恢复前后普通回合与仅显式调整 effort 的对照帧。
 - 预期结果：Codex 实收仅 `app-server --stdio`，声明式 ACP 逐项保留入口参数及空格，无额外参数或隐式环境改写。ACP 初始化 `params.info.name` 精确为 `auriga-harness-driver`。新建仅传必要绑定，恢复复用原生标识。常规 `turn/start` 与 `session/prompt` 未改配置均省略或为 null，无额外配置调用、观测值回传或重复提示词前缀。显式 effort 仅影响目标维度和会话。
 
 ### ACP-098 单连接取消与进程回收

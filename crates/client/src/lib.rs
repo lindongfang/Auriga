@@ -56,3 +56,9 @@ pub use client::{Client, Error};
 mod peer;
 #[cfg(test)]
 mod tests;
+
+pub mod blob_ingress;
+pub mod blob_read;
+pub mod keyvault;
+#[cfg(feature = "native")]
+pub mod logging;

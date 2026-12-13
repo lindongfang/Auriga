@@ -35,13 +35,13 @@ Windows、macOS、Linux 各用独立临时数据根、构建目录、随机回�
 ### WSPACE-004 宿主创建失败补偿和共享保护
 
 - 用例级别：L6
-- 操作步骤：运行 `cargo test -p auriga-control-plane --locked worktree_create_fork_rollback_sibling_guard_and_cleaning_mutex_hold` 与 `cargo test -p auriga-host --test git_worktree_isolation --locked`。对照创建或派生失败、成功后重启、兄弟共享、默认保留和显式清理，记录进程退出及删除顺序。
+- 操作步骤：运行 `cargo test -p auriga-control-plane --locked worktree_create_fork_rollback_sibling_guard_and_cleaning_mutex_hold` 与 `cargo test -p auriga-node --test git_worktree_isolation --locked`。对照创建或派生失败、成功后重启、兄弟共享、默认保留和显式清理，记录进程退出及删除顺序。
 - 预期结果：失败仅补偿本次新增受管树。重启后绑定可恢复，默认保留且共享期间禁止清理。最后引用解除并获清理许可后先排空受管进程再删除，清理期间不得并发复用。
 
 ### WSPACE-005 变更列表与实际帧预算
 
 - 用例级别：L5
-- 操作步骤：运行 `cargo test -p auriga-host --test workspace_fs_sandbox --locked` 的 DAEM-031 及文件解析单测。构造新增、修改、删除、重命名、重型目录、无 HEAD 与非 Git 目录，切换 changedOnly 和同名前缀路径段。保留少量变更并增加普通文件至超过预算，编码完整响应。
+- 操作步骤：运行 `cargo test -p auriga-node --test workspace_fs_sandbox --locked` 的 DAEM-031 及文件解析单测。构造新增、修改、删除、重命名、重型目录、无 HEAD 与非 Git 目录，切换 changedOnly 和同名前缀路径段。保留少量变更并增加普通文件至超过预算，编码完整响应。
 - 预期结果：状态、增删行数、路径段过滤及排序与基线相同，跳过重型目录。非 Git 仅变更模式为空。超预算优先保留变更，标明截断，实际控制帧小于 256 KiB。
 
 ### WSPACE-006 受限读取、授权与临时引用
@@ -65,5 +65,5 @@ Windows、macOS、Linux 各用独立临时数据根、构建目录、随机回�
 ### WSPACE-009 八包依赖及平台隔离
 
 - 用例级别：L1
-- 操作步骤：运行 `cargo metadata --locked --format-version 1`、`cargo test -p auriga-host --test workspace_dependency_rules --locked` 与 `cargo tree -p auriga-host --edges normal --no-default-features`。对照迁移前图、公开签名、系统调用位置和 CI 扫描路径，确认规则覆盖新目录。
+- 操作步骤：运行 `cargo metadata --locked --format-version 1`、`cargo test -p auriga-node --test workspace_dependency_rules --locked` 与 `cargo tree -p auriga-node --edges normal --no-default-features`。对照迁移前图、公开签名、系统调用位置和 CI 扫描路径，确认规则覆盖新目录。
 - 预期结果：八个成员，仅新增 host → workspace → platform 两条内部边，无新增第三方依赖，普通节点无图形依赖。系统接口、受管启动和进程存活检查归 platform，Git 语义仅在 workspace 实现，宿主保留协议转换与临时引用，控制面端口和授权裁决不变。

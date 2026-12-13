@@ -6,7 +6,7 @@
 - **受管进程树、锁与句柄清理**：每条用例结束、超时或断言失败中止时，均须按序关闭测试客户端连接、排空并停机 `TranscriptStore` 专用写线程、完成 `HeadlessHost` 确定性停机或整树回收测试子进程树、等待 `auri` / `HeadlessHost` 退出并确认 `host.lock` 彻底释放、销毁测试注入的环境变量与符号链接，并彻底删除全部临时目录及套接字残留。
 - **真实引擎、三平台原语与双内核前端边界**：
   - `auriga-platform` 验收直接运行 Windows `GetDiskFreeSpaceExW` 与 Unix（macOS / Linux）`libc::statvfs` 原生卷可用空间探测（零新增第三方存储探测依赖），Linux/macOS 真机行为依赖三平台 CI 矩阵执行；
-  - `auriga-transcript` 与 `auriga-host` 验收运行真实 `rusqlite` SQLite 引擎、静态 `zstd` 压缩流、`DirectoryLock` 目录锁、`auriga.toml` `[storage]` 解析及缩时测试周期配置（如短周期调度覆写与可控 `cold_compact_min_inline_bytes` / 软水位阈值）；
+  - `auriga-transcript` 与 `auriga-node` 验收运行真实 `rusqlite` SQLite 引擎、静态 `zstd` 压缩流、`DirectoryLock` 目录锁、`auriga.toml` `[storage]` 解析及缩时测试周期配置（如短周期调度覆写与可控 `cold_compact_min_inline_bytes` / 软水位阈值）；
   - `@auriga/contract-client` 与 `@auriga/desktop-workbench` 纯逻辑校验在 Vitest `environment: "node"` 下执行；`.tsx` 组件及多节点存储交互端到端测试在 Playwright `chromium`（Blink）与 `webkit`（WebKit）双内核（含 `900×700` 窄视口及 `1280×800` 标准视口）下通过受控内存模拟传输层驱动，Linux/macOS 真机视觉表现依赖三平台 CI 矩阵，缺乏实体设备时记 `not-run`；
   - 详细测试运行日志与双内核诊断产物保存于被 `.gitignore` 忽略的 `testing/runs/transcript-tiered-compaction-and-storage-ops/` 目录（本文档仅用行内反引号文本提及，严禁写入 Markdown 超链接或用例执行结果）。
 
@@ -51,7 +51,7 @@
 ### PLAT-021 三平台 `available_disk_space_bytes` 卷可用空间探测、未建子目录回溯与非法路径报错
 
 - 用例级别：L4（Windows/macOS/Linux）
-- 操作步骤：在普通操作系统用户下运行 `cargo test -p auriga-platform --locked`，针对 `auriga_platform::fs::available_disk_space_bytes(path)` 执行四项验证：① **已存在目录探测**：传入隔离临时已存在目录 `&existing_dir`，检查返回值；② **未建叶子子目录沿祖先回溯**：构造尚未落盘的多级子目录路径 `existing_dir.join("uncreated-level-1").join("uncreated-level-2")`，确保其磁盘路径不存在，调用 `available_disk_space_bytes` 后检查返回值及文件系统是否意外新建了该路径；③ **非法与无可达祖先路径负向验证**：分别传入空路径 `Path::new("")`、Unix 下含 `\0` 空字节路径（若适用）以及无存在根前缀的孤立路径（如 Windows 上确定未挂载的不存在盘符 `Z:\auriga-missing-vol\sub` 或跨平台不存在的孤立不可达路径）调用 `available_disk_space_bytes`；④ **零新依赖与边界检查**：核查 `crates/platform/Cargo.toml` 未新增任何第三方磁盘探测依赖（仅使用既有 Windows `windows-sys` `Win32_Storage_FileSystem` `GetDiskFreeSpaceExW` 与 Unix `libc::statvfs`），并运行 `cargo test -p auriga-host --test workspace_dependency_rules --locked`，最后清理临时目录。
+- 操作步骤：在普通操作系统用户下运行 `cargo test -p auriga-platform --locked`，针对 `auriga_platform::fs::available_disk_space_bytes(path)` 执行四项验证：① **已存在目录探测**：传入隔离临时已存在目录 `&existing_dir`，检查返回值；② **未建叶子子目录沿祖先回溯**：构造尚未落盘的多级子目录路径 `existing_dir.join("uncreated-level-1").join("uncreated-level-2")`，确保其磁盘路径不存在，调用 `available_disk_space_bytes` 后检查返回值及文件系统是否意外新建了该路径；③ **非法与无可达祖先路径负向验证**：分别传入空路径 `Path::new("")`、Unix 下含 `\0` 空字节路径（若适用）以及无存在根前缀的孤立路径（如 Windows 上确定未挂载的不存在盘符 `Z:\auriga-missing-vol\sub` 或跨平台不存在的孤立不可达路径）调用 `available_disk_space_bytes`；④ **零新依赖与边界检查**：核查 `crates/platform/Cargo.toml` 未新增任何第三方磁盘探测依赖（仅使用既有 Windows `windows-sys` `Win32_Storage_FileSystem` `GetDiskFreeSpaceExW` 与 Unix `libc::statvfs`），并运行 `cargo test -p auriga-node --test workspace_dependency_rules --locked`，最后清理临时目录。
 - 预期结果：① 已存在目录返回 `Ok(bytes)` 且 `bytes > 0`，与所在卷当前可用空间量级吻合；② 未创建叶子子目录经 `ancestors()` 自动回溯至存在的父目录并返回与步骤①同卷量级的非零 `Ok(bytes)`，且未在磁盘上创建多余空目录；③ 空路径及无任何可达存在祖先的路径均确定返回结构化 `Err(PlatformError)`（不 panic、不返回伪造 `Ok(0)`）；④ `auriga-platform` 保持零新增外部依赖且工作区单向依赖门禁全绿。
 
 ### PROT-018 存储指令往返编解码、旧样本与未知软水位兜底、`contract.ts` 零漂移及前端强类型双向校验

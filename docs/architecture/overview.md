@@ -2,7 +2,7 @@
 
 本文定义 **Auriga**（CLI 命令：`auri`）的产品定位、十大核心架构原则、跨平台单节点物理运行拓扑与核心领域数据权威。已正式交付落地的产品行为以 `openspec/specs/` 长期规格为唯一权威；模块职责与各专题细则拆分至以下权威文档维护（不重复定义）：
 
-- **后端 12-Crate 模块职责与内部单向边界**：[后端架构](backend/overview.md)、[Rust 编码规范](backend/coding.md)
+- **后端 13-Crate 模块职责与内部单向边界**：[后端架构](backend/overview.md)、[Rust 编码规范](backend/coding.md)
 - **Harness 管控原则与原生纯净不变量**：[Harness 管控原则](backend/harness.md)
 - **桌面前端两包职责与跨 WebView 样式防线**：[前端架构](frontend/overview.md)、[状态管理与数据流](frontend/state.md)、[编码规范](frontend/coding.md)、[设计系统](frontend/design-system.md)
 - **三平台原语、宿主运行形态与停机顺序**：[三平台原语与宿主生命周期](backend/platform.md)
@@ -45,8 +45,8 @@ flowchart TB
     PushRelay["推送中继服务 (APNs / FCM)<br/>TLS SPKI 指纹固定 | AccessScope::RemoteNotifier"]
   end
 
-  subgraph HostProcess["跨平台单一 Rust 原生宿主进程（auriga-host：daemon 无头模式 / 桌面壳适配）"]
-    TauriShell["Tauri v2 桌面壳适配器<br/>默认本机附着 / 进程内备选 + auriga-blob<br/>多节点远程客户端传输（按 nodeId 多路）"]
+  TauriShell["Tauri v2 桌面壳适配器<br/>默认本机附着 / 进程内备选 + auriga-blob<br/>多节点远程客户端传输（按 nodeId 多路）"]
+  subgraph HostProcess["auriga-node 无头节点"]
     LocalIPC["本机 Owner 通道（auriga-platform）<br/>Named Pipe / 短路径 UDS + 对端用户与进程核验<br/>授予 LocalAdmin（核验为桌面工作台时 LocalOwner）"]
     RemoteGW["auriga-remote-gateway：免配证书热插拔纯协议网关<br/>自签 TLS (SPKI 固定) + WSS + 设备 JWS /blobs<br/>仅依赖 auriga-protocol | 定义窄端口 RemoteBackend"]
 
@@ -77,10 +77,10 @@ flowchart TB
   RemoteGW --> Ingress
   Ingress --> Domains
   Domains --> Ports
-  Ports -.->|"由 auriga-host 适配注入"| ControlStore
-  Ports -.->|"由 auriga-host 适配注入"| Transcript
-  Ports -.->|"由 auriga-host 适配注入"| DriverRuntime
-  Ports -.->|"由 auriga-host 适配注入"| Workspace
+  Ports -.->|"由 auriga-node 适配注入"| ControlStore
+  Ports -.->|"由 auriga-node 适配注入"| Transcript
+  Ports -.->|"由 auriga-node 适配注入"| DriverRuntime
+  Ports -.->|"由 auriga-node 适配注入"| Workspace
   Workspace --> Platform
   TauriShell --> Client["auriga-client<br/>本机与远程传输、独立 Rust 协议调用"]
   Client --> Contract
@@ -95,7 +95,7 @@ flowchart TB
   Ingress -.-> Contract
 ```
 
-- **后端 12-Crate（`auriga-protocol` / `auriga-platform` / `auriga-client` / `auriga-workspace` / `auriga-harness-api` / `auriga-harness-runtime` / `auriga-control-store` / `auriga-harness-protocol` / `auriga-transcript-store` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-host`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
+- **后端 13-Crate（`auriga-protocol` / `auriga-platform` / `auriga-client` / `auriga-workspace` / `auriga-harness-api` / `auriga-harness-runtime` / `auriga-control-store` / `auriga-harness-protocol` / `auriga-transcript-store` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-node` / `auriga-desktop`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
 - **前端 2-Package（`@auriga/contract-client` / `@auriga/desktop-workbench`）职责与样式防线**：见 [前端模块与样式架构](frontend/overview.md)。
 - **宿主运行形态、`tokio` 任务所有权树与确定性停机顺序**：见 [三平台原语与宿主生命周期](backend/platform.md)。
 - **统一帧层、强类型指令、`Watch`、`CursorStream`、`Blob` 旁路与零中心推送**：见 [客户端协议](protocol.md)。

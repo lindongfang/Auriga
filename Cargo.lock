@@ -133,10 +133,13 @@ dependencies = [
  "http",
  "ring",
  "rustls",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -162,6 +165,42 @@ dependencies = [
  "auriga-protocol",
  "rusqlite",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "auriga-desktop"
+version = "0.1.0"
+dependencies = [
+ "auriga-client",
+ "auriga-node",
+ "auriga-platform",
+ "auriga-protocol",
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "p256",
+ "rcgen",
+ "ring",
+ "rusqlite",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tauri",
+ "tauri-build",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "tungstenite",
+ "zeroize",
 ]
 
 [[package]]
@@ -200,7 +239,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "auriga-host"
+name = "auriga-node"
 version = "0.1.0"
 dependencies = [
  "auriga-client",
@@ -209,6 +248,7 @@ dependencies = [
  "auriga-harness-api",
  "auriga-harness-protocol",
  "auriga-harness-runtime",
+ "auriga-node",
  "auriga-platform",
  "auriga-protocol",
  "auriga-remote-gateway",
@@ -231,8 +271,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tauri",
- "tauri-build",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",

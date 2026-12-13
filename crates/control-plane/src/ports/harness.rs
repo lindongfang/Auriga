@@ -1,7 +1,7 @@
 //! 下行 ACP Harness 运行时端口（依赖反转边界）。
 //!
 //! `auriga-control-plane` 仅依赖本模块定义的窄端口与生命周期事件，不依赖 `auriga-harness-protocol` 具体实现（见 ADR-0013）：
-//! - 生产环境由顶层 `auriga-host` 将 `auriga-harness-protocol` 适配注入；
+//! - 生产环境由顶层 `auriga-node` 将 `auriga-harness-protocol` 适配注入；
 //! - 控制面单元与并发测试注入确定性的假 Harness，可复现验证时序不变量。
 
 use std::collections::BTreeMap;

@@ -8,7 +8,7 @@
 
 ## 建议顺序与验收
 
-每阶段同步核对[依赖门禁](../../../crates/host/tests/workspace_dependency_rules.rs)、[驱动护栏](../../../crates/host/tests/harness_governance_rules.rs)及对应规格。现行[驱动规格](../../../openspec/specs/acp-driver/spec.md)仍将注册中心放在宿主适配器，迁移时同步修订结构要求，保留行为与测试覆盖。
+每阶段同步核对[依赖门禁](../../../crates/node/tests/workspace_dependency_rules.rs)、[驱动护栏](../../../crates/node/tests/harness_governance_rules.rs)及对应规格。现行[驱动规格](../../../openspec/specs/acp-driver/spec.md)已将注册中心和选路归入驱动运行库。
 
 | 阶段 | 可独立复核的验收场景 |
 |---|---|
@@ -29,7 +29,7 @@
 - 提取运行库前，将 `auriga-harness-driver` 更名为 `auriga-harness-protocol`，同步更新目录、依赖声明、导入、规格和静态检查，验证工作区传递依赖仍仅含 `auriga-platform`。
 - 拆解[当前附件实现](../../../crates/harness-runtime/src/harness_adapter/kernel/attachments.rs)。独立消费者提供本地图片和临时目录，验证无需宿主库、会话登记或固定目录布局。节点内另测跨根会话拒绝、临时引用拒绝、预算超限、延迟清理与异常重启清扫，不得删除正本。
 - 提取节点 SDK 时，将 `crates/host`、`auriga-host` 和 `auriga_host` 分别改为 `crates/node`、`auriga-node` 和 `auriga_node`。同步更新工作区、导入、测试、构建脚本和文档引用，验证 `auri` 命令名及行为保持不变。
-- [桌面壳规格](../../../openspec/specs/desktop-shell/spec.md)与[当前构建入口](../../../crates/host/Cargo.toml)仍要求宿主包的 `desktop-shell` 特性。拆包时同步修订结构条款和依赖检查的构建目标，分别检查普通桌面、进程内备选、无图形依赖的无头节点。
+- [桌面壳规格](../../../openspec/specs/desktop-shell/spec.md)与[桌面构建入口](../../../crates/desktop/Cargo.toml)要求分别检查普通桌面、显式进程内备选和无图形依赖的无头节点。
 - 首批扩展优先验证异步只读事件。飞书提醒可评估复用受限通知中继。双向交互、额外事件披露、安装与执行第三方代码须另行确定身份、授权和隔离方案。
 
 ## 接口隔离与配置验收
@@ -37,7 +37,7 @@
 | 迁移阶段 | 核对方式与通过条件 |
 |---|---|
 | 公共协议与原生协议 | 用最小消费者验证 `protocol` 可独立编解码和拒绝非法帧，检查依赖闭包未引入网络传输、异步运行时、数据库或日志实现。单独验证 `harness-protocol` 的建连和请求关联 |
-| 节点 SDK | 盘点[现有公开访问器](../../../crates/host/src/runtime.rs)，将测试和内部装配调用迁至专用入口。外部示例完成建节点、启动、连接、授权访问和关闭。通过公开签名审查与反向编译用例验证不能从 SDK 取得控制面、存储或信任闸门。验证进程内通道拒绝缺少握手或越权的业务请求 |
+| 节点 SDK | 核对[公开接口](../../../crates/node/src/lib.rs)，测试和内部装配使用专用入口。外部示例完成建节点、启动、连接、授权访问和关闭。通过公开签名审查与反向编译用例验证不能从 SDK 取得控制面、存储或信任闸门。验证进程内通道拒绝缺少握手或越权的业务请求 |
 | 扩展开发接口 | 用工作区外项目仅消费 `extension::api`，独立编译并检查实际特性与依赖树。无需启动管理器，不编译扩展运行管理和任务调度依赖。优先评估 Cargo 可选特性，不能仅靠目录划分判定通过 |
 | 双重注册 | 同一提供者分别注册驱动与业务扩展。验证驱动注册不授予事件访问权，扩展授权不授予原生进程控制权。停用扩展、撤权或注入投递故障后，驱动仍能完成活跃回合 |
 

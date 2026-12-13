@@ -1,0 +1,92 @@
+[package]
+name = "auriga-node"
+description = "Auriga 统一原生宿主：无头守护进程、远程网关装配与 auri CLI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "auriga_node"
+path = "src/lib.rs"
+
+[[bin]]
+name = "auri"
+path = "src/bin/auri.rs"
+
+[[test]]
+name = "mock_acp_harness"
+path = "tests/mock_acp_harness.rs"
+harness = false
+
+[[test]]
+name = "mock_codex_app_server"
+path = "tests/mock_codex_app_server.rs"
+harness = false
+
+[[test]]
+name = "workspace_dependency_rules"
+path = "tests/workspace_dependency_rules.rs"
+
+[[test]]
+name = "headless_session_loop"
+path = "tests/headless_session_loop.rs"
+
+[[test]]
+name = "m3_daemon_startup_and_trust"
+path = "tests/m3_daemon_startup_and_trust.rs"
+
+[[test]]
+name = "m5_remote_notifier_and_hpke"
+path = "tests/m5_remote_notifier_and_hpke.rs"
+
+[features]
+test-support = []
+
+[dependencies]
+auriga-protocol.workspace = true
+auriga-platform.workspace = true
+auriga-client = { workspace = true, features = ["native"] }
+auriga-workspace.workspace = true
+auriga-harness-api.workspace = true
+auriga-harness-runtime.workspace = true
+auriga-harness-protocol.workspace = true
+auriga-transcript-store.workspace = true
+auriga-control-plane.workspace = true
+auriga-remote-gateway.workspace = true
+base64.workspace = true
+p256.workspace = true
+auriga-control-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+auriga-node = {path=".",features=["test-support"]}
+auriga-harness-runtime = {workspace=true,features=["test-support"]}
+auriga-remote-gateway = { workspace = true, features = ["test-support"] }
+rusqlite.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+hpke.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util.workspace = true
+rcgen.workspace = true
+ring.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+tungstenite.workspace = true
+
+[lints]
+workspace = true

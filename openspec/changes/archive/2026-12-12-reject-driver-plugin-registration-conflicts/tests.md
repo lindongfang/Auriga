@@ -2,9 +2,9 @@
 
 ## 共用执行条件与真实边界
 
-- 在仓库根目录针对同一受测提交执行。单测入口为 `cargo test --locked -p auriga-host --lib harness_adapter`。下文的集成测试名用 `cargo test --locked -p auriga-host --test <目标> <过滤词>` 运行，不指定过滤词则跑全目标。核对测试名、数量和断言，零匹配不能判通过。
+- 在仓库根目录针对同一受测提交执行。单测入口为 `cargo test --locked -p auriga-node --lib harness_adapter`。下文的集成测试名用 `cargo test --locked -p auriga-node --test <目标> <过滤词>` 运行，不指定过滤词则跑全目标。核对测试名、数量和断言，零匹配不能判通过。
 - 每组从新表开始。对调顺序时保留相同声明。每次追加失败都比较前后 ID、描述符、原生前缀及插件和后端指针，再调用原路由并核对计数。整批失败检查返回错误且无目录发布。用局部声明和计数替身触发异常，不改全局缓存、真实配置或凭据。
-- 跨进程回归先运行 `cargo test --locked -p auriga-host --test mock_acp_harness --test mock_codex_app_server --no-run`。使用独立临时数据、工作区和登录环境，按需分配本机临时端口。宿主、驱动、进程托管与标准输入输出均走真实实现，协议对端是受管测试程序，无真实厂商或模型验收。成功、失败或取消均回收进程树和临时资源，按平台记录结果，缺环境或入口记 `not-run`。
+- 跨进程回归先运行 `cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run`。使用独立临时数据、工作区和登录环境，按需分配本机临时端口。宿主、驱动、进程托管与标准输入输出均走真实实现，协议对端是受管测试程序，无真实厂商或模型验收。成功、失败或取消均回收进程树和临时资源，按平台记录结果，缺环境或入口记 `not-run`。
 
 ## 需求关联
 
@@ -51,7 +51,7 @@
 ### ACP-068 生产入口无替换通道与装配错误传播
 
 - 用例级别：L1/L3/L4
-- 操作步骤：执行 `cargo test --locked -p auriga-host --lib --bin auri` 和 `harness_governance_rules`。用正常库的集成测试核对公开建表、`register_plugin`、`register_native_backend`、`register_alias` 拒绝占用已有名称。检查生产导出、命令热更新及单测私有替身。在单测中先登记一个原生计数后端并调用一次 `start_session`，再模拟注册表写锁失效并尝试追加插件。以原 ID 再调用一次 `start_session`，随后执行 `cancel_shared_daemon_now` 和异步 `shutdown`。用局部工厂冲突结果验证失败映射，追踪 ID 和描述符缓存、环境配置、适配器、宿主启动、离线 `doctor`、存储统计与探针的调用链。
+- 操作步骤：执行 `cargo test --locked -p auriga-node --lib --bin auri` 和 `harness_governance_rules`。用正常库的集成测试核对公开建表、`register_plugin`、`register_native_backend`、`register_alias` 拒绝占用已有名称。检查生产导出、命令热更新及单测私有替身。在单测中先登记一个原生计数后端并调用一次 `start_session`，再模拟注册表写锁失效并尝试追加插件。以原 ID 再调用一次 `start_session`，随后执行 `cancel_shared_daemon_now` 和异步 `shutdown`。用局部工厂冲突结果验证失败映射，追踪 ID 和描述符缓存、环境配置、适配器、宿主启动、离线 `doctor`、存储统计与探针的调用链。
 - 预期结果：公开建表已保护内置 ACP 名称，无空表默认构造、任意 ID 挂载或替换开关可绕过检查。仅私有 `#[cfg(test)]` 可替换已登记后端并保留描述符、前缀与别名。写锁失效时追加报 `RegistryUnavailable`。原生后端的建会话计数从 1 增至 2，既有 ID 仍路由到原生插件，标准 ACP 的建会话计数保持为 0。原后端取消与排空计数各为 1。缓存不返回残缺结果，装配失败在选项、启动通知和控制面接管前中止，零探测、零回退。宿主返回脱敏 `HostStartError::Runtime`，命令行启动与离线诊断报告失败，统计和探针返回本地错误或 `InternalUnavailable`。错误不带原始 ID、命令或环境值。命令表仍允许更新。
 
 ### ACP-069 别名缓存隔离与双轨线缆回归

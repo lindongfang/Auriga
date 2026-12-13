@@ -1824,7 +1824,7 @@ fn trns_018_no_prepare_cached_static_guard_zstd_features_and_large_bindings() {
             }
         }
     }
-    let control_store_path = repo_root.join("crates/host/src/control_store.rs");
+    let control_store_path = repo_root.join("crates/node/src/control_store.rs");
     let control_store_src =
         fs::read_to_string(&control_store_path).unwrap_or_else(|e| panic!("{e}"));
     assert!(

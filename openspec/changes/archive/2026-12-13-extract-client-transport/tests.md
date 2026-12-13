@@ -19,7 +19,7 @@ L5 运行 `cargo test -p auriga-client`，使用可控对端、时钟和签名�
 ### CLTR-001 独立编译与传递依赖
 
 - 用例级别：L1
-- 操作步骤：在工作区外建立仅直接依赖 `auriga-client` 的最小 Rust 包，编译 CLTR-007 的调用程序。另尝试从裸 Welcome 和未握手流构造已授权客户端。检查 `cargo tree -p auriga-client -e normal,build` 并运行 `cargo test -p auriga-host --test workspace_dependency_rules` 与 `cargo test -p auriga-protocol`。
+- 操作步骤：在工作区外建立仅直接依赖 `auriga-client` 的最小 Rust 包，编译 CLTR-007 的调用程序。另尝试从裸 Welcome 和未握手流构造已授权客户端。检查 `cargo tree -p auriga-client -e normal,build` 并运行 `cargo test -p auriga-node --test workspace_dependency_rules` 与 `cargo test -p auriga-protocol`。
 - 预期结果：正常消费者可编译，伪造路径因公开接口限制无法编译。客户端工作区传递依赖只允许 protocol、platform，无图形库、数据库或宿主装配。工作区门禁与现有协议样本通过，不绑定工作区总包数。
 
 ### CLTR-002 传输分片、截止时间与远程签名顺序
@@ -61,5 +61,5 @@ L5 运行 `cargo test -p auriga-client`，使用可控对端、时钟和签名�
 ### CLTR-008 桌面复用底层连接
 
 - 用例级别：L6
-- 操作步骤：运行 `cargo test -p auriga-host --features desktop-shell --test m3_desktop_shell --test m4_desktop_multinode_and_remote_mode` 的确定性回归，在桌面主窗口接入真实本机及远程节点，核对启动摘要、入口握手和订阅次数。强制单节点断连后恢复，检查早到回调、另一节点和孤立目录锁场景。
+- 操作步骤：运行 `cargo test -p auriga-desktop --test m3_desktop_shell --test m4_desktop_multinode_and_remote_mode` 的确定性回归，在桌面主窗口接入真实本机及远程节点，核对启动摘要、入口握手和订阅次数。强制单节点断连后恢复，检查早到回调、另一节点和孤立目录锁场景。
 - 预期结果：桌面复用预握手结果，TypeScript 每个有效订阅只建立一次，Rust 调用层未额外发起握手或订阅。仅故障节点换连接并重新握手，早到帧一次送达主窗口，健康节点无重复连接。不可达时保留目录锁并明确报错。

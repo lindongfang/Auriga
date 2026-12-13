@@ -4,7 +4,7 @@
 
 - **隔离临时数据目录与日志目录**：全部用例均在各自独立创建的随机临时目录（`--data-dir`、`--log-dir`、独立临时 `transcript.db`、`blobs/` 与独立本机通道端点）中执行，严禁读写用户真实本地应用数据目录、生产配置、真实 `control.db` / `transcript.db` 或原生会话历史。
 - **受管进程树与句柄清理**：每条用例结束、超时或断言失败中止时，均须按序关闭测试客户端连接、排空并关闭 `TranscriptStore` 专用写线程、完成 `HeadlessHost` 确定性五步停机或强杀测试受管子进程树（确认 `host.lock` 释放且 OS 进程表无残留 PID），并彻底删除全部临时目录与套接字残留。
-- **真实存储/压缩内核与可控测试边界**：`auriga-transcript` 验收直接运行真实 `rusqlite` SQLite 引擎、静态编译的 `zstd` 编解码流、严格 `base64` 解码与本地临时文件系统（零外部子进程）；`auriga-host` 守护验收采用缩时配置参数（如 `idle_maintenance_interval` 设为 `50 ms` 级别、`max_item_persist_bytes` 设为 `4096 B` 可控阈值）与仓库内确定性模拟 ACP stdio 子进程验证真实多线程/异步运行、取消令牌与 `read_blob_range_from_dir` / HTTP Range 行为；详细运行日志存入被 `.gitignore` 忽略的 `testing/runs/transcript-anti-bloat-foundation/` 目录（本文档仅用行内反引号文本提及）。
+- **真实存储/压缩内核与可控测试边界**：`auriga-transcript` 验收直接运行真实 `rusqlite` SQLite 引擎、静态编译的 `zstd` 编解码流、严格 `base64` 解码与本地临时文件系统（零外部子进程）；`auriga-node` 守护验收采用缩时配置参数（如 `idle_maintenance_interval` 设为 `50 ms` 级别、`max_item_persist_bytes` 设为 `4096 B` 可控阈值）与仓库内确定性模拟 ACP stdio 子进程验证真实多线程/异步运行、取消令牌与 `read_blob_range_from_dir` / HTTP Range 行为；详细运行日志存入被 `.gitignore` 忽略的 `testing/runs/transcript-anti-bloat-foundation/` 目录（本文档仅用行内反引号文本提及）。
 
 ## 需求关联
 
@@ -66,7 +66,7 @@
 ### TRNS-018 写路径零 `prepare_cached` 静态源码守卫、`zstd` 无 `pkg-config` 约束与连续大绑定写入回归
 
 - 用例级别：L4/L5（Windows/macOS/Linux）
-- 操作步骤：在仓库根目录及 `crates/transcript-store` 集成测试中执行三项检查：① **静态源码守卫**：扫描 `crates/transcript-store/src/`、`crates/control-store/src/` 全部 `.rs` 文件与 `crates/host/src/control_store.rs` 全部非 `#[cfg(test)]` 生产代码行，断言零出现 `prepare_cached` 调用；检查根 `Cargo.toml` 与 `crates/transcript-store/Cargo.toml` 中 `zstd` 依赖禁用默认特性且未开启 `pkg-config` / `zstdmt`；② **大参数绑定连续写入回归**：在隔离临时目录打开 `TranscriptStore`，连续执行至少 `32` 轮单次载荷超过 `64 KiB` 的写入（覆盖行内外置 `tz-*`、`put_blob` 与控制面 `SqliteControlStore` 大字段写入场景），随后执行只读分页与停机重启重读；③ 运行工作区单向依赖门禁 `cargo test -p auriga-host --test workspace_dependency_rules --locked` 与许可证合规检查 `cargo deny check`（若本机已安装 `cargo-deny`；缺工具时记 `not-run`），最后清理临时目录。
+- 操作步骤：在仓库根目录及 `crates/transcript-store` 集成测试中执行三项检查：① **静态源码守卫**：扫描 `crates/transcript-store/src/`、`crates/control-store/src/` 全部 `.rs` 文件与 `crates/node/src/control_store.rs` 全部非 `#[cfg(test)]` 生产代码行，断言零出现 `prepare_cached` 调用；检查根 `Cargo.toml` 与 `crates/transcript-store/Cargo.toml` 中 `zstd` 依赖禁用默认特性且未开启 `pkg-config` / `zstdmt`；② **大参数绑定连续写入回归**：在隔离临时目录打开 `TranscriptStore`，连续执行至少 `32` 轮单次载荷超过 `64 KiB` 的写入（覆盖行内外置 `tz-*`、`put_blob` 与控制面 `SqliteControlStore` 大字段写入场景），随后执行只读分页与停机重启重读；③ 运行工作区单向依赖门禁 `cargo test -p auriga-node --test workspace_dependency_rules --locked` 与许可证合规检查 `cargo deny check`（若本机已安装 `cargo-deny`；缺工具时记 `not-run`），最后清理临时目录。
 - 预期结果：① 全部受检写路径生产源码中 `prepare_cached` 出现次数严格等于 `0`，`zstd` 配置严格关闭 `pkg-config`；② 连续多轮 `> 64 KiB` 大参数写入、查询与重启重读全部稳定成功，无 SQLite 语句绑定滞留报错、连接失效或数据截断；③ 工作区依赖门禁通过且 `zstd`/`zstd-sys` 静态编译及许可证满足项目合规要求。
 
 ### DAEM-019 `HeadlessHost` 活跃期跳过自愈、空闲归零周期触发自愈与五步停机立即取消无残留
@@ -78,5 +78,5 @@
 ### DAEM-020 宿主共享 `Blob` 下行读取端点放行 `cm-*` 206 Range 与隔离拒绝内部 `tz-*`
 
 - 用例级别：L5（Windows/macOS/Linux）
-- 操作步骤：在隔离临时 `blobs/` 目录及装配 `HeadlessHost`（含真实远程网关 `/api/access/v1/blobs/<blob_id>` 路由及直调 `auriga_host::blob_read::read_blob_range_from_dir`）中执行下行隔离校验：① 在 `TranscriptStore` 写入包含合法内联 PNG（> 64 B）与合法 WebP 图像的下行事件提取落盘 `cm-<32 hex>`，同时写入超阈值文本生成 Zstd 压缩外置 `tz-<32 hex>`，另写入普通持久附件 `ab1234567890cdef`；② 分别通过 `read_blob_range_from_dir`（无 `Range`、`Range: bytes=0-15`、`Range: bytes=16-31`、`Range: bytes=999999-` 越界）以及经预授权远程测试客户端（携带 `scope == "blob"` ES256 JWS）请求 `GET /api/access/v1/blobs/<cm-id>` 与 `GET /api/access/v1/blobs/<tz-id>`（同时测试 `../tz-...` 与非法格式路径穿越）；③ 停机并清理临时目录。
+- 操作步骤：在隔离临时 `blobs/` 目录及装配 `HeadlessHost`（含真实远程网关 `/api/access/v1/blobs/<blob_id>` 路由及直调 `auriga_node::blob_read::read_blob_range_from_dir`）中执行下行隔离校验：① 在 `TranscriptStore` 写入包含合法内联 PNG（> 64 B）与合法 WebP 图像的下行事件提取落盘 `cm-<32 hex>`，同时写入超阈值文本生成 Zstd 压缩外置 `tz-<32 hex>`，另写入普通持久附件 `ab1234567890cdef`；② 分别通过 `read_blob_range_from_dir`（无 `Range`、`Range: bytes=0-15`、`Range: bytes=16-31`、`Range: bytes=999999-` 越界）以及经预授权远程测试客户端（携带 `scope == "blob"` ES256 JWS）请求 `GET /api/access/v1/blobs/<cm-id>` 与 `GET /api/access/v1/blobs/<tz-id>`（同时测试 `../tz-...` 与非法格式路径穿越）；③ 停机并清理临时目录。
 - 预期结果：① `cm-*` 图像文件与普通持久附件均被正常放行：无 `Range` 返回 `200` 与精确安全 MIME（`image/png` / `image/webp`），合法 `Range` 返回 `206 Partial Content`、`Content-Range: bytes <start>-<end>/<total>` 与与原图逐字节一致的切片，越界 `Range` 返回 `416 RangeNotSatisfiable`；② **任何 `tz-*` 内部压缩外置标识在 `read_blob_range_from_dir` 均立即隔离返回 `BlobReadOutcome::NotFound`（HTTP 端点返回 `404`）**，绝不向桌面 `auriga-blob://` 或远程 `/blobs` 端点泄露内部 Zstd 压缩帧；③ 含 `../` 或非法字符的路径穿越标识返回 `BlobReadOutcome::InvalidId`（`400`）。

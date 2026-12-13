@@ -2,7 +2,7 @@
 
 ## 共用执行条件与真实边界
 
-在同一干净集成提交上从仓库根目录执行，分别记录 Windows、macOS、Linux 的命令、命中用例数和结果。按下列步骤在实现阶段补齐缺少的 Rust 断言，统一运行 `cargo test -p auriga-control-store -p auriga-control-plane -p auriga-host --lib`，逐项核对断言是否执行。缺环境或零命中记 `not-run`。原始日志仅放在 `testing/runs/extract-control-store/`。
+在同一干净集成提交上从仓库根目录执行，分别记录 Windows、macOS、Linux 的命令、命中用例数和结果。按下列步骤在实现阶段补齐缺少的 Rust 断言，统一运行 `cargo test -p auriga-control-store -p auriga-control-plane -p auriga-node --lib`，逐项核对断言是否执行。缺环境或零命中记 `not-run`。原始日志仅放在 `testing/runs/extract-control-store/`。
 
 各例使用独立临时数据根、测试密钥、合成记录和动态端口，成功、失败或取消后均等待写线程退出、回收本次进程树并清理临时资源。真实 SQLite 文件与宿主 CLI 负责持久化和进程验证。内存端口只作对照，签名失败、迁移故障和终端输入可控注入。无需启动模型驱动。
 
@@ -19,7 +19,7 @@
 ### XCS-001 工作区依赖与物理访问边界
 
 - 用例级别：L1
-- 操作步骤：运行 `cargo metadata --locked --no-deps --format-version 1`、`cargo tree -p auriga-control-store -e normal` 与 `cargo test -p auriga-host --test workspace_dependency_rules`。核对成员、依赖图、新库公开签名以及宿主运行、设备管理、统计、备份和恢复入口中的控制库调用。单独检索 `rg -n open_with_migrations crates`，逐处核对迁移脚本来源与调用时机。
+- 操作步骤：运行 `cargo metadata --locked --no-deps --format-version 1`、`cargo tree -p auriga-control-store -e normal` 与 `cargo test -p auriga-node --test workspace_dependency_rules`。核对成员、依赖图、新库公开签名以及宿主运行、设备管理、统计、备份和恢复入口中的控制库调用。单独检索 `rg -n open_with_migrations crates`，逐处核对迁移脚本来源与调用时机。
 - 预期结果：九个工作区包，新库的工作区直接依赖仅限 protocol、platform，闭包无宿主、控制面或展示存储。控制面不依赖物理库，两库互不依赖。宿主通过同一适配器或受限只读函数访问控制库，生产调用方无第二套控制 SQL、连接或写线程。业务端口及普通读写 API 不接受任意 SQL，公开接口不泄露连接或事务。`open_with_migrations` 仅用于受控启动迁移及迁移测试，不经业务端口开放，生产脚本不取自客户端输入。
 
 ### XCS-002 独立消费者持久化往返
@@ -61,11 +61,11 @@
 ### XCS-008 守护、设备管理与在线离线备份
 
 - 用例级别：L6
-- 操作步骤：运行 `cargo test -p auriga-host --test m4_keyvault_trust_and_pairing -- --test-threads=1` 和 `cargo test -p auriga-host --test m2_lifecycle_external_backup daem_010`。核对实际守护启停、在线和离线设备命令、重开验签、两种模式的 `auri backup create` 和 `backup verify`。解包检查控制库完整性与内容，篡改封包后重验。
+- 操作步骤：运行 `cargo test -p auriga-node --test m4_keyvault_trust_and_pairing -- --test-threads=1` 和 `cargo test -p auriga-node --test m2_lifecycle_external_backup daem_010`。核对实际守护启停、在线和离线设备命令、重开验签、两种模式的 `auri backup create` 和 `backup verify`。解包检查控制库完整性与内容，篡改封包后重验。
 - 预期结果：在线管理经本机授权，离线管理持锁，重开后设备变更可见且验签有效。在线快照由原写线程导出，两种备份的数据库载荷仅有一致的控制库，不含展示库或 blobs，篡改被拒。日志、诊断、错误和记录调试输出无合成密钥或敏感正文。
 
 ### XCS-009 恢复取消、拒绝与身份分支
 
 - 用例级别：L6
-- 操作步骤：运行 `cargo test -p auriga-host --test m2_lifecycle_external_backup daem_011`，结合 `backup_pack_verify_tamper_oom_guard_and_same_vs_cross_machine_restore` 与 XCS-008 的真实密钥用例。分别在宿主占锁、非交互输入、终端取消或确认词不匹配时尝试恢复。再对同机、跨机和丢失原密钥的隔离副本确认恢复，覆盖旧版备份并重新打开检查。
+- 操作步骤：运行 `cargo test -p auriga-node --test m2_lifecycle_external_backup daem_011`，结合 `backup_pack_verify_tamper_oom_guard_and_same_vs_cross_machine_restore` 与 XCS-008 的真实密钥用例。分别在宿主占锁、非交互输入、终端取消或确认词不匹配时尝试恢复。再对同机、跨机和丢失原密钥的隔离副本确认恢复，覆盖旧版备份并重新打开检查。
 - 预期结果：拒绝或取消均不替换原库，离线拒绝前后原库字节相同。有效旧库在临时区通过校验和迁移后安装。同机保留节点与设备，跨机或缺密钥生成新节点、更新锚点并清空旧配对和推送目标，拒绝信息不泄密。

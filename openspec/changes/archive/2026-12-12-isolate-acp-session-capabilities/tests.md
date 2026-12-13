@@ -3,7 +3,7 @@
 ## 共用执行条件与真实边界
 
 - 每组使用独立临时数据、日志和工作区目录以及测试专用登录环境快照。通过本地进程内客户端连接 `HeadlessHost`，无需固定端口。宿主、控制面、受管进程和标准输入输出管道均走真实实现，`mock_acp_harness` 与 `mock_codex_app_server` 仅替代协议对端。L5 覆盖跨进程链路，不作为外部厂商程序或云端模型的 L6 验收。
-- 从仓库根目录运行 `cargo test -p auriga-host --locked --lib`、`cargo test -p auriga-harness-driver --locked` 和 `cargo test -p auriga-host --locked --test mock_acp_harness --test mock_codex_app_server --test driver_model_permission_switch --test standard_acp_interop --test codex_app_server_interop --test workspace_dependency_rules --test harness_governance_rules`。核对指定用例实际命中，夹具只提供对端进程，不计作断言。缺平台、入口或环境记 `not-run`。
+- 从仓库根目录运行 `cargo test -p auriga-node --locked --lib`、`cargo test -p auriga-harness-driver --locked` 和 `cargo test -p auriga-node --locked --test mock_acp_harness --test mock_codex_app_server --test driver_model_permission_switch --test standard_acp_interop --test codex_app_server_interop --test workspace_dependency_rules --test harness_governance_rules`。核对指定用例实际命中，夹具只提供对端进程，不计作断言。缺平台、入口或环境记 `not-run`。
 - 按进程、工作区和会话标识关联启动参数、握手与出站 JSON。仅保留测试数据，日志和数据目录不得含诱饵凭据。正常、失败或取消均关闭句柄及宿主，检查进程登记和操作系统中的受管进程树归零，清理本次临时目录。执行记录仅存 `testing/runs/isolate-acp-session-capabilities/`。
 - 复跑长期套件 ACP-057、ACP-058 以及 `probe_cache` 单测。核对仅查目录时同一集成、同一世代的并发请求合并为一次中立目录 `initialize`，零 `session/new` 和 `session/prompt`。核对空握手保留既有候选及配套默认，失败冷却、停机取消、换代淘汰及旧代迟到成功或失败隔离仍成立。新代可在旧代未完成时独立探测。
 

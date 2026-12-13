@@ -2,7 +2,7 @@
 pub mod external;
 pub mod harness_adapter;
 pub mod harness_guardrails;
-pub mod logging;
+pub use auriga_platform::redaction as logging;
 pub mod login_env;
 pub use auriga_harness_api as api;
 

@@ -30,6 +30,10 @@ impl Drop for CancelOnDrop {
 }
 
 enum Transport {
+    Embedded(
+        tokio::sync::mpsc::Sender<ClientFrame>,
+        tokio::sync::mpsc::Receiver<ServerFrame>,
+    ),
     Local(LocalOwnerStream),
     Remote(Box<Socket>),
 }
@@ -53,6 +57,42 @@ impl From<Connected<Socket>> for Client {
 }
 
 impl Client {
+    /// 在新的进程内通道发送一次 Hello，核对节点身份及本机工作台授权。
+    /// # Errors
+    /// 对端拒绝、协议不符、节点不匹配或超时即丢弃本通道。
+    pub async fn connect_in_process(
+        channel: (
+            tokio::sync::mpsc::Sender<ClientFrame>,
+            tokio::sync::mpsc::Receiver<ServerFrame>,
+        ),
+        expected_node: &str,
+    ) -> Result<Self, Error> {
+        let (tx, mut rx) = channel;
+        let kind = auriga_protocol::ClientKind::LocalWorkbench;
+        let welcome = tokio::time::timeout(Duration::from_secs(5), async {
+            tx.send(ClientFrame::Hello {
+                hello: auriga_protocol::HelloFrame::current(kind),
+                device_assertion: None,
+            })
+            .await
+            .map_err(|_| Error::Closed)?;
+            match rx.recv().await {
+                Some(ServerFrame::Welcome { welcome }) => Ok(welcome),
+                Some(ServerFrame::Goodbye { reason }) => Err(Error::Goodbye(reason)),
+                _ => Err(Error::Protocol),
+            }
+        })
+        .await
+        .map_err(|_| Error::Closed)??;
+        let c = Connected::verify(
+            Transport::Embedded(tx, rx),
+            welcome,
+            kind,
+            Some(expected_node),
+        )
+        .map_err(|_| Error::Protocol)?;
+        Ok(Self::new(c.transport, c.welcome))
+    }
     fn new(transport: Transport, welcome: WelcomeFrame) -> Self {
         Self {
             transport: Some(transport),
@@ -75,6 +115,12 @@ impl Client {
     async fn send(&mut self, frame: ClientFrame) -> Result<(), Error> {
         let mut transport = self.transport.take().ok_or(Error::Closed)?;
         match transport {
+            Transport::Embedded(ref tx, _) => {
+                tokio::time::timeout(Duration::from_secs(5), tx.send(frame))
+                    .await
+                    .map_err(|_| Error::Closed)?
+                    .map_err(|_| Error::Closed)?;
+            }
             Transport::Local(mut stream) => {
                 let cancel = CancelOnDrop(std::sync::Arc::default());
                 let stop = cancel.0.clone();
@@ -180,6 +226,7 @@ impl Client {
 
         loop {
             let event = match transport {
+                Transport::Embedded(_, ref mut rx) => rx.recv().await.ok_or(Error::Closed)?,
                 Transport::Local(mut stream) => {
                     let cancel = CancelOnDrop(std::sync::Arc::default());
                     let stop = cancel.0.clone();

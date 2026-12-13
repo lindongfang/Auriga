@@ -14,11 +14,11 @@
 运行前确认已通过 `AURIGA_CODEX_APP_SERVER_CMD` 指定绝对路径（或本机 `PATH` 可见 `codex`）；回合探针额外要求 `codex login status` 已完成认证登录。缺少已认证的 CLI 或模型服务时，验收必须如实记录为 `not-run` 并注明原因（强行调用探针会触发 `panic!` 阻断假阳性）。
 
 ```sh
-cargo test -p auriga-host --locked --test codex_app_server_interop -- --ignored --exact acp_038_real_codex_app_server_lifecycle_probe
-cargo test -p auriga-host --locked --test codex_app_server_interop -- --ignored --exact acp_038_real_codex_app_server_turn_probe
-cargo test -p auriga-host --locked --test headless_session_loop -- --ignored --exact daem_007_real_codex_app_server_e2e
-cargo test -p auriga-host --locked --test headless_session_loop -- --ignored --exact acp_009_real_codex_subagent_tree
-cargo test -p auriga-host --locked --test m2_subagent_pi_e2e -- --ignored --exact acp_009_real_codex_app_server_probe
+cargo test -p auriga-node --locked --test codex_app_server_interop -- --ignored --exact acp_038_real_codex_app_server_lifecycle_probe
+cargo test -p auriga-node --locked --test codex_app_server_interop -- --ignored --exact acp_038_real_codex_app_server_turn_probe
+cargo test -p auriga-node --locked --test headless_session_loop -- --ignored --exact daem_007_real_codex_app_server_e2e
+cargo test -p auriga-node --locked --test headless_session_loop -- --ignored --exact acp_009_real_codex_subagent_tree
+cargo test -p auriga-node --locked --test m2_subagent_pi_e2e -- --ignored --exact acp_009_real_codex_app_server_probe
 ```
 
 分别核对官方 `codex app-server --stdio` 的启动参数纯洁性（严格仅 `app-server --stdio`）、常规回合零覆写、`thread/list`、`thread/start`、`thread/read`、`thread/delete` 生命周期闭环、已认证真实模型回合与子智能体流式输出，以及宿主机停机后受管进程树完全归零与日志零凭据泄漏。
@@ -28,10 +28,10 @@ cargo test -p auriga-host --locked --test m2_subagent_pi_e2e -- --ignored --exac
 使用隔离测试账号和工作区，按侧设置 `AURIGA_PI_ACP_CMD` 或 `AURIGA_AGY_ACP_CMD`。Pi 需要标准 ACP 适配器，普通 `pi --mode rpc` 使用另一种协议。若适配器是 Node 脚本，可指定 Node 可执行文件，另以 `AURIGA_PI_ACP_ARGS` 传入包含脚本绝对路径的 JSON 数组。
 
 ```sh
-cargo test -p auriga-host --locked --test m2_subagent_pi_e2e -- --ignored --exact acp_009_real_pi_acp_probe
-cargo test -p auriga-host --locked --test driver_model_permission_switch -- --ignored --exact acp_044_real_pi_acp_probe
-cargo test -p auriga-host --locked --test driver_model_permission_switch -- --ignored --exact acp_044_real_agy_acp_probe
-cargo test -p auriga-host --locked --test headless_session_loop -- --ignored --exact daem_025_real_agy_acp_e2e
+cargo test -p auriga-node --locked --test m2_subagent_pi_e2e -- --ignored --exact acp_009_real_pi_acp_probe
+cargo test -p auriga-node --locked --test driver_model_permission_switch -- --ignored --exact acp_044_real_pi_acp_probe
+cargo test -p auriga-node --locked --test driver_model_permission_switch -- --ignored --exact acp_044_real_agy_acp_probe
+cargo test -p auriga-node --locked --test headless_session_loop -- --ignored --exact daem_025_real_agy_acp_e2e
 ```
 
 - ACP-009 的 Pi 探针在当前目录直连、握手并关闭。ACP-044 使用临时工作区，检查握手、标准轨道及推理强度能力。三项均不发送首轮提示。
@@ -39,7 +39,7 @@ cargo test -p auriga-host --locked --test headless_session_loop -- --ignored --e
 
 ## 3. 按工具复跑实机矩阵
 
-[real_acp_matrix](../../crates/host/tests/real_acp_matrix.rs) 直接使用宿主驱动端口，覆盖配置、下行协议和进程生命周期。完整控制面与桌面链路另验。每次运行只测一种工具，先在隔离环境中记录公开发行版本。相同程序换 ID 不增加样本数。
+[real_acp_matrix](../../crates/node/tests/real_acp_matrix.rs) 直接使用宿主驱动端口，覆盖配置、下行协议和进程生命周期。完整控制面与桌面链路另验。每次运行只测一种工具，先在隔离环境中记录公开发行版本。相同程序换 ID 不增加样本数。
 
 以下 PowerShell 示例使用已安装的 OpenCode。将 ID 换为 `agy` 并指定 `agy.exe` 可测内置项。测试 Pi 时用 `pi`、`node.exe` 和上述脚本参数数组。Windows 只传实际可执行文件，参数不经过 Shell。
 
@@ -50,7 +50,7 @@ $env:AURIGA_MATRIX_ARGS = '["acp"]'
 $env:AURIGA_MATRIX_TEST_LOGIN = '0'
 $env:AURIGA_MATRIX_TURNS = '0'
 $env:AURIGA_MATRIX_MODE = $null
-cargo test -p auriga-host --locked --test real_acp_matrix -- --ignored --exact real_acp_matrix --nocapture
+cargo test -p auriga-node --locked --test real_acp_matrix -- --ignored --exact real_acp_matrix --nocapture
 ```
 
 1. 默认使用空白临时用户目录、工作区、宿主数据和附件库。工具可能另用系统密钥库，无法确保隔离时停止该项。仅在专用测试账号中可显式设置 `AURIGA_MATRIX_TEST_LOGIN=1`，让工具继承该账号的登录环境。禁止复制个人配置或把认证值放入启动参数。
@@ -63,7 +63,7 @@ cargo test -p auriga-host --locked --test real_acp_matrix -- --ignored --exact r
 要核对模式发现差异，沿用同一程序和参数，单独运行下列命令。它在另一临时工作区直连并新建一个空会话，只统计 `modes` 与 `configOptions` 中 `category=mode` 的选项，便于和宿主结果对照。它不发送提示，也不替代配置接入验证。
 
 ```sh
-cargo test -p auriga-host --locked --test real_acp_matrix -- --ignored --exact real_acp_new_fields --nocapture
+cargo test -p auriga-node --locked --test real_acp_matrix -- --ignored --exact real_acp_new_fields --nocapture
 ```
 
 ## 4. agy 空会话恢复对照
@@ -77,9 +77,9 @@ $env:AURIGA_MATRIX_ARGS = '["acp"]'
 $env:AURIGA_MATRIX_MODE = 'plan'
 $env:AURIGA_MATRIX_TEST_LOGIN = '0'
 $env:AURIGA_MATRIX_TURNS = '0'
-cargo test -p auriga-host --locked --test agy_mode_restore -- --test-threads=1
-cargo test -p auriga-host --locked --test agy_mode_restore -- --ignored --exact agy_empty --nocapture
-cargo test -p auriga-host --locked --test real_acp_matrix -- --ignored --exact real_acp_matrix --nocapture
+cargo test -p auriga-node --locked --test agy_mode_restore -- --test-threads=1
+cargo test -p auriga-node --locked --test agy_mode_restore -- --ignored --exact agy_empty --nocapture
+cargo test -p auriga-node --locked --test real_acp_matrix -- --ignored --exact real_acp_matrix --nocapture
 ```
 
 第一条测试只用合成对端。第二条仅在新建双字段一致、当前为 `default`、候选集合相同且含 `plan` 时显式设置。只保留有限分类、计数和布尔值。对照 `before_close`、恢复方法、`echoed`、`matches_plan` 和 `raw_matches`。诊断成功允许恢复值与请求不同。第三条复核无夹具宿主结果，含列举与预览，单独解读。

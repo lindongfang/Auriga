@@ -628,7 +628,7 @@ impl DeviceSignatureVerifier for RejectAllDeviceSignatures {
     }
 }
 
-/// 控制面节点身份与信任账本签名窄端口（由 `auriga-host` 注入真实平台密钥保管适配器）。
+/// 控制面节点身份与信任账本签名窄端口（由 `auriga-node` 注入真实平台密钥保管适配器）。
 pub trait NodeKeySigner: Send + Sync {
     /// 返回宿主权威 `nodeId`。
     fn node_id(&self) -> &str;

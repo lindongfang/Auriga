@@ -8966,3 +8966,5 @@ mod json_schema {
         assert_invalid_samples_rejected(&root);
     }
 }
+
+pub mod sideband;

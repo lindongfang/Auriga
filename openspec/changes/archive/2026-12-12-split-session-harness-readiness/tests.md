@@ -4,7 +4,7 @@
 
 - 在同一受测提交运行 `cargo test --locked -p auriga-control-plane --lib`。L3 直接测试配置计算与校验，L4 使用真实 `SessionHub`、`SessionActor` 和 `SessionsSummary` 修订通知，以可控端口记录能力查询、启动入参、配置补丁、绑定、提示和句柄关闭。新用例随实现入库。涉及客户端命令的用例经 `ingress` 完成 `Hello` 与授权，每次独立请求使用不同请求标识。
 - 在绑定与应用处用一次性栅栏确认已进入端口。按目标会话记录存储提交、摘要修订和命令结果，检查修订变化及实际摘要内容。先释放夹具共享锁再等待栅栏，使用版本和事件断言因果顺序。分别建立新建、已绑定后卸载、热态三种夹具。用例结束前放行栅栏、回收任务、关闭宿主。超时用例用可控时钟或可控调度触发截止点，测试超时仅用于防挂死。
-- L5 使用真实宿主、驱动、传输与标准输入输出，协议对端使用 `mock_acp_harness` 和 `mock_codex_app_server`。先运行 `cargo test --locked -p auriga-host --test mock_acp_harness --test mock_codex_app_server --no-run`，再按各用例列出的宿主测试入口执行。使用隔离临时数据、工作区、日志和登录环境，客户端连接进程内宿主，无需固定端口。按进程号、原生会话标识与请求轮次核对实际参数和下行报文。失败、取消及结束后关闭宿主，确认测试进程树回收并清理临时资源。L5 的证据来自实际协议线缆和受控对端，真实厂商运行另行记录。Windows、macOS、Linux 分别核对命中用例和断言，缺环境或入口记 `not-run`。原始证据仅存 `testing/runs/split-session-harness-readiness/`。
+- L5 使用真实宿主、驱动、传输与标准输入输出，协议对端使用 `mock_acp_harness` 和 `mock_codex_app_server`。先运行 `cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run`，再按各用例列出的宿主测试入口执行。使用隔离临时数据、工作区、日志和登录环境，客户端连接进程内宿主，无需固定端口。按进程号、原生会话标识与请求轮次核对实际参数和下行报文。失败、取消及结束后关闭宿主，确认测试进程树回收并清理临时资源。L5 的证据来自实际协议线缆和受控对端，真实厂商运行另行记录。Windows、macOS、Linux 分别核对命中用例和断言，缺环境或入口记 `not-run`。原始证据仅存 `testing/runs/split-session-harness-readiness/`。
 
 ## 需求关联
 
@@ -55,7 +55,7 @@
 ### SESS-069 双轨实际启动参数、普通回合和恢复线缆回归
 
 - 用例级别：L5
-- 操作步骤：在仓库根目录按 `cargo test --locked -p auriga-host --test <目标> <过滤词>` 执行下列入口，保存对端实收参数和报文。ACP 显式初始模式等于默认项的创建组沿用 SESS-064，原生持久化局部成功后恢复沿用 SESS-067。
+- 操作步骤：在仓库根目录按 `cargo test --locked -p auriga-node --test <目标> <过滤词>` 执行下列入口，保存对端实收参数和报文。ACP 显式初始模式等于默认项的创建组沿用 SESS-064，原生持久化局部成功后恢复沿用 SESS-067。
   - `harness_governance_d1_d11_e2e d1_plugin_routing` 核对两轨实际进程参数。
   - `harness_governance_d1_d11_e2e d2_d3` 核对 Codex 默认新建、显式新建和运行时模型更新，以及标准 ACP 合法自定义模型下发。
   - `standard_acp_interop acp_resume_and_load` 分别核对无显式配置的新建、首轮、`resume` 成功或回退到 `load`、恢复后首轮。
@@ -66,5 +66,5 @@
 ### SESS-070 会话定序、驱动选路和公开契约回归
 
 - 用例级别：L3/L4/L5
-- 操作步骤：运行 `cargo test --locked -p auriga-control-plane --lib sess_049`、`cargo test --locked -p auriga-contract --lib`、`cargo test --locked -p auriga-host --test workspace_dependency_rules --test harness_governance_rules`，以及 `cargo test --locked -p auriga-host --test driver_isolation_and_concurrency codex_alias_and_isolated_instances`。审阅受测提交的产品差异，检查启动、恢复、持久写入和摘要发布的唯一入口。核对公共帧编码样本、TypeScript 声明和 JSON Schema 生成物的结果。
+- 操作步骤：运行 `cargo test --locked -p auriga-control-plane --lib sess_049`、`cargo test --locked -p auriga-contract --lib`、`cargo test --locked -p auriga-node --test workspace_dependency_rules --test harness_governance_rules`，以及 `cargo test --locked -p auriga-node --test driver_isolation_and_concurrency codex_alias_and_isolated_instances`。审阅受测提交的产品差异，检查启动、恢复、持久写入和摘要发布的唯一入口。核对公共帧编码样本、TypeScript 声明和 JSON Schema 生成物的结果。
 - 预期结果：同一根和子会话继续经唯一执行体定序；同根等待期间无额外原生连接、存储路由或绑定。端口依据当前驱动返回的能力与应用结果工作，别名与原有驱动选路一致，无厂商特判和新并行查库路由。公开客户端帧、错误类别、能力结构及生成物无变动，既有公开样本仍可读取。

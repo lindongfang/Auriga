@@ -20,14 +20,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 ///
 /// 格式不合法时返回 [`TranscriptError::InvalidBlobId`]。
 pub fn validate_blob_id(blob_id: &str) -> Result<(), TranscriptError> {
-    let bytes = blob_id.as_bytes();
-    if !(16..=64).contains(&bytes.len()) {
-        return Err(TranscriptError::InvalidBlobId);
-    }
-    if !bytes
-        .iter()
-        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-    {
+    if !auriga_protocol::sideband::is_valid_blob_id(blob_id) {
         return Err(TranscriptError::InvalidBlobId);
     }
     Ok(())

@@ -101,7 +101,7 @@
 ### PLAT-012 自动化供应链合规与 7-Crate 依赖方向门禁校验
 
 - 用例级别：L1/L3
-- 操作步骤：在仓库根目录依次执行 `cargo test -p auriga-host --test workspace_dependency_rules`（验证 `workspace_dependency_rules.rs` 去掉 `--no-deps`、保持 `--offline` 解析全工作区传递依赖图）、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` 与 `cargo deny check`（覆盖 `advisories`、`licenses`、`bans`、`sources` 全部维度），并核查 `deny.toml`、`commitlint.config.mjs` 与 `.github/workflows/ci.yml` 配置。
+- 操作步骤：在仓库根目录依次执行 `cargo test -p auriga-node --test workspace_dependency_rules`（验证 `workspace_dependency_rules.rs` 去掉 `--no-deps`、保持 `--offline` 解析全工作区传递依赖图）、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` 与 `cargo deny check`（覆盖 `advisories`、`licenses`、`bans`、`sources` 全部维度），并核查 `deny.toml`、`commitlint.config.mjs` 与 `.github/workflows/ci.yml` 配置。
 - 预期结果：`workspace_dependency_rules` 全绿通过，确认 `auriga-platform` 零工作区依赖、`auriga-remote-gateway` 传递闭包仍严格只含 `auriga-contract`、`auriga-platform` 与 `auriga-contract` 零 `tokio`/`rusqlite`/`tracing` 传递依赖，且除 `auriga-platform` 外其余工作区成员均未直接依赖 `windows-sys` 或 `libc`；`clippy` 零警告通过；`cargo deny check` 退出码为 `0`（全部直接与传递依赖满足宽松许可证白名单、无未处理漏洞且来源仅限官方 crates.io 索引）；`.github/workflows/ci.yml` 包含完整的 `cargo-deny` 门禁步骤。
 
 ### PROT-001 统一帧联合往返序列化与判别字段对齐

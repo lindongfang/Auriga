@@ -352,3 +352,55 @@ pub(crate) async fn receive(ws: &mut Socket) -> Result<ServerFrame, ConnectFailu
         }
     }
 }
+
+/// 核验桌面选取的证书链和私钥，返回叶证书公钥指纹。
+/// # Errors
+/// 证书文件不可用、格式错误或密钥不匹配时拒绝。
+pub fn inspect_certificate(
+    cert_pem_path: &std::path::Path,
+    key_pem_path: &std::path::Path,
+) -> Result<String, String> {
+    use rustls::{
+        crypto::ring::sign::any_supported_type,
+        pki_types::{PrivateKeyDer, pem::PemObject as _},
+        sign::CertifiedKey,
+    };
+    use std::{fs::File, io::BufReader};
+    let cert_file = File::open(cert_pem_path).map_err(|err| {
+        format!(
+            "读取 TLS 证书文件失败（{}）：{err}",
+            cert_pem_path.display()
+        )
+    })?;
+    let mut cert_reader = BufReader::new(cert_file);
+    let cert_chain: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_reader_iter(&mut cert_reader)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
+                "解析自定义 TLS PEM 证书链失败（请确认证书格式为有效的 X.509 PEM）".to_owned()
+            })?;
+    let Some(leaf_cert) = cert_chain.first() else {
+        return Err("自定义 TLS PEM 证书链为空，至少需要一张叶证书".to_owned());
+    };
+
+    let key_file = File::open(key_pem_path)
+        .map_err(|err| format!("读取 TLS 私钥文件失败（{}）：{err}", key_pem_path.display()))?;
+    let mut key_reader = BufReader::new(key_file);
+    let private_key: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_reader(&mut key_reader)
+        .map_err(|_| {
+            "解析自定义 TLS PEM 私钥失败（仅支持 PKCS#8 / SEC1 / PKCS#1 PEM，且已拒绝暴露私钥正文）"
+                .to_owned()
+        })?;
+
+    let signing_key = any_supported_type(&private_key)
+        .map_err(|_| "自定义 TLS 私钥算法不受支持或已损坏".to_owned())?;
+    let leaf_spki_der = extract_cert_spki_der(leaf_cert.as_ref())?;
+    let spki_fingerprint_hex = sha256_hex(&leaf_spki_der);
+
+    let certified = CertifiedKey::new(cert_chain, signing_key);
+    certified
+        .keys_match()
+        .map_err(|_| "自定义 TLS 私钥与叶证书公钥不匹配".to_owned())?;
+
+    Ok(spki_fingerprint_hex)
+}

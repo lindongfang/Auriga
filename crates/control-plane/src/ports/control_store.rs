@@ -1,7 +1,7 @@
 //! 核心控制面数据库（`control.db`）存储端口（依赖反转边界）与纯内存参考实现。
 //!
 //! 领域模块通过本端口提交类型化原子变更与持久级记录，不直接耦合底层 SQLite 连接（见 ADR-0013）：
-//! - 生产环境由 `auriga-host` 绑定专用单写线程与独占锁的 `SqliteControlStore` 实现注入；
+//! - 生产环境由 `auriga-node` 绑定专用单写线程与独占锁的 `SqliteControlStore` 实现注入；
 //! - 控制面领域单测使用零磁盘 I/O 的 [`InMemoryControlStore`] 验证状态转换与语义一致性。
 
 use std::collections::BTreeMap;

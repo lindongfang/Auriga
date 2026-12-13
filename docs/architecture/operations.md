@@ -35,7 +35,7 @@
 
 #### 当前输出
 
-`auri doctor` 在宿主在线或离线时提供诊断摘要。默认输出适合终端阅读，`auri doctor --json` 提供结构化报告。用 `--harness <BIN>` 指定要查找的可执行文件，`--probe-acp` 启用有时限的 ACP 握手探测。行为要求见[宿主规格](../../openspec/specs/host-daemon/spec.md#L25)，JSON 字段与终端展示见 [CLI 实现](../../crates/host/src/bin/auri.rs)。
+`auri doctor` 在宿主在线或离线时提供诊断摘要。默认输出适合终端阅读，`auri doctor --json` 提供结构化报告。用 `--harness <BIN>` 指定要查找的可执行文件，`--probe-acp` 启用有时限的 ACP 握手探测。行为要求见[宿主规格](../../openspec/specs/host-daemon/spec.md#L25)，JSON 字段与终端展示见 [CLI 实现](../../crates/node/src/bin/auri.rs)。
 
 | 范围 | 当前报告与解读 |
 |---|---|

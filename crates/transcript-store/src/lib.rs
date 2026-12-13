@@ -7,7 +7,7 @@
 //! # 依赖方向
 //!
 //! 本 Crate 仅依赖 `auriga-protocol` 与 `auriga-platform`，严禁依赖 `auriga-control-plane` 或异步运行时；
-//! 恢复依据由 `auriga-host` 适配注入 `auriga_control_plane::ports::snapshot::SnapshotRecoverySource`。
+//! 恢复依据由 `auriga-node` 适配注入 `auriga_control_plane::ports::snapshot::SnapshotRecoverySource`。
 
 pub mod blob;
 pub mod compaction;

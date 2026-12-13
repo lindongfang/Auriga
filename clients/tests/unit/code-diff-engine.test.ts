@@ -325,7 +325,7 @@ describe("code/highlight-segments — 零 innerHTML 三层代码片段合成", (
     });
     expect(res2.nextSearchHitIndex).toBe(3);
     expect(countSearchHitsInLines([xssLine, "return badge;"], "badge")).toBe(3);
-    expect(inferHighlightLanguage("crates/host/src/main.rs")).toBe("rs");
+    expect(inferHighlightLanguage("crates/node/src/lib.rs")).toBe("rs");
     expect(getFileLanguageLabel("styles/inspector.css")).toBe("CSS");
   });
 });

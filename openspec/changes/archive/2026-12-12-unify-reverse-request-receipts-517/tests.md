@@ -4,7 +4,7 @@
 
 在仓库根目录执行，核对每个过滤名均命中实际断言。原始日志仅存 `testing/runs/unify-reverse-request-receipts-517/`，缺入口或环境记 `not-run`。
 
-- ACP-073 至 ACP-075 共用 `cargo test -p auriga-host --locked --lib reverse_receipt`。四路指标准 ACP 审批、提问和 Codex 审批、提问。经生产路由和回调控制裁决、请求取消令牌与驱动提交回执，用通道、显式轮询或屏障确定先后，有界等待防挂死。排空后核对完整事件序列，不能仅凭一次队列为空判断无补偿。
+- ACP-073 至 ACP-075 共用 `cargo test -p auriga-node --locked --lib reverse_receipt`。四路指标准 ACP 审批、提问和 Codex 审批、提问。经生产路由和回调控制裁决、请求取消令牌与驱动提交回执，用通道、显式轮询或屏障确定先后，有界等待防挂死。排空后核对完整事件序列，不能仅凭一次队列为空判断无补偿。
 - ACP-076 和 ACP-077 使用真实驱动、宿主及受管模拟子进程，核验进程实收标准流，未连接厂商服务或真实模型。每例隔离临时工作区、数据目录和进程，使用进程内客户端，无固定端口。结束、失败或取消时回收本例进程树并清理临时资源。
 
 ## 需求关联
@@ -39,11 +39,11 @@
 ### ACP-076 待决计数、静默窗口与会话隔离
 
 - 用例级别：L5
-- 操作步骤：运行 `cargo test -p auriga-harness-protocol --locked --test acp_driver_integration --test codex_app_server_mux`、`cargo test -p auriga-host --locked --lib watchdog` 和 `cargo test -p auriga-host --locked --test standard_acp_interop --test codex_app_server_interop --test elicitation_barrier_e2e -- acp_015_ acp_023_ acp_036_ acp_046_ sess_032_ --test-threads=1`。对照并发审批和提问中的单项撤销、剩余裁决、路由注销与宿主停机。
+- 操作步骤：运行 `cargo test -p auriga-harness-protocol --locked --test acp_driver_integration --test codex_app_server_mux`、`cargo test -p auriga-node --locked --lib watchdog` 和 `cargo test -p auriga-node --locked --test standard_acp_interop --test codex_app_server_interop --test elicitation_barrier_e2e -- acp_015_ acp_023_ acp_036_ acp_046_ sess_032_ --test-threads=1`。对照并发审批和提问中的单项撤销、剩余裁决、路由注销与宿主停机。
 - 预期结果：两种驱动各自的待决计数从 2 降至 1 再归零，撤销只影响对应请求。普通等待期间静默计时暂停，最后一项结束后从完整窗口重新计时，到期只发软提示。单路退出后同守护其他会话仍可工作，宿主停机后受管进程回收。
 
 ### ACP-077 双轨原生回复、脱敏与启动和恢复线缆
 
 - 用例级别：L5
-- 操作步骤：运行 `cargo test -p auriga-host --locked --test agy_acp_guardrails --test harness_governance_d1_d11_e2e --test standard_acp_interop --test codex_app_server_interop --test elicitation_barrier_e2e -- acp_031_ d1_plugin_routing d2_d3_empty_model acp_resume_and_load issue_426_ acp_045_ d10b_url_mode codex_subagent_diagnostic --test-threads=1`。逐项核对实收启动参数、两轮请求间的原生恢复、子代理交互与未知方法诊断。
+- 操作步骤：运行 `cargo test -p auriga-node --locked --test agy_acp_guardrails --test harness_governance_d1_d11_e2e --test standard_acp_interop --test codex_app_server_interop --test elicitation_barrier_e2e -- acp_031_ d1_plugin_routing d2_d3_empty_model acp_resume_and_load issue_426_ acp_045_ d10b_url_mode codex_subagent_diagnostic --test-threads=1`。逐项核对实收启动参数、两轮请求间的原生恢复、子代理交互与未知方法诊断。
 - 预期结果：默认 agy 仅 `acp`，Codex 仅 `app-server --stdio`，显式参数原样保留。新建和常规 `session/prompt`、`turn/start` 未改项均省略或为 `null`。`thread/resume`、`session/resume` 及回退 `session/load` 的观测值只刷新展示，下一轮无配置回写、额外设置或历史注入，用户输入不变。审批和提问保留原生选项、动作和答案，Codex 未知规则与超大整数原样回写。子审批和提问在委派后归属原子代理，未知方法仅回原 ID 的 `-32601`，诊断归属保持，展示、日志和审计不泄露敏感哨兵。

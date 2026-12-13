@@ -131,7 +131,7 @@ pub struct AppConfig {
     pub max_in_flight_commands_per_conn: usize,
     /// 远程网关当前热开关状态探测回调。
     pub remote_gateway_enabled_probe: Arc<dyn Fn() -> bool + Send + Sync>,
-    /// 远程纯协议网关热插拔窄端口（默认占位禁用，由 `auriga-host` 注入控制器）。
+    /// 远程纯协议网关热插拔窄端口（默认占位禁用，由 `auriga-node` 注入控制器）。
     pub remote_gateway_port: Arc<dyn RemoteGatewayPort>,
     /// 2A 短期配对窗口最小允许有效期（默认 30 秒，测试夹具可显式下调以加速过期验证）。
     pub min_pairing_ttl_seconds: u32,
@@ -327,7 +327,7 @@ impl ControlPlaneApp {
         &self.pending_pairings
     }
 
-    /// 注入持久化快照零进程只读端口（由 `auriga-host` 运行时装配调用）。
+    /// 注入持久化快照零进程只读端口（由 `auriga-node` 运行时装配调用）。
     #[must_use]
     pub fn with_snapshot_reader(mut self, snapshot_reader: Arc<dyn SnapshotReadSource>) -> Self {
         self.session_hub
@@ -346,7 +346,7 @@ impl ControlPlaneApp {
         self
     }
 
-    /// 注入工作区沙箱只读文件列表与源码读取端口（由 `auriga-host` 运行时装配调用）。
+    /// 注入工作区沙箱只读文件列表与源码读取端口（由 `auriga-node` 运行时装配调用）。
     #[must_use]
     pub fn with_workspace_fs(mut self, workspace_fs: Arc<dyn WorkspaceFsPort>) -> Self {
         self.workspace_fs = workspace_fs;
