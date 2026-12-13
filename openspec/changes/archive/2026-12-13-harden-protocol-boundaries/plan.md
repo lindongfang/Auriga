@@ -57,6 +57,9 @@ ts-rs 已有 serde(other) 警告，逐字校验生成结果与类型断言。当
 | PROT-057 | acceptance | b210722e | passed | 附件 19 项，桌面默认上限和多一字节、存储 64/65 字节与租约边界 |
 | PROT-058 | acceptance | b210722e | passed | 全工作区所有目标编译、格式、规格与差异检查通过 |
 
-受测版本 `b210722e4ea33a9eeff62b03771af325e007ebe7`，Windows 独立验收，PV1–PV3 退出码 0。日志见 `testing/runs/harden-protocol-boundaries/tester-*.log`。节点使用模拟驱动，未执行真实模型或 macOS、Linux 验收。ts-rs 对 serde(other) 的既有警告仍在。
+受测版本 `b210722e4ea33a9eeff62b03771af325e007ebe7`，Windows 独立验收，PV1–PV3 退出码 0。日志见 `testing/runs/harden-protocol-boundaries/tester-*.log`。节点使用模拟驱动，未执行真实模型或 macOS、Linux 验收。以下两项后续工作不阻塞本次合入。
+
+- **TypeScript 接收端兼容性**。PROT-054 验证了 Rust 将未来的扩展枚举字符串解码为 `Unknown` 并重新编码为 `"unknown"`。JSON Schema 允许未来字符串，生成的 TypeScript 类型仅描述规范化后的值。直接调用 `JSON.parse` 会保留原始字符串。第三方 TypeScript 客户端直连新版节点的运行时表现尚未验证。后续可用 v1 样本中的 `future_event` 和 `future_operation` 验证接收端能保留已知项、处理未知值并避免误授权。
+- **契约生成警告**。`ts-rs` 仍对 `#[serde(other)]` 重复报告属性解析失败。TypeScript 和 JSON Schema 漂移检查均通过，未发现生成结果错误。后续集中处理重复警告时，应保留对其他生成异常的提示，并复跑两项漂移检查。
 
 开发自测中原实现的令牌脱敏和未知事件用例先失败，修复后关闭生成开关复测通过。全工作区 Clippy 通过。双内核首轮 7 项失败，限制为三个并发工作进程后 114 项全通过。

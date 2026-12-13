@@ -13,6 +13,7 @@ pub enum WorkspaceFileChangeKind {
     /// 已删除文件。
     Deleted,
     /// 未知未来变更类型（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }

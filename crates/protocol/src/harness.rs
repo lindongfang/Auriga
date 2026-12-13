@@ -13,6 +13,7 @@ pub enum DriverTrackWire {
     Native,
     /// 未知未来轨道（前向兼容安全默认值）。
     #[default]
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -112,6 +113,7 @@ pub enum SessionOptionScopeWire {
     /// 单轮次临时选项（仅随 `session_prompt` / `external_session_prompt` 当轮下发）。
     Turn,
     /// 未知未来作用域（前向兼容安全兜底，控制面拒收写入）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }

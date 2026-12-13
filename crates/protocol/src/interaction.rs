@@ -14,6 +14,7 @@ pub enum PlanChecklistItemStatus {
     /// 已完成。
     Completed,
     /// 未知未来条目状态（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -75,6 +76,7 @@ pub enum ElicitationMode {
     /// 外部受控网页 OAuth 授权确认（`mode: "url"`）。
     Url,
     /// 未知未来提问模式（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -132,6 +134,7 @@ pub enum ElicitationCardStatus {
     /// 用户主动跳过或会话取消。
     Cancelled,
     /// 未知未来提问卡状态（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -393,6 +396,7 @@ pub enum DiagnosticNoticeKind {
     BlockedExternalUrlAuth,
     /// 未知未来诊断提示类别（前向兼容兜底）。
     #[default]
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }

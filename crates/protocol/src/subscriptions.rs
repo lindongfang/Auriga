@@ -20,6 +20,7 @@ pub enum WatchTopic {
     /// 面向推送中继的加密待关注摘要流。
     AttentionDigest,
     /// 未知未来主题（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }

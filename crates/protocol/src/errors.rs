@@ -22,6 +22,7 @@ pub enum ContractErrorCategory {
     /// 官方 Harness 触发 429 / 配额或速率耗尽。
     HarnessQuotaExhausted,
     /// 未知错误分类（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -44,6 +45,7 @@ pub enum DisconnectReason {
     /// 远程连接心跳保活超时。
     HeartbeatTimeout,
     /// 未知断开原因（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -62,6 +64,7 @@ pub enum SubscriptionCloseReason {
     /// 目标增量流已正常终结。
     StreamEnded,
     /// 未知订阅关闭原因（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }

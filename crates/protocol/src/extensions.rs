@@ -9,6 +9,7 @@ pub enum ExtensionKind {
     TurnCompleted,
     TurnFailed,
     ApprovalPending,
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -22,6 +23,7 @@ pub enum ExtensionOp {
     Disable,
     Grant,
     Revoke,
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }

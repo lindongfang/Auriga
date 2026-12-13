@@ -349,6 +349,7 @@ pub enum ApprovalCardStatus {
     /// 已取消或失败关闭。
     Cancelled,
     /// 未知未来审批状态（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -389,6 +390,7 @@ pub enum SubagentStatus {
     /// 子 Agent 被取消或因父会话终止而取消。
     Cancelled,
     /// 未知未来子 Agent 状态（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -403,6 +405,7 @@ pub enum TurnPageDirectionWire {
     /// 子 Agent 默认方向：从第 1 轮正序向后翻页，页内条目保持正序。
     ForwardFromFirst,
     /// 未知未来分页方向（控制面查询收到时按非法请求拒绝）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -782,6 +785,7 @@ pub enum HarnessIntegrationSource {
     DeclarativeAcp,
     /// 未知未来来源分类（前向兼容兜底）。
     #[default]
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -983,6 +987,7 @@ pub enum StorageSoftWarningKind {
     /// 数据目录所在磁盘卷可用余量低于配置阈值。
     DiskLowSpace,
     /// 未知未来软水位告警类型（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }

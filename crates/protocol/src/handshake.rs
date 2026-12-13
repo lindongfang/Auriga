@@ -14,6 +14,7 @@ pub enum PrimitiveKind {
     /// 带统一事件编号游标、跨交错帧索引合并与慢连接降级的有序增量流。
     CursorStream,
     /// 未知未来原语类别（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -39,6 +40,7 @@ pub enum AccessScope {
     /// 结构上无会话读令牌、禁止一切 `Command` 与 `CursorStream`，仅可订阅自身管辖范围的 HPKE 加密 `AttentionDigest`。
     RemoteNotifier,
     /// 未知权限范围：按安全失败关闭原则不具备任何读取、写入、管理或监听权限。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -68,6 +70,7 @@ pub enum ClientKind {
     /// 远程只读推送通知中继服务。
     RemoteNotifierRelay,
     /// 未知客户端形态（前向兼容反序列化兜底，但任何准入网关均失败关闭拒绝授权）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -98,6 +101,7 @@ pub enum RemotePeerRole {
     /// 外部只读推送中继服务（授予 [`AccessScope::RemoteNotifier`]）。
     Notifier,
     /// 未知远程角色（失败关闭兜底，不对应任何合法 `AccessScope`）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -115,6 +119,7 @@ pub enum KeyProtectionLevel {
     DegradedKeyFile,
     /// 未知或缺失时的前向兼容兜底分支。
     #[default]
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -138,6 +143,7 @@ pub enum HostLogLevel {
     /// 调高至追踪级。
     Trace,
     /// 未知日志级别（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -175,6 +181,7 @@ pub enum RemoteTlsProvisioningModeWire {
     CustomCertificate,
     /// 未知供应模式（前向兼容兜底）。
     #[default]
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -194,6 +201,7 @@ pub enum PairingRequestStatusWire {
     Expired,
     /// 未知配对状态（前向兼容兜底）。
     #[default]
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }

@@ -16,6 +16,7 @@ pub enum DeltaMergeMode {
     /// 工具调用进度或运行状态快照以最新状态原位覆盖旧载荷。
     Replace,
     /// 未知未来合并语义（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -30,6 +31,7 @@ pub enum AttentionUrgency {
     /// 先前未读提醒已在桌面端或其他设备处理完毕，需静默清除客户端角标而不触发震动响铃。
     Silent,
     /// 未知紧急度提示（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -352,6 +354,7 @@ pub enum TimelineItemKind {
     /// 只读诊断提示卡条目（如未知反向请求透明提示或危险授权链接拦截提示）。
     DiagnosticNotice,
     /// 未知未来时间线条目类型（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -369,6 +372,7 @@ pub enum FileDiffChangeKind {
     Update,
     /// 未知未来变更类型。
     #[default]
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }
@@ -381,6 +385,7 @@ pub enum UserPromptStatus {
     /// 活跃运行期入队成功，但在实际派发给下行 Harness 前因取消、前序失败或停机而被排空。
     CancelledQueued,
     /// 未知未来用户提示词状态（前向兼容兜底）。
+    #[cfg_attr(test, ts(skip))]
     #[serde(other)]
     Unknown,
 }

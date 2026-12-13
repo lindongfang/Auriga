@@ -67,7 +67,7 @@
 
 ### 只读扩展管理
 
-协议 v1 在 `Hello.features` 与 `Welcome.acceptedFeatures` 协商 `read_only_extensions_v1`。只有本机所有者可以发送 `read_only_extension`。请求中的 `nodeId` 必须匹配所连接节点，`extensionId` 指定随程序构建的扩展。`operation` 可取 `status`、`enable`、`disable`、`grant`、`revoke`。后两种操作要求 `kind` 是声明订阅的 `turn_completed`、`turn_failed` 或 `approval_pending`，其他操作省略或传空。未知操作与事件解码为 `Unknown`，重新编码为 `unknown`。状态响应保留列表中已知事件及未知项的位置。完成协商和所有者鉴权后，控制面在幂等查询前以 `InvalidRequest` 拒绝未知操作或携带未知事件的请求，不改变授权、投递或成功记录。启用后仍需逐类授权，停用清空授权。状态查询使用运行期去重，变更与成功幂等记录同事务持久化。重试返回原操作结果，需要当前状态时使用新的请求标识查询。
+协议 v1 在 `Hello.features` 与 `Welcome.acceptedFeatures` 协商 `read_only_extensions_v1`。只有本机所有者可以发送 `read_only_extension`。请求中的 `nodeId` 必须匹配所连接节点，`extensionId` 指定随程序构建的扩展。`operation` 可取 `status`、`enable`、`disable`、`grant`、`revoke`。后两种操作要求 `kind` 是声明订阅的 `turn_completed`、`turn_failed` 或 `approval_pending`，其他操作省略或传空。未知操作与事件解码为 `Unknown`，重新编码为 `unknown`。状态响应保留列表中已知事件及未知项的位置。完成协商和所有者鉴权后，控制面在幂等查询前以 `InvalidRequest` 拒绝未知操作或携带未知事件的请求，不改变授权、投递或成功记录。共享 TypeScript 客户端的 `FrameSessionTransport` 在请求与响应匹配后复制状态，把 `subscriptions` 和 `grants` 中的未来字符串逐项转成 `unknown`。非数组或含非字符串的列表仅使本次请求以 `protocol_incompatible` 失败。直接使用 `JSON.parse` 的其他客户端需自行处理未知值。启用后仍需逐类授权，停用清空授权。状态查询使用运行期去重，变更与成功幂等记录同事务持久化。重试返回原操作结果，需要当前状态时使用新的请求标识查询。
 
 ### Command 请求与响应
 
@@ -125,7 +125,7 @@
 
 ## 5. 演进规则
 
-兼容性决策见 [ADR-0007 与 ADR-0024](decisions.md)。`auriga-protocol` 通过 `serde` 定义线上格式，测试时用 `ts-rs` 生成并逐字比对 [TypeScript 类型](../../clients/packages/contract-client/src/generated/contract.ts)。外部项目可使用本地 `auri probe` 模拟宿主验证协议兼容性。
+兼容性决策见 [ADR-0007 与 ADR-0024](decisions.md)。`auriga-protocol` 通过 `serde` 定义线上格式，测试时用 `ts-rs` 生成并逐字比对 [TypeScript 类型](../../clients/packages/contract-client/src/generated/contract.ts)。开放枚举由[契约导出器](../../crates/protocol/src/ts_bindings.rs)合并已知成员与 Rust 序列化的兜底值，引用这些类型时应保留命名引用，避免内联丢失兜底。外部项目可使用本地 `auri probe` 模拟宿主验证协议兼容性。
 
 - 第一个正式版本发布前，协议可以自由修改，`PROTOCOL_VERSION` 保持 1。
 - 发布后只做加法：新增字段可选且有默认值；不删除、不改名、不改类型、不改含义；新消息类型与新能力经 `features` 协商，对方未声明支持就不发送。

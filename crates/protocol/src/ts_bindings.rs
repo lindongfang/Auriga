@@ -26,6 +26,26 @@ fn push_decl<T: TS + ?Sized>(cfg: &Config, out: &mut String) {
     out.push_str("\n\n");
 }
 
+// ts-rs 不识别 serde(other)。仅跳过该变体的派生解析，按实际线上拼写补回兜底。
+fn push_open_enum<T: TS + serde::Serialize>(cfg: &Config, out: &mut String, unknown: T) {
+    if let Some(docs) = T::docs() {
+        out.push_str(&docs);
+    }
+    let fallback = serde_json::to_string(&unknown).expect("序列化开放枚举兜底");
+    let known = T::inline(cfg);
+    assert!(
+        !known.contains(&fallback),
+        "开放枚举兜底重复：{}",
+        T::ident(cfg)
+    );
+    writeln!(
+        out,
+        "export type {} = {known} | {fallback};\n",
+        T::ident(cfg)
+    )
+    .unwrap();
+}
+
 fn push_ts_header_constants(out: &mut String) {
     out.push_str(
         "// 本文件由 `crates/protocol` 自动生成，请勿手工修改。\n\
@@ -85,56 +105,56 @@ fn push_ts_header_constants(out: &mut String) {
 }
 
 fn push_ts_domain_decls(cfg: &Config, out: &mut String) {
-    push_decl::<PrimitiveKind>(cfg, out);
-    push_decl::<AccessScope>(cfg, out);
-    push_decl::<ClientKind>(cfg, out);
-    push_decl::<RemotePeerRole>(cfg, out);
-    push_decl::<KeyProtectionLevel>(cfg, out);
-    push_decl::<HostLogLevel>(cfg, out);
-    push_decl::<RemoteTlsProvisioningModeWire>(cfg, out);
-    push_decl::<PairingRequestStatusWire>(cfg, out);
-    push_decl::<DeltaMergeMode>(cfg, out);
-    push_decl::<AttentionUrgency>(cfg, out);
-    push_decl::<ContractErrorCategory>(cfg, out);
-    push_decl::<DriverTrackWire>(cfg, out);
-    push_decl::<HarnessIntegrationSource>(cfg, out);
+    push_open_enum(cfg, out, PrimitiveKind::Unknown);
+    push_open_enum(cfg, out, AccessScope::Unknown);
+    push_open_enum(cfg, out, ClientKind::Unknown);
+    push_open_enum(cfg, out, RemotePeerRole::Unknown);
+    push_open_enum(cfg, out, KeyProtectionLevel::Unknown);
+    push_open_enum(cfg, out, HostLogLevel::Unknown);
+    push_open_enum(cfg, out, RemoteTlsProvisioningModeWire::Unknown);
+    push_open_enum(cfg, out, PairingRequestStatusWire::Unknown);
+    push_open_enum(cfg, out, DeltaMergeMode::Unknown);
+    push_open_enum(cfg, out, AttentionUrgency::Unknown);
+    push_open_enum(cfg, out, ContractErrorCategory::Unknown);
+    push_open_enum(cfg, out, DriverTrackWire::Unknown);
+    push_open_enum(cfg, out, HarnessIntegrationSource::Unknown);
     push_decl::<HarnessPermissionModeWire>(cfg, out);
     push_decl::<HarnessCapabilities>(cfg, out);
-    push_decl::<SessionOptionScopeWire>(cfg, out);
+    push_open_enum(cfg, out, SessionOptionScopeWire::Unknown);
     push_decl::<SessionOptionChoiceWire>(cfg, out);
     push_decl::<SessionOptionDescriptorWire>(cfg, out);
-    push_decl::<DisconnectReason>(cfg, out);
-    push_decl::<SubscriptionCloseReason>(cfg, out);
-    push_decl::<WatchTopic>(cfg, out);
+    push_open_enum(cfg, out, DisconnectReason::Unknown);
+    push_open_enum(cfg, out, SubscriptionCloseReason::Unknown);
+    push_open_enum(cfg, out, WatchTopic::Unknown);
     push_decl::<HelloFrame>(cfg, out);
     push_decl::<WelcomeFrame>(cfg, out);
     push_decl::<DeviceAssertion>(cfg, out);
     push_decl::<TimelineEventStamp>(cfg, out);
-    push_decl::<TimelineItemKind>(cfg, out);
-    push_decl::<UserPromptStatus>(cfg, out);
-    push_decl::<ApprovalCardStatus>(cfg, out);
+    push_open_enum(cfg, out, TimelineItemKind::Unknown);
+    push_open_enum(cfg, out, UserPromptStatus::Unknown);
+    push_open_enum(cfg, out, ApprovalCardStatus::Unknown);
     push_decl::<PermissionOptionWire>(cfg, out);
     push_decl::<ApprovalCardPayload>(cfg, out);
-    push_decl::<PlanChecklistItemStatus>(cfg, out);
+    push_open_enum(cfg, out, PlanChecklistItemStatus::Unknown);
     push_decl::<PlanChecklistItem>(cfg, out);
     push_decl::<PlanChecklistPayload>(cfg, out);
-    push_decl::<ElicitationMode>(cfg, out);
+    push_open_enum(cfg, out, ElicitationMode::Unknown);
     push_decl::<ElicitationUrlAuthWire>(cfg, out);
-    push_decl::<ElicitationCardStatus>(cfg, out);
+    push_open_enum(cfg, out, ElicitationCardStatus::Unknown);
     push_decl::<ElicitationOptionWire>(cfg, out);
     push_decl::<ElicitationQuestionWire>(cfg, out);
     push_decl::<ElicitationQuestionAnswerWire>(cfg, out);
     push_decl::<ElicitationAnswerSnapshot>(cfg, out);
     push_decl::<ElicitationCardPayload>(cfg, out);
-    push_decl::<DiagnosticNoticeKind>(cfg, out);
+    push_open_enum(cfg, out, DiagnosticNoticeKind::Unknown);
     push_decl::<DiagnosticNoticePayload>(cfg, out);
-    push_decl::<FileDiffChangeKind>(cfg, out);
+    push_open_enum(cfg, out, FileDiffChangeKind::Unknown);
     push_decl::<FileDiffEntry>(cfg, out);
     push_decl::<FileDiffPayload>(cfg, out);
     push_decl::<TokenUsageBreakdownWire>(cfg, out);
     push_decl::<TurnUsagePayload>(cfg, out);
-    push_decl::<SubagentStatus>(cfg, out);
-    push_decl::<TurnPageDirectionWire>(cfg, out);
+    push_open_enum(cfg, out, SubagentStatus::Unknown);
+    push_open_enum(cfg, out, TurnPageDirectionWire::Unknown);
     push_decl::<SubagentDelegationPayload>(cfg, out);
     push_decl::<SubagentIndexEntry>(cfg, out);
     push_decl::<TimelineHistoryItem>(cfg, out);
@@ -164,7 +184,7 @@ fn push_ts_rpc_and_frame_decls(cfg: &Config, out: &mut String) {
     push_decl::<ElicitationRespondParams>(cfg, out);
     push_decl::<ElicitationOpenUrlParams>(cfg, out);
     push_decl::<BlobLeaseReleaseParams>(cfg, out);
-    push_decl::<WorkspaceFileChangeKind>(cfg, out);
+    push_open_enum(cfg, out, WorkspaceFileChangeKind::Unknown);
     push_decl::<WorkspaceFilesListParams>(cfg, out);
     push_decl::<WorkspaceReadFileParams>(cfg, out);
     push_decl::<HostListDirectoriesParams>(cfg, out);
@@ -188,12 +208,12 @@ fn push_ts_rpc_and_frame_decls(cfg: &Config, out: &mut String) {
     push_decl::<HarnessConfigRemoveParams>(cfg, out);
     push_decl::<HarnessReloadEnvParams>(cfg, out);
     push_decl::<StorageCompactColdParams>(cfg, out);
-    push_decl::<StorageSoftWarningKind>(cfg, out);
+    push_open_enum(cfg, out, StorageSoftWarningKind::Unknown);
     push_decl::<StorageSoftWarning>(cfg, out);
     push_decl::<NativeHarnessStorageRef>(cfg, out);
     push_decl::<CommandPayload>(cfg, out);
-    push_decl::<ExtensionKind>(cfg, out);
-    push_decl::<ExtensionOp>(cfg, out);
+    push_open_enum(cfg, out, ExtensionKind::Unknown);
+    push_open_enum(cfg, out, ExtensionOp::Unknown);
     push_decl::<ExtensionCommand>(cfg, out);
     push_decl::<ExtensionStatus>(cfg, out);
     push_decl::<HostStatusSnapshot>(cfg, out);
