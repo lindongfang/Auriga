@@ -1,12 +1,12 @@
 import type { SessionApi } from "../backend/api";
 import { managementState, type Operation } from "../models/management";
-import type { SessionRow } from "../shared/directory";
+import type { SessionRow, Selection } from "../shared/directory";
 
 import { createFeed, type Feed } from "./streams";
 import type { Turn } from "./turn";
 import { approvalActions, approvalsFor, type ApprovalActions } from "./approval";
 
-export interface FormValues { title: string; path: string; driver: string }
+export interface FormValues extends Selection { title: string; path: string; driver: string }
 
 export function sessionActions(nodeId: string, api: SessionApi, activeRows: () => readonly SessionRow[],
   background?: Map<string, Feed>, bindTurn?: (feed: Feed) => Turn | undefined) {
@@ -150,7 +150,27 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     let feedback = "操作已完成";
     try {
       if (kind === "create") {
-        await api.create(values.path.trim(), values.driver, title || null);
+        const choice: Selection = {};
+        if (values.model || values.permissionMode) {
+          const shown = editor.drivers?.find(d => d.id === values.driver)?.options;
+          const permission = shown?.permissions.find(p => p.id === values.permissionMode);
+          if ((values.model && !shown?.models.includes(values.model)) || (values.permissionMode && !permission)) return;
+          const latest = (await api.drivers()).find(d => d.id === values.driver);
+          if (disposed || state.editor !== editor || !api.valid()) return;
+          const options = latest?.options;
+          if (!options || (values.model && !options.models.includes(values.model)) ||
+              (values.permissionMode && !options.permissions.some(p => p.id === values.permissionMode &&
+                p.dangerous === permission?.dangerous && p.label === permission.label))) {
+            state.warning = "驱动选项已变化，请重新选择后创建会话。";
+            state.editor = null;
+            return;
+          }
+          if (values.model && values.model !== options.defaultModel) choice.model = values.model;
+          if (values.permissionMode && values.permissionMode !== options.defaultPermission) {
+            choice.permissionMode = values.permissionMode;
+          }
+        }
+        await api.create(values.path.trim(), values.driver, title || null, choice);
         feedback = "会话已创建";
       } else if (target) {
         const id = target.sessionId;

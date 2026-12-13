@@ -82,6 +82,33 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     }
   }
 
+  function ready() {
+    return !state.locked && api.valid() && !feed.disposed && !!feed.model.history &&
+      feed.model.index.generation === state.row.generation && ["snapshot", "following"].includes(feed.model.mode);
+  }
+
+  function configurable() {
+    return ready() && !state.row.isRunning && !state.row.queuedInputs && !state.row.pendingApprovals &&
+      !feed.model.index.gates.pendingApprovals.length && !feed.model.index.gates.pendingElicitations.length;
+  }
+
+  async function configure(field: "model" | "permissionMode", value: string) {
+    const { options, generation } = state.row;
+    if (!options || !configurable() || !value || state.row[field] === value) return;
+    if (field === "model" ? !options.models.includes(value) : !options.permissions.some(p => p.id === value)) return;
+    const active = () => !state.disposed && api.valid() && state.row.generation === generation;
+    state.configuring = true;
+    state.notice = "";
+    try {
+      const result = await api.configure(id, field === "model" ? { model: value } : { permissionMode: value });
+      if (!active()) return;
+      if (result === "accepted") await api.refresh();
+      else state.notice = result === "rejected" ? "配置未获批准，请核对会话状态。" : "配置结果未知，请刷新列表核对。";
+    } catch {
+      if (active()) state.notice = "配置结果未知，请刷新列表核对。";
+    } finally { state.configuring = false; }
+  }
+
   async function submit() {
     if (!check()) return;
     const send = state.filled;
@@ -100,6 +127,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     const result = await api.submit(id, send ? {
       text: text.trim() ? text : "已附加 " + attachmentBlobIds.length + " 个附件",
       attachmentBlobIds,
+      ...(state.effort && state.row.options?.efforts.includes(state.effort) ? { effort: state.effort } : {}),
     } : null);
     if (state.disposed) {
       if (result === "rejected") attachmentBlobIds.forEach(release);
@@ -122,7 +150,10 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     } else state.notice = "已请求停止";
   }
 
-  return { state, submit, files, attach,
+  return { state, submit, files, attach, configure, configurable,
+    effort(value: string) {
+      if (ready() && (!value || state.row.options?.efforts.includes(value))) state.effort = value;
+    },
     bind(current: Feed) { feed = current; },
     edit(text: string) {
       if (state.locked) return;
@@ -182,7 +213,12 @@ export function windowTurns() {
     const rows = new Map(node.sessions.map(r => [r.sessionId, r]));
     for (const [key, turn] of turns) {
       const row = rows.get(key);
-      if (row) turn.state.row = row;
+      if (row) {
+        if (row.generation !== turn.state.row.generation || !row.options?.efforts.includes(turn.state.effort)) {
+          turn.state.effort = "";
+        }
+        turn.state.row = row;
+      }
       else { turn.dispose(); turns.delete(key); }
     }
     const saved = recovery.get(id);

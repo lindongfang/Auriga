@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
 import { ArrowUp, AtSign, ListPlus, Paperclip, Square, X } from "@lucide/vue";
+import RunOptions from "./RunOptions.vue";
 import type { Turn } from "../../../actions/turn";
 
 const props = defineProps<{ turn: Turn; ready: boolean }>();
@@ -97,6 +98,9 @@ function paste(event: ClipboardEvent) {
 
 <template>
   <div class="dock" role="group" aria-label="消息输入区">
+    <RunOptions v-if="s.row.options" :options="s.row.options" :model="s.row.model" :permission="s.row.permissionMode"
+                :effort="s.effort" :disabled="!ready || !turn.configurable()" :effort-disabled="!ready || s.locked"
+                @change="turn.configure" @strength="turn.effort" />
     <div v-if="query" class="choices">
       <p v-if="!matches.length">{{ s.loading ? "正在查找文件…" : "没有匹配的文件" }}</p>
       <button v-for="(path, i) in matches" :key="path" :aria-pressed="i === index"

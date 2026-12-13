@@ -4,7 +4,7 @@ import { ArrowLeft, Archive, MessageSquare, Plus, RefreshCw, Trash2 } from "@luc
 import type { Management } from "../../actions/management";
 import type { DirectoryNode } from "../../shared/directory";
 import { TimelineReader } from "../timeline";
-import { ComposerDock } from "../conversation";
+import { ComposerDock, RunOptions } from "../conversation";
 import ModalFrame from "../../ui/ModalFrame.vue";
 
 const props = defineProps<{ node: DirectoryNode; actions: Management }>();
@@ -12,12 +12,16 @@ const emit = defineEmits<{ leave: [] }>();
 const { state: s } = props.actions;
 const rows = computed(() => s.archived ? s.archives : props.node.sessions);
 const titles = { create: "新建会话", rename: "重命名", archive: "归档会话", restore: "恢复会话", delete: "彻底删除" };
-const form = ref({ title: "", path: "", driver: "" });
+const form = ref({ title: "", path: "", driver: "", model: "", permissionMode: "" });
+const options = computed(() => s.editor?.drivers?.find(d => d.id === form.value.driver)?.options);
+function selectDriver(driver: string) {
+  if (form.value.driver !== driver) Object.assign(form.value, { driver, model: "", permissionMode: "" });
+}
 const exit = ref<HTMLButtonElement>();
 const detail = ref<HTMLElement>();
 onMounted(() => exit.value?.focus());
 watch(() => s.editor?.kind, () => {
-  form.value = { title: s.editor?.target?.title ?? "", path: "", driver: "" };
+  form.value = { title: s.editor?.target?.title ?? "", path: "", driver: "", model: "", permissionMode: "" };
 });
 watch(() => s.selected?.sessionId, async id => {
   await nextTick();
@@ -101,8 +105,10 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
             <p v-else-if="!s.editor.drivers">正在读取配置…</p>
             <p v-else-if="!s.editor.drivers.length">此节点没有已启用的驱动。</p>
             <button v-for="driver in s.editor.drivers" :key="driver.id" type="button"
-                    :aria-pressed="form.driver === driver.id" @click="form.driver = driver.id">{{ driver.name }}</button>
+                    :aria-pressed="form.driver === driver.id" @click="selectDriver(driver.id)">{{ driver.name }}</button>
           </fieldset>
+          <RunOptions v-if="options" :key="form.driver" creating :options="options" :disabled="s.submitting"
+                      :model="form.model" :permission="form.permissionMode" @change="(key, value) => form[key] = value" />
         </template>
         <label v-if="s.editor.kind === 'create' || s.editor.kind === 'rename'">会话标题<input v-model="form.title" :disabled="s.submitting" /></label>
         <p v-if="s.editor.kind === 'delete'" class="danger">此操作不可撤销，可能同时删除原生会话记录。保留工作树。</p>

@@ -1,5 +1,14 @@
 export type DirectoryStatus = "connecting" | "disconnected" | "restricted" | "loading" | "ready" | "failed";
 
+export interface RunOptions {
+  models: readonly string[];
+  permissions: readonly { id: string; label: string; dangerous: boolean }[];
+  efforts: readonly string[];
+  defaultModel: string | null;
+  defaultPermission: string | null;
+}
+export interface Selection { model?: string; permissionMode?: string }
+
 export interface DirectoryNode {
   readonly epoch: string;
   readonly nodeId: string;
@@ -14,6 +23,9 @@ export interface DirectoryNode {
     readonly queuedInputs?: number;
     readonly pendingApprovals?: number;
     readonly images?: boolean;
+    readonly options?: RunOptions | undefined;
+    readonly model?: string | null | undefined;
+    readonly permissionMode?: string | null | undefined;
   }[];
 }
 

@@ -1,12 +1,12 @@
 import { shallowReactive } from "vue";
 import type { Timeline } from "./timeline";
-import type { SessionRow } from "../shared/directory";
+import type { SessionRow, RunOptions } from "../shared/directory";
 
 export type Operation = "create" | "rename" | "archive" | "restore" | "delete";
 export interface Editor {
   kind: Operation;
   target: SessionRow | null;
-  drivers: readonly { id: string; name: string }[] | null;
+  drivers: readonly { id: string; name: string; options?: RunOptions | undefined }[] | null;
   error: string;
 }
 

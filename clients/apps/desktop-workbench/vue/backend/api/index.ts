@@ -1,9 +1,19 @@
 import { ContractCommandError } from "@auriga/contract-client";
+import type { Selection, RunOptions } from "../../shared/directory";
 import type { DirectoryBridge } from "../desktop";
 import type {
   MultiNodeSessionManager, SessionSummary, TimelineGenerationToken, StreamWithRecoveryOptions,
   PermissionDecisionInput, ElicitationDecisionInput,
 } from "@auriga/contract-client";
+
+function options(c: SessionSummary["capabilities"], permission?: string | null): RunOptions | undefined {
+  if (!c) return;
+  return {
+    models: c.models ?? [], permissions: c.permissionModes ?? [],
+    efforts: c.supportsEffort ? c.supportedEfforts ?? [] : [],
+    defaultModel: c.defaultModel || null, defaultPermission: permission || c.defaultPermissionMode || null,
+  };
+}
 
 export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, valid: () => boolean,
   localOwner: boolean, stage: DirectoryBridge["stage"], refresh: () => Promise<void>) {
@@ -59,7 +69,13 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
       const result = await manager.sendCommand(nodeId, id(), "blob_lease_release", { blobId });
       if (result.accepted !== true) throw new Error("释放未确认");
     },
-    async submit(sessionId: string, content: { text: string; attachmentBlobIds: string[] } | null) {
+    configure(sessionId: string, change: Selection) {
+      return confirm(async () => {
+        const ack = await manager.sendCommand(nodeId, id(), "session_config_update", { sessionId, ...change });
+        return ack.sessionId === sessionId;
+      });
+    },
+    async submit(sessionId: string, content: { effort?: string; text: string; attachmentBlobIds: string[] } | null) {
       try {
         if (content) {
           const result = await manager.sendCommand(nodeId, id(), "session_prompt", { sessionId, ...content });
@@ -105,11 +121,11 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
     async drivers() {
       const result = await manager.sendCommand(nodeId, id(), "harness_config_list", {});
       return result.harnesses.filter(h => h.enabled).map(h => ({
-        id: h.harnessId, name: h.displayName || h.harnessId,
+        id: h.harnessId, name: h.displayName || h.harnessId, options: options(h.capabilities, h.defaultPermissionMode),
       }));
     },
-    create(workspacePath: string, harnessId: string, title: string | null) {
-      return manager.sendCommand(nodeId, id(), "session_create", { workspacePath, harnessId, title });
+    create(workspacePath: string, harnessId: string, title: string | null, choice: Selection = {}) {
+      return manager.sendCommand(nodeId, id(), "session_create", { workspacePath, harnessId, title, ...choice });
     },
     rename(sessionId: string, title: string) {
       return manager.sendCommand(nodeId, id(), "session_rename", { sessionId, title });
@@ -133,8 +149,9 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
   };
 }
 
-export function summary({ sessionId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities }: SessionSummary) {
-  return { sessionId, title, isRunning, generation, queuedInputs, pendingApprovals, images: capabilities?.supportsImageAttachments };
+export function summary({ sessionId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode }: SessionSummary) {
+  return { sessionId, title, isRunning, generation, queuedInputs, pendingApprovals, model, permissionMode,
+    options: options(capabilities), images: capabilities?.supportsImageAttachments };
 }
 
 export type SessionApi = ReturnType<typeof sessionApi>;

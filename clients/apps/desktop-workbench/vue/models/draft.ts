@@ -6,12 +6,12 @@ export interface SavedDraft { text: string; references: string[]; uncertain: boo
 
 export function draft(row: SessionRow, saved?: SavedDraft) {
   return shallowReactive({
-    row, text: saved?.text ?? "", references: saved?.references ?? [],
+    row, effort: "", configuring: false, text: saved?.text ?? "", references: saved?.references ?? [],
     attachments: [] as Attachment[], uploading: 0, pending: false, disposed: false,
     paths: null as string[] | null, truncated: false, loading: false,
     uncertain: saved?.uncertain ?? false, notice: saved?.notice ?? "",
     get filled(): boolean { return !!(this.text.trim() || this.attachments.length || this.references.length); },
     get full(): boolean { return (this.row.queuedInputs ?? 0) >= 3; },
-    get locked(): boolean { return this.pending || this.disposed || this.uncertain; },
+    get locked(): boolean { return this.configuring || this.pending || this.disposed || this.uncertain; },
   });
 }

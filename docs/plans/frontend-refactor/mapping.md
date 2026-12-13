@@ -45,6 +45,8 @@
 
 ## 对话、输入与协议投影
 
+Vue 候选已接入[运行配置](../../../clients/apps/desktop-workbench/vue/features/conversation/composer/RunOptions.vue)。新建与已有会话分别核对默认值、权限和推理强度，见[配置单测](../../../clients/tests/unit/vue-config.test.ts)、[双内核回归](../../../clients/tests/e2e/vue-config.spec.ts)和[验证说明](../../../testing/guides/vue-workbench.md#模型权限与推理强度)。模型服务可用性另验。
+
 Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-workbench/vue/features/conversation/composer/ComposerDock.vue)和[发送操作](../../../clients/apps/desktop-workbench/vue/actions/turn.ts)。`send-vue-prompts` 在该入口以单按钮取代旧转向行为。VPRM-001 至 006 见[单元测试](../../../clients/tests/unit/vue-prompts.test.ts)、[双内核测试](../../../clients/tests/e2e/vue-prompts.spec.ts)与[验证说明](../../../testing/guides/vue-workbench.md#普通会话输入与发送)。生产入口、外部接管和实机验证单列。
 
 `index-client-timeline` 提供[按键读取和增量订阅](../../../clients/packages/contract-client/src/timeline-index.ts)，[逐步回放对照](../../../clients/tests/unit/timeline-index.test.ts)与[压测](../../../clients/tests/bench-timeline.mjs)只覆盖纯协议层。真实宿主和视图订阅仍需独立接线验收。
@@ -92,6 +94,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 
 - 除表中场景映射外，回查[原有用例](../../../testing/suites/desktop-workbench/tests.md#cases)中的 005（队列与租约）、007（外部预览）、008、009（运维与生命周期）、013、014、017（网关、存储与通知）。旧面板已清退的部分按现有入口核对有效行为，不恢复已删除的页面。
 - 入口与预览逐一对照[冒烟测试](../../../clients/tests/e2e/desktop-smoke.spec.ts)、[安全检查](../../../clients/tests/security-boundaries.test.mjs)和[依赖检查](../../../clients/tests/workspace-boundaries.test.mjs)。另核对关窗、网络唤醒、角色降级和重连，不将模拟预览当成真实宿主证据。
-- 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。首次主题、设置各页字段与权限仍待确认，包含原外观、策略和快捷键页。
-- 协作区任务页与全局用量单列为原型新增范围，暂无等价旧页面。分别核实清单投影、统计来源与完整性后再建立验收场景。不得用局部历史估算全局结果。
+- 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。设置按四组十二页组织，保留现有字段、权限与数据来源，包括原外观、策略和快捷键页。
+- 已确认审阅、原始载荷和任务进入协作区，Esc 逐层返回并还焦。外部会话接管必须补充正文，普通会话仍允许纯附件。这些决定待对应增量规格和验收落地。
+- 协作区任务页与全局用量单列为原型新增范围，暂无等价旧页面。分别核实清单投影、统计来源与完整性后再建立验收场景。缺少真实数据时标为不可用，不得用局部历史估算全局结果。
 - 入口切换时分别附上双内核、三平台宿主、性能、安全、真实 Harness 和独立验收记录。核对已验证旧版本的回退路径，确保新版本仅含 Vue 入口，单窗口只运行一套订阅与关窗守护。
