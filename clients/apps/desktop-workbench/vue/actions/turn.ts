@@ -247,7 +247,15 @@ export function windowTurns() {
       return turn;
     };
   }
-  return { sync, dispose() {
+  function releaseDrafts(id: string) {
+    const turns = [...(connections.get(id)?.turns.values() ?? [])];
+    if (turns.some(t => t.state.uploading || t.state.pending || t.state.configuring)) return false;
+    for (const t of turns) {
+      for (const file of t.state.attachments) t.remove(file.blobId);
+    }
+    return true;
+  }
+  return { sync, releaseDrafts, dispose() {
     for (const connection of connections.values()) for (const turn of connection.turns.values()) turn.dispose();
     connections.clear();
     recovery.clear();

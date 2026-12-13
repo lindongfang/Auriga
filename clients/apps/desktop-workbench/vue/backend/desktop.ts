@@ -6,9 +6,22 @@ export interface RemoteState {
   readonly nodeId: string;
   readonly label: string;
   readonly connectionGeneration: number;
+  readonly addedAtMs?: number;
+  readonly spkiSha256?: string;
+  readonly url?: string;
+  readonly disconnectCategory?: string | null;
   readonly status: "connected" | "connecting" | "disconnected";
   readonly grantedScope: string | null;
   readonly acceptedFeatures: readonly string[];
+}
+
+interface PairResult {
+  pairingSessionId: string;
+  requestId: string;
+  nodeId: string;
+  status: string;
+  expiresAtMs: number;
+  node?: RemoteState | null;
 }
 
 interface DesktopEvents {
@@ -25,6 +38,14 @@ export interface DirectoryBridge {
   bootstrap(): Promise<WelcomeFrame & { connected: boolean }>;
   remotes(): Promise<RemoteState[]>;
   send(nodeId: string | null, frame: ClientFrame): Promise<void>;
+  connections?: {
+    submit(rawCode: string, label: string | null): Promise<PairResult>;
+    poll(pairingSessionId: string): Promise<PairResult>;
+    connect(nodeId: string): Promise<RemoteState>;
+    disconnect(nodeId: string): Promise<void>;
+    remove(nodeId: string): Promise<void>;
+    probe(): Promise<void>;
+  };
   stage?(nodeId: string, blobId: string, bytes: Uint8Array, mediaType: string): Promise<string>;
 }
 
@@ -36,6 +57,14 @@ export function desktopBridge(): DirectoryBridge {
     },
     bootstrap: () => invoke("desktop_bootstrap_state"),
     remotes: () => invoke("desktop_remote_nodes_list"),
+    connections: {
+      submit: (rawCode, label) => invoke("desktop_submit_pairing", { rawCode, label }),
+      poll: pairingSessionId => invoke("desktop_poll_pairing", { pairingSessionId }),
+      connect: nodeId => invoke("desktop_connect_remote_node", { nodeId }),
+      disconnect: nodeId => invoke("desktop_disconnect_remote_node", { nodeId }),
+      remove: nodeId => invoke("desktop_remove_remote_node", { nodeId }),
+      probe: () => invoke("desktop_probe_remote_connections"),
+    },
     async stage(nodeId, blobId, bytes, mediaType) {
       const result = await invoke<{ blobId: string; byteLen: number; isEphemeral: boolean }>(
         "desktop_stage_ephemeral_blob", bytes, { headers: {

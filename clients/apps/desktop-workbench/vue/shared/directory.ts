@@ -11,6 +11,13 @@ export interface Selection { model?: string; permissionMode?: string }
 
 export interface DirectoryNode {
   readonly epoch: string;
+  readonly remote?: {
+    readonly generation: number;
+    readonly added: number;
+    readonly reason: string;
+    readonly fingerprint: string;
+    readonly status: "connected" | "connecting" | "disconnected";
+  } | undefined;
   readonly nodeId: string;
   readonly label: string;
   readonly local: boolean;
@@ -36,4 +43,5 @@ export type SessionRow = DirectoryNode["sessions"][number];
 
 export type DirectoryEvent =
   | { type: "node"; node: DirectoryNode }
+  | { type: "removed"; nodeId: string }
   | { type: "error"; source: "host" | "remotes" };

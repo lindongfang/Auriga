@@ -83,7 +83,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 | [子代理详情与返回](../../../openspec/specs/desktop-workbench/spec.md#L240) | `SubagentWorkbenchModal` | `stage/AgentBrowser` | 调整 | 027 | [workbench-inspector](../../../clients/tests/e2e/workbench-inspector.spec.ts) | [VAGT-001 至 003](../../../clients/tests/e2e/vue-agents.spec.ts) | 真实驱动待核对 |
 | [原始载荷检查器](../../../openspec/specs/desktop-workbench/spec.md#L55) | `RawInspectorDrawer` | `stage/raw-inspector` | 调整 | 038、039 | [workbench-ops-inspector](../../../clients/tests/unit/workbench-ops-inspector.test.ts) | [VSTG-003](../../../clients/tests/e2e/vue-stage.spec.ts) | 待核对 |
 | [设置分组与权限导航](../../../openspec/specs/desktop-workbench/spec.md#L281) | `SettingsModal` | `settings` | 调整 | 031、032、033、035、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | [VSYS-001](../../../clients/tests/e2e/vue-system.spec.ts) | 待核对 |
-| [配对、指纹核对、撤销与重连](../../../openspec/specs/desktop-workbench/spec.md#L87) | `PairingDrawer、EnvironmentsTab` | `settings/environment` | 重写 | 012、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 待核对 |
+| [配对、指纹核对、撤销与重连](../../../openspec/specs/desktop-workbench/spec.md#L87) | `PairingDrawer、EnvironmentsTab` | `settings/environment` | 重写 | 012、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | [VNOD-001 至 003](../../../clients/tests/e2e/vue-nodes.spec.ts) | 待核对 |
 | [网关开关、配对码、审批与设备撤销](../../../openspec/specs/desktop-workbench/spec.md#L96) | `LocalGatewaySection` | `settings/remote` | 重写 | 038、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | [VGWY-001 至 003](../../../clients/tests/e2e/vue-gateway.spec.ts) | 待核对 |
 | [仅通知角色、推送摘要与分级撤销](../../../openspec/specs/desktop-workbench/spec.md#L114) | `LocalGatewaySection、DesktopWorkbenchApp` | `settings/remote、shell` | 重写 | 038、039 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | [VGWY-002、003](../../../clients/tests/unit/vue-gateway.test.ts) | 待核对 |
 | [存储用量、水位与冷态瘦身](../../../openspec/specs/desktop-workbench/spec.md#L105) | `DiagnosticsTab、storage-helpers` | `settings/system` | 重写 | 038、039 | [storage-helpers](../../../clients/tests/unit/storage-helpers.test.ts) | [VSYS-002](../../../clients/tests/unit/vue-system.test.ts) | 待核对 |
@@ -100,6 +100,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 
 - 除表中场景映射外，回查[原有用例](../../../testing/suites/desktop-workbench/tests.md#cases)中的 005（队列与租约）、007（外部预览）、008、009（运维与生命周期）、013、014、017（网关、存储与通知）。旧面板已清退的部分按现有入口核对有效行为，不恢复已删除的页面。
 - 入口与预览逐一对照[冒烟测试](../../../clients/tests/e2e/desktop-smoke.spec.ts)、[安全检查](../../../clients/tests/security-boundaries.test.mjs)和[依赖检查](../../../clients/tests/workspace-boundaries.test.mjs)。另核对关窗、网络唤醒、角色降级和重连，不将模拟预览当成真实宿主证据。
+- 2026-12-13 用户决定暂不新增本机偏好接口。现阶段不迁移或改写旧偏好数据，旧值继承与跨重启恢复仍待完成。
 - 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。[设置导航与系统运维](../../../testing/guides/vue-workbench.md#设置与系统运维)已在候选按四组十二页组织。其余页仍需迁移，保留现有字段、权限与数据来源，包括原外观、策略和快捷键页。
 - 已确认审阅、原始载荷和任务进入协作区，Esc 逐层返回并还焦。外部会话接管必须补充正文，普通会话仍允许纯附件。参见[外部会话验证说明](../../../testing/guides/vue-workbench.md#外部会话)。
 - 协作区任务页与全局用量单列为原型新增范围，暂无等价旧页面。分别核实清单投影、统计来源与完整性后再建立验收场景。缺少真实数据时标为不可用，不得用局部历史估算全局结果。

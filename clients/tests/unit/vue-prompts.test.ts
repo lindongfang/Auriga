@@ -33,6 +33,19 @@ async function fixture(stage?: Parameters<typeof setup>[1]) {
 const file = new File(["hello"], "doc.txt");
 const ok = { sessionId: "s", runId: "accepted" };
 
+it("VNOD-003 主动移除前仅释放目标节点的暂存附件", async () => {
+  const f = await fixture();
+  await f.turn.attach(file);
+  expect(f.turn.state.attachments).toHaveLength(1);
+  f.turns.releaseDrafts("other");
+  expect(f.commands("blob_lease_release")).toHaveLength(0);
+  expect(f.turns.releaseDrafts("R")).toBe(true);
+  expect(f.commands("blob_lease_release")).toHaveLength(1);
+  f.reply("blob_lease_release", { accepted: true });
+  expect(f.turn.state.attachments).toHaveLength(0);
+  f.finish();
+});
+
 it("VPRM-001 未运行的追问禁止发送", async () => {
   const f = await fixture();
   const reload = f.feed.load(false);

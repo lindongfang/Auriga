@@ -3,11 +3,13 @@ import { computed, ref, watch } from "vue";
 import type { Settings } from "../../actions/system";
 import type { DirectoryNode } from "../../shared/directory";
 import { restoreHint, windowsPath } from "../../shared/system";
+import type { NodeActions } from "../../actions/nodes";
+import NodesPanel from "./NodesPanel.vue";
 import GatewayPanel from "./GatewayPanel.vue";
 import DriversPanel from "./DriversPanel.vue";
 import ModalFrame from "../../ui/ModalFrame.vue";
 
-const props = defineProps<{ node: DirectoryNode; nodes: readonly DirectoryNode[]; actions: Settings }>();
+const props = defineProps<{ node: DirectoryNode; nodes: readonly DirectoryNode[]; actions: Settings; connections: NodeActions }>();
 const emit = defineEmits<{ close: []; switch: [node: DirectoryNode] }>();
 const s = computed(() => props.actions.state);
 const path = ref("");
@@ -124,9 +126,7 @@ watch(() => props.actions, () => { path.value = ""; });
           <p>{{ modifier }} + , 打开设置</p><p>Esc 逐层返回</p>
           <p>@ 引用工作区文件</p><p>{{ modifier }} + F 搜索审阅代码</p>
         </template>
-        <template v-else-if="s.tab === '节点连接'">
-          <p>{{ node.label }} · {{ node.nodeId }}</p><p>连接管理尚未迁移</p>
-        </template>
+        <NodesPanel v-else-if="s.tab === '节点连接' && !basic" :actions="connections" :nodes="nodes" />
         <template v-else>
           <p v-if="s.tab === '通用'">全局用量不可用，当前宿主未提供完整统计。</p>
           <p>{{ s.tab }}设置尚未迁移</p>

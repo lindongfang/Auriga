@@ -9,6 +9,10 @@ export function createDirectory() {
       error.value = event.source;
       return;
     }
+    if (event.type === "removed") {
+      nodes.value = nodes.value.filter(n => n.local || n.nodeId !== event.nodeId);
+      return;
+    }
     const next = event.node;
     const index = nodes.value.findIndex(node => node.nodeId === next.nodeId);
     const updated = nodes.value.slice();

@@ -1,0 +1,117 @@
+import type { DirectoryBridge, RemoteState } from "../desktop";
+import { fingerprint, pairingPreview } from "../../shared/gateway";
+import type { DirectoryNode } from "../../shared/directory";
+
+export function remoteSummary(node?: RemoteState): DirectoryNode["remote"] {
+  if (!node) return;
+  const reasons = new Map([
+    ["network_unreachable", "网络不可达"], ["tls_spki_mismatch", "证书指纹不匹配"],
+    ["auth_rejected", "认证失败或授权被撤销"], ["protocol_incompatible", "协议不兼容"],
+    ["user_disconnected", "手动断开"], ["self_loopback", "已拦截自连"],
+  ]);
+  return { generation: node.connectionGeneration, added: node.addedAtMs ?? 0, status: node.status,
+    fingerprint: fingerprint(node.spkiSha256) ? node.spkiSha256 : "",
+    reason: node.status === "disconnected" ? reasons.get(node.disconnectCategory ?? "") ?? "连接中断" : "" };
+}
+
+export function nodeApi(bridge: DirectoryBridge, local: () => string | undefined,
+  remotes: Map<string, RemoteState>, apply: (node: RemoteState) => void, forget: (id: string) => void) {
+  const pool = bridge.connections;
+  const removed = new Set<string>();
+  const retained = new Map<string, number | undefined>();
+  let waiting = "";
+  let stopped = false;
+  let latest: RemoteState | undefined;
+  let lastProbe = -Infinity;
+  function allowed(id: string) { return !stopped && !!local() && !!id && id !== local(); }
+  function accept(node: RemoteState) {
+    if (waiting && waiting === node.nodeId && (!remotes.has(node.nodeId) || node.addedAtMs !== remotes.get(node.nodeId)?.addedAtMs)) {
+      if (!latest || (node.addedAtMs ?? 0) > (latest.addedAtMs ?? 0) ||
+          (node.addedAtMs === latest.addedAtMs && node.connectionGeneration >= latest.connectionGeneration)) latest = node;
+      return false;
+    }
+    return !removed.has(node.nodeId) && (!retained.has(node.nodeId) || retained.get(node.nodeId) === node.addedAtMs);
+  }
+  function matches(node: DirectoryNode) {
+    const entry = remotes.get(node.nodeId);
+    return allowed(node.nodeId) && !node.local && !!entry && !!node.remote &&
+      node.remote.generation === entry.connectionGeneration && node.remote.status === entry.status &&
+      node.remote.added === (entry.addedAtMs ?? 0);
+  }
+  function end() {
+    if (waiting) {
+      if (remotes.has(waiting)) retained.set(waiting, remotes.get(waiting)?.addedAtMs);
+      else removed.add(waiting);
+    }
+    waiting = "";
+    latest = undefined;
+  }
+  const api = {
+    preview(code: string) {
+      const parsed = pairingPreview(code);
+      if (!parsed || !pool || stopped || !local()) return "配对码无效或已过期，请核对完整内容";
+      if (!allowed(parsed.node)) return "不能连接本机节点";
+      return parsed;
+    },
+    async submit(code: string, name: string | null) {
+      const info = api.preview(code);
+      if (typeof info === "string" || !pool || waiting) throw new Error("无法提交");
+      waiting = info.node;
+      const response = await pool.submit(code, name);
+      if (stopped || response.nodeId !== info.node || response.status !== "pending" ||
+          typeof response.requestId !== "string" || !response.requestId.trim() ||
+          typeof response.pairingSessionId !== "string" || !response.pairingSessionId.trim() ||
+          !Number.isSafeInteger(response.expiresAtMs)) return null;
+      return { session: response.pairingSessionId, request: response.requestId, expires: response.expiresAtMs };
+    },
+    async poll(ticket: { session: string; request: string }, key: string) {
+      if (!pool || !waiting || stopped) throw new Error("操作已失效");
+      const reply = await pool.poll(ticket.session);
+      if (stopped || !waiting || reply.nodeId !== waiting || reply.requestId !== ticket.request ||
+          reply.pairingSessionId !== ticket.session) return "mismatch";
+      if (reply.status === "pending" || reply.status === "expired" || reply.status === "rejected") return reply.status;
+      const node = reply.node;
+      if (reply.status !== "approved" || !node || node.nodeId !== waiting ||
+          !fingerprint(node.spkiSha256) || node.spkiSha256.toLowerCase() !== key.toLowerCase() || node.status !== "connected" ||
+          !Number.isSafeInteger(node.connectionGeneration) || !Array.isArray(node.acceptedFeatures)) return "mismatch";
+      return { commit() {
+        if (stopped || waiting !== node.nodeId) return false;
+        const newer = latest;
+        end();
+        removed.delete(node.nodeId);
+        retained.delete(node.nodeId);
+        apply(node);
+        if (newer?.nodeId === node.nodeId && newer.addedAtMs === node.addedAtMs &&
+            newer.connectionGeneration >= node.connectionGeneration && newer.spkiSha256 === node.spkiSha256) apply(newer);
+        return true;
+      } };
+    },
+    end, matches,
+    async change(node: DirectoryNode, kind: "connect" | "disconnect" | "remove") {
+      if (!pool || waiting || !matches(node)) throw new Error("目标已变更");
+      const id = node.nodeId;
+      if (kind === "remove") {
+        await pool.remove(id);
+        if (stopped) return;
+        retained.delete(id);
+        removed.add(id);
+        forget(id);
+      } else if (kind === "disconnect") {
+        await pool.disconnect(id);
+      } else {
+        const result = await pool.connect(id);
+        if (stopped || id !== result.nodeId || result.status !== "connected") throw new Error("连接结果未知");
+        apply(result);
+      }
+    },
+    probe() {
+      const now = performance.now();
+      if (stopped || !pool || !remotes.size || now - lastProbe < 1000) return;
+      lastProbe = now;
+      void pool.probe().catch(() => {});
+    },
+  };
+  return { api, accept, dispose() { stopped = true; end(); removed.clear(); retained.clear(); } };
+}
+
+export type NodeApi = ReturnType<typeof nodeApi>["api"];

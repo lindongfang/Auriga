@@ -94,7 +94,7 @@ function checkEdge(file, spec, symbols, files, ports, report) {
   return target;
 }
 
-export function inspectSources(files, ports = new Map([["vue/backend/api/index.ts", new Set(["SessionApi", "SystemApi"])]])) {
+export function inspectSources(files, ports = new Map([["vue/backend/api/index.ts", new Set(["SessionApi", "SystemApi", "NodeApi"])]])) {
   const problems = [];
   const graph = new Map();
   for (const [file, source] of files) {

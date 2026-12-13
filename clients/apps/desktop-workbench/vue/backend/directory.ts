@@ -2,6 +2,7 @@ import { MultiNodeSessionManager } from "@auriga/contract-client";
 import type { ServerFrame, SessionSummary, WelcomeFrame } from "@auriga/contract-client";
 import type { DirectoryEvent, DirectoryStatus } from "../shared/directory";
 import type { DirectoryBridge, ReleaseListener, RemoteState } from "./desktop";
+import { nodeApi, remoteSummary } from "./api/nodes";
 import { systemApi, type SystemApi } from "./api/system";
 import { sessionApi, summary, type SessionApi } from "./api";
 
@@ -37,6 +38,12 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     manager.removeNode(id);
   }
 
+  const pool = nodeApi(bridge, () => localId, remotes, applyRemote, nodeId => {
+    release(nodeId, true);
+    remotes.delete(nodeId);
+    emit({ type: "removed", nodeId });
+  });
+
   function publish(nodeId: string, status: DirectoryStatus, rows: readonly SessionSummary[] = []) {
     if (closed) return;
     const local = localId === nodeId;
@@ -46,7 +53,7 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     const api = connections.get(nodeId)?.system;
     const settings = api?.valid() ? (api.local ? "local" : "remote") :
       status === "restricted" && remotes.get(nodeId)?.grantedScope === "remote_notifier" ? "basic" : undefined;
-    emit({ type: "node", node: { nodeId, label, local, status, sessions, epoch, settings } });
+    emit({ type: "node", node: { nodeId, label, local, remote: remoteSummary(remotes.get(nodeId)), status, sessions, epoch, settings } });
   }
 
   async function open(welcome: WelcomeFrame) {
@@ -114,9 +121,10 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
 
   function applyRemote(state: RemoteState, enumerated = false) {
     const { nodeId, connectionGeneration, status } = state;
-    if (closed || !nodeId || nodeId === localId) return;
+    if (closed || !nodeId || nodeId === localId || !pool.accept(state)) return;
     const old = remotes.get(nodeId);
-    if (old) {
+    if (old?.addedAtMs && (!state.addedAtMs || old.addedAtMs > state.addedAtMs)) return;
+    if (old && old.addedAtMs === state.addedAtMs) {
       if (connectionGeneration < old.connectionGeneration) return;
       if (connectionGeneration === old.connectionGeneration) {
         if (enumerated || old.status === "disconnected" ||
@@ -149,6 +157,7 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
   function dispose() {
     if (closed) return;
     closed = true;
+    pool.dispose();
     for (const id of connections.keys()) release(id, true);
     for (const stop of listeners) void detach(stop);
     listeners.clear();
@@ -206,5 +215,5 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     const entry = connections.get(nodeId);
     return entry?.epoch === epoch && entry.system?.valid() ? entry.system : undefined;
   }
-  return { dispose, sessions, system };
+  return { dispose, sessions, system, nodeApi: pool.api };
 }

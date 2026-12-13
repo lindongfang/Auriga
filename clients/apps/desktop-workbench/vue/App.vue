@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, shallowRef, watch } from "vue";
+import { nodeActions } from "./actions/nodes";
 import { SettingsCenter } from "./features/settings";
 import { settingsActions, type Settings } from "./actions/system";
 import { sessionActions, type Management } from "./actions/management";
@@ -12,10 +13,17 @@ import { desktopBridge } from "./backend/desktop";
 import { startDirectory } from "./app/runtime/directory";
 import SessionDirectory from "./shell/SessionDirectory.vue";
 
-const { nodes, error, dispose, sessions, system } = startDirectory(desktopBridge());
+const { nodes, error, dispose, sessions, system, nodeApi } = startDirectory(desktopBridge());
 const streams = windowStreams();
 const turns = windowTurns();
 const active = shallowRef<{ node: DirectoryNode; actions: Management } | null>(null);
+const connections = nodeActions(nodeApi, id => {
+  const workspace = active.value?.node.nodeId === id ? active.value.actions : null;
+  const external = workspace?.external;
+  if (workspace?.state.submitting || external?.state.uploading || external?.state.pending || !turns.releaseDrafts(id)) return false;
+  for (const file of external?.state.attachments ?? []) external?.remove(file.blobId);
+  return true;
+});
 const notice = shallowRef("");
 const operationNotice = shallowRef("");
 let opener: HTMLElement | null = null;
@@ -48,7 +56,15 @@ function keydown(e: KeyboardEvent) {
     configure(target);
   }
 }
-onMounted(() => window.addEventListener("keydown", keydown));
+function visible() {
+  if (document.visibilityState === "visible") connections.probe();
+}
+onMounted(() => {
+  window.addEventListener("keydown", keydown);
+  window.addEventListener("online", connections.probe);
+  window.addEventListener("focus", connections.probe);
+  document.addEventListener("visibilitychange", visible);
+});
 
 function enter(node: DirectoryNode) {
   const api = sessions(node.nodeId, node.epoch);
@@ -68,6 +84,15 @@ function leave() {
 }
 
 watch(nodes, (rows, previous) => {
+  for (const old of previous) {
+    if (old.local) continue;
+    const next = rows.find(n => n.nodeId === old.nodeId);
+    if (!next || old.remote?.added !== next.remote?.added) {
+      const removed = { ...old, status: "restricted" as const, sessions: [] };
+      turns.sync(removed);
+      streams.sync(removed);
+    }
+  }
   rows.forEach((node, i) => {
     if (node === previous[i]) return;
     const api = sessions(node.nodeId, node.epoch);
@@ -89,6 +114,10 @@ watch(nodes, (rows, previous) => {
 }, { flush: "sync" });
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", keydown);
+  window.removeEventListener("online", connections.probe);
+  window.removeEventListener("focus", connections.probe);
+  document.removeEventListener("visibilitychange", visible);
+  connections.dispose();
   dismiss();
   active.value?.actions.dispose();
   turns.dispose();
@@ -102,6 +131,6 @@ onBeforeUnmount(() => {
   <p v-if="notice" role="alert">{{ notice }}</p>
   <SessionDirectory v-show="!active" :nodes="nodes" :error="error" @manage="enter" @settings="configure" />
   <SessionWorkspace v-if="active" :node="active.node" :actions="active.actions" @leave="leave" @settings="configure" />
-  <SettingsCenter v-if="settings" :node="settings.node" :actions="settings.actions" :nodes="nodes"
+  <SettingsCenter v-if="settings" :connections="connections" :node="settings.node" :actions="settings.actions" :nodes="nodes"
                   @close="dismiss" @switch="configure" />
 </template>

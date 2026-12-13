@@ -35,6 +35,8 @@ export function pairingPreview(code: string) {
         !fingerprint(data.spkiSha256) || typeof data.pairingToken !== "string" || !data.pairingToken.trim() ||
         typeof data.expiresAtMs !== "number" || !Number.isSafeInteger(data.expiresAtMs) || data.expiresAtMs <= Date.now() ||
         typeof data.url !== "string" || !/^(https|wss):\/\/(\[[a-f0-9:.]+\]|[\w.-]+):\d{1,5}\/?$/i.test(data.url)) return;
+    if (!/^(https|wss):\/\//.test(data.url) || /[\p{Cc}]/u.test(data.nodeId) ||
+        (data.pairingToken.length >= 8 && [data.url, data.nodeId, data.spkiSha256].some(v => v.includes(String(data.pairingToken))))) return;
     const url = new URL(data.url);
     if (url.port === "0") return;
     return { node: data.nodeId, url: data.url, fingerprint: data.spkiSha256, expires: data.expiresAtMs };
