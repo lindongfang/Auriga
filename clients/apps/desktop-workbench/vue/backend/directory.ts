@@ -2,6 +2,7 @@ import { MultiNodeSessionManager } from "@auriga/contract-client";
 import type { ServerFrame, SessionSummary, WelcomeFrame } from "@auriga/contract-client";
 import type { DirectoryEvent, DirectoryStatus } from "../shared/directory";
 import type { DirectoryBridge, ReleaseListener, RemoteState } from "./desktop";
+import { sessionApi, summary, type SessionApi } from "./api";
 
 async function detach(stop: ReleaseListener) {
   try {
@@ -12,6 +13,8 @@ async function detach(stop: ReleaseListener) {
 }
 
 interface Connection {
+  epoch: string;
+  api?: SessionApi;
   receive?: (frame: ServerFrame) => void;
   unsubscribe?: () => void;
 }
@@ -36,9 +39,9 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     if (closed) return;
     const local = localId === nodeId;
     const label = local ? "本机" : remotes.get(nodeId)?.label || "远程节点";
-    const sessions = rows.filter(row => !row.archived).map(({ sessionId, title, isRunning }) =>
-      ({ sessionId, title, isRunning }));
-    emit({ type: "node", node: { nodeId, label, local, status, sessions } });
+    const sessions = rows.filter(row => !row.archived).map(summary);
+    const epoch = connections.get(nodeId)?.epoch ?? "";
+    emit({ type: "node", node: { nodeId, label, local, status, sessions, epoch } });
   }
 
   async function open(welcome: WelcomeFrame) {
@@ -48,12 +51,13 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
       publish(nodeId, "restricted");
       return;
     }
-    const entry: Connection = {};
-    const active = () => !closed && connections.get(nodeId) === entry;
     const prefix = crypto.randomUUID() + "-";
+    const entry: Connection = { epoch: prefix };
+    const active = () => !closed && connections.get(nodeId) === entry;
     connections.set(nodeId, entry);
     publish(nodeId, "loading");
     let pushed = false;
+    let revision = 0;
     let watchFailed = false;
     function failWatch() {
       watchFailed = true;
@@ -76,8 +80,16 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
         }),
       });
       if (!active()) return;
+      const valid = () => active() && !watchFailed;
+      entry.api = sessionApi(manager, nodeId, valid, async () => {
+        if (!valid()) throw new Error("连接已变更");
+        const ticket = ++revision;
+        const result = await manager.sendCommand(nodeId, crypto.randomUUID(), "session_list", { includeArchived: false });
+        if (valid() && ticket === revision) publish(nodeId, "ready", result.sessions);
+      });
       entry.unsubscribe = manager.subscribeWatch(nodeId, "sessions_summary", ({ state }) => {
         if (!active() || watchFailed) return;
+        revision++;
         pushed = true;
         publish(nodeId, "ready", state);
       }, { onError: failWatch, onClose: failWatch });
@@ -175,5 +187,9 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     }
   }
   void start();
-  return dispose;
+  function sessions(nodeId: string, epoch: string) {
+    const entry = connections.get(nodeId);
+    return entry?.epoch === epoch ? entry.api : undefined;
+  }
+  return { dispose, sessions };
 }

@@ -86,7 +86,9 @@ test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) 
   await probe("push");
   await expect(a).toContainText("A<img src=x>");
   await expect(local).toContainText("L<img src=x>");
-  await expect(page.locator("img, button, input, textarea, select")).toHaveCount(0);
+  await expect(page.locator("img, input, textarea, select")).toHaveCount(0);
+  await expect(page.locator("button")).toHaveText(["管理会话", "管理会话"]);
+  await expect(page.getByRole("region", { name: "B" }).locator("button")).toHaveCount(0);
   expect((await probe("disconnect")).sort()).toEqual(["A:session_list", "A:subscribe", "L:session_list", "L:subscribe"]);
   await expect(a).toContainText("已断开");
   await expect(a.locator("li")).toHaveCount(0);

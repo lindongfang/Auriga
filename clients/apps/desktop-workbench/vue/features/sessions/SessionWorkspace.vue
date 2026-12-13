@@ -1,0 +1,175 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { ArrowLeft, Archive, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
+import type { Management } from "../../actions/management";
+import type { DirectoryNode } from "../../shared/directory";
+import ModalFrame from "../../ui/ModalFrame.vue";
+
+const props = defineProps<{ node: DirectoryNode; actions: Management }>();
+const emit = defineEmits<{ leave: [] }>();
+const { state: s } = props.actions;
+const rows = computed(() => s.archived ? s.archives : props.node.sessions);
+const titles = { create: "新建会话", rename: "重命名", archive: "归档会话", restore: "恢复会话", delete: "彻底删除" };
+const kinds: Record<string, string> = {
+  user_prompt: "你", assistant_message: "助手", reasoning_block: "思考", tool_call: "工具调用",
+  subagent_delegation: "子会话", approval_card: "审批", file_diff: "文件变更", turn_usage: "用量",
+  plan_checklist: "任务", elicitation_card: "提问", diagnostic_notice: "诊断",
+};
+const form = ref({ title: "", path: "", driver: "" });
+const reader = ref<HTMLElement>();
+const exit = ref<HTMLButtonElement>();
+const detail = ref<HTMLElement>();
+onMounted(() => exit.value?.focus());
+watch(() => s.editor?.kind, () => {
+  form.value = { title: s.editor?.target?.title ?? "", path: "", driver: "" };
+});
+watch(() => s.selected?.sessionId, async id => {
+  await nextTick();
+  if (reader.value) reader.value.scrollTop = 0;
+  if (id) detail.value?.focus();
+  else exit.value?.focus();
+});
+function back() {
+  if (s.editor || s.submitting) return;
+  if (s.selected) props.actions.back();
+  else emit("leave");
+}
+function edit(event: Event, kind: Parameters<Management["edit"]>[0]) {
+  // WebKit 的鼠标点击不会自动聚焦按钮，弹窗挂载前先确定返回目标。
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
+  void props.actions.edit(kind);
+}
+async function earlier() {
+  const box = reader.value;
+  if (!box || !s.selected) return;
+  const anchor = Array.from(box.querySelectorAll("article"))
+    .find(el => el.getBoundingClientRect().bottom > box.getBoundingClientRect().top);
+  const y = anchor?.getBoundingClientRect().top;
+  await props.actions.read(s.selected, true);
+  await nextTick();
+  if (anchor && y !== undefined && box.contains(anchor)) box.scrollTop += anchor.getBoundingClientRect().top - y;
+}
+</script>
+
+<template>
+  <div class="workspace" :class="{ reading: s.selected }" @keydown.esc.stop="back">
+    <aside>
+      <header>
+        <button ref="exit" aria-label="返回摘要" :disabled="s.submitting" @click="emit('leave')"><ArrowLeft /></button>
+        <strong>{{ node.label }}</strong>
+        <button aria-label="刷新列表" :disabled="s.listing || s.submitting" @click="actions.list(s.archived)"><RefreshCw /></button>
+      </header>
+      <button class="primary new" :disabled="s.listing || s.submitting" @click="edit($event, 'create')"><Plus />新建会话</button>
+      <nav aria-label="会话筛选">
+        <button :aria-pressed="!s.archived" @click="actions.list(false)">进行中</button>
+        <button :aria-pressed="s.archived" @click="actions.list(true)"><Archive />已归档</button>
+      </nav>
+      <p v-if="s.warning" role="alert">{{ s.warning }}</p>
+      <p v-if="s.feedback" role="status">{{ s.feedback }}</p>
+      <p v-if="s.listing">正在读取列表…</p>
+      <p v-else-if="!rows.length && !s.warning">{{ s.archived ? "暂无归档会话" : "暂无会话" }}</p>
+      <button v-for="row in rows" :key="row.sessionId" class="row" :aria-current="s.selected?.sessionId === row.sessionId"
+              :disabled="s.submitting" @click="actions.read(row)">
+        <MessageSquare /><span>{{ row.title || "未命名会话" }}</span>
+      </button>
+    </aside>
+    <section ref="detail" tabindex="-1" aria-label="会话详情">
+      <template v-if="s.selected">
+        <header>
+          <button aria-label="返回列表" :disabled="s.submitting" @click="actions.back"><ArrowLeft /></button>
+          <strong>{{ s.selected.title || "未命名会话" }}</strong>
+        </header>
+        <nav aria-label="会话操作">
+          <button v-if="!s.archived" @click="edit($event, 'rename')">重命名</button>
+          <button v-if="!s.archived" @click="edit($event, 'archive')">归档</button>
+          <button v-else @click="edit($event, 'restore')">恢复会话</button>
+          <button class="danger" @click="edit($event, 'delete')"><Trash2 />彻底删除</button>
+        </nav>
+        <p v-if="s.warning" class="detail-warning" role="alert">{{ s.warning }}</p>
+        <div class="meta">历史快照 · 子会话 {{ s.history?.subagentIndex.length ?? "—" }}
+          <button @click="actions.read(s.selected)">重新读取</button>
+        </div>
+        <p v-if="s.readError" role="alert">历史读取失败或版本已变化，请重新读取。</p>
+        <p v-if="s.history?.hasWriteGap" role="alert">历史存在写入缺口，部分内容可能缺失。</p>
+        <div ref="reader" class="reader">
+          <button v-if="s.history && s.history.mainNextCursorTurn !== null" :disabled="s.reading" @click="earlier">加载更早消息</button>
+          <p v-if="s.reading" role="status">正在读取历史…</p>
+          <p v-else-if="s.history && !s.history.mainItems.length">暂无历史消息</p>
+          <article v-for="item in s.history?.mainItems" :key="item.itemKey">
+            <small>{{ kinds[item.kind] ?? "其他记录" }}</small>
+            <div>{{ item.text }}</div>
+          </article>
+        </div>
+      </template>
+      <div v-else class="empty"><MessageSquare :size="28" />选择会话查看历史快照</div>
+    </section>
+    <ModalFrame v-if="s.editor" :title="titles[s.editor.kind]" @cancel="actions.cancel">
+      <form @submit.prevent="actions.submit(form)">
+        <p>{{ node.label }}<template v-if="s.editor.target"> · {{ s.editor.target.title || "未命名会话" }}（{{ s.editor.target.sessionId }}）</template></p>
+        <template v-if="s.editor.kind === 'create'">
+          <label>工作目录<input v-model="form.path" required autocomplete="off" :disabled="s.submitting" /></label>
+          <fieldset :disabled="s.submitting">
+            <legend>驱动</legend>
+            <p v-if="s.editor.error" role="alert">{{ s.editor.error }}</p>
+            <p v-else-if="!s.editor.drivers">正在读取配置…</p>
+            <p v-else-if="!s.editor.drivers.length">此节点没有已启用的驱动。</p>
+            <button v-for="driver in s.editor.drivers" :key="driver.id" type="button"
+                    :aria-pressed="form.driver === driver.id" @click="form.driver = driver.id">{{ driver.name }}</button>
+          </fieldset>
+        </template>
+        <label v-if="s.editor.kind === 'create' || s.editor.kind === 'rename'">会话标题<input v-model="form.title" :disabled="s.submitting" /></label>
+        <p v-if="s.editor.kind === 'delete'" class="danger">此操作不可撤销，可能同时删除原生会话记录。保留工作树。</p>
+        <p v-if="s.editor.kind === 'archive'">归档后可从已归档列表恢复。保留工作树。</p>
+        <footer>
+          <button type="button" :disabled="s.submitting" @click="actions.cancel">取消</button>
+          <button type="submit" class="primary" :disabled="s.submitting ||
+            (s.editor.kind === 'rename' && !form.title.trim()) ||
+            (s.editor.kind === 'create' && (!form.path.trim() || !form.driver))">
+            {{ s.submitting ? "提交中…" : "确认" + titles[s.editor.kind] }}
+          </button>
+        </footer>
+      </form>
+    </ModalFrame>
+  </div>
+</template>
+
+<style scoped>
+.workspace { display: grid; grid-template-columns: 264px minmax(0, 1fr); height: 100dvh; font-family: var(--font-sans); }
+aside, section { min-width: 0; min-height: 0; overflow-wrap: anywhere; padding: 14px; }
+aside { background: var(--bg-sidebar); overflow: auto; border-right: 1px solid var(--divider); }
+section { display: flex; flex-direction: column; outline: none; }
+header, nav, footer, .meta, button { display: flex; align-items: center; gap: 6px; }
+header { min-height: 42px; }
+strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+nav, footer { flex-wrap: wrap; }
+nav { margin-block: 8px; }
+button { justify-content: center; padding: 7px 10px; border-radius: 8px; font-size: 13px; max-width: 100%; }
+button:disabled { cursor: default; opacity: .55; }
+button svg { flex-shrink: 0; width: 16px; height: 16px; color: currentColor; }
+button[aria-pressed="true"], button[aria-current="true"] { background: var(--row-selected); color: var(--accent); }
+.primary { background: var(--accent); color: var(--on-accent); }
+.primary:hover { filter: brightness(.94); }
+.new, .row { width: 100%; }
+.new { margin-block: 12px; }
+.row { justify-content: flex-start; text-align: left; }
+.row span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+p, .meta, .empty { color: var(--text-muted); font-size: 13px; }
+p { padding: 8px 4px; }
+.danger, [role="alert"] { color: var(--warning); }
+.meta { justify-content: space-between; border-bottom: 1px solid var(--divider); }
+.reader { flex: 1; overflow: auto; overflow-anchor: none; padding: 12px clamp(4px, 4vw, 52px); }
+article { margin: 16px auto 30px; max-width: 760px; white-space: pre-wrap; }
+article div { line-height: 1.75; margin-top: 4px; }
+.empty { display: grid; margin: auto; justify-items: center; gap: 12px; }
+form { display: grid; gap: 16px; }
+input { display: block; width: 100%; margin-top: 6px; border: 1px solid var(--divider); border-radius: 6px; padding: 8px; }
+fieldset button { display: inline-flex; background: var(--bg-sidebar); margin: 4px; }
+footer { justify-content: end; }
+.detail-warning { display: none; }
+@media (max-width: 808px) {
+  .workspace { display: block; }
+  aside, section { height: 100%; }
+  .reading aside, .workspace:not(.reading) section { display: none; }
+  .detail-warning { display: block; }
+}
+</style>

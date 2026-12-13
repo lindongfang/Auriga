@@ -8,7 +8,9 @@
 
 ## 逐项核销
 
-`connect-vue-workbench` 在[候选接线](../../../clients/apps/desktop-workbench/vue/backend/directory.ts)中接入本机和已有远程节点的只读摘要。见[连接测试](../../../clients/tests/unit/vue-directory.test.ts)、[候选双内核测试](../../../clients/tests/e2e/vue-directory.spec.ts)及[真实壳复核步骤](../../../testing/guides/vue-workbench.md#只读宿主候选)。只覆盖下表 010、011 的部分行为，配对、主动重连、历史和写操作仍待核销。
+`manage-vue-sessions` 通过[会话管理页](../../../clients/apps/desktop-workbench/vue/features/sessions/SessionWorkspace.vue)和[操作层](../../../clients/apps/desktop-workbench/vue/actions/management.ts)覆盖普通目录新建、切换、重命名、归档、恢复、确认删除及主会话历史快照。见[单元验证](../../../clients/tests/unit/vue-management.test.ts)与[双内核验证](../../../clients/tests/e2e/vue-management.spec.ts)。会话写入仅由测试替身验证。实时流、富文本、工作树及旧版完整导航仍待迁移。
+
+`connect-vue-workbench` 在[候选接线](../../../clients/apps/desktop-workbench/vue/backend/directory.ts)中接入本机和已有远程节点的只读摘要。见[连接测试](../../../clients/tests/unit/vue-directory.test.ts)、[候选双内核测试](../../../clients/tests/e2e/vue-directory.spec.ts)及[真实壳复核步骤](../../../testing/guides/vue-workbench.md#只读宿主候选)。只覆盖下表 010、011 的部分行为，配对和主动重连仍待核销。
 
 每行分别记录 Vue 验收与旧实现去向。末列初始为“待核对”，不表示已经完成迁移。一个旧模块承载多项能力时，先核齐所有调用方再删除。
 

@@ -16,7 +16,7 @@ const allowed = {
   ui: ["shared"],
   shared: [],
 };
-const projections = new Set(["makeSessionKey", "createEmptySessionTimeline", "applyHistoryPage", "applyStreamDelta"]);
+const projections = new Set(["TimelineIndex", "makeSessionKey", "createEmptySessionTimeline", "applyHistoryPage", "applyStreamDelta"]);
 const exportsOfContract = new Set(["HelloFrame", "CommandPayload", "SessionTimelineState", "ProjectedTimelineItem"]);
 const layer = (path) => path.startsWith("vue/app/runtime/") ? "runtime"
   : path.split("/")[1]?.replace(/^(main.ts|App.vue)$/, "app");
@@ -73,8 +73,7 @@ function checkEdge(file, spec, symbols, files, ports, report) {
   return target;
 }
 
-// 真实受限接口接入时逐项登记。当前仅隔离测试图提供模拟接口。
-export function inspectSources(files, ports = new Map()) {
+export function inspectSources(files, ports = new Map([["vue/backend/api/index.ts", new Set(["SessionApi"])]])) {
   const problems = [];
   const graph = new Map();
   for (const [file, source] of files) {
