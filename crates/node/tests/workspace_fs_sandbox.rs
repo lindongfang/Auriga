@@ -98,7 +98,7 @@ async fn create_workspace_session(
 
 #[derive(Clone, Copy)]
 enum FakeGitMode<'a> {
-    HangAndDump(&'a Path),
+    DumpThenHang(&'a Path),
     Flood,
 }
 
@@ -111,7 +111,7 @@ fn compile_fake_git_binary(dir: &Path, name: &str, mode: FakeGitMode<'_>) -> Pat
     };
     let bin = dir.join(exe_name);
     let body = match mode {
-        FakeGitMode::HangAndDump(dump_path) => {
+        FakeGitMode::DumpThenHang(dump_path) => {
             let escaped = dump_path.to_string_lossy().escape_default().to_string();
             format!(
                 r#"
@@ -124,7 +124,10 @@ fn main() {{
         std::env::var("GIT_TERMINAL_PROMPT").unwrap_or_default(),
         std::env::var("LC_ALL").unwrap_or_default(),
     );
-    let _ = std::fs::write("{escaped}", info);
+    if !std::path::Path::new("{escaped}").exists() {{
+        std::fs::write("{escaped}", info).unwrap();
+        std::process::exit(1);
+    }}
     std::thread::sleep(Duration::from_secs(30));
 }}
 "#
@@ -881,38 +884,44 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
     let fake_git_hang = compile_fake_git_binary(
         &fake_git_dir,
         "fake_git_hang",
-        FakeGitMode::HangAndDump(&dump_file),
+        FakeGitMode::DumpThenHang(&dump_file),
     );
     let fake_git_flood =
         compile_fake_git_binary(&fake_git_dir, "fake_git_flood", FakeGitMode::Flood);
 
-    // (a) 验证环境变量注入与超时强杀。
+    // 首次单独核对环境。短截止可能在进程进入 main 前触发，不能依赖该次启动写入哨兵。
     let hang_adapter = HostWorkspaceFsAdapter::new(
         Arc::clone(&registry),
         Arc::new(auriga_control_plane::ports::blob::NoopBlobLeasePort),
     )
-    .with_git_executable_override(&fake_git_hang)
-    .with_git_timeout(Duration::from_millis(120));
+    .with_git_executable_override(&fake_git_hang);
+    let request = WorkspaceFilesListRequest {
+        session_id: "s-hang".to_owned(),
+        canonical_workspace_path: repo_canon.to_string_lossy().into_owned(),
+        changed_only: false,
+        path_prefix: None,
+    };
+    let probe = hang_adapter.list_files(&request).expect("非零退出应降级");
+    assert_eq!(probe.changes_available, Some(false));
+    let dumped = fs::read_to_string(&dump_file).expect("read env dump");
+    assert!(dumped.contains("GIT_OPTIONAL_LOCKS=0"));
+    assert!(dumped.contains("GIT_TERMINAL_PROMPT=0"));
+    assert!(dumped.contains("LC_ALL=C"));
+
+    // 第二次使用同一程序挂起，检查截止确实生效且没有提前返回。
+    let deadline = Duration::from_millis(120);
+    let hang_adapter = hang_adapter.with_git_timeout(deadline);
     let t0 = Instant::now();
     let hang_res = hang_adapter
-        .list_files(&WorkspaceFilesListRequest {
-            session_id: "s-hang".to_owned(),
-            canonical_workspace_path: repo_canon.to_string_lossy().into_owned(),
-            changed_only: false,
-            path_prefix: None,
-        })
+        .list_files(&request)
         .expect("超时必须安全降级而非错误崩溃");
     assert!(
-        t0.elapsed() < Duration::from_secs(4),
+        (deadline..Duration::from_secs(4)).contains(&t0.elapsed()),
         "超时回收必须在有界时间内返回：{:?}",
         t0.elapsed()
     );
     assert_eq!(hang_res.changes_available, Some(false));
     assert!(hang_res.files.iter().any(|e| e.path == "src/lib.rs"));
-    let dumped = fs::read_to_string(&dump_file).expect("read env dump");
-    assert!(dumped.contains("GIT_OPTIONAL_LOCKS=0"));
-    assert!(dumped.contains("GIT_TERMINAL_PROMPT=0"));
-    assert!(dumped.contains("LC_ALL=C"));
 
     // (b) 验证输出超 4 MiB 时立即强杀关闭管道并安全降级。
     let flood_adapter = HostWorkspaceFsAdapter::new(
