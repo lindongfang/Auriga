@@ -20,9 +20,9 @@ async function candidate(page: Page, admin = false) {
     const result = { compactedItems: 10, compactedSessions: 1, compactedSubagents: 2, freedLogicalBytes: 17,
       freedBlobBytes: 50, freedBlobFiles: 1, skippedActiveSessions: 1, vacuumReclaimedPages: 20 };
     const report = { os: "Linux", arch: "x86_64", pathEntriesCount: 4, keyringAvailable: true,
-      keyProtection: "native", trustTamperedCount: 0, effectiveLogLevel: "info", extra: "private-marker",
+      keyProtection: admin ? "private-marker" : "os_protected_user_store", trustTamperedCount: 0, effectiveLogLevel: admin ? "private-marker" : "info", extra: "private-marker",
       harnesses: [{ harnessId: "custom", enabled: true, binaryFound: true, acpProbeOk: true, binaryPath: "private-marker" },
-        { harnessId: "Bearer private-marker", enabled: false }] };
+        { harnessId: "pt_private-marker" }, { harnessId: "Bearer private-marker", enabled: false }] };
     Object.assign(window, {
       calls, isTauri: true,
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
@@ -130,17 +130,19 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(dialog).toContainText("Linux");
     await expect(dialog).toContainText("custom");
     await expect(dialog).not.toContainText("private-marker");
+    if (!admin) await expect(dialog).toContainText("os_protected_user_store");
     await button("数据备份").click();
     const path = page.getByLabel("备份路径");
-    for (const invalid of ["~/file", "path", "/dir/"]) {
+    for (const invalid of ["~/file", "path", "/dir/", "/dir\\", "\\\\host\\share"]) {
       await path.fill(invalid);
       await button("生成备份").click();
       await expect(dialog).toContainText("请输入包含文件名的绝对路径");
     }
     expect(await calls()).not.toContain("L/host_backup_create");
-    await path.fill("/tmp/a b'c.auribak");
+    await path.fill(admin ? "\\\\host\\share\\a'b.auribak" : "/tmp/a b'c.auribak");
     await button("生成备份").click();
-    await expect(dialog.locator("code")).toHaveText("auri backup restore --input '/tmp/a b'\\''c.auribak'");
+    await expect(dialog.locator("code")).toHaveText(admin ?
+      "auri backup restore --input '\\\\host\\share\\a''b.auribak'" : "auri backup restore --input '/tmp/a b'\\''c.auribak'");
     await expect(dialog).toContainText("a".repeat(64));
     expect((await calls()).filter(c => c.includes("backup"))).toEqual(["L/host_backup_create"]);
     await finish();

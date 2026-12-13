@@ -74,7 +74,7 @@ it("VSYS-002 结果未知不自动重试", async () => {
   f.dispose();
 });
 
-it.each(["", "~/file", "relative", "/a/", "/a/../x", "C:rel", "C:\\bad?.txt", "D:\\nul.txt", "/a\nb"])(
+it.each(["", "~/file", "relative", "/a/", "/a/../x", "C:rel", "C:\\bad?.txt", "D:\\nul.txt", "/tmp/dir\\", "\\\\host\\share", "\\\\?\\C:\\x", "\\\\host\\share\\a’b", "/a\nb"])(
   "VSYS-003 非法备份路径 %j", async path => {
     expect(backupPath(path)).toBe(false);
     expect(restoreHint(path)).toBe("");
@@ -86,6 +86,7 @@ it.each(["", "~/file", "relative", "/a/", "/a/../x", "C:rel", "C:\\bad?.txt", "D
   });
 
 it("VSYS-003 平台终端引用与回执归属", async () => {
+  expect(restoreHint("\\\\host\\share\\a'b")).toBe("auri backup restore --input '\\\\host\\share\\a''b'");
   const path = "/tmp/a b'c.auribak";
   expect(restoreHint(path)).toBe("auri backup restore --input '/tmp/a b'\\''c.auribak'");
   expect(restoreHint("C:\\a b'c")).toBe("auri backup restore --input 'C:\\a b''c'");
@@ -97,6 +98,17 @@ it("VSYS-003 平台终端引用与回执归属", async () => {
   await pending;
   expect(f.state.backup).toBeNull();
   expect(f.state.notice).toContain("未知");
+  f.dispose();
+});
+
+it("VSYS-003 诊断拒绝未知枚举、平台和敏感驱动标识", async () => {
+  const f = await fixture();
+  const pending = f.api.doctor();
+  f.reply("host_doctor", { os: "private", arch: "private", keyProtection: "private", effectiveLogLevel: "private",
+    pathEntriesCount: 2, trustTamperedCount: 0, harnesses: [{ harnessId: "pt_private" }] });
+  const report = await pending;
+  expect(JSON.stringify(report)).not.toContain("private");
+  expect(report.drivers[0]?.id).toBe("未显示");
   f.dispose();
 });
 

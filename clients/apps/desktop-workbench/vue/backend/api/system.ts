@@ -3,9 +3,13 @@ import { backupPath } from "../../shared/system";
 
 function safe(value: unknown) {
   if (typeof value !== "string" || !/^[\p{L}\d_ .-]{1,96}$/u.test(value) ||
-      /sk-|bearer|private key|password|token|secret/i.test(value)) return "未显示";
+      /pt_|sk-|bearer|private key|password|token|secret/i.test(value)) return "未显示";
   return value;
 }
+function allowed(value: string, values: readonly string[]) {
+  return typeof value === "string" && values.includes(value.toLowerCase()) ? value : "未显示";
+}
+
 function number(value: number) {
   if (!Number.isSafeInteger(value) || value < 0) throw new Error("统计字段无效");
   return value;
@@ -56,11 +60,12 @@ export function systemApi(manager: MultiNodeSessionManager, nodeId: string, vali
     async doctor() {
       const r = await manager.sendCommand(nodeId, id(true), "host_doctor", {});
       return {
-        os: safe(r.os), arch: safe(r.arch), dataDir: r.dataDirOk === true,
-        paths: number(r.pathEntriesCount), keyring: r.keyringAvailable === true, protection: safe(r.keyProtection),
+        os: allowed(r.os, ["macos", "linux", "windows"]),
+        arch: allowed(r.arch, ["aarch64", "x86_64", "x86", "arm", "riscv64", "powerpc64", "s390x", "loongarch64"]), dataDir: r.dataDirOk === true,
+        paths: number(r.pathEntriesCount), keyring: r.keyringAvailable === true, protection: allowed(r.keyProtection, ["hardware_non_exportable", "os_protected_user_store", "degraded_key_file", "unknown"]),
         degraded: r.keyDegraded === true, trust: number(r.trustTamperedCount),
-        level: safe(r.effectiveLogLevel), elevated: r.logLevelElevated === true,
-        drivers: r.harnesses.map(h => ({ id: safe(h.harnessId), enabled: h.enabled === true,
+        level: allowed(r.effectiveLogLevel, ["off", "error", "warn", "info", "debug", "trace", "unknown"]), elevated: r.logLevelElevated === true,
+        drivers: r.harnesses.map(h => ({ id: typeof h.harnessId === "string" && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(h.harnessId) ? safe(h.harnessId) : "未显示", enabled: h.enabled === true,
           found: h.binaryFound === true, probe: h.acpProbeOk == null ? "未探测" : h.acpProbeOk ? "通过" : "失败" })),
       };
     },

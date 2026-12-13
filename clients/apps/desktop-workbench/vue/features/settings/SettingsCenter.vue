@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue";
 import type { Settings } from "../../actions/system";
 import type { DirectoryNode } from "../../shared/directory";
-import { restoreHint } from "../../shared/system";
+import { restoreHint, windowsPath } from "../../shared/system";
 import ModalFrame from "../../ui/ModalFrame.vue";
 
 const props = defineProps<{ node: DirectoryNode; nodes: readonly DirectoryNode[]; actions: Settings }>();
@@ -108,7 +108,7 @@ watch(() => props.actions, () => { path.value = ""; });
             <p>{{ s.backup.path }} · {{ bytes(s.backup.bytes) }} · 数据版本 {{ s.backup.schema }}</p>
             <p>身份指纹 {{ s.backup.fingerprint }}</p>
             <p>SHA-256 {{ s.backup.hash }}</p>
-            <p>{{ /^[a-z]:/i.test(s.backup.path) ? "PowerShell" : "Shell" }} 恢复命令</p>
+            <p>{{ windowsPath(s.backup.path) ? "PowerShell" : "Shell" }} 恢复命令</p>
             <code>{{ restoreHint(s.backup.path) }}</code>
           </template>
         </template>
