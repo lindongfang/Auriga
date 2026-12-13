@@ -1,0 +1,40 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { ClientFrame, ServerFrame, WelcomeFrame } from "@auriga/contract-client";
+
+export interface RemoteState {
+  readonly nodeId: string;
+  readonly label: string;
+  readonly connectionGeneration: number;
+  readonly status: "connected" | "connecting" | "disconnected";
+  readonly grantedScope: string | null;
+  readonly acceptedFeatures: readonly string[];
+}
+
+interface DesktopEvents {
+  "auriga://server-frame": ServerFrame;
+  "auriga://host-disconnected": unknown;
+  "auriga://remote-server-frame": { nodeId: string; frame: ServerFrame };
+  "auriga://remote-node-state": RemoteState;
+}
+
+export interface DirectoryBridge {
+  on<K extends keyof DesktopEvents>(name: K, receive: (payload: DesktopEvents[K]) => void): Promise<() => void>;
+  bootstrap(): Promise<WelcomeFrame & { connected: boolean }>;
+  remotes(): Promise<RemoteState[]>;
+  send(nodeId: string | null, frame: ClientFrame): Promise<void>;
+}
+
+export function desktopBridge(): DirectoryBridge {
+  return {
+    async on(name, receive) {
+      if (!isTauri()) throw new Error("桌面宿主不可用");
+      return listen<Parameters<typeof receive>[0]>(name, event => receive(event.payload));
+    },
+    bootstrap: () => invoke("desktop_bootstrap_state"),
+    remotes: () => invoke("desktop_remote_nodes_list"),
+    send: (nodeId, frame) => nodeId === null
+      ? invoke("desktop_send_frame", { frame })
+      : invoke("desktop_remote_send_frame", { nodeId, frame }),
+  };
+}

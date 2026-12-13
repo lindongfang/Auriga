@@ -6,6 +6,7 @@
   "scripts": {
     "build": "vite build",
     "build:vue": "vite build --config vite.vue.config.ts",
+    "build:candidate": "vite build --config vite.candidate.config.ts",
     "dev:vue": "vite --config vite.vue.config.ts"
   },
   "dependencies": {

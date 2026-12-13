@@ -8,6 +8,8 @@
 
 ## 逐项核销
 
+`connect-vue-workbench` 在[候选接线](../../../clients/apps/desktop-workbench/vue/backend/directory.ts)中接入本机和已有远程节点的只读摘要。见[连接测试](../../../clients/tests/unit/vue-directory.test.ts)、[候选双内核测试](../../../clients/tests/e2e/vue-directory.spec.ts)及[真实壳复核步骤](../../../testing/guides/vue-workbench.md#只读宿主候选)。只覆盖下表 010、011 的部分行为，配对、主动重连、历史和写操作仍待核销。
+
 每行分别记录 Vue 验收与旧实现去向。末列初始为“待核对”，不表示已经完成迁移。一个旧模块承载多项能力时，先核齐所有调用方再删除。
 
 - **新入口**。回归入口先指向旧测试。迁移后关联变更、新实现、新测试和实际结果。保留、重写与调整项通过后在状态列链接验收证据。废弃行为链接取代规格及不可达验证。

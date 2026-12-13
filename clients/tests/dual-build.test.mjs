@@ -7,7 +7,7 @@ import { build } from "vite";
 
 const root = resolve("apps/desktop-workbench");
 const dist = join(root, "dist");
-const configs = { web: "vite.config.ts", "vue-preview": "vite.vue.config.ts" };
+const configs = { web: "vite.config.ts", "vue-preview": "vite.vue.config.ts", "vue-candidate": "vite.candidate.config.ts" };
 
 function snapshot(directory) {
   const files = new Map();
@@ -26,11 +26,18 @@ function unchanged(before, after) {
 
 function checkOutput(entry, files, modules) {
   const preview = entry === "vue-preview";
-  const forbidden = preview ? /desktop-workbench\/src\/|node_modules\/(?:solid-js|@kobalte|@tauri-apps)\//
+  const candidate = entry === "vue-candidate";
+  const forbidden = candidate ? /desktop-workbench\/(?:src|vue\/dev)\/|node_modules\/(?:solid-js|@kobalte)\/|mock-transport|\/fixtures\//
+    : preview ? /desktop-workbench\/src\/|node_modules\/(?:solid-js|@kobalte|@tauri-apps)\//
     : /desktop-workbench\/vue\/|node_modules\/(?:vue|@vue|@lucide)\//;
   for (const id of modules) assert.doesNotMatch(id.replaceAll("\\", "/"), forbidden, id);
   assert.ok(files.has(preview ? "vue.html" : "index.html"));
-  const markers = preview ? /__TAURI_INTERNALS__|solid-js|@kobalte|\/src\/app\.tsx/
+  if (candidate) {
+    assert.ok([...modules].some(id => id.includes("@tauri-apps")));
+    assert.ok([...modules].some(id => id.includes("vue/App.vue")));
+  }
+  const markers = candidate ? /solid-js|@kobalte|vue-preview|mock-transport|示例数据|__AURIGA_TEST/
+    : preview ? /__TAURI_INTERNALS__|solid-js|@kobalte|\/src\/app\.tsx/
     : /__VUE_OPTIONS_API__|__v_isRef|\/vue\/dev\/|vue-preview/;
   for (const [name, bytes] of files) {
     assert.doesNotMatch(name, markers, name);
@@ -41,13 +48,14 @@ function checkOutput(entry, files, modules) {
 async function compile(entry) {
   const modules = new Set();
   const result = await build({
-    root, configFile: join(root, configs[entry]), logLevel: "error",
+    root: entry === "vue-candidate" ? join(root, "candidate") : root,
+    configFile: join(root, configs[entry]), logLevel: "error",
     plugins: [{
       name: "verify-entry",
       configResolved(config) {
         assert.equal(resolve(root, config.build.outDir), join(dist, entry));
         const names = config.plugins.map((plugin) => plugin.name);
-        assert.equal(names.includes("vite:vue"), entry === "vue-preview");
+        assert.equal(names.includes("vite:vue"), entry !== "web");
         assert.equal(names.includes("solid"), entry === "web");
       },
       moduleParsed(info) { modules.add(info.id); },
@@ -71,6 +79,7 @@ test("detect added, deleted, changed and lazy cross-entry files", () => {
   assert.throws(() => checkOutput("web", new Map([["index.html", Buffer.from("")],
     ["lazy.js", Buffer.from("__v_isRef")]]), []), /lazy.js/);
   assert.throws(() => checkOutput("vue-preview", new Map(), ["desktop-workbench/src/lazy.ts"]), /lazy.ts/);
+  assert.throws(() => checkOutput("vue-candidate", new Map(), ["desktop-workbench/vue/dev/lazy.ts"]), /lazy.ts/);
 });
 
 test("both build orders keep sibling outputs and TypeScript intact", async () => {
@@ -79,10 +88,12 @@ test("both build orders keep sibling outputs and TypeScript intact", async () =>
   assert.equal(resolve(host, config.build.frontendDist), join(dist, "web"));
   const main = join(dist, "main.js");
   const baseline = readFileSync(main);
-  for (const [first, second] of [["web", "vue-preview"], ["vue-preview", "web"]]) {
-    const before = await compile(first);
-    await compile(second);
-    unchanged(before, snapshot(join(dist, first)));
+  const outputs = new Map();
+  for (const entry of [...Object.keys(configs), ...Object.keys(configs).reverse()]) {
+    outputs.set(entry, await compile(entry));
+    for (const [other, before] of outputs) {
+      if (entry !== other) unchanged(before, snapshot(join(dist, other)));
+    }
     assert.ok(baseline.equals(readFileSync(main)));
   }
 });

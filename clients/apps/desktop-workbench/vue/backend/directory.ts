@@ -1,0 +1,171 @@
+import { MultiNodeSessionManager } from "@auriga/contract-client";
+import type { ServerFrame, SessionSummary, WelcomeFrame } from "@auriga/contract-client";
+import type { DirectoryEvent, DirectoryStatus } from "../shared/directory";
+import type { DirectoryBridge, RemoteState } from "./desktop";
+
+interface Connection {
+  receive?: (frame: ServerFrame) => void;
+  unsubscribe?: () => void;
+}
+
+export function connectDirectory(bridge: DirectoryBridge, emit: (event: DirectoryEvent) => void) {
+  const manager = new MultiNodeSessionManager();
+  const connections = new Map<string, Connection>();
+  const remotes = new Map<string, RemoteState>();
+  const listeners = new Set<() => void>();
+  let localId: string | undefined;
+  let disconnected = false;
+  let closed = false;
+
+  function release(id: string, online = false) {
+    const entry = connections.get(id);
+    connections.delete(id);
+    if (online) entry?.unsubscribe?.();
+    manager.removeNode(id);
+  }
+
+  function publish(nodeId: string, status: DirectoryStatus, rows: readonly SessionSummary[] = []) {
+    if (closed) return;
+    const local = localId === nodeId;
+    const label = local ? "本机" : remotes.get(nodeId)?.label || "远程节点";
+    const sessions = rows.filter(row => !row.archived).map(({ sessionId, title, isRunning }) =>
+      ({ sessionId, title, isRunning }));
+    emit({ type: "node", node: { nodeId, label, local, status, sessions } });
+  }
+
+  async function open(welcome: WelcomeFrame) {
+    const { nodeId, grantedScope } = welcome;
+    const local = nodeId === localId;
+    if (grantedScope !== (local ? "local_owner" : "remote_client")) {
+      publish(nodeId, "restricted");
+      return;
+    }
+    const entry: Connection = {};
+    const active = () => !closed && connections.get(nodeId) === entry;
+    const prefix = crypto.randomUUID() + "-";
+    connections.set(nodeId, entry);
+    publish(nodeId, "loading");
+    let pushed = false;
+    let watchFailed = false;
+    function failWatch() {
+      watchFailed = true;
+      if (active()) publish(nodeId, "failed");
+    }
+    try {
+      await manager.connectNode({
+        nodeId, label: local ? "本机" : remotes.get(nodeId)?.label ?? "",
+        kind: local ? "local" : "remote",
+        hello: { protocolVersion: welcome.protocolVersion, productVersion: welcome.productVersion,
+          clientKind: local ? "local_workbench" : "remote_session_client", features: ["sessions_summary"] },
+        channelFactory: () => ({
+          subscriptionPrefix: prefix,
+          preAuthorizedWelcome: async () => active() ? welcome : null,
+          send: frame => bridge.send(local ? null : nodeId, frame),
+          onFrame(receive) {
+            entry.receive = receive;
+            return () => { delete entry.receive; };
+          },
+        }),
+      });
+      if (!active()) return;
+      entry.unsubscribe = manager.subscribeWatch(nodeId, "sessions_summary", ({ state }) => {
+        if (!active() || watchFailed) return;
+        pushed = true;
+        publish(nodeId, "ready", state);
+      }, { onError: failWatch, onClose: failWatch });
+      if (!active()) return;
+      const result = await manager.sendCommand(nodeId, prefix + "list", "session_list", { includeArchived: false });
+      if (active() && !pushed && !watchFailed) publish(nodeId, "ready", result.sessions);
+    } catch {
+      if (active() && !pushed) publish(nodeId, "failed");
+    }
+  }
+
+  function applyRemote(state: RemoteState, enumerated = false) {
+    const { nodeId, connectionGeneration, status } = state;
+    if (closed || !nodeId || nodeId === localId) return;
+    const old = remotes.get(nodeId);
+    if (old) {
+      if (connectionGeneration < old.connectionGeneration) return;
+      if (connectionGeneration === old.connectionGeneration) {
+        if (enumerated || old.status === "disconnected" ||
+          (old.status === "connected" && status === "connecting")) return;
+        if (old.status === status && old.grantedScope === state.grantedScope) return;
+      }
+    }
+    remotes.set(nodeId, state);
+    if (!localId) return;
+    release(nodeId);
+    if (status !== "connected") {
+      publish(nodeId, status);
+      return;
+    }
+    void open({
+      nodeId, grantedScope: state.grantedScope === "remote_client" ? "remote_client" : "unknown",
+      protocolVersion: 1, productVersion: "", acceptedFeatures: [...state.acceptedFeatures],
+    });
+  }
+
+  function disconnectLocal() {
+    if (closed) return;
+    disconnected = true;
+    if (localId) {
+      release(localId);
+      publish(localId, "disconnected");
+    }
+  }
+
+  function dispose() {
+    if (closed) return;
+    closed = true;
+    for (const id of connections.keys()) release(id, true);
+    for (const stop of listeners) stop();
+    listeners.clear();
+    remotes.clear();
+  }
+
+  async function register(pending: Promise<() => void>) {
+    const stop = await pending;
+    if (closed) stop();
+    else listeners.add(stop);
+  }
+
+  async function start() {
+    try {
+      await Promise.all([
+        register(bridge.on("auriga://server-frame", frame => {
+          if (localId && frame.type === "goodbye") disconnectLocal();
+          else if (localId) connections.get(localId)?.receive?.(frame);
+        })),
+        register(bridge.on("auriga://host-disconnected", disconnectLocal)),
+        register(bridge.on("auriga://remote-server-frame", ({ nodeId, frame }) => {
+          // 宿主节点事件负责断线。远端总线上的无关联帧不能证明所属代次。
+          if (nodeId !== localId && ("requestId" in frame || "subscriptionId" in frame))
+            connections.get(nodeId)?.receive?.(frame);
+        })),
+        register(bridge.on("auriga://remote-node-state", state => applyRemote(state))),
+      ]);
+      if (closed) return;
+      const local = await bridge.bootstrap();
+      if (closed) return;
+      if (!local.nodeId) throw new Error("缺少本机标识");
+      localId = local.nodeId;
+      if (disconnected || !local.connected) disconnectLocal();
+      else void open(local);
+      const early = [...remotes.values()];
+      remotes.clear();
+      for (const remote of early) applyRemote(remote);
+    } catch {
+      if (!closed) emit({ type: "error", source: "host" });
+      dispose();
+      return;
+    }
+    try {
+      for (const remote of await bridge.remotes()) applyRemote(remote, true);
+    } catch {
+      if (!closed) emit({ type: "error", source: "remotes" });
+    }
+  }
+  void start();
+  return dispose;
+}

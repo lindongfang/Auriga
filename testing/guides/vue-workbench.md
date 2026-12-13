@@ -8,7 +8,7 @@
 
 在根目录运行 `npm --prefix clients run dev:vue` 打开 `/vue.html`。默认进入示例工作台。可用 `?theme=slate&platform=macos` 模拟已保存主题和平台安全区，支持 daylight、obsidian、slate 及 windows、macos、linux。缩到 390 像素，打开左侧抽屉和搜索，键入查询后逐次按 Esc，验证清空、关闭搜索、关闭抽屉与焦点恢复。
 
-单独访问 `/vue.html?picker` 可回归搜索组件，键入“消息”应只剩一项。执行 `npm run build:web` 和 `npm --prefix clients run build:vue` 后，可在 `clients/` 中用 `npx playwright test vue-` 复测两种内核。
+单独访问 `/vue.html?picker` 可回归搜索组件，键入“消息”应只剩一项。执行 `npm run build:web`、`npm --prefix clients run build:vue` 和 `npm --prefix clients run build:candidate` 后，可在 `clients/` 中用 `npx playwright test vue-` 复测两种内核。
 
 过渡期的回退基线为 `c5ebe14a`。在独立检出中按该版本的两份锁文件安装依赖，再运行 `npm run build:web`。核对 Tauri 仍读取 `dist/web`，且用户偏好与宿主数据库格式未变。不得以预览构建成功代替安装包回退测试。
 
@@ -20,6 +20,27 @@
 | 构建目录 | 依次构建旧生产和 Vue 预览，再反向执行。核对两次构建前后另一入口的文件清单和内容，确认没有互相清空、覆盖或混入对方插件产物。Tauri 仍读取 [frontendDist](../../crates/host/tauri.conf.json) 指定的生产目录 |
 | 运行隔离 | 分别启动入口，在 Chromium、WebKit 检查首屏、键盘交互和卸载。对预览注入可计数传输，断言没有真实宿主请求。反复挂载与关闭后监听、订阅和快捷键回到初始数量 |
 | 内容隔离 | 检查 Vue 构建依赖图、HTML 和静态及异步分块。用别名、转导出、延迟导入模拟越界，确认 Vue 生产构建排除预览、测试数据、旧框架与兼容桥。尚未具备 Vue 生产入口时单列未验证项 |
+
+## 只读宿主候选
+
+在根目录执行 `npm --prefix clients run build:candidate`。候选输出至桌面包下的 `dist/vue-candidate`。三份产物由构建测试正序和逆序逐次比对。浏览器测试从 4175 端口加载实际候选，分别验证无宿主及页面外注入的 Tauri API 替身。后者只验证客户端。
+
+在安装了桌面工具链的 Windows 上，使用独立 PowerShell 进程执行下列命令。临时配置只对该进程生效。不要复用日常数据目录。首次编译时确保已完成候选构建。
+
+```powershell
+$run = Join-Path (Get-Location) "testing/runs/connect-vue-workbench"
+$dir = Join-Path $run (New-Guid).ToString()
+$env:TAURI_CONFIG = '{"build":{"frontendDist":"../../clients/apps/desktop-workbench/dist/vue-candidate"}}'
+cargo build -p auriga-host --features desktop-shell --bin auri-desktop --bin auri --locked --target-dir "$run/target"
+if ($LASTEXITCODE -ne 0) { throw "桌面壳编译失败" }
+try {
+  & "$run/target/debug/auri-desktop.exe" --data-dir "$dir/data" --log-dir "$dir/logs" | Out-Host
+} finally {
+  & "$run/target/debug/auri.exe" --data-dir "$dir/data" --log-dir "$dir/logs" daemon stop
+}
+```
+
+通过窗口可访问性树确认“只读”“本机”“在线”“暂无会话”，关闭窗口后确认本次宿主退出。仅启动成功不能代替列表验证。独立测试目录只保留必要的脱敏记录，禁止提交运行数据。真实远程设备、驱动和其他系统分别验收。
 
 ## 原型与行为对照
 

@@ -5,7 +5,7 @@ import ts from "typescript";
 import { FORBIDDEN_HTML_SINKS, FORBIDDEN_NATIVE_SELECT, findViolations } from "./source-scan.mjs";
 
 const allowed = {
-  app: ["shell", "features", "actions", "models", "ui", "shared", "backend", "services"],
+  app: ["runtime", "shell", "features", "actions", "models", "ui", "shared", "backend", "services"],
   runtime: ["backend", "models", "shared"],
   shell: ["features", "models", "ui", "shared"],
   features: ["actions", "models", "ui", "shared"],
