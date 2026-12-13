@@ -1,8 +1,8 @@
 # desktop-workbench 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-workbench/spec.md
-- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054, VWSH-001, VWSH-002, VWSH-003, VWSH-004, VWSH-005, VWSH-006, CTI-001, CTI-002, CTI-003, CTI-004, CTI-005, CTI-006, VCON-001, VCON-002, VCON-003, VCON-004, VCON-005, VCON-006, VCON-007, VCON-008, VSMS-001, VSMS-002, VSMS-003, VSMS-004, VSMS-005, VSMS-006, VSMS-007, VSMS-008, VTLM-001, VTLM-002, VTLM-003, VTLM-004, VTLM-005, VTLM-006, VTLM-007, VTLM-008, VTLM-009, VPRM-001, VPRM-002, VPRM-003, VPRM-004, VPRM-005, VPRM-006
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md, openspec/changes/archive/2026-12-13-connect-vue-workbench/tests.md, openspec/changes/archive/2026-12-13-index-client-timeline/tests.md, openspec/changes/archive/2026-12-13-manage-vue-sessions/tests.md, openspec/changes/archive/2026-12-13-preview-vue-workbench-shell/tests.md, openspec/changes/archive/2026-12-13-send-vue-prompts/tests.md, openspec/changes/archive/2026-12-13-stream-vue-timeline/tests.md
+- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054, VWSH-001, VWSH-002, VWSH-003, VWSH-004, VWSH-005, VWSH-006, CTI-001, CTI-002, CTI-003, CTI-004, CTI-005, CTI-006, VCON-001, VCON-002, VCON-003, VCON-004, VCON-005, VCON-006, VCON-007, VCON-008, VSMS-001, VSMS-002, VSMS-003, VSMS-004, VSMS-005, VSMS-006, VSMS-007, VSMS-008, VTLM-001, VTLM-002, VTLM-003, VTLM-004, VTLM-005, VTLM-006, VTLM-007, VTLM-008, VTLM-009, VPRM-001, VPRM-002, VPRM-003, VPRM-004, VPRM-005, VPRM-006, VGAT-001, VGAT-002, VGAT-003, VGAT-004, VGAT-005, VGAT-006
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md, openspec/changes/archive/2026-12-13-connect-vue-workbench/tests.md, openspec/changes/archive/2026-12-13-index-client-timeline/tests.md, openspec/changes/archive/2026-12-13-manage-vue-sessions/tests.md, openspec/changes/archive/2026-12-13-preview-vue-workbench-shell/tests.md, openspec/changes/archive/2026-12-13-resolve-vue-gates/tests.md, openspec/changes/archive/2026-12-13-send-vue-prompts/tests.md, openspec/changes/archive/2026-12-13-stream-vue-timeline/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -25,6 +25,8 @@
 - VTLM 系列按[消息跟随与恢复](../../guides/vue-workbench.md#消息跟随与恢复)运行。用合成数据、外部注入桥与剪贴板替身，在 Chromium、WebKit 分别检查 1280×800、390×600 的展示和浏览器错误。
 
 - VPRM 系列按[普通会话输入与发送](../../guides/vue-workbench.md#普通会话输入与发送)运行。用合成数据、外部注入桥与合成附件，在 Chromium、WebKit 分别检查 1280×800、390×600 的展示和浏览器错误。
+
+- VGAT 系列按[审批与提问](../../guides/vue-workbench.md#审批与提问)运行。用合成数据、外部注入桥和合成待决卡片，在 Chromium、WebKit 分别检查 1280×800、390×600 的展示和浏览器错误。
 
 ## 需求关联
 
@@ -103,6 +105,9 @@
 | openspec/specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 单按钮与零预热 | VPRM-001、VPRM-005 |
 | openspec/specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 引用与临时附件 | VPRM-002、VPRM-003、VPRM-006 |
 | openspec/specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 草稿隔离与结果核对 | VPRM-003、VPRM-004、VPRM-005、VPRM-006 |
+| openspec/specs/desktop-workbench/spec.md | Vue 候选的显式审批与回答 | 精确审批与防重复 | VGAT-001、VGAT-002、VGAT-004 |
+| openspec/specs/desktop-workbench/spec.md | Vue 候选的显式审批与回答 | 多题提交和回看 | VGAT-001、VGAT-002、VGAT-003、VGAT-005 |
+| openspec/specs/desktop-workbench/spec.md | Vue 候选的显式审批与回答 | 本机授权与只读诊断 | VGAT-001、VGAT-002、VGAT-006 |
 
 ## Cases
 
@@ -699,3 +704,39 @@
 - 用例级别：L6
 - 操作步骤：键入 @，按 Esc 收起并重新打开，选长路径后纯引用发送。选择文件并移除，粘贴合成图片后纯图片发送。注入含 HTML 标记与长连续字符的文件名或拒绝提示，检查节点、命令和元素边界。
 - 预期结果：Esc 不提交。两次提交分别携带引用文本和图片 ID，移除只释放一次，成功图片无释放。标记不生成可执行元素，页面与输入区无水平溢出，主操作完整可达，无未处理页面错误。
+
+### VGAT-001 点击时复核权限与待决目标
+
+- 用例级别：L5
+- 操作步骤：对本机所有者和远程客户端分别裁决审批、提交表单及尝试网页打开、确认、取消。更换为管理员、通知端和未知权限。保留旧点击回调，分别在切会话、离线、撤权、归档、投影缺口或恢复中、条目与待决聚合不符、换代后触发。
+- 预期结果：仅在线可写且目标仍有效的 local_owner 和 remote_client 可操作普通卡，网页操作仅限 local_owner。合法请求准确绑定连接、根会话和待决标识，其余零派发。
+
+### VGAT-002 重复提交与乱序回执
+
+- 用例级别：L5
+- 操作步骤：挂起审批和回答，连点并切走再返回，对另一根会话、另一连接和不同卡种复用同一标识。依次模拟成功后延迟终态、明确拒绝、结果不明和目标错配，错误含敏感哨兵。删除会话、连接重建或换代后重建同名卡，再释放旧回执。
+- 预期结果：各目标独立，处理中和成功待投影时每项仅发一次。只有宿主终态更新计数与结果。拒绝不伪造成功，结果不明时锁定并提示重新读取，无自动重试。旧或错配回执不改变新卡，错误提示和日志无哨兵。
+
+### VGAT-003 结构化答案与字节边界
+
+- 用例级别：L5
+- 操作步骤：构造两张含推荐单选和多选的多题卡，分别打开和关闭卡片级 allowCustomInput。分别取消最后一项，尝试缺题、纯空白、越权补充、仅有效补充，以及首尾去空白后 UTF-8 长度为 16384 和 16385 字节的混合中文输入。检查提交与跳过命令。
+- 预期结果：推荐预选不计作手动确认。缺答、空白独答与超限无法提交，禁填卡不携带补充正文。允许自填时有效说明可独立作答，恰好上限通过。提交逐题保留原题与选项标识，卡片级 decision.customNote 仅一份，跳过仅发取消决定。
+
+### VGAT-004 审批选项展开与明确取消
+
+- 用例级别：L6
+- 操作步骤：回放命令审批和子代理冒泡的补丁审批，混入超过四项的乱序标准选项、同名异标识及未知选项。切换会话后返回，展开全部并选择未知项，另一张点击取消本轮。分别回放终态。
+- 预期结果：来源、工具、原文预览可辨，按 kind 排列且所有候选可达。接收、切换与展开零裁决。两次点击各发一条 approval_decide，分别携带精确原 optionId 和取消决定，终态只读。
+
+### VGAT-005 多题交互、跳过与终态回看
+
+- 用例级别：L6
+- 操作步骤：用题号与前后翻页切换推荐单选及多选，取消最后一项再补答，填写允许的说明并提交。回放与本地草稿不同的 submittedAnswer，切换逐题与全部视图。另开一张未答完的卡跳过并回放取消。
+- 预期结果：确认进度与推荐分离，切题保留选中状态且不发命令。仅提交和跳过各发一次 elicitation_respond。回看完整展示宿主题干、答案和说明，跳过明确标记，终态不可编辑，草稿不持久化。
+
+### VGAT-006 本机网页授权与异常卡安全呈现
+
+- 用例级别：L6
+- 操作步骤：本机先查看脱敏 urlAuth，再点击打开、完成授权，另一张直接取消。切换远程客户端重放。加入空卡、模式冲突、未知模式和含 HTML 事件属性文本的诊断，检查 DOM、导航、新窗口及命令记录。
+- 预期结果：无自动操作或前端直开网页。打开仅发 elicitation_open_url，仍待确认。完成和取消分别经 elicitation_respond 发 url_auth_completed 和 cancelled。远程仅有本机引导，无网页授权按钮。异常与诊断卡只读，无脚本执行、原始授权地址泄漏或裁决命令。

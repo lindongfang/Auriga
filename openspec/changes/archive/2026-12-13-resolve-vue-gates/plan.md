@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | 1286973d 及六项产物 R1 通过，VGAT-PRE-01 已复核整卡补充说明，PV1 通过。 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 网页授权 | 同提交独立验收且高危闭环 | pending | 待提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 网页授权 | 同提交独立验收且高危闭环 | passed | 63f0e4b8be1af80260f681f161d69d6cd5435645，R1 销单，R2 clean-pass，独立验收通过 |
 
 ## Main E2E
 
@@ -54,12 +54,20 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| VGAT-R1-01 | R1 | blocker | 46560b9b | 子作用域审批未展示，旧夹具误放根历史 | — | open | VGAT-001、004，修前单测及 Chromium 两档失败 |
-| VGAT-R1-02 | R1 | major | 46560b9b | 换代期间可误裁决 | — | open | VGAT-001，摘要和流先到两项修前失败 |
-| VGAT-R1-03 | R1 | minor | 46560b9b | 无差异时误标命令 | — | open | VGAT-004 及标题检查 |
-| VGAT-T-01 | tester | minor | a3a502f4 | 主子会话同键导致定位循环 | — | open | VGAT-004，Chromium 两档修前失败见 red-locate.log |
+| VGAT-R1-01 | R1 | blocker | 46560b9b | 子作用域审批未展示，旧夹具误放根历史 | a3a502f4 | closed | VGAT-001、004，修前单测及 Chromium 两档失败 |
+| VGAT-R1-02 | R1 | major | 46560b9b | 换代期间可误裁决 | a3a502f4 | closed | VGAT-001，摘要和流先到两项修前失败 |
+| VGAT-R1-03 | R1 | minor | 46560b9b | 无差异时误标命令 | a3a502f4 | closed | VGAT-004 及标题检查 |
+| VGAT-T-01 | tester | minor | a3a502f4 | 主子会话同键导致定位循环 | 63f0e4b8 | closed | VGAT-004，Chromium 两档修前失败见 red-locate.log |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VGAT-001 | tester | 63f0e4b8be1af80260f681f161d69d6cd5435645 | passed | 授权与目标核对、子作用域和两种换代顺序 |
+| VGAT-002 | tester | 63f0e4b8be1af80260f681f161d69d6cd5435645 | passed | 防重复、回执和跨连接隔离 |
+| VGAT-003 | tester | 63f0e4b8be1af80260f681f161d69d6cd5435645 | passed | 逐题答案与整卡说明字节上限 |
+| VGAT-004 | tester | 63f0e4b8be1af80260f681f161d69d6cd5435645 | passed | 两种内核双视口子待办、审批与取消 |
+| VGAT-005 | tester | 63f0e4b8be1af80260f681f161d69d6cd5435645 | passed | 两种内核双视口多题回看和跳过 |
+| VGAT-006 | tester | 63f0e4b8be1af80260f681f161d69d6cd5435645 | passed | 两种内核双视口网页授权与只读诊断 |
+
+46560b9b 独立全量通过静态 17、单测 326、构建检查 2、双内核 186。交付审查发现子卡夹具及换代问题。修复前失败见 testing/runs/resolve-vue-gates/red.log、red-browser.log。a3a502f4 独立增量复测通过静态 17、定向单测 79、候选构建和双内核 24。63f0e4b8 独立增量复测候选构建和 24 项双内核回归通过，R2 同会话复核后保持通过，其余继承前次验收。旧入口使用备用回环端口 14173。合成桥不覆盖真实宿主、驱动、授权站点、未载入子历史和其他平台实机。
