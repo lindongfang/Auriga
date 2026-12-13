@@ -55,7 +55,14 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
         },
         onReset(generation) {
           if (!valid()) return;
-          if (++resetCount > 2) return interrupt();
+          if (++resetCount > 2) {
+            interrupt();
+            resume = null;
+            model.emptyFor = null;
+            model.history = null;
+            model.index = freshIndex(nodeId, id);
+            return;
+          }
           void load(true, generation);
         },
         onLagged(notice, local) {
@@ -159,7 +166,9 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
     }
   }
 
-  return { model, row, earlier, stop, load,
+  return { model, earlier, stop, load,
+    get row() { return row; },
+    set row(current: SessionRow) { row = current; },
     get following() { return following; },
     get disposed() { return disposed; },
     start() {

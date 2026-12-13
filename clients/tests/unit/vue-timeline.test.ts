@@ -4,7 +4,7 @@ import { parseMarkdownDocument, streamingMarkdown } from "../../apps/desktop-wor
 import { parseMarkdownDocument as legacy } from "../../apps/desktop-workbench/src/components/markdown/parser";
 import { bindWindow } from "../../apps/desktop-workbench/vue/features/timeline/window";
 import { sessionActions } from "../../apps/desktop-workbench/vue/actions/management";
-import { windowStreams } from "../../apps/desktop-workbench/vue/actions/streams";
+import { createFeed, windowStreams } from "../../apps/desktop-workbench/vue/actions/streams";
 import { setup, row, second, side, tick } from "../support/session-bridge";
 
 it("VTLM-001 流式围栏、稳定块、危险链接和失败回退", () => {
@@ -237,6 +237,54 @@ it.each(["reset", "fail", "subscription_closed", "subscription_rejected"])("VTLM
     await retry;
     expect(f.s.timeline!.mode).toBe("following");
   }
+  f.dispose();
+});
+
+it("持续跟随时空历史只绑定本次读取的摘要代际", async () => {
+  const f = await setup(true);
+  const api = f.directory.sessions("R", f.node().epoch)!;
+  const streams = windowStreams();
+  const feeds = streams.sync(f.node(), api)!;
+  const feed = createFeed("R", row, api);
+  feeds.set("s", feed);
+  const complete = () => {
+    f.reply("session_history_page", { ...page(1, 0), generation: null });
+    f.reply("session_subagents_list", { ...side, generation: null, subagents: [] });
+  };
+  const first = feed.load(true);
+  complete();
+  await first;
+  expect(feed.model.displayGeneration).toBe("g");
+  f.push([{ ...row, generation: "g2" }]);
+  streams.sync(f.node(), api);
+  const next = feed.load(true);
+  f.push([{ ...row, generation: "g3" }]);
+  streams.sync(f.node(), api);
+  complete();
+  await next;
+  expect(feed.model.displayGeneration).toBe("g2");
+  expect(feed.model.index.generation).toBeNull();
+  streams.dispose();
+  f.dispose();
+});
+
+it("连续第三次重置中断跟随并立即移除旧检查来源", async () => {
+  const f = await fixture();
+  await f.first();
+  for (const generation of ["g2", "g3"]) {
+    f.send("stream_reset", { generation });
+    f.reply("session_history_page", page(1, 3, generation));
+    f.reply("session_subagents_list", { ...side, generation });
+    await tick();
+    expect(f.s.timeline!.mode).toBe("following");
+  }
+  const index = f.s.timeline!.index;
+  f.send("stream_reset", { generation: "g4" });
+  expect(f.s.timeline!.mode).toBe("interrupted");
+  expect(f.s.timeline!.index).not.toBe(index);
+  expect(f.s.timeline!.displayGeneration).toBeNull();
+  expect(f.s.history).toBeNull();
+  expect(f.streams()).toHaveLength(3);
   f.dispose();
 });
 
