@@ -298,7 +298,8 @@ test("TSREF-009 TSREF-010 真实帧大小边界 "+diff+" "+mode,async({page,host
   const text=prefix+"x".repeat(limit-frameLength(host.session,id,prefix));
   host.pause=true;
   host.signal("staged");
-  if(mode==="recover") host.signal("ordered");
+  const ordered=mode==="recover" || mode==="disconnect" || mode==="generation";
+  if(ordered) host.signal("ordered");
   expect(frameLength(host.session,id,text)).toBe(limit);
   await change(text);
   await next();
@@ -328,7 +329,7 @@ test("TSREF-009 TSREF-010 真实帧大小边界 "+diff+" "+mode,async({page,host
     expect(host.subscriptions).toBe(3);
     expect(host.waiting).toBeGreaterThan(0);
     expect(host.appliedAtSubscribe).toEqual([false,false,false]);
-    if(mode==="recover"){
+    if(ordered){
       host.forward({type:"subscribe",subscriptionId:"probe-during",target:{
         kind:"cursor_stream",streamId:host.session,
         resumeCursor:{generation:lag.notice.generation,lastEventSeq:lag.notice.watermarkEventSeq},
@@ -338,8 +339,8 @@ test("TSREF-009 TSREF-010 真实帧大小边界 "+diff+" "+mode,async({page,host
       expect(host.subscriptions).toBe(3);
     }
     host.signal("during");
-    if(mode==="recover"){
-      await expect.poll(()=>host.control.filter(f=>f.frame?.delta?.textDelta==="marker-during").length).toBe(1);
+    if(ordered){
+      await expect.poll(()=>host.control.filter(f=>f.subscriptionId==="probe-during" && f.frame?.delta?.textDelta==="marker-during").length).toBe(1);
       expect(host.subscriptions).toBe(3);
     }
     expect(host.attempts[1]-host.attempts[0]).toBeGreaterThanOrEqual(15);
@@ -351,6 +352,10 @@ test("TSREF-009 TSREF-010 真实帧大小边界 "+diff+" "+mode,async({page,host
       host.holdRecovery=true;
       host.child.stdin.write("release\n");
       await expect.poll(()=>Boolean(host.oldPage)).toBe(true);
+      expect(host.oldPage.requestId).toBe(requested()[0].requestId);
+      const held=host.oldPage.outcome.response.data;
+      expect(held.items.filter(item=>item.text==="marker-during").length).toBe(1);
+      expect(host.subscriptions).toBe(3);
       if(mode==="disconnect") {
         await host.wait("disconnected","disconnect");
         await host.emit("host-disconnected",{reason:"test offline"});
@@ -362,10 +367,12 @@ test("TSREF-009 TSREF-010 真实帧大小边界 "+diff+" "+mode,async({page,host
         const change=await host.command("session_revert",{sessionId:host.session,beforeTurnIndex:0});
         await expect.poll(()=>host.summaries.at(-1)?.[0]?.generation).toBe(change.generation);
       }
+      const markers=page.locator('[data-testid^="timeline-item-"]').filter({hasText:"marker-during"});
+      await expect(markers).toHaveCount(0);
       await host.emit("server-frame",host.oldPage);
       if(mode==="generation") await expect(page.getByTestId("workbench-banner")).toContainText("旧订阅未恢复");
       await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-      await expect(page.getByText("marker-during",{exact:true})).toHaveCount(0);
+      await expect(markers).toHaveCount(0);
       expect(host.subscriptions).toBe(3);
     } else {
       host.child.stdin.write(mode==="gap"?"gap\n":"release\n");
