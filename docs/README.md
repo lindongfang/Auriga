@@ -28,6 +28,7 @@
 
 | 任务 | 优先阅读 | 何时扩读 |
 |---|---|---|
+| 推进后端重构 | [分层复用与扩展边界](architecture/backend/overview.md#4-分层复用与扩展边界)与[迁移计划](plans/backend-refactor/overview.md) | 追溯取舍查 [ADR-0038](architecture/decisions.md#adr-0038-后端分层复用与扩展边界) |
 | 开发后端功能 | [模块职责与依赖方向](architecture/backend/overview.md)与[后端编码规范](architecture/backend/coding.md) | 持久化时核对写入方与事务边界，涉及系统调用查[平台封装](architecture/backend/platform.md)，接入驱动查[驱动管控](architecture/backend/harness.md) |
 | 修改异步任务与资源管理 | [资源释放](architecture/backend/coding.md#所有权与资源释放)、[异步与并发](architecture/backend/coding.md#异步与并发)和[任务所有权与停机顺序](architecture/backend/platform.md#3-异步运行时任务所有权与确定性停机) | 跨模块移交资源时查[模块职责](architecture/backend/overview.md) |
 | 修改数据库或存储 | [数据归属](architecture/overview.md#3-核心领域对象与数据权威边界)与[模块职责](architecture/backend/overview.md) | 结构升级查[迁移规则](architecture/operations.md#1-数据结构迁移)，按库核对[控制面存储](../openspec/specs/control-store/spec.md)或[展示快照](../openspec/specs/session-transcript/spec.md) |
@@ -75,7 +76,7 @@
 
 | 文件 | 维护内容 | 边界 |
 |---|---|---|
-| [后端架构](architecture/backend/overview.md) | Rust 工作区划分、模块职责、跨模块执行流程、内部分层、依赖方向、数据读写与事务一致性边界 | 平台差异与生命周期归平台专题，实现约束归后端编码规范 |
+| [后端架构](architecture/backend/overview.md) | Rust 工作区划分、模块职责、跨模块执行流程、内部分层、依赖方向、数据读写与事务一致性边界 | 重构查[目标模块与扩展边界](architecture/backend/overview.md#4-分层复用与扩展边界)，平台差异与生命周期归平台专题，实现约束归后端编码规范 |
 | [后端编码](architecture/backend/coding.md) | Rust 模块与类型设计、错误处理、资源所有权、异步并发、安全编码与测试 | 各模块权限和事务边界归后端架构，停机顺序归平台专题 |
 | [平台与生命周期](architecture/backend/platform.md) | 系统原语、宿主运行形态、桌面接入、进程组、任务所有权、停机与网关启停 | 驱动原生行为归 Harness 专题 |
 | [Harness 管控](architecture/backend/harness.md) | 驱动接入、双生命周期与资源归属、原生流程和缓存保护、显式覆写、能力探测与前后端分工 | 界面交互按对应规格验收 |
@@ -96,6 +97,7 @@
 | [待规划事项](plans/backlog.md) | 未排期事项及约束，进入具体变更后更新去向 |
 | [上游跟踪](plans/upstream-tracking.md) | 外部协作、核实时间、影响和跟进状态 |
 | [Pi RPC 评估](plans/pi-rpc-assessment.md) | 原生 RPC 与现有 ACP 的对照评估、证据局限、暂缓原因及复评条件 |
+| [后端模块迁移计划](plans/backend-refactor/overview.md) | 提取顺序、过渡期约束、阶段验收及跨资源故障验证 |
 | [前端重构方案](plans/frontend-refactor/overview.md) | 框架实验与原型映射、复用边界、过渡目录、实施顺序、偏好迁移、唯一入口切换与旧前端清退条件 |
 | [功能对照表](plans/frontend-refactor/mapping.md) | 按场景关联现有实现、Vue 目标、迁移策略、长期用例与回归入口，跟踪迁移状态、验收证据及旧实现与测试去向 |
 | [产品差异](plans/frontend-refactor/differences.md) | 区分已确认方向与待决问题，按实施阶段跟踪规格冲突与取代顺序 |
