@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | 4aed85ef 与六产物，PV1 通过，独立 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | passed | 022c8bbef4f450e130573395f62cd67c2704dd1a，R1 复核与独立验收通过 |
 
 ## Main E2E
 
@@ -54,8 +54,14 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VFLD-R1-01 | reviewer | minor | 2d9d950e | 输入法组合期按 Esc 引起新建条退出 | 022c8bbe | closed | 双内核宽窄视口修复前 4 项复现，修复后独立复验与 R1 复核通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VFLD-001 | tester | 022c8bbef4f450e130573395f62cd67c2704dd1a | passed | 本机和远程导航、筛选、路径回填通过 |
+| VFLD-002 | tester | 022c8bbef4f450e130573395f62cd67c2704dd1a | passed | 单层创建校验和失败恢复通过 |
+| VFLD-003 | tester | 022c8bbef4f450e130573395f62cd67c2704dd1a | passed | 嵌套焦点、失权隔离和模拟组合期 Esc 通过 |
+
+独立 tester 在 2d9d950e 通过 PV1、静态 19、单测 552、构建 2、双内核 422。022c8bbe 开发全量复跑通过，独立增量 PV1、单测 24、构建 2、双内核 84 通过。证据位于 `testing/runs/browse-vue-folders/` 下的 tester-*.log、ime-red.log、ime-full.log。使用模拟桌面桥和输入事件，未覆盖真实文件系统、系统输入法、远程连接与驱动。
