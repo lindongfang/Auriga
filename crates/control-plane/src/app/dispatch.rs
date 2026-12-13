@@ -17,9 +17,16 @@ impl ControlPlaneApp {
                 message: "连接授权已失效".to_owned(),
             };
         }
-        if matches!(command, CommandPayload::ReadOnlyExtension(_)) && grant.owner_token().is_none()
-        {
-            return unauthorized_outcome("需要本机所有者授权");
+        if let CommandPayload::ReadOnlyExtension(cmd) = &command {
+            if grant.owner_token().is_none() {
+                return unauthorized_outcome("需要本机所有者授权");
+            }
+            // 不同未来值会规范化为同一 Unknown，必须在幂等指纹计算前拒绝。
+            if cmd.operation == auriga_protocol::ExtensionOp::Unknown
+                || cmd.kind == Some(auriga_protocol::ExtensionKind::Unknown)
+            {
+                return err_outcome(ContractErrorCategory::InvalidRequest, "未知扩展操作或事件");
+            }
         }
         let client_id = grant.client_id();
         let command_for_exec = command.clone();

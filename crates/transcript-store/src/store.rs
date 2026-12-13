@@ -35,8 +35,8 @@ use crate::compaction::{
 use crate::error::TranscriptError;
 use crate::schema::{check_newer_schema_read_only, initialize_schema, map_open_or_corrupt};
 
-/// 上行临时 `Blob` 默认单附件字节硬上限（`16 MiB`）。
-pub const DEFAULT_MAX_EPHEMERAL_BLOB_BYTES: usize = 16 * 1024 * 1024;
+/// 存储实例的初始上限，运行时由 `TranscriptStoreConfig` 独立配置。
+pub use auriga_protocol::sideband::DEFAULT_MAX_EPHEMERAL_BLOB_BYTES;
 
 /// 展示快照库运行配置。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

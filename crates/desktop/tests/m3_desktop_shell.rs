@@ -1551,6 +1551,14 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
     assert_eq!(parsed_ok.blob_id, "desk007-blob-000001");
     assert_eq!(parsed_ok.media_type, "text/plain; charset=utf-8");
     assert_eq!(parsed_ok.ttl_seconds, 120);
+    let at_limit = parse_and_validate_stage_blob_request(
+        Some("desk007-blob-000001"),
+        Some("application/octet-stream"),
+        None,
+        16 * 1024 * 1024,
+    )
+    .expect("16 MiB 应通过大小校验");
+    assert_eq!(at_limit.ttl_seconds, 600);
     assert!(
         parse_and_validate_stage_blob_request(
             Some("desk007-blob-000001"),

@@ -14,6 +14,7 @@ import {
   type AttentionDigestEnvelope,
   type AttentionDigestPlaintext,
   type ExtensionCommand,
+  type ExtensionStatus,
   type ContractErrorCategory,
   type DeviceListResult,
   type DeviceRevokeResult,
@@ -1440,9 +1441,16 @@ export async function verifyStrongCommandAndWatchTypes(
 const statusRequest = { nodeId: 'node', extensionId: 'counter', operation: 'status' } as const
 const extensionCommands: ExtensionCommand[] = [
   statusRequest,
+  { ...statusRequest, operation: 'unknown' },
+  { ...statusRequest, operation: 'revoke', kind: 'unknown' },
+  // @ts-expect-error 协议兜底值规范化后只能是 unknown
+  { ...statusRequest, operation: 'future_operation' },
   { ...statusRequest, kind: null },
   { ...statusRequest, operation: 'grant', kind: 'turn_completed' },
   // @ts-expect-error 未知事件类型不能订阅
   { ...statusRequest, operation: 'grant', kind: 'message_body' },
 ]
 void extensionCommands
+const mixedEvents: ExtensionStatus['subscriptions'] = ['turn_completed', 'unknown', 'turn_failed']
+const mixedGrants: ExtensionStatus['grants'] = mixedEvents
+void mixedGrants

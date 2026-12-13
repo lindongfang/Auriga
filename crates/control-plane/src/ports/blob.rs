@@ -11,7 +11,8 @@ use auriga_protocol::ContractErrorCategory;
 use sha2::{Digest, Sha256};
 
 /// 默认单附件字节硬上限（`16 MiB`，与 `auriga-transcript-store` 一致）。
-pub const DEFAULT_PORT_MAX_EPHEMERAL_BLOB_BYTES: usize = 16 * 1024 * 1024;
+pub const DEFAULT_PORT_MAX_EPHEMERAL_BLOB_BYTES: usize =
+    auriga_protocol::sideband::DEFAULT_MAX_EPHEMERAL_BLOB_BYTES;
 
 pub use auriga_protocol::sideband::StagedBlobInfo;
 

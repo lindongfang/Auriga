@@ -19,7 +19,7 @@ pub struct RemoteBlobStagedOutcome {
 }
 
 /// 远程 `POST /api/access/v1/pair` 返回载荷。
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemotePairingSubmitOutcome {
     /// 分配的待审请求标识。
@@ -46,6 +46,17 @@ pub struct RemotePairingPollOutcome {
     pub role: RemotePeerRole,
     /// 过期时间戳（Unix 毫秒）。
     pub expires_at_ms: i64,
+}
+
+impl std::fmt::Debug for RemotePairingSubmitOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemotePairingSubmitOutcome")
+            .field("request_id", &self.request_id)
+            .field("poll_token", &"[REDACTED]")
+            .field("status", &self.status)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
 }
 
 /// 暂存或已转正的 `Blob` 脱敏元数据摘要。
@@ -84,8 +95,11 @@ pub struct BlobIngressRequestMeta {
     pub owner_client_id: Option<String>,
 }
 
+/// 本机旁路元数据与桌面暂存请求省略租约时的默认秒数。
+pub const DEFAULT_STAGE_BLOB_TTL_SECONDS: i64 = 600;
+
 const fn default_ttl_seconds() -> i64 {
-    600
+    DEFAULT_STAGE_BLOB_TTL_SECONDS
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -98,8 +112,53 @@ pub struct BlobIngressResponse {
     pub blob: Option<StagedBlobInfo>,
 }
 
+/// 旁路单附件默认字节上限。存储实例可另设更低上限。
 pub const DEFAULT_MAX_EPHEMERAL_BLOB_BYTES: usize = 16 * 1024 * 1024;
+
 #[must_use]
 pub fn is_valid_blob_id(id: &str) -> bool {
     (16..=64).contains(&id.len()) && id.bytes().all(|b| matches!(b,b'a'..=b'z'|b'0'..=b'9'|b'-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_token_is_wire_only() {
+        let outcome = RemotePairingSubmitOutcome {
+            request_id: "req".into(),
+            poll_token: "synthetic-poll-marker".into(),
+            status: PairingRequestStatusWire::Pending,
+            expires_at_ms: 42,
+        };
+        for debug in [format!("{outcome:?}"), format!("{outcome:#?}")] {
+            assert!(!debug.contains(&outcome.poll_token));
+        }
+        let json = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"requestId":"req","pollToken":outcome.poll_token,"status":"pending","expiresAtMs":42})
+        );
+        assert_eq!(
+            serde_json::from_value::<RemotePairingSubmitOutcome>(json).unwrap(),
+            outcome
+        );
+    }
+
+    #[test]
+    fn blob_defaults_only_apply_to_missing_fields() {
+        assert_eq!(DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, 16_777_216);
+        let mut meta = serde_json::json!({"blobId":"test","mediaType":"text/plain","byteLen":1});
+        let decode = |v| {
+            serde_json::from_value::<BlobIngressRequestMeta>(v)
+                .unwrap()
+                .ttl_seconds
+        };
+        assert_eq!(decode(meta.clone()), 600);
+        for ttl in [0, 60, 3601] {
+            meta["ttlSeconds"] = ttl.into();
+            assert_eq!(decode(meta.clone()), ttl);
+        }
+    }
 }
