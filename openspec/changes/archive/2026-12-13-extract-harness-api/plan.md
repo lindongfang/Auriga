@@ -37,7 +37,7 @@ WP1 和 WP2 共享清单与门禁，串行开发，只有交付门禁并行读�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Harness] 零覆写 [Lens-Governance] 依赖 [Lens-Security] 附件 | 单变更与全仓规格通过且无未决高危 | passed | 387575eb 上的规划，独立 R1 零发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 行为与默认拒绝 [Lens-Governance] 依赖 [Lens-Security] 交互和附件 | 独立验收和审查通过，阻断项闭环 | pending | 待集成 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 行为与默认拒绝 [Lens-Governance] 依赖 [Lens-Security] 交互和附件 | 独立验收和审查通过，阻断项闭环 | passed | 3f135a5d915c13e3457abd1f888404a7471e188b，独立 R1 零发现，独立验收通过 |
 
 ## Main E2E
 
@@ -68,4 +68,7 @@ alternative_checks:
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| 全部 | 独立 tester | 待交接 | not-run | 尚未实施 |
+| HAPI-001–003 | 独立 tester | 3f135a5d | passed | 外部独立示例、附加测试 2、交互 1，Tokio 只启用 sync |
+| HAPI-004–005 | 独立 tester | 3f135a5d | passed | 双轨与依赖六套 92 通过、5 个实机探针忽略 |
+| PV3 | 独立 tester | 3f135a5d | passed | Windows 规格、deny、差异、构建与 Rust 检查通过，含重复 1230 次通过、26 次忽略，自定义 27 通过 |
+| 跨平台与实机 | 独立 tester | 3f135a5d | not-run | 未测 macOS、Linux、真实服务和缓存命中率 |

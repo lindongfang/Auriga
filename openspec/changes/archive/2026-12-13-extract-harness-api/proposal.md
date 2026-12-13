@@ -2,7 +2,7 @@
 
 ## Why
 
-[后端迁移计划](../../../docs/plans/backend-refactor/overview.md)阶段 4 先独立验证驱动开发接口。现有接口直接引用宿主、控制面端口和客户端协议类型，无法独立编写驱动。
+[后端迁移计划](../../../../docs/plans/backend-refactor/overview.md)阶段 4 先独立验证驱动开发接口。现有接口直接引用宿主、控制面端口和客户端协议类型，无法独立编写驱动。
 
 ## Success Criteria
 
