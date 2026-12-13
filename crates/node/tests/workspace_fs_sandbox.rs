@@ -2505,6 +2505,15 @@ fn wgit_frame_matrix(stream: &mut LocalOwnerStream, bin: &Path, sid: &str) {
             assert!(request_id == id, "响应请求标识不匹配");
             assert_eq!(list.changes_available, Some(available));
             assert_eq!(list.truncated, truncated);
+            if available && !changed_only && truncated {
+                assert_eq!(
+                    list.files
+                        .iter()
+                        .filter(|f| f.change_kind.is_some())
+                        .count(),
+                    20
+                );
+            }
             if available {
                 assert!(list.files.iter().any(|f| f.path.contains("多字节\"")));
             } else if changed_only {

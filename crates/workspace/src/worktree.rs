@@ -1093,21 +1093,13 @@ fn parse_worktree_gitdir_commondir(canon_wt: &Path) -> Option<PathBuf> {
     let content = read_small_utf8(&dot_git, 16 * 1024)?;
 
     let gitdir_raw = content.trim_end().strip_prefix("gitdir: ")?;
-    let gitdir_abs = resolve_relative_to(canon_wt, Path::new(gitdir_raw));
-    let canon_gitdir = canonicalize_workspace_path(&gitdir_abs).ok()?;
-    if gitdir_abs != canon_gitdir {
-        return None;
-    }
+    let canon_gitdir = resolve_git_pointer(canon_wt, gitdir_raw)?;
     let back = read_small_utf8(&canon_gitdir.join("gitdir"), 16 * 1024)?;
-    if resolve_relative_to(&canon_gitdir, Path::new(back.trim_end())) != dot_git {
+    if resolve_git_pointer(&canon_gitdir, back.trim_end())? != dot_git {
         return None;
     }
     let common = read_small_utf8(&canon_gitdir.join("commondir"), 4096)?;
-    let canon_common = canonicalize_workspace_path(&resolve_relative_to(
-        &canon_gitdir,
-        Path::new(common.trim_end()),
-    ))
-    .ok()?;
+    let canon_common = resolve_git_pointer(&canon_gitdir, common.trim_end())?;
     if canon_gitdir.parent() != Some(canon_common.join("worktrees").as_path()) {
         return None;
     }
@@ -1117,6 +1109,35 @@ fn parse_worktree_gitdir_commondir(canon_wt: &Path) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+// Git 相对指针从所在目录起算。逐段检查，避免先折叠 .. 掩盖链接替换。
+fn resolve_git_pointer(base: &Path, raw: &str) -> Option<PathBuf> {
+    let path = resolve_relative_to(base, Path::new(raw));
+    if raw.is_empty() || !path.is_absolute() {
+        return None;
+    }
+    let mut normalized = PathBuf::new();
+    let mut components = path.components().peekable();
+    while let Some(component) = components.next() {
+        match component {
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(name) => {
+                normalized.push(name);
+                let meta = fs::symlink_metadata(&normalized).ok()?;
+                if meta.is_symlink() || (components.peek().is_some() && !meta.is_dir()) {
+                    return None;
+                }
+            }
+            part => normalized.push(part),
+        }
+    }
+    let physical = canonicalize_workspace_path(&path).ok()?;
+    (physical == normalized).then_some(physical)
 }
 
 fn read_small_utf8(path: &Path, max_bytes: usize) -> Option<String> {

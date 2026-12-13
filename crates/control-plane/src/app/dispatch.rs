@@ -594,6 +594,11 @@ fn bound_workspace_result(request_id: &str, outcome: CommandOutcome) -> CommandO
     else {
         unreachable!()
     };
+    // 节点按路径输出。完整帧超限时先从未变更文件末尾裁剪，再恢复路径顺序。
+    let oversized = length >= MAX_CONTROL_FRAME_BYTES;
+    if oversized {
+        list.files.sort_by_key(|entry| entry.change_kind.is_none());
+    }
     while length >= MAX_CONTROL_FRAME_BYTES {
         let Some(entry) = list.files.pop() else {
             return err_outcome(
@@ -607,6 +612,9 @@ fn bound_workspace_result(request_id: &str, outcome: CommandOutcome) -> CommandO
                 + usize::from(!list.truncated),
         );
         list.truncated = true;
+    }
+    if oversized {
+        list.files.sort_by(|a, b| a.path.cmp(&b.path));
     }
     let ServerFrame::CommandResult {
         outcome: bounded, ..
@@ -662,4 +670,45 @@ fn wgit_frame_counts_envelope_and_availability() {
             })
         }
     ));
+}
+
+#[test]
+fn wgit_frame_prefers_changed_file_over_earlier_path() {
+    use auriga_protocol::{
+        MAX_CONTROL_FRAME_BYTES, ServerFrame, WorkspaceFileChangeKind, WorkspaceFileEntryWire,
+        WorkspaceFilesListResult,
+    };
+    let entry = |path: &str, change_kind| WorkspaceFileEntryWire {
+        path: path.into(),
+        change_kind,
+        additions: None,
+        deletions: None,
+    };
+    let changed = entry("z.txt", Some(WorkspaceFileChangeKind::Modified));
+    let wrap = |files, truncated| CommandOutcome::Ok {
+        response: CommandResponse::WorkspaceFilesList(WorkspaceFilesListResult {
+            session_id: "session".into(),
+            files,
+            truncated,
+            total_count: Some(2),
+            changes_available: Some(true),
+        }),
+    };
+    let size = |request_id, outcome| {
+        serde_json::to_vec(&ServerFrame::CommandResult {
+            request_id,
+            outcome,
+        })
+        .unwrap()
+        .len()
+            + 4
+    };
+    let budget = size(String::new(), wrap(vec![changed.clone()], true));
+    let id = "r".repeat(MAX_CONTROL_FRAME_BYTES - budget - 1);
+    let result = bound_workspace_result(
+        &id,
+        wrap(vec![entry("a.txt", None), changed.clone()], false),
+    );
+    assert!(size(id, result.clone()) < MAX_CONTROL_FRAME_BYTES);
+    assert_eq!(result, wrap(vec![changed], true));
 }

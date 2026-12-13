@@ -439,3 +439,83 @@ fn wgit_default_deadlines() {
     eprintln!("WGIT-002 files_with_probe={elapsed:?} list={tree_elapsed:?}");
     fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn wgit_relative_git_pointers() {
+    let temp = test_root("relative");
+    let repo = temp.join("main repo");
+    init_real_repo(&repo);
+    run_real_git(&repo, &["config", "worktree.useRelativePaths", "true"]);
+    let root = temp.join("worktrees");
+    let opts = real_git_opts();
+    let target = compute_managed_worktree_path(&root, &repo, "relative")
+        .unwrap()
+        .0;
+    let created = create_git_worktree(&repo, &root, "relative", None, &opts);
+    let forward = admin(&target);
+    let dir = canonicalize_workspace_path(&resolve_relative_to(&target, &forward)).unwrap();
+    let back = fs::read_to_string(dir.join("gitdir")).unwrap();
+    assert!(registered(&repo, &target, &opts).unwrap());
+    if forward.is_absolute() {
+        let help = run_git_args(&repo, &["worktree", "add", "-h"], &opts).unwrap();
+        assert!(!help.stdout_string().contains("relative-paths"));
+        eprintln!("relative paths not-run on older Git");
+    } else {
+        assert!(forward.starts_with(".."));
+        assert!(Path::new(back.trim_end()).starts_with(".."));
+        assert_eq!(
+            canonicalize_workspace_path(&dir.join(back.trim_end())).unwrap(),
+            target.join(".git")
+        );
+    }
+    assert_eq!(created.unwrap().canonical_worktree_path, target);
+    assert_eq!(
+        probe_git_repo(&target, &opts)
+            .unwrap()
+            .unwrap()
+            .main_repo_root,
+        repo
+    );
+    assert_pointer_alias_rejected(&temp, &target, &dir);
+
+    assert!(remove_git_worktree(&root, &target, &opts).unwrap());
+    assert!(!registered(&repo, &target, &opts).unwrap());
+    fs::remove_dir_all(temp).unwrap();
+}
+
+fn assert_pointer_alias_rejected(temp: &Path, target: &Path, dir: &Path) {
+    let alias = temp.join("alias");
+    fs::create_dir(temp.join("ordinary")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("ordinary", &alias).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .current_dir(temp)
+            .args(["/D", "/C", "mklink", "/J", "alias", "ordinary"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    for (pointer, prefix, destination) in [
+        (target.join(".git"), "gitdir: ", dir.to_path_buf()),
+        (dir.join("gitdir"), "", target.join(".git")),
+    ] {
+        let original = fs::read(&pointer).unwrap();
+        let via_alias = alias
+            .join("..")
+            .join(destination.strip_prefix(temp).unwrap());
+        assert_eq!(
+            canonicalize_workspace_path(&via_alias).unwrap(),
+            destination
+        );
+        fs::write(&pointer, format!("{prefix}{}", via_alias.display())).unwrap();
+        assert!(parse_worktree_gitdir_commondir(target).is_none());
+        fs::write(pointer, original).unwrap();
+    }
+    #[cfg(unix)]
+    fs::remove_file(alias).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(alias).unwrap();
+}
