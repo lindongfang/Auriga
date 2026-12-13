@@ -2185,6 +2185,50 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn wgit_empty_job_drains_buffer_even_if_unrelated_writer_is_open() {
+        use std::io::Write;
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+
+        spec.args = vec![OsString::from("--list")];
+        let mut child = ManagedProcessRegistry::new().spawn_captured(&spec).unwrap();
+        let (read, writer) = super::create_windows_inheritable_pipe().unwrap();
+        // SAFETY: 同进程复制写端并将新句柄唯一交给 File，原写端一直保留到捕获结束。
+        let mut duplicate = unsafe {
+            let process = GetCurrentProcess();
+            let mut copy = std::ptr::null_mut();
+            assert_ne!(
+                DuplicateHandle(
+                    process,
+                    writer.raw(),
+                    process,
+                    &raw mut copy,
+                    0,
+                    0,
+                    DUPLICATE_SAME_ACCESS
+                ),
+                0
+            );
+            std::fs::File::from_raw_handle(copy)
+        };
+        duplicate.write_all(b"complete").unwrap();
+        child.stdout = Some(read);
+        let out = child
+            .capture(
+                std::time::Instant::now() + Duration::from_secs(5),
+                Duration::from_millis(200),
+                8,
+                || false,
+            )
+            .unwrap();
+        assert_eq!(out.stdout, b"complete");
+        drop(writer);
+    }
+
     #[test]
     fn pipes_stdout_from_spawn_captured() {
         let Ok(exe) = std::env::current_exe() else {

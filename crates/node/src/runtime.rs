@@ -486,6 +486,13 @@ impl HeadlessHost {
         self.key_protection_level
     }
 
+    /// 在宿主测试中精确控制已准入但尚未运行的任务。
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub const fn workspace_git_host(&self) -> &Arc<auriga_workspace::GitHost> {
+        &self.git_host
+    }
+
     /// 返回当前绑定的本机 Owner 通道端点。
     #[must_use]
     pub const fn endpoint(&self) -> &LocalOwnerEndpoint {

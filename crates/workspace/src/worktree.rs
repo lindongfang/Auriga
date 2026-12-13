@@ -1474,17 +1474,7 @@ fn main() {{
         assert!(!is_os_pid_alive(pid), "{msg}");
     }
 
-    #[test]
-    fn wgit_per_host_search_and_dual_stream_limits() {
-        let tmp = make_temp_dir("two hosts");
-        let a = tmp.join("first git");
-        let b = tmp.join("second git");
-        for dir in [&a, &b] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        let exe = build_fake_git_exe(
-            &a,
-            r#"
+    const STREAM_PROXY: &str = r#"
  use std::io::{Read,Write};
  fn main(){
  assert_eq!(std::env::var("GIT_TERMINAL_PROMPT").unwrap(),"0");
@@ -1496,13 +1486,24 @@ fn main() {{
  let n:usize=std::env::var("SIZE").unwrap().parse().unwrap();
  let bytes=vec![b'x';n];
  if std::env::args().any(|s|s=="rev-parse"){println!("{}\n",std::env::current_dir().unwrap().display());return}
- if std::env::args().any(|s|s=="status"){print!(" M ordinary\0");return}
+ if std::env::args().any(|s|s=="status"){
+ if std::env::var_os("BAD_STATUS").is_some(){print!(" M ordinary\0?? ../invalid\0");return}
+ print!(" M ordinary\0");return}
  if std::env::args().any(|s|s=="diff"){std::process::exit(1)}
  let task=std::thread::spawn(move||std::io::stderr().write_all(&vec![b'e';n]).unwrap());
  std::io::stdout().write_all(&bytes).unwrap();task.join().unwrap();
  }
- "#,
-        );
+ "#;
+
+    #[test]
+    fn wgit_per_host_search_and_dual_stream_limits() {
+        let tmp = make_temp_dir("two hosts");
+        let a = tmp.join("first git");
+        let b = tmp.join("second git");
+        for dir in [&a, &b] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let exe = build_fake_git_exe(&a, STREAM_PROXY);
         fs::copy(&exe, b.join(exe.file_name().unwrap())).unwrap();
         for (selected, other) in [(&a, &b), (&b, &a)] {
             let host = crate::GitHost::new(ManagedProcessRegistry::new());
@@ -1531,6 +1532,17 @@ fn main() {{
             assert!(listing.changes_available);
             assert_eq!(listing.changed.len(), 1);
             assert_eq!(listing.changed[0].additions, None);
+            fs::write(tmp.join("ordinary"), "safe").unwrap();
+            let mut invalid = opts.base_env.clone();
+            invalid.insert("BAD_STATUS".into(), "yes".into());
+            for changed_only in [true, false] {
+                let bad = crate::files::WorkspaceFiles::for_operation(host.enter().unwrap())
+                    .with_environment(invalid.clone())
+                    .list_files(&tmp.to_string_lossy(), None, changed_only, 10)
+                    .unwrap();
+                assert!(!bad.changes_available && bad.changed.is_empty());
+                assert_eq!(bad.unchanged.iter().any(|p| p == "ordinary"), !changed_only);
+            }
             assert!(!other.join("invoked").exists());
             fs::remove_file(selected.join("invoked")).unwrap();
             let queued = host.enter().unwrap();
@@ -1605,6 +1617,145 @@ fn main() {{
         );
     }
 
+    const DETACH_PROXY: &str = r#"
+use std::{env,fs,path::PathBuf,process::{Command,exit}};
+fn main(){
+ let args:Vec<_>=env::args().skip(1).collect();
+ let mode=env::var("MODE").unwrap();
+ let wt=PathBuf::from(env::var_os("TARGET").unwrap());
+ let pointer=wt.join(".git");
+ let removed=std::path::Path::new("removed");
+ if args[1]=="remove" {
+    assert!(!removed.exists());
+    fs::write(removed,"yes").unwrap();
+    let text=fs::read_to_string(&pointer).unwrap();
+    let admin=PathBuf::from(text.trim().strip_prefix("gitdir: ").unwrap());
+    if mode!="pointer" && mode!="retry" {fs::rename(admin,"saved-admin").unwrap();}
+    if mode!="registration" && mode!="retry" {fs::remove_file(pointer).unwrap();}
+    if mode=="retry" {
+
+        eprintln!("Device or resource busy");exit(1)
+    }
+    return
+ }
+ if args[1]=="prune" {assert_eq!(args[2],"--dry-run");fs::write("pruned","yes").unwrap();}
+ if args[1]=="list" && mode.starts_with("initial-") {
+    fs::write("queried","yes").unwrap();
+    match mode.as_str() {
+        "initial-failure"=>exit(2),
+        "initial-overflow"=>print!("{}","x".repeat(1024*1024+1)),
+        _=>print!("worktree partial\0"),
+    }
+    return
+ }
+ if args[1]=="list" && removed.exists() {
+   if mode=="failure"{exit(2)}
+   if mode=="overflow"{print!("{}","x".repeat(1024*1024+1));return}
+   if mode=="partial"{print!("worktree invalid\0");return}
+   if !std::path::Path::new("listed").exists(){fs::write("listed","1").unwrap();}
+   else if matches!(mode.as_str(),"target"|"ancestor"|"link"|"retry"){
+      let dest=if mode=="ancestor"{wt.parent().unwrap()}else{wt.as_path()};
+      if mode=="ancestor" {fs::rename(&wt,"parked").unwrap();}
+      fs::rename(dest,"saved").unwrap();
+      if mode=="ancestor" {
+         fs::create_dir(dest).unwrap();
+         fs::rename("parked",&wt).unwrap();
+      }
+      if mode=="link" {
+        #[cfg(unix)] std::os::unix::fs::symlink(env::current_dir().unwrap().join("outside"),dest).unwrap();
+      } else {fs::create_dir_all(&wt).unwrap();}
+      fs::write(wt.join("replacement"),"safe").unwrap();
+   }
+ }
+ exit(Command::new(env::var_os("REAL_GIT").unwrap()).args(args).status().unwrap().code().unwrap());
+}"#;
+
+    #[test]
+    fn wgit_detached_residual_requires_original_and_complete_listing() {
+        let temp = make_temp_dir("detached");
+        let bin = temp.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let real = real_git_opts();
+        let git = resolve_git_executable(&real.base_env).unwrap();
+        build_fake_git_exe(&bin, DETACH_PROXY);
+        for mode in [
+            "ok",
+            "pointer",
+            "registration",
+            "failure",
+            "overflow",
+            "partial",
+            "target",
+            "ancestor",
+            "retry",
+            #[cfg(unix)]
+            "link",
+        ] {
+            let repo = temp.join(mode);
+            init_real_repo(&repo);
+            let root = temp.join(format!("root-{mode}"));
+            let wt = create_git_worktree(&repo, &root, "target", None, &real)
+                .unwrap()
+                .canonical_worktree_path;
+            let other = create_git_worktree(&repo, &root, "other", None, &real)
+                .unwrap()
+                .canonical_worktree_path;
+            fs::create_dir(repo.join("outside")).unwrap();
+            fs::write(other.join("sibling"), "safe").unwrap();
+            fs::write(wt.join("sentinel"), "safe").unwrap();
+            let mut opts = real_git_opts();
+            for (name, value) in [
+                ("PATH", bin.as_path()),
+                ("REAL_GIT", &git),
+                ("TARGET", &wt),
+                ("MODE", Path::new(mode)),
+            ] {
+                opts.base_env
+                    .insert(name.into(), value.to_string_lossy().into_owned());
+            }
+            if mode == "ok" {
+                for initial in ["initial-failure", "initial-overflow", "initial-partial"] {
+                    opts.base_env.insert("MODE".into(), initial.into());
+                    assert!(remove_git_worktree(&root, &wt, &opts).is_err());
+                    fs::remove_file(repo.join("queried")).unwrap();
+                    assert!(!repo.join("removed").exists() && !repo.join("pruned").exists());
+                    assert_eq!(fs::read(wt.join("sentinel")).unwrap(), b"safe");
+                }
+                opts.base_env.insert("MODE".into(), mode.into());
+            }
+            let result = remove_git_worktree(&root, &wt, &opts);
+            assert!(repo.join("removed").exists(), "{mode}");
+            assert_eq!(repo.join("pruned").exists(), mode == "ok", "{mode}");
+            let old = repo.join("saved");
+            let original = match mode {
+                "target" | "retry" | "link" => old.clone(),
+                _ => wt.clone(),
+            };
+            if mode == "ok" {
+                assert!(result.unwrap());
+                assert!(!wt.exists());
+            } else {
+                assert!(result.is_err(), "{mode}");
+                assert_eq!(fs::read(original.join("sentinel")).unwrap(), b"safe");
+                if matches!(mode, "ancestor" | "target" | "retry" | "link") {
+                    assert_eq!(fs::read(wt.join("replacement")).unwrap(), b"safe");
+                }
+            }
+            let sibling = if mode == "ancestor" {
+                old.join(other.file_name().unwrap())
+            } else {
+                other
+            };
+            assert_eq!(fs::read(sibling.join("sibling")).unwrap(), b"safe");
+            assert!(
+                list_git_worktrees_for_root(&repo, &real)
+                    .unwrap()
+                    .iter()
+                    .any(|row| row.branch.as_deref() == Some("other"))
+            );
+        }
+        fs::remove_dir_all(temp).unwrap();
+    }
     #[test]
     fn wgit_add_race_replace_and_prune() {
         let temp = make_temp_dir("race");

@@ -10,6 +10,7 @@
  * - 100% 贯通 `CloseGuard`、断连显式重连、`RawInspectorDrawer` 与 `RemoteNotifier` 受限分流。
  */
 
+import { createWorkspaceFilesLoader } from "./workspace-files-loader.js";
 import { promptFailure, recoveryNotice } from "./session-recovery.js";
 import {
   Show,
@@ -314,7 +315,6 @@ export function DesktopWorkbenchApp() {
   let reqCounter = 0;
   let blobCounter = 0;
   let sessionLoadSeq = 0;
-  let filesLoadSeq = 0;
   let snapshotLoadSeq = 0;
   let externalPreviewSeq = 0;
   let mounted = true;
@@ -748,23 +748,27 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  const clearWorkspaceFiles = () => {
-    filesLoadSeq++;
-    setWorkspaceFiles([]);
-    setChangesAvailable(undefined);
-    setWorkspaceFilesTruncated(false);
-    setWorkspaceFilesTotalCount(null);
-    setWorkspaceFilesError(null);
-    setLoadingWorkspaceFiles(false);
-  };
-
-  createEffect(() => {
-    const { nodeId, selectedSessionId, grantedScope } = store.state;
-    const node = store.state.nodesById[nodeId];
-    if (!selectedSessionId || !node || !canReadSessions(grantedScope) || !canReadSessions(node.grantedScope)) {
-      clearWorkspaceFiles();
-    }
-  });
+  const filesLoader = createWorkspaceFilesLoader(
+    () => {
+      const { nodeId, selectedSessionId, grantedScope } = store.state;
+      const node = store.state.nodesById[nodeId];
+      return { nodeId, sessionId: selectedSessionId ?? null,
+        readable: mounted && !!node && canReadSessions(grantedScope) && canReadSessions(node.grantedScope) };
+    },
+    (result, error) => {
+      setWorkspaceFiles(result?.files ?? []);
+      setChangesAvailable(result?.changesAvailable);
+      setWorkspaceFilesTruncated(result?.truncated ?? false);
+      setWorkspaceFilesTotalCount(result?.totalCount ?? null);
+      setWorkspaceFilesError(error ?? null);
+    },
+    (active) => {
+      if (active) setWorkspaceFilesError(null);
+      setLoadingWorkspaceFiles(active);
+    },
+  );
+  const clearWorkspaceFiles = filesLoader.clear;
+  createEffect(filesLoader.sync);
 
   const clearInspectorAndModalsOnSessionSwitch = () => {
     clearWorkspaceFiles();
@@ -790,34 +794,13 @@ export function DesktopWorkbenchApp() {
       clearWorkspaceFiles();
       return;
     }
-    const seq = ++filesLoadSeq;
-    const current = () => mounted && seq === filesLoadSeq && store.state.nodeId === nodeId &&
-      store.state.selectedSessionId === sessionId && canReadSessions(store.state.grantedScope);
-    setLoadingWorkspaceFiles(true);
-    setWorkspaceFilesError(null);
-    try {
-      const res = await t.sendCommand(nextRequestId(), "workspace_files_list", {
+    await filesLoader.load(nodeId, sessionId, () =>
+      t.sendCommand(nextRequestId(), "workspace_files_list", {
         sessionId,
         changedOnly: false,
         pathPrefix: null,
-      });
-      if (!current() || res.sessionId !== sessionId) return;
-      setChangesAvailable(res.changesAvailable);
-      setWorkspaceFiles(res.files);
-      setWorkspaceFilesTruncated(res.truncated);
-      setWorkspaceFilesTotalCount(res.totalCount ?? null);
-    } catch (err) {
-      if (!current()) return;
-      setChangesAvailable(undefined);
-      setWorkspaceFiles([]);
-      setWorkspaceFilesTruncated(false);
-      setWorkspaceFilesTotalCount(null);
-      setWorkspaceFilesError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (mounted && seq === filesLoadSeq) {
-        setLoadingWorkspaceFiles(false);
-      }
-    }
+      }),
+    );
   };
 
   const refreshLocalAdminState = async () => {
@@ -1302,6 +1285,7 @@ export function DesktopWorkbenchApp() {
     onCleanup(() => {
       alive = false;
       mounted = false;
+      filesLoader.dispose();
       snapshotLoadController?.abort();
       if (typeof window !== "undefined") {
         window.removeEventListener("online", onWindowOnline);

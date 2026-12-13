@@ -120,6 +120,8 @@ impl SpawnedManagedProcess {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let mut exit = None;
+        #[cfg(windows)]
+        let mut writers_exited = false;
         let result = (|| loop {
             if cancel() {
                 return Err(CaptureError::Cancelled);
@@ -136,6 +138,15 @@ impl SpawnedManagedProcess {
             if let Some((code, end)) = exit {
                 if self.stdout.is_none() && self.stderr.is_none() {
                     return Ok(code);
+                }
+                #[cfg(windows)]
+                {
+                    // 并行启动的非受管程序可能意外继承写端。Job 确认归零后再轮询
+                    // 一次，两路都没有剩余字节才完成，不能仅凭组长退出接受前缀。
+                    if writers_exited && !progress {
+                        return Ok(code);
+                    }
+                    writers_exited = super::is_windows_job_empty(&self.group.job);
                 }
                 if now >= end {
                     return Err(CaptureError::Timeout);

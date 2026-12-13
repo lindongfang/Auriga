@@ -2548,9 +2548,17 @@ impl SessionHub {
             (canonical_ws, probed_branch, false, None, None)
         };
 
+        let binding = self.begin_binding(&bound_ws_path).map_err(|_| {
+            if is_worktree {
+                SessionCreateError::IncompleteCleanup
+            } else {
+                SessionCreateError::WorkspaceCleaning
+            }
+        })?;
         let reservation = match self.reserve_creation(&session_id, &bound_ws_path) {
             Ok(ticket) => ticket,
             Err(err) => {
+                drop(binding);
                 self.compensate_creation(created_wt_cleanup_path.as_deref())
                     .await
                     .map_err(|()| SessionCreateError::IncompleteCleanup)?;
@@ -2583,6 +2591,7 @@ impl SessionHub {
 
         let store = Arc::clone(&self.control_store);
         let bridge = tokio::task::spawn_blocking(move || {
+            let _binding = binding;
             store.register_workspace(ws_record)?;
             store.create_session(sess_record)
         });
@@ -2601,15 +2610,15 @@ impl SessionHub {
                 });
             }
             Ok(Err(_)) => {
-                self.compensate_creation(created_wt_cleanup_path.as_deref())
-                    .await
-                    .map_err(|()| SessionCreateError::IncompleteCleanup)?;
+                if created_wt_cleanup_path.is_some() {
+                    return Err(SessionCreateError::IncompleteCleanup);
+                }
                 return Err(SessionCreateError::StoreUnavailable);
             }
             Err(_) => {
-                self.compensate_creation(created_wt_cleanup_path.as_deref())
-                    .await
-                    .map_err(|()| SessionCreateError::IncompleteCleanup)?;
+                if created_wt_cleanup_path.is_some() {
+                    return Err(SessionCreateError::IncompleteCleanup);
+                }
                 return Err(SessionCreateError::StoreTimeout);
             }
         };
@@ -2679,9 +2688,7 @@ impl SessionHub {
             return Err(ContractErrorCategory::InvalidRequest);
         }
         let canonical_ws = self.canonicalize_workspace(workspace_path)?;
-        if self.is_cleaning_workspace(&canonical_ws)? {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
+        let binding = self.begin_binding(&canonical_ws)?;
         let workspace_id = format!("ws_{:016x}", fnv1a_64(canonical_ws.as_bytes()));
         let seq = self.next_session_seq.fetch_add(1, Ordering::Relaxed);
         let candidate_session_id = format!("sess_{}_{seq}", self.allocator.host_boot_id);
@@ -2693,6 +2700,7 @@ impl SessionHub {
         let store = Arc::clone(&self.control_store);
         let bridge = tokio::task::spawn_blocking(
             move || -> Result<(SessionRecord, bool), crate::ports::control_store::ControlStoreError> {
+                let _binding=binding;
                 if let Some(existing) =
                     store.find_session_by_native_id(&workspace_id, &harness_owned, &native_owned)?
                 {
@@ -2942,13 +2950,43 @@ impl SessionHub {
             .await
     }
 
-    async fn compensate_creation(&self, created: Option<&str>) -> Result<(), ()> {
-        if let Some(path) = created
-            && !matches!(self.worktree_port.remove_worktree(path).await, Ok(true))
-        {
-            return Err(());
+    pub(crate) async fn claim_cleanup(
+        &self,
+        path: &str,
+        owner: Option<&str>,
+    ) -> Result<WorkspaceCleaningGuard, ContractErrorCategory> {
+        let guard = self.begin_cleaning_workspace(path)?;
+        let store = Arc::clone(&self.control_store);
+        let id = Self::workspace_id_for_canonical(path);
+        let sessions = tokio::task::spawn_blocking(move || store.list_sessions(true))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+        let mut found = owner.is_none();
+        for session in sessions.into_iter().filter(|s| s.workspace_id == id) {
+            if Some(session.session_id.as_str()) != owner
+                || !session.is_worktree
+                || session.worktree_cleaned
+            {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            found = true;
         }
-        Ok(())
+        if !found {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        Ok(guard)
+    }
+
+    async fn compensate_creation(&self, created: Option<&str>) -> Result<(), ()> {
+        let Some(path) = created else { return Ok(()) };
+        let _guard = self.claim_cleanup(path, None).await.map_err(|_| ())?;
+        self.shutdown_actors_for_workspace(path).await;
+        if matches!(self.worktree_port.remove_worktree(path).await, Ok(true)) {
+            Ok(())
+        } else {
+            Err(())
+        }
     }
     /// 从既有原生会话派生独立分支新会话，并支持按需挂载独立受管 Git Worktree。
     ///
@@ -3083,9 +3121,17 @@ impl SessionHub {
             )
         };
 
+        let binding = self.begin_binding(&target_ws_path).map_err(|err| {
+            if is_worktree {
+                ForkFailure::IncompleteCleanup
+            } else {
+                err.into()
+            }
+        })?;
         let reservation = match self.reserve_creation(&forked_session_id, &target_ws_path) {
             Ok(ticket) => ticket,
             Err(err) => {
+                drop(binding);
                 self.compensate_creation(created_wt_cleanup_path.as_deref())
                     .await
                     .map_err(|()| ForkFailure::IncompleteCleanup)?;
@@ -3107,6 +3153,7 @@ impl SessionHub {
         {
             Ok(native_id) => native_id,
             Err(err) => {
+                drop(binding);
                 self.compensate_creation(created_wt_cleanup_path.as_deref())
                     .await
                     .map_err(|()| ForkFailure::IncompleteCleanup)?;
@@ -3154,6 +3201,7 @@ impl SessionHub {
         };
         let store_create = Arc::clone(&self.control_store);
         let bridge = tokio::task::spawn_blocking(move || {
+            let _binding = binding;
             if let Some(ws_rec) = ws_record_opt {
                 store_create.register_workspace(ws_rec)?;
             }
@@ -3168,9 +3216,9 @@ impl SessionHub {
                 return Err(ContractErrorCategory::from(&err).into());
             }
             Ok(Err(_)) | Err(_) => {
-                self.compensate_creation(created_wt_cleanup_path.as_deref())
-                    .await
-                    .map_err(|()| ForkFailure::IncompleteCleanup)?;
+                if created_wt_cleanup_path.is_some() {
+                    return Err(ForkFailure::IncompleteCleanup);
+                }
                 return Err(ContractErrorCategory::InternalUnavailable.into());
             }
         };

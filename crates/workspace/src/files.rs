@@ -785,6 +785,12 @@ fn map_git_status_kind(x: u8, y: u8) -> Option<ChangeKind> {
     None
 }
 
+// Git 的 -z 原样输出路径。不能将无法表示的文件名静默改写为其他文件。
+fn validate_status_path(raw: &str) -> Option<()> {
+    let normalized = normalize_relative_path(raw, false).ok()?;
+    (normalized == raw.trim_end_matches('/')).then_some(())
+}
+
 fn parse_git_status_z(
     bytes: &[u8],
     repo_prefix: &str,
@@ -811,17 +817,16 @@ fn parse_git_status_z(
             return None;
         }
         let raw_path = std::str::from_utf8(&raw_rec[3..]).ok()?;
+        validate_status_path(raw_path)?;
         // `git status --porcelain=v1 -z` 对于重命名/拷贝记录后紧跟原路径（`XY new\0old\0`），需消费多余原路径段。
         if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
-            let _old_path = parts.next().filter(|p| !p.is_empty())?;
+            validate_status_path(std::str::from_utf8(parts.next()?).ok()?)?;
         }
         let kind = map_git_status_kind(x, y)?;
         let Some(after_prefix) = strip_repo_prefix(raw_path, repo_prefix) else {
             continue;
         };
-        let Ok(rel_path) = normalize_relative_path(after_prefix, false) else {
-            continue;
-        };
+        let rel_path = normalize_relative_path(after_prefix, false).ok()?;
         if has_skipped_heavy_component(&rel_path) || !matches_path_prefix(&rel_path, prefix_filter)
         {
             continue;
@@ -1121,6 +1126,12 @@ mod tests {
             b" M valid\0?? missing".as_slice(),
             b"R  new\0",
             b"R  new\0\0",
+            b" M valid\0?? ../outside\0",
+            b" M /bad\0",
+            b" M a\nb\0",
+            b" M a\tb\0",
+            b"R  new\0../old\0",
+            b"R  new\0\xff\0",
             b"Mx bad\0",
             b" M ok\0\0",
         ] {

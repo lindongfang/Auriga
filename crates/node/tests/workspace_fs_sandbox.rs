@@ -2172,6 +2172,7 @@ async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
  let cwd=std::env::current_dir().unwrap();
  let exe=std::env::current_exe().unwrap();
  std::env::set_current_dir(exe.parent().unwrap()).unwrap();
+ if args[0]=="holder" {fs::write("holder",std::process::id().to_string()).unwrap();std::thread::sleep(Duration::from_secs(20));return}
  if args[0]=="child"{verify();return}
  assert_eq!(std::env::var("GIT_OPTIONAL_LOCKS").unwrap(),"0");
  assert_eq!(std::env::var("GIT_TERMINAL_PROMPT").unwrap(),"0");
@@ -2181,7 +2182,19 @@ async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
  assert!(Command::new(&exe).arg("child").status().unwrap().success());
  fs::write(if args[0]=="-c"{"files"}else{"tree"},"denied").unwrap();
  }
+ if args[0]=="worktree" && args[1]=="add" {
+    use std::io::Write;
+    fs::OpenOptions::new().append(true).create(true).open("adds").unwrap().write_all(b"x").unwrap();
+    while !std::path::Path::new("commit").exists() {std::thread::sleep(Duration::from_millis(5));}
+ }
+ if args[0]=="-c" && args.iter().any(|v|v=="rev-parse") && std::path::Path::new("pause").exists(){
+    let label=fs::read_to_string("pause").unwrap();
+    fs::write(&label,std::process::id().to_string()).unwrap();
+    while !std::path::Path::new("continue").exists() {std::thread::sleep(Duration::from_millis(5));}
+ }
  if std::path::Path::new("block").exists(){
+ Command::new(&exe).arg("holder").spawn().unwrap();
+ while !std::path::Path::new("holder").exists(){std::thread::sleep(Duration::from_millis(5));}
  fs::write("running",std::process::id().to_string()).unwrap();
  std::thread::sleep(Duration::from_secs(20));return
  }
@@ -2242,8 +2255,35 @@ async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
             } => response,
             other => panic!("unexpected {other:?}"),
         };
+    let connect = || {
+        let mut other = LocalOwnerStream::connect(host.endpoint()).unwrap();
+        write_frame(&mut other, &hello).unwrap();
+        assert!(matches!(
+            read_frame::<_, ServerFrame>(&mut other).unwrap(),
+            ServerFrame::Welcome { .. }
+        ));
+        other
+    };
+    let wait_marker = |name: &'static str| {
+        let path = bin.join(name);
+        async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Ok(text) = fs::read_to_string(&path)
+                        && !text.is_empty()
+                    {
+                        break text;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let mut writer = connect();
     send(
-        &mut stream,
+        &mut writer,
         "create",
         CommandPayload::SessionCreate(SessionCreateParams {
             workspace_path: repo.to_string_lossy().into_owned(),
@@ -2257,9 +2297,33 @@ async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
             session_options: std::collections::BTreeMap::new(),
         }),
     );
-    let CommandResponse::SessionCreate(created) = response(&mut stream) else {
-        panic!()
-    };
+    assert_eq!(wait_marker("adds").await, "x");
+    drop(writer);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    fs::write(bin.join("commit"), "ok").unwrap();
+    let created = tokio::time::timeout(Duration::from_secs(8), async {
+        for i in 0..100 {
+            send(
+                &mut stream,
+                &format!("poll-{i}"),
+                CommandPayload::SessionList(SessionListParams {
+                    include_archived: true,
+                }),
+            );
+            let CommandResponse::SessionList(mut result) = response(&mut stream) else {
+                panic!()
+            };
+            if let Some(summary) = result.sessions.pop() {
+                assert!(result.sessions.is_empty());
+                return summary;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        panic!("write did not complete")
+    })
+    .await
+    .unwrap();
+    assert_eq!(fs::read(bin.join("adds")).unwrap(), b"x");
     let list = CommandPayload::WorkspaceFilesList(WorkspaceFilesListParams {
         session_id: created.session_id.clone(),
         changed_only: false,
@@ -2272,6 +2336,29 @@ async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
     assert_eq!(files.changes_available, Some(true));
     assert!(files.files.iter().any(|f| f.path == "ordinary"));
     assert!(bin.join("files").exists() && bin.join("tree").exists());
+    let mut cancelled = connect();
+    fs::write(bin.join("pause"), "first").unwrap();
+    send(&mut cancelled, "cancelled", list.clone());
+    let first = wait_marker("first").await.parse::<u32>().unwrap();
+    fs::write(bin.join("pause"), "second").unwrap();
+    send(&mut stream, "survives", list.clone());
+    let second = wait_marker("second").await.parse::<u32>().unwrap();
+    assert!(host.process_registry().is_pid_managed(first));
+    drop(cancelled);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while host.process_registry().is_pid_managed(first) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!support::live_os_process_ids().unwrap().contains(&first));
+    assert!(host.process_registry().is_pid_managed(second));
+    fs::write(bin.join("continue"), "ok").unwrap();
+    assert!(
+        matches!(response(&mut stream),CommandResponse::WorkspaceFilesList(files) if files.changes_available==Some(true))
+    );
+    let queued = host.workspace_git_host().enter().unwrap();
     fs::write(bin.join("block"), "").unwrap();
     send(&mut stream, "pending", list);
     let pid = tokio::time::timeout(Duration::from_secs(5), async {
@@ -2296,10 +2383,30 @@ async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
         }
     });
     let start = Instant::now();
-    tokio::time::timeout(Duration::from_secs(6), host.shutdown())
+    let holder = wait_marker("holder").await.parse::<u32>().unwrap();
+    assert!(host.process_registry().is_pid_managed(holder));
+    let shutdown = async {
+        tokio::join!(host.shutdown(), async {
+            while host.workspace_git_host().enter().is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            fs::remove_file(bin.join("files")).unwrap();
+            let files = auriga_workspace::files::WorkspaceFiles::for_operation(queued)
+                .with_environment([("PATH".into(), bin.to_string_lossy().into_owned())].into());
+            assert!(
+                !files
+                    .list_files(&repo.to_string_lossy(), None, true, 1)
+                    .unwrap()
+                    .changes_available
+            );
+            assert!(!bin.join("files").exists());
+        });
+    };
+    tokio::time::timeout(Duration::from_secs(6), shutdown)
         .await
         .unwrap();
     reader.await.unwrap();
+    assert!(!support::live_os_process_ids().unwrap().contains(&holder));
     assert!(start.elapsed() < Duration::from_secs(5));
     assert!(!support::live_os_process_ids().unwrap().contains(&pid));
     assert!(!host.process_registry().is_pid_managed(pid));
