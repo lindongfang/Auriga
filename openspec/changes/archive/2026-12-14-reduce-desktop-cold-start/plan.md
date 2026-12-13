@@ -35,7 +35,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Platform] 启动回收 [Lens-Security] 身份隔离 | 独立核验与高危闭环 | passed | startreview R1 零发现，starttest PV1 通过，基线 a9dea76a |
-| 集成交付门禁 | 独立 reviewer | [Lens-Platform] 启动回收 [Lens-Security] 身份隔离 | 独立核验与高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Platform] 启动回收 [Lens-Security] 身份隔离 | 独立核验与高危闭环 | passed | startreview R1 零发现，starttest 验收通过，d5a3418458704b7b5e3af59bde9e009bd9e40e0a |
 
 ## Main E2E
 
@@ -60,3 +60,5 @@ a9dea76a 的 PV3 失败，冷启动中位数 1685/1786 ms，热附着 22 ms。�
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| DCS-001 | 主会话 | d5a3418458704b7b5e3af59bde9e009bd9e40e0a | passed | 主会话在提交前使用本次产品代码运行 PV3，starttest 与 startreview 复核 testing/runs/vue-startup-short.json 数值，未独立复跑，样本本身无版本字段。 |
+| DCS-002、DCS-003、DCS-004 | starttest | d5a3418458704b7b5e3af59bde9e009bd9e40e0a | passed | PV1、PV2 共 9 项启动与桌面测试通过，Windows 未见进程残留。 |
