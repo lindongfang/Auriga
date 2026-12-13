@@ -5,6 +5,10 @@ import { onBeforeMount } from "vue";
 const props = defineProps<{ title: string; nested?: boolean; wide?: boolean; returnTo?: HTMLElement | null }>();
 defineEmits<{ cancel: [] }>();
 let opener: HTMLElement | null;
+function guardComposition(event: KeyboardEvent) {
+  // 保留输入法取消候选词的默认行为，阻止事件到达窗口上的弹窗退出监听器。
+  if (event.isComposing || event.keyCode === 229) event.stopPropagation();
+}
 onBeforeMount(() => { opener = props.returnTo ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null); });
 </script>
 
@@ -12,15 +16,17 @@ onBeforeMount(() => { opener = props.returnTo ?? (document.activeElement instanc
   <DialogRoot :open="true" @update:open="!$event && $emit('cancel')">
     <DialogPortal>
       <DialogOverlay class="backdrop" :class="{ nested }" />
-      <DialogContent class="modal" :class="{ wide }" :aria-describedby="undefined" @close-auto-focus.prevent="opener?.focus()">
+      <DialogContent class="modal" :class="{ wide }" :aria-describedby="undefined"
+                     @close-auto-focus.prevent="opener?.focus()">
         <DialogTitle>{{ title }}</DialogTitle>
-        <slot />
+        <div class="content" @keydown.esc="guardComposition"><slot /></div>
       </DialogContent>
     </DialogPortal>
   </DialogRoot>
 </template>
 
 <style scoped>
+.content { display: contents; }
 .backdrop { position: fixed; inset: 0; background: var(--mask); z-index: var(--level-shade); }
 .modal {
   position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);

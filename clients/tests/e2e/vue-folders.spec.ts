@@ -208,6 +208,13 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(manage("仅通知")).toHaveCount(0);
     await open("本机");
     await start();
+    const name = page.getByLabel("文件夹名称");
+    await name.fill("草稿");
+    for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+      await name.dispatchEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...flags });
+      await expect(name).toHaveValue("草稿");
+      await expect(name).toBeFocused();
+    }
     await esc();
     await expect(button("新建文件夹")).toBeFocused();
     await esc();
