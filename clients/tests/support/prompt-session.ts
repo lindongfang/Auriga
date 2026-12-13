@@ -1,20 +1,29 @@
 import { expect, type Page } from "@playwright/test";
 
-export async function open(page: Page, review = false) {
+export async function open(page: Page, review = false, context = false) {
   const errors: string[] = [];
   page.on("console", msg => { if (msg.type() === "error") errors.push(msg.type()); });
   page.on("pageerror", e => errors.push(e.name));
-  await page.addInitScript((supportsReview: boolean) => {
+  await page.addInitScript(({ supportsReview, context }: { supportsReview: boolean; context: boolean }) => {
     const handlers = new Map<number, (payload: unknown) => void>();
     const events = new Map<string, number>();
     const commands: { action: string; payload: { sessionId?: string; attachmentBlobIds?: string[]; text?: string } }[] = [];
     const uploads: string[] = [];
     let watch = "", stream = "", revision = 0;
+    const items = context ? ["cancelled_queued", "queued"].map((promptStatus, i) => ({
+      kind: "user_prompt", turnIndex: i + 1, itemKey: "p" + i, promptStatus, isComplete: true,
+      text: i ? "queued" : " first\nsecond ", attachments: [{ name: "old.txt" }],
+      stamp: { generation: "g", anchorSeq: i + 1, eventSeq: i + 1 },
+    })) : [];
     const row = { sessionId: "s", title: "Test", isRunning: false, generation: "g",
       capabilities: { supportsReview, supportsImageAttachments: true, supportsSteer: true } };
     const deliver = (payload: object) => handlers.get(events.get("auriga://server-frame")!)!({ payload });
     let ack = "";
     Object.assign(window, {
+      contextUpdate(change: object) {
+        deliver({ type: "watch_update", subscriptionId: watch, revision: ++revision,
+          state: { topic: "sessions_summary", snapshot: [{ ...row, ...change }] } });
+      },
       reviewEvent(event: string) {
         if (event === "confirm" || event === "reject") {
           deliver({ type: "command_result", requestId: ack, outcome: event === "confirm"
@@ -62,8 +71,9 @@ export async function open(page: Page, review = false) {
           const { action } = f.command;
           if (action === "session_review") { ack = f.requestId; return; }
           const data = action === "session_list" ? { sessions: [row] }
-            : action === "session_history_page" ? { sessionId: "s", generation: "g", items: [],
-              persistedWatermarkSeq: 0, nextCursorTurn: null, hasWriteGap: false }
+            : action === "harness_config_list" ? { harnesses: [{ harnessId: "test", enabled: true }] }
+            : action === "session_history_page" ? { sessionId: "s", generation: "g", items,
+              persistedWatermarkSeq: items.length, nextCursorTurn: null, hasWriteGap: false }
             : action === "session_subagents_list" ? { sessionId: "s", generation: "g", subagents: [] }
             : action === "workspace_files_list" ? { sessionId: "s", files: [{ path: "folder/" + "a".repeat(130) + ".ts" }] }
             : action === "session_prompt" ? { sessionId: "s", runId: "run" } : { accepted: true };
@@ -79,7 +89,7 @@ export async function open(page: Page, review = false) {
         return { commands, uploads };
       },
     });
-  }, review);
+  }, { supportsReview: review, context });
   const probe = (n = -1) => page.evaluate(k => (window as Window & { prompts: (x: number) =>
     { commands: { action: string; payload: { attachmentBlobIds?: string[]; text?: string; blobId?: string } }[];
       uploads: string[] } }).prompts(k), n);

@@ -128,23 +128,26 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
         return ack.sessionId === sessionId;
       });
     },
-    async submit(sessionId: string, content: { effort?: string; text: string; attachmentBlobIds: string[] } | null) {
+    async submit(sessionId: string, content: { effort?: string; text: string; attachmentBlobIds: string[] } | null):
+      Promise<{ result: "accepted" | "rejected" | "unknown"; notice?: string }> {
       try {
         if (content) {
           const result = await manager.sendCommand(nodeId, id(), "session_prompt", { sessionId, ...content });
-          if (result.sessionId !== sessionId || !result.runId) return "unknown";
+          if (result.sessionId !== sessionId || !result.runId) return { result: "unknown" };
         } else {
           const result = await manager.sendCommand(nodeId, id(), "session_cancel", { sessionId });
-          if (result.accepted !== true) return result.accepted === false ? "rejected" : "unknown";
+          if (result.accepted !== true) return { result: result.accepted === false ? "rejected" : "unknown" };
         }
-        return "accepted";
+        return { result: "accepted" };
       } catch (error) {
         // 错配响应也可能由本地传输层归为协议不兼容，无法据此判定宿主拒绝。
-        return error instanceof ContractCommandError && [
+        if (!(error instanceof ContractCommandError)) return { result: "unknown" };
+        const rejected = [
           "unauthorized", "invalid_request", "capability_unsupported", "harness_auth_required",
           "harness_tos_restricted", "harness_quota_exhausted",
-        ].includes(error.category)
-          ? "rejected" : "unknown";
+        ].includes(error.category);
+        const notice = content ? promptNotice(error) : "";
+        return { result: rejected ? "rejected" : "unknown", notice };
       }
     },
     follow(sessionId: string, handlers: Pick<StreamWithRecoveryOptions,
@@ -238,8 +241,22 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
   };
 }
 
-export function summary({ sessionId, isWorktree, worktreePath, worktreeCleaned, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode }: SessionSummary) {
+function promptNotice(error: ContractCommandError) {
+  const known = [
+    "当前工具不支持会话恢复，原会话已结束。请新建会话继续使用，历史记录仍可查看。",
+    "本次会话恢复失败，请稍后重试原会话。",
+    "Harness 凭证未认证 (401)",
+    "Harness 触发服务条款或账号限制 (403/ToS)",
+    "Harness 触发配额或速率上限 (429)",
+    "提交提示词失败",
+  ];
+  return known.find(text => text === error.publicMessage) ?? "";
+}
+
+export function summary({ idleWarning, sessionId, isWorktree, worktreePath, worktreeCleaned, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode }: SessionSummary) {
   return { sessionId, isWorktree, worktreePath, worktreeCleaned, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, model, permissionMode,
+    ...(isRunning && idleWarning && { idleSecs: idleWarning.idleSecs }),
+    ...(capabilities?.supportsNativeResume === true && { supportsNativeResume: true }),
     ...(capabilities?.supportsRevert === true && { supportsRevert: true }),
     ...(capabilities?.supportsFork === true && { supportsFork: true }),
     ...(capabilities?.supportsReview === true && { supportsReview: true }), options: options(capabilities), images: capabilities?.supportsImageAttachments };

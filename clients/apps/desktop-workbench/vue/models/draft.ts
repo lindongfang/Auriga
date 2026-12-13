@@ -6,7 +6,7 @@ export interface SavedDraft { revisionText?: string; text: string; references: s
 
 export function draft(row: SessionRow, saved?: SavedDraft) {
   return shallowReactive({
-    revisionText: saved?.revisionText ?? "", reverting: false,
+    refillCount: 0, revisionText: saved?.revisionText ?? "", reverting: false,
     row, effort: "", configuring: false, text: saved?.text ?? "", references: saved?.references ?? [],
     attachments: [] as Attachment[], uploading: 0, pending: false, disposed: false,
     paths: null as string[] | null, truncated: false, loading: false,

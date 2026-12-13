@@ -1,3 +1,4 @@
+import type { Message } from "../models";
 import { revisionActions } from "./revision";
 import { reviewTarget, type ReviewForm } from "../shared/native-review";
 import { checkAttachment } from "../shared/external";
@@ -17,6 +18,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
   let visible = false;
   let listing: Promise<void> | undefined;
   let dispatched = false;
+  let stopping = false;
   let reviewing = false;
 
   function files() {
@@ -145,9 +147,13 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     } finally { state.configuring = false; }
   }
 
-  async function submit() {
-    if (!check()) return;
-    const send = state.filled;
+  function canInterrupt() {
+    return visible && ready() && !state.uploading && state.row.isRunning && state.row.idleSecs != null;
+  }
+
+  async function submit(stopOnly = false) {
+    if (stopOnly ? !canInterrupt() : !check()) return;
+    const send = !stopOnly && state.filled;
     state.notice = "";
     if (send && /(^|\s)@/.test(state.text) && !state.paths) {
       state.pending = true;
@@ -157,10 +163,11 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     }
     const text = compose(state.text, state.references, state.paths ?? [], state.truncated);
     // 普通 session_prompt 要求非空正文。外部接管不走此路径。
-    const attachmentBlobIds = state.attachments.map(a => a.blobId);
+    const attachmentBlobIds = send ? state.attachments.map(a => a.blobId) : [];
     state.pending = true;
-    dispatched = true;
-    const result = await api.submit(id, send ? {
+    dispatched = send;
+    stopping = !send;
+    const { result, notice } = await api.submit(id, send ? {
       text: text.trim() ? text : "已附加 " + attachmentBlobIds.length + " 个附件",
       attachmentBlobIds,
       ...(state.effort && state.row.options?.efforts.includes(state.effort) ? { effort: state.effort } : {}),
@@ -170,13 +177,13 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
       return;
     }
     state.pending = false;
-    dispatched = false;
+    dispatched = stopping = false;
     if (result === "rejected") {
-      state.notice = "宿主拒绝了操作，请核对会话状态。";
+      state.notice = notice || "宿主拒绝了操作，请核对会话状态。";
     } else if (result === "unknown") {
       state.uncertain = true;
-      state.notice = uncertain;
-      state.attachments = [];
+      state.notice = send ? (notice ? notice + " " : "") + uncertain : "停止结果未知，请先核对会话记录。";
+      if (send) state.attachments = [];
     } else if (send) {
       state.text = "";
       state.references = [];
@@ -186,8 +193,21 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     } else state.notice = "已请求停止";
   }
 
+  function canRefill(item: Message) {
+    return visible && ready() && !state.uploading && !state.text && !state.filled && !state.revisionText &&
+      item.kind === "user_prompt" && item.subagentSessionId == null && item.promptStatus === "cancelled_queued" &&
+      !!item.text.trim() && feed.model.index.read(null, item.itemKey).item === item;
+  }
+
+  function refill(item: Message) {
+    if (!canRefill(item)) return;
+    state.text = item.text;
+    state.notice = "已放回正文，如需附件请重新选择。";
+    state.refillCount++;
+  }
+
   const revision = revisionActions(state, api, () => visible ? feed : undefined, feeds, follow);
-  return { state, revision, submit, files, attach, configure, configurable, review, reviewBlock,
+  return { state, revision, canRefill, refill, canInterrupt, submit, files, attach, configure, configurable, review, reviewBlock,
     effort(value: string) {
       if (ready() && (!value || state.row.options?.efforts.includes(value))) state.effort = value;
     },
@@ -226,7 +246,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     dispose(): SavedDraft {
       state.disposed = true;
       if (!dispatched) state.attachments.forEach(a => release(a.blobId));
-      const unknown = state.reverting || reviewing || dispatched || state.uncertain;
+      const unknown = state.reverting || reviewing || stopping || dispatched || state.uncertain;
       return { revisionText: state.revisionText, text: state.text, references: state.references, uncertain: unknown,
         notice: unknown ? uncertain : state.attachments.length || state.uploading ? "连接已变更，请重新选择附件。" : "" };
     },

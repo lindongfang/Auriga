@@ -79,7 +79,7 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
       }
       target.row = state.row;
       state.notice = "回退已确认，正在重新发送…";
-      const result = await api.submit(id, { text, attachmentBlobIds: [],
+      const { result } = await api.submit(id, { text, attachmentBlobIds: [],
         ...(effort && state.row.options?.efforts.includes(effort) ? { effort } : {}) });
       if (state.disposed) return true;
       if (result === "rejected") state.notice = "回退已完成，重新发送被拒绝。";

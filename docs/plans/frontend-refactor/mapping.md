@@ -72,7 +72,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 | [工具摘要、分页、审批与取消排队徽标](../../../openspec/specs/desktop-workbench/spec.md#L18) | `components/timeline` | `timeline` | 重写 | 003、004、006、018 | [timeline-cards-and-density](../../../clients/tests/unit/timeline-cards-and-density.test.ts) | [取消徽标与消息操作](../../../clients/tests/e2e/vue-messages.spec.ts) 合成验证 | 待核对工具摘要覆盖，审批另见 VGAT |
 | [安全渲染、流式代码与表格](../../../openspec/specs/desktop-workbench/spec.md#L159) | `MarkdownContent` | `ui/content` | 重写 | 023 | [markdown-renderer](../../../clients/tests/unit/markdown-renderer.test.ts) | [安全 Markdown 与代码复制](../../../clients/tests/e2e/vue-timeline.spec.ts) 合成验证 | 待核对实机剪贴板 |
 | [四档密度、提问、审批与清单](../../../openspec/specs/desktop-workbench/spec.md#L169) | `TimelineView` | `timeline/cards` | 重写 | 023、024、046 | [conversation-timeline](../../../clients/tests/e2e/conversation-timeline.spec.ts) | [提问与审批](../../../clients/tests/e2e/vue-gates.spec.ts) 合成验证 | 待核对完整密度及清单对照，另见 VAPP、VSTG |
-| [顶栏、待介入定位与历史锚点](../../../openspec/specs/desktop-workbench/spec.md#L188) | `ConversationCanvas、PendingAttentionBar` | `conversation` | 重写 | 024、046 | [conversation-canvas](../../../clients/tests/unit/conversation-canvas.test.ts) | [锚点与待办定位](../../../clients/tests/e2e/vue-appearance.spec.ts) 合成验证 | 待核对顶栏目录与分支信息 |
+| [顶栏、待介入定位与历史锚点](../../../openspec/specs/desktop-workbench/spec.md#L188) | `ConversationCanvas、PendingAttentionBar` | `conversation` | 重写 | 024、046 | [conversation-canvas](../../../clients/tests/unit/conversation-canvas.test.ts) | [锚点与待办定位](../../../clients/tests/e2e/vue-appearance.spec.ts) 合成验证 | [顶栏与静默](../../../clients/tests/e2e/vue-context.spec.ts) 合成验证 |
 | [网页授权确认与未知请求只读提示](../../../openspec/specs/desktop-workbench/spec.md#L370) | `components/timeline` | `timeline/cards` | 重写 | 047 | [conversation-timeline](../../../clients/tests/e2e/conversation-timeline.spec.ts) | [VGAT-006](../../../clients/tests/e2e/vue-gates.spec.ts) | 待核对 |
 
 ## 协作区、设置与运维
@@ -105,7 +105,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 2026-12-13 对照旧端与候选的 43 行迁移清单。各行记录已覆盖的局部场景和后续复核范围，不将测试文件存在视作功能等价。此次对照以 `1b9012a4` 为基线，包含 `complete-vue-settings` 的新增项。
 
 - **接口覆盖**。从[客户端合同](../../../clients/packages/contract-client/src/generated/contract.ts)提取 46 个命令名，分别核对旧端源码（排除 mock 和 preview）与[候选桥](../../../clients/apps/desktop-workbench/vue/backend/)中的字符串引用。旧端命中 43 个，候选命中 42 个。仅旧端引用的 `session_steer` 已按[输入差异](differences.md)退出。两端均未直接引用 `device_approve`、`push_target_register`、`push_target_unregister`。命令名核对不能证明权限、数据、交互或实际派发等价。
-- **优先补齐**。普通输入失败已保稿，需要按[恢复规格](../../../openspec/specs/desktop-workbench/spec.md#L407)区分原生恢复声明、实际结果与历史可读性。继续核对长静默软提示、顶栏目录和分支信息、已取消排队消息的草稿回填，以及用户消息中引用的可点击定位。当前编辑重发仅针对可回退的已派发消息。
+- **会话上下文**。[VCTX-001 至 004](../../../clients/tests/e2e/vue-context.spec.ts)与[状态测试](../../../clients/tests/unit/vue-context.test.ts)覆盖[原生恢复](../../../openspec/specs/desktop-workbench/spec.md#L407)、静默提醒、顶栏详情与取消排队后的正文回填。仍需核对用户消息中引用的可点击定位。
 - **设置**。[工作台页](../../../clients/apps/desktop-workbench/vue/features/settings/WorkbenchPanel.vue)已承接旧会话策略、快捷键及候选版本摘要。[VSET-001 至 003](../../../clients/tests/e2e/vue-settings.spec.ts)验证当前窗口内新建预选、面板切换与受限角色。桌面通知、免打扰、系统授权、防休眠尚无宿主控制接口，全局用量没有完整来源。网关的通知角色与推送绑定摘要不代表本机可弹出系统通知。
 - **切换条件**。保留 SolidJS 生产入口与旧回归。需补偏好迁移决策、真实驱动、Windows / macOS / Linux 原生窗口、性能与版本回退证据，再逐模块清退旧代码。
 

@@ -46,6 +46,7 @@ function selectDriver(driver: string) {
       <p>{{ node.label }}<template v-if="target"> · {{ target.title || "未命名会话" }}（{{ target.sessionId }}）</template></p>
       <p v-if="editor.error" role="alert">{{ editor.error }}</p>
       <template v-if="creating">
+        <p>临时会话仅在原上下文存续时可续聊，空闲回收或退出后可能需要新建，历史仍可查看。</p>
         <p v-if="fork">派生当前会话 · {{ form.path }}</p>
         <div v-else class="path">
           <label>工作目录<input v-model="form.path" placeholder="~/ 或绝对路径" required autocomplete="off" :disabled="s.submitting" /></label>

@@ -5,7 +5,7 @@ import CommandCenter from "./CommandCenter.vue";
 import { filters } from "../shared/sidebar";
 import { sidebar } from "./sidebar";
 import { Pin, ChevronDown, ChevronRight, Search, Settings, ArrowLeft, Archive, Files, Bot, ListChecks, Palette, Folder, PanelRight, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
-import { SessionEditor, ExternalBrowser, type Management } from "../features/sessions";
+import { SessionContext, SessionEditor, ExternalBrowser, type Management } from "../features/sessions";
 import type { DirectoryNode } from "../shared/directory";
 import { TimelineReader } from "../features/timeline";
 import { ComposerDock, ReviewDialog } from "../features/conversation";
@@ -287,6 +287,8 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
         <template v-else-if="s.selected">
           <header>
             <button aria-label="返回列表" :disabled="s.submitting" @click="actions.back"><ArrowLeft /></button>
+            <SessionContext :key="JSON.stringify([s.selected.sessionId, s.selected.generation])" :row="s.selected"
+                            :forkable="forkable" @fork="openEditor('fork', $event ?? null)" />
             <strong>{{ s.selected.title || "未命名会话" }}</strong>
             <button aria-label="命令中心" :title="shortcut" :disabled="!canOpen" @click="openCommands"><Search />{{ shortcut }}</button>
             <button v-if="width < 640" aria-label="打开协作区" @click="showStage('任务', $event.currentTarget)"><PanelRight /></button>
@@ -309,6 +311,12 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
             <p v-if="s.readError" role="alert">历史读取失败或版本已变化，请重新读取。</p>
             <p v-else-if="s.timeline.mode === 'gap' || s.timeline.mode === 'interrupted'" role="alert">时间线同步中断，内容可能不完整，请重新读取。</p>
             <p v-if="s.history?.hasWriteGap" role="alert">历史存在写入缺口，部分内容可能缺失。</p>
+            <p v-if="!s.archived" class="recovery">{{ s.selected.supportsNativeResume ?
+              "工具声明支持原生恢复" : "恢复能力未知，临时会话回收或退出后可能需新建" }}</p>
+            <p v-if="actions.turn && s.selected.isRunning && s.selected.idleSecs != null" class="idle" role="status">
+              已 {{ s.selected.idleSecs }} 秒无响应
+              <button :disabled="!actions.turn.canInterrupt()" @click="actions.turn.submit(true)">中断本轮</button>
+            </p>
             <TimelineReader :turn="actions.turn" :revision-block="revisionBlock" :model="s.selected.model"
                             :forkable="forkable && !!s.selected.supportsFork" @fork="openEditor('fork', $event)" :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
                             @inspect="(key, origin) => showStage('消息数据', origin, key)" @earlier="actions.read(s.selected, true)" />
@@ -380,6 +388,9 @@ p { padding: 8px 4px; }
 .meta { flex-wrap: wrap; justify-content: space-between; border-bottom: 1px solid var(--divider); }
 .empty { display: grid; margin: auto; justify-items: center; gap: 12px; }
 input { display: block; width: 100%; margin-top: 6px; border: 1px solid var(--divider); border-radius: 6px; padding: 8px; }
+.recovery { font-size: 12px; }
+.idle { display: flex; align-items: center; color: var(--warning); }
+.idle button { text-decoration: underline; }
 .detail-warning { display: none; }
 @media (max-width: 808px) {
   .workspace { display: block; }

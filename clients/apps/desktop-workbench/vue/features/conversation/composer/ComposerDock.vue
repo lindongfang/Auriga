@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { ArrowUp, AtSign, ListPlus, Paperclip, Square, X } from "@lucide/vue";
 import RunOptions from "./RunOptions.vue";
 import type { Turn } from "../../../actions/turn";
@@ -8,6 +8,7 @@ const props = defineProps<{ turn: Turn; ready: boolean }>();
 defineEmits<{ locate: [path: string, target: EventTarget | null] }>();
 const s = props.turn.state;
 const input = ref<HTMLTextAreaElement>();
+watch(() => s.refillCount, () => input.value?.focus(), { flush: "post" });
 const picker = ref<HTMLInputElement>();
 const query = ref<{ start: number; end: number; value: string }>();
 const index = ref(0);

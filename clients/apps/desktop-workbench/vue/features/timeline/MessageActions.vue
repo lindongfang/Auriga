@@ -67,6 +67,10 @@ function submit() {
     <time v-if="user && stamp">{{ stamp }}</time>
     <span v-if="!user && model">{{ model }}</span>
     <button v-if="item.text" aria-label="复制消息" title="复制消息" @click="copy"><Copy /></button>
+    <button v-if="turn && user && item.subagentSessionId == null && item.promptStatus === 'cancelled_queued' && item.text.trim()"
+            :disabled="!turn.canRefill(item)" aria-label="重新编辑未发送消息" @click="turn.refill(item)">
+      <Pencil />放回输入框
+    </button>
     <button v-if="editable(item) && revisionBlock != null" ref="trigger"
             :title="revisionBlock || '重新编辑'" :disabled="!!revisionBlock" @click="edit"><Pencil />重新编辑</button>
     <button v-if="!user && forkable" @click="$emit('fork', $event.currentTarget)">派生当前会话</button>
