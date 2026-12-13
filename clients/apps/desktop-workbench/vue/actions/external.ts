@@ -3,11 +3,14 @@ import type { Generation } from "../models/timeline";
 import { externalState } from "../models/external";
 import { checkAttachment, type NativeRow } from "../shared/external";
 
+// 同一连接可多次进入管理视图。写命令的生命周期独立于预览窗口。
+const operations = new WeakMap<SessionApi, { inFlight: Set<string>; adopted: Map<string, string> }>();
+
 export function externalActions(api: SessionApi, available: (path: string) => boolean,
   activate: (id: string, generation: NonNullable<Generation>, target: NativeRow) => Promise<boolean>) {
   const state = externalState();
-  const inFlight = new Set<string>();
-  const adopted = new Map<string, string>();
+  if (!operations.has(api)) operations.set(api, { inFlight: new Set(), adopted: new Map() });
+  const { inFlight, adopted } = operations.get(api)!;
   const key = (row: NativeRow) => JSON.stringify([row.workspacePath, row.harnessId, row.nativeSessionId]);
   let version = 0;
   let disposed = false;
@@ -132,13 +135,14 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
     state.notice = "";
     try {
       const result = await api.adopt(target, send ? state.text : null, ids, state.effort);
-      if (!current(ticket)) {
-        if (!result) ids.forEach(id => release(id, ticket));
+      if (!result) {
+        if (current(ticket)) state.notice = "宿主拒绝接管，请检查权限与驱动支持";
+        else ids.forEach(id => release(id, ticket));
         return;
       }
-      if (!result) { state.notice = "宿主拒绝接管，请检查权限与驱动支持"; return; }
       if (!result.sessionId || !result.generation || (send && !result.runId)) throw new Error();
-      adopted.set(key(target), result.sessionId);
+      adopted.set(operation, result.sessionId);
+      if (!current(ticket)) return;
       state.attachments = [];
       state.uncertain = true;
       state.notice = "已接管，请刷新列表核对会话";

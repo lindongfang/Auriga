@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { sessionActions } from "../../apps/desktop-workbench/vue/actions/management";
 import { setup, row, tick, side, history } from "../support/session-bridge";
 
 const workspacePath = "/repo", harnessId = "custom";
@@ -79,6 +80,38 @@ it.each(["remove", "exit", "late"])("VEXT-002 临时附件仅经所属连接释�
   expect(f.payloads("blob_lease_release")).toHaveLength(1);
   f.reply("blob_lease_release", { accepted: true });
   f.dispose();
+});
+
+it.each(["close", "dispose", "reject"])("VEXT-003 重开预览保留连接内接管记录 %s", async kind => {
+  const f = await fixture();
+  await f.preview();
+  const first = f.ext.adopt(false);
+  const api = f.directory.sessions("R", f.node().epoch)!;
+  if (kind === "close") f.actions.back();
+  else f.actions.dispose();
+  const next = kind === "close" ? f.actions : sessionActions("R", api, () => f.node().sessions);
+  const browsing = next.browse(workspacePath);
+  f.reply("harness_config_list", { harnesses: [driver] });
+  await tick();
+  f.reply("external_sessions_list", page);
+  await browsing;
+  const ext = next.external;
+  const preview = ext.preview(ext.state.rows[0]!);
+  f.reply("external_session_preview", { nativeSessionId: "native", items: [], truncated: false });
+  await preview;
+  const attempt = ext.adopt(false);
+  expect(f.payloads("external_session_prompt")).toHaveLength(1);
+  await attempt;
+  f.reply("external_session_prompt", { sessionId: "adopted", generation: "g" }, kind === "reject");
+  await first;
+  expect(next.state.selected).toBeNull();
+  expect(ext.state.selected?.nativeSessionId).toBe("native");
+  const retry = ext.adopt(false);
+  expect(f.payloads("external_session_prompt")).toHaveLength(kind === "reject" ? 2 : 1);
+  if (kind === "reject") f.reply("external_session_prompt", {}, true);
+  await retry;
+  next.dispose();
+  f.dispose(true);
 });
 
 it("VEXT-003 切走后收到明确拒绝，释放原批次附件", async () => {
