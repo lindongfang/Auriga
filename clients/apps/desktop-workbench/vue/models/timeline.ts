@@ -9,6 +9,8 @@ export function timeline(nodeId: string, sessionId: string) {
   return shallowReactive({
     index: new TimelineIndex(nodeId, sessionId),
     history: null as History | null,
+    emptyFor: null as string | null,
+    get displayGeneration(): string | null { return this.index.generation ?? this.emptyFor; },
     reading: false,
     readError: false,
     mode: "snapshot" as "snapshot" | "following" | "recovering" | "interrupted" | "gap",

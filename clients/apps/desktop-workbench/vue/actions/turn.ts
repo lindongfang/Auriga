@@ -84,7 +84,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
 
   function ready() {
     return !state.locked && api.valid() && !feed.disposed && !!feed.model.history &&
-      feed.model.index.generation === state.row.generation && ["snapshot", "following"].includes(feed.model.mode);
+      feed.model.displayGeneration === state.row.generation && ["snapshot", "following"].includes(feed.model.mode);
   }
 
   function configurable() {

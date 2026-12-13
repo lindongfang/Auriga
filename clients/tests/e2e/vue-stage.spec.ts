@@ -14,6 +14,7 @@ async function candidate(page: Page) {
       { sessionId: "a", title: "Atlas", generation: "g", isRunning: true },
       { sessionId: "b", title: "Paper", generation: "g", isRunning: false, pendingApprovals: 1 },
     ];
+    let generation = "g";
     let watch = "", stream = "", seq = 4, starts = 0;
     const calls: string[] = [];
     const plan = (text: string) => ({ items: [{ id: "t", text, status: "in_progress" }] });
@@ -27,6 +28,10 @@ async function candidate(page: Page) {
     const deliver = (frame: object) => emit("server-frame", frame);
     Object.assign(window, {
       stageProbe(mode: string) {
+        if (mode === "reset") {
+          generation = "other";
+          deliver({ type: "stream_reset", subscriptionId: stream, generation });
+        }
         if (mode === "generation") deliver({ type: "watch_update", subscriptionId: watch, revision: 2,
           state: { topic: "sessions_summary", snapshot: rows.map(r => ({ ...r, generation: "other" })) } });
         if (mode === "append") {
@@ -70,10 +75,17 @@ async function candidate(page: Page) {
           const { action, payload } = f.command;
           calls.push(action);
           const sessionId = payload.sessionId;
+          const gen = sessionId === "a" ? generation : null;
+          const current = generation === "g" ? items : [
+            { itemKey: "k1", text: "", kind: "plan_checklist", planChecklist: plan("replacement"),
+              turnIndex: 1, stamp: { anchorSeq: 2, eventSeq: 2, generation } },
+            { itemKey: "k3", text: "fresh-message", kind: "user_prompt",
+              turnIndex: 1, stamp: { anchorSeq: 4, eventSeq: 4, generation } },
+          ];
           const data = action === "session_list" ? { sessions: rows }
-            : action === "session_history_page" ? { sessionId, generation: "g", items: sessionId === "a" ? items : [],
-              persistedWatermarkSeq: seq, nextCursorTurn: null, hasWriteGap: false }
-            : { sessionId, generation: "g", subagents: sessionId === "a" ? [
+            : action === "session_history_page" ? { sessionId, generation: gen, items: sessionId === "a" ? current : [],
+              persistedWatermarkSeq: gen ? seq : 0, nextCursorTurn: null, hasWriteGap: false }
+            : { sessionId, generation: gen, subagents: sessionId === "a" && generation === "g" ? [
               { delegationId: "child", title: "Research", status: "running", parentAnchorSeq: 1 }] : [] };
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
           if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, frame });
@@ -96,6 +108,11 @@ async function candidate(page: Page) {
   };
   return { stage, show, errors, button, probe };
 }
+
+test.afterEach(async ({ page }) => {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+    document.documentElement.scrollHeight <= innerHeight)).toBe(true);
+});
 
 test("VSTG-001 五区主题、断点与草稿", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -170,7 +187,29 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await button(width === 390 ? "打开协作区" : "任务").click();
     await probe("change");
     await expect(stage).toContainText("暂无任务清单");
-    expect((await probe()).calls.some(a => a.startsWith("workspace_"))).toBe(false);
+    expect((await probe()).calls.every(a => ["session_list", "session_history_page", "session_subagents_list"].includes(a))).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  test("VSTG-002/003 流先换代后复用同键", async ({ page }) => {
+    const { button, stage, probe, show, errors } = await candidate(page);
+    await button("Atlas").click();
+    await expect(button("停止跟随")).toBeVisible();
+    await page.locator("article").filter({ hasText: "stage-marker" }).press("Shift+F10");
+    await button("检查消息数据").press("Enter");
+    await expect(stage).toContainText("stage-marker");
+    await probe("reset");
+    await expect(page.getByText("fresh-message", { exact: true })).toBeVisible();
+    await expect(stage).toHaveCount(0);
+    await probe("generation");
+    await show();
+    await expect(stage).toContainText("replacement");
+    await expect(stage).not.toContainText("current");
+    await button("关闭协作区").click();
+    await page.locator("article").filter({ hasText: "fresh-message" }).press("Shift+F10");
+    await button("检查消息数据").press("Enter");
+    await expect(stage).toContainText("fresh-message");
+    await expect(stage).not.toContainText("stage-marker");
     expect(errors).toEqual([]);
   });
 

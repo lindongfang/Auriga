@@ -41,7 +41,7 @@ it("VCFG-001 提交前撤下选项时不建会话", async () => {
   f.dispose();
 });
 
-async function fixture() {
+async function fixture(empty = false) {
   const f = await setup(true);
   f.push([active]);
   const turns = windowTurns();
@@ -51,8 +51,8 @@ async function fixture() {
   const feed = createFeed("R", f.node().sessions[0]!, api);
   const turn = sync()!(feed)!;
   const pending = feed.load(false);
-  f.reply("session_history_page", history());
-  f.reply("session_subagents_list", side);
+  f.reply("session_history_page", empty ? { ...history(), generation: null, items: [], nextCursorTurn: null, persistedWatermarkSeq: 0 } : history());
+  f.reply("session_subagents_list", empty ? { ...side, generation: null, subagents: [] } : side);
   await pending;
   function finish() {
     expect(f.commands().some(c => c.command.action === "session_prewarm")).toBe(false);
@@ -63,6 +63,15 @@ async function fixture() {
   }
   return { ...f, turn, sync, finish };
 }
+
+it("新会话无历史代际时允许同一摘要的配置，摘要换代后失效", async () => {
+  const f = await fixture(true);
+  expect(f.turn.configurable()).toBe(true);
+  f.push([{ ...active, generation: "new" }]);
+  f.sync();
+  expect(f.turn.configurable()).toBe(false);
+  f.finish();
+});
 
 it.each(["busy", "offline", "archived", "empty"])("VCFG-002 不可选或不可写 %s", async mode => {
   const f = await fixture();

@@ -44,7 +44,7 @@ function closeStage() {
   });
 }
 function showStage(name: string, target: EventTarget | null, key?: string) {
-  if (!s.timeline || !s.selected || s.selected.generation !== s.timeline.index.generation) return;
+  if (!s.timeline || !s.selected || !s.history || s.selected.generation !== s.timeline.displayGeneration) return;
   if (target instanceof HTMLElement) origin = target;
   inspectKey.value = key;
   page.value = name;

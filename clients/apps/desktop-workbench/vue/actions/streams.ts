@@ -108,6 +108,8 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
     stop();
     following = live;
     const version = epoch;
+    model.emptyFor = null;
+    const requestedFor = row.generation;
     model.index = freshIndex(nodeId, id);
     model.history = null;
     model.readError = false;
@@ -123,6 +125,8 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
           (side.generation ?? null) !== expected || (!empty && (!expected || !matches(page, id, expected))) ||
           !index.complete(index.begin({ kind: "history", scope: null }), page) ||
           !index.complete(index.begin({ kind: "subagents" }), side)) throw new Error("历史不一致");
+      // 无持久化水位的空页没有代际。只为展示和运行配置关联发起读取时的摘要，不构造恢复游标。
+      if (empty && !page.hasWriteGap && page.persistedWatermarkSeq === 0) model.emptyFor = requestedFor;
       model.history = index.snapshot();
       resume = expected ? { generation: expected, lastEventSeq: page.persistedWatermarkSeq } : null;
       model.reading = false;
