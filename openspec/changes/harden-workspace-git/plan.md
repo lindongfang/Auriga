@@ -42,7 +42,7 @@ WP1 和 WP2 共用平台与工作区文件，WP3 同时涉及宿主装配，依�
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份与回收 [Lens-Security] 删除证明 [Lens-Contract] 三态与帧预算 [Lens-Frontend] 过期响应 [Lens-Governance] 验收真伪 | PV1 通过且六产物无未闭环高危 | blocked | fcfb0c7d R1 四项 major 待复核 |
+| 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份与回收 [Lens-Security] 删除证明 [Lens-Contract] 三态与帧预算 [Lens-Frontend] 过期响应 [Lens-Governance] 验收真伪 | PV1 通过且六产物无未闭环高危 | passed | R1 -> R2 (clean-pass)；fcfb0c7d 四项经原审查者核销，2e99d03d 冷审 Tech/Sec 通过，Spec/QA 一项局部遗漏在 4114871e 同会话复核通过 |
 | 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 实际进程与句柄 [Lens-Security] 误删与越权 [Lens-Contract] 导出样本 [Lens-Frontend] 双内核 [Lens-Governance] 退化证据 | 固定提交独立验收通过且高危闭环 | pending | 未实施 |
 
 ## Main E2E
@@ -65,14 +65,15 @@ Windows 占锁与 Unix 删除语义不同，分别使用真实锁与确定性故
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| WGIT-T01 | R1 Tech/Sec | major | fcfb0c7d | 破坏性 prune 影响旁树 | 待提交 | open | 待原审查人复核 |
-| WGIT-T02 | R1 Tech/Sec | major | fcfb0c7d | Unix 启动后登记前存在准入窗口 | 待提交 | open | 待原审查人复核 |
-| WGIT-T03 | R1 Tech/Sec | major | fcfb0c7d | 目录消失不证明解绑 | 待提交 | open | 待原审查人复核 |
-| WGIT-QA-01 | R1 Spec/QA | major | fcfb0c7d | 缺证保留与无条件补偿冲突 | 待提交 | open | 待原审查人复核 |
+| WGIT-T01 | R1 Tech/Sec | major | pre-code fcfb0c7d | 破坏性 prune 影响旁树 | 2e99d03d | closed | R1 原提出者复核对应设计、规格与测试修订通过 |
+| WGIT-T02 | R1 Tech/Sec | major | pre-code fcfb0c7d | Unix 启动后登记前存在准入窗口 | 2e99d03d | closed | R1 原提出者复核对应设计、规格与测试修订通过 |
+| WGIT-T03 | R1 Tech/Sec | major | pre-code fcfb0c7d | 目录消失不证明解绑 | 2e99d03d | closed | R1 原提出者复核对应设计、规格与测试修订通过 |
+| WGIT-QA-01 | R1 Spec/QA | major | pre-code fcfb0c7d | 缺证保留与无条件补偿冲突 | 2e99d03d | closed | R1 原提出者复核对应设计、规格与测试修订通过 |
+| WGIT-QA-02 | R2 Spec/QA | major | pre-code 2e99d03d | 派生失败后未覆盖有证据但移除受阻 | 4114871e | closed | R2 原审查者同会话确认 WGIT-009 三组对照及吞错退化断言 |
 
 ## Verification Results
 
-尚无受测实现提交。全部产品用例 not-run，未执行独立集成检视。
+规划快照 4114871e 已通过 PV1，两项检查退出码均为 0。尚无受测实现提交。全部产品用例 not-run，未执行独立集成检视。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
