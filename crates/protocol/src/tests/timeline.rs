@@ -137,7 +137,6 @@ fn prot_026_capabilities_superset_commands_and_effort_roundtrip_and_redaction() 
     let created = SessionCreatedResult {
         session_id: "sess-sup-1".to_owned(),
         generation: g1(),
-        capabilities: caps,
     };
     assert_eq!(
         serde_json::from_str::<SessionSummary>(
@@ -487,7 +486,14 @@ fn prot_028_forward_compat_unknown_and_legacy_defaults() {
         g1().encode_token()
     ))
     .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(legacy_created.capabilities, HarnessCapabilities::default());
+    assert_eq!(
+        serde_json::to_value(legacy_created)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
 
     let legacy_caps: HarnessCapabilities =
         serde_json::from_str("{}").unwrap_or_else(|e| panic!("{e}"));

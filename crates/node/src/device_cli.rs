@@ -379,7 +379,7 @@ pub fn approve_device_with_policy_and_terminal(
     is_terminal: bool,
     reader: &mut dyn BufRead,
     writer: &mut dyn Write,
-) -> Result<PairedDeviceSummary, String> {
+) -> Result<auriga_protocol::DeviceApprovedResult, String> {
     let norm = validate_and_normalize_approve_request(request)?;
     if !is_terminal {
         return Err(
@@ -406,7 +406,7 @@ pub fn approve_device_with_policy_and_terminal(
         Ok(other) => Err(format!("收到非预期设备配对响应：{other:?}")),
         Err(LocalAdminRpcError::Command(msg)) => Err(redact_sensitive_text(&msg)),
         Err(LocalAdminRpcError::Connect(_)) => {
-            approve_device_offline_locked_norm(data_dir, keyvault_policy, &norm)
+            approve_device_offline_locked_norm(data_dir, keyvault_policy, &norm).map(Into::into)
         }
     }
 }

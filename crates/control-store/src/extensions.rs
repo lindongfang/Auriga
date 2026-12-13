@@ -106,9 +106,11 @@ fn finish(c: &Connection, id: &str, item: &Item, accepted: bool, now: i64) -> ru
 
 fn clear(c: &mut Connection) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
-    tx.execute_batch("DELETE FROM extension_policy;
+    tx.execute_batch(
+        "DELETE FROM extension_policy;
         DELETE FROM extension_publication;
-        DELETE FROM command_idempotency WHERE json_extract(outcome_json,'$.response.action')='read_only_extension';")?;
+        DELETE FROM command_idempotency WHERE kind='ReadOnlyExtension';",
+    )?;
     tx.commit()
 }
 
@@ -170,13 +172,21 @@ fn change(c: &mut Connection, m: &Mutation) -> Result<(u32, u32), Error> {
     }
     let current = read(&tx, &m.id).map_err(|e| map_unavailable(&e))?;
     let mut receipt = m.receipt.clone();
-    receipt.outcome_json = tx
-        .query_row(
-            "SELECT json_set(?1,'$.response.data.pending',?2,'$.response.data.failures',?3)",
-            params![receipt.outcome_json, current.pending, current.failures],
-            |r| r.get(0),
-        )
-        .map_err(|e| map_unavailable(&e))?;
+    let crate::Receipt::ReadOnlyExtension {
+        extension_id,
+        revision,
+        pending,
+        failures,
+        ..
+    } = &mut receipt.receipt
+    else {
+        return Err(Error::InvalidInput("扩展回执类别错误".into()));
+    };
+    if *extension_id != m.id || *revision != Some(current.revision) {
+        return Err(Error::InvalidInput("扩展回执修订冲突".into()));
+    }
+    *pending = current.pending;
+    *failures = current.failures;
     write_idempotency(&tx, &receipt, m.max_per_client, m.prune_before_ms)?;
     if !exists()? {
         return Err(Error::Unavailable("无法保留操作回执".into()));
@@ -274,7 +284,18 @@ mod tests {
                 client_id: "local:owner".into(),
                 request_id: format!("{id}-{revision}"),
                 fingerprint: "fp".into(),
-                outcome_json: "{}".into(),
+                receipt: crate::Receipt::ReadOnlyExtension {
+                    extension_id: id.into(),
+                    revision: Some(revision),
+                    version: "1".into(),
+                    subscriptions: vec![auriga_protocol::ExtensionKind::TurnCompleted],
+                    enabled: true,
+                    grants: vec![auriga_protocol::ExtensionKind::TurnCompleted],
+                    pending: 0,
+                    failures: 0,
+                    received: 0,
+                    enqueue_errors: 0,
+                },
                 created_at_ms: 100,
             },
             max_per_client: 512,
@@ -283,7 +304,7 @@ mod tests {
     }
     fn fixture() -> Connection {
         let c = Connection::open_in_memory().unwrap();
-        c.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE command_idempotency(client_id TEXT,request_id TEXT,fingerprint TEXT,outcome_json TEXT,created_at_ms INTEGER,PRIMARY KEY(client_id,request_id));").unwrap();
+        c.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE command_idempotency(client_id TEXT,request_id TEXT,fingerprint TEXT,kind TEXT,receipt_version INTEGER,payload TEXT,created_at_ms INTEGER,PRIMARY KEY(client_id,request_id));").unwrap();
         c.execute_batch(SCHEMA).unwrap();
         c
     }
@@ -305,6 +326,29 @@ CREATE TRIGGER full_disk BEFORE INSERT ON extension_delivery WHEN NEW.id='b' BEG
         c.execute_batch("DROP TRIGGER full_disk").unwrap();
         enqueue(&mut c, "second", 1, &targets).unwrap();
         assert_eq!(read(&c, "a").unwrap().pending, 2);
+    }
+    #[test]
+    fn cstr_013_receipt_failure_rolls_back_policy() {
+        let mut c = fixture();
+        c.execute_batch("CREATE TRIGGER reject_receipt BEFORE INSERT ON command_idempotency BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
+        assert!(change(&mut c, &update("a", 1, true)).is_err());
+        assert_eq!(read(&c, "a").unwrap(), Policy::default());
+        c.execute_batch("DROP TRIGGER reject_receipt;").unwrap();
+        change(&mut c, &update("a", 1, true)).unwrap();
+        let raw: String = c
+            .query_row("SELECT payload FROM command_idempotency", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(matches!(
+            crate::Receipt::decode("ReadOnlyExtension", 1, &raw),
+            crate::Receipt::ReadOnlyExtension {
+                revision: Some(1),
+                pending: 0,
+                failures: 0,
+                ..
+            }
+        ));
     }
     #[test]
     fn roext_005_007_014_snapshot_cannot_expand_on_grant_or_duplicate() {

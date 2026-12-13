@@ -113,6 +113,7 @@ impl_open_enum_json_schema!(
         "invalid_request",
         "capability_unsupported",
         "internal_unavailable",
+        "receipt_unavailable",
         "harness_auth_required",
         "harness_tos_restricted",
         "harness_quota_exhausted"

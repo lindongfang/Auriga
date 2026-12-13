@@ -1119,7 +1119,18 @@ mod tests {
                     request_id: "backup-test".into(),
                     fingerprint: "fp".into(),
                     created_at_ms: 1,
-                    outcome_json: r#"{"response":{"action":"read_only_extension"}}"#.into(),
+                    receipt: auriga_control_store::Receipt::ReadOnlyExtension {
+                        extension_id: "counter".into(),
+                        revision: Some(1),
+                        version: "1".into(),
+                        subscriptions: vec![auriga_protocol::ExtensionKind::TurnCompleted],
+                        enabled: true,
+                        grants: vec![auriga_protocol::ExtensionKind::TurnCompleted],
+                        pending: 0,
+                        failures: 0,
+                        received: 0,
+                        enqueue_errors: 0,
+                    },
                 },
                 max_per_client: 512,
                 prune_before_ms: 0,
@@ -1134,12 +1145,33 @@ mod tests {
             1
         );
     }
-    fn assert_no_extensions(dir: &Path) {
+    fn assert_no_extensions(dir: &Path, same_identity: bool) {
+        use auriga_control_store::{PersistentIdempotencyLookup as Hit, Receipt};
         let store = SqliteControlStore::open(dir.join("control.db"), ControlStoreConfig::default())
             .unwrap();
         assert_eq!(
             store.0.extension_policy("counter".into()).unwrap(),
             auriga_control_store::extensions::Policy::default()
+        );
+        assert_eq!(
+            store
+                .0
+                .check_persistent_idempotency("local:owner", "backup-test", "fp", 3, 100)
+                .unwrap(),
+            Hit::Fresh
+        );
+        assert_eq!(
+            store
+                .0
+                .check_persistent_idempotency("local:owner", "ordinary", "same", 3, 100)
+                .unwrap(),
+            if same_identity {
+                Hit::Replay(Receipt::SessionRename {
+                    session_id: "before-backup".into(),
+                })
+            } else {
+                Hit::Fresh
+            }
         );
         store.shutdown().unwrap();
     }
@@ -1196,6 +1228,22 @@ mod tests {
             })
             .unwrap_or_else(|e| panic!("{e}"));
         seed_extension(&store);
+        store
+            .0
+            .record_persistent_idempotency(
+                auriga_control_store::PersistentIdempotencyEntry {
+                    client_id: "local:owner".into(),
+                    request_id: "ordinary".into(),
+                    fingerprint: "same".into(),
+                    created_at_ms: 2,
+                    receipt: auriga_control_store::Receipt::SessionRename {
+                        session_id: "before-backup".into(),
+                    },
+                },
+                512,
+                0,
+            )
+            .unwrap();
         let transcript_marker = data_dir.join("transcript.db");
         std::fs::write(&transcript_marker, b"KEEP-TRANSCRIPT").unwrap_or_else(|e| panic!("{e}"));
 
@@ -1274,7 +1322,7 @@ mod tests {
             &mut sink_out,
         )
         .unwrap_or_else(|e| panic!("{e}"));
-        assert_no_extensions(&data_dir);
+        assert_no_extensions(&data_dir, true);
         assert_eq!(same_res.mode, RestoreIdentityMode::SameMachinePreserved);
         assert_eq!(same_res.node_id, orig_node_id);
         assert_eq!(same_res.identity_fingerprint, orig_fp);
@@ -1299,7 +1347,7 @@ mod tests {
             &mut sink_out,
         )
         .unwrap_or_else(|e| panic!("{e}"));
-        assert_no_extensions(&cross_dir);
+        assert_no_extensions(&cross_dir, false);
         assert_eq!(cross_res.mode, RestoreIdentityMode::CrossMachineRotated);
         assert_ne!(cross_res.node_id, orig_node_id);
         assert_ne!(cross_res.identity_fingerprint, orig_fp);

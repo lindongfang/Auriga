@@ -229,7 +229,7 @@ export async function verifyStrongCommandAndWatchTypes(
     },
   );
   const devList: DeviceListResult = await port.sendCommand("req-dev-list", "device_list", {});
-  const devApproved: PairedDeviceSummary = await port.sendCommand(
+  const devApproved = await port.sendCommand(
     "req-dev-approve",
     "device_approve",
     {
@@ -322,9 +322,9 @@ export async function verifyStrongCommandAndWatchTypes(
     urgency: "alert",
     ciphertext: "AAAA",
   };
-  const configuredFlag: boolean | null | undefined = devApproved.pushTargetConfigured;
-  const notifierBindingId: string | null | undefined = devApproved.pushBindingNotifierId;
-  const boundCount: number | null | undefined = devApproved.boundPushTargetCount;
+  const configuredFlag: boolean | null | undefined = devList.devices[0]!.pushTargetConfigured;
+  const notifierBindingId: string | null | undefined = devList.devices[0]!.pushBindingNotifierId;
+  const boundCount: number | null | undefined = devList.devices[0]!.boundPushTargetCount;
   void ptUnregistered;
   void hpkeFeat;
   void bindingFeat;
@@ -702,8 +702,11 @@ export async function verifyStrongCommandAndWatchTypes(
   void invalidPromptStatus;
 
   // 正向与负向断言 15（PROT-028）：Codex 原生超集控制面强类型契约验证。
-  const track: DriverTrackWire = created.capabilities.driverTrack;
-  const caps: HarnessCapabilities = created.capabilities;
+  // @ts-expect-error 创建回执不承载动态能力
+  void created.capabilities;
+  const current = (await port.sendCommand("read-current", "session_list", { includeArchived: false })).sessions[0]!;
+  const track: DriverTrackWire = current.capabilities.driverTrack;
+  const caps: HarnessCapabilities = current.capabilities;
   void track;
   void caps;
 
@@ -834,11 +837,11 @@ export async function verifyStrongCommandAndWatchTypes(
     baseBranch: "main",
     newBranch: "feat/c01-wt",
   });
-  const renamedSummary: SessionSummary = await port.sendCommand("req-c01-rename", "session_rename", {
+  const renamedSummary = await port.sendCommand("req-c01-rename", "session_rename", {
     sessionId: createdWt.sessionId,
     title: null,
   });
-  const cfgUpdatedSummary: SessionSummary = await port.sendCommand(
+  const cfgUpdatedSummary = await port.sendCommand(
     "req-c01-cfg-upd",
     "session_config_update",
     {
@@ -867,17 +870,21 @@ export async function verifyStrongCommandAndWatchTypes(
     approve: true,
     grantedRole: "notifier",
   });
-  const sumModel: string | null | undefined = renamedSummary.model;
-  const sumPerm: string | null | undefined = cfgUpdatedSummary.permissionMode;
-  const sumIsWt: boolean = renamedSummary.isWorktree;
-  const sumWtCleaned: boolean = renamedSummary.worktreeCleaned;
+  // @ts-expect-error 改名回执不携带标题
+  void renamedSummary.title;
+  // @ts-expect-error 配置回执不携带实时状态
+  void cfgUpdatedSummary.idleWarning;
+  const sumModel: string | null | undefined = current.model;
+  const sumPerm: string | null | undefined = current.permissionMode;
+  const sumIsWt: boolean = current.isWorktree;
+  const sumWtCleaned: boolean = current.worktreeCleaned;
   void forkedWt;
   void sumModel;
   void sumPerm;
   void sumIsWt;
   void sumWtCleaned;
 
-  // @ts-expect-error PROT-032：session_rename 响应为 SessionSummary，不能赋值给 EmptyCommandAck
+  // @ts-expect-error PROT-032：session_rename 响应为 SessionMutationAck，不能赋值给 EmptyCommandAck
   const wrongRenameRes: EmptyCommandAck = await port.sendCommand("req-bad-rename-res", "session_rename", {
     sessionId: created.sessionId,
     title: "新标题",
@@ -1095,7 +1102,7 @@ export async function verifyStrongCommandAndWatchTypes(
     pendingApprovals: 0,
     queuedInputs: 0,
     archived: false,
-    capabilities: created.capabilities,
+    capabilities: current.capabilities,
     isWorktree: false,
     worktreeCleaned: false,
     idleWarning,
@@ -1137,7 +1144,7 @@ export async function verifyStrongCommandAndWatchTypes(
     customProgram: "/usr/local/bin/claude-acp",
     detectedProgram: null,
     defaultPermissionMode: null,
-    capabilities: created.capabilities,
+    capabilities: current.capabilities,
     displayName: "Claude ACP",
     customArgs: ["--acp"],
     source: declSource,

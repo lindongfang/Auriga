@@ -4,8 +4,8 @@ use crate::ports::{
     extensions::{ExtensionStore, Policy},
 };
 use auriga_protocol::{
-    CommandOutcome, CommandResponse, ContractErrorCategory as Error, ExtensionCommand,
-    ExtensionKind as Kind, ExtensionOp as Op, ExtensionStatus, TimelineEventStamp,
+    ContractErrorCategory as Error, ExtensionCommand, ExtensionKind as Kind, ExtensionOp as Op,
+    ExtensionStatus, TimelineEventStamp,
 };
 use sha2::{Digest, Sha256};
 use std::sync::{
@@ -257,10 +257,10 @@ impl Broadcast {
             enqueue_errors: self.errors.load(Ordering::Relaxed),
         };
         if cmd.operation != Op::Status {
-            entry.outcome_json = serde_json::to_string(&CommandOutcome::Ok {
-                response: CommandResponse::ReadOnlyExtension(status.clone()),
-            })
-            .map_err(|_| Error::InternalUnavailable)?;
+            entry.receipt = crate::ports::control_store::Receipt::ReadOnlyExtension(
+                status.clone(),
+                Some(policy.revision),
+            );
             (status.pending, status.failures) = self.store.save(&d.id, &policy, entry)?;
             route.update(&policy);
         }

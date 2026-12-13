@@ -205,15 +205,45 @@ pub struct HostDoctorSummary {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct SessionCreatedResult {
     /// 宿主分配的新会话标识。
     pub session_id: String,
     /// 会话初始时间线代际令牌。
     #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
     pub generation: TimelineGeneration,
-    /// 该会话所绑定驱动的实时能力声明（向后兼容旧版样本）。
-    #[serde(default)]
-    pub capabilities: HarnessCapabilities,
+}
+
+/// 配对批准时实际授予的角色及认证代际。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeviceApprovedResult {
+    /// 已批准的设备标识。
+    pub device_id: String,
+    /// 实际授予角色。
+    pub role: RemotePeerRole,
+    /// 本次批准产生的认证代际。
+    pub auth_generation: u64,
+}
+
+impl From<PairedDeviceSummary> for DeviceApprovedResult {
+    fn from(summary: PairedDeviceSummary) -> Self {
+        Self {
+            device_id: summary.device_id,
+            role: summary.role,
+            auth_generation: summary.auth_generation,
+        }
+    }
+}
+
+/// 会话属性变更的确认，当前属性由订阅或查询提供。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionMutationAck {
+    /// 本次变更的目标会话。
+    pub session_id: String,
 }
 
 /// `session_steer` 成功响应载荷。
@@ -592,7 +622,7 @@ pub struct PairingRequestDecidedResult {
     pub status: PairingRequestStatusWire,
     /// 当批准生效时返回已落库的信任设备摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approved_device: Option<PairedDeviceSummary>,
+    pub approved_device: Option<DeviceApprovedResult>,
 }
 
 /// `push_target_register` 成功响应载荷。
@@ -635,9 +665,9 @@ pub enum CommandResponse {
     /// `session_create` 响应。
     SessionCreate(SessionCreatedResult),
     /// `session_rename` 响应。
-    SessionRename(SessionSummary),
+    SessionRename(SessionMutationAck),
     /// `session_config_update` 响应。
-    SessionConfigUpdate(SessionSummary),
+    SessionConfigUpdate(SessionMutationAck),
     /// `session_prompt` 响应。
     SessionPrompt(SessionPromptAcceptedResult),
     /// `session_cancel` 响应。
@@ -679,7 +709,7 @@ pub enum CommandResponse {
     /// `device_list` 设备列表查询响应。
     DeviceList(DeviceListResult),
     /// `device_approve` 设备配对/重配对审批响应。
-    DeviceApprove(PairedDeviceSummary),
+    DeviceApprove(DeviceApprovedResult),
     /// `device_revoke` 设备撤销响应。
     DeviceRevoke(DeviceRevokeResult),
     /// `remote_status` 响应。

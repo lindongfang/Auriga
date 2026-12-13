@@ -1297,7 +1297,7 @@
               "type": "string"
             },
             "data": {
-              "$ref": "#/$defs/SessionSummary"
+              "$ref": "#/$defs/SessionMutationAck"
             }
           },
           "required": [
@@ -1314,7 +1314,7 @@
               "type": "string"
             },
             "data": {
-              "$ref": "#/$defs/SessionSummary"
+              "$ref": "#/$defs/SessionMutationAck"
             }
           },
           "required": [
@@ -1671,7 +1671,7 @@
               "type": "string"
             },
             "data": {
-              "$ref": "#/$defs/PairedDeviceSummary"
+              "$ref": "#/$defs/DeviceApprovedResult"
             }
           },
           "required": [
@@ -2014,6 +2014,7 @@
             "invalid_request",
             "capability_unsupported",
             "internal_unavailable",
+            "receipt_unavailable",
             "harness_auth_required",
             "harness_tos_restricted",
             "harness_quota_exhausted"
@@ -2092,6 +2093,32 @@
         "deviceId",
         "role",
         "publicKeyB64"
+      ],
+      "type": "object"
+    },
+    "DeviceApprovedResult": {
+      "additionalProperties": false,
+      "description": "配对批准时实际授予的角色及认证代际。",
+      "properties": {
+        "authGeneration": {
+          "description": "本次批准产生的认证代际。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deviceId": {
+          "description": "已批准的设备标识。",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/RemotePeerRole",
+          "description": "实际授予角色。"
+        }
+      },
+      "required": [
+        "deviceId",
+        "role",
+        "authGeneration"
       ],
       "type": "object"
     },
@@ -4220,7 +4247,7 @@
         "approvedDevice": {
           "anyOf": [
             {
-              "$ref": "#/$defs/PairedDeviceSummary"
+              "$ref": "#/$defs/DeviceApprovedResult"
             },
             {
               "type": "null"
@@ -5146,32 +5173,9 @@
       "type": "object"
     },
     "SessionCreatedResult": {
+      "additionalProperties": false,
       "description": "`session_create` 成功响应载荷。",
       "properties": {
-        "capabilities": {
-          "$ref": "#/$defs/HarnessCapabilities",
-          "default": {
-            "driverTrack": "unknown",
-            "models": [],
-            "optionDescriptors": [],
-            "permissionModes": [],
-            "supportedEfforts": [],
-            "supportsEffort": false,
-            "supportsElicitation": false,
-            "supportsExternalPreview": false,
-            "supportsExternalSessions": false,
-            "supportsFork": false,
-            "supportsImageAttachments": false,
-            "supportsInteractiveApproval": false,
-            "supportsNativeResume": false,
-            "supportsRevert": false,
-            "supportsReview": false,
-            "supportsSteer": false,
-            "supportsStructuredDiff": false,
-            "supportsUsageTelemetry": false
-          },
-          "description": "该会话所绑定驱动的实时能力声明（向后兼容旧版样本）。"
-        },
         "generation": {
           "$ref": "#/$defs/TimelineGeneration",
           "description": "会话初始时间线代际令牌。"
@@ -5435,6 +5439,20 @@
       },
       "required": [
         "sessions"
+      ],
+      "type": "object"
+    },
+    "SessionMutationAck": {
+      "additionalProperties": false,
+      "description": "会话属性变更的确认，当前属性由订阅或查询提供。",
+      "properties": {
+        "sessionId": {
+          "description": "本次变更的目标会话。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
       ],
       "type": "object"
     },

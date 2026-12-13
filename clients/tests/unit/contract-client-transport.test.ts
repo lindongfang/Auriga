@@ -216,6 +216,43 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
     });
   });
 
+  it("PROT-061 迟到的改名和配置回执不覆盖新摘要，不可用结果不触发重发", async () => {
+    const mock = createMockChannel({ preAuthorizedWelcome: async () => createWelcome() });
+    const transport = new FrameSessionTransport(mock.channel);
+    await transport.handshake(createHello());
+    const stop = transport.subscribeWatch("sessions_summary", () => {});
+    const sub = mock.sentFrames.find((frame) => frame.type === "subscribe");
+    if (!sub || sub.type !== "subscribe") throw new Error("missing subscription");
+    const sessionId = "s-1";
+    const rename = transport.sendCommand("rename", "session_rename", { sessionId, title: "乙" });
+    const config = transport.sendCommand("config", "session_config_update", {
+      sessionId, model: "old", permissionMode: null,
+    });
+    const idleWarning = { idleSecs: 61, triggeredAtMs: 123 };
+    mock.emitFrame({
+      type: "watch_update", subscriptionId: sub.subscriptionId, revision: 8,
+      state: { topic: "sessions_summary", snapshot: [{
+        sessionId, workspacePath: "/repo", harnessId: "codex", title: "丙", model: "current",
+        generation: TEST_GEN, isRunning: true, pendingApprovals: 0, queuedInputs: 0, archived: false,
+        idleWarning,
+      }] },
+    });
+    for (const [requestId, action] of [["config", "session_config_update"], ["rename", "session_rename"]] as const) {
+      mock.emitFrame({ type: "command_result", requestId,
+        outcome: { status: "ok", response: { action, data: { sessionId } } } });
+    }
+    expect(await Promise.all([rename, config])).toEqual([{ sessionId }, { sessionId }]);
+    const uncertain = transport.sendCommand("retry", "session_rename", { sessionId, title: "乙" });
+    mock.emitFrame({ type: "command_result", requestId: "retry",
+      outcome: { status: "err", category: "receipt_unavailable", message: "请核实操作结果" } });
+    await expect(uncertain).rejects.toMatchObject({ category: "receipt_unavailable" });
+    expect(transport.getCachedWatchState("sessions_summary")).toMatchObject({
+      revision: 8, state: [{ sessionId, title: "丙", model: "current", idleWarning }],
+    });
+    expect(mock.sentFrames.filter((frame) => frame.type === "command")).toHaveLength(3);
+    stop();
+  });
+
   it("Watch 过滤旧 revision、处理拒绝/关闭、并确保重复退订幂等仅发送一次 Unsubscribe", async () => {
     const mock = createMockChannel({
       preAuthorizedWelcome: async () => createWelcome(),

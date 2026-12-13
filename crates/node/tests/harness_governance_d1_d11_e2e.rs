@@ -952,8 +952,9 @@ async fn d2_d3_empty_model_catalog_custom_model_passthrough_and_zero_override_e2
     else {
         panic!("expected SessionConfigUpdate");
     };
+    assert_eq!(updated_summary.session_id, sid_custom);
     assert_eq!(
-        updated_summary.model.as_deref(),
+        client.read_summary(&sid_custom).await.model.as_deref(),
         Some("custom/switched-2026")
     );
     let _ = send_prompt_and_collect_text(&mut client, &sid_custom, "turn-custom-updated").await;
@@ -1615,7 +1616,8 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
     cfg.harness_registry = reg;
     cfg.harness_turn_idle_timeout = Duration::from_millis(200);
 
-    let host = HeadlessHost::start(cfg).expect("start d8 host");
+    let control_path = cfg.paths.control_db.clone();
+    let host = HeadlessHost::start(cfg.clone()).expect("start d8 host");
     let mut client_a = InProcessProtocolClient::connect_local_owner(&host).await;
     let sid = create_session(&mut client_a, &ws, "mock", None, None).await;
     assert!(matches!(
@@ -1693,6 +1695,50 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
         "静默软提示期间绝不可强杀健康 ACP 子进程"
     );
 
+    let rename = |title: &str| {
+        CommandPayload::SessionRename(auriga_protocol::SessionRenameParams {
+            session_id: sid.clone(),
+            title: Some(title.to_owned()),
+        })
+    };
+    let mut writer = InProcessProtocolClient::connect_local_owner(&host).await;
+    let mut retry = InProcessProtocolClient::connect_local_owner(&host).await;
+    let (first, duplicate) = tokio::join!(
+        writer.send_command_with_id("idle-rename", rename("receipt-title-b")),
+        retry.send_command_with_id("idle-rename", rename("receipt-title-b")),
+    );
+    let first = first.expect("rename while idle");
+    assert_eq!(first, duplicate.expect("concurrent retry"));
+    writer
+        .send_command_with_id("later-rename", rename("receipt-title-c"))
+        .await
+        .expect("rename again");
+    assert_eq!(
+        first,
+        writer
+            .send_command_with_id("idle-rename", rename("receipt-title-b"))
+            .await
+            .unwrap()
+    );
+    let mut saw_latest = false;
+    while let Some(frame) = client_b.next_frame(Duration::from_secs(2)).await {
+        if let ServerFrame::WatchUpdate {
+            state: WatchState::SessionsSummary(rows),
+            ..
+        } = frame
+            && let Some(row) = rows.iter().find(|row| {
+                row.session_id == sid && row.title.as_deref() == Some("receipt-title-c")
+            })
+        {
+            assert!(row.idle_warning.is_some());
+            saw_latest = true;
+            break;
+        }
+    }
+    assert!(saw_latest);
+    drop(writer);
+    drop(retry);
+
     // 3) 校验 transcript.db 零软提示落库。
     let ts = host.transcript_store().expect("transcript store");
     let snap = ts.recovery_snapshot(&sid).expect("recovery snapshot");
@@ -1756,6 +1802,37 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
 
     drop(client_b);
     drop(client_a);
+    host.shutdown().await;
+    {
+        let db = rusqlite::Connection::open_with_flags(
+            &control_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let (total, polluted): (i64, i64) = db.query_row(
+            "SELECT count(*), sum(payload LIKE '%idleWarning%' OR payload LIKE '%triggeredAtMs%' OR payload LIKE '%receipt-title-%') FROM command_idempotency",
+            [], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
+        assert!(total >= 4);
+        assert_eq!(polluted, 0, "real-time state leaked into command receipts");
+    }
+    let host = HeadlessHost::start(cfg).expect("restart d8 host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    assert_eq!(
+        first,
+        client
+            .send_command_with_id("idle-rename", rename("receipt-title-b"))
+            .await
+            .unwrap()
+    );
+    let snapshot = client
+        .subscribe_watch("after-restart", WatchTopic::SessionsSummary)
+        .await
+        .unwrap();
+    assert!(
+        matches!(snapshot, ServerFrame::WatchUpdate {state: WatchState::SessionsSummary(rows),..}
+        if rows.iter().any(|row| row.session_id == sid && row.title.as_deref() == Some("receipt-title-c") && row.idle_warning.is_none()))
+    );
+    drop(client);
     host.shutdown().await;
 }
 

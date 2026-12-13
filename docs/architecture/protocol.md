@@ -82,7 +82,7 @@
 | `harness_config_list` | 对 `RemoteClient`，`customProgram` 和 `detectedProgram` 恒为 `null`，`customArgs` 恒为空数组 |
 | `RemoteNotifier` | 拒绝全部命令，只开放授权范围内的[摘要订阅](#4-零中心依赖推送接口) |
 
-命令清单以 [CommandPayload](../../crates/protocol/src/commands.rs) 为准。`session_create`、`harness_config_list` 和 `host_doctor` 可在不启动驱动进程时返回声明能力。`model`、`permissionMode` 和单轮 `effort` 遵循[显式覆写边界](backend/harness.md)。模型只作基础安全语法校验，不按本地名单拦截。现行 `session_steer`、隔离派生 `session_fork`、原生回退 `session_revert` 和结构化审查 `session_review` 遵循[会话执行规格](../../openspec/specs/session-execution/spec.md)。回退不修改工作区磁盘，保持 `filesystemUnchanged: true`，收到 `-32601` 禁止降级写盘。
+命令清单以 [CommandPayload](../../crates/protocol/src/commands.rs) 为准。`session_create` 成功只返回 `sessionId` 和 `generation`，`session_rename` 与 `session_config_update` 只返回 `sessionId`。当前标题、配置、能力和静默提醒从 `SessionsSummary` 或 `session_list` 获取，迟到确认不得覆盖新状态。设备批准和配对批准中的设备仅返回 `deviceId`、实际授予的 `role` 和 `authGeneration`。`receipt_unavailable` 表示原结果无法安全重放，应提示核实，禁止自动重发。`harness_config_list` 和 `host_doctor` 可在不启动驱动进程时返回声明能力。`model`、`permissionMode` 和单轮 `effort` 遵循[显式覆写边界](backend/harness.md)。模型只作基础安全语法校验，不按本地名单拦截。现行 `session_steer`、隔离派生 `session_fork`、原生回退 `session_revert` 和结构化审查 `session_review` 遵循[会话执行规格](../../openspec/specs/session-execution/spec.md)。回退不修改工作区磁盘，保持 `filesystemUnchanged: true`，收到 `-32601` 禁止降级写盘。
 
 ### Watch 状态订阅
 

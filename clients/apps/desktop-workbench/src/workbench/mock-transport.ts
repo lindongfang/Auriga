@@ -3405,7 +3405,7 @@ export function createMockWorkbenchTransport(
         ch.setHistoryPages(newId, [[]]);
         ch.respondOk(requestId, {
           action: "session_create",
-          data: { sessionId: newId, generation: newGen, capabilities: createdCaps },
+          data: { sessionId: newId, generation: newGen },
         });
         ch.broadcastSessionsSummary();
         return true;
@@ -3433,7 +3433,7 @@ export function createMockWorkbenchTransport(
         ch.broadcastSessionsSummary();
         ch.respondOk(requestId, {
           action: "session_rename",
-          data: updated,
+          data: { sessionId: updated.sessionId },
         });
         return true;
       }
@@ -3500,7 +3500,7 @@ export function createMockWorkbenchTransport(
         ch.broadcastSessionsSummary();
         ch.respondOk(requestId, {
           action: "session_config_update",
-          data: updated,
+          data: { sessionId: updated.sessionId },
         });
         return true;
       }
@@ -4956,7 +4956,7 @@ export function createMockWorkbenchTransport(
         pendingPairingRequests = pendingPairingRequests.filter(
           (r) => r.requestId !== p.requestId,
         );
-        let approvedDevice: PairedDeviceSummary | null = null;
+        let approvedDevice: Pick<PairedDeviceSummary, "deviceId" | "role" | "authGeneration"> | null = null;
         if (p.approve) {
           const boundForNotifier = pairedDevices.filter(
             (d) =>
@@ -4984,7 +4984,7 @@ export function createMockWorkbenchTransport(
                   pushTargetConfigured: false,
                   pushBindingNotifierId: null,
                 };
-          approvedDevice = createdDevice;
+          approvedDevice = { deviceId: createdDevice.deviceId, role: createdDevice.role, authGeneration: createdDevice.authGeneration };
           pairedDevices = [
             ...pairedDevices.filter((d) => d.deviceId !== target.deviceId),
             createdDevice,

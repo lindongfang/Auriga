@@ -5,6 +5,7 @@ pub mod browser;
 pub mod control_store;
 pub mod extensions;
 pub mod harness;
+mod receipt;
 pub mod remote_gateway;
 pub mod snapshot;
 pub mod workspace;

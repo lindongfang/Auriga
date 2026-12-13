@@ -15,6 +15,8 @@ pub enum ContractErrorCategory {
     CapabilityUnsupported,
     /// 核心控制面存储或内部协调不可用。
     InternalUnavailable,
+    /// 命令可能已执行，原结果不可安全重放，需核实后再操作。
+    ReceiptUnavailable,
     /// 官方 Harness 凭证未登录或返回 401 未认证。
     HarnessAuthRequired,
     /// 官方 Harness 触发 403 / 服务条款（ToS）或账号限制。

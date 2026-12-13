@@ -1023,6 +1023,7 @@ export function DesktopWorkbenchApp() {
 
       if (canReadSessions(remoteScope)) {
         runtimeEntry.unsubSessions = rTransport.subscribeWatch("sessions_summary", (frame) => {
+          sessionReads.delete(snap.nodeId);
           store.setSessions(frame.state, snap.nodeId);
         });
         const [list, harnessList] = await Promise.all([
@@ -1131,6 +1132,7 @@ export function DesktopWorkbenchApp() {
           .catch(() => {});
       }
       unsubSessionsWatch = activeLocalTransport.subscribeWatch("sessions_summary", (frame) => {
+        sessionReads.delete(welcome.nodeId);
         store.setSessions(frame.state, welcome.nodeId);
       });
       const initialList = await activeLocalTransport.sendCommand(
@@ -1404,16 +1406,19 @@ export function DesktopWorkbenchApp() {
   // -------------------------------------------------------------------------
   // 侧栏与会话生命周期操作（F-03）
   // -------------------------------------------------------------------------
+  const sessionReads = new Map<string, symbol>();
   const refreshSessionsForNode = async (nodeId: string, includeArchived: boolean) => {
     const t = getTransportForNode(nodeId);
     const entry = store.state.nodesById[nodeId];
     if (!t || !entry || !entry.connected || !canReadSessions(entry.grantedScope)) {
       return;
     }
+    const read = Symbol();
+    sessionReads.set(nodeId, read);
     const list = await t.sendCommand(nextRequestId(), "session_list", {
       includeArchived,
     });
-    if (mounted) {
+    if (mounted && sessionReads.get(nodeId) === read && getTransportForNode(nodeId) === t) {
       store.setSessions(list.sessions, nodeId);
     }
   };
@@ -1990,16 +1995,13 @@ export function DesktopWorkbenchApp() {
     const nid = store.state.nodeId;
     if (!t || !sid || !nid || !canWrite()) return;
     try {
-      const updated = await t.sendCommand(nextRequestId(), "session_config_update", {
+      await t.sendCommand(nextRequestId(), "session_config_update", {
         sessionId: sid,
         model: patch.model ?? null,
         permissionMode: patch.permissionMode ?? null,
       });
       if (!mounted) return;
       await refreshSessionsForNode(nid, store.state.includeArchived);
-      if (updated.sessionId === sid) {
-        // Summary watch will reconcile; explicit list refresh ensures immediate sync.
-      }
     } catch (err) {
       if (mounted) {
         store.setStatusBanner(err instanceof Error ? err.message : String(err));

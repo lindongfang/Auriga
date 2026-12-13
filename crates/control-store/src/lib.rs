@@ -17,12 +17,15 @@ use std::time::{Duration, SystemTime};
 pub mod extensions;
 mod records;
 use auriga_protocol::ContractErrorCategory;
+mod receipt;
+pub use receipt::ApprovedDevice;
+mod migrate_receipts;
 pub use records::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
 use sha2::{Digest, Sha256};
 
 /// 当前程序支持的 `control.db` 结构版本号。
-pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 8;
 
 /// `v1 -> v2` 增量只前进迁移 SQL（新增持久命令幂等表与权限审批最小来源审计表）。
 const MIGRATION_V1_TO_V2_SQL: &str = "
@@ -132,6 +135,10 @@ pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
         target_version: 7,
         sql: extensions::SCHEMA,
     },
+    MigrationStep {
+        target_version: 8,
+        sql: "-- typed receipts v8",
+    },
 ];
 
 static BACKUP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -164,7 +171,6 @@ pub struct MigrationStep<'a> {
 }
 
 /// 打开或迁移 `control.db` 时的错误类型。
-#[derive(Debug)]
 pub enum ControlStoreInitError {
     /// 数据库结构版本高于当前宿主程序支持版本（零字节改写拒启）。
     IncompatibleNewerSchema {
@@ -196,6 +202,11 @@ pub enum ControlStoreInitError {
     Sqlite(String),
 }
 
+impl fmt::Debug for ControlStoreInitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
 impl fmt::Display for ControlStoreInitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -203,24 +214,22 @@ impl fmt::Display for ControlStoreInitError {
                 f,
                 "control.db 版本过高（发现 v{found}，当前仅支持 <= v{supported}），已只读拒启"
             ),
-            Self::DatabaseLocked { reason } => write!(f, "control.db 已被独占锁定：{reason}"),
-            Self::BackupFailed { reason } => write!(f, "control.db 在线备份失败：{reason}"),
-            Self::MigrationFailed {
-                target_version,
-                reason,
-            } => write!(
-                f,
-                "control.db 迁移至 v{target_version} 失败并已回滚：{reason}"
-            ),
-            Self::Io(err) => write!(f, "control.db 文件操作失败：{err}"),
-            Self::Sqlite(msg) => write!(f, "control.db SQLite 错误：{msg}"),
+            Self::DatabaseLocked { .. } => f.write_str("control.db 已被独占锁定"),
+            Self::BackupFailed { .. } => f.write_str("control.db 在线备份失败"),
+            Self::MigrationFailed { target_version, .. } => {
+                write!(f, "control.db 迁移至 v{target_version} 失败")
+            }
+            Self::Io(_) => f.write_str("control.db 文件操作失败"),
+            Self::Sqlite(_) => f.write_str("control.db 数据库操作失败"),
         }
     }
 }
 
 impl std::error::Error for ControlStoreInitError {}
 
+const PURGE_BATCH: &str = "DELETE FROM command_idempotency WHERE rowid IN (SELECT rowid FROM command_idempotency WHERE created_at_ms<=?1 ORDER BY created_at_ms LIMIT 128)";
 enum ControlDbRequest {
+    PurgeReceipts(i64, mpsc::SyncSender<Result<usize, ControlStoreError>>),
     Extension(extensions::Request),
     Readiness {
         reply: mpsc::SyncSender<Result<StoreReadiness, ControlStoreError>>,
@@ -370,7 +379,7 @@ pub struct SqliteControlStore {
 }
 
 impl SqliteControlStore {
-    /// 以默认支持版本（`v7`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
+    /// 以默认支持版本（`v8`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
     ///
     /// # Errors
     ///
@@ -497,6 +506,12 @@ impl SqliteControlStore {
         Ok(())
     }
 
+    /// 在单写线程上清理一批过期回执。
+    /// # Errors
+    /// 写线程或数据库不可用时返回存储错误。
+    pub fn purge_receipts(&self, cutoff: i64) -> Result<usize, ControlStoreError> {
+        self.send_req(|reply| ControlDbRequest::PurgeReceipts(cutoff, reply))
+    }
     fn send_req<T>(
         &self,
         build: impl FnOnce(mpsc::SyncSender<Result<T, ControlStoreError>>) -> ControlDbRequest,
@@ -1202,7 +1217,7 @@ fn open_exclusive_and_migrate(
 
     let mut current_ver = existing_ver;
     if current_ver == 0 {
-        init_v7_schema(&mut conn)?;
+        init_v8_schema(&mut conn)?;
         current_ver = CURRENT_CONTROL_SCHEMA_VERSION;
     }
 
@@ -1217,7 +1232,7 @@ fn open_exclusive_and_migrate(
     Ok(conn)
 }
 
-fn init_v7_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
+fn init_v8_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
     let tx = conn.transaction().map_err(|err| map_open_error(&err))?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS workspaces (
@@ -1248,18 +1263,6 @@ fn init_v7_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
          CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_ws_harness_native
            ON sessions (workspace_id, harness_id, native_session_id)
            WHERE native_session_id IS NOT NULL;
-
-         CREATE TABLE IF NOT EXISTS command_idempotency (
-           client_id     TEXT NOT NULL,
-           request_id    TEXT NOT NULL,
-           fingerprint   TEXT NOT NULL,
-           outcome_json  TEXT NOT NULL,
-           created_at_ms INTEGER NOT NULL,
-           PRIMARY KEY (client_id, request_id)
-         );
-
-         CREATE INDEX IF NOT EXISTS idx_command_idempotency_client_time
-           ON command_idempotency (client_id, created_at_ms DESC);
 
          CREATE TABLE IF NOT EXISTS approval_audit (
            audit_id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1310,6 +1313,8 @@ fn init_v7_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
     )
     .map_err(|err| map_open_error(&err))?;
     tx.execute_batch(extensions::SCHEMA)
+        .map_err(|e| map_open_error(&e))?;
+    tx.execute_batch(migrate_receipts::SCHEMA)
         .map_err(|e| map_open_error(&e))?;
     tx.pragma_update(None, "user_version", CURRENT_CONTROL_SCHEMA_VERSION)
         .map_err(|e| map_open_error(&e))?;
@@ -1408,6 +1413,16 @@ fn apply_forward_migrations(
             });
         };
 
+        if next_ver == 8
+            && sql == "-- typed receipts v8"
+            && migrate_receipts::migrate(conn).is_err()
+        {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(ControlStoreInitError::MigrationFailed {
+                target_version: 8,
+                reason: "回执转换失败".into(),
+            });
+        }
         if let Err(err) = conn.execute_batch(sql) {
             let _ = conn.execute_batch("ROLLBACK;");
             return Err(ControlStoreInitError::MigrationFailed {
@@ -1451,6 +1466,13 @@ fn map_open_error(err: &rusqlite::Error) -> ControlStoreInitError {
 
 fn handle_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
     match req {
+        ControlDbRequest::PurgeReceipts(cutoff, reply) => {
+            let _ = reply.send(
+                conn.execute(PURGE_BATCH, [cutoff])
+                    .map_err(|e| map_unavailable(&e)),
+            );
+            false
+        }
         ControlDbRequest::Extension(request) => {
             request.run(conn);
             false
@@ -2147,18 +2169,34 @@ fn exec_check_persistent_idempotency(
     window_ms: i64,
 ) -> Result<PersistentIdempotencyLookup, ControlStoreError> {
     let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
-    let existing: Option<(String, String, i64)> = tx
+    let existing = tx
         .query_row(
-            "SELECT fingerprint, outcome_json, created_at_ms
-             FROM command_idempotency
-             WHERE client_id = ?1 AND request_id = ?2",
+            "SELECT fingerprint, created_at_ms, kind, receipt_version, payload
+         FROM command_idempotency WHERE client_id = ?1 AND request_id = ?2",
             params![client_id, request_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                let stored: String = row.get(0)?;
+                let created: i64 = row.get(1)?;
+                let result = if stored == fingerprint {
+                    match (
+                        row.get::<_, String>(2),
+                        row.get::<_, i64>(3),
+                        row.get::<_, String>(4),
+                    ) {
+                        (Ok(kind), Ok(version), Ok(payload)) => {
+                            Receipt::decode(&kind, version, &payload)
+                        }
+                        _ => Receipt::Unavailable,
+                    }
+                } else {
+                    Receipt::Unavailable
+                };
+                Ok((stored, created, result))
+            },
         )
         .optional()
         .map_err(|e| map_unavailable(&e))?;
-
-    let Some((existing_fp, outcome_json, created_at_ms)) = existing else {
+    let Some((existing_fp, created_at_ms, receipt)) = existing else {
         return Ok(PersistentIdempotencyLookup::Fresh);
     };
 
@@ -2173,7 +2211,9 @@ fn exec_check_persistent_idempotency(
     }
 
     if existing_fp == fingerprint {
-        Ok(PersistentIdempotencyLookup::Replay(outcome_json))
+        Ok(PersistentIdempotencyLookup::Replay(receipt))
+    } else if existing_fp.split(':').next() == fingerprint.split(':').next() {
+        Ok(PersistentIdempotencyLookup::Replay(Receipt::Unavailable))
     } else {
         Ok(PersistentIdempotencyLookup::Conflict)
     }
@@ -2198,47 +2238,52 @@ fn write_idempotency(
     max_per_client: usize,
     prune_before_ms: i64,
 ) -> Result<(), ControlStoreError> {
-    // 1. 按时间窗口清理过期记录（保留 strictly greater than prune_before_ms）。
+    if !entry.receipt.valid() {
+        return Err(ControlStoreError::InvalidInput("回执字段非法".into()));
+    }
+    let payload = serde_json::to_string(&entry.receipt)
+        .map_err(|_| ControlStoreError::InvalidInput("回执编码失败".into()))?;
+    tx.execute(PURGE_BATCH, [prune_before_ms])
+        .map_err(|e| map_unavailable(&e))?;
     tx.execute(
-        "DELETE FROM command_idempotency WHERE created_at_ms <= ?1",
-        params![prune_before_ms],
+        "DELETE FROM command_idempotency
+         WHERE client_id=?1 AND request_id=?2 AND created_at_ms<=?3",
+        params![entry.client_id, entry.request_id, prune_before_ms],
     )
     .map_err(|e| map_unavailable(&e))?;
-
-    // 2. 若窗口内仍存在同键记录，同指纹幂等覆盖，异指纹拒绝冲突。
-    let existing_fp: Option<String> = tx
+    let previous = tx
         .query_row(
-            "SELECT fingerprint
-             FROM command_idempotency
-             WHERE client_id = ?1 AND request_id = ?2",
-            params![entry.client_id, entry.request_id],
-            |row| row.get(0),
+            "SELECT fingerprint=?3 AND kind=?4 AND receipt_version=1 AND payload=?5
+         FROM command_idempotency WHERE client_id=?1 AND request_id=?2",
+            params![
+                entry.client_id,
+                entry.request_id,
+                entry.fingerprint,
+                entry.receipt.kind(),
+                payload
+            ],
+            |row| row.get::<_, bool>(0),
         )
         .optional()
         .map_err(|e| map_unavailable(&e))?;
-    if let Some(fp) = existing_fp
-        && fp != entry.fingerprint
-    {
-        return Err(ControlStoreError::AlreadyExists(format!(
-            "client_id={} request_id={} 指纹冲突",
-            entry.client_id, entry.request_id
-        )));
+    if let Some(same) = previous {
+        return if same {
+            Ok(())
+        } else {
+            Err(ControlStoreError::AlreadyExists("回执冲突".into()))
+        };
     }
-
     tx.execute(
-        "INSERT INTO command_idempotency (
-           client_id, request_id, fingerprint, outcome_json, created_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(client_id, request_id) DO UPDATE SET
-           fingerprint = excluded.fingerprint,
-           outcome_json = excluded.outcome_json,
-           created_at_ms = excluded.created_at_ms",
+        "INSERT INTO command_idempotency(
+             client_id,request_id,fingerprint,kind,receipt_version,payload,created_at_ms
+         ) VALUES(?1,?2,?3,?4,1,?5,?6)",
         params![
             entry.client_id,
             entry.request_id,
             entry.fingerprint,
-            entry.outcome_json,
-            entry.created_at_ms,
+            entry.receipt.kind(),
+            payload,
+            entry.created_at_ms
         ],
     )
     .map_err(|e| map_unavailable(&e))?;
@@ -2412,13 +2457,13 @@ fn map_constraint_or_unavailable(err: &rusqlite::Error, context: &str) -> Contro
     if let rusqlite::Error::SqliteFailure(inner, _) = err
         && inner.code == rusqlite::ErrorCode::ConstraintViolation
     {
-        return ControlStoreError::AlreadyExists(format!("{context}：{err}"));
+        return ControlStoreError::AlreadyExists(context.to_owned());
     }
-    ControlStoreError::Unavailable(err.to_string())
+    map_unavailable(err)
 }
 
-fn map_unavailable(err: &rusqlite::Error) -> ControlStoreError {
-    ControlStoreError::Unavailable(err.to_string())
+fn map_unavailable(_err: &rusqlite::Error) -> ControlStoreError {
+    ControlStoreError::Unavailable("数据库操作失败".into())
 }
 
 fn validate_backup_dest_against_live_db(
@@ -2588,6 +2633,8 @@ fn exec_rotate_node_identity_and_clear_paired_devices(
 ) -> Result<NodeIdentityRecord, ControlStoreError> {
     let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
     tx.execute("DELETE FROM push_targets", [])
+        .map_err(|e| map_unavailable(&e))?;
+    tx.execute("DELETE FROM command_idempotency", [])
         .map_err(|e| map_unavailable(&e))?;
     tx.execute("DELETE FROM paired_devices", [])
         .map_err(|e| map_unavailable(&e))?;

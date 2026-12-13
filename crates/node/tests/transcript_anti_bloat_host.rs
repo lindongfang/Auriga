@@ -757,7 +757,11 @@ fn trns_018_control_store_large_bindings_regression() {
     let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
         .expect("open control store");
 
-    let big_outcome = format!("{{\"payload\":\"{}\"}}", "B".repeat(70_000));
+    let big_outcome = auriga_control_plane::ports::control_store::Receipt::SessionRename(
+        auriga_protocol::SessionMutationAck {
+            session_id: "B".repeat(70_000),
+        },
+    );
     for round in 1_u64..=36 {
         store
             .record_persistent_idempotency(
@@ -765,7 +769,7 @@ fn trns_018_control_store_large_bindings_regression() {
                     client_id: "cli-big".to_owned(),
                     request_id: format!("req-big-{round:03}"),
                     fingerprint: format!("fp-{round:03}"),
-                    outcome_json: big_outcome.clone(),
+                    receipt: big_outcome.clone(),
                     created_at_ms: 1_700_000_000_000 + i64::try_from(round).unwrap_or(0),
                 },
                 128,

@@ -2,6 +2,7 @@ use super::{
     CommandOutcome, CommandPayload, CommandResponse, ConnectionGrant, ContractErrorCategory,
     ControlPlaneApp, err_outcome, map_outcome, map_prompt_outcome, unauthorized_outcome,
 };
+use crate::domain::ops::{CommandAuthRequirement as Auth, command_operation_meta};
 
 impl ControlPlaneApp {
     /// 在受 `(clientId, requestId)` 两级有界幂等与在途防重保护下执行控制指令。
@@ -28,13 +29,40 @@ impl ControlPlaneApp {
                 return err_outcome(ContractErrorCategory::InvalidRequest, "未知扩展操作或事件");
             }
         }
+        let allowed = match command_operation_meta(&command).auth {
+            Auth::LocalOwnerOnly => grant.owner_token().is_some(),
+            Auth::LocalAdminOnly => grant.admin_token().is_some(),
+            Auth::SessionRead => grant.read_token().is_some(),
+            Auth::SessionWrite => grant.write_token().is_some(),
+            Auth::SessionReadOrLocalAdmin => {
+                grant.read_token().is_some() || grant.admin_token().is_some()
+            }
+            Auth::SessionWriteOrLocalAdmin => {
+                grant.write_token().is_some() || grant.admin_token().is_some()
+            }
+            Auth::RemoteClientOnly => {
+                grant.remote_role() == Some(auriga_protocol::RemotePeerRole::Client)
+            }
+        };
+        if !allowed {
+            return unauthorized_outcome("当前连接无命令权限");
+        }
+        let Some(subject) = self.trust.receipt_subject(grant) else {
+            return unauthorized_outcome("授权已失效");
+        };
         let client_id = grant.client_id();
         let command_for_exec = command.clone();
         self.idempotency
-            .execute(client_id, request_id, &command, move || async move {
-                self.dispatch_authorized_command(request_id, grant, command_for_exec)
-                    .await
-            })
+            .execute_for_subject(
+                client_id,
+                request_id,
+                &command,
+                &subject,
+                move || async move {
+                    self.dispatch_authorized_command(request_id, grant, command_for_exec)
+                        .await
+                },
+            )
             .await
     }
 
@@ -62,7 +90,7 @@ impl ControlPlaneApp {
             client_id: grant.client_id().to_owned(),
             request_id: request_id.to_owned(),
             fingerprint,
-            outcome_json: String::new(),
+            receipt: crate::ports::control_store::Receipt::Unavailable,
             created_at_ms: crate::domain::ops::current_unix_ms(),
         };
 
@@ -482,7 +510,7 @@ impl ControlPlaneApp {
                 "查询已配对设备列表失败",
             ),
             CommandPayload::DeviceApprove(params) => map_outcome(
-                self.device_approve(admin, params).await,
+                self.device_approve(admin, params).await.map(Into::into),
                 CommandResponse::DeviceApprove,
                 "批准设备配对失败",
             ),

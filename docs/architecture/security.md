@@ -28,6 +28,8 @@
 
 ## 3. 远程准入、编译期能力隔离与中继隐私
 
+持久命令在查重前检查当前连接和命令权限。远端主体以信任账本的设备标识、角色及公钥摘要绑定，公钥摘要与参数摘要分开比较，不参与唯一键。重配后仅同主体且当前仍有权限时可获得旧结果。在途等待者和待补写审批适用同样限制。
+
 - **编译期防伪造能力令牌与连接授权**：`ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`、`LocalAdminToken`、`NotifierWatchToken` 与 `ConnectionGrant` 仅能由 `auriga-control-plane` 的 `domain::trust` 内部签发（`pub(in crate::domain::trust)` 且令牌禁止 `Clone` / `Copy`，由 `compile_fail` 测试与内部目录单向导入门禁守护，见 [ADR-0018](decisions.md)）。
 - **信任账本唯一准入与主动踢出**：`TrustGate` 是唯一准入入口，远程权限范围完全取决于配对登记角色，`Hello.clientKind` 仅作交叉校验（[ADR-0001](decisions.md)）；线上未知枚举值对安全相关分支一律失败关闭（[ADR-0007](decisions.md)）。设备撤销或重新配对推进认证代际，经连接注册表主动下发 `Goodbye` 断开长订阅，并以每请求 `is_grant_current` 复核兜底（[ADR-0011](decisions.md)）。
 - **上行协议资源耗尽防护**：控制通道强制执行单帧字节硬上限（阻断超长帧头诱导 OOM）、未完成握手超时（阻断慢速占坑）与单连接并发订阅/在途命令上限（[ADR-0011](decisions.md)）。
