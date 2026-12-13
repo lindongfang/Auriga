@@ -80,6 +80,14 @@ it("VCTX-004 回填仅接受当前索引中的主会话原消息", async () => {
   await loading;
   const item = f.feed.model.index.read(null, "second").item!;
   expect(f.turn.canRefill(item)).toBe(true);
+  for (const status of [{ isRunning: true }, { queuedInputs: 1 }]) {
+    f.update(status);
+    expect(f.turn.canRefill(item)).toBe(false);
+    f.turn.refill(item);
+    expect(f.state.text).toBe("");
+  }
+  f.update({ isRunning: false });
+  expect(f.turn.canRefill(item)).toBe(true);
   f.turn.refill({ ...item, subagentSessionId: "other" });
   f.turn.refill({ ...item });
   f.state.pending = true;

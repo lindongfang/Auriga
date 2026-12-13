@@ -77,9 +77,13 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
   });
 
   test("VCTX-004 回填已取消文本", async ({ page }) => {
-    const { input, button, check, probe } = await setup(page);
+    const { input, button, check, probe, update } = await setup(page);
     const refill = button("重新编辑未发送消息");
     await expect(refill).toHaveCount(1);
+    await update({ isRunning: true });
+    await expect(refill).toBeDisabled();
+    await update({ isRunning: false });
+    await expect(refill).toBeEnabled();
     await input.fill("draft");
     await expect(refill).toBeDisabled();
     await input.fill("");
