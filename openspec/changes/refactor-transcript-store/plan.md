@@ -36,7 +36,7 @@
 | --- | --- | --- |
 | PV1 | 根目录 node testing/suites/verify-suite.mjs --change refactor-transcript-store 及 npm run check:spec | 全部用例和映射校验退出 0 |
 | PV2 | 根目录 npm run check 和 npm run build:rust | 三平台构建、依赖及 Harness 护栏、TRNS-008、TRNS-011、TRNS-013、TRNS-019、TRNS-020、TRNS-022 至 TRNS-026、TRNS-029 至 TRNS-040 和 TSREF-001、TSREF-002、TSREF-005 定向检查均通过，逐 ID 确认实际执行 |
-| PV3 | 根目录 npm run check:web | WKBN-002、TSREF-003、TSREF-004 在单测及 Chromium 和 WebKit 对应路径无漏项 |
+| PV3 | 根目录 npm run check:web | WKBN-002、TSREF-003、TSREF-004、TSREF-008、TSREF-009 在单测及 Chromium 和 WebKit 对应路径无漏项 |
 | PV4 | 根目录依 tests.md 各入口独立运行 TRNS-038、TSREF-006、TSREF-007 | 性能达标，实机线缆、授权和重启证据完整，缺环境记 not-run |
 
 ## Code Review
@@ -44,7 +44,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 文件与线程 [Lens-Contract] 续读 [Lens-Security] 撤权 [Lens-Frontend] 应用进度 [Lens-Governance] 验收真伪 [Lens-Harness] 缓存 | PV1 通过且六份产物审查收敛 | passed | ea934a25 上六份规划产物，PV1 通过。R1 四项原提出者核销，R1 -> R2 (clean-pass)，独立 Tech/Sec、Spec/QA 均零新增问题 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 句柄 [Lens-Contract] 帧与代际 [Lens-Security] 对象 [Lens-Frontend] 主子恢复 [Lens-Governance] 红测与实测 [Lens-Harness] 零覆写 | 同一干净 SHA 独立验收通过且有效高危闭环 | blocked | `6c4678cb` 双视角 R1 -> R2 (clean-pass)，原提出者已核销全部 12 项。独立验收尚缺真实负载、真实驱动及其他平台结果 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 句柄 [Lens-Contract] 帧与代际 [Lens-Security] 对象 [Lens-Frontend] 主子恢复 [Lens-Governance] 红测与实测 [Lens-Harness] 零覆写 | 同一干净 SHA 独立验收通过且有效高危闭环 | blocked | `6c4678cb` 双视角 R1 -> R2 (clean-pass)，原提出者已核销全部 12 项。追加检查器及编辑修复 R1 -> R2 同会话扫尾通过（`8de8beb2`）。独立验收尚缺真实负载、真实驱动及其他平台结果 |
 
 两道门禁分别执行 R1，独立提出者核销，有有效 blocker 或 major 才进入唯一一次 R2 冷审。R2 局部遗漏同会话复核，结构性错误停手交用户裁决。
 
@@ -84,12 +84,16 @@ TSREF-007 从真实客户端经 Hello、授权、节点到临时 SQLite 和对�
 | IT-01 | 交付 R1 tester | major | 3fd3db10 | 同键重试和在途合并缺少逐等待者授权验证 | c0f07ec5 | closed | 独立 tester 增量复测通过 |
 | IT-02 | 交付 R1 tester | major | 3fd3db10 | 双屏障与拥塞期主子交错和审批缺少联合验证 | c0f07ec5 | closed | 独立 tester 增量复测通过 |
 | IT-03 | 交付 R1 tester | major | 3fd3db10 | 缺少主子第三页中断、继续和旧页迟到的双内核验证 | c0f07ec5 | closed | 独立 tester 增量复测通过 |
+| DTL-01 | 追加 R1 reviewer | major | 2242e1b9 | 用户消息编辑误用预览，行内可读引用原长为零 | 65f6c043、88728c29 | closed | 原审查者核销，独立 tester 核对读全和预算及宿主五个边界 |
+| DTL-02 | 追加 R2 reviewer | major | 88728c29 | 回退后未确认历史及订阅恢复就重发 | 8de8beb2 | closed | 原 R2 同会话增量核销，独立 tester 确认八类失败均零重发 |
 
 ## Verification Results
 
-受测提交为 `6c4678cb846751397470d2b10407bbfa27a04c51`，分支 `codex/transcript-store-refactor`，Windows 本机。独立 tester 使用 `target/verify` 构建，日志在 `testing/runs/refactor-transcript-store/6c4678c/`。首次提交及增量复测分别保留在同级 `3fd3db1/`、`c0f07ec/` 和 `f239dd8/`。详见[自测证据](../../../testing/evidence/transcript-store.md)和[复测指南](../../../testing/guides/transcript-store.md)。
+首次整仓通过的受测提交为 `6c4678cb846751397470d2b10407bbfa27a04c51`，分支 `codex/transcript-store-refactor`，Windows 本机。独立 tester 使用 `target/verify` 构建，日志在 `testing/runs/refactor-transcript-store/6c4678c/`。首次提交及增量复测分别保留在同级 `3fd3db1/`、`c0f07ec/` 和 `f239dd8/`。详见[自测证据](../../../testing/evidence/transcript-store.md)和[复测指南](../../../testing/guides/transcript-store.md)。
 
 独立 tester 执行 `npm run build:rust` 与 `CI=1 npm run check` 均退出 0，默认构建保留两处既有警告。前端静态测试 12 项、单测 195 项、Chromium 和 WebKit 共 130 项通过，无重试。Rust 库及二进制阶段 543 项通过、1 项忽略，工作区测试阶段 846 项通过、27 项忽略，文档测试 19 项通过。各阶段存在重复用例，不合计。另显式执行 TS-DT-01 八项及 TSREF-007 均通过。
+
+2026-12-14 追加复验以 `8de8beb2bde12c419ad88a47c67e0de6abadc37d` 为客户端受测提交。独立 tester 执行 `CI=1 npm run check:web` 退出 0，静态测试 12 项、单测 221 项、双内核 208 项均通过，无重试。使用 Windows 真实工作台与受控内存宿主。Rust 代码与 `88728c29` 相同，沿用其独立宿主回归 32 项及另行执行的 TSREF-007。浏览器与真实宿主分开验证，未将两者串联，未重跑完整跨端工程检查。日志在 `testing/runs/refactor-transcript-store/` 下的 `88728c2/` 和 `8de8beb/`。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
@@ -97,6 +101,9 @@ TSREF-007 从真实客户端经 Hello、授权、节点到临时 SQLite 和对�
 | TSREF-002 | 独立 tester | c0f07ec5、6c4678cb | passed | 同键重试和跨连接等待者通过撤权、删除、换代、缺口专项。9c8842f6 仅追加门禁记录，另以相同产品源码在宿主适配器实测 28.183 秒可续读、31.992 秒释放及 136380272 字节 WAL 压力，旧主子位置与旧页交付复核均要求重读，新位置可续读。见本地 `probe.log`，压力探针未走网络 |
 | TSREF-004 | 独立 tester | f239dd8f | passed | 双内核 1280 和 390 宽度，受控宿主。中断、续读、换代迟到及首屏完整位 |
 | TSREF-007 | 独立 tester | 6c4678cb | passed | 同机隔离双宿主、签名连接、真实客户端、560 项恢复、回退、故障注入重启、预览和撤权。使用受控驱动 |
+| TSREF-008 | 独立 tester | 8de8beb2 | passed | 9 项单测、两内核各 8 项。主子重连后保持检查器打开，2 MiB 正文三次追加，遍历双段滚动窗口比对全文，旧成功和失败迟到均不污染新修订 |
+| TSREF-009 | 独立 tester | 88728c29、8de8beb2 | passed | 16 项单测、两内核各 20 项。取全原文后填稿，身份或实际发送预算不符时零回退零重发。真实宿主另验 4096、4097、5000、16384、16385 字节 |
+| DTL-02 | 独立 tester | 8de8beb2 | passed | 1 项单测、两内核各 11 项。回退后刷新失败保留未发稿，不覆盖已有草稿，空历史正确续订后仅发送一次 |
 | TRNS-038 | 独立 tester | 6c4678cb | not-run | 缺获准的脱敏真实负载及对应界面首屏和工作集测量。早期合成数据不替代 |
 | TSREF-006 | 独立 tester | 6c4678cb | not-run | 无专用测试账号与模型回合授权，未调用真实模型 |
 
