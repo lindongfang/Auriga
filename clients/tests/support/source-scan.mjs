@@ -184,6 +184,8 @@ export function findWorkbenchLayerViolations(srcRoot, filePath, source) {
     const targetAbs = resolve(dirname(filePath), specifier);
     const targetRel = relative(srcRoot, targetAbs);
     if (targetRel.startsWith("..")) {
+      const shared = /^components\/markdown\/(parser|highlight)\.ts$/.exec(fromRel.replaceAll("\\", "/"));
+      if (shared && specifier === `../../../markdown/${shared[1]}.js`) continue;
       violations.push({
         line,
         detail: `${fromLayer.name} 不得越出 src 目录导入 "${specifier}"`,

@@ -43,6 +43,7 @@ class OrderedRows {
   }
 
   get size() { return this.rows.length; }
+  position(key: string) { return this.positions.get(key); }
 
   private invertedAt(right: number) {
     const a = this.rows[right - 1];
@@ -135,6 +136,7 @@ export class TimelineIndex {
 
   get version() { return this.revision; }
   get gates() { return this.pending; }
+  position(scope: Scope, key: string) { return this.lists.get(scope)?.position(key); }
   get metrics() { return { ...this.costs }; }
 
   read(scope: Scope, key: string) {

@@ -21,6 +21,7 @@ export interface RecoverLaggedStreamParams {
   readonly notice: StreamLaggedNotice;
   readonly localAppliedSeq: number;
   readonly expandedSubagentIds?: readonly string[] | undefined;
+  readonly includeSubagentIndex?: boolean | undefined;
   readonly turnsPerPage?: number | undefined;
   readonly maxPages?: number | undefined;
   readonly createRequestId: () => string;
@@ -118,7 +119,7 @@ export async function recoverLaggedStream(
   let subagentIndexResult: SessionSubagentsListResult | null = null;
   const subagentPages: SessionHistoryPageResult[] = [];
   const expandedIds = params.expandedSubagentIds ?? [];
-  if (expandedIds.length > 0) {
+  if (expandedIds.length > 0 || params.includeSubagentIndex) {
     subagentIndexResult = await params.transport.sendCommand(
       params.createRequestId(),
       "session_subagents_list",
@@ -172,6 +173,8 @@ export interface StreamWithRecoveryOptions {
     | null
     | undefined;
   readonly getExpandedSubagentIds?: (() => readonly string[]) | undefined;
+  readonly includeSubagentIndex?: boolean;
+  readonly onLagged?: (notice: StreamLaggedNotice, appliedSeq: number) => void;
   readonly createRequestId: () => string;
   readonly onDelta: (frame: CursorStreamFrame<TimelineDelta>) => void;
   readonly onReset: (newGeneration: TimelineGenerationToken) => void | Promise<void>;
@@ -249,12 +252,15 @@ export function createStreamWithRecovery(
         oldUnsub?.();
 
         const snapshotAppliedSeq = appliedSeq;
+        options.onLagged?.(notice, snapshotAppliedSeq);
+        if (stopped) return;
         void recoverLaggedStream({
           transport: options.transport,
           sessionId: options.sessionId,
           notice,
           localAppliedSeq: snapshotAppliedSeq,
           expandedSubagentIds: options.getExpandedSubagentIds?.(),
+          includeSubagentIndex: options.includeSubagentIndex,
           createRequestId: options.createRequestId,
         })
           .then((result) => {

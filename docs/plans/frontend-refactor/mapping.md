@@ -8,7 +8,9 @@
 
 ## 逐项核销
 
-`manage-vue-sessions` 通过[会话管理页](../../../clients/apps/desktop-workbench/vue/features/sessions/SessionWorkspace.vue)和[操作层](../../../clients/apps/desktop-workbench/vue/actions/management.ts)覆盖普通目录新建、切换、重命名、归档、恢复、确认删除及主会话历史快照。见[单元验证](../../../clients/tests/unit/vue-management.test.ts)与[双内核验证](../../../clients/tests/e2e/vue-management.spec.ts)。会话写入仅由测试替身验证。实时流、富文本、工作树及旧版完整导航仍待迁移。
+`stream-vue-timeline` 将[纯解析与着色](../../../clients/apps/desktop-workbench/markdown)迁出旧组件，保留原导出。候选的[时间线视图](../../../clients/apps/desktop-workbench/vue/features/timeline)与[跟随逻辑](../../../clients/apps/desktop-workbench/vue/actions/streams.ts)复用协议索引和恢复状态机。见[定向单测](../../../clients/tests/unit/vue-timeline.test.ts)、[双内核测试](../../../clients/tests/e2e/vue-timeline.spec.ts)和[验证指南](../../../testing/guides/vue-workbench.md#消息跟随与恢复)。审批与提问仅展示只读状态，完整过程密度、子会话审阅、真实设备及驱动仍待核销。
+
+`manage-vue-sessions` 通过[会话管理页](../../../clients/apps/desktop-workbench/vue/features/sessions/SessionWorkspace.vue)和[操作层](../../../clients/apps/desktop-workbench/vue/actions/management.ts)覆盖普通目录新建、切换、重命名、归档、恢复、确认删除及主会话历史快照。见[单元验证](../../../clients/tests/unit/vue-management.test.ts)与[双内核验证](../../../clients/tests/e2e/vue-management.spec.ts)。会话写入仅由测试替身验证。工作树及旧版完整导航仍待迁移。
 
 `connect-vue-workbench` 在[候选接线](../../../clients/apps/desktop-workbench/vue/backend/directory.ts)中接入本机和已有远程节点的只读摘要。见[连接测试](../../../clients/tests/unit/vue-directory.test.ts)、[候选双内核测试](../../../clients/tests/e2e/vue-directory.spec.ts)及[真实壳复核步骤](../../../testing/guides/vue-workbench.md#只读宿主候选)。只覆盖下表 010、011 的部分行为，配对和主动重连仍待核销。
 

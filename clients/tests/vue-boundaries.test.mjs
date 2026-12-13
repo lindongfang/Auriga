@@ -10,7 +10,7 @@ import { inspectSources } from "./support/vue-boundaries.mjs";
 const root = "apps/desktop-workbench";
 test("scan both source trees", () => {
   const files = new Map();
-  for (const dir of ["src", "vue"]) {
+  for (const dir of ["src", "vue", "markdown"]) {
     for (const name of readdirSync(join(root, dir), { recursive: true })) {
       if (/\.(?:[cm]?[jt]sx?|css|vue)$/.test(name))
         files.set(dir + "/" + name.replaceAll("\\", "/"), readFileSync(join(root, dir, name), "utf8"));

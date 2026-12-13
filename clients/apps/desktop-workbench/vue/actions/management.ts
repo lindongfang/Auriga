@@ -1,23 +1,24 @@
 import type { SessionApi } from "../backend/api";
-import { managementState, newIndex, type Operation } from "../models/management";
+import { managementState, type Operation } from "../models/management";
 import type { SessionRow } from "../shared/directory";
+
+import { createFeed, type Feed } from "./streams";
 
 export interface FormValues { title: string; path: string; driver: string }
 
-export function sessionActions(nodeId: string, api: SessionApi, activeRows: () => readonly SessionRow[]) {
+export function sessionActions(nodeId: string, api: SessionApi, activeRows: () => readonly SessionRow[],
+  background?: Map<string, Feed>) {
   const state = managementState();
   let disposed = false;
-  let view = 0;
+  const feeds = background ?? new Map<string, Feed>();
   let listing = 0;
-  let index: ReturnType<typeof newIndex> | null = null;
+  let selected: Feed | null = null;
 
   function clear() {
-    view++;
-    index = null;
+    if (selected && feeds.get(selected.row.sessionId) !== selected) selected.dispose();
+    selected = null;
     state.selected = null;
-    state.history = null;
-    state.reading = false;
-    state.readError = false;
+    state.timeline = null;
     state.editor = null;
   }
 
@@ -25,6 +26,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     disposed = true;
     listing++;
     clear();
+    if (!background) for (const feed of feeds.values()) feed.dispose();
   }
 
   function current(row: SessionRow) {
@@ -69,49 +71,36 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
 
   async function read(row: SessionRow, earlier = false) {
     if (disposed || !current(row) || state.submitting || state.editor) return;
-    const previous = state.history;
-    if (earlier && (state.reading || !previous || previous.mainNextCursorTurn === null ||
-        previous.sessionId !== row.sessionId || !index)) return;
-    if (!earlier) {
-      clear();
-      state.selected = row;
-      index = newIndex(nodeId, row);
+    if (earlier) {
+      if (selected?.row.sessionId === row.sessionId) await selected.earlier();
+      return;
     }
-    const target = index;
-    if (!target) return;
-    const ticket = ++view;
-    const generation = earlier ? previous?.generation ?? null : null;
-    const cursor = earlier ? previous?.mainNextCursorTurn ?? null : null;
-    const pageRequest = target.begin({ kind: "history", scope: null });
-    const childRequest = earlier ? null : target.begin({ kind: "subagents" });
-    state.reading = true;
-    state.readError = false;
-    try {
-      const [page, children] = await Promise.all([
-        api.history(row.sessionId, generation, cursor),
-        earlier ? null : api.children(row.sessionId, generation),
-      ]);
-      if (view !== ticket || !current(row)) return;
-      // 新会话可能尚未持久化任何历史，此时两份空快照均没有代际。
-      const empty = !earlier && page.generation == null && children?.generation == null &&
-        !page.items.length && !children?.subagents.length && page.nextCursorTurn == null;
-      // 冷会话的摘要可能使用宿主启动代际，分页只延续持久快照的代际。
-      const expected = generation ?? page.generation;
-      if ((!empty && (!expected || page.generation !== expected || (children && children.generation !== expected) ||
-          page.items.some(item => item.stamp.generation !== expected))) ||
-          (earlier && cursor === page.nextCursorTurn) ||
-          !target.complete(pageRequest, page) ||
-          (children && childRequest && !target.complete(childRequest, children))) {
-        throw new Error("历史不一致");
-      }
-      state.history = target.snapshot();
-    } catch {
-      if (ticket === view) state.readError = true;
-    } finally {
-      pageRequest.cancel();
-      childRequest?.cancel();
-      if (ticket === view) state.reading = false;
+    clear();
+    state.selected = row;
+    const cached = !state.archived && feeds.get(row.sessionId);
+    selected = cached || createFeed(nodeId, row, api);
+    state.timeline = selected.model;
+    if (!cached) {
+      const live = row.isRunning && !state.archived;
+      if (live) feeds.set(row.sessionId, selected);
+      await selected.load(live);
     }
+  }
+
+  function toggle() {
+    if (disposed || !selected || state.archived || !state.selected || !current(state.selected)) return;
+    if (selected.following) {
+      selected.stop();
+      feeds.delete(selected.row.sessionId);
+    } else if (state.history) {
+      feeds.set(selected.row.sessionId, selected);
+      selected.start();
+    }
+  }
+
+  function reload() {
+    if (disposed || !selected || !state.selected || !current(state.selected)) return;
+    return selected.load(feeds.get(selected.row.sessionId) === selected);
   }
 
   async function edit(kind: Operation) {
@@ -171,11 +160,15 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
       state.submitting = false;
     }
     if (disposed) return;
+    if (target && (kind === "delete" || kind === "archive")) {
+      feeds.get(target.sessionId)?.dispose();
+      feeds.delete(target.sessionId);
+    }
     state.feedback = feedback;
     await list(state.archived && kind === "delete");
   }
 
-  return { state, dispose, reconcile, read, list, edit, submit,
+  return { state, dispose, reconcile, read, toggle, reload, list, edit, submit,
     cancel() { if (!state.submitting) state.editor = null; },
     back() { if (!state.submitting) clear(); },
   };

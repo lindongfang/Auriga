@@ -1,5 +1,5 @@
 import { shallowReactive } from "vue";
-import { TimelineIndex, type SessionTimelineState } from "@auriga/contract-client";
+import type { Timeline } from "./timeline";
 import type { SessionRow } from "../shared/directory";
 
 export type Operation = "create" | "rename" | "archive" | "restore" | "delete";
@@ -16,16 +16,13 @@ export function managementState() {
     archives: [] as readonly SessionRow[],
     listing: false,
     selected: null as SessionRow | null,
-    history: null as SessionTimelineState | null,
-    reading: false,
-    readError: false,
+    timeline: null as Timeline | null,
+    get history() { return this.timeline?.history ?? null; },
+    get reading() { return this.timeline?.reading ?? false; },
+    get readError() { return this.timeline?.readError ?? false; },
     editor: null as Editor | null,
     submitting: false,
     feedback: "",
     warning: "",
   });
-}
-
-export function newIndex(nodeId: string, row: SessionRow) {
-  return new TimelineIndex(nodeId, row.sessionId);
 }

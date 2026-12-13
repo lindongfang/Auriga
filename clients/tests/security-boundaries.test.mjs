@@ -78,6 +78,11 @@ test("扫描器自检：能识别 Tauri 耦合与桌面工作台内部反向分�
     'import type { WorkbenchSessionPaneState } from "../../workbench/shell.js";',
   );
   assert.equal(badTimelineImport.length, 1);
+  const facade = join(fakeSrc, "components", "markdown", "parser.ts");
+  assert.equal(findWorkbenchLayerViolations(fakeSrc, facade, 'export * from "../../../markdown/parser.js";').length, 0);
+  assert.equal(findWorkbenchLayerViolations(fakeSrc, facade, 'export * from "../../../markdown/extra.js";').length, 1);
+  assert.equal(findWorkbenchLayerViolations(fakeSrc, join(fakeSrc, "components", "other.ts"),
+    'export * from "../../markdown/parser.js";').length, 1);
 
   const validTimelineImport = findWorkbenchLayerViolations(
     fakeSrc,

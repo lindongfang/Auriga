@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { ArrowLeft, Archive, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
 import type { Management } from "../../actions/management";
 import type { DirectoryNode } from "../../shared/directory";
+import { TimelineReader } from "../timeline";
 import ModalFrame from "../../ui/ModalFrame.vue";
 
 const props = defineProps<{ node: DirectoryNode; actions: Management }>();
@@ -10,13 +11,7 @@ const emit = defineEmits<{ leave: [] }>();
 const { state: s } = props.actions;
 const rows = computed(() => s.archived ? s.archives : props.node.sessions);
 const titles = { create: "新建会话", rename: "重命名", archive: "归档会话", restore: "恢复会话", delete: "彻底删除" };
-const kinds: Record<string, string> = {
-  user_prompt: "你", assistant_message: "助手", reasoning_block: "思考", tool_call: "工具调用",
-  subagent_delegation: "子会话", approval_card: "审批", file_diff: "文件变更", turn_usage: "用量",
-  plan_checklist: "任务", elicitation_card: "提问", diagnostic_notice: "诊断",
-};
 const form = ref({ title: "", path: "", driver: "" });
-const reader = ref<HTMLElement>();
 const exit = ref<HTMLButtonElement>();
 const detail = ref<HTMLElement>();
 onMounted(() => exit.value?.focus());
@@ -25,7 +20,6 @@ watch(() => s.editor?.kind, () => {
 });
 watch(() => s.selected?.sessionId, async id => {
   await nextTick();
-  if (reader.value) reader.value.scrollTop = 0;
   if (id) detail.value?.focus();
   else exit.value?.focus();
 });
@@ -39,16 +33,7 @@ function edit(event: Event, kind: Parameters<Management["edit"]>[0]) {
   if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
   void props.actions.edit(kind);
 }
-async function earlier() {
-  const box = reader.value;
-  if (!box || !s.selected) return;
-  const anchor = Array.from(box.querySelectorAll("article"))
-    .find(el => el.getBoundingClientRect().bottom > box.getBoundingClientRect().top);
-  const y = anchor?.getBoundingClientRect().top;
-  await props.actions.read(s.selected, true);
-  await nextTick();
-  if (anchor && y !== undefined && box.contains(anchor)) box.scrollTop += anchor.getBoundingClientRect().top - y;
-}
+const modes = { snapshot: "历史快照", following: "实时跟随", recovering: "正在同步", gap: "同步有缺口", interrupted: "跟随已中断" };
 </script>
 
 <template>
@@ -86,20 +71,18 @@ async function earlier() {
           <button class="danger" @click="edit($event, 'delete')"><Trash2 />彻底删除</button>
         </nav>
         <p v-if="s.warning" class="detail-warning" role="alert">{{ s.warning }}</p>
-        <div class="meta">历史快照 · 子会话 {{ s.history?.subagentIndex.length ?? "—" }}
-          <button @click="actions.read(s.selected)">重新读取</button>
-        </div>
-        <p v-if="s.readError" role="alert">历史读取失败或版本已变化，请重新读取。</p>
-        <p v-if="s.history?.hasWriteGap" role="alert">历史存在写入缺口，部分内容可能缺失。</p>
-        <div ref="reader" class="reader">
-          <button v-if="s.history && s.history.mainNextCursorTurn !== null" :disabled="s.reading" @click="earlier">加载更早消息</button>
-          <p v-if="s.reading" role="status">正在读取历史…</p>
-          <p v-else-if="s.history && !s.history.mainItems.length">暂无历史消息</p>
-          <article v-for="item in s.history?.mainItems" :key="item.itemKey">
-            <small>{{ kinds[item.kind] ?? "其他记录" }}</small>
-            <div>{{ item.text }}</div>
-          </article>
-        </div>
+        <template v-if="s.timeline">
+          <div class="meta">
+            <span>{{ modes[s.timeline.mode] }} · 子会话 {{ s.history?.subagentIndex.length ?? "—" }}</span>
+            <button v-if="!s.archived && s.history && ['snapshot', 'following'].includes(s.timeline.mode)"
+                    @click="actions.toggle">{{ s.timeline.mode === "following" ? "停止跟随" : "跟随" }}</button>
+            <button @click="actions.reload">重新读取</button>
+          </div>
+          <p v-if="s.readError" role="alert">历史读取失败或版本已变化，请重新读取。</p>
+          <p v-else-if="s.timeline.mode === 'gap' || s.timeline.mode === 'interrupted'" role="alert">时间线同步中断，内容可能不完整，请重新读取。</p>
+          <p v-if="s.history?.hasWriteGap" role="alert">历史存在写入缺口，部分内容可能缺失。</p>
+          <TimelineReader :key="s.selected.sessionId" :timeline="s.timeline" @earlier="actions.read(s.selected, true)" />
+        </template>
       </template>
       <div v-else class="empty"><MessageSquare :size="28" />选择会话查看历史快照</div>
     </section>
@@ -156,10 +139,7 @@ button[aria-pressed="true"], button[aria-current="true"] { background: var(--row
 p, .meta, .empty { color: var(--text-muted); font-size: 13px; }
 p { padding: 8px 4px; }
 .danger, [role="alert"] { color: var(--warning); }
-.meta { justify-content: space-between; border-bottom: 1px solid var(--divider); }
-.reader { flex: 1; overflow: auto; overflow-anchor: none; padding: 12px clamp(4px, 4vw, 52px); }
-article { margin: 16px auto 30px; max-width: 760px; white-space: pre-wrap; }
-article div { line-height: 1.75; margin-top: 4px; }
+.meta { flex-wrap: wrap; justify-content: space-between; border-bottom: 1px solid var(--divider); }
 .empty { display: grid; margin: auto; justify-items: center; gap: 12px; }
 form { display: grid; gap: 16px; }
 input { display: block; width: 100%; margin-top: 6px; border: 1px solid var(--divider); border-radius: 6px; padding: 8px; }

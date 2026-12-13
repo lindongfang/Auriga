@@ -1,0 +1,72 @@
+import { shallowReactive, shallowRef, type ShallowRef } from "vue";
+import type { Timeline, Message } from "../../models";
+
+export const WINDOW_SIZE = 80;
+export interface Cell { key: string; item: ShallowRef<Message> }
+
+export function bindWindow(index: Timeline["index"], schedule: (flush: () => void) => () => void,
+  before: () => { bottom: boolean; key?: string | undefined }, after: () => void) {
+  const state = shallowReactive({ cells: [] as Cell[], total: 0, start: 0, gates: index.gates });
+  let version = -1;
+  const pending = new Set<string>();
+  let cancel: (() => void) | undefined;
+  let disposed = false;
+
+  function show(start: number) {
+    state.total = index.range(null, 0, 0).total;
+    state.start = Math.max(0, Math.min(start, state.total - WINDOW_SIZE));
+    const previous = new Map(state.cells.map(cell => [cell.key, cell]));
+    state.cells = index.range(null, state.start, WINDOW_SIZE).items.map(item => {
+      const cell = previous.get(item.itemKey) ?? { key: item.itemKey, item: shallowRef(item) };
+      cell.item.value = item;
+      return cell;
+    });
+    state.gates = index.gates;
+  }
+
+  function flush() {
+    cancel = undefined;
+    if (disposed) return;
+    before();
+    for (const key of pending) {
+      const cell = state.cells.find(c => c.key === key);
+      const item = index.read(null, key).item;
+      if (cell && item) cell.item.value = item;
+    }
+    pending.clear();
+    after();
+  }
+
+  const stop = index.subscribe(change => {
+    const gap = version + 1 !== change.version;
+    version = change.version;
+    state.gates = index.gates;
+    if (!gap && change.kind !== "reset" && change.scope !== null) return;
+    if (gap || change.kind !== "update") {
+      const anchor = before();
+      const position = anchor.key ? index.position(null, anchor.key) : undefined;
+      const start = position === undefined ? state.start : Math.max(state.start, position - WINDOW_SIZE + 8);
+      show(anchor.bottom || !state.cells.length ? Infinity : start);
+      after();
+      return;
+    }
+    const cell = state.cells[change.index - state.start];
+    if (!cell) return;
+    const item = index.read(null, change.key).item;
+    if (item && (item.approvalCard || item.elicitationCard || item.isComplete)) {
+      before();
+      cell.item.value = item;
+      after();
+    } else {
+      pending.add(change.key);
+      cancel ??= schedule(flush);
+    }
+  });
+
+  return { state, show, dispose() {
+    disposed = true;
+    stop();
+    cancel?.();
+    pending.clear();
+  } };
+}

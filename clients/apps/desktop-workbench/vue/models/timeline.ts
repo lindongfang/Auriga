@@ -1,0 +1,20 @@
+import { shallowReactive } from "vue";
+import { TimelineIndex, type SessionTimelineState } from "@auriga/contract-client";
+
+export type History = SessionTimelineState;
+export type Message = History["mainItems"][number];
+export type Generation = History["generation"];
+
+export function timeline(nodeId: string, sessionId: string) {
+  return shallowReactive({
+    index: new TimelineIndex(nodeId, sessionId),
+    history: null as History | null,
+    reading: false,
+    readError: false,
+    mode: "snapshot" as "snapshot" | "following" | "recovering" | "interrupted" | "gap",
+  });
+}
+export type Timeline = ReturnType<typeof timeline>;
+export function freshIndex(nodeId: string, sessionId: string) {
+  return new TimelineIndex(nodeId, sessionId);
+}

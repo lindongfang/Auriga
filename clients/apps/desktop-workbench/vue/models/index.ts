@@ -26,3 +26,4 @@ export interface Workspace {
   tasks: readonly { name: string; complete: boolean }[];
   agents: readonly { name: string; state: string }[];
 }
+export type { Timeline, Message } from "./timeline";

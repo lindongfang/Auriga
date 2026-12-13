@@ -22,6 +22,10 @@ const layer = (path) => path.startsWith("vue/app/runtime/") ? "runtime"
   : path.split("/")[1]?.replace(/^(main.ts|App.vue)$/, "app");
 
 function checkEdge(file, spec, symbols, files, ports, report) {
+  if (file.startsWith("markdown/") && !/^\.\/(parser|highlight)\.js$/.test(spec)) {
+    report("markdown dependency");
+    return;
+  }
   const old = file.startsWith("src/");
   const from = layer(file);
   if (/^(solid-js|@kobalte\/)/.test(spec)) {
@@ -58,6 +62,7 @@ function checkEdge(file, spec, symbols, files, ports, report) {
     if (!old || spec.startsWith("@/") || path.startsWith("vue/")) report("unresolved " + spec);
     return;
   }
+  if (/^markdown\/(parser|highlight)\.ts$/.test(target)) return target;
   if (target.startsWith("src/") !== old) report("framework");
   if (old) return;
   const to = layer(target);
