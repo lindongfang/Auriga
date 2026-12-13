@@ -227,6 +227,17 @@ regexes = [
 paths = ['''^crates/client/src/logging\.rs$''']
 
 [[allowlists]]
+description = "2026-12-13 Codex 核对 e9eb8e2f 第 195、201 行，迁移期间日志脱敏器的 PEM 边界字面量，仅含固定标记和 Rust 语法，无密钥正文"
+condition = "AND"
+targetRules = ["private-key"]
+regexTarget = "secret"
+regexes = [
+    '''^-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"\),\r?\n\s*\(\r?\n\s*"-----BEGIN EC PRIVATE KEY-----"?$''',
+    '''^-----BEGIN RSA PRIVATE KEY-----",\r?\n\s*"-----END RSA PRIVATE KEY-----"?(?:,\r?\n\s*\),\r?\n\s*\(\r?\n\s*"-----BEGIN ENCRYPTED PRIVATE KEY-----"?)?$''',
+]
+paths = ['''^crates/harness-runtime/src/logging\.rs$''']
+
+[[allowlists]]
 description = "RFC 6455 §1.3 公开规范示例 Sec-WebSocket-Key（Base64('the sample nonce')），仅用于 server.rs 原始 WS 握手升级测试；2026-12-05 核对，来源 3b70a172；非运行凭据"
 condition = "AND"
 targetRules = ["generic-api-key"]

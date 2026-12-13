@@ -18,6 +18,7 @@ export const SCOPES = [
   "control",
   "control-store",
   "gateway",
+  "host", // 节点拆包前的提交仍在 PR 的校验范围内。
   "node",
   "extension",
   "desktop",
