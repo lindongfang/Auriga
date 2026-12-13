@@ -1474,10 +1474,21 @@ mod shared_client {
         );
         assert!(dial("jti-cltr-client-0003").await.is_err());
 
-        check_relay(&mut owner, &ep).await;
+        let ws_dir = tmp.sub("workspace");
+        fs::create_dir_all(&ws_dir).expect("dir");
+        check_relay(&mut owner, &ep, &ws_dir).await;
         host.shutdown().await;
     }
-    async fn check_relay(owner: &mut InProcessProtocolClient, ep: &WsEndpoint<'_>) {
+    async fn check_relay(owner: &mut InProcessProtocolClient, ep: &WsEndpoint<'_>, ws_dir: &Path) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        auriga_remote_gateway::server::FRAME_OBSERVER
+            .set(|id| {
+                if id == "cltr-relay" {
+                    COUNT.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+            .expect("observer");
         let kind = ClientKind::RemoteSessionClient;
         let (relay, public, _) = generate_p256_device_material(62);
         approve_device_via_owner(owner, "cltr-relay", RemotePeerRole::Notifier, &public).await;
@@ -1495,6 +1506,7 @@ mod shared_client {
         )
         .await
         .expect("relay");
+        assert_eq!(client.sent_frames(), 0);
         assert_eq!(
             client.command("list".into(), list()).await,
             Err(Error::Denied)
@@ -1513,6 +1525,7 @@ mod shared_client {
                 Err(Error::Denied)
             );
         }
+        assert_eq!(client.sent_frames(), 0);
         client
             .subscribe(
                 "digest".into(),
@@ -1529,6 +1542,95 @@ mod shared_client {
                 ..
             }
         ));
-        drop(client);
+        assert_eq!(client.sent_frames(), 1);
+        assert_eq!(COUNT.load(Ordering::Relaxed), 1);
+        trigger_alert(owner, ep, ws_dir, &mut client).await;
+        assert_eq!(COUNT.load(Ordering::Relaxed), 1);
+    }
+    async fn trigger_alert(
+        owner: &mut InProcessProtocolClient,
+        ep: &WsEndpoint<'_>,
+        ws_dir: &Path,
+        client: &mut Client,
+    ) {
+        let (key, public, _) = generate_p256_device_material(63);
+        approve_device_via_owner(owner, "cltr-target", RemotePeerRole::Client, &public).await;
+        let mut target = connect(
+            ep,
+            &key,
+            "cltr-target",
+            ClientKind::RemoteSessionClient,
+            "jti-cltr-target-0001",
+        )
+        .await
+        .expect("target");
+        let (sk, pk) = DhP256HkdfSha256::derive_keypair(&[0x73; 32]);
+        target
+            .command(
+                "register".into(),
+                CommandPayload::PushTargetRegister(PushTargetRegisterParams {
+                    notifier_device_id: "cltr-relay".into(),
+                    hpke_public_key_b64: STANDARD.encode(pk.to_bytes()),
+                }),
+            )
+            .await
+            .expect("register");
+        let ServerFrame::CommandResult {
+            outcome:
+                CommandOutcome::Ok {
+                    response: CommandResponse::PushTargetRegister(reg),
+                },
+            ..
+        } = event(&mut target).await
+        else {
+            panic!("register")
+        };
+        let CommandResponse::SessionCreate(s1) = owner
+            .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: ws_dir.to_string_lossy().into_owned(),
+                harness_id: "mock".to_owned(),
+                title: Some("DAEM-027 S1".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
+            }))
+            .await
+            .expect("create s1")
+        else {
+            panic!("expected SessionCreate");
+        };
+        let _ = owner
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: s1.session_id,
+                text: "[PERM_ASK]".to_owned(),
+                attachment_blob_ids: Vec::new(),
+                effort: None,
+                turn_options: std::collections::BTreeMap::new(),
+            }))
+            .await
+            .expect("perm ask prompt");
+
+        let ServerFrame::WatchUpdate {
+            state: WatchState::AttentionDigest(alerts),
+            ..
+        } = event(client).await
+        else {
+            panic!("alert")
+        };
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].push_target_id, reg.push_target_id);
+        assert_eq!(
+            alerts[0].ciphertext.len(),
+            ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS
+        );
+        assert_eq!(
+            open_attention_digest_envelope(ep.node_id, &sk, &alerts[0])
+                .expect("decrypt")
+                .pending_approval_count,
+            1
+        );
     }
 }

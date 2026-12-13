@@ -6,7 +6,6 @@ use auriga_protocol::{
     codec::encode_frame_bytes,
 };
 use std::{
-    io::Write,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -23,12 +22,14 @@ pub fn handshake(
     if !kind.is_local_only() || timeout.is_zero() {
         return Err("本机握手参数无效".into());
     }
-    write_client_frame(
+    write_until(
         &mut stream,
         &ClientFrame::Hello {
             hello: HelloFrame::current(kind),
             device_assertion: None,
         },
+        end,
+        &AtomicBool::new(false),
     )?;
     let Some(ServerFrame::Welcome { welcome }) = read_frame(
         |buf, t| {
@@ -124,12 +125,21 @@ pub fn write_client_frame(
     stream: &mut LocalOwnerStream,
     frame: &ClientFrame,
 ) -> Result<(), String> {
-    let bytes = encode_frame_bytes(frame).map_err(|err| format!("编码控制帧失败：{err}"))?;
+    write_until(
+        stream,
+        frame,
+        Instant::now() + Duration::from_secs(5),
+        &AtomicBool::new(false),
+    )
+}
+pub(crate) fn write_until(
+    stream: &mut LocalOwnerStream,
+    frame: &ClientFrame,
+    end: Instant,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let bytes = encode_frame_bytes(frame).map_err(|_| "编码失败")?;
     stream
-        .write_all(&bytes)
-        .map_err(|err| format!("发送控制帧失败：{err}"))?;
-    stream
-        .flush()
-        .map_err(|err| format!("刷新控制流失败：{err}"))?;
-    Ok(())
+        .write_client_until(&bytes, end, stop)
+        .map_err(|_| "控制帧写入失败或超时".into())
 }

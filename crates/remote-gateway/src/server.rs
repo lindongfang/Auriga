@@ -495,6 +495,8 @@ where
         return;
     }
 
+    #[cfg(feature = "test-support")]
+    let peer_id = assertion.device_id.clone();
     let admitted = match ctx
         .backend
         .authenticate_ws(hello, assertion, &ctx.spki_hex)
@@ -607,6 +609,8 @@ where
                             let _ = ws.close(None).await;
                             break;
                         };
+                        #[cfg(feature="test-support")]
+                        if let Some(observe)=FRAME_OBSERVER.get(){observe(&peer_id);}
                         if matches!(frame, ClientFrame::Hello { .. }) {
                             // 建连后发送二次 Hello：移交控制面或立即断开处理；这里发送至 cp_tx（控制面回送 Unauthorized Goodbye）
                             if let Some(tx) = &cp_tx {
@@ -964,6 +968,10 @@ fn json_response<T: serde::Serialize>(status: StatusCode, value: &T) -> GatewayR
         .body(Full::new(Bytes::from(bytes)))
         .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
 }
+
+/// 仅供集成测试在握手后核对实际进入网关的业务帧数。
+#[cfg(feature = "test-support")]
+pub static FRAME_OBSERVER: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
 
 #[cfg(test)]
 mod tests {

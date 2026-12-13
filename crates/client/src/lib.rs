@@ -53,4 +53,6 @@ mod client;
 mod state;
 pub use client::{Client, Error};
 #[cfg(test)]
+mod peer;
+#[cfg(test)]
 mod tests;

@@ -12,7 +12,7 @@ WP1 和 WP2 共享清单与门禁，串行开发，只有交付门禁并行读�
 
 | ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
 | --- | --- | --- | --- | --- | --- | --- |
-| WP1 | SC1 本机与远程传输、桌面接线 | none | coder | crates/client/、crates/host/、Cargo.toml、Cargo.lock | 独立传输 | PV1 |
+| WP1 | SC1 本机与远程传输、桌面接线 | none | coder | crates/client/、crates/host/、crates/platform/src/ipc.rs、crates/remote-gateway/（仅测试观察）、Cargo.toml、Cargo.lock | 独立传输 | PV1 |
 | WP2 | SC2、SC3 独立协议调用和重连 | WP1 | coder | crates/client/、crates/host/、docs/、testing/、openspec/changes/、README.md、commitlint.config.mjs | 请求匹配与按流恢复 | PV2、PV3 |
 | WP3 | SC1–SC3 独立验收与交付 | WP2 | tester、reviewer | testing/runs/、openspec/changes/ | 同一提交验收和审查 | PV1–PV3 |
 
@@ -29,7 +29,7 @@ WP1 和 WP2 共享清单与门禁，串行开发，只有交付门禁并行读�
 | Check ID | Command / Working Directory | Scope / Pass Criteria |
 | --- | --- | --- |
 | PV1 | 根目录 cargo test -p auriga-host --features desktop-shell --test m3_desktop_shell --test m4_desktop_multinode_and_remote_mode --test workspace_dependency_rules --locked | 本机握手、远程固定、附着与依赖 |
-| PV2 | 根目录 cargo test -p auriga-client --locked 及 cargo test -p auriga-host --features desktop-shell --test m5_remote_notifier_and_hpke --locked cltr_007 和工作区外独立消费者 | 身份核对、命令、订阅与游标恢复 |
+| PV2 | 根目录 cargo test -p auriga-client --locked 及 cargo test -p auriga-host --features desktop-shell --test m5_remote_notifier_and_hpke --test mock_acp_harness --locked cltr_007 和工作区外独立消费者 | 身份核对、命令、订阅与游标恢复 |
 | PV3 | 根目录 node testing/suites/verify-suite.mjs --change extract-client-transport、npm run check:spec、git diff --check、npm run check:rust、npm run build:rust、cargo deny check | 全部用例，既有回归、构建、链接及依赖审计通过 |
 
 ## Code Review

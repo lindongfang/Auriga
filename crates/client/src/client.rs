@@ -22,6 +22,13 @@ pub enum Error {
     Goodbye(DisconnectReason),
 }
 
+struct CancelOnDrop(std::sync::Arc<AtomicBool>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 enum Transport {
     Local(LocalOwnerStream),
     Remote(Box<Socket>),
@@ -31,6 +38,7 @@ pub struct Client {
     transport: Option<Transport>,
     welcome: WelcomeFrame,
     state: State,
+    sent: u64,
 }
 
 impl From<Connected<LocalOwnerStream>> for Client {
@@ -50,6 +58,7 @@ impl Client {
             transport: Some(transport),
             welcome,
             state: State::default(),
+            sent: 0,
         }
     }
     #[must_use]
@@ -57,13 +66,22 @@ impl Client {
         self.transport.as_ref().map(|_| &self.welcome)
     }
 
+    /// 握手后完整写出的业务帧数，不含心跳。
+    #[must_use]
+    pub fn sent_frames(&self) -> u64 {
+        self.sent
+    }
     /// 取走传输直至完整写入，取消或异常时禁止复用半帧连接。
     async fn send(&mut self, frame: ClientFrame) -> Result<(), Error> {
         let mut transport = self.transport.take().ok_or(Error::Closed)?;
         match transport {
             Transport::Local(mut stream) => {
+                let cancel = CancelOnDrop(std::sync::Arc::default());
+                let stop = cancel.0.clone();
+                let end = std::time::Instant::now() + Duration::from_secs(5);
                 transport = tokio::task::spawn_blocking(move || {
-                    local::write_client_frame(&mut stream, &frame).map_err(|_| Error::Closed)?;
+                    local::write_until(&mut stream, &frame, end, &stop)
+                        .map_err(|_| Error::Closed)?;
                     Ok(Transport::Local(stream))
                 })
                 .await
@@ -80,6 +98,7 @@ impl Client {
             }
         }
         self.transport = Some(transport);
+        self.sent = self.sent.saturating_add(1);
         Ok(())
     }
     /// # Errors
@@ -162,11 +181,13 @@ impl Client {
         loop {
             let event = match transport {
                 Transport::Local(mut stream) => {
+                    let cancel = CancelOnDrop(std::sync::Arc::default());
+                    let stop = cancel.0.clone();
                     let (stream, event) = tokio::task::spawn_blocking(move || {
                         let event = local::read_server_frame_poll(
                             &mut stream,
                             Duration::from_millis(50),
-                            &AtomicBool::new(false),
+                            &stop,
                         );
                         (stream, event)
                     })
