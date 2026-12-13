@@ -18,8 +18,10 @@ interface DesktopEvents {
   "auriga://remote-node-state": RemoteState;
 }
 
+export type ReleaseListener = () => void | Promise<void>;
+
 export interface DirectoryBridge {
-  on<K extends keyof DesktopEvents>(name: K, receive: (payload: DesktopEvents[K]) => void): Promise<() => void>;
+  on<K extends keyof DesktopEvents>(name: K, receive: (payload: DesktopEvents[K]) => void): Promise<ReleaseListener>;
   bootstrap(): Promise<WelcomeFrame & { connected: boolean }>;
   remotes(): Promise<RemoteState[]>;
   send(nodeId: string | null, frame: ClientFrame): Promise<void>;

@@ -8,7 +8,7 @@ const remote = (nodeId: string, connectionGeneration = 1, grantedScope: string |
   ({ nodeId, connectionGeneration, label: nodeId, grantedScope, status: "connected" as const, acceptedFeatures: [] });
 const rows = (title: string) => title ? [{ sessionId: "same", title }, { sessionId: "gone", archived: true }] : [];
 
-function fixture(delay = "", scope = "local_owner", fail = "") {
+function fixture(delay = "", scope = "local_owner", fail = "", rejectCleanup = false) {
   const handlers = new Map<string, (data: unknown) => void>();
   const stops = new Set<string>();
   const sent: { id: string; frame: ClientFrame }[] = [];
@@ -26,6 +26,10 @@ function fixture(delay = "", scope = "local_owner", fail = "") {
       return () => {
         expect(stops.has(name)).toBe(false);
         stops.add(name);
+        if (rejectCleanup) {
+          if (name.endsWith("server-frame")) throw new Error("private-marker");
+          return Promise.reject(new Error("private-marker"));
+        }
       };
     },
     async bootstrap() {
@@ -47,10 +51,10 @@ function fixture(delay = "", scope = "local_owner", fail = "") {
   const state = (s: object) => fire("remote-node-state", s);
   const node = (id = "local") => app.nodes.value.find(n => n.nodeId === id);
   const frames = (id: string) => sent.filter(item => item.id === id).map(item => item.frame);
-  function reply(id: string, title: string, watch = false, index = 0, target = id, error = false) {
+  function reply(id: string, title: string, watch = false, index = 0, target = id, error = false, revision = 2) {
     const request = frames(id).filter(f => f.type === (watch ? "subscribe" : "command"))[index]!;
     const frame = request.type === "subscribe"
-      ? { type: "watch_update", subscriptionId: request.subscriptionId, revision: 2,
+      ? { type: "watch_update", subscriptionId: request.subscriptionId, revision,
         state: { topic: "sessions_summary", snapshot: rows(title) } }
       : { type: "command_result", requestId: "requestId" in request && request.requestId,
         outcome: error ? { status: "error", message: "private-marker" }
@@ -67,7 +71,7 @@ function fixture(delay = "", scope = "local_owner", fail = "") {
       if (frame.type === "subscribe") expect(frame.target).toEqual({ kind: "watch", topic: "sessions_summary" });
     }
   }
-  return { ...app, dispose, fire, state, node, reply, frames, calls, stops, sent, go: () => gate.resolve() };
+  return { ...app, bridge, dispose, fire, state, node, reply, frames, calls, stops, sent, go: () => gate.resolve() };
 }
 
 const events = ["server-frame", "host-disconnected", "remote-server-frame", "remote-node-state"];
@@ -165,13 +169,20 @@ it("VCON-005 事件胜过旧枚举，换代与错节点隔离", async () => {
   const f = fixture("list");
   await tick();
   f.state(remote("A", 2));
-  f.state({ ...remote("B"), status: "disconnected" });
+  f.state(remote("B"));
   f.state(remote("C"));
+  await tick();
+  f.reply("B", "before", true);
+  f.reply("C", "preserved", true);
+  expect(f.node("B")?.sessions[0]?.title).toBe("before");
+  f.state({ ...remote("B"), status: "disconnected" });
   f.go();
   await tick();
   f.state(remote("A", 2));
-  expect(f.node("B")?.status).toBe("disconnected");
-  expect(f.node("C")?.status).toBe("loading");
+  expect(f.node("B")).toMatchObject({ status: "disconnected", sessions: [] });
+  expect(f.frames("B")).toHaveLength(2);
+  expect(f.node("C")?.sessions[0]?.title).toBe("preserved");
+  expect(f.frames("C")).toHaveLength(2);
   expect(f.node()?.local).toBe(true);
   f.reply("A", "first", true);
   f.state({ ...remote("A", 2), status: "disconnected" });
@@ -185,12 +196,12 @@ it("VCON-005 事件胜过旧枚举，换代与错节点隔离", async () => {
   f.reply("A", "wrong", true, 1, "C");
   await tick();
   expect(f.node("A")?.status).toBe("loading");
-  expect(f.node("C")?.status).toBe("loading");
+  expect(f.node("C")?.sessions[0]?.title).toBe("preserved");
   f.reply("A", "new", true, 1);
   expect(f.node("A")?.sessions[0]?.title).toBe("new");
   f.state(remote("A", 4, "remote_notifier"));
   expect(f.node("A")).toMatchObject({ status: "restricted", sessions: [] });
-  f.reply("C", "ok", true);
+  f.reply("C", "ok", true, 0, "C", false, 3);
   expect(f.node("C")?.sessions[0]?.title).toBe("ok");
   f.dispose();
 });
@@ -221,4 +232,32 @@ it("VCON-006 注册失败清理迟到句柄", async () => {
   await vi.waitFor(() => expect(f.stops.size).toBe(3));
   expect(f.error.value).toBe("host");
   expect(f.sent).toEqual([]);
+});
+
+it.each([false, true])("VCON-006 同步和异步解绑失败不影响其他句柄，迟到=%s", async late => {
+  const f = fixture(late ? "remote-node-state" : "", "local_owner", late ? "host-disconnected" : "", true);
+  await tick();
+  f.dispose();
+  f.go();
+  await tick();
+  expect(f.stops.size).toBe(late ? 3 : 4);
+});
+
+it("VCON-006 同桥重挂后只有新订阅生效", async () => {
+  const f = fixture();
+  await tick();
+  f.dispose();
+  expect(f.stops.size).toBe(4);
+  f.stops.clear();
+  const next = startDirectory(f.bridge);
+  await tick();
+  f.reply("local", "old", true);
+  expect(next.nodes.value[0]?.status).toBe("loading");
+  f.reply("local", "new", true, 1);
+  expect(next.nodes.value[0]?.sessions[0]?.title).toBe("new");
+  expect(f.node()?.sessions).toEqual([]);
+  next.dispose();
+  expect(f.stops.size).toBe(4);
+  expect(f.frames("local").map(x => x.type)).toEqual(["subscribe", "command", "unsubscribe",
+    "subscribe", "command", "unsubscribe"]);
 });

@@ -1,7 +1,15 @@
 import { MultiNodeSessionManager } from "@auriga/contract-client";
 import type { ServerFrame, SessionSummary, WelcomeFrame } from "@auriga/contract-client";
 import type { DirectoryEvent, DirectoryStatus } from "../shared/directory";
-import type { DirectoryBridge, RemoteState } from "./desktop";
+import type { DirectoryBridge, ReleaseListener, RemoteState } from "./desktop";
+
+async function detach(stop: ReleaseListener) {
+  try {
+    await stop();
+  } catch {
+    // 窗口销毁时事件通道可能已关闭。回调已失效，不传播宿主错误正文。
+  }
+}
 
 interface Connection {
   receive?: (frame: ServerFrame) => void;
@@ -12,7 +20,7 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
   const manager = new MultiNodeSessionManager();
   const connections = new Map<string, Connection>();
   const remotes = new Map<string, RemoteState>();
-  const listeners = new Set<() => void>();
+  const listeners = new Set<ReleaseListener>();
   let localId: string | undefined;
   let disconnected = false;
   let closed = false;
@@ -119,14 +127,14 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     if (closed) return;
     closed = true;
     for (const id of connections.keys()) release(id, true);
-    for (const stop of listeners) stop();
+    for (const stop of listeners) void detach(stop);
     listeners.clear();
     remotes.clear();
   }
 
-  async function register(pending: Promise<() => void>) {
+  async function register(pending: Promise<ReleaseListener>) {
     const stop = await pending;
-    if (closed) stop();
+    if (closed) await detach(stop);
     else listeners.add(stop);
   }
 
