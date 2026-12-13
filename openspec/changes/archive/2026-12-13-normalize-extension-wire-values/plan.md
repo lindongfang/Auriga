@@ -29,7 +29,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 未知值与生成物 [Lens-Security] 未知项无授权含义 [Lens-Frontend] 客户端边界 [Lens-Governance] 无全局静音 | verify-suite 和 check:spec 通过且无有效高危 | passed | R1 wirepre 核对六份产物，结构和规格检查通过，零高危 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 样本与兼容 [Lens-Security] 原帧不变及畸形响应拒绝 [Lens-Frontend] 客户端边界 [Lens-Governance] 无全局静音 | 独立验收通过且高危闭环 | pending | 待提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 样本与兼容 [Lens-Security] 原帧不变及畸形响应拒绝 [Lens-Frontend] 客户端边界 [Lens-Governance] 无全局静音 | 独立验收通过且高危闭环 | passed | 05327f1b 独立 wirereview R1 零发现，wireaccept 独立验收通过，无需 R2 |
 
 ## Main E2E
 ```yaml
@@ -54,3 +54,7 @@ alternative_checks:
 ## Verification Results
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| PROT-059 | wireaccept | 05327f1b | passed | 传输单测 10 项，前端单测 189 项，静态、构建与双内核 114 项通过 |
+| PROT-060 | wireaccept | 05327f1b | passed | 独立空目录构建，协议 41 项通过，无 other 警告，31 项兜底唯一，两份生成物逐字一致 |
+
+受测提交 `05327f1b7a52de07a00ea826880d93dc0ef24109`，Windows PV1–PV3 退出码 0，见 `testing/runs/normalize-extension-wire-values/tester-*.log`。开发自测新增两项回归在原实现失败后转绿。使用真实共享状态机和模拟原始帧通道，未运行真实节点或 Harness。Web 构建仍有超过 500 kB 的分块提示。
