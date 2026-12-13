@@ -1,0 +1,81 @@
+# Plan
+
+## Execution Model
+
+基线 `ea934a25`，仅使用本地 `codex/platform-capabilities`，保留入口、迁移概览与平台方案。主执行者维护规划，独立 tester 起草 [tests.md](tests.md)，coder 按 [design.md](design.md) 开发和自测。独立 reviewer 分技术安全和规格验收两个视角，不继承开发对话。编码前与集成交付各一次门禁，不在子包间插入独立审查。
+
+## Parallel Assessment
+
+WP1 先固定错误和脱敏边界。WP2 与 WP3 可独立设计，实际共用平台模块导出和测试支撑，单工作树串行合入。WP4 同时消费进程和文件接口，WP5 在消费者迁移后联调。仅独立审阅与验收并行，隔离测试数据和构建输出。
+
+## Work Packages
+
+| ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
+| --- | --- | --- | --- | --- | --- | --- |
+| WP1 | SC4 E01～E10 S01～S08 | 无 | coder | crates/platform/src/、crates/client/src/、crates/desktop/src/、docs/architecture/operations.md | 安全错误链、私有包装与消费者兼容 | PV2、PV4 |
+| WP2 | SC1 P01～P17 | WP1 | coder | crates/platform/src/ipc.rs、crates/platform/src/process.rs、crates/platform/src/process/、crates/harness-protocol/src/、docs/architecture/backend/platform.md | 整组回收、双预算、同步监督与异步桥 | PV2、PV3 |
+| WP3 | SC2、SC3 D01～D16 F01～F12 C01～C17 | WP1 | coder | crates/platform/src/、Cargo.toml、docs/architecture/backend/platform.md | 受控句柄、三平台权限、流式清理及故障注入 | PV2、PV5 |
+| WP4 | SC1～SC3 实例收束与附件读写 | WP2、WP3 | coder | crates/harness-runtime/src/、crates/node/src/、crates/node/tests/、docs/architecture/backend/overview.md、docs/architecture/security.md | 探测、守护、暂存、锁与退出路径迁移 | PV3、PV5 |
+| WP5 | SC1～SC4 综合验证与交接 | WP4 | coder、独立 tester、独立 reviewer | crates/node/tests/、testing/guides/、openspec/changes/harden-platform-capabilities/ | 入库探针、开发勾选、集成快照、独立证据 | PV1～PV6 |
+
+## Merge Order
+
+| Order | Work Package | Reason | Re-verify After Merge |
+| --- | --- | --- | --- |
+| 1 | WP1 | 稳定类型及旧导入 | PV2、PV4 |
+| 2 | WP2 | 先消除失败伪成功 | PV2、PV3 |
+| 3 | WP3 | 复核公共导出及系统特性 | PV2、PV5 |
+| 4 | WP4 | 消费者与停机共同收口 | PV3、PV5 |
+| 5 | WP5 | 全量编译和独立验收共用同一版本 | PV1～PV6 |
+
+## Project Verify
+
+以下均从工作树根运行。按 [用例](tests.md) 的真实入口及断言核对实际执行数和输出，零匹配不通过。
+
+| Check ID | Command / Working Directory | Scope / Pass Criteria |
+| --- | --- | --- |
+| PV1 | `node testing/suites/verify-suite.mjs --change harden-platform-capabilities`、`npm run check:spec` | 单变更及全仓结构、映射、链接全绿 |
+| PV2 | `cargo test -p auriga-platform -p auriga-harness-protocol --locked` | PLAT-101～PLAT-115 中平台、传输与编译失败断言，逐平台验证 |
+| PV3 | `cargo test -p auriga-harness-runtime -p auriga-node --locked` | DAEM-038、DAEM-101、DAEM-102、ACP-037、ACP-102、STAGE-001～STAGE-006，实例隔离、可写副本与旧只读清扫 |
+| PV4 | 按 README 完成桌面构建前置，`cargo test -p auriga-client -p auriga-desktop --locked` | T12、T13 配对、轮询、日志、嵌套脱敏与显式取值 |
+| PV5 | `cargo test -p auriga-node --test workspace_dependency_rules --test harness_governance_rules --locked`、`npm run check`、`npm run build:rust` | 依赖方向、三平台编译、协议合同、静态分析、Chromium 与 WebKit 回归分别核实。按 CI 另跑 `cargo deny check`、`npm audit --audit-level=high`、`npm --prefix clients audit --audit-level=high`，安全和供应链另记证据 |
+| PV6 | 按 tests.md 执行 ACP-106（L5）、ACP-107（L6） 及全部 L6 入口 | 核对实进程与真实下行帧，模拟与真实 Harness 分列 |
+
+## Code Review
+
+| Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
+| --- | --- | --- | --- | --- | --- |
+| 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份、句柄、回滚、预算 [Lens-Security] 授权及脱敏 [Lens-Harness] 出站与隔离 [Lens-Contract] 帧与错误 [Lens-Governance] 范围和验收真伪 | PV1 通过，两视角有效高危清零，若出现有效高危须 R1 销单再经唯一 R2 冷审 | blocked | R1 三项 major 待核销，须 R2 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | pending | 未形成受测版本 |
+
+## Main E2E
+
+```yaml
+mode: required
+```
+
+由独立 tester 使用两个隔离数据目录、临时工作区和独立端口启动真实节点，走桌面配对和轮询、驱动建连及恢复、大图出站、取消和停机。验证同一用户改写副本不污染永久数据，关闭 A 时 B 可用，最终核对进程、管道、目录锁及本次测试残留。禁止操作用户真实数据。
+
+## Risks
+
+按平台区分 API 不支持、权限不足和环境缺失。只用同步屏障控制竞态。未确认资源不得通过清零恢复。缺工具、系统、凭据或真实驱动记 not-run，不能用替身结果代签。
+
+## Handoff
+
+编码前门禁通过后，由非测试起草者实施。核心反例先在基线复现，记录命令及失败原因。开发与验收代码入库后以 `git status --short` 为空且 `git rev-parse HEAD` 固定的本地提交交接，保留 2.1 未勾选并停手。独立验收与检视并行，问题由提出者按稳定 ID 销单。原始日志仅存 `testing/runs/harden-platform-capabilities/`。
+
+## Findings
+
+| ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| TS-01 | R1 Tech/Sec | major | ea934a25 | 身份不确定可能放行本机连接 | 规划修订 | open | 三态核验与 PLAT-105 待核 |
+| TS-02 | R1 Tech/Sec | major | ea934a25 | 共享临时根不满足私有父目录条件 | 规划修订 | open | 首层专用规则与 PLAT-107 待核 |
+| QA-01 | R1 Spec/QA | major | ea934a25 | 探测与恢复断言混用方言 | 规划修订 | open | 分轨线缆表与 ACP-107 待核 |
+
+## Verification Results
+
+尚未形成受测集成提交。开发、三平台真实执行、真实 Harness、安全与供应链及集成独立检视均为 not-run。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| 全部集成用例 | 独立 tester | 未生成 | not-run | 规划阶段，无产品验收证据 |
