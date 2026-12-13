@@ -6,10 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use auriga_contract::{
-    ContractErrorCategory, DeltaMergeMode, FileDiffChangeKind, HarnessCapabilities,
-    ReviewTargetWire, SubagentStatus, TimelineItemKind,
-};
 use auriga_control_plane::ports::harness::{
     BoxFuture, HarnessConnectionHealth, HarnessFileDiffItem, HarnessSessionHandle,
     HarnessStreamEvent, OpenedHarnessSession, SessionConfigApplyError, SessionOptionPatch,
@@ -20,6 +16,10 @@ use auriga_harness_driver::{
     CodexThreadRouteHandle, CodexTurnStatus, CollabAgentStatus, DriverError, DriverErrorHint,
     ReviewStartParams, ThreadRevertParams, ThreadUnsubscribeParams, TurnInterruptParams,
     TurnStartParams, TurnSteerParams, sanitize_turn_error_message,
+};
+use auriga_protocol::{
+    ContractErrorCategory, DeltaMergeMode, FileDiffChangeKind, HarnessCapabilities,
+    ReviewTargetWire, SubagentStatus, TimelineItemKind,
 };
 use serde_json::value::RawValue;
 use tokio::sync::{mpsc, oneshot, watch};

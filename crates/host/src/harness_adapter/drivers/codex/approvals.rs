@@ -5,10 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use auriga_contract::{
-    ContractErrorCategory, FileDiffChangeKind, PlanChecklistItem, PlanChecklistItemStatus,
-    PlanChecklistPayload, ReviewTargetWire, TokenUsageBreakdownWire, TurnUsagePayload,
-};
 use auriga_control_plane::ports::harness::{
     HarnessFileDiffItem, HarnessPermissionDecision, HarnessPermissionOption, HarnessStreamEvent,
 };
@@ -18,6 +14,10 @@ use auriga_harness_driver::{
     CodexThreadTokenUsage, CodexTokenUsageBreakdown, CodexTurnPlanStep, CodexTurnPlanStepStatus,
     CodexUserInputRequest, CodexUserInputRouter, DriverElicitationDecision, DriverError,
     is_codex_active_turn_not_steerable,
+};
+use auriga_protocol::{
+    ContractErrorCategory, FileDiffChangeKind, PlanChecklistItem, PlanChecklistItemStatus,
+    PlanChecklistPayload, ReviewTargetWire, TokenUsageBreakdownWire, TurnUsagePayload,
 };
 use serde_json::value::RawValue;
 use tokio::sync::mpsc;

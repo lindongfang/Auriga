@@ -14,14 +14,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use auriga_contract::{
-    AccessScope, ApprovalDecideParams, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
-    ContractErrorCategory, DeviceAssertion, EmptyCommandParams, ExternalSessionPreviewParams,
-    ExternalSessionPromptParams, ExternalSessionsListParams, HelloFrame, HostBackupCreateParams,
-    MAX_CONTROL_FRAME_BYTES, PermissionDecisionInput, ServerFrame, SessionArchiveParams,
-    SessionCreateParams, SessionDeleteHardParams, SessionListParams, SessionPromptParams,
-    StreamResumeCursor, SubscriptionCloseReason, TimelineItemKind, codec::encode_frame_bytes,
-};
 use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
 use auriga_control_plane::domain::trust::{
     ConnectionGrant, LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
@@ -41,6 +33,14 @@ use auriga_platform::HostPaths;
 use auriga_platform::ipc::{LocalOwnerEndpoint, current_os_user_id};
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::sample_process_metrics;
+use auriga_protocol::{
+    AccessScope, ApprovalDecideParams, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
+    ContractErrorCategory, DeviceAssertion, EmptyCommandParams, ExternalSessionPreviewParams,
+    ExternalSessionPromptParams, ExternalSessionsListParams, HelloFrame, HostBackupCreateParams,
+    MAX_CONTROL_FRAME_BYTES, PermissionDecisionInput, ServerFrame, SessionArchiveParams,
+    SessionCreateParams, SessionDeleteHardParams, SessionListParams, SessionPromptParams,
+    StreamResumeCursor, SubscriptionCloseReason, TimelineItemKind, codec::encode_frame_bytes,
+};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
@@ -224,7 +224,7 @@ async fn create_session_and_sub(
     client: &mut InProcessProtocolClient,
     ws: &Path,
     sub_id: &str,
-) -> (String, auriga_contract::TimelineGeneration) {
+) -> (String, auriga_protocol::TimelineGeneration) {
     let CommandResponse::SessionCreate(created) = client
         .send_command(CommandPayload::SessionCreate(SessionCreateParams {
             workspace_path: ws.to_string_lossy().into_owned(),

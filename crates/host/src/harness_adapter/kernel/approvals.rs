@@ -3,7 +3,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use auriga_contract::{ElicitationOptionWire, ElicitationQuestionWire};
 use auriga_control_plane::ports::harness::{
     HarnessElicitationDecision, HarnessElicitationRequest, HarnessElicitationUrlAuth,
     HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest,
@@ -12,6 +11,7 @@ use auriga_control_plane::ports::harness::{
 use auriga_harness_driver::{
     DriverElicitationAnswer, DriverElicitationDecision, DriverElicitationQuestion,
 };
+use auriga_protocol::{ElicitationOptionWire, ElicitationQuestionWire};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;

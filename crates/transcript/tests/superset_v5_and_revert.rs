@@ -7,7 +7,7 @@ use std::fs;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
-use auriga_contract::{
+use auriga_protocol::{
     DeltaMergeMode, FileDiffChangeKind, FileDiffEntry, FileDiffPayload, TimelineDelta,
     TimelineEventStamp, TimelineGeneration, TimelineItemKind, TokenUsageBreakdownWire,
     TurnUsagePayload,

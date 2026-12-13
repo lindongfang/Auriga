@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 
-use auriga_contract::{
+use auriga_protocol::{
     ContractErrorCategory, ElicitationAnswerSnapshot, ElicitationCardPayload,
     ElicitationCardStatus, ElicitationDecisionInput, ElicitationMode,
     ElicitationQuestionAnswerWire, ElicitationQuestionWire, ElicitationUrlAuthWire, TimelineDelta,
@@ -432,7 +432,7 @@ impl ElicitationTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use auriga_contract::ElicitationOptionWire;
+    use auriga_protocol::ElicitationOptionWire;
 
     fn sample_questions() -> Vec<ElicitationQuestionWire> {
         vec![

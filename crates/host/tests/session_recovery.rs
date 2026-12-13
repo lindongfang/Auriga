@@ -1,12 +1,12 @@
 //! #515 恢复阶段、实际派发与宿主命令结果。
 mod support;
-use auriga_contract::{
-    CommandPayload, CommandResponse, ContractErrorCategory, ExternalSessionPromptParams,
-    ServerFrame, SessionCreateParams, SessionPromptParams,
-};
 use auriga_control_plane::ports::blob::BlobLeasePort;
 use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
+use auriga_protocol::{
+    CommandPayload, CommandResponse, ContractErrorCategory, ExternalSessionPromptParams,
+    ServerFrame, SessionCreateParams, SessionPromptParams,
+};
 use std::{collections::BTreeMap, fs, time::Duration};
 use support::{
     AcceptMatchingTestJws, InProcessProtocolClient as Client, TempTestDir, mock_harness_registry,
@@ -354,7 +354,7 @@ async fn sess_068_idle_reclaim_uses_current_handshake() {
             loop {
                 let CommandResponse::HostStatus(status) = c
                     .send_command(CommandPayload::HostStatus(
-                        auriga_contract::EmptyCommandParams {},
+                        auriga_protocol::EmptyCommandParams {},
                     ))
                     .await
                     .unwrap()
@@ -376,7 +376,7 @@ async fn sess_068_idle_reclaim_uses_current_handshake() {
             .unwrap()
             .watermark
             .unwrap();
-        let cursor = auriga_contract::StreamResumeCursor {
+        let cursor = auriga_protocol::StreamResumeCursor {
             generation: watermark.generation,
             last_event_seq: watermark.last_event_seq,
         };

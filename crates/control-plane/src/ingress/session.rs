@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use auriga_contract::{
+use auriga_protocol::{
     ApprovalCardPayload, AttentionUrgency, ClientFrame, CommandOutcome, CommandPayload,
     ContractErrorCategory, CursorStreamFrame, DisconnectReason, FEATURE_ATTENTION_DIGEST_HPKE_V1,
     FEATURE_PUSH_TARGET_BINDING_V1, FileDiffPayload, HelloFrame, PRODUCT_VERSION, PROTOCOL_VERSION,
@@ -1174,10 +1174,10 @@ struct AnchorMeta {
     approval_card: Option<ApprovalCardPayload>,
     file_diff: Option<FileDiffPayload>,
     turn_usage: Option<TurnUsagePayload>,
-    prompt_status: Option<auriga_contract::UserPromptStatus>,
-    plan_checklist: Option<auriga_contract::PlanChecklistPayload>,
-    elicitation_card: Option<auriga_contract::ElicitationCardPayload>,
-    diagnostic_notice: Option<auriga_contract::DiagnosticNoticePayload>,
+    prompt_status: Option<auriga_protocol::UserPromptStatus>,
+    plan_checklist: Option<auriga_protocol::PlanChecklistPayload>,
+    elicitation_card: Option<auriga_protocol::ElicitationCardPayload>,
+    diagnostic_notice: Option<auriga_protocol::DiagnosticNoticePayload>,
     created_at_ms: Option<i64>,
 }
 
@@ -1278,7 +1278,7 @@ async fn handle_cursor_stream_delta(
     let prev_created_at_ms = prev.as_ref().and_then(|m| m.created_at_ms);
     let prev_diagnostic_notice = prev.as_ref().and_then(|m| m.diagnostic_notice.clone());
     let prev_elicitation_card = prev.and_then(|m| m.elicitation_card);
-    let is_replace = frame.merge_mode == auriga_contract::DeltaMergeMode::Replace;
+    let is_replace = frame.merge_mode == auriga_protocol::DeltaMergeMode::Replace;
     let next_prompt_status = if is_replace {
         delta_prompt_status
     } else {
@@ -1465,7 +1465,7 @@ mod c02_stream_tests {
     use std::collections::HashMap;
     use std::num::NonZeroU64;
 
-    use auriga_contract::{
+    use auriga_protocol::{
         CursorStreamFrame, DeltaMergeMode, ElicitationCardPayload, ElicitationCardStatus,
         ElicitationOptionWire, ElicitationQuestionWire, PlanChecklistItem, PlanChecklistItemStatus,
         PlanChecklistPayload, ServerFrame, TimelineDelta, TimelineGeneration, TimelineItemKind,
@@ -1510,7 +1510,7 @@ mod c02_stream_tests {
             handle_cursor_stream_delta(
                 CursorStreamFrame {
                     stream_id: "sess-c02".to_owned(),
-                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                    stamp: auriga_protocol::TimelineEventStamp::try_in_place_update(
                         generation,
                         e1,
                         plan_anchor
@@ -1548,7 +1548,7 @@ mod c02_stream_tests {
             handle_cursor_stream_delta(
                 CursorStreamFrame {
                     stream_id: "sess-c02".to_owned(),
-                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                    stamp: auriga_protocol::TimelineEventStamp::try_in_place_update(
                         generation,
                         e2,
                         plan_anchor
@@ -1591,7 +1591,7 @@ mod c02_stream_tests {
             handle_cursor_stream_delta(
                 CursorStreamFrame {
                     stream_id: "sess-c02".to_owned(),
-                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                    stamp: auriga_protocol::TimelineEventStamp::try_in_place_update(
                         generation,
                         e3,
                         plan_anchor
@@ -1627,7 +1627,7 @@ mod c02_stream_tests {
 
         let card_payload = ElicitationCardPayload {
             elicitation_id: "el-1".to_owned(),
-            mode: auriga_contract::ElicitationMode::Form,
+            mode: auriga_protocol::ElicitationMode::Form,
             status: ElicitationCardStatus::Pending,
             questions: vec![ElicitationQuestionWire {
                 id: "q-1".to_owned(),
@@ -1650,7 +1650,7 @@ mod c02_stream_tests {
             handle_cursor_stream_delta(
                 CursorStreamFrame {
                     stream_id: "sess-c02".to_owned(),
-                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                    stamp: auriga_protocol::TimelineEventStamp::try_in_place_update(
                         generation,
                         e4,
                         card_anchor
@@ -1687,7 +1687,7 @@ mod c02_stream_tests {
             handle_cursor_stream_delta(
                 CursorStreamFrame {
                     stream_id: "sess-c02".to_owned(),
-                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                    stamp: auriga_protocol::TimelineEventStamp::try_in_place_update(
                         generation,
                         e5,
                         card_anchor

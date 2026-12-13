@@ -15,16 +15,16 @@ use std::time::{Duration, Instant};
 static PERM_REQ_SEQ: AtomicU64 = AtomicU64::new(9001);
 const NEW_PERMISSION_ID: &str = "new-root-approval";
 
-use auriga_contract::{
-    ClientFrame, CommandOutcome, CommandPayload, CommandResponse, HelloFrame, ServerFrame,
-    SessionCreateParams, SessionPromptParams, StreamResumeCursor, SubscriptionTarget,
-};
 use auriga_host::{
     HeadlessHost, HeadlessHostConfig,
     harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig},
 };
 use auriga_platform::HostPaths;
 use auriga_platform::lock::DirectoryLock;
+use auriga_protocol::{
+    ClientFrame, CommandOutcome, CommandPayload, CommandResponse, HelloFrame, ServerFrame,
+    SessionCreateParams, SessionPromptParams, StreamResumeCursor, SubscriptionTarget,
+};
 use serde_json::Value;
 
 fn main() {
@@ -114,7 +114,7 @@ fn run_crash_worker() {
 
         let (tx, mut rx) = host.open_in_process_channel();
         tx.send(ClientFrame::Hello {
-            hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+            hello: HelloFrame::current(auriga_protocol::ClientKind::LocalWorkbench),
             device_assertion: None,
         })
         .await
@@ -385,9 +385,9 @@ fn record_mock_pid_log() {
 }
 
 fn run_ipc_workbench_probe() {
-    use auriga_contract::codec::{encode_frame_bytes, read_frame};
-    use auriga_contract::{ClientKind, SubscriptionTarget, WatchTopic};
     use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
+    use auriga_protocol::codec::{encode_frame_bytes, read_frame};
+    use auriga_protocol::{ClientKind, SubscriptionTarget, WatchTopic};
     use std::io::Write as _;
 
     let data_dir = PathBuf::from(env::var_os("AURIGA_PROBE_DATA_DIR").expect("data_dir"));

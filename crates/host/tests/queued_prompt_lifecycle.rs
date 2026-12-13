@@ -10,16 +10,16 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
+use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
+use auriga_control_plane::ports::blob::BlobLeasePort;
+use auriga_host::{HeadlessHost, HeadlessHostConfig};
+use auriga_platform::HostPaths;
+use auriga_protocol::{
     ApprovalCardStatus, CommandPayload, CommandResponse, ContractErrorCategory,
     ExternalSessionPromptParams, ServerFrame, SessionCancelParams, SessionCreateParams,
     SessionDeleteHardParams, SessionHistoryPageParams, SessionPromptParams,
     SubscriptionCloseReason, TimelineItemKind, UserPromptStatus,
 };
-use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
-use auriga_control_plane::ports::blob::BlobLeasePort;
-use auriga_host::{HeadlessHost, HeadlessHostConfig};
-use auriga_platform::HostPaths;
 use rusqlite::{Connection, OpenFlags};
 
 use support::{AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, mock_harness_registry};

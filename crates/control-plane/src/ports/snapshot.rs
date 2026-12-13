@@ -7,7 +7,7 @@
 //!
 //! 写入侧端口（有界通道批量合并落盘与写入缺口标记）随 Milestone 1 存储设计落地。
 
-use auriga_contract::{
+use auriga_protocol::{
     ContractErrorCategory, DeltaMergeMode, SessionHistoryPageResult, SessionSubagentsListResult,
     StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, TimelineDelta,
     TimelineEventStamp, TimelineGeneration, TurnPageDirectionWire,

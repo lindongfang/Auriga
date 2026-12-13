@@ -4,13 +4,13 @@ use super::dialect::{
     delegation_parent, subagent_id, translate_acp_update, translate_subagent_delegated,
 };
 use crate::logging::redact_sensitive_text;
-use auriga_contract::{PlanChecklistItemStatus, SubagentStatus, TimelineItemKind};
 use auriga_control_plane::ports::harness::{
     ExternalPreviewBudget, ExternalPreviewEntry, HarnessStreamEvent,
 };
 use auriga_harness_driver::{
     AcpConnection, AcpDriverError, AcpUpdateEvent, DriverErrorHint, SessionLoadParams,
 };
+use auriga_protocol::{PlanChecklistItemStatus, SubagentStatus, TimelineItemKind};
 use serde_json::Value;
 use std::collections::HashSet;
 use tokio::sync::mpsc;

@@ -13,12 +13,6 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_contract::{
-    AccessScope, ClientFrame, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
-    DeviceAssertion, EmptyCommandParams, ExternalSessionPreviewParams, ExternalSessionsListParams,
-    HarnessConfigUpdateParams, HelloFrame, PermissionDecisionInput, ServerFrame,
-    SessionCreateParams, SessionDeleteHardParams, SessionPromptParams, TimelineItemKind,
-};
 use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_host::harness_adapter::descriptor::{
     HarnessDescriptor, NativeLifecycle, declarative_descriptor_for,
@@ -33,6 +27,12 @@ use auriga_host::login_env::LoginEnvProvider;
 use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
+use auriga_protocol::{
+    AccessScope, ClientFrame, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
+    DeviceAssertion, EmptyCommandParams, ExternalSessionPreviewParams, ExternalSessionsListParams,
+    HarnessConfigUpdateParams, HelloFrame, PermissionDecisionInput, ServerFrame,
+    SessionCreateParams, SessionDeleteHardParams, SessionPromptParams, TimelineItemKind,
+};
 use serde_json::Value;
 use support::{
     AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, admit_remote_client_grant,
@@ -1195,13 +1195,13 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
         !matches!(
             r1,
             Some(ServerFrame::CommandResult {
-                outcome: auriga_contract::CommandOutcome::Ok { .. },
+                outcome: auriga_protocol::CommandOutcome::Ok { .. },
                 ..
             })
         ) && !matches!(
             r2,
             Some(ServerFrame::CommandResult {
-                outcome: auriga_contract::CommandOutcome::Ok { .. },
+                outcome: auriga_protocol::CommandOutcome::Ok { .. },
                 ..
             })
         ),

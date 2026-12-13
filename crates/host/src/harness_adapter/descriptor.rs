@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use auriga_contract::ContractErrorCategory;
 use auriga_platform::cmd_shim::{ResolvedExecutable, discover_executable_in_env};
 use auriga_platform::env::LoginEnvSnapshot;
+use auriga_protocol::ContractErrorCategory;
 
 use crate::harness_adapter::spi::DriverTrack;
 use crate::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, parse_env_args};
@@ -412,7 +412,7 @@ mod tests {
     use std::path::Path;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use auriga_contract::HarnessConfigUpdateParams;
+    use auriga_protocol::HarnessConfigUpdateParams;
 
     use super::*;
 

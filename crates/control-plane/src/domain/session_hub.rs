@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use auriga_contract::{
+use auriga_protocol::{
     ApprovalCardPayload, ApprovalCardStatus, ApprovalDecidedResult, ContractErrorCategory,
     CursorStreamFrame, DeltaMergeMode, DiagnosticNoticeKind, DiagnosticNoticePayload,
     ElicitationCardStatus, ElicitationDecisionInput, ElicitationMode, ElicitationOpenUrlParams,

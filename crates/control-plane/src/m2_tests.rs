@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use auriga_contract::{
+use auriga_protocol::{
     AccessScope, ApprovalCardPayload, ApprovalCardStatus, ApprovalDecideParams,
     ApprovalDecidedResult, BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandOutcome,
     CommandPayload, CommandResponse, ContractErrorCategory, DeltaMergeMode, DeviceAssertion,
@@ -611,11 +611,11 @@ impl InteractiveHarnessPort {
 }
 
 impl HarnessPort for InteractiveHarnessPort {
-    fn capabilities(&self, _: &str) -> BoxFuture<'_, auriga_contract::HarnessCapabilities> {
+    fn capabilities(&self, _: &str) -> BoxFuture<'_, auriga_protocol::HarnessCapabilities> {
         Box::pin(async {
             self.probe.capability_calls.fetch_add(1, Ordering::SeqCst);
             self.probe.capability_read.notify_one();
-            auriga_contract::HarnessCapabilities {
+            auriga_protocol::HarnessCapabilities {
                 default_model: self.probe.default_model.lock().unwrap().clone(),
                 ..Default::default()
             }
@@ -2046,7 +2046,7 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
                     .send(ClientFrame::Command {
                         request_id: "do-cancel".to_owned(),
                         command: CommandPayload::SessionCancel(
-                            auriga_contract::SessionCancelParams {
+                            auriga_protocol::SessionCancelParams {
                                 session_id: sid.clone(),
                             },
                         ),
@@ -2633,7 +2633,7 @@ type OpenHook = Box<
 
 struct ManualHarnessPort {
     next_open: Mutex<Option<OpenHook>>,
-    permission_modes: Mutex<Vec<auriga_contract::HarnessPermissionModeWire>>,
+    permission_modes: Mutex<Vec<auriga_protocol::HarnessPermissionModeWire>>,
     calls: Arc<ManualCalls>,
     supports_revert: bool,
     supports_fork: bool,
@@ -2675,9 +2675,9 @@ impl HarnessPort for ManualHarnessPort {
     fn capabilities(
         &self,
         _harness_id: &str,
-    ) -> BoxFuture<'_, auriga_contract::HarnessCapabilities> {
+    ) -> BoxFuture<'_, auriga_protocol::HarnessCapabilities> {
         Box::pin(async move {
-            auriga_contract::HarnessCapabilities {
+            auriga_protocol::HarnessCapabilities {
                 supports_revert: self.supports_revert,
                 supports_fork: self.supports_fork,
                 permission_modes: self.permission_modes.lock().unwrap().clone(),
@@ -3224,7 +3224,7 @@ async fn sess_012_cancel_fails_whole_tree_while_subagent_finish_isolates_sibling
     client
         .send(ClientFrame::Command {
             request_id: "cancel-all".to_owned(),
-            command: CommandPayload::SessionCancel(auriga_contract::SessionCancelParams {
+            command: CommandPayload::SessionCancel(auriga_protocol::SessionCancelParams {
                 session_id: sid.clone(),
             }),
         })
@@ -3676,7 +3676,7 @@ mod m2_3_tests {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
-    use auriga_contract::{
+    use auriga_protocol::{
         AccessScope, ApprovalDecideParams, ClientFrame, ClientKind, CommandOutcome, CommandPayload,
         CommandResponse, ContractErrorCategory, DeltaMergeMode, DeviceAssertion,
         ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
@@ -4439,7 +4439,7 @@ mod m2_3_tests {
         async fn query_active_sessions(&mut self, req_id: &str) -> u32 {
             self.send(ClientFrame::Command {
                 request_id: req_id.to_owned(),
-                command: CommandPayload::HostStatus(auriga_contract::EmptyCommandParams::default()),
+                command: CommandPayload::HostStatus(auriga_protocol::EmptyCommandParams::default()),
             })
             .await;
             match self.recv_cmd_outcome(req_id).await {
@@ -4487,7 +4487,7 @@ mod m2_3_tests {
         let _ = tx
             .send(ClientFrame::Command {
                 request_id: req_id.to_owned(),
-                command: CommandPayload::HostStatus(auriga_contract::EmptyCommandParams::default()),
+                command: CommandPayload::HostStatus(auriga_protocol::EmptyCommandParams::default()),
             })
             .await;
         match recv_cmd_outcome(rx, req_id).await {
@@ -4805,12 +4805,12 @@ mod m2_3_tests {
                     crate::ports::harness::HarnessElicitationRequest {
                         elicitation_id: "elicit-m23-14".to_owned(),
                         subagent_session_id: None,
-                        questions: vec![auriga_contract::ElicitationQuestionWire {
+                        questions: vec![auriga_protocol::ElicitationQuestionWire {
                             id: "q1".to_owned(),
                             short_stem: Some("确认".to_owned()),
                             prompt: "是否继续".to_owned(),
                             multi_select: false,
-                            options: vec![auriga_contract::ElicitationOptionWire {
+                            options: vec![auriga_protocol::ElicitationOptionWire {
                                 id: "yes".to_owned(),
                                 label: "是".to_owned(),
                                 description: None,
@@ -4841,11 +4841,11 @@ mod m2_3_tests {
             .send(ClientFrame::Command {
                 request_id: "elicit-dec-14".to_owned(),
                 command: CommandPayload::ElicitationRespond(
-                    auriga_contract::ElicitationRespondParams {
+                    auriga_protocol::ElicitationRespondParams {
                         session_id: sid.clone(),
                         elicitation_id: "elicit-m23-14".to_owned(),
-                        decision: auriga_contract::ElicitationDecisionInput::Submit {
-                            answers: vec![auriga_contract::ElicitationQuestionAnswerWire {
+                        decision: auriga_protocol::ElicitationDecisionInput::Submit {
+                            answers: vec![auriga_protocol::ElicitationQuestionAnswerWire {
                                 question_id: "q1".to_owned(),
                                 selected_option_ids: vec!["yes".to_owned()],
                             }],
@@ -5161,7 +5161,7 @@ mod m2_3_tests {
             fclient
                 .send(ClientFrame::Command {
                     request_id: cancel_req.clone(),
-                    command: CommandPayload::SessionCancel(auriga_contract::SessionCancelParams {
+                    command: CommandPayload::SessionCancel(auriga_protocol::SessionCancelParams {
                         session_id: fsid.clone(),
                     }),
                 })
@@ -5202,7 +5202,7 @@ mod m2_3_tests {
                     .send(ClientFrame::Command {
                         request_id: req_c.clone(),
                         command: CommandPayload::SessionCancel(
-                            auriga_contract::SessionCancelParams { session_id: fsid_c },
+                            auriga_protocol::SessionCancelParams { session_id: fsid_c },
                         ),
                     })
                     .await;

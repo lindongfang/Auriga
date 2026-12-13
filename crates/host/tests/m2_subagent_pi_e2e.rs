@@ -13,14 +13,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_contract::{
-    AccessScope, ApprovalCardStatus, ApprovalDecidedResult, ClientKind, CommandPayload,
-    CommandResponse, ContractErrorCategory, DeltaMergeMode, EmptyCommandParams,
-    PermissionDecisionInput, ServerFrame, SessionCancelParams, SessionCreateParams,
-    SessionHistoryPageParams, SessionPromptParams, SessionSubagentsListParams, StreamResumeCursor,
-    SubagentDelegationPayload, SubagentStatus, SubscriptionCloseReason, TimelineDelta,
-    TimelineEventStamp, TimelineGeneration, TimelineItemKind, TurnPageDirectionWire,
-};
 use auriga_control_plane::ports::control_store::{ControlStore, StoreReadiness};
 use auriga_control_plane::ports::snapshot::SnapshotReadSource;
 use auriga_harness_driver::{
@@ -34,6 +26,14 @@ use auriga_host::harness_adapter::HarnessRegistryConfig;
 use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
+use auriga_protocol::{
+    AccessScope, ApprovalCardStatus, ApprovalDecidedResult, ClientKind, CommandPayload,
+    CommandResponse, ContractErrorCategory, DeltaMergeMode, EmptyCommandParams,
+    PermissionDecisionInput, ServerFrame, SessionCancelParams, SessionCreateParams,
+    SessionHistoryPageParams, SessionPromptParams, SessionSubagentsListParams, StreamResumeCursor,
+    SubagentDelegationPayload, SubagentStatus, SubscriptionCloseReason, TimelineDelta,
+    TimelineEventStamp, TimelineGeneration, TimelineItemKind, TurnPageDirectionWire,
+};
 use auriga_transcript::{TranscriptDeltaEntry, TranscriptStore, TranscriptStoreConfig};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::value::RawValue;

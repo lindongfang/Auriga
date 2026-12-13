@@ -14,16 +14,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    ClientFrame, ClientKind, ContractErrorCategory, DeviceAssertion, DisconnectReason, HelloFrame,
-    MAX_CONTROL_FRAME_BYTES, PairingRequestStatusWire, ServerFrame,
-};
 use auriga_control_plane::ports::blob::StagedBlobInfo;
 use auriga_platform::PlatformError;
 use auriga_platform::keyvault::{
     KeyPurpose, KeyVaultPolicy, PlatformSigningKey, format_fingerprint_grouped, load_or_init_key,
 };
 use auriga_platform::net_watch::{NetworkChangeSink, NetworkChangeWatcher};
+use auriga_protocol::{
+    ClientFrame, ClientKind, ContractErrorCategory, DeviceAssertion, DisconnectReason, HelloFrame,
+    MAX_CONTROL_FRAME_BYTES, PairingRequestStatusWire, ServerFrame,
+};
 use auriga_remote_gateway::{
     BLOB_ROUTE_PREFIX, PAIR_ROUTE_PATH, PAIR_ROUTE_PREFIX, RemoteBlobStagedOutcome,
     RemotePairingPollOutcome, RemotePairingSubmitOutcome, WS_ROUTE_PATH, extract_cert_spki_der,
@@ -2378,10 +2378,10 @@ enum RemoteHttpsError {
 fn identity_from_key(key: &PlatformSigningKey) -> DesktopDeviceIdentity {
     let meta = key.metadata();
     let level = match map_key_protection_level(meta.protection_level) {
-        auriga_contract::KeyProtectionLevel::HardwareNonExportable => "hardware_non_exportable",
-        auriga_contract::KeyProtectionLevel::OsProtectedUserStore => "os_protected_user_store",
-        auriga_contract::KeyProtectionLevel::DegradedKeyFile => "degraded_key_file",
-        auriga_contract::KeyProtectionLevel::Unknown => "unknown",
+        auriga_protocol::KeyProtectionLevel::HardwareNonExportable => "hardware_non_exportable",
+        auriga_protocol::KeyProtectionLevel::OsProtectedUserStore => "os_protected_user_store",
+        auriga_protocol::KeyProtectionLevel::DegradedKeyFile => "degraded_key_file",
+        auriga_protocol::KeyProtectionLevel::Unknown => "unknown",
     };
     DesktopDeviceIdentity {
         device_id: meta.derived_node_id.clone(),
@@ -2417,13 +2417,13 @@ fn sign_scoped_jws(
     .map_err(|err| redact_sensitive_text(&err.to_string()))
 }
 
-fn access_scope_to_str(scope: auriga_contract::AccessScope) -> &'static str {
+fn access_scope_to_str(scope: auriga_protocol::AccessScope) -> &'static str {
     match scope {
-        auriga_contract::AccessScope::LocalOwner => "local_owner",
-        auriga_contract::AccessScope::LocalAdmin => "local_admin",
-        auriga_contract::AccessScope::RemoteClient => "remote_client",
-        auriga_contract::AccessScope::RemoteNotifier => "remote_notifier",
-        auriga_contract::AccessScope::Unknown => "unknown",
+        auriga_protocol::AccessScope::LocalOwner => "local_owner",
+        auriga_protocol::AccessScope::LocalAdmin => "local_admin",
+        auriga_protocol::AccessScope::RemoteClient => "remote_client",
+        auriga_protocol::AccessScope::RemoteNotifier => "remote_notifier",
+        auriga_protocol::AccessScope::Unknown => "unknown",
     }
 }
 
@@ -2487,7 +2487,7 @@ fn classify_ws_read_error(
 
 struct OpenedWsConnection {
     ws: tokio_tungstenite::WebSocketStream<TlsStream<TcpStream>>,
-    welcome: auriga_contract::WelcomeFrame,
+    welcome: auriga_protocol::WelcomeFrame,
     active_cancel: CancellationToken,
     cmd_tx: mpsc::Sender<NodeCommandControl>,
     cmd_rx: mpsc::Receiver<NodeCommandControl>,

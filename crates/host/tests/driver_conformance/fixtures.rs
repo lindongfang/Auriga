@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use auriga_contract::DriverTrackWire;
 use auriga_control_plane::ports::harness::HarnessNativeLifecycle;
 use auriga_host::harness_adapter::HarnessRegistryConfig;
 use auriga_platform::env::LoginEnvSnapshot;
+use auriga_protocol::DriverTrackWire;
 use serde_json::{Value, json};
 
 use super::{Approval, Fixture, OBSERVED, Profile, Request, Scenario};

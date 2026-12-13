@@ -13,10 +13,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use auriga_contract::{
-    ContractErrorCategory, HarnessCapabilities, HarnessConfigUpdateParams,
-    HarnessIntegrationSource, HarnessRuntimeConfigItem,
-};
 use auriga_harness_driver::DriverErrorHint;
 use auriga_platform::cmd_shim::{ResolvedExecutable, discover_executable_in_env};
 #[cfg(windows)]
@@ -25,6 +21,10 @@ use auriga_platform::cmd_shim::{
     is_windows_forbidden_script_extension, resolve_windows_cmd_program_in_env,
 };
 use auriga_platform::env::LoginEnvSnapshot;
+use auriga_protocol::{
+    ContractErrorCategory, HarnessCapabilities, HarnessConfigUpdateParams,
+    HarnessIntegrationSource, HarnessRuntimeConfigItem,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -1131,7 +1131,7 @@ mod tests {
             custom_args: None,
             source: None,
         };
-        let mode = |id: &str| auriga_contract::HarnessPermissionModeWire {
+        let mode = |id: &str| auriga_protocol::HarnessPermissionModeWire {
             id: id.to_owned(),
             label: id.to_owned(),
             description: None,

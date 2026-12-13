@@ -9,18 +9,18 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
+use auriga_control_plane::domain::trust::{
+    ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, PairedDevice, PairedDeviceKind,
+};
+use auriga_host::HeadlessHost;
+use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
+use auriga_protocol::{
     AccessScope, ApprovalDecideParams, ApprovalDecidedResult, BlobLeaseReleaseParams, ClientFrame,
     ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
     DeviceAssertion, EmptyCommandAck, HelloFrame, PermissionDecisionInput, ServerFrame,
     StreamResumeCursor, SubscriptionTarget, WatchTopic,
     codec::{encode_frame_bytes, read_frame},
 };
-use auriga_control_plane::domain::trust::{
-    ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, PairedDevice, PairedDeviceKind,
-};
-use auriga_host::HeadlessHost;
-use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use tokio::sync::mpsc;
 
 /// 测试专用远程设备签名核验器（要求公钥非空且 JWS 等于 `"valid-test-jws"`）。

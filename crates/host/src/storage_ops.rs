@@ -14,15 +14,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    ContractErrorCategory, NativeHarnessStorageRef, StorageCompactColdParams,
-    StorageCompactColdResult, StorageSoftWarning, StorageSoftWarningKind, StorageStatsResult,
-};
 use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_control_plane::ports::snapshot::StorageMaintenancePort;
 use auriga_platform::HostPaths;
 use auriga_platform::fs::available_disk_space_bytes;
 use auriga_platform::lock::DirectoryLock;
+use auriga_protocol::{
+    ContractErrorCategory, NativeHarnessStorageRef, StorageCompactColdParams,
+    StorageCompactColdResult, StorageSoftWarning, StorageSoftWarningKind, StorageStatsResult,
+};
 use auriga_transcript::{
     ColdCompactionReport, ColdCompactionRequest, DEFAULT_COLD_COMPACT_MIN_INLINE_BYTES,
     MIN_COLD_COMPACT_MIN_INLINE_BYTES, TranscriptError, TranscriptStorageStats, TranscriptStore,

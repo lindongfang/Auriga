@@ -43,7 +43,7 @@
 ### PROT-008 单订阅拒绝帧携带分类错误与消息往返对齐
 
 - 用例级别：L2/L3
-- 操作步骤：在 `crates/contract` 中构造包含 `subscription_id`、`category`（分别覆盖 `ContractErrorCategory::Unauthorized` 与 `ContractErrorCategory::InvalidRequest`）及脱敏 `message` 的 `ServerFrame::SubscriptionRejected` 变体执行 JSON 与 `codec` 长度前缀帧往返测试；检查 `crates/contract/tests/fixtures/v1/wire_samples.json` 中新增的 `"subscription_rejected"` 样本解析回归；随后在不设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-contract --locked` 与 `npm run check:web`，核对 `clients/packages/contract-client/src/generated/contract.ts` 与 Rust 真源的一致性。
+- 操作步骤：在 `crates/protocol` 中构造包含 `subscription_id`、`category`（分别覆盖 `ContractErrorCategory::Unauthorized` 与 `ContractErrorCategory::InvalidRequest`）及脱敏 `message` 的 `ServerFrame::SubscriptionRejected` 变体执行 JSON 与 `codec` 长度前缀帧往返测试；检查 `crates/protocol/tests/fixtures/v1/wire_samples.json` 中新增的 `"subscription_rejected"` 样本解析回归；随后在不设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-protocol --locked` 与 `npm run check:web`，核对 `clients/packages/contract-client/src/generated/contract.ts` 与 Rust 真源的一致性。
 - 预期结果：`ServerFrame::SubscriptionRejected` 序列化结果精确携带 `type: "subscription_rejected"` 与 `camelCase` 属性键（`subscriptionId`、`category`、`message`），反序列化与 `wire_samples.json` 回归完全还原无损；`ts_bindings` 漂移检测与 `npm run check:web` 全绿退出码为 `0`，证实 TypeScript 联合类型 `ServerFrame` 已同步包含 `subscription_rejected` 分支。
 
 ### PLAT-010 深层数据目录下仍生成合法短路径本机通道
@@ -67,8 +67,8 @@
 ### SESS-001 控制面四层单向分层与全工作区依赖门禁
 
 - 用例级别：L1/L3
-- 操作步骤：在仓库根目录依次执行 `cargo test -p auriga-control-plane control_plane_internal_directories_enforce_one_way_layering --locked` 与 `cargo test -p auriga-host --test workspace_dependency_rules --locked`，检查 `crates/control-plane/src/` 下 `ingress`、`app`、`domain`、`ports` 四层源码的静态导入扫描结果以及工作区成员传递依赖图（含 `auriga-control-plane`、`auriga-host`、`auriga-platform`、`auriga-contract` 与 `auriga-remote-gateway`）。
-- 预期结果：两项静态依赖门禁全部通过（退出码 `0`）；确认 `auriga-control-plane` 内部严格保持 `ingress → app → domain → ports` 单向依赖（`app` 不得引用 `ingress`，`domain` 不得引用 `app`/`ingress`，`ports` 零内部向上依赖）；`auriga-control-plane` 工作区传递闭包仅含 `auriga-contract`（零 `rusqlite`、`auriga-transcript`、`auriga-harness-driver` 依赖），`auriga-platform` 与 `auriga-contract` 保持零 `tokio` / `tracing` 传递依赖，且 `auriga-remote-gateway` 传递闭包仍严格只含 `auriga-contract`。
+- 操作步骤：在仓库根目录依次执行 `cargo test -p auriga-control-plane control_plane_internal_directories_enforce_one_way_layering --locked` 与 `cargo test -p auriga-host --test workspace_dependency_rules --locked`，检查 `crates/control-plane/src/` 下 `ingress`、`app`、`domain`、`ports` 四层源码的静态导入扫描结果以及工作区成员传递依赖图（含 `auriga-control-plane`、`auriga-host`、`auriga-platform`、`auriga-protocol` 与 `auriga-remote-gateway`）。
+- 预期结果：两项静态依赖门禁全部通过（退出码 `0`）；确认 `auriga-control-plane` 内部严格保持 `ingress → app → domain → ports` 单向依赖（`app` 不得引用 `ingress`，`domain` 不得引用 `app`/`ingress`，`ports` 零内部向上依赖）；`auriga-control-plane` 工作区传递闭包仅含 `auriga-protocol`（零 `rusqlite`、`auriga-transcript`、`auriga-harness-driver` 依赖），`auriga-platform` 与 `auriga-protocol` 保持零 `tokio` / `tracing` 传递依赖，且 `auriga-remote-gateway` 传递闭包仍严格只含 `auriga-protocol`。
 
 ### SESS-002 基于能力令牌的越权指令拦截与订阅拒绝断言
 
@@ -85,7 +85,7 @@
 ### SESS-004 单帧 `256 KiB` 上限、最大并发订阅数与在途命令数限流
 
 - 用例级别：L3/L5
-- 操作步骤：使用 `auriga-contract::codec` 与 `ingress::serve_connection` 在单条已握手的 `LocalOwner` 连接上执行三项限流断言：① **单帧上限**：尝试经由编解码入口投递长度为 `MAX_CONTROL_FRAME_BYTES + 1`（`262145` 字节）的帧；② **并发订阅上限**：在单连接连续发起 `MAX_CONCURRENT_SUBSCRIPTIONS_PER_CONN`（`16`）个合法 `Subscribe` 均成功建立后，再发起第 `17` 个 `Subscribe`，核验其拒绝帧及前 `16` 个既有订阅正常推送，随后退订 1 个订阅再重发第 `17` 个订阅；③ **在途命令上限**：配置 `FakeHarnessPort` 挂起命令响应直至手动放行，连续发送 `MAX_IN_FLIGHT_COMMANDS_PER_CONN`（`16`）条 `SessionPrompt` 使 16 条命令同时处于在途态后，立即发送第 `17` 条 `Command`，核对拒绝结果后再放行前 16 条在途命令并补发新命令，最后清理连接与任务。
+- 操作步骤：使用 `auriga-protocol::codec` 与 `ingress::serve_connection` 在单条已握手的 `LocalOwner` 连接上执行三项限流断言：① **单帧上限**：尝试经由编解码入口投递长度为 `MAX_CONTROL_FRAME_BYTES + 1`（`262145` 字节）的帧；② **并发订阅上限**：在单连接连续发起 `MAX_CONCURRENT_SUBSCRIPTIONS_PER_CONN`（`16`）个合法 `Subscribe` 均成功建立后，再发起第 `17` 个 `Subscribe`，核验其拒绝帧及前 `16` 个既有订阅正常推送，随后退订 1 个订阅再重发第 `17` 个订阅；③ **在途命令上限**：配置 `FakeHarnessPort` 挂起命令响应直至手动放行，连续发送 `MAX_IN_FLIGHT_COMMANDS_PER_CONN`（`16`）条 `SessionPrompt` 使 16 条命令同时处于在途态后，立即发送第 `17` 条 `Command`，核对拒绝结果后再放行前 16 条在途命令并补发新命令，最后清理连接与任务。
 - 预期结果：① 超出 `262144` 字节的帧在读取长度头阶段即返回 `FrameCodecError::FrameTooLarge` 并中断通道，未分配载荷缓冲；② 第 `17` 个并发订阅立即精确收到 `ServerFrame::SubscriptionRejected { subscription_id, category: ContractErrorCategory::InvalidRequest, .. }`，且前 `16` 个既有订阅连接不断开并继续正常接收更新；退订释放槽位后新订阅恢复成功；③ 在途命令满 `16` 条时第 `17` 条命令立即精确收到 `CommandOutcome::Err { category: ContractErrorCategory::InvalidRequest, .. }`（不无界入队阻塞），待在途命令完成释放槽位后新命令正常受理执行。
 
 ### SESS-005 单根会话 `SessionActor` 串行定序、阻塞写不卡死与非下溢回放环续传
@@ -121,7 +121,7 @@
 ### DAEM-004 进程内单会话流式闭环、取消与正常重启原代续接
 
 - 用例级别：L5（Windows/macOS/Linux）
-- 操作步骤：在 `crates/host/tests/` 中使用仅测试编译的 `InProcessProtocolClient`（直连 `ControlPlaneApp::open_in_process_channel()`，完整经过 `auriga_contract::codec` 长度前缀编解码与 `Hello(LocalWorkbench)` → `Welcome(LocalOwner)` 握手）驱动装配了 `SqliteControlStore`、`TranscriptStore` 与 `HostHarnessAdapter`（配置指向仓库内确定性模拟 ACP 二进制）的无头宿主：① 创建隔离工作区并发送 `SessionCreate`；② 订阅 `CursorStream`（`resume_cursor: None`）并发送 `SessionPrompt`，实时接收全部 `StreamDelta` 直至回合完成；③ 发送第二轮 `SessionPrompt` 触发可挂起长响应后在途发送 `SessionCancel`；④ 验证 `control.db` 持久化记录（工作区与绑定 `native_session_id` 的会话）与 `transcript.db` 落盘记录后，执行正常五步停机并重启宿主，在重启后对同一会话以先前 `generation` 与 `last_event_seq` 检查恢复状态与原代续接，最后停机并清理临时目录。
+- 操作步骤：在 `crates/host/tests/` 中使用仅测试编译的 `InProcessProtocolClient`（直连 `ControlPlaneApp::open_in_process_channel()`，完整经过 `auriga_protocol::codec` 长度前缀编解码与 `Hello(LocalWorkbench)` → `Welcome(LocalOwner)` 握手）驱动装配了 `SqliteControlStore`、`TranscriptStore` 与 `HostHarnessAdapter`（配置指向仓库内确定性模拟 ACP 二进制）的无头宿主：① 创建隔离工作区并发送 `SessionCreate`；② 订阅 `CursorStream`（`resume_cursor: None`）并发送 `SessionPrompt`，实时接收全部 `StreamDelta` 直至回合完成；③ 发送第二轮 `SessionPrompt` 触发可挂起长响应后在途发送 `SessionCancel`；④ 验证 `control.db` 持久化记录（工作区与绑定 `native_session_id` 的会话）与 `transcript.db` 落盘记录后，执行正常五步停机并重启宿主，在重启后对同一会话以先前 `generation` 与 `last_event_seq` 检查恢复状态与原代续接，最后停机并清理临时目录。
 - 预期结果：测试客户端未引入任何新工作区发布 Crate，握手精确获授 `AccessScope::LocalOwner`；首轮流式输出的全部 `StreamDelta` 按序号严格单调递增到达且拼接文本与模拟 ACP 输出完全一致；在途 `SessionCancel` 成功受理并中断模拟子进程当前回合、投递 `is_complete: true` 终态；`control.db` 准确绑定 `native_session_id`；正常停机重启后 `SnapshotRecoverySource` 返回 `SessionDirtyState::Clean` 且该会话保持原 `TimelineGeneration` 与已落盘水位续接（未发生虚假换代）。
 
 ### DAEM-005 异常强杀重启脏会话换代、干净冷会话保代与深层路径闭环

@@ -47,7 +47,7 @@ pub use storage_ops::{HostStorageMaintenanceAdapter, StorageOpsConfig, load_stor
 pub use workspace_fs::HostWorkspaceFsAdapter;
 pub use worktree_adapter::{DEFAULT_MANAGED_WORKTREES_DIR_NAME, HostWorktreeAdapter};
 
-use auriga_contract::{AccessScope, product_version};
+use auriga_protocol::{AccessScope, product_version};
 pub use auriga_remote_gateway::{
     AdmittedRemotePeer, RemoteBackend, RemoteGateway, RemoteGatewayMode, RemotePeerRole,
     TlsProvisioningMode,
@@ -110,7 +110,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use auriga_contract::{ClientKind, ContractErrorCategory, DeviceAssertion, HelloFrame};
     use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
     use auriga_control_plane::domain::trust::{
         DeviceSignatureVerifier, LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
@@ -119,6 +118,7 @@ mod tests {
     use auriga_control_plane::ingress::ConnectionRegistry;
     use auriga_control_plane::ports::control_store::ControlStore;
     use auriga_platform::process::ManagedProcessRegistry;
+    use auriga_protocol::{ClientKind, ContractErrorCategory, DeviceAssertion, HelloFrame};
     use tokio_util::sync::CancellationToken;
 
     use crate::control_store::{ControlStoreConfig, SqliteControlStore};

@@ -11,13 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
-    ContractErrorCategory, DisconnectReason, EmptyCommandParams, HelloFrame, HostLogLevel,
-    ServerFrame, SessionCancelParams, SessionCreateParams, SessionPromptParams, StreamResumeCursor,
-    SubscriptionTarget, TimelineItemKind, WatchState, WatchTopic,
-    codec::{read_frame, write_frame},
-};
 use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_host::logging::{
     EffectiveLogLevelSummary, RotatingLogConfig, RotatingLogWriter, init_host_logging,
@@ -28,6 +21,13 @@ use auriga_platform::HostPaths;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::sample_process_metrics;
+use auriga_protocol::{
+    AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
+    ContractErrorCategory, DisconnectReason, EmptyCommandParams, HelloFrame, HostLogLevel,
+    ServerFrame, SessionCancelParams, SessionCreateParams, SessionPromptParams, StreamResumeCursor,
+    SubscriptionTarget, TimelineItemKind, WatchState, WatchTopic,
+    codec::{read_frame, write_frame},
+};
 use serde_json::Value;
 use tracing_subscriber::fmt::MakeWriter as _;
 
@@ -945,7 +945,7 @@ async fn daem_005_hard_kill_dirty_recovery_and_deep_path() {
 
     // 2. 重启前先以纯只读 SQLite 确认持久化脏表与水印（不可调用读写库 shutdown，以免误清崩溃脏标）：A 为脏，B 为干净
     let (old_gen_a, old_gen_b, old_seq_b) = {
-        use auriga_contract::TimelineGeneration;
+        use auriga_protocol::TimelineGeneration;
         let conn = rusqlite::Connection::open_with_flags(
             data_dir.join("transcript.db"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -1134,7 +1134,7 @@ fn daem_006_cold_start_and_stop_samples() {
         while !matches!(
             execute_local_admin_rpc(
                 &warmup_endpoint,
-                CommandPayload::HostStatus(auriga_contract::EmptyCommandParams {}),
+                CommandPayload::HostStatus(auriga_protocol::EmptyCommandParams {}),
                 Duration::from_millis(100),
             ),
             Ok(CommandResponse::HostStatus(_))
@@ -1191,7 +1191,7 @@ fn daem_006_cold_start_and_stop_samples() {
         while !matches!(
             execute_local_admin_rpc(
                 &endpoint,
-                CommandPayload::HostStatus(auriga_contract::EmptyCommandParams {}),
+                CommandPayload::HostStatus(auriga_protocol::EmptyCommandParams {}),
                 Duration::from_millis(100),
             ),
             Ok(CommandResponse::HostStatus(_))
@@ -1740,7 +1740,7 @@ async fn observe_real_codex_subagent(
                         );
                     }
                     child_id = Some(id);
-                    completed |= delegation.status == auriga_contract::SubagentStatus::Completed;
+                    completed |= delegation.status == auriga_protocol::SubagentStatus::Completed;
                 }
                 let scope = delta.subagent_session_id.as_ref();
                 if scope.is_some() && scope != child_id.as_ref() {

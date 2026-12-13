@@ -2,7 +2,6 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use auriga_contract::ElicitationQuestionAnswerWire;
 use auriga_control_plane::ports::harness::{
     BoxFuture, HarnessElicitationDecision, HarnessPermissionDecision, HarnessStreamEvent as Event,
 };
@@ -13,6 +12,7 @@ use auriga_harness_driver::{
     JsonRpcId, PermissionDecisionOutcome, parse_acp_elicitation_params,
     parse_codex_user_input_params, transport::router::RpcCorrelationId,
 };
+use auriga_protocol::ElicitationQuestionAnswerWire;
 use futures_util::FutureExt;
 use serde_json::{json, value::RawValue};
 use tokio::sync::{mpsc, oneshot, watch};

@@ -5,12 +5,12 @@ use crate::harness_adapter::kernel::attachments::{
     read_bounded_inline_bytes, to_raw_value_block, validate_and_open_claimed_attachment,
 };
 use crate::logging::redact_sensitive_text;
-use auriga_contract::{
+use auriga_control_plane::ports::harness::HarnessStreamEvent;
+use auriga_harness_driver::AcpPromptCapabilities;
+use auriga_protocol::{
     ContractErrorCategory, DeltaMergeMode, PlanChecklistItem, PlanChecklistItemStatus,
     PlanChecklistPayload, SubagentStatus, TimelineItemKind,
 };
-use auriga_control_plane::ports::harness::HarnessStreamEvent;
-use auriga_harness_driver::AcpPromptCapabilities;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};

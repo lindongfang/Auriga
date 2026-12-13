@@ -21,7 +21,7 @@
 | 新增或调整技术选型 | [决策记录](architecture/decisions.md)与对应的[后端架构](architecture/backend/overview.md)或[前端架构](architecture/frontend/overview.md) | 引入或替换依赖时查[依赖准入](architecture/dependencies.md) |
 | 辨析领域概念 | [术语表](architecture/glossary.md) | 涉及对象归属时查[数据权威边界](architecture/overview.md#3-核心领域对象与数据权威边界) |
 | 新增或调整依赖 | [依赖准入](architecture/dependencies.md)与对应包清单 | 涉及跨模块引用时查所在端的依赖方向 |
-| 修改客户端通信 | [客户端协议](architecture/protocol.md)与[契约源码](../crates/contract/) | 变更线上行为时核对[通信规格](../openspec/specs/client-protocol/spec.md)与各端用例 |
+| 修改客户端通信 | [客户端协议](architecture/protocol.md)与[契约源码](../crates/protocol/) | 变更线上行为时核对[通信规格](../openspec/specs/client-protocol/spec.md)与各端用例 |
 | 调整权限或信任边界 | [安全模型](architecture/security.md) | 设备授权查[信任规格](../openspec/specs/device-trust/spec.md)，调用权限查[协议](architecture/protocol.md) |
 
 ### 后端开发

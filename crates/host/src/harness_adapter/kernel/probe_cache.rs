@@ -6,7 +6,7 @@ use std::hash::Hash;
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use auriga_contract::ContractErrorCategory;
+use auriga_protocol::ContractErrorCategory;
 use tokio_util::sync::CancellationToken;
 
 use crate::harness_guardrails::{SingleflightGroup, SingleflightRole, await_singleflight_follower};

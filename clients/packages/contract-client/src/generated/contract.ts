@@ -1,5 +1,5 @@
-// 本文件由 `crates/contract` 自动生成，请勿手工修改。
-// 重新生成：AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p auriga-contract
+// 本文件由 `crates/protocol` 自动生成，请勿手工修改。
+// 重新生成：AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p auriga-protocol
 
 /** 客户端—宿主共享通信协议主版本号（首帧 Hello 强校验）。 */
 export const PROTOCOL_VERSION = 1 as const;

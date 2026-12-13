@@ -12,7 +12,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use auriga_contract::{
+use auriga_protocol::{
     AccessScope, ApprovalDecideParams, ApprovalDecidedResult, AttentionDigestEnvelope,
     AttentionUrgency, BlobLeaseReleaseParams, CommandOutcome, CommandPayload, CommandResponse,
     ContractErrorCategory, DeviceApproveParams, DeviceListResult, DeviceRevokeParams,

@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use auriga_contract::ContractErrorCategory;
+use auriga_protocol::ContractErrorCategory;
 
 use crate::ports::harness::BoxFuture;
 

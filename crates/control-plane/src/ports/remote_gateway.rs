@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use auriga_contract::{ContractErrorCategory, RemoteTlsProvisioningModeWire};
+use auriga_protocol::{ContractErrorCategory, RemoteTlsProvisioningModeWire};
 
 /// 窄端口异步 Future 别名。
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

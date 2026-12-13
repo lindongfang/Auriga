@@ -4623,7 +4623,7 @@ mod tests {
         assert!(serialized_non_card.get("delegation").is_none());
         assert!(serialized_non_card.get("promptStatus").is_none());
 
-        // 核查 crates/contract/Cargo.toml 零新增外部运行时依赖。
+        // 核查 crates/protocol/Cargo.toml 零新增外部运行时依赖。
         let cargo_toml =
             std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
                 .unwrap_or_default();
@@ -5351,7 +5351,7 @@ mod tests {
         assert!(dbg.contains("[REDACTED]"));
         assert!(!dbg.contains("SECRET_JWS_TOKEN"));
 
-        // 5. 核查 crates/contract/Cargo.toml 保持零新增外部运行时依赖。
+        // 5. 核查 crates/protocol/Cargo.toml 保持零新增外部运行时依赖。
         let cargo_toml =
             std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
                 .unwrap_or_default();
@@ -5595,7 +5595,7 @@ mod tests {
         assert!(!dbg.contains("SECRET_CODE"));
         assert!(!dbg.contains("SECRET_TOKEN_1234"));
 
-        // 4. auriga-contract 零新增外部运行时依赖。
+        // 4. auriga-protocol 零新增外部运行时依赖。
         let cargo_toml =
             std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
                 .unwrap_or_default();
@@ -7982,11 +7982,11 @@ mod tests {
         );
         assert!(null_err.is_err(), "显式 null 不得误解为 BTreeMap");
 
-        // crates/contract/Cargo.toml 零新增外部运行时依赖
+        // crates/protocol/Cargo.toml 零新增外部运行时依赖
         let manifest = std::fs::read_to_string(
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
         )
-        .expect("读取 crates/contract/Cargo.toml");
+        .expect("读取 crates/protocol/Cargo.toml");
         assert!(!manifest.contains("tokio"));
         assert!(!manifest.contains("reqwest"));
     }
@@ -7996,7 +7996,7 @@ mod tests {
 ///
 /// `cargo test` 会把本 Crate 的公开协议类型渲染为 TypeScript 并与已提交的
 /// `clients/packages/contract-client/src/generated/contract.ts` 逐字比对；修改契约后执行
-/// `AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p auriga-contract` 重新生成并提交。
+/// `AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p auriga-protocol` 重新生成并提交。
 #[cfg(test)]
 mod ts_bindings {
     use std::fmt::Write as _;
@@ -8024,8 +8024,8 @@ mod ts_bindings {
 
     fn push_ts_header_constants(out: &mut String) {
         out.push_str(
-            "// 本文件由 `crates/contract` 自动生成，请勿手工修改。\n\
-             // 重新生成：AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p auriga-contract\n\n",
+            "// 本文件由 `crates/protocol` 自动生成，请勿手工修改。\n\
+             // 重新生成：AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p auriga-protocol\n\n",
         );
         let _ = writeln!(
             out,
@@ -8283,7 +8283,7 @@ mod ts_bindings {
             .replace("\r\n", "\n");
         assert!(
             actual == expected,
-            "TypeScript 契约与 Rust 真源不一致，请执行 `{UPDATE_ENV}=1 cargo test -p auriga-contract` 重新生成并提交"
+            "TypeScript 契约与 Rust 真源不一致，请执行 `{UPDATE_ENV}=1 cargo test -p auriga-protocol` 重新生成并提交"
         );
     }
 }
@@ -8781,7 +8781,7 @@ mod json_schema {
             .replace("\r\n", "\n");
         assert!(
             actual == expected,
-            "JSON Schema 与 Rust 真源不一致，请执行 `{UPDATE_ENV}=1 cargo test -p auriga-contract` 重新生成并提交"
+            "JSON Schema 与 Rust 真源不一致，请执行 `{UPDATE_ENV}=1 cargo test -p auriga-protocol` 重新生成并提交"
         );
     }
 

@@ -9,18 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_contract::{
-    ApprovalCardPayload, ApprovalCardStatus, ClientKind, CommandPayload, CommandResponse,
-    ContractErrorCategory, CursorStreamFrame, DriverTrackWire, ElicitationDecisionInput,
-    ElicitationQuestionAnswerWire, ElicitationRespondParams, EmptyCommandParams,
-    ExternalSessionPromptParams, FileDiffChangeKind, HarnessConfigUpdateParams, HelloFrame,
-    PermissionDecisionInput, ReviewTargetWire, ServerFrame, SessionArchiveParams,
-    SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams, SessionDeleteHardParams,
-    SessionForkParams, SessionHistoryPageParams, SessionListParams, SessionPromptParams,
-    SessionRevertParams, SessionReviewParams, SessionSteerParams, StreamResumeCursor,
-    SubagentStatus, TimelineDelta, TimelineItemKind, TurnIdleWarningPayload, TurnPageDirectionWire,
-    WatchState, WatchTopic,
-};
 use auriga_control_plane::domain::trust::{ConnectionGrant, LocalPeerEvidence, OsUserId};
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
 use auriga_control_plane::ports::harness::{
@@ -45,6 +33,18 @@ use auriga_platform::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::ipc::current_os_user_id;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
+use auriga_protocol::{
+    ApprovalCardPayload, ApprovalCardStatus, ClientKind, CommandPayload, CommandResponse,
+    ContractErrorCategory, CursorStreamFrame, DriverTrackWire, ElicitationDecisionInput,
+    ElicitationQuestionAnswerWire, ElicitationRespondParams, EmptyCommandParams,
+    ExternalSessionPromptParams, FileDiffChangeKind, HarnessConfigUpdateParams, HelloFrame,
+    PermissionDecisionInput, ReviewTargetWire, ServerFrame, SessionArchiveParams,
+    SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams, SessionDeleteHardParams,
+    SessionForkParams, SessionHistoryPageParams, SessionListParams, SessionPromptParams,
+    SessionRevertParams, SessionReviewParams, SessionSteerParams, StreamResumeCursor,
+    SubagentStatus, TimelineDelta, TimelineItemKind, TurnIdleWarningPayload, TurnPageDirectionWire,
+    WatchState, WatchTopic,
+};
 use auriga_transcript::blob_file_path;
 use serde_json::Value;
 use support::{
@@ -2902,7 +2902,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         &host,
         admin_grant,
         ClientKind::LocalAdminCli,
-        auriga_contract::AccessScope::LocalAdmin,
+        auriga_protocol::AccessScope::LocalAdmin,
     )
     .await;
     let CommandResponse::HostDoctor(doctor_res) = admin
@@ -4262,7 +4262,7 @@ async fn acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_
                 .expect("decide multi appr");
         }
         if let Some(elicit) = &d.delta.elicitation_card
-            && elicit.status == auriga_contract::ElicitationCardStatus::Pending
+            && elicit.status == auriga_protocol::ElicitationCardStatus::Pending
             && decided_ui.insert(elicit.elicitation_id.clone())
         {
             let ans = if sid == sid_a {

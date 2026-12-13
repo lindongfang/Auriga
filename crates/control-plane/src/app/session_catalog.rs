@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use auriga_contract::ContractErrorCategory;
+use auriga_protocol::ContractErrorCategory;
 use tokio::sync::Mutex;
 use tokio::task::spawn_blocking;
 

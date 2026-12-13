@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use auriga_contract::{ContractErrorCategory, DriverTrackWire, HarnessCapabilities};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessLaunchSpec, HarnessPort,
     OpenedHarnessSession,
@@ -31,6 +30,7 @@ use auriga_host::harness_adapter::{
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
+use auriga_protocol::{ContractErrorCategory, DriverTrackWire, HarnessCapabilities};
 
 /// 无需附加取值的协议通信最小入口开关白名单。
 const ALLOWED_STANDALONE_PROTOCOL_ARGS: &[&str] =

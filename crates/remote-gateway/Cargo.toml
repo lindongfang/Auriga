@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-auriga-contract.workspace = true
+auriga-protocol.workspace = true
 bytes.workspace = true
 der.workspace = true
 futures-util.workspace = true

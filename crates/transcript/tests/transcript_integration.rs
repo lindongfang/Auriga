@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use auriga_contract::{
+use auriga_protocol::{
     ApprovalCardPayload, ApprovalCardStatus, DeltaMergeMode, PermissionOptionWire,
     SubagentDelegationPayload, SubagentStatus, TimelineDelta, TimelineEventStamp,
     TimelineGeneration, TimelineItemKind,

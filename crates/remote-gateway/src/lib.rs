@@ -13,7 +13,7 @@
 //!
 //! # 编译期物理隔离保证
 //!
-//! - **Cargo 依赖图隔离**：本 Crate 在依赖层级上**仅依赖纯契约包 `auriga-contract`**，
+//! - **Cargo 依赖图隔离**：本 Crate 在依赖层级上**仅依赖纯契约包 `auriga-protocol`**，
 //!   完全不依赖 `auriga-control-plane`、`auriga-host`、`auriga-platform`、`auriga-harness-driver` 或 `auriga-transcript`
 //!   （由 `crates/host/tests/workspace_dependency_rules.rs` 基于 `cargo metadata` 校验传递闭包），从依赖图根源杜绝触碰本机 Owner 令牌或数据库句柄。
 //! - **闭合远程范围映射**：[`RemotePeerRole`] 在类型结构上仅可映射为 [`AccessScope::RemoteClient`]
@@ -26,13 +26,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use auriga_contract::{
+use auriga_protocol::{
     AccessScope, BLOB_HTTP_PREFIX, ClientFrame, ContractErrorCategory, DeviceAssertion, HelloFrame,
     PairingRequestStatusWire, ServerFrame,
 };
 use tokio::sync::mpsc;
 
-pub use auriga_contract::RemotePeerRole;
+pub use auriga_protocol::RemotePeerRole;
 pub use server::{RunningRemoteGateway, start_remote_gateway};
 pub use tls::{
     ProvisionedTlsMaterials, TlsIdentitySigner, build_self_signed_tls_config,
@@ -421,7 +421,7 @@ impl<B: RemoteBackend> RemoteGateway<B> {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use auriga_contract::{ClientKind, PROTOCOL_VERSION};
+    use auriga_protocol::{ClientKind, PROTOCOL_VERSION};
 
     use super::*;
 

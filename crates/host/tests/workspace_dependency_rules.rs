@@ -2,9 +2,9 @@
 //!
 //! 规则：
 //! - 每个工作区成员只能直接依赖白名单内的工作区成员；
-//! - `auriga-remote-gateway` 的工作区传递闭包只能是 `auriga-contract`；
+//! - `auriga-remote-gateway` 的工作区传递闭包只能是 `auriga-protocol`；
 //! - `auriga-control-plane` 与 `auriga-transcript` 互不依赖；
-//! - `auriga-platform` 与 `auriga-contract` 保持零 `tokio`、`rusqlite`、`tracing` 传递依赖；
+//! - `auriga-platform` 与 `auriga-protocol` 保持零 `tokio`、`rusqlite`、`tracing` 传递依赖；
 //! - 除 `auriga-platform` 外，其余工作区成员严禁直接依赖系统调用库 `windows-sys` 或 `libc`。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,16 +16,16 @@ use serde_json::Value;
 
 /// 工作区成员 → 允许直接依赖的工作区成员（不含自身）。
 const RULES: &[(&str, &[&str])] = &[
-    ("auriga-contract", &[]),
+    ("auriga-protocol", &[]),
     ("auriga-platform", &[]),
     ("auriga-harness-driver", &["auriga-platform"]),
-    ("auriga-transcript", &["auriga-contract", "auriga-platform"]),
-    ("auriga-control-plane", &["auriga-contract"]),
-    ("auriga-remote-gateway", &["auriga-contract"]),
+    ("auriga-transcript", &["auriga-protocol", "auriga-platform"]),
+    ("auriga-control-plane", &["auriga-protocol"]),
+    ("auriga-remote-gateway", &["auriga-protocol"]),
     (
         "auriga-host",
         &[
-            "auriga-contract",
+            "auriga-protocol",
             "auriga-platform",
             "auriga-harness-driver",
             "auriga-transcript",
@@ -35,7 +35,7 @@ const RULES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// `auriga-platform` 与 `auriga-contract` 传递闭包禁止引入的运行时/存储/日志库。
+/// `auriga-platform` 与 `auriga-protocol` 传递闭包禁止引入的运行时/存储/日志库。
 const FORBIDDEN_PURE_CRATE_TRANSITIVE_DEPS: &[&str] = &[
     "tokio",
     "tokio-util",
@@ -259,13 +259,13 @@ fn every_workspace_member_follows_declared_dependency_direction() {
 }
 
 #[test]
-fn remote_gateway_transitively_depends_only_on_contract() {
+fn remote_gateway_transitively_depends_only_on_protocol() {
     let graphs = load_metadata_graphs();
     let reachable = closure(&graphs.workspace_direct, "auriga-remote-gateway");
     assert_eq!(
         reachable,
-        BTreeSet::from(["auriga-contract".to_owned()]),
-        "auriga-remote-gateway 的工作区传递依赖只能是 auriga-contract"
+        BTreeSet::from(["auriga-protocol".to_owned()]),
+        "auriga-remote-gateway 的工作区传递依赖只能是 auriga-protocol"
     );
 }
 
@@ -291,20 +291,20 @@ fn control_plane_and_transcript_never_depend_on_each_other() {
 }
 
 #[test]
-fn harness_driver_depends_only_on_platform_and_never_on_contract() {
+fn harness_driver_depends_only_on_platform_and_never_on_protocol() {
     let graphs = load_metadata_graphs();
     let reachable = closure(&graphs.workspace_direct, "auriga-harness-driver");
     assert_eq!(
         reachable,
         BTreeSet::from(["auriga-platform".to_owned()]),
-        "auriga-harness-driver 的工作区传递依赖只能是 auriga-platform（严禁依赖 auriga-contract）"
+        "auriga-harness-driver 的工作区传递依赖只能是 auriga-platform（严禁依赖 auriga-protocol）"
     );
 }
 
 #[test]
 fn pure_crates_forbid_async_storage_and_logging_transitive_deps() {
     let graphs = load_metadata_graphs();
-    for crate_name in ["auriga-platform", "auriga-contract"] {
+    for crate_name in ["auriga-platform", "auriga-protocol"] {
         let pkg_id = graphs
             .member_name_to_id
             .get(crate_name)

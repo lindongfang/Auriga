@@ -13,13 +13,6 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use auriga_contract::{
-    ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
-    ContractErrorCategory, EmptyCommandParams, HarnessDoctorEntry, HelloFrame,
-    HostBackupCreateParams, HostLogLevel, KeyProtectionLevel, RemoteEnableParams,
-    RemotePairingCodeParams, RemotePeerRole, ServerFrame, StorageCompactColdParams,
-    StorageCompactColdResult, StorageStatsResult,
-};
 use auriga_host::{
     CLI_NAME, DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, LocalAdminRpcError,
     backup::{self, RestoreIdentityMode},
@@ -47,6 +40,13 @@ use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::keyvault::load_node_key_if_exists;
 use auriga_platform::process::ManagedProcessRegistry;
 use auriga_platform::{HostPaths, spawn_detached_daemon};
+use auriga_protocol::{
+    ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
+    ContractErrorCategory, EmptyCommandParams, HarnessDoctorEntry, HelloFrame,
+    HostBackupCreateParams, HostLogLevel, KeyProtectionLevel, RemoteEnableParams,
+    RemotePairingCodeParams, RemotePeerRole, ServerFrame, StorageCompactColdParams,
+    StorageCompactColdResult, StorageStatsResult,
+};
 use serde::Serialize;
 
 #[allow(clippy::struct_excessive_bools)]
@@ -2103,7 +2103,7 @@ mod tests {
 
     #[test]
     fn doctor_does_not_probe_a_different_driver_track() {
-        use auriga_contract::{DriverTrackWire, HarnessCapabilities};
+        use auriga_protocol::{DriverTrackWire, HarnessCapabilities};
 
         let adapter = HostHarnessAdapter::with_env_and_timeout(
             ManagedProcessRegistry::new(),
@@ -2132,7 +2132,7 @@ mod tests {
 
     #[test]
     fn doctor_probe_uses_local_paths_instead_of_merging_daemon_paths() {
-        use auriga_contract::{DriverTrackWire, HarnessCapabilities};
+        use auriga_protocol::{DriverTrackWire, HarnessCapabilities};
 
         let adapter = HostHarnessAdapter::with_env_and_timeout(
             ManagedProcessRegistry::new(),
@@ -2172,10 +2172,10 @@ mod tests {
 
     #[test]
     fn doctor_surfaces_connected_host_failure() {
-        use auriga_contract::{
+        use auriga_platform::ipc::LocalOwnerListener;
+        use auriga_protocol::{
             AccessScope, PROTOCOL_VERSION, WelcomeFrame, read_frame, write_frame,
         };
-        use auriga_platform::ipc::LocalOwnerListener;
         use std::sync::atomic::AtomicBool;
         use std::time::{SystemTime, UNIX_EPOCH};
 

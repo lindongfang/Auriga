@@ -7,9 +7,6 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use auriga_contract::{
-    DeltaMergeMode, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
-};
 use auriga_control_plane::ports::control_store::{
     ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
     ControlStoreError, InMemoryControlStore, PersistentIdempotencyEntry,
@@ -23,6 +20,9 @@ use auriga_host::control_store::{
     SqliteControlStore,
 };
 use auriga_host::snapshot_adapter::HostSnapshotRecoveryAdapter;
+use auriga_protocol::{
+    DeltaMergeMode, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
+};
 use auriga_transcript::{TranscriptDeltaEntry, TranscriptStore, TranscriptStoreConfig};
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
@@ -351,7 +351,7 @@ fn cstr_004_parity_between_in_memory_and_sqlite_plus_recovery_degradation() {
 
 #[derive(Debug, Eq, PartialEq)]
 struct StoreTrace {
-    readiness: Result<StoreReadiness, auriga_contract::ContractErrorCategory>,
+    readiness: Result<StoreReadiness, auriga_protocol::ContractErrorCategory>,
     reg_ws1: Result<WorkspaceRecord, ControlStoreError>,
     reg_dup_path: Result<WorkspaceRecord, ControlStoreError>,
     reg_conflict_id: Result<WorkspaceRecord, ControlStoreError>,
@@ -794,7 +794,7 @@ struct IdempotencyParityTrace {
 
 #[derive(Debug, Eq, PartialEq)]
 struct M2ParityTrace {
-    readiness: Result<StoreReadiness, auriga_contract::ContractErrorCategory>,
+    readiness: Result<StoreReadiness, auriga_protocol::ContractErrorCategory>,
     idempotency: IdempotencyParityTrace,
     approval_audit: Vec<ApprovalAuditRecord>,
 }

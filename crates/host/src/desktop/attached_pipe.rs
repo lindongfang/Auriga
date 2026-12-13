@@ -9,16 +9,16 @@ use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::codec::encode_frame_bytes;
-use auriga_contract::{
-    AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
-    HelloFrame, MAX_CONTROL_FRAME_BYTES, PRODUCT_VERSION, PROTOCOL_VERSION, ServerFrame,
-    SessionListParams,
-};
 use auriga_control_plane::ports::blob::StagedBlobInfo;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::{HostPaths, PlatformError, spawn_detached_daemon};
+use auriga_protocol::codec::encode_frame_bytes;
+use auriga_protocol::{
+    AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
+    HelloFrame, MAX_CONTROL_FRAME_BYTES, PRODUCT_VERSION, PROTOCOL_VERSION, ServerFrame,
+    SessionListParams,
+};
 use auriga_transcript::{DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, validate_blob_id};
 use serde::Serialize;
 
@@ -291,7 +291,7 @@ impl AttachedOwnerClient {
         let deadline = Instant::now() + config.attach_deadline;
         let mut stream = connect_or_spawn_stream(config)?;
 
-        let product_ver = auriga_contract::product_version();
+        let product_ver = auriga_protocol::product_version();
         let mut hello = HelloFrame::current(ClientKind::LocalWorkbench);
         product_ver.clone_into(&mut hello.product_version);
         write_client_frame(

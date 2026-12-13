@@ -9,14 +9,14 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use auriga_contract::{
-    ContractErrorCategory, DeltaMergeMode, SessionHistoryPageResult, SessionSubagentsListResult,
-    SubagentIndexEntry, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineHistoryItem,
-    TurnPageDirectionWire,
-};
 use auriga_control_plane::ports::snapshot::{
     RevertSnapshotResult, SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource,
     SnapshotRecoveryState, SnapshotWatermark, SnapshotWriteSink,
+};
+use auriga_protocol::{
+    ContractErrorCategory, DeltaMergeMode, SessionHistoryPageResult, SessionSubagentsListResult,
+    SubagentIndexEntry, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineHistoryItem,
+    TurnPageDirectionWire,
 };
 use auriga_transcript::{
     StoredTimelineItem, TranscriptDeltaEntry, TranscriptError, TranscriptStore, TurnPageDirection,

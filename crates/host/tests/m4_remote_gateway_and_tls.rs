@@ -14,15 +14,6 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    AccessScope, ApprovalCardStatus, ApprovalDecideParams, ClientFrame, ClientKind, CommandOutcome,
-    CommandPayload, CommandResponse, ContractErrorCategory, DeviceAssertion, DisconnectReason,
-    EmptyCommandParams, HelloFrame, PairingRequestDecideParams, PairingRequestStatusWire,
-    PermissionDecisionInput, RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole,
-    RemoteTlsProvisioningModeWire, ServerFrame, SessionCreateParams, SessionListParams,
-    SessionPromptParams, SessionRenameParams, SubscriptionTarget, TimelineItemKind, WatchState,
-    WatchTopic, read_frame, write_frame,
-};
 use auriga_control_plane::ports::control_store::ControlStore as _;
 use auriga_host::device_cli::{
     approve_pending_with_role_and_terminal, approve_pending_with_terminal,
@@ -38,6 +29,15 @@ use auriga_host::{
 use auriga_platform::HostPaths;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::keyvault::KeyVaultPolicy;
+use auriga_protocol::{
+    AccessScope, ApprovalCardStatus, ApprovalDecideParams, ClientFrame, ClientKind, CommandOutcome,
+    CommandPayload, CommandResponse, ContractErrorCategory, DeviceAssertion, DisconnectReason,
+    EmptyCommandParams, HelloFrame, PairingRequestDecideParams, PairingRequestStatusWire,
+    PermissionDecisionInput, RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole,
+    RemoteTlsProvisioningModeWire, ServerFrame, SessionCreateParams, SessionListParams,
+    SessionPromptParams, SessionRenameParams, SubscriptionTarget, TimelineItemKind, WatchState,
+    WatchTopic, read_frame, write_frame,
+};
 use auriga_remote_gateway::{
     RemoteGatewayConfig, RemotePairingPollOutcome, RemotePairingSubmitOutcome,
     extract_cert_spki_der, sha256_hex,
@@ -352,7 +352,7 @@ async fn approve_device_via_owner(
 ) {
     let CommandResponse::DeviceApprove(_) = owner
         .send_command(CommandPayload::DeviceApprove(
-            auriga_contract::DeviceApproveParams {
+            auriga_protocol::DeviceApproveParams {
                 device_id: device_id.to_owned(),
                 role,
                 public_key_b64: spki_b64.to_owned(),
@@ -1070,7 +1070,7 @@ async fn issue_532_watch_summary_over_owner_ipc_and_wss() {
             state,
         };
         // WSS 与本机长度前缀协议应能承载同一份完整快照。
-        auriga_contract::encode_frame_bytes(&frame).expect("within the control frame limit");
+        auriga_protocol::encode_frame_bytes(&frame).expect("within the control frame limit");
         frame
     };
     let mut ws = connect("watch-client-jti-001").await;
@@ -1094,7 +1094,7 @@ async fn issue_532_watch_summary_over_owner_ipc_and_wss() {
     );
     owner
         .send_command(CommandPayload::DeviceRevoke(
-            auriga_contract::DeviceRevokeParams {
+            auriga_protocol::DeviceRevokeParams {
                 device_id: "watch-client".into(),
             },
         ))
@@ -1573,7 +1573,7 @@ async fn rmtg_003_blobs_jws_auth_range_svg_downgrade_upload_limit_and_revocation
     // 5. 吊销设备后立即读 /blobs 返 401
     let _ = owner
         .send_command(CommandPayload::DeviceRevoke(
-            auriga_contract::DeviceRevokeParams {
+            auriga_protocol::DeviceRevokeParams {
                 device_id: "blob-cli".to_owned(),
             },
         ))
@@ -1797,7 +1797,7 @@ async fn rmtg_004_2a_pairing_window_rate_limit_poll_and_instant_revoke() {
 
     let _ = owner
         .send_command(CommandPayload::DeviceRevoke(
-            auriga_contract::DeviceRevokeParams {
+            auriga_protocol::DeviceRevokeParams {
                 device_id: "dev-2a".to_owned(),
             },
         ))

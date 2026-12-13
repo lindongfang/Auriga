@@ -2,8 +2,8 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::TurnIdleWarningPayload;
 use auriga_harness_driver::DriverError;
+use auriga_protocol::TurnIdleWarningPayload;
 use tokio::time::Instant;
 
 /// 活跃回合静默软提示默认阈值（10 分钟 / 600 秒，D8）。

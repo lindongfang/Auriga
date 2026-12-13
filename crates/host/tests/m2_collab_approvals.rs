@@ -11,15 +11,15 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
+use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter, init_host_logging};
+use auriga_host::{HeadlessHost, HeadlessHostConfig};
+use auriga_platform::HostPaths;
+use auriga_protocol::{
     AccessScope, ApprovalCardStatus, ApprovalDecidedResult, ClientKind, CommandPayload,
     CommandResponse, ContractErrorCategory, EmptyCommandParams, PermissionDecisionInput,
     ServerFrame, SessionCancelParams, SessionCreateParams, SessionPromptAcceptedResult,
     SessionPromptParams, WatchState, WatchTopic,
 };
-use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter, init_host_logging};
-use auriga_host::{HeadlessHost, HeadlessHostConfig};
-use auriga_platform::HostPaths;
 use rusqlite::{Connection, OpenFlags};
 
 use support::{
@@ -61,7 +61,7 @@ fn current_unix_ms() -> i64 {
 async fn wait_for_pending_approval(
     client: &mut InProcessProtocolClient,
     sub_id: &str,
-) -> (String, auriga_contract::ApprovalCardPayload) {
+) -> (String, auriga_protocol::ApprovalCardPayload) {
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
         if let Some(ServerFrame::StreamDelta {
@@ -82,7 +82,7 @@ async fn wait_for_approval_terminal(
     client: &mut InProcessProtocolClient,
     sub_id: &str,
     approval_id: &str,
-) -> auriga_contract::ApprovalCardPayload {
+) -> auriga_protocol::ApprovalCardPayload {
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
         if let Some(ServerFrame::StreamDelta {
@@ -668,8 +668,8 @@ async fn daem_009_blob_lease_claim_disconnect_cleanup_and_periodic_purge() {
     let stage_grant_alpha = host
         .trust_gate()
         .admit_remote(
-            &auriga_contract::HelloFrame::current(ClientKind::RemoteSessionClient),
-            &auriga_contract::DeviceAssertion {
+            &auriga_protocol::HelloFrame::current(ClientKind::RemoteSessionClient),
+            &auriga_protocol::DeviceAssertion {
                 device_id: "dev-blob-a".to_owned(),
                 compact_jws: "valid-test-jws".to_owned(),
             },
@@ -678,8 +678,8 @@ async fn daem_009_blob_lease_claim_disconnect_cleanup_and_periodic_purge() {
     let stage_grant_beta = host
         .trust_gate()
         .admit_remote(
-            &auriga_contract::HelloFrame::current(ClientKind::RemoteSessionClient),
-            &auriga_contract::DeviceAssertion {
+            &auriga_protocol::HelloFrame::current(ClientKind::RemoteSessionClient),
+            &auriga_protocol::DeviceAssertion {
                 device_id: "dev-blob-b".to_owned(),
                 compact_jws: "valid-test-jws".to_owned(),
             },
@@ -848,7 +848,7 @@ async fn daem_008_host_shutdown_fail_closes_pending_approval() {
         if matches!(
             frame,
             ServerFrame::Goodbye {
-                reason: auriga_contract::DisconnectReason::HostShutdown
+                reason: auriga_protocol::DisconnectReason::HostShutdown
             }
         ) {
             saw_goodbye = true;

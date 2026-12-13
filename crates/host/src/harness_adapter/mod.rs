@@ -19,12 +19,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessCatalogEntry,
-    HarnessConfigRemoveParams, HarnessConfigRemoveResult, HarnessConfigUpdateParams,
-    HarnessDoctorEntry, HarnessIntegrationSource, HarnessReloadEnvParams, HarnessReloadEnvResult,
-    HarnessRuntimeConfigItem,
-};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessAvailabilityError,
     HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessNativeLifecycle, HarnessPort,
@@ -34,6 +28,12 @@ use auriga_control_plane::ports::harness::{
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessRegistry;
+use auriga_protocol::{
+    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessCatalogEntry,
+    HarnessConfigRemoveParams, HarnessConfigRemoveResult, HarnessConfigUpdateParams,
+    HarnessDoctorEntry, HarnessIntegrationSource, HarnessReloadEnvParams, HarnessReloadEnvResult,
+    HarnessRuntimeConfigItem,
+};
 use auriga_transcript::TranscriptStore;
 use tokio_util::sync::CancellationToken;
 

@@ -8,16 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    AccessScope, ApprovalCardStatus, ClientKind, CommandPayload, CommandResponse,
-    ContractErrorCategory, DeviceAssertion, DiagnosticNoticeKind, DiagnosticNoticePayload,
-    ElicitationCardPayload, ElicitationCardStatus, ElicitationDecisionInput, ElicitationMode,
-    ElicitationOpenUrlParams, ElicitationQuestionAnswerWire, ElicitationRespondParams,
-    ElicitationRespondedResult, EmptyCommandParams, HelloFrame, PermissionDecisionInput,
-    ServerFrame, SessionCancelParams, SessionCreateParams, SessionDeleteHardParams,
-    SessionHistoryPageParams, SessionPromptParams, SubagentStatus, TimelineItemKind,
-    TurnPageDirectionWire,
-};
 use auriga_control_plane::domain::trust::{
     LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
 };
@@ -29,6 +19,16 @@ use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::ipc::current_os_user_id;
+use auriga_protocol::{
+    AccessScope, ApprovalCardStatus, ClientKind, CommandPayload, CommandResponse,
+    ContractErrorCategory, DeviceAssertion, DiagnosticNoticeKind, DiagnosticNoticePayload,
+    ElicitationCardPayload, ElicitationCardStatus, ElicitationDecisionInput, ElicitationMode,
+    ElicitationOpenUrlParams, ElicitationQuestionAnswerWire, ElicitationRespondParams,
+    ElicitationRespondedResult, EmptyCommandParams, HelloFrame, PermissionDecisionInput,
+    ServerFrame, SessionCancelParams, SessionCreateParams, SessionDeleteHardParams,
+    SessionHistoryPageParams, SessionPromptParams, SubagentStatus, TimelineItemKind,
+    TurnPageDirectionWire,
+};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use support::{
@@ -1265,7 +1265,7 @@ async fn verify_sess028_acp_cancel_delete_and_shutdown_reap() {
         if matches!(
             frame,
             ServerFrame::Goodbye {
-                reason: auriga_contract::DisconnectReason::HostShutdown
+                reason: auriga_protocol::DisconnectReason::HostShutdown
             }
         ) {
             saw_goodbye = true;
@@ -1477,7 +1477,7 @@ async fn d10b_url_mode_browser_auth_rbac_and_zero_leak() {
     assert!(matches!(
         owner
             .send_command(CommandPayload::HarnessConfigUpdate(
-                auriga_contract::HarnessConfigUpdateParams {
+                auriga_protocol::HarnessConfigUpdateParams {
                     harness_id: "mock".to_owned(),
                     enabled: true,
                     display_name: None,

@@ -168,7 +168,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
+use auriga_protocol::{
     AccessScope, ClientKind, ContractErrorCategory, DeviceAssertion, DisconnectReason, HelloFrame,
     KeyProtectionLevel, PairedDeviceSummary, PairingRequestStatusWire,
     PendingPairingRequestSummary, RemotePairingCodeResult, RemotePeerRole,

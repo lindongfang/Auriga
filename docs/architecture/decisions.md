@@ -297,7 +297,7 @@
   3. `crates/control-plane/src/` 顶层平铺了入口、领域与抽象端口模块，且连接授权凭证 `ConnectionGrant` 置于上层 `gateway.rs` 中，导致下层 `trust.rs` 反向依赖 `gateway.rs`，违背 ADR-0013 的单向分层约束。
   4. `ClientKind` 枚举沿用早期 `DesktopWorkbench` / `LocalCli` / `ExternalClient` / `NotifierRelay` 命名，桌面工作台以远程客户端身份连接其他节点时被迫自报为“外部客户端（`ExternalClient`）”。
 - **决策**：
-  1. **目录短名 + 统一品牌包名空间，保留 `auri` CLI**：Rust 工作区物理目录保持 `crates/<短名>`（含 Milestone 1 的 `crates/platform`），Cargo `[package] name` 统一采用 `auriga-*` 前缀（`auriga-contract`、`auriga-platform`、`auriga-harness-driver`、`auriga-transcript`、`auriga-control-plane`、`auriga-remote-gateway`、`auriga-host`），管理与应急 CLI 二进制名保持为 `auri`；前端工作区包名统一改为 `@auriga/contract-client` 与 `@auriga/desktop-workbench`（根工作区为 `@auriga/clients-workspace`）。
+  1. **目录短名 + 统一品牌包名空间，保留 `auri` CLI**：Rust 工作区物理目录保持 `crates/<短名>`（含 Milestone 1 的 `crates/platform`），Cargo `[package] name` 统一采用 `auriga-*` 前缀（`auriga-protocol`、`auriga-platform`、`auriga-harness-driver`、`auriga-transcript`、`auriga-control-plane`、`auriga-remote-gateway`、`auriga-host`），管理与应急 CLI 二进制名保持为 `auri`；前端工作区包名统一改为 `@auriga/contract-client` 与 `@auriga/desktop-workbench`（根工作区为 `@auriga/clients-workspace`）。
   2. **消除双 `gateway` 重名**：顶层保留唯一边缘网关 `auriga-remote-gateway`；控制面内部协议分发与流缓冲合并入口重命名为 `ingress`（`crates/control-plane/src/ingress/`）。
   3. **控制面目录按单向分层物理归位，斩断反向依赖**：`crates/control-plane/src/` 按 ADR-0013 组织为 `ingress/`（协议入口与 `IndexedStreamCoalescer`）→ `domain/`（`trust`、`session_hub`、`ops`；Milestone 1 引入用例编排时增设 `app/` 层）→ `ports/`（`control_store`、`snapshot`、`harness` 窄端口）；将 `ConnectionGrant` 迁入 `domain::trust` 并将构造函数从 `pub(crate)` 收紧为 `pub(in crate::domain::trust)`，消除 `trust` 对上层的反向引用。
   4. **`ClientKind` 按通道角色对称命名**：趁第一个正式版本发布前（ADR-0007）将 `ClientKind` 收敛为 `LocalWorkbench`、`LocalAdminCli`、`RemoteSessionClient`（统一涵盖远程连接的桌面工作台与外部移动端 App）、`RemoteNotifierRelay`。
@@ -392,7 +392,7 @@
 - **状态**：已采纳（2026-12-05）
 - **背景**：随着 Milestone 5-1 落地外部推送中继与 HPKE 加密通知链路，独立外部移动端与中继项目需要跨语言消费 Auriga v1 客户端协议的结构定义，并希望在不配置任何外部 AI 凭据与第三方 CLI 的前提下本地联调完整配对、流式增量、子 Agent 审批、慢连接降级恢复与外部原生会话协议流。
 - **决策**：
-  1. **单一真源 JSON Schema（Draft 2020-12）**：在 `crates/contract/Cargo.toml` 仅于 `[dev-dependencies]` 引入 `schemars = "1.2.3"`（`default-features = false, features = ["derive", "std"]`），通过 `#[cfg_attr(test, derive(schemars::JsonSchema))]` 与 `TimelineGeneration`/21 个 `#[serde(other)]` 开放枚举的显式实现，在 `cargo test -p auriga-contract` 中产出并逐字门禁检验 `schemas/protocol/v1/auriga-protocol.v1.schema.json`；严格维持 `auriga-contract` 生产 `[dependencies]` 与 `auriga-remote-gateway` 零新增外部运行时依赖。
+  1. **单一真源 JSON Schema（Draft 2020-12）**：在 `crates/protocol/Cargo.toml` 仅于 `[dev-dependencies]` 引入 `schemars = "1.2.3"`（`default-features = false, features = ["derive", "std"]`），通过 `#[cfg_attr(test, derive(schemars::JsonSchema))]` 与 `TimelineGeneration`/21 个 `#[serde(other)]` 开放枚举的显式实现，在 `cargo test -p auriga-protocol` 中产出并逐字门禁检验 `schemas/protocol/v1/auriga-protocol.v1.schema.json`；严格维持 `auriga-protocol` 生产 `[dependencies]` 与 `auriga-remote-gateway` 零新增外部运行时依赖。
   2. **本地确定性模拟协议探针 `auri probe`**：在 `auriga-host` 新增 `ProbeHarnessPort: HarnessPort` 与隔离 CLI 子命令 `auri probe`，严格复用真实 `HeadlessHost`、`ControlPlaneApp`、`TrustGate`、`SqliteControlStore` 与 Direct TLS 1.3 `RemoteGateway`，仅替换下行驱动为进程内零 AI 凭据/零子进程确定性模拟驱动（覆盖标准 3-delta、`[PROBE_SUBAGENT_APPROVAL]`、`[PROBE_FAIL]`、`[PROBE_LAG]` `560` 帧驱逐 `512` 重放环及外部原生会话分页/预览/登记）；默认仅绑定 `127.0.0.1:0`（未显式传 `--allow-non-loopback` 拒绝非回环监听）、自动建删隔离临时目录、关闭硬件密钥偏好与注入空 `LoginEnvProvider`，并在五步停机后经 `RotatingLogWriter::close_and_disable` 释放日志句柄以保证 Windows/macOS/Linux 三平台目录清理。
 - **影响**：
   - 外部项目可直接消费仓内版本化 `schemas/protocol/v1/auriga-protocol.v1.schema.json` 与 `auri probe` 独立联调，无需逆向或引入多语言手工维护副本；
@@ -563,7 +563,7 @@
 
 普通硬删除可能先删控制记录，清理 Worktree 时则可能先调用原生删除。两条路径都要在清理前确定删除范围。只删本地时，沿用会话停用、关闭订阅、排空写入与清理流程，原生删除调用次数为零。允许原生删除时，固定已核对的目标，并阻止同一原生对象被重新接管，直到删除或替代归档结束。
 
-[现有删除结果](../../crates/contract/src/lib.rs) 可以表达只删本地。成功时返回 `deleted: true`、`nativeDeleteAttempted: false`、`nativeDeleteSucceeded: false`。本地清理失败不得报告成功。当前[工作台](../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx) 在命令成功后移除本地条目，未展示原生删除结果。建议提示「已从此节点的 Auriga 删除，未尝试删除原生会话」。原生记录可能再次出现在外部会话列表中。
+[现有删除结果](../../crates/protocol/src/lib.rs) 可以表达只删本地。成功时返回 `deleted: true`、`nativeDeleteAttempted: false`、`nativeDeleteSucceeded: false`。本地清理失败不得报告成功。当前[工作台](../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx) 在命令成功后移除本地条目，未展示原生删除结果。建议提示「已从此节点的 Auriga 删除，未尝试删除原生会话」。原生记录可能再次出现在外部会话列表中。
 
 ### 对存储、配置和公开协议的影响
 
@@ -572,7 +572,7 @@
 1. **控制库** 在 `control.db` 保存会话归属。创建时先固定目标，无需启动进程。首次派发前记录已尝试，成功后在单写事务中核对原目标并补齐原生 ID。遇到崩溃或提交回执超时，先重查持久状态，结果未明时禁止当作尚未首连再次新建。外部登记、冲突重查和派生沿用同一判据。结构升级遵守 [只前进迁移](operations.md)，先在线备份，再单事务升级，失败回滚、保留备份并拒启，高版本库零写入拒启。升级保留旧行、原始 ID、归档和审计，不批量猜测归属。
 2. **唯一索引** 对已绑定行按「原生 ID 命名空间、驱动规范化后的对象 ID」强制唯一。只有原生方保证按工作区隔离时才把工作区计入命名空间，操作时始终核对工作区。保留原始值供驱动使用，不通用剥前缀。旧三元组改作查找依据并对归属未明的非空旧记录保留唯一约束。新旧行可能指向同一对象时，在同一事务内拒绝冲突，不依赖可空列去重、不覆盖或合并旧行。内存实现、SQLite、新库及升级库保持一致。
 3. **既有配置** 保留 [`harness-config.json`](../../crates/host/src/harness_guardrails.rs) 的合法名称、启用状态、程序、参数和权限设置。由宿主为每次接入分配不可复用的实例标识，控制库保存其有效性与移除记录。旧配置和自动发现项首次建立的身份只用于此后的登记。配置文件与控制库不能跨文件原子提交，移除或替换时先禁止旧实例接收新操作，双方匹配后再启用新实例。缺一侧、写入中断或备份回退时阻止误认。运行期进程换代计数不充当持久身份。
-4. **公开协议** 沿用 [现有契约](../../crates/contract/src/lib.rs) 的字段及权限，不改线上 Schema、客户端类型和下行报文。历史操作按 `sessionId` 取宿主绑定，客户端不能指定替代驱动。归属不兼容沿用 `CapabilityUnsupported`，存储不可用返回 `InternalUnavailable`。
+4. **公开协议** 沿用 [现有契约](../../crates/protocol/src/lib.rs) 的字段及权限，不改线上 Schema、客户端类型和下行报文。历史操作按 `sessionId` 取宿主绑定，客户端不能指定替代驱动。归属不兼容沿用 `CapabilityUnsupported`，存储不可用返回 `InternalUnavailable`。
 
 **旧客户端的限制** 外部预览和接管按工作区、`harnessId` 和原生 ID 寻址。用户在 A 预览后尚未登记，另一端把同名配置换成 B。此时从旧预览发出的消息与刚选中 B 同号对话的消息可以完全相同，库中也可能一行记录都没有。已知入口被复用又无法区分请求来源时，两种请求都要拒绝。用户可改用独立入口。若要让客户端精确指明实例或发起迁移，须另行确认并按 ADR-0024 协商。
 

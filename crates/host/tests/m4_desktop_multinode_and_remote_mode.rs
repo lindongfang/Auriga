@@ -13,11 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use auriga_contract::{
-    ClientFrame, CommandPayload, CommandResponse, EmptyCommandParams, PairingRequestDecideParams,
-    PairingRequestStatusWire, RemoteEnableParams, RemotePairingCodeParams, ServerFrame,
-    SessionCreateParams, WelcomeFrame,
-};
 use auriga_host::blob_ingress::{
     blob_ingress_endpoint_for_data_dir, upload_ephemeral_blob_via_ingress,
 };
@@ -41,6 +36,11 @@ use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::keyvault::format_fingerprint_grouped;
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::paths::canonicalize_workspace_path;
+use auriga_protocol::{
+    ClientFrame, CommandPayload, CommandResponse, EmptyCommandParams, PairingRequestDecideParams,
+    PairingRequestStatusWire, RemoteEnableParams, RemotePairingCodeParams, ServerFrame,
+    SessionCreateParams, WelcomeFrame,
+};
 use auriga_remote_gateway::{
     extract_cert_spki_der, inspect_and_build_custom_tls_config, sha256_hex,
 };
@@ -651,7 +651,7 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
         let mut admin_a = support::InProcessProtocolClient::connect_local_owner(&remote_a).await;
         admin_a
             .send_command(CommandPayload::DeviceRevoke(
-                auriga_contract::DeviceRevokeParams {
+                auriga_protocol::DeviceRevokeParams {
                     device_id: desktop_dev_id.clone(),
                 },
             ))
@@ -1081,7 +1081,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
         let mut admin_r = support::InProcessProtocolClient::connect_local_owner(&remote_host).await;
         admin_r
             .send_command(CommandPayload::DeviceRevoke(
-                auriga_contract::DeviceRevokeParams {
+                auriga_protocol::DeviceRevokeParams {
                     device_id: desktop_dev_id.clone(),
                 },
             ))
@@ -1477,10 +1477,10 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
                                     let welcome = ServerFrame::Welcome {
                                         welcome: WelcomeFrame {
                                             node_id: nid,
-                                            protocol_version: auriga_contract::PROTOCOL_VERSION,
+                                            protocol_version: auriga_protocol::PROTOCOL_VERSION,
                                             product_version: "0.1.0".to_owned(),
                                             granted_scope:
-                                                auriga_contract::AccessScope::RemoteClient,
+                                                auriga_protocol::AccessScope::RemoteClient,
                                             accepted_features: Vec::new(),
                                         },
                                     };
@@ -1491,7 +1491,7 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
                                         .await;
                                     // 发送超过 256 KiB 的控制帧检验客户端强制截断
                                     let huge =
-                                        "X".repeat(auriga_contract::MAX_CONTROL_FRAME_BYTES + 4096);
+                                        "X".repeat(auriga_protocol::MAX_CONTROL_FRAME_BYTES + 4096);
                                     let _ = ws.send(Message::Text(huge.into())).await;
                                     tokio::time::sleep(Duration::from_millis(200)).await;
                                 }
@@ -1646,10 +1646,10 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
                                     let welcome = ServerFrame::Welcome {
                                         welcome: WelcomeFrame {
                                             node_id: nid,
-                                            protocol_version: auriga_contract::PROTOCOL_VERSION,
+                                            protocol_version: auriga_protocol::PROTOCOL_VERSION,
                                             product_version: "0.1.0".to_owned(),
                                             granted_scope:
-                                                auriga_contract::AccessScope::RemoteClient,
+                                                auriga_protocol::AccessScope::RemoteClient,
                                             accepted_features: Vec::new(),
                                         },
                                     };

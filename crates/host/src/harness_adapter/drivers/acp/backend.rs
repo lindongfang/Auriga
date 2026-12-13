@@ -13,9 +13,6 @@ use crate::harness_adapter::topology::session_process::{
     open_session_or_close, resolve_session_launch, run_ephemeral_session_op,
 };
 use crate::logging::redact_sensitive_text;
-use auriga_contract::{
-    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessPermissionModeWire,
-};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewResult, ExternalSessionEntry,
     ExternalSessionPage, HarnessLaunchSpec, HarnessStreamEvent, OpenedHarnessSession,
@@ -30,6 +27,9 @@ use auriga_harness_driver::{
 };
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessSpec;
+use auriga_protocol::{
+    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessPermissionModeWire,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::future::Future;

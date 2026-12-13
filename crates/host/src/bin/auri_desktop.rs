@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use auriga_contract::{ClientFrame, ServerFrame};
 use auriga_control_plane::ports::blob::StagedBlobInfo;
 use auriga_host::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, CLOSE_GUARD_EVENT, CloseGuardSummary,
@@ -34,6 +33,7 @@ use auriga_host::desktop::security::is_allowed_navigation_url;
 use auriga_host::logging::{RotatingLogConfig, init_host_logging, redact_sensitive_text};
 use auriga_platform::HostPaths;
 use auriga_platform::keyvault::format_fingerprint_grouped;
+use auriga_protocol::{ClientFrame, ServerFrame};
 use auriga_remote_gateway::inspect_and_build_custom_tls_config;
 use serde::Serialize;
 use tauri::http::{Request, Response, StatusCode};

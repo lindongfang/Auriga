@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use auriga_contract::ContractErrorCategory;
+use auriga_protocol::ContractErrorCategory;
 use sha2::{Digest, Sha256};
 
 /// 默认单附件字节硬上限（`16 MiB`，与 `auriga-transcript` 一致）。

@@ -11,12 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_contract::{
-    AccessScope, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
-    DeviceAssertion, DriverTrackWire, HarnessCapabilities, HarnessConfigUpdateParams, HelloFrame,
-    HostListDirectoriesParams, ServerFrame, SessionConfigUpdateParams, SessionCreateParams,
-    SessionListParams, SessionPromptParams, TimelineDelta, WatchState, WatchTopic,
-};
 use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_control_plane::ports::harness::{
     HarnessLaunchSpec, HarnessPort, SessionConfigApplyError, SessionOptionPatch, TurnPromptOptions,
@@ -34,6 +28,12 @@ use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
+use auriga_protocol::{
+    AccessScope, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
+    DeviceAssertion, DriverTrackWire, HarnessCapabilities, HarnessConfigUpdateParams, HelloFrame,
+    HostListDirectoriesParams, ServerFrame, SessionConfigUpdateParams, SessionCreateParams,
+    SessionListParams, SessionPromptParams, TimelineDelta, WatchState, WatchTopic,
+};
 use serde_json::Value;
 use support::{
     AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir,
@@ -851,7 +851,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
 
     let CommandResponse::HarnessConfigList(cfg_list_after_perm) = client
         .send_command(CommandPayload::HarnessConfigList(
-            auriga_contract::EmptyCommandParams {},
+            auriga_protocol::EmptyCommandParams {},
         ))
         .await
         .expect("list harness configs")
@@ -1453,7 +1453,7 @@ async fn issue_357_codex_cold_list_aligns_model_list_and_local_config() {
     // 1. 零历史会话下查询 harness_config_list：对齐 model/list 与本机配置，且自定义模型设为 default_model。
     let CommandResponse::HarnessConfigList(cfg_list) = client
         .send_command(CommandPayload::HarnessConfigList(
-            auriga_contract::EmptyCommandParams {},
+            auriga_protocol::EmptyCommandParams {},
         ))
         .await
         .expect("harness_config_list")
@@ -1857,7 +1857,7 @@ async fn issue_355_integrated_session_create_flow_across_dir_browse_codex_permis
     // 3. #357 Codex 模型列表与本机配置自动对齐。
     let CommandResponse::HarnessConfigList(cfg_list) = owner
         .send_command(CommandPayload::HarnessConfigList(
-            auriga_contract::EmptyCommandParams {},
+            auriga_protocol::EmptyCommandParams {},
         ))
         .await
         .expect("list harness configs")
@@ -1909,7 +1909,7 @@ async fn issue_355_integrated_session_create_flow_across_dir_browse_codex_permis
 
     let CommandResponse::HarnessConfigList(cfg_after_perm) = owner
         .send_command(CommandPayload::HarnessConfigList(
-            auriga_contract::EmptyCommandParams {},
+            auriga_protocol::EmptyCommandParams {},
         ))
         .await
         .expect("re-list harness configs")
@@ -2071,7 +2071,7 @@ async fn issue_389_codex_local_config_sandbox_mode_and_native_permission_alignme
     // 1. 顶层 sandbox_mode = "read-only" 对齐 capabilities.default_permission_mode 与原生标识。
     let CommandResponse::HarnessConfigList(cfg_top) = client
         .send_command(CommandPayload::HarnessConfigList(
-            auriga_contract::EmptyCommandParams {},
+            auriga_protocol::EmptyCommandParams {},
         ))
         .await
         .expect("list harness configs")
@@ -2197,7 +2197,7 @@ async fn issue_389_codex_local_config_sandbox_mode_and_native_permission_alignme
     .expect("write profile sandbox_mode config");
     let CommandResponse::HarnessConfigList(cfg_profile) = client
         .send_command(CommandPayload::HarnessConfigList(
-            auriga_contract::EmptyCommandParams {},
+            auriga_protocol::EmptyCommandParams {},
         ))
         .await
         .expect("list profile harness configs")
@@ -2224,7 +2224,7 @@ async fn issue_389_codex_local_config_sandbox_mode_and_native_permission_alignme
     .expect("write invalid sandbox_mode config");
     let CommandResponse::HarnessConfigList(cfg_invalid) = client
         .send_command(CommandPayload::HarnessConfigList(
-            auriga_contract::EmptyCommandParams {},
+            auriga_protocol::EmptyCommandParams {},
         ))
         .await
         .expect("list invalid fallback harness configs")
@@ -2387,8 +2387,8 @@ async fn wait_sessions_summary_with_caps(
 
 #[tokio::test]
 async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_override() {
-    use auriga_contract::{EmptyCommandParams, HarnessReloadEnvParams};
     use auriga_platform::paths::canonicalize_workspace_path;
+    use auriga_protocol::{EmptyCommandParams, HarnessReloadEnvParams};
 
     let tmp = TempTestDir::new("acp-057");
     let _log_guard = install_test_logger(&tmp);
@@ -3040,8 +3040,8 @@ async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_over
 
 #[tokio::test]
 async fn acp_058_session_new_only_acp_zero_token_connect_sync_and_non_degrading() {
-    use auriga_contract::EmptyCommandParams;
     use auriga_platform::paths::canonicalize_workspace_path;
+    use auriga_protocol::EmptyCommandParams;
 
     let tmp = TempTestDir::new("acp-058");
     let _log_guard = install_test_logger(&tmp);
@@ -3442,7 +3442,7 @@ async fn create_with_mode(
 async fn saved_permission_after_handshake(client: &mut InProcessProtocolClient) -> Option<String> {
     let CommandResponse::HarnessConfigList(list) = client
         .send_command(CommandPayload::HarnessConfigList(
-            auriga_contract::EmptyCommandParams {},
+            auriga_protocol::EmptyCommandParams {},
         ))
         .await
         .expect("catalog")
@@ -3698,7 +3698,7 @@ async fn sess_061_workspace_and_generation_isolate_create_permissions() {
     );
     client
         .send_command(CommandPayload::HarnessReloadEnv(
-            auriga_contract::HarnessReloadEnvParams {
+            auriga_protocol::HarnessReloadEnvParams {
                 harness_id: Some("agy".to_owned()),
             },
         ))
@@ -3811,7 +3811,7 @@ async fn acp_061_summary(
 async fn acp_061_catalog(client: &mut InProcessProtocolClient) -> HarnessCapabilities {
     let CommandResponse::HarnessConfigList(list) = client
         .send_command(CommandPayload::HarnessConfigList(
-            auriga_contract::EmptyCommandParams {},
+            auriga_protocol::EmptyCommandParams {},
         ))
         .await
         .expect("catalog")
@@ -4222,7 +4222,7 @@ async fn acp_061_handshake_capabilities_sync_and_undeclared_options_rejected() {
     // 1. 前置能力单飞探测同步 6 个新布尔位且保持 option_descriptors 为空。
     let CommandResponse::HarnessConfigList(list_res) = client
         .send_command(CommandPayload::HarnessConfigList(
-            auriga_contract::EmptyCommandParams {},
+            auriga_protocol::EmptyCommandParams {},
         ))
         .await
         .expect("HarnessConfigList")
@@ -4415,7 +4415,7 @@ async fn acp_061_minimal_handshake_disables_image_list_and_resume_flags() {
 
     let CommandResponse::HarnessConfigList(list_res) = client
         .send_command(CommandPayload::HarnessConfigList(
-            auriga_contract::EmptyCommandParams {},
+            auriga_protocol::EmptyCommandParams {},
         ))
         .await
         .expect("HarnessConfigList")
@@ -4743,7 +4743,7 @@ fn isolated_mode_login(tmp: &TempTestDir) -> LoginEnvSnapshot {
 #[tokio::test]
 #[ignore = "ACP-095 isolated real ACP protocol sample"]
 async fn real_acp_session_modes() {
-    use auriga_contract::HarnessIntegrationSource;
+    use auriga_protocol::HarnessIntegrationSource;
     let tmp = TempTestDir::new("mode-sample");
     let observations = ModeEvents::default();
     let _guard = observations.listen();

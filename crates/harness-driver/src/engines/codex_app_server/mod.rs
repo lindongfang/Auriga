@@ -1,7 +1,7 @@
 //! 原生 `codex app-server`（`stdio` v2 Thread/Turn 协议）下行客户端引擎（L2）。
 //!
 //! 本模块复用 L1 `transport`（无 Shell 受管进程拉起、严格 `\n` 字节分帧与 `4 MiB` 分配前硬上限、
-//! `HeaderlessJsonRpc` 方言路由与 `PendingPermissionRegistry`）并保持零依赖 `auriga-contract`。
+//! `HeaderlessJsonRpc` 方言路由与 `PendingPermissionRegistry`）并保持零依赖 `auriga-protocol`。
 
 pub mod connection;
 pub mod elicitation;

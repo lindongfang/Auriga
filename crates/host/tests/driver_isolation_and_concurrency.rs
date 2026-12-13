@@ -6,10 +6,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessConfigUpdateParams,
-    HarnessIntegrationSource,
-};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth,
     HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, OpenedHarnessSession,
@@ -28,6 +24,10 @@ use auriga_host::harness_adapter::{
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
+use auriga_protocol::{
+    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessConfigUpdateParams,
+    HarnessIntegrationSource,
+};
 use tokio::sync::{Barrier, mpsc};
 use tokio_util::sync::CancellationToken;
 

@@ -10,7 +10,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use auriga_contract::{ContractErrorCategory, DriverTrackWire, HarnessCapabilities};
 use auriga_control_plane::ports::harness::{
     HarnessLaunchSpec, HarnessNativeLifecycle, HarnessPermissionDecision, HarnessPort,
     HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
@@ -18,6 +17,7 @@ use auriga_control_plane::ports::harness::{
 use auriga_host::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
+use auriga_protocol::{ContractErrorCategory, DriverTrackWire, HarnessCapabilities};
 use futures_util::FutureExt;
 use serde_json::Value;
 use tokio::time::timeout;

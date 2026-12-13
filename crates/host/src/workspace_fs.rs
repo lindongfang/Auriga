@@ -20,12 +20,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    ContractErrorCategory, HostCreateDirectoryResult, HostDirectoryEntryWire,
-    HostListDirectoriesResult, WORKSPACE_READ_FILE_INLINE_MAX_BYTES, WORKSPACE_READ_FILE_MAX_BYTES,
-    WorkspaceFileChangeKind, WorkspaceFileEntryWire, WorkspaceFilesListResult,
-    WorkspaceReadFileResult,
-};
 use auriga_control_plane::ports::blob::BlobLeasePort;
 use auriga_control_plane::ports::workspace::{
     HostCreateDirectoryError, HostDirectoriesListRequest, HostDirectoryCreateRequest,
@@ -37,6 +31,12 @@ use auriga_platform::paths::{
 };
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
 use auriga_platform::random::generate_host_boot_id;
+use auriga_protocol::{
+    ContractErrorCategory, HostCreateDirectoryResult, HostDirectoryEntryWire,
+    HostListDirectoriesResult, WORKSPACE_READ_FILE_INLINE_MAX_BYTES, WORKSPACE_READ_FILE_MAX_BYTES,
+    WorkspaceFileChangeKind, WorkspaceFileEntryWire, WorkspaceFilesListResult,
+    WorkspaceReadFileResult,
+};
 
 use crate::login_env::LoginEnvProvider;
 

@@ -9,8 +9,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 
-use auriga_contract::ContractErrorCategory;
 use auriga_platform::env::LoginEnvSnapshot;
+use auriga_protocol::ContractErrorCategory;
 
 use crate::harness_adapter::descriptor::{
     HarnessDescriptor, NativeLifecycle, declarative_builtin_descriptors,

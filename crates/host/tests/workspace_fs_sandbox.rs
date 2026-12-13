@@ -10,15 +10,6 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_contract::codec::{encode_frame_bytes, read_frame, write_frame};
-use auriga_contract::{
-    AccessScope, BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandOutcome, CommandPayload,
-    CommandResponse, ContractErrorCategory, HelloFrame, HostCreateDirectoryParams,
-    HostListDirectoriesParams, MAX_CONTROL_FRAME_BYTES, ServerFrame, SessionCreateParams,
-    SessionListParams, SessionPromptParams, WORKSPACE_READ_FILE_INLINE_MAX_BYTES,
-    WORKSPACE_READ_FILE_MAX_BYTES, WorkspaceFileChangeKind, WorkspaceFilesListParams,
-    WorkspaceReadFileParams,
-};
 use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
 use auriga_control_plane::ports::workspace::{
     HostCreateDirectoryError, WorkspaceFilesListRequest, WorkspaceFsPort as _,
@@ -31,6 +22,15 @@ use auriga_host::{HeadlessHost, HeadlessHostConfig, HostWorkspaceFsAdapter};
 use auriga_platform::HostPaths;
 use auriga_platform::ipc::LocalOwnerStream;
 use auriga_platform::process::ManagedProcessRegistry;
+use auriga_protocol::codec::{encode_frame_bytes, read_frame, write_frame};
+use auriga_protocol::{
+    AccessScope, BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandOutcome, CommandPayload,
+    CommandResponse, ContractErrorCategory, HelloFrame, HostCreateDirectoryParams,
+    HostListDirectoriesParams, MAX_CONTROL_FRAME_BYTES, ServerFrame, SessionCreateParams,
+    SessionListParams, SessionPromptParams, WORKSPACE_READ_FILE_INLINE_MAX_BYTES,
+    WORKSPACE_READ_FILE_MAX_BYTES, WorkspaceFileChangeKind, WorkspaceFilesListParams,
+    WorkspaceReadFileParams,
+};
 use auriga_transcript::blob_file_path;
 
 use support::{
@@ -323,7 +323,7 @@ async fn daem_030_sandbox_traversal_junction_binary_size_and_rbac() {
         trust
             .admit_remote(
                 &HelloFrame::current(ClientKind::RemoteNotifierRelay),
-                &auriga_contract::DeviceAssertion {
+                &auriga_protocol::DeviceAssertion {
                     device_id: "dev-b07-notifier".to_owned(),
                     compact_jws: "valid-test-jws".to_owned(),
                 },
@@ -1461,7 +1461,7 @@ async fn host_list_directories_supports_local_remote_tilde_and_blocks_notifier_a
         trust
             .admit_remote(
                 &HelloFrame::current(ClientKind::RemoteNotifierRelay),
-                &auriga_contract::DeviceAssertion {
+                &auriga_protocol::DeviceAssertion {
                     device_id: "dev-356-notifier".to_owned(),
                     compact_jws: "valid-test-jws".to_owned(),
                 },
@@ -1738,7 +1738,7 @@ async fn host_create_directory_supports_local_remote_tilde_validation_conflict_a
         trust
             .admit_remote(
                 &HelloFrame::current(ClientKind::RemoteNotifierRelay),
-                &auriga_contract::DeviceAssertion {
+                &auriga_protocol::DeviceAssertion {
                     device_id: "dev-388-notifier".to_owned(),
                     compact_jws: "valid-test-jws".to_owned(),
                 },

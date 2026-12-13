@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
-use auriga_contract::ContractErrorCategory;
 use auriga_control_plane::ports::control_store::{
     ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlBackupMetadata,
     ControlStore, ControlStoreError, NodeIdentityRecord, PairedDeviceRecord, PairedDeviceWrite,
@@ -24,6 +23,7 @@ use auriga_control_plane::ports::control_store::{
     validate_persistent_idempotency_entry, validate_push_target_record, validate_session_record,
     validate_workspace_record,
 };
+use auriga_protocol::ContractErrorCategory;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
 use sha2::{Digest, Sha256};
 

@@ -5,13 +5,6 @@ mod support;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use auriga_contract::{
-    ApprovalCardPayload, ApprovalCardStatus, ClientFrame, ClientKind, CommandPayload,
-    CommandResponse, ContractErrorCategory, CursorStreamFrame, HelloFrame, PermissionDecisionInput,
-    ServerFrame, SessionCancelParams, SessionCreateParams, SessionListParams, SessionPromptParams,
-    StreamResumeCursor, TimelineDelta, TimelineItemKind, TurnIdleWarningPayload, WatchState,
-    WatchTopic,
-};
 use auriga_control_plane::domain::trust::LocalPeerEvidence;
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
 use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort, HarnessStreamEvent};
@@ -22,6 +15,13 @@ use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
+use auriga_protocol::{
+    ApprovalCardPayload, ApprovalCardStatus, ClientFrame, ClientKind, CommandPayload,
+    CommandResponse, ContractErrorCategory, CursorStreamFrame, HelloFrame, PermissionDecisionInput,
+    ServerFrame, SessionCancelParams, SessionCreateParams, SessionListParams, SessionPromptParams,
+    StreamResumeCursor, TimelineDelta, TimelineItemKind, TurnIdleWarningPayload, WatchState,
+    WatchTopic,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::Value;
 use support::{
@@ -276,7 +276,7 @@ impl Fixture {
                 assert_eq!(delegation.delegation_id, "acp-subagent:startup-child");
                 assert_eq!(
                     delegation.status,
-                    auriga_contract::SubagentStatus::Completed
+                    auriga_protocol::SubagentStatus::Completed
                 );
                 assert_eq!(delegation.title, "Startup child");
                 completed = true;

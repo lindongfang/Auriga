@@ -7,8 +7,8 @@
 use std::fmt;
 use std::sync::Arc;
 
-use auriga_contract::ContractErrorCategory;
 use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
+use auriga_protocol::ContractErrorCategory;
 use auriga_transcript::{StoredBlobMeta, TranscriptError, TranscriptStore};
 
 /// 将 [`TranscriptStore`] 适配为控制面 [`BlobLeasePort`] 的宿主桥接实现。

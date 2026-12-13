@@ -4,7 +4,6 @@ use super::session::NativeSessionRoute;
 use crate::harness_adapter::kernel::approvals::{ReverseTarget, driver_questions_to_wire};
 use crate::harness_guardrails::map_error_hint_to_category;
 use crate::logging::redact_sensitive_text;
-use auriga_contract::{ContractErrorCategory, ElicitationUrlAuthWire};
 use auriga_control_plane::ports::harness::{
     HarnessElicitationUrlAuth, HarnessPermissionDecision, HarnessPermissionOption,
     HarnessStreamEvent,
@@ -14,6 +13,7 @@ use auriga_harness_driver::{
     AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest, DriverElicitationDecision,
     PermissionDecisionOutcome, PermissionRouter,
 };
+use auriga_protocol::{ContractErrorCategory, ElicitationUrlAuthWire};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;

@@ -1,10 +1,10 @@
 //! Codex 线程历史快照向控制面时间线预览条目的转换。
 
-use auriga_contract::TimelineItemKind;
 use auriga_control_plane::ports::harness::{
     ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
 };
 use auriga_harness_driver::{CodexThreadItem, CodexTurn};
+use auriga_protocol::TimelineItemKind;
 use serde_json::value::RawValue;
 
 pub(crate) fn collect_codex_thread_preview(turns: Vec<CodexTurn>) -> ExternalPreviewResult {
@@ -153,11 +153,11 @@ mod tests {
 
     #[test]
     fn collect_codex_thread_preview_truncates_oversized_turns_within_frame_budget() {
-        use auriga_contract::{
+        use auriga_control_plane::ports::harness::MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES;
+        use auriga_protocol::{
             CommandOutcome, CommandResponse, ExternalPreviewItem, ExternalSessionPreviewResult,
             MAX_CONTROL_FRAME_BYTES, ServerFrame, codec::encode_frame_bytes,
         };
-        use auriga_control_plane::ports::harness::MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES;
 
         let turns: Vec<CodexTurn> = (0..100)
             .map(|turn_idx| CodexTurn {

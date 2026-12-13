@@ -272,11 +272,11 @@ impl DriverPluginRegistry {
 mod tests {
     use std::sync::Arc;
 
-    use auriga_contract::ContractErrorCategory;
     use auriga_control_plane::ports::harness::{
         BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessLaunchSpec,
         OpenedHarnessSession, StartedHarnessSession,
     };
+    use auriga_protocol::ContractErrorCategory;
 
     use crate::harness_adapter::descriptor::GenericAcpDescriptor;
     use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, StaticDriverPlugin};

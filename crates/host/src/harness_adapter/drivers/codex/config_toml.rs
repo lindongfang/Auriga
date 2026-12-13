@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use auriga_contract::{ContractErrorCategory, HarnessPermissionModeWire};
 use auriga_control_plane::ports::harness::HarnessInitialSessionConfig;
 use auriga_harness_driver::{CodexSandboxPolicy, ModelListResult};
 use auriga_platform::env::LoginEnvSnapshot;
+use auriga_protocol::{ContractErrorCategory, HarnessPermissionModeWire};
 use serde_json::value::RawValue;
 
 use crate::harness_adapter::HarnessRegistryConfig;

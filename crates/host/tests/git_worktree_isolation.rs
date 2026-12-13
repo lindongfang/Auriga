@@ -10,17 +10,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use auriga_contract::{
-    CommandPayload, CommandResponse, ContractErrorCategory, ExternalSessionsListParams,
-    ServerFrame, SessionArchiveParams, SessionCreateParams, SessionDeleteHardParams,
-    SessionForkParams, SessionListParams, SessionPromptParams, SessionSummary,
-};
 use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
 use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
 use auriga_platform::worktree::{GitWorktreeExecOptions, resolve_git_executable};
+use auriga_protocol::{
+    CommandPayload, CommandResponse, ContractErrorCategory, ExternalSessionsListParams,
+    ServerFrame, SessionArchiveParams, SessionCreateParams, SessionDeleteHardParams,
+    SessionForkParams, SessionListParams, SessionPromptParams, SessionSummary,
+};
 
 use support::{
     AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, find_mock_acp_exe,

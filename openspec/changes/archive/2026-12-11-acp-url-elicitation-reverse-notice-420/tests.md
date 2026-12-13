@@ -29,7 +29,7 @@
 ### PROT-045 `ElicitationMode::Url`、`elicitation_open_url` 与 `DiagnosticNotice` 往返编解码、全脱敏与 46 变体零漂移
 
 - 用例级别：L1/L2/L3/L5
-- 操作步骤：在**未设置** `AURIGA_UPDATE_TS_BINDINGS` 与 `AURIGA_UPDATE_JSON_SCHEMA` 环境变量下执行 `cargo test -p auriga-contract --all-targets --all-features --locked` 与 `npm run check:web`：① 编解码 `ElicitationMode::Url`、`ElicitationUrlAuthWire`、`ElicitationOpenUrlParams`/`Result`、`ElicitationDecisionInput::UrlAuthCompleted`、`DiagnosticNoticePayload`/`DiagnosticNoticeKind`（含未知开放枚举兜底 `Unknown`、未定义裁决拒绝与省略新字段旧版 JSON 样本及 `wire_samples.json`）；② 注入高辨识展示与来源哨兵检查全字段 `Debug` 输出；③ 校验 `contract.ts`、`auriga-protocol.v1.schema.json`（46 变体闭合）及 `clients/tests/contract-types.test.ts` 正负向 TS 类型断言。
+- 操作步骤：在**未设置** `AURIGA_UPDATE_TS_BINDINGS` 与 `AURIGA_UPDATE_JSON_SCHEMA` 环境变量下执行 `cargo test -p auriga-protocol --all-targets --all-features --locked` 与 `npm run check:web`：① 编解码 `ElicitationMode::Url`、`ElicitationUrlAuthWire`、`ElicitationOpenUrlParams`/`Result`、`ElicitationDecisionInput::UrlAuthCompleted`、`DiagnosticNoticePayload`/`DiagnosticNoticeKind`（含未知开放枚举兜底 `Unknown`、未定义裁决拒绝与省略新字段旧版 JSON 样本及 `wire_samples.json`）；② 注入高辨识展示与来源哨兵检查全字段 `Debug` 输出；③ 校验 `contract.ts`、`auriga-protocol.v1.schema.json`（46 变体闭合）及 `clients/tests/contract-types.test.ts` 正负向 TS 类型断言。
 - 预期结果：① 全部新结构及第 46 个闭合指令 `elicitation_open_url` 无损往返，旧版兼容且未知闭合裁决拒收；② `Debug` 对敏感展示/来源/摘要全部掩码（零明文哨兵泄漏）；③ TS 与 JSON Schema 严格 46 变体零漂移且 `npm run check:web` 全绿退出码 `0`。
 
 ### SESS-039 URL 模式 `LocalOwnerOnly` 权鉴、宿主内存 URL 零落库与只读 `DiagnosticNotice` 全链路闭环

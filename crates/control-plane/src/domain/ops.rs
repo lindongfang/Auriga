@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use auriga_contract::{CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory};
+use auriga_protocol::{CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 

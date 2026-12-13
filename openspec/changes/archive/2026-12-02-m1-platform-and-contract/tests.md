@@ -107,19 +107,19 @@
 ### PROT-001 统一帧联合往返序列化与判别字段对齐
 
 - 用例级别：L2/L3
-- 操作步骤：在 `crates/contract` 单元测试中构造全部 `ClientFrame` 变体（`Hello`（含与不含 `DeviceAssertion`）、`Command`、`Subscribe`（含 `Watch` 与 `CursorStream` 两种 `SubscriptionTarget`）、`Unsubscribe`）及全部 `ServerFrame` 变体（`Welcome`、`CommandResult`、`WatchUpdate`（含全部 `WatchState` 变体）、`StreamDelta`、`StreamReset`、`StreamLagged`、`SubscriptionClosed`、`Goodbye`），执行 `serde_json::to_value`、`to_string` 与 `from_str` 往返测试，并校验顶层 `type` 与属性键格式。
+- 操作步骤：在 `crates/protocol` 单元测试中构造全部 `ClientFrame` 变体（`Hello`（含与不含 `DeviceAssertion`）、`Command`、`Subscribe`（含 `Watch` 与 `CursorStream` 两种 `SubscriptionTarget`）、`Unsubscribe`）及全部 `ServerFrame` 变体（`Welcome`、`CommandResult`、`WatchUpdate`（含全部 `WatchState` 变体）、`StreamDelta`、`StreamReset`、`StreamLagged`、`SubscriptionClosed`、`Goodbye`），执行 `serde_json::to_value`、`to_string` 与 `from_str` 往返测试，并校验顶层 `type` 与属性键格式。
 - 预期结果：全部上下行帧序列化结果均携带 `snake_case` 的 `type` 判别字段（如 `"hello"`、`"command"`、`"command_result"`、`"watch_update"`、`"stream_delta"`、`"stream_reset"`、`"stream_lagged"`、`"subscription_closed"`、`"goodbye"`）与 `camelCase` 属性键，反序列化无损还原并与原值完全相等。
 
 ### PROT-002 长度头超过 256 KiB 硬上限或为零时拒绝分配内存
 
 - 用例级别：L2/L3/L5
-- 操作步骤：在 `crates/contract` `codec` 单元测试中执行：① 对最小有效帧及序列化后恰好等于 `MAX_CONTROL_FRAME_BYTES`（`262144` 字节）的边界帧调用 `write_frame` 与 `read_frame` 验证正常收发；② 向 `read_frame` 喂入仅含 4 字节大端头 `0x0000_0000`（长度 `0`）、`0x0004_0001`（`262145` 字节）及 `0xFFFF_FFFF` 且后面无任何后续载荷字节的切片输入；③ 构造序列化后超过 `262144` 字节的帧调用 `encode_frame_bytes` / `write_frame`。
+- 操作步骤：在 `crates/protocol` `codec` 单元测试中执行：① 对最小有效帧及序列化后恰好等于 `MAX_CONTROL_FRAME_BYTES`（`262144` 字节）的边界帧调用 `write_frame` 与 `read_frame` 验证正常收发；② 向 `read_frame` 喂入仅含 4 字节大端头 `0x0000_0000`（长度 `0`）、`0x0004_0001`（`262145` 字节）及 `0xFFFF_FFFF` 且后面无任何后续载荷字节的切片输入；③ 构造序列化后超过 `262144` 字节的帧调用 `encode_frame_bytes` / `write_frame`。
 - 预期结果：合法帧（含 `262144` 字节上限帧）编码解码全绿；对于长度头为 `0`、`262145` 及 `0xFFFF_FFFF` 的短输入流，`read_frame` 在分配载荷缓冲或读取载荷字节之前即刻返回 `FrameCodecError::EmptyFrame` 或 `FrameCodecError::FrameTooLarge`（不会因缺载荷报 `UnexpectedEof`，也不触发大内存分配）；发送侧超限同样返回 `FrameCodecError::FrameTooLarge`。
 
 ### PROT-003 强类型指令与对应结果响应序列化校验
 
 - 用例级别：L2/L3
-- 操作步骤：在 `crates/contract` 单元测试中构造首批全部 6 类强类型指令（`host_status`、`host_shutdown`、`host_doctor`、`session_create`、`session_prompt`、`session_cancel`）及其 `ClientFrame::Command` / `CommandPayload`、`ServerFrame::CommandResult` 中的 `CommandOutcome::Ok(CommandResponse)` 与 `CommandOutcome::Err` 进行 JSON 编码与解码；随后输入未知 `action`（如 `"unknown_action"`）、参数字段缺失（如 `session_prompt` 缺少 `sessionId`）或类型不匹配的 JSON 样本测试反序列化。
+- 操作步骤：在 `crates/protocol` 单元测试中构造首批全部 6 类强类型指令（`host_status`、`host_shutdown`、`host_doctor`、`session_create`、`session_prompt`、`session_cancel`）及其 `ClientFrame::Command` / `CommandPayload`、`ServerFrame::CommandResult` 中的 `CommandOutcome::Ok(CommandResponse)` 与 `CommandOutcome::Err` 进行 JSON 编码与解码；随后输入未知 `action`（如 `"unknown_action"`）、参数字段缺失（如 `session_prompt` 缺少 `sessionId`）或类型不匹配的 JSON 样本测试反序列化。
 - 预期结果：6 类指令与结果响应均精确携带 `snake_case` `action` 判别字段与对应的强类型结构载荷，往返无损一致，且线上 JSON 不含客户端声明的 `durability` 或 `controlEpoch` 字段；未知 `action` 字符串或非法参数结构在反序列化阶段立即返回错误被拒绝。
 
 ### PROT-004 含未知扩展字段与未知非安全枚举值的前向兼容解析
@@ -137,11 +137,11 @@
 ### PROT-006 v1 线上消息样本全量解析回归
 
 - 用例级别：L2/L3
-- 操作步骤：执行 `cargo test -p auriga-contract`，运行内嵌的 v1 典型线上 JSON 消息样本集合回归测试，逐一校验标准上下行帧样本（含 `Hello`、`Welcome`、首批 6 类强类型 `Command` 与 `CommandResult`、`Subscribe`/`WatchUpdate`/`StreamDelta`/`StreamReset`/`StreamLagged`/`SubscriptionClosed`/`Goodbye`）及带未知字段/未知枚举值的前向兼容样本。
+- 操作步骤：执行 `cargo test -p auriga-protocol`，运行内嵌的 v1 典型线上 JSON 消息样本集合回归测试，逐一校验标准上下行帧样本（含 `Hello`、`Welcome`、首批 6 类强类型 `Command` 与 `CommandResult`、`Subscribe`/`WatchUpdate`/`StreamDelta`/`StreamReset`/`StreamLagged`/`SubscriptionClosed`/`Goodbye`）及带未知字段/未知枚举值的前向兼容样本。
 - 预期结果：全部标准 v1 样本与前向兼容样本均按预期结构与语义成功解码并断言通过，无未覆盖变体或反序列化回归失败。
 
 ### PROT-007 Rust 与 TypeScript 契约漂移检测及强类型端口静态检查
 
 - 用例级别：L1/L3
-- 操作步骤：在不设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-contract ts_bindings`，核对 Rust 真源渲染输出与 `clients/packages/contract-client/src/generated/contract.ts`；随后执行 `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json` 严格类型检查与 `clients/tests/workspace-boundaries.test.mjs`、`clients/tests/security-boundaries.test.mjs`），在位于 `clients/tests/` 独立 `tsconfig.json`（`noEmit: true`，不向应用 `dist/` 产生任何构建产物）的 `.ts` 类型测试文件中，同时覆盖 `SessionTransportPort.sendCommand` 与基于 `KnownWatchTopic` 推导 `WatchState` 的 `SessionTransportPort.subscribeWatch` 的正向匹配调用，以及各自至少一组带有 `// @ts-expect-error` 负向类型断言的不匹配调用（`sendCommand` 错误 `(action, payload)` 或错误响应类型；`subscribeWatch` 传入 `"unknown"` 或不匹配主题的 `WatchState` 快照类型）。
+- 操作步骤：在不设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-protocol ts_bindings`，核对 Rust 真源渲染输出与 `clients/packages/contract-client/src/generated/contract.ts`；随后执行 `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json` 严格类型检查与 `clients/tests/workspace-boundaries.test.mjs`、`clients/tests/security-boundaries.test.mjs`），在位于 `clients/tests/` 独立 `tsconfig.json`（`noEmit: true`，不向应用 `dist/` 产生任何构建产物）的 `.ts` 类型测试文件中，同时覆盖 `SessionTransportPort.sendCommand` 与基于 `KnownWatchTopic` 推导 `WatchState` 的 `SessionTransportPort.subscribeWatch` 的正向匹配调用，以及各自至少一组带有 `// @ts-expect-error` 负向类型断言的不匹配调用（`sendCommand` 错误 `(action, payload)` 或错误响应类型；`subscribeWatch` 传入 `"unknown"` 或不匹配主题的 `WatchState` 快照类型）。
 - 预期结果：`ts_bindings` 漂移检测测试通过，确认 `contract.ts` 与 Rust 真源逐字一致；`npm run check:web`（含 `tsc --build tsconfig.json --pretty false` 与 `tsc --noEmit -p tests/tsconfig.json`）全量退出码为 `0`（若 `sendCommand` 或 `subscribeWatch` 未在编译期对不匹配参数或响应/快照类型报错则 `// @ts-expect-error` 触发 TS2578 unused directive 编译失败），且应用生产构建 `dist/` 不包含任何测试文件，证实 `@auriga/contract-client`、`@auriga/desktop-workbench` 及强类型 `SessionTransportPort` 正反双向类型约束均严格生效。

@@ -1,6 +1,6 @@
 //! 协议中立的下行结构化提问归一化模型、脱敏 `Debug` 契约与共用校验原语。
 //!
-//! 本模块保持零依赖 `auriga-contract` 与具体协议方言线结构，所有包含题干、选项文案或用户回答正文的
+//! 本模块保持零依赖 `auriga-protocol` 与具体协议方言线结构，所有包含题干、选项文案或用户回答正文的
 //! 结构体均移除 `#[derive(Debug)]` 并显式实现脱敏 [`fmt::Debug`]。
 //! 具体方言的线格式编解码分别归位于 `engines::acp::elicitation` 与
 //! `engines::codex_app_server::elicitation`。

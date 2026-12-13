@@ -9,7 +9,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use auriga_contract::{
+use auriga_protocol::{
     ContractErrorCategory, DeltaMergeMode, ElicitationQuestionAnswerWire, ElicitationQuestionWire,
     ElicitationUrlAuthWire, FileDiffChangeKind, HarnessCapabilities, HarnessCatalogEntry,
     HarnessConfigRemoveParams, HarnessConfigRemoveResult, HarnessConfigUpdateParams,
@@ -321,7 +321,7 @@ pub enum HarnessStreamEvent {
         /// 脱敏展示标题或任务摘要。
         title: String,
         /// 子 Agent 当前运行状态。
-        status: auriga_contract::SubagentStatus,
+        status: auriga_protocol::SubagentStatus,
     },
     /// 指定子 Agent 单轮执行结束（仅 fail-close 该子会话下的待决审批，不影响其他树节点）。
     SubagentTurnFinished {
@@ -667,7 +667,7 @@ impl ExternalPreviewBudget {
             return false;
         }
         let text_cut = truncate_preview_text_utf8(&mut entry.text, self.max_item_text_bytes);
-        let wire_item = auriga_contract::ExternalPreviewItem {
+        let wire_item = auriga_protocol::ExternalPreviewItem {
             kind: entry.kind,
             text: entry.text,
             is_complete: entry.is_complete,

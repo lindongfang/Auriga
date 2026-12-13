@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use auriga_contract::{ContractErrorCategory, HarnessCapabilities};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessInitialSessionConfig,
     HarnessLaunchSpec, OpenedHarnessSession, RecoveryError, SessionCapabilities,
@@ -12,6 +11,7 @@ use auriga_control_plane::ports::harness::{
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
+use auriga_protocol::{ContractErrorCategory, HarnessCapabilities};
 use tokio_util::sync::CancellationToken;
 
 use crate::harness_adapter::descriptor::{HarnessDescriptor, NativeLifecycle};

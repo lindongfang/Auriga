@@ -12,11 +12,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    CommandPayload, CommandResponse, DeviceApproveParams, DeviceListResult, DeviceRevokeParams,
-    DeviceRevokeResult, EmptyCommandParams, PairedDeviceSummary, PairingRequestDecideParams,
-    PairingRequestsListResult, RemotePeerRole,
-};
 use auriga_control_plane::domain::trust::{
     compute_spki_fingerprint_hex, decode_and_canonicalize_p256_spki_b64,
     decode_and_validate_p256_hpke_public_key_b64, resolve_pairing_granted_role, sign_trust_record,
@@ -31,6 +26,11 @@ use auriga_platform::keyvault::{
     load_or_init_node_key, parse_p256_spki_b64, spki_fingerprint_sha256,
 };
 use auriga_platform::lock::DirectoryLock;
+use auriga_protocol::{
+    CommandPayload, CommandResponse, DeviceApproveParams, DeviceListResult, DeviceRevokeParams,
+    DeviceRevokeResult, EmptyCommandParams, PairedDeviceSummary, PairingRequestDecideParams,
+    PairingRequestsListResult, RemotePeerRole,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
@@ -445,7 +445,7 @@ pub fn approve_pending_with_role_and_terminal(
     is_terminal: bool,
     reader: &mut dyn BufRead,
     writer: &mut dyn Write,
-) -> Result<auriga_contract::PairingRequestDecidedResult, String> {
+) -> Result<auriga_protocol::PairingRequestDecidedResult, String> {
     let clean_id = request_id.trim();
     if clean_id.is_empty() {
         return Err("待审配对请求标识 (--request-id) 不能为空".to_owned());
@@ -557,7 +557,7 @@ pub fn approve_pending_with_terminal(
     is_terminal: bool,
     reader: &mut dyn BufRead,
     writer: &mut dyn Write,
-) -> Result<auriga_contract::PairingRequestDecidedResult, String> {
+) -> Result<auriga_protocol::PairingRequestDecidedResult, String> {
     approve_pending_with_role_and_terminal(data_dir, request_id, None, is_terminal, reader, writer)
 }
 

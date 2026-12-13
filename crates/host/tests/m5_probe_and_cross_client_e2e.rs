@@ -12,7 +12,19 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
+use auriga_control_plane::domain::hpke_digest::{
+    ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS, open_attention_digest_envelope,
+};
+use auriga_host::logging::{RotatingLogConfig, init_host_logging};
+use auriga_host::probe_harness::{
+    PROBE_TRIGGER_ELICITATION, PROBE_TRIGGER_FAIL, PROBE_TRIGGER_LAG, PROBE_TRIGGER_PLAN_CHECKLIST,
+    PROBE_TRIGGER_STEER, PROBE_TRIGGER_SUBAGENT_APPROVAL, PROBE_UNSUPPORTED_HARNESS_ID,
+    ProbeHarnessPort,
+};
+use auriga_host::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
+use auriga_platform::HostPaths;
+use auriga_platform::ipc::LocalOwnerEndpoint;
+use auriga_protocol::{
     AccessScope, ApprovalCardStatus, ApprovalDecideParams, AttentionDigestEnvelope,
     AttentionUrgency, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
     ContractErrorCategory, DeviceApproveParams, DeviceAssertion, DeviceRevokeParams,
@@ -27,18 +39,6 @@ use auriga_contract::{
     SubscriptionTarget, TimelineItemKind, TurnPageDirectionWire, WatchState, WatchTopic,
     WorkspaceFilesListParams, WorkspaceReadFileParams,
 };
-use auriga_control_plane::domain::hpke_digest::{
-    ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS, open_attention_digest_envelope,
-};
-use auriga_host::logging::{RotatingLogConfig, init_host_logging};
-use auriga_host::probe_harness::{
-    PROBE_TRIGGER_ELICITATION, PROBE_TRIGGER_FAIL, PROBE_TRIGGER_LAG, PROBE_TRIGGER_PLAN_CHECKLIST,
-    PROBE_TRIGGER_STEER, PROBE_TRIGGER_SUBAGENT_APPROVAL, PROBE_UNSUPPORTED_HARNESS_ID,
-    ProbeHarnessPort,
-};
-use auriga_host::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
-use auriga_platform::HostPaths;
-use auriga_platform::ipc::LocalOwnerEndpoint;
 use auriga_remote_gateway::{
     PAIR_ROUTE_PATH, RemotePairingSubmitOutcome, extract_cert_spki_der, sha256_hex,
 };
@@ -536,7 +536,7 @@ async fn wait_ws_turn_complete_and_collect_items(
     session_id: &str,
     prebuffered: Vec<ServerFrame>,
 ) -> (
-    Vec<auriga_contract::TimelineItemKind>,
+    Vec<auriga_protocol::TimelineItemKind>,
     Vec<(u64, String)>,
     Option<String>,
 ) {
@@ -2254,7 +2254,7 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
 
     let CommandResponse::DeviceList(dev_list) = owner
         .send_command(CommandPayload::DeviceList(
-            auriga_contract::EmptyCommandParams {},
+            auriga_protocol::EmptyCommandParams {},
         ))
         .await
         .expect("device list after revoke")

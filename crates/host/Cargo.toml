@@ -79,7 +79,7 @@ desktop-shell = [
 ]
 
 [dependencies]
-auriga-contract.workspace = true
+auriga-protocol.workspace = true
 auriga-platform.workspace = true
 auriga-harness-driver.workspace = true
 auriga-transcript.workspace = true

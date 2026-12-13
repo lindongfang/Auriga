@@ -9,11 +9,6 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    AccessScope, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
-    DeviceApproveParams, DeviceAssertion, DeviceRevokeParams, DisconnectReason, EmptyCommandParams,
-    HelloFrame, KeyProtectionLevel, RemotePeerRole, ServerFrame, WatchState, WatchTopic,
-};
 use auriga_control_plane::ports::control_store::{ControlStore, SessionRecord, WorkspaceRecord};
 use auriga_host::backup::{
     RestoreIdentityMode, create_offline_backup, create_online_backup,
@@ -31,6 +26,11 @@ use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter, redact_sensitiv
 use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
 use auriga_platform::keyvault::KeyVaultPolicy;
+use auriga_protocol::{
+    AccessScope, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
+    DeviceApproveParams, DeviceAssertion, DeviceRevokeParams, DisconnectReason, EmptyCommandParams,
+    HelloFrame, KeyProtectionLevel, RemotePeerRole, ServerFrame, WatchState, WatchTopic,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use p256::SecretKey;

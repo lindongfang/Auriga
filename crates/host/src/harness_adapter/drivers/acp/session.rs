@@ -21,7 +21,6 @@ use crate::harness_adapter::kernel::turn_wait::{
 };
 use crate::harness_guardrails::safe_error_hint_notice;
 use crate::logging::redact_sensitive_text;
-use auriga_contract::{ContractErrorCategory, HarnessCapabilities, SubagentStatus};
 use auriga_control_plane::ports::harness::{
     BoxFuture, HarnessConnectionHealth, HarnessSessionHandle, HarnessStreamEvent,
     OpenedHarnessSession, SessionConfigApplyError, SessionOptionPatch, TurnPromptOptions,
@@ -32,6 +31,7 @@ use auriga_harness_driver::{
     AcpUpdateEvent, MAX_ACP_LINE_BYTES, SessionCancelParams, SessionPromptParams,
     SessionSetModeParams, SessionSetModelParams,
 };
+use auriga_protocol::{ContractErrorCategory, HarnessCapabilities, SubagentStatus};
 use serde_json::Value;
 use serde_json::value::RawValue;
 use std::borrow::Cow;

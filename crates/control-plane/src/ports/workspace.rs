@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use auriga_contract::{
+use auriga_protocol::{
     ContractErrorCategory, HostCreateDirectoryResult, HostListDirectoriesResult,
     WorkspaceFilesListResult, WorkspaceReadFileResult,
 };

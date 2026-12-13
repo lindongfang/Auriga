@@ -5,9 +5,9 @@
 
 use std::sync::RwLock;
 
-use auriga_contract::ContractErrorCategory;
 use auriga_control_plane::ports::harness::BoxFuture;
 use auriga_platform::env::LoginEnvSnapshot;
+use auriga_protocol::ContractErrorCategory;
 use tokio_util::sync::CancellationToken;
 
 use crate::harness_adapter::descriptor::HarnessDescriptor;

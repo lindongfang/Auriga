@@ -14,11 +14,6 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use auriga_contract::codec::{FrameCodecError, encode_frame_bytes};
-use auriga_contract::{
-    ClientFrame, ContractErrorCategory, HostDoctorSummary, HostLogLevel, KeyProtectionLevel,
-    MAX_CONTROL_FRAME_BYTES, ServerFrame,
-};
 use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
 use auriga_control_plane::domain::session_hub::{SessionResourcePolicy, WorkspacePathError};
 use auriga_control_plane::domain::trust::{
@@ -49,6 +44,11 @@ use auriga_platform::lock::DirectoryLock;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessRegistry;
 use auriga_platform::random::generate_host_boot_id;
+use auriga_protocol::codec::{FrameCodecError, encode_frame_bytes};
+use auriga_protocol::{
+    ClientFrame, ContractErrorCategory, HostDoctorSummary, HostLogLevel, KeyProtectionLevel,
+    MAX_CONTROL_FRAME_BYTES, ServerFrame,
+};
 use auriga_remote_gateway::RemoteGatewayConfig;
 use auriga_transcript::{ColdCompactionRequest, TranscriptStore, TranscriptStoreConfig};
 use tokio::runtime::Handle;
@@ -631,7 +631,7 @@ impl HeadlessHost {
         }
         self.registry
             .broadcast_goodbye_and_drain(
-                auriga_contract::DisconnectReason::HostShutdown,
+                auriga_protocol::DisconnectReason::HostShutdown,
                 Duration::from_secs(1),
             )
             .await;
@@ -1838,10 +1838,10 @@ impl fmt::Display for LocalAdminRpcError {
 /// 区分端点不可达（`Connect`）与已建立通道后的拒绝/报错（`Command`）。
 pub fn execute_local_admin_rpc_detailed(
     endpoint: &LocalOwnerEndpoint,
-    command: auriga_contract::CommandPayload,
+    command: auriga_protocol::CommandPayload,
     timeout: Duration,
-) -> Result<auriga_contract::CommandResponse, LocalAdminRpcError> {
-    use auriga_contract::{ClientKind, CommandOutcome, HelloFrame};
+) -> Result<auriga_protocol::CommandResponse, LocalAdminRpcError> {
+    use auriga_protocol::{ClientKind, CommandOutcome, HelloFrame};
 
     let mut stream = LocalOwnerStream::connect(endpoint)
         .map_err(|err| LocalAdminRpcError::Connect(format!("连接本机宿主通道失败：{err}")))?;
@@ -1917,9 +1917,9 @@ pub fn execute_local_admin_rpc_detailed(
 /// 连接端点失败、握手拒绝、编解码失败或命令被对端拒绝时返回可读错误说明。
 pub fn execute_local_admin_rpc(
     endpoint: &LocalOwnerEndpoint,
-    command: auriga_contract::CommandPayload,
+    command: auriga_protocol::CommandPayload,
     timeout: Duration,
-) -> Result<auriga_contract::CommandResponse, String> {
+) -> Result<auriga_protocol::CommandResponse, String> {
     execute_local_admin_rpc_detailed(endpoint, command, timeout).map_err(|err| err.to_string())
 }
 

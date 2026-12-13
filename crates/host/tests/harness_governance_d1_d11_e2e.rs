@@ -18,15 +18,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use auriga_contract::{
-    AccessScope, ClientFrame, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
-    DriverTrackWire, EmptyCommandParams, ExternalSessionsListParams, HarnessConfigListResult,
-    HarnessConfigRemoveParams, HarnessConfigUpdateParams, HarnessIntegrationSource,
-    HarnessReloadEnvParams, HarnessRuntimeConfigItem, HelloFrame, PermissionDecisionInput,
-    ServerFrame, SessionConfigUpdateParams, SessionCreateParams, SessionListParams,
-    SessionPromptParams, StreamResumeCursor, SubscriptionCloseReason, SubscriptionTarget,
-    WatchState, WatchTopic,
-};
 use auriga_control_plane::domain::session_hub::{
     DEFAULT_IDLE_RECLAIM_SECONDS, DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY,
     DEFAULT_SHARED_SERVER_IDLE_RECLAIM_SECONDS,
@@ -44,6 +35,15 @@ use auriga_platform::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessRegistry;
+use auriga_protocol::{
+    AccessScope, ClientFrame, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
+    DriverTrackWire, EmptyCommandParams, ExternalSessionsListParams, HarnessConfigListResult,
+    HarnessConfigRemoveParams, HarnessConfigUpdateParams, HarnessIntegrationSource,
+    HarnessReloadEnvParams, HarnessRuntimeConfigItem, HelloFrame, PermissionDecisionInput,
+    ServerFrame, SessionConfigUpdateParams, SessionCreateParams, SessionListParams,
+    SessionPromptParams, StreamResumeCursor, SubscriptionCloseReason, SubscriptionTarget,
+    WatchState, WatchTopic,
+};
 use auriga_transcript::{TurnPageDirection, blob_file_path};
 use serde_json::{Value, json};
 use support::{

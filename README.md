@@ -55,10 +55,10 @@ cargo run -p auriga-host --bin auri -- status --data-dir ./tmp-auri/data --json
 cargo run -p auriga-host --bin auri -- stop --data-dir ./tmp-auri/data
 ```
 
-修改 `crates/contract`（`auriga-contract`）公开协议类型后，重新生成 TypeScript 契约与公开 JSON Schema 并一并提交：
+修改 `crates/protocol`（`auriga-protocol`）公开协议类型后，重新生成 TypeScript 契约与公开 JSON Schema 并一并提交：
 
-- Bash / zsh：`AURIGA_UPDATE_TS_BINDINGS=1 AURIGA_UPDATE_JSON_SCHEMA=1 cargo test -p auriga-contract`
-- PowerShell：`$env:AURIGA_UPDATE_TS_BINDINGS="1"; $env:AURIGA_UPDATE_JSON_SCHEMA="1"; cargo test -p auriga-contract`
+- Bash / zsh：`AURIGA_UPDATE_TS_BINDINGS=1 AURIGA_UPDATE_JSON_SCHEMA=1 cargo test -p auriga-protocol`
+- PowerShell：`$env:AURIGA_UPDATE_TS_BINDINGS="1"; $env:AURIGA_UPDATE_JSON_SCHEMA="1"; cargo test -p auriga-protocol`
 
 实机与专项测试见 [Codex 与标准 ACP 实机验收](testing/guides/harness-verification.md) 与 [AI 探索与视觉验收指南](testing/ai-qa/README.md)；依赖要求见 [依赖准入与许可证边界](docs/architecture/dependencies.md)。
 

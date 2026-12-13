@@ -13,18 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use auriga_contract::codec::{encode_frame_bytes, read_frame};
-use auriga_contract::{
-    AccessScope, ApprovalDecideParams, BlobLeaseReleaseParams, ClientFrame, ClientKind,
-    CommandPayload, CommandResponse, ContractErrorCategory, CursorStreamFrame, DeltaMergeMode,
-    DisconnectReason, EmptyCommandParams, ExternalSessionPreviewParams,
-    ExternalSessionPromptParams, ExternalSessionsListParams, HelloFrame, HostBackupCreateParams,
-    HostStatusSnapshot, PRODUCT_VERSION, PROTOCOL_VERSION, PermissionDecisionInput, ServerFrame,
-    SessionCancelParams, SessionCreateParams, SessionDeleteHardParams, SessionHistoryPageParams,
-    SessionListParams, SessionPromptParams, StreamLaggedNotice, SubscriptionCloseReason,
-    SubscriptionTarget, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
-    TurnPageDirectionWire, WatchState, WatchTopic, WelcomeFrame,
-};
 use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_host::backup::verify_backup;
 use auriga_host::blob_ingress::blob_ingress_endpoint_for_data_dir;
@@ -47,6 +35,18 @@ use auriga_platform::lock::DirectoryLock;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
 use auriga_platform::{HostPaths, open_readonly_share_delete};
+use auriga_protocol::codec::{encode_frame_bytes, read_frame};
+use auriga_protocol::{
+    AccessScope, ApprovalDecideParams, BlobLeaseReleaseParams, ClientFrame, ClientKind,
+    CommandPayload, CommandResponse, ContractErrorCategory, CursorStreamFrame, DeltaMergeMode,
+    DisconnectReason, EmptyCommandParams, ExternalSessionPreviewParams,
+    ExternalSessionPromptParams, ExternalSessionsListParams, HelloFrame, HostBackupCreateParams,
+    HostStatusSnapshot, PRODUCT_VERSION, PROTOCOL_VERSION, PermissionDecisionInput, ServerFrame,
+    SessionCancelParams, SessionCreateParams, SessionDeleteHardParams, SessionHistoryPageParams,
+    SessionListParams, SessionPromptParams, StreamLaggedNotice, SubscriptionCloseReason,
+    SubscriptionTarget, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
+    TurnPageDirectionWire, WatchState, WatchTopic, WelcomeFrame,
+};
 use auriga_transcript::blob_file_path;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -1458,11 +1458,11 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
                 active_sessions: 1,
                 remote_gateway_enabled: false,
                 identity_fingerprint: None,
-                key_protection: auriga_contract::KeyProtectionLevel::Unknown,
+                key_protection: auriga_protocol::KeyProtectionLevel::Unknown,
                 trust_tampered_count: 0,
                 remote_listen_addr: None,
                 remote_tls_spki_fingerprint: None,
-                effective_log_level: auriga_contract::HostLogLevel::Info,
+                effective_log_level: auriga_protocol::HostLogLevel::Info,
                 log_level_elevated: false,
             }),
         },
@@ -1703,7 +1703,7 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
                     if let ServerFrame::CommandResult {
                         request_id,
                         outcome:
-                            auriga_contract::CommandOutcome::Ok {
+                            auriga_protocol::CommandOutcome::Ok {
                                 response: CommandResponse::SessionCreate(res),
                             },
                     } = f

@@ -6,7 +6,7 @@
 //!
 //! # 依赖方向
 //!
-//! 本 Crate 仅依赖 `auriga-contract` 与 `auriga-platform`，严禁依赖 `auriga-control-plane` 或异步运行时；
+//! 本 Crate 仅依赖 `auriga-protocol` 与 `auriga-platform`，严禁依赖 `auriga-control-plane` 或异步运行时；
 //! 恢复依据由 `auriga-host` 适配注入 `auriga_control_plane::ports::snapshot::SnapshotRecoverySource`。
 
 pub mod blob;
@@ -15,7 +15,7 @@ pub mod error;
 pub mod schema;
 pub mod store;
 
-pub use auriga_contract::TimelineEventStamp;
+pub use auriga_protocol::TimelineEventStamp;
 pub use blob::{blob_file_path, is_reserved_internal_blob_id, validate_blob_id};
 pub use compaction::{
     COLD_COMPACT_MARKER, COMPACT_PREVIEW_MAX_BYTES, DEFAULT_COLD_COMPACT_MIN_INLINE_BYTES,

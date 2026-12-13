@@ -14,11 +14,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{ContractErrorCategory, HostBackupCreatedResult};
 use auriga_control_plane::ports::control_store::{ControlStore, HostBackupPort};
 use auriga_platform::keyvault::{KeyVaultPolicy, load_node_key_if_exists, rotate_node_key};
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::random::generate_host_boot_id;
+use auriga_protocol::{ContractErrorCategory, HostBackupCreatedResult};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

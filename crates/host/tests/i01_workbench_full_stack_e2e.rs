@@ -21,18 +21,6 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use auriga_contract::{
-    AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
-    ContractErrorCategory, DeviceAssertion, DeviceRevokeParams, ElicitationCardStatus,
-    ElicitationDecisionInput, ElicitationQuestionAnswerWire, ElicitationRespondParams,
-    EmptyCommandParams, FEATURE_ATTENTION_DIGEST_HPKE_V1, HelloFrame, PairingRequestDecideParams,
-    PairingRequestStatusWire, RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole,
-    ServerFrame, SessionArchiveParams, SessionCancelParams, SessionConfigUpdateParams,
-    SessionCreateParams, SessionDeleteHardParams, SessionForkParams, SessionHistoryPageParams,
-    SessionListParams, SessionPromptParams, SessionRenameParams, SessionSteerParams,
-    SubscriptionTarget, TimelineItemKind, TurnPageDirectionWire, WorkspaceFilesListParams,
-    WorkspaceReadFileParams,
-};
 use auriga_host::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, DesktopClientSlot,
 };
@@ -52,6 +40,18 @@ use auriga_platform::HostPaths;
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::worktree::{GitWorktreeExecOptions, resolve_git_executable};
+use auriga_protocol::{
+    AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
+    ContractErrorCategory, DeviceAssertion, DeviceRevokeParams, ElicitationCardStatus,
+    ElicitationDecisionInput, ElicitationQuestionAnswerWire, ElicitationRespondParams,
+    EmptyCommandParams, FEATURE_ATTENTION_DIGEST_HPKE_V1, HelloFrame, PairingRequestDecideParams,
+    PairingRequestStatusWire, RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole,
+    ServerFrame, SessionArchiveParams, SessionCancelParams, SessionConfigUpdateParams,
+    SessionCreateParams, SessionDeleteHardParams, SessionForkParams, SessionHistoryPageParams,
+    SessionListParams, SessionPromptParams, SessionRenameParams, SessionSteerParams,
+    SubscriptionTarget, TimelineItemKind, TurnPageDirectionWire, WorkspaceFilesListParams,
+    WorkspaceReadFileParams,
+};
 use auriga_remote_gateway::PAIR_ROUTE_PATH;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};

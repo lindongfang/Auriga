@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use auriga_contract::{AccessScope, ClientKind, HelloFrame};
 use auriga_control_plane::app::ControlPlaneApp;
 use auriga_control_plane::domain::trust::{LocalPeerEvidence, OsUserId};
 use auriga_control_plane::ports::blob::StagedBlobInfo;
@@ -23,6 +22,7 @@ use auriga_platform::ipc::{
     resolve_peer_executable_path,
 };
 use auriga_platform::process::ManagedProcessRegistry;
+use auriga_protocol::{AccessScope, ClientKind, HelloFrame};
 use auriga_transcript::{DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, validate_blob_id};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;

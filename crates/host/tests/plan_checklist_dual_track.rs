@@ -7,17 +7,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_contract::{
-    CommandPayload, CommandResponse, CursorStreamFrame, DeltaMergeMode, PlanChecklistItem,
-    PlanChecklistItemStatus, PlanChecklistPayload, ServerFrame, SessionCreateParams,
-    SessionHistoryPageParams, SessionPromptParams, TimelineDelta, TimelineItemKind,
-    TurnIdleWarningPayload, TurnPageDirectionWire, WatchState, WatchTopic,
-};
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
+use auriga_protocol::{
+    CommandPayload, CommandResponse, CursorStreamFrame, DeltaMergeMode, PlanChecklistItem,
+    PlanChecklistItemStatus, PlanChecklistPayload, ServerFrame, SessionCreateParams,
+    SessionHistoryPageParams, SessionPromptParams, TimelineDelta, TimelineItemKind,
+    TurnIdleWarningPayload, TurnPageDirectionWire, WatchState, WatchTopic,
+};
 use support::{
     InProcessProtocolClient, TempTestDir, assert_dir_zero_secret_occurrences, find_mock_acp_exe,
     live_os_process_ids,

@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use auriga_contract::{
+use auriga_platform::paths::exclude_from_cloud_backup;
+use auriga_protocol::{
     ApprovalCardPayload, DeltaMergeMode, DiagnosticNoticePayload, ElicitationCardPayload,
     FileDiffPayload, PlanChecklistPayload, SubagentDelegationPayload, SubagentStatus,
     TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind, TurnUsagePayload,
     UserPromptStatus,
 };
-use auriga_platform::paths::exclude_from_cloud_backup;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::TurnPageDirection;
@@ -5095,7 +5095,7 @@ mod tests {
 
     #[test]
     fn elicitation_card_persists_through_payload_json_and_roundtrips() {
-        use auriga_contract::{
+        use auriga_protocol::{
             ElicitationAnswerSnapshot, ElicitationCardStatus, ElicitationOptionWire,
             ElicitationQuestionAnswerWire, ElicitationQuestionWire,
         };
@@ -5136,7 +5136,7 @@ mod tests {
         }];
         let pending_card = ElicitationCardPayload {
             elicitation_id: "el-store-1".to_owned(),
-            mode: auriga_contract::ElicitationMode::Form,
+            mode: auriga_protocol::ElicitationMode::Form,
             status: ElicitationCardStatus::Pending,
             questions: questions.clone(),
             allow_custom_input: true,
@@ -5146,7 +5146,7 @@ mod tests {
         };
         let submitted_card = ElicitationCardPayload {
             elicitation_id: "el-store-1".to_owned(),
-            mode: auriga_contract::ElicitationMode::Form,
+            mode: auriga_protocol::ElicitationMode::Form,
             status: ElicitationCardStatus::Submitted,
             questions,
             allow_custom_input: true,
@@ -5199,7 +5199,7 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn diagnostic_notice_and_url_auth_persist_through_payload_json_and_roundtrip() {
-        use auriga_contract::{
+        use auriga_protocol::{
             DiagnosticNoticeKind, ElicitationCardStatus, ElicitationMode, ElicitationUrlAuthWire,
         };
 

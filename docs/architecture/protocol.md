@@ -1,6 +1,6 @@
 # 客户端协议
 
-本文定义 Auriga 宿主与全部客户端（桌面工作台、`auri` CLI、协议测试客户端、外部移动端与推送中继）之间的公开协议：握手、统一帧层、三类响应式原语、大载荷旁路、零中心推送接口与演进规则。线上数据结构以 [crates/contract](../../crates/contract/Cargo.toml)（`auriga-contract`）为唯一真源，TypeScript 类型由其自动生成；总体结构见 [总体系统架构](overview.md)，模块边界见 [后端模块职责](backend/overview.md)，安全边界见 [安全与威胁模型](security.md)。
+本文定义 Auriga 宿主与全部客户端（桌面工作台、`auri` CLI、协议测试客户端、外部移动端与推送中继）之间的公开协议：握手、统一帧层、三类响应式原语、大载荷旁路、零中心推送接口与演进规则。线上数据结构以 [crates/protocol](../../crates/protocol/Cargo.toml)（`auriga-protocol`）为唯一真源，TypeScript 类型由其自动生成；总体结构见 [总体系统架构](overview.md)，模块边界见 [后端模块职责](backend/overview.md)，安全边界见 [安全与威胁模型](security.md)。
 
 ## 1. 连接与握手
 
@@ -14,7 +14,7 @@
 
 ## 2. 统一帧层
 
-[ADR-0011](decisions.md#adr-0011-统一线上帧层与连接生命周期) 说明设计取舍。下表按 [Rust 契约](../../crates/contract/src/lib.rs)列出帧和用途。线上 JSON 以 `type` 区分帧，取值用蛇形命名，字段用小驼峰命名。完整结构与可空性查[生成的 JSON Schema](../../schemas/protocol/v1/auriga-protocol.v1.schema.json)。
+[ADR-0011](decisions.md#adr-0011-统一线上帧层与连接生命周期) 说明设计取舍。下表按 [Rust 契约](../../crates/protocol/src/lib.rs)列出帧和用途。线上 JSON 以 `type` 区分帧，取值用蛇形命名，字段用小驼峰命名。完整结构与可空性查[生成的 JSON Schema](../../schemas/protocol/v1/auriga-protocol.v1.schema.json)。
 
 | 方向 | 契约变体 | JSON `type` | 用途 |
 |---|---|---|---|
@@ -78,7 +78,7 @@
 | `harness_config_list` | 对 `RemoteClient`，`customProgram` 和 `detectedProgram` 恒为 `null`，`customArgs` 恒为空数组 |
 | `RemoteNotifier` | 拒绝全部命令，只开放授权范围内的[摘要订阅](#4-零中心依赖推送接口) |
 
-命令清单以 [CommandPayload](../../crates/contract/src/lib.rs) 为准。`session_create`、`harness_config_list` 和 `host_doctor` 可在不启动驱动进程时返回声明能力。`model`、`permissionMode` 和单轮 `effort` 遵循[显式覆写边界](backend/harness.md)。模型只作基础安全语法校验，不按本地名单拦截。现行 `session_steer`、隔离派生 `session_fork`、原生回退 `session_revert` 和结构化审查 `session_review` 遵循[会话执行规格](../../openspec/specs/session-execution/spec.md)。回退不修改工作区磁盘，保持 `filesystemUnchanged: true`，收到 `-32601` 禁止降级写盘。
+命令清单以 [CommandPayload](../../crates/protocol/src/lib.rs) 为准。`session_create`、`harness_config_list` 和 `host_doctor` 可在不启动驱动进程时返回声明能力。`model`、`permissionMode` 和单轮 `effort` 遵循[显式覆写边界](backend/harness.md)。模型只作基础安全语法校验，不按本地名单拦截。现行 `session_steer`、隔离派生 `session_fork`、原生回退 `session_revert` 和结构化审查 `session_review` 遵循[会话执行规格](../../openspec/specs/session-execution/spec.md)。回退不修改工作区磁盘，保持 `filesystemUnchanged: true`，收到 `-32601` 禁止降级写盘。
 
 ### Watch 状态订阅
 
@@ -120,11 +120,11 @@
 
 ## 5. 演进规则
 
-兼容性决策见 [ADR-0007 与 ADR-0024](decisions.md)。`auriga-contract` 通过 `serde` 定义线上格式，测试时用 `ts-rs` 生成并逐字比对 [TypeScript 类型](../../clients/packages/contract-client/src/generated/contract.ts)。外部项目可使用本地 `auri probe` 模拟宿主验证协议兼容性。
+兼容性决策见 [ADR-0007 与 ADR-0024](decisions.md)。`auriga-protocol` 通过 `serde` 定义线上格式，测试时用 `ts-rs` 生成并逐字比对 [TypeScript 类型](../../clients/packages/contract-client/src/generated/contract.ts)。外部项目可使用本地 `auri probe` 模拟宿主验证协议兼容性。
 
 - 第一个正式版本发布前，协议可以自由修改，`PROTOCOL_VERSION` 保持 1。
 - 发布后只做加法：新增字段可选且有默认值；不删除、不改名、不改类型、不改含义；新消息类型与新能力经 `features` 协商，对方未声明支持就不发送。
 - 接收方忽略未知字段；线上枚举为未知值提供兜底分支，安全相关枚举一律失败关闭。
 - 当前 `PROTOCOL_VERSION = 1`，主版本严格相等，附加能力通过 `features` 协商。破坏兼容时提升主版本，旧端收到明确的 `ProtocolIncompatible`。
 - CI 维护各版本典型线上消息样本，每次修改协议都校验新代码仍能解析旧消息。
-- 面向外部移动端与中继客户端，仓库单一真源 `auriga-contract` 同步导出并逐字门禁校验 Draft 2020-12 标准 JSON Schema：[auriga-protocol.v1.schema.json](../../schemas/protocol/v1/auriga-protocol.v1.schema.json) 与生成说明 [README](../../schemas/protocol/v1/README.md)（见 [ADR-0025](decisions.md)）。
+- 面向外部移动端与中继客户端，仓库单一真源 `auriga-protocol` 同步导出并逐字门禁校验 Draft 2020-12 标准 JSON Schema：[auriga-protocol.v1.schema.json](../../schemas/protocol/v1/auriga-protocol.v1.schema.json) 与生成说明 [README](../../schemas/protocol/v1/README.md)（见 [ADR-0025](decisions.md)）。

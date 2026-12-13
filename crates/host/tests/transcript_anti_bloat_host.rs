@@ -10,11 +10,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    CommandPayload, CommandResponse, DeltaMergeMode, RemoteEnableParams, RemotePeerRole,
-    SessionCreateParams, SessionPromptParams, TimelineDelta, TimelineEventStamp,
-    TimelineGeneration, TimelineItemKind,
-};
 use auriga_control_plane::ports::control_store::{
     ControlStore as _, PersistentIdempotencyEntry, PersistentIdempotencyLookup,
 };
@@ -23,6 +18,11 @@ use auriga_host::control_store::{ControlStoreConfig, SqliteControlStore};
 use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
 use auriga_platform::lock::DirectoryLock;
+use auriga_protocol::{
+    CommandPayload, CommandResponse, DeltaMergeMode, RemoteEnableParams, RemotePeerRole,
+    SessionCreateParams, SessionPromptParams, TimelineDelta, TimelineEventStamp,
+    TimelineGeneration, TimelineItemKind,
+};
 use auriga_remote_gateway::extract_cert_spki_der;
 use auriga_remote_gateway::sha256_hex as rg_sha256_hex;
 use auriga_transcript::{
@@ -394,9 +394,9 @@ async fn daem_020_blob_endpoint_allows_cm_range_and_isolates_internal_tz() {
 
     let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
     let (client_sign, client_pub) = generate_p256_device(21);
-    let auriga_contract::CommandResponse::DeviceApprove(_) = owner
-        .send_command(auriga_contract::CommandPayload::DeviceApprove(
-            auriga_contract::DeviceApproveParams {
+    let auriga_protocol::CommandResponse::DeviceApprove(_) = owner
+        .send_command(auriga_protocol::CommandPayload::DeviceApprove(
+            auriga_protocol::DeviceApproveParams {
                 device_id: "blob-cli".to_owned(),
                 role: RemotePeerRole::Client,
                 public_key_b64: client_pub,
@@ -407,8 +407,8 @@ async fn daem_020_blob_endpoint_allows_cm_range_and_isolates_internal_tz() {
     else {
         panic!("expected DeviceApprove");
     };
-    let auriga_contract::CommandResponse::RemoteEnable(enable_res) = owner
-        .send_command(auriga_contract::CommandPayload::RemoteEnable(
+    let auriga_protocol::CommandResponse::RemoteEnable(enable_res) = owner
+        .send_command(auriga_protocol::CommandPayload::RemoteEnable(
             RemoteEnableParams {
                 listen_addr: Some("127.0.0.1:0".to_owned()),
                 tls_cert_pem_path: None,

@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use auriga_contract::{ContractErrorCategory, HostBackupCreatedResult};
+use auriga_protocol::{ContractErrorCategory, HostBackupCreatedResult};
 
 /// 控制面持久存储健康与迁移就绪状态。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

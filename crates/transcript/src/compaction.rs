@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::path::Path;
 
-use auriga_contract::{PlanChecklistItem, PlanChecklistPayload, TimelineItemKind};
 use auriga_platform::open_readonly_share_delete;
+use auriga_protocol::{PlanChecklistItem, PlanChecklistPayload, TimelineItemKind};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
@@ -606,7 +606,7 @@ mod tests {
 
     #[test]
     fn bound_plan_checklist_payload_clamps_items_multibyte_and_json_budget() {
-        use auriga_contract::PlanChecklistItemStatus;
+        use auriga_protocol::PlanChecklistItemStatus;
 
         let bounded = bound_plan_checklist_payload(PlanChecklistPayload {
             title: Some("标题🦀".repeat(200)),

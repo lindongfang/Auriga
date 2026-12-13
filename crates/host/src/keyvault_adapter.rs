@@ -10,11 +10,11 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
-use auriga_contract::{ContractErrorCategory, KeyProtectionLevel};
 use auriga_control_plane::domain::trust::NodeKeySigner;
 use auriga_platform::keyvault::{
     KeyProtectionLevel as PlatformKeyProtectionLevel, KeyVaultPolicy, PlatformSigningKey,
 };
+use auriga_protocol::{ContractErrorCategory, KeyProtectionLevel};
 
 use crate::DEFAULT_CONFIG_FILE;
 

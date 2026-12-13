@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
-use auriga_contract::{ContractErrorCategory, DriverTrackWire, HarnessCapabilities};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionEntry, ExternalSessionPage,
     HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessStreamEvent, OpenedHarnessSession,
@@ -23,6 +22,7 @@ use auriga_harness_driver::{
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessSpec;
+use auriga_protocol::{ContractErrorCategory, DriverTrackWire, HarnessCapabilities};
 #[cfg(test)]
 use tokio::sync::oneshot;
 use tokio::sync::{Notify, OnceCell, mpsc, watch};
@@ -2015,7 +2015,7 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn resolve_codex_command_and_local_config_respect_dynamic_harness_id_and_descriptor() {
-        use auriga_contract::HarnessConfigUpdateParams;
+        use auriga_protocol::HarnessConfigUpdateParams;
         use std::ffi::OsString;
 
         #[derive(Debug)]

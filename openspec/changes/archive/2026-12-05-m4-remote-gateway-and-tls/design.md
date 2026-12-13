@@ -125,7 +125,7 @@ M4-1 已完成跨三平台 P-256 密钥保管（`auriga-platform::keyvault`）�
 
 ### 4. `auriga-contract` 同名指令与 `RemoteGatewayPort` 窄端口（`WP1` / `WP2`）
 
-在 [crates/contract/src/lib.rs](../../../../crates/contract/src/lib.rs) 执行纯加法扩展，全部请求与响应保持**严格同名**（防 `CommandResponseByAction` 坍塌为 `never` 与 `transport.ts` 拒绝）：
+在 [crates/contract/src/lib.rs](../../../../crates/protocol/src/lib.rs) 执行纯加法扩展，全部请求与响应保持**严格同名**（防 `CommandResponseByAction` 坍塌为 `never` 与 `transport.ts` 拒绝）：
 
 - **新增安全兜底枚举**：
   - `RemoteTlsProvisioningModeWire`：`SelfSignedSpkiPinned`（`"self_signed_spki_pinned"`）、`CustomCertificate`（`"custom_certificate"`）、`#[serde(other)] Unknown`；

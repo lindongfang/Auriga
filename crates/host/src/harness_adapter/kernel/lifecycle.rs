@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use auriga_contract::ContractErrorCategory;
 use auriga_control_plane::ports::harness::HarnessStreamEvent;
+use auriga_protocol::ContractErrorCategory;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;

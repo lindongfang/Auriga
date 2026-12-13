@@ -11,14 +11,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    ContractErrorCategory, DeltaMergeMode, DriverTrackWire, ElicitationOptionWire,
-    ElicitationQuestionWire, HarnessCapabilities, HarnessCatalogEntry, HarnessConfigRemoveParams,
-    HarnessConfigRemoveResult, HarnessConfigUpdateParams, HarnessIntegrationSource,
-    HarnessPermissionModeWire, HarnessReloadEnvParams, HarnessReloadEnvResult,
-    HarnessRuntimeConfigItem, PlanChecklistItem, PlanChecklistItemStatus, PlanChecklistPayload,
-    ReviewTargetWire, SubagentStatus, TimelineItemKind,
-};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, ExternalSessionEntry,
     ExternalSessionPage, HarnessAvailabilityError, HarnessConnectionHealth,
@@ -27,6 +19,14 @@ use auriga_control_plane::ports::harness::{
     HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
     OpenedHarnessSession, SessionConfigApplyError, SessionOptionPatch, StartedHarnessSession,
     TurnPromptOptions,
+};
+use auriga_protocol::{
+    ContractErrorCategory, DeltaMergeMode, DriverTrackWire, ElicitationOptionWire,
+    ElicitationQuestionWire, HarnessCapabilities, HarnessCatalogEntry, HarnessConfigRemoveParams,
+    HarnessConfigRemoveResult, HarnessConfigUpdateParams, HarnessIntegrationSource,
+    HarnessPermissionModeWire, HarnessReloadEnvParams, HarnessReloadEnvResult,
+    HarnessRuntimeConfigItem, PlanChecklistItem, PlanChecklistItemStatus, PlanChecklistPayload,
+    ReviewTargetWire, SubagentStatus, TimelineItemKind,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 
@@ -1851,7 +1851,7 @@ mod tests {
                     assert_eq!(req.questions.len(), 2);
                     req.responder
                         .send(HarnessElicitationDecision::Submit {
-                            answers: vec![auriga_contract::ElicitationQuestionAnswerWire {
+                            answers: vec![auriga_protocol::ElicitationQuestionAnswerWire {
                                 question_id: "q1".to_owned(),
                                 selected_option_ids: vec!["opt_local".to_owned()],
                             }],

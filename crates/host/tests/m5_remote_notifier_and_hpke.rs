@@ -12,14 +12,6 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    AccessScope, ApprovalDecideParams, AttentionDigestEnvelope, AttentionUrgency, ClientFrame,
-    ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
-    DeviceApproveParams, DeviceAssertion, DeviceListResult, DeviceRevokeParams, DisconnectReason,
-    FEATURE_ATTENTION_DIGEST_HPKE_V1, HelloFrame, PermissionDecisionInput,
-    PushTargetRegisterParams, RemoteEnableParams, RemotePeerRole, ServerFrame, SessionCreateParams,
-    SessionPromptParams, SubscriptionTarget, TimelineItemKind, WatchState, WatchTopic,
-};
 use auriga_control_plane::domain::hpke_digest::{
     ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS, open_attention_digest_envelope,
 };
@@ -28,6 +20,14 @@ use auriga_host::control_store::{ControlStoreConfig, SqliteControlStore};
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter, redact_sensitive_text};
 use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
+use auriga_protocol::{
+    AccessScope, ApprovalDecideParams, AttentionDigestEnvelope, AttentionUrgency, ClientFrame,
+    ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
+    DeviceApproveParams, DeviceAssertion, DeviceListResult, DeviceRevokeParams, DisconnectReason,
+    FEATURE_ATTENTION_DIGEST_HPKE_V1, HelloFrame, PermissionDecisionInput,
+    PushTargetRegisterParams, RemoteEnableParams, RemotePeerRole, ServerFrame, SessionCreateParams,
+    SessionPromptParams, SubscriptionTarget, TimelineItemKind, WatchState, WatchTopic,
+};
 use auriga_remote_gateway::{extract_cert_spki_der, sha256_hex};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -625,7 +625,7 @@ async fn assert_daem027_notifier_unauthorized_boundaries(
         ),
         (
             "req-n1-list",
-            CommandPayload::SessionList(auriga_contract::SessionListParams::default()),
+            CommandPayload::SessionList(auriga_protocol::SessionListParams::default()),
         ),
     ] {
         ws_send_frame(
@@ -857,7 +857,7 @@ async fn assert_daem027_silent_burst(peers: &mut Daem027Sessions<'_>, ws_dir: &P
     let _ = peers
         .owner
         .send_command(CommandPayload::SessionList(
-            auriga_contract::SessionListParams::default(),
+            auriga_protocol::SessionListParams::default(),
         ))
         .await;
     assert!(
@@ -881,7 +881,7 @@ async fn recv_next_pending_approval_id(owner: &mut InProcessProtocolClient) -> S
             .expect("approval card frame");
         if let ServerFrame::StreamDelta { frame, .. } = frame
             && let Some(card) = frame.delta.approval_card
-            && card.status == auriga_contract::ApprovalCardStatus::Pending
+            && card.status == auriga_protocol::ApprovalCardStatus::Pending
         {
             return card.approval_id;
         }

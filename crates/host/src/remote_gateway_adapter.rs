@@ -13,9 +13,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_contract::{
-    ContractErrorCategory, DeviceAssertion, HelloFrame, RemoteTlsProvisioningModeWire,
-};
 use auriga_control_plane::app::ControlPlaneApp;
 use auriga_control_plane::domain::trust::{
     ConnectionGrant, PairingPollError, PairingSubmitError, TrustGate,
@@ -26,6 +23,9 @@ use auriga_control_plane::ports::remote_gateway::{
     RemoteGatewayStatusSnapshot,
 };
 use auriga_platform::keyvault::PlatformSigningKey;
+use auriga_protocol::{
+    ContractErrorCategory, DeviceAssertion, HelloFrame, RemoteTlsProvisioningModeWire,
+};
 use auriga_remote_gateway::{
     AdmittedRemotePeer, BoxFuture, RemoteBackend, RemoteBlobReadOutcome, RemoteBlobStagedOutcome,
     RemoteBlobUploadInput, RemoteGatewayConfig, RemoteHttpError, RemotePairingPollOutcome,
